@@ -527,8 +527,9 @@ complete, speaker ANC qualified, and a full hardware regression passing at every
 - [x] In-ear-microphone BRIR capture for personal virtual speakers (S6 core merged; S7 guided flow built behind `e13.headphones`; bench in E22)
 - [x] S9 `e13/headphones-page-cleanup` (owner, 17 Nov 2026; needs-owner: removes user-visible controls; owns G18–G20, G22, G24, G25; new flag `e13.headphones-page`): one target with shaping sliders, one import, optional Auto headroom (manual stays the default), drawn fit, crossfeed Custom controls, plain wording
 - [x] S10 `e13/headphone-list` (owns G23; built behind `e13.headphones-page`): a list of headphones per Playback System, each with its own correction and an optional linked device; picker with add, duplicate, rename, delete; today's profile migrates to the first entry. Auto-selection by linked device waits for E15 S6 (E13 G27)
-- [ ] S11 `e13/generic-hrtf` (owns G17): a generic HRTF generated in `core/` from a head model, native at the eight rates, the default for Virtual Speakers
-- [~] S12 `e13/headphones-compare-and-ship` (needs-owner; owns G21; after E12 S13): bypass per card, the E12 S13 before/after on headphone sessions, graduate `e13.headphones-page` (built behind `e13.headphones-page`, #707; wiring: S13 `e13/graduate` after E15 S6, G27)
+- [x] S11 `e13/generic-hrtf` (owns G17; #691): a generic HRTF generated in `core/` from a head model, native at the eight rates, the default for Virtual Speakers
+- [x] S12 `e13/headphones-compare-and-ship` (needs-owner; owns G21; after E12 S13; #692): bypass per card, the E12 S13 before/after on headphone sessions
+- [x] S13 `e13/graduate` (needs-owner): end-to-end test through production wiring; `e13.headphones-page` graduated (default on, never arms anything; removal is FC)
 
 ### E14 Upmixer
 
@@ -774,7 +775,7 @@ Owner decision, 17 Nov 2026 (pass-or-fail rule; whole-app review): every check h
 - [ ] E34 screen checks (`docs/epics/E34.md`; no hardware): every page by eye on macOS 27 with the system glass setting at clear and at tinted, in light and dark; Increase Contrast, Reduce Transparency and Reduce Motion; VoiceOver and keyboard-only use of every page; the minimum window size
 - [ ] E33 Plugins bench (S22–S25): separate-process loading with real commercial Audio Units, including one not marked sandbox-safe, at 48 and 384 kHz; live editing by ear and Revert in a real plug-in window; a stereo plug-in on a 5.1 session in both Channels modes
 - [ ] E13 bench (docs/epics/E13.md Bench checks): capture with in-ear microphones and real reseats, head-yaw sign against the renderer, same-rate compensation (G2 to G4), headphone EQ drag at 384 kHz and Apply-while-playing restore (G5, G6), 7.1.4 tail CPU at 384 kHz (G11), elevation capture with in-ear microphones (G16)
-- [ ] E13 page bench (S9–S12): generic HRTF placement by ear on two headphones (S11); switching between two list entries while playing and a linked device selecting its entry (S10); Auto headroom against a clipping test signal (S9)
+- [ ] E13 page bench (S9–S12): generic HRTF placement by ear on two headphones (S11, G30); live bypass toggle at 384 kHz and idle-disabled bypass (G32); Virtual Speakers before/after level match, decide whether to add a measured gain (G31); switching between two list entries while playing and a linked device selecting its entry (S10); Auto headroom against a clipping test signal (S9)
 - [ ] E13 G13: cost per frame of the 16-tap Kaiser sinc delay-path FIR at 384 kHz, with an R3 cost row (E13 S5; E20 budgets)
 - [ ] E13 G15: head tracking with AirPods on a 7.1.4 layout, yaw and pitch blend without comb filtering or ITD jumps through a 360° sweep (E13 S5 bench item)
 - [ ] E35 bench (`docs/epics/E35.md` Bench checks; owner, 17 Nov 2026): sound placed beyond the speakers by ear in model and measured modes; channel separation at the ears measured with in-ear microphones against the prediction; tonal change at the seat; sweet-spot width with head follow off and on; surround from two speakers on a 5.1 source; how much weaker the effect is in a lively room

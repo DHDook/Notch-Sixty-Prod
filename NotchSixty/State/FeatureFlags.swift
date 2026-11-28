@@ -519,12 +519,13 @@ final class FeatureFlags: ObservableObject {
 extension FeatureFlag {
     /// E13 S9-S12: the Headphones page clean-up (one target, one import, shaping sliders, drawn fit, Auto headroom,
     /// crossfeed Custom controls, plain wording), then the headphone list, the generated generic HRTF and compare.
-    /// Swift only; the engine never reads it. Off: the page as E13 S8 shipped it. Graduates in E13 S12; removed in
-    /// the flag-cleanup phase.
+    /// Swift only; the engine never reads it. Off: the page as E13 S8 shipped it. Graduated in E13 S13 (default on,
+    /// available, never arms anything); removed in the flag-cleanup phase.
     static let headphonesPage = FeatureFlag(
         id: "e13.headphones-page",
         title: "Headphones page clean-up",
-        epic: "E13"
+        epic: "E13",
+        graduated: true
     )
 }
 

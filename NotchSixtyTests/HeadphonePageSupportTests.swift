@@ -8,6 +8,14 @@ import XCTest
 final class HeadphonePageSupportTests: XCTestCase {
     private let flags = FeatureFlags()
 
+    /// The flag is graduated: under the nightly flags-off matrix (`NOTCHSIXTY_GRADUATED_FLAGS_OFF`) the flag-on cases
+    /// skip; `HeadphonesGraduationTests` covers the flags-off path.
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "e13.headphones-page is graduated; flag-on cases skip when graduated flags are forced off")
+    }
+
     override func tearDown() {
         flags.resetOverrides()
         super.tearDown()
@@ -161,9 +169,9 @@ final class HeadphonePageSupportTests: XCTestCase {
         }
     }
 
-    func testFlagIsRegisteredAndOff() {
+    func testFlagIsRegisteredAndGraduated() {
         XCTAssertTrue(FeatureFlag.all.contains(.headphonesPage))
-        XCTAssertFalse(FeatureFlag.headphonesPage.graduated)
+        XCTAssertTrue(FeatureFlag.headphonesPage.graduated, "graduated in E13 S13")
     }
 
     /// AGENTS.md section 13: the page with the flag on fits at 1,280 x 800 and 1,920 x 1,000.

@@ -9,6 +9,14 @@ final class HeadphoneCompareTests: XCTestCase {
     private static let rates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]
     private let flags = FeatureFlags()
 
+    /// The flag is graduated: under the nightly flags-off matrix (`NOTCHSIXTY_GRADUATED_FLAGS_OFF`) the flag-on cases
+    /// skip; `HeadphonesGraduationTests` covers the flags-off path.
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "e13.headphones-page is graduated; flag-on cases skip when graduated flags are forced off")
+    }
+
     override func tearDown() {
         flags.resetOverrides()
         super.tearDown()
@@ -151,6 +159,7 @@ final class HeadphoneCompareTests: XCTestCase {
     }
 
     func testProductionSupportIsOffWithTheFlagOffAndReportsNoEffectWhenIdle() {
+        flags.setEnabled(false, for: .headphonesPage)
         let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: []))
         let product = ProductController(audioEngine: engine)
         let support = ProfileHeadphoneCompare(profiles: product.profiles)
