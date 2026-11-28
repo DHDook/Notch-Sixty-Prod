@@ -1363,13 +1363,13 @@ extension UnifiedGraphStageParityTests {
                 if position == switchAt { _ = try handOver.apply(try cb.makeSpec()) }
                 let a = try handOver.processOffline(input: slice, frames: block)
                 let b = try fresh.processOffline(input: slice, frames: block)
-                // Past the hand-over and the new filter's length, both graphs have seen only the same input.
-                if position >= switchAt + 2 * 4_096 {
+                // Past the hand-over (a time-based crossfade, so 0.2 s at every rate), both graphs have seen only the same input.
+                if position >= switchAt + Int(rate * 0.2) {
                     for ch in 0..<2 { for i in 0..<block { worst = max(worst, abs(a[ch][i] - b[ch][i])) } }
                 }
                 position += block
             }
-            if input[0].count < switchAt + 3 * 4_096 { XCTFail("stimulus too short at \(rate)") }
+            if input[0].count < switchAt + Int(rate * 0.2) + 4 * block { XCTFail("stimulus too short at \(rate)") }
             XCTAssertLessThan(worst, 1e-3, "stale convolver audio at \(rate)")
         }
     }
