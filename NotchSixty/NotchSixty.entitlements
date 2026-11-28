@@ -7,6 +7,7 @@
 	<key>com.apple.security.application-groups</key>
 	<array>
 		<string>$(TeamIdentifierPrefix)group.n60vd</string>
+		<string>$(TeamIdentifierPrefix)group.notchsixty.shared</string>
 	</array>
 	<key>com.apple.security.device.camera</key>
 	<true/>

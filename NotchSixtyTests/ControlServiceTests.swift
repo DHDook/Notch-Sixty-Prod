@@ -5,7 +5,7 @@ import XCTest
 /// E16 S1: the control service against a recording fake host, then against the production host and a real engine.
 @MainActor
 final class ControlServiceTests: XCTestCase {
-    private final class FakeHost: ControlHost {
+    final class FakeHost: ControlHost {
         var safeLaunchActive = false
         var lifecycleState: AudioLifecycleState = .idle
         var isFollowingOutput = false
@@ -218,7 +218,7 @@ final class ControlServiceTests: XCTestCase {
 
     // MARK: Snapshot coalescing
 
-    private final class TestClock: ControlClock {
+    final class TestClock: ControlClock {
         var now = Date(timeIntervalSince1970: 1_000)
     }
 
