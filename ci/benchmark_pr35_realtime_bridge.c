@@ -6,6 +6,7 @@
 #include <time.h>
 
 #include "N60RealtimeAudioBridge.h"
+#include "bridge_graph_attach.h"
 
 #define SAMPLE_RATE 96000.0
 #define BUFFER_FRAMES 512u
@@ -89,9 +90,9 @@ static bool run_case(const char *name, bool outputVUEnabled) {
         return false;
     }
 
-    N60DSPGraphSnapshot snapshot = N60DSPGraphSnapshotMakeUnity(SAMPLE_RATE);
-    if (!N60RealtimeAudioBridgePublishDSPGraph(bridge, snapshot)) {
-        fprintf(stderr, "%s: unable to publish unity graph\n", name);
+    /* E23 K1b: the graph is the only renderer; the benchmark measures the bridge around a unity graph. */
+    if (n60AttachUnityGraph(bridge, SAMPLE_RATE, BUFFER_FRAMES) == NULL) {
+        fprintf(stderr, "%s: unable to attach unity graph\n", name);
         N60RealtimeAudioBridgeDestroy(bridge);
         return false;
     }
