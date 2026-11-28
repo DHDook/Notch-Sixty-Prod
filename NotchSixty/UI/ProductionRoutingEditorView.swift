@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 struct ProductionRoutingEditorView: View {
     var engine: AudioIOEngine
     @StateObject private var model: SpeakerRoutingEditorModel
+    @StateObject private var commissioning: SpeakerCommissioningController
     @State private var actionError: String?
     @State private var interchangeNotes: [String] = []
     @State private var pendingSafe: PendingSafeChange?
@@ -28,6 +29,7 @@ struct ProductionRoutingEditorView: View {
             context: SpeakerRoutingContext(programLanes: 2, subwoofers: 0, sampleRate: 48_000))
         Self.syncContext(model, engine: engine)
         _model = StateObject(wrappedValue: model)
+        _commissioning = StateObject(wrappedValue: SpeakerCommissioningController(host: engine))
     }
 
     /// E8 A5: the model follows the live profile, layout, bass management and device rate; it is never re-created.
@@ -46,6 +48,7 @@ struct ProductionRoutingEditorView: View {
         VStack(alignment: .leading, spacing: DesignSpacing.l.pt) {
             header
             templateCard
+            if model.context.enforceDriverRoles { commissioningCard }
             ForEach(model.configuration.speakers) { speaker in
                 speakerCard(speaker)
             }
@@ -96,6 +99,11 @@ struct ProductionRoutingEditorView: View {
         } message: { change in
             Text(change.message)
         }
+        .onChange(of: engine.lifecycleState) { _, state in
+            if state == .idle { commissioning.sessionStopped() }
+            commissioning.refresh()
+        }
+        .onChange(of: engine.speakerRoutingConfiguration) { _, _ in commissioning.refresh() }
         .onChange(of: engine.outputDeviceProfileConfiguration) { _, _ in Self.syncContext(model, engine: engine) }
         .onChange(of: engine.selectedOutputDevice) { _, _ in Self.syncContext(model, engine: engine) }
         .onChange(of: engine.bassManagementConfiguration.enabled) { _, _ in Self.syncContext(model, engine: engine) }
@@ -314,6 +322,7 @@ struct ProductionRoutingEditorView: View {
             if model.context.enforceDriverRoles {
                 roleRow(speaker: speaker, way: way)
                 protectionRow(speaker: speaker, way: way)
+                commissioningRow(way: way)
             }
             linearisationRow(way: way)
             ForEach(Array(way.eq.enumerated()), id: \.offset) { index, section in
@@ -332,6 +341,79 @@ struct ProductionRoutingEditorView: View {
                 }
             }
         }
+    }
+
+    /// E8 S14: mute, solo and Identify for one way. Reflows (`ViewThatFits`) so it never widens the page.
+    private func commissioningRow(way: RoutedWay) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { commissioningButtons(way: way) }
+            VStack(alignment: .leading, spacing: 6) { commissioningButtons(way: way) }
+        }
+    }
+
+    @ViewBuilder
+    private func commissioningButtons(way: RoutedWay) -> some View {
+        Toggle("Mute", isOn: Binding(get: { commissioning.isMuted(way.id) }, set: { _ in commissioning.toggleMute(way.id) }))
+            .toggleStyle(.button)
+        Toggle("Solo", isOn: Binding(get: { commissioning.isSoloed(way.id) }, set: { _ in commissioning.toggleSolo(way.id) }))
+            .toggleStyle(.button)
+        if commissioning.isIdentifying(way.id) {
+            Button("Stop identify") { commissioning.endIdentify() }
+        } else {
+            Button("Identify") { commissioning.identify(way.id) }
+                .disabled(engine.lifecycleState != .running || !way.isProtectedMeasurementCandidate)
+                .help(way.isProtectedMeasurementCandidate
+                    ? "Plays quiet noise inside this driver's protected band, with every other driver silent."
+                    : "Give this driver a high-pass or low-pass and switch its limiter on first.")
+        }
+        if commissioning.needsConfirmation(way.id) {
+            Label("Not identified yet", systemImage: "questionmark.circle").font(DesignType.caption.font).foregroundStyle(.orange)
+        }
+    }
+
+    /// E8 S14: the safe first start. While any way is new or changed since it was confirmed, programme audio is held at
+    /// silence; the check plays Identify on each way in turn and asks which driver sounded.
+    private var commissioningCard: some View {
+        VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
+            if commissioning.state.hasMuteOrSolo {
+                HStack {
+                    Label("Some drivers are muted or soloed.", systemImage: "speaker.slash").font(DesignType.label.font)
+                    Button("Clear mute and solo") { commissioning.clearAll() }
+                }
+            }
+            if !commissioning.unconfirmed.isEmpty {
+                Label(
+                    "Programme audio is held until each new or changed driver is identified (\(commissioning.unconfirmed.count) to go).",
+                    systemImage: "shield.lefthalf.filled").font(DesignType.label.font).foregroundStyle(.orange)
+                if let id = commissioning.checkWay {
+                    Text("Identify \(commissioning.wayName(id)) and say whether that driver sounded.").font(DesignType.label.font)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) { checkButtons(id) }
+                        VStack(alignment: .leading, spacing: 6) { checkButtons(id) }
+                    }
+                } else {
+                    Button("Start the check") { commissioning.beginCheck() }
+                        .disabled(engine.lifecycleState != .running)
+                    if engine.lifecycleState != .running {
+                        Text("Start audio first. Programme audio stays silent until the check is done.")
+                            .font(DesignType.caption.font).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if let message = commissioning.message {
+                Label(message, systemImage: "exclamationmark.triangle.fill")
+                    .font(DesignType.label.font).foregroundStyle(StatusLevel.attention.color).textSelection(.enabled)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func checkButtons(_ id: UUID) -> some View {
+        Button("Play identify") { commissioning.identify(id) }
+            .disabled(commissioning.isIdentifying(id))
+        Button("Yes, the right driver sounded") { commissioning.confirmCheckWay() }
+        Button("No, a different driver sounded", role: .destructive) { commissioning.reportWrongDriver() }
+        Button("Close") { commissioning.closeCheck() }
     }
 
     /// E8 S12: driver role, lowest safe frequency and the one-time confirmation of an inferred role.
@@ -481,6 +563,14 @@ struct ProductionRoutingEditorView: View {
         }
     }
 
+    /// E8 S14: marks an output whose way is silenced by mute, solo, Identify or the held first start.
+    private func silencedSuffix(_ output: PhysicalOutputEndpoint) -> String {
+        guard model.context.enforceDriverRoles,
+              let way = model.configuration.allWays.first(where: { $0.endpoint == output }),
+              commissioning.state.isSilenced(way.id) else { return "" }
+        return " (silent)"
+    }
+
     private var matrixCard: some View {
         GroupBox("Matrix") {
             let outputs = model.configuration.outputEndpoints
@@ -492,7 +582,7 @@ struct ProductionRoutingEditorView: View {
                         GridRow {
                             Text("")
                             ForEach(Array(outputs.enumerated()), id: \.offset) { _, output in
-                                Text("Out \(output.channelIndex + 1)").font(DesignType.caption.font)
+                                Text("Out \(output.channelIndex + 1)\(silencedSuffix(output))").font(DesignType.caption.font)
                             }
                         }
                         ForEach(Array(model.matrixCells.enumerated()), id: \.offset) { _, row in

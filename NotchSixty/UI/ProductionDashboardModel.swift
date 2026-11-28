@@ -72,6 +72,11 @@ struct DashboardInputs: Equatable {
     /// E12 S22: one read-only line per Active Acoustics feature. Empty means the card shows the Room Treatment line only.
     var acousticsStatus: [AcousticsStatusLine] = []
 
+    /// E8 S14: ways whose output or role is new since the user last confirmed the right driver sounded (programme audio is
+    /// held while any remain), and ways silenced by mute or solo. Zero with `e8.active-commissioning` off.
+    var unconfirmedWays = 0
+    var mutedOrSoloedWays = 0
+
     var lastError: String?
     var failsafeMessage: String?
     var eventsInLastDay = 0
@@ -111,6 +116,8 @@ struct DashboardHealthItem: Identifiable, Equatable {
 
 enum DashboardAttentionKind: String, Equatable {
     case engineError, waitingForDevice, activeSpeakerFailsafe, calibrationOutOfDate, sessionEvents, resumeSkipped
+    /// E8 S14 (E12 G70): the routing has ways nobody has identified yet, or ways are muted or soloed.
+    case routingUnconfirmed, waysMutedOrSoloed
 }
 
 struct DashboardAttentionItem: Identifiable, Equatable {
@@ -189,6 +196,19 @@ enum DashboardModel {
             items.append(.init(
                 kind: .engineError, text: error, buttonTitle: "See Transport",
                 destination: .init(.meters, metersPage: .transport), isWarning: true))
+        }
+        if i.unconfirmedWays > 0 {
+            let n = i.unconfirmedWays
+            items.append(.init(
+                kind: .routingUnconfirmed,
+                text: "Programme audio is held: \(n) \(n == 1 ? "driver has" : "drivers have") not been identified since the routing changed.",
+                buttonTitle: "Open Speakers", destination: .init(.speakers), isWarning: true))
+        }
+        if i.mutedOrSoloedWays > 0 {
+            let n = i.mutedOrSoloedWays
+            items.append(.init(
+                kind: .waysMutedOrSoloed, text: "\(n) \(n == 1 ? "driver is" : "drivers are") silenced by mute or solo.",
+                buttonTitle: "Open Speakers", destination: .init(.speakers), isWarning: false))
         }
         if let reason = i.calibrationOutOfDate {
             items.append(.init(
