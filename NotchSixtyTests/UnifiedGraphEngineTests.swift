@@ -262,7 +262,7 @@ final class UnifiedGraphEngineTests: XCTestCase {
             let host = try UnifiedGraphHost(spec: try configuration.makeSpec())
             let tone = sine(1_000, rate: rate, frames: 4_096, amplitude: 0.5)
             _ = try host.processOffline(input: [tone, tone], frames: 4_096)
-            var diagnostics = N60RenderKernelDiagnostics()
+            var diagnostics = N60StereoBridgeDiagnostics()
             diagnostics.latencyFrames = 12_345
             diagnostics.inputMeter.peakLeft = 9
             host.overlayStereoReadbacks(&diagnostics, latencyFrames: 77, includeOutput: true)
@@ -300,7 +300,7 @@ final class UnifiedGraphEngineTests: XCTestCase {
                 _ = try host.processOffline(input: [chunk, chunk], frames: 512)
                 block += 512
             }
-            var diagnostics = N60RenderKernelDiagnostics()
+            var diagnostics = N60StereoBridgeDiagnostics()
             host.overlayStereoReadbacks(&diagnostics, latencyFrames: 0, includeOutput: true)
             XCTAssertGreaterThan(diagnostics.inputMeter.overRangeSamples, 0, "over-range rate \(rate)")
             XCTAssertGreaterThan(diagnostics.compressorGainReductionDB, 1, "compressor GR rate \(rate)")
@@ -311,7 +311,7 @@ final class UnifiedGraphEngineTests: XCTestCase {
             // Reads reset: with silence in, the next reading is back at rest.
             let silence = [Float](repeating: 0, count: 512)
             _ = try host.processOffline(input: [silence, silence], frames: 512)
-            var rest = N60RenderKernelDiagnostics()
+            var rest = N60StereoBridgeDiagnostics()
             host.overlayStereoReadbacks(&rest, latencyFrames: 0, includeOutput: true)
             XCTAssertEqual(rest.inputMeter.overRangeSamples, 0, "reset rate \(rate)")
             // The diagnostics record carries the same values for any session type.
@@ -417,7 +417,7 @@ final class UnifiedGraphEngineTests: XCTestCase {
             readers.enter()
             DispatchQueue.global().async {
                 repeat {
-                    var d = N60RenderKernelDiagnostics()
+                    var d = N60StereoBridgeDiagnostics()
                     host.overlayStereoReadbacks(&d, latencyFrames: 0, includeOutput: true)
                     total.add(d.inputMeter.overRangeSamples)
                     _ = host.dynamicsReadings()
@@ -429,7 +429,7 @@ final class UnifiedGraphEngineTests: XCTestCase {
         for _ in 0..<blocks { _ = try host.processOffline(input: [clipped, clipped], frames: 512) }
         renderDone.set()
         readers.wait()
-        var last = N60RenderKernelDiagnostics()
+        var last = N60StereoBridgeDiagnostics()
         host.overlayStereoReadbacks(&last, latencyFrames: 0, includeOutput: true)
         total.add(last.inputMeter.overRangeSamples)
         // Two lanes of 512 clipped samples per block.
@@ -518,10 +518,10 @@ final class UnifiedGraphEngineTests: XCTestCase {
 }
 
 
-/// E6 S8b2a: each newly eligible kernel stage renders through libn60core the way the kernel
-/// renders it, at every standard rate. Since E23 T1b the reference is the frozen corpus
-/// (`Fixtures/E23Corpus/stage-parity.json`, see `E23Corpus`): the translated graph's output is
-/// compared with a record that was written in a run where it agreed with a real `N60RenderKernel`.
+/// E6 S8b2a: each stage renders through libn60core the way the retired render kernel rendered it, at every standard
+/// rate. The reference is the frozen corpus (`Fixtures/E23Corpus/stage-parity.json`, see `E23Corpus`): the translated
+/// graph's output is compared with a record that was written in a run where it agreed with the kernel. The kernel is
+/// deleted (E23 K2), so a record changes only by a deliberate DSP change.
 final class UnifiedGraphStageParityTests: XCTestCase {
     private static let rates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]
     /// Latency of the host the last `graphRender` built, recorded with each frozen corpus entry.
@@ -531,17 +531,14 @@ final class UnifiedGraphStageParityTests: XCTestCase {
 
     override func setUp() { E23Corpus.beginTest() }
 
-    /// E23 T1b: checks the graph's `output` against the frozen corpus (E23Corpus.swift); when the corpus is being written,
-    /// also renders the kernel and runs `parity` (the test's original kernel assertions) on the pair.
+    /// Checks the graph's `output` against the frozen corpus (E23Corpus.swift).
     private func corpus(
-        _ label: String, rate: Double, snapshot: N60DSPGraphSnapshot, input: [[Float]], output: [[Float]],
-        programs: [E23KernelProgram] = [], test: String = #function,
-        file: StaticString = #filePath, line: UInt = #line,
-        parity: ([[Float]], [[Float]]) throws -> Void
+        _ label: String, rate: Double, output: [[Float]], test: String = #function,
+        file: StaticString = #filePath, line: UInt = #line
     ) throws {
         try E23Corpus.check(
-            group: "stage-parity", test: test, label: label, rate: rate, snapshot: snapshot, programs: programs,
-            input: input, output: output, latency: lastLatency, kernelParity: parity, file: file, line: line)
+            group: "stage-parity", test: test, label: label, rate: rate, output: output, latency: lastLatency,
+            file: file, line: line)
     }
 
     private func tone(_ hz: Double, rate: Double, frames: Int, amplitude: Float) -> [Float] {
@@ -581,31 +578,14 @@ final class UnifiedGraphStageParityTests: XCTestCase {
         sqrt(x.reduce(0.0) { $0 + Double($1) * Double($1) } / Double(max(x.count, 1)))
     }
 
-    /// The graph's output is checked against the frozen corpus. The kernel assertions below (final quarter: sample-wise
-    /// difference for linear stages, RMS ratio for dynamics) run only when the corpus is written.
+    /// The graph's output is checked against the frozen corpus.
     private func assertParity(
-        _ snapshot: N60DSPGraphSnapshot, rate: Double, sampleWise: Bool = true,
-        amplitude: Float = 0.25, tolerance: Double = 0.01, _ label: String, test: String = #function,
+        _ snapshot: N60DSPGraphSnapshot, rate: Double, amplitude: Float = 0.25, _ label: String, test: String = #function,
         file: StaticString = #filePath, line: UInt = #line
     ) throws {
         let input = stimulus(rate: rate, amplitude: amplitude)
         let candidate = try graphRender(snapshot, input, rate: rate)
-        try corpus(label, rate: rate, snapshot: snapshot, input: input, output: candidate, test: test, file: file, line: line) { reference, candidate in
-            let start = input[0].count * 3 / 4
-            for lane in 0..<2 {
-                let ref = reference[lane][start...]
-                let got = candidate[lane][start...]
-                if sampleWise {
-                    var worst: Float = 0
-                    for (a, b) in zip(ref, got) { worst = max(worst, abs(a - b)) }
-                    XCTAssertLessThan(Double(worst), tolerance * max(self.rms(ref) * 4, 0.05), "\(label) lane \(lane) rate \(rate)")
-                } else {
-                    let expected = self.rms(ref)
-                    XCTAssertEqual(self.rms(got), expected, accuracy: max(expected * tolerance, 1e-5),
-                                   "\(label) lane \(lane) rate \(rate)")
-                }
-            }
-        }
+        try corpus(label, rate: rate, output: candidate, test: test, file: file, line: line)
     }
 
     func testMidSideEQMatchesTheKernelAtEveryRate() throws {
@@ -685,7 +665,7 @@ final class UnifiedGraphStageParityTests: XCTestCase {
                 var s = N60DSPGraphSnapshotMakeUnity(rate)
                 XCTAssertTrue(N60CrossoverSnapshotMake(rate, 90, topology, mode, 0.7, invert, true, &s.crossover))
                 XCTAssertTrue(N60CrossoverSnapshotSetSubPhaseAlignment(rate, 70, 0.8, align, &s.crossover))
-                try assertParity(s, rate: rate, tolerance: 0.002, "crossover \(topology.rawValue) \(mode.rawValue)")
+                try assertParity(s, rate: rate, "crossover \(topology.rawValue) \(mode.rawValue)")
             }
         }
     }
@@ -708,7 +688,7 @@ final class UnifiedGraphStageParityTests: XCTestCase {
                 XCTAssertTrue(N60CrossoverSnapshotMake(rate, 90, topology, mode, 0.7, invert, true, &s.crossover))
                 XCTAssertTrue(N60CrossoverSnapshotSetSubPhaseAlignment(rate, 70, 0.8, align, &s.crossover))
                 s.auditionMode = N60AuditionModeDelta
-                try assertParity(s, rate: rate, tolerance: 0.002,
+                try assertParity(s, rate: rate,
                                  "delta with crossover \(topology.rawValue) \(mode.rawValue)")
             }
         }
@@ -720,14 +700,14 @@ final class UnifiedGraphStageParityTests: XCTestCase {
             for curve in [N60ClipperCurveQuadratic, N60ClipperCurveCubic, N60ClipperCurveSine, N60ClipperCurveAsymmetricTube] {
                 var s = N60DSPGraphSnapshotMakeUnity(rate)
                 XCTAssertTrue(N60ProtectionSnapshotSetSoftClipperAdvanced(&s.protection, true, 6, -2, 0.5, curve, true, 1.0))
-                try assertParity(s, rate: rate, amplitude: 0.6, tolerance: 0.01, "clipper curve \(curve.rawValue)")
+                try assertParity(s, rate: rate, amplitude: 0.6, "clipper curve \(curve.rawValue)")
                 XCTAssertTrue(N60ProtectionSnapshotSetLimiterAdvanced(&s.protection, true, -3, 1, 80, 2, false))
-                try assertParity(s, rate: rate, amplitude: 0.6, tolerance: 0.01, "clipper and limiter \(curve.rawValue)")
+                try assertParity(s, rate: rate, amplitude: 0.6, "clipper and limiter \(curve.rawValue)")
             }
             var s = N60DSPGraphSnapshotMakeUnity(rate)
             XCTAssertTrue(N60ProtectionSnapshotSetLimiterAdvanced(&s.protection, true, -3, 1, 80, 2, true))
             XCTAssertTrue(N60ProtectionSnapshotSetGainRider(&s.protection, true, 2, 6, N60GainRiderSpeedFast))
-            try assertParity(s, rate: rate, sampleWise: false, amplitude: 0.9, tolerance: 0.05, "gain rider")
+            try assertParity(s, rate: rate, amplitude: 0.9, "gain rider")
         }
     }
 
@@ -760,10 +740,10 @@ final class UnifiedGraphStageParityTests: XCTestCase {
             var s = N60DSPGraphSnapshotMakeUnity(rate)
             XCTAssertTrue(N60DynamicsSnapshotSetCompressorAdvanced(
                 &s.dynamics, rate, true, -24, 3, 6, 8, 120, 2, N60CompressorTopologyFeedForward, false, 80))
-            try assertParity(s, rate: rate, sampleWise: false, tolerance: 0.05, "compressor")
+            try assertParity(s, rate: rate, "compressor")
             XCTAssertTrue(N60DynamicsSnapshotSetCompressorAdvanced(
                 &s.dynamics, rate, true, -18, 2, 0, 3, 60, 0, N60CompressorTopologyFeedBack, true, 0))
-            try assertParity(s, rate: rate, sampleWise: false, tolerance: 0.05, "feedback compressor")
+            try assertParity(s, rate: rate, "feedback compressor")
         }
     }
 
@@ -771,7 +751,7 @@ final class UnifiedGraphStageParityTests: XCTestCase {
         for rate in Self.rates {
             var s = N60DSPGraphSnapshotMakeUnity(rate)
             XCTAssertTrue(N60DynamicsSnapshotSetExpander(&s.dynamics, rate, true, -26, 2, -30, 2, 80))
-            try assertParity(s, rate: rate, sampleWise: false, amplitude: 0.04, tolerance: 0.05, "expander")
+            try assertParity(s, rate: rate, amplitude: 0.04, "expander")
         }
     }
 
@@ -781,8 +761,8 @@ final class UnifiedGraphStageParityTests: XCTestCase {
             XCTAssertTrue(N60DynamicsSnapshotSetPauseGate(&s.dynamics, rate, true, -50, 20, 2, 10, 6))
             s.masterGainLinear = 0.5
             // Loud passes, quiet is gated away; both must agree with the kernel.
-            try assertParity(s, rate: rate, sampleWise: false, amplitude: 0.25, "pause gate open")
-            try assertParity(s, rate: rate, sampleWise: false, amplitude: 0.001, tolerance: 0.2, "pause gate closed")
+            try assertParity(s, rate: rate, amplitude: 0.25, "pause gate open")
+            try assertParity(s, rate: rate, amplitude: 0.001, "pause gate closed")
         }
     }
 
@@ -843,7 +823,7 @@ final class UnifiedGraphStageParityTests: XCTestCase {
     func testDynamicEQMatchesTheKernelAtEveryRate() throws {
         for rate in Self.rates {
             var s = dynamicEQSnapshot(rate: rate)
-            try assertParity(s, rate: rate, tolerance: 0.02, "linked dynamic EQ")
+            try assertParity(s, rate: rate, "linked dynamic EQ")
             // Per-channel detectors, the same band set on both channels.
             s = dynamicEQSnapshot(rate: rate, domain: N60DynamicEQDomainDualMono)
             withUnsafeMutablePointer(to: &s.dynamics.dynamicEQ) { q in
@@ -858,7 +838,7 @@ final class UnifiedGraphStageParityTests: XCTestCase {
                 }
                 q.pointee.secondaryBandCount = 3
             }
-            try assertParity(s, rate: rate, tolerance: 0.02, "dual-mono dynamic EQ")
+            try assertParity(s, rate: rate, "dual-mono dynamic EQ")
         }
     }
 
@@ -869,7 +849,7 @@ final class UnifiedGraphStageParityTests: XCTestCase {
                 &s, 0, UInt8(N60_EQ_CHANNEL_STEREO), N60BiquadFilterTypePeaking, 2_500, 4, 1.0, true))
             XCTAssertTrue(N60DynamicsSnapshotSetCompressorAdvanced(
                 &s.dynamics, rate, true, -24, 3, 6, 8, 120, 2, N60CompressorTopologyFeedForward, false, 80))
-            try assertParity(s, rate: rate, sampleWise: false, tolerance: 0.05, "dynamic EQ, EQ and compressor")
+            try assertParity(s, rate: rate, "dynamic EQ, EQ and compressor")
         }
     }
 
@@ -930,13 +910,7 @@ final class UnifiedGraphStageParityTests: XCTestCase {
                 XCTAssertLessThan(rms(candidate[lane][start...]), rms(input[lane][start...]) * 0.999,
                                   "the denoiser should be removing something at \(rate)")
             }
-            try corpus("denoiser", rate: rate, snapshot: s, input: input, output: candidate) { reference, candidate in
-                for lane in 0..<2 {
-                    let expected = self.rms(reference[lane][start...])
-                    XCTAssertEqual(self.rms(candidate[lane][start...]), expected, accuracy: expected * 0.05,
-                                   "denoiser lane \(lane) rate \(rate)")
-                }
-            }
+            try corpus("denoiser", rate: rate, output: candidate)
         }
     }
 
@@ -954,14 +928,7 @@ final class UnifiedGraphStageParityTests: XCTestCase {
                 &s.dynamics, rate, true, tuning, quality, 0.9, -45, protected, 0, 400, revision, command))
             let input = noisyStimulus(rate: rate, seconds: 4)
             let candidate = try graphRender(s, input, rate: rate)
-            let start = input[0].count * 3 / 4
-            try corpus("denoiser \(tuning) \(quality)", rate: rate, snapshot: s, input: input, output: candidate) { reference, candidate in
-                for lane in 0..<2 {
-                    let expected = self.rms(reference[lane][start...])
-                    XCTAssertEqual(self.rms(candidate[lane][start...]), expected, accuracy: expected * 0.05,
-                                   "denoiser \(tuning) \(quality) lane \(lane)")
-                }
-            }
+            try corpus("denoiser \(tuning) \(quality)", rate: rate, output: candidate)
         }
     }
 
@@ -976,13 +943,7 @@ final class UnifiedGraphStageParityTests: XCTestCase {
         XCTAssertTrue(N60DynamicsSnapshotSetExpander(&s.dynamics, rate, true, -60, 2, -20, 2, 80))
         let input = noisyStimulus(rate: rate, seconds: 3)
         let candidate = try graphRender(s, input, rate: rate)
-        let start = input[0].count * 3 / 4
-        try corpus("denoiser, EQ and expander", rate: rate, snapshot: s, input: input, output: candidate) { reference, candidate in
-            for lane in 0..<2 {
-                let expected = self.rms(reference[lane][start...])
-                XCTAssertEqual(self.rms(candidate[lane][start...]), expected, accuracy: expected * 0.06, "lane \(lane)")
-            }
-        }
+        try corpus("denoiser, EQ and expander", rate: rate, output: candidate)
     }
 
     func testUnrepresentableDenoiserKeepsTheKernel() {
@@ -1017,14 +978,7 @@ final class UnifiedGraphStageParityTests: XCTestCase {
                 0.9, -50, false, 0, 150, 1, N60DenoiserProfileCommandCapture))
             let input = noisyStimulus(rate: rate, seconds: 3.0)
             let candidate = try graphRender(s, input, rate: rate)
-            let start = input[0].count * 3 / 4
-            try corpus("captured profile", rate: rate, snapshot: s, input: input, output: candidate) { reference, candidate in
-                for lane in 0..<2 {
-                    let expected = self.rms(reference[lane][start...])
-                    XCTAssertEqual(self.rms(candidate[lane][start...]), expected, accuracy: max(expected * 0.05, 2e-5),
-                                   "captured profile lane \(lane) rate \(rate)")
-                }
-            }
+            try corpus("captured profile", rate: rate, output: candidate)
         }
     }
 
@@ -1112,16 +1066,6 @@ extension UnifiedGraphStageParityTests {
 
     private func firRate(_ rate: Double) -> Int { Int(rate * 0.4) / 512 * 512 }
 
-    private func checkParity(_ ref: [[Float]], _ got: [[Float]], tolerance: Double, _ label: String) {
-        let start = ref[0].count * 3 / 4
-        for lane in 0..<2 {
-            let a = ref[lane][start...], b = got[lane][start...]
-            var worst: Float = 0
-            for (x, y) in zip(a, b) { worst = max(worst, abs(x - y)) }
-            XCTAssertLessThan(Double(worst), tolerance * max(rms(a) * 4, 0.05), "\(label) lane \(lane)")
-        }
-    }
-
     private func firCase(
         rate: Double, kind: UnifiedGraphProgramKind, stereoTaps: Bool, tapCount: Int, declared: UInt32,
         order: UnifiedGraphOrderPolicy = .canonical,
@@ -1153,11 +1097,7 @@ extension UnifiedGraphStageParityTests {
             got[0] += r[0]; got[1] += r[1]
             position += 512
         }
-        try corpus(label, rate: rate, snapshot: s, input: input, output: got,
-                   programs: [E23KernelProgram(kind: kind, left: left, right: right, declared: declared)],
-                   test: test, file: file, line: line) { ref, got in
-            self.checkParity(ref, got, tolerance: 0.02, "\(label) rate \(rate)")
-        }
+        try corpus(label, rate: rate, output: got, test: test, file: file, line: line)
     }
 
     func testProgramFIRMatchesTheKernelAtEveryRate() throws {

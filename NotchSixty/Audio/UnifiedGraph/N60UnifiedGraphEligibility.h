@@ -11,7 +11,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "../Realtime/N60RenderKernel.h"
+#include "N60StereoConfigSnapshot.h"
 
 #ifdef __cplusplus
 extern "C" {

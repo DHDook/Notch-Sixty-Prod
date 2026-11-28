@@ -1,16 +1,16 @@
 import XCTest
 @testable import NotchSixty
 
-/// E23 T1b: the frozen corpus. Until the render kernel is deleted (E23 K2) it was the independent reference for the
-/// multi-stage parity tests. Each case now compares the graph's output with a record checked in under
+/// E23 T1b: the frozen corpus. Until the render kernel was deleted (E23 K2) it was the independent reference for the
+/// multi-stage parity tests. Each case compares the graph's output with a record checked in under
 /// `NotchSixtyTests/Fixtures/E23Corpus/`: the latency in frames, 64 block RMS values (dB), the peak (dB) and the first 64
 /// samples after the latency, per lane (design note 4; the sample count is the T2 cut, G26). A record is compared within
 /// 0.01 dB block RMS and 1e-5 absolute per sample (owner, Q3).
 ///
-/// A record is written only by a Debug run with `N60_E23_WRITE_CORPUS=1`. That run renders the kernel as well
-/// (`E23KernelReference`), runs the test's own kernel-parity assertions on the pair, and only then stores the graph's output,
-/// so a record is always one that agreed with the kernel at the test's original tolerance. After K2 a record can no longer
-/// be regenerated against the kernel; changing one is then a deliberate DSP change with a cited reason.
+/// Every record was written in a run where the graph agreed with the render kernel at the test's original tolerance.
+/// The kernel is deleted (E23 K2, G27), so a record can no longer be regenerated against it: a Debug run with
+/// `N60_E23_WRITE_CORPUS=1` stores the graph's own output, which is a deliberate DSP change that needs a cited reason in
+/// the PR.
 /// `N60_E23_CORPUS_OUT` names the directory to write to (default: the checked-in fixtures directory).
 enum E23Corpus {
     static let blockCount = 64
@@ -157,24 +157,20 @@ enum E23Corpus {
 
     // MARK: Check
 
-    /// Compares the graph's `output` with the frozen record. When writing, renders the kernel from `snapshot`, `programs`
-    /// and `input` too, calls `kernelParity(kernel, graph)` (the test's original assertions) and stores the record.
+    /// Compares the graph's `output` with the frozen record. With `N60_E23_WRITE_CORPUS=1` it stores the output instead.
     static func check(
         group: String, test: String, label: String, rate: Double,
-        snapshot: N60DSPGraphSnapshot, programs: [E23KernelProgram] = [], input: [[Float]],
-        output: [[Float]], latency: Int, kernelParity: ([[Float]], [[Float]]) throws -> Void,
+        output: [[Float]], latency: Int,
         file: StaticString = #filePath, line: UInt = #line
     ) throws {
         let key = uniqueKey("\(test)/\(label)/\(Int(rate))")
         let got = summarise(output, latency: latency)
         if isWriting {
-            let kernel = try E23KernelReference.render(snapshot, programs: programs, input: input)
-            try kernelParity(kernel, output)
             try store(group, key: key, got)
             return
         }
         guard let expected = records(group, forWriting: false)[key] else {
-            XCTFail("no frozen corpus record '\(key)' in \(group).json; regenerate with N60_E23_WRITE_CORPUS=1", file: file, line: line)
+            XCTFail("no frozen corpus record '\(key)' in \(group).json; a new record is a deliberate DSP change (N60_E23_WRITE_CORPUS=1)", file: file, line: line)
             return
         }
         let diffs = differences(expected: expected, got: got)

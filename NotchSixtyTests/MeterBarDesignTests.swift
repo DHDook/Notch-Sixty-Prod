@@ -174,7 +174,7 @@ final class MeterBarDesignTests: XCTestCase {
     func testGainReductionSourcesCoverBandsFourAndFive() {
         XCTAssertTrue(GainReductionSource.allCases.contains(.multibandBand4))
         XCTAssertTrue(GainReductionSource.allCases.contains(.multibandBand5))
-        var raw = N60RenderKernelDiagnostics()
+        var raw = N60StereoBridgeDiagnostics()
         raw.multibandBand4GainReductionDB = 4.5
         raw.multibandBand5GainReductionDB = 7.5
         let channels = GainReductionSource.channels(from: RenderKernelDiagnostics(raw))

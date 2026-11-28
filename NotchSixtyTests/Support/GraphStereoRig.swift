@@ -123,7 +123,7 @@ final class GraphStereoRig {
         var snapshot: N60DSPGraphSnapshot
         var latencyFrames: UInt32
         /// The graph's hum-detector readback (the bridge's stereo readback type; K2 renames it).
-        var readback = N60RenderKernelDiagnostics()
+        var readback = N60StereoBridgeDiagnostics()
         var mainsDetectedFrequencyHz: Float { readback.mainsDetectedFrequencyHz }
         var mainsDetectionConfidence: Float { readback.mainsDetectionConfidence }
         var denoiserLatencyFrames: UInt32 { latencyFrames }

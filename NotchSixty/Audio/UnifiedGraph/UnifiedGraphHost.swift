@@ -601,7 +601,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
     /// true-peak guard flag from the graph (ABI v8). Peaks, over-range counts and the max gain
     /// reduction are read-and-reset in the core. One locked pass; control plane.
     func overlayStereoReadbacks(
-        _ diagnostics: inout N60RenderKernelDiagnostics,
+        _ diagnostics: inout N60StereoBridgeDiagnostics,
         latencyFrames: UInt32,
         includeOutput: Bool
     ) {

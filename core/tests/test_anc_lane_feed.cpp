@@ -418,6 +418,14 @@ int main() {
                   "reference index %llu vs rendered %llu at %.0f",
                   static_cast<unsigned long long>(N60AncLaneFeedReferenceOutputIndex(r.feed)),
                   static_cast<unsigned long long>(N60AncLaneFeedGetStatus(r.feed).renderedFrames), rate);
+            {
+                const uint64_t idx = N60AncLaneFeedReferenceOutputIndex(r.feed);
+                const uint32_t ahead = N60AncLaneFeedReferenceAheadFrames(r.feed);
+                CHECK(ahead == static_cast<uint32_t>(pushed > idx ? pushed - idx : 0u),
+                      "reference ahead %u vs pushed-index %llu at %.0f", ahead,
+                      static_cast<unsigned long long>(pushed - idx), rate);
+                (void)N60AncLaneFeedFeedForwardEchoStatus(r.feed);
+            }
             N60AncLaneFeedReleaseLease(r.feed);
             runFrames(r, static_cast<uint64_t>(rate * 0.1));
             for (int i = 0; i < 3; ++i) { pump(); block(r); }

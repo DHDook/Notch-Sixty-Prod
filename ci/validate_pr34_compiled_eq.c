@@ -3,7 +3,7 @@
 #include <stdlib.h>
 
 #include "n60/biquad.h"
-#include "../NotchSixty/Audio/Realtime/N60RenderKernel.h"
+#include "../NotchSixty/Audio/UnifiedGraph/N60StereoConfigSnapshot.h"
 
 static void require_true(int condition, const char *message) {
     if (!condition) {

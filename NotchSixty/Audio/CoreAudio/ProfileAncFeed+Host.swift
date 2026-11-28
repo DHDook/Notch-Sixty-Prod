@@ -64,6 +64,8 @@ extension ProfileAncFeed {
         status.attached = true
         status.filter = N60AncLaneFeedFeedForwardStatus(pointer)
         status.outputIndex = N60AncLaneFeedReferenceOutputIndex(pointer)
+        status.referenceAheadFrames = N60AncLaneFeedReferenceAheadFrames(pointer)
+        status.echo = N60AncLaneFeedFeedForwardEchoStatus(pointer)
         status.referenceUnderruns = N60AncLaneFeedGetStatus(pointer).referenceUnderruns
         return status
     }
