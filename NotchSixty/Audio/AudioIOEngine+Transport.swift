@@ -160,6 +160,7 @@ extension AudioIOEngine {
 
     func buildRoutedTransport(output: AudioOutputDevice, routing: SpeakerRoutingConfiguration) throws {
         try validateSpeakerRoutingActivation(routing)
+        prepareCommissioningForStart(routing: routing, deviceUID: output.uid)
         try validateLiveNChannelActivation()
         try requireNoCrossoverAudition(bassManagementConfiguration)
         if stagedRoomTreatment != nil {

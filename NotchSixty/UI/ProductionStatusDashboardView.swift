@@ -75,6 +75,13 @@ extension DashboardInputs {
         if let routing = engine.speakerRoutingConfiguration, routing.enabled {
             i.routing = DashboardRouting(speakers: routing.speakers.count, ways: routing.speakers.reduce(0) { $0 + $1.ways.count })
         }
+        if engine.commissioningAvailable, let routing = engine.speakerRoutingConfiguration {
+            i.unconfirmedWays = engine.unconfirmedCommissioningWays(deviceUID: nil).count
+            var userSilence = engine.commissioningState
+            userSilence.identifying = nil
+            userSilence.holdProgramme = false
+            i.mutedOrSoloedWays = userSilence.hasMuteOrSolo ? routing.allWays.filter { userSilence.isSilenced($0.id) }.count : 0
+        }
         i.systemName = engine.outputDeviceProfileConfiguration?.systemDisplayName
             ?? (engine.headphoneDeviceProfileConfiguration?.enabled == true ? "Headphones" : "Stereo")
         let bass = engine.bassManagementConfiguration

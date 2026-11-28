@@ -17,6 +17,11 @@ final class TransportSessionState {
     private(set) var lifetimeArchivedCounters = AudioTransportCounters()
     private(set) var processingSessionArchivedCounters = AudioTransportCounters()
     private(set) var speakerRoutingConfiguration: SpeakerRoutingConfiguration?
+    /// E8 S14: mute, solo, Identify and the held first start for the routed session. Session only; never persisted.
+    private(set) var commissioning = SpeakerCommissioningState()
+    /// E8 S14: the user's "right driver" answers, per way and device UID (loaded on first use).
+    private(set) var commissioningConfirmations: SpeakerCommissioningConfirmations?
+    @ObservationIgnored var commissioningConfirmationStore = SpeakerCommissioningConfirmationStore()
     /// The HRTF asset the running binaural graph renders.
     private(set) var renderedBinauralProfile: BinauralProfileReference?
     /// Arm token for live treatment targets; advances on every teardown and every disarm.
@@ -28,6 +33,8 @@ final class TransportSessionState {
     func setHeadTrackingRuntimeStatus(_ value: HeadTrackingRuntimeStatus) { headTrackingRuntimeStatus = value }
     func setFoldMatrixInUse(_ value: FoldDownMatrix?) { foldMatrixInUse = value }
     func setSpeakerRoutingConfiguration(_ value: SpeakerRoutingConfiguration?) { speakerRoutingConfiguration = value }
+    func setCommissioning(_ value: SpeakerCommissioningState) { commissioning = value }
+    func setCommissioningConfirmations(_ value: SpeakerCommissioningConfirmations) { commissioningConfirmations = value }
     func setRenderedBinauralProfile(_ value: BinauralProfileReference?) { renderedBinauralProfile = value }
     func advanceLiveTreatmentGeneration() { liveTreatmentGeneration &+= 1 }
 

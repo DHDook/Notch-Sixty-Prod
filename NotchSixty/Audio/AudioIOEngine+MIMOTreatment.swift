@@ -116,6 +116,8 @@ extension AudioIOEngine {
     func compileRoutedAttachingTreatment(
         _ routing: SpeakerRoutingConfiguration, onto base: UnifiedGraphConfiguration
     ) throws -> UnifiedGraphConfiguration {
+        // E8 S14: mute, solo, Identify and the held first start are an overlay on the compiled copy; the stored routing is untouched.
+        let routing = commissioningOverlay(of: routing)
         do {
             var configuration = try SpeakerRoutingCompiler.compile(routing, onto: base)
             attachStagedMIMOTreatment(to: &configuration)
