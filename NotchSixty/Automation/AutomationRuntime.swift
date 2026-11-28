@@ -9,6 +9,8 @@ final class AutomationRuntime {
 
     private(set) var service: ControlService?
     private(set) var navigation: ProductionNavigation?
+    /// E16 S3: keeps the widget state writer alive for the life of the app.
+    var widgetState: WidgetStatePublisher?
 
     func install(service: ControlService, navigation: ProductionNavigation?) {
         self.service = service

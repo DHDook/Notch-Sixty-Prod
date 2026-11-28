@@ -102,6 +102,8 @@ struct NotchSixtyApp: App {
         _preferences = StateObject(wrappedValue: preferences)
         // E16 S2: the media-key monitor and hotkeys; the monitor moved out of the engine. Skipped while hosting tests.
         if !ProductProcessEnvironment.isHostingTests {
+            // E16 S3: the widget state file and the widget intents' route into the control service.
+            AutomationRuntime.shared.startWidgetState(service: service)
             controller.installAutomationInputs(service: service) { [weak preferences, weak controller] in
                 guard let preferences, let controller else { return }
                 preferences.showMediaKeyLevel(of: controller.audioEngine)

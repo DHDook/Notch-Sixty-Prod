@@ -45,29 +45,4 @@ enum ControlRefusal {
     }
 }
 
-/// The state every surface reads. Versioned so the widget file and the API can evolve additively.
-struct ControlStateSnapshot: Codable, Equatable, Sendable {
-    static let currentVersion = 1
-
-    struct Named: Codable, Equatable, Sendable {
-        var id: UUID
-        var name: String
-    }
-
-    var version = ControlStateSnapshot.currentVersion
-    var processing: Bool
-    var bypassed: Bool
-    var roomCorrection: Bool
-    /// 0...1 on the same scale as the volume slider.
-    var volumeLevel: Double
-    var muted: Bool
-    /// How volume reaches the output: "softwareDSP" or "device".
-    var controlMode: String
-    var outputName: String?
-    var outputUID: String?
-    var system: Named?
-    var preset: Named?
-    /// Read-only text. No command arms either feature.
-    var quietZoneStatus: String
-    var roomTreatmentStatus: String
-}
+// `ControlStateSnapshot` lives in `NotchSixtyShared/WidgetSharedState.swift`: the widget extension compiles the same type.
