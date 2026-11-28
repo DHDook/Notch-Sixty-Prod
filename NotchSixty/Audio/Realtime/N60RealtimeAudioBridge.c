@@ -82,100 +82,33 @@ _Static_assert((int)N60_SPLITTER_BUS_LEFT_LOW == (int)N60SpeakerOutputBusLeftLow
 _Static_assert((int)N60_SPLITTER_BUS_RIGHT_HIGH == (int)N60SpeakerOutputBusRightHigh, "splitter high bus");
 
 
-// E6 S8b2c: capacity of each latency-alignment delay ring (power of two). The applied
-// alignment is clamped to the warm-up length (rings must be full of live data when a fade
-// starts) and to N60_ALIGN_RING_FRAMES - 2 (linear-interpolated read).
-#define N60_ALIGN_RING_FRAMES 16384u
-#define N60_ALIGN_RING_MASK (N60_ALIGN_RING_FRAMES - 1u)
-
-// E6 S8: an alternate render path through libn60core. The attachment is built and freed
-// on the control thread only; the audio callback loads the pointer (acquire) and calls
-// n60_graph_process on planar scratch whose lifetime the callback does not own.
-// The attachment (and its scratch) is allocated once on first attach and lives until the
-// bridge is destroyed, so the callback can never touch freed memory.
-//
-// E6 S8b: the control thread only states a wish (`wantGraph`); the callback owns the
-// hand-over. The side that is taking over is first run cold-to-warm on the live input for
-// `warmFrames` with its output discarded, then crossfaded in over `fadeFrames` while the
-// other side keeps running, so neither attach nor detach steps or restarts from stale
-// state. The kernel is cold-started (N60RenderKernelColdStart) before it takes over; the
-// graph keeps its state but is warmed the same way because it was not processed meanwhile.
-// E6 S8d: the spectral-denoiser noise profile is the one thing that is not discarded or left stale at a
-// hand-over: it is copied from the side that was rendering to the side that takes over.
+// E6 S8 / E23 K1b: the unified graph (libn60core) is the only renderer. The attachment is built and freed on the
+// control thread only; the audio callback loads the pointer (acquire) and calls n60_graph_process on planar scratch
+// whose lifetime the callback does not own. The attachment (and its scratch) is allocated once on first attach and
+// lives until the bridge is destroyed, so the callback can never touch freed memory. There is no kernel to hand over
+// from or to: a graph that was not processed since it was last idle restarts its FIR history (invalidate, O(1)).
 #define N60_UNIFIED_GRAPH_MAX_LANES 8u
 
 typedef struct N60UnifiedGraphAttachment {
     _Atomic(n60_graph *) graph;
     _Atomic bool wantGraph;
-    _Atomic uint32_t publishedMixBits;  // callback -> control, for diagnostics and tests
+    _Atomic bool publishedRunning;  // callback -> control, for diagnostics and tests
     float *scratch;       // 2 * lanes * maxFrames floats: planar in (`lanes`) then planar out (`lanes`)
     // E6 S12h part 2b: the graph's lane count (2, or 5 with the stereo Quiet Zone feed's appended lanes). Fixed by the
     // first attach. Input lanes past 1 stay zero; the output is read from lanes 0 and 1.
     uint32_t lanes;
-    // E6 S12h part 2b: true while the graph carries live anti-noise. A hand-over then switches in one frame after the
-    // warm-up instead of crossfading, so two renders of the same anti-noise never mix (control thread -> callback).
-    _Atomic bool ancLive;
-    // E6 S8b2c: latency alignment across the hand-over fade. Four delay rings of
-    // N60_ALIGN_RING_FRAMES (kernel L, kernel R, graph L, graph R), allocated with the scratch.
-    // The control thread publishes the graph's latency; the callback reads the kernel's from
-    // its own snapshot and slews a delay on the lower-latency side across the fade.
-    float *alignRing;
-    uint32_t lastKernelLatency;  // callback-owned: last kernel latency read from a snapshot
-    _Atomic int32_t publishedAlignFrames;  // callback -> control: latched graph - kernel latency
-    uint32_t alignWrite;       // callback-owned ring write index
-    int32_t alignLatched;      // callback-owned: graph - kernel latency used for the current fade
     uint32_t maxFrames;
-    uint32_t warmFrames;
-    uint32_t fadeFrames;
-    // Callback-owned hand-over state (control thread touches it only while IO is stopped).
-    float mix;            // weight of the graph output, 0 = kernel only, 1 = graph only
-    uint32_t graphWarmLeft;
-    uint32_t kernelWarmLeft;
-    bool graphCold;       // graph was not processed since it was last idle
-    bool kernelCold;      // kernel was not processed since it was last idle
-    // E6 S8d: the denoiser noise profile in transit between the two sides at a hand-over, the same bytes seen
-    // as either side's type. Preallocated with the attachment; callback-owned.
-    union {
-        n60_denoiser_state graph;
-        N60SpectralDenoiserProfileState kernel;
-    } profileHandover;
+    _Atomic bool graphCold;       // callback-owned: the graph was not processed since it was last idle
 } N60UnifiedGraphAttachment;
-
-_Static_assert(sizeof(n60_denoiser_state) == sizeof(N60SpectralDenoiserProfileState),
-               "kernel and graph denoiser profile states must share a layout");
-_Static_assert(offsetof(n60_denoiser_state, fftSize) == offsetof(N60SpectralDenoiserProfileState, fftSize),
-               "kernel and graph denoiser profile header fields must line up");
-_Static_assert(offsetof(n60_denoiser_state, flags) == offsetof(N60SpectralDenoiserProfileState, flags),
-               "kernel and graph denoiser profile header fields must line up");
-_Static_assert(offsetof(n60_denoiser_state, adaptiveFrames) == offsetof(N60SpectralDenoiserProfileState, adaptiveFrames),
-               "kernel and graph denoiser profile header fields must line up");
-_Static_assert(offsetof(n60_denoiser_state, adaptiveTarget) == offsetof(N60SpectralDenoiserProfileState, adaptiveTarget),
-               "kernel and graph denoiser profile header fields must line up");
-_Static_assert(offsetof(n60_denoiser_state, adaptiveBlocks) == offsetof(N60SpectralDenoiserProfileState, adaptiveBlocks),
-               "kernel and graph denoiser profile header fields must line up");
-_Static_assert(offsetof(n60_denoiser_state, lastRevision) == offsetof(N60SpectralDenoiserProfileState, lastRevision),
-               "kernel and graph denoiser profile header fields must line up");
-_Static_assert(offsetof(n60_denoiser_state, captureCollected) == offsetof(N60SpectralDenoiserProfileState, captureCollected),
-               "kernel and graph denoiser profile header fields must line up");
-_Static_assert(offsetof(n60_denoiser_state, captureTarget) == offsetof(N60SpectralDenoiserProfileState, captureTarget),
-               "kernel and graph denoiser profile header fields must line up");
-_Static_assert(offsetof(n60_denoiser_state, noise) == offsetof(N60SpectralDenoiserProfileState, noise)
-               && offsetof(n60_denoiser_state, adaptiveMin) == offsetof(N60SpectralDenoiserProfileState, adaptiveMinimum)
-               && offsetof(n60_denoiser_state, captureSum) == offsetof(N60SpectralDenoiserProfileState, captureSum),
-               "kernel and graph denoiser profile arrays must line up");
 
 typedef struct N60UnifiedGraphPlan {
     N60UnifiedGraphAttachment *attachment;
-    n60_graph *graph;
-    bool graphRunning;
-    bool kernelRunning;
-    float mixStep;        // signed per-frame change of mix once the warm-up has run out
+    n60_graph *graph;     // NULL when the graph does not run this block
 } N60UnifiedGraphPlan;
 
 struct N60RealtimeAudioBridge {
     _Atomic(N60UnifiedGraphAttachment *) unifiedGraph;
-    _Atomic uint32_t unifiedGraphLatency;  // control -> callback: attached graph's latency frames
-    N60AncLaneFeed *rackBoundFeed;         // E6 S12h part 2b: control-thread only; the feed running the rack as its inner processor
+      N60AncLaneFeed *rackBoundFeed;         // E6 S12h part 2b: control-thread only; the feed running the rack as its inner processor
     void *rackBoundGraph;                  // E6 S8e: control-thread only; the graph whose callback points at this bridge
     _Atomic bool unifiedGraphHostsRack;    // E6 S8e: the graph's EXTERNAL stage calls this bridge's AU rack
     double graphRackSampleTime;            // callback thread only: output sample time of the graph chunk being rendered
@@ -188,10 +121,8 @@ struct N60RealtimeAudioBridge {
     bool foldConfigured;
     float *adaptiveCaptureScratch;
     float *adaptiveOutputScratch;
-    N60RenderKernel *renderKernel;
     N60AudioUnitLiveRackProcessor audioUnitRack;
     float *audioUnitRackScratch;
-    N60StereoPlaybackFrame *audioUnitRackPlaybackFrames;
     N60SameDeviceOutputMap sameDeviceOutputMap;
     N60SpeakerBusSplitterRuntime speakerBusSplitter;
     N60SpeakerDriverProcessingRuntime speakerDriverProcessing;
@@ -207,6 +138,7 @@ struct N60RealtimeAudioBridge {
     _Atomic uint64_t underrunFrames;
     _Atomic uint64_t overrunFrames;
     _Atomic uint64_t unsupportedBufferLayouts;
+    _Atomic uint64_t ungraphedOutputCallbacks;
     _Atomic uint64_t gatedOutputCallbacks;
     _Atomic uint64_t gatedOutputFrames;
 
@@ -262,12 +194,6 @@ struct N60RealtimeAudioBridge {
     // Independent PR90 synthesized anti-noise reference. The control plane
     // uses this phase basis without competing with PR89's program-reference
     // consumer.
-    N60ActiveQuietZoneReferenceFrame *activeQuietZoneReferenceFrames;
-    _Atomic bool activeQuietZoneReferenceDemand;
-    _Atomic uint64_t activeQuietZoneReferenceWriteIndex;
-    _Atomic uint64_t activeQuietZoneReferenceReadIndex;
-    _Atomic uint64_t activeQuietZoneReferenceCapturedFrames;
-    _Atomic uint64_t activeQuietZoneReferenceDroppedFrames;
 
     // Control-plane command payload plus an even/odd sequence. The output
     // callback latches a stable command once per callback and then advances a
@@ -573,7 +499,6 @@ static void process_speaker_bus_splitter(
 
 static void free_unified_attachment(N60UnifiedGraphAttachment *attachment) {
     if (attachment == NULL) return;
-    free(attachment->alignRing);
     free(attachment->scratch);
     free(attachment);
 }
@@ -585,12 +510,6 @@ bool N60RealtimeAudioBridgeSetUnifiedGraph(
     double sampleRate
 ) {
     return N60RealtimeAudioBridgeSetUnifiedGraphLanes(bridge, graph, maxFrames, sampleRate, 2u);
-}
-
-void N60RealtimeAudioBridgeSetUnifiedGraphAncLive(N60RealtimeAudioBridge *bridge, bool live) {
-    if (bridge == NULL) return;
-    N60UnifiedGraphAttachment *attachment = atomic_load_explicit(&bridge->unifiedGraph, memory_order_acquire);
-    if (attachment != NULL) atomic_store_explicit(&attachment->ancLive, live, memory_order_release);
 }
 
 bool N60RealtimeAudioBridgeSetUnifiedGraphLanes(
@@ -606,8 +525,8 @@ bool N60RealtimeAudioBridgeSetUnifiedGraphLanes(
         &bridge->unifiedGraph, memory_order_acquire
     );
     if (graph == NULL) {
-        // Detach: the callback warms the kernel and fades to it. The graph pointer stays
-        // valid for that fade; the owner releases it with ReleaseUnifiedGraph once IO stops.
+        // Detach: the callback outputs silence from the next block. The owner releases the graph with
+        // ReleaseUnifiedGraph once IO stops.
         if (attachment != NULL) {
             atomic_store_explicit(&attachment->wantGraph, false, memory_order_release);
         }
@@ -615,8 +534,6 @@ bool N60RealtimeAudioBridgeSetUnifiedGraphLanes(
     }
     if (maxFrames == 0u || maxFrames > (1u << 20)) return false;
     if (!(sampleRate >= 8000.0 && sampleRate <= 768000.0)) return false;
-    const uint32_t warmFrames = (uint32_t)(sampleRate * 0.050);
-    const uint32_t fadeFrames = (uint32_t)(sampleRate * 0.020);
     if (attachment == NULL) {
         attachment = calloc(1, sizeof(N60UnifiedGraphAttachment));
         if (attachment == NULL) return false;
@@ -626,30 +543,21 @@ bool N60RealtimeAudioBridgeSetUnifiedGraphLanes(
             free(attachment);
             return false;
         }
-        attachment->alignRing = calloc((size_t)N60_ALIGN_RING_FRAMES * 4u, sizeof(float));
-        if (attachment->alignRing == NULL) {
-            free(attachment->scratch);
-            free(attachment);
-            return false;
-        }
         attachment->maxFrames = maxFrames;
-        attachment->warmFrames = warmFrames;
-        attachment->fadeFrames = fadeFrames;
         attachment->graphCold = true;
         atomic_store_explicit(&attachment->graph, (n60_graph *)graph, memory_order_relaxed);
         atomic_store_explicit(&attachment->wantGraph, true, memory_order_relaxed);
         atomic_store_explicit(&bridge->unifiedGraph, attachment, memory_order_release);
         return true;
     }
-    // The scratch size and the warm-up/fade lengths are fixed by the first attach; a graph built
-    // for larger blocks or another sample rate is refused (Release first, with IO stopped).
+    // The scratch size is fixed by the first attach; a graph built for larger blocks or another lane count is
+    // refused (Release first, with IO stopped).
     if (maxFrames > attachment->maxFrames || lanes != attachment->lanes) return false;
-    if (warmFrames != attachment->warmFrames || fadeFrames != attachment->fadeFrames) return false;
-    // A different graph object is accepted only once the previous hand-over has fully ended
-    // (not wanted, mix published as 0), so the callback never sees the pointer change mid-use.
+    // A different graph object is accepted only once the callback has stopped using the previous one (not wanted and
+    // not running), so the callback never sees the pointer change mid-use.
     if (atomic_load_explicit(&attachment->graph, memory_order_relaxed) != (n60_graph *)graph) {
         if (atomic_load_explicit(&attachment->wantGraph, memory_order_acquire)
-            || atomic_load_explicit(&attachment->publishedMixBits, memory_order_relaxed) != 0u) {
+            || atomic_load_explicit(&attachment->publishedRunning, memory_order_relaxed)) {
             return false;
         }
         atomic_store_explicit(&attachment->graph, (n60_graph *)graph, memory_order_release);
@@ -743,23 +651,6 @@ void N60RealtimeAudioBridgeUnbindRackFromGraph(N60RealtimeAudioBridge *bridge, v
     bridge->rackBoundGraph = NULL;
 }
 
-void N60RealtimeAudioBridgeSetUnifiedGraphLatency(
-    N60RealtimeAudioBridge *bridge,
-    uint32_t latencyFrames
-) {
-    if (bridge == NULL) return;
-    atomic_store_explicit(&bridge->unifiedGraphLatency, latencyFrames, memory_order_relaxed);
-}
-
-int32_t N60RealtimeAudioBridgeUnifiedGraphAlignmentFrames(const N60RealtimeAudioBridge *bridge) {
-    if (bridge == NULL) return 0;
-    N60UnifiedGraphAttachment *attachment = atomic_load_explicit(
-        (_Atomic(N60UnifiedGraphAttachment *) *)&bridge->unifiedGraph, memory_order_acquire
-    );
-    if (attachment == NULL) return 0;
-    return atomic_load_explicit(&attachment->publishedAlignFrames, memory_order_relaxed);
-}
-
 void N60RealtimeAudioBridgeReleaseUnifiedGraph(N60RealtimeAudioBridge *bridge) {
     if (bridge == NULL) return;
     // The graph's callback points at this bridge, so it is cleared whenever the bridge lets go of the graph.
@@ -770,17 +661,8 @@ void N60RealtimeAudioBridgeReleaseUnifiedGraph(N60RealtimeAudioBridge *bridge) {
     if (attachment == NULL) return;
     atomic_store_explicit(&attachment->wantGraph, false, memory_order_release);
     atomic_store_explicit(&attachment->graph, NULL, memory_order_release);
-    attachment->mix = 0.0f;
-    attachment->graphWarmLeft = 0u;
-    attachment->kernelWarmLeft = 0u;
     attachment->graphCold = true;
-    attachment->kernelCold = true;
-    atomic_store_explicit(&attachment->publishedMixBits, 0u, memory_order_relaxed);
-    atomic_store_explicit(&bridge->unifiedGraphLatency, 0u, memory_order_relaxed);
-    memset(attachment->alignRing, 0, (size_t)N60_ALIGN_RING_FRAMES * 4u * sizeof(float));
-    attachment->lastKernelLatency = 0u;
-    atomic_store_explicit(&attachment->publishedAlignFrames, 0, memory_order_relaxed);
-    attachment->alignLatched = 0;
+    atomic_store_explicit(&attachment->publishedRunning, false, memory_order_relaxed);
 }
 
 bool N60RealtimeAudioBridgeUnifiedGraphActive(const N60RealtimeAudioBridge *bridge) {
@@ -793,104 +675,41 @@ bool N60RealtimeAudioBridgeUnifiedGraphActive(const N60RealtimeAudioBridge *brid
         && atomic_load_explicit(&attachment->wantGraph, memory_order_acquire);
 }
 
-float N60RealtimeAudioBridgeUnifiedGraphMix(const N60RealtimeAudioBridge *bridge) {
-    if (bridge == NULL) return 0.0f;
+uint64_t N60RealtimeAudioBridgeUngraphedOutputCallbacks(const N60RealtimeAudioBridge *bridge) {
+    return bridge == NULL ? 0u : atomic_load_explicit(&bridge->ungraphedOutputCallbacks, memory_order_relaxed);
+}
+
+bool N60RealtimeAudioBridgeUnifiedGraphRunning(const N60RealtimeAudioBridge *bridge) {
+    if (bridge == NULL) return false;
     N60UnifiedGraphAttachment *attachment = atomic_load_explicit(
         (_Atomic(N60UnifiedGraphAttachment *) *)&bridge->unifiedGraph, memory_order_acquire
     );
-    if (attachment == NULL) return 0.0f;
-    const uint32_t bits = atomic_load_explicit(&attachment->publishedMixBits, memory_order_relaxed);
-    float value;
-    memcpy(&value, &bits, sizeof(value));
-    return value;
+    return attachment != NULL && atomic_load_explicit(&attachment->publishedRunning, memory_order_relaxed);
 }
 
-// Callback. The kernel is about to take over from the graph: cold-start it, then give it the graph's denoiser
-// noise profile (the cold start clears the kernel's own), so the profile survives the switch. `graph` may be NULL
-// (released), in which case the kernel simply starts cold.
-static void hand_denoiser_profile_to_kernel(
-    N60RealtimeAudioBridge *bridge,
-    N60UnifiedGraphAttachment *a,
-    n60_graph *graph
-) {
-    bool have = graph != NULL && n60_graph_denoiser_export(graph, &a->profileHandover.graph) != 0;
-    N60RenderKernelColdStart(bridge->renderKernel);
-    // The convolvers keep state across a cold start (their clear is multi-MB); invalidate them in O(1) instead.
-    N60RenderKernelMarkIdle(bridge->renderKernel);
-    if (have) N60RenderKernelImportDenoiserProfile(bridge->renderKernel, &a->profileHandover.kernel);
-}
-
-// Callback. Decides, once per block and before the kernel renders, which sides run.
-// Cold-starts the kernel when it is about to take over; never allocates or locks.
-static N60UnifiedGraphPlan plan_unified_block(
-    N60RealtimeAudioBridge *bridge,
-    uint32_t framesToRead,
-    bool eligibleBranch
-) {
+// Callback. Decides, once per block, whether the graph runs. The graph is the only renderer (E23 K1b): there is no
+// kernel to hand over to or from. A graph that was not processed since it was last idle restarts its FIR history
+// (invalidate, O(1), no clear) so no convolver audio from before the pause is heard; the startup fade covers the
+// ramp. Never allocates or locks.
+static N60UnifiedGraphPlan plan_unified_block(N60RealtimeAudioBridge *bridge, bool eligibleBranch) {
     N60UnifiedGraphPlan plan = {0};
     N60UnifiedGraphAttachment *a = atomic_load_explicit(&bridge->unifiedGraph, memory_order_acquire);
     plan.attachment = a;
-    plan.kernelRunning = true;
     if (a == NULL) return plan;
     n60_graph *graph = atomic_load_explicit(&a->graph, memory_order_acquire);
-    bool want = graph != NULL && eligibleBranch
+    const bool want = graph != NULL && eligibleBranch
         && atomic_load_explicit(&a->wantGraph, memory_order_acquire);
-    if (graph == NULL || !eligibleBranch) {
-        // No graph to hand over from (released, or a branch the graph does not serve):
-        // the kernel renders, from a cold start if the graph had been rendering.
-        if (a->mix > 0.0f) {
-            a->mix = 0.0f;
-            a->kernelWarmLeft = 0u;
-            if (a->kernelCold) {
-                hand_denoiser_profile_to_kernel(bridge, a, graph);
-                a->kernelCold = false;
-            }
-        }
-        a->graphWarmLeft = 0u;
+    if (!want) {
         a->graphCold = true;
+        atomic_store_explicit(&a->publishedRunning, false, memory_order_relaxed);
         return plan;
     }
-    (void)framesToRead;
-    plan.graph = graph;
-    // Live anti-noise is never crossfaded against a second render of itself: after the warm-up the sides switch in one frame.
-    const float step = (a->fadeFrames > 0u && !atomic_load_explicit(&a->ancLive, memory_order_acquire))
-        ? 1.0f / (float)a->fadeFrames : 1.0f;
-    if (want) {
-        a->kernelWarmLeft = 0u;
-        if (a->graphCold) {
-            // The kernel's noise profile (captured or learned) goes with the hand-over; the graph's own copy
-            // is stale. A kernel that has not run yet exports a fresh profile, which is what it has.
-            N60RenderKernelExportDenoiserProfile(bridge->renderKernel, &a->profileHandover.kernel);
-            n60_graph_denoiser_import(graph, &a->profileHandover.graph);
-            // FIR stages restart from silence (O(1), no clear) and warm for their whole tap length, so no stale
-            // history from before the graph last ran is heard and the filter is fully built when it fades in.
-            n60_graph_invalidate_history(graph);
-            const uint32_t firFrames = n60_graph_history_frames(graph);
-            a->graphWarmLeft = firFrames > a->warmFrames ? firFrames : a->warmFrames;
-            a->graphCold = false;
-        }
-        plan.graphRunning = true;
-        plan.kernelRunning = a->mix < 1.0f;
-        plan.mixStep = step;
-    } else if (a->mix > 0.0f) {
-        a->graphWarmLeft = 0u;
-        if (a->kernelCold) {
-            hand_denoiser_profile_to_kernel(bridge, a, graph);
-            // The kernel's convolvers restarted from silence: warm for their longest tap count.
-            const uint32_t convFrames = N60RenderKernelConvolutionHistoryFrames(bridge->renderKernel);
-            a->kernelWarmLeft = convFrames > a->warmFrames ? convFrames : a->warmFrames;
-            a->kernelCold = false;
-        }
-        plan.graphRunning = true;
-        plan.kernelRunning = true;
-        plan.mixStep = -step;
-    } else {
-        a->graphWarmLeft = 0u;
-        a->graphCold = true;
-        plan.graph = NULL;
+    if (a->graphCold) {
+        n60_graph_invalidate_history(graph);
+        a->graphCold = false;
     }
-    // A side that does not run this block is stale the next time it is needed.
-    if (!plan.kernelRunning) a->kernelCold = true;
+    atomic_store_explicit(&a->publishedRunning, true, memory_order_relaxed);
+    plan.graph = graph;
     return plan;
 }
 
@@ -943,32 +762,6 @@ N60RealtimeAudioBridge *N60RealtimeAudioBridgeCreate(uint32_t capacityFrames) {
         return NULL;
     }
 
-    bridge->activeQuietZoneReferenceFrames = calloc(
-        N60_ACTIVE_QUIET_ZONE_REFERENCE_CAPACITY_FRAMES,
-        sizeof(N60ActiveQuietZoneReferenceFrame)
-    );
-    if (bridge->activeQuietZoneReferenceFrames == NULL) {
-        free(bridge->speakerDriveFrames);
-        free(bridge->speakerDriveAnchors);
-        free(bridge->ambientReferenceFrames);
-        free(bridge->analysisFrames);
-        free(bridge->frames);
-        free(bridge);
-        return NULL;
-    }
-
-    bridge->renderKernel = N60RenderKernelCreate();
-    if (bridge->renderKernel == NULL) {
-        free(bridge->speakerDriveFrames);
-        free(bridge->speakerDriveAnchors);
-        free(bridge->activeQuietZoneReferenceFrames);
-        free(bridge->ambientReferenceFrames);
-        free(bridge->analysisFrames);
-        free(bridge->frames);
-        free(bridge);
-        return NULL;
-    }
-
     bridge->capacityFrames = capacityFrames;
     bridge->transitionRuntime.currentGain = 1.0f;
     bridge->transitionRuntime.startGain = 1.0f;
@@ -985,12 +778,9 @@ void N60RealtimeAudioBridgeDestroy(N60RealtimeAudioBridge *bridge) {
     N60RealtimeAudioBridgeUnbindRackFromGraph(bridge, NULL);
     free_unified_attachment(atomic_load_explicit(&bridge->unifiedGraph, memory_order_acquire));
     N60AdaptiveSRCDestroy(bridge->adaptiveSRC);
-    N60RenderKernelDestroy(bridge->renderKernel);
     free(bridge->adaptiveCaptureScratch);
     free(bridge->adaptiveOutputScratch);
     free(bridge->audioUnitRackScratch);
-    free(bridge->audioUnitRackPlaybackFrames);
-    free(bridge->activeQuietZoneReferenceFrames);
     free(bridge->speakerDriveFrames);
     free(bridge->speakerDriveAnchors);
     free(bridge->ambientReferenceFrames);
@@ -1045,11 +835,6 @@ void N60RealtimeAudioBridgeReset(N60RealtimeAudioBridge *bridge) {
     atomic_store_explicit(&bridge->speakerDriveAnchorWriteIndex, 0, memory_order_release);
     atomic_store_explicit(&bridge->speakerDriveAnchorReadIndex, 0, memory_order_release);
     atomic_store_explicit(&bridge->speakerDriveDroppedAnchors, 0, memory_order_relaxed);
-    atomic_store_explicit(&bridge->activeQuietZoneReferenceDemand, false, memory_order_release);
-    atomic_store_explicit(&bridge->activeQuietZoneReferenceWriteIndex, 0, memory_order_release);
-    atomic_store_explicit(&bridge->activeQuietZoneReferenceReadIndex, 0, memory_order_release);
-    atomic_store_explicit(&bridge->activeQuietZoneReferenceCapturedFrames, 0, memory_order_relaxed);
-    atomic_store_explicit(&bridge->activeQuietZoneReferenceDroppedFrames, 0, memory_order_relaxed);
 
     atomic_store_explicit(&bridge->transitionCommandSequence, 0, memory_order_relaxed);
     atomic_store_explicit(&bridge->transitionTargetGainBits, float_to_bits(1.0f), memory_order_relaxed);
@@ -1071,16 +856,11 @@ void N60RealtimeAudioBridgeReset(N60RealtimeAudioBridge *bridge) {
     if (bridge->adaptiveSRC != NULL) {
         N60AdaptiveSRCReset(bridge->adaptiveSRC);
     }
-    N60RenderKernelReset(bridge->renderKernel);
     N60UnifiedGraphAttachment *unified = atomic_load_explicit(&bridge->unifiedGraph, memory_order_acquire);
     if (unified != NULL) {
-        // The kernel was just reset; the graph starts from a warm-up again (IO is stopped).
-        unified->mix = 0.0f;
-        unified->graphWarmLeft = 0u;
-        unified->kernelWarmLeft = 0u;
+        // The graph restarts from invalidated history (IO is stopped).
         unified->graphCold = true;
-        unified->kernelCold = false;
-        atomic_store_explicit(&unified->publishedMixBits, 0u, memory_order_relaxed);
+        atomic_store_explicit(&unified->publishedRunning, false, memory_order_relaxed);
     }
 }
 
@@ -1147,20 +927,10 @@ bool N60RealtimeAudioBridgeConfigureAudioUnitRack(
         (size_t)bridge->capacityFrames * 2u,
         sizeof(float)
     );
-    N60StereoPlaybackFrame *playbackFrames =
-        (N60StereoPlaybackFrame *)calloc(
-            bridge->capacityFrames,
-            sizeof(N60StereoPlaybackFrame)
-        );
-    if (scratch == NULL || playbackFrames == NULL) {
-        free(scratch);
-        free(playbackFrames);
-        return false;
-    }
+    if (scratch == NULL) return false;
 
     bridge->audioUnitRack = processor;
     bridge->audioUnitRackScratch = scratch;
-    bridge->audioUnitRackPlaybackFrames = playbackFrames;
     return true;
 }
 
@@ -1636,298 +1406,6 @@ uint32_t N60RealtimeAudioBridgeReadSpeakerDriveAnchors(
     return n;
 }
 
-void N60RealtimeAudioBridgeRenewActiveQuietZoneLease(
-    N60RealtimeAudioBridge *bridge,
-    uint64_t durationFrames
-) {
-    if (bridge == NULL || bridge->renderKernel == NULL) return;
-    N60RenderKernelRenewActiveQuietZoneLease(bridge->renderKernel, durationFrames);
-}
-
-void N60RealtimeAudioBridgeReleaseActiveQuietZoneLease(N60RealtimeAudioBridge *bridge) {
-    if (bridge == NULL || bridge->renderKernel == NULL) return;
-    N60RenderKernelReleaseActiveQuietZoneLease(bridge->renderKernel);
-}
-
-uint64_t N60RealtimeAudioBridgeActiveQuietZoneLeaseExpiryCount(const N60RealtimeAudioBridge *bridge) {
-    if (bridge == NULL || bridge->renderKernel == NULL) return 0;
-    return N60RenderKernelActiveQuietZoneLeaseExpiryCount(bridge->renderKernel);
-}
-
-bool N60RealtimeAudioBridgeAttachHowlGuard(N60RealtimeAudioBridge *bridge, double sampleRate) {
-    if (bridge == NULL || bridge->renderKernel == NULL) return false;
-    return N60RenderKernelAttachHowlGuard(bridge->renderKernel, sampleRate);
-}
-
-void N60RealtimeAudioBridgeRearmHowlGuard(N60RealtimeAudioBridge *bridge) {
-    if (bridge == NULL || bridge->renderKernel == NULL) return;
-    N60RenderKernelRearmHowlGuard(bridge->renderKernel);
-}
-
-uint64_t N60RealtimeAudioBridgeHowlGuardTripCount(const N60RealtimeAudioBridge *bridge) {
-    if (bridge == NULL || bridge->renderKernel == NULL) return 0;
-    return N60RenderKernelHowlGuardTripCount(bridge->renderKernel);
-}
-
-uint64_t N60RealtimeAudioBridgePublishActiveQuietZoneGainRecord(
-    N60RealtimeAudioBridge *bridge,
-    const N60ActiveQuietZoneGainRecord *record
-) {
-    if (bridge == NULL || bridge->renderKernel == NULL || record == NULL) return 0;
-    N60ActiveQuietZoneGainMailbox *mailbox = N60RenderKernelActiveQuietZoneMailbox(bridge->renderKernel);
-    if (mailbox == NULL) return 0;
-    return N60ActiveQuietZoneGainMailboxPublish(mailbox, record);
-}
-
-bool N60RealtimeAudioBridgePopActiveQuietZoneTelemetry(
-    N60RealtimeAudioBridge *bridge,
-    N60ActiveQuietZoneTelemetryRecord *record
-) {
-    if (bridge == NULL || bridge->renderKernel == NULL || record == NULL) return false;
-    N60ActiveQuietZoneTelemetry *ring = N60RenderKernelActiveQuietZoneTelemetry(bridge->renderKernel);
-    return ring != NULL && N60ActiveQuietZoneTelemetryPop(ring, record);
-}
-
-N60ActiveQuietZoneMailboxStats N60RealtimeAudioBridgeActiveQuietZoneMailboxStats(
-    const N60RealtimeAudioBridge *bridge
-) {
-    N60ActiveQuietZoneMailboxStats none = {0};
-    if (bridge == NULL || bridge->renderKernel == NULL) return none;
-    N60ActiveQuietZoneGainMailbox *mailbox = N60RenderKernelActiveQuietZoneMailbox(bridge->renderKernel);
-    return mailbox == NULL ? none : N60ActiveQuietZoneGainMailboxStats(mailbox);
-}
-
-void N60RealtimeAudioBridgeRequestHowlTrip(N60RealtimeAudioBridge *bridge) {
-    if (bridge == NULL || bridge->renderKernel == NULL) return;
-    N60RenderKernelRequestHowlTrip(bridge->renderKernel);
-}
-
-void N60RealtimeAudioBridgeSetActiveQuietZoneReferenceDemand(
-    N60RealtimeAudioBridge *bridge,
-    bool enabled
-) {
-    if (bridge == NULL) return;
-    bool previous = atomic_exchange_explicit(
-        &bridge->activeQuietZoneReferenceDemand,
-        enabled,
-        memory_order_acq_rel
-    );
-    if (previous != enabled) {
-        uint64_t writeIndex = atomic_load_explicit(
-            &bridge->activeQuietZoneReferenceWriteIndex,
-            memory_order_acquire
-        );
-        atomic_store_explicit(
-            &bridge->activeQuietZoneReferenceReadIndex,
-            writeIndex,
-            memory_order_release
-        );
-    }
-}
-
-bool N60RealtimeAudioBridgeActiveQuietZoneReferenceDemand(
-    const N60RealtimeAudioBridge *bridge
-) {
-    return bridge != NULL
-        && atomic_load_explicit(
-            &bridge->activeQuietZoneReferenceDemand,
-            memory_order_acquire
-        );
-}
-
-void N60RealtimeAudioBridgeDiscardActiveQuietZoneReferenceFrames(
-    N60RealtimeAudioBridge *bridge
-) {
-    if (bridge == NULL) return;
-    uint64_t writeIndex = atomic_load_explicit(
-        &bridge->activeQuietZoneReferenceWriteIndex,
-        memory_order_acquire
-    );
-    atomic_store_explicit(
-        &bridge->activeQuietZoneReferenceReadIndex,
-        writeIndex,
-        memory_order_release
-    );
-}
-
-N60ActiveQuietZoneReferenceSnapshot
-N60RealtimeAudioBridgeGetActiveQuietZoneReferenceSnapshot(
-    const N60RealtimeAudioBridge *bridge
-) {
-    N60ActiveQuietZoneReferenceSnapshot snapshot = {0};
-    if (bridge == NULL) return snapshot;
-    snapshot.enabled =
-        N60RealtimeAudioBridgeActiveQuietZoneReferenceDemand(
-            bridge
-        );
-    uint64_t readIndex = atomic_load_explicit(
-        &bridge->activeQuietZoneReferenceReadIndex,
-        memory_order_acquire
-    );
-    uint64_t writeIndex = atomic_load_explicit(
-        &bridge->activeQuietZoneReferenceWriteIndex,
-        memory_order_acquire
-    );
-    uint64_t available =
-        writeIndex >= readIndex ? writeIndex - readIndex : 0;
-    if (available
-        > N60_ACTIVE_QUIET_ZONE_REFERENCE_CAPACITY_FRAMES) {
-        available =
-            N60_ACTIVE_QUIET_ZONE_REFERENCE_CAPACITY_FRAMES;
-    }
-    snapshot.availableFrames = (uint32_t)available;
-    snapshot.capturedFrames = atomic_load_explicit(
-        &bridge->activeQuietZoneReferenceCapturedFrames,
-        memory_order_relaxed
-    );
-    snapshot.droppedFrames = atomic_load_explicit(
-        &bridge->activeQuietZoneReferenceDroppedFrames,
-        memory_order_relaxed
-    );
-    return snapshot;
-}
-
-uint32_t N60RealtimeAudioBridgeReadActiveQuietZoneReferenceFrames(
-    N60RealtimeAudioBridge *bridge,
-    N60ActiveQuietZoneReferenceFrame *destination,
-    uint32_t capacityFrames
-) {
-    if (bridge == NULL || destination == NULL || capacityFrames == 0) {
-        return 0;
-    }
-    uint64_t readIndex = atomic_load_explicit(
-        &bridge->activeQuietZoneReferenceReadIndex,
-        memory_order_relaxed
-    );
-    uint64_t writeIndex = atomic_load_explicit(
-        &bridge->activeQuietZoneReferenceWriteIndex,
-        memory_order_acquire
-    );
-    uint64_t available =
-        writeIndex >= readIndex ? writeIndex - readIndex : 0;
-    uint32_t framesToRead =
-        capacityFrames < available
-            ? capacityFrames
-            : (uint32_t)available;
-    if (framesToRead == 0) return 0;
-
-    uint32_t ringIndex =
-        (uint32_t)readIndex
-        & (
-            N60_ACTIVE_QUIET_ZONE_REFERENCE_CAPACITY_FRAMES
-            - 1u
-        );
-    uint32_t first = framesToRead;
-    uint32_t untilWrap =
-        N60_ACTIVE_QUIET_ZONE_REFERENCE_CAPACITY_FRAMES
-        - ringIndex;
-    if (first > untilWrap) first = untilWrap;
-    memcpy(
-        destination,
-        bridge->activeQuietZoneReferenceFrames + ringIndex,
-        first * sizeof(N60ActiveQuietZoneReferenceFrame)
-    );
-    if (first < framesToRead) {
-        memcpy(
-            destination + first,
-            bridge->activeQuietZoneReferenceFrames,
-            (framesToRead - first)
-                * sizeof(N60ActiveQuietZoneReferenceFrame)
-        );
-    }
-    atomic_store_explicit(
-        &bridge->activeQuietZoneReferenceReadIndex,
-        readIndex + framesToRead,
-        memory_order_release
-    );
-    return framesToRead;
-}
-
-bool N60RealtimeAudioBridgePrepareConvolutionProgram(
-    N60RealtimeAudioBridge *bridge,
-    uint32_t slot,
-    const float *leftTaps,
-    const float *rightTaps,
-    uint32_t tapCount,
-    uint32_t declaredLatencyFrames,
-    N60ConvolutionProgramInfo *programInfoOut
-) {
-    if (bridge == NULL || bridge->renderKernel == NULL) return false;
-    return N60RenderKernelPrepareConvolutionProgram(
-        bridge->renderKernel,
-        slot,
-        leftTaps,
-        rightTaps,
-        tapCount,
-        declaredLatencyFrames,
-        programInfoOut
-    );
-}
-
-bool N60RealtimeAudioBridgePrepareRoomCorrectionProgram(
-    N60RealtimeAudioBridge *bridge,
-    uint32_t slot,
-    const float *leftTaps,
-    const float *rightTaps,
-    uint32_t tapCount,
-    uint32_t declaredLatencyFrames,
-    N60ConvolutionProgramInfo *programInfoOut
-) {
-    if (bridge == NULL || bridge->renderKernel == NULL) return false;
-    return N60RenderKernelPrepareRoomCorrectionProgram(
-        bridge->renderKernel,
-        slot,
-        leftTaps,
-        rightTaps,
-        tapCount,
-        declaredLatencyFrames,
-        programInfoOut
-    );
-}
-
-bool N60RealtimeAudioBridgePrepareSpeakerIRProgram(
-    N60RealtimeAudioBridge *bridge,
-    uint32_t slot,
-    const float *leftTaps,
-    const float *rightTaps,
-    uint32_t tapCount,
-    uint32_t declaredLatencyFrames,
-    N60ConvolutionProgramInfo *programInfoOut
-) {
-    if (bridge == NULL || bridge->renderKernel == NULL) return false;
-    return N60RenderKernelPrepareSpeakerIRProgram(
-        bridge->renderKernel,
-        slot,
-        leftTaps,
-        rightTaps,
-        tapCount,
-        declaredLatencyFrames,
-        programInfoOut
-    );
-}
-
-bool N60RealtimeAudioBridgePublishDSPGraph(
-    N60RealtimeAudioBridge *bridge,
-    N60DSPGraphSnapshot snapshot
-) {
-    if (bridge == NULL || bridge->renderKernel == NULL) return false;
-    snapshot.meteringEnabled = N60RealtimeAudioBridgeMeteringDemand();
-    return N60RenderKernelPublishSnapshot(bridge->renderKernel, snapshot);
-}
-
-bool N60RealtimeAudioBridgeConfigureHeadphoneDSP(
-    N60RealtimeAudioBridge *bridge,
-    N60HeadphoneDSPSnapshot snapshot
-) {
-    if (bridge == NULL || bridge->renderKernel == NULL) return false;
-    return N60RenderKernelConfigureHeadphoneDSP(bridge->renderKernel, &snapshot);
-}
-
-void N60RealtimeAudioBridgeClearHeadphoneDSP(N60RealtimeAudioBridge *bridge) {
-    if (bridge == NULL || bridge->renderKernel == NULL) return;
-    N60RenderKernelClearHeadphoneDSP(bridge->renderKernel);
-}
-
 N60FeedForwardOutputTimingSnapshot
 N60RealtimeAudioBridgeGetFeedForwardOutputTimingSnapshot(
     const N60RealtimeAudioBridge *bridge
@@ -1987,11 +1465,10 @@ N60RealtimeAudioBridgeSnapshot N60RealtimeAudioBridgeGetSnapshot(
 N60RenderKernelDiagnostics N60RealtimeAudioBridgeGetRenderDiagnostics(
     const N60RealtimeAudioBridge *bridge
 ) {
-    if (bridge == NULL || bridge->renderKernel == NULL) {
-        N60RenderKernelDiagnostics diagnostics = {0};
-        return diagnostics;
-    }
-    N60RenderKernelDiagnostics diagnostics = N60RenderKernelGetDiagnostics(bridge->renderKernel);
+    // E23 K1b: the kernel is gone; stage meters and latency come from the graph (Swift overlays them). Only the
+    // bridge's own output VU meter is reported here.
+    N60RenderKernelDiagnostics diagnostics = {0};
+    if (bridge == NULL) return diagnostics;
     N60OutputVUMeterSnapshot vu = N60RealtimeAudioBridgeGetOutputVUMeterSnapshot(bridge);
     if (vu.enabled) {
         diagnostics.outputMeter.peakLeft = vu.peakLeft;
@@ -2801,47 +2278,6 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
             & (N60_SPEAKER_DRIVE_CAPACITY_FRAMES - 1u);
     }
 
-    bool activeQuietZoneReferenceDemand =
-        atomic_load_explicit(
-            &bridge->activeQuietZoneReferenceDemand,
-            memory_order_acquire
-        );
-    uint64_t activeQuietZoneReferenceWriteIndex = 0;
-    uint32_t activeQuietZoneReferenceFramesToWrite = 0;
-    uint32_t activeQuietZoneReferenceRingIndex = 0;
-    if (activeQuietZoneReferenceDemand) {
-        activeQuietZoneReferenceWriteIndex =
-            atomic_load_explicit(
-                &bridge->activeQuietZoneReferenceWriteIndex,
-                memory_order_relaxed
-            );
-        uint64_t activeQuietZoneReferenceReadIndex =
-            atomic_load_explicit(
-                &bridge->activeQuietZoneReferenceReadIndex,
-                memory_order_acquire
-            );
-        uint64_t used =
-            activeQuietZoneReferenceWriteIndex
-                    >= activeQuietZoneReferenceReadIndex
-                ? activeQuietZoneReferenceWriteIndex
-                    - activeQuietZoneReferenceReadIndex
-                : N60_ACTIVE_QUIET_ZONE_REFERENCE_CAPACITY_FRAMES;
-        uint64_t freeFrames =
-            used < N60_ACTIVE_QUIET_ZONE_REFERENCE_CAPACITY_FRAMES
-                ? N60_ACTIVE_QUIET_ZONE_REFERENCE_CAPACITY_FRAMES
-                    - used
-                : 0;
-        activeQuietZoneReferenceFramesToWrite =
-            framesToRead < freeFrames
-                ? framesToRead
-                : (uint32_t)freeFrames;
-        activeQuietZoneReferenceRingIndex =
-            (uint32_t)activeQuietZoneReferenceWriteIndex
-            & (
-                N60_ACTIVE_QUIET_ZONE_REFERENCE_CAPACITY_FRAMES
-                - 1u
-            );
-    }
     // Matched-rate partial block: fade the frames we have to zero instead of
     // ending them with a hard step into the silent remainder.
     const bool underrunFadeOut = !adaptiveSampleRate && framesToRead < frameCount;
@@ -2862,14 +2298,11 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
     N60TransitionRampRuntime transitionRamp = bridge->transitionRuntime;
     N60StartupFadeRuntime startupFade = bridge->startupFadeRuntime;
 
-    // E6 S8b: decide the graph/kernel hand-over for this block before the kernel prepares.
-    // Trusted (G44): the hand-over calls the graph's denoiser/history control entry points and the legacy kernel's
-    // cold start once per graph attach. They are fixed-size copies and counters (no allocation, no lock), but the
-    // core's control-thread C functions cannot carry the attribute. The legacy kernel goes with E23.
+    // E23 K1b: decide whether the graph runs this block. Trusted (G44): the first block after an attach restarts the
+    // graph's FIR history through a core control-thread entry point (an O(1) epoch bump: no allocation, no lock).
     N60_RT_TRUST_BEGIN_C
     N60UnifiedGraphPlan unifiedPlan = plan_unified_block(
         bridge,
-        framesToRead,
         !N60AudioUnitLiveRackProcessorIsValid(&bridge->audioUnitRack)
             || atomic_load_explicit(&bridge->unifiedGraphHostsRack, memory_order_acquire)
     );
@@ -2879,782 +2312,165 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
         inOutputTime != NULL && (inOutputTime->mFlags & kAudioTimeStampHostTimeValid) != 0
             ? inOutputTime->mHostTime
             : 0u;
-    N60RenderKernelRenderContext renderContext =
-        N60RenderKernelBeginRenderAtHostTime(bridge->renderKernel, outputHostTime);
-    // E4 S25b: the live feed-forward anti-noise for the whole block (a no-op unless attached).
-    const uint32_t feedForwardOutputIndex =
-        (uint32_t)N60RenderKernelFeedForwardLiveOutputIndex(bridge->renderKernel);
-    // The reference timeline follows the output clock: a short (underrun) block still advances it by
-    // the full callback, so the pump stays aligned; only framesToRead of it are played.
-    N60RenderKernelPrepareFeedForward(bridge->renderKernel, frameCount);
-    UInt32 renderedFrames = 0;
-    uint32_t ringReadIndex =
-        (uint32_t)(readIndex % bridge->capacityFrames);
+    // E23 K1b: the unified graph is the only renderer. Without an attached graph (or a rack the graph does not host)
+    // the block is silence; the start never reaches this state (a refused graph fails the start, design note 2).
     float *outputLeft = outputView.left;
     float *outputRight = outputView.right;
-    // E6 S8e: with the graph rendering, its EXTERNAL stage hosts the rack, so the kernel rack branch runs
-    // only when the graph does not.
-    const bool rackConfigured =
-        N60AudioUnitLiveRackProcessorIsValid(&bridge->audioUnitRack)
-        && !(unifiedPlan.graphRunning && unifiedPlan.graph != NULL);
     const double outputSampleTime =
         inOutputTime != NULL
         && (inOutputTime->mFlags & kAudioTimeStampSampleTimeValid) != 0
             ? inOutputTime->mSampleTime
             : 0.0;
-
-    if (rackConfigured) {
-        if (framesToRead > bridge->audioUnitRack.maximumFramesPerSlice
-            || bridge->audioUnitRackScratch == NULL
-            || bridge->audioUnitRackPlaybackFrames == NULL) {
-            zero_output(outOutputData);
-            atomic_fetch_add_explicit(
-                &bridge->unsupportedBufferLayouts,
-                1u,
-                memory_order_relaxed
-            );
-            N60RenderKernelEndRender(
-                bridge->renderKernel,
-                &renderContext,
-                0u
-            );
-            advance_transition_through_silence(bridge, frameCount);
-            consume_frames_after_failed_render(
-                bridge, adaptiveSampleRate, readIndex, framesToRead
-            );
-            return noErr;
-        }
-
-        for (UInt32 frameIndex = 0;
-             frameIndex < framesToRead;
-             ++frameIndex) {
-            N60StereoFrame frame;
-            if (adaptiveSampleRate) {
-                const size_t base = (size_t)frameIndex * 2u;
-                frame = (N60StereoFrame){
-                    bridge->adaptiveOutputScratch[base],
-                    bridge->adaptiveOutputScratch[base + 1u]
-                };
-            } else {
-                frame = bridge->frames[ringReadIndex];
-                ringReadIndex += 1u;
-                if (ringReadIndex == bridge->capacityFrames) {
-                    ringReadIndex = 0u;
-                }
-            }
-
-            N60StereoPlaybackFrame *playback =
-                &bridge->audioUnitRackPlaybackFrames[frameIndex];
-            N60RenderKernelProcessStereoPlaybackFrameInContext(
-                bridge->renderKernel,
-                &renderContext,
-                frame.left,
-                frame.right,
-                playback
-            );
-            const size_t base = (size_t)frameIndex * 2u;
-            bridge->audioUnitRackScratch[base] = playback->left;
-            bridge->audioUnitRackScratch[base + 1u] = playback->right;
-        }
-
-        const bool processingActive =
-            framesToRead > 0u
-            && bridge->audioUnitRackPlaybackFrames[0].processingActive;
-        // Trusted: the rack's process callback is the host AudioUnit render path, which the AudioUnit host contract
-        // requires to obey the realtime rules (G44).
-        N60_RT_TRUST_BEGIN_C
-        const bool rackProcessed = !processingActive
-            || N60AudioUnitLiveRackProcess(
-                &bridge->audioUnitRack,
-                bridge->audioUnitRackScratch,
-                bridge->audioUnitRackScratch,
-                framesToRead,
-                2u,
-                outputSampleTime);
-        N60_RT_TRUST_END_C
-        if (!rackProcessed) {
-            zero_output(outOutputData);
-            atomic_fetch_add_explicit(
-                &bridge->unsupportedBufferLayouts,
-                1u,
-                memory_order_relaxed
-            );
-            N60RenderKernelEndRender(
-                bridge->renderKernel,
-                &renderContext,
-                0u
-            );
-            advance_transition_through_silence(bridge, frameCount);
-            consume_frames_after_failed_render(
-                bridge, adaptiveSampleRate, readIndex, framesToRead
-            );
-            return noErr;
-        }
-
-        for (UInt32 frameIndex = 0;
-             frameIndex < framesToRead;
-             ++frameIndex) {
-            const N60StereoPlaybackFrame *playback =
-                &bridge->audioUnitRackPlaybackFrames[frameIndex];
-            const size_t base = (size_t)frameIndex * 2u;
-            N60StereoFrame processed = {0};
-            N60RenderKernelProcessStereoSystemFrameInContext(
-                bridge->renderKernel,
-                &renderContext,
-                playback,
-                processingActive
-                    ? bridge->audioUnitRackScratch[base]
-                    : playback->left,
-                processingActive
-                    ? bridge->audioUnitRackScratch[base + 1u]
-                    : playback->right,
-                &processed.left,
-                &processed.right
-            );
-
-            if (frameIndex < analysisFramesToWrite) {
-                bridge->analysisFrames[analysisRingIndex] =
-                    (N60AnalysisFrame){
-                        playback->sourceLeft,
-                        playback->sourceRight,
-                        processed.left,
-                        processed.right
-                    };
-                analysisRingIndex =
-                    (analysisRingIndex + 1u)
-                    & N60_ANALYSIS_CAPTURE_MASK;
-            }
-
-            const float transitionGain =
-                next_transition_gain(&transitionRamp);
-            const float gain =
-                startup_fade_gain(&startupFade, masterGain)
-                * transitionGain
-                * underrunFade;
-            if (underrunFadeOut) {
-                underrunFade -= underrunFadeStep;
-                if (underrunFade < 0.0f) underrunFade = 0.0f;
-            }
-            const float finalLeft = processed.left * gain;
-            const float finalRight = processed.right * gain;
-            // E4 S22b3: the speaker drive for the echo stage (programme plus anti-noise).
-            N60RenderKernelStoreFeedForwardDriveFrame(bridge->renderKernel, finalLeft, finalRight);
-            if (frameIndex
-                    < activeQuietZoneReferenceFramesToWrite) {
-                float quietZoneLeft = 0.0f;
-                float quietZoneRight = 0.0f;
-                N60RenderKernelGetActiveQuietZoneReferenceFrame(
-                    bridge->renderKernel,
-                    &quietZoneLeft,
-                    &quietZoneRight
-                );
-                bridge->activeQuietZoneReferenceFrames[
-                    activeQuietZoneReferenceRingIndex
-                ] = (N60ActiveQuietZoneReferenceFrame){
-                    quietZoneLeft * gain,
-                    quietZoneRight * gain
-                };
-                activeQuietZoneReferenceRingIndex =
-                    (activeQuietZoneReferenceRingIndex + 1u)
-                    & (
-                        N60_ACTIVE_QUIET_ZONE_REFERENCE_CAPACITY_FRAMES
-                        - 1u
-                    );
-            }
-            if (frameIndex < ambientReferenceFramesToWrite) {
-                bridge->ambientReferenceFrames[
-                    ambientReferenceRingIndex
-                ] = (N60AmbientPlaybackReferenceFrame){
-                    finalLeft,
-                    finalRight
-                };
-                ambientReferenceRingIndex =
-                    (ambientReferenceRingIndex + 1u)
-                    & (N60_AMBIENT_REFERENCE_CAPACITY_FRAMES - 1u);
-            }
-            if (frameIndex < speakerDriveFramesToWrite) {
-                bridge->speakerDriveFrames[speakerDriveRingIndex] =
-                    (N60AmbientPlaybackReferenceFrame){ finalLeft, finalRight };
-                {
-                    N60AmbientPlaybackReferenceFrame feedForwardDrive;
-                    N60RenderKernelGetFeedForwardDriveFrame(
-                        bridge->renderKernel, &feedForwardDrive.left, &feedForwardDrive.right);
-                    bridge->speakerDriveFrames[
-                        N60_SPEAKER_DRIVE_CAPACITY_FRAMES + speakerDriveRingIndex
-                    ] = feedForwardDrive;
-                }
-                speakerDriveRingIndex =
-                    (speakerDriveRingIndex + 1u) & (N60_SPEAKER_DRIVE_CAPACITY_FRAMES - 1u);
-            }
-            if (sameDeviceMultiOutput) {
-                N60SpeakerBusFrame busFrame;
-                process_speaker_bus_splitter(
-                    &bridge->speakerBusSplitter,
-                    finalLeft,
-                    finalRight,
-                    &busFrame
-                );
-                N60SpeakerDriverProcessingRuntimeProcessValues(
-                    &bridge->speakerDriverProcessing,
-                    busFrame.values
-                );
-                if (routeMeterEnabled) {
-                    N60RouteMeterAccumulate(&routeMeter, &bridge->sameDeviceOutputMap, &busFrame);
-                }
-                if (!N60SameDeviceOutputMapWriteFrame(
-                        &bridge->sameDeviceOutputMap,
-                        &busFrame,
-                        outOutputData,
-                        frameIndex)) {
-                    zero_output(outOutputData);
-                    atomic_fetch_add_explicit(
-                        &bridge->unsupportedBufferLayouts,
-                        1u,
-                        memory_order_relaxed
-                    );
-                    N60RenderKernelEndRender(
-                        bridge->renderKernel,
-                        &renderContext,
-                        renderedFrames
-                    );
-                    advance_transition_through_silence(bridge, frameCount);
-                    consume_frames_after_failed_render(
-                        bridge, adaptiveSampleRate, readIndex, framesToRead
-                    );
-                    return noErr;
-                }
-            } else {
-                *outputLeft = finalLeft;
-                *outputRight = finalRight;
-            }
-            if (outputVUMeterEnabled) {
-                const float absLeft = fabsf(finalLeft);
-                const float absRight = fabsf(finalRight);
-                if (absLeft > outputVUPeakLeft) {
-                    outputVUPeakLeft = absLeft;
-                }
-                if (absRight > outputVUPeakRight) {
-                    outputVUPeakRight = absRight;
-                }
-                outputVUSquareSumLeft +=
-                    (double)finalLeft * (double)finalLeft;
-                outputVUSquareSumRight +=
-                    (double)finalRight * (double)finalRight;
-                if (absLeft > 1.0f) {
-                    outputVUOverRangeLeft += 1u;
-                }
-                if (absRight > 1.0f) {
-                    outputVUOverRangeRight += 1u;
-                }
-            }
-            if (!sameDeviceMultiOutput) {
-                outputLeft += outputView.leftStride;
-                outputRight += outputView.rightStride;
-            }
-            renderedFrames += 1u;
-        }
-    } else {
-        // E6 S8/S8b: with a unified graph attached, whole-buffer n60_graph_process calls
-        // (in chunks of at most maxFrames) replace the per-frame kernel once the hand-over
-        // has finished; while it is in progress both run and their outputs are crossfaded.
-        // No allocation, no locks.
-        N60UnifiedGraphAttachment *unified = unifiedPlan.attachment;
-        const bool graphRuns = unifiedPlan.graphRunning && unifiedPlan.graph != NULL;
-        const bool kernelRuns = unifiedPlan.kernelRunning;
-        float mix = graphRuns ? unified->mix : 0.0f;
-        uint32_t graphWarmLeft = graphRuns ? unified->graphWarmLeft : 0u;
-        uint32_t kernelWarmLeft = graphRuns ? unified->kernelWarmLeft : 0u;
-        // E6 S8b2c: graph minus kernel latency, latched while a fade is in progress so the
-        // slewed delay cannot jump. delta > 0: the kernel leads and is delayed by delta * mix;
-        // delta < 0: the graph leads and is delayed by -delta * (1 - mix). Either way the
-        // delayed side is at full delay when its weight reaches zero and undelayed when it is
-        // the only side audible, so no step is introduced at either end of the fade.
-        int32_t alignDelta = 0;
-        uint32_t alignWrite = 0u;
-        float *alignRing = NULL;
-        if (graphRuns) {
-            alignRing = unified->alignRing;
-            alignWrite = unified->alignWrite;
-            if (mix > 0.0f && mix < 1.0f) {
-                alignDelta = unified->alignLatched;
-            } else {
-                const int64_t graphLatency = (int64_t)atomic_load_explicit(
-                    &bridge->unifiedGraphLatency, memory_order_relaxed
-                );
-                // Without a snapshot this block, keep the last kernel latency seen.
-                if (renderContext.acquired && renderContext.snapshot != NULL) {
-                    unified->lastKernelLatency = renderContext.snapshot->latencyFrames;
-                }
-                const int64_t kernelLatency = (int64_t)unified->lastKernelLatency;
-                int64_t delta = graphLatency - kernelLatency;
-                // The delayed side's read position moves at (1 - delta/fadeFrames) frames per
-                // frame, so |delta| is capped at a quarter of the fade (at most 25% speed
-                // change on a side that is fading out); a larger difference is only partly
-                // compensated. The warm-up length and ring size cap it further.
-                int64_t limit = (int64_t)(unified->fadeFrames / 4u);
-                if (limit > (int64_t)unified->warmFrames) limit = (int64_t)unified->warmFrames;
-                if (limit > (int64_t)N60_ALIGN_RING_FRAMES - 2) limit = (int64_t)N60_ALIGN_RING_FRAMES - 2;
-                if (delta > limit) delta = limit;
-                if (delta < -limit) delta = -limit;
-                alignDelta = (int32_t)delta;
-                unified->alignLatched = alignDelta;
-                atomic_store_explicit(&unified->publishedAlignFrames, alignDelta, memory_order_relaxed);
-            }
-        }
+    N60UnifiedGraphAttachment *const unified = unifiedPlan.attachment;
+    n60_graph *const graph = unifiedPlan.graph;
+    uint32_t ringReadIndex = (uint32_t)(readIndex % bridge->capacityFrames);
+    if (unified == NULL || graph == NULL) {
+        zero_output(outOutputData);
+        atomic_fetch_add_explicit(&bridge->ungraphedOutputCallbacks, 1u, memory_order_relaxed);
+        advance_transition_through_silence(bridge, frameCount);
+        consume_frames_after_failed_render(bridge, adaptiveSampleRate, readIndex, framesToRead);
+        return noErr;
+    }
+    {  // graph block
+        const uint32_t graphLanes = unified->lanes;
         uint32_t graphReadPosition = ringReadIndex;
-        uint32_t graphChunkStart = 0u;
-        uint32_t graphChunkFrames = 0u;
-        const uint32_t graphLanes = graphRuns ? unified->lanes : 2u;
-        float *graphOut = graphRuns ? unified->scratch + (size_t)unified->maxFrames * graphLanes : NULL;
-        // E20 S10 part 7 (G8): graph-only steady state. Whole-chunk deinterleave, graph, then the output side
-        // (analysis, speaker-drive, ambient and Quiet Zone rings, gain, output write) in tiles of
-        // N60_BRIDGE_TILE_FRAMES frames; every value is the one the per-frame loop below produces, in the same order
-        // of float operations (output is bit-identical), but each pass is a straight loop the compiler can vectorise.
-        // The legacy kernel is not running, so its per-frame getters return values that are constant for the block
-        // and are read once. No allocation, no locks.
-        if (graphRuns && !kernelRuns) {
-            // These two reads are valid only because !kernelRuns: nothing updates them during the block.
-            float ffDriveLeft = 0.0f, ffDriveRight = 0.0f, qzLeft = 0.0f, qzRight = 0.0f;
-            N60RenderKernelGetFeedForwardDriveFrame(bridge->renderKernel, &ffDriveLeft, &ffDriveRight);
-            N60RenderKernelGetActiveQuietZoneReferenceFrame(bridge->renderKernel, &qzLeft, &qzRight);
-            const uint32_t maxFrames = unified->maxFrames;
-            float *const outL = graphOut;
-            float *const outR = graphOut + maxFrames;
-            const float *const inL = unified->scratch;
-            const float *const inR = unified->scratch + maxFrames;
-            uint32_t chunkStart = 0u;
-            while (chunkStart < framesToRead) {
-                uint32_t chunkFrames = framesToRead - chunkStart;
-                if (chunkFrames > maxFrames) chunkFrames = maxFrames;
-                float *planarIn = unified->scratch;
-                if (adaptiveSampleRate) {
-                    const float *interleaved = bridge->adaptiveOutputScratch + (size_t)chunkStart * 2u;
-                    for (uint32_t i = 0; i < chunkFrames; ++i) {
-                        planarIn[i] = interleaved[(size_t)i * 2u];
-                        planarIn[maxFrames + i] = interleaved[(size_t)i * 2u + 1u];
-                    }
-                } else {
-                    uint32_t done = 0u;
-                    while (done < chunkFrames) {
-                        uint32_t run = bridge->capacityFrames - graphReadPosition;
-                        if (run > chunkFrames - done) run = chunkFrames - done;
-                        N60DeinterleaveFrames(bridge->frames + graphReadPosition, run, planarIn + done,
-                                              planarIn + maxFrames + done);
-                        done += run;
-                        graphReadPosition += run;
-                        if (graphReadPosition == bridge->capacityFrames) graphReadPosition = 0u;
-                    }
-                }
-                bridge->graphRackSampleTime = outputSampleTime + (double)chunkStart;
-                const float *inLanes[N60_UNIFIED_GRAPH_MAX_LANES];
-                float *outLanes[N60_UNIFIED_GRAPH_MAX_LANES];
-                for (uint32_t lane = 0; lane < graphLanes; ++lane) {
-                    inLanes[lane] = planarIn + (size_t)lane * maxFrames;
-                    outLanes[lane] = graphOut + (size_t)lane * maxFrames;
-                }
-                // On a process error the chunk is silence, never a splice of stale state.
-                if (n60_graph_process(unifiedPlan.graph, inLanes, outLanes, chunkFrames) != N60_STATUS_OK) {
-                    memset(outL, 0, (size_t)chunkFrames * sizeof(float));
-                    memset(outR, 0, (size_t)chunkFrames * sizeof(float));
-                }
+        float *graphOut = unified->scratch + (size_t)unified->maxFrames * graphLanes;
+        // E20 S10 part 7 (G8): whole-chunk deinterleave, graph, then the output side (analysis, speaker-drive and
+        // ambient rings, gain, output write) in tiles of N60_BRIDGE_TILE_FRAMES frames. No allocation, no locks.
+        {
 
-                for (uint32_t tile = 0u; tile < chunkFrames; tile += N60_BRIDGE_TILE_FRAMES) {
-                    const uint32_t tn = chunkFrames - tile < N60_BRIDGE_TILE_FRAMES
-                        ? chunkFrames - tile : N60_BRIDGE_TILE_FRAMES;
-                    const uint32_t blockFrame = chunkStart + tile;
-                    float *tl = outL + tile;
-                    float *tr = outR + tile;
-                    // Programme is the graph output; a graph-only block has no kernel side, so processed == graph.
-                    const uint32_t analysisCount = blockFrame < analysisFramesToWrite
-                        ? (analysisFramesToWrite - blockFrame < tn ? analysisFramesToWrite - blockFrame : tn) : 0u;
-                    for (uint32_t i = 0; i < analysisCount; ++i) {
-                        bridge->analysisFrames[analysisRingIndex] = (N60AnalysisFrame){
-                            inL[tile + i], inR[tile + i], tl[i], tr[i]
-                        };
-                        analysisRingIndex = (analysisRingIndex + 1u) & N60_ANALYSIS_CAPTURE_MASK;
-                    }
-                    float gains[N60_BRIDGE_TILE_FRAMES];
-                    for (uint32_t i = 0; i < tn; ++i) {
-                        const float transitionGain = next_transition_gain(&transitionRamp);
-                        gains[i] = startup_fade_gain(&startupFade, masterGain) * transitionGain * underrunFade;
-                        if (underrunFadeOut) {
-                            underrunFade -= underrunFadeStep;
-                            if (underrunFade < 0.0f) underrunFade = 0.0f;
-                        }
-                    }
-                    for (uint32_t i = 0; i < tn; ++i) {
-                        tl[i] = tl[i] * gains[i];
-                        tr[i] = tr[i] * gains[i];
-                    }
-                    N60RenderKernelStoreFeedForwardDriveFrames(bridge->renderKernel, tl, tr, tn);
-                    const uint32_t qzCount = blockFrame < activeQuietZoneReferenceFramesToWrite
-                        ? (activeQuietZoneReferenceFramesToWrite - blockFrame < tn
-                               ? activeQuietZoneReferenceFramesToWrite - blockFrame : tn) : 0u;
-                    for (uint32_t i = 0; i < qzCount; ++i) {
-                        bridge->activeQuietZoneReferenceFrames[activeQuietZoneReferenceRingIndex] =
-                            (N60ActiveQuietZoneReferenceFrame){ qzLeft * gains[i], qzRight * gains[i] };
-                        activeQuietZoneReferenceRingIndex = (activeQuietZoneReferenceRingIndex + 1u)
-                            & (N60_ACTIVE_QUIET_ZONE_REFERENCE_CAPACITY_FRAMES - 1u);
-                    }
-                    const uint32_t ambientCount = blockFrame < ambientReferenceFramesToWrite
-                        ? (ambientReferenceFramesToWrite - blockFrame < tn
-                               ? ambientReferenceFramesToWrite - blockFrame : tn) : 0u;
-                    for (uint32_t i = 0; i < ambientCount; ++i) {
-                        bridge->ambientReferenceFrames[ambientReferenceRingIndex] =
-                            (N60AmbientPlaybackReferenceFrame){ tl[i], tr[i] };
-                        ambientReferenceRingIndex = (ambientReferenceRingIndex + 1u)
-                            & (N60_AMBIENT_REFERENCE_CAPACITY_FRAMES - 1u);
-                    }
-                    const uint32_t driveCount = blockFrame < speakerDriveFramesToWrite
-                        ? (speakerDriveFramesToWrite - blockFrame < tn
-                               ? speakerDriveFramesToWrite - blockFrame : tn) : 0u;
-                    for (uint32_t i = 0; i < driveCount; ++i) {
-                        bridge->speakerDriveFrames[speakerDriveRingIndex] =
-                            (N60AmbientPlaybackReferenceFrame){ tl[i], tr[i] };
-                        bridge->speakerDriveFrames[N60_SPEAKER_DRIVE_CAPACITY_FRAMES + speakerDriveRingIndex] =
-                            (N60AmbientPlaybackReferenceFrame){ ffDriveLeft, ffDriveRight };
-                        speakerDriveRingIndex = (speakerDriveRingIndex + 1u) & (N60_SPEAKER_DRIVE_CAPACITY_FRAMES - 1u);
-                    }
-                    if (sameDeviceMultiOutput) {
-                        for (uint32_t i = 0; i < tn; ++i) {
-                            N60SpeakerBusFrame busFrame;
-                            process_speaker_bus_splitter(&bridge->speakerBusSplitter, tl[i], tr[i], &busFrame);
-                            N60SpeakerDriverProcessingRuntimeProcessValues(&bridge->speakerDriverProcessing,
-                                                                           busFrame.values);
-                            if (routeMeterEnabled) {
-                                N60RouteMeterAccumulate(&routeMeter, &bridge->sameDeviceOutputMap, &busFrame);
-                            }
-                            if (!N60SameDeviceOutputMapWriteFrame(&bridge->sameDeviceOutputMap, &busFrame,
-                                                                  outOutputData, blockFrame + i)) {
-                                zero_output(outOutputData);
-                                atomic_fetch_add_explicit(&bridge->unsupportedBufferLayouts, 1u, memory_order_relaxed);
-                                N60RenderKernelEndRender(bridge->renderKernel, &renderContext, blockFrame + i);
-                                advance_transition_through_silence(bridge, frameCount);
-                                consume_frames_after_failed_render(bridge, adaptiveSampleRate, readIndex,
-                                                                   framesToRead);
-                                return noErr;
-                            }
-                        }
-                    } else {
-                        for (uint32_t i = 0; i < tn; ++i) {
-                            *outputLeft = tl[i];
-                            *outputRight = tr[i];
-                            outputLeft += outputView.leftStride;
-                            outputRight += outputView.rightStride;
-                        }
-                    }
-                    if (outputVUMeterEnabled) {
-                        for (uint32_t i = 0; i < tn; ++i) {
-                            const float absLeft = fabsf(tl[i]);
-                            const float absRight = fabsf(tr[i]);
-                            if (absLeft > outputVUPeakLeft) outputVUPeakLeft = absLeft;
-                            if (absRight > outputVUPeakRight) outputVUPeakRight = absRight;
-                            outputVUSquareSumLeft += (double)tl[i] * (double)tl[i];
-                            outputVUSquareSumRight += (double)tr[i] * (double)tr[i];
-                            if (absLeft > 1.0f) outputVUOverRangeLeft += 1u;
-                            if (absRight > 1.0f) outputVUOverRangeRight += 1u;
-                        }
-                    }
-                    // The warm-up counters and the mix step advance once per frame even though only the graph is
-                    // audible (the mix is published and decides the next block's plan).
-                    uint32_t left = tn;
-                    uint32_t take = graphWarmLeft < left ? graphWarmLeft : left;
-                    graphWarmLeft -= take;
-                    left -= take;
-                    take = kernelWarmLeft < left ? kernelWarmLeft : left;
-                    kernelWarmLeft -= take;
-                    left -= take;
-                    if (unifiedPlan.mixStep != 0.0f) {
-                        for (; left > 0u; --left) {
-                            mix += unifiedPlan.mixStep;
-                            if (mix > 1.0f) mix = 1.0f;
-                            if (mix < 0.0f) mix = 0.0f;
-                        }
-                    }
-                    renderedFrames += tn;
-                }
-                chunkStart += chunkFrames;
-            }
-        } else
-        for (UInt32 frameIndex = 0;
-             frameIndex < framesToRead;
-             ++frameIndex) {
-            N60StereoFrame frame;
+        const uint32_t maxFrames = unified->maxFrames;
+        float *const outL = graphOut;
+        float *const outR = graphOut + maxFrames;
+        const float *const inL = unified->scratch;
+        const float *const inR = unified->scratch + maxFrames;
+        uint32_t chunkStart = 0u;
+        while (chunkStart < framesToRead) {
+            uint32_t chunkFrames = framesToRead - chunkStart;
+            if (chunkFrames > maxFrames) chunkFrames = maxFrames;
+            float *planarIn = unified->scratch;
             if (adaptiveSampleRate) {
-                const size_t base = (size_t)frameIndex * 2u;
-                frame = (N60StereoFrame){
-                    bridge->adaptiveOutputScratch[base],
-                    bridge->adaptiveOutputScratch[base + 1u]
-                };
+                const float *interleaved = bridge->adaptiveOutputScratch + (size_t)chunkStart * 2u;
+                for (uint32_t i = 0; i < chunkFrames; ++i) {
+                    planarIn[i] = interleaved[(size_t)i * 2u];
+                    planarIn[maxFrames + i] = interleaved[(size_t)i * 2u + 1u];
+                }
             } else {
-                frame = bridge->frames[ringReadIndex];
-                ringReadIndex += 1u;
-                if (ringReadIndex == bridge->capacityFrames) {
-                    ringReadIndex = 0u;
+                uint32_t done = 0u;
+                while (done < chunkFrames) {
+                    uint32_t run = bridge->capacityFrames - graphReadPosition;
+                    if (run > chunkFrames - done) run = chunkFrames - done;
+                    N60DeinterleaveFrames(bridge->frames + graphReadPosition, run, planarIn + done,
+                                          planarIn + maxFrames + done);
+                    done += run;
+                    graphReadPosition += run;
+                    if (graphReadPosition == bridge->capacityFrames) graphReadPosition = 0u;
                 }
             }
-            N60StereoFrame processed = {0.0f, 0.0f};
-            N60StereoFrame kernelFrame = {0.0f, 0.0f};
-            if (graphRuns && frameIndex >= graphChunkStart + graphChunkFrames) {
-                // Render the next chunk of the block through the graph.
-                graphChunkStart = frameIndex;
-                graphChunkFrames = framesToRead - frameIndex;
-                if (graphChunkFrames > unified->maxFrames) graphChunkFrames = unified->maxFrames;
-                float *planarIn = unified->scratch;
-                // E20 S2: bulk deinterleave. The ring wrap is resolved once per contiguous run, so the copy
-                // loops carry no per-sample branch.
-                if (adaptiveSampleRate) {
-                    const float *interleaved = bridge->adaptiveOutputScratch + (size_t)graphChunkStart * 2u;
-                    for (uint32_t i = 0; i < graphChunkFrames; ++i) {
-                        planarIn[i] = interleaved[(size_t)i * 2u];
-                        planarIn[unified->maxFrames + i] = interleaved[(size_t)i * 2u + 1u];
+            bridge->graphRackSampleTime = outputSampleTime + (double)chunkStart;
+            const float *inLanes[N60_UNIFIED_GRAPH_MAX_LANES];
+            float *outLanes[N60_UNIFIED_GRAPH_MAX_LANES];
+            for (uint32_t lane = 0; lane < graphLanes; ++lane) {
+                inLanes[lane] = planarIn + (size_t)lane * maxFrames;
+                outLanes[lane] = graphOut + (size_t)lane * maxFrames;
+            }
+            // On a process error the chunk is silence, never a splice of stale state.
+            if (n60_graph_process(graph, inLanes, outLanes, chunkFrames) != N60_STATUS_OK) {
+                memset(outL, 0, (size_t)chunkFrames * sizeof(float));
+                memset(outR, 0, (size_t)chunkFrames * sizeof(float));
+            }
+
+            for (uint32_t tile = 0u; tile < chunkFrames; tile += N60_BRIDGE_TILE_FRAMES) {
+                const uint32_t tn = chunkFrames - tile < N60_BRIDGE_TILE_FRAMES
+                    ? chunkFrames - tile : N60_BRIDGE_TILE_FRAMES;
+                const uint32_t blockFrame = chunkStart + tile;
+                float *tl = outL + tile;
+                float *tr = outR + tile;
+                // Programme is the graph output; a graph-only block has no kernel side, so processed == graph.
+                const uint32_t analysisCount = blockFrame < analysisFramesToWrite
+                    ? (analysisFramesToWrite - blockFrame < tn ? analysisFramesToWrite - blockFrame : tn) : 0u;
+                for (uint32_t i = 0; i < analysisCount; ++i) {
+                    bridge->analysisFrames[analysisRingIndex] = (N60AnalysisFrame){
+                        inL[tile + i], inR[tile + i], tl[i], tr[i]
+                    };
+                    analysisRingIndex = (analysisRingIndex + 1u) & N60_ANALYSIS_CAPTURE_MASK;
+                }
+                float gains[N60_BRIDGE_TILE_FRAMES];
+                for (uint32_t i = 0; i < tn; ++i) {
+                    const float transitionGain = next_transition_gain(&transitionRamp);
+                    gains[i] = startup_fade_gain(&startupFade, masterGain) * transitionGain * underrunFade;
+                    if (underrunFadeOut) {
+                        underrunFade -= underrunFadeStep;
+                        if (underrunFade < 0.0f) underrunFade = 0.0f;
                     }
-                } else {
-                    uint32_t done = 0u;
-                    while (done < graphChunkFrames) {
-                        uint32_t run = bridge->capacityFrames - graphReadPosition;
-                        if (run > graphChunkFrames - done) run = graphChunkFrames - done;
-                        N60DeinterleaveFrames(bridge->frames + graphReadPosition, run, planarIn + done,
-                                              planarIn + unified->maxFrames + done);
-                        done += run;
-                        graphReadPosition += run;
-                        if (graphReadPosition == bridge->capacityFrames) graphReadPosition = 0u;
-                    }
                 }
-                bridge->graphRackSampleTime = outputSampleTime + (double)graphChunkStart;
-                const float *inLanes[N60_UNIFIED_GRAPH_MAX_LANES];
-                float *outLanes[N60_UNIFIED_GRAPH_MAX_LANES];
-                for (uint32_t lane = 0; lane < graphLanes; ++lane) {
-                    inLanes[lane] = planarIn + (size_t)lane * unified->maxFrames;
-                    outLanes[lane] = graphOut + (size_t)lane * unified->maxFrames;
+                for (uint32_t i = 0; i < tn; ++i) {
+                    tl[i] = tl[i] * gains[i];
+                    tr[i] = tr[i] * gains[i];
                 }
-                // On a process error the chunk is silence, never a splice of stale state.
-                if (n60_graph_process(unifiedPlan.graph, inLanes, outLanes,
-                                      graphChunkFrames) != N60_STATUS_OK) {
-                    memset(graphOut, 0, (size_t)graphChunkFrames * sizeof(float));
-                    memset(graphOut + unified->maxFrames, 0, (size_t)graphChunkFrames * sizeof(float));
+                const uint32_t ambientCount = blockFrame < ambientReferenceFramesToWrite
+                    ? (ambientReferenceFramesToWrite - blockFrame < tn
+                           ? ambientReferenceFramesToWrite - blockFrame : tn) : 0u;
+                for (uint32_t i = 0; i < ambientCount; ++i) {
+                    bridge->ambientReferenceFrames[ambientReferenceRingIndex] =
+                        (N60AmbientPlaybackReferenceFrame){ tl[i], tr[i] };
+                    ambientReferenceRingIndex = (ambientReferenceRingIndex + 1u)
+                        & (N60_AMBIENT_REFERENCE_CAPACITY_FRAMES - 1u);
                 }
-            }
-            if (kernelRuns || !graphRuns) {
-                N60RenderKernelProcessStereoFrameInContext(
-                    bridge->renderKernel,
-                    &renderContext,
-                    frame.left,
-                    frame.right,
-                    &kernelFrame.left,
-                    &kernelFrame.right
-                );
-            }
-            if (graphRuns) {
-                const uint32_t offset = frameIndex - graphChunkStart;
-                float graphLeft = graphOut[offset];
-                float graphRight = graphOut[unified->maxFrames + offset];
-                if (kernelRuns) {
-                    // E6 S8b2c: record both sides, then read the leading side back through a
-                    // delay slewed with the mix (linear interpolation).
-                    float *kRingL = alignRing;
-                    float *kRingR = alignRing + N60_ALIGN_RING_FRAMES;
-                    float *gRingL = alignRing + 2u * N60_ALIGN_RING_FRAMES;
-                    float *gRingR = alignRing + 3u * N60_ALIGN_RING_FRAMES;
-                    kRingL[alignWrite] = kernelFrame.left;
-                    kRingR[alignWrite] = kernelFrame.right;
-                    gRingL[alignWrite] = graphLeft;
-                    gRingR[alignWrite] = graphRight;
-                    if (alignDelta != 0) {
-                        const bool delayKernel = alignDelta > 0;
-                        const float amount = (float)(delayKernel ? alignDelta : -alignDelta);
-                        const float delay = amount * (delayKernel ? mix : 1.0f - mix);
-                        const uint32_t whole = (uint32_t)delay;
-                        const float frac = delay - (float)whole;
-                        const uint32_t i0 = (alignWrite - whole) & N60_ALIGN_RING_MASK;
-                        const uint32_t i1 = (i0 - 1u) & N60_ALIGN_RING_MASK;
-                        float *ringL = delayKernel ? kRingL : gRingL;
-                        float *ringR = delayKernel ? kRingR : gRingR;
-                        const float dl = ringL[i0] + (ringL[i1] - ringL[i0]) * frac;
-                        const float dr = ringR[i0] + (ringR[i1] - ringR[i0]) * frac;
-                        if (delayKernel) {
-                            kernelFrame.left = dl;
-                            kernelFrame.right = dr;
-                        } else {
-                            graphLeft = dl;
-                            graphRight = dr;
+                const uint32_t driveCount = blockFrame < speakerDriveFramesToWrite
+                    ? (speakerDriveFramesToWrite - blockFrame < tn
+                           ? speakerDriveFramesToWrite - blockFrame : tn) : 0u;
+                for (uint32_t i = 0; i < driveCount; ++i) {
+                    bridge->speakerDriveFrames[speakerDriveRingIndex] =
+                        (N60AmbientPlaybackReferenceFrame){ tl[i], tr[i] };
+                    bridge->speakerDriveFrames[N60_SPEAKER_DRIVE_CAPACITY_FRAMES + speakerDriveRingIndex] =
+                        (N60AmbientPlaybackReferenceFrame){ 0.0f, 0.0f };
+                    speakerDriveRingIndex = (speakerDriveRingIndex + 1u) & (N60_SPEAKER_DRIVE_CAPACITY_FRAMES - 1u);
+                }
+                if (sameDeviceMultiOutput) {
+                    for (uint32_t i = 0; i < tn; ++i) {
+                        N60SpeakerBusFrame busFrame;
+                        process_speaker_bus_splitter(&bridge->speakerBusSplitter, tl[i], tr[i], &busFrame);
+                        N60SpeakerDriverProcessingRuntimeProcessValues(&bridge->speakerDriverProcessing,
+                                                                       busFrame.values);
+                        if (routeMeterEnabled) {
+                            N60RouteMeterAccumulate(&routeMeter, &bridge->sameDeviceOutputMap, &busFrame);
+                        }
+                        if (!N60SameDeviceOutputMapWriteFrame(&bridge->sameDeviceOutputMap, &busFrame,
+                                                              outOutputData, blockFrame + i)) {
+                            zero_output(outOutputData);
+                            atomic_fetch_add_explicit(&bridge->unsupportedBufferLayouts, 1u, memory_order_relaxed);
+                                                            advance_transition_through_silence(bridge, frameCount);
+                            consume_frames_after_failed_render(bridge, adaptiveSampleRate, readIndex,
+                                                               framesToRead);
+                            return noErr;
                         }
                     }
-                    alignWrite = (alignWrite + 1u) & N60_ALIGN_RING_MASK;
-                }
-                if (kernelRuns) {
-                    processed.left = kernelFrame.left + (graphLeft - kernelFrame.left) * mix;
-                    processed.right = kernelFrame.right + (graphRight - kernelFrame.right) * mix;
                 } else {
-                    processed.left = graphLeft;
-                    processed.right = graphRight;
+                    for (uint32_t i = 0; i < tn; ++i) {
+                        *outputLeft = tl[i];
+                        *outputRight = tr[i];
+                        outputLeft += outputView.leftStride;
+                        outputRight += outputView.rightStride;
+                    }
                 }
-                if (graphWarmLeft > 0u) {
-                    graphWarmLeft -= 1u;
-                } else if (kernelWarmLeft > 0u) {
-                    kernelWarmLeft -= 1u;
-                } else if (unifiedPlan.mixStep != 0.0f) {
-                    mix += unifiedPlan.mixStep;
-                    if (mix > 1.0f) mix = 1.0f;
-                    if (mix < 0.0f) mix = 0.0f;
-                }
-            } else {
-                processed = kernelFrame;
-            }
-
-            if (frameIndex < analysisFramesToWrite) {
-                bridge->analysisFrames[analysisRingIndex] =
-                    (N60AnalysisFrame){
-                        frame.left,
-                        frame.right,
-                        processed.left,
-                        processed.right
-                    };
-                analysisRingIndex =
-                    (analysisRingIndex + 1u)
-                    & N60_ANALYSIS_CAPTURE_MASK;
-            }
-
-            const float transitionGain =
-                next_transition_gain(&transitionRamp);
-            const float gain =
-                startup_fade_gain(&startupFade, masterGain)
-                * transitionGain
-                * underrunFade;
-            if (underrunFadeOut) {
-                underrunFade -= underrunFadeStep;
-                if (underrunFade < 0.0f) underrunFade = 0.0f;
-            }
-            const float finalLeft = processed.left * gain;
-            const float finalRight = processed.right * gain;
-            // E4 S22b3: the speaker drive for the echo stage (programme plus anti-noise).
-            N60RenderKernelStoreFeedForwardDriveFrame(bridge->renderKernel, finalLeft, finalRight);
-            if (frameIndex
-                    < activeQuietZoneReferenceFramesToWrite) {
-                float quietZoneLeft = 0.0f;
-                float quietZoneRight = 0.0f;
-                N60RenderKernelGetActiveQuietZoneReferenceFrame(
-                    bridge->renderKernel,
-                    &quietZoneLeft,
-                    &quietZoneRight
-                );
-                bridge->activeQuietZoneReferenceFrames[
-                    activeQuietZoneReferenceRingIndex
-                ] = (N60ActiveQuietZoneReferenceFrame){
-                    quietZoneLeft * gain,
-                    quietZoneRight * gain
-                };
-                activeQuietZoneReferenceRingIndex =
-                    (activeQuietZoneReferenceRingIndex + 1u)
-                    & (
-                        N60_ACTIVE_QUIET_ZONE_REFERENCE_CAPACITY_FRAMES
-                        - 1u
-                    );
-            }
-            if (frameIndex < ambientReferenceFramesToWrite) {
-                bridge->ambientReferenceFrames[
-                    ambientReferenceRingIndex
-                ] = (N60AmbientPlaybackReferenceFrame){
-                    finalLeft,
-                    finalRight
-                };
-                ambientReferenceRingIndex =
-                    (ambientReferenceRingIndex + 1u)
-                    & (N60_AMBIENT_REFERENCE_CAPACITY_FRAMES - 1u);
-            }
-            if (frameIndex < speakerDriveFramesToWrite) {
-                bridge->speakerDriveFrames[speakerDriveRingIndex] =
-                    (N60AmbientPlaybackReferenceFrame){ finalLeft, finalRight };
-                {
-                    N60AmbientPlaybackReferenceFrame feedForwardDrive;
-                    N60RenderKernelGetFeedForwardDriveFrame(
-                        bridge->renderKernel, &feedForwardDrive.left, &feedForwardDrive.right);
-                    bridge->speakerDriveFrames[
-                        N60_SPEAKER_DRIVE_CAPACITY_FRAMES + speakerDriveRingIndex
-                    ] = feedForwardDrive;
-                }
-                speakerDriveRingIndex =
-                    (speakerDriveRingIndex + 1u) & (N60_SPEAKER_DRIVE_CAPACITY_FRAMES - 1u);
-            }
-            if (sameDeviceMultiOutput) {
-                N60SpeakerBusFrame busFrame;
-                process_speaker_bus_splitter(
-                    &bridge->speakerBusSplitter,
-                    finalLeft,
-                    finalRight,
-                    &busFrame
-                );
-                N60SpeakerDriverProcessingRuntimeProcessValues(
-                    &bridge->speakerDriverProcessing,
-                    busFrame.values
-                );
-                if (routeMeterEnabled) {
-                    N60RouteMeterAccumulate(&routeMeter, &bridge->sameDeviceOutputMap, &busFrame);
-                }
-                if (!N60SameDeviceOutputMapWriteFrame(
-                        &bridge->sameDeviceOutputMap,
-                        &busFrame,
-                        outOutputData,
-                        frameIndex)) {
-                    zero_output(outOutputData);
-                    atomic_fetch_add_explicit(
-                        &bridge->unsupportedBufferLayouts,
-                        1u,
-                        memory_order_relaxed
-                    );
-                    N60RenderKernelEndRender(
-                        bridge->renderKernel,
-                        &renderContext,
-                        renderedFrames
-                    );
-                    advance_transition_through_silence(bridge, frameCount);
-                    consume_frames_after_failed_render(
-                        bridge, adaptiveSampleRate, readIndex, framesToRead
-                    );
-                    return noErr;
-                }
-            } else {
-                *outputLeft = finalLeft;
-                *outputRight = finalRight;
-            }
-            if (outputVUMeterEnabled) {
-                const float absLeft = fabsf(finalLeft);
-                const float absRight = fabsf(finalRight);
-                if (absLeft > outputVUPeakLeft) {
-                    outputVUPeakLeft = absLeft;
-                }
-                if (absRight > outputVUPeakRight) {
-                    outputVUPeakRight = absRight;
-                }
-                outputVUSquareSumLeft +=
-                    (double)finalLeft * (double)finalLeft;
-                outputVUSquareSumRight +=
-                    (double)finalRight * (double)finalRight;
-                if (absLeft > 1.0f) {
-                    outputVUOverRangeLeft += 1u;
-                }
-                if (absRight > 1.0f) {
-                    outputVUOverRangeRight += 1u;
+                if (outputVUMeterEnabled) {
+                    for (uint32_t i = 0; i < tn; ++i) {
+                        const float absLeft = fabsf(tl[i]);
+                        const float absRight = fabsf(tr[i]);
+                        if (absLeft > outputVUPeakLeft) outputVUPeakLeft = absLeft;
+                        if (absRight > outputVUPeakRight) outputVUPeakRight = absRight;
+                        outputVUSquareSumLeft += (double)tl[i] * (double)tl[i];
+                        outputVUSquareSumRight += (double)tr[i] * (double)tr[i];
+                        if (absLeft > 1.0f) outputVUOverRangeLeft += 1u;
+                        if (absRight > 1.0f) outputVUOverRangeRight += 1u;
+                    }
                 }
             }
-            if (!sameDeviceMultiOutput) {
-                outputLeft += outputView.leftStride;
-                outputRight += outputView.rightStride;
-            }
-            renderedFrames += 1u;
+            chunkStart += chunkFrames;
         }
-        if (graphRuns) {
-            unified->mix = mix;
-            unified->graphWarmLeft = graphWarmLeft;
-            unified->kernelWarmLeft = kernelWarmLeft;
-            unified->alignWrite = alignWrite;
-            uint32_t mixBits;
-            memcpy(&mixBits, &mix, sizeof(mixBits));
-            atomic_store_explicit(&unified->publishedMixBits, mixBits, memory_order_relaxed);
         }
     }
-
-    N60RenderKernelEndRender(bridge->renderKernel, &renderContext, renderedFrames);
 
     if (analysisDemand != N60_ANALYSIS_DEMAND_NONE) {
         atomic_store_explicit(
@@ -3681,7 +2497,7 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
             bridge->speakerDriveAnchors[
                 speakerDriveAnchorWriteIndex & (N60_SPEAKER_DRIVE_ANCHOR_CAPACITY - 1u)
             ] = (N60SpeakerDriveAnchor){
-                outputHostTime, speakerDriveWriteIndex, speakerDriveFramesToWrite, feedForwardOutputIndex
+                outputHostTime, speakerDriveWriteIndex, speakerDriveFramesToWrite, 0u
             };
             atomic_store_explicit(
                 &bridge->speakerDriveAnchorWriteIndex,
@@ -3722,28 +2538,6 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
             atomic_fetch_add_explicit(
                 &bridge->ambientReferenceDroppedFrames,
                 framesToRead - ambientReferenceFramesToWrite,
-                memory_order_relaxed
-            );
-        }
-    }
-
-    if (activeQuietZoneReferenceDemand) {
-        atomic_store_explicit(
-            &bridge->activeQuietZoneReferenceWriteIndex,
-            activeQuietZoneReferenceWriteIndex
-                + activeQuietZoneReferenceFramesToWrite,
-            memory_order_release
-        );
-        atomic_fetch_add_explicit(
-            &bridge->activeQuietZoneReferenceCapturedFrames,
-            activeQuietZoneReferenceFramesToWrite,
-            memory_order_relaxed
-        );
-        if (activeQuietZoneReferenceFramesToWrite < framesToRead) {
-            atomic_fetch_add_explicit(
-                &bridge->activeQuietZoneReferenceDroppedFrames,
-                framesToRead
-                    - activeQuietZoneReferenceFramesToWrite,
                 memory_order_relaxed
             );
         }
@@ -3801,43 +2595,4 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
         );
     }
     return noErr;
-}
-
-// E4 S25b: live feed-forward passthroughs (see N60RenderKernel.h). Attach/Detach need IO stopped.
-bool N60RealtimeAudioBridgeAttachFeedForwardLive(N60RealtimeAudioBridge *bridge, double sampleRate, double peakLimit) {
-    return bridge != NULL && N60RenderKernelAttachFeedForwardLive(bridge->renderKernel, sampleRate, peakLimit);
-}
-void N60RealtimeAudioBridgeDetachFeedForwardLive(N60RealtimeAudioBridge *bridge) {
-    if (bridge != NULL) N60RenderKernelDetachFeedForwardLive(bridge->renderKernel);
-}
-bool N60RealtimeAudioBridgeSetFeedForwardLiveWeights(N60RealtimeAudioBridge *bridge, const float *left,
-                                                     const float *right, uint32_t count) {
-    return bridge != NULL && N60RenderKernelFeedForwardLiveSetWeights(bridge->renderKernel, left, right, count);
-}
-uint32_t N60RealtimeAudioBridgeArmFeedForwardLive(N60RealtimeAudioBridge *bridge, double leadSeconds,
-                                                  double requiredSeconds) {
-    if (bridge == NULL) return N60FeedForwardLiveArmNoWeights;
-    return N60RenderKernelFeedForwardLiveArm(bridge->renderKernel, leadSeconds, requiredSeconds);
-}
-bool N60RealtimeAudioBridgeSetFeedForwardLiveEcho(N60RealtimeAudioBridge *bridge, const N60FeedForwardLiveEcho *echo) {
-    return bridge != NULL && N60RenderKernelFeedForwardLiveSetEcho(bridge->renderKernel, echo);
-}
-bool N60RealtimeAudioBridgeSetFeedForwardLiveEchoTiming(N60RealtimeAudioBridge *bridge, uint32_t baseLagFrames) {
-    return bridge != NULL && N60RenderKernelFeedForwardLiveSetEchoTiming(bridge->renderKernel, baseLagFrames);
-}
-void N60RealtimeAudioBridgeDisarmFeedForwardLive(N60RealtimeAudioBridge *bridge) {
-    if (bridge != NULL) N60RenderKernelFeedForwardLiveDisarm(bridge->renderKernel);
-}
-void N60RealtimeAudioBridgeMarkFeedForwardLiveReferenceLost(N60RealtimeAudioBridge *bridge) {
-    if (bridge != NULL) N60RenderKernelFeedForwardLiveMarkReferenceLost(bridge->renderKernel);
-}
-N60RenderKernelFeedForwardLiveStatus N60RealtimeAudioBridgeGetFeedForwardLiveStatus(
-    const N60RealtimeAudioBridge *bridge) {
-    N60RenderKernelFeedForwardLiveStatus empty = {0};
-    return bridge == NULL ? empty : N60RenderKernelFeedForwardLiveGetStatus(bridge->renderKernel);
-}
-uint64_t N60RealtimeAudioBridgePushFeedForwardLiveReference(N60RealtimeAudioBridge *bridge, uint64_t startIndex,
-                                                            const float *samples, uint32_t count) {
-    return bridge == NULL ? startIndex
-        : N60RenderKernelFeedForwardLivePushReference(bridge->renderKernel, startIndex, samples, count);
 }

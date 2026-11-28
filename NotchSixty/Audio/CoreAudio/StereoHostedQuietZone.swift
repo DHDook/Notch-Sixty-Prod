@@ -75,31 +75,26 @@ final class StereoHostedQuietZone: QuietZoneRuntimeHost, @unchecked Sendable {
 
     @discardableResult
     func publishActiveQuietZoneGainRecord(_ record: N60ActiveQuietZoneGainRecord) -> UInt64 {
-        if let feed { return feed.publishGainRecord(record) }
-        return session?.publishActiveQuietZoneGainRecord(record) ?? 0
+        feed?.publishGainRecord(record) ?? 0
     }
 
     func popActiveQuietZoneTelemetry() -> N60ActiveQuietZoneTelemetryRecord? {
-        if let feed { return feed.popTelemetry() }
-        return session?.popActiveQuietZoneTelemetry()
+        feed?.popTelemetry()
     }
 
     var activeQuietZoneMailboxStats: N60ActiveQuietZoneMailboxStats {
-        if let feed { return feed.mailboxStats }
-        return session?.activeQuietZoneMailboxStats ?? N60ActiveQuietZoneMailboxStats()
+        feed?.mailboxStats ?? N60ActiveQuietZoneMailboxStats()
     }
 
     /// Latches the 20 ms fade (any thread). The graph's own guards also trip on their own; `howlGuardTripCount` counts
     /// both, so `LiveTreatmentArm` disarms on either.
     func requestHowlTrip() {
-        // The kernel bridge first (lock-free), then the feed, so the safety fade never waits on a rebuild for the kernel.
-        session?.requestHowlTrip()
         session?.tripHostedQuietZone(manual: true)
     }
 
     var howlGuardTripCount: UInt64 {
         guard let session else { return 0 }
-        return session.howlGuardTripCount &+ session.ancHostState.manualTripCount &+ session.hostedGuardTripCount()
+        return session.ancHostState.manualTripCount &+ session.hostedGuardTripCount()
     }
 
     /// A graph-guard trip newly seen since the last poll disarms the feed at once (20 ms fade).
@@ -111,56 +106,48 @@ final class StereoHostedQuietZone: QuietZoneRuntimeHost, @unchecked Sendable {
     }
 
     func rearmHowlGuard() {
-        session?.rearmHowlGuard()
         session?.rearmHostedGuards()
     }
 
     func renewActiveQuietZoneLease(seconds: Double) {
         guard let session else { return }
         feed?.renewLease(seconds: seconds, sampleRate: session.outputFormat.sampleRate)
-        session.renewActiveQuietZoneLease(seconds: seconds)
     }
 
     func releaseActiveQuietZoneLease() {
         feed?.releaseLease()
-        session?.releaseActiveQuietZoneLease()
     }
 
     func setFeedForwardLiveWeights(left: [Float], right: [Float]) -> Bool {
-        if let feed { return feed.setFeedForwardWeights(left: left, right: right) }
-        return session?.setFeedForwardLiveWeights(left: left, right: right) ?? false
+        feed?.setFeedForwardWeights(left: left, right: right) ?? false
     }
 
     func armFeedForwardLive(gate: FeedForwardLiveArmGate.Inputs) -> UInt32? {
-        if let feed { return feed.armFeedForward(gate: gate) }
-        return session?.armFeedForwardLive(gate: gate)
+        feed?.armFeedForward(gate: gate)
     }
 
     func setFeedForwardLiveEcho(_ payload: FeedForwardLiveEchoPayload?, timingFrames: UInt32) -> Bool {
-        if let feed { return feed.setFeedForwardEcho(payload, timingFrames: timingFrames) }
-        return session?.setFeedForwardLiveEcho(payload, timingFrames: timingFrames) ?? false
+        feed?.setFeedForwardEcho(payload, timingFrames: timingFrames) ?? false
     }
 
     func disarmFeedForwardLive() {
-        if let feed { feed.disarmFeedForward() } else { session?.disarmFeedForwardLive() }
+        feed?.disarmFeedForward()
     }
 
     func markFeedForwardLiveReferenceLost() {
-        if feed != nil { disarmFeedForwardLive() } else { session?.markFeedForwardLiveReferenceLost() }
+        disarmFeedForwardLive()
     }
 
     func feedForwardLiveStatus() -> N60RenderKernelFeedForwardLiveStatus? {
-        if let feed { return feed.feedForwardStatus() }
-        return session?.feedForwardLiveStatus()
+        feed?.feedForwardStatus()
     }
 
     func pushFeedForwardLiveReference(startIndex: UInt64, samples: [Float]) -> UInt64? {
-        if let feed { return feed.pushFeedForwardReference(startIndex: startIndex, samples: samples) }
-        return session?.pushFeedForwardLiveReference(startIndex: startIndex, samples: samples)
+        feed?.pushFeedForwardReference(startIndex: startIndex, samples: samples)
     }
 
     var ambientReferenceSampleRate: Double { session?.ambientReferenceSampleRate ?? 0 }
-    var activeQuietZoneReferenceSampleRate: Double { session?.activeQuietZoneReferenceSampleRate ?? 0 }
+    var activeQuietZoneReferenceSampleRate: Double { session?.outputFormat.sampleRate ?? 0 }
 
     // MARK: Reference taps and speaker drive
 
@@ -183,21 +170,19 @@ final class StereoHostedQuietZone: QuietZoneRuntimeHost, @unchecked Sendable {
     }
 
     func setActiveQuietZoneReferenceDemand(_ enabled: Bool) {
-        if let feed { feed.setTapDemand(N60AncLaneFeedTapQuietZone, enabled) } else { session?.setActiveQuietZoneReferenceDemand(enabled) }
+        feed?.setTapDemand(N60AncLaneFeedTapQuietZone, enabled)
     }
 
     func activeQuietZoneReferenceSnapshot() -> N60ActiveQuietZoneReferenceSnapshot? {
-        if let feed { return feed.quietZoneReferenceSnapshot() }
-        return session?.activeQuietZoneReferenceSnapshot()
+        feed?.quietZoneReferenceSnapshot()
     }
 
     func discardActiveQuietZoneReferenceFrames() {
-        if let feed { feed.discardTap(N60AncLaneFeedTapQuietZone) } else { session?.discardActiveQuietZoneReferenceFrames() }
+        feed?.discardTap(N60AncLaneFeedTapQuietZone)
     }
 
     func readActiveQuietZoneReferenceFrames(maximumFrames: Int) -> [N60ActiveQuietZoneReferenceFrame] {
-        if let feed { return feed.readQuietZoneReferenceFrames(maximumFrames: maximumFrames) }
-        return session?.readActiveQuietZoneReferenceFrames(maximumFrames: maximumFrames) ?? []
+        feed?.readQuietZoneReferenceFrames(maximumFrames: maximumFrames) ?? []
     }
 
     func setSpeakerDriveDemand(_ enabled: Bool) {
@@ -219,7 +204,7 @@ final class StereoHostedQuietZone: QuietZoneRuntimeHost, @unchecked Sendable {
         return session?.readSpeakerDriveFrames(maximumFrames: maximumFrames) ?? []
     }
 
-    /// Feed counters for tests and diagnostics (nil while the kernel renders).
+    /// Feed counters for tests and diagnostics (nil while no Quiet Zone feed is hosted).
     func quietZoneFeedStatus() -> N60AncLaneFeedStatus? {
         guard let feed else { return nil }
         return N60AncLaneFeedGetStatus(feed.pointer)

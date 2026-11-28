@@ -1134,8 +1134,8 @@ static inline OSStatus N60LiveNChannelOutputIOProc(
     float * const graphPlanes = bridge->graphScratch;
     const bool graphActive = graph != NULL && graphPlanes != NULL
         && frameCount <= bridge->graphMaxFrames;
-    if (bridge->unifiedGraph != NULL && !graphActive) {
-        // A block larger than the graph was sized for: silence, never a mixed render.
+    if (!graphActive) {
+        // No graph, or a block larger than the graph was sized for: silence, never an unprocessed render (E23 K1b).
         N60LiveNChannelZeroOutput(outOutputData);
         atomic_fetch_add_explicit(&bridge->renderFailures, 1u, memory_order_relaxed);
         if (!adaptiveSampleRate && !rackConfigured) {
@@ -1278,16 +1278,8 @@ static inline OSStatus N60LiveNChannelOutputIOProc(
                     physical.values[target] = isfinite(value) ? value : 0.0f;
                 }
             }
-        } else if (bridge->graph.outputMap.routedLaneCount > 0u) {
-            // A routed map is only meaningful with a graph attached: silence, never an unmapped legacy render.
-            frameRendered = false;
         } else {
-            frameRendered = N60LiveNChannelRenderProcessFrame(
-                bridge->renderRuntime,
-                &bridge->graph,
-                &input,
-                &physical,
-                meterDemand ? &programMeter : NULL);
+            frameRendered = false;
         }
         if (!frameRendered) {
             (void)N60ProgramTransportZeroOutputFrame(outOutputData, frameIndex);

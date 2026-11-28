@@ -117,8 +117,6 @@ final class ProfileAncFeed: @unchecked Sendable {
     deinit { N60AncLaneFeedDestroy(pointer) }
 }
 
-extension CoreAudioTransportSession: QuietZoneRuntimeHost {}
-
 /// The link onto one Core Audio transport session. The session's bridge calls are lock-free and
 /// safe from the worker thread.
 final class CoreAudioAdaptiveTonalLink: AdaptiveTonalLiveLink, @unchecked Sendable {

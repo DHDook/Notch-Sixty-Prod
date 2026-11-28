@@ -94,10 +94,17 @@ final class UnifiedGraphEngineTests: XCTestCase {
         XCTAssertNotNil(UnifiedGraphTranslator.stereoConfiguration(snapshot: &snapshot, sampleRate: 48_000))
     }
 
-    func testBridgeWithoutAGraphLeavesTheKernelPathAlone() throws {
+    /// E23 K1b: the graph is the only renderer. A bridge with no graph writes silence and counts every callback.
+    func testBridgeWithoutAGraphIsSilentAndCountsEveryCallback() throws {
         let bridge = try XCTUnwrap(N60RealtimeAudioBridgeCreate(4_096))
         defer { N60RealtimeAudioBridgeDestroy(bridge) }
         XCTAssertFalse(N60RealtimeAudioBridgeUnifiedGraphActive(bridge))
+        N60RealtimeAudioBridgeConfigureOutputGate(bridge, 0, 0)
+        var driver = Driver()
+        drive(bridge, rate: 48_000, blocks: 20, driver: &driver)
+        XCTAssertEqual(driver.output.map(abs).max() ?? 1, 0)
+        XCTAssertEqual(N60RealtimeAudioBridgeUngraphedOutputCallbacks(bridge), 20)
+        XCTAssertFalse(N60RealtimeAudioBridgeUnifiedGraphRunning(bridge))
 
         var snapshot = N60DSPGraphSnapshotMakeUnity(48_000)
         let configuration = try XCTUnwrap(
@@ -108,6 +115,7 @@ final class UnifiedGraphEngineTests: XCTestCase {
         XCTAssertTrue(N60RealtimeAudioBridgeUnifiedGraphActive(bridge))
         XCTAssertTrue(N60RealtimeAudioBridgeSetUnifiedGraph(bridge, nil, 0, 0))
         XCTAssertFalse(N60RealtimeAudioBridgeUnifiedGraphActive(bridge))
+        N60RealtimeAudioBridgeReleaseUnifiedGraph(bridge)
     }
 
     func testParameterOnlyChangesPostInsteadOfRebuilding() throws {
@@ -428,7 +436,7 @@ final class UnifiedGraphEngineTests: XCTestCase {
         XCTAssertEqual(total.value, UInt64(blocks * 512 * 2))
     }
 
-    // MARK: Hand-over between kernel and graph (S8b1)
+    // MARK: Bridge attach (E23 K1b)
 
     /// Runs `blocks` capture+output callbacks of a 1 kHz tone through the bridge. Returns the
     /// output (left channel) and the largest sample-to-sample step seen, continuing from `state`.
@@ -478,7 +486,6 @@ final class UnifiedGraphEngineTests: XCTestCase {
         let bridge = try XCTUnwrap(N60RealtimeAudioBridgeCreate(262_144))
         var snapshot = N60DSPGraphSnapshotMakeUnity(rate)
         snapshot.masterGainLinear = gain
-        XCTAssertTrue(N60RealtimeAudioBridgePublishDSPGraph(bridge, snapshot))
         N60RealtimeAudioBridgeConfigureOutputGate(bridge, 0, 0)
         let configuration = try XCTUnwrap(
             UnifiedGraphTranslator.stereoConfiguration(snapshot: &snapshot, sampleRate: rate)
@@ -487,141 +494,27 @@ final class UnifiedGraphEngineTests: XCTestCase {
         return (bridge, host)
     }
 
-    func testAttachAndDetachAreClickFreeAtEveryRate() throws {
+    /// E23 K1b: the attach is step-free (the first graph block follows silence and the 1 kHz tone arrives at the
+    /// graph's own gain ramp), the graph's output is the tone at unity, and a detach returns to silence.
+    func testAttachRendersTheToneAndDetachSilencesAtEveryRate() throws {
         for rate in Self.rates {
-            // Kernel and graph render the same unity chain, so any step is the hand-over's.
             let (bridge, host) = try makeBridge(rate: rate, gain: 1)
             defer { N60RealtimeAudioBridgeDestroy(bridge) }
             let settle = Int(rate * 0.2 / 256) + 8
-            let slope = Float(0.4 * 2.0 * .pi * 1_000.0 / rate)
             var driver = Driver()
-            drive(bridge, rate: rate, blocks: settle, driver: &driver)
-            driver.maxStep = 0
+            drive(bridge, rate: rate, blocks: 4, driver: &driver)
+            XCTAssertEqual(driver.output.map(abs).max() ?? 1, 0, "no graph is silent, rate \(rate)")
             XCTAssertTrue(N60RealtimeAudioBridgeSetUnifiedGraph(bridge, host.rawGraph, 256, rate))
             drive(bridge, rate: rate, blocks: settle, driver: &driver)
-            XCTAssertGreaterThan(N60RealtimeAudioBridgeUnifiedGraphMix(bridge), 0.999, "rate \(rate)")
-            XCTAssertLessThan(driver.maxStep, 4 * slope + 1e-4, "attach, rate \(rate)")
-            driver.maxStep = 0
+            XCTAssertTrue(N60RealtimeAudioBridgeUnifiedGraphRunning(bridge), "rate \(rate)")
+            XCTAssertEqual(driver.output.map(abs).max() ?? 0, 0.4, accuracy: 0.02, "rate \(rate)")
             XCTAssertTrue(N60RealtimeAudioBridgeSetUnifiedGraph(bridge, nil, 0, 0))
-            drive(bridge, rate: rate, blocks: settle, driver: &driver)
-            XCTAssertLessThan(N60RealtimeAudioBridgeUnifiedGraphMix(bridge), 0.001, "rate \(rate)")
-            XCTAssertLessThan(driver.maxStep, 4 * slope + 1e-4, "detach, rate \(rate)")
+            drive(bridge, rate: rate, blocks: 4, driver: &driver)
+            XCTAssertEqual(driver.output.map(abs).max() ?? 1, 0, "detached is silent, rate \(rate)")
             N60RealtimeAudioBridgeReleaseUnifiedGraph(bridge)
         }
     }
 
-    /// E6 S8b2c: the kernel snapshot's latency and the graph's readback agree for the eligible
-    /// integer inter-channel delay, so a translated setup needs no fade alignment, and the
-    /// bridge latches zero. A published graph latency larger than the kernel's is latched as
-    /// the alignment, with the fade still step-free.
-    func testFadeAlignmentUsesGraphMinusKernelLatencyAtEveryRate() throws {
-        for rate in Self.rates {
-            var snapshot = N60DSPGraphSnapshotMakeUnity(rate)
-            XCTAssertTrue(N60DSPGraphSnapshotSetInterChannelDelay(&snapshot, 48.0 * 1000.0 / rate))
-            var mutable = snapshot
-            let configuration = try XCTUnwrap(
-                UnifiedGraphTranslator.stereoConfiguration(snapshot: &mutable, sampleRate: rate)
-            )
-            let host = try UnifiedGraphHost(spec: try configuration.makeSpec())
-            // The graph reports the kernel's per-lane integer taps as latency; the session removes
-            // them (they are applied by both paths), leaving the kernel-reported figure.
-            let taps = configuration.lanes.map(\.interChannelTapFrames).max() ?? 0
-            XCTAssertGreaterThan(taps, 0, "rate \(rate)")
-            let pathLatency = host.latencyFrames - min(host.latencyFrames, taps)
-            XCTAssertEqual(pathLatency, snapshot.latencyFrames, "readback vs kernel, rate \(rate)")
-
-            let bridge = try XCTUnwrap(N60RealtimeAudioBridgeCreate(262_144))
-            defer { N60RealtimeAudioBridgeDestroy(bridge) }
-            XCTAssertTrue(N60RealtimeAudioBridgePublishDSPGraph(bridge, snapshot))
-            N60RealtimeAudioBridgeConfigureOutputGate(bridge, 0, 0)
-            let settle = Int(rate * 0.2 / 256) + 8
-            let slope = Float(0.4 * 2.0 * .pi * 1_000.0 / rate)
-            var driver = Driver()
-            drive(bridge, rate: rate, blocks: settle, driver: &driver)
-            XCTAssertTrue(N60RealtimeAudioBridgeSetUnifiedGraph(bridge, host.rawGraph, 256, rate))
-            N60RealtimeAudioBridgeSetUnifiedGraphLatency(bridge, pathLatency)
-            driver.maxStep = 0
-            drive(bridge, rate: rate, blocks: settle, driver: &driver)
-            XCTAssertEqual(N60RealtimeAudioBridgeUnifiedGraphAlignmentFrames(bridge), 0, "rate \(rate)")
-            XCTAssertLessThan(driver.maxStep, 4 * slope + 1e-4, "rate \(rate)")
-
-            // Report 24 frames more graph latency than the kernel declares and fade back and forth.
-            N60RealtimeAudioBridgeSetUnifiedGraphLatency(bridge, pathLatency + 24)
-            XCTAssertTrue(N60RealtimeAudioBridgeSetUnifiedGraph(bridge, nil, 0, 0))
-            driver.maxStep = 0
-            drive(bridge, rate: rate, blocks: settle, driver: &driver)
-            XCTAssertTrue(N60RealtimeAudioBridgeSetUnifiedGraph(bridge, host.rawGraph, 256, rate))
-            drive(bridge, rate: rate, blocks: settle, driver: &driver)
-            XCTAssertEqual(N60RealtimeAudioBridgeUnifiedGraphAlignmentFrames(bridge), 24, "rate \(rate)")
-            XCTAssertLessThan(driver.maxStep, 4 * slope + 1e-4, "aligned fade, rate \(rate)")
-            N60RealtimeAudioBridgeReleaseUnifiedGraph(bridge)
-        }
-    }
-
-    func testBridgeWithNoGraphIsBitIdenticalWhetherOrNotDetachWasCalled() throws {
-        let rate = 48_000.0
-        let (a, _) = try makeBridge(rate: rate, gain: 0.5)
-        let (b, _) = try makeBridge(rate: rate, gain: 0.5)
-        defer {
-            N60RealtimeAudioBridgeDestroy(a)
-            N60RealtimeAudioBridgeDestroy(b)
-        }
-        _ = N60RealtimeAudioBridgeSetUnifiedGraph(b, nil, 0, 0)
-        var da = Driver(), db = Driver()
-        for _ in 0..<40 {
-            drive(a, rate: rate, blocks: 1, driver: &da)
-            drive(b, rate: rate, blocks: 1, driver: &db)
-            XCTAssertEqual(da.output, db.output)
-        }
-        XCTAssertEqual(da.output.map(abs).max() ?? 0, 0.2, accuracy: 0.01)
-    }
-
-    /// The profile travels with the hand-over in both directions. The kernel captures, the graph takes over and
-    /// must hold that profile (not capture again); it goes back to the kernel and again to the graph, still held.
-    func testHandOverKeepsTheDenoiserProfileAtEveryRate() throws {
-        for rate in Self.rates {
-            var snapshot = N60DSPGraphSnapshotMakeUnity(rate)
-            XCTAssertTrue(N60DynamicsSnapshotSetSpectralDenoiser(
-                &snapshot.dynamics, rate, true, N60DenoiserTuningStandard, N60DenoiserQualityHigh,
-                0.7, -50, false, 0, 150, 1, N60DenoiserProfileCommandCapture))
-            let bridge = try XCTUnwrap(N60RealtimeAudioBridgeCreate(262_144))
-            defer { N60RealtimeAudioBridgeDestroy(bridge) }
-            XCTAssertTrue(N60RealtimeAudioBridgePublishDSPGraph(bridge, snapshot))
-            N60RealtimeAudioBridgeConfigureOutputGate(bridge, 0, 0)
-            var mutable = snapshot
-            let configuration = try XCTUnwrap(
-                UnifiedGraphTranslator.stereoConfiguration(snapshot: &mutable, sampleRate: rate)
-            )
-            let host = try UnifiedGraphHost(spec: try configuration.makeSpec())
-            let raw = try XCTUnwrap(host.rawGraph)
-            let graph = OpaquePointer(raw)
-            let state = UnsafeMutablePointer<n60_denoiser_state>.allocate(capacity: 1)
-            defer { state.deallocate() }
-
-            var driver = Driver()
-            // The kernel captures for about a second of program.
-            drive(bridge, rate: rate, blocks: Int(rate * 1.6 / 256) + 8, driver: &driver)
-            let settle = Int(rate * 0.3 / 256) + 8
-
-            func assertHeld(_ label: String) {
-                memset(state, 0, MemoryLayout<n60_denoiser_state>.size)
-                XCTAssertEqual(n60_graph_denoiser_export(graph, state), 1, "\(label) rate \(rate)")
-                XCTAssertNotEqual(state.pointee.flags & 1, 0, "\(label): profile ready, rate \(rate)")
-                XCTAssertNotEqual(state.pointee.flags & 2, 0, "\(label): captured, rate \(rate)")
-                XCTAssertEqual(state.pointee.flags & 4, 0, "\(label): no repeat capture, rate \(rate)")
-            }
-
-            XCTAssertTrue(N60RealtimeAudioBridgeSetUnifiedGraph(bridge, raw, 256, rate))
-            drive(bridge, rate: rate, blocks: settle, driver: &driver)
-            assertHeld("kernel to graph")
-            XCTAssertTrue(N60RealtimeAudioBridgeSetUnifiedGraph(bridge, nil, 0, 0))
-            drive(bridge, rate: rate, blocks: settle, driver: &driver)
-            XCTAssertTrue(N60RealtimeAudioBridgeSetUnifiedGraph(bridge, raw, 256, rate))
-            drive(bridge, rate: rate, blocks: settle, driver: &driver)
-            assertHeld("graph to kernel to graph")
-            N60RealtimeAudioBridgeReleaseUnifiedGraph(bridge)
-        }
-    }
 }
 
 
@@ -1442,6 +1335,43 @@ extension UnifiedGraphStageParityTests {
         XCTAssertLessThan(quiet[1].map { abs($0) }.max() ?? 1, 1e-6)
         let again = try render(fresh, [tone, tone])
         XCTAssertGreaterThan(again[0].map { abs($0) }.max() ?? 0, 0.1)
+    }
+
+    /// E23 K1b (G35): a graph that replaces a live convolver with different taps carries none of the old audio once the
+    /// hand-over has settled; its output equals a freshly built graph's on the same input.
+    func testChangedConvolverHandOverCarriesNoStaleAudio() throws {
+        for rate in [44_100.0, 96_000.0, 384_000.0] {
+            let pa = try prepare(kind: .convolution, slot: 0, left: taps(count: 4_000, seed: 0.3), right: nil, declared: 0)
+            let pb = try prepare(kind: .convolution, slot: 1, left: taps(count: 3_000, seed: 0.7), right: nil, declared: 0)
+            var sa = N60DSPGraphSnapshotMakeUnity(rate)
+            select(&sa, kind: .convolution, slot: 0, pa)
+            var sb = N60DSPGraphSnapshotMakeUnity(rate)
+            select(&sb, kind: .convolution, slot: 1, pb)
+            let ca = try XCTUnwrap(UnifiedGraphTranslator.stereoConfiguration(
+                snapshot: &sa, sampleRate: rate, programs: lookup(.convolution, [pa])))
+            let cb = try XCTUnwrap(UnifiedGraphTranslator.stereoConfiguration(
+                snapshot: &sb, sampleRate: rate, programs: lookup(.convolution, [pb])))
+            let handOver = try UnifiedGraphHost(spec: try ca.makeSpec())
+            let fresh = try UnifiedGraphHost(spec: try cb.makeSpec())
+            let input = stimulus(rate: rate)
+            let block = 512
+            var position = 0
+            let switchAt = 8 * block
+            var worst: Float = 0
+            while position + block <= input[0].count {
+                let slice = input.map { Array($0[position..<position + block]) }
+                if position == switchAt { _ = try handOver.apply(try cb.makeSpec()) }
+                let a = try handOver.processOffline(input: slice, frames: block)
+                let b = try fresh.processOffline(input: slice, frames: block)
+                // Past the hand-over and the new filter's length, both graphs have seen only the same input.
+                if position >= switchAt + 2 * 4_096 {
+                    for ch in 0..<2 { for i in 0..<block { worst = max(worst, abs(a[ch][i] - b[ch][i])) } }
+                }
+                position += block
+            }
+            if input[0].count < switchAt + 3 * 4_096 { XCTFail("stimulus too short at \(rate)") }
+            XCTAssertLessThan(worst, 1e-3, "stale convolver audio at \(rate)")
+        }
     }
 
     func testUnchangedFIRKeepsItsStateAcrossAnUnrelatedRebuild() throws {

@@ -132,9 +132,9 @@ final class UnifiedGraphConfigurationMatrixTests: XCTestCase {
 
     // MARK: Stored profiles
 
-    /// Every stored factory content preset on every stored system profile: it either loads and
-    /// renders through the graph, or the translator declines and the kernel renders it.
-    func testEveryStoredProfileRendersThroughTheGraphOrFallsBackToTheKernel() throws {
+    /// E23 K1b: every stored factory content preset on every stored system profile at the eight rates loads and renders
+    /// through the graph with no refusal. There is no kernel to fall back to, so a refusal fails the test.
+    func testEveryStoredProfileRendersThroughTheGraphAtEveryRate() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -146,8 +146,7 @@ final class UnifiedGraphConfigurationMatrixTests: XCTestCase {
         XCTAssertFalse(presets.isEmpty)
         XCTAssertFalse(systems.isEmpty)
 
-        var graphRendered = 0
-        var kernelRendered = 0
+        var rendered = 0
         for preset in presets {
             for system in systems {
                 for rate in Self.rates {
@@ -159,29 +158,19 @@ final class UnifiedGraphConfigurationMatrixTests: XCTestCase {
                         dynamicsConfiguration: preset.state.dynamics,
                         playbackConfiguration: system.state.playback.applying(to: PlaybackControlConfiguration())
                     )
-                    if let configuration = UnifiedGraphTranslator.stereoConfiguration(
-                        snapshot: &snapshot, sampleRate: rate
-                    ) {
-                        let host = try UnifiedGraphHost(spec: try configuration.makeSpec())
-                        let levels = try render(host, rate: rate, label: label, hz: 1_000)
-                        XCTAssertGreaterThan(levels[0], 1e-4, label)
-                        XCTAssertGreaterThan(levels[1], 1e-4, label)
-                        graphRendered += 1
-                    } else {
-                        let kernel = try XCTUnwrap(N60RenderKernelCreate(), label)
-                        defer { N60RenderKernelDestroy(kernel) }
-                        XCTAssertTrue(N60RenderKernelPublishSnapshot(kernel, snapshot), label)
-                        var left: Float = 0, right: Float = 0
-                        let input = tone(1_000, rate: rate, frames: Int(rate * 0.1))
-                        for sample in input {
-                            N60RenderKernelProcessStereoFrame(kernel, sample, sample, &left, &right)
-                            XCTAssertTrue(left.isFinite && right.isFinite, label)
-                        }
-                        kernelRendered += 1
+                    let result = UnifiedGraphTranslator.stereoEligibility(snapshot: &snapshot, sampleRate: rate)
+                    guard case .success(let configuration) = result else {
+                        XCTFail("\(label): the graph refused a stored profile (\(result))")
+                        continue
                     }
+                    let host = try UnifiedGraphHost(spec: try configuration.makeSpec())
+                    let levels = try render(host, rate: rate, label: label, hz: 1_000)
+                    XCTAssertGreaterThan(levels[0], 1e-4, label)
+                    XCTAssertGreaterThan(levels[1], 1e-4, label)
+                    rendered += 1
                 }
             }
         }
-        XCTAssertEqual(graphRendered + kernelRendered, presets.count * systems.count * Self.rates.count)
+        XCTAssertEqual(rendered, presets.count * systems.count * Self.rates.count)
     }
 }
