@@ -35,10 +35,11 @@ final class FilterExportModel: ObservableObject {
     @Published private(set) var busy = false
     @Published var message: String?
 
-    init(snapshot: (spec: UnifiedGraphSpec, lanes: Int)?, appVersion: String = FilterExportModel.bundleVersion) {
+    init(snapshot: (spec: UnifiedGraphSpec, lanes: Int)?, staticContext: ExportStaticContext = ExportStaticContext(),
+         appVersion: String = FilterExportModel.bundleVersion) {
         self.appVersion = appVersion
         if let snapshot {
-            let plan = FilterExportPlan(spec: snapshot.spec)
+            let plan = FilterExportPlan(spec: snapshot.spec, staticContext: staticContext)
             self.plan = plan
             liveRate = snapshot.spec.sampleRate
             unavailableReason = plan.isEmpty ? "Nothing audible is left to export: every stage is excluded or not a filter." : nil
@@ -60,8 +61,10 @@ final class FilterExportModel: ObservableObject {
     var rateOptions: [Double] { ExportRateConverter.offeredRates(live: liveRate) }
     var exclusions: [FilterExportExclusion] { plan?.exclusions ?? [] }
     var staticOnlyNames: [String] { plan?.staticOnlyStageNames ?? [] }
+    /// G1: why the HRTF set's licence blocks the export, or nil.
+    var licenceRefusal: String? { plan?.licenceRefusal }
     var canExport: Bool {
-        guard unavailableReason == nil, !busy else { return false }
+        guard unavailableReason == nil, licenceRefusal == nil, !busy else { return false }
         return target == .equalizerAPO || !wavRates.isEmpty
     }
 
@@ -130,6 +133,10 @@ final class FilterExportModel: ObservableObject {
             message = "Exported to \(folder.lastPathComponent). \(output.summary)" + (output.warnings.isEmpty ? "" : "\n\n• " + output.warnings.joined(separator: "\n• "))
         } catch APOExportWriter.ExportError.refused(let reasons) {
             message = "Equalizer APO cannot carry this chain:\n\n• " + reasons.joined(separator: "\n• ")
+        } catch APOExportWriter.ExportError.licenceRefused(let reason) {
+            message = "Not exported: \(reason)"
+        } catch WAVSetWriter.WriteError.licenceRefused(let reason) {
+            message = "Not exported: \(reason)"
         } catch {
             message = "Export failed: \(error)"
         }
