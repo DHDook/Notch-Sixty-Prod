@@ -265,157 +265,6 @@ enum CoreAudioTransportError: Error, LocalizedError, Equatable {
     }
 }
 
-private final class DSPGraphSnapshotBox: @unchecked Sendable {
-    let snapshot: N60DSPGraphSnapshot
-
-    init(_ snapshot: N60DSPGraphSnapshot) {
-        self.snapshot = snapshot
-    }
-}
-
-private struct DSPGraphPublicationMetrics: Sendable {
-    var publications: UInt64 = 0
-    var failures: UInt64 = 0
-    var coalescedUpdates: UInt64 = 0
-    var transitionsScheduled: UInt64 = 0
-}
-
-/// Serial control-plane publisher for an already-running transport.
-///
-/// The realtime reader remains lock-free. Graph writes that can wait for an
-/// inactive render slot happen on this worker instead of the MainActor, and
-/// rapid control updates collapse to the newest complete graph. Structural
-/// transitions use the bridge's sample-domain ramp, wait off the caller thread
-/// for the audio callback to acknowledge rendered zero gain, publish the latest
-/// graph at that silent boundary, then fade back up.
-///
-/// Prepared FIR programs have a stricter ownership rule: their three program
-/// slots are sized for the two immutable render-graph generations plus one
-/// preparation target. A structural transition is therefore registered
-/// synchronously (without sleeping) so the single MainActor control writer can
-/// refuse another FIR preparation until the queued generation is published.
-private final class DSPGraphPublicationCoordinator: @unchecked Sendable {
-    private static let transitionPollIntervalMilliseconds = 1
-
-    private let queue = DispatchQueue(
-        label: "com.dhdook.NotchSixty.dsp-graph-publication",
-        qos: .userInteractive
-    )
-    private let bridge: OpaquePointer
-    private var stopped = false
-    private var transitionActive = false
-    private var flushScheduled = false
-    private var pendingSnapshot: DSPGraphSnapshotBox?
-    private var metrics = DSPGraphPublicationMetrics()
-
-    init(bridge: OpaquePointer) {
-        self.bridge = bridge
-    }
-
-    func enqueuePublish(_ snapshot: N60DSPGraphSnapshot) {
-        let box = DSPGraphSnapshotBox(snapshot)
-        queue.async { [self, box] in
-            guard !stopped else { return }
-            replacePending(with: box)
-            guard !transitionActive, !flushScheduled else { return }
-            flushScheduled = true
-            queue.async { [self] in flushLatestPublish() }
-        }
-    }
-
-    func enqueueTransition(
-        _ snapshot: N60DSPGraphSnapshot,
-        fadeFrames: UInt32
-    ) {
-        let box = DSPGraphSnapshotBox(snapshot)
-        queue.sync { [self, box] in
-            guard !stopped else { return }
-            replacePending(with: box)
-            guard !transitionActive else { return }
-
-            transitionActive = true
-            metrics.transitionsScheduled &+= 1
-            N60RealtimeAudioBridgeRampTransitionGain(bridge, 0.0, fadeFrames)
-            queue.asyncAfter(deadline: .now() + .milliseconds(Self.transitionPollIntervalMilliseconds)) { [self] in
-                waitForFadeDownCompletion(fadeFrames: fadeFrames)
-            }
-        }
-    }
-
-    func canPrepareProgram() -> Bool {
-        queue.sync { !stopped && !transitionActive }
-    }
-
-    func snapshotMetrics() -> DSPGraphPublicationMetrics {
-        queue.sync { metrics }
-    }
-
-    func stop() {
-        queue.sync {
-            stopped = true
-            pendingSnapshot = nil
-            flushScheduled = false
-        }
-    }
-
-    private func replacePending(with box: DSPGraphSnapshotBox) {
-        if pendingSnapshot != nil {
-            metrics.coalescedUpdates &+= 1
-        }
-        pendingSnapshot = box
-    }
-
-    private func flushLatestPublish() {
-        flushScheduled = false
-        guard !stopped, !transitionActive, let box = pendingSnapshot else { return }
-        pendingSnapshot = nil
-        publish(box.snapshot)
-    }
-
-    private func waitForFadeDownCompletion(fadeFrames: UInt32) {
-        guard !stopped else {
-            transitionActive = false
-            pendingSnapshot = nil
-            return
-        }
-
-        let state = N60RealtimeAudioBridgeGetSnapshot(bridge)
-        guard state.transitionFramesRemaining == 0, state.transitionGain <= 0.000_001 else {
-            queue.asyncAfter(deadline: .now() + .milliseconds(Self.transitionPollIntervalMilliseconds)) { [self] in
-                waitForFadeDownCompletion(fadeFrames: fadeFrames)
-            }
-            return
-        }
-        finishTransition(fadeFrames: fadeFrames)
-    }
-
-    private func finishTransition(fadeFrames: UInt32) {
-        guard !stopped else {
-            transitionActive = false
-            pendingSnapshot = nil
-            return
-        }
-
-        let snapshot = pendingSnapshot?.snapshot
-        pendingSnapshot = nil
-        if let snapshot {
-            _ = publish(snapshot)
-        }
-        N60RealtimeAudioBridgeRampTransitionGain(bridge, 1.0, fadeFrames)
-        transitionActive = false
-    }
-
-    @discardableResult
-    private func publish(_ snapshot: N60DSPGraphSnapshot) -> Bool {
-        if N60RealtimeAudioBridgePublishDSPGraph(bridge, snapshot) {
-            metrics.publications &+= 1
-            return true
-        }
-        metrics.failures &+= 1
-        return false
-    }
-}
-
 final class CoreAudioTransportSession {
     static let bridgeCapacityFrames: UInt32 = RateCapacity.fixedRingFrames
     private static let graphTransitionFadeMilliseconds = 8.0
@@ -511,7 +360,9 @@ final class CoreAudioTransportSession {
     /// E28 S8: the dynamics extras the stereo graph is built with (nil: flag off, the unextended blocks). The engine sets it
     /// before the first publish and before each dynamics edit publishes, on the control thread.
     private(set) var dynamicsExtras: DynamicsGraphExtras?
-    private var graphPublicationCoordinator: DSPGraphPublicationCoordinator?
+    /// E23 K1b: publications the graph accepted and refused (guarded by `graphRefreshLock`).
+    private var graphPublicationCount: UInt64 = 0
+    private var graphPublicationFailureCount: UInt64 = 0
     private var analysisWorker: ProductionAnalysisWorker?
     private var audioUnitRack: AudioUnitLiveRackSwitchboard?
     /// The graph whose EXTERNAL stage this transport's rack was bound to (E6 S8e).
@@ -554,7 +405,6 @@ final class CoreAudioTransportSession {
             throw CoreAudioTransportError.realtimeBridgeAllocationFailed
         }
         bridge = newBridge
-        graphPublicationCoordinator = DSPGraphPublicationCoordinator(bridge: newBridge)
         analysisWorker = ProductionAnalysisWorker(bridge: newBridge)
 
         let driverRequest = DriverCaptureSelection.shared.current
@@ -687,11 +537,6 @@ final class CoreAudioTransportSession {
                 ) else {
                     throw CoreAudioTransportError.speakerDriverProcessingConfigurationFailed
                 }
-            }
-
-            let unityGraph = N60DSPGraphSnapshotMakeUnity(outputFormat.sampleRate)
-            guard N60RealtimeAudioBridgePublishDSPGraph(newBridge, unityGraph) else {
-                throw CoreAudioTransportError.dspGraphPublicationFailed
             }
 
             let outputBufferFrames = try Self.readUInt32Property(
@@ -909,12 +754,10 @@ final class CoreAudioTransportSession {
     func counters() -> AudioTransportCounters {
         guard let bridge else { return AudioTransportCounters() }
         var counters = AudioTransportCounters(snapshot: N60RealtimeAudioBridgeGetSnapshot(bridge))
-        if let metrics = graphPublicationCoordinator?.snapshotMetrics() {
-            counters.graphPublications = metrics.publications
-            counters.graphPublicationFailures = metrics.failures
-            counters.graphPublicationCoalescedUpdates = metrics.coalescedUpdates
-            counters.graphTransitionsScheduled = metrics.transitionsScheduled
-        }
+        graphRefreshLock.lock()
+        counters.graphPublications = graphPublicationCount
+        counters.graphPublicationFailures = graphPublicationFailureCount
+        graphRefreshLock.unlock()
         return counters
     }
 
@@ -1051,186 +894,6 @@ final class CoreAudioTransportSession {
         outputFormat.sampleRate
     }
 
-    /// E4 S14: renews the anti-noise dead-man lease for `seconds` of output.
-    func renewActiveQuietZoneLease(seconds: Double) {
-        guard let bridge, seconds > 0 else { return }
-        let frames = UInt64((outputFormat.sampleRate * seconds).rounded(.up))
-        N60RealtimeAudioBridgeRenewActiveQuietZoneLease(bridge, frames)
-    }
-
-    /// E4 S15: number of live howl-guard trips on this session (0 when none).
-    var howlGuardTripCount: UInt64 {
-        guard let bridge else { return 0 }
-        return N60RealtimeAudioBridgeHowlGuardTripCount(bridge)
-    }
-
-    /// E4 S25b: live feed-forward. Dark unless `feedForwardLiveFeatureEnabled`, which Swift sets from
-    /// `e4.feedforward-live`. Nothing here arms: arming goes through FeedForwardLiveArmGate.
-    var feedForwardLiveFeatureEnabled = false
-
-    /// Control plane, IO stopped. No-op (false) while the feature is off.
-    @discardableResult
-    func attachFeedForwardLive(peakLimit: Double = 0.5) -> Bool {
-        guard feedForwardLiveFeatureEnabled, let bridge, !isOutputStarted, !isCaptureStarted else { return false }
-        return N60RealtimeAudioBridgeAttachFeedForwardLive(bridge, outputFormat.sampleRate, peakLimit)
-    }
-
-    func detachFeedForwardLive() {
-        guard let bridge, !isOutputStarted, !isCaptureStarted else { return }
-        N60RealtimeAudioBridgeDetachFeedForwardLive(bridge)
-    }
-
-    func setFeedForwardLiveWeights(left: [Float], right: [Float]) -> Bool {
-        guard let bridge, !left.isEmpty, left.count == right.count else { return false }
-        return N60RealtimeAudioBridgeSetFeedForwardLiveWeights(bridge, left, right, UInt32(left.count))
-    }
-
-    /// Returns the N60FeedForwardLiveArm* code; nil when the gate refuses or the feature is off.
-    func armFeedForwardLive(gate: FeedForwardLiveArmGate.Inputs) -> UInt32? {
-        guard feedForwardLiveFeatureEnabled, let bridge, FeedForwardLiveArmGate.decide(gate).isAllowed
-        else { return nil }
-        return N60RealtimeAudioBridgeArmFeedForwardLive(bridge, gate.leadSeconds, gate.requiredLeadSeconds)
-    }
-
-    /// E4 S22b3: the leakage model and the pump's delay, in output frames. Nil clears the echo stage.
-    /// The kernel applies either only while the filter is idle.
-    func setFeedForwardLiveEcho(_ payload: FeedForwardLiveEchoPayload?, timingFrames: UInt32) -> Bool {
-        guard let bridge else { return false }
-        guard let payload else { return N60RealtimeAudioBridgeSetFeedForwardLiveEcho(bridge, nil) }
-        guard payload.isValid else { return false }
-        let bulk = payload.bulk
-        let ok = payload.left.withUnsafeBufferPointer { left in
-            payload.right.withUnsafeBufferPointer { right in
-                var echo = N60FeedForwardLiveEcho(
-                    bulkDelay: (bulk[0], bulk[1]),
-                    tapCount: (UInt32(left.count), UInt32(right.count)),
-                    taps: (left.baseAddress, right.baseAddress))
-                return N60RealtimeAudioBridgeSetFeedForwardLiveEcho(bridge, &echo)
-            }
-        }
-        return ok && N60RealtimeAudioBridgeSetFeedForwardLiveEchoTiming(bridge, timingFrames)
-    }
-
-    func disarmFeedForwardLive() {
-        guard let bridge else { return }
-        N60RealtimeAudioBridgeDisarmFeedForwardLive(bridge)
-    }
-
-    func markFeedForwardLiveReferenceLost() {
-        guard let bridge else { return }
-        N60RealtimeAudioBridgeMarkFeedForwardLiveReferenceLost(bridge)
-    }
-
-    func feedForwardLiveStatus() -> N60RenderKernelFeedForwardLiveStatus? {
-        guard let bridge else { return nil }
-        return N60RealtimeAudioBridgeGetFeedForwardLiveStatus(bridge)
-    }
-
-    /// Returns the next output index expected; the caller (the reference pump) places samples by it.
-    func pushFeedForwardLiveReference(startIndex: UInt64, samples: [Float]) -> UInt64? {
-        guard let bridge, !samples.isEmpty else { return nil }
-        return N60RealtimeAudioBridgePushFeedForwardLiveReference(
-            bridge, startIndex, samples, UInt32(samples.count)
-        )
-    }
-
-    /// E4 S15: clears a latched trip so the anti-noise can fade back in. Called when arming.
-    func rearmHowlGuard() {
-        guard let bridge else { return }
-        N60RealtimeAudioBridgeRearmHowlGuard(bridge)
-    }
-
-    /// E4 S18b: publishes one adaptive gain record to the render thread's mailbox (single writer:
-    /// the adaptive worker). Returns the assigned sequence, 0 when rejected outright.
-    @discardableResult
-    func publishActiveQuietZoneGainRecord(_ record: N60ActiveQuietZoneGainRecord) -> UInt64 {
-        guard let bridge else { return 0 }
-        var copy = record
-        return N60RealtimeAudioBridgePublishActiveQuietZoneGainRecord(bridge, &copy)
-    }
-
-    /// E4 S18b: pops the oldest phase-anchor telemetry record (single consumer: the worker).
-    func popActiveQuietZoneTelemetry() -> N60ActiveQuietZoneTelemetryRecord? {
-        guard let bridge else { return nil }
-        var record = N60ActiveQuietZoneTelemetryRecord()
-        return N60RealtimeAudioBridgePopActiveQuietZoneTelemetry(bridge, &record) ? record : nil
-    }
-
-    var activeQuietZoneMailboxStats: N60ActiveQuietZoneMailboxStats {
-        guard let bridge else { return N60ActiveQuietZoneMailboxStats() }
-        return N60RealtimeAudioBridgeActiveQuietZoneMailboxStats(bridge)
-    }
-
-    /// E4 S18b: latches the 20 ms anti-noise fade as a howl trip (any thread).
-    func requestHowlTrip() {
-        guard let bridge else { return }
-        N60RealtimeAudioBridgeRequestHowlTrip(bridge)
-    }
-
-    func releaseActiveQuietZoneLease() {
-        guard let bridge else { return }
-        N60RealtimeAudioBridgeReleaseActiveQuietZoneLease(bridge)
-    }
-
-    func setActiveQuietZoneReferenceDemand(_ enabled: Bool) {
-        guard let bridge else { return }
-        N60RealtimeAudioBridgeSetActiveQuietZoneReferenceDemand(
-            bridge,
-            enabled
-        )
-    }
-
-    func activeQuietZoneReferenceSnapshot()
-        -> N60ActiveQuietZoneReferenceSnapshot? {
-        guard let bridge else { return nil }
-        return N60RealtimeAudioBridgeGetActiveQuietZoneReferenceSnapshot(
-            bridge
-        )
-    }
-
-    func discardActiveQuietZoneReferenceFrames() {
-        guard let bridge else { return }
-        N60RealtimeAudioBridgeDiscardActiveQuietZoneReferenceFrames(
-            bridge
-        )
-    }
-
-    func readActiveQuietZoneReferenceFrames(
-        maximumFrames: Int =
-            Int(N60_ACTIVE_QUIET_ZONE_REFERENCE_CAPACITY_FRAMES)
-    ) -> [N60ActiveQuietZoneReferenceFrame] {
-        guard let bridge, maximumFrames > 0 else { return [] }
-        let snapshot =
-            N60RealtimeAudioBridgeGetActiveQuietZoneReferenceSnapshot(
-                bridge
-            )
-        let capacity = min(
-            maximumFrames,
-            Int(snapshot.availableFrames)
-        )
-        guard capacity > 0 else { return [] }
-
-        var result = [N60ActiveQuietZoneReferenceFrame](
-            repeating: N60ActiveQuietZoneReferenceFrame(),
-            count: capacity
-        )
-        let count = result.withUnsafeMutableBufferPointer {
-            N60RealtimeAudioBridgeReadActiveQuietZoneReferenceFrames(
-                bridge,
-                $0.baseAddress!,
-                UInt32($0.count)
-            )
-        }
-        if Int(count) < result.count {
-            result.removeLast(result.count - Int(count))
-        }
-        return result
-    }
-
-    var activeQuietZoneReferenceSampleRate: Double {
-        outputFormat.sampleRate
-    }
-
     func renderDiagnostics() -> RenderKernelDiagnostics? {
         guard let bridge else { return nil }
         var raw = N60RealtimeAudioBridgeGetRenderDiagnostics(bridge)
@@ -1264,169 +927,75 @@ final class CoreAudioTransportSession {
         return retainedPrograms[kind]?[generation]
     }
 
-    func prepareConvolutionProgram(
-        slot: UInt32,
-        leftTaps: [Float],
-        rightTaps: [Float]? = nil,
-        declaredLatencyFrames: UInt32
-    ) throws -> N60ConvolutionProgramInfo {
-        guard let bridge, !leftTaps.isEmpty else {
-            throw CoreAudioTransportError.convolutionProgramPreparationFailed
-        }
-        guard graphPublicationCoordinator?.canPrepareProgram() ?? true else {
-            throw CoreAudioTransportError.convolutionProgramPreparationFailed
-        }
-        guard rightTaps == nil || rightTaps?.count == leftTaps.count else {
-            throw CoreAudioTransportError.convolutionProgramPreparationFailed
-        }
+    // MARK: FIR program preparation (E23 K1b)
 
-        var info = N60ConvolutionProgramInfo()
-        let prepared = leftTaps.withUnsafeBufferPointer { leftBuffer in
-            if let rightTaps {
-                return rightTaps.withUnsafeBufferPointer { rightBuffer in
-                    N60RealtimeAudioBridgePrepareConvolutionProgram(
-                        bridge,
-                        slot,
-                        leftBuffer.baseAddress!,
-                        rightBuffer.baseAddress!,
-                        UInt32(leftBuffer.count),
-                        declaredLatencyFrames,
-                        &info
-                    )
-                }
-            }
-            return N60RealtimeAudioBridgePrepareConvolutionProgram(
-                bridge,
-                slot,
-                leftBuffer.baseAddress!,
-                nil,
-                UInt32(leftBuffer.count),
-                declaredLatencyFrames,
-                &info
-            )
-        }
-        guard prepared else { throw CoreAudioTransportError.convolutionProgramPreparationFailed }
-        retainProgram(.convolution, info: info, left: leftTaps, right: rightTaps, declaredLatencyFrames: declaredLatencyFrames)
+    /// The graph takes the taps by generation (`retainedProgram`), so preparation validates, numbers and retains the
+    /// program here; no convolver slot exists. Generations are per kind and strictly increasing within a session.
+    private func prepareProgram(
+        _ kind: UnifiedGraphProgramKind, slot: UInt32, leftTaps: [Float], rightTaps: [Float]?,
+        declaredLatencyFrames: UInt32, failure: CoreAudioTransportError
+    ) throws -> N60ConvolutionProgramInfo {
+        guard bridge != nil, !leftTaps.isEmpty, slot < N60_CONVOLUTION_PROGRAM_SLOTS,
+              leftTaps.count <= Int(N60_CONVOLUTION_MAX_TAPS),
+              rightTaps == nil || rightTaps?.count == leftTaps.count,
+              leftTaps.allSatisfy(\.isFinite), rightTaps?.allSatisfy(\.isFinite) ?? true
+        else { throw failure }
+        retainedProgramsLock.lock()
+        programGeneration[kind, default: 0] &+= 1
+        let generation = programGeneration[kind] ?? 1
+        retainedProgramsLock.unlock()
+        let info = N60ConvolutionProgramInfo(
+            prepared: true,
+            generation: generation,
+            tapCount: UInt32(leftTaps.count),
+            partitionCount: N60ConvolutionPartitionCountForTapCount(UInt32(leftTaps.count)),
+            engineLatencyFrames: N60_CONVOLUTION_PARTITION_FRAMES,
+            declaredLatencyFrames: declaredLatencyFrames
+        )
+        retainProgram(kind, info: info, left: leftTaps, right: rightTaps, declaredLatencyFrames: declaredLatencyFrames)
         return info
     }
 
+    private var programGeneration: [UnifiedGraphProgramKind: UInt64] = [:]
+
     func prepareConvolutionProgram(
-        slot: UInt32,
-        taps: [Float],
-        declaredLatencyFrames: UInt32
+        slot: UInt32, leftTaps: [Float], rightTaps: [Float]? = nil, declaredLatencyFrames: UInt32
+    ) throws -> N60ConvolutionProgramInfo {
+        try prepareProgram(
+            .convolution, slot: slot, leftTaps: leftTaps, rightTaps: rightTaps,
+            declaredLatencyFrames: declaredLatencyFrames, failure: .convolutionProgramPreparationFailed)
+    }
+
+    func prepareConvolutionProgram(
+        slot: UInt32, taps: [Float], declaredLatencyFrames: UInt32
     ) throws -> N60ConvolutionProgramInfo {
         try prepareConvolutionProgram(
-            slot: slot,
-            leftTaps: taps,
-            rightTaps: nil,
-            declaredLatencyFrames: declaredLatencyFrames
-        )
+            slot: slot, leftTaps: taps, rightTaps: nil, declaredLatencyFrames: declaredLatencyFrames)
     }
 
     func prepareRoomCorrectionProgram(
-        slot: UInt32,
-        leftTaps: [Float],
-        rightTaps: [Float]? = nil,
-        declaredLatencyFrames: UInt32
+        slot: UInt32, leftTaps: [Float], rightTaps: [Float]? = nil, declaredLatencyFrames: UInt32
     ) throws -> N60ConvolutionProgramInfo {
-        guard let bridge, !leftTaps.isEmpty else {
-            throw CoreAudioTransportError.roomCorrectionProgramPreparationFailed
-        }
-        guard graphPublicationCoordinator?.canPrepareProgram() ?? true else {
-            throw CoreAudioTransportError.roomCorrectionProgramPreparationFailed
-        }
-        guard rightTaps == nil || rightTaps?.count == leftTaps.count else {
-            throw CoreAudioTransportError.roomCorrectionProgramPreparationFailed
-        }
-
-        var info = N60ConvolutionProgramInfo()
-        let prepared = leftTaps.withUnsafeBufferPointer { leftBuffer in
-            if let rightTaps {
-                return rightTaps.withUnsafeBufferPointer { rightBuffer in
-                    N60RealtimeAudioBridgePrepareRoomCorrectionProgram(
-                        bridge,
-                        slot,
-                        leftBuffer.baseAddress!,
-                        rightBuffer.baseAddress!,
-                        UInt32(leftBuffer.count),
-                        declaredLatencyFrames,
-                        &info
-                    )
-                }
-            }
-            return N60RealtimeAudioBridgePrepareRoomCorrectionProgram(
-                bridge,
-                slot,
-                leftBuffer.baseAddress!,
-                nil,
-                UInt32(leftBuffer.count),
-                declaredLatencyFrames,
-                &info
-            )
-        }
-        guard prepared else { throw CoreAudioTransportError.roomCorrectionProgramPreparationFailed }
-        retainProgram(.roomCorrection, info: info, left: leftTaps, right: rightTaps, declaredLatencyFrames: declaredLatencyFrames)
-        return info
+        try prepareProgram(
+            .roomCorrection, slot: slot, leftTaps: leftTaps, rightTaps: rightTaps,
+            declaredLatencyFrames: declaredLatencyFrames, failure: .roomCorrectionProgramPreparationFailed)
     }
 
     func prepareSpeakerIRProgram(
-        slot: UInt32,
-        leftTaps: [Float],
-        rightTaps: [Float]? = nil,
-        declaredLatencyFrames: UInt32
+        slot: UInt32, leftTaps: [Float], rightTaps: [Float]? = nil, declaredLatencyFrames: UInt32
     ) throws -> N60ConvolutionProgramInfo {
-        guard let bridge, !leftTaps.isEmpty else {
-            throw CoreAudioTransportError.speakerIRProgramPreparationFailed
-        }
-        guard graphPublicationCoordinator?.canPrepareProgram() ?? true else {
-            throw CoreAudioTransportError.speakerIRProgramPreparationFailed
-        }
-        guard rightTaps == nil || rightTaps?.count == leftTaps.count else {
-            throw CoreAudioTransportError.speakerIRProgramPreparationFailed
-        }
-
-        var info = N60ConvolutionProgramInfo()
-        let prepared = leftTaps.withUnsafeBufferPointer { leftBuffer in
-            if let rightTaps {
-                return rightTaps.withUnsafeBufferPointer { rightBuffer in
-                    N60RealtimeAudioBridgePrepareSpeakerIRProgram(
-                        bridge,
-                        slot,
-                        leftBuffer.baseAddress!,
-                        rightBuffer.baseAddress!,
-                        UInt32(leftBuffer.count),
-                        declaredLatencyFrames,
-                        &info
-                    )
-                }
-            }
-            return N60RealtimeAudioBridgePrepareSpeakerIRProgram(
-                bridge,
-                slot,
-                leftBuffer.baseAddress!,
-                nil,
-                UInt32(leftBuffer.count),
-                declaredLatencyFrames,
-                &info
-            )
-        }
-        guard prepared else { throw CoreAudioTransportError.speakerIRProgramPreparationFailed }
-        retainProgram(.speakerIR, info: info, left: leftTaps, right: rightTaps, declaredLatencyFrames: declaredLatencyFrames)
-        return info
+        try prepareProgram(
+            .speakerIR, slot: slot, leftTaps: leftTaps, rightTaps: rightTaps,
+            declaredLatencyFrames: declaredLatencyFrames, failure: .speakerIRProgramPreparationFailed)
     }
 
+    /// The headphone profile the next graph build applies as the HEADPHONE stage (E6 S9d). The snapshot only proves the
+    /// profile is realisable; the graph reads the profile, not the snapshot. IO must be stopped.
     func configureHeadphoneDSP(
         _ snapshot: N60HeadphoneDSPSnapshot?, profile: HeadphoneDeviceProfileConfiguration? = nil
     ) throws {
-        guard let bridge, !isOutputStarted, !isCaptureStarted else {
+        guard bridge != nil, !isOutputStarted, !isCaptureStarted else {
             throw CoreAudioTransportError.headphoneDSPConfigurationFailed
-        }
-        if let snapshot {
-            guard N60RealtimeAudioBridgeConfigureHeadphoneDSP(bridge, snapshot) else {
-                throw CoreAudioTransportError.headphoneDSPConfigurationFailed
-            }
-        } else {
-            N60RealtimeAudioBridgeClearHeadphoneDSP(bridge)
         }
         headphoneDSPConfigured = snapshot != nil
         headphoneProfile = snapshot != nil ? profile : nil
@@ -1437,13 +1006,18 @@ final class CoreAudioTransportSession {
     private var liveGenerator: (params: [Float], laneMask: UInt64?)?
 
     /// E12 S4a. Control thread. Adds (or with nil, removes) the generator stage on the running stereo graph and
-    /// republishes it as posted parameters or a faded rebuild. Throws, leaving the stage state as it was, when the
-    /// session renders on the kernel or the graph refuses; the kernel never plays the generator.
+    /// republishes it as posted parameters or a faded rebuild. Throws, leaving the stage state as it was (and matching
+    /// the running graph), when no graph is attached or the graph refuses the edit.
     func setLiveGenerator(_ settings: SignalGeneratorSettings?, laneMask: UInt64?) throws {
+        let previous = liveGenerator
         guard let settings else {
-            guard liveGenerator != nil else { return }
+            guard previous != nil else { return }
             liveGenerator = nil
-            if let snapshot = lastGraphSnapshot { refreshUnifiedGraph(for: snapshot) }
+            if let snapshot = lastGraphSnapshot, !refreshUnifiedGraph(for: snapshot) {
+                // A refused edit leaves the running graph as it was, so it still plays the generator.
+                liveGenerator = previous
+                throw LiveNChannelTransportError.unifiedGraphRejected(lastGraphRefusal ?? .specRejected)
+            }
             return
         }
         guard unifiedGraphActive, let snapshot = lastGraphSnapshot,
@@ -1452,9 +1026,8 @@ final class CoreAudioTransportSession {
         }
         liveGenerator = (params, laneMask)
         guard refreshUnifiedGraph(for: snapshot), unifiedGraphActive else {
-            // The refusal already cleared the stage; rebuild the graph without it so rendering returns to the graph.
-            liveGenerator = nil
-            if let snapshot = lastGraphSnapshot { refreshUnifiedGraph(for: snapshot) }
+            // The refused edit left the running graph as it was: keep the stage state that matches it.
+            liveGenerator = previous
             throw LiveNChannelTransportError.unifiedGraphRejected(lastGraphRefusal ?? .specRejected)
         }
     }
@@ -1467,9 +1040,6 @@ final class CoreAudioTransportSession {
 
     /// True while the graph renders a stereo session whose headphone profile it applies (E6 S9d).
     var headphoneGraphActive: Bool { headphoneProfile != nil && unifiedGraphActive }
-
-    /// True when the kernel's headphone stage holds an older profile than the graph (after a live edit), so a
-    /// fall-back to the kernel would render the wrong correction.
 
     /// E6 S9d. Control thread. A live headphone profile edit on a graph-rendered stereo session: the HEADPHONE and
     /// ear delay stages are rebuilt from `profile` and applied as posted parameters (or a faded rebuild). Any
@@ -1538,7 +1108,6 @@ final class CoreAudioTransportSession {
     func setDynamicsExtras(_ extras: DynamicsGraphExtras?) { dynamicsExtras = extras }
 
     /// E25 S2. Control thread. Sets the mono-bass filter and speaker feed calibration of this stereo session. The
-    /// legacy kernel cannot apply a non-standard alignment, so with the graph off it is refused with a reason; the
     /// stored alignment changes only once the graph accepted it.
     func applyStereoAlignment(_ alignment: StereoBassAlignment?) throws {
         if let alignment {
@@ -1553,11 +1122,11 @@ final class CoreAudioTransportSession {
         }
     }
 
-    /// The live graph host, for metering and latency readbacks (nil while the kernel renders).
+    /// The live graph host, for metering and latency readbacks (nil before the graph attaches).
     var unifiedGraphReadback: UnifiedGraphHost? { unifiedGraphActive ? unifiedGraphHost : nil }
 
-    /// Control thread. Builds or updates the core graph for `snapshot` and attaches it, or
-    /// detaches it so the kernel renders. Any failure falls back to the kernel.
+    /// Control thread. Builds or updates the core graph for `snapshot` and attaches it. A refusal never falls back:
+    /// it leaves a running graph as it was and is recorded in `lastGraphRefusal`.
     @discardableResult
     private func refreshUnifiedGraph(
         for snapshot: N60DSPGraphSnapshot, headphone candidate: HeadphoneDeviceProfileConfiguration? = nil
@@ -1577,7 +1146,7 @@ final class CoreAudioTransportSession {
         }
         // E6 S8e: same-device, aggregate and AU rack routes render through the graph too (the rack as its
         // EXTERNAL stage, the speaker-bus split in the bridge). A stereo headphone profile is the HEADPHONE stage
-        // and ear delays (E6 S9d); one the stage cannot reproduce, or a kernel-only headphone setup, keeps the kernel.
+        // and ear delays (E6 S9d); one the stage cannot reproduce, or a headphone setup with no profile, is refused by name.
         if headphoneDSPConfigured, headphoneProfile == nil { return refuse(.headphoneDSP) }
         // E6 S12h part 2b: with the feed hosted, the graph renders the Quiet Zone. The eligibility check sees the snapshot
         // with the kernel's copy bypassed; authorisation is the snapshot's own `enabled` (set only under an armed
@@ -1647,7 +1216,7 @@ final class CoreAudioTransportSession {
                 }
                 unifiedGraphHost = created
             }
-            guard let host = unifiedGraphHost, let raw = host.rawGraph else { return true }
+            guard let host = unifiedGraphHost, let raw = host.rawGraph else { return refuse(.attachFailed) }
             // E6 S8e: the graph's EXTERNAL stage calls this transport's AU rack (once per graph; the graph
             // is attached only after this succeeds).
             if audioUnitRack != nil, rackBoundGraph != raw {
@@ -1662,19 +1231,13 @@ final class CoreAudioTransportSession {
                 }
                 rackBoundGraph = raw
             }
-            // E6 S8b2c: the bridge aligns the kernel and graph paths across the hand-over fade
-            // by the difference between this and the kernel snapshot's latency.
-            // The integer inter-channel taps are applied per lane by both paths and are not part
-            // of the kernel's reported latency, so they are removed from the graph's readback (the
-            // eligible stereo setup has one tap pair, so the larger of the two is the lane offset).
-            // Published before the attach so the callback never fades with a stale value.
-            // The ear delays are likewise applied by the kernel's headphone stage and left out of its latency.
+            // The integer inter-channel taps and ear delays are applied per lane by the graph and are not part of its
+            // reported path latency, so they are removed from the readback (the eligible stereo setup has one tap pair,
+            // so the larger of the two is the lane offset).
             let taps = configuration.lanes.enumerated().map { index, lane in
                 lane.interChannelTapFrames &+ (index < earDelayFrames.count ? earDelayFrames[index] : 0)
             }.max() ?? 0
             unifiedGraphLaneTapFrames = taps
-            N60RealtimeAudioBridgeSetUnifiedGraphLatency(bridge, host.latencyFrames &- min(host.latencyFrames, taps))
-            // Live anti-noise on the graph is never crossfaded against a second render of itself (see the bridge).
             if !N60RealtimeAudioBridgeUnifiedGraphActive(bridge) {
                 guard N60RealtimeAudioBridgeSetUnifiedGraphLanes(
                     bridge, raw, spec.maxBlockFrames, spec.sampleRate, UInt32(configuration.channelCount)
@@ -1682,8 +1245,6 @@ final class CoreAudioTransportSession {
                     return refuse(.attachFailed)
                 }
             }
-            // After the attach, so the flag lands on the live attachment on the very first hand-over too.
-            N60RealtimeAudioBridgeSetUnifiedGraphAncLive(bridge, wantAuthorised)
             if hosting, let feed = host.retainedResource as? ProfileAncFeed {
                 N60AncLaneFeedSetProgrammeScale(
                     feed.pointer, max(0, snapshot.outputGainLinear * snapshot.masterGainLinear))
@@ -1747,14 +1308,6 @@ final class CoreAudioTransportSession {
         }
     }
 
-    /// What the kernel receives: the original, or with its own Quiet Zone bypassed while the graph renders it.
-    private func snapshotForKernel(_ snapshot: N60DSPGraphSnapshot) -> N60DSPGraphSnapshot {
-        guard hostedQuietZoneFeed != nil else { return snapshot }
-        var copy = snapshot
-        copy.activeQuietZone = N60ActiveQuietZoneSnapshotMakeBypassed()
-        return copy
-    }
-
     /// A howl trip (manual request or a graph guard): disarms the feed and clears the armed mark in one step under the
     /// refresh lock, so a concurrent arm cannot interleave and leave the feed armed with the mark cleared.
     func tripHostedQuietZone(manual: Bool) {
@@ -1786,67 +1339,30 @@ final class CoreAudioTransportSession {
     }
 
 
+    /// Control thread. Builds or updates the graph for `original` and, on the first publish of a session, starts IO.
+    /// A refusal throws its named reason; with no graph attached no audio flows (design note 2).
     func publishDSPGraph(_ original: N60DSPGraphSnapshot) throws {
         let signpost = AppSignposts.signposter.beginInterval("publishDSPGraph")
         defer { AppSignposts.signposter.endInterval("publishDSPGraph", signpost) }
-        guard let bridge else { throw CoreAudioTransportError.dspGraphPublicationFailed }
-        if !refreshUnifiedGraph(for: original) {
+        guard bridge != nil else { throw CoreAudioTransportError.dspGraphPublicationFailed }
+        guard refreshUnifiedGraph(for: original) else {
+            graphRefreshLock.lock(); graphPublicationFailureCount &+= 1; graphRefreshLock.unlock()
             throw LiveNChannelTransportError.unifiedGraphRejected(lastGraphRefusal ?? .specRejected)
         }
-        // The kernel never plays a Quiet Zone the graph renders.
-        let snapshot = snapshotForKernel(original)
+        graphRefreshLock.lock(); graphPublicationCount &+= 1; graphRefreshLock.unlock()
         if !isOutputStarted || !isCaptureStarted {
-            // E4 S15: IO is stopped, so the howl guard can be created here. Always on; the guard
-            // does nothing while no anti-noise plays.
-            // Only when neither side runs: Attach swaps the guards, and a started output IOProc
-            // may be rendering. The first publish of a session always happens fully stopped.
-            if !isOutputStarted && !isCaptureStarted,
-               !N60RealtimeAudioBridgeAttachHowlGuard(bridge, outputFormat.sampleRate) {
-                throw CoreAudioTransportError.dspGraphPublicationFailed
-            }
-            // E4 S25b: the live feed-forward filter, only behind its flag. Attached idle: it plays
-            // nothing until the gated Arm.
-            if !isOutputStarted && !isCaptureStarted, feedForwardLiveFeatureEnabled,
-               !N60RealtimeAudioBridgeAttachFeedForwardLive(bridge, outputFormat.sampleRate, 0.5) {
-                throw CoreAudioTransportError.dspGraphPublicationFailed
-            }
-            guard N60RealtimeAudioBridgePublishDSPGraph(bridge, snapshot) else {
-                throw CoreAudioTransportError.dspGraphPublicationFailed
-            }
             try startIO()
-            return
         }
-        guard let graphPublicationCoordinator else {
-            throw CoreAudioTransportError.dspGraphPublicationFailed
-        }
-        graphPublicationCoordinator.enqueuePublish(snapshot)
     }
 
+    /// As `publishDSPGraph`. A running graph applies a structural change with its own crossfade (`UnifiedGraphHost.apply`).
     func transitionDSPGraph(_ original: N60DSPGraphSnapshot) throws {
-        guard bridge != nil else { throw CoreAudioTransportError.dspGraphPublicationFailed }
-        if !refreshUnifiedGraph(for: original) {
-            throw LiveNChannelTransportError.unifiedGraphRejected(lastGraphRefusal ?? .specRejected)
-        }
-        let snapshot = snapshotForKernel(original)
-
-        if !isOutputStarted || !isCaptureStarted {
-            try publishDSPGraph(original)
-            return
-        }
-
-        guard let graphPublicationCoordinator else {
-            throw CoreAudioTransportError.dspGraphPublicationFailed
-        }
-        graphPublicationCoordinator.enqueueTransition(
-            snapshot,
-            fadeFrames: graphTransitionFadeFrames()
-        )
+        try publishDSPGraph(original)
     }
 
     func stop(fadeOut: Bool) {
         guard !stopped else { return }
         stopped = true
-        graphPublicationCoordinator?.stop()
         analysisWorker?.stop()
         analysisWorker = nil
 
@@ -1909,7 +1425,6 @@ final class CoreAudioTransportSession {
         graphRefreshLock.unlock()
         rackBoundGraph = nil
         audioUnitRack = nil
-        graphPublicationCoordinator = nil
     }
 
     private func graphTransitionFadeFrames() -> UInt32 {

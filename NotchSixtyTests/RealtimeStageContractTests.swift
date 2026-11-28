@@ -15,8 +15,8 @@ final class RealtimeStageContractTests: XCTestCase {
         let capacity: UInt32 = 1_000
         let block = 128
         let bridge = try XCTUnwrap(N60RealtimeAudioBridgeCreate(capacity))
-        defer { N60RealtimeAudioBridgeDestroy(bridge) }
-        XCTAssertTrue(N60RealtimeAudioBridgePublishDSPGraph(bridge, N60DSPGraphSnapshotMakeUnity(48_000)))
+        let host = try BridgeGraphTestSupport.attachUnityGraph(bridge, rate: 48_000)
+        defer { N60RealtimeAudioBridgeDestroy(bridge); withExtendedLifetime(host) {} }
         N60RealtimeAudioBridgeConfigureOutputGate(bridge, UInt32(2 * block), 1)
         let harness = StereoIOProcHarness(bridge: bridge)
 

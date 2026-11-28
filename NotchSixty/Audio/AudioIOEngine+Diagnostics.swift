@@ -204,7 +204,8 @@ extension AudioIOEngine {
                 } ?? 2,
                 fallbackReason: transportSession?.unifiedGraphFallbackReason,
                 stereoFinalReading: stereoFinalReading,
-                stereoDynamicsReading: stereoDynamicsReading
+                stereoDynamicsReading: stereoDynamicsReading,
+                lastRefusal: transportSession?.lastGraphRefusal
             )
         )
     }

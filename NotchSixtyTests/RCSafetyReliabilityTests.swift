@@ -191,8 +191,8 @@ final class RCSafetyReliabilityTests: XCTestCase {
 
     func testMatchedRateUnderrunFadesPartialBlockAndRearmsGate() throws {
         let bridge = try XCTUnwrap(N60RealtimeAudioBridgeCreate(4_096))
-        defer { N60RealtimeAudioBridgeDestroy(bridge) }
-        XCTAssertTrue(N60RealtimeAudioBridgePublishDSPGraph(bridge, N60DSPGraphSnapshotMakeUnity(48_000)))
+        let host = try BridgeGraphTestSupport.attachUnityGraph(bridge, rate: 48_000)
+        defer { N60RealtimeAudioBridgeDestroy(bridge); withExtendedLifetime(host) {} }
         N60RealtimeAudioBridgeConfigureOutputGate(bridge, 256, 1)
 
         let harness = StereoIOProcHarness(bridge: bridge)
@@ -230,8 +230,8 @@ final class RCSafetyReliabilityTests: XCTestCase {
     func testTransitionRampsAreAcknowledgedWhileOutputGateIsClosed() throws {
         for sampleRate in Self.standardSampleRates {
             let bridge = try XCTUnwrap(N60RealtimeAudioBridgeCreate(4_096))
-            defer { N60RealtimeAudioBridgeDestroy(bridge) }
-            XCTAssertTrue(N60RealtimeAudioBridgePublishDSPGraph(bridge, N60DSPGraphSnapshotMakeUnity(sampleRate)))
+            let host = try BridgeGraphTestSupport.attachUnityGraph(bridge, rate: sampleRate)
+            defer { N60RealtimeAudioBridgeDestroy(bridge); withExtendedLifetime(host) {} }
             N60RealtimeAudioBridgeConfigureOutputGate(bridge, 256, 1)
             let harness = StereoIOProcHarness(bridge: bridge)
 
@@ -257,8 +257,8 @@ final class RCSafetyReliabilityTests: XCTestCase {
 
     func testTransitionRampsAreAcknowledgedWhileAdaptiveRateInputIsStarved() throws {
         let bridge = try XCTUnwrap(N60RealtimeAudioBridgeCreate(16_384))
-        defer { N60RealtimeAudioBridgeDestroy(bridge) }
-        XCTAssertTrue(N60RealtimeAudioBridgePublishDSPGraph(bridge, N60DSPGraphSnapshotMakeUnity(96_000)))
+        let host = try BridgeGraphTestSupport.attachUnityGraph(bridge, rate: 96_000)
+        defer { N60RealtimeAudioBridgeDestroy(bridge); withExtendedLifetime(host) {} }
         XCTAssertTrue(N60RealtimeAudioBridgeConfigureAdaptiveSampleRate(bridge, 48_000, 96_000, 1_024))
         N60RealtimeAudioBridgeConfigureOutputGate(bridge, 256, 1)
         let harness = StereoIOProcHarness(bridge: bridge)

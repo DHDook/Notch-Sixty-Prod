@@ -154,9 +154,13 @@ final class FeedForwardShadowIsolationTests: XCTestCase {
 
     private func makeLiveBridge(sampleRate: Double) throws -> InterleavedStereoIOProcHarness {
         let bridge = try XCTUnwrap(N60RealtimeAudioBridgeCreate(4_096))
-        XCTAssertTrue(N60RealtimeAudioBridgePublishDSPGraph(bridge, N60DSPGraphSnapshotMakeUnity(sampleRate)))
+        var snapshot = N60DSPGraphSnapshotMakeUnity(sampleRate)
+        let configuration = try XCTUnwrap(
+            UnifiedGraphTranslator.stereoConfiguration(snapshot: &snapshot, sampleRate: sampleRate))
+        let host = try UnifiedGraphHost(spec: try configuration.makeSpec())
+        XCTAssertTrue(N60RealtimeAudioBridgeSetUnifiedGraph(bridge, host.rawGraph, UInt32(block), sampleRate))
         N60RealtimeAudioBridgeConfigureOutputGate(bridge, UInt32(2 * block), 64)
-        return InterleavedStereoIOProcHarness(bridge: bridge)
+        return InterleavedStereoIOProcHarness(bridge: bridge, host: host)
     }
 }
 
@@ -164,9 +168,12 @@ final class FeedForwardShadowIsolationTests: XCTestCase {
 /// stereo buffers and returns both rendered channels.
 private final class InterleavedStereoIOProcHarness {
     let bridge: OpaquePointer
+    /// Keeps the attached graph alive for the harness's lifetime.
+    let host: UnifiedGraphHost
 
-    init(bridge: OpaquePointer) {
+    init(bridge: OpaquePointer, host: UnifiedGraphHost) {
         self.bridge = bridge
+        self.host = host
     }
 
     func capture(_ mono: [Float]) {

@@ -168,8 +168,8 @@ enum LiveNChannelRenderGraphCompiler {
         gainConfiguration: DSPGainConfiguration,
         bassManagementConfiguration: BassManagementConfiguration
     ) throws -> N60LiveNChannelRenderGraph {
-        // E8 S4: a routed plan renders through the graph only; the legacy core gets silence. Its bass management
-        // is the graph's, so the legacy snapshot is never built for it.
+        // E8 S4: a routed plan renders through the graph only; there is no other renderer. Its bass management
+        // is the graph's, so the snapshot is never built for it.
         var bassManagementConfiguration = bassManagementConfiguration
         if routePlan.isRouted { bassManagementConfiguration.enabled = false }
         // E8 A3: 5 to 8 subs are graph-only. The fixed-map bass-management snapshot holds at most 4, so it is not built.
@@ -391,8 +391,8 @@ final class CoreAudioNChannelTransportSession {
     }
 
     private var bridge: UnsafeMutablePointer<N60LiveNChannelBridge>?
-    /// E6 S8b2b: the libn60core graph rendering this session, when `e6.unified-graph` is on and
-    /// the setup is one the core reproduces. Created before IO starts and released only after
+    /// E6 S8b2b: the libn60core graph rendering this session (the only renderer, so a setup the
+    /// core refuses fails the start). Created before IO starts and released only after
     /// the bridge is destroyed (see `stop`), so the callback never sees it freed.
     /// E27 S3b: set by the engine while it republishes an EQ change (bypass, A/B, audition), so the
     /// rebuild crossfade uses the linear law. Every other republish keeps the equal-power law.
@@ -444,7 +444,7 @@ final class CoreAudioNChannelTransportSession {
         outputGain: Float,
         roomTreatment: LiveMIMORoomTreatmentPreparation? = nil,
         audioUnitRack: AudioUnitLiveRackSwitchboard? = nil,
-        unifiedGraphConfiguration: UnifiedGraphConfiguration? = nil,
+        unifiedGraphConfiguration: UnifiedGraphConfiguration,
         ancFeedSplitter: N60SpeakerBusSplitterSnapshot? = nil
     ) throws {
         self.selectedOutput = selectedOutput
@@ -702,10 +702,7 @@ final class CoreAudioNChannelTransportSession {
                 )
             }
             // The graph is the only render path (E23 K1): a session the core cannot take fails the start by name.
-            guard let configuration = unifiedGraphConfiguration else {
-                N60LiveNChannelBridgeDestroy(newBridge)
-                throw LiveNChannelTransportError.unifiedGraphRejected(.specRejected)
-            }
+            let configuration = unifiedGraphConfiguration
             switch Self.makeUnifiedGraph(
                 configuration: configuration,
                 bridge: newBridge,
@@ -846,7 +843,7 @@ final class CoreAudioNChannelTransportSession {
         inputMap: N60ProgramInputMap,
         sampleRate: Double,
         outputBufferFrames: UInt32 = 512,
-        unifiedGraphConfiguration: UnifiedGraphConfiguration?,
+        unifiedGraphConfiguration: UnifiedGraphConfiguration,
         ancFeedSplitter: N60SpeakerBusSplitterSnapshot? = nil
     ) throws {
         self.selectedOutput = selectedOutput
@@ -866,7 +863,8 @@ final class CoreAudioNChannelTransportSession {
         guard let newBridge = N60LiveNChannelBridgeCreate(Self.bridgeCapacityFrames, inputMap, renderGraph, 0, 1) else {
             throw LiveNChannelTransportError.realtimeBridgeAllocationFailed
         }
-        if let configuration = unifiedGraphConfiguration {
+        do {
+            let configuration = unifiedGraphConfiguration
             switch Self.makeUnifiedGraph(
                 configuration: configuration, bridge: newBridge, sampleRate: sampleRate,
                 laneCount: Int(renderGraph.programLayout.channelCount), outputBufferFrames: outputBufferFrames,
@@ -1295,7 +1293,7 @@ final class CoreAudioNChannelTransportSession {
     /// Whether the callback renders lanes, bass management and subs through libn60core.
     var unifiedGraphActive: Bool { unifiedGraphHost != nil && bridge != nil }
 
-    /// The live graph host for metering and latency readbacks (nil while the legacy core renders).
+    /// The live graph host for metering and latency readbacks (nil before the graph attaches).
     var unifiedGraphReadback: UnifiedGraphHost? { unifiedGraphActive ? unifiedGraphHost : nil }
 
     private func startIO() throws {

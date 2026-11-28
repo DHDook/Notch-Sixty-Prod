@@ -156,22 +156,17 @@ typedef struct {
 
 N60RealtimeAudioBridge * _Nullable N60RealtimeAudioBridgeCreate(uint32_t capacityFrames);
 void N60RealtimeAudioBridgeDestroy(N60RealtimeAudioBridge * _Nonnull bridge);
-// E6 S8/S8b. Control thread only. Attaches (graph != NULL) or detaches (NULL) a libn60core
-// n60_graph used by the plain-stereo callback branch. The callback owns the hand-over: the
-// side taking over is warmed on the live input for 50 ms (the kernel is cold-started first),
-// then crossfaded in over 20 ms, so attach and detach neither step nor resume stale state.
-// Blocks larger than maxFrames are rendered in chunks. maxFrames and sampleRate are fixed by the
-// first attach (a later attach with a larger maxFrames or another rate is refused until Release),
-// and a different graph object is accepted only after the previous hand-over has ended. The
-// crossfade time-aligns the two paths (E6 S8b2c): the callback reads the kernel's latency from its
-// snapshot and the graph's from SetUnifiedGraphLatency, and delays the lower-latency side by the
-// difference (slewed with the mix, clamped to the warm-up length), so the fade mixes aligned
-// signals. Route changes to the AU rack or same-device branch happen with IO stopped. The same-device multi-output
-// branch renders through the graph like the plain stereo branch (the speaker-bus splitter and driver processing stay in
-// the bridge). The AU rack renders through the graph only after BindRackToGraph; otherwise it uses the kernel. The bridge never owns or frees the graph; a detached graph pointer
-// stays referenced until ReleaseUnifiedGraph or N60RealtimeAudioBridgeDestroy, so the owner
-// releases the graph only after one of those (with IO stopped). sampleRate sets the warm-up and fade lengths.
-// Allocates the scratch on first attach, never in the callback.
+// E6 S8 / E23 K1b. Control thread only. Attaches (graph != NULL) or detaches (NULL) a libn60core n60_graph. The graph is
+// the only renderer: the callback outputs silence (and counts it in UngraphedOutputCallbacks) while no graph is
+// attached, and a refused graph ends the start in Failed before audio flows. The first block after an attach restarts
+// the graph's FIR history so no convolver audio from before a pause is heard. Blocks larger than maxFrames are rendered
+// in chunks. maxFrames is fixed by the first attach (a later attach with a larger maxFrames is refused until Release),
+// and a different graph object is accepted only after the callback has stopped using the previous one. The AU rack
+// renders only through BindRackToGraph or BindRackToAncFeed; a configured rack the graph does not host is silence.
+// The same-device multi-output branch renders through the graph (the speaker-bus splitter and driver processing stay
+// in the bridge). The bridge never owns or frees the graph; a detached graph pointer stays referenced until
+// ReleaseUnifiedGraph or N60RealtimeAudioBridgeDestroy, so the owner releases the graph only after one of those (with IO
+// stopped). Allocates the scratch on first attach, never in the callback.
 bool N60RealtimeAudioBridgeSetUnifiedGraph(
     N60RealtimeAudioBridge * _Nonnull bridge,
     void * _Nullable graph,
@@ -188,18 +183,6 @@ bool N60RealtimeAudioBridgeSetUnifiedGraphLanes(
     double sampleRate,
     uint32_t lanes
 );
-// E6 S12h part 2b. Control thread. While true the graph carries live anti-noise and a kernel/graph hand-over switches in
-// one frame after its warm-up instead of crossfading, so two renders of the same anti-noise never mix.
-void N60RealtimeAudioBridgeSetUnifiedGraphAncLive(N60RealtimeAudioBridge * _Nonnull bridge, bool live);
-// Control thread. Publishes the graph's path latency (n60_graph_latency_frames) for the fade
-// alignment. Call before the attach and after every graph update. The applied alignment is
-// capped at a quarter of the 20 ms fade (and by the warm-up and a 16384-frame ring).
-void N60RealtimeAudioBridgeSetUnifiedGraphLatency(
-    N60RealtimeAudioBridge * _Nonnull bridge,
-    uint32_t latencyFrames
-);
-// Test/diagnostic accessor: graph minus kernel latency (frames) latched for the most recent fade.
-int32_t N60RealtimeAudioBridgeUnifiedGraphAlignmentFrames(const N60RealtimeAudioBridge * _Nonnull bridge);
 // E6 S8e. Control thread, IO stopped or the graph not yet attached. Registers this bridge's AU rack as the host callback
 // of the graph's EXTERNAL stage (the graph must have one, at the rack's position) and lets the graph render rack routes.
 // Returns false without a configured rack or when the graph refuses. Call after ConfigureAudioUnitRack and before the
@@ -211,12 +194,14 @@ bool N60RealtimeAudioBridgeBindRackToGraph(N60RealtimeAudioBridge * _Nonnull bri
 bool N60RealtimeAudioBridgeBindRackToAncFeed(N60RealtimeAudioBridge * _Nonnull bridge, void * _Nonnull graph, void * _Nonnull feed);
 // Lifetime: ReleaseUnifiedGraph and Destroy unbind automatically, so call ReleaseUnifiedGraph (or Unbind) before the graph is destroyed. IO must be stopped while binding or unbinding.
 void N60RealtimeAudioBridgeUnbindRackFromGraph(N60RealtimeAudioBridge * _Nonnull bridge, void * _Nullable graph);
-// Drops the graph reference and returns the callback to kernel-only. IO must be stopped.
+// Drops the graph reference; the callback outputs silence until the next attach. IO must be stopped.
 void N60RealtimeAudioBridgeReleaseUnifiedGraph(N60RealtimeAudioBridge * _Nonnull bridge);
 // True while a graph is attached and wanted (a detach in progress reads false).
 bool N60RealtimeAudioBridgeUnifiedGraphActive(const N60RealtimeAudioBridge * _Nonnull bridge);
-// Weight of the graph in the output as of the last block: 0 kernel only, 1 graph only.
-float N60RealtimeAudioBridgeUnifiedGraphMix(const N60RealtimeAudioBridge * _Nonnull bridge);
+// True when the last block was rendered by the graph.
+bool N60RealtimeAudioBridgeUnifiedGraphRunning(const N60RealtimeAudioBridge * _Nonnull bridge);
+// Output callbacks that found no graph to run (and wrote silence) since the last Reset.
+uint64_t N60RealtimeAudioBridgeUngraphedOutputCallbacks(const N60RealtimeAudioBridge * _Nonnull bridge);
 void N60RealtimeAudioBridgeReset(N60RealtimeAudioBridge * _Nonnull bridge);
 void N60RealtimeAudioBridgeSetOutputGain(N60RealtimeAudioBridge * _Nonnull bridge, float gain);
 void N60RealtimeAudioBridgeSetTransitionGainImmediate(
@@ -408,128 +393,6 @@ uint32_t N60RealtimeAudioBridgeReadSpeakerDriveAnchors(
     uint32_t capacityAnchors
 );
 
-/// E4 S25b: live feed-forward (flag e4.feedforward-live; see N60RenderKernel.h). Attach/Detach with IO
-/// stopped; the rest are lock-free. Nothing here arms the filter: Arm is the only path, and it is gated
-/// in Swift by the written authorisation (FeedForwardLiveArmGate).
-bool N60RealtimeAudioBridgeAttachFeedForwardLive(N60RealtimeAudioBridge * _Nonnull bridge, double sampleRate, double peakLimit);
-void N60RealtimeAudioBridgeDetachFeedForwardLive(N60RealtimeAudioBridge * _Nonnull bridge);
-bool N60RealtimeAudioBridgeSetFeedForwardLiveWeights(
-    N60RealtimeAudioBridge * _Nonnull bridge,
-    const float * _Nonnull left,
-    const float * _Nonnull right,
-    uint32_t count
-);
-uint32_t N60RealtimeAudioBridgeArmFeedForwardLive(
-    N60RealtimeAudioBridge * _Nonnull bridge,
-    double leadSeconds,
-    double requiredSeconds
-);
-/// E4 S22b3 echo stage: leakage model and timing (control thread; applied while the filter is idle).
-bool N60RealtimeAudioBridgeSetFeedForwardLiveEcho(N60RealtimeAudioBridge * _Nonnull bridge, const N60FeedForwardLiveEcho * _Nullable echo);
-bool N60RealtimeAudioBridgeSetFeedForwardLiveEchoTiming(N60RealtimeAudioBridge * _Nonnull bridge, uint32_t baseLagFrames);
-void N60RealtimeAudioBridgeDisarmFeedForwardLive(N60RealtimeAudioBridge * _Nonnull bridge);
-void N60RealtimeAudioBridgeMarkFeedForwardLiveReferenceLost(N60RealtimeAudioBridge * _Nonnull bridge);
-N60RenderKernelFeedForwardLiveStatus N60RealtimeAudioBridgeGetFeedForwardLiveStatus(
-    const N60RealtimeAudioBridge * _Nonnull bridge
-);
-uint64_t N60RealtimeAudioBridgePushFeedForwardLiveReference(
-    N60RealtimeAudioBridge * _Nonnull bridge,
-    uint64_t startIndex,
-    const float * _Nonnull samples,
-    uint32_t count
-);
-
-/// E4 S14: dead-man lease on the anti-noise (see N60RenderKernel.h). Control plane only.
-void N60RealtimeAudioBridgeRenewActiveQuietZoneLease(
-    N60RealtimeAudioBridge * _Nonnull bridge,
-    uint64_t durationFrames
-);
-void N60RealtimeAudioBridgeReleaseActiveQuietZoneLease(
-    N60RealtimeAudioBridge * _Nonnull bridge
-);
-uint64_t N60RealtimeAudioBridgeActiveQuietZoneLeaseExpiryCount(
-    const N60RealtimeAudioBridge * _Nonnull bridge
-);
-
-/// E4 S15: live howl guard on the anti-noise (see N60RenderKernel.h). Attach is control plane with
-/// IO stopped and a no-op when already attached at this rate; Rearm and TripCount are lock-free.
-bool N60RealtimeAudioBridgeAttachHowlGuard(N60RealtimeAudioBridge * _Nonnull bridge, double sampleRate);
-void N60RealtimeAudioBridgeRearmHowlGuard(N60RealtimeAudioBridge * _Nonnull bridge);
-uint64_t N60RealtimeAudioBridgeHowlGuardTripCount(const N60RealtimeAudioBridge * _Nonnull bridge);
-
-/// E4 S18b: adaptive tonal gain mailbox, phase-anchor telemetry and the worker's howl-trip request
-/// (see N60ActiveQuietZone.h). Publish has one writer (the adaptive worker); Pop has one reader.
-/// Publish returns the sequence (0 when there is no kernel or the record is rejected outright).
-uint64_t N60RealtimeAudioBridgePublishActiveQuietZoneGainRecord(
-    N60RealtimeAudioBridge * _Nonnull bridge,
-    const N60ActiveQuietZoneGainRecord * _Nonnull record
-);
-bool N60RealtimeAudioBridgePopActiveQuietZoneTelemetry(
-    N60RealtimeAudioBridge * _Nonnull bridge,
-    N60ActiveQuietZoneTelemetryRecord * _Nonnull record
-);
-N60ActiveQuietZoneMailboxStats N60RealtimeAudioBridgeActiveQuietZoneMailboxStats(
-    const N60RealtimeAudioBridge * _Nonnull bridge
-);
-void N60RealtimeAudioBridgeRequestHowlTrip(N60RealtimeAudioBridge * _Nonnull bridge);
-
-void N60RealtimeAudioBridgeSetActiveQuietZoneReferenceDemand(
-    N60RealtimeAudioBridge * _Nonnull bridge,
-    bool enabled
-);
-bool N60RealtimeAudioBridgeActiveQuietZoneReferenceDemand(
-    const N60RealtimeAudioBridge * _Nonnull bridge
-);
-void N60RealtimeAudioBridgeDiscardActiveQuietZoneReferenceFrames(
-    N60RealtimeAudioBridge * _Nonnull bridge
-);
-N60ActiveQuietZoneReferenceSnapshot
-N60RealtimeAudioBridgeGetActiveQuietZoneReferenceSnapshot(
-    const N60RealtimeAudioBridge * _Nonnull bridge
-);
-uint32_t N60RealtimeAudioBridgeReadActiveQuietZoneReferenceFrames(
-    N60RealtimeAudioBridge * _Nonnull bridge,
-    N60ActiveQuietZoneReferenceFrame * _Nonnull destination,
-    uint32_t capacityFrames
-);
-
-bool N60RealtimeAudioBridgePrepareConvolutionProgram(
-    N60RealtimeAudioBridge * _Nonnull bridge,
-    uint32_t slot,
-    const float * _Nonnull leftTaps,
-    const float * _Nullable rightTaps,
-    uint32_t tapCount,
-    uint32_t declaredLatencyFrames,
-    N60ConvolutionProgramInfo * _Nullable programInfoOut
-);
-bool N60RealtimeAudioBridgePrepareRoomCorrectionProgram(
-    N60RealtimeAudioBridge * _Nonnull bridge,
-    uint32_t slot,
-    const float * _Nonnull leftTaps,
-    const float * _Nullable rightTaps,
-    uint32_t tapCount,
-    uint32_t declaredLatencyFrames,
-    N60ConvolutionProgramInfo * _Nullable programInfoOut
-);
-bool N60RealtimeAudioBridgePrepareSpeakerIRProgram(
-    N60RealtimeAudioBridge * _Nonnull bridge,
-    uint32_t slot,
-    const float * _Nonnull leftTaps,
-    const float * _Nullable rightTaps,
-    uint32_t tapCount,
-    uint32_t declaredLatencyFrames,
-    N60ConvolutionProgramInfo * _Nullable programInfoOut
-);
-bool N60RealtimeAudioBridgePublishDSPGraph(
-    N60RealtimeAudioBridge * _Nonnull bridge,
-    N60DSPGraphSnapshot snapshot
-);
-// Control-plane only. Configure/clear only before callbacks start or after stop.
-bool N60RealtimeAudioBridgeConfigureHeadphoneDSP(
-    N60RealtimeAudioBridge * _Nonnull bridge,
-    N60HeadphoneDSPSnapshot snapshot
-);
-void N60RealtimeAudioBridgeClearHeadphoneDSP(N60RealtimeAudioBridge * _Nonnull bridge);
 /// Passive output callback timing only. It is NOT measured DAC latency or
 /// authorization for anti-noise output.
 N60FeedForwardOutputTimingSnapshot

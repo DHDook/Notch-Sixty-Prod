@@ -1159,9 +1159,9 @@ enum UnifiedGraphTranslator {
 }
 
 
-/// E6 S8b2b: why a session that asked for the unified graph (`e6.unified-graph` on) is still
-/// rendered by the legacy path. Recorded by the translator and the transport sessions and
-/// surfaced in `UnifiedGraphDiagnostics`, so a fallback is never silent.
+/// E6 S8b2b / E23 K1: why the unified graph refused a configuration. Recorded by the translator and the transport
+/// sessions, thrown as `unifiedGraphRejected(reason)` (a refused start ends in `Failed`; a refused live edit keeps the
+/// running graph) and surfaced in `UnifiedGraphDiagnostics`, so a refusal is never silent.
 enum UnifiedGraphFallbackReason: String, Error, Equatable, Sendable, CaseIterable {
     // N-channel and stereo eligibility (translator).
     /// A speaker optimizer FIR is in the route; the core has no equivalent FIR lane stage.

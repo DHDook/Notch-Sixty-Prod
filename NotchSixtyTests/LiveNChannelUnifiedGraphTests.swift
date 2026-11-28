@@ -2,9 +2,9 @@ import CoreAudio
 import XCTest
 @testable import NotchSixty
 
-/// E6 S8b2b: the live N-channel bridge rendered through libn60core must match the legacy
-/// per-frame render core (lanes, bass management, 1 to 8 subs) at every standard rate, and
-/// anything the core cannot reproduce must stay on the legacy path.
+/// E6 S8b2b / E23 K1b: the live N-channel bridge renders through libn60core only. Its output (lanes, bass management,
+/// 1 to 8 subs) must equal the same graph rendered offline and mapped to the physical channels, at every standard rate,
+/// and a bridge with no graph writes silence and counts the failure.
 private final class TestCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
@@ -136,26 +136,53 @@ final class LiveNChannelUnifiedGraphTests: XCTestCase {
         return output
     }
 
-    /// Asserts the graph render matches the legacy render to better than -60 dB of each
-    /// channel's level (the 1-frame startup fade excluded), and that the channel is not silent.
+    /// The graph rendered offline (blocks of `block` frames, the same input the bridge is fed) and mapped to the plan's
+    /// physical channels: program lane i to `programPhysicalChannels[i]`, sub lane j to `subwooferPhysicalChannels[j]`.
+    private func offlineExpected(
+        plan: LiveNChannelOutputRoutePlan, sampleRate: Double, bass: BassManagementConfiguration
+    ) throws -> [[Float]] {
+        var configuration = try XCTUnwrap(UnifiedGraphTranslator.nChannelConfiguration(
+            routePlan: plan, sampleRate: sampleRate, gainConfiguration: DSPGainConfiguration(),
+            bassManagementConfiguration: bass))
+        configuration.maxBlockFrames = 4_096
+        let host = try UnifiedGraphHost(spec: try configuration.makeSpec())
+        let lanes = Int(host.inputChannels)
+        let physical = Int(plan.physicalChannelCount)
+        var output = [[Float]](repeating: [], count: physical)
+        var position = 0
+        for _ in 0..<Self.blocks {
+            var input = [[Float]](repeating: [Float](repeating: 0, count: Self.block), count: lanes)
+            for lane in 0..<6 { for frame in 0..<Self.block { input[lane][frame] = sample(lane, position + frame, sampleRate) } }
+            position += Self.block
+            let rendered = try host.processOffline(input: input, frames: Self.block)
+            for channel in 0..<physical { output[channel] += [Float](repeating: 0, count: Self.block) }
+            let base = output[0].count - Self.block
+            for (program, target) in plan.programPhysicalChannels.enumerated()
+                where target != N60_LIVE_PHYSICAL_CHANNEL_UNMAPPED {
+                for frame in 0..<Self.block { output[Int(target)][base + frame] = rendered[program][frame] }
+            }
+            for (sub, target) in plan.subwooferPhysicalChannels.enumerated() {
+                for frame in 0..<Self.block { output[Int(target)][base + frame] = rendered[6 + sub][frame] }
+            }
+        }
+        return output
+    }
+
+    /// Asserts the bridge's output equals the offline graph render to better than -60 dB of each channel's level (the
+    /// 1-frame startup fade excluded), that every mapped channel is not silent, and that no block failed.
     private func assertParity(
-        plan: LiveNChannelOutputRoutePlan, bass: BassManagementConfiguration, label: String,
-        legacyFloatEQChannels: Set<Int> = []
+        plan: LiveNChannelOutputRoutePlan, bass: BassManagementConfiguration, label: String
     ) throws {
         for sampleRate in Self.standardSampleRates {
-            var legacyHost: UnifiedGraphHost?
             var graphHost: UnifiedGraphHost?
-            let legacy = try bridge(plan: plan, sampleRate: sampleRate, bassConfiguration: bass,
-                                    useGraph: false, host: &legacyHost)
             let graph = try bridge(plan: plan, sampleRate: sampleRate, bassConfiguration: bass,
                                    useGraph: true, host: &graphHost)
             defer {
-                N60LiveNChannelBridgeDestroy(legacy)
                 N60LiveNChannelBridgeDestroy(graph)
                 withExtendedLifetime(graphHost) {}
             }
             let physical = Int(plan.physicalChannelCount)
-            let expected = run(legacy, sampleRate: sampleRate, physical: physical)
+            let expected = try offlineExpected(plan: plan, sampleRate: sampleRate, bass: bass)
             let actual = run(graph, sampleRate: sampleRate, physical: physical)
             for channel in 0..<physical {
                 var error = 0.0, energy = 0.0
@@ -164,21 +191,13 @@ final class LiveNChannelUnifiedGraphTests: XCTestCase {
                     error += (a - e) * (a - e)
                     energy += e * e
                 }
-                // With bass management the LFE lane (physical channel 2) has no output in either core.
+                // With bass management the LFE lane (physical channel 2) has no output.
                 let unused = bass.enabled && channel == 2
                 if !unused {
                     XCTAssertGreaterThan(energy, 0, "\(label) \(sampleRate) Hz channel \(channel) is silent")
                 }
-                // The legacy path runs calibration EQ in float32 biquads (n60/biquad.h: float
-                // coefficients and state); libn60core runs double. A 60 Hz peaking band at
-                // 176.4 kHz and above has poles within ~1e-3 of z=1, so float32 coefficient
-                // rounding in the legacy path shifts its response (about 0.15 dB at 384 kHz,
-                // 0.003 dB at 96 kHz). That is legacy error, not graph error, so only the lanes
-                // with such a band get the looser bound; the crossover-only sub lanes are
-                // double in both paths and keep the tight bound at every rate.
-                let legacyFloatEQ = legacyFloatEQChannels.contains(channel) && sampleRate >= 176_000
                 XCTAssertLessThanOrEqual(
-                    error, energy * (legacyFloatEQ ? 1.0e-3 : 1.0e-6),
+                    error, energy * 1.0e-6,
                     "\(label) \(sampleRate) Hz channel \(channel): error \(error) vs energy \(energy)")
             }
             let snapshot = N60LiveNChannelBridgeGetSnapshot(graph)
@@ -187,8 +206,8 @@ final class LiveNChannelUnifiedGraphTests: XCTestCase {
         }
     }
 
-    /// E6 S12g2: the legacy order delays a lane before the crossover, so the bass sum (and the subs) carry the delay.
-    func testLaneDelayUnderBassManagementMatchesLegacyAtEveryRate() throws {
+    /// E6 S12g2: a lane delay sits ahead of the crossover, so the bass sum (and the subs) carry the delay.
+    func testLaneDelayUnderBassManagementMatchesTheOfflineGraphAtEveryRate() throws {
         let speakers: [OutputProgramRole: SemanticSpeakerCalibration] = [
             .frontLeft: SemanticSpeakerCalibration(delayMilliseconds: 3),
             .frontRight: SemanticSpeakerCalibration(trimDB: -1.5, delayMilliseconds: 1.25),
@@ -199,7 +218,7 @@ final class LiveNChannelUnifiedGraphTests: XCTestCase {
         try assertParity(plan: plan(subs: 2, bass: true, speakers: speakers), bass: bass, label: "lane delay + bass")
     }
 
-    func testLanesWithoutBassManagementMatchLegacyAtEveryRate() throws {
+    func testLanesWithoutBassManagementMatchTheOfflineGraphAtEveryRate() throws {
         let speakers: [OutputProgramRole: SemanticSpeakerCalibration] = [
             .frontLeft: SemanticSpeakerCalibration(
                 trimDB: -3, eqBands: [OutputCalibrationEQBand(frequencyHz: 700, gainDB: -4, q: 2)]),
@@ -211,7 +230,7 @@ final class LiveNChannelUnifiedGraphTests: XCTestCase {
             bass: BassManagementConfiguration(enabled: false), label: "no bass")
     }
 
-    func testBassManagementWithOneAndTwoSubsMatchesLegacyAtEveryRate() throws {
+    func testBassManagementWithOneAndTwoSubsMatchesTheOfflineGraphAtEveryRate() throws {
         let speakers: [OutputProgramRole: SemanticSpeakerCalibration] = [
             .frontLeft: SemanticSpeakerCalibration(trimDB: -2),
             .sideLeft: SemanticSpeakerCalibration(
@@ -228,12 +247,12 @@ final class LiveNChannelUnifiedGraphTests: XCTestCase {
             bass: bass, label: "1 sub")
         try assertParity(
             plan: plan(subs: 2, bass: true, speakers: speakers, subCalibrations: [subOne, subTwo]),
-            bass: bass, label: "2 subs", legacyFloatEQChannels: [7])
+            bass: bass, label: "2 subs")
     }
 
     /// E8 A3: with 8 subs on the graph path every sub carries the core bass-management prediction. The prediction is
-    /// the 1-sub legacy render scaled by the 1/N route gain (identical calibration on every sub), and the speakers
-    /// are the 1-sub legacy speakers.
+    /// the 1-sub graph render scaled by the 1/N route gain (identical calibration on every sub), and the speakers
+    /// are the 1-sub graph speakers.
     func testEightSubsOnTheGraphPathMatchTheCorePredictionAtEveryRate() throws {
         var bass = BassManagementConfiguration(enabled: true)
         bass.frequencyHz = 80
@@ -242,7 +261,7 @@ final class LiveNChannelUnifiedGraphTests: XCTestCase {
             var referenceHost: UnifiedGraphHost?
             var graphHost: UnifiedGraphHost?
             let reference = try bridge(plan: plan(subs: 1, bass: true), sampleRate: sampleRate,
-                                       bassConfiguration: bass, useGraph: false, host: &referenceHost)
+                                       bassConfiguration: bass, useGraph: true, host: &referenceHost)
             let eightPlan = plan(subs: 8, bass: true)
             let map = try eightPlan.makeRealtimeOutputMap()
             XCTAssertEqual(map.graphSubLaneCount, 8)
@@ -253,6 +272,7 @@ final class LiveNChannelUnifiedGraphTests: XCTestCase {
                 N60LiveNChannelBridgeDestroy(reference)
                 N60LiveNChannelBridgeDestroy(eight)
                 withExtendedLifetime(graphHost) {}
+                withExtendedLifetime(referenceHost) {}
             }
             let expected = run(reference, sampleRate: sampleRate, physical: 7)
             let actual = run(eight, sampleRate: sampleRate, physical: 14)
@@ -273,7 +293,7 @@ final class LiveNChannelUnifiedGraphTests: XCTestCase {
         }
     }
 
-    /// E8 A3: a 5 to 8 sub map cannot render on the legacy kernel: silence and counted failures, never a truncation.
+    /// E8 A3: a 5 to 8 sub map with no graph attached is silence and counted failures, never a truncation or an unprocessed render.
     func testFiveToEightSubMapRendersSilenceWithoutAGraph() throws {
         var bass = BassManagementConfiguration(enabled: true)
         bass.frequencyHz = 80
@@ -286,8 +306,8 @@ final class LiveNChannelUnifiedGraphTests: XCTestCase {
         XCTAssertGreaterThan(N60LiveNChannelBridgeGetSnapshot(live).renderFailures, 0)
     }
 
-    /// E8 A3: 1 to 4 subs keep the legacy map exactly (no lane map, same sub fields).
-    func testFourSubsKeepTheLegacyMap() throws {
+    /// E8 A3: 1 to 4 subs use the map's subwoofer fields (no lane map, same sub fields).
+    func testFourSubsUseTheSubwooferFieldsOfTheMap() throws {
         let map = try plan(subs: 4, bass: true).makeRealtimeOutputMap()
         XCTAssertEqual(map.graphSubLaneCount, 0)
         XCTAssertEqual(map.subwooferCount, 4)
@@ -296,7 +316,7 @@ final class LiveNChannelUnifiedGraphTests: XCTestCase {
         XCTAssertEqual(map.physicalChannelForSubwoofer.3, 9)
     }
 
-    func testIneligibleSetupsStayOnTheLegacyRenderCore() {
+    func testTranslatorRefusesWhatTheGraphCannotHost() {
         let gain = DSPGainConfiguration()
         let off = BassManagementConfiguration(enabled: false)
         var bass = BassManagementConfiguration(enabled: true)
@@ -318,7 +338,7 @@ final class LiveNChannelUnifiedGraphTests: XCTestCase {
             bass)
         XCTAssertEqual(delayed?.lanes[0].preBassDelayMilliseconds, 3)
         XCTAssertEqual(delayed?.lanes[0].delayMilliseconds, 0)
-        // Bass management without a sub is legacy-only; a 48 dB crossover is a graph feature.
+        // Bass management without a sub is refused (the session fails the start by name); a 48 dB crossover is a graph feature.
         XCTAssertNil(configuration(plan(subs: 0, bass: true), bass))
         bass.topology = .linkwitzRiley48
         XCTAssertEqual(configuration(plan(subs: 1, bass: true), bass)?.bassManagement?.steepSplit, true)
@@ -388,7 +408,7 @@ final class LiveNChannelUnifiedGraphTests: XCTestCase {
         XCTAssertEqual(reason(
             plan(subs: 0, bass: false, speakers: [.frontLeft: SemanticSpeakerCalibration(eqBands: manyBands)]),
             off), .laneEQTooLarge)
-        // S12g3: more than the legacy 16 sections now attach (chained PEQ stages).
+        // S12g3: more than 16 sections attach (chained PEQ stages).
         let over16 = [OutputCalibrationEQBand](
             repeating: OutputCalibrationEQBand(frequencyHz: 500, gainDB: -1, q: 1),
             count: Int(N60_PEQ_MAX_SECTIONS) + 8)
@@ -419,15 +439,15 @@ final class LiveNChannelUnifiedGraphTests: XCTestCase {
         let off = BassManagementConfiguration(enabled: false)
         let p = plan(subs: 0, bass: false)
         var host: UnifiedGraphHost?
-        let legacy = try bridge(plan: p, sampleRate: 48_000, bassConfiguration: off, useGraph: false, host: &host)
-        defer { N60LiveNChannelBridgeDestroy(legacy) }
+        let unattached = try bridge(plan: p, sampleRate: 48_000, bassConfiguration: off, useGraph: false, host: &host)
+        defer { N60LiveNChannelBridgeDestroy(unattached) }
         let configuration = try XCTUnwrap(UnifiedGraphTranslator.nChannelConfiguration(
             routePlan: p, sampleRate: 48_000, gainConfiguration: DSPGainConfiguration(),
             bassManagementConfiguration: off))
         func attempt(rate: Double = 48_000, lanes: Int = 6, frames: UInt32 = 512)
             -> Result<UnifiedGraphHost, UnifiedGraphFallbackReason> {
             CoreAudioNChannelTransportSession.makeUnifiedGraph(
-                configuration: configuration, bridge: legacy, sampleRate: rate, laneCount: lanes,
+                configuration: configuration, bridge: unattached, sampleRate: rate, laneCount: lanes,
                 outputBufferFrames: frames)
         }
         guard case .failure(.sampleRateMismatch) = attempt(rate: 44_100) else { return XCTFail("rate") }

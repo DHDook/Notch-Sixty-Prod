@@ -65,6 +65,19 @@ int main(void) {
         CHECK(b != NULL, "bridge at %.0f", rate);
         if (!b) continue;
 
+        /* E23 K1b: the graph is the only renderer; attach a unity graph. */
+        n60_graph_desc gd;
+        memset(&gd, 0, sizeof gd);
+        gd.structSize = sizeof gd;
+        gd.abiVersion = N60_GRAPH_ABI_VERSION;
+        gd.sampleRate = rate;
+        gd.maxBlockFrames = MAXB;
+        gd.inputChannels = gd.outputChannels = 2;
+        n60_graph *graph = NULL;
+        CHECK(n60_graph_build(&gd, &graph) == N60_STATUS_OK && graph, "graph build");
+        if (!graph) { N60LiveNChannelBridgeDestroy(b); continue; }
+        CHECK(N60LiveNChannelBridgeAttachGraph(b, graph, 2u, MAXB), "attach");
+
         float buf[MAXB];
         float level = 0.0f;
         for (int i = 0; i < 400; ++i) { block(b, MAXB, buf); level = buf[MAXB - 1u]; }
@@ -95,6 +108,7 @@ int main(void) {
         CHECK(prev == 0.0f, "not silent after fade: %.6f", prev);
         CHECK(N60LiveNChannelBridgeShutdownFadeComplete(b), "completion not reported at %.0f", rate);
         N60LiveNChannelBridgeDestroy(b);
+        n60_graph_retire(graph);
         printf("rate %.0f ok\n", rate);
     }
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }

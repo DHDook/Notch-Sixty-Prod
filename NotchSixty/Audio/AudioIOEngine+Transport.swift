@@ -615,7 +615,6 @@ extension AudioIOEngine {
         }
 
         try applyAudioUnitRackLatency(to: &graph)
-        session.feedForwardLiveFeatureEnabled = speakerDriveFeatureEnabled
         try session.publishDSPGraph(graph)
         transport.setSession(session)
         speakerDrive.resetAnchorFanout()

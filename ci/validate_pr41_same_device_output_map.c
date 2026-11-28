@@ -6,6 +6,7 @@
 #include <stdlib.h>
 
 #include "N60RealtimeAudioBridge.h"
+#include "bridge_graph_attach.h"
 
 static int close_enough(float lhs, float rhs) {
     return fabsf(lhs - rhs) < 1.0e-6f;
@@ -116,8 +117,7 @@ static int validate_live_output_ioproc(void) {
         N60RealtimeAudioBridgeDestroy(bridge);
         return 31;
     }
-    N60DSPGraphSnapshot graph = N60DSPGraphSnapshotMakeUnity(48000.0);
-    if (!N60RealtimeAudioBridgePublishDSPGraph(bridge, graph)) {
+    if (n60AttachUnityGraph(bridge, 48000.0, 8192u) == NULL) {
         N60RealtimeAudioBridgeDestroy(bridge);
         return 32;
     }
@@ -202,8 +202,7 @@ static int validate_live_mains_sub_splitter(void) {
         N60RealtimeAudioBridgeDestroy(bridge);
         return 42;
     }
-    N60DSPGraphSnapshot graph = N60DSPGraphSnapshotMakeUnity(48000.0);
-    if (!N60RealtimeAudioBridgePublishDSPGraph(bridge, graph)) {
+    if (n60AttachUnityGraph(bridge, 48000.0, 8192u) == NULL) {
         N60RealtimeAudioBridgeDestroy(bridge);
         return 43;
     }

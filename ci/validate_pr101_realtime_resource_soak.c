@@ -9,6 +9,7 @@
 #include <stdlib.h>
 
 #include "N60RealtimeAudioBridge.h"
+#include "bridge_graph_attach.h"
 
 #define SAMPLE_RATE 96000.0
 #define BUFFER_FRAMES 512u
@@ -143,8 +144,7 @@ int main(void) {
         return EXIT_FAILURE;
     }
 
-    N60DSPGraphSnapshot snapshot = N60DSPGraphSnapshotMakeUnity(SAMPLE_RATE);
-    if (!N60RealtimeAudioBridgePublishDSPGraph(bridge, snapshot)) {
+    if (n60AttachUnityGraph(bridge, SAMPLE_RATE, 4096u) == NULL) {
         fprintf(stderr, "unable to publish unity graph\n");
         N60RealtimeAudioBridgeDestroy(bridge);
         return EXIT_FAILURE;

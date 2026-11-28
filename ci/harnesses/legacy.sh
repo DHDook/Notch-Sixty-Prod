@@ -31,25 +31,14 @@ harness pr35_protection_sparse_reset "${STRICT[@]}" -I"$RT" -Icore/include ci/va
 harness pr35_transition_ack "${STRICT[@]}" -O2 -include stddef.h -I"$RT" -Icore/include ci/validate_pr35_transition_ack.c $ALL_RT \
     -Icore/include ${CORE_OBJS[@]+"${CORE_OBJS[@]}"} -lc++ -framework Accelerate -framework CoreAudio
 # shellcheck disable=SC2086
-harness e6_graph_takeover "${STRICT[@]}" -O2 -include stddef.h -I"$RT" -Icore/include ci/validate_e6_graph_takeover.c $ALL_RT \
-    -Icore/include ${CORE_OBJS[@]+"${CORE_OBJS[@]}"} -lc++ -framework Accelerate -framework CoreAudio
-# shellcheck disable=SC2086
-harness e20_bridge_fastpath "${STRICT[@]}" -O2 -include stddef.h -I"$RT" -Icore/include ci/harness_e20_bridge_fastpath.c $ALL_RT \
-    -Icore/include ${CORE_OBJS[@]+"${CORE_OBJS[@]}"} -lc++ -framework Accelerate -framework CoreAudio
-# shellcheck disable=SC2086
-harness e25_fold "${STRICT[@]}" -O2 -include stddef.h -I"$RT" -Icore/include ci/harness_e25_fold.c $ALL_RT \
-    -Icore/include ${CORE_OBJS[@]+"${CORE_OBJS[@]}"} -lc++ -framework Accelerate -framework CoreAudio
-# shellcheck disable=SC2086
-harness e6_fade_alignment "${STRICT[@]}" -O2 -include stddef.h -I"$RT" -Icore/include ci/harness_e6_fade_alignment.c $ALL_RT \
-    -Icore/include ${CORE_OBJS[@]+"${CORE_OBJS[@]}"} -lc++ -framework Accelerate -framework CoreAudio
-# shellcheck disable=SC2086
 harness e6_nchannel_graph "${STRICT[@]}" -O2 -include stddef.h -I"$RT" -Icore/include ci/harness_e6_nchannel_graph.c $ALL_RT \
     -Icore/include ${CORE_OBJS[@]+"${CORE_OBJS[@]}"} -lc++ -framework Accelerate -framework CoreAudio
 # shellcheck disable=SC2086
-harness e4_speaker_drive "${STRICT[@]}" -O2 -include stddef.h -I"$RT" -Icore/include ci/harness_e4_speaker_drive.c $ALL_RT \
-    -Icore/include ${CORE_OBJS[@]+"${CORE_OBJS[@]}"} -lc++ -framework Accelerate -framework CoreAudio
-# shellcheck disable=SC2086
 harness e8_routed_output "${STRICT[@]}" -O2 -include stddef.h -I"$RT" -Icore/include ci/harness_e8_routed_output.c $ALL_RT \
+    -Icore/include ${CORE_OBJS[@]+"${CORE_OBJS[@]}"} -lc++ -framework Accelerate -framework CoreAudio
+# E23 K1b: the realtime callbacks of both bridges allocate nothing (malloc logger armed around the IOProcs).
+# shellcheck disable=SC2086
+harness e23_bridge_alloc "${STRICT[@]}" -O2 -include stddef.h -I"$RT" -Icore/include ci/harness_e23_bridge_alloc.c $ALL_RT \
     -Icore/include ${CORE_OBJS[@]+"${CORE_OBJS[@]}"} -lc++ -framework Accelerate -framework CoreAudio
 # shellcheck disable=SC2086
 harness e6_shutdown_fade "${STRICT[@]}" -O2 -include stddef.h -I"$RT" -Icore/include ci/harness_e6_shutdown_fade.c $ALL_RT \

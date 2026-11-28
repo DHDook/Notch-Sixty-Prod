@@ -71,7 +71,7 @@ final class CoreAudioBinauralHeadphoneTransportSession {
 
     private var bridge: UnsafeMutablePointer<N60BinauralHeadphoneBridge>?
     /// E6 S8b2d: the libn60core graph rendering the program (binaural, headphone DSP and
-    /// protection), when `e6.unified-graph` is on and the setup is one the core reproduces. Created
+    /// protection); the only renderer, so a setup the core refuses fails the start. Created
     /// before IO starts and released only after the bridge is destroyed (see `stop`).
     private var unifiedGraphHost: UnifiedGraphHost?
     /// Serialises the head-tracking thread's read of `unifiedGraphHost` with `stop`.

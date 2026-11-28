@@ -305,9 +305,12 @@ struct UnifiedGraphDiagnostics: Equatable, Sendable {
     let overRangeSamples: UInt64
     /// E20 S10 part 6 (G12): render load over the last completed second; nil when no graph renders.
     let renderLoad: UnifiedGraphRenderLoad?
-    /// Set when the graph was requested but the legacy path renders the session; the other
+    /// Set when the graph refused the session and none renders (the start fails with this reason); the other
     /// fields are then empty. nil while the graph renders.
     let fallbackReason: UnifiedGraphFallbackReason?
+    /// E23 K1b (G40): the most recent refusal, kept while a graph renders. A refused live edit leaves the running graph
+    /// as it was and sets only this, so the diagnostics name the edit that did not apply. nil when nothing was refused.
+    var lastRefusal: UnifiedGraphFallbackReason?
 
     var isActive: Bool { fallbackReason == nil }
 
@@ -332,8 +335,10 @@ struct UnifiedGraphDiagnostics: Equatable, Sendable {
         programChannelCount: Int,
         fallbackReason: UnifiedGraphFallbackReason? = nil,
         stereoFinalReading: StereoMeterReading? = nil,
-        stereoDynamicsReading: UnifiedGraphDynamicsReading? = nil
+        stereoDynamicsReading: UnifiedGraphDynamicsReading? = nil,
+        lastRefusal: UnifiedGraphFallbackReason? = nil
     ) {
+        self.lastRefusal = lastRefusal
         guard let host else {
             guard let fallbackReason else { return nil }
             channelCount = 0

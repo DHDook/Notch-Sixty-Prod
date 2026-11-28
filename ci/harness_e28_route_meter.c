@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "N60RealtimeAudioBridge.h"
+#include "bridge_graph_attach.h"
 
 #define FRAMES 512u
 static int failures = 0;
@@ -35,7 +36,7 @@ static N60RealtimeAudioBridge *makeBridge(double rate) {
     N60SameDeviceOutputMap map = {0};
     if (!N60SameDeviceOutputMapCompile(3, routes, 3, &map)
         || !N60RealtimeAudioBridgeConfigureSameDeviceOutputMap(bridge, map)
-        || !N60RealtimeAudioBridgePublishDSPGraph(bridge, N60DSPGraphSnapshotMakeUnity(rate))) {
+        || n60AttachUnityGraph(bridge, rate, 4096u) == NULL) {
         N60RealtimeAudioBridgeDestroy(bridge);
         return NULL;
     }

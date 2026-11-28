@@ -18,6 +18,7 @@
 
 #include "N60LiveNChannelBridge.h"
 #include "N60RealtimeAudioBridge.h"
+#include "bridge_graph_attach.h"
 
 #define MAXB 256u
 static int failures = 0;
@@ -201,6 +202,19 @@ static void bridgeCase(double rate) {
     CHECK(b != NULL && b->loudnessCapture != NULL, "bridge with capture at %.0f", rate);
     if (b == NULL) return;
     CHECK(b->loudnessCapture->inputChannels == 2u && b->loudnessCapture->outputChannels == 2u, "ring channels");
+    /* E23 K1b: the graph is the only renderer; attach a unity graph (leaked: one process per harness). */
+    {
+        n60_graph_desc gd;
+        memset(&gd, 0, sizeof gd);
+        gd.structSize = sizeof gd;
+        gd.abiVersion = N60_GRAPH_ABI_VERSION;
+        gd.sampleRate = rate;
+        gd.maxBlockFrames = MAXB;
+        gd.inputChannels = gd.outputChannels = 2;
+        n60_graph *graph = NULL;
+        CHECK(n60_graph_build(&gd, &graph) == N60_STATUS_OK && graph, "graph build");
+        CHECK(graph != NULL && N60LiveNChannelBridgeAttachGraph(b, graph, 2u, MAXB), "attach");
+    }
     uint32_t pos = 0;
     for (int i = 0; i < 8; ++i) runBlock(b, MAXB, &pos, rate, 0.4f);
     CHECK(N60LoudnessCaptureGetSnapshot(b->loudnessCapture).capturedFrames == 0u, "captured with demand off at %.0f", rate);
@@ -542,7 +556,7 @@ static void stereoOverRange(double rate) {
         N60RealtimeAudioBridge *bridge = N60RealtimeAudioBridgeCreate(2048u);
         CHECK(bridge != NULL, "stereo bridge");
         if (bridge == NULL) return;
-        CHECK(N60RealtimeAudioBridgePublishDSPGraph(bridge, N60DSPGraphSnapshotMakeUnity(rate)), "publish");
+        CHECK(n60AttachUnityGraph(bridge, rate, 4096u) != NULL, "attach graph");
         N60RealtimeAudioBridgeConfigureOutputGate(bridge, 0u, 0u);
         N60RealtimeAudioBridgeSetOutputVUMeterDemand(true);
         for (uint32_t n = 0; n < 512u; ++n) { in[2u * n] = levels[c][0]; in[2u * n + 1u] = levels[c][1]; }

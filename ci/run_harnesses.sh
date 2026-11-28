@@ -110,7 +110,7 @@ build_core_objs() {
     done
 }
 # Bridge harnesses: build the core only when one of them is selected.
-if selected pr35_transition_ack || selected pr41_same_device_output_map || selected pr101_realtime_resource_soak || selected e6_graph_takeover || selected e6_fade_alignment || selected e6_nchannel_graph || selected e6_shutdown_fade || selected e8_routed_output || selected e4_speaker_drive || selected e25_fold || selected e20_bridge_fastpath || selected e28_route_meter || selected e28_loudness_capture; then
+if selected pr35_transition_ack || selected pr41_same_device_output_map || selected pr101_realtime_resource_soak || selected e6_nchannel_graph || selected e6_shutdown_fade || selected e23_bridge_alloc || selected e8_routed_output || selected e28_route_meter || selected e28_loudness_capture; then
     build_core_objs
 fi
 

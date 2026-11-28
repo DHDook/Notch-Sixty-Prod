@@ -387,7 +387,12 @@ final class ConversationUnmaskingInputTests: XCTestCase {
         defer { N60RealtimeAudioBridgeDestroy(bridge) }
         var snapshot = N60DSPGraphSnapshotMakeUnity(rate)
         XCTAssertTrue(N60DSPGraphSnapshotSetAmbientCompensation(&snapshot, ambientLevelDB, 0, 0, 0, true))
-        XCTAssertTrue(N60RealtimeAudioBridgePublishDSPGraph(bridge, snapshot))
+        var mutable = snapshot
+        let configuration = try XCTUnwrap(
+            UnifiedGraphTranslator.stereoConfiguration(snapshot: &mutable, sampleRate: rate))
+        let host = try UnifiedGraphHost(spec: try configuration.makeSpec())
+        defer { N60RealtimeAudioBridgeReleaseUnifiedGraph(bridge) }
+        XCTAssertTrue(N60RealtimeAudioBridgeSetUnifiedGraph(bridge, host.rawGraph, UInt32(block), rate))
         N60RealtimeAudioBridgeConfigureOutputGate(bridge, UInt32(2 * block), 64)
         N60RealtimeAudioBridgeSetAmbientReferenceDemand(bridge, true)
         var output: [Float] = []
