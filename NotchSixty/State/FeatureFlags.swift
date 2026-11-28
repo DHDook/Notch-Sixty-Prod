@@ -39,6 +39,7 @@ extension FeatureFlag {
         .blindListening,
         .setupFlow, .systemPages, .selfQualification, .headphonesPage, .activeAcousticsPage,
         .activeCommissioning, .settingsPage, .automation, .localAPI,
+        .filterExport,
         .simpleExpertModes
     ]
 
@@ -557,5 +558,16 @@ extension FeatureFlag {
         id: "e16.local-api",
         title: "Local API",
         epic: "E16"
+    )
+}
+
+extension FeatureFlag {
+    /// E17 S2: the filter export sheet and its menu entry (WAV convolution set, Equalizer APO; S2b and S3 add crossfeed, binaural
+    /// and miniDSP). Swift only; the engine never reads it. Off: the Export menu is unchanged. Graduates in E17 S5 (with
+    /// `e17.dither`); removed in the flag-cleanup phase.
+    static let filterExport = FeatureFlag(
+        id: "e17.export",
+        title: "Filter export",
+        epic: "E17"
     )
 }

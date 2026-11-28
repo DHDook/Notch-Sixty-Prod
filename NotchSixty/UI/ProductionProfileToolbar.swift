@@ -41,6 +41,7 @@ struct ProductionProfileToolbar: View {
     @State private var editorPrompt: EditorPrompt?
     @State private var draftName = ""
     @State private var interchangeMessage: String?
+    @State private var filterExportModel: FilterExportModel?
     @State private var presetSelectionError: String?
     @State private var pendingEQSlotChoicePreset: UUID?
     @AppStorage(ProductionProfileToolbarPolicy.abComparisonEnabledKey)
@@ -135,6 +136,9 @@ struct ProductionProfileToolbar: View {
             }
         }
         .designMessage("Preset Interchange", message: $interchangeMessage)
+        .sheet(item: $filterExportModel) { model in
+            FilterExportSheet(model: model) { filterExportModel = nil }
+        }
         .designMessage(
             "A/B Comparison",
             message: Binding(
@@ -227,6 +231,10 @@ struct ProductionProfileToolbar: View {
                 Button("REW Filter Text…") { exportREW() }
                 Button("EasyEffects Equalizer…") { exportEasyEffects() }
                 Button("CamillaDSP YAML…") { exportCamillaDSP() }
+                if FeatureFlags.isEnabledProcessWide(.filterExport) {
+                    Divider()
+                    Button("Filters (WAV Set, Equalizer APO)…") { openFilterExport() }
+                }
             }
         } label: {
             HStack(spacing: 6) {
@@ -547,6 +555,11 @@ struct ProductionProfileToolbar: View {
         } catch {
             interchangeMessage = "Import failed: \(error.localizedDescription)"
         }
+    }
+
+    /// E17 S2: opens the export sheet on the running graph's spec (nil model state shows why Export is unavailable).
+    private func openFilterExport() {
+        filterExportModel = FilterExportModel(snapshot: engine.lifecycleState == .running ? engine.headroomSpecSnapshot() : nil)
     }
 
     private func exportREW() {
