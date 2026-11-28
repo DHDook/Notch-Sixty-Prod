@@ -34,6 +34,7 @@ final class E23FallbackAuditTests: XCTestCase {
         .midSideWithPairCalibration: .namedUserRefusal, .midSideProgramFIR: .namedUserRefusal,
         .midSideGroupEQ: .namedUserRefusal, .latencyAlignment: .inputGuard, .stageBudget: .inputGuard,
         .noFrontPair: .namedUserRefusal, .virtualSpeakersSpeakerStage: .namedUserRefusal,
+        .externalStageInUse: .namedUserRefusal,
     ]
 
     func testEveryReasonIsClassified() {
