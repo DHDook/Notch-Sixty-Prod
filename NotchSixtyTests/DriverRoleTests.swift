@@ -199,8 +199,8 @@ final class DriverRoleTests: XCTestCase {
         XCTAssertTrue(v.isValid, "\(v.errors)")
     }
 
-    func testFeatureFlagRegisteredDark() {
+    func testFeatureFlagRegisteredAndGraduated() {
         XCTAssertTrue(FeatureFlag.all.contains(.activeCommissioning))
-        XCTAssertFalse(FeatureFlag.activeCommissioning.resolvedDefault)
+        XCTAssertTrue(FeatureFlag.activeCommissioning.resolvedDefault, "graduated in E8 S16 part 6")
     }
 }

@@ -428,3 +428,28 @@ enum SpeakerRoutingAlignmentVerifier {
         return ys[lo] + t * (ys[hi] - ys[lo])
     }
 }
+
+// MARK: - Protected verify (E8 S16 part 6, G22)
+
+/// The protection a combined-speaker verify measurement must have had. The Lab plays a whole-speaker sweep through the
+/// live routed graph, so every way's crossover, delay and limiter are in the path; this checks that they were: each way
+/// is band-limited with its limiter on (the same rule as a per-way sweep) and the sweep ran inside the Lab's protected
+/// level range. A capture taken with an unprotected way, a hot sweep or an unrecorded level is refused by name.
+enum SpeakerRoutingVerifyProtection {
+    static func refusal(speaker: RoutedSpeaker?, capture: SpeakerMeasurementLabCapture) -> String? {
+        guard let speaker else { return "The speaker is no longer in the routing. Accept an alignment again." }
+        let open = speaker.ways.filter { !$0.isProtectedMeasurementCandidate }
+        if !open.isEmpty {
+            let names = open.map { SpeakerRoutingAlignmentPlanner.displayName($0) }.joined(separator: ", ")
+            return "Verify measures the whole speaker only while every driver is protected. Give \(names) a high-pass or low-pass and switch its limiter on, then measure again."
+        }
+        guard let level = capture.excitationLevelDBFS, level.isFinite else {
+            return "The level of that measurement was not recorded, so its protection cannot be confirmed. Measure the whole speaker again."
+        }
+        let range = SpeakerMeasurementLabRoutedWayAcquisitionPlanner.levelRange
+        guard range.contains(level) else {
+            return String(format: "That measurement ran at %.0f dBFS. Verify accepts sweeps between %.0f and %.0f dBFS; measure again inside that range.", level, range.lowerBound, range.upperBound)
+        }
+        return nil
+    }
+}

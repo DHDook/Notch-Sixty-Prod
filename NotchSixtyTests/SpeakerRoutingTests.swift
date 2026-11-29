@@ -487,6 +487,9 @@ extension SpeakerRoutingTests {
     // MARK: Live render
 
     func testThreeWayStereoMatchesCrossoverPredictionAtEveryRate() throws {
+        // The pure crossover maths: the commissioning limiters (graduated default) would add their own gain reduction.
+        FeatureFlags().setEnabled(false, for: .activeCommissioning)
+        defer { FeatureFlags().resetOverrides() }
         for rate in Self.rates {
             let engine = try engineReady(subs: false)
             let routing = SpeakerRoutingTemplate.threeWay.build(

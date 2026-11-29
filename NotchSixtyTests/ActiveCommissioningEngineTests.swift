@@ -32,10 +32,10 @@ final class ActiveCommissioningEngineTests: XCTestCase {
         ])])
     }
 
-    private func device(rate: Double) -> AudioOutputDevice {
+    private func device(rate: Double, channels: Int = 2) -> AudioOutputDevice {
         AudioOutputDevice(
             deviceID: 77, uid: "fixture", name: "fixture", nominalSampleRate: rate,
-            availableSampleRateRanges: [AudioSampleRateRange(minimum: 44_100, maximum: 384_000)], outputChannelCount: 2)
+            availableSampleRateRanges: [AudioSampleRateRange(minimum: 44_100, maximum: 384_000)], outputChannelCount: UInt32(channels))
     }
 
     private func isolatedStore() throws -> SpeakerCommissioningConfirmationStore {
@@ -55,9 +55,11 @@ final class ActiveCommissioningEngineTests: XCTestCase {
 
     /// Builds the routed graph exactly as `buildRoutedTransport` does after `prepareCommissioningForStart` (the one piece
     /// it adds is opening the Core Audio device) and installs it behind the test seam.
-    private func startRouted(_ engine: AudioIOEngine, routing: SpeakerRoutingConfiguration, rate: Double) throws -> UnifiedGraphHost {
+    private func startRouted(
+        _ engine: AudioIOEngine, routing: SpeakerRoutingConfiguration, rate: Double, channels: Int = 2
+    ) throws -> UnifiedGraphHost {
         engine.prepareCommissioningForStart(routing: routing, deviceUID: "fixture")
-        let output = device(rate: rate)
+        let output = device(rate: rate, channels: channels)
         let plan = try routing.makeLivePlan(
             programLayout: .stereo, availableDevices: [output], sampleRate: rate, selectedOutputUID: "fixture",
             bassManagementEnabled: false)
@@ -300,5 +302,152 @@ final class ActiveCommissioningEngineTests: XCTestCase {
         XCTAssertEqual(model.revertAlignment(), .applied)
         let reverted = try render(try host(engine), rate: rate, seconds: 0.3)
         XCTAssertEqual(peak(reverted.tweeter[Int(rate * 0.15)...]), level, accuracy: level * 0.05, "revert restored the graph")
+    }
+
+    // MARK: G21: a renderer that refuses live edits
+
+    /// A host whose renderer cannot take live edits (the engine throws `configurationChangeRequiresRestart` for the same
+    /// case): audio is running, the state and the hold are the engine's, and every edit is refused.
+    private final class RefusingRendererHost: SpeakerCommissioningHost {
+        let engine: AudioIOEngine
+        var refusals = 0
+        init(engine: AudioIOEngine) { self.engine = engine }
+        var commissioningState: SpeakerCommissioningState { engine.commissioningState }
+        var speakerRoutingConfiguration: SpeakerRoutingConfiguration? { engine.speakerRoutingConfiguration }
+        var commissioningRunning: Bool { true }
+        func setCommissioningState(_ state: SpeakerCommissioningState) throws {
+            guard state != engine.commissioningState else { return }
+            refusals += 1
+            throw LiveNChannelTransportError.configurationChangeRequiresRestart
+        }
+        func playIdentify(way wayID: UUID) throws { refusals += 1; throw LiveNChannelTransportError.configurationChangeRequiresRestart }
+        func stopIdentify() throws {}
+        func unconfirmedCommissioningWays(deviceUID: String?) -> [UUID] { engine.unconfirmedCommissioningWays(deviceUID: deviceUID) }
+        func confirmCommissioningWays(_ ids: [UUID]) throws { try engine.confirmCommissioningWays(ids) }
+    }
+
+    func testRefusingRendererKeepsTheHoldAndNamesTheReasonForIdentifyMuteAndSolo() throws {
+        let routing = twoWay()
+        let engine = try idleEngine(rate: 48_000, routing: routing)
+        engine.prepareCommissioningForStart(routing: routing, deviceUID: "fixture")
+        let host = RefusingRendererHost(engine: engine)
+        let controller = SpeakerCommissioningController(host: host)
+        let reason = LiveNChannelTransportError.configurationChangeRequiresRestart.localizedDescription
+        XCTAssertFalse(reason.isEmpty)
+        let id = routing.allWays[0].id
+
+        controller.identify(id)
+        XCTAssertEqual(controller.message, reason, "the refusal reaches the user by name")
+        XCTAssertNil(controller.state.identifying, "a refused Identify leaves nothing playing or marked")
+        XCTAssertTrue(engine.commissioningState.holdProgramme, "programme stays held")
+
+        controller.toggleMute(id)
+        XCTAssertEqual(controller.message, reason)
+        XCTAssertFalse(controller.isMuted(id), "a refused mute is not recorded")
+        controller.toggleSolo(id)
+        XCTAssertFalse(controller.isSoloed(id))
+        XCTAssertGreaterThanOrEqual(host.refusals, 3)
+        XCTAssertEqual(controller.unconfirmed.count, 2, "the check cannot be completed, so nothing is confirmed")
+        XCTAssertTrue(engine.commissioningState.holdProgramme)
+    }
+
+    // MARK: Graduation: the flag defaults on, and the path runs through production wiring
+
+    func testFlagIsGraduatedAvailableAndSwitchableOffInRelease() {
+        XCTAssertTrue(FeatureFlag.all.contains(.activeCommissioning))
+        XCTAssertTrue(FeatureFlag.activeCommissioning.graduated)
+        let suite = UserDefaults(suiteName: "E8S16P6-\(UUID().uuidString)")!
+        func release(_ arguments: [String]) -> FeatureFlags {
+            FeatureFlags(known: FeatureFlag.all, defaults: suite, policy: .launchArgumentOnly, arguments: arguments, environment: [:])
+        }
+        XCTAssertTrue(release([]).isEnabled(.activeCommissioning), "on by default in release")
+        XCTAssertFalse(release(["-NotchSixtyFeatures", "-e8.active-commissioning"]).isEnabled(.activeCommissioning), "escape hatch")
+    }
+
+    /// New three-way routing (template), roles, held first start, Identify and confirmation, accepted alignment, limiter
+    /// holding, all through the editor model, the controller and the engine as production wires them, with the flag at its
+    /// graduated default (no override set).
+    func testThreeWayEndToEndWithTheGraduatedDefault() throws {
+        flags.resetOverrides()
+        XCTAssertTrue(flags.isEnabled(.activeCommissioning), "graduated default, no override")
+        for rate in [48_000.0, 384_000.0] {
+            let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: [device(rate: rate, channels: 3)]))
+            _ = try engine.refreshOutputDevices()
+            try engine.selectOutput(uid: "fixture")
+            engine.transport.commissioningConfirmationStore = try isolatedStore()
+
+            // 1. New three-way routing from the template, committed to the engine as the editor does.
+            let model = SpeakerRoutingEditorModel(context: SpeakerRoutingContext(programLanes: 2, subwoofers: 0, sampleRate: rate))
+            model.onCommit = { configuration in try? engine.replaceSpeakerRoutingConfiguration(configuration) }
+            XCTAssertTrue(model.applyTemplate(
+                .threeWay, mains: [.init(lane: 0, name: "Left", endpoints: [ep(0), ep(1), ep(2)])], crossoverHz: [400, 3_000]))
+            // The compiler applies the role-default limiters to a stored profile (G13), as it does at every start.
+            var routing = model.configuration.applyingProtectionDefaults()
+            routing.enabled = true
+            try engine.replaceSpeakerRoutingConfiguration(routing)
+            routing = try XCTUnwrap(engine.speakerRoutingConfiguration)
+
+            // 2. Protection: every way has a limiter, so each can be identified and measured.
+            let ways = SpeakerRoutingAlignmentPlanner.orderedWays(routing.speakers[0])
+            XCTAssertEqual(ways.count, 3)
+            XCTAssertTrue(ways.allSatisfy { $0.limiter != nil && $0.isProtectedMeasurementCandidate }, "rate \(rate)")
+
+            // 3. Safe first start: programme is held and silent until every way is confirmed.
+            let host = try startRouted(engine, routing: routing, rate: rate, channels: 3)
+            defer { engine.removeTestingNChannelSession() }
+            XCTAssertTrue(engine.commissioningState.holdProgramme, "held at start, rate \(rate)")
+            func lanes(_ host: UnifiedGraphHost, amplitude: Double = 0.2) throws -> [[Float]] {
+                let frames = Int(rate * 0.2)
+                let block = 512
+                var result = [[Float]](repeating: [], count: 3)
+                var start = 0
+                while start < frames {
+                    let n = min(block, frames - start)
+                    var planar = [[Float]](repeating: [Float](repeating: 0, count: n), count: Int(host.spec.inputChannels))
+                    planar[0] = (0..<n).map { Float(amplitude * sin(2 * Double.pi * 1_000 * Double(start + $0) / rate)) }
+                    let out = try host.processOffline(input: planar, frames: n).suffix(3)
+                    for (i, lane) in out.enumerated() { result[i] += lane }
+                    start += n
+                }
+                return result
+            }
+            let held = try lanes(host)
+            XCTAssertTrue(held.allSatisfy { $0.allSatisfy { abs($0) < 1e-6 } }, "silent while held, rate \(rate)")
+
+            // 4. Identify through the controller on the running graph, then confirm every way.
+            let controller = SpeakerCommissioningController(host: engine)
+            controller.identify(ways[1].id)
+            XCTAssertNil(controller.message, "\(String(describing: controller.message))")
+            XCTAssertEqual(engine.commissioningState.identifying, ways[1].id)
+            controller.endIdentify()
+            try engine.confirmCommissioningWays(ways.map(\.id))
+            controller.refresh()
+            XCTAssertFalse(engine.commissioningState.holdProgramme, "released after confirmation, rate \(rate)")
+            let released = try lanes(try self.host(engine))
+            XCTAssertGreaterThan(released[1].map(abs).max() ?? 0, 0.01, "the mid way plays after release, rate \(rate)")
+
+            // 5. Measured alignment accepted: reaches the running graph.
+            var committed = 0
+            let aligner = SpeakerRoutingEditorModel(
+                configuration: routing, context: SpeakerRoutingContext(programLanes: 2, subwoofers: 0, sampleRate: rate))
+            aligner.onCommit = { configuration in committed += 1; try? engine.replaceSpeakerRoutingConfiguration(configuration) }
+            let speaker = aligner.configuration.speakers[0]
+            let ordered = SpeakerRoutingAlignmentPlanner.orderedWays(speaker)
+            let plan = SpeakerRoutingAlignmentPlan(
+                speakerID: speaker.id, sampleRate: rate,
+                changes: ordered.enumerated().map { index, way in
+                    .init(wayID: way.id, name: way.name, before: .init(way),
+                          after: .init(delayMilliseconds: Double(index) * 0.2, trimDB: -Double(index), polarityInverted: false))
+                },
+                crossovers: [], warnings: [])
+            XCTAssertEqual(aligner.acceptAlignment(plan), .applied)
+            XCTAssertGreaterThan(committed, 0)
+            let stored = try XCTUnwrap(engine.speakerRoutingConfiguration)
+            XCTAssertEqual(stored.allWays.first { $0.id == ordered[2].id }?.delayMilliseconds ?? -1, 0.4, accuracy: 1e-9)
+
+            // 6. Limiter holding: a hot programme never exceeds full scale on any way.
+            let out = try lanes(try self.host(engine), amplitude: 2.0)
+            XCTAssertTrue(out.allSatisfy { ($0.map(abs).max() ?? 0) <= 1.0 + 1e-6 }, "limiters hold, rate \(rate)")
+        }
     }
 }

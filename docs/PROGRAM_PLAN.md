@@ -269,7 +269,7 @@ Gate G2 passed on 2026-10-25 (commit 07e82c6)
 - [~] S13 `e8/per-driver-protection` (owns G6): per-way limiter on by default with controls, cumulative boost guard, optional long-term power limit. Built behind `e8.active-commissioning` (#707); wiring to the shipped UI and the compiler is S16 (G13–G17), which graduates the flag
 - [~] S14 `e8/commissioning-aids` (owns G7): mute, solo and identify per way; safe first start confirms each driver before programme audio. Built behind `e8.active-commissioning`; graduation and gaps G18–G21 are S16
 - [x] S15 `e8/measured-alignment` (owns G8): delay, polarity and level from driver measurements, predicted and verified acoustic sum, one accept step. Built behind `e8.active-commissioning`, wired in the Routing page; G22–G25 scoped to S16; bench in E22
-- [ ] S16 `e8/way-filters-and-clock-check` (owns G9–G11): Linkwitz transform and FIR import per way, two-device clock warning, low-latency fallback notice, 4-way template; parts 1 to 5 built (clock check, templates, Linkwitz, FIR import per way, part 4 layout and thermal state, part 5 alignment, FIR plot, clock acknowledgement); part 6 (G21, G22, graduation) remains; graduates `e8.active-commissioning`
+- [x] S16 `e8/way-filters-and-clock-check` (owns G9–G11): Linkwitz transform and FIR import per way, two-device clock warning, low-latency fallback notice, 4-way template; parts 1 to 5 built (clock check, templates, Linkwitz, FIR import per way, part 4 layout and thermal state, part 5 alignment, FIR plot, clock acknowledgement); part 6 (G21, G22) closed; `e8.active-commissioning` graduated
 
 ### E9 Multichannel protection and FIR parity
 

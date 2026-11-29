@@ -540,12 +540,13 @@ extension FeatureFlag {
 extension FeatureFlag {
     /// E8 S12-S16: active-speaker commissioning. S12: a driver role per way and a hard high-pass rule (a tweeter or
     /// midrange way with no high-pass, or one below its lowest safe frequency, is an error and live edits that break it
-    /// are refused). Swift only; the engine never reads it. Off: routing behaves exactly as before. Graduates in S16;
-    /// removed in the flag-cleanup phase.
+    /// are refused). Swift only; the engine never reads it. Off: routing behaves exactly as before. Graduated in E8 S16
+    /// part 6 (default on; available, never armed: it arms nothing); removed in the flag-cleanup phase.
     static let activeCommissioning = FeatureFlag(
         id: "e8.active-commissioning",
         title: "Active-speaker commissioning",
-        epic: "E8"
+        epic: "E8",
+        graduated: true
     )
 }
 

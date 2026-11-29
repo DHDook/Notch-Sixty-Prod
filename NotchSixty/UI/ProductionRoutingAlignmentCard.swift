@@ -79,6 +79,11 @@ final class SpeakerRoutingAlignmentController: ObservableObject {
                 refusal = "No measurement of the whole speaker was taken after the alignment was accepted. Measure it in the Lab first."
                 return
             }
+            if let reason = SpeakerRoutingVerifyProtection.refusal(
+                speaker: model.configuration.speakers.first { $0.id == record.plan.speakerID }, capture: capture) {
+                refusal = reason
+                return
+            }
             let quality = capture.quality
             guard !quality.clipped, quality.sweepComplete, (quality.estimatedSNRDB ?? 0) >= SpeakerRoutingAlignmentPlanner.minimumSNRDB else {
                 refusal = "The measurement of the whole speaker was clipped, incomplete or too noisy to compare. Measure it again."
