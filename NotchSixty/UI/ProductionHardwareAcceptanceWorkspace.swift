@@ -128,6 +128,9 @@ struct ProductionHardwareAcceptanceWorkspace: View {
                 if let campaign = acceptance.campaign {
                     campaignSummary(campaign)
                     gateMatrix
+                    if FeatureFlags().isEnabled(.benchKit) {
+                        ProductionBenchKitCard(acceptance: acceptance, campaign: campaign)
+                    }
                     acceptancePacketCard(campaign)
                     preflightCard
                     evidenceEntry
