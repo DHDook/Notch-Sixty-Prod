@@ -307,6 +307,7 @@ final class MIMOProbeFeedGraphTests: XCTestCase {
         var samples: [Float] = []
         init(rate: Double) { sampleRate = rate }
         func begin() throws {}
+        var overrunFrames: UInt64 = 0
         func finish() -> [Float] { samples }
     }
 
