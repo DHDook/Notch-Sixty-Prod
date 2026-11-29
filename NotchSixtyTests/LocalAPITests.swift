@@ -609,7 +609,7 @@ final class LocalAPITests: XCTestCase {
     private func flags(localAPI: Bool) -> FeatureFlags {
         FeatureFlags(
             defaults: UserDefaults(suiteName: "LocalAPITests-\(UUID().uuidString)")!, policy: .launchArgumentOnly,
-            arguments: localAPI ? ["-NotchSixtyFeatures", "e16.local-api"] : [], environment: [:])
+            arguments: ["-NotchSixtyFeatures", localAPI ? "e16.local-api" : "-e16.local-api"], environment: [:])
     }
 
     private static let quitName = Notification.Name("LocalAPITests.quit")
