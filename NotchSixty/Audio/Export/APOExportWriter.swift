@@ -64,12 +64,27 @@ enum APOExportWriter {
         var notes: [String] = []
         let spec = plan.renderSpec
         let bass = BassPlan.parse(spec)
+        var merge = bass == nil && !options.convolutionOnly ? APOMergePlan.parse(spec) : nil
+        if let pair = merge?.midSidePair {
+            // Mid/side lanes only work as a pair: both must be written as sections, from the same two inputs.
+            let both = [pair.0, pair.1].allSatisfy { lane in
+                laneChain(spec: spec, lane: lane, merge: merge) != nil
+                    && (0..<set.inputCount).filter { !set.isSilent(input: $0, output: lane) } == [pair.0, pair.1].sorted()
+            }
+            if !both { merge = nil }
+        }
+        var clearedLanes: [Int] = []
 
         for o in 0..<set.outputCount {
             let feeding = (0..<set.inputCount).filter { !set.isSilent(input: $0, output: o) }
-            guard let reference = feeding.first else { notes.append("No signal reaches \(names[o]); it is left out."); continue }
-            let expected = (bass?.sub == o) ? (bass?.mains.filter { m in !set.isSilent(input: m, output: o) } ?? [o]) : [o]
-            if !options.convolutionOnly, feeding == expected, let chain = laneChain(spec: spec, lane: o, bass: bass) {
+            guard let reference = feeding.first else {
+                if merge?.cleared.contains(o) == true { clearedLanes.append(o) }
+                notes.append("No signal reaches \(names[o]); it is left out.")
+                continue
+            }
+            var expected = (bass?.sub == o) ? (bass?.mains.filter { m in !set.isSilent(input: m, output: o) } ?? [o]) : [o]
+            if let group = merge?.groups[o] { expected = group.filter { !set.isSilent(input: $0, output: o) } }
+            if !options.convolutionOnly, feeding == expected, let chain = laneChain(spec: spec, lane: o, bass: bass, merge: merge) {
                 parametric[o] = chain
                 continue
             }
@@ -105,15 +120,23 @@ enum APOExportWriter {
         // Routing, bass-management sums and polarity: one simultaneous Copy line.
         var assignments: [String] = []
         for o in 0..<set.outputCount {
-            if let sources = parametric[o]?.sources {
-                assignments.append("\(names[o])=" + sources.map { String(format: "%.6g*%@", $0.weight, inNames[$0.input]) }.joined(separator: "+"))
+            if let chain = parametric[o], let sources = chain.sources {
+                let sign = chain.inverted ? -1.0 : 1.0
+                assignments.append("\(names[o])=" + sources.map { String(format: "%.6g*%@", sign * $0.weight, inNames[$0.input]) }.joined(separator: "+"))
             } else if let sources = copies[o] {
                 assignments.append("\(names[o])=" + sources.map { String(format: "%.6g*%@", $0.weight, inNames[$0.input]) }.joined(separator: "+"))
             } else if let chain = parametric[o], chain.inverted {
                 assignments.append("\(names[o])=-1*\(names[o])")
             }
         }
+        for o in clearedLanes { assignments.append("\(names[o])=0*\(inNames[o])") }
         if !assignments.isEmpty { lines.append("Copy: " + assignments.joined(separator: " ")) }
+        // Recombined stereo crossover: encode to mid (first lane) and side (second lane) here, decode after the sections.
+        let midSide = merge?.midSidePair
+        if let pair = midSide {
+            let a = names[pair.0], b = names[pair.1]
+            lines.append("Copy: \(a)=0.5*\(a)+0.5*\(b) \(b)=0.5*\(a)+-0.5*\(b)")
+        }
 
         let ratesNote = abs(options.rate - set.sampleRate) > 0.5
         for o in 0..<set.outputCount {
@@ -145,6 +168,11 @@ enum APOExportWriter {
                 lines.append("Convolution: ir/\(names[o]).wav")
             }
         }
+        if let pair = midSide {
+            let a = names[pair.0], b = names[pair.1]
+            lines.append("")
+            lines.append("Copy: \(a)=1*\(a)+1*\(b) \(b)=1*\(a)+-1*\(b)")
+        }
         if ratesNote, let note = ExportRateConverter.emptyAboveNote(from: set.sampleRate, to: options.rate) { notes.append(note) }
         if !convolution.isEmpty {
             notes.append("Convolution files are \(Int(options.rate.rounded())) Hz; Equalizer APO resamples them to the playback rate.")
@@ -159,13 +187,44 @@ enum APOExportWriter {
     // MARK: Parametric lane model
 
     /// The lane's chain when every rendered stage touching it is gain, parametric EQ or delay; nil otherwise.
-    static func laneChain(spec: UnifiedGraphSpec, lane: Int, bass: BassPlan? = nil) -> LaneChain? {
+    static func laneChain(spec: UnifiedGraphSpec, lane: Int, bass: BassPlan? = nil, merge: APOMergePlan? = nil) -> LaneChain? {
         var chain = LaneChain()
         var linearGain = 1.0
         let isMain = bass?.mains.contains(lane) ?? false
         let isSub = bass?.sub == lane
         if isSub, let bass { chain.sources = bass.mains.map { (input: $0, weight: bass.sumWeight) } }
+        let group = merge?.groups[lane]
+        if group != nil { chain.sources = merge?.sources[lane] }
         for (index, stage) in spec.stages.enumerated() {
+            if let merge, index == merge.stageIndex {
+                chain.bands += merge.bands[lane] ?? []
+                continue
+            }
+            if let merge, let group, index < merge.stageIndex || (merge.midSidePair != nil && index > merge.stageIndex) {
+                // Ahead of a merge (and around mid/side lanes) a stage must cover every lane feeding this one alike.
+                let covered = group.filter { applies(stage, lane: $0) }.count
+                if covered != 0 && covered != group.count { return nil }
+                if covered == 0 && !group.contains(lane) && applies(stage, lane: lane) { return nil }
+                if covered == group.count, stage.kind != N60_STAGE_GAIN.rawValue, stage.kind != N60_STAGE_OUTPUT_GAIN.rawValue,
+                   stage.kind != N60_STAGE_PEQ.rawValue, stage.kind != N60_STAGE_DELAY.rawValue, stage.kind != N60_STAGE_LANE_DELAY.rawValue {
+                    return nil
+                }
+                if covered == 0 { continue }
+                switch stage.kind {
+                case N60_STAGE_GAIN.rawValue, N60_STAGE_OUTPUT_GAIN.rawValue:
+                    guard let g = stage.params.first else { return nil }
+                    linearGain *= Double(g)
+                case N60_STAGE_PEQ.rawValue:
+                    guard stage.params.count % 4 == 0 else { return nil }
+                    for s in stride(from: 0, to: stage.params.count, by: 4) {
+                        guard let band = band(type: stage.params[s], hz: stage.params[s + 1], gainDB: stage.params[s + 2], q: stage.params[s + 3]) else { return nil }
+                        chain.bands.append(band)
+                    }
+                default:
+                    chain.delayFrames += Int(stage.params.first ?? 0)
+                }
+                continue
+            }
             if let bass, index == bass.stageIndex {
                 if isMain { chain.bands += bass.highPass }
                 if isSub { chain.bands += bass.lowPass + bass.subEQ }
@@ -194,6 +253,11 @@ enum APOExportWriter {
             case N60_STAGE_DELAY.rawValue, N60_STAGE_LANE_DELAY.rawValue:
                 guard touches else { continue }
                 chain.delayFrames += Int(stage.params.first ?? 0)
+            case N60_STAGE_XOVER.rawValue:
+                guard touches else { continue }
+                guard let x = xoverChain(stage.params) else { return nil }
+                chain.bands += x.bands
+                linearGain *= x.gain
             default:
                 // Any other stage that can reach this lane, or that mixes lanes, takes the lane out of the parametric form.
                 let mixing: Set<UInt32> = [N60_STAGE_BASS_MGMT.rawValue, N60_STAGE_STEREO_CROSSOVER.rawValue, N60_STAGE_ROUTE.rawValue,
