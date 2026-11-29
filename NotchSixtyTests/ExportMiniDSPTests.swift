@@ -15,8 +15,11 @@ final class ExportMiniDSPTests: XCTestCase {
         UnifiedGraphSpec(sampleRate: rate, maxBlockFrames: 1_024, inputChannels: 2, outputChannels: 2, stages: stages, denoiserPark: nil)
     }
 
-    private var profile: MiniDSPDeviceProfile { MiniDSPDeviceProfile.all[0] }
-    private var firProfile: MiniDSPDeviceProfile { MiniDSPDeviceProfile.all.first { $0.firTaps > 0 }! }
+    private func named(_ id: String) -> MiniDSPDeviceProfile { MiniDSPDeviceProfile.all.first { $0.id == id }! }
+    /// Flex Eight: 8 biquads per output and no output FIR.
+    private var profile: MiniDSPDeviceProfile { named("flexeight") }
+    /// 2x4 HD: 18 biquads per output and up to 2048 FIR taps per output.
+    private var firProfile: MiniDSPDeviceProfile { named("2x4hd") }
 
     private func build(_ s: UnifiedGraphSpec, profile: MiniDSPDeviceProfile) throws -> MiniDSPWriter.Result {
         let plan = FilterExportPlan(spec: s)
@@ -33,7 +36,7 @@ final class ExportMiniDSPTests: XCTestCase {
                 if values.count == 5 { out.append(section(values)) }
                 values = [:]
             } else {
-                let parts = line.dropLast().split(separator: "=").map(String.init)
+                let parts = line.split(separator: "=").map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: ",")) }
                 values[parts[0]] = Double(parts[1])
             }
         }
@@ -75,12 +78,14 @@ final class ExportMiniDSPTests: XCTestCase {
         let expectedA1 = 2 * cos(w0) / (1 + alpha)
         let expectedA2 = -(1 - alpha) / (1 + alpha)
         let lines = text.split(separator: "\n").map(String.init)
-        let a1 = try XCTUnwrap(lines.first { $0.hasPrefix("a1=") }.flatMap { Double($0.dropFirst(3).dropLast()) })
-        let a2 = try XCTUnwrap(lines.first { $0.hasPrefix("a2=") }.flatMap { Double($0.dropFirst(3).dropLast()) })
+        let a1 = try XCTUnwrap(lines.first { $0.hasPrefix("a1=") }.flatMap { Double($0.dropFirst(3).trimmingCharacters(in: CharacterSet(charactersIn: ","))) })
+        let a2 = try XCTUnwrap(lines.first { $0.hasPrefix("a2=") }.flatMap { Double($0.dropFirst(3).trimmingCharacters(in: CharacterSet(charactersIn: ","))) })
         XCTAssertEqual(a1, expectedA1, accuracy: 1e-9)
         XCTAssertEqual(a2, expectedA2, accuracy: 1e-9)
         XCTAssertEqual(lines.count, profile.biquadsPerChannel * 6, "unused biquads are padded with unity sections")
         XCTAssertEqual(lines.suffix(6).first, "biquad\(profile.biquadsPerChannel),")
+        XCTAssertEqual(lines.last, "a2=" + String(format: "%.15f", 0.0), "the last line has no trailing comma (it would count as another biquad)")
+        XCTAssertEqual(lines.filter { $0.hasSuffix(",") }.count, lines.count - 1)
     }
 
     func testExportedBiquadsReproduceTheLiveResponseAtTheDeviceRate() throws {
@@ -113,7 +118,7 @@ final class ExportMiniDSPTests: XCTestCase {
         let s = spec(rate: 96_000, stages: [stage(N60_STAGE_PEQ, id: 1, params: params)])
         XCTAssertThrowsError(try build(s, profile: profile)) { error in
             guard case MiniDSPWriter.ExportError.refused(let reasons) = error else { return XCTFail("\(error)") }
-            XCTAssertTrue(reasons.contains { $0.contains("needs 12 biquads") && $0.contains("has 10") }, "\(reasons)")
+            XCTAssertTrue(reasons.contains { $0.contains("needs 12 biquads") && $0.contains("has 8") }, "\(reasons)")
         }
     }
 
@@ -154,7 +159,20 @@ final class ExportMiniDSPTests: XCTestCase {
         }
         XCTAssertThrowsError(try build(short, profile: profile)) { error in
             guard case MiniDSPWriter.ExportError.refused(let reasons) = error else { return XCTFail("\(error)") }
-            XCTAssertTrue(reasons.contains { $0.contains("takes no FIR") }, "\(reasons)")
+            XCTAssertTrue(reasons.contains { $0.contains("no output FIR") }, "\(reasons)")
+        }
+    }
+
+    func testProfilesCarryTheConfirmedFiguresAndCautionUnverifiedOnes() {
+        let flex = named("flexeight"), hd = named("2x4hd")
+        XCTAssertEqual(flex.biquadsPerChannel, 8)
+        XCTAssertEqual(flex.firTaps, 0, "Flex Eight's FIR is on its inputs only")
+        XCTAssertEqual(hd.biquadsPerChannel, 18)
+        XCTAssertEqual(hd.firTaps, 2_048)
+        for p in MiniDSPDeviceProfile.all {
+            XCTAssertEqual(p.sampleRate, 96_000)
+            XCTAssertFalse(p.limitsChecked, "the coefficient range is unverified for \(p.name)")
+            XCTAssertTrue(p.cautionText?.contains("coefficient range") == true)
         }
     }
 
@@ -175,6 +193,6 @@ final class ExportMiniDSPTests: XCTestCase {
         let output = try await FilterExportModel.produce(plan: try XCTUnwrap(model.plan), configuration: model.configuration)
         XCTAssertNotNil(output.files.text("L_biquads.txt"))
         XCTAssertNotNil(output.files.text("settings.txt"))
-        XCTAssertEqual(model.folderName, "NotchSixty-\(profile.id)")
+        XCTAssertEqual(model.folderName, "NotchSixty-\(MiniDSPDeviceProfile.all[0].id)")
     }
 }

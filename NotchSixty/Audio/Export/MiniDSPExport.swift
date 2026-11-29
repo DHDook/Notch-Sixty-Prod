@@ -2,32 +2,48 @@ import Foundation
 
 /// E17 S3 (design note 9, Q2, Q3): what a miniDSP model can hold. Static data; the writer never guesses a limit.
 ///
-/// `limitsChecked` is false for every entry until its numbers have been read from miniDSP's own manual (G15): the
-/// manuals could not be fetched when this slice was built, so the values below are working figures, shown with a caution
-/// in the sheet and in `settings.txt`.
+/// Figures come from miniDSP's manuals as found through public search (the miniDSP site itself refused automated reads,
+/// G15); `unverified` lists what no source confirmed for that model. The sheet and `settings.txt` print it, and
+/// `limitsChecked` is true only when the list is empty. The coefficient range is unverified for every model (no manual
+/// states one; manual examples have a1 near +/-2 and a2 near +/-1), so the check uses a generous limit of 8.
 struct MiniDSPDeviceProfile: Equatable, Identifiable, Sendable {
     var id: String
     var name: String
-    /// The processing rate the files are designed at.
+    /// The processing rate the files are designed at (every Q2 model's default is 96 kHz).
     var sampleRate: Double
-    /// Biquads available on each output channel.
+    /// Biquads available on each output channel (the file import loads at most the first 10).
     var biquadsPerChannel: Int
-    /// FIR taps per channel; 0 when the device (or its plug-in) takes no FIR file.
+    /// FIR taps on each output channel; 0 when the model has no output FIR (Flex Eight's FIR is on its inputs).
     var firTaps: Int
-    /// A biquad coefficient must satisfy |c| < this.
+    /// A biquad coefficient must satisfy |c| < this (unverified, see above).
     var coefficientLimit: Double
-    var limitsChecked: Bool
+    /// What no public source confirmed for this model.
+    var unverified: [String]
+    var limitsChecked: Bool { unverified.isEmpty }
+
+    static let coefficientRangeNote = "the coefficient range (no manual states one)"
 
     static let all: [MiniDSPDeviceProfile] = [
-        MiniDSPDeviceProfile(id: "2x4hd", name: "miniDSP 2x4 HD", sampleRate: 96_000, biquadsPerChannel: 10, firTaps: 0,
-                             coefficientLimit: 8, limitsChecked: false),
+        // 2x4 HD: 96 kHz; 10 biquads per input and 18 per output (one third-party source); 4096 FIR taps in total, 6 to 2048 per output.
+        MiniDSPDeviceProfile(id: "2x4hd", name: "miniDSP 2x4 HD", sampleRate: 96_000, biquadsPerChannel: 18, firTaps: 2_048,
+                             coefficientLimit: 8,
+                             unverified: [coefficientRangeNote, "the 18 biquads per output (one third-party source)", "the FIR text layout"]),
+        // Flex: not covered by the sources found; the 2x4 family's figures are not assumed.
         MiniDSPDeviceProfile(id: "flex", name: "miniDSP Flex", sampleRate: 96_000, biquadsPerChannel: 10, firTaps: 0,
-                             coefficientLimit: 8, limitsChecked: false),
-        MiniDSPDeviceProfile(id: "flexeight", name: "miniDSP Flex Eight", sampleRate: 96_000, biquadsPerChannel: 10, firTaps: 2_048,
-                             coefficientLimit: 8, limitsChecked: false),
-        MiniDSPDeviceProfile(id: "shd", name: "miniDSP SHD", sampleRate: 96_000, biquadsPerChannel: 10, firTaps: 2_048,
-                             coefficientLimit: 8, limitsChecked: false),
+                             coefficientLimit: 8,
+                             unverified: [coefficientRangeNote, "the biquad count and FIR support of the Flex"]),
+        // Flex Eight: 96 kHz (48 kHz with Dirac Live only); 8 biquads per output in the crossover block; FIR 2 x 2048 on the inputs only.
+        MiniDSPDeviceProfile(id: "flexeight", name: "miniDSP Flex Eight", sampleRate: 96_000, biquadsPerChannel: 8, firTaps: 0,
+                             coefficientLimit: 8,
+                             unverified: [coefficientRangeNote, "the input biquad count", "the FIR file format (its FIR is on the inputs and is not written)"]),
+        MiniDSPDeviceProfile(id: "shd", name: "miniDSP SHD", sampleRate: 96_000, biquadsPerChannel: 10, firTaps: 0,
+                             coefficientLimit: 8,
+                             unverified: [coefficientRangeNote, "the SHD's advanced biquad count", "its FIR taps and file format"]),
     ]
+
+    var cautionText: String? {
+        unverified.isEmpty ? nil : "Not confirmed for \(name): " + unverified.joined(separator: "; ") + "."
+    }
 }
 
 /// E17 S3: the miniDSP writer. Per output channel, either a biquad file (the chain is gain, parametric EQ, crossovers and
@@ -36,8 +52,9 @@ struct MiniDSPDeviceProfile: Equatable, Identifiable, Sendable {
 /// hand entries in `settings.txt`.
 ///
 /// miniDSP's "advanced biquad" text carries a1 and a2 with the opposite sign to the graph's convention
-/// (y = b.x - a1 y1 - a2 y2); the writer flips them. Section order, `biquadN,` headers and `bN=`/`aN=` names follow that
-/// public note. Unused biquads are written as unity sections so a file always fills the channel.
+/// (y = b.x - a1 y1 - a2 y2); the writer flips them. Blocks are `biquadN,` then `b0=` to `a2=`, each line ending in a
+/// comma except the last line of the file (a trailing comma counts as an extra biquad); import always starts at EQ1 and
+/// loads at most 10. Unused biquads are written as unity sections so a file always fills the channel.
 enum MiniDSPWriter {
     struct Options: Equatable, Sendable {
         var profile: MiniDSPDeviceProfile
@@ -97,9 +114,11 @@ enum MiniDSPWriter {
             lines.append(String(format: "b0=%.15f,", s.b0))
             lines.append(String(format: "b1=%.15f,", s.b1))
             lines.append(String(format: "b2=%.15f,", s.b2))
-            lines.append(String(format: "a1=%.15f,", -s.a1))
-            lines.append(String(format: "a2=%.15f,", -s.a2))
+            lines.append(String(format: "a1=%.15f,", -s.a1 + 0))
+            lines.append(String(format: "a2=%.15f,", -s.a2 + 0))
         }
+        // The last line carries no comma: a trailing comma would count as one more biquad.
+        if let last = lines.popLast() { lines.append(String(last.dropLast())) }
         return lines.joined(separator: "\n") + "\n"
     }
 
@@ -171,7 +190,7 @@ enum MiniDSPWriter {
                 continue
             }
             guard profile.firTaps > 0 else {
-                refusals.append("\(names[o]) needs a FIR (the chain has a convolution or a crossover \(profile.name) cannot take as biquads), and \(profile.name) takes no FIR file.")
+                refusals.append("\(names[o]) needs a FIR (the chain has a convolution or a crossover \(profile.name) cannot take as biquads), and \(profile.name) has no output FIR file we write.")
                 continue
             }
             var single = ExportImpulseSet(sampleRate: set.sampleRate, inputCount: 1, outputCount: 1, frames: set.frames,
@@ -206,9 +225,7 @@ enum MiniDSPWriter {
                     "# Import each file into the matching channel of the miniDSP plug-in (advanced biquad / FIR import).",
                     "# Set these by hand in the plug-in; the files hold only filters.",
                     String(format: "# Headroom: the chain's peak is brought to %.1f dB with %.3f dB of input gain, included below.", ExportHeadroom.targetPeakDB, headroom.gainDB)]
-        if !profile.limitsChecked {
-            text.append("# CAUTION: \(profile.name)'s biquad count, FIR length and coefficient range are working figures, not yet checked against miniDSP's manual.")
-        }
+        if let caution = profile.cautionText { text.append("# CAUTION: \(caution)") }
         text += settings
         for n in notes { text.append("# " + n) }
         files.files["settings.txt"] = Data((text.joined(separator: "\n") + "\n").utf8)

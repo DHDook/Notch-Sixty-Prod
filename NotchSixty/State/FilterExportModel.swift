@@ -132,7 +132,7 @@ final class FilterExportModel: ObservableObject {
                 let built = try MiniDSPWriter.build(set: set, plan: plan, headroom: headroom, options: .init(profile: c.miniDSP, appVersion: c.appVersion))
                 let summary = "Biquads: \(built.biquadChannels.joined(separator: ", ").nilIfEmpty ?? "none"). FIR: \(built.firChannels.joined(separator: ", ").nilIfEmpty ?? "none")."
                 var warnings = set.warnings + built.notes
-                if !c.miniDSP.limitsChecked { warnings.append("\(c.miniDSP.name)'s limits are working figures, not yet checked against miniDSP's manual.") }
+                if let caution = c.miniDSP.cautionText { warnings.append(caution) }
                 return Output(files: built.files, summary: summary, warnings: warnings)
             }
         }.value

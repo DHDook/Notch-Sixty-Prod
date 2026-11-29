@@ -91,8 +91,8 @@ struct FilterExportSheet: View {
             let p = model.miniDSPProfile
             Text("\(FilterExportModel.rateText(p.sampleRate)), \(p.biquadsPerChannel) biquads per channel" + (p.firTaps > 0 ? ", FIR \(p.firTaps) taps" : ", no FIR"))
                 .font(.caption).foregroundStyle(.secondary)
-            if !p.limitsChecked {
-                Text("These limits are working figures, not yet checked against miniDSP's manual.")
+            if let caution = p.cautionText {
+                Text(caution)
                     .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
             if let refusal = model.miniDSPRefusal {

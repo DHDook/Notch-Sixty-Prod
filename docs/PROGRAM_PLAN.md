@@ -566,7 +566,7 @@ after v1" (V2-4 in `docs/V2_ROADMAP.md`); E16 keeps only the Mac-side items abov
 
 ### E17 Output integrity and interchange (was Export and dither; owner, 11 Nov 2026)
 
-Plan: `docs/epics/E17.md` (approved; S1 export core and S2 WAV set, Equalizer APO and export sheet built (reachable behind `e17.export`; miniDSP is S3); S2b and S2c write bass management, the stereo crossover, per-way XOVER and ROUTE as APO sections (S2b ticked after G10 closed 29 Nov 2026; S3 `e17/minidsp` built, not ticked: G15 open, miniDSP device limits unverified); flags `e17.export`, `e17.dither`).
+Plan: `docs/epics/E17.md` (approved; S1 export core and S2 WAV set, Equalizer APO and export sheet built (reachable behind `e17.export`; miniDSP is S3); S2b and S2c write bass management, the stereo crossover, per-way XOVER and ROUTE as APO sections (S2b ticked after G10 closed 29 Nov 2026; S3 `e17/minidsp` built and ticked in its epic file; device-dependent miniDSP checks are an E22 S12 item, G15); flags `e17.export`, `e17.dither`).
 
 - [ ] Filter export to MiniDSP, Equalizer APO and WAV convolution sets
 - [ ] Automatic TPDF dither only when the device's physical format is 16-bit integer (owner, 17 Nov 2026: the S4 design note also settles whether to dither at 24 bits; dither stays automatic with no user control)
