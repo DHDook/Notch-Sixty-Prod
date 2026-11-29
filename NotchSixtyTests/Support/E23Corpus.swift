@@ -15,6 +15,17 @@ import XCTest
 enum E23Corpus {
     static let blockCount = 64
     static let sampleCount = 64
+    /// Samples after the latency kept for the long-tail records (G26, owner ruling 28 Nov 2026, option C).
+    static let longTailSampleCount = 256
+    /// Tests whose records keep 256 samples after the latency: a long FIR or convolver (program FIR, room FIR, speaker
+    /// IR), a ring-out (pause gate) and the measured impulse hand-over. Every other record keeps 64.
+    private static let longTailTests = [
+        "testProgramFIR", "testRoomFIR", "testSpeakerIR", "testPauseGate", "testReportedLatencyEqualsTheMeasuredImpulseDelay",
+    ]
+
+    static func samples(forTest test: String) -> Int {
+        longTailTests.contains { test.hasPrefix($0) } ? longTailSampleCount : sampleCount
+    }
     static let blockToleranceDB: Float = 0.01
     static let sampleTolerance: Float = 1e-5
     /// Blocks quieter than this read as this level, so near-silence does not make the dB comparison noisy.
@@ -42,7 +53,7 @@ enum E23Corpus {
         return max(Float(10 * log10(max(sum / Double(x.count), 1e-30))), floorDB)
     }
 
-    static func summarise(_ output: [[Float]], latency: Int) -> Record {
+    static func summarise(_ output: [[Float]], latency: Int, sampleCount: Int = E23Corpus.sampleCount) -> Record {
         let lanes = output.map { lane -> Lane in
             let size = max(lane.count / blockCount, 1)
             let blocks = (0..<blockCount).map { b -> Float in
@@ -63,6 +74,9 @@ enum E23Corpus {
         var found: [String] = []
         if expected.latency != got.latency { found.append("latency \(got.latency), frozen \(expected.latency)") }
         guard expected.lanes.count == got.lanes.count else { return found + ["lane count \(got.lanes.count)"] }
+        for (lane, pair) in zip(expected.lanes, got.lanes).enumerated() where pair.0.samples.count != pair.1.samples.count {
+            found.append("lane \(lane) holds \(pair.1.samples.count) samples, frozen \(pair.0.samples.count)")
+        }
         for (lane, pair) in zip(expected.lanes, got.lanes).enumerated() {
             let (e, g) = pair
             if abs(e.peakDB - g.peakDB) > blockToleranceDB { found.append("lane \(lane) peak \(g.peakDB) dB, frozen \(e.peakDB)") }
@@ -164,7 +178,7 @@ enum E23Corpus {
         file: StaticString = #filePath, line: UInt = #line
     ) throws {
         let key = uniqueKey("\(test)/\(label)/\(Int(rate))")
-        let got = summarise(output, latency: latency)
+        let got = summarise(output, latency: latency, sampleCount: samples(forTest: test))
         if isWriting {
             try store(group, key: key, got)
             return

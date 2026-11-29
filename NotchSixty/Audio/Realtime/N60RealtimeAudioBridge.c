@@ -6,6 +6,7 @@
 
 #include "n60/fold.h"
 #include "n60/graph.h"
+#include "../UnifiedGraph/N60GraphAudioUnitRack.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -111,7 +112,6 @@ struct N60RealtimeAudioBridge {
       N60AncLaneFeed *rackBoundFeed;         // E6 S12h part 2b: control-thread only; the feed running the rack as its inner processor
     void *rackBoundGraph;                  // E6 S8e: control-thread only; the graph whose callback points at this bridge
     _Atomic bool unifiedGraphHostsRack;    // E6 S8e: the graph's EXTERNAL stage calls this bridge's AU rack
-    double graphRackSampleTime;            // callback thread only: output sample time of the graph chunk being rendered
     uint32_t capacityFrames;
     N60StereoFrame *frames;
     N60AdaptiveSRC *adaptiveSRC;
@@ -122,7 +122,7 @@ struct N60RealtimeAudioBridge {
     float *adaptiveCaptureScratch;
     float *adaptiveOutputScratch;
     N60AudioUnitLiveRackProcessor audioUnitRack;
-    float *audioUnitRackScratch;
+    N60GraphAudioUnitRack *graphRack;      // E23 K2b (G43): the shared N-lane adapter (two lanes here); owns the interleave scratch
     N60SameDeviceOutputMap sameDeviceOutputMap;
     N60SpeakerBusSplitterRuntime speakerBusSplitter;
     N60SpeakerDriverProcessingRuntime speakerDriverProcessing;
@@ -567,54 +567,12 @@ bool N60RealtimeAudioBridgeSetUnifiedGraphLanes(
     return true;
 }
 
-// E6 S8e. Callback thread (called by the graph's EXTERNAL stage). Interleaves the planar lanes, runs the AU rack in
-// slices of at most its maximumFramesPerSlice, and writes the result back to the lanes. Uses the rack scratch (the
-// rack branch and this path never run in the same block). Returns 0 on any rack failure; the graph then outputs
-// silence for the block and counts a fault. Allocation: none. Locks: none. Latency: the rack's own.
-static int graph_rack_trampoline(
-    void *context,
-    const float *const *in,
-    float *const *out,
-    uint32_t channels,
-    uint32_t frames
-) {
-    N60RealtimeAudioBridge *bridge = (N60RealtimeAudioBridge *)context;
-    if (bridge == NULL || channels != 2u || bridge->audioUnitRackScratch == NULL
-        || !N60AudioUnitLiveRackProcessorIsValid(&bridge->audioUnitRack)) {
-        return 0;
-    }
-    const uint32_t maxSlice = bridge->audioUnitRack.maximumFramesPerSlice;
-    float *scratch = bridge->audioUnitRackScratch;
-    for (uint32_t start = 0; start < frames;) {
-        uint32_t n = frames - start;
-        if (n > maxSlice) n = maxSlice;
-        for (uint32_t i = 0; i < n; ++i) {
-            scratch[2u * i] = in[0][start + i];
-            scratch[2u * i + 1u] = in[1][start + i];
-        }
-        if (!N60AudioUnitLiveRackProcess(
-                &bridge->audioUnitRack, scratch, scratch, n, 2u,
-                bridge->graphRackSampleTime + (double)start)) {
-            return 0;
-        }
-        for (uint32_t i = 0; i < n; ++i) {
-            out[0][start + i] = scratch[2u * i];
-            out[1][start + i] = scratch[2u * i + 1u];
-        }
-        start += n;
-    }
-    return 1;
-}
-
 bool N60RealtimeAudioBridgeBindRackToGraph(N60RealtimeAudioBridge *bridge, void *graph) {
     if (bridge == NULL || graph == NULL
-        || !N60AudioUnitLiveRackProcessorIsValid(&bridge->audioUnitRack)
-        || bridge->audioUnitRackScratch == NULL) {
+        || bridge->graphRack == NULL) {
         return false;
     }
-    if (n60_graph_set_external_processor((n60_graph *)graph, graph_rack_trampoline, bridge, 2u) != N60_STATUS_OK) {
-        return false;
-    }
+    if (!N60GraphAudioUnitRackBind(bridge->graphRack, (n60_graph *)graph)) return false;
     bridge->rackBoundGraph = graph;
     atomic_store_explicit(&bridge->unifiedGraphHostsRack, true, memory_order_release);
     return true;
@@ -622,12 +580,11 @@ bool N60RealtimeAudioBridgeBindRackToGraph(N60RealtimeAudioBridge *bridge, void 
 
 bool N60RealtimeAudioBridgeBindRackToAncFeed(N60RealtimeAudioBridge *bridge, void *graph, void *feed) {
     if (bridge == NULL || graph == NULL || feed == NULL
-        || !N60AudioUnitLiveRackProcessorIsValid(&bridge->audioUnitRack)
-        || bridge->audioUnitRackScratch == NULL) {
+        || bridge->graphRack == NULL) {
         return false;
     }
     // The graph's single EXTERNAL stage is the feed's; the rack runs first inside it, on the programme lanes.
-    if (!N60AncLaneFeedSetInnerProcessor((N60AncLaneFeed *)feed, graph_rack_trampoline, bridge)) return false;
+    if (!N60AncLaneFeedSetInnerProcessor((N60AncLaneFeed *)feed, N60GraphAudioUnitRackProcess, bridge->graphRack)) return false;
     bridge->rackBoundGraph = graph;
     bridge->rackBoundFeed = (N60AncLaneFeed *)feed;
     atomic_store_explicit(&bridge->unifiedGraphHostsRack, true, memory_order_release);
@@ -644,9 +601,13 @@ void N60RealtimeAudioBridgeUnbindRackFromGraph(N60RealtimeAudioBridge *bridge, v
         bridge->rackBoundGraph = NULL;
         return;
     }
-    if (graph == NULL) graph = bridge->rackBoundGraph;
-    if (graph != NULL) {
-        (void)n60_graph_set_external_processor((n60_graph *)graph, NULL, NULL, 0u);
+    if (bridge->graphRack != NULL && N60GraphAudioUnitRackBoundGraph(bridge->graphRack) != NULL) {
+        N60GraphAudioUnitRackUnbind(bridge->graphRack);
+    } else {
+        if (graph == NULL) graph = bridge->rackBoundGraph;
+        if (graph != NULL) {
+            (void)n60_graph_set_external_processor((n60_graph *)graph, NULL, NULL, 0u);
+        }
     }
     bridge->rackBoundGraph = NULL;
 }
@@ -775,12 +736,13 @@ N60RealtimeAudioBridge *N60RealtimeAudioBridgeCreate(uint32_t capacityFrames) {
 
 void N60RealtimeAudioBridgeDestroy(N60RealtimeAudioBridge *bridge) {
     if (bridge == NULL) return;
+    // The bridge must be destroyed before the graph it hosts a rack on (unbind touches the graph); IO is stopped (G48).
     N60RealtimeAudioBridgeUnbindRackFromGraph(bridge, NULL);
     free_unified_attachment(atomic_load_explicit(&bridge->unifiedGraph, memory_order_acquire));
     N60AdaptiveSRCDestroy(bridge->adaptiveSRC);
     free(bridge->adaptiveCaptureScratch);
     free(bridge->adaptiveOutputScratch);
-    free(bridge->audioUnitRackScratch);
+    N60GraphAudioUnitRackDestroy(bridge->graphRack);
     free(bridge->speakerDriveFrames);
     free(bridge->speakerDriveAnchors);
     free(bridge->ambientReferenceFrames);
@@ -923,14 +885,11 @@ bool N60RealtimeAudioBridgeConfigureAudioUnitRack(
         return false;
     }
 
-    float *scratch = (float *)calloc(
-        (size_t)bridge->capacityFrames * 2u,
-        sizeof(float)
-    );
-    if (scratch == NULL) return false;
+    N60GraphAudioUnitRack *rack = N60GraphAudioUnitRackCreate(&processor);
+    if (rack == NULL) return false;
 
     bridge->audioUnitRack = processor;
-    bridge->audioUnitRackScratch = scratch;
+    bridge->graphRack = rack;
     return true;
 }
 
@@ -2367,7 +2326,9 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
                     if (graphReadPosition == bridge->capacityFrames) graphReadPosition = 0u;
                 }
             }
-            bridge->graphRackSampleTime = outputSampleTime + (double)chunkStart;
+            if (bridge->graphRack != NULL) {
+                N60GraphAudioUnitRackSetBlockSampleTime(bridge->graphRack, outputSampleTime + (double)chunkStart);
+            }
             const float *inLanes[N60_UNIFIED_GRAPH_MAX_LANES];
             float *outLanes[N60_UNIFIED_GRAPH_MAX_LANES];
             for (uint32_t lane = 0; lane < graphLanes; ++lane) {

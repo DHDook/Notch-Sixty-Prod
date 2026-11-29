@@ -419,16 +419,11 @@ struct HeadphoneDeviceProfileConfiguration: Codable, Equatable, Sendable {
         return snapshot
     }
 
-    /// The longest ear delay the legacy kernel's headphone stage holds at `sampleRate`. A longer delay (up to the
-    /// model's 20 ms) renders on the graph only; the kernel snapshot clamps to this until E23 removes the kernel.
-    static func kernelDelayLimitMilliseconds(sampleRate: Double) -> Double {
+    /// The longest ear delay the fixed `N60HeadphoneDSP` snapshot line holds at `sampleRate`. A longer delay (up to the
+    /// model's 20 ms) renders on the graph's DELAY stages only; the snapshot, which the binaural bridge still builds,
+    /// clamps to this.
+    static func snapshotDelayLimitMilliseconds(sampleRate: Double) -> Double {
         Double(N60_HEADPHONE_MAX_DELAY_FRAMES) / sampleRate * 1_000.0
-    }
-
-    /// True when the legacy kernel can render both ear delays exactly at `sampleRate`.
-    func kernelRendersDelays(sampleRate: Double) -> Bool {
-        let limit = Self.kernelDelayLimitMilliseconds(sampleRate: sampleRate)
-        return left.delayMilliseconds <= limit && right.delayMilliseconds <= limit
     }
 
     private func applyChannel(
@@ -447,7 +442,7 @@ struct HeadphoneDeviceProfileConfiguration: Codable, Equatable, Sendable {
               N60HeadphoneDSPSetChannelDelayMs(
                 &snapshot,
                 index,
-                min(correction.delayMilliseconds, Self.kernelDelayLimitMilliseconds(sampleRate: sampleRate))
+                min(correction.delayMilliseconds, Self.snapshotDelayLimitMilliseconds(sampleRate: sampleRate))
               ) else { return false }
         for (bandIndex, band) in correction.eqBands.enumerated() {
             guard N60HeadphoneDSPSetChannelEQBand(
