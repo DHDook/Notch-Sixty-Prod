@@ -142,6 +142,9 @@ struct RoutedWay: Identifiable, Codable, Equatable, Sendable {
     var powerLimit: RoutingPowerLimit?
     /// E8 S16: the optional Linkwitz transform; nil means none. Additive, no schema bump.
     var linkwitz: RoutingLinkwitz?
+    /// E8 S16 part 3 (G9): an imported FIR impulse response, played as the way's DRIVER_FIR after its crossover; nil means
+    /// none. Cannot be combined with a linear-phase crossover or a linearisation (one FIR stage per way). Additive.
+    var importedFIR: RoutingImportedFIR?
 
     /// The limit validation holds the high-pass to, nil when there is none.
     var effectiveLowestSafeHz: Double? { role == nil ? nil : (lowestSafeHz ?? role?.defaultLowestSafeHz) }

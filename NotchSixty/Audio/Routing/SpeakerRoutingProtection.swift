@@ -109,28 +109,39 @@ enum RoutingBoostGuard {
         way.linearisation != nil ? linearisationBoundDB : 0
     }
 
+    /// An imported FIR's response at grid point `index` (E8 S16 part 3, G9); 0 when the way has none.
+    private static func importedFIRDB(_ way: RoutedWay, index: Int, count: Int) -> Double {
+        way.importedFIR?.guardDB(index: index, count: count) ?? 0
+    }
+
     /// The highest trim-plus-EQ gain inside the way's passband (its high-pass corner to its low-pass corner) and where.
+    /// An imported FIR's measured response counts too.
     static func passbandPeak(_ way: RoutedWay, sampleRate: Double) -> Peak {
         let low = way.highPass?.cornerHz ?? 0
         let high = way.lowPass?.cornerHz ?? .infinity
         var best = Peak(gainDB: -.infinity, hz: 0)
-        for hz in grid(sampleRate: sampleRate) where hz >= low && hz <= high {
+        let points = grid(sampleRate: sampleRate)
+        for (index, hz) in points.enumerated() where hz >= low && hz <= high {
             let db = way.trimDB + linearisationGainDB(way) + eqDB(way, atHz: hz, sampleRate: sampleRate)
+                + importedFIRDB(way, index: index, count: points.count)
             if db > best.gainDB { best = Peak(gainDB: db, hz: hz) }
         }
         // A passband narrower than the grid step falls back to its lower edge.
         if best.gainDB == -.infinity {
             let hz = min(max(low, 20), 20_000)
-            best = Peak(gainDB: way.trimDB + linearisationGainDB(way) + eqDB(way, atHz: hz, sampleRate: sampleRate), hz: hz)
+            best = Peak(gainDB: way.trimDB + linearisationGainDB(way) + eqDB(way, atHz: hz, sampleRate: sampleRate)
+                        + (way.importedFIR?.peakGainDB ?? 0), hz: hz)
         }
         return best
     }
 
-    /// The largest EQ boost (trim excluded: it is not frequency selective) below `safeHz`, and where. nil when none.
+    /// The largest EQ (and imported FIR) boost (trim excluded: it is not frequency selective) below `safeHz`, and where.
+    /// nil when none.
     static func boostBelowSafe(_ way: RoutedWay, safeHz: Double, sampleRate: Double) -> Peak? {
         var best: Peak?
-        for hz in grid(sampleRate: sampleRate) where hz < safeHz {
-            let db = eqDB(way, atHz: hz, sampleRate: sampleRate)
+        let points = grid(sampleRate: sampleRate)
+        for (index, hz) in points.enumerated() where hz < safeHz {
+            let db = eqDB(way, atHz: hz, sampleRate: sampleRate) + importedFIRDB(way, index: index, count: points.count)
             if db > belowSafeToleranceDB, db > (best?.gainDB ?? 0) { best = Peak(gainDB: db, hz: hz) }
         }
         return best

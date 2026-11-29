@@ -64,7 +64,7 @@ final class SpeakerRoutingEditorModel: ObservableObject {
     /// E8 A5: follows the live profile, layout and device rate without re-creating the model. Commits nothing.
     func updateContext(
         programLanes: Int, profileSubwoofers: Int, sampleRate: Double,
-        programLaneNames: [String] = [], bassManagementEnabled: Bool? = nil
+        programLaneNames: [String] = [], bassManagementEnabled: Bool? = nil, lowLatency: Bool = false
     ) {
         self.profileSubwoofers = profileSubwoofers
         self.programLaneNames = programLaneNames
@@ -72,6 +72,7 @@ final class SpeakerRoutingEditorModel: ObservableObject {
         var next = context
         next.programLanes = programLanes
         next.sampleRate = sampleRate
+        next.lowLatency = lowLatency
         next.subwoofers = max(profileSubwoofers, configuration.subwooferSourceCount)
         if next != context { context = next }
     }
@@ -438,6 +439,11 @@ final class SpeakerRoutingEditorModel: ObservableObject {
             return "\(way): the EQ boosts \(String(format: "%.1f", db)) dB at \(Int(hz)) Hz, below the driver's lowest safe frequency of \(Int(safe)) Hz."
         case .invalidPowerLimit(let way): return "\(way): the long-term power limit is out of range."
         case .invalidLinkwitz(let way): return "\(way): the Linkwitz transform needs frequencies from 1 Hz to 0.49 of the sample rate and Q from 0.1 to 20."
+        case .invalidImportedFIR(let way, let reason): return "\(way): the imported FIR is not usable: \(reason)."
+        case .importedFIRConflict(let way):
+            return "\(way): an imported FIR cannot be used with a linear-phase crossover or a driver linearisation; clear one of them."
+        case .importedFIRLatency(let way, let ms):
+            return "\(way): the imported FIR would add \(Int(ms.rounded())) ms of latency to every output; the limit is \(Int(RoutingImportedFIR.maxLatencyMilliseconds)) ms."
         }
     }
 
@@ -461,6 +467,8 @@ final class SpeakerRoutingEditorModel: ObservableObject {
         case .speakerAcrossDevices(let speaker, let devices):
             return "\(speaker): its ways are on \(devices.count) devices (\(devices.joined(separator: ", "))). "
                 + "The crossover phase depends on drift compensation unless the devices share a word clock."
+        case .importedFIRSkipped(let way):
+            return "\(way): the imported FIR is off in low-latency mode."
         case .boostHigh(let way, let db, let hz):
             return "\(way): trim and EQ add \(Int(db.rounded())) dB at \(Int(hz)) Hz; above +\(Int(RoutingBoostGuard.errorDB)) dB is refused."
         }
@@ -488,8 +496,45 @@ final class SpeakerRoutingEditorModel: ObservableObject {
         if way.realisation == .fir, way.highPass != nil || way.lowPass != nil {
             (re, im) = ((re * re + im * im).squareRoot(), 0)
         }
+        // E8 S16 (G28): the driver EQ and the Linkwitz transform shape the plotted way as they do the played one.
+        for section in way.eq {
+            let r = Self.eqSectionResponse(section, sampleRate: context.sampleRate, atHz: hz)
+            (re, im) = (re * r.re - im * r.im, re * r.im + im * r.re)
+        }
+        if let lt = way.linkwitz, let r = Self.linkwitzResponse(lt, sampleRate: context.sampleRate, atHz: hz) {
+            (re, im) = (re * r.re - im * r.im, re * r.im + im * r.re)
+        }
         let gain = pow(10, way.trimDB / 20) * (way.polarityInverted ? -1 : 1)
         return (re * gain, im * gain)
+    }
+
+    /// Complex response of one driver EQ section at `hz`, from the core's double-precision design (the one the engine
+    /// uses); a section the design cannot make counts as unity.
+    static func eqSectionResponse(_ section: RoutingEQSection, sampleRate: Double, atHz hz: Double) -> (re: Double, im: Double) {
+        guard (0...8).contains(section.type) else { return (1, 0) }
+        let type = N60BiquadFilterType(rawValue: UInt32(section.type))
+        var c = [Double](repeating: 0, count: 5)
+        guard N60BiquadDesignDouble(type, sampleRate, section.frequencyHz, section.gainDB, section.q, &c) else { return (1, 0) }
+        let w = 2 * Double.pi * hz / sampleRate
+        let nr = c[0] + c[1] * cos(w) + c[2] * cos(2 * w), ni = -(c[1] * sin(w) + c[2] * sin(2 * w))
+        let dr = 1 + c[3] * cos(w) + c[4] * cos(2 * w), di = -(c[3] * sin(w) + c[4] * sin(2 * w))
+        let d2 = max(dr * dr + di * di, 1e-30)
+        return ((nr * dr + ni * di) / d2, (ni * dr - nr * di) / d2)
+    }
+
+    /// Complex response of a Linkwitz transform at `hz`, from the core's deviation-form design.
+    static func linkwitzResponse(_ lt: RoutingLinkwitz, sampleRate: Double, atHz hz: Double) -> (re: Double, im: Double)? {
+        var v = [Double](repeating: 0, count: 5)
+        guard lt.isValid(sampleRate: sampleRate), hz > 0, hz < sampleRate / 2,
+              N60BiquadDesignLinkwitzTransformDeviation(sampleRate, lt.f0Hz, lt.q0, lt.fpHz, lt.qp, &v) else { return nil }
+        let w = 2 * Double.pi * hz / sampleRate
+        let yr = 1 - cos(w), yi = sin(w)               // y = 1 - 1/z at z = e^{jw}
+        let y2 = (yr * yr - yi * yi, 2 * yr * yi)
+        let num = (v[0] + v[1] * yr + v[2] * y2.0, v[1] * yi + v[2] * y2.1)
+        let d2 = 1 - v[3] - v[4]
+        let den = (v[3] + v[4] * yr + d2 * y2.0, v[4] * yi + d2 * y2.1)
+        let m = max(den.0 * den.0 + den.1 * den.1, 1e-30)
+        return ((num.0 * den.0 + num.1 * den.1) / m, (num.1 * den.0 - num.0 * den.1) / m)
     }
 
     func wayMagnitudeDB(_ way: RoutedWay, atHz hz: Double) -> Double? {
@@ -870,6 +915,32 @@ extension SpeakerRoutingEditorModel {
             if let qp, qp.isFinite { lt.qp = q(qp) }
             $0.linkwitz = lt
         }
+    }
+
+    /// E8 S16 part 3 (G9): imports a WAV or text impulse response as the way's FIR. Returns a message when it is refused
+    /// (unreadable, too long, another rate than the session, or the way already has a linear-phase crossover or a
+    /// linearisation), nil when it was set. The file is never resampled.
+    @discardableResult
+    func importFIR(_ data: Data, fileName: String, way: UUID, speaker: UUID) -> String? {
+        guard let target = configuration.speakers.first(where: { $0.id == speaker })?.ways.first(where: { $0.id == way }) else {
+            return "That driver no longer exists."
+        }
+        if target.linearisation != nil || (target.realisation == .fir && (target.highPass != nil || target.lowPass != nil)) {
+            return "This driver already has a linear-phase crossover or a linearisation; clear it first (one FIR per driver)."
+        }
+        let fir: RoutingImportedFIR
+        do { fir = try RoutingFIRImport.parse(data, fileName: fileName, sessionRate: context.sampleRate) } catch {
+            return error.localizedDescription
+        }
+        if fir.latencyMilliseconds > RoutingImportedFIR.maxLatencyMilliseconds {
+            return "The file would add \(Int(fir.latencyMilliseconds.rounded())) ms of latency to every output; the limit is \(Int(RoutingImportedFIR.maxLatencyMilliseconds)) ms."
+        }
+        editWay(way, speaker: speaker) { $0.importedFIR = fir }
+        return nil
+    }
+
+    func clearImportedFIR(way: UUID, speaker: UUID) {
+        editWay(way, speaker: speaker) { $0.importedFIR = nil }
     }
 
     /// Ways whose role was inferred and not yet confirmed.
