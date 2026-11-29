@@ -150,9 +150,8 @@ int main(void) {
                    20 * log10(peak + 1e-30), 20 * log10(rms + 1e-30), rb.shortTermLufs, refLdLufs(&ref),
                    rb.matchGainDb, ref.matchGain, rb.dialogueBoostDb, ref.dlgBoost);
             if (m != 6 && !(moved > 1e-3)) { fprintf(stderr, "FAIL stage did not change the signal (cfg %u)\n", m); failures++; }
-            /* G8 residual (E23 Gaps G-K2b-1): the dialogue leveler alone (cfg 4) keeps its boost in float, so its output is within
-             * -95 dBFS peak and -108 dBFS RMS of the double reference; every other case meets -120/-130. Telemetry matches to 0.01 dB. */
-            const double peakLimit = m == 4 ? -95.0 : -120.0, rmsLimit = m == 4 ? -108.0 : -130.0;
+            /* E23 G50: the dialogue boost is converted and applied in double, so every case meets -120/-130. */
+            const double peakLimit = -120.0, rmsLimit = -130.0;
             if (!(20 * log10(peak + 1e-30) < peakLimit)) { fprintf(stderr, "FAIL peak\n"); failures++; }
             if (!(20 * log10(rms + 1e-30) < rmsLimit)) { fprintf(stderr, "FAIL rms\n"); failures++; }
             failures += near(rb.shortTermLufs, refLdLufs(&ref), 0.01, "lufs");

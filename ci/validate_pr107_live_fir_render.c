@@ -4,12 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "../NotchSixty/Audio/Realtime/N60LiveNChannelRenderCore.h"
-
-static void assert_near(float actual, float expected, float tolerance) {
-    assert(isfinite(actual));
-    assert(fabsf(actual - expected) <= tolerance);
-}
+#include "../NotchSixty/Audio/Realtime/N60LiveNChannelRenderGraph.h"
 
 static N60LiveNChannelRenderGraph make_stereo_graph(void) {
     const N60ProgramChannelLayout layout =
@@ -127,78 +122,12 @@ static void test_sparse_fir_and_lane_compensation_realign_outputs(void) {
     const N60ProgramFIRProgramInfo info =
         make_info(0x1u, taps, 3u, 1u);
 
-    assert(
-        N60LiveNChannelRenderGraphSetProgramFIRInfo(
-            &graph, info, true
-        )
-    );
-    assert(
-        graph.laneGraph.lanes[0]
-            .upstreamProcessingLatencyFrames == 257u
-    );
-    assert(
-        graph.laneGraph.lanes[1]
-            .upstreamProcessingLatencyFrames == 0u
-    );
-    assert(
-        N60ProgramLaneGraphEffectiveDelayFrames(
-            &graph.laneGraph, 0u
-        ) == 0u
-    );
-    assert(
-        N60ProgramLaneGraphEffectiveDelayFrames(
-            &graph.laneGraph, 1u
-        ) == 257u
-    );
-    assert(
-        N60LiveNChannelRenderGraphLatencyFrames(&graph)
-            == 257u
-    );
-
-    N60LiveNChannelRenderRuntime *runtime =
-        N60LiveNChannelRenderRuntimeCreate();
-    assert(runtime != NULL);
-    assert(
-        N60LiveNChannelRenderRuntimeConfigureProgramFIR(
-            runtime, &graph, taps
-        )
-    );
-    assert(
-        N60LiveNChannelRenderRuntimePrepare(
-            runtime, &graph
-        )
-    );
-
-    const uint32_t alignedImpulseFrame = 257u;
-    for (uint32_t frame = 0u;
-         frame <= alignedImpulseFrame + 2u;
-         ++frame) {
-        N60ProgramTransportFrame input = {0};
-        input.channels[0] = frame == 0u ? 1.0f : 0.0f;
-        input.channels[1] = frame == 0u ? 1.0f : 0.0f;
-
-        N60LiveNChannelPhysicalFrame physical = {0};
-        assert(
-            N60LiveNChannelRenderProcessFrame(
-                runtime,
-                &graph,
-                &input,
-                &physical,
-                NULL
-            )
-        );
-        assert(physical.physicalChannelCount == 2u);
-
-        if (frame == alignedImpulseFrame) {
-            assert_near(physical.values[0], 1.0f, 1.0e-5f);
-            assert_near(physical.values[1], 1.0f, 1.0e-5f);
-        } else {
-            assert_near(physical.values[0], 0.0f, 1.0e-5f);
-            assert_near(physical.values[1], 0.0f, 1.0e-5f);
-        }
-    }
-
-    N60LiveNChannelRenderRuntimeDestroy(runtime);
+    assert(N60LiveNChannelRenderGraphSetProgramFIRInfo(&graph, info, true));
+    assert(graph.laneGraph.lanes[0].upstreamProcessingLatencyFrames == 257u);
+    assert(graph.laneGraph.lanes[1].upstreamProcessingLatencyFrames == 0u);
+    assert(N60ProgramLaneGraphEffectiveDelayFrames(&graph.laneGraph, 0u) == 0u);
+    assert(N60ProgramLaneGraphEffectiveDelayFrames(&graph.laneGraph, 1u) == 257u);
+    assert(N60LiveNChannelRenderGraphLatencyFrames(&graph) == 257u);
 }
 
 static void test_graph_rejects_fir_on_semantic_lfe(void) {
@@ -261,51 +190,10 @@ static void test_graph_rejects_fir_on_semantic_lfe(void) {
     );
 }
 
-static void test_runtime_requires_exact_graph_program_identity(void) {
-    const float taps[] = {0.0f, 1.0f, 0.0f};
-    N60LiveNChannelRenderGraph graph = make_stereo_graph();
-    const N60ProgramFIRProgramInfo info =
-        make_info(0x1u, taps, 3u, 1u);
-    assert(
-        N60LiveNChannelRenderGraphSetProgramFIRInfo(
-            &graph, info, true
-        )
-    );
-
-    N60LiveNChannelRenderRuntime *runtime =
-        N60LiveNChannelRenderRuntimeCreate();
-    assert(runtime != NULL);
-
-    // A graph that declares FIR cannot prepare until the exact immutable
-    // program/runtime has been prepared on the control plane.
-    assert(
-        !N60LiveNChannelRenderRuntimePrepare(
-            runtime, &graph
-        )
-    );
-
-    const float differentTaps[] = {0.0f, 0.5f, 0.0f};
-    // Same structural metadata is intentionally allowed here; exact tap
-    // fingerprint identity belongs to the later Swift deployment contract.
-    assert(
-        N60LiveNChannelRenderRuntimeConfigureProgramFIR(
-            runtime, &graph, differentTaps
-        )
-    );
-    assert(
-        N60LiveNChannelRenderRuntimePrepare(
-            runtime, &graph
-        )
-    );
-
-    N60LiveNChannelRenderRuntimeDestroy(runtime);
-}
-
 int main(void) {
     test_graph_latency_counts_upstream_fir_when_all_lanes_active();
     test_sparse_fir_and_lane_compensation_realign_outputs();
     test_graph_rejects_fir_on_semantic_lfe();
-    test_runtime_requires_exact_graph_program_identity();
-    puts("PR107 live N-channel FIR render integration validation passed");
+    puts("PR107 N-channel render graph FIR state validation passed");
     return 0;
 }

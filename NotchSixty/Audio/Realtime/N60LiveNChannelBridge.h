@@ -14,7 +14,7 @@
 
 #include "N60AdaptiveSampleRate.h"
 #include "N60AudioUnitLiveRackBridge.h"
-#include "N60LiveNChannelRenderCore.h"
+#include "N60LiveNChannelRenderGraph.h"
 #include "N60LoudnessCapture.h"
 #include "N60MIMOTreatmentLiveIntegration.h"
 #include "N60ProgramTransport.h"
@@ -69,7 +69,6 @@ typedef struct N60LiveNChannelBridge {
     N60AdaptiveSRC * _Nullable adaptiveSRC;
     float * _Nullable adaptiveCaptureScratch;
     float * _Nullable adaptiveOutputScratch;
-    N60LiveNChannelRenderRuntime * _Nullable renderRuntime;
     N60MIMOTreatmentLiveIntegration * _Nullable roomTreatment;
     N60AudioUnitLiveRackProcessor audioUnitRack;
     float * _Nullable audioUnitRackScratch;
@@ -198,12 +197,7 @@ static inline N60LiveNChannelBridge * _Nullable N60LiveNChannelBridgeCreate(
         transportCapacityFrames,
         graph.programLayout
     );
-    bridge->renderRuntime = N60LiveNChannelRenderRuntimeCreate();
-    if (bridge->transport == NULL
-        || bridge->renderRuntime == NULL
-        || !N60LiveNChannelRenderRuntimePrepare(bridge->renderRuntime, &graph)) {
-        N60ProgramTransportDestroy(bridge->transport);
-        N60LiveNChannelRenderRuntimeDestroy(bridge->renderRuntime);
+    if (bridge->transport == NULL) {
         free(bridge);
         return NULL;
     }
@@ -270,8 +264,8 @@ static inline N60LiveNChannelBridge * _Nullable N60LiveNChannelBridgeCreate(
 /// Control-plane only; callbacks must not be running.
 ///
 /// Installs one sparse Speaker Optimizer FIR stage into the already-created
-/// semantic bridge, then re-prepares the render runtime against the updated
-/// upstream-latency/coherence graph. Failure restores the prior unity-FIR graph.
+/// semantic bridge: records the FIR in the render graph state (declared latency and lane compensation). The FIR itself runs
+/// in the unified graph. Failure leaves the prior graph state.
 static inline bool N60LiveNChannelBridgeConfigureProgramFIR(
     N60LiveNChannelBridge * _Nonnull bridge,
     uint32_t activeChannelMask,
@@ -280,7 +274,6 @@ static inline bool N60LiveNChannelBridgeConfigureProgramFIR(
     uint32_t declaredLatencyFrames
 ) {
     if (bridge == NULL
-        || bridge->renderRuntime == NULL
         || taps == NULL
         || bridge->graph.programFIREnabled
         || bridge->graph.programLayout.channelCount == 0u) {
@@ -314,26 +307,11 @@ static inline bool N60LiveNChannelBridgeConfigureProgramFIR(
     };
     if (!N60ProgramFIRProgramInfoIsValid(info)) return false;
 
-    const N60LiveNChannelRenderGraph previousGraph =
-        bridge->graph;
-    N60LiveNChannelRenderGraph candidateGraph =
-        previousGraph;
+    // E23 K3: the unified graph renders the program FIR; the bridge keeps only the graph state (declared latency and
+    // lane compensation) that the control plane reads.
+    N60LiveNChannelRenderGraph candidateGraph = bridge->graph;
     if (!N60LiveNChannelRenderGraphSetProgramFIRInfo(
-            &candidateGraph, info, true)
-        || !N60LiveNChannelRenderRuntimeConfigureProgramFIR(
-            bridge->renderRuntime,
-            &candidateGraph,
-            taps)
-        || !N60LiveNChannelRenderRuntimePrepare(
-            bridge->renderRuntime,
-            &candidateGraph)) {
-        N60LiveNChannelRenderRuntimeClearProgramFIR(
-            bridge->renderRuntime
-        );
-        (void)N60LiveNChannelRenderRuntimePrepare(
-            bridge->renderRuntime,
-            &previousGraph
-        );
+            &candidateGraph, info, true)) {
         return false;
     }
 
@@ -384,7 +362,6 @@ static inline void N60LiveNChannelBridgeDestroy(
     if (bridge == NULL) return;
     N60ProgramTransportDestroy(bridge->transport);
     N60AdaptiveSRCDestroy(bridge->adaptiveSRC);
-    N60LiveNChannelRenderRuntimeDestroy(bridge->renderRuntime);
     N60MIMOTreatmentLiveIntegrationDestroy(bridge->roomTreatment);
     free(bridge->adaptiveCaptureScratch);
     free(bridge->adaptiveOutputScratch);
@@ -395,7 +372,6 @@ static inline void N60LiveNChannelBridgeDestroy(
     bridge->graphScratch = NULL;
     bridge->unifiedGraph = NULL;
     bridge->transport = NULL;
-    bridge->renderRuntime = NULL;
     bridge->roomTreatment = NULL;
     free(bridge);
 }
@@ -405,9 +381,7 @@ static inline bool N60LiveNChannelBridgeReset(
     N60LiveNChannelBridge * _Nonnull bridge
 ) {
     if (bridge == NULL
-        || bridge->transport == NULL
-        || bridge->renderRuntime == NULL
-        || !N60LiveNChannelRenderRuntimePrepare(bridge->renderRuntime, &bridge->graph)) {
+        || bridge->transport == NULL) {
         return false;
     }
     N60ProgramTransportReset(bridge->transport);
@@ -969,7 +943,6 @@ static inline OSStatus N60LiveNChannelOutputIOProc(
     N60LiveNChannelBridge *bridge = (N60LiveNChannelBridge *)inClientData;
     if (bridge == NULL
         || bridge->transport == NULL
-        || bridge->renderRuntime == NULL
         || outOutputData == NULL) {
         return noErr;
     }
