@@ -731,7 +731,12 @@ final class ApplicationPreferences: ObservableObject {
             coverSystemVolumePopup: coverSystemVolumePopup,
             resumeProcessingOnOpen: defaults.bool(forKey: Key.resumeProcessingOnOpen),
             abComparisonEnabled: defaults.bool(forKey: PreferenceKeys.abComparisonEnabled),
-            vuMetersEnabled: defaults.object(forKey: PreferenceKeys.vuMetersEnabled) as? Bool ?? true
+            vuMetersEnabled: defaults.object(forKey: PreferenceKeys.vuMetersEnabled) as? Bool ?? true,
+            hotkeys: defaults.data(forKey: PreferenceKeys.Automation.hotkeys).flatMap {
+                try? JSONDecoder().decode([String: HotkeyBinding].self, from: $0)
+            },
+            localAPIEnabled: defaults.bool(forKey: PreferenceKeys.Automation.localAPIEnabled),
+            localAPILANEnabled: defaults.bool(forKey: PreferenceKeys.Automation.localAPILANEnabled)
         )
     }
 
@@ -747,6 +752,7 @@ final class ApplicationPreferences: ObservableObject {
         coverSystemVolumePopup = false
         showMediaKeyIndicator = true
         for key in SettingsPreferenceKeys.keys { defaults.removeObject(forKey: key) }
+        NotificationCenter.default.post(name: .automationPreferencesDidChange, object: nil)
     }
 
     /// Restores only portable app-owned preferences. macOS permission grants
@@ -780,6 +786,12 @@ final class ApplicationPreferences: ObservableObject {
         if let resume = snapshot.resumeProcessingOnOpen { defaults.set(resume, forKey: Key.resumeProcessingOnOpen) }
         if let ab = snapshot.abComparisonEnabled { defaults.set(ab, forKey: PreferenceKeys.abComparisonEnabled) }
         if let vu = snapshot.vuMetersEnabled { defaults.set(vu, forKey: PreferenceKeys.vuMetersEnabled) }
+        if let hotkeys = snapshot.hotkeys {
+            defaults.set(try? JSONEncoder().encode(hotkeys), forKey: PreferenceKeys.Automation.hotkeys)
+        }
+        if let api = snapshot.localAPIEnabled { defaults.set(api, forKey: PreferenceKeys.Automation.localAPIEnabled) }
+        if let lan = snapshot.localAPILANEnabled { defaults.set(lan, forKey: PreferenceKeys.Automation.localAPILANEnabled) }
+        NotificationCenter.default.post(name: .automationPreferencesDidChange, object: nil)
     }
 
     private func applyAppearance() {

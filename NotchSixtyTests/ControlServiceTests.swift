@@ -280,12 +280,16 @@ final class ControlServiceTests: XCTestCase {
             let (product, engine, service) = try realProduct(rate: rate)
             let systemID = product.profiles.saveCurrentSystemProfile(named: "Desk \(rate)")
             let presetID = product.profiles.saveCurrentContentPreset(named: "Warm \(rate)")
+            let lifecycleBefore = engine.lifecycleState
 
             var result = await service.perform(.selectSystem(systemID))
             XCTAssertEqual(result, .done, "\(rate)")
             result = await service.perform(.selectPreset(presetID))
             XCTAssertEqual(result, .done, "\(rate)")
             XCTAssertEqual(engine.routeConfiguration.selectedOutputUID, "desk", "\(rate)")
+            // The transport is native-rate with no converter: a switch is a profile change, never a start, stop or
+            // reconfiguration, so the lifecycle and the device rate cannot move (E16 G1; the running-graph check is E22).
+            XCTAssertEqual(engine.lifecycleState, lifecycleBefore, "\(rate)")
             XCTAssertEqual(engine.outputDevices.first { $0.uid == "desk" }?.nominalSampleRate, rate)
             guard case .status(let snapshot) = await service.perform(.readStatus) else { return XCTFail("status") }
             XCTAssertEqual(snapshot.system?.id, systemID)
@@ -412,10 +416,10 @@ final class ControlServiceTests: XCTestCase {
 
     // MARK: Flags and remote panel
 
-    func testFlagsAreRegisteredDarkAndNoAppShortcutsProviderExistsYet() {
+    func testFlagsAreRegisteredAndGraduated() {
         for flag in [FeatureFlag.automation, .localAPI] {
             XCTAssertTrue(FeatureFlag.all.contains(flag))
-            XCTAssertFalse(flag.resolvedDefault)
+            XCTAssertTrue(flag.resolvedDefault)
             XCTAssertEqual(flag.epic, "E16")
         }
         XCTAssertEqual(MenuBarRemoteModel.automationControls(automationOn: false), [])
@@ -429,7 +433,8 @@ final class ControlServiceTests: XCTestCase {
         func hosted(on: Bool) -> HostedPage {
             let flags = FeatureFlags(
                 policy: .launchArgumentOnly,
-                arguments: on ? ["-NotchSixtyFeatures", FeatureFlag.automation.id] : [], environment: [:])
+                arguments: ["-NotchSixtyFeatures", on ? FeatureFlag.automation.id : "-\(FeatureFlag.automation.id)"],
+                environment: [:])
             return HostedPage(ProductionRemotePanel(product: product, flags: flags), size: CGSize(width: 300, height: 1_000))
         }
         let off = hosted(on: false)

@@ -16,8 +16,8 @@ final class LocalAPIController: ObservableObject {
         case failed(String)
     }
 
-    static let enabledKey = "localAPIEnabled"
-    static let lanEnabledKey = "localAPILANEnabled"
+    static let enabledKey = PreferenceKeys.Automation.localAPIEnabled
+    static let lanEnabledKey = PreferenceKeys.Automation.localAPILANEnabled
 
     enum LANStatus: Equatable {
         case off
@@ -56,6 +56,7 @@ final class LocalAPIController: ObservableObject {
     private var material: LocalAPICertificateMaterial?
     private var startTask: Task<Void, Never>?
     private var terminateObserver: AnyCancellable?
+    private var restoreObserver: AnyCancellable?
 
     init(
         service: ControlService,
@@ -80,6 +81,21 @@ final class LocalAPIController: ObservableObject {
         self.isLANEnabled = defaults.bool(forKey: Self.lanEnabledKey)
         self.certificates = LocalAPICertificateManager(store: certificateStore, clock: clock)
         self.hostName = hostName
+        restoreObserver = NotificationCenter.default.publisher(for: .automationPreferencesDidChange)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.reloadFromDefaults() } }
+    }
+
+    /// E16 S6 (G10, G13): a backup restore or "Restore default settings" changed the stored switches; follow them. A
+    /// listener that is running stops when its switch is now off; one that is off starts only if its switch is on.
+    func reloadFromDefaults() {
+        let api = defaults.bool(forKey: Self.enabledKey)
+        let lan = defaults.bool(forKey: Self.lanEnabledKey)
+        let apiChanged = api != isEnabled
+        let lanChanged = lan != isLANEnabled
+        isEnabled = api
+        isLANEnabled = lan
+        if apiChanged { applySwitch() }
+        if lanChanged || apiChanged { applyLAN() }
     }
 
     var isAvailable: Bool { flags().isEnabled(.localAPI) }

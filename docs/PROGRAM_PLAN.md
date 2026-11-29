@@ -554,9 +554,9 @@ Plan: `docs/epics/E15.md` (awaiting owner approval; flag `e15.follow-output`).
 
 Plan: `docs/epics/E16.md` (slices S1–S6, flags `e16.automation` and `e16.local-api`; Q1–Q6 answered by the owner, 25 Nov 2026). Two tiers (owner, 11 Nov 2026):
 
-- [ ] Tier 1, App Intents and Shortcuts for profile, volume, mute, bypass and correction on/off, and starting a Quiet Zone session (always subject to the arm; an intent never arms anything by itself)
-- [ ] Tier 1, global hotkeys, media-key volume for DACs without hardware volume, and richer menu-bar quick controls
-- [ ] Tier 2, local authenticated REST/websocket API, off by default
+- [x] Tier 1, App Intents and Shortcuts for profile, volume, mute, bypass and correction on/off, and starting a Quiet Zone session (always subject to the arm; an intent never arms anything by itself)
+- [x] Tier 1, global hotkeys, media-key volume for DACs without hardware volume, and richer menu-bar quick controls
+- [x] Tier 2, local authenticated REST/websocket API, off by default (E16 S6 graduated `e16.automation` and `e16.local-api`, 29 Nov 2026; the API switch stays off)
 - [x] Tier 1, `e16/control-centre-widget` (owner, 17 Nov 2026; needs-owner: new widget extension target and shared-state entitlement): a Control Centre control and a desktop widget for profile, volume, mute and correction on/off, built on the App Intents above; never arms anything and offers no Quiet Zone or MIMO start. MIDI and OSC control are not planned (the local API covers integrations)
 
 Owner decision, 11 Nov 2026: the iPhone parts leave E16. The iPhone remote and iPhone as a
@@ -749,6 +749,7 @@ Owner decision, 17 Nov 2026 (pass-or-fail rule; whole-app review): every check h
 - [ ] Run E4 S11 (owner, 1 Nov 2026: moved here from the E4 execution order): repeat S8 on the unified E6 graph, then fill the placeholder reduction table in `docs/ANC_QUALIFICATION.md` §4.1 from the S31 reviewer-kit noise files
 - [ ] E4 S26a: ear-microphone check of the virtual-microphone design with a real head at the eight rates (E4 S26a wiring), including the adaptive worker holding the ear reduction as the noise drifts and the other-seat limit (G18)
 - [ ] E36 bench B1 to B10 and interop test with both repositories (E36 X2-G2, X2-G4, X2-G5, X3-G4, G7, G11, G18, G19, G23, G25): with a signed driver install on the owner's Mac, run the list in `docs/epics/E36.md` Bench checks (no capture indicator, install and removal, all rates, clock, sleep and unplug, force-quit, lip sync, sandboxed build, tap unchanged, App Review)
+- [ ] E16 bench (G1, G3, G6, G7, G9, G11, G12; S6, 29 Nov 2026): run the list in `docs/epics/E16.md` Bench checks on a signed sandboxed Release build, including no sample-rate conversion added by a system or preset switch on a running engine at the eight rates, the Playback System picker in the 300 pt remote, and the listener's idle CPU under 0.1 percent
 - [ ] Run the remaining bench checks at every rate from 44.1 to 384 kHz
 - [ ] E12 S16 and S18 bench (owner, 16 Nov 2026): a 2.1 profile migrated from the older crossover cards sounds the same and one trim is nudged by ear (S16); measure once on the reference room, then align and correct from that one measurement (S18)
 - [ ] E12 S17 bench (G94): Print and Save as PDF of the calibration summary in the sandboxed build, with the print entitlement

@@ -18,6 +18,14 @@ enum PreferenceKeys {
         static let interfaceMode = "application.interfaceMode"
     }
 
+    /// E16 S6 (G5, G10, G13): the automation settings that travel in the settings backup and return to their first-launch
+    /// values with "Restore default settings". The API tokens and the certificate stay in the Keychain.
+    enum Automation {
+        static let hotkeys = "automation.hotkeys"
+        static let localAPIEnabled = "localAPIEnabled"
+        static let localAPILANEnabled = "localAPILANEnabled"
+    }
+
     static let abComparisonEnabled = "toolbar.abComparisonEnabled"
     static let vuMetersEnabled = "production.vuMetersEnabled"
     /// E4 S7: measured Quiet Zone round trips, per interface, rate and buffer.
@@ -55,4 +63,10 @@ enum PreferenceKeys {
 
     /// Feature-flag overrides are stored as `feature.<flag id>`.
     static let featureFlagPrefix = "feature."
+}
+
+extension Notification.Name {
+    /// E16 S6: posted after a backup restore or "Restore default settings" changed the stored hotkeys or API switches, so
+    /// the live controllers reload them. Carries no payload.
+    static let automationPreferencesDidChange = Notification.Name("NotchSixty.automationPreferencesDidChange")
 }

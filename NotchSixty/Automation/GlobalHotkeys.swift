@@ -125,7 +125,7 @@ final class CarbonHotkeyRegistrar: GlobalHotkeyRegistering {
 
 @MainActor
 final class HotkeyController: ObservableObject {
-    static let defaultsKey = "automation.hotkeys"
+    static let defaultsKey = PreferenceKeys.Automation.hotkeys
 
     @Published private(set) var bindings: [HotkeyAction: HotkeyBinding] = [:]
     /// Why an assigned shortcut is not active (another app owns it), by action.
@@ -136,6 +136,7 @@ final class HotkeyController: ObservableObject {
     private let service: @MainActor () -> ControlService?
     private let volumeStep: @MainActor () -> MasterVolumeKeyStep
     private let isEnabled: @MainActor () -> Bool
+    private var restoreObserver: AnyCancellable?
 
     init(
         registrar: GlobalHotkeyRegistering,
@@ -149,18 +150,32 @@ final class HotkeyController: ObservableObject {
         self.service = service
         self.volumeStep = volumeStep
         self.isEnabled = isEnabled
-        if let data = defaults.data(forKey: Self.defaultsKey),
-           let stored = try? JSONDecoder().decode([String: HotkeyBinding].self, from: data) {
-            for (key, binding) in stored {
-                if let action = HotkeyAction(rawValue: key) { bindings[action] = binding }
-            }
-        }
+        bindings = Self.storedBindings(defaults)
+        restoreObserver = NotificationCenter.default.publisher(for: .automationPreferencesDidChange)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.reloadFromDefaults() } }
         registrar.onPress = { [weak self] id in
             MainActor.assumeIsolated {
                 guard let self, let action = HotkeyAction.allCases.first(where: { Self.hotkeyID($0) == id }) else { return }
                 Task { await self.dispatch(action) }
             }
         }
+        refreshRegistrations()
+    }
+
+    private static func storedBindings(_ defaults: UserDefaults) -> [HotkeyAction: HotkeyBinding] {
+        var result: [HotkeyAction: HotkeyBinding] = [:]
+        if let data = defaults.data(forKey: defaultsKey),
+           let stored = try? JSONDecoder().decode([String: HotkeyBinding].self, from: data) {
+            for (key, binding) in stored {
+                if let action = HotkeyAction(rawValue: key) { result[action] = binding }
+            }
+        }
+        return result
+    }
+
+    /// E16 S6 (G5): a backup restore or "Restore default settings" changed the stored shortcuts; take them up and register.
+    func reloadFromDefaults() {
+        bindings = Self.storedBindings(defaults)
         refreshRegistrations()
     }
 

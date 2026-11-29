@@ -176,6 +176,15 @@ struct ProductionSettingsView: View {
     private var generalSettings: some View {
         ScrollView {
             GlassEffectContainer(spacing: DesignSpacing.l.pt) {
+                singleListCards
+            }
+            .padding(DesignSpacing.l.pt)
+        }
+    }
+
+    /// The cards of the single list. Internal so the layout test can host them without the scroll view (E16 S6).
+    @ViewBuilder
+    var singleListCards: some View {
                 VStack(alignment: .leading, spacing: DesignSpacing.l.pt) {
                     aboutCard
                     appearanceCard
@@ -185,6 +194,7 @@ struct ProductionSettingsView: View {
                     followOutputCard
                     schedulesCard
                     startupCard
+                    automationCards
                     permissionsCard
                     backupCard
                     developerToolsCard
@@ -199,9 +209,6 @@ struct ProductionSettingsView: View {
 
                     supportCard
                 }
-            }
-            .padding(DesignSpacing.l.pt)
-        }
     }
 
     /// E12 S23: five tabs. Each tab is a scrolling page of cards.
@@ -250,12 +257,7 @@ struct ProductionSettingsView: View {
                     case .volume:
                         volumeCard
                     case .shortcuts:
-                        if let hotkeys = product.hotkeys, let volumeKeys = product.volumeKeys {
-                            ShortcutsSettingsView(hotkeys: hotkeys, volumeKeys: volumeKeys, preferences: preferences)
-                        }
-                        if featureFlags.isEnabled(.localAPI), let api = AutomationRuntime.shared.localAPI {
-                            LocalAPISettingsView(controller: api)
-                        }
+                        automationCards
                     case .privacy:
                         permissionsCard
                     case .data:
@@ -272,6 +274,18 @@ struct ProductionSettingsView: View {
                         )
                     }
                 }
+    }
+
+    /// E16 S6 (G5, G10): the Keyboard Shortcuts, Media Keys and Local API cards. They sit in the Shortcuts tab and, with
+    /// `e12.settings-page` off, in the single list, so every path to Settings reaches them.
+    @ViewBuilder
+    var automationCards: some View {
+        if featureFlags.isEnabled(.automation), let hotkeys = product.hotkeys, let volumeKeys = product.volumeKeys {
+            ShortcutsSettingsView(hotkeys: hotkeys, volumeKeys: volumeKeys, preferences: preferences)
+        }
+        if featureFlags.isEnabled(.localAPI), let api = AutomationRuntime.shared.localAPI {
+            LocalAPISettingsView(controller: api)
+        }
     }
 
     private var displaysCard: some View {

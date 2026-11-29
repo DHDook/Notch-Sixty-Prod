@@ -2,9 +2,8 @@ import AppIntents
 import Foundation
 
 // E16 S1 (behind `e16.automation`): App Intents for Shortcuts. Compiled into every build (App Intents metadata is static)
-// and each one refuses with "Not available in this build." while the flag is off. There is no `AppShortcutsProvider`
-// until S6, so no Spotlight or Siri phrase shows before graduation. Every intent goes through `ControlService`; none
-// arms live treatment or selects an output.
+// and each one refuses with "Not available in this build." while the flag is off. S6 adds `NotchSixtyShortcuts`, the
+// Spotlight and Siri phrases. Every intent goes through `ControlService`; none arms live treatment or selects an output.
 
 struct ControlIntentError: Error, CustomLocalizedStringResourceConvertible {
     let message: String
@@ -198,5 +197,36 @@ enum ControlStatusText {
         parts.append("room correction \(s.roomCorrection ? "on" : "off")")
         parts.append("Quiet Zone \(s.quietZoneStatus.lowercased())")
         return parts.joined(separator: ", ") + "."
+    }
+}
+
+/// E16 S6: the phrases Spotlight and Siri offer. Each runs an intent above, so each refuses while `e16.automation` is
+/// off. No phrase arms Quiet Zone or MIMO or selects an output.
+struct NotchSixtyShortcuts: AppShortcutsProvider {
+    static var appShortcuts: [AppShortcut] {
+        AppShortcut(
+            intent: GetStatusIntent(),
+            phrases: ["Get \(.applicationName) status", "What is \(.applicationName) doing"],
+            shortTitle: "Status", systemImageName: "info.circle")
+        AppShortcut(
+            intent: SelectPresetIntent(),
+            phrases: ["Select \(\.$preset) in \(.applicationName)", "Switch \(.applicationName) to \(\.$preset)"],
+            shortTitle: "Select Preset", systemImageName: "slider.horizontal.3")
+        AppShortcut(
+            intent: SetVolumeIntent(),
+            phrases: ["Set \(.applicationName) volume"],
+            shortTitle: "Set Volume", systemImageName: "speaker.wave.2")
+        AppShortcut(
+            intent: SetMuteIntent(),
+            phrases: ["Mute \(.applicationName)"],
+            shortTitle: "Mute", systemImageName: "speaker.slash")
+        AppShortcut(
+            intent: SetBypassIntent(),
+            phrases: ["Bypass \(.applicationName)"],
+            shortTitle: "Bypass", systemImageName: "arrow.uturn.right")
+        AppShortcut(
+            intent: SetRoomCorrectionIntent(),
+            phrases: ["Turn on room correction in \(.applicationName)"],
+            shortTitle: "Room Correction", systemImageName: "waveform.path.ecg")
     }
 }

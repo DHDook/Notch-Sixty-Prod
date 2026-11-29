@@ -18,6 +18,11 @@ struct NotchSixtyBackupPreferences: Codable, Equatable, Sendable {
     var resumeProcessingOnOpen: Bool? = nil
     var abComparisonEnabled: Bool? = nil
     var vuMetersEnabled: Bool? = nil
+    /// E16 S6: the recorded hotkeys (action name to binding) and the two Local API switches. Optional so older backups
+    /// still decode; a missing value leaves the current setting alone. Tokens and the certificate are not exported.
+    var hotkeys: [String: HotkeyBinding]? = nil
+    var localAPIEnabled: Bool? = nil
+    var localAPILANEnabled: Bool? = nil
 
     func validate() throws {
         guard schemaVersion == Self.currentSchemaVersion,
