@@ -49,7 +49,7 @@ final class DashboardStatusPageTests: XCTestCase {
     }
 
     func testCardTextIsPlainAndNeverMentionsFramesOrHardwareGates() {
-        let states: [DashboardAcoustics] = [.faulted, .active(sources: 4), .transitioning(percent: 40), .ready, .staged, .notSetUp]
+        let states: [DashboardAcoustics] = [.faulted, .active(sources: 4), .transitioning(percent: 40), .ready, .notSetUp]
         for state in states {
             let line = DashboardModel.acousticsLine(state).lowercased()
             XCTAssertFalse(line.contains("frames"), line)

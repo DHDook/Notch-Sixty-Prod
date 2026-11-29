@@ -138,7 +138,7 @@ final class WideSessionAnalysisTests: XCTestCase {
             ProductionTransportMeterSnapshot(
                 kind: kind, displayName: "x", programLayoutName: "x", sampleRate: 48_000, latencyFrames: 0, meteringEnabled: true,
                 programChannels: program, physicalOutputs: outputs, inputTruePeakLinear: nil, outputTruePeakLinear: nil,
-                roomTreatment: nil, renderFailures: 0, outputWriteFailures: 0)
+                renderFailures: 0, outputWriteFailures: 0)
         }
         XCTAssertEqual(AnalysisViewOptions(transport: nil).views.map(\.title), ["Stereo", "Left", "Right", "Mid", "Side"])
         let wide = AnalysisViewOptions(transport: snapshot(
@@ -468,7 +468,7 @@ final class WideSessionAnalysisTests: XCTestCase {
         let transport = ProductionTransportMeterSnapshot(
             kind: .semanticSpeakers, displayName: "", programLayoutName: "", sampleRate: 48_000, latencyFrames: 0,
             meteringEnabled: true, programChannels: [channel("program-frontLeft", "Front left", 0)], physicalOutputs: [],
-            inputTruePeakLinear: nil, outputTruePeakLinear: nil, roomTreatment: nil, renderFailures: 0, outputWriteFailures: 0)
+            inputTruePeakLinear: nil, outputTruePeakLinear: nil, renderFailures: 0, outputWriteFailures: 0)
         XCTAssertEqual(BitActivityNames.resolve(roleNames: [], transport: transport), ["Front left"])
     }
 

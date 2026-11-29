@@ -60,8 +60,8 @@ final class AcousticsStatusTests: XCTestCase {
 
     func testTheDashboardCardShowsTheLinesAndKeepsTheOldLineWithout() {
         var inputs = DashboardInputs()
-        inputs.acoustics = .staged
-        XCTAssertEqual(DashboardModel.cards(inputs).first { $0.id == "acoustics" }?.line, "Ready for the next start")
+        inputs.acoustics = .ready
+        XCTAssertEqual(DashboardModel.cards(inputs).first { $0.id == "acoustics" }?.line, "Ready, not reducing noise yet")
         var status = AcousticsStatusInputs()
         status.quietZoneArmed = true
         inputs.acousticsStatus = AcousticsStatusModel.lines(status)

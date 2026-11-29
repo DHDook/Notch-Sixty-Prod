@@ -72,7 +72,6 @@ extension AudioIOEngine {
                 physicalOutputs: physicalOutputs,
                 inputTruePeakLinear: nil,
                 outputTruePeakLinear: nil,
-                roomTreatment: nil,
                 renderFailures: raw.renderFailures,
                 outputWriteFailures: raw.outputWriteFailures
             )
@@ -103,7 +102,6 @@ extension AudioIOEngine {
                 physicalOutputs: outputs,
                 inputTruePeakLinear: raw.protection.inputTruePeakLinear,
                 outputTruePeakLinear: raw.protection.outputTruePeakLinear,
-                roomTreatment: nil,
                 renderFailures: raw.renderFailures,
                 outputWriteFailures: raw.outputWriteFailures
             )

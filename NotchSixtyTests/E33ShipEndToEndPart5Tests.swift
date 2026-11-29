@@ -211,8 +211,7 @@ final class E33ShipEndToEndPart5Tests: XCTestCase {
         let transport = ProductionTransportMeterSnapshot(
             kind: .semanticSpeakers, displayName: "5.1", programLayoutName: "5.1", sampleRate: 48_000, latencyFrames: 0,
             meteringEnabled: true, programChannels: fiveOneRoles.enumerated().map { meter($0.element, $0.offset) },
-            physicalOutputs: [], inputTruePeakLinear: nil, outputTruePeakLinear: nil, roomTreatment: nil,
-            renderFailures: 0, outputWriteFailures: 0)
+            physicalOutputs: [], inputTruePeakLinear: nil, outputTruePeakLinear: nil, renderFailures: 0, outputWriteFailures: 0)
         let options = AnalysisViewOptions(transport: transport)
         XCTAssertEqual(options.kind, .wide)
         let side = try XCTUnwrap(options.views.first { $0.title == "Side Left" }, "the picker offers each speaker").view

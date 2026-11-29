@@ -154,7 +154,7 @@ final class AcousticsStatusSource: ObservableObject {
             monitorStatus: ambient.monitorStatus)
     }
 
-    func lines(roomTreatment: DashboardAcoustics) -> [AcousticsStatusLine] {
+    func lines() -> [AcousticsStatusLine] {
         guard let ambient, let quietZone else { return [] }
         var inputs = AcousticsStatusInputs()
         inputs.microphoneLost = microphone?.lostInput != nil
@@ -163,7 +163,6 @@ final class AcousticsStatusSource: ObservableObject {
         inputs.quietZoneFault = quietZone.status == .fault && quietZone.arm.isArmed
         inputs.quietZoneOffReason = quietZone.arm.latchedByEvent ? quietZone.arm.statusMessage : nil
         inputs.roomTreatmentAvailable = mimoTreatment?.isAvailable ?? true
-        inputs.roomTreatment = roomTreatment
         return AcousticsStatusModel.lines(inputs)
     }
 }
