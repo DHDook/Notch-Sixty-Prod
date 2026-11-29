@@ -124,9 +124,10 @@ final class CaptureSourceTests: XCTestCase {
         XCTAssertFalse(S.canTransition(from: .stopping, to: .waitingForInputDevice))
     }
 
-    func testFlagIsKnownAndDefaultsOff() {
+    func testFlagIsKnownAndGraduated() {
         XCTAssertTrue(FeatureFlag.all.contains(.virtualDriver))
-        XCTAssertFalse(FeatureFlag.virtualDriver.resolvedDefault)
+        XCTAssertTrue(FeatureFlag.virtualDriver.graduated)
+        XCTAssertTrue(FeatureFlag.virtualDriver.resolvedDefault, "available by default; never armed")
         XCTAssertEqual(FeatureFlag.virtualDriver.id, "e36.virtual-driver")
     }
 }

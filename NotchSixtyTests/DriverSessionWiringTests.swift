@@ -28,15 +28,22 @@ final class DriverSessionWiringTests: XCTestCase {
 
     final class FakeEngine: InputSwitchEngine {
         var running = true
+        var failed = false
         var startError: Error?
+        var opener: (() throws -> Void)?
         var log: [String] = []
         let selection: DriverCaptureSelection
         init(selection: DriverCaptureSelection) { self.selection = selection }
         var isRunningForInputSwitch: Bool { running }
-        func stopForInputSwitch() { log.append("stop"); running = false }
+        var isFailedForInputSwitch: Bool { failed }
+        func stopForInputSwitch() { log.append("stop"); running = false; failed = false }
+        /// The user's Stop (any path that ends in `AudioIOEngine.stop`).
+        func userStop() { log.append("userStop"); running = false; failed = false }
         func startForInputSwitch() throws {
+            if failed { stopForInputSwitch() }
             log.append("start:\(selection.current == nil ? "tap" : "driver")")
-            if let startError { throw startError }
+            do { try opener?() } catch { failed = true; throw error }
+            if let startError { failed = true; throw startError }
             running = true
         }
     }
@@ -220,5 +227,113 @@ final class DriverSessionWiringTests: XCTestCase {
         XCTAssertEqual(coordinator.lifecycle.state, .waitingForInputDevice)
         XCTAssertNil(selection.current)
         XCTAssertEqual(engine.log, ["stop"], "stopped for the fade, not restarted on a tap")
+    }
+
+    // MARK: S7 gaps G21 and G22
+
+    /// G21: the ring cannot be opened (the real attachment throws on a driver with no ring), the engine fails to start,
+    /// the poll keeps waiting, and a user Stop during the wait ends the retry: the engine is not started behind the user.
+    func testRingOpenFailureThenUserStopDuringTheWaitIsNotRestarted() {
+        let (coordinator, engine, selection, _, _) = makeSwitch()
+        // The session's own open: a driver with no ring published makes the real attachment throw.
+        engine.opener = { [weak self] in
+            guard let self else { return }
+            var token = 0
+            _ = try DriverCaptureAttachment.open(
+                self.request(Plug(), ring: nil), outputUID: "dac", outputDeviceID: 5, dacRate: 48_000, maxCallbackFrames: 512,
+                channelCount: 2, clientData: &token, captureProc: Self.captureProc, outputProc: Self.outputProc)
+        }
+        coordinator.switchTo(.virtualDriver)
+        XCTAssertEqual(coordinator.lifecycle.state, .waitingForInputDevice)
+        XCTAssertTrue(engine.failed, "a failed start leaves the engine failed")
+        coordinator.reconcile()
+        XCTAssertEqual(coordinator.lifecycle.state, .waitingForInputDevice, "still no ring: still waiting, no tap")
+        XCTAssertNotNil(selection.current)
+        let starts = engine.log.filter { $0.hasPrefix("start") }.count
+        XCTAssertGreaterThanOrEqual(starts, 2, "the poll retried")
+
+        engine.userStop()
+        engine.opener = nil
+        coordinator.reconcile()
+        XCTAssertFalse(engine.running, "the user's Stop stands: the retry does not start the engine")
+        XCTAssertEqual(engine.log.filter { $0.hasPrefix("start") }.count, starts)
+        XCTAssertEqual(coordinator.lifecycle.state, .running, "the choice stands and the next Start reads the ring")
+        XCTAssertEqual(coordinator.path, .virtualDriver)
+        XCTAssertNotNil(selection.current)
+    }
+
+    func testUserStartDuringTheWaitIsNotStartedTwice() {
+        let (coordinator, engine, _, _, _) = makeSwitch()
+        engine.startError = DriverCaptureError.open("no ring")
+        coordinator.switchTo(.virtualDriver)
+        engine.startError = nil
+        engine.userStop()
+        engine.running = true  // the user pressed Start and it worked
+        let before = engine.log
+        coordinator.reconcile()
+        XCTAssertEqual(engine.log, before)
+        XCTAssertTrue(engine.running)
+    }
+
+    /// G22: the three layouts with no protocol code are refused with their own name, in the stereo and binaural paths.
+    func testLayoutsWithNoProtocolCodeAreRefusedByName() {
+        for layout in [OutputProgramLayout.threeOne, .fiveOneTwo, .nineOneSix] {
+            XCTAssertNil(layout.driverLayout)
+            let error = DriverCaptureError.unsupportedLayout(layout.displayName)
+            XCTAssertTrue(error.localizedDescription.contains(layout.displayName))
+            XCTAssertTrue(error.localizedDescription.contains("default capture path"))
+            XCTAssertTrue(AudioInputPathPresentation.supportedLayoutsNote.contains(layout.displayName))
+        }
+        for layout in [OutputProgramLayout.stereo, .fiveOne, .sevenOne, .fiveOneFour, .sevenOneFour] {
+            XCTAssertNotNil(layout.driverLayout)
+        }
+    }
+
+    /// S7 end to end through production wiring with fakes: the Settings model's switch drives the coordinator, which stops
+    /// and restarts the engine on the ring source, takes the output over, and a vanished driver waits with no tap fallback.
+    func testSettingsSwitchReachesTheEngineAndBack() {
+        let (coordinator, engine, selection, plug, _) = makeSwitch()
+        let model = AudioInputPathModel(
+            probe: { coordinator.status }, downloadURL: nil, openURL: { _ in }, coordinator: coordinator)
+        XCTAssertEqual(model.selectedPath, .processTap)
+        XCTAssertTrue(model.status.isUsable)
+        model.select(.virtualDriver)
+        XCTAssertEqual(model.selectedPath, .virtualDriver)
+        XCTAssertEqual(engine.log, ["stop", "start:driver"])
+        XCTAssertEqual(selection.current?.plugIn, 77)
+        XCTAssertNil(model.waitingMessage)
+        plug.installed = false
+        model.refresh()
+        XCTAssertEqual(model.selectedPath, .virtualDriver, "the choice stands while the driver is gone")
+        XCTAssertNotNil(model.waitingMessage)
+        XCTAssertEqual(coordinator.lifecycle.state, .waitingForInputDevice)
+        plug.installed = true
+        model.refresh()
+        XCTAssertNil(model.waitingMessage)
+        XCTAssertEqual(coordinator.lifecycle.state, .running)
+        model.select(.processTap)
+        XCTAssertEqual(model.selectedPath, .processTap)
+        XCTAssertNil(selection.current)
+        XCTAssertEqual(engine.log.suffix(1), ["start:tap"])
+    }
+
+    /// X2-G3: the numeric Core Audio labels the driver publishes per ring index (`channelLabel` in the driver repository's
+    /// `channel_order.hpp`, copied here as data) equal the labels the app reads each layout's channels by.
+    func testAppLabelsMatchTheDriversChannelOrderTable() {
+        let l = (left: 1, right: 2, centre: 3, lfe: 4, ls: 5, rs: 6, ltf: 13, rtf: 15, lrs: 33, rrs: 34, ltr: 52, rtr: 54)
+        let bed = [l.left, l.right, l.centre, l.lfe, l.ls, l.rs]
+        let tops = [l.ltf, l.rtf, l.ltr, l.rtr]
+        let table: [VirtualDeviceLayout: [Int]] = [
+            .stereo: [l.left, l.right],
+            .surround51: bed,
+            .surround71: bed + [l.lrs, l.rrs],
+            .surround514: bed + tops,
+            .surround714: bed + [l.lrs, l.rrs] + tops,
+        ]
+        XCTAssertEqual(Set(table.keys), Set(VirtualDeviceLayout.allCases), "every layout the app has is in the driver table")
+        for (layout, expected) in table {
+            XCTAssertEqual(layout.channelLabels.map { Int($0) }, expected, "\(layout)")
+            XCTAssertEqual(layout.channelCount, expected.count)
+        }
     }
 }

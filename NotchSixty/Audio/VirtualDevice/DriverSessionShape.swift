@@ -18,9 +18,10 @@ enum DriverStereoSessionShape {
             throw DriverCaptureError.unsupportedSession("a programme taken from another device")
         }
         // By layout, not channel count: 5.1.2 also has eight channels but not the 7.1 order.
-        guard let programme = foldLayout, programme != .stereo, let layout = programme.driverLayout else {
+        guard let programme = foldLayout, programme != .stereo else {
             throw DriverCaptureError.unsupportedChannelCount(foldLayout?.roles.count ?? 0)
         }
+        guard let layout = programme.driverLayout else { throw DriverCaptureError.unsupportedLayout(programme.displayName) }
         return layout
     }
 }

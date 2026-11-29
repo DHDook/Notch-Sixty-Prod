@@ -39,7 +39,7 @@ final class DriverLayoutsAndRateFollowingTests: XCTestCase {
             XCTAssertNil(programme.driverLayout)
             XCTAssertThrowsError(try DriverStereoSessionShape.resolve(
                 programSourceUID: ProgramFoldDown.driverSourceUID, foldLayout: programme, hasAggregatePlan: false)) {
-                XCTAssertEqual($0 as? DriverCaptureError, .unsupportedChannelCount(programme.roles.count))
+                XCTAssertEqual($0 as? DriverCaptureError, .unsupportedLayout(programme.displayName))
             }
         }
     }

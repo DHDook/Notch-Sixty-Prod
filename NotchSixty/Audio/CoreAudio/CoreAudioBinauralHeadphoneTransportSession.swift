@@ -127,8 +127,9 @@ final class CoreAudioBinauralHeadphoneTransportSession {
             // The driver layout the ring carries for this program; nil on the tap path.
             let driverLayout: VirtualDeviceLayout?
             if driverRequest != nil {
-                guard let layout = VirtualDeviceLayout.layout(channelCount: programLayout.roles.count) else {
-                    throw DriverCaptureError.unsupportedChannelCount(programLayout.roles.count)
+                // By layout, not channel count: 5.1.2 has eight channels but not the 7.1 order (G22).
+                guard let layout = programLayout.driverLayout else {
+                    throw DriverCaptureError.unsupportedLayout(programLayout.displayName)
                 }
                 driverLayout = layout
             } else {

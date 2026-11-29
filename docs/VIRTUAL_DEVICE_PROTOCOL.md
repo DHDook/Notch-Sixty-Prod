@@ -40,7 +40,7 @@ Native-endian, one property call per value; `N60VirtualDeviceProtocol.h` has the
   rates up to 384 kHz, and a one-entry list pins the device to one rate.
 - `n6ly` layout: uint32 code, `N60_VD_LAYOUT_STEREO` (1, 2 channels), `_5_1` (2, 6), `_7_1` (3, 8), `_5_1_4` (4, 10),
   `_7_1_4` (5, 12).
-- Ring channel order (S3b, the driver must write it): L, R, C, LFE, Ls, Rs, then 7.1 adds Lrs, Rrs; 5.1.4 adds Ltf, Rtf, Ltr, Rtr after Rs; 7.1.4 is 7.1 then Ltf, Rtf, Ltr, Rtr. The app labels the ring's channels in this order (`VirtualDeviceLayout.channelLabels`).
+- Ring channel order, as the driver writes it (driver repository `core/include/n60vd/channel_order.hpp`, X2; checked by `testAppLabelsMatchTheDriversChannelOrderTable`). Core Audio channel labels by ring index: stereo 1, 2 (L, R); 5.1 adds 3, 4, 5, 6 (C, LFE, Ls, Rs); 7.1 adds 33, 34 (Lrs, Rrs); 5.1.4 is 5.1 then 13, 15, 52, 54 (Ltf, Rtf, Ltr, Rtr); 7.1.4 is 7.1 then 13, 15, 52, 54. Earlier wording (S3b, the driver must write it): L, R, C, LFE, Ls, Rs, then 7.1 adds Lrs, Rrs; 5.1.4 adds Ltf, Rtf, Ltr, Rtr after Rs; 7.1.4 is 7.1 then Ltf, Rtf, Ltr, Rtr. The app labels the ring's channels in this order (`VirtualDeviceLayout.channelLabels`).
 - Shared memory: POSIX shm name `<TeamID>.group.n60vd/n60vd` (app-group entitlement `$(TeamIdentifierPrefix)group.n60vd`; the app reads its own entitlement for the id).
 - `n6lt` latency (S6a): uint32 frames of added delay.
 

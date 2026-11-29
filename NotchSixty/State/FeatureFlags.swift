@@ -261,11 +261,14 @@ extension FeatureFlag {
     /// E36: the optional Notch Sixty virtual audio driver as a second input path beside the process tap (S1 adds the input-source
     /// seam and the two input lifecycle states; the Settings section, protocol and switch follow). The process tap stays the
     /// default input path and every v1 feature works without the driver. Swift only: the engine never reads it. Off: today's
-    /// session, unchanged. Graduated in E36 S7 (available, never armed); removed in the flag-cleanup phase.
+    /// session, unchanged. Graduated in E36 S7 (28 Nov 2026): the Settings section is available by default, never armed; the tap
+    /// stays the default input path and the app only detects the driver and opens its download page. `-NotchSixtyFeatures
+    /// -e36.virtual-driver` hides the section. No new code may depend on it; removed in the flag-cleanup phase.
     static let virtualDriver = FeatureFlag(
         id: "e36.virtual-driver",
         title: "Virtual audio driver input path",
-        epic: "E36"
+        epic: "E36",
+        graduated: true
     )
     /// E33 S1: Equalizer page layout (band list and two-column editor), range hint and moved-to-fit note, and the
     /// sectioned filter picker; later slices add the Dynamics and Meters changes. Graduated in E33 S11d (21 Nov 2026):
