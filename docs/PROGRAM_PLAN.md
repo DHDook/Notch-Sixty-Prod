@@ -694,7 +694,8 @@ virtual output device as a second input path beside the process tap, which stays
 signed installer live in a separate repository; the App Store build only detects it. One flag `e36.virtual-driver`,
 graduated in S7. Slices S1–S7 (app) and X1–X3 (driver repository) are listed in the epic file.
 
-- [~] S3 `e36/virtual-capture` built dark (#707; `e36.virtual-driver` stays off): ring reader and clock steering in the core, ring pump, `VirtualDeviceCaptureSource`, protocol encodings; not on the shipped UI until wiring slice S3b
+- [x] S7 `e36/ship` (needs-owner: graduates a transport flag): driver update notice, G21, G22 decided, X2-G3, placeholder download link, end-to-end test; `e36.virtual-driver` graduated (available, never armed); remaining checks in the E18 and E22 items
+- [x] S3 `e36/virtual-capture` (#707; wired in S3b): ring reader and clock steering in the core, ring pump, `VirtualDeviceCaptureSource`, protocol encodings; not on the shipped UI until wiring slice S3b
 - [x] S6b `e36/driver-layouts` (needs-owner: Core Audio transport; fold from the driver's ring for a stereo DAC, active stereo on a multichannel DAC, rate following off by default; G14 closed, G22-G23 scoped)
 - [x] X1 `driver/core` in the driver repository: built, driver PR #2 https://github.com/DHDook/Notch-Sixty-Prod-Driver/pull/2 (open, not merged); gaps G24-G26 scoped to X2
 - [x] S3b `e36/virtual-session` (needs-owner: Core Audio transport; session constructors on hardware are bench B3/B8, G19): the three sessions choose the ring source when the driver path is on, real shared-memory mapping under the app group, production steering timer; end-to-end test through the switch (G4, G10, G15, G16)
@@ -747,6 +748,7 @@ Owner decision, 17 Nov 2026 (pass-or-fail rule; whole-app review): every check h
 - [ ] Run E4 S8 (PR97 timing calibration and PR99 verification) and record results against `docs/ANC_QUALIFICATION.md`
 - [ ] Run E4 S11 (owner, 1 Nov 2026: moved here from the E4 execution order): repeat S8 on the unified E6 graph, then fill the placeholder reduction table in `docs/ANC_QUALIFICATION.md` §4.1 from the S31 reviewer-kit noise files
 - [ ] E4 S26a: ear-microphone check of the virtual-microphone design with a real head at the eight rates (E4 S26a wiring), including the adaptive worker holding the ear reduction as the noise drifts and the other-seat limit (G18)
+- [ ] E36 bench B1 to B10 and interop test with both repositories (E36 X2-G2, X2-G4, X2-G5, X3-G4, G7, G11, G18, G19, G23, G25): with a signed driver install on the owner's Mac, run the list in `docs/epics/E36.md` Bench checks (no capture indicator, install and removal, all rates, clock, sleep and unplug, force-quit, lip sync, sandboxed build, tap unchanged, App Review)
 - [ ] Run the remaining bench checks at every rate from 44.1 to 384 kHz
 - [ ] E12 S16 and S18 bench (owner, 16 Nov 2026): a 2.1 profile migrated from the older crossover cards sounds the same and one trim is nudged by ear (S16); measure once on the reference room, then align and correct from that one measurement (S18)
 - [ ] E12 S17 bench (G94): Print and Save as PDF of the calibration summary in the sandboxed build, with the print entitlement
@@ -806,7 +808,7 @@ section 11); this phase removes the flags after the E22 bench, as small per-epic
 Runs after the FC flag cleanup (owner, 11 Nov 2026).
 
 - [ ] Developer ID and App Store signing, notarisation and App Review
-- [ ] E36 driver identity (owner decision, 24 Nov 2026: moved here from E36): supply the team id, the Developer ID certificate, the notary profile and the public download location for the driver installer (E36 G2), then recheck the app group `<TeamID>.group.n60vd` (E36 G16, bench B8)
+- [ ] E36 driver identity (owner decision, 24 Nov 2026: moved here from E36; 28 Nov 2026: S7 ships a placeholder download link to the driver repository's releases page, `AudioInputPathPresentation.driverDownloadPage`, to be replaced by the official one; also E36 Q6 App Review answer and X3-G1 first signed release run): supply the team id, the Developer ID certificate, the notary profile and the public download location for the driver installer (E36 G2), then recheck the app group `<TeamID>.group.n60vd` (E36 G16, bench B8)
 - [ ] Legal and provenance review against `docs/PROVENANCE.md` and the SBOM
 - Owner decision, 17 Nov 2026 (end-state review): v1 ships in English only. The string-catalogue pass and translations are after v1 (`docs/V2_ROADMAP.md`, V2-24). The VoiceOver and keyboard accessibility pass moved to E34 S5 and S6 (owner, 17 Nov 2026)
 - [ ] Competitive blind comparison against Dirac Live Processor and Clearroom on the same system, run in the Blind Listening two-files mode on recordings made at the seat (E12 S28)

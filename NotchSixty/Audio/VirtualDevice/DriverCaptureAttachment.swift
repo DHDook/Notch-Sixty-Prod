@@ -43,12 +43,16 @@ enum DriverCaptureError: Error, LocalizedError, Equatable {
     /// The session shape cannot read the ring (a tap on another device as the programme, or a multi-device aggregate output).
     case unsupportedSession(String)
     case unsupportedChannelCount(Int)
+    /// A programme layout the protocol has no code for (3.1, 5.1.2, 9.1.6), named so the message says which.
+    case unsupportedLayout(String)
     case appGroupUnavailable
     case open(String)
 
     var errorDescription: String? {
         switch self {
         case .unsupportedSession(let what): return "The virtual audio driver cannot feed \(what)."
+        case .unsupportedLayout(let name):
+            return "The virtual audio driver cannot carry a \(name) programme. It carries stereo, 5.1, 7.1, 5.1.4 and 7.1.4; use the default capture path for \(name)."
         case .unsupportedChannelCount(let count): return "The virtual audio driver has no \(count)-channel layout."
         case .appGroupUnavailable: return "This build has no app group for the virtual audio driver."
         case .open(let message): return "The virtual audio driver ring could not be opened: \(message)"

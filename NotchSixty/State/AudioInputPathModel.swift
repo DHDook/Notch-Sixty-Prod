@@ -19,9 +19,20 @@ struct AudioInputPathPresentation: Equatable {
     let actions: [Action]
     /// The driver switch is available only when the app can take the driver path.
     let canSwitchToDriver: Bool
+    /// E36 S7: a non-blocking notice when the installed driver still works but is older than this app's current protocol.
+    /// Pure text from the version the driver reports; the app never fetches a version list (it makes no network request).
+    let updateNotice: String?
 
-    init(status: DriverStatus) {
+    init(status: DriverStatus, currentVersion: UInt32 = VirtualDeviceProtocol.currentVersion) {
         canSwitchToDriver = status.isUsable
+        switch status {
+        case .installed(let version), .inUse(let version):
+            updateNotice = version < currentVersion
+                ? "A newer driver is available (installed protocol \(version), current \(currentVersion)). The installed driver still works. Run the new installer yourself to update; Notch Sixty never updates it."
+                : nil
+        case .needsUpdate, .notInstalled, .unknownVersion, .leaseRefused:
+            updateNotice = nil
+        }
         switch status {
         case .notInstalled:
             headline = "Driver not installed"
@@ -30,7 +41,7 @@ struct AudioInputPathPresentation: Equatable {
         case .installed(let version):
             headline = "Driver installed (protocol \(version))"
             detail = "Ready. Switch below to send other apps' audio through the driver instead of the default capture path."
-            actions = [.recheck]
+            actions = version < currentVersion ? [.openDownloadPage, .recheck] : [.recheck]
         case .needsUpdate(let version):
             headline = "Driver needs an update (protocol \(version))"
             detail = "The installed driver is older than this app accepts. Download the current installer and run it; Notch Sixty never installs or updates the driver itself."
@@ -42,7 +53,7 @@ struct AudioInputPathPresentation: Equatable {
         case .inUse(let version):
             headline = "Driver in use (protocol \(version))"
             detail = "Audio is flowing through the driver."
-            actions = [.recheck]
+            actions = version < currentVersion ? [.openDownloadPage, .recheck] : [.recheck]
         case .leaseRefused(let code):
             headline = "Driver refused the connection (error \(code))"
             detail = "The driver is installed and the right version, but it did not accept this app. Check again, or reinstall the driver."
@@ -50,8 +61,18 @@ struct AudioInputPathPresentation: Equatable {
         }
     }
 
+    /// E36 S7 (G22): the programme layouts the driver carries. 3.1, 5.1.2 and 9.1.6 have no protocol code (decided: they stay
+    /// on the tap path; a new code would need a driver protocol bump for layouts almost nothing sends).
+    static let supportedLayoutsNote =
+        "The driver carries stereo, 5.1, 7.1, 5.1.4 and 7.1.4 programmes. 3.1, 5.1.2 and 9.1.6 are not supported on the driver path; use the default capture path for them."
+
     static let crashWarning =
         "If Notch Sixty stops unexpectedly while the driver path is on, macOS goes back to a real output within a few seconds and plays it unprocessed. With active speakers (no passive crossover) that can be very loud or unbalanced, so turn the volume down before using the driver path."
+
+    /// E36 S7 placeholder (owner, 28 Nov 2026): the driver repository's releases page. The repository may be private, so the
+    /// link works only for the owner until the official public download location exists (E18 replaces this constant). The
+    /// app only opens the page in the browser; it never downloads, installs or runs the installer.
+    static let driverDownloadPage = URL(string: "https://github.com/DHDook/Notch-Sixty-Prod-Driver/releases")
 
     static let sheetTitle = "Set up the virtual audio driver"
     static let sheetBody =
@@ -184,7 +205,7 @@ final class AudioInputPathModel: ObservableObject {
             driver: driver, output: CoreAudioSystemOutputController(), store: UserDefaultsPreviousOutputStore(),
             hooks: switcher.hooks, latency: DriverLatencyReporter(access: access), latencySource: latencySource)
         let model = AudioInputPathModel(
-            probe: { driver.refresh() }, downloadURL: nil, openURL: openURL, coordinator: coordinator)
+            probe: { driver.refresh() }, downloadURL: AudioInputPathPresentation.driverDownloadPage, openURL: openURL, coordinator: coordinator)
         model.engineSwitcher = switcher
         let follower = DriverRateFollower(
             store: UserDefaultsRateFollowingStore(),

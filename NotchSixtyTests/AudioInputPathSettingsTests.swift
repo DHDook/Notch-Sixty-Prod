@@ -30,6 +30,35 @@ final class AudioInputPathSettingsTests: XCTestCase {
         }
     }
 
+    /// E36 S7: a driver that still works but is older than the app's current protocol shows a notice with the download action.
+    func testUpdateNoticeForAnOlderButUsableDriver() {
+        let current: UInt32 = 3
+        for status in [DriverStatus.installed(version: 2), .inUse(version: 1)] {
+            let p = AudioInputPathPresentation(status: status, currentVersion: current)
+            XCTAssertNotNil(p.updateNotice, "\(status)")
+            XCTAssertTrue(p.canSwitchToDriver, "the notice never blocks a working driver")
+            XCTAssertTrue(p.actions.contains(.openDownloadPage))
+            XCTAssertTrue(p.updateNotice?.contains("never updates it") == true)
+        }
+        for status in [DriverStatus.installed(version: 3), .inUse(version: 3), .notInstalled, .needsUpdate(version: 1),
+                       .unknownVersion(9), .leaseRefused(-1)] {
+            XCTAssertNil(AudioInputPathPresentation(status: status, currentVersion: current).updateNotice, "\(status)")
+        }
+        // Today the app speaks one version, so the shipped build shows no notice for its own driver.
+        XCTAssertNil(AudioInputPathPresentation(status: .installed(version: VirtualDeviceProtocol.currentVersion)).updateNotice)
+    }
+
+    /// E36 S7: the production model links the driver repository's releases page (a placeholder until E18), opens only that
+    /// page, and ships with the tap as the selected path.
+    func testProductionModelOpensThePlaceholderDownloadPageAndKeepsTheTap() {
+        var opened: [URL] = []
+        let m = AudioInputPathModel.production(openURL: { opened.append($0) })
+        XCTAssertTrue(m.canOpenDownloadPage)
+        XCTAssertEqual(m.selectedPath, .processTap, "graduated means available, never switched on")
+        m.openDownloadPage()
+        XCTAssertEqual(opened.map(\.absoluteString), ["https://github.com/DHDook/Notch-Sixty-Prod-Driver/releases"])
+    }
+
     func testSwitchRefusedWhenDriverUnusable() {
         var switched: [AudioInputPath] = []
         let m = model(.notInstalled, switched: { switched.append($0) })
