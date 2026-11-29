@@ -192,7 +192,10 @@ final class GraphStereoRig {
             programs: { kind, generation in
                 retained.first { $0.kind == kind && $0.program.generation == generation }?.program
             },
-            alignment: alignment)
+            alignment: alignment,
+            // The rig's tests exercise the non-uniform FIR engine (`e9.long-fir`, graduated). Pin it so the nightly
+            // flags-off run does not drop the rig to the 32,768-tap uniform engine and refuse long programs.
+            firScheme: UnifiedGraphFIRScheme.nonUniform)
         switch result {
         case .failure(let reason):
             lastRefusal = reason
