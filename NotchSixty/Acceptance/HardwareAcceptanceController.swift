@@ -46,8 +46,12 @@ final class HardwareAcceptanceController: ObservableObject {
     func setPageOpen(_ open: Bool) { pageOpen = open }
 
     init(store: HardwareAcceptanceCampaignStore =
-        HardwareAcceptanceCampaignStore()) {
+            HardwareAcceptanceCampaignStore(),
+         catalogueLoader: @escaping () throws -> BenchCheckCatalogue = {
+             try BenchCheckCatalogue.loadBundled()
+         }) {
         self.store = store
+        self.catalogueLoader = catalogueLoader
     }
 
     func prepareForUse() {
@@ -168,6 +172,37 @@ final class HardwareAcceptanceController: ObservableObject {
         campaign = updated
         evaluation = try updated.evaluate()
         errorDescription = nil
+    }
+
+    /// E22 S0a: the catalogue of bench checks, loaded once. Nil with `catalogueError` set when the resource is bad.
+    private(set) lazy var catalogue: BenchCheckCatalogue? = {
+        do {
+            let value = try catalogueLoader()
+            catalogueError = nil
+            return value
+        } catch {
+            catalogueError = error.localizedDescription
+            return nil
+        }
+    }()
+    private(set) var catalogueError: String?
+    private let catalogueLoader: () throws -> BenchCheckCatalogue
+
+    /// Records a catalogue check result in the open campaign. Refused when the limit is not met for a pass.
+    func recordCheckResult(_ result: BenchCheckResult) throws {
+        guard let current = campaign else {
+            throw HardwareAcceptanceWorkflowError.campaignRequired
+        }
+        guard let catalogue else { throw BenchCheckRecordingError.unknownCheck }
+        try catalogue.checkRecording(result)
+        let updated = try store.append(result, to: current.identity.id)
+        campaign = updated
+        evaluation = try updated.evaluate()
+        errorDescription = nil
+    }
+
+    func checkStatus(_ check: BenchCheck) -> BenchCheckStatus {
+        catalogue?.status(of: check, in: campaign?.checkResults ?? []) ?? .missing
     }
 
     func status(

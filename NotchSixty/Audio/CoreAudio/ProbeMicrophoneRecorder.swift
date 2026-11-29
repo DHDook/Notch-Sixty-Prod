@@ -13,6 +13,8 @@ final class ProbeMicrophoneRecorder: ProbeMicrophoneRecording {
     private var timer: DispatchSourceTimer?
     private let queue = DispatchQueue(label: "notchsixty.probe.recorder", qos: .userInitiated)
     private let store = Store()
+    private var overrunAtBegin: UInt64 = 0
+    private(set) var overrunFrames: UInt64 = 0
 
     private final class Store: @unchecked Sendable {
         private let lock = NSLock()
@@ -54,6 +56,8 @@ final class ProbeMicrophoneRecorder: ProbeMicrophoneRecording {
 
     func begin() throws {
         ring.reset()
+        overrunAtBegin = ring.overrunFrames
+        overrunFrames = 0
         _ = store.take()
         guard let context else { throw MeasurementInputMonitorError.allocationFailed }
         var status = AudioDeviceCreateIOProcID(deviceID, N60MeasurementMonitorIOProc, UnsafeMutableRawPointer(context), &ioProc)
@@ -82,6 +86,8 @@ final class ProbeMicrophoneRecorder: ProbeMicrophoneRecording {
         timer = nil
         queue.sync {}
         store.append(ring.pop(maximum: ring.availableFrames))
+        let total = ring.overrunFrames
+        overrunFrames = total >= overrunAtBegin ? total - overrunAtBegin : total
         return store.take()
     }
 }

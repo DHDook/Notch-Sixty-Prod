@@ -99,6 +99,7 @@ FC phase's per-epic PR (`docs/epics/FC.md`) unless stated.
 | `e20.multirate` | E20 | graduated, no reader (S7 and S8 skipped) | 13 Nov 2026 (ship) | FC (E20) |
 | `e21.core-designers` | E21 | dark; S5: room-response analysis and program spectrum read it | S14 | FC (E21) |
 | `e21.core-designers` | E21 | planned | none | FC (E21) |
+| `e22.bench-kit` | E22 | dark; S0a: bench check catalogue, result recording and campaign export in the Hardware Acceptance workspace | S13 | FC (E22) |
 | `e36.virtual-driver` | E36 | dark; S1: input-source seam and two lifecycle states, no reader of the flag yet | S7 | FC (E36) |
 | `e33.page-enhancements` | E33 | graduated (S11d, 21 Nov 2026): every E33 page, engine-publish and Swift reader | S11d | FC (E33) |
 | `e32.dynamics-sound` | E32 | graduated | 21 Nov 2026 (S6) | FC (E32) |
@@ -192,6 +193,7 @@ E22; the software part graduates.
 | `e12.active-acoustics-page` | E12 | Off by default. Active Acoustics page: S19 one Quiet Zone card (setup list, where to quiet, Arm and Feed-forward switches, Ready or Not ready, Advanced disclosure), then S20-S22. Off: the page is as it is today. Never arms anything. Removed in FC (E12) |
 | `e34.design-language` | E34 | On by default (graduated, E34 S7; `-NotchSixtyFeatures -e34.design-language` switches it off). The app-wide design language: macOS 27 Liquid Glass rules (`docs/DESIGN_LANGUAGE.md`), the shared values and components, sidebar groups, states, dialogs, menus and accessibility settings. Off: today's look. Removed in FC (E34) |
 | `e21.core-designers` | E21 | Off by default. Room-measurement analysis (direct arrival, window, response grid) and the EQ program analyser's spectrum bands run in the portable core instead of Swift and vDSP; later E21 slices add the designers. Off: the Swift path. Removed in FC (E21) |
+| `e22.bench-kit` | E22 | Off by default. The Hardware Acceptance workspace lists the bench check catalogue (`BenchCheckCatalogue.json`) beside H01-H08, filters it by hardware class and slice, records results and exports the campaign JSON. Needs the developer tools. Off: H01-H08 only. Removed in FC (E22) |
 | `e36.virtual-driver` | E36 | Off by default. The optional virtual audio driver as a second input path beside the process tap. S1 adds only the input-source seam (`CaptureSource`, `HALPropertyStore`) and the `switchingInput` and `waitingForInputDevice` lifecycle states; no user-visible change yet. The process tap stays the default and the app works without the driver. Off: today's sessions. Removed in FC (E36) |
 
 ## Developer menu in release builds (E12 S23)
