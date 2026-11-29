@@ -74,10 +74,26 @@ extension AudioIOEngine: MIMOTreatmentHost {
     }
 
     func issueTreatmentPermit(
-        verification: MIMOTreatmentVerificationResult?, acceptance: MIMORoomTreatmentHardwareAcceptance?
+        verification: MIMOTreatmentVerificationResult?, acceptance: MIMORoomTreatmentHardwareAcceptance?,
+        selfQualification: MIMOTreatmentSelfQualificationEvidence?
     ) -> Result<MIMOGraphTreatment.Permit, MIMOTreatmentPermitRefusal> {
         refreshMIMOVideoLatencyInput()
-        return issueMIMOTreatmentPermit(verification: verification, acceptance: acceptance)
+        return issueMIMOTreatmentPermit(verification: verification, acceptance: acceptance, selfQualification: selfQualification)
+    }
+
+    func issueTreatmentProbeTicket(
+        evidence: MIMOTreatmentSelfQualificationEvidence
+    ) -> Result<MIMOTreatmentProbeTicket, MIMOTreatmentProbeRefusal> {
+        refreshMIMOVideoLatencyInput()
+        return issueMIMOProbeTicket(evidence: evidence)
+    }
+
+    func restoreTreatmentPermit(
+        _ record: MIMOTreatmentPersistedPermit, evidence: MIMOTreatmentSelfQualificationEvidence?
+    ) -> MIMOTreatmentPermitRestore {
+        refreshMIMOVideoLatencyInput()
+        return mimoGraphTreatment.restorePersistedPermit(
+            record, context: mimoTreatmentContext(), videoLatency: mimoVideoLatencyInput, evidence: evidence)
     }
 
     func requestTreatmentArm() async throws {

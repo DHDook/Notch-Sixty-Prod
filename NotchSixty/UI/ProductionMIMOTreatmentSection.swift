@@ -14,6 +14,11 @@ struct ProductionMIMOTreatmentSection: View {
             designCard
             if !controller.seatDecays.isEmpty { decayCard }
             if !controller.readout.isEmpty { readoutCard }
+            if let flow = controller.selfQualificationFlow, flow.isAvailable { ProductionSelfQualificationCard(flow: flow) }
+            if let note = controller.permitRestoreNote {
+                Label(note, systemImage: "info.circle").font(DesignType.caption.font).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             armCard
         }
         .task {

@@ -20,6 +20,8 @@ struct MIMOTreatmentDesignRecord: Sendable {
     var supportHighHz: [Double]
     var predictedDecay: MIMOTreatmentVerificationResult?
     var predictedSpatial: MIMORoomTreatmentVerificationReport?
+    /// G66: a routed design (the unit is the speaker; its in-band ways are summed in the plant).
+    var routed = false
 
     /// Budgets read from the model with an unreachable own limit come back as this value when the chain was not bounded.
     static let unboundedBudgetDB = 100.0
@@ -73,7 +75,7 @@ enum MIMOTreatmentSelfQualificationEvidenceBuilder {
         }
         let thermal = includedSources.map { design.thermalDB[$0] }.max()
         return MIMOTreatmentSelfQualificationEvidence(
-            sampleRate: sampleRate, routed: false, sourceCount: includedSources.count,
+            sampleRate: sampleRate, routed: design.routed, sourceCount: includedSources.count,
             seats: seats.map { .init(id: $0.id, included: $0.included && $0.weight > 0, weight: $0.weight) },
             captures: captures, headroomBudgetedSources: budgetedCount, laneCount: laneCount,
             protectedLaneCount: protectedLaneCount, quietZoneActuatorPresent: quietZoneActuatorPresent, budgets: budgets,

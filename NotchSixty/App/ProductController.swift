@@ -171,7 +171,11 @@ final class ProductController: ObservableObject {
             treated: { mimoProbe.treatedMeasurements },
             wayMeasurer: CalibrationTreatmentWayMeasurer(calibration: multichannelCalibration),
             calibrationChanges: multichannelCalibration.$seats.map { _ in () }
-                .merge(with: multichannelCalibration.$measurements.map { _ in () }).eraseToAnyPublisher())
+                .merge(with: multichannelCalibration.$measurements.map { _ in () }).eraseToAnyPublisher(),
+            permitStore: UserDefaultsMIMOTreatmentPermitStore())
+        // E19 S12c-ui-b: the guided self-qualification steps (shown only with `e19.self-qualification`).
+        self.mimoTreatment.selfQualificationFlow = MIMOTreatmentSelfQualificationFlow(
+            controller: self.mimoTreatment, host: audioEngine, runner: mimoProbe, flags: FeatureFlags())
         let roomProjects =
             RoomCorrectionProjectController(profiles: profiles)
         self.roomCorrectionProjects = roomProjects
@@ -318,7 +322,11 @@ final class ProductController: ObservableObject {
             treated: { mimoProbe.treatedMeasurements },
             wayMeasurer: CalibrationTreatmentWayMeasurer(calibration: multichannelCalibration),
             calibrationChanges: multichannelCalibration.$seats.map { _ in () }
-                .merge(with: multichannelCalibration.$measurements.map { _ in () }).eraseToAnyPublisher())
+                .merge(with: multichannelCalibration.$measurements.map { _ in () }).eraseToAnyPublisher(),
+            permitStore: UserDefaultsMIMOTreatmentPermitStore())
+        // E19 S12c-ui-b: the guided self-qualification steps (shown only with `e19.self-qualification`).
+        self.mimoTreatment.selfQualificationFlow = MIMOTreatmentSelfQualificationFlow(
+            controller: self.mimoTreatment, host: audioEngine, runner: mimoProbe, flags: FeatureFlags())
         let roomProjects =
             RoomCorrectionProjectController(profiles: profiles)
         self.roomCorrectionProjects = roomProjects
