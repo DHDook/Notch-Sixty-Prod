@@ -19,6 +19,8 @@ struct SpeakerRoutingPipelineRow: Equatable, Sendable {
     var output: PhysicalOutputEndpoint
     var title: String
     var steps: [SpeakerRoutingPipelineStep]
+    /// E8 S16: plain-language marks on this output (a speaker split over devices, a linear-phase way rendered as IIR).
+    var notes: [String] = []
     var totalLatencyFrames: Double { steps.reduce(0) { $0 + $1.latencyFrames } }
 
     func totalLatencyMilliseconds(sampleRate: Double) -> Double { totalLatencyFrames / sampleRate * 1000 }
@@ -31,6 +33,10 @@ extension RoutingLimiter {
             ceilingDB: ceilingDB, attackMilliseconds: attackMilliseconds, releaseMilliseconds: releaseMilliseconds,
             lookAheadMilliseconds: lookAheadMilliseconds, truePeakGuard: truePeakGuard, oversampling: oversampling)
     }
+}
+
+enum RoutedSpeakerDevices {
+    static func count(_ speaker: RoutedSpeaker) -> Int { SpeakerRoutingConfiguration.deviceUIDs(of: speaker).count }
 }
 
 enum SpeakerRoutingPipeline {
@@ -47,19 +53,21 @@ enum SpeakerRoutingPipeline {
         struct Plan {
             var endpoint: PhysicalOutputEndpoint
             var way: RoutedWay?
+            var speaker: RoutedSpeaker?
             var sources: [(RoutingSource, Double)]
             var protection: UnifiedGraphProtection?
             var protectionFrames: Double
         }
         let plans: [Plan] = endpoints.map { endpoint in
             var way: RoutedWay?
+            var owner: RoutedSpeaker?
             var sources: [(RoutingSource, Double)] = []
             for speaker in routing.speakers {
-                for w in speaker.ways where w.endpoint == endpoint { way = w; sources.append((speaker.source, 1)) }
+                for w in speaker.ways where w.endpoint == endpoint { way = w; owner = speaker; sources.append((speaker.source, 1)) }
             }
             for entry in routing.matrix where entry.output == endpoint { sources.append((entry.source, entry.gain)) }
             let protection = way?.limiter?.graphProtection ?? defaultProtection
-            return Plan(endpoint: endpoint, way: way, sources: sources, protection: protection,
+            return Plan(endpoint: endpoint, way: way, speaker: owner, sources: sources, protection: protection,
                         protectionFrames: Double(protection?.latencyFrames(sampleRate: rate) ?? 0))
         }
         let target = plans.map(\.protectionFrames).max() ?? 0
@@ -98,9 +106,18 @@ enum SpeakerRoutingPipeline {
             }
             steps.append(SpeakerRoutingPipelineStep(
                 title: "Output", detail: "channel \(plan.endpoint.channelIndex + 1) on \(plan.endpoint.deviceUID)", latencyFrames: 0))
+            var notes: [String] = []
+            if context.enforceDriverRoles {
+                if let speaker = plan.speaker, RoutedSpeakerDevices.count(speaker) > 1 {
+                    notes.append("Ways of \(speaker.name.isEmpty ? "this speaker" : speaker.name) are on more than one device; crossover phase depends on drift compensation.")
+                }
+                if context.lowLatency, let way = plan.way, way.realisation == .fir, way.highPass != nil || way.lowPass != nil {
+                    notes.append("Linear-phase crossover is rendered as IIR because low-latency mode is on.")
+                }
+            }
             return SpeakerRoutingPipelineRow(
                 output: plan.endpoint, title: plan.way?.name.isEmpty == false ? plan.way!.name : "Output \(plan.endpoint.channelIndex + 1)",
-                steps: steps)
+                steps: steps, notes: notes)
         }
     }
 

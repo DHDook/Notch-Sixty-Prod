@@ -50,7 +50,7 @@ final class SpeakerRoutingEditorTests: XCTestCase {
         }
         // Edits that keep the shape keep the template; a raw matrix entry makes it custom.
         m.setEnabled(true)
-        XCTAssertEqual(m.currentTemplate, .threeWay)
+        XCTAssertEqual(m.currentTemplate, .fourWay)
         m.replace({ var c = m.configuration; c.matrix.append(RoutingMatrixEntry(source: .program(0), output: ep(20))); return c }())
         XCTAssertNil(m.currentTemplate)
         // Legacy-only state (no routing speakers) stays settable elsewhere and reads as custom here.

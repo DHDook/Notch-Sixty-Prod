@@ -118,9 +118,12 @@ final class SpeakerRoutingEditorModel: ObservableObject {
         _ template: SpeakerRoutingTemplate,
         mains: [SpeakerRoutingTemplate.Main],
         subs: [PhysicalOutputEndpoint] = [],
-        crossoverHz: [Double] = []
+        crossoverHz: [Double] = [],
+        family: CrossoverCore.Family = .linkwitzRiley,
+        order: Int = 4
     ) -> Bool {
-        guard var built = template.build(mains: mains, subs: subs, crossoverHz: crossoverHz) else { return false }
+        guard var built = template.build(
+            mains: mains, subs: subs, crossoverHz: crossoverHz, family: family, order: order) else { return false }
         built.enabled = configuration.enabled
         if failsafeBlocks(built) || roleBlocks(built) { return false }
         replace(built)
@@ -133,7 +136,10 @@ final class SpeakerRoutingEditorModel: ObservableObject {
     /// E8 A1: builds a template onto one device, assigning outputs in channel order (mains first, low way to high, then
     /// subs) with the template's default corners.
     @discardableResult
-    func applyTemplate(_ template: SpeakerRoutingTemplate, deviceUID: String) -> Bool {
+    func applyTemplate(
+        _ template: SpeakerRoutingTemplate, deviceUID: String,
+        family: CrossoverCore.Family = .linkwitzRiley, order: Int = 4
+    ) -> Bool {
         var channel: UInt32 = 0
         func next() -> PhysicalOutputEndpoint {
             defer { channel += 1 }
@@ -145,7 +151,8 @@ final class SpeakerRoutingEditorModel: ObservableObject {
                 lane: lane, name: names[lane], endpoints: (0..<template.waysPerMain).map { _ in next() })
         }
         let subs = (0..<context.subwoofers).map { _ in next() }
-        return applyTemplate(template, mains: mains, subs: subs, crossoverHz: template.defaultCrossoverHz)
+        return applyTemplate(
+            template, mains: mains, subs: subs, crossoverHz: template.defaultCrossoverHz, family: family, order: order)
     }
 
     // MARK: Speakers and ways
@@ -368,7 +375,33 @@ final class SpeakerRoutingEditorModel: ObservableObject {
     /// Plain-language lines for the validation result, errors first.
     var messages: [String] {
         let v = validation
-        return v.errors.map(Self.describe) + v.warnings.map(Self.describe)
+        return v.errors.map(Self.describe) + v.warnings.filter { !isAcknowledged($0) }.map(Self.describe)
+    }
+
+    // MARK: Clock check (E8 S16, G10)
+
+    /// Clock warnings the user has acknowledged, keyed by speaker and device set. Session-only (not stored in the
+    /// profile): a changed device set is a new key, so it asks again.
+    private var acknowledgedClockKeys: Set<String> = []
+
+    private static func clockKey(speaker: String, devices: [String]) -> String { speaker + "|" + devices.joined(separator: ",") }
+
+    private func isAcknowledged(_ warning: SpeakerRoutingWarning) -> Bool {
+        guard case .speakerAcrossDevices(let speaker, let devices) = warning else { return false }
+        return acknowledgedClockKeys.contains(Self.clockKey(speaker: speaker, devices: devices))
+    }
+
+    /// Speakers whose ways span devices and that the user has not yet acknowledged.
+    var pendingClockWarnings: [SpeakerRoutingWarning] {
+        validation.warnings.filter { if case .speakerAcrossDevices = $0 { return !isAcknowledged($0) } else { return false } }
+    }
+
+    /// Records that the user has read the clock warning for every speaker that spans devices now.
+    func acknowledgeClockWarnings() {
+        for case .speakerAcrossDevices(let speaker, let devices) in validation.warnings {
+            acknowledgedClockKeys.insert(Self.clockKey(speaker: speaker, devices: devices))
+        }
+        objectWillChange.send()
     }
 
     static func describe(_ error: SpeakerRoutingError) -> String {
@@ -424,6 +457,9 @@ final class SpeakerRoutingEditorModel: ObservableObject {
                 return "\(way): driver linearisation skipped; it would add \(Int(ms)) ms of latency to every output."
             case .designFailed: return "\(way): driver linearisation could not be designed from this measurement."
             }
+        case .speakerAcrossDevices(let speaker, let devices):
+            return "\(speaker): its ways are on \(devices.count) devices (\(devices.joined(separator: ", "))). "
+                + "The crossover phase depends on drift compensation unless the devices share a word clock."
         case .boostHigh(let way, let db, let hz):
             return "\(way): trim and EQ add \(Int(db.rounded())) dB at \(Int(hz)) Hz; above +\(Int(RoutingBoostGuard.errorDB)) dB is refused."
         }

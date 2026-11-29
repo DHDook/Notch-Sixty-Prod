@@ -191,6 +191,8 @@ enum SpeakerRoutingTemplate: CaseIterable, Identifiable, Sendable {
     case twoWay
     /// Each main is low, mid and high ways split at two corners.
     case threeWay
+    /// E8 S16 (G11): each main is low, low-mid, high-mid and high ways split at three corners.
+    case fourWay
 
     var id: Self { self }
 
@@ -206,6 +208,7 @@ enum SpeakerRoutingTemplate: CaseIterable, Identifiable, Sendable {
         case .mainsPlusSub: return 1
         case .twoWay: return 2
         case .threeWay: return 3
+        case .fourWay: return 4
         }
     }
 
@@ -213,12 +216,15 @@ enum SpeakerRoutingTemplate: CaseIterable, Identifiable, Sendable {
     func build(
         mains: [Main],
         subs: [PhysicalOutputEndpoint] = [],
-        crossoverHz: [Double] = []
+        crossoverHz: [Double] = [],
+        family: CrossoverCore.Family = .linkwitzRiley,
+        order: Int = 4
     ) -> SpeakerRoutingConfiguration? {
+        guard family.orders.contains(order) else { return nil }
         guard crossoverHz.count == waysPerMain - 1,
               mains.allSatisfy({ $0.endpoints.count == waysPerMain }) else { return nil }
         func spec(_ hz: Double) -> CrossoverCore.FilterSpec {
-            CrossoverCore.FilterSpec(family: .linkwitzRiley, order: 4, cornerHz: hz)
+            CrossoverCore.FilterSpec(family: family, order: order, cornerHz: hz)
         }
         var speakers: [RoutedSpeaker] = []
         for main in mains {
@@ -246,6 +252,7 @@ enum SpeakerRoutingTemplate: CaseIterable, Identifiable, Sendable {
         case .mainsPlusSub: return []
         case .twoWay: return [2_000]
         case .threeWay: return [400, 3_000]
+        case .fourWay: return [250, 1_000, 4_000]
         }
     }
 
@@ -254,6 +261,7 @@ enum SpeakerRoutingTemplate: CaseIterable, Identifiable, Sendable {
         case .mainsPlusSub: return "Mains + Sub"
         case .twoWay: return "2-way"
         case .threeWay: return "3-way"
+        case .fourWay: return "4-way"
         }
     }
 
@@ -263,7 +271,7 @@ enum SpeakerRoutingTemplate: CaseIterable, Identifiable, Sendable {
         guard configuration.matrix.isEmpty else { return nil }
         let mains = configuration.speakers.filter { $0.source.kind == .program }
         let subs = configuration.speakers.filter { $0.source.kind == .sub }
-        guard let count = mains.first?.ways.count, (1...3).contains(count),
+        guard let count = mains.first?.ways.count, (1...4).contains(count),
               mains.allSatisfy({ $0.ways.count == count }),
               subs.allSatisfy({ $0.ways.count == 1 && $0.ways[0].highPass == nil && $0.ways[0].lowPass == nil }),
               mains.count + subs.count == configuration.speakers.count else { return nil }
@@ -276,7 +284,8 @@ enum SpeakerRoutingTemplate: CaseIterable, Identifiable, Sendable {
         switch count {
         case 1: return .mainsPlusSub
         case 2: return .twoWay
-        default: return .threeWay
+        case 3: return .threeWay
+        default: return .fourWay
         }
     }
 
@@ -285,12 +294,17 @@ enum SpeakerRoutingTemplate: CaseIterable, Identifiable, Sendable {
         switch count {
         case 1: return [.fullRange]
         case 2: return [.woofer, .tweeter]
-        default: return [.woofer, .midrange, .tweeter]
+        case 3: return [.woofer, .midrange, .tweeter]
+        default: return [.woofer, .midrange, .midrange, .tweeter]
         }
     }
 
     private static func wayNames(_ count: Int) -> [String] {
-        count == 2 ? ["Low", "High"] : ["Low", "Mid", "High"]
+        switch count {
+        case 2: return ["Low", "High"]
+        case 3: return ["Low", "Mid", "High"]
+        default: return ["Low", "Low mid", "High mid", "High"]
+        }
     }
 }
 
