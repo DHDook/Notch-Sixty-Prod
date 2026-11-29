@@ -73,7 +73,7 @@ final class MIMOProbeStimulusFeedTests: XCTestCase {
         weak var treatment: MIMOGraphTreatment?
         init(list: [MIMOProbeSource]) { self.list = list }
         func probeSources() -> [MIMOProbeSource] { list }
-        func installProbeStimulus(_ settings: SignalGeneratorSettings, programLanes lanes: [Int]) throws {
+        func installProbeStimulus(_ settings: SignalGeneratorSettings) throws {
             self.settings = settings
             events.append("install")
         }
@@ -130,7 +130,7 @@ final class MIMOProbeStimulusFeedTests: XCTestCase {
         let rig = MIMOGraphTreatment(flags: FeatureFlags())
         for rate in rates {
             let feed = FakeFeed(list: [
-                MIMOProbeSource(source: .subwoofer(0), programLane: 0), MIMOProbeSource(source: .subwoofer(1), programLane: 1),
+                MIMOProbeSource(source: .subwoofer(0), name: "Sub 1", group: 1), MIMOProbeSource(source: .subwoofer(1), name: "Sub 2", group: 2),
             ])
             feed.probeOutputSampleRate = rate
             feed.treatment = rig
@@ -187,7 +187,7 @@ final class MIMOProbeStimulusFeedTests: XCTestCase {
 
     func testTheBudgetRefusesBeforeAnythingIsInstalledAndASourceTheGeneratorCannotReachIsNamed() throws {
         let rig = MIMOGraphTreatment(flags: FeatureFlags())
-        let many = (0..<40).map { MIMOProbeSource(source: .subwoofer(UInt32($0)), programLane: $0) }
+        let many = (0..<40).map { MIMOProbeSource(source: .subwoofer(UInt32($0)), name: "Sub \($0 + 1)", group: $0 + 1) }
         let feed = FakeFeed(list: many)
         let capturer = MIMOTreatmentProbeCapturer(
             treatment: rig, feed: feed, makeRecorder: { throw MIMOTreatmentProbeCapturerError.noMicrophone },
@@ -200,7 +200,7 @@ final class MIMOProbeStimulusFeedTests: XCTestCase {
         XCTAssertEqual(MIMOTreatmentProbeCapturer.sweepSeconds(sourceCount: 2), 5)
         XCTAssertEqual(MIMOTreatmentProbeCapturer.sweepSeconds(sourceCount: 20), 4)
         XCTAssertNil(MIMOTreatmentProbeCapturer.sweepSeconds(sourceCount: 34))
-        feed.list = [MIMOProbeSource(source: nil, programLane: nil)]
+        feed.list = [MIMOProbeSource(source: .subwoofer(0), name: "Sub 1", group: 3)]
         XCTAssertThrowsError(try capturer.setProgrammeStopped(true)) {
             guard case .sourceNotAddressable = $0 as? MIMOTreatmentProbeCapturerError else { return XCTFail("\($0)") }
         }
@@ -209,7 +209,7 @@ final class MIMOProbeStimulusFeedTests: XCTestCase {
 
     func testTheCaptureRefusesAMicrophoneAtAnotherRateAndAStageThatDoesNotMatchTheStep() async throws {
         let rig = MIMOGraphTreatment(flags: FeatureFlags())
-        let feed = FakeFeed(list: [MIMOProbeSource(source: .subwoofer(0), programLane: 0)])
+        let feed = FakeFeed(list: [MIMOProbeSource(source: .subwoofer(0), name: "Sub 1", group: 1)])
         let capturer = MIMOTreatmentProbeCapturer(
             treatment: rig, feed: feed, makeRecorder: { FakeRecorder(rate: 44_100) },
             seatSweep: { RoomCorrectionSweepSettings(sampleRate: $0) }, sleep: { _ in })

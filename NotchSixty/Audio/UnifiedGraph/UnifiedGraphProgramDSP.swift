@@ -548,7 +548,9 @@ struct UnifiedGraphProgramDSP: Equatable, Sendable {
         // Merge by the core's stage position; an existing stage stays ahead of a program stage at the same position.
         var merged: [(position: Double, origin: Int, index: Int, stage: UnifiedGraphStageSpec)] = []
         for (index, stage) in spec.stages.enumerated() {
-            merged.append((Self.position(of: stage.kind), 0, index, stage))
+            // The probe feed (ABI v51) takes the position of the MIMO stage after it, so it stays directly in front of it.
+            let follower = stage.kind == N60_STAGE_PROBE_FEED.rawValue && index + 1 < spec.stages.count ? spec.stages[index + 1].kind : stage.kind
+            merged.append((Self.position(of: follower), 0, index, stage))
         }
         for (index, stage) in added.enumerated() {
             merged.append((Self.position(of: stage.kind), 1, index, stage))
@@ -585,6 +587,7 @@ struct UnifiedGraphProgramDSP: Equatable, Sendable {
         N60_STAGE_FINAL_METER.rawValue: 31,
         N60_STAGE_CLEANUP.rawValue: 3.7, N60_STAGE_IMAGE.rawValue: 9.6, N60_STAGE_LOUDNESS.rawValue: 9.7,
         N60_STAGE_DEESS.rawValue: 9.8, N60_STAGE_MULTIBAND.rawValue: 9.9,
+        N60_STAGE_MIMO.rawValue: 13.5, N60_STAGE_MIMO_ROUTED.rawValue: 23.55,
         N60_STAGE_ROUTE.rawValue: 23.5, N60_STAGE_XOVER.rawValue: 23.6,
         N60_STAGE_DRIVER_FIR.rawValue: 23.7, N60_STAGE_DRIVER_FIR_TWO_BAND.rawValue: 23.7,
         N60_STAGE_DELTA_CAPTURE.rawValue: 1.5, N60_STAGE_DELTA_SUBTRACT.rawValue: 27.5,

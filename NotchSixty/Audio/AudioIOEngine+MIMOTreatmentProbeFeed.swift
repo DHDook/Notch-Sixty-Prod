@@ -1,13 +1,14 @@
 import Foundation
 
-/// E19 S12c (D15, mechanism B): the engine's probe stimulus feed. The measurement generator (a cued sweep, graph ABI v48) is
-/// installed once, with the stage unarmed, and afterwards only posts live words: the cue (a new sweep) and the solo (which
-/// source plays). A post never rebuilds, so it never goes through `graphRebuilt()` and an armed stage stays armed; a request
+/// E19 S12c (D15, mechanism B): the engine's probe stimulus feed. The cued sweep (graph ABI v48 words) is injected at the MIMO
+/// stage's own input by `N60_STAGE_PROBE_FEED` (graph ABI v51, E19 S12c-sub), after bass management and routing, so every source
+/// (mains, subs, routed speakers) is measured through the plant the design models. It is installed once, with the stage
+/// unarmed, and afterwards only posts live words: the cue (a new sweep) and the solo (which source plays). A post never rebuilds, so it never goes through `graphRebuilt()` and an armed stage stays armed; a request
 /// that would rebuild while the stage is armed throws and changes nothing (decision 1). Control plane, main actor.
 extension AudioIOEngine {
     /// The live words of a cued sweep generator.
     struct ProbeCue: Equatable {
-        /// 0 plays every mask lane; k plays only the k-th mask lane (ascending).
+        /// 0 plays every source; k plays only source k (1-based, the stage's source order: the group of `probeFeedGroups`).
         var solo = 0
         /// Each change starts the sweep.
         var cue = 0
@@ -28,20 +29,20 @@ extension AudioIOEngine {
         }
     }
 
-    /// Installs the probe's cued sweep generator on program lanes `lanes` (ascending). Refuses while the stage is armed
-    /// (the install rebuilds, which would disarm it) or when another generator is playing. Programme is replaced by silence on
-    /// those lanes from here until `removeProbeStimulus`.
-    func installProbeStimulus(_ settings: SignalGeneratorSettings, programLanes lanes: [Int]) throws {
+    /// Installs the probe feed in front of the attached stage. Refuses while the stage is armed (the install rebuilds, which
+    /// would disarm it), when no stage is attached, or when another generator is playing. Programme is replaced by silence on
+    /// every lane of the stage's mask from here until `removeProbeStimulus`.
+    func installProbeStimulus(_ settings: SignalGeneratorSettings) throws {
         guard let session = nChannelTransportSession, liveGraphEditsAvailable else {
             throw LiveNChannelTransportError.configurationChangeRequiresRestart
         }
         guard !mimoGraphTreatment.isArmed else { throw MIMOProbeFeedError.stageArmed }
         guard liveGenerator == nil else { throw MIMOProbeFeedError.generatorBusy }
-        guard settings.kind == .sweep, lanes == lanes.sorted(), Set(lanes).count == lanes.count,
-              settings.cuedStageParams(active: true, sampleRate: session.outputFormat.sampleRate, solo: 0, cue: 0) != nil else {
+        guard mimoGraphTreatment.stage != nil else { throw MIMOProbeFeedError.noStage }
+        guard settings.kind == .sweep, settings.cuedStageParams(active: true, sampleRate: session.outputFormat.sampleRate, solo: 0, cue: 0) != nil else {
             throw LiveNChannelTransportError.unifiedGraphRejected(.specRejected)
         }
-        var wanted = LiveGenerator(settings: settings, selection: .lanes(lanes))
+        var wanted = LiveGenerator(settings: settings, selection: .allProgram(includeLFE: false))
         wanted.probe = ProbeCue()
         var inputs = currentLiveGraphInputs
         inputs.generator = wanted
@@ -52,7 +53,7 @@ extension AudioIOEngine {
     /// True while the probe's generator is installed.
     var probeStimulusInstalled: Bool { liveGenerator?.probe != nil }
 
-    /// Starts one sweep on source `solo` (1-based position in the installed lanes; 0 = all) by posting the solo and cue words.
+    /// Starts one sweep on source `solo` (1-based, the stage's source order; 0 = all) by posting the solo and cue words.
     /// Post-only: throws without touching the graph or the arm when the edit would need a rebuild.
     func cueProbeStimulus(solo: Int) throws {
         try postProbeCue { cue in
@@ -77,7 +78,7 @@ extension AudioIOEngine {
               let params = generator.stageParams(sampleRate: session.outputFormat.sampleRate) else {
             throw LiveNChannelTransportError.unifiedGraphRejected(.specRejected)
         }
-        configuration.generatorParams = params
+        configuration.probeFeedParams = params
         try session.republishGraph(configuration, postOnly: true)
         liveGenerator = generator
     }
@@ -101,6 +102,7 @@ enum MIMOProbeFeedError: Error, Equatable, LocalizedError {
     case generatorBusy
     case notInstalled
     case cueExhausted
+    case noStage
 
     var errorDescription: String? {
         switch self {
@@ -108,6 +110,7 @@ enum MIMOProbeFeedError: Error, Equatable, LocalizedError {
         case .generatorBusy: return "Another test signal is playing; stop it before the treated measurement."
         case .notInstalled: return "The measurement stimulus is not installed."
         case .cueExhausted: return "The measurement stimulus ran out of cues."
+        case .noStage: return "Stage a room treatment design before the treated measurement."
         }
     }
 }
@@ -116,15 +119,25 @@ extension AudioIOEngine: MIMOProbeStimulusFeeding {
     var probeOutputSampleRate: Double? { nChannelTransportSession?.outputFormat.sampleRate }
     var probeStageArmed: Bool { mimoGraphTreatment.isArmed }
 
-    /// The staged design's sources, in source order, with the program lane that can play each alone. A source on a sub lane
-    /// or on a routed output has no program lane (the generator sits ahead of bass management and routing): its lane is nil.
+    /// The staged design's sources in stage order; source k plays alone as solo k + 1. Every source is addressable: the feed sits
+    /// at the stage input, so a sub, a main and a routed speaker are all played the same way. A routed stage's source k is
+    /// `routing.speakers[k]` (the plan, the request and the stage agree on order); an unrouted one's is its k-th mask lane.
     func probeSources() -> [MIMOProbeSource] {
         guard let session = nChannelTransportSession, let stage = mimoGraphTreatment.stage else { return [] }
         let roles = session.routePlan.programLayout.roles
-        return stage.sourceLanes.map { lane in
-            if stage.routed != nil { return MIMOProbeSource(source: nil, programLane: nil) }
-            if lane < roles.count { return MIMOProbeSource(source: .speaker(roles[lane]), programLane: lane) }
-            return MIMOProbeSource(source: .subwoofer(UInt32(lane - roles.count)), programLane: nil)
+        func identity(_ lane: Int) -> MultichannelCalibrationSource {
+            lane < roles.count ? .speaker(roles[lane]) : .subwoofer(UInt32(lane - roles.count))
+        }
+        if stage.routed != nil {
+            guard let speakers = speakerRoutingConfiguration?.speakers, speakers.count == stage.sourceLanes.count else { return [] }
+            return speakers.enumerated().map { index, speaker in
+                let lane = speaker.source.kind == .program ? speaker.source.index : roles.count + speaker.source.index
+                let source = identity(lane)
+                return MIMOProbeSource(source: source, name: speaker.name.isEmpty ? source.displayName : speaker.name, group: index + 1)
+            }
+        }
+        return stage.sourceLanes.enumerated().map { index, lane in
+            MIMOProbeSource(source: identity(lane), name: identity(lane).displayName, group: index + 1)
         }
     }
 }

@@ -1,9 +1,11 @@
 import Foundation
 
-/// E19 S12c: one source of the staged design, and the program lane that can play it alone (nil when the generator cannot).
+/// E19 S12c-sub: one source of the staged design. `group` is its 1-based position in the stage's source order, which is the
+/// solo word that plays it alone through the probe feed (graph ABI v51); every source can be played, mains included.
 struct MIMOProbeSource: Equatable, Sendable {
-    var source: MultichannelCalibrationSource?
-    var programLane: Int?
+    var source: MultichannelCalibrationSource
+    var name: String
+    var group: Int
 }
 
 /// The engine side of the probe stimulus (`AudioIOEngine+MIMOTreatmentProbeFeed.swift`); fakes stand in for tests.
@@ -12,7 +14,7 @@ protocol MIMOProbeStimulusFeeding: AnyObject {
     var probeOutputSampleRate: Double? { get }
     var probeStageArmed: Bool { get }
     func probeSources() -> [MIMOProbeSource]
-    func installProbeStimulus(_ settings: SignalGeneratorSettings, programLanes lanes: [Int]) throws
+    func installProbeStimulus(_ settings: SignalGeneratorSettings) throws
     func cueProbeStimulus(solo: Int) throws
     func removeProbeStimulus() throws
 }
@@ -41,7 +43,7 @@ enum MIMOTreatmentProbeCapturerError: Error, Equatable, LocalizedError {
         switch self {
         case .noSources: return "The staged design has no sources to measure."
         case .sourceNotAddressable(let name):
-            return "\(name) cannot be played alone through the running graph yet, so the treated measurement cannot cover it."
+            return "\(name) cannot be played alone through the running graph, so the treated measurement cannot cover it."
         case .budgetExceeded(let seconds):
             return "The treated measurement would take \(Int(seconds)) s per seat, over the limit."
         case .notInstalled: return "The measurement stimulus is not installed."
@@ -118,8 +120,9 @@ final class MIMOTreatmentProbeCapturer: TreatmentProbeCapturing {
             guard !installed else { return }
             let list = feed.probeSources()
             guard !list.isEmpty, let outputRate = feed.probeOutputSampleRate else { throw MIMOTreatmentProbeCapturerError.noSources }
-            if let bad = list.first(where: { $0.programLane == nil }) {
-                throw MIMOTreatmentProbeCapturerError.sourceNotAddressable(bad.source?.displayName ?? "A routed output")
+            // Solo k plays source k: the groups must be exactly 1...count in order (the feed's rule).
+            if let bad = list.enumerated().first(where: { $0.element.group != $0.offset + 1 }) {
+                throw MIMOTreatmentProbeCapturerError.sourceNotAddressable(bad.element.name)
             }
             guard let seconds = Self.sweepSeconds(sourceCount: list.count, budget: budget) else {
                 throw MIMOTreatmentProbeCapturerError.budgetExceeded(
@@ -144,7 +147,7 @@ final class MIMOTreatmentProbeCapturer: TreatmentProbeCapturing {
                     sampleRate: outputRate, startFrequencyHz: settings.lowHz, endFrequencyHz: settings.highHz,
                     durationSeconds: Double(settings.periodFrames) / outputRate, levelDBFS: 0, fadeSeconds: 0.05, synchronised: true)
             } catch { throw MIMOTreatmentProbeCapturerError.invalidStimulus }
-            try feed.installProbeStimulus(settings, programLanes: list.compactMap(\.programLane).sorted())
+            try feed.installProbeStimulus(settings)
             // Only after the install succeeded: the generator now replaces programme on every source lane.
             treatment.probeProgrammeMuted = true
             installed = true
@@ -169,20 +172,16 @@ final class MIMOTreatmentProbeCapturer: TreatmentProbeCapturing {
         guard abs(recorder.sampleRate - rate) < 0.5 else {
             throw MIMOTreatmentProbeCapturerError.microphoneRateMismatch(microphone: recorder.sampleRate, output: rate)
         }
-        // Source order follows the stage; the solo word counts the installed lanes in ascending lane order.
-        let ascending = sources.compactMap(\.programLane).sorted()
+        // Source order follows the stage; the solo word is the source's group (1-based).
         var out: [MultichannelCalibrationMeasurement] = []
         for entry in sources {
             try Task.checkCancellation()
             guard feed.probeStageArmed == treated else { throw MIMOTreatmentProbeCapturerError.stageArmedMismatch(treated: treated) }
-            guard let lane = entry.programLane, let solo = ascending.firstIndex(of: lane), let source = entry.source else {
-                throw MIMOTreatmentProbeCapturerError.sourceNotAddressable(entry.source?.displayName ?? "A source")
-            }
             try recorder.begin()
             let recorded: [Float]
             do {
                 try await sleep(Self.preRollSeconds)
-                try feed.cueProbeStimulus(solo: solo + 1)
+                try feed.cueProbeStimulus(solo: entry.group)
                 try await sleep(sweepSeconds + Self.tailSeconds)
                 recorded = recorder.finish()
             } catch {
@@ -190,8 +189,8 @@ final class MIMOTreatmentProbeCapturer: TreatmentProbeCapturing {
                 throw error
             }
             let channel = try Self.measurement(
-                recording: recorded, excitation: excitation, gain: gain, sampleRate: rate, sourceName: source.displayName)
-            out.append(MultichannelCalibrationMeasurement(seatID: seatID, source: source, sampleRate: rate, channel: channel))
+                recording: recorded, excitation: excitation, gain: gain, sampleRate: rate, sourceName: entry.name)
+            out.append(MultichannelCalibrationMeasurement(seatID: seatID, source: entry.source, sampleRate: rate, channel: channel))
         }
         return out
     }
