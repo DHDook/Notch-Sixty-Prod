@@ -631,10 +631,10 @@ extension AudioIOEngine {
         transport.setFoldMatrixInUse(nil)
         auditionOverride = nil
         // E27 S3b: an audition never outlives the transport. The stored EQ is untouched.
-        if eqAudition != nil { commitEQAudition(nil) }
+        if eqAudition != nil { commitEQAudition(nil, after: publishingNothing(because: "teardown, the sessions that rendered it are gone")) }
         // E28 S7d (G36): the graph dies with the transport, and so does listening and solo (Stop, output change, Quit).
-        commitDynamicsListener(nil)
-        commitDynamicsSoloBands([])
+        commitDynamicsListener(nil, after: publishingNothing(because: "teardown"))
+        commitDynamicsSoloBands([], after: publishingNothing(because: "teardown"))
         if let controller = headTrackingController {
             controller.stop()
             transport.setHeadTrackingController(nil)
@@ -677,7 +677,7 @@ extension AudioIOEngine {
         // E4 S30c: a transport rebuild clears the unmasking cuts (the session that held them is gone).
         var ambientTarget = ambientCompensationRuntimeTarget
         ambientTarget.unmaskingCutsDB = nil
-        commitAmbientCompensationRuntimeTarget(ambientTarget)
+        commitAmbientCompensationRuntimeTarget(ambientTarget, after: publishingNothing(because: "teardown, the next transport build reads it"))
         syncActiveQuietZoneLease(active: false)
         // The app's own profile switch happens while arming and keeps the arm (see `disarmReason`).
         if cause != .plannedProfileChange { transport.advanceLiveTreatmentGeneration() }

@@ -20,7 +20,7 @@ extension AudioIOEngine {
         guard lifecycle.state == .idle || configuration == speakerDriverProcessingConfiguration else {
             throw SpeakerDriverProcessingError.changesRequireIdle
         }
-        commitSpeakerDriverProcessingConfiguration(configuration)
+        commitSpeakerDriverProcessingConfiguration(configuration, after: publishingNothing(because: "stored only while idle, no session renders it"))
         setLastError(nil)
     }
 
@@ -67,39 +67,41 @@ extension AudioIOEngine {
         if physicalSpeakerBusRoutingActive, lifecycle.state != .idle, configuration != bassManagementConfiguration {
             throw BassManagementConfigurationError.physicalCrossoverChangeRequiresIdle
         }
-        if immutableSemanticTransportActive, configuration != bassManagementConfiguration,
-           binauralHeadphoneTransportSession == nil {
-            try requireLiveGraphEdits()
-            var inputs = currentLiveGraphInputs
-            inputs.bass = configuration
-            try republishLiveGraph(inputs)
+        let receipt = try publishing {
+            if immutableSemanticTransportActive, configuration != bassManagementConfiguration,
+               binauralHeadphoneTransportSession == nil {
+                try requireLiveGraphEdits()
+                var inputs = currentLiveGraphInputs
+                inputs.bass = configuration
+                try republishLiveGraph(inputs)
+            }
+            if let session = transportSession {
+                var graph = try renderStereoEQConfiguration.makeGraphSnapshot(
+                    sampleRate: session.outputFormat.sampleRate,
+                    gainConfiguration: gainConfiguration,
+                    bassManagementConfiguration: renderBassManagementConfiguration(configuration),
+                    dynamicsConfiguration: renderDynamicsConfiguration(),
+                    playbackConfiguration: playbackControlConfiguration,
+                    masterGainLinear: currentMasterSoftwareGain
+                )
+                try attachActiveEQFIRProgramIfNeeded(
+                    to: &graph,
+                    stereoConfiguration: renderStereoEQConfiguration,
+                    playbackConfiguration: playbackControlConfiguration
+                )
+                try attachActiveRoomCorrectionProgramIfNeeded(
+                    to: &graph,
+                    playbackConfiguration: playbackControlConfiguration
+                )
+                try attachActiveSpeakerIRProgramIfNeeded(
+                    to: &graph,
+                    playbackConfiguration: playbackControlConfiguration
+                )
+                try applyAudioUnitRackLatency(to: &graph)
+                try session.publishDSPGraph(graph)
+            }
         }
-        if let session = transportSession {
-            var graph = try renderStereoEQConfiguration.makeGraphSnapshot(
-                sampleRate: session.outputFormat.sampleRate,
-                gainConfiguration: gainConfiguration,
-                bassManagementConfiguration: renderBassManagementConfiguration(configuration),
-                dynamicsConfiguration: renderDynamicsConfiguration(),
-                playbackConfiguration: playbackControlConfiguration,
-                masterGainLinear: currentMasterSoftwareGain
-            )
-            try attachActiveEQFIRProgramIfNeeded(
-                to: &graph,
-                stereoConfiguration: renderStereoEQConfiguration,
-                playbackConfiguration: playbackControlConfiguration
-            )
-            try attachActiveRoomCorrectionProgramIfNeeded(
-                to: &graph,
-                playbackConfiguration: playbackControlConfiguration
-            )
-            try attachActiveSpeakerIRProgramIfNeeded(
-                to: &graph,
-                playbackConfiguration: playbackControlConfiguration
-            )
-            try applyAudioUnitRackLatency(to: &graph)
-            try session.publishDSPGraph(graph)
-        }
-        commitBassManagementConfiguration(configuration)
+        commitBassManagementConfiguration(configuration, after: receipt)
         setLastError(nil)
     }
 
@@ -228,8 +230,8 @@ extension AudioIOEngine {
     }
 
     func setDynamicsListenerMirror(_ listener: DynamicsListener?, solo: Set<Int>) {
-        if dynamicsListener != listener { commitDynamicsListener(listener) }
-        if dynamicsSoloBands != solo { commitDynamicsSoloBands(solo) }
+        if dynamicsListener != listener { commitDynamicsListener(listener, after: publishingNothing(because: "mirror of the graph host listener")) }
+        if dynamicsSoloBands != solo { commitDynamicsSoloBands(solo, after: publishingNothing(because: "mirror of the graph host solo")) }
     }
 
     func reportDynamicsListenError(_ message: String) { setLastError(message) }
@@ -267,57 +269,59 @@ extension AudioIOEngine {
                 nChannelTransportSession?.linearFadeForEQRepublish = previousNChannelFade
             }
         }
-        if immutableSemanticTransportActive, configuration != dynamicsConfiguration {
-            try requireLiveGraphEdits()
-            var inputs = currentLiveGraphInputs
-            inputs.dynamics = configuration
-            try republishLiveGraph(inputs)
-            // The live graph now carries the new policy; keep it even if a later step throws.
-            committed = true
-        }
-        if let session = transportSession {
-            // E28 S8: the stereo graph is built with the new configuration's extras (the stored one is replaced below).
-            session.setDynamicsExtras(DynamicsGraphExtras.make(
-                configuration, sampleRate: session.outputFormat.sampleRate, flagOn: FeatureFlags().isEnabled(.dynamicsExtras)))
-            let oldProtection = try renderDynamicsConfiguration().makeProtectionSnapshot(sampleRate: session.outputFormat.sampleRate)
-            var graph = try renderStereoEQConfiguration.makeGraphSnapshot(
-                sampleRate: session.outputFormat.sampleRate,
-                gainConfiguration: gainConfiguration,
-                bassManagementConfiguration: renderBassManagementConfiguration(),
-                dynamicsConfiguration: configuration.mergingFoldProtection(foldMatrixInUse),
-                playbackConfiguration: playbackControlConfiguration,
-                masterGainLinear: currentMasterSoftwareGain
-            )
-            try attachActiveEQFIRProgramIfNeeded(
-                to: &graph,
-                stereoConfiguration: renderStereoEQConfiguration,
-                playbackConfiguration: playbackControlConfiguration
-            )
-            try attachActiveRoomCorrectionProgramIfNeeded(
-                to: &graph,
-                playbackConfiguration: playbackControlConfiguration
-            )
-            try attachActiveSpeakerIRProgramIfNeeded(
-                to: &graph,
-                playbackConfiguration: playbackControlConfiguration
-            )
-            let protectionStructureChanged = oldProtection.latencyFrames != newProtection.latencyFrames
-                || oldProtection.effectiveFactor != newProtection.effectiveFactor
-                || oldProtection.limiterEnabled != newProtection.limiterEnabled
-                || dynamicsConfiguration.softClipper.enabled != configuration.softClipper.enabled
-                || (dynamicsConfiguration.outputProtection?.independent ?? false) != (configuration.outputProtection?.independent ?? false)
-            let denoiserStructureChanged = dynamicsConfiguration.spectralDenoiser.enabled != configuration.spectralDenoiser.enabled
-                || (configuration.spectralDenoiser.enabled
-                    && dynamicsConfiguration.spectralDenoiser.quality != configuration.spectralDenoiser.quality)
-            if protectionStructureChanged || denoiserStructureChanged {
-                try applyAudioUnitRackLatency(to: &graph)
-                try session.transitionDSPGraph(graph)
-            } else {
-                try applyAudioUnitRackLatency(to: &graph)
-                try session.publishDSPGraph(graph)
+        let receipt = try publishing {
+            if immutableSemanticTransportActive, configuration != dynamicsConfiguration {
+                try requireLiveGraphEdits()
+                var inputs = currentLiveGraphInputs
+                inputs.dynamics = configuration
+                try republishLiveGraph(inputs)
+                // The live graph now carries the new policy; keep it even if a later step throws.
+                committed = true
+            }
+            if let session = transportSession {
+                // E28 S8: the stereo graph is built with the new configuration's extras (the stored one is replaced below).
+                session.setDynamicsExtras(DynamicsGraphExtras.make(
+                    configuration, sampleRate: session.outputFormat.sampleRate, flagOn: FeatureFlags().isEnabled(.dynamicsExtras)))
+                let oldProtection = try renderDynamicsConfiguration().makeProtectionSnapshot(sampleRate: session.outputFormat.sampleRate)
+                var graph = try renderStereoEQConfiguration.makeGraphSnapshot(
+                    sampleRate: session.outputFormat.sampleRate,
+                    gainConfiguration: gainConfiguration,
+                    bassManagementConfiguration: renderBassManagementConfiguration(),
+                    dynamicsConfiguration: configuration.mergingFoldProtection(foldMatrixInUse),
+                    playbackConfiguration: playbackControlConfiguration,
+                    masterGainLinear: currentMasterSoftwareGain
+                )
+                try attachActiveEQFIRProgramIfNeeded(
+                    to: &graph,
+                    stereoConfiguration: renderStereoEQConfiguration,
+                    playbackConfiguration: playbackControlConfiguration
+                )
+                try attachActiveRoomCorrectionProgramIfNeeded(
+                    to: &graph,
+                    playbackConfiguration: playbackControlConfiguration
+                )
+                try attachActiveSpeakerIRProgramIfNeeded(
+                    to: &graph,
+                    playbackConfiguration: playbackControlConfiguration
+                )
+                let protectionStructureChanged = oldProtection.latencyFrames != newProtection.latencyFrames
+                    || oldProtection.effectiveFactor != newProtection.effectiveFactor
+                    || oldProtection.limiterEnabled != newProtection.limiterEnabled
+                    || dynamicsConfiguration.softClipper.enabled != configuration.softClipper.enabled
+                    || (dynamicsConfiguration.outputProtection?.independent ?? false) != (configuration.outputProtection?.independent ?? false)
+                let denoiserStructureChanged = dynamicsConfiguration.spectralDenoiser.enabled != configuration.spectralDenoiser.enabled
+                    || (configuration.spectralDenoiser.enabled
+                        && dynamicsConfiguration.spectralDenoiser.quality != configuration.spectralDenoiser.quality)
+                if protectionStructureChanged || denoiserStructureChanged {
+                    try applyAudioUnitRackLatency(to: &graph)
+                    try session.transitionDSPGraph(graph)
+                } else {
+                    try applyAudioUnitRackLatency(to: &graph)
+                    try session.publishDSPGraph(graph)
+                }
             }
         }
-        commitDynamicsConfiguration(configuration)
+        commitDynamicsConfiguration(configuration, after: receipt)
         extrasStored = true
         committed = true
         setLastError(nil)
