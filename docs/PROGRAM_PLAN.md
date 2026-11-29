@@ -268,7 +268,7 @@ Gate G2 passed on 2026-10-25 (commit 07e82c6)
 - [ ] S12 `e8/driver-roles` (owner, 16 Nov 2026; owns G5): driver role per way; a tweeter or midrange way without a safe high-pass is an error, live edits included
 - [~] S13 `e8/per-driver-protection` (owns G6): per-way limiter on by default with controls, cumulative boost guard, optional long-term power limit. Built behind `e8.active-commissioning` (#707); wiring to the shipped UI and the compiler is S16 (G13–G17), which graduates the flag
 - [~] S14 `e8/commissioning-aids` (owns G7): mute, solo and identify per way; safe first start confirms each driver before programme audio. Built behind `e8.active-commissioning`; graduation and gaps G18–G21 are S16
-- [ ] S15 `e8/measured-alignment` (owns G8): delay, polarity and level from driver measurements, predicted and verified acoustic sum, one accept step
+- [x] S15 `e8/measured-alignment` (owns G8): delay, polarity and level from driver measurements, predicted and verified acoustic sum, one accept step. Built behind `e8.active-commissioning`, wired in the Routing page; G22–G25 scoped to S16; bench in E22
 - [ ] S16 `e8/way-filters-and-clock-check` (owns G9–G11): Linkwitz transform and FIR import per way, two-device clock warning, low-latency fallback notice, 4-way template; graduates `e8.active-commissioning`
 
 ### E9 Multichannel protection and FIR parity

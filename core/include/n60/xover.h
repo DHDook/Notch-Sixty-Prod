@@ -34,13 +34,16 @@
 extern "C" {
 #endif
 
-#define N60_XOVER_ABI_VERSION 5
+#define N60_XOVER_ABI_VERSION 6
 
 #define N60_XOVER_OK 0
 #define N60_XOVER_ERR_ARGUMENT (-1)
 #define N60_XOVER_ERR_ORDER (-2)
 #define N60_XOVER_ERR_CORNER (-3)
 #define N60_XOVER_ERR_SYNTH (-4) /* the FIR synthesiser refused (size, capacity or non-finite) */
+#define N60_XOVER_ERR_ALIGN_BAND (-6)       /* ABI v6 (E8 S15): the two responses do not both cover the crossover band */
+#define N60_XOVER_ERR_ALIGN_COHERENCE (-7)  /* ABI v6: the two responses do not add coherently at any delay (noise or low coherence) */
+#define N60_XOVER_ERR_ALIGN_AMBIGUOUS (-8)  /* ABI v6: two different delays fit equally well; refuse rather than guess */
 #define N60_XOVER_ERR_TOO_LONG (-5) /* ABI v5 (E9 S4): the FIR needs more taps than max_single_band_taps allows (long scheme) */
 
 #define N60_XOVER_FAMILY_BUTTERWORTH 0u
@@ -228,6 +231,81 @@ int n60_xover_linearise_synthesize(const n60_xover_lin_params *params, const dou
 /* Magnitude in dB of designed DRIVER_FIR content (either kind) at the frequencies, the declared delay removed. */
 int n60_xover_fir_magnitude_db(double sample_rate, const n60_xover_fir_report *report, const float *full_taps,
                                const float *low_taps, const double *frequencies_hz, uint32_t count, double *magnitude_db);
+
+/*
+ * Measured alignment (ABI v6, E8 S15). Offline design maths for two adjacent ways of one speaker: from each way's measured
+ * acoustic response (as installed: through its filters, trim, polarity and delay, at one microphone position) suggest the
+ * extra delay, polarity and trim that make the two ways add coherently at their crossover, and predict the summed response.
+ * Deterministic: fixed grids and summation order, no threads, no randomness; allocation-free.
+ *
+ * Derivation. With A the lower way and B the upper way (complex, arrival time restored), the sum is A + s g B e^{-jw t}
+ * (s = +-1 polarity, g trim, t extra delay of B; a negative t delays A instead). |A + s g B e^{-jw t}|^2 =
+ * |A|^2 + |gB|^2 + 2 s Re(A conj(gB) e^{jw t}), so the sum is largest where s Re(sum_k w_k A_k conj(B_k) e^{jw_k t}) is
+ * largest over a Hann-weighted log-frequency band centred on the corner (two octaves by default: over one octave a half-period
+ * delay with the polarity flipped fits almost as well, so the search needs the wider band to tell them apart). Level is matched first (mean dB difference within
+ * one sixth of an octave of the corner, clamped), then t is searched on a grid finer than 1/32 of the period of the band's
+ * top frequency and refined by a parabola through the best three points. The normalised value is the coherence, in -1..1.
+ *
+ * Phase convention: phase_rad is unwrapped along the grid with the bulk arrival delay removed (as n60_measure analysis
+ * writes it); arrival_seconds is that bulk delay and is added back here. Frequencies ascend. Between points, magnitude (dB)
+ * and phase are interpolated linearly in frequency; outside the grid a response is not valid and those bins are dropped.
+ */
+#define N60_XOVER_ALIGN_MAX_CORNERS 7u
+
+typedef struct n60_xover_align_response {
+    uint32_t count;
+    const double *freq_hz;
+    const double *mag_db;
+    const double *phase_rad;
+    double arrival_seconds;
+} n60_xover_align_response;
+
+typedef struct n60_xover_align_params {
+    uint32_t struct_size;      /* sizeof(n60_xover_align_params) */
+    double corner_hz;
+    double band_octaves;       /* 0: 2 (one octave each side of the corner) for the delay and polarity search */
+    double max_delay_seconds;  /* 0: 0.005 */
+    double max_trim_db;        /* 0: 12 */
+    double min_coherence;      /* 0: 0.5 */
+} n60_xover_align_params;
+
+typedef struct n60_xover_align_result {
+    double delay_a_seconds;    /* extra delay for the lower way, >= 0 */
+    double delay_b_seconds;    /* extra delay for the upper way, >= 0; at most one of the two is non-zero */
+    uint32_t invert_b;         /* 1: flip the upper way's polarity */
+    uint32_t trim_clamped;     /* 1: the level match hit max_trim_db */
+    double trim_b_db;          /* added to the upper way */
+    double coherence_before, coherence_after;
+    double notch_before_db, notch_after_db; /* depth of the deepest cancellation in the band below the incoherent level, >= 0 */
+    uint32_t band_points;      /* valid bins of the 64 in the band */
+} n60_xover_align_result;
+
+int n60_xover_align_design(const n60_xover_align_response *lower, const n60_xover_align_response *upper,
+                           const n60_xover_align_params *params, n60_xover_align_result *result);
+
+/* Predicted sum on the caller's grid (bins outside either response get -300 dB). phase_rad is wrapped to (-pi, pi]. */
+int n60_xover_align_sum(const n60_xover_align_response *lower, const n60_xover_align_response *upper, double delay_a_seconds,
+                        double delay_b_seconds, uint32_t invert_b, double trim_b_db, const double *hz, uint32_t count,
+                        double *mag_db, double *phase_rad);
+
+/* Depth in dB of the deepest cancellation of the predicted sum below the incoherent level, within band_octaves (0: 1) of the corner. */
+int n60_xover_align_notch_db(const n60_xover_align_response *lower, const n60_xover_align_response *upper, double delay_a_seconds,
+                             double delay_b_seconds, uint32_t invert_b, double trim_b_db, double corner_hz, double band_octaves,
+                             double *notch_db);
+
+/* Verdict for one corner: the predicted and measured sums compared over one octave (default) around it. */
+typedef struct n60_xover_align_corner_verdict {
+    double corner_hz;
+    double max_abs_deviation_db;
+    double mean_deviation_db;  /* measured minus predicted */
+    uint32_t points;
+    uint32_t pass;
+} n60_xover_align_corner_verdict;
+
+/* tolerance_db 0: 1.5; band_octaves 0: 1. N60_XOVER_ERR_ALIGN_BAND when a corner has fewer than 3 points in the band. */
+int n60_xover_align_verify(const double *hz, const double *predicted_db, const double *measured_db, uint32_t count,
+                           const double *corners_hz, uint32_t corner_count, double tolerance_db, double band_octaves,
+                           n60_xover_align_corner_verdict *verdicts);
 
 #ifdef __cplusplus
 }

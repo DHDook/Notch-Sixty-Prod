@@ -296,6 +296,11 @@ add_executable(n60core_xover_fir_test tests/test_xover_fir.cpp)
 target_link_libraries(n60core_xover_fir_test PRIVATE n60core)
 add_test(NAME n60core_xover_fir COMMAND n60core_xover_fir_test)
 
+# E8 S15: measured alignment (n60_xover_align_*).
+add_executable(n60core_xover_align_test tests/test_xover_align.cpp)
+target_link_libraries(n60core_xover_align_test PRIVATE n60core)
+add_test(NAME n60core_xover_align COMMAND n60core_xover_align_test)
+
 # E9 S4: designer single-band caps (n60/correct.h ABI v4, n60/xover.h ABI v5).
 add_executable(n60core_designer_caps_test tests/test_designer_caps.cpp)
 target_link_libraries(n60core_designer_caps_test PRIVATE n60core)

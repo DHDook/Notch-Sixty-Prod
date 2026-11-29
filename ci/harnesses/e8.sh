@@ -41,6 +41,21 @@ if selected e8_xover_core; then
     fi
 fi
 
+# E8 S15: measured alignment (delay, polarity, level, predicted sum, verdict) at the eight standard rates.
+if selected e8_xover_align_core; then
+    build_core_objs
+    if [ "$CORE_OK" = 1 ]; then
+        if clang++ -std=c++20 -O2 -Wall -Wextra -Werror -Icore/include -Icore/src core/tests/test_xover_align.cpp \
+            "${CORE_OBJS[@]}" -o "$OUT/e8_core_xover_align" && run_timed "$OUT/e8_core_xover_align"; then
+            passed+=(e8_core_xover_align)
+        else
+            failed+=(e8_core_xover_align)
+        fi
+    else
+        failed+=(e8_xover_align_core)
+    fi
+fi
+
 # E8 S13: the long-term power limit (THERMAL_LIMIT, ABI v49) at the eight standard rates.
 if selected e8_thermal_limit; then
     build_core_objs
