@@ -208,11 +208,14 @@ extension FeatureFlag {
     )
 
     /// E29: the shared room position model. S1 builds the read-only index; the seat map (S4) and the consumers (S6, S7)
-    /// follow. Off: every feature reads its own records exactly as today. Removed when E29 ships.
+    /// follow. Off: every feature reads its own records exactly as today. Graduated at E29 ship (S9, 29 Nov 2026): on
+    /// by default, `-NotchSixtyFeatures -e29.room-model` switches it off. The flag-cleanup phase removes it. Available,
+    /// never armed: the model only reads records, and live ANC and MIMO keep `LiveTreatmentArm`.
     static let roomModel = FeatureFlag(
         id: "e29.room-model",
         title: "Shared room position model",
-        epic: "E29"
+        epic: "E29",
+        graduated: true
     )
 
     /// E20 S6: parallel rendering of the non-uniform FIR lanes on up to three extra realtime worker threads in the

@@ -92,8 +92,14 @@ struct RoomNeighbourPath: Sendable {
 }
 
 enum RoomModelInterpolator {
+    /// Largest FFT the app asks for (G9). The core's own limit is 2^21; its working arrays are `std::vector` and a
+    /// no-exceptions build aborts when memory runs out, so the app keeps the working set near 120 MB (three
+    /// neighbours at 2^20: about 112 bytes per bin) and refuses longer responses as "not estimated". That is 2.7 s at
+    /// 384 kHz, far beyond a room response the seat map reads (0.5 to 1.4 s).
+    static let maxFFTSize = 1 << 20
+
     static func fftSize(forFrames frames: Int) -> UInt32? {
-        guard frames > 0, frames <= Int(N60_ROOMMODEL_MAX_FFT_SIZE) else { return nil }
+        guard frames > 0, frames <= maxFFTSize else { return nil }
         var n = 4096
         while n < frames { n <<= 1 }
         return UInt32(n)

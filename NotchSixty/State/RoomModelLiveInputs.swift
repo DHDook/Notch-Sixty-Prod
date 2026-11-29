@@ -126,5 +126,7 @@ enum RoomModelLiveWiring {
         }
         advisor.roomModelLive = live
         ambient.seatMusicFeed = advisor.seatMusicFeed
+        // G19: load the projects and the seat map now, so the chosen seat feeds Conversation Focus from launch.
+        advisor.reloadProjects()
     }
 }
