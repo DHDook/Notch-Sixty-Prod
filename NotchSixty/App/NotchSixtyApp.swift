@@ -104,6 +104,10 @@ struct NotchSixtyApp: App {
         if !ProductProcessEnvironment.isHostingTests {
             // E16 S3: the widget state file and the widget intents' route into the control service.
             AutomationRuntime.shared.startWidgetState(service: service)
+            // E16 S4: the local API listener starts only when the user has switched it on and `e16.local-api` is on.
+            let localAPI = LocalAPIController(service: service)
+            AutomationRuntime.shared.localAPI = localAPI
+            localAPI.startIfEnabled()
             controller.installAutomationInputs(service: service) { [weak preferences, weak controller] in
                 guard let preferences, let controller else { return }
                 preferences.showMediaKeyLevel(of: controller.audioEngine)

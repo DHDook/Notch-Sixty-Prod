@@ -253,6 +253,9 @@ struct ProductionSettingsView: View {
                         if let hotkeys = product.hotkeys, let volumeKeys = product.volumeKeys {
                             ShortcutsSettingsView(hotkeys: hotkeys, volumeKeys: volumeKeys, preferences: preferences)
                         }
+                        if featureFlags.isEnabled(.localAPI), let api = AutomationRuntime.shared.localAPI {
+                            LocalAPISettingsView(controller: api)
+                        }
                     case .privacy:
                         permissionsCard
                     case .data:
