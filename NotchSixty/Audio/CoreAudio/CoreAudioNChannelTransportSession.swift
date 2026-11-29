@@ -592,7 +592,7 @@ final class CoreAudioNChannelTransportSession {
             ) {
             case .success(let host):
                 unifiedGraphHost = host
-                if !routePlan.usesMultiplePhysicalDevices {  // E17 S4 (G16): a multi-device route maps lanes to other devices
+                if !routePlan.usesMultiplePhysicalDevices {  // E17 S4 (G20): a multi-device route maps lanes to other devices
                     OutputDitherFollower.attach(to: host, device: selectedOutput, laneCount: Int(host.outputChannels))
                 }
                 hostedAnc = configuration.ancActuators?.hostFed == true ? configuration.ancActuators : nil
@@ -754,7 +754,7 @@ final class CoreAudioNChannelTransportSession {
             ) {
             case .success(let host):
                 unifiedGraphHost = host
-                if !routePlan.usesMultiplePhysicalDevices {  // E17 S4 (G16): a multi-device route maps lanes to other devices
+                if !routePlan.usesMultiplePhysicalDevices {  // E17 S4 (G20): a multi-device route maps lanes to other devices
                     OutputDitherFollower.attach(to: host, device: selectedOutput, laneCount: Int(host.outputChannels))
                 }
                 hostedAnc = configuration.ancActuators?.hostFed == true ? configuration.ancActuators : nil
