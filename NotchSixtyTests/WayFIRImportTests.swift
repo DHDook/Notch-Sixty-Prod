@@ -30,6 +30,45 @@ final class WayFIRImportTests: XCTestCase {
         try RoutingFIRImport.parse(textFile(taps(count: count)), fileName: "driver.txt", sessionRate: rate)
     }
 
+    /// G29: the plot draws an imported FIR with its delay removed.
+    func testPlottedWayIncludesTheImportedFIRAtEveryRate() throws {
+        for rate in Self.rates {
+            let m = SpeakerRoutingEditorModel(context: SpeakerRoutingContext(programLanes: 2, subwoofers: 0, sampleRate: rate))
+            var way = RoutedWay(name: "W", endpoint: ep(0))
+            let plain = try XCTUnwrap(m.wayResponse(way, atHz: 1_000))
+            var delta = [Float](repeating: 0, count: 64); delta[12] = 0.5
+            way.importedFIR = RoutingImportedFIR(name: "d", sampleRate: rate, taps: delta, gridDB: [])
+            let halved = try XCTUnwrap(m.wayResponse(way, atHz: 1_000))
+            XCTAssertEqual(halved.re, 0.5 * plain.re, accuracy: 1e-6, "rate \(rate)")
+            XCTAssertEqual(halved.im, 0.5 * plain.im, accuracy: 1e-6, "rate \(rate)")
+            var comb = [Float](repeating: 0, count: 64); comb[12] = 1; comb[17] = 0.5
+            way.importedFIR = RoutingImportedFIR(name: "c", sampleRate: rate, taps: comb, gridDB: [])
+            for hz in [200.0, 1_000, 4_000] {
+                let r = try XCTUnwrap(m.wayResponse(way, atHz: hz))
+                let w = 2 * Double.pi * hz / rate
+                XCTAssertEqual(r.re, 1 + 0.5 * cos(5 * w), accuracy: 1e-6, "\(hz) Hz at \(rate)")
+                XCTAssertEqual(r.im, -0.5 * sin(5 * w), accuracy: 1e-6, "\(hz) Hz at \(rate)")
+            }
+        }
+    }
+
+    func testImportedFIRPlotFollowsTheFileAndIsSkippedInLowLatencyMode() throws {
+        let rate = 48_000.0
+        let m = SpeakerRoutingEditorModel(context: SpeakerRoutingContext(programLanes: 2, subwoofers: 0, sampleRate: rate))
+        var way = RoutedWay(name: "W", endpoint: ep(0))
+        way.importedFIR = try fir(rate: rate, count: 300)
+        let before = try XCTUnwrap(m.wayResponse(way, atHz: 1_000))
+        var other = try fir(rate: rate, count: 300)
+        other.taps[40] += 0.25
+        way.importedFIR = other
+        let after = try XCTUnwrap(m.wayResponse(way, atHz: 1_000))
+        XCTAssertNotEqual(before.re, after.re, "a replaced file is not served from the old cache")
+        m.context.lowLatency = true
+        let skipped = try XCTUnwrap(m.wayResponse(way, atHz: 1_000))
+        XCTAssertEqual(skipped.re, 1, accuracy: 1e-9)
+        XCTAssertEqual(skipped.im, 0, accuracy: 1e-9)
+    }
+
     private func routing(_ fir: RoutingImportedFIR?) -> SpeakerRoutingConfiguration {
         var left = RoutedWay(name: "W", endpoint: ep(0))
         left.importedFIR = fir

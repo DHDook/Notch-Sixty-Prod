@@ -50,6 +50,34 @@ final class WayClockAndTemplateTests: XCTestCase {
         XCTAssertEqual(m.pendingClockWarnings.count, 2)
     }
 
+    /// G27: the acknowledgement is stored with the routing, so it survives a save and a reload.
+    func testClockAcknowledgementIsStoredWithTheRoutingAndSurvivesReload() throws {
+        let m = twoWayModel()
+        var committed: SpeakerRoutingConfiguration?
+        m.onCommit = { committed = $0 }
+        m.acknowledgeClockWarnings()
+        let stored = try XCTUnwrap(committed)
+        XCTAssertFalse(stored.acknowledgedClockKeys.isEmpty)
+        let data = try JSONEncoder().encode(stored)
+        let reloaded = try JSONDecoder().decode(SpeakerRoutingConfiguration.self, from: data)
+        let fresh = SpeakerRoutingEditorModel(configuration: reloaded, context: m.context)
+        XCTAssertTrue(fresh.pendingClockWarnings.isEmpty)
+        XCTAssertFalse(fresh.messages.contains { $0.contains("drift compensation") })
+        var again = 0
+        fresh.onCommit = { _ in again += 1 }
+        fresh.acknowledgeClockWarnings()
+        XCTAssertEqual(again, 0)
+    }
+
+    func testRoutingSavedWithoutAcknowledgementsDecodesUnchanged() throws {
+        let m = twoWayModel()
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(m.configuration)) as? [String: Any])
+        object.removeValue(forKey: "acknowledgedClockKeys")
+        let old = try JSONDecoder().decode(SpeakerRoutingConfiguration.self, from: JSONSerialization.data(withJSONObject: object))
+        XCTAssertEqual(old, m.configuration)
+        XCTAssertTrue(old.acknowledgedClockKeys.isEmpty)
+    }
+
     func testPipelineMarksSplitSpeakerAndLowLatencyFallback() {
         let m = twoWayModel()
         var config = m.configuration

@@ -176,13 +176,19 @@ struct SpeakerRoutingConfiguration: Codable, Equatable, Sendable {
     var enabled: Bool
     var speakers: [RoutedSpeaker]
     var matrix: [RoutingMatrixEntry]
+    /// E8 S16 (G27): clock warnings the user has acknowledged, one key per speaker and device set (see
+    /// `SpeakerRoutingEditorModel.clockKey`). Additive: a profile saved without it decodes unchanged. Never read by the
+    /// compiler or the engine; a changed device set is a new key, so it asks again.
+    var acknowledgedClockKeys: [String] = []
 
     init(
         schemaVersion: Int = SpeakerRoutingConfiguration.currentSchemaVersion,
         enabled: Bool = true,
         speakers: [RoutedSpeaker] = [],
-        matrix: [RoutingMatrixEntry] = []
+        matrix: [RoutingMatrixEntry] = [],
+        acknowledgedClockKeys: [String] = []
     ) {
+        self.acknowledgedClockKeys = acknowledgedClockKeys
         self.schemaVersion = schemaVersion
         self.enabled = enabled
         self.speakers = speakers
@@ -200,6 +206,7 @@ struct SpeakerRoutingConfiguration: Codable, Equatable, Sendable {
         enabled = try c.decode(Bool.self, forKey: .enabled)
         speakers = try c.decode([RoutedSpeaker].self, forKey: .speakers)
         matrix = try c.decodeIfPresent([RoutingMatrixEntry].self, forKey: .matrix) ?? []
+        acknowledgedClockKeys = try c.decodeIfPresent([String].self, forKey: .acknowledgedClockKeys) ?? []
     }
 
     var wayCount: Int { speakers.reduce(0) { $0 + $1.ways.count } }
