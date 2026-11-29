@@ -36,6 +36,11 @@ final class UnifiedGraphHost: @unchecked Sendable {
     /// E33 S10: the input-over detector's live state, kept here so a spec applied later never switches it back.
     private var inputOverDetect = false
     private var inputOverGeneration: Float = 0
+    /// E17 S4: the output dither stages the device needs (design note 11). Host-owned like the input-over detector, so every
+    /// spec applied later (stereo, N-channel, routed, binaural) carries them; measurement and export hosts never set any (Q7).
+    private var ditherGroups: [OutputDitherGroup] = []
+    /// E17 S4: follows the output device's physical format and calls `setDither`. Ends with `release()`.
+    var ditherFollower: OutputDitherFollower?
 
     init(spec: UnifiedGraphSpec) throws {
         self.spec = spec
@@ -62,6 +67,8 @@ final class UnifiedGraphHost: @unchecked Sendable {
         graph = nil
         listenSession.clear()
         postedListen.removeAll()
+        ditherFollower?.stop()
+        ditherFollower = nil
         // A registered EXTERNAL processor's context (E26 S7b2) is freed only after the graph is retired.
         retained = nil
     }
@@ -169,7 +176,14 @@ final class UnifiedGraphHost: @unchecked Sendable {
     }
 
     /// E9 S7: a copy of the published spec, read under the host lock. Control plane.
-    var currentSpec: UnifiedGraphSpec { lock.lock(); defer { lock.unlock() }; return spec }
+    /// E17 S4: without the host-owned DITHER stages, so the export and the headroom model read the program chain, not the
+    /// quantiser at the device.
+    var currentSpec: UnifiedGraphSpec {
+        lock.lock(); defer { lock.unlock() }
+        var out = spec
+        out.stages.removeAll { $0.kind == N60_STAGE_DITHER.rawValue }
+        return out
+    }
 
     var inputChannels: UInt32 { lock.lock(); defer { lock.unlock() }; return spec.inputChannels }
     var outputChannels: UInt32 { lock.lock(); defer { lock.unlock() }; return spec.outputChannels }
@@ -197,7 +211,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
     func applyPostOnly(_ newSpec: UnifiedGraphSpec) throws -> UnifiedGraphApplyResult {
         lock.lock(); defer { lock.unlock() }
         guard let graph else { throw UnifiedGraphError.invalidConfiguration("graph released") }
-        var wanted = newSpec
+        var wanted = withDitherLocked(newSpec)
         if let index = inputOversIndexLocked(in: wanted) {
             wanted.stages[index].params = [inputOverDetect ? 1 : 0, inputOverGeneration]
         }
@@ -460,6 +474,39 @@ final class UnifiedGraphHost: @unchecked Sendable {
         return .posted(count: records.count)
     }
 
+    // MARK: Output dither (E17 S4, graph ABI v52)
+
+    /// `spec` with its DITHER stages replaced by one per group (none when there are no groups).
+    private func withDitherLocked(_ spec: UnifiedGraphSpec) -> UnifiedGraphSpec {
+        var out = spec
+        out.stages.removeAll { $0.kind == N60_STAGE_DITHER.rawValue }
+        // Stage order must follow rank: the stages go directly before the final meter (after the final sanitise).
+        var at = out.stages.firstIndex { $0.kind == N60_STAGE_FINAL_METER.rawValue } ?? out.stages.count
+        for (index, group) in ditherGroups.enumerated() {
+            out.stages.insert(UnifiedGraphStageSpec(
+                kind: N60_STAGE_DITHER.rawValue, stageId: OutputDitherPolicy.stageIdBase + UInt32(index), laneA: 0,
+                laneMask: group.laneMask, params: [Float(group.bits)]), at: at)
+            at += 1
+        }
+        return out
+    }
+
+    /// Sets the dither stages and republishes the running graph: a faded rebuild, never a transport restart. A format change
+    /// that leaves the groups as they were does nothing. Control plane.
+    func setDither(_ groups: [OutputDitherGroup]) throws {
+        lock.lock(); defer { lock.unlock() }
+        guard groups != ditherGroups else { return }
+        let previous = ditherGroups
+        ditherGroups = groups
+        do { _ = try applyLocked(spec) } catch {
+            ditherGroups = previous
+            throw error
+        }
+    }
+
+    /// The dither groups now in the published spec (control plane, for the UI and tests).
+    var currentDitherGroups: [OutputDitherGroup] { lock.lock(); defer { lock.unlock() }; return ditherGroups }
+
     // MARK: Input overs (E33 S10, graph ABI v44)
 
     private func inputOversIndexLocked(in spec: UnifiedGraphSpec) -> Int? {
@@ -508,7 +555,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
     private func applyLocked(_ requested: UnifiedGraphSpec, linearFade: Bool = false) throws -> UnifiedGraphApplyResult {
         guard let graph else { throw UnifiedGraphError.invalidConfiguration("graph released") }
         // E33 S10: the live detector state belongs to the host; a spec from the translator carries detect 0, generation 0.
-        var newSpec = requested
+        var newSpec = withDitherLocked(requested)
         if let index = inputOversIndexLocked(in: newSpec) {
             newSpec.stages[index].params = [inputOverDetect ? 1 : 0, inputOverGeneration]
         }

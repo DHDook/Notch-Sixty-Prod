@@ -585,7 +585,8 @@ enum CoreAudioDeviceCatalogSupport {
             nominalSampleRate: try readNominalSampleRate(deviceID: deviceID),
             availableSampleRateRanges: try readAvailableSampleRateRanges(deviceID: deviceID),
             outputChannelCount: try readOutputChannelCount(deviceID: deviceID),
-            transport: readTransportKind(deviceID: deviceID)
+            transport: readTransportKind(deviceID: deviceID),
+            physicalFormats: DevicePhysicalFormatReader.readOutputFormats(deviceID: deviceID)
         )
     }
 
