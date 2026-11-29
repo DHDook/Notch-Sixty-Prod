@@ -7,6 +7,13 @@
 
 #include "n60/biquad.h"
 
+/* Zero initialiser valid in both C and C++ (the core includes this header from C++ with -Wextra). */
+#ifdef __cplusplus
+#define N60_CROSSOVER_ZERO {}
+#else
+#define N60_CROSSOVER_ZERO {0}
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -44,7 +51,7 @@ static inline bool N60CrossoverPreciseDesign(
     const double alpha = sin(omega) / (2.0 * q);
     const double a0 = 1.0 + alpha;
     if (!isfinite(a0) || fabs(a0) < 1e-20) return false;
-    N60CrossoverPreciseCoefficients c = {0};
+    N60CrossoverPreciseCoefficients c = N60_CROSSOVER_ZERO;
     c.a1 = (-2.0 * cosine) / a0;
     c.a2 = (1.0 - alpha) / a0;
     switch (type) {
@@ -114,7 +121,7 @@ typedef struct {
 } N60CrossoverSnapshot;
 
 static inline N60CrossoverSnapshot N60CrossoverSnapshotMakeBypassed(void) {
-    N60CrossoverSnapshot snapshot = {0};
+    N60CrossoverSnapshot snapshot = N60_CROSSOVER_ZERO;
     snapshot.enabled = false;
     snapshot.frequencyHz = 80.0;
     snapshot.topology = N60CrossoverTopologyLinkwitzRiley24;
@@ -284,7 +291,7 @@ typedef struct {
 } N60SpeakerBusSplitterSnapshot;
 
 static inline N60SpeakerBusSplitterSnapshot N60SpeakerBusSplitterSnapshotMakeBypassed(void) {
-    N60SpeakerBusSplitterSnapshot snapshot = {0};
+    N60SpeakerBusSplitterSnapshot snapshot = N60_CROSSOVER_ZERO;
     snapshot.enabled = false;
     snapshot.mode = N60SpeakerCrossoverModeMainsSub;
     snapshot.lowerFrequencyHz = 80.0;

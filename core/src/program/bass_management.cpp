@@ -1,90 +1,23 @@
-#ifndef N60MultichannelBassManagement_h
-#define N60MultichannelBassManagement_h
-
 #include <math.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stddef.h>
-#include <stdlib.h>
 #include <string.h>
+#include "n60/bass_management.h"
 
-#include "n60/crossover.h"
-#include "N60ProgramLayout.h"
-
-#ifdef __cplusplus
 extern "C" {
-#endif
 
-#define N60_MAX_SUBWOOFER_OUTPUTS 4u
-#define N60_SUBWOOFER_MAX_EQ_SECTIONS 8u
-#define N60_SUBWOOFER_DELAY_CAPACITY_FRAMES 65536u
-#define N60_SUBWOOFER_MAX_DELAY_FRAMES (N60_SUBWOOFER_DELAY_CAPACITY_FRAMES - 1u)
-
-typedef struct {
-    bool enabled;
-    N60CrossoverSnapshot crossover;
-    float redirectedBassToSub[N60_MAX_SUBWOOFER_OUTPUTS];
-} N60BassManagedSourceSnapshot;
-
-typedef struct {
-    bool enabled;
-    float gainLinear;
-    bool polarityInverted;
-    uint32_t delayFrames;
-    uint32_t eqSectionCount;
-    N60BiquadBandSnapshot eqSections[N60_SUBWOOFER_MAX_EQ_SECTIONS];
-    /// Optional last-resort sample ceiling. This is not a mastering limiter;
-    /// it is an emergency protection clamp for a physical sub output.
-    bool protectionEnabled;
-    float protectionCeilingLinear;
-} N60SubwooferOutputSnapshot;
-
-typedef struct {
-    double sampleRate;
-    N60ProgramChannelLayout programLayout;
-    uint32_t subwooferCount;
-    N60BassManagedSourceSnapshot sources[N60_MAX_PROGRAM_CHANNELS];
-
-    /// Native LFE routing is intentionally independent of redirected bass.
-    bool lfeLowPassEnabled;
-    N60CrossoverSnapshot lfeLowPass;
-    float lfeGainLinear;
-    float lfeToSub[N60_MAX_SUBWOOFER_OUTPUTS];
-
-    N60SubwooferOutputSnapshot subwoofers[N60_MAX_SUBWOOFER_OUTPUTS];
-} N60MultichannelBassManagementSnapshot;
-
-typedef struct {
-    N60CrossoverPreciseState highPass[N60_MAX_CROSSOVER_SECTIONS];
-    N60CrossoverPreciseState lowPass[N60_MAX_CROSSOVER_SECTIONS];
-} N60BassManagedSourceRuntime;
-
-typedef struct N60MultichannelBassManagementRuntime {
-    N60BassManagedSourceRuntime sources[N60_MAX_PROGRAM_CHANNELS];
-    N60CrossoverPreciseState lfeLowPass[N60_MAX_CROSSOVER_SECTIONS];
-    N60BiquadState subEQ[N60_MAX_SUBWOOFER_OUTPUTS][N60_SUBWOOFER_MAX_EQ_SECTIONS];
-    float * _Nullable subDelayBuffers[N60_MAX_SUBWOOFER_OUTPUTS];
-    uint32_t subDelayWriteIndex;
-    uint64_t protectionClampSamples[N60_MAX_SUBWOOFER_OUTPUTS];
-    N60ProgramChannelLayout preparedLayout;
-    uint32_t preparedSubwooferCount;
-    bool prepared;
-} N60MultichannelBassManagementRuntime;
-
-static inline N60SubwooferOutputSnapshot N60SubwooferOutputSnapshotMakeUnity(void) {
-    N60SubwooferOutputSnapshot sub = {0};
+N60SubwooferOutputSnapshot N60SubwooferOutputSnapshotMakeUnity(void) {
+    N60SubwooferOutputSnapshot sub = {};
     sub.enabled = true;
     sub.gainLinear = 1.0f;
     sub.protectionCeilingLinear = 1.0f;
     return sub;
 }
 
-static inline N60MultichannelBassManagementSnapshot N60MultichannelBassManagementSnapshotMake(
+N60MultichannelBassManagementSnapshot N60MultichannelBassManagementSnapshotMake(
     double sampleRate,
     N60ProgramChannelLayout programLayout,
     uint32_t subwooferCount
 ) {
-    N60MultichannelBassManagementSnapshot snapshot = {0};
+    N60MultichannelBassManagementSnapshot snapshot = {};
     if (!isfinite(sampleRate)
         || sampleRate <= 0.0
         || !N60ProgramChannelLayoutIsValid(&programLayout)
@@ -108,7 +41,7 @@ static inline N60MultichannelBassManagementSnapshot N60MultichannelBassManagemen
     return snapshot;
 }
 
-static inline bool N60MultichannelBassManagementSetSourceCrossover(
+bool N60MultichannelBassManagementSetSourceCrossover(
     N60MultichannelBassManagementSnapshot * _Nonnull snapshot,
     uint32_t channelIndex,
     double frequencyHz,
@@ -121,7 +54,7 @@ static inline bool N60MultichannelBassManagementSetSourceCrossover(
         return false;
     }
 
-    N60CrossoverSnapshot crossover = {0};
+    N60CrossoverSnapshot crossover = {};
     if (!N60CrossoverSnapshotMake(
             snapshot->sampleRate,
             frequencyHz,
@@ -138,7 +71,7 @@ static inline bool N60MultichannelBassManagementSetSourceCrossover(
     return true;
 }
 
-static inline bool N60MultichannelBassManagementSetRedirectedBassRoute(
+bool N60MultichannelBassManagementSetRedirectedBassRoute(
     N60MultichannelBassManagementSnapshot * _Nonnull snapshot,
     uint32_t channelIndex,
     uint32_t subwooferIndex,
@@ -157,7 +90,7 @@ static inline bool N60MultichannelBassManagementSetRedirectedBassRoute(
     return true;
 }
 
-static inline bool N60MultichannelBassManagementSetLFERoute(
+bool N60MultichannelBassManagementSetLFERoute(
     N60MultichannelBassManagementSnapshot * _Nonnull snapshot,
     uint32_t subwooferIndex,
     float gainLinear
@@ -173,7 +106,7 @@ static inline bool N60MultichannelBassManagementSetLFERoute(
     return true;
 }
 
-static inline bool N60MultichannelBassManagementSetLFEGain(
+bool N60MultichannelBassManagementSetLFEGain(
     N60MultichannelBassManagementSnapshot * _Nonnull snapshot,
     float gainLinear
 ) {
@@ -184,14 +117,14 @@ static inline bool N60MultichannelBassManagementSetLFEGain(
     return true;
 }
 
-static inline bool N60MultichannelBassManagementSetLFELowPass(
+bool N60MultichannelBassManagementSetLFELowPass(
     N60MultichannelBassManagementSnapshot * _Nonnull snapshot,
     double frequencyHz,
     N60CrossoverTopology topology,
     bool enabled
 ) {
     if (snapshot == NULL) return false;
-    N60CrossoverSnapshot crossover = {0};
+    N60CrossoverSnapshot crossover = {};
     if (!N60CrossoverSnapshotMake(
             snapshot->sampleRate,
             frequencyHz,
@@ -208,7 +141,7 @@ static inline bool N60MultichannelBassManagementSetLFELowPass(
     return true;
 }
 
-static inline bool N60SubwooferOutputSetGain(
+bool N60SubwooferOutputSetGain(
     N60MultichannelBassManagementSnapshot * _Nonnull snapshot,
     uint32_t subwooferIndex,
     float gainLinear
@@ -224,7 +157,7 @@ static inline bool N60SubwooferOutputSetGain(
     return true;
 }
 
-static inline bool N60SubwooferOutputSetPolarityInverted(
+bool N60SubwooferOutputSetPolarityInverted(
     N60MultichannelBassManagementSnapshot * _Nonnull snapshot,
     uint32_t subwooferIndex,
     bool inverted
@@ -234,7 +167,7 @@ static inline bool N60SubwooferOutputSetPolarityInverted(
     return true;
 }
 
-static inline bool N60SubwooferOutputSetDelayFrames(
+bool N60SubwooferOutputSetDelayFrames(
     N60MultichannelBassManagementSnapshot * _Nonnull snapshot,
     uint32_t subwooferIndex,
     uint32_t delayFrames
@@ -248,7 +181,7 @@ static inline bool N60SubwooferOutputSetDelayFrames(
     return true;
 }
 
-static inline bool N60SubwooferOutputSetDelayMs(
+bool N60SubwooferOutputSetDelayMs(
     N60MultichannelBassManagementSnapshot * _Nonnull snapshot,
     uint32_t subwooferIndex,
     double delayMs
@@ -265,7 +198,7 @@ static inline bool N60SubwooferOutputSetDelayMs(
     return N60SubwooferOutputSetDelayFrames(snapshot, subwooferIndex, (uint32_t)llround(frames));
 }
 
-static inline bool N60SubwooferOutputSetEQBand(
+bool N60SubwooferOutputSetEQBand(
     N60MultichannelBassManagementSnapshot * _Nonnull snapshot,
     uint32_t subwooferIndex,
     uint32_t bandIndex,
@@ -280,7 +213,7 @@ static inline bool N60SubwooferOutputSetEQBand(
         || bandIndex >= N60_SUBWOOFER_MAX_EQ_SECTIONS) {
         return false;
     }
-    N60BiquadBandSnapshot band = {0};
+    N60BiquadBandSnapshot band = {};
     if (!N60BiquadBandSnapshotMake(
             type,
             snapshot->sampleRate,
@@ -297,7 +230,7 @@ static inline bool N60SubwooferOutputSetEQBand(
     return true;
 }
 
-static inline bool N60SubwooferOutputSetProtection(
+bool N60SubwooferOutputSetProtection(
     N60MultichannelBassManagementSnapshot * _Nonnull snapshot,
     uint32_t subwooferIndex,
     float ceilingLinear,
@@ -315,7 +248,7 @@ static inline bool N60SubwooferOutputSetProtection(
     return true;
 }
 
-static inline bool N60MultichannelBassManagementSnapshotIsValid(
+bool N60MultichannelBassManagementSnapshotIsValid(
     const N60MultichannelBassManagementSnapshot * _Nullable snapshot
 ) {
     if (snapshot == NULL
@@ -386,7 +319,7 @@ static inline bool N60MultichannelBassManagementSnapshotIsValid(
     return true;
 }
 
-static inline N60MultichannelBassManagementRuntime * _Nullable N60MultichannelBassManagementRuntimeCreate(void) {
+N60MultichannelBassManagementRuntime * _Nullable N60MultichannelBassManagementRuntimeCreate(void) {
     N60MultichannelBassManagementRuntime * _Nullable runtime =
         (N60MultichannelBassManagementRuntime *)calloc(1u, sizeof(N60MultichannelBassManagementRuntime));
     if (runtime == NULL) return NULL;
@@ -405,7 +338,7 @@ static inline N60MultichannelBassManagementRuntime * _Nullable N60MultichannelBa
     return runtime;
 }
 
-static inline void N60MultichannelBassManagementRuntimeDestroy(
+void N60MultichannelBassManagementRuntimeDestroy(
     N60MultichannelBassManagementRuntime * _Nullable runtime
 ) {
     if (runtime == NULL) return;
@@ -416,8 +349,7 @@ static inline void N60MultichannelBassManagementRuntimeDestroy(
     free(runtime);
 }
 
-/// Control-plane preparation only. Clears all filter and delay history.
-static inline bool N60MultichannelBassManagementRuntimePrepare(
+bool N60MultichannelBassManagementRuntimePrepare(
     N60MultichannelBassManagementRuntime * _Nonnull runtime,
     const N60MultichannelBassManagementSnapshot * _Nonnull snapshot
 ) {
@@ -439,7 +371,7 @@ static inline bool N60MultichannelBassManagementRuntimePrepare(
     return true;
 }
 
-static inline bool N60MultichannelBassManagementRuntimeIsPreparedForSnapshot(
+bool N60MultichannelBassManagementRuntimeIsPreparedForSnapshot(
     const N60MultichannelBassManagementRuntime * _Nullable runtime,
     const N60MultichannelBassManagementSnapshot * _Nullable snapshot
 ) {
@@ -454,7 +386,7 @@ static inline bool N60MultichannelBassManagementRuntimeIsPreparedForSnapshot(
     return true;
 }
 
-static inline float N60BassManagementProcessCascade(
+float N60BassManagementProcessCascade(
     float sample,
     const N60CrossoverPreciseCoefficients * _Nonnull coefficients,
     N60CrossoverPreciseState * _Nonnull states,
@@ -466,11 +398,7 @@ static inline float N60BassManagementProcessCascade(
     return sample;
 }
 
-/// Realtime primitive. Produces bandwidth-managed speaker feeds in the original
-/// semantic program order plus up to four distinct physical subwoofer feeds.
-/// The native LFE program lane is consumed into the explicit LFE→Sub matrix and
-/// is zeroed in speakerOutputs; it is never treated as a physical sub channel.
-static inline bool N60MultichannelBassManagementProcessFrame(
+bool N60MultichannelBassManagementProcessFrame(
     N60MultichannelBassManagementRuntime * _Nonnull runtime,
     const N60MultichannelBassManagementSnapshot * _Nonnull snapshot,
     const float * _Nonnull programInput,
@@ -486,7 +414,7 @@ static inline bool N60MultichannelBassManagementProcessFrame(
         return false;
     }
 
-    float subSums[N60_MAX_SUBWOOFER_OUTPUTS] = {0};
+    float subSums[N60_MAX_SUBWOOFER_OUTPUTS] = {};
 
     for (uint32_t channel = 0; channel < snapshot->programLayout.channelCount; ++channel) {
         float sample = isfinite(programInput[channel]) ? programInput[channel] : 0.0f;
@@ -582,8 +510,4 @@ static inline bool N60MultichannelBassManagementProcessFrame(
     return true;
 }
 
-#ifdef __cplusplus
-}
-#endif
-
-#endif
+}  // extern "C"

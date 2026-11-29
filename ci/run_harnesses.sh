@@ -39,6 +39,17 @@ for src in core/src/anc/ff_live core/src/anc/ff_echo core/src/anc/fxlms core/src
     GUARD_OBJ="$GUARD_OBJ
 $OUT/${src}_rt.o"
 done
+# E21 S12 part 3: the program layout, lane, bass-management and transport ports are core C++ (core/src/program).
+# Every harness links their objects (listed once here; ci/core_sources.sh leaves them out of CORE_SOURCES).
+PROGRAM_OBJS=()
+for src in program_layout program_transport_core bass_management program_lane; do
+    obj="$OUT/n60_program_$src.o"
+    if ! clang++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-unknown-warning-option -Werror=function-effects -fno-exceptions -fno-rtti -Icore/include -Icore/src -c "core/src/program/$src.cpp" -o "$obj"; then
+        echo "failed to compile program/$src" >&2
+        exit 1
+    fi
+    PROGRAM_OBJS+=("$obj")
+done
 ALL_RT=$(find "$RT" -name '*.c' -print | sort; echo NotchSixty/Audio/UnifiedGraph/N60GraphAudioUnitRack.c; echo NotchSixty/Audio/UnifiedGraph/N60DynamicsConfigSnapshot.c; echo "$GUARD_OBJ")
 ALL_RT_NO_BRIDGE=$(find "$RT" -name '*.c' ! -name 'N60RealtimeAudioBridge.c' ! -name 'N60MeasurementMonitorProc.c' ! -name 'N60LevelSessionProc.c' -print | sort; echo NotchSixty/Audio/UnifiedGraph/N60DynamicsConfigSnapshot.c; echo "$GUARD_OBJ")
 STRICT=(-std=c11 -Wall -Wextra -Werror -Icore/include)
@@ -79,7 +90,7 @@ harness() {
     shift
     selected "$name" || return 0
     echo "::group::$name"
-    if clang "$@" -lc++ -o "$OUT/$name" && run_timed "$OUT/$name"; then
+    if clang "$@" "${PROGRAM_OBJS[@]}" -lc++ -o "$OUT/$name" && run_timed "$OUT/$name"; then
         passed+=("$name")
     else
         failed+=("$name")

@@ -8,10 +8,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../Realtime/N60MultichannelBassManagement.h"
-#include "../Realtime/N60ProgramLaneEngine.h"
+#include "n60/bass_management.h"
+#include "n60/program_lane.h"
 #include "../Realtime/N60ProgramFIRRuntime.h"
-#include "../Realtime/N60ProgramTransportCore.h"
+#include "n60/program_transport_core.h"
 
 #ifdef __cplusplus
 extern "C" {
