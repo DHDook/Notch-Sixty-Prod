@@ -96,6 +96,23 @@ enum DriverRole: String, Codable, CaseIterable, Sendable {
     }
 }
 
+/// E8 S16 (G9): a way's Linkwitz transform. It cancels the driver's own high-pass pole pair (f0, Q0) and installs a target
+/// pair (fp, Qp), for example to extend a sealed woofer's bass. The XOVER stage carries it (graph.h, parameters 8 to 12).
+struct RoutingLinkwitz: Codable, Equatable, Sendable {
+    static let qRange: ClosedRange<Double> = 0.1...20
+    var f0Hz: Double = 60
+    var q0: Double = 0.7
+    var fpHz: Double = 40
+    var qp: Double = 0.5
+
+    /// Frequencies must sit in 1 Hz to 0.49 of the rate (the stage's live range); Q in 0.1 to 20.
+    func isValid(sampleRate: Double) -> Bool {
+        let top = 0.49 * sampleRate
+        return [f0Hz, fpHz].allSatisfy { $0.isFinite && $0 >= 1 && $0 <= top }
+            && [q0, qp].allSatisfy { $0.isFinite && Self.qRange.contains($0) }
+    }
+}
+
 /// One driver: its physical output, its band-limiting filters and its per-driver processing.
 struct RoutedWay: Identifiable, Codable, Equatable, Sendable {
     var id: UUID = UUID()
@@ -123,6 +140,8 @@ struct RoutedWay: Identifiable, Codable, Equatable, Sendable {
     var limiterDeclined: Bool?
     /// E8 S13: the long-term power limit; nil means none.
     var powerLimit: RoutingPowerLimit?
+    /// E8 S16: the optional Linkwitz transform; nil means none. Additive, no schema bump.
+    var linkwitz: RoutingLinkwitz?
 
     /// The limit validation holds the high-pass to, nil when there is none.
     var effectiveLowestSafeHz: Double? { role == nil ? nil : (lowestSafeHz ?? role?.defaultLowestSafeHz) }
