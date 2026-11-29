@@ -18,9 +18,15 @@ final class LocalAPIServer {
         var maxConnections = 32
         /// A socket with no bytes from the client for this long is closed.
         var idleTimeout: TimeInterval = 300
+        /// The TLS listener for "Allow devices on this network" (E16 S5). 0 picks a free port (tests).
+        var lanPort: UInt16 = LocalAPIServer.defaultLANPort
+        /// Off in tests so they do not advertise on the network.
+        var advertiseBonjour = true
     }
 
     nonisolated static let defaultPort: UInt16 = 47_600
+    nonisolated static let defaultLANPort: UInt16 = 47_601
+    nonisolated static let bonjourType = "_notchsixty._tcp"
 
     enum StartError: Error, Equatable {
         case listenerFailed(String)
@@ -47,7 +53,9 @@ final class LocalAPIServer {
         var lastActivity: Date
         var closing = false
         var tokenID: UUID?
-        init(_ nw: NWConnection, now: Date) { self.nw = nw; self.lastActivity = now }
+        /// True when the connection came in on the TLS listener (every request on it is encrypted).
+        let lan: Bool
+        init(_ nw: NWConnection, now: Date, lan: Bool) { self.nw = nw; self.lastActivity = now; self.lan = lan }
     }
 
     private let router: LocalAPIRouter
@@ -56,6 +64,9 @@ final class LocalAPIServer {
     private let clock: ControlClock
     private let configuration: Configuration
     private var listeners: [NWListener] = []
+    private var lanListener: NWListener?
+    private(set) var lanPort: UInt16?
+    var isLANRunning: Bool { lanListener != nil }
     private var connections: [ObjectIdentifier: Connection] = [:]
     private var cancellables = Set<AnyCancellable>()
     private var pollTask: Task<Void, Never>?
@@ -64,6 +75,7 @@ final class LocalAPIServer {
     private(set) var isRunning = false
 
     var connectionCount: Int { connections.count }
+    var lanConnectionCount: Int { connections.values.filter { $0.lan }.count }
     var webSocketCount: Int { connections.values.filter { $0.isWebSocket && !$0.closing }.count }
 
     init(
@@ -93,6 +105,15 @@ final class LocalAPIServer {
         return parameters
     }
 
+    /// Parameters for the LAN listener: TLS 1.2 or later with the app's own certificate, all interfaces. Plain TCP never
+    /// gets past the handshake, so plain HTTP is refused.
+    nonisolated static func lanListenerParameters(identity: sec_identity_t) -> NWParameters {
+        let tls = NWProtocolTLS.Options()
+        sec_protocol_options_set_local_identity(tls.securityProtocolOptions, identity)
+        sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, .TLSv12)
+        return NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
+    }
+
     nonisolated static func isLoopback(_ endpoint: NWEndpoint) -> Bool {
         guard case .hostPort(let host, _) = endpoint else { return false }
         switch host {
@@ -108,13 +129,13 @@ final class LocalAPIServer {
         var started: [NWListener] = []
         do {
             let first = try NWListener(using: Self.listenerParameters(.ipv4), on: nwPort)
-            let bound = try await ready(first)
+            let bound = try await ready(first, lan: false)
             started.append(first)
             port = bound
             // The IPv6 loopback listener shares the port; if the machine has no ::1, IPv4 alone is fine.
             if let second = try? NWListener(
                 using: Self.listenerParameters(.ipv6), on: NWEndpoint.Port(rawValue: bound) ?? .any),
-               (try? await ready(second)) != nil {
+               (try? await ready(second, lan: false)) != nil {
                 started.append(second)
             }
         } catch {
@@ -137,9 +158,43 @@ final class LocalAPIServer {
         }
     }
 
-    private func ready(_ listener: NWListener) async throws -> UInt16 {
+    /// Starts the TLS listener on every interface and, unless switched off, advertises it over Bonjour. Needs `start()` first.
+    func startLAN(identity: sec_identity_t) async throws {
+        guard isRunning, lanListener == nil else { return }
+        let nwPort = NWEndpoint.Port(rawValue: configuration.lanPort) ?? .any
+        do {
+            let listener = try NWListener(using: Self.lanListenerParameters(identity: identity), on: nwPort)
+            if configuration.advertiseBonjour {
+                listener.service = NWListener.Service(type: Self.bonjourType)
+            }
+            lanPort = try await ready(listener, lan: true)
+            lanListener = listener
+        } catch {
+            lanPort = nil
+            throw (error as? StartError) ?? StartError.listenerFailed(error.localizedDescription)
+        }
+    }
+
+    /// Stops the TLS listener and drops every LAN client; the loopback listeners keep running.
+    func stopLAN() {
+        lanListener?.cancel()
+        lanListener = nil
+        lanPort = nil
+        for connection in connections.values where connection.lan { drop(connection) }
+        updatePolling()
+    }
+
+    private func drop(_ connection: Connection) {
+        if connection.isWebSocket {
+            close(connection, after: LocalAPIWebSocket.encode(.close, LocalAPIWebSocket.closePayload(1001)))
+        } else {
+            close(connection)
+        }
+    }
+
+    private func ready(_ listener: NWListener, lan: Bool) async throws -> UInt16 {
         listener.newConnectionHandler = { [weak self] connection in
-            MainActor.assumeIsolated { self?.accept(connection) }
+            MainActor.assumeIsolated { self?.accept(connection, lan: lan) }
         }
         return try await withCheckedThrowingContinuation { continuation in
             let once = OnceFlag()
@@ -172,6 +227,9 @@ final class LocalAPIServer {
         isRunning = false
         for listener in listeners { listener.cancel() }
         listeners = []
+        lanListener?.cancel()
+        lanListener = nil
+        lanPort = nil
         cancellables.removeAll()
         pollTask?.cancel()
         pollTask = nil
@@ -192,12 +250,12 @@ final class LocalAPIServer {
 
     // MARK: Connections
 
-    private func accept(_ nw: NWConnection) {
-        guard isRunning, Self.isLoopback(nw.endpoint), connections.count < configuration.maxConnections else {
+    private func accept(_ nw: NWConnection, lan: Bool) {
+        guard isRunning, lan || Self.isLoopback(nw.endpoint), connections.count < configuration.maxConnections else {
             nw.cancel()
             return
         }
-        let connection = Connection(nw, now: clock.now)
+        let connection = Connection(nw, now: clock.now, lan: lan)
         let id = ObjectIdentifier(connection)
         connections[id] = connection
         nw.stateUpdateHandler = { [weak self] state in
@@ -250,7 +308,7 @@ final class LocalAPIServer {
                 return
             case .request(let request, let consumed):
                 connection.buffer.removeSubrange(connection.buffer.startIndex..<connection.buffer.startIndex + consumed)
-                let outcome = await router.handle(request)
+                let outcome = await router.handle(request, secure: connection.lan)
                 guard !connection.closing else { return }
                 switch outcome {
                 case .response(let response):

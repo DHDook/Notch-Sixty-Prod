@@ -85,3 +85,30 @@ TOKEN=n60_...
 curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:47600/v1/status
 curl -H "Authorization: Bearer $TOKEN" -d '{"muted":true}' http://127.0.0.1:47600/v1/mute
 ```
+
+## Devices on your network (opt-in)
+
+A second switch, "Allow devices on this network" (Settings > Shortcuts > Local API, off by default, only while the local
+API is on), starts a second listener on port 47601 on every interface. It speaks TLS only: plain HTTP gets no answer, because
+the TLS handshake fails. The app advertises it over Bonjour as `_notchsixty._tcp`. macOS asks for local network access the
+first time. Turning the switch off drops every network client at once; the loopback listener keeps running.
+
+The listener uses a self-signed P-256 certificate made the first time the switch goes on and kept in the Keychain, so its
+SHA-256 fingerprint is stable. The settings card shows the fingerprint. Clients pin it rather than trusting a certificate
+authority.
+
+### Pairing
+
+Press "Show Pairing Code". The app shows a 6-digit code (good for 2 minutes, five tries) and a QR code carrying
+`notchsixty-pair://<host>:<port>/?code=<code>&fp=<sha256 hex>`. A client connects with TLS, checks the fingerprint, and sends:
+
+```sh
+curl -k https://mac.local:47601/v1/pair -d '{"code":"123456","name":"My phone"}'   # -k only because the client pins the fingerprint itself
+```
+
+The reply is `{"api":"v1","ok":true,"token":"n60_...","name":"My phone"}`. The token is shown once, is listed in the
+settings card like any other and is revoked there. A code makes one token. `POST /v1/pair` exists only on the TLS
+listener and only while a code is showing. Errors: 403 `pairing_unavailable`, `pairing_expired`, `pairing_code_wrong`;
+429 `pairing_locked` after the fifth wrong try (ask for a new code); 409 `pairing_failed` (for example, too many tokens).
+Every other request on the TLS listener needs `Authorization: Bearer <token>` and follows the same rules, limits and
+commands as loopback. No route can turn on Quiet Zone or Room Treatment or choose the output.
