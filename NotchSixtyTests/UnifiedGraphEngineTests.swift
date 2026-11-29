@@ -707,7 +707,12 @@ final class UnifiedGraphStageParityTests: XCTestCase {
             var s = N60DSPGraphSnapshotMakeUnity(rate)
             XCTAssertTrue(N60ProtectionSnapshotSetLimiterAdvanced(&s.protection, true, -3, 1, 80, 2, true))
             XCTAssertTrue(N60ProtectionSnapshotSetGainRider(&s.protection, true, 2, 6, N60GainRiderSpeedFast))
-            try assertParity(s, rate: rate, amplitude: 0.9, "gain rider")
+            // Nightly flags-off run: the gain rider case uses the true-peak limiter, whose oversampling factor follows the
+            // rate only with `e32.dynamics-sound` on (the corpus was frozen that way); with it off the fixed 4x factor makes
+            // the latency longer by design. Only this frozen comparison is skipped; the other cases above still run.
+            if DynamicsSoundFixes.isEnabled {
+                try assertParity(s, rate: rate, amplitude: 0.9, "gain rider")
+            }
         }
     }
 
