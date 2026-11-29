@@ -17,7 +17,7 @@ clang++ -std=c++20 -O3 -Wall -Wextra -I"$RT" -Icore/include -c core/src/anc/ff_e
 clang++ -std=c++20 -O3 -Wall -Wextra -I"$RT" -Icore/include -c core/src/anc/fxlms.cpp -o "$OUT/n60_fxlms.o"
 # E26: the bridge feeds the ANC lane (N60AncLaneFeed).
 clang++ -std=c++20 -O3 -Wall -Wextra -I"$RT" -Icore/include -c core/src/anc/anc_lane_feed.cpp -o "$OUT/n60_anc_lane_feed.o"
-ALL="$(find "$RT" -name '*.c' -print) $OUT/n60_anc_guard.o $OUT/n60_ff_live.o $OUT/n60_ff_echo.o $OUT/n60_fxlms.o $OUT/n60_anc_lane_feed.o $OUT/n60_aqz.o"
+ALL="$(find "$RT" -name '*.c' -print) NotchSixty/Audio/UnifiedGraph/N60GraphAudioUnitRack.c $OUT/n60_anc_guard.o $OUT/n60_ff_live.o $OUT/n60_ff_echo.o $OUT/n60_fxlms.o $OUT/n60_anc_lane_feed.o $OUT/n60_aqz.o"
 # libn60core objects, from the shared list (ci/core_sources.sh). The render kernel and
 # the realtime bridge both link them (N60LevelSessionProc, n60_graph_*).
 source ci/core_sources.sh
