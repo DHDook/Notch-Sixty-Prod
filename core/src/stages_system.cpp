@@ -459,6 +459,8 @@ struct MuteLane {
 struct ThermalLane {
     double ms;
     double thr;
+    std::atomic<uint32_t> grNowBits;  // gain reduction (dB, >= 0) at the end of the last block; read by the control thread
+    std::atomic<uint32_t> grMaxBits;  // deepest reduction since the previous read; reset by the read
 };
 struct InjectShared {
     Ramp g;
@@ -1130,6 +1132,8 @@ void systemInit(SnapHeader *h, const StageRec &r) {
                 ThermalLane *t = reinterpret_cast<ThermalLane *>(laneState(h, r, l));
                 t->thr = db2lin(p[0]);
                 t->ms = t->thr * t->thr;  // starts at the level: a new snapshot never opens a window of unlimited level
+                t->grNowBits.store(0u, std::memory_order_relaxed);
+                t->grMaxBits.store(0u, std::memory_order_relaxed);
             }
             break;
         case N60_STAGE_ANC_INJECT: {
@@ -1932,6 +1936,8 @@ void runThermal(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames
         ThermalLane &t = *reinterpret_cast<ThermalLane *>(laneState(h, r, l));
         float *buf = lanes[laneOf(r, l)];
         double ms = t.ms, thr = t.thr;
+        double worst = 1.0;  // smallest gain applied in this block
+        double last = 1.0;
         for (uint32_t i = 0; i < frames; ++i) {
             const double x = static_cast<double>(buf[i]);
             const double x2 = x * x;
@@ -1939,7 +1945,18 @@ void runThermal(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames
             ms += a * ((x2 <= 1.0e30 ? x2 : thr * thr) - ms);
             thr += k * (target - thr);
             const double thr2 = thr * thr;
-            if (ms > thr2 && x2 <= 1.0e30) buf[i] = static_cast<float>(x * std::sqrt(thr2 / ms));
+            last = 1.0;
+            if (ms > thr2 && x2 <= 1.0e30) {
+                last = std::sqrt(thr2 / ms);
+                buf[i] = static_cast<float>(x * last);
+                if (last < worst) worst = last;
+            }
+        }
+        {   // G16: the readout. -20 log10(gain), no allocation, relaxed atomics only.
+            const float now = last < 1.0 ? static_cast<float>(-20.0 * std::log10(last)) : 0.0f;
+            const float mx = worst < 1.0 ? static_cast<float>(-20.0 * std::log10(worst)) : 0.0f;
+            t.grNowBits.store(floatToBits(now), std::memory_order_relaxed);
+            if (mx > bitsToFloat(t.grMaxBits.load(std::memory_order_relaxed))) t.grMaxBits.store(floatToBits(mx), std::memory_order_relaxed);
         }
         t.ms = ms < 1.0e-24 ? 1.0e-24 : ms;  // keeps the state out of the subnormals
         t.thr = thr;
@@ -2893,6 +2910,21 @@ uint64_t systemRiderCarry(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING {
             }
             continue;
         }
+        if (dst[i].kind == N60_STAGE_THERMAL_LIMIT) {  // ABI v50 (E8 S16 G16): the thermal window survives an unrelated rebuild
+            if (from->sampleRate != to->sampleRate) continue;  // the one-pole constants are per rate
+            for (uint32_t j = 0; j < from->stageCount; ++j) {
+                if (src[j].kind != N60_STAGE_THERMAL_LIMIT || src[j].id != dst[i].id || src[j].laneCount != dst[i].laneCount) continue;
+                for (uint32_t l = 0; l < dst[i].laneCount; ++l) {
+                    const ThermalLane &ta = *reinterpret_cast<const ThermalLane *>(laneState(from, src[j], l));
+                    ThermalLane &tb = *reinterpret_cast<ThermalLane *>(laneState(to, dst[i], l));
+                    tb.ms = ta.ms;  // thr too: it then moves to the new level through its own 5 ms smoother
+                    tb.thr = ta.thr;
+                    bytes += 2 * sizeof(double);
+                }
+                break;
+            }
+            continue;
+        }
         if (dst[i].kind != N60_STAGE_PROTECTION) continue;
         for (uint32_t j = 0; j < from->stageCount; ++j) {
             if (src[j].kind != N60_STAGE_PROTECTION || src[j].id != dst[i].id) continue;
@@ -2946,6 +2978,23 @@ bool readProtectionDynamics(SnapHeader *h, const StageRec &r, uint32_t lane, n60
     out->guardActive = sh.guardActive.load(std::memory_order_relaxed);
     out->reserved = sh.clamps.exchange(0u, std::memory_order_relaxed);
     out->effectiveReleaseMs = bitsToFloat(sh.effRelBits.load(std::memory_order_relaxed));
+    return true;
+}
+
+bool readThermalDynamics(SnapHeader *h, const StageRec &r, uint32_t lane, n60_dynamics_readback *out) {
+    uint32_t k = 0;
+    for (; k < r.laneCount; ++k) {
+        if (laneOf(r, k) == lane) break;
+    }
+    if (k == r.laneCount) return false;
+    ThermalLane &t = *reinterpret_cast<ThermalLane *>(laneState(h, r, k));
+    out->kind = r.kind;
+    out->grMaxDb = bitsToFloat(t.grMaxBits.exchange(0, std::memory_order_relaxed));
+    out->grNowDb = bitsToFloat(t.grNowBits.load(std::memory_order_relaxed));
+    out->inTruePeak = out->outTruePeak = 0.0f;
+    out->guardActive = 0;
+    out->reserved = 0;
+    out->effectiveReleaseMs = 0.0f;
     return true;
 }
 

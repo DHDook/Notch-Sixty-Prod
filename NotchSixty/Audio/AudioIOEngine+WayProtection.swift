@@ -18,4 +18,19 @@ extension AudioIOEngine {
         }
         return out
     }
+
+    /// E8 S16 (G16): the same for each way's long-term power limit (thermal limit), by physical output.
+    func routedWayPowerLimitReductions() -> [PhysicalOutputEndpoint: Float] {
+        guard let routing = speakerRoutingConfiguration, routing.enabled,
+              let host = transportSession?.unifiedGraphReadback ?? nChannelTransportSession?.unifiedGraphReadback else { return [:] }
+        let endpoints = routing.outputEndpoints
+        let first = Int(host.outputChannels) - endpoints.count
+        guard first >= 0 else { return [:] }
+        var out: [PhysicalOutputEndpoint: Float] = [:]
+        for (lane, reduction) in host.routedWayPowerLimitReductions() {
+            let position = lane - first
+            if endpoints.indices.contains(position) { out[endpoints[position]] = max(0, reduction) }
+        }
+        return out
+    }
 }
