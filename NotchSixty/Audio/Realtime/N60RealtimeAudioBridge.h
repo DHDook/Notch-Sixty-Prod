@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "N60RealtimeAttributes.h"
+#include "n60/host.h"
 #include "N60AdaptiveSampleRate.h"
 #include "N60AudioUnitLiveRackBridge.h"
 #include "../UnifiedGraph/N60StereoConfigSnapshot.h"
@@ -296,6 +297,8 @@ typedef struct {
     N60OutputVUMeterSnapshot outputVUMeter;
     bool adaptiveSampleRateEnabled;
     N60AdaptiveSRCSnapshot adaptiveSampleRate;
+    /// E21 S12 part 2 (G35): the core host's block, fault and deadline counters; zero until a graph attaches.
+    n60_host_stats hostStats;
 } N60RealtimeAudioBridgeSnapshot;
 
 N60RealtimeAudioBridge * _Nullable N60RealtimeAudioBridgeCreate(uint32_t capacityFrames);

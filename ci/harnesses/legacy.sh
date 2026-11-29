@@ -44,6 +44,9 @@ harness e23_bridge_alloc "${STRICT[@]}" -O2 -include stddef.h -I"$RT" -Icore/inc
 harness e6_shutdown_fade "${STRICT[@]}" -O2 -include stddef.h -I"$RT" -Icore/include ci/harness_e6_shutdown_fade.c $ALL_RT \
     -Icore/include ${CORE_OBJS[@]+"${CORE_OBJS[@]}"} -lc++ -framework Accelerate -framework CoreAudio
 # shellcheck disable=SC2086
+harness e21_nchannel_gain "${STRICT[@]}" -O2 -include stddef.h -I"$RT" -Icore/include ci/harness_e21_nchannel_gain.c $ALL_RT \
+    -Icore/include ${CORE_OBJS[@]+"${CORE_OBJS[@]}"} -lc++ -framework Accelerate -framework CoreAudio
+# shellcheck disable=SC2086
 harness pr38_denoiser_advanced "${STRICT[@]}" -O2 -include stddef.h -I"$RT" -Icore/include ci/validate_pr38_denoiser_advanced.c $ALL_RT_NO_BRIDGE \
     -framework Accelerate
 # shellcheck disable=SC2086

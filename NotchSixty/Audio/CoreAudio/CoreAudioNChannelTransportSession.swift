@@ -873,6 +873,11 @@ final class CoreAudioNChannelTransportSession {
 
     /// Bridge counters and meters. With the graph attached, the program lane levels come from
     /// the host (under its lock, serialised with publish and release), never from the bridge.
+    func hostDeadlineReading() -> HostDeadlineReading? {
+        guard let bridge else { return nil }
+        return HostDeadlineReading(N60LiveNChannelBridgeGetSnapshot(bridge).hostStats)
+    }
+
     func bridgeSnapshot() -> N60LiveNChannelBridgeSnapshot? {
         guard let bridge else { return nil }
         var snapshot = N60LiveNChannelBridgeGetSnapshot(bridge)

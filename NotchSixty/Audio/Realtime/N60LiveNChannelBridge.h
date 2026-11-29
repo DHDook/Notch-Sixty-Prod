@@ -51,6 +51,8 @@ typedef struct {
     uint64_t adaptiveTransportLatencyFrames;
     uint64_t safetyLimiterEngagedSamples;
     N60LiveNChannelMeterSnapshot meter;
+    /// E21 S12 part 2 (G35): the core host's block, fault and deadline counters.
+    n60_host_stats hostStats;
 } N60LiveNChannelBridgeSnapshot;
 
 /// Final per-physical-channel safety limiter for the semantic path, which has
@@ -655,6 +657,7 @@ static inline N60LiveNChannelBridgeSnapshot N60LiveNChannelBridgeGetSnapshot(
         ),
         .meter = N60LiveNChannelBridgeGetMeterSnapshot(bridge),
     };
+    n60_host_read_stats(&bridge->host, &result.hostStats);
     if (bridge->adaptiveSRC != NULL) {
         result.adaptiveSampleRate = N60AdaptiveSRCGetSnapshot(bridge->adaptiveSRC);
         result.adaptiveTransportLatencyFrames = (uint64_t)ceil(

@@ -291,6 +291,12 @@ final class CoreAudioTransportSession {
         return N60RealtimeAudioBridgeGetSnapshot(bridge).outputGateOpen
     }
 
+    /// E21 S12 part 2 (G35): the core host's block, fault and deadline counters for this session's graph.
+    func hostDeadlineReading() -> HostDeadlineReading? {
+        guard let bridge else { return nil }
+        return HostDeadlineReading(N60RealtimeAudioBridgeGetSnapshot(bridge).hostStats)
+    }
+
     private var bridge: OpaquePointer?
     /// E4 S30c: the conversation-unmasking cuts (17 positive dB values, `AmbientUnmaskOverlay`) that ride on this
     /// session's AMBIENT stage as the section trailer (graph ABI v32). Set by the engine before it publishes; read
