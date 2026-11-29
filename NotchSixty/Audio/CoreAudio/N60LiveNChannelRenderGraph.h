@@ -8,10 +8,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "N60MultichannelBassManagement.h"
-#include "N60ProgramLaneEngine.h"
-#include "N60ProgramFIRRuntime.h"
-#include "N60ProgramTransportCore.h"
+#include "../Realtime/N60MultichannelBassManagement.h"
+#include "../Realtime/N60ProgramLaneEngine.h"
+#include "../Realtime/N60ProgramFIRRuntime.h"
+#include "../Realtime/N60ProgramTransportCore.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -19,11 +19,11 @@ extern "C" {
 
 /// Bounded hardware-output ceiling of the graph path (E8 S4: routed sessions, up to the graph's 64 lanes).
 #define N60_LIVE_MAX_PHYSICAL_CHANNELS 64u
-/// The legacy per-frame render core and the MIMO treatment keep their original ceiling: 40 leaves room for the full
+/// A non-routed (semantic) session keeps the original ceiling: 40 leaves room for the full
 /// 32-channel semantic program plus four explicit physical subwoofer outputs and margin.
-#define N60_LIVE_LEGACY_MAX_PHYSICAL_CHANNELS 40u
+#define N60_LIVE_MAX_SEMANTIC_PHYSICAL_CHANNELS 40u
 #define N60_LIVE_PHYSICAL_CHANNEL_UNMAPPED UINT32_MAX
-/// E8 A3: sub lanes the graph path can drive (matches `UnifiedGraphConfiguration.maxSubwoofers`). The legacy kernel
+/// E8 A3: sub lanes the graph path can drive (matches `UnifiedGraphConfiguration.maxSubwoofers`). The retired kernel
 /// stays at `N60_MAX_SUBWOOFER_OUTPUTS` (4, frozen).
 #define N60_LIVE_MAX_GRAPH_SUBWOOFERS 8u
 
@@ -96,7 +96,7 @@ static inline bool N60LiveNChannelOutputMapCompile(
         || physicalChannelForProgram == NULL
         || !N60ProgramChannelLayoutIsValid(&programLayout)
         || physicalChannelCount == 0u
-        || physicalChannelCount > N60_LIVE_LEGACY_MAX_PHYSICAL_CHANNELS
+        || physicalChannelCount > N60_LIVE_MAX_SEMANTIC_PHYSICAL_CHANNELS
         || subwooferCount > N60_MAX_SUBWOOFER_OUTPUTS) {
         return false;
     }

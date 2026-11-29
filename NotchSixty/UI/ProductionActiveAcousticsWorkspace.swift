@@ -1990,18 +1990,14 @@ struct ProductionActiveAcousticsWorkspace: View {
                 readinessRow(
                     title: "Repeat measurement",
                     detail: "Treated room must measurably improve without a hidden level shift",
-                    state: engine.roomTreatmentStagedForNextStart ? "Accepted" : "Required",
-                    systemImage: engine.roomTreatmentStagedForNextStart
-                        ? "checkmark.circle.fill"
-                        : "circle.dashed"
+                    state: "Required",
+                    systemImage: "circle.dashed"
                 )
                 readinessRow(
                     title: "Hardware acceptance",
                     detail: "Excursion, thermal, protection, lifecycle, and audible-artifact checks",
                     state: hardwareGateLabel,
-                    systemImage: engine.roomTreatmentStagedForNextStart
-                        ? "checkmark.shield.fill"
-                        : "lock.shield"
+                    systemImage: "lock.shield"
                 )
             }
             .padding(DesignSpacing.l.pt)
@@ -2056,10 +2052,6 @@ struct ProductionActiveAcousticsWorkspace: View {
                 )
                 .font(DesignType.caption.font)
                 .foregroundStyle(.secondary)
-            } else if engine.roomTreatmentStagedForNextStart {
-                Text("A hardware-accepted treatment is staged for the next speaker start. It remains default-bypassed until the internal control plane explicitly arms it.")
-                    .font(DesignType.label.font)
-                    .foregroundStyle(.secondary)
             } else {
                 Text("No treatment is staged. The normal speaker path runs without the additional treatment latency.")
                     .font(DesignType.label.font)
@@ -2072,7 +2064,7 @@ struct ProductionActiveAcousticsWorkspace: View {
 
     private var treatmentStatus: String {
         guard let treatment = transportSnapshot?.roomTreatment else {
-            return engine.roomTreatmentStagedForNextStart ? "STAGED" : "NOT STAGED"
+            return "NOT STAGED"
         }
         if treatment.faulted { return "FAULT" }
         if treatment.active { return "ACTIVE" }
@@ -2085,14 +2077,14 @@ struct ProductionActiveAcousticsWorkspace: View {
         if transportSnapshot?.roomTreatment?.authorized == true {
             return "Accepted"
         }
-        return engine.roomTreatmentStagedForNextStart ? "Accepted" : "Required"
+        return "Required"
     }
 
     private var treatmentSourceValue: String {
         if let count = transportSnapshot?.roomTreatment?.treatmentSourceCount {
             return "\(count)"
         }
-        return engine.roomTreatmentStagedForNextStart ? "Accepted set" : "—"
+        return "—"
     }
 
     private var treatmentSourceDetail: String {
@@ -2112,7 +2104,7 @@ struct ProductionActiveAcousticsWorkspace: View {
 
     private var protectionValue: String {
         guard let treatment = transportSnapshot?.roomTreatment else {
-            return engine.roomTreatmentStagedForNextStart ? "Hardware-gated" : "Not engaged"
+            return "Not engaged"
         }
         if treatment.faulted { return "FAULT · SAFE BYPASS" }
         if treatment.protectionClampSamples > 0 { return "Clamp observed" }
