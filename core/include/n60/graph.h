@@ -34,7 +34,7 @@ extern "C" {
 #endif
 
 /* Bumped on any incompatible change to a struct or function below. */
-#define N60_GRAPH_ABI_VERSION 50u
+#define N60_GRAPH_ABI_VERSION 51u
 
 typedef struct n60_graph n60_graph; /* opaque */
 
@@ -133,7 +133,9 @@ typedef enum n60_stage_kind {
     /* ABI v40 (E19 S10). MIMO treatment on a routed graph: position 23.55, after ROUTE, before XOVER. See "MIMO treatment, routed". */
     N60_STAGE_MIMO_ROUTED = 53,
     /* ABI v49 (E8 S13). Long-term power limit: a slow RMS limiter per lane, the thermal guard of one driver. See "Thermal limit" below. */
-    N60_STAGE_THERMAL_LIMIT = 54     /* position 26.5: after ANC_INJECT, before PROTECTION. laneA or laneMask (each lane keeps its own state). */
+    N60_STAGE_THERMAL_LIMIT = 54,    /* position 26.5: after ANC_INJECT, before PROTECTION. laneA or laneMask (each lane keeps its own state). */
+    /* ABI v51 (E19 S12c-sub). Probe feed: see "Probe feed" below. No fixed position: it takes the rank of the MIMO stage it precedes. */
+    N60_STAGE_PROBE_FEED = 55
 } n60_stage_kind;
 
 /* Thermal limit (ABI v49, E8 S13). A slow RMS limiter for one lane: the guard against a driver's voice coil heating up
@@ -287,6 +289,22 @@ typedef enum n60_stage_kind {
  * selection and restarts the auto-stop timer. A cue written while a selected lane is still playing a sweep is held to
  * its end, so a sweep is never cut; it starts at the first sample of a block. A rebuilt stage never replays the cue
  * it was built with. Only the sweep type takes 13 values. The 11-value block is bit-identical to ABI v47. */
+
+/* Probe feed (ABI v51, E19 S12c-sub). N60_STAGE_PROBE_FEED injects the cued sweep of ABI v48 at the input of the MIMO
+ * treatment stage, after bass management and routing, so the probe measures the stage-input-to-seat plant the design
+ * models. It runs the sweep generator implementation, with no fixed rank: it must be the stage directly before an
+ * N60_STAGE_MIMO or N60_STAGE_MIMO_ROUTED stage whose laneMask is identical (laneA = laneB = 0, capacityFrames 0), and it takes
+ * that stage's rank. Any other placement, and a second feed in one graph, is N60_STATUS_BAD_ARGUMENT. Latency 0.
+ * paramCount = 13 + W, W = popcount(laneMask). [0..12] are the 13-value sweep block of ABI v48 with the same meaning and
+ * limits; [0] must be N60_GENERATOR_SWEEP and [8] mute others must be 1, so every lane outside the mask is silent while the
+ * feed is active. [1] level, [9] active, [11] solo and [12] cue are live. [13 + i] is the group (integer 0..8, topology) of
+ * mask lane i in ascending lane order; group 0 is a lane that stays silent while active. The groups in use are exactly
+ * 1..G. Solo k (1..G) plays the sweep on every lane of group k and exact silence on every other mask lane; solo 0 plays on
+ * every grouped lane. Cue, hold to end, auto-stop and "a rebuild never replays its cue" are the v48 rules.
+ * Unrouted (next stage N60_STAGE_MIMO): group of mask lane i is i + 1 (G = S, source k is group k). Routed (next stage
+ * N60_STAGE_MIMO_ROUTED): the lanes of group s + 1 are exactly the injection lanes inj0..inj3 of source s (mask positions);
+ * every other lane (tweeters, out-of-band ways) is group 0. The core checks both against the next stage's parameters.
+ * Realtime: as the generator (no allocation, state in the snapshot arena, any rate 44.1 to 384 kHz). */
 
 /* Speaker routing (ABI v17, E8 S2). Two stages turn a program (or bass-managed) lane set into per-driver output
  * lanes. A graph with routing has outputChannels = program lanes + sub lanes + way lanes (at most

@@ -313,6 +313,7 @@ uint32_t rankOf(uint32_t kind) {
 uint32_t canonKind(uint32_t kind) {
     switch (kind) {
         case N60_STAGE_LANE_DELAY: return N60_STAGE_DELAY;
+        case N60_STAGE_PROBE_FEED: return N60_STAGE_GENERATOR;  // ABI v51: runs as the generator; rank comes from the next stage
         case N60_STAGE_ROOM_FIR:
         case N60_STAGE_SPEAKER_IR:
         case N60_STAGE_DRIVER_FIR: return N60_STAGE_FIR;
@@ -393,7 +394,15 @@ n60_status validateDesc(const n60_graph_desc &d) {
     for (uint32_t i = 0; i < d.stageCount; ++i) {
         n60_stage_desc s = d.stages[i];
         if (s.structSize != sizeof(n60_stage_desc)) return N60_STATUS_ABI_MISMATCH;
-        const uint32_t rank = rankOf(s.kind);
+        const bool feed = s.kind == N60_STAGE_PROBE_FEED;  // ABI v51: takes the rank of the MIMO stage after it
+        uint32_t rank = rankOf(s.kind);
+        if (feed) {
+            if (i + 1 >= d.stageCount) return N60_STATUS_BAD_ARGUMENT;
+            rank = rankOf(d.stages[i + 1].kind);
+            for (uint32_t j = 0; j < i; ++j) {
+                if (d.stages[j].kind == N60_STAGE_PROBE_FEED) return N60_STATUS_BAD_ARGUMENT;
+            }
+        }
         s.kind = canonKind(s.kind);
         if (rank == 0 || rank < lastRank || s.reserved != 0) return N60_STATUS_BAD_ARGUMENT;
         lastRank = rank;
@@ -431,7 +440,8 @@ n60_status validateDesc(const n60_graph_desc &d) {
             continue;
         }
         if (isGeneratorKind(s.kind)) {
-            const n60_status v = validateGeneratorStage(s, d.sampleRate, d.outputChannels);
+            const n60_status v = feed ? validateProbeFeed(s, d.stages[i + 1], d.sampleRate, d.outputChannels)
+                                      : validateGeneratorStage(s, d.sampleRate, d.outputChannels);
             if (v != N60_STATUS_OK) return v;
             total += (stateStrideFor(s, d.sampleRate, d.firScheme) * laneCountFor(s, d.outputChannels)) + sharedBytesFor(s, d.sampleRate, d.firScheme);
             if (total > kMaxArenaBytes) return N60_STATUS_OUT_OF_MEMORY;

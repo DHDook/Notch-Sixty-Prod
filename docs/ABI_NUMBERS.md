@@ -23,6 +23,7 @@ If two claims collide, the one that merges second renumbers its own claim only.
 | graph v48 | E19 S12c-engine `e19/probe-stimulus-feed` | open; generator (sweep type only) paramCount 13 adds live [11] solo and [12] cue; 11-value block bit-identical to v47; no struct layout change |
 | graph v49 | E8 S13 `e8/per-driver-protection` | open; adds N60_STAGE_THERMAL_LIMIT (54, rank 265, paramCount 2: level dBFS, time constant ms); no existing stage or struct layout change |
 | graph v50 | E8 S16 part 4 `e8/s16-part4` | open; behaviour contract only: THERMAL_LIMIT state is carried across a same-rate rebuild and `n60_graph_read_dynamics` accepts the stage (gain reduction in grNowDb and grMaxDb). No struct change |
+| graph v51 | E19 S12c-sub `e19/s12c-sub` | open; adds N60_STAGE_PROBE_FEED (55, no fixed rank: takes the rank of the MIMO stage after it; paramCount 13 + W: the v48 sweep block plus one group word per mask lane); no existing stage or struct layout change |
 | none (no bump) | E33 S20 `e33/eq-channel-groups` | claims no number; group EQ rides existing per-lane PEQ stages |
 | eqfit v1 (domain, no graph bump) | E33 S21 `e33/eq-fit-to-curve` #618 | open; new `n60/eqfit.h`; `n60_core_abi_info` gains `eqfitVersion` and `eqfitProblemSize` appended after `foldMatrixSize` (append-only; earlier offsets unchanged) |
 | none (no bump) | E33 S27 `e33/eq-linear-phase-resolution` | claims no number; new C function `n60_eq_linear_phase_design` and `n60_eq_linear_phase_report` in `n60/graph.h`, append-only, no struct layout change |

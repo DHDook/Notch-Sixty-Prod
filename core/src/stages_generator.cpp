@@ -165,7 +165,7 @@ void startStreams(SnapHeader *h, const StageRec &r, GenShared &S) {
 
 bool isGeneratorKind(uint32_t kind) N60_RT_NONBLOCKING { return kind == N60_STAGE_GENERATOR; }
 
-n60_status validateGeneratorStage(const n60_stage_desc &s, double rate, uint32_t outCh) {
+n60_status validateGeneratorStage(const n60_stage_desc &s, double rate, uint32_t outCh, bool feed) {
     if (!(rate >= 8000.0 && rate <= 768000.0) || s.kind != N60_STAGE_GENERATOR || s.capacityFrames != 0) {
         return N60_STATUS_BAD_ARGUMENT;
     }
@@ -174,7 +174,12 @@ n60_status validateGeneratorStage(const n60_stage_desc &s, double rate, uint32_t
     } else if (s.laneA != N60_LANE_ALL && s.laneA >= outCh) {
         return N60_STATUS_BAD_ARGUMENT;
     }
-    if (s.params == nullptr || (s.paramCount != kParams && s.paramCount != kParamsCued)) return N60_STATUS_BAD_ARGUMENT;
+    if (s.params == nullptr) return N60_STATUS_BAD_ARGUMENT;
+    if (feed) {
+        if (s.laneMask == 0 || s.paramCount != kParamsCued + static_cast<uint32_t>(std::popcount(s.laneMask))) return N60_STATUS_BAD_ARGUMENT;
+    } else if (s.paramCount != kParams && s.paramCount != kParamsCued) {
+        return N60_STATUS_BAD_ARGUMENT;
+    }
     const float *p = s.params;
     if (!isInt(p[kType]) || p[kType] < 0.0f || p[kType] > static_cast<float>(N60_GENERATOR_SWEEP)) {
         return N60_STATUS_BAD_ARGUMENT;
@@ -202,7 +207,8 @@ n60_status validateGeneratorStage(const n60_stage_desc &s, double rate, uint32_t
     if (p[kMuteOthers] != 0.0f && p[kMuteOthers] != 1.0f) return N60_STATUS_BAD_ARGUMENT;
     if (p[kActive] != 0.0f && p[kActive] != 1.0f) return N60_STATUS_BAD_ARGUMENT;
     if (!inR(p[kAutoStop], 0.001, kMaxAutoStopSeconds)) return N60_STATUS_BAD_ARGUMENT;
-    if (s.paramCount == kParamsCued) {
+    if (feed && (type != N60_GENERATOR_SWEEP || p[kMuteOthers] != 1.0f)) return N60_STATUS_BAD_ARGUMENT;
+    if (s.paramCount >= kParamsCued) {
         uint32_t lanes = 1;
         if (s.laneMask != 0) lanes = static_cast<uint32_t>(std::popcount(s.laneMask));
         else if (s.laneA == N60_LANE_ALL) lanes = outCh;
@@ -210,6 +216,57 @@ n60_status validateGeneratorStage(const n60_stage_desc &s, double rate, uint32_t
             !isInt(p[kCue]) || !inR(p[kCue], 0.0, 16777216.0)) {
             return N60_STATUS_BAD_ARGUMENT;
         }
+    }
+    return N60_STATUS_OK;
+}
+
+n60_status validateProbeFeed(const n60_stage_desc &s, const n60_stage_desc &next, double rate, uint32_t outCh) {
+    const bool routed = next.kind == N60_STAGE_MIMO_ROUTED;
+    if (!routed && next.kind != N60_STAGE_MIMO) return N60_STATUS_BAD_ARGUMENT;
+    if (s.laneMask == 0 || s.laneMask != next.laneMask || s.laneA != 0 || s.laneB != 0) return N60_STATUS_BAD_ARGUMENT;
+    const n60_status base = validateGeneratorStage(s, rate, outCh, true);
+    if (base != N60_STATUS_OK) return base;
+    const uint32_t w = static_cast<uint32_t>(std::popcount(s.laneMask));
+    if (w > 32) return N60_STATUS_BAD_ARGUMENT;
+    const float *g = s.params + kParamsCued;
+    // Groups: integers 0..8, the groups in use exactly 1..G.
+    uint32_t used = 0;
+    for (uint32_t i = 0; i < w; ++i) {
+        if (!isInt(g[i]) || !inR(g[i], 0.0, 8.0)) return N60_STATUS_BAD_ARGUMENT;
+        if (g[i] > 0.0f) used |= 1u << (static_cast<uint32_t>(g[i]) - 1u);
+    }
+    if (used == 0 || (used & (used + 1u)) != 0) return N60_STATUS_BAD_ARGUMENT;
+    const uint32_t groups = static_cast<uint32_t>(std::popcount(used));
+    if (s.params[kSolo] > static_cast<float>(groups)) return N60_STATUS_BAD_ARGUMENT;
+    if (next.params == nullptr || next.paramCount < 8) return N60_STATUS_BAD_ARGUMENT;
+    const float *q = next.params;
+    if (!routed) {
+        // Source k of the stage is the k-th mask lane, so the group of mask lane i is i + 1 (G = S).
+        if (q[2] != static_cast<float>(w)) return N60_STATUS_BAD_ARGUMENT;
+        for (uint32_t i = 0; i < w; ++i) {
+            if (g[i] != static_cast<float>(i + 1)) return N60_STATUS_BAD_ARGUMENT;
+        }
+        return N60_STATUS_OK;
+    }
+    // Routed: group s + 1 is exactly source s's injection lanes (mask positions inj0..inj3 of its five-value record).
+    if (!isInt(q[1]) || !inR(q[1], 1.0, 4096.0) || !isInt(q[2]) || !inR(q[2], 1.0, 8.0)) return N60_STATUS_BAD_ARGUMENT;
+    const uint64_t t = static_cast<uint64_t>(q[1]);
+    const uint64_t src = static_cast<uint64_t>(q[2]);
+    const uint64_t table = 8u + src + src * src * t;
+    if (next.paramCount != table + 5u * src || src != groups) return N60_STATUS_BAD_ARGUMENT;
+    float expect[32] = {};
+    for (uint64_t k = 0; k < src; ++k) {
+        for (uint64_t e = 1; e <= 4; ++e) {
+            const float v = q[table + 5u * k + e];
+            if (!isInt(v) || v < -1.0f || v >= static_cast<float>(w)) return N60_STATUS_BAD_ARGUMENT;
+            if (v < 0.0f) continue;
+            float &slot = expect[static_cast<uint32_t>(v)];
+            if (slot != 0.0f) return N60_STATUS_BAD_ARGUMENT;
+            slot = static_cast<float>(k + 1u);
+        }
+    }
+    for (uint32_t i = 0; i < w; ++i) {
+        if (g[i] != expect[i]) return N60_STATUS_BAD_ARGUMENT;
     }
     return N60_STATUS_OK;
 }
@@ -314,9 +371,11 @@ void runGenerator(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fram
             }
             if (!playing) {
                 const uint32_t solo = static_cast<uint32_t>(p[kSolo]);
+                const bool feed = r.paramCount > kParamsCued;  // ABI v51 probe feed: lane l belongs to group p[13 + l]
                 for (uint32_t l = 0; l < r.laneCount; ++l) {
                     GenLane &g = *reinterpret_cast<GenLane *>(laneState(h, r, l));
-                    g.pos = (solo == 0 || solo == l + 1) ? 0u : S.tableLen;
+                    const uint32_t group = feed ? static_cast<uint32_t>(p[kParamsCued + l]) : l + 1;
+                    g.pos = (group != 0 && (solo == 0 || solo == group)) ? 0u : S.tableLen;
                 }
                 S.cuePending = 0;
                 S.elapsed = 0;
@@ -400,12 +459,19 @@ void runGenerator(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fram
 }
 
 n60_status validateGeneratorParam(const SnapHeader *h, const StageRec &r, uint32_t idx, float value) N60_RT_NONBLOCKING {
-    (void)h;
     if (idx >= r.paramCount) return N60_STATUS_BAD_ARGUMENT;
     switch (idx) {
         case kLevel: return inR(value, -120.0, 0.0) ? N60_STATUS_OK : N60_STATUS_BAD_ARGUMENT;
         case kActive: return (value == 0.0f || value == 1.0f) ? N60_STATUS_OK : N60_STATUS_BAD_ARGUMENT;
-        case kSolo: return (isInt(value) && inR(value, 0.0, double(r.laneCount))) ? N60_STATUS_OK : N60_STATUS_BAD_ARGUMENT;
+        case kSolo: {
+            uint32_t top = r.laneCount;  // the probe feed counts groups, not lanes
+            if (r.paramCount > kParamsCued) {
+                const float *p = paramsOf(h, r);
+                top = 0;
+                for (uint32_t i = 0; i < r.laneCount; ++i) top = std::max(top, static_cast<uint32_t>(p[kParamsCued + i]));
+            }
+            return (isInt(value) && inR(value, 0.0, double(top))) ? N60_STATUS_OK : N60_STATUS_BAD_ARGUMENT;
+        }
         case kCue: return (isInt(value) && inR(value, 0.0, 16777216.0)) ? N60_STATUS_OK : N60_STATUS_BAD_ARGUMENT;
         default: return N60_STATUS_UNSUPPORTED;
     }
