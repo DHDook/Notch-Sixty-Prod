@@ -41,6 +41,9 @@ final class MIMOTreatmentProbeRunner: ObservableObject {
     private(set) var treatedMeasurements: [MultichannelCalibrationMeasurement] = []
     @Published private(set) var latestResult: MIMOTreatmentProbeResult?
     @Published private(set) var message: String?
+    /// E19 S12c-ui-a (G57): true when the measurement signal could not be removed after a step. Programme audio stays replaced until
+    /// the audio engine restarts, so a screen shows this as a state of its own and not only inside `message`.
+    @Published private(set) var stimulusRemovalFailed = false
 
     init(treatment: MIMOGraphTreatment, capturer: TreatmentProbeCapturing?, armProbe: @escaping () async throws -> Void) {
         self.treatment = treatment
@@ -60,17 +63,26 @@ final class MIMOTreatmentProbeRunner: ObservableObject {
         controlMeasurements = []
         treatedMeasurements = []
         latestResult = nil
+        stimulusRemovalFailed = false
+        var cleanupFailure: String?
         do {
             try capturer.setProgrammeStopped(true)
-            defer { try? capturer.setProgrammeStopped(false) }
+            defer {
+                do { try capturer.setProgrammeStopped(false) } catch {
+                    cleanupFailure = Self.removalFailureMessage(error)
+                }
+            }
             for seat in seats {
                 try Task.checkCancellation()
                 controlMeasurements.append(contentsOf: try await capturer.capture(seatID: seat, treated: false))
             }
         } catch {
-            message = error.localizedDescription
+            stimulusRemovalFailed = cleanupFailure != nil
+            message = [error.localizedDescription, cleanupFailure].compactMap { $0 }.joined(separator: " ")
             throw error
         }
+        stimulusRemovalFailed = cleanupFailure != nil
+        message = cleanupFailure
     }
 
     /// Step 2 (user action): arm the probe and take the treated capture at each seat in turn. The probe ends after the last seat,
@@ -82,13 +94,14 @@ final class MIMOTreatmentProbeRunner: ObservableObject {
             throw MIMOTreatmentProbeRunnerError.notReady("Take the untreated check at every seat first.")
         }
         treatedMeasurements = []
+        stimulusRemovalFailed = false
         var cleanupFailure: String?
         do {
             try capturer.setProgrammeStopped(true)
             // The capturer owns `probeProgrammeMuted`: set once the stimulus is installed, cleared before it is removed.
             defer {
                 do { try capturer.setProgrammeStopped(false) } catch {
-                    cleanupFailure = "The measurement signal could not be removed (\(error.localizedDescription)); restart the audio engine to restore programme audio."
+                    cleanupFailure = Self.removalFailureMessage(error)
                 }
             }
             try await armProbe()
@@ -104,10 +117,16 @@ final class MIMOTreatmentProbeRunner: ObservableObject {
             }
         } catch {
             treatment.stopProbe()
+            stimulusRemovalFailed = cleanupFailure != nil
             message = [error.localizedDescription, cleanupFailure].compactMap { $0 }.joined(separator: " ")
             throw error
         }
+        stimulusRemovalFailed = cleanupFailure != nil
         message = cleanupFailure
+    }
+
+    private static func removalFailureMessage(_ error: Error) -> String {
+        "The measurement signal could not be removed (\(error.localizedDescription)); restart the audio engine to restore programme audio."
     }
 
     /// Step 3: judges SQ5 on the ended probe. `baseline` and `predicted` are the design's per-seat responses (summed over the

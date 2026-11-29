@@ -386,11 +386,13 @@ final class MIMOTreatmentProbeTests: XCTestCase {
     private final class FakeCapturer: TreatmentProbeCapturing {
         var rate: Double
         var failOnTreated = false
+        var failRemoval = false
         var stopped: [Bool] = []
         var treatment: MIMOGraphTreatment?
         init(rate: Double) { self.rate = rate }
         func setProgrammeStopped(_ stopped: Bool) throws {
             self.stopped.append(stopped)
+            if !stopped, failRemoval { throw MIMOTreatmentProbeRunnerError.notReady("generator stuck") }
             treatment?.probeProgrammeMuted = stopped
         }
         func capture(seatID: UUID, treated: Bool) async throws -> [MultichannelCalibrationMeasurement] {
@@ -447,6 +449,28 @@ final class MIMOTreatmentProbeTests: XCTestCase {
             XCTAssertEqual($0 as? MIMOTreatmentProbeRunnerError, .captureUnavailable)
         }
         XCTAssertFalse(r2.treatment.isArmed)
+    }
+
+    /// G57: a stimulus that cannot be removed is a state of its own, after the controls and after the treated pass.
+    func testAFailedStimulusRemovalIsAVisibleStateAfterEveryStep() async throws {
+        let r = try rig(rate: 48_000)
+        guard case .success = ticket(r) else { return XCTFail() }
+        let capturer = FakeCapturer(rate: 48_000)
+        capturer.treatment = r.treatment
+        let runner = MIMOTreatmentProbeRunner(
+            treatment: r.treatment, capturer: capturer,
+            armProbe: { [self] in try await r.treatment.requestProbeArm(context: self.context(rate: 48_000)) })
+        XCTAssertFalse(runner.stimulusRemovalFailed)
+        capturer.failRemoval = true
+        try await runner.captureControls()
+        XCTAssertTrue(runner.stimulusRemovalFailed, "the controls step reports it")
+        capturer.failRemoval = false
+        try await runner.captureControls()
+        XCTAssertFalse(runner.stimulusRemovalFailed, "a new step clears it")
+        capturer.failRemoval = true
+        try await runner.armAndMeasureTreated()
+        XCTAssertTrue(runner.stimulusRemovalFailed)
+        XCTAssertTrue(runner.message?.contains("could not be removed") ?? false, "\(runner.message ?? "nil")")
     }
 
     func testFlagIsStillOffByDefault() {

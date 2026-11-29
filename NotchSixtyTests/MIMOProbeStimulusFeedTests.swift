@@ -93,6 +93,7 @@ final class MIMOProbeStimulusFeedTests: XCTestCase {
         var cuesSeen = 0
         init(rate: Double) { sampleRate = rate }
         func begin() throws {}
+        var overrunFrames: UInt64 = 0
         func finish() -> [Float] { render?(cuesSeen) ?? [] }
     }
 
@@ -178,11 +179,46 @@ final class MIMOProbeStimulusFeedTests: XCTestCase {
                 }
                 XCTAssertEqual(measurement.channel.quality.directArrivalSeconds ?? 0, MIMOTreatmentProbeCapturer.irLeadSeconds,
                                accuracy: 2 / rate)
+                // The spatial verification reads the transfer function: a capture without one could never pass it.
+                let tf = try XCTUnwrap(measurement.channel.transferFunction, "\(rate) Hz source \(index)")
+                let wantTF = MIMOTreatmentController.transferFunction(of: reference, sampleRate: rate)
+                XCTAssertEqual(tf.frequenciesHz, wantTF.frequenciesHz)
+                for (i, hz) in tf.frequenciesHz.enumerated() where hz >= 25 && hz <= 160 {
+                    XCTAssertEqual(tf.magnitudeDB[i], wantTF.magnitudeDB[i], accuracy: 0.4, "\(rate) Hz source \(index) at \(hz) Hz")
+                }
             }
+            // The same captures go through the PR75 spatial verification as baseline and treated: it must not refuse the capture.
+            XCTAssertNoThrow(try MIMORoomTreatmentVerifier().verify(
+                sources: result.map(\.source), seats: [MultichannelCalibrationSeat(id: seat, name: "Seat")],
+                baselineMeasurements: result, treatedMeasurements: result, sampleRate: rate), "\(rate) Hz")
             try capturer.setProgrammeStopped(false)
             XCTAssertEqual(feed.events.last, "remove")
             XCTAssertEqual(feed.mutedAtRemoval, false, "muted is cleared before the stimulus goes")
         }
+    }
+
+    /// G57: a drain that fell behind drops samples, which would read as a silent gap in the sweep: the capture is refused by name.
+    func testARecorderThatDroppedSamplesRefusesTheCapture() async throws {
+        let rig = MIMOGraphTreatment(flags: FeatureFlags())
+        let rate = 48_000.0
+        let feed = FakeFeed(list: [MIMOProbeSource(source: .subwoofer(0), name: "Sub 1", group: 1)])
+        feed.probeOutputSampleRate = rate
+        feed.treatment = rig
+        let recorder = FakeRecorder(rate: rate)
+        recorder.render = { _ in [Float](repeating: 0.1, count: 48_000) }
+        recorder.overrunFrames = 480
+        let capturer = MIMOTreatmentProbeCapturer(
+            treatment: rig, feed: feed, makeRecorder: { recorder }, seatSweep: { RoomCorrectionSweepSettings(sampleRate: $0) },
+            sleep: { _ in })
+        try capturer.setProgrammeStopped(true)
+        do {
+            _ = try await capturer.capture(seatID: UUID(), treated: false)
+            XCTFail("an overrun must refuse the capture")
+        } catch let error as MIMOTreatmentProbeCapturerError {
+            XCTAssertEqual(error, .recorderOverrun(source: "Sub 1", frames: 480))
+            XCTAssertTrue(error.localizedDescription.contains("lost 480 samples"))
+        }
+        try capturer.setProgrammeStopped(false)
     }
 
     func testTheBudgetRefusesBeforeAnythingIsInstalledAndASourceTheGeneratorCannotReachIsNamed() throws {

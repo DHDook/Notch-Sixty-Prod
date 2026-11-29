@@ -169,7 +169,9 @@ final class ProductController: ObservableObject {
             seats: { multichannelCalibration.seats },
             baseline: { multichannelCalibration.measurements },
             treated: { mimoProbe.treatedMeasurements },
-            wayMeasurer: CalibrationTreatmentWayMeasurer(calibration: multichannelCalibration))
+            wayMeasurer: CalibrationTreatmentWayMeasurer(calibration: multichannelCalibration),
+            calibrationChanges: multichannelCalibration.$seats.map { _ in () }
+                .merge(with: multichannelCalibration.$measurements.map { _ in () }).eraseToAnyPublisher())
         let roomProjects =
             RoomCorrectionProjectController(profiles: profiles)
         self.roomCorrectionProjects = roomProjects
@@ -314,7 +316,9 @@ final class ProductController: ObservableObject {
             seats: { multichannelCalibration.seats },
             baseline: { multichannelCalibration.measurements },
             treated: { mimoProbe.treatedMeasurements },
-            wayMeasurer: CalibrationTreatmentWayMeasurer(calibration: multichannelCalibration))
+            wayMeasurer: CalibrationTreatmentWayMeasurer(calibration: multichannelCalibration),
+            calibrationChanges: multichannelCalibration.$seats.map { _ in () }
+                .merge(with: multichannelCalibration.$measurements.map { _ in () }).eraseToAnyPublisher())
         let roomProjects =
             RoomCorrectionProjectController(profiles: profiles)
         self.roomCorrectionProjects = roomProjects
