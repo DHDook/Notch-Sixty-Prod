@@ -185,7 +185,7 @@ void N60AncLaneFeedRenewLease(N60AncLaneFeed * N60_ALF_NONNULL feed, uint64_t du
 void N60AncLaneFeedReleaseLease(N60AncLaneFeed * N60_ALF_NONNULL feed);
 
 /* Feed-forward (feedForward = true; otherwise these refuse). Same contracts as n60/ff_live.h; the ring and
-   output index follow N60RenderKernelFeedForwardLive*. */
+   output index follow N60FeedForwardLive*. */
 bool N60AncLaneFeedSetFeedForwardWeights(N60AncLaneFeed * N60_ALF_NONNULL feed, const float * N60_ALF_NONNULL left,
                                          const float * N60_ALF_NONNULL right, uint32_t count);
 uint32_t N60AncLaneFeedFeedForwardArm(N60AncLaneFeed * N60_ALF_NONNULL feed, double leadSeconds,

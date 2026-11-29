@@ -29,7 +29,7 @@ so everything you need is in the task message, `CLAUDE.md`, the epic's section o
    records decisions: those edits ride in this slice's PR.
    Create branch `<epic-lowercase>/<slice-name>` from an up-to-date `main`. Use the code-scout
    agent to find files instead of reading large files. Never read `AudioIOEngine.swift`,
-   `N60RenderKernel.c` or `ProductProfiles.swift` whole; read line ranges.
+   `N60RealtimeAudioBridge.c` or `ProductProfiles.swift` whole; read line ranges.
    ABI numbers: if the slice bumps a graph or headroom ABI, check and claim the next number in `docs/ABI_NUMBERS.md` at slice start; renumber only your own claim if another merges first. Tests compare to the header macros, never literals.
 4. Make the change, following `AGENTS.md` and `CLAUDE.md` (flags, realtime rules, tests at the
    standard rates for DSP). Trace the feature from the user action to the engine (AGENTS.md

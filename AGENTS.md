@@ -72,7 +72,7 @@ Private aggregate/tap input path
     ↓
 Realtime bridge
     ↓
-RenderKernel / DSP graph
+Unified DSP graph (libn60core)
     ↓
 Explicitly selected physical output device
 ```

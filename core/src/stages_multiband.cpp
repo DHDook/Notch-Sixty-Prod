@@ -167,8 +167,12 @@ double poleForMs(double rate, float ms) {
 
 // E23 G50: the detector level, the gain law and the gain are double end to end (a float pow or log10 and a float gain state
 // left the output within -95 dBFS of the double reference at the 60 Hz corner and above 176.4 kHz).
-double dbToLinear(double db) { return std::pow(10.0, db / 20.0); }
-double linearToDb(double x) { return 20.0 * std::log10(std::fmax(x, double(kEpsilon))); }
+// E23 G55: exp2 and log2 with a folded constant cost less than pow and log10 and agree with them to a few ulp (far inside the
+// -120/-130 dBFS parity limits); a parked gain (exactly 0 dB) skips the call.
+constexpr double kDbToLog2 = 3.3219280948873623 / 20.0;  // log2(10) / 20
+constexpr double kLog2ToDb = 6.020599913279623903511259237;  // 20 * log10(2)
+double dbToLinear(double db) { return db == 0.0 ? 1.0 : std::exp2(db * kDbToLog2); }
+double linearToDb(double x) { return kLog2ToDb * std::log2(std::fmax(x, double(kEpsilon))); }
 
 // The kernel's compressor law (soft knee, no make-up), as dynamics_compression_target.
 double bandTarget(double detectorDb, double thr, double ratio, double knee) {

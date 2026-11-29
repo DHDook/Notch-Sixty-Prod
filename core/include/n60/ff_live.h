@@ -136,7 +136,7 @@ typedef struct {
     uint32_t referenceAheadFrames;  /* how far the pump has written beyond outputIndex */
     uint64_t referenceUnderruns;    /* callbacks whose reference block was not fully supplied */
     N60FeedForwardLiveEchoStatus echo; /* E4 S22b3 */
-} N60RenderKernelFeedForwardLiveStatus;
+} N60FeedForwardLiveFeedStatus;
 
 bool N60FeedForwardLiveConfigIsValid(const N60FeedForwardLiveConfig * N60_FFL_NULLABLE config);
 

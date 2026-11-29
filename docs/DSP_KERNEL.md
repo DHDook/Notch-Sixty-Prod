@@ -1,60 +1,29 @@
-# Realtime DSP Kernel
+# Realtime DSP graph (formerly "the render kernel")
 
-This describes the stereo render kernel as it is on `main` (`NotchSixty/Audio/Realtime/N60RenderKernel.c`)
-and the N-channel render core beside it. `docs/ARCHITECTURE.md` explains where the kernel sits in the
-transport. Epics E6, E20 and E21 replace this kernel (see "Where it goes next").
+This describes the render path as it is on `main`: the unified graph in `libn60core` (`core/src/graph.cpp`,
+`core/include/n60/graph.h`). The stereo render kernel and the legacy N-channel render core were
+deleted in E23 (K2, K2b, K3); every layout renders through this graph. `docs/ARCHITECTURE.md` explains where the graph
+sits in the transport. The stage order and every stage's parameters are in the header comments of `graph.h`; this file
+gives the shape and the contracts.
 
 ## Shape
 
-- **Stereo, per frame.** `N60RenderKernelProcessStereoFrame` runs once per sample frame. Only the
-  convolvers work in blocks internally (partitioned FFT). There is no explicit SIMD yet.
-- **Two halves.** The *playback* half processes program audio. The *system* half applies speaker,
-  room, output and protection processing. The Audio Unit rack sits between them, outside the kernel:
-  the host passes the rack's output in as `rackLeft`/`rackRight`.
-- **Format.** 32-bit float at the render boundary, at the device's native nominal rate. There is no
-  transport SRC (see `ARCHITECTURE.md` for the adaptive clock bridge, which corrects drift only).
-
-## Stage order
-
-Playback half (`N60RenderKernelProcessStereoPlaybackFrameInContext`):
-
-1. Sanitize the input (NaN/Inf and subnormals to zero, counted).
-2. Reference delay for A/B audition.
-3. Input meter.
-4. Input gain × headroom gain.
-5. Pre-EQ dynamics (`N60DynamicsProcessPreEQStereoFrame`).
-6. Spectral denoiser (`N60SpectralDenoiser`).
-7. Mid/side encode (when enabled).
-8. Parametric EQ biquad bands, with band transitions.
-9. Program convolution (`N60PartitionedConvolverProcessSample`).
-10. Mid/side decode.
-11. Dynamic EQ (`N60DynamicsProcessDynamicEQStereoFrame`).
-12. Post-EQ meter.
-
-*Audio Unit rack (outside the kernel).*
-
-System half (`N60RenderKernelProcessStereoSystemFrameInContext`):
-
-1. Crossover and bass management, including the subwoofer path.
-2. Room-correction convolver.
-3. Speaker impulse-response convolver.
-4. Ambient compensation (three biquad bands, then ambient level gain).
-5. Core dynamics with master gain (`N60DynamicsProcessCoreStereoFrameWithMasterGain`).
-6. Symmetry balance, speaker crossfeed, crosstalk cancellation.
-7. Balance and output gain.
-8. Headphone DSP (when the headphone path is active).
-9. Pause gate.
-10. Active Quiet Zone signal added (`N60ActiveQuietZone`; only when its authorisation path allows it,
-    see `ARCHITECTURE.md`).
-11. Protection: limiter and true-peak guard (`N60ProtectionProcessStereoFrame`).
-12. Audition output select (reference, delta or processed).
-13. Inter-channel delay (skipped when bypassed).
-14. Master gain.
-15. ANC reference capture.
-16. Final sanitize and output meter.
-
-Fractional delay (`N60FractionalDelay.h`) and dither are not in the stereo kernel. Feed-forward ANC
-timing, preview FIR and reference transport live in the `N60FeedForward*` bridges.
+- **One graph, N lanes.** A graph is built off the realtime thread from a stage list (`n60_graph_desc`), for the device's
+  native rate and a maximum block size. The callback hands it a whole block of de-interleaved lanes; stages process the
+  block (no per-frame call into a monolithic kernel). Stereo is two lanes; layouts run up to the lane limit in `graph.h`.
+- **Stage positions.** Stages run in a fixed order set by their kind (the "position" in `graph.h`), not by their order in
+  the list: sanitise, delta capture, input meter, gain, generator, cleanup, denoiser, mid/side, parametric EQ, dynamic EQ,
+  FIR, analyser taps, image, loudness, de-esser, multiband, compressor, expander, post-EQ meter, the host-supplied
+  EXTERNAL stage (the Audio Unit rack, or the Quiet Zone feed that hosts it), lane delay, bass management or stereo
+  crossover, MIMO treatment, room FIR, speaker IR, ambient compensation, core dynamics, binaural, symmetry, crossfeed,
+  crosstalk, output gain, headphone, pause gate, route, per-way crossover and driver FIR, delay, ANC guard and injection,
+  thermal limit, protection, delta subtract, mute, ANC capture, final sanitise and final meter.
+- **Format.** 32-bit float at the render boundary, at the device's native nominal rate. There is no transport SRC (see
+  `ARCHITECTURE.md` for the adaptive clock bridge, which corrects drift only). Stages that need precision (parametric EQ,
+  multiband and loudness gain and detector paths) carry state in double.
+- **Bridge.** The bridges (`N60RealtimeAudioBridge`, `N60LiveNChannelBridge`) own the Core Audio callbacks, the capture
+  ring and the output gate. They call the graph once per block; they hold no DSP stages of their own beyond the speaker
+  bus, driver processing and SRC code that still runs outside the graph (see the E23 gap ledger).
 
 ## Smoothing and bypass
 
@@ -88,43 +57,29 @@ Every stage must work at the eight standard rates (44.1, 48, 88.2, 96, 176.4, 19
 | `N60MIMOFIRRuntime` | 4,096 | 256-frame partitions |
 | `N60BinauralRenderer` | 8,192 | |
 
-Convolver latency is the declared filter latency plus the partition latency. FFTs use Apple vDSP
-(`vDSP_create_fftsetup`). No CPU budget is enforced in code yet; E20 adds one.
+Convolver latency is the declared filter latency plus the partition latency. FFTs go through the core FFT
+abstraction (`core/src/fft.hpp`; vDSP on Apple). CPU budgets are enforced by the render benchmark (`core/bench/n60_bench.cpp`).
 
 ## Graph publication
 
-- The kernel keeps two preallocated snapshot slots (`N60_SNAPSHOT_SLOT_COUNT`). The control plane
-  fills the inactive slot and publishes it with a C11 atomic swap. It may wait for an old reader to
-  release a slot; the realtime side never waits.
-- `N60RenderKernelBeginRender` acquires one snapshot per hardware buffer and `EndRender` releases it,
-  so a buffer never mixes two graph generations. If acquisition keeps failing under publication churn,
-  the buffer passes sanitized audio through and `snapshotReadMisses` counts it.
-- Graph latency is reported from the snapshot, one authoritative value for UI and A/V sync.
-  Device and transport buffering are not DSP latency.
+- The control plane builds a new graph or a new snapshot off the realtime thread. A parameter-only change publishes into a
+  preallocated slot with an atomic swap; a structural change builds a second graph and crossfades to it, then retires the
+  old one. The realtime side never waits and never allocates.
+- Each block runs against one published generation, so a block never mixes two graphs. Graph latency is reported by
+  `n60_graph_latency_frames`, one authoritative value for UI and A/V sync. Device and transport buffering are not DSP latency.
 
 ## Realtime guarantees
 
-The render functions do no heap allocation, take no locks, do no I/O, logging, UI, async or device
-work, and never build or destroy filters (see `docs/REALTIME_RULES.md`). State lives in fixed arrays
-and preallocated buffers. Telemetry, meters and reader counts are C11 atomics.
+The graph does no heap allocation, takes no locks, does no I/O, logging, UI, async or device work, and never builds or
+destroys filters on the render thread (see `docs/REALTIME_RULES.md`). State lives in preallocated arenas. Telemetry,
+meters and counters are atomics. `test_alloc` and the bridge alloc harness (`ci/harness_e23_bridge_alloc.c`) prove the
+callbacks allocate nothing at the eight standard rates.
 
-Diagnostics exposed: frames rendered, non-finite samples sanitized, denormals flushed, snapshot-read
-misses, graph generation, latency, sample rate, channel count and bypass state. In normal operation
-the sanitize and miss counters stay at zero.
+Diagnostics: frames rendered, non-finite samples sanitised, denormals flushed, graph generation, latency, sample rate,
+channel count and bypass state. In normal operation the sanitise counters stay at zero. Stateful stages reset when their
+snapshot is rebuilt.
 
-`N60RenderKernelReset` clears counters only. Stateful stages reset when their snapshot is rebuilt.
+## N-channel types
 
-## N-channel render graph (types only)
-
-`N60LiveNChannelRenderGraph.h` holds the N-channel output map and render-graph state types (up to 32 program
-channels to up to 40 physical channels). The legacy N-channel render core that processed frames was deleted in
-E23 K3; every layout renders through the unified graph in `libn60core`.
-
-## Where it goes next
-
-- **E6** replaces the stereo kernel and the N-channel core with one N-channel graph.
-- **E20** moves to whole-buffer processing, multirate low-frequency paths, multiple realtime threads
-  (Audio Workgroups), portable SIMD and an enforced CPU budget.
-- **E21** moves the core to C++20/23 behind one versioned C interface. The core may not depend on an
-  Apple framework, so `N60Convolution.c`'s direct `Accelerate` include moves behind the FFT
-  abstraction (vDSP on Apple, a BSD-licensed FFT elsewhere).
+`N60LiveNChannelRenderGraph.h` still holds the N-channel output map and render-graph state types the bridge and the
+session read (E23 G53 tracks their move out of `NotchSixty/Audio/Realtime`).

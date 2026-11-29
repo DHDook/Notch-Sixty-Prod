@@ -146,7 +146,7 @@ void resetFeedForwardState(N60AncLaneFeed &f) {
 }
 
 // Takes the reference for the next `n` output frames and runs the filter over the block (the kernel's
-// N60RenderKernelPrepareFeedForward). A block the pump did not supply is zeros; two in a row while armed count
+// the deleted kernel's prepare call). A block the pump did not supply is zeros; two in a row while armed count
 // as the reference being lost.
 void prepareFeedForward(N60AncLaneFeed &f, uint32_t n) {
     if (f.ff == nullptr) return;

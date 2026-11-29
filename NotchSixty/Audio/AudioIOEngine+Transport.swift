@@ -204,10 +204,10 @@ extension AudioIOEngine {
             throw OutputDeviceProfileError.legacyPhysicalRoutingConflict
         }
         if !speakerDriverProcessingConfiguration.isNeutral {
-            throw LiveNChannelTransportError.unsupportedActiveDSP("legacy per-driver speaker processing")
+            throw LiveNChannelTransportError.unsupportedActiveDSP("per-driver speaker processing")
         }
         if bassManagementConfiguration.physicalOutputMode != nil {
-            throw LiveNChannelTransportError.unsupportedActiveDSP("legacy physical crossover routing")
+            throw LiveNChannelTransportError.unsupportedActiveDSP("physical crossover routing")
         }
     }
 
@@ -226,7 +226,7 @@ extension AudioIOEngine {
     /// Where the crossover does not fold, its monitor audition and single-sub phase alignment have no stage to run in.
     func requireNoCrossoverAudition(_ bass: BassManagementConfiguration) throws {
         if bass.subPhaseAlignmentEnabled {
-            throw LiveNChannelTransportError.unsupportedActiveDSP("legacy single-sub phase alignment")
+            throw LiveNChannelTransportError.unsupportedActiveDSP("single-sub phase alignment")
         }
         if bass.monitorMode != .recombined {
             throw LiveNChannelTransportError.unsupportedActiveDSP("stereo crossover monitor audition")

@@ -11,6 +11,7 @@
 #include "N60LiveNChannelBridge.h"
 #include "N60RealtimeAudioBridge.h"
 #include "bridge_graph_attach.h"
+#include "n60/anc_lane_feed.h"
 
 #define MAXB 256u
 static int failures = 0;
@@ -202,6 +203,70 @@ static void nChannelCase(double rate) {
     n60_graph_retire(graph);
 }
 
+/* E23 G54: the rack has one host. BindRackToGraph and BindRackToAncFeed each refuse while the other is bound, and a bind is
+ * accepted again after the unbind. Control plane only; no IO runs. */
+static void bindGuardCase(void) {
+    const double rate = 48000.0;
+    N60RealtimeAudioBridge *bridge = N60RealtimeAudioBridgeCreate(MAXB * 16u);
+    CHECK(bridge != NULL, "guard bridge");
+    if (bridge == NULL) return;
+    float active = 1.0f;
+    n60_stage_desc st;
+    memset(&st, 0, sizeof st);
+    st.structSize = sizeof st;
+    st.kind = N60_STAGE_EXTERNAL;
+    st.stageId = 1;
+    st.laneMask = 3;
+    st.params = &active;
+    st.paramCount = 1;
+    n60_graph_desc gd;
+    memset(&gd, 0, sizeof gd);
+    gd.structSize = sizeof gd;
+    gd.abiVersion = N60_GRAPH_ABI_VERSION;
+    gd.sampleRate = rate;
+    gd.maxBlockFrames = MAXB;
+    gd.inputChannels = gd.outputChannels = 2;
+    gd.stages = &st;
+    gd.stageCount = 1u;
+    n60_graph *graph = NULL;
+    CHECK(n60_graph_build(&gd, &graph) == N60_STATUS_OK && graph, "guard graph build");
+    N60AncLaneFeedConfig fc;
+    memset(&fc, 0, sizeof fc);
+    fc.sampleRate = rate;
+    fc.maxBlockFrames = MAXB;
+    fc.channels = 5u;
+    fc.programmeLeft = 0u;
+    fc.programmeRight = 1u;
+    fc.sourceLeft = 2u;
+    fc.sourceRight = 3u;
+    fc.sourceSub = 4u;
+    fc.directStereo = true;
+    fc.peakLimit = 1.0f;
+    N60AncLaneFeed *feed = N60AncLaneFeedCreate(&fc);
+    CHECK(feed != NULL, "guard feed create");
+    FakeRack fake = {0, 0};
+    N60AudioUnitLiveRackProcessor processor = {0};
+    processor.context = &fake;
+    processor.process = fakeRackProcess;
+    processor.channelCount = 2u;
+    processor.maximumFramesPerSlice = 48u;
+    CHECK(N60RealtimeAudioBridgeConfigureAudioUnitRack(bridge, processor), "guard configure rack");
+    if (graph != NULL && feed != NULL) {
+        CHECK(N60RealtimeAudioBridgeBindRackToGraph(bridge, graph), "guard: graph bind accepted when unbound");
+        CHECK(!N60RealtimeAudioBridgeBindRackToAncFeed(bridge, graph, feed), "guard: feed bind refused while graph-bound");
+            N60RealtimeAudioBridgeUnbindRackFromGraph(bridge, graph);
+        CHECK(N60RealtimeAudioBridgeBindRackToAncFeed(bridge, graph, feed), "guard: feed bind accepted after unbind");
+        CHECK(!N60RealtimeAudioBridgeBindRackToGraph(bridge, graph), "guard: graph bind refused while feed-bound");
+        CHECK(!N60RealtimeAudioBridgeBindRackToAncFeed(bridge, graph, feed), "guard: second feed bind refused");
+        N60RealtimeAudioBridgeUnbindRackFromGraph(bridge, graph);
+        CHECK(N60RealtimeAudioBridgeBindRackToGraph(bridge, graph), "guard: graph bind accepted after the feed unbind");
+        N60RealtimeAudioBridgeUnbindRackFromGraph(bridge, graph);
+    }
+    N60RealtimeAudioBridgeDestroy(bridge);
+    if (graph != NULL) n60_graph_retire(graph);
+    N60AncLaneFeedDestroy(feed);
+}
+
 int main(void) {
     malloc_logger = logger;
     /* The hook must see an allocation, or a zero count would prove nothing. */
@@ -218,6 +283,7 @@ int main(void) {
         chunkedCase(kRates[r], true);
         nChannelCase(kRates[r]);
     }
+    bindGuardCase();
     malloc_logger = NULL;
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
     puts("harness_e23_bridge_alloc OK");

@@ -1,4 +1,4 @@
-// E23 K2: the stereo configuration snapshot setters, moved unchanged from the deleted `N60RenderKernel.c` (E23 Q1).
+// E23 K2: the stereo configuration snapshot setters, moved unchanged from the deleted stereo render kernel (E23 Q1).
 #include "N60StereoConfigSnapshot.h"
 
 #include <limits.h>
