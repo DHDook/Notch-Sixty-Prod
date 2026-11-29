@@ -77,14 +77,19 @@ enum SpeakerRoutingCompiler {
     /// The deploy gate: the realised FIR may differ from the design by at most this many dB over the passband.
     static let linearisationVerifierToleranceDB = 0.5
 
+    /// `enforceDriverRoles` is the `e8.active-commissioning` rule set (Swift decides, the compiler stays flag-free): the
+    /// role defaults (a per-way limiter) are applied to a stored profile and the role and boost rules refuse one that
+    /// breaks them (E8 S16, G12 and G13).
     static func compile(
-        _ routing: SpeakerRoutingConfiguration,
+        _ stored: SpeakerRoutingConfiguration,
         onto base: UnifiedGraphConfiguration,
-        preferLowLatency: Bool = false
+        preferLowLatency: Bool = false,
+        enforceDriverRoles: Bool = false
     ) throws -> UnifiedGraphConfiguration {
+        let routing = enforceDriverRoles ? stored.applyingProtectionDefaults() : stored
         let context = SpeakerRoutingContext(
             programLanes: base.lanes.count, subwoofers: base.subwooferCount, sampleRate: base.sampleRate,
-            lowLatency: preferLowLatency)
+            enforceDriverRoles: enforceDriverRoles, lowLatency: preferLowLatency)
         let validation = routing.validate(in: context)
         guard validation.isValid else { throw SpeakerRoutingCompileError.invalid(validation.errors) }
 
@@ -142,7 +147,16 @@ enum SpeakerRoutingCompiler {
                 var highPass = way.highPass, lowPass = way.lowPass
                 let wayName = way.name.isEmpty ? way.id.uuidString : way.name
                 let isFIR = way.realisation == .fir && ownerDelay > 0 && (highPass != nil || lowPass != nil)
-                if let lin = way.linearisation {
+                if let imported = way.importedFIR {
+                    // One user FIR per way (validation refuses it beside a linear-phase crossover or a linearisation).
+                    if preferLowLatency {
+                        notes.append(.importedFIRSkipped(way: wayName))
+                    } else {
+                        driverFIR = UnifiedGraphDriverFIR(
+                            kind: N60_STAGE_DRIVER_FIR.rawValue, groupDelayFrames: UInt32(imported.groupDelayFrames),
+                            latencyFrames: UInt32(imported.latencyFrames), params: imported.taps)
+                    }
+                } else if let lin = way.linearisation {
                     if preferLowLatency {
                         notes.append(.linearisationSkipped(way: wayName, reason: .lowLatencyMode))
                     } else if let designed = Self.linearisedFIR(

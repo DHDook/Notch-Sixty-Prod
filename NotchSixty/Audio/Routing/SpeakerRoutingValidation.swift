@@ -45,6 +45,12 @@ enum SpeakerRoutingError: Equatable, Sendable {
     case invalidPowerLimit(way: String)
     /// E8 S16: the way's Linkwitz transform has a frequency or Q outside the stage's range.
     case invalidLinkwitz(way: String)
+    /// E8 S16: the way's imported FIR is empty, too long, not finite or at another rate than the session.
+    case invalidImportedFIR(way: String, reason: String)
+    /// E8 S16: an imported FIR cannot share a way with a linear-phase crossover or a linearisation (one FIR stage per way).
+    case importedFIRConflict(way: String)
+    /// E8 S16: the imported FIR would add more latency than `RoutingImportedFIR.maxLatencyMilliseconds` to every output.
+    case importedFIRLatency(way: String, milliseconds: Double)
 }
 
 enum SpeakerRoutingWarning: Equatable, Sendable {
@@ -62,6 +68,8 @@ enum SpeakerRoutingWarning: Equatable, Sendable {
     /// E8 S16 (G10): the ways of one speaker sit on outputs of more than one device (`devices` in order of first use),
     /// so their crossover phase depends on the transport's drift compensation unless the clocks are shared.
     case speakerAcrossDevices(speaker: String, devices: [String])
+    /// E8 S16: low-latency mode leaves the way's imported FIR out of the compiled graph.
+    case importedFIRSkipped(way: String)
 }
 
 enum LinearisationSkipReason: Equatable, Sendable {
@@ -141,6 +149,15 @@ extension SpeakerRoutingConfiguration {
                 }
                 if let p = way.powerLimit, !p.isValid { v.errors.append(.invalidPowerLimit(way: name)) }
                 if let lt = way.linkwitz, !lt.isValid(sampleRate: context.sampleRate) { v.errors.append(.invalidLinkwitz(way: name)) }
+                if let fir = way.importedFIR {
+                    if let reason = fir.problem(graphRate: context.sampleRate) {
+                        v.errors.append(.invalidImportedFIR(way: name, reason: reason))
+                    } else if way.linearisation != nil || (way.realisation == .fir && (way.highPass != nil || way.lowPass != nil)) {
+                        v.errors.append(.importedFIRConflict(way: name))
+                    } else if fir.latencyMilliseconds > RoutingImportedFIR.maxLatencyMilliseconds {
+                        v.errors.append(.importedFIRLatency(way: name, milliseconds: fir.latencyMilliseconds))
+                    }
+                }
             }
             v.warnings += Self.bandWarnings(speaker: label(speaker), ways: speaker.ways)
             if context.enforceDriverRoles { v.errors += Self.driverRoleErrors(speaker.ways, label: label) }
@@ -169,6 +186,7 @@ extension SpeakerRoutingConfiguration {
                     v.warnings.append(.speakerAcrossDevices(speaker: label(speaker), devices: devices))
                 }
                 if context.lowLatency {
+                    for way in speaker.ways where way.importedFIR != nil { v.warnings.append(.importedFIRSkipped(way: label(way))) }
                     for way in speaker.ways where way.realisation == .fir && (way.highPass != nil || way.lowPass != nil) {
                         v.warnings.append(.firRealisedAsIIR(way: label(way)))
                     }
