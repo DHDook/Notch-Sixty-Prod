@@ -338,8 +338,8 @@ final class LocalAPITests: XCTestCase {
         private(set) var received = Data()
         private(set) var closed = false
 
-        init(port: UInt16, host: String = "127.0.0.1") {
-            connection = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
+        init(port: UInt16, host: String = "127.0.0.1", parameters: NWParameters = .tcp) {
+            connection = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!, using: parameters)
         }
 
         func connect() async -> Bool {

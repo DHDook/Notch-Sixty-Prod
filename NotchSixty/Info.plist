@@ -24,6 +24,12 @@
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Notch Sixty captures system audio so it can process and play it through your selected output device.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_notchsixty._tcp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Notch Sixty uses your local network only when you turn on "Allow devices on this network" for the local API, so a device you pair can control it.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Notch Sixty uses your selected measurement microphone only when you start a measurement or calibration workflow, so it can measure your speakers, room, or ambient acoustic field.</string>
 	<key>NSPrincipalClass</key>

@@ -15,6 +15,8 @@ final class LocalAPIRouter {
     private let service: ControlService
     private let tokens: LocalAPITokenManager
     private let limiter: LocalAPIRateLimiter
+    /// Set while the LAN switch is on (E16 S5); pairing is answered only on the TLS listener.
+    var pairing: LocalAPIPairing?
 
     init(service: ControlService, tokens: LocalAPITokenManager, limiter: LocalAPIRateLimiter) {
         self.service = service
@@ -23,9 +25,12 @@ final class LocalAPIRouter {
     }
 
     /// Authenticates a request; the token's id keys the rate limit and, for events, the connection.
-    func handle(_ request: LocalAPIRequest) async -> Outcome {
+    func handle(_ request: LocalAPIRequest, secure: Bool = false) async -> Outcome {
         if request.headers["origin"] != nil {
             return .response(.error(403, code: "browser_origin", message: "Requests from web pages are not accepted."))
+        }
+        if request.path == "/v1/pair", secure, let pairing {
+            return pair(request, pairing)
         }
         guard let token = request.bearerToken, let record = tokens.record(for: token) else {
             return .response(.error(
@@ -149,6 +154,32 @@ final class LocalAPIRouter {
                 return .response(.error(503, code: "not_available", message: reason))
             }
             return .response(.error(409, code: "refused", message: reason))
+        }
+    }
+
+    /// The one request that needs no token: a code from the pairing screen for a new token. Only on the TLS listener.
+    private func pair(_ request: LocalAPIRequest, _ pairing: LocalAPIPairing) -> Outcome {
+        guard request.method == "POST" else { return methodNotAllowed("POST") }
+        guard let body = (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any],
+              let code = body["code"] as? String
+        else {
+            return .response(.error(400, code: "bad_body", message: "Send {\"code\": \"123456\", \"name\": \"My phone\"}."))
+        }
+        let name = (body["name"] as? String) ?? ""
+        switch pairing.redeem(code: code, name: name) {
+        case .success(let made):
+            return .response(.json(200, ["ok": true, "token": made.token, "name": made.record.name]))
+        case .failure(let failure):
+            let status: Int
+            let errorCode: String
+            switch failure {
+            case .noCode: (status, errorCode) = (403, "pairing_unavailable")
+            case .expired: (status, errorCode) = (403, "pairing_expired")
+            case .locked: (status, errorCode) = (429, "pairing_locked")
+            case .wrongCode: (status, errorCode) = (403, "pairing_code_wrong")
+            case .token: (status, errorCode) = (409, "pairing_failed")
+            }
+            return .response(.error(status, code: errorCode, message: failure.message))
         }
     }
 
