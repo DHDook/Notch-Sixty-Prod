@@ -689,3 +689,8 @@ foreach(rate 44100 48000 88200 96000 176400 192000 352800 384000)
 endforeach()
 add_test(NAME n60core_render_5_1 COMMAND n60_render --layout 5.1 --rate 96000 --noise --protection --check 61)
 add_test(NAME n60core_render_7_1_384k COMMAND n60_render --layout 7.1 --rate 384000 --seconds 0.1 --sine 440 --check 300)
+
+# E17 S3: export domain (n60/export.h): the exported PEQ section is the graph's own.
+add_executable(n60core_export_test tests/test_export.cpp)
+target_link_libraries(n60core_export_test PRIVATE n60core)
+add_test(NAME n60core_export COMMAND n60core_export_test)

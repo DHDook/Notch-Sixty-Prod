@@ -7,6 +7,7 @@ final class FilterExportModel: ObservableObject {
     enum Target: String, CaseIterable, Identifiable, Sendable {
         case wavSet = "WAV convolution set"
         case equalizerAPO = "Equalizer APO"
+        case miniDSP = "miniDSP"
         var id: String { rawValue }
     }
 
@@ -32,6 +33,7 @@ final class FilterExportModel: ObservableObject {
     @Published var interleavedPerInput = false
     @Published var lengthFrames = 0
     @Published var convolutionOnly = false
+    @Published var miniDSPProfileID = MiniDSPDeviceProfile.all[0].id
     @Published private(set) var busy = false
     @Published var message: String?
 
@@ -65,8 +67,15 @@ final class FilterExportModel: ObservableObject {
     var licenceRefusal: String? { plan?.licenceRefusal }
     var canExport: Bool {
         guard unavailableReason == nil, licenceRefusal == nil, !busy else { return false }
+        if target == .miniDSP { return plan?.miniDSPRefusal == nil }
         return target == .equalizerAPO || !wavRates.isEmpty
     }
+
+    var miniDSPProfile: MiniDSPDeviceProfile {
+        MiniDSPDeviceProfile.all.first { $0.id == miniDSPProfileID } ?? MiniDSPDeviceProfile.all[0]
+    }
+    /// Why miniDSP cannot take the chain (static crossfeed or binaural stages), shown while that target is chosen.
+    var miniDSPRefusal: String? { plan?.miniDSPRefusal }
 
     static func rateText(_ rate: Double) -> String {
         let k = rate / 1_000
@@ -83,6 +92,7 @@ final class FilterExportModel: ObservableObject {
         var interleavedPerInput: Bool
         var fixedFrames: Int?
         var convolutionOnly: Bool
+        var miniDSP: MiniDSPDeviceProfile
         var appVersion: String
     }
 
@@ -96,7 +106,7 @@ final class FilterExportModel: ObservableObject {
         Configuration(
             target: target, rates: rateOptions.filter { wavRates.contains($0) }, apoRate: apoRate, format: format.sample,
             interleavedPerInput: interleavedPerInput, fixedFrames: lengthFrames == 0 ? nil : lengthFrames,
-            convolutionOnly: convolutionOnly, appVersion: appVersion)
+            convolutionOnly: convolutionOnly, miniDSP: miniDSPProfile, appVersion: appVersion)
     }
 
     /// Renders (off the main actor) and builds the files for `configuration`. Pure of UI; tests call it directly.
@@ -118,8 +128,22 @@ final class FilterExportModel: ObservableObject {
                 let built = try APOExportWriter.build(set: set, plan: plan, headroom: headroom, options: options)
                 let summary = "Parametric: \(built.parametricChannels.joined(separator: ", ").nilIfEmpty ?? "none"). Convolution: \(built.convolutionChannels.joined(separator: ", ").nilIfEmpty ?? "none")."
                 return Output(files: built.files, summary: summary, warnings: set.warnings + built.notes)
+            case .miniDSP:
+                let built = try MiniDSPWriter.build(set: set, plan: plan, headroom: headroom, options: .init(profile: c.miniDSP, appVersion: c.appVersion))
+                let summary = "Biquads: \(built.biquadChannels.joined(separator: ", ").nilIfEmpty ?? "none"). FIR: \(built.firChannels.joined(separator: ", ").nilIfEmpty ?? "none")."
+                var warnings = set.warnings + built.notes
+                if let caution = c.miniDSP.cautionText { warnings.append(caution) }
+                return Output(files: built.files, summary: summary, warnings: warnings)
             }
         }.value
+    }
+
+    var folderName: String {
+        switch target {
+        case .wavSet: return "NotchSixty-WAV-set"
+        case .equalizerAPO: return "NotchSixty-EqualizerAPO"
+        case .miniDSP: return "NotchSixty-\(miniDSPProfile.id)"
+        }
     }
 
     func export(into parent: URL) async {
@@ -128,11 +152,15 @@ final class FilterExportModel: ObservableObject {
         defer { busy = false }
         do {
             let output = try await Self.produce(plan: plan, configuration: configuration)
-            let folder = parent.appendingPathComponent(target == .wavSet ? "NotchSixty-WAV-set" : "NotchSixty-EqualizerAPO")
+            let folder = parent.appendingPathComponent(folderName)
             try output.files.write(to: folder)
             message = "Exported to \(folder.lastPathComponent). \(output.summary)" + (output.warnings.isEmpty ? "" : "\n\n• " + output.warnings.joined(separator: "\n• "))
         } catch APOExportWriter.ExportError.refused(let reasons) {
             message = "Equalizer APO cannot carry this chain:\n\n• " + reasons.joined(separator: "\n• ")
+        } catch MiniDSPWriter.ExportError.refused(let reasons) {
+            message = "\(miniDSPProfile.name) cannot take this chain:\n\n• " + reasons.joined(separator: "\n• ")
+        } catch MiniDSPWriter.ExportError.nothingToWrite {
+            message = "Nothing to write: no channel carries a signal."
         } catch APOExportWriter.ExportError.licenceRefused(let reason) {
             message = "Not exported: \(reason)"
         } catch WAVSetWriter.WriteError.licenceRefused(let reason) {
