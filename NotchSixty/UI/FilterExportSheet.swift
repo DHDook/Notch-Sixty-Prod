@@ -80,6 +80,9 @@ struct FilterExportSheet: View {
 
     @ViewBuilder
     private var exclusionList: some View {
+        if let refusal = model.licenceRefusal {
+            Text(refusal).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+        }
         if !model.exclusions.isEmpty || !model.staticOnlyNames.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Not in this export").font(.callout.weight(.medium))

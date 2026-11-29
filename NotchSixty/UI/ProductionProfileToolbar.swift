@@ -559,7 +559,10 @@ struct ProductionProfileToolbar: View {
 
     /// E17 S2: opens the export sheet on the running graph's spec (nil model state shows why Export is unavailable).
     private func openFilterExport() {
-        filterExportModel = FilterExportModel(snapshot: engine.lifecycleState == .running ? engine.headroomSpecSnapshot() : nil)
+        let store = engine.binauralProfileAssetStore
+        let context = ExportStaticContext.resolve(profile: engine.headphoneDeviceProfileConfiguration) { try? store.load(id: $0) }
+        filterExportModel = FilterExportModel(
+            snapshot: engine.lifecycleState == .running ? engine.exportSpecSnapshot() : nil, staticContext: context)
     }
 
     private func exportREW() {

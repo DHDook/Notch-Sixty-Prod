@@ -116,16 +116,21 @@ final class FilterExportTests: XCTestCase {
         XCTAssertTrue(text.contains("Delay: 10.00000 ms"), text)
     }
 
-    func testTwoPointOneWritesCopyToSubAndConvolutionFiles() throws {
+    func testTwoPointOneWritesCopyToSubAndLowHighPassSections() throws {
         for rate in [44_100.0, 96_000, 384_000] {
             let plan = FilterExportPlan(spec: twoPointOne(rate: rate))
             let set = try ExportImpulseRenderer.render(plan: plan)
             let result = try APOExportWriter.build(set: set, plan: plan, headroom: ExportHeadroom.measure(set), options: .init(rate: rate))
             let text = try XCTUnwrap(result.files.text(APOExportWriter.mainFile))
             XCTAssertTrue(text.contains("Copy: SUB="), text)
-            XCTAssertEqual(result.convolutionChannels, ["L", "R", "SUB"])
-            XCTAssertNotNil(result.files.files["ir/SUB.wav"])
-            XCTAssertTrue(text.contains("Convolution: ir/SUB.wav"))
+            XCTAssertEqual(result.parametricChannels, ["L", "R", "SUB"])
+            XCTAssertNil(result.files.files["ir/SUB.wav"])
+            // "Convolution only" keeps the rendered path (G7 is the default, not the only form).
+            var options = APOExportWriter.Options(rate: rate)
+            options.convolutionOnly = true
+            let conv = try APOExportWriter.build(set: set, plan: plan, headroom: ExportHeadroom.measure(set), options: options)
+            XCTAssertEqual(conv.convolutionChannels, ["L", "R", "SUB"])
+            XCTAssertNotNil(conv.files.files["ir/SUB.wav"])
         }
     }
 

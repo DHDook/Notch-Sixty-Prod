@@ -35,12 +35,16 @@ enum WAVSetWriter {
         var excludedStages: [String]
         var files: [String]
         var notes: [String]
+        /// E17 S2b: present when the set renders static crossfeed, headphone or binaural stages.
+        var staticRendering: ExportStaticRenderingInfo? = nil
     }
 
     enum WriteError: Error, Equatable {
         case noRates
         case resampleFailed(Double)
         case nothingToWrite
+        /// G1: the HRTF set's licence does not allow the export (the reason names the set and the licence).
+        case licenceRefused(String)
     }
 
     /// The layout the automatic choice picks: a matrix as soon as one output has two or more input paths.
@@ -56,13 +60,19 @@ enum WAVSetWriter {
     /// `set` is the live-rate render; `headroom` is baked into every file.
     static func build(set: ExportImpulseSet, plan: FilterExportPlan, headroom: ExportHeadroom, options: Options) throws -> (files: ExportFileSet, manifest: Manifest) {
         guard !options.rates.isEmpty else { throw WriteError.noRates }
+        if let refusal = plan.licenceRefusal { throw WriteError.licenceRefused(refusal) }
         let scaled = headroom.applied(to: set)
         let layout = resolvedLayout(for: set, choice: options.layout)
-        let inputNames = ExportChannelNames.names(count: set.inputCount)
+        let inputNames = plan.staticContext.names(inputs: set.inputCount)
         let outputNames = ExportChannelNames.names(count: set.outputCount)
         var out = ExportFileSet()
         var written: [String] = []
         var notes = options.extraNotes + set.warnings
+        let staticInfo = plan.staticRendering(set: set)
+        if let info = staticInfo {
+            notes.append("Static render at head orientation 0 degrees, no head tracking: \(info.stages.joined(separator: ", ")). \(info.filterCount) filters, \(set.inputCount) program channels to the ears.")
+            if let name = info.hrtfSet { notes.append("HRTF set: \(name). Licence: \(info.hrtfLicence ?? "none recorded"). Keep the licence's attribution when you share these files.") }
+        }
         let ratesSorted = options.rates
 
         for rate in ratesSorted {
@@ -103,7 +113,7 @@ enum WAVSetWriter {
             app: options.appVersion, layout: layout, format: options.format == .float32 ? "float32" : "pcm24",
             liveRate: set.sampleRate, rates: ratesSorted, inputs: inputNames, outputs: outputNames, gainDB: headroom.gainDB,
             latencyFramesAtLiveRate: set.trimmedLatencyFrames, excludedStages: plan.exclusions.map { "\($0.name): \($0.reason)" },
-            files: written.sorted(), notes: notes)
+            files: written.sorted(), notes: notes, staticRendering: staticInfo)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         out.files["manifest.json"] = try encoder.encode(manifest)

@@ -35,9 +35,12 @@ struct FilterExportExclusion: Equatable, Sendable {
 struct FilterExportPlan: Equatable, Sendable {
     let sourceSpec: UnifiedGraphSpec
     let stages: [FilterExportStage]
+    /// E17 S2b: layout names and the HRTF set behind a BINAURAL stage (see `ExportStaticContext`).
+    let staticContext: ExportStaticContext
 
-    init(spec: UnifiedGraphSpec) {
+    init(spec: UnifiedGraphSpec, staticContext: ExportStaticContext = ExportStaticContext()) {
         sourceSpec = spec
+        self.staticContext = staticContext
         stages = spec.stages.map { stage in
             let (name, cls) = Self.classify(stage.kind)
             return FilterExportStage(stageId: stage.stageId, kind: stage.kind, name: name, exportClass: cls)
@@ -86,6 +89,30 @@ struct FilterExportPlan: Equatable, Sendable {
     var staticOnlyStageNames: [String] {
         var seen = Set<UInt32>()
         return stages.filter { $0.exportClass == .staticOnly && seen.insert($0.kind).inserted }.map(\.name)
+    }
+
+    /// True when a BINAURAL stage is rendered: its HRTF data ends up in the exported files.
+    var hasBinauralStage: Bool { stages.contains { $0.kind == N60_STAGE_BINAURAL.rawValue } }
+
+    /// G1: why the files cannot be written because of the HRTF set's licence, or nil. A binaural chain with no known set is
+    /// refused too: the export never writes third-party data it cannot name.
+    var licenceRefusal: String? {
+        guard hasBinauralStage else { return nil }
+        guard let set = staticContext.hrtf else {
+            return "The HRTF set behind the binaural stage is not known, so its licence cannot be checked."
+        }
+        return set.verdict.reason
+    }
+
+    /// Manifest and README lines for the static stages (empty when there are none).
+    func staticRendering(set: ExportImpulseSet) -> ExportStaticRenderingInfo? {
+        guard hasStaticOnlyStages else { return nil }
+        let filters = set.inputCount * set.outputCount - set.silentPaths.count
+        return ExportStaticRenderingInfo(
+            mode: "static, no head tracking", headOrientationDegrees: 0, stages: staticOnlyStageNames,
+            layout: staticContext.layoutName, filterCount: filters,
+            hrtfSet: hasBinauralStage ? staticContext.hrtf?.name : nil,
+            hrtfLicence: hasBinauralStage ? staticContext.hrtf?.licence : nil)
     }
 
     var hasStaticOnlyStages: Bool { stages.contains { $0.exportClass == .staticOnly } }
@@ -163,4 +190,16 @@ struct FilterExportPlan: Equatable, Sendable {
             return ("Stage \(kind)", .excluded(reason: "This stage is not known to the exporter."))
         }
     }
+}
+
+/// E17 S2b (design note 12): what the manifest records about static crossfeed and binaural stages.
+struct ExportStaticRenderingInfo: Codable, Equatable, Sendable {
+    var mode: String
+    var headOrientationDegrees: Double
+    var stages: [String]
+    var layout: String?
+    /// Paths the chain carries, so files written: 2 x N for a binaural render to two ears (the silent lanes are not counted).
+    var filterCount: Int
+    var hrtfSet: String?
+    var hrtfLicence: String?
 }

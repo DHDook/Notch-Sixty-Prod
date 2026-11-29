@@ -25,6 +25,8 @@ enum APOExportWriter {
         case refused([String])
         case resampleFailed(Double)
         case nothingToWrite
+        /// G1: the HRTF set's licence does not allow the export.
+        case licenceRefused(String)
     }
 
     struct Result: Equatable, Sendable {
@@ -42,22 +44,32 @@ enum APOExportWriter {
         var gainDB = 0.0
         var inverted = false
         var delayFrames = 0
+        /// G7: a bass-managed sub is fed by the mains, `Copy: SUB=w*L+w*R`, before its low-pass sections.
+        var sources: [(input: Int, weight: Double)]? = nil
+
+        static func == (a: LaneChain, b: LaneChain) -> Bool {
+            a.bands == b.bands && a.gainDB == b.gainDB && a.inverted == b.inverted && a.delayFrames == b.delayFrames
+                && a.sources?.map { [Double($0.input), $0.weight] } == b.sources?.map { [Double($0.input), $0.weight] }
+        }
     }
 
     static func build(set: ExportImpulseSet, plan: FilterExportPlan, headroom: ExportHeadroom, options: Options) throws -> Result {
+        if let refusal = plan.licenceRefusal { throw ExportError.licenceRefused(refusal) }
         let names = ExportChannelNames.names(count: set.outputCount)
-        let inNames = ExportChannelNames.names(count: set.inputCount)
+        let inNames = plan.staticContext.names(inputs: set.inputCount)
         var refusals: [String] = []
         var parametric: [Int: LaneChain] = [:]
         var convolution: [Int: (input: Int, h: [Float])] = [:]
         var copies: [Int: [(input: Int, weight: Double)]] = [:]
         var notes: [String] = []
         let spec = plan.renderSpec
+        let bass = BassPlan.parse(spec)
 
         for o in 0..<set.outputCount {
             let feeding = (0..<set.inputCount).filter { !set.isSilent(input: $0, output: o) }
             guard let reference = feeding.first else { notes.append("No signal reaches \(names[o]); it is left out."); continue }
-            if !options.convolutionOnly, feeding == [o], let chain = laneChain(spec: spec, lane: o) {
+            let expected = (bass?.sub == o) ? (bass?.mains.filter { m in !set.isSilent(input: m, output: o) } ?? [o]) : [o]
+            if !options.convolutionOnly, feeding == expected, let chain = laneChain(spec: spec, lane: o, bass: bass) {
                 parametric[o] = chain
                 continue
             }
@@ -93,7 +105,9 @@ enum APOExportWriter {
         // Routing, bass-management sums and polarity: one simultaneous Copy line.
         var assignments: [String] = []
         for o in 0..<set.outputCount {
-            if let sources = copies[o] {
+            if let sources = parametric[o]?.sources {
+                assignments.append("\(names[o])=" + sources.map { String(format: "%.6g*%@", $0.weight, inNames[$0.input]) }.joined(separator: "+"))
+            } else if let sources = copies[o] {
                 assignments.append("\(names[o])=" + sources.map { String(format: "%.6g*%@", $0.weight, inNames[$0.input]) }.joined(separator: "+"))
             } else if let chain = parametric[o], chain.inverted {
                 assignments.append("\(names[o])=-1*\(names[o])")
@@ -145,11 +159,26 @@ enum APOExportWriter {
     // MARK: Parametric lane model
 
     /// The lane's chain when every rendered stage touching it is gain, parametric EQ or delay; nil otherwise.
-    static func laneChain(spec: UnifiedGraphSpec, lane: Int) -> LaneChain? {
+    static func laneChain(spec: UnifiedGraphSpec, lane: Int, bass: BassPlan? = nil) -> LaneChain? {
         var chain = LaneChain()
         var linearGain = 1.0
-        for stage in spec.stages {
-            let touches = applies(stage, lane: lane)
+        let isMain = bass?.mains.contains(lane) ?? false
+        let isSub = bass?.sub == lane
+        if isSub, let bass { chain.sources = bass.mains.map { (input: $0, weight: bass.sumWeight) } }
+        for (index, stage) in spec.stages.enumerated() {
+            if let bass, index == bass.stageIndex {
+                if isMain { chain.bands += bass.highPass }
+                if isSub { chain.bands += bass.lowPass + bass.subEQ }
+                continue
+            }
+            var touches = applies(stage, lane: lane)
+            if let bass, index < bass.stageIndex, isMain || isSub {
+                // Ahead of bass management a stage must cover every main lane alike; the sub then carries the same filtering.
+                let covered = bass.mains.filter { applies(stage, lane: $0) }.count
+                if covered != 0 && covered != bass.mains.count { return nil }
+                if covered == 0 && applies(stage, lane: bass.sub) { return nil }
+                touches = covered == bass.mains.count
+            }
             switch stage.kind {
             case N60_STAGE_GAIN.rawValue, N60_STAGE_OUTPUT_GAIN.rawValue:
                 guard touches else { continue }
@@ -200,5 +229,76 @@ enum APOExportWriter {
         guard Float(Int(type)) == type else { return nil }
         let gains: Set<EQFilterType> = [.peaking, .lowShelf, .highShelf]
         return EQBand(enabled: true, type: filter, frequencyHz: Double(hz), gainDB: gains.contains(filter) ? Double(gainDB) : 0, q: Double(q))
+    }
+
+    // MARK: Bass management as LP/HP sections (G7)
+
+    /// One single-sub BASS_MGMT stage with no LFE lane, described as sections: the mains get the high-pass, the sub is fed by
+    /// the mains (`Copy`) and gets the low-pass and its own EQ. Anything else (several subs, an LFE lane, Bessel or odd-order
+    /// filters) is not described and stays a convolution.
+    struct BassPlan: Equatable {
+        var stageIndex: Int
+        var mains: [Int]
+        var sub: Int
+        /// redirect x sub gain x polarity, linear (norm is 1 for one sub).
+        var sumWeight: Double
+        var highPass: [EQBand]
+        var lowPass: [EQBand]
+        var subEQ: [EQBand]
+
+        static func parse(_ spec: UnifiedGraphSpec) -> BassPlan? {
+            let indices = spec.stages.indices.filter { spec.stages[$0].kind == N60_STAGE_BASS_MGMT.rawValue }
+            guard indices.count == 1, let index = indices.first else { return nil }
+            let stage = spec.stages[index]
+            let p = stage.params
+            guard stage.laneMask != 0, p.count >= 9, p[3] == -1, p[0] > 0 else { return nil }
+            let n0 = Int(p[8])
+            let afterSections = 9 + 4 * n0
+            guard n0 >= 0, p.count >= afterSections else { return nil }
+            var family = Int(N60_GRAPH_FILTER_LINKWITZ_RILEY), order = 4
+            var lowFamily = family, lowOrder = 4
+            let rest = p.count - afterSections
+            if rest == 0 {
+            } else if rest == 1, p[afterSections] == 0 {
+            } else if rest == 5, p[afterSections] == 0 {
+                family = Int(p[afterSections + 1]); order = Int(p[afterSections + 2])
+                lowFamily = Int(p[afterSections + 3]); lowOrder = Int(p[afterSections + 4])
+            } else { return nil }
+            let hz = Double(p[0])
+            guard let hp = sections(family: family, order: order, type: .highPass, hz: hz),
+                  let lp = sections(family: lowFamily, order: lowOrder, type: .lowPass, hz: hz) else { return nil }
+            var eq: [EQBand] = []
+            for k in 0..<n0 {
+                let o = 9 + 4 * k
+                guard let b = APOExportWriter.band(type: p[o], hz: p[o + 1], gainDB: p[o + 2], q: p[o + 3]) else { return nil }
+                eq.append(b)
+            }
+            let mains = (0..<64).filter { (stage.laneMask >> UInt64($0)) & 1 == 1 }
+            let sub = Int(p[2])
+            guard !mains.isEmpty, sub >= 0, !mains.contains(sub) else { return nil }
+            let weight = pow(10, Double(p[1]) / 20) * pow(10, Double(p[6]) / 20) * (p[7] != 0 ? -1 : 1)
+            return BassPlan(stageIndex: index, mains: mains, sub: sub, sumWeight: weight, highPass: hp, lowPass: lp, subEQ: eq)
+        }
+
+        /// A Butterworth (even order) or Linkwitz-Riley (order 4 or 8: two cascaded Butterworth of half the order) as 2nd-order
+        /// sections with their own Q, the way APO redesigns them at its own rate. nil when a first-order section would be needed.
+        static func sections(family: Int, order: Int, type: EQFilterType, hz: Double) -> [EQBand]? {
+            let butterworth = Int(N60_GRAPH_FILTER_BUTTERWORTH), linkwitzRiley = Int(N60_GRAPH_FILTER_LINKWITZ_RILEY)
+            let bwOrder: Int, repeats: Int
+            switch family {
+            case butterworth: bwOrder = order; repeats = 1
+            case linkwitzRiley: bwOrder = order / 2; repeats = 2
+            default: return nil
+            }
+            guard bwOrder >= 2, bwOrder <= 8, bwOrder % 2 == 0, family != linkwitzRiley || order % 2 == 0 else { return nil }
+            var out: [EQBand] = []
+            for _ in 0..<repeats {
+                for k in 1...(bwOrder / 2) {
+                    let q = 1 / (2 * cos(Double.pi * Double(2 * k - 1) / Double(2 * bwOrder)))
+                    out.append(EQBand(enabled: true, type: type, frequencyHz: hz, gainDB: 0, q: q))
+                }
+            }
+            return out
+        }
     }
 }
