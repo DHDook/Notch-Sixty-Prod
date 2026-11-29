@@ -107,6 +107,13 @@ int main(void) {
         CHECK(silentAt != 0u && silentAt <= fadeFrames + MAXB, "silent at %u of %u at %.0f", silentAt, fadeFrames, rate);
         CHECK(prev == 0.0f, "not silent after fade: %.6f", prev);
         CHECK(N60LiveNChannelBridgeShutdownFadeComplete(b), "completion not reported at %.0f", rate);
+        {   /* E21 S12 (G33, G35): the bridge runs on the core host and feeds it each block's elapsed time. */
+            n60_host_stats hs;
+            n60_host_read_stats(&b->host, &hs);
+            CHECK(hs.blocks > 0u && hs.deadlineBlocks == hs.blocks, "host stats %llu/%llu at %.0f",
+                  (unsigned long long)hs.deadlineBlocks, (unsigned long long)hs.blocks, rate);
+            CHECK(hs.graphFaults == 0u, "graph faults at %.0f", rate);
+        }
         N60LiveNChannelBridgeDestroy(b);
         n60_graph_retire(graph);
         printf("rate %.0f ok\n", rate);
