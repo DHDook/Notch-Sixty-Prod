@@ -113,7 +113,7 @@ final class AuditionOverrideTests: XCTestCase {
             var stored = BassManagementConfiguration()
             stored.enabled = true
             stored.frequencyHz = 80
-            engine.commitBassManagementConfiguration(stored)
+            engine.commitBassManagementConfiguration(stored, after: engine.publishingNothing(because: "test fixture"))
             var other = stored
             other.frequencyHz = 120
             engine.auditionOverride = AuditionOverride(bassManagement: other)
@@ -150,7 +150,7 @@ final class AuditionOverrideTests: XCTestCase {
         engine.commitActiveQuietZoneRuntimeTarget(ActiveQuietZoneRuntimeTarget(
             tones: [ActiveQuietZoneRuntimeTone(
                 frequencyHz: 60, leftOutput: ActiveQuietZoneComplex(real: 0.001, imaginary: 0), rightOutput: .zero)],
-            transitionMilliseconds: 3_000, armGeneration: engine.liveTreatmentGeneration))
+            transitionMilliseconds: 3_000, armGeneration: engine.liveTreatmentGeneration), after: engine.publishingNothing(because: "test fixture"))
         XCTAssertNotNil(engine.auditionSystemDomainsRefusal)
         for system in [AuditionOverride(roomCorrection: .off), AuditionOverride(bassManagement: BassManagementConfiguration()),
                        AuditionOverride(outputGainDB: -1)] {
@@ -158,14 +158,14 @@ final class AuditionOverrideTests: XCTestCase {
                 XCTAssertEqual($0 as? AuditionOverrideError, .unavailable(engine.auditionSystemDomainsRefusal ?? ""))
             }
         }
-        engine.commitActiveQuietZoneRuntimeTarget(ActiveQuietZoneRuntimeTarget(tones: [], transitionMilliseconds: 100))
+        engine.commitActiveQuietZoneRuntimeTarget(ActiveQuietZoneRuntimeTarget(tones: [], transitionMilliseconds: 100), after: engine.publishingNothing(because: "test fixture"))
         XCTAssertNil(engine.auditionSystemDomainsRefusal)
         engine.commitMultiOutputRoutingConfiguration(MultiOutputRoutingConfiguration(
             enabled: true,
             routes: [.leftLow, .rightLow, .leftHigh, .rightHigh].enumerated().map { index, bus in
                 SpeakerOutputRoute(name: bus.displayName, bus: bus,
                                    destination: PhysicalOutputEndpoint(deviceUID: "dev", channelIndex: UInt32(index)))
-            }))
+            }), after: engine.publishingNothing(because: "test fixture"))
         XCTAssertNotNil(engine.auditionSystemDomainsRefusal)
     }
 

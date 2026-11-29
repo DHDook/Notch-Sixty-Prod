@@ -894,6 +894,7 @@ bool readDynamics(SnapHeader *snap, uint32_t stageId, uint32_t lane, n60_dynamic
     const StageRec *r = findStage(snap, stageId);
     if (r == nullptr) return false;
     if (r->kind == N60_STAGE_PROTECTION) return readProtectionDynamics(snap, *r, lane, out);
+    if (r->kind == N60_STAGE_THERMAL_LIMIT) return readThermalDynamics(snap, *r, lane, out);
     if (r->kind == N60_STAGE_DEESS) return readDeEss(snap, *r, lane, out);
     return readDspDynamics(snap, *r, lane, out);
 }
