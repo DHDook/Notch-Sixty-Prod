@@ -26,6 +26,8 @@ protocol ProbeMicrophoneRecording: AnyObject {
     func begin() throws
     /// Stops and returns every sample recorded since `begin`.
     func finish() -> [Float]
+    /// E19 S12c-ui-a (G57): frames the ring dropped between `begin` and `finish` because the drain fell behind. Valid after `finish`.
+    var overrunFrames: UInt64 { get }
 }
 
 enum MIMOTreatmentProbeCapturerError: Error, Equatable, LocalizedError {
@@ -38,6 +40,7 @@ enum MIMOTreatmentProbeCapturerError: Error, Equatable, LocalizedError {
     case noResponse(String)
     case invalidStimulus
     case noMicrophone
+    case recorderOverrun(source: String, frames: UInt64)
 
     var errorDescription: String? {
         switch self {
@@ -54,6 +57,8 @@ enum MIMOTreatmentProbeCapturerError: Error, Equatable, LocalizedError {
         case .noResponse(let source): return "No response was heard from \(source); check the microphone and the level."
         case .invalidStimulus: return "The measurement sweep is not valid at this sample rate."
         case .noMicrophone: return "Choose the seat microphone first."
+        case .recorderOverrun(let source, let frames):
+            return "The microphone recording for \(source) lost \(frames) samples because the app could not keep up; repeat the measurement."
         }
     }
 }
@@ -188,6 +193,10 @@ final class MIMOTreatmentProbeCapturer: TreatmentProbeCapturing {
                 _ = recorder.finish()
                 throw error
             }
+            // G57: a stalled drain drops samples, which would read as a silent gap in the sweep; refuse instead of analysing it.
+            guard recorder.overrunFrames == 0 else {
+                throw MIMOTreatmentProbeCapturerError.recorderOverrun(source: entry.name, frames: recorder.overrunFrames)
+            }
             let channel = try Self.measurement(
                 recording: recorded, excitation: excitation, gain: gain, sampleRate: rate, sourceName: entry.name)
             out.append(MultichannelCalibrationMeasurement(seatID: seatID, source: entry.source, sampleRate: rate, channel: channel))
@@ -235,8 +244,11 @@ final class MIMOTreatmentProbeCapturer: TreatmentProbeCapturing {
         quality.clipped = capturePeak >= 0.99
         quality.directArrivalSeconds = Double(peakIndex - start) / sampleRate
         quality.estimatedSNRDB = floorRMS > 0 ? 20 * log10(Double(peak) / floorRMS) : nil
+        // The spatial verification (`MIMORoomTreatmentVerification`) reads the transfer function, so a capture without one could
+        // never pass it. Same 10 to 200 Hz grid the baseline plants use, so baseline and treated compare point for point.
+        let transfer = MIMOTreatmentController.transferFunction(of: response, sampleRate: sampleRate)
         return RoomCorrectionChannelMeasurement(
-            capturedAt: Date(), rawCapture: [], impulseResponse: response, transferFunction: nil, quality: quality)
+            capturedAt: Date(), rawCapture: [], impulseResponse: response, transferFunction: transfer, quality: quality)
     }
 }
 
