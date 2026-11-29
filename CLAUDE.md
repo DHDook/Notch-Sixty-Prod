@@ -85,7 +85,7 @@ minimum OS, removing a user-visible feature, or enabling any live ANC or MIMO tr
   `build-test-runner`; plan updates to `plan-tracker`; PR text to `pr-writer`; engine reviews to
   `realtime-reviewer`. Any other subagent defaults to Haiku. Do not do these jobs in the main
   session.
-- Never read whole large files: `AudioIOEngine.swift` (6,300+ lines), `N60RenderKernel.c`,
+- Never read whole large files: `AudioIOEngine.swift`, `N60RealtimeAudioBridge.c`,
   `ProductProfiles.swift`, `docs/PROGRAM_PLAN.md`. Grep first, then Read a line range.
 - Do not open `docs/PR*.md`, `docs/archive/`, `ci/validate_*.py` or per-PR workflows unless
   the task is about them.

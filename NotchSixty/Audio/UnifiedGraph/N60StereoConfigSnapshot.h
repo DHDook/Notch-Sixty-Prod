@@ -1,8 +1,8 @@
 #ifndef N60StereoConfigSnapshot_h
 #define N60StereoConfigSnapshot_h
 
-// E23 K2: the stereo configuration snapshot (`N60DSPGraphSnapshot`) and its setters, moved unchanged from the deleted
-// `N60RenderKernel`. Swift builds a configuration with these; `UnifiedGraphTranslator` reads it. E21 S12 ports them to
+// E23 K2: the stereo configuration snapshot (`N60DSPGraphSnapshot`) and its setters, moved unchanged from
+// the deleted stereo render kernel. Swift builds a configuration with these; `UnifiedGraphTranslator` reads it. E21 S12 ports them to
 // C++ in `core/` (E23 Q1). The render half of the kernel no longer exists: the unified graph is the only render path.
 
 #include <stdbool.h>

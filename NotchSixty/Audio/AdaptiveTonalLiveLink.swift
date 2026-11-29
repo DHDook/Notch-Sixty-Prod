@@ -29,7 +29,7 @@ protocol QuietZoneRuntimeHost: AnyObject {
     func setFeedForwardLiveEcho(_ payload: FeedForwardLiveEchoPayload?, timingFrames: UInt32) -> Bool
     func disarmFeedForwardLive()
     func markFeedForwardLiveReferenceLost()
-    func feedForwardLiveStatus() -> N60RenderKernelFeedForwardLiveStatus?
+    func feedForwardLiveStatus() -> N60FeedForwardLiveFeedStatus?
     func pushFeedForwardLiveReference(startIndex: UInt64, samples: [Float]) -> UInt64?
     var ambientReferenceSampleRate: Double { get }
     /// E26 S7b2b (G20): control-thread poll that turns a graph guard trip into a feed fade. No-op for the kernel session,

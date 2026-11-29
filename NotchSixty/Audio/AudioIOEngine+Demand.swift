@@ -148,7 +148,7 @@ extension AudioIOEngine {
 
     func markFeedForwardLiveReferenceLost() { quietZoneHost?.markFeedForwardLiveReferenceLost() }
 
-    func feedForwardLiveStatus() -> N60RenderKernelFeedForwardLiveStatus? {
+    func feedForwardLiveStatus() -> N60FeedForwardLiveFeedStatus? {
         quietZoneHost?.feedForwardLiveStatus()
     }
 

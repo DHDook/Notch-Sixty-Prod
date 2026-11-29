@@ -1,7 +1,7 @@
 # Architecture
 
 How Notch Sixty is built on `main` today, and where the v1 program (`docs/PROGRAM_PLAN.md`) takes it.
-The stereo render kernel is described in `docs/DSP_KERNEL.md`; realtime rules are in
+The realtime DSP graph is described in `docs/DSP_KERNEL.md`; realtime rules are in
 `docs/REALTIME_RULES.md`.
 
 ## Goals
@@ -21,7 +21,7 @@ The stereo render kernel is described in `docs/DSP_KERNEL.md`; realtime rules ar
 | App and UI | `NotchSixtyApp.swift` (`NotchSixtyApp`, `ProductController`), `UI/` | SwiftUI views and the product model |
 | Control plane | `Audio/AudioIOEngine.swift`, `State/` | Lifecycle, device selection, transport build/teardown, recovery, graph compilation |
 | Core Audio transport | `Audio/CoreAudio/` | Process tap, aggregate device, IO procs, measurement and reference transports |
-| Render plane | `Audio/Realtime/` (`N60*.c/.h`, legacy C, migrating to `core/`) | Realtime bridge, render kernels, ANC and MIMO runtimes, AU rack exchange |
+| Render plane | `Audio/Realtime/` (`N60*.c/.h`, legacy C, migrating to `core/`) | Realtime bridges, ANC and MIMO runtimes, AU rack exchange (the DSP itself is the graph in `core/`) |
 | Portable core | `core/` (`libn60core`) | C++20 realtime graph and design maths, no Apple framework; public C interface `core/include/n60/n60.h`; platform backends in `core/platform/<os>/`. New engine code goes here |
 | Gates and evidence | `Acceptance/` | Hardware acceptance, authorisation of hardware-gated features |
 | Devices and routing | `Audio/Devices/`, `Audio/Routing/` | Output catalogue, route, output and headphone profiles |
@@ -61,7 +61,7 @@ Private aggregate device                 (AudioHardwareCreateAggregateDevice)
     ↓  capture IO proc (tap clock domain)
 Realtime bridge                          (N60RealtimeAudioBridge: lock-free SPSC)
     ↓  output IO proc (device clock domain)
-Render kernel / N-channel render core
+Unified DSP graph (`libn60core`)
     ↓
 Selected physical output
 ```
@@ -78,9 +78,9 @@ explicit, configured stage, never a hidden one.
 | Configuration | Session | Render path |
 |---|---|---|
 | Headphone profile, virtual-speaker mode | `CoreAudioBinauralHeadphoneTransportSession` | Binaural renderer (HRTF/SOFA), head-tracking runtime |
-| Headphone profile, stereo mode | `CoreAudioTransportSession` | Stereo kernel with headphone DSP (correction, crossfeed) |
-| Output-device (speaker) profile | `CoreAudioNChannelTransportSession` | N-channel render core: program layout, lanes, bass management, output map |
-| Neither | `CoreAudioTransportSession` | Stereo kernel |
+| Headphone profile, stereo mode | `CoreAudioTransportSession` | Unified graph, stereo layout, with headphone DSP (correction, crossfeed) |
+| Output-device (speaker) profile | `CoreAudioNChannelTransportSession` | Unified graph: program layout, lanes, bass management, output map |
+| Neither | `CoreAudioTransportSession` | Unified graph, stereo layout |
 
 A headphone profile and a speaker profile can't both be active. The N-channel path refuses to start
 while stereo-only DSP is active (for example the legacy speaker IR or single-sub phase alignment)
@@ -97,7 +97,7 @@ kept apart from program playback because they drive controlled excitation or mic
    device's actual rate (for example `LiveNChannelRenderGraphCompiler.makeGraph` for N-channel).
    Filters and FIR programs are built here, never on the render thread.
 2. The snapshot goes into a preallocated inactive slot, and an atomic swap publishes it with a new
-   generation (`N60RenderKernelPublishSnapshot`; FIR programs via the `Prepare…Program` calls).
+   generation (the graph's snapshot publish and structural rebuild calls in `core/include/n60/graph.h`).
 3. Each hardware buffer pins one snapshot from start to end, so a buffer never mixes two generations.
 
 Feature flags (`State/FeatureFlags.swift`, `docs/FEATURE_FLAGS.md`) are read only in Swift. The
@@ -108,8 +108,8 @@ so the core stays flag-free and portable.
 
 The host (`AudioUnitHostController`, `AudioUnitLiveRackRuntime`, `AudioUnitLiveRackSwitchboard`)
 loads and prepares Audio Units off the realtime thread. On the render thread, the rack runs between
-the stereo kernel's playback half and its system half, so speaker, room and protection processing
-always follow third-party plug-ins. `N60AudioUnitLiveRackBridge` and `N60AudioUnitRackExchange`
+the graph's EXTERNAL stage (after the post-EQ meter, before bass management), so speaker, room and protection
+processing always follow third-party plug-ins. `N60AudioUnitLiveRackBridge` and `N60AudioUnitRackExchange`
 exchange the prepared rack with the render thread without locks, and contain a faulting or
 incompatible unit instead of letting it reach the output.
 
@@ -131,7 +131,7 @@ Never enable either live path outside these authorisation paths (`CLAUDE.md`).
 
 ## Where the program takes it
 
-- **E6:** one unified live N-channel graph, in C++, replaces the stereo kernel and the N-channel core.
+- **E6:** one unified live N-channel graph, in C++, replaced the stereo kernel and the N-channel core (deleted in E23).
   Stereo becomes a two-channel layout and the binaural renderer becomes a stage, not a separate
   transport. Every lane gets the full stereo stage set, and the `unsupportedActiveDSP` restrictions go.
 - **E7:** buffers sized in time for the 384 kHz worst case, the remaining frame caps lifted, and

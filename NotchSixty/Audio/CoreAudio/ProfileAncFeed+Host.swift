@@ -59,8 +59,8 @@ extension ProfileAncFeed {
 
     func disarmFeedForward() { N60AncLaneFeedFeedForwardDisarm(pointer) }
 
-    func feedForwardStatus() -> N60RenderKernelFeedForwardLiveStatus {
-        var status = N60RenderKernelFeedForwardLiveStatus()
+    func feedForwardStatus() -> N60FeedForwardLiveFeedStatus {
+        var status = N60FeedForwardLiveFeedStatus()
         status.attached = true
         status.filter = N60AncLaneFeedFeedForwardStatus(pointer)
         status.outputIndex = N60AncLaneFeedReferenceOutputIndex(pointer)

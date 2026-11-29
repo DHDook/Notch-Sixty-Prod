@@ -22,6 +22,8 @@ check "realtime runs all"         ALL NotchSixty/Audio/Realtime/N60RealtimeAudio
 check "pbxproj runs all"          ALL NotchSixty.xcodeproj/project.pbxproj
 check "workflow runs all"         ALL .github/workflows/pr.yml
 check "package runs all"          ALL Package.swift
+check "core runs all"             ALL core/src/graph.cpp
+check "unified graph runs all"    ALL NotchSixty/Audio/UnifiedGraph/N60GraphAudioUnitRack.c
 check "unmapped runs all"         ALL somewhere/new/file.txt
 check "mixed with audio runs all" ALL NotchSixty/UI/ProductionRootView.swift NotchSixty/Audio/CrossoverCore.swift
 check "mixed with unmapped"       ALL NotchSixty/State/SystemSetupFlow.swift artwork/icon.png

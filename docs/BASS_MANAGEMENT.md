@@ -21,7 +21,7 @@ Both are designed off the realtime thread using precomputed biquad coefficients.
 
 ## Realtime behavior
 
-Crossover state is preallocated inside `N60RenderKernel`.
+Crossover state is preallocated inside the graph's bass-management and stereo-crossover stages (`core/src/xover`).
 
 - no allocation in render
 - no locks

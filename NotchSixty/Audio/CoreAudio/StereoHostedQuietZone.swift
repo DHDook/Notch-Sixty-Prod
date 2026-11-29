@@ -138,7 +138,7 @@ final class StereoHostedQuietZone: QuietZoneRuntimeHost, @unchecked Sendable {
         disarmFeedForwardLive()
     }
 
-    func feedForwardLiveStatus() -> N60RenderKernelFeedForwardLiveStatus? {
+    func feedForwardLiveStatus() -> N60FeedForwardLiveFeedStatus? {
         feed?.feedForwardStatus()
     }
 

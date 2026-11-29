@@ -72,7 +72,7 @@ struct FeedForwardLiveKernelFacts: Equatable, Sendable {
         self.gain = gain
     }
 
-    init(_ status: N60RenderKernelFeedForwardLiveStatus) {
+    init(_ status: N60FeedForwardLiveFeedStatus) {
         switch status.filter.state {
         case UInt32(N60FeedForwardLiveArmed): state = .armed
         case UInt32(N60FeedForwardLiveTripped): state = .tripped(status.filter.tripReason)
