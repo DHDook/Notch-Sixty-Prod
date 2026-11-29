@@ -66,6 +66,7 @@ bool deltaFinalize(SnapHeader *h);
 uint64_t deltaCarry(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING;
 
 // Control thread. Protection limiter and true-peak readback (ABI v8); false for other kinds or lanes.
+bool readThermalDynamics(SnapHeader *h, const StageRec &r, uint32_t lane, n60_dynamics_readback *out);
 bool readProtectionDynamics(SnapHeader *h, const StageRec &r, uint32_t lane, n60_dynamics_readback *out);
 
 // Control thread. Howl guard status and capture ring reads (immutable fields plus atomics).

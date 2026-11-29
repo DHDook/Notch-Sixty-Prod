@@ -179,6 +179,61 @@ int main() {
             check(std::isfinite(settled) && std::fabs(settled + 20.0) < 0.5, "limits after a non-finite sample", rate, settled);
             n60_graph_retire(g);
         }
+        /* G17: a woofer tone limited at 20 and 40 Hz. The mean-square ripple (twice the tone) modulates the gain; the
+         * peak-to-peak gain ripple stays under 1 dB at the minimum time constant and under 0.25 dB at 2 s. */
+        for (double hz : {20.0, 40.0}) {
+            for (float tau : {100.0f, 2000.0f}) {
+                n60_graph *g = build(rate, -20.0f, tau);
+                const std::vector<float> in = sine(rate, hz, -10.0, 8.0);
+                const std::vector<float> out = run(g, in);
+                double gmin = 1e9, gmax = 0;
+                for (size_t i = (size_t)(6.0 * rate); i < in.size(); i++) {
+                    if (std::fabs(in[i]) < 0.15f) continue;
+                    const double gn = (double)out[i] / (double)in[i];
+                    gmin = std::min(gmin, gn);
+                    gmax = std::max(gmax, gn);
+                }
+                const double ripple = 20.0 * std::log10(gmax / gmin);
+                check(ripple < (tau < 500.0f ? 1.0 : 0.25), "low-tone gain ripple bounded", rate, ripple);
+                n60_graph_retire(g);
+            }
+        }
+        /* G16: a rebuild carries the thermal window, and the gain reduction reads back. */
+        {
+            n60_graph *g = build(rate, -20.0f, 4000.0f);
+            const std::vector<float> in = sine(rate, 1000.0, -10.0, 8.0);  /* heated: the window sits near -10 dB */
+            run(g, in);
+            n60_dynamics_readback rb;
+            std::memset(&rb, 0, sizeof rb);
+            rb.structSize = sizeof rb;
+            check(n60_graph_read_dynamics(g, 7, 0, &rb) == N60_STATUS_OK, "thermal readback", rate);
+            check(rb.kind == N60_STAGE_THERMAL_LIMIT && rb.grNowDb > 5.0f && rb.grMaxDb >= rb.grNowDb - 0.01f, "gain reduction reads back", rate, rb.grNowDb);
+            /* Unrelated edit: publish the same stage again with a new revision of the graph. */
+            float p[2] = {-20.0f, 4000.0f};
+            n60_stage_desc st;
+            std::memset(&st, 0, sizeof st);
+            st.structSize = sizeof st;
+            st.kind = N60_STAGE_THERMAL_LIMIT;
+            st.stageId = 7;
+            st.params = p;
+            st.paramCount = 2;
+            n60_graph_desc d;
+            std::memset(&d, 0, sizeof d);
+            d.structSize = sizeof d;
+            d.abiVersion = N60_GRAPH_ABI_VERSION;
+            d.sampleRate = rate;
+            d.maxBlockFrames = kBlock;
+            d.inputChannels = d.outputChannels = 1;
+            d.stages = &st;
+            d.stageCount = 1;
+            check(n60_graph_publish(g, &d) == N60_STATUS_OK, "publish", rate);
+            const std::vector<float> after = sine(rate, 1000.0, -10.0, 0.5);
+            const std::vector<float> out = run(g, after);
+            /* A fresh window would pass the first 100 ms near full level; the carried one is already limited. */
+            const double early = rmsDb(out, (size_t)(0.3 * rate), (size_t)(0.5 * rate));
+            check(early < -17.0, "window carried across a rebuild", rate, early);
+            n60_graph_retire(g);
+        }
         /* Refusals. */
         {
             n60_status st;

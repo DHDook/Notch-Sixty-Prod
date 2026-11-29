@@ -580,6 +580,12 @@ struct ProductionRoutingEditorView: View {
                 numberField("Time ms", value: power.timeConstantMilliseconds) { v in
                     model.setPowerLimit(timeConstantMilliseconds: v, way: way.id, speaker: speaker.id)
                 }
+                TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                    let reduction = engine.routedWayPowerLimitReductions()[way.endpoint]
+                    Text(reduction.map { String(format: "Power GR %.1f dB", $0) } ?? "Power GR --")
+                        .font(DesignType.caption.font).monospacedDigit().foregroundStyle(.secondary)
+                        .accessibilityIdentifier("routing.way.powerGR")
+                }
             } else if way.role == .tweeter {
                 Text("Suggested for a tweeter.").font(.caption).foregroundStyle(.secondary)
             }

@@ -34,7 +34,7 @@ extern "C" {
 #endif
 
 /* Bumped on any incompatible change to a struct or function below. */
-#define N60_GRAPH_ABI_VERSION 49u
+#define N60_GRAPH_ABI_VERSION 50u
 
 typedef struct n60_graph n60_graph; /* opaque */
 
@@ -141,8 +141,8 @@ typedef enum n60_stage_kind {
  * sustain, [1] time constant ms (100..30000, live): the one-pole mean-square window. paramCount 2. Feed-forward: the gain is
  * min(1, level / rms) with rms read from the lane's own input mean square, so below the level the stage is exactly
  * transparent (gain 1.0) and a sustained tone or noise above it settles at the level. The window is the thermal mass, so a
- * burst shorter than the time constant passes. State (two doubles, 16 bytes per lane: the mean square and the smoothed level) starts at the level squared, so a new
- * snapshot never opens a window of unlimited level; it is zeroed at build and not carried across a rebuild. No latency, no
+ * burst shorter than the time constant passes. State (the mean square and the smoothed level as doubles, plus two readout words, 24 bytes per lane) starts at the level squared, so a new
+ * snapshot never opens a window of unlimited level. ABI v50 (E8 S16 G16): a rebuild at the same sample rate carries a lane's state (same stage id and lane count), so an unrelated edit never gives a hot driver a fresh thermal window, and n60_graph_read_dynamics reads the stage (kind THERMAL_LIMIT; grNowDb and grMaxDb are the gain reduction in dB, the other fields 0). No latency, no
  * allocation; any sample rate; lanes 0..7 (a lane mask names up to 8); each lane of a mask has its own state. A non-finite input sample counts as the level and is passed unchanged. The mean square ripples at twice the signal frequency, so a very low tone (20 Hz) with the shortest time constant gets a gain ripple of a few tenths of a dB; use seconds for a woofer. A lane with no stage is unlimited. */
 
 /* Delta audition (ABI v30, E6 S12h part 2b; lane masks and fractional alignment in ABI v31, part 3). The stereo kernel's

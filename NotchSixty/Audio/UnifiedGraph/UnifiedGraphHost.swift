@@ -749,6 +749,20 @@ final class UnifiedGraphHost: @unchecked Sendable {
         return out
     }
 
+    /// E8 S16 (G16): the gain reduction (dB, read and reset in the core) of each routed way's long-term power limit, by graph
+    /// output lane. Empty when the graph is not routed or no way has a power limit. Control plane.
+    func routedWayPowerLimitReductions() -> [Int: Float] {
+        lock.lock(); defer { lock.unlock() }
+        guard let graph else { return [:] }
+        var out: [Int: Float] = [:]
+        let base = UnifiedGraphConfiguration.thermalLimitStageBase
+        for stage in spec.stages where stage.kind == N60_STAGE_THERMAL_LIMIT.rawValue {
+            let lane = Int(stage.stageId - base)
+            if let reading = dynamicsReading(graph, stageId: stage.stageId, lane: UInt32(lane)) { out[lane] = reading.grMaxDb }
+        }
+        return out
+    }
+
     var latencyFrames: UInt32 {
         lock.lock(); defer { lock.unlock() }
         guard let graph else { return 0 }
