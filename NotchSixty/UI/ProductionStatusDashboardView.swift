@@ -14,7 +14,6 @@ struct DashboardTelemetry: Equatable {
     var deviceLatencyMilliseconds: Double?
     var bufferMilliseconds: Double?
     var integratedLUFS: Double?
-    var roomTreatment: ProductionRoomTreatmentDiagnostics?
 }
 
 extension DashboardInputs {
@@ -96,13 +95,6 @@ extension DashboardInputs {
         i.correctionEnabled = correction.enabled
         i.correctionFilterName = correction.filter?.name
 
-        if let treatment = telemetry.roomTreatment {
-            if treatment.faulted { i.acoustics = .faulted }
-            else if treatment.active { i.acoustics = .active(sources: Int(treatment.treatmentSourceCount)) }
-            else if treatment.transitioning { i.acoustics = .transitioning(percent: Int((treatment.treatmentMix * 100).rounded())) }
-            else { i.acoustics = .ready }
-        }
-
         if FeatureFlags().isEnabled(.systemPages) {
             let reasons = SystemChecklistModel.outOfDateReasons(.make(engine: engine, profiles: profiles))
             if !reasons.isEmpty { i.calibrationOutOfDate = reasons.map(\.reason).joined(separator: ", ") }
@@ -148,19 +140,8 @@ struct ProductionStatusDashboardView: View {
             engine: engine, profiles: profiles, history: history, telemetry: telemetry,
             failsafeMessage: failsafeMessage,
             resumeNote: resume.skippedReason?.message,
-            acousticsStatus: acoustics.lines(roomTreatment: telemetryRoomTreatment()),
+            acousticsStatus: acoustics.lines(),
             usesDecibels: ApplicationVolumeStepResolution(storedValue: storedVolumeStepResolution)?.usesDecibels == true))
-    }
-
-    private func telemetryRoomTreatment() -> DashboardAcoustics {
-        var probe = DashboardInputs()
-        if let treatment = telemetry.roomTreatment {
-            if treatment.faulted { probe.acoustics = .faulted }
-            else if treatment.active { probe.acoustics = .active(sources: Int(treatment.treatmentSourceCount)) }
-            else if treatment.transitioning { probe.acoustics = .transitioning(percent: Int((treatment.treatmentMix * 100).rounded())) }
-            else { probe.acoustics = .ready }
-        }
-        return probe.acoustics
     }
 
     var body: some View {
@@ -324,7 +305,6 @@ struct ProductionStatusDashboardView: View {
                 if let frames, let rate = context.diagnostics.outputSampleRate, rate > 0 {
                     next.latencyMilliseconds = Double(frames) / rate * 1_000
                 }
-                next.roomTreatment = context.transport?.roomTreatment
                 if let rate = context.diagnostics.outputSampleRate, rate > 0,
                    let uid = engine.routeConfiguration.selectedOutputUID,
                    let output = engine.outputDevices.first(where: { $0.uid == uid }) {

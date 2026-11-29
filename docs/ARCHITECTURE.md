@@ -124,7 +124,7 @@ energy into a room, so each has one written authorisation path and defaults to o
   `N60ActiveQuietZone`, the `N60FeedForward*` bridges, and `QuietZone*.swift`.
 - **Live MIMO room treatment.** Needs a `MIMORoomTreatmentActivationPermit`, which is created only
   when its gate reports eligibility and must match the accepted profile, the selected output UID and
-  the sample rate. Runtime: `N60MIMOTreatmentTransition` (the transition state machine behind the permit), the graph MIMO stage,
+  the sample rate. Runtime: the graph MIMO stage,
   `N60MIMOFIRRuntime`.
 
 Never enable either live path outside these authorisation paths (`CLAUDE.md`).

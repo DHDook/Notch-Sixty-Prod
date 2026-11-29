@@ -34,7 +34,6 @@ enum DashboardAcoustics: Equatable {
     case active(sources: Int)
     case transitioning(percent: Int)
     case ready
-    case staged
     case notSetUp
 }
 
@@ -340,7 +339,6 @@ enum DashboardModel {
         case .active(let sources): return "On · \(sources) \(sources == 1 ? "source" : "sources")"
         case .transitioning(let percent): return "Changing · \(percent)%"
         case .ready: return "Ready, not reducing noise yet"
-        case .staged: return "Ready for the next start"
         case .notSetUp: return "Not set up"
         }
     }

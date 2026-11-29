@@ -280,7 +280,6 @@ struct ProductionActiveAcousticsWorkspace: View {
     }
 
     @State private var selection: ActiveAcousticsTab
-    @State private var transportSnapshot: ProductionTransportMeterSnapshot?
     @State private var ambientActionError: String?
     @State private var quietZoneActionError: String?
     @State private var advancedExpanded = false
@@ -318,9 +317,6 @@ struct ProductionActiveAcousticsWorkspace: View {
                     roomTreatment
                 }
             }
-        }
-        .task(id: engine.lifecycleState.rawValue) {
-            await refreshTransportLoop()
         }
         // E12 S20: a compare ends on a tab change, when the page goes away and on quit.
         .onChange(of: selection) { _, _ in releaseCompare() }
@@ -1943,8 +1939,6 @@ struct ProductionActiveAcousticsWorkspace: View {
             } else {
                 ProductionRoomTreatmentHonesty(missing: ["Room Treatment is not available in this build."])
             }
-            roomTreatmentStatusCard
-
             LazyVGrid(
                 columns: [GridItem(.flexible()), GridItem(.flexible())],
                 spacing: DesignSpacing.l.pt
@@ -1953,21 +1947,6 @@ struct ProductionActiveAcousticsWorkspace: View {
                     title: "Treatment Band",
                     value: "20–150 Hz",
                     detail: "Conservative low-frequency scope for the current MIMO designer."
-                )
-                metricCard(
-                    title: "Treatment Sources",
-                    value: treatmentSourceValue,
-                    detail: treatmentSourceDetail
-                )
-                metricCard(
-                    title: "Added Latency",
-                    value: treatmentLatencyValue,
-                    detail: "All physical outputs are latency-matched whenever a treatment runtime is configured."
-                )
-                metricCard(
-                    title: "Protection",
-                    value: protectionValue,
-                    detail: protectionDetail
                 )
             }
 
@@ -2011,111 +1990,8 @@ struct ProductionActiveAcousticsWorkspace: View {
         }
     }
 
-    private var roomTreatmentStatusCard: some View {
-        let treatment = transportSnapshot?.roomTreatment
-
-        return VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
-            HStack {
-                Label("MIMO Room Treatment", systemImage: "waveform.path.ecg.rectangle")
-                    .font(DesignType.sectionTitle.font)
-                Spacer()
-                Text(treatmentStatus)
-                    .font(DesignType.caption.font.bold())
-                    .tracking(1.0)
-                    .foregroundStyle(treatment?.faulted == true ? .red : .secondary)
-                    .padding(.horizontal, DesignSpacing.m.pt)
-                    .padding(.vertical, DesignSpacing.s.pt)
-                    .glassEffect(.regular, in: .capsule)
-            }
-
-            if let treatment {
-                HStack(spacing: DesignSpacing.l.pt) {
-                    LabeledContent("Mix") {
-                        Text("\(Double(treatment.treatmentMix * 100), specifier: "%.0f")%")
-                            .monospacedDigit()
-                    }
-                    LabeledContent("Clamps") {
-                        Text("\(treatment.protectionClampSamples)")
-                            .monospacedDigit()
-                    }
-                    LabeledContent("Failures") {
-                        Text("\(treatment.integrationFailures)")
-                            .monospacedDigit()
-                    }
-                }
-                .font(DesignType.label.font)
-
-                Text(
-                    treatment.faulted
-                        ? "A runtime/protection fault is latched. The transition substrate returns toward latency-matched identity rather than leaving a partial treatment topology."
-                        : "The live transport is reporting the hardware-gated treatment substrate. Authorization and arming remain separate states."
-                )
-                .font(DesignType.caption.font)
-                .foregroundStyle(.secondary)
-            } else {
-                Text("No treatment is staged. The normal speaker path runs without the additional treatment latency.")
-                    .font(DesignType.label.font)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(DesignSpacing.l.pt)
-        .glassEffect(.regular, in: .rect(cornerRadius: DesignRadius.large.pt))
-    }
-
-    private var treatmentStatus: String {
-        guard let treatment = transportSnapshot?.roomTreatment else {
-            return "NOT STAGED"
-        }
-        if treatment.faulted { return "FAULT" }
-        if treatment.active { return "ACTIVE" }
-        if treatment.transitioning { return "TRANSITIONING" }
-        if treatment.authorized { return "BYPASSED · AUTHORIZED" }
-        return "BYPASSED"
-    }
-
     private var hardwareGateLabel: String {
-        if transportSnapshot?.roomTreatment?.authorized == true {
-            return "Accepted"
-        }
-        return "Required"
-    }
-
-    private var treatmentSourceValue: String {
-        if let count = transportSnapshot?.roomTreatment?.treatmentSourceCount {
-            return "\(count)"
-        }
-        return "—"
-    }
-
-    private var treatmentSourceDetail: String {
-        if transportSnapshot?.roomTreatment != nil {
-            return "Exact speaker/Sub N source identities are bound to the accepted physical route."
-        }
-        return "No live treatment source map is currently installed."
-    }
-
-    private var treatmentLatencyValue: String {
-        guard let treatment = transportSnapshot?.roomTreatment else { return "0 frames" }
-        let milliseconds = transportSnapshot.map {
-            Double(treatment.latencyFrames) / max($0.sampleRate, 1) * 1_000
-        } ?? 0
-        return "\(treatment.latencyFrames) frames · \(String(format: "%.1f", milliseconds)) ms"
-    }
-
-    private var protectionValue: String {
-        guard let treatment = transportSnapshot?.roomTreatment else {
-            return "Not engaged"
-        }
-        if treatment.faulted { return "FAULT · SAFE BYPASS" }
-        if treatment.protectionClampSamples > 0 { return "Clamp observed" }
-        return "Normal"
-    }
-
-    private var protectionDetail: String {
-        guard let treatment = transportSnapshot?.roomTreatment else {
-            return "Physical source safety and final protection are prerequisites for staging."
-        }
-        return "\(treatment.protectionClampSamples) emergency clamp samples · \(treatment.integrationFailures) integration failures."
+        "Required"
     }
 
     private func statusBanner(
@@ -2264,15 +2140,5 @@ struct ProductionActiveAcousticsWorkspace: View {
         .padding(DesignSpacing.l.pt)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.16), in: .rect(cornerRadius: DesignRadius.medium.pt))
-    }
-
-    @MainActor
-    private func refreshTransportLoop() async {
-        transportSnapshot = engine.productionTransportMeterSnapshot()
-        while !Task.isCancelled {
-            try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled else { break }
-            transportSnapshot = engine.productionTransportMeterSnapshot()
-        }
     }
 }

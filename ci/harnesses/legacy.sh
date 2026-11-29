@@ -63,8 +63,8 @@ harness pr69_adaptive_src "${STRICT[@]}" -O2 -I"$RT" -Icore/include ci/validate_
 harness pr70_stereo_transport_sim "${STRICT[@]}" -O2 -I"$RT" -Icore/include ci/validate_pr70_stereo_transport_sim.c "$RT/N60AdaptiveSampleRate.c" -lm
 harness pr71_nchannel_adaptive_src "${STRICT[@]}" -O2 -I"$RT" -Icore/include ci/validate_pr71_nchannel_adaptive_src.c "$RT/N60AdaptiveSampleRate.c" -lm
 
-# MIMO room treatment (PR73-76; PR77 live integration deleted in E23 K3 part 2b).
-for name in pr73_mimo_room_treatment pr74_mimo_fir_runtime pr76_treatment_transition; do
+# MIMO room treatment (PR73-74; PR77 live integration deleted in E23 K3 part 2b).
+for name in pr73_mimo_room_treatment pr74_mimo_fir_runtime; do
     harness "$name" "${STRICT[@]}" -O2 -I"$RT" -Icore/include "ci/validate_$name.c" -lm
 done
 

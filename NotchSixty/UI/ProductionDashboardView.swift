@@ -195,18 +195,6 @@ struct ProductionDashboardView: View {
     }
 
     private var activeAcousticsSummary: String {
-        if let treatment = engine.productionTransportMeterSnapshot()?.roomTreatment {
-            if treatment.faulted {
-                return "Room Treatment faulted · safely bypassing"
-            }
-            if treatment.active {
-                return "Room Treatment active · \(treatment.treatmentSourceCount) sources · \(treatment.latencyFrames) frames"
-            }
-            if treatment.transitioning {
-                return "Room Treatment transitioning · \(Int((treatment.treatmentMix * 100).rounded()))%"
-            }
-            return "Room Treatment configured · latency-matched bypass"
-        }
         return "Ambient Analysis ready · Room Treatment not staged"
     }
 

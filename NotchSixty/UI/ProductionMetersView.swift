@@ -490,26 +490,6 @@ struct ProductionMetersView: View {
                     value: "\(diagnostics?.sessionTransportCounters.underrunFrames ?? 0)",
                     detail: "Overruns \(diagnostics?.sessionTransportCounters.overrunFrames ?? 0) frames"
                 )
-                if let treatment = current?.roomTreatment {
-                    metricCard(
-                        title: "Room Treatment",
-                        value: treatment.faulted
-                            ? "FAULT"
-                            : (treatment.active
-                                ? "ACTIVE"
-                                : (treatment.transitioning
-                                    ? "TRANSITION"
-                                    : "BYPASSED")),
-                        detail: String(
-                            format: "%.0f%% mix · %u src · %u frames · %llu clamps · %llu failures",
-                            Double(treatment.treatmentMix * 100),
-                            treatment.treatmentSourceCount,
-                            treatment.latencyFrames,
-                            treatment.protectionClampSamples,
-                            treatment.integrationFailures
-                        )
-                    )
-                }
                 if diagnostics?.sessionTransportCounters.adaptiveSampleRateEnabled == true {
                     let transport = diagnostics?.sessionTransportCounters ?? AudioTransportCounters()
                     metricCard(
