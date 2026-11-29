@@ -31,7 +31,16 @@ final class LocalAPIServer {
         }
     }
 
-    private final class Connection {
+    /// A lock-protected flag so a Sendable state handler can resume its continuation only once.
+    private final class OnceFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done = false
+        var isFinished: Bool { lock.lock(); defer { lock.unlock() }; return done }
+        func finish() { lock.lock(); done = true; lock.unlock() }
+    }
+
+    /// Touched only on the main queue (every NWConnection and listener runs there), so crossing closures is safe.
+    private final class Connection: @unchecked Sendable {
         let nw: NWConnection
         var buffer = Data()
         var isWebSocket = false
@@ -133,22 +142,22 @@ final class LocalAPIServer {
             MainActor.assumeIsolated { self?.accept(connection) }
         }
         return try await withCheckedThrowingContinuation { continuation in
-            var finished = false
+            let once = OnceFlag()
             listener.stateUpdateHandler = { state in
-                guard !finished else { return }
+                guard !once.isFinished else { return }
                 switch state {
                 case .ready:
-                    finished = true
+                    once.finish()
                     continuation.resume(returning: listener.port?.rawValue ?? 0)
                 case .failed(let error):
-                    finished = true
+                    once.finish()
                     continuation.resume(throwing: StartError.listenerFailed(error.localizedDescription))
                 case .cancelled:
-                    finished = true
+                    once.finish()
                     continuation.resume(throwing: StartError.listenerFailed("cancelled"))
                 case .waiting(let error):
                     // A loopback listener that cannot start now (no ::1, no path) is not going to start later.
-                    finished = true
+                    once.finish()
                     listener.cancel()
                     continuation.resume(throwing: StartError.listenerFailed(error.localizedDescription))
                 default: break

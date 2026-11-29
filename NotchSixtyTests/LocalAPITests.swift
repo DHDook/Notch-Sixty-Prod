@@ -326,7 +326,14 @@ final class LocalAPITests: XCTestCase {
 
     // MARK: Loopback sockets
 
-    final class RawClient {
+    final class OnceBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done = false
+        /// True the first time only.
+        func claim() -> Bool { lock.lock(); defer { lock.unlock() }; if done { return false }; done = true; return true }
+    }
+
+    final class RawClient: @unchecked Sendable {
         let connection: NWConnection
         private(set) var received = Data()
         private(set) var closed = false
@@ -337,12 +344,11 @@ final class LocalAPITests: XCTestCase {
 
         func connect() async -> Bool {
             await withCheckedContinuation { continuation in
-                var done = false
+                let once = OnceBox()
                 connection.stateUpdateHandler = { state in
-                    guard !done else { return }
                     switch state {
-                    case .ready: done = true; continuation.resume(returning: true)
-                    case .failed, .cancelled, .waiting: done = true; continuation.resume(returning: false)
+                    case .ready: if once.claim() { continuation.resume(returning: true) }
+                    case .failed, .cancelled, .waiting: if once.claim() { continuation.resume(returning: false) }
                     default: break
                     }
                 }
@@ -365,7 +371,7 @@ final class LocalAPITests: XCTestCase {
         func send(_ text: String) { send(Data(text.utf8)) }
         func send(_ data: Data) { connection.send(content: data, completion: .contentProcessed { _ in }) }
 
-        func waitFor(_ predicate: @escaping () -> Bool, timeout: TimeInterval = 5) async -> Bool {
+        @MainActor func waitFor(_ predicate: @escaping () -> Bool, timeout: TimeInterval = 5) async -> Bool {
             let deadline = Date().addingTimeInterval(timeout)
             while Date() < deadline {
                 if predicate() { return true }
