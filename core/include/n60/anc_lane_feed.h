@@ -204,6 +204,10 @@ uint64_t N60AncLaneFeedReferenceOutputIndex(const N60AncLaneFeed * N60_ALF_NONNU
 bool N60AncLaneFeedReferenceZeroSpan(const N60AncLaneFeed * N60_ALF_NONNULL feed, uint64_t * N60_ALF_NONNULL from,
                                      uint64_t * N60_ALF_NONNULL to);
 N60FeedForwardLiveStatus N60AncLaneFeedFeedForwardStatus(const N60AncLaneFeed * N60_ALF_NONNULL feed);
+/* E23 K2 (G29): the echo stage's status, and how far the pump has written beyond the output index. Control thread
+   (status readouts). Zeros before the feed-forward filter is attached. */
+N60FeedForwardLiveEchoStatus N60AncLaneFeedFeedForwardEchoStatus(const N60AncLaneFeed * N60_ALF_NONNULL feed);
+uint32_t N60AncLaneFeedReferenceAheadFrames(const N60AncLaneFeed * N60_ALF_NONNULL feed);
 
 /* Control thread. Turns a tap on or off (off keeps what was recorded until Discard). */
 void N60AncLaneFeedSetTapDemand(N60AncLaneFeed * N60_ALF_NONNULL feed, N60AncLaneFeedTap tap, bool enabled);

@@ -587,6 +587,20 @@ N60FeedForwardLiveStatus N60AncLaneFeedFeedForwardStatus(const N60AncLaneFeed *f
     return N60FeedForwardLiveGetStatus(feed->ff);
 }
 
+N60FeedForwardLiveEchoStatus N60AncLaneFeedFeedForwardEchoStatus(const N60AncLaneFeed *feed) {
+    if (feed->ff == nullptr) return N60FeedForwardLiveEchoStatus{};
+    return N60FeedForwardLiveGetEchoStatus(feed->ff);
+}
+
+uint32_t N60AncLaneFeedReferenceAheadFrames(const N60AncLaneFeed *feed) {
+    if (feed->ff == nullptr) return 0u;
+    const uint64_t rd = feed->refRead.load(std::memory_order_acquire);
+    const uint64_t wr = feed->refWrite.load(std::memory_order_acquire);
+    if (wr <= rd) return 0u;
+    const uint64_t ahead = wr - rd;
+    return ahead > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(ahead);
+}
+
 void N60AncLaneFeedSetTapDemand(N60AncLaneFeed *feed, N60AncLaneFeedTap tap, bool enabled) {
     tapRing(*feed, tap).demand.store(enabled, std::memory_order_release);
 }

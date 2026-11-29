@@ -138,7 +138,7 @@ struct RenderKernelDiagnostics: Equatable, Sendable {
     let postEQMeter: StereoMeterReading
     let outputMeter: StereoMeterReading
 
-    init(_ diagnostics: N60RenderKernelDiagnostics) {
+    init(_ diagnostics: N60StereoBridgeDiagnostics) {
         renderedFrames = diagnostics.renderedFrames
         sanitizedNonFiniteSamples = diagnostics.sanitizedNonFiniteSamples
         flushedDenormalSamples = diagnostics.flushedDenormalSamples

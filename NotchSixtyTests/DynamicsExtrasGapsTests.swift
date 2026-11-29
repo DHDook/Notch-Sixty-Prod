@@ -381,7 +381,7 @@ final class DynamicsExtrasGapsTests: XCTestCase {
                     let input = tone(1_000, amplitude: amplitude, rate: rate, frames: frames)
                     let host = try UnifiedGraphHost(spec: try configuration.makeSpec())
                     var position = 0
-                    var diagnostics = N60RenderKernelDiagnostics()
+                    var diagnostics = N60StereoBridgeDiagnostics()
                     while position < frames {
                         let count = min(512, frames - position)
                         let block = Array(input[position..<position + count])

@@ -67,14 +67,14 @@ final class DynamicsVisualisationTests: XCTestCase {
         return engine
     }
 
-    private func readback(_ engine: AudioIOEngine, rate: Double, amplitude: Double, seconds: Double = 1.5) throws -> N60RenderKernelDiagnostics {
+    private func readback(_ engine: AudioIOEngine, rate: Double, amplitude: Double, seconds: Double = 1.5) throws -> N60StereoBridgeDiagnostics {
         var snapshot = try engine.stereoTransportStartGraph(sampleRate: rate)
         let configuration = try XCTUnwrap(UnifiedGraphTranslator.stereoConfiguration(snapshot: &snapshot, sampleRate: rate))
         let host = try UnifiedGraphHost(spec: try configuration.makeSpec())
         let frames = Int(rate * seconds)
         let tone = (0..<frames).map { Float(amplitude * sin(2 * Double.pi * 1_000 * Double($0) / rate)) }
         var position = 0
-        var diagnostics = N60RenderKernelDiagnostics()
+        var diagnostics = N60StereoBridgeDiagnostics()
         while position < frames {
             let count = min(512, frames - position)
             let block = Array(tone[position..<position + count])
@@ -177,7 +177,7 @@ final class DynamicsVisualisationTests: XCTestCase {
     }
 
     func testHubFrameCarriesEverySource() {
-        var raw = N60RenderKernelDiagnostics()
+        var raw = N60StereoBridgeDiagnostics()
         raw.compressorGainReductionDB = 4
         let channels = GainReductionSource.channels(from: RenderKernelDiagnostics(raw))
         XCTAssertEqual(Set(channels.keys), Set(GainReductionSource.allCases.map(\.channelID)))

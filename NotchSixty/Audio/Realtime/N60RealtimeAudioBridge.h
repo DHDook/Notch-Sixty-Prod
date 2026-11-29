@@ -8,7 +8,7 @@
 #include "N60RealtimeAttributes.h"
 #include "N60AdaptiveSampleRate.h"
 #include "N60AudioUnitLiveRackBridge.h"
-#include "N60RenderKernel.h"
+#include "../UnifiedGraph/N60StereoConfigSnapshot.h"
 #include "N60FeedForwardOutputTiming.h"
 
 #ifdef __cplusplus
@@ -16,6 +16,150 @@ extern "C" {
 #endif
 
 typedef struct N60RealtimeAudioBridge N60RealtimeAudioBridge;
+
+/// E23 K2: the stereo bridge's readback (was `N60StereoBridgeDiagnostics`). The bridge fills the output VU meter; Swift
+/// overlays the graph's stage meters, latency and generation.
+typedef struct {
+    float peakLeft;
+    float peakRight;
+    float rmsLeft;
+    float rmsRight;
+    uint64_t overRangeSamples;
+    /// E28 S6b: the count split by side. Only meaningful when overRangePaired; the frozen kernel counts one total per
+    /// stage and leaves this false, in which case readers treat the total as both sides.
+    uint64_t overRangeLeft;
+    uint64_t overRangeRight;
+    bool overRangePaired;
+} N60StereoMeterReading;
+
+typedef struct {
+    uint64_t renderedFrames;
+    uint64_t sanitizedNonFiniteSamples;
+    uint64_t flushedDenormalSamples;
+    uint64_t snapshotReadMisses;
+    uint64_t convolutionProgramMisses;
+    uint64_t roomCorrectionProgramMisses;
+    uint64_t speakerIRProgramMisses;
+    uint64_t publishedGeneration;
+    uint32_t latencyFrames;
+    double sampleRate;
+    uint32_t channelCount;
+    bool meteringEnabled;
+    bool bypassed;
+    N60AuditionMode auditionMode;
+    double interChannelDelayMs;
+    uint32_t interChannelAlignmentLatencyFrames;
+    float inputGainLinear;
+    float headroomGainLinear;
+    float outputGainLinear;
+    float masterGainLinear;
+    float balanceGainLeftLinear;
+    float balanceGainRightLinear;
+    bool eqBypassed;
+    bool eqMidSideMode;
+    bool mixedPhaseEnabled;
+    uint32_t mixedPhaseCorrectionSectionCount;
+    uint32_t eqBandCount;
+    uint32_t eqLeftBandCount;
+    uint32_t eqRightBandCount;
+    bool crossoverEnabled;
+    double crossoverFrequencyHz;
+    N60CrossoverTopology crossoverTopology;
+    N60CrossoverMonitorMode crossoverMonitorMode;
+    float crossoverSubGainLinear;
+    bool crossoverSubPolarityInverted;
+    uint32_t crossoverSectionCount;
+    float mainsDetectedFrequencyHz;
+    float mainsDetectionConfidence;
+    bool spectralDenoiserEnabled;
+    N60DenoiserTuning spectralDenoiserTuning;
+    N60DenoiserQuality spectralDenoiserQuality;
+    uint32_t denoiserFFTSize;
+    uint32_t denoiserHopSize;
+    uint32_t denoiserLatencyFrames;
+    bool denoiserProfileReady;
+    bool denoiserCapturedProfile;
+    bool denoiserCaptureActive;
+    float denoiserCaptureProgress;
+    float denoiserEstimatedNoiseDBFS;
+    float denoiserMeanSuppressionDB;
+    float denoiserMaxSuppressionDB;
+    uint64_t denoiserSpectralFramesProcessed;
+    bool deEsserEnabled;
+    bool deEsserDynamicEQMode;
+    double deEsserFrequencyHz;
+    bool multibandCompressorEnabled;
+    double multibandLowMidFrequencyHz;
+    double multibandMidHighFrequencyHz;
+    N60CrossoverTopology multibandTopology;
+    float deEsserGainReductionDB;
+    float multibandLowGainReductionDB;
+    float multibandMidGainReductionDB;
+    float multibandHighGainReductionDB;
+    /* E33 S5b (graph ABI 42): bands 4 and 5 of the multiband stage and its band count; the frozen kernel leaves them 0. */
+    float multibandBand4GainReductionDB;
+    float multibandBand5GainReductionDB;
+    uint32_t multibandBandCount;
+    /* E33 S14 (graph ABI 46): the limiter's effective release time in ms while auto release is on; the frozen kernel leaves it 0. */
+    float limiterEffectiveReleaseMs;
+    float loudnessShortTermLUFS;
+    float loudnessMatchGainDB;
+    float loudnessContourScale;
+    float dialogueProgramLevelDBFS;
+    float dialogueBandLevelDBFS;
+    float dialogueGapDB;
+    float dialogueVoiceConfidence;
+    float dialogueBoostDB;
+    bool compressorEnabled;
+    bool expanderEnabled;
+    bool pauseGateEnabled;
+    float compressorGainReductionDB;
+    float expanderAttenuationDB;
+    float pauseGateGain;
+    bool pauseGateOpen;
+    bool softClipperEnabled;
+    bool limiterEnabled;
+    N60OversamplingFactor oversamplingFactor;
+    N60OversamplingFactor effectiveOversamplingFactor;
+    float inputTruePeakLinear;
+    float outputTruePeakLinear;
+    float limiterGainReductionDB;
+    float gainRiderAttenuationDB;
+    float sustainedLimiterGainReductionDB;
+    bool truePeakGuardActive;
+    uint64_t limiterSafetyClampSamples;
+    bool convolutionEnabled;
+    uint32_t convolutionProgramSlot;
+    uint64_t convolutionProgramGeneration;
+    uint32_t convolutionTapCount;
+    uint32_t convolutionPartitionCount;
+    uint32_t convolutionEngineLatencyFrames;
+    uint32_t convolutionDeclaredLatencyFrames;
+    bool roomCorrectionEnabled;
+    uint32_t roomCorrectionProgramSlot;
+    uint64_t roomCorrectionProgramGeneration;
+    uint32_t roomCorrectionTapCount;
+    uint32_t roomCorrectionPartitionCount;
+    uint32_t roomCorrectionEngineLatencyFrames;
+    uint32_t roomCorrectionDeclaredLatencyFrames;
+    bool activeQuietZoneEnabled;
+    uint32_t activeQuietZoneToneCount;
+    float activeQuietZoneLastLeft;
+    float activeQuietZoneLastRight;
+    uint64_t activeQuietZoneProcessedFrames;
+    uint64_t activeQuietZoneSanitizedSamples;
+    bool speakerIREnabled;
+    uint32_t speakerIRProgramSlot;
+    uint64_t speakerIRProgramGeneration;
+    uint32_t speakerIRTapCount;
+    uint32_t speakerIRPartitionCount;
+    uint32_t speakerIREngineLatencyFrames;
+    uint32_t speakerIRDeclaredLatencyFrames;
+    N60StereoMeterReading inputMeter;
+    N60StereoMeterReading postEQMeter;
+    N60StereoMeterReading outputMeter;
+} N60StereoBridgeDiagnostics;
+
 
 typedef struct {
     bool enabled;
@@ -401,7 +545,7 @@ N60RealtimeAudioBridgeGetFeedForwardOutputTimingSnapshot(
 );
 
 N60RealtimeAudioBridgeSnapshot N60RealtimeAudioBridgeGetSnapshot(const N60RealtimeAudioBridge * _Nonnull bridge);
-N60RenderKernelDiagnostics N60RealtimeAudioBridgeGetRenderDiagnostics(
+N60StereoBridgeDiagnostics N60RealtimeAudioBridgeGetRenderDiagnostics(
     const N60RealtimeAudioBridge * _Nonnull bridge
 );
 

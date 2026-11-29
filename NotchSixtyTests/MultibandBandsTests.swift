@@ -224,7 +224,7 @@ final class MultibandBandsTests: XCTestCase {
 
         let host = try UnifiedGraphHost(spec: try configuration.makeSpec())
         _ = try run(host, tone(rate, 150, 0.5, seconds: 0.5))
-        var diagnostics = N60RenderKernelDiagnostics()
+        var diagnostics = N60StereoBridgeDiagnostics()
         host.overlayStereoReadbacks(&diagnostics, latencyFrames: 0, includeOutput: true)
         XCTAssertEqual(diagnostics.multibandBandCount, 5)
         XCTAssertGreaterThan(diagnostics.multibandLowGainReductionDB, 3, "low band compresses a 150 Hz tone")

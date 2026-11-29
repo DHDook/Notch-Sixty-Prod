@@ -98,11 +98,9 @@ final class UnifiedGraphKernelCorpusTests: XCTestCase {
 
     // MARK: Full-configuration corpus
 
-    /// Every case is rendered by the graph and compared with the frozen record. When the corpus is written, the kernel renders
-    /// it too and the original check runs: RMS of the difference over the run (first quarter discarded for filter and detector
-    /// settling) relative to the kernel RMS.
+    /// Every case is rendered by the graph and compared with the frozen record (the kernel that wrote it is deleted).
     private func assertCorpus(
-        _ name: String, tolerance: Double, signals: [Signal] = Signal.allCases, test: String = #function,
+        _ name: String, signals: [Signal] = Signal.allCases, test: String = #function,
         make: (Double) -> N60DSPGraphSnapshot
     ) throws {
         for rate in Self.rates {
@@ -111,25 +109,12 @@ final class UnifiedGraphKernelCorpusTests: XCTestCase {
             for kind in signals {
                 let input = signal(kind, rate: rate, frames: frames)
                 let candidate = try graphRender(try graphHost(snapshot, rate: rate), input)
-                try E23Corpus.check(
-                    group: "kernel-corpus", test: test, label: "\(name) \(kind)", rate: rate, snapshot: snapshot,
-                    input: input, output: candidate, latency: lastLatency
-                ) { reference, candidate in
-                    let start = frames / 4
-                    for lane in 0..<2 {
-                        XCTAssertTrue(candidate[lane].allSatisfy { $0.isFinite }, "\(name) \(kind) lane \(lane) rate \(rate)")
-                        let ref = reference[lane][start...]
-                        let got = candidate[lane][start...]
-                        var errorEnergy = 0.0
-                        for (a, b) in zip(ref, got) { errorEnergy += pow(Double(a - b), 2) }
-                        let errorRMS = sqrt(errorEnergy / Double(ref.count))
-                        let scale = max(self.rms(ref), 1e-4)
-                        XCTAssertLessThan(errorRMS / scale, tolerance, "\(name) \(kind) lane \(lane) rate \(rate)")
-                        // The level must agree closely even where the waveform differs (detector timing).
-                        XCTAssertEqual(self.rms(got), self.rms(ref), accuracy: max(0.1 * self.rms(ref), 1e-4),
-                                       "\(name) \(kind) lane \(lane) rate \(rate) level")
-                    }
+                for lane in 0..<2 {
+                    XCTAssertTrue(candidate[lane].allSatisfy { $0.isFinite }, "\(name) \(kind) lane \(lane) rate \(rate)")
                 }
+                try E23Corpus.check(
+                    group: "kernel-corpus", test: test, label: "\(name) \(kind)", rate: rate,
+                    output: candidate, latency: lastLatency)
             }
         }
     }
@@ -177,15 +162,15 @@ final class UnifiedGraphKernelCorpusTests: XCTestCase {
     // all on, the graph and kernel output levels differ by up to about 35 percent on a hard-clipped square wave,
     // varying with rate. Root cause (E23 S1c, G3): two ordering differences, pinned below; the clipped signal runs with them removed.
     func testEveryStageOnMatchesTheKernelOverTheCorpusAtEveryRate() throws {
-        try assertCorpus("every stage (mid/side)", tolerance: 0.15, signals: [.noise, .sweep, .impulses]) { self.everythingOn(rate: $0, dynamicEQ: false) }
+        try assertCorpus("every stage (mid/side)", signals: [.noise, .sweep, .impulses]) { self.everythingOn(rate: $0, dynamicEQ: false) }
     }
 
     func testEveryStageWithDynamicEQMatchesTheKernelOverTheCorpusAtEveryRate() throws {
-        try assertCorpus("every stage (dynamic EQ)", tolerance: 0.15, signals: [.noise, .sweep, .impulses]) { self.everythingOn(rate: $0, dynamicEQ: true) }
+        try assertCorpus("every stage (dynamic EQ)", signals: [.noise, .sweep, .impulses]) { self.everythingOn(rate: $0, dynamicEQ: true) }
     }
 
     func testLinearChainMatchesTheKernelSampleForSampleAtEveryRate() throws {
-        try assertCorpus("linear chain", tolerance: 0.01) { rate in
+        try assertCorpus("linear chain") { rate in
             var s = N60DSPGraphSnapshotMakeUnity(rate)
             XCTAssertTrue(N60DSPGraphSnapshotSetEQBandForChannels(
                 &s, 0, UInt8(N60_EQ_CHANNEL_STEREO), N60BiquadFilterTypePeaking, 2_000, -3, 1.2, true))
@@ -233,7 +218,7 @@ final class UnifiedGraphKernelCorpusTests: XCTestCase {
     /// hard-clipped input too, at every rate. This closes the "clipping is not in the corpora" half of G3.
     func testEveryStageMatchesTheKernelOnClippedInputWhenTheOrderExceptionsAreRemoved() throws {
         for dynamicEQ in [false, true] {
-            try assertCorpus("every stage, order exceptions removed (dynamicEQ \(dynamicEQ))", tolerance: 0.15, signals: [.clipping]) { rate in
+            try assertCorpus("every stage, order exceptions removed (dynamicEQ \(dynamicEQ))", signals: [.clipping]) { rate in
                 var s = self.everythingOn(rate: rate, dynamicEQ: dynamicEQ)
                 s.crossover = N60CrossoverSnapshotMakeBypassed()
                 s.masterGainLinear = 1
@@ -348,17 +333,11 @@ final class UnifiedGraphKernelCorpusTests: XCTestCase {
                 XCTAssertLessThan(Double(host.latencyFrames) - graphDelay, 1.0, "report within one frame (ceil of a fraction), \(label)")
                 // The graph's response is frozen in the corpus. It was written in a run where its measured delay agreed with the
                 // kernel's within half a frame, except where the rate's true-peak factor is not 4: with `e32.dynamics-sound` the
-                // graph's factor follows the rate (1x from 176.4 kHz, 2x at 88.2 and 96 kHz) while the kernel keeps a fixed 4x
+                // graph's factor follows the rate (1x from 176.4 kHz, 2x at 88.2 and 96 kHz) while the kernel kept a fixed 4x
                 // (parity exception, E32 S6).
                 try E23Corpus.check(
-                    group: "kernel-corpus", test: #function, label: label, rate: rate, snapshot: s, input: impulse,
-                    output: graph, latency: Int(host.latencyFrames)
-                ) { kernel, graph in
-                    let kernelDelay = try XCTUnwrap(self.centroidDelay(kernel[0], impulseAt: 100), label)
-                    if !DynamicsSoundFixes.isEnabled || DynamicsSoundFixes.truePeakFactor(sampleRate: rate) == 4 {
-                        XCTAssertEqual(graphDelay, kernelDelay, accuracy: 0.5, "graph vs kernel measured, \(label)")
-                    }
-                }
+                    group: "kernel-corpus", test: #function, label: label, rate: rate,
+                    output: graph, latency: Int(host.latencyFrames))
             }
         }
     }

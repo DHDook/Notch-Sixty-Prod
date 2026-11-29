@@ -102,15 +102,18 @@ final class UnifiedGraphMultibandTests: XCTestCase {
             var snapshot = try engine.stereoTransportStartGraph(sampleRate: rate)
             let graphConfiguration = try XCTUnwrap(UnifiedGraphTranslator.stereoConfiguration(snapshot: &snapshot, sampleRate: rate))
             let host = try UnifiedGraphHost(spec: try graphConfiguration.makeSpec())
-            let kernel = try XCTUnwrap(N60RenderKernelCreate())
-            defer { N60RenderKernelDestroy(kernel) }
-            XCTAssertTrue(N60RenderKernelPublishSnapshot(kernel, snapshot))
+            // E23 K2: the render kernel is deleted; the float reference is its dynamics core frame (`N60Dynamics.c`), which
+            // runs the same multiband code. G8 (K2b) replaces it with a double reference when that file goes.
+            var runtime = N60DynamicsRuntime()
+            N60DynamicsRuntimeReset(&runtime)
             for (hz, amplitude) in [(80.0, 0.25), (1_000.0, 0.25), (6_000.0, 0.25)] {
                 let input = tone(rate, hz, amplitude)
                 var kernelOut = [Float](repeating: 0, count: input.count)
                 var left: Float = 0, right: Float = 0
                 for (frame, x) in input.enumerated() {
-                    N60RenderKernelProcessStereoFrame(kernel, x, x, &left, &right)
+                    left = x
+                    right = x
+                    N60DynamicsProcessCoreStereoFrameWithMasterGain(&runtime, &snapshot.dynamics, snapshot.masterGainLinear, &left, &right)
                     kernelOut[frame] = left
                 }
                 var graphOut: [Float] = []

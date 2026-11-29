@@ -18,7 +18,7 @@ check() {   # name, expected (ALL | none-ALL | contains:<text> | lacks:<text>), 
 total=$(ls NotchSixtyTests/*Tests.swift | wc -l | tr -d ' ')
 
 check "audio runs all"            ALL NotchSixty/Audio/RoomCorrectionCore.swift
-check "realtime runs all"         ALL NotchSixty/Audio/Realtime/N60RenderKernel.c
+check "realtime runs all"         ALL NotchSixty/Audio/Realtime/N60RealtimeAudioBridge.c
 check "pbxproj runs all"          ALL NotchSixty.xcodeproj/project.pbxproj
 check "workflow runs all"         ALL .github/workflows/pr.yml
 check "package runs all"          ALL Package.swift

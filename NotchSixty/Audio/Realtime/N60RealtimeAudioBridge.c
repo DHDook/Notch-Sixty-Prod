@@ -1462,12 +1462,12 @@ N60RealtimeAudioBridgeSnapshot N60RealtimeAudioBridgeGetSnapshot(
     return snapshot;
 }
 
-N60RenderKernelDiagnostics N60RealtimeAudioBridgeGetRenderDiagnostics(
+N60StereoBridgeDiagnostics N60RealtimeAudioBridgeGetRenderDiagnostics(
     const N60RealtimeAudioBridge *bridge
 ) {
     // E23 K1b: the kernel is gone; stage meters and latency come from the graph (Swift overlays them). Only the
     // bridge's own output VU meter is reported here.
-    N60RenderKernelDiagnostics diagnostics = {0};
+    N60StereoBridgeDiagnostics diagnostics = {0};
     if (bridge == NULL) return diagnostics;
     N60OutputVUMeterSnapshot vu = N60RealtimeAudioBridgeGetOutputVUMeterSnapshot(bridge);
     if (vu.enabled) {

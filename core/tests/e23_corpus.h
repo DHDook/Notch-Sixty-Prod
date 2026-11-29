@@ -5,10 +5,9 @@
  * after the reported latency; then the test's own extras (see each test). A frozen run must match within 0.01 dB block
  * RMS and 1e-5 absolute per sample (and per extra, as the test states).
  *
- * The corpus is written only by a build with -DN60_E23_WRITE_CORPUS (which also compiles the kernel reference and runs
- * the original kernel comparison, so a regenerated corpus is still kernel-checked), with N60_E23_CORPUS_OUT naming the
- * output file. After K2 there is no kernel to build against, so a regeneration is a deliberate DSP change that needs a
- * cited reason in its PR. Plain C, no platform headers: the tests run on Linux too. */
+ * The corpus is written only by a build with -DN60_E23_WRITE_CORPUS, with N60_E23_CORPUS_OUT naming the output file.
+ * Since K2 there is no kernel to check a regenerated corpus against (G27), so a regeneration is a deliberate DSP change
+ * that needs a cited reason in its PR. Plain C, no platform headers: the tests run on Linux too. */
 #ifndef N60_E23_CORPUS_H
 #define N60_E23_CORPUS_H
 

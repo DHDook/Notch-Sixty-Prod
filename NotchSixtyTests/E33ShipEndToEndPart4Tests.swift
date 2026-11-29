@@ -118,7 +118,7 @@ extension E33ShipEndToEndTests {
             let n = Int(rate * 0.5)
             let input = tone(1_000, amplitude: 0.2, rate: rate, frames: n)
             let out = try run(host, input: input)
-            var diagnostics = N60RenderKernelDiagnostics()
+            var diagnostics = N60StereoBridgeDiagnostics()
             host.overlayStereoReadbacks(&diagnostics, latencyFrames: 0, includeOutput: true)
 
             // The same mapping the Meters page uses (ProductionMetersView, `enhanced` branch).
