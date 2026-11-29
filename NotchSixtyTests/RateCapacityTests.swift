@@ -83,15 +83,24 @@ final class RateCapacityTests: XCTestCase {
         XCTAssertFalse(UnifiedGraphTranslator.headphoneStagesEligible(profile: profile, sampleRate: 48_000))
     }
 
-    func testKernelSnapshotClampsAndSaysSoWhenTheDelayExceedsItsCapacity() throws {
-        var profile = HeadphoneDeviceProfileConfiguration()
-        profile.spatialMode = .stereo
-        profile.left.delayMilliseconds = 20
-        XCTAssertFalse(profile.kernelRendersDelays(sampleRate: 352_800))
-        XCTAssertTrue(profile.kernelRendersDelays(sampleRate: 192_000))
-        XCTAssertTrue(profile.kernelRendersDelays(sampleRate: 48_000))
-        let snapshot = try profile.makeRealtimeSnapshot(sampleRate: 384_000)
-        XCTAssertEqual(snapshot.channels.0.delayFrames, UInt32(N60_HEADPHONE_MAX_DELAY_FRAMES))
+    /// E23 K2b (E7 G1): a 20 ms ear delay is more than the fixed `N60HeadphoneDSP` delay line holds (4,095 frames) at
+    /// 352.8 and 384 kHz. The graph's DELAY stages carry it exactly: the stage frames equal the requested delay, the
+    /// stage capacity covers it, and the model still validates it.
+    func testTwentyMillisecondEarDelayAboveTheSnapshotLineRendersOnTheGraphAt352And384() throws {
+        for rate in [352_800.0, 384_000.0] {
+            var profile = HeadphoneDeviceProfileConfiguration()
+            profile.spatialMode = .stereo
+            profile.left.delayMilliseconds = 20
+            profile.right.delayMilliseconds = 20
+            XCTAssertNoThrow(try profile.left.validate(sampleRate: rate))
+            let configuration = UnifiedGraphConfiguration(sampleRate: rate, lanes: [UnifiedGraphLane(), UnifiedGraphLane()])
+            let applied = try UnifiedGraphTranslator.stereoApplyHeadphone(spec: try configuration.makeSpec(), profile: profile).get()
+            let wanted = UInt32((rate * 0.020).rounded())
+            XCTAssertGreaterThan(wanted, UInt32(N60_HEADPHONE_MAX_DELAY_FRAMES), "\(rate) must exceed the snapshot line")
+            XCTAssertEqual(applied.earDelayFrames, [wanted, wanted])
+            let left = try arrival(applied.spec, inLane: 0, outLane: 0, frames: total(0.020, rate) + 2 * block)
+            XCTAssertEqual(left, Int(wanted), accuracy: 1, "left ear arrival at \(rate)")
+        }
     }
 
     // MARK: fractional delay, 500 ms at every rate
