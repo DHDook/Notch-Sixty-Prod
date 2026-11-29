@@ -39,8 +39,8 @@ for src in core/src/anc/ff_live core/src/anc/ff_echo core/src/anc/fxlms core/src
     GUARD_OBJ="$GUARD_OBJ
 $OUT/${src}_rt.o"
 done
-ALL_RT=$(find "$RT" -name '*.c' -print | sort; echo NotchSixty/Audio/UnifiedGraph/N60GraphAudioUnitRack.c; echo "$GUARD_OBJ")
-ALL_RT_NO_BRIDGE=$(find "$RT" -name '*.c' ! -name 'N60RealtimeAudioBridge.c' ! -name 'N60MeasurementMonitorProc.c' ! -name 'N60LevelSessionProc.c' -print | sort; echo "$GUARD_OBJ")
+ALL_RT=$(find "$RT" -name '*.c' -print | sort; echo NotchSixty/Audio/UnifiedGraph/N60GraphAudioUnitRack.c; echo NotchSixty/Audio/UnifiedGraph/N60DynamicsConfigSnapshot.c; echo "$GUARD_OBJ")
+ALL_RT_NO_BRIDGE=$(find "$RT" -name '*.c' ! -name 'N60RealtimeAudioBridge.c' ! -name 'N60MeasurementMonitorProc.c' ! -name 'N60LevelSessionProc.c' -print | sort; echo NotchSixty/Audio/UnifiedGraph/N60DynamicsConfigSnapshot.c; echo "$GUARD_OBJ")
 STRICT=(-std=c11 -Wall -Wextra -Werror -Icore/include)
 FILTERS=("$@")
 

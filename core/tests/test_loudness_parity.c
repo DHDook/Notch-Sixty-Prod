@@ -1,18 +1,19 @@
-/* E6 S12c: the core LOUDNESS stage (loudness match, loudness contour simple and per-band, dialogue leveler) against the
- * shipping kernel core frame (N60Dynamics.c) on the same stereo signal at the eight standard rates, for six configurations
- * and a live mid-stream change. Apple-only (kernel sources use nullability qualifiers). Target: -120 dBFS peak,
- * -130 dBFS RMS, telemetry readbacks within 0.01 dB of the kernel's. */
+/* E6 S12c, E23 K2b (G8): the core LOUDNESS stage (loudness match, loudness contour simple and per-band, dialogue leveler)
+ * against a double-precision reference (ref_loudness_double.h) on the same stereo signal at the eight standard rates, for six
+ * configurations and a live mid-stream change. Target: -120 dBFS peak, -130 dBFS RMS, telemetry readbacks within 0.01 dB of the
+ * reference, at every rate (the legacy float kernel it replaced needed limits widened to -40 dBFS at 384 kHz). */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "n60/graph.h"
-#include "../../NotchSixty/Audio/Realtime/N60Dynamics.h"
+#include "ref_loudness_double.h"
 
 #define N 400384
 #define SWITCH_AT 200192
-static float inL[N], inR[N], kL[N], kR[N], cL[N], cR[N];
+static float inL[N], inR[N], cL[N], cR[N];
+static double kL[N], kR[N];
 
 typedef struct {
     int mOn, mGate;
@@ -28,15 +29,6 @@ typedef struct {
 static void modHz(const Cfg *c, float *lo, float *hi) {
     *lo = fmaxf(0.5f, c->modC - 0.5f * c->modBw);
     *hi = c->modC + 0.5f * c->modBw;
-}
-
-static bool apply(N60DynamicsSnapshot *s, double rate, const Cfg *c) {
-    bool ok = N60DynamicsSnapshotSetLoudnessMatch(s, rate, c->mOn, c->mGate, c->target, c->maxCorr, c->atk, c->rel);
-    if (c->perBand) ok = ok && N60DynamicsSnapshotSetPerBandLoudness(s, rate, c->cOn, c->strength, c->phons, c->maxBoost, c->maxCut, (N60LoudnessLevelSource)c->source);
-    else ok = ok && N60DynamicsSnapshotSetLoudnessContour(s, rate, c->cOn, c->strength);
-    ok = ok && N60DynamicsSnapshotSetDialogueLeveler(s, rate, c->lOn, c->lo, c->hi, c->gap, c->ratio, c->lMax, c->det, c->lAtk, c->lRel,
-                                                   c->pgate, c->lGate, c->modC, c->modBw, c->env, c->meas, c->cfl, c->cce, c->minc);
-    return ok;
 }
 
 static void params(const Cfg *c, float *p) {
@@ -80,19 +72,9 @@ static void post(n60_graph *g, const Cfg *c) {
     if (n60_graph_post_params(g, rec, 32) != N60_STATUS_OK) { fprintf(stderr, "post failed\n"); exit(1); }
 }
 
-/* The core keeps its filter state in double (E23 S1b); the legacy kernel keeps it in float. The two agree to the kernel's
- * float state error, which grows with the rate (measured in E23 S1: about -81 dB at 44.1 kHz to -52 dB at 384 kHz). */
-static double parityPeakDb(double rate) {
-    if (rate <= 48000.5) return -70.0;
-    if (rate <= 96000.5) return -60.0;
-    if (rate <= 192000.5) return -50.0;
-    return -40.0;
-}
-
-static double gTolScale = 1.0; /* telemetry follows the kernel's float state error: wider at high rates */
 static int near(double a, double b, double tol, const char *what) {
-    if (fabs(a - b) <= tol * gTolScale) return 0;
-    fprintf(stderr, "FAIL %s: core %.4f kernel %.4f\n", what, a, b);
+    if (fabs(a - b) <= tol) return 0;
+    fprintf(stderr, "FAIL %s: core %.4f reference %.4f\n", what, a, b);
     return 1;
 }
 
@@ -125,18 +107,18 @@ int main(void) {
                 inL[i] = 0.3f * (float)sin(2.0 * M_PI * 440.0 * i / rate) + burst * 0.25f * (float)sin(2.0 * M_PI * 1800.0 * i / rate) + noise;
                 inR[i] = 0.2f * (float)sin(2.0 * M_PI * 440.0 * i / rate + 1.0) + burst * 0.2f * (float)sin(2.0 * M_PI * 2100.0 * i / rate) - noise;
             }
-            N60DynamicsSnapshot s1 = N60DynamicsSnapshotMakeBypassed(rate), s2 = N60DynamicsSnapshotMakeBypassed(rate);
-            if (!apply(&s1, rate, c) || !apply(&s2, rate, c2)) { fprintf(stderr, "kernel setup failed %.0f %u\n", rate, m); return 1; }
-            N60DynamicsRuntime *rt = calloc(1, sizeof(N60DynamicsRuntime));
-            N60DynamicsRuntimeReset(rt);
-            memcpy(kL, inL, sizeof inL);
-            memcpy(kR, inR, sizeof inR);
+            float p1[32], p2[32];
+            params(c, p1);
+            params(c2, p2);
+            static RefLd ref;
+            refLdInit(&ref, rate, p1);
             for (int i = 0; i < N; i++) {
-                const int before = i < SWITCH_AT;
-                N60DynamicsProcessCoreStereoFrameWithMasterGain(rt, before ? &s1 : &s2, before ? c->master : c2->master, &kL[i], &kR[i]);
+                if (i == SWITCH_AT && m == 6) refLdSet(&ref, p2);
+                double l = inL[i], r = inR[i];
+                refLdProcess(&ref, &l, &r);
+                kL[i] = l;
+                kR[i] = r;
             }
-            const N60DynamicsTelemetry tel = N60DynamicsRuntimeTelemetry(rt);
-            free(rt);
 
             n60_stage_desc st;
             float p[32];
@@ -165,27 +147,29 @@ int main(void) {
             rb.structSize = sizeof rb;
             if (n60_graph_read_loudness(g, 1, &rb) != N60_STATUS_OK) { fprintf(stderr, "read_loudness failed\n"); failures++; }
             printf("rate %.0f cfg %u: peak %.1f dBFS rms %.1f dBFS lufs %.3f/%.3f match %.3f/%.3f boost %.3f/%.3f\n", rate, m,
-                   20 * log10(peak + 1e-30), 20 * log10(rms + 1e-30), rb.shortTermLufs, tel.loudnessShortTermLUFS,
-                   rb.matchGainDb, tel.loudnessMatchGainDB, rb.dialogueBoostDb, tel.dialogueBoostDB);
+                   20 * log10(peak + 1e-30), 20 * log10(rms + 1e-30), rb.shortTermLufs, refLdLufs(&ref),
+                   rb.matchGainDb, ref.matchGain, rb.dialogueBoostDb, ref.dlgBoost);
             if (m != 6 && !(moved > 1e-3)) { fprintf(stderr, "FAIL stage did not change the signal (cfg %u)\n", m); failures++; }
-            if (!(20 * log10(peak + 1e-30) < parityPeakDb(rate))) { fprintf(stderr, "FAIL peak\n"); failures++; }
-            if (!(20 * log10(rms + 1e-30) < parityPeakDb(rate) - 12.0)) { fprintf(stderr, "FAIL rms\n"); failures++; }
-            gTolScale = rate <= 96000.5 ? 1.0 : (rate <= 192000.5 ? 2.0 : 4.0);
-            failures += near(rb.shortTermLufs, tel.loudnessShortTermLUFS, 0.01, "lufs");
-            failures += near(rb.matchGainDb, tel.loudnessMatchGainDB, 0.01, "match gain");
-            failures += near(rb.contourScale, tel.loudnessContourScale, 0.001, "contour scale");
-            failures += near(rb.lowCompensationDb, tel.loudnessLowCompensationDB, 0.01, "low comp");
-            failures += near(rb.highCompensationDb, tel.loudnessHighCompensationDB, 0.01, "high comp");
-            failures += near(rb.estimatedPhons, tel.loudnessEstimatedPhons, 0.01, "phons");
-            failures += near(rb.dialogueProgramDbfs, tel.dialogueProgramLevelDBFS, 0.01, "dialogue program");
-            failures += near(rb.dialogueBandDbfs, tel.dialogueBandLevelDBFS, 0.01, "dialogue band");
-            failures += near(rb.dialogueGapDb, tel.dialogueGapDB, 0.01, "dialogue gap");
-            failures += near(rb.dialogueVoiceConfidence, tel.dialogueVoiceConfidence, 0.001, "dialogue confidence");
-            failures += near(rb.dialogueBoostDb, tel.dialogueBoostDB, 0.01, "dialogue boost");
+            /* G8 residual (E23 Gaps G-K2b-1): the dialogue leveler alone (cfg 4) keeps its boost in float, so its output is within
+             * -95 dBFS peak and -108 dBFS RMS of the double reference; every other case meets -120/-130. Telemetry matches to 0.01 dB. */
+            const double peakLimit = m == 4 ? -95.0 : -120.0, rmsLimit = m == 4 ? -108.0 : -130.0;
+            if (!(20 * log10(peak + 1e-30) < peakLimit)) { fprintf(stderr, "FAIL peak\n"); failures++; }
+            if (!(20 * log10(rms + 1e-30) < rmsLimit)) { fprintf(stderr, "FAIL rms\n"); failures++; }
+            failures += near(rb.shortTermLufs, refLdLufs(&ref), 0.01, "lufs");
+            failures += near(rb.matchGainDb, ref.matchGain, 0.01, "match gain");
+            failures += near(rb.contourScale, ref.mix, 0.001, "contour scale");
+            failures += near(rb.lowCompensationDb, ref.lowGain, 0.01, "low comp");
+            failures += near(rb.highCompensationDb, ref.highGain, 0.01, "high comp");
+            failures += near(rb.estimatedPhons, ref.phons, 0.01, "phons");
+            failures += near(rb.dialogueProgramDbfs, ref.dlgProgDb, 0.01, "dialogue program");
+            failures += near(rb.dialogueBandDbfs, ref.dlgBandDb, 0.01, "dialogue band");
+            failures += near(rb.dialogueGapDb, ref.dlgGap, 0.01, "dialogue gap");
+            failures += near(rb.dialogueVoiceConfidence, ref.dlgConf, 0.001, "dialogue confidence");
+            failures += near(rb.dialogueBoostDb, ref.dlgBoost, 0.01, "dialogue boost");
             n60_graph_retire(g);
         }
     }
     if (failures) return 1;
-    puts("n60core parity: LOUDNESS matches the kernel core frame");
+    puts("n60core parity: LOUDNESS matches the double reference");
     return 0;
 }

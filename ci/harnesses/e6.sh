@@ -173,10 +173,12 @@ if selected e6_core_graph; then
             "${CORE_OBJS[@]}" -lc++ -lm
         harness e6_core_image_parity "${STRICT[@]}" -O2 -Icore/include core/tests/test_image_parity.c \
             "${CORE_OBJS[@]}" -lc++ -lm
-        harness e6_core_loudness_parity "${STRICT[@]}" -O2 -include stddef.h -Icore/include -I"$RT" -Icore/include core/tests/test_loudness_parity.c \
-            "$RT/N60Dynamics.c" "$RT/N60DynamicEQ.c" "$RT/N60SpectralDenoiser.c" "$RT/N60Protection.c" "${CORE_OBJS[@]}" -lc++ -lm
-        harness e6_core_multiband_parity "${STRICT[@]}" -O2 -include stddef.h -Icore/include -I"$RT" -Icore/include core/tests/test_multiband_parity.c \
-            "$RT/N60Dynamics.c" "$RT/N60DynamicEQ.c" "$RT/N60SpectralDenoiser.c" "$RT/N60Protection.c" "${CORE_OBJS[@]}" -lc++ -lm
+        harness e6_core_loudness_parity "${STRICT[@]}" -O2 -Icore/include core/tests/test_loudness_parity.c \
+            "${CORE_OBJS[@]}" -lc++ -lm
+        harness e6_core_multiband_parity "${STRICT[@]}" -O2 -Icore/include core/tests/test_multiband_parity.c \
+            "${CORE_OBJS[@]}" -lc++ -lm
+        harness e6_core_disabled_neutral "${STRICT[@]}" -O2 -Icore/include core/tests/test_disabled_neutral.c \
+            "${CORE_OBJS[@]}" -lc++ -lm
         harness e6_core_fracdelay_parity "${STRICT[@]}" -O2 -Icore/include core/tests/test_fracdelay_parity.c \
             "${CORE_OBJS[@]}" -lc++ -lm
         harness e6_core_external "${STRICT[@]}" -O2 -Icore/include core/tests/test_external.c \

@@ -1,8 +1,8 @@
 /* E6 S12a, E23 T2: the core CLEANUP stage (DC offset filter, infrasonic cascade, mains notch, hum detector) at the eight
  * standard rates, for four configurations, against a frozen corpus (e23_corpus_cleanup.inc, see e23_corpus.h). Each case
  * holds the mains detector readback, then the left and right output summaries.
- * A -DN60_E23_WRITE_CORPUS build also runs the original kernel comparison (N60Dynamics.c pre-EQ block; Apple-only) with
- * its bounds -120 dBFS peak, -130 dBFS RMS, and writes the corpus from the graph output. */
+ * A -DN60_E23_WRITE_CORPUS build writes the corpus from the core output, which is a deliberate DSP change. The corpus was
+ * first checked against the float kernel (deleted in E23 K2b; see the git history of this file for the comparison). */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,14 +10,12 @@
 
 #include "n60/graph.h"
 #include "e23_corpus.h"
-#ifdef N60_E23_WRITE_CORPUS
-#include "../../NotchSixty/Audio/Realtime/N60Dynamics.h"
-#else
+#ifndef N60_E23_WRITE_CORPUS
 #include "e23_corpus_cleanup.inc"
 #endif
 
 #define N 400000
-static float inL[N], inR[N], kL[N], kR[N], cL[N], cR[N];
+static float inL[N], inR[N], cL[N], cR[N];
 #define STRIDE (1 + 2 * E23_CH_VALUES)
 
 int main(void) {
@@ -25,8 +23,6 @@ int main(void) {
     int failures = 0;
 #ifdef N60_E23_WRITE_CORPUS
     e23_open("kCorpus");
-#else
-    (void)kL; (void)kR;
 #endif
     for (unsigned r = 0; r < 8; r++) {
         const double rate = rates[r];
@@ -48,22 +44,6 @@ int main(void) {
             float depths[16];
             for (int k = 0; k < 16; k++) depths[k] = -12.0f - (float)k;
 
-#ifdef N60_E23_WRITE_CORPUS
-            N60DynamicsSnapshot snap = N60DynamicsSnapshotMakeBypassed(rate);
-            bool ok = N60DynamicsSnapshotSetDCOffsetFilter(&snap, rate, dc);
-            ok = ok && N60DynamicsSnapshotSetInfrasonicFilter(&snap, rate, infra, 20.0, (N60InfrasonicSlope)slope);
-            ok = ok && N60DynamicsSnapshotSetMainsNotch(&snap, rate, mains, fund, count, 20.0f, depths, 16);
-            ok = ok && N60DynamicsSnapshotSetMainsHumDetector(&snap, rate, det, centre);
-            if (!ok) { fprintf(stderr, "kernel snapshot setup failed at %.0f mode %u\n", rate, m); return 1; }
-            N60DynamicsRuntime *rt = calloc(1, sizeof(N60DynamicsRuntime));
-            N60DynamicsRuntimeReset(rt);
-            memcpy(kL, inL, sizeof inL);
-            memcpy(kR, inR, sizeof inR);
-            for (int i = 0; i < N; i++) N60DynamicsProcessPreEQStereoFrame(rt, &snap, &kL[i], &kR[i]);
-            const N60DynamicsTelemetry tel = N60DynamicsRuntimeTelemetry(rt);
-            free(rt);
-
-#endif
             float p[26] = {(float)dc, (float)infra, 20.0f, (float)slope, (float)mains, fund, (float)count, 20.0f, (float)det, centre};
             for (int k = 0; k < 16; k++) p[10 + k] = depths[k];
             n60_stage_desc st;
@@ -107,31 +87,6 @@ int main(void) {
             e23_summarise(cL, N, latency, rec + 1);
             e23_summarise(cR, N, latency, rec + 1 + E23_CH_VALUES);
 #ifdef N60_E23_WRITE_CORPUS
-            {
-                double peak = 0, ss = 0;
-                for (int i = 0; i < N; i++) {
-                    double e = fabs((double)cL[i] - kL[i]);
-                    if (e > peak) peak = e;
-                    ss += e * e;
-                    e = fabs((double)cR[i] - kR[i]);
-                    if (e > peak) peak = e;
-                    ss += e * e;
-                }
-                const double rms = sqrt(ss / (2.0 * N));
-                const double fdiff = det ? fabs((double)mr.frequencyHz - tel.mainsDetectedFrequencyHz) : 0.0;
-                printf("rate %.0f mode %u: peak %.1f dBFS rms %.1f dBFS det %.3f (kernel %.3f)\n", rate, m,
-                       20 * log10(peak + 1e-30), 20 * log10(rms + 1e-30), mr.frequencyHz, tel.mainsDetectedFrequencyHz);
-                /* E6 S12f2 parity exception: the core runs the DC blocker and the infrasonic cascade in double
-                 * (float DF2T state noise with poles near 1 at 10 Hz / 384 kHz was up to 0 dB of the signal),
-                 * so the float kernel is the less accurate side. Those modes (0 DC, 1 and 3 infrasonic) only
-                 * bound the kernel's own error; test_state_carry.cpp asserts the core against a double
-                 * reference. The mains notch path (mode 2) stays at the strict -120 / -130 dBFS target. */
-                const double peakLim = (m == 1 || m == 3) ? -25.0 : (m == 0 ? -80.0 : -120.0);
-                const double rmsLim = (m == 1 || m == 3) ? -30.0 : (m == 0 ? -85.0 : -130.0);
-                if (!(20 * log10(peak + 1e-30) < peakLim)) { fprintf(stderr, "FAIL peak\n"); failures++; }
-                if (!(20 * log10(rms + 1e-30) < rmsLim)) { fprintf(stderr, "FAIL rms\n"); failures++; }
-                if (det && !(fdiff < 0.01)) { fprintf(stderr, "FAIL detector\n"); failures++; }
-            }
             e23_put(rec, STRIDE);
 #else
             {

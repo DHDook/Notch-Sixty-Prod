@@ -25,7 +25,7 @@ done
 harness pr35_denoiser_bounded_reset "${STRICT[@]}" -I"$RT" -Icore/include ci/validate_pr35_denoiser_bounded_reset.c "$RT/N60SpectralDenoiser.c"
 harness pr35_denoiser_validated_fastpath "${STRICT[@]}" -I"$RT" -Icore/include ci/validate_pr35_denoiser_validated_fastpath.c "$RT/N60SpectralDenoiser.c"
 harness pr35_disabled_dsp_fastpath "${STRICT[@]}" -include stddef.h -I"$RT" -Icore/include ci/validate_pr35_disabled_dsp_fastpath.c \
-    "$RT/N60Dynamics.c" "$RT/N60DynamicEQ.c" "$RT/N60SpectralDenoiser.c" "$RT/N60Protection.c" -lm
+    "$RT/N60SpectralDenoiser.c" "$RT/N60Protection.c" -lm
 harness pr35_protection_sparse_reset "${STRICT[@]}" -I"$RT" -Icore/include ci/validate_pr35_protection_sparse_reset.c "$RT/N60Protection.c"
 # shellcheck disable=SC2086
 harness pr35_transition_ack "${STRICT[@]}" -O2 -include stddef.h -I"$RT" -Icore/include ci/validate_pr35_transition_ack.c $ALL_RT \

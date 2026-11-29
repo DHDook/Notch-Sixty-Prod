@@ -82,49 +82,6 @@ typedef struct {
     N60DynamicEQBandSnapshot secondaryBands[N60_DYNAMIC_EQ_MAX_BANDS];
 } N60DynamicEQSnapshot;
 
-typedef struct {
-    double z1;
-    double z2;
-} N60DynamicEQBiquadState;
-
-typedef struct {
-    N60DynamicEQBiquadState analysisLeft[N60_DYNAMIC_EQ_MAX_BANDS];
-    N60DynamicEQBiquadState analysisRight[N60_DYNAMIC_EQ_MAX_BANDS];
-    float rmsPower[N60_DYNAMIC_EQ_MAX_BANDS];
-    float dynamicGainDB[N60_DYNAMIC_EQ_MAX_BANDS];
-    float staticGainDB[N60_DYNAMIC_EQ_MAX_BANDS];
-    float wetMix[N60_DYNAMIC_EQ_MAX_BANDS];
-    float detectorLevelDBFS[N60_DYNAMIC_EQ_MAX_BANDS];
-
-    N60DynamicEQBiquadState processPrimaryLeft[N60_DYNAMIC_EQ_MAX_BANDS];
-    N60DynamicEQBiquadState processPrimaryRight[N60_DYNAMIC_EQ_MAX_BANDS];
-    N60DynamicEQBiquadState processSecondaryLeft[N60_DYNAMIC_EQ_MAX_BANDS];
-    N60DynamicEQBiquadState processSecondaryRight[N60_DYNAMIC_EQ_MAX_BANDS];
-
-    N60DynamicEQBiquadState secondaryAnalysisLeft[N60_DYNAMIC_EQ_MAX_BANDS];
-    N60DynamicEQBiquadState secondaryAnalysisRight[N60_DYNAMIC_EQ_MAX_BANDS];
-    N60DynamicEQBiquadState secondaryProcessPrimaryLeft[N60_DYNAMIC_EQ_MAX_BANDS];
-    N60DynamicEQBiquadState secondaryProcessPrimaryRight[N60_DYNAMIC_EQ_MAX_BANDS];
-    N60DynamicEQBiquadState secondaryProcessSecondaryLeft[N60_DYNAMIC_EQ_MAX_BANDS];
-    N60DynamicEQBiquadState secondaryProcessSecondaryRight[N60_DYNAMIC_EQ_MAX_BANDS];
-    float secondaryRmsPower[N60_DYNAMIC_EQ_MAX_BANDS];
-    float secondaryDynamicGainDB[N60_DYNAMIC_EQ_MAX_BANDS];
-    float secondaryStaticGainDB[N60_DYNAMIC_EQ_MAX_BANDS];
-    float secondaryWetMix[N60_DYNAMIC_EQ_MAX_BANDS];
-    float secondaryDetectorLevelDBFS[N60_DYNAMIC_EQ_MAX_BANDS];
-
-    float maxAbsDynamicGainDB;
-    uint32_t activeBandCount;
-    N60DynamicEQDomain currentDomain;
-    bool domainInitialized;
-    bool parked;
-} N60DynamicEQRuntime;
-
-typedef struct {
-    uint32_t activeBandCount;
-    float maxAbsDynamicGainDB;
-} N60DynamicEQTelemetry;
-
 N60DynamicEQSnapshot N60DynamicEQSnapshotMakeBypassed(double sampleRate);
 bool N60DynamicEQSnapshotSetEnabled(N60DynamicEQSnapshot *snapshot, bool enabled);
 bool N60DynamicEQSnapshotSetDomain(N60DynamicEQSnapshot *snapshot, N60DynamicEQDomain domain);
@@ -171,14 +128,6 @@ bool N60DynamicEQSnapshotSetBandForLane(
     float rmsWindowMs
 );
 bool N60DynamicEQSnapshotIsValid(N60DynamicEQSnapshot snapshot);
-void N60DynamicEQRuntimeReset(N60DynamicEQRuntime *runtime);
-void N60DynamicEQProcessStereoFrame(
-    N60DynamicEQRuntime *runtime,
-    const N60DynamicEQSnapshot *snapshot,
-    float *left,
-    float *right
-);
-N60DynamicEQTelemetry N60DynamicEQRuntimeTelemetry(const N60DynamicEQRuntime *runtime);
 
 #ifdef __cplusplus
 }
