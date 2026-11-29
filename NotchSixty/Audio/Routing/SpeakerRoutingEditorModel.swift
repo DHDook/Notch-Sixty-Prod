@@ -14,6 +14,9 @@ final class SpeakerRoutingEditorModel: ObservableObject {
     /// holds nil while a way is bypassed, so nothing stale ever reaches a saved profile or the engine.
     @Published private(set) var bypassedLinearisations: [UUID: RoutedWayLinearisation] = [:]
 
+    /// E8 S15: the alignment last accepted, kept so it can be reverted and verified. Session-only.
+    @Published private(set) var alignmentRecord: SpeakerRoutingAlignmentRecord?
+
     /// E9 S9: the active-speaker failsafe. When set (the view sets it under `e9.output-protection`), an edit that
     /// would leave an any-way crossover on the macOS default output is refused and `failsafeRefusal` says why.
     var failsafe: (defaultOutputUID: () -> String?, devices: () -> [AudioOutputDevice])?
@@ -848,5 +851,75 @@ extension SpeakerRoutingEditorModel {
         editWay(way, speaker: speaker) { $0.lowestSafeHz = hz }
         if let refusal = roleRefusal { return .refused(refusal) }
         return .applied
+    }
+}
+
+// MARK: - E8 S15: accept and revert a measured alignment
+
+/// What an accepted alignment changed, for the revert step and the verify step.
+struct SpeakerRoutingAlignmentRecord: Equatable {
+    var plan: SpeakerRoutingAlignmentPlan
+    var acceptedAt: Date
+}
+
+enum SpeakerRoutingAlignmentOutcome: Equatable {
+    case applied
+    case refused(String)
+}
+
+extension SpeakerRoutingEditorModel {
+    /// Installs the plan's delay, polarity and trim on every way in one commit, through the same rules as a manual edit
+    /// (role rules and the active-speaker failsafe). Refused, with nothing applied, when a way changed since the plan.
+    @discardableResult
+    func acceptAlignment(_ plan: SpeakerRoutingAlignmentPlan, now: Date = Date()) -> SpeakerRoutingAlignmentOutcome {
+        guard let speaker = configuration.speakers.first(where: { $0.id == plan.speakerID }) else {
+            return .refused("The speaker is no longer in the routing.")
+        }
+        for change in plan.changes {
+            guard let way = speaker.ways.first(where: { $0.id == change.wayID }) else {
+                return .refused("\(change.name) is no longer part of this speaker. Suggest the alignment again.")
+            }
+            guard SpeakerRoutingAlignmentValues(way) == change.before else {
+                return .refused("\(change.name) was edited after the suggestion was made. Suggest the alignment again.")
+            }
+        }
+        guard plan.changesAnything else { return .refused("The measured drivers are already aligned; nothing to change.") }
+        let before = configuration
+        roleRefusal = nil
+        applyAlignmentValues(speaker: plan.speakerID, values: plan.changes.map { ($0.wayID, $0.after) })
+        guard configuration != before else {
+            return .refused(roleRefusal ?? failsafeRefusal ?? "The alignment was not applied.")
+        }
+        alignmentRecord = SpeakerRoutingAlignmentRecord(plan: plan, acceptedAt: now)
+        return .applied
+    }
+
+    /// Puts back the delay, polarity and trim the ways had before the accepted alignment.
+    @discardableResult
+    func revertAlignment() -> SpeakerRoutingAlignmentOutcome {
+        guard let record = alignmentRecord else { return .refused("No alignment has been accepted.") }
+        roleRefusal = nil
+        applyAlignmentValues(speaker: record.plan.speakerID, values: record.plan.changes.map { ($0.wayID, $0.before) })
+        if let speaker = configuration.speakers.first(where: { $0.id == record.plan.speakerID }) {
+            let restored = record.plan.changes.allSatisfy { change in
+                speaker.ways.first { $0.id == change.wayID }.map { SpeakerRoutingAlignmentValues($0) == change.before } ?? true
+            }
+            if !restored { return .refused(roleRefusal ?? failsafeRefusal ?? "The alignment was not reverted.") }
+        }
+        alignmentRecord = nil
+        return .applied
+    }
+
+    func clearAlignmentRecord() { alignmentRecord = nil }
+
+    private func applyAlignmentValues(speaker: UUID, values: [(UUID, SpeakerRoutingAlignmentValues)]) {
+        mutateSpeaker(speaker) { speaker in
+            for (id, value) in values {
+                guard let index = speaker.ways.firstIndex(where: { $0.id == id }) else { continue }
+                speaker.ways[index].delayMilliseconds = value.delayMilliseconds
+                speaker.ways[index].trimDB = value.trimDB
+                speaker.ways[index].polarityInverted = value.polarityInverted
+            }
+        }
     }
 }

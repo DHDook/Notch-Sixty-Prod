@@ -9,6 +9,7 @@ struct ProductionRoutingEditorView: View {
     var engine: AudioIOEngine
     @StateObject private var model: SpeakerRoutingEditorModel
     @StateObject private var commissioning: SpeakerCommissioningController
+    @StateObject private var alignment: SpeakerRoutingAlignmentController
     @State private var actionError: String?
     @State private var interchangeNotes: [String] = []
     @State private var pendingSafe: PendingSafeChange?
@@ -30,6 +31,7 @@ struct ProductionRoutingEditorView: View {
         Self.syncContext(model, engine: engine)
         _model = StateObject(wrappedValue: model)
         _commissioning = StateObject(wrappedValue: SpeakerCommissioningController(host: engine))
+        _alignment = StateObject(wrappedValue: SpeakerRoutingAlignmentController(model: model))
     }
 
     /// E8 A5: the model follows the live profile, layout, bass management and device rate; it is never re-created.
@@ -200,6 +202,10 @@ struct ProductionRoutingEditorView: View {
                     Text(reason).font(DesignType.caption.font).foregroundStyle(.secondary)
                 }
                 phaseRow(speaker)
+                if model.context.enforceDriverRoles, speaker.ways.count >= 2 {
+                    ProductionRoutingAlignmentCard(model: model, controller: alignment, speaker: speaker)
+                    Divider()
+                }
                 RoutingResponsePlot(model: model, speaker: speaker)
                     .frame(height: 140)
                 ForEach(speaker.ways) { way in

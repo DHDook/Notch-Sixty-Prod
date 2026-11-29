@@ -1,0 +1,403 @@
+import Foundation
+
+// E8 S15: delay, polarity and level for the ways of one speaker from their per-driver Lab captures (A2b, A2c), with a
+// predicted acoustic sum and a verify step. Control plane only; nothing here runs in an audio callback. The maths is
+// `n60_xover_align_*` in the core (`CrossoverCoreAlignment.swift`); this file chains it across a speaker's crossovers,
+// reads the captures and states the refusals.
+
+/// Why a speaker cannot be aligned now. Every case names its reason; the planner never guesses.
+enum SpeakerRoutingAlignmentRefusal: Error, Equatable, LocalizedError {
+    case needsTwoWays
+    case noCrossoverCorner(lower: String, upper: String)
+    case notMeasured(String)
+    case staleCapture(String)
+    case unusableCapture(String, String)
+    case sampleRateMismatch
+    case delayTooLong(String)
+    case trimOutOfRange(String)
+    case pair(lower: String, upper: String, CrossoverCore.AlignmentError)
+
+    var errorDescription: String? {
+        switch self {
+        case .needsTwoWays:
+            return "Alignment needs a speaker with at least two ways."
+        case .noCrossoverCorner(let lower, let upper):
+            return "\(lower) and \(upper) have no crossover corner between them (set a low-pass on one or a high-pass on the other)."
+        case .notMeasured(let way):
+            return "\(way) has not been measured. Measure each driver in the Lab (Per-driver measurement) first."
+        case .staleCapture(let way):
+            return "\(way) was changed after its measurement (filters, EQ, trim, polarity or delay). Measure it again."
+        case .unusableCapture(let way, let reason):
+            return "The measurement of \(way) cannot be used: \(reason)"
+        case .sampleRateMismatch:
+            return "The driver measurements were made at different sample rates. Measure them again at one rate."
+        case .delayTooLong(let way):
+            return "Aligning \(way) would need more than \(Int(SpeakerRoutingAlignmentPlanner.maximumDelayMilliseconds)) ms of delay."
+        case .trimOutOfRange(let way):
+            return "Aligning \(way) would push its trim outside the allowed range."
+        case .pair(let lower, let upper, let error):
+            return "\(lower) and \(upper): \(error.errorDescription ?? "the pair could not be aligned.")"
+        }
+    }
+}
+
+/// A way's correction values, before or after an alignment.
+struct SpeakerRoutingAlignmentValues: Equatable, Sendable {
+    var delayMilliseconds: Double
+    var trimDB: Double
+    var polarityInverted: Bool
+
+    init(_ way: RoutedWay) {
+        delayMilliseconds = way.delayMilliseconds
+        trimDB = way.trimDB
+        polarityInverted = way.polarityInverted
+    }
+
+    init(delayMilliseconds: Double, trimDB: Double, polarityInverted: Bool) {
+        self.delayMilliseconds = delayMilliseconds
+        self.trimDB = trimDB
+        self.polarityInverted = polarityInverted
+    }
+}
+
+/// One way's measured response, with what the way looked like when it was captured.
+struct SpeakerRoutingAlignmentMeasurement: Equatable, Sendable {
+    var wayID: UUID
+    var response: CrossoverCore.AlignmentResponse
+    var sampleRate: Double
+}
+
+struct SpeakerRoutingAlignmentPlan: Equatable, Sendable {
+    struct WayChange: Equatable, Sendable {
+        var wayID: UUID
+        var name: String
+        var before: SpeakerRoutingAlignmentValues
+        var after: SpeakerRoutingAlignmentValues
+        /// True when the suggestion moves a value by more than the measurement can resolve (0.005 ms, 0.05 dB).
+        var changes: Bool {
+            before.polarityInverted != after.polarityInverted
+                || abs(before.delayMilliseconds - after.delayMilliseconds) > 0.005
+                || abs(before.trimDB - after.trimDB) > 0.05
+        }
+    }
+
+    struct Crossover: Equatable, Sendable {
+        var lowerWayID: UUID
+        var upperWayID: UUID
+        var lowerName: String
+        var upperName: String
+        var cornerHz: Double
+        var suggestion: CrossoverCore.AlignmentSuggestion
+        /// Predicted sum of the two measured drivers: as installed today (before) and after the suggestion (after).
+        var gridHz: [Double]
+        var beforeDB: [Double]
+        var beforePhaseRadians: [Double]
+        var afterDB: [Double]
+        var afterPhaseRadians: [Double]
+        /// The electrical target (installed filters summed, aligned), level-matched to `afterDB` over the corner octave.
+        var targetDB: [Double]
+        var maxDeviationFromTargetDB: Double
+    }
+
+    var speakerID: UUID
+    var sampleRate: Double
+    var changes: [WayChange]
+    var crossovers: [Crossover]
+    var warnings: [String]
+    var changesAnything: Bool { changes.contains { $0.changes } }
+}
+
+struct SpeakerRoutingAlignmentPlanner: Sendable {
+    static let maximumDelayMilliseconds = 50.0
+    static let minimumSNRDB = 20.0
+    static let trimRangeDB = -60.0...24.0
+
+    /// Ways in crossover order: lowest high-pass corner first (a way with none is the lowest).
+    static func orderedWays(_ speaker: RoutedSpeaker) -> [RoutedWay] {
+        speaker.ways.sorted {
+            ($0.highPass?.cornerHz ?? 0, $0.lowPass?.cornerHz ?? .infinity)
+                < ($1.highPass?.cornerHz ?? 0, $1.lowPass?.cornerHz ?? .infinity)
+        }
+    }
+
+    static func displayName(_ way: RoutedWay) -> String { way.name.isEmpty ? "Driver" : way.name }
+
+    /// The corner between two adjacent ways (geometric mean when both name one).
+    static func corner(lower: RoutedWay, upper: RoutedWay) -> Double? {
+        switch (lower.lowPass?.cornerHz, upper.highPass?.cornerHz) {
+        case let (low?, high?): return (low * high).squareRoot()
+        case let (low?, nil): return low
+        case let (nil, high?): return high
+        default: return nil
+        }
+    }
+
+    // MARK: Reading the Lab captures
+
+    /// The newest usable per-driver capture of every way of `speaker`, newest session first.
+    func measurements(
+        speaker: RoutedSpeaker, sessions: [SpeakerMeasurementLabSession]
+    ) throws -> [UUID: SpeakerRoutingAlignmentMeasurement] {
+        var found: [UUID: SpeakerRoutingAlignmentMeasurement] = [:]
+        for way in speaker.ways {
+            found[way.id] = try measurement(way: way, sessions: sessions)
+        }
+        return found
+    }
+
+    func measurement(
+        way: RoutedWay, sessions: [SpeakerMeasurementLabSession]
+    ) throws -> SpeakerRoutingAlignmentMeasurement {
+        let name = Self.displayName(way)
+        var newest: (SpeakerMeasurementLabCapture, Date)?
+        for session in sessions {
+            let ids = Set(session.protocols.filter { $0.sweptWayID == way.id }.map(\.id))
+            for capture in session.captures where ids.contains(capture.protocolID) {
+                guard let provenance = capture.routedWayProvenance, provenance.validates(wayID: way.id) else { continue }
+                if newest == nil || capture.capturedAt > newest!.1 { newest = (capture, capture.capturedAt) }
+            }
+        }
+        guard let capture = newest?.0, let provenance = capture.routedWayProvenance else {
+            throw SpeakerRoutingAlignmentRefusal.notMeasured(name)
+        }
+        let then = provenance.way
+        guard then.delayMilliseconds == way.delayMilliseconds, then.trimDB == way.trimDB,
+              then.polarityInverted == way.polarityInverted, then.highPass == way.highPass, then.lowPass == way.lowPass,
+              then.eq == way.eq, then.realisation == way.realisation else {
+            throw SpeakerRoutingAlignmentRefusal.staleCapture(name)
+        }
+        let quality = capture.quality
+        func unusable(_ reason: String) -> SpeakerRoutingAlignmentRefusal { .unusableCapture(name, reason) }
+        guard !quality.clipped else { throw unusable("the measurement clipped.") }
+        guard quality.sweepComplete else { throw unusable("the sweep did not finish.") }
+        guard let snr = quality.estimatedSNRDB, snr >= Self.minimumSNRDB else {
+            throw unusable("the signal was less than \(Int(Self.minimumSNRDB)) dB above the noise (measured \(quality.estimatedSNRDB.map { String(format: "%.0f dB", $0) } ?? "unknown")).")
+        }
+        guard let arrival = quality.directArrivalSeconds, arrival.isFinite, arrival >= 0 else {
+            throw unusable("its arrival time could not be found.")
+        }
+        let tf = capture.transferFunction
+        guard let phase = tf.phaseRadians, phase.count == tf.frequenciesHz.count,
+              tf.magnitudeDB.count == tf.frequenciesHz.count else {
+            throw unusable("it has no phase.")
+        }
+        let low = quality.usableLowHz ?? 0, high = quality.usableHighHz ?? .infinity
+        let keep = tf.frequenciesHz.indices.filter { tf.frequenciesHz[$0] >= low && tf.frequenciesHz[$0] <= high }
+        guard keep.count >= 16 else { throw unusable("too few usable frequency points.") }
+        return SpeakerRoutingAlignmentMeasurement(
+            wayID: way.id,
+            response: CrossoverCore.AlignmentResponse(
+                frequenciesHz: keep.map { tf.frequenciesHz[$0] }, magnitudeDB: keep.map { tf.magnitudeDB[$0] },
+                phaseRadians: keep.map { phase[$0] }, arrivalSeconds: arrival),
+            sampleRate: capture.sampleRate)
+    }
+
+    // MARK: The plan
+
+    func plan(
+        speaker: RoutedSpeaker, sessions: [SpeakerMeasurementLabSession]
+    ) throws -> SpeakerRoutingAlignmentPlan {
+        guard speaker.ways.count >= 2 else { throw SpeakerRoutingAlignmentRefusal.needsTwoWays }
+        return try plan(speaker: speaker, measurements: measurements(speaker: speaker, sessions: sessions))
+    }
+
+    func plan(
+        speaker: RoutedSpeaker, measurements: [UUID: SpeakerRoutingAlignmentMeasurement]
+    ) throws -> SpeakerRoutingAlignmentPlan {
+        let ways = Self.orderedWays(speaker)
+        guard ways.count >= 2 else { throw SpeakerRoutingAlignmentRefusal.needsTwoWays }
+        var originals: [CrossoverCore.AlignmentResponse] = []
+        var rates = Set<Double>()
+        for way in ways {
+            guard let m = measurements[way.id] else {
+                throw SpeakerRoutingAlignmentRefusal.notMeasured(Self.displayName(way))
+            }
+            originals.append(m.response)
+            rates.insert(m.sampleRate)
+        }
+        guard rates.count == 1, let sampleRate = rates.first else { throw SpeakerRoutingAlignmentRefusal.sampleRateMismatch }
+
+        var working = originals
+        var delay = [Double](repeating: 0, count: ways.count)
+        var trim = delay
+        var inverted = [Bool](repeating: false, count: ways.count)
+        var suggestions: [CrossoverCore.AlignmentSuggestion] = []
+        var corners: [Double] = []
+        var warnings: [String] = []
+        for k in 1..<ways.count {
+            let lowerName = Self.displayName(ways[k - 1]), upperName = Self.displayName(ways[k])
+            guard let cornerHz = Self.corner(lower: ways[k - 1], upper: ways[k]) else {
+                throw SpeakerRoutingAlignmentRefusal.noCrossoverCorner(lower: lowerName, upper: upperName)
+            }
+            let suggestion: CrossoverCore.AlignmentSuggestion
+            do {
+                suggestion = try CrossoverCore.suggestAlignment(lower: working[k - 1], upper: working[k], cornerHz: cornerHz)
+            } catch let error as CrossoverCore.AlignmentError {
+                throw SpeakerRoutingAlignmentRefusal.pair(lower: lowerName, upper: upperName, error)
+            }
+            // A delay on the lower way moves every way below it too, so they stay aligned with it.
+            if suggestion.delayLowerSeconds > 0 {
+                for j in 0..<k {
+                    working[j] = working[j].applying(delaySeconds: suggestion.delayLowerSeconds, trimDB: 0, invert: false)
+                    delay[j] += suggestion.delayLowerSeconds
+                }
+            }
+            working[k] = working[k].applying(
+                delaySeconds: suggestion.delayUpperSeconds, trimDB: suggestion.trimUpperDB, invert: suggestion.invertUpper)
+            delay[k] += suggestion.delayUpperSeconds
+            trim[k] += suggestion.trimUpperDB
+            if suggestion.invertUpper { inverted[k].toggle() }
+            suggestions.append(suggestion)
+            corners.append(cornerHz)
+            if suggestion.trimClamped {
+                warnings.append("\(upperName) differs from \(lowerName) by more than the level limit; check its sensitivity or amplifier gain.")
+            }
+            if suggestion.notchAfterDB > 3 {
+                warnings.append("A cancellation of \(String(format: "%.1f", suggestion.notchAfterDB)) dB remains near \(Int(cornerHz.rounded())) Hz after alignment; the drivers may be too far apart in distance or the crossover slopes too different.")
+            }
+        }
+        // Never raise the level: the largest trim becomes zero and the rest are cuts.
+        let lift = max(0, trim.max() ?? 0)
+        if lift > 0 {
+            for i in trim.indices {
+                trim[i] -= lift
+                working[i] = working[i].applying(delaySeconds: 0, trimDB: -lift, invert: false)
+            }
+        }
+
+        var changes: [SpeakerRoutingAlignmentPlan.WayChange] = []
+        for (i, way) in ways.enumerated() {
+            let before = SpeakerRoutingAlignmentValues(way)
+            let after = SpeakerRoutingAlignmentValues(
+                delayMilliseconds: way.delayMilliseconds + delay[i] * 1_000, trimDB: way.trimDB + trim[i],
+                polarityInverted: way.polarityInverted != inverted[i])
+            let name = Self.displayName(way)
+            guard after.delayMilliseconds <= Self.maximumDelayMilliseconds else {
+                throw SpeakerRoutingAlignmentRefusal.delayTooLong(name)
+            }
+            guard Self.trimRangeDB.contains(after.trimDB) else { throw SpeakerRoutingAlignmentRefusal.trimOutOfRange(name) }
+            changes.append(.init(wayID: way.id, name: name, before: before, after: after))
+        }
+
+        var crossovers: [SpeakerRoutingAlignmentPlan.Crossover] = []
+        let grid = Self.predictionGrid(sampleRate: sampleRate)
+        for k in 1..<ways.count {
+            let before = try CrossoverCore.alignedSum(lower: originals[k - 1], upper: originals[k], frequenciesHz: grid)
+            let after = try CrossoverCore.alignedSum(lower: working[k - 1], upper: working[k], frequenciesHz: grid)
+            let target = Self.electricalTarget(
+                lower: ways[k - 1], upper: ways[k], sampleRate: sampleRate, grid: grid, predictedDB: after.magnitudeDB,
+                cornerHz: corners[k - 1])
+            crossovers.append(.init(
+                lowerWayID: ways[k - 1].id, upperWayID: ways[k].id, lowerName: Self.displayName(ways[k - 1]),
+                upperName: Self.displayName(ways[k]), cornerHz: corners[k - 1], suggestion: suggestions[k - 1], gridHz: grid,
+                beforeDB: before.magnitudeDB, beforePhaseRadians: before.phaseRadians, afterDB: after.magnitudeDB,
+                afterPhaseRadians: after.phaseRadians, targetDB: target.curve, maxDeviationFromTargetDB: target.maxDeviation))
+        }
+        return SpeakerRoutingAlignmentPlan(
+            speakerID: speaker.id, sampleRate: sampleRate, changes: changes, crossovers: crossovers, warnings: warnings)
+    }
+
+    /// 1/12-octave grid from 20 Hz to min(20 kHz, 0.45 fs).
+    static func predictionGrid(sampleRate: Double) -> [Double] {
+        let top = min(20_000, 0.45 * sampleRate)
+        var grid: [Double] = []
+        var f = 20.0
+        while f <= top { grid.append(f); f *= pow(2, 1.0 / 12.0) }
+        return grid
+    }
+
+    /// The installed filters of the two ways summed with the polarity the pair needs (inverted for Linkwitz-Riley
+    /// orders 2 and 6), level-matched to the prediction over the octave around the corner (one scalar, so only shape
+    /// is compared). Filters only: driver EQ and FIR realisation are not in the target.
+    static func electricalTarget(
+        lower: RoutedWay, upper: RoutedWay, sampleRate: Double, grid: [Double], predictedDB: [Double], cornerHz: Double
+    ) -> (curve: [Double], maxDeviation: Double) {
+        func response(_ way: RoutedWay, _ hz: Double) -> (Double, Double) {
+            var re = 1.0, im = 0.0
+            if let hp = way.highPass, let c = try? CrossoverCore.design(hp, highPass: true, sampleRate: sampleRate),
+               let r = try? c.response(atHz: hz) { (re, im) = (r.re * re - r.im * im, r.re * im + r.im * re) }
+            if let lp = way.lowPass, let c = try? CrossoverCore.design(lp, highPass: false, sampleRate: sampleRate),
+               let r = try? c.response(atHz: hz) { (re, im) = (r.re * re - r.im * im, r.re * im + r.im * re) }
+            return (re, im)
+        }
+        var sign = 1.0
+        if let hp = upper.highPass, hp.family == .linkwitzRiley, CrossoverCore.linkwitzRileyInvertsHighPass(order: hp.order) {
+            sign = -1
+        }
+        let curve = grid.map { hz -> Double in
+            let a = response(lower, hz), b = response(upper, hz)
+            let re = a.0 + sign * b.0, im = a.1 + sign * b.1
+            return 20 * log10(max((re * re + im * im).squareRoot(), 1.0e-9))
+        }
+        let band = grid.indices.filter { grid[$0] >= cornerHz / 2.0.squareRoot() && grid[$0] <= cornerHz * 2.0.squareRoot() && predictedDB[$0] > -200 }
+        guard !band.isEmpty else { return (curve, 0) }
+        let offset = band.reduce(0.0) { $0 + predictedDB[$1] - curve[$1] } / Double(band.count)
+        let shifted = curve.map { $0 + offset }
+        return (shifted, band.map { abs(predictedDB[$0] - shifted[$0]) }.max() ?? 0)
+    }
+}
+
+// MARK: - Verify
+
+struct SpeakerRoutingAlignmentVerdict: Equatable, Sendable {
+    struct Corner: Equatable, Sendable {
+        var cornerHz: Double
+        var maxDeviationDB: Double
+        var meanDeviationDB: Double
+        var pass: Bool
+        var advice: String
+    }
+
+    var corners: [Corner]
+    var passed: Bool { corners.allSatisfy(\.pass) }
+}
+
+enum SpeakerRoutingAlignmentVerifier {
+    static let toleranceDB = 1.5
+
+    /// Compares a protected measurement of the combined speaker with the prediction made when the alignment was
+    /// accepted, over one octave around each corner.
+    static func verify(
+        plan: SpeakerRoutingAlignmentPlan, measured: RoomCorrectionFrequencyResponse, toleranceDB: Double = toleranceDB
+    ) throws -> SpeakerRoutingAlignmentVerdict {
+        guard measured.frequenciesHz.count == measured.magnitudeDB.count, !plan.crossovers.isEmpty else {
+            throw CrossoverCore.AlignmentError.invalidInput
+        }
+        var hz: [Double] = [], predicted: [Double] = [], actual: [Double] = []
+        for (f, level) in zip(measured.frequenciesHz, measured.magnitudeDB) where f > 0 && level.isFinite {
+            // The nearest crossover (in log frequency) predicts this bin.
+            guard let crossover = plan.crossovers.min(by: { abs(log2(f / $0.cornerHz)) < abs(log2(f / $1.cornerHz)) }),
+                  let value = interpolate(crossover.gridHz, crossover.afterDB, at: f), value > -200 else { continue }
+            hz.append(f); predicted.append(value); actual.append(level)
+        }
+        let corners = plan.crossovers.map(\.cornerHz)
+        let raw = try CrossoverCore.verifyAlignment(
+            frequenciesHz: hz, predictedDB: predicted, measuredDB: actual, cornersHz: corners, toleranceDB: toleranceDB)
+        return SpeakerRoutingAlignmentVerdict(corners: raw.map { v in
+            .init(cornerHz: v.cornerHz, maxDeviationDB: v.maxAbsDeviationDB, meanDeviationDB: v.meanDeviationDB, pass: v.pass,
+                  advice: advice(v, toleranceDB: toleranceDB))
+        })
+    }
+
+    static func advice(_ v: CrossoverCore.AlignmentCornerVerdict, toleranceDB: Double) -> String {
+        let hz = "\(Int(v.cornerHz.rounded())) Hz"
+        if v.pass {
+            return String(format: "Near %@ the speaker matches the prediction within %.1f dB.", hz, v.maxAbsDeviationDB)
+        }
+        if v.meanDeviationDB <= -1 {
+            return "Near \(hz) the speaker is quieter than predicted, which usually means the two drivers are partly cancelling. Check that each driver is wired with the right polarity, that the microphone has not moved, then measure each driver again and re-run alignment."
+        }
+        if v.meanDeviationDB >= 1 {
+            return "Near \(hz) the speaker is louder than predicted. Check that no driver gain or EQ changed since the drivers were measured, then measure each driver again and re-run alignment."
+        }
+        return "Near \(hz) the shape differs from the prediction by more than \(toleranceDB) dB although the average level matches. Check that the microphone is in the position used for the driver measurements, then repeat both."
+    }
+
+    private static func interpolate(_ xs: [Double], _ ys: [Double], at x: Double) -> Double? {
+        guard xs.count == ys.count, xs.count > 1, x >= xs[0], x <= xs[xs.count - 1] else { return nil }
+        var lo = 0, hi = xs.count - 1
+        while hi - lo > 1 { let mid = (lo + hi) / 2; if xs[mid] <= x { lo = mid } else { hi = mid } }
+        let t = (log(x) - log(xs[lo])) / (log(xs[hi]) - log(xs[lo]))
+        return ys[lo] + t * (ys[hi] - ys[lo])
+    }
+}
