@@ -122,6 +122,22 @@ final class ExportMiniDSPTests: XCTestCase {
         }
     }
 
+    func testMoreThanTenBiquadsWithinTheBudgetWarnAndStillWrite() throws {
+        var params: [Float] = []
+        for k in 0..<12 { params += [0, Float(100 * (k + 1)), 2, 1] }
+        let s = spec(rate: 96_000, stages: [stage(N60_STAGE_PEQ, id: 1, params: params)])
+        let result = try build(s, profile: firProfile)
+        XCTAssertFalse(result.biquadChannels.isEmpty)
+        XCTAssertTrue(result.notes.contains { $0.contains("has 12 biquads") && $0.contains("first \(MiniDSPWriter.importBiquadLimit)") && $0.contains("remaining 2") }, "\(result.notes)")
+        let settings = String(decoding: result.files.files["settings.txt"]!, as: UTF8.self)
+        XCTAssertTrue(settings.contains("loads only the first"), "the warning is also written to settings.txt")
+        // Ten or fewer: no warning.
+        var few: [Float] = []
+        for k in 0..<10 { few += [0, Float(100 * (k + 1)), 2, 1] }
+        let ok = try build(spec(rate: 96_000, stages: [stage(N60_STAGE_PEQ, id: 1, params: few)]), profile: firProfile)
+        XCTAssertFalse(ok.notes.contains { $0.contains("loads only the first") })
+    }
+
     func testUnstableAndOutOfRangeSectionsAreRefused() throws {
         XCTAssertFalse(MiniDSPWriter.isStable(.init(b0: 1, b1: 0, b2: 0, a1: 0, a2: 1.0)))
         XCTAssertFalse(MiniDSPWriter.isStable(.init(b0: 1, b1: 0, b2: 0, a1: 2.1, a2: 1.1)))

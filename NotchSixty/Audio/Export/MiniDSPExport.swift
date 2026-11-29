@@ -56,6 +56,9 @@ struct MiniDSPDeviceProfile: Equatable, Identifiable, Sendable {
 /// comma except the last line of the file (a trailing comma counts as an extra biquad); import always starts at EQ1 and
 /// loads at most 10. Unused biquads are written as unity sections so a file always fills the channel.
 enum MiniDSPWriter {
+    /// miniDSP's file import loads only the first 10 biquads of a file (owner, 29 Nov 2026: warn, never refuse).
+    static let importBiquadLimit = 10
+
     struct Options: Equatable, Sendable {
         var profile: MiniDSPDeviceProfile
         var appVersion = "unknown"
@@ -174,6 +177,9 @@ enum MiniDSPWriter {
                     sections.append(s)
                 }
                 if bad { continue }
+                if chain.bands.count > importBiquadLimit {
+                    notes.append("\(names[o]) has \(chain.bands.count) biquads; miniDSP's file import loads only the first \(importBiquadLimit), so enter the remaining \(chain.bands.count - importBiquadLimit) by hand.")
+                }
                 files.files["\(names[o])_biquads.txt"] = Data(biquadText(sections: sections, count: profile.biquadsPerChannel).utf8)
                 biquadChannels.append(names[o])
                 var line = String(format: "%@: gain %.3f dB, polarity %@", names[o], chain.gainDB + headroom.gainDB, chain.inverted ? "inverted" : "normal")
