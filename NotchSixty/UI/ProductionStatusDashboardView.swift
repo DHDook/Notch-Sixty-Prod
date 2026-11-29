@@ -101,8 +101,6 @@ extension DashboardInputs {
             else if treatment.active { i.acoustics = .active(sources: Int(treatment.treatmentSourceCount)) }
             else if treatment.transitioning { i.acoustics = .transitioning(percent: Int((treatment.treatmentMix * 100).rounded())) }
             else { i.acoustics = .ready }
-        } else if engine.roomTreatmentStagedForNextStart {
-            i.acoustics = .staged
         }
 
         if FeatureFlags().isEnabled(.systemPages) {
@@ -161,8 +159,6 @@ struct ProductionStatusDashboardView: View {
             else if treatment.active { probe.acoustics = .active(sources: Int(treatment.treatmentSourceCount)) }
             else if treatment.transitioning { probe.acoustics = .transitioning(percent: Int((treatment.treatmentMix * 100).rounded())) }
             else { probe.acoustics = .ready }
-        } else if engine.roomTreatmentStagedForNextStart {
-            probe.acoustics = .staged
         }
         return probe.acoustics
     }

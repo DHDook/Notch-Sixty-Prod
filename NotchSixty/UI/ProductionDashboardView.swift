@@ -207,9 +207,6 @@ struct ProductionDashboardView: View {
             }
             return "Room Treatment configured · latency-matched bypass"
         }
-        if engine.roomTreatmentStagedForNextStart {
-            return "Room Treatment staged · hardware-gated"
-        }
         return "Ambient Analysis ready · Room Treatment not staged"
     }
 

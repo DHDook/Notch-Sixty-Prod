@@ -66,38 +66,13 @@ extension AudioIOEngine {
                 programLayoutName: session.routePlan.programLayout.displayName,
                 sampleRate: session.outputFormat.sampleRate,
                 latencyFrames: raw.algorithmicLatencyFrames
-                    + raw.adaptiveTransportLatencyFrames
-                    + raw.roomTreatmentLatencyFrames,
+                    + raw.adaptiveTransportLatencyFrames,
                 meteringEnabled: raw.meter.enabled,
                 programChannels: programChannels,
                 physicalOutputs: physicalOutputs,
                 inputTruePeakLinear: nil,
                 outputTruePeakLinear: nil,
-                roomTreatment: raw.roomTreatmentConfigured
-                    ? ProductionRoomTreatmentDiagnostics(
-                        authorized: raw.roomTreatment.transition.authorized,
-                        armRequested: raw.roomTreatment.transition.armRequested,
-                        active: raw.roomTreatment.transition.state
-                            == N60MIMOTreatmentStateActive,
-                        transitioning:
-                            raw.roomTreatment.transition.state
-                                == N60MIMOTreatmentStateArming
-                            || raw.roomTreatment.transition.state
-                                == N60MIMOTreatmentStateDisarming
-                            || raw.roomTreatment.transition.state
-                                == N60MIMOTreatmentStateFaultFading,
-                        faulted: raw.roomTreatment.transition.fault
-                            != N60MIMOTreatmentFaultNone,
-                        treatmentMix: raw.roomTreatment.transition.treatmentMix,
-                        treatmentSourceCount: raw.roomTreatment.treatmentChannelCount,
-                        latencyFrames: raw.roomTreatment.totalLatencyFrames,
-                        processedFrames: raw.roomTreatment.processedFrames,
-                        protectionClampSamples:
-                            raw.roomTreatment.protectionClampSamples,
-                        integrationFailures:
-                            raw.roomTreatment.integrationFailures
-                    )
-                    : nil,
+                roomTreatment: nil,
                 renderFailures: raw.renderFailures,
                 outputWriteFailures: raw.outputWriteFailures
             )

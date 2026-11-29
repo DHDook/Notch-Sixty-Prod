@@ -14,9 +14,8 @@
 
 #include "N60AdaptiveSampleRate.h"
 #include "N60AudioUnitLiveRackBridge.h"
-#include "N60LiveNChannelRenderGraph.h"
+#include "../CoreAudio/N60LiveNChannelRenderGraph.h"
 #include "N60LoudnessCapture.h"
-#include "N60MIMOTreatmentLiveIntegration.h"
 #include "N60ProgramTransport.h"
 
 #ifdef __cplusplus
@@ -49,9 +48,6 @@ typedef struct {
     bool adaptiveSampleRateEnabled;
     N60AdaptiveSRCSnapshot adaptiveSampleRate;
     uint64_t adaptiveTransportLatencyFrames;
-    bool roomTreatmentConfigured;
-    N60MIMOTreatmentLiveSnapshot roomTreatment;
-    uint64_t roomTreatmentLatencyFrames;
     uint64_t safetyLimiterEngagedSamples;
     N60LiveNChannelMeterSnapshot meter;
 } N60LiveNChannelBridgeSnapshot;
@@ -69,7 +65,6 @@ typedef struct N60LiveNChannelBridge {
     N60AdaptiveSRC * _Nullable adaptiveSRC;
     float * _Nullable adaptiveCaptureScratch;
     float * _Nullable adaptiveOutputScratch;
-    N60MIMOTreatmentLiveIntegration * _Nullable roomTreatment;
     N60AudioUnitLiveRackProcessor audioUnitRack;
     float * _Nullable audioUnitRackScratch;
     N60ProgramInputMap inputMap;
@@ -362,7 +357,6 @@ static inline void N60LiveNChannelBridgeDestroy(
     if (bridge == NULL) return;
     N60ProgramTransportDestroy(bridge->transport);
     N60AdaptiveSRCDestroy(bridge->adaptiveSRC);
-    N60MIMOTreatmentLiveIntegrationDestroy(bridge->roomTreatment);
     free(bridge->adaptiveCaptureScratch);
     free(bridge->adaptiveOutputScratch);
     free(bridge->audioUnitRackScratch);
@@ -372,7 +366,6 @@ static inline void N60LiveNChannelBridgeDestroy(
     bridge->graphScratch = NULL;
     bridge->unifiedGraph = NULL;
     bridge->transport = NULL;
-    bridge->roomTreatment = NULL;
     free(bridge);
 }
 
@@ -387,9 +380,6 @@ static inline bool N60LiveNChannelBridgeReset(
     N60ProgramTransportReset(bridge->transport);
     if (bridge->adaptiveSRC != NULL) {
         N60AdaptiveSRCReset(bridge->adaptiveSRC);
-    }
-    if (bridge->roomTreatment != NULL) {
-        N60MIMOTreatmentLiveIntegrationReset(bridge->roomTreatment);
     }
     bridge->startupFadeRemaining = 0u;
     bridge->shutdownFadeTotal = 0u;
@@ -493,83 +483,6 @@ static inline bool N60LiveNChannelBridgeConfigureAudioUnitRack(
     bridge->audioUnitRack = processor;
     bridge->audioUnitRackScratch = scratch;
     return true;
-}
-
-static inline bool N60LiveNChannelBridgeConfigureRoomTreatment(
-    N60LiveNChannelBridge * _Nonnull bridge,
-    uint32_t treatmentChannelCount,
-    const uint32_t * _Nonnull treatmentPhysicalChannels,
-    const float * _Nonnull taps,
-    uint32_t tapCount,
-    uint32_t declaredLatencyFrames,
-    uint32_t fadeFrames,
-    uint32_t faultFadeFrames
-) {
-    if (bridge == NULL
-        || bridge->roomTreatment != NULL
-        || treatmentPhysicalChannels == NULL
-        || taps == NULL) {
-        return false;
-    }
-    N60MIMOTreatmentLiveIntegration *integration =
-        N60MIMOTreatmentLiveIntegrationCreate(
-            bridge->graph.outputMap.physicalChannelCount,
-            treatmentChannelCount,
-            treatmentPhysicalChannels,
-            taps,
-            tapCount,
-            declaredLatencyFrames,
-            fadeFrames,
-            faultFadeFrames
-        );
-    if (integration == NULL) return false;
-    bridge->roomTreatment = integration;
-    return true;
-}
-
-static inline void N60LiveNChannelBridgeSetRoomTreatmentAuthorized(
-    N60LiveNChannelBridge * _Nullable bridge,
-    bool authorized
-) {
-    if (bridge == NULL || bridge->roomTreatment == NULL) return;
-    N60MIMOTreatmentLiveSetAuthorized(
-        bridge->roomTreatment,
-        authorized
-    );
-}
-
-static inline bool N60LiveNChannelBridgeRequestRoomTreatmentArm(
-    N60LiveNChannelBridge * _Nullable bridge
-) {
-    return bridge != NULL
-        && bridge->roomTreatment != NULL
-        && N60MIMOTreatmentLiveRequestArm(bridge->roomTreatment);
-}
-
-static inline void N60LiveNChannelBridgeRequestRoomTreatmentBypass(
-    N60LiveNChannelBridge * _Nullable bridge
-) {
-    if (bridge == NULL || bridge->roomTreatment == NULL) return;
-    N60MIMOTreatmentLiveRequestBypass(bridge->roomTreatment);
-}
-
-static inline bool N60LiveNChannelBridgeLatchRoomTreatmentFault(
-    N60LiveNChannelBridge * _Nullable bridge,
-    N60MIMOTreatmentFault fault
-) {
-    return bridge != NULL
-        && bridge->roomTreatment != NULL
-        && N60MIMOTreatmentLiveLatchFault(
-            bridge->roomTreatment,
-            fault
-        );
-}
-
-static inline void N60LiveNChannelBridgeRequestRoomTreatmentFaultClear(
-    N60LiveNChannelBridge * _Nullable bridge
-) {
-    if (bridge == NULL || bridge->roomTreatment == NULL) return;
-    N60MIMOTreatmentLiveRequestFaultClear(bridge->roomTreatment);
 }
 
 static inline void N60LiveNChannelBridgeSetHostTimeSink(
@@ -723,7 +636,6 @@ static inline N60LiveNChannelBridgeSnapshot N60LiveNChannelBridgeGetSnapshot(
                 : 0u),
         .transport = N60ProgramTransportGetSnapshot(bridge->transport),
         .adaptiveSampleRateEnabled = bridge->adaptiveSRC != NULL,
-        .roomTreatmentConfigured = bridge->roomTreatment != NULL,
         .safetyLimiterEngagedSamples = atomic_load_explicit(
             &bridge->safetyLimiterEngagedSamples,
             memory_order_relaxed
@@ -737,12 +649,6 @@ static inline N60LiveNChannelBridgeSnapshot N60LiveNChannelBridgeGetSnapshot(
             * result.adaptiveSampleRate.outputSampleRate
             / result.adaptiveSampleRate.inputSampleRate
         );
-    }
-    if (bridge->roomTreatment != NULL) {
-        result.roomTreatment =
-            N60MIMOTreatmentLiveGetSnapshot(bridge->roomTreatment);
-        result.roomTreatmentLatencyFrames =
-            result.roomTreatment.totalLatencyFrames;
     }
     return result;
 }
@@ -1255,19 +1161,6 @@ static inline OSStatus N60LiveNChannelOutputIOProc(
             frameRendered = false;
         }
         if (!frameRendered) {
-            (void)N60ProgramTransportZeroOutputFrame(outOutputData, frameIndex);
-            if (!blockFailureCounted) {
-                atomic_fetch_add_explicit(&bridge->renderFailures, 1u, memory_order_relaxed);
-                blockFailureCounted = true;
-            }
-            continue;
-        }
-
-        if (bridge->roomTreatment != NULL
-            && !N60MIMOTreatmentLiveProcessPhysicalFrame(
-                bridge->roomTreatment,
-                physical.values,
-                physical.physicalChannelCount)) {
             (void)N60ProgramTransportZeroOutputFrame(outOutputData, frameIndex);
             if (!blockFailureCounted) {
                 atomic_fetch_add_explicit(&bridge->renderFailures, 1u, memory_order_relaxed);

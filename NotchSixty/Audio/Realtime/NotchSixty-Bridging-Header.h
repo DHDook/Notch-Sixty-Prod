@@ -34,7 +34,7 @@
 #import "N60ProgramTransport.h"
 #import "N60ProgramLaneEngine.h"
 #import "N60MultichannelBassManagement.h"
-#import "N60LiveNChannelRenderGraph.h"
+#import "../CoreAudio/N60LiveNChannelRenderGraph.h"
 #import "N60LiveNChannelBridge.h"
 #import "N60LoudnessCapture.h"
 #import "N60BinauralHeadphoneBridge.h"
@@ -54,7 +54,6 @@
 #import "N60MIMORoomTreatment.h"
 #import "N60MIMOFIRRuntime.h"
 #import "N60MIMOTreatmentTransition.h"
-#import "N60MIMOTreatmentLiveIntegration.h"
 
 #import "N60SpectralDenoiser.h"
 #import "N60DynamicsLegacyAdvanced.h"
