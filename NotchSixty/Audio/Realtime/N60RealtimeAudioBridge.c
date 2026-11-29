@@ -572,6 +572,9 @@ bool N60RealtimeAudioBridgeBindRackToGraph(N60RealtimeAudioBridge *bridge, void 
         || bridge->graphRack == NULL) {
         return false;
     }
+    // E23 G48: the rack is hosted either as its own EXTERNAL stage or inside the ANC feed's, never both; unbind first.
+    // Control plane only, with IO stopped.
+    if (bridge->rackBoundFeed != NULL) return false;
     if (!N60GraphAudioUnitRackBind(bridge->graphRack, (n60_graph *)graph)) return false;
     bridge->rackBoundGraph = graph;
     atomic_store_explicit(&bridge->unifiedGraphHostsRack, true, memory_order_release);
@@ -583,6 +586,8 @@ bool N60RealtimeAudioBridgeBindRackToAncFeed(N60RealtimeAudioBridge *bridge, voi
         || bridge->graphRack == NULL) {
         return false;
     }
+    // E23 G48: refuse a second host (see BindRackToGraph); control plane only, with IO stopped.
+    if (bridge->rackBoundFeed != NULL || N60GraphAudioUnitRackBoundGraph(bridge->graphRack) != NULL) return false;
     // The graph's single EXTERNAL stage is the feed's; the rack runs first inside it, on the programme lanes.
     if (!N60AncLaneFeedSetInnerProcessor((N60AncLaneFeed *)feed, N60GraphAudioUnitRackProcess, bridge->graphRack)) return false;
     bridge->rackBoundGraph = graph;

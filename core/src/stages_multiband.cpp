@@ -53,7 +53,7 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846264338327950288;
 constexpr size_t kAlign = 16;
-constexpr float kParkEps = 1.0e-5f;
+constexpr double kParkEps = 1.0e-5;  // dB, the same snap as the double reference
 constexpr float kEpsilon = 1.0e-12f;  // the kernel's N60_DYNAMICS_EPSILON
 constexpr double kQ = 0.7071067811865476;
 constexpr uint32_t kBands = 5;       // E33 S5b: at most five bands
@@ -101,10 +101,8 @@ struct BqState {
     double z1, z2;
 };
 
-float smoothToward(float current, float target, double coef) {
-    return static_cast<float>(double(target) + coef * (double(current) - double(target)));
-}
-bool nearZero(float v) { return std::fabs(v) <= kParkEps; }
+double smoothToward(double current, double target, double coef) { return target + coef * (current - target); }
+bool nearZero(double v) { return std::fabs(v) <= kParkEps; }
 Bq identityBq() { return Bq{1.0, 0.0, 0.0, 0.0, 0.0}; }
 
 double runBqD(const Bq &c, BqState &s, double in) {
@@ -167,23 +165,25 @@ double poleForMs(double rate, float ms) {
     return std::exp(-1.0 / (rate * (double(safe) / 1000.0)));  // double: a float pole at 5 s and 384 kHz is 1 - 5e-7, below its own spacing (E28 G40)
 }
 
-float dbToLinear(float db) { return std::pow(10.0f, db / 20.0f); }
-float linearToDb(float x) { return 20.0f * std::log10(std::fmax(x, kEpsilon)); }
+// E23 G50: the detector level, the gain law and the gain are double end to end (a float pow or log10 and a float gain state
+// left the output within -95 dBFS of the double reference at the 60 Hz corner and above 176.4 kHz).
+double dbToLinear(double db) { return std::pow(10.0, db / 20.0); }
+double linearToDb(double x) { return 20.0 * std::log10(std::fmax(x, double(kEpsilon))); }
 
 // The kernel's compressor law (soft knee, no make-up), as dynamics_compression_target.
-float bandTarget(float detectorDb, float thr, float ratio, float knee) {
-    const float over = detectorDb - thr;
-    const float slope = (1.0f / ratio) - 1.0f;
-    float comp = 0.0f;
-    if (knee <= 0.0f) {
-        if (over > 0.0f) comp = slope * over;
+double bandTarget(double detectorDb, double thr, double ratio, double knee) {
+    const double over = detectorDb - thr;
+    const double slope = (1.0 / ratio) - 1.0;
+    double comp = 0.0;
+    if (knee <= 0.0) {
+        if (over > 0.0) comp = slope * over;
     } else {
-        const float half = knee * 0.5f;
+        const double half = knee * 0.5;
         if (over >= half) {
             comp = slope * over;
         } else if (over > -half) {
-            const float pos = over + half;
-            comp = slope * pos * pos / (2.0f * knee);
+            const double pos = over + half;
+            comp = slope * pos * pos / (2.0 * knee);
         }
     }
     return comp;
@@ -202,7 +202,7 @@ struct XState {
 uint32_t apPair(uint32_t band, uint32_t corner) { return (band - 1) * (band - 2) / 2 + corner; }  // band >= 2, corner <= band - 2
 
 struct MbShared {
-    float bypassCoef;
+    double bypassCoef;  // double: a float 5 ms pole shifts the park instant by samples at 384 kHz (E23 G50)
     uint32_t parked;
     uint32_t n;            // band count 2..5, fixed by the snapshot
     uint32_t split;        // 0 residual mid (three bands only), 1 band-pass tree
@@ -216,7 +216,7 @@ struct MbShared {
     BqState hpL[kBands], hpR[kBands];
     float seenAttack[kBands], seenRelease[kBands];
     double attackPole[kBands], releasePole[kBands], fastPole[kBands], slowPole[kBands];
-    float gainDb[kBands];
+    double gainDb[kBands];
     std::atomic<uint32_t> grMaxBits[kBands];
     std::atomic<uint32_t> grNowBits[kBands];
     // ABI v37 (E28 S7c): solo gains and listen weights ramp over 5 ms; one lookahead ring set follows the struct.
@@ -410,7 +410,7 @@ void multibandInit(SnapHeader *h, const StageRec &r) {
     Eff e;
     decode(p, r.paramCount, e);
     S.n = e.n;
-    S.bypassCoef = static_cast<float>(std::exp(-1.0 / (rate * (5.0 / 1000.0))));
+    S.bypassCoef = std::exp(-1.0 / (rate * (5.0 / 1000.0)));
     S.parked = 1;
     for (uint32_t b = 0; b < kBands; ++b) S.soloG[b] = 1.0f;
     S.split = (e.n != 3 || (r.paramCount >= kParamsS && p[kBandSplit] > 0.5f)) ? 1u : 0u;
@@ -580,7 +580,7 @@ void runMultiband(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fram
     }
     if (enabled && S.parked != 0) {
         clearState(S);
-        for (uint32_t b = 0; b < kBands; ++b) S.gainDb[b] = 0.0f;
+        for (uint32_t b = 0; b < kBands; ++b) S.gainDb[b] = 0.0;
         S.parked = 0;
     }
     float grMax[kBands] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
@@ -692,24 +692,24 @@ void runMultiband(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fram
                 for (uint32_t b = 0; b < N; ++b) { dBandL[b] = oSlotL[b][c]; dBandR[b] = oSlotR[b][c]; }
             }
         }
-        float outL = 0.0f, outR = 0.0f;
+        double outL = 0.0, outR = 0.0;
         float lsL = 0.0f, lsR = 0.0f, wSum = 0.0f;
         bool neutral = true;
         for (uint32_t b = 0; b < N; ++b) {
-            float targetDb = 0.0f;
+            double targetDb = 0.0;
             if (enabled) {
-                const float detL = runBq(S.hp[b], S.hpL[b], bandL[b]);
-                const float detR = runBq(S.hp[b], S.hpR[b], bandR[b]);
-                float detector = std::fmax(std::fabs(detL), std::fabs(detR));
+                const double detL = runBqD(S.hp[b], S.hpL[b], static_cast<double>(bandL[b]));
+                const double detR = runBqD(S.hp[b], S.hpR[b], static_cast<double>(bandR[b]));
+                double detector = std::fmax(std::fabs(detL), std::fabs(detR));
                 if (rms[b]) {
-                    const double yy = std::fmin(detector, 1.0e6f);
+                    const double yy = std::fmin(detector, 1.0e6);
                     S.meanSq[b] = yy * yy + rmsC * (S.meanSq[b] - yy * yy);
                     if (S.meanSq[b] < 1e-30) S.meanSq[b] = 0.0;  // no denormals in silence
-                    detector = static_cast<float>(std::sqrt(std::fmax(S.meanSq[b], 0.0)));
+                    detector = std::sqrt(std::fmax(S.meanSq[b], 0.0));
                 }
                 if (!bypass[b]) {
-                    targetDb = bandTarget(linearToDb(detector), e.v[kThr][b], e.v[kRatio][b], e.v[kKnee][b]);
-                    targetDb += e.v[kMk][b];
+                    targetDb = bandTarget(linearToDb(detector), double(e.v[kThr][b]), double(e.v[kRatio][b]), double(e.v[kKnee][b]));
+                    targetDb += double(e.v[kMk][b]);
                 }
             }
             double coef;
@@ -718,23 +718,23 @@ void runMultiband(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fram
             } else if (targetDb < S.gainDb[b]) {
                 coef = S.attackPole[b];
             } else if (e.v[kAuto][b] > 0.5f) {
-                const float depth = std::fmin(std::fmax(-S.gainDb[b] / 12.0f, 0.0f), 1.0f);
+                const double depth = std::fmin(std::fmax(-S.gainDb[b] / 12.0, 0.0), 1.0);
                 coef = S.fastPole[b] + depth * (S.slowPole[b] - S.fastPole[b]);
             } else {
                 coef = S.releasePole[b];
             }
             S.gainDb[b] = smoothToward(S.gainDb[b], targetDb, coef);
-            if (nearZero(S.gainDb[b])) S.gainDb[b] = 0.0f;
+            if (nearZero(S.gainDb[b])) S.gainDb[b] = 0.0;
             else neutral = false;
-            const float gain = dbToLinear(S.gainDb[b]);
+            const double gain = dbToLinear(S.gainDb[b]);
             if (x) {
                 // Solo: a 0/1 band gain ramped over 5 ms (soloed bands sum). Exactly 1 when no band is soloed.
                 const float v = soloT[b] + rampC * (S.soloG[b] - soloT[b]);
                 S.soloG[b] = std::fabs(v - soloT[b]) < 1.0e-6f ? soloT[b] : v;
             }
             const float sg = S.soloG[b];
-            outL += dBandL[b] * gain * sg;
-            outR += dBandR[b] * gain * sg;
+            outL += double(dBandL[b]) * gain * double(sg);
+            outR += double(dBandR[b]) * gain * double(sg);
             if (listening) {
                 // Listen: the delayed band after its sidechain filter, or what the stage removed from it (dry minus wet
                 // before make-up). Ramped over 5 ms; the listened signal never carries make-up or the solo gain.
@@ -749,13 +749,13 @@ void runMultiband(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fram
                     wSum += wS;
                 }
                 if (wD != 0.0f) {
-                    const float removed = 1.0f - dbToLinear(S.gainDb[b] - mk[b]);
+                    const float removed = static_cast<float>(1.0 - dbToLinear(S.gainDb[b] - double(mk[b])));
                     lsL += wD * dBandL[b] * removed;
                     lsR += wD * dBandR[b] * removed;
                     wSum += wD;
                 }
             }
-            const float gr = std::fmax(0.0f, mk[b] - S.gainDb[b]);  // E32 S4 (R8): reduction without make-up
+            const float gr = static_cast<float>(std::fmax(0.0, double(mk[b]) - S.gainDb[b]));  // E32 S4 (R8): reduction without make-up
             grMax[b] = gr > grMax[b] ? gr : grMax[b];
         }
         // With a lookahead the stage keeps running (it is the delay) so the audio does not jump when it would park.
@@ -787,7 +787,7 @@ void runMultiband(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fram
         }
     }
     for (uint32_t b = 0; b < N; ++b) {
-        S.grNowBits[b].store(floatToBits(std::fmax(0.0f, mk[b] - S.gainDb[b])), std::memory_order_relaxed);
+        S.grNowBits[b].store(floatToBits(static_cast<float>(std::fmax(0.0, double(mk[b]) - S.gainDb[b]))), std::memory_order_relaxed);
         atomicMaxFloat(S.grMaxBits[b], grMax[b]);
     }
 }

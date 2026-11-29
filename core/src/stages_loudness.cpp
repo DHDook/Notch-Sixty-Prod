@@ -118,7 +118,6 @@ struct BqState {
     double z1, z2;
 };
 
-float smoothToward(float current, float target, float coef) { return target + coef * (current - target); }
 double smoothTowardD(double current, double target, double coef) { return target + coef * (current - target); }
 bool nearZero(double v) { return std::fabs(v) <= kParkEps; }
 Bq identityBq() { return Bq{1.0, 0.0, 0.0, 0.0, 0.0}; }
@@ -173,11 +172,6 @@ bool designBq(Kind kind, double rate, double f, double gainDb, double q, Bq &out
     return true;
 }
 
-// The kernel's coefficient_for_time_ms (clamped to 0.05 .. 5000 ms).
-float poleForMs(double rate, float ms) {
-    const float safe = std::min(std::max(ms, 0.05f), 5000.0f);
-    return static_cast<float>(std::exp(-1.0 / (rate * (double(safe) / 1000.0))));
-}
 // E7 S4: the slow smoothers (match 0.3..5 s, detectors 50..500 ms, leveler release 3 s, modulation measure 1.5 s) keep a double
 // pole and double state; a float pole at 5 s and 384 kHz is 1 - 5e-8, below its own spacing.
 double poleForMsD(double rate, float ms) {
@@ -189,6 +183,8 @@ float meanSquareLufs(double ms) {
     return static_cast<float>(-0.691 + 10.0 * std::log10(std::fmax(ms, static_cast<double>(kEpsilon))));
 }
 float dbToLinear(float db) { return std::pow(10.0f, db / 20.0f); }
+// E23 G50: the dialogue boost (a double state) converts to a linear lift in double.
+double dbToLinearD(double db) { return std::pow(10.0, db / 20.0); }
 float linearToDb(float x) { return 20.0f * std::log10(std::fmax(x, kEpsilon)); }
 float clampf(float v, float lo, float hi) { return std::fmin(std::fmax(v, lo), hi); }
 
@@ -214,7 +210,7 @@ struct LdShared {
     // leveler
     Bq bandHp, bandLp;
     double detectorPole, levAttackPole, levReleasePole, measPole;
-    float envPole, modHpPole, modLpPole;
+    double envPole, modHpPole, modLpPole;  // double (E23 G50): the voice chain and the boost decision match the double reference
     BqState hpL, hpR, lpL, lpR;
     BqState hpC, lpC;       // ABI v45: the centre's dialogue band
     double centreMs;        // ABI v45: smoothed centre power, the presence detector
@@ -222,8 +218,8 @@ struct LdShared {
     double centreRamp;  // ABI v45: 0 pair path .. 1 centre path, and its 50 ms pole
     uint32_t centreActive;  // ABI v45: the hysteretic presence flag
     double progMs, bandMs, modMs, boostDb;
-    float voiceEnv, modPrev, modHpOut, modLpOut;
-    float progDbfs, bandDbfs, gapDb, confidence;
+    double voiceEnv, modPrev, modHpOut, modLpOut;
+    double progDbfs, bandDbfs, gapDb, confidence;
     uint32_t levParked;
     // telemetry (control thread reads)
     std::atomic<uint32_t> tel[11];
@@ -269,10 +265,10 @@ void designLeveler(LdShared &S, double rate, const float *p) {
     S.detectorPole = poleForMsD(rate, p[kDetectorMs]);
     S.levAttackPole = poleForMsD(rate, p[kLevAttackMs]);
     S.levReleasePole = poleForMsD(rate, p[kLevReleaseMs]);
-    S.envPole = poleForMs(rate, p[kEnvelopeMs]);
+    S.envPole = poleForMsD(rate, p[kEnvelopeMs]);
     S.measPole = poleForMsD(rate, p[kMeasureMs]);
-    S.modHpPole = static_cast<float>(std::exp(-2.0 * kPi * double(p[kModLowHz]) / rate));
-    S.modLpPole = static_cast<float>(std::exp(-2.0 * kPi * double(p[kModHighHz]) / rate));
+    S.modHpPole = std::exp(-2.0 * kPi * double(p[kModLowHz]) / rate);
+    S.modLpPole = std::exp(-2.0 * kPi * double(p[kModHighHz]) / rate);
     for (uint32_t i = kBandLow; i <= kMeasureMs; ++i) S.seen[i] = p[i];
 }
 
@@ -331,7 +327,7 @@ void unparkContour(LdShared &S) {
 void unparkLeveler(LdShared &S) {
     clearLevelerFilters(S);
     S.progMs = S.bandMs = S.modMs = S.centreMs = 0.0;
-    S.voiceEnv = S.modPrev = S.modHpOut = S.modLpOut = 0.0f;
+    S.voiceEnv = S.modPrev = S.modHpOut = S.modLpOut = 0.0;
     S.boostDb = 0.0f;
     S.centreMix = 0.0f;
     S.centreActive = 0;
@@ -498,46 +494,46 @@ void levelerSample(LdShared &S, const float *p, float *left, float *right, const
         dialR = runBq(S.bandHp, S.hpR, dryR);
         dialR = runBq(S.bandLp, S.lpR, dialR);
     }
-    const float programPower = 0.5f * (dryL * dryL + dryR * dryR);
-    const float dialoguePower = 0.5f * (dialL * dialL + dialR * dialR);
+    const double programPower = 0.5 * (double(dryL) * dryL + double(dryR) * dryR);
+    const double dialoguePower = 0.5 * (double(dialL) * dialL + double(dialR) * dialR);
     S.progMs = smoothTowardD(S.progMs, programPower, S.detectorPole);
     S.bandMs = smoothTowardD(S.bandMs, dialoguePower, S.detectorPole);
-    S.progDbfs = 10.0f * std::log10(std::fmax(S.progMs, kEpsilon));
-    S.bandDbfs = 10.0f * std::log10(std::fmax(S.bandMs, kEpsilon));
+    S.progDbfs = 10.0 * std::log10(std::fmax(S.progMs, double(kEpsilon)));
+    S.bandDbfs = 10.0 * std::log10(std::fmax(S.bandMs, double(kEpsilon)));
     S.gapDb = S.progDbfs - S.bandDbfs;
-    const float envInput = std::sqrt(std::fmax(dialoguePower, 0.0f));
-    S.voiceEnv = smoothToward(S.voiceEnv, envInput, S.envPole);
-    const float modHp = S.voiceEnv - S.modPrev + S.modHpPole * S.modHpOut;
+    const double envInput = std::sqrt(std::fmax(dialoguePower, 0.0));
+    S.voiceEnv = smoothTowardD(S.voiceEnv, envInput, S.envPole);
+    const double modHp = S.voiceEnv - S.modPrev + S.modHpPole * S.modHpOut;
     S.modPrev = S.voiceEnv;
     S.modHpOut = modHp;
-    const float modLp = (1.0f - S.modLpPole) * modHp + S.modLpPole * S.modLpOut;
+    const double modLp = (1.0 - S.modLpPole) * modHp + S.modLpPole * S.modLpOut;
     S.modLpOut = modLp;
-    const float modPower = modLp * modLp;
+    const double modPower = modLp * modLp;
     S.modMs = smoothTowardD(S.modMs, modPower, S.measPole);
-    const float modIndex = std::sqrt(std::fmax(S.modMs, 0.0f)) / std::fmax(S.voiceEnv, 1.0e-6f);
-    float mapped = (modIndex - p[kConfFloor]) / std::fmax(p[kConfCeil] - p[kConfFloor], 1.0e-6f);
-    mapped = clampf(mapped, 0.0f, 1.0f);
-    S.confidence = p[kVoiceGate] > 0.5f ? p[kMinConf] + (1.0f - p[kMinConf]) * mapped : 1.0f;
-    float targetBoost = 0.0f;
-    if (enabled && S.progDbfs >= p[kProgramGate]) {
-        const float excess = std::fmax(0.0f, S.gapDb - p[kTargetGap]);
-        const float fraction = p[kBoostRatio] > 1.0f ? (1.0f - 1.0f / p[kBoostRatio]) : 0.0f;
-        targetBoost = std::fmin(p[kLevMaxBoost], excess * fraction) * S.confidence;
+    const double modIndex = std::sqrt(std::fmax(S.modMs, 0.0)) / std::fmax(S.voiceEnv, 1.0e-6);
+    double mapped = (modIndex - double(p[kConfFloor])) / std::fmax(double(p[kConfCeil]) - double(p[kConfFloor]), 1.0e-6);
+    mapped = std::fmin(std::fmax(mapped, 0.0), 1.0);
+    S.confidence = p[kVoiceGate] > 0.5f ? double(p[kMinConf]) + (1.0 - double(p[kMinConf])) * mapped : 1.0;
+    double targetBoost = 0.0;
+    if (enabled && S.progDbfs >= double(p[kProgramGate])) {
+        const double excess = std::fmax(0.0, S.gapDb - double(p[kTargetGap]));
+        const double fraction = p[kBoostRatio] > 1.0f ? (1.0 - 1.0 / double(p[kBoostRatio])) : 0.0;
+        targetBoost = std::fmin(double(p[kLevMaxBoost]), excess * fraction) * S.confidence;
     }
     const double coef = !enabled ? S.bypassCoef : (targetBoost > S.boostDb ? S.levAttackPole : S.levReleasePole);
     S.boostDb = smoothTowardD(S.boostDb, targetBoost, coef);
     if (!enabled && nearZero(S.boostDb)) {
-        S.boostDb = 0.0f;
+        S.boostDb = 0.0;
         S.progMs = S.bandMs = S.modMs = 0.0;
-        S.voiceEnv = S.modPrev = S.modHpOut = S.modLpOut = 0.0f;
-        S.progDbfs = S.bandDbfs = S.gapDb = S.confidence = 0.0f;
+        S.voiceEnv = S.modPrev = S.modHpOut = S.modLpOut = 0.0;
+        S.progDbfs = S.bandDbfs = S.gapDb = S.confidence = 0.0;
         clearLevelerFilters(S);
         S.levParked = 1;
         return;
     }
-    const float bandGain = dbToLinear(S.boostDb);
-    *left = dryL + dialL * (bandGain - 1.0f);
-    *right = dryR + dialR * (bandGain - 1.0f);
+    const double lift = dbToLinearD(S.boostDb) - 1.0;
+    *left = static_cast<float>(double(dryL) + double(dialL) * lift);
+    *right = static_cast<float>(double(dryR) + double(dialR) * lift);
 }
 
 // ABI v45 (E33 S13): the leveler with a centre lane. The detector hears the pair's programme and dialogue band blended
@@ -562,58 +558,59 @@ void levelerSampleCentre(LdShared &S, const float *p, float *left, float *right,
     float dialC = runBq(S.bandHp, S.hpC, dryC);
     dialC = runBq(S.bandLp, S.lpC, dialC);
     S.centreMs = smoothTowardD(S.centreMs, static_cast<double>(dryC) * dryC, S.detectorPole);
-    const float centreDb = 10.0f * std::log10(std::fmax(static_cast<float>(S.centreMs), kEpsilon));
-    if (S.centreActive == 0 && centreDb >= p[kProgramGate]) S.centreActive = 1;
-    else if (S.centreActive != 0 && centreDb < p[kProgramGate] - kCentreHystDb) S.centreActive = 0;
+    const double centreDb = 10.0 * std::log10(std::fmax(S.centreMs, double(kEpsilon)));
+    if (S.centreActive == 0 && centreDb >= double(p[kProgramGate])) S.centreActive = 1;
+    else if (S.centreActive != 0 && centreDb < double(p[kProgramGate]) - double(kCentreHystDb)) S.centreActive = 0;
     const float target = S.centreActive != 0 ? 1.0f : 0.0f;
     S.centreMix = smoothTowardD(S.centreMix, target, S.centreRamp);
     if (std::fabs(S.centreMix - target) < 1.0e-9) S.centreMix = target;
-    const float w = static_cast<float>(S.centreMix);
-    const float pairProgram = 0.5f * (dryL * dryL + dryR * dryR);
-    const float pairBand = 0.5f * (dialL * dialL + dialR * dialR);
-    const float programPower = pairProgram + w * (dryC * dryC - pairProgram);
-    const float dialoguePower = pairBand + w * (dialC * dialC - pairBand);
+    const double wd0 = S.centreMix;
+    const double pairProgram = 0.5 * (double(dryL) * dryL + double(dryR) * dryR);
+    const double pairBand = 0.5 * (double(dialL) * dialL + double(dialR) * dialR);
+    const double programPower = pairProgram + wd0 * (double(dryC) * dryC - pairProgram);
+    const double dialoguePower = pairBand + wd0 * (double(dialC) * dialC - pairBand);
     S.progMs = smoothTowardD(S.progMs, programPower, S.detectorPole);
     S.bandMs = smoothTowardD(S.bandMs, dialoguePower, S.detectorPole);
-    S.progDbfs = 10.0f * std::log10(std::fmax(S.progMs, kEpsilon));
-    S.bandDbfs = 10.0f * std::log10(std::fmax(S.bandMs, kEpsilon));
+    S.progDbfs = 10.0 * std::log10(std::fmax(S.progMs, double(kEpsilon)));
+    S.bandDbfs = 10.0 * std::log10(std::fmax(S.bandMs, double(kEpsilon)));
     S.gapDb = S.progDbfs - S.bandDbfs;
-    const float envInput = std::sqrt(std::fmax(dialoguePower, 0.0f));
-    S.voiceEnv = smoothToward(S.voiceEnv, envInput, S.envPole);
-    const float modHp = S.voiceEnv - S.modPrev + S.modHpPole * S.modHpOut;
+    const double envInput = std::sqrt(std::fmax(dialoguePower, 0.0));
+    S.voiceEnv = smoothTowardD(S.voiceEnv, envInput, S.envPole);
+    const double modHp = S.voiceEnv - S.modPrev + S.modHpPole * S.modHpOut;
     S.modPrev = S.voiceEnv;
     S.modHpOut = modHp;
-    const float modLp = (1.0f - S.modLpPole) * modHp + S.modLpPole * S.modLpOut;
+    const double modLp = (1.0 - S.modLpPole) * modHp + S.modLpPole * S.modLpOut;
     S.modLpOut = modLp;
-    const float modPower = modLp * modLp;
+    const double modPower = modLp * modLp;
     S.modMs = smoothTowardD(S.modMs, modPower, S.measPole);
-    const float modIndex = std::sqrt(std::fmax(S.modMs, 0.0f)) / std::fmax(S.voiceEnv, 1.0e-6f);
-    float mapped = (modIndex - p[kConfFloor]) / std::fmax(p[kConfCeil] - p[kConfFloor], 1.0e-6f);
-    mapped = clampf(mapped, 0.0f, 1.0f);
-    S.confidence = p[kVoiceGate] > 0.5f ? p[kMinConf] + (1.0f - p[kMinConf]) * mapped : 1.0f;
-    float targetBoost = 0.0f;
-    if (enabled && S.progDbfs >= p[kProgramGate]) {
-        const float excess = std::fmax(0.0f, S.gapDb - p[kTargetGap]);
-        const float fraction = p[kBoostRatio] > 1.0f ? (1.0f - 1.0f / p[kBoostRatio]) : 0.0f;
-        targetBoost = std::fmin(p[kLevMaxBoost], excess * fraction) * S.confidence;
+    const double modIndex = std::sqrt(std::fmax(S.modMs, 0.0)) / std::fmax(S.voiceEnv, 1.0e-6);
+    double mapped = (modIndex - double(p[kConfFloor])) / std::fmax(double(p[kConfCeil]) - double(p[kConfFloor]), 1.0e-6);
+    mapped = std::fmin(std::fmax(mapped, 0.0), 1.0);
+    S.confidence = p[kVoiceGate] > 0.5f ? double(p[kMinConf]) + (1.0 - double(p[kMinConf])) * mapped : 1.0;
+    double targetBoost = 0.0;
+    if (enabled && S.progDbfs >= double(p[kProgramGate])) {
+        const double excess = std::fmax(0.0, S.gapDb - double(p[kTargetGap]));
+        const double fraction = p[kBoostRatio] > 1.0f ? (1.0 - 1.0 / double(p[kBoostRatio])) : 0.0;
+        targetBoost = std::fmin(double(p[kLevMaxBoost]), excess * fraction) * S.confidence;
     }
     const double coef = !enabled ? S.bypassCoef : (targetBoost > S.boostDb ? S.levAttackPole : S.levReleasePole);
     S.boostDb = smoothTowardD(S.boostDb, targetBoost, coef);
     if (!enabled && nearZero(S.boostDb)) {
-        S.boostDb = 0.0f;
+        S.boostDb = 0.0;
         S.progMs = S.bandMs = S.modMs = S.centreMs = 0.0;
-        S.voiceEnv = S.modPrev = S.modHpOut = S.modLpOut = 0.0f;
-        S.progDbfs = S.bandDbfs = S.gapDb = S.confidence = 0.0f;
+        S.voiceEnv = S.modPrev = S.modHpOut = S.modLpOut = 0.0;
+        S.progDbfs = S.bandDbfs = S.gapDb = S.confidence = 0.0;
         S.centreMix = 0.0f;
         S.centreActive = 0;
         clearLevelerFilters(S);
         S.levParked = 1;
         return;
     }
-    const float lift = dbToLinear(S.boostDb) - 1.0f;
-    *left = dryL + dialL * (lift * (1.0f - w));
-    *right = dryR + dialR * (lift * (1.0f - w));
-    *centre = dryC + dialC * (lift * w);
+    const double lift = dbToLinearD(S.boostDb) - 1.0;
+    const double wd = wd0;
+    *left = static_cast<float>(double(dryL) + double(dialL) * (lift * (1.0 - wd)));
+    *right = static_cast<float>(double(dryR) + double(dialR) * (lift * (1.0 - wd)));
+    *centre = static_cast<float>(double(dryC) + double(dialC) * (lift * wd));
 }
 
 float getParam(const float *params, uint32_t idx, uint32_t changed, float value) { return idx == changed ? value : params[idx]; }

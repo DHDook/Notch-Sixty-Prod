@@ -397,6 +397,20 @@ final class UnifiedGraphProgramDSPTests: XCTestCase {
         }
     }
 
+    /// E23 K3 (G51): a lane delay beyond the graph's delay capacity is refused by name.
+    func testLaneDelayOverTheCapacityIsRefusedByName() throws {
+        for rate in [48_000.0, 384_000.0] {
+            let layout = OutputProgramLayout.fiveOne
+            let s = try shape(layout)
+            var candidate = try config(rate: rate, layout: layout, dsp: nil).makeSpec()
+            var dsp = UnifiedGraphProgramDSP(stereo: stereo(rate: rate), shape: s, eqMode: .linked)
+            dsp.laneDelayFrames = [0: N60_GRAPH_MAX_DELAY_FRAMES + 1]
+            XCTAssertThrowsError(try dsp.apply(to: &candidate)) {
+                XCTAssertEqual($0 as? UnifiedGraphFallbackReason, .latencyAlignment, "rate \(rate)")
+            }
+        }
+    }
+
     func testStageBudgetRejectionKeepsTheRunningGraph() throws {
         for rate in [44_100.0, 96_000.0, 384_000.0] {
             let layout = OutputProgramLayout.sevenOneFour

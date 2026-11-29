@@ -146,11 +146,8 @@ int main(void) {
                    20 * log10(peak + 1e-30), 20 * log10(rms + 1e-30), rb.grNowDb[0], rb.grNowDb[1], rb.grNowDb[2],
                    refGr[0], refGr[1], refGr[2]);
             if (!(moved > 1e-3)) { fprintf(stderr, "FAIL stage did not change the signal\n"); failures++; }
-            /* G8 residual (E23 Gaps G-K2b-1): the core keeps band samples, detector log10 and gain pow in float, so at the
-             * 60 Hz corner (cfg 4) and from 176.4 kHz the output is within -95 dBFS peak and -110 dBFS RMS of the double
-             * reference rather than the -120/-130 target the other cases meet. The gain reduction matches to 0.01 dB everywhere. */
-            const int loose = m == 4 || rate >= 176400;
-            const double peakLimit = loose ? -95.0 : -120.0, rmsLimit = loose ? -110.0 : -130.0;
+            /* E23 G50: the detector, gain law and gain are double in the core, so every case meets the -120/-130 target. */
+            const double peakLimit = -120.0, rmsLimit = -130.0;
             if (!(20 * log10(peak + 1e-30) < peakLimit)) { fprintf(stderr, "FAIL peak\n"); failures++; }
             if (!(20 * log10(rms + 1e-30) < rmsLimit)) { fprintf(stderr, "FAIL rms\n"); failures++; }
             if (!(grDiff < 0.01)) { fprintf(stderr, "FAIL gain reduction\n"); failures++; }

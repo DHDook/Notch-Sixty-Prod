@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "N60LiveNChannelRenderCore.h"
+#include "N60LiveNChannelRenderGraph.h"
 #include "N60MIMOTreatmentTransition.h"
 
 #ifdef __cplusplus

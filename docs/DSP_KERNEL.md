@@ -114,13 +114,11 @@ the sanitize and miss counters stay at zero.
 
 `N60RenderKernelReset` clears counters only. Stateful stages reset when their snapshot is rebuilt.
 
-## N-channel render core
+## N-channel render graph (types only)
 
-`N60LiveNChannelRenderCore.h` processes program layouts of up to 32 channels
-(`N60ProgramLayout.h`) to up to 40 physical channels. Per frame: optional program FIR, then the lane
-engine (`N60ProgramLaneEngine.h`, per-lane EQ and delay compensation to a common latency), then
-optional multichannel bass management, then the output map. It is a separate path from the stereo
-kernel; `ARCHITECTURE.md` explains how one is chosen.
+`N60LiveNChannelRenderGraph.h` holds the N-channel output map and render-graph state types (up to 32 program
+channels to up to 40 physical channels). The legacy N-channel render core that processed frames was deleted in
+E23 K3; every layout renders through the unified graph in `libn60core`.
 
 ## Where it goes next
 

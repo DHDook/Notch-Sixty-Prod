@@ -136,6 +136,27 @@ final class E23FallbackAuditTests: XCTestCase {
         XCTAssertEqual(reason { $0.protection.limiterEnabled = true; $0.protection.limiterCeilingLinear = 4 }, .protectionCeilingOutOfRange)
     }
 
+    // MARK: E23 K3 (G51): the remaining per-reason witnesses
+    //
+    // `headphoneDSP`: `UnifiedGraphBinauralTests` and `LiveHeadphoneProfileTests`. `stageBudget`:
+    // `UnifiedGraphProgramDSPTests.testStageBudgetRejectionKeepsTheRunningGraph`. `alignmentInvalid`:
+    // `UnifiedGraphEngineTests.testOutOfRangeAlignmentIsRefusedBeforeTheGraph`. `latencyAlignment`:
+    // `UnifiedGraphProgramDSPTests.testLaneDelayOverTheCapacityIsRefusedByName`. `stageParametersUnreadable` is the defensive
+    // result after the eligibility check has accepted every parameter list, so no product input reaches it.
+
+    /// An enabled convolver whose taps the control plane no longer holds is refused by name, never rendered without them.
+    func testConvolutionProgramUnavailableRefusesByName() {
+        var snapshot = N60DSPGraphSnapshotMakeUnity(48_000)
+        snapshot.convolution.enabled = true
+        snapshot.convolution.programGeneration = 7
+        snapshot.convolution.tapCount = 64
+        snapshot.convolution.engineLatencyFrames = 256
+        let result = UnifiedGraphTranslator.stereoEligibility(
+            snapshot: &snapshot, sampleRate: 48_000, programs: { _, _ in nil })
+        guard case .failure(let reason) = result else { return XCTFail("a missing convolver program must refuse") }
+        XCTAssertEqual(reason, .convolutionProgramUnavailable)
+    }
+
     /// Every snapshot eligibility code maps to its own named reason; an unknown code is the retired kernel-stage name.
     func testSnapshotEligibilityCodesMapToNamedReasons() {
         let expected: [(N60UnifiedGraphUnsupportedReason, UnifiedGraphFallbackReason)] = [
