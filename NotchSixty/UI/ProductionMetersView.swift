@@ -427,7 +427,7 @@ struct ProductionMetersView: View {
                 metricCard(
                     title: "Realtime Health",
                     value: transport.renderFailures == 0 && transport.outputWriteFailures == 0 ? "Clean" : "Attention",
-                    detail: "\(transport.renderFailures) render · \(transport.outputWriteFailures) output failures"
+                    detail: "\(transport.renderFailures) render · \(transport.outputWriteFailures) output failures · \(transport.hostDeadline.summary)"
                 )
             }
 
