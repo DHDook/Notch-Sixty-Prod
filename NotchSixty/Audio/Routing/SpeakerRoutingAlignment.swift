@@ -109,6 +109,8 @@ struct SpeakerRoutingAlignmentPlan: Equatable, Sendable {
 
 struct SpeakerRoutingAlignmentPlanner: Sendable {
     static let maximumDelayMilliseconds = 50.0
+    /// The core's default delay search limit (`n60_xover_align_params.max_delay_seconds` 0 means 5 ms).
+    static let searchLimitSeconds = 0.005
     static let minimumSNRDB = 20.0
     static let trimRangeDB = -60.0...24.0
 
@@ -163,7 +165,9 @@ struct SpeakerRoutingAlignmentPlanner: Sendable {
         let then = provenance.way
         guard then.delayMilliseconds == way.delayMilliseconds, then.trimDB == way.trimDB,
               then.polarityInverted == way.polarityInverted, then.highPass == way.highPass, then.lowPass == way.lowPass,
-              then.eq == way.eq, then.realisation == way.realisation else {
+              then.eq == way.eq, then.realisation == way.realisation,
+              then.linkwitz == way.linkwitz, then.linearisation == way.linearisation,
+              then.importedFIR == way.importedFIR else {
             throw SpeakerRoutingAlignmentRefusal.staleCapture(name)
         }
         let quality = capture.quality
@@ -252,6 +256,15 @@ struct SpeakerRoutingAlignmentPlanner: Sendable {
             if suggestion.trimClamped {
                 warnings.append("\(upperName) differs from \(lowerName) by more than the level limit; check its sensitivity or amplifier gain.")
             }
+            // G24: a delay on the search limit means the true offset may lie beyond it, so the suggestion is a floor.
+            let appliedDelay = max(suggestion.delayLowerSeconds, suggestion.delayUpperSeconds)
+            if appliedDelay >= Self.searchLimitSeconds * 0.98 {
+                warnings.append("The delay between \(lowerName) and \(upperName) reached the \(Int(Self.searchLimitSeconds * 1_000)) ms search limit, so the real offset may be larger. Check the driver positions and the measurement distance, then measure again.")
+            }
+            // G24: ways on different devices are timed from separate captures; the arrival accuracy across clocks is unmeasured.
+            if ways[k - 1].endpoint.deviceUID != ways[k].endpoint.deviceUID {
+                warnings.append("\(lowerName) and \(upperName) play from different devices, so their relative timing depends on both clocks. Verify the sum after accepting.")
+            }
             if suggestion.notchAfterDB > 3 {
                 warnings.append("A cancellation of \(String(format: "%.1f", suggestion.notchAfterDB)) dB remains near \(Int(cornerHz.rounded())) Hz after alignment; the drivers may be too far apart in distance or the crossover slopes too different.")
             }
@@ -308,7 +321,8 @@ struct SpeakerRoutingAlignmentPlanner: Sendable {
 
     /// The installed filters of the two ways summed with the polarity the pair needs (inverted for Linkwitz-Riley
     /// orders 2 and 6), level-matched to the prediction over the octave around the corner (one scalar, so only shape
-    /// is compared). Filters only: driver EQ and FIR realisation are not in the target.
+    /// is compared). Filters, driver EQ, Linkwitz transform and an imported FIR; a linearisation is a correction of the measured
+    /// driver, which the measurement already carries, so it is not in the electrical target (its change makes a capture stale).
     static func electricalTarget(
         lower: RoutedWay, upper: RoutedWay, sampleRate: Double, grid: [Double], predictedDB: [Double], cornerHz: Double
     ) -> (curve: [Double], maxDeviation: Double) {
@@ -318,6 +332,19 @@ struct SpeakerRoutingAlignmentPlanner: Sendable {
                let r = try? c.response(atHz: hz) { (re, im) = (r.re * re - r.im * im, r.re * im + r.im * re) }
             if let lp = way.lowPass, let c = try? CrossoverCore.design(lp, highPass: false, sampleRate: sampleRate),
                let r = try? c.response(atHz: hz) { (re, im) = (r.re * re - r.im * im, r.re * im + r.im * re) }
+            // G23: the electrical target is what the way's electronics do, so driver EQ, the Linkwitz transform and an
+            // imported FIR (delay removed) are part of it.
+            for section in way.eq {
+                let r = SpeakerRoutingEditorModel.eqSectionResponse(section, sampleRate: sampleRate, atHz: hz)
+                (re, im) = (re * r.re - im * r.im, re * r.im + im * r.re)
+            }
+            if let lt = way.linkwitz, let r = SpeakerRoutingEditorModel.linkwitzResponse(lt, sampleRate: sampleRate, atHz: hz) {
+                (re, im) = (re * r.re - im * r.im, re * r.im + im * r.re)
+            }
+            if let fir = way.importedFIR, fir.problem(graphRate: sampleRate) == nil {
+                let r = fir.response(atHz: hz)
+                (re, im) = (re * r.re - im * r.im, re * r.im + im * r.re)
+            }
             return (re, im)
         }
         var sign = 1.0

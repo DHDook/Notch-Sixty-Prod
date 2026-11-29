@@ -246,6 +246,73 @@ final class SpeakerRoutingAlignmentTests: XCTestCase {
         if case .notMeasured? = refusal([try sessions()[0]]) {} else { XCTFail("missing way") }
     }
 
+    // MARK: G23, G24: stale captures, the electrical target, the search limit and cross-device timing
+
+    func testACaptureIsStaleWhenLinkwitzFIROrEQChanged() throws {
+        let m = twoWayModel()
+        for way in m.configuration.speakers[0].ways {
+            m.editWay(way.id, speaker: m.configuration.speakers[0].id) { $0.limiter = RoutingLimiter() }
+        }
+        let speaker = m.configuration.speakers[0]
+        let ways = SpeakerRoutingAlignmentPlanner.orderedWays(speaker)
+        let planner = SpeakerRoutingAlignmentPlanner()
+        func plans(_ change: (inout RoutedWay) -> Void) throws -> Bool {
+            var stored = ways[1]
+            change(&stored)
+            let sessions = [
+                try labSession(for: ways[0], speakerID: speaker.id, rate: 48_000, arrival: 0.002, levelDB: 0),
+                try labSession(for: ways[1], speakerID: speaker.id, rate: 48_000, arrival: 0.0023, levelDB: -3, storedWay: stored),
+            ]
+            do { _ = try planner.plan(speaker: speaker, sessions: sessions); return true } catch SpeakerRoutingAlignmentRefusal.staleCapture { return false }
+        }
+        XCTAssertTrue(try plans { _ in }, "an unchanged way plans")
+        XCTAssertFalse(try plans { $0.linkwitz = RoutingLinkwitz() }, "Linkwitz")
+        XCTAssertFalse(try plans { $0.eq = [RoutingEQSection(type: 0, frequencyHz: 3_000, gainDB: 2, q: 1)] }, "EQ")
+        XCTAssertFalse(try plans {
+            var taps = [Float](repeating: 0, count: 8); taps[0] = 1
+            $0.importedFIR = RoutingImportedFIR(name: "f", sampleRate: 48_000, taps: taps, gridDB: [])
+        }, "FIR")
+    }
+
+    func testElectricalTargetIncludesDriverEQLinkwitzAndFIR() throws {
+        let m = twoWayModel()
+        let ways = SpeakerRoutingAlignmentPlanner.orderedWays(m.configuration.speakers[0])
+        let grid = (0..<64).map { 200 * pow(10.0, Double($0) / 63) }
+        let flat = [Double](repeating: 0, count: grid.count)
+        func target(_ lower: RoutedWay, _ upper: RoutedWay) -> [Double] {
+            SpeakerRoutingAlignmentPlanner.electricalTarget(
+                lower: lower, upper: upper, sampleRate: 48_000, grid: grid, predictedDB: flat, cornerHz: 2_000).curve
+        }
+        let base = target(ways[0], ways[1])
+        var eq = ways[1]; eq.eq = [RoutingEQSection(type: 0, frequencyHz: 6_000, gainDB: 6, q: 2)]
+        XCTAssertNotEqual(target(ways[0], eq), base, "driver EQ shapes the target")
+        var lt = ways[0]; lt.linkwitz = RoutingLinkwitz(f0Hz: 800, q0: 0.9, fpHz: 400, qp: 0.5)
+        XCTAssertNotEqual(target(lt, ways[1]), base, "the Linkwitz transform shapes the target")
+        var comb = [Float](repeating: 0, count: 64); comb[0] = 1; comb[5] = 0.5
+        var fir = ways[1]; fir.importedFIR = RoutingImportedFIR(name: "c", sampleRate: 48_000, taps: comb, gridDB: [])
+        XCTAssertNotEqual(target(ways[0], fir), base, "an imported FIR shapes the target")
+    }
+
+    func testDelayOnTheSearchLimitAndWaysOnTwoDevicesAreWarnedAbout() throws {
+        let m = twoWayModel()
+        let speaker = m.configuration.speakers[0]
+        let ways = SpeakerRoutingAlignmentPlanner.orderedWays(speaker)
+        let planner = SpeakerRoutingAlignmentPlanner()
+        let low = try measured(ways[0], rate: 48_000, arrival: 0.002)
+        let far = try measured(ways[1], rate: 48_000, arrival: 0.00695)
+        let limited = try planner.plan(speaker: speaker, measurements: [ways[0].id: low, ways[1].id: far])
+        XCTAssertTrue(limited.warnings.contains { $0.contains("search limit") }, "\(limited.warnings)")
+        let near = try measured(ways[1], rate: 48_000, arrival: 0.0023)
+        let ok = try planner.plan(speaker: speaker, measurements: [ways[0].id: low, ways[1].id: near])
+        XCTAssertFalse(ok.warnings.contains { $0.contains("search limit") || $0.contains("different devices") }, "\(ok.warnings)")
+        var split = speaker
+        if let index = split.ways.firstIndex(where: { $0.id == ways[1].id }) {
+            split.ways[index].endpoint = PhysicalOutputEndpoint(deviceUID: "other", channelIndex: 0)
+        }
+        let two = try planner.plan(speaker: split, measurements: [ways[0].id: low, ways[1].id: near])
+        XCTAssertTrue(two.warnings.contains { $0.contains("different devices") }, "\(two.warnings)")
+    }
+
     // MARK: Layout
 
     func testCardFitsBothScreenSizes() throws {

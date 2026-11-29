@@ -96,6 +96,17 @@ if selected e29_roommodel_interp_reference; then
     echo "::endgroup::"
 fi
 
+# E8 S16 part 5 (G17): THERMAL_LIMIT settled level and low-tone gain ripple against the one-pole mean-square model at the eight rates.
+if selected e8_thermal_limit_reference; then
+    echo "::group::e8_thermal_limit_reference"
+    if python3 ci/acoustic_reference_lab/e8_thermal_limit_reference.py; then
+        passed+=(e8_thermal_limit_reference)
+    else
+        failed+=(e8_thermal_limit_reference)
+    fi
+    echo "::endgroup::"
+fi
+
 # E33 S20 part 3 (G77): per-speaker-group EQ on a 5.1 session in linear phase, against an RBJ model at the eight rates.
 if selected e33_eq_groups_reference; then
     echo "::group::e33_eq_groups_reference"

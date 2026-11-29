@@ -45,6 +45,27 @@ struct RoutingImportedFIR: Codable, Equatable, Sendable {
         return nil
     }
 
+    /// E8 S16 (G29): the complex response at `hz` with the declared group delay removed (the graph pads every other output
+    /// by that delay, so it is the shape the speaker sums with). Direct evaluation in double precision with a rotating
+    /// phasor; 32,768 taps cost about a millisecond a point, so callers cache it (`SpeakerRoutingEditorModel`).
+    func response(atHz hz: Double) -> (re: Double, im: Double) {
+        guard hz > 0, sampleRate > 0, !taps.isEmpty else { return (1, 0) }
+        let w = 2 * Double.pi * hz / sampleRate
+        let peak = Double(groupDelayFrames)
+        let stepRe = cos(w), stepIm = -sin(w)           // e^{-jw} per tap
+        var rotRe = 1.0, rotIm = 0.0
+        var re = 0.0, im = 0.0
+        for tap in taps {
+            let t = Double(tap)
+            re += t * rotRe
+            im += t * rotIm
+            (rotRe, rotIm) = (rotRe * stepRe - rotIm * stepIm, rotRe * stepIm + rotIm * stepRe)
+        }
+        // e^{+jw peak}: take the declared delay out.
+        let aRe = cos(w * peak), aIm = sin(w * peak)
+        return (re * aRe - im * aIm, re * aIm + im * aRe)
+    }
+
     /// The boost guard's value at grid point `index` of `count` (the peak when the grid is not the stored one).
     func guardDB(index: Int, count: Int) -> Double {
         gridDB.count == count && gridDB.indices.contains(index) ? Double(gridDB[index]) : peakGainDB

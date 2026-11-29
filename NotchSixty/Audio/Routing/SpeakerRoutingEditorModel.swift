@@ -381,9 +381,9 @@ final class SpeakerRoutingEditorModel: ObservableObject {
 
     // MARK: Clock check (E8 S16, G10)
 
-    /// Clock warnings the user has acknowledged, keyed by speaker and device set. Session-only (not stored in the
-    /// profile): a changed device set is a new key, so it asks again.
-    private var acknowledgedClockKeys: Set<String> = []
+    /// Clock warnings the user has acknowledged, keyed by speaker and device set. Stored with the routing (G27, so a
+    /// reopened profile does not ask again): a changed device set is a new key, so it asks again.
+    private var acknowledgedClockKeys: Set<String> { Set(configuration.acknowledgedClockKeys) }
 
     private static func clockKey(speaker: String, devices: [String]) -> String { speaker + "|" + devices.joined(separator: ",") }
 
@@ -399,10 +399,15 @@ final class SpeakerRoutingEditorModel: ObservableObject {
 
     /// Records that the user has read the clock warning for every speaker that spans devices now.
     func acknowledgeClockWarnings() {
+        var keys = acknowledgedClockKeys
         for case .speakerAcrossDevices(let speaker, let devices) in validation.warnings {
-            acknowledgedClockKeys.insert(Self.clockKey(speaker: speaker, devices: devices))
+            keys.insert(Self.clockKey(speaker: speaker, devices: devices))
         }
-        objectWillChange.send()
+        guard keys != acknowledgedClockKeys else { return }
+        var next = configuration
+        next.acknowledgedClockKeys = keys.sorted()
+        configuration = next
+        onCommit?(next)
     }
 
     static func describe(_ error: SpeakerRoutingError) -> String {
@@ -480,8 +485,8 @@ final class SpeakerRoutingEditorModel: ObservableObject {
 
     // MARK: Plots
 
-    /// Complex response of one way (crossover filters, trim and polarity) at `hz`. Driver EQ is not included, so
-    /// the plot is the crossover prediction.
+    /// Complex response of one way (crossover filters, driver EQ, Linkwitz transform, imported FIR, trim and polarity)
+    /// at `hz`. A FIR is skipped in low-latency mode, as it is in the played graph.
     func wayResponse(_ way: RoutedWay, atHz hz: Double) -> (re: Double, im: Double)? {
         var re = 1.0, im = 0.0
         do {
@@ -504,13 +509,33 @@ final class SpeakerRoutingEditorModel: ObservableObject {
         if let lt = way.linkwitz, let r = Self.linkwitzResponse(lt, sampleRate: context.sampleRate, atHz: hz) {
             (re, im) = (re * r.re - im * r.im, re * r.im + im * r.re)
         }
+        // G29: an imported FIR plays unless low-latency mode skips it; its response is cached per way and frequency.
+        if let fir = way.importedFIR, !context.lowLatency, fir.problem(graphRate: context.sampleRate) == nil {
+            let r = firResponse(fir, wayID: way.id, atHz: hz)
+            (re, im) = (re * r.re - im * r.im, re * r.im + im * r.re)
+        }
         let gain = pow(10, way.trimDB / 20) * (way.polarityInverted ? -1 : 1)
         return (re * gain, im * gain)
     }
 
+    /// Cached imported-FIR responses (G29), per way. An entry holds the file it was computed from and is dropped when the
+    /// way's file differs (array equality is a pointer check while the taps share storage). Bounded, so a long session
+    /// never grows it without limit.
+    private var firCache: [UUID: (fir: RoutingImportedFIR, values: [Double: (re: Double, im: Double)])] = [:]
+
+    private func firResponse(_ fir: RoutingImportedFIR, wayID: UUID, atHz hz: Double) -> (re: Double, im: Double) {
+        var entry = firCache[wayID]
+        if entry?.fir != fir || (entry?.values.count ?? 0) > 4_096 { entry = (fir, [:]) }
+        if let hit = entry?.values[hz] { firCache[wayID] = entry; return hit }
+        let value = fir.response(atHz: hz)
+        entry?.values[hz] = value
+        firCache[wayID] = entry
+        return value
+    }
+
     /// Complex response of one driver EQ section at `hz`, from the core's double-precision design (the one the engine
     /// uses); a section the design cannot make counts as unity.
-    static func eqSectionResponse(_ section: RoutingEQSection, sampleRate: Double, atHz hz: Double) -> (re: Double, im: Double) {
+    nonisolated static func eqSectionResponse(_ section: RoutingEQSection, sampleRate: Double, atHz hz: Double) -> (re: Double, im: Double) {
         guard (0...8).contains(section.type) else { return (1, 0) }
         let type = N60BiquadFilterType(rawValue: UInt32(section.type))
         var c = [Double](repeating: 0, count: 5)
@@ -523,7 +548,7 @@ final class SpeakerRoutingEditorModel: ObservableObject {
     }
 
     /// Complex response of a Linkwitz transform at `hz`, from the core's deviation-form design.
-    static func linkwitzResponse(_ lt: RoutingLinkwitz, sampleRate: Double, atHz hz: Double) -> (re: Double, im: Double)? {
+    nonisolated static func linkwitzResponse(_ lt: RoutingLinkwitz, sampleRate: Double, atHz hz: Double) -> (re: Double, im: Double)? {
         var v = [Double](repeating: 0, count: 5)
         guard lt.isValid(sampleRate: sampleRate), hz > 0, hz < sampleRate / 2,
               N60BiquadDesignLinkwitzTransformDeviation(sampleRate, lt.f0Hz, lt.q0, lt.fpHz, lt.qp, &v) else { return nil }
