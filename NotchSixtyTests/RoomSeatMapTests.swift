@@ -154,8 +154,8 @@ final class RoomSeatMapTests: XCTestCase {
         for k in RoomPointKind.allCases { XCTAssertFalse(ProductionSeatMapSection.symbol(k).isEmpty) }
     }
 
-    func testFlagIsRegisteredAndNotGraduated() {
+    func testFlagIsRegisteredAndGraduated() {
         XCTAssertTrue(FeatureFlag.all.contains(where: { $0.id == "e29.room-model" }))
-        XCTAssertFalse(FeatureFlag.roomModel.graduated)
+        XCTAssertTrue(FeatureFlag.roomModel.graduated)
     }
 }

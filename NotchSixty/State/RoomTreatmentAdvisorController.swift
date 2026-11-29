@@ -14,6 +14,9 @@ final class RoomTreatmentAdvisorController {
     let seatMusicFeed = SeatMusicFeed()
     /// E29 S7: live output, arrangement, gain, ANC path and head-survey facts for the seat map. Set at app construction.
     @ObservationIgnored var roomModelLive: (() -> RoomModelLiveInputs)?
+    /// E29 S9 (G19): the seat map lives here, not in the page, so the chosen seat reaches Conversation Focus from
+    /// launch without the Rooms page being opened. The page only displays it.
+    @ObservationIgnored private(set) var seatMap: RoomSeatMapController!
     let geometryStore: RoomGeometryStore
     let advancedPlacementStore: RoomAdvancedPlacementStore
     let placementReviewStore: RoomAdvancedPlacementReviewStore
@@ -77,6 +80,19 @@ final class RoomTreatmentAdvisorController {
         self.placementReviewStore =
             RoomAdvancedPlacementReviewStore(projectStore: store)
         self.treatmentStore = RoomPassiveTreatmentStore(projectStore: store)
+        self.seatMap = RoomSeatMapController(projectStore: store, seatMusicFeed: seatMusicFeed)
+    }
+
+    /// Loads the selected project into the seat map and publishes the chosen seat. A no-op unless the room model is
+    /// wired (`roomModelLive` is set only under `e29.room-model`) or the caller is the seat map page.
+    func reloadSeatMap(stereoAlignment: StereoBassAlignment? = nil, force: Bool = false) {
+        guard force || roomModelLive != nil, let project = selectedProject else { return }
+        var context = RoomModelContext()
+        context.calibrationName = project.microphone?.calibration?.sourceName
+        seatMap.stereoAlignment = stereoAlignment ?? seatMap.stereoAlignment
+        let library = (try? MeasurementLibrary(root: MeasurementLibrary.defaultRoot()).load().records) ?? []
+        seatMap.load(
+            project: project, geometry: geometryDraft, context: context, library: library, live: roomModelLive?())
     }
 
     var treatmentHasUnsavedChanges: Bool {
@@ -139,6 +155,7 @@ final class RoomTreatmentAdvisorController {
                 preferredID = loaded.first?.id
             }
             selectProject(preferredID)
+            reloadSeatMap()
 
             if loaded.isEmpty, let firstError {
                 lastErrorDescription =

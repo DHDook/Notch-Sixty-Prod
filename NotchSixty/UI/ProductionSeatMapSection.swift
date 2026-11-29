@@ -5,15 +5,13 @@ import SwiftUI
 /// the features that use it. Speakers and the main seat follow the advisor's geometry, so there is one room store.
 struct ProductionSeatMapSection: View {
     @Bindable var advisor: RoomTreatmentAdvisorController
-    @State private var map: RoomSeatMapController
+    private var map: RoomSeatMapController { advisor.seatMap }
     /// The two-channel feed calibration, for the locate delay cross-check (display only).
     var stereoAlignment: StereoBassAlignment?
 
     init(advisor: RoomTreatmentAdvisorController, stereoAlignment: StereoBassAlignment? = nil) {
         self.advisor = advisor
         self.stereoAlignment = stereoAlignment
-        _map = State(initialValue: RoomSeatMapController(
-            projectStore: advisor.store, seatMusicFeed: advisor.seatMusicFeed))
     }
 
     var body: some View {
@@ -61,14 +59,7 @@ struct ProductionSeatMapSection: View {
     }
 
     private func reload() {
-        guard let project = advisor.selectedProject else { return }
-        var context = RoomModelContext()
-        context.calibrationName = project.microphone?.calibration?.sourceName
-        map.stereoAlignment = stereoAlignment
-        let library = (try? MeasurementLibrary(root: MeasurementLibrary.defaultRoot()).load().records) ?? []
-        map.load(
-            project: project, geometry: advisor.geometryDraft, context: context, library: library,
-            live: advisor.roomModelLive?())
+        advisor.reloadSeatMap(stereoAlignment: stereoAlignment, force: true)
     }
 
     private var header: some View {
@@ -80,7 +71,7 @@ struct ProductionSeatMapSection: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            Picker("Units", selection: $map.unit) {
+            Picker("Units", selection: Binding(get: { map.unit }, set: { map.unit = $0 })) {
                 ForEach(RoomSeatMapUnit.allCases) { Text($0.title).tag($0) }
             }
             .pickerStyle(.segmented)

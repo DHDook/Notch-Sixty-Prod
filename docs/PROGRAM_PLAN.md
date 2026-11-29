@@ -269,7 +269,7 @@ Gate G2 passed on 2026-10-25 (commit 07e82c6)
 - [~] S13 `e8/per-driver-protection` (owns G6): per-way limiter on by default with controls, cumulative boost guard, optional long-term power limit. Built behind `e8.active-commissioning` (#707); wiring to the shipped UI and the compiler is S16 (G13–G17), which graduates the flag
 - [~] S14 `e8/commissioning-aids` (owns G7): mute, solo and identify per way; safe first start confirms each driver before programme audio. Built behind `e8.active-commissioning`; graduation and gaps G18–G21 are S16
 - [x] S15 `e8/measured-alignment` (owns G8): delay, polarity and level from driver measurements, predicted and verified acoustic sum, one accept step. Built behind `e8.active-commissioning`, wired in the Routing page; G22–G25 scoped to S16; bench in E22
-- [ ] S16 `e8/way-filters-and-clock-check` (owns G9–G11): Linkwitz transform and FIR import per way, two-device clock warning, low-latency fallback notice, 4-way template; graduates `e8.active-commissioning`
+- [ ] S16 `e8/way-filters-and-clock-check` (owns G9–G11): Linkwitz transform and FIR import per way, two-device clock warning, low-latency fallback notice, 4-way template; parts 1 to 3 built (clock check, templates, Linkwitz, FIR import per way); part 4 (G12 layout test, G14, G16 to G25, G27, G29, G30, graduation) remains; graduates `e8.active-commissioning`
 
 ### E9 Multichannel protection and FIR parity
 
@@ -723,7 +723,7 @@ unified graph only.
 - [ ] S8 `e23/exclusive-mode-players` (failure and rate review, owner approved 15 Nov 2026); investigation first: find out what the listener hears when another app takes exclusive (hog) control of the selected DAC or changes its rate, then make it a named state with a clear message, never silence without a reason or unprocessed audio to a protected system (E23 G13). E22 bench: one exclusive-mode player on a real DAC
 - [ ] S9 `e23/dead-code-cleanup` (codebase audit, owner approved 15 Nov 2026); needs-owner (ANC and MIMO files): delete the Swift files and types the app never reaches (early Quiet Zone and PR98 types, the old Swift MIMO designer and FIR compiler, unused acceptance evaluators), remove or decide core functions with no app caller, split and rename `CoreAudioError.swift`, make the two skipped SOFA tests run or delete them (G14). List in `docs/epics/E23.md`
 - [ ] Remove the kernel headphone-delay clamp (4,095 frames) with the kernel (E7 G1); K2
-- [ ] Delete the legacy bridge MIMO path (`N60MIMOTreatment*.h`, `stagedRoomTreatment`), frozen since E19 S6 (E19 G25); K3
+- [ ] Delete the legacy bridge MIMO path (`N60MIMOTreatment*.h`, `stagedRoomTreatment`), frozen since E19 S6 (E19 G25); K3 (bridge path and staging deleted in K3 part 2b; transition runtime left, G57, part 2c)
 - [ ] Delete `N60RenderKernel`, the old N-channel path and the `e6.legacy-kernel` flag: flag in K1, stereo kernel in K2 (closes E23 G8), N-channel path in K3
 - [ ] With the kernel: delete the bridge per-frame output loop (E20 G8), the hand-set flush-to-zero in `N60OutputIOProc` (E20 G9), and the trusted legacy `nonblocking` declarations (E20 G44); K2
 - [x] Update `docs/DSP_KERNEL.md`, `docs/ARCHITECTURE.md` and the `AGENTS.md` mention, in coordination with E21; K3 part 2a
@@ -738,6 +738,7 @@ Owner decision, 18 Oct 2026: there is no bench access for now, so every bench ch
 Owner decision, 17 Nov 2026 (pass-or-fail rule; whole-app review): every check has a written pass limit before the campaign starts. A failed check becomes a gap in its owning epic with a fix slice, and E22 runs that check again after the fix. v1 ships when every check passes. The owner alone may waive a check, in writing, and the feature's published claim is then reduced to what was measured. The E4 and E19 lists run first, so the slowest findings come out earliest.
 
 - [ ] Collect every epic's "Bench checks" list and the E3 cases H01–H08 into one campaign
+- [ ] E29 bench (G14, moved from E29 S9): the five checks in `docs/epics/E29.md` "Bench checks": hold-out interpolation on a 0.5 m grid at 5 points, acoustic locate versus tape measure at three seats, music at the seat (pink noise, predicted versus measured third-octave levels), Quiet Zone, E26 and E19 results unchanged after adoption, and load time of a large store at 384 kHz; each needs a pass limit before the campaign
 - [ ] When epic-planner writes `docs/epics/E22.md` (owner, 17 Nov 2026): a pass limit beside every collected check; the owner sets the final ANC targets in `docs/ANC_QUALIFICATION.md` section 2, which are still marked "proposed"; the E4 and E19 lists are scheduled first
 - [ ] Run every E4 bench list in `docs/epics/E4.md` "Bench checks" (S4, S6, S7, S18b, S22a, S22b1 to S22b3, S25 arming, S26b, S30) after the graduation of the E4 flags (11 Nov 2026), including the 384 kHz feed-forward bridge shadow timing
 - [ ] E33 G113 bench: measure the wide-session analysis feed at 384 kHz with 32 channels in a Release build (Debug is 52 s per audio second; the Release test bound is 3 s)

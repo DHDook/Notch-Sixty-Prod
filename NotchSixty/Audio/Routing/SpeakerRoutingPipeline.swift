@@ -57,6 +57,8 @@ enum SpeakerRoutingPipeline {
             var sources: [(RoutingSource, Double)]
             var protection: UnifiedGraphProtection?
             var protectionFrames: Double
+            /// E8 S16 part 3: the imported FIR's latency (0 when none, or when low-latency mode leaves it out).
+            var firFrames: Double
         }
         let plans: [Plan] = endpoints.map { endpoint in
             var way: RoutedWay?
@@ -67,10 +69,11 @@ enum SpeakerRoutingPipeline {
             }
             for entry in routing.matrix where entry.output == endpoint { sources.append((entry.source, entry.gain)) }
             let protection = way?.limiter?.graphProtection ?? defaultProtection
+            let firFrames = context.lowLatency ? 0 : Double(way?.importedFIR?.latencyFrames ?? 0)
             return Plan(endpoint: endpoint, way: way, speaker: owner, sources: sources, protection: protection,
-                        protectionFrames: Double(protection?.latencyFrames(sampleRate: rate) ?? 0))
+                        protectionFrames: Double(protection?.latencyFrames(sampleRate: rate) ?? 0), firFrames: firFrames)
         }
-        let target = plans.map(\.protectionFrames).max() ?? 0
+        let target = plans.map { $0.protectionFrames + $0.firFrames }.max() ?? 0
 
         return plans.map { plan in
             var steps: [SpeakerRoutingPipelineStep] = []
@@ -90,8 +93,12 @@ enum SpeakerRoutingPipeline {
                         title: "Driver EQ", detail: "\(way.eq.count) section\(way.eq.count == 1 ? "" : "s")", latencyFrames: 0))
                 }
             }
+            if let fir = plan.way?.importedFIR, plan.firFrames > 0 {
+                steps.append(SpeakerRoutingPipelineStep(
+                    title: "Imported FIR", detail: "\(fir.name), \(fir.taps.count) taps", latencyFrames: plan.firFrames))
+            }
             let userFrames = (plan.way?.delayMilliseconds ?? 0) * 0.001 * rate
-            let alignment = target - plan.protectionFrames
+            let alignment = target - plan.protectionFrames - plan.firFrames
             let delayTotal = userFrames + alignment
             if delayTotal > 0 {
                 var parts: [String] = []
@@ -110,6 +117,9 @@ enum SpeakerRoutingPipeline {
             if context.enforceDriverRoles {
                 if let speaker = plan.speaker, RoutedSpeakerDevices.count(speaker) > 1 {
                     notes.append("Ways of \(speaker.name.isEmpty ? "this speaker" : speaker.name) are on more than one device; crossover phase depends on drift compensation.")
+                }
+                if context.lowLatency, plan.way?.importedFIR != nil {
+                    notes.append("The imported FIR is left out because low-latency mode is on.")
                 }
                 if context.lowLatency, let way = plan.way, way.realisation == .fir, way.highPass != nil || way.lowPass != nil {
                     notes.append("Linear-phase crossover is rendered as IIR because low-latency mode is on.")

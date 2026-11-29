@@ -91,7 +91,7 @@ FC phase's per-epic PR (`docs/epics/FC.md`) unless stated.
 | `e13.headphones` | E13 | graduated | 14 Nov 2026 (S8) | FC (E13) |
 | `e19.mimo-treatment` | E19 | graduated | 14 Nov 2026 (S11) | FC (E19) |
 | `e28.dynamics-extras` | E28 | graduated | 11 Nov 2026 (S8) | FC (E28) |
-| `e29.room-model` | E29 | dark, no production reader | none | FC (E29) |
+| `e29.room-model` | E29 | graduated (on, S9) | none | FC (E29) |
 | `e7.rate-adapt` | E7 | graduated (E7 S5, 15 Nov 2026): speaker IR and SOFA resampling and the per-rate plug-in bypass read it | none | FC (E7) |
 | `e15.follow-output` | E15 | graduated (S4, 25 Nov 2026): Follow macOS output, binding UI, connection and wireless defaults, source-rate probe, schedules | 25 Nov 2026 (S4) | FC (E15) |
 | `e17.export`, `e17.dither` | E17 | planned | none | FC (E17) |
@@ -142,7 +142,7 @@ gap may then be closed as "moved to E22" once E22 holds a matching unchecked ite
 | E20 | `e20.parallel-render`, `e20.multirate` (graduated, E20 ship; multirate has no reader) | S6: flag in code, worker pool and policy wired in all three transports (dark); core parallel API from S5 | S6 to S10; S10 and G1 reworded (graduate before the bench, remove in FC) |
 | E26 | `e26.sub-aware-anc` | On by default, 36 `[~]` items | G13, G14, G33, G35, G39, G40 software gaps; bench gaps G10, G11, G19, G23, G24, G28, G30 move to E22; G18 is post-v1 |
 | E28 | `e28.dynamics-extras` | Graduated in S8 (11 Nov 2026); every extra reachable on the Dynamics page and published for stereo, N-channel, routed and binaural graphs | Owner listen and bench gaps move to E22; flag removal is FC (E28) |
-| E29 | `e29.room-model` | S1 only; no production reader | S2 to S8 |
+| E29 | `e29.room-model` | S1 to S7, graduated in S9 | none (S8 optional, not built) |
 | E8, E10, E11, E12, E25, E27 | removed | Flags gone before this policy; audited by the 6 Nov programme audit | none |
 
 Flag-removal-at-ship slices found and reworded to "graduate" in this PR: E7 S5, E13 S8, E15 S4, E17 S5, E19 S11,
@@ -170,7 +170,7 @@ E22; the software part graduates.
 | `e8.active-commissioning` | E8 | Off by default. Active-speaker commissioning (S12 to S16). S12: a driver role per way (subwoofer, woofer, midrange, tweeter, full range) with a lowest safe frequency; a tweeter or midrange way with no high-pass, one below that frequency or a first-order one under twice it is an error and a live edit that breaks it is refused. S13 to S16 join it; graduated by S16. Off: routing as today |
 | `e19.mimo-treatment` | E19 | On by default (graduated, E19 S11; `-NotchSixtyFeatures -e19.mimo-treatment` switches it off). MIMO room treatment: Room Treatment screen, designer, unrouted and routed stage, safety layer, verifier. Available, never armed: no permit exists before the E22 qualification, and the arm switch and written authorisation path are unchanged. Off: today's code paths, UI and routing refusal |
 | `e28.dynamics-extras` | E28 | On by default (graduated, E28 S8). Compressor mix, link, peak/RMS detector, listen and lookahead; expander hold, knee, RMS, sidechain high-pass, link and listen; multiband auto-release, bypass, solo, listen, detector, lookahead and the band-pass split, all on the Dynamics page. On: the stage blocks widen to 16, 13 and 44 values and lookahead frames add to the graph latency (A/V-sync, routing total, hand-over check). Off (`-NotchSixtyFeatures -e28.dynamics-extras`): the 10, 6 and 29 value blocks, bit-identical to before |
-| `e29.room-model` | E29 | Off by default. The shared room position model: S1 is a read-only index over room-correction positions, the measurement library, combined ANC path records and the head survey (no UI yet); the seat map, music-at-seat and consumer adoption follow. Off: every feature reads its own records exactly as today |
+| `e29.room-model` | E29 | Graduated at E29 ship (on by default; `-NotchSixtyFeatures -e29.room-model` switches it off). The shared room position model: S1 is a read-only index over room-correction positions, the measurement library, combined ANC path records and the head survey (no UI yet); the seat map, music-at-seat and consumer adoption follow. Off: every feature reads its own records exactly as today |
 | `e7.rate-adapt` | E7 | On by default (graduated). A speaker impulse response that carries a rate, and a SOFA HRTF in the research workspace, are resampled to the output device rate (cached per rate, original kept) and the row says "Resampled from X kHz". Off (`-NotchSixtyFeatures -e7.rate-adapt`): a rate mismatch refuses as before. Read where the engine builds the Speaker IR program and in the two rows |
 | `e20.parallel-render` | E20 | On by default (graduated, E20 ship). Up to three extra realtime worker threads in the output device's Audio Workgroup render the non-uniform FIR lanes in parallel (needs `e9.long-fir`); Swift picks the worker count from the graph's estimated load. Read once at launch. `-NotchSixtyFeatures -e20.parallel-render` turns it off: no worker thread exists, the audio thread renders alone |
 | `e20.multirate` | E20 | On by default (graduated, E20 ship), no reader: the multirate low-frequency slices (S7, S8) were skipped on the measured entry rule, so the flag changes nothing. Removed in FC (E20) |

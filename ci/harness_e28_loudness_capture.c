@@ -296,7 +296,7 @@ static void subFeedCase(double rate, uint32_t subs) {
     /* the sub feeds sit on shuffled physical channels so the mapping, not the order, is what is checked */
     for (uint32_t i = 0; i < subs; ++i) subPhys[i] = 2u + (subs - 1u - i);
     N60LiveNChannelOutputMap map = {0};
-    const bool legacy = subs <= N60_MAX_SUBWOOFER_OUTPUTS;
+    const bool legacy = subs <= N60_MAX_SUBWOOFER_OUTPUTS; /* the production map for up to four subs (not a retired path) */
     bool compiled = legacy
         ? N60LiveNChannelOutputMapCompile(layout, phys, prog, true, subs, subPhys, &map)
         : N60LiveNChannelOutputMapCompileGraphSubs(layout, phys, prog, subs, subPhys, &map);

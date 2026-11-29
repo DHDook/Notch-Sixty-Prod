@@ -76,7 +76,6 @@ final class AudioIOEngine {
     var eqOffMain = EQOffMainState()
     /// Linear-phase designs run so far (a cache hit runs none). Tests read it.
     var eqFIRDesignCount: Int { eqFIRCache.designCount }
-    private(set) var stagedRoomTreatment: LiveMIMORoomTreatmentPreparation?
     /// E19 S6: the graph MIMO treatment controller (stage, permit, arm switch); see `AudioIOEngine+MIMOTreatment.swift`.
     @ObservationIgnored lazy var mimoGraphTreatment: MIMOGraphTreatment = makeMIMOGraphTreatment()
     var mimoPollTask: Task<Void, Never>?
@@ -705,63 +704,6 @@ final class AudioIOEngine {
             render.subPhaseAlignmentEnabled = false
         }
         return render
-    }
-
-    var roomTreatmentStagedForNextStart: Bool {
-        stagedRoomTreatment != nil
-    }
-
-    func stageRoomTreatmentForNextStart(
-        firProgram: MIMORoomTreatmentFIRProgram,
-        permit: MIMORoomTreatmentActivationPermit,
-        transitionConfiguration: MIMORoomTreatmentTransitionConfiguration = .conservative
-    ) throws {
-        guard lifecycle.state == .idle else {
-            throw LiveNChannelTransportError.configurationChangeRequiresRestart
-        }
-        guard let profile = outputDeviceProfileConfiguration,
-              profile.enabled,
-              let selectedOutputUID = routeConfiguration.selectedOutputUID else {
-            throw OutputDeviceProfileError.profileDisabled
-        }
-        let preparation = LiveMIMORoomTreatmentPreparation(
-            firProgram: firProgram,
-            permit: permit,
-            acceptedProfile: profile,
-            acceptedSelectedOutputUID: selectedOutputUID,
-            transitionConfiguration: transitionConfiguration
-        )
-        try preparation.validate(sampleRate: firProgram.sampleRate)
-        stagedRoomTreatment = preparation
-    }
-
-    func clearStagedRoomTreatment() throws {
-        guard lifecycle.state == .idle else {
-            throw LiveNChannelTransportError.configurationChangeRequiresRestart
-        }
-        stagedRoomTreatment = nil
-    }
-
-    func requestRoomTreatmentArm() -> Bool {
-        nChannelTransportSession?.requestRoomTreatmentArm() ?? false
-    }
-
-    func requestRoomTreatmentBypass() {
-        nChannelTransportSession?.requestRoomTreatmentBypass()
-    }
-
-    func latchRoomTreatmentFault(
-        _ fault: N60MIMOTreatmentFault
-    ) -> Bool {
-        nChannelTransportSession?.latchRoomTreatmentFault(fault) ?? false
-    }
-
-    func requestRoomTreatmentFaultClear() {
-        nChannelTransportSession?.requestRoomTreatmentFaultClear()
-    }
-
-    func revokeRoomTreatmentAuthorization() {
-        nChannelTransportSession?.revokeRoomTreatmentAuthorization()
     }
 
     var selectedOutputDevice: AudioOutputDevice? {

@@ -163,9 +163,6 @@ extension AudioIOEngine {
         prepareCommissioningForStart(routing: routing, deviceUID: output.uid)
         try validateLiveNChannelActivation()
         try requireNoCrossoverAudition(bassManagementConfiguration)
-        if stagedRoomTreatment != nil {
-            throw LiveNChannelTransportError.routingRefused("room treatment cannot run with the routing matrix.")
-        }
         // The program layout comes from an enabled Output Device Profile (5.1 and so on), else stereo. The routing
         // owns every physical output, so the profile's speaker and subwoofer assignments are not used.
         let layout = outputDeviceProfileConfiguration?.enabled == true
@@ -191,7 +188,6 @@ extension AudioIOEngine {
             routePlan: routePlan,
             renderGraph: renderGraph,
             outputGain: currentMasterSoftwareGain,
-            roomTreatment: nil,
             audioUnitRack: stagedAudioUnitRack,
             unifiedGraphConfiguration: configuration
         )
@@ -247,12 +243,6 @@ extension AudioIOEngine {
         let foldsCrossover = foldsStereoCrossover(
             routePlan: routePlan, bass: renderBassManagementConfiguration(), requiresRackFree: true)
         if !foldsCrossover { try requireNoCrossoverAudition(bassManagementConfiguration) }
-        if let stagedRoomTreatment {
-            guard stagedRoomTreatment.acceptedProfile == profile,
-                  stagedRoomTreatment.acceptedSelectedOutputUID == output.uid else {
-                throw LiveNChannelTransportError.roomTreatmentPermitMismatch
-            }
-        }
         let graph = try LiveNChannelRenderGraphCompiler.makeGraph(
             routePlan: routePlan,
             sampleRate: output.nominalSampleRate,
@@ -287,7 +277,6 @@ extension AudioIOEngine {
             routePlan: routePlan,
             renderGraph: graph,
             outputGain: currentMasterSoftwareGain,
-            roomTreatment: stagedRoomTreatment,
             audioUnitRack: stagedAudioUnitRack,
             unifiedGraphConfiguration: graphConfiguration,
             ancFeedSplitter: ancSplitter

@@ -16,6 +16,8 @@ struct ProductionRoutingEditorView: View {
     /// E8 S16 (G11): the family and slope a new template is built with.
     @State private var templateFamily: CrossoverCore.Family = .linkwitzRiley
     @State private var templateOrder = 4
+    /// E8 S16 part 3 (G9): the last FIR import refusal, by way.
+    @State private var firImportNotes: [UUID: String] = [:]
 
     private struct PendingSafeChange: Identifiable {
         var id = UUID()
@@ -46,7 +48,8 @@ struct ProductionRoutingEditorView: View {
             profileSubwoofers: active?.subwooferAssignments.count ?? 0,
             sampleRate: engine.selectedOutputDevice?.nominalSampleRate ?? 48_000,
             programLaneNames: active?.programLayout.roles.map(\.displayName) ?? [],
-            bassManagementEnabled: engine.bassManagementConfiguration.enabled)
+            bassManagementEnabled: engine.bassManagementConfiguration.enabled,
+            lowLatency: engine.lowLatencyOutputProfileActive && FeatureFlags().isEnabled(.activeCommissioning))
     }
 
     var body: some View {
@@ -112,6 +115,7 @@ struct ProductionRoutingEditorView: View {
         .onChange(of: engine.outputDeviceProfileConfiguration) { _, _ in Self.syncContext(model, engine: engine) }
         .onChange(of: engine.selectedOutputDevice) { _, _ in Self.syncContext(model, engine: engine) }
         .onChange(of: engine.bassManagementConfiguration.enabled) { _, _ in Self.syncContext(model, engine: engine) }
+        .onChange(of: engine.lowLatencyOutputProfileActive) { _, _ in Self.syncContext(model, engine: engine) }
     }
 
     private func commit(_ configuration: SpeakerRoutingConfiguration) {
@@ -344,6 +348,7 @@ struct ProductionRoutingEditorView: View {
                 roleRow(speaker: speaker, way: way)
                 protectionRow(speaker: speaker, way: way)
                 linkwitzRow(speaker: speaker, way: way)
+                firImportRow(speaker: speaker, way: way)
                 commissioningRow(way: way)
             }
             linearisationRow(way: way)
@@ -492,6 +497,52 @@ struct ProductionRoutingEditorView: View {
                 numberField("fp Hz", value: lt.fpHz) { model.setLinkwitz(fpHz: $0, way: way.id, speaker: speaker.id) }
                 numberField("Qp", value: lt.qp) { model.setLinkwitz(qp: $0, way: way.id, speaker: speaker.id) }
             }
+        }
+    }
+
+    /// E8 S16 part 3 (G9): import a WAV or text impulse response as the way's FIR. Reflows like the other rows.
+    private func firImportRow(speaker: RoutedSpeaker, way: RoutedWay) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ViewThatFits(in: .horizontal) {
+                firImportControls(speaker: speaker, way: way)
+                VStack(alignment: .leading, spacing: 6) { firImportControls(speaker: speaker, way: way) }
+            }
+            if let note = firImportNotes[way.id] {
+                Label(note, systemImage: "exclamationmark.triangle").font(DesignType.label.font).foregroundStyle(.orange)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func firImportControls(speaker: RoutedSpeaker, way: RoutedWay) -> some View {
+        HStack(spacing: 12) {
+            Text("Imported FIR").font(DesignType.caption.font)
+            if let fir = way.importedFIR {
+                Text("\(fir.name): \(fir.taps.count) taps, \(String(format: "%.1f", fir.latencyMilliseconds)) ms")
+                    .font(DesignType.caption.font).foregroundStyle(.secondary)
+                Button("Remove") {
+                    model.clearImportedFIR(way: way.id, speaker: speaker.id)
+                    firImportNotes[way.id] = nil
+                }
+            }
+            Button(way.importedFIR == nil ? "Import WAV or text…" : "Replace…") { importFIR(speaker: speaker, way: way) }
+        }
+    }
+
+    private func importFIR(speaker: RoutedSpeaker, way: RoutedWay) {
+        let panel = NSOpenPanel()
+        panel.title = "Import an impulse response"
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = ["wav", "txt", "csv"].compactMap { UTType(filenameExtension: $0) }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            firImportNotes[way.id] = model.importFIR(data, fileName: url.lastPathComponent, way: way.id, speaker: speaker.id)
+        } catch {
+            firImportNotes[way.id] = "The file cannot be read: \(error.localizedDescription)."
         }
     }
 

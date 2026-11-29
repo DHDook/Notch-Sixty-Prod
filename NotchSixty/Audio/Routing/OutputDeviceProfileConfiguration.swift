@@ -559,7 +559,7 @@ struct OutputDeviceProfileConfiguration: Codable, Equatable, Sendable {
             }
             offsets[uid] = UInt32(flattenedCount)
             flattenedCount += UInt64(device.outputChannelCount)
-            guard flattenedCount <= UInt64(N60_LIVE_LEGACY_MAX_PHYSICAL_CHANNELS) else {
+            guard flattenedCount <= UInt64(N60_LIVE_MAX_SEMANTIC_PHYSICAL_CHANNELS) else {
                 throw OutputDeviceProfileError.physicalChannelCountOverflow
             }
         }

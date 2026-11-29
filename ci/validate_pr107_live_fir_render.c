@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "../NotchSixty/Audio/Realtime/N60LiveNChannelRenderGraph.h"
+#include "../NotchSixty/Audio/CoreAudio/N60LiveNChannelRenderGraph.h"
 
 static N60LiveNChannelRenderGraph make_stereo_graph(void) {
     const N60ProgramChannelLayout layout =

@@ -119,7 +119,13 @@ extension AudioIOEngine {
         // E8 S14: mute, solo, Identify and the held first start are an overlay on the compiled copy; the stored routing is untouched.
         let routing = commissioningOverlay(of: routing)
         do {
-            var configuration = try SpeakerRoutingCompiler.compile(routing, onto: base)
+            // E8 S16 (G12, G13, G26): the commissioning rules and role defaults apply to a stored profile at compile, and
+            // the engine's low-latency (video) output profile makes linear-phase ways, linearisations and imported FIRs
+            // render without their FIR. The flag is read here, in Swift; the compiler never sees it.
+            let commissioning = FeatureFlags().isEnabled(.activeCommissioning)
+            var configuration = try SpeakerRoutingCompiler.compile(
+                routing, onto: base, preferLowLatency: commissioning && lowLatencyOutputProfileActive,
+                enforceDriverRoles: commissioning)
             attachStagedMIMOTreatment(to: &configuration)
             return configuration
         } catch SpeakerRoutingCompileError.invalid(let errors) {

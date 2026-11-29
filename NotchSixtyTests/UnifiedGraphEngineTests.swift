@@ -1250,8 +1250,8 @@ extension UnifiedGraphStageParityTests {
     }
 
     /// A graph built for a hand-over holds no audio from before: the convolver of a fresh host starts from silence, so no
-    /// ghost of earlier audio reaches the output, and it renders normally afterwards. Graph-only since E23 T1b (the kernel
-    /// needed `N60RenderKernelMarkIdle` for this; the graph is rebuilt instead).
+    /// ghost of earlier audio reaches the output, and it renders normally afterwards. Graph-only since E23 T1b (the retired kernel
+    /// needed an idle mark for this; the graph is rebuilt instead).
     func testRebuiltConvolverStartsFromSilence() throws {
         let rate = 48_000.0
         var impulse = [Float](repeating: 0, count: 3_000)

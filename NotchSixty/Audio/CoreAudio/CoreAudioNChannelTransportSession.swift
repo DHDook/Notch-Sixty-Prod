@@ -15,9 +15,6 @@ enum LiveNChannelTransportError: Error, Equatable, LocalizedError {
     case aggregateDeviceNotReady
     case unsupportedActiveDSP(String)
     case globalBypassUnsupported
-    case roomTreatmentPermitMismatch
-    case roomTreatmentSourceUnavailable(String)
-    case roomTreatmentConfigurationFailed
     case speakerOptimizerFIRConfigurationFailed
     case configurationChangeRequiresRestart
     /// E6 S9a: stereo-class DSP is active and the unified graph cannot reproduce the setup, so it never starts on a
@@ -56,12 +53,6 @@ enum LiveNChannelTransportError: Error, Equatable, LocalizedError {
             return "Live N-channel activation currently requires \(feature) to be bypassed or disabled. Stop processing and use the supported semantic transport subset."
         case .globalBypassUnsupported:
             return "Global DSP Bypass is not yet available for multichannel or Virtual Speakers playback. Turn Bypass off before starting processing."
-        case .roomTreatmentPermitMismatch:
-            return "The room-treatment activation permit does not match the prepared FIR program or current output sample rate."
-        case .roomTreatmentSourceUnavailable(let source):
-            return "Room-treatment source \(source) is not mapped to a usable physical output in the active Output Device Profile."
-        case .roomTreatmentConfigurationFailed:
-            return "The hardware-gated room-treatment runtime could not be prepared."
         case .speakerOptimizerFIRConfigurationFailed:
             return "The persisted Speaker Optimizer FIR could not be bound to the live semantic program graph with its required latency/headroom contract."
         case .configurationChangeRequiresRestart:
@@ -79,80 +70,6 @@ enum LiveNChannelTransportError: Error, Equatable, LocalizedError {
 /// a semantic N-channel implementation: global gain, PR54 lanes, and PR55 bass
 /// management. Stereo-only stages fail closed in AudioIOEngine before this graph
 /// is created rather than being silently omitted.
-struct LiveMIMORoomTreatmentPreparation: Equatable, Sendable {
-    let firProgram: MIMORoomTreatmentFIRProgram
-    let permit: MIMORoomTreatmentActivationPermit
-    let acceptedProfile: OutputDeviceProfileConfiguration
-    let acceptedSelectedOutputUID: String
-    let transitionConfiguration: MIMORoomTreatmentTransitionConfiguration
-
-    init(
-        firProgram: MIMORoomTreatmentFIRProgram,
-        permit: MIMORoomTreatmentActivationPermit,
-        acceptedProfile: OutputDeviceProfileConfiguration,
-        acceptedSelectedOutputUID: String,
-        transitionConfiguration: MIMORoomTreatmentTransitionConfiguration = .conservative
-    ) {
-        self.firProgram = firProgram
-        self.permit = permit
-        self.acceptedProfile = acceptedProfile
-        self.acceptedSelectedOutputUID = acceptedSelectedOutputUID
-        self.transitionConfiguration = transitionConfiguration
-    }
-
-    func validate(sampleRate: Double) throws {
-        guard sampleRate.isFinite,
-              abs(sampleRate - firProgram.sampleRate) < 0.5,
-              permit.sampleRate == firProgram.sampleRate,
-              permit.sources == firProgram.sources,
-              permit.tapCount == firProgram.tapCount,
-              permit.declaredLatencyFrames == firProgram.declaredLatencyFrames,
-              permit.engineLatencyFrames == firProgram.engineLatencyFrames,
-              permit.totalLatencyFrames == firProgram.totalLatencyFrames,
-              transitionConfiguration.frameCounts(sampleRate: sampleRate) != nil else {
-            throw LiveNChannelTransportError.roomTreatmentPermitMismatch
-        }
-    }
-
-    func physicalChannels(
-        routePlan: LiveNChannelOutputRoutePlan
-    ) throws -> [UInt32] {
-        var result: [UInt32] = []
-        result.reserveCapacity(firProgram.sources.count)
-        for source in firProgram.sources {
-            let physical: UInt32
-            switch source {
-            case .speaker(let role):
-                guard let programIndex = routePlan.programLayout.roles.firstIndex(of: role),
-                      programIndex < routePlan.programPhysicalChannels.count else {
-                    throw LiveNChannelTransportError.roomTreatmentSourceUnavailable(
-                        source.displayName
-                    )
-                }
-                physical = routePlan.programPhysicalChannels[programIndex]
-            case .subwoofer(let index):
-                guard Int(index) < routePlan.subwooferPhysicalChannels.count else {
-                    throw LiveNChannelTransportError.roomTreatmentSourceUnavailable(
-                        source.displayName
-                    )
-                }
-                physical = routePlan.subwooferPhysicalChannels[Int(index)]
-            }
-            guard physical != UInt32.max,
-                  physical < routePlan.physicalChannelCount else {
-                throw LiveNChannelTransportError.roomTreatmentSourceUnavailable(
-                    source.displayName
-                )
-            }
-            result.append(physical)
-        }
-        guard Set(result).count == result.count else {
-            throw LiveNChannelTransportError.roomTreatmentConfigurationFailed
-        }
-        return result
-    }
-}
-
 enum LiveNChannelRenderGraphCompiler {
     /// Playback-side LFE in-band gain (ITU-R BS.775 / Dolby / DTS convention):
     /// the LFE channel is carried 10 dB below the main channels and must be
@@ -442,7 +359,6 @@ final class CoreAudioNChannelTransportSession {
         routePlan: LiveNChannelOutputRoutePlan,
         renderGraph: N60LiveNChannelRenderGraph,
         outputGain: Float,
-        roomTreatment: LiveMIMORoomTreatmentPreparation? = nil,
         audioUnitRack: AudioUnitLiveRackSwitchboard? = nil,
         unifiedGraphConfiguration: UnifiedGraphConfiguration,
         ancFeedSplitter: N60SpeakerBusSplitterSnapshot? = nil
@@ -664,43 +580,6 @@ final class CoreAudioNChannelTransportSession {
                     throw CoreAudioTransportError.audioUnitRackConfigurationFailed
                 }
             }
-            if let roomTreatment {
-                try roomTreatment.validate(sampleRate: outputFormat.sampleRate)
-                let physicalChannels = try roomTreatment.physicalChannels(
-                    routePlan: routePlan
-                )
-                guard let fades = roomTreatment.transitionConfiguration.frameCounts(
-                    sampleRate: outputFormat.sampleRate
-                ) else {
-                    N60LiveNChannelBridgeDestroy(newBridge)
-                    throw LiveNChannelTransportError.roomTreatmentPermitMismatch
-                }
-                let taps = roomTreatment.firProgram.taps
-                let configured = taps.withUnsafeBufferPointer { tapBuffer in
-                    physicalChannels.withUnsafeBufferPointer { physicalBuffer in
-                        N60LiveNChannelBridgeConfigureRoomTreatment(
-                            newBridge,
-                            UInt32(physicalChannels.count),
-                            physicalBuffer.baseAddress!,
-                            tapBuffer.baseAddress!,
-                            UInt32(roomTreatment.firProgram.tapCount),
-                            UInt32(roomTreatment.firProgram.declaredLatencyFrames),
-                            fades.armFadeFrames,
-                            fades.faultFadeFrames
-                        )
-                    }
-                }
-                guard configured else {
-                    N60LiveNChannelBridgeDestroy(newBridge)
-                    throw LiveNChannelTransportError.roomTreatmentConfigurationFailed
-                }
-                // Authorization is granted only after validating the PR76 permit
-                // against this exact FIR, source list, sample rate and route.
-                N60LiveNChannelBridgeSetRoomTreatmentAuthorized(
-                    newBridge,
-                    true
-                )
-            }
             // The graph is the only render path (E23 K1): a session the core cannot take fails the start by name.
             let configuration = unifiedGraphConfiguration
             switch Self.makeUnifiedGraph(
@@ -889,39 +768,6 @@ final class CoreAudioNChannelTransportSession {
 
     deinit {
         stop(fadeOut: false)
-    }
-
-    func roomTreatmentSnapshot() -> N60MIMOTreatmentLiveSnapshot? {
-        guard let bridge else { return nil }
-        let snapshot = N60LiveNChannelBridgeGetSnapshot(bridge)
-        return snapshot.roomTreatmentConfigured
-            ? snapshot.roomTreatment
-            : nil
-    }
-
-    func requestRoomTreatmentArm() -> Bool {
-        guard let bridge else { return false }
-        return N60LiveNChannelBridgeRequestRoomTreatmentArm(bridge)
-    }
-
-    func requestRoomTreatmentBypass() {
-        N60LiveNChannelBridgeRequestRoomTreatmentBypass(bridge)
-    }
-
-    func latchRoomTreatmentFault(_ fault: N60MIMOTreatmentFault) -> Bool {
-        guard let bridge else { return false }
-        return N60LiveNChannelBridgeLatchRoomTreatmentFault(
-            bridge,
-            fault
-        )
-    }
-
-    func requestRoomTreatmentFaultClear() {
-        N60LiveNChannelBridgeRequestRoomTreatmentFaultClear(bridge)
-    }
-
-    func revokeRoomTreatmentAuthorization() {
-        N60LiveNChannelBridgeSetRoomTreatmentAuthorized(bridge, false)
     }
 
     /// E26 S7b2c: the output buffer's host time reaches the ANC lane feed (telemetry stamps and speaker-drive anchors).
