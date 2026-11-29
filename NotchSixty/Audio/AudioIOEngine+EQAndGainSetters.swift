@@ -49,8 +49,8 @@ extension AudioIOEngine {
     func setEQEditChannel(_ channel: EQEditChannel) {
         var updated = stereoEQConfiguration
         updated.setEditChannel(channel)
-        commitStereoEQConfiguration(updated)
-        commitEQConfiguration(legacyEQConfiguration(from: updated))
+        commitStereoEQConfiguration(updated, after: publishingNothing(because: "the edit channel is not rendered"))
+        commitEQConfiguration(legacyEQConfiguration(from: updated), after: publishingNothing(because: "the edit channel is not rendered"))
         setLastError(nil)
     }
 
@@ -64,11 +64,11 @@ extension AudioIOEngine {
     func setEQAudition(_ override: EQAuditionOverride?) throws {
         guard override != eqAudition else { return }
         let previous = eqAudition
-        commitEQAudition(override)
+        commitEQAudition(override, after: publishingNothing(because: "staged first on purpose: the republish below renders the audition and a failure rolls it back"))
         do {
             try applyStereoEQConfiguration(stereoEQConfiguration, forceRepublish: true)
         } catch {
-            commitEQAudition(previous)
+            commitEQAudition(previous, after: publishingNothing(because: "rollback of the staged audition after a refused republish"))
             throw error
         }
     }
@@ -262,97 +262,99 @@ extension AudioIOEngine {
         // E9 S5b: the graph builders read the output-protection policy; whatever happens, leave it matching the stored settings.
         UnifiedGraphOutputProtection.apply(settings: state.dynamics.outputProtection ?? OutputProtectionSettings())
         defer { UnifiedGraphOutputProtection.apply(settings: dynamicsConfiguration.outputProtection ?? OutputProtectionSettings()) }
-        if immutableSemanticTransportActive {
-            if forceRepublish
-                || state.stereoEQ != stereoEQConfiguration
-                || state.dynamics != dynamicsConfiguration
-                || targetGain != gainConfiguration
-                || clampedAmbientTarget != ambientCompensationRuntimeTarget {
-                try requireLiveGraphEdits()
-                var inputs = currentLiveGraphInputs
-                inputs.stereoEQ = state.stereoEQ
-                inputs.dynamics = state.dynamics
-                inputs.gain = targetGain
-                inputs.ambient = clampedAmbientTarget
-                try republishLiveGraph(inputs)
-            }
-        } else if let session = transportSession {
-            // E28 S8: a profile switch changes the dynamics, so the stereo session's extras follow it (put back if refused).
-            let previousExtras = session.dynamicsExtras
-            session.setDynamicsExtras(DynamicsGraphExtras.make(
-                state.dynamics, sampleRate: session.outputFormat.sampleRate, flagOn: FeatureFlags().isEnabled(.dynamicsExtras)))
-            var extrasAdopted = false
-            defer { if !extrasAdopted { session.setDynamicsExtras(previousExtras) } }
-            var graph = try state.stereoEQ.makeGraphSnapshot(
-                sampleRate: session.outputFormat.sampleRate,
-                gainConfiguration: targetGain,
-                bassManagementConfiguration:
-                    renderBassManagementConfiguration(),
-                dynamicsConfiguration: state.dynamics.mergingFoldProtection(foldMatrixInUse),
-                playbackConfiguration: playbackControlConfiguration,
-                masterGainLinear: currentMasterSoftwareGain
-            )
+        let receipt = try publishing {
+            if immutableSemanticTransportActive {
+                if forceRepublish
+                    || state.stereoEQ != stereoEQConfiguration
+                    || state.dynamics != dynamicsConfiguration
+                    || targetGain != gainConfiguration
+                    || clampedAmbientTarget != ambientCompensationRuntimeTarget {
+                    try requireLiveGraphEdits()
+                    var inputs = currentLiveGraphInputs
+                    inputs.stereoEQ = state.stereoEQ
+                    inputs.dynamics = state.dynamics
+                    inputs.gain = targetGain
+                    inputs.ambient = clampedAmbientTarget
+                    try republishLiveGraph(inputs)
+                }
+            } else if let session = transportSession {
+                // E28 S8: a profile switch changes the dynamics, so the stereo session's extras follow it (put back if refused).
+                let previousExtras = session.dynamicsExtras
+                session.setDynamicsExtras(DynamicsGraphExtras.make(
+                    state.dynamics, sampleRate: session.outputFormat.sampleRate, flagOn: FeatureFlags().isEnabled(.dynamicsExtras)))
+                var extrasAdopted = false
+                defer { if !extrasAdopted { session.setDynamicsExtras(previousExtras) } }
+                var graph = try state.stereoEQ.makeGraphSnapshot(
+                    sampleRate: session.outputFormat.sampleRate,
+                    gainConfiguration: targetGain,
+                    bassManagementConfiguration:
+                        renderBassManagementConfiguration(),
+                    dynamicsConfiguration: state.dynamics.mergingFoldProtection(foldMatrixInUse),
+                    playbackConfiguration: playbackControlConfiguration,
+                    masterGainLinear: currentMasterSoftwareGain
+                )
 
-            var preparedEQFIRProgram: PreparedEQFIRProgram?
-            if !processingIsBypassed(playbackControlConfiguration),
-               state.stereoEQ.requiresEQFIRProgram,
-               !state.stereoEQ.bypassed {
-                let prepared =
-                    try prepareEQFIRProgram(state.stereoEQ, for: session)
-                try attachEQFIRProgram(prepared, to: &graph)
-                preparedEQFIRProgram = prepared
-            }
+                var preparedEQFIRProgram: PreparedEQFIRProgram?
+                if !processingIsBypassed(playbackControlConfiguration),
+                   state.stereoEQ.requiresEQFIRProgram,
+                   !state.stereoEQ.bypassed {
+                    let prepared =
+                        try prepareEQFIRProgram(state.stereoEQ, for: session)
+                    try attachEQFIRProgram(prepared, to: &graph)
+                    preparedEQFIRProgram = prepared
+                }
 
-            try attachActiveRoomCorrectionProgramIfNeeded(
-                to: &graph,
-                playbackConfiguration: playbackControlConfiguration
-            )
-            try attachActiveSpeakerIRProgramIfNeeded(
-                to: &graph,
-                playbackConfiguration: playbackControlConfiguration
-            )
-            try applyAudioUnitRackLatency(to: &graph)
-            try attachAmbientCompensation(
-                clampedAmbientTarget,
-                to: &graph
-            )
-            try attachActiveQuietZone(
-                candidateQuietZone,
-                to: &graph
-            )
+                try attachActiveRoomCorrectionProgramIfNeeded(
+                    to: &graph,
+                    playbackConfiguration: playbackControlConfiguration
+                )
+                try attachActiveSpeakerIRProgramIfNeeded(
+                    to: &graph,
+                    playbackConfiguration: playbackControlConfiguration
+                )
+                try applyAudioUnitRackLatency(to: &graph)
+                try attachAmbientCompensation(
+                    clampedAmbientTarget,
+                    to: &graph
+                )
+                try attachActiveQuietZone(
+                    candidateQuietZone,
+                    to: &graph
+                )
 
-            // Always use the sample-domain structural transition for A/B.
-            // Even when only biquad/gain values differ this avoids an
-            // instantaneous coefficient/gain discontinuity at the output.
-            try session.transitionDSPGraph(graph)
-            extrasAdopted = true
-            programs.setActiveEQFIRProgram(preparedEQFIRProgram)
-            programs.setLinearPhaseDesignInfo(preparedEQFIRProgram?.designInfo)
-        } else {
-            // Validate the complete target graph while idle even though there
-            // is no transport to publish it to yet.
-            let validationRate =
-                selectedOutputDevice?.nominalSampleRate ?? 48_000
-            _ = try state.stereoEQ.makeGraphSnapshot(
-                sampleRate: validationRate,
-                gainConfiguration: targetGain,
-                bassManagementConfiguration:
-                    renderBassManagementConfiguration(),
-                dynamicsConfiguration: state.dynamics.mergingFoldProtection(foldMatrixInUse),
-                playbackConfiguration: playbackControlConfiguration,
-                masterGainLinear: currentMasterSoftwareGain
-            )
-            programs.setActiveEQFIRProgram(nil)
-            programs.setLinearPhaseDesignInfo(nil)
+                // Always use the sample-domain structural transition for A/B.
+                // Even when only biquad/gain values differ this avoids an
+                // instantaneous coefficient/gain discontinuity at the output.
+                try session.transitionDSPGraph(graph)
+                extrasAdopted = true
+                programs.setActiveEQFIRProgram(preparedEQFIRProgram)
+                programs.setLinearPhaseDesignInfo(preparedEQFIRProgram?.designInfo)
+            } else {
+                // Validate the complete target graph while idle even though there
+                // is no transport to publish it to yet.
+                let validationRate =
+                    selectedOutputDevice?.nominalSampleRate ?? 48_000
+                _ = try state.stereoEQ.makeGraphSnapshot(
+                    sampleRate: validationRate,
+                    gainConfiguration: targetGain,
+                    bassManagementConfiguration:
+                        renderBassManagementConfiguration(),
+                    dynamicsConfiguration: state.dynamics.mergingFoldProtection(foldMatrixInUse),
+                    playbackConfiguration: playbackControlConfiguration,
+                    masterGainLinear: currentMasterSoftwareGain
+                )
+                programs.setActiveEQFIRProgram(nil)
+                programs.setLinearPhaseDesignInfo(nil)
+        }
         }
 
-        commitStereoEQConfiguration(state.stereoEQ)
-        commitEQConfiguration(legacyEQConfiguration(from: state.stereoEQ))
-        commitDynamicsConfiguration(state.dynamics)
+        commitStereoEQConfiguration(state.stereoEQ, after: receipt)
+        commitEQConfiguration(legacyEQConfiguration(from: state.stereoEQ), after: receipt)
+        commitDynamicsConfiguration(state.dynamics, after: receipt)
         clearDynamicsListening()  // E28 S7d (G36): a profile switch ends listening and solo
-        commitGainConfiguration(targetGain)
-        commitAmbientCompensationRuntimeTarget(clampedAmbientTarget)
-        commitActiveQuietZoneRuntimeTarget(candidateQuietZone)
+        commitGainConfiguration(targetGain, after: receipt)
+        commitAmbientCompensationRuntimeTarget(clampedAmbientTarget, after: receipt)
+        commitActiveQuietZoneRuntimeTarget(candidateQuietZone, after: receipt)
         setLastError(nil)
     }
 
@@ -392,61 +394,63 @@ extension AudioIOEngine {
                 ambientTarget: clampedAmbientTarget
             )
 
-        if immutableSemanticTransportActive {
-            if updated != gainConfiguration || clampedAmbientTarget != ambientCompensationRuntimeTarget {
-                try requireLiveGraphEdits()
-                var inputs = currentLiveGraphInputs
-                inputs.gain = updated
-                inputs.ambient = clampedAmbientTarget
-                try republishLiveGraph(inputs)
-            }
-        } else if let session = transportSession {
-            var graph = try renderStereoEQConfiguration
-                .makeGraphSnapshot(
-                    sampleRate:
-                        session.outputFormat.sampleRate,
-                    gainConfiguration: updated,
-                    bassManagementConfiguration:
-                        renderBassManagementConfiguration(),
-                    dynamicsConfiguration:
-                        dynamicsConfiguration,
+        let receipt = try publishing {
+            if immutableSemanticTransportActive {
+                if updated != gainConfiguration || clampedAmbientTarget != ambientCompensationRuntimeTarget {
+                    try requireLiveGraphEdits()
+                    var inputs = currentLiveGraphInputs
+                    inputs.gain = updated
+                    inputs.ambient = clampedAmbientTarget
+                    try republishLiveGraph(inputs)
+                }
+            } else if let session = transportSession {
+                var graph = try renderStereoEQConfiguration
+                    .makeGraphSnapshot(
+                        sampleRate:
+                            session.outputFormat.sampleRate,
+                        gainConfiguration: updated,
+                        bassManagementConfiguration:
+                            renderBassManagementConfiguration(),
+                        dynamicsConfiguration:
+                            dynamicsConfiguration,
+                        playbackConfiguration:
+                            playbackControlConfiguration,
+                        masterGainLinear:
+                            currentMasterSoftwareGain
+                    )
+                try attachActiveEQFIRProgramIfNeeded(
+                    to: &graph,
+                    stereoConfiguration:
+                        renderStereoEQConfiguration,
                     playbackConfiguration:
-                        playbackControlConfiguration,
-                    masterGainLinear:
-                        currentMasterSoftwareGain
+                        playbackControlConfiguration
                 )
-            try attachActiveEQFIRProgramIfNeeded(
-                to: &graph,
-                stereoConfiguration:
-                    renderStereoEQConfiguration,
-                playbackConfiguration:
-                    playbackControlConfiguration
-            )
-            try attachActiveRoomCorrectionProgramIfNeeded(
-                to: &graph,
-                playbackConfiguration:
-                    playbackControlConfiguration
-            )
-            try attachActiveSpeakerIRProgramIfNeeded(
-                to: &graph,
-                playbackConfiguration:
-                    playbackControlConfiguration
-            )
-            try applyAudioUnitRackLatency(to: &graph)
-            try attachAmbientCompensation(
-                clampedAmbientTarget,
-                to: &graph
-            )
-            try attachActiveQuietZone(
-                candidateQuietZone,
-                to: &graph
-            )
-            try session.transitionDSPGraph(graph)
+                try attachActiveRoomCorrectionProgramIfNeeded(
+                    to: &graph,
+                    playbackConfiguration:
+                        playbackControlConfiguration
+                )
+                try attachActiveSpeakerIRProgramIfNeeded(
+                    to: &graph,
+                    playbackConfiguration:
+                        playbackControlConfiguration
+                )
+                try applyAudioUnitRackLatency(to: &graph)
+                try attachAmbientCompensation(
+                    clampedAmbientTarget,
+                    to: &graph
+                )
+                try attachActiveQuietZone(
+                    candidateQuietZone,
+                    to: &graph
+                )
+                try session.transitionDSPGraph(graph)
+            }
         }
 
-        commitGainConfiguration(updated)
-        commitAmbientCompensationRuntimeTarget(clampedAmbientTarget)
-        commitActiveQuietZoneRuntimeTarget(candidateQuietZone)
+        commitGainConfiguration(updated, after: receipt)
+        commitAmbientCompensationRuntimeTarget(clampedAmbientTarget, after: receipt)
+        commitActiveQuietZoneRuntimeTarget(candidateQuietZone, after: receipt)
         setLastError(nil)
     }
 
@@ -483,7 +487,7 @@ extension AudioIOEngine {
         guard lifecycle.state == .idle || configuration == multiOutputRoutingConfiguration else {
             throw MultiOutputRoutingError.routingChangeRequiresIdle
         }
-        commitMultiOutputRoutingConfiguration(configuration)
+        commitMultiOutputRoutingConfiguration(configuration, after: publishingNothing(because: "changes only while idle, no session renders it"))
         setLastError(nil)
     }
 
@@ -504,7 +508,7 @@ extension AudioIOEngine {
         guard lifecycle.state == .idle || configuration == outputDeviceProfileConfiguration else {
             throw LiveNChannelTransportError.configurationChangeRequiresRestart
         }
-        commitOutputDeviceProfileConfiguration(configuration)
+        commitOutputDeviceProfileConfiguration(configuration, after: publishingNothing(because: "changes only while idle, the next session reads it"))
         setLastError(nil)
     }
 
@@ -553,13 +557,13 @@ extension AudioIOEngine {
                 return
             case .reconfigure:
                 try validateHeadphoneSessionKindChange(configuration)
-                commitHeadphoneDeviceProfileConfiguration(configuration)
+                commitHeadphoneDeviceProfileConfiguration(configuration, after: publishingNothing(because: "idle or a scheduled rebuild reads it"))
                 setLastError(nil)
                 scheduleSampleRateReconfiguration(countsAsSampleRateChange: false, fadeOut: true, settleDelay: 0.03)
                 return
             }
         }
-        commitHeadphoneDeviceProfileConfiguration(configuration)
+        commitHeadphoneDeviceProfileConfiguration(configuration, after: publishingNothing(because: "idle or a scheduled rebuild reads it"))
         if configuration?.enabled == true,
            configuration?.spatialMode == .virtualSpeakers,
            configuration?.headTracking?.enabled == true {
@@ -597,12 +601,14 @@ extension AudioIOEngine {
     /// E25 S2: sets the stereo session's mono-bass filter and speaker feed calibration (from the compiled
     /// arrangement). Built dark: the arrangement wizard (S3) calls it.
     func applyStereoAlignment(_ alignment: StereoBassAlignment?) throws {
-        if let session = transportSession {
-            try session.applyStereoAlignment(alignment)
-        } else if let alignment {
-            if let issue = alignment.issue { throw issue }
+        let receipt = try publishing {
+            if let session = transportSession {
+                try session.applyStereoAlignment(alignment)
+            } else if let alignment {
+                if let issue = alignment.issue { throw issue }
+            }
         }
-        commitStereoAlignment(alignment)
+        commitStereoAlignment(alignment, after: receipt)
         setLastError(nil)
     }
 
@@ -624,7 +630,7 @@ extension AudioIOEngine {
             }
         }
         guard plan != programFoldPlan else { return }
-        commitProgramFoldPlan(plan)
+        commitProgramFoldPlan(plan, after: publishingNothing(because: "a new tap is built by the scheduled reconfiguration"))
         setLastError(nil)
         if transportSession != nil {
             scheduleSampleRateReconfiguration(countsAsSampleRateChange: false, fadeOut: true, cause: .plannedProfileChange)
@@ -644,8 +650,10 @@ extension AudioIOEngine {
             throw HeadphoneDeviceProfileError.configurationChangeRequiresRestart
         }
         try configuration.validateStructure(sampleRate: session.outputFormat.sampleRate)
-        try session.applyLiveHeadphoneProfile(configuration)
-        commitHeadphoneDeviceProfileConfiguration(configuration)
+        let receipt = try publishing {
+            try session.applyLiveHeadphoneProfile(configuration)
+        }
+        commitHeadphoneDeviceProfileConfiguration(configuration, after: receipt)
         setLastError(nil)
     }
 
@@ -660,11 +668,13 @@ extension AudioIOEngine {
             throw HeadphoneDeviceProfileError.configurationChangeRequiresRestart
         }
         try configuration.validateStructure(sampleRate: session.outputFormat.sampleRate)
-        switch UnifiedGraphTranslator.binauralApplyHeadphone(base: base, profile: configuration) {
-        case .failure(let reason): throw LiveNChannelTransportError.unifiedGraphRejected(reason)
-        case .success(let newBase): try republishLiveGraph(currentLiveGraphInputs, headphoneBase: newBase)
+        let receipt = try publishing {
+            switch UnifiedGraphTranslator.binauralApplyHeadphone(base: base, profile: configuration) {
+            case .failure(let reason): throw LiveNChannelTransportError.unifiedGraphRejected(reason)
+            case .success(let newBase): try republishLiveGraph(currentLiveGraphInputs, headphoneBase: newBase)
+            }
         }
-        commitHeadphoneDeviceProfileConfiguration(configuration)
+        commitHeadphoneDeviceProfileConfiguration(configuration, after: receipt)
         setLastError(nil)
         if assetChanged { beginHeadphoneAssetSwap(session: session, profile: configuration) }
     }
@@ -723,7 +733,7 @@ extension AudioIOEngine {
             setLastError(error.localizedDescription)
             if var restored = headphoneDeviceProfileConfiguration, let rendered = renderedBinauralProfile {
                 restored.binauralProfile = rendered
-                commitHeadphoneDeviceProfileConfiguration(restored)
+                commitHeadphoneDeviceProfileConfiguration(restored, after: publishingNothing(because: "restores the profile of the asset still rendering"))
             }
         }
     }

@@ -31,65 +31,67 @@ extension AudioIOEngine {
         }
         // E27 S3b: an active audition replaces what is rendered, never what is stored.
         let rendered = eqAudition.map { configuration.auditioned($0) } ?? configuration
-        if immutableSemanticTransportActive, forceRepublish || rendered != renderStereoEQConfiguration {
-            try requireLiveGraphEdits()
-            var inputs = currentLiveGraphInputs
-            inputs.stereoEQ = rendered
-            try republishLiveGraph(inputs)
-        }
+        let receipt = try publishing {
+            if immutableSemanticTransportActive, forceRepublish || rendered != renderStereoEQConfiguration {
+                try requireLiveGraphEdits()
+                var inputs = currentLiveGraphInputs
+                inputs.stereoEQ = rendered
+                try republishLiveGraph(inputs)
+            }
 
-        if let session = transportSession {
-            var graph = try rendered.makeGraphSnapshot(
-                sampleRate: session.outputFormat.sampleRate,
-                gainConfiguration: gainConfiguration,
-                bassManagementConfiguration: renderBassManagementConfiguration(),
-                dynamicsConfiguration: renderDynamicsConfiguration(),
-                playbackConfiguration: playbackControlConfiguration,
-                masterGainLinear: currentMasterSoftwareGain
-            )
-
-            if processingIsBypassed(playbackControlConfiguration) {
-                // The raw path is already active. Update state without rotating FIR
-                // programs or fading an audibly identical raw graph.
-                try applyAudioUnitRackLatency(to: &graph)
-            try session.publishDSPGraph(graph)
-                programs.setActiveEQFIRProgram(nil)
-                programs.setLinearPhaseDesignInfo(nil)
-            } else {
-                var preparedEQFIRProgram: PreparedEQFIRProgram?
-                if rendered.requiresEQFIRProgram && !rendered.bypassed {
-                    let prepared = try prepareEQFIRProgram(rendered, for: session)
-                    preparedEQFIRProgram = prepared
-                    programs.setLinearPhaseDesignInfo(prepared.designInfo)
-                    try attachEQFIRProgram(prepared, to: &graph)
-                } else {
-                    programs.setLinearPhaseDesignInfo(nil)
-                }
-
-                try attachActiveRoomCorrectionProgramIfNeeded(
-                    to: &graph,
-                    playbackConfiguration: playbackControlConfiguration
+            if let session = transportSession {
+                var graph = try rendered.makeGraphSnapshot(
+                    sampleRate: session.outputFormat.sampleRate,
+                    gainConfiguration: gainConfiguration,
+                    bassManagementConfiguration: renderBassManagementConfiguration(),
+                    dynamicsConfiguration: renderDynamicsConfiguration(),
+                    playbackConfiguration: playbackControlConfiguration,
+                    masterGainLinear: currentMasterSoftwareGain
                 )
 
-                let leavingEQFIR = activeEQFIRProgram != nil
-                    && (!rendered.requiresEQFIRProgram || rendered.bypassed)
-                let enteringOrReplacingEQFIR = preparedEQFIRProgram != nil
-                if leavingEQFIR || enteringOrReplacingEQFIR {
+                if processingIsBypassed(playbackControlConfiguration) {
+                    // The raw path is already active. Update state without rotating FIR
+                    // programs or fading an audibly identical raw graph.
                     try applyAudioUnitRackLatency(to: &graph)
-                try session.transitionDSPGraph(graph)
+                try session.publishDSPGraph(graph)
+                    programs.setActiveEQFIRProgram(nil)
+                    programs.setLinearPhaseDesignInfo(nil)
                 } else {
-                    try applyAudioUnitRackLatency(to: &graph)
-            try session.publishDSPGraph(graph)
+                    var preparedEQFIRProgram: PreparedEQFIRProgram?
+                    if rendered.requiresEQFIRProgram && !rendered.bypassed {
+                        let prepared = try prepareEQFIRProgram(rendered, for: session)
+                        preparedEQFIRProgram = prepared
+                        programs.setLinearPhaseDesignInfo(prepared.designInfo)
+                        try attachEQFIRProgram(prepared, to: &graph)
+                    } else {
+                        programs.setLinearPhaseDesignInfo(nil)
+                    }
+
+                    try attachActiveRoomCorrectionProgramIfNeeded(
+                        to: &graph,
+                        playbackConfiguration: playbackControlConfiguration
+                    )
+
+                    let leavingEQFIR = activeEQFIRProgram != nil
+                        && (!rendered.requiresEQFIRProgram || rendered.bypassed)
+                    let enteringOrReplacingEQFIR = preparedEQFIRProgram != nil
+                    if leavingEQFIR || enteringOrReplacingEQFIR {
+                        try applyAudioUnitRackLatency(to: &graph)
+                    try session.transitionDSPGraph(graph)
+                    } else {
+                        try applyAudioUnitRackLatency(to: &graph)
+                try session.publishDSPGraph(graph)
+                    }
+                    programs.setActiveEQFIRProgram(preparedEQFIRProgram)
                 }
-                programs.setActiveEQFIRProgram(preparedEQFIRProgram)
+            } else {
+                programs.setActiveEQFIRProgram(nil)
+                programs.setLinearPhaseDesignInfo(nil)
             }
-        } else {
-            programs.setActiveEQFIRProgram(nil)
-            programs.setLinearPhaseDesignInfo(nil)
         }
 
-        commitStereoEQConfiguration(configuration)
-        commitEQConfiguration(legacyEQConfiguration(from: configuration))
+        commitStereoEQConfiguration(configuration, after: receipt)
+        commitEQConfiguration(legacyEQConfiguration(from: configuration), after: receipt)
         setLastError(nil)
     }
 
@@ -102,81 +104,83 @@ extension AudioIOEngine {
               PlaybackControlConfiguration.interChannelDelayRange.contains(configuration.interChannelDelayMs) else {
             throw PlaybackControlConfigurationError.invalidInterChannelDelay(configuration.interChannelDelayMs)
         }
-        if immutableSemanticTransportActive, configuration != playbackControlConfiguration {
-            try requireLiveGraphEdits()
-            var inputs = currentLiveGraphInputs
-            inputs.playback = configuration
-            try republishLiveGraph(inputs)
-        }
-
-        if let session = transportSession {
-            var graph = try renderStereoEQConfiguration.makeGraphSnapshot(
-                sampleRate: session.outputFormat.sampleRate,
-                gainConfiguration: gainConfiguration,
-                bassManagementConfiguration: renderBassManagementConfiguration(),
-                dynamicsConfiguration: renderDynamicsConfiguration(),
-                playbackConfiguration: configuration,
-                masterGainLinear: currentMasterSoftwareGain
-            )
-
-            let wasBypassed = processingIsBypassed(playbackControlConfiguration)
-            let willBeBypassed = processingIsBypassed(configuration)
-
-            if !willBeBypassed {
-                if FIRUpdatePolicy.shouldPrepareEQFIR(
-                    stereoEQ: renderStereoEQConfiguration,
-                    playback: configuration
-                ) {
-                    if activeEQFIRProgram == nil {
-                        let prepared = try prepareEQFIRProgram(renderStereoEQConfiguration, for: session)
-                        programs.setActiveEQFIRProgram(prepared)
-                        programs.setLinearPhaseDesignInfo(prepared.designInfo)
-                    }
-                    try attachActiveEQFIRProgramIfNeeded(
-                        to: &graph,
-                        stereoConfiguration: renderStereoEQConfiguration,
-                        playbackConfiguration: configuration
-                    )
-                }
-
-                if roomCorrectionConfiguration.isActiveOnStereoKernel {
-                    guard let filter = roomCorrectionConfiguration.filter else {
-                        throw RoomCorrectionConfigurationError.filterRequired
-                    }
-                    if activeRoomCorrectionProgram == nil {
-                        programs.setActiveRoomCorrectionProgram(try prepareRoomCorrectionProgram(filter, for: session))
-                    }
-                    try attachActiveRoomCorrectionProgramIfNeeded(
-                        to: &graph,
-                        playbackConfiguration: configuration
-                    )
-                }
-
-                if speakerIRConfiguration.enabled {
-                    guard let filter = speakerIRConfiguration.filter else {
-                        throw SpeakerIRConfigurationError.filterRequired
-                    }
-                    if activeSpeakerIRProgram == nil {
-                        programs.setActiveSpeakerIRProgram(try prepareSpeakerIRProgram(filter, for: session))
-                    }
-                    try attachActiveSpeakerIRProgramIfNeeded(
-                        to: &graph,
-                        playbackConfiguration: configuration
-                    )
-                }
+        let receipt = try publishing {
+            if immutableSemanticTransportActive, configuration != playbackControlConfiguration {
+                try requireLiveGraphEdits()
+                var inputs = currentLiveGraphInputs
+                inputs.playback = configuration
+                try republishLiveGraph(inputs)
             }
 
-            let auditionModeChanged = playbackControlConfiguration.auditionMode != configuration.auditionMode
-            if wasBypassed != willBeBypassed || auditionModeChanged {
-                try applyAudioUnitRackLatency(to: &graph)
-                try session.transitionDSPGraph(graph)
-            } else {
-                try applyAudioUnitRackLatency(to: &graph)
-            try session.publishDSPGraph(graph)
+            if let session = transportSession {
+                var graph = try renderStereoEQConfiguration.makeGraphSnapshot(
+                    sampleRate: session.outputFormat.sampleRate,
+                    gainConfiguration: gainConfiguration,
+                    bassManagementConfiguration: renderBassManagementConfiguration(),
+                    dynamicsConfiguration: renderDynamicsConfiguration(),
+                    playbackConfiguration: configuration,
+                    masterGainLinear: currentMasterSoftwareGain
+                )
+
+                let wasBypassed = processingIsBypassed(playbackControlConfiguration)
+                let willBeBypassed = processingIsBypassed(configuration)
+
+                if !willBeBypassed {
+                    if FIRUpdatePolicy.shouldPrepareEQFIR(
+                        stereoEQ: renderStereoEQConfiguration,
+                        playback: configuration
+                    ) {
+                        if activeEQFIRProgram == nil {
+                            let prepared = try prepareEQFIRProgram(renderStereoEQConfiguration, for: session)
+                            programs.setActiveEQFIRProgram(prepared)
+                            programs.setLinearPhaseDesignInfo(prepared.designInfo)
+                        }
+                        try attachActiveEQFIRProgramIfNeeded(
+                            to: &graph,
+                            stereoConfiguration: renderStereoEQConfiguration,
+                            playbackConfiguration: configuration
+                        )
+                    }
+
+                    if roomCorrectionConfiguration.isActiveOnStereoKernel {
+                        guard let filter = roomCorrectionConfiguration.filter else {
+                            throw RoomCorrectionConfigurationError.filterRequired
+                        }
+                        if activeRoomCorrectionProgram == nil {
+                            programs.setActiveRoomCorrectionProgram(try prepareRoomCorrectionProgram(filter, for: session))
+                        }
+                        try attachActiveRoomCorrectionProgramIfNeeded(
+                            to: &graph,
+                            playbackConfiguration: configuration
+                        )
+                    }
+
+                    if speakerIRConfiguration.enabled {
+                        guard let filter = speakerIRConfiguration.filter else {
+                            throw SpeakerIRConfigurationError.filterRequired
+                        }
+                        if activeSpeakerIRProgram == nil {
+                            programs.setActiveSpeakerIRProgram(try prepareSpeakerIRProgram(filter, for: session))
+                        }
+                        try attachActiveSpeakerIRProgramIfNeeded(
+                            to: &graph,
+                            playbackConfiguration: configuration
+                        )
+                    }
+                }
+
+                let auditionModeChanged = playbackControlConfiguration.auditionMode != configuration.auditionMode
+                if wasBypassed != willBeBypassed || auditionModeChanged {
+                    try applyAudioUnitRackLatency(to: &graph)
+                    try session.transitionDSPGraph(graph)
+                } else {
+                    try applyAudioUnitRackLatency(to: &graph)
+                try session.publishDSPGraph(graph)
+                }
             }
         }
 
-        commitPlaybackControlConfiguration(configuration)
+        commitPlaybackControlConfiguration(configuration, after: receipt)
         setLastError(nil)
     }
 }

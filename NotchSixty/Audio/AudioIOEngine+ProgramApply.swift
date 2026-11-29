@@ -17,52 +17,54 @@ extension AudioIOEngine {
                 ambientTarget: clampedAmbientTarget
             )
 
-        if immutableSemanticTransportActive,
-           configuration != gainConfiguration || clampedAmbientTarget != ambientCompensationRuntimeTarget {
-            try requireLiveGraphEdits()
-            var inputs = currentLiveGraphInputs
-            inputs.gain = configuration
-            inputs.ambient = clampedAmbientTarget
-            try republishLiveGraph(inputs)
+        let receipt = try publishing {
+            if immutableSemanticTransportActive,
+               configuration != gainConfiguration || clampedAmbientTarget != ambientCompensationRuntimeTarget {
+                try requireLiveGraphEdits()
+                var inputs = currentLiveGraphInputs
+                inputs.gain = configuration
+                inputs.ambient = clampedAmbientTarget
+                try republishLiveGraph(inputs)
+            }
+
+            if let session = transportSession {
+                var graph = try renderStereoEQConfiguration.makeGraphSnapshot(
+                    sampleRate: session.outputFormat.sampleRate,
+                    gainConfiguration: configuration,
+                    bassManagementConfiguration: renderBassManagementConfiguration(),
+                    dynamicsConfiguration: renderDynamicsConfiguration(),
+                    playbackConfiguration: playbackControlConfiguration,
+                    masterGainLinear: currentMasterSoftwareGain
+                )
+                try attachActiveEQFIRProgramIfNeeded(
+                    to: &graph,
+                    stereoConfiguration: renderStereoEQConfiguration,
+                    playbackConfiguration: playbackControlConfiguration
+                )
+                try attachActiveRoomCorrectionProgramIfNeeded(
+                    to: &graph,
+                    playbackConfiguration: playbackControlConfiguration
+                )
+                try attachActiveSpeakerIRProgramIfNeeded(
+                    to: &graph,
+                    playbackConfiguration: playbackControlConfiguration
+                )
+                try applyAudioUnitRackLatency(to: &graph)
+                try attachAmbientCompensation(
+                    clampedAmbientTarget,
+                    to: &graph
+                )
+                try attachActiveQuietZone(
+                    candidateQuietZone,
+                    to: &graph
+                )
+                try session.publishDSPGraph(graph)
+            }
         }
 
-        if let session = transportSession {
-            var graph = try renderStereoEQConfiguration.makeGraphSnapshot(
-                sampleRate: session.outputFormat.sampleRate,
-                gainConfiguration: configuration,
-                bassManagementConfiguration: renderBassManagementConfiguration(),
-                dynamicsConfiguration: renderDynamicsConfiguration(),
-                playbackConfiguration: playbackControlConfiguration,
-                masterGainLinear: currentMasterSoftwareGain
-            )
-            try attachActiveEQFIRProgramIfNeeded(
-                to: &graph,
-                stereoConfiguration: renderStereoEQConfiguration,
-                playbackConfiguration: playbackControlConfiguration
-            )
-            try attachActiveRoomCorrectionProgramIfNeeded(
-                to: &graph,
-                playbackConfiguration: playbackControlConfiguration
-            )
-            try attachActiveSpeakerIRProgramIfNeeded(
-                to: &graph,
-                playbackConfiguration: playbackControlConfiguration
-            )
-            try applyAudioUnitRackLatency(to: &graph)
-            try attachAmbientCompensation(
-                clampedAmbientTarget,
-                to: &graph
-            )
-            try attachActiveQuietZone(
-                candidateQuietZone,
-                to: &graph
-            )
-            try session.publishDSPGraph(graph)
-        }
-
-        commitGainConfiguration(configuration)
-        commitAmbientCompensationRuntimeTarget(clampedAmbientTarget)
-        commitActiveQuietZoneRuntimeTarget(candidateQuietZone)
+        commitGainConfiguration(configuration, after: receipt)
+        commitAmbientCompensationRuntimeTarget(clampedAmbientTarget, after: receipt)
+        commitActiveQuietZoneRuntimeTarget(candidateQuietZone, after: receipt)
         setLastError(nil)
     }
 
@@ -74,75 +76,77 @@ extension AudioIOEngine {
             throw RoomCorrectionConfigurationError.filterAndLanes
         }
         try configuration.lanes?.validate()
-        if immutableSemanticTransportActive, configuration != roomCorrectionConfiguration {
-            try requireLiveGraphEdits()
-            var inputs = currentLiveGraphInputs
-            inputs.room = configuration
-            try republishLiveGraph(inputs)
-        }
+        let receipt = try publishing {
+            if immutableSemanticTransportActive, configuration != roomCorrectionConfiguration {
+                try requireLiveGraphEdits()
+                var inputs = currentLiveGraphInputs
+                inputs.room = configuration
+                try republishLiveGraph(inputs)
+            }
 
-        if let session = transportSession {
-            var graph = try renderStereoEQConfiguration.makeGraphSnapshot(
-                sampleRate: session.outputFormat.sampleRate,
-                gainConfiguration: gainConfiguration,
-                bassManagementConfiguration: renderBassManagementConfiguration(),
-                dynamicsConfiguration: renderDynamicsConfiguration(),
-                playbackConfiguration: playbackControlConfiguration,
-                masterGainLinear: currentMasterSoftwareGain
-            )
-            try attachActiveEQFIRProgramIfNeeded(
-                to: &graph,
-                stereoConfiguration: renderStereoEQConfiguration,
-                playbackConfiguration: playbackControlConfiguration
-            )
-            try attachActiveSpeakerIRProgramIfNeeded(
-                to: &graph,
-                playbackConfiguration: playbackControlConfiguration
-            )
+            if let session = transportSession {
+                var graph = try renderStereoEQConfiguration.makeGraphSnapshot(
+                    sampleRate: session.outputFormat.sampleRate,
+                    gainConfiguration: gainConfiguration,
+                    bassManagementConfiguration: renderBassManagementConfiguration(),
+                    dynamicsConfiguration: renderDynamicsConfiguration(),
+                    playbackConfiguration: playbackControlConfiguration,
+                    masterGainLinear: currentMasterSoftwareGain
+                )
+                try attachActiveEQFIRProgramIfNeeded(
+                    to: &graph,
+                    stereoConfiguration: renderStereoEQConfiguration,
+                    playbackConfiguration: playbackControlConfiguration
+                )
+                try attachActiveSpeakerIRProgramIfNeeded(
+                    to: &graph,
+                    playbackConfiguration: playbackControlConfiguration
+                )
 
-            if processingIsBypassed(playbackControlConfiguration) {
-                if let filter = configuration.filter {
-                    try validateRoomCorrectionFilter(
-                        filter,
-                        outputSampleRate: session.outputFormat.sampleRate
-                    )
-                }
-                // Stay on the untreated path without rotating a stale FIR slot or
-                // invoking a fade-through-silence transition.
-                try applyAudioUnitRackLatency(to: &graph)
-            try session.publishDSPGraph(graph)
-                programs.setActiveRoomCorrectionProgram(nil)
-            } else if configuration.isActiveOnStereoKernel {
-                guard let filter = configuration.filter else {
-                    throw RoomCorrectionConfigurationError.filterRequired
-                }
-                let preparedProgram = try prepareRoomCorrectionProgram(filter, for: session)
-                try attachRoomCorrectionProgram(preparedProgram, to: &graph)
-                try applyAudioUnitRackLatency(to: &graph)
-                try session.transitionDSPGraph(graph)
-                programs.setActiveRoomCorrectionProgram(preparedProgram)
-            } else {
-                if activeRoomCorrectionProgram != nil {
+                if processingIsBypassed(playbackControlConfiguration) {
+                    if let filter = configuration.filter {
+                        try validateRoomCorrectionFilter(
+                            filter,
+                            outputSampleRate: session.outputFormat.sampleRate
+                        )
+                    }
+                    // Stay on the untreated path without rotating a stale FIR slot or
+                    // invoking a fade-through-silence transition.
                     try applyAudioUnitRackLatency(to: &graph)
-                try session.transitionDSPGraph(graph)
+                try session.publishDSPGraph(graph)
+                    programs.setActiveRoomCorrectionProgram(nil)
+                } else if configuration.isActiveOnStereoKernel {
+                    guard let filter = configuration.filter else {
+                        throw RoomCorrectionConfigurationError.filterRequired
+                    }
+                    let preparedProgram = try prepareRoomCorrectionProgram(filter, for: session)
+                    try attachRoomCorrectionProgram(preparedProgram, to: &graph)
+                    try applyAudioUnitRackLatency(to: &graph)
+                    try session.transitionDSPGraph(graph)
+                    programs.setActiveRoomCorrectionProgram(preparedProgram)
                 } else {
-                    try applyAudioUnitRackLatency(to: &graph)
-            try session.publishDSPGraph(graph)
+                    if activeRoomCorrectionProgram != nil {
+                        try applyAudioUnitRackLatency(to: &graph)
+                    try session.transitionDSPGraph(graph)
+                    } else {
+                        try applyAudioUnitRackLatency(to: &graph)
+                try session.publishDSPGraph(graph)
+                    }
+                    programs.setActiveRoomCorrectionProgram(nil)
                 }
+            } else {
                 programs.setActiveRoomCorrectionProgram(nil)
             }
-        } else {
-            programs.setActiveRoomCorrectionProgram(nil)
-        }
 
-        // A lane plan cannot run on the stereo kernel (two-band stages, per-lane delays): the session plays uncorrected
-        // and says why (Q9, owner 1 Nov 2026). N-channel sessions set the reason while they build the graph.
+            // A lane plan cannot run on the stereo kernel (two-band stages, per-lane delays): the session plays uncorrected
+            // and says why (Q9, owner 1 Nov 2026). N-channel sessions set the reason while they build the graph.
+        }
         if transportSession != nil {
             programs.setRoomCorrectionInactiveReason(configuration.enabled && configuration.lanes != nil ? .needsSpeakerProfile : nil)
         } else if !immutableSemanticTransportActive {
             programs.setRoomCorrectionInactiveReason(nil)
         }
-        commitRoomCorrectionConfiguration(configuration)
+        commitRoomCorrectionConfiguration(configuration, after: receipt)
         setLastError(nil)
     }
 
@@ -169,66 +173,68 @@ extension AudioIOEngine {
         if configuration.enabled && configuration.filter == nil {
             throw SpeakerIRConfigurationError.filterRequired
         }
-        if immutableSemanticTransportActive, configuration != speakerIRConfiguration {
-            try requireLiveGraphEdits()
-            var inputs = currentLiveGraphInputs
-            inputs.speakerIR = configuration
-            try republishLiveGraph(inputs)
-        }
+        let receipt = try publishing {
+            if immutableSemanticTransportActive, configuration != speakerIRConfiguration {
+                try requireLiveGraphEdits()
+                var inputs = currentLiveGraphInputs
+                inputs.speakerIR = configuration
+                try republishLiveGraph(inputs)
+            }
 
-        if let session = transportSession {
-            var graph = try renderStereoEQConfiguration.makeGraphSnapshot(
-                sampleRate: session.outputFormat.sampleRate,
-                gainConfiguration: gainConfiguration,
-                bassManagementConfiguration: renderBassManagementConfiguration(),
-                dynamicsConfiguration: renderDynamicsConfiguration(),
-                playbackConfiguration: playbackControlConfiguration,
-                masterGainLinear: currentMasterSoftwareGain
-            )
-            try attachActiveEQFIRProgramIfNeeded(
-                to: &graph,
-                stereoConfiguration: renderStereoEQConfiguration,
-                playbackConfiguration: playbackControlConfiguration
-            )
-            try attachActiveRoomCorrectionProgramIfNeeded(
-                to: &graph,
-                playbackConfiguration: playbackControlConfiguration
-            )
+            if let session = transportSession {
+                var graph = try renderStereoEQConfiguration.makeGraphSnapshot(
+                    sampleRate: session.outputFormat.sampleRate,
+                    gainConfiguration: gainConfiguration,
+                    bassManagementConfiguration: renderBassManagementConfiguration(),
+                    dynamicsConfiguration: renderDynamicsConfiguration(),
+                    playbackConfiguration: playbackControlConfiguration,
+                    masterGainLinear: currentMasterSoftwareGain
+                )
+                try attachActiveEQFIRProgramIfNeeded(
+                    to: &graph,
+                    stereoConfiguration: renderStereoEQConfiguration,
+                    playbackConfiguration: playbackControlConfiguration
+                )
+                try attachActiveRoomCorrectionProgramIfNeeded(
+                    to: &graph,
+                    playbackConfiguration: playbackControlConfiguration
+                )
 
-            if processingIsBypassed(playbackControlConfiguration) {
-                if let filter = configuration.filter {
-                    try validateSpeakerIRFilter(
-                        filter,
-                        outputSampleRate: session.outputFormat.sampleRate
-                    )
-                }
-                try applyAudioUnitRackLatency(to: &graph)
-            try session.publishDSPGraph(graph)
-                programs.setActiveSpeakerIRProgram(nil)
-            } else if configuration.enabled {
-                guard let filter = configuration.filter else {
-                    throw SpeakerIRConfigurationError.filterRequired
-                }
-                let preparedProgram = try prepareSpeakerIRProgram(filter, for: session)
-                try attachSpeakerIRProgram(preparedProgram, to: &graph)
-                try applyAudioUnitRackLatency(to: &graph)
-                try session.transitionDSPGraph(graph)
-                programs.setActiveSpeakerIRProgram(preparedProgram)
-            } else {
-                if activeSpeakerIRProgram != nil {
+                if processingIsBypassed(playbackControlConfiguration) {
+                    if let filter = configuration.filter {
+                        try validateSpeakerIRFilter(
+                            filter,
+                            outputSampleRate: session.outputFormat.sampleRate
+                        )
+                    }
                     try applyAudioUnitRackLatency(to: &graph)
-                try session.transitionDSPGraph(graph)
+                try session.publishDSPGraph(graph)
+                    programs.setActiveSpeakerIRProgram(nil)
+                } else if configuration.enabled {
+                    guard let filter = configuration.filter else {
+                        throw SpeakerIRConfigurationError.filterRequired
+                    }
+                    let preparedProgram = try prepareSpeakerIRProgram(filter, for: session)
+                    try attachSpeakerIRProgram(preparedProgram, to: &graph)
+                    try applyAudioUnitRackLatency(to: &graph)
+                    try session.transitionDSPGraph(graph)
+                    programs.setActiveSpeakerIRProgram(preparedProgram)
                 } else {
-                    try applyAudioUnitRackLatency(to: &graph)
-            try session.publishDSPGraph(graph)
+                    if activeSpeakerIRProgram != nil {
+                        try applyAudioUnitRackLatency(to: &graph)
+                    try session.transitionDSPGraph(graph)
+                    } else {
+                        try applyAudioUnitRackLatency(to: &graph)
+                try session.publishDSPGraph(graph)
+                    }
+                    programs.setActiveSpeakerIRProgram(nil)
                 }
+            } else {
                 programs.setActiveSpeakerIRProgram(nil)
             }
-        } else {
-            programs.setActiveSpeakerIRProgram(nil)
         }
 
-        commitSpeakerIRConfiguration(configuration)
+        commitSpeakerIRConfiguration(configuration, after: receipt)
         setLastError(nil)
     }
 

@@ -157,26 +157,26 @@ final class AudioIOEngine {
     // `replaceActiveQuietZoneRuntimeTarget` rejects an active target stamped with any other value.
 
     // G20: single-value state is `private(set)` here and changes through these one-line mutators, so no extension can store
-    // a value without going through the engine. Setters publish to the render path first, then commit.
-    func commitEQConfiguration(_ v: EQConfiguration) { eqConfiguration = v }
-    func commitStereoEQConfiguration(_ v: StereoEQConfiguration) { stereoEQConfiguration = v }
-    func commitEQAudition(_ v: EQAuditionOverride?) { eqAudition = v }
-    func commitPlaybackControlConfiguration(_ v: PlaybackControlConfiguration) { playbackControlConfiguration = v }
-    func commitGainConfiguration(_ v: DSPGainConfiguration) { gainConfiguration = v }
-    func commitBassManagementConfiguration(_ v: BassManagementConfiguration) { bassManagementConfiguration = v }
-    func commitMultiOutputRoutingConfiguration(_ v: MultiOutputRoutingConfiguration?) { multiOutputRoutingConfiguration = v }
-    func commitOutputDeviceProfileConfiguration(_ v: OutputDeviceProfileConfiguration?) { outputDeviceProfileConfiguration = v }
-    func commitHeadphoneDeviceProfileConfiguration(_ v: HeadphoneDeviceProfileConfiguration?) { headphoneDeviceProfileConfiguration = v }
-    func commitSpeakerDriverProcessingConfiguration(_ v: SpeakerDriverProcessingConfiguration) { speakerDriverProcessingConfiguration = v }
-    func commitDynamicsConfiguration(_ v: DynamicsConfiguration) { dynamicsConfiguration = v }
-    func commitDynamicsListener(_ v: DynamicsListener?) { dynamicsListener = v }
-    func commitDynamicsSoloBands(_ v: Set<Int>) { dynamicsSoloBands = v }
-    func commitRoomCorrectionConfiguration(_ v: RoomCorrectionConfiguration) { roomCorrectionConfiguration = v }
-    func commitSpeakerIRConfiguration(_ v: SpeakerIRConfiguration) { speakerIRConfiguration = v }
-    func commitAmbientCompensationRuntimeTarget(_ v: AmbientCompensationTarget) { ambientCompensationRuntimeTarget = v }
-    func commitActiveQuietZoneRuntimeTarget(_ v: ActiveQuietZoneRuntimeTarget) { activeQuietZoneRuntimeTarget = v }
-    func commitStereoAlignment(_ v: StereoBassAlignment?) { stereoAlignment = v }
-    func commitProgramFoldPlan(_ v: ProgramFoldDownPlan?) { programFoldPlan = v }
+    // a value without going through the engine. A commit takes the `PublishReceipt` from `publishing(_:)`, so publish-then-commit is compiler-enforced (G23).
+    func commitEQConfiguration(_ v: EQConfiguration, after _: PublishReceipt) { eqConfiguration = v }
+    func commitStereoEQConfiguration(_ v: StereoEQConfiguration, after _: PublishReceipt) { stereoEQConfiguration = v }
+    func commitEQAudition(_ v: EQAuditionOverride?, after _: PublishReceipt) { eqAudition = v }
+    func commitPlaybackControlConfiguration(_ v: PlaybackControlConfiguration, after _: PublishReceipt) { playbackControlConfiguration = v }
+    func commitGainConfiguration(_ v: DSPGainConfiguration, after _: PublishReceipt) { gainConfiguration = v }
+    func commitBassManagementConfiguration(_ v: BassManagementConfiguration, after _: PublishReceipt) { bassManagementConfiguration = v }
+    func commitMultiOutputRoutingConfiguration(_ v: MultiOutputRoutingConfiguration?, after _: PublishReceipt) { multiOutputRoutingConfiguration = v }
+    func commitOutputDeviceProfileConfiguration(_ v: OutputDeviceProfileConfiguration?, after _: PublishReceipt) { outputDeviceProfileConfiguration = v }
+    func commitHeadphoneDeviceProfileConfiguration(_ v: HeadphoneDeviceProfileConfiguration?, after _: PublishReceipt) { headphoneDeviceProfileConfiguration = v }
+    func commitSpeakerDriverProcessingConfiguration(_ v: SpeakerDriverProcessingConfiguration, after _: PublishReceipt) { speakerDriverProcessingConfiguration = v }
+    func commitDynamicsConfiguration(_ v: DynamicsConfiguration, after _: PublishReceipt) { dynamicsConfiguration = v }
+    func commitDynamicsListener(_ v: DynamicsListener?, after _: PublishReceipt) { dynamicsListener = v }
+    func commitDynamicsSoloBands(_ v: Set<Int>, after _: PublishReceipt) { dynamicsSoloBands = v }
+    func commitRoomCorrectionConfiguration(_ v: RoomCorrectionConfiguration, after _: PublishReceipt) { roomCorrectionConfiguration = v }
+    func commitSpeakerIRConfiguration(_ v: SpeakerIRConfiguration, after _: PublishReceipt) { speakerIRConfiguration = v }
+    func commitAmbientCompensationRuntimeTarget(_ v: AmbientCompensationTarget, after _: PublishReceipt) { ambientCompensationRuntimeTarget = v }
+    func commitActiveQuietZoneRuntimeTarget(_ v: ActiveQuietZoneRuntimeTarget, after _: PublishReceipt) { activeQuietZoneRuntimeTarget = v }
+    func commitStereoAlignment(_ v: StereoBassAlignment?, after _: PublishReceipt) { stereoAlignment = v }
+    func commitProgramFoldPlan(_ v: ProgramFoldDownPlan?, after _: PublishReceipt) { programFoldPlan = v }
     func advanceHeadphoneAssetGeneration() { headphoneAssetGeneration &+= 1 }
     func setLastError(_ description: String?) { lastErrorDescription = description }
     func mirrorLifecycleState() { lifecycleState = lifecycle.state }

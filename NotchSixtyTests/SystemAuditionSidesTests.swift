@@ -350,7 +350,7 @@ final class SystemAuditionSidesTests: XCTestCase {
         engine.commitActiveQuietZoneRuntimeTarget(ActiveQuietZoneRuntimeTarget(
             tones: [ActiveQuietZoneRuntimeTone(
                 frequencyHz: 60, leftOutput: ActiveQuietZoneComplex(real: 0.001, imaginary: 0), rightOutput: .zero)],
-            transitionMilliseconds: 3_000, armGeneration: engine.liveTreatmentGeneration))
+            transitionMilliseconds: 3_000, armGeneration: engine.liveTreatmentGeneration), after: engine.publishingNothing(because: "test fixture"))
         XCTAssertNotNil(engine.auditionSystemDomainsRefusal)
     }
 }
