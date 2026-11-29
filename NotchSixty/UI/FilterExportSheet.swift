@@ -19,7 +19,11 @@ struct FilterExportSheet: View {
             .pickerStyle(.segmented)
             .accessibilityLabel("Export target")
 
-            if model.target == .wavSet { wavOptions } else { apoOptions }
+            switch model.target {
+            case .wavSet: wavOptions
+            case .equalizerAPO: apoOptions
+            case .miniDSP: miniDSPOptions
+            }
 
             Picker("Length", selection: $model.lengthFrames) {
                 ForEach(FilterExportModel.lengthChoices, id: \.self) { Text(FilterExportModel.lengthText($0)).tag($0) }
@@ -75,6 +79,25 @@ struct FilterExportSheet: View {
             .accessibilityLabel("Convolution file rate")
             formatPicker
             Toggle("Convolution only (one WAV per channel, no parametric filters)", isOn: $model.convolutionOnly).toggleStyle(.checkbox)
+        }
+    }
+
+    private var miniDSPOptions: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("Device", selection: $model.miniDSPProfileID) {
+                ForEach(MiniDSPDeviceProfile.all) { Text($0.name).tag($0.id) }
+            }
+            .accessibilityLabel("miniDSP device")
+            let p = model.miniDSPProfile
+            Text("\(FilterExportModel.rateText(p.sampleRate)), \(p.biquadsPerChannel) biquads per channel" + (p.firTaps > 0 ? ", FIR \(p.firTaps) taps" : ", no FIR"))
+                .font(.caption).foregroundStyle(.secondary)
+            if !p.limitsChecked {
+                Text("These limits are working figures, not yet checked against miniDSP's manual.")
+                    .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+            if let refusal = model.miniDSPRefusal {
+                Text(refusal).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 

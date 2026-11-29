@@ -24,6 +24,7 @@ final class N60CoreABITests: XCTestCase {
         XCTAssertEqual(info.upmixVersion, UInt32(N60_UPMIX_ABI_VERSION))
         XCTAssertEqual(Int(info.upmixConfigSize), MemoryLayout<n60_upmix_config>.size)
         XCTAssertEqual(info.hostVersion, UInt32(N60_HOST_ABI_VERSION))
+        XCTAssertEqual(info.exportVersion, UInt32(N60_EXPORT_ABI_VERSION))
         XCTAssertEqual(Int(info.hostBlockSize), MemoryLayout<n60_host_block>.size)
         // The library's compiled struct sizes match what Swift imported from the same headers.
         XCTAssertEqual(Int(info.graphDescSize), MemoryLayout<n60_graph_desc>.size)
@@ -57,7 +58,7 @@ final class N60CoreABITests: XCTestCase {
     /// release link. (Translation units with no public symbol are reached through graph.cpp and fail to link.)
     func testEveryCoreTranslationUnitIsLinkedIntoTheApp() {
         let symbols = [
-            "n60_graph_abi_version", "n60_fold_matrix_make", "n60_host_init", "n60_layout_describe", "n60_resample_output_count",
+            "n60_graph_abi_version", "n60_export_peq_biquad", "n60_fold_matrix_make", "n60_host_init", "n60_layout_describe", "n60_resample_output_count",
             "n60_measure_ess_describe", "n60_measure_deconvolve", "n60_measure_room_defaults",
             "n60_measure_chirp_defaults", "n60_measure_distortion_defaults", "n60_measure_decay_analyze",
             "n60_measure_waterfall_defaults", "n60_monitor_ring_create", "n60_spl_create", "n60_rta_default_fft_size",
