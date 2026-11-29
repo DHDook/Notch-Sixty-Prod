@@ -206,6 +206,9 @@ struct UnifiedGraphConfiguration: Equatable, Sendable {
     /// E12 S4a: program lanes the generator plays on (bit n = lane n); nil means every program lane. The core mutes the
     /// other lanes while the generator is active, so one lane at a time can be level-set.
     var generatorLaneMask: UInt64?
+    /// E19 S12c-sub (graph ABI v51): the probe's 13-value cued sweep block. Emitted as `N60_STAGE_PROBE_FEED` directly before
+    /// the MIMO stage (after bass management and routing), so the sweep enters the stage's own input. Needs `mimo`.
+    var probeFeedParams: [Float]?
     var bassManagement: UnifiedGraphBassManagement?
     /// E8 S11: lanes (bit n = lane n, sub lanes after the program lanes) a MUTE stage silences, for the stereo
     /// crossover's monitor audition when it feeds sub lanes. 0 adds no stage.
@@ -471,12 +474,25 @@ struct UnifiedGraphConfiguration: Equatable, Sendable {
             add(N60_STAGE_BASS_MGMT, Self.bassStageId, mask: mainMask,
                 params: try Self.bassParameters(bass, firstSubLane: programLanes))
         }
+        if probeFeedParams != nil, mimo == nil { throw UnifiedGraphError.invalidConfiguration("probe feed without a MIMO stage") }
         let mimoSpecs = { (mimo: UnifiedGraphMIMOStage) throws -> [UnifiedGraphStageSpec] in
-            try mimo.stageSpecs(
+            var specs = try mimo.stageSpecs(
                 sampleRate: self.sampleRate, graphLaneCount: programLanes + self.subwooferCount + (self.routing?.outputLaneCount ?? 0),
                 routing: self.routing, hasAncActuators: self.ancActuators != nil, hasHardLimit: self.outputProtection != nil)
+            if let sweep = self.probeFeedParams {
+                guard sweep.count == 13 else { throw UnifiedGraphError.invalidConfiguration("probe feed") }
+                specs.insert(mimo.probeFeedSpec(sweepParams: sweep), at: 0)
+            }
+            return specs
         }
-        if let mimo, mimo.routed == nil { stages += try mimoSpecs(mimo) }
+        // The alignment delays of the lanes outside the mask (rank 24) cannot sit beside the stage (rank 13.5): the output gains
+        // (rank 21) come between. They are emitted after the pause gate instead (a delay and a gain on one lane commute).
+        var alignDelays: [UnifiedGraphStageSpec] = []
+        if let mimo, mimo.routed == nil {
+            let specs = try mimoSpecs(mimo)
+            stages += specs.filter { $0.kind != N60_STAGE_DELAY.rawValue }
+            alignDelays = specs.filter { $0.kind == N60_STAGE_DELAY.rawValue }
+        }
         if let room = stereo.roomFIR {
             try addFIR(N60_STAGE_ROOM_FIR, room, baseId: Self.roomFIRStageId)
         }
@@ -524,6 +540,7 @@ struct UnifiedGraphConfiguration: Equatable, Sendable {
         if let params = stereo.pauseGate {
             add(N60_STAGE_PAUSE_GATE, Self.pauseGateStageId, mask: programMask, params: params)
         }
+        stages += alignDelays
         let routed = try routeStages(programLanes: programLanes)
         stages += routed.route
         if let mimo, mimo.routed != nil { stages += try mimoSpecs(mimo) }

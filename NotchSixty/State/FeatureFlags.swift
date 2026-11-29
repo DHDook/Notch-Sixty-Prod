@@ -35,7 +35,7 @@ extension FeatureFlag {
         .noiseSurvey, .conversationUnmasking, .virtualMicrophone, .zones, .headPositionCamera, .overnight,
         .subAwareAnc, .longFIR, .outputProtection, .headphones, .mimoTreatment, .dynamicsExtras, .roomModel,
         .parallelRender, .multirate, .rateAdapt, .coreDesigners,
-        .eqPageEnhancements, .dynamicsSound, .designLanguage, .followOutput, .dashboardRemote, .virtualDriver,
+        .eqPageEnhancements, .dynamicsSound, .designLanguage, .followOutput, .dashboardRemote, .virtualDriver, .benchKit,
         .blindListening,
         .setupFlow, .systemPages, .selfQualification, .headphonesPage, .activeAcousticsPage,
         .activeCommissioning, .settingsPage, .automation, .localAPI,
@@ -260,6 +260,14 @@ extension FeatureFlag {
         id: "e21.core-designers",
         title: "Portable core designers and analysis",
         epic: "E21"
+    )
+    /// E22: the bench kit in the Hardware Acceptance workspace (S0a): the catalogue of bench checks, result recording and
+    /// campaign export. Swift only; the engine never reads it. Off: the H01-H08 workspace, unchanged. S13 graduates it
+    /// (available behind the Developer menu only); the flag-cleanup phase removes it.
+    static let benchKit = FeatureFlag(
+        id: "e22.bench-kit",
+        title: "Bench check catalogue",
+        epic: "E22"
     )
     /// E36: the optional Notch Sixty virtual audio driver as a second input path beside the process tap (S1 adds the input-source
     /// seam and the two input lifecycle states; the Settings section, protocol and switch follow). The process tap stays the

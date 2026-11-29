@@ -14,6 +14,7 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static _Atomic bool gMeteringDemand = false;
 static _Atomic bool gOutputVUMeterDemand = false;
@@ -1389,6 +1390,11 @@ N60RealtimeAudioBridgeSnapshot N60RealtimeAudioBridgeGetSnapshot(
         memory_order_acquire
     );
     snapshot.outputVUMeter = N60RealtimeAudioBridgeGetOutputVUMeterSnapshot(bridge);
+    {
+        const N60UnifiedGraphAttachment *attachment = atomic_load_explicit(
+            (_Atomic(N60UnifiedGraphAttachment *) *)&bridge->unifiedGraph, memory_order_acquire);
+        if (attachment != NULL) n60_host_read_stats(&attachment->host, &snapshot.hostStats);
+    }
     snapshot.adaptiveSampleRateEnabled = bridge->adaptiveSRC != NULL;
     if (bridge->adaptiveSRC != NULL) {
         snapshot.adaptiveSampleRate = N60AdaptiveSRCGetSnapshot(bridge->adaptiveSRC);
@@ -2364,7 +2370,10 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
             hostBlock.chunkTap = bridge_chunk_tap;
             hostBlock.context = &chunkContext;
             chunkContext.analysisFramesToWrite = analysisFramesToWrite > chunkStart ? analysisFramesToWrite - chunkStart : 0u;
+            const uint64_t deadlineStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
             (void)n60_host_process(&unified->host, graph, &hostBlock);
+            // E21 S12 part 2 (G35): the host measures nothing; the backend gives it the chunk's elapsed time.
+            n60_host_account_deadline(&unified->host, chunkFrames, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - deadlineStart);
 
             for (uint32_t tile = 0u; tile < chunkFrames; tile += N60_BRIDGE_TILE_FRAMES) {
                 const uint32_t tn = chunkFrames - tile < N60_BRIDGE_TILE_FRAMES

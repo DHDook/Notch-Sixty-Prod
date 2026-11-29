@@ -73,7 +73,8 @@ extension AudioIOEngine {
                 inputTruePeakLinear: nil,
                 outputTruePeakLinear: nil,
                 renderFailures: raw.renderFailures,
-                outputWriteFailures: raw.outputWriteFailures
+                outputWriteFailures: raw.outputWriteFailures,
+                hostDeadline: HostDeadlineReading(raw.hostStats)
             )
         }
 
@@ -178,7 +179,9 @@ extension AudioIOEngine {
                 fallbackReason: transportSession?.unifiedGraphFallbackReason,
                 stereoFinalReading: stereoFinalReading,
                 stereoDynamicsReading: stereoDynamicsReading,
-                lastRefusal: transportSession?.lastGraphRefusal
+                lastRefusal: transportSession?.lastGraphRefusal,
+                hostDeadline: transportSession?.hostDeadlineReading()
+                    ?? nChannelTransportSession?.hostDeadlineReading()
             )
         )
     }

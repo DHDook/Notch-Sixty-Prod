@@ -283,6 +283,31 @@ struct AudioDiagnosticsSnapshot: Equatable, Sendable {
     var unifiedGraph: UnifiedGraphDiagnostics? = nil
 }
 
+/// E21 S12 part 2 (G35): the core host's deadline accounting (`n60_host_read_stats`). The backend times each block
+/// and the core compares it with the buffer period; `worstLoad` is the largest elapsed / period seen.
+struct HostDeadlineReading: Equatable, Sendable {
+    var blocks: UInt64 = 0
+    var faults: UInt64 = 0
+    var deadlineBlocks: UInt64 = 0
+    var deadlineOverruns: UInt64 = 0
+    var worstLoad: Float = 0
+
+    init() {}
+
+    init(_ stats: n60_host_stats) {
+        blocks = stats.blocks
+        faults = stats.graphFaults
+        deadlineBlocks = stats.deadlineBlocks
+        deadlineOverruns = stats.deadlineOverruns
+        worstLoad = stats.worstLoad
+    }
+
+    var summary: String {
+        deadlineBlocks == 0 ? "no deadline data"
+            : "\(deadlineOverruns) overruns in \(deadlineBlocks) blocks, worst load \(Int((worstLoad * 100).rounded())) %"
+    }
+}
+
 /// Readbacks from a live unified graph: its stage-reported latency, rebuild state and
 /// post-protection meter per lane (program lanes, then sub lanes).
 struct UnifiedGraphDiagnostics: Equatable, Sendable {
@@ -311,6 +336,8 @@ struct UnifiedGraphDiagnostics: Equatable, Sendable {
     /// E23 K1b (G40): the most recent refusal, kept while a graph renders. A refused live edit leaves the running graph
     /// as it was and sets only this, so the diagnostics name the edit that did not apply. nil when nothing was refused.
     var lastRefusal: UnifiedGraphFallbackReason?
+    /// E21 S12 part 2 (G35): deadline accounting from the core host; nil when no bridge reports it.
+    var hostDeadline: HostDeadlineReading?
 
     var isActive: Bool { fallbackReason == nil }
 
@@ -336,9 +363,11 @@ struct UnifiedGraphDiagnostics: Equatable, Sendable {
         fallbackReason: UnifiedGraphFallbackReason? = nil,
         stereoFinalReading: StereoMeterReading? = nil,
         stereoDynamicsReading: UnifiedGraphDynamicsReading? = nil,
-        lastRefusal: UnifiedGraphFallbackReason? = nil
+        lastRefusal: UnifiedGraphFallbackReason? = nil,
+        hostDeadline: HostDeadlineReading? = nil
     ) {
         self.lastRefusal = lastRefusal
+        self.hostDeadline = hostDeadline
         guard let host else {
             guard let fallbackReason else { return nil }
             channelCount = 0
@@ -454,6 +483,8 @@ struct ProductionTransportMeterSnapshot: Equatable, Sendable {
     let outputTruePeakLinear: Float?
     let renderFailures: UInt64
     let outputWriteFailures: UInt64
+    /// E21 S12 part 2 (G35): the core host's deadline accounting for this bridge.
+    var hostDeadline: HostDeadlineReading = HostDeadlineReading()
 }
 
 

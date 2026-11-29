@@ -115,7 +115,11 @@ extension AudioIOEngine {
             case .failure(let reason): throw LiveNChannelTransportError.unifiedGraphRejected(reason)
             }
         }
-        if let generator = inputs.generator {
+        if let generator = inputs.generator, generator.probe != nil {
+            // E19 S12c-sub: the probe's sweep enters at the MIMO stage input (graph ABI v51), not at the generator's rank.
+            guard let params = generator.stageParams(sampleRate: rate) else { throw LiveNChannelTransportError.unifiedGraphRejected(.specRejected) }
+            configuration.probeFeedParams = params
+        } else if let generator = inputs.generator {
             guard let mask = generator.selection.mask(laneCount: shape.laneCount, lfeLane: shape.lfeLane),
                   let params = generator.stageParams(sampleRate: rate) else {
                 throw LiveNChannelTransportError.unifiedGraphRejected(.specRejected)

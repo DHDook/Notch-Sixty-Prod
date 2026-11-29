@@ -14,6 +14,8 @@ import Foundation
 /// - reset: a new snapshot starts with the delta at zero and held (the core's rebuild rule).
 struct UnifiedGraphMIMOStage: Equatable, Sendable {
     static let stageId: UInt32 = 640
+    /// E19 S12c-sub: the probe feed stage in front of it.
+    static let probeFeedStageId: UInt32 = 641
     /// DELAY stages on the lanes outside the mask (+ lane): they match the stage's latency (E19 S6).
     static let alignStageBase: UInt32 = 650
 
@@ -124,6 +126,26 @@ struct UnifiedGraphMIMOStage: Equatable, Sendable {
         return routed.injectionPositions.enumerated().flatMap { source, positions in
             positions.map { (source: source, lane: routed.firstOutputLane + $0) }
         }
+    }
+
+    /// E19 S12c-sub (graph ABI v51): the probe feed stage's group words, one per mask lane in ascending lane order. Unrouted:
+    /// mask lane i is source i, so its group is i + 1. Routed: the lanes of group s + 1 are exactly source s's injection lanes;
+    /// every other lane (tweeters, out-of-band ways) is group 0 and stays silent. The core checks both against the stage.
+    var probeFeedGroups: [Float] {
+        guard let routed else { return (0..<sourceLanes.count).map { Float($0 + 1) } }
+        var groups = [Float](repeating: 0, count: routed.outputCount)
+        for (source, positions) in routed.injectionPositions.enumerated() {
+            for position in positions where groups.indices.contains(position) { groups[position] = Float(source + 1) }
+        }
+        return groups
+    }
+
+    /// The probe feed stage placed directly before the stage (`N60_STAGE_PROBE_FEED`): same lane mask, the 13-value sweep block
+    /// followed by `probeFeedGroups`.
+    func probeFeedSpec(sweepParams: [Float]) -> UnifiedGraphStageSpec {
+        UnifiedGraphStageSpec(
+            kind: N60_STAGE_PROBE_FEED.rawValue, stageId: Self.probeFeedStageId, laneA: 0, laneMask: laneMask,
+            params: sweepParams + probeFeedGroups)
     }
 
     /// The stage's parameter list (`n60/graph.h`): 8 + S + S * S * T floats (routed: plus 5 per source).

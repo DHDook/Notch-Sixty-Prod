@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 /// E19 S8: one speaker or sub the treatment can use, as the engine's running layout names it.
@@ -172,6 +173,13 @@ final class MIMOTreatmentController: ObservableObject {
     private var designedRoutedSlots: [Int: Int] = [:]
     private var designedPeaks: [Int: Double] = [:]
     private var designedThermal: [Int: Double] = [:]
+    /// E19 S12c-ui-a (G48): what the last unrouted design left for the self-qualification evidence (nil when routed or not designed),
+    /// the predicted decay it was judged on, and the evidence built from it. Evidence exists only with `e19.self-qualification` on.
+    private var designRecord: MIMOTreatmentDesignRecord?
+    private var predictedDecayResult: MIMOTreatmentVerificationResult?
+    @Published private(set) var selfQualificationEvidence: MIMOTreatmentSelfQualificationEvidence?
+    private var evidenceGeneration = 0
+    private var calibrationObservation: AnyCancellable?
 
     init(
         host: MIMOTreatmentHost, flags: FeatureFlags,
@@ -179,7 +187,8 @@ final class MIMOTreatmentController: ObservableObject {
         baseline: @escaping () -> [MultichannelCalibrationMeasurement],
         treated: @escaping () -> [MultichannelCalibrationMeasurement] = { [] },
         wayMeasurer: TreatmentWayMeasuring? = nil,
-        limits: MIMOTreatmentRealisationLimits = .standard, taps: Int = MIMOTreatmentRequest.defaultTaps
+        limits: MIMOTreatmentRealisationLimits = .standard, taps: Int = MIMOTreatmentRequest.defaultTaps,
+        calibrationChanges: AnyPublisher<Void, Never>? = nil
     ) {
         self.wayMeasurer = wayMeasurer
         self.limits = limits
@@ -189,6 +198,12 @@ final class MIMOTreatmentController: ObservableObject {
         seatsProvider = seats
         baselineProvider = baseline
         treatedProvider = treated
+        // G48: a seat, weight, include or baseline capture change moves the evidence digest, which voids a self-qualified permit.
+        // Hopped to the next main-queue turn so the providers read the new values (a published property emits before it changes).
+        calibrationObservation = calibrationChanges?.receive(on: DispatchQueue.main).sink { [weak self] in
+            guard let self else { return }
+            Task { @MainActor in await self.refreshSelfQualificationEvidence() }
+        }
     }
 
     var isAvailable: Bool { flags.isEnabled(.mimoTreatment) }
@@ -417,6 +432,7 @@ final class MIMOTreatmentController: ObservableObject {
         request.decaySeconds = decay
         request.taps = taps
         let lanes = active.map(\.lane)
+        let preBudget = request
         do {
             request = try await MIMOGraphHeadroom.budgetedRequest(request, configuration: configuration, sourceLanes: lanes)
         } catch let failure as MIMOGraphHeadroom.Failure {
@@ -436,6 +452,8 @@ final class MIMOTreatmentController: ObservableObject {
         }
         try host.stageTreatment(stage, configuration: configuration)
 
+        designRecord = nil
+        selfQualificationEvidence = nil
         designedDecaySeconds = decay
         designAdvice = result.summary.advice
         designedSeatIDs = seats.map(\.id)
@@ -446,6 +464,9 @@ final class MIMOTreatmentController: ObservableObject {
         designedPeaks = Dictionary(uniqueKeysWithValues: zip(lanes, result.summary.peakGainDB))
         designedThermal = Dictionary(uniqueKeysWithValues: zip(lanes, result.summary.thermalDB))
         try await predict(seatPlants: floatPlants, filters: result.filters, seats: seats, rate: rate, feeds: model.feeds)
+        await recordDesignForSelfQualification(
+            active: active, request: preBudget, configuration: configuration, lanes: lanes, result: result, seats: seats,
+            plants: floatPlants, feeds: model.feeds, rate: rate)
     }
 
     /// E19 S10: the routed design. The planner (design note 10) turns the way captures into the request, the stage carries the
@@ -504,6 +525,8 @@ final class MIMOTreatmentController: ObservableObject {
         try host.stageTreatment(stage, configuration: configuration)
 
         let lanes = plan.speakers.map(\.lane)
+        designRecord = nil  // routed-design evidence is S12c-ui-b
+        selfQualificationEvidence = nil
         designedRoutedSlots = Dictionary(uniqueKeysWithValues: lanes.enumerated().map { ($0.element, $0.offset) })
         routedBaseline = Self.speakerBaseline(plan: plan, rows: rows, seats: seats, sampleRate: rate)
         designedDecaySeconds = decay
@@ -651,11 +674,73 @@ final class MIMOTreatmentController: ObservableObject {
         predictedLow = predicted
         let verified = MIMOTreatmentVerifier.verify(
             baseline: base, predicted: predicted, measured: nil, spatial: nil, sampleRate: lowRate)
+        predictedDecayResult = verified
         seatDecays = seats.enumerated().map { index, seat in
             SeatDecay(
                 id: index, name: seat.name, beforeSeconds: Self.median(verified.baselineBands[safe: index]),
                 afterSeconds: Self.median(verified.predictedBands[safe: index]))
         }
+    }
+
+    // MARK: Self-qualification evidence (E19 S12c-ui-a, G48)
+
+    /// Keeps what the evidence needs from an unrouted design: the hard-limit headroom budget of each output (read with the sources'
+    /// own limits lifted, so it is the model's budget and not the design's cap), the predicted decay and the predicted spatial
+    /// report. Then builds the evidence. Nothing here arms or issues anything. With `e19.self-qualification` off it does nothing.
+    private func recordDesignForSelfQualification(
+        active: [SourceRow], request: MIMOTreatmentRequest, configuration: UnifiedGraphConfiguration, lanes: [Int],
+        result: MIMOTreatmentDesignResult, seats: [MultichannelCalibrationSeat], plants: [[[Float]]], feeds: [[Float]], rate: Double
+    ) async {
+        guard flags.isEnabled(.selfQualification) else { return }
+        var lifted = request
+        for index in lifted.sources.indices { lifted.sources[index].gainLimitDB = 1_000 }
+        var budgets = [Double](repeating: MIMOTreatmentDesignRecord.unboundedBudgetDB, count: active.count)
+        if let model = try? await MIMOGraphHeadroom.budgetedRequest(lifted, configuration: configuration, sourceLanes: lanes) {
+            budgets = model.sources.map { $0.gainLimitDB >= MIMOTreatmentDesignRecord.unboundedBudgetDB ? MIMOTreatmentDesignRecord.unboundedBudgetDB : $0.gainLimitDB }
+        }
+        let filters = result.filters
+        let included = active.map(\.included)
+        let sources = active.map(\.source)
+        let spatial = try? await Task.detached(priority: .userInitiated) {
+            try MIMOTreatmentSelfQualificationEvidenceBuilder.predictedSpatialReport(
+                plants: plants, filters: filters, feeds: feeds, included: included, sources: sources, seats: seats, sampleRate: rate)
+        }.value
+        designRecord = MIMOTreatmentDesignRecord(
+            filters: filters, sources: sources, included: included, headroomBudgetDB: budgets,
+            peakGainDB: result.summary.peakGainDB, thermalDB: result.summary.thermalDB,
+            excursionLimitHz: active.map { $0.supportEdited ? nil : $0.supportLowHz },
+            supportLowHz: active.map(\.supportLowHz), supportHighHz: active.map(\.supportHighHz),
+            predictedDecay: predictedDecayResult, predictedSpatial: spatial)
+        await refreshSelfQualificationEvidence()
+    }
+
+    /// Rebuilds the evidence from the current seats and baseline captures and hands it to the permit state, whose digest then
+    /// moves if anything the permit binds changed. Called after a design and whenever the seats or captures change (G48).
+    /// `probeResult` is never set here: the permit path reads it only from a completed probe (G49).
+    func refreshSelfQualificationEvidence() async {
+        evidenceGeneration += 1
+        let generation = evidenceGeneration
+        guard flags.isEnabled(.selfQualification), isAvailable, designedRoutedSlots.isEmpty, let record = designRecord,
+              let rate = host.sampleRate, host.treatment.stage != nil else {
+            if selfQualificationEvidence != nil || flags.isEnabled(.selfQualification) {
+                selfQualificationEvidence = nil
+                if flags.isEnabled(.selfQualification) { host.treatment.updateSelfQualificationEvidence(nil) }
+            }
+            return
+        }
+        let seats = seatsProvider()
+        let baselines = baselineProvider()
+        let context = host.treatmentContext()
+        let actuators = host.treatmentGraphConfiguration()?.ancActuators != nil
+        let evidence = await Task.detached(priority: .userInitiated) {
+            MIMOTreatmentSelfQualificationEvidenceBuilder.build(
+                sampleRate: rate, seats: seats, baselines: baselines, design: record, laneCount: context.laneCount,
+                protectedLaneCount: context.hardLimitPresent ? context.laneCount : 0, quietZoneActuatorPresent: actuators)
+        }.value
+        // A newer refresh, or a new design, started while this one ran: its result wins.
+        guard generation == evidenceGeneration else { return }
+        selfQualificationEvidence = evidence
+        host.treatment.updateSelfQualificationEvidence(evidence)
     }
 
     // MARK: Permit and arming

@@ -248,6 +248,12 @@ target_include_directories(n60core_generator_test PRIVATE src)
 target_link_libraries(n60core_generator_test PRIVATE n60core)
 add_test(NAME n60core_generator COMMAND n60core_generator_test)
 
+# E19 S12c-sub: probe feed stage (ABI v51).
+add_executable(n60core_probe_feed_test tests/test_probe_feed.cpp)
+target_include_directories(n60core_probe_feed_test PRIVATE src)
+target_link_libraries(n60core_probe_feed_test PRIVATE n60core)
+add_test(NAME n60core_probe_feed COMMAND n60core_probe_feed_test)
+
 # E11 S8: input monitor ring, SPL meter and RTA.
 add_executable(n60core_measure_monitor_test tests/test_measure_monitor.cpp)
 target_link_libraries(n60core_measure_monitor_test PRIVATE n60core Threads::Threads)
