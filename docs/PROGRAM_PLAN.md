@@ -731,6 +731,8 @@ unified graph only.
 
 ### E22 Hardware validation
 
+Plan: `docs/epics/E22.md` (written 29 Nov 2026, awaiting owner approval): slices by hardware class, the check catalogue and default pass limits.
+
 Owner decision, 11 Nov 2026 (flag graduation): bench-dependent "is it good" acceptance and owner listening checks that used to gate an epic's flag removal live here; epics no longer wait for them to graduate their flag. A bench-only gap may be closed in its epic as "moved to E22" once an unchecked item here matches it.
 
 Owner decision, 18 Oct 2026: there is no bench access for now, so every bench check is deferred to this epic, which runs once the software work is built. Software slices keep listing their checks under "Bench checks" in `docs/epics/E<n>.md`; this epic collects and runs them.
