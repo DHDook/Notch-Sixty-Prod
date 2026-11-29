@@ -6,6 +6,14 @@ import XCTest
 final class HeadphoneListTests: XCTestCase {
     private let flags = FeatureFlags()
 
+    /// The flag is graduated: under the nightly flags-off matrix (`NOTCHSIXTY_GRADUATED_FLAGS_OFF`) the flag-on cases
+    /// skip; `HeadphonesGraduationTests` covers the flags-off path.
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "e13.headphones-page is graduated; flag-on cases skip when graduated flags are forced off")
+    }
+
     override func tearDown() {
         flags.resetOverrides()
         super.tearDown()
@@ -48,6 +56,7 @@ final class HeadphoneListTests: XCTestCase {
     }
 
     func testMigrationMakesTodaysProfileTheFirstEntry() throws {
+        flags.setEnabled(false, for: .headphonesPage)
         let profiles = makeProfiles()
         let profile = saved(name: "My Pair", trim: -2)
         // Saved before S10 (flag off): a profile and no list.
@@ -65,6 +74,7 @@ final class HeadphoneListTests: XCTestCase {
     }
 
     func testFlagOffNeverMakesAList() throws {
+        flags.setEnabled(false, for: .headphonesPage)
         let profiles = makeProfiles()
         try profiles.replaceSelectedSystemHeadphoneDeviceProfile(saved(name: "Pair"))
         profiles.ensureSelectedSystemHeadphoneList()
