@@ -11,6 +11,8 @@ final class AutomationRuntime {
     private(set) var navigation: ProductionNavigation?
     /// E16 S3: keeps the widget state writer alive for the life of the app.
     var widgetState: WidgetStatePublisher?
+    /// E16 S4: the local API switch, listener and tokens (behind `e16.local-api`).
+    var localAPI: LocalAPIController?
 
     func install(service: ControlService, navigation: ProductionNavigation?) {
         self.service = service
@@ -18,6 +20,8 @@ final class AutomationRuntime {
     }
 
     func uninstall() {
+        localAPI?.shutdown()
+        localAPI = nil
         service = nil
         navigation = nil
     }
