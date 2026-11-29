@@ -6,6 +6,7 @@
 
 #include "n60/fold.h"
 #include "n60/graph.h"
+#include "n60/host.h"
 #include "../UnifiedGraph/N60GraphAudioUnitRack.h"
 
 #include <math.h>
@@ -55,20 +56,9 @@ typedef struct {
     UInt32 frameCount;
 } N60OutputBufferView;
 
-typedef struct {
-    float currentGain;
-    float startGain;
-    float targetGain;
-    uint32_t totalFrames;
-    uint32_t remainingFrames;
-    uint64_t appliedCommandSequence;
-} N60TransitionRampRuntime;
-
-typedef struct {
-    uint32_t totalFrames;
-    uint32_t remainingFrames;
-    uint64_t appliedCommandSequence;
-} N60StartupFadeRuntime;
+// E21 S11: the gain ramp and startup fade are core types (n60/host.h), so the bridge and the offline host share them.
+typedef n60_host_ramp N60TransitionRampRuntime;
+typedef n60_host_fade N60StartupFadeRuntime;
 
 // E26 S7b: the splitter moved to n60/speaker_bus_splitter.h so the Quiet Zone lane feed shares it.
 _Static_assert((int)N60_SPLITTER_BUS_COUNT == (int)N60SpeakerOutputBusCount, "splitter bus count");
@@ -100,6 +90,7 @@ typedef struct N60UnifiedGraphAttachment {
     uint32_t lanes;
     uint32_t maxFrames;
     _Atomic bool graphCold;       // callback-owned: the graph was not processed since it was last idle
+    n60_host host;                // E21 S11: the core host's counters (n60_host_process), initialised at the first attach
 } N60UnifiedGraphAttachment;
 
 typedef struct N60UnifiedGraphPlan {
@@ -427,25 +418,7 @@ static void latch_startup_fade_command(N60RealtimeAudioBridge *bridge) {
 }
 
 static float next_transition_gain(N60TransitionRampRuntime *runtime) {
-    if (runtime->remainingFrames == 0 || runtime->totalFrames == 0) {
-        return runtime->currentGain;
-    }
-
-    uint32_t completed = runtime->totalFrames - runtime->remainingFrames + 1;
-    float mix = (float)completed / (float)runtime->totalFrames;
-    runtime->currentGain = runtime->startGain + (runtime->targetGain - runtime->startGain) * mix;
-    runtime->remainingFrames -= 1;
-    if (runtime->remainingFrames == 0) runtime->currentGain = runtime->targetGain;
-    return runtime->currentGain;
-}
-
-static float startup_fade_gain(N60StartupFadeRuntime *runtime, float masterGain) {
-    if (runtime->remainingFrames == 0 || runtime->totalFrames == 0) return masterGain;
-
-    uint32_t completed = runtime->totalFrames - runtime->remainingFrames + 1;
-    float ramp = (float)completed / (float)runtime->totalFrames;
-    runtime->remainingFrames -= 1;
-    return masterGain * ramp;
+    return n60_host_ramp_next(runtime);
 }
 
 static void publish_transition_runtime(
@@ -544,6 +517,11 @@ bool N60RealtimeAudioBridgeSetUnifiedGraphLanes(
             return false;
         }
         attachment->maxFrames = maxFrames;
+        if (n60_host_init(&attachment->host, sampleRate, maxFrames) != N60_STATUS_OK) {
+            free(attachment->scratch);
+            free(attachment);
+            return false;
+        }
         attachment->graphCold = true;
         atomic_store_explicit(&attachment->graph, (n60_graph *)graph, memory_order_relaxed);
         atomic_store_explicit(&attachment->wantGraph, true, memory_order_relaxed);
@@ -2010,6 +1988,34 @@ static inline void N60DeinterleaveFrames(const N60StereoFrame *src, uint32_t cou
     }
 }
 
+// E21 S11: the core host (n60_host_process) runs the graph, gain and metering; these hooks are the bridge's part of a
+// chunk. Both run on the callback thread: atomics and plain stores only.
+typedef struct N60BridgeChunkContext {
+    N60RealtimeAudioBridge *bridge;
+    uint32_t analysisFramesToWrite;
+    uint32_t analysisRingIndex;
+} N60BridgeChunkContext;
+
+static void bridge_chunk_begin(void *context, const n60_host_chunk *chunk) {
+    N60BridgeChunkContext *ctx = (N60BridgeChunkContext *)context;
+    if (ctx->bridge->graphRack != NULL) {
+        N60GraphAudioUnitRackSetBlockSampleTime(ctx->bridge->graphRack, chunk->timing.sampleTime);
+    }
+}
+
+// After the graph, before the gain: the analysis ring records the input and the processed (pre-gain) programme.
+static void bridge_chunk_tap(void *context, const n60_host_chunk *chunk) {
+    N60BridgeChunkContext *ctx = (N60BridgeChunkContext *)context;
+    N60RealtimeAudioBridge *bridge = ctx->bridge;
+    const uint32_t count = ctx->analysisFramesToWrite < chunk->frames ? ctx->analysisFramesToWrite : chunk->frames;
+    for (uint32_t i = 0; i < count; ++i) {
+        bridge->analysisFrames[ctx->analysisRingIndex] = (N60AnalysisFrame){
+            chunk->in[0][i], chunk->in[1][i], chunk->out[0][i], chunk->out[1][i]
+        };
+        ctx->analysisRingIndex = (ctx->analysisRingIndex + 1u) & N60_ANALYSIS_CAPTURE_MASK;
+    }
+}
+
 static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
     AudioDeviceID inDevice,
     const AudioTimeStamp *inNow,
@@ -2243,14 +2249,10 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
     const float underrunFadeStep = underrunFadeOut && framesToRead > 0u
         ? 1.0f / (float)framesToRead
         : 0.0f;
-    float underrunFade = 1.0f;
-
-    float outputVUPeakLeft = 0.0f;
-    float outputVUPeakRight = 0.0f;
-    double outputVUSquareSumLeft = 0.0;
-    double outputVUSquareSumRight = 0.0;
-    uint64_t outputVUOverRangeLeft = 0;
-    uint64_t outputVUOverRangeRight = 0;
+    // E21 S11: the host accumulates the output VU meter (lanes 0 and 1) over the chunks of this block.
+    n60_host_meter hostMeter;
+    memset(&hostMeter, 0, sizeof(hostMeter));
+    hostMeter.lanes = 2u;
 
     latch_transition_command(bridge);
     latch_startup_fade_command(bridge);
@@ -2301,8 +2303,15 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
         const uint32_t maxFrames = unified->maxFrames;
         float *const outL = graphOut;
         float *const outR = graphOut + maxFrames;
-        const float *const inL = unified->scratch;
-        const float *const inR = unified->scratch + maxFrames;
+        n60_host_gain hostGain = {
+            .master = masterGain,
+            .transition = &transitionRamp,
+            .startup = &startupFade,
+            .underrunFadeOut = underrunFadeOut ? 1u : 0u,
+            .underrunFadeStep = underrunFadeStep,
+            .underrunFade = 1.0f,
+        };
+        N60BridgeChunkContext chunkContext = { bridge, 0u, analysisRingIndex };
         uint32_t chunkStart = 0u;
         while (chunkStart < framesToRead) {
             uint32_t chunkFrames = framesToRead - chunkStart;
@@ -2326,20 +2335,31 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
                     if (graphReadPosition == bridge->capacityFrames) graphReadPosition = 0u;
                 }
             }
-            if (bridge->graphRack != NULL) {
-                N60GraphAudioUnitRackSetBlockSampleTime(bridge->graphRack, outputSampleTime + (double)chunkStart);
-            }
             const float *inLanes[N60_UNIFIED_GRAPH_MAX_LANES];
             float *outLanes[N60_UNIFIED_GRAPH_MAX_LANES];
             for (uint32_t lane = 0; lane < graphLanes; ++lane) {
                 inLanes[lane] = planarIn + (size_t)lane * maxFrames;
                 outLanes[lane] = graphOut + (size_t)lane * maxFrames;
             }
-            // On a process error the chunk is silence, never a splice of stale state.
-            if (n60_graph_process(graph, inLanes, outLanes, chunkFrames) != N60_STATUS_OK) {
-                memset(outL, 0, (size_t)chunkFrames * sizeof(float));
-                memset(outR, 0, (size_t)chunkFrames * sizeof(float));
-            }
+            // E21 S11: the core host runs the chunk: rack sample time, graph (silence on a fault, never a splice of
+            // stale state), analysis tap, then the master, transition, startup and underrun gain and the VU meter.
+            n60_host_block hostBlock;
+            memset(&hostBlock, 0, sizeof(hostBlock));
+            hostBlock.structSize = sizeof(hostBlock);
+            hostBlock.frames = chunkFrames;
+            hostBlock.lanes = graphLanes;
+            hostBlock.in = inLanes;
+            hostBlock.out = outLanes;
+            hostBlock.timing.sampleTime = outputSampleTime + (double)chunkStart;
+            hostBlock.timing.flags = N60_HOST_TIME_SAMPLE_VALID;
+            hostBlock.outputLanes = 2u;
+            hostBlock.gain = &hostGain;
+            hostBlock.meter = outputVUMeterEnabled ? &hostMeter : NULL;
+            hostBlock.chunkBegin = bridge_chunk_begin;
+            hostBlock.chunkTap = bridge_chunk_tap;
+            hostBlock.context = &chunkContext;
+            chunkContext.analysisFramesToWrite = analysisFramesToWrite > chunkStart ? analysisFramesToWrite - chunkStart : 0u;
+            (void)n60_host_process(&unified->host, graph, &hostBlock);
 
             for (uint32_t tile = 0u; tile < chunkFrames; tile += N60_BRIDGE_TILE_FRAMES) {
                 const uint32_t tn = chunkFrames - tile < N60_BRIDGE_TILE_FRAMES
@@ -2347,28 +2367,7 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
                 const uint32_t blockFrame = chunkStart + tile;
                 float *tl = outL + tile;
                 float *tr = outR + tile;
-                // Programme is the graph output; a graph-only block has no kernel side, so processed == graph.
-                const uint32_t analysisCount = blockFrame < analysisFramesToWrite
-                    ? (analysisFramesToWrite - blockFrame < tn ? analysisFramesToWrite - blockFrame : tn) : 0u;
-                for (uint32_t i = 0; i < analysisCount; ++i) {
-                    bridge->analysisFrames[analysisRingIndex] = (N60AnalysisFrame){
-                        inL[tile + i], inR[tile + i], tl[i], tr[i]
-                    };
-                    analysisRingIndex = (analysisRingIndex + 1u) & N60_ANALYSIS_CAPTURE_MASK;
-                }
-                float gains[N60_BRIDGE_TILE_FRAMES];
-                for (uint32_t i = 0; i < tn; ++i) {
-                    const float transitionGain = next_transition_gain(&transitionRamp);
-                    gains[i] = startup_fade_gain(&startupFade, masterGain) * transitionGain * underrunFade;
-                    if (underrunFadeOut) {
-                        underrunFade -= underrunFadeStep;
-                        if (underrunFade < 0.0f) underrunFade = 0.0f;
-                    }
-                }
-                for (uint32_t i = 0; i < tn; ++i) {
-                    tl[i] = tl[i] * gains[i];
-                    tr[i] = tr[i] * gains[i];
-                }
+                // The host applied the gain to the whole chunk; the rings and the output write see the gained programme.
                 const uint32_t ambientCount = blockFrame < ambientReferenceFramesToWrite
                     ? (ambientReferenceFramesToWrite - blockFrame < tn
                            ? ambientReferenceFramesToWrite - blockFrame : tn) : 0u;
@@ -2413,18 +2412,6 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
                         *outputRight = tr[i];
                         outputLeft += outputView.leftStride;
                         outputRight += outputView.rightStride;
-                    }
-                }
-                if (outputVUMeterEnabled) {
-                    for (uint32_t i = 0; i < tn; ++i) {
-                        const float absLeft = fabsf(tl[i]);
-                        const float absRight = fabsf(tr[i]);
-                        if (absLeft > outputVUPeakLeft) outputVUPeakLeft = absLeft;
-                        if (absRight > outputVUPeakRight) outputVUPeakRight = absRight;
-                        outputVUSquareSumLeft += (double)tl[i] * (double)tl[i];
-                        outputVUSquareSumRight += (double)tr[i] * (double)tr[i];
-                        if (absLeft > 1.0f) outputVUOverRangeLeft += 1u;
-                        if (absRight > 1.0f) outputVUOverRangeRight += 1u;
                     }
                 }
             }
@@ -2527,12 +2514,12 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
     if (outputVUMeterEnabled) {
         publish_output_vu_meter(
             bridge,
-            outputVUPeakLeft,
-            outputVUPeakRight,
-            outputVUSquareSumLeft,
-            outputVUSquareSumRight,
-            outputVUOverRangeLeft,
-            outputVUOverRangeRight,
+            hostMeter.peak[0],
+            hostMeter.peak[1],
+            hostMeter.squareSum[0],
+            hostMeter.squareSum[1],
+            hostMeter.overRange[0],
+            hostMeter.overRange[1],
             frameCount
         );
     }

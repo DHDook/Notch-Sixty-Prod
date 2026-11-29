@@ -19,6 +19,7 @@
 #include "n60/graph.h"
 #include "n60/headroom.h"
 #include "n60/hrtf.h"
+#include "n60/host.h"
 #include "n60/measure.h"
 #include "n60/mimo.h"
 #include "n60/resample.h"
@@ -72,6 +73,8 @@ typedef struct n60_core_abi_info {
     uint32_t roomModelQuerySize;    /* sizeof(n60_roommodel_query) */
     uint32_t upmixVersion;          /* E14 S1, appended */
     uint32_t upmixConfigSize;       /* sizeof(n60_upmix_config) */
+    uint32_t hostVersion;           /* E21 S11, appended */
+    uint32_t hostBlockSize;         /* sizeof(n60_host_block) */
 } n60_core_abi_info;
 
 /* Returns 1 and fills info, or 0 for a null pointer or a structSize smaller than the first two fields. */
