@@ -76,6 +76,7 @@
 		E14A1000000000000000A002 /* upmix.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E14A1000000000000000A001 /* upmix.cpp */; };
 		E36A3000000000000000A002 /* vd_ring.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E36A3000000000000000A001 /* vd_ring.cpp */; };
 		E25F0000000000000000F002 /* fold.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E25F0000000000000000F001 /* fold.cpp */; };
+		E21F1100000000000000A002 /* host.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21F1100000000000000A001 /* host.cpp */; };
 		E7A20000000000000000A002 /* resample.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E7A20000000000000000A001 /* resample.cpp */; };
 		E6C000000000000000000036 /* layout.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E6C000000000000000000016 /* layout.cpp */; };
 
@@ -194,6 +195,7 @@
 		E14A1000000000000000A001 /* upmix.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = upmix/upmix.cpp; sourceTree = "<group>"; };
 		E36A3000000000000000A001 /* vd_ring.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = vd_ring.cpp; sourceTree = "<group>"; };
 		E25F0000000000000000F001 /* fold.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = fold.cpp; sourceTree = "<group>"; };
+		E21F1100000000000000A001 /* host.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = host.cpp; sourceTree = "<group>"; };
 		E7A20000000000000000A001 /* resample.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = resample.cpp; sourceTree = "<group>"; };
 		E8A000000000000000000013 /* stages_route.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = stages_route.hpp; sourceTree = "<group>"; };
 		E19B00000000000000000013 /* stages_mimo.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = stages_mimo.hpp; sourceTree = "<group>"; };
@@ -280,6 +282,7 @@
 				E8A000000000000000000012 /* stages_route.cpp */,
 				E19B00000000000000000012 /* stages_mimo.cpp */,
 				E25F0000000000000000F001 /* fold.cpp */,
+				E21F1100000000000000A001 /* host.cpp */,
 				E21A1000000000000000A001 /* abi.cpp */,
 				E36A3000000000000000A001 /* vd_ring.cpp */,
 				E13B1100000000000000A001 /* hrtf.cpp */,
@@ -476,6 +479,7 @@
 				E8A000000000000000000022 /* stages_route.cpp in Sources */,
 				E19B00000000000000000022 /* stages_mimo.cpp in Sources */,
 				E25F0000000000000000F002 /* fold.cpp in Sources */,
+				E21F1100000000000000A002 /* host.cpp in Sources */,
 				E21A1000000000000000A002 /* abi.cpp in Sources */,
 				E36A3000000000000000A002 /* vd_ring.cpp in Sources */,
 				E13B1100000000000000A002 /* hrtf.cpp in Sources */,

@@ -43,6 +43,8 @@ int main(void) {
     CHECK(info.roomModelQuerySize == sizeof(n60_roommodel_query), "roommodel query size");
     CHECK(info.upmixVersion == N60_UPMIX_ABI_VERSION, "upmix");
     CHECK(info.upmixConfigSize == sizeof(n60_upmix_config), "upmix config size");
+    CHECK(info.hostVersion == N60_HOST_ABI_VERSION, "host version");
+    CHECK(info.hostBlockSize == sizeof(n60_host_block), "host block size");
     CHECK(n60_core_abi(NULL, sizeof info) == 0, "null");
     CHECK(n60_core_abi(&info, 4) == 0, "truncated");
     memset(&info, 0xAB, sizeof info);

@@ -669,3 +669,17 @@ endif()
 add_executable(n60core_roommodel_locate_test tests/test_roommodel_locate.cpp)
 target_link_libraries(n60core_roommodel_locate_test PRIVATE n60core)
 add_test(NAME n60core_roommodel_locate COMMAND n60core_roommodel_locate_test)
+
+# E21 S11: the host entry n60_host_process (n60/host.h) and the offline host n60_render. The tool renders a layout
+# graph on plain buffers with no audio device, and --check proves its output does not depend on the block size; ctest
+# runs it at the eight standard rates, on every OS the core builds on.
+add_executable(n60core_host_test tests/test_host.cpp)
+target_link_libraries(n60core_host_test PRIVATE n60core)
+add_test(NAME n60core_host COMMAND n60core_host_test)
+add_executable(n60_render tools/n60_render.cpp)
+target_link_libraries(n60_render PRIVATE n60core)
+foreach(rate 44100 48000 88200 96000 176400 192000 352800 384000)
+  add_test(NAME n60core_render_stereo_${rate} COMMAND n60_render --layout stereo --rate ${rate} --noise --protection --check)
+endforeach()
+add_test(NAME n60core_render_5_1 COMMAND n60_render --layout 5.1 --rate 96000 --noise --protection --check 61)
+add_test(NAME n60core_render_7_1_384k COMMAND n60_render --layout 7.1 --rate 384000 --seconds 0.1 --sine 440 --check 300)
