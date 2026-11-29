@@ -313,8 +313,11 @@ struct HardwareAcceptanceEvaluation:
 
 struct HardwareAcceptanceCampaign:
     Equatable, Codable, Sendable {
-    static let currentSchemaVersion = 1
+    /// 2 adds `checkResults` (E22 S0a). Version 1 files (H01-H08 only) still load unchanged.
+    static let currentSchemaVersion = 2
+    static let minimumSupportedSchemaVersion = 1
     static let maximumObservationCount = 512
+    static let maximumCheckResultCount = 4_096
 
     var schemaVersion: Int = currentSchemaVersion
     var identity: HardwareAcceptanceCampaignIdentity
@@ -323,13 +326,55 @@ struct HardwareAcceptanceCampaign:
     var scopeDecisions: [HardwareAcceptanceCapability:
         HardwareAcceptanceScopeDecision]
     var observations: [HardwareAcceptanceObservation] = []
+    /// E22 catalogue check results, beside the H01-H08 observations. Append-only.
+    var checkResults: [BenchCheckResult] = []
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, identity, scopeDecisions, observations, checkResults
+    }
+
+    init(
+        schemaVersion: Int = HardwareAcceptanceCampaign.currentSchemaVersion,
+        identity: HardwareAcceptanceCampaignIdentity,
+        scopeDecisions: [HardwareAcceptanceCapability:
+            HardwareAcceptanceScopeDecision],
+        observations: [HardwareAcceptanceObservation] = [],
+        checkResults: [BenchCheckResult] = []
+    ) {
+        self.schemaVersion = schemaVersion
+        self.identity = identity
+        self.scopeDecisions = scopeDecisions
+        self.observations = observations
+        self.checkResults = checkResults
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try c.decode(Int.self, forKey: .schemaVersion)
+        identity = try c.decode(
+            HardwareAcceptanceCampaignIdentity.self, forKey: .identity)
+        scopeDecisions = try c.decode(
+            [HardwareAcceptanceCapability: HardwareAcceptanceScopeDecision]
+                .self, forKey: .scopeDecisions)
+        observations = try c.decode(
+            [HardwareAcceptanceObservation].self, forKey: .observations)
+        checkResults = try c.decodeIfPresent(
+            [BenchCheckResult].self, forKey: .checkResults) ?? []
+    }
 
     func validated() throws -> Self {
-        guard schemaVersion == Self.currentSchemaVersion,
-              observations.count <= Self.maximumObservationCount else {
+        guard (Self.minimumSupportedSchemaVersion...Self.currentSchemaVersion)
+                .contains(schemaVersion),
+              observations.count <= Self.maximumObservationCount,
+              checkResults.count <= Self.maximumCheckResultCount,
+              schemaVersion >= 2 || checkResults.isEmpty else {
             throw HardwareAcceptanceError.unsupportedSchema
         }
         _ = try identity.validated()
+        guard Set(checkResults.map(\.id)).count == checkResults.count else {
+            throw HardwareAcceptanceError.duplicateObservation
+        }
+        for result in checkResults { _ = try result.validated() }
         guard Set(observations.map(\.id)).count
                 == observations.count else {
             throw HardwareAcceptanceError.duplicateObservation
@@ -364,6 +409,20 @@ struct HardwareAcceptanceCampaign:
         }
         var copy = self
         copy.observations.append(observation)
+        return try copy.validated()
+    }
+
+    /// Appends a catalogue check result (E22). A version 1 campaign moves to version 2; nothing recorded is rewritten.
+    func appending(_ result: BenchCheckResult) throws -> Self {
+        _ = try validated()
+        _ = try result.validated()
+        guard checkResults.count < Self.maximumCheckResultCount,
+              !checkResults.contains(where: { $0.id == result.id }) else {
+            throw HardwareAcceptanceError.duplicateObservation
+        }
+        var copy = self
+        copy.schemaVersion = Self.currentSchemaVersion
+        copy.checkResults.append(result)
         return try copy.validated()
     }
 
@@ -592,6 +651,20 @@ struct HardwareAcceptanceCampaignStore: Sendable {
         return updated
     }
 
+    @discardableResult
+    func append(
+        _ result: BenchCheckResult,
+        to campaignID: UUID
+    ) throws -> HardwareAcceptanceCampaign {
+        guard let current = try load(campaignID) else {
+            throw HardwareAcceptanceError
+                .campaignIdentityMismatch
+        }
+        let updated = try current.appending(result)
+        try persist(updated, to: url(for: campaignID))
+        return updated
+    }
+
     private func persist(
         _ campaign: HardwareAcceptanceCampaign,
         to path: URL
@@ -600,13 +673,18 @@ struct HardwareAcceptanceCampaignStore: Sendable {
             at: rootDirectory,
             withIntermediateDirectories: true
         )
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .millisecondsSince1970
-        try encoder.encode(campaign).write(
+        try Self.encoded(campaign).write(
             to: path,
             options: .atomic
         )
+    }
+
+    /// The campaign file bytes: what is stored, and what the workspace exports for an evidence PR.
+    static func encoded(_ campaign: HardwareAcceptanceCampaign) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .millisecondsSince1970
+        return try encoder.encode(campaign)
     }
 
     private static func defaultRootDirectory() -> URL {

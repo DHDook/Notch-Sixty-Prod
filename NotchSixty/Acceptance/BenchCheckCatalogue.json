@@ -1,0 +1,3474 @@
+{
+ "schemaVersion": 1,
+ "checks": [
+  {
+   "id": "E22-S1-01",
+   "slice": "S1",
+   "source": "E34 G20, G21, G24, G28, G29",
+   "title": "Screen checks at 1,280 x 800 and 1,920 x 1,000",
+   "hardwareClass": "K0",
+   "rates": [],
+   "evidenceType": "byEye",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S1-02",
+   "slice": "S1",
+   "source": "E33 G108",
+   "title": "By-eye checklist",
+   "hardwareClass": "K0",
+   "rates": [],
+   "evidenceType": "byEye",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S1-03",
+   "slice": "S1",
+   "source": "E33 G95",
+   "title": "Citations checked against the papers",
+   "hardwareClass": "K0",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S1-04",
+   "slice": "S1",
+   "source": "E27 G3, G5, G12",
+   "title": "Owner listen and look",
+   "hardwareClass": "K0",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S1-05",
+   "slice": "S1",
+   "source": "E12 S17 (G94)",
+   "title": "Print and PDF output (development signing, Q3)",
+   "hardwareClass": "K0",
+   "rates": [],
+   "evidenceType": "byEye",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S1-06",
+   "slice": "S1",
+   "source": "E12 S24, S25 (G100)",
+   "title": "Permissions, resume and erase-and-restore",
+   "hardwareClass": "K0",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S1-07",
+   "slice": "S1",
+   "source": "E5",
+   "title": "Popup geometry and full screen",
+   "hardwareClass": "K0",
+   "rates": [],
+   "evidenceType": "byEye",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S1-08",
+   "slice": "S1",
+   "source": "E5",
+   "title": "Volume taper",
+   "hardwareClass": "K0",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S1-09",
+   "slice": "S1",
+   "source": "E1 G7",
+   "title": "Idle energy",
+   "hardwareClass": "K0",
+   "rates": [],
+   "evidenceType": "cpu",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "The figure E1 G7 states; owner records the measured value"
+   }
+  },
+  {
+   "id": "E22-S1-10",
+   "slice": "S1",
+   "source": "E20 G31",
+   "title": "Main-thread CPU",
+   "hardwareClass": "K0",
+   "rates": [],
+   "evidenceType": "cpu",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "budgets.json row; else the figure the source states, Release build. Owner records the limit with the result"
+   }
+  },
+  {
+   "id": "E22-S1-11",
+   "slice": "S1",
+   "source": "E20 G32",
+   "title": "Polling-loop decision",
+   "hardwareClass": "K0",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S1-12",
+   "slice": "S1",
+   "source": "E33 G113",
+   "title": "Wide analysis feed at 384 kHz, 32 channels",
+   "hardwareClass": "K0",
+   "rates": [
+    384000
+   ],
+   "evidenceType": "cpu",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "budgets.json row; else the figure the source states, Release build. Owner records the limit with the result"
+   }
+  },
+  {
+   "id": "E22-S1-13",
+   "slice": "S1",
+   "source": "E6 G43",
+   "title": "Binaural cost",
+   "hardwareClass": "K0",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "cpu",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "budgets.json row; else the figure the source states, Release build. Owner records the limit with the result"
+   }
+  },
+  {
+   "id": "E22-S1-14",
+   "slice": "S1",
+   "source": "E13 G13",
+   "title": "Delay-path FIR cost",
+   "hardwareClass": "K0",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "cpu",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "budgets.json row; else the figure the source states, Release build. Owner records the limit with the result"
+   }
+  },
+  {
+   "id": "E22-S1-15",
+   "slice": "S1",
+   "source": "E16 G3",
+   "title": "Shortcuts, Spotlight, hotkeys, Control Centre control and widget (development signing, Q3)",
+   "hardwareClass": "K0",
+   "rates": [],
+   "evidenceType": "byEye",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S2-01",
+   "slice": "S2",
+   "source": "E3 H01",
+   "title": "Selected-device unplug and replug, same-UID recovery",
+   "hardwareClass": "K1",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S2-02",
+   "slice": "S2",
+   "source": "E3 H01",
+   "title": "Sleep and wake",
+   "hardwareClass": "K1",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S2-03",
+   "slice": "S2",
+   "source": "E3 H01",
+   "title": "Permission lifecycle",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S2-04",
+   "slice": "S2",
+   "source": "E3 H01",
+   "title": "Stop and Start, normal Quit",
+   "hardwareClass": "K1",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S2-05",
+   "slice": "S2",
+   "source": "E3 H01",
+   "title": "Force-quit recovery",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S2-06",
+   "slice": "S2",
+   "source": "E3 H02",
+   "title": "Long run: endurance, zero overloads",
+   "hardwareClass": "K1",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "longRun",
+   "limit": {
+    "kind": "maxEvents",
+    "maxValue": 0.0,
+    "unit": "events",
+    "minimumDurationSeconds": 1800,
+    "text": "Named duration, zero overloads and zero ring under- or overruns"
+   }
+  },
+  {
+   "id": "E22-S2-07",
+   "slice": "S2",
+   "source": "E3 H02",
+   "title": "CPU and resource observation",
+   "hardwareClass": "K1",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "cpu",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "budgets.json row; else the figure the source states, Release build. Owner records the limit with the result"
+   }
+  },
+  {
+   "id": "E22-S2-08",
+   "slice": "S2",
+   "source": "E3 H02",
+   "title": "Emergency mute and speaker-safe output review",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S2-09",
+   "slice": "S2",
+   "source": "TEST_STRATEGY matrix",
+   "title": "Live nominal-rate changes, 44.1 to 384 kHz",
+   "hardwareClass": "K1",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S2-10",
+   "slice": "S2",
+   "source": "E21 S11",
+   "title": "Regression on the native-rate bridge",
+   "hardwareClass": "K1",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S2-11",
+   "slice": "S2",
+   "source": "E7 G10",
+   "title": "AU stopping at 192 kHz",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S2-12",
+   "slice": "S2",
+   "source": "E7 G10",
+   "title": "48 to 384 to 48 kHz while playing",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S2-13",
+   "slice": "S2",
+   "source": "E15 G5",
+   "title": "Rate pairs",
+   "hardwareClass": "K1",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S2-14",
+   "slice": "S2",
+   "source": "E15 G5",
+   "title": "Unplug, sleep and wake with a late DAC",
+   "hardwareClass": "K1",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S2-15",
+   "slice": "S2",
+   "source": "E15 G5",
+   "title": "Data-source headphones",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S2-16",
+   "slice": "S2",
+   "source": "E15 G1",
+   "title": "Notifications",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "byEye",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S2-17",
+   "slice": "S2",
+   "source": "E9 G27",
+   "title": "Force-quit on a multi-way DAC",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S2-18",
+   "slice": "S2",
+   "source": "E30",
+   "title": "Force-quit at -30 dB",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S2-19",
+   "slice": "S2",
+   "source": "E23 S7",
+   "title": "Overload step-down",
+   "hardwareClass": "K1",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S2-20",
+   "slice": "S2",
+   "source": "E23 S8",
+   "title": "Exclusive-mode player",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S2-21",
+   "slice": "S2",
+   "source": "E12 S14 (G82, G83)",
+   "title": "Live output switch (needs two DACs)",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S2-22",
+   "slice": "S2",
+   "source": "E16 G1",
+   "title": "No SRC on a switch",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S2-23",
+   "slice": "S2",
+   "source": "E25 S8a",
+   "title": "One-hour drift and tap stream order",
+   "hardwareClass": "K1",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "longRun",
+   "limit": {
+    "kind": "maxEvents",
+    "maxValue": 0.0,
+    "unit": "events",
+    "minimumDurationSeconds": 3600,
+    "text": "One hour, zero overloads, zero ring under- or overruns"
+   }
+  },
+  {
+   "id": "E22-S2-24",
+   "slice": "S2",
+   "source": "E6 (S0b)",
+   "title": "Measured against reported latency",
+   "hardwareClass": "K1",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "latency",
+   "limit": {
+    "kind": "maxAbsMS",
+    "maxValue": 1.0,
+    "unit": "ms",
+    "text": "Measured equals reported within 1 ms"
+   }
+  },
+  {
+   "id": "E22-S3-01",
+   "slice": "S3",
+   "source": "E6 G2",
+   "title": "Click-free live edits",
+   "hardwareClass": "K1",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "clickOnEdit",
+   "limit": {
+    "kind": "maxStepDBFS",
+    "maxValue": -60.0,
+    "unit": "dBFS",
+    "text": "None heard in 10 tries; loopback shows no step above -60 dBFS"
+   }
+  },
+  {
+   "id": "E22-S3-02",
+   "slice": "S3",
+   "source": "E6",
+   "title": "Mode switch fade",
+   "hardwareClass": "K1",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "clickOnEdit",
+   "limit": {
+    "kind": "maxStepDBFS",
+    "maxValue": -60.0,
+    "unit": "dBFS",
+    "text": "None heard in 10 tries; loopback shows no step above -60 dBFS"
+   }
+  },
+  {
+   "id": "E22-S3-03",
+   "slice": "S3",
+   "source": "E6",
+   "title": "Linear-phase picker",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S3-04",
+   "slice": "S3",
+   "source": "E6 G19, G26, G29",
+   "title": "Owner listen",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S3-05",
+   "slice": "S3",
+   "source": "E6 S12h part 3",
+   "title": "Owner listen",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S3-06",
+   "slice": "S3",
+   "source": "E27 G9, G14, G16",
+   "title": "Owner listen",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S3-07",
+   "slice": "S3",
+   "source": "E28",
+   "title": "By-ear dynamics extras",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S3-08",
+   "slice": "S3",
+   "source": "E28 G16, G18, G43, G46",
+   "title": "Owner listen",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S3-09",
+   "slice": "S3",
+   "source": "E28 S7a-S7d",
+   "title": "Owner listen",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S3-10",
+   "slice": "S3",
+   "source": "E32 S1-S5 (G11, G13)",
+   "title": "Owner trial including the three sound fixes",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S3-11",
+   "slice": "S3",
+   "source": "E33 S3-S6, S10, S14-S16",
+   "title": "Owner listen",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S3-12",
+   "slice": "S3",
+   "source": "E33 S26, G93, S27",
+   "title": "Owner listen",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S3-13",
+   "slice": "S3",
+   "source": "E33 G57, G59, G66, G80, G87, G89, G90, G101, G110",
+   "title": "Owner listen and look",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S3-14",
+   "slice": "S3",
+   "source": "E21 S3 (G21)",
+   "title": "vDSP FFT A/B against the in-house FFT",
+   "hardwareClass": "K1",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S3-15",
+   "slice": "S3",
+   "source": "E7",
+   "title": "352.8 and 384 kHz listening",
+   "hardwareClass": "K1",
+   "rates": [
+    352800,
+    384000
+   ],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S3-16",
+   "slice": "S3",
+   "source": "E17",
+   "title": "Dither on a 16-bit DAC",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S3-17",
+   "slice": "S3",
+   "source": "E23 G42",
+   "title": "AU rack",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S3-18",
+   "slice": "S3",
+   "source": "E33 S22-S25 (G73, G74, G83)",
+   "title": "Plug-ins with commercial AUs",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S3-19",
+   "slice": "S3",
+   "source": "E13 S9, S10, S12, G5, G6, G31, G32",
+   "title": "Owner listen",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S4-01",
+   "slice": "S4",
+   "source": "E11 S1-S8",
+   "title": "Measurement against prediction",
+   "hardwareClass": "K2",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S4-02",
+   "slice": "S4",
+   "source": "E11 S10",
+   "title": "Offline reference in the reference lab (REW waived, Q4)",
+   "hardwareClass": "K2",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S4-03",
+   "slice": "S4",
+   "source": "E11 S6",
+   "title": "Offline reference in the reference lab (REW waived, Q4)",
+   "hardwareClass": "K2",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S4-04",
+   "slice": "S4",
+   "source": "E11",
+   "title": "Live RTA and predicted overlay",
+   "hardwareClass": "K2",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S4-05",
+   "slice": "S4",
+   "source": "E24 S1, S3, S3a, S4, S6",
+   "title": "Owner smoke",
+   "hardwareClass": "K2",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S4-06",
+   "slice": "S4",
+   "source": "E12 S3",
+   "title": "Owner check",
+   "hardwareClass": "K2",
+   "rates": [],
+   "evidenceType": "byEye",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S4-07",
+   "slice": "S4",
+   "source": "E12 S10",
+   "title": "Ten-minute unaided usability",
+   "hardwareClass": "K2",
+   "rates": [],
+   "evidenceType": "byEye",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S4-08",
+   "slice": "S4",
+   "source": "E12 S11",
+   "title": "Bad-measurement verdicts",
+   "hardwareClass": "K2",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S4-09",
+   "slice": "S4",
+   "source": "E12 S29-S31",
+   "title": "Guided setup",
+   "hardwareClass": "K2",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S4-10",
+   "slice": "S4",
+   "source": "E10 S4, S8",
+   "title": "Owner check",
+   "hardwareClass": "K2",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S4-11",
+   "slice": "S4",
+   "source": "E10",
+   "title": "Video-mode latency",
+   "hardwareClass": "K2",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "latency",
+   "limit": {
+    "kind": "maxAbsMS",
+    "maxValue": 1.0,
+    "unit": "ms",
+    "text": "Measured equals reported within 1 ms"
+   }
+  },
+  {
+   "id": "E22-S4-12",
+   "slice": "S4",
+   "source": "E28 G31",
+   "title": "Loudness against an offline meter",
+   "hardwareClass": "K2",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S4-13",
+   "slice": "S4",
+   "source": "E33 S8",
+   "title": "RTA and dropout counter",
+   "hardwareClass": "K2",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S4-14",
+   "slice": "S4",
+   "source": "E29",
+   "title": "Acoustic locate",
+   "hardwareClass": "K2",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S4-15",
+   "slice": "S4",
+   "source": "E29 G14",
+   "title": "Music at the seat",
+   "hardwareClass": "K2",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S5-01",
+   "slice": "S5",
+   "source": "E25",
+   "title": "Mono bass",
+   "hardwareClass": "K3",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S5-02",
+   "slice": "S5",
+   "source": "E25",
+   "title": "Full wizard",
+   "hardwareClass": "K3",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S5-03",
+   "slice": "S5",
+   "source": "E25",
+   "title": "Polarity and delay",
+   "hardwareClass": "K3",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S5-04",
+   "slice": "S5",
+   "source": "E25",
+   "title": "Fold-down",
+   "hardwareClass": "K3",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S5-05",
+   "slice": "S5",
+   "source": "E25",
+   "title": "Quiet Zone eligibility",
+   "hardwareClass": "K3",
+   "rates": [],
+   "evidenceType": "byEye",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S5-06",
+   "slice": "S5",
+   "source": "E9 G18, G25",
+   "title": "Owner check",
+   "hardwareClass": "K3",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S5-07",
+   "slice": "S5",
+   "source": "E8 G4",
+   "title": "Stereo plus sub",
+   "hardwareClass": "K3",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S5-08",
+   "slice": "S5",
+   "source": "E10 S3",
+   "title": "CPU, bass",
+   "hardwareClass": "K3",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "cpu",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "budgets.json row; else the figure the source states, Release build. Owner records the limit with the result"
+   }
+  },
+  {
+   "id": "E22-S5-09",
+   "slice": "S5",
+   "source": "E12 S16, S18",
+   "title": "Owner check",
+   "hardwareClass": "K3",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S5-10",
+   "slice": "S5",
+   "source": "E12 S26 (G78)",
+   "title": "Owner check",
+   "hardwareClass": "K3",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S5-11",
+   "slice": "S5",
+   "source": "E12 S27 (G81)",
+   "title": "Owner check",
+   "hardwareClass": "K3",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S5-12",
+   "slice": "S5",
+   "source": "E12 S28, S28b, S28b2",
+   "title": "Owner check",
+   "hardwareClass": "K3",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S5-13",
+   "slice": "S5",
+   "source": "E24 S9",
+   "title": "A/B/X level-matched listening",
+   "hardwareClass": "K3",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "levelMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 0.2,
+    "unit": "dB",
+    "text": "Within 0.2 dB at the seat on pink noise (0.5 dB when the source says approximate)"
+   }
+  },
+  {
+   "id": "E22-S5-14",
+   "slice": "S5",
+   "source": "E26",
+   "title": "Receiver path, tonal",
+   "hardwareClass": "K3",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S5-15",
+   "slice": "S5",
+   "source": "E26",
+   "title": "Echo",
+   "hardwareClass": "K3",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S5-16",
+   "slice": "S5",
+   "source": "E26",
+   "title": "Disarm causes",
+   "hardwareClass": "K3",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S5-17",
+   "slice": "S5",
+   "source": "E26 G10, G11",
+   "title": "Open preout",
+   "hardwareClass": "K3",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S5-18",
+   "slice": "S5",
+   "source": "E26 G2",
+   "title": "Long sweep",
+   "hardwareClass": "K3",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "longRun",
+   "limit": {
+    "kind": "maxEvents",
+    "maxValue": 0.0,
+    "unit": "events",
+    "minimumDurationSeconds": 1800,
+    "text": "Named duration, zero overloads and zero ring under- or overruns"
+   }
+  },
+  {
+   "id": "E22-S5-19",
+   "slice": "S5",
+   "source": "E26",
+   "title": "25 Hz thermal hold",
+   "hardwareClass": "K3",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "longRun",
+   "limit": {
+    "kind": "maxEvents",
+    "maxValue": 0.0,
+    "unit": "events",
+    "minimumDurationSeconds": 1800,
+    "text": "Named duration, zero overloads and zero ring under- or overruns"
+   }
+  },
+  {
+   "id": "E22-S5-20",
+   "slice": "S5",
+   "source": "E33 S8",
+   "title": "Sub correlation",
+   "hardwareClass": "K3",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S5-21",
+   "slice": "S5",
+   "source": "E33 S3",
+   "title": "10 Hz cut",
+   "hardwareClass": "K3",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S5-22",
+   "slice": "S5",
+   "source": "E33 S13, S17",
+   "title": "Owner check",
+   "hardwareClass": "K3",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S6-01",
+   "slice": "S6",
+   "source": "E10 S7",
+   "title": "Seat variance",
+   "hardwareClass": "K2",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S6-02",
+   "slice": "S6",
+   "source": "E10 S9 (gate G3)",
+   "title": "Blind ABX, 3 seats, p < 0.05",
+   "hardwareClass": "K2",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "p < 0.05 over 3 seats",
+    "maxValue": 0.05,
+    "unit": "p"
+   }
+  },
+  {
+   "id": "E22-S6-03",
+   "slice": "S6",
+   "source": "E11 S2, S9",
+   "title": "Multi-seat measurement",
+   "hardwareClass": "K2",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S6-04",
+   "slice": "S6",
+   "source": "E12 S4, S6",
+   "title": "Owner check",
+   "hardwareClass": "K2",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S6-05",
+   "slice": "S6",
+   "source": "E24 S5, S5b2",
+   "title": "Owner check",
+   "hardwareClass": "K2",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S6-06",
+   "slice": "S6",
+   "source": "E29",
+   "title": "Five-point grid hold-out",
+   "hardwareClass": "K2",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S6-07",
+   "slice": "S6",
+   "source": "E29",
+   "title": "Tape-measure locate",
+   "hardwareClass": "K2",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S7-01",
+   "slice": "S7",
+   "source": "E4 S4",
+   "title": "ANC target check",
+   "hardwareClass": "K5",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S7-02",
+   "slice": "S7",
+   "source": "E4 S6",
+   "title": "ANC target check",
+   "hardwareClass": "K5",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S7-03",
+   "slice": "S7",
+   "source": "E4 S7",
+   "title": "ANC target check",
+   "hardwareClass": "K5",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S7-04",
+   "slice": "S7",
+   "source": "E4 S18b",
+   "title": "ANC target check",
+   "hardwareClass": "K5",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S7-05",
+   "slice": "S7",
+   "source": "E4 S22a",
+   "title": "ANC target check",
+   "hardwareClass": "K5",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S7-06",
+   "slice": "S7",
+   "source": "E4 S22b1-S22b3",
+   "title": "ANC target check",
+   "hardwareClass": "K5",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S7-07",
+   "slice": "S7",
+   "source": "E4 S25",
+   "title": "Arming conditions",
+   "hardwareClass": "K5",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S7-08",
+   "slice": "S7",
+   "source": "E4 S25",
+   "title": "Arming run",
+   "hardwareClass": "K5",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S7-09",
+   "slice": "S7",
+   "source": "E4 S30 (S30a, S30c)",
+   "title": "ANC target check",
+   "hardwareClass": "K5",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S7-10",
+   "slice": "S7",
+   "source": "E4 S26a (G18, G22)",
+   "title": "Ear-microphone design with the adaptive worker",
+   "hardwareClass": "K5",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S7-11",
+   "slice": "S7",
+   "source": "E4 S26b",
+   "title": "Head follow",
+   "hardwareClass": "K5",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S7-12",
+   "slice": "S7",
+   "source": "E4 G21",
+   "title": "Other-seat prediction",
+   "hardwareClass": "K5",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S7-13",
+   "slice": "S7",
+   "source": "E4 S8",
+   "title": "Timing calibration and verification",
+   "hardwareClass": "K5",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "latency",
+   "limit": {
+    "kind": "maxAbsMS",
+    "maxValue": 1.0,
+    "unit": "ms",
+    "text": "Measured equals reported within 1 ms"
+   }
+  },
+  {
+   "id": "E22-S7-14",
+   "slice": "S7",
+   "source": "E4 S11",
+   "title": "Repeat on the unified graph",
+   "hardwareClass": "K5",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S7-15",
+   "slice": "S7",
+   "source": "E4 section 4.1",
+   "title": "Reduction table from the S31 noise files",
+   "hardwareClass": "K5",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S7-16",
+   "slice": "S7",
+   "source": "E4",
+   "title": "384 kHz feed-forward bridge timing",
+   "hardwareClass": "K5",
+   "rates": [
+    384000
+   ],
+   "evidenceType": "latency",
+   "limit": {
+    "kind": "maxAbsMS",
+    "maxValue": 1.0,
+    "unit": "ms",
+    "text": "Measured equals reported within 1 ms"
+   }
+  },
+  {
+   "id": "E22-S7-17",
+   "slice": "S7",
+   "source": "E3 H08",
+   "title": "Live feed-forward ANC causality, clock and safety review",
+   "hardwareClass": "K5",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S7-18",
+   "slice": "S7",
+   "source": "E6 G47, G49-G51",
+   "title": "Live stereo arm and revoke",
+   "hardwareClass": "K5",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S7-19",
+   "slice": "S7",
+   "source": "E26 G1, G9, G19-G21",
+   "title": "Class A list on a multi-output interface",
+   "hardwareClass": "K5",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S7-20",
+   "slice": "S7",
+   "source": "E26 G23, G27, G28, G30",
+   "title": "Class A list on a multi-output interface",
+   "hardwareClass": "K5",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S7-21",
+   "slice": "S7",
+   "source": "E15",
+   "title": "Quiet Zone armed through an output switch",
+   "hardwareClass": "K5",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S7-22",
+   "slice": "S7",
+   "source": "E16",
+   "title": "Disarm commands",
+   "hardwareClass": "K5",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S7-23",
+   "slice": "S7",
+   "source": "E4 S30 (ANSI S3.5)",
+   "title": "ANSI S3.5 values, only if the owner obtains a licensed copy",
+   "hardwareClass": "K5",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S8-01",
+   "slice": "S8",
+   "source": "E19 item 1",
+   "title": "MIMO check 1",
+   "hardwareClass": "K4",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S8-02",
+   "slice": "S8",
+   "source": "E19 item 2",
+   "title": "MIMO check 2",
+   "hardwareClass": "K4",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S8-03",
+   "slice": "S8",
+   "source": "E19 item 3",
+   "title": "MIMO check 3",
+   "hardwareClass": "K4",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S8-04",
+   "slice": "S8",
+   "source": "E19 item 4",
+   "title": "MIMO check 4",
+   "hardwareClass": "K4",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S8-05",
+   "slice": "S8",
+   "source": "E19 item 5",
+   "title": "MIMO check 5",
+   "hardwareClass": "K4",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S8-06",
+   "slice": "S8",
+   "source": "E19 item 6",
+   "title": "MIMO check 6",
+   "hardwareClass": "K4",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S8-07",
+   "slice": "S8",
+   "source": "E19 item 7",
+   "title": "MIMO CPU",
+   "hardwareClass": "K4",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "cpu",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "budgets.json row; else the figure the source states, Release build. Owner records the limit with the result"
+   }
+  },
+  {
+   "id": "E22-S8-08",
+   "slice": "S8",
+   "source": "E19 item 8",
+   "title": "MIMO check 8",
+   "hardwareClass": "K4",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S8-09",
+   "slice": "S8",
+   "source": "E19 item 9",
+   "title": "MIMO check 9",
+   "hardwareClass": "K4",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S8-10",
+   "slice": "S8",
+   "source": "E19 item 10",
+   "title": "MIMO check 10",
+   "hardwareClass": "K4",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S8-11",
+   "slice": "S8",
+   "source": "E19 items 11-13 (G55)",
+   "title": "Cued-sweep items on the S12c-engine",
+   "hardwareClass": "K4",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S8-12",
+   "slice": "S8",
+   "source": "E19 G3, G6, G10, G15, G16, G43, G45",
+   "title": "Owner checks",
+   "hardwareClass": "K4",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S8-13",
+   "slice": "S8",
+   "source": "E19 G32",
+   "title": "Treated repeat measurement at 3 seats under the S12b probe arm",
+   "hardwareClass": "K4",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S8-14",
+   "slice": "S8",
+   "source": "E19 SQ6",
+   "title": "Engine baseline per rate family",
+   "hardwareClass": "K4",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S8-15",
+   "slice": "S8",
+   "source": "E19",
+   "title": "One self-qualification against its class qualification",
+   "hardwareClass": "K4",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S8-16",
+   "slice": "S8",
+   "source": "E19 G31",
+   "title": "File records in MIMOTreatmentQualificationRegistry.production",
+   "hardwareClass": "K4",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S8-17",
+   "slice": "S8",
+   "source": "E29",
+   "title": "E19, E26 and Quiet Zone results unchanged",
+   "hardwareClass": "K4",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S9-01",
+   "slice": "S9",
+   "source": "E8",
+   "title": "Routed multi-device",
+   "hardwareClass": "K4",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S9-02",
+   "slice": "S9",
+   "source": "E8",
+   "title": "8 subs",
+   "hardwareClass": "K4",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S9-03",
+   "slice": "S9",
+   "source": "E8",
+   "title": "Crossover edits",
+   "hardwareClass": "K4",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "clickOnEdit",
+   "limit": {
+    "kind": "maxStepDBFS",
+    "maxValue": -60.0,
+    "unit": "dBFS",
+    "text": "None heard in 10 tries; loopback shows no step above -60 dBFS"
+   }
+  },
+  {
+   "id": "E22-S9-04",
+   "slice": "S9",
+   "source": "E8 A2b, A5",
+   "title": "Owner check",
+   "hardwareClass": "K4",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S9-05",
+   "slice": "S9",
+   "source": "E8 S12-S16 (G19, G24, G30)",
+   "title": "Owner check",
+   "hardwareClass": "K4",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S9-06",
+   "slice": "S9",
+   "source": "E9 S1-S3, S5b",
+   "title": "Protection check",
+   "hardwareClass": "K4",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S9-07",
+   "slice": "S9",
+   "source": "E9 S10, S10b, G26, G32",
+   "title": "Protection check",
+   "hardwareClass": "K4",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S9-08",
+   "slice": "S9",
+   "source": "E3 #131",
+   "title": "Tri-amp sum",
+   "hardwareClass": "K4",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S9-09",
+   "slice": "S9",
+   "source": "E3 #131",
+   "title": "Worst callback with three FIR stages",
+   "hardwareClass": "K4",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "cpu",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "budgets.json row; else the figure the source states, Release build. Owner records the limit with the result"
+   }
+  },
+  {
+   "id": "E22-S9-10",
+   "slice": "S9",
+   "source": "E28 G25, G27, G47",
+   "title": "Owner check",
+   "hardwareClass": "K4",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S9-11",
+   "slice": "S9",
+   "source": "E26 S6",
+   "title": "Class A",
+   "hardwareClass": "K4",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S9-12",
+   "slice": "S9",
+   "source": "E19",
+   "title": "Routed items 9 and 10",
+   "hardwareClass": "K4",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S10-01",
+   "slice": "S10",
+   "source": "E14 check 1",
+   "title": "E14 multichannel check 1",
+   "hardwareClass": "K6",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S10-02",
+   "slice": "S10",
+   "source": "E14 check 2",
+   "title": "E14 multichannel check 2",
+   "hardwareClass": "K6",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S10-03",
+   "slice": "S10",
+   "source": "E14 check 3",
+   "title": "E14 multichannel check 3",
+   "hardwareClass": "K6",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S10-04",
+   "slice": "S10",
+   "source": "E14 check 4",
+   "title": "E14 multichannel check 4",
+   "hardwareClass": "K6",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S10-05",
+   "slice": "S10",
+   "source": "E14 check 5",
+   "title": "E14 multichannel check 5",
+   "hardwareClass": "K6",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S10-06",
+   "slice": "S10",
+   "source": "E14 check 6",
+   "title": "E14 multichannel check 6",
+   "hardwareClass": "K6",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S10-07",
+   "slice": "S10",
+   "source": "E6 S9a",
+   "title": "5.1 tonal check",
+   "hardwareClass": "K6",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S10-08",
+   "slice": "S10",
+   "source": "E33 S13, S17",
+   "title": "On 5.1",
+   "hardwareClass": "K6",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S10-09",
+   "slice": "S10",
+   "source": "E13 G2-G4, G8",
+   "title": "96 kHz tail against the 384 kHz benchmark",
+   "hardwareClass": "K6",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S10-10",
+   "slice": "S10",
+   "source": "E13 G11, G15, G16",
+   "title": "Owner check",
+   "hardwareClass": "K6",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S10-11",
+   "slice": "S10",
+   "source": "E13 S2, S11 (G30)",
+   "title": "Owner check",
+   "hardwareClass": "K6",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S10-12",
+   "slice": "S10",
+   "source": "E28 G30",
+   "title": "Binaural capture",
+   "hardwareClass": "K7",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S10-13",
+   "slice": "S10",
+   "source": "E35 check 1",
+   "title": "E35 check 1",
+   "hardwareClass": "K7",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S10-14",
+   "slice": "S10",
+   "source": "E35 check 2",
+   "title": "E35 check 2",
+   "hardwareClass": "K7",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S10-15",
+   "slice": "S10",
+   "source": "E35 check 3",
+   "title": "E35 check 3",
+   "hardwareClass": "K7",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S10-16",
+   "slice": "S10",
+   "source": "E35 check 4",
+   "title": "E35 check 4",
+   "hardwareClass": "K7",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S10-17",
+   "slice": "S10",
+   "source": "E35 check 5",
+   "title": "E35 check 5",
+   "hardwareClass": "K7",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S10-18",
+   "slice": "S10",
+   "source": "E35 check 6",
+   "title": "E35 check 6",
+   "hardwareClass": "K7",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S10-19",
+   "slice": "S10",
+   "source": "E23 G42",
+   "title": "On headphones with a 5.1 rack",
+   "hardwareClass": "K7",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S11-01",
+   "slice": "S11",
+   "source": "E20 R1",
+   "title": "Against budgets.json over 30 minutes",
+   "hardwareClass": "K8",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "cpu",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "budgets.json row; else the figure the source states, Release build. Owner records the limit with the result"
+   }
+  },
+  {
+   "id": "E22-S11-02",
+   "slice": "S11",
+   "source": "E20 R2",
+   "title": "Against budgets.json over 30 minutes",
+   "hardwareClass": "K8",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "cpu",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "budgets.json row; else the figure the source states, Release build. Owner records the limit with the result"
+   }
+  },
+  {
+   "id": "E22-S11-03",
+   "slice": "S11",
+   "source": "E20 R3",
+   "title": "Against budgets.json over 30 minutes",
+   "hardwareClass": "K8",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "cpu",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "budgets.json row; else the figure the source states, Release build. Owner records the limit with the result"
+   }
+  },
+  {
+   "id": "E22-S11-04",
+   "slice": "S11",
+   "source": "E20 R4",
+   "title": "Against budgets.json over 30 minutes",
+   "hardwareClass": "K8",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "cpu",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "budgets.json row; else the figure the source states, Release build. Owner records the limit with the result"
+   }
+  },
+  {
+   "id": "E22-S11-05",
+   "slice": "S11",
+   "source": "E20 R5",
+   "title": "Against budgets.json over 30 minutes",
+   "hardwareClass": "K8",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "cpu",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "budgets.json row; else the figure the source states, Release build. Owner records the limit with the result"
+   }
+  },
+  {
+   "id": "E22-S11-06",
+   "slice": "S11",
+   "source": "E20",
+   "title": "Workers in the IO workgroup",
+   "hardwareClass": "K8",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S11-07",
+   "slice": "S11",
+   "source": "E20",
+   "title": "Cost model calibration",
+   "hardwareClass": "K8",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "predictionMatch",
+   "limit": {
+    "kind": "maxAbsDB",
+    "maxValue": 1.0,
+    "unit": "dB",
+    "text": "The source tolerance; else 1 dB per third octave, 20 Hz-20 kHz"
+   }
+  },
+  {
+   "id": "E22-S11-08",
+   "slice": "S11",
+   "source": "E20 G33",
+   "title": "Fade rule",
+   "hardwareClass": "K8",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "cpu",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "budgets.json row; else the figure the source states, Release build. Owner records the limit with the result"
+   }
+  },
+  {
+   "id": "E22-S11-09",
+   "slice": "S11",
+   "source": "E20 G35, G5",
+   "title": "Budget gaps",
+   "hardwareClass": "K8",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "cpu",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "budgets.json row; else the figure the source states, Release build. Owner records the limit with the result"
+   }
+  },
+  {
+   "id": "E22-S11-10",
+   "slice": "S11",
+   "source": "E20",
+   "title": "No extra overloads under load (gates FC removal of e20.*)",
+   "hardwareClass": "K8",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "longRun",
+   "limit": {
+    "kind": "maxEvents",
+    "maxValue": 0.0,
+    "unit": "events",
+    "minimumDurationSeconds": 1800,
+    "text": "Named duration, zero overloads and zero ring under- or overruns"
+   }
+  },
+  {
+   "id": "E22-S11-11",
+   "slice": "S11",
+   "source": "E6",
+   "title": "Crossfade CPU",
+   "hardwareClass": "K8",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "cpu",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "budgets.json row; else the figure the source states, Release build. Owner records the limit with the result"
+   }
+  },
+  {
+   "id": "E22-S11-12",
+   "slice": "S11",
+   "source": "E19 item 7",
+   "title": "MIMO CPU",
+   "hardwareClass": "K8",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "cpu",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "budgets.json row; else the figure the source states, Release build. Owner records the limit with the result"
+   }
+  },
+  {
+   "id": "E22-S11-13",
+   "slice": "S11",
+   "source": "E29",
+   "title": "Large store at 384 kHz",
+   "hardwareClass": "K8",
+   "rates": [
+    384000
+   ],
+   "evidenceType": "cpu",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "budgets.json row; else the figure the source states, Release build. Owner records the limit with the result"
+   }
+  },
+  {
+   "id": "E22-S11-14",
+   "slice": "S11",
+   "source": "E14",
+   "title": "7.1.4 CPU",
+   "hardwareClass": "K8",
+   "rates": [
+    44100,
+    48000,
+    88200,
+    96000,
+    176400,
+    192000,
+    352800,
+    384000
+   ],
+   "evidenceType": "cpu",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "budgets.json row; else the figure the source states, Release build. Owner records the limit with the result"
+   }
+  },
+  {
+   "id": "E22-S12-01",
+   "slice": "S12",
+   "source": "E15 S6 (G12)",
+   "title": "Wireless",
+   "hardwareClass": "K9",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S12-02",
+   "slice": "S12",
+   "source": "E15 B-S5 (G11, G19, G20)",
+   "title": "Source rate",
+   "hardwareClass": "K9",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S12-03",
+   "slice": "S12",
+   "source": "E16 G6, G7, G9, G11, G12",
+   "title": "LAN API pairing, pinned TLS and idle CPU",
+   "hardwareClass": "K9",
+   "rates": [],
+   "evidenceType": "lifecycle",
+   "limit": {
+    "kind": "ownerNumber",
+    "text": "Silence or the selected device back within the stated time; never another device"
+   }
+  },
+  {
+   "id": "E22-S12-04",
+   "slice": "S12",
+   "source": "E16",
+   "title": "macOS AirPlay Receiver (help line if it works, else a V2-3 note)",
+   "hardwareClass": "K9",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S12-05",
+   "slice": "S12",
+   "source": "E17 G13, G14",
+   "title": "APO, miniDSP, WAV sets and host matrices",
+   "hardwareClass": "K9",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S14-01",
+   "slice": "S14",
+   "source": "E36 B1",
+   "title": "Driver bench check B1 (after E18 signing, outside the v1 gate)",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S14-02",
+   "slice": "S14",
+   "source": "E36 B2",
+   "title": "Driver bench check B2 (after E18 signing, outside the v1 gate)",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S14-03",
+   "slice": "S14",
+   "source": "E36 B3",
+   "title": "Driver bench check B3 (after E18 signing, outside the v1 gate)",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S14-04",
+   "slice": "S14",
+   "source": "E36 B4",
+   "title": "Driver bench check B4 (after E18 signing, outside the v1 gate)",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S14-05",
+   "slice": "S14",
+   "source": "E36 B5",
+   "title": "Driver bench check B5 (after E18 signing, outside the v1 gate)",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S14-06",
+   "slice": "S14",
+   "source": "E36 B6",
+   "title": "Driver bench check B6 (after E18 signing, outside the v1 gate)",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S14-07",
+   "slice": "S14",
+   "source": "E36 B7",
+   "title": "Driver bench check B7 (after E18 signing, outside the v1 gate)",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S14-08",
+   "slice": "S14",
+   "source": "E36 B8",
+   "title": "Driver bench check B8 (after E18 signing, outside the v1 gate)",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S14-09",
+   "slice": "S14",
+   "source": "E36 B9",
+   "title": "Driver bench check B9 (after E18 signing, outside the v1 gate)",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S14-10",
+   "slice": "S14",
+   "source": "E36 B10",
+   "title": "Driver bench check B10 (after E18 signing, outside the v1 gate)",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S14-11",
+   "slice": "S14",
+   "source": "E36 X2-G2, X2-G4, X2-G5, X3-G4",
+   "title": "Two-repository interop test",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  },
+  {
+   "id": "E22-S14-12",
+   "slice": "S14",
+   "source": "E36 G7, G11, G18, G19, G23, G25",
+   "title": "Driver gaps",
+   "hardwareClass": "K1",
+   "rates": [],
+   "evidenceType": "byEar",
+   "limit": {
+    "kind": "ownerNote",
+    "text": "Owner passes it with a one-line written note"
+   }
+  }
+ ]
+}
