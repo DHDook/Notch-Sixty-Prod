@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "n60/graph.h"
+#include "n60/host.h"
 
 #include "N60AdaptiveSampleRate.h"
 #include "N60AudioUnitLiveRackBridge.h"
@@ -79,6 +80,10 @@ typedef struct N60LiveNChannelBridge {
     float * _Nullable graphScratch;
     uint32_t graphChannels;
     uint32_t graphMaxFrames;
+    // E21 S12 (G33): the core host (n60_host_process) runs the graph, the master, startup, shutdown and underrun gain.
+    // Initialised by AttachGraph and Reset; the callback is its only writer. Adds no latency; rate-free except the
+    // deadline budget; the deadline timing covers n60_host_process only (gather and map are outside it).
+    n60_host host;
 
     // E28 S6b: demand-gated capture of the program channels (Input) and the same roles after the render (Output) for
     // BS.1770-4 loudness. Created with the bridge, written by the output callback only while the worker holds demand.
@@ -331,6 +336,7 @@ static inline bool N60LiveNChannelBridgeAttachGraph(
     bridge->unifiedGraph = NULL;
     bridge->graphChannels = 0u;
     bridge->graphMaxFrames = 0u;
+    memset(&bridge->host, 0, sizeof(bridge->host));
     if (graph == NULL) return true;
     const uint32_t programChannels = bridge->graph.programLayout.channelCount;
     if (graphChannels < programChannels
@@ -344,6 +350,10 @@ static inline bool N60LiveNChannelBridgeAttachGraph(
     // Planar input and output blocks side by side.
     float * const scratch = (float *)calloc((size_t)graphChannels * maxFrames * 2u, sizeof(float));
     if (scratch == NULL) return false;
+    if (n60_host_init(&bridge->host, bridge->graph.sampleRate, maxFrames) != N60_STATUS_OK) {
+        free(scratch);
+        return false;
+    }
     bridge->graphScratch = scratch;
     bridge->graphChannels = graphChannels;
     bridge->graphMaxFrames = maxFrames;
@@ -380,6 +390,9 @@ static inline bool N60LiveNChannelBridgeReset(
     N60ProgramTransportReset(bridge->transport);
     if (bridge->adaptiveSRC != NULL) {
         N60AdaptiveSRCReset(bridge->adaptiveSRC);
+    }
+    if (bridge->unifiedGraph != NULL) {
+        (void)n60_host_init(&bridge->host, bridge->graph.sampleRate, bridge->graphMaxFrames); // clears the host stats
     }
     bridge->startupFadeRemaining = 0u;
     bridge->shutdownFadeTotal = 0u;
@@ -717,28 +730,19 @@ static inline bool N60LiveNChannelWritePhysicalFrame(
     return true;
 }
 
-static inline float N60LiveNChannelBridgeNextOutputGain(
-    N60LiveNChannelBridge * _Nonnull bridge,
-    float masterGain
-) {
-    if (bridge == NULL) return masterGain;
-    float shutdown = 1.0f;
-    if (bridge->shutdownFadeTotal != 0u) {
-        shutdown = (float)bridge->shutdownFadeRemaining / (float)bridge->shutdownFadeTotal;
-        if (bridge->shutdownFadeRemaining > 0u) {
-            bridge->shutdownFadeRemaining -= 1u;
-            if (bridge->shutdownFadeRemaining == 0u) {
-                atomic_store_explicit(&bridge->shutdownFadeComplete, true, memory_order_release);
-            }
-        }
+/// Context of the host chunk hook: the output buffer's host time, forwarded to the optional sink (E26 S7b2c).
+typedef struct {
+    N60LiveNChannelBridge * _Nonnull bridge;
+} N60LiveNChannelChunkContext;
+
+static inline void N60LiveNChannelChunkBegin(void * _Nullable context, const n60_host_chunk * _Nonnull chunk) {
+    N60LiveNChannelBridge * const bridge = ((N60LiveNChannelChunkContext *)context)->bridge;
+    N60LiveNChannelHostTimeSinkFunction sink = (N60LiveNChannelHostTimeSinkFunction)atomic_load_explicit(
+        &bridge->hostTimeSinkFunction, memory_order_acquire);
+    if (sink != NULL && chunk->start == 0u) {
+        const bool valid = (chunk->timing.flags & N60_HOST_TIME_HOST_VALID) != 0u;
+        sink(atomic_load_explicit(&bridge->hostTimeSinkContext, memory_order_acquire), valid ? chunk->timing.hostTime : 0u);
     }
-    if (bridge->startupFadeRemaining == 0u || bridge->startupFadeFrames == 0u) {
-        return masterGain * shutdown;
-    }
-    const uint32_t completed = bridge->startupFadeFrames - bridge->startupFadeRemaining + 1u;
-    const float fade = (float)completed / (float)bridge->startupFadeFrames;
-    bridge->startupFadeRemaining -= 1u;
-    return masterGain * fade * shutdown;
 }
 
 /// Callback only, once per block: latches a shutdown fade requested by the control plane.
@@ -913,7 +917,6 @@ static inline OSStatus N60LiveNChannelOutputIOProc(
     const float underrunFadeStep = underrunFadeOut && underrunAvailableFrames > 0u
         ? 1.0f / (float)underrunAvailableFrames
         : 0.0f;
-    float underrunFade = underrunFadeOut && underrunAvailableFrames == 0u ? 0.0f : 1.0f;
 
     const float masterGain = N60LiveNChannelBitsToFloat(
         atomic_load_explicit(&bridge->outputGainBits, memory_order_acquire)
@@ -1058,16 +1061,67 @@ static inline OSStatus N60LiveNChannelOutputIOProc(
             inPointers[channel] = planarIn + channel * stride;
             outPointers[channel] = planarOut + channel * stride;
         }
-        {
-            N60LiveNChannelHostTimeSinkFunction sink = (N60LiveNChannelHostTimeSinkFunction)atomic_load_explicit(
-                &bridge->hostTimeSinkFunction, memory_order_acquire);
-            if (sink != NULL) {
-                const bool hostTimeValid = inOutputTime != NULL && (inOutputTime->mFlags & kAudioTimeStampHostTimeValid) != 0;
-                sink(atomic_load_explicit(&bridge->hostTimeSinkContext, memory_order_acquire),
-                     hostTimeValid ? inOutputTime->mHostTime : 0u);
+        // E21 S12 (G33): the core host runs the block: host-time sink hook, graph (silence on a fault), then the master,
+        // startup, shutdown and underrun gain on every graph lane. The physical map, safety limiter and write stay here.
+        n60_host_fade startupFade = {
+            .totalFrames = bridge->startupFadeFrames,
+            .remainingFrames = bridge->startupFadeRemaining,
+        };
+        n60_host_ramp shutdownRamp = {
+            .currentGain = 1.0f,
+            .startGain = 1.0f,
+            .targetGain = 0.0f,
+            .totalFrames = bridge->shutdownFadeTotal,
+            .remainingFrames = bridge->shutdownFadeRemaining,
+        };
+        if (bridge->shutdownFadeTotal != 0u) {
+            shutdownRamp.currentGain = (float)bridge->shutdownFadeRemaining / (float)bridge->shutdownFadeTotal;
+        }
+        n60_host_gain hostGain = {
+            .master = masterGain,
+            .transition = bridge->shutdownFadeTotal != 0u ? &shutdownRamp : NULL,
+            .startup = &startupFade,
+            .underrunFadeOut = underrunFadeOut ? 1u : 0u,
+            .underrunFadeStep = underrunFadeStep,
+            .underrunFade = underrunFadeOut && underrunAvailableFrames == 0u ? 0.0f : 1.0f,
+        };
+        N60LiveNChannelChunkContext chunkContext = { bridge };
+        n60_host_block hostBlock;
+        memset(&hostBlock, 0, sizeof(hostBlock));
+        hostBlock.structSize = sizeof(hostBlock);
+        hostBlock.frames = frameCount;
+        hostBlock.lanes = graphChannels;
+        hostBlock.in = inPointers;
+        hostBlock.out = outPointers;
+        if (inOutputTime != NULL) {
+            if ((inOutputTime->mFlags & kAudioTimeStampSampleTimeValid) != 0) {
+                hostBlock.timing.sampleTime = inOutputTime->mSampleTime;
+                hostBlock.timing.flags |= N60_HOST_TIME_SAMPLE_VALID;
+            }
+            if ((inOutputTime->mFlags & kAudioTimeStampHostTimeValid) != 0) {
+                hostBlock.timing.hostTime = inOutputTime->mHostTime;
+                hostBlock.timing.flags |= N60_HOST_TIME_HOST_VALID;
             }
         }
-        graphRendered = n60_graph_process(graph, inPointers, outPointers, frameCount) == N60_STATUS_OK;
+        hostBlock.outputLanes = graphChannels;
+        hostBlock.gain = &hostGain;
+        hostBlock.chunkBegin = N60LiveNChannelChunkBegin;
+        hostBlock.context = &chunkContext;
+        n60_host_stats statsBefore;
+        n60_host_read_stats(&bridge->host, &statsBefore);
+        const uint64_t deadlineStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        graphRendered = n60_host_process(&bridge->host, graph, &hostBlock) == N60_STATUS_OK;
+        n60_host_account_deadline(&bridge->host, frameCount, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - deadlineStart);
+        n60_host_stats statsAfter;
+        n60_host_read_stats(&bridge->host, &statsAfter);
+        if (statsAfter.graphFaults != statsBefore.graphFaults) graphRendered = false;
+        bridge->startupFadeRemaining = startupFade.remainingFrames;
+        if (bridge->shutdownFadeTotal != 0u) {
+            bridge->shutdownFadeRemaining = shutdownRamp.remainingFrames;
+            if (shutdownRamp.remainingFrames == 0u) {
+                atomic_store_explicit(&bridge->shutdownFadeComplete, true, memory_order_release);
+            }
+        }
         if (!graphRendered) {
             atomic_fetch_add_explicit(&bridge->renderFailures, 1u, memory_order_relaxed);
             blockFailureCounted = true;
@@ -1169,19 +1223,14 @@ static inline OSStatus N60LiveNChannelOutputIOProc(
             continue;
         }
 
-        float gain = N60LiveNChannelBridgeNextOutputGain(bridge, masterGain);
-        if (underrunFadeOut) {
-            gain *= frameIndex < underrunAvailableFrames ? underrunFade : 0.0f;
-            underrunFade -= underrunFadeStep;
-            if (underrunFade < 0.0f) underrunFade = 0.0f;
-        }
-        const uint32_t limited = N60LiveNChannelApplySafetyLimiter(bridge, &physical, gain);
+        // The host already applied the gain to the graph lanes.
+        const uint32_t limited = N60LiveNChannelApplySafetyLimiter(bridge, &physical, 1.0f);
         if (limited > 0u) {
             atomic_fetch_add_explicit(
                 &bridge->safetyLimiterEngagedSamples, limited, memory_order_relaxed
             );
         }
-        gain = 1.0f;
+        const float gain = 1.0f;
         if (loudnessBlock.frames != 0u && loudness->outputChannels != 0u) {
             // The program roles as heard: physical values (limiter and master gain applied) mapped back by role.
             float heard[N60_LOUDNESS_CAPTURE_MAX_OUTPUT_CHANNELS];
