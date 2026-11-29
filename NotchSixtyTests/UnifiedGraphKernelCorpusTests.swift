@@ -335,6 +335,10 @@ final class UnifiedGraphKernelCorpusTests: XCTestCase {
                 // kernel's within half a frame, except where the rate's true-peak factor is not 4: with `e32.dynamics-sound` the
                 // graph's factor follows the rate (1x from 176.4 kHz, 2x at 88.2 and 96 kHz) while the kernel kept a fixed 4x
                 // (parity exception, E32 S6).
+                // Nightly flags-off run: with `e32.dynamics-sound` off the graph keeps the fixed 4x factor, so the latency and
+                // the lane levels legitimately differ from this corpus (frozen with the flag on). The two delay assertions above
+                // still run; only the frozen comparison needs the flag on.
+                guard DynamicsSoundFixes.isEnabled else { continue }
                 try E23Corpus.check(
                     group: "kernel-corpus", test: #function, label: label, rate: rate,
                     output: graph, latency: Int(host.latencyFrames))
