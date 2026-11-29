@@ -68,4 +68,86 @@ final class E23FallbackAuditTests: XCTestCase {
         guard case .failure(let reason) = result else { return XCTFail("bass management with no sub must refuse") }
         XCTAssertEqual(reason, .noSubForBassManagement)
     }
+
+    // MARK: E23 K2b part 2 (G44): per-reason witnesses for the input-guard class
+
+    private func routePlan(
+        layout: OutputProgramLayout = .stereo, subCount: UInt32 = 0, subCalibrations: [PhysicalSubwooferCalibration?] = [],
+        speakerCalibrations: [OutputProgramRole: SemanticSpeakerCalibration] = [:]
+    ) -> LiveNChannelOutputRoutePlan {
+        let count = UInt32(layout.roles.count)
+        return LiveNChannelOutputRoutePlan(
+            programLayout: layout, orderedDeviceUIDs: ["fixture"], referenceDeviceUID: "fixture",
+            physicalChannelCount: count + subCount, programPhysicalChannels: Array(0..<count),
+            subwooferPhysicalChannels: [], subwooferCount: subCount, bassManagementEnabled: subCount > 0,
+            speakerCalibrations: speakerCalibrations, subwooferCalibrations: subCalibrations)
+    }
+
+    private func refusal(
+        _ plan: LiveNChannelOutputRoutePlan, bass: Bool = false, subGainDB: Double = 0,
+        gain: DSPGainConfiguration = DSPGainConfiguration()
+    ) -> UnifiedGraphFallbackReason? {
+        var config = BassManagementConfiguration()
+        config.enabled = bass
+        config.subGainDB = subGainDB
+        let result = UnifiedGraphTranslator.nChannelEligibility(
+            routePlan: plan, sampleRate: 48_000, gainConfiguration: gain, bassManagementConfiguration: config)
+        if case .failure(let reason) = result { return reason }
+        return nil
+    }
+
+    func testNChannelInputGuardsRefuseByName() {
+        let calibration = PhysicalSubwooferCalibration()
+        XCTAssertEqual(refusal(routePlan(subCount: 9, subCalibrations: Array(repeating: calibration, count: 9)), bass: true), .tooManySubs)
+        XCTAssertEqual(refusal(routePlan(subCount: 1, subCalibrations: []), bass: true), .subCalibrationMissing)
+        var loud = DSPGainConfiguration()
+        loud.outputGainDB = 40
+        XCTAssertEqual(refusal(routePlan(), gain: loud), .gainOutOfRange)
+        XCTAssertEqual(
+            refusal(routePlan(subCount: 1, subCalibrations: [calibration]), bass: true, subGainDB: 40), .subGainOutOfRange)
+        var manyBands = PhysicalSubwooferCalibration()
+        manyBands.eqBands = Array(repeating: OutputCalibrationEQBand(frequencyHz: 100, gainDB: -1, q: 1), count: 9)
+        XCTAssertEqual(refusal(routePlan(subCount: 1, subCalibrations: [manyBands]), bass: true), .subEQTooLarge)
+        var heavy = SemanticSpeakerCalibration()
+        heavy.eqBands = Array(repeating: OutputCalibrationEQBand(frequencyHz: 100, gainDB: -1, q: 1),
+                              count: UnifiedGraphConfiguration.maxPEQSlotsPerLane + 1)
+        XCTAssertEqual(refusal(routePlan(speakerCalibrations: [.frontLeft: heavy])), .laneEQTooLarge)
+    }
+
+    /// The largest layout plus the most subs fits the graph's channel limit, so `tooManyChannels` has no product input.
+    func testTooManyChannelsHasNoReachableInput() {
+        let largest = OutputProgramLayout.allCases.map { $0.roles.count }.max() ?? 0
+        XCTAssertLessThanOrEqual(largest + UnifiedGraphConfiguration.maxSubwoofers, Int(N60_GRAPH_MAX_CHANNELS))
+    }
+
+    func testStereoSnapshotInputGuardsRefuseByName() {
+        func reason(_ edit: (inout N60DSPGraphSnapshot) -> Void) -> UnifiedGraphFallbackReason? {
+            var snapshot = N60DSPGraphSnapshotMakeUnity(48_000)
+            edit(&snapshot)
+            if case .failure(let r) = UnifiedGraphTranslator.stereoEligibility(snapshot: &snapshot, sampleRate: 48_000) { return r }
+            return nil
+        }
+        XCTAssertNil(reason { _ in })
+        XCTAssertEqual(reason { $0.inputGainLinear = 0 }, .snapshotGain)
+        XCTAssertEqual(reason { $0.crossover.enabled = true; $0.crossover.frequencyHz = 0 }, .snapshotCrossover)
+        XCTAssertEqual(reason { $0.symmetryBalance.enabled = true; $0.symmetryBalance.position = 2 }, .snapshotSpatial)
+        XCTAssertEqual(reason { $0.activeQuietZone.enabled = true }, .snapshotAmbientOrANC)
+        XCTAssertEqual(reason { $0.protection.softClipperEnabled = true; $0.protection.clipperDriveLinear = 100 }, .snapshotProtection)
+        XCTAssertEqual(reason { $0.protection.limiterEnabled = true; $0.protection.limiterCeilingLinear = 4 }, .protectionCeilingOutOfRange)
+    }
+
+    /// Every snapshot eligibility code maps to its own named reason; an unknown code is the retired kernel-stage name.
+    func testSnapshotEligibilityCodesMapToNamedReasons() {
+        let expected: [(N60UnifiedGraphUnsupportedReason, UnifiedGraphFallbackReason)] = [
+            (N60UnifiedGraphUnsupportedBypassOrAudition, .snapshotBypassOrAudition),
+            (N60UnifiedGraphUnsupportedMidSideOrMixedPhase, .snapshotMidSideOrMixedPhase),
+            (N60UnifiedGraphUnsupportedEQSection, .snapshotEQSection), (N60UnifiedGraphUnsupportedSpatial, .snapshotSpatial),
+            (N60UnifiedGraphUnsupportedCrossover, .snapshotCrossover), (N60UnifiedGraphUnsupportedDynamics, .snapshotDynamics),
+            (N60UnifiedGraphUnsupportedProtection, .snapshotProtection),
+            (N60UnifiedGraphUnsupportedConvolution, .snapshotConvolution),
+            (N60UnifiedGraphUnsupportedAmbientOrANC, .snapshotAmbientOrANC), (N60UnifiedGraphUnsupportedDelay, .snapshotDelay),
+            (N60UnifiedGraphUnsupportedGain, .snapshotGain),
+        ]
+        for (code, reason) in expected { XCTAssertEqual(UnifiedGraphFallbackReason.eligibility(code), reason) }
+    }
 }

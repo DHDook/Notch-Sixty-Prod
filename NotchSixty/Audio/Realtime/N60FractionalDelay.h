@@ -12,7 +12,6 @@ extern "C" {
 
 #define N60_INTERCHANNEL_DELAY_MAX_MS 20.0
 #define N60_FRACTIONAL_DELAY_CAPACITY 8192u
-#define N60_FRACTIONAL_DELAY_MASK (N60_FRACTIONAL_DELAY_CAPACITY - 1u)
 #define N60_FRACTIONAL_DELAY_MAX_ORDER 3u
 #define N60_FRACTIONAL_DELAY_COMMON_FRAMES 2u
 
@@ -23,36 +22,12 @@ typedef struct {
 } N60FractionalDelayTap;
 
 typedef struct {
-    float inputHistory[N60_FRACTIONAL_DELAY_MAX_ORDER];
-    float outputHistory[N60_FRACTIONAL_DELAY_MAX_ORDER];
-} N60FractionalDelayAllPassState;
-
-typedef struct {
     bool enabled;
     double signedDelayMs;
     uint32_t commonLatencyFrames;
     N60FractionalDelayTap left;
     N60FractionalDelayTap right;
 } N60InterChannelDelaySnapshot;
-
-typedef struct {
-    float historyLeft[N60_FRACTIONAL_DELAY_CAPACITY];
-    float historyRight[N60_FRACTIONAL_DELAY_CAPACITY];
-    uint32_t writeIndex;
-
-    N60InterChannelDelaySnapshot current;
-    N60InterChannelDelaySnapshot pending;
-    N60InterChannelDelaySnapshot queued;
-    N60FractionalDelayAllPassState currentLeftState;
-    N60FractionalDelayAllPassState currentRightState;
-    N60FractionalDelayAllPassState pendingLeftState;
-    N60FractionalDelayAllPassState pendingRightState;
-
-    uint32_t transitionFramesTotal;
-    uint32_t transitionFramesRemaining;
-    uint32_t queuedTransitionFrames;
-    bool hasQueued;
-} N60InterChannelDelayRuntime;
 
 static inline N60FractionalDelayTap N60FractionalDelayTapMakeInteger(uint32_t frames) {
     N60FractionalDelayTap tap = {0};
@@ -203,141 +178,6 @@ static inline bool N60InterChannelDelaySnapshotsEqual(
     N60InterChannelDelaySnapshot rhs
 ) {
     return lhs.enabled == rhs.enabled && lhs.signedDelayMs == rhs.signedDelayMs;
-}
-
-static inline void N60FractionalDelayAllPassStateReset(N60FractionalDelayAllPassState *state) {
-    if (state != NULL) memset(state, 0, sizeof(*state));
-}
-
-static inline float N60FractionalDelayRead(
-    const float *history,
-    uint32_t writeIndex,
-    N60FractionalDelayTap tap,
-    N60FractionalDelayAllPassState *state
-) {
-    uint32_t readIndex = (writeIndex + N60_FRACTIONAL_DELAY_CAPACITY - tap.integerFrames)
-        & N60_FRACTIONAL_DELAY_MASK;
-    float input = history[readIndex];
-    if (tap.order == 0u) return input;
-
-    uint32_t order = tap.order;
-    float output = tap.denominator[order] * input;
-    for (uint32_t k = 1; k <= order; ++k) {
-        output += tap.denominator[order - k] * state->inputHistory[k - 1u]
-            - tap.denominator[k] * state->outputHistory[k - 1u];
-    }
-    for (uint32_t k = order - 1u; k > 0u; --k) {
-        state->inputHistory[k] = state->inputHistory[k - 1u];
-        state->outputHistory[k] = state->outputHistory[k - 1u];
-    }
-    state->inputHistory[0] = input;
-    state->outputHistory[0] = output;
-    return output;
-}
-
-static inline void N60InterChannelDelayRuntimeReset(
-    N60InterChannelDelayRuntime *runtime,
-    N60InterChannelDelaySnapshot snapshot
-) {
-    if (runtime == NULL) return;
-    memset(runtime, 0, sizeof(*runtime));
-    runtime->current = snapshot;
-    runtime->pending = snapshot;
-}
-
-static inline void N60InterChannelDelayRuntimeBeginTransition(
-    N60InterChannelDelayRuntime *runtime,
-    N60InterChannelDelaySnapshot snapshot,
-    uint32_t transitionFrames
-) {
-    runtime->pending = snapshot;
-    N60FractionalDelayAllPassStateReset(&runtime->pendingLeftState);
-    N60FractionalDelayAllPassStateReset(&runtime->pendingRightState);
-    runtime->transitionFramesTotal = transitionFrames > 0u ? transitionFrames : 1u;
-    runtime->transitionFramesRemaining = runtime->transitionFramesTotal;
-}
-
-// If the UI produces another target while a transition is active, queue only the
-// newest target. This avoids replacing an audible crossfade branch mid-ramp.
-static inline void N60InterChannelDelayRuntimeSchedule(
-    N60InterChannelDelayRuntime *runtime,
-    N60InterChannelDelaySnapshot snapshot,
-    uint32_t transitionFrames
-) {
-    if (runtime == NULL) return;
-    if (runtime->transitionFramesRemaining != 0u) {
-        if (N60InterChannelDelaySnapshotsEqual(runtime->pending, snapshot)) return;
-        runtime->queued = snapshot;
-        runtime->queuedTransitionFrames = transitionFrames;
-        runtime->hasQueued = true;
-        return;
-    }
-    if (N60InterChannelDelaySnapshotsEqual(runtime->current, snapshot)) return;
-    N60InterChannelDelayRuntimeBeginTransition(runtime, snapshot, transitionFrames);
-}
-
-static inline void N60InterChannelDelayRuntimePromotePending(N60InterChannelDelayRuntime *runtime) {
-    runtime->current = runtime->pending;
-    runtime->currentLeftState = runtime->pendingLeftState;
-    runtime->currentRightState = runtime->pendingRightState;
-    runtime->transitionFramesTotal = 0u;
-    runtime->transitionFramesRemaining = 0u;
-
-    if (runtime->hasQueued) {
-        N60InterChannelDelaySnapshot queued = runtime->queued;
-        uint32_t frames = runtime->queuedTransitionFrames;
-        runtime->hasQueued = false;
-        if (!N60InterChannelDelaySnapshotsEqual(runtime->current, queued)) {
-            N60InterChannelDelayRuntimeBeginTransition(runtime, queued, frames);
-        }
-    }
-}
-
-static inline void N60InterChannelDelayRuntimeProcess(
-    N60InterChannelDelayRuntime *runtime,
-    float inputLeft,
-    float inputRight,
-    float *outputLeft,
-    float *outputRight
-) {
-    if (runtime == NULL || outputLeft == NULL || outputRight == NULL) return;
-
-    // Keep only the inexpensive history writes alive while alignment is parked.
-    // This preserves recent source material for a click-free future enable without
-    // spending realtime cycles on delay reads/all-pass math while the control is OFF.
-    runtime->historyLeft[runtime->writeIndex] = inputLeft;
-    runtime->historyRight[runtime->writeIndex] = inputRight;
-    if (!runtime->current.enabled && runtime->transitionFramesRemaining == 0u) {
-        *outputLeft = inputLeft;
-        *outputRight = inputRight;
-        runtime->writeIndex = (runtime->writeIndex + 1u) & N60_FRACTIONAL_DELAY_MASK;
-        return;
-    }
-
-    float currentLeft = N60FractionalDelayRead(
-        runtime->historyLeft, runtime->writeIndex, runtime->current.left, &runtime->currentLeftState);
-    float currentRight = N60FractionalDelayRead(
-        runtime->historyRight, runtime->writeIndex, runtime->current.right, &runtime->currentRightState);
-
-    if (runtime->transitionFramesRemaining == 0u) {
-        *outputLeft = currentLeft;
-        *outputRight = currentRight;
-    } else {
-        float pendingLeft = N60FractionalDelayRead(
-            runtime->historyLeft, runtime->writeIndex, runtime->pending.left, &runtime->pendingLeftState);
-        float pendingRight = N60FractionalDelayRead(
-            runtime->historyRight, runtime->writeIndex, runtime->pending.right, &runtime->pendingRightState);
-        uint32_t completed = runtime->transitionFramesTotal - runtime->transitionFramesRemaining + 1u;
-        float mix = (float)completed / (float)runtime->transitionFramesTotal;
-        *outputLeft = currentLeft + (pendingLeft - currentLeft) * mix;
-        *outputRight = currentRight + (pendingRight - currentRight) * mix;
-        runtime->transitionFramesRemaining -= 1u;
-        if (runtime->transitionFramesRemaining == 0u) {
-            N60InterChannelDelayRuntimePromotePending(runtime);
-        }
-    }
-
-    runtime->writeIndex = (runtime->writeIndex + 1u) & N60_FRACTIONAL_DELAY_MASK;
 }
 
 #ifdef __cplusplus

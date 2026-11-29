@@ -1,7 +1,7 @@
 #ifndef N60_DYNAMICS_LEGACY_ADVANCED_H
 #define N60_DYNAMICS_LEGACY_ADVANCED_H
 
-#include "N60Dynamics.h"
+#include "../UnifiedGraph/N60DynamicsConfigSnapshot.h"
 
 #ifdef __cplusplus
 extern "C" {

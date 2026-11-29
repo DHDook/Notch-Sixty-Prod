@@ -14,7 +14,7 @@
 #include "n60/active_quiet_zone.h"
 #include "../Realtime/N60Convolution.h"
 #include "n60/crossover.h"
-#include "../Realtime/N60Dynamics.h"
+#include "N60DynamicsConfigSnapshot.h"
 #include "../Realtime/N60FractionalDelay.h"
 #include "../Realtime/N60MixedPhase.h"
 #include "../Realtime/N60Spatial.h"

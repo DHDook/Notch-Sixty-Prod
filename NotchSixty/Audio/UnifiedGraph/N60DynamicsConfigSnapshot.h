@@ -1,13 +1,13 @@
-#ifndef N60Dynamics_h
-#define N60Dynamics_h
+#ifndef N60DynamicsConfigSnapshot_h
+#define N60DynamicsConfigSnapshot_h
 
 #include <stdbool.h>
 #include <stdint.h>
 
 #include "n60/biquad.h"
 #include "n60/crossover.h"
-#include "N60DynamicEQ.h"
-#include "N60SpectralDenoiser.h"
+#include "../Realtime/N60DynamicEQ.h"
+#include "../Realtime/N60SpectralDenoiser.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -67,11 +67,6 @@ typedef struct {
     double a1;
     double a2;
 } N60MainsNotchCoefficients;
-
-typedef struct {
-    double z1;
-    double z2;
-} N60MainsNotchState;
 
 typedef struct {
     bool enabled;
@@ -254,155 +249,8 @@ typedef struct {
     float bypassTransitionCoefficient;
 } N60DynamicsSnapshot;
 
-typedef struct {
-    float stereoMatrixLL;
-    float stereoMatrixLR;
-    float stereoMatrixRL;
-    float stereoMatrixRR;
-    float widenerLowWidth;
-    float widenerMidWidth;
-    float widenerHighWidth;
-    N60BiquadState widenerLowPass[N60_MAX_CROSSOVER_SECTIONS];
-    N60BiquadState widenerHighPass[N60_MAX_CROSSOVER_SECTIONS];
-    float dcPreviousInputLeft;
-    float dcPreviousInputRight;
-    float dcPreviousOutputLeft;
-    float dcPreviousOutputRight;
-    float dcMix;
-    N60BiquadState infrasonicLeft[N60_MAX_INFRASONIC_SECTIONS];
-    N60BiquadState infrasonicRight[N60_MAX_INFRASONIC_SECTIONS];
-    float infrasonicMix;
-    N60MainsNotchCoefficients mainsNotchCurrentFilters[N60_MAX_MAINS_HARMONICS];
-    N60MainsNotchCoefficients mainsNotchPendingFilters[N60_MAX_MAINS_HARMONICS];
-    N60MainsNotchState mainsNotchLeft[N60_MAX_MAINS_HARMONICS];
-    N60MainsNotchState mainsNotchRight[N60_MAX_MAINS_HARMONICS];
-    N60MainsNotchState mainsNotchPendingLeft[N60_MAX_MAINS_HARMONICS];
-    N60MainsNotchState mainsNotchPendingRight[N60_MAX_MAINS_HARMONICS];
-    double mainsNotchCurrentFundamentalHz;
-    double mainsNotchPendingFundamentalHz;
-    float mainsNotchCurrentQ;
-    float mainsNotchPendingQ;
-    uint32_t mainsNotchCurrentHarmonicCount;
-    uint32_t mainsNotchPendingHarmonicCount;
-    float mainsNotchCurrentDepthsDB[N60_MAX_MAINS_HARMONICS];
-    float mainsNotchPendingDepthsDB[N60_MAX_MAINS_HARMONICS];
-    uint32_t mainsNotchTransitionFramesTotal;
-    uint32_t mainsNotchTransitionFramesRemaining;
-    bool mainsNotchInitialized;
-    float mainsNotchMix;
-    uint32_t mainsDetectorDecimationCounter;
-    uint32_t mainsDetectorSampleCount;
-    double mainsDetectorOscCos[N60_MAINS_DETECTOR_BIN_COUNT];
-    double mainsDetectorOscSin[N60_MAINS_DETECTOR_BIN_COUNT];
-    double mainsDetectorReal[N60_MAINS_DETECTOR_BIN_COUNT];
-    double mainsDetectorImag[N60_MAINS_DETECTOR_BIN_COUNT];
-    double mainsDetectorWindowEnergy;
-    float mainsDetectedFrequencyHz;
-    float mainsDetectionConfidence;
-    N60BiquadState loudnessKWeightHighPassLeft;
-    N60BiquadState loudnessKWeightHighPassRight;
-    N60BiquadState loudnessKWeightShelfLeft;
-    N60BiquadState loudnessKWeightShelfRight;
-    float loudnessMeanSquare;
-    float loudnessMatchGainDB;
-    bool loudnessMeasurementPrimed;
-    N60BiquadState loudnessLowShelfLeft;
-    N60BiquadState loudnessLowShelfRight;
-    N60BiquadState loudnessHighShelfLeft;
-    N60BiquadState loudnessHighShelfRight;
-    float loudnessMix;
-    N60BiquadState loudnessLowBandLeft;
-    N60BiquadState loudnessLowBandRight;
-    N60BiquadState loudnessHighBandLeft;
-    N60BiquadState loudnessHighBandRight;
-    float loudnessLowGainDB;
-    float loudnessHighGainDB;
-    float loudnessEstimatedPhons;
-    N60BiquadState dialogueHighPassLeft;
-    N60BiquadState dialogueHighPassRight;
-    N60BiquadState dialogueLowPassLeft;
-    N60BiquadState dialogueLowPassRight;
-    float dialogueProgramMeanSquare;
-    float dialogueBandMeanSquare;
-    float dialogueVoiceEnvelope;
-    float dialogueModulationPreviousInput;
-    float dialogueModulationHighPassOutput;
-    float dialogueModulationLowPassOutput;
-    float dialogueModulationMeanSquare;
-    float dialogueBoostDB;
-    float dialogueProgramLevelDBFS;
-    float dialogueBandLevelDBFS;
-    float dialogueGapDB;
-    float dialogueVoiceConfidence;
-    N60DynamicEQRuntime dynamicEQ;
-    N60BiquadState deHarshLeft;
-    N60BiquadState deHarshRight;
-    float deHarshMix;
-    float deEsserGainDB;
-    N60BiquadState deEsserHighPassLeft;
-    N60BiquadState deEsserHighPassRight;
-    N60BiquadState deEsserLowPassLeft;
-    N60BiquadState deEsserLowPassRight;
-    float multibandGainDB[N60_MULTIBAND_BAND_COUNT];
-    N60BiquadState multibandSidechainLeft[N60_MULTIBAND_BAND_COUNT];
-    N60BiquadState multibandSidechainRight[N60_MULTIBAND_BAND_COUNT];
-    N60BiquadState multibandLowPassLeft[N60_MAX_CROSSOVER_SECTIONS];
-    N60BiquadState multibandLowPassRight[N60_MAX_CROSSOVER_SECTIONS];
-    N60BiquadState multibandHighPassLeft[N60_MAX_CROSSOVER_SECTIONS];
-    N60BiquadState multibandHighPassRight[N60_MAX_CROSSOVER_SECTIONS];
-    N60BiquadState compressorSidechainLeft;
-    N60BiquadState compressorSidechainRight;
-    float compressorGainDB;
-    float expanderGainDB;
-    float pauseGateGain;
-    float gateDetectorEnvelope;
-    uint32_t gateBelowThresholdFrames;
-    bool gateOpen;
-    bool preEQParked;
-    bool coreParked;
-    bool dcParked;
-    bool infrasonicParked;
-    bool mainsNotchParked;
-    bool mainsDetectorParked;
-    bool stereoModeParked;
-    bool widenerParked;
-    bool loudnessMatchParked;
-    bool loudnessContourParked;
-    bool dialogueLevelerParked;
-    bool deHarshParked;
-    bool deEsserParked;
-    bool multibandParked;
-    bool compressorParked;
-    bool expanderParked;
-    bool pauseGateParked;
-} N60DynamicsRuntime;
-
-typedef struct {
-    float mainsDetectedFrequencyHz;
-    float mainsDetectionConfidence;
-    float deEsserGainReductionDB;
-    float multibandLowGainReductionDB;
-    float multibandMidGainReductionDB;
-    float multibandHighGainReductionDB;
-    float loudnessShortTermLUFS;
-    float loudnessMatchGainDB;
-    float loudnessContourScale;
-    float loudnessLowCompensationDB;
-    float loudnessHighCompensationDB;
-    float loudnessEstimatedPhons;
-    float deHarshMix;
-    float dialogueProgramLevelDBFS;
-    float dialogueBandLevelDBFS;
-    float dialogueGapDB;
-    float dialogueVoiceConfidence;
-    float dialogueBoostDB;
-    uint32_t dynamicEQActiveBandCount;
-    float dynamicEQMaxAbsGainDB;
-    float compressorGainReductionDB;
-    float expanderAttenuationDB;
-    float pauseGateGain;
-    bool pauseGateOpen;
-} N60DynamicsTelemetry;
+// E23 K2b: the dynamics configuration snapshot and its setters, moved unchanged from the deleted `N60Dynamics`.
+// The processing half no longer exists: the unified graph (core stages) is the only render path.
 
 N60DynamicsSnapshot N60DynamicsSnapshotMakeBypassed(double sampleRate);
 
@@ -672,45 +520,6 @@ bool N60DynamicsSnapshotSetPauseGate(
 );
 
 bool N60DynamicsSnapshotIsValid(N60DynamicsSnapshot snapshot);
-void N60DynamicsRuntimeReset(N60DynamicsRuntime * _Nonnull runtime);
-void N60DynamicsProcessPreEQStereoFrame(
-    N60DynamicsRuntime * _Nonnull runtime,
-    const N60DynamicsSnapshot * _Nonnull snapshot,
-    float * _Nonnull left,
-    float * _Nonnull right
-);
-void N60DynamicsProcessDynamicEQStereoFrame(
-    N60DynamicsRuntime * _Nonnull runtime,
-    const N60DynamicsSnapshot * _Nonnull snapshot,
-    float * _Nonnull left,
-    float * _Nonnull right
-);
-void N60DynamicsProcessCoreStereoFrame(
-    N60DynamicsRuntime * _Nonnull runtime,
-    const N60DynamicsSnapshot * _Nonnull snapshot,
-    float * _Nonnull left,
-    float * _Nonnull right
-);
-void N60DynamicsProcessCoreStereoFrameWithMasterGain(
-    N60DynamicsRuntime * _Nonnull runtime,
-    const N60DynamicsSnapshot * _Nonnull snapshot,
-    float masterGainLinear,
-    float * _Nonnull left,
-    float * _Nonnull right
-);
-void N60DynamicsProcessPauseGateStereoFrame(
-    N60DynamicsRuntime * _Nonnull runtime,
-    const N60DynamicsSnapshot * _Nonnull snapshot,
-    float * _Nonnull left,
-    float * _Nonnull right
-);
-void N60DynamicsProcessStereoFrame(
-    N60DynamicsRuntime * _Nonnull runtime,
-    const N60DynamicsSnapshot * _Nonnull snapshot,
-    float * _Nonnull left,
-    float * _Nonnull right
-);
-N60DynamicsTelemetry N60DynamicsRuntimeTelemetry(const N60DynamicsRuntime * _Nonnull runtime);
 
 #ifdef __cplusplus
 }

@@ -87,9 +87,10 @@ final class UnifiedGraphMultibandTests: XCTestCase {
         XCTAssertEqual(params[25], 3, accuracy: 0.001)
     }
 
-    /// E6 S12h (G26): three-band compression, the graph against the kernel on a low, mid and high programme signal.
-    /// The compressed level of each band must match the kernel within 0.05 dB at the eight rates.
-    func testThreeBandCompressionLevelMatchesKernelAtEveryRate() throws {
+    /// E23 K2b (G8): three-band compression, the graph against a double-precision reference (the same derivation as
+    /// `core/tests/ref_multiband_double.h`: LR4 or LR8 split, residual mid, soft-knee compressor, exact log and pow) on a
+    /// low, mid and high programme signal. The compressed level of each tone must match within 0.01 dB at the eight rates.
+    func testThreeBandCompressionLevelMatchesDoubleReferenceAtEveryRate() throws {
         for rate in EQRenderHarness.rates {
             let engine = try engine(rate: rate)
             var configuration = DynamicsConfiguration()
@@ -101,21 +102,12 @@ final class UnifiedGraphMultibandTests: XCTestCase {
             try engine.replaceDynamicsConfiguration(configuration)
             var snapshot = try engine.stereoTransportStartGraph(sampleRate: rate)
             let graphConfiguration = try XCTUnwrap(UnifiedGraphTranslator.stereoConfiguration(snapshot: &snapshot, sampleRate: rate))
+            let params = try XCTUnwrap(graphConfiguration.stereoStages.multiband)
             let host = try UnifiedGraphHost(spec: try graphConfiguration.makeSpec())
-            // E23 K2: the render kernel is deleted; the float reference is its dynamics core frame (`N60Dynamics.c`), which
-            // runs the same multiband code. G8 (K2b) replaces it with a double reference when that file goes.
-            var runtime = N60DynamicsRuntime()
-            N60DynamicsRuntimeReset(&runtime)
+            var reference = MultibandReference(rate: rate, parameters: params.prefix(29).map(Double.init))
             for (hz, amplitude) in [(80.0, 0.25), (1_000.0, 0.25), (6_000.0, 0.25)] {
                 let input = tone(rate, hz, amplitude)
-                var kernelOut = [Float](repeating: 0, count: input.count)
-                var left: Float = 0, right: Float = 0
-                for (frame, x) in input.enumerated() {
-                    left = x
-                    right = x
-                    N60DynamicsProcessCoreStereoFrameWithMasterGain(&runtime, &snapshot.dynamics, snapshot.masterGainLinear, &left, &right)
-                    kernelOut[frame] = left
-                }
+                let referenceOut = input.map { Float(reference.process(Double($0))) }
                 var graphOut: [Float] = []
                 var position = 0
                 while position < input.count {
@@ -124,13 +116,74 @@ final class UnifiedGraphMultibandTests: XCTestCase {
                     graphOut += try host.processOffline(input: [block, block], frames: count)[0]
                     position += count
                 }
-                let kernelRMS = rms(kernelOut), graphRMS = rms(graphOut)
-                XCTAssertGreaterThan(kernelRMS, 0)
-                let differenceDB = 20 * log10(graphRMS / kernelRMS)
-                // E23 S1b: the graph keeps crossover state in double, the kernel in float; the kernel's float state error grows with rate (G8).
-                let tolerance = rate >= 352_800 ? 0.25 : (rate >= 176_400 ? 0.1 : 0.05)
-                XCTAssertEqual(differenceDB, 0, accuracy: tolerance, "\(hz) Hz level, graph against kernel at \(rate)")
+                let referenceRMS = rms(referenceOut), graphRMS = rms(graphOut)
+                XCTAssertGreaterThan(referenceRMS, 0)
+                XCTAssertEqual(20 * log10(graphRMS / referenceRMS), 0, accuracy: 0.01, "\(hz) Hz level, graph against reference at \(rate)")
             }
         }
+    }
+}
+
+/// A double-precision three-band compressor on a mono (linked) signal; parameter layout of the core MULTIBAND stage.
+private struct MultibandReference {
+    struct Biquad {
+        var b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0, z1 = 0.0, z2 = 0.0
+        init() {}
+        init(highPass: Bool, rate: Double, hz: Double, q: Double) {
+            let w = 2 * Double.pi * hz / rate, c = cos(w), a = sin(w) / (2 * q), a0 = 1 + a
+            let n0 = highPass ? (1 + c) / 2 : (1 - c) / 2, n1 = highPass ? -(1 + c) : 1 - c
+            b0 = n0 / a0; b1 = n1 / a0; b2 = n0 / a0; a1 = -2 * c / a0; a2 = (1 - a) / a0
+        }
+        mutating func run(_ x: Double) -> Double {
+            let y = b0 * x + z1
+            z1 = b1 * x - a1 * y + z2
+            z2 = b2 * x - a2 * y
+            return y
+        }
+    }
+
+    let rate: Double
+    let p: [Double]
+    var low: [Biquad] = [], high: [Biquad] = [], sidechain: [Biquad] = []
+    var gain = [0.0, 0.0, 0.0]
+
+    init(rate: Double, parameters: [Double]) {
+        self.rate = rate
+        p = parameters
+        func chain(_ highPass: Bool, _ hz: Double, _ lr8: Bool) -> [Biquad] {
+            let qs = lr8 ? [0.5411961001461970, 1.3065629648763766, 0.5411961001461970, 1.3065629648763766]
+                         : [0.7071067811865476, 0.7071067811865476]
+            return qs.map { Biquad(highPass: highPass, rate: rate, hz: hz, q: $0) }
+        }
+        low = chain(false, p[1], p[3] != 0)
+        high = chain(true, p[2], p[4] != 0)
+        sidechain = (0..<3).map { band in
+            p[20 + band] > 0 ? Biquad(highPass: true, rate: rate, hz: p[20 + band], q: 0.7071067811865476) : Biquad()
+        }
+    }
+
+    private func pole(_ ms: Double) -> Double { exp(-1 / (rate * min(max(ms, 0.05), 5_000) / 1_000)) }
+
+    mutating func process(_ x: Double) -> Double {
+        var lo = x, hi = x
+        for i in low.indices { lo = low[i].run(lo) }
+        for i in high.indices { hi = high[i].run(hi) }
+        let bands = [lo, x - lo - hi, hi]
+        var out = 0.0
+        for b in 0..<3 {
+            let det = abs(sidechain[b].run(bands[b]))
+            let detDB = 20 * log10(max(det, 1e-12))
+            let over = detDB - p[5 + b], slope = 1 / p[8 + b] - 1, knee = p[17 + b]
+            var target = 0.0
+            if knee <= 0 { target = over > 0 ? slope * over : 0 }
+            else if over >= knee / 2 { target = slope * over }
+            else if over > -knee / 2 { target = slope * (over + knee / 2) * (over + knee / 2) / (2 * knee) }
+            target += p[23 + b]
+            let coef = pole(target < gain[b] ? p[11 + b] : p[14 + b])
+            gain[b] = target + coef * (gain[b] - target)
+            if abs(gain[b]) <= 1e-5 { gain[b] = 0 }
+            out += bands[b] * pow(10, gain[b] / 20)
+        }
+        return out
     }
 }

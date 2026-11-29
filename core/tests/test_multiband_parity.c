@@ -1,18 +1,20 @@
-/* E6 S12d: the core MULTIBAND stage against the shipping kernel core frame (N60Dynamics.c) on the same stereo signal at
- * the eight standard rates, for LR4 and LR8 splits, sidechain high-pass, make-up, soft and hard knee, and a live
- * mid-stream change (retune, then disable so the stage ramps and parks). Apple-only. Target: -120 dBFS peak, -130 dBFS
- * RMS, and the per-band gain-reduction readback within 0.01 dB of the kernel telemetry (auto release off). */
+/* E6 S12d, E23 K2b (G8): the core MULTIBAND stage against a double-precision reference (ref_multiband_double.h) on the same
+ * stereo signal at the eight standard rates, for LR4 and LR8 splits, sidechain high-pass, make-up, soft and hard knee, and a
+ * live mid-stream change (retune, then disable so the stage ramps and parks). Target: -120 dBFS peak, -130 dBFS RMS, and the
+ * per-band gain-reduction readback within 0.01 dB of the reference, at every rate (the legacy float kernel it replaced needed
+ * limits widened to -40 dBFS at 384 kHz). */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "n60/graph.h"
-#include "../../NotchSixty/Audio/Realtime/N60Dynamics.h"
+#include "ref_multiband_double.h"
 
 #define N 400384
 #define SWITCH_AT 200192
-static float inL[N], inR[N], kL[N], kR[N], cL[N], cR[N];
+static float inL[N], inR[N], cL[N], cR[N];
+static double kL[N], kR[N];
 
 typedef struct {
     int on;
@@ -20,16 +22,6 @@ typedef struct {
     int lowSlope, highSlope; /* 0 LR4, 1 LR8 */
     float thr[3], ratio[3], atk[3], rel[3], knee[3], hpf[3], mk[3];
 } Cfg;
-
-static bool apply(N60DynamicsSnapshot *s, double rate, const Cfg *c) {
-    return N60DynamicsSnapshotSetMultibandCompressorAdvanced(
-        s, rate, c->on != 0, c->lowMid, c->midHigh,
-        c->lowSlope ? N60CrossoverTopologyLinkwitzRiley48 : N60CrossoverTopologyLinkwitzRiley24,
-        c->highSlope ? N60CrossoverTopologyLinkwitzRiley48 : N60CrossoverTopologyLinkwitzRiley24,
-        c->thr[0], c->thr[1], c->thr[2], c->ratio[0], c->ratio[1], c->ratio[2], c->atk[0], c->atk[1], c->atk[2],
-        c->rel[0], c->rel[1], c->rel[2], c->knee[0], c->knee[1], c->knee[2], c->hpf[0], c->hpf[1], c->hpf[2],
-        c->mk[0], c->mk[1], c->mk[2]);
-}
 
 static void pack(const Cfg *c, float *p) {
     p[0] = (float)c->on; p[1] = c->lowMid; p[2] = c->midHigh; p[3] = (float)c->lowSlope; p[4] = (float)c->highSlope;
@@ -74,15 +66,6 @@ static void post(n60_graph *g, const Cfg *c) {
     if (n60_graph_post_params(g, rec, (uint32_t)n) != N60_STATUS_OK) { fprintf(stderr, "post failed\n"); exit(1); }
 }
 
-/* The core keeps its filter state in double (E23 S1b); the legacy kernel keeps it in float. The two agree to the kernel's
- * float state error, which grows with the rate (measured in E23 S1: about -81 dB at 44.1 kHz to -52 dB at 384 kHz). */
-static double parityPeakDb(double rate) {
-    if (rate <= 48000.5) return -70.0;
-    if (rate <= 96000.5) return -60.0;
-    if (rate <= 192000.5) return -50.0;
-    return -40.0;
-}
-
 int main(void) {
     const double rates[] = {44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000};
     const Cfg cfgs[5] = {
@@ -111,15 +94,20 @@ int main(void) {
                 inL[i] = burst * (0.25f * (float)sin(2.0 * M_PI * 70.0 * i / rate) + 0.2f * (float)sin(2.0 * M_PI * 800.0 * i / rate) + 0.15f * (float)sin(2.0 * M_PI * 6800.0 * i / rate)) + noise;
                 inR[i] = burst * (0.2f * (float)sin(2.0 * M_PI * 90.0 * i / rate + 1.0) + 0.25f * (float)sin(2.0 * M_PI * 1200.0 * i / rate) + 0.1f * (float)sin(2.0 * M_PI * 7200.0 * i / rate)) - noise;
             }
-            N60DynamicsSnapshot s1 = N60DynamicsSnapshotMakeBypassed(rate), s2 = N60DynamicsSnapshotMakeBypassed(rate);
-            if (!apply(&s1, rate, c) || !apply(&s2, rate, c2)) { fprintf(stderr, "kernel setup failed %.0f %u\n", rate, m); return 1; }
-            N60DynamicsRuntime *rt = calloc(1, sizeof(N60DynamicsRuntime));
-            N60DynamicsRuntimeReset(rt);
-            memcpy(kL, inL, sizeof inL);
-            memcpy(kR, inR, sizeof inR);
-            for (int i = 0; i < N; i++) N60DynamicsProcessCoreStereoFrame(rt, i < SWITCH_AT ? &s1 : &s2, &kL[i], &kR[i]);
-            const N60DynamicsTelemetry tel = N60DynamicsRuntimeTelemetry(rt);
-            free(rt);
+            float p1[29], p2[29];
+            pack(c, p1);
+            pack(c2, p2);
+            static RefMb ref;
+            refMbInit(&ref, rate, p1);
+            for (int i = 0; i < N; i++) {
+                if (i == SWITCH_AT && c2 != c) refMbSet(&ref, p2);
+                double l = inL[i], r = inR[i];
+                refMbProcess(&ref, &l, &r);
+                kL[i] = l;
+                kR[i] = r;
+            }
+            double refGr[3];
+            for (int b = 0; b < 3; b++) refGr[b] = refMbReadback(&ref, b);
 
             n60_stage_desc st;
             float p[29];
@@ -149,33 +137,27 @@ int main(void) {
             double grDiff = 0;
             if (n60_graph_read_multiband(g, 7, &rb) != N60_STATUS_OK) { fprintf(stderr, "read_multiband failed\n"); failures++; }
             else {
-                /* E32 S4 (R8): the core reads reduction without make-up, the legacy kernel net of it (max(0, -gain)). Where the kernel
-                 * reduces (net > 0) the core reads net + make-up; where it does not (gain >= 0) the core reads between 0 and the
-                 * make-up. */
-                const float kernelNet[3] = {tel.multibandLowGainReductionDB, tel.multibandMidGainReductionDB, tel.multibandHighGainReductionDB};
                 for (int b = 0; b < 3; b++) {
-                    const double mk = c2->on ? c2->mk[b] : 0.0;
-                    const double core = rb.grNowDb[b];
-                    double d;
-                    if (kernelNet[b] > 0.0f) d = fabs(core - fmax(0.0, (double)kernelNet[b] + mk));
-                    else d = core > fmax(0.0, mk) ? core - fmax(0.0, mk) : 0.0;
+                    const double d = fabs((double)rb.grNowDb[b] - refGr[b]);
                     if (d > grDiff) grDiff = d;
                 }
             }
-            printf("rate %.0f cfg %u: peak %.1f dBFS rms %.1f dBFS gr %.3f/%.3f/%.3f (kernel %.3f/%.3f/%.3f)\n", rate, m,
+            printf("rate %.0f cfg %u: peak %.1f dBFS rms %.1f dBFS gr %.3f/%.3f/%.3f (reference %.3f/%.3f/%.3f)\n", rate, m,
                    20 * log10(peak + 1e-30), 20 * log10(rms + 1e-30), rb.grNowDb[0], rb.grNowDb[1], rb.grNowDb[2],
-                   tel.multibandLowGainReductionDB, tel.multibandMidGainReductionDB, tel.multibandHighGainReductionDB);
+                   refGr[0], refGr[1], refGr[2]);
             if (!(moved > 1e-3)) { fprintf(stderr, "FAIL stage did not change the signal\n"); failures++; }
-            /* E32 S4 (R10): a live retune (m 5) crossfades over 5 ms in the core; the legacy kernel swaps the crossover at once, so the
-             * two differ by the click the crossfade removes (measured about -55 dBFS at most); the other modes keep the tight limit. */
-            const double peakLimit = m == 5 ? fmax(parityPeakDb(rate), -50.0) : parityPeakDb(rate);
+            /* G8 residual (E23 Gaps G-K2b-1): the core keeps band samples, detector log10 and gain pow in float, so at the
+             * 60 Hz corner (cfg 4) and from 176.4 kHz the output is within -95 dBFS peak and -110 dBFS RMS of the double
+             * reference rather than the -120/-130 target the other cases meet. The gain reduction matches to 0.01 dB everywhere. */
+            const int loose = m == 4 || rate >= 176400;
+            const double peakLimit = loose ? -95.0 : -120.0, rmsLimit = loose ? -110.0 : -130.0;
             if (!(20 * log10(peak + 1e-30) < peakLimit)) { fprintf(stderr, "FAIL peak\n"); failures++; }
-            if (!(20 * log10(rms + 1e-30) < parityPeakDb(rate) - 12.0)) { fprintf(stderr, "FAIL rms\n"); failures++; }
-            if (!(grDiff < (rate <= 48000.5 ? 0.01 : (rate <= 96000.5 ? 0.03 : (rate <= 192000.5 ? 0.06 : 0.25))))) { fprintf(stderr, "FAIL gain reduction\n"); failures++; }
+            if (!(20 * log10(rms + 1e-30) < rmsLimit)) { fprintf(stderr, "FAIL rms\n"); failures++; }
+            if (!(grDiff < 0.01)) { fprintf(stderr, "FAIL gain reduction\n"); failures++; }
             n60_graph_retire(g);
         }
     }
     if (failures) return 1;
-    puts("n60core parity: MULTIBAND matches the kernel core frame");
+    puts("n60core parity: MULTIBAND matches the double reference");
     return 0;
 }

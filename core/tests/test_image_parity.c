@@ -1,8 +1,8 @@
 /* E6 S12b, E23 T2: the core IMAGE (stereo mode, widener) and DEESS (de-harsh, de-esser) stages at the eight standard
  * rates, for six configurations plus a live mid-stream parameter change, against a frozen corpus
  * (e23_corpus_image.inc, see e23_corpus.h; each case: the de-esser gain-reduction readback, then the left and right
- * summaries). A -DN60_E23_WRITE_CORPUS build also runs the original kernel comparison (N60Dynamics.c core frame;
- * Apple-only) with its bounds (see the comments at the checks) and writes the corpus from the graph output. */
+ * summaries). A -DN60_E23_WRITE_CORPUS build writes the corpus from the core output, which is a deliberate DSP change. The
+ * corpus was first checked against the float kernel (deleted in E23 K2b; see the git history of this file). */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,15 +10,13 @@
 
 #include "n60/graph.h"
 #include "e23_corpus.h"
-#ifdef N60_E23_WRITE_CORPUS
-#include "../../NotchSixty/Audio/Realtime/N60Dynamics.h"
-#else
+#ifndef N60_E23_WRITE_CORPUS
 #include "e23_corpus_image.inc"
 #endif
 
 #define N 400384
 #define SWITCH_AT 200192
-static float inL[N], inR[N], kL[N], kR[N], cL[N], cR[N];
+static float inL[N], inR[N], cL[N], cR[N];
 #define STRIDE (1 + 2 * E23_CH_VALUES)
 
 typedef struct {
@@ -31,16 +29,6 @@ typedef struct {
     int dyn;
 } Cfg;
 
-#ifdef N60_E23_WRITE_CORPUS
-static bool apply(N60DynamicsSnapshot *s, double rate, const Cfg *c) {
-    bool ok = N60DynamicsSnapshotSetStereoMode(s, (N60StereoMode)c->mode);
-    ok = ok && N60DynamicsSnapshotSetStereoWidener(s, rate, c->wide, c->monoLow, c->lowMid, c->midHigh, c->lowW, c->midW, c->highW);
-    ok = ok && N60DynamicsSnapshotSetDeHarsh(s, rate, c->harsh, c->harshDb, c->harshHz);
-    ok = ok && N60DynamicsSnapshotSetDeEsserAdvanced(s, rate, c->ess, c->essHz, c->thr, c->ratio, c->range, c->q, c->atk, c->rel, c->dyn);
-    return ok;
-}
-
-#endif
 
 static void img(const Cfg *c, float *p) {
     p[0] = (float)c->mode; p[1] = (float)c->wide; p[2] = (float)c->monoLow; p[3] = c->lowMid; p[4] = c->midHigh;
@@ -104,8 +92,6 @@ int main(void) {
     int failures = 0;
 #ifdef N60_E23_WRITE_CORPUS
     e23_open("kCorpus");
-#else
-    (void)kL; (void)kR;
 #endif
     for (unsigned r = 0; r < 8; r++) {
         const double rate = rates[r];
@@ -121,18 +107,6 @@ int main(void) {
                 inL[i] = 0.3f * (float)sin(2.0 * M_PI * 440.0 * i / rate) + burst * 0.25f * (float)sin(2.0 * M_PI * 6800.0 * i / rate) + noise;
                 inR[i] = 0.2f * (float)sin(2.0 * M_PI * 440.0 * i / rate + 1.0) + burst * 0.2f * (float)sin(2.0 * M_PI * 7000.0 * i / rate) - noise;
             }
-#ifdef N60_E23_WRITE_CORPUS
-            N60DynamicsSnapshot s1 = N60DynamicsSnapshotMakeBypassed(rate), s2 = N60DynamicsSnapshotMakeBypassed(rate);
-            if (!apply(&s1, rate, c) || !apply(&s2, rate, c2)) { fprintf(stderr, "kernel setup failed %.0f %u\n", rate, m); return 1; }
-            N60DynamicsRuntime *rt = calloc(1, sizeof(N60DynamicsRuntime));
-            N60DynamicsRuntimeReset(rt);
-            memcpy(kL, inL, sizeof inL);
-            memcpy(kR, inR, sizeof inR);
-            for (int i = 0; i < N; i++) N60DynamicsProcessCoreStereoFrame(rt, i < SWITCH_AT ? &s1 : &s2, &kL[i], &kR[i]);
-            const N60DynamicsTelemetry tel = N60DynamicsRuntimeTelemetry(rt);
-            free(rt);
-
-#endif
             n60_stage_desc st[2];
             float pi[8], pd[12];
             n60_graph *g = build(rate, c, st, pi, pd);
@@ -156,36 +130,6 @@ int main(void) {
             e23_summarise(cL, N, latency, rec + 1);
             e23_summarise(cR, N, latency, rec + 1 + E23_CH_VALUES);
 #ifdef N60_E23_WRITE_CORPUS
-            {
-                double peak = 0, ss = 0;
-                for (int i = 0; i < N; i++) {
-                    double e = fabs((double)cL[i] - kL[i]);
-                    if (e > peak) peak = e;
-                    ss += e * e;
-                    e = fabs((double)cR[i] - kR[i]);
-                    if (e > peak) peak = e;
-                    ss += e * e;
-                }
-                const double rms = sqrt(ss / (2.0 * N));
-                const double grDiff = fabs((double)rb.grNowDb - tel.deEsserGainReductionDB);
-                printf("rate %.0f cfg %u: peak %.1f dBFS rms %.1f dBFS gr %.3f (kernel %.3f)\n", rate, m,
-                       20 * log10(peak + 1e-30), 20 * log10(rms + 1e-30), rb.grNowDb, tel.deEsserGainReductionDB);
-            /* E6 S12h (G36): the core widener's crossover biquads are double; the kernel's are float and drift from the
-             * exact response at the low corners (measured -35 dB relative error at 352.8 kHz, 80 Hz). With the widener on
-             * the difference to the kernel is the kernel's own float error, so the bound is looser (peak -85, rms -95). */
-            /* E20 S10 part 5 (G45): the de-harsh and de-esser shelves are float biquads run through the single-rounded fma
-             * pair kernels, so they differ from the kernel's own float rounding by up to about -107 dBFS peak at 384 kHz
-             * (measured; the response is identical). Bound -100 peak, -115 rms for those configs.
-             * E7 S4: the core de-esser release pole and gain state are double now, the kernel's are still float, so at 352.8 kHz
-             * (1 s release pole within 2.3 percent of float spacing) the difference is the kernel's own float error: measured
-             * -95.3 dBFS peak (config 4 and the live-change config 6), rms -116.0 / -119.5, gain reduction within 0.001 dB.
-             * Peak bound for those configs is -93 (was -100); every other rate stays under -100 (384 kHz -103.5). */
-            const int shelf = c->harsh || c->ess || c2->harsh || c2->ess;
-            const double peakBound = c->wide ? -85.0 : (shelf ? -93.0 : -120.0), rmsBound = c->wide ? -95.0 : (shelf ? -115.0 : -130.0);
-            if (!(20 * log10(peak + 1e-30) < peakBound)) { fprintf(stderr, "FAIL peak rate %.0f m %u: %.1f dBFS (bound %.0f)\n", rate, m, 20 * log10(peak + 1e-30), peakBound); failures++; }
-            if (!(20 * log10(rms + 1e-30) < rmsBound)) { fprintf(stderr, "FAIL rms rate %.0f m %u: %.1f dBFS (bound %.0f)\n", rate, m, 20 * log10(rms + 1e-30), rmsBound); failures++; }
-            if (!(grDiff < 0.01)) { fprintf(stderr, "FAIL gain reduction\n"); failures++; }
-            }
             e23_put(rec, STRIDE);
 #else
             {
