@@ -11,7 +11,7 @@ import Network
 
 @MainActor
 final class LocalAPIServer {
-    struct Configuration: Equatable {
+    nonisolated struct Configuration: Equatable {
         /// 0 picks a free port (tests); the app uses `defaultPort`.
         var port: UInt16 = LocalAPIServer.defaultPort
         var maxWebSocketClients = 4
@@ -20,7 +20,7 @@ final class LocalAPIServer {
         var idleTimeout: TimeInterval = 300
     }
 
-    static let defaultPort: UInt16 = 47_600
+    nonisolated static let defaultPort: UInt16 = 47_600
 
     enum StartError: Error, Equatable {
         case listenerFailed(String)
