@@ -43,6 +43,8 @@ enum SpeakerRoutingError: Equatable, Sendable {
     case boostBelowSafe(way: String, gainDB: Double, atHz: Double, safeHz: Double)
     /// E8 S13: the long-term power limit's level or time constant is out of range.
     case invalidPowerLimit(way: String)
+    /// E8 S16: the way's Linkwitz transform has a frequency or Q outside the stage's range.
+    case invalidLinkwitz(way: String)
 }
 
 enum SpeakerRoutingWarning: Equatable, Sendable {
@@ -138,6 +140,7 @@ extension SpeakerRoutingConfiguration {
                     v.errors.append(.invalidLimiter(way: name))
                 }
                 if let p = way.powerLimit, !p.isValid { v.errors.append(.invalidPowerLimit(way: name)) }
+                if let lt = way.linkwitz, !lt.isValid(sampleRate: context.sampleRate) { v.errors.append(.invalidLinkwitz(way: name)) }
             }
             v.warnings += Self.bandWarnings(speaker: label(speaker), ways: speaker.ways)
             if context.enforceDriverRoles { v.errors += Self.driverRoleErrors(speaker.ways, label: label) }

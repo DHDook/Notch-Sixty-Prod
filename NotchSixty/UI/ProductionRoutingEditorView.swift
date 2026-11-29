@@ -343,6 +343,7 @@ struct ProductionRoutingEditorView: View {
             if model.context.enforceDriverRoles {
                 roleRow(speaker: speaker, way: way)
                 protectionRow(speaker: speaker, way: way)
+                linkwitzRow(speaker: speaker, way: way)
                 commissioningRow(way: way)
             }
             linearisationRow(way: way)
@@ -466,6 +467,30 @@ struct ProductionRoutingEditorView: View {
             if way.roleInferred == true {
                 Text("Suggested from this way's position.").font(.caption).foregroundStyle(.secondary)
                 Button("Confirm") { model.confirmRole(way: way.id, speaker: speaker.id) }
+            }
+        }
+    }
+
+    /// E8 S16: the way's optional Linkwitz transform (f0, Q0 of the driver; fp, Qp of the target). Reflows like the
+    /// protection row.
+    private func linkwitzRow(speaker: RoutedSpeaker, way: RoutedWay) -> some View {
+        ViewThatFits(in: .horizontal) {
+            linkwitzControls(speaker: speaker, way: way)
+            VStack(alignment: .leading, spacing: 6) { linkwitzControls(speaker: speaker, way: way) }
+        }
+    }
+
+    @ViewBuilder
+    private func linkwitzControls(speaker: RoutedSpeaker, way: RoutedWay) -> some View {
+        HStack(spacing: 12) {
+            Toggle("Linkwitz transform", isOn: Binding(
+                get: { way.linkwitz != nil },
+                set: { model.setLinkwitzEnabled($0, way: way.id, speaker: speaker.id) }))
+            if let lt = way.linkwitz {
+                numberField("f0 Hz", value: lt.f0Hz) { model.setLinkwitz(f0Hz: $0, way: way.id, speaker: speaker.id) }
+                numberField("Q0", value: lt.q0) { model.setLinkwitz(q0: $0, way: way.id, speaker: speaker.id) }
+                numberField("fp Hz", value: lt.fpHz) { model.setLinkwitz(fpHz: $0, way: way.id, speaker: speaker.id) }
+                numberField("Qp", value: lt.qp) { model.setLinkwitz(qp: $0, way: way.id, speaker: speaker.id) }
             }
         }
     }

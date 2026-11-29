@@ -81,8 +81,32 @@ enum RoutingBoostGuard {
         return out
     }
 
+    /// Magnitude (dB) of a Linkwitz transform at `hz`: |(s^2 + (w0/Q0)s + w0^2) / (s^2 + (wp/Qp)s + wp^2)| at s = j*W with
+    /// the bilinear pre-warp W = 2 fs tan(pi f / fs) applied to f, f0 and fp (Linkwitz 1980; the same transform the core
+    /// designs in `N60BiquadDesignLinkwitzTransform`). Evaluated in the analog domain so it stays accurate at 384 kHz.
+    static func linkwitzDB(_ lt: RoutingLinkwitz, atHz hz: Double, sampleRate: Double) -> Double {
+        guard lt.isValid(sampleRate: sampleRate), hz > 0, hz < sampleRate / 2 else { return 0 }
+        func warp(_ f: Double) -> Double { 2 * sampleRate * tan(Double.pi * f / sampleRate) }
+        let w = warp(hz), w0 = warp(lt.f0Hz), wp = warp(lt.fpHz)
+        func mag(_ wn: Double, _ q: Double) -> Double {
+            let re = wn * wn - w * w, im = (wn / q) * w
+            return (re * re + im * im).squareRoot()
+        }
+        return 20 * log10(max(mag(w0, lt.q0) / max(mag(wp, lt.qp), 1e-30), 1e-12))
+    }
+
+    /// E8 S16 (G15): the most a linearised way's correction can add. The design caps boost at this figure
+    /// (`CrossoverCore.DriverLinearisation.maximumBoostDB`), so the guard counts it as a bound; the compile-time design
+    /// is not run during validation.
+    static let linearisationBoundDB = CrossoverCore.DriverLinearisation.maximumBoostDB
+
     private static func eqDB(_ way: RoutedWay, atHz hz: Double, sampleRate: Double) -> Double {
         way.eq.reduce(0) { $0 + sectionDB($1, atHz: hz, sampleRate: sampleRate) }
+            + (way.linkwitz.map { linkwitzDB($0, atHz: hz, sampleRate: sampleRate) } ?? 0)
+    }
+
+    private static func linearisationGainDB(_ way: RoutedWay) -> Double {
+        way.linearisation != nil ? linearisationBoundDB : 0
     }
 
     /// The highest trim-plus-EQ gain inside the way's passband (its high-pass corner to its low-pass corner) and where.
@@ -91,13 +115,13 @@ enum RoutingBoostGuard {
         let high = way.lowPass?.cornerHz ?? .infinity
         var best = Peak(gainDB: -.infinity, hz: 0)
         for hz in grid(sampleRate: sampleRate) where hz >= low && hz <= high {
-            let db = way.trimDB + eqDB(way, atHz: hz, sampleRate: sampleRate)
+            let db = way.trimDB + linearisationGainDB(way) + eqDB(way, atHz: hz, sampleRate: sampleRate)
             if db > best.gainDB { best = Peak(gainDB: db, hz: hz) }
         }
         // A passband narrower than the grid step falls back to its lower edge.
         if best.gainDB == -.infinity {
             let hz = min(max(low, 20), 20_000)
-            best = Peak(gainDB: way.trimDB + eqDB(way, atHz: hz, sampleRate: sampleRate), hz: hz)
+            best = Peak(gainDB: way.trimDB + linearisationGainDB(way) + eqDB(way, atHz: hz, sampleRate: sampleRate), hz: hz)
         }
         return best
     }

@@ -42,6 +42,8 @@ struct UnifiedGraphCrossover: Equatable, Sendable {
     var trimDB: Double = 0
     var polarityInverted = false
     var eq: [UnifiedGraphPEQSection] = []
+    /// E8 S16: the Linkwitz transform (XOVER parameters 8 to 12); nil means off.
+    var linkwitz: RoutingLinkwitz?
 }
 
 struct UnifiedGraphRouting: Equatable, Sendable {
@@ -161,7 +163,8 @@ enum SpeakerRoutingCompiler {
                 crossover = UnifiedGraphCrossover(
                     highPass: highPass, lowPass: lowPass, trimDB: way.trimDB,
                     polarityInverted: way.polarityInverted,
-                    eq: way.eq.map { UnifiedGraphPEQSection(type: $0.type, frequencyHz: $0.frequencyHz, gainDB: $0.gainDB, q: $0.q) })
+                    eq: way.eq.map { UnifiedGraphPEQSection(type: $0.type, frequencyHz: $0.frequencyHz, gainDB: $0.gainDB, q: $0.q) },
+                    linkwitz: way.linkwitz)
                 userDelayMilliseconds = way.delayMilliseconds
                 if let l = way.limiter {
                     protection = l.graphProtection
@@ -261,7 +264,9 @@ extension UnifiedGraphConfiguration {
                 guard (-60.0...24.0).contains(x.trimDB) else { throw UnifiedGraphError.invalidConfiguration("way trim") }
                 let eq = try Self.peqParameters(x.eq)
                 let p: [Float] = filter(x.highPass) + filter(x.lowPass)
-                    + [Float(x.trimDB), x.polarityInverted ? 1 : 0, 0, 0, 0, 0, 0, Float(x.eq.count)] + eq
+                    + [Float(x.trimDB), x.polarityInverted ? 1 : 0,
+                       x.linkwitz == nil ? 0 : 1, Float(x.linkwitz?.f0Hz ?? 0), Float(x.linkwitz?.q0 ?? 0),
+                       Float(x.linkwitz?.fpHz ?? 0), Float(x.linkwitz?.qp ?? 0), Float(x.eq.count)] + eq
                 rest.append(UnifiedGraphStageSpec(
                     kind: N60_STAGE_XOVER.rawValue, stageId: Self.xoverStageBase + id, laneA: id, params: p))
             }

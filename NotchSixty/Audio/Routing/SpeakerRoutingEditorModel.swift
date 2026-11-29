@@ -437,6 +437,7 @@ final class SpeakerRoutingEditorModel: ObservableObject {
         case .boostBelowSafe(let way, let db, let hz, let safe):
             return "\(way): the EQ boosts \(String(format: "%.1f", db)) dB at \(Int(hz)) Hz, below the driver's lowest safe frequency of \(Int(safe)) Hz."
         case .invalidPowerLimit(let way): return "\(way): the long-term power limit is out of range."
+        case .invalidLinkwitz(let way): return "\(way): the Linkwitz transform needs frequencies from 1 Hz to 0.49 of the sample rate and Q from 0.1 to 20."
         }
     }
 
@@ -845,6 +846,29 @@ extension SpeakerRoutingEditorModel {
                                                  RoutingPowerLimit.timeConstantRangeMilliseconds.upperBound)
             }
             $0.powerLimit = p
+        }
+    }
+
+    /// E8 S16: switches the way's Linkwitz transform on (at defaults) or off.
+    func setLinkwitzEnabled(_ enabled: Bool, way: UUID, speaker: UUID) {
+        editWay(way, speaker: speaker) {
+            if !enabled { $0.linkwitz = nil; return }
+            if $0.linkwitz == nil { $0.linkwitz = RoutingLinkwitz() }
+        }
+    }
+
+    /// E8 S16: edits one Linkwitz parameter, clamped to the stage's range for the context's sample rate.
+    func setLinkwitz(f0Hz: Double? = nil, q0: Double? = nil, fpHz: Double? = nil, qp: Double? = nil, way: UUID, speaker: UUID) {
+        let top = 0.49 * context.sampleRate
+        func f(_ v: Double) -> Double { min(max(v, 1), top) }
+        func q(_ v: Double) -> Double { min(max(v, RoutingLinkwitz.qRange.lowerBound), RoutingLinkwitz.qRange.upperBound) }
+        editWay(way, speaker: speaker) {
+            guard var lt = $0.linkwitz else { return }
+            if let f0Hz, f0Hz.isFinite { lt.f0Hz = f(f0Hz) }
+            if let q0, q0.isFinite { lt.q0 = q(q0) }
+            if let fpHz, fpHz.isFinite { lt.fpHz = f(fpHz) }
+            if let qp, qp.isFinite { lt.qp = q(qp) }
+            $0.linkwitz = lt
         }
     }
 
