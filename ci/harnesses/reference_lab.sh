@@ -85,6 +85,17 @@ if selected e33_eq_linear_length_reference; then
     echo "::endgroup::"
 fi
 
+# E29 S9 (G8): room-model interpolation against the written formula (levels, spread, confidence, complex low band, refusal).
+if selected e29_roommodel_interp_reference; then
+    echo "::group::e29_roommodel_interp_reference"
+    if python3 ci/acoustic_reference_lab/e29_roommodel_interp_reference.py; then
+        passed+=(e29_roommodel_interp_reference)
+    else
+        failed+=(e29_roommodel_interp_reference)
+    fi
+    echo "::endgroup::"
+fi
+
 # E33 S20 part 3 (G77): per-speaker-group EQ on a 5.1 session in linear phase, against an RBJ model at the eight rates.
 if selected e33_eq_groups_reference; then
     echo "::group::e33_eq_groups_reference"
