@@ -152,6 +152,12 @@ extension View {
         accessibilityLabel(label).accessibilityValue(unit.spoken(value))
     }
 
+    /// A slider whose page already formats its own read-out (for example the Dashboard master volume): the label and
+    /// that text are what VoiceOver says.
+    func designSlider(_ label: String, spoken: String) -> some View {
+        accessibilityLabel(label).accessibilityValue(spoken)
+    }
+
     /// Animation that is dropped under Reduce Motion.
     func designAnimation<V: Equatable>(_ animation: Animation?, value: V) -> some View {
         modifier(DesignMotionModifier(animation: animation, value: value))

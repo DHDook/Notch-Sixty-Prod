@@ -31,7 +31,10 @@ struct ProductionDynamicsTelemetryView: View {
                 }
                 if items.isEmpty {
                     // With the panel bar as the only readout, a stage whose chips were dropped is not "empty".
-                    if !panelIsTheReadout {
+                    if engine.lifecycleState != .running {
+                        DesignStoppedBanner(
+                            message: DesignLivePage.dynamicsTelemetry.stoppedMessage, identifier: "dynamics.telemetry.stopped")
+                    } else if !panelIsTheReadout {
                         Text(emptyText)
                             .font(DesignType.caption.font).foregroundStyle(.tertiary)
                     }

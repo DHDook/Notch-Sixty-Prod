@@ -2221,9 +2221,10 @@ struct ProductionActiveAcousticsWorkspace: View {
                 .font(DesignType.sectionTitle.font)
             ForEach(items, id: \.self) { item in
                 HStack(alignment: .top, spacing: DesignSpacing.s.pt) {
-                    Image(systemName: "circle.fill")
-                        .font(.system(size: 5))
-                        .padding(.top, DesignSpacing.s.pt)
+                    Text("\u{2022}")
+                        .font(DesignType.label.font)
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
                     Text(item)
                         .font(DesignType.label.font)
                         .foregroundStyle(.secondary)

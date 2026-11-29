@@ -26,7 +26,7 @@ struct DynamicsParameterRow: View {
                     beginGesture: beginGesture,
                     endGesture: endGesture
                 )
-                .frame(minWidth: 220)
+                .frame(minWidth: 120)
                 .accessibilityIdentifier("dynamics.\(spec.id).slider")
                 .overlay(alignment: .bottomLeading) {
                     // E33 S4 (design 13): the field accepts more than the slider spans; say so.

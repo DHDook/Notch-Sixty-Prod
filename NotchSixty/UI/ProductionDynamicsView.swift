@@ -50,16 +50,29 @@ struct ProductionDynamicsView: View {
                 TotalGainReductionRow(engine: engine, monitor: GainReductionMonitor.shared(for: engine))
             }
 
-            HStack(alignment: .top, spacing: DesignSpacing.m.pt) {
-                moduleNavigator
-                    .frame(width: 300)
-                    .frame(maxHeight: .infinity)
+            // E34 S7 (G12): side by side while the page is wide enough, stacked at the minimum window or with longer text.
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: DesignSpacing.m.pt) {
+                    moduleNavigator
+                        .frame(width: 300)
+                        .frame(maxHeight: .infinity)
 
-                ScrollView {
-                    moduleEditor
-                        .padding(.horizontal, DesignSpacing.xs.pt)
+                    ScrollView {
+                        moduleEditor
+                            .padding(.horizontal, DesignSpacing.xs.pt)
+                    }
+                    .frame(minWidth: 440, idealWidth: 440, maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(minWidth: 560, maxWidth: .infinity, maxHeight: .infinity)
+                VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
+                    moduleNavigator
+                        .frame(height: 220)
+
+                    ScrollView {
+                        moduleEditor
+                            .padding(.horizontal, DesignSpacing.xs.pt)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
             .frame(maxHeight: .infinity)
         }

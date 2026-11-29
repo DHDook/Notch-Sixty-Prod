@@ -290,6 +290,7 @@ struct ProductionDashboardView: View {
                         value: masterVolumeSliderPosition,
                         in: MasterVolumeConfiguration.levelRange
                     )
+                    .designSlider("Master volume", spoken: masterVolumeReadout)
                     MasterVolumeFaderScale(decibelLinear: masterVolumeUsesDecibelScale)
                 }
 

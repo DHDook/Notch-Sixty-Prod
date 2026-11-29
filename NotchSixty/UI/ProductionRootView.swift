@@ -445,17 +445,7 @@ struct ProductionRootView: View {
             ProductSafeLaunchSheet(product: product)
                 .interactiveDismissDisabled()
         }
-        .alert(
-            "Processing Error",
-            isPresented: Binding(
-                get: { commandError != nil },
-                set: { if !$0 { commandError = nil } }
-            )
-        ) {
-            Button("OK") { commandError = nil }
-        } message: {
-            Text(commandError ?? "")
-        }
+        .designMessage("Processing Error", message: $commandError)
         .sheet(isPresented: $showingGuidedSetup) {
             ProductionSystemSetupFlowView(
                 engine: engine,
