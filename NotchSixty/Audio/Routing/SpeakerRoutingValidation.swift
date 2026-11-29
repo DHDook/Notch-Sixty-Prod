@@ -8,6 +8,9 @@ struct SpeakerRoutingContext: Equatable, Sendable {
     /// E8 S12: hold ways that have a role to their lowest safe frequency. Swift sets it from `e8.active-commissioning`;
     /// off, the role rules do not run and validation is exactly as before.
     var enforceDriverRoles = false
+    /// E8 S16 (G11): low-latency (video) mode is on, so linear-phase ways render as IIR. Only reported when
+    /// `enforceDriverRoles` is on (the `e8.active-commissioning` checks).
+    var lowLatency = false
 }
 
 enum SpeakerRoutingError: Equatable, Sendable {
@@ -54,6 +57,9 @@ enum SpeakerRoutingWarning: Equatable, Sendable {
     case linearisationSkipped(way: String, reason: LinearisationSkipReason)
     /// E8 S13: trim plus EQ add more than +12 dB inside the way's passband.
     case boostHigh(way: String, gainDB: Double, atHz: Double)
+    /// E8 S16 (G10): the ways of one speaker sit on outputs of more than one device (`devices` in order of first use),
+    /// so their crossover phase depends on the transport's drift compensation unless the clocks are shared.
+    case speakerAcrossDevices(speaker: String, devices: [String])
 }
 
 enum LinearisationSkipReason: Equatable, Sendable {
@@ -153,11 +159,31 @@ extension SpeakerRoutingConfiguration {
         }
         let lanes = context.programLanes + context.subwoofers + outputEndpoints.count
         if lanes > Self.maxGraphLanes { v.errors.append(.channelCap(lanes: lanes)) }
+        if context.enforceDriverRoles {
+            for speaker in speakers {
+                let devices = Self.deviceUIDs(of: speaker)
+                if devices.count > 1 {
+                    v.warnings.append(.speakerAcrossDevices(speaker: label(speaker), devices: devices))
+                }
+                if context.lowLatency {
+                    for way in speaker.ways where way.realisation == .fir && (way.highPass != nil || way.lowPass != nil) {
+                        v.warnings.append(.firRealisedAsIIR(way: label(way)))
+                    }
+                }
+            }
+        }
         // Every sub lane should feed something; unused program lanes are normal (the LFE lane, for one).
         for index in 0..<max(0, context.subwoofers) where !used.contains(.sub(index)) {
             v.warnings.append(.unroutedSource(.sub(index)))
         }
         return v
+    }
+
+    /// The device UIDs a speaker's ways output to, in order of first use.
+    static func deviceUIDs(of speaker: RoutedSpeaker) -> [String] {
+        var result: [String] = []
+        for way in speaker.ways where !result.contains(way.endpoint.deviceUID) { result.append(way.endpoint.deviceUID) }
+        return result
     }
 
     /// E8 S12: the role rules for one speaker's ways. A way with no role, or a role with no lowest safe frequency, is exempt.

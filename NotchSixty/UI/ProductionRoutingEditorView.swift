@@ -13,6 +13,9 @@ struct ProductionRoutingEditorView: View {
     @State private var actionError: String?
     @State private var interchangeNotes: [String] = []
     @State private var pendingSafe: PendingSafeChange?
+    /// E8 S16 (G11): the family and slope a new template is built with.
+    @State private var templateFamily: CrossoverCore.Family = .linkwitzRiley
+    @State private var templateOrder = 4
 
     private struct PendingSafeChange: Identifiable {
         var id = UUID()
@@ -149,7 +152,7 @@ struct ProductionRoutingEditorView: View {
                             actionError = "Select an output device first."
                             return
                         }
-                        if !model.applyTemplate(choice, deviceUID: device.uid) {
+                        if !model.applyTemplate(choice, deviceUID: device.uid, family: templateFamily, order: templateOrder) {
                             actionError = "That template does not fit this layout."
                         }
                     }
@@ -163,6 +166,18 @@ struct ProductionRoutingEditorView: View {
                 }
                 .labelsHidden()
                 .frame(width: 200)
+                if model.context.enforceDriverRoles {
+                    Picker("Family", selection: $templateFamily) {
+                        Text("Linkwitz-Riley").tag(CrossoverCore.Family.linkwitzRiley)
+                        Text("Butterworth").tag(CrossoverCore.Family.butterworth)
+                        Text("Bessel").tag(CrossoverCore.Family.bessel)
+                    }
+                    .frame(width: 220)
+                    Picker("Slope", selection: $templateOrder) {
+                        ForEach([2, 4, 6, 8], id: \.self) { Text("\(6 * $0) dB/oct").tag($0) }
+                    }
+                    .frame(width: 180)
+                }
                 Spacer()
                 VStack(alignment: .trailing, spacing: DesignSpacing.xs.pt) {
                     Text("Choosing a template rebuilds the speakers; outputs are assigned in channel order on the selected device.")
@@ -648,6 +663,9 @@ struct ProductionRoutingEditorView: View {
                             }
                             .font(DesignType.label.font)
                         }
+                        ForEach(Array(row.notes.enumerated()), id: \.offset) { _, note in
+                            Label(note, systemImage: "exclamationmark.triangle").font(DesignType.caption.font)
+                        }
                         Text(String(format: "Total latency %.2f ms", row.totalLatencyMilliseconds(sampleRate: model.context.sampleRate)))
                             .font(DesignType.caption.font).foregroundStyle(.secondary)
                     }
@@ -726,6 +744,9 @@ struct ProductionRoutingEditorView: View {
             VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
                 ForEach(Array(model.messages.enumerated()), id: \.offset) { _, line in
                     Label(line, systemImage: "exclamationmark.circle").font(DesignType.label.font)
+                }
+                if !model.pendingClockWarnings.isEmpty {
+                    Button("I understand: acknowledge the clock warning") { model.acknowledgeClockWarnings() }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

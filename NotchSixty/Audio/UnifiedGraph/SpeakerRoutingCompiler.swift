@@ -81,7 +81,8 @@ enum SpeakerRoutingCompiler {
         preferLowLatency: Bool = false
     ) throws -> UnifiedGraphConfiguration {
         let context = SpeakerRoutingContext(
-            programLanes: base.lanes.count, subwoofers: base.subwooferCount, sampleRate: base.sampleRate)
+            programLanes: base.lanes.count, subwoofers: base.subwooferCount, sampleRate: base.sampleRate,
+            lowLatency: preferLowLatency)
         let validation = routing.validate(in: context)
         guard validation.isValid else { throw SpeakerRoutingCompileError.invalid(validation.errors) }
 
