@@ -237,21 +237,21 @@ final class CompressorExtrasConfigTests: XCTestCase {
     }
 }
 
-/// E34 S0: the design-language flag is registered, dark by default, and a release configuration keeps it off.
+/// E34 S0: the design-language flag is registered. S7 graduated it: on in release, off with a launch argument.
 final class DesignLanguageFlagTests: XCTestCase {
     @MainActor
-    func testDesignLanguageFlagIsRegisteredAndOffByDefault() {
+    func testDesignLanguageFlagIsRegisteredAndGraduated() {
         XCTAssertTrue(FeatureFlag.all.contains(.designLanguage))
         XCTAssertEqual(FeatureFlag.designLanguage.id, "e34.design-language")
-        XCTAssertFalse(FeatureFlag.designLanguage.graduated)
+        XCTAssertTrue(FeatureFlag.designLanguage.graduated)
         let suite = "DesignLanguageFlagTests"
         let defaults = UserDefaults(suiteName: suite)!
         defaults.removePersistentDomain(forName: suite)
         let release = FeatureFlags(known: FeatureFlag.all, defaults: defaults, policy: .launchArgumentOnly, arguments: [], environment: [:])
-        XCTAssertFalse(release.isEnabled(.designLanguage))
-        let on = FeatureFlags(known: FeatureFlag.all, defaults: defaults, policy: .launchArgumentOnly,
-                              arguments: ["-NotchSixtyFeatures", "e34.design-language"], environment: [:])
-        XCTAssertTrue(on.isEnabled(.designLanguage))
+        XCTAssertTrue(release.isEnabled(.designLanguage))
+        let off = FeatureFlags(known: FeatureFlag.all, defaults: defaults, policy: .launchArgumentOnly,
+                               arguments: ["-NotchSixtyFeatures", "-e34.design-language"], environment: [:])
+        XCTAssertFalse(off.isEnabled(.designLanguage))
         defaults.removePersistentDomain(forName: suite)
     }
 }

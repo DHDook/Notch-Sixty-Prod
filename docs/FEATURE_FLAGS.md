@@ -115,7 +115,7 @@ FC phase's per-epic PR (`docs/epics/FC.md`) unless stated.
 | `e12.active-acoustics-page` | E12 | dark; S19: one Quiet Zone card | S22 | FC (E12) |
 | `e13.headphones-page` | E13 | graduated (S13, 28 Nov 2026); available, never armed: the cleaned-up Headphones page, headphone list, generated generic HRTF and bypass/compare | 28 Nov 2026 (S13) | FC (E13) |
 | `e8.active-commissioning` | E8 | dark; S12: driver roles and the hard high-pass rule | S16 | FC (E8) |
-| `e34.design-language` | E34 | dark; S0: registered, no reader yet (S1 shared parts read it) | S7 | FC (E34) |
+| `e34.design-language` | E34 | graduated (S7, 28 Nov 2026); available, never armed: the shared design language on every page | 28 Nov 2026 (S7) | FC (E34) |
 | `e8.routing-matrix`, `e8.lab-routed-ways`, `e10.mixed-phase-correction`, `e11.measurement-suite`, `e12.guided-setup`, `e13.byo-import`, `e25.outputs-and-speakers`, `e27.eq-safety` | E8, E10, E11, E12, E13, E25, E27 | removed (before this policy, at epic ship) | n/a | done |
 
 Owner decisions, 11 Nov 2026: (1) the four live-output E4 flags may graduate (Turn On available in release builds,
@@ -188,7 +188,7 @@ E22; the software part graduates.
 | `e16.local-api` | E16 | Off by default. Local API, tier 2 (S4, S5), switchable alone with `-NotchSixtyFeatures -e16.local-api`. Registered in S1 with no reader. Graduating never turns the API on. Removed in FC (E16) |
 | `e17.export` | E17 | Off by default. Filter export (S2): Export > Filters sheet writing a WAV convolution set or an Equalizer APO folder from the running graph; S2b adds crossfeed and binaural, S3 miniDSP. Swift only. Off: the Export menu is unchanged. Removed in FC (E17) |
 | `e12.active-acoustics-page` | E12 | Off by default. Active Acoustics page: S19 one Quiet Zone card (setup list, where to quiet, Arm and Feed-forward switches, Ready or Not ready, Advanced disclosure), then S20-S22. Off: the page is as it is today. Never arms anything. Removed in FC (E12) |
-| `e34.design-language` | E34 | Off by default. The app-wide design language: macOS 27 Liquid Glass rules (`docs/DESIGN_LANGUAGE.md`) and, from S1, the shared values and components. Off: today's look. Removed in FC (E34) |
+| `e34.design-language` | E34 | On by default (graduated, E34 S7; `-NotchSixtyFeatures -e34.design-language` switches it off). The app-wide design language: macOS 27 Liquid Glass rules (`docs/DESIGN_LANGUAGE.md`), the shared values and components, sidebar groups, states, dialogs, menus and accessibility settings. Off: today's look. Removed in FC (E34) |
 | `e21.core-designers` | E21 | Off by default. Room-measurement analysis (direct arrival, window, response grid) and the EQ program analyser's spectrum bands run in the portable core instead of Swift and vDSP; later E21 slices add the designers. Off: the Swift path. Removed in FC (E21) |
 | `e36.virtual-driver` | E36 | Off by default. The optional virtual audio driver as a second input path beside the process tap. S1 adds only the input-source seam (`CaptureSource`, `HALPropertyStore`) and the `switchingInput` and `waitingForInputDevice` lifecycle states; no user-visible change yet. The process tap stays the default and the app works without the driver. Off: today's sessions. Removed in FC (E36) |
 

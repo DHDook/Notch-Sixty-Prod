@@ -290,12 +290,13 @@ extension FeatureFlag {
     )
     /// E34: the app-wide design language (macOS 27 Liquid Glass rules in `docs/DESIGN_LANGUAGE.md`, shared values and
     /// components from S1). Visible changes sit behind it; pages move onto the shared parts first with almost no visible
-    /// change. Swift UI only: the engine never reads it. Off: today's look. Graduated in E34 S7; removed in the
-    /// flag-cleanup phase.
+    /// change. Swift UI only: the engine never reads it. Off: today's look. Graduated in E34 S7 (default on; available,
+    /// never armed); removed in the flag-cleanup phase.
     static let designLanguage = FeatureFlag(
         id: "e34.design-language",
         title: "Design language",
-        epic: "E34"
+        epic: "E34",
+        graduated: true
     )
 
     /// E15: opt-in "Follow macOS output". With the flag off the mode is forced to fixed, the default-output listener is
