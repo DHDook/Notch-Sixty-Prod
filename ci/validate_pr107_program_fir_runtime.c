@@ -3,7 +3,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#include "../NotchSixty/Audio/Realtime/N60ProgramFIRRuntime.h"
+#include "n60/program_fir.h"
 
 static void assert_near(float actual, float expected, float tolerance) {
     assert(isfinite(actual));
@@ -33,7 +33,7 @@ static void test_sparse_single_channel_impulse_and_passthrough(void) {
     assert(info.activeChannelCount == 1u);
     assert(info.activeChannelMask == activeMask);
     assert(info.engineLatencyFrames
-        == N60_CONVOLUTION_PARTITION_FRAMES);
+        == N60_PROGRAM_FIR_PARTITION_FRAMES);
     assert(info.declaredLatencyFrames == 1u);
 
     N60ProgramFIRRuntime *runtime =
@@ -42,7 +42,7 @@ static void test_sparse_single_channel_impulse_and_passthrough(void) {
 
     float output[2] = {0};
     const uint32_t expectedImpulseFrame =
-        N60_CONVOLUTION_PARTITION_FRAMES + 1u;
+        N60_PROGRAM_FIR_PARTITION_FRAMES + 1u;
 
     for (uint32_t frame = 0u;
          frame <= expectedImpulseFrame + 2u;
@@ -101,7 +101,7 @@ static void test_multiple_sparse_channels_use_independent_kernels(void) {
     assert(runtime != NULL);
 
     const uint32_t impulseFrame =
-        N60_CONVOLUTION_PARTITION_FRAMES + 1u;
+        N60_PROGRAM_FIR_PARTITION_FRAMES + 1u;
     float output[4] = {0};
 
     for (uint32_t frame = 0u;
@@ -146,7 +146,7 @@ static void test_reset_clears_active_history(void) {
 
     float output[2] = {0};
     for (uint32_t frame = 0u;
-         frame < N60_CONVOLUTION_PARTITION_FRAMES;
+         frame < N60_PROGRAM_FIR_PARTITION_FRAMES;
          ++frame) {
         const float input[2] = {
             frame == 0u ? 1.0f : 0.0f,
@@ -161,7 +161,7 @@ static void test_reset_clears_active_history(void) {
 
     N60ProgramFIRRuntimeReset(runtime);
     for (uint32_t frame = 0u;
-         frame < N60_CONVOLUTION_PARTITION_FRAMES + 4u;
+         frame < N60_PROGRAM_FIR_PARTITION_FRAMES + 4u;
          ++frame) {
         const float input[2] = {0.0f, 0.0f};
         assert(
@@ -257,7 +257,7 @@ static void test_memory_scales_with_active_channels_not_layout_width(void) {
 
     const uint64_t expected =
         (uint64_t)info.partitionCount
-        * N60_CONVOLUTION_FFT_SIZE
+        * N60_PROGRAM_FIR_FFT_SIZE
         * sizeof(N60ProgramFIRComplex);
     assert(info.kernelBytes == expected);
     assert(info.runtimeHistoryBytes == expected);

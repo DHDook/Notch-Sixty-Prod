@@ -15,9 +15,14 @@
 
 #include "N60AdaptiveSampleRate.h"
 #include "N60AudioUnitLiveRackBridge.h"
-#include "../CoreAudio/N60LiveNChannelRenderGraph.h"
+#include "n60/live_nchannel_render_graph.h"
+#include "N60Convolution.h"
 #include "N60LoudnessCapture.h"
 #include "N60ProgramTransport.h"
+
+// The core program FIR (n60/program_fir.h) does not see the app convolver; its sizes must stay equal.
+_Static_assert(N60_PROGRAM_FIR_PARTITION_FRAMES == N60_CONVOLUTION_PARTITION_FRAMES, "program FIR partition size");
+_Static_assert(N60_PROGRAM_FIR_FFT_SIZE == N60_CONVOLUTION_FFT_SIZE, "program FIR FFT size");
 
 #ifdef __cplusplus
 extern "C" {

@@ -28,7 +28,7 @@ All buffers and the vDSP FFT setup are allocated at create; prepare and reset ar
 
 Measured on Apple silicon (stereo, per convolver, `-O2`): 32,768 taps 44 ns/sample (old uniform engine: 176 ns); 262,144 taps 80 ns/sample, about 3 % of one core at 384 kHz, with a worst single tick of ~57 µs against a 667 µs tick period at 384 kHz.
 
-The multichannel semantic program FIR (`N60ProgramFIRRuntime.h`) is a separate uniformly partitioned runtime with its own `N60_PROGRAM_FIR_MAX_TAPS` (32,768) budget.
+The multichannel semantic program FIR (`core/include/n60/program_fir.h`) is a separate uniformly partitioned runtime with its own `N60_PROGRAM_FIR_MAX_TAPS` (32,768) budget.
 
 ## Graph placement
 

@@ -1,74 +1,11 @@
-#ifndef N60ProgramFIRRuntime_h
-#define N60ProgramFIRRuntime_h
-
 #include <math.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include "n60/program_fir.h"
 
-#include "N60Convolution.h"
-#include "n60/program_layout.h"
-
-#ifdef __cplusplus
 extern "C" {
-#endif
 
-#define N60_PROGRAM_FIR_INACTIVE_ORDINAL UINT32_MAX
-// The semantic program FIR is a separate uniformly partitioned runtime that
-// preallocates per program channel, so it keeps its own smaller tap budget,
-// independent of the stereo non-uniform convolver's maximum.
-#define N60_PROGRAM_FIR_MAX_TAPS 32768u
-#define N60_PROGRAM_FIR_MAX_PARTITIONS (N60_PROGRAM_FIR_MAX_TAPS / N60_CONVOLUTION_PARTITION_FRAMES)
-
-typedef struct {
-    float real;
-    float imaginary;
-} N60ProgramFIRComplex;
-
-typedef struct N60ProgramFIRProgram N60ProgramFIRProgram;
-typedef struct N60ProgramFIRRuntime N60ProgramFIRRuntime;
-
-typedef struct {
-    bool prepared;
-    uint32_t channelCount;
-    uint32_t activeChannelMask;
-    uint32_t activeChannelCount;
-    uint32_t tapCount;
-    uint32_t partitionCount;
-    uint32_t engineLatencyFrames;
-    uint32_t declaredLatencyFrames;
-    uint64_t kernelBytes;
-    uint64_t runtimeHistoryBytes;
-} N60ProgramFIRProgramInfo;
-
-struct N60ProgramFIRProgram {
-    uint32_t channelCount;
-    uint32_t activeChannelMask;
-    uint32_t activeChannelCount;
-    uint32_t tapCount;
-    uint32_t partitionCount;
-    uint32_t declaredLatencyFrames;
-    uint32_t activeOrdinalForChannel[N60_MAX_PROGRAM_CHANNELS];
-    N60ProgramFIRComplex * _Nullable kernels;
-};
-
-struct N60ProgramFIRRuntime {
-    const N60ProgramFIRProgram * _Nonnull program;
-    uint16_t bitReverse[N60_CONVOLUTION_FFT_SIZE];
-    N60ProgramFIRComplex twiddles[N60_CONVOLUTION_FFT_SIZE / 2u];
-    float inputBlock[N60_MAX_PROGRAM_CHANNELS][N60_CONVOLUTION_PARTITION_FRAMES];
-    float outputBlock[N60_MAX_PROGRAM_CHANNELS][N60_CONVOLUTION_PARTITION_FRAMES];
-    float overlap[N60_MAX_PROGRAM_CHANNELS][N60_CONVOLUTION_PARTITION_FRAMES];
-    uint32_t fill;
-    uint32_t historyWritePartition;
-    N60ProgramFIRComplex * _Nullable history;
-    N60ProgramFIRComplex scratch[N60_CONVOLUTION_FFT_SIZE];
-    N60ProgramFIRComplex accumulator[N60_CONVOLUTION_FFT_SIZE];
-};
-
-static inline uint32_t N60ProgramFIRPopCount(uint32_t value) {
+uint32_t N60ProgramFIRPopCount(uint32_t value) {
     uint32_t count = 0u;
     while (value != 0u) {
         count += value & 1u;
@@ -77,13 +14,13 @@ static inline uint32_t N60ProgramFIRPopCount(uint32_t value) {
     return count;
 }
 
-static inline uint32_t N60ProgramFIRValidChannelMask(uint32_t channelCount) {
+uint32_t N60ProgramFIRValidChannelMask(uint32_t channelCount) {
     if (channelCount == 0u || channelCount > N60_MAX_PROGRAM_CHANNELS) return 0u;
     if (channelCount >= 32u) return UINT32_MAX;
     return (1u << channelCount) - 1u;
 }
 
-static inline bool N60ProgramFIRProgramInfoIsValid(
+bool N60ProgramFIRProgramInfoIsValid(
     N60ProgramFIRProgramInfo info
 ) {
     const uint32_t validMask =
@@ -102,17 +39,17 @@ static inline bool N60ProgramFIRProgramInfoIsValid(
             > N60_PROGRAM_FIR_MAX_PARTITIONS
         || info.partitionCount
             != (info.tapCount
-                + N60_CONVOLUTION_PARTITION_FRAMES - 1u)
-                / N60_CONVOLUTION_PARTITION_FRAMES
+                + N60_PROGRAM_FIR_PARTITION_FRAMES - 1u)
+                / N60_PROGRAM_FIR_PARTITION_FRAMES
         || info.engineLatencyFrames
-            != N60_CONVOLUTION_PARTITION_FRAMES
+            != N60_PROGRAM_FIR_PARTITION_FRAMES
         || info.declaredLatencyFrames >= info.tapCount) {
         return false;
     }
     return true;
 }
 
-static inline bool N60ProgramFIRProgramInfoEqual(
+bool N60ProgramFIRProgramInfoEqual(
     N60ProgramFIRProgramInfo lhs,
     N60ProgramFIRProgramInfo rhs
 ) {
@@ -126,26 +63,25 @@ static inline bool N60ProgramFIRProgramInfoEqual(
         && lhs.declaredLatencyFrames == rhs.declaredLatencyFrames;
 }
 
-
-static inline N60ProgramFIRComplex N60ProgramFIRComplexMultiply(
+N60ProgramFIRComplex N60ProgramFIRComplexMultiply(
     N60ProgramFIRComplex lhs,
     N60ProgramFIRComplex rhs
 ) {
-    return (N60ProgramFIRComplex){
+    return N60ProgramFIRComplex{
         .real = lhs.real * rhs.real - lhs.imaginary * rhs.imaginary,
         .imaginary = lhs.real * rhs.imaginary + lhs.imaginary * rhs.real,
     };
 }
 
-static inline void N60ProgramFIRInitializeFFTTable(
+void N60ProgramFIRInitializeFFTTable(
     uint16_t * _Nonnull bitReverse,
     N60ProgramFIRComplex * _Nonnull twiddles
 ) {
     uint32_t bitCount = 0u;
-    for (uint32_t value = N60_CONVOLUTION_FFT_SIZE; value > 1u; value >>= 1u) {
+    for (uint32_t value = N60_PROGRAM_FIR_FFT_SIZE; value > 1u; value >>= 1u) {
         bitCount += 1u;
     }
-    for (uint32_t index = 0u; index < N60_CONVOLUTION_FFT_SIZE; ++index) {
+    for (uint32_t index = 0u; index < N60_PROGRAM_FIR_FFT_SIZE; ++index) {
         uint32_t source = index;
         uint32_t reversed = 0u;
         for (uint32_t bit = 0u; bit < bitCount; ++bit) {
@@ -154,25 +90,25 @@ static inline void N60ProgramFIRInitializeFFTTable(
         }
         bitReverse[index] = (uint16_t)reversed;
     }
-    for (uint32_t index = 0u; index < N60_CONVOLUTION_FFT_SIZE / 2u; ++index) {
+    for (uint32_t index = 0u; index < N60_PROGRAM_FIR_FFT_SIZE / 2u; ++index) {
         const double phase =
             -2.0 * 3.14159265358979323846
             * (double)index
-            / (double)N60_CONVOLUTION_FFT_SIZE;
-        twiddles[index] = (N60ProgramFIRComplex){
+            / (double)N60_PROGRAM_FIR_FFT_SIZE;
+        twiddles[index] = N60ProgramFIRComplex{
             .real = (float)cos(phase),
             .imaginary = (float)sin(phase),
         };
     }
 }
 
-static inline void N60ProgramFIRTransform(
+void N60ProgramFIRTransform(
     N60ProgramFIRComplex * _Nonnull values,
     bool inverse,
     const uint16_t * _Nonnull bitReverse,
     const N60ProgramFIRComplex * _Nonnull twiddles
 ) {
-    for (uint32_t index = 0u; index < N60_CONVOLUTION_FFT_SIZE; ++index) {
+    for (uint32_t index = 0u; index < N60_PROGRAM_FIR_FFT_SIZE; ++index) {
         const uint32_t reversed = bitReverse[index];
         if (reversed > index) {
             const N60ProgramFIRComplex temporary = values[index];
@@ -182,12 +118,12 @@ static inline void N60ProgramFIRTransform(
     }
 
     for (uint32_t length = 2u;
-         length <= N60_CONVOLUTION_FFT_SIZE;
+         length <= N60_PROGRAM_FIR_FFT_SIZE;
          length <<= 1u) {
         const uint32_t half = length >> 1u;
-        const uint32_t twiddleStep = N60_CONVOLUTION_FFT_SIZE / length;
+        const uint32_t twiddleStep = N60_PROGRAM_FIR_FFT_SIZE / length;
         for (uint32_t base = 0u;
-             base < N60_CONVOLUTION_FFT_SIZE;
+             base < N60_PROGRAM_FIR_FFT_SIZE;
              base += length) {
             for (uint32_t offset = 0u; offset < half; ++offset) {
                 N60ProgramFIRComplex twiddle =
@@ -199,12 +135,12 @@ static inline void N60ProgramFIRTransform(
                         values[base + offset + half],
                         twiddle
                     );
-                values[base + offset] = (N60ProgramFIRComplex){
+                values[base + offset] = N60ProgramFIRComplex{
                     .real = even.real + odd.real,
                     .imaginary = even.imaginary + odd.imaginary,
                 };
                 values[base + offset + half] =
-                    (N60ProgramFIRComplex){
+                    N60ProgramFIRComplex{
                         .real = even.real - odd.real,
                         .imaginary =
                             even.imaginary - odd.imaginary,
@@ -215,9 +151,9 @@ static inline void N60ProgramFIRTransform(
 
     if (inverse) {
         const float scale =
-            1.0f / (float)N60_CONVOLUTION_FFT_SIZE;
+            1.0f / (float)N60_PROGRAM_FIR_FFT_SIZE;
         for (uint32_t index = 0u;
-             index < N60_CONVOLUTION_FFT_SIZE;
+             index < N60_PROGRAM_FIR_FFT_SIZE;
              ++index) {
             values[index].real *= scale;
             values[index].imaginary *= scale;
@@ -225,7 +161,7 @@ static inline void N60ProgramFIRTransform(
     }
 }
 
-static inline size_t N60ProgramFIRKernelOffset(
+size_t N60ProgramFIRKernelOffset(
     const N60ProgramFIRProgram * _Nonnull program,
     uint32_t activeOrdinal,
     uint32_t partition,
@@ -233,11 +169,11 @@ static inline size_t N60ProgramFIRKernelOffset(
 ) {
     return (
         ((size_t)activeOrdinal * program->partitionCount + partition)
-        * N60_CONVOLUTION_FFT_SIZE
+        * N60_PROGRAM_FIR_FFT_SIZE
     ) + bin;
 }
 
-static inline size_t N60ProgramFIRHistoryOffset(
+size_t N60ProgramFIRHistoryOffset(
     const N60ProgramFIRProgram * _Nonnull program,
     uint32_t activeOrdinal,
     uint32_t partition,
@@ -248,14 +184,7 @@ static inline size_t N60ProgramFIRHistoryOffset(
     );
 }
 
-/// Control-plane only.
-///
-/// Taps are flattened [active channel in ascending program-channel order][tap].
-/// Only channels selected by activeChannelMask allocate a kernel/history path.
-/// Inactive program channels remain unfiltered in this runtime; the existing
-/// N60ProgramLaneGraph upstream-latency contract is responsible for delaying
-/// those faster lanes to the maximum active FIR latency.
-static inline N60ProgramFIRProgram * _Nullable
+N60ProgramFIRProgram * _Nullable
 N60ProgramFIRProgramCreate(
     uint32_t channelCount,
     uint32_t activeChannelMask,
@@ -301,8 +230,8 @@ N60ProgramFIRProgramCreate(
     program->activeChannelCount = activeCount;
     program->tapCount = tapCount;
     program->partitionCount =
-        (tapCount + N60_CONVOLUTION_PARTITION_FRAMES - 1u)
-        / N60_CONVOLUTION_PARTITION_FRAMES;
+        (tapCount + N60_PROGRAM_FIR_PARTITION_FRAMES - 1u)
+        / N60_PROGRAM_FIR_PARTITION_FRAMES;
     program->declaredLatencyFrames =
         declaredLatencyFrames;
 
@@ -322,7 +251,7 @@ N60ProgramFIRProgramCreate(
     const size_t kernelCount =
         (size_t)activeCount
         * program->partitionCount
-        * N60_CONVOLUTION_FFT_SIZE;
+        * N60_PROGRAM_FIR_FFT_SIZE;
     program->kernels =
         (N60ProgramFIRComplex *)calloc(
             kernelCount,
@@ -333,15 +262,15 @@ N60ProgramFIRProgramCreate(
         return NULL;
     }
 
-    uint16_t bitReverse[N60_CONVOLUTION_FFT_SIZE] = {0};
+    uint16_t bitReverse[N60_PROGRAM_FIR_FFT_SIZE] = {};
     N60ProgramFIRComplex
-        twiddles[N60_CONVOLUTION_FFT_SIZE / 2u] = {0};
+        twiddles[N60_PROGRAM_FIR_FFT_SIZE / 2u] = {};
     N60ProgramFIRInitializeFFTTable(
         bitReverse, twiddles
     );
 
     N60ProgramFIRComplex
-        scratch[N60_CONVOLUTION_FFT_SIZE];
+        scratch[N60_PROGRAM_FIR_FFT_SIZE];
     for (uint32_t active = 0u;
          active < activeCount;
          ++active) {
@@ -350,11 +279,11 @@ N60ProgramFIRProgramCreate(
              ++partition) {
             memset(scratch, 0, sizeof(scratch));
             for (uint32_t index = 0u;
-                 index < N60_CONVOLUTION_PARTITION_FRAMES;
+                 index < N60_PROGRAM_FIR_PARTITION_FRAMES;
                  ++index) {
                 const uint32_t tap =
                     partition
-                        * N60_CONVOLUTION_PARTITION_FRAMES
+                        * N60_PROGRAM_FIR_PARTITION_FRAMES
                     + index;
                 if (tap >= tapCount) break;
                 scratch[index].real =
@@ -382,7 +311,7 @@ N60ProgramFIRProgramCreate(
     return program;
 }
 
-static inline void N60ProgramFIRProgramDestroy(
+void N60ProgramFIRProgramDestroy(
     N60ProgramFIRProgram * _Nullable program
 ) {
     if (program == NULL) return;
@@ -391,12 +320,12 @@ static inline void N60ProgramFIRProgramDestroy(
     free(program);
 }
 
-static inline N60ProgramFIRProgramInfo
+N60ProgramFIRProgramInfo
 N60ProgramFIRProgramGetInfo(
     const N60ProgramFIRProgram * _Nullable program
 ) {
     if (program == NULL || program->kernels == NULL) {
-        return (N60ProgramFIRProgramInfo){0};
+        return N60ProgramFIRProgramInfo{};
     }
     return (N60ProgramFIRProgramInfo){
         .prepared = true,
@@ -406,24 +335,23 @@ N60ProgramFIRProgramGetInfo(
         .tapCount = program->tapCount,
         .partitionCount = program->partitionCount,
         .engineLatencyFrames =
-            N60_CONVOLUTION_PARTITION_FRAMES,
+            N60_PROGRAM_FIR_PARTITION_FRAMES,
         .declaredLatencyFrames =
             program->declaredLatencyFrames,
         .kernelBytes =
             (uint64_t)program->activeChannelCount
             * program->partitionCount
-            * N60_CONVOLUTION_FFT_SIZE
+            * N60_PROGRAM_FIR_FFT_SIZE
             * sizeof(N60ProgramFIRComplex),
         .runtimeHistoryBytes =
             (uint64_t)program->activeChannelCount
             * program->partitionCount
-            * N60_CONVOLUTION_FFT_SIZE
+            * N60_PROGRAM_FIR_FFT_SIZE
             * sizeof(N60ProgramFIRComplex),
     };
 }
 
-/// Control-plane only.
-static inline N60ProgramFIRRuntime * _Nullable
+N60ProgramFIRRuntime * _Nullable
 N60ProgramFIRRuntimeCreate(
     const N60ProgramFIRProgram * _Nonnull program
 ) {
@@ -449,7 +377,7 @@ N60ProgramFIRRuntimeCreate(
     const size_t historyCount =
         (size_t)program->activeChannelCount
         * program->partitionCount
-        * N60_CONVOLUTION_FFT_SIZE;
+        * N60_PROGRAM_FIR_FFT_SIZE;
     runtime->history =
         (N60ProgramFIRComplex *)calloc(
             historyCount,
@@ -466,7 +394,7 @@ N60ProgramFIRRuntimeCreate(
     return runtime;
 }
 
-static inline void N60ProgramFIRRuntimeDestroy(
+void N60ProgramFIRRuntimeDestroy(
     N60ProgramFIRRuntime * _Nullable runtime
 ) {
     if (runtime == NULL) return;
@@ -476,7 +404,7 @@ static inline void N60ProgramFIRRuntimeDestroy(
     free(runtime);
 }
 
-static inline void N60ProgramFIRRuntimeReset(
+void N60ProgramFIRRuntimeReset(
     N60ProgramFIRRuntime * _Nullable runtime
 ) {
     if (runtime == NULL || runtime->program == NULL) return;
@@ -489,7 +417,7 @@ static inline void N60ProgramFIRRuntimeReset(
     const size_t historyCount =
         (size_t)runtime->program->activeChannelCount
         * runtime->program->partitionCount
-        * N60_CONVOLUTION_FFT_SIZE;
+        * N60_PROGRAM_FIR_FFT_SIZE;
     memset(
         runtime->history,
         0,
@@ -500,7 +428,7 @@ static inline void N60ProgramFIRRuntimeReset(
     runtime->historyWritePartition = 0u;
 }
 
-static inline bool N60ProgramFIRProcessBlock(
+bool N60ProgramFIRProcessBlock(
     N60ProgramFIRRuntime * _Nonnull runtime
 ) {
     if (runtime == NULL
@@ -529,7 +457,7 @@ static inline bool N60ProgramFIRProcessBlock(
             sizeof(runtime->scratch)
         );
         for (uint32_t frame = 0u;
-             frame < N60_CONVOLUTION_PARTITION_FRAMES;
+             frame < N60_PROGRAM_FIR_PARTITION_FRAMES;
              ++frame) {
             runtime->scratch[frame].real =
                 runtime->inputBlock[channel][frame];
@@ -583,7 +511,7 @@ static inline bool N60ProgramFIRProcessBlock(
                     0u
                 );
             for (uint32_t bin = 0u;
-                 bin < N60_CONVOLUTION_FFT_SIZE;
+                 bin < N60_PROGRAM_FIR_FFT_SIZE;
                  ++bin) {
                 const N60ProgramFIRComplex product =
                     N60ProgramFIRComplexMultiply(
@@ -604,7 +532,7 @@ static inline bool N60ProgramFIRProcessBlock(
             runtime->twiddles
         );
         for (uint32_t frame = 0u;
-             frame < N60_CONVOLUTION_PARTITION_FRAMES;
+             frame < N60_PROGRAM_FIR_PARTITION_FRAMES;
              ++frame) {
             runtime->outputBlock[channel][frame] =
                 runtime->accumulator[frame].real
@@ -612,7 +540,7 @@ static inline bool N60ProgramFIRProcessBlock(
             runtime->overlap[channel][frame] =
                 runtime->accumulator[
                     frame
-                    + N60_CONVOLUTION_PARTITION_FRAMES
+                    + N60_PROGRAM_FIR_PARTITION_FRAMES
                 ].real;
         }
     }
@@ -623,16 +551,7 @@ static inline bool N60ProgramFIRProcessBlock(
     return true;
 }
 
-/// Realtime-safe standalone sparse diagonal FIR stage.
-///
-/// Active channels execute their prepared FIR. Inactive channels pass through
-/// immediately. A later live-graph integration MUST configure the existing
-/// program-lane upstream-processing latency for active channels so inactive
-/// channels receive matching coherence delay downstream.
-///
-/// No allocation/free, locks, logging, trigonometry, filter design, file or
-/// network I/O occurs here. Non-finite input is sanitized to zero.
-static inline bool N60ProgramFIRRuntimeProcessFrame(
+bool N60ProgramFIRRuntimeProcessFrame(
     N60ProgramFIRRuntime * _Nonnull runtime,
     const float * _Nonnull input,
     float * _Nonnull output
@@ -668,7 +587,7 @@ static inline bool N60ProgramFIRRuntimeProcessFrame(
     }
 
     uint32_t next = index + 1u;
-    if (next == N60_CONVOLUTION_PARTITION_FRAMES) {
+    if (next == N60_PROGRAM_FIR_PARTITION_FRAMES) {
         if (!N60ProgramFIRProcessBlock(runtime)) {
             return false;
         }
@@ -678,8 +597,4 @@ static inline bool N60ProgramFIRRuntimeProcessFrame(
     return true;
 }
 
-#ifdef __cplusplus
 }
-#endif
-
-#endif
