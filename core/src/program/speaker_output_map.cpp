@@ -121,4 +121,59 @@ bool N60SameDeviceOutputMapWriteFrame(
     return true;
 }
 
+bool N60SameDeviceOutputMapWriteFrames(
+    const N60SameDeviceOutputMap* map,
+    const N60SpeakerBusFrame* frames,
+    uint32_t frameCount,
+    const N60OutputBuffer* buffers,
+    uint32_t bufferCount,
+    uint32_t firstFrameIndex
+) N60_HOST_EFFECTS {
+    if (map == nullptr || frames == nullptr || buffers == nullptr || !map->valid || bufferCount == 0u) return false;
+    if (frameCount == 0u) return true;
+    const uint64_t lastFrameIndex = static_cast<uint64_t>(firstFrameIndex) + frameCount - 1u;
+    if (lastFrameIndex > 0xFFFFFFFFull) return false;
+
+    // One validation for the whole tile: the last frame is addressable in every buffer, so all of them are.
+    uint64_t flattenedChannelCount = 0;
+    for (uint32_t bufferIndex = 0; bufferIndex < bufferCount; ++bufferIndex) {
+        if (!frameIsAddressable(buffers[bufferIndex], static_cast<uint32_t>(lastFrameIndex))) return false;
+        flattenedChannelCount += buffers[bufferIndex].channels;
+    }
+    if (flattenedChannelCount < map->physicalChannelCount) return false;
+
+    // Resolve each route to its (buffer, channel) once; the routes are compiled, so the buses are valid.
+    uint32_t routeBuffer[N60_SPEAKER_OUTPUT_MAX_ROUTES];
+    uint32_t routeChannel[N60_SPEAKER_OUTPUT_MAX_ROUTES];
+    const uint32_t routeCount = map->routeCount < N60_SPEAKER_OUTPUT_MAX_ROUTES ? map->routeCount
+                                                                                 : N60_SPEAKER_OUTPUT_MAX_ROUTES;
+    for (uint32_t routeIndex = 0; routeIndex < routeCount; ++routeIndex) {
+        uint32_t remaining = map->routes[routeIndex].physicalChannelIndex;
+        uint32_t found = bufferCount;
+        for (uint32_t bufferIndex = 0; bufferIndex < bufferCount; ++bufferIndex) {
+            if (remaining < buffers[bufferIndex].channels) {
+                found = bufferIndex;
+                break;
+            }
+            remaining -= buffers[bufferIndex].channels;
+        }
+        routeBuffer[routeIndex] = found;
+        routeChannel[routeIndex] = remaining;
+    }
+
+    for (uint32_t bufferIndex = 0; bufferIndex < bufferCount; ++bufferIndex) {
+        const uint32_t channels = buffers[bufferIndex].channels;
+        float* samples = static_cast<float*>(buffers[bufferIndex].data) + static_cast<uint64_t>(firstFrameIndex) * channels;
+        // Silence every channel of the tile first so unassigned hardware channels never keep stale samples.
+        for (uint64_t index = 0; index < static_cast<uint64_t>(frameCount) * channels; ++index) samples[index] = 0.0f;
+        for (uint32_t routeIndex = 0; routeIndex < routeCount; ++routeIndex) {
+            if (routeBuffer[routeIndex] != bufferIndex) continue;
+            const uint32_t bus = static_cast<uint32_t>(map->routes[routeIndex].bus);
+            float* dst = samples + routeChannel[routeIndex];
+            for (uint32_t frame = 0; frame < frameCount; ++frame) dst[static_cast<uint64_t>(frame) * channels] = frames[frame].values[bus];
+        }
+    }
+    return true;
+}
+
 }  // extern "C"

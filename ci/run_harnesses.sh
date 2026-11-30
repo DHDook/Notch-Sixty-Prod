@@ -42,7 +42,7 @@ done
 # E21 S12 part 3: the program layout, lane, bass-management and transport ports are core C++ (core/src/program).
 # Every harness links their objects (listed once here; ci/core_sources.sh leaves them out of CORE_SOURCES).
 PROGRAM_OBJS=()
-for src in program_layout program_transport_core bass_management program_lane program_fir live_nchannel_render_graph speaker_output_map capture_ring output_gate; do
+for src in program_layout program_transport_core bass_management program_lane program_fir live_nchannel_render_graph speaker_output_map capture_ring output_gate spatial fractional_delay mixed_phase dynamic_eq denoiser_snapshot dynamics_config; do
     obj="$OUT/n60_program_$src.o"
     if ! clang++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-unknown-warning-option -Werror=function-effects -fno-exceptions -fno-rtti -Icore/include -Icore/src -c "core/src/program/$src.cpp" -o "$obj"; then
         echo "failed to compile program/$src" >&2
@@ -50,8 +50,8 @@ for src in program_layout program_transport_core bass_management program_lane pr
     fi
     PROGRAM_OBJS+=("$obj")
 done
-ALL_RT=$(find "$RT" -name '*.c' -print | sort; echo NotchSixty/Audio/UnifiedGraph/N60GraphAudioUnitRack.c; echo NotchSixty/Audio/UnifiedGraph/N60DynamicsConfigSnapshot.c; echo "$GUARD_OBJ")
-ALL_RT_NO_BRIDGE=$(find "$RT" -name '*.c' ! -name 'N60RealtimeAudioBridge.c' ! -name 'N60MeasurementMonitorProc.c' ! -name 'N60LevelSessionProc.c' -print | sort; echo NotchSixty/Audio/UnifiedGraph/N60DynamicsConfigSnapshot.c; echo "$GUARD_OBJ")
+ALL_RT=$(find "$RT" -name '*.c' -print | sort; echo NotchSixty/Audio/UnifiedGraph/N60GraphAudioUnitRack.c; echo "$GUARD_OBJ")
+ALL_RT_NO_BRIDGE=$(find "$RT" -name '*.c' ! -name 'N60RealtimeAudioBridge.c' ! -name 'N60MeasurementMonitorProc.c' ! -name 'N60LevelSessionProc.c' -print | sort; echo "$GUARD_OBJ")
 STRICT=(-std=c11 -Wall -Wextra -Werror -Icore/include)
 FILTERS=("$@")
 

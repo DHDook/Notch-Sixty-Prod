@@ -1,43 +1,24 @@
-#ifndef N60FractionalDelay_h
-#define N60FractionalDelay_h
+// Control-plane design code ported from the header-only C original (E21 S12 part 5, G52); see n60/fractional_delay.h.
+#include "n60/fractional_delay.h"
 
-#include <math.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <string.h>
+#include <cmath>
+#include <cstring>
 
-#ifdef __cplusplus
-extern "C" {
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
 #endif
 
-#define N60_INTERCHANNEL_DELAY_MAX_MS 20.0
-#define N60_FRACTIONAL_DELAY_CAPACITY 8192u
-#define N60_FRACTIONAL_DELAY_MAX_ORDER 3u
-#define N60_FRACTIONAL_DELAY_COMMON_FRAMES 2u
+extern "C" {
 
-typedef struct {
-    uint32_t integerFrames;
-    uint32_t order;
-    float denominator[N60_FRACTIONAL_DELAY_MAX_ORDER + 1u];
-} N60FractionalDelayTap;
-
-typedef struct {
-    bool enabled;
-    double signedDelayMs;
-    uint32_t commonLatencyFrames;
-    N60FractionalDelayTap left;
-    N60FractionalDelayTap right;
-} N60InterChannelDelaySnapshot;
-
-static inline N60FractionalDelayTap N60FractionalDelayTapMakeInteger(uint32_t frames) {
-    N60FractionalDelayTap tap = {0};
+N60FractionalDelayTap N60FractionalDelayTapMakeInteger(uint32_t frames) {
+    N60FractionalDelayTap tap = {};
     tap.integerFrames = frames;
     tap.order = 0;
     tap.denominator[0] = 1.0f;
     return tap;
 }
 
-static inline double N60FractionalDelayBinomial(uint32_t n, uint32_t k) {
+static double N60FractionalDelayBinomial(uint32_t n, uint32_t k) {
     static const double table[4][4] = {
         {1.0, 0.0, 0.0, 0.0},
         {1.0, 1.0, 0.0, 0.0},
@@ -50,7 +31,7 @@ static inline double N60FractionalDelayBinomial(uint32_t n, uint32_t k) {
 // Control-plane design of a causal Thiran all-pass approximation for totalFrames.
 // Exact integer delays bypass the all-pass completely. For fractional delays, use
 // the highest stable order available without changing the requested total delay.
-static inline bool N60FractionalDelayTapMake(double totalFrames, N60FractionalDelayTap *tap) {
+bool N60FractionalDelayTapMake(double totalFrames, N60FractionalDelayTap *tap) {
     if (tap == NULL || !isfinite(totalFrames) || totalFrames < 0.0
         || totalFrames >= (double)(N60_FRACTIONAL_DELAY_CAPACITY - 1u)) {
         return false;
@@ -69,7 +50,7 @@ static inline bool N60FractionalDelayTapMake(double totalFrames, N60FractionalDe
     uint32_t integerFrames = floorFrames - (order - 1u);
     double desiredAllPassDelay = (double)(order - 1u) + fraction;
 
-    N60FractionalDelayTap designed = {0};
+    N60FractionalDelayTap designed = {};
     designed.integerFrames = integerFrames;
     designed.order = order;
     designed.denominator[0] = 1.0f;
@@ -93,7 +74,7 @@ static inline bool N60FractionalDelayTapMake(double totalFrames, N60FractionalDe
     return true;
 }
 
-static inline bool N60FractionalDelayTapIsValid(N60FractionalDelayTap tap) {
+bool N60FractionalDelayTapIsValid(N60FractionalDelayTap tap) {
     if (tap.integerFrames >= N60_FRACTIONAL_DELAY_CAPACITY || tap.order > N60_FRACTIONAL_DELAY_MAX_ORDER) return false;
     if (tap.order == 0u) return tap.denominator[0] == 1.0f || tap.denominator[0] == 0.0f;
     if (!isfinite(tap.denominator[0]) || fabsf(tap.denominator[0] - 1.0f) > 1.0e-6f) return false;
@@ -103,8 +84,8 @@ static inline bool N60FractionalDelayTapIsValid(N60FractionalDelayTap tap) {
     return true;
 }
 
-static inline N60InterChannelDelaySnapshot N60InterChannelDelaySnapshotMakeBypassed(void) {
-    N60InterChannelDelaySnapshot snapshot = {0};
+N60InterChannelDelaySnapshot N60InterChannelDelaySnapshotMakeBypassed(void) {
+    N60InterChannelDelaySnapshot snapshot = {};
     snapshot.left = N60FractionalDelayTapMakeInteger(0u);
     snapshot.right = N60FractionalDelayTapMakeInteger(0u);
     return snapshot;
@@ -114,7 +95,7 @@ static inline N60InterChannelDelaySnapshot N60InterChannelDelaySnapshotMakeBypas
 // A common two-frame delay is added only when alignment is enabled so the
 // fractional branch can use a third-order Thiran section. This common delay does
 // not alter the requested inter-channel offset.
-static inline bool N60InterChannelDelaySnapshotMake(
+bool N60InterChannelDelaySnapshotMake(
     double sampleRate,
     double signedDelayMs,
     N60InterChannelDelaySnapshot *snapshot
@@ -133,14 +114,14 @@ static inline bool N60InterChannelDelaySnapshotMake(
 
     double relativeFrames = fabs(signedDelayMs) * sampleRate / 1000.0;
     double commonFrames = (double)N60_FRACTIONAL_DELAY_COMMON_FRAMES;
-    N60FractionalDelayTap directTap = {0};
-    N60FractionalDelayTap delayedTap = {0};
+    N60FractionalDelayTap directTap = {};
+    N60FractionalDelayTap delayedTap = {};
     if (!N60FractionalDelayTapMake(commonFrames, &directTap)
         || !N60FractionalDelayTapMake(commonFrames + relativeFrames, &delayedTap)) {
         return false;
     }
 
-    N60InterChannelDelaySnapshot made = {0};
+    N60InterChannelDelaySnapshot made = {};
     made.enabled = true;
     made.signedDelayMs = signedDelayMs;
     made.commonLatencyFrames = N60_FRACTIONAL_DELAY_COMMON_FRAMES;
@@ -155,7 +136,7 @@ static inline bool N60InterChannelDelaySnapshotMake(
     return true;
 }
 
-static inline bool N60InterChannelDelaySnapshotIsValid(
+bool N60InterChannelDelaySnapshotIsValid(
     N60InterChannelDelaySnapshot snapshot,
     double sampleRate
 ) {
@@ -173,15 +154,11 @@ static inline bool N60InterChannelDelaySnapshotIsValid(
     return snapshot.commonLatencyFrames == N60_FRACTIONAL_DELAY_COMMON_FRAMES;
 }
 
-static inline bool N60InterChannelDelaySnapshotsEqual(
+bool N60InterChannelDelaySnapshotsEqual(
     N60InterChannelDelaySnapshot lhs,
     N60InterChannelDelaySnapshot rhs
 ) {
     return lhs.enabled == rhs.enabled && lhs.signedDelayMs == rhs.signedDelayMs;
 }
 
-#ifdef __cplusplus
 }
-#endif
-
-#endif

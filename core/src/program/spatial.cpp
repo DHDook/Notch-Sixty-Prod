@@ -1,35 +1,16 @@
-#ifndef N60Spatial_h
-#define N60Spatial_h
+// Control-plane design code ported from the header-only C original (E21 S12 part 5, G52); see n60/spatial.h.
+#include "n60/spatial.h"
 
-#include <math.h>
-#include <stdbool.h>
+#include <cmath>
+#include <cstddef>
 
-#ifdef __cplusplus
-extern "C" {
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
 #endif
 
-typedef struct {
-    bool enabled;
-    double position;
-    float leftGainLinear;
-    float rightGainLinear;
-} N60SymmetryBalanceSnapshot;
+extern "C" {
 
-
-typedef struct {
-    bool enabled;
-    float amount;
-} N60SpeakerCrossfeedSnapshot;
-
-
-typedef struct {
-    bool enabled;
-    float amount;
-    double headShadowFrequencyHz;
-    float headShadowAlpha;
-} N60CrosstalkCancellationSnapshot;
-
-static inline bool N60CrosstalkCancellationSnapshotIsValid(N60CrosstalkCancellationSnapshot snapshot) {
+bool N60CrosstalkCancellationSnapshotIsValid(N60CrosstalkCancellationSnapshot snapshot) {
     return isfinite(snapshot.amount)
         && snapshot.amount >= 0.0f
         && snapshot.amount <= 1.0f
@@ -41,7 +22,7 @@ static inline bool N60CrosstalkCancellationSnapshotIsValid(N60CrosstalkCancellat
         && snapshot.headShadowAlpha <= 1.0f;
 }
 
-static inline bool N60CrosstalkCancellationDesign(
+bool N60CrosstalkCancellationDesign(
     double sampleRate,
     double amount,
     double headShadowFrequencyHz,
@@ -69,13 +50,13 @@ static inline bool N60CrosstalkCancellationDesign(
     return true;
 }
 
-static inline bool N60SpeakerCrossfeedSnapshotIsValid(N60SpeakerCrossfeedSnapshot snapshot) {
+bool N60SpeakerCrossfeedSnapshotIsValid(N60SpeakerCrossfeedSnapshot snapshot) {
     return isfinite(snapshot.amount)
         && snapshot.amount >= 0.0f
         && snapshot.amount <= 0.5f;
 }
 
-static inline bool N60SpeakerCrossfeedDesign(
+bool N60SpeakerCrossfeedDesign(
     double amount,
     bool enabled,
     N60SpeakerCrossfeedSnapshot *snapshotOut
@@ -90,7 +71,7 @@ static inline bool N60SpeakerCrossfeedDesign(
     return true;
 }
 
-static inline bool N60SymmetryBalanceSnapshotIsValid(N60SymmetryBalanceSnapshot snapshot) {
+bool N60SymmetryBalanceSnapshotIsValid(N60SymmetryBalanceSnapshot snapshot) {
     if (!isfinite(snapshot.position)
         || snapshot.position < -1.0
         || snapshot.position > 1.0
@@ -108,7 +89,7 @@ static inline bool N60SymmetryBalanceSnapshotIsValid(N60SymmetryBalanceSnapshot 
         && snapshot.rightGainLinear <= maximumGain;
 }
 
-static inline bool N60SymmetryBalanceDesign(
+bool N60SymmetryBalanceDesign(
     double position,
     bool enabled,
     N60SymmetryBalanceSnapshot *snapshotOut
@@ -139,8 +120,4 @@ static inline bool N60SymmetryBalanceDesign(
     return true;
 }
 
-#ifdef __cplusplus
 }
-#endif
-
-#endif

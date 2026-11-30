@@ -2,7 +2,7 @@
 #include <math.h>
 #include <stdio.h>
 
-#include "../NotchSixty/Audio/Realtime/N60MixedPhase.h"
+#include "n60/mixed_phase.h"
 
 static double correction_magnitude(
     const N60MixedPhaseDesignInfo *info,

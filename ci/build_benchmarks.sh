@@ -10,7 +10,7 @@ mkdir -p "$OUT"
 # E21 S4: the tonal runtime (core/src/anc/active_quiet_zone.c) is a core object; the kernel and the lane feed link it.
 # E21 S12 part 3: the program-lane objects are not in CORE_SOURCES (see ci/core_sources.sh); link them into every binary.
 PROGRAM_OBJS=()
-for src in program_layout program_transport_core bass_management program_lane program_fir live_nchannel_render_graph speaker_output_map capture_ring output_gate; do
+for src in program_layout program_transport_core bass_management program_lane program_fir live_nchannel_render_graph speaker_output_map capture_ring output_gate spatial fractional_delay mixed_phase dynamic_eq denoiser_snapshot dynamics_config; do
   obj="$OUT/n60program_$src.o"
   clang++ -std=c++20 -O3 -Wall -Wextra -Wno-unknown-warning-option -Werror=function-effects -fno-exceptions -fno-rtti -Icore/include -Icore/src -c "core/src/program/$src.cpp" -o "$obj"
   PROGRAM_OBJS+=("$obj")
@@ -24,7 +24,7 @@ clang++ -std=c++20 -O3 -Wall -Wextra -I"$RT" -Icore/include -c core/src/anc/ff_e
 clang++ -std=c++20 -O3 -Wall -Wextra -I"$RT" -Icore/include -c core/src/anc/fxlms.cpp -o "$OUT/n60_fxlms.o"
 # E26: the bridge feeds the ANC lane (N60AncLaneFeed).
 clang++ -std=c++20 -O3 -Wall -Wextra -I"$RT" -Icore/include -c core/src/anc/anc_lane_feed.cpp -o "$OUT/n60_anc_lane_feed.o"
-ALL="$(find "$RT" -name '*.c' -print) NotchSixty/Audio/UnifiedGraph/N60GraphAudioUnitRack.c NotchSixty/Audio/UnifiedGraph/N60DynamicsConfigSnapshot.c $OUT/n60_anc_guard.o $OUT/n60_ff_live.o $OUT/n60_ff_echo.o $OUT/n60_fxlms.o $OUT/n60_anc_lane_feed.o $OUT/n60_aqz.o"
+ALL="$(find "$RT" -name '*.c' -print) NotchSixty/Audio/UnifiedGraph/N60GraphAudioUnitRack.c $OUT/n60_anc_guard.o $OUT/n60_ff_live.o $OUT/n60_ff_echo.o $OUT/n60_fxlms.o $OUT/n60_anc_lane_feed.o $OUT/n60_aqz.o"
 # libn60core objects, from the shared list (ci/core_sources.sh). The render kernel and
 # the realtime bridge both link them (N60LevelSessionProc, n60_graph_*).
 source ci/core_sources.sh

@@ -575,6 +575,15 @@ bool N60SameDeviceOutputMapWriteAudioBufferList(
     uint32_t frameIndex
 );
 
+// Tile form (E21 S12 part 5, G62): `frameCount` frames from `firstFrameIndex`, validated once. No allocation or locking.
+bool N60SameDeviceOutputMapWriteAudioBufferListFrames(
+    const N60SameDeviceOutputMap * _Nonnull map,
+    const N60SpeakerBusFrame * _Nonnull frames,
+    uint32_t frameCount,
+    AudioBufferList * _Nonnull outputData,
+    uint32_t firstFrameIndex
+);
+
 N60_RT_NONBLOCKING_C OSStatus N60CaptureIOProc(
     AudioDeviceID inDevice,
     const AudioTimeStamp * _Nonnull inNow,

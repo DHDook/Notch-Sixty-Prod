@@ -1,42 +1,15 @@
-#ifndef N60MixedPhase_h
-#define N60MixedPhase_h
+// Control-plane design code ported from the header-only C original (E21 S12 part 5, G52); see n60/mixed_phase.h.
+#include "n60/mixed_phase.h"
 
-#include <math.h>
-#include <stdbool.h>
-#include <stdint.h>
-
-#include "n60/biquad.h"
+#include <cmath>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
 
-#ifdef __cplusplus
 extern "C" {
-#endif
 
-#define N60_MIXED_PHASE_MAX_SECTIONS_PER_LANE 6u
-#define N60_MIXED_PHASE_ANALYSIS_POINTS 96u
-
-/// Control-plane result for the fixed Mixed Phase mode.
-///
-/// The correction cascade is all-pass only: magnitude remains unity and no
-/// fixed/buffer latency is introduced. `fittedDelaySamples` is the best-fit
-/// pure-delay slope of the resulting phase response, not graph latency.
-typedef struct {
-    uint32_t sectionCount;
-    N60BiquadBandSnapshot sections[N60_MIXED_PHASE_MAX_SECTIONS_PER_LANE];
-    double inputPhaseResidualRadiansRMS;
-    double outputPhaseResidualRadiansRMS;
-    double fittedDelaySamples;
-} N60MixedPhaseDesignInfo;
-
-typedef struct {
-    double real;
-    double imag;
-} N60MixedComplex;
-
-static inline N60MixedComplex N60MixedComplexMultiply(N60MixedComplex lhs, N60MixedComplex rhs) {
+static N60MixedComplex N60MixedComplexMultiply(N60MixedComplex lhs, N60MixedComplex rhs) {
     N60MixedComplex value = {
         .real = lhs.real * rhs.real - lhs.imag * rhs.imag,
         .imag = lhs.real * rhs.imag + lhs.imag * rhs.real,
@@ -44,7 +17,7 @@ static inline N60MixedComplex N60MixedComplexMultiply(N60MixedComplex lhs, N60Mi
     return value;
 }
 
-static inline N60MixedComplex N60MixedComplexDivide(N60MixedComplex numerator, N60MixedComplex denominator) {
+static N60MixedComplex N60MixedComplexDivide(N60MixedComplex numerator, N60MixedComplex denominator) {
     double norm = denominator.real * denominator.real + denominator.imag * denominator.imag;
     if (!isfinite(norm) || norm < 1.0e-30) {
         N60MixedComplex invalid = {.real = NAN, .imag = NAN};
@@ -57,7 +30,7 @@ static inline N60MixedComplex N60MixedComplexDivide(N60MixedComplex numerator, N
     return value;
 }
 
-static inline N60MixedComplex N60MixedPhaseSectionResponse(
+N60MixedComplex N60MixedPhaseSectionResponse(
     N60BiquadCoefficients coefficients,
     double omega
 ) {
@@ -76,15 +49,9 @@ static inline N60MixedComplex N60MixedPhaseSectionResponse(
     return N60MixedComplexDivide(numerator, denominator);
 }
 
-static inline double N60MixedPhaseWrapDelta(double value) {
-    while (value > M_PI) value -= 2.0 * M_PI;
-    while (value < -M_PI) value += 2.0 * M_PI;
-    return value;
-}
-
-static inline bool N60MixedPhaseAnalysisGrid(
+static bool N60MixedPhaseAnalysisGrid(
     double sampleRate,
-    double * _Nonnull omega,
+    double * omega,
     uint32_t count
 ) {
     if (omega == NULL || count < 2u || !isfinite(sampleRate) || sampleRate <= 0.0) return false;
@@ -100,13 +67,13 @@ static inline bool N60MixedPhaseAnalysisGrid(
     return true;
 }
 
-static inline bool N60MixedPhaseSourceAnalysis(
-    const N60BiquadBandSnapshot * _Nullable sourceSections,
+static bool N60MixedPhaseSourceAnalysis(
+    const N60BiquadBandSnapshot * sourceSections,
     uint32_t sourceCount,
-    const double * _Nonnull omega,
+    const double * omega,
     uint32_t pointCount,
-    double * _Nonnull unwrappedPhase,
-    double * _Nonnull weights
+    double * unwrappedPhase,
+    double * weights
 ) {
     if (omega == NULL || unwrappedPhase == NULL || weights == NULL) return false;
     double previousRaw = 0.0;
@@ -139,11 +106,11 @@ static inline bool N60MixedPhaseSourceAnalysis(
     return true;
 }
 
-static inline bool N60MixedPhaseAllPassPhase(
+static bool N60MixedPhaseAllPassPhase(
     N60BiquadBandSnapshot section,
-    const double * _Nonnull omega,
+    const double * omega,
     uint32_t pointCount,
-    double * _Nonnull unwrappedPhase
+    double * unwrappedPhase
 ) {
     if (omega == NULL || unwrappedPhase == NULL || !section.enabled
         || section.type != N60BiquadFilterTypeAllPass) return false;
@@ -166,12 +133,12 @@ static inline bool N60MixedPhaseAllPassPhase(
 
 /// Returns nonlinear phase error after removing the best-fit constant phase and
 /// pure-delay slope. This is the independently authored Mixed Phase objective.
-static inline double N60MixedPhaseResidualRMS(
-    const double * _Nonnull omega,
-    const double * _Nonnull phase,
-    const double * _Nonnull weights,
+static double N60MixedPhaseResidualRMS(
+    const double * omega,
+    const double * phase,
+    const double * weights,
     uint32_t count,
-    double * _Nullable fittedDelaySamples
+    double * fittedDelaySamples
 ) {
     if (omega == NULL || phase == NULL || weights == NULL || count < 2u) return INFINITY;
     double s = 0.0;
@@ -203,12 +170,12 @@ static inline double N60MixedPhaseResidualRMS(
     return sqrt(squared / s);
 }
 
-static inline N60BiquadBandSnapshot N60MixedPhaseDesignSectionAt(
-    const N60MixedPhaseDesignInfo * _Nonnull info,
+N60BiquadBandSnapshot N60MixedPhaseDesignSectionAt(
+    const N60MixedPhaseDesignInfo * info,
     uint32_t index
 ) {
     if (info == NULL || index >= info->sectionCount || index >= N60_MIXED_PHASE_MAX_SECTIONS_PER_LANE) {
-        N60BiquadBandSnapshot empty = {0};
+        N60BiquadBandSnapshot empty = {};
         return empty;
     }
     return info->sections[index];
@@ -216,24 +183,24 @@ static inline N60BiquadBandSnapshot N60MixedPhaseDesignSectionAt(
 
 /// Designs a small all-pass cascade that reduces the active biquad chain's
 /// nonlinear phase residual. This function is control-plane only.
-static inline bool N60MixedPhaseDesign(
+bool N60MixedPhaseDesign(
     double sampleRate,
-    const N60BiquadBandSnapshot * _Nullable sourceSections,
+    const N60BiquadBandSnapshot * sourceSections,
     uint32_t sourceCount,
-    N60MixedPhaseDesignInfo * _Nonnull info
+    N60MixedPhaseDesignInfo * info
 ) {
     if (info == NULL || !isfinite(sampleRate) || sampleRate <= 0.0
         || (sourceCount > 0u && sourceSections == NULL)) return false;
 
-    N60MixedPhaseDesignInfo result = {0};
+    N60MixedPhaseDesignInfo result = {};
     if (sourceCount == 0u) {
         *info = result;
         return true;
     }
 
-    double omega[N60_MIXED_PHASE_ANALYSIS_POINTS] = {0};
-    double sourcePhase[N60_MIXED_PHASE_ANALYSIS_POINTS] = {0};
-    double weights[N60_MIXED_PHASE_ANALYSIS_POINTS] = {0};
+    double omega[N60_MIXED_PHASE_ANALYSIS_POINTS] = {};
+    double sourcePhase[N60_MIXED_PHASE_ANALYSIS_POINTS] = {};
+    double weights[N60_MIXED_PHASE_ANALYSIS_POINTS] = {};
     if (!N60MixedPhaseAnalysisGrid(sampleRate, omega, N60_MIXED_PHASE_ANALYSIS_POINTS)
         || !N60MixedPhaseSourceAnalysis(
             sourceSections,
@@ -263,7 +230,7 @@ static inline bool N60MixedPhaseDesign(
     double maximumHz = fmin(20000.0, sampleRate * 0.45);
     double frequencyRatio = pow(maximumHz / minimumHz, 1.0 / (double)(frequencyCandidateCount - 1u));
 
-    double currentPhase[N60_MIXED_PHASE_ANALYSIS_POINTS] = {0};
+    double currentPhase[N60_MIXED_PHASE_ANALYSIS_POINTS] = {};
     for (uint32_t point = 0; point < N60_MIXED_PHASE_ANALYSIS_POINTS; ++point) {
         currentPhase[point] = sourcePhase[point];
     }
@@ -272,13 +239,13 @@ static inline bool N60MixedPhaseDesign(
     for (uint32_t slot = 0; slot < N60_MIXED_PHASE_MAX_SECTIONS_PER_LANE; ++slot) {
         bool found = false;
         double bestResidual = currentResidual;
-        N60BiquadBandSnapshot bestSection = {0};
-        double bestCandidatePhase[N60_MIXED_PHASE_ANALYSIS_POINTS] = {0};
+        N60BiquadBandSnapshot bestSection = {};
+        double bestCandidatePhase[N60_MIXED_PHASE_ANALYSIS_POINTS] = {};
 
         double frequencyHz = minimumHz;
         for (uint32_t frequencyIndex = 0; frequencyIndex < frequencyCandidateCount; ++frequencyIndex) {
             for (uint32_t qIndex = 0; qIndex < (uint32_t)(sizeof(qCandidates) / sizeof(qCandidates[0])); ++qIndex) {
-                N60BiquadBandSnapshot candidate = {0};
+                N60BiquadBandSnapshot candidate = {};
                 if (!N60BiquadBandSnapshotMake(
                         N60BiquadFilterTypeAllPass,
                         sampleRate,
@@ -289,7 +256,7 @@ static inline bool N60MixedPhaseDesign(
                         &candidate)) {
                     return false;
                 }
-                double candidatePhase[N60_MIXED_PHASE_ANALYSIS_POINTS] = {0};
+                double candidatePhase[N60_MIXED_PHASE_ANALYSIS_POINTS] = {};
                 if (!N60MixedPhaseAllPassPhase(
                         candidate,
                         omega,
@@ -297,7 +264,7 @@ static inline bool N60MixedPhaseDesign(
                         candidatePhase)) {
                     return false;
                 }
-                double combinedPhase[N60_MIXED_PHASE_ANALYSIS_POINTS] = {0};
+                double combinedPhase[N60_MIXED_PHASE_ANALYSIS_POINTS] = {};
                 for (uint32_t point = 0; point < N60_MIXED_PHASE_ANALYSIS_POINTS; ++point) {
                     combinedPhase[point] = currentPhase[point] + candidatePhase[point];
                 }
@@ -341,8 +308,4 @@ static inline bool N60MixedPhaseDesign(
     return true;
 }
 
-#ifdef __cplusplus
 }
-#endif
-
-#endif /* N60MixedPhase_h */

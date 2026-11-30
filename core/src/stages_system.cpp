@@ -415,7 +415,7 @@ struct BassShared {
     int32_t lfeLane;
     BassSub sub[kBassMaxSubs];
 };
-// Fractional delay (ABI v11): the kernel's causal Thiran all-pass (N60FractionalDelay.h), designed in double.
+// Fractional delay (ABI v11): the kernel's causal Thiran all-pass (core/src/program/fractional_delay.cpp), designed in double.
 constexpr uint32_t kFdCapacity = 8192;
 struct FdLane {
     uint32_t wp, order, intFrames, pad;
