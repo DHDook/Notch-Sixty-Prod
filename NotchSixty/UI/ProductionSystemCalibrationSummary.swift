@@ -30,31 +30,31 @@ enum SystemCalibrationCurveGeometry {
 struct SystemCalibrationCurveView: View {
     let seat: SystemCalibrationSeatCurve
 
+    /// E12 S18 part 4 (G89): the page draws with the guided setup's graph view, so the app has one graph widget.
+    /// The PDF still draws with Core Graphics (`SystemCalibrationCurveGeometry`). Before is grey and dashed.
+    static func graph(for seat: SystemCalibrationSeatCurve) -> SystemSetupGraph {
+        let curve = seat.curve
+        let limit = curve.verticalLimitDB
+        func clamped(_ values: [Double]) -> [Double] { values.map { min(max($0, -limit), limit) } }
+        return SystemSetupGraph(
+            kind: .verify,
+            title: seat.seat,
+            caption: String(format: "Grey: before. Coloured: after. Zero is the target; scale plus or minus %.0f dB.", limit),
+            curves: [
+                SystemSetupGraphCurve(id: "before", label: "Before", role: .before,
+                                      frequenciesHz: curve.frequenciesHz, levelsDB: clamped(curve.beforeDB)),
+                SystemSetupGraphCurve(id: "after", label: "After", role: .measured(seat: 0),
+                                      frequenciesHz: curve.frequenciesHz, levelsDB: clamped(curve.afterDB)),
+            ],
+            lowHz: curve.frequenciesHz.first ?? 20,
+            highHz: curve.frequenciesHz.last ?? 20_000,
+            hasSeatDetail: false)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
-            Text(seat.seat).font(DesignType.caption.font).foregroundStyle(.secondary)
-            Canvas { context, size in
-                let rect = CGRect(origin: .zero, size: size)
-                var axis = Path()
-                axis.move(to: CGPoint(x: rect.minX, y: rect.midY))
-                axis.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
-                context.stroke(axis, with: .color(.secondary.opacity(0.5)), lineWidth: 1)
-                for (series, color) in [(SystemCalibrationCurveGeometry.Series.before, Color.secondary), (.after, Color.accentColor)] {
-                    let points = SystemCalibrationCurveGeometry.points(seat.curve, series, in: rect)
-                    guard let first = points.first else { continue }
-                    var path = Path()
-                    path.move(to: first)
-                    points.dropFirst().forEach { path.addLine(to: $0) }
-                    context.stroke(path, with: .color(color), lineWidth: series == .after ? 2 : 1.5)
-                }
-            }
-            .frame(minWidth: 200, maxWidth: .infinity, minHeight: 90, maxHeight: 90)
-            Text(String(format: "Grey: before. Blue: after. Centre line is the target; scale plus or minus %.0f dB.",
-                        seat.curve.verticalLimitDB))
-                .font(DesignType.caption.font).foregroundStyle(.secondary)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(seat.seat) distance from the target, before and after")
+        SystemSetupGraphView(graph: Self.graph(for: seat))
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(seat.seat) distance from the target, before and after")
     }
 }
 

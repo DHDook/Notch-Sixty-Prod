@@ -28,7 +28,8 @@ struct ProductionMultichannelCalibrationWorkspace: View {
         microphone: RoomCorrectionCalibrationController,
         profiles: ProductProfileController,
         mode: CalibrationWorkspaceMode = .full,
-        navigation: ProductionNavigation? = nil
+        navigation: ProductionNavigation? = nil,
+        tuning: SpeakerTuningSession? = nil
     ) {
         self.engine = engine
         self.mode = mode
@@ -36,42 +37,22 @@ struct ProductionMultichannelCalibrationWorkspace: View {
         _calibration = ObservedObject(wrappedValue: calibration)
         _microphone = ObservedObject(wrappedValue: microphone)
         _profiles = ObservedObject(wrappedValue: profiles)
-        _optimizer = StateObject(
-            wrappedValue: SpeakerOptimizerMeasurementController(
-                engine: engine,
-                profiles: profiles,
-                microphone: microphone
-            )
-        )
-        _characterization = StateObject(
-            wrappedValue: try! SpeakerOptimizerCharacterizationController(
-                engine: engine,
-                profiles: profiles,
-                microphone: microphone
-            )
-        )
-        _guidedOptimizer = StateObject(
-            wrappedValue: SpeakerOptimizerGuidedPEQController(
-                profileStore: profiles
-            )
-        )
-        _verification = StateObject(
-            wrappedValue: SpeakerOptimizerVerificationController(
-                engine: engine,
-                profiles: profiles,
-                microphone: microphone
-            )
-        )
-        _guidedFIR = StateObject(
-            wrappedValue: SpeakerOptimizerGuidedFIRController.production(engine: engine, profileStore: profiles)
-        )
-        _firVerification = StateObject(
-            wrappedValue: SpeakerOptimizerFIRVerificationController(
-                engine: engine,
-                profiles: profiles,
-                microphone: microphone
-            )
-        )
+        if let tuning {
+            _optimizer = StateObject(wrappedValue: tuning.optimizer)
+            _characterization = StateObject(wrappedValue: tuning.characterization)
+            _guidedOptimizer = StateObject(wrappedValue: tuning.guidedOptimizer)
+            _verification = StateObject(wrappedValue: tuning.verification)
+            _guidedFIR = StateObject(wrappedValue: tuning.guidedFIR)
+            _firVerification = StateObject(wrappedValue: tuning.firVerification)
+        } else {
+            let own = SpeakerTuningSession(engine: engine, profiles: profiles, microphone: microphone)
+            _optimizer = StateObject(wrappedValue: own.optimizer)
+            _characterization = StateObject(wrappedValue: own.characterization)
+            _guidedOptimizer = StateObject(wrappedValue: own.guidedOptimizer)
+            _verification = StateObject(wrappedValue: own.verification)
+            _guidedFIR = StateObject(wrappedValue: own.guidedFIR)
+            _firVerification = StateObject(wrappedValue: own.firVerification)
+        }
     }
 
     private var selectedInputBinding: Binding<String?> {
@@ -102,6 +83,8 @@ struct ProductionMultichannelCalibrationWorkspace: View {
                 if mode.showsTuning {
                     speakerOptimizerCard
                     speakerCharacterizationCard
+                }
+                if mode.showsTuningApply {
                     speakerOptimizerCommissioningCard
                     SpeakerOptimizerFIRCommissioningCard(
                         engine: engine,
@@ -653,7 +636,7 @@ struct ProductionMultichannelCalibrationWorkspace: View {
             VStack(alignment: .leading, spacing: DesignSpacing.l.pt) {
                 HStack(alignment: .top, spacing: DesignSpacing.l.pt) {
                     VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
-                        Text("Step 2 · Characterize each whole speaker")
+                        Text(FeatureFlags().isEnabled(.systemPages) ? "Measure each whole speaker" : "Step 2 · Characterize each whole speaker")
                             .font(DesignType.sectionTitle.font)
                         Text(
                             "After the listening-position baseline qualifies, move the same microphone to the guided ~1 m position for each whole speaker. Three stationary repeats are taken before moving to the next speaker."
@@ -829,7 +812,7 @@ struct ProductionMultichannelCalibrationWorkspace: View {
                         let summary =
                             SpeakerOptimizerCrossDomainSummary(report: report)
                         VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
-                            Text("Step 3 · Compare speaker vs room evidence")
+                            Text(FeatureFlags().isEnabled(.systemPages) ? "Speaker and room compared" : "Step 3 · Compare speaker vs room evidence")
                                 .font(DesignType.sectionTitle.font)
                             HStack(spacing: DesignSpacing.xl.pt) {
                                 status(
@@ -922,7 +905,7 @@ struct ProductionMultichannelCalibrationWorkspace: View {
             VStack(alignment: .leading, spacing: DesignSpacing.l.pt) {
                 HStack(alignment: .top, spacing: DesignSpacing.l.pt) {
                     VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
-                        Text("Step 4 · Review and apply bounded PEQ")
+                        Text(FeatureFlags().isEnabled(.systemPages) ? "Review and apply speaker EQ" : "Step 4 · Review and apply bounded PEQ")
                             .font(DesignType.sectionTitle.font)
                         Text(
                             "Generate a cut-only PEQ proposal from the qualified listening baseline plus speaker characterization. Apply is an explicit user action and is provisional until new microphone verification passes."
@@ -1080,7 +1063,7 @@ struct ProductionMultichannelCalibrationWorkspace: View {
                                 : .orange
                     )
 
-                    Text("Step 5 · Re-measure the original listening positions")
+                    Text(FeatureFlags().isEnabled(.systemPages) ? "Verify: measure the same positions again" : "Step 5 · Re-measure the original listening positions")
                         .font(DesignType.sectionTitle.font)
 
                     HStack(spacing: DesignSpacing.m.pt) {

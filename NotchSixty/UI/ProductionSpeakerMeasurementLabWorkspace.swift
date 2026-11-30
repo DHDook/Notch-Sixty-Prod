@@ -254,7 +254,7 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
     }
 
     private var tabPicker: some View {
-        Picker("Lab tools", selection: $tab) {
+        Picker("Speaker lab views", selection: $tab) {
             ForEach(SpeakerMeasurementLabTab.allCases) { tab in
                 Text(tab.title).tag(tab)
             }
@@ -2196,10 +2196,10 @@ enum SpeakerMeasurementLabTab: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var title: String {
+    @MainActor var title: String {
         switch self {
-        case .measure: return "Measure"
-        case .analysis: return "Analysis"
+        case .measure: return FeatureFlags().isEnabled(.systemPages) ? "Capture" : "Measure"
+        case .analysis: return FeatureFlags().isEnabled(.systemPages) ? "Results" : "Analysis"
         case .advanced: return "Advanced"
         }
     }
