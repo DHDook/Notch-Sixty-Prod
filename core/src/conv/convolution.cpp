@@ -189,8 +189,8 @@ bool N60FIRConvolveControlPlane(
     uint64_t required64 = (uint64_t)lhsCount + (uint64_t)rhsCount - 1u;
     if (required64 == 0u || required64 > N60_CONVOLUTION_MAX_TAPS || required64 > outputCapacity) return false;
     uint32_t required = (uint32_t)required64;
-    for (uint32_t index = 0u; index < lhsCount; ++index) if (!isfinite(lhs[index])) return false;
-    for (uint32_t index = 0u; index < rhsCount; ++index) if (!isfinite(rhs[index])) return false;
+    for (uint32_t index = 0u; index < lhsCount; ++index) if (!std::isfinite(lhs[index])) return false;
+    for (uint32_t index = 0u; index < rhsCount; ++index) if (!std::isfinite(rhs[index])) return false;
 
     uint32_t fftCount = next_power_of_two(required);
     if (fftCount == 0u) return false;
@@ -212,7 +212,7 @@ bool N60FIRConvolveControlPlane(
     bool valid = true;
     for (uint32_t index = 0u; index < required; ++index) {
         output[index] = left[index].real;
-        if (!isfinite(output[index])) valid = false;
+        if (!std::isfinite(output[index])) valid = false;
     }
     delete[] left;
     delete[] right;
@@ -398,7 +398,7 @@ void N60PartitionedConvolverReset(N60PartitionedConvolver *convolver) {
 static bool taps_are_finite(const float *taps, uint32_t tapCount) {
     if (taps == NULL) return false;
     for (uint32_t index = 0; index < tapCount; ++index) {
-        if (!isfinite(taps[index])) return false;
+        if (!std::isfinite(taps[index])) return false;
     }
     return true;
 }

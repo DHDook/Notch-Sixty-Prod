@@ -82,7 +82,7 @@ static double normalized_sinc(double value) {
 }
 
 static bool finite_positive(double value) {
-    return isfinite(value) && value > 0.0;
+    return std::isfinite(value) && value > 0.0;
 }
 
 N60AdaptiveClockPolicy N60AdaptiveClockPolicyMakeDefault(double targetBufferedFrames) {
@@ -97,8 +97,8 @@ N60AdaptiveClockPolicy N60AdaptiveClockPolicyMakeDefault(double targetBufferedFr
 
 static bool clock_policy_is_valid(N60AdaptiveClockPolicy policy) {
     return finite_positive(policy.targetBufferedFrames)
-        && isfinite(policy.proportionalGainPPM) && policy.proportionalGainPPM >= 0.0
-        && isfinite(policy.integralGainPPMPerSecond) && policy.integralGainPPMPerSecond >= 0.0
+        && std::isfinite(policy.proportionalGainPPM) && policy.proportionalGainPPM >= 0.0
+        && std::isfinite(policy.integralGainPPMPerSecond) && policy.integralGainPPMPerSecond >= 0.0
         && finite_positive(policy.maximumCorrectionPPM)
         && finite_positive(policy.slewLimitPPMPerSecond);
 }
@@ -126,7 +126,7 @@ double N60AdaptiveClockControllerUpdate(
     double elapsedSeconds
 ) {
     if (controller == NULL || !clock_policy_is_valid(controller->policy)
-        || !isfinite(actualBufferedFrames) || actualBufferedFrames < 0.0
+        || !std::isfinite(actualBufferedFrames) || actualBufferedFrames < 0.0
         || !finite_positive(elapsedSeconds)) {
         return controller != NULL ? controller->correctionPPM : 0.0;
     }
@@ -215,9 +215,9 @@ bool N60AdaptiveSRCConfigurationIsValid(N60AdaptiveSRCConfiguration configuratio
         || configuration.phaseCount > N60_ADAPTIVE_SRC_MAX_PHASES
         || !finite_positive(configuration.maximumCorrectionPPM)
         || configuration.maximumCorrectionPPM > 5000.0
-        || !isfinite(configuration.proportionalGainPPM)
+        || !std::isfinite(configuration.proportionalGainPPM)
         || configuration.proportionalGainPPM < 0.0
-        || !isfinite(configuration.integralGainPPMPerSecond)
+        || !std::isfinite(configuration.integralGainPPMPerSecond)
         || configuration.integralGainPPMPerSecond < 0.0
         || !finite_positive(configuration.slewLimitPPMPerSecond)) {
         return false;
@@ -253,7 +253,7 @@ static bool build_phase_table(N60AdaptiveSRC *src) {
             row[tap] = (float)coefficient;
             sum += coefficient;
         }
-        if (!isfinite(sum) || fabs(sum) < 1.0e-12) return false;
+        if (!std::isfinite(sum) || fabs(sum) < 1.0e-12) return false;
         double inverse = 1.0 / sum;
         for (uint32_t tap = 0u; tap < taps; ++tap) {
             row[tap] = (float)((double)row[tap] * inverse);
