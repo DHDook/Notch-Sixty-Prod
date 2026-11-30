@@ -56,11 +56,12 @@ std::uint32_t Decimator::factorFor(double sampleRate) noexcept {
     return static_cast<std::uint32_t>(sampleRate / kAdaptationRateHz);
 }
 
-Decimator::Decimator(double sampleRate)
+Decimator::Decimator(double sampleRate) noexcept
     : factor_(std::max<std::uint32_t>(1u, factorFor(sampleRate))),
-      length_(kTapsPerFactor * factor_ + 1),
-      taps_(length_),
-      history_(2 * static_cast<std::size_t>(length_)) {
+      length_(kTapsPerFactor * factor_ + 1) {}
+
+bool Decimator::init() noexcept {
+    if (!taps_.allocate(length_) || !history_.allocate(2 * static_cast<std::size_t>(length_))) return false;
     const double fc = kCutoffPerFactor / factor_;
     const double centre = 0.5 * (length_ - 1);
     const double span = length_ - 1;
@@ -75,6 +76,7 @@ Decimator::Decimator(double sampleRate)
         sum += taps_[i];
     }
     for (auto &tap : taps_) tap /= sum;
+    return true;
 }
 
 bool Decimator::push(float x, double &out) noexcept {
@@ -120,8 +122,11 @@ double Notch::run(double x) noexcept {
 
 // PathModel ----------------------------------------------------------------
 
-PathModel::PathModel(std::uint32_t taps, double step)
-    : taps_(taps), step_(step), weights_(taps), history_(2 * static_cast<std::size_t>(taps)) {}
+PathModel::PathModel(std::uint32_t taps, double step) noexcept : taps_(taps), step_(step) {}
+
+bool PathModel::init() noexcept {
+    return weights_.allocate(taps_) && history_.allocate(2 * static_cast<std::size_t>(taps_));
+}
 
 void PathModel::update(double probe, double error) noexcept {
     position_ = position_ == 0 ? taps_ - 1 : position_ - 1;
@@ -162,7 +167,7 @@ void PathModel::reset() noexcept {
 
 // AdaptiveTonal ------------------------------------------------------------
 
-AdaptiveTonal::AdaptiveTonal(const N60AdaptiveTonalConfig &config)
+AdaptiveTonal::AdaptiveTonal(const N60AdaptiveTonalConfig &config) noexcept
     : sampleRate_(config.sampleRate),
       decimatedRate_(config.sampleRate / Decimator::factorFor(config.sampleRate)),
       toneCount_(config.toneCount),
@@ -179,9 +184,6 @@ AdaptiveTonal::AdaptiveTonal(const N60AdaptiveTonalConfig &config)
       chunkCount_(std::max<std::uint32_t>(
           2u, static_cast<std::uint32_t>(
                   std::ceil(config.ringSeconds * config.sampleRate / chunkFrames_)))),
-      ringError_(static_cast<std::size_t>(chunkFrames_) * chunkCount_),
-      ringProbe_(static_cast<std::size_t>(chunkFrames_) * chunkCount_),
-      ringStart_(chunkCount_),
       probeState_(probeSeed_),
       errorDecimator_(config.sampleRate),
       probeDecimator_(config.sampleRate),
@@ -216,8 +218,16 @@ AdaptiveTonal::AdaptiveTonal(const N60AdaptiveTonalConfig &config)
         errorNotch_[k].design(toneHz_[k] / decimatedRate_, radius);
         probeNotch_[k].design(toneHz_[k] / decimatedRate_, radius);
     }
+}
+
+bool AdaptiveTonal::init() noexcept {
+    if (!ringError_.allocate(static_cast<std::size_t>(chunkFrames_) * chunkCount_)
+        || !ringProbe_.allocate(static_cast<std::size_t>(chunkFrames_) * chunkCount_)
+        || !ringStart_.allocate(chunkCount_)
+        || !errorDecimator_.init() || !probeDecimator_.init() || !path_.init()) return false;
     resetModel();
     publish();
+    return true;
 }
 
 float AdaptiveTonal::nextProbe() noexcept {
@@ -478,31 +488,34 @@ N60AdaptiveTonalStatus AdaptiveTonal::status() noexcept {
 
 // BlockFxlms ---------------------------------------------------------------
 
-BlockFxlms::BlockFxlms(const N60BlockFxlmsConfig &config)
+BlockFxlms::BlockFxlms(const N60BlockFxlmsConfig &config) noexcept
     : taps_(config.taps),
       blockFrames_(config.blockFrames),
       step_(config.step),
       leakage_(config.leakagePerSecond * config.blockFrames / config.sampleRate),
-      filteredHistory_(2 * static_cast<std::size_t>(config.taps)),
-      weights_(config.taps),
-      gradient_(config.taps) {
-    // Reserve the largest path so setPath never allocates.
-    path_.reserve(N60_FXLMS_MAX_PATH_TAPS);
-    referenceHistory_.reserve(2 * N60_FXLMS_MAX_PATH_TAPS);
-    path_.assign(1, 1.0);
-    referenceHistory_.assign(2, 0.0);
+      pathTaps_(1) {}
+
+bool BlockFxlms::init() noexcept {
+    // Size the largest path so setPath never allocates; the live path starts as one unit tap.
+    if (!filteredHistory_.allocate(2 * static_cast<std::size_t>(taps_)) || !weights_.allocate(taps_)
+        || !gradient_.allocate(taps_) || !path_.allocate(N60_FXLMS_MAX_PATH_TAPS)
+        || !referenceHistory_.allocate(2 * static_cast<std::size_t>(N60_FXLMS_MAX_PATH_TAPS))) return false;
+    path_[0] = 1.0;
+    pathTaps_ = 1;
+    return true;
 }
 
 bool BlockFxlms::setPath(const float *taps, std::uint32_t count) noexcept {
     if (taps == nullptr || count == 0 || count > N60_FXLMS_MAX_PATH_TAPS) return false;
-    path_.assign(taps, taps + count);
-    referenceHistory_.assign(2 * static_cast<std::size_t>(count), 0.0);
+    std::copy(taps, taps + count, path_.begin());
+    pathTaps_ = count;
+    std::fill(referenceHistory_.begin(), referenceHistory_.begin() + 2 * static_cast<std::size_t>(count), 0.0);
     referencePosition_ = 0;
     return true;
 }
 
 void BlockFxlms::update(const float *reference, const float *error, std::uint32_t frames) noexcept {
-    const auto pathTaps = static_cast<std::uint32_t>(path_.size());
+    const std::uint32_t pathTaps = pathTaps_;
     for (std::uint32_t m = 0; m < frames; ++m) {
         const double x = std::isfinite(reference[m]) ? reference[m] : 0.0;
         const double e = std::isfinite(error[m]) ? error[m] : 0.0;
@@ -546,7 +559,7 @@ void BlockFxlms::scaleWeights(double factor) noexcept {
 }
 
 void BlockFxlms::clearHistory() noexcept {
-    std::fill(referenceHistory_.begin(), referenceHistory_.end(), 0.0);
+    std::fill(referenceHistory_.begin(), referenceHistory_.begin() + 2 * static_cast<std::size_t>(pathTaps_), 0.0);
     std::fill(filteredHistory_.begin(), filteredHistory_.end(), 0.0);
     std::fill(gradient_.begin(), gradient_.end(), 0.0);
     referencePosition_ = 0;
@@ -583,7 +596,9 @@ uint32_t N60AncDecimatorDelayFrames(double sampleRate) {
 
 N60AncDecimator *N60AncDecimatorCreate(double sampleRate) {
     if (n60::anc::Decimator::factorFor(sampleRate) == 0) return nullptr;
-    return new (std::nothrow) N60AncDecimator{n60::anc::Decimator(sampleRate)};
+    auto *d = new (std::nothrow) N60AncDecimator{n60::anc::Decimator(sampleRate)};
+    if (d != nullptr && !d->core.init()) { delete d; return nullptr; }
+    return d;
 }
 
 void N60AncDecimatorDestroy(N60AncDecimator *decimator) { delete decimator; }
@@ -644,7 +659,9 @@ bool N60AdaptiveTonalConfigIsValid(const N60AdaptiveTonalConfig *config) {
 
 N60AdaptiveTonal *N60AdaptiveTonalCreate(const N60AdaptiveTonalConfig *config) {
     if (!N60AdaptiveTonalConfigIsValid(config)) return nullptr;
-    return new (std::nothrow) N60AdaptiveTonal{n60::anc::AdaptiveTonal(*config)};
+    auto *t = new (std::nothrow) N60AdaptiveTonal{n60::anc::AdaptiveTonal(*config)};
+    if (t != nullptr && !t->core.init()) { delete t; return nullptr; }
+    return t;
 }
 
 void N60AdaptiveTonalDestroy(N60AdaptiveTonal *core) { delete core; }
@@ -690,7 +707,9 @@ bool N60BlockFxlmsConfigIsValid(const N60BlockFxlmsConfig *config) {
 
 N60BlockFxlms *N60BlockFxlmsCreate(const N60BlockFxlmsConfig *config) {
     if (!N60BlockFxlmsConfigIsValid(config)) return nullptr;
-    return new (std::nothrow) N60BlockFxlms{n60::anc::BlockFxlms(*config)};
+    auto *b = new (std::nothrow) N60BlockFxlms{n60::anc::BlockFxlms(*config)};
+    if (b != nullptr && !b->core.init()) { delete b; return nullptr; }
+    return b;
 }
 
 void N60BlockFxlmsDestroy(N60BlockFxlms *fxlms) { delete fxlms; }

@@ -8,7 +8,7 @@
 
 #include <array>
 #include <cstdint>
-#include <vector>
+#include <optional>
 
 namespace n60::anc {
 
@@ -31,7 +31,9 @@ public:
     static constexpr std::uint32_t kLineLength = 1024;  // >= max bulk delay + max taps
 
     // Control plane. The config must already be valid.
-    explicit FeedForwardShadow(const N60FeedForwardShadowConfig &config);
+    explicit FeedForwardShadow(const N60FeedForwardShadowConfig &config) noexcept;
+    // Sizes every buffer and finishes construction (control thread). False on out-of-memory (G25).
+    [[nodiscard]] bool init() noexcept;
 
     bool setPath(std::uint32_t channel, std::uint32_t bulkDelay, const float *taps,
                  std::uint32_t count) noexcept;
@@ -84,12 +86,13 @@ private:
     std::array<Biquad, 4> referenceBand_{};  // high-pass x2, low-pass x2
     std::array<Biquad, 4> errorBand_{};
     std::array<BlockFxlms, kChannels> cores_;
-    std::array<std::vector<double>, kChannels> path_;
+    std::array<n60::NothrowArray<double>, kChannels> path_;   // capacity N60_FXLMS_MAX_PATH_TAPS
+    std::array<std::uint32_t, kChannels> pathCount_{};
     std::array<std::uint32_t, kChannels> delay_{};
-    std::array<std::vector<float>, kChannels> seed_;
+    std::array<n60::NothrowArray<float>, kChannels> seed_;
 
-    std::vector<double> referenceLine_;
-    std::array<std::vector<double>, kChannels> outputLine_;
+    n60::NothrowArray<double> referenceLine_;
+    std::array<n60::NothrowArray<double>, kChannels> outputLine_;
     std::uint32_t position_ = 0;
     std::uint32_t blockFill_ = 0;
 
@@ -105,8 +108,8 @@ private:
     // Echo stage (inert while driveRate_ == 0 or no echo model is set).
     double driveRate_ = 0;
     std::uint32_t lead_ = 0;          // read-ahead and search half-width, fd samples
-    std::vector<Decimator> driveDecimator_;
-    std::array<std::vector<double>, kChannels> driveHistory_;
+    std::array<std::optional<Decimator>, kChannels> driveDecimator_;   // present only with a drive rate
+    std::array<n60::NothrowArray<double>, kChannels> driveHistory_;
     std::uint64_t driveDecimated_ = 0;   // decimated drive samples produced since restart
     std::uint64_t driveFrames_ = 0;      // native drive frames; index of the next frame
     std::uint64_t driveBaseFrame_ = 0;   // drive frame index at the last restart
@@ -116,12 +119,13 @@ private:
     std::uint64_t timingMicFrame_ = 0;
     double timingDriveFrame_ = 0;
     double timingRatio_ = 1;
-    std::array<std::vector<float>, kChannels> echo_;
+    std::array<n60::NothrowArray<float>, kChannels> echo_;   // capacity N60_FF_SHADOW_MAX_BULK_DELAY
+    std::array<std::uint32_t, kChannels> echoCount_{};
     std::array<std::uint32_t, kChannels> echoDelay_{};
     bool echoSet_ = false;
-    std::array<std::vector<double>, kChannels> driveLine_;   // read-ahead drive at fd
-    std::vector<double> echoLine_;      // predicted leakage at read-ahead time
-    std::vector<double> predictedBandLine_;
+    std::array<n60::NothrowArray<double>, kChannels> driveLine_;   // read-ahead drive at fd
+    n60::NothrowArray<double> echoLine_;      // predicted leakage at read-ahead time
+    n60::NothrowArray<double> predictedBandLine_;
     std::array<Biquad, 4> predictedBand_{};
     std::array<Biquad, 4> beforeBand_{};
     std::uint32_t echoPosition_ = 0;
@@ -131,7 +135,7 @@ private:
     double drivePower_ = 0;
     double referenceBefore_ = 0;
     double referenceAfter_ = 0;
-    std::vector<double> correlation_;
+    n60::NothrowArray<double> correlation_;
     double searchXX_ = 0;
     double searchPP_ = 0;
     std::uint64_t searchSamples_ = 0;

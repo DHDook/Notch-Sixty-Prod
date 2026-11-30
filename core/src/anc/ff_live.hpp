@@ -11,7 +11,6 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
-#include <vector>
 
 namespace n60::anc {
 
@@ -21,7 +20,10 @@ public:
     static constexpr std::uint32_t kMaxTaps = N60FeedForwardLiveMaxTaps;
     static constexpr std::uint32_t kHistory = 9;   // interpolator phases of fd outputs
 
-    explicit FeedForwardLive(const N60FeedForwardLiveConfig &config);
+    explicit FeedForwardLive(const N60FeedForwardLiveConfig &config) noexcept;
+    // Designs the kernels and sizes every buffer (control thread). False on out-of-memory (G25); the object must then be
+    // destroyed without further use. FeedForwardLive is not moved after init() (the echo stage points into it).
+    [[nodiscard]] bool init() noexcept;
 
     bool setWeights(const float *left, const float *right, std::uint32_t count) noexcept;
     std::uint32_t arm(double leadSeconds, double requiredSeconds) noexcept;
@@ -43,13 +45,14 @@ private:
     // One weight set, already split. The head is stored reversed for a contiguous dot product,
     // the tail reversed and zero-padded to kMaxTaps.
     struct Set {
-        std::array<std::vector<float>, kChannels> head;   // headCapacity_ floats, right-aligned
-        std::array<std::vector<float>, kChannels> tail;   // kMaxTaps floats
+        std::array<n60::NothrowArray<float>, kChannels> head;   // headCapacity_ floats, right-aligned
+        std::array<n60::NothrowArray<float>, kChannels> tail;   // kMaxTaps floats
         std::uint32_t tailTaps = 0;
         bool valid = false;
     };
 
-    void makeSet(Set &set, const float *left, const float *right, std::uint32_t count) const;
+    // False on out-of-memory (nothing published).
+    bool makeSet(Set &set, const float *left, const float *right, std::uint32_t count) noexcept;
     void copySet(Set &to, const Set &from) const noexcept;
     void processChunk(const float *reference, float *left, float *right,
                       std::uint32_t frames) noexcept;
@@ -59,6 +62,7 @@ private:
     void handleEchoFault(LiveEcho::Fault fault, std::uint32_t &state) noexcept;
 
     // Fixed after construction.
+    double sampleRate_;
     std::uint32_t factor_;
     std::uint32_t half_;
     std::uint32_t offset_;           // T0, fd samples
@@ -70,14 +74,15 @@ private:
     std::uint32_t rampUp_;
     std::uint32_t rampDown_;
     float peakLimit_;
-    std::vector<double> decimator_;      // unity DC gain
-    std::vector<double> interpolator_;   // DC gain D
-    std::vector<double> chain_;          // decimator * interpolator
-    std::vector<float> decimatorReversed_;
-    std::vector<float> polyphase_;       // [D][kHistory]
+    n60::NothrowArray<double> decimator_;      // unity DC gain
+    n60::NothrowArray<double> interpolator_;   // DC gain D
+    n60::NothrowArray<double> chain_;          // decimator * interpolator
+    n60::NothrowArray<float> decimatorReversed_;
+    n60::NothrowArray<float> polyphase_;       // [D][kHistory]
+    n60::NothrowArray<double> headScratch_;    // headLength_ doubles; control thread only, single caller (makeSet)
 
     std::unique_ptr<LiveEcho> echo_;
-    std::vector<float> cleaned_;         // the reference after the echo stage, maxBlock_
+    n60::NothrowArray<float> cleaned_;         // the reference after the echo stage, maxBlock_
     LiveEcho::Fault pendingFault_ = LiveEcho::Fault::None;
 
     // Control plane.
@@ -91,10 +96,10 @@ private:
     Set active_, previous_;
     bool haveActive_ = false;
     std::uint32_t fadeLeft_ = 0;
-    std::vector<float> history_;
+    n60::NothrowArray<float> history_;
     std::uint32_t lastFrames_ = 0;
     std::uint32_t historyKept_;          // headCapacity_ - 1 samples preserved between chunks
-    std::vector<float> decimated_;       // mirrored ring, 2 * kMaxTaps
+    n60::NothrowArray<float> decimated_;       // mirrored ring, 2 * kMaxTaps
     std::uint32_t decimatedPosition_ = 0;
     std::uint32_t phase_ = 0;
     std::uint32_t sinceOutput_ = 0;

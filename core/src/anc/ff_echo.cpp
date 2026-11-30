@@ -46,7 +46,7 @@ void LiveEcho::Biquad::design(bool highPass, double fc, double fs) noexcept {
 }
 
 LiveEcho::LiveEcho(double sampleRate, std::uint32_t factor, std::uint32_t half, std::uint32_t maxBlock,
-                   const std::vector<float> &decimatorReversed, const std::vector<float> &polyphase)
+                   const n60::NothrowArray<float> &decimatorReversed, const n60::NothrowArray<float> &polyphase) noexcept
     : sampleRate_(sampleRate),
       factor_(factor),
       half_(half),
@@ -57,23 +57,30 @@ LiveEcho::LiveEcho(double sampleRate, std::uint32_t factor, std::uint32_t half, 
       maxFd_(maxBlock / factor + 3),
       decimatorReversed_(decimatorReversed),
       polyphase_(polyphase) {
-    const std::uint32_t keep = kernelLength_ - 1;
-    for (Lane &lane : driveLanes_) lane.buffer.assign(static_cast<std::size_t>(keep) + maxBlock_, 0.0f);
-    rawLane_.buffer.assign(static_cast<std::size_t>(keep) + maxBlock_, 0.0f);
-    cleanLane_.buffer.assign(static_cast<std::size_t>(keep) + maxBlock_, 0.0f);
-    for (auto &ring : ddRing_) ring.assign(2u * kRing, 0.0f);
-    pmRing_.assign(kRing, 0.0f);
-    rawFd_.assign(maxFd_, 0.0f);
-    cleanFd_.assign(maxFd_, 0.0f);
-    fdIndex_.assign(maxFd_, 0);
-    corr_.assign(2u * searchHalf_ + 1u, 0.0);
-    delayLine_.assign(nextPowerOfTwo(factor_ + 2), 0.0f);
-    for (auto &t : model_.taps) t.assign(kMaxTaps, 0.0f);
     const double fd = sampleRate_ / factor_;
     for (Band &band : bands_) {
         band.high.design(true, 31.5, fd);
         band.low.design(false, 125.0, fd);
     }
+}
+
+bool LiveEcho::init() noexcept {
+    const std::uint32_t keep = kernelLength_ - 1;
+    for (Lane &lane : driveLanes_) {
+        if (!lane.buffer.assign(static_cast<std::size_t>(keep) + maxBlock_, 0.0f)) return false;
+    }
+    const std::size_t laneSize = static_cast<std::size_t>(keep) + maxBlock_;
+    if (!rawLane_.buffer.assign(laneSize, 0.0f) || !cleanLane_.buffer.assign(laneSize, 0.0f)) return false;
+    for (auto &ring : ddRing_) {
+        if (!ring.assign(2u * kRing, 0.0f)) return false;
+    }
+    if (!pmRing_.assign(kRing, 0.0f) || !rawFd_.assign(maxFd_, 0.0f) || !cleanFd_.assign(maxFd_, 0.0f)
+        || !fdIndex_.assign(maxFd_, 0) || !corr_.assign(2u * searchHalf_ + 1u, 0.0)
+        || !delayLine_.assign(nextPowerOfTwo(factor_ + 2), 0.0f)) return false;
+    for (auto &t : model_.taps) {
+        if (!t.assign(kMaxTaps, 0.0f)) return false;
+    }
+    return true;
 }
 
 // Control thread ---------------------------------------------------------------------------------
@@ -97,7 +104,7 @@ bool LiveEcho::setModel(const N60FeedForwardLiveEcho *echo) noexcept {
         for (int c = 0; c < 2; ++c) {
             back.count[c] = echo->tapCount[c];
             back.bulk[c] = echo->bulkDelay[c];
-            if (back.taps[c].size() != kMaxTaps) back.taps[c].assign(kMaxTaps, 0.0f);
+            if (back.taps[c].size() != kMaxTaps && !back.taps[c].assign(kMaxTaps, 0.0f)) return false;
             for (std::uint32_t i = 0; i < echo->tapCount[c]; ++i)
                 back.taps[c][i] = echo->taps[c][echo->tapCount[c] - 1 - i];   // reversed for the dot
         }
@@ -128,7 +135,7 @@ float LiveEcho::dot(const float *a, const float *b, std::uint32_t count) noexcep
     return sum;
 }
 
-float LiveEcho::windowDot(const std::vector<float> &taps, const float *ring, std::int64_t end,
+float LiveEcho::windowDot(const n60::NothrowArray<float> &taps, const float *ring, std::int64_t end,
                           std::uint32_t count) const noexcept {
     if (count == 0) return 0.0f;
     const std::int64_t start = end - static_cast<std::int64_t>(count) + 1;
@@ -318,7 +325,7 @@ LiveEcho::Fault LiveEcho::pushDrive(const float *left, const float *right, std::
     return fault;
 }
 
-float LiveEcho::refinedLag(const std::vector<double> &corr, std::uint32_t peak) const noexcept {
+float LiveEcho::refinedLag(const n60::NothrowArray<double> &corr, std::uint32_t peak) const noexcept {
     // The cross-correlation is band-limited to fd / 2, so a windowed sinc interpolates it between the
     // fd samples; a parabola through the three best grid points then removes the grid step.
     constexpr int kReach = 8;

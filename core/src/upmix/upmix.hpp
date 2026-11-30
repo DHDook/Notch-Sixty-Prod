@@ -19,7 +19,7 @@
 #include <cstdint>
 
 #include "n60/upmix.h"
-#include "../nothrow_array.hpp"
+#include "n60/nothrow_array.hpp"
 #include "../platform/rt.hpp"
 
 namespace n60::upmix {

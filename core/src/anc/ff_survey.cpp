@@ -35,24 +35,27 @@ std::uint32_t segmentLength(const N60FeedForwardSurveyConfig &config) {
 
 namespace n60::anc {
 
-FeedForwardSurvey::FeedForwardSurvey(const N60FeedForwardSurveyConfig &config)
+FeedForwardSurvey::FeedForwardSurvey(const N60FeedForwardSurveyConfig &config) noexcept
     : decimatedRate_(decimatedRateFor(config.sampleRate)),
       bandCount_(config.bandCount),
       length_(segmentLength(config)),
       hop_(segmentLength(config) / 2),
-      window_(segmentLength(config)),
       referenceDecimator_(config.sampleRate),
-      errorDecimator_(config.sampleRate),
-      reference_(segmentLength(config)),
-      error_(segmentLength(config)) {
+      errorDecimator_(config.sampleRate) {
     for (std::uint32_t k = 0; k < bandCount_; ++k) {
         const double w = 2.0 * kPi * config.bandHz[k] / decimatedRate_;
         stepRe_[k] = std::cos(w);
         stepIm_[k] = -std::sin(w);
     }
+}
+
+bool FeedForwardSurvey::init() noexcept {
+    if (!window_.allocate(length_) || !reference_.allocate(length_) || !error_.allocate(length_)
+        || !referenceDecimator_.init() || !errorDecimator_.init()) return false;
     for (std::uint32_t n = 0; n < length_; ++n) {
         window_[n] = 0.5 - 0.5 * std::cos(2.0 * kPi * n / length_);
     }
+    return true;
 }
 
 void FeedForwardSurvey::process(const float *reference, const float *error,
@@ -194,7 +197,9 @@ bool N60FeedForwardSurveyConfigIsValid(const N60FeedForwardSurveyConfig *config)
 
 N60FeedForwardSurvey *N60FeedForwardSurveyCreate(const N60FeedForwardSurveyConfig *config) {
     if (!N60FeedForwardSurveyConfigIsValid(config)) return nullptr;
-    return new (std::nothrow) N60FeedForwardSurvey{n60::anc::FeedForwardSurvey(*config)};
+    auto *s = new (std::nothrow) N60FeedForwardSurvey{n60::anc::FeedForwardSurvey(*config)};
+    if (s != nullptr && !s->core.init()) { delete s; return nullptr; }
+    return s;
 }
 
 void N60FeedForwardSurveyDestroy(N60FeedForwardSurvey *survey) { delete survey; }

@@ -85,7 +85,7 @@ double Biquad::run(double x) noexcept {
 
 // FeedForwardShadow ----------------------------------------------------------
 
-FeedForwardShadow::FeedForwardShadow(const N60FeedForwardShadowConfig &config)
+FeedForwardShadow::FeedForwardShadow(const N60FeedForwardShadowConfig &config) noexcept
     : decimatedRate_(decimatedRateFor(config.sampleRate)),
       taps_(config.taps),
       blockFrames_(config.blockFrames),
@@ -95,7 +95,6 @@ FeedForwardShadow::FeedForwardShadow(const N60FeedForwardShadowConfig &config)
       errorDecimator_(config.sampleRate),
       cores_{BlockFxlms(coreConfig(config, decimatedRate_)),
              BlockFxlms(coreConfig(config, decimatedRate_))},
-      referenceLine_(kLine),
       driveRate_(config.driveSampleRate) {
     commonMode_ = config.bassMode == N60_FF_BASS_COMMON_MODE;
     const double low = config.bandLowHz / decimatedRate_;
@@ -109,24 +108,34 @@ FeedForwardShadow::FeedForwardShadow(const N60FeedForwardShadowConfig &config)
         predictedBand_ = referenceBand_;
         beforeBand_ = referenceBand_;
         lead_ = static_cast<std::uint32_t>(std::ceil(0.010 * decimatedRate_));
-        for (std::uint32_t c = 0; c < kChannels; ++c) {
-            driveDecimator_.emplace_back(driveRate_);
-            driveHistory_[c].assign(kDriveHistory, 0.0);
-            driveLine_[c].assign(kDriveLine, 0.0);
-            echo_[c].reserve(N60_FF_SHADOW_MAX_BULK_DELAY);
-        }
-        echoLine_.assign(kLine, 0.0);
-        predictedBandLine_.assign(kLine, 0.0);
-        correlation_.assign(2 * kMaxLag + 1, 0.0);
+        for (std::uint32_t c = 0; c < kChannels; ++c) driveDecimator_[c].emplace(driveRate_);
         if (lead_ > kMaxLag) lead_ = kMaxLag; // fd < 8 kHz keeps this at 80; never index past the buffer
     }
-    for (std::uint32_t c = 0; c < kChannels; ++c) {
-        // Reserve the largest path so setPath never allocates.
-        path_[c].reserve(N60_FXLMS_MAX_PATH_TAPS);
-        path_[c].assign(1, 1.0);
-        seed_[c].assign(taps_, 0.0f);
-        outputLine_[c].assign(kLine, 0.0);
+}
+
+bool FeedForwardShadow::init() noexcept {
+    if (!referenceDecimator_.init() || !errorDecimator_.init()) return false;
+    for (auto &core : cores_) {
+        if (!core.init()) return false;
     }
+    if (driveRate_ > 0) {
+        for (std::uint32_t c = 0; c < kChannels; ++c) {
+            if (!driveDecimator_[c]->init() || !driveHistory_[c].assign(kDriveHistory, 0.0)
+                || !driveLine_[c].assign(kDriveLine, 0.0)
+                || !echo_[c].allocate(N60_FF_SHADOW_MAX_BULK_DELAY)) return false;
+        }
+        if (!echoLine_.assign(kLine, 0.0) || !predictedBandLine_.assign(kLine, 0.0)
+            || !correlation_.assign(2 * kMaxLag + 1, 0.0)) return false;
+    }
+    if (!referenceLine_.assign(kLine, 0.0)) return false;
+    for (std::uint32_t c = 0; c < kChannels; ++c) {
+        // Size the largest path so setPath never allocates.
+        if (!path_[c].allocate(N60_FXLMS_MAX_PATH_TAPS) || !seed_[c].assign(taps_, 0.0f)
+            || !outputLine_[c].assign(kLine, 0.0)) return false;
+        path_[c][0] = 1.0;
+        pathCount_[c] = 1;
+    }
+    return true;
 }
 
 bool FeedForwardShadow::setPath(std::uint32_t channel, std::uint32_t bulkDelay,
@@ -138,7 +147,8 @@ bool FeedForwardShadow::setPath(std::uint32_t channel, std::uint32_t bulkDelay,
         if (!is_finite_value(taps[k])) return false;
     }
     if (!cores_[channel].setPath(taps, count)) return false;
-    path_[channel].assign(taps, taps + count);
+    std::copy(taps, taps + count, path_[channel].begin());
+    pathCount_[channel] = count;
     delay_[channel] = bulkDelay;
     restartFilters();
     return true;
@@ -192,7 +202,7 @@ void FeedForwardShadow::adapt(double reference, double error) noexcept {
         if (ok) {
             for (std::uint32_t c = 0; c < kChannels; ++c) {
                 const auto &l = echo_[c];
-                for (std::uint32_t j = 0; j < l.size(); ++j) {
+                for (std::uint32_t j = 0; j < echoCount_[c]; ++j) {
                     predicted += l[j] * driveLine_[c][(echoPosition_ - echoDelay_[c] - j)
                                                       & (kDriveLine - 1)];
                 }
@@ -218,7 +228,7 @@ void FeedForwardShadow::adapt(double reference, double error) noexcept {
             double removed = 0;
             for (std::uint32_t c = 0; c < kChannels; ++c) {
                 const auto &s = path_[c];
-                for (std::uint32_t j = 0; j < s.size(); ++j) {
+                for (std::uint32_t j = 0; j < pathCount_[c]; ++j) {
                     removed += s[j] * driveLine_[c][(echoPosition_ - back - delay_[c] - j)
                                                     & (kDriveLine - 1)];
                 }
@@ -252,7 +262,7 @@ void FeedForwardShadow::adapt(double reference, double error) noexcept {
         outputLine_[c][position_] = acc;
         const auto &s = path_[c];
         const std::uint32_t start = position_ - delay_[c];
-        for (std::uint32_t j = 0; j < s.size(); ++j) {
+        for (std::uint32_t j = 0; j < pathCount_[c]; ++j) {
             virtualError += s[j] * outputLine_[c][(start - j) & kMask];
         }
     }
@@ -339,7 +349,8 @@ bool FeedForwardShadow::setEcho(std::uint32_t channel, std::uint32_t bulkDelay, 
     for (std::uint32_t k = 0; k < count; ++k) {
         if (!is_finite_value(taps[k])) return false;
     }
-    echo_[channel].assign(taps, taps + count);  // within the reserved capacity
+    std::copy(taps, taps + count, echo_[channel].begin());  // within the sized capacity
+    echoCount_[channel] = count;
     echoDelay_[channel] = bulkDelay;
     echoSet_ = true;
     restartFilters();
@@ -356,7 +367,7 @@ void FeedForwardShadow::pushDrive(const float *left, const float *right,
         double out[kChannels] = {0, 0};
         bool emitted = false;
         for (std::uint32_t c = 0; c < kChannels; ++c) {
-            emitted = driveDecimator_[c].push(in[c], out[c]);
+            emitted = driveDecimator_[c]->push(in[c], out[c]);
         }
         if (emitted) {
             const auto slot = static_cast<std::uint32_t>(driveDecimated_ & (kDriveHistory - 1));
@@ -380,7 +391,9 @@ bool FeedForwardShadow::setDriveTiming(std::uint64_t micFrame, double driveFrame
 
 void FeedForwardShadow::restartDrive(std::uint64_t nextDriveFrame) noexcept {
     if (driveRate_ <= 0) return;
-    for (auto &d : driveDecimator_) d.reset();
+    for (auto &d : driveDecimator_) {
+        if (d) d->reset();
+    }
     for (auto &h : driveHistory_) std::fill(h.begin(), h.end(), 0.0);
     driveDecimated_ = 0;
     driveFrames_ = nextDriveFrame;
@@ -415,13 +428,13 @@ double FeedForwardShadow::driveAt(std::uint32_t channel, std::int64_t sample) co
 bool FeedForwardShadow::prepareDrive() noexcept {
     for (std::uint32_t c = 0; c < kChannels; ++c) driveLine_[c][echoPosition_] = 0.0;
     if (!timingValid_ || driveDecimated_ < 4) return false;
-    const double factor = driveDecimator_[0].factor();
+    const double factor = driveDecimator_[0]->factor();
     const double centre = static_cast<double>(referenceCentre_)
                           + static_cast<double>(lead_) * referenceDecimator_.factor();
     const double frame = timingDriveFrame_
                          + (centre - static_cast<double>(timingMicFrame_)) * timingRatio_;
     const double index = (frame - static_cast<double>(driveBaseFrame_) - (factor - 1.0)
-                          + static_cast<double>(driveDecimator_[0].delayFrames())) / factor;
+                          + static_cast<double>(driveDecimator_[0]->delayFrames())) / factor;
     const double base = std::floor(index);
     if (!is_finite_value(index) || base < 1.0) { ++driveStarved_; return false; }
     const auto i0 = static_cast<std::int64_t>(base);
@@ -575,7 +588,9 @@ bool N60FeedForwardShadowConfigIsValid(const N60FeedForwardShadowConfig *config)
 
 N60FeedForwardShadow *N60FeedForwardShadowCreate(const N60FeedForwardShadowConfig *config) {
     if (!N60FeedForwardShadowConfigIsValid(config)) return nullptr;
-    return new (std::nothrow) N60FeedForwardShadow{n60::anc::FeedForwardShadow(*config)};
+    auto *s = new (std::nothrow) N60FeedForwardShadow{n60::anc::FeedForwardShadow(*config)};
+    if (s != nullptr && !s->core.init()) { delete s; return nullptr; }
+    return s;
 }
 
 void N60FeedForwardShadowDestroy(N60FeedForwardShadow *shadow) { delete shadow; }
