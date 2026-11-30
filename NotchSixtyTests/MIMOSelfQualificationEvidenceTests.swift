@@ -74,7 +74,7 @@ final class MIMOSelfQualificationEvidenceTests: XCTestCase {
             policy: .launchArgumentOnly,
             arguments: [
                 FeatureFlags.launchArgument,
-                FeatureFlag.mimoTreatment.id + (on ? ",\(FeatureFlag.selfQualification.id)" : ""),
+                FeatureFlag.mimoTreatment.id + (on ? ",\(FeatureFlag.selfQualification.id)" : ",-\(FeatureFlag.selfQualification.id)"),
             ])
     }
 

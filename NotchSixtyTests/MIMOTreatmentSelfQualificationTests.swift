@@ -14,7 +14,7 @@ final class MIMOTreatmentSelfQualificationTests: XCTestCase {
             policy: .launchArgumentOnly,
             arguments: [
                 FeatureFlags.launchArgument,
-                FeatureFlag.mimoTreatment.id + (selfQualification ? ",\(FeatureFlag.selfQualification.id)" : ""),
+                FeatureFlag.mimoTreatment.id + (selfQualification ? ",\(FeatureFlag.selfQualification.id)" : ",-\(FeatureFlag.selfQualification.id)"),
             ])
     }
 
@@ -228,7 +228,7 @@ final class MIMOTreatmentSelfQualificationTests: XCTestCase {
         let r = issue(t, design, evidence(rate: 48_000), rate: 48_000)
         XCTAssertEqual(r, .failure(.hardwareAcceptanceRequired))
         XCTAssertNil(t.permit)
-        XCTAssertFalse(FeatureFlag.selfQualification.resolvedDefault)
+        XCTAssertTrue(FeatureFlag.selfQualification.resolvedDefault, "graduated: available, never armed")
         XCTAssertTrue(FeatureFlag.all.contains(.selfQualification))
         // A class qualification still wins before self-qualification is even considered.
         let key = MIMOGraphTreatment.classKey(stage: design)
