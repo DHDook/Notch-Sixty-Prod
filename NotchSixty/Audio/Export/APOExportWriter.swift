@@ -90,18 +90,7 @@ enum APOExportWriter {
             }
             // Same-shape check: every other input path must be a scaled copy of the reference path.
             let href = set.impulses[reference][o]
-            let refEnergy = href.reduce(0.0) { $0 + Double($1) * Double($1) }
-            var weights: [(Int, Double)] = [(reference, 1)]
-            var mismatched: [String] = []
-            for j in feeding.dropFirst() {
-                let h = set.impulses[j][o]
-                var dot = 0.0, energy = 0.0
-                for n in 0..<h.count { dot += Double(h[n]) * Double(href[n]); energy += Double(h[n]) * Double(h[n]) }
-                let k = refEnergy > 0 ? dot / refEnergy : 0
-                var residual = 0.0
-                for n in 0..<h.count { let d = Double(h[n]) - k * Double(href[n]); residual += d * d }
-                if energy > 0, residual / energy > 1e-6 { mismatched.append(inNames[j]) } else { weights.append((j, k)) }
-            }
+            let (weights, mismatched) = scaledCopyWeights(set: set, output: o, feeding: feeding, inputNames: inNames)
             if !mismatched.isEmpty {
                 refusals.append("\(names[o]) receives \(inNames[reference]) and \(mismatched.joined(separator: ", ")) through different filters; Equalizer APO cannot express that. Use the WAV set.")
                 continue
@@ -182,6 +171,27 @@ enum APOExportWriter {
         return Result(
             files: files, parametricChannels: parametric.keys.sorted().map { names[$0] },
             convolutionChannels: convolution.keys.sorted().map { names[$0] }, notes: notes)
+    }
+
+    /// Every input feeding `output` must carry a scaled copy of the first input's path (so one filter plus a weighted sum
+    /// describes it). Returns the weights (first input 1) and the names of inputs whose path is filtered differently.
+    /// Shared by the APO, CamillaDSP and biquad-list writers (E17 S8).
+    static func scaledCopyWeights(set: ExportImpulseSet, output o: Int, feeding: [Int], inputNames: [String]) -> (weights: [(Int, Double)], mismatched: [String]) {
+        guard let reference = feeding.first else { return ([], []) }
+        let href = set.impulses[reference][o]
+        let refEnergy = href.reduce(0.0) { $0 + Double($1) * Double($1) }
+        var weights: [(Int, Double)] = [(reference, 1)]
+        var mismatched: [String] = []
+        for j in feeding.dropFirst() {
+            let h = set.impulses[j][o]
+            var dot = 0.0, energy = 0.0
+            for n in 0..<h.count { dot += Double(h[n]) * Double(href[n]); energy += Double(h[n]) * Double(h[n]) }
+            let k = refEnergy > 0 ? dot / refEnergy : 0
+            var residual = 0.0
+            for n in 0..<h.count { let d = Double(h[n]) - k * Double(href[n]); residual += d * d }
+            if energy > 0, residual / energy > 1e-6 { mismatched.append(inputNames[j]) } else { weights.append((j, k)) }
+        }
+        return (weights, mismatched)
     }
 
     // MARK: Parametric lane model
