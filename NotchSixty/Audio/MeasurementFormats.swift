@@ -110,6 +110,21 @@ enum MeasurementFormats {
         return curve
     }
 
+    /// A sample rate stated in a curve file's comment lines ("Sample rate: 96000", "Fs = 96 kHz"), or nil.
+    static func declaredSampleRate(in comments: [String]) -> Double? {
+        for line in comments {
+            let lower = line.lowercased()
+            guard let range = lower.range(of: "sample rate") ?? lower.range(of: "samplerate")
+                ?? (lower.hasPrefix("fs") ? lower.range(of: "fs") : nil) else { continue }
+            let tail = lower[range.upperBound...].drop { !$0.isNumber }
+            let number = tail.prefix { $0.isNumber || $0 == "." }
+            guard var value = Double(number) else { continue }
+            if tail.dropFirst(number.count).drop(while: { $0 == " " }).hasPrefix("khz") || value < 1_000 { value *= 1_000 }
+            return value
+        }
+        return nil
+    }
+
     static func write(_ curve: MeasurementCurve, format: MeasurementTextFormat, title: String = "Notch Sixty measurement") -> String {
         var out = ""
         switch format {
@@ -204,16 +219,21 @@ enum MeasurementFormats {
 }
 
 extension MeasurementLibrary {
-    /// Imports a text curve as a curve-only record (overlays and A/B only).
+    /// Imports a text curve as a curve-only record (overlays and A/B only). A text curve has no sample rate of its own, so the
+    /// rate is `sampleRate` when given, else one the file declares in its comments (for example `Sample rate: 96000`); with
+    /// neither, the import throws so the caller asks (E17 S5, G23). Nothing defaults to 48 kHz.
     func importCurve(
-        _ data: Data, format: MeasurementTextFormat, name: String, sampleRate: Double = 48_000
+        _ data: Data, format: MeasurementTextFormat, name: String, sampleRate: Double? = nil
     ) throws -> (record: MeasurementRecord, issues: [MeasurementParseIssue]) {
         let curve = try MeasurementFormats.parse(data, format: format)
-        let record = MeasurementRecord(
-            name: name, group: "Imported", createdAt: Date(), sampleRate: sampleRate,
+        guard let rate = sampleRate ?? MeasurementFormats.declaredSampleRate(in: curve.comments), rate >= 8_000, rate <= 768_000 else {
+            throw MeasurementLibraryError.needsSampleRate(name)
+        }
+        var record = MeasurementRecord(
+            name: name, group: "Imported", createdAt: Date(), sampleRate: rate,
             response: curve.response(format: format), hasImpulseResponse: false)
-        let stored = record
-        return (try save(stored, impulseResponse: nil), curve.issues)
+        record.responseIsImpedance = format.isImpedance
+        return (try save(record, impulseResponse: nil), curve.issues)
     }
 
     /// Imports a WAV impulse response; the stored response is left for the caller to analyse.
@@ -227,6 +247,13 @@ extension MeasurementLibrary {
         let record = try loadRecord(id: id)
         guard let response = record.response else {
             throw MeasurementLibraryError.incompatible("\(record.name) has no frequency response to export.")
+        }
+        // G22: the stored response is dB SPL or dB re 1 ohm; writing one as the other would put dB values in an ohms column.
+        if format.isImpedance, record.responseIsImpedance != true {
+            throw MeasurementLibraryError.incompatible("\(record.name) is a sound-pressure response, not an impedance, so it cannot be written as ZMA (ohms). Export it as FRD or REW text instead.")
+        }
+        if !format.isImpedance, record.responseIsImpedance == true {
+            throw MeasurementLibraryError.incompatible("\(record.name) is an impedance curve (ohms), so it cannot be written as a sound-pressure FRD or REW file. Export it as ZMA instead.")
         }
         let curve = MeasurementFormats.curve(from: response, format: format)
         return Data(MeasurementFormats.write(curve, format: format, title: record.name).utf8)

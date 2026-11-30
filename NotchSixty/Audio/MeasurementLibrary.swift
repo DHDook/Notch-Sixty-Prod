@@ -25,6 +25,9 @@ struct MeasurementRecord: Codable, Identifiable, Equatable, Sendable {
     var quality: RoomCorrectionMeasurementQuality = RoomCorrectionMeasurementQuality()
     /// Stored with the record so overlays and A/B work without recomputing and for curve-only records.
     var response: RoomCorrectionFrequencyResponse?
+    /// E17 S5 (G22): true when `response` is a dB re 1 ohm impedance (a ZMA import), false for dB SPL, nil when the record
+    /// predates this field (treated as SPL, so a ZMA export refuses it).
+    var responseIsImpedance: Bool?
     var hasImpulseResponse: Bool = true
     var hasRawCapture: Bool = false
 }
@@ -37,6 +40,7 @@ enum MeasurementLibraryError: Error, Equatable, LocalizedError {
     case notFound(UUID)
     case tooManyOverlays(limit: Int)
     case incompatible(String)
+    case needsSampleRate(String)
 
     var errorDescription: String? {
         switch self {
@@ -47,6 +51,7 @@ enum MeasurementLibraryError: Error, Equatable, LocalizedError {
         case .notFound(let id): "No measurement \(id.uuidString) in the library."
         case .tooManyOverlays(let limit): "At most \(limit) overlays can be shown at once."
         case .incompatible(let why): why
+        case .needsSampleRate(let name): "\(name) does not say what sample rate its curve was measured at; choose one."
         }
     }
 }

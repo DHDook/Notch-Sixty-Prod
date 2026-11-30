@@ -104,14 +104,34 @@ final class MeasurementLibraryModel: ObservableObject {
                 switch url.pathExtension.lowercased() {
                 case "wav": _ = try library.importImpulseWAV(data, name: name)
                 case "frd", "zma":
-                    let result = try library.importCurve(data, format: url.pathExtension.lowercased() == "zma" ? .zma : .frd, name: name)
+                    let result = try importCurveAskingForRate(data, format: url.pathExtension.lowercased() == "zma" ? .zma : .frd, name: name)
                     notes += result.issues.map { "\(name) \($0.description)" }
                 default:
-                    let result = try library.importCurve(data, format: .rew, name: name)
+                    let result = try importCurveAskingForRate(data, format: .rew, name: name)
                     notes += result.issues.map { "\(name) \($0.description)" }
                 }
             }
             message = notes.isEmpty ? "Imported \(panel.urls.count) file(s)." : notes.prefix(5).joined(separator: "\n")
+        }
+    }
+
+    /// E17 S5 (G23): a text curve carries no sample rate, so when the file does not declare one the user picks it.
+    private func importCurveAskingForRate(_ data: Data, format: MeasurementTextFormat, name: String) throws
+        -> (record: MeasurementRecord, issues: [MeasurementParseIssue]) {
+        do { return try library.importCurve(data, format: format, name: name) }
+        catch MeasurementLibraryError.needsSampleRate {
+            let alert = NSAlert()
+            alert.messageText = "Sample rate for \(name)"
+            alert.informativeText = "This file does not state the rate it was measured at. Choose it so overlays and A/B line up."
+            let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 160, height: 26))
+            let rates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]
+            for rate in rates { popup.addItem(withTitle: String(format: "%g kHz", rate / 1000)) }
+            popup.selectItem(at: 1)
+            alert.accessoryView = popup
+            alert.addButton(withTitle: "Import")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { throw CancellationError() }
+            return try library.importCurve(data, format: format, name: name, sampleRate: rates[popup.indexOfSelectedItem])
         }
     }
 
@@ -132,6 +152,7 @@ final class MeasurementLibraryModel: ObservableObject {
 
     private func perform(_ work: () throws -> Void) {
         do { try work() }
+        catch is CancellationError { message = "Import cancelled." }
         catch { message = error.localizedDescription }
         reload()
     }
