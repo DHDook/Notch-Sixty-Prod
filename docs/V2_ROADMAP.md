@@ -35,7 +35,7 @@ The other epics (V2-9 to V2-11, V2-13 and V2-15 to V2-24) are features left out 
 | ID | Epic | Size | Depends on | Owner decision needed before planning |
 | --- | --- | --- | --- | --- |
 | V2-1 | Optional virtual audio driver add-on | Large | v1 | Yes: changes `AGENTS.md` sections 2 and 6 (drivers), and the App Store question |
-| V2-2 | Input and preamp mode | Medium | v1 | No |
+| V2-2 | Input and preamp mode (also where explicit upsampling would live: E17 S9 closed, the tap sees post-conversion audio) | Medium | v1 | No |
 | V2-3 | Network endpoint | Medium to large | V2-2 | Yes for anything needing certification |
 | V2-4 | iPhone and iPad companion | Large | E16 local API | No (already agreed as post-v1) |
 | V2-5 | Moved to v3 as V3-2 (owner, 17 Nov 2026) | | | |
