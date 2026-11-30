@@ -12,12 +12,32 @@ struct OutputStreamFormat: Equatable, Sendable {
     var bitsPerChannel: Int
     var isSignedInteger: Bool
     var isFloat: Bool
+    /// The stream's physical sample rate in Hz (0 when unknown).
+    var sampleRate: Double = 0
 
     /// True when the hardware word is a signed integer of 16 bits or fewer (Q5): the lanes that need dither.
     var needsDither: Bool { isSignedInteger && !isFloat && bitsPerChannel >= 8 && bitsPerChannel <= 16 }
 
     /// "16-bit integer", "24-bit integer" or "32-bit float".
     var label: String { isFloat ? "\(bitsPerChannel)-bit float" : "\(bitsPerChannel)-bit integer" }
+
+    /// "24-bit integer · 96 kHz" (S6: the Outputs row shows the rate with the depth).
+    var detailLabel: String {
+        guard sampleRate > 0 else { return label }
+        let khz = sampleRate / 1000
+        let text = khz == khz.rounded() ? String(format: "%.0f", khz) : String(format: "%.1f", khz)
+        return "\(label) · \(text) kHz"
+    }
+}
+
+/// E17 S6 (G20): one physical device inside an output route, and the graph lanes it carries. A single-device route has one
+/// member at offset 0; a multi-device route (the aggregate) lists the devices in the aggregate's channel order.
+struct OutputDitherMember: Equatable, Sendable {
+    var deviceID: AudioDeviceID
+    /// First graph lane (flattened aggregate channel) that belongs to this device.
+    var laneOffset: Int
+    /// Number of output channels the device contributes.
+    var channelCount: Int
 }
 
 /// One DITHER stage to publish: the bit depth and the output lanes it covers.
@@ -34,19 +54,54 @@ enum OutputDitherPolicy {
     /// that `needsDither`. Lanes beyond 64 and channels no stream covers are left alone. Sorted by bit depth.
     static func groups(formats: [OutputStreamFormat], laneCount: Int) -> [OutputDitherGroup] {
         var byBits: [Int: UInt64] = [:]
+        accumulate(formats: formats, laneOffset: 0, deviceChannels: laneCount, laneCount: laneCount, into: &byBits)
+        return sorted(byBits)
+    }
+
+    /// The stages for a route over several physical devices (E17 S6, G20). Each device's stream formats are mapped to its own
+    /// lanes (`laneOffset` plus the device channel), so a 16-bit device in the aggregate dithers only its lanes.
+    static func groups(devices: [(member: OutputDitherMember, formats: [OutputStreamFormat])], laneCount: Int) -> [OutputDitherGroup] {
+        var byBits: [Int: UInt64] = [:]
+        for device in devices {
+            accumulate(formats: device.formats, laneOffset: device.member.laneOffset, deviceChannels: device.member.channelCount,
+                       laneCount: laneCount, into: &byBits)
+        }
+        return sorted(byBits)
+    }
+
+    /// The members of a route: the plan's ordered devices with their lane offsets (the flattening `OutputDeviceProfile` uses).
+    /// A UID with no listed device ends the list (its lanes and every later one get no dither, never a wrong one).
+    static func members(orderedDeviceUIDs: [String], devices: [AudioOutputDevice]) -> [OutputDitherMember] {
+        var offset = 0
+        var members: [OutputDitherMember] = []
+        for uid in orderedDeviceUIDs {
+            guard let device = devices.first(where: { $0.uid == uid }) else { break }
+            members.append(OutputDitherMember(deviceID: device.deviceID, laneOffset: offset, channelCount: Int(device.outputChannelCount)))
+            offset += Int(device.outputChannelCount)
+        }
+        return members
+    }
+
+    private static func accumulate(
+        formats: [OutputStreamFormat], laneOffset: Int, deviceChannels: Int, laneCount: Int, into byBits: inout [Int: UInt64]
+    ) {
         for format in formats where format.needsDither {
-            for channel in format.firstChannel..<(format.firstChannel + format.channelCount) where channel >= 0 && channel < min(laneCount, 64) {
-                byBits[format.bitsPerChannel, default: 0] |= UInt64(1) << UInt64(channel)
+            for channel in format.firstChannel..<(format.firstChannel + format.channelCount) where channel >= 0 && channel < deviceChannels {
+                let lane = laneOffset + channel
+                if lane < min(laneCount, 64) { byBits[format.bitsPerChannel, default: 0] |= UInt64(1) << UInt64(lane) }
             }
         }
-        return byBits.keys.sorted().map { OutputDitherGroup(bits: $0, laneMask: byBits[$0] ?? 0) }
+    }
+
+    private static func sorted(_ byBits: [Int: UInt64]) -> [OutputDitherGroup] {
+        byBits.keys.sorted().map { OutputDitherGroup(bits: $0, laneMask: byBits[$0] ?? 0) }
     }
 
     /// The Outputs row and Diagnostics text, for example "16-bit integer · dither on (TPDF)"; nil when the formats are unknown.
     static func statusText(formats: [OutputStreamFormat], flagOn: Bool) -> String? {
         guard let first = formats.first else { return nil }
-        let distinct = Set(formats.map(\.label))
-        let name = distinct.count == 1 ? first.label : distinct.sorted().joined(separator: ", ")
+        let distinct = Set(formats.map(\.detailLabel))
+        let name = distinct.count == 1 ? first.detailLabel : distinct.sorted().joined(separator: ", ")
         let dithered = formats.contains(where: \.needsDither) && flagOn
         return dithered ? "\(name) · dither on (TPDF)" : name
     }
@@ -74,7 +129,8 @@ enum DevicePhysicalFormatReader {
                 firstChannel: Int(max(start, 1)) - 1, channelCount: Int(asbd.mChannelsPerFrame),
                 bitsPerChannel: Int(asbd.mBitsPerChannel),
                 isSignedInteger: asbd.mFormatFlags & kAudioFormatFlagIsSignedInteger != 0,
-                isFloat: asbd.mFormatFlags & kAudioFormatFlagIsFloat != 0))
+                isFloat: asbd.mFormatFlags & kAudioFormatFlagIsFloat != 0,
+                sampleRate: asbd.mSampleRate))
         }
         return formats
     }
@@ -95,14 +151,14 @@ enum DevicePhysicalFormatReader {
 /// rebuilds the snapshot through `UnifiedGraphHost.setDither` (a faded publish); the transport is not restarted.
 /// Owned by the host (`UnifiedGraphHost.ditherFollower`), so it ends when the host is released.
 final class OutputDitherFollower {
-    private let deviceID: AudioDeviceID
+    private let members: [OutputDitherMember]
     private let laneCount: Int
     private weak var host: UnifiedGraphHost?
     private let queue = DispatchQueue(label: "com.notchsixty.dither-format", qos: .utility)
     private var listened: [(AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
     private let reader: (AudioDeviceID) -> [OutputStreamFormat]
 
-    /// Formats last read (control-plane value for the UI).
+    /// Formats last read, all devices in member order (control-plane value for the UI).
     private(set) var formats: [OutputStreamFormat] = []
 
     /// Starts following when `e17.dither` is on. Returns the follower, or nil when the flag is off.
@@ -112,17 +168,44 @@ final class OutputDitherFollower {
         enabled: Bool = FeatureFlags.isEnabledProcessWide(.autoDither),
         reader: @escaping (AudioDeviceID) -> [OutputStreamFormat] = DevicePhysicalFormatReader.readOutputFormats
     ) -> OutputDitherFollower? {
+        attach(to: host, members: [OutputDitherMember(deviceID: device.deviceID, laneOffset: 0, channelCount: laneCount)],
+               laneCount: laneCount, enabled: enabled, reader: reader)
+    }
+
+    /// Follows every device of a route (E17 S6, G20): one device for a plain route, the plan's ordered devices for a
+    /// multi-device aggregate. The device list is read once, off the audio thread.
+    @discardableResult
+    static func attach(
+        to host: UnifiedGraphHost, routePlan: LiveNChannelOutputRoutePlan, selectedOutput: AudioOutputDevice,
+        devices: () -> [AudioOutputDevice] = { (try? CoreAudioOutputDeviceCatalog().outputDevices()) ?? [] },
+        enabled: Bool = FeatureFlags.isEnabledProcessWide(.autoDither),
+        reader: @escaping (AudioDeviceID) -> [OutputStreamFormat] = DevicePhysicalFormatReader.readOutputFormats
+    ) -> OutputDitherFollower? {
         guard enabled else { return nil }
-        let follower = OutputDitherFollower(host: host, deviceID: device.deviceID, laneCount: laneCount, reader: reader)
+        let laneCount = Int(host.outputChannels)
+        guard routePlan.usesMultiplePhysicalDevices else {
+            return attach(to: host, device: selectedOutput, laneCount: laneCount, enabled: enabled, reader: reader)
+        }
+        let members = OutputDitherPolicy.members(orderedDeviceUIDs: routePlan.orderedDeviceUIDs, devices: devices())
+        return attach(to: host, members: members, laneCount: laneCount, enabled: enabled, reader: reader)
+    }
+
+    @discardableResult
+    static func attach(
+        to host: UnifiedGraphHost, members: [OutputDitherMember], laneCount: Int, enabled: Bool,
+        reader: @escaping (AudioDeviceID) -> [OutputStreamFormat]
+    ) -> OutputDitherFollower? {
+        guard enabled else { return nil }
+        let follower = OutputDitherFollower(host: host, members: members, laneCount: laneCount, reader: reader)
         host.ditherFollower = follower
         follower.refresh()
         follower.listen()
         return follower
     }
 
-    init(host: UnifiedGraphHost, deviceID: AudioDeviceID, laneCount: Int, reader: @escaping (AudioDeviceID) -> [OutputStreamFormat]) {
+    init(host: UnifiedGraphHost, members: [OutputDitherMember], laneCount: Int, reader: @escaping (AudioDeviceID) -> [OutputStreamFormat]) {
         self.host = host
-        self.deviceID = deviceID
+        self.members = members
         self.laneCount = laneCount
         self.reader = reader
     }
@@ -131,13 +214,13 @@ final class OutputDitherFollower {
 
     /// Reads the formats and republishes the stages when they differ.
     func refresh() {
-        let read = reader(deviceID)
-        formats = read
-        try? host?.setDither(OutputDitherPolicy.groups(formats: read, laneCount: laneCount))
+        let perDevice = members.map { (member: $0, formats: reader($0.deviceID)) }
+        formats = perDevice.flatMap(\.formats)
+        try? host?.setDither(OutputDitherPolicy.groups(devices: perDevice, laneCount: laneCount))
     }
 
     private func listen() {
-        for stream in DevicePhysicalFormatReader.outputStreams(deviceID: deviceID) {
+        for stream in members.flatMap({ DevicePhysicalFormatReader.outputStreams(deviceID: $0.deviceID) }) {
             var address = AudioObjectPropertyAddress(
                 mSelector: kAudioStreamPropertyPhysicalFormat, mScope: kAudioObjectPropertyScopeGlobal,
                 mElement: kAudioObjectPropertyElementMain)
