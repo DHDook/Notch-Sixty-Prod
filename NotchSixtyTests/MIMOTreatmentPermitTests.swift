@@ -162,10 +162,12 @@ final class MIMOTreatmentPermitTests: XCTestCase {
         return stage
     }
 
-    private func flags() -> FeatureFlags {
-        FeatureFlags(
+    /// `selfQualification: false` switches the graduated third basis off, the flags-off path (`-e19.self-qualification`).
+    private func flags(selfQualification: Bool = true) -> FeatureFlags {
+        let list = selfQualification ? FeatureFlag.mimoTreatment.id : "\(FeatureFlag.mimoTreatment.id),-\(FeatureFlag.selfQualification.id)"
+        return FeatureFlags(
             defaults: UserDefaults(suiteName: "MIMOTreatmentPermitTests.\(UUID().uuidString)") ?? .standard,
-            policy: .launchArgumentOnly, arguments: [FeatureFlags.launchArgument, FeatureFlag.mimoTreatment.id])
+            policy: .launchArgumentOnly, arguments: [FeatureFlags.launchArgument, list])
     }
 
     private func context(video: Bool = false) -> MIMOGraphTreatment.Context {
@@ -189,8 +191,8 @@ final class MIMOTreatmentPermitTests: XCTestCase {
                 audibleArtifactCheckPassed: true)])
     }
 
-    private func controller() throws -> (MIMOGraphTreatment, UnifiedGraphMIMOStage) {
-        let treatment = MIMOGraphTreatment(flags: flags())
+    private func controller(selfQualification: Bool = true) throws -> (MIMOGraphTreatment, UnifiedGraphMIMOStage) {
+        let treatment = MIMOGraphTreatment(flags: flags(selfQualification: selfQualification))
         treatment.publish = { _ in }
         treatment.settle = {}
         let design = try stage()
@@ -247,8 +249,25 @@ final class MIMOTreatmentPermitTests: XCTestCase {
             .verificationFailed([.repeatMeasurementMissing]))
     }
 
-    func testWithoutAcceptanceOrClassQualificationNoPermitIsIssued() throws {
+    /// With the graduated self-qualification flag on, a missing acceptance or class qualification falls to the third
+    /// basis, which refuses without evidence. Either way no permit is issued.
+    func testWithoutAcceptanceOrClassQualificationAndWithoutEvidenceNoPermitIsIssuedFlagOn() throws {
         let (t, design) = try controller()
+        let known = MIMOVideoLatencyInput.known(videoLatencyMode: false)
+        for (acc, reg) in [
+            (nil, MIMOTreatmentQualificationRegistry.production),
+            (acceptance(complete: false), MIMOTreatmentQualificationRegistry.production),
+            (acceptance(sources: 3), MIMOTreatmentQualificationRegistry.production),
+            (nil, qualification(for: design, complete: false)),
+        ] as [(MIMORoomTreatmentHardwareAcceptance?, MIMOTreatmentQualificationRegistry)] {
+            let r = t.issuePermit(context: context(), videoLatency: known, verification: passing(), acceptance: acc, registry: reg)
+            XCTAssertEqual(refusal(r), .selfQualificationRefused([.evidenceMissing]))
+            XCTAssertNil(t.permit)
+        }
+    }
+
+    func testWithoutAcceptanceOrClassQualificationNoPermitIsIssued() throws {
+        let (t, design) = try controller(selfQualification: false)
         let known = MIMOVideoLatencyInput.known(videoLatencyMode: false)
         for (acc, reg) in [
             (nil, MIMOTreatmentQualificationRegistry.production),
