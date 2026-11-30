@@ -584,20 +584,22 @@ extension FeatureFlag {
 
 extension FeatureFlag {
     /// E17 S2: the filter export sheet and its menu entry (WAV convolution set, Equalizer APO; S2b and S3 add crossfeed, binaural
-    /// and miniDSP). Swift only; the engine never reads it. Off: the Export menu is unchanged. Graduates in E17 S5 (with
+    /// and miniDSP). Swift only; the engine never reads it. Off: the Export menu is unchanged. Graduated in E17 S5 (with
     /// `e17.dither`); removed in the flag-cleanup phase.
     static let filterExport = FeatureFlag(
         id: "e17.export",
         title: "Filter export",
-        epic: "E17"
+        epic: "E17",
+        graduated: true
     )
 
     /// E17 S4: dither the output (TPDF, 2^-(bits-1) grid) when the selected device's physical format is a signed integer of
     /// 16 bits or fewer. Swift decides and publishes the DITHER stage; the engine never reads it. Off: no stage, spec
-    /// unchanged. Graduates in E17 S5 (with `e17.export`); removed in the flag-cleanup phase.
+    /// unchanged. Graduated in E17 S5 (with `e17.export`); removed in the flag-cleanup phase.
     static let autoDither = FeatureFlag(
         id: "e17.dither",
         title: "Output dither",
-        epic: "E17"
+        epic: "E17",
+        graduated: true
     )
 }

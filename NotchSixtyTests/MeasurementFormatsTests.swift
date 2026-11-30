@@ -92,12 +92,52 @@ final class MeasurementFormatsTests: XCTestCase {
         XCTAssertThrowsError(try MeasurementFormats.decodeWAV(Data("junk".utf8), name: "c"))
     }
 
+    /// E17 S5 (G22, G23).
+    func testZMAExportRefusesSPLRecordsAndFRDExportRefusesImpedanceRecords() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("n60fmt-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = MeasurementLibrary(root: root)
+        let spl = try library.importCurve(Data(MeasurementFormats.write(curve(), format: .rew).utf8), format: .rew, name: "spl", sampleRate: 48_000)
+        XCTAssertThrowsError(try library.exportCurve(id: spl.record.id, format: .zma)) {
+            XCTAssertTrue(($0 as? LocalizedError)?.errorDescription?.contains("not an impedance") == true)
+        }
+        XCTAssertNoThrow(try library.exportCurve(id: spl.record.id, format: .frd))
+        let ohms = try library.importCurve(Data(MeasurementFormats.write(curve(), format: .zma).utf8), format: .zma, name: "z", sampleRate: 44_100)
+        XCTAssertEqual(ohms.record.responseIsImpedance, true)
+        XCTAssertNoThrow(try library.exportCurve(id: ohms.record.id, format: .zma))
+        XCTAssertThrowsError(try library.exportCurve(id: ohms.record.id, format: .rew))
+        // A record saved before the field existed is treated as SPL.
+        var legacy = spl.record
+        legacy.responseIsImpedance = nil
+        legacy.id = UUID()
+        let saved = try library.save(legacy, impulseResponse: nil)
+        XCTAssertThrowsError(try library.exportCurve(id: saved.id, format: .zma))
+    }
+
+    func testCurveImportUsesTheFilesOwnRateOrAsksAndNeverDefaults() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("n60fmt-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = MeasurementLibrary(root: root)
+        let body = "100\t80\t0\n1000\t82\t0\n10000\t79\t0\n"
+        XCTAssertThrowsError(try library.importCurve(Data(body.utf8), format: .frd, name: "none")) {
+            XCTAssertEqual($0 as? MeasurementLibraryError, .needsSampleRate("none"))
+        }
+        for (comment, expected) in [("* Sample rate: 96000", 96_000.0), ("* Fs = 44.1 kHz", 44_100), ("* samplerate 192 kHz", 192_000)] {
+            let r = try library.importCurve(Data((comment + "\n" + body).utf8), format: .frd, name: comment)
+            XCTAssertEqual(r.record.sampleRate, expected, comment)
+        }
+        let given = try library.importCurve(Data(body.utf8), format: .frd, name: "given", sampleRate: 384_000)
+        XCTAssertEqual(given.record.sampleRate, 384_000)
+    }
+
     func testLibraryImportExportAndSweepWav() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("n60fmt-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let library = MeasurementLibrary(root: root)
         let text = MeasurementFormats.write(curve(), format: .rew)
-        let imported = try library.importCurve(Data(text.utf8), format: .rew, name: "REW curve")
+        let imported = try library.importCurve(Data(text.utf8), format: .rew, name: "REW curve", sampleRate: 96_000)
+        XCTAssertEqual(imported.record.sampleRate, 96_000)
+        XCTAssertEqual(imported.record.responseIsImpedance, false)
         XCTAssertFalse(imported.record.hasImpulseResponse)
         XCTAssertNotNil(imported.record.response)
         let exported = try library.exportCurve(id: imported.record.id, format: .frd)

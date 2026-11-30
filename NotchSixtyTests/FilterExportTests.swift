@@ -235,10 +235,11 @@ final class FilterExportTests: XCTestCase {
         XCTAssertFalse(model.canExport)
     }
 
-    func testFlagIsRegisteredAndDefaultsOff() {
+    func testFlagIsRegisteredAndGraduated() {
         XCTAssertTrue(FeatureFlag.all.contains(.filterExport))
         XCTAssertEqual(FeatureFlag.filterExport.id, "e17.export")
-        XCTAssertFalse(FeatureFlag.filterExport.resolvedDefault)
+        XCTAssertTrue(FeatureFlag.filterExport.graduated)
+        XCTAssertTrue(FeatureFlag.filterExport.resolvedDefault)
     }
 
     // MARK: Screen fit (AGENTS.md section 13)
