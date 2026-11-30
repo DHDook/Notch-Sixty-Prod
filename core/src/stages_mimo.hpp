@@ -29,6 +29,9 @@ n60_status validateMimoParam(const SnapHeader *h, const StageRec &r, uint32_t id
 // Frames of latency the stage adds to each of its lanes (L).
 uint32_t mimoLatency(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING;
 
+// E23 S5a. Realtime thread. True when the stage is armed, tripped, held, leased, or still fading: it must see every block.
+bool mimoIdleBlocked(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING;
+
 // Realtime thread. A rebuild starts: every MIMO stage of `h` is held (its delta fades out in 10 ms and stays muted until
 // the host disarms and re-arms). silentNow: the instance has never been audible, so the delta starts at zero. Returns the
 // number of stages.

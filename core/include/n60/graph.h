@@ -34,7 +34,7 @@ extern "C" {
 #endif
 
 /* Bumped on any incompatible change to a struct or function below. */
-#define N60_GRAPH_ABI_VERSION 52u
+#define N60_GRAPH_ABI_VERSION 53u
 
 typedef struct n60_graph n60_graph; /* opaque */
 
@@ -1313,6 +1313,42 @@ n60_status n60_layout_graph_build(const n60_layout_options *options, n60_layout_
 /* Valid until n60_layout_graph_free. Pass to n60_graph_build or n60_graph_publish, which copy everything. */
 const n60_graph_desc *n60_layout_graph_desc(const n60_layout_graph *graph);
 void n60_layout_graph_free(n60_layout_graph *graph); /* NULL allowed */
+
+/* ABI v53 (E23 S5a). Idle render path. When the host turns the policy on, n60_graph_process stops rendering after the
+ * input has been exact digital zero (every sample +0 or -0; NaN and Inf are not silent) for max(graph tail, 100 ms)
+ * with no blocker, and the last rendered block peaked at or below 2^-24 (or the dither step when a DITHER stage is
+ * present; the dither noise floor is therefore absent while idle: idle output is exact zero, a deliberate choice). Idle blocks write zeros to the output lanes and run only the keep-running stages (meters, input-over
+ * detector, analyser taps and the thermal limiter). The first block with a non-zero input sample renders in full in that same call. Any applied
+ * parameter record, adopted snapshot or rebuild restarts the silence count. A graph that is not idle behaves exactly as before. The
+ * policy defaults to off and is never read by the graph for anything else.
+ * Blockers (idle is refused while any holds): an active generator or probe feed, an authorised ANC injection or capture,
+ * an ANC guard, a MIMO stage that is armed, tripped, leased or still fading, a bound EXTERNAL processor, a stage kind the
+ * idle table has not audited, and a rebuild in progress. */
+#define N60_IDLE_BLOCK_GENERATOR 0x01u
+#define N60_IDLE_BLOCK_ANC 0x02u
+#define N60_IDLE_BLOCK_MIMO 0x04u
+#define N60_IDLE_BLOCK_EXTERNAL 0x08u
+#define N60_IDLE_BLOCK_UNAUDITED 0x10u
+#define N60_IDLE_BLOCK_REBUILD 0x20u
+
+typedef struct n60_idle_status {
+    uint32_t structSize;      /* sizeof(n60_idle_status); set by the caller */
+    uint32_t policy;          /* 1 = idle policy on */
+    uint32_t idle;            /* 1 = idle: entered after a full render, and every block of exact-zero input is skipped until one is not */
+    uint32_t blockers;        /* N60_IDLE_BLOCK_* bits seen at the last silent block */
+    uint32_t tailFrames;      /* graph tail of the live snapshot, frames */
+    uint32_t holdFrames;      /* frames of silence needed before idling: max(tailFrames, 100 ms) */
+    uint32_t silentFrames;    /* frames of continuous silence so far (saturating) */
+    uint32_t reserved;
+    uint64_t entries;         /* times the graph entered idle */
+    uint64_t idleBlocks;      /* blocks skipped */
+    uint64_t refusedTail;     /* entries refused because the last block was above the entry bound */
+} n60_idle_status;
+
+/* Control thread. 1 = on, 0 = off (default). Atomic; takes effect at the next block. */
+void n60_graph_set_idle_policy(n60_graph *graph, uint32_t enabled);
+/* Any thread. Fills *out (needs out->structSize >= sizeof(n60_idle_status)). BAD_ARGUMENT otherwise. */
+n60_status n60_graph_get_idle_status(const n60_graph *graph, n60_idle_status *out);
 
 #ifdef __cplusplus
 }

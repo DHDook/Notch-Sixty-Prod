@@ -1,0 +1,47 @@
+// E23 S5a (graph ABI v53): idle render path. Which stage kinds may be skipped when the input is exact digital zero, how
+// long each takes to fall silent (tailFrames), and what forbids idling. Portable, no platform dependence.
+//
+// Allocation: none (all functions are arithmetic over the snapshot and the caller's buffers). Synchronisation: none; the
+// functions run on the realtime thread (idleComputeTails also at snapshot build, on the control thread, before
+// publication). Latency: unchanged. Rates: any (tails are in frames and scale with the snapshot rate). Channels: any.
+// Reset behaviour: none needed. Idle skips whole blocks while every audited stage holds its state, and state that decays
+// is below 2^-24 at entry (design note S5, Q13 as built: see docs/epics/E23.md).
+#ifndef N60_CORE_IDLE_HPP
+#define N60_CORE_IDLE_HPP
+
+#include "snapshot.hpp"
+#include "platform/rt.hpp"
+
+namespace n60 {
+
+constexpr float kIdleEntryPeak = 5.9604645e-8f;  // 2^-24
+constexpr double kIdleMinHoldSeconds = 0.1;
+
+enum class IdleClass : uint8_t {
+    Safe,       // audited: zero in gives zero out, and a settled stage skipped for any time resumes within the tail bound
+    Keep,       // runs on the zero lanes during idle (meters, input-over detector, analyser taps, thermal limiter)
+    Blocker,    // may produce a signal or hold state a skip would break; see idleBlockers
+    Unaudited,  // not yet reviewed: refuses idle (a safe failure)
+};
+
+IdleClass idleClassOf(uint32_t kind) N60_RT_NONBLOCKING;
+
+// Frames after the stage's input becomes exact zero until its output stays below 2^-24 (Q11). From the live parameter
+// targets, so it can be called again after a record is applied. 0 for memoryless stages.
+uint32_t idleStageTail(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING;
+
+// Sets every StageRec::tailFrames, SnapHeader::idleTailFrames and SnapHeader::idleEntryPeak.
+void idleComputeTails(SnapHeader *h) N60_RT_NONBLOCKING;
+
+// N60_IDLE_BLOCK_* bits for the snapshot's present state (0 = nothing forbids idle).
+uint32_t idleBlockers(const SnapHeader *h) N60_RT_NONBLOCKING;
+
+// True when every sample of the first `channels` input lanes is +0 or -0 (NaN and Inf are not silent).
+bool idleInputSilent(const float *const *in, uint32_t channels, uint32_t frames) N60_RT_NONBLOCKING;
+
+// True when every sample of the first `channels` lanes has |x| <= bound. NaN is not at or below any bound.
+bool idleAtOrBelow(const float *const *lanes, uint32_t channels, uint32_t frames, float bound) N60_RT_NONBLOCKING;
+
+}  // namespace n60
+
+#endif

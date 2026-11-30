@@ -25,6 +25,10 @@ void generatorInit(SnapHeader *h, const StageRec &r);
 // Realtime thread. Runs the stage in place over `frames` frames of the output lanes.
 void runGenerator(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) N60_RT_NONBLOCKING;
 
+// E23 S5a. Realtime thread. True while the stage can put a signal on the lanes: playing, fading, cued, or a probe feed (which
+// is always a blocker: its group words are driven by the host's sweep schedule).
+bool generatorIdleBlocked(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING;
+
 // Pure range and liveness check for one parameter (see validateParam).
 n60_status validateGeneratorParam(const SnapHeader *h, const StageRec &r, uint32_t idx, float value) N60_RT_NONBLOCKING;
 
