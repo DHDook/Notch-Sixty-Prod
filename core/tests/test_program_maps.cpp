@@ -1,6 +1,6 @@
 // E21 S12 part 6: channel router, downmix compiler, linked-dynamics maps and the legacy denoiser setter, now core C++.
 // Behavioural checks with exact expectations (the C harnesses pr38, pr53 and pr59 keep running against the same code).
-#include <math.h>
+#include <cmath>
 #include <cstdio>
 
 #include "n60/channel_router.h"

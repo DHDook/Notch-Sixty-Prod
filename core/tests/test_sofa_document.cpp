@@ -1,8 +1,9 @@
 // E21 S12 part 6: behaviour of the portable SOFA document (validation, indexing, fallbacks, ownership) on synthetic decoded
 // arrays. No HDF5 file is needed: the container decode is the macOS backend; this covers everything after it.
-#include <math.h>
-#include <stdio.h>
-#include <string.h>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
 
 #include <vector>
 
