@@ -15,8 +15,11 @@
 #include <thread>
 #include <vector>
 
-#include <unistd.h>
-#ifdef __linux__
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#elif defined(__linux__)
 #include <sched.h>
 #endif
 
@@ -220,7 +223,7 @@ static void startWatchdog() {
         std::fprintf(stderr, "FAIL test_parallel: no result after %lds (layout '%s', rate %.0f): a worker or the caller is stuck\n",
                      limit, gWhere.load(), gRate.load());
         std::fflush(stderr);
-        _exit(3);
+        std::_Exit(3);
     }).detach();
 }
 
@@ -387,7 +390,7 @@ static void parkingRegression() {
     n60_graph_retire(g);
 }
 
-// G26: run the whole test on a real 2-core budget. Linux only (macOS has no affinity API); N60_PARALLEL_TEST_CPUS=2 pins this
+// G26: run the whole test on a real 2-core budget. Linux and Windows (macOS has no affinity API); N60_PARALLEL_TEST_CPUS=2 pins this
 // process to its first two allowed cores, so three workers plus the render thread contend for two, as on a small CI runner.
 static void limitCpus() {
     const char *env = std::getenv("N60_PARALLEL_TEST_CPUS");
@@ -402,6 +405,22 @@ static void limitCpus() {
             if (CPU_ISSET(c, &all)) { CPU_SET(c, &pick); taken++; }
         }
         if (taken > 0 && sched_setaffinity(0, sizeof pick, &pick) == 0) {
+            std::printf("test_parallel: limited to %d cores\n", taken);
+            return;
+        }
+    }
+    std::fprintf(stderr, "FAIL test_parallel: could not limit to %s cores\n", env);
+    failures++;
+#elif defined(_WIN32)
+    // E21 G3: the same two-core budget through the process affinity mask.
+    const int want = std::atoi(env);
+    DWORD_PTR proc = 0, sys = 0, pick = 0;
+    if (want > 0 && GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys)) {
+        int taken = 0;
+        for (int c = 0; c < (int)(8 * sizeof(DWORD_PTR)) && taken < want; c++) {
+            if (proc & ((DWORD_PTR)1 << c)) { pick |= ((DWORD_PTR)1 << c); taken++; }
+        }
+        if (taken > 0 && SetProcessAffinityMask(GetCurrentProcess(), pick)) {
             std::printf("test_parallel: limited to %d cores\n", taken);
             return;
         }
