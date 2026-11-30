@@ -23,7 +23,7 @@ using std::fmax;
 
 extern "C" {
 
-static N60MixedComplex N60MixedComplexMultiply(N60MixedComplex lhs, N60MixedComplex rhs) {
+N60MixedComplex N60MixedComplexMultiply(N60MixedComplex lhs, N60MixedComplex rhs) {
     N60MixedComplex value = {
         .real = lhs.real * rhs.real - lhs.imag * rhs.imag,
         .imag = lhs.real * rhs.imag + lhs.imag * rhs.real,

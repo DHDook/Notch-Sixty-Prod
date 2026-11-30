@@ -39,6 +39,7 @@ typedef struct {
     double imag;
 } N60MixedComplex;
 
+N60MixedComplex N60MixedComplexMultiply(N60MixedComplex lhs, N60MixedComplex rhs);
 N60MixedComplex N60MixedPhaseSectionResponse(
     N60BiquadCoefficients coefficients,
     double omega
