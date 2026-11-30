@@ -85,6 +85,7 @@ struct ProductionRoomTreatmentHonestyLive: View {
             measuredSpeakers: !controller.rows.isEmpty,
             designed: controller.phase == .designed,
             qualified: controller.permitHeld,
-            refusals: controller.permitRefusals))
+            refusals: controller.permitRefusals,
+            selfQualificationShown: controller.selfQualificationFlow?.isAvailable == true))
     }
 }

@@ -226,12 +226,23 @@ final class MIMORoutedWayCaptureTests: XCTestCase {
             treatment.stage(stage)
         }
         func issueTreatmentPermit(
-            verification: MIMOTreatmentVerificationResult?, acceptance: MIMORoomTreatmentHardwareAcceptance?
+            verification: MIMOTreatmentVerificationResult?, acceptance: MIMORoomTreatmentHardwareAcceptance?,
+            selfQualification: MIMOTreatmentSelfQualificationEvidence? = nil
         ) -> Result<MIMOGraphTreatment.Permit, MIMOTreatmentPermitRefusal> {
             verifications.append(verification)
             return treatment.issuePermit(
                 context: treatmentContext(), videoLatency: .known(videoLatencyMode: false), verification: verification,
-                acceptance: acceptance, routed: true)
+                acceptance: acceptance, selfQualification: selfQualification, routed: true)
+        }
+        func issueTreatmentProbeTicket(
+            evidence: MIMOTreatmentSelfQualificationEvidence
+        ) -> Result<MIMOTreatmentProbeTicket, MIMOTreatmentProbeRefusal> {
+            treatment.issueProbeTicket(context: treatmentContext(), videoLatency: .known(videoLatencyMode: false), evidence: evidence)
+        }
+        func restoreTreatmentPermit(
+            _ record: MIMOTreatmentPersistedPermit, evidence: MIMOTreatmentSelfQualificationEvidence?
+        ) -> MIMOTreatmentPermitRestore {
+            treatment.restorePersistedPermit(record, context: treatmentContext(), videoLatency: .known(videoLatencyMode: false), evidence: evidence)
         }
         func requestTreatmentArm() async throws { try await treatment.requestArm(context: treatmentContext()) }
         func disarmTreatment() { treatment.userDisarm() }

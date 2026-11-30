@@ -131,8 +131,10 @@ extension MIMOGraphTreatment {
     /// The SQ5 result of an ended probe, bound to the fingerprint it was taken on. Nil while the probe is live.
     func probeResult(seats: [MIMOTreatmentProbeEvaluator.SeatResponses], sampleRate: Double) -> MIMOTreatmentProbeResult? {
         guard let session = probeSession, !session.isLive else { return nil }
-        return MIMOTreatmentProbeResult(
+        let result = MIMOTreatmentProbeResult(
             fingerprint: session.ticket.fingerprint,
             failures: MIMOTreatmentProbeEvaluator.evaluate(seats: seats, sampleRate: sampleRate, session: session))
+        lastProbeResult = result
+        return result
     }
 }

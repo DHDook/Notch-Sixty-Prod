@@ -25,8 +25,17 @@ protocol MIMOTreatmentHost: AnyObject {
     /// Stages the design, live when the graph is running (a restage disarms; it never arms).
     func stageTreatment(_ stage: UnifiedGraphMIMOStage, configuration: UnifiedGraphConfiguration) throws
     func issueTreatmentPermit(
-        verification: MIMOTreatmentVerificationResult?, acceptance: MIMORoomTreatmentHardwareAcceptance?
+        verification: MIMOTreatmentVerificationResult?, acceptance: MIMORoomTreatmentHardwareAcceptance?,
+        selfQualification: MIMOTreatmentSelfQualificationEvidence?
     ) -> Result<MIMOGraphTreatment.Permit, MIMOTreatmentPermitRefusal>
+    /// E19 S12c-ui-b: the one-shot ticket for the treated measurement (SQ1 to SQ4 on the evidence). Never arms.
+    func issueTreatmentProbeTicket(
+        evidence: MIMOTreatmentSelfQualificationEvidence
+    ) -> Result<MIMOTreatmentProbeTicket, MIMOTreatmentProbeRefusal>
+    /// E19 S12c-ui-b (D14): re-validates a stored self-qualified permit against the current design and evidence.
+    func restoreTreatmentPermit(
+        _ record: MIMOTreatmentPersistedPermit, evidence: MIMOTreatmentSelfQualificationEvidence?
+    ) -> MIMOTreatmentPermitRestore
     func requestTreatmentArm() async throws
     func disarmTreatment()
     /// E15 S4 (G8): disarms with a named reason so the record does not read as a user bypass (default: a user disarm).
@@ -179,6 +188,15 @@ final class MIMOTreatmentController: ObservableObject {
     private var predictedDecayResult: MIMOTreatmentVerificationResult?
     @Published private(set) var selfQualificationEvidence: MIMOTreatmentSelfQualificationEvidence?
     private var evidenceGeneration = 0
+    /// E19 S12c-ui-b (D14): where a self-qualified permit is kept between launches (nil: not kept), and what happened to the one
+    /// found at load.
+    private let permitStore: MIMOTreatmentPermitStoring?
+    /// E19 S12c-ui-b: the guided self-qualification flow, set by the app after construction (the flow needs this controller).
+    var selfQualificationFlow: MIMOTreatmentSelfQualificationFlow?
+    @Published private(set) var permitRestoreNote: String?
+    /// The design's predicted treated response per designed seat at the low rate, summed over the sources (not upsampled).
+    private var predictedTreatedLowRate: [[Float]] = []
+    private var designedLowRateHz = 0.0
     private var calibrationObservation: AnyCancellable?
 
     init(
@@ -188,8 +206,9 @@ final class MIMOTreatmentController: ObservableObject {
         treated: @escaping () -> [MultichannelCalibrationMeasurement] = { [] },
         wayMeasurer: TreatmentWayMeasuring? = nil,
         limits: MIMOTreatmentRealisationLimits = .standard, taps: Int = MIMOTreatmentRequest.defaultTaps,
-        calibrationChanges: AnyPublisher<Void, Never>? = nil
+        calibrationChanges: AnyPublisher<Void, Never>? = nil, permitStore: MIMOTreatmentPermitStoring? = nil
     ) {
+        self.permitStore = permitStore
         self.wayMeasurer = wayMeasurer
         self.limits = limits
         self.taps = taps
@@ -525,7 +544,7 @@ final class MIMOTreatmentController: ObservableObject {
         try host.stageTreatment(stage, configuration: configuration)
 
         let lanes = plan.speakers.map(\.lane)
-        designRecord = nil  // routed-design evidence is S12c-ui-b
+        designRecord = nil
         selfQualificationEvidence = nil
         designedRoutedSlots = Dictionary(uniqueKeysWithValues: lanes.enumerated().map { ($0.element, $0.offset) })
         routedBaseline = Self.speakerBaseline(plan: plan, rows: rows, seats: seats, sampleRate: rate)
@@ -547,6 +566,8 @@ final class MIMOTreatmentController: ObservableObject {
             throw InputError.plantModel(String(describing: error))
         }
         try await predict(seatPlants: floatPlants, filters: result.filters, seats: seats, rate: rate, feeds: feeds)
+        recordRoutedDesignForSelfQualification(plan: plan, result: result, seats: seats, plants: floatPlants, feeds: feeds, rate: rate)
+        await refreshSelfQualificationEvidence()
     }
 
     /// E19 S10b (G42): the per-speaker baseline of a routed design, the way plants of each included speaker summed at each seat.
@@ -659,19 +680,24 @@ final class MIMOTreatmentController: ObservableObject {
         analysisUpsample = factor
         let sources = filters.sourceCount
         let seatCount = seats.count
-        let (base, predicted) = try await Task.detached(priority: .userInitiated) { () throws -> ([[Float]], [[Float]]) in
+        let (base, predicted, rawPredicted) = try await Task.detached(priority: .userInitiated) { () throws -> ([[Float]], [[Float]], [[Float]]) in
             let (feed, perSource) = try Self.predictedFilters(filters: filters, feeds: feeds, rate: rate)
             var base: [[Float]] = []
             var predicted: [[Float]] = []
+            var raw: [[Float]] = []
             for seat in 0..<seatCount {
                 let lowPlants = try (0..<sources).map { try Self.decimate(seatPlants[$0][seat], rate: rate) }
                 base.append(Self.upsample(try MeasurementCore.predictTreatedIR(plants: lowPlants, filters: feed), by: factor))
-                predicted.append(Self.upsample(try MeasurementCore.predictTreatedIR(plants: lowPlants, filters: perSource), by: factor))
+                let treated = try MeasurementCore.predictTreatedIR(plants: lowPlants, filters: perSource)
+                raw.append(treated)
+                predicted.append(Self.upsample(treated, by: factor))
             }
-            return (base, predicted)
+            return (base, predicted, raw)
         }.value
         baselineLow = base
         predictedLow = predicted
+        predictedTreatedLowRate = rawPredicted
+        designedLowRateHz = filters.lowRateHz
         let verified = MIMOTreatmentVerifier.verify(
             baseline: base, predicted: predicted, measured: nil, spatial: nil, sampleRate: lowRate)
         predictedDecayResult = verified
@@ -714,13 +740,36 @@ final class MIMOTreatmentController: ObservableObject {
         await refreshSelfQualificationEvidence()
     }
 
+    /// G66: what a finished routed design leaves for the evidence. The unit is the speaker (its in-band ways are summed in the plant),
+    /// the budget is the lowest of its ways' budgets (ceiling, trim allowance and way chain, from the planner) and the excursion
+    /// limit is the planner's corner (the highest of the way high-pass and the measured -10 dB point; none means not measured).
+    private func recordRoutedDesignForSelfQualification(
+        plan: MIMORoutedTreatmentPlan, result: MIMOTreatmentDesignResult, seats: [MultichannelCalibrationSeat],
+        plants: [[[Float]]], feeds: [[Float]], rate: Double
+    ) {
+        guard flags.isEnabled(.selfQualification) else { return }
+        let sources = plan.speakers.compactMap { speaker in rows.first { $0.lane == speaker.lane }?.source }
+        guard sources.count == plan.speakers.count else { return }
+        let included = plan.speakers.map(\.included)
+        let filters = result.filters
+        let spatial = try? MIMOTreatmentSelfQualificationEvidenceBuilder.predictedSpatialReport(
+            plants: plants, filters: filters, feeds: feeds, included: included, sources: sources, seats: seats, sampleRate: rate)
+        designRecord = MIMOTreatmentDesignRecord(
+            filters: filters, sources: sources, included: included,
+            headroomBudgetDB: plan.speakers.map { $0.wayBudgetsDB.min() ?? MIMOTreatmentDesignRecord.unboundedBudgetDB },
+            peakGainDB: result.summary.peakGainDB, thermalDB: result.summary.thermalDB,
+            excursionLimitHz: plan.speakers.map { $0.excursionCornerHz > 0 ? $0.excursionCornerHz : nil },
+            supportLowHz: plan.speakers.map(\.supportLowHz), supportHighHz: plan.speakers.map(\.supportHighHz),
+            predictedDecay: predictedDecayResult, predictedSpatial: spatial, routed: true)
+    }
+
     /// Rebuilds the evidence from the current seats and baseline captures and hands it to the permit state, whose digest then
     /// moves if anything the permit binds changed. Called after a design and whenever the seats or captures change (G48).
     /// `probeResult` is never set here: the permit path reads it only from a completed probe (G49).
     func refreshSelfQualificationEvidence() async {
         evidenceGeneration += 1
         let generation = evidenceGeneration
-        guard flags.isEnabled(.selfQualification), isAvailable, designedRoutedSlots.isEmpty, let record = designRecord,
+        guard flags.isEnabled(.selfQualification), isAvailable, let record = designRecord,
               let rate = host.sampleRate, host.treatment.stage != nil else {
             if selfQualificationEvidence != nil || flags.isEnabled(.selfQualification) {
                 selfQualificationEvidence = nil
@@ -729,7 +778,7 @@ final class MIMOTreatmentController: ObservableObject {
             return
         }
         let seats = seatsProvider()
-        let baselines = baselineProvider()
+        let baselines = record.routed ? routedBaseline : baselineProvider()
         let context = host.treatmentContext()
         let actuators = host.treatmentGraphConfiguration()?.ancActuators != nil
         let evidence = await Task.detached(priority: .userInitiated) {
@@ -741,6 +790,48 @@ final class MIMOTreatmentController: ObservableObject {
         guard generation == evidenceGeneration else { return }
         selfQualificationEvidence = evidence
         host.treatment.updateSelfQualificationEvidence(evidence)
+        restoreStoredPermitIfValid()
+    }
+
+    /// D14: after the evidence is rebuilt for a staged design, a stored self-qualified permit is re-validated; if it still
+    /// matches it is held again, otherwise it is dropped and removed from the store. Never arms.
+    private func restoreStoredPermitIfValid() {
+        guard let store = permitStore, !permitHeld, let record = store.load() else { return }
+        switch host.restoreTreatmentPermit(record, evidence: selfQualificationEvidence) {
+        case .restored:
+            permitRestoreNote = "A saved approval for this setup was restored. Treatment stays off until you arm it."
+        case .dropped(let why):
+            store.clear()
+            permitRestoreNote = "A saved approval was removed: \(why)"
+        }
+        refreshReadout()
+    }
+
+    /// The evidence a permit request carries. Its probe result is the engine's own `lastProbeResult` and nothing else (G49): the
+    /// builder never sets one, and a result from another design fails the fingerprint check in `issuePermit`.
+    var permitEvidence: MIMOTreatmentSelfQualificationEvidence? {
+        guard var evidence = selfQualificationEvidence else { return nil }
+        evidence.probeResult = host.treatment.lastProbeResult
+        return evidence
+    }
+
+    /// The reference responses the probe judges the treated measurement against, per seat at the design's low rate: the E24
+    /// baseline summed over the designed sources and the design's predicted treated response. Nil before a design.
+    func probeReference() -> (baseline: [UUID: [Float]], predicted: [UUID: [Float]], lowRateHz: Double)? {
+        guard designedLowRateHz > 0, predictedTreatedLowRate.count == designedSeatIDs.count, let rate = host.sampleRate,
+              let record = designRecord else { return nil }
+        let treated = record.sources.indices.filter { record.included[$0] }.map { record.sources[$0] }
+        let measurements = designedRoutedSlots.isEmpty ? baselineProvider() : routedBaseline
+        var baseline: [UUID: [Float]] = [:], predicted: [UUID: [Float]] = [:]
+        for (index, seat) in designedSeatIDs.enumerated() {
+            let sum = Self.sum(treated.compactMap { source in
+                measurements.last { $0.seatID == seat && $0.source == source }?.channel.impulseResponse
+            })
+            guard !sum.isEmpty, let low = try? Self.decimate(sum, rate: rate) else { return nil }
+            baseline[seat] = low
+            predicted[seat] = predictedTreatedLowRate[index]
+        }
+        return (baseline, predicted, designedLowRateHz)
     }
 
     // MARK: Permit and arming
@@ -777,11 +868,17 @@ final class MIMOTreatmentController: ObservableObject {
                 id: index, name: seatDecays[safe: index]?.name ?? "Seat \(index + 1)",
                 beforeSeconds: Self.median(verification.baselineBands[safe: index]), afterSeconds: Self.median(bands))
         }
-        if case .failure(let refusal) = host.issueTreatmentPermit(verification: verification, acceptance: host.hardwareAcceptance()) {
+        switch host.issueTreatmentPermit(
+            verification: verification, acceptance: host.hardwareAcceptance(),
+            selfQualification: flags.isEnabled(.selfQualification) ? permitEvidence : nil) {
+        case .failure(let refusal):
             switch refusal {
             case .verificationFailed(let failures): permitRefusals = failures.map(\.reason)
             default: permitRefusals = [refusal.reason]
             }
+        case .success:
+            permitRestoreNote = nil
+            if let record = host.treatment.persistedRecord() { permitStore?.save(record) }
         }
         refreshReadout()
     }

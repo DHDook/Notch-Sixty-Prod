@@ -45,10 +45,21 @@ final class MIMOSelfQualificationEvidenceTests: XCTestCase {
             treatment.stage(stage)
         }
         func issueTreatmentPermit(
-            verification: MIMOTreatmentVerificationResult?, acceptance: MIMORoomTreatmentHardwareAcceptance?
+            verification: MIMOTreatmentVerificationResult?, acceptance: MIMORoomTreatmentHardwareAcceptance?,
+            selfQualification: MIMOTreatmentSelfQualificationEvidence? = nil
         ) -> Result<MIMOGraphTreatment.Permit, MIMOTreatmentPermitRefusal> {
             treatment.issuePermit(
-                context: context, videoLatency: video, verification: verification, acceptance: acceptance, registry: registry)
+                context: context, videoLatency: video, verification: verification, acceptance: acceptance, registry: registry, selfQualification: selfQualification)
+        }
+        func issueTreatmentProbeTicket(
+            evidence: MIMOTreatmentSelfQualificationEvidence
+        ) -> Result<MIMOTreatmentProbeTicket, MIMOTreatmentProbeRefusal> {
+            treatment.issueProbeTicket(context: context, videoLatency: video, evidence: evidence, registry: registry)
+        }
+        func restoreTreatmentPermit(
+            _ record: MIMOTreatmentPersistedPermit, evidence: MIMOTreatmentSelfQualificationEvidence?
+        ) -> MIMOTreatmentPermitRestore {
+            treatment.restorePersistedPermit(record, context: context, videoLatency: video, evidence: evidence, registry: registry)
         }
         func requestTreatmentArm() async throws { try await treatment.requestArm(context: context) }
         func disarmTreatment() { treatment.userDisarm() }

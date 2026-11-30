@@ -110,12 +110,17 @@ enum AcousticsStatusModel {
 
     /// What this setup is missing before Room Treatment can be turned on, in plain words. Empty when nothing is.
     static func roomTreatmentMissing(
-        measuredSpeakers: Bool, designed: Bool, qualified: Bool, refusals: [String]
+        measuredSpeakers: Bool, designed: Bool, qualified: Bool, refusals: [String], selfQualificationShown: Bool = false
     ) -> [String] {
         var missing: [String] = []
         if !measuredSpeakers { missing.append("Measure your speakers at each seat.") }
         if !designed { missing.append("Design a treatment and check the preview.") }
-        if !qualified { missing.append("Qualify this setup. Room Treatment can only be turned on for a qualified setup.") }
+        if !qualified {
+            // E19 S12c-ui-b (G32): with the self-qualification card shown, the box points at its steps.
+            missing.append(selfQualificationShown
+                ? "Qualify this setup with the Self-qualification steps below. Room Treatment can only be turned on for a qualified setup."
+                : "Qualify this setup. Room Treatment can only be turned on for a qualified setup.")
+        }
         for reason in refusals where !missing.contains(reason) { missing.append(reason) }
         return missing
     }

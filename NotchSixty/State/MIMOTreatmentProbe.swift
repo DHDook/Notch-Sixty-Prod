@@ -134,14 +134,22 @@ enum MIMOTreatmentProbeEvaluator {
         var control: [Float]
         var predictedTreated: [Float]
         var measuredTreated: [Float]
+        /// E19 S12c-ui-b: when set, all four responses are already decimated to this low rate (the design predicts at the low
+        /// rate, so the prediction is never rebuilt at the device rate). Nil: device-rate responses, decimated here.
+        var lowRateHz: Double?
     }
 
     /// Third-octave levels (dB) of an impulse response over 25 to 160 Hz, from a decimated copy so every rate costs the same.
     /// Each band is the mean power at five frequencies within plus or minus a sixth of an octave of its centre (Goertzel).
-    static func thirdOctaveLevelsDB(_ impulse: [Float], sampleRate: Double) -> [Double]? {
+    static func thirdOctaveLevelsDB(_ impulse: [Float], sampleRate: Double, alreadyLowRate: Bool = false) -> [Double]? {
+        if alreadyLowRate { return levelsDB(lowRateResponse: impulse, rate: sampleRate) }
         guard let low = try? MIMORoomTreatmentCoreDesigner.lowRate(forSampleRate: sampleRate),
               let decimated = try? MIMOTreatmentController.decimate(impulse, rate: sampleRate), !decimated.isEmpty else { return nil }
-        let rate = low.lowRateHz
+        return levelsDB(lowRateResponse: decimated, rate: low.lowRateHz)
+    }
+
+    private static func levelsDB(lowRateResponse decimated: [Float], rate: Double) -> [Double]? {
+        guard !decimated.isEmpty else { return nil }
         let x = decimated.prefix(Int(rate)).map(Double.init)
         var levels: [Double] = []
         for center in MIMOTreatmentProbeLimits.bandCentersHz {
@@ -182,10 +190,12 @@ enum MIMOTreatmentProbeEvaluator {
                   !seat.baseline.isEmpty, !seat.control.isEmpty, !seat.predictedTreated.isEmpty, !seat.measuredTreated.isEmpty else {
                 failures.append(.seatMissing(seat: index)); continue
             }
-            guard let base = thirdOctaveLevelsDB(seat.baseline, sampleRate: sampleRate),
-                  let control = thirdOctaveLevelsDB(seat.control, sampleRate: sampleRate),
-                  let predicted = thirdOctaveLevelsDB(seat.predictedTreated, sampleRate: sampleRate),
-                  let measured = thirdOctaveLevelsDB(seat.measuredTreated, sampleRate: sampleRate) else {
+            let rate = seat.lowRateHz ?? sampleRate
+            let isLow = seat.lowRateHz != nil
+            guard let base = thirdOctaveLevelsDB(seat.baseline, sampleRate: rate, alreadyLowRate: isLow),
+                  let control = thirdOctaveLevelsDB(seat.control, sampleRate: rate, alreadyLowRate: isLow),
+                  let predicted = thirdOctaveLevelsDB(seat.predictedTreated, sampleRate: rate, alreadyLowRate: isLow),
+                  let measured = thirdOctaveLevelsDB(seat.measuredTreated, sampleRate: rate, alreadyLowRate: isLow) else {
                 failures.append(.captureSilent(seat: index)); continue
             }
             for (band, hz) in MIMOTreatmentProbeLimits.bandCentersHz.enumerated() {

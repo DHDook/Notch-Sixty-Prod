@@ -96,6 +96,9 @@ final class MIMOGraphTreatment: ObservableObject {
     private var armedFingerprint: String?
     /// E19 S12b: the probe in progress or last ended (`MIMOGraphTreatment+Probe.swift`). In memory only; never a permit.
     @Published var probeSession: MIMOTreatmentProbeSession?
+    /// E19 S12c-ui-b (G49): the result of the last ended probe, set only by `probeResult(seats:sampleRate:)`. The screen's permit
+    /// request reads the evidence's probe result from here and nowhere else, and a new stage clears it.
+    var lastProbeResult: MIMOTreatmentProbeResult?
     /// True while the current arm is a probe arm: its fingerprint carries the self-qualification binding.
     var armedAsProbe = false
     /// Set by whoever stops programme playback for the measurement (E24 stimulus owner). Nothing sets it in production before S12c.
@@ -185,6 +188,7 @@ final class MIMOGraphTreatment: ObservableObject {
         tapDigest = next.map(Self.tapDigest)
         permit = nil
         selfQualificationEvidenceDigest = ""
+        lastProbeResult = nil
         latchMayBeHeld = true
         probeEnd(.fingerprintChanged)
     }

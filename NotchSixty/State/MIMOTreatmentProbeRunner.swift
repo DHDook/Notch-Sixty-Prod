@@ -130,17 +130,22 @@ final class MIMOTreatmentProbeRunner: ObservableObject {
     }
 
     /// Step 3: judges SQ5 on the ended probe. `baseline` and `predicted` are the design's per-seat responses (summed over the
-    /// sources, at the device rate).
+    /// sources). At the device rate by default; with `referenceLowRateHz` they are at that low rate (the design's own prediction
+    /// rate) and the measured responses are decimated to it here.
     @discardableResult
-    func evaluate(baseline: [UUID: [Float]], predicted: [UUID: [Float]], sampleRate: Double) -> MIMOTreatmentProbeResult? {
+    func evaluate(
+        baseline: [UUID: [Float]], predicted: [UUID: [Float]], sampleRate: Double, referenceLowRateHz: Double? = nil
+    ) -> MIMOTreatmentProbeResult? {
         guard let session = treatment.probeSession else { return nil }
         func summed(_ list: [MultichannelCalibrationMeasurement], _ seat: UUID) -> [Float] {
-            MIMOTreatmentController.sum(list.filter { $0.seatID == seat }.map(\.channel.impulseResponse))
+            let total = MIMOTreatmentController.sum(list.filter { $0.seatID == seat }.map(\.channel.impulseResponse))
+            guard referenceLowRateHz != nil, !total.isEmpty else { return total }
+            return (try? MIMOTreatmentController.decimate(total, rate: sampleRate)) ?? []
         }
         let seats = session.ticket.seatIDs.map {
             MIMOTreatmentProbeEvaluator.SeatResponses(
                 seatID: $0, baseline: baseline[$0] ?? [], control: summed(controlMeasurements, $0),
-                predictedTreated: predicted[$0] ?? [], measuredTreated: summed(treatedMeasurements, $0))
+                predictedTreated: predicted[$0] ?? [], measuredTreated: summed(treatedMeasurements, $0), lowRateHz: referenceLowRateHz)
         }
         latestResult = treatment.probeResult(seats: seats, sampleRate: sampleRate)
         return latestResult

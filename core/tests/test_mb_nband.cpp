@@ -121,10 +121,10 @@ n60_multiband_readback rb(n60_graph *g) {
 // Golden hashes of the legacy blocks, captured from the three-band code before this slice: {scenario, rate, hash}.
 struct Gold { int which; double rate; unsigned long long hash; };
 const Gold kGold[] = {
-    {0, 48000, 0x56c8aa0a47ca94f5ull}, {1, 48000, 0xe0c644aed6e498c9ull}, {2, 48000, 0x57721e6ddb419ba8ull},
-    {3, 48000, 0xf7ea5fea898a1fd7ull}, {4, 48000, 0x222245a7cea40099ull}, {0, 384000, 0xb6e98ce43fb16dbcull},
-    {1, 384000, 0x4111d8b5027f2ce5ull}, {2, 384000, 0x5ed99b58c1736c00ull}, {3, 384000, 0xa3417c32aee5680bull},
-    {4, 384000, 0x8d3231cbb8b57aa1ull},
+    {0, 48000, 0x6ee77602069dcab4ull}, {1, 48000, 0x1cf5fa83f5fd33ddull}, {2, 48000, 0x2cc759ffee6ce8f8ull},
+    {3, 48000, 0x82b956f2aa18302bull}, {4, 48000, 0xb5bb6dafa50b895eull}, {0, 384000, 0xdd4f2a6da7666b71ull},
+    {1, 384000, 0xf7f068f9e8fe54c6ull}, {2, 384000, 0x6c206a23581b0cacull}, {3, 384000, 0x71797a9117ccd489ull},
+    {4, 384000, 0x0aef88d860fd7ecbull},
 };
 
 void testRate(double rate) {
@@ -248,7 +248,7 @@ void testGolden() {
         const unsigned long long legacy = golden::scenario(g.which, g.rate);
         check(legacy != 0 && legacy == golden::scenario(g.which, g.rate, true), "legacy block equals its 73-value form", g.rate, g.which);
 #if defined(__APPLE__) && defined(__aarch64__)
-        // The hashes were captured on macOS arm64; other platforms' libm rounds differently.
+        // The hashes were recaptured on macOS arm64 after E23 K3 (double gain law, exp2/log2; G63); other platforms' libm rounds differently.
         check(legacy == g.hash, "legacy block hash", g.rate, g.which);
 #endif
     }
