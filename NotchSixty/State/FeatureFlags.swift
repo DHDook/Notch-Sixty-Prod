@@ -357,11 +357,13 @@ extension FeatureFlag {
 
     /// E19 S12a to S12c: MIMO room treatment self-qualification (evidence check and the self-qualified permit basis, then
     /// the probe arm and the guided steps). Swift only. Off: today's permit path exactly. Available is never armed: the
-    /// permit never arms, and the arm switch and written authorisation path are unchanged. Graduated by S12c.
+    /// permit never arms, and the arm switch and written authorisation path are unchanged. Graduated by E19 S12c-ui-c (default
+    /// on, available not armed; the flag-cleanup phase after E22 removes it).
     static let selfQualification = FeatureFlag(
         id: "e19.self-qualification",
         title: "MIMO room treatment self-qualification",
-        epic: "E19"
+        epic: "E19",
+        graduated: true
     )
 }
 

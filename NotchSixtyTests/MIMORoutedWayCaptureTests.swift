@@ -380,6 +380,46 @@ final class MIMORoutedWayCaptureTests: XCTestCase {
         XCTAssertFalse(result.failures.contains { if case .decayNotShortened(.predicted, _) = $0 { return true } else { return false } })
     }
 
+    /// E19 S12c-ui-c (G66): a routed design builds self-qualification evidence per speaker (in-band ways summed), with the planner's
+    /// budgets, the predicted decay and spatial report and the `routed` flag, so a routed setup is judged by the same criteria.
+    /// The synthetic rig has two seats and no microphone name, so the criteria that fail are exactly the seat and microphone ones;
+    /// none fails because the evidence is missing a routed field.
+    func testARoutedDesignBuildsPerSpeakerEvidenceThroughTheController() async throws {
+        wayTrimDB = -6
+        modeGain = 0.2
+        let (controller, host, _, _) = try rig()
+        await controller.measureWays()
+        await controller.design()
+        XCTAssertEqual(controller.phase, .designed, "\(controller.phase)")
+        let evidence = try XCTUnwrap(controller.selfQualificationEvidence)
+        XCTAssertTrue(evidence.routed)
+        XCTAssertEqual(evidence.sourceCount, 4, "two mains and two subs, one unit per speaker")
+        XCTAssertEqual(evidence.captures.count, 4 * seats.count)
+        XCTAssertEqual(Set(evidence.captures.map(\.lane)), [0, 1, 2, 3])
+        XCTAssertEqual(evidence.budgets.count, 4)
+        XCTAssertTrue(evidence.budgets.allSatisfy { $0.headroomReserveDB.isFinite })
+        XCTAssertNotNil(evidence.predictedDecay)
+        XCTAssertNotNil(evidence.predictedSpatial)
+        XCTAssertNil(evidence.probeResult, "the builder never sets the probe result (G49)")
+        XCTAssertEqual(host.treatment.selfQualificationEvidenceDigest, evidence.bindingDigest)
+        let stage = try XCTUnwrap(host.treatment.stage)
+        let failures = MIMOTreatmentSelfQualification.evaluate(
+            evidence, decimation: stage.filters.decimation, registry: MIMOTreatmentQualificationRegistry(records: [], engineBaselines: [
+                MIMOTreatmentEngineBaseline(
+                    decimation: stage.filters.decimation, recordedAt: Date(), longRunThermalPassed: true, protectionChainPassed: true,
+                    stopStartPassed: true, unplugReplugPassed: true, sleepWakePassed: true, audibleArtifactCheckPassed: true)]))
+        XCTAssertTrue(failures.contains(.tooFewSeats(included: 2)), "\(failures)")
+        for failure in failures {
+            switch failure {
+            // The synthetic rig has no measured -10 dB point and a loose design, so the excursion and spatial figures may fail on
+            // their values; they must not be missing.
+            case .evidenceMissing, .predictionMissing, .headroomNotBudgeted, .capturesIncomplete, .predictedDecayFailed:
+                XCTFail("a routed design must not fail for missing routed evidence: \(failure)")
+            default: break
+            }
+        }
+    }
+
     /// S11: a designed routed stage arms with a test permit (the production registry issues none before E22) and bypasses.
     func testDesignedRoutedStageArmsOnlyWithATestPermitAndBypasses() async throws {
         wayTrimDB = -6
