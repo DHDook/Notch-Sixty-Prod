@@ -12,6 +12,11 @@ struct ProductionMultichannelCalibrationWorkspace: View {
     @StateObject private var guidedFIR: SpeakerOptimizerGuidedFIRController
     @StateObject private var firVerification: SpeakerOptimizerFIRVerificationController
 
+    /// E12 S18: capture half (Measure tab), design half (Calibrate > Alignment) or the whole page.
+    var mode: CalibrationWorkspaceMode = .full
+    /// Set with `.designOnly`: "Measure now" opens the Measure tab through it.
+    var navigation: ProductionNavigation?
+
     @State private var actionError: String?
     @State private var resetConfirmation = false
     @State private var intelligentTargetPreference:
@@ -21,9 +26,13 @@ struct ProductionMultichannelCalibrationWorkspace: View {
         engine: AudioIOEngine,
         calibration: MultichannelCalibrationController,
         microphone: RoomCorrectionCalibrationController,
-        profiles: ProductProfileController
+        profiles: ProductProfileController,
+        mode: CalibrationWorkspaceMode = .full,
+        navigation: ProductionNavigation? = nil
     ) {
         self.engine = engine
+        self.mode = mode
+        self.navigation = navigation
         _calibration = ObservedObject(wrappedValue: calibration)
         _microphone = ObservedObject(wrappedValue: microphone)
         _profiles = ObservedObject(wrappedValue: profiles)
@@ -84,21 +93,26 @@ struct ProductionMultichannelCalibrationWorkspace: View {
             VStack(alignment: .leading, spacing: DesignSpacing.xl.pt) {
                 header
                 systemCard
-                microphoneCard
-                seatsCard
-                campaignCard
-                speakerOptimizerCard
-                speakerCharacterizationCard
-                speakerOptimizerCommissioningCard
-                SpeakerOptimizerFIRCommissioningCard(
-                    engine: engine,
-                    guided: guidedFIR,
-                    verification: firVerification,
-                    baseline: optimizer.measurementSet,
-                    characterization: characterization.measurementSet,
-                    inputsReady: optimizer.evidenceReport?.optimizerReady == true && characterization.characterizationReady,
-                    otherDeploymentActive: guidedOptimizer.state == .appliedPendingVerification)
-                designCard
+                if mode == .designOnly, let navigation { alignmentOffer(navigation) }
+                if mode.showsCapture {
+                    microphoneCard
+                    seatsCard
+                    campaignCard
+                }
+                if mode.showsDesign {
+                    speakerOptimizerCard
+                    speakerCharacterizationCard
+                    speakerOptimizerCommissioningCard
+                    SpeakerOptimizerFIRCommissioningCard(
+                        engine: engine,
+                        guided: guidedFIR,
+                        verification: firVerification,
+                        baseline: optimizer.measurementSet,
+                        characterization: characterization.measurementSet,
+                        inputsReady: optimizer.evidenceReport?.optimizerReady == true && characterization.characterizationReady,
+                        otherDeploymentActive: guidedOptimizer.state == .appliedPendingVerification)
+                    designCard
+                }
 
                 if let error = actionError
                     ?? verification.lastErrorDescription
@@ -203,6 +217,19 @@ struct ProductionMultichannelCalibrationWorkspace: View {
             }
             Button("Cancel", role: .cancel) {}
         }
+    }
+
+    private func alignmentOffer(_ navigation: ProductionNavigation) -> some View {
+        let done = calibration.completedMeasurementCount
+        let total = calibration.totalMeasurementCount
+        return MeasurementSourceOffer(
+            title: "Measurements for alignment",
+            stored: done > 0 ? "\(done) of \(total) speaker and seat measurements stored." : nil,
+            readiness: calibration.readiness,
+            playbackNotice: calibration.playbackNotice,
+            busy: calibration.state == .measuring || calibration.state == .analyzing,
+            useMeasurements: { calibration.prepareForUse() },
+            measureNow: { navigation.openMeasure(.campaign) })
     }
 
     private var header: some View {

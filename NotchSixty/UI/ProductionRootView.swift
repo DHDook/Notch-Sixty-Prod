@@ -268,6 +268,8 @@ final class ProductionNavigation: ObservableObject {
     /// E12: the System area's tab and the Calibrate tab's section.
     @Published var systemTab: ProductionSystemTab = .overview
     @Published var calibrateSection: ProductionCalibrateSection = .alignment
+    /// E12 S18: which capture the Measure tab shows (`e12.system-pages` on).
+    @Published var measureSection: ProductionMeasureSection = .speakerLab
     /// E12 S12: a Dashboard link to a Meters page; the Meters view takes it once and clears it.
     @Published var requestedMetersPage: ProductionMetersPage?
     /// E12 S29: the "Set Up My System…" menu command asks for the guided setup; the root view takes it once and clears it.
@@ -503,16 +505,51 @@ struct ProductionRootView: View {
                     entryCard: setupEntryCard, projects: product.roomCorrectionProjects)),
             speakers: AnyView(sectionDetail(for: .speakers)),
             room: AnyView(sectionDetail(for: .roomAdvisor)),
-            measure: AnyView(sectionDetail(for: .measurementLab)),
+            measure: AnyView(measureSurface),
             alignment: AnyView(
                 VStack(spacing: 0) {
                     if FeatureFlags().isEnabled(.systemPages) {
                         SpeakerDistancesLevelsTable(engine: engine, profiles: product.profiles)
+                        ProductionMultichannelCalibrationWorkspace(
+                            engine: engine, calibration: product.multichannelCalibration,
+                            microphone: product.calibration, profiles: product.profiles,
+                            mode: .designOnly, navigation: navigation)
+                    } else {
+                        sectionDetail(for: .speakerCalibration)
                     }
-                    sectionDetail(for: .speakerCalibration)
                 }),
-            correction: AnyView(sectionDetail(for: .roomCorrection))
+            correction: AnyView(
+                FeatureFlags().isEnabled(.systemPages)
+                    ? AnyView(
+                        ProductionRoomCorrectionWorkspace(
+                            engine: engine, calibration: product.calibration,
+                            projects: product.roomCorrectionProjects, profiles: product.profiles,
+                            mode: .designOnly, navigation: navigation))
+                    : AnyView(sectionDetail(for: .roomCorrection)))
         )
+    }
+
+    /// E12 S18: with the System pages on, the Measure tab is the one place to capture (speaker lab, listening
+    /// positions, speaker campaign). With them off it is the speaker lab alone.
+    @ViewBuilder
+    private var measureSurface: some View {
+        if FeatureFlags().isEnabled(.systemPages) {
+            ProductionMeasureSurfaceView(
+                navigation: navigation,
+                speakerLab: AnyView(sectionDetail(for: .measurementLab)),
+                positions: AnyView(
+                    ProductionRoomCorrectionWorkspace(
+                        engine: engine, calibration: product.calibration,
+                        projects: product.roomCorrectionProjects, profiles: product.profiles,
+                        mode: .captureOnly)),
+                campaign: AnyView(
+                    ProductionMultichannelCalibrationWorkspace(
+                        engine: engine, calibration: product.multichannelCalibration,
+                        microphone: product.calibration, profiles: product.profiles,
+                        mode: .captureOnly)))
+        } else {
+            sectionDetail(for: .measurementLab)
+        }
     }
 
     @ViewBuilder

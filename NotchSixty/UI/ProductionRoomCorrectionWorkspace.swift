@@ -8,6 +8,11 @@ struct ProductionRoomCorrectionWorkspace: View {
     @ObservedObject var projects: RoomCorrectionProjectController
     @ObservedObject var profiles: ProductProfileController
 
+    /// E12 S18: capture half (Measure tab), design half (Calibrate > Bass and correction) or the whole page.
+    var mode: CalibrationWorkspaceMode = .full
+    /// Set with `.designOnly`: "Measure now" opens the Measure tab through it.
+    var navigation: ProductionNavigation?
+
     @State private var actionError: String?
     @State private var positionName = ""
     @State private var importingMicrophoneCalibration = false
@@ -42,19 +47,22 @@ struct ProductionRoomCorrectionWorkspace: View {
         ProductionPageContainer {
             VStack(alignment: .leading, spacing: DesignSpacing.xl.pt) {
                 header
-                dailyPlaybackCard
-                setupCard
-                measurementCard
+                if mode.showsDesign { dailyPlaybackCard }
+                if mode == .designOnly, let navigation { positionsOffer(navigation) }
+                if mode.showsCapture {
+                    setupCard
+                    measurementCard
 
-                if calibration.state == .reviewing, let analysis = calibration.latestAnalysis {
-                    reviewCard(analysis)
+                    if calibration.state == .reviewing, let analysis = calibration.latestAnalysis {
+                        reviewCard(analysis)
+                    }
                 }
 
                 if !projects.positions.isEmpty {
                     positionsCard
                 }
 
-                if projects.aggregate != nil {
+                if mode.showsDesign, projects.aggregate != nil {
                     targetDesignCard
                     RoomCorrectionTargetEditorCard(
                         channelNames: ["Left", "Right"],
@@ -130,6 +138,18 @@ struct ProductionRoomCorrectionWorkspace: View {
                 break
             }
         }
+    }
+
+    private func positionsOffer(_ navigation: ProductionNavigation) -> some View {
+        let count = projects.positions.count
+        return MeasurementSourceOffer(
+            title: "Measurements for correction",
+            stored: count > 0 ? "\(count) listening position\(count == 1 ? "" : "s") stored." : nil,
+            readiness: calibration.readiness,
+            playbackNotice: calibration.playbackNotice,
+            busy: calibration.state == .measuring || calibration.state == .analyzing,
+            useMeasurements: { projects.prepareForUse() },
+            measureNow: { navigation.openMeasure(.positions) })
     }
 
     private var header: some View {
