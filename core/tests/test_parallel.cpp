@@ -240,10 +240,21 @@ static void oversubscribedRegression() {
     const uint32_t hw = std::thread::hardware_concurrency() != 0 ? std::thread::hardware_concurrency() : 4;
     std::atomic<bool> stopSpin{false};
     std::vector<std::thread> spinners;
-    for (uint32_t i = 0; i < hw * 2; i++) spinners.emplace_back([&] { while (!stopSpin.load(std::memory_order_relaxed)) {} });
+    // Windows (E21 G3): a pure busy loop at equal priority holds a core for a whole scheduler quantum, so the waiting
+    // workers made no progress and the first CI run timed out; spinners there yield each pass (SwitchToThread), which
+    // still keeps every core busy and the machine oversubscribed.
+    for (uint32_t i = 0; i < hw * 2; i++)
+        spinners.emplace_back([&] {
+            while (!stopSpin.load(std::memory_order_relaxed)) {
+#ifdef _WIN32
+                std::this_thread::yield();
+#endif
+            }
+        });
     std::vector<float> ref, got;
     CHECK(render(L, 176400, 0, 0, false, ref, nullptr, nullptr), "oversubscribed ref build");
     for (int i = 0; i < 40; i++) {
+        if (i % 10 == 0) { std::printf("test_parallel: oversubscribed iteration %d\n", i); std::fflush(stdout); }
         CHECK(render(L, 176400, 3, (i % 2) ? 200 : 0, false, got, nullptr, nullptr) && got.size() == ref.size() &&
                   std::memcmp(got.data(), ref.data(), ref.size() * sizeof(float)) == 0,
               "oversubscribed iteration %d differs", i);
