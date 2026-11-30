@@ -33,7 +33,7 @@ static int validate_interleaved(void) {
     list.mBuffers[0].mNumberChannels = 4;
     list.mBuffers[0].mDataByteSize = sizeof(samples);
     list.mBuffers[0].mData = samples;
-    if (!N60SameDeviceOutputMapWriteFrame(&map, &frame, &list, 0)) return 5;
+    if (!N60SameDeviceOutputMapWriteAudioBufferList(&map, &frame, &list, 0)) return 5;
     if (!close_enough(samples[0], 0.75f)
         || !close_enough(samples[1], 0.75f)
         || !close_enough(samples[2], 0.25f)
@@ -69,7 +69,7 @@ static int validate_planar_and_silence(void) {
         list->mBuffers[index].mData = channels[index];
     }
     int result = 0;
-    if (!N60SameDeviceOutputMapWriteFrame(&map, &frame, list, 1)) result = 12;
+    if (!N60SameDeviceOutputMapWriteAudioBufferList(&map, &frame, list, 1)) result = 12;
     if (!close_enough(channels[0][1], 0.1f)
         || !close_enough(channels[1][1], 0.0f)
         || !close_enough(channels[2][1], 0.0f)

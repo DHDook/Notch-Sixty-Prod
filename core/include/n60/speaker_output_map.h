@@ -1,0 +1,88 @@
+#ifndef N60_SPEAKER_OUTPUT_MAP_H
+#define N60_SPEAKER_OUTPUT_MAP_H
+
+/* Same-device speaker output routing (E21 S12 part 4, G34): the logical speaker buses, one frame of bus values and the
+ * immutable map from buses to physical output channels. Ported from N60RealtimeAudioBridge.{h,c}; names unchanged.
+ * Allocation: none. Synchronisation: none; the map is built off the realtime thread and only read in the callback.
+ * Latency: 0. Rate: independent. Channels: at most N60_SPEAKER_OUTPUT_MAX_ROUTES routes onto any physical count.
+ * Reset: the structs are plain values. The platform backend turns its buffer list into N60OutputBuffer views (the
+ * layout equals Core Audio's AudioBuffer, so the macOS backend passes its list through unchanged). */
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "n60/host.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define N60_SPEAKER_OUTPUT_MAX_ROUTES 8u
+
+typedef enum {
+    N60SpeakerOutputBusLeftFullRange = 0,
+    N60SpeakerOutputBusRightFullRange = 1,
+    N60SpeakerOutputBusLeftLow = 2,
+    N60SpeakerOutputBusRightLow = 3,
+    N60SpeakerOutputBusLeftMid = 4,
+    N60SpeakerOutputBusRightMid = 5,
+    N60SpeakerOutputBusLeftHigh = 6,
+    N60SpeakerOutputBusRightHigh = 7,
+    N60SpeakerOutputBusSubMono = 8,
+    N60SpeakerOutputBusCount = 9,
+} N60SpeakerOutputBus;
+
+typedef struct {
+    float values[N60SpeakerOutputBusCount];
+} N60SpeakerBusFrame;
+
+typedef struct {
+    N60SpeakerOutputBus bus;
+    uint32_t physicalChannelIndex;
+} N60SpeakerOutputRouteDescriptor;
+
+typedef struct {
+    bool valid;
+    uint32_t physicalChannelCount;
+    uint32_t routeCount;
+    N60SpeakerOutputRouteDescriptor routes[N60_SPEAKER_OUTPUT_MAX_ROUTES];
+} N60SameDeviceOutputMap;
+
+/* One interleaved float output buffer: `channels` interleaved channels, `byteSize` bytes at `data`. Same layout as Core
+ * Audio's AudioBuffer (channels, byte size, data pointer). */
+typedef struct {
+    uint32_t channels;
+    uint32_t byteSize;
+    void * _Nullable data;
+} N60OutputBuffer;
+
+N60SpeakerBusFrame N60SpeakerBusFrameMakeSilence(void) N60_HOST_EFFECTS;
+bool N60SpeakerBusFrameSet(N60SpeakerBusFrame * _Nonnull frame, N60SpeakerOutputBus bus, float value) N60_HOST_EFFECTS;
+float N60SpeakerBusFrameGet(const N60SpeakerBusFrame * _Nonnull frame, N60SpeakerOutputBus bus) N60_HOST_EFFECTS;
+
+bool N60SameDeviceOutputMapCompile(
+    uint32_t physicalChannelCount,
+    const N60SpeakerOutputRouteDescriptor * _Nonnull routes,
+    uint32_t routeCount,
+    N60SameDeviceOutputMap * _Nonnull mapOut
+);
+bool N60SameDeviceOutputMapValueForChannel(
+    const N60SameDeviceOutputMap * _Nonnull map,
+    const N60SpeakerBusFrame * _Nonnull frame,
+    uint32_t physicalChannelIndex,
+    float * _Nonnull valueOut
+) N60_HOST_EFFECTS;
+/* Writes one frame across an arbitrary buffer layout: every channel of every buffer is zeroed first, then each routed
+ * channel receives its bus value. Returns false (nothing written) when a buffer cannot hold frame `frameIndex` or the
+ * buffers carry fewer channels than the map needs. */
+bool N60SameDeviceOutputMapWriteFrame(
+    const N60SameDeviceOutputMap * _Nonnull map,
+    const N60SpeakerBusFrame * _Nonnull frame,
+    const N60OutputBuffer * _Nullable buffers,
+    uint32_t bufferCount,
+    uint32_t frameIndex
+) N60_HOST_EFFECTS;
+
+#ifdef __cplusplus
+}
+#endif
+#endif

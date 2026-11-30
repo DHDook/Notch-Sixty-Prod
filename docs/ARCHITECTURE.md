@@ -85,7 +85,8 @@ explicit, configured stage, never a hidden one.
 A headphone profile and a speaker profile can't both be active. The N-channel path refuses to start
 while stereo-only DSP is active (for example the legacy speaker IR or single-sub phase alignment)
 rather than silently dropping it. Program layouts reach 32 channels and 40 physical outputs
-(`core/include/n60/program_layout.h`, `N60LiveNChannelRenderGraph.h`).
+(`core/include/n60/program_layout.h`; the N-channel render graph is `core/src/program/live_nchannel_render_graph.cpp`
+behind `core/include/n60/live_nchannel_render_graph.h`).
 
 Measurement and calibration transports (`RoomCorrectionCalibrationTransport`,
 `MultichannelCalibrationTransport`, `AmbientMonitorTransport`, `FeedForwardReferenceTransport`) are

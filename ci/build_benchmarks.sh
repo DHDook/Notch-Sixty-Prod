@@ -10,12 +10,11 @@ mkdir -p "$OUT"
 # E21 S4: the tonal runtime (core/src/anc/active_quiet_zone.c) is a core object; the kernel and the lane feed link it.
 # E21 S12 part 3: the program-lane objects are not in CORE_SOURCES (see ci/core_sources.sh); link them into every binary.
 PROGRAM_OBJS=()
-for src in program_layout program_transport_core bass_management program_lane program_fir live_nchannel_render_graph; do
+for src in program_layout program_transport_core bass_management program_lane program_fir live_nchannel_render_graph speaker_output_map capture_ring output_gate; do
   obj="$OUT/n60program_$src.o"
   clang++ -std=c++20 -O3 -Wall -Wextra -Wno-unknown-warning-option -Werror=function-effects -fno-exceptions -fno-rtti -Icore/include -Icore/src -c "core/src/program/$src.cpp" -o "$obj"
   PROGRAM_OBJS+=("$obj")
 done
-CORE_OBJS+=("${PROGRAM_OBJS[@]}")
 clang -std=c11 -O3 -Wall -Wextra -include stddef.h -Icore/include -c core/src/anc/active_quiet_zone.c -o "$OUT/n60_aqz.o"
 # E4 S15: the render kernel links the C++20 howl guard.
 clang++ -std=c++20 -O3 -Wall -Wextra -I"$RT" -Icore/include -c core/src/anc/anc_guard.cpp -o "$OUT/n60_anc_guard.o"
@@ -35,6 +34,7 @@ for f in "${CORE_SOURCES[@]}"; do
   clang++ -std=c++20 -O3 -Wall -Wextra -Wno-unknown-warning-option -Werror=function-effects -fno-exceptions -fno-rtti -Icore/include -Icore/src -c "core/src/$f.cpp" -o "$obj"
   CORE_OBJS+=("$obj")
 done
+CORE_OBJS+=("${PROGRAM_OBJS[@]}")
 clang -std=c11 -O3 -Wall -Wextra -include stddef.h -I"$RT" -Icore/include \
   ci/benchmark_pr35_realtime_bridge.c $ALL "${CORE_OBJS[@]}" -lc++ \
   -framework Accelerate -framework CoreAudio -o "$OUT/bridge-O3"

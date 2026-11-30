@@ -19,6 +19,9 @@
 		E21A0000000000000000A0022 /* bass_management.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A0021 /* bass_management.cpp */; };
 		E21A0000000000000000A0042 /* program_fir.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A0041 /* program_fir.cpp */; };
 		E21A0000000000000000A0052 /* live_nchannel_render_graph.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A0051 /* live_nchannel_render_graph.cpp */; };
+		E21A0000000000000000A0062 /* speaker_output_map.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A0061 /* speaker_output_map.cpp */; };
+		E21A0000000000000000A0072 /* capture_ring.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A0071 /* capture_ring.cpp */; };
+		E21A0000000000000000A0082 /* output_gate.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A0081 /* output_gate.cpp */; };
 		E21A0000000000000000A0032 /* program_lane.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A0031 /* program_lane.cpp */; };
 		E21A00000000000000004002 /* active_quiet_zone.c in Sources */ = {isa = PBXBuildFile; fileRef = E21A00000000000000004001 /* active_quiet_zone.c */; };
 		E21A00000000000000002002 /* remote_tonal.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A00000000000000002001 /* remote_tonal.cpp */; };
@@ -132,6 +135,9 @@
 		E21A0000000000000000A0021 /* bass_management.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = program/bass_management.cpp; sourceTree = "<group>"; };
 		E21A0000000000000000A0041 /* program_fir.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = program/program_fir.cpp; sourceTree = "<group>"; };
 		E21A0000000000000000A0051 /* live_nchannel_render_graph.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = program/live_nchannel_render_graph.cpp; sourceTree = "<group>"; };
+		E21A0000000000000000A0061 /* speaker_output_map.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = program/speaker_output_map.cpp; sourceTree = "<group>"; };
+		E21A0000000000000000A0071 /* capture_ring.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = program/capture_ring.cpp; sourceTree = "<group>"; };
+		E21A0000000000000000A0081 /* output_gate.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = program/output_gate.cpp; sourceTree = "<group>"; };
 		E21A0000000000000000A0031 /* program_lane.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = program/program_lane.cpp; sourceTree = "<group>"; };
 		E21A00000000000000004001 /* active_quiet_zone.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = anc/active_quiet_zone.c; sourceTree = "<group>"; };
 		E21A00000000000000002001 /* remote_tonal.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = anc/remote_tonal.cpp; sourceTree = "<group>"; };
@@ -350,6 +356,9 @@
 				E21A0000000000000000A0021 /* bass_management.cpp */,
 				E21A0000000000000000A0041 /* program_fir.cpp */,
 				E21A0000000000000000A0051 /* live_nchannel_render_graph.cpp */,
+				E21A0000000000000000A0061 /* speaker_output_map.cpp */,
+				E21A0000000000000000A0071 /* capture_ring.cpp */,
+				E21A0000000000000000A0081 /* output_gate.cpp */,
 				E21A0000000000000000A0031 /* program_lane.cpp */,
 				E21A00000000000000004001 /* active_quiet_zone.c */,
 				E21A00000000000000002001 /* remote_tonal.cpp */,
@@ -554,6 +563,9 @@
 				E21A0000000000000000A0022 /* bass_management.cpp in Sources */,
 				E21A0000000000000000A0042 /* program_fir.cpp in Sources */,
 				E21A0000000000000000A0052 /* live_nchannel_render_graph.cpp in Sources */,
+				E21A0000000000000000A0062 /* speaker_output_map.cpp in Sources */,
+				E21A0000000000000000A0072 /* capture_ring.cpp in Sources */,
+				E21A0000000000000000A0082 /* output_gate.cpp in Sources */,
 				E21A0000000000000000A0032 /* program_lane.cpp in Sources */,
 				E21A00000000000000004002 /* active_quiet_zone.c in Sources */,
 				E21A00000000000000002002 /* remote_tonal.cpp in Sources */,

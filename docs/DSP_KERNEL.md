@@ -81,5 +81,6 @@ snapshot is rebuilt.
 
 ## N-channel types
 
-`N60LiveNChannelRenderGraph.h` still holds the N-channel output map and render-graph state types the bridge and the
-session read (E23 G53 tracks their move out of `NotchSixty/Audio/Realtime`).
+The N-channel output map and render-graph state types are core C++ (`core/src/program/live_nchannel_render_graph.cpp`,
+`core/include/n60/live_nchannel_render_graph.h`; E21 S12 part 3b). The stereo bridge's same-device output map, capture rings
+and start gate are core C++ too (`speaker_output_map.h`, `capture_ring.h`, `output_gate.h`; E21 S12 part 4).
