@@ -15,7 +15,7 @@ set(N60_CORE_SOURCES
     src/anc/fxlms.cpp src/anc/remote_tonal.cpp src/anc/anc_guard.cpp src/anc/ff_live.cpp src/anc/ff_echo.cpp
     src/anc/ff_shadow.cpp src/anc/ff_survey.cpp src/anc/anc_lane_feed.cpp
     src/program/program_layout.cpp src/program/program_transport_core.cpp src/program/bass_management.cpp
-    src/program/program_lane.cpp)
+    src/program/program_lane.cpp src/program/program_fir.cpp src/program/live_nchannel_render_graph.cpp)
 # C translation units of the core (existing C moved in, not rewritten): the Quiet Zone tonal runtime. Not read by ci/core_sources.sh,
 # which lists C++ only; the CI scripts compile it by name.
 set(N60_CORE_C_SOURCES src/anc/active_quiet_zone.c)

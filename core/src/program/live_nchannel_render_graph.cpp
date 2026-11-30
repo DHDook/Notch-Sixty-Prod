@@ -1,89 +1,17 @@
-#ifndef N60LiveNChannelRenderGraph_h
-#define N60LiveNChannelRenderGraph_h
-
 #include <math.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stddef.h>
-#include <stdlib.h>
 #include <string.h>
+#include "n60/live_nchannel_render_graph.h"
 
-#include "n60/bass_management.h"
-#include "n60/program_lane.h"
-#include "../Realtime/N60ProgramFIRRuntime.h"
-#include "n60/program_transport_core.h"
-
-#ifdef __cplusplus
 extern "C" {
-#endif
 
-/// Bounded hardware-output ceiling of the graph path (E8 S4: routed sessions, up to the graph's 64 lanes).
-#define N60_LIVE_MAX_PHYSICAL_CHANNELS 64u
-/// A non-routed (semantic) session keeps the original ceiling: 40 leaves room for the full
-/// 32-channel semantic program plus four explicit physical subwoofer outputs and margin.
-#define N60_LIVE_MAX_SEMANTIC_PHYSICAL_CHANNELS 40u
-#define N60_LIVE_PHYSICAL_CHANNEL_UNMAPPED UINT32_MAX
-/// E8 A3: sub lanes the graph path can drive (matches `UnifiedGraphConfiguration.maxSubwoofers`). The retired kernel
-/// stays at `N60_MAX_SUBWOOFER_OUTPUTS` (4, frozen).
-#define N60_LIVE_MAX_GRAPH_SUBWOOFERS 8u
-
-typedef struct {
-    bool valid;
-    uint32_t physicalChannelCount;
-    N60ProgramChannelLayout programLayout;
-    bool bassManagementEnabled;
-    uint32_t subwooferCount;
-    uint32_t physicalChannelForProgram[N60_MAX_PROGRAM_CHANNELS];
-    uint32_t physicalChannelForSubwoofer[N60_MAX_SUBWOOFER_OUTPUTS];
-    /// E8 S4: a routed session. The graph's output lanes (the lanes after the program and sub lanes) each go to one
-    /// physical channel; the program and sub entries above are all unmapped. Zero for every other session.
-    uint32_t routedLaneCount;
-    uint32_t physicalChannelForRoutedLane[N60_LIVE_MAX_PHYSICAL_CHANNELS];
-    /// E28 S9: the program role (index into the program layout) whose full-range signal output lane i carries, or
-    /// `N60_LIVE_PHYSICAL_CHANNEL_UNMAPPED` (sub lanes, matrix-only lanes). Loudness metering only: the render never
-    /// reads it. A role's lanes (the ways of one speaker) are summed to measure that role as heard.
-    uint32_t routedLaneProgramChannel[N60_LIVE_MAX_PHYSICAL_CHANNELS];
-    /// E9 S10b: nonzero when output lane i is driven by a sub-sourced speaker (a subwoofer way). Loudness metering only:
-    /// the render never reads it. Each such lane is one sub feed in the Output loudness plane.
-    uint8_t routedLaneIsSub[N60_LIVE_MAX_PHYSICAL_CHANNELS];
-    /// E8 A3: a non-routed graph session with 5 to 8 subs. Graph sub lane i (after the program lanes) goes to
-    /// `physicalChannelForGraphSub[i]`. The legacy fields above hold no subs (`bassManagementEnabled` false,
-    /// `subwooferCount` 0): the legacy kernel cannot render this map and the bridge silences it without a graph.
-    uint32_t graphSubLaneCount;
-    uint32_t physicalChannelForGraphSub[N60_LIVE_MAX_GRAPH_SUBWOOFERS];
-} N60LiveNChannelOutputMap;
-
-typedef struct {
-    double sampleRate;
-    N60ProgramChannelLayout programLayout;
-    bool programFIREnabled;
-    N60ProgramFIRProgramInfo programFIR;
-    N60ProgramLaneGraphSnapshot laneGraph;
-    bool bassManagementEnabled;
-    N60MultichannelBassManagementSnapshot bassManagement;
-    N60LiveNChannelOutputMap outputMap;
-} N60LiveNChannelRenderGraph;
-
-typedef struct {
-    uint32_t physicalChannelCount;
-    float values[N60_LIVE_MAX_PHYSICAL_CHANNELS];
-} N60LiveNChannelPhysicalFrame;
-
-static inline bool N60LiveNChannelLayoutsEqual(
+bool N60LiveNChannelLayoutsEqual(
     const N60ProgramChannelLayout * _Nullable lhs,
     const N60ProgramChannelLayout * _Nullable rhs
 ) {
     return N60ProgramChannelLayoutsEqual(lhs, rhs);
 }
 
-/// Compile the final program/sub -> physical-device map.
-///
-/// With bass management disabled every semantic program lane, including LFE,
-/// must map to one unique physical channel and `subwooferCount` must be zero.
-/// With bass management enabled the semantic LFE program lane MUST be unmapped:
-/// PR55 consumes it into the explicit LFE->Sub routing matrix. Every non-LFE
-/// speaker and every physical Sub N destination must map uniquely instead.
-static inline bool N60LiveNChannelOutputMapCompile(
+bool N60LiveNChannelOutputMapCompile(
     N60ProgramChannelLayout programLayout,
     uint32_t physicalChannelCount,
     const uint32_t * _Nonnull physicalChannelForProgram,
@@ -106,7 +34,7 @@ static inline bool N60LiveNChannelOutputMapCompile(
         return false;
     }
 
-    N60LiveNChannelOutputMap result = {0};
+    N60LiveNChannelOutputMap result = {};
     result.physicalChannelCount = physicalChannelCount;
     result.programLayout = programLayout;
     result.bassManagementEnabled = bassManagementEnabled;
@@ -153,10 +81,7 @@ static inline bool N60LiveNChannelOutputMapCompile(
     return true;
 }
 
-/// E8 S4: the map of a routed session. `physicalChannelForRoutedLane[i]` is the physical channel of output lane i; each
-/// is unique and below `physicalChannelCount` (at most 64). Program and sub lanes are unmapped: their audio only reaches
-/// the outputs through the graph's ROUTE stage.
-static inline bool N60LiveNChannelOutputMapCompileRouted(
+bool N60LiveNChannelOutputMapCompileRouted(
     N60ProgramChannelLayout programLayout,
     uint32_t physicalChannelCount,
     uint32_t routedLaneCount,
@@ -172,7 +97,7 @@ static inline bool N60LiveNChannelOutputMapCompileRouted(
         || routedLaneCount > physicalChannelCount) {
         return false;
     }
-    N60LiveNChannelOutputMap result = {0};
+    N60LiveNChannelOutputMap result = {};
     result.physicalChannelCount = physicalChannelCount;
     result.programLayout = programLayout;
     for (uint32_t channel = 0; channel < N60_MAX_PROGRAM_CHANNELS; ++channel) {
@@ -197,11 +122,7 @@ static inline bool N60LiveNChannelOutputMapCompileRouted(
     return true;
 }
 
-/// E28 S9: (call before the bridge is created: it sizes the loudness Output ring from this) records which program role each routed output lane carries (control plane, after the routed compile).
-/// `programChannelForLane[i]` is a program index below the layout's channel count or `N60_LIVE_PHYSICAL_CHANNEL_UNMAPPED`.
-/// Returns false, and changes nothing, for a map that is not routed, a count that differs from the lane count, or an
-/// index out of range.
-static inline bool N60LiveNChannelOutputMapSetRoutedLaneProgram(
+bool N60LiveNChannelOutputMapSetRoutedLaneProgram(
     N60LiveNChannelOutputMap * _Nonnull map,
     uint32_t laneCount,
     const uint32_t * _Nonnull programChannelForLane
@@ -218,9 +139,7 @@ static inline bool N60LiveNChannelOutputMapSetRoutedLaneProgram(
     return true;
 }
 
-/// E9 S10b: (control plane, before the bridge is created) records which routed output lanes are sub-sourced.
-/// Returns false, and changes nothing, for a map that is not routed or a count that differs from the lane count.
-static inline bool N60LiveNChannelOutputMapSetRoutedLaneSub(
+bool N60LiveNChannelOutputMapSetRoutedLaneSub(
     N60LiveNChannelOutputMap * _Nonnull map,
     uint32_t laneCount,
     const uint8_t * _Nonnull isSubForLane
@@ -233,8 +152,7 @@ static inline bool N60LiveNChannelOutputMapSetRoutedLaneSub(
     return true;
 }
 
-/// E28 S9: true when at least one routed lane carries a program role, so Output loudness has something to measure.
-static inline bool N60LiveNChannelOutputMapRoutedHasProgramLane(const N60LiveNChannelOutputMap * _Nonnull map) {
+bool N60LiveNChannelOutputMapRoutedHasProgramLane(const N60LiveNChannelOutputMap * _Nonnull map) {
     if (map == NULL || map->routedLaneCount == 0u) return false;
     for (uint32_t lane = 0; lane < map->routedLaneCount; ++lane) {
         if (map->routedLaneProgramChannel[lane] != N60_LIVE_PHYSICAL_CHANNEL_UNMAPPED) return true;
@@ -242,10 +160,7 @@ static inline bool N60LiveNChannelOutputMapRoutedHasProgramLane(const N60LiveNCh
     return false;
 }
 
-/// E8 A3: the map of a non-routed graph session whose bass management drives 5 to 8 physical subs. Program lanes map
-/// as the legacy compile does with bass management on (the semantic LFE lane is unmapped: the graph's bass management
-/// consumes it); sub lane i maps to `physicalChannelForSubLane[i]`. Every destination is unique.
-static inline bool N60LiveNChannelOutputMapCompileGraphSubs(
+bool N60LiveNChannelOutputMapCompileGraphSubs(
     N60ProgramChannelLayout programLayout,
     uint32_t physicalChannelCount,
     const uint32_t * _Nonnull physicalChannelForProgram,
@@ -263,7 +178,7 @@ static inline bool N60LiveNChannelOutputMapCompileGraphSubs(
         || subwooferCount > N60_LIVE_MAX_GRAPH_SUBWOOFERS) {
         return false;
     }
-    N60LiveNChannelOutputMap result = {0};
+    N60LiveNChannelOutputMap result = {};
     result.physicalChannelCount = physicalChannelCount;
     result.programLayout = programLayout;
     result.graphSubLaneCount = subwooferCount;
@@ -298,12 +213,12 @@ static inline bool N60LiveNChannelOutputMapCompileGraphSubs(
     return true;
 }
 
-static inline bool N60LiveNChannelOutputMapIsValid(
+bool N60LiveNChannelOutputMapIsValid(
     const N60LiveNChannelOutputMap * _Nullable map
 ) {
     if (map == NULL || !map->valid) return false;
     if (map->routedLaneCount > 0u) {
-        N60LiveNChannelOutputMap routed = {0};
+        N60LiveNChannelOutputMap routed = {};
         return !map->bassManagementEnabled
             && map->subwooferCount == 0u
             && N60LiveNChannelOutputMapCompileRouted(
@@ -311,14 +226,14 @@ static inline bool N60LiveNChannelOutputMapIsValid(
                 map->physicalChannelForRoutedLane, &routed);
     }
     if (map->graphSubLaneCount > 0u) {
-        N60LiveNChannelOutputMap lanes = {0};
+        N60LiveNChannelOutputMap lanes = {};
         return !map->bassManagementEnabled
             && map->subwooferCount == 0u
             && N60LiveNChannelOutputMapCompileGraphSubs(
                 map->programLayout, map->physicalChannelCount, map->physicalChannelForProgram,
                 map->graphSubLaneCount, map->physicalChannelForGraphSub, &lanes);
     }
-    N60LiveNChannelOutputMap copy = {0};
+    N60LiveNChannelOutputMap copy = {};
     return N60LiveNChannelOutputMapCompile(
         map->programLayout,
         map->physicalChannelCount,
@@ -330,7 +245,7 @@ static inline bool N60LiveNChannelOutputMapIsValid(
     );
 }
 
-static inline bool N60LiveNChannelProgramFIRGraphStateIsValid(
+bool N60LiveNChannelProgramFIRGraphStateIsValid(
     const N60LiveNChannelRenderGraph * _Nullable graph
 ) {
     if (graph == NULL) return false;
@@ -372,10 +287,7 @@ static inline bool N60LiveNChannelProgramFIRGraphStateIsValid(
     return true;
 }
 
-/// Control-plane only. Binds prepared FIR metadata to the render graph and
-/// programs the already-existing lane coherence contract. Taps/runtime state
-/// are configured separately before callbacks start.
-static inline bool N60LiveNChannelRenderGraphSetProgramFIRInfo(
+bool N60LiveNChannelRenderGraphSetProgramFIRInfo(
     N60LiveNChannelRenderGraph * _Nonnull graph,
     N60ProgramFIRProgramInfo info,
     bool enabled
@@ -399,7 +311,7 @@ static inline bool N60LiveNChannelRenderGraphSetProgramFIRInfo(
         }
         if (!N60ProgramLaneGraphFinalize(&lanes)) return false;
         candidate.programFIREnabled = false;
-        candidate.programFIR = (N60ProgramFIRProgramInfo){0};
+        candidate.programFIR = N60ProgramFIRProgramInfo{};
         candidate.laneGraph = lanes;
         if (!N60LiveNChannelProgramFIRGraphStateIsValid(&candidate)) {
             return false;
@@ -449,7 +361,7 @@ static inline bool N60LiveNChannelRenderGraphSetProgramFIRInfo(
     return true;
 }
 
-static inline bool N60LiveNChannelRenderGraphIsValid(
+bool N60LiveNChannelRenderGraphIsValid(
     const N60LiveNChannelRenderGraph * _Nullable graph
 ) {
     if (graph == NULL
@@ -479,7 +391,7 @@ static inline bool N60LiveNChannelRenderGraphIsValid(
         && graph->bassManagement.subwooferCount == graph->outputMap.subwooferCount;
 }
 
-static inline uint64_t N60LiveNChannelRenderGraphLatencyFrames(
+uint64_t N60LiveNChannelRenderGraphLatencyFrames(
     const N60LiveNChannelRenderGraph * _Nullable graph
 ) {
     if (graph == NULL || !N60LiveNChannelRenderGraphIsValid(graph)) return 0u;
@@ -507,7 +419,7 @@ static inline uint64_t N60LiveNChannelRenderGraphLatencyFrames(
     return maximumProgramDelay + maximumSubwooferDelay;
 }
 
-static inline bool N60LiveNChannelRenderGraphMake(
+bool N60LiveNChannelRenderGraphMake(
     double sampleRate,
     N60ProgramChannelLayout programLayout,
     N60ProgramLaneGraphSnapshot laneGraph,
@@ -517,21 +429,16 @@ static inline bool N60LiveNChannelRenderGraphMake(
     N60LiveNChannelRenderGraph * _Nonnull graphOut
 ) {
     if (graphOut == NULL) return false;
-    N60LiveNChannelRenderGraph graph = {
-        .sampleRate = sampleRate,
-        .programLayout = programLayout,
-        .laneGraph = laneGraph,
-        .bassManagementEnabled = bassManagementEnabled,
-        .bassManagement = bassManagement,
-        .outputMap = outputMap,
-    };
+    N60LiveNChannelRenderGraph graph = {};
+    graph.sampleRate = sampleRate;
+    graph.programLayout = programLayout;
+    graph.laneGraph = laneGraph;
+    graph.bassManagementEnabled = bassManagementEnabled;
+    graph.bassManagement = bassManagement;
+    graph.outputMap = outputMap;
     if (!N60LiveNChannelRenderGraphIsValid(&graph)) return false;
     *graphOut = graph;
     return true;
 }
 
-#ifdef __cplusplus
 }
-#endif
-
-#endif
