@@ -14,10 +14,10 @@
 #include "n60/active_quiet_zone.h"
 #include "../Realtime/N60Convolution.h"
 #include "n60/crossover.h"
-#include "N60DynamicsConfigSnapshot.h"
-#include "../Realtime/N60FractionalDelay.h"
-#include "../Realtime/N60MixedPhase.h"
-#include "../Realtime/N60Spatial.h"
+#include "n60/dynamics_config.h"
+#include "n60/fractional_delay.h"
+#include "n60/mixed_phase.h"
+#include "n60/spatial.h"
 #include "../Realtime/N60Protection.h"
 
 #ifdef __cplusplus

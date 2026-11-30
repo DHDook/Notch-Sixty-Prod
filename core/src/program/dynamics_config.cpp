@@ -1,8 +1,22 @@
-#include "N60DynamicsConfigSnapshot.h"
+#include "n60/dynamics_config.h"
 
-#include <math.h>
+#include <cmath>
 #include <stddef.h>
 #include <string.h>
+
+// Unqualified C math names, as the C original used them (portable across libc++ and libstdc++).
+using std::isfinite;
+using std::fabs;
+using std::floor;
+using std::exp;
+using std::sin;
+using std::cos;
+using std::pow;
+using std::atan2;
+using std::hypot;
+using std::sqrt;
+using std::fmin;
+using std::fmax;
 
 #define N60_DYNAMICS_EPSILON 1.0e-12f
 #define N60_DYNAMICS_BYPASS_PARK_EPSILON 1.0e-5f
@@ -118,7 +132,7 @@ static bool design_mains_notch(
 
 
 N60DynamicsSnapshot N60DynamicsSnapshotMakeBypassed(double sampleRate) {
-    N60DynamicsSnapshot snapshot = {0};
+    N60DynamicsSnapshot snapshot = {};
 
     snapshot.stereoMode.mode = N60StereoModeStereo;
     snapshot.stereoWidener.enabled = false;
@@ -311,11 +325,11 @@ bool N60DynamicsSnapshotSetStereoWidener(
         || !isfinite(midWidth) || midWidth < 1.0f || midWidth > 2.0f
         || !isfinite(highWidth) || highWidth < 1.0f || highWidth > 2.0f) return false;
 
-    double qValues[N60_MAX_CROSSOVER_SECTIONS] = {0};
+    double qValues[N60_MAX_CROSSOVER_SECTIONS] = {};
     uint32_t sectionCount = 0;
     if (!N60CrossoverTopologyQValues(N60CrossoverTopologyLinkwitzRiley24, qValues, &sectionCount)) return false;
 
-    N60StereoWidenerSnapshot configured = {0};
+    N60StereoWidenerSnapshot configured = {};
     configured.enabled = enabled;
     configured.monoLowBand = monoLowBand;
     configured.lowMidFrequencyHz = lowMidFrequencyHz;
@@ -342,7 +356,7 @@ bool N60DynamicsSnapshotSetDCOffsetFilter(
     bool enabled
 ) {
     if (snapshot == NULL || !isfinite(sampleRate) || sampleRate <= 0.0) return false;
-    N60DCOffsetFilterSnapshot configured = {0};
+    N60DCOffsetFilterSnapshot configured = {};
     configured.enabled = enabled;
     configured.poleCoefficient = (float)exp(-2.0 * M_PI * N60_DC_CUTOFF_HZ / sampleRate);
     if (!isfinite(configured.poleCoefficient) || configured.poleCoefficient <= 0.0f || configured.poleCoefficient >= 1.0f) return false;
@@ -369,7 +383,7 @@ bool N60DynamicsSnapshotSetInfrasonicFilter(
     default: return false;
     }
 
-    N60InfrasonicFilterSnapshot configured = {0};
+    N60InfrasonicFilterSnapshot configured = {};
     configured.enabled = enabled;
     configured.cutoffHz = cutoffHz;
     configured.slope = slope;
@@ -412,7 +426,7 @@ bool N60DynamicsSnapshotSetMainsNotch(
         || depthCount < harmonicCount || depthCount > N60_MAX_MAINS_HARMONICS
         || !isfinite(q) || q < 5.0f || q > 60.0f) return false;
 
-    N60MainsNotchSnapshot configured = {0};
+    N60MainsNotchSnapshot configured = {};
     configured.enabled = enabled;
     configured.fundamentalHz = fundamentalHz;
     configured.harmonicCount = harmonicCount;
@@ -449,7 +463,7 @@ bool N60DynamicsSnapshotSetMainsHumDetector(
     uint32_t windowSamples = (uint32_t)llround(detectorRate * N60_MAINS_DETECTOR_WINDOW_SECONDS);
     if (windowSamples < 128) windowSamples = 128;
 
-    N60MainsHumDetectorSnapshot configured = {0};
+    N60MainsHumDetectorSnapshot configured = {};
     configured.enabled = enabled;
     configured.searchCenterHz = searchCenterHz;
     configured.searchStartHz = searchCenterHz - N60_MAINS_DETECTOR_SPAN_HZ;
@@ -507,7 +521,7 @@ bool N60DynamicsSnapshotSetLoudnessMatch(
         || !isfinite(releaseSeconds) || releaseSeconds < 1.0f || releaseSeconds > 10.0f
         || N60_LOUDNESS_K_SHELF_HZ >= sampleRate * 0.45) return false;
 
-    N60LoudnessMatchSnapshot configured = {0};
+    N60LoudnessMatchSnapshot configured = {};
     configured.enabled = enabled;
     configured.dialogueGateEnabled = dialogueGateEnabled;
     configured.targetLUFS = targetLUFS;
@@ -533,7 +547,7 @@ bool N60DynamicsSnapshotSetLoudnessContour(
     if (snapshot == NULL || !isfinite(sampleRate) || sampleRate <= 0.0
         || !isfinite(strength) || strength < 0.0f || strength > 1.0f
         || N60_LOUDNESS_HIGH_SHELF_HZ >= sampleRate * 0.45) return false;
-    N60LoudnessContourSnapshot configured = {0};
+    N60LoudnessContourSnapshot configured = {};
     configured.enabled = enabled;
     configured.strength = strength;
     configured.perBandMode = false;
@@ -565,7 +579,7 @@ bool N60DynamicsSnapshotSetPerBandLoudness(
         || (levelSource != N60LoudnessLevelSourceSystemVolume && levelSource != N60LoudnessLevelSourceIntegrated)
         || N60_LOUDNESS_HIGH_SHELF_HZ >= sampleRate * 0.45) return false;
 
-    N60LoudnessContourSnapshot configured = {0};
+    N60LoudnessContourSnapshot configured = {};
     configured.enabled = enabled;
     configured.strength = strength;
     configured.perBandMode = true;
@@ -630,7 +644,7 @@ bool N60DynamicsSnapshotSetDialogueLeveler(
     float modulationHighHz = modulationCenterHz + 0.5f * modulationBandwidthHz;
     if (modulationHighHz >= sampleRate * 0.45f) return false;
 
-    N60DialogueLevelerSnapshot configured = {0};
+    N60DialogueLevelerSnapshot configured = {};
     configured.enabled = enabled;
     configured.voiceGateEnabled = voiceGateEnabled;
     configured.bandLowHz = bandLowHz;
@@ -673,7 +687,7 @@ bool N60DynamicsSnapshotSetDeHarsh(
         || !isfinite(amountDB) || amountDB < -6.0f || amountDB > 0.0f
         || !isfinite(frequencyHz) || frequencyHz < 1500.0 || frequencyHz > 10000.0
         || frequencyHz >= sampleRate * 0.45) return false;
-    N60DeHarshSnapshot configured = {0};
+    N60DeHarshSnapshot configured = {};
     configured.enabled = enabled;
     configured.frequencyHz = frequencyHz;
     configured.amountDB = amountDB;
@@ -777,7 +791,7 @@ bool N60DynamicsSnapshotSetDeEsserAdvanced(
     upperFrequency = fmin(upperFrequency, sampleRate * 0.45);
     if (lowerFrequency <= 0.0 || upperFrequency <= lowerFrequency) return false;
 
-    N60DeEsserSnapshot configured = {0};
+    N60DeEsserSnapshot configured = {};
     configured.enabled = enabled;
     configured.dynamicEQMode = dynamicEQMode;
     configured.frequencyHz = frequencyHz;
@@ -870,13 +884,13 @@ bool N60DynamicsSnapshotSetMultibandCompressorAdvanced(
             || !isfinite(makeup[band]) || makeup[band] < -12.0f || makeup[band] > 12.0f) return false;
     }
 
-    double lowQ[N60_MAX_CROSSOVER_SECTIONS] = {0};
-    double highQ[N60_MAX_CROSSOVER_SECTIONS] = {0};
+    double lowQ[N60_MAX_CROSSOVER_SECTIONS] = {};
+    double highQ[N60_MAX_CROSSOVER_SECTIONS] = {};
     uint32_t lowCount = 0, highCount = 0;
     if (!N60CrossoverTopologyQValues(lowTopology, lowQ, &lowCount)
         || !N60CrossoverTopologyQValues(highTopology, highQ, &highCount)) return false;
 
-    N60MultibandCompressorSnapshot configured = {0};
+    N60MultibandCompressorSnapshot configured = {};
     configured.enabled = enabled;
     configured.lowMidFrequencyHz = lowMidFrequencyHz;
     configured.midHighFrequencyHz = midHighFrequencyHz;
@@ -955,7 +969,7 @@ bool N60DynamicsSnapshotSetCompressorAdvanced(
         || (topology != N60CompressorTopologyFeedForward && topology != N60CompressorTopologyFeedBack)
         || !isfinite(sidechainHighPassHz) || sidechainHighPassHz < 0.0f || sidechainHighPassHz > 300.0f) return false;
 
-    N60CompressorSnapshot configured = {0};
+    N60CompressorSnapshot configured = {};
     configured.enabled = enabled;
     configured.topology = topology;
     configured.programDependentRelease = programDependentRelease;
@@ -996,7 +1010,7 @@ bool N60DynamicsSnapshotSetExpander(
         || !isfinite(rangeDB) || rangeDB < -96.0f || rangeDB > 0.0f
         || !isfinite(attackMs) || attackMs < 0.05f || attackMs > 1000.0f
         || !isfinite(releaseMs) || releaseMs < 1.0f || releaseMs > 5000.0f) return false;
-    N60ExpanderSnapshot configured = {0};
+    N60ExpanderSnapshot configured = {};
     configured.enabled = enabled;
     configured.thresholdDB = thresholdDB;
     configured.ratio = ratio;
@@ -1027,7 +1041,7 @@ bool N60DynamicsSnapshotSetPauseGate(
     double holdFramesDouble = sampleRate * ((double)holdMs / 1000.0);
     if (!isfinite(holdFramesDouble) || holdFramesDouble > (double)UINT32_MAX) return false;
 
-    N60PauseGateSnapshot configured = {0};
+    N60PauseGateSnapshot configured = {};
     configured.enabled = enabled;
     configured.thresholdDBFS = thresholdDBFS;
     configured.hysteresisDB = hysteresisDB;

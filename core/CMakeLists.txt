@@ -457,6 +457,12 @@ add_test(NAME n60core_lane_delay COMMAND n60core_lane_delay_test)
 add_executable(n60core_bridge_parts_test tests/test_bridge_parts.cpp)
 target_link_libraries(n60core_bridge_parts_test PRIVATE n60core)
 add_test(NAME n60core_bridge_parts COMMAND n60core_bridge_parts_test)
+# E21 S12 part 5 (G62, G63): two-thread SPSC ring and gate-seqlock tests at production sizes, and tile-write equality.
+if(NOT WIN32)
+add_executable(n60core_bridge_threads_test tests/test_bridge_threads.cpp)
+target_link_libraries(n60core_bridge_threads_test PRIVATE n60core Threads::Threads)
+add_test(NAME n60core_bridge_threads COMMAND n60core_bridge_threads_test)
+endif()
 
 # E8 S13: the long-term power limit (ABI v49).
 add_executable(n60core_thermal_limit_test tests/test_thermal_limit.cpp)

@@ -1432,6 +1432,19 @@ bool N60SameDeviceOutputMapWriteAudioBufferList(
         map, frame, (const N60OutputBuffer *)outputData->mBuffers, outputData->mNumberBuffers, frameIndex);
 }
 
+bool N60SameDeviceOutputMapWriteAudioBufferListFrames(
+    const N60SameDeviceOutputMap *map,
+    const N60SpeakerBusFrame *frames,
+    uint32_t frameCount,
+    AudioBufferList *outputData,
+    uint32_t firstFrameIndex
+) {
+    if (outputData == NULL) return false;
+    return N60SameDeviceOutputMapWriteFrames(
+        map, frames, frameCount, (const N60OutputBuffer *)outputData->mBuffers, outputData->mNumberBuffers,
+        firstFrameIndex);
+}
+
 // A failed rack/route render still consumed its input-domain frames through
 // the playback kernel. Advance the ring so a failure costs one silent quantum
 // rather than permanently adding a quantum of buffered latency.
@@ -1943,23 +1956,25 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
                     N60CaptureRingWriterAdvance(&driveWriter);
                 }
                 if (sameDeviceMultiOutput) {
+                    N60SpeakerBusFrame busFrames[N60_BRIDGE_TILE_FRAMES];
                     for (uint32_t i = 0; i < tn; ++i) {
-                        N60SpeakerBusFrame busFrame;
-                        process_speaker_bus_splitter(&bridge->speakerBusSplitter, tl[i], tr[i], &busFrame);
+                        N60SpeakerBusFrame *busFrame = &busFrames[i];
+                        process_speaker_bus_splitter(&bridge->speakerBusSplitter, tl[i], tr[i], busFrame);
                         N60SpeakerDriverProcessingRuntimeProcessValues(&bridge->speakerDriverProcessing,
-                                                                       busFrame.values);
+                                                                       busFrame->values);
                         if (routeMeterEnabled) {
-                            N60RouteMeterAccumulate(&routeMeter, &bridge->sameDeviceOutputMap, &busFrame);
+                            N60RouteMeterAccumulate(&routeMeter, &bridge->sameDeviceOutputMap, busFrame);
                         }
-                        if (!N60SameDeviceOutputMapWriteAudioBufferList(&bridge->sameDeviceOutputMap, &busFrame,
-                                                              outOutputData, blockFrame + i)) {
-                            zero_output(outOutputData);
-                            atomic_fetch_add_explicit(&bridge->unsupportedBufferLayouts, 1u, memory_order_relaxed);
-                                                            advance_transition_through_silence(bridge, frameCount);
-                            consume_frames_after_failed_render(bridge, adaptiveSampleRate, readIndex,
-                                                               framesToRead);
-                            return noErr;
-                        }
+                    }
+                    // E21 S12 part 5 (G62): one validated tile write instead of one out-of-unit call per frame.
+                    if (!N60SameDeviceOutputMapWriteAudioBufferListFrames(&bridge->sameDeviceOutputMap, busFrames, tn,
+                                                                          outOutputData, blockFrame)) {
+                        zero_output(outOutputData);
+                        atomic_fetch_add_explicit(&bridge->unsupportedBufferLayouts, 1u, memory_order_relaxed);
+                                                        advance_transition_through_silence(bridge, frameCount);
+                        consume_frames_after_failed_render(bridge, adaptiveSampleRate, readIndex,
+                                                           framesToRead);
+                        return noErr;
                     }
                 } else {
                     for (uint32_t i = 0; i < tn; ++i) {

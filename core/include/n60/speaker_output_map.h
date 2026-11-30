@@ -82,6 +82,20 @@ bool N60SameDeviceOutputMapWriteFrame(
     uint32_t frameIndex
 ) N60_HOST_EFFECTS;
 
+/* Tile form of WriteFrame (E21 S12 part 5, G62): writes `frameCount` consecutive frames starting at `firstFrameIndex` in one
+ * call. The buffers are validated once and each route is resolved to its buffer and channel once, so the per-frame cost is
+ * one load and one store per route (no out-of-unit call per frame). All or nothing: returns false and writes nothing when
+ * the last frame is not addressable or the buffers carry fewer channels than the map needs. Same result as `frameCount`
+ * WriteFrame calls. */
+bool N60SameDeviceOutputMapWriteFrames(
+    const N60SameDeviceOutputMap * _Nonnull map,
+    const N60SpeakerBusFrame * _Nonnull frames,
+    uint32_t frameCount,
+    const N60OutputBuffer * _Nullable buffers,
+    uint32_t bufferCount,
+    uint32_t firstFrameIndex
+) N60_HOST_EFFECTS;
+
 #ifdef __cplusplus
 }
 #endif

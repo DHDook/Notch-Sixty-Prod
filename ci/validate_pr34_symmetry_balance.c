@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#include "../NotchSixty/Audio/Realtime/N60Spatial.h"
+#include "n60/spatial.h"
 
 static void fail(const char *message) {
     fprintf(stderr, "PR34 Symmetry Balance validation failed: %s\n", message);

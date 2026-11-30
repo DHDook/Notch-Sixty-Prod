@@ -1,6 +1,6 @@
 /* E23 K2b: the dynamic-EQ snapshot setters (N60DynamicEQ.c, configuration half): every shape configures, a boost-only notch is
  * refused. The processing checks (dual-mono and mid/side isolation) moved to core/tests/test_dsp.c with the kernel. */
-#include "N60DynamicEQ.h"
+#include "n60/dynamic_eq.h"
 
 #include <math.h>
 #include <stdbool.h>

@@ -1,5 +1,8 @@
-#ifndef N60DynamicEQ_h
-#define N60DynamicEQ_h
+#ifndef N60_DYNAMIC_EQ_H
+#define N60_DYNAMIC_EQ_H
+/* E21 S12 part 5 (G52): ported to core C++ from the C original, behaviour unchanged. Control plane only: design and validation
+ * functions never run in an audio callback and never allocate. Latency: none. Rates: any finite rate (8 kHz to 384 kHz validated
+ * where the design needs it). Channels: not applicable (the snapshots feed the stereo graph). Reset: plain values, nothing to reset. */
 
 #include <stdbool.h>
 #include <stdint.h>

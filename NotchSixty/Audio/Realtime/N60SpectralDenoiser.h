@@ -4,55 +4,11 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "n60/denoiser_snapshot.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-#define N60_DENOISER_MAX_FFT_SIZE 4096u
-#define N60_DENOISER_MAX_BINS (N60_DENOISER_MAX_FFT_SIZE / 2u + 1u)
-
-typedef enum {
-    N60DenoiserQualityQuality = 0,
-    N60DenoiserQualityHigh = 1,
-    N60DenoiserQualityUltra = 2,
-} N60DenoiserQuality;
-
-typedef enum {
-    N60DenoiserTuningNatural = 0,
-    N60DenoiserTuningStandard = 1,
-    N60DenoiserTuningAggressive = 2,
-    N60DenoiserTuningDehiss = 3,
-    N60DenoiserTuningCustom = 4,
-} N60DenoiserTuning;
-
-typedef enum {
-    N60DenoiserProfileCommandNone = 0,
-    N60DenoiserProfileCommandCapture = 1,
-    N60DenoiserProfileCommandReset = 2,
-} N60DenoiserProfileCommand;
-
-typedef struct {
-    double sampleRate;
-    bool enabled;
-    N60DenoiserTuning tuning;
-    N60DenoiserQuality quality;
-    float reductionAmount;
-    float thresholdDBFS;
-    bool protectedRangeEnabled;
-    float protectedLowHz;
-    float protectedHighHz;
-    uint32_t profileRevision;
-    N60DenoiserProfileCommand profileCommand;
-    uint32_t fftSize;
-    uint32_t hopSize;
-    uint32_t latencyFrames;
-    float minimumGain;
-    float decisionDirectedAlpha;
-    float suppressionAttack;
-    float suppressionRelease;
-    uint32_t spectralSmoothingRadius;
-    float dehissStrength;
-} N60SpectralDenoiserSnapshot;
 
 typedef struct {
     bool profileReady;
@@ -91,28 +47,6 @@ typedef struct {
 // them and leaves the stream state (input, overlap-add, gain history) alone.
 void N60SpectralDenoiserExportProfile(const N60SpectralDenoiserRuntime *runtime, N60SpectralDenoiserProfileState *out);
 void N60SpectralDenoiserImportProfile(N60SpectralDenoiserRuntime *runtime, const N60SpectralDenoiserProfileState *state);
-
-N60SpectralDenoiserSnapshot N60SpectralDenoiserSnapshotMakeBypassed(double sampleRate);
-
-bool N60SpectralDenoiserSnapshotConfigure(
-    N60SpectralDenoiserSnapshot *snapshot,
-    double sampleRate,
-    bool enabled,
-    N60DenoiserTuning tuning,
-    N60DenoiserQuality quality,
-    float reductionAmount,
-    float thresholdDBFS,
-    bool protectedRangeEnabled,
-    float protectedLowHz,
-    float protectedHighHz,
-    uint32_t profileRevision,
-    N60DenoiserProfileCommand profileCommand
-);
-
-bool N60SpectralDenoiserSnapshotIsValid(
-    N60SpectralDenoiserSnapshot snapshot,
-    double sampleRate
-);
 
 N60SpectralDenoiserRuntime *N60SpectralDenoiserCreate(void);
 void N60SpectralDenoiserDestroy(N60SpectralDenoiserRuntime *runtime);

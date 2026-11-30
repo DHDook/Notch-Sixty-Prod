@@ -1,7 +1,21 @@
-#include "N60DynamicEQ.h"
+#include "n60/dynamic_eq.h"
 
-#include <math.h>
+#include <cmath>
 #include <string.h>
+
+// Unqualified C math names, as the C original used them (portable across libc++ and libstdc++).
+using std::isfinite;
+using std::fabs;
+using std::floor;
+using std::exp;
+using std::sin;
+using std::cos;
+using std::pow;
+using std::atan2;
+using std::hypot;
+using std::sqrt;
+using std::fmin;
+using std::fmax;
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -46,7 +60,7 @@ static bool shape_is_valid(N60DynamicEQShape shape) {
 }
 
 static N60DynamicEQBiquadCoefficients identity_coefficients(void) {
-    N60DynamicEQBiquadCoefficients result = {0};
+    N60DynamicEQBiquadCoefficients result = {};
     result.b0 = 1.0;
     return result;
 }
@@ -132,7 +146,7 @@ static bool design_filter(
 }
 
 N60DynamicEQSnapshot N60DynamicEQSnapshotMakeBypassed(double sampleRate) {
-    N60DynamicEQSnapshot snapshot = {0};
+    N60DynamicEQSnapshot snapshot = {};
     snapshot.enabled = false;
     snapshot.domain = N60DynamicEQDomainLinkedStereo;
     snapshot.sampleRate = sampleRate;
@@ -203,7 +217,7 @@ bool N60DynamicEQSnapshotSetBandForLane(
         || !detector_is_valid(detectorMode)
         || !isfinite(rmsWindowMs) || rmsWindowMs < 5.0f || rmsWindowMs > 200.0f) return false;
 
-    N60DynamicEQBandSnapshot configured = {0};
+    N60DynamicEQBandSnapshot configured = {};
     configured.enabled = enabled;
     configured.shape = shape;
     configured.frequencyHz = frequencyHz;

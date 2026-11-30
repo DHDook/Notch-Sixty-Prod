@@ -181,6 +181,22 @@ jobs:
             -o "$RUNNER_TEMP/tsan_parallel"
           N60_PARALLEL_TEST_LITE=1 TSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/tsan_parallel"
 
+      # E21 S12 part 5 (G63): the stereo bridge's capture ring and output-gate seqlock under ThreadSanitizer. These ports live in
+      # core/src/program, which CORE_SOURCES leaves out, so the three objects the test needs are built here.
+      - name: Bridge ring and gate threads under ThreadSanitizer
+        run: |
+          set -euo pipefail
+          clang++ -std=c++20 -O1 -g -fsanitize=thread -Wno-unknown-warning-option -fno-exceptions -fno-rtti \
+            -Icore/include -Icore/src -c core/src/program/capture_ring.cpp -o "$RUNNER_TEMP/tsan_capture_ring.o"
+          clang++ -std=c++20 -O1 -g -fsanitize=thread -Wno-unknown-warning-option -fno-exceptions -fno-rtti \
+            -Icore/include -Icore/src -c core/src/program/output_gate.cpp -o "$RUNNER_TEMP/tsan_output_gate.o"
+          clang++ -std=c++20 -O1 -g -fsanitize=thread -Wno-unknown-warning-option -fno-exceptions -fno-rtti \
+            -Icore/include -Icore/src -c core/src/program/speaker_output_map.cpp -o "$RUNNER_TEMP/tsan_speaker_output_map.o"
+          clang++ -std=c++20 -O1 -g -fsanitize=thread -Icore/include core/tests/test_bridge_threads.cpp \
+            "$RUNNER_TEMP/tsan_capture_ring.o" "$RUNNER_TEMP/tsan_output_gate.o" "$RUNNER_TEMP/tsan_speaker_output_map.o" -pthread \
+            -o "$RUNNER_TEMP/tsan_bridge_threads"
+          N60_TSAN_LITE=1 TSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/tsan_bridge_threads"
+
   # E20 S2: RealtimeSanitizer. Apple's clang does not ship -fsanitize=realtime, so the core tests run on Linux with
   # upstream LLVM 20 (apt.llvm.org; CI only, nothing shipped; owner decision Q6, 9 Nov 2026). Every function the audio
   # thread calls is [[clang::nonblocking]]; the sanitizer aborts a test that allocates, locks or blocks inside one.

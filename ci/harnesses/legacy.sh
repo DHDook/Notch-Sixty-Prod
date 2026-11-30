@@ -8,7 +8,7 @@ done
 for name in crosstalk_cancellation mixed_phase speaker_crossfeed symmetry_balance; do
     harness "pr34_$name" "${STRICT[@]}" "ci/validate_pr34_$name.c" -lm
 done
-harness pr34_dynamic_domains "${STRICT[@]}" -I"$RT" -Icore/include ci/validate_pr34_dynamic_domains.c "$RT/N60DynamicEQ.c" -lm
+harness pr34_dynamic_domains "${STRICT[@]}" -I"$RT" -Icore/include ci/validate_pr34_dynamic_domains.c -lm
 
 harness pr34_mid_side "${STRICT[@]}" ci/validate_pr34_mid_side.c -lm
 harness pr43_driver_runtime "${STRICT[@]}" -include stddef.h -I"$RT" -Icore/include ci/validate_pr43_driver_runtime.c $ALL_RT_NO_BRIDGE -framework Accelerate
