@@ -313,6 +313,64 @@ final class SpeakerRoutingAlignmentTests: XCTestCase {
         XCTAssertTrue(two.warnings.contains { $0.contains("different devices") }, "\(two.warnings)")
     }
 
+    // MARK: G22: protected verify
+
+    private func wholeSpeakerSession(
+        plan: SpeakerRoutingAlignmentPlan, levelDB: Double?, capturedAt: Date
+    ) throws -> SpeakerMeasurementLabSession {
+        let mic = SpeakerOptimizerMicrophoneIdentity(deviceUID: "m", inputChannelIndex: 0, calibrationFingerprint: "c")
+        let source: MultichannelCalibrationSource = .speaker(.frontLeft)
+        let proto = SpeakerMeasurementLabProtocol(
+            name: "Whole speaker",
+            request: SpeakerMeasurementLabRequest(
+                mode: .wholeSpeakerOnAxis, target: .acousticSource(source), geometry: SpeakerMeasurementLabGeometry(distanceMeters: 1)),
+            excitationLevelDBFS: levelDB ?? -30)
+        let crossover = try XCTUnwrap(plan.crossovers.first)
+        let capture = SpeakerMeasurementLabCapture(
+            protocolID: proto.id, repeatIndex: 0, capturedAt: capturedAt, playbackSystemID: UUID(), routingSignature: "r",
+            microphone: mic, excitationLevelDBFS: levelDB, sampleRate: plan.sampleRate, source: source,
+            impulseResponse: [0, 1, 0],
+            transferFunction: RoomCorrectionFrequencyResponse(
+                frequenciesHz: crossover.gridHz, magnitudeDB: crossover.afterDB, phaseRadians: nil),
+            quality: RoomCorrectionMeasurementQuality(
+                clipped: false, estimatedSNRDB: 50, sweepComplete: true, directArrivalSeconds: 0.003, usableLowHz: 100,
+                usableHighHz: 18_000))
+        return SpeakerMeasurementLabSession(
+            playbackSystemID: capture.playbackSystemID, routingSignature: "r", microphone: mic, sampleRate: plan.sampleRate,
+            protocols: [proto], captures: [capture], createdAt: capturedAt, modifiedAt: capturedAt)
+    }
+
+    func testVerifyNeedsEveryWayProtectedAndASweepInsideTheProtectedLevelRange() throws {
+        let m = twoWayModel()
+        for way in m.configuration.speakers[0].ways {
+            m.editWay(way.id, speaker: m.configuration.speakers[0].id) { $0.limiter = RoutingLimiter() }
+        }
+        let p = try plan(m, rate: 48_000, offset: 0.0004, levelDB: 2, flipped: true)
+        XCTAssertEqual(m.acceptAlignment(p), .applied)
+        let record = try XCTUnwrap(m.alignmentRecord)
+        let after = record.acceptedAt.addingTimeInterval(60)
+
+        func verify(level: Double?) throws -> SpeakerRoutingAlignmentController {
+            let session = try wholeSpeakerSession(plan: p, levelDB: level, capturedAt: after)
+            let controller = SpeakerRoutingAlignmentController(model: m, sessions: { [session] })
+            controller.verify()
+            return controller
+        }
+        let good = try verify(level: -30)
+        XCTAssertNil(good.refusal, "\(String(describing: good.refusal))")
+        XCTAssertEqual(good.verdict?.passed, true)
+
+        XCTAssertTrue(try verify(level: -12).refusal?.contains("between -48 and -24") ?? false, "a hot sweep is refused")
+        XCTAssertTrue(try verify(level: nil).refusal?.contains("not recorded") ?? false, "an unrecorded level is refused")
+
+        // A way with no limiter makes the whole-speaker measurement unprotected.
+        let id = m.configuration.speakers[0].ways[1].id
+        m.editWay(id, speaker: m.configuration.speakers[0].id) { $0.limiter = nil }
+        let open = try verify(level: -30)
+        XCTAssertNil(open.verdict)
+        XCTAssertTrue(open.refusal?.contains("every driver is protected") ?? false, "\(String(describing: open.refusal))")
+    }
+
     // MARK: Layout
 
     func testCardFitsBothScreenSizes() throws {

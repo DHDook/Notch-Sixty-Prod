@@ -147,43 +147,45 @@ struct ProductionRoutingEditorView: View {
 
     private var templateCard: some View {
         GroupBox("System template") {
-            HStack {
-                Picker("System template", selection: Binding(
-                    get: { model.currentTemplate },
-                    set: { choice in
-                        guard let choice else { return }
-                        guard let device = engine.selectedOutputDevice else {
-                            actionError = "Select an output device first."
-                            return
+            // Reflows: the pickers wrap onto further lines instead of widening the page (AGENTS.md section 13).
+            VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
+                EQControlFlowLayout(spacing: DesignSpacing.m.pt, lineSpacing: DesignSpacing.s.pt) {
+                    Picker("System template", selection: Binding(
+                        get: { model.currentTemplate },
+                        set: { choice in
+                            guard let choice else { return }
+                            guard let device = engine.selectedOutputDevice else {
+                                actionError = "Select an output device first."
+                                return
+                            }
+                            if !model.applyTemplate(choice, deviceUID: device.uid, family: templateFamily, order: templateOrder) {
+                                actionError = "That template does not fit this layout."
+                            }
                         }
-                        if !model.applyTemplate(choice, deviceUID: device.uid, family: templateFamily, order: templateOrder) {
-                            actionError = "That template does not fit this layout."
+                    )) {
+                        if model.currentTemplate == nil {
+                            Text("Custom").tag(SpeakerRoutingTemplate?.none)
+                        }
+                        ForEach(SpeakerRoutingTemplate.allCases) { template in
+                            Text(template.displayName).tag(Optional(template))
                         }
                     }
-                )) {
-                    if model.currentTemplate == nil {
-                        Text("Custom").tag(SpeakerRoutingTemplate?.none)
-                    }
-                    ForEach(SpeakerRoutingTemplate.allCases) { template in
-                        Text(template.displayName).tag(Optional(template))
+                    .labelsHidden()
+                    .frame(width: 200)
+                    if model.context.enforceDriverRoles {
+                        Picker("Family", selection: $templateFamily) {
+                            Text("Linkwitz-Riley").tag(CrossoverCore.Family.linkwitzRiley)
+                            Text("Butterworth").tag(CrossoverCore.Family.butterworth)
+                            Text("Bessel").tag(CrossoverCore.Family.bessel)
+                        }
+                        .frame(width: 220)
+                        Picker("Slope", selection: $templateOrder) {
+                            ForEach([2, 4, 6, 8], id: \.self) { Text("\(6 * $0) dB/oct").tag($0) }
+                        }
+                        .frame(width: 180)
                     }
                 }
-                .labelsHidden()
-                .frame(width: 200)
-                if model.context.enforceDriverRoles {
-                    Picker("Family", selection: $templateFamily) {
-                        Text("Linkwitz-Riley").tag(CrossoverCore.Family.linkwitzRiley)
-                        Text("Butterworth").tag(CrossoverCore.Family.butterworth)
-                        Text("Bessel").tag(CrossoverCore.Family.bessel)
-                    }
-                    .frame(width: 220)
-                    Picker("Slope", selection: $templateOrder) {
-                        ForEach([2, 4, 6, 8], id: \.self) { Text("\(6 * $0) dB/oct").tag($0) }
-                    }
-                    .frame(width: 180)
-                }
-                Spacer()
-                VStack(alignment: .trailing, spacing: DesignSpacing.xs.pt) {
+                VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
                     Text("Choosing a template rebuilds the speakers; outputs are assigned in channel order on the selected device.")
                     Text("Changing outputs or subwoofers restarts the output with a short fade.")
                 }
@@ -453,7 +455,7 @@ struct ProductionRoutingEditorView: View {
 
     @ViewBuilder
     private func roleControls(speaker: RoutedSpeaker, way: RoutedWay) -> some View {
-        HStack(spacing: 12) {
+        EQControlFlowLayout(spacing: 12, lineSpacing: 6) {
             Picker("Driver", selection: Binding(
                 get: { way.role ?? .fullRange },
                 set: { model.setRole($0, way: way.id, speaker: speaker.id) })) {
@@ -487,7 +489,7 @@ struct ProductionRoutingEditorView: View {
 
     @ViewBuilder
     private func linkwitzControls(speaker: RoutedSpeaker, way: RoutedWay) -> some View {
-        HStack(spacing: 12) {
+        EQControlFlowLayout(spacing: 12, lineSpacing: 6) {
             Toggle("Linkwitz transform", isOn: Binding(
                 get: { way.linkwitz != nil },
                 set: { model.setLinkwitzEnabled($0, way: way.id, speaker: speaker.id) }))
@@ -515,7 +517,7 @@ struct ProductionRoutingEditorView: View {
 
     @ViewBuilder
     private func firImportControls(speaker: RoutedSpeaker, way: RoutedWay) -> some View {
-        HStack(spacing: 12) {
+        EQControlFlowLayout(spacing: 12, lineSpacing: 6) {
             Text("Imported FIR").font(DesignType.caption.font)
             if let fir = way.importedFIR {
                 Text("\(fir.name): \(fir.taps.count) taps, \(String(format: "%.1f", fir.latencyMilliseconds)) ms")
@@ -556,7 +558,7 @@ struct ProductionRoutingEditorView: View {
 
     @ViewBuilder
     private func protectionControls(speaker: RoutedSpeaker, way: RoutedWay) -> some View {
-        HStack(spacing: 12) {
+        EQControlFlowLayout(spacing: 12, lineSpacing: 6) {
             Toggle("Limiter", isOn: Binding(
                 get: { way.limiter != nil },
                 set: { model.setLimiterEnabled($0, way: way.id, speaker: speaker.id) }))
