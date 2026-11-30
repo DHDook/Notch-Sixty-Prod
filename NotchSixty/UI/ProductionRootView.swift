@@ -295,6 +295,8 @@ struct ProductionRootView: View {
     /// E12 S8: simple or expert; always expert while `e12.simple-expert-modes` is off.
     @AppStorage(PreferenceKeys.Application.interfaceMode) private var storedInterfaceMode = InterfaceMode.simple.rawValue
     @State private var commandError: String?
+    /// E12 S18 part 4: the Speaker tuning controllers shared by Measure (capture) and Calibrate (apply).
+    @StateObject private var tuningHolder = SpeakerTuningSessionHolder()
     @State private var showingGuidedSetup = false
     @State private var guidedSetupPreset = SystemSetupPreset.full
     @State private var guidedSetupEntry = SystemSetupEntry.fresh
@@ -304,6 +306,10 @@ struct ProductionRootView: View {
     @ObservedObject private var blindRequest = BlindListeningRequest.shared
 
     private var engine: AudioIOEngine { product.audioEngine }
+
+    private var tuningSession: SpeakerTuningSession {
+        tuningHolder.session(engine: engine, profiles: product.profiles, microphone: product.calibration)
+    }
 
     private var selection: ProductionSection? { navigation.selection }
 
@@ -513,7 +519,8 @@ struct ProductionRootView: View {
                         ProductionMultichannelCalibrationWorkspace(
                             engine: engine, calibration: product.multichannelCalibration,
                             microphone: product.calibration, profiles: product.profiles,
-                            mode: .designOnly, navigation: navigation)
+                            mode: .designOnly, navigation: navigation,
+                            tuning: tuningSession)
                     } else {
                         sectionDetail(for: .speakerCalibration)
                     }
@@ -551,7 +558,7 @@ struct ProductionRootView: View {
                     ProductionMultichannelCalibrationWorkspace(
                         engine: engine, calibration: product.multichannelCalibration,
                         microphone: product.calibration, profiles: product.profiles,
-                        mode: .tuningCapture)))
+                        mode: .tuningCapture, tuning: tuningSession)))
         } else {
             sectionDetail(for: .measurementLab)
         }

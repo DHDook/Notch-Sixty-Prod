@@ -14,6 +14,8 @@ enum CalibrationWorkspaceMode: Equatable {
 
     var showsCapture: Bool { self == .full || self == .captureOnly }
     var showsTuning: Bool { self == .full || self == .tuningCapture }
+    /// E12 S18 part 4 (G131): the PEQ and FIR apply, verify and rollback cards sit with the design, on Calibrate > Alignment.
+    var showsTuningApply: Bool { self == .full || self == .designOnly }
     var showsDesign: Bool { self == .full || self == .designOnly }
 }
 
@@ -41,7 +43,7 @@ enum ProductionMeasureSection: String, CaseIterable, Identifiable, Hashable {
         case .speakerLab: return "Per-speaker sweeps and analysis. Results are stored with the profile."
         case .positions: return "Positions kept here feed Calibrate > Bass and correction."
         case .campaign: return "Seat and speaker sweeps captured here feed Calibrate > Alignment."
-        case .speakerTuning: return "Baseline, whole-speaker and verification repeats. Calibrate > Alignment designs and applies from them."
+        case .speakerTuning: return "Baseline and whole-speaker captures. Calibrate > Alignment reviews, applies and verifies from them."
         }
     }
 }
