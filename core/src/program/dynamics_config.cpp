@@ -1,8 +1,22 @@
 #include "n60/dynamics_config.h"
 
-#include <math.h>
+#include <cmath>
 #include <stddef.h>
 #include <string.h>
+
+// Unqualified C math names, as the C original used them (portable across libc++ and libstdc++).
+using std::isfinite;
+using std::fabs;
+using std::floor;
+using std::exp;
+using std::sin;
+using std::cos;
+using std::pow;
+using std::atan2;
+using std::hypot;
+using std::sqrt;
+using std::fmin;
+using std::fmax;
 
 #define N60_DYNAMICS_EPSILON 1.0e-12f
 #define N60_DYNAMICS_BYPASS_PARK_EPSILON 1.0e-5f

@@ -4,6 +4,20 @@
 #include <cmath>
 #include <cstddef>
 
+// Unqualified C math names, as the C original used them (portable across libc++ and libstdc++).
+using std::isfinite;
+using std::fabs;
+using std::floor;
+using std::exp;
+using std::sin;
+using std::cos;
+using std::pow;
+using std::atan2;
+using std::hypot;
+using std::sqrt;
+using std::fmin;
+using std::fmax;
+
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif

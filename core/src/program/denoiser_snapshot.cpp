@@ -4,6 +4,20 @@
 #include <cmath>
 #include <cstddef>
 
+// Unqualified C math names, as the C original used them (portable across libc++ and libstdc++).
+using std::isfinite;
+using std::fabs;
+using std::floor;
+using std::exp;
+using std::sin;
+using std::cos;
+using std::pow;
+using std::atan2;
+using std::hypot;
+using std::sqrt;
+using std::fmin;
+using std::fmax;
+
 extern "C" {
 
 static uint32_t fft_size_for_quality(N60DenoiserQuality quality) {
