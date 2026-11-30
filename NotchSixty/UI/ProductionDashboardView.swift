@@ -244,6 +244,7 @@ struct ProductionDashboardView: View {
                 .disabled(engine.lifecycleState != .idle)
             }
             WirelessOutputNotes(engine: engine)
+            OutputFormatPicker(engine: engine)
             if let error = engine.lastErrorDescription {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
