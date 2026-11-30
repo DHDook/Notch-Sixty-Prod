@@ -546,7 +546,12 @@ struct ProductionRootView: View {
                     ProductionMultichannelCalibrationWorkspace(
                         engine: engine, calibration: product.multichannelCalibration,
                         microphone: product.calibration, profiles: product.profiles,
-                        mode: .captureOnly)))
+                        mode: .captureOnly)),
+                speakerTuning: AnyView(
+                    ProductionMultichannelCalibrationWorkspace(
+                        engine: engine, calibration: product.multichannelCalibration,
+                        microphone: product.calibration, profiles: product.profiles,
+                        mode: .tuningCapture)))
         } else {
             sectionDetail(for: .measurementLab)
         }

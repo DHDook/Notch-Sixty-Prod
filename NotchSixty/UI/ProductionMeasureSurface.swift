@@ -9,9 +9,12 @@ enum CalibrationWorkspaceMode: Equatable {
     case full
     case captureOnly
     case designOnly
+    /// E12 S18 part 3: the Speaker Optimizer, whole-speaker characterization and verification repeat captures.
+    case tuningCapture
 
-    var showsCapture: Bool { self != .designOnly }
-    var showsDesign: Bool { self != .captureOnly }
+    var showsCapture: Bool { self == .full || self == .captureOnly }
+    var showsTuning: Bool { self == .full || self == .tuningCapture }
+    var showsDesign: Bool { self == .full || self == .designOnly }
 }
 
 /// The three captures on the Measure tab (flag on).
@@ -19,6 +22,7 @@ enum ProductionMeasureSection: String, CaseIterable, Identifiable, Hashable {
     case speakerLab
     case positions
     case campaign
+    case speakerTuning
 
     var id: String { rawValue }
 
@@ -27,6 +31,7 @@ enum ProductionMeasureSection: String, CaseIterable, Identifiable, Hashable {
         case .speakerLab: return "Speaker lab"
         case .positions: return "Listening positions"
         case .campaign: return "Speaker campaign"
+        case .speakerTuning: return "Speaker tuning"
         }
     }
 
@@ -36,6 +41,7 @@ enum ProductionMeasureSection: String, CaseIterable, Identifiable, Hashable {
         case .speakerLab: return "Per-speaker sweeps and analysis. Results are stored with the profile."
         case .positions: return "Positions kept here feed Calibrate > Bass and correction."
         case .campaign: return "Seat and speaker sweeps captured here feed Calibrate > Alignment."
+        case .speakerTuning: return "Baseline, whole-speaker and verification repeats. Calibrate > Alignment designs and applies from them."
         }
     }
 }
@@ -103,6 +109,7 @@ struct ProductionMeasureSurfaceView: View {
     let speakerLab: AnyView
     let positions: AnyView
     let campaign: AnyView
+    let speakerTuning: AnyView
 
     var body: some View {
         VStack(spacing: 0) {
@@ -123,6 +130,7 @@ struct ProductionMeasureSurfaceView: View {
             case .speakerLab: speakerLab
             case .positions: positions
             case .campaign: campaign
+            case .speakerTuning: speakerTuning
             }
         }
     }

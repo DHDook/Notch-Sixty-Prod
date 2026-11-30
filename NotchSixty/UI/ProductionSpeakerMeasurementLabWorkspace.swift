@@ -29,6 +29,7 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
     @ObservedObject var profiles: ProductProfileController
     var roomCorrectionProjects: RoomCorrectionProjectController?
     var multichannelCalibration: MultichannelCalibrationController?
+    @Environment(\.interfaceMode) private var interfaceMode
     @StateObject private var lab: SpeakerMeasurementLabController
     @StateObject private var alignment:
         CoherentSubwooferAlignmentGuidedController
@@ -102,11 +103,11 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
                     if tab == .measure {
                         levelAndNoiseSection
                     }
-                    protocolComposerCard
+                    if labToolsVisible { protocolComposerCard }
                     sessionCard
                     reportCard
                     if tab == .advanced {
-                        protectedDriverCommissioningCard
+                        if labToolsVisible { protectedDriverCommissioningCard }
                     } else {
                         coherentAlignmentCard
                     }
@@ -325,7 +326,7 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
     }
 
     private var protocolComposerCard: some View {
-        GroupBox("Protocol Composer") {
+        GroupBox(FeatureFlags().isEnabled(.systemPages) ? "Measurement plan" : "Protocol Composer") {
             VStack(alignment: .leading, spacing: DesignSpacing.l.pt) {
                 HStack(alignment: .firstTextBaseline) {
                     Text("Queue measurement protocols")
@@ -871,7 +872,7 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
     }
 
     private var reportCard: some View {
-        GroupBox("Analysis & Export") {
+        GroupBox(FeatureFlags().isEnabled(.systemPages) ? "Results and export" : "Analysis & Export") {
             if let report = currentReport {
                 VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
                     HStack(spacing: DesignSpacing.xl.pt) {
@@ -952,6 +953,9 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
 
                     Divider()
 
+                    if FeatureFlags().isEnabled(.systemPages) {
+                        exportMenu
+                    } else {
                     Text("Compact Report")
                         .font(DesignType.label.font.bold())
 
@@ -1027,6 +1031,7 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
                     )
                     .font(DesignType.caption.font)
                     .foregroundStyle(.secondary)
+                    }
                 }
                 .padding(DesignSpacing.s.pt)
             } else {
@@ -1039,8 +1044,53 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
         }
     }
 
+    /// E12 S18: the protocol composer and the per-driver commissioning preview are lab tools, shown in expert mode
+    /// only once `e12.system-pages` is on. With it off nothing is hidden.
+    private var labToolsVisible: Bool {
+        !FeatureFlags().isEnabled(.systemPages) || interfaceMode.isExpert
+    }
+
+    /// E12 S18: the seven export buttons as one menu (`e12.system-pages`). Same actions, same enabled rules.
+    private var exportMenu: some View {
+        VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
+            Menu("Export") {
+                Section("Summary") {
+                    Button("Summary as JSON") { prepareExport(json: true) }
+                    Button("Summary as CSV") { prepareExport(json: false) }
+                }
+                Section("Everything captured") {
+                    Button("All data as JSON") { prepareFullJSONExport() }
+                    Button("Transfer function as CSV") { prepareTransferCSVExport() }
+                        .disabled(lab.session?.captures.isEmpty != false)
+                    Button("Impulse response as CSV") { prepareImpulseCSVExport() }
+                        .disabled(lab.session?.captures.isEmpty != false)
+                }
+                if lab.session?.captures.isEmpty == false {
+                    Section("Selected capture") {
+                        Button("Frequency response (FRD)") { prepareCaptureFRDExport() }
+                        Button("Impulse response (WAV)") { prepareCaptureWAVExport() }
+                    }
+                }
+            }
+            .fixedSize()
+            .accessibilityIdentifier("measure.lab.exportMenu")
+            if let session = lab.session, !session.captures.isEmpty {
+                Picker("Capture", selection: $selectedDetailedCaptureID) {
+                    ForEach(session.captures) { capture in
+                        Text(detailedCaptureLabel(capture, session: session)).tag(Optional(capture.id))
+                    }
+                }
+                .pickerStyle(.menu)
+                .frame(maxWidth: 430)
+            }
+            Text("The summary leaves out the raw impulse arrays and full transfer grids. Exports are measurement-only: they cannot deploy a correction.")
+                .font(DesignType.caption.font)
+                .foregroundStyle(.secondary)
+        }
+    }
+
     private var protectedDriverCommissioningCard: some View {
-        GroupBox("Per-Driver Commissioning Preview") {
+        GroupBox(FeatureFlags().isEnabled(.systemPages) ? "Per-driver set-up preview" : "Per-Driver Commissioning Preview") {
             VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
                 HStack(alignment: .top, spacing: DesignSpacing.l.pt) {
                     VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {

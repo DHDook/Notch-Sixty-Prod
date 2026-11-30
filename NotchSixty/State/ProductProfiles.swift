@@ -2151,6 +2151,7 @@ final class ProductProfileController: ObservableObject {
         record.stamp = currentCalibrationStamp()
         record.stampDate = date
         record.movedDate = nil
+        record.measuredDrivers = SpeakerDriverTable.measuredBaseline(routing: engine.speakerRoutingConfiguration)
         systemProfiles[index].state.calibrationRecord = record
         persist()
     }

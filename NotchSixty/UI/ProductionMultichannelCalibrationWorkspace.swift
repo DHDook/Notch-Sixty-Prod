@@ -91,7 +91,7 @@ struct ProductionMultichannelCalibrationWorkspace: View {
     var body: some View {
         ProductionPageContainer {
             VStack(alignment: .leading, spacing: DesignSpacing.xl.pt) {
-                header
+                if mode != .tuningCapture { header }
                 systemCard
                 if mode == .designOnly, let navigation { alignmentOffer(navigation) }
                 if mode.showsCapture {
@@ -99,7 +99,7 @@ struct ProductionMultichannelCalibrationWorkspace: View {
                     seatsCard
                     campaignCard
                 }
-                if mode.showsDesign {
+                if mode.showsTuning {
                     speakerOptimizerCard
                     speakerCharacterizationCard
                     speakerOptimizerCommissioningCard
@@ -111,6 +111,8 @@ struct ProductionMultichannelCalibrationWorkspace: View {
                         characterization: characterization.measurementSet,
                         inputsReady: optimizer.evidenceReport?.optimizerReady == true && characterization.characterizationReady,
                         otherDeploymentActive: guidedOptimizer.state == .appliedPendingVerification)
+                }
+                if mode.showsDesign {
                     designCard
                 }
 
@@ -387,7 +389,7 @@ struct ProductionMultichannelCalibrationWorkspace: View {
     }
 
     private var speakerOptimizerCard: some View {
-        GroupBox("Speaker Optimizer Measurements") {
+        GroupBox(FeatureFlags().isEnabled(.systemPages) ? "Speaker tuning: baseline" : "Speaker Optimizer Measurements") {
             VStack(alignment: .leading, spacing: DesignSpacing.l.pt) {
                 HStack(alignment: .top, spacing: DesignSpacing.l.pt) {
                     VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
@@ -647,7 +649,7 @@ struct ProductionMultichannelCalibrationWorkspace: View {
 
 
     private var speakerCharacterizationCard: some View {
-        GroupBox("Speaker Optimizer · Speaker Characterization") {
+        GroupBox(FeatureFlags().isEnabled(.systemPages) ? "Speaker tuning: whole speakers" : "Speaker Optimizer · Speaker Characterization") {
             VStack(alignment: .leading, spacing: DesignSpacing.l.pt) {
                 HStack(alignment: .top, spacing: DesignSpacing.l.pt) {
                     VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
@@ -916,7 +918,7 @@ struct ProductionMultichannelCalibrationWorkspace: View {
 
 
     private var speakerOptimizerCommissioningCard: some View {
-        GroupBox("Speaker Optimizer · Commission & Verify") {
+        GroupBox(FeatureFlags().isEnabled(.systemPages) ? "Speaker tuning: apply and verify" : "Speaker Optimizer · Commission & Verify") {
             VStack(alignment: .leading, spacing: DesignSpacing.l.pt) {
                 HStack(alignment: .top, spacing: DesignSpacing.l.pt) {
                     VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
@@ -1314,7 +1316,7 @@ struct ProductionMultichannelCalibrationWorkspace: View {
     }
 
     private var designCard: some View {
-        GroupBox("Calibration Design") {
+        GroupBox(FeatureFlags().isEnabled(.systemPages) ? "Alignment design" : "Calibration Design") {
             VStack(alignment: .leading, spacing: DesignSpacing.l.pt) {
                 Text("The product deployment is intentionally headroom-safe: speaker trims, speaker EQ, sub gain and sub EQ are attenuation-only. Timing and polarity remain fully available, and multi-sub relative relationships are preserved without positive digital gain.")
                     .font(DesignType.caption.font)

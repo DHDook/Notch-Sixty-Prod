@@ -276,4 +276,31 @@ final class SpeakersBassMigrationTests: XCTestCase {
             XCTAssertLessThanOrEqual(host.fittingSize.width, width)
         }
     }
+
+    /// E12 S18 (G120): a verification stores each way's values; a change by hand is marked and "Reset to measured"
+    /// puts it back.
+    func testDriverRowsAreMarkedAgainstTheVerifiedBaselineAndReset() throws {
+        let rig = try OfflineSetupRig(rate: 48_000)
+        defer { rig.tearDown() }
+        try rig.engine.replaceSpeakerRoutingConfiguration(routing())
+        let id = try XCTUnwrap(SpeakerDriverTable.rows(routing: rig.engine.speakerRoutingConfiguration).first?.id)
+        func rows() -> [SpeakerDriverRow] {
+            SpeakerDriverTable.rows(
+                routing: rig.engine.speakerRoutingConfiguration,
+                measured: rig.profiles.selectedSystemProfile?.state.calibrationRecord?.measuredDrivers)
+        }
+        XCTAssertFalse(rows().contains(where: \.isManual), "no baseline, no mark")
+        rig.profiles.recordSystemVerification(designID: UUID())
+        XCTAssertEqual(rows().compactMap(\.measured).count, 4)
+        XCTAssertFalse(rows().contains(where: \.isManual))
+        let before = try XCTUnwrap(rows().first)
+        try SpeakerDriverTableEditor.edit(way: id, engine: rig.engine, profiles: rig.profiles) { $0.trimDB = -6; $0.polarityInverted = true }
+        XCTAssertTrue(try XCTUnwrap(rows().first).isManual)
+        XCTAssertEqual(rows().filter(\.isManual).count, 1)
+        try SpeakerDriverTableEditor.resetToMeasured(way: id, engine: rig.engine, profiles: rig.profiles)
+        let after = try XCTUnwrap(rows().first)
+        XCTAssertFalse(after.isManual)
+        XCTAssertEqual(after.trimDB, before.trimDB)
+        XCTAssertEqual(after.polarityInverted, before.polarityInverted)
+    }
 }
