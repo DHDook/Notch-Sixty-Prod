@@ -7,6 +7,7 @@
 #include "n60/fold.h"
 #include "n60/graph.h"
 #include "n60/host.h"
+#include "n60/output_gate.h"
 #include "../UnifiedGraph/N60GraphAudioUnitRack.h"
 
 #include <math.h>
@@ -23,11 +24,6 @@ static _Atomic bool gRouteMeterDemand = false;
 // E20 S10 part 7: frames per tile of the graph-only output side (a stack array of gains).
 #define N60_BRIDGE_TILE_FRAMES 128u
 
-#define N60_ANALYSIS_CAPTURE_MASK (N60_ANALYSIS_CAPTURE_CAPACITY_FRAMES - 1u)
-_Static_assert(
-    (N60_ANALYSIS_CAPTURE_CAPACITY_FRAMES & N60_ANALYSIS_CAPTURE_MASK) == 0u,
-    "analysis capture capacity must remain a power of two"
-);
 
 typedef struct {
     float left;
@@ -152,36 +148,13 @@ struct N60RealtimeAudioBridge {
     _Atomic uint32_t routeRMSBits[N60_SPEAKER_OUTPUT_MAX_ROUTES];
     _Atomic uint64_t routeOverRangeSamples[N60_SPEAKER_OUTPUT_MAX_ROUTES];
 
-    // Demand-gated Input/DSP-Output analysis capture. This is a bounded
-    // single-producer/single-consumer ring: the audio callback never waits
-    // and never overwrites unread data; the control plane drains it.
-    N60AnalysisFrame *analysisFrames;
-    _Atomic uint32_t analysisDemandMask;
-    _Atomic uint64_t analysisWriteIndex;
-    _Atomic uint64_t analysisReadIndex;
-    _Atomic uint64_t analysisCapturedFrames;
-    _Atomic uint64_t analysisDroppedFrames;
-
-    // Independent PR89 rendered-playback reference ring. It has its own sole
-    // consumer and therefore never contends with ProductionAnalysisWorker.
-    N60AmbientPlaybackReferenceFrame *ambientReferenceFrames;
-    _Atomic bool ambientReferenceDemand;
-    _Atomic uint64_t ambientReferenceWriteIndex;
-    _Atomic uint64_t ambientReferenceReadIndex;
-    _Atomic uint64_t ambientReferenceCapturedFrames;
-    _Atomic uint64_t ambientReferenceDroppedFrames;
-
-    // E4 S22b1: speaker-drive ring and host-time anchors (sole consumer: the feed-forward worker).
-    N60AmbientPlaybackReferenceFrame *speakerDriveFrames;
-    N60SpeakerDriveAnchor *speakerDriveAnchors;
-    _Atomic bool speakerDriveDemand;
-    _Atomic uint64_t speakerDriveWriteIndex;
-    _Atomic uint64_t speakerDriveReadIndex;
-    _Atomic uint64_t speakerDriveCapturedFrames;
-    _Atomic uint64_t speakerDriveDroppedFrames;
-    _Atomic uint64_t speakerDriveAnchorWriteIndex;
-    _Atomic uint64_t speakerDriveAnchorReadIndex;
-    _Atomic uint64_t speakerDriveDroppedAnchors;
+    // Demand-gated capture rings (core C++, n60/capture_ring.h): Input/DSP-Output analysis (sole consumer: the
+    // analysis worker), the independent PR89 rendered-playback reference (its own consumer), and the E4 S22b1
+    // speaker-drive ring with host-time anchors (sole consumer: the feed-forward worker; E4 S25b: its second plane is
+    // the feed-forward anti-noise alone at the same indices). The callback never waits and never overwrites unread data.
+    N60CaptureRing *analysisRing;
+    N60CaptureRing *ambientReferenceRing;
+    N60CaptureRing *speakerDriveRing;
 
     // Independent PR90 synthesized anti-noise reference. The control plane
     // uses this phase basis without competing with PR89's program-reference
@@ -198,10 +171,7 @@ struct N60RealtimeAudioBridge {
     _Atomic uint32_t transitionFramesRemaining;
     N60TransitionRampRuntime transitionRuntime;
 
-    _Atomic uint32_t outputGateMinimumBufferedFrames;
-    _Atomic bool outputGateOpen;
-    _Atomic uint64_t startupFadeCommandSequence;
-    _Atomic uint32_t startupFadeFramesTotal;
+    N60OutputGate *outputGate;   // E21 S12 part 4 (G34): core C++ start gate and fade-in length (n60/output_gate.h)
     N60StartupFadeRuntime startupFadeRuntime;
 };
 
@@ -403,19 +373,6 @@ static void latch_transition_command(N60RealtimeAudioBridge *bridge) {
         runtime->startGain = runtime->targetGain;
         runtime->remainingFrames = 0;
     }
-}
-
-static void latch_startup_fade_command(N60RealtimeAudioBridge *bridge) {
-    uint64_t before = atomic_load_explicit(&bridge->startupFadeCommandSequence, memory_order_acquire);
-    if ((before & 1u) != 0 || before == bridge->startupFadeRuntime.appliedCommandSequence) return;
-
-    uint32_t totalFrames = atomic_load_explicit(&bridge->startupFadeFramesTotal, memory_order_relaxed);
-    uint64_t after = atomic_load_explicit(&bridge->startupFadeCommandSequence, memory_order_acquire);
-    if (before != after || (after & 1u) != 0) return;
-
-    bridge->startupFadeRuntime.appliedCommandSequence = after;
-    bridge->startupFadeRuntime.totalFrames = totalFrames;
-    bridge->startupFadeRuntime.remainingFrames = totalFrames;
 }
 
 static float next_transition_gain(N60TransitionRampRuntime *runtime) {
@@ -669,39 +626,22 @@ N60RealtimeAudioBridge *N60RealtimeAudioBridgeCreate(uint32_t capacityFrames) {
         return NULL;
     }
 
-    bridge->analysisFrames = calloc(N60_ANALYSIS_CAPTURE_CAPACITY_FRAMES, sizeof(N60AnalysisFrame));
-    if (bridge->analysisFrames == NULL) {
-        free(bridge->frames);
-        free(bridge);
-        return NULL;
-    }
-
-    bridge->ambientReferenceFrames = calloc(
-        N60_AMBIENT_REFERENCE_CAPACITY_FRAMES,
-        sizeof(N60AmbientPlaybackReferenceFrame)
-    );
-    if (bridge->ambientReferenceFrames == NULL) {
-        free(bridge->analysisFrames);
-        free(bridge->frames);
-        free(bridge);
-        return NULL;
-    }
-
-    // E4 S25b: the second half is the feed-forward anti-noise alone, at the same ring indices (the
-    // second drive signal for error-side echo removal).
-    bridge->speakerDriveFrames = calloc(
-        2u * N60_SPEAKER_DRIVE_CAPACITY_FRAMES,
-        sizeof(N60AmbientPlaybackReferenceFrame)
-    );
-    bridge->speakerDriveAnchors = calloc(
-        N60_SPEAKER_DRIVE_ANCHOR_CAPACITY,
-        sizeof(N60SpeakerDriveAnchor)
-    );
-    if (bridge->speakerDriveFrames == NULL || bridge->speakerDriveAnchors == NULL) {
-        free(bridge->speakerDriveFrames);
-        free(bridge->speakerDriveAnchors);
-        free(bridge->ambientReferenceFrames);
-        free(bridge->analysisFrames);
+    // E21 S12 part 4 (G34): the rings and the start gate are core objects. E4 S25b: the drive ring's second plane
+    // is the feed-forward anti-noise alone, at the same indices.
+    bridge->analysisRing = N60CaptureRingCreate(
+        N60_ANALYSIS_CAPTURE_CAPACITY_FRAMES, sizeof(N60AnalysisFrame), 1u, 0u);
+    bridge->ambientReferenceRing = N60CaptureRingCreate(
+        N60_AMBIENT_REFERENCE_CAPACITY_FRAMES, sizeof(N60AmbientPlaybackReferenceFrame), 1u, 0u);
+    bridge->speakerDriveRing = N60CaptureRingCreate(
+        N60_SPEAKER_DRIVE_CAPACITY_FRAMES, sizeof(N60AmbientPlaybackReferenceFrame), 2u,
+        N60_SPEAKER_DRIVE_ANCHOR_CAPACITY);
+    bridge->outputGate = N60OutputGateCreate();
+    if (bridge->analysisRing == NULL || bridge->ambientReferenceRing == NULL
+        || bridge->speakerDriveRing == NULL || bridge->outputGate == NULL) {
+        N60OutputGateDestroy(bridge->outputGate);
+        N60CaptureRingDestroy(bridge->speakerDriveRing);
+        N60CaptureRingDestroy(bridge->ambientReferenceRing);
+        N60CaptureRingDestroy(bridge->analysisRing);
         free(bridge->frames);
         free(bridge);
         return NULL;
@@ -714,7 +654,6 @@ N60RealtimeAudioBridge *N60RealtimeAudioBridgeCreate(uint32_t capacityFrames) {
     atomic_store_explicit(&bridge->outputGainBits, float_to_bits(1.0f), memory_order_relaxed);
     atomic_store_explicit(&bridge->transitionTargetGainBits, float_to_bits(1.0f), memory_order_relaxed);
     atomic_store_explicit(&bridge->transitionGainBits, float_to_bits(1.0f), memory_order_relaxed);
-    atomic_store_explicit(&bridge->outputGateOpen, true, memory_order_relaxed);
     return bridge;
 }
 
@@ -727,10 +666,10 @@ void N60RealtimeAudioBridgeDestroy(N60RealtimeAudioBridge *bridge) {
     free(bridge->adaptiveCaptureScratch);
     free(bridge->adaptiveOutputScratch);
     N60GraphAudioUnitRackDestroy(bridge->graphRack);
-    free(bridge->speakerDriveFrames);
-    free(bridge->speakerDriveAnchors);
-    free(bridge->ambientReferenceFrames);
-    free(bridge->analysisFrames);
+    N60OutputGateDestroy(bridge->outputGate);
+    N60CaptureRingDestroy(bridge->speakerDriveRing);
+    N60CaptureRingDestroy(bridge->ambientReferenceRing);
+    N60CaptureRingDestroy(bridge->analysisRing);
     free(bridge->frames);
     free(bridge);
 }
@@ -763,24 +702,9 @@ void N60RealtimeAudioBridgeReset(N60RealtimeAudioBridge *bridge) {
         atomic_store_explicit(&bridge->routeRMSBits[route], 0, memory_order_relaxed);
         atomic_store_explicit(&bridge->routeOverRangeSamples[route], 0, memory_order_relaxed);
     }
-    atomic_store_explicit(&bridge->analysisDemandMask, N60_ANALYSIS_DEMAND_NONE, memory_order_release);
-    atomic_store_explicit(&bridge->analysisWriteIndex, 0, memory_order_release);
-    atomic_store_explicit(&bridge->analysisReadIndex, 0, memory_order_release);
-    atomic_store_explicit(&bridge->analysisCapturedFrames, 0, memory_order_relaxed);
-    atomic_store_explicit(&bridge->analysisDroppedFrames, 0, memory_order_relaxed);
-    atomic_store_explicit(&bridge->ambientReferenceDemand, false, memory_order_release);
-    atomic_store_explicit(&bridge->ambientReferenceWriteIndex, 0, memory_order_release);
-    atomic_store_explicit(&bridge->ambientReferenceReadIndex, 0, memory_order_release);
-    atomic_store_explicit(&bridge->ambientReferenceCapturedFrames, 0, memory_order_relaxed);
-    atomic_store_explicit(&bridge->ambientReferenceDroppedFrames, 0, memory_order_relaxed);
-    atomic_store_explicit(&bridge->speakerDriveDemand, false, memory_order_release);
-    atomic_store_explicit(&bridge->speakerDriveWriteIndex, 0, memory_order_release);
-    atomic_store_explicit(&bridge->speakerDriveReadIndex, 0, memory_order_release);
-    atomic_store_explicit(&bridge->speakerDriveCapturedFrames, 0, memory_order_relaxed);
-    atomic_store_explicit(&bridge->speakerDriveDroppedFrames, 0, memory_order_relaxed);
-    atomic_store_explicit(&bridge->speakerDriveAnchorWriteIndex, 0, memory_order_release);
-    atomic_store_explicit(&bridge->speakerDriveAnchorReadIndex, 0, memory_order_release);
-    atomic_store_explicit(&bridge->speakerDriveDroppedAnchors, 0, memory_order_relaxed);
+    N60CaptureRingReset(bridge->analysisRing);
+    N60CaptureRingReset(bridge->ambientReferenceRing);
+    N60CaptureRingReset(bridge->speakerDriveRing);
 
     atomic_store_explicit(&bridge->transitionCommandSequence, 0, memory_order_relaxed);
     atomic_store_explicit(&bridge->transitionTargetGainBits, float_to_bits(1.0f), memory_order_relaxed);
@@ -793,10 +717,7 @@ void N60RealtimeAudioBridgeReset(N60RealtimeAudioBridge *bridge) {
         .targetGain = 1.0f,
     };
 
-    atomic_store_explicit(&bridge->outputGateMinimumBufferedFrames, 0, memory_order_relaxed);
-    atomic_store_explicit(&bridge->outputGateOpen, true, memory_order_release);
-    atomic_store_explicit(&bridge->startupFadeCommandSequence, 0, memory_order_relaxed);
-    atomic_store_explicit(&bridge->startupFadeFramesTotal, 0, memory_order_relaxed);
+    N60OutputGateReset(bridge->outputGate);
     bridge->startupFadeRuntime = (N60StartupFadeRuntime){0};
 
     if (bridge->adaptiveSRC != NULL) {
@@ -927,19 +848,7 @@ void N60RealtimeAudioBridgeConfigureOutputGate(
 ) {
     if (bridge == NULL) return;
 
-    atomic_store_explicit(
-        &bridge->outputGateMinimumBufferedFrames,
-        minimumBufferedFrames,
-        memory_order_relaxed
-    );
-    begin_command_write(&bridge->startupFadeCommandSequence);
-    atomic_store_explicit(&bridge->startupFadeFramesTotal, fadeInFrames, memory_order_relaxed);
-    end_command_write(&bridge->startupFadeCommandSequence);
-    atomic_store_explicit(
-        &bridge->outputGateOpen,
-        minimumBufferedFrames == 0,
-        memory_order_release
-    );
+    N60OutputGateConfigure(bridge->outputGate, minimumBufferedFrames, fadeInFrames);
 }
 
 void N60RealtimeAudioBridgeSetMeteringDemand(bool enabled) {
@@ -1043,26 +952,23 @@ N60RouteMeterSnapshot N60RealtimeAudioBridgeTakeRouteMeterSnapshot(N60RealtimeAu
     return snapshot;
 }
 
+// E21 S12 part 4 (G34): the three capture rings are core C++ (n60/capture_ring.h); these are the bridge's public wrappers.
 void N60RealtimeAudioBridgeSetAnalysisDemand(
     N60RealtimeAudioBridge *bridge,
     uint32_t demandMask
 ) {
     if (bridge == NULL) return;
-    uint32_t sanitized = demandMask & N60_ANALYSIS_DEMAND_ALL;
-    atomic_store_explicit(&bridge->analysisDemandMask, sanitized, memory_order_release);
+    N60CaptureRingSetDemand(bridge->analysisRing, demandMask & N60_ANALYSIS_DEMAND_ALL);
 }
 
 void N60RealtimeAudioBridgeDiscardAnalysisFrames(N60RealtimeAudioBridge *bridge) {
     if (bridge == NULL) return;
-    uint64_t writeIndex = atomic_load_explicit(
-        &bridge->analysisWriteIndex, memory_order_acquire
-    );
-    atomic_store_explicit(&bridge->analysisReadIndex, writeIndex, memory_order_release);
+    N60CaptureRingDiscard(bridge->analysisRing);
 }
 
 uint32_t N60RealtimeAudioBridgeAnalysisDemand(const N60RealtimeAudioBridge *bridge) {
     if (bridge == NULL) return N60_ANALYSIS_DEMAND_NONE;
-    return atomic_load_explicit(&bridge->analysisDemandMask, memory_order_acquire);
+    return N60CaptureRingDemand(bridge->analysisRing);
 }
 
 N60AnalysisCaptureSnapshot N60RealtimeAudioBridgeGetAnalysisCaptureSnapshot(
@@ -1070,16 +976,12 @@ N60AnalysisCaptureSnapshot N60RealtimeAudioBridgeGetAnalysisCaptureSnapshot(
 ) {
     N60AnalysisCaptureSnapshot snapshot = {0};
     if (bridge == NULL) return snapshot;
-    snapshot.demandMask = N60RealtimeAudioBridgeAnalysisDemand(bridge);
-    uint64_t readIndex = atomic_load_explicit(&bridge->analysisReadIndex, memory_order_acquire);
-    uint64_t writeIndex = atomic_load_explicit(&bridge->analysisWriteIndex, memory_order_acquire);
-    uint64_t available = writeIndex >= readIndex ? writeIndex - readIndex : 0;
-    if (available > N60_ANALYSIS_CAPTURE_CAPACITY_FRAMES) {
-        available = N60_ANALYSIS_CAPTURE_CAPACITY_FRAMES;
-    }
-    snapshot.availableFrames = (uint32_t)available;
-    snapshot.capturedFrames = atomic_load_explicit(&bridge->analysisCapturedFrames, memory_order_relaxed);
-    snapshot.droppedFrames = atomic_load_explicit(&bridge->analysisDroppedFrames, memory_order_relaxed);
+    N60CaptureRingSnapshot ring;
+    N60CaptureRingGetSnapshot(bridge->analysisRing, &ring);
+    snapshot.demandMask = ring.demand;
+    snapshot.availableFrames = ring.availableFrames;
+    snapshot.capturedFrames = ring.capturedFrames;
+    snapshot.droppedFrames = ring.droppedFrames;
     return snapshot;
 }
 
@@ -1088,26 +990,8 @@ uint32_t N60RealtimeAudioBridgeReadAnalysisFrames(
     N60AnalysisFrame *destination,
     uint32_t capacityFrames
 ) {
-    if (bridge == NULL || destination == NULL || capacityFrames == 0) return 0;
-    uint64_t readIndex = atomic_load_explicit(&bridge->analysisReadIndex, memory_order_relaxed);
-    uint64_t writeIndex = atomic_load_explicit(&bridge->analysisWriteIndex, memory_order_acquire);
-    uint64_t available = writeIndex >= readIndex ? writeIndex - readIndex : 0;
-    uint32_t framesToRead = capacityFrames < available ? capacityFrames : (uint32_t)available;
-    if (framesToRead == 0) return 0;
-    uint32_t ringIndex = (uint32_t)readIndex & N60_ANALYSIS_CAPTURE_MASK;
-    uint32_t first = framesToRead;
-    uint32_t untilWrap = N60_ANALYSIS_CAPTURE_CAPACITY_FRAMES - ringIndex;
-    if (first > untilWrap) first = untilWrap;
-    memcpy(destination, bridge->analysisFrames + ringIndex, first * sizeof(N60AnalysisFrame));
-    if (first < framesToRead) {
-        memcpy(
-            destination + first,
-            bridge->analysisFrames,
-            (framesToRead - first) * sizeof(N60AnalysisFrame)
-        );
-    }
-    atomic_store_explicit(&bridge->analysisReadIndex, readIndex + framesToRead, memory_order_release);
-    return framesToRead;
+    if (bridge == NULL || destination == NULL) return 0;
+    return N60CaptureRingRead(bridge->analysisRing, destination, NULL, capacityFrames);
 }
 
 void N60RealtimeAudioBridgeSetAmbientReferenceDemand(
@@ -1115,47 +999,23 @@ void N60RealtimeAudioBridgeSetAmbientReferenceDemand(
     bool enabled
 ) {
     if (bridge == NULL) return;
-    bool previous = atomic_exchange_explicit(
-        &bridge->ambientReferenceDemand,
-        enabled,
-        memory_order_acq_rel
-    );
-    if (previous != enabled) {
-        uint64_t writeIndex = atomic_load_explicit(
-            &bridge->ambientReferenceWriteIndex,
-            memory_order_acquire
-        );
-        atomic_store_explicit(
-            &bridge->ambientReferenceReadIndex,
-            writeIndex,
-            memory_order_release
-        );
+    uint32_t previous = N60CaptureRingExchangeDemand(bridge->ambientReferenceRing, enabled ? 1u : 0u);
+    if ((previous != 0u) != enabled) {
+        N60CaptureRingDiscard(bridge->ambientReferenceRing);
     }
 }
 
 bool N60RealtimeAudioBridgeAmbientReferenceDemand(
     const N60RealtimeAudioBridge *bridge
 ) {
-    return bridge != NULL
-        && atomic_load_explicit(
-            &bridge->ambientReferenceDemand,
-            memory_order_acquire
-        );
+    return bridge != NULL && N60CaptureRingDemand(bridge->ambientReferenceRing) != 0u;
 }
 
 void N60RealtimeAudioBridgeDiscardAmbientReferenceFrames(
     N60RealtimeAudioBridge *bridge
 ) {
     if (bridge == NULL) return;
-    uint64_t writeIndex = atomic_load_explicit(
-        &bridge->ambientReferenceWriteIndex,
-        memory_order_acquire
-    );
-    atomic_store_explicit(
-        &bridge->ambientReferenceReadIndex,
-        writeIndex,
-        memory_order_release
-    );
+    N60CaptureRingDiscard(bridge->ambientReferenceRing);
 }
 
 N60AmbientPlaybackReferenceSnapshot
@@ -1164,32 +1024,12 @@ N60RealtimeAudioBridgeGetAmbientReferenceSnapshot(
 ) {
     N60AmbientPlaybackReferenceSnapshot snapshot = {0};
     if (bridge == NULL) return snapshot;
-
-    snapshot.enabled = N60RealtimeAudioBridgeAmbientReferenceDemand(
-        bridge
-    );
-    uint64_t readIndex = atomic_load_explicit(
-        &bridge->ambientReferenceReadIndex,
-        memory_order_acquire
-    );
-    uint64_t writeIndex = atomic_load_explicit(
-        &bridge->ambientReferenceWriteIndex,
-        memory_order_acquire
-    );
-    uint64_t available =
-        writeIndex >= readIndex ? writeIndex - readIndex : 0;
-    if (available > N60_AMBIENT_REFERENCE_CAPACITY_FRAMES) {
-        available = N60_AMBIENT_REFERENCE_CAPACITY_FRAMES;
-    }
-    snapshot.availableFrames = (uint32_t)available;
-    snapshot.capturedFrames = atomic_load_explicit(
-        &bridge->ambientReferenceCapturedFrames,
-        memory_order_relaxed
-    );
-    snapshot.droppedFrames = atomic_load_explicit(
-        &bridge->ambientReferenceDroppedFrames,
-        memory_order_relaxed
-    );
+    N60CaptureRingSnapshot ring;
+    N60CaptureRingGetSnapshot(bridge->ambientReferenceRing, &ring);
+    snapshot.enabled = ring.demand != 0u;
+    snapshot.availableFrames = ring.availableFrames;
+    snapshot.capturedFrames = ring.capturedFrames;
+    snapshot.droppedFrames = ring.droppedFrames;
     return snapshot;
 }
 
@@ -1198,51 +1038,8 @@ uint32_t N60RealtimeAudioBridgeReadAmbientReferenceFrames(
     N60AmbientPlaybackReferenceFrame *destination,
     uint32_t capacityFrames
 ) {
-    if (bridge == NULL || destination == NULL || capacityFrames == 0) {
-        return 0;
-    }
-    uint64_t readIndex = atomic_load_explicit(
-        &bridge->ambientReferenceReadIndex,
-        memory_order_relaxed
-    );
-    uint64_t writeIndex = atomic_load_explicit(
-        &bridge->ambientReferenceWriteIndex,
-        memory_order_acquire
-    );
-    uint64_t available =
-        writeIndex >= readIndex ? writeIndex - readIndex : 0;
-    uint32_t framesToRead =
-        capacityFrames < available
-            ? capacityFrames
-            : (uint32_t)available;
-    if (framesToRead == 0) return 0;
-
-    uint32_t ringIndex =
-        (uint32_t)readIndex
-        & (N60_AMBIENT_REFERENCE_CAPACITY_FRAMES - 1u);
-    uint32_t first = framesToRead;
-    uint32_t untilWrap =
-        N60_AMBIENT_REFERENCE_CAPACITY_FRAMES - ringIndex;
-    if (first > untilWrap) first = untilWrap;
-    memcpy(
-        destination,
-        bridge->ambientReferenceFrames + ringIndex,
-        first * sizeof(N60AmbientPlaybackReferenceFrame)
-    );
-    if (first < framesToRead) {
-        memcpy(
-            destination + first,
-            bridge->ambientReferenceFrames,
-            (framesToRead - first)
-                * sizeof(N60AmbientPlaybackReferenceFrame)
-        );
-    }
-    atomic_store_explicit(
-        &bridge->ambientReferenceReadIndex,
-        readIndex + framesToRead,
-        memory_order_release
-    );
-    return framesToRead;
+    if (bridge == NULL || destination == NULL) return 0;
+    return N60CaptureRingRead(bridge->ambientReferenceRing, destination, NULL, capacityFrames);
 }
 
 void N60RealtimeAudioBridgeSetSpeakerDriveDemand(
@@ -1252,12 +1049,11 @@ void N60RealtimeAudioBridgeSetSpeakerDriveDemand(
     if (bridge == NULL) return;
     // The consumer is the only writer of the read indices: it drains the rings after turning
     // demand on and treats any change in the dropped counters as a gap (RestartDrive).
-    atomic_store_explicit(&bridge->speakerDriveDemand, enabled, memory_order_release);
+    N60CaptureRingSetDemand(bridge->speakerDriveRing, enabled ? 1u : 0u);
 }
 
 bool N60RealtimeAudioBridgeSpeakerDriveDemand(const N60RealtimeAudioBridge *bridge) {
-    return bridge != NULL
-        && atomic_load_explicit(&bridge->speakerDriveDemand, memory_order_acquire);
+    return bridge != NULL && N60CaptureRingDemand(bridge->speakerDriveRing) != 0u;
 }
 
 N60SpeakerDriveSnapshot N60RealtimeAudioBridgeGetSpeakerDriveSnapshot(
@@ -1265,20 +1061,14 @@ N60SpeakerDriveSnapshot N60RealtimeAudioBridgeGetSpeakerDriveSnapshot(
 ) {
     N60SpeakerDriveSnapshot s = {0};
     if (bridge == NULL) return s;
-    s.enabled = N60RealtimeAudioBridgeSpeakerDriveDemand(bridge);
-    uint64_t wr = atomic_load_explicit(&bridge->speakerDriveWriteIndex, memory_order_acquire);
-    uint64_t rd = atomic_load_explicit(&bridge->speakerDriveReadIndex, memory_order_acquire);
-    uint64_t avail = wr >= rd ? wr - rd : 0;
-    s.availableFrames = (uint32_t)(avail > N60_SPEAKER_DRIVE_CAPACITY_FRAMES
-        ? N60_SPEAKER_DRIVE_CAPACITY_FRAMES : avail);
-    uint64_t awr = atomic_load_explicit(&bridge->speakerDriveAnchorWriteIndex, memory_order_acquire);
-    uint64_t ard = atomic_load_explicit(&bridge->speakerDriveAnchorReadIndex, memory_order_acquire);
-    uint64_t aavail = awr >= ard ? awr - ard : 0;
-    s.availableAnchors = (uint32_t)(aavail > N60_SPEAKER_DRIVE_ANCHOR_CAPACITY
-        ? N60_SPEAKER_DRIVE_ANCHOR_CAPACITY : aavail);
-    s.capturedFrames = atomic_load_explicit(&bridge->speakerDriveCapturedFrames, memory_order_relaxed);
-    s.droppedFrames = atomic_load_explicit(&bridge->speakerDriveDroppedFrames, memory_order_relaxed);
-    s.droppedAnchors = atomic_load_explicit(&bridge->speakerDriveDroppedAnchors, memory_order_relaxed);
+    N60CaptureRingSnapshot ring;
+    N60CaptureRingGetSnapshot(bridge->speakerDriveRing, &ring);
+    s.enabled = ring.demand != 0u;
+    s.availableFrames = ring.availableFrames;
+    s.availableAnchors = ring.availableAnchors;
+    s.capturedFrames = ring.capturedFrames;
+    s.droppedFrames = ring.droppedFrames;
+    s.droppedAnchors = ring.droppedAnchors;
     return s;
 }
 
@@ -1287,22 +1077,8 @@ uint32_t N60RealtimeAudioBridgeReadSpeakerDriveFrames(
     N60AmbientPlaybackReferenceFrame *destination,
     uint32_t capacityFrames
 ) {
-    if (bridge == NULL || destination == NULL || capacityFrames == 0) return 0;
-    uint64_t rd = atomic_load_explicit(&bridge->speakerDriveReadIndex, memory_order_relaxed);
-    uint64_t wr = atomic_load_explicit(&bridge->speakerDriveWriteIndex, memory_order_acquire);
-    uint64_t avail = wr >= rd ? wr - rd : 0;
-    uint32_t n = capacityFrames < avail ? capacityFrames : (uint32_t)avail;
-    if (n == 0) return 0;
-    uint32_t ring = (uint32_t)rd & (N60_SPEAKER_DRIVE_CAPACITY_FRAMES - 1u);
-    uint32_t first = n;
-    if (first > N60_SPEAKER_DRIVE_CAPACITY_FRAMES - ring) first = N60_SPEAKER_DRIVE_CAPACITY_FRAMES - ring;
-    memcpy(destination, bridge->speakerDriveFrames + ring, first * sizeof(N60AmbientPlaybackReferenceFrame));
-    if (first < n) {
-        memcpy(destination + first, bridge->speakerDriveFrames,
-               (n - first) * sizeof(N60AmbientPlaybackReferenceFrame));
-    }
-    atomic_store_explicit(&bridge->speakerDriveReadIndex, rd + n, memory_order_release);
-    return n;
+    if (bridge == NULL || destination == NULL) return 0;
+    return N60CaptureRingRead(bridge->speakerDriveRing, destination, NULL, capacityFrames);
 }
 
 uint32_t N60RealtimeAudioBridgeReadSpeakerDriveFramesWithFeedForward(
@@ -1311,25 +1087,8 @@ uint32_t N60RealtimeAudioBridgeReadSpeakerDriveFramesWithFeedForward(
     N60AmbientPlaybackReferenceFrame *feedForwardDestination,
     uint32_t capacityFrames
 ) {
-    if (bridge == NULL || destination == NULL || feedForwardDestination == NULL || capacityFrames == 0) return 0;
-    uint64_t rd = atomic_load_explicit(&bridge->speakerDriveReadIndex, memory_order_relaxed);
-    uint64_t wr = atomic_load_explicit(&bridge->speakerDriveWriteIndex, memory_order_acquire);
-    uint64_t avail = wr >= rd ? wr - rd : 0;
-    uint32_t n = capacityFrames < avail ? capacityFrames : (uint32_t)avail;
-    if (n == 0) return 0;
-    uint32_t ring = (uint32_t)rd & (N60_SPEAKER_DRIVE_CAPACITY_FRAMES - 1u);
-    uint32_t first = n;
-    if (first > N60_SPEAKER_DRIVE_CAPACITY_FRAMES - ring) first = N60_SPEAKER_DRIVE_CAPACITY_FRAMES - ring;
-    const N60AmbientPlaybackReferenceFrame *total = bridge->speakerDriveFrames;
-    const N60AmbientPlaybackReferenceFrame *feedForward = bridge->speakerDriveFrames + N60_SPEAKER_DRIVE_CAPACITY_FRAMES;
-    memcpy(destination, total + ring, first * sizeof(N60AmbientPlaybackReferenceFrame));
-    memcpy(feedForwardDestination, feedForward + ring, first * sizeof(N60AmbientPlaybackReferenceFrame));
-    if (first < n) {
-        memcpy(destination + first, total, (n - first) * sizeof(N60AmbientPlaybackReferenceFrame));
-        memcpy(feedForwardDestination + first, feedForward, (n - first) * sizeof(N60AmbientPlaybackReferenceFrame));
-    }
-    atomic_store_explicit(&bridge->speakerDriveReadIndex, rd + n, memory_order_release);
-    return n;
+    if (bridge == NULL || destination == NULL || feedForwardDestination == NULL) return 0;
+    return N60CaptureRingRead(bridge->speakerDriveRing, destination, feedForwardDestination, capacityFrames);
 }
 
 uint32_t N60RealtimeAudioBridgeReadSpeakerDriveAnchors(
@@ -1337,16 +1096,8 @@ uint32_t N60RealtimeAudioBridgeReadSpeakerDriveAnchors(
     N60SpeakerDriveAnchor *destination,
     uint32_t capacityAnchors
 ) {
-    if (bridge == NULL || destination == NULL || capacityAnchors == 0) return 0;
-    uint64_t rd = atomic_load_explicit(&bridge->speakerDriveAnchorReadIndex, memory_order_relaxed);
-    uint64_t wr = atomic_load_explicit(&bridge->speakerDriveAnchorWriteIndex, memory_order_acquire);
-    uint64_t avail = wr >= rd ? wr - rd : 0;
-    uint32_t n = capacityAnchors < avail ? capacityAnchors : (uint32_t)avail;
-    for (uint32_t i = 0; i < n; ++i) {
-        destination[i] = bridge->speakerDriveAnchors[(rd + i) & (N60_SPEAKER_DRIVE_ANCHOR_CAPACITY - 1u)];
-    }
-    atomic_store_explicit(&bridge->speakerDriveAnchorReadIndex, rd + n, memory_order_release);
-    return n;
+    if (bridge == NULL || destination == NULL) return 0;
+    return N60CaptureRingReadAnchors(bridge->speakerDriveRing, destination, capacityAnchors);
 }
 
 N60FeedForwardOutputTimingSnapshot
@@ -1381,7 +1132,7 @@ N60RealtimeAudioBridgeSnapshot N60RealtimeAudioBridgeGetSnapshot(
         &bridge->gatedOutputFrames,
         memory_order_relaxed
     );
-    snapshot.outputGateOpen = atomic_load_explicit(&bridge->outputGateOpen, memory_order_acquire);
+    snapshot.outputGateOpen = N60OutputGateIsOpen(bridge->outputGate);
     snapshot.transitionGain = bits_to_float(
         atomic_load_explicit(&bridge->transitionGainBits, memory_order_acquire)
     );
@@ -1429,67 +1180,6 @@ N60StereoBridgeDiagnostics N60RealtimeAudioBridgeGetRenderDiagnostics(
         diagnostics.outputMeter.overRangePaired = true;
     }
     return diagnostics;
-}
-
-static bool speaker_bus_is_valid(N60SpeakerOutputBus bus) {
-    return bus >= N60SpeakerOutputBusLeftFullRange && bus < N60SpeakerOutputBusCount;
-}
-
-N60SpeakerBusFrame N60SpeakerBusFrameMakeSilence(void) {
-    N60SpeakerBusFrame frame = {0};
-    return frame;
-}
-
-bool N60SpeakerBusFrameSet(
-    N60SpeakerBusFrame *frame,
-    N60SpeakerOutputBus bus,
-    float value
-) {
-    if (frame == NULL || !speaker_bus_is_valid(bus) || !isfinite(value)) return false;
-    frame->values[(uint32_t)bus] = value;
-    return true;
-}
-
-float N60SpeakerBusFrameGet(
-    const N60SpeakerBusFrame *frame,
-    N60SpeakerOutputBus bus
-) {
-    if (frame == NULL || !speaker_bus_is_valid(bus)) return 0.0f;
-    return frame->values[(uint32_t)bus];
-}
-
-bool N60SameDeviceOutputMapCompile(
-    uint32_t physicalChannelCount,
-    const N60SpeakerOutputRouteDescriptor *routes,
-    uint32_t routeCount,
-    N60SameDeviceOutputMap *mapOut
-) {
-    if (mapOut == NULL) return false;
-    memset(mapOut, 0, sizeof(*mapOut));
-    if (physicalChannelCount == 0
-        || routes == NULL
-        || routeCount < 2u
-        || routeCount > N60_SPEAKER_OUTPUT_MAX_ROUTES) {
-        return false;
-    }
-
-    for (uint32_t index = 0; index < routeCount; ++index) {
-        N60SpeakerOutputRouteDescriptor route = routes[index];
-        if (!speaker_bus_is_valid(route.bus)
-            || route.physicalChannelIndex >= physicalChannelCount) {
-            return false;
-        }
-        for (uint32_t previous = 0; previous < index; ++previous) {
-            if (routes[previous].physicalChannelIndex == route.physicalChannelIndex) {
-                return false;
-            }
-        }
-        mapOut->routes[index] = route;
-    }
-    mapOut->physicalChannelCount = physicalChannelCount;
-    mapOut->routeCount = routeCount;
-    mapOut->valid = true;
-    return true;
 }
 
 bool N60RealtimeAudioBridgeConfigureSameDeviceOutputMap(
@@ -1724,82 +1414,22 @@ bool N60SpeakerBusRenderFeed(
     return true;
 }
 
-bool N60SameDeviceOutputMapValueForChannel(
-    const N60SameDeviceOutputMap *map,
-    const N60SpeakerBusFrame *frame,
-    uint32_t physicalChannelIndex,
-    float *valueOut
-) {
-    if (valueOut == NULL) return false;
-    *valueOut = 0.0f;
-    if (map == NULL || frame == NULL || !map->valid
-        || physicalChannelIndex >= map->physicalChannelCount) {
-        return false;
-    }
-    for (uint32_t index = 0; index < map->routeCount; ++index) {
-        if (map->routes[index].physicalChannelIndex == physicalChannelIndex) {
-            *valueOut = N60SpeakerBusFrameGet(frame, map->routes[index].bus);
-            return true;
-        }
-    }
-    return true;
-}
+_Static_assert(sizeof(N60OutputBuffer) == sizeof(AudioBuffer)
+    && offsetof(N60OutputBuffer, channels) == offsetof(AudioBuffer, mNumberChannels)
+    && offsetof(N60OutputBuffer, byteSize) == offsetof(AudioBuffer, mDataByteSize)
+    && offsetof(N60OutputBuffer, data) == offsetof(AudioBuffer, mData),
+    "N60OutputBuffer must have the layout of AudioBuffer");
 
-static bool output_buffer_frame_is_addressable(
-    const AudioBuffer *buffer,
-    uint32_t frameIndex
-) {
-    if (buffer == NULL || buffer->mData == NULL || buffer->mNumberChannels == 0) return false;
-    uint64_t bytesPerFrame = (uint64_t)sizeof(float) * buffer->mNumberChannels;
-    uint64_t requiredBytes = ((uint64_t)frameIndex + 1u) * bytesPerFrame;
-    return requiredBytes <= buffer->mDataByteSize;
-}
-
-bool N60SameDeviceOutputMapWriteFrame(
+bool N60SameDeviceOutputMapWriteAudioBufferList(
     const N60SameDeviceOutputMap *map,
     const N60SpeakerBusFrame *frame,
     AudioBufferList *outputData,
     uint32_t frameIndex
 ) {
-    if (map == NULL || frame == NULL || outputData == NULL || !map->valid
-        || outputData->mNumberBuffers == 0) {
-        return false;
-    }
-
-    uint64_t flattenedChannelCount = 0;
-    for (UInt32 bufferIndex = 0; bufferIndex < outputData->mNumberBuffers; ++bufferIndex) {
-        AudioBuffer *buffer = &outputData->mBuffers[bufferIndex];
-        if (!output_buffer_frame_is_addressable(buffer, frameIndex)) return false;
-        flattenedChannelCount += buffer->mNumberChannels;
-    }
-    if (flattenedChannelCount < map->physicalChannelCount) return false;
-
-    // Silence every channel represented by this callback frame before routing.
-    // This prevents stale samples on unassigned hardware channels.
-    for (UInt32 bufferIndex = 0; bufferIndex < outputData->mNumberBuffers; ++bufferIndex) {
-        AudioBuffer *buffer = &outputData->mBuffers[bufferIndex];
-        float *samples = (float *)buffer->mData;
-        uint64_t base = (uint64_t)frameIndex * buffer->mNumberChannels;
-        for (UInt32 localChannel = 0; localChannel < buffer->mNumberChannels; ++localChannel) {
-            samples[base + localChannel] = 0.0f;
-        }
-    }
-
-    for (uint32_t routeIndex = 0; routeIndex < map->routeCount; ++routeIndex) {
-        N60SpeakerOutputRouteDescriptor route = map->routes[routeIndex];
-        uint32_t remainingChannel = route.physicalChannelIndex;
-        for (UInt32 bufferIndex = 0; bufferIndex < outputData->mNumberBuffers; ++bufferIndex) {
-            AudioBuffer *buffer = &outputData->mBuffers[bufferIndex];
-            if (remainingChannel < buffer->mNumberChannels) {
-                float *samples = (float *)buffer->mData;
-                uint64_t sampleIndex = (uint64_t)frameIndex * buffer->mNumberChannels + remainingChannel;
-                samples[sampleIndex] = N60SpeakerBusFrameGet(frame, route.bus);
-                break;
-            }
-            remainingChannel -= buffer->mNumberChannels;
-        }
-    }
-    return true;
+    if (outputData == NULL) return false;
+    // N60OutputBuffer has the layout of AudioBuffer, so the list is passed through without copying.
+    return N60SameDeviceOutputMapWriteFrame(
+        map, frame, (const N60OutputBuffer *)outputData->mBuffers, outputData->mNumberBuffers, frameIndex);
 }
 
 // A failed rack/route render still consumed its input-domain frames through
@@ -1820,13 +1450,7 @@ static void consume_frames_after_failed_render(
 // Re-arm the startup gate so playback resumes only after a full re-prime and
 // with the startup fade-in, matching the adaptive-rate policy.
 static void rearm_output_gate_after_underrun(N60RealtimeAudioBridge *bridge) {
-    atomic_store_explicit(&bridge->outputGateOpen, false, memory_order_release);
-    uint32_t fadeFrames = atomic_load_explicit(
-        &bridge->startupFadeFramesTotal,
-        memory_order_relaxed
-    );
-    bridge->startupFadeRuntime.totalFrames = fadeFrames;
-    bridge->startupFadeRuntime.remainingFrames = fadeFrames;
+    N60OutputGateRearm(bridge->outputGate, &bridge->startupFadeRuntime);
 }
 
 // Callbacks that return early with zeroed output (gate closed, adaptive
@@ -2004,7 +1628,7 @@ static inline void N60DeinterleaveFrames(const N60StereoFrame *src, uint32_t cou
 typedef struct N60BridgeChunkContext {
     N60RealtimeAudioBridge *bridge;
     uint32_t analysisFramesToWrite;
-    uint32_t analysisRingIndex;
+    N60CaptureRingWriter *analysisWriter;
 } N60BridgeChunkContext;
 
 static void bridge_chunk_begin(void *context, const n60_host_chunk *chunk) {
@@ -2017,13 +1641,12 @@ static void bridge_chunk_begin(void *context, const n60_host_chunk *chunk) {
 // After the graph, before the gain: the analysis ring records the input and the processed (pre-gain) programme.
 static void bridge_chunk_tap(void *context, const n60_host_chunk *chunk) {
     N60BridgeChunkContext *ctx = (N60BridgeChunkContext *)context;
-    N60RealtimeAudioBridge *bridge = ctx->bridge;
     const uint32_t count = ctx->analysisFramesToWrite < chunk->frames ? ctx->analysisFramesToWrite : chunk->frames;
     for (uint32_t i = 0; i < count; ++i) {
-        bridge->analysisFrames[ctx->analysisRingIndex] = (N60AnalysisFrame){
+        *(N60AnalysisFrame *)N60CaptureRingWriterSlot(ctx->analysisWriter, 0u) = (N60AnalysisFrame){
             chunk->in[0][i], chunk->in[1][i], chunk->out[0][i], chunk->out[1][i]
         };
-        ctx->analysisRingIndex = (ctx->analysisRingIndex + 1u) & N60_ANALYSIS_CAPTURE_MASK;
+        N60CaptureRingWriterAdvance(ctx->analysisWriter);
     }
 }
 
@@ -2110,23 +1733,12 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
         available = writeIndex >= readIndex ? writeIndex - readIndex : 0u;
     }
 
-    if (!atomic_load_explicit(&bridge->outputGateOpen, memory_order_acquire)) {
-        uint32_t gateMinimum = atomic_load_explicit(
-            &bridge->outputGateMinimumBufferedFrames,
-            memory_order_relaxed
-        );
-        bool gateReady = adaptiveSampleRate
-            ? available >= gateMinimum
-            : (available >= gateMinimum && available >= frameCount);
-        if (gateReady) {
-            atomic_store_explicit(&bridge->outputGateOpen, true, memory_order_release);
-        } else {
-            zero_output(outOutputData);
-            advance_transition_through_silence(bridge, frameCount);
-            atomic_fetch_add_explicit(&bridge->gatedOutputCallbacks, 1, memory_order_relaxed);
-            atomic_fetch_add_explicit(&bridge->gatedOutputFrames, frameCount, memory_order_relaxed);
-            return noErr;
-        }
+    if (!N60OutputGateEvaluate(bridge->outputGate, available, frameCount, adaptiveSampleRate)) {
+        zero_output(outOutputData);
+        advance_transition_through_silence(bridge, frameCount);
+        atomic_fetch_add_explicit(&bridge->gatedOutputCallbacks, 1, memory_order_relaxed);
+        atomic_fetch_add_explicit(&bridge->gatedOutputFrames, frameCount, memory_order_relaxed);
+        return noErr;
     }
 
     UInt32 framesToRead = adaptiveSampleRate
@@ -2146,13 +1758,7 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
         zero_output(outOutputData);
         N60AdaptiveSRCRelockConsumer(bridge->adaptiveSRC);
         advance_transition_through_silence(bridge, frameCount);
-        atomic_store_explicit(&bridge->outputGateOpen, false, memory_order_release);
-        uint32_t fadeFrames = atomic_load_explicit(
-            &bridge->startupFadeFramesTotal,
-            memory_order_relaxed
-        );
-        bridge->startupFadeRuntime.totalFrames = fadeFrames;
-        bridge->startupFadeRuntime.remainingFrames = fadeFrames;
+        N60OutputGateRearm(bridge->outputGate, &bridge->startupFadeRuntime);
         atomic_fetch_add_explicit(
             &bridge->underrunFrames,
             frameCount - framesToRead,
@@ -2170,89 +1776,25 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
     const bool routeMeterEnabled = N60RealtimeAudioBridgeRouteMeterDemand() && bridge->sameDeviceOutputMap.valid;
     N60RouteMeterAccumulator routeMeter;
     memset(&routeMeter, 0, sizeof(routeMeter));
-    uint32_t analysisDemand = atomic_load_explicit(&bridge->analysisDemandMask, memory_order_acquire);
-    uint64_t analysisWriteIndex = 0;
-    uint32_t analysisFramesToWrite = 0;
-    uint32_t analysisRingIndex = 0;
+    N60CaptureRingWriter analysisWriter = {0};
+    N60CaptureRingWriter ambientWriter = {0};
+    N60CaptureRingWriter driveWriter = {0};
+    const uint32_t analysisDemand = N60CaptureRingDemand(bridge->analysisRing);
     if (analysisDemand != N60_ANALYSIS_DEMAND_NONE) {
-        analysisWriteIndex = atomic_load_explicit(&bridge->analysisWriteIndex, memory_order_relaxed);
-        uint64_t analysisReadIndex = atomic_load_explicit(&bridge->analysisReadIndex, memory_order_acquire);
-        uint64_t used = analysisWriteIndex >= analysisReadIndex
-            ? analysisWriteIndex - analysisReadIndex
-            : N60_ANALYSIS_CAPTURE_CAPACITY_FRAMES;
-        uint64_t freeFrames = used < N60_ANALYSIS_CAPTURE_CAPACITY_FRAMES
-            ? N60_ANALYSIS_CAPTURE_CAPACITY_FRAMES - used
-            : 0;
-        analysisFramesToWrite = framesToRead < freeFrames ? framesToRead : (uint32_t)freeFrames;
-        analysisRingIndex = (uint32_t)analysisWriteIndex & N60_ANALYSIS_CAPTURE_MASK;
+        N60CaptureRingBeginWrite(bridge->analysisRing, framesToRead, &analysisWriter);
     }
-
-    bool ambientReferenceDemand = atomic_load_explicit(
-        &bridge->ambientReferenceDemand,
-        memory_order_acquire
-    );
-    uint64_t ambientReferenceWriteIndex = 0;
-    uint32_t ambientReferenceFramesToWrite = 0;
-    uint32_t ambientReferenceRingIndex = 0;
+    const bool ambientReferenceDemand = N60CaptureRingDemand(bridge->ambientReferenceRing) != 0u;
     if (ambientReferenceDemand) {
-        ambientReferenceWriteIndex = atomic_load_explicit(
-            &bridge->ambientReferenceWriteIndex,
-            memory_order_relaxed
-        );
-        uint64_t ambientReferenceReadIndex = atomic_load_explicit(
-            &bridge->ambientReferenceReadIndex,
-            memory_order_acquire
-        );
-        uint64_t used =
-            ambientReferenceWriteIndex >= ambientReferenceReadIndex
-                ? ambientReferenceWriteIndex
-                    - ambientReferenceReadIndex
-                : N60_AMBIENT_REFERENCE_CAPACITY_FRAMES;
-        uint64_t freeFrames =
-            used < N60_AMBIENT_REFERENCE_CAPACITY_FRAMES
-                ? N60_AMBIENT_REFERENCE_CAPACITY_FRAMES - used
-                : 0;
-        ambientReferenceFramesToWrite =
-            framesToRead < freeFrames
-                ? framesToRead
-                : (uint32_t)freeFrames;
-        ambientReferenceRingIndex =
-            (uint32_t)ambientReferenceWriteIndex
-            & (N60_AMBIENT_REFERENCE_CAPACITY_FRAMES - 1u);
+        N60CaptureRingBeginWrite(bridge->ambientReferenceRing, framesToRead, &ambientWriter);
     }
-
     // E4 S22b1: record the whole callback or none of it, so the anchors stay exact.
-    bool speakerDriveDemand = atomic_load_explicit(
-        &bridge->speakerDriveDemand, memory_order_acquire
-    );
-    uint64_t speakerDriveWriteIndex = 0;
-    uint64_t speakerDriveAnchorWriteIndex = 0;
-    uint32_t speakerDriveFramesToWrite = 0;
-    uint32_t speakerDriveRingIndex = 0;
+    const bool speakerDriveDemand = N60CaptureRingDemand(bridge->speakerDriveRing) != 0u;
     if (speakerDriveDemand) {
-        speakerDriveWriteIndex = atomic_load_explicit(
-            &bridge->speakerDriveWriteIndex, memory_order_relaxed
-        );
-        uint64_t driveRead = atomic_load_explicit(
-            &bridge->speakerDriveReadIndex, memory_order_acquire
-        );
-        speakerDriveAnchorWriteIndex = atomic_load_explicit(
-            &bridge->speakerDriveAnchorWriteIndex, memory_order_relaxed
-        );
-        uint64_t anchorRead = atomic_load_explicit(
-            &bridge->speakerDriveAnchorReadIndex, memory_order_acquire
-        );
-        uint64_t driveUsed = speakerDriveWriteIndex >= driveRead
-            ? speakerDriveWriteIndex - driveRead : N60_SPEAKER_DRIVE_CAPACITY_FRAMES;
-        uint64_t anchorUsed = speakerDriveAnchorWriteIndex >= anchorRead
-            ? speakerDriveAnchorWriteIndex - anchorRead : N60_SPEAKER_DRIVE_ANCHOR_CAPACITY;
-        if (driveUsed + framesToRead <= N60_SPEAKER_DRIVE_CAPACITY_FRAMES
-            && anchorUsed < N60_SPEAKER_DRIVE_ANCHOR_CAPACITY) {
-            speakerDriveFramesToWrite = framesToRead;
-        }
-        speakerDriveRingIndex = (uint32_t)speakerDriveWriteIndex
-            & (N60_SPEAKER_DRIVE_CAPACITY_FRAMES - 1u);
+        N60CaptureRingBeginWrite(bridge->speakerDriveRing, framesToRead, &driveWriter);
     }
+    const uint32_t analysisFramesToWrite = analysisWriter.framesToWrite;
+    const uint32_t ambientReferenceFramesToWrite = ambientWriter.framesToWrite;
+    const uint32_t speakerDriveFramesToWrite = driveWriter.framesToWrite;
 
     // Matched-rate partial block: fade the frames we have to zero instead of
     // ending them with a hard step into the silent remainder.
@@ -2266,7 +1808,7 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
     hostMeter.lanes = 2u;
 
     latch_transition_command(bridge);
-    latch_startup_fade_command(bridge);
+    N60OutputGateLatchFade(bridge->outputGate, &bridge->startupFadeRuntime);
     N60TransitionRampRuntime transitionRamp = bridge->transitionRuntime;
     N60StartupFadeRuntime startupFade = bridge->startupFadeRuntime;
 
@@ -2322,7 +1864,7 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
             .underrunFadeStep = underrunFadeStep,
             .underrunFade = 1.0f,
         };
-        N60BridgeChunkContext chunkContext = { bridge, 0u, analysisRingIndex };
+        N60BridgeChunkContext chunkContext = { bridge, 0u, &analysisWriter };
         uint32_t chunkStart = 0u;
         while (chunkStart < framesToRead) {
             uint32_t chunkFrames = framesToRead - chunkStart;
@@ -2386,20 +1928,19 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
                     ? (ambientReferenceFramesToWrite - blockFrame < tn
                            ? ambientReferenceFramesToWrite - blockFrame : tn) : 0u;
                 for (uint32_t i = 0; i < ambientCount; ++i) {
-                    bridge->ambientReferenceFrames[ambientReferenceRingIndex] =
+                    *(N60AmbientPlaybackReferenceFrame *)N60CaptureRingWriterSlot(&ambientWriter, 0u) =
                         (N60AmbientPlaybackReferenceFrame){ tl[i], tr[i] };
-                    ambientReferenceRingIndex = (ambientReferenceRingIndex + 1u)
-                        & (N60_AMBIENT_REFERENCE_CAPACITY_FRAMES - 1u);
+                    N60CaptureRingWriterAdvance(&ambientWriter);
                 }
                 const uint32_t driveCount = blockFrame < speakerDriveFramesToWrite
                     ? (speakerDriveFramesToWrite - blockFrame < tn
                            ? speakerDriveFramesToWrite - blockFrame : tn) : 0u;
                 for (uint32_t i = 0; i < driveCount; ++i) {
-                    bridge->speakerDriveFrames[speakerDriveRingIndex] =
+                    *(N60AmbientPlaybackReferenceFrame *)N60CaptureRingWriterSlot(&driveWriter, 0u) =
                         (N60AmbientPlaybackReferenceFrame){ tl[i], tr[i] };
-                    bridge->speakerDriveFrames[N60_SPEAKER_DRIVE_CAPACITY_FRAMES + speakerDriveRingIndex] =
+                    *(N60AmbientPlaybackReferenceFrame *)N60CaptureRingWriterSlot(&driveWriter, 1u) =
                         (N60AmbientPlaybackReferenceFrame){ 0.0f, 0.0f };
-                    speakerDriveRingIndex = (speakerDriveRingIndex + 1u) & (N60_SPEAKER_DRIVE_CAPACITY_FRAMES - 1u);
+                    N60CaptureRingWriterAdvance(&driveWriter);
                 }
                 if (sameDeviceMultiOutput) {
                     for (uint32_t i = 0; i < tn; ++i) {
@@ -2410,7 +1951,7 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
                         if (routeMeterEnabled) {
                             N60RouteMeterAccumulate(&routeMeter, &bridge->sameDeviceOutputMap, &busFrame);
                         }
-                        if (!N60SameDeviceOutputMapWriteFrame(&bridge->sameDeviceOutputMap, &busFrame,
+                        if (!N60SameDeviceOutputMapWriteAudioBufferList(&bridge->sameDeviceOutputMap, &busFrame,
                                                               outOutputData, blockFrame + i)) {
                             zero_output(outOutputData);
                             atomic_fetch_add_explicit(&bridge->unsupportedBufferLayouts, 1u, memory_order_relaxed);
@@ -2435,81 +1976,21 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
     }
 
     if (analysisDemand != N60_ANALYSIS_DEMAND_NONE) {
-        atomic_store_explicit(
-            &bridge->analysisWriteIndex,
-            analysisWriteIndex + analysisFramesToWrite,
-            memory_order_release
-        );
-        atomic_fetch_add_explicit(
-            &bridge->analysisCapturedFrames, analysisFramesToWrite, memory_order_relaxed
-        );
-        if (analysisFramesToWrite < framesToRead) {
-            atomic_fetch_add_explicit(
-                &bridge->analysisDroppedFrames,
-                framesToRead - analysisFramesToWrite,
-                memory_order_relaxed
-            );
-        }
+        N60CaptureRingCommit(bridge->analysisRing, &analysisWriter, framesToRead, 0u, 0u);
     }
-
     if (speakerDriveDemand) {
-        if (speakerDriveFramesToWrite > 0) {
-            // The anchor is published before the frames so a reader that sees frames can
-            // always find the anchor that covers them.
-            bridge->speakerDriveAnchors[
-                speakerDriveAnchorWriteIndex & (N60_SPEAKER_DRIVE_ANCHOR_CAPACITY - 1u)
-            ] = (N60SpeakerDriveAnchor){
-                outputHostTime, speakerDriveWriteIndex, speakerDriveFramesToWrite, 0u
-            };
-            atomic_store_explicit(
-                &bridge->speakerDriveAnchorWriteIndex,
-                speakerDriveAnchorWriteIndex + 1u,
-                memory_order_release
-            );
-            atomic_store_explicit(
-                &bridge->speakerDriveWriteIndex,
-                speakerDriveWriteIndex + speakerDriveFramesToWrite,
-                memory_order_release
-            );
-            atomic_fetch_add_explicit(
-                &bridge->speakerDriveCapturedFrames, speakerDriveFramesToWrite, memory_order_relaxed
-            );
-        } else if (framesToRead > 0) {
-            atomic_fetch_add_explicit(
-                &bridge->speakerDriveDroppedFrames, framesToRead, memory_order_relaxed
-            );
-            atomic_fetch_add_explicit(
-                &bridge->speakerDriveDroppedAnchors, 1u, memory_order_relaxed
-            );
-        }
+        // The anchor is published before the frames so a reader that sees frames can always find its anchor.
+        N60CaptureRingCommit(bridge->speakerDriveRing, &driveWriter, framesToRead, outputHostTime, 0u);
     }
-
     if (ambientReferenceDemand) {
-        atomic_store_explicit(
-            &bridge->ambientReferenceWriteIndex,
-            ambientReferenceWriteIndex
-                + ambientReferenceFramesToWrite,
-            memory_order_release
-        );
-        atomic_fetch_add_explicit(
-            &bridge->ambientReferenceCapturedFrames,
-            ambientReferenceFramesToWrite,
-            memory_order_relaxed
-        );
-        if (ambientReferenceFramesToWrite < framesToRead) {
-            atomic_fetch_add_explicit(
-                &bridge->ambientReferenceDroppedFrames,
-                framesToRead - ambientReferenceFramesToWrite,
-                memory_order_relaxed
-            );
-        }
+        N60CaptureRingCommit(bridge->ambientReferenceRing, &ambientWriter, framesToRead, 0u, 0u);
     }
 
     for (UInt32 frameIndex = framesToRead; frameIndex < frameCount; ++frameIndex) {
         (void)next_transition_gain(&transitionRamp);
         if (sameDeviceMultiOutput) {
             N60SpeakerBusFrame silence = N60SpeakerBusFrameMakeSilence();
-            (void)N60SameDeviceOutputMapWriteFrame(
+            (void)N60SameDeviceOutputMapWriteAudioBufferList(
                 &bridge->sameDeviceOutputMap, &silence, outOutputData, frameIndex
             );
         } else {

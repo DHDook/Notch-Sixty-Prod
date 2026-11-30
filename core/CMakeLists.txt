@@ -454,6 +454,9 @@ add_test(NAME n60core_eq_groups COMMAND n60core_eq_groups_test)
 add_executable(n60core_lane_delay_test tests/test_lane_delay.cpp)
 target_link_libraries(n60core_lane_delay_test PRIVATE n60core)
 add_test(NAME n60core_lane_delay COMMAND n60core_lane_delay_test)
+add_executable(n60core_bridge_parts_test tests/test_bridge_parts.cpp)
+target_link_libraries(n60core_bridge_parts_test PRIVATE n60core)
+add_test(NAME n60core_bridge_parts COMMAND n60core_bridge_parts_test)
 
 # E8 S13: the long-term power limit (ABI v49).
 add_executable(n60core_thermal_limit_test tests/test_thermal_limit.cpp)
