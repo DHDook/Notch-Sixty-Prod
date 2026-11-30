@@ -56,9 +56,9 @@ struct ProductionBenchKitCard: View {
                     Text("\(catalogue.checks.count) checks from the E22 plan, recorded beside H01-H08 in the same campaign. A pass is refused when the measured value breaks the limit.")
                         .font(DesignType.caption.font)
                         .foregroundStyle(.secondary)
-                    filters
-                    checkList
-                    if let check = selected { recordForm(check) }
+                    filters.benchRow("bench.filters")
+                    checkList.benchRow("bench.checkList")
+                    if let check = selected { recordForm(check).benchRow("bench.recordForm") }
                     HStack {
                         Button("Export Campaign JSON") { exportCampaign() }
                             .buttonStyle(.glass)
@@ -66,6 +66,7 @@ struct ProductionBenchKitCard: View {
                             .font(DesignType.caption.font)
                             .foregroundStyle(.secondary)
                     }
+                    .benchRow("bench.export")
                 } else {
                     Text(acceptance.catalogueError ?? "The bench check catalogue is unavailable.")
                         .foregroundStyle(.red)
@@ -76,6 +77,7 @@ struct ProductionBenchKitCard: View {
             }
             .padding(DesignSpacing.s.pt)
         }
+        .benchCardSpace()
         .fileExporter(
             isPresented: $showingExporter, document: exportDocument, contentType: .json,
             defaultFilename: "notch-sixty-bench-\(campaign.identity.id.uuidString.prefix(8).lowercased())"

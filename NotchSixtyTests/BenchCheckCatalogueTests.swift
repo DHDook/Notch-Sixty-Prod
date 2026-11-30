@@ -225,21 +225,40 @@ final class BenchCheckCatalogueTests: XCTestCase {
 
     // MARK: Layout (AGENTS.md section 13)
 
-    func testBenchKitCardFitsAtTwoSizes() throws {
+    @MainActor func testBenchKitCardFitsAtTwoSizes() throws {
         let controller = HardwareAcceptanceController(store: tempStore())
         try controller.createCampaign(identity: identity(), scopeDecisions: scope())
         let campaign = try XCTUnwrap(controller.campaign)
         for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {
+            // G2: SwiftUI rows report their frames through `BenchRowFramesKey`, so pickers, buttons and text rows are
+            // checked as well as the AppKit controls.
+            var rows: [String: CGRect] = [:]
             let page = HostedPage(
-                ProductionPageContainer { ProductionBenchKitCard(acceptance: controller, campaign: campaign) }, size: size)
+                ProductionPageContainer {
+                    VStack {
+                        ProductionBenchKitCard(acceptance: controller, campaign: campaign)
+                        ProductionLoopbackProbeCard(capture: NoCapture())
+                    }
+                }
+                .onPreferenceChange(BenchRowFramesKey.self) { rows = $0 }, size: size)
             XCTAssertNotNil(controller.catalogue, controller.catalogueError ?? "catalogue loads")
-            // The harness reads AppKit controls only; the card's own fitting width is checked as well.
             XCTAssertLessThanOrEqual(page.hosting.fittingSize.width, size.width + 0.5, "card fitting width at \(size.width)")
             for control in page.controls {
                 let frame = control.view.convert(control.view.bounds, to: page.hosting)
                 XCTAssertGreaterThanOrEqual(frame.minX, -0.5, "\(control.label) at \(size.width)")
                 XCTAssertLessThanOrEqual(frame.maxX, size.width + 0.5, "\(control.label) at \(size.width)")
             }
+            for name in ["bench.filters", "bench.checkList", "bench.export", "loopback.note", "loopback.fields", "loopback.buttons"] {
+                let frame = try XCTUnwrap(rows[name], "row \(name) reports a frame at \(size.width)")
+                XCTAssertGreaterThan(frame.width, 0, name)
+                XCTAssertGreaterThanOrEqual(frame.minX, -0.5, "\(name) at \(size.width)")
+                XCTAssertLessThanOrEqual(frame.maxX, size.width + 0.5, "\(name) at \(size.width)")
+            }
         }
+    }
+
+    @MainActor private final class NoCapture: LoopbackCapturing {
+        func start(device: AudioInputDevice, channels: [Int]) throws {}
+        func stop() -> LoopbackCapture { LoopbackCapture(sampleRate: 48_000, channels: [], overrunFrames: 0) }
     }
 }

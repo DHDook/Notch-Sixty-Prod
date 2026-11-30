@@ -130,6 +130,7 @@ struct ProductionHardwareAcceptanceWorkspace: View {
                     gateMatrix
                     if FeatureFlags().isEnabled(.benchKit) {
                         ProductionBenchKitCard(acceptance: acceptance, campaign: campaign)
+                        ProductionLoopbackProbeCard()
                     }
                     acceptancePacketCard(campaign)
                     preflightCard
