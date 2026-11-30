@@ -13,6 +13,37 @@ struct SystemCalibrationSeat: Equatable, Sendable {
     /// RMS distance from the target across the correction band, before and after the correction (dB).
     var rmsErrorBeforeDB: Double?
     var rmsErrorAfterDB: Double?
+    /// E12 S18 (G93): the seat's distance from the target before and after, over frequency. Nil when no verification ran.
+    var curve: SystemCalibrationCurve?
+}
+
+/// A before and after curve on a log frequency grid. The page and the PDF draw the same values.
+struct SystemCalibrationCurve: Equatable, Sendable {
+    var frequenciesHz: [Double]
+    var beforeDB: [Double]
+    var afterDB: [Double]
+
+    /// Nil unless the three arrays are the same length, at least two points, and every value is finite.
+    init?(frequenciesHz: [Double], beforeDB: [Double], afterDB: [Double]) {
+        guard frequenciesHz.count >= 2, frequenciesHz.count == beforeDB.count, frequenciesHz.count == afterDB.count,
+              (frequenciesHz + beforeDB + afterDB).allSatisfy(\.isFinite) else { return nil }
+        self.frequenciesHz = frequenciesHz
+        self.beforeDB = beforeDB
+        self.afterDB = afterDB
+    }
+
+    /// Vertical range in dB, symmetric about zero and never narrower than +/-6 dB, so seats share a scale.
+    var verticalLimitDB: Double {
+        let peak = (beforeDB + afterDB).map(abs).max() ?? 0
+        return max(6, (peak / 3).rounded(.up) * 3)
+    }
+}
+
+/// One seat's drawn curve in the summary.
+struct SystemCalibrationSeatCurve: Equatable, Identifiable, Sendable {
+    var seat: String
+    var curve: SystemCalibrationCurve
+    var id: String { seat }
 }
 
 /// Plain values the summary is built from.
@@ -55,6 +86,8 @@ struct SystemCalibrationSummary: Equatable, Sendable {
     var notices: [String]
     var sections: [Section]
     var footer: String
+    /// Per-seat before and after curves (G93); empty when the correction was never verified against its seats.
+    var curves: [SystemCalibrationSeatCurve] = []
 
     static func make(_ i: SystemCalibrationSummaryInputs) -> SystemCalibrationSummary {
         let status = SystemCalibrationStatus.resolve(summary: i.correction, verifiedDesignID: i.verifiedDesignID)
@@ -133,7 +166,8 @@ struct SystemCalibrationSummary: Equatable, Sendable {
                 .init(title: "Each seat, before and after", lines: seats),
                 .init(title: "Verification", lines: [.init(label: "Result", value: verification)]),
             ],
-            footer: "Made on " + date(i.generated) + ". Stays on this Mac unless you save or print it.")
+            footer: "Made on " + date(i.generated) + ". Stays on this Mac unless you save or print it.",
+            curves: i.seats.filter(\.included).compactMap { seat in seat.curve.map { .init(seat: seat.name, curve: $0) } })
     }
 
     /// The whole page as plain text: the PDF is drawn from this, so it carries exactly the same values.
@@ -143,6 +177,14 @@ struct SystemCalibrationSummary: Equatable, Sendable {
         for section in sections {
             out += ["", section.title]
             out += section.lines.map { "\($0.label): \($0.value)" }
+        }
+        if !curves.isEmpty {
+            out += ["", "Distance from target over frequency (graphs)"]
+            out += curves.map { c in
+                String(format: "%@: %d points, %.0f to %.0f Hz, within plus or minus %.0f dB scale", c.seat,
+                       c.curve.frequenciesHz.count, c.curve.frequenciesHz.first ?? 0, c.curve.frequenciesHz.last ?? 0,
+                       c.curve.verticalLimitDB)
+            }
         }
         out += ["", footer]
         return out.joined(separator: "\n")

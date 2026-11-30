@@ -478,6 +478,11 @@ struct RoomCorrectionDesignVerificationPositionReport: Equatable, Sendable {
     var stereoMismatchBeforeDB: Double
     var stereoMismatchAfterDB: Double
     var confidence: Double
+    /// E12 S18 (G93): distance from the target (dB, left and right averaged, level matched) on the verification grid,
+    /// before and after the deployed filter. Empty for reports built without curves.
+    var curveFrequenciesHz: [Double] = []
+    var curveErrorBeforeDB: [Double] = []
+    var curveErrorAfterDB: [Double] = []
 }
 
 struct RoomCorrectionDesignVerificationReport: Equatable, Sendable {
@@ -638,7 +643,10 @@ struct RoomCorrectionDesignPredictionVerifier: Sendable {
                     maximumAbsoluteErrorAfterDB: evaluated.maximumAfter,
                     stereoMismatchBeforeDB: evaluated.stereoBefore,
                     stereoMismatchAfterDB: evaluated.stereoAfter,
-                    confidence: evaluated.confidence
+                    confidence: evaluated.confidence,
+                    curveFrequenciesHz: grid,
+                    curveErrorBeforeDB: evaluated.curveBefore,
+                    curveErrorAfterDB: evaluated.curveAfter
                 )
             )
             beforeSquares += evaluated.rmsBefore * evaluated.rmsBefore * weight
@@ -831,7 +839,9 @@ struct RoomCorrectionDesignPredictionVerifier: Sendable {
         maximumAfter: Double,
         stereoBefore: Double,
         stereoAfter: Double,
-        confidence: Double
+        confidence: Double,
+        curveBefore: [Double],
+        curveAfter: [Double]
     ) {
         guard let left = position.left.transferFunction,
               let right = position.right.transferFunction,
@@ -887,7 +897,9 @@ struct RoomCorrectionDesignPredictionVerifier: Sendable {
         ) * 0.5
         return (
             before, after, maximumAfter,
-            stereoBefore, stereoAfter, confidence
+            stereoBefore, stereoAfter, confidence,
+            zip(leftBeforeErrors, rightBeforeErrors).map { ($0 + $1) * 0.5 },
+            zip(leftAfterErrors, rightAfterErrors).map { ($0 + $1) * 0.5 }
         )
     }
 

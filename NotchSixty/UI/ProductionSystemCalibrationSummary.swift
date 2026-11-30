@@ -7,6 +7,57 @@ import SwiftUI
 // stored project and profile, shows one `SystemCalibrationSummary`, and prints or saves it as a PDF through the system
 // panels. Nothing leaves the Mac except through those panels.
 
+/// E12 S18 (G93): where each point of a before and after curve falls in a plot rectangle. The page and the PDF both
+/// use it, so the drawn curve is the same on screen and on paper. The x axis is log frequency, the y axis is dB with
+/// positive (further from the target) upward.
+enum SystemCalibrationCurveGeometry {
+    enum Series { case before, after }
+
+    static func points(_ curve: SystemCalibrationCurve, _ series: Series, in rect: CGRect) -> [CGPoint] {
+        guard let low = curve.frequenciesHz.first, let high = curve.frequenciesHz.last, low > 0, high > low else { return [] }
+        let span = log(high / low)
+        let limit = curve.verticalLimitDB
+        let values = series == .before ? curve.beforeDB : curve.afterDB
+        return zip(curve.frequenciesHz, values).map { f, v in
+            let x = rect.minX + rect.width * CGFloat(log(f / low) / span)
+            let clamped = min(max(v, -limit), limit)
+            let y = rect.midY - rect.height * 0.5 * CGFloat(clamped / limit)
+            return CGPoint(x: x, y: y)
+        }
+    }
+}
+
+struct SystemCalibrationCurveView: View {
+    let seat: SystemCalibrationSeatCurve
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
+            Text(seat.seat).font(DesignType.caption.font).foregroundStyle(.secondary)
+            Canvas { context, size in
+                let rect = CGRect(origin: .zero, size: size)
+                var axis = Path()
+                axis.move(to: CGPoint(x: rect.minX, y: rect.midY))
+                axis.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+                context.stroke(axis, with: .color(.secondary.opacity(0.5)), lineWidth: 1)
+                for (series, color) in [(SystemCalibrationCurveGeometry.Series.before, Color.secondary), (.after, Color.accentColor)] {
+                    let points = SystemCalibrationCurveGeometry.points(seat.curve, series, in: rect)
+                    guard let first = points.first else { continue }
+                    var path = Path()
+                    path.move(to: first)
+                    points.dropFirst().forEach { path.addLine(to: $0) }
+                    context.stroke(path, with: .color(color), lineWidth: series == .after ? 2 : 1.5)
+                }
+            }
+            .frame(minWidth: 200, maxWidth: .infinity, minHeight: 90, maxHeight: 90)
+            Text(String(format: "Grey: before. Blue: after. Centre line is the target; scale plus or minus %.0f dB.",
+                        seat.curve.verticalLimitDB))
+                .font(DesignType.caption.font).foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(seat.seat) distance from the target, before and after")
+    }
+}
+
 enum SystemCalibrationSummaryPDF {
     static let page = CGRect(x: 0, y: 0, width: 612, height: 792)
     static let margin: CGFloat = 54
@@ -52,8 +103,50 @@ enum SystemCalibrationSummaryPDF {
             location += max(1, visible.length)
             context.endPDFPage()
         } while location < length
+        drawCurvePages(summary.curves, in: context)
         context.closePDF()
         return data as Data
+    }
+
+    /// Graph pages after the text: up to four seats a page, each with its before (grey) and after (black) curve.
+    private static func drawCurvePages(_ curves: [SystemCalibrationSeatCurve], in context: CGContext) {
+        guard !curves.isEmpty else { return }
+        let perPage = 4
+        let area = page.insetBy(dx: margin, dy: margin)
+        let cell = area.height / CGFloat(perPage)
+        for start in stride(from: 0, to: curves.count, by: perPage) {
+            context.beginPDFPage(nil)
+            for (row, seat) in curves[start..<min(start + perPage, curves.count)].enumerated() {
+                let top = area.maxY - CGFloat(row) * cell
+                let plot = CGRect(x: area.minX, y: top - cell + 16, width: area.width, height: cell - 40)
+                let label = NSAttributedString(
+                    string: seat.seat + ": distance from target, before (grey) and after (black), plus or minus "
+                        + String(format: "%.0f dB", seat.curve.verticalLimitDB),
+                    attributes: [.font: NSFont.systemFont(ofSize: 9), .foregroundColor: NSColor.black])
+                let line = CTLineCreateWithAttributedString(label)
+                context.textPosition = CGPoint(x: plot.minX, y: plot.maxY + 6)
+                CTLineDraw(line, context)
+                context.setStrokeColor(NSColor.lightGray.cgColor)
+                context.setLineWidth(0.5)
+                context.stroke(plot)
+                context.move(to: CGPoint(x: plot.minX, y: plot.midY))
+                context.addLine(to: CGPoint(x: plot.maxX, y: plot.midY))
+                context.strokePath()
+                for (series, gray, width) in [(SystemCalibrationCurveGeometry.Series.before, CGFloat(0.55), CGFloat(0.8)),
+                                              (.after, CGFloat(0), CGFloat(1.4))] {
+                    // The geometry's y runs downward from the top; the PDF's runs upward, so mirror about the middle.
+                    let points = SystemCalibrationCurveGeometry.points(seat.curve, series, in: plot)
+                        .map { CGPoint(x: $0.x, y: 2 * plot.midY - $0.y) }
+                    guard let first = points.first else { continue }
+                    context.setStrokeColor(gray: gray, alpha: 1)
+                    context.setLineWidth(width)
+                    context.move(to: first)
+                    points.dropFirst().forEach { context.addLine(to: $0) }
+                    context.strokePath()
+                }
+            }
+            context.endPDFPage()
+        }
     }
 
     @MainActor
@@ -128,7 +221,11 @@ extension SystemCalibrationSummaryInputs {
             let seatReport = report?.positionReports.first { $0.positionID == position.id }
             return SystemCalibrationSeat(
                 name: position.name, included: position.included, verdict: verdict,
-                rmsErrorBeforeDB: seatReport?.rmsErrorBeforeDB, rmsErrorAfterDB: seatReport?.rmsErrorAfterDB)
+                rmsErrorBeforeDB: seatReport?.rmsErrorBeforeDB, rmsErrorAfterDB: seatReport?.rmsErrorAfterDB,
+                curve: seatReport.flatMap {
+                    SystemCalibrationCurve(
+                        frequenciesHz: $0.curveFrequenciesHz, beforeDB: $0.curveErrorBeforeDB, afterDB: $0.curveErrorAfterDB)
+                })
         }
         return i
     }
@@ -163,6 +260,12 @@ struct SystemCalibrationSummaryView: View {
                                 }
                                 .accessibilityElement(children: .combine)
                             }
+                        }
+                    }
+                    if !summary.curves.isEmpty {
+                        VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
+                            Text("Distance from the target, before and after").font(DesignType.sectionTitle.font)
+                            ForEach(summary.curves) { SystemCalibrationCurveView(seat: $0) }
                         }
                     }
                     Text(summary.footer).font(DesignType.caption.font).foregroundStyle(.secondary)
