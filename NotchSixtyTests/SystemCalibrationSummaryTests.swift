@@ -1,5 +1,6 @@
 import AppKit
 import PDFKit
+import SwiftUI
 import XCTest
 @testable import NotchSixty
 
@@ -138,6 +139,70 @@ final class SystemCalibrationSummaryTests: XCTestCase {
             }
             walk(page.hosting)
             XCTAssertGreaterThan(scrolls, 0)
+        }
+    }
+
+    // MARK: E12 S18 (G93) before and after curves
+
+    private func curve(_ scale: Double = 1) -> SystemCalibrationCurve {
+        let f = (0..<32).map { 20 * pow(15, Double($0) / 31) }
+        return SystemCalibrationCurve(
+            frequenciesHz: f, beforeDB: f.indices.map { 6 * scale * sin(Double($0) / 3) }, afterDB: f.indices.map { 1 * sin(Double($0)) })!
+    }
+
+    func testCurveRejectsMismatchedOrNonFiniteData() {
+        XCTAssertNil(SystemCalibrationCurve(frequenciesHz: [20, 40], beforeDB: [1], afterDB: [1, 2]))
+        XCTAssertNil(SystemCalibrationCurve(frequenciesHz: [20, 40], beforeDB: [1, .nan], afterDB: [1, 2]))
+        XCTAssertNil(SystemCalibrationCurve(frequenciesHz: [20], beforeDB: [1], afterDB: [1]))
+        XCTAssertEqual(curve().verticalLimitDB, 6)
+        XCTAssertEqual(curve(3).verticalLimitDB, 18)
+    }
+
+    func testSummaryDrawsOnlyIncludedSeatsThatHaveCurves() {
+        var i = inputs()
+        i.seats[0].curve = curve()
+        i.seats[1].curve = curve()   // "Sofa" is left out
+        let s = SystemCalibrationSummary.make(i)
+        XCTAssertEqual(s.curves.map(\.seat), ["Main seat"])
+        XCTAssertTrue(s.plainText.contains("Distance from target over frequency"))
+        XCTAssertTrue(SystemCalibrationSummary.make(inputs()).curves.isEmpty)
+    }
+
+    func testGeometryStaysInsideThePlotAndIsLogSpaced() {
+        let c = curve(10)   // clipped to the scale
+        let rect = CGRect(x: 10, y: 20, width: 300, height: 100)
+        for series in [SystemCalibrationCurveGeometry.Series.before, .after] {
+            let p = SystemCalibrationCurveGeometry.points(c, series, in: rect)
+            XCTAssertEqual(p.count, c.frequenciesHz.count)
+            XCTAssertEqual(p.first?.x ?? 0, rect.minX, accuracy: 1e-6)
+            XCTAssertEqual(p.last?.x ?? 0, rect.maxX, accuracy: 1e-6)
+            XCTAssertTrue(p.allSatisfy { rect.insetBy(dx: -1e-6, dy: -1e-6).contains($0) })
+        }
+        let p = SystemCalibrationCurveGeometry.points(c, .after, in: rect)
+        let steps = zip(p, p.dropFirst()).map { $1.x - $0.x }
+        XCTAssertEqual(steps.max()! - steps.min()!, 0, accuracy: 1e-6)
+    }
+
+    func testPDFAddsAGraphPagePerFourSeatsAndPageStillShowsCurves() throws {
+        var i = inputs()
+        i.seats = (1...5).map {
+            var seat = SystemCalibrationSeat(name: "Seat \($0)", included: true, verdict: nil)
+            seat.curve = curve()
+            return seat
+        }
+        let withCurves = SystemCalibrationSummary.make(i)
+        for index in i.seats.indices { i.seats[index].curve = nil }
+        let without = SystemCalibrationSummary.make(i)
+        let a = try XCTUnwrap(PDFDocument(data: SystemCalibrationSummaryPDF.render(withCurves)))
+        let b = try XCTUnwrap(PDFDocument(data: SystemCalibrationSummaryPDF.render(without)))
+        XCTAssertEqual(a.pageCount, b.pageCount + 2)
+        XCTAssertTrue(try XCTUnwrap(a.string).contains("distance from target"))
+        // The on-screen view hosts at both reference sizes without reaching past its width.
+        for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {
+            let host = NSHostingView(rootView: SystemCalibrationSummaryView(summary: withCurves, close: {}))
+            host.frame = CGRect(origin: .zero, size: size)
+            host.layoutSubtreeIfNeeded()
+            XCTAssertLessThanOrEqual(host.fittingSize.width, size.width)
         }
     }
 }

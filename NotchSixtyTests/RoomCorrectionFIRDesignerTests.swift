@@ -296,6 +296,12 @@ final class RoomCorrectionFIRDesignerTests: XCTestCase {
             report.blockingReasons.joined(separator: "\n")
         )
         XCTAssertGreaterThanOrEqual(report.confidence, 0.80)
+        // E12 S18 (G93): the position report carries the before and after curves the summary draws.
+        let seat = try XCTUnwrap(report.positionReports.first)
+        XCTAssertEqual(seat.curveFrequenciesHz.count, RoomCorrectionDesignPredictionVerifier.gridPointCount)
+        XCTAssertEqual(seat.curveErrorBeforeDB.count, seat.curveFrequenciesHz.count)
+        XCTAssertEqual(seat.curveErrorAfterDB.count, seat.curveFrequenciesHz.count)
+        XCTAssertTrue((seat.curveErrorBeforeDB + seat.curveErrorAfterDB).allSatisfy(\.isFinite))
         XCTAssertLessThan(
             report.rmsErrorAfterDB,
             report.rmsErrorBeforeDB
