@@ -5,9 +5,11 @@ import Foundation
 @MainActor
 final class FilterExportModel: ObservableObject {
     enum Target: String, CaseIterable, Identifiable, Sendable {
-        case wavSet = "WAV convolution set"
-        case equalizerAPO = "Equalizer APO"
+        case wavSet = "WAV set"
+        case equalizerAPO = "APO"
         case miniDSP = "miniDSP"
+        case camillaDSP = "CamillaDSP"
+        case biquadsAndFIR = "Biquads+FIR"
         var id: String { rawValue }
     }
 
@@ -68,7 +70,7 @@ final class FilterExportModel: ObservableObject {
     var canExport: Bool {
         guard unavailableReason == nil, licenceRefusal == nil, !busy else { return false }
         if target == .miniDSP { return plan?.miniDSPRefusal == nil }
-        return target == .equalizerAPO || !wavRates.isEmpty
+        return target != .wavSet || !wavRates.isEmpty
     }
 
     var miniDSPProfile: MiniDSPDeviceProfile {
@@ -134,6 +136,12 @@ final class FilterExportModel: ObservableObject {
                 var warnings = set.warnings + built.notes
                 if let caution = c.miniDSP.cautionText { warnings.append(caution) }
                 return Output(files: built.files, summary: summary, warnings: warnings)
+            case .camillaDSP, .biquadsAndFIR:
+                let options = CorrectionInterchangeWriter.Options(
+                    kind: c.target == .camillaDSP ? .camillaDSP : .biquadsAndFIR, rate: c.apoRate, format: c.format, appVersion: c.appVersion)
+                let built = try CorrectionInterchangeWriter.build(set: set, plan: plan, headroom: headroom, options: options)
+                let summary = "Biquads: \(built.parametricChannels.joined(separator: ", ").nilIfEmpty ?? "none"). FIR: \(built.firChannels.joined(separator: ", ").nilIfEmpty ?? "none")."
+                return Output(files: built.files, summary: summary, warnings: set.warnings + built.notes)
             }
         }.value
     }
@@ -143,6 +151,8 @@ final class FilterExportModel: ObservableObject {
         case .wavSet: return "NotchSixty-WAV-set"
         case .equalizerAPO: return "NotchSixty-EqualizerAPO"
         case .miniDSP: return "NotchSixty-\(miniDSPProfile.id)"
+        case .camillaDSP: return "NotchSixty-CamillaDSP"
+        case .biquadsAndFIR: return "NotchSixty-biquads-and-FIR"
         }
     }
 
@@ -157,6 +167,14 @@ final class FilterExportModel: ObservableObject {
             message = "Exported to \(folder.lastPathComponent). \(output.summary)" + (output.warnings.isEmpty ? "" : "\n\n• " + output.warnings.joined(separator: "\n• "))
         } catch APOExportWriter.ExportError.refused(let reasons) {
             message = "Equalizer APO cannot carry this chain:\n\n• " + reasons.joined(separator: "\n• ")
+        } catch CorrectionInterchangeWriter.ExportError.refused(let reasons) {
+            message = "\(target.rawValue) cannot carry this chain:\n\n• " + reasons.joined(separator: "\n• ")
+        } catch CorrectionInterchangeWriter.ExportError.licenceRefused(let reason) {
+            message = "Not exported: \(reason)"
+        } catch CorrectionInterchangeWriter.ExportError.designFailed(let reason) {
+            message = "Not exported: \(reason)"
+        } catch CorrectionInterchangeWriter.ExportError.nothingToWrite {
+            message = "Nothing to write: no channel carries a signal."
         } catch MiniDSPWriter.ExportError.refused(let reasons) {
             message = "\(miniDSPProfile.name) cannot take this chain:\n\n• " + reasons.joined(separator: "\n• ")
         } catch MiniDSPWriter.ExportError.nothingToWrite {

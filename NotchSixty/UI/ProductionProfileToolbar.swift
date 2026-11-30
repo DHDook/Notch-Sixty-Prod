@@ -227,13 +227,20 @@ struct ProductionProfileToolbar: View {
                 importPreset()
             }
 
+            if FeatureFlags.isEnabledProcessWide(.filterExport) {
+                Button("Import Speaker Impulse Response (WAV, AIFF)…") { importSpeakerIR() }
+                if engine.speakerIRConfiguration.filter != nil {
+                    Button("Remove Speaker Impulse Response") { removeSpeakerIR() }
+                }
+            }
+
             Menu("Export") {
                 Button("REW Filter Text…") { exportREW() }
                 Button("EasyEffects Equalizer…") { exportEasyEffects() }
                 Button("CamillaDSP YAML…") { exportCamillaDSP() }
                 if FeatureFlags.isEnabledProcessWide(.filterExport) {
                     Divider()
-                    Button("Filters (WAV Set, Equalizer APO)…") { openFilterExport() }
+                    Button("Filters (WAV, APO, miniDSP, CamillaDSP, biquads)…") { openFilterExport() }
                 }
             }
         } label: {
@@ -524,7 +531,7 @@ struct ProductionProfileToolbar: View {
         panel.prompt = "Import"
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
-        panel.allowedContentTypes = ["eqpreset", "txt", "json"].compactMap { UTType(filenameExtension: $0) }
+        panel.allowedContentTypes = ["eqpreset", "txt", "conf", "json"].compactMap { UTType(filenameExtension: $0) }
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
         let accessed = url.startAccessingSecurityScopedResource()
@@ -555,6 +562,35 @@ struct ProductionProfileToolbar: View {
         } catch {
             interchangeMessage = "Import failed: \(error.localizedDescription)"
         }
+    }
+
+    /// E17 S8 (G2): loads a WAV or AIFF impulse response as the Speaker IR filter, carrying the file's rate so E7's rate
+    /// adaptation applies, and turns the stage on. A failure leaves the previous Speaker IR in place.
+    private func importSpeakerIR() {
+        let panel = NSOpenPanel()
+        panel.title = "Import Speaker Impulse Response"
+        panel.prompt = "Import"
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = ["wav", "wave", "aif", "aiff", "aifc"].compactMap { UTType(filenameExtension: $0) }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        let previous = engine.speakerIRConfiguration
+        do {
+            let imported = try SpeakerIRFileImporter.importFile(Data(contentsOf: url), name: url.lastPathComponent)
+            try engine.replaceSpeakerIRConfiguration(SpeakerIRConfiguration(enabled: true, filter: imported.filter))
+            let rate = imported.filter.sampleRate.map { String(format: "%.1f kHz", $0 / 1_000) } ?? "unknown rate"
+            interchangeMessage = "Speaker impulse response \(imported.filter.name) loaded (\(imported.filter.leftTaps.count) samples at \(rate))."
+                + (imported.notes.isEmpty ? "" : "\n\n• " + imported.notes.joined(separator: "\n• "))
+        } catch {
+            try? engine.replaceSpeakerIRConfiguration(previous)
+            interchangeMessage = "Speaker impulse response import failed: \(error.localizedDescription)"
+        }
+    }
+
+    private func removeSpeakerIR() {
+        do { try engine.clearSpeakerIRFilter() } catch { interchangeMessage = "Could not remove the speaker impulse response: \(error.localizedDescription)" }
     }
 
     /// E17 S2: opens the export sheet on the running graph's spec (nil model state shows why Export is unavailable).
@@ -749,7 +785,7 @@ enum PresetInterchange {
             }
             throw PresetInterchangeError.unsupportedFormat
         }
-        if ext == "txt" || ext.isEmpty {
+        if ext == "txt" || ext == "conf" || ext.isEmpty {
             guard let text = String(data: data, encoding: .utf8) else { throw PresetInterchangeError.unsupportedFormat }
             return try importREW(text: text, fileName: fileName, baseStereo: baseStereo)
         }
@@ -1009,26 +1045,46 @@ enum PresetInterchange {
     // MARK: REW
 
     private static func importREW(text: String, fileName: String, baseStereo: StereoEQConfiguration) throws -> PresetInterchangeImport {
-        // E33 S2: the one Equalizer APO codec reads the text (no second parser).
-        let parsed = EqualizerAPOCodec.parse(text)
-        var warnings = parsed.issues
+        // E33 S2: the one Equalizer APO codec reads the text (no second parser). E17 S8: a configuration with
+        // `Channel:` sections whose lanes differ imports as independent left and right lanes.
+        let config = EqualizerAPOCodec.parseConfiguration(text)
+        var warnings = config.issues
+        let separate = config.hasChannelSections && !config.lanesMatch
+        let bandsLeft = config.left.bands
+        let bandsRight = separate ? config.right.bands : config.left.bands
+        guard !bandsLeft.isEmpty || !bandsRight.isEmpty else { throw PresetInterchangeError.noUsableFilters }
+        for count in [bandsLeft.count, bandsRight.count] where count > EQConfiguration.maximumBandCount {
+            throw PresetInterchangeError.tooManyBands(count)
+        }
+        // The engine has one input preamp; with two lanes the larger cut covers the louder lane.
         var preampDB: Double?
-        if let preamp = parsed.preampDB {
+        let wanted = separate ? [config.left.preampDB, config.right.preampDB].compactMap { $0 }.min() : config.left.preampDB
+        if let preamp = wanted {
             preampDB = clamp(preamp, to: DSPGainConfiguration.inputPreampRange)
             if abs(preampDB! - preamp) > 1.0e-9 {
                 warnings.append("Preamp \(String(format: "%+.1f", preamp)) dB was limited to \(String(format: "%+.1f", preampDB!)) dB.")
             }
+            if separate, config.left.preampDB != config.right.preampDB {
+                warnings.append("The left and right lanes have different preamps; the lower one was used for both.")
+            }
         }
-        let bands = parsed.bands
-        guard !bands.isEmpty else { throw PresetInterchangeError.noUsableFilters }
-        if bands.count > EQConfiguration.maximumBandCount { throw PresetInterchangeError.tooManyBands(bands.count) }
 
         var stereo = baseStereo
-        stereo.setChannelMode(.linked)
-        stereo.setEditChannel(.linked)
         stereo.bypassed = false
-        stereo.replaceEditableBands(bands)
-        warnings.append("REW filter text is a single EQ bank and was imported in Linked mode.")
+        if separate {
+            stereo.setChannelMode(.independent)
+            stereo.setEditChannel(.left)
+            stereo.replaceEditableBands(bandsLeft)
+            stereo.setEditChannel(.right)
+            stereo.replaceEditableBands(bandsRight)
+            stereo.setEditChannel(.left)
+            warnings.append("The Channel: sections were imported as independent left and right lanes.")
+        } else {
+            stereo.setChannelMode(.linked)
+            stereo.setEditChannel(.linked)
+            stereo.replaceEditableBands(bandsLeft)
+            warnings.append("The filter text is a single EQ bank and was imported in Linked mode.")
+        }
         return PresetInterchangeImport(
             stereoEQ: stereo,
             inputPreampDB: preampDB,

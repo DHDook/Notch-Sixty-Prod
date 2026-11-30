@@ -54,6 +54,65 @@ enum EqualizerAPOCodec {
         return result
     }
 
+    // MARK: Read a whole configuration (E17 S8)
+
+    /// A configuration file read per lane: `Channel: L`, `Channel: R` and `Channel: L R` (or `ALL`) sections direct the
+    /// filter lines that follow; lines before any `Channel:` apply to both lanes. Other channels, `Delay:`, `Copy:`,
+    /// `Convolution:`, `Include:` and `Device:` are reported and skipped (none is an EQ band). Preamps add per lane.
+    struct ParsedConfiguration: Equatable {
+        var left = Parsed()
+        var right = Parsed()
+        /// True when the file has any `Channel:` line, so the lanes may differ.
+        var hasChannelSections = false
+        var issues: [String] = []
+
+        /// Both lanes carry the same bands and preamp (a file with no channel sections, or the same filters on each).
+        var lanesMatch: Bool { left.bands == right.bands && left.preampDB == right.preampDB }
+    }
+
+    static func parseConfiguration(_ text: String) -> ParsedConfiguration {
+        var result = ParsedConfiguration()
+        var targets: [Bool] = [true, true]   // left, right
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        for (offset, raw) in lines.enumerated() {
+            let number = offset + 1
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("#") || line.hasPrefix("//") { continue }
+            let tokens = tokenize(line)
+            guard let head = tokens.first else { continue }
+            switch head {
+            case "channel":
+                result.hasChannelSections = true
+                let names = Array(tokens.dropFirst())
+                let all = names.contains("all")
+                let left = all || names.contains("l") || names.contains("left")
+                let right = all || names.contains("r") || names.contains("right")
+                targets = [left, right]
+                let others = names.filter { !["all", "l", "left", "r", "right"].contains($0) }
+                if !others.isEmpty {
+                    result.issues.append("line \(number): channel \(others.joined(separator: " ").uppercased()) is not a stereo lane; its filters are skipped")
+                }
+            case "preamp":
+                guard let value = tokens.dropFirst().lazy.compactMap(Double.init).first, value.isFinite else {
+                    result.issues.append("line \(number): Preamp has no value, skipped"); continue
+                }
+                if targets[0] { result.left.preampDB = (result.left.preampDB ?? 0) + value }
+                if targets[1] { result.right.preampDB = (result.right.preampDB ?? 0) + value }
+            case "filter":
+                var one = Parsed()
+                parseFilter(tokens: Array(tokens.dropFirst()), number: number, into: &one)
+                result.issues += one.issues
+                if targets[0] { result.left.bands += one.bands }
+                if targets[1] { result.right.bands += one.bands }
+            case "delay", "copy", "convolution", "include", "device", "graphiceq", "lowshelf", "highshelf", "eq":
+                result.issues.append("line \(number): \"\(head)\" is not an EQ band and was skipped")
+            default:
+                result.issues.append("line \(number): \"\(head)\" is not supported, skipped")
+            }
+        }
+        return result
+    }
+
     private static func tokenize(_ line: String) -> [String] {
         line.lowercased()
             .replacingOccurrences(of: ",", with: ".")

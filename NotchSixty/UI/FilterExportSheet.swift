@@ -23,6 +23,7 @@ struct FilterExportSheet: View {
             case .wavSet: wavOptions
             case .equalizerAPO: apoOptions
             case .miniDSP: miniDSPOptions
+            case .camillaDSP, .biquadsAndFIR: correctionOptions
             }
 
             Picker("Length", selection: $model.lengthFrames) {
@@ -79,6 +80,21 @@ struct FilterExportSheet: View {
             .accessibilityLabel("Convolution file rate")
             formatPicker
             Toggle("Convolution only (one WAV per channel, no parametric filters)", isOn: $model.convolutionOnly).toggleStyle(.checkbox)
+        }
+    }
+
+    /// E17 S8: CamillaDSP and the biquad list share the rate and sample format; FIR lanes are written at that rate.
+    private var correctionOptions: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("File rate", selection: $model.apoRate) {
+                ForEach(model.rateOptions, id: \.self) { Text(FilterExportModel.rateText($0)).tag($0) }
+            }
+            .accessibilityLabel("File rate")
+            formatPicker
+            Text(model.target == .camillaDSP
+                 ? "One camilladsp.yml with biquad filters and a mixer, plus an ir folder of WAV files for lanes that need a FIR."
+                 : "One biquad list per channel and one FIR WAV per channel that needs it, with a summary of the routing.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 
