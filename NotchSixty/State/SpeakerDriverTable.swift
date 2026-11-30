@@ -2,8 +2,9 @@ import Foundation
 
 // E12 S16b (G119): the per-driver rows of the distances and levels table, for arrangements that run the routing matrix.
 // One row per way: level trim, delay (shown as distance, like the feed table) and polarity, edited in the routing
-// configuration the engine renders. A way has no "measured" value to compare to (the alignment step records feeds only),
-// so a row is never marked as changed by hand.
+// configuration the engine renders. E12 S18 (G120): a way's "measured" value is its trim, delay and polarity when the
+// system was last verified (`SystemCalibrationRecord.measuredDrivers`), so a row changed by hand is marked and can be
+// put back. A system never verified has no baseline and no row is marked.
 
 struct SpeakerDriverRow: Identifiable, Equatable, Sendable {
     var id: UUID
@@ -13,6 +14,14 @@ struct SpeakerDriverRow: Identifiable, Equatable, Sendable {
     var trimDB: Double
     var delayMs: Double
     var polarityInverted: Bool
+    /// The verified values, when the system has a baseline for this way.
+    var measured: MeasuredDriverCalibration?
+    /// True when the row differs from its verified values.
+    var isManual: Bool {
+        guard let measured else { return false }
+        return abs(measured.trimDB - trimDB) > 0.05 || abs(measured.delayMs - delayMs) > 0.005
+            || measured.polarityInverted != polarityInverted
+    }
     /// The row's label: the speaker and, when it has several drivers, the way.
     var title: String { speaker.isEmpty || speaker == name ? name : "\(speaker) \(name)" }
 }
@@ -22,15 +31,27 @@ enum SpeakerDriverTable {
     static let delayRangeMs = 0.0...50.0
 
     /// The rows of an enabled routing, in speaker then way order; empty otherwise.
-    static func rows(routing: SpeakerRoutingConfiguration?) -> [SpeakerDriverRow] {
+    static func rows(
+        routing: SpeakerRoutingConfiguration?, measured: [MeasuredDriverCalibration]? = nil
+    ) -> [SpeakerDriverRow] {
         guard let routing, routing.enabled else { return [] }
         return routing.speakers.flatMap { speaker in
             speaker.ways.map { way in
                 SpeakerDriverRow(
                     id: way.id, speaker: speaker.name, name: way.name.isEmpty ? (way.role?.displayName ?? "Driver") : way.name,
                     role: way.role, trimDB: way.trimDB, delayMs: way.delayMilliseconds,
-                    polarityInverted: way.polarityInverted)
+                    polarityInverted: way.polarityInverted, measured: measured?.first { $0.wayID == way.id })
             }
+        }
+    }
+
+    /// The baseline a verification stores: every way of an enabled routing; nil otherwise.
+    static func measuredBaseline(routing: SpeakerRoutingConfiguration?) -> [MeasuredDriverCalibration]? {
+        let rows = rows(routing: routing)
+        guard !rows.isEmpty else { return nil }
+        return rows.map {
+            MeasuredDriverCalibration(
+                wayID: $0.id, trimDB: $0.trimDB, delayMs: $0.delayMs, polarityInverted: $0.polarityInverted)
         }
     }
 
@@ -44,7 +65,7 @@ enum SpeakerDriverTable {
             let way = result.speakers[s].ways[w]
             var row = SpeakerDriverRow(
                 id: way.id, speaker: result.speakers[s].name, name: way.name, role: way.role, trimDB: way.trimDB,
-                delayMs: way.delayMilliseconds, polarityInverted: way.polarityInverted)
+                delayMs: way.delayMilliseconds, polarityInverted: way.polarityInverted, measured: nil)
             edit(&row)
             let trim = row.trimDB.isFinite ? row.trimDB : 0
             let delay = row.delayMs.isFinite ? row.delayMs : 0
@@ -66,5 +87,19 @@ enum SpeakerDriverTableEditor {
         guard let routing = engine.speakerRoutingConfiguration, routing.enabled else { return }
         profiles.stampBeforeManualChange(hadConfiguration: true)
         try engine.replaceSpeakerRoutingConfiguration(SpeakerDriverTable.editing(routing, way: id, change))
+    }
+
+    /// Puts one way (or every way, when `way` is nil) back to its verified values.
+    static func resetToMeasured(
+        way id: UUID?, engine: AudioIOEngine, profiles: ProductProfileController
+    ) throws {
+        guard let measured = profiles.selectedSystemProfile?.state.calibrationRecord?.measuredDrivers else { return }
+        for m in measured where id == nil || id == m.wayID {
+            try edit(way: m.wayID, engine: engine, profiles: profiles) {
+                $0.trimDB = m.trimDB
+                $0.delayMs = m.delayMs
+                $0.polarityInverted = m.polarityInverted
+            }
+        }
     }
 }

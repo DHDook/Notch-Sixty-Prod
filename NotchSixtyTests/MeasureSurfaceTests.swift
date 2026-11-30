@@ -20,6 +20,33 @@ final class MeasureSurfaceTests: XCTestCase {
         XCTAssertFalse(CalibrationWorkspaceMode.captureOnly.showsDesign)
         XCTAssertFalse(CalibrationWorkspaceMode.designOnly.showsCapture)
         XCTAssertTrue(CalibrationWorkspaceMode.designOnly.showsDesign)
+        // S18 part 3 (G129): the optimizer, characterization and verification repeat captures are on Measure only.
+        XCTAssertTrue(CalibrationWorkspaceMode.tuningCapture.showsTuning)
+        XCTAssertFalse(CalibrationWorkspaceMode.tuningCapture.showsCapture || CalibrationWorkspaceMode.tuningCapture.showsDesign)
+        XCTAssertFalse(CalibrationWorkspaceMode.designOnly.showsTuning)
+        XCTAssertFalse(CalibrationWorkspaceMode.captureOnly.showsTuning)
+        XCTAssertTrue(CalibrationWorkspaceMode.full.showsTuning)
+    }
+
+    func testMeasureTabListsSpeakerTuningAndItsPageFits() {
+        XCTAssertTrue(ProductionMeasureSection.allCases.contains(.speakerTuning))
+        let (engine, product, _) = make()
+        for size in Self.sizes {
+            let page = HostedPage(
+                ProductionMultichannelCalibrationWorkspace(
+                    engine: engine, calibration: product.multichannelCalibration, microphone: product.calibration,
+                    profiles: product.profiles, mode: .tuningCapture), size: size)
+            for c in page.controls {
+                let frame = c.view.convert(c.view.bounds, to: page.hosting)
+                XCTAssertLessThanOrEqual(frame.maxX, size.width + 0.5, "\(c.label) past the page at \(size.width)")
+            }
+        }
+    }
+
+    func testLabToolsAreExpertOnly() {
+        XCTAssertTrue(InterfaceMode.effective(stored: "expert", flagEnabled: true).isExpert)
+        XCTAssertFalse(InterfaceMode.effective(stored: nil, flagEnabled: true).isExpert)
+        XCTAssertTrue(InterfaceMode.effective(stored: nil, flagEnabled: false).isExpert, "flag off: nothing hidden")
     }
 
     func testMeasureNowOpensTheMeasureTabOnTheMatchingCapture() {

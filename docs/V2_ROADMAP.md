@@ -28,7 +28,7 @@ constraints follow from that, and most of v2 is what becomes possible when one i
 | macOS only | V2-4 (iPhone and iPad companion for the Mac app); other platforms are v3 (V3-1 to V3-3) |
 | No licensed decoders or data | V2-6, V2-7, V2-8 |
 
-The other epics (V2-9 to V2-11, V2-13 and V2-15 to V2-24) are features left out of v1 for priority or scope; the last column of the table below says which need an owner decision first.
+The other epics (V2-9 to V2-11, V2-13 and V2-15 to V2-25) are features left out of v1 for priority or scope; the last column of the table below says which need an owner decision first.
 
 ## Epics at a glance
 
@@ -58,6 +58,7 @@ The other epics (V2-9 to V2-11, V2-13 and V2-15 to V2-24) are features left out 
 | V2-22 | Dialogue separation | Medium to large | E14, E21, E33 S13 | Yes: which option after the investigation, and the training-data licence |
 | V2-23 | Per-band EQ placement and linear-phase multiband | Small to medium | E33 (S5b, S20, S27) | No |
 | V2-24 | Languages | Medium | v1 | Yes: which languages, and who translates |
+| V2-25 | Adaptive device rate | Medium | E7, E17 | Yes: changes the selected-output-is-authoritative rule in `AGENTS.md` section 3 |
 
 Sizes are rough: small is one or two slices, medium three to six, large more than six.
 
@@ -279,6 +280,18 @@ v1 ships in English only (E18).
 - [ ] Move all the app's text into a string catalogue, including text the code builds with `String(format:)`, and show and accept numbers and units in the user's format
 - [ ] Then add translations, with screen checks of every page in each language
 - [ ] Settle before planning: which languages, and who translates
+
+### V2-25 Adaptive device rate (owner, 30 Nov 2026)
+
+Set the DAC's nominal rate to match the source, for apps that announce their rate (Apple Music lossless, Audirvana), plus a fixed-rate preference.
+
+- [ ] Follow the rate an app announces: when an app switches the device's nominal rate, or a user rule names a rate for an app, the app follows it cleanly (tap, aggregate and output path rebuilt at the new rate)
+- [ ] A fixed-rate preference: keep the DAC at one chosen rate whatever the source does
+- [ ] Settle in planning: the mixed-rate policy (two apps playing at different rates), and the short gap on each switch while the tap and output path rebuild
+- [ ] Owner ruling before building: the selected output is authoritative (`AGENTS.md` section 3); changing the output's rate on the user's behalf needs it spelled out
+- [ ] Tests at the eight rates; E22 checks the app follows rate changes cleanly on the Modi 5
+
+The process tap sees only the mixed audio at the device rate, so a true match-the-file switcher can only follow apps that already switch the device, or a user rule. It cannot read the file's own rate. Do not start before the owner says so.
 
 ## v3: other platforms (owner, 17 Nov 2026)
 

@@ -99,6 +99,14 @@ struct MeasuredFeedCalibration: Codable, Equatable, Sendable {
     var right: SpeakerFeedCalibration
 }
 
+/// One routed way's trim, delay and polarity as last verified (E12 S18, G120).
+struct MeasuredDriverCalibration: Codable, Equatable, Sendable {
+    var wayID: UUID
+    var trimDB: Double
+    var delayMs: Double
+    var polarityInverted: Bool
+}
+
 /// Stored with a system profile. `stamp` is nil until a correction is deployed or verified.
 struct SystemCalibrationRecord: Codable, Equatable, Sendable {
     var verifiedDesignID: UUID?
@@ -110,6 +118,9 @@ struct SystemCalibrationRecord: Codable, Equatable, Sendable {
     /// E12 S16 (G18): the per-speaker trim, delay and polarity as the last alignment measured them, so a manual change
     /// can be marked and "Reset to measured" has something to return to. nil until an alignment is applied.
     var measuredFeeds: MeasuredFeedCalibration?
+    /// E12 S18 (G120): each routed way's trim, delay and polarity when the system was last verified, so a per-driver
+    /// row changed by hand can be marked and put back. nil until a verification is recorded on a routed system.
+    var measuredDrivers: [MeasuredDriverCalibration]?
 
     /// Out-of-date reasons for the live system. Age alone is never a reason.
     func outOfDateReasons(current: SystemCalibrationStamp) -> [SystemCalibrationChange] {

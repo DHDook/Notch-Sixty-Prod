@@ -48,7 +48,9 @@ struct SpeakerDistancesLevelsTable: View {
     }
 
     private var driverRows: [SpeakerDriverRow] {
-        SpeakerDriverTable.rows(routing: engine.speakerRoutingConfiguration)
+        SpeakerDriverTable.rows(
+            routing: engine.speakerRoutingConfiguration,
+            measured: profiles.selectedSystemProfile?.state.calibrationRecord?.measuredDrivers)
     }
 
     var body: some View {
@@ -70,6 +72,10 @@ struct SpeakerDistancesLevelsTable: View {
                 Text("One row per driver. Distance is how far a driver's sound is delayed to arrive together with the others.")
                     .font(DesignType.caption.font).foregroundStyle(.secondary)
                 ForEach(driverRows) { row in driverRowView(row) }
+                if driverRows.contains(where: \.isManual) {
+                    Button("Reset all to measured") { run { try SpeakerDriverTableEditor.resetToMeasured(
+                        way: nil, engine: engine, profiles: profiles) } }
+                }
             } else {
                 Text("Distance is how far a speaker's sound is delayed to arrive together with the others. "
                     + "Values from the alignment are shown as measured; your own changes are marked.")
@@ -177,6 +183,11 @@ struct SpeakerDistancesLevelsTable: View {
             set: { value in
                 run { try SpeakerDriverTableEditor.edit(way: row.id, engine: engine, profiles: profiles) { $0.polarityInverted = value } }
             }))
+        if row.isManual {
+            Label("Changed by you", systemImage: "pencil").font(DesignType.caption.font).foregroundStyle(.secondary)
+            Button("Reset to measured") { run { try SpeakerDriverTableEditor.resetToMeasured(
+                way: row.id, engine: engine, profiles: profiles) } }
+        }
     }
 
     private func run(_ action: () throws -> Void) {
