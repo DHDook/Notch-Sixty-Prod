@@ -1,32 +1,11 @@
-#ifndef N60Downmix_h
-#define N60Downmix_h
+#include "n60/downmix.h"
 
 #include <math.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stddef.h>
+#include <string.h>
 
-#include "N60ChannelRouter.h"
-
-#ifdef __cplusplus
 extern "C" {
-#endif
 
-typedef enum {
-    N60DownmixLFEDrop = 0,
-    N60DownmixLFEFoldToFronts = 1,
-} N60DownmixLFEPolicy;
-
-typedef struct {
-    N60ProgramChannelLayout sourceLayout;
-    N60ProgramChannelLayout destinationLayout;
-    N60DownmixLFEPolicy lfePolicy;
-    N60ChannelRoutingMatrix matrix;
-    float recommendedPreampDB;
-    bool lfeFolded;
-} N60DownmixPlan;
-
-static inline bool N60DownmixAddGain(
+bool N60DownmixAddGain(
     N60ChannelRoutingMatrix * _Nonnull matrix,
     uint32_t source,
     int32_t destination,
@@ -43,14 +22,14 @@ static inline bool N60DownmixAddGain(
     return true;
 }
 
-static inline int32_t N60DownmixDestinationIndex(
+int32_t N60DownmixDestinationIndex(
     const N60ProgramChannelLayout * _Nonnull layout,
     N60ProgramChannelRole role
 ) {
     return N60ProgramChannelLayoutIndexOfRole(layout, role);
 }
 
-static inline bool N60DownmixMapToSide(
+bool N60DownmixMapToSide(
     N60ChannelRoutingMatrix * _Nonnull matrix,
     const N60ProgramChannelLayout * _Nonnull destination,
     uint32_t source,
@@ -68,7 +47,7 @@ static inline bool N60DownmixMapToSide(
     return N60DownmixAddGain(matrix, source, N60DownmixDestinationIndex(destination, front), gain);
 }
 
-static inline bool N60DownmixMapToRearOrSide(
+bool N60DownmixMapToRearOrSide(
     N60ChannelRoutingMatrix * _Nonnull matrix,
     const N60ProgramChannelLayout * _Nonnull destination,
     uint32_t source,
@@ -83,10 +62,7 @@ static inline bool N60DownmixMapToRearOrSide(
     return N60DownmixMapToSide(matrix, destination, source, left, gain);
 }
 
-/// Explicit semantic downmix compiler. Matching roles remain at unity; roles not
-/// present in the destination are folded by documented policy. The resulting
-/// matrix is ordinary PR53 routing data and adds no hidden render-path behavior.
-static inline bool N60DownmixCompile(
+bool N60DownmixCompile(
     N60ProgramChannelLayout source,
     N60ProgramChannelLayout destination,
     N60DownmixLFEPolicy lfePolicy,
@@ -99,7 +75,7 @@ static inline bool N60DownmixCompile(
         || lfePolicy > N60DownmixLFEFoldToFronts) {
         return false;
     }
-    N60DownmixPlan plan = {0};
+    N60DownmixPlan plan = {};
     plan.sourceLayout = source;
     plan.destinationLayout = destination;
     plan.lfePolicy = lfePolicy;
@@ -212,8 +188,4 @@ static inline bool N60DownmixCompile(
     return true;
 }
 
-#ifdef __cplusplus
-}
-#endif
-
-#endif
+}  // extern "C"

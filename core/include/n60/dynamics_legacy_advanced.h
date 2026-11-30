@@ -1,6 +1,7 @@
 #ifndef N60_DYNAMICS_LEGACY_ADVANCED_H
 #define N60_DYNAMICS_LEGACY_ADVANCED_H
 
+/* E21 S12 part 6: core C++. Control plane only (builds a snapshot); no latency, rates 8 kHz to 384 kHz via the denoiser design, reset not applicable. */
 #include "n60/dynamics_config.h"
 
 #ifdef __cplusplus

@@ -5,8 +5,8 @@
 #include <string.h>
 #include "N60HeadTracking.h"
 #include "N60MIMOCorrection.h"
-#include "N60LinkedDynamics.h"
-#include "N60Downmix.h"
+#include "n60/linked_dynamics.h"
+#include "n60/downmix.h"
 
 static void closef(float actual, float expected, float tolerance) {
     assert(fabsf(actual - expected) <= tolerance);

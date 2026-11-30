@@ -1,7 +1,7 @@
 
 #include <assert.h>
 #include <math.h>
-#include "N60ChannelRouter.h"
+#include "n60/channel_router.h"
 
 int main(void) {
     N60ProgramChannelLayout stereo = N60ProgramChannelLayoutMakeStandard(N60ProgramLayoutStereo);

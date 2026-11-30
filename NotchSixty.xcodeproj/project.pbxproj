@@ -28,6 +28,11 @@
 		E21A0000000000000000A00C2 /* dynamic_eq.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A00C1 /* dynamic_eq.cpp */; };
 		E21A0000000000000000A00D2 /* denoiser_snapshot.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A00D1 /* denoiser_snapshot.cpp */; };
 		E21A0000000000000000A00E2 /* dynamics_config.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A00E1 /* dynamics_config.cpp */; };
+		E21A0000000000000000A00F2 /* channel_router.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A00F1 /* channel_router.cpp */; };
+		E21A0000000000000000A0102 /* downmix.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A0101 /* downmix.cpp */; };
+		E21A0000000000000000A0112 /* linked_dynamics.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A0111 /* linked_dynamics.cpp */; };
+		E21A0000000000000000A0122 /* dynamics_legacy_advanced.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A0121 /* dynamics_legacy_advanced.cpp */; };
+		E21A0000000000000000A0132 /* sofa_document.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A0131 /* sofa_document.cpp */; };
 		E21A0000000000000000A0032 /* program_lane.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A0031 /* program_lane.cpp */; };
 		E21A00000000000000004002 /* active_quiet_zone.c in Sources */ = {isa = PBXBuildFile; fileRef = E21A00000000000000004001 /* active_quiet_zone.c */; };
 		E21A00000000000000002002 /* remote_tonal.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A00000000000000002001 /* remote_tonal.cpp */; };
@@ -150,6 +155,11 @@
 		E21A0000000000000000A00C1 /* dynamic_eq.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = program/dynamic_eq.cpp; sourceTree = "<group>"; };
 		E21A0000000000000000A00D1 /* denoiser_snapshot.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = program/denoiser_snapshot.cpp; sourceTree = "<group>"; };
 		E21A0000000000000000A00E1 /* dynamics_config.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = program/dynamics_config.cpp; sourceTree = "<group>"; };
+		E21A0000000000000000A00F1 /* channel_router.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = program/channel_router.cpp; sourceTree = "<group>"; };
+		E21A0000000000000000A0101 /* downmix.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = program/downmix.cpp; sourceTree = "<group>"; };
+		E21A0000000000000000A0111 /* linked_dynamics.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = program/linked_dynamics.cpp; sourceTree = "<group>"; };
+		E21A0000000000000000A0121 /* dynamics_legacy_advanced.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = program/dynamics_legacy_advanced.cpp; sourceTree = "<group>"; };
+		E21A0000000000000000A0131 /* sofa_document.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = sofa/sofa_document.cpp; sourceTree = "<group>"; };
 		E21A0000000000000000A0031 /* program_lane.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = program/program_lane.cpp; sourceTree = "<group>"; };
 		E21A00000000000000004001 /* active_quiet_zone.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = anc/active_quiet_zone.c; sourceTree = "<group>"; };
 		E21A00000000000000002001 /* remote_tonal.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = anc/remote_tonal.cpp; sourceTree = "<group>"; };
@@ -377,6 +387,11 @@
 				E21A0000000000000000A00C1 /* dynamic_eq.cpp */,
 				E21A0000000000000000A00D1 /* denoiser_snapshot.cpp */,
 				E21A0000000000000000A00E1 /* dynamics_config.cpp */,
+				E21A0000000000000000A00F1 /* channel_router.cpp */,
+				E21A0000000000000000A0101 /* downmix.cpp */,
+				E21A0000000000000000A0111 /* linked_dynamics.cpp */,
+				E21A0000000000000000A0121 /* dynamics_legacy_advanced.cpp */,
+				E21A0000000000000000A0131 /* sofa_document.cpp */,
 				E21A0000000000000000A0031 /* program_lane.cpp */,
 				E21A00000000000000004001 /* active_quiet_zone.c */,
 				E21A00000000000000002001 /* remote_tonal.cpp */,
@@ -590,6 +605,11 @@
 				E21A0000000000000000A00C2 /* dynamic_eq.cpp in Sources */,
 				E21A0000000000000000A00D2 /* denoiser_snapshot.cpp in Sources */,
 				E21A0000000000000000A00E2 /* dynamics_config.cpp in Sources */,
+				E21A0000000000000000A00F2 /* channel_router.cpp in Sources */,
+				E21A0000000000000000A0102 /* downmix.cpp in Sources */,
+				E21A0000000000000000A0112 /* linked_dynamics.cpp in Sources */,
+				E21A0000000000000000A0122 /* dynamics_legacy_advanced.cpp in Sources */,
+				E21A0000000000000000A0132 /* sofa_document.cpp in Sources */,
 				E21A0000000000000000A0032 /* program_lane.cpp in Sources */,
 				E21A00000000000000004002 /* active_quiet_zone.c in Sources */,
 				E21A00000000000000002002 /* remote_tonal.cpp in Sources */,
