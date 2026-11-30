@@ -24,7 +24,6 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
-#include <vector>
 
 namespace n60::anc {
 
@@ -42,7 +41,9 @@ public:
     enum class Fault { None, AlignmentLost, Diverged };
 
     LiveEcho(double sampleRate, std::uint32_t factor, std::uint32_t half, std::uint32_t maxBlock,
-             const std::vector<float> &decimatorReversed, const std::vector<float> &polyphase);
+             const n60::NothrowArray<float> &decimatorReversed, const n60::NothrowArray<float> &polyphase) noexcept;
+    // Sizes every buffer (control thread). False on out-of-memory (G25).
+    [[nodiscard]] bool init() noexcept;
 
     // Control thread.
     bool setModel(const N60FeedForwardLiveEcho *echo) noexcept;
@@ -62,7 +63,7 @@ public:
 
 private:
     struct Model {
-        std::array<std::vector<float>, 2> taps;   // reversed, left-aligned in [0, count)
+        std::array<n60::NothrowArray<float>, 2> taps;   // reversed, left-aligned in [0, count)
         std::array<std::uint32_t, 2> count{0, 0};
         std::array<std::uint32_t, 2> bulk{0, 0};
         bool valid = false;
@@ -70,21 +71,21 @@ private:
 
     // Native-rate history plus the decimator: one fd sample every factor_ frames of the global index.
     struct Lane {
-        std::vector<float> buffer;
+        n60::NothrowArray<float> buffer;
         std::uint32_t last = 0;
     };
 
     template <class Sink>
     void decimate(Lane &lane, const float *in, std::uint32_t frames, std::uint64_t first, Sink &&sink) noexcept;
     static float dot(const float *a, const float *b, std::uint32_t count) noexcept;
-    float windowDot(const std::vector<float> &taps, const float *ring, std::int64_t end,
+    float windowDot(const n60::NothrowArray<float> &taps, const float *ring, std::int64_t end,
                     std::uint32_t count) const noexcept;
     void storeDrive(std::uint32_t channel, std::int64_t m, float value) noexcept;
     void resetDriveLine(std::uint64_t driveStart) noexcept;
     void restartSearch() noexcept;
     void computeModelPrediction() noexcept;
     void evaluateSearch() noexcept;
-    float refinedLag(const std::vector<double> &corr, std::uint32_t peak) const noexcept;
+    float refinedLag(const n60::NothrowArray<double> &corr, std::uint32_t peak) const noexcept;
     void configureLock(std::uint32_t lagNative) noexcept;
     void clearMeters() noexcept;
 
@@ -110,8 +111,8 @@ private:
     std::uint32_t factor_, half_, chain_, kernelLength_, maxBlock_;
     std::uint32_t searchHalf_;       // fd samples either side of the base lag
     std::uint32_t maxFd_;            // fd samples a block can hold, plus slack
-    const std::vector<float> &decimatorReversed_;
-    const std::vector<float> &polyphase_;
+    const n60::NothrowArray<float> &decimatorReversed_;
+    const n60::NothrowArray<float> &polyphase_;
 
     // Control plane.
     TripleBuffer<Model> modelBox_;
@@ -132,22 +133,22 @@ private:
     bool loud_ = false;
     std::array<Lane, 2> driveLanes_;
     Lane rawLane_, cleanLane_;
-    std::array<std::vector<float>, 2> ddRing_;   // 2 * kRing, mirrored
-    std::vector<float> pmRing_;                  // kRing
-    std::vector<float> rawFd_, cleanFd_;
-    std::vector<std::uint64_t> fdIndex_;
+    std::array<n60::NothrowArray<float>, 2> ddRing_;   // 2 * kRing, mirrored
+    n60::NothrowArray<float> pmRing_;                  // kRing
+    n60::NothrowArray<float> rawFd_, cleanFd_;
+    n60::NothrowArray<std::uint64_t> fdIndex_;
     std::uint32_t fdCount_ = 0;
 
     // Search.
     std::uint32_t lo_ = 0, width_ = 0, searchBlock_ = 0;
     bool edgeTruncated_ = false;
-    std::vector<double> corr_;
+    n60::NothrowArray<double> corr_;
     double energyRef_ = 0, energyPm_ = 0, searchSeconds_ = 0, nextCheck_ = 0;
     // Lock.
     std::uint32_t lagNative_ = 0, remainder_ = 0;
     std::array<std::int64_t, 2> q_{0, 0};
     std::array<float, kHistory> predicted_{};
-    std::vector<float> delayLine_;               // 128 native samples of the interpolated prediction
+    n60::NothrowArray<float> delayLine_;               // 128 native samples of the interpolated prediction
     std::uint64_t phaseFrame_ = 0;
     std::array<Band, 2> bands_;                  // raw, cleaned
     double meterBefore_ = 0, meterAfter_ = 0, meterSeconds_ = 0, meterCount_ = 0;

@@ -7,7 +7,7 @@
 #include <cstdint>
 
 #include "n60/anc_design.h"
-#include "../nothrow_array.hpp"
+#include "n60/nothrow_array.hpp"
 
 namespace n60::anc_design {
 

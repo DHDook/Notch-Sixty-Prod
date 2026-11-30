@@ -665,6 +665,11 @@ add_executable(n60core_anc_lane_feed_test tests/test_anc_lane_feed.cpp)
 target_link_libraries(n60core_anc_lane_feed_test PRIVATE n60core)
 add_test(NAME n60core_anc_lane_feed COMMAND n60core_anc_lane_feed_test)
 
+# E21 G25: every ANC Create returns null (no abort, no leak) when any allocation fails; the test injects the failure.
+add_executable(n60core_anc_init_failure_test tests/test_anc_init_failure.cpp)
+target_link_libraries(n60core_anc_init_failure_test PRIVATE n60core)
+add_test(NAME n60core_anc_init_failure COMMAND n60core_anc_init_failure_test)
+
 add_executable(n60core_e4_acoustic_twin_test ../ci/harness_e4_acoustic_twin.cpp)
 target_include_directories(n60core_e4_acoustic_twin_test PRIVATE ../ci)
 target_link_libraries(n60core_e4_acoustic_twin_test PRIVATE n60core)

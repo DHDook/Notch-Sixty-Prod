@@ -9,7 +9,7 @@
 #include <atomic>
 #include <complex>
 #include <cstdint>
-#include <vector>
+#include "n60/nothrow_array.hpp"
 
 namespace n60::anc {
 
@@ -50,7 +50,10 @@ private:
 // Linear-phase FIR decimator from the native rate to fs / floor(fs / 4000).
 class Decimator {
 public:
-    explicit Decimator(double sampleRate);
+    explicit Decimator(double sampleRate) noexcept;
+    // Allocates the taps and the history and designs the filter (control thread). False on out-of-memory; no other
+    // member may be called after a false return.
+    [[nodiscard]] bool init() noexcept;
     static std::uint32_t factorFor(double sampleRate) noexcept;
     std::uint32_t factor() const noexcept { return factor_; }
     std::uint32_t delayFrames() const noexcept { return (length_ - 1) / 2; }
@@ -63,8 +66,8 @@ public:
 private:
     std::uint32_t factor_;
     std::uint32_t length_;
-    std::vector<double> taps_;
-    std::vector<double> history_;  // mirrored, 2 * length_
+    n60::NothrowArray<double> taps_;
+    n60::NothrowArray<double> history_;  // mirrored, 2 * length_
     std::uint32_t position_ = 0;
     std::uint32_t phase_ = 0;
     std::uint64_t seen_ = 0;
@@ -81,7 +84,8 @@ struct Notch {
 // NLMS FIR model of the secondary path, from probe and error at fd.
 class PathModel {
 public:
-    PathModel(std::uint32_t taps, double step);
+    PathModel(std::uint32_t taps, double step) noexcept;
+    [[nodiscard]] bool init() noexcept;   // allocates; false on out-of-memory
     void update(double probe, double error) noexcept;
     Complex responseAt(double cyclesPerSample) const noexcept;
     void clearHistory() noexcept;
@@ -90,8 +94,8 @@ public:
 private:
     std::uint32_t taps_;
     double step_;
-    std::vector<double> weights_;
-    std::vector<double> history_;  // mirrored, newest first from position_
+    n60::NothrowArray<double> weights_;
+    n60::NothrowArray<double> history_;  // mirrored, newest first from position_
     std::uint32_t position_ = 0;
     double power_ = 0;
 };
@@ -99,7 +103,9 @@ private:
 class AdaptiveTonal {
 public:
     // Control plane. The config must already be valid.
-    explicit AdaptiveTonal(const N60AdaptiveTonalConfig &config);
+    explicit AdaptiveTonal(const N60AdaptiveTonalConfig &config) noexcept;
+    // Sizes every buffer and finishes construction (control thread). False on out-of-memory (G25).
+    [[nodiscard]] bool init() noexcept;
 
     void process(const float *error, float *output, std::uint32_t frames) noexcept;
     void markDiscontinuity() noexcept;
@@ -140,9 +146,9 @@ private:
     std::uint32_t chunkCount_;
 
     // Ring of fixed-size chunks; the realtime side writes, the worker reads.
-    std::vector<float> ringError_;
-    std::vector<float> ringProbe_;
-    std::vector<std::uint64_t> ringStart_;
+    n60::NothrowArray<float> ringError_;
+    n60::NothrowArray<float> ringProbe_;
+    n60::NothrowArray<std::uint64_t> ringStart_;
     alignas(64) std::atomic<std::uint64_t> head_{0};
     alignas(64) std::atomic<std::uint64_t> tail_{0};
 
@@ -190,7 +196,8 @@ private:
 
 class BlockFxlms {
 public:
-    explicit BlockFxlms(const N60BlockFxlmsConfig &config);
+    explicit BlockFxlms(const N60BlockFxlmsConfig &config) noexcept;
+    [[nodiscard]] bool init() noexcept;   // allocates every buffer (control thread); false on out-of-memory
     bool setPath(const float *taps, std::uint32_t count) noexcept;
     void update(const float *reference, const float *error, std::uint32_t frames) noexcept;
     void copyWeights(float *out, std::uint32_t count) const noexcept;
@@ -208,13 +215,16 @@ private:
     std::uint32_t blockFrames_;
     double step_;
     double leakage_;  // per block
-    std::vector<double> path_;
-    std::vector<double> referenceHistory_;  // mirrored, path length
+    // path_ and referenceHistory_ hold the largest path (N60_FXLMS_MAX_PATH_TAPS) so setPath never allocates;
+    // pathTaps_ is the live length.
+    n60::NothrowArray<double> path_;
+    std::uint32_t pathTaps_ = 1;
+    n60::NothrowArray<double> referenceHistory_;  // mirrored, 2 * pathTaps_ used
     std::uint32_t referencePosition_ = 0;
-    std::vector<double> filteredHistory_;   // mirrored, taps_
+    n60::NothrowArray<double> filteredHistory_;   // mirrored, taps_
     std::uint32_t filteredPosition_ = 0;
-    std::vector<double> weights_;
-    std::vector<double> gradient_;
+    n60::NothrowArray<double> weights_;
+    n60::NothrowArray<double> gradient_;
     std::uint32_t blockPosition_ = 0;
     double power_ = 0;
 };

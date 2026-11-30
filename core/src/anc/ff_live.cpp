@@ -21,12 +21,12 @@ constexpr std::uint32_t kDefaultHalf = 4;
 bool finiteIn(double v, double lo, double hi) { return std::isfinite(v) && v >= lo && v <= hi; }
 
 // Blackman-windowed sinc low-pass of 2 half D + 1 taps, cutoff 0.5 fd, unity DC gain.
-std::vector<double> kernel(std::uint32_t factor, std::uint32_t half) {
+bool kernel(std::uint32_t factor, std::uint32_t half, n60::NothrowArray<double> &taps) {
     const std::uint32_t length = 2 * half * factor + 1;
     const double fc = kCutoffPerFd / factor;
     const double centre = 0.5 * (length - 1);
     const double span = length - 1;
-    std::vector<double> taps(length);
+    if (!taps.allocate(length)) return false;
     double sum = 0;
     for (std::uint32_t i = 0; i < length; ++i) {
         const double t = i - centre;
@@ -38,15 +38,16 @@ std::vector<double> kernel(std::uint32_t factor, std::uint32_t half) {
         sum += taps[i];
     }
     for (double &t : taps) t /= sum;
-    return taps;
+    return true;
 }
 
 }  // namespace
 
 namespace n60::anc {
 
-FeedForwardLive::FeedForwardLive(const N60FeedForwardLiveConfig &config)
-    : factor_(Decimator::factorFor(config.sampleRate)),
+FeedForwardLive::FeedForwardLive(const N60FeedForwardLiveConfig &config) noexcept
+    : sampleRate_(config.sampleRate),
+      factor_(Decimator::factorFor(config.sampleRate)),
       half_(config.kernelHalf == 0 ? kDefaultHalf : config.kernelHalf),
       offset_(2 * half_),
       kernelLength_(2 * half_ * factor_ + 1),
@@ -62,21 +63,22 @@ FeedForwardLive::FeedForwardLive(const N60FeedForwardLiveConfig &config)
                                                                   * config.sampleRate))),
       rampDown_(std::max<std::uint32_t>(1, static_cast<std::uint32_t>(kRampDownSeconds * config.sampleRate))),
       peakLimit_(static_cast<float>(config.peakLimit)),
-      decimator_(kernel(factor_, half_)),
-      interpolator_(kernel(factor_, half_)),
-      historyKept_(headCapacity_ - 1) {
+      historyKept_(headCapacity_ - 1) {}
+
+bool FeedForwardLive::init() noexcept {
+    if (!kernel(factor_, half_, decimator_) || !kernel(factor_, half_, interpolator_)) return false;
     for (double &g : interpolator_) g *= factor_;
     // Chain kernel c = decimator * interpolator, centred at index offset_ * D.
-    chain_.assign(decimator_.size() + interpolator_.size() - 1, 0.0);
+    if (!chain_.assign(decimator_.size() + interpolator_.size() - 1, 0.0)) return false;
     for (std::size_t i = 0; i < decimator_.size(); ++i)
         for (std::size_t j = 0; j < interpolator_.size(); ++j)
             chain_[i + j] += decimator_[i] * interpolator_[j];
     // The decimated chain has unity in-band gain, so a weight at fd spreads as c / D natively.
     for (double &c : chain_) c /= factor_;
-    decimatorReversed_.resize(kernelLength_);
+    if (!decimatorReversed_.assign(kernelLength_, 0.0f)) return false;
     for (std::uint32_t i = 0; i < kernelLength_; ++i)
         decimatorReversed_[kernelLength_ - 1 - i] = static_cast<float>(decimator_[i]);
-    polyphase_.assign(static_cast<std::size_t>(factor_) * kHistory, 0.0f);
+    if (!polyphase_.assign(static_cast<std::size_t>(factor_) * kHistory, 0.0f)) return false;
     for (std::uint32_t r = 0; r < factor_; ++r)
         for (std::uint32_t k = 0; k < kHistory; ++k) {
             const std::size_t index = static_cast<std::size_t>(r) + static_cast<std::size_t>(k) * factor_;
@@ -84,27 +86,36 @@ FeedForwardLive::FeedForwardLive(const N60FeedForwardLiveConfig &config)
                 polyphase_[static_cast<std::size_t>(r) * kHistory + k] = static_cast<float>(interpolator_[index]);
         }
     // The k = 8 phase only exists at r = 0 (index 8 D, the last tap).
-    history_.assign(static_cast<std::size_t>(historyKept_) + maxBlock_, 0.0f);
-    decimated_.assign(2 * kMaxTaps, 0.0f);
+    if (!history_.assign(static_cast<std::size_t>(historyKept_) + maxBlock_, 0.0f)
+        || !decimated_.assign(2 * kMaxTaps, 0.0f) || !headScratch_.assign(headLength_, 0.0)
+        || !cleaned_.assign(maxBlock_, 0.0f)) return false;
     auto prepare = [this](Set &set) {
-        for (auto &h : set.head) h.assign(headCapacity_, 0.0f);
-        for (auto &t : set.tail) t.assign(kMaxTaps, 0.0f);
+        for (auto &h : set.head) {
+            if (!h.assign(headCapacity_, 0.0f)) return false;
+        }
+        for (auto &t : set.tail) {
+            if (!t.assign(kMaxTaps, 0.0f)) return false;
+        }
+        return true;
     };
-    prepare(active_);
-    prepare(previous_);
-    cleaned_.assign(maxBlock_, 0.0f);
-    echo_ = std::make_unique<LiveEcho>(config.sampleRate, factor_, half_, maxBlock_, decimatorReversed_,
-                                       polyphase_);
+    if (!prepare(active_) || !prepare(previous_)) return false;
+    echo_.reset(new (std::nothrow) LiveEcho(sampleRate_, factor_, half_, maxBlock_, decimatorReversed_, polyphase_));
+    return echo_ != nullptr && echo_->init();
 }
 
-void FeedForwardLive::makeSet(Set &set, const float *left, const float *right,
-                              std::uint32_t count) const {
+bool FeedForwardLive::makeSet(Set &set, const float *left, const float *right,
+                              std::uint32_t count) noexcept {
     const float *weights[kChannels] = {left, right};
-    for (auto &h : set.head) if (h.size() != headCapacity_) h.assign(headCapacity_, 0.0f);
-    for (auto &t : set.tail) if (t.size() != kMaxTaps) t.assign(kMaxTaps, 0.0f);
+    for (auto &h : set.head) {
+        if (h.size() != headCapacity_ && !h.assign(headCapacity_, 0.0f)) return false;
+    }
+    for (auto &t : set.tail) {
+        if (t.size() != kMaxTaps && !t.assign(kMaxTaps, 0.0f)) return false;
+    }
     const std::uint32_t headTaps = std::min(count, offset_);
     for (std::uint32_t ch = 0; ch < kChannels; ++ch) {
-        std::vector<double> head(headLength_, 0.0);
+        std::fill(headScratch_.begin(), headScratch_.end(), 0.0);
+        double *const head = headScratch_.data();
         const std::ptrdiff_t centre = static_cast<std::ptrdiff_t>(offset_) * factor_;
         for (std::uint32_t i = 0; i < headTaps; ++i) {
             const double w = weights[ch][i];
@@ -126,6 +137,7 @@ void FeedForwardLive::makeSet(Set &set, const float *left, const float *right,
     }
     set.tailTaps = count > offset_ ? count - offset_ : 0;
     set.valid = true;
+    return true;
 }
 
 bool FeedForwardLive::setWeights(const float *left, const float *right,
@@ -133,7 +145,7 @@ bool FeedForwardLive::setWeights(const float *left, const float *right,
     if (!left || !right || count == 0 || count > kMaxTaps) return false;
     for (std::uint32_t i = 0; i < count; ++i)
         if (!std::isfinite(left[i]) || !std::isfinite(right[i])) return false;
-    makeSet(mailbox_.back(), left, right, count);
+    if (!makeSet(mailbox_.back(), left, right, count)) return false;
     publishedTail_.store(mailbox_.back().tailTaps, std::memory_order_relaxed);
     mailbox_.publish();
     hasWeights_.store(true, std::memory_order_release);
@@ -385,7 +397,9 @@ bool N60FeedForwardLiveConfigIsValid(const N60FeedForwardLiveConfig *config) {
 
 N60FeedForwardLive *N60FeedForwardLiveCreate(const N60FeedForwardLiveConfig *config) {
     if (!N60FeedForwardLiveConfigIsValid(config)) return nullptr;
-    return new (std::nothrow) N60FeedForwardLive{n60::anc::FeedForwardLive(*config)};
+    auto *l = new (std::nothrow) N60FeedForwardLive{n60::anc::FeedForwardLive(*config)};
+    if (l != nullptr && !l->core.init()) { delete l; return nullptr; }
+    return l;
 }
 
 void N60FeedForwardLiveDestroy(N60FeedForwardLive *live) { delete live; }

@@ -8,14 +8,15 @@
 
 #include <array>
 #include <cstdint>
-#include <vector>
 
 namespace n60::anc {
 
 class FeedForwardSurvey {
 public:
     // Control plane. The config must already be valid.
-    explicit FeedForwardSurvey(const N60FeedForwardSurveyConfig &config);
+    explicit FeedForwardSurvey(const N60FeedForwardSurveyConfig &config) noexcept;
+    // Sizes every buffer and builds the window (control thread). False on out-of-memory (G25).
+    [[nodiscard]] bool init() noexcept;
 
     void process(const float *reference, const float *error, std::uint32_t frames) noexcept;
     void markDiscontinuity() noexcept;
@@ -35,12 +36,12 @@ private:
     std::uint32_t hop_;
     std::array<double, kBands> stepRe_{};  // exp(-j 2 pi f / fd)
     std::array<double, kBands> stepIm_{};
-    std::vector<double> window_;
+    n60::NothrowArray<double> window_;
 
     Decimator referenceDecimator_;
     Decimator errorDecimator_;
-    std::vector<double> reference_;  // ring of the last length_ samples
-    std::vector<double> error_;
+    n60::NothrowArray<double> reference_;  // ring of the last length_ samples
+    n60::NothrowArray<double> error_;
     std::uint32_t position_ = 0;     // next write
     std::uint64_t filled_ = 0;       // since the last restart
     std::uint32_t sinceSegment_ = 0;

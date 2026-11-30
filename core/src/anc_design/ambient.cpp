@@ -10,7 +10,7 @@
 
 #include "n60/anc_design.h"
 #include "../measure/offline_fft.hpp"
-#include "../nothrow_array.hpp"
+#include "n60/nothrow_array.hpp"
 
 namespace {
 
