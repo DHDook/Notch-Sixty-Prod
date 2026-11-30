@@ -1,10 +1,15 @@
-#include "N60SpectralDenoiser.h"
+#include "n60/spectral_denoiser.h"
 
-#include <float.h>
-#include <math.h>
-#include <stddef.h>
-#include <stdlib.h>
-#include <string.h>
+// E21 S12 part 7: ported to core C++ from N60SpectralDenoiser.c, arithmetic unchanged. Allocation: Create only (nothrow).
+// Locks: none. Latency: fftSize - hop (telemetry). Rates: any up to 384 kHz. Channels: stereo. Reset: Reset().
+#include <cfloat>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <new>
 
 #define N60_DENOISER_PI 3.14159265358979323846
 #define N60_DENOISER_OUTPUT_RING_SIZE 16384u
@@ -133,7 +138,7 @@ static void park_stream_state(N60SpectralDenoiserRuntime *runtime) {
 }
 
 N60SpectralDenoiserRuntime *N60SpectralDenoiserCreate(void) {
-    N60SpectralDenoiserRuntime *runtime = calloc(1, sizeof(N60SpectralDenoiserRuntime));
+    N60SpectralDenoiserRuntime *runtime = new (std::nothrow) N60SpectralDenoiserRuntime();
     if (runtime == NULL) return NULL;
 
     uint32_t bitCount = 12;
@@ -160,7 +165,7 @@ N60SpectralDenoiserRuntime *N60SpectralDenoiserCreate(void) {
 }
 
 void N60SpectralDenoiserDestroy(N60SpectralDenoiserRuntime *runtime) {
-    free(runtime);
+    delete runtime;
 }
 
 void N60SpectralDenoiserReset(N60SpectralDenoiserRuntime *runtime) {
@@ -670,7 +675,7 @@ void N60SpectralDenoiserProcessStereoFrame(
 }
 
 N60SpectralDenoiserTelemetry N60SpectralDenoiserRuntimeTelemetry(const N60SpectralDenoiserRuntime *runtime) {
-    N60SpectralDenoiserTelemetry telemetry = {0};
+    N60SpectralDenoiserTelemetry telemetry{};
     if (runtime == NULL) return telemetry;
     telemetry.profileReady = runtime->profileReady;
     telemetry.capturedProfile = runtime->capturedProfile;

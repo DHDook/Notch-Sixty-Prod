@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#include "N60AdaptiveSampleRate.h"
+#include "n60/adaptive_sample_rate.h"
 
 #define PI 3.14159265358979323846
 

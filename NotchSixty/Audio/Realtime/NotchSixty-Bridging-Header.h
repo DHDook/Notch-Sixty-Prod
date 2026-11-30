@@ -27,7 +27,7 @@
 #import "n60/fxlms.h"
 #import "n60/remote_tonal.h"
 #import "N60TargetedRoomMeasurementBridge.h"
-#import "N60Convolution.h"
+#import "n60/convolution.h"
 #import "n60/program_layout.h"
 #import "n60/channel_router.h"
 #import "N60CoreAudioChannelMapping.h"
@@ -54,7 +54,7 @@
 #import "N60MIMORoomTreatment.h"
 #import "N60MIMOFIRRuntime.h"
 
-#import "N60SpectralDenoiser.h"
+#import "n60/spectral_denoiser.h"
 #import "n60/dynamics_legacy_advanced.h"
 #import "N60WorkerWake.h"
 #import "../VirtualDevice/N60VirtualDeviceProtocol.h"

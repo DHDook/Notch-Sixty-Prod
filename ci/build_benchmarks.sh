@@ -10,7 +10,7 @@ mkdir -p "$OUT"
 # E21 S4: the tonal runtime (core/src/anc/active_quiet_zone.c) is a core object; the kernel and the lane feed link it.
 # E21 S12 part 3: the program-lane objects are not in CORE_SOURCES (see ci/core_sources.sh); link them into every binary.
 PROGRAM_OBJS=()
-for src in program_layout program_transport_core bass_management program_lane program_fir live_nchannel_render_graph speaker_output_map capture_ring output_gate spatial fractional_delay mixed_phase dynamic_eq denoiser_snapshot dynamics_config channel_router downmix linked_dynamics dynamics_legacy_advanced; do
+for src in program_layout program_transport_core bass_management program_lane program_fir live_nchannel_render_graph speaker_output_map capture_ring output_gate spatial fractional_delay mixed_phase dynamic_eq denoiser_snapshot dynamics_config channel_router downmix linked_dynamics dynamics_legacy_advanced protection spectral_denoiser adaptive_sample_rate; do
   obj="$OUT/n60program_$src.o"
   clang++ -std=c++20 -O3 -Wall -Wextra -Wno-unknown-warning-option -Werror=function-effects -fno-exceptions -fno-rtti -Icore/include -Icore/src -c "core/src/program/$src.cpp" -o "$obj"
   PROGRAM_OBJS+=("$obj")
@@ -43,8 +43,8 @@ clang++ -std=c++20 -O3 -Wall -Wextra -fno-exceptions -fno-rtti -Icore/include -c
   -o "$OUT/multisub_search.o"
 clang -std=c11 -O3 -Wall -Wextra -I"$RT" -Icore/include -Ici ci/validate_e8_multi_sub_tools.c "$OUT/multisub_search.o" "${PROGRAM_OBJS[@]}" \
   -lc++ -lm -o "$OUT/multisub"
-clang -std=c11 -O2 -Wall -Wextra -I"$RT" -Icore/include "$RT/N60Convolution.c" ci/benchmark_nonuniform_convolution.c \
-  -framework Accelerate -o "$OUT/convolution"
+clang -std=c11 -O2 -Wall -Wextra -I"$RT" -Icore/include ci/benchmark_nonuniform_convolution.c "${CORE_OBJS[@]}" -lc++ \
+  -o "$OUT/convolution"
 # E20 S1: graph render benchmark (core/bench/n60_bench.cpp). The timing binary links product objects (no profile
 # hooks) and the ANC lane feed (R7); a second binary links a -DN60_GRAPH_PROFILE snapshot object for the
 # per-stage ns/sample rows.

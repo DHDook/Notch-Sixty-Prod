@@ -26,7 +26,7 @@ extern "C" {
 // one FFT, one partition MAC and one inverse FFT per segment.
 //
 // Realtime contract: ProcessSample performs no allocation, locking, logging,
-// I/O or trigonometry. All buffers and vDSP FFT setups are preallocated at
+// I/O or trigonometry. All buffers and core FFT plans are preallocated at
 // Create (lazily mapped, so physical memory follows the prepared tap count).
 // Prepare/Reset are control-plane only. Sample-rate independent; stereo
 // (right channel may share the left kernel).

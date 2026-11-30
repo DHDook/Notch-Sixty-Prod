@@ -1,11 +1,26 @@
-#include "N60Convolution.h"
+// Non-uniformly partitioned stereo convolver (E21 S12 part 7: core C++ port of N60Convolution.c; the vDSP real FFT is
+// replaced by the core FFT abstraction, core/src/fft.hpp, so the convolver has no Apple dependency).
+// Allocation: Create and PrepareProgram only (nothrow); ProcessSample allocates nothing and takes no lock.
+// Synchronisation: one render thread per convolver; the control thread retires a slot (prepared=false) and waits out the
+// slotInUse handshake before rewriting it. Latency: N60_CONVOLUTION_PARTITION_FRAMES (256) at any rate.
+// Rates: independent. Channels: stereo (the right channel may share the left kernel). Reset: Reset / MarkIdle.
+// Spectra keep the packed split layout of the original (DC in realp[0], Nyquist in imagp[0]) so the memory layout and
+// the older-partition scheduling are unchanged; only the transform and its scaling differ (the core FFT is unnormalised
+// forward and 1/n inverse, so the kernel carries no scale factor).
+#include "n60/convolution.h"
 
-#include <Accelerate/Accelerate.h>
-#include <math.h>
-#include <stdatomic.h>
-#include <stdlib.h>
-#include <string.h>
-#include <unistd.h>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <new>
+#include <thread>
+
+#include "../fft.hpp"
 
 #define N60_PI 3.14159265358979323846
 
@@ -16,25 +31,25 @@
 #define N60_CONVOLUTION_LOG2_MAX_FFT 13u
 #define N60_CONVOLUTION_CHANNELS 2u
 
-_Static_assert(N60_CONVOLUTION_INPUT_RING >= N60_CONVOLUTION_SEGMENT2_BLOCK,
+static_assert(N60_CONVOLUTION_INPUT_RING >= N60_CONVOLUTION_SEGMENT2_BLOCK,
                "input ring must hold one segment-2 block");
-_Static_assert(N60_CONVOLUTION_OUTPUT_RING
+static_assert(N60_CONVOLUTION_OUTPUT_RING
                    > N60_CONVOLUTION_SEGMENT2_OFFSET + N60_CONVOLUTION_PARTITION_FRAMES
                        + N60_CONVOLUTION_SEGMENT2_BLOCK,
                "output ring must hold the furthest write-ahead");
-_Static_assert(N60_CONVOLUTION_SEGMENT1_OFFSET + N60_CONVOLUTION_PARTITION_FRAMES
+static_assert(N60_CONVOLUTION_SEGMENT1_OFFSET + N60_CONVOLUTION_PARTITION_FRAMES
                    >= N60_CONVOLUTION_SEGMENT1_BLOCK,
                "segment 1 must start at offset >= B - L");
-_Static_assert(N60_CONVOLUTION_SEGMENT2_OFFSET + N60_CONVOLUTION_PARTITION_FRAMES
+static_assert(N60_CONVOLUTION_SEGMENT2_OFFSET + N60_CONVOLUTION_PARTITION_FRAMES
                    >= N60_CONVOLUTION_SEGMENT2_BLOCK,
                "segment 2 must start at offset >= B - L");
-_Static_assert((2u * N60_CONVOLUTION_SEGMENT2_BLOCK) == (1u << N60_CONVOLUTION_LOG2_MAX_FFT),
+static_assert((2u * N60_CONVOLUTION_SEGMENT2_BLOCK) == (1u << N60_CONVOLUTION_LOG2_MAX_FFT),
                "FFT setup must cover the largest segment");
 
-typedef struct {
+struct N60Complex {
     float real;
     float imag;
-} N60Complex;
+};
 
 typedef struct {
     uint32_t block;
@@ -49,7 +64,7 @@ static const N60ConvolutionSegmentLayout kSegmentLayouts[N60_CONVOLUTION_SEGMENT
     {N60_CONVOLUTION_SEGMENT2_BLOCK, N60_CONVOLUTION_SEGMENT2_OFFSET, 13u, N60_CONVOLUTION_SEGMENT2_PARTITIONS},
 };
 
-/// Packed vDSP real-FFT spectra (DC in realp[0], Nyquist in imagp[0]):
+/// Packed split real-FFT spectra (DC in realp[0], Nyquist in imagp[0]):
 /// `maximumPartitions` consecutive blocks of `block` bins.
 typedef struct {
     float *realp;
@@ -62,7 +77,7 @@ typedef struct {
 } N60ConvolutionSegmentProgram;
 
 typedef struct {
-    _Atomic bool prepared;
+    std::atomic<bool> prepared;
     bool sharedKernel;
     uint64_t generation;
     uint32_t tapCount;
@@ -93,16 +108,17 @@ typedef struct {
 struct N60PartitionedConvolver {
     N60ConvolutionProgram programs[N60_CONVOLUTION_PROGRAM_SLOTS];
     N60ConvolutionRuntime runtimes[N60_CONVOLUTION_PROGRAM_SLOTS];
-    FFTSetup fftSetup;
-    // Realtime scratch: one render thread per convolver.
+    // One real-FFT plan per segment (2 * block points), aligned storage from Create.
+    void *fftPlan[N60_CONVOLUTION_SEGMENT_COUNT];
+    // Realtime scratch: one render thread per convolver. 2 * block + 2 floats (the core real FFT's spectrum layout).
     float *renderTime;
-    _Atomic uint32_t activeSlot;
+    std::atomic<uint32_t> activeSlot;
     // Render-side handshake per slot: set while ProcessSample reads or writes the slot, so a re-prepare can wait out a
     // render that started before `prepared` dropped (E6 EQ linear-phase hardening). Allocation-free, wait-free render.
-    _Atomic uint32_t slotInUse[N60_CONVOLUTION_PROGRAM_SLOTS];
+    std::atomic<uint32_t> slotInUse[N60_CONVOLUTION_PROGRAM_SLOTS];
     // Bumped (any thread) when the convolver has not been rendering and its slots hold stale audio. The render thread
     // restarts the active slot from silence lazily, in O(block) work.
-    _Atomic uint32_t idleEpoch;
+    std::atomic<uint32_t> idleEpoch;
     uint64_t nextGeneration;
 };
 
@@ -137,15 +153,15 @@ static void transform_dynamic(N60Complex *values, uint32_t count, bool inverse) 
 
     for (uint32_t length = 2u; length <= count; length <<= 1u) {
         double angle = (inverse ? 2.0 : -2.0) * N60_PI / (double)length;
-        N60Complex step = {(float)cos(angle), (float)sin(angle)};
+        N60Complex step = {(float)std::cos(angle), (float)std::sin(angle)};
         uint32_t half = length >> 1u;
         for (uint32_t base = 0u; base < count; base += length) {
             N60Complex twiddle = {1.0f, 0.0f};
             for (uint32_t offset = 0u; offset < half; ++offset) {
                 N60Complex even = values[base + offset];
                 N60Complex odd = complex_multiply(values[base + offset + half], twiddle);
-                values[base + offset] = (N60Complex){even.real + odd.real, even.imag + odd.imag};
-                values[base + offset + half] = (N60Complex){even.real - odd.real, even.imag - odd.imag};
+                values[base + offset] = N60Complex{even.real + odd.real, even.imag + odd.imag};
+                values[base + offset + half] = N60Complex{even.real - odd.real, even.imag - odd.imag};
                 twiddle = complex_multiply(twiddle, step);
             }
         }
@@ -178,11 +194,11 @@ bool N60FIRConvolveControlPlane(
 
     uint32_t fftCount = next_power_of_two(required);
     if (fftCount == 0u) return false;
-    N60Complex *left = calloc(fftCount, sizeof(N60Complex));
-    N60Complex *right = calloc(fftCount, sizeof(N60Complex));
+    N60Complex *left = new (std::nothrow) N60Complex[fftCount]();
+    N60Complex *right = new (std::nothrow) N60Complex[fftCount]();
     if (left == NULL || right == NULL) {
-        free(left);
-        free(right);
+        delete[] left;
+        delete[] right;
         return false;
     }
 
@@ -198,13 +214,34 @@ bool N60FIRConvolveControlPlane(
         output[index] = left[index].real;
         if (!isfinite(output[index])) valid = false;
     }
-    free(left);
-    free(right);
+    delete[] left;
+    delete[] right;
     return valid;
 }
 
+// Floats of a real-FFT time buffer for the largest segment: 2 * block samples plus the two extra the in-place spectrum
+// layout needs (n / 2 + 1 interleaved complex bins).
+#define N60_CONVOLUTION_TIME_FLOATS (2u * N60_CONVOLUTION_SEGMENT2_BLOCK + 2u)
+#define N60_CONVOLUTION_PLAN_ALIGN 64u
+
+static void *allocate_plan(uint32_t points) {
+    const size_t bytes = n60::fft::realPlanBytes(points);
+    if (bytes == 0u) return NULL;
+    void *plan = ::operator new(bytes, std::align_val_t{N60_CONVOLUTION_PLAN_ALIGN}, std::nothrow);
+    if (plan == NULL) return NULL;
+    if (!n60::fft::realPlanInit(plan, points)) {
+        ::operator delete(plan, std::align_val_t{N60_CONVOLUTION_PLAN_ALIGN});
+        return NULL;
+    }
+    return plan;
+}
+
+static void free_plan(void *plan) {
+    if (plan != NULL) ::operator delete(plan, std::align_val_t{N60_CONVOLUTION_PLAN_ALIGN});
+}
+
 static float *allocate_floats(size_t count) {
-    return (float *)calloc(count, sizeof(float));
+    return new (std::nothrow) float[count]();
 }
 
 static bool allocate_spectra(N60ConvolutionSpectra *spectra, size_t count) {
@@ -214,8 +251,8 @@ static bool allocate_spectra(N60ConvolutionSpectra *spectra, size_t count) {
 }
 
 static void free_spectra(N60ConvolutionSpectra *spectra) {
-    free(spectra->realp);
-    free(spectra->imagp);
+    delete[] spectra->realp;
+    delete[] spectra->imagp;
     spectra->realp = NULL;
     spectra->imagp = NULL;
 }
@@ -251,17 +288,17 @@ static void free_slot(N60PartitionedConvolver *convolver, uint32_t slot) {
     N60ConvolutionProgram *program = &convolver->programs[slot];
     N60ConvolutionRuntime *runtime = &convolver->runtimes[slot];
     for (uint32_t channel = 0; channel < N60_CONVOLUTION_CHANNELS; ++channel) {
-        free(runtime->inputRing[channel]);
-        free(runtime->outputRing[channel]);
+        delete[] runtime->inputRing[channel];
+        delete[] runtime->outputRing[channel];
     }
     for (uint32_t segment = 0; segment < N60_CONVOLUTION_SEGMENT_COUNT; ++segment) {
         N60ConvolutionSegmentRuntime *segmentRuntime = &runtime->segments[segment];
         for (uint32_t channel = 0; channel < N60_CONVOLUTION_CHANNELS; ++channel) {
             free_spectra(&program->segments[segment].kernel[channel]);
             free_spectra(&segmentRuntime->history[channel]);
-            free(segmentRuntime->accumulatorReal[channel]);
-            free(segmentRuntime->accumulatorImag[channel]);
-            free(segmentRuntime->overlap[channel]);
+            delete[] segmentRuntime->accumulatorReal[channel];
+            delete[] segmentRuntime->accumulatorImag[channel];
+            delete[] segmentRuntime->overlap[channel];
         }
     }
 }
@@ -318,11 +355,14 @@ static void invalidate_runtime(N60ConvolutionRuntime *runtime, uint32_t epoch) {
 }
 
 N60PartitionedConvolver *N60PartitionedConvolverCreate(void) {
-    N60PartitionedConvolver *convolver = calloc(1, sizeof(N60PartitionedConvolver));
+    N60PartitionedConvolver *convolver = new (std::nothrow) N60PartitionedConvolver();
     if (convolver == NULL) return NULL;
-    convolver->fftSetup = vDSP_create_fftsetup(N60_CONVOLUTION_LOG2_MAX_FFT, kFFTRadix2);
-    convolver->renderTime = allocate_floats(2u * N60_CONVOLUTION_SEGMENT2_BLOCK);
-    bool ok = convolver->fftSetup != NULL && convolver->renderTime != NULL;
+    convolver->renderTime = allocate_floats(N60_CONVOLUTION_TIME_FLOATS);
+    bool ok = convolver->renderTime != NULL;
+    for (uint32_t segment = 0; segment < N60_CONVOLUTION_SEGMENT_COUNT; ++segment) {
+        convolver->fftPlan[segment] = allocate_plan(2u * kSegmentLayouts[segment].block);
+        ok = ok && convolver->fftPlan[segment] != NULL;
+    }
     for (uint32_t slot = 0; slot < N60_CONVOLUTION_PROGRAM_SLOTS; ++slot) {
         ok = allocate_slot(convolver, slot) && ok;
     }
@@ -330,7 +370,7 @@ N60PartitionedConvolver *N60PartitionedConvolverCreate(void) {
         N60PartitionedConvolverDestroy(convolver);
         return NULL;
     }
-    atomic_store_explicit(&convolver->activeSlot, N60_CONVOLUTION_NO_PROGRAM, memory_order_relaxed);
+    std::atomic_store_explicit(&convolver->activeSlot, N60_CONVOLUTION_NO_PROGRAM, std::memory_order_relaxed);
     return convolver;
 }
 
@@ -339,18 +379,20 @@ void N60PartitionedConvolverDestroy(N60PartitionedConvolver *convolver) {
     for (uint32_t slot = 0; slot < N60_CONVOLUTION_PROGRAM_SLOTS; ++slot) {
         free_slot(convolver, slot);
     }
-    if (convolver->fftSetup != NULL) vDSP_destroy_fftsetup(convolver->fftSetup);
-    free(convolver->renderTime);
-    free(convolver);
+    for (uint32_t segment = 0; segment < N60_CONVOLUTION_SEGMENT_COUNT; ++segment) {
+        free_plan(convolver->fftPlan[segment]);
+    }
+    delete[] convolver->renderTime;
+    delete convolver;
 }
 
 void N60PartitionedConvolverReset(N60PartitionedConvolver *convolver) {
     if (convolver == NULL) return;
     for (uint32_t slot = 0; slot < N60_CONVOLUTION_PROGRAM_SLOTS; ++slot) {
         reset_runtime(&convolver->programs[slot], &convolver->runtimes[slot],
-                      atomic_load_explicit(&convolver->idleEpoch, memory_order_relaxed));
+                      std::atomic_load_explicit(&convolver->idleEpoch, std::memory_order_relaxed));
     }
-    atomic_store_explicit(&convolver->activeSlot, N60_CONVOLUTION_NO_PROGRAM, memory_order_release);
+    std::atomic_store_explicit(&convolver->activeSlot, N60_CONVOLUTION_NO_PROGRAM, std::memory_order_release);
 }
 
 static bool taps_are_finite(const float *taps, uint32_t tapCount) {
@@ -361,35 +403,46 @@ static bool taps_are_finite(const float *taps, uint32_t tapCount) {
     return true;
 }
 
-/// Packed real FFT of 2B time samples into B split bins.
-static void forward_packed(
-    FFTSetup setup,
-    uint32_t log2FFT,
-    const float *time,
-    DSPSplitComplex *spectrum
-) {
-    const vDSP_Length bins = (vDSP_Length)1u << (log2FFT - 1u);
-    vDSP_ctoz((const DSPComplex *)time, 2, spectrum, 1, bins);
-    vDSP_fft_zrip(setup, spectrum, 1, log2FFT, kFFTDirection_Forward);
+/// Packed real FFT of 2B time samples into B split bins. `time` holds 2B + 2 floats and is clobbered (the core real FFT
+/// works in place). Bin 0 packs DC in re[0] and Nyquist in im[0], as vDSP did.
+static void forward_packed(const void *plan, uint32_t bins, float *time, float *re, float *im) {
+    n60::fft::forwardReal(plan, time);
+    re[0] = time[0];
+    im[0] = time[2u * bins];
+    for (uint32_t k = 1u; k < bins; ++k) {
+        re[k] = time[2u * k];
+        im[k] = time[2u * k + 1u];
+    }
+}
+
+/// Inverse of forward_packed: accumulator spectrum to 2B real time samples in `time` (2B + 2 floats), scaled by 1 / (2B).
+static void inverse_packed(const void *plan, uint32_t bins, const float *re, const float *im, float *time) {
+    time[0] = re[0];
+    time[1] = 0.0f;
+    time[2u * bins] = im[0];
+    time[2u * bins + 1u] = 0.0f;
+    for (uint32_t k = 1u; k < bins; ++k) {
+        time[2u * k] = re[k];
+        time[2u * k + 1u] = im[k];
+    }
+    n60::fft::inverseReal(plan, time);
 }
 
 /// accumulator += x * h on packed spectra (bin 0 holds two real products).
 static void multiply_accumulate_packed(
-    const DSPSplitComplex *x,
-    const DSPSplitComplex *h,
-    DSPSplitComplex *accumulator,
+    const float *__restrict xr, const float *__restrict xi,
+    const float *__restrict hr, const float *__restrict hi,
+    float *__restrict ar, float *__restrict ai,
     uint32_t bins
 ) {
-    const float dc = accumulator->realp[0] + x->realp[0] * h->realp[0];
-    const float nyquist = accumulator->imagp[0] + x->imagp[0] * h->imagp[0];
-    if (bins > 1u) {
-        DSPSplitComplex x1 = {x->realp + 1, x->imagp + 1};
-        DSPSplitComplex h1 = {h->realp + 1, h->imagp + 1};
-        DSPSplitComplex a1 = {accumulator->realp + 1, accumulator->imagp + 1};
-        vDSP_zvma(&x1, 1, &h1, 1, &a1, 1, &a1, 1, bins - 1u);
+    const float dc = ar[0] + xr[0] * hr[0];
+    const float nyquist = ai[0] + xi[0] * hi[0];
+    for (uint32_t k = 1u; k < bins; ++k) {
+        ar[k] += xr[k] * hr[k] - xi[k] * hi[k];
+        ai[k] += xr[k] * hi[k] + xi[k] * hr[k];
     }
-    accumulator->realp[0] = dc;
-    accumulator->imagp[0] = nyquist;
+    ar[0] = dc;
+    ai[0] = nyquist;
 }
 
 bool N60PartitionedConvolverPrepareProgram(
@@ -409,25 +462,25 @@ bool N60PartitionedConvolverPrepareProgram(
         || (rightTaps != NULL && !taps_are_finite(rightTaps, tapCount))) {
         return false;
     }
-    if (atomic_load_explicit(&convolver->activeSlot, memory_order_acquire) == slot) return false;
+    if (std::atomic_load_explicit(&convolver->activeSlot, std::memory_order_acquire) == slot) return false;
 
     // Control-plane scratch: never shared with the render thread.
-    float *time = allocate_floats(2u * N60_CONVOLUTION_SEGMENT2_BLOCK);
+    float *time = allocate_floats(N60_CONVOLUTION_TIME_FLOATS);
     if (time == NULL) return false;
 
     N60ConvolutionProgram *program = &convolver->programs[slot];
     // Retire the slot first: the render thread may still be reading it as the outgoing side of a graph fade. Once
     // `prepared` is false no new sample enters (Dekker pairing with slotInUse, both sequentially consistent), and we
     // wait out one that already did. A render stuck past the bound refuses the prepare rather than racing it.
-    atomic_store_explicit(&program->prepared, false, memory_order_seq_cst);
+    std::atomic_store_explicit(&program->prepared, false, std::memory_order_seq_cst);
     for (uint32_t spin = 0;
-         atomic_load_explicit(&convolver->slotInUse[slot], memory_order_seq_cst) != 0u;
+         std::atomic_load_explicit(&convolver->slotInUse[slot], std::memory_order_seq_cst) != 0u;
          ++spin) {
         if (spin > 40000u) {  // about 2 s at 50 us per wait
-            free(time);
+            delete[] time;
             return false;
         }
-        usleep(50);
+        std::this_thread::sleep_for(std::chrono::microseconds(50));
     }
     program->sharedKernel = rightTaps == NULL;
     const uint32_t kernelChannels = program->sharedKernel ? 1u : 2u;
@@ -436,39 +489,32 @@ bool N60PartitionedConvolverPrepareProgram(
         const N60ConvolutionSegmentLayout layout = kSegmentLayouts[segment];
         const uint32_t partitions = N60ConvolutionSegmentPartitionCount(tapCount, segment);
         const uint32_t fftLength = 2u * layout.block;
-        // vDSP real FFT: forward scales by 2 (twice: input and kernel) and the
-        // inverse by the FFT length; fold the 1 / (4 N) into the kernel.
-        const float scale = 1.0f / (4.0f * (float)fftLength);
         program->segments[segment].partitionCount = partitions;
         for (uint32_t partition = 0; partition < partitions; ++partition) {
             for (uint32_t channel = 0; channel < kernelChannels; ++channel) {
                 const float *taps = channel == 0u ? leftTaps : rightTaps;
-                memset(time, 0, fftLength * sizeof(float));
+                memset(time, 0, (fftLength + 2u) * sizeof(float));
                 const uint32_t first = layout.offset + partition * layout.block;
                 for (uint32_t index = 0; index < layout.block; ++index) {
                     const uint32_t tap = first + index;
                     if (tap < tapCount) time[index] = taps[tap];
                 }
                 N60ConvolutionSpectra *kernel = &program->segments[segment].kernel[channel];
-                DSPSplitComplex spectrum = {
-                    kernel->realp + (size_t)partition * layout.block,
-                    kernel->imagp + (size_t)partition * layout.block,
-                };
-                forward_packed(convolver->fftSetup, layout.log2FFT, time, &spectrum);
-                vDSP_vsmul(spectrum.realp, 1, &scale, spectrum.realp, 1, layout.block);
-                vDSP_vsmul(spectrum.imagp, 1, &scale, spectrum.imagp, 1, layout.block);
+                forward_packed(convolver->fftPlan[segment], layout.block, time,
+                               kernel->realp + (size_t)partition * layout.block,
+                               kernel->imagp + (size_t)partition * layout.block);
             }
         }
     }
-    free(time);
+    delete[] time;
 
     program->tapCount = tapCount;
     program->partitionCount = N60ConvolutionPartitionCountForTapCount(tapCount);
     program->declaredLatencyFrames = declaredLatencyFrames;
     program->generation = ++convolver->nextGeneration;
     reset_runtime(program, &convolver->runtimes[slot],
-                  atomic_load_explicit(&convolver->idleEpoch, memory_order_relaxed));
-    atomic_store_explicit(&program->prepared, true, memory_order_seq_cst);
+                  std::atomic_load_explicit(&convolver->idleEpoch, std::memory_order_relaxed));
+    std::atomic_store_explicit(&program->prepared, true, std::memory_order_seq_cst);
     if (generationOut != NULL) *generationOut = program->generation;
     return true;
 }
@@ -477,10 +523,10 @@ N60ConvolutionProgramInfo N60PartitionedConvolverProgramInfo(
     const N60PartitionedConvolver *convolver,
     uint32_t slot
 ) {
-    N60ConvolutionProgramInfo info = {0};
+    N60ConvolutionProgramInfo info{};
     if (convolver == NULL || slot >= N60_CONVOLUTION_PROGRAM_SLOTS) return info;
     const N60ConvolutionProgram *program = &convolver->programs[slot];
-    info.prepared = atomic_load_explicit(&program->prepared, memory_order_acquire);
+    info.prepared = std::atomic_load_explicit(&program->prepared, std::memory_order_acquire);
     info.generation = program->generation;
     info.tapCount = program->tapCount;
     info.partitionCount = program->partitionCount;
@@ -496,7 +542,7 @@ bool N60PartitionedConvolverProgramMatches(
 ) {
     return convolver != NULL
         && slot < N60_CONVOLUTION_PROGRAM_SLOTS
-        && atomic_load_explicit(&convolver->programs[slot].prepared, memory_order_seq_cst)
+        && std::atomic_load_explicit(&convolver->programs[slot].prepared, std::memory_order_seq_cst)
         && convolver->programs[slot].generation == generation;
 }
 
@@ -534,19 +580,14 @@ static void process_tick(
                 for (uint32_t channel = 0; channel < N60_CONVOLUTION_CHANNELS; ++channel) {
                     const N60ConvolutionSpectra *kernel =
                         &segmentProgram->kernel[program->sharedKernel ? 0u : channel];
-                    const DSPSplitComplex x = {
+                    multiply_accumulate_packed(
                         segmentRuntime->history[channel].realp + (size_t)historyIndex * block,
                         segmentRuntime->history[channel].imagp + (size_t)historyIndex * block,
-                    };
-                    const DSPSplitComplex h = {
                         kernel->realp + (size_t)partition * block,
                         kernel->imagp + (size_t)partition * block,
-                    };
-                    DSPSplitComplex accumulator = {
                         segmentRuntime->accumulatorReal[channel],
                         segmentRuntime->accumulatorImag[channel],
-                    };
-                    multiply_accumulate_packed(&x, &h, &accumulator, block);
+                        block);
                 }
             }
         }
@@ -561,24 +602,18 @@ static void process_tick(
             for (uint32_t index = 0; index < block; ++index) {
                 time[index] = input[(uint32_t)(blockStart + index) & (N60_CONVOLUTION_INPUT_RING - 1u)];
             }
-            memset(time + block, 0, block * sizeof(float));
-            DSPSplitComplex x = {
-                segmentRuntime->history[channel].realp + (size_t)historyIndex * block,
-                segmentRuntime->history[channel].imagp + (size_t)historyIndex * block,
-            };
-            forward_packed(convolver->fftSetup, layout.log2FFT, time, &x);
+            memset(time + block, 0, (block + 2u) * sizeof(float));
+            float *const xr = segmentRuntime->history[channel].realp + (size_t)historyIndex * block;
+            float *const xi = segmentRuntime->history[channel].imagp + (size_t)historyIndex * block;
+            forward_packed(convolver->fftPlan[segment], block, time, xr, xi);
 
             const N60ConvolutionSpectra *kernel =
                 &segmentProgram->kernel[program->sharedKernel ? 0u : channel];
-            const DSPSplitComplex h = {kernel->realp, kernel->imagp};
-            DSPSplitComplex accumulator = {
-                segmentRuntime->accumulatorReal[channel],
-                segmentRuntime->accumulatorImag[channel],
-            };
-            multiply_accumulate_packed(&x, &h, &accumulator, block);
+            float *const accumulatorReal = segmentRuntime->accumulatorReal[channel];
+            float *const accumulatorImag = segmentRuntime->accumulatorImag[channel];
+            multiply_accumulate_packed(xr, xi, kernel->realp, kernel->imagp, accumulatorReal, accumulatorImag, block);
 
-            vDSP_fft_zrip(convolver->fftSetup, &accumulator, 1, layout.log2FFT, kFFTDirection_Inverse);
-            vDSP_ztoc(&accumulator, 1, (DSPComplex *)time, 2, block);
+            inverse_packed(convolver->fftPlan[segment], block, accumulatorReal, accumulatorImag, time);
 
             float *output = runtime->outputRing[channel];
             float *overlap = segmentRuntime->overlap[channel];
@@ -587,8 +622,8 @@ static void process_tick(
                 output[ring] += time[index] + overlap[index];
                 overlap[index] = time[block + index];
             }
-            memset(accumulator.realp, 0, block * sizeof(float));
-            memset(accumulator.imagp, 0, block * sizeof(float));
+            memset(accumulatorReal, 0, block * sizeof(float));
+            memset(accumulatorImag, 0, block * sizeof(float));
         }
         segmentRuntime->historyWrite = (historyIndex + 1u) % partitions;
         if (segmentRuntime->validBlocks < partitions) ++segmentRuntime->validBlocks;
@@ -611,15 +646,15 @@ bool N60PartitionedConvolverProcessSample(
         return false;
     }
     // Announce the slot before checking it (see PrepareProgram), and clear on every exit.
-    atomic_store_explicit(&convolver->slotInUse[slot], 1u, memory_order_seq_cst);
+    std::atomic_store_explicit(&convolver->slotInUse[slot], 1u, std::memory_order_seq_cst);
     if (!N60PartitionedConvolverProgramMatches(convolver, slot, generation)) {
-        atomic_store_explicit(&convolver->slotInUse[slot], 0u, memory_order_release);
+        std::atomic_store_explicit(&convolver->slotInUse[slot], 0u, std::memory_order_release);
         return false;
     }
 
     N60ConvolutionRuntime *runtime = &convolver->runtimes[slot];
-    atomic_store_explicit(&convolver->activeSlot, slot, memory_order_release);
-    const uint32_t epoch = atomic_load_explicit(&convolver->idleEpoch, memory_order_acquire);
+    std::atomic_store_explicit(&convolver->activeSlot, slot, std::memory_order_release);
+    const uint32_t epoch = std::atomic_load_explicit(&convolver->idleEpoch, std::memory_order_acquire);
     if (runtime->seenEpoch != epoch) invalidate_runtime(runtime, epoch);
     const uint64_t position = runtime->position;
     const uint32_t outputIndex = (uint32_t)position & (N60_CONVOLUTION_OUTPUT_RING - 1u);
@@ -635,11 +670,11 @@ bool N60PartitionedConvolverProcessSample(
     if ((runtime->position & (N60_CONVOLUTION_PARTITION_FRAMES - 1u)) == 0u) {
         process_tick(convolver, &convolver->programs[slot], runtime);
     }
-    atomic_store_explicit(&convolver->slotInUse[slot], 0u, memory_order_release);
+    std::atomic_store_explicit(&convolver->slotInUse[slot], 0u, std::memory_order_release);
     return true;
 }
 
 void N60PartitionedConvolverMarkIdle(N60PartitionedConvolver *convolver) {
     if (convolver == NULL) return;
-    atomic_fetch_add_explicit(&convolver->idleEpoch, 1u, memory_order_release);
+    std::atomic_fetch_add_explicit(&convolver->idleEpoch, 1u, std::memory_order_release);
 }

@@ -2,7 +2,7 @@
 #include "n60/speaker_bus_splitter.h"
 #include "n60/anc_lane_feed.h"
 #include "N60FloatEnv.h"
-#include "N60RealtimeAttributes.h"
+#include "n60/rt_attributes.h"
 
 #include "n60/fold.h"
 #include "n60/graph.h"

@@ -1,14 +1,14 @@
 // Exactness and CPU harness for the non-uniform partitioned convolver.
 //
 // Build and run from the repository root:
-//   clang -std=c11 -O2 -I NotchSixty/Audio/Realtime \
-//     NotchSixty/Audio/Realtime/N60Convolution.c ci/benchmark_nonuniform_convolution.c \
-//     -framework Accelerate -o /tmp/n60-conv && /tmp/n60-conv
+//   (ci/build_benchmarks.sh builds it: the convolver is core C++, so link the core objects)
+//   clang++ -std=c++20 -O2 -Icore/include -Icore/src -c core/src/conv/convolution.cpp core/src/fft.cpp ...
+//   clang -std=c11 -O2 -Icore/include ci/benchmark_nonuniform_convolution.c convolution.o fft.o -lc++ -o /tmp/n60-conv
 //
 // Compares every segment boundary against direct convolution, then times a
 // full 262,144-tap stereo program and reports CPU share at 384 kHz and the
 // worst single tick. Exit status is non-zero on any accuracy failure.
-#include "N60Convolution.h"
+#include "n60/convolution.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>

@@ -15,7 +15,7 @@
 #include "N60HeadTrackedBinauralRuntime.h"
 #include "N60HeadphoneDSP.h"
 #include "N60LoudnessCapture.h"
-#include "N60Protection.h"
+#include "n60/protection.h"
 #include "n60/graph.h"
 #include "../UnifiedGraph/N60GraphAudioUnitRack.h"
 

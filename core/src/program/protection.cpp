@@ -1,8 +1,15 @@
-#include "N60Protection.h"
+#include "n60/protection.h"
 
-#include <math.h>
-#include <stdlib.h>
-#include <string.h>
+// E21 S12 part 7: ported to core C++ from N60Protection.c, behaviour and arithmetic unchanged (bit-identity checked by
+// core/tests/test_protection_parity.c and the pr35 harnesses). Allocation: Create only (nothrow). Locks: none.
+// Latency: oversampling filters plus limiter look-ahead (snapshot.latencyFrames). Rates: any up to 384 kHz.
+// Channels: stereo. Reset: Reset() clears live state only.
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <new>
 
 #define N60_HALF_BAND_TAPS 65u
 #define N60_HALF_BAND_CENTER 32u
@@ -305,13 +312,13 @@ uint32_t N60ProtectionSnapshotLatencyFrames(const N60ProtectionSnapshot *snapsho
 }
 
 N60ProtectionRuntime *N60ProtectionRuntimeCreate(void) {
-    N60ProtectionRuntime *runtime = calloc(1, sizeof(N60ProtectionRuntime));
+    N60ProtectionRuntime *runtime = new (std::nothrow) N60ProtectionRuntime();
     if (runtime != NULL) N60ProtectionRuntimeReset(runtime);
     return runtime;
 }
 
 void N60ProtectionRuntimeDestroy(N60ProtectionRuntime *runtime) {
-    free(runtime);
+    delete runtime;
 }
 
 void N60ProtectionRuntimeReset(N60ProtectionRuntime *runtime) {
@@ -347,7 +354,7 @@ void N60ProtectionRuntimeBeginBuffer(N60ProtectionRuntime *runtime) {
 }
 
 N60ProtectionTelemetry N60ProtectionRuntimeTelemetry(const N60ProtectionRuntime *runtime) {
-    N60ProtectionTelemetry telemetry = {0};
+    N60ProtectionTelemetry telemetry{};
     if (runtime != NULL) telemetry = runtime->telemetry;
     return telemetry;
 }

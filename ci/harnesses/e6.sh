@@ -166,9 +166,9 @@ if selected e6_core_graph; then
         harness e6_core_dsp "${STRICT[@]}" -O2 -Icore/include core/tests/test_dsp.c \
             "${CORE_OBJS[@]}" -lc++ -lm
         harness e6_core_protection_parity "${STRICT[@]}" -O2 -Icore/include core/tests/test_protection_parity.c \
-            "$RT/N60Protection.c" "${CORE_OBJS[@]}" -lc++ -lm
+            "${CORE_OBJS[@]}" -lc++ -lm
         harness e6_core_xover_clipper_parity "${STRICT[@]}" -O2 -Icore/include core/tests/test_xover_clipper_parity.c \
-            "$RT/N60Protection.c" "${CORE_OBJS[@]}" -lc++ -lm
+            "${CORE_OBJS[@]}" -lc++ -lm
         harness e6_core_cleanup_parity "${STRICT[@]}" -O2 -Icore/include core/tests/test_cleanup_parity.c \
             "${CORE_OBJS[@]}" -lc++ -lm
         harness e6_core_image_parity "${STRICT[@]}" -O2 -Icore/include core/tests/test_image_parity.c \
@@ -254,4 +254,14 @@ if selected e6_core_graph; then
 fi
 
 # E6 EQ linear-phase hardening: a convolver slot in use by the render thread (outgoing fade side) is never rewritten.
-harness e6_convolution_slot_reuse "${STRICT[@]}" -O2 -include stddef.h -I"$RT" -Icore/include ci/harness_e6_convolution_slot_reuse.c -lm -framework Accelerate
+# E21 S12 part 7: the convolver is core C++ on the core FFT; the harness includes the implementation to reach the handshake.
+if selected e6_convolution_slot_reuse; then
+    echo "::group::e6_convolution_slot_reuse"
+    if clang++ -std=c++20 -O2 -Wall -Wextra -Werror -Icore/include -Icore/src ci/harness_e6_convolution_slot_reuse.cpp core/src/fft.cpp \
+        -lpthread -o "$OUT/e6_convolution_slot_reuse" && run_timed "$OUT/e6_convolution_slot_reuse"; then
+        passed+=(e6_convolution_slot_reuse)
+    else
+        failed+=(e6_convolution_slot_reuse)
+    fi
+    echo "::endgroup::"
+fi
