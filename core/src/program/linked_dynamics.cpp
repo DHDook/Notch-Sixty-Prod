@@ -1,38 +1,11 @@
-#ifndef N60LinkedDynamics_h
-#define N60LinkedDynamics_h
+#include "n60/linked_dynamics.h"
 
 #include <math.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stddef.h>
 #include <string.h>
 
-#include "n60/program_layout.h"
-
-#ifdef __cplusplus
 extern "C" {
-#endif
 
-#define N60_LINKED_DYNAMICS_MAX_GROUPS N60_MAX_PROGRAM_CHANNELS
-
-typedef enum {
-    N60LinkedDynamicsDetectorPeak = 0,
-    N60LinkedDynamicsDetectorRMS = 1,
-} N60LinkedDynamicsDetectorMode;
-
-typedef struct {
-    uint32_t channelMask;
-    N60LinkedDynamicsDetectorMode detectorMode;
-} N60LinkedDynamicsGroup;
-
-typedef struct {
-    N60ProgramChannelLayout layout;
-    uint32_t groupCount;
-    N60LinkedDynamicsGroup groups[N60_LINKED_DYNAMICS_MAX_GROUPS];
-    int8_t groupForChannel[N60_MAX_PROGRAM_CHANNELS];
-} N60LinkedDynamicsLinkMap;
-
-static inline bool N60LinkedDynamicsGroupIsValid(
+bool N60LinkedDynamicsGroupIsValid(
     N60LinkedDynamicsGroup group,
     uint32_t channelCount
 ) {
@@ -48,7 +21,7 @@ static inline bool N60LinkedDynamicsGroupIsValid(
     return (group.channelMask & ~validMask) == 0u;
 }
 
-static inline bool N60LinkedDynamicsLinkMapMake(
+bool N60LinkedDynamicsLinkMapMake(
     N60ProgramChannelLayout layout,
     const N60LinkedDynamicsGroup * _Nonnull groups,
     uint32_t groupCount,
@@ -61,7 +34,7 @@ static inline bool N60LinkedDynamicsLinkMapMake(
         || groupCount > N60_LINKED_DYNAMICS_MAX_GROUPS) {
         return false;
     }
-    N60LinkedDynamicsLinkMap result = {0};
+    N60LinkedDynamicsLinkMap result = {};
     result.layout = layout;
     result.groupCount = groupCount;
     for (uint32_t channel = 0; channel < N60_MAX_PROGRAM_CHANNELS; ++channel) {
@@ -86,7 +59,7 @@ static inline bool N60LinkedDynamicsLinkMapMake(
     return true;
 }
 
-static inline bool N60LinkedDynamicsAppendRolePairOrSingles(
+bool N60LinkedDynamicsAppendRolePairOrSingles(
     const N60ProgramChannelLayout * _Nonnull layout,
     N60ProgramChannelRole leftRole,
     N60ProgramChannelRole rightRole,
@@ -100,7 +73,7 @@ static inline bool N60LinkedDynamicsAppendRolePairOrSingles(
     uint32_t mask = 0u;
     if (left >= 0) mask |= 1u << (uint32_t)left;
     if (right >= 0) mask |= 1u << (uint32_t)right;
-    groups[*count] = (N60LinkedDynamicsGroup){
+    groups[*count] = N60LinkedDynamicsGroup{
         .channelMask = mask,
         .detectorMode = N60LinkedDynamicsDetectorPeak,
     };
@@ -108,7 +81,7 @@ static inline bool N60LinkedDynamicsAppendRolePairOrSingles(
     return true;
 }
 
-static inline bool N60LinkedDynamicsAppendSingletonRole(
+bool N60LinkedDynamicsAppendSingletonRole(
     const N60ProgramChannelLayout * _Nonnull layout,
     N60ProgramChannelRole role,
     N60LinkedDynamicsGroup * _Nonnull groups,
@@ -117,7 +90,7 @@ static inline bool N60LinkedDynamicsAppendSingletonRole(
     const int32_t index = N60ProgramChannelLayoutIndexOfRole(layout, role);
     if (index < 0) return true;
     if (*count >= N60_LINKED_DYNAMICS_MAX_GROUPS) return false;
-    groups[*count] = (N60LinkedDynamicsGroup){
+    groups[*count] = N60LinkedDynamicsGroup{
         .channelMask = 1u << (uint32_t)index,
         .detectorMode = N60LinkedDynamicsDetectorPeak,
     };
@@ -125,15 +98,12 @@ static inline bool N60LinkedDynamicsAppendSingletonRole(
     return true;
 }
 
-/// Conservative semantic defaults: stereo pairs share one detector/gain value,
-/// while Center and native LFE remain independent. This preserves image motion
-/// within symmetric speaker pairs and never links LFE to redirected bass/subs.
-static inline bool N60LinkedDynamicsLinkMapMakeSemanticDefaults(
+bool N60LinkedDynamicsLinkMapMakeSemanticDefaults(
     N60ProgramChannelLayout layout,
     N60LinkedDynamicsLinkMap * _Nonnull mapOut
 ) {
     if (mapOut == NULL || !N60ProgramChannelLayoutIsValid(&layout)) return false;
-    N60LinkedDynamicsGroup groups[N60_LINKED_DYNAMICS_MAX_GROUPS] = {0};
+    N60LinkedDynamicsGroup groups[N60_LINKED_DYNAMICS_MAX_GROUPS] = {};
     uint32_t count = 0u;
     if (!N60LinkedDynamicsAppendRolePairOrSingles(&layout, N60ProgramChannelRoleFrontLeft, N60ProgramChannelRoleFrontRight, groups, &count)
         || !N60LinkedDynamicsAppendSingletonRole(&layout, N60ProgramChannelRoleFrontCenter, groups, &count)
@@ -149,10 +119,7 @@ static inline bool N60LinkedDynamicsLinkMapMakeSemanticDefaults(
     return count > 0u && N60LinkedDynamicsLinkMapMake(layout, groups, count, mapOut);
 }
 
-/// Realtime-safe detector extraction. Envelope timing and compressor/limiter gain
-/// computation remain owned by the existing dynamics engine; this primitive only
-/// defines which channels share the detector signal.
-static inline bool N60LinkedDynamicsMeasureFrame(
+bool N60LinkedDynamicsMeasureFrame(
     const N60LinkedDynamicsLinkMap * _Nonnull map,
     const float * _Nonnull input,
     float * _Nonnull groupDetectorOut
@@ -185,10 +152,7 @@ static inline bool N60LinkedDynamicsMeasureFrame(
     return true;
 }
 
-/// Applies one already-computed linear gain per linked detector group. Channels
-/// outside a configured group pass at unity. Every channel in a group receives
-/// exactly the same gain, preserving the pair/group image.
-static inline bool N60LinkedDynamicsApplyGroupGains(
+bool N60LinkedDynamicsApplyGroupGains(
     const N60LinkedDynamicsLinkMap * _Nonnull map,
     const float * _Nonnull input,
     const float * _Nonnull groupGainLinear,
@@ -210,8 +174,4 @@ static inline bool N60LinkedDynamicsApplyGroupGains(
     return true;
 }
 
-#ifdef __cplusplus
-}
-#endif
-
-#endif
+}  // extern "C"

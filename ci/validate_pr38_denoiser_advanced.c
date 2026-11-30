@@ -1,4 +1,4 @@
-#include "../NotchSixty/Audio/Realtime/N60DynamicsLegacyAdvanced.h"
+#include "n60/dynamics_legacy_advanced.h"
 #include <math.h>
 #include <stdio.h>
 

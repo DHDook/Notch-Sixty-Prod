@@ -80,8 +80,12 @@ done
 # SOFA/AES69 reader bridge (PR85; vendored libmysofa).
 SOFA=NotchSixty/Audio/SOFA
 MYSOFA=$SOFA/Vendor/libmysofa
-harness pr85_sofa_bridge -std=gnu11 -O2 -Wall -Wextra -I"$SOFA" -I"$MYSOFA/hrtf" -I"$MYSOFA/hdf" \
-    ci/validate_pr85_sofa_bridge.c "$SOFA/N60SOFABridge.c" \
+if ! clang++ -std=c++20 -O2 -Wall -Wextra -Werror -fno-exceptions -fno-rtti -Icore/include -c core/src/sofa/sofa_document.cpp -o "$OUT/n60_sofa_document.o"; then
+    echo "failed to compile sofa_document" >&2
+    exit 1
+fi
+harness pr85_sofa_bridge -std=gnu11 -O2 -Wall -Wextra -I"$SOFA" -Icore/include -I"$MYSOFA/hrtf" -I"$MYSOFA/hdf" \
+    ci/validate_pr85_sofa_bridge.c "$SOFA/N60SOFABridge.c" "$OUT/n60_sofa_document.o" \
     "$MYSOFA/hrtf/reader.c" "$MYSOFA/hrtf/tools.c" "$MYSOFA/hrtf/spherical.c" \
     "$MYSOFA/hdf/superblock.c" "$MYSOFA/hdf/dataobject.c" "$MYSOFA/hdf/btree.c" \
     "$MYSOFA/hdf/fractalhead.c" "$MYSOFA/hdf/gunzip.c" "$MYSOFA/hdf/gcol.c" -lz -lm

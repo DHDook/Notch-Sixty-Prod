@@ -1,6 +1,8 @@
-#include "N60DynamicsLegacyAdvanced.h"
+#include "n60/dynamics_legacy_advanced.h"
 
 #include <math.h>
+
+extern "C" {
 
 static float legacy_gain_smoothing_coefficient(double frameMs, float timeMs) {
     return (float)exp(-frameMs / (double)timeMs);
@@ -29,7 +31,7 @@ bool N60DynamicsSnapshotSetSpectralDenoiserLegacyAdvanced(
             thresholdDBFS, protectedRangeEnabled, protectedLowHz, protectedHighHz,
             profileRevision, profileCommand)) return false;
     if (!advancedTuningEnabled) return true;
-    if (snapshot == NULL || !isfinite(sampleRate) || sampleRate <= 0.0
+    if (snapshot == nullptr || !isfinite(sampleRate) || sampleRate <= 0.0
         || !isfinite(minimumGain) || minimumGain < 0.001f || minimumGain > 0.5f
         || !isfinite(legacyAttackMs) || legacyAttackMs < 1.0f || legacyAttackMs > 100.0f
         || !isfinite(legacyReleaseMs) || legacyReleaseMs < 5.0f || legacyReleaseMs > 500.0f) return false;
@@ -45,3 +47,5 @@ bool N60DynamicsSnapshotSetSpectralDenoiserLegacyAdvanced(
     denoiser->suppressionAttack = legacyReleaseAlpha;
     return N60SpectralDenoiserSnapshotIsValid(*denoiser, sampleRate);
 }
+
+}  // extern "C"

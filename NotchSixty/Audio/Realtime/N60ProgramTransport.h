@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <string.h>
 
-#include "N60ChannelRouter.h"
+#include "n60/channel_router.h"
 #include "N60CoreAudioChannelMapping.h"
 #include "n60/program_transport_core.h"
 
