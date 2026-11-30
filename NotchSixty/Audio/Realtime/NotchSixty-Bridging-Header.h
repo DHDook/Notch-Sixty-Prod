@@ -34,7 +34,7 @@
 #import "N60ProgramTransport.h"
 #import "n60/program_lane.h"
 #import "n60/bass_management.h"
-#import "../CoreAudio/N60LiveNChannelRenderGraph.h"
+#import "n60/live_nchannel_render_graph.h"
 #import "N60LiveNChannelBridge.h"
 #import "N60LoudnessCapture.h"
 #import "N60BinauralHeadphoneBridge.h"

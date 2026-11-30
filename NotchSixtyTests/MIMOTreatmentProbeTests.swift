@@ -15,7 +15,7 @@ final class MIMOTreatmentProbeTests: XCTestCase {
             policy: .launchArgumentOnly,
             arguments: [
                 FeatureFlags.launchArgument,
-                FeatureFlag.mimoTreatment.id + (selfQualification ? ",\(FeatureFlag.selfQualification.id)" : ""),
+                FeatureFlag.mimoTreatment.id + (selfQualification ? ",\(FeatureFlag.selfQualification.id)" : ",-\(FeatureFlag.selfQualification.id)"),
             ])
     }
 
@@ -473,8 +473,8 @@ final class MIMOTreatmentProbeTests: XCTestCase {
         XCTAssertTrue(runner.message?.contains("could not be removed") ?? false, "\(runner.message ?? "nil")")
     }
 
-    func testFlagIsStillOffByDefault() {
-        XCTAssertFalse(FeatureFlag.selfQualification.resolvedDefault)
+    func testFlagIsGraduatedAndStaysInTheRegistry() {
+        XCTAssertTrue(FeatureFlag.selfQualification.resolvedDefault, "graduated: available, never armed")
     }
 }
 

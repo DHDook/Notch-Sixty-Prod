@@ -394,4 +394,133 @@ final class MIMOProbeFeedGraphTests: XCTestCase {
             XCTAssertFalse(host.spec.stages.contains { $0.kind == N60_STAGE_PROBE_FEED.rawValue })
         }
     }
+
+    // MARK: Routed engine fixture and the armed stage (E19 S12c-ui-c: G59, G60, G62)
+
+    /// A running routed session: two bi-amped mains (Left on outputs 0 and 1, Right on 2 and 3, 300 Hz LR4), a routed stage on
+    /// the four way outputs (source k is `routing.speakers[k]`).
+    private func makeRoutedEngine(rate: Double) throws -> (AudioIOEngine, CoreAudioNChannelTransportSession) {
+        var left = RoutedSpeaker(source: .program(0), ways: [way("L low", 0, low: lr(300)), way("L mid", 1, high: lr(300))])
+        left.name = "Left"
+        var right = RoutedSpeaker(source: .program(1), ways: [way("R low", 2, low: lr(300)), way("R mid", 3, high: lr(300))])
+        right.name = "Right"
+        let routing = SpeakerRoutingConfiguration(speakers: [left, right])
+        let device = AudioOutputDevice(
+            deviceID: 78, uid: "DEV", name: "Fixture", nominalSampleRate: rate,
+            availableSampleRateRanges: [AudioSampleRateRange(minimum: 44_100, maximum: 384_000)], outputChannelCount: 4)
+        let plan = try routing.makeLivePlan(
+            programLayout: .stereo, availableDevices: [device], sampleRate: rate, selectedOutputUID: "DEV", bassManagementEnabled: false)
+        let renderGraph = try LiveNChannelRenderGraphCompiler.makeGraph(
+            routePlan: plan, sampleRate: rate, gainConfiguration: DSPGainConfiguration(),
+            bassManagementConfiguration: BassManagementConfiguration())
+        let descriptions = [kAudioChannelLabel_Left, kAudioChannelLabel_Right].map {
+            AudioChannelDescription(mChannelLabel: $0, mChannelFlags: [], mCoordinates: (0, 0, 0))
+        }
+        var inputMap = N60ProgramInputMap()
+        XCTAssertTrue(descriptions.withUnsafeBufferPointer {
+            N60ProgramInputMapCompile($0.baseAddress!, UInt32($0.count), renderGraph.programLayout, &inputMap)
+        })
+        let engine = AudioIOEngine()
+        engine.transport.setSpeakerRoutingConfiguration(routing)
+        var configuration = try engine.makeRoutedGraphConfiguration(
+            routing: routing, routePlan: plan, sampleRate: rate, inputs: engine.currentLiveGraphInputs)
+        configuration.outputProtection = UnifiedGraphOutputProtection()
+        let session = try CoreAudioNChannelTransportSession(
+            testingSelectedOutput: device, routePlan: plan, renderGraph: renderGraph, inputMap: inputMap,
+            sampleRate: rate, unifiedGraphConfiguration: configuration)
+        try engine.installTestingNChannelSession(session)
+        let mimo = try UnifiedGraphMIMOStage(
+            filters: filters(rate: rate, sources: 2),
+            routed: .init(firstOutputLane: 2, outputCount: 4, inputPositions: [0, 2], injectionPositions: [[0, 1], [2, 3]]))
+        engine.mimoGraphTreatment.stage(mimo)
+        try session.applyMIMOStage(mimo)
+        return (engine, session)
+    }
+
+    private func dbAtBand(_ x: [Float], rate: Double, hz: Double) -> Double {
+        var acc = 0.0
+        let steps = 7
+        for k in 0..<steps {
+            let f = hz * pow(2.0, (Double(k) / Double(steps - 1) - 0.5) / 3)
+            var re = 0.0, im = 0.0
+            let w = 2 * Double.pi * f / rate
+            for (n, v) in x.enumerated() { re += Double(v) * cos(w * Double(n)); im -= Double(v) * sin(w * Double(n)) }
+            acc += re * re + im * im
+        }
+        return 10 * log10(max(acc / Double(steps), 1e-30))
+    }
+
+    /// G62 and G59: the routed engine reports each speaker as one addressable source, hosts the feed, and a routed solo plays only
+    /// that speaker's ways; the two ways of the soloed speaker differ by the offline crossover's own magnitude ratio per third octave.
+    func testTheRoutedEngineProbesEachSpeakerAndTheWaysFollowTheOfflineCrossoverAtEveryRate() throws {
+        for rate in rates {
+            let (engine, session) = try makeRoutedEngine(rate: rate)
+            defer { engine.removeTestingNChannelSession() }
+            let sources = engine.probeSources()
+            XCTAssertEqual(sources.map(\.source), [.speaker(.frontLeft), .speaker(.frontRight)], "\(rate)")
+            XCTAssertEqual(sources.map(\.name), ["Left", "Right"])
+            XCTAssertEqual(sources.map(\.group), [1, 2])
+            let host = try XCTUnwrap(session.unifiedGraphReadback)
+            try engine.installProbeStimulus(sweepSettings(rate: rate))
+            let feed = try XCTUnwrap(host.spec.stages.first { $0.kind == N60_STAGE_PROBE_FEED.rawValue })
+            XCTAssertEqual(Array(feed.params.dropFirst(13)), [1, 1, 2, 2], "\(rate)")
+            let stageSpec = try XCTUnwrap(host.spec.stages.first { $0.kind == N60_STAGE_MIMO_ROUTED.rawValue })
+            let mask = (0..<64).filter { stageSpec.laneMask & (UInt64(1) << UInt64($0)) != 0 }
+            let latency = Int(try XCTUnwrap(engine.mimoGraphTreatment.stage).latencyFrames)
+            _ = try render(host, frames: Int(0.2 * rate), level: 0, rate: rate)
+            let installed = host.spec
+            try engine.cueProbeStimulus(solo: 1)
+            XCTAssertTrue(host.spec.hasSameTopology(as: installed), "a routed cue is a post")
+            let out = try render(host, frames: latency + Int(0.9 * rate), level: 0, rate: rate)
+            XCTAssertGreaterThan(out[mask[0]].map(abs).max() ?? 0, 1e-3, "Left's low way plays, \(rate)")
+            XCTAssertGreaterThan(out[mask[1]].map(abs).max() ?? 0, 1e-3, "Left's mid way plays")
+            XCTAssertLessThan(out[mask[2]].map(abs).max() ?? 1, 1e-9, "Right is silent")
+            XCTAssertLessThan(out[mask[3]].map(abs).max() ?? 1, 1e-9, "Right is silent")
+            // Offline reference: the two ways of one speaker carry the same sweep through LR4 low and high pass at 300 Hz.
+            let low = try CrossoverCore.design(.init(family: .linkwitzRiley, order: 4, cornerHz: 300), highPass: false, sampleRate: rate)
+            let high = try CrossoverCore.design(.init(family: .linkwitzRiley, order: 4, cornerHz: 300), highPass: true, sampleRate: rate)
+            for hz in [100.0, 160, 250, 400, 630, 1_000] {
+                let measured = dbAtBand(out[mask[0]], rate: rate, hz: hz) - dbAtBand(out[mask[1]], rate: rate, hz: hz)
+                let expected = try low.magnitudeDB(atHz: hz) - high.magnitudeDB(atHz: hz)
+                XCTAssertEqual(measured, expected, accuracy: 1.0, "way ratio at \(hz) Hz, \(rate)")
+            }
+            try engine.removeProbeStimulus()
+        }
+    }
+
+    /// G60: on an armed engine (a permit through every gate and the user's Arm), a cue and a solo are posts: the arm survives
+    /// every one, the stage word stays armed, and only the feed's own removal (a rebuild) disarms.
+    func testAnArmedStageSurvivesCuesThroughThePermitGatesOnTheEngineAtEveryRate() async throws {
+        for rate in rates {
+            for routed in [false, true] {
+                let (engine, session) = routed ? try makeRoutedEngine(rate: rate) : try makeEngine(rate: rate)
+                defer { engine.removeTestingNChannelSession() }
+                let treatment = engine.mimoGraphTreatment
+                treatment.publish = { _ in }
+                treatment.settle = {}
+                let host = try XCTUnwrap(session.unifiedGraphReadback)
+                try engine.installProbeStimulus(sweepSettings(rate: rate))
+                engine.startMIMOPoll()
+                defer { engine.stopMIMOPoll() }
+                let context = engine.mimoTreatmentContext()
+                let stage = try XCTUnwrap(treatment.stage)
+                treatment.setPermit(.init(fingerprint: treatment.currentFingerprint(stage, context)))
+                try await engine.requestMIMOTreatmentArm()
+                XCTAssertTrue(treatment.isArmed, "armed through the permit gates, routed \(routed), \(rate)")
+                let installed = host.spec
+                for solo in [1, 2, 0] {
+                    try engine.cueProbeStimulus(solo: solo)
+                    XCTAssertTrue(host.spec.hasSameTopology(as: installed), "a cue is a post")
+                    XCTAssertTrue(treatment.isArmed, "a cue never disarms: solo \(solo), routed \(routed), \(rate)")
+                    XCTAssertEqual(treatment.stage?.armed, true)
+                }
+                try engine.setProbeStimulusActive(false)
+                XCTAssertTrue(treatment.isArmed, "ending the sweep is a post too")
+                // A rebuild (installing a second generator, or removing the feed) is refused or disarms; never a silent live change.
+                XCTAssertThrowsError(try engine.installProbeStimulus(sweepSettings(rate: rate)))
+                try engine.removeProbeStimulus()
+                XCTAssertFalse(treatment.isArmed, "removing the feed rebuilds the graph and disarms")
+            }
+        }
+    }
 }

@@ -1,7 +1,7 @@
 // libn60core ABI v3 stages (E6 S4): compressor, expander, dynamic EQ, spectral denoiser
 // and program FIR. Portable C++20, standard library plus the FFT abstraction in fft.hpp;
 // no Apple framework, no exceptions, no RTTI. These are ports of the stereo kernel's
-// tuning (N60Dynamics.c, N60DynamicEQ.c, N60SpectralDenoiser.c, N60ProgramFIRRuntime.h)
+// tuning (N60Dynamics.c, N60DynamicEQ.c, N60SpectralDenoiser.c, core/include/n60/program_fir.h)
 // to any lane count, written from the public descriptions of the algorithms.
 //
 // Realtime documentation (docs/REALTIME_RULES.md), for runDsp:
