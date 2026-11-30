@@ -52,7 +52,7 @@ extern "C" {
 #define N60_MIMO_ERR_CAUSALITY (-11)    /* too much of the solution lies before t = 0: raise tau */
 
 /* The one source-count limit (owner decision 12 Nov 2026): the designer, the MIMO stage and the app header all use it.
- * It must equal N60_MAX_PROGRAM_CHANNELS in the app's N60ProgramLayout.h (checked there with a static assert). */
+ * It must equal N60_MAX_PROGRAM_CHANNELS in the core n60/program_layout.h (checked there with a static assert). */
 #define N60_MIMO_MAX_SOURCES 32
 #define N60_MIMO_MAX_SEATS 8
 #define N60_MIMO_MAX_TAPS 4096u

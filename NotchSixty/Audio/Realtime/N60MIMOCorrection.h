@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <string.h>
 
-#include "N60ProgramLayout.h"
+#include "n60/program_layout.h"
 #include "n60/mimo.h"
 
 #ifdef __cplusplus

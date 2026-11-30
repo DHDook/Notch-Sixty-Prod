@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <string.h>
 
-#include "N60ProgramLayout.h"
+#include "n60/program_layout.h"
 
 #ifdef __cplusplus
 extern "C" {

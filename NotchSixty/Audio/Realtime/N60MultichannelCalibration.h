@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <string.h>
 
-#include "N60MultichannelBassManagement.h"
+#include "n60/bass_management.h"
 
 #ifdef __cplusplus
 extern "C" {

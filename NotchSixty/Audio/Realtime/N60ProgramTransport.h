@@ -10,7 +10,7 @@
 
 #include "N60ChannelRouter.h"
 #include "N60CoreAudioChannelMapping.h"
-#include "N60ProgramTransportCore.h"
+#include "n60/program_transport_core.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -245,8 +245,22 @@ static inline bool N60ProgramOutputMapWriteFrame(
     return true;
 }
 
-/// Realtime capture adapter. Ring indices are latched/published once per callback,
-/// matching the existing stereo bridge rather than paying atomic traffic per frame.
+typedef struct {
+    const N60ProgramInputMap * _Nonnull inputMap;
+    const AudioBufferList * _Nonnull inputData;
+} N60ProgramTransportCaptureContext;
+
+static inline bool N60ProgramTransportCaptureSource(
+    void * _Nullable context,
+    uint32_t frameIndex,
+    N60ProgramTransportFrame * _Nonnull frameOut
+) {
+    const N60ProgramTransportCaptureContext * ctx = (const N60ProgramTransportCaptureContext *)context;
+    return N60ProgramInputMapReadFrame(ctx->inputMap, ctx->inputData, frameIndex, frameOut);
+}
+
+/// Realtime capture adapter. Ring indices are latched/published once per callback (the batch write lives in
+/// core: `N60ProgramTransportEnqueueBatch`), matching the existing stereo bridge.
 static inline uint32_t N60ProgramTransportCaptureBuffer(
     N60ProgramTransport * _Nonnull transport,
     const N60ProgramInputMap * _Nonnull inputMap,
@@ -255,7 +269,6 @@ static inline uint32_t N60ProgramTransportCaptureBuffer(
     if (transport == NULL
         || inputMap == NULL
         || inputData == NULL
-        || transport->frames == NULL
         || !inputMap->valid
         || !N60ProgramTransportLayoutMatches(transport, &inputMap->canonicalLayout)) {
         return 0u;
@@ -266,33 +279,8 @@ static inline uint32_t N60ProgramTransportCaptureBuffer(
         N60ProgramTransportRecordUnsupportedBufferLayout(transport);
         return 0u;
     }
-
-    const uint64_t writeIndex = atomic_load_explicit(&transport->writeIndex, memory_order_relaxed);
-    const uint64_t readIndex = atomic_load_explicit(&transport->readIndex, memory_order_acquire);
-    const uint64_t used = writeIndex >= readIndex ? writeIndex - readIndex : transport->capacityFrames;
-    const uint64_t available = used < transport->capacityFrames
-        ? transport->capacityFrames - used
-        : 0u;
-    const uint32_t requested = frameCount < available ? frameCount : (uint32_t)available;
-    uint32_t written = 0u;
-    uint32_t ringIndex = (uint32_t)(writeIndex % transport->capacityFrames);
-    for (; written < requested; ++written) {
-        N60ProgramTransportFrame canonical = {0};
-        if (!N60ProgramInputMapReadFrame(inputMap, inputData, written, &canonical)) {
-            N60ProgramTransportRecordUnsupportedBufferLayout(transport);
-            break;
-        }
-        transport->frames[ringIndex] = canonical;
-        ringIndex += 1u;
-        if (ringIndex == transport->capacityFrames) ringIndex = 0u;
-    }
-
-    atomic_store_explicit(&transport->writeIndex, writeIndex + written, memory_order_release);
-    atomic_fetch_add_explicit(&transport->capturedFrames, written, memory_order_relaxed);
-    if (written < frameCount) {
-        atomic_fetch_add_explicit(&transport->overrunFrames, frameCount - written, memory_order_relaxed);
-    }
-    return written;
+    N60ProgramTransportCaptureContext context = { inputMap, inputData };
+    return N60ProgramTransportEnqueueBatch(transport, frameCount, N60ProgramTransportCaptureSource, &context);
 }
 
 #ifdef __cplusplus

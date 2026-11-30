@@ -443,13 +443,13 @@ static inline bool N60LiveNChannelBridgeConfigureAdaptiveSampleRate(
         inputSampleRate,
         outputSampleRate,
         channels,
-        bridge->transport->capacityFrames,
+        N60ProgramTransportCapacityFrames(bridge->transport),
         targetBufferedInputFrames
     );
     N60AdaptiveSRC *adaptiveSRC = N60AdaptiveSRCCreate(configuration);
     if (adaptiveSRC == NULL) return false;
 
-    const size_t sampleCount = (size_t)bridge->transport->capacityFrames * channels;
+    const size_t sampleCount = (size_t)N60ProgramTransportCapacityFrames(bridge->transport) * channels;
     float *captureScratch = (float *)calloc(sampleCount, sizeof(float));
     float *outputScratch = (float *)calloc(sampleCount, sizeof(float));
     if (captureScratch == NULL || outputScratch == NULL) {
@@ -482,12 +482,12 @@ static inline bool N60LiveNChannelBridgeConfigureAudioUnitRack(
         || processor.channelCount
             != bridge->graph.programLayout.channelCount
         || processor.maximumFramesPerSlice
-            > bridge->transport->capacityFrames) {
+            > N60ProgramTransportCapacityFrames(bridge->transport)) {
         return false;
     }
 
     const size_t sampleCount =
-        (size_t)bridge->transport->capacityFrames
+        (size_t)N60ProgramTransportCapacityFrames(bridge->transport)
         * bridge->graph.programLayout.channelCount;
     float *scratch = (float *)calloc(
         sampleCount,
@@ -797,7 +797,7 @@ static inline OSStatus N60LiveNChannelCaptureIOProc(
             N60ProgramTransportRecordUnsupportedBufferLayout(bridge->transport);
             return noErr;
         }
-        const uint32_t capacity = bridge->transport->capacityFrames;
+        const uint32_t capacity = N60ProgramTransportCapacityFrames(bridge->transport);
         const uint32_t framesToStage = frameCount < capacity ? frameCount : capacity;
         const uint32_t channels = bridge->graph.programLayout.channelCount;
         uint32_t staged = 0u;

@@ -1,7 +1,7 @@
 
 #include <assert.h>
 #include <math.h>
-#include "N60ProgramLaneEngine.h"
+#include "n60/program_lane.h"
 
 static void assert_close(float actual, float expected) {
     assert(fabsf(actual - expected) < 1.0e-5f);

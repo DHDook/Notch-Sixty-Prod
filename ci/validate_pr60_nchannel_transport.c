@@ -1,7 +1,7 @@
 
 #include <assert.h>
 #include <math.h>
-#include "N60ProgramTransportCore.h"
+#include "n60/program_transport_core.h"
 
 int main(void) {
     N60ProgramChannelLayout layout = N60ProgramChannelLayoutMakeStandard(N60ProgramLayoutSevenOneFour);

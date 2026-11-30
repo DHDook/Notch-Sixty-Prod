@@ -1,7 +1,7 @@
 
 #include <assert.h>
 #include <math.h>
-#include "N60MultichannelBassManagement.h"
+#include "n60/bass_management.h"
 
 static void assert_close(float actual, float expected, float tolerance) {
     assert(fabsf(actual - expected) <= tolerance);
