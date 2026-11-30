@@ -300,6 +300,7 @@ final class CoreAudioBinauralHeadphoneTransportSession {
             ) {
             case .success(let host):
                 unifiedGraphHost = host
+                OutputDitherFollower.attach(to: host, device: selectedOutput, laneCount: Int(host.outputChannels))
                 if audioUnitRack != nil { rackBoundGraph = host.rawGraph }
                 unifiedGraphBaseSpec = baseSpec
                 // The graph's INPUT_GAIN stage carries the program gain from here on, so it can follow

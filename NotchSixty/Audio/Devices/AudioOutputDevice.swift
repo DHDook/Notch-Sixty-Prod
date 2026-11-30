@@ -25,6 +25,8 @@ struct AudioOutputDevice: Identifiable, Equatable, Sendable {
     let outputChannelCount: UInt32
     /// E15 S6: how the device is connected (`kAudioDevicePropertyTransportType`); `.unknown` where it cannot be read.
     let transport: OutputTransportKind
+    /// E17 S4: the output streams' physical formats when the device was listed (empty where unreadable).
+    let physicalFormats: [OutputStreamFormat]
 
     init(
         deviceID: AudioDeviceID,
@@ -33,9 +35,11 @@ struct AudioOutputDevice: Identifiable, Equatable, Sendable {
         nominalSampleRate: Double,
         availableSampleRateRanges: [AudioSampleRateRange],
         outputChannelCount: UInt32 = 2,
-        transport: OutputTransportKind = .unknown
+        transport: OutputTransportKind = .unknown,
+        physicalFormats: [OutputStreamFormat] = []
     ) {
         self.transport = transport
+        self.physicalFormats = physicalFormats
         self.deviceID = deviceID
         self.uid = uid
         self.name = name

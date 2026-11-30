@@ -423,6 +423,9 @@ struct ProductionMetersView: View {
                     title: "Processing",
                     value: DesignFormat.hz(transport.sampleRate),
                     detail: "\(transport.latencyFrames) frame maximum configured path latency"
+                        + (FeatureFlags().isEnabled(.autoDither)
+                            ? OutputDitherPolicy.statusText(formats: engine.selectedOutputDevice?.physicalFormats ?? [], flagOn: true)
+                                .map { " · \($0)" } ?? "" : "")
                 )
                 metricCard(
                     title: "Realtime Health",

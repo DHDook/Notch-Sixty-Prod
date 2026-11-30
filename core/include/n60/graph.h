@@ -34,7 +34,7 @@ extern "C" {
 #endif
 
 /* Bumped on any incompatible change to a struct or function below. */
-#define N60_GRAPH_ABI_VERSION 51u
+#define N60_GRAPH_ABI_VERSION 52u
 
 typedef struct n60_graph n60_graph; /* opaque */
 
@@ -135,7 +135,9 @@ typedef enum n60_stage_kind {
     /* ABI v49 (E8 S13). Long-term power limit: a slow RMS limiter per lane, the thermal guard of one driver. See "Thermal limit" below. */
     N60_STAGE_THERMAL_LIMIT = 54,    /* position 26.5: after ANC_INJECT, before PROTECTION. laneA or laneMask (each lane keeps its own state). */
     /* ABI v51 (E19 S12c-sub). Probe feed: see "Probe feed" below. No fixed position: it takes the rank of the MIMO stage it precedes. */
-    N60_STAGE_PROBE_FEED = 55
+    N60_STAGE_PROBE_FEED = 55,
+    /* ABI v52 (E17 S4). Output dither: see "Output dither" below. */
+    N60_STAGE_DITHER = 56            /* position 30.5: after FINAL_SANITISE, before FINAL_METER. laneMask only. */
 } n60_stage_kind;
 
 /* Thermal limit (ABI v49, E8 S13). A slow RMS limiter for one lane: the guard against a driver's voice coil heating up
@@ -289,6 +291,15 @@ typedef enum n60_stage_kind {
  * selection and restarts the auto-stop timer. A cue written while a selected lane is still playing a sweep is held to
  * its end, so a sweep is never cut; it starts at the first sample of a block. A rebuilt stage never replays the cue
  * it was built with. Only the sweep type takes 13 values. The 11-value block is bit-identical to ABI v47. */
+
+/* Output dither (ABI v52, E17 S4). N60_STAGE_DITHER sits at position 30.5, after FINAL_SANITISE and before FINAL_METER,
+ * so the meter reads what the device receives. Lanes: laneMask only (laneA = laneB = 0, capacityFrames 0); a lane outside
+ * the mask is untouched. paramCount 1: [0] bits, an integer 8..24, the word length of the device's integer stream. For each
+ * mask lane y = x + (u1 - u2) q with q = 2^-(bits-1) and u1, u2 independent uniform [0, 1) (TPDF, +-1 LSB); y is rounded to
+ * the q grid and clamped to [-1, 1 - q], so a HAL float-to-integer conversion is exact whether it rounds or truncates. An
+ * all-zero block on a lane outputs zero. One seeded xoshiro128+ per lane (seed from stageId and lane), so output is
+ * deterministic for a given build and input; a rebuild reseeds, restarting the same sequence. Up to 64 lanes. Not live-settable.
+ * Latency 0, no allocation, no locks. Works at every rate. */
 
 /* Probe feed (ABI v51, E19 S12c-sub). N60_STAGE_PROBE_FEED injects the cued sweep of ABI v48 at the input of the MIMO
  * treatment stage, after bass management and routing, so the probe measures the stage-input-to-seat plant the design

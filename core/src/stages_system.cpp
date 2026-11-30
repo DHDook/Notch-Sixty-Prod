@@ -123,6 +123,7 @@ Lanes ruleOf(uint32_t kind) {
         case N60_STAGE_PAUSE_GATE:
         case N60_STAGE_ANALYSER_TAP_EQ:
         case N60_STAGE_ANALYSER_TAP_DYN:
+        case N60_STAGE_DITHER:  // ABI v52
         case N60_STAGE_ANC_CAPTURE: return Lanes::MaskOnly;
         case N60_STAGE_SYMMETRY:
         case N60_STAGE_CROSSFEED:
@@ -232,6 +233,7 @@ uint32_t expectedParamCount(uint32_t kind, const float *p, uint32_t have) {
         case N60_STAGE_STEREO_CROSSOVER: return have == 8 || have == 12 ? have : 0u;  // ABI v19: 8, or 12 with a filter-spec trailer
         case N60_STAGE_MUTE: return 1;
         case N60_STAGE_THERMAL_LIMIT: return 2;  // ABI v49: level dBFS, time constant ms
+        case N60_STAGE_DITHER: return 1;         // ABI v52: bits
         case N60_STAGE_DELTA_CAPTURE:
         case N60_STAGE_DELTA_SUBTRACT: return 1;
         case N60_STAGE_EXTERNAL: return 1;
@@ -462,6 +464,33 @@ struct ThermalLane {
     std::atomic<uint32_t> grNowBits;  // gain reduction (dB, >= 0) at the end of the last block; read by the control thread
     std::atomic<uint32_t> grMaxBits;  // deepest reduction since the previous read; reset by the read
 };
+// ABI v52 (E17 S4): output dither. One xoshiro128+ per lane (Blackman and Vigna, 2018, public domain).
+struct DitherLane {
+    uint32_t s[4];
+};
+inline uint32_t ditherSplit(uint32_t &x) {  // splitmix32
+    uint32_t z = (x += 0x9E3779B9u);
+    z = (z ^ (z >> 16)) * 0x85EBCA6Bu;
+    z = (z ^ (z >> 13)) * 0xC2B2AE35u;
+    return z ^ (z >> 16);
+}
+inline void ditherSeed(DitherLane &d, uint32_t stageId, uint32_t lane) {
+    uint32_t x = stageId * 0x01000193u ^ (lane + 1u) * 0x9E3779B1u ^ 0x51ED270Bu;
+    for (uint32_t &w : d.s) w = ditherSplit(x);
+    if ((d.s[0] | d.s[1] | d.s[2] | d.s[3]) == 0u) d.s[0] = 1u;
+}
+inline uint32_t ditherNext(DitherLane &d) {  // xoshiro128+
+    const uint32_t result = d.s[0] + d.s[3];
+    const uint32_t t = d.s[1] << 9;
+    d.s[2] ^= d.s[0];
+    d.s[3] ^= d.s[1];
+    d.s[1] ^= d.s[2];
+    d.s[0] ^= d.s[3];
+    d.s[2] ^= t;
+    d.s[3] = (d.s[3] << 11) | (d.s[3] >> 21);
+    return result;
+}
+
 struct InjectShared {
     Ramp g;
     Ramp hold;        // 10 ms mute ramp driven by rebuilds (E6 S6): 1 = passing, 0 = held
@@ -597,6 +626,7 @@ bool isSystemKind(uint32_t kind) N60_RT_NONBLOCKING {
         case N60_STAGE_PROTECTION:
         case N60_STAGE_MUTE:
         case N60_STAGE_THERMAL_LIMIT:
+        case N60_STAGE_DITHER:
         case N60_STAGE_FRAC_DELAY:
         case N60_STAGE_STEREO_CROSSOVER:
         case N60_STAGE_DELTA_CAPTURE:
@@ -703,6 +733,7 @@ bool paramOk(uint32_t kind, uint32_t i, float v, const float *p, double rate, ui
             }
         case N60_STAGE_MUTE: return v == 0.0f || v == 1.0f;
         case N60_STAGE_THERMAL_LIMIT: return i == 0 ? inR(v, -60.0, 0.0) : inR(v, 100.0, 30000.0);
+        case N60_STAGE_DITHER: return isInt(v) && v >= 8.0f && v <= 24.0f;
         case N60_STAGE_DELTA_CAPTURE:
         case N60_STAGE_DELTA_SUBTRACT: return v == 1.0f;
         case N60_STAGE_EXTERNAL: return v == 0.0f || v == 1.0f;
@@ -850,6 +881,7 @@ void systemSizes(const n60_stage_desc &s, double rate, size_t &perLane, size_t &
         case N60_STAGE_BASS_MGMT: perLane = up(sizeof(BassLane)); shared = up(sizeof(BassShared)); break;
         case N60_STAGE_MUTE: perLane = up(sizeof(MuteLane)); break;
         case N60_STAGE_THERMAL_LIMIT: perLane = up(sizeof(ThermalLane)); break;
+        case N60_STAGE_DITHER: perLane = up(sizeof(DitherLane)); break;
         case N60_STAGE_FRAC_DELAY: perLane = up(sizeof(FdLane)); break;
         case N60_STAGE_STEREO_CROSSOVER: perLane = up(sizeof(XoLane)); shared = up(sizeof(XoShared)); break;
         case N60_STAGE_DELTA_CAPTURE:
@@ -1126,6 +1158,9 @@ void systemInit(SnapHeader *h, const StageRec &r) {
                 rampInit(m->g, p[0] != 0.0f ? 0.0f : 1.0f);
                 m->seen = p[0];
             }
+            break;
+        case N60_STAGE_DITHER:
+            for (uint32_t l = 0; l < r.laneCount; ++l) ditherSeed(*reinterpret_cast<DitherLane *>(laneState(h, r, l)), r.id, laneOf(r, l));
             break;
         case N60_STAGE_THERMAL_LIMIT:
             for (uint32_t l = 0; l < r.laneCount; ++l) {
@@ -1921,6 +1956,31 @@ void runMute(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) {
         float *buf = lanes[laneOf(r, l)];
         if (m.g.remaining == 0 && m.g.cur == 1.0f) continue;
         for (uint32_t i = 0; i < frames; ++i) buf[i] *= rampNext(m.g);
+    }
+}
+
+// ABI v52 (E17 S4): TPDF dither then rounding to the 2^-(bits-1) grid, clamped to [-1, 1 - q]. Double arithmetic keeps the
+// 24-bit grid exact. A block that is all zero on a lane stays zero and draws no random numbers. No allocation, no latency.
+void runDither(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) {
+    const int bits = static_cast<int>(paramsOf(h, r)[0]);
+    const double q = std::ldexp(1.0, 1 - bits);
+    const double inv = 1.0 / q;
+    const double top = 1.0 - q;
+    const double u24 = 1.0 / 16777216.0;
+    for (uint32_t l = 0; l < r.laneCount; ++l) {
+        DitherLane &d = *reinterpret_cast<DitherLane *>(laneState(h, r, l));
+        float *buf = lanes[laneOf(r, l)];
+        bool any = false;
+        for (uint32_t i = 0; i < frames; ++i) any = any || buf[i] != 0.0f;
+        if (!any) continue;
+        for (uint32_t i = 0; i < frames; ++i) {
+            const double u1 = static_cast<double>(ditherNext(d) >> 8) * u24;
+            const double u2 = static_cast<double>(ditherNext(d) >> 8) * u24;
+            const double x = static_cast<double>(buf[i]);
+            double y = std::nearbyint((x + (u1 - u2) * q) * inv) * q;
+            y = y > top ? top : (y < -1.0 ? -1.0 : y);
+            buf[i] = static_cast<float>(y);
+        }
     }
 }
 
@@ -2856,6 +2916,7 @@ void runSystem(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames)
         case N60_STAGE_BASS_MGMT: runBass(h, r, lanes, frames); break;
         case N60_STAGE_MUTE: runMute(h, r, lanes, frames); break;
         case N60_STAGE_THERMAL_LIMIT: runThermal(h, r, lanes, frames); break;
+        case N60_STAGE_DITHER: runDither(h, r, lanes, frames); break;
         case N60_STAGE_EXTERNAL: runExternal(h, r, lanes, frames); break;
         case N60_STAGE_FRAC_DELAY: runFracDelay(h, r, lanes, frames); break;
         case N60_STAGE_STEREO_CROSSOVER: runStereoCrossover(h, r, lanes, frames); break;

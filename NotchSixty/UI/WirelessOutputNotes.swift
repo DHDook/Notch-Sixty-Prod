@@ -13,7 +13,7 @@ struct WirelessOutputNotes: View {
             transport: device?.transport, nominalRateHz: device?.nominalSampleRate,
             latencyFrames: flagOn && device?.transport.isWireless == true
                 ? engine.diagnosticsSnapshot().renderKernelDiagnostics?.latencyFrames : nil,
-            flagOn: flagOn)
+            flagOn: flagOn, formats: device?.physicalFormats ?? [], ditherFlagOn: FeatureFlags().isEnabled(.autoDither))
         if !notes.isEmpty {
             VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
                 ForEach(notes, id: \.self) { note in
@@ -28,11 +28,14 @@ struct WirelessOutputNotes: View {
 
     /// The notes to show, in order. Pure, so the layout test and the unit tests share it.
     static func notes(
-        transport: OutputTransportKind?, nominalRateHz: Double?, latencyFrames: UInt32?, flagOn: Bool
+        transport: OutputTransportKind?, nominalRateHz: Double?, latencyFrames: UInt32?, flagOn: Bool,
+        formats: [OutputStreamFormat] = [], ditherFlagOn: Bool = false
     ) -> [String] {
         [WirelessOutputPolicy.rateNote(transport: transport, nominalRateHz: nominalRateHz, flagOn: flagOn),
          WirelessOutputPolicy.overBudgetNote(
-            latencyFrames: latencyFrames, sampleRate: nominalRateHz, transport: transport, flagOn: flagOn)]
+            latencyFrames: latencyFrames, sampleRate: nominalRateHz, transport: transport, flagOn: flagOn),
+         // E17 S4: "16-bit integer · dither on (TPDF)"; nothing with `e17.dither` off.
+         ditherFlagOn ? OutputDitherPolicy.statusText(formats: formats, flagOn: true) : nil]
             .compactMap { $0 }
     }
 }

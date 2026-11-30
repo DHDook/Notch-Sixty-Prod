@@ -184,7 +184,7 @@ struct FilterExportPlan: Equatable, Sendable {
         case s(N60_STAGE_SANITISE), s(N60_STAGE_METER_IN), s(N60_STAGE_METER_OUT), s(N60_STAGE_FINAL_SANITISE),
              s(N60_STAGE_FINAL_METER), s(N60_STAGE_ANALYSER_TAP_EQ), s(N60_STAGE_ANALYSER_TAP_DYN),
              s(N60_STAGE_DELTA_CAPTURE), s(N60_STAGE_DELTA_SUBTRACT), s(N60_STAGE_MUTE), s(N60_STAGE_ANC_CAPTURE),
-             s(N60_STAGE_GENERATOR), s(N60_STAGE_PROBE_FEED):
+             s(N60_STAGE_GENERATOR), s(N60_STAGE_PROBE_FEED), s(N60_STAGE_DITHER):
             return ("Non-audible stage", .ignored)
         default:
             return ("Stage \(kind)", .excluded(reason: "This stage is not known to the exporter."))

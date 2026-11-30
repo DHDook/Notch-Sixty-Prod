@@ -1221,6 +1221,7 @@ final class CoreAudioTransportSession {
                     throw UnifiedGraphError.unsupportedConfiguration("Quiet Zone feed")
                 }
                 unifiedGraphHost = created
+                OutputDitherFollower.attach(to: created, device: selectedOutput, laneCount: Int(created.outputChannels))
             }
             guard let host = unifiedGraphHost, let raw = host.rawGraph else { return refuse(.attachFailed) }
             // E6 S8e: the graph's EXTERNAL stage calls this transport's AU rack (once per graph; the graph

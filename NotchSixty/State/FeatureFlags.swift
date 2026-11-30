@@ -39,7 +39,7 @@ extension FeatureFlag {
         .blindListening,
         .setupFlow, .systemPages, .selfQualification, .headphonesPage, .activeAcousticsPage,
         .activeCommissioning, .settingsPage, .automation, .localAPI,
-        .filterExport,
+        .filterExport, .autoDither,
         .simpleExpertModes
     ]
 
@@ -587,6 +587,15 @@ extension FeatureFlag {
     static let filterExport = FeatureFlag(
         id: "e17.export",
         title: "Filter export",
+        epic: "E17"
+    )
+
+    /// E17 S4: dither the output (TPDF, 2^-(bits-1) grid) when the selected device's physical format is a signed integer of
+    /// 16 bits or fewer. Swift decides and publishes the DITHER stage; the engine never reads it. Off: no stage, spec
+    /// unchanged. Graduates in E17 S5 (with `e17.export`); removed in the flag-cleanup phase.
+    static let autoDither = FeatureFlag(
+        id: "e17.dither",
+        title: "Output dither",
         epic: "E17"
     )
 }
