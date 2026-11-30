@@ -74,6 +74,7 @@ platforms; E6 (the unified graph) is the critical path, because eleven later epi
 | E34 | Design language and UI consistency (owner, 17 Nov 2026) | 4 | E12 (page slices), E13, E33 for S2–S7; none for S0, S1 (screen checks: E22) | Claude Code (Mac) | One written design language in the macOS 27 Liquid Glass style; every page built from shared values and components; one rule each for states, dialogs, menus, keyboard, accessibility settings and window sizes |
 | E35 | 3D sound from two speakers (owner, 17 Nov 2026) | 4 | E13, E29, E4 S26b (head position), E12 S26 (blind compare) (bench parts: E22) | Claude Code (Mac) | Crosstalk cancellation designed from the speaker angle or from the listener's in-ear measurement, surround from two speakers for 5.1 and 7.1 sources, and camera head follow, reachable from its own page |
 | E36 | Optional virtual audio driver add-on (owner, 21 Nov 2026; was V2-1; does not gate v1) | 4 (optional) | E25 S8a, E31, E12 S23; E18 website for the download | Claude Code (Mac) + driver repository + bench | The app reads its own virtual device as a second input path beside the tap, switches cleanly, reports its delay to macOS, and the device goes away when the app stops; tap stays the default |
+| E37 | Multi-DAC clock sync (owner, 30 Nov 2026) | 4 | E8, E24 S5b2 (bench parts: E22) | Claude Code (Mac) | Every satellite DAC is sample-locked by our own measured resampler or passed through bit-exact on a shared clock; the master is chosen by what each device carries; the fixed offset between devices is measured and compensated; health and routing guidance are on the routing editor |
 | E23 | Legacy engine removal | 4 | E6 (incl. S12a–S12h), E4 S11, E7–E17 | Claude Code (Mac) | `N60RenderKernel`, the old N-channel path and the `e6.*` flags are gone; full suite green |
 | E22 | Hardware validation | 4 | all software epics | Bench | Every deferred bench check and owner acceptance check (including those that no longer gate a flag graduation) passes on `main` at every rate |
 | FC | Flag cleanup (owner, 11 Nov 2026) | 4 | E22 | Claude Code (Mac) | Every graduated flag and its dead branch removed in small per-epic PRs; nightly flags-off CI ran while flags existed |
@@ -118,6 +119,7 @@ reviewers compare with Dirac and REW), then engine depth, then breadth.
     - E12 S29–S31 guided setup run after E12 S10, S11 and E34 S1; S30 after E12 S18; S31 last (owner approved the slices 17 Nov 2026; this position is proposed, the owner may move it; `docs/epics/E12.md`)
     - E34 S2–S7 run after the page slices above (E12 S12–S25, E13 S9–S12) and E33 S11, in written order, before item 14 (owner, 17 Nov 2026; `docs/epics/E34.md`)
     - then E36 Optional virtual audio driver add-on, S1–S7 in written order (X1–X3 in the driver repository alongside), after E31 and before item 12 (owner, 21 Nov 2026; optional, never blocks item 14; `docs/epics/E36.md`)
+    - then E37 Multi-DAC clock sync, S1–S6 in written order, after E36 and before item 12 (owner approved the epic 30 Nov 2026; this position is proposed, the owner may move it; `docs/epics/E37.md`)
 12. E23 Legacy engine removal
 13. E29 Shared room position model (owner, 9 Nov 2026: unparked, in v1; plan `docs/epics/E29.md`; flag `e29.room-model`, graduated in S9, removed in FC)
     - then E35 3D sound from two speakers, S1–S4 in written order, after E29 and E13 S12, before item 14 (owner approved the epic 17 Nov 2026; this position is proposed, the owner may move it; S1's code waits for the patent attorney's review, E35 G1 and G4; `docs/epics/E35.md`)
@@ -700,6 +702,21 @@ graduated in S7. Slices S1–S7 (app) and X1–X3 (driver repository) are listed
 - [x] X1 `driver/core` in the driver repository: built, driver PR #2 https://github.com/DHDook/Notch-Sixty-Prod-Driver/pull/2 (open, not merged); gaps G24-G26 scoped to X2
 - [x] S3b `e36/virtual-session` (needs-owner: Core Audio transport; session constructors on hardware are bench B3/B8, G19): the three sessions choose the ring source when the driver path is on, real shared-memory mapping under the app group, production steering timer; end-to-end test through the switch (G4, G10, G15, G16)
 
+### E37 Multi-DAC clock sync (owner, 30 Nov 2026)
+
+Plan: `docs/epics/E37.md`. A playback system spread over more than one DAC stays sample-locked through Notch Sixty's
+own rate estimator and adaptive resampler instead of the HAL aggregate's drift compensation, with bit-exact bypass when
+the devices share a clock. This is the explicit SRC product decision `AGENTS.md` section 3 asks for (owner, 30 Nov
+2026). One flag `e37.clock-sync`, graduated in S6. Network audio, automatic clock setup and continuous offset tracking
+are V2-26.
+
+- [ ] S1 `e37/clock-core`: rate estimator and adaptive resampler in the core (does the E21 part 7 `N60AdaptiveSampleRate` port, Q4)
+- [ ] S2 `e37/satellite-outputs` (needs-owner: Core Audio transport): one IOProc and resampler per satellite DAC; flags-off keeps the aggregate
+- [ ] S3 `e37/master-and-clock-doctor`: master chosen by what each device carries; shared-clock bypass shown; read-only clock doctor
+- [ ] S4 `e37/offset-measure`: fixed offset between devices measured and compensated
+- [ ] S5 `e37/routing-guidance-and-health`: fix offered by the E8 S16 clock warning; live drift, lock and crossover phase error; drift alarm
+- [ ] S6 `e37/ship`: end-to-end test at the eight rates; `e37.clock-sync` graduated
+
 ### E23 Legacy engine removal
 
 Owner decision, 20 Oct 2026: the kernel stays behind `e6.legacy-kernel` until late in the roadmap,
@@ -752,6 +769,7 @@ Owner decision, 17 Nov 2026 (pass-or-fail rule; whole-app review): every check h
 - [ ] Run E4 S11 (owner, 1 Nov 2026: moved here from the E4 execution order): repeat S8 on the unified E6 graph, then fill the placeholder reduction table in `docs/ANC_QUALIFICATION.md` §4.1 from the S31 reviewer-kit noise files
 - [ ] E4 S26a: ear-microphone check of the virtual-microphone design with a real head at the eight rates (E4 S26a wiring), including the adaptive worker holding the ear reduction as the noise drifts and the other-seat limit (G18)
 - [ ] E36 bench B1 to B10 and interop test with both repositories (E36 X2-G2, X2-G4, X2-G5, X3-G4, G7, G11, G18, G19, G23, G25): with a signed driver install on the owner's Mac, run the list in `docs/epics/E36.md` Bench checks (no capture indicator, install and removal, all rates, clock, sleep and unplug, force-quit, lip sync, sandboxed build, tap unchanged, App Review)
+- [ ] E37 bench (owner, 30 Nov 2026): run the list in `docs/epics/E37.md` Bench checks: 2-hour soak on two independently clocked DACs at the eight rates, one speaker split over two DACs with and without a shared clock and with E37 on and off, subwoofers on the satellite, bit-exact bypass on a shared clock, satellite unplug, sleep and rate change, offset by mic against loopback, CPU at 384 kHz with two satellites
 - [ ] E16 bench (G1, G3, G6, G7, G9, G11, G12; S6, 29 Nov 2026): run the list in `docs/epics/E16.md` Bench checks on a signed sandboxed Release build, including no sample-rate conversion added by a system or preset switch on a running engine at the eight rates, the Playback System picker in the 300 pt remote, and the listener's idle CPU under 0.1 percent
 - [ ] Run the remaining bench checks at every rate from 44.1 to 384 kHz
 - [ ] E12 S16 and S18 bench (owner, 16 Nov 2026): a 2.1 profile migrated from the older crossover cards sounds the same and one trim is nudged by ear (S16); measure once on the reference room, then align and correct from that one measurement (S18); open the Export menu, the Speaker tuning pages (capture on Measure, apply on Calibrate > Alignment) and the lab tabs in the running app and check wording and screen fit (E12 G130, G133)
