@@ -592,9 +592,7 @@ final class CoreAudioNChannelTransportSession {
             ) {
             case .success(let host):
                 unifiedGraphHost = host
-                if !routePlan.usesMultiplePhysicalDevices {  // E17 S4 (G20): a multi-device route maps lanes to other devices
-                    OutputDitherFollower.attach(to: host, device: selectedOutput, laneCount: Int(host.outputChannels))
-                }
+                OutputDitherFollower.attach(to: host, routePlan: routePlan, selectedOutput: selectedOutput)  // E17 S6 (G20)
                 hostedAnc = configuration.ancActuators?.hostFed == true ? configuration.ancActuators : nil
                 hostedConfiguration = hostedAnc == nil ? nil : configuration
                 mimoStage = configuration.mimo
@@ -754,9 +752,7 @@ final class CoreAudioNChannelTransportSession {
             ) {
             case .success(let host):
                 unifiedGraphHost = host
-                if !routePlan.usesMultiplePhysicalDevices {  // E17 S4 (G20): a multi-device route maps lanes to other devices
-                    OutputDitherFollower.attach(to: host, device: selectedOutput, laneCount: Int(host.outputChannels))
-                }
+                OutputDitherFollower.attach(to: host, routePlan: routePlan, selectedOutput: selectedOutput)  // E17 S6 (G20)
                 hostedAnc = configuration.ancActuators?.hostFed == true ? configuration.ancActuators : nil
                 hostedConfiguration = hostedAnc == nil ? nil : configuration
                 mimoStage = configuration.mimo
