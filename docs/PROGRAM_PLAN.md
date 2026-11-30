@@ -704,7 +704,7 @@ graduated in S7. Slices S1–S7 (app) and X1–X3 (driver repository) are listed
 
 ### E37 Multi-DAC clock sync (owner, 30 Nov 2026)
 
-Plan: `docs/epics/E37.md`. A playback system spread over more than one DAC stays sample-locked through Notch Sixty's
+Plan: `docs/epics/E37.md` (owner approved 30 Nov 2026, Q1–Q5 decided as recommended). A playback system spread over more than one DAC stays sample-locked through Notch Sixty's
 own rate estimator and adaptive resampler instead of the HAL aggregate's drift compensation, with bit-exact bypass when
 the devices share a clock. This is the explicit SRC product decision `AGENTS.md` section 3 asks for (owner, 30 Nov
 2026). One flag `e37.clock-sync`, graduated in S6. Network audio, automatic clock setup and continuous offset tracking
