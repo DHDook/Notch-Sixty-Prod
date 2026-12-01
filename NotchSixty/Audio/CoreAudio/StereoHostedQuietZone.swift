@@ -134,6 +134,11 @@ final class StereoHostedQuietZone: QuietZoneRuntimeHost, @unchecked Sendable {
         feed?.disarmFeedForward()
     }
 
+    @discardableResult
+    func setFeedForwardLivePaused(_ paused: Bool) -> Bool {
+        feed?.setFeedForwardPaused(paused) ?? false
+    }
+
     func markFeedForwardLiveReferenceLost() {
         disarmFeedForwardLive()
     }

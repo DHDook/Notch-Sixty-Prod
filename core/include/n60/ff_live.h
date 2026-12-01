@@ -156,6 +156,13 @@ uint32_t N60FeedForwardLiveArm(N60FeedForwardLive * N60_FFL_NONNULL live, double
                                double requiredSeconds);
 void N60FeedForwardLiveDisarm(N60FeedForwardLive * N60_FFL_NONNULL live);
 
+/* Any thread (E12 G102, compare). Pause fades the output to zero over 0.25 s while the filter stays Armed and the echo
+   stage keeps cleaning; releasing it holds zero for 1 s of observation (a fault still trips) and then ramps in over
+   armRampSeconds as after Arm. A pause only lowers output: it never arms and never shortens a ramp. It is not cleared
+   by Disarm, a trip or Reset, so a re-arm during a held compare stays silent (a pause while Idle also delays the next arm by the 1 s hold). A model change waits while Armed, even when paused. Allocation: none. Sync: one atomic. */
+void N60FeedForwardLiveSetPaused(N60FeedForwardLive * N60_FFL_NONNULL live, bool paused);
+bool N60FeedForwardLiveIsPaused(const N60FeedForwardLive * N60_FFL_NONNULL live);
+
 /* Any thread. The reference stream dropped or restarted: fade to silence and trip. */
 void N60FeedForwardLiveMarkReferenceLost(N60FeedForwardLive * N60_FFL_NONNULL live);
 

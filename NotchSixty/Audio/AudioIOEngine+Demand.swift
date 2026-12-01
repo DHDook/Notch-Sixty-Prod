@@ -146,6 +146,9 @@ extension AudioIOEngine {
 
     func disarmFeedForwardLive() { quietZoneHost?.disarmFeedForwardLive() }
 
+    @discardableResult
+    func setFeedForwardLivePaused(_ paused: Bool) -> Bool { quietZoneHost?.setFeedForwardLivePaused(paused) ?? false }
+
     func markFeedForwardLiveReferenceLost() { quietZoneHost?.markFeedForwardLiveReferenceLost() }
 
     func feedForwardLiveStatus() -> N60FeedForwardLiveFeedStatus? {
