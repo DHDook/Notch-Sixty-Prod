@@ -546,12 +546,17 @@ final class WideSessionAnalysisTests: XCTestCase {
         }
     }
 
+    /// Debug budget from CI evidence: the scaled Debug figure on shared runners has been 80 to 125 s per audio second (meters
+    /// alone 79 to 93 s), so 300 s gives about 2.5x headroom and still fails an order-of-magnitude regression such as a
+    /// per-sample allocation. The tight 3 s budget applies in Release, which the macos-full workflow runs.
     /// Debug is about 25 times slower than Release on the true-peak meters (the Debug figure is 52 s, Release is the figure
     /// recorded in the epic's G71 entry); the bound only catches a per-sample or per-tick allocation or an O(n^2).
     #if DEBUG
-    static let costBudgetSeconds = 120.0
+    static let costBudgetSeconds = 300.0
+    static let measuredFractionDivisor = 4
     #else
     static let costBudgetSeconds = 3.0
+    static let measuredFractionDivisor = 1
     #endif
 
     private func wideFeedCost(_ d: (spectrum: Bool, stereo: Bool, meters: Bool, rta: Bool, bits: Bool)) -> Double {
@@ -563,7 +568,9 @@ final class WideSessionAnalysisTests: XCTestCase {
                        bits: d.bits, view: .standard, pair: .standard)
         var data = [Float](repeating: 0, count: block * channels)
         for f in 0..<block { for c in 0..<channels { data[f * channels + c] = Float(0.3 * sin(Double(f * (c + 1)) * 0.01)) } }
-        let blocks = Int(rate) / block
+        // Debug measures a quarter of a second of audio and scales to one second: the Debug figure sat at 80 to 104 s on shared
+        // runners against a 120 s budget (G71 meters alone are about 93 s), so a full second was a coin flip on a slow runner.
+        let blocks = Int(rate) / block / Self.measuredFractionDivisor
         let pollEvery = Int(rate / 20) / block
         let elapsed = ContinuousClock().measure {
             for i in 0..<blocks {
@@ -571,6 +578,7 @@ final class WideSessionAnalysisTests: XCTestCase {
                 if i % pollEvery == 0 { _ = feed.spectrum(); _ = feed.stereoReadout(); _ = feed.rtaLevels() }
             }
         }
-        return Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) * 1e-18
+        let measured = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) * 1e-18
+        return measured * Double(Self.measuredFractionDivisor)
     }
 }
