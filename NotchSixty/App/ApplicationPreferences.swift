@@ -736,7 +736,8 @@ final class ApplicationPreferences: ObservableObject {
                 try? JSONDecoder().decode([String: HotkeyBinding].self, from: $0)
             },
             localAPIEnabled: defaults.bool(forKey: PreferenceKeys.Automation.localAPIEnabled),
-            localAPILANEnabled: defaults.bool(forKey: PreferenceKeys.Automation.localAPILANEnabled)
+            localAPILANEnabled: defaults.bool(forKey: PreferenceKeys.Automation.localAPILANEnabled),
+            interfaceMode: defaults.string(forKey: PreferenceKeys.Application.interfaceMode)
         )
     }
 
@@ -791,6 +792,9 @@ final class ApplicationPreferences: ObservableObject {
         }
         if let api = snapshot.localAPIEnabled { defaults.set(api, forKey: PreferenceKeys.Automation.localAPIEnabled) }
         if let lan = snapshot.localAPILANEnabled { defaults.set(lan, forKey: PreferenceKeys.Automation.localAPILANEnabled) }
+        if let mode = snapshot.interfaceMode, InterfaceMode(rawValue: mode) != nil {
+            defaults.set(mode, forKey: PreferenceKeys.Application.interfaceMode)
+        }
         NotificationCenter.default.post(name: .automationPreferencesDidChange, object: nil)
     }
 

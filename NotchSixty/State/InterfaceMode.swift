@@ -4,11 +4,13 @@ import SwiftUI
 extension FeatureFlag {
     /// E12 S8: simple and expert modes. Simple shows the Dashboard, guided setup (System) and Headphones; expert
     /// shows every page and the expert controls. Swift only; the engine never reads it. Off: every page and control
-    /// shows, as today (the mode is always expert). Not graduated yet (see the E12 ledger).
+    /// shows, as today (the mode is always expert). Graduated in E12 S31b (available; a stored mode of "simple" or
+    /// none means simple); removed in the flag-cleanup phase.
     static let simpleExpertModes = FeatureFlag(
         id: "e12.simple-expert-modes",
         title: "Simple and expert modes",
-        epic: "E12"
+        epic: "E12",
+        graduated: true
     )
 }
 
