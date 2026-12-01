@@ -10,6 +10,11 @@ final class FeedForwardLiveArmingTests: XCTestCase {
         var disarmCalls = 0
         var kernel: FeedForwardLiveKernelFacts? = FeedForwardLiveKernelFacts(state: .idle, gain: 0)
         var lastGate: FeedForwardLiveArmGate.Inputs?
+        var pauseCalls: [Bool] = []
+        func setFeedForwardLivePaused(_ paused: Bool) -> Bool {
+            pauseCalls.append(paused)
+            return true
+        }
         func armFeedForwardLive(gate: FeedForwardLiveArmGate.Inputs) -> UInt32? {
             armCalls += 1
             lastGate = gate
@@ -95,6 +100,50 @@ final class FeedForwardLiveArmingTests: XCTestCase {
         engine.kernel = .init(state: .armed, gain: 1)
         c.poll(quietZone: facts())
         XCTAssertEqual(c.phase, .live)
+    }
+
+    /// E12 G102: compare pauses the live output without turning it off, and only ever lowers it.
+    func testComparePausesAndResumesWithoutChangingThePhase() {
+        let (c, engine) = make()
+        XCTAssertTrue(c.request(quietZone: facts()))
+        engine.kernel = .init(state: .armed, gain: 1)
+        c.poll(quietZone: facts())
+        XCTAssertEqual(c.phase, .live)
+        c.setComparePaused(true)
+        XCTAssertEqual(engine.pauseCalls, [true])
+        XCTAssertTrue(c.comparePaused)
+        engine.kernel = .init(state: .armed, gain: 0)
+        c.poll(quietZone: facts())
+        XCTAssertEqual(c.phase, .live, "a paused filter stays on")
+        XCTAssertEqual(engine.disarmCalls, 0)
+        c.setComparePaused(false)
+        XCTAssertEqual(engine.pauseCalls, [true, false])
+        XCTAssertFalse(c.comparePaused)
+    }
+
+    func testCompareDoesNothingWhileFeedForwardIsOffAndNeverArms() {
+        let (c, engine) = make()
+        c.setComparePaused(true)
+        XCTAssertTrue(engine.pauseCalls.isEmpty, "nothing to pause while off")
+        c.setComparePaused(false)
+        XCTAssertEqual(engine.pauseCalls, [false], "a release is always passed on")
+        XCTAssertEqual(engine.armCalls, 0)
+        XCTAssertTrue(c.isRequested == false)
+    }
+
+    @MainActor
+    func testQuietZoneCompareWhileFeedForwardIsOnIsNoLongerRefusedForIt() {
+        let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: []))
+        let quietZone = ProductController(audioEngine: engine).activeQuietZone
+        let (c, fake) = make()
+        XCTAssertTrue(c.request(quietZone: facts()))
+        quietZone.attachFeedForwardArming(c)
+        // Disarmed Quiet Zone still refuses with its own reason; there is no Feed-forward reason any more.
+        XCTAssertEqual(quietZone.compareUnavailableReason, "Turn Quiet Zone on to compare.")
+        quietZone.setCompareHeld(true)
+        XCTAssertTrue(fake.pauseCalls.isEmpty, "a refused compare pauses nothing")
+        quietZone.setCompareHeld(false)
+        XCTAssertEqual(fake.pauseCalls, [false])
     }
 
     func testEveryChangeReturnsToOffAndStaysOff() {

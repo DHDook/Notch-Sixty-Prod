@@ -356,9 +356,6 @@ struct ProductionActiveAcousticsWorkspace: View {
     }
 
     private var quietZoneCompareReason: String? {
-        if feedForwardArming?.isRequested == true {
-            return "Turn off Feed-forward to compare."
-        }
         return quietZone.compareUnavailableReason
     }
 
