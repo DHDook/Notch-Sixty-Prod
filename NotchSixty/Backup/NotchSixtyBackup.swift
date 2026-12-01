@@ -23,6 +23,8 @@ struct NotchSixtyBackupPreferences: Codable, Equatable, Sendable {
     var hotkeys: [String: HotkeyBinding]? = nil
     var localAPIEnabled: Bool? = nil
     var localAPILANEnabled: Bool? = nil
+    /// E12 S31b (G108): "simple" or "expert". Optional so older backups decode; missing leaves the setting alone.
+    var interfaceMode: String? = nil
 
     func validate() throws {
         guard schemaVersion == Self.currentSchemaVersion,

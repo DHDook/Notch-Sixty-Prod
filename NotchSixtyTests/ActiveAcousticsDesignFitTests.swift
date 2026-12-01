@@ -44,6 +44,8 @@ final class ActiveAcousticsDesignFitTests: XCTestCase {
     }
 
     func testEverySettingsTabFitsWithTheDesignLanguageOn() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "the flags-off matrix forces graduated flags off")
         let suite = "e34s3b-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }

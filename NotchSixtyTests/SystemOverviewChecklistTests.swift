@@ -152,6 +152,8 @@ final class SystemOverviewChecklistTests: XCTestCase {
     }
 
     func testOverviewChecklistFitsAtBothReferenceSizes() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "the flags-off matrix forces graduated flags off, and off wins over a test override")
         flags.setEnabled(true, for: .systemPages)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("s15fit-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
