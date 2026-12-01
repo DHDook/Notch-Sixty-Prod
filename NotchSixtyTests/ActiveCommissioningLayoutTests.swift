@@ -40,6 +40,8 @@ final class ActiveCommissioningLayoutTests: XCTestCase {
     private func controlFrames(_ page: HostedPage) -> [CGRect] { page.controls.map { page.hosting.convert($0.view.bounds, from: $0.view) } }
 
     func testRoleCommissioningAndProtectionRowsFitBothScreenSizes() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "the flags-off matrix forces e8.active-commissioning off, and off wins over a test override; testFlagOffNeverHolds covers the off path")
         flags.setEnabled(true, for: .activeCommissioning)
         let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: [device()]))
         _ = try engine.refreshOutputDevices()
