@@ -518,6 +518,12 @@ void N60AncLaneFeedFeedForwardDisarm(N60AncLaneFeed *feed) {
     if (feed->ff != nullptr) N60FeedForwardLiveDisarm(feed->ff);
 }
 
+bool N60AncLaneFeedFeedForwardSetPaused(N60AncLaneFeed *feed, bool paused) {
+    if (feed->ff == nullptr) return false;
+    N60FeedForwardLiveSetPaused(feed->ff, paused);
+    return true;
+}
+
 bool N60AncLaneFeedSetFeedForwardEcho(N60AncLaneFeed *feed, const N60FeedForwardLiveEcho *echo) {
     return feed->ff != nullptr && N60FeedForwardLiveSetEcho(feed->ff, echo);
 }
