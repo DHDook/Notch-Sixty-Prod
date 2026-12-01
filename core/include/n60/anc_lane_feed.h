@@ -191,6 +191,8 @@ bool N60AncLaneFeedSetFeedForwardWeights(N60AncLaneFeed * N60_ALF_NONNULL feed, 
 uint32_t N60AncLaneFeedFeedForwardArm(N60AncLaneFeed * N60_ALF_NONNULL feed, double leadSeconds,
                                       double requiredSeconds);
 void N60AncLaneFeedFeedForwardDisarm(N60AncLaneFeed * N60_ALF_NONNULL feed);
+/* Any thread (E12 G102). The compare pause of N60FeedForwardLiveSetPaused; false when no filter is attached. */
+bool N60AncLaneFeedFeedForwardSetPaused(N60AncLaneFeed * N60_ALF_NONNULL feed, bool paused);
 bool N60AncLaneFeedSetFeedForwardEcho(N60AncLaneFeed * N60_ALF_NONNULL feed,
                                       const N60FeedForwardLiveEcho * N60_ALF_NULLABLE echo);
 bool N60AncLaneFeedSetFeedForwardEchoTiming(N60AncLaneFeed * N60_ALF_NONNULL feed, uint32_t baseLagFrames);

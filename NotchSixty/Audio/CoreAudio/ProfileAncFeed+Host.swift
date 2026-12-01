@@ -59,6 +59,9 @@ extension ProfileAncFeed {
 
     func disarmFeedForward() { N60AncLaneFeedFeedForwardDisarm(pointer) }
 
+    /// E12 G102: the compare pause. Only ever lowers the live output; never arms.
+    func setFeedForwardPaused(_ paused: Bool) -> Bool { N60AncLaneFeedFeedForwardSetPaused(pointer, paused) }
+
     func feedForwardStatus() -> N60FeedForwardLiveFeedStatus {
         var status = N60FeedForwardLiveFeedStatus()
         status.attached = true

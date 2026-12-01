@@ -134,8 +134,11 @@ final class ActiveQuietZoneController: ObservableObject {
         if held {
             guard compareUnavailableReason == nil else { return }
             compareHeld = true
+            // E12 G102: the live feed-forward output has its own pause; it fades out and observes before returning.
+            feedForwardArming?.setComparePaused(true)
         } else {
             compareHeld = false
+            feedForwardArming?.setComparePaused(false)
         }
     }
     /// E4 S18b (`e4.adaptive-tonal-live`): the adaptive tonal canceller's control plane. Nil with
@@ -1145,6 +1148,7 @@ final class ActiveQuietZoneController: ObservableObject {
             : "Quiet Zone turned off: \(SafetyFlightRecorder.explanation(for: reason))")
         compareHeld = false
         comparePaused = false
+        feedForwardArming?.setComparePaused(false)
         adaptiveLive?.reset()
         earnedCap?.noteDisarm(reason)
         engine.earnedCapInitialLinear = 0
@@ -1227,6 +1231,7 @@ final class ActiveQuietZoneController: ObservableObject {
     func stop(fadeMilliseconds: Double? = nil) {
         compareHeld = false
         comparePaused = false
+        feedForwardArming?.setComparePaused(false)
         overnightPower?.release()
         // E4 S25: feed-forward live output never outlives the Quiet Zone session.
         feedForwardArming?.quietZoneStopped()

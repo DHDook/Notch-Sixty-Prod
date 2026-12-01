@@ -79,7 +79,7 @@ enum AcousticsResultModel {
     }
 }
 
-/// The last few results per tab, newest last. In memory; a result equal to the previous one is not repeated.
+/// The last few results per tab, newest last. Kept across launches by `AcousticsResultHistoryStore` (G103); a result equal to the previous one is not repeated.
 struct AcousticsResultHistory: Equatable, Sendable {
     struct Entry: Equatable, Identifiable, Sendable {
         let id = UUID()
@@ -90,6 +90,17 @@ struct AcousticsResultHistory: Equatable, Sendable {
 
     static let capacityPerTab = 5
     private(set) var entries: [Entry] = []
+
+    init(entries: [Entry] = []) {
+        self.entries = entries
+        for tab in ActiveAcousticsTab.allCases {
+            let mine = entries.filter { $0.tab == tab }
+            if mine.count > Self.capacityPerTab {
+                let drop = Set(mine.dropLast(Self.capacityPerTab).map(\.id))
+                self.entries.removeAll { drop.contains($0.id) }
+            }
+        }
+    }
 
     func entries(for tab: ActiveAcousticsTab) -> [Entry] { entries.filter { $0.tab == tab } }
 
@@ -103,14 +114,68 @@ struct AcousticsResultHistory: Equatable, Sendable {
     }
 }
 
+/// E12 S22 (G103): the result history as one JSON record in `UserDefaults` (sandbox-safe, like the other preferences).
+/// Plain sentences and times only; nothing here arms anything. Erased with the measured data (Settings, Data).
+struct AcousticsResultHistoryStore {
+    private struct Record: Codable {
+        var version = 1
+        var entries: [Item]
+    }
+    private struct Item: Codable {
+        var tab: String
+        var text: String
+        var isEstimate: Bool
+        var time: Date
+    }
+
+    private let defaults: UserDefaults
+    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    func load() -> AcousticsResultHistory {
+        guard let data = defaults.data(forKey: PreferenceKeys.acousticsResultHistory),
+              let record = try? JSONDecoder().decode(Record.self, from: data), record.version == 1 else {
+            return AcousticsResultHistory()
+        }
+        let entries = record.entries.compactMap { item -> AcousticsResultHistory.Entry? in
+            guard let tab = ActiveAcousticsTab(rawValue: item.tab), !item.text.isEmpty else { return nil }
+            return AcousticsResultHistory.Entry(
+                tab: tab, line: AcousticsResultLine(text: item.text, isEstimate: item.isEstimate), time: item.time)
+        }
+        return AcousticsResultHistory(entries: entries)
+    }
+
+    func save(_ history: AcousticsResultHistory) {
+        if history.entries.isEmpty {
+            defaults.removeObject(forKey: PreferenceKeys.acousticsResultHistory)
+            return
+        }
+        let items = history.entries.map {
+            Item(tab: $0.tab.rawValue, text: $0.line.text, isEstimate: $0.line.isEstimate, time: $0.time)
+        }
+        if let data = try? JSONEncoder().encode(Record(entries: items)) {
+            defaults.set(data, forKey: PreferenceKeys.acousticsResultHistory)
+        }
+    }
+}
+
 @MainActor
 final class AcousticsResultsStore: ObservableObject {
-    @Published private(set) var history = AcousticsResultHistory()
+    @Published private(set) var history: AcousticsResultHistory
+    private let store: AcousticsResultHistoryStore?
+
+    /// `store` nil keeps the history in memory only (tests).
+    init(store: AcousticsResultHistoryStore? = nil) {
+        self.store = store
+        history = store?.load() ?? AcousticsResultHistory()
+    }
 
     func record(_ lines: [AcousticsResultLine], tab: ActiveAcousticsTab, now: Date = Date()) {
         var next = history
         for line in lines { next.record(line, tab: tab, at: now) }
-        if next != history { history = next }
+        if next != history {
+            history = next
+            store?.save(next)
+        }
     }
 }
 
