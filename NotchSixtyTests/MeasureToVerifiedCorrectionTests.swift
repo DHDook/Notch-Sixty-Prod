@@ -132,3 +132,32 @@ final class MeasureToVerifiedCorrectionTests: XCTestCase {
         XCTAssertEqual(graph.curves[1].levelsDB, [1, 0, -1, 0])
     }
 }
+
+/// E12 S18 part 5: `e12.system-pages` is graduated (default on, available, never armed); the flags-off path stays
+/// reachable through the launch argument and a debug override.
+@MainActor
+final class SystemPagesGraduationTests: XCTestCase {
+    func testFlagIsGraduatedAndStaysRegistered() {
+        XCTAssertTrue(FeatureFlag.systemPages.graduated)
+        XCTAssertTrue(FeatureFlag.all.contains(FeatureFlag.systemPages))
+    }
+
+    func testReleaseDefaultsOnAndLaunchArgumentSwitchesItOff() throws {
+        let store = try XCTUnwrap(UserDefaults(suiteName: "sp-grad-\(UUID().uuidString)"))
+        let on = FeatureFlags(known: FeatureFlag.all, defaults: store, policy: .launchArgumentOnly, arguments: [], environment: [:])
+        XCTAssertTrue(on.isEnabled(.systemPages))
+        let off = FeatureFlags(known: FeatureFlag.all, defaults: store, policy: .launchArgumentOnly,
+                               arguments: ["-NotchSixtyFeatures", "-e12.system-pages"], environment: [:])
+        XCTAssertFalse(off.isEnabled(.systemPages))
+    }
+
+    func testFlagsOffPathStaysReachableThroughOverride() {
+        let flags = FeatureFlags()
+        flags.resetOverrides()
+        defer { flags.resetOverrides() }
+        flags.setEnabled(false, for: .systemPages)
+        XCTAssertFalse(flags.isEnabled(.systemPages))
+        flags.setEnabled(true, for: .systemPages)
+        XCTAssertTrue(flags.isEnabled(.systemPages))
+    }
+}

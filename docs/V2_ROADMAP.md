@@ -293,6 +293,13 @@ Set the DAC's nominal rate to match the source, for apps that announce their rat
 
 The process tap sees only the mixed audio at the device rate, so a true match-the-file switcher can only follow apps that already switch the device, or a user rule. It cannot read the file's own rate. Do not start before the owner says so.
 
+### V2-26 Multi-DAC clocking, advanced (owner, 30 Nov 2026; follows E37)
+
+- [ ] Network audio outputs locked over the network: AVB (built into macOS) and Dante or AES67, with PTP timing as the shared clock
+- [ ] Clock doctor, full: set a device's clock source from the app where the hardware allows it, instead of only showing the steps (E37 S3 is read only); needs an owner ruling under `AGENTS.md` section 3, since it changes the selected device's settings
+- [ ] Continuous offset tracking: re-check the fixed delay between devices during playback, with no re-measure; pairs with V2-20 Second zone
+- Not this: sample-locking satellite DACs, shared-clock bypass, offset measurement and routing guidance, which are v1 in E37
+
 ## v3: other platforms (owner, 17 Nov 2026)
 
 Status: not started; after v2. Each edition is sold separately and runs the E21 portable core
