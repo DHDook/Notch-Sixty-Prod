@@ -205,6 +205,8 @@ final class SettingsDataManagementTests: XCTestCase {
 
     /// Settings change -> saved backup file -> restore defaults -> restore from that file: the changed setting returns.
     func testSettingsWindowFlowFromChangedSettingToRestoredBackup() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "the flags-off matrix forces graduated flags off")
         let r = rig()
         r.preferences.volumePopupPosition = .topRight
         defaults.set(true, forKey: PreferenceKeys.Application.resumeProcessingOnOpen)
@@ -222,6 +224,8 @@ final class SettingsDataManagementTests: XCTestCase {
     // MARK: G99 layout
 
     func testEveryTabFitsTheMinimumAndTheTwoCheckedWindowWidths() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "the flags-off matrix forces graduated flags off")
         let engine = AudioIOEngine()
         let product = ProductController(audioEngine: engine)
         let flags = FeatureFlags(

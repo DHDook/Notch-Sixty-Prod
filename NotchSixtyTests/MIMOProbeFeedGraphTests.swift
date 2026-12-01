@@ -253,6 +253,8 @@ final class MIMOProbeFeedGraphTests: XCTestCase {
     }
 
     func testTheEngineReportsEverySourceAddressableAndHostsTheFeedAtEveryRate() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "the flags-off matrix forces e19.mimo-treatment off (no stage attaches), and off wins over a test override")
         for rate in rates {
             let (engine, session) = try makeEngine(rate: rate)
             defer { engine.removeTestingNChannelSession() }
@@ -344,6 +346,8 @@ final class MIMOProbeFeedGraphTests: XCTestCase {
     /// input, recorded in a synthetic room with an unknown offset and 100 ppm drift) matches that source's own plant within 0.1 dB
     /// per third octave from 25 to 160 Hz. Mains and the sub are measured the same way.
     func testEachSourcesControlCaptureMatchesItsPlantThroughTheRealGraphAtEveryRate() async throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "the flags-off matrix forces e19.mimo-treatment off (no stage attaches), and off wins over a test override")
         for rate in rates {
             let (engine, session) = try makeEngine(rate: rate)
             defer { engine.removeTestingNChannelSession() }
@@ -453,6 +457,8 @@ final class MIMOProbeFeedGraphTests: XCTestCase {
     /// G62 and G59: the routed engine reports each speaker as one addressable source, hosts the feed, and a routed solo plays only
     /// that speaker's ways; the two ways of the soloed speaker differ by the offline crossover's own magnitude ratio per third octave.
     func testTheRoutedEngineProbesEachSpeakerAndTheWaysFollowTheOfflineCrossoverAtEveryRate() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "the flags-off matrix forces e19.mimo-treatment off (no stage attaches), and off wins over a test override")
         for rate in rates {
             let (engine, session) = try makeRoutedEngine(rate: rate)
             defer { engine.removeTestingNChannelSession() }
@@ -491,6 +497,8 @@ final class MIMOProbeFeedGraphTests: XCTestCase {
     /// G60: on an armed engine (a permit through every gate and the user's Arm), a cue and a solo are posts: the arm survives
     /// every one, the stage word stays armed, and only the feed's own removal (a rebuild) disarms.
     func testAnArmedStageSurvivesCuesThroughThePermitGatesOnTheEngineAtEveryRate() async throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "the flags-off matrix forces e19.mimo-treatment off (no stage attaches), and off wins over a test override")
         for rate in rates {
             for routed in [false, true] {
                 let (engine, session) = routed ? try makeRoutedEngine(rate: rate) : try makeEngine(rate: rate)

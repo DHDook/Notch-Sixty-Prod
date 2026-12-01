@@ -44,9 +44,9 @@ final class E17ShipTests: XCTestCase {
         let host = try UnifiedGraphHost(spec: spec)
         defer { host.release() }
         let follower = OutputDitherFollower.attach(
-            to: host, device: device(), laneCount: lanes, enabled: FeatureFlags.isEnabledProcessWide(.autoDither),
+            to: host, device: device(), laneCount: lanes, enabled: true,
             reader: { _ in [self.sixteenBit(channels: lanes)] })
-        XCTAssertNotNil(follower, "graduated flag attaches the follower")
+        XCTAssertNotNil(follower, "an enabled follower attaches (flag state is the caller's; pinned on here)")
         let model = FilterExportModel(snapshot: (host.currentSpec, lanes), staticContext: context)
         XCTAssertNil(model.unavailableReason)
         XCTAssertTrue(model.canExport)
@@ -92,7 +92,7 @@ final class E17ShipTests: XCTestCase {
         defer { host.release() }
         XCTAssertFalse(host.spec.stages.contains { $0.kind == N60_STAGE_DITHER.rawValue })
         let follower = OutputDitherFollower.attach(
-            to: host, device: device(), laneCount: 2, enabled: FeatureFlags.isEnabledProcessWide(.autoDither),
+            to: host, device: device(), laneCount: 2, enabled: true,
             reader: { _ in [self.sixteenBit(channels: 2)] })
         XCTAssertNotNil(follower)
         XCTAssertTrue(host.spec.stages.contains { $0.kind == N60_STAGE_DITHER.rawValue }, "published spec has DITHER")
