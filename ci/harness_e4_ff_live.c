@@ -411,6 +411,114 @@ static void block_independence(double fs) {
     free(x); free(o1); free(o2); free(junk);
 }
 
+/* E12 G102: the compare pause. Runs the filter for `seconds`, returns the final gain; tracks the monotone direction
+   of the gain per block, the largest output step and the output peak. */
+typedef struct { float gain, minGain, maxGain, maxStep, peak; bool rose, fell; } PauseRun;
+
+static float g_pauseLast;   /* last left sample, carried across runs so the first step of a run is real */
+
+static PauseRun pause_run(N60FeedForwardLive *live, double fs, double seconds, uint64_t *n0) {
+    const uint32_t block = 480;
+    float x[480], yl[480], yr[480];
+    PauseRun r = {0, 2, -1, 0, 0, false, false};
+    float previous = N60FeedForwardLiveGetStatus(live).gain;
+    float last = g_pauseLast;
+    const uint64_t end = *n0 + (uint64_t)(seconds * fs);
+    while (*n0 < end) {
+        for (uint32_t i = 0; i < block; ++i) x[i] = (float)reference_at(*n0 + i, fs);
+        N60FeedForwardLiveProcess(live, x, yl, yr, block);
+        *n0 += block;
+        for (uint32_t i = 0; i < block; ++i) {
+            r.maxStep = fmaxf(r.maxStep, fabsf(yl[i] - last));
+            last = yl[i];
+            r.peak = fmaxf(r.peak, fabsf(yl[i]));
+        }
+        const float g = N60FeedForwardLiveGetStatus(live).gain;
+        if (g > previous + 1e-6f) r.rose = true;
+        if (g < previous - 1e-6f) r.fell = true;
+        previous = g;
+        g_pauseLast = last;
+        r.gain = g;
+        r.minGain = fminf(r.minGain, g);
+        r.maxGain = fmaxf(r.maxGain, g);
+    }
+    return r;
+}
+
+static void compare_pause(double fs) {
+    float w[512];
+    const uint32_t count = fractional_delay(w, 20.4, 6, -1.0);
+    N60FeedForwardLiveConfig config = {fs, MAX_BLOCK, 0, 0, 1.0, 0.5};
+    N60FeedForwardLive *live = N60FeedForwardLiveCreate(&config);
+    CHECK(live != NULL, "create pause config");
+    if (!live) return;
+    N60FeedForwardLiveSetWeights(live, w, w, count);
+    CHECK(N60FeedForwardLiveArm(live, 0.02, 0.01) == N60FeedForwardLiveArmOK, "arm");
+    uint64_t n = 0;
+    g_pauseLast = 0;
+    PauseRun steady = pause_run(live, fs, 1.2, &n);
+    CHECK(steady.gain > 0.99f, "armed to full gain (%g) at %g Hz", steady.gain, fs);
+    steady = pause_run(live, fs, 0.2, &n);
+    CHECK(steady.maxStep > 0.0f, "steady output has signal");
+
+    /* Pause: halfway down at 0.125 s, silent after 0.25 s, still Armed, no step larger than the programme's own. */
+    CHECK(!N60FeedForwardLiveIsPaused(live), "not paused yet");
+    N60FeedForwardLiveSetPaused(live, true);
+    CHECK(N60FeedForwardLiveIsPaused(live), "paused");
+    PauseRun down = pause_run(live, fs, 0.125, &n);
+    CHECK(fabsf(down.gain - 0.5f) < 0.06f, "half way down (%g) at %g Hz", down.gain, fs);
+    CHECK(!down.rose, "pause never raises output");
+    CHECK(down.maxStep <= steady.maxStep * 1.1f, "pause step %g vs programme %g at %g Hz", down.maxStep, steady.maxStep, fs);
+    down = pause_run(live, fs, 0.2, &n);
+    CHECK(down.gain == 0.0f, "silent after the fade (%g)", down.gain);
+    CHECK(N60FeedForwardLiveGetStatus(live).state == N60FeedForwardLiveArmed, "stays armed while paused");
+    PauseRun held = pause_run(live, fs, 2.0, &n);
+    CHECK(held.peak == 0.0f && held.maxGain == 0.0f, "stays silent for as long as it is held");
+
+    /* Release: observation holds zero for about 1 s, then ramps up over 0.5 s, no step. */
+    N60FeedForwardLiveSetPaused(live, false);
+    PauseRun observe = pause_run(live, fs, 0.9, &n);
+    CHECK(observe.maxGain == 0.0f && observe.peak == 0.0f, "observes before ramping back in (%g)", observe.maxGain);
+    PauseRun up = pause_run(live, fs, 0.3, &n);
+    CHECK(up.gain > 0.0f && up.gain < 0.9f, "ramping back in (%g) at %g Hz", up.gain, fs);
+    CHECK(!up.fell, "return ramp is monotone");
+    CHECK(up.maxStep <= steady.maxStep * 1.1f, "return step %g vs programme %g", up.maxStep, steady.maxStep);
+    up = pause_run(live, fs, 0.6, &n);
+    CHECK(up.gain > 0.99f, "back at full gain (%g) at %g Hz", up.gain, fs);
+
+    /* Release in the middle of the fade-out: the output keeps falling, then observes. */
+    N60FeedForwardLiveSetPaused(live, true);
+    pause_run(live, fs, 0.06, &n);
+    N60FeedForwardLiveSetPaused(live, false);
+    PauseRun mid = pause_run(live, fs, 0.9, &n);
+    CHECK(!mid.rose, "no rise while observing after a mid-fade release");
+    mid = pause_run(live, fs, 1.0, &n);
+    CHECK(mid.gain > 0.99f, "returns after a mid-fade release (%g)", mid.gain);
+
+    /* Loss while paused: a lost reference trips, a release does not re-arm, and a re-arm during a held compare is silent. */
+    N60FeedForwardLiveSetPaused(live, true);
+    pause_run(live, fs, 0.4, &n);
+    N60FeedForwardLiveMarkReferenceLost(live);
+    pause_run(live, fs, 0.1, &n);
+    CHECK(N60FeedForwardLiveGetStatus(live).state == N60FeedForwardLiveTripped, "tripped while paused");
+    N60FeedForwardLiveSetPaused(live, false);
+    PauseRun lost = pause_run(live, fs, 1.5, &n);
+    CHECK(lost.peak == 0.0f, "releasing the pause does not revive a tripped filter");
+    N60FeedForwardLiveReset(live);
+    N60FeedForwardLiveSetPaused(live, true);
+    CHECK(N60FeedForwardLiveIsPaused(live), "pause survives Reset");
+    CHECK(N60FeedForwardLiveArm(live, 0.02, 0.01) == N60FeedForwardLiveArmOK, "re-arm");
+    PauseRun silent = pause_run(live, fs, 1.0, &n);
+    CHECK(silent.peak == 0.0f && silent.maxGain == 0.0f, "re-arm while held stays silent");
+    N60FeedForwardLiveDisarm(live);
+    pause_run(live, fs, 0.1, &n);
+    N60FeedForwardLiveSetPaused(live, false);
+    PauseRun idle = pause_run(live, fs, 2.0, &n);
+    CHECK(idle.peak == 0.0f, "resume after disarm does not arm");
+    CHECK(N60FeedForwardLiveGetStatus(live).state == N60FeedForwardLiveIdle, "idle after disarm");
+    N60FeedForwardLiveDestroy(live);
+}
+
 int main(void) {
     N60FeedForwardLiveConfig bad = {0, MAX_BLOCK, 0, 0, 1.0, 0};
     CHECK(!N60FeedForwardLiveConfigIsValid(&bad), "rate 0 rejected");
@@ -435,6 +543,7 @@ int main(void) {
         run_plant(fs, 5.2e-3 * (fs / factor_for(fs)), "tail");
         slow_fade_in(fs);
         gate_and_trips(fs);
+        compare_pause(fs);
         swap_and_clamp(fs);
         block_independence(fs);
     }

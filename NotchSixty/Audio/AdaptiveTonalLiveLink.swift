@@ -28,6 +28,9 @@ protocol QuietZoneRuntimeHost: AnyObject {
     func armFeedForwardLive(gate: FeedForwardLiveArmGate.Inputs) -> UInt32?
     func setFeedForwardLiveEcho(_ payload: FeedForwardLiveEchoPayload?, timingFrames: UInt32) -> Bool
     func disarmFeedForwardLive()
+    /// E12 G102: pause (true) or resume (false) the live feed-forward output for a Quiet Zone compare.
+    @discardableResult
+    func setFeedForwardLivePaused(_ paused: Bool) -> Bool
     func markFeedForwardLiveReferenceLost()
     func feedForwardLiveStatus() -> N60FeedForwardLiveFeedStatus?
     func pushFeedForwardLiveReference(startIndex: UInt64, samples: [Float]) -> UInt64?

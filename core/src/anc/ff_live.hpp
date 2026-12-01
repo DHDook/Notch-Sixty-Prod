@@ -28,6 +28,10 @@ public:
     bool setWeights(const float *left, const float *right, std::uint32_t count) noexcept;
     std::uint32_t arm(double leadSeconds, double requiredSeconds) noexcept;
     void disarm() noexcept { armRequested_.store(false, std::memory_order_release); }
+    // E12 G102 compare pause (any thread). Fades the output to zero without leaving Armed, and on release observes
+    // before ramping back in. It never raises output, never arms, and is not cleared by disarm, trip or reset.
+    void setPaused(bool paused) noexcept { pauseRequested_.store(paused, std::memory_order_release); }
+    bool paused() const noexcept { return pauseRequested_.load(std::memory_order_acquire); }
     void markReferenceLost() noexcept { referenceLost_.store(true, std::memory_order_release); }
     // E4 S22b3 echo stage. Control thread: SetEcho, SetEchoTiming. Audio thread: PushDrive, NoteGaps.
     bool setEcho(const N60FeedForwardLiveEcho *echo) noexcept { return echo_->setModel(echo); }
@@ -73,6 +77,8 @@ private:
     std::uint32_t fadeFrames_;
     std::uint32_t rampUp_;
     std::uint32_t rampDown_;
+    std::uint32_t pauseFrames_;
+    std::uint32_t observeFrames_;
     float peakLimit_;
     n60::NothrowArray<double> decimator_;      // unity DC gain
     n60::NothrowArray<double> interpolator_;   // DC gain D
@@ -89,6 +95,7 @@ private:
     TripleBuffer<Set> mailbox_;
     std::atomic<bool> armRequested_{false};
     std::atomic<bool> referenceLost_{false};
+    std::atomic<bool> pauseRequested_{false};
     std::atomic<bool> hasWeights_{false};
     std::atomic<std::uint32_t> publishedTail_{0};
 
@@ -105,6 +112,7 @@ private:
     std::uint32_t sinceOutput_ = 0;
     std::array<std::array<float, kHistory>, kChannels> outputs_{};
     float gain_ = 0;
+    std::uint32_t observeLeft_ = 0;   // frames still held at zero after a pause is released
     std::atomic<std::uint32_t> state_{N60FeedForwardLiveIdle};
     std::atomic<std::uint32_t> tripReason_{N60FeedForwardLiveTripNone};
     std::atomic<std::uint64_t> setsApplied_{0};

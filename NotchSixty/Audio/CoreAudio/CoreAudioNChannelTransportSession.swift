@@ -1611,6 +1611,9 @@ extension CoreAudioNChannelTransportSession: QuietZoneRuntimeHost {
 
     func disarmFeedForwardLive() { ancFeed?.disarmFeedForward() }
 
+    @discardableResult
+    func setFeedForwardLivePaused(_ paused: Bool) -> Bool { ancFeed?.setFeedForwardPaused(paused) ?? false }
+
     /// The feed has no separate reference-lost latch: losing the reference disarms the feed-forward filter.
     func markFeedForwardLiveReferenceLost() { disarmFeedForwardLive() }
 

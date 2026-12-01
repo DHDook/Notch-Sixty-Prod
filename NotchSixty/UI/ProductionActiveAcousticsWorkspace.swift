@@ -355,13 +355,6 @@ struct ProductionActiveAcousticsWorkspace: View {
         quietZone.setCompareHeld(false)
     }
 
-    private var quietZoneCompareReason: String? {
-        if feedForwardArming?.isRequested == true {
-            return "Turn off Feed-forward to compare."
-        }
-        return quietZone.compareUnavailableReason
-    }
-
     @ViewBuilder private func resultCard(for tab: ActiveAcousticsTab) -> some View {
         switch tab {
         case .ambientAnalysis:
@@ -381,7 +374,7 @@ struct ProductionActiveAcousticsWorkspace: View {
                 history: results.history.entries(for: tab),
                 compare: .init(
                     isHeld: quietZone.compareHeld,
-                    unavailableReason: quietZoneCompareReason,
+                    unavailableReason: quietZone.compareUnavailableReason,
                     setHeld: { quietZone.setCompareHeld($0) }),
                 compareNote: nil)
         case .roomTreatment:
