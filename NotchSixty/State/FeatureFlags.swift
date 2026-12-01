@@ -348,11 +348,13 @@ extension FeatureFlag {
 
     /// E12 S10, S11, S29-S31: guided setup improvements. S10 adds the quick path (a step preset of the same flow);
     /// S11 and S29-S31 add the verdict, shell, graphs and level runs. Swift only; the engine never reads it. Off:
-    /// guided setup is as it is today. Graduates in E12 S31; removed in the flag-cleanup phase.
+    /// guided setup is as it is today. Graduated in E12 S31b (available, never armed; guided setup only runs
+    /// what the user starts); removed in the flag-cleanup phase.
     static let setupFlow = FeatureFlag(
         id: "e12.setup-flow",
         title: "Guided setup improvements",
-        epic: "E12"
+        epic: "E12",
+        graduated: true
     )
 
     /// E19 S12a to S12c: MIMO room treatment self-qualification (evidence check and the self-qualified permit basis, then

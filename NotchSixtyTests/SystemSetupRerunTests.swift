@@ -5,7 +5,7 @@ import XCTest
 
 /// E12 S31: the automatic level (decision 33; G62), the three shortcuts for a system that is already set up
 /// (decision 36; G67) and the hosted layout checks of the entry card, the sheet footer and the Measure rows
-/// (G85, G87; AGENTS.md section 13). `e12.setup-flow` is not graduated here (G88, G89, G86 stay open).
+/// (G85, G87; AGENTS.md section 13). `e12.setup-flow` is graduated (S31b).
 @MainActor
 final class SystemSetupRerunTests: XCTestCase {
     private static var rates: [Double] { SystemSetupEndToEndTests.rates }
