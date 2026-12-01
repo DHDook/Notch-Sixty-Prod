@@ -120,6 +120,7 @@ struct ProductionHardwareAcceptanceWorkspace: View {
             VStack(alignment: .leading, spacing: DesignSpacing.xl.pt) {
                 header
                 authorityBoundaryCard
+                ProductionClockDriftCard(engine: engine)
 
                 if let quietZone, FeatureFlags().isEnabled(.activeAcousticsPage), interfaceMode.isExpert {
                     ProductionFeedForwardReadinessCard(quietZone: quietZone)
