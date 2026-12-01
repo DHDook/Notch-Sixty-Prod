@@ -17,9 +17,17 @@ final class SettingsTabsTests: XCTestCase {
         defaults.removePersistentDomain(forName: suiteName)
     }
 
-    func testFlagIsRegisteredAndNotYetGraduated() {
+    /// E12 S25: graduated (E12 S25b). Available by default in release builds; a launch argument switches it off.
+    func testFlagIsRegisteredAndGraduated() throws {
         XCTAssertTrue(FeatureFlag.all.contains(.settingsPage))
-        XCTAssertFalse(FeatureFlag.settingsPage.resolvedDefault)
+        XCTAssertTrue(FeatureFlag.settingsPage.graduated)
+        XCTAssertTrue(FeatureFlag.settingsPage.resolvedDefault)
+        let on = FeatureFlags(known: FeatureFlag.all, defaults: defaults, policy: .launchArgumentOnly, arguments: [], environment: [:])
+        XCTAssertTrue(on.isEnabled(.settingsPage))
+        let off = FeatureFlags(
+            known: FeatureFlag.all, defaults: defaults, policy: .launchArgumentOnly,
+            arguments: ["-NotchSixtyFeatures", "-\(FeatureFlag.settingsPage.id)"], environment: [:])
+        XCTAssertFalse(off.isEnabled(.settingsPage))
     }
 
     func testFiveTabsInOrderWithTheirCards() {

@@ -3,11 +3,12 @@ import Foundation
 extension FeatureFlag {
     /// E12 S23-S25: the Settings window. S23 adds the five tabs, the About page, the hidden developer switch and the
     /// page-display reset. Swift only; the engine never reads it. Off: the Settings window is as it is today.
-    /// Graduates in E12 S25; removed in the flag-cleanup phase.
+    /// Graduated in E12 (default on, available); removed in the flag-cleanup phase.
     static let settingsPage = FeatureFlag(
         id: "e12.settings-page",
         title: "Settings window",
-        epic: "E12"
+        epic: "E12",
+        graduated: true
     )
 }
 

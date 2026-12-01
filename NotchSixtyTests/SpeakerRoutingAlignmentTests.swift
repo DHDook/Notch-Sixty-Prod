@@ -189,7 +189,7 @@ final class SpeakerRoutingAlignmentTests: XCTestCase {
 
     private func labSession(
         for way: RoutedWay, speakerID: UUID, rate: Double, arrival: Double, levelDB: Double, snr: Double = 50,
-        clipped: Bool = false, storedWay: RoutedWay? = nil
+        clipped: Bool = false, storedWay: RoutedWay? = nil, flipped: Bool = false
     ) throws -> SpeakerMeasurementLabSession {
         let mic = SpeakerOptimizerMicrophoneIdentity(deviceUID: "m", inputChannelIndex: 0, calibrationFingerprint: "c")
         let source: MultichannelCalibrationSource = .speaker(.frontLeft)
@@ -198,7 +198,7 @@ final class SpeakerRoutingAlignmentTests: XCTestCase {
             request: SpeakerMeasurementLabRequest(
                 mode: .driverNearField, target: .routedWay(way.id), geometry: SpeakerMeasurementLabGeometry(distanceMeters: 0.03)),
             excitationLevelDBFS: -30, driverCaptureSource: source)
-        let response = try measured(way, rate: rate, arrival: arrival, levelDB: levelDB).response
+        let response = try measured(way, rate: rate, arrival: arrival, levelDB: levelDB, flipped: flipped).response
         let provenance = SpeakerMeasurementLabRoutedWayCaptureProvenance(
             way: storedWay ?? way, speakerID: speakerID, physicalDestination: way.endpoint, passbandLowHz: 100,
             passbandHighHz: 18_000, inputPeakDBFS: -30, renderedPeakDBFS: -20, sourceFrameCount: 1_000, renderedFrameCount: 1_100)
@@ -244,6 +244,51 @@ final class SpeakerRoutingAlignmentTests: XCTestCase {
         if case .unusableCapture(_, let why)? = refusal(try sessions(clipped: true)) { XCTAssertTrue(why.contains("clipped")) } else { XCTFail("clipped") }
         if case .staleCapture? = refusal(try sessions(stale: true)) {} else { XCTFail("stale") }
         if case .notMeasured? = refusal([try sessions()[0]]) {} else { XCTFail("missing way") }
+    }
+
+    /// E12 S8 (G107): the walk from per-driver Lab captures to an installed crossover with delay and polarity set is one
+    /// Suggest and one Accept on the Routing page's alignment card, at every standard rate. The installed values are the
+    /// planned ones, the engine sees one commit, and Revert puts the old routing back.
+    func testDriverMeasurementToInstalledDelayAndPolarityIsOneSuggestAndOneAccept() throws {
+        for rate in Self.rates {
+            let m = twoWayModel(rate: rate)
+            let speakerID = m.configuration.speakers[0].id
+            for way in m.configuration.speakers[0].ways {
+                m.editWay(way.id, speaker: speakerID) { $0.limiter = RoutingLimiter() }
+            }
+            let speaker = m.configuration.speakers[0]
+            let ways = SpeakerRoutingAlignmentPlanner.orderedWays(speaker)
+            let sessions = [
+                try labSession(for: ways[0], speakerID: speaker.id, rate: rate, arrival: 0.002, levelDB: 0),
+                try labSession(for: ways[1], speakerID: speaker.id, rate: rate, arrival: 0.0024, levelDB: -2, flipped: true),
+            ]
+            let controller = SpeakerRoutingAlignmentController(model: m, sessions: { sessions })
+            var commits = 0
+            m.onCommit = { _ in commits += 1 }
+            let original = m.configuration
+
+            controller.suggest(speaker: speaker)
+            XCTAssertNil(controller.refusal, "rate \(rate)")
+            let plan = try XCTUnwrap(controller.plan, "rate \(rate)")
+            XCTAssertTrue(plan.changesAnything, "rate \(rate)")
+            XCTAssertEqual(commits, 0, "suggesting installs nothing, rate \(rate)")
+
+            controller.accept()
+            XCTAssertNil(controller.refusal, "rate \(rate)")
+            XCTAssertEqual(commits, 1, "one accept step, one commit, rate \(rate)")
+            XCTAssertNotNil(controller.accepted, "rate \(rate)")
+            let installed = m.configuration.speakers[0].ways
+            for change in plan.changes {
+                let way = try XCTUnwrap(installed.first { $0.id == change.wayID }, "rate \(rate)")
+                XCTAssertEqual(SpeakerRoutingAlignmentValues(way), change.after, "rate \(rate)")
+            }
+            XCTAssertTrue(plan.changes[1].after.polarityInverted, "polarity is set at \(rate)")
+            let delays = plan.changes.map(\.after.delayMilliseconds)
+            XCTAssertEqual(abs(delays[0] - delays[1]), 0.4, accuracy: 0.03, "measured 0.4 ms offset is installed at \(rate)")
+
+            controller.revert()
+            XCTAssertEqual(m.configuration, original, "rate \(rate)")
+        }
     }
 
     // MARK: G23, G24: stale captures, the electrical target, the search limit and cross-device timing
