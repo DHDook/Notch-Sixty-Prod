@@ -286,7 +286,7 @@ struct ProductionActiveAcousticsWorkspace: View {
     /// E12 S8 (G98): the Advanced disclosure shows in expert mode only.
     @Environment(\.interfaceMode) private var interfaceMode
     /// E12 S20: results kept for the "Earlier results" list.
-    @StateObject private var results = AcousticsResultsStore()
+    @StateObject private var results = AcousticsResultsStore(store: AcousticsResultHistoryStore())
 
     /// E12 S19 (`e12.active-acoustics-page`): the one Quiet Zone card. Swift only.
     private var onePageFlag: Bool { FeatureFlags().isEnabled(.activeAcousticsPage) }

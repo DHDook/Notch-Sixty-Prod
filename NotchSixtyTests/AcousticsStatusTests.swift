@@ -71,6 +71,15 @@ final class AcousticsStatusTests: XCTestCase {
         XCTAssertTrue(card?.line.contains("Playback Adaptation: Off") == true)
     }
 
+    func testRoomTreatmentPointsToSelfQualificationStepsWhenTheyAreShown() {
+        func missing(_ shown: Bool) -> [String] {
+            AcousticsStatusModel.roomTreatmentMissing(
+                measuredSpeakers: true, designed: true, qualified: false, refusals: [], selfQualificationShown: shown)
+        }
+        XCTAssertTrue(missing(true).contains { $0.contains("Self-qualification steps below") })
+        XCTAssertFalse(missing(false).contains { $0.contains("Self-qualification steps below") })
+    }
+
     func testRoomTreatmentWordsSayWhatIsMissingAndHowItDiffers() {
         XCTAssertEqual(AcousticsStatusModel.roomTreatmentHeadline,
                        "You can design and preview. Turning it on needs a qualified setup.")

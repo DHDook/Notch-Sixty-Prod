@@ -78,6 +78,25 @@ final class AcousticsResultsTests: XCTestCase {
         XCTAssertEqual(history.entries(for: .roomTreatment).count, 1)
     }
 
+    @MainActor
+    func testHistoryIsKeptAcrossLaunchesAndErasedWithMeasuredData() throws {
+        let suite = "AcousticsResultsTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = AcousticsResultsStore(store: AcousticsResultHistoryStore(defaults: defaults))
+        for hz in 0..<7 {
+            first.record([AcousticsResultLine(text: "r\(hz)", isEstimate: hz == 6)], tab: .quietZone)
+        }
+        first.record([AcousticsResultLine(text: "room", isEstimate: true)], tab: .roomTreatment)
+        let second = AcousticsResultsStore(store: AcousticsResultHistoryStore(defaults: defaults))
+        XCTAssertEqual(second.history.entries(for: .quietZone).map(\.line.text), ["r2", "r3", "r4", "r5", "r6"])
+        XCTAssertEqual(second.history.entries(for: .quietZone).last?.line.isEstimate, true)
+        XCTAssertEqual(second.history.entries(for: .roomTreatment).map(\.line.text), ["room"])
+        XCTAssertTrue(SettingsPreferenceKeys.measuredDataKeys.contains(PreferenceKeys.acousticsResultHistory))
+        defaults.set(Data("junk".utf8), forKey: PreferenceKeys.acousticsResultHistory)
+        XCTAssertTrue(AcousticsResultHistoryStore(defaults: defaults).load().entries.isEmpty)
+    }
+
     // MARK: Event history
 
     func testTreatmentSentencesAreEventsInPlainWordsAndNeverMerge() {
