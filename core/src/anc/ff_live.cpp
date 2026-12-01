@@ -16,6 +16,10 @@ constexpr double kCutoffPerFd = 0.5;      // cycles per fd sample (stopband from
 constexpr double kRampUpSeconds = 3.0;
 constexpr double kRampDownSeconds = 0.01;
 constexpr double kDefaultFadeSeconds = 0.01;
+// E12 G102 compare pause: out over 0.25 s (a linear gain ramp, no step), then 1 s of observation with the
+// echo stage still cleaning before the arm-length ramp-up starts again. A trip still falls in kRampDownSeconds.
+constexpr double kPauseFadeSeconds = 0.25;
+constexpr double kPauseObserveSeconds = 1.0;
 constexpr std::uint32_t kDefaultHalf = 4;
 
 bool finiteIn(double v, double lo, double hi) { return std::isfinite(v) && v >= lo && v <= hi; }
@@ -62,6 +66,8 @@ FeedForwardLive::FeedForwardLive(const N60FeedForwardLiveConfig &config) noexcep
                                                                                    : kRampUpSeconds)
                                                                   * config.sampleRate))),
       rampDown_(std::max<std::uint32_t>(1, static_cast<std::uint32_t>(kRampDownSeconds * config.sampleRate))),
+      pauseFrames_(std::max<std::uint32_t>(1, static_cast<std::uint32_t>(kPauseFadeSeconds * config.sampleRate))),
+      observeFrames_(static_cast<std::uint32_t>(kPauseObserveSeconds * config.sampleRate)),
       peakLimit_(static_cast<float>(config.peakLimit)),
       historyKept_(headCapacity_ - 1) {}
 
@@ -191,6 +197,7 @@ void FeedForwardLive::restartState() noexcept {
     fadeLeft_ = 0;
     lastFrames_ = 0;
     gain_ = 0;
+    observeLeft_ = 0;
 }
 
 void FeedForwardLive::reset() noexcept {
@@ -282,9 +289,16 @@ void FeedForwardLive::processChunk(const float *reference, float *left, float *r
     }
     const float *history = history_.data();
 
-    const float target = state == N60FeedForwardLiveArmed ? 1.0f : 0.0f;
+    // E12 G102: a pause only ever lowers the target. Releasing it holds the output at zero for observeFrames_ more
+    // frames (the echo stage keeps cleaning and a fault still trips) and then ramps up as after a fresh arm.
+    const bool paused = pauseRequested_.load(std::memory_order_acquire);
+    if (paused) observeLeft_ = observeFrames_;
+    const bool holding = paused || observeLeft_ > 0;
+    if (!paused && observeLeft_ > 0) observeLeft_ -= std::min(observeLeft_, frames);
+    const float target = (state == N60FeedForwardLiveArmed && !holding) ? 1.0f : 0.0f;
     const float upStep = 1.0f / static_cast<float>(rampUp_);
-    const float downStep = 1.0f / static_cast<float>(rampDown_);
+    const float downStep = state == N60FeedForwardLiveArmed ? 1.0f / static_cast<float>(pauseFrames_)
+                                                            : 1.0f / static_cast<float>(rampDown_);
     float *out[kChannels] = {left, right};
     float peak = peak_.load(std::memory_order_relaxed);
     std::uint64_t clamped = 0;
@@ -415,6 +429,8 @@ uint32_t N60FeedForwardLiveArm(N60FeedForwardLive *live, double leadSeconds, dou
 
 void N60FeedForwardLiveDisarm(N60FeedForwardLive *live) { live->core.disarm(); }
 void N60FeedForwardLiveMarkReferenceLost(N60FeedForwardLive *live) { live->core.markReferenceLost(); }
+void N60FeedForwardLiveSetPaused(N60FeedForwardLive *live, bool paused) { live->core.setPaused(paused); }
+bool N60FeedForwardLiveIsPaused(const N60FeedForwardLive *live) { return live->core.paused(); }
 
 void N60FeedForwardLiveProcess(N60FeedForwardLive *live, const float *reference, float *left,
                                float *right, uint32_t frames) {

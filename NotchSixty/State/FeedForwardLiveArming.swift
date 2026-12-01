@@ -323,6 +323,9 @@ struct FeedForwardLiveArmingPolicy: Equatable, Sendable {
 protocol FeedForwardLiveArmingEngine: AnyObject {
     func armFeedForwardLive(gate: FeedForwardLiveArmGate.Inputs) -> UInt32?
     func disarmFeedForwardLive()
+    /// E12 G102: the compare pause. Fades the live output out and, on release, observes before ramping back in.
+    @discardableResult
+    func setFeedForwardLivePaused(_ paused: Bool) -> Bool
     func feedForwardLiveKernelFacts() -> FeedForwardLiveKernelFacts?
 }
 
@@ -374,6 +377,16 @@ final class FeedForwardLiveArmingController: ObservableObject {
 
     /// The user turns it off.
     func cancel() { force(.user) }
+
+    /// E12 G102: Quiet Zone compare. True fades the live output out while it stays on; false lets it observe and ramp
+    /// back in. Only lowers output: it never turns anything on, so it does nothing while off.
+    private(set) var comparePaused = false
+
+    func setComparePaused(_ paused: Bool) {
+        guard paused == false || !policy.isOff else { return }
+        comparePaused = paused
+        engine.setFeedForwardLivePaused(paused)
+    }
 
     /// Quiet Zone disarmed, faulted or stopped.
     func quietZoneStopped() { force(.quietZoneDisarmed) }

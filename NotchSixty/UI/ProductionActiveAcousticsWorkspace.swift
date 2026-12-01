@@ -286,7 +286,7 @@ struct ProductionActiveAcousticsWorkspace: View {
     /// E12 S8 (G98): the Advanced disclosure shows in expert mode only.
     @Environment(\.interfaceMode) private var interfaceMode
     /// E12 S20: results kept for the "Earlier results" list.
-    @StateObject private var results = AcousticsResultsStore()
+    @StateObject private var results = AcousticsResultsStore(store: AcousticsResultHistoryStore())
 
     /// E12 S19 (`e12.active-acoustics-page`): the one Quiet Zone card. Swift only.
     private var onePageFlag: Bool { FeatureFlags().isEnabled(.activeAcousticsPage) }
@@ -355,13 +355,6 @@ struct ProductionActiveAcousticsWorkspace: View {
         quietZone.setCompareHeld(false)
     }
 
-    private var quietZoneCompareReason: String? {
-        if feedForwardArming?.isRequested == true {
-            return "Turn off Feed-forward to compare."
-        }
-        return quietZone.compareUnavailableReason
-    }
-
     @ViewBuilder private func resultCard(for tab: ActiveAcousticsTab) -> some View {
         switch tab {
         case .ambientAnalysis:
@@ -381,7 +374,7 @@ struct ProductionActiveAcousticsWorkspace: View {
                 history: results.history.entries(for: tab),
                 compare: .init(
                     isHeld: quietZone.compareHeld,
-                    unavailableReason: quietZoneCompareReason,
+                    unavailableReason: quietZone.compareUnavailableReason,
                     setHeld: { quietZone.setCompareHeld($0) }),
                 compareNote: nil)
         case .roomTreatment:
