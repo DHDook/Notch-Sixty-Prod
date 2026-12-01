@@ -546,10 +546,13 @@ final class WideSessionAnalysisTests: XCTestCase {
         }
     }
 
+    /// Debug budget from CI evidence: the scaled Debug figure on shared runners has been 80 to 125 s per audio second (meters
+    /// alone 79 to 93 s), so 300 s gives about 2.5x headroom and still fails an order-of-magnitude regression such as a
+    /// per-sample allocation. The tight 3 s budget applies in Release, which the macos-full workflow runs.
     /// Debug is about 25 times slower than Release on the true-peak meters (the Debug figure is 52 s, Release is the figure
     /// recorded in the epic's G71 entry); the bound only catches a per-sample or per-tick allocation or an O(n^2).
     #if DEBUG
-    static let costBudgetSeconds = 120.0
+    static let costBudgetSeconds = 300.0
     static let measuredFractionDivisor = 4
     #else
     static let costBudgetSeconds = 3.0
