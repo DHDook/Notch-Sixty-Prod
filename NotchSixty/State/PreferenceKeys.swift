@@ -34,6 +34,8 @@ enum PreferenceKeys {
     static let quietZoneEarnedCaps = "quietZone.earnedCaps"
     /// E4 G19/G20: the ear surveys, saved head-follow seats and camera placement, kept across launches.
     static let quietZoneSurveys = "quietZone.surveys"
+    /// E12 S22 (G103): the last few plain results per Active Acoustics tab, kept across launches.
+    static let acousticsResultHistory = "acoustics.resultHistory"
     /// E4 S9b2: the feed-forward reference microphone's input channel on the
     /// seat microphone's interface (zero-based).
     static let quietZoneFeedForwardReferenceChannel = "quietZone.feedForwardReferenceChannel"
