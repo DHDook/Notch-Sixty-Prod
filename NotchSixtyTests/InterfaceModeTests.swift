@@ -4,9 +4,10 @@ import XCTest
 /// E12 S8: simple and expert modes (G86, G88, G98).
 @MainActor
 final class InterfaceModeTests: XCTestCase {
-    func testFlagIsRegisteredAndOffByDefault() {
+    func testFlagIsRegisteredAndGraduated() {
         XCTAssertTrue(FeatureFlag.all.contains(.simpleExpertModes))
-        XCTAssertFalse(FeatureFlag.simpleExpertModes.resolvedDefault)
+        XCTAssertTrue(FeatureFlag.simpleExpertModes.graduated)
+        XCTAssertTrue(FeatureFlag.simpleExpertModes.resolvedDefault)
     }
 
     func testFlagOffIsAlwaysExpert() {

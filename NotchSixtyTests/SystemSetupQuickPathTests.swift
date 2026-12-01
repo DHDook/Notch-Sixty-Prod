@@ -57,9 +57,9 @@ final class SystemSetupQuickPathTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(SystemSetupFlow.self, from: fullData).preset, .full)
     }
 
-    func testFlagIsRegisteredAndDefaultsOff() {
+    func testFlagIsRegisteredAndGraduated() {
         XCTAssertTrue(FeatureFlag.all.contains(.setupFlow))
-        XCTAssertFalse(FeatureFlag.setupFlow.graduated)
+        XCTAssertTrue(FeatureFlag.setupFlow.graduated)
     }
 
     private func waitForVerification(_ model: SystemSetupFlowModel) async {

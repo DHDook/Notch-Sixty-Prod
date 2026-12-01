@@ -69,7 +69,7 @@ final class SystemSetupShellTests: XCTestCase {
 
     // MARK: Production model at the standard rates
 
-    private func driveToCorrectionApplied(_ rig: OfflineSetupRig, label: String) async throws {
+    static func driveToCorrectionApplied(_ rig: OfflineSetupRig, label: String) async throws {
         let model = rig.model
         rig.chooseTwoPointOneThroughWizard()
         model.selectMicrophone(uid: OfflineSetupRig.inputUID)
@@ -120,7 +120,7 @@ final class SystemSetupShellTests: XCTestCase {
             defer { rig.tearDown() }
             let label = "\(rate) Hz"
             let before = rig.profiles.captureSystemState()
-            try await driveToCorrectionApplied(rig, label: label)
+            try await Self.driveToCorrectionApplied(rig, label: label)
             let trialRoom = rig.profiles.captureSystemState().roomCorrection
             XCTAssertNotEqual(trialRoom, before.roomCorrection, label)
             let model = rig.model
@@ -281,7 +281,7 @@ final class SystemSetupShellTests: XCTestCase {
     func testSaveShowsASummaryAndBeforeAfterUsesTheAuditionSwitch() async throws {
         let rig = try OfflineSetupRig(rate: 48_000)
         defer { rig.tearDown() }
-        try await driveToCorrectionApplied(rig, label: "summary")
+        try await Self.driveToCorrectionApplied(rig, label: "summary")
         let model = rig.model
         rig.trialPlayer.mainDelaySeconds = rig.engine.roomCorrectionConfiguration.lanes?.laneDelays.first { $0.lane == 0 }?.seconds ?? 0
         model.next()
