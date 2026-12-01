@@ -191,7 +191,7 @@ repeat with the engine stopped. First reading: not yet taken (E1 G7, E22).
 
 ## After E23 S5a (idle render path)
 
-R12 is the R1 chain fed exact digital zero with the idle policy on, measured after the hold (about 12 s of audio on this
+R12 is the R1 chain fed exact digital zero with the idle policy on, measured after the hold (tens of seconds of audio on this
 chain) has elapsed. R12w is the first non-zero block after idle. Limits, checked in `compareBudgets`: R12 mean at most 10%
 of R1 mean; R12w p99.9 no worse than R1 p99.9. Local mean load %, reference block, quick run (0.5 s, 3 runs), M-series Mac:
 

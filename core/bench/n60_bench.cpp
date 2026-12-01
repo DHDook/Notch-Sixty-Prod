@@ -500,7 +500,7 @@ struct WorkerHost {
     }
 };
 
-// R12 / R12w (E23 S5a). Feeds zeros until the graph reports idle (the hold is about 12 s of audio), then either times idle
+// R12 / R12w (E23 S5a). Feeds zeros until the graph reports idle (the hold is tens of seconds of audio on the R1 chain: its ambient release sets it), then either times idle
 // blocks (wake == false) or times one non-zero block per repetition (wake == true, then re-enters idle for the next).
 bool timeIdle(n60_graph *g, uint32_t lanes, double rate, uint32_t frames, const Config &cfg, Cell &cell, bool wake) {
     static const Signal sig;
@@ -517,7 +517,7 @@ bool timeIdle(n60_graph *g, uint32_t lanes, double rate, uint32_t frames, const 
         return ok;
     };
     auto enterIdle = [&]() {
-        const uint64_t limit = static_cast<uint64_t>(30.0 * rate / frames) + 64;
+        const uint64_t limit = static_cast<uint64_t>(120.0 * rate / frames) + 64;
         for (uint64_t i = 0; i < limit; ++i) {
             if (!zeroBlock()) return false;
             n60_idle_status st;
@@ -525,7 +525,13 @@ bool timeIdle(n60_graph *g, uint32_t lanes, double rate, uint32_t frames, const 
             st.structSize = sizeof st;
             if (n60_graph_get_idle_status(g, &st) == N60_STATUS_OK && st.idle) return true;
         }
-        std::fprintf(stderr, "idle bench at %.0f: graph never went idle\n", rate);
+        n60_idle_status st;
+        std::memset(&st, 0, sizeof st);
+        st.structSize = sizeof st;
+        n60_graph_get_idle_status(g, &st);
+        std::fprintf(stderr, "idle bench at %.0f: graph never went idle (policy %u blockers 0x%x tail %llu hold %llu silent %llu refusedTail %llu)\n", rate,
+                     st.policy, st.blockers, static_cast<unsigned long long>(st.tailFrames), static_cast<unsigned long long>(st.holdFrames),
+                     static_cast<unsigned long long>(st.silentFrames), static_cast<unsigned long long>(st.refusedTail));
         return false;
     };
     if (!enterIdle()) return false;

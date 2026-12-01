@@ -22,8 +22,6 @@ constexpr double kMaxSeconds = 600.0;
 // test_idle at the stage kinds it exercises.
 constexpr double kLongSeconds = 6.0;
 constexpr double kDynamicsSeconds = 3.0;
-// Ambient compensation: the match release is up to 10 s (graph.h, [5]), so 16.6 time constants is 166 s. Rounded up.
-constexpr double kAmbientSeconds = 200.0;
 // Program-dependent release stretches the set release by an unbounded-in-principle factor; 10x is the conservative bound
 // used here (a longer tail only delays entry, never breaks the wake bound).
 constexpr double kProgramReleaseFactor = 10.0;
@@ -114,7 +112,14 @@ uint32_t idleStageTail(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKIN
             const double window = (r.paramCount > 9 && p[8] >= 0.5f) ? p[9] : 0.0;
             return releaseTail(h, rel, r.paramCount >= 14 ? static_cast<uint32_t>(p[13]) : 0u) + secondsToFrames((hold + window) * 1e-3, h->sampleRate);
         }
-        case N60_STAGE_AMBIENT: return secondsToFrames(kAmbientSeconds, h->sampleRate);
+        case N60_STAGE_AMBIENT: {
+            // Derived from the parts that are on: match release [5] s, leveler release [23] ms; a part that is off adds
+            // nothing beyond the 6 s floor shared with the other slow stages.
+            double seconds = kLongSeconds;
+            if (r.paramCount > 5 && p[0] >= 0.5f) seconds = std::max(seconds, kLn2To24 * p[5]);
+            if (r.paramCount > 23 && p[14] >= 0.5f) seconds = std::max(seconds, kLn2To24 * p[23] * 1e-3);
+            return secondsToFrames(seconds, h->sampleRate);
+        }
         case N60_STAGE_DYN_EQ:
         case N60_STAGE_BASS_MGMT:
         case N60_STAGE_CLEANUP: return secondsToFrames(kLongSeconds, h->sampleRate);
