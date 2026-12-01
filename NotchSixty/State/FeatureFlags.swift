@@ -40,7 +40,7 @@ extension FeatureFlag {
         .setupFlow, .systemPages, .selfQualification, .headphonesPage, .activeAcousticsPage,
         .activeCommissioning, .settingsPage, .automation, .localAPI,
         .filterExport, .autoDither,
-        .simpleExpertModes
+        .simpleExpertModes, .driftMeter
     ]
 
     /// E4 S14: the control plane renews a dead-man lease on the live anti-noise; the render path
@@ -560,6 +560,18 @@ extension FeatureFlag {
         title: "Active-speaker commissioning",
         epic: "E8",
         graduated: true
+    )
+}
+
+extension FeatureFlag {
+    /// E8 drift meter: a measure-only readout of each output device's clock rate against the reference device, in ppm,
+    /// read from Core Audio time stamps about once a second on the main actor. Shown on the Routing editor and the Hardware
+    /// Acceptance workspace. Swift only; never changes audio. Off: no card, no polling. Stays dark (not graduated) until the
+    /// owner decides after the E22 bench check; removed in the flag-cleanup phase.
+    static let driftMeter = FeatureFlag(
+        id: "e8.drift-meter",
+        title: "Clock drift meter",
+        epic: "E8"
     )
 }
 
