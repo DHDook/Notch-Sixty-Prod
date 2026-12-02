@@ -1,8 +1,15 @@
-#include "N60Protection.h"
+#include "n60/protection.h"
 
-#include <math.h>
-#include <stdlib.h>
-#include <string.h>
+// E21 S12 part 7: ported to core C++ from N60Protection.c, behaviour and arithmetic unchanged (bit-identity checked by
+// core/tests/test_protection_parity.c and the pr35 harnesses). Allocation: Create only (nothrow). Locks: none.
+// Latency: oversampling filters plus limiter look-ahead (snapshot.latencyFrames). Rates: any up to 384 kHz.
+// Channels: stereo. Reset: Reset() clears live state only.
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <new>
 
 #define N60_HALF_BAND_TAPS 65u
 #define N60_HALF_BAND_CENTER 32u
@@ -95,7 +102,7 @@ static uint32_t oversampling_latency_frames(N60OversamplingFactor factor) {
 }
 
 static void refresh_derived_state(N60ProtectionSnapshot *snapshot) {
-    if (snapshot == NULL || !isfinite(snapshot->sampleRate) || snapshot->sampleRate <= 0.0) return;
+    if (snapshot == NULL || !std::isfinite(snapshot->sampleRate) || snapshot->sampleRate <= 0.0) return;
 
     snapshot->effectiveFactor = (snapshot->limiterEnabled && snapshot->truePeakGuardEnabled)
         ? N60OversamplingFactor4x
@@ -181,10 +188,10 @@ bool N60ProtectionSnapshotSetSoftClipperAdvanced(
     float asymmetryTrimDB
 ) {
     if (snapshot == NULL
-        || !isfinite(driveDB) || driveDB < 0.0f || driveDB > 12.0f
-        || !isfinite(thresholdDB) || thresholdDB < -6.0f || thresholdDB > 0.0f
-        || !isfinite(kneeSmooth) || kneeSmooth < 0.0f || kneeSmooth > 1.0f
-        || !isfinite(asymmetryTrimDB) || asymmetryTrimDB < -3.0f || asymmetryTrimDB > 3.0f
+        || !std::isfinite(driveDB) || driveDB < 0.0f || driveDB > 12.0f
+        || !std::isfinite(thresholdDB) || thresholdDB < -6.0f || thresholdDB > 0.0f
+        || !std::isfinite(kneeSmooth) || kneeSmooth < 0.0f || kneeSmooth > 1.0f
+        || !std::isfinite(asymmetryTrimDB) || asymmetryTrimDB < -3.0f || asymmetryTrimDB > 3.0f
         || curve < N60ClipperCurveQuadratic || curve > N60ClipperCurveAsymmetricTube) {
         return false;
     }
@@ -221,10 +228,10 @@ bool N60ProtectionSnapshotSetLimiterAdvanced(
     bool truePeakGuardEnabled
 ) {
     if (snapshot == NULL
-        || !isfinite(ceilingDB) || ceilingDB < -20.0f || ceilingDB > 0.0f
-        || !isfinite(attackMs) || attackMs < 0.1f || attackMs > 50.0f
-        || !isfinite(releaseMs) || releaseMs < 5.0f || releaseMs > 500.0f
-        || !isfinite(lookAheadMs) || lookAheadMs < 0.0f || lookAheadMs > N60_PROTECTION_MAX_LOOKAHEAD_MS) {
+        || !std::isfinite(ceilingDB) || ceilingDB < -20.0f || ceilingDB > 0.0f
+        || !std::isfinite(attackMs) || attackMs < 0.1f || attackMs > 50.0f
+        || !std::isfinite(releaseMs) || releaseMs < 5.0f || releaseMs > 500.0f
+        || !std::isfinite(lookAheadMs) || lookAheadMs < 0.0f || lookAheadMs > N60_PROTECTION_MAX_LOOKAHEAD_MS) {
         return false;
     }
     snapshot->limiterEnabled = enabled;
@@ -253,8 +260,8 @@ bool N60ProtectionSnapshotSetGainRider(
     N60GainRiderSpeed speed
 ) {
     if (snapshot == NULL
-        || !isfinite(targetGainReductionDB) || targetGainReductionDB < 0.5f || targetGainReductionDB > 6.0f
-        || !isfinite(maxReductionDB) || maxReductionDB < 3.0f || maxReductionDB > 12.0f
+        || !std::isfinite(targetGainReductionDB) || targetGainReductionDB < 0.5f || targetGainReductionDB > 6.0f
+        || !std::isfinite(maxReductionDB) || maxReductionDB < 3.0f || maxReductionDB > 12.0f
         || speed < N60GainRiderSpeedFast || speed > N60GainRiderSpeedSlow) return false;
     float seconds = speed == N60GainRiderSpeedFast ? 3.0f
         : (speed == N60GainRiderSpeedSlow ? 30.0f : 10.0f);
@@ -269,7 +276,7 @@ bool N60ProtectionSnapshotSetGainRider(
 
 bool N60ProtectionSnapshotIsValid(const N60ProtectionSnapshot *snapshot) {
     if (snapshot == NULL
-        || !isfinite(snapshot->sampleRate)
+        || !std::isfinite(snapshot->sampleRate)
         || snapshot->sampleRate <= 0.0
         || snapshot->sampleRate > N60_PROTECTION_MAX_SAMPLE_RATE
         || !factor_is_valid(snapshot->oversamplingFactor)
@@ -277,27 +284,27 @@ bool N60ProtectionSnapshotIsValid(const N60ProtectionSnapshot *snapshot) {
         || snapshot->limiterLookAheadHighSamples > N60_PROTECTION_MAX_LOOKAHEAD_HIGH_SAMPLES) {
         return false;
     }
-    return isfinite(snapshot->clipperDriveLinear) && snapshot->clipperDriveLinear > 0.0f
-        && isfinite(snapshot->clipperThresholdLinear) && snapshot->clipperThresholdLinear > 0.0f
+    return std::isfinite(snapshot->clipperDriveLinear) && snapshot->clipperDriveLinear > 0.0f
+        && std::isfinite(snapshot->clipperThresholdLinear) && snapshot->clipperThresholdLinear > 0.0f
         && snapshot->clipperThresholdLinear <= 1.0f
-        && isfinite(snapshot->clipperKneeSmooth)
+        && std::isfinite(snapshot->clipperKneeSmooth)
         && snapshot->clipperKneeSmooth >= 0.0f && snapshot->clipperKneeSmooth <= 1.0f
         && snapshot->clipperCurve >= N60ClipperCurveQuadratic
         && snapshot->clipperCurve <= N60ClipperCurveAsymmetricTube
-        && isfinite(snapshot->clipperCompensationLinear) && snapshot->clipperCompensationLinear > 0.0f
-        && isfinite(snapshot->clipperAsymmetryTrimDB)
+        && std::isfinite(snapshot->clipperCompensationLinear) && snapshot->clipperCompensationLinear > 0.0f
+        && std::isfinite(snapshot->clipperAsymmetryTrimDB)
         && snapshot->clipperAsymmetryTrimDB >= -3.0f && snapshot->clipperAsymmetryTrimDB <= 3.0f
-        && isfinite(snapshot->gainRiderTargetGRDB) && snapshot->gainRiderTargetGRDB >= 0.5f && snapshot->gainRiderTargetGRDB <= 6.0f
-        && isfinite(snapshot->gainRiderMaxReductionDB) && snapshot->gainRiderMaxReductionDB >= 3.0f && snapshot->gainRiderMaxReductionDB <= 12.0f
+        && std::isfinite(snapshot->gainRiderTargetGRDB) && snapshot->gainRiderTargetGRDB >= 0.5f && snapshot->gainRiderTargetGRDB <= 6.0f
+        && std::isfinite(snapshot->gainRiderMaxReductionDB) && snapshot->gainRiderMaxReductionDB >= 3.0f && snapshot->gainRiderMaxReductionDB <= 12.0f
         && snapshot->gainRiderSpeed >= N60GainRiderSpeedFast && snapshot->gainRiderSpeed <= N60GainRiderSpeedSlow
-        && isfinite(snapshot->gainRiderMeasurementCoefficient) && snapshot->gainRiderMeasurementCoefficient >= 0.0 && snapshot->gainRiderMeasurementCoefficient < 1.0
-        && isfinite(snapshot->gainRiderResponseCoefficient) && snapshot->gainRiderResponseCoefficient >= 0.0 && snapshot->gainRiderResponseCoefficient < 1.0
-        && isfinite(snapshot->limiterCeilingLinear) && snapshot->limiterCeilingLinear > 0.0f
+        && std::isfinite(snapshot->gainRiderMeasurementCoefficient) && snapshot->gainRiderMeasurementCoefficient >= 0.0 && snapshot->gainRiderMeasurementCoefficient < 1.0
+        && std::isfinite(snapshot->gainRiderResponseCoefficient) && snapshot->gainRiderResponseCoefficient >= 0.0 && snapshot->gainRiderResponseCoefficient < 1.0
+        && std::isfinite(snapshot->limiterCeilingLinear) && snapshot->limiterCeilingLinear > 0.0f
         && snapshot->limiterCeilingLinear <= 1.0f
-        && isfinite(snapshot->limiterAttackMs)
-        && isfinite(snapshot->limiterReleaseMs)
-        && isfinite(snapshot->limiterLookAheadMs)
-        && isfinite(snapshot->limiterReleaseCoefficientHigh);
+        && std::isfinite(snapshot->limiterAttackMs)
+        && std::isfinite(snapshot->limiterReleaseMs)
+        && std::isfinite(snapshot->limiterLookAheadMs)
+        && std::isfinite(snapshot->limiterReleaseCoefficientHigh);
 }
 
 uint32_t N60ProtectionSnapshotLatencyFrames(const N60ProtectionSnapshot *snapshot) {
@@ -305,13 +312,13 @@ uint32_t N60ProtectionSnapshotLatencyFrames(const N60ProtectionSnapshot *snapsho
 }
 
 N60ProtectionRuntime *N60ProtectionRuntimeCreate(void) {
-    N60ProtectionRuntime *runtime = calloc(1, sizeof(N60ProtectionRuntime));
+    N60ProtectionRuntime *runtime = new (std::nothrow) N60ProtectionRuntime();
     if (runtime != NULL) N60ProtectionRuntimeReset(runtime);
     return runtime;
 }
 
 void N60ProtectionRuntimeDestroy(N60ProtectionRuntime *runtime) {
-    free(runtime);
+    delete runtime;
 }
 
 void N60ProtectionRuntimeReset(N60ProtectionRuntime *runtime) {
@@ -347,7 +354,7 @@ void N60ProtectionRuntimeBeginBuffer(N60ProtectionRuntime *runtime) {
 }
 
 N60ProtectionTelemetry N60ProtectionRuntimeTelemetry(const N60ProtectionRuntime *runtime) {
-    N60ProtectionTelemetry telemetry = {0};
+    N60ProtectionTelemetry telemetry{};
     if (runtime != NULL) telemetry = runtime->telemetry;
     return telemetry;
 }

@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "N60RealtimeAttributes.h"
+#include "n60/rt_attributes.h"
 
 #ifdef __cplusplus
 extern "C" {

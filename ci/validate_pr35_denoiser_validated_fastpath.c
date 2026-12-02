@@ -1,4 +1,4 @@
-#include "N60SpectralDenoiser.h"
+#include "n60/spectral_denoiser.h"
 
 #include <math.h>
 #include <stdio.h>

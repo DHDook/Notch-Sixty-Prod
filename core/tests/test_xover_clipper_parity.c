@@ -8,7 +8,7 @@
 
 #include "n60/graph.h"
 #include "n60/crossover.h"
-#include "../../NotchSixty/Audio/Realtime/N60Protection.h"
+#include "n60/protection.h"
 
 #define N 9600
 #define NLONG 800000

@@ -7,7 +7,7 @@
 #include <string.h>
 
 #include "n60/graph.h"
-#include "../../NotchSixty/Audio/Realtime/N60Protection.h"
+#include "n60/protection.h"
 
 #define N 9600
 static float inL[N], inR[N], kL[N], kR[N], cL[N], cR[N];
