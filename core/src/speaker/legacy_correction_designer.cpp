@@ -96,7 +96,7 @@ float N60SpeakerCorrectionBiquadMagnitudeDB(
 }
 
 float N60SpeakerCorrectionPlanResponseDB(
-    const N60SpeakerCorrectionSourceDesign * _Nonnull design,
+    const N60SpeakerCorrectionSourceDesign * N60_NONNULL design,
     double sampleRate,
     double frequencyHz
 ) {
@@ -114,10 +114,10 @@ float N60SpeakerCorrectionPlanResponseDB(
 }
 
 float N60SpeakerCorrectionRMSError(
-    const N60MultichannelCalibrationMatrix * _Nonnull matrix,
-    const float * _Nonnull measuredMagnitudeDB,
-    const float * _Nonnull targetMagnitudeDB,
-    const N60SpeakerCorrectionSourceDesign * _Nonnull design,
+    const N60MultichannelCalibrationMatrix * N60_NONNULL matrix,
+    const float * N60_NONNULL measuredMagnitudeDB,
+    const float * N60_NONNULL targetMagnitudeDB,
+    const N60SpeakerCorrectionSourceDesign * N60_NONNULL design,
     N60SpeakerCorrectionSettings settings
 ) {
     double sumSquared = 0.0;
@@ -140,7 +140,7 @@ float N60SpeakerCorrectionRMSError(
 }
 
 bool N60SpeakerCorrectionFrequencyIsSpaced(
-    const N60SpeakerCorrectionSourceDesign * _Nonnull design,
+    const N60SpeakerCorrectionSourceDesign * N60_NONNULL design,
     float frequencyHz,
     float minimumBandSpacingOctaves
 ) {
@@ -159,7 +159,7 @@ bool N60SpeakerCorrectionMakePeakingBand(
     float frequencyHz,
     float gainDB,
     float q,
-    N60BiquadBandSnapshot * _Nonnull bandOut
+    N60BiquadBandSnapshot * N60_NONNULL bandOut
 ) {
     if (bandOut == NULL) return false;
     N60BiquadCoefficients coefficients = {};
@@ -186,12 +186,12 @@ bool N60SpeakerCorrectionMakePeakingBand(
 /// magnitude response, never averages seat phase, limits boost aggressively, and
 /// refuses to retain a new band unless the full-band RMS target error improves.
 bool N60SpeakerCorrectionDesignSource(
-    const N60MultichannelCalibrationMatrix * _Nonnull matrix,
+    const N60MultichannelCalibrationMatrix * N60_NONNULL matrix,
     uint32_t calibrationSourceIndex,
-    const float * _Nonnull targetMagnitudeDB,
-    const N60SpeakerAlignmentPlan * _Nullable alignment,
+    const float * N60_NONNULL targetMagnitudeDB,
+    const N60SpeakerAlignmentPlan * N60_NULLABLE alignment,
     N60SpeakerCorrectionSettings settings,
-    N60SpeakerCorrectionSourceDesign * _Nonnull designOut
+    N60SpeakerCorrectionSourceDesign * N60_NONNULL designOut
 ) {
     if (matrix == NULL
         || targetMagnitudeDB == NULL
@@ -311,10 +311,10 @@ bool N60SpeakerCorrectionDesignSource(
 }
 
 bool N60SpeakerCorrectionDesignPlan(
-    const N60MultichannelCalibrationMatrix * _Nonnull matrix,
-    const float * _Nonnull targetMagnitudeDB,
+    const N60MultichannelCalibrationMatrix * N60_NONNULL matrix,
+    const float * N60_NONNULL targetMagnitudeDB,
     N60SpeakerCorrectionSettings settings,
-    N60SpeakerCorrectionPlan * _Nonnull planOut
+    N60SpeakerCorrectionPlan * N60_NONNULL planOut
 ) {
     if (matrix == NULL || targetMagnitudeDB == NULL || planOut == NULL) return false;
     N60SpeakerAlignmentPlan alignment = {};

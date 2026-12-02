@@ -31,7 +31,7 @@ N60MultichannelCalibrationMatrix N60MultichannelCalibrationMatrixMake(
     N60ProgramChannelLayout programLayout,
     uint32_t subwooferCount,
     uint32_t seatCount,
-    const float * _Nullable frequenciesHz,
+    const float * N60_NULLABLE frequenciesHz,
     uint32_t frequencyCount
 ) {
     N60MultichannelCalibrationMatrix matrix = {};
@@ -91,7 +91,7 @@ N60MultichannelCalibrationMatrix N60MultichannelCalibrationMatrixMake(
 }
 
 bool N60MultichannelCalibrationSetSeat(
-    N60MultichannelCalibrationMatrix * _Nonnull matrix,
+    N60MultichannelCalibrationMatrix * N60_NONNULL matrix,
     uint32_t seatIndex,
     bool included,
     float weight
@@ -108,14 +108,14 @@ bool N60MultichannelCalibrationSetSeat(
 }
 
 bool N60MultichannelCalibrationSetResponse(
-    N60MultichannelCalibrationMatrix * _Nonnull matrix,
+    N60MultichannelCalibrationMatrix * N60_NONNULL matrix,
     uint32_t sourceIndex,
     uint32_t seatIndex,
     uint32_t directArrivalFrame,
     int8_t directPolarity,
     float broadbandLevelDB,
-    const float * _Nonnull magnitudeDB,
-    const float * _Nonnull phaseRadians
+    const float * N60_NONNULL magnitudeDB,
+    const float * N60_NONNULL phaseRadians
 ) {
     if (matrix == NULL
         || sourceIndex >= matrix->sourceCount
@@ -141,7 +141,7 @@ bool N60MultichannelCalibrationSetResponse(
 }
 
 bool N60MultichannelCalibrationMatrixIsValid(
-    const N60MultichannelCalibrationMatrix * _Nullable matrix,
+    const N60MultichannelCalibrationMatrix * N60_NULLABLE matrix,
     uint32_t expectedSubwooferCount
 ) {
     if (matrix == NULL
@@ -199,7 +199,7 @@ bool N60MultichannelCalibrationMatrixIsValid(
 }
 
 float N60CalibrationIncludedWeight(
-    const N60MultichannelCalibrationMatrix * _Nonnull matrix
+    const N60MultichannelCalibrationMatrix * N60_NONNULL matrix
 ) {
     float total = 0.0f;
     if (matrix == NULL) return total;
@@ -212,10 +212,10 @@ float N60CalibrationIncludedWeight(
 }
 
 bool N60MultichannelCalibrationWeightedMagnitude(
-    const N60MultichannelCalibrationMatrix * _Nonnull matrix,
+    const N60MultichannelCalibrationMatrix * N60_NONNULL matrix,
     uint32_t sourceIndex,
-    float * _Nonnull magnitudeDBOut,
-    float * _Nullable seatVarianceDBSquaredOut
+    float * N60_NONNULL magnitudeDBOut,
+    float * N60_NULLABLE seatVarianceDBSquaredOut
 ) {
     if (matrix == NULL
         || magnitudeDBOut == NULL
@@ -257,8 +257,8 @@ bool N60MultichannelCalibrationWeightedMagnitude(
 /// delay only. The quietest weighted program speaker becomes the level reference,
 /// so calibration trim never adds digital gain/headroom pressure.
 bool N60MultichannelCalibrationMakeSpeakerAlignmentPlan(
-    const N60MultichannelCalibrationMatrix * _Nonnull matrix,
-    N60SpeakerAlignmentPlan * _Nonnull planOut
+    const N60MultichannelCalibrationMatrix * N60_NONNULL matrix,
+    N60SpeakerAlignmentPlan * N60_NONNULL planOut
 ) {
     if (matrix == NULL || planOut == NULL) return false;
     const float totalWeight = N60CalibrationIncludedWeight(matrix);
@@ -323,7 +323,7 @@ bool N60MultichannelCalibrationMakeSpeakerAlignmentPlan(
 }
 
 int32_t N60MultichannelCalibrationSourceIndexForRole(
-    const N60MultichannelCalibrationMatrix * _Nullable matrix,
+    const N60MultichannelCalibrationMatrix * N60_NULLABLE matrix,
     N60ProgramChannelRole role
 ) {
     if (matrix == NULL) return -1;
@@ -337,7 +337,7 @@ int32_t N60MultichannelCalibrationSourceIndexForRole(
 }
 
 int32_t N60MultichannelCalibrationSourceIndexForSubwoofer(
-    const N60MultichannelCalibrationMatrix * _Nullable matrix,
+    const N60MultichannelCalibrationMatrix * N60_NULLABLE matrix,
     uint32_t subwooferIndex
 ) {
     if (matrix == NULL) return -1;

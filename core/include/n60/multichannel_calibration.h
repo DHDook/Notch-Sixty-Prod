@@ -1,6 +1,7 @@
 #ifndef N60MultichannelCalibration_h
 #define N60MultichannelCalibration_h
 
+#include "n60/nullability.h"
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -86,42 +87,42 @@ N60MultichannelCalibrationMatrix N60MultichannelCalibrationMatrixMake(
     N60ProgramChannelLayout programLayout,
     uint32_t subwooferCount,
     uint32_t seatCount,
-    const float * _Nullable frequenciesHz,
+    const float * N60_NULLABLE frequenciesHz,
     uint32_t frequencyCount
 );
 
 bool N60MultichannelCalibrationSetSeat(
-    N60MultichannelCalibrationMatrix * _Nonnull matrix,
+    N60MultichannelCalibrationMatrix * N60_NONNULL matrix,
     uint32_t seatIndex,
     bool included,
     float weight
 );
 
 bool N60MultichannelCalibrationSetResponse(
-    N60MultichannelCalibrationMatrix * _Nonnull matrix,
+    N60MultichannelCalibrationMatrix * N60_NONNULL matrix,
     uint32_t sourceIndex,
     uint32_t seatIndex,
     uint32_t directArrivalFrame,
     int8_t directPolarity,
     float broadbandLevelDB,
-    const float * _Nonnull magnitudeDB,
-    const float * _Nonnull phaseRadians
+    const float * N60_NONNULL magnitudeDB,
+    const float * N60_NONNULL phaseRadians
 );
 
 bool N60MultichannelCalibrationMatrixIsValid(
-    const N60MultichannelCalibrationMatrix * _Nullable matrix,
+    const N60MultichannelCalibrationMatrix * N60_NULLABLE matrix,
     uint32_t expectedSubwooferCount
 );
 
 float N60CalibrationIncludedWeight(
-    const N60MultichannelCalibrationMatrix * _Nonnull matrix
+    const N60MultichannelCalibrationMatrix * N60_NONNULL matrix
 );
 
 bool N60MultichannelCalibrationWeightedMagnitude(
-    const N60MultichannelCalibrationMatrix * _Nonnull matrix,
+    const N60MultichannelCalibrationMatrix * N60_NONNULL matrix,
     uint32_t sourceIndex,
-    float * _Nonnull magnitudeDBOut,
-    float * _Nullable seatVarianceDBSquaredOut
+    float * N60_NONNULL magnitudeDBOut,
+    float * N60_NULLABLE seatVarianceDBSquaredOut
 );
 
 /// Creates a safe speaker-alignment plan from all included seats. The latest
@@ -129,17 +130,17 @@ bool N60MultichannelCalibrationWeightedMagnitude(
 /// delay only. The quietest weighted program speaker becomes the level reference,
 /// so calibration trim never adds digital gain/headroom pressure.
 bool N60MultichannelCalibrationMakeSpeakerAlignmentPlan(
-    const N60MultichannelCalibrationMatrix * _Nonnull matrix,
-    N60SpeakerAlignmentPlan * _Nonnull planOut
+    const N60MultichannelCalibrationMatrix * N60_NONNULL matrix,
+    N60SpeakerAlignmentPlan * N60_NONNULL planOut
 );
 
 int32_t N60MultichannelCalibrationSourceIndexForRole(
-    const N60MultichannelCalibrationMatrix * _Nullable matrix,
+    const N60MultichannelCalibrationMatrix * N60_NULLABLE matrix,
     N60ProgramChannelRole role
 );
 
 int32_t N60MultichannelCalibrationSourceIndexForSubwoofer(
-    const N60MultichannelCalibrationMatrix * _Nullable matrix,
+    const N60MultichannelCalibrationMatrix * N60_NULLABLE matrix,
     uint32_t subwooferIndex
 );
 

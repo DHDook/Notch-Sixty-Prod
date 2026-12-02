@@ -1,6 +1,7 @@
 #ifndef N60SpeakerCorrectionDesigner_h
 #define N60SpeakerCorrectionDesigner_h
 
+#include "n60/nullability.h"
 #include <float.h>
 #include <math.h>
 #include <stdbool.h>
@@ -66,21 +67,21 @@ float N60SpeakerCorrectionBiquadMagnitudeDB(
 );
 
 float N60SpeakerCorrectionPlanResponseDB(
-    const N60SpeakerCorrectionSourceDesign * _Nonnull design,
+    const N60SpeakerCorrectionSourceDesign * N60_NONNULL design,
     double sampleRate,
     double frequencyHz
 );
 
 float N60SpeakerCorrectionRMSError(
-    const N60MultichannelCalibrationMatrix * _Nonnull matrix,
-    const float * _Nonnull measuredMagnitudeDB,
-    const float * _Nonnull targetMagnitudeDB,
-    const N60SpeakerCorrectionSourceDesign * _Nonnull design,
+    const N60MultichannelCalibrationMatrix * N60_NONNULL matrix,
+    const float * N60_NONNULL measuredMagnitudeDB,
+    const float * N60_NONNULL targetMagnitudeDB,
+    const N60SpeakerCorrectionSourceDesign * N60_NONNULL design,
     N60SpeakerCorrectionSettings settings
 );
 
 bool N60SpeakerCorrectionFrequencyIsSpaced(
-    const N60SpeakerCorrectionSourceDesign * _Nonnull design,
+    const N60SpeakerCorrectionSourceDesign * N60_NONNULL design,
     float frequencyHz,
     float minimumBandSpacingOctaves
 );
@@ -90,26 +91,26 @@ bool N60SpeakerCorrectionMakePeakingBand(
     float frequencyHz,
     float gainDB,
     float q,
-    N60BiquadBandSnapshot * _Nonnull bandOut
+    N60BiquadBandSnapshot * N60_NONNULL bandOut
 );
 
 /// Offline/control-plane bounded PEQ fitter. It operates on the weighted spatial
 /// magnitude response, never averages seat phase, limits boost aggressively, and
 /// refuses to retain a new band unless the full-band RMS target error improves.
 bool N60SpeakerCorrectionDesignSource(
-    const N60MultichannelCalibrationMatrix * _Nonnull matrix,
+    const N60MultichannelCalibrationMatrix * N60_NONNULL matrix,
     uint32_t calibrationSourceIndex,
-    const float * _Nonnull targetMagnitudeDB,
-    const N60SpeakerAlignmentPlan * _Nullable alignment,
+    const float * N60_NONNULL targetMagnitudeDB,
+    const N60SpeakerAlignmentPlan * N60_NULLABLE alignment,
     N60SpeakerCorrectionSettings settings,
-    N60SpeakerCorrectionSourceDesign * _Nonnull designOut
+    N60SpeakerCorrectionSourceDesign * N60_NONNULL designOut
 );
 
 bool N60SpeakerCorrectionDesignPlan(
-    const N60MultichannelCalibrationMatrix * _Nonnull matrix,
-    const float * _Nonnull targetMagnitudeDB,
+    const N60MultichannelCalibrationMatrix * N60_NONNULL matrix,
+    const float * N60_NONNULL targetMagnitudeDB,
     N60SpeakerCorrectionSettings settings,
-    N60SpeakerCorrectionPlan * _Nonnull planOut
+    N60SpeakerCorrectionPlan * N60_NONNULL planOut
 );
 
 #ifdef __cplusplus

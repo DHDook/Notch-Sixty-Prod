@@ -58,7 +58,7 @@ N60MIMODesignSettings N60MIMODesignSettingsMakeDefault(void) {
     };
 }
 
-bool N60MIMOTransferSetIsValid(const N60MIMOTransferSet * _Nullable transfer) {
+bool N60MIMOTransferSetIsValid(const N60MIMOTransferSet * N60_NULLABLE transfer) {
     if (transfer == NULL
         || transfer->sourceCount == 0u
         || transfer->sourceCount > N60_MIMO_MAX_SOURCES
@@ -106,8 +106,8 @@ bool N60MIMODesignSettingsIsValid(N60MIMODesignSettings settings) {
 bool N60MIMOSolveComplexSystem(
     uint32_t size,
     uint32_t rightHandColumns,
-    N60MIMOComplex (* _Nonnull matrix)[N60_MIMO_MAX_SOURCES],
-    N60MIMOComplex (* _Nonnull right)[N60_MIMO_MAX_SOURCES]
+    N60MIMOComplex (* N60_NONNULL matrix)[N60_MIMO_MAX_SOURCES],
+    N60MIMOComplex (* N60_NONNULL right)[N60_MIMO_MAX_SOURCES]
 ) {
     if (size == 0u || size > N60_MIMO_MAX_SOURCES || rightHandColumns > N60_MIMO_MAX_SOURCES) return false;
     for (uint32_t pivot = 0; pivot < size; ++pivot) {
@@ -173,10 +173,10 @@ bool N60MIMOSolveComplexSystem(
 /// correction target matrix. Regularization is mandatory and matrix columns are
 /// uniformly safety-scaled instead of independently coefficient-clipped.
 bool N60MIMODesignRegularizedCorrection(
-    const N60MIMOTransferSet * _Nonnull transfer,
-    const N60MIMOComplex * _Nonnull desired,
+    const N60MIMOTransferSet * N60_NONNULL transfer,
+    const N60MIMOComplex * N60_NONNULL desired,
     N60MIMODesignSettings settings,
-    N60MIMOCorrectionDesign * _Nonnull designOut
+    N60MIMOCorrectionDesign * N60_NONNULL designOut
 ) {
     if (transfer == NULL
         || desired == NULL

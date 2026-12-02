@@ -1,6 +1,7 @@
 #ifndef N60MultiSubOptimizer_h
 #define N60MultiSubOptimizer_h
 
+#include "n60/nullability.h"
 #include <float.h>
 #include <math.h>
 #include <stdbool.h>
@@ -72,67 +73,67 @@ bool N60MultiSubOptimizationSettingsIsValid(
 );
 
 bool N60MultiSubFindSourceIndices(
-    const N60MultichannelCalibrationMatrix * _Nonnull matrix,
+    const N60MultichannelCalibrationMatrix * N60_NONNULL matrix,
     uint32_t subwooferCount,
-    uint32_t * _Nonnull sourceIndices
+    uint32_t * N60_NONNULL sourceIndices
 );
 
 void N60MultiSubComplexContribution(
-    const N60MultichannelCalibrationMatrix * _Nonnull matrix,
-    const N60CalibrationMeasuredResponse * _Nonnull response,
+    const N60MultichannelCalibrationMatrix * N60_NONNULL matrix,
+    const N60CalibrationMeasuredResponse * N60_NONNULL response,
     uint32_t frequencyIndex,
     float gainDB,
     float additionalDelayMs,
     bool polarityInverted,
     float eqDB,
-    double * _Nonnull realOut,
-    double * _Nonnull imaginaryOut
+    double * N60_NONNULL realOut,
+    double * N60_NONNULL imaginaryOut
 );
 
 bool N60MultiSubEvaluateFrequency(
-    const N60MultichannelCalibrationMatrix * _Nonnull matrix,
-    const uint32_t * _Nonnull sourceIndices,
+    const N60MultichannelCalibrationMatrix * N60_NONNULL matrix,
+    const uint32_t * N60_NONNULL sourceIndices,
     uint32_t subwooferCount,
-    const float * _Nonnull targetMagnitudeDB,
-    const N60MultiSubOptimizationSettings * _Nonnull settings,
-    const N60MultiSubOptimizationResult * _Nonnull result,
+    const float * N60_NONNULL targetMagnitudeDB,
+    const N60MultiSubOptimizationSettings * N60_NONNULL settings,
+    const N60MultiSubOptimizationResult * N60_NONNULL result,
     uint32_t frequencyIndex,
-    float * _Nonnull targetErrorOut,
-    float * _Nonnull seatVarianceOut
+    float * N60_NONNULL targetErrorOut,
+    float * N60_NONNULL seatVarianceOut
 );
 
 float N60MultiSubEvaluateObjective(
-    const N60MultichannelCalibrationMatrix * _Nonnull matrix,
-    const uint32_t * _Nonnull sourceIndices,
+    const N60MultichannelCalibrationMatrix * N60_NONNULL matrix,
+    const uint32_t * N60_NONNULL sourceIndices,
     uint32_t subwooferCount,
-    const float * _Nonnull targetMagnitudeDB,
-    const N60MultiSubOptimizationSettings * _Nonnull settings,
-    const N60MultiSubOptimizationResult * _Nonnull result,
-    float * _Nullable targetErrorOut,
-    float * _Nullable seatVarianceOut
+    const float * N60_NONNULL targetMagnitudeDB,
+    const N60MultiSubOptimizationSettings * N60_NONNULL settings,
+    const N60MultiSubOptimizationResult * N60_NONNULL result,
+    float * N60_NULLABLE targetErrorOut,
+    float * N60_NULLABLE seatVarianceOut
 );
 
 /// Builds the unit-gain response table and runs the core search (n60_correct_multisub_search). Fills gain,
 /// delay and polarity of `result`; the EQ target stays zero. Control-plane only: it allocates.
 bool N60MultiSubSearchDelayGainPolarity(
-    const N60MultichannelCalibrationMatrix * _Nonnull matrix,
-    const uint32_t * _Nonnull sourceIndices,
+    const N60MultichannelCalibrationMatrix * N60_NONNULL matrix,
+    const uint32_t * N60_NONNULL sourceIndices,
     uint32_t subwooferCount,
-    const float * _Nonnull targetMagnitudeDB,
-    const N60MultiSubOptimizationSettings * _Nonnull settings,
-    N60MultiSubOptimizationResult * _Nonnull result
+    const float * N60_NONNULL targetMagnitudeDB,
+    const N60MultiSubOptimizationSettings * N60_NONNULL settings,
+    N60MultiSubOptimizationResult * N60_NONNULL result
 );
 
 /// Offline only: never call from a render callback (it allocates).
 /// Builds the final-response table (gain, delay and polarity of `result` applied, EQ 0 dB) and runs the core EQ
 /// search (n60_correct_multisub_eq_search). Fills perSubEQTargetDB. Control-plane only: it allocates.
 bool N60MultiSubSearchEQ(
-    const N60MultichannelCalibrationMatrix * _Nonnull matrix,
-    const uint32_t * _Nonnull sourceIndices,
+    const N60MultichannelCalibrationMatrix * N60_NONNULL matrix,
+    const uint32_t * N60_NONNULL sourceIndices,
     uint32_t subwooferCount,
-    const float * _Nonnull targetMagnitudeDB,
-    const N60MultiSubOptimizationSettings * _Nonnull settings,
-    N60MultiSubOptimizationResult * _Nonnull result
+    const float * N60_NONNULL targetMagnitudeDB,
+    const N60MultiSubOptimizationSettings * N60_NONNULL settings,
+    N60MultiSubOptimizationResult * N60_NONNULL result
 );
 
 /// Offline/control-plane coordinate optimizer. It first alternates polarity/delay
@@ -141,11 +142,11 @@ bool N60MultiSubSearchEQ(
 /// a realtime graphic EQ; a later bounded PEQ/FIR fitter converts it into deployable
 /// filters while preserving the PR55 per-sub processing contract.
 bool N60MultiSubOptimize(
-    const N60MultichannelCalibrationMatrix * _Nonnull matrix,
+    const N60MultichannelCalibrationMatrix * N60_NONNULL matrix,
     uint32_t subwooferCount,
-    const float * _Nonnull targetMagnitudeDB,
+    const float * N60_NONNULL targetMagnitudeDB,
     N60MultiSubOptimizationSettings settings,
-    N60MultiSubOptimizationResult * _Nonnull resultOut
+    N60MultiSubOptimizationResult * N60_NONNULL resultOut
 );
 
 #ifdef __cplusplus

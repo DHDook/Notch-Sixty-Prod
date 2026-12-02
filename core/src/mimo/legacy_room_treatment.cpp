@@ -10,13 +10,13 @@
 /// Control-plane allocation helpers. These exist so Swift does not copy the
 /// large fixed-capacity PR59 matrices through stack values. Never call from an
 /// audio callback.
-N60MIMOTransferSet * _Nullable N60MIMORoomTreatmentTransferSetCreate(
+N60MIMOTransferSet * N60_NULLABLE N60MIMORoomTreatmentTransferSetCreate(
     double sampleRate,
     uint32_t sourceCount,
     uint32_t measurementCount,
-    const float * _Nonnull frequenciesHz,
+    const float * N60_NONNULL frequenciesHz,
     uint32_t frequencyCount,
-    const float * _Nonnull measurementWeights
+    const float * N60_NONNULL measurementWeights
 ) {
     if (!isfinite(sampleRate)
         || sampleRate <= 0.0
@@ -49,13 +49,13 @@ N60MIMOTransferSet * _Nullable N60MIMORoomTreatmentTransferSetCreate(
 }
 
 void N60MIMORoomTreatmentTransferSetDestroy(
-    N60MIMOTransferSet * _Nullable transfer
+    N60MIMOTransferSet * N60_NULLABLE transfer
 ) {
     free(transfer);
 }
 
 bool N60MIMORoomTreatmentTransferSetMeasuredPolar(
-    N60MIMOTransferSet * _Nonnull transfer,
+    N60MIMOTransferSet * N60_NONNULL transfer,
     uint32_t frequency,
     uint32_t measurement,
     uint32_t source,
@@ -81,14 +81,14 @@ bool N60MIMORoomTreatmentTransferSetMeasuredPolar(
 }
 
 void N60MIMORoomTreatmentDesignDestroy(
-    N60MIMORoomTreatmentDesign * _Nullable design
+    N60MIMORoomTreatmentDesign * N60_NULLABLE design
 ) {
     free(design);
 }
 
 N60MIMORoomTreatmentFrequencyReport
 N60MIMORoomTreatmentDesignReport(
-    const N60MIMORoomTreatmentDesign * _Nullable design,
+    const N60MIMORoomTreatmentDesign * N60_NULLABLE design,
     uint32_t frequency
 ) {
     if (design == NULL || frequency >= design->frequencyCount) {
@@ -98,7 +98,7 @@ N60MIMORoomTreatmentDesignReport(
 }
 
 N60MIMOComplex N60MIMORoomTreatmentDesignCoefficient(
-    const N60MIMORoomTreatmentDesign * _Nullable design,
+    const N60MIMORoomTreatmentDesign * N60_NULLABLE design,
     uint32_t frequency,
     uint32_t source,
     uint32_t target
@@ -185,7 +185,7 @@ double N60MIMORoomTreatmentDBRatio(double numerator, double denominator) {
 void N60MIMORoomTreatmentSetIdentityAtFrequency(
     uint32_t frequency,
     uint32_t sourceCount,
-    N60MIMOCorrectionDesign * _Nonnull correction
+    N60MIMOCorrectionDesign * N60_NONNULL correction
 ) {
     for (uint32_t target = 0u; target < sourceCount; ++target) {
         correction->targetSafetyScale[frequency][target] = 1.0f;
@@ -201,9 +201,9 @@ void N60MIMORoomTreatmentSetIdentityAtFrequency(
 }
 
 double N60MIMORoomTreatmentResidualPower(
-    const N60MIMOTransferSet * _Nonnull transfer,
-    const N60MIMOComplex * _Nonnull desired,
-    const N60MIMOCorrectionDesign * _Nullable correction,
+    const N60MIMOTransferSet * N60_NONNULL transfer,
+    const N60MIMOComplex * N60_NONNULL desired,
+    const N60MIMOCorrectionDesign * N60_NULLABLE correction,
     uint32_t frequency
 ) {
     const uint32_t n = transfer->sourceCount;
@@ -258,10 +258,10 @@ double N60MIMORoomTreatmentResidualPower(
 /// flatten propagation phase or to aggressively fill deep spatial nulls while
 /// still giving the MIMO solver a common low-frequency magnitude objective.
 bool N60MIMORoomTreatmentBuildSpatialTarget(
-    const N60MIMOTransferSet * _Nonnull transfer,
+    const N60MIMOTransferSet * N60_NONNULL transfer,
     N60MIMORoomTreatmentSettings settings,
-    N60MIMOComplex * _Nonnull desiredOut,
-    double * _Nullable targetMagnitudeMeanOut
+    N60MIMOComplex * N60_NONNULL desiredOut,
+    double * N60_NULLABLE targetMagnitudeMeanOut
 ) {
     if (transfer == NULL
         || desiredOut == NULL
@@ -333,10 +333,10 @@ void N60MIMORoomTreatmentApplyAggregatePowerBound(
     uint32_t frequency,
     uint32_t sourceCount,
     N60MIMORoomTreatmentSettings settings,
-    N60MIMOCorrectionDesign * _Nonnull correction,
-    double * _Nonnull maximumCoefficientMagnitudeOut,
-    double * _Nonnull maximumColumnPowerOut,
-    double * _Nonnull minimumSafetyScaleOut
+    N60MIMOCorrectionDesign * N60_NONNULL correction,
+    double * N60_NONNULL maximumCoefficientMagnitudeOut,
+    double * N60_NONNULL maximumColumnPowerOut,
+    double * N60_NONNULL minimumSafetyScaleOut
 ) {
     const double maximumColumnPower = pow(
         10.0,
@@ -395,7 +395,7 @@ double N60MIMORoomTreatmentApplyPerSourcePowerBound(
     uint32_t frequency,
     uint32_t sourceCount,
     N60MIMORoomTreatmentSettings settings,
-    N60MIMOCorrectionDesign * _Nonnull correction
+    N60MIMOCorrectionDesign * N60_NONNULL correction
 ) {
     const double maximumSourcePower = pow(
         10.0,
@@ -462,9 +462,9 @@ N60MIMOComplex N60MIMORoomTreatmentPerturb(
 }
 
 double N60MIMORoomTreatmentWorstCaseRelativeDegradationDB(
-    const N60MIMOTransferSet * _Nonnull transfer,
-    const N60MIMOComplex * _Nonnull desired,
-    const N60MIMOCorrectionDesign * _Nonnull correction,
+    const N60MIMOTransferSet * N60_NONNULL transfer,
+    const N60MIMOComplex * N60_NONNULL desired,
+    const N60MIMOCorrectionDesign * N60_NONNULL correction,
     uint32_t frequency,
     N60MIMORoomTreatmentSettings settings
 ) {
@@ -553,9 +553,9 @@ double N60MIMORoomTreatmentWorstCaseRelativeDegradationDB(
 ///
 /// This function does not create FIR/IIR filters and does not touch live audio.
 bool N60MIMORoomTreatmentDesignSpatialEqualization(
-    const N60MIMOTransferSet * _Nonnull transfer,
+    const N60MIMOTransferSet * N60_NONNULL transfer,
     N60MIMORoomTreatmentSettings settings,
-    N60MIMORoomTreatmentDesign * _Nonnull designOut
+    N60MIMORoomTreatmentDesign * N60_NONNULL designOut
 ) {
     if (transfer == NULL
         || designOut == NULL
@@ -720,9 +720,9 @@ bool N60MIMORoomTreatmentDesignSpatialEqualization(
     return true;
 }
 
-N60MIMORoomTreatmentDesign * _Nullable
+N60MIMORoomTreatmentDesign * N60_NULLABLE
 N60MIMORoomTreatmentDesignCreate(
-    const N60MIMOTransferSet * _Nonnull transfer,
+    const N60MIMOTransferSet * N60_NONNULL transfer,
     N60MIMORoomTreatmentSettings settings
 ) {
     N60MIMORoomTreatmentDesign *design =

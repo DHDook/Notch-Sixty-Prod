@@ -1,6 +1,7 @@
 #ifndef N60Biquad_h
 #define N60Biquad_h
 
+#include "n60/nullability.h"
 #include <math.h>
 #include <stddef.h>
 #include <stdbool.h>
@@ -117,7 +118,7 @@ static inline bool N60BiquadDesignDouble(
     double frequencyHz,
     double gainDB,
     double q,
-    double * _Nonnull out
+    double * N60_NONNULL out
 ) {
     if (out == NULL
         || !isfinite(sampleRate) || sampleRate <= 0.0
@@ -253,7 +254,7 @@ static inline bool N60BiquadDesign(
     double frequencyHz,
     double gainDB,
     double q,
-    N60BiquadCoefficients * _Nonnull coefficients
+    N60BiquadCoefficients * N60_NONNULL coefficients
 ) {
     double d[5];
     if (coefficients == NULL || !N60BiquadDesignDouble(type, sampleRate, frequencyHz, gainDB, q, d)) return false;
@@ -274,7 +275,7 @@ static inline bool N60BiquadDesignFirstOrderLowHighPass(
     N60BiquadFilterType type,
     double sampleRate,
     double frequencyHz,
-    N60BiquadCoefficients * _Nonnull coefficients
+    N60BiquadCoefficients * N60_NONNULL coefficients
 ) {
     if (coefficients == NULL
         || (type != N60BiquadFilterTypeLowPass && type != N60BiquadFilterTypeHighPass)
@@ -300,7 +301,7 @@ static inline bool N60BiquadDesignButterworthSection(
     double frequencyHz,
     uint32_t order,
     uint32_t sectionIndex,
-    N60BiquadCoefficients * _Nonnull coefficients
+    N60BiquadCoefficients * N60_NONNULL coefficients
 ) {
     uint32_t sectionCount = N60BiquadButterworthSectionCount(order);
     if (coefficients == NULL || sectionCount == 0u || sectionIndex >= sectionCount
@@ -324,7 +325,7 @@ static inline bool N60BiquadDesignFirstOrderShelf(
     double sampleRate,
     double frequencyHz,
     double gainDB,
-    N60BiquadCoefficients * _Nonnull coefficients
+    N60BiquadCoefficients * N60_NONNULL coefficients
 ) {
     if (coefficients == NULL
         || (type != N60BiquadFilterTypeLowShelf && type != N60BiquadFilterTypeHighShelf)
@@ -358,7 +359,7 @@ static inline bool N60BiquadDesignLinkwitzTransform(
     double q0,
     double fpHz,
     double qp,
-    N60BiquadCoefficients * _Nonnull coefficients
+    N60BiquadCoefficients * N60_NONNULL coefficients
 ) {
     if (coefficients == NULL
         || !isfinite(sampleRate) || sampleRate <= 0.0
@@ -405,7 +406,7 @@ static inline bool N60BiquadDesignLinkwitzTransformDeviation(
     double q0,
     double fpHz,
     double qp,
-    double * _Nonnull out
+    double * N60_NONNULL out
 ) {
     if (out == NULL
         || !isfinite(sampleRate) || sampleRate <= 0.0
@@ -443,7 +444,7 @@ static inline bool N60BiquadBandSnapshotMake(
     double gainDB,
     double q,
     bool enabled,
-    N60BiquadBandSnapshot * _Nonnull band
+    N60BiquadBandSnapshot * N60_NONNULL band
 ) {
     if (band == NULL) {
         return false;
@@ -466,7 +467,7 @@ static inline bool N60BiquadBandSnapshotMake(
 // Realtime-safe transposed-direct-form-II state processing.
 static inline float N60BiquadProcessSample(
     N60BiquadCoefficients coefficients,
-    N60BiquadState * _Nonnull state,
+    N60BiquadState * N60_NONNULL state,
     float input
 ) {
     float output = coefficients.b0 * input + state->z1;

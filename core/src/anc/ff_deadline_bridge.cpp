@@ -6,6 +6,12 @@
 #include <new>
 #include <stdlib.h>
 
+// The bridge is read from other threads without locks: every atomic type must be lock-free.
+static_assert(std::atomic<uint32_t>::is_always_lock_free, "uint32_t atomics must be lock-free");
+static_assert(std::atomic<uint64_t>::is_always_lock_free, "uint64_t atomics must be lock-free");
+static_assert(std::atomic<int>::is_always_lock_free, "int atomics must be lock-free");
+static_assert(std::atomic<bool>::is_always_lock_free, "bool atomics must be lock-free");
+
 struct N60FeedForwardDeadlineBridge {
     N60FFDeadlinePlan plan;
     N60FFDeadlineRecord *records;

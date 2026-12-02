@@ -11,9 +11,9 @@
 /// map. Mapping remains a control-plane responsibility: semantic program roles are
 /// never assumed to equal Core Audio channel indices.
 bool N60MultichannelMeasurementCampaignMake(
-    const N60MultichannelCalibrationMatrix * _Nonnull matrix,
-    const uint32_t * _Nonnull physicalOutputChannelsBySource,
-    N60MultichannelMeasurementCampaign * _Nonnull campaignOut
+    const N60MultichannelCalibrationMatrix * N60_NONNULL matrix,
+    const uint32_t * N60_NONNULL physicalOutputChannelsBySource,
+    N60MultichannelMeasurementCampaign * N60_NONNULL campaignOut
 ) {
     if (matrix == NULL
         || physicalOutputChannelsBySource == NULL
@@ -62,7 +62,7 @@ bool N60MultichannelMeasurementCampaignMake(
 }
 
 N60MeasurementTarget N60MultichannelMeasurementCampaignCurrentTarget(
-    const N60MultichannelMeasurementCampaign * _Nullable campaign
+    const N60MultichannelMeasurementCampaign * N60_NULLABLE campaign
 ) {
     N60MeasurementTarget target = {};
     if (campaign == NULL || campaign->complete || campaign->sourceRouteCount == 0u) return target;
@@ -92,7 +92,7 @@ N60MeasurementTarget N60MultichannelMeasurementCampaignCurrentTarget(
 }
 
 bool N60MultichannelMeasurementCampaignStart(
-    N60MultichannelMeasurementCampaign * _Nonnull campaign
+    N60MultichannelMeasurementCampaign * N60_NONNULL campaign
 ) {
     if (campaign == NULL || campaign->totalMeasurementCount == 0u) return false;
     campaign->completedMeasurementCount = 0u;
@@ -111,7 +111,7 @@ bool N60MultichannelMeasurementCampaignStart(
 /// Advances only after the caller has fully materialized/analyzed the current
 /// source/seat measurement. This keeps asynchronous analysis ownership explicit.
 bool N60MultichannelMeasurementCampaignCompleteCurrentTarget(
-    N60MultichannelMeasurementCampaign * _Nonnull campaign
+    N60MultichannelMeasurementCampaign * N60_NONNULL campaign
 ) {
     if (campaign == NULL || !campaign->started || campaign->complete) return false;
     const N60MeasurementTarget current = N60MultichannelMeasurementCampaignCurrentTarget(campaign);
@@ -137,7 +137,7 @@ bool N60MultichannelMeasurementCampaignCompleteCurrentTarget(
 }
 
 float N60MultichannelMeasurementCampaignProgress(
-    const N60MultichannelMeasurementCampaign * _Nullable campaign
+    const N60MultichannelMeasurementCampaign * N60_NULLABLE campaign
 ) {
     if (campaign == NULL || campaign->totalMeasurementCount == 0u) return 0.0f;
     if (campaign->complete) return 1.0f;

@@ -1,6 +1,7 @@
 #ifndef N60MultichannelMeasurementCampaign_h
 #define N60MultichannelMeasurementCampaign_h
 
+#include "n60/nullability.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
@@ -46,27 +47,27 @@ typedef struct {
 /// map. Mapping remains a control-plane responsibility: semantic program roles are
 /// never assumed to equal Core Audio channel indices.
 bool N60MultichannelMeasurementCampaignMake(
-    const N60MultichannelCalibrationMatrix * _Nonnull matrix,
-    const uint32_t * _Nonnull physicalOutputChannelsBySource,
-    N60MultichannelMeasurementCampaign * _Nonnull campaignOut
+    const N60MultichannelCalibrationMatrix * N60_NONNULL matrix,
+    const uint32_t * N60_NONNULL physicalOutputChannelsBySource,
+    N60MultichannelMeasurementCampaign * N60_NONNULL campaignOut
 );
 
 N60MeasurementTarget N60MultichannelMeasurementCampaignCurrentTarget(
-    const N60MultichannelMeasurementCampaign * _Nullable campaign
+    const N60MultichannelMeasurementCampaign * N60_NULLABLE campaign
 );
 
 bool N60MultichannelMeasurementCampaignStart(
-    N60MultichannelMeasurementCampaign * _Nonnull campaign
+    N60MultichannelMeasurementCampaign * N60_NONNULL campaign
 );
 
 /// Advances only after the caller has fully materialized/analyzed the current
 /// source/seat measurement. This keeps asynchronous analysis ownership explicit.
 bool N60MultichannelMeasurementCampaignCompleteCurrentTarget(
-    N60MultichannelMeasurementCampaign * _Nonnull campaign
+    N60MultichannelMeasurementCampaign * N60_NONNULL campaign
 );
 
 float N60MultichannelMeasurementCampaignProgress(
-    const N60MultichannelMeasurementCampaign * _Nullable campaign
+    const N60MultichannelMeasurementCampaign * N60_NULLABLE campaign
 );
 
 #ifdef __cplusplus

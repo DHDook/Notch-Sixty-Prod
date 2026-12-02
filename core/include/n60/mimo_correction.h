@@ -1,6 +1,7 @@
 #ifndef N60MIMOCorrection_h
 #define N60MIMOCorrection_h
 
+#include "n60/nullability.h"
 #include <float.h>
 #include <math.h>
 #include <stdbool.h>
@@ -17,7 +18,11 @@ extern "C" {
 
 #define N60_MIMO_MAX_FREQUENCY_BINS 64u
 #define N60_MIMO_MAX_MEASUREMENTS N60_MAX_PROGRAM_CHANNELS
+#ifdef __cplusplus
+static_assert(N60_MIMO_MAX_SOURCES == N60_MAX_PROGRAM_CHANNELS, "one MIMO source limit (core n60/mimo.h)");
+#else
 _Static_assert(N60_MIMO_MAX_SOURCES == N60_MAX_PROGRAM_CHANNELS, "one MIMO source limit (core n60/mimo.h)");
+#endif
 #define N60_MIMO_MIN_PIVOT_POWER 1.0e-16
 
 typedef struct {
@@ -78,15 +83,15 @@ size_t N60MIMOCorrectionOffset(uint32_t frequency, uint32_t source, uint32_t tar
 
 N60MIMODesignSettings N60MIMODesignSettingsMakeDefault(void);
 
-bool N60MIMOTransferSetIsValid(const N60MIMOTransferSet * _Nullable transfer);
+bool N60MIMOTransferSetIsValid(const N60MIMOTransferSet * N60_NULLABLE transfer);
 
 bool N60MIMODesignSettingsIsValid(N60MIMODesignSettings settings);
 
 bool N60MIMOSolveComplexSystem(
     uint32_t size,
     uint32_t rightHandColumns,
-    N60MIMOComplex (* _Nonnull matrix)[N60_MIMO_MAX_SOURCES],
-    N60MIMOComplex (* _Nonnull right)[N60_MIMO_MAX_SOURCES]
+    N60MIMOComplex (* N60_NONNULL matrix)[N60_MIMO_MAX_SOURCES],
+    N60MIMOComplex (* N60_NONNULL right)[N60_MIMO_MAX_SOURCES]
 );
 
 /// Offline regularized least-squares MIMO designer:
@@ -96,10 +101,10 @@ bool N60MIMOSolveComplexSystem(
 /// correction target matrix. Regularization is mandatory and matrix columns are
 /// uniformly safety-scaled instead of independently coefficient-clipped.
 bool N60MIMODesignRegularizedCorrection(
-    const N60MIMOTransferSet * _Nonnull transfer,
-    const N60MIMOComplex * _Nonnull desired,
+    const N60MIMOTransferSet * N60_NONNULL transfer,
+    const N60MIMOComplex * N60_NONNULL desired,
     N60MIMODesignSettings settings,
-    N60MIMOCorrectionDesign * _Nonnull designOut
+    N60MIMOCorrectionDesign * N60_NONNULL designOut
 );
 
 #ifdef __cplusplus
