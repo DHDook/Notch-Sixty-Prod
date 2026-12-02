@@ -1,43 +1,13 @@
-#ifndef N60MIMOFIRRuntime_h
-#define N60MIMOFIRRuntime_h
+// Port of the legacy header-only N60MIMOFIRRuntime.h (E21 S12 part 9): the same C names and arithmetic, now out of line in the core.
+// Offline design maths except the MIMO FIR runtime, which allocates only in Create and never in ProcessBlock.
+#include "n60/mimo_fir_runtime.h"
 
+#include <float.h>
 #include <math.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-#define N60_MIMO_FIR_MAX_CHANNELS 4u
-#define N60_MIMO_FIR_PARTITION_FRAMES 256u
-#define N60_MIMO_FIR_FFT_SIZE (N60_MIMO_FIR_PARTITION_FRAMES * 2u)
-#define N60_MIMO_FIR_MAX_TAPS 4096u
-#define N60_MIMO_FIR_MAX_PARTITIONS     (N60_MIMO_FIR_MAX_TAPS / N60_MIMO_FIR_PARTITION_FRAMES)
-
-typedef struct {
-    float real;
-    float imaginary;
-} N60MIMOFIRComplex;
-
-typedef struct N60MIMOFIRProgram N60MIMOFIRProgram;
-typedef struct N60MIMOFIRRuntime N60MIMOFIRRuntime;
-
-typedef struct {
-    bool prepared;
-    uint32_t channelCount;
-    uint32_t tapCount;
-    uint32_t partitionCount;
-    uint32_t engineLatencyFrames;
-    uint32_t declaredLatencyFrames;
-    uint64_t kernelBytes;
-    uint64_t runtimeHistoryBytes;
-} N60MIMOFIRProgramInfo;
-
-static inline size_t N60MIMOFIRTapOffset(
+size_t N60MIMOFIRTapOffset(
     uint32_t channelCount,
     uint32_t tapCount,
     uint32_t output,
@@ -47,29 +17,7 @@ static inline size_t N60MIMOFIRTapOffset(
     return (((size_t)output * channelCount + input) * tapCount) + tap;
 }
 
-struct N60MIMOFIRProgram {
-    uint32_t channelCount;
-    uint32_t tapCount;
-    uint32_t partitionCount;
-    uint32_t declaredLatencyFrames;
-    N60MIMOFIRComplex * _Nullable kernels;
-};
-
-struct N60MIMOFIRRuntime {
-    const N60MIMOFIRProgram * _Nonnull program;
-    uint16_t bitReverse[N60_MIMO_FIR_FFT_SIZE];
-    N60MIMOFIRComplex twiddles[N60_MIMO_FIR_FFT_SIZE / 2u];
-    float inputBlock[N60_MIMO_FIR_MAX_CHANNELS][N60_MIMO_FIR_PARTITION_FRAMES];
-    float outputBlock[N60_MIMO_FIR_MAX_CHANNELS][N60_MIMO_FIR_PARTITION_FRAMES];
-    float overlap[N60_MIMO_FIR_MAX_CHANNELS][N60_MIMO_FIR_PARTITION_FRAMES];
-    uint32_t fill;
-    uint32_t historyWritePartition;
-    N60MIMOFIRComplex * _Nullable history;
-    N60MIMOFIRComplex scratch[N60_MIMO_FIR_FFT_SIZE];
-    N60MIMOFIRComplex accumulator[N60_MIMO_FIR_FFT_SIZE];
-};
-
-static inline N60MIMOFIRComplex N60MIMOFIRComplexMultiply(
+N60MIMOFIRComplex N60MIMOFIRComplexMultiply(
     N60MIMOFIRComplex lhs,
     N60MIMOFIRComplex rhs
 ) {
@@ -79,7 +27,7 @@ static inline N60MIMOFIRComplex N60MIMOFIRComplexMultiply(
     };
 }
 
-static inline void N60MIMOFIRInitializeFFTTable(
+void N60MIMOFIRInitializeFFTTable(
     uint16_t * _Nonnull bitReverse,
     N60MIMOFIRComplex * _Nonnull twiddles
 ) {
@@ -108,7 +56,7 @@ static inline void N60MIMOFIRInitializeFFTTable(
     }
 }
 
-static inline void N60MIMOFIRTransform(
+void N60MIMOFIRTransform(
     N60MIMOFIRComplex * _Nonnull values,
     bool inverse,
     const uint16_t * _Nonnull bitReverse,
@@ -161,7 +109,7 @@ static inline void N60MIMOFIRTransform(
     }
 }
 
-static inline size_t N60MIMOFIRKernelOffset(
+size_t N60MIMOFIRKernelOffset(
     const N60MIMOFIRProgram * _Nonnull program,
     uint32_t output,
     uint32_t input,
@@ -175,7 +123,7 @@ static inline size_t N60MIMOFIRKernelOffset(
     ) + bin;
 }
 
-static inline size_t N60MIMOFIRHistoryOffset(
+size_t N60MIMOFIRHistoryOffset(
     const N60MIMOFIRProgram * _Nonnull program,
     uint32_t input,
     uint32_t partition,
@@ -190,7 +138,7 @@ static inline size_t N60MIMOFIRHistoryOffset(
 /// Control-plane only. Taps are flattened [output][input][tap]. The returned
 /// object is immutable and may be shared with exactly one prepared runtime at a
 /// time. Creation performs allocation, trigonometry and FFT preparation.
-static inline N60MIMOFIRProgram * _Nullable N60MIMOFIRProgramCreate(
+N60MIMOFIRProgram * _Nullable N60MIMOFIRProgramCreate(
     uint32_t channelCount,
     const float * _Nonnull taps,
     uint32_t tapCount,
@@ -235,8 +183,8 @@ static inline N60MIMOFIRProgram * _Nullable N60MIMOFIRProgramCreate(
         return NULL;
     }
 
-    uint16_t bitReverse[N60_MIMO_FIR_FFT_SIZE] = {0};
-    N60MIMOFIRComplex twiddles[N60_MIMO_FIR_FFT_SIZE / 2u] = {0};
+    uint16_t bitReverse[N60_MIMO_FIR_FFT_SIZE] = {};
+    N60MIMOFIRComplex twiddles[N60_MIMO_FIR_FFT_SIZE / 2u] = {};
     N60MIMOFIRInitializeFFTTable(bitReverse, twiddles);
 
     N60MIMOFIRComplex scratch[N60_MIMO_FIR_FFT_SIZE];
@@ -285,7 +233,7 @@ static inline N60MIMOFIRProgram * _Nullable N60MIMOFIRProgramCreate(
     return program;
 }
 
-static inline void N60MIMOFIRProgramDestroy(
+void N60MIMOFIRProgramDestroy(
     N60MIMOFIRProgram * _Nullable program
 ) {
     if (program == NULL) return;
@@ -294,11 +242,11 @@ static inline void N60MIMOFIRProgramDestroy(
     free(program);
 }
 
-static inline N60MIMOFIRProgramInfo N60MIMOFIRProgramGetInfo(
+N60MIMOFIRProgramInfo N60MIMOFIRProgramGetInfo(
     const N60MIMOFIRProgram * _Nullable program
 ) {
     if (program == NULL || program->kernels == NULL) {
-        return (N60MIMOFIRProgramInfo){0};
+        return N60MIMOFIRProgramInfo{};
     }
     return (N60MIMOFIRProgramInfo){
         .prepared = true,
@@ -322,7 +270,7 @@ static inline N60MIMOFIRProgramInfo N60MIMOFIRProgramGetInfo(
 }
 
 /// Control-plane only.
-static inline N60MIMOFIRRuntime * _Nullable N60MIMOFIRRuntimeCreate(
+N60MIMOFIRRuntime * _Nullable N60MIMOFIRRuntimeCreate(
     const N60MIMOFIRProgram * _Nonnull program
 ) {
     if (program == NULL
@@ -353,7 +301,7 @@ static inline N60MIMOFIRRuntime * _Nullable N60MIMOFIRRuntimeCreate(
     return runtime;
 }
 
-static inline void N60MIMOFIRRuntimeDestroy(
+void N60MIMOFIRRuntimeDestroy(
     N60MIMOFIRRuntime * _Nullable runtime
 ) {
     if (runtime == NULL) return;
@@ -363,7 +311,7 @@ static inline void N60MIMOFIRRuntimeDestroy(
     free(runtime);
 }
 
-static inline void N60MIMOFIRRuntimeReset(
+void N60MIMOFIRRuntimeReset(
     N60MIMOFIRRuntime * _Nullable runtime
 ) {
     if (runtime == NULL || runtime->program == NULL) return;
@@ -385,7 +333,7 @@ static inline void N60MIMOFIRRuntimeReset(
     runtime->historyWritePartition = 0u;
 }
 
-static inline bool N60MIMOFIRProcessBlock(
+bool N60MIMOFIRProcessBlock(
     N60MIMOFIRRuntime * _Nonnull runtime
 ) {
     if (runtime == NULL
@@ -487,7 +435,7 @@ static inline bool N60MIMOFIRProcessBlock(
 
 /// Realtime-safe standalone reference runtime. No allocation, free, blocking
 /// lock, logging, file/network I/O, trigonometry or filter construction.
-static inline bool N60MIMOFIRRuntimeProcessFrame(
+bool N60MIMOFIRRuntimeProcessFrame(
     N60MIMOFIRRuntime * _Nonnull runtime,
     const float * _Nonnull input,
     float * _Nonnull output
@@ -516,8 +464,3 @@ static inline bool N60MIMOFIRRuntimeProcessFrame(
     return true;
 }
 
-#ifdef __cplusplus
-}
-#endif
-
-#endif

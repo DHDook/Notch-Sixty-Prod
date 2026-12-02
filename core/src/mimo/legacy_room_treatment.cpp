@@ -1,72 +1,16 @@
-#ifndef N60MIMORoomTreatment_h
-#define N60MIMORoomTreatment_h
+// Port of the legacy header-only N60MIMORoomTreatment.h (E21 S12 part 9): the same C names and arithmetic, now out of line in the core.
+// Offline design maths except the MIMO FIR runtime, which allocates only in Create and never in ProcessBlock.
+#include "n60/mimo_room_treatment.h"
 
+#include <float.h>
 #include <math.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
-
-#include "N60MIMOCorrection.h"
-
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-#define N60_MIMO_ROOM_TREATMENT_DEFAULT_MIN_HZ 20.0
-#define N60_MIMO_ROOM_TREATMENT_DEFAULT_MAX_HZ 150.0
-#define N60_MIMO_ROOM_TREATMENT_ROBUSTNESS_CASES 4u
-#define N60_MIMO_ROOM_TREATMENT_EPSILON 1.0e-18
-
-typedef struct {
-    double regularization;
-    double maximumCoefficientGainDB;
-    /// Bound on sum_s |C[s,t]|^2 for every target column, expressed as power gain.
-    double maximumAggregateSourceGainDB;
-    /// Bound on sum_t |C[s,t]|^2 for each physical actuator/source. This is a
-    /// frequency-domain source-effort proxy; a later hardware layer can tighten
-    /// it with measured driver excursion/thermal models.
-    double maximumPerSourcePowerGainDB;
-    /// Conservative attenuation applied to the weighted geometric-mean target.
-    double targetHeadroomDB;
-    double minimumPredictedImprovementDB;
-    /// Positive value allows a small worst-case degradation under deterministic
-    /// plant perturbation. Zero requires every robustness case to be no worse
-    /// than the untreated field relative to the same target.
-    double maximumRobustnessDegradationDB;
-    double robustnessMagnitudeFraction;
-    double robustnessPhaseDegrees;
-    double minimumColumnSafetyScale;
-} N60MIMORoomTreatmentSettings;
-
-typedef struct {
-    bool accepted;
-    double targetMagnitudeMean;
-    double untreatedResidualPower;
-    double candidateResidualPower;
-    double candidateImprovementDB;
-    double worstCaseRelativeDegradationDB;
-    double maximumCoefficientMagnitude;
-    double maximumColumnPower;
-    double maximumPerSourcePower;
-    double minimumAppliedSafetyScale;
-} N60MIMORoomTreatmentFrequencyReport;
-
-typedef struct {
-    uint32_t sourceCount;
-    uint32_t measurementCount;
-    uint32_t frequencyCount;
-    uint32_t acceptedFrequencyCount;
-    /// Safe correction matrix. Rejected frequency bins are exact identity.
-    N60MIMOCorrectionDesign correction;
-    N60MIMORoomTreatmentFrequencyReport reports[N60_MIMO_MAX_FREQUENCY_BINS];
-} N60MIMORoomTreatmentDesign;
 
 /// Control-plane allocation helpers. These exist so Swift does not copy the
 /// large fixed-capacity PR59 matrices through stack values. Never call from an
 /// audio callback.
-static inline N60MIMOTransferSet * _Nullable N60MIMORoomTreatmentTransferSetCreate(
+N60MIMOTransferSet * _Nullable N60MIMORoomTreatmentTransferSetCreate(
     double sampleRate,
     uint32_t sourceCount,
     uint32_t measurementCount,
@@ -104,13 +48,13 @@ static inline N60MIMOTransferSet * _Nullable N60MIMORoomTreatmentTransferSetCrea
     return transfer;
 }
 
-static inline void N60MIMORoomTreatmentTransferSetDestroy(
+void N60MIMORoomTreatmentTransferSetDestroy(
     N60MIMOTransferSet * _Nullable transfer
 ) {
     free(transfer);
 }
 
-static inline bool N60MIMORoomTreatmentTransferSetMeasuredPolar(
+bool N60MIMORoomTreatmentTransferSetMeasuredPolar(
     N60MIMOTransferSet * _Nonnull transfer,
     uint32_t frequency,
     uint32_t measurement,
@@ -136,30 +80,24 @@ static inline bool N60MIMORoomTreatmentTransferSetMeasuredPolar(
     return true;
 }
 
-static inline N60MIMORoomTreatmentDesign * _Nullable
-N60MIMORoomTreatmentDesignCreate(
-    const N60MIMOTransferSet * _Nonnull transfer,
-    N60MIMORoomTreatmentSettings settings
-);
-
-static inline void N60MIMORoomTreatmentDesignDestroy(
+void N60MIMORoomTreatmentDesignDestroy(
     N60MIMORoomTreatmentDesign * _Nullable design
 ) {
     free(design);
 }
 
-static inline N60MIMORoomTreatmentFrequencyReport
+N60MIMORoomTreatmentFrequencyReport
 N60MIMORoomTreatmentDesignReport(
     const N60MIMORoomTreatmentDesign * _Nullable design,
     uint32_t frequency
 ) {
     if (design == NULL || frequency >= design->frequencyCount) {
-        return (N60MIMORoomTreatmentFrequencyReport){0};
+        return N60MIMORoomTreatmentFrequencyReport{};
     }
     return design->reports[frequency];
 }
 
-static inline N60MIMOComplex N60MIMORoomTreatmentDesignCoefficient(
+N60MIMOComplex N60MIMORoomTreatmentDesignCoefficient(
     const N60MIMORoomTreatmentDesign * _Nullable design,
     uint32_t frequency,
     uint32_t source,
@@ -169,14 +107,14 @@ static inline N60MIMOComplex N60MIMORoomTreatmentDesignCoefficient(
         || frequency >= design->frequencyCount
         || source >= design->sourceCount
         || target >= design->sourceCount) {
-        return (N60MIMOComplex){0};
+        return N60MIMOComplex{};
     }
     return design->correction.correction[
         N60MIMOCorrectionOffset(frequency, source, target)
     ];
 }
 
-static inline N60MIMORoomTreatmentSettings N60MIMORoomTreatmentSettingsMakeDefault(void) {
+N60MIMORoomTreatmentSettings N60MIMORoomTreatmentSettingsMakeDefault(void) {
     return (N60MIMORoomTreatmentSettings){
         .regularization = 2.0e-2,
         .maximumCoefficientGainDB = 0.0,
@@ -191,7 +129,7 @@ static inline N60MIMORoomTreatmentSettings N60MIMORoomTreatmentSettingsMakeDefau
     };
 }
 
-static inline bool N60MIMORoomTreatmentSettingsIsValid(
+bool N60MIMORoomTreatmentSettingsIsValid(
     N60MIMORoomTreatmentSettings settings
 ) {
     return isfinite(settings.regularization)
@@ -226,11 +164,11 @@ static inline bool N60MIMORoomTreatmentSettingsIsValid(
         && settings.minimumColumnSafetyScale <= 1.0;
 }
 
-static inline double N60MIMORoomTreatmentMagnitude(N60MIMOComplex value) {
+double N60MIMORoomTreatmentMagnitude(N60MIMOComplex value) {
     return sqrt(N60MIMOComplexPower(value));
 }
 
-static inline N60MIMOComplex N60MIMORoomTreatmentUnitPhase(N60MIMOComplex value) {
+N60MIMOComplex N60MIMORoomTreatmentUnitPhase(N60MIMOComplex value) {
     const double magnitude = N60MIMORoomTreatmentMagnitude(value);
     if (!isfinite(magnitude) || magnitude <= N60_MIMO_ROOM_TREATMENT_EPSILON) {
         return (N60MIMOComplex){1.0, 0.0};
@@ -238,13 +176,13 @@ static inline N60MIMOComplex N60MIMORoomTreatmentUnitPhase(N60MIMOComplex value)
     return N60MIMOComplexScale(value, 1.0 / magnitude);
 }
 
-static inline double N60MIMORoomTreatmentDBRatio(double numerator, double denominator) {
+double N60MIMORoomTreatmentDBRatio(double numerator, double denominator) {
     const double safeNumerator = fmax(numerator, N60_MIMO_ROOM_TREATMENT_EPSILON);
     const double safeDenominator = fmax(denominator, N60_MIMO_ROOM_TREATMENT_EPSILON);
     return 10.0 * log10(safeNumerator / safeDenominator);
 }
 
-static inline void N60MIMORoomTreatmentSetIdentityAtFrequency(
+void N60MIMORoomTreatmentSetIdentityAtFrequency(
     uint32_t frequency,
     uint32_t sourceCount,
     N60MIMOCorrectionDesign * _Nonnull correction
@@ -262,7 +200,7 @@ static inline void N60MIMORoomTreatmentSetIdentityAtFrequency(
     }
 }
 
-static inline double N60MIMORoomTreatmentResidualPower(
+double N60MIMORoomTreatmentResidualPower(
     const N60MIMOTransferSet * _Nonnull transfer,
     const N60MIMOComplex * _Nonnull desired,
     const N60MIMOCorrectionDesign * _Nullable correction,
@@ -278,7 +216,7 @@ static inline double N60MIMORoomTreatmentResidualPower(
         if (weight <= 0.0) continue;
         totalWeight += weight;
         for (uint32_t target = 0u; target < n; ++target) {
-            N60MIMOComplex predicted = {0};
+            N60MIMOComplex predicted = {};
             if (correction == NULL) {
                 predicted = transfer->measured[
                     N60MIMOMeasuredOffset(frequency, measurement, target)
@@ -319,7 +257,7 @@ static inline double N60MIMORoomTreatmentResidualPower(
 /// measured phase at each seat is retained. This avoids asking the optimizer to
 /// flatten propagation phase or to aggressively fill deep spatial nulls while
 /// still giving the MIMO solver a common low-frequency magnitude objective.
-static inline bool N60MIMORoomTreatmentBuildSpatialTarget(
+bool N60MIMORoomTreatmentBuildSpatialTarget(
     const N60MIMOTransferSet * _Nonnull transfer,
     N60MIMORoomTreatmentSettings settings,
     N60MIMOComplex * _Nonnull desiredOut,
@@ -391,7 +329,7 @@ static inline bool N60MIMORoomTreatmentBuildSpatialTarget(
     return true;
 }
 
-static inline void N60MIMORoomTreatmentApplyAggregatePowerBound(
+void N60MIMORoomTreatmentApplyAggregatePowerBound(
     uint32_t frequency,
     uint32_t sourceCount,
     N60MIMORoomTreatmentSettings settings,
@@ -453,7 +391,7 @@ static inline void N60MIMORoomTreatmentApplyAggregatePowerBound(
     *minimumSafetyScaleOut = minimumSafetyScale;
 }
 
-static inline double N60MIMORoomTreatmentApplyPerSourcePowerBound(
+double N60MIMORoomTreatmentApplyPerSourcePowerBound(
     uint32_t frequency,
     uint32_t sourceCount,
     N60MIMORoomTreatmentSettings settings,
@@ -497,7 +435,7 @@ static inline double N60MIMORoomTreatmentApplyPerSourcePowerBound(
     return largestSourcePower;
 }
 
-static inline N60MIMOComplex N60MIMORoomTreatmentPerturb(
+N60MIMOComplex N60MIMORoomTreatmentPerturb(
     N60MIMOComplex value,
     uint32_t measurement,
     uint32_t source,
@@ -523,7 +461,7 @@ static inline N60MIMOComplex N60MIMORoomTreatmentPerturb(
     );
 }
 
-static inline double N60MIMORoomTreatmentWorstCaseRelativeDegradationDB(
+double N60MIMORoomTreatmentWorstCaseRelativeDegradationDB(
     const N60MIMOTransferSet * _Nonnull transfer,
     const N60MIMOComplex * _Nonnull desired,
     const N60MIMOCorrectionDesign * _Nonnull correction,
@@ -566,7 +504,7 @@ static inline double N60MIMORoomTreatmentWorstCaseRelativeDegradationDB(
                     N60MIMOComplexSubtract(untreatedValue, targetValue)
                 );
 
-                N60MIMOComplex treatedValue = {0};
+                N60MIMOComplex treatedValue = {};
                 for (uint32_t source = 0u;
                      source < transfer->sourceCount;
                      ++source) {
@@ -614,7 +552,7 @@ static inline double N60MIMORoomTreatmentWorstCaseRelativeDegradationDB(
 /// untrusted frequency-domain candidate.
 ///
 /// This function does not create FIR/IIR filters and does not touch live audio.
-static inline bool N60MIMORoomTreatmentDesignSpatialEqualization(
+bool N60MIMORoomTreatmentDesignSpatialEqualization(
     const N60MIMOTransferSet * _Nonnull transfer,
     N60MIMORoomTreatmentSettings settings,
     N60MIMORoomTreatmentDesign * _Nonnull designOut
@@ -636,7 +574,7 @@ static inline bool N60MIMORoomTreatmentDesignSpatialEqualization(
     );
     if (desired == NULL) return false;
 
-    double targetMagnitudeMean[N60_MIMO_MAX_FREQUENCY_BINS] = {0};
+    double targetMagnitudeMean[N60_MIMO_MAX_FREQUENCY_BINS] = {};
     if (!N60MIMORoomTreatmentBuildSpatialTarget(
             transfer,
             settings,
@@ -782,7 +720,7 @@ static inline bool N60MIMORoomTreatmentDesignSpatialEqualization(
     return true;
 }
 
-static inline N60MIMORoomTreatmentDesign * _Nullable
+N60MIMORoomTreatmentDesign * _Nullable
 N60MIMORoomTreatmentDesignCreate(
     const N60MIMOTransferSet * _Nonnull transfer,
     N60MIMORoomTreatmentSettings settings
@@ -803,8 +741,3 @@ N60MIMORoomTreatmentDesignCreate(
     return design;
 }
 
-#ifdef __cplusplus
-}
-#endif
-
-#endif

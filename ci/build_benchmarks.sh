@@ -38,10 +38,9 @@ CORE_OBJS+=("${PROGRAM_OBJS[@]}")
 clang -std=c11 -O3 -Wall -Wextra -include stddef.h -I"$RT" -Icore/include \
   ci/benchmark_pr35_realtime_bridge.c $ALL "${CORE_OBJS[@]}" -lc++ \
   -framework Accelerate -framework CoreAudio -o "$OUT/bridge-O3"
-# E8 A6a: design time of the multi-sub search (8 subs x 8 seats x 128 bins, Release build of the core unit).
-clang++ -std=c++20 -O3 -Wall -Wextra -fno-exceptions -fno-rtti -Icore/include -c core/src/correct/multisub_search.cpp \
-  -o "$OUT/multisub_search.o"
-clang -std=c11 -O3 -Wall -Wextra -I"$RT" -Icore/include -Ici ci/validate_e8_multi_sub_tools.c "$OUT/multisub_search.o" "${PROGRAM_OBJS[@]}" \
+# E8 A6a: design time of the multi-sub search (8 subs x 8 seats x 128 bins). The legacy optimiser header is core C++
+# now (E21 S12 part 9), so this links the core objects.
+clang -std=c11 -O3 -Wall -Wextra -I"$RT" -Icore/include -Ici ci/validate_e8_multi_sub_tools.c "${CORE_OBJS[@]}" \
   -lc++ -lm -o "$OUT/multisub"
 clang -std=c11 -O2 -Wall -Wextra -I"$RT" -Icore/include ci/benchmark_nonuniform_convolution.c "${CORE_OBJS[@]}" -lc++ \
   -o "$OUT/convolution"

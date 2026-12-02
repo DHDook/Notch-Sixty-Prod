@@ -9,7 +9,7 @@
 #ifndef N60_MULTISUB_GREEDY_REFERENCE_H
 #define N60_MULTISUB_GREEDY_REFERENCE_H
 
-#include "N60MultiSubOptimizer.h"
+#include "n60/multisub_optimizer.h"
 
 #pragma clang assume_nonnull begin
 

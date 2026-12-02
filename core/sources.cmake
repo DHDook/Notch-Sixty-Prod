@@ -21,7 +21,10 @@ set(N60_CORE_SOURCES
     src/program/denoiser_snapshot.cpp src/program/dynamics_config.cpp
     src/program/channel_router.cpp src/program/downmix.cpp src/program/linked_dynamics.cpp src/program/dynamics_legacy_advanced.cpp
     src/program/protection.cpp src/program/spectral_denoiser.cpp src/program/adaptive_sample_rate.cpp src/conv/convolution.cpp
-    src/sofa/sofa_document.cpp)
+    src/sofa/sofa_document.cpp
+    src/mimo/legacy_correction.cpp src/mimo/legacy_fir_runtime.cpp src/mimo/legacy_room_treatment.cpp
+    src/correct/legacy_multisub_optimizer.cpp src/correct/legacy_multichannel_calibration.cpp src/correct/legacy_measurement_campaign.cpp
+    src/speaker/legacy_correction_designer.cpp src/anc/ff_preview_fir.cpp src/anc/ff_deadline_bridge.cpp)
 # C translation units of the core (existing C moved in, not rewritten): the Quiet Zone tonal runtime. Not read by ci/core_sources.sh,
 # which lists C++ only; the CI scripts compile it by name.
 set(N60_CORE_C_SOURCES src/anc/active_quiet_zone.c)

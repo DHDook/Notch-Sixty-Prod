@@ -1,8 +1,9 @@
-#include "N60FeedForwardDeadlineBridge.h"
-#include "N60FeedForwardPreviewFIR.h"
+#include "n60/ff_deadline_bridge.h"
+#include "n60/ff_preview_fir.h"
 
 #include <math.h>
-#include <stdatomic.h>
+#include <atomic>
+#include <new>
 #include <stdlib.h>
 
 struct N60FeedForwardDeadlineBridge {
@@ -11,14 +12,14 @@ struct N60FeedForwardDeadlineBridge {
     N60FeedForwardPreviewFIR *fir;
     uint32_t capacity;
     uint32_t mask;
-    _Atomic uint64_t writeIndex;
-    _Atomic uint64_t readIndex;
-    _Atomic uint64_t accepted;
-    _Atomic uint64_t rejected;
-    _Atomic int firstFault;
-    _Atomic bool halted;
-    _Atomic uint32_t maximumObservedStereoSumMicro;
-    _Atomic uint32_t faultFadeFramesRemaining;
+    std::atomic<uint64_t> writeIndex;
+    std::atomic<uint64_t> readIndex;
+    std::atomic<uint64_t> accepted;
+    std::atomic<uint64_t> rejected;
+    std::atomic<int> firstFault;
+    std::atomic<bool> halted;
+    std::atomic<uint32_t> maximumObservedStereoSumMicro;
+    std::atomic<uint32_t> faultFadeFramesRemaining;
     bool hasPrevious;
     double lastReferenceFrame;
     double lastAcousticSeconds;
@@ -66,17 +67,17 @@ N60FeedForwardDeadlineBridge *N60FFDeadlineBridgeCreate(
         capacity < 256 || capacity > N60_FF_DEADLINE_MAX_FRAMES ||
         (capacity & (capacity - 1u)) != 0) return NULL;
 
-    N60FeedForwardDeadlineBridge *b = calloc(1u, sizeof(*b));
+    N60FeedForwardDeadlineBridge *b = new (std::nothrow) N60FeedForwardDeadlineBridge();
     if (!b) return NULL;
-    b->records = calloc(capacity, sizeof(*b->records));
+    b->records = new (std::nothrow) N60FFDeadlineRecord[capacity]();
     b->fir = N60FeedForwardPreviewFIRCreate();
     if (!b->records || !b->fir ||
         !N60FeedForwardPreviewFIRConfigure(
             b->fir, leftTaps, rightTaps, tapCount
         )) {
         N60FeedForwardPreviewFIRDestroy(b->fir);
-        free(b->records);
-        free(b);
+        delete[] b->records;
+        delete b;
         return NULL;
     }
     b->capacity = capacity;
@@ -88,20 +89,19 @@ N60FeedForwardDeadlineBridge *N60FFDeadlineBridgeCreate(
 void N60FFDeadlineBridgeDestroy(N60FeedForwardDeadlineBridge *b) {
     if (!b) return;
     N60FeedForwardPreviewFIRDestroy(b->fir);
-    free(b->records);
-    free(b);
+    delete[] b->records;
+    delete b;
 }
 
 static void halt_bridge(N60FeedForwardDeadlineBridge *b, N60FFDeadlineFault why) {
-    if (!b || atomic_load_explicit(&b->halted, memory_order_acquire)) return;
-    atomic_store_explicit(&b->firstFault, (int)why, memory_order_relaxed);
-    atomic_store_explicit(&b->faultFadeFramesRemaining,
-                          N60_FF_SHADOW_FADE_FRAMES, memory_order_relaxed);
-    atomic_fetch_add_explicit(&b->rejected, 1, memory_order_relaxed);
+    if (!b || b->halted.load(std::memory_order_acquire)) return;
+    b->firstFault.store((int)why, std::memory_order_relaxed);
+    b->faultFadeFramesRemaining.store(N60_FF_SHADOW_FADE_FRAMES, std::memory_order_relaxed);
+    b->rejected.fetch_add(1, std::memory_order_relaxed);
     N60FeedForwardPreviewFIRReset(b->fir);
     // Consumer may race with this halt; it always rechecks halted before
     // returning any metadata. No audio exists in the ring.
-    atomic_store_explicit(&b->halted, true, memory_order_release);
+    b->halted.store(true, std::memory_order_release);
 }
 
 void N60FFDeadlineBridgeStop(N60FeedForwardDeadlineBridge *b) {
@@ -113,12 +113,10 @@ bool N60FFDeadlineBridgeAdvanceFaultFade(
     N60FeedForwardDeadlineBridge *b, uint32_t frames
 ) {
     if (!b || !frames ||
-        !atomic_load_explicit(&b->halted, memory_order_acquire)) return false;
-    const uint32_t remaining = atomic_load_explicit(
-        &b->faultFadeFramesRemaining, memory_order_relaxed);
+        !b->halted.load(std::memory_order_acquire)) return false;
+    const uint32_t remaining = b->faultFadeFramesRemaining.load(std::memory_order_relaxed);
     const uint32_t advanced = frames < remaining ? frames : remaining;
-    atomic_store_explicit(&b->faultFadeFramesRemaining,
-                          remaining - advanced, memory_order_release);
+    b->faultFadeFramesRemaining.store(remaining - advanced, std::memory_order_release);
     return true;
 }
 
@@ -127,7 +125,7 @@ bool N60FFDeadlineBridgeProcess(
     const N60FFDeadlineReference *r,
     const N60FFDeadlineOutputWitness *o
 ) {
-    if (!b || atomic_load_explicit(&b->halted, memory_order_acquire))
+    if (!b || b->halted.load(std::memory_order_acquire))
         return false;
     if (!r || !o) {
         halt_bridge(b, N60FFDeadlineFaultBadReference);
@@ -212,9 +210,9 @@ bool N60FFDeadlineBridgeProcess(
     }
 
     const uint64_t write =
-        atomic_load_explicit(&b->writeIndex, memory_order_relaxed);
+        b->writeIndex.load(std::memory_order_relaxed);
     const uint64_t read =
-        atomic_load_explicit(&b->readIndex, memory_order_acquire);
+        b->readIndex.load(std::memory_order_acquire);
     if (write - read >= b->capacity) {
         halt_bridge(b, N60FFDeadlineFaultOverflow);
         return false;
@@ -243,11 +241,9 @@ bool N60FFDeadlineBridgeProcess(
     }
     // Quantized diagnostic peak only. No raw anti-noise PCM escapes.
     const uint32_t currentPeak = (uint32_t)roundf(sum * 1000000.0f);
-    const uint32_t previousPeak = atomic_load_explicit(
-        &b->maximumObservedStereoSumMicro, memory_order_relaxed);
+    const uint32_t previousPeak = b->maximumObservedStereoSumMicro.load(std::memory_order_relaxed);
     if (currentPeak > previousPeak) {
-        atomic_store_explicit(&b->maximumObservedStereoSumMicro,
-                              currentPeak, memory_order_relaxed);
+        b->maximumObservedStereoSumMicro.store(currentPeak, std::memory_order_relaxed);
     }
 
     b->records[(uint32_t)write & b->mask] = (N60FFDeadlineRecord){
@@ -264,8 +260,8 @@ bool N60FFDeadlineBridgeProcess(
     b->hasOutputAnchor = true;
     b->lastOutputAnchorFrame = o->firstFrame;
     b->lastOutputAnchorSeconds = o->firstFrameHostSeconds;
-    atomic_store_explicit(&b->writeIndex, write + 1u, memory_order_release);
-    atomic_fetch_add_explicit(&b->accepted, 1u, memory_order_relaxed);
+    b->writeIndex.store(write + 1u, std::memory_order_release);
+    b->accepted.fetch_add(1u, std::memory_order_relaxed);
     return true;
 }
 
@@ -275,19 +271,19 @@ uint32_t N60FFDeadlineBridgeRead(
     uint32_t maxRecords
 ) {
     if (!b || !destination || !maxRecords ||
-        atomic_load_explicit(&b->halted, memory_order_acquire)) return 0;
+        b->halted.load(std::memory_order_acquire)) return 0;
     const uint64_t read =
-        atomic_load_explicit(&b->readIndex, memory_order_relaxed);
+        b->readIndex.load(std::memory_order_relaxed);
     const uint64_t write =
-        atomic_load_explicit(&b->writeIndex, memory_order_acquire);
+        b->writeIndex.load(std::memory_order_acquire);
     const uint64_t available = write - read;
     uint32_t count = (uint32_t)(available < maxRecords ? available : maxRecords);
     for (uint32_t i = 0; i < count; ++i) {
         destination[i] = b->records[(uint32_t)(read + i) & b->mask];
     }
-    if (atomic_load_explicit(&b->halted, memory_order_acquire)) return 0;
+    if (b->halted.load(std::memory_order_acquire)) return 0;
     if (count) {
-        atomic_store_explicit(&b->readIndex, read + count, memory_order_release);
+        b->readIndex.store(read + count, std::memory_order_release);
     }
     return count;
 }
@@ -295,29 +291,26 @@ uint32_t N60FFDeadlineBridgeRead(
 N60FFDeadlineSnapshot N60FFDeadlineBridgeGetSnapshot(
     const N60FeedForwardDeadlineBridge *b
 ) {
-    if (!b) return (N60FFDeadlineSnapshot){0};
-    const uint64_t read = atomic_load_explicit(&b->readIndex, memory_order_acquire);
-    const uint64_t write = atomic_load_explicit(&b->writeIndex, memory_order_acquire);
-    const bool halted = atomic_load_explicit(&b->halted, memory_order_acquire);
-    const uint32_t remaining = atomic_load_explicit(
-        &b->faultFadeFramesRemaining, memory_order_acquire);
-    return (N60FFDeadlineSnapshot){
-        .queuedRecords = halted ? 0 :
-            (uint32_t)((write - read) < b->capacity ? write - read : b->capacity),
-        .capacityRecords = b->capacity,
-        .acceptedRecords = atomic_load_explicit(&b->accepted, memory_order_relaxed),
-        .rejectedRecords = atomic_load_explicit(&b->rejected, memory_order_relaxed),
-        .firstFault = (N60FFDeadlineFault)atomic_load_explicit(
-            &b->firstFault, memory_order_acquire
-        ),
-        .maximumObservedStereoSumMicro = atomic_load_explicit(
-            &b->maximumObservedStereoSumMicro, memory_order_relaxed),
-        .faultFadeFramesRemaining = remaining,
-        .simulatedFaultFadeGain = halted
-            ? (double)remaining / (double)N60_FF_SHADOW_FADE_FRAMES : 1.0,
-        .simulatedBypassReached = halted && remaining == 0,
-        .halted = halted,
-        .outputConnected = false,
-        .liveANCQualified = false,
-    };
+    if (!b) return N60FFDeadlineSnapshot{};
+    const uint64_t read = b->readIndex.load(std::memory_order_acquire);
+    const uint64_t write = b->writeIndex.load(std::memory_order_acquire);
+    const bool halted = b->halted.load(std::memory_order_acquire);
+    const uint32_t remaining = b->faultFadeFramesRemaining.load(std::memory_order_acquire);
+    N60FFDeadlineSnapshot snapshot{};
+    snapshot.queuedRecords = halted ? 0 :
+        (uint32_t)((write - read) < b->capacity ? write - read : b->capacity);
+    snapshot.capacityRecords = b->capacity;
+    snapshot.acceptedRecords = b->accepted.load(std::memory_order_relaxed);
+    snapshot.rejectedRecords = b->rejected.load(std::memory_order_relaxed);
+    snapshot.maximumObservedStereoSumMicro =
+        b->maximumObservedStereoSumMicro.load(std::memory_order_relaxed);
+    snapshot.faultFadeFramesRemaining = remaining;
+    snapshot.simulatedFaultFadeGain = halted
+        ? (double)remaining / (double)N60_FF_SHADOW_FADE_FRAMES : 1.0;
+    snapshot.simulatedBypassReached = halted && remaining == 0;
+    snapshot.firstFault = (N60FFDeadlineFault)b->firstFault.load(std::memory_order_acquire);
+    snapshot.halted = halted;
+    snapshot.outputConnected = false;
+    snapshot.liveANCQualified = false;
+    return snapshot;
 }

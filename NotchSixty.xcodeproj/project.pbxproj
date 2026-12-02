@@ -37,6 +37,15 @@
 		E21A0000000000000000A0152 /* spectral_denoiser.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A0151 /* spectral_denoiser.cpp */; };
 		E21A0000000000000000A0162 /* adaptive_sample_rate.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A0161 /* adaptive_sample_rate.cpp */; };
 		E21A0000000000000000A0172 /* convolution.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A0171 /* convolution.cpp */; };
+		E21A0000000000000000A09002 /* legacy_correction.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A09001 /* legacy_correction.cpp */; };
+		E21A0000000000000000A09012 /* legacy_fir_runtime.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A09011 /* legacy_fir_runtime.cpp */; };
+		E21A0000000000000000A09022 /* legacy_room_treatment.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A09021 /* legacy_room_treatment.cpp */; };
+		E21A0000000000000000A09032 /* legacy_multisub_optimizer.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A09031 /* legacy_multisub_optimizer.cpp */; };
+		E21A0000000000000000A09042 /* legacy_multichannel_calibration.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A09041 /* legacy_multichannel_calibration.cpp */; };
+		E21A0000000000000000A09052 /* legacy_measurement_campaign.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A09051 /* legacy_measurement_campaign.cpp */; };
+		E21A0000000000000000A09062 /* legacy_correction_designer.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A09061 /* legacy_correction_designer.cpp */; };
+		E21A0000000000000000A09072 /* ff_preview_fir.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A09071 /* ff_preview_fir.cpp */; };
+		E21A0000000000000000A09082 /* ff_deadline_bridge.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A09081 /* ff_deadline_bridge.cpp */; };
 		E21A0000000000000000A0032 /* program_lane.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A0031 /* program_lane.cpp */; };
 		E21A00000000000000004002 /* active_quiet_zone.c in Sources */ = {isa = PBXBuildFile; fileRef = E21A00000000000000004001 /* active_quiet_zone.c */; };
 		E21A00000000000000002002 /* remote_tonal.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A00000000000000002001 /* remote_tonal.cpp */; };
@@ -168,6 +177,15 @@
 		E21A0000000000000000A0151 /* spectral_denoiser.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = program/spectral_denoiser.cpp; sourceTree = "<group>"; };
 		E21A0000000000000000A0161 /* adaptive_sample_rate.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = program/adaptive_sample_rate.cpp; sourceTree = "<group>"; };
 		E21A0000000000000000A0171 /* convolution.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = conv/convolution.cpp; sourceTree = "<group>"; };
+		E21A0000000000000000A09001 /* legacy_correction.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = mimo/legacy_correction.cpp; sourceTree = "<group>"; };
+		E21A0000000000000000A09011 /* legacy_fir_runtime.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = mimo/legacy_fir_runtime.cpp; sourceTree = "<group>"; };
+		E21A0000000000000000A09021 /* legacy_room_treatment.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = mimo/legacy_room_treatment.cpp; sourceTree = "<group>"; };
+		E21A0000000000000000A09031 /* legacy_multisub_optimizer.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = correct/legacy_multisub_optimizer.cpp; sourceTree = "<group>"; };
+		E21A0000000000000000A09041 /* legacy_multichannel_calibration.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = correct/legacy_multichannel_calibration.cpp; sourceTree = "<group>"; };
+		E21A0000000000000000A09051 /* legacy_measurement_campaign.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = correct/legacy_measurement_campaign.cpp; sourceTree = "<group>"; };
+		E21A0000000000000000A09061 /* legacy_correction_designer.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = speaker/legacy_correction_designer.cpp; sourceTree = "<group>"; };
+		E21A0000000000000000A09071 /* ff_preview_fir.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = anc/ff_preview_fir.cpp; sourceTree = "<group>"; };
+		E21A0000000000000000A09081 /* ff_deadline_bridge.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = anc/ff_deadline_bridge.cpp; sourceTree = "<group>"; };
 		E21A0000000000000000A0031 /* program_lane.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = program/program_lane.cpp; sourceTree = "<group>"; };
 		E21A00000000000000004001 /* active_quiet_zone.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = anc/active_quiet_zone.c; sourceTree = "<group>"; };
 		E21A00000000000000002001 /* remote_tonal.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = anc/remote_tonal.cpp; sourceTree = "<group>"; };
@@ -404,6 +422,15 @@
 				E21A0000000000000000A0151 /* spectral_denoiser.cpp */,
 				E21A0000000000000000A0161 /* adaptive_sample_rate.cpp */,
 				E21A0000000000000000A0171 /* convolution.cpp */,
+				E21A0000000000000000A09001 /* legacy_correction.cpp */,
+				E21A0000000000000000A09011 /* legacy_fir_runtime.cpp */,
+				E21A0000000000000000A09021 /* legacy_room_treatment.cpp */,
+				E21A0000000000000000A09031 /* legacy_multisub_optimizer.cpp */,
+				E21A0000000000000000A09041 /* legacy_multichannel_calibration.cpp */,
+				E21A0000000000000000A09051 /* legacy_measurement_campaign.cpp */,
+				E21A0000000000000000A09061 /* legacy_correction_designer.cpp */,
+				E21A0000000000000000A09071 /* ff_preview_fir.cpp */,
+				E21A0000000000000000A09081 /* ff_deadline_bridge.cpp */,
 				E21A0000000000000000A0031 /* program_lane.cpp */,
 				E21A00000000000000004001 /* active_quiet_zone.c */,
 				E21A00000000000000002001 /* remote_tonal.cpp */,
@@ -626,6 +653,15 @@
 				E21A0000000000000000A0152 /* spectral_denoiser.cpp in Sources */,
 				E21A0000000000000000A0162 /* adaptive_sample_rate.cpp in Sources */,
 				E21A0000000000000000A0172 /* convolution.cpp in Sources */,
+				E21A0000000000000000A09002 /* legacy_correction.cpp in Sources */,
+				E21A0000000000000000A09012 /* legacy_fir_runtime.cpp in Sources */,
+				E21A0000000000000000A09022 /* legacy_room_treatment.cpp in Sources */,
+				E21A0000000000000000A09032 /* legacy_multisub_optimizer.cpp in Sources */,
+				E21A0000000000000000A09042 /* legacy_multichannel_calibration.cpp in Sources */,
+				E21A0000000000000000A09052 /* legacy_measurement_campaign.cpp in Sources */,
+				E21A0000000000000000A09062 /* legacy_correction_designer.cpp in Sources */,
+				E21A0000000000000000A09072 /* ff_preview_fir.cpp in Sources */,
+				E21A0000000000000000A09082 /* ff_deadline_bridge.cpp in Sources */,
 				E21A0000000000000000A0032 /* program_lane.cpp in Sources */,
 				E21A00000000000000004002 /* active_quiet_zone.c in Sources */,
 				E21A00000000000000002002 /* remote_tonal.cpp in Sources */,

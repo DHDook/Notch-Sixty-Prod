@@ -1,53 +1,13 @@
-#ifndef N60SpeakerCorrectionDesigner_h
-#define N60SpeakerCorrectionDesigner_h
+// Port of the legacy header-only N60SpeakerCorrectionDesigner.h (E21 S12 part 9): the same C names and arithmetic, now out of line in the core.
+// Offline design maths except the MIMO FIR runtime, which allocates only in Create and never in ProcessBlock.
+#include "n60/speaker_correction_designer.h"
 
 #include <float.h>
 #include <math.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 
-#include "N60MultichannelCalibration.h"
-
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-#define N60_SPEAKER_CORRECTION_MAX_BANDS 8u
-#define N60_SPEAKER_CORRECTION_PI 3.14159265358979323846
-
-typedef struct {
-    uint32_t maximumBandCount;
-    float maximumBoostDB;
-    float maximumCutDB;
-    float minimumCorrectionHz;
-    float maximumCorrectionHz;
-    float minimumUsefulErrorDB;
-    float correctionDamping;
-    float defaultQ;
-    float minimumBandSpacingOctaves;
-} N60SpeakerCorrectionSettings;
-
-typedef struct {
-    bool valid;
-    N60ProgramChannelRole role;
-    float trimDB;
-    uint32_t delayFrames;
-    bool polarityInverted;
-    uint32_t bandCount;
-    N60BiquadBandSnapshot bands[N60_SPEAKER_CORRECTION_MAX_BANDS];
-    float preCorrectionRMSErrorDB;
-    float postCorrectionRMSErrorDB;
-    float seatVarianceDBSquared;
-} N60SpeakerCorrectionSourceDesign;
-
-typedef struct {
-    uint32_t sourceCount;
-    N60SpeakerCorrectionSourceDesign sources[N60_MAX_PROGRAM_CHANNELS];
-} N60SpeakerCorrectionPlan;
-
-static inline N60SpeakerCorrectionSettings N60SpeakerCorrectionSettingsMakeDefault(void) {
+N60SpeakerCorrectionSettings N60SpeakerCorrectionSettingsMakeDefault(void) {
     return (N60SpeakerCorrectionSettings){
         .maximumBandCount = 6u,
         .maximumBoostDB = 3.0f,
@@ -61,7 +21,7 @@ static inline N60SpeakerCorrectionSettings N60SpeakerCorrectionSettingsMakeDefau
     };
 }
 
-static inline bool N60SpeakerCorrectionSettingsIsValid(
+bool N60SpeakerCorrectionSettingsIsValid(
     N60SpeakerCorrectionSettings settings,
     double sampleRate
 ) {
@@ -91,7 +51,7 @@ static inline bool N60SpeakerCorrectionSettingsIsValid(
         && settings.minimumBandSpacingOctaves <= 2.0f;
 }
 
-static inline float N60SpeakerCorrectionClampGain(
+float N60SpeakerCorrectionClampGain(
     float requestedGainDB,
     N60SpeakerCorrectionSettings settings
 ) {
@@ -100,7 +60,7 @@ static inline float N60SpeakerCorrectionClampGain(
     return requestedGainDB;
 }
 
-static inline float N60SpeakerCorrectionBiquadMagnitudeDB(
+float N60SpeakerCorrectionBiquadMagnitudeDB(
     N60BiquadCoefficients coefficients,
     double sampleRate,
     double frequencyHz
@@ -135,7 +95,7 @@ static inline float N60SpeakerCorrectionBiquadMagnitudeDB(
     return (float)(10.0 * log10(numeratorPower / denominatorPower));
 }
 
-static inline float N60SpeakerCorrectionPlanResponseDB(
+float N60SpeakerCorrectionPlanResponseDB(
     const N60SpeakerCorrectionSourceDesign * _Nonnull design,
     double sampleRate,
     double frequencyHz
@@ -153,7 +113,7 @@ static inline float N60SpeakerCorrectionPlanResponseDB(
     return result;
 }
 
-static inline float N60SpeakerCorrectionRMSError(
+float N60SpeakerCorrectionRMSError(
     const N60MultichannelCalibrationMatrix * _Nonnull matrix,
     const float * _Nonnull measuredMagnitudeDB,
     const float * _Nonnull targetMagnitudeDB,
@@ -179,7 +139,7 @@ static inline float N60SpeakerCorrectionRMSError(
     return (float)sqrt(sumSquared / (double)count);
 }
 
-static inline bool N60SpeakerCorrectionFrequencyIsSpaced(
+bool N60SpeakerCorrectionFrequencyIsSpaced(
     const N60SpeakerCorrectionSourceDesign * _Nonnull design,
     float frequencyHz,
     float minimumBandSpacingOctaves
@@ -194,7 +154,7 @@ static inline bool N60SpeakerCorrectionFrequencyIsSpaced(
     return true;
 }
 
-static inline bool N60SpeakerCorrectionMakePeakingBand(
+bool N60SpeakerCorrectionMakePeakingBand(
     double sampleRate,
     float frequencyHz,
     float gainDB,
@@ -202,7 +162,7 @@ static inline bool N60SpeakerCorrectionMakePeakingBand(
     N60BiquadBandSnapshot * _Nonnull bandOut
 ) {
     if (bandOut == NULL) return false;
-    N60BiquadCoefficients coefficients = {0};
+    N60BiquadCoefficients coefficients = {};
     if (!N60BiquadDesign(
             N60BiquadFilterTypePeaking,
             sampleRate,
@@ -212,21 +172,20 @@ static inline bool N60SpeakerCorrectionMakePeakingBand(
             &coefficients)) {
         return false;
     }
-    *bandOut = (N60BiquadBandSnapshot){
-        .enabled = true,
-        .type = N60BiquadFilterTypePeaking,
-        .frequencyHz = frequencyHz,
-        .gainDB = gainDB,
-        .q = q,
-        .coefficients = coefficients,
-    };
+    *bandOut = N60BiquadBandSnapshot{};
+    bandOut->enabled = true;
+    bandOut->type = N60BiquadFilterTypePeaking;
+    bandOut->frequencyHz = frequencyHz;
+    bandOut->gainDB = gainDB;
+    bandOut->q = q;
+    bandOut->coefficients = coefficients;
     return true;
 }
 
 /// Offline/control-plane bounded PEQ fitter. It operates on the weighted spatial
 /// magnitude response, never averages seat phase, limits boost aggressively, and
 /// refuses to retain a new band unless the full-band RMS target error improves.
-static inline bool N60SpeakerCorrectionDesignSource(
+bool N60SpeakerCorrectionDesignSource(
     const N60MultichannelCalibrationMatrix * _Nonnull matrix,
     uint32_t calibrationSourceIndex,
     const float * _Nonnull targetMagnitudeDB,
@@ -246,7 +205,7 @@ static inline bool N60SpeakerCorrectionDesignSource(
         if (!isfinite(targetMagnitudeDB[frequency])) return false;
     }
 
-    float measured[N60_CALIBRATION_MAX_FREQUENCY_BINS] = {0};
+    float measured[N60_CALIBRATION_MAX_FREQUENCY_BINS] = {};
     float seatVariance = 0.0f;
     if (!N60MultichannelCalibrationWeightedMagnitude(
             matrix,
@@ -256,7 +215,7 @@ static inline bool N60SpeakerCorrectionDesignSource(
         return false;
     }
 
-    N60SpeakerCorrectionSourceDesign design = {0};
+    N60SpeakerCorrectionSourceDesign design = {};
     design.valid = true;
     design.role = matrix->sources[calibrationSourceIndex].role;
     design.seatVarianceDBSquared = seatVariance;
@@ -318,7 +277,7 @@ static inline bool N60SpeakerCorrectionDesignSource(
 
         const float frequencyHz = matrix->frequenciesHz[(uint32_t)bestFrequencyIndex];
 
-        N60BiquadBandSnapshot candidateBand = {0};
+        N60BiquadBandSnapshot candidateBand = {};
         if (!N60SpeakerCorrectionMakePeakingBand(
                 matrix->sampleRate,
                 frequencyHz,
@@ -351,17 +310,17 @@ static inline bool N60SpeakerCorrectionDesignSource(
     return true;
 }
 
-static inline bool N60SpeakerCorrectionDesignPlan(
+bool N60SpeakerCorrectionDesignPlan(
     const N60MultichannelCalibrationMatrix * _Nonnull matrix,
     const float * _Nonnull targetMagnitudeDB,
     N60SpeakerCorrectionSettings settings,
     N60SpeakerCorrectionPlan * _Nonnull planOut
 ) {
     if (matrix == NULL || targetMagnitudeDB == NULL || planOut == NULL) return false;
-    N60SpeakerAlignmentPlan alignment = {0};
+    N60SpeakerAlignmentPlan alignment = {};
     if (!N60MultichannelCalibrationMakeSpeakerAlignmentPlan(matrix, &alignment)) return false;
 
-    N60SpeakerCorrectionPlan plan = {0};
+    N60SpeakerCorrectionPlan plan = {};
     for (uint32_t source = 0; source < matrix->sourceCount; ++source) {
         if (matrix->sources[source].kind != N60CalibrationSourceKindProgramSpeaker) continue;
         if (plan.sourceCount >= N60_MAX_PROGRAM_CHANNELS) return false;
@@ -381,8 +340,3 @@ static inline bool N60SpeakerCorrectionDesignPlan(
     return true;
 }
 
-#ifdef __cplusplus
-}
-#endif
-
-#endif

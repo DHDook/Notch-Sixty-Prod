@@ -1,71 +1,13 @@
-#ifndef N60MultiSubOptimizer_h
-#define N60MultiSubOptimizer_h
+// Port of the legacy header-only N60MultiSubOptimizer.h (E21 S12 part 9): the same C names and arithmetic, now out of line in the core.
+// Offline design maths except the MIMO FIR runtime, which allocates only in Create and never in ProcessBlock.
+#include "n60/multisub_optimizer.h"
 
 #include <float.h>
 #include <math.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "N60MultichannelCalibration.h"
-#include "n60/correct.h"
-
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-#define N60_MULTI_SUB_PI 3.14159265358979323846
-
-typedef struct {
-    float minimumGainDB;
-    float maximumGainDB;
-    float gainStepDB;
-    float maximumAdditionalDelayMs;
-    float delayStepMs;
-    uint32_t coordinatePasses;
-    float targetErrorWeight;
-    float seatVarianceWeight;
-    float boostRegularization;
-    float minimumEQDB;
-    float maximumEQDB;
-    float eqStepDB;
-    uint32_t eqPasses;
-    float eqRegularization;
-    float eqSmoothness;
-    /// E8 A6a: multi-start search of the delay, gain and polarity grid (n60/correct.h section 6).
-    uint32_t searchStarts;
-    uint32_t searchRounds;
-    uint32_t searchEvaluationBudget;
-    /// E8 A6b: EQ stage search (n60/correct.h section 6). Adjacent bins differ by at most this slope (or one grid step).
-    float maximumEQSlopeDBPerOctave;
-    uint32_t eqSearchRounds;
-    uint32_t eqSearchEvaluationBudget;
-} N60MultiSubOptimizationSettings;
-
-typedef struct {
-    uint32_t subwooferCount;
-    uint32_t frequencyCount;
-    float gainDB[N60_CALIBRATION_MAX_SUBWOOFERS];
-    float additionalDelayMs[N60_CALIBRATION_MAX_SUBWOOFERS];
-    bool polarityInverted[N60_CALIBRATION_MAX_SUBWOOFERS];
-    /// Frequency-domain correction targets for the later bounded PEQ/FIR fitter.
-    /// They are not raw realtime filters and must not be applied sample-by-sample.
-    float perSubEQTargetDB[N60_CALIBRATION_MAX_SUBWOOFERS][N60_CALIBRATION_MAX_FREQUENCY_BINS];
-    float objective;
-    float weightedTargetErrorDBSquared;
-    float seatVarianceDBSquared;
-    /// Search diagnostics (A6a): candidate evaluations, starts run, and whether the budget stopped the search.
-    uint64_t searchEvaluations;
-    uint32_t searchStartsRun;
-    bool searchBudgetExhausted;
-    /// EQ stage diagnostics (A6b): bin evaluations, and whether the budget stopped the search.
-    uint64_t eqSearchEvaluations;
-    bool eqSearchBudgetExhausted;
-} N60MultiSubOptimizationResult;
-
-static inline N60MultiSubOptimizationSettings N60MultiSubOptimizationSettingsMakeDefault(void) {
+N60MultiSubOptimizationSettings N60MultiSubOptimizationSettingsMakeDefault(void) {
     return (N60MultiSubOptimizationSettings){
         .minimumGainDB = -12.0f,
         .maximumGainDB = 3.0f,
@@ -91,7 +33,7 @@ static inline N60MultiSubOptimizationSettings N60MultiSubOptimizationSettingsMak
     };
 }
 
-static inline bool N60MultiSubOptimizationSettingsIsValid(
+bool N60MultiSubOptimizationSettingsIsValid(
     N60MultiSubOptimizationSettings settings
 ) {
     return isfinite(settings.minimumGainDB)
@@ -138,7 +80,7 @@ static inline bool N60MultiSubOptimizationSettingsIsValid(
             < (float)(N60_CORRECT_MULTISUB_MAX_GAINS - 1u);
 }
 
-static inline bool N60MultiSubFindSourceIndices(
+bool N60MultiSubFindSourceIndices(
     const N60MultichannelCalibrationMatrix * _Nonnull matrix,
     uint32_t subwooferCount,
     uint32_t * _Nonnull sourceIndices
@@ -157,7 +99,7 @@ static inline bool N60MultiSubFindSourceIndices(
     return true;
 }
 
-static inline void N60MultiSubComplexContribution(
+void N60MultiSubComplexContribution(
     const N60MultichannelCalibrationMatrix * _Nonnull matrix,
     const N60CalibrationMeasuredResponse * _Nonnull response,
     uint32_t frequencyIndex,
@@ -182,7 +124,7 @@ static inline void N60MultiSubComplexContribution(
     *imaginaryOut = magnitudeLinear * sin(phase);
 }
 
-static inline bool N60MultiSubEvaluateFrequency(
+bool N60MultiSubEvaluateFrequency(
     const N60MultichannelCalibrationMatrix * _Nonnull matrix,
     const uint32_t * _Nonnull sourceIndices,
     uint32_t subwooferCount,
@@ -207,7 +149,7 @@ static inline bool N60MultiSubEvaluateFrequency(
     const float totalWeight = N60CalibrationIncludedWeight(matrix);
     if (!isfinite(totalWeight) || totalWeight <= 0.0f) return false;
 
-    float seatDB[N60_CALIBRATION_MAX_SEATS] = {0};
+    float seatDB[N60_CALIBRATION_MAX_SEATS] = {};
     float weightedMeanDB = 0.0f;
     for (uint32_t seat = 0; seat < matrix->seatCount; ++seat) {
         if (!matrix->seats[seat].included || matrix->seats[seat].weight <= 0.0f) continue;
@@ -254,7 +196,7 @@ static inline bool N60MultiSubEvaluateFrequency(
     return true;
 }
 
-static inline float N60MultiSubEvaluateObjective(
+float N60MultiSubEvaluateObjective(
     const N60MultichannelCalibrationMatrix * _Nonnull matrix,
     const uint32_t * _Nonnull sourceIndices,
     uint32_t subwooferCount,
@@ -318,7 +260,7 @@ static inline float N60MultiSubEvaluateObjective(
 
 /// Builds the unit-gain response table and runs the core search (n60_correct_multisub_search). Fills gain,
 /// delay and polarity of `result`; the EQ target stays zero. Control-plane only: it allocates.
-static inline bool N60MultiSubSearchDelayGainPolarity(
+bool N60MultiSubSearchDelayGainPolarity(
     const N60MultichannelCalibrationMatrix * _Nonnull matrix,
     const uint32_t * _Nonnull sourceIndices,
     uint32_t subwooferCount,
@@ -423,7 +365,7 @@ static inline bool N60MultiSubSearchDelayGainPolarity(
 /// Offline only: never call from a render callback (it allocates).
 /// Builds the final-response table (gain, delay and polarity of `result` applied, EQ 0 dB) and runs the core EQ
 /// search (n60_correct_multisub_eq_search). Fills perSubEQTargetDB. Control-plane only: it allocates.
-static inline bool N60MultiSubSearchEQ(
+bool N60MultiSubSearchEQ(
     const N60MultichannelCalibrationMatrix * _Nonnull matrix,
     const uint32_t * _Nonnull sourceIndices,
     uint32_t subwooferCount,
@@ -526,7 +468,7 @@ static inline bool N60MultiSubSearchEQ(
 /// correction target per sub. The EQ target is intentionally a design target, not
 /// a realtime graphic EQ; a later bounded PEQ/FIR fitter converts it into deployable
 /// filters while preserving the PR55 per-sub processing contract.
-static inline bool N60MultiSubOptimize(
+bool N60MultiSubOptimize(
     const N60MultichannelCalibrationMatrix * _Nonnull matrix,
     uint32_t subwooferCount,
     const float * _Nonnull targetMagnitudeDB,
@@ -546,10 +488,10 @@ static inline bool N60MultiSubOptimize(
         if (!isfinite(targetMagnitudeDB[frequency])) return false;
     }
 
-    uint32_t sourceIndices[N60_CALIBRATION_MAX_SUBWOOFERS] = {0};
+    uint32_t sourceIndices[N60_CALIBRATION_MAX_SUBWOOFERS] = {};
     if (!N60MultiSubFindSourceIndices(matrix, subwooferCount, sourceIndices)) return false;
 
-    N60MultiSubOptimizationResult result = {0};
+    N60MultiSubOptimizationResult result = {};
     result.subwooferCount = subwooferCount;
     result.frequencyCount = matrix->frequencyCount;
 
@@ -578,8 +520,3 @@ static inline bool N60MultiSubOptimize(
     return true;
 }
 
-#ifdef __cplusplus
-}
-#endif
-
-#endif
