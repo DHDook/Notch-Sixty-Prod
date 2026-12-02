@@ -390,7 +390,7 @@ final class ClassAEndToEndTests: XCTestCase {
         return (parts.quietZone, parts.engine, parts.session)
     }
 
-    private struct RigParts {
+    struct RigParts {
         var quietZone: ActiveQuietZoneController
         var engine: AudioIOEngine
         var session: CoreAudioNChannelTransportSession
@@ -398,7 +398,7 @@ final class ClassAEndToEndTests: XCTestCase {
         var ambient: AmbientCompensationController
     }
 
-    private func makeRigParts(
+    func makeRigParts(
         rate: Double, cannedReport: Bool, install: Bool = true, catalog: (any InputDeviceCataloging)? = nil
     ) throws -> RigParts {
         let (engine, session) = try ProfileQuietZoneFixture.make(rate: rate, hosted: true, lowLatency: true, install: install)

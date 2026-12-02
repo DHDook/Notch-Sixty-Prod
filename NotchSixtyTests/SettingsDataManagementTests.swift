@@ -3,7 +3,7 @@ import SwiftUI
 import XCTest
 @testable import NotchSixty
 
-/// E12 S25: settings in the backup, automatic backup, restore defaults, erase, and the layout check (G99).
+/// E12 S25: settings in the backup, automatic backup, restore defaults, erase, and the layout check (G137).
 @MainActor
 final class SettingsDataManagementTests: XCTestCase {
     private var root: URL!
@@ -221,7 +221,7 @@ final class SettingsDataManagementTests: XCTestCase {
         XCTAssertTrue(defaults.bool(forKey: PreferenceKeys.Application.resumeProcessingOnOpen))
     }
 
-    // MARK: G99 layout
+    // MARK: G137 layout
 
     func testEveryTabFitsTheMinimumAndTheTwoCheckedWindowWidths() throws {
         try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",

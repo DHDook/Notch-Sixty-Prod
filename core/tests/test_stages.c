@@ -4,8 +4,20 @@
  * Every stage is checked against an independent reference written here.
  */
 #include <math.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+/* E21 G3: Win32 thread and interlocked flag; no C11 atomics or pthreads needed on MSVC-style toolchains. */
+typedef volatile LONG n60_flag;
+#define FLAG_LOAD(f) InterlockedCompareExchange((f), 0, 0)
+#define FLAG_STORE(f, v) InterlockedExchange((f), (v))
+#else
 #include <pthread.h>
 #include <stdatomic.h>
+typedef atomic_int n60_flag;
+#define FLAG_LOAD(f) atomic_load(f)
+#define FLAG_STORE(f, v) atomic_store((f), (v))
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -572,22 +584,26 @@ static void testValidation(double rate) {
 
 /* ---- concurrent publish, post and process ---------------------------------- */
 
-typedef struct { n60_graph *g; atomic_int stop; int bad; } Shared;
+typedef struct { n60_graph *g; n60_flag stop; int bad; } Shared;
 
-static void *rtThread(void *arg) {
-    Shared *sh = arg;
+static void rtBody(Shared *sh) {
     enum { N = 128 };
     float in0[N], in1[N], out0[N], out1[N];
     for (int i = 0; i < N; i++) { in0[i] = 0.5f; in1[i] = -0.5f; }
     const float *in[2] = {in0, in1};
     float *out[2] = {out0, out1};
-    while (!atomic_load(&sh->stop)) {
+    while (!FLAG_LOAD(&sh->stop)) {
         if (n60_graph_process(sh->g, in, out, N) != N60_STATUS_OK) sh->bad = 1;
         for (int i = 0; i < N; i++)
             if (!isfinite(out0[i]) || !isfinite(out1[i]) || fabsf(out0[i]) > 100.0f) sh->bad = 1;
     }
-    return NULL;
 }
+
+#ifdef _WIN32
+static DWORD WINAPI rtThread(LPVOID arg) { rtBody((Shared *)arg); return 0; }
+#else
+static void *rtThread(void *arg) { rtBody((Shared *)arg); return NULL; }
+#endif
 
 static void testConcurrency(void) {
     float one = 1.0f, two = 2.0f, d = 16;
@@ -598,8 +614,13 @@ static void testConcurrency(void) {
     n60_graph *g = buildOrDie(48000, 128, 2, a, 2);
     n60_graph_desc da = makeDesc(48000, 128, 2, a, 2), db = makeDesc(48000, 128, 2, b, 3);
     Shared sh = {g, 0, 0};
+#ifdef _WIN32
+    HANDLE t = CreateThread(NULL, 0, rtThread, &sh, 0, NULL);
+    CHECK(t != NULL, "CreateThread failed");
+#else
     pthread_t t;
     pthread_create(&t, NULL, rtThread, &sh);
+#endif
     int published = 0;
     for (int i = 0; i < 3000; i++) {
         n60_status st = n60_graph_publish(g, (i & 1) ? &db : &da);
@@ -611,8 +632,13 @@ static void testConcurrency(void) {
         n60_graph_read_meter(g, 5, 0, &pk, &rms);
         n60_graph_collect(g);
     }
-    atomic_store(&sh.stop, 1);
+    FLAG_STORE(&sh.stop, 1);
+#ifdef _WIN32
+    WaitForSingleObject(t, INFINITE);
+    CloseHandle(t);
+#else
     pthread_join(t, NULL);
+#endif
     CHECK(!sh.bad, "realtime thread saw a bad status or a non-finite sample");
     CHECK(published > 100, "only %d publishes succeeded", published);
     n60_graph_retire(g);

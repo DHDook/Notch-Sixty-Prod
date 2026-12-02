@@ -231,7 +231,7 @@ struct ProductionSettingsView: View {
         }
     }
 
-    /// The cards of one tab. Internal so the layout test can host a tab at a given width (E12 S25, G99).
+    /// The cards of one tab. Internal so the layout test can host a tab at a given width (E12 S25, G137).
     @ViewBuilder
     func tabCards(_ tab: SettingsTab) -> some View {
                 VStack(alignment: .leading, spacing: DesignSpacing.l.pt) {

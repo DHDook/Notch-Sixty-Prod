@@ -66,6 +66,7 @@ struct ProductionRoutingEditorView: View {
             pipelineCard
             camillaCard
             if !model.messages.isEmpty { messagesCard }
+            ProductionClockDriftCard(engine: engine)
             if let refusal = model.roleRefusal {
                 Label(refusal, systemImage: "exclamationmark.shield.fill")
                     .font(.callout).foregroundStyle(.orange).textSelection(.enabled)
