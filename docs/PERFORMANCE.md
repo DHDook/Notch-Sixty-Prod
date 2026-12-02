@@ -24,7 +24,7 @@ budgets for the portable engine core (`libn60core`). Harness: `core/bench/n60_be
 | R8 | E19 MIMO treatment stage, armed, 8 sources, 4096 taps per filter (runs at fs/D inside the stage) |
 | R7 | ANC lane feed, offline compute only (workflow build, `-DN60_BENCH_ANC`); nothing reaches a device |
 
-- Gate (macos-full): fail above 1.5x the committed baseline, warn above 1.2x. Budgets in
+- Gate (macos-full): fail above 1.5x the committed baseline, warn above 1.2x; the step passes if any of up to 3 attempts passes (E1 CI health: runner noise hit different cells each run; a real regression fails all three; limits unchanged). Budgets in
   `core/bench/budgets.json` are enforced in `macos-full` (`--enforce-budgets --workers 2`, E20 S10).
 - Per-stage cost: `N60_GRAPH_PROFILE` builds (`n60_bench_profile`) record ns per lane-sample for each
   stage kind. The hooks are compiled out of product builds; `core/tests/test_profile.cpp` asserts the
