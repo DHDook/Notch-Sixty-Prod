@@ -384,11 +384,13 @@ extension FeatureFlag {
 
 extension FeatureFlag {
     /// E12 S19-S22: the Active Acoustics page. S19 adds the one Quiet Zone card. Swift only; the engine never reads
-    /// it. Off: the page is as it is today. Never arms anything. Graduates in E12 S22; removed in the flag-cleanup phase.
+    /// it. Off: the page is as it is today. Never arms anything. Graduated in E12 S22 (default on, available, never armed);
+    /// removed in the flag-cleanup phase.
     static let activeAcousticsPage = FeatureFlag(
         id: "e12.active-acoustics-page",
         title: "Active Acoustics page",
-        epic: "E12"
+        epic: "E12",
+        graduated: true
     )
 }
 
