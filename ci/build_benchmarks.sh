@@ -42,6 +42,9 @@ clang -std=c11 -O3 -Wall -Wextra -include stddef.h -I"$RT" -Icore/include \
 # now (E21 S12 part 9), so this links the core objects.
 clang -std=c11 -O3 -Wall -Wextra -I"$RT" -Icore/include -Ici ci/validate_e8_multi_sub_tools.c "${CORE_OBJS[@]}" \
   -lc++ -lm -o "$OUT/multisub"
+# E37 S1: clock follower resampler CPU at 8 channels and 384 kHz (core/bench/clock_bench.cpp).
+clang++ -std=c++20 -O3 -Wall -Wextra -fno-exceptions -fno-rtti -Icore/include -Icore/src core/bench/clock_bench.cpp \
+  core/src/clock/resampler.cpp core/src/clock/estimator.cpp -o "$OUT/clock_bench"
 clang -std=c11 -O2 -Wall -Wextra -I"$RT" -Icore/include ci/benchmark_nonuniform_convolution.c "${CORE_OBJS[@]}" -lc++ \
   -o "$OUT/convolution"
 # E20 S1: graph render benchmark (core/bench/n60_bench.cpp). The timing binary links product objects (no profile

@@ -95,6 +95,8 @@ jobs:
           "$OUT/bridge-O3" | tee -a "$OUT/benchmarks.txt"
           echo "=== multi-sub search ===" | tee -a "$OUT/benchmarks.txt"
           "$OUT/multisub" | grep '^benchmark' | tee -a "$OUT/benchmarks.txt"
+          echo "=== clock follower resampler ===" | tee -a "$OUT/benchmarks.txt"
+          "$OUT/clock_bench" | tee -a "$OUT/benchmarks.txt"
           echo "=== non-uniform convolution ===" | tee -a "$OUT/benchmarks.txt"
           "$OUT/convolution" | tee -a "$OUT/benchmarks.txt"
           # E20 S1: regressions above 1.5x of core/bench/baseline-macos-arm64.json fail the step. E20 S10 (G3, G4, G6):

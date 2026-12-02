@@ -40,7 +40,7 @@ extension FeatureFlag {
         .setupFlow, .systemPages, .selfQualification, .headphonesPage, .activeAcousticsPage,
         .activeCommissioning, .settingsPage, .automation, .localAPI,
         .filterExport, .autoDither,
-        .simpleExpertModes, .driftMeter
+        .simpleExpertModes, .driftMeter, .clockSync
     ]
 
     /// E4 S14: the control plane renews a dead-man lease on the live anti-noise; the render path
@@ -574,6 +574,16 @@ extension FeatureFlag {
         id: "e8.drift-meter",
         title: "Clock drift meter",
         epic: "E8"
+    )
+
+    /// E37: multi-DAC clock following. A master device's IOProc runs the graph; each satellite device reads an SPSC ring through
+    /// an adaptive resampler steered by a delay-locked loop on per-device time stamps, with a bit-exact bypass when two devices
+    /// share a clock. S1 adds only the core (`n60/clock.h`); no Swift reads the flag yet (S2 starts the session). Off: today's
+    /// single-device output and the aggregate path. Removed in the flag-cleanup phase.
+    static let clockSync = FeatureFlag(
+        id: "e37.clock-sync",
+        title: "Multi-DAC clock sync",
+        epic: "E37"
     )
 }
 

@@ -12,6 +12,7 @@
 
 #include "n60/anc.h"
 #include "n60/anc_design.h"
+#include "n60/clock.h"
 #include "n60/vd_ring.h"
 #include "n60/correct.h"
 #include "n60/eqfit.h"
@@ -77,6 +78,8 @@ typedef struct n60_core_abi_info {
     uint32_t hostVersion;           /* E21 S11, appended */
     uint32_t hostBlockSize;         /* sizeof(n60_host_block) */
     uint32_t exportVersion;         /* E17 S3, appended; the export domain has no principal struct */
+    uint32_t clockVersion;          /* E37 S1, appended */
+    uint32_t clockResamplerConfigSize; /* sizeof(n60_clock_resampler_config) */
 } n60_core_abi_info;
 
 /* Returns 1 and fills info, or 0 for a null pointer or a structSize smaller than the first two fields. */
