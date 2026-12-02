@@ -5,8 +5,8 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#include "N60Protection.h"
-#include "N60SpectralDenoiser.h"
+#include "n60/protection.h"
+#include "n60/spectral_denoiser.h"
 
 static int validate_denoiser(double sampleRate) {
     N60SpectralDenoiserRuntime *runtime = N60SpectralDenoiserCreate();

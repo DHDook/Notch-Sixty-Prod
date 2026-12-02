@@ -20,6 +20,7 @@ set(N60_CORE_SOURCES
     src/program/spatial.cpp src/program/fractional_delay.cpp src/program/mixed_phase.cpp src/program/dynamic_eq.cpp
     src/program/denoiser_snapshot.cpp src/program/dynamics_config.cpp
     src/program/channel_router.cpp src/program/downmix.cpp src/program/linked_dynamics.cpp src/program/dynamics_legacy_advanced.cpp
+    src/program/protection.cpp src/program/spectral_denoiser.cpp src/program/adaptive_sample_rate.cpp src/conv/convolution.cpp
     src/sofa/sofa_document.cpp)
 # C translation units of the core (existing C moved in, not rewritten): the Quiet Zone tonal runtime. Not read by ci/core_sources.sh,
 # which lists C++ only; the CI scripts compile it by name.

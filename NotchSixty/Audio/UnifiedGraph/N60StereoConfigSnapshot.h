@@ -8,17 +8,17 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "../Realtime/N60RealtimeAttributes.h"
+#include "n60/rt_attributes.h"
 
 #include "n60/biquad.h"
 #include "n60/active_quiet_zone.h"
-#include "../Realtime/N60Convolution.h"
+#include "n60/convolution.h"
 #include "n60/crossover.h"
 #include "n60/dynamics_config.h"
 #include "n60/fractional_delay.h"
 #include "n60/mixed_phase.h"
 #include "n60/spatial.h"
-#include "../Realtime/N60Protection.h"
+#include "n60/protection.h"
 
 #ifdef __cplusplus
 extern "C" {

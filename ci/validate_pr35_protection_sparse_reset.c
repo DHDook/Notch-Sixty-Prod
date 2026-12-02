@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#include "N60Protection.h"
+#include "n60/protection.h"
 
 static float test_sample(uint32_t frame, float phaseOffset) {
     const float a = 0.42f * sinf(0.017f * (float)frame + phaseOffset);

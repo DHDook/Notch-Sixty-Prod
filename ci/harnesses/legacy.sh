@@ -22,11 +22,11 @@ for name in pr54_nchannel_lanes pr55_multichannel_bass_management pr55_subwoofer
     harness "$name" "${STRICT[@]}" -O2 -I"$RT" -Icore/include "ci/validate_$name.c" -lm
 done
 # Stereo realtime kernel and bridge contracts (PR35, PR38, PR41).
-harness pr35_denoiser_bounded_reset "${STRICT[@]}" -I"$RT" -Icore/include ci/validate_pr35_denoiser_bounded_reset.c "$RT/N60SpectralDenoiser.c"
-harness pr35_denoiser_validated_fastpath "${STRICT[@]}" -I"$RT" -Icore/include ci/validate_pr35_denoiser_validated_fastpath.c "$RT/N60SpectralDenoiser.c"
+harness pr35_denoiser_bounded_reset "${STRICT[@]}" -I"$RT" -Icore/include ci/validate_pr35_denoiser_bounded_reset.c
+harness pr35_denoiser_validated_fastpath "${STRICT[@]}" -I"$RT" -Icore/include ci/validate_pr35_denoiser_validated_fastpath.c
 harness pr35_disabled_dsp_fastpath "${STRICT[@]}" -include stddef.h -I"$RT" -Icore/include ci/validate_pr35_disabled_dsp_fastpath.c \
-    "$RT/N60SpectralDenoiser.c" "$RT/N60Protection.c" -lm
-harness pr35_protection_sparse_reset "${STRICT[@]}" -I"$RT" -Icore/include ci/validate_pr35_protection_sparse_reset.c "$RT/N60Protection.c"
+    -lm
+harness pr35_protection_sparse_reset "${STRICT[@]}" -I"$RT" -Icore/include ci/validate_pr35_protection_sparse_reset.c
 # shellcheck disable=SC2086
 harness pr35_transition_ack "${STRICT[@]}" -O2 -include stddef.h -I"$RT" -Icore/include ci/validate_pr35_transition_ack.c $ALL_RT \
     -Icore/include ${CORE_OBJS[@]+"${CORE_OBJS[@]}"} -lc++ -framework Accelerate -framework CoreAudio
@@ -62,9 +62,9 @@ harness e28_loudness_capture "${STRICT[@]}" -O2 -include stddef.h -I"$RT" -Icore
     -Icore/include ${CORE_OBJS[@]+"${CORE_OBJS[@]}"} -lc++ -framework Accelerate -framework CoreAudio
 
 # Adaptive-rate transport (PR69-71).
-harness pr69_adaptive_src "${STRICT[@]}" -O2 -I"$RT" -Icore/include ci/validate_pr69_adaptive_src.c "$RT/N60AdaptiveSampleRate.c" -lm
-harness pr70_stereo_transport_sim "${STRICT[@]}" -O2 -I"$RT" -Icore/include ci/validate_pr70_stereo_transport_sim.c "$RT/N60AdaptiveSampleRate.c" -lm
-harness pr71_nchannel_adaptive_src "${STRICT[@]}" -O2 -I"$RT" -Icore/include ci/validate_pr71_nchannel_adaptive_src.c "$RT/N60AdaptiveSampleRate.c" -lm
+harness pr69_adaptive_src "${STRICT[@]}" -O2 -I"$RT" -Icore/include ci/validate_pr69_adaptive_src.c -lm
+harness pr70_stereo_transport_sim "${STRICT[@]}" -O2 -I"$RT" -Icore/include ci/validate_pr70_stereo_transport_sim.c -lm
+harness pr71_nchannel_adaptive_src "${STRICT[@]}" -O2 -I"$RT" -Icore/include ci/validate_pr71_nchannel_adaptive_src.c -lm
 
 # MIMO room treatment (PR73-74; PR77 live integration deleted in E23 K3 part 2b).
 for name in pr73_mimo_room_treatment pr74_mimo_fir_runtime; do

@@ -5,9 +5,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "N60RealtimeAttributes.h"
+#include "n60/rt_attributes.h"
 #include "n60/host.h"
-#include "N60AdaptiveSampleRate.h"
+#include "n60/adaptive_sample_rate.h"
 #include "N60AudioUnitLiveRackBridge.h"
 #include "../UnifiedGraph/N60StereoConfigSnapshot.h"
 #include "N60FeedForwardOutputTiming.h"

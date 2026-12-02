@@ -461,6 +461,10 @@ add_test(NAME n60core_sofa_document COMMAND n60core_sofa_document_test)
 add_executable(n60core_program_maps_test tests/test_program_maps.cpp)
 target_link_libraries(n60core_program_maps_test PRIVATE n60core)
 add_test(NAME n60core_program_maps COMMAND n60core_program_maps_test)
+# E21 S12 part 7: partitioned convolver on the core FFT, against direct convolution at the eight standard rates.
+add_executable(n60core_convolution_test tests/test_convolution.cpp)
+target_link_libraries(n60core_convolution_test PRIVATE n60core)
+add_test(NAME n60core_convolution COMMAND n60core_convolution_test)
 # E21 S12 part 5 (G62, G63): two-thread SPSC ring and gate-seqlock tests at production sizes, and tile-write equality.
 # E21 S12 part 6 (G64): std::thread only, so the Windows lane runs it too.
 add_executable(n60core_bridge_threads_test tests/test_bridge_threads.cpp)
