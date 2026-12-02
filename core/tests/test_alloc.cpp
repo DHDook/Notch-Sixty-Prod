@@ -13,6 +13,10 @@
 #include <new>
 
 #include "n60/graph.h"
+#include "n60/head_tracked_binaural_runtime.h"
+#include "n60/headphone_dsp.h"
+#include "n60/loudness_capture.h"
+#include "n60/speaker_driver_processing.h"
 #include "upmix/upmix.hpp"
 
 static std::atomic<bool> armed{false};
@@ -1326,6 +1330,76 @@ int main() {
         }
         armed = false;
         CHECK(allocs == 0 && frees == 0, "upmix rate %.0f: allocated %ld / freed %ld", rate, allocs.load(), frees.load());
+    }
+    // E21 S12 part 8: the per-frame headphone, binaural, loudness-capture and driver-processing calls allocate and free nothing.
+    for (double rate : {44100.0, 48000.0, 96000.0, 192000.0, 384000.0}) {
+        N60HeadphoneDSPSnapshot hp = N60HeadphoneDSPSnapshotMakeUnity(rate);
+        N60HeadphoneDSPSetChannelEQBand(&hp, 0, 0, N60BiquadFilterTypePeaking, 1000.0, 4.0, 1.0, true);
+        N60HeadphoneDSPSetChannelDelayFrames(&hp, 1, 30);
+        N60HeadphoneDSPSetCrossfeed(&hp, 0.6f, 30.0, 0.0875, 700.0, true);
+        N60HeadphoneDSPRuntime *hr = N60HeadphoneDSPRuntimeCreate();
+        CHECK(hr && N60HeadphoneDSPRuntimePrepare(hr, &hp), "headphone prepare");
+
+        N60ProgramChannelLayout lay = N60ProgramChannelLayoutMakeStandard(N60ProgramLayoutFiveOne);
+        N60BinauralProfileDescriptor d = N60BinauralProfileDescriptorMake(rate, lay, N60BinauralProfileKindHRTF, 256u);
+        std::vector<float> L(6u * 256u, 0.0f), R(6u * 256u, 0.0f);
+        for (uint32_t c = 0; c < 6u; ++c) { L[c * 256u + 3u] = 0.5f; R[c * 256u + 7u] = 0.5f; }
+        N60HeadTrackedBinauralRuntime *bt = N60HeadTrackedBinauralRuntimeCreate(d, L.data(), R.data());
+        CHECK(bt != nullptr, "binaural create");
+        N60LoudnessCapture *lc = N60LoudnessCaptureCreate(2u, 8u, rate);
+        CHECK(lc != nullptr, "loudness create");
+        if (lc) N60LoudnessCaptureSetDemand(lc, true);
+        N60SpeakerDriverProcessingSnapshot ds = N60SpeakerDriverProcessingSnapshotMakeBypassed();
+        const N60BiquadCoefficients eq = {0.9f, -0.5f, 0.2f, -0.4f, 0.1f};
+        for (uint32_t b = 0; b < 3u; ++b)
+            N60SpeakerDriverProcessingSnapshotSetBus(&ds, b, true, &eq, 1u, 0.8f, false, 7u * b, 0.3f, true, 0.5f, 0.999f);
+        ds.valid = true;
+        ds.enabled = true;
+        auto *dr = new N60SpeakerDriverProcessingRuntime();
+        CHECK(N60SpeakerDriverProcessingRuntimeConfigure(dr, ds), "driver configure");
+        if (!hr || !bt || !lc) continue;
+        N60HeadPose pose{};
+        pose.yawDegrees = 15.0;
+        std::vector<float> L2 = L;
+        allocs = 0;
+        frees = 0;
+        armed = true;
+        // The generation change itself is control-thread work and may allocate, so it runs unarmed below.
+        for (int i = 0; i < 4000; ++i) {
+            float l = 0, r = 0, in6[6], in2[2] = {0.1f, -0.1f}, out8[8] = {};
+            for (int c = 0; c < 6; ++c) in6[c] = 0.01f * (float)((i + c) % 17);
+            N60HeadphoneDSPProcessStereoFrame(hr, &hp, in6[0], in6[1], &l, &r);
+            if (i % 64 == 0) N60HeadTrackedBinauralRuntimeBeginBuffer(bt);
+            N60HeadTrackedBinauralRuntimeProcessFrame(bt, in6, 6u, &l, &r);
+            if (i % 500 == 0) {
+                N60LoudnessCaptureBlock b = N60LoudnessCaptureBeginBlock(lc, 500u);
+                for (uint32_t f = 0; f < b.frames; ++f) {
+                    N60LoudnessCaptureWriteInput(lc, b, f, in2);
+                    N60LoudnessCaptureWriteOutput(lc, b, f, out8);
+                }
+                N60LoudnessCaptureCommit(lc, b);
+            }
+            float v[N60_SPEAKER_DRIVER_BUS_COUNT] = {0.3f, -0.9f, 0.2f};
+            N60SpeakerDriverProcessingRuntimeProcessValues(dr, v);
+        }
+        armed = false;
+        CHECK(allocs == 0 && frees == 0, "part 8 per-frame rate %.0f: allocated %ld / freed %ld", rate, allocs.load(), frees.load());
+        // A head-pose generation change prepared off the callback, then crossfaded on it: the callback side stays clean.
+        CHECK(N60HeadTrackedBinauralRuntimePrepareGeneration(bt, d, L2.data(), R.data(), pose, 128u, 256u), "prepare generation");
+        allocs = 0;
+        frees = 0;
+        armed = true;
+        for (int i = 0; i < 2000; ++i) {
+            float l = 0, r = 0, in6[6] = {0.1f, 0.2f, 0.0f, 0.0f, 0.1f, -0.1f};
+            if (i % 64 == 0) N60HeadTrackedBinauralRuntimeBeginBuffer(bt);
+            N60HeadTrackedBinauralRuntimeProcessFrame(bt, in6, 6u, &l, &r);
+        }
+        armed = false;
+        CHECK(allocs == 0 && frees == 0, "part 8 crossfade rate %.0f: allocated %ld / freed %ld", rate, allocs.load(), frees.load());
+        delete dr;
+        N60LoudnessCaptureDestroy(lc);
+        N60HeadTrackedBinauralRuntimeDestroy(bt);
+        N60HeadphoneDSPRuntimeDestroy(hr);
     }
     if (failures) {
         std::fprintf(stderr, "%d failure(s)\n", failures);

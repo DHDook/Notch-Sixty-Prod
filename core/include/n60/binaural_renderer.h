@@ -10,6 +10,8 @@
 
 #include "n60/binaural_profile.h"
 
+#include "n60/c_inline.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -107,13 +109,42 @@ void N60BinauralRendererProcessBlock(N60BinauralRenderer * _Nonnull renderer);
 /// Realtime-safe multichannel-to-binaural frame processor. IR preparation,
 /// SOFA normalization, direction selection, allocation and FFT-kernel creation
 /// are all control-plane responsibilities.
-bool N60BinauralRendererProcessFrame(
+N60_INLINE bool N60BinauralRendererProcessFrame(
     N60BinauralRenderer * _Nonnull renderer,
     const float * _Nonnull programInput,
     uint32_t channelCount,
     float * _Nonnull outputLeft,
     float * _Nonnull outputRight
-);
+) {
+    if (renderer == NULL
+        || programInput == NULL
+        || outputLeft == NULL
+        || outputRight == NULL
+        || !renderer->prepared
+        || channelCount != renderer->descriptor.programLayout.channelCount) {
+        return false;
+    }
+
+    const uint32_t index = renderer->fill;
+    float left = renderer->outputBlock[0][index];
+    float right = renderer->outputBlock[1][index];
+    if (!isfinite(left)) left = 0.0f;
+    if (!isfinite(right)) right = 0.0f;
+    *outputLeft = left;
+    *outputRight = right;
+
+    for (uint32_t channel = 0; channel < channelCount; ++channel) {
+        const float sample = isfinite(programInput[channel]) ? programInput[channel] : 0.0f;
+        renderer->inputBlock[channel][index] = sample;
+    }
+
+    renderer->fill += 1u;
+    if (renderer->fill == N60_BINAURAL_PARTITION_FRAMES) {
+        N60BinauralRendererProcessBlock(renderer);
+        renderer->fill = 0u;
+    }
+    return true;
+}
 
 #ifdef __cplusplus
 }

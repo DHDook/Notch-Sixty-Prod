@@ -14,6 +14,19 @@
 #include "n60/speaker_driver_processing.h"
 #include "n60/subwoofer_tuning.h"
 
+// N60_ATOMIC is std::atomic<T> in C++ and _Atomic T in C: the structs shared with the C bridges need equal size and
+// alignment members (clang accepts _Atomic(T) in C++ as the C-side spelling).
+#if defined(__clang__)
+#define N60_SAME_ATOMIC_LAYOUT(T)                                              \
+    static_assert(sizeof(N60_ATOMIC(T)) == sizeof(_Atomic(T)), #T " size");    \
+    static_assert(alignof(N60_ATOMIC(T)) == alignof(_Atomic(T)), #T " alignment")
+N60_SAME_ATOMIC_LAYOUT(uint32_t);
+N60_SAME_ATOMIC_LAYOUT(uint64_t);
+N60_SAME_ATOMIC_LAYOUT(bool);
+#endif
+static_assert(std::atomic<uint64_t>::is_always_lock_free, "head pose publication must be lock free");
+static_assert(N60_LOUDNESS_CAPTURE_MAX_CAPACITY_FRAMES >= 96000u, "loudness ring covers 0.25 s at 384 kHz");
+
 namespace {
 int failures = 0;
 #define CHECK(cond)                                                                       \
@@ -136,6 +149,7 @@ void loudness(double rate) {
     CHECK(c != nullptr);
     if (!c) return;
     CHECK(N60LoudnessCaptureCapacityForRate(rate) >= N60_LOUDNESS_CAPTURE_MIN_CAPACITY_FRAMES);
+    CHECK(N60LoudnessCaptureCapacityForRate(rate) >= (uint32_t)(rate * 0.25));
     // No demand: nothing is captured.
     CHECK(N60LoudnessCaptureBeginBlock(c, 100u).frames == 0u);
     N60LoudnessCaptureSetDemand(c, true);

@@ -103,27 +103,6 @@ N60LoudnessCaptureBlock N60LoudnessCaptureBeginBlock(
     return block;
 }
 
-void N60LoudnessCaptureWriteInput(
-    N60LoudnessCapture * _Nonnull capture, N60LoudnessCaptureBlock block, uint32_t frameIndex,
-    const float * _Nonnull channels
-) {
-    if (frameIndex >= block.frames) return;
-    const size_t slot = (size_t)((block.base + frameIndex) & capture->mask);
-    memcpy(capture->input + slot * capture->inputChannels, channels, (size_t)capture->inputChannels * sizeof(float));
-    if (capture->output != NULL) {
-        memset(capture->output + slot * capture->outputChannels, 0, (size_t)capture->outputChannels * sizeof(float));
-    }
-}
-
-void N60LoudnessCaptureWriteOutput(
-    N60LoudnessCapture * _Nonnull capture, N60LoudnessCaptureBlock block, uint32_t frameIndex,
-    const float * _Nonnull channels
-) {
-    if (frameIndex >= block.frames || capture->output == NULL) return;
-    const size_t slot = (size_t)((block.base + frameIndex) & capture->mask);
-    memcpy(capture->output + slot * capture->outputChannels, channels, (size_t)capture->outputChannels * sizeof(float));
-}
-
 void N60LoudnessCaptureCommit(N60LoudnessCapture * _Nonnull capture, N60LoudnessCaptureBlock block) {
     if (block.frames == 0u) return;
     n60a_store_explicit(&capture->writeIndex, block.base + block.frames, n60a::memory_order_release);

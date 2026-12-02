@@ -6,8 +6,10 @@
 #ifdef __cplusplus
 #include <atomic>
 #define N60_ATOMIC(T) std::atomic<T>
+#define N60_ATOMIC_LOAD_ACQUIRE(p) ((p)->load(std::memory_order_acquire))
 #else
 #include <stdatomic.h>
 #define N60_ATOMIC(T) _Atomic T
+#define N60_ATOMIC_LOAD_ACQUIRE(p) atomic_load_explicit((p), memory_order_acquire)
 #endif
 #endif

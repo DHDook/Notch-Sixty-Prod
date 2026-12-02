@@ -329,41 +329,4 @@ void N60BinauralRendererProcessBlock(N60BinauralRenderer * _Nonnull renderer) {
         (writePartition + 1u) % N60_BINAURAL_MAX_PARTITIONS;
 }
 
-bool N60BinauralRendererProcessFrame(
-    N60BinauralRenderer * _Nonnull renderer,
-    const float * _Nonnull programInput,
-    uint32_t channelCount,
-    float * _Nonnull outputLeft,
-    float * _Nonnull outputRight
-) {
-    if (renderer == NULL
-        || programInput == NULL
-        || outputLeft == NULL
-        || outputRight == NULL
-        || !renderer->prepared
-        || channelCount != renderer->descriptor.programLayout.channelCount) {
-        return false;
-    }
-
-    const uint32_t index = renderer->fill;
-    float left = renderer->outputBlock[0][index];
-    float right = renderer->outputBlock[1][index];
-    if (!isfinite(left)) left = 0.0f;
-    if (!isfinite(right)) right = 0.0f;
-    *outputLeft = left;
-    *outputRight = right;
-
-    for (uint32_t channel = 0; channel < channelCount; ++channel) {
-        const float sample = isfinite(programInput[channel]) ? programInput[channel] : 0.0f;
-        renderer->inputBlock[channel][index] = sample;
-    }
-
-    renderer->fill += 1u;
-    if (renderer->fill == N60_BINAURAL_PARTITION_FRAMES) {
-        N60BinauralRendererProcessBlock(renderer);
-        renderer->fill = 0u;
-    }
-    return true;
-}
-
 }  // extern "C"

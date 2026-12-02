@@ -9,6 +9,8 @@
 
 #include "n60/binaural_profile.h"
 
+#include "n60/c_inline.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -40,11 +42,26 @@ bool N60HeadPoseIsValid(N60HeadPose pose);
 
 uint64_t N60HeadPoseEncodeSigned21(int32_t value);
 
-int32_t N60HeadPoseDecodeSigned21(uint64_t encoded);
+N60_INLINE int32_t N60HeadPoseDecodeSigned21(uint64_t encoded) {
+    uint32_t value = (uint32_t)(encoded & N60_HEAD_POSE_COMPONENT_MASK);
+    if ((value & N60_HEAD_POSE_COMPONENT_SIGN) != 0u) {
+        value |= (uint32_t)~((uint32_t)N60_HEAD_POSE_COMPONENT_MASK);
+    }
+    return (int32_t)value;
+}
 
 bool N60HeadPosePack(N60HeadPose pose, uint64_t * _Nonnull packedOut);
 
-N60HeadPose N60HeadPoseUnpack(uint64_t packed);
+N60_INLINE N60HeadPose N60HeadPoseUnpack(uint64_t packed) {
+    const int32_t yaw = N60HeadPoseDecodeSigned21(packed);
+    const int32_t pitch = N60HeadPoseDecodeSigned21(packed >> 21u);
+    const int32_t roll = N60HeadPoseDecodeSigned21(packed >> 42u);
+    N60HeadPose pose;
+    pose.yawDegrees = (double)yaw / N60_HEAD_POSE_MILLIDEGREES_PER_DEGREE;
+    pose.pitchDegrees = (double)pitch / N60_HEAD_POSE_MILLIDEGREES_PER_DEGREE;
+    pose.rollDegrees = (double)roll / N60_HEAD_POSE_MILLIDEGREES_PER_DEGREE;
+    return pose;
+}
 
 void N60HeadPoseAtomicInitialize(
     N60HeadPoseAtomic * _Nonnull atomicPose,
@@ -63,9 +80,13 @@ bool N60HeadPoseAtomicPublish(
 );
 
 /// Realtime-safe coherent pose read: one atomic load, no retry loop, no locks.
-N60HeadPose N60HeadPoseAtomicLoad(
+N60_INLINE N60HeadPose N60HeadPoseAtomicLoad(
     const N60HeadPoseAtomic * _Nonnull atomicPose
-);
+) {
+    if (atomicPose == NULL) { N60HeadPose zero = {0.0, 0.0, 0.0}; return zero; }
+    const uint64_t packed = N60_ATOMIC_LOAD_ACQUIRE(&atomicPose->packedPose);
+    return N60HeadPoseUnpack(packed);
+}
 
 double N60HeadPoseAngularDeltaDegrees(N60HeadPose lhs, N60HeadPose rhs);
 
@@ -101,11 +122,15 @@ bool N60SpatialCrossfadeStart(
     uint32_t totalFrames
 );
 
-float N60SpatialCrossfadeWeight(const N60SpatialCrossfade * _Nonnull crossfade);
+N60_INLINE float N60SpatialCrossfadeWeight(const N60SpatialCrossfade * _Nonnull crossfade) {
+    if (crossfade == NULL || !crossfade->active || crossfade->totalFrames == 0u) return 1.0f;
+    const float x = fminf(1.0f, (float)crossfade->frameCursor / (float)crossfade->totalFrames);
+    return x * x * (3.0f - 2.0f * x);
+}
 
 /// Realtime-safe crossfade between two already-rendered generations. No kernel
 /// preparation, lookup, trigonometry or allocation occurs here.
-void N60SpatialCrossfadeProcessStereo(
+N60_INLINE void N60SpatialCrossfadeProcessStereo(
     N60SpatialCrossfade * _Nonnull crossfade,
     float oldLeft,
     float oldRight,
@@ -113,7 +138,24 @@ void N60SpatialCrossfadeProcessStereo(
     float newRight,
     float * _Nonnull outputLeft,
     float * _Nonnull outputRight
-);
+) {
+    if (outputLeft == NULL || outputRight == NULL) return;
+    if (crossfade == NULL || !crossfade->active) {
+        *outputLeft = newLeft;
+        *outputRight = newRight;
+        return;
+    }
+    const float weight = N60SpatialCrossfadeWeight(crossfade);
+    *outputLeft = oldLeft + (newLeft - oldLeft) * weight;
+    *outputRight = oldRight + (newRight - oldRight) * weight;
+    crossfade->frameCursor += 1u;
+    if (crossfade->frameCursor >= crossfade->totalFrames) {
+        crossfade->frameCursor = crossfade->totalFrames;
+        crossfade->active = false;
+        *outputLeft = newLeft;
+        *outputRight = newRight;
+    }
+}
 
 #ifdef __cplusplus
 }

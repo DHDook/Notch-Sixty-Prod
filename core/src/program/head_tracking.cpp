@@ -31,14 +31,6 @@ uint64_t N60HeadPoseEncodeSigned21(int32_t value) {
     return ((uint64_t)(uint32_t)value) & N60_HEAD_POSE_COMPONENT_MASK;
 }
 
-int32_t N60HeadPoseDecodeSigned21(uint64_t encoded) {
-    uint32_t value = (uint32_t)(encoded & N60_HEAD_POSE_COMPONENT_MASK);
-    if ((value & N60_HEAD_POSE_COMPONENT_SIGN) != 0u) {
-        value |= (uint32_t)~((uint32_t)N60_HEAD_POSE_COMPONENT_MASK);
-    }
-    return (int32_t)value;
-}
-
 bool N60HeadPosePack(N60HeadPose pose, uint64_t * _Nonnull packedOut) {
     if (packedOut == NULL || !N60HeadPoseIsValid(pose)) return false;
     const int32_t yaw = (int32_t)llround(pose.yawDegrees * N60_HEAD_POSE_MILLIDEGREES_PER_DEGREE);
@@ -48,17 +40,6 @@ bool N60HeadPosePack(N60HeadPose pose, uint64_t * _Nonnull packedOut) {
         | (N60HeadPoseEncodeSigned21(pitch) << 21u)
         | (N60HeadPoseEncodeSigned21(roll) << 42u);
     return true;
-}
-
-N60HeadPose N60HeadPoseUnpack(uint64_t packed) {
-    const int32_t yaw = N60HeadPoseDecodeSigned21(packed);
-    const int32_t pitch = N60HeadPoseDecodeSigned21(packed >> 21u);
-    const int32_t roll = N60HeadPoseDecodeSigned21(packed >> 42u);
-    return (N60HeadPose){
-        .yawDegrees = (double)yaw / N60_HEAD_POSE_MILLIDEGREES_PER_DEGREE,
-        .pitchDegrees = (double)pitch / N60_HEAD_POSE_MILLIDEGREES_PER_DEGREE,
-        .rollDegrees = (double)roll / N60_HEAD_POSE_MILLIDEGREES_PER_DEGREE,
-    };
 }
 
 void N60HeadPoseAtomicInitialize(
@@ -86,14 +67,6 @@ bool N60HeadPoseAtomicPublish(
     if (!N60HeadPosePack(pose, &packed)) return false;
     n60a_store_explicit(&atomicPose->packedPose, packed, n60a::memory_order_release);
     return true;
-}
-
-N60HeadPose N60HeadPoseAtomicLoad(
-    const N60HeadPoseAtomic * _Nonnull atomicPose
-) {
-    if (atomicPose == NULL) return (N60HeadPose){};
-    const uint64_t packed = n60a_load_explicit(&atomicPose->packedPose, n60a::memory_order_acquire);
-    return N60HeadPoseUnpack(packed);
 }
 
 double N60HeadPoseAngularDeltaDegrees(N60HeadPose lhs, N60HeadPose rhs) {
@@ -195,39 +168,6 @@ bool N60SpatialCrossfadeStart(
     crossfade->frameCursor = 0u;
     crossfade->active = true;
     return true;
-}
-
-float N60SpatialCrossfadeWeight(const N60SpatialCrossfade * _Nonnull crossfade) {
-    if (crossfade == NULL || !crossfade->active || crossfade->totalFrames == 0u) return 1.0f;
-    const float x = fminf(1.0f, (float)crossfade->frameCursor / (float)crossfade->totalFrames);
-    return x * x * (3.0f - 2.0f * x);
-}
-
-void N60SpatialCrossfadeProcessStereo(
-    N60SpatialCrossfade * _Nonnull crossfade,
-    float oldLeft,
-    float oldRight,
-    float newLeft,
-    float newRight,
-    float * _Nonnull outputLeft,
-    float * _Nonnull outputRight
-) {
-    if (outputLeft == NULL || outputRight == NULL) return;
-    if (crossfade == NULL || !crossfade->active) {
-        *outputLeft = newLeft;
-        *outputRight = newRight;
-        return;
-    }
-    const float weight = N60SpatialCrossfadeWeight(crossfade);
-    *outputLeft = oldLeft + (newLeft - oldLeft) * weight;
-    *outputRight = oldRight + (newRight - oldRight) * weight;
-    crossfade->frameCursor += 1u;
-    if (crossfade->frameCursor >= crossfade->totalFrames) {
-        crossfade->frameCursor = crossfade->totalFrames;
-        crossfade->active = false;
-        *outputLeft = newLeft;
-        *outputRight = newRight;
-    }
 }
 
 }  // extern "C"
