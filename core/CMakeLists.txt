@@ -457,6 +457,16 @@ add_test(NAME n60core_bridge_parts COMMAND n60core_bridge_parts_test)
 add_executable(n60core_sofa_document_test tests/test_sofa_document.cpp)
 target_link_libraries(n60core_sofa_document_test PRIVATE n60core)
 add_test(NAME n60core_sofa_document COMMAND n60core_sofa_document_test)
+# E21 S12 G66a: in-house DEFLATE/zlib and HDF5 reader behind N60SOFADocumentCreateFromBuffer, on generated AES69 fixtures
+# (tools/sofa/make_fixture.py); the reader test also sweeps truncations and corruptions (argument 2 is the sweep stride, 1 = every byte).
+add_executable(n60core_inflate_test tests/test_inflate.cpp)
+target_link_libraries(n60core_inflate_test PRIVATE n60core)
+target_include_directories(n60core_inflate_test PRIVATE src)
+add_test(NAME n60core_inflate COMMAND n60core_inflate_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/sofa)
+add_executable(n60core_sofa_reader_test tests/test_sofa_reader.cpp)
+target_link_libraries(n60core_sofa_reader_test PRIVATE n60core)
+target_include_directories(n60core_sofa_reader_test PRIVATE src)
+add_test(NAME n60core_sofa_reader COMMAND n60core_sofa_reader_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/sofa 1)
 # E21 S12 part 6: channel router, downmix, linked-dynamics maps and the legacy denoiser setter.
 add_executable(n60core_program_maps_test tests/test_program_maps.cpp)
 target_link_libraries(n60core_program_maps_test PRIVATE n60core)

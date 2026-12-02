@@ -2,12 +2,17 @@
 #define N60_SOFA_H
 /* E21 S12 part 6: the portable half of the SOFA (AES69) reader. A platform backend decodes the HDF5 container (macOS: vendored
  * libmysofa in NotchSixty/Audio/SOFA, which needs zlib) and hands the decoded arrays to N60SOFADocumentCreate through a
- * caller-supplied N60SOFAInput; this code validates the shape, rates and finiteness and serves coordinates, delays and impulse
+ * caller-supplied N60SOFAInput (or N60SOFADocumentCreateFromBuffer decodes the file itself, G66a); this code validates the shape, rates and finiteness and serves coordinates, delays and impulse
  * responses. Control plane only: never called from an audio callback. Allocation: one small document object. Latency: none.
  * Rates: any positive finite file rate. Channels: up to 32 receivers, 64 emitters. Reset: not applicable (immutable once created). */
 
 #include <stdbool.h>
 #include <stdint.h>
+
+#if !defined(__clang__) && !defined(_Nullable)  /* nullability qualifiers are a clang extension; other compilers ignore them */
+#define _Nullable
+#define _Nonnull
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -62,6 +67,15 @@ typedef struct {
 /// Validates `input` and, on success, returns a document that owns it. Returns NULL and sets `status` otherwise.
 N60SOFADocument * _Nullable N60SOFADocumentCreate(
     const N60SOFAInput * _Nullable input,
+    N60SOFAStatus * _Nullable status
+);
+
+/// E21 S12 G66a: decodes an AES69 file held in memory (HDF5 container with deflate and shuffle filters, read by the core's own
+/// reader, no third-party code) and validates it as above. `data` is only read during the call. Returns NULL and sets `status`
+/// for a malformed, truncated, unsupported or oversized file; never crashes on untrusted bytes.
+N60SOFADocument * _Nullable N60SOFADocumentCreateFromBuffer(
+    const uint8_t * _Nullable data,
+    uint64_t size,
     N60SOFAStatus * _Nullable status
 );
 
