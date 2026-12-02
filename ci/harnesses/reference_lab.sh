@@ -107,6 +107,17 @@ if selected e8_thermal_limit_reference; then
     echo "::endgroup::"
 fi
 
+# E37 S1: clock-follower resampler flatness and image rejection against the written ratio model at the eight rates.
+if selected e37_clock_resampler_reference; then
+    echo "::group::e37_clock_resampler_reference"
+    if python3 ci/acoustic_reference_lab/e37_clock_resampler_reference.py; then
+        passed+=(e37_clock_resampler_reference)
+    else
+        failed+=(e37_clock_resampler_reference)
+    fi
+    echo "::endgroup::"
+fi
+
 # E33 S20 part 3 (G77): per-speaker-group EQ on a 5.1 session in linear phase, against an RBJ model at the eight rates.
 if selected e33_eq_groups_reference; then
     echo "::group::e33_eq_groups_reference"
