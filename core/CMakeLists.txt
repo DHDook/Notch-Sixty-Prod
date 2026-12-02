@@ -586,6 +586,12 @@ add_executable(n60core_vd_ring_test tests/test_vd_ring.cpp)
 target_link_libraries(n60core_vd_ring_test PRIVATE n60core)
 add_test(NAME n60core_vd_ring COMMAND n60core_vd_ring_test)
 
+# E37 S1: multi-DAC clock following (n60/clock.h).
+add_executable(n60core_clock_test tests/test_clock.cpp)
+target_link_libraries(n60core_clock_test PRIVATE n60core)
+target_include_directories(n60core_clock_test PRIVATE tests)
+add_test(NAME n60core_clock COMMAND n60core_clock_test)
+
 # E13 S11: generic HRTF generator (n60/hrtf.h).
 add_executable(n60core_hrtf_test tests/test_hrtf.cpp)
 target_link_libraries(n60core_hrtf_test PRIVATE n60core)

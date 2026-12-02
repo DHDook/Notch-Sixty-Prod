@@ -45,6 +45,8 @@ extern "C" int n60_core_abi(n60_core_abi_info *info, size_t info_size) {
     out.hostVersion = N60_HOST_ABI_VERSION;
     out.hostBlockSize = static_cast<uint32_t>(sizeof(n60_host_block));
     out.exportVersion = n60_export_abi_version();
+    out.clockVersion = n60_clock_abi_version();
+    out.clockResamplerConfigSize = static_cast<uint32_t>(sizeof(n60_clock_resampler_config));
     const size_t n = info_size < sizeof out ? info_size : sizeof out;
     out.structSize = static_cast<uint32_t>(n);
     memcpy(info, &out, n);

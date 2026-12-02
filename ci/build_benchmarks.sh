@@ -43,6 +43,9 @@ clang++ -std=c++20 -O3 -Wall -Wextra -fno-exceptions -fno-rtti -Icore/include -c
   -o "$OUT/multisub_search.o"
 clang -std=c11 -O3 -Wall -Wextra -I"$RT" -Icore/include -Ici ci/validate_e8_multi_sub_tools.c "$OUT/multisub_search.o" "${PROGRAM_OBJS[@]}" \
   -lc++ -lm -o "$OUT/multisub"
+# E37 S1: clock follower resampler CPU at 8 channels and 384 kHz (core/bench/clock_bench.cpp).
+clang++ -std=c++20 -O3 -Wall -Wextra -fno-exceptions -fno-rtti -Icore/include -Icore/src core/bench/clock_bench.cpp \
+  core/src/clock/resampler.cpp core/src/clock/estimator.cpp -o "$OUT/clock_bench"
 clang -std=c11 -O2 -Wall -Wextra -I"$RT" -Icore/include "$RT/N60Convolution.c" ci/benchmark_nonuniform_convolution.c \
   -framework Accelerate -o "$OUT/convolution"
 # E20 S1: graph render benchmark (core/bench/n60_bench.cpp). The timing binary links product objects (no profile

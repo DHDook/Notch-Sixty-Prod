@@ -46,6 +46,8 @@ int main(void) {
     CHECK(info.hostVersion == N60_HOST_ABI_VERSION, "host version");
     CHECK(info.exportVersion == N60_EXPORT_ABI_VERSION, "export version");
     CHECK(info.hostBlockSize == sizeof(n60_host_block), "host block size");
+    CHECK(info.clockVersion == N60_CLOCK_ABI_VERSION, "clock version");
+    CHECK(info.clockResamplerConfigSize == sizeof(n60_clock_resampler_config), "clock config size");
     CHECK(n60_core_abi(NULL, sizeof info) == 0, "null");
     CHECK(n60_core_abi(&info, 4) == 0, "truncated");
     memset(&info, 0xAB, sizeof info);
