@@ -95,13 +95,11 @@ set_target_properties(n60core_graph_test PROPERTIES LINKER_LANGUAGE CXX)
 add_test(NAME n60core_graph COMMAND n60core_graph_test)
 
 find_package(Threads REQUIRED)
-# test_stages.c and test_parallel.cpp use POSIX threads, sched_setaffinity and unistd.h: not built on Windows (E21 gap G3).
-if(NOT WIN32)
+# E21 G3: test_stages.c and test_parallel.cpp have Win32 thread and affinity paths, so Windows builds them too.
 add_executable(n60core_stages_test tests/test_stages.c)
 set_target_properties(n60core_stages_test PROPERTIES C_STANDARD 11 LINKER_LANGUAGE CXX)
 target_link_libraries(n60core_stages_test PRIVATE n60core ${N60_M} Threads::Threads)
 add_test(NAME n60core_stages COMMAND n60core_stages_test)
-endif()
 
 add_executable(n60core_alloc_test tests/test_alloc.cpp)
 target_include_directories(n60core_alloc_test PRIVATE src)
@@ -125,14 +123,12 @@ add_test(NAME n60core_binaural_tail COMMAND n60core_binaural_tail_test)
 add_executable(n60core_binaural_interp_test tests/test_binaural_interp.cpp)
 target_link_libraries(n60core_binaural_interp_test PRIVATE n60core)
 add_test(NAME n60core_binaural_interp COMMAND n60core_binaural_interp_test)
-if(NOT WIN32)
 add_executable(n60core_parallel_test tests/test_parallel.cpp)
 target_link_libraries(n60core_parallel_test PRIVATE n60core Threads::Threads)
 add_test(NAME n60core_parallel COMMAND n60core_parallel_test)
 # E20 S6b (G26): the same test pinned to two cores, three workers plus the render thread contending for them.
 add_test(NAME n60core_parallel_two_cores COMMAND n60core_parallel_test)
 set_tests_properties(n60core_parallel_two_cores PROPERTIES ENVIRONMENT "N60_PARALLEL_TEST_CPUS=2;N60_PARALLEL_TEST_LITE=1")
-endif()
 
 add_executable(n60core_protection_parallel_test tests/test_protection_parallel.cpp)
 target_link_libraries(n60core_protection_parallel_test PRIVATE n60core Threads::Threads)

@@ -65,7 +65,7 @@ enum SettingsAboutContent {
         + "start a measurement, and for the camera only when you turn on head tracking. Backups are files "
         + "you save yourself."
 
-    /// Opens the in-app Help window. The website address for support and the privacy policy is set by E18 (G98).
+    /// Opens the in-app Help window. The website address for support and the privacy policy is set by E18 (G136).
     static let supportURL: URL? = nil
     static let privacyPolicyURL: URL? = nil
 

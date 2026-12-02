@@ -59,6 +59,7 @@ The other epics (V2-9 to V2-11, V2-13 and V2-15 to V2-25) are features left out 
 | V2-23 | Per-band EQ placement and linear-phase multiband | Small to medium | E33 (S5b, S20, S27) | No |
 | V2-24 | Languages | Medium | v1 | Yes: which languages, and who translates |
 | V2-25 | Adaptive device rate | Medium | E7, E17 | Yes: changes the selected-output-is-authoritative rule in `AGENTS.md` section 3 |
+| V2-27 | Adaptive resampler for multi-DAC drift | Medium | E8 drift meter, E37 | Yes: an explicit DSP decision under `AGENTS.md` section 3 |
 
 Sizes are rough: small is one or two slices, medium three to six, large more than six.
 
@@ -299,6 +300,17 @@ The process tap sees only the mixed audio at the device rate, so a true match-th
 - [ ] Clock doctor, full: set a device's clock source from the app where the hardware allows it, instead of only showing the steps (E37 S3 is read only); needs an owner ruling under `AGENTS.md` section 3, since it changes the selected device's settings
 - [ ] Continuous offset tracking: re-check the fixed delay between devices during playback, with no re-measure; pairs with V2-20 Second zone
 - Not this: sample-locking satellite DACs, shared-clock bypass, offset measurement and routing guidance, which are v1 in E37
+
+### V2-27 Adaptive resampler or sub-path slip correction for multi-DAC drift (owner, 1 Dec 2026; follows the E8 drift meter)
+
+The E8 drift meter (`e8.drift-meter`) only measures and shows each output device's clock rate against the reference. This epic would act on what it shows, for outputs on DACs that do not share a clock.
+
+- [ ] Choose the method: an adaptive (asynchronous) resampler on each non-reference device, or slip correction (drop or repeat a sample at a chosen moment) on the subwoofer path only
+- [ ] Owner decision first: this is an explicit DSP and product decision, never a silent SRC (`AGENTS.md` section 3). It is shown to the user, off by default, and its sound cost is measured
+- [ ] Trigger it from the measured drift (the meter's smoothed ppm) with hysteresis, never from a single reading
+- [ ] Tests at the eight rates; E22 checks a long run on two DACs against what is heard on the sub path
+
+Do not start before the owner says so. E37 (v1) covers drift handling for satellite DACs; this row is for what E37 leaves out.
 
 ## v3: other platforms (owner, 17 Nov 2026)
 
