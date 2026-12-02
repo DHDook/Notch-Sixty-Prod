@@ -350,7 +350,7 @@ struct ProductionActiveAcousticsWorkspace: View {
         }
     }
 
-    private func releaseCompare() {
+    func releaseCompare() {
         ambient.setCompareHeld(false)
         quietZone.setCompareHeld(false)
     }
