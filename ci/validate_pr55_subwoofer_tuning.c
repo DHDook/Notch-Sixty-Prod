@@ -1,7 +1,7 @@
 
 #include <assert.h>
 #include <math.h>
-#include "N60SubwooferTuning.h"
+#include "n60/subwoofer_tuning.h"
 
 int main(void) {
     N60ProgramChannelLayout layout = N60ProgramChannelLayoutMakeStandard(N60ProgramLayoutFiveOne);

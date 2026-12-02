@@ -1,5 +1,5 @@
-#ifndef N60BinauralRenderer_h
-#define N60BinauralRenderer_h
+// E21 S12 part 8: ported from NotchSixty/Audio/Realtime/N60BinauralRenderer.h (header-only C) to core C++; same C types and function names.
+#include "n60/binaural_renderer.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -8,61 +8,22 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "N60BinauralProfile.h"
-
-#ifdef __cplusplus
 extern "C" {
-#endif
 
-#define N60_BINAURAL_PARTITION_FRAMES 128u
-#define N60_BINAURAL_FFT_SIZE (N60_BINAURAL_PARTITION_FRAMES * 2u)
-#define N60_BINAURAL_MAX_TAPS 8192u
-#define N60_BINAURAL_MAX_PARTITIONS (N60_BINAURAL_MAX_TAPS / N60_BINAURAL_PARTITION_FRAMES)
-#define N60_BINAURAL_EAR_COUNT 2u
-
-typedef struct {
-    float real;
-    float imag;
-} N60BinauralComplex;
-
-typedef struct N60BinauralRenderer {
-    N60BinauralProfileDescriptor descriptor;
-    bool prepared;
-    uint32_t partitionCount;
-
-    /// Channel-major, then ear, partition and FFT bin.
-    N60BinauralComplex * _Nullable kernels;
-    /// Channel-major input FFT history. The same input spectrum is shared by
-    /// both ear filters, avoiding duplicated input transforms.
-    N60BinauralComplex * _Nullable history;
-
-    float inputBlock[N60_MAX_PROGRAM_CHANNELS][N60_BINAURAL_PARTITION_FRAMES];
-    float outputBlock[N60_BINAURAL_EAR_COUNT][N60_BINAURAL_PARTITION_FRAMES];
-    float overlap[N60_BINAURAL_EAR_COUNT][N60_BINAURAL_PARTITION_FRAMES];
-    uint32_t fill;
-    uint32_t historyWritePartition;
-
-    N60BinauralComplex scratch[N60_BINAURAL_FFT_SIZE];
-    N60BinauralComplex accumulatorLeft[N60_BINAURAL_FFT_SIZE];
-    N60BinauralComplex accumulatorRight[N60_BINAURAL_FFT_SIZE];
-    uint16_t bitReverse[N60_BINAURAL_FFT_SIZE];
-    N60BinauralComplex twiddles[N60_BINAURAL_FFT_SIZE / 2u];
-} N60BinauralRenderer;
-
-static inline size_t N60BinauralKernelComplexCount(void) {
+size_t N60BinauralKernelComplexCount(void) {
     return (size_t)N60_MAX_PROGRAM_CHANNELS
         * (size_t)N60_BINAURAL_EAR_COUNT
         * (size_t)N60_BINAURAL_MAX_PARTITIONS
         * (size_t)N60_BINAURAL_FFT_SIZE;
 }
 
-static inline size_t N60BinauralHistoryComplexCount(void) {
+size_t N60BinauralHistoryComplexCount(void) {
     return (size_t)N60_MAX_PROGRAM_CHANNELS
         * (size_t)N60_BINAURAL_MAX_PARTITIONS
         * (size_t)N60_BINAURAL_FFT_SIZE;
 }
 
-static inline size_t N60BinauralKernelIndex(
+size_t N60BinauralKernelIndex(
     uint32_t channel,
     uint32_t ear,
     uint32_t partition,
@@ -72,7 +33,7 @@ static inline size_t N60BinauralKernelIndex(
         * N60_BINAURAL_FFT_SIZE + bin;
 }
 
-static inline size_t N60BinauralHistoryIndex(
+size_t N60BinauralHistoryIndex(
     uint32_t channel,
     uint32_t partition,
     uint32_t bin
@@ -81,7 +42,7 @@ static inline size_t N60BinauralHistoryIndex(
         * N60_BINAURAL_FFT_SIZE + bin;
 }
 
-static inline N60BinauralComplex N60BinauralComplexMultiply(
+N60BinauralComplex N60BinauralComplexMultiply(
     N60BinauralComplex lhs,
     N60BinauralComplex rhs
 ) {
@@ -92,7 +53,7 @@ static inline N60BinauralComplex N60BinauralComplexMultiply(
     return result;
 }
 
-static inline void N60BinauralTransform(
+void N60BinauralTransform(
     N60BinauralRenderer * _Nonnull renderer,
     N60BinauralComplex * _Nonnull values,
     bool inverse
@@ -140,7 +101,7 @@ static inline void N60BinauralTransform(
     }
 }
 
-static inline void N60BinauralInitializeFFT(N60BinauralRenderer * _Nonnull renderer) {
+void N60BinauralInitializeFFT(N60BinauralRenderer * _Nonnull renderer) {
     uint32_t bits = 0u;
     for (uint32_t value = N60_BINAURAL_FFT_SIZE; value > 1u; value >>= 1u) bits += 1u;
     for (uint32_t index = 0; index < N60_BINAURAL_FFT_SIZE; ++index) {
@@ -159,7 +120,7 @@ static inline void N60BinauralInitializeFFT(N60BinauralRenderer * _Nonnull rende
     }
 }
 
-static inline N60BinauralRenderer * _Nullable N60BinauralRendererCreate(void) {
+N60BinauralRenderer * _Nullable N60BinauralRendererCreate(void) {
     N60BinauralRenderer * _Nullable renderer =
         (N60BinauralRenderer *)calloc(1u, sizeof(N60BinauralRenderer));
     if (renderer == NULL) return NULL;
@@ -181,7 +142,7 @@ static inline N60BinauralRenderer * _Nullable N60BinauralRendererCreate(void) {
     return renderer;
 }
 
-static inline void N60BinauralRendererDestroy(N60BinauralRenderer * _Nullable renderer) {
+void N60BinauralRendererDestroy(N60BinauralRenderer * _Nullable renderer) {
     if (renderer == NULL) return;
     free(renderer->history);
     free(renderer->kernels);
@@ -190,7 +151,7 @@ static inline void N60BinauralRendererDestroy(N60BinauralRenderer * _Nullable re
     free(renderer);
 }
 
-static inline void N60BinauralRendererResetRuntime(N60BinauralRenderer * _Nullable renderer) {
+void N60BinauralRendererResetRuntime(N60BinauralRenderer * _Nullable renderer) {
     if (renderer == NULL) return;
     memset(renderer->history, 0, N60BinauralHistoryComplexCount() * sizeof(N60BinauralComplex));
     memset(renderer->inputBlock, 0, sizeof(renderer->inputBlock));
@@ -203,7 +164,7 @@ static inline void N60BinauralRendererResetRuntime(N60BinauralRenderer * _Nullab
     renderer->historyWritePartition = 0u;
 }
 
-static inline bool N60BinauralRendererPrepareProfile(
+bool N60BinauralRendererPrepareProfile(
     N60BinauralRenderer * _Nonnull renderer,
     N60BinauralProfileDescriptor descriptor,
     const float * _Nonnull leftIRs,
@@ -260,7 +221,7 @@ static inline bool N60BinauralRendererPrepareProfile(
     return true;
 }
 
-static inline bool N60BinauralRendererPrepareFromSOFAView(
+bool N60BinauralRendererPrepareFromSOFAView(
     N60BinauralRenderer * _Nonnull renderer,
     N60BinauralProfileDescriptor descriptor,
     const N60SOFAHRTFNormalizedView * _Nonnull view
@@ -304,7 +265,7 @@ static inline bool N60BinauralRendererPrepareFromSOFAView(
     return prepared;
 }
 
-static inline uint64_t N60BinauralRendererLatencyFrames(
+uint64_t N60BinauralRendererLatencyFrames(
     const N60BinauralRenderer * _Nullable renderer
 ) {
     if (renderer == NULL || !renderer->prepared) return 0u;
@@ -312,7 +273,7 @@ static inline uint64_t N60BinauralRendererLatencyFrames(
         + (uint64_t)renderer->descriptor.declaredLatencyFrames;
 }
 
-static inline void N60BinauralRendererProcessBlock(N60BinauralRenderer * _Nonnull renderer) {
+void N60BinauralRendererProcessBlock(N60BinauralRenderer * _Nonnull renderer) {
     const uint32_t channelCount = renderer->descriptor.programLayout.channelCount;
     const uint32_t writePartition = renderer->historyWritePartition;
 
@@ -368,10 +329,7 @@ static inline void N60BinauralRendererProcessBlock(N60BinauralRenderer * _Nonnul
         (writePartition + 1u) % N60_BINAURAL_MAX_PARTITIONS;
 }
 
-/// Realtime-safe multichannel-to-binaural frame processor. IR preparation,
-/// SOFA normalization, direction selection, allocation and FFT-kernel creation
-/// are all control-plane responsibilities.
-static inline bool N60BinauralRendererProcessFrame(
+bool N60BinauralRendererProcessFrame(
     N60BinauralRenderer * _Nonnull renderer,
     const float * _Nonnull programInput,
     uint32_t channelCount,
@@ -408,8 +366,4 @@ static inline bool N60BinauralRendererProcessFrame(
     return true;
 }
 
-#ifdef __cplusplus
-}
-#endif
-
-#endif
+}  // extern "C"

@@ -6,7 +6,7 @@
 #include <string.h>
 
 #include "n60/graph.h"
-#include "N60BinauralRenderer.h"
+#include "n60/binaural_renderer.h"
 
 static int failures = 0;
 #define CHECK(c, ...) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__); \

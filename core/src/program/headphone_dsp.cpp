@@ -1,5 +1,5 @@
-#ifndef N60HeadphoneDSP_h
-#define N60HeadphoneDSP_h
+// E21 S12 part 8: ported from NotchSixty/Audio/Realtime/N60HeadphoneDSP.h (header-only C) to core C++; same C types and function names.
+#include "n60/headphone_dsp.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -8,81 +8,24 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "n60/biquad.h"
-
-#ifdef __cplusplus
 extern "C" {
-#endif
 
-#define N60_HEADPHONE_CHANNEL_COUNT 2u
-#define N60_HEADPHONE_MAX_EQ_SECTIONS 16u
-#define N60_HEADPHONE_DELAY_CAPACITY_FRAMES 4096u
-#define N60_HEADPHONE_MAX_DELAY_FRAMES (N60_HEADPHONE_DELAY_CAPACITY_FRAMES - 1u)
-#define N60_HEADPHONE_SPEED_OF_SOUND_MPS 343.0
-
-typedef enum {
-    N60HeadphoneTargetCurveNeutral = 0,
-    N60HeadphoneTargetCurveDiffuseField = 1,
-    N60HeadphoneTargetCurveCustom = 2,
-} N60HeadphoneTargetCurveKind;
-
-typedef struct {
-    float gainLinear;
-    bool polarityInverted;
-    uint32_t delayFrames;
-    uint32_t eqSectionCount;
-    N60BiquadBandSnapshot eqSections[N60_HEADPHONE_MAX_EQ_SECTIONS];
-} N60HeadphoneChannelCorrectionSnapshot;
-
-typedef struct {
-    bool enabled;
-    /// User strength 0...1. Internally maps to at most a 50% low-frequency
-    /// contralateral blend so the low band approaches mono without swapping.
-    float amount;
-    double virtualSpeakerAngleDegrees;
-    double headRadiusMeters;
-    double headShadowFrequencyHz;
-    uint32_t contralateralDelayFrames;
-    float lowBandMix;
-    float lowPassAlpha;
-} N60HeadphoneCrossfeedSnapshot;
-
-typedef struct {
-    double sampleRate;
-    float headroomGainLinear;
-    N60HeadphoneTargetCurveKind targetCurveKind;
-    N60HeadphoneChannelCorrectionSnapshot channels[N60_HEADPHONE_CHANNEL_COUNT];
-    N60HeadphoneCrossfeedSnapshot crossfeed;
-} N60HeadphoneDSPSnapshot;
-
-typedef struct N60HeadphoneDSPRuntime {
-    N60BiquadState eqStates[N60_HEADPHONE_CHANNEL_COUNT][N60_HEADPHONE_MAX_EQ_SECTIONS];
-    float channelDelay[N60_HEADPHONE_CHANNEL_COUNT][N60_HEADPHONE_DELAY_CAPACITY_FRAMES];
-    float crossfeedDelay[N60_HEADPHONE_CHANNEL_COUNT][N60_HEADPHONE_DELAY_CAPACITY_FRAMES];
-    uint32_t channelDelayWriteIndex;
-    uint32_t crossfeedDelayWriteIndex;
-    float localLow[N60_HEADPHONE_CHANNEL_COUNT];
-    float delayedLow[N60_HEADPHONE_CHANNEL_COUNT];
-    bool prepared;
-    double preparedSampleRate;
-} N60HeadphoneDSPRuntime;
-
-static inline N60HeadphoneChannelCorrectionSnapshot N60HeadphoneChannelCorrectionMakeUnity(void) {
-    N60HeadphoneChannelCorrectionSnapshot correction = {0};
+N60HeadphoneChannelCorrectionSnapshot N60HeadphoneChannelCorrectionMakeUnity(void) {
+    N60HeadphoneChannelCorrectionSnapshot correction = {};
     correction.gainLinear = 1.0f;
     return correction;
 }
 
-static inline N60HeadphoneCrossfeedSnapshot N60HeadphoneCrossfeedMakeBypassed(void) {
-    N60HeadphoneCrossfeedSnapshot crossfeed = {0};
+N60HeadphoneCrossfeedSnapshot N60HeadphoneCrossfeedMakeBypassed(void) {
+    N60HeadphoneCrossfeedSnapshot crossfeed = {};
     crossfeed.virtualSpeakerAngleDegrees = 30.0;
     crossfeed.headRadiusMeters = 0.0875;
     crossfeed.headShadowFrequencyHz = 700.0;
     return crossfeed;
 }
 
-static inline N60HeadphoneDSPSnapshot N60HeadphoneDSPSnapshotMakeUnity(double sampleRate) {
-    N60HeadphoneDSPSnapshot snapshot = {0};
+N60HeadphoneDSPSnapshot N60HeadphoneDSPSnapshotMakeUnity(double sampleRate) {
+    N60HeadphoneDSPSnapshot snapshot = {};
     if (!isfinite(sampleRate) || sampleRate <= 0.0) return snapshot;
     snapshot.sampleRate = sampleRate;
     snapshot.headroomGainLinear = 1.0f;
@@ -93,7 +36,7 @@ static inline N60HeadphoneDSPSnapshot N60HeadphoneDSPSnapshotMakeUnity(double sa
     return snapshot;
 }
 
-static inline bool N60HeadphoneDSPSetTargetCurveKind(
+bool N60HeadphoneDSPSetTargetCurveKind(
     N60HeadphoneDSPSnapshot * _Nonnull snapshot,
     N60HeadphoneTargetCurveKind targetCurveKind
 ) {
@@ -106,7 +49,7 @@ static inline bool N60HeadphoneDSPSetTargetCurveKind(
     return true;
 }
 
-static inline bool N60HeadphoneDSPSetHeadroomAttenuationDB(
+bool N60HeadphoneDSPSetHeadroomAttenuationDB(
     N60HeadphoneDSPSnapshot * _Nonnull snapshot,
     double attenuationDB
 ) {
@@ -120,7 +63,7 @@ static inline bool N60HeadphoneDSPSetHeadroomAttenuationDB(
     return isfinite(snapshot->headroomGainLinear) && snapshot->headroomGainLinear > 0.0f;
 }
 
-static inline bool N60HeadphoneDSPSetChannelGain(
+bool N60HeadphoneDSPSetChannelGain(
     N60HeadphoneDSPSnapshot * _Nonnull snapshot,
     uint32_t channelIndex,
     float gainLinear
@@ -136,7 +79,7 @@ static inline bool N60HeadphoneDSPSetChannelGain(
     return true;
 }
 
-static inline bool N60HeadphoneDSPSetChannelPolarityInverted(
+bool N60HeadphoneDSPSetChannelPolarityInverted(
     N60HeadphoneDSPSnapshot * _Nonnull snapshot,
     uint32_t channelIndex,
     bool inverted
@@ -146,7 +89,7 @@ static inline bool N60HeadphoneDSPSetChannelPolarityInverted(
     return true;
 }
 
-static inline bool N60HeadphoneDSPSetChannelDelayFrames(
+bool N60HeadphoneDSPSetChannelDelayFrames(
     N60HeadphoneDSPSnapshot * _Nonnull snapshot,
     uint32_t channelIndex,
     uint32_t delayFrames
@@ -160,7 +103,7 @@ static inline bool N60HeadphoneDSPSetChannelDelayFrames(
     return true;
 }
 
-static inline bool N60HeadphoneDSPSetChannelDelayMs(
+bool N60HeadphoneDSPSetChannelDelayMs(
     N60HeadphoneDSPSnapshot * _Nonnull snapshot,
     uint32_t channelIndex,
     double delayMs
@@ -178,7 +121,7 @@ static inline bool N60HeadphoneDSPSetChannelDelayMs(
     return N60HeadphoneDSPSetChannelDelayFrames(snapshot, channelIndex, (uint32_t)llround(frames));
 }
 
-static inline bool N60HeadphoneDSPSetChannelEQBand(
+bool N60HeadphoneDSPSetChannelEQBand(
     N60HeadphoneDSPSnapshot * _Nonnull snapshot,
     uint32_t channelIndex,
     uint32_t bandIndex,
@@ -193,7 +136,7 @@ static inline bool N60HeadphoneDSPSetChannelEQBand(
         || bandIndex >= N60_HEADPHONE_MAX_EQ_SECTIONS) {
         return false;
     }
-    N60BiquadBandSnapshot band = {0};
+    N60BiquadBandSnapshot band = {};
     if (!N60BiquadBandSnapshotMake(
             type,
             snapshot->sampleRate,
@@ -210,13 +153,7 @@ static inline bool N60HeadphoneDSPSetChannelEQBand(
     return true;
 }
 
-/// Control-plane design for frequency-dependent acoustic crossfeed.
-///
-/// This is intentionally not an HRTF/binaural renderer. It models the two cues
-/// a simple speaker crossfeed needs: a low-frequency contralateral path and an
-/// interaural time difference derived from virtual speaker angle/head radius.
-/// PR57 owns full SOFA/HRTF/BRIR binaural rendering.
-static inline bool N60HeadphoneDSPSetCrossfeed(
+bool N60HeadphoneDSPSetCrossfeed(
     N60HeadphoneDSPSnapshot * _Nonnull snapshot,
     float amount,
     double virtualSpeakerAngleDegrees,
@@ -261,7 +198,7 @@ static inline bool N60HeadphoneDSPSetCrossfeed(
     return true;
 }
 
-static inline bool N60HeadphoneDSPSnapshotIsValid(
+bool N60HeadphoneDSPSnapshotIsValid(
     const N60HeadphoneDSPSnapshot * _Nullable snapshot
 ) {
     if (snapshot == NULL
@@ -317,16 +254,15 @@ static inline bool N60HeadphoneDSPSnapshotIsValid(
     return true;
 }
 
-static inline N60HeadphoneDSPRuntime * _Nullable N60HeadphoneDSPRuntimeCreate(void) {
+N60HeadphoneDSPRuntime * _Nullable N60HeadphoneDSPRuntimeCreate(void) {
     return (N60HeadphoneDSPRuntime *)calloc(1u, sizeof(N60HeadphoneDSPRuntime));
 }
 
-static inline void N60HeadphoneDSPRuntimeDestroy(N60HeadphoneDSPRuntime * _Nullable runtime) {
+void N60HeadphoneDSPRuntimeDestroy(N60HeadphoneDSPRuntime * _Nullable runtime) {
     free(runtime);
 }
 
-/// Control-plane preparation only. Clears EQ, delay, and crossfeed history.
-static inline bool N60HeadphoneDSPRuntimePrepare(
+bool N60HeadphoneDSPRuntimePrepare(
     N60HeadphoneDSPRuntime * _Nonnull runtime,
     const N60HeadphoneDSPSnapshot * _Nonnull snapshot
 ) {
@@ -337,7 +273,7 @@ static inline bool N60HeadphoneDSPRuntimePrepare(
     return true;
 }
 
-static inline bool N60HeadphoneDSPRuntimeIsPreparedForSnapshot(
+bool N60HeadphoneDSPRuntimeIsPreparedForSnapshot(
     const N60HeadphoneDSPRuntime * _Nullable runtime,
     const N60HeadphoneDSPSnapshot * _Nullable snapshot
 ) {
@@ -347,11 +283,11 @@ static inline bool N60HeadphoneDSPRuntimeIsPreparedForSnapshot(
         && runtime->preparedSampleRate == snapshot->sampleRate;
 }
 
-static inline float N60HeadphoneSanitizeSample(float sample) {
+float N60HeadphoneSanitizeSample(float sample) {
     return isfinite(sample) ? sample : 0.0f;
 }
 
-static inline void N60HeadphoneCrossfeedProcess(
+void N60HeadphoneCrossfeedProcess(
     N60HeadphoneDSPRuntime * _Nonnull runtime,
     const N60HeadphoneCrossfeedSnapshot * _Nonnull crossfeed,
     float inputLeft,
@@ -388,7 +324,7 @@ static inline void N60HeadphoneCrossfeedProcess(
     runtime->crossfeedDelayWriteIndex = (writeIndex + 1u) % N60_HEADPHONE_DELAY_CAPACITY_FRAMES;
 }
 
-static inline float N60HeadphoneApplyChannelCorrection(
+float N60HeadphoneApplyChannelCorrection(
     N60HeadphoneDSPRuntime * _Nonnull runtime,
     const N60HeadphoneChannelCorrectionSnapshot * _Nonnull channel,
     uint32_t channelIndex,
@@ -418,11 +354,7 @@ static inline float N60HeadphoneApplyChannelCorrection(
     return sample;
 }
 
-/// Realtime-safe stereo headphone stage. Crossfeed is applied before device
-/// correction so the hardware/profile correction remains the final linear
-/// compensation layer. The app's existing protection/true-peak stage should
-/// remain downstream when this processor is integrated into the live graph.
-static inline bool N60HeadphoneDSPProcessStereoFrame(
+bool N60HeadphoneDSPProcessStereoFrame(
     N60HeadphoneDSPRuntime * _Nonnull runtime,
     const N60HeadphoneDSPSnapshot * _Nonnull snapshot,
     float inputLeft,
@@ -461,8 +393,4 @@ static inline bool N60HeadphoneDSPProcessStereoFrame(
     return true;
 }
 
-#ifdef __cplusplus
-}
-#endif
-
-#endif
+}  // extern "C"

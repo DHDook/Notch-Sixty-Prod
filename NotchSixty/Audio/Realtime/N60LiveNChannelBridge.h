@@ -17,7 +17,7 @@
 #include "N60AudioUnitLiveRackBridge.h"
 #include "n60/live_nchannel_render_graph.h"
 #include "n60/convolution.h"
-#include "N60LoudnessCapture.h"
+#include "n60/loudness_capture.h"
 #include "N60ProgramTransport.h"
 
 // The core program FIR (n60/program_fir.h) does not see the app convolver; its sizes must stay equal.

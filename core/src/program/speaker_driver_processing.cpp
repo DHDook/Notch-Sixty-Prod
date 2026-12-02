@@ -1,59 +1,16 @@
-#ifndef N60SpeakerDriverProcessing_h
-#define N60SpeakerDriverProcessing_h
+// E21 S12 part 8: ported from NotchSixty/Audio/Realtime/N60SpeakerDriverProcessing.h (header-only C) to core C++; same C types and function names.
+#include "n60/speaker_driver_processing.h"
 
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 
-#include "n60/biquad.h"
-
-#ifdef __cplusplus
 extern "C" {
-#endif
 
-#define N60_SPEAKER_DRIVER_BUS_COUNT 9u
-#define N60_SPEAKER_DRIVER_MAX_EQ_SECTIONS 8u
-// 50 ms at the product's validated 384 kHz ceiling, plus one guard frame.
-#define N60_SPEAKER_DRIVER_MAX_DELAY_FRAMES 19201u
-
-typedef struct {
-    bool enabled;
-    uint32_t eqSectionCount;
-    N60BiquadCoefficients eqSections[N60_SPEAKER_DRIVER_MAX_EQ_SECTIONS];
-    float trimLinear;
-    bool polarityInverted;
-    uint32_t integerDelayFrames;
-    float fractionalDelay;
-    float fractionalAllPassCoefficient;
-    bool limiterEnabled;
-    float limiterThresholdLinear;
-    float limiterReleaseCoefficient;
-} N60SpeakerDriverBusSnapshot;
-
-typedef struct {
-    bool valid;
-    bool enabled;
-    N60SpeakerDriverBusSnapshot buses[N60_SPEAKER_DRIVER_BUS_COUNT];
-} N60SpeakerDriverProcessingSnapshot;
-
-typedef struct {
-    N60BiquadState eqStates[N60_SPEAKER_DRIVER_MAX_EQ_SECTIONS];
-    float delayLine[N60_SPEAKER_DRIVER_MAX_DELAY_FRAMES];
-    uint32_t delayWriteIndex;
-    float fractionalInputHistory;
-    float fractionalOutputHistory;
-    float limiterGain;
-} N60SpeakerDriverBusRuntime;
-
-typedef struct {
-    N60SpeakerDriverProcessingSnapshot snapshot;
-    N60SpeakerDriverBusRuntime buses[N60_SPEAKER_DRIVER_BUS_COUNT];
-} N60SpeakerDriverProcessingRuntime;
-
-static inline N60SpeakerDriverProcessingSnapshot
+N60SpeakerDriverProcessingSnapshot
 N60SpeakerDriverProcessingSnapshotMakeBypassed(void) {
-    N60SpeakerDriverProcessingSnapshot snapshot = {0};
+    N60SpeakerDriverProcessingSnapshot snapshot = {};
     snapshot.valid = true;
     snapshot.enabled = false;
     for (uint32_t bus = 0; bus < N60_SPEAKER_DRIVER_BUS_COUNT; ++bus) {
@@ -67,7 +24,7 @@ N60SpeakerDriverProcessingSnapshotMakeBypassed(void) {
     return snapshot;
 }
 
-static inline bool N60SpeakerDriverProcessingSnapshotSetBus(
+bool N60SpeakerDriverProcessingSnapshotSetBus(
     N60SpeakerDriverProcessingSnapshot *snapshot,
     uint32_t busIndex,
     bool enabled,
@@ -95,7 +52,7 @@ static inline bool N60SpeakerDriverProcessingSnapshotSetBus(
         return false;
     }
 
-    N60SpeakerDriverBusSnapshot configured = {0};
+    N60SpeakerDriverBusSnapshot configured = {};
     configured.enabled = enabled;
     configured.eqSectionCount = eqSectionCount;
     configured.trimLinear = trimLinear;
@@ -119,7 +76,7 @@ static inline bool N60SpeakerDriverProcessingSnapshotSetBus(
     return true;
 }
 
-static inline bool N60SpeakerDriverProcessingRuntimeConfigure(
+bool N60SpeakerDriverProcessingRuntimeConfigure(
     N60SpeakerDriverProcessingRuntime *runtime,
     N60SpeakerDriverProcessingSnapshot snapshot
 ) {
@@ -132,7 +89,7 @@ static inline bool N60SpeakerDriverProcessingRuntimeConfigure(
     return true;
 }
 
-static inline float N60SpeakerDriverProcessEQ(
+float N60SpeakerDriverProcessEQ(
     const N60SpeakerDriverBusSnapshot *snapshot,
     N60SpeakerDriverBusRuntime *runtime,
     float input
@@ -146,7 +103,7 @@ static inline float N60SpeakerDriverProcessEQ(
     return value;
 }
 
-static inline float N60SpeakerDriverProcessDelay(
+float N60SpeakerDriverProcessDelay(
     const N60SpeakerDriverBusSnapshot *snapshot,
     N60SpeakerDriverBusRuntime *runtime,
     float input
@@ -174,7 +131,7 @@ static inline float N60SpeakerDriverProcessDelay(
     return delayed;
 }
 
-static inline float N60SpeakerDriverProcessLimiter(
+float N60SpeakerDriverProcessLimiter(
     const N60SpeakerDriverBusSnapshot *snapshot,
     N60SpeakerDriverBusRuntime *runtime,
     float input
@@ -194,7 +151,7 @@ static inline float N60SpeakerDriverProcessLimiter(
     return input * gain;
 }
 
-static inline void N60SpeakerDriverProcessingRuntimeProcessValues(
+void N60SpeakerDriverProcessingRuntimeProcessValues(
     N60SpeakerDriverProcessingRuntime *runtime,
     float values[N60_SPEAKER_DRIVER_BUS_COUNT]
 ) {
@@ -213,8 +170,4 @@ static inline void N60SpeakerDriverProcessingRuntimeProcessValues(
     }
 }
 
-#ifdef __cplusplus
-}
-#endif
-
-#endif
+}  // extern "C"

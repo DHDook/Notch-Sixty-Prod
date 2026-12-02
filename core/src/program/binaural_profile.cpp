@@ -1,60 +1,14 @@
-#ifndef N60BinauralProfile_h
-#define N60BinauralProfile_h
+// E21 S12 part 8: ported from NotchSixty/Audio/Realtime/N60BinauralProfile.h (header-only C) to core C++; same C types and function names.
+#include "n60/binaural_profile.h"
 
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
 
-#include "n60/program_layout.h"
-
-#ifdef __cplusplus
 extern "C" {
-#endif
 
-typedef enum {
-    N60BinauralProfileKindHRTF = 0,
-    N60BinauralProfileKindBRIR = 1,
-} N60BinauralProfileKind;
-
-typedef enum {
-    N60BinauralLFEModeEqualEar = 0,
-    N60BinauralLFEModeDirectional = 1,
-} N60BinauralLFEMode;
-
-typedef struct {
-    N60ProgramChannelRole role;
-    double azimuthDegrees;
-    double elevationDegrees;
-    double distanceMeters;
-} N60BinauralSourcePosition;
-
-typedef struct {
-    double sampleRate;
-    N60ProgramChannelLayout programLayout;
-    N60BinauralProfileKind kind;
-    N60BinauralLFEMode lfeMode;
-    uint32_t tapCount;
-    uint32_t declaredLatencyFrames;
-    N60BinauralSourcePosition sources[N60_MAX_PROGRAM_CHANNELS];
-} N60BinauralProfileDescriptor;
-
-/// Normalized two-receiver SOFA-style HRIR view used by the proprietary renderer.
-/// A file/parser adapter must convert SOFA SourcePosition to spherical degrees/metres,
-/// expose exactly two receiver IRs, and bake any SOFA Data.Delay into the IRs before
-/// creating this view. The realtime renderer never parses HDF5/NetCDF/SOFA files.
-typedef struct {
-    double sampleRate;
-    uint32_t measurementCount;
-    uint32_t tapCount;
-    const double * _Nonnull azimuthDegrees;
-    const double * _Nonnull elevationDegrees;
-    const double * _Nonnull distanceMeters;
-    const float * _Nonnull leftIR;
-    const float * _Nonnull rightIR;
-} N60SOFAHRTFNormalizedView;
-
-static inline N60BinauralSourcePosition N60BinauralDefaultPositionForRole(
+N60BinauralSourcePosition N60BinauralDefaultPositionForRole(
     N60ProgramChannelRole role
 ) {
     N60BinauralSourcePosition position = {
@@ -93,13 +47,13 @@ static inline N60BinauralSourcePosition N60BinauralDefaultPositionForRole(
     return position;
 }
 
-static inline N60BinauralProfileDescriptor N60BinauralProfileDescriptorMake(
+N60BinauralProfileDescriptor N60BinauralProfileDescriptorMake(
     double sampleRate,
     N60ProgramChannelLayout programLayout,
     N60BinauralProfileKind kind,
     uint32_t tapCount
 ) {
-    N60BinauralProfileDescriptor descriptor = {0};
+    N60BinauralProfileDescriptor descriptor = {};
     if (!isfinite(sampleRate)
         || sampleRate <= 0.0
         || !N60ProgramChannelLayoutIsValid(&programLayout)
@@ -119,7 +73,7 @@ static inline N60BinauralProfileDescriptor N60BinauralProfileDescriptorMake(
     return descriptor;
 }
 
-static inline bool N60BinauralProfileDescriptorSetSourcePosition(
+bool N60BinauralProfileDescriptorSetSourcePosition(
     N60BinauralProfileDescriptor * _Nonnull descriptor,
     uint32_t channelIndex,
     double azimuthDegrees,
@@ -145,7 +99,7 @@ static inline bool N60BinauralProfileDescriptorSetSourcePosition(
     return true;
 }
 
-static inline bool N60BinauralProfileDescriptorIsValid(
+bool N60BinauralProfileDescriptorIsValid(
     const N60BinauralProfileDescriptor * _Nullable descriptor,
     uint32_t maximumTapCount
 ) {
@@ -178,7 +132,7 @@ static inline bool N60BinauralProfileDescriptorIsValid(
     return true;
 }
 
-static inline bool N60SOFAHRTFNormalizedViewIsValid(
+bool N60SOFAHRTFNormalizedViewIsValid(
     const N60SOFAHRTFNormalizedView * _Nullable view,
     uint32_t maximumTapCount
 ) {
@@ -210,7 +164,7 @@ static inline bool N60SOFAHRTFNormalizedViewIsValid(
     return true;
 }
 
-static inline void N60BinauralUnitVector(
+void N60BinauralUnitVector(
     double azimuthDegrees,
     double elevationDegrees,
     double * _Nonnull x,
@@ -226,9 +180,7 @@ static inline void N60BinauralUnitVector(
     *z = sin(elevation);
 }
 
-/// Control-plane nearest-direction selection for a normalized SOFA HRIR view.
-/// Direction dominates; distance is used only as a small tie-break term.
-static inline int32_t N60SOFAFindNearestMeasurement(
+int32_t N60SOFAFindNearestMeasurement(
     const N60SOFAHRTFNormalizedView * _Nonnull view,
     N60BinauralSourcePosition target
 ) {
@@ -257,8 +209,4 @@ static inline int32_t N60SOFAFindNearestMeasurement(
     return bestIndex;
 }
 
-#ifdef __cplusplus
-}
-#endif
-
-#endif
+}  // extern "C"
