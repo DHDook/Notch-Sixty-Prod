@@ -712,7 +712,7 @@ the devices share a clock. This is the explicit SRC product decision `AGENTS.md`
 2026). One flag `e37.clock-sync`, graduated in S6. Network audio, automatic clock setup and continuous offset tracking
 are V2-26.
 
-- [ ] S1 `e37/clock-core`: rate estimator and adaptive resampler in the core (does the E21 part 7 `N60AdaptiveSampleRate` port, Q4)
+- [~] S1 `e37/clock-core`: rate estimator and adaptive resampler in the core (does the E21 part 7 `N60AdaptiveSampleRate` port, Q4) (built dark in core only; wired by S2)
 - [ ] S2 `e37/satellite-outputs` (needs-owner: Core Audio transport): one IOProc and resampler per satellite DAC; flags-off keeps the aggregate
 - [ ] S3 `e37/master-and-clock-doctor`: master chosen by what each device carries; shared-clock bypass shown; read-only clock doctor
 - [ ] S4 `e37/offset-measure`: fixed offset between devices measured and compensated

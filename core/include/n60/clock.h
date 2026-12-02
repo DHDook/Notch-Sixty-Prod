@@ -1,0 +1,194 @@
+/*
+ * Multi-device clock following (E37 S1, domain version N60_CLOCK_ABI_VERSION). Pure C interface, no platform header.
+ *
+ * Three parts, all in libn60core, none touching an Apple framework:
+ *   1. n60_clock_dll: a second-order delay-locked loop per device. The backend feeds it (frames, host seconds) from each
+ *      IOProc's timestamp; it publishes the device's measured rate against the host clock. Re-derived from the public
+ *      description of a delay-locked loop (Adriaensen, "Using a DLL to filter time", LAC 2005): no GPL source.
+ *   2. n60_clock_follower: the satellite's policy. It compares the master's and the satellite's measured rates, trims the
+ *      ratio with a slow fill loop, slew-limits it, and runs the lock, loss-of-lock and shared-clock bypass states
+ *      (bypass when the ratio stays within +-0.1 ppm for 60 s, leaves beyond +-0.5 ppm; owner Q2, 30 Nov 2026).
+ *   3. n60_clock_resampler: a polyphase variable-ratio resampler fed through a single-producer single-consumer ring (the
+ *      master writes at its rate, the satellite reads at its own). A precise kernel (Kaiser, 96 taps, 2048 phases: flat
+ *      to 0.01 dB up to 0.9 x the lower Nyquist, at least 120 dB stopband, owner Q1). A low-frequency variant runs the
+ *      same engine on a half-band-decimated lane for subwoofer-only satellites. Bypass is a bit-exact fixed-ratio copy
+ *      (full-band lane only), entered and left through a short crossfade.
+ *
+ * Threads. A DLL is updated by the thread of the device it measures and read (n60_clock_dll_rate) from any thread. A
+ * follower and the resampler's pull side belong to the satellite's thread; the resampler's push side belongs to the
+ * master's thread. Create, destroy, reset and recentre of the pull side are control-plane calls (reset needs both sides idle).
+ *
+ * Realtime (AGENTS.md section 4). Allocation: only in the *_create functions (off the audio thread, nothrow, null on
+ * failure); update, push, pull and every read are allocation-free, lock-free and make no system call. Sizes are fixed at
+ * create for the largest rate and channel count. Latency: taps/2 input frames at full band; the low-frequency lane adds
+ * about 36 lane frames per halving stage on each side (n60_clock_resampler_latency_frames reports the total in input
+ * frames). Sample rates: any, 44.1 to 384 kHz and beyond; the kernel is normalised, so quality does not depend on the
+ * rate. Channels: 1 to N60_CLOCK_MAX_CHANNELS. Reset: n60_clock_*_reset returns the object to its created state.
+ * No threads, no wall clock, no randomness: every result is a deterministic function of the inputs.
+ */
+#ifndef N60_CLOCK_H
+#define N60_CLOCK_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define N60_CLOCK_ABI_VERSION 1u
+
+#define N60_CLOCK_MAX_CHANNELS 40u
+#define N60_CLOCK_DEFAULT_TAPS 96u
+#define N60_CLOCK_DEFAULT_PHASES 2048u
+#define N60_CLOCK_MAX_TAPS 128u
+#define N60_CLOCK_MAX_PHASES 4096u
+#define N60_CLOCK_FADE_FRAMES 512u /* bypass crossfade and mute ramp, in output frames */
+
+uint32_t n60_clock_abi_version(void);
+
+/* ---- 1. Per-device rate measurement ---------------------------------------------------------------------------- */
+
+typedef struct n60_clock_dll n60_clock_dll;
+
+/* bandwidthHz <= 0 selects 0.1 Hz (settles in about 20 s). Returns null for a non-positive rate. Control plane. */
+n60_clock_dll *n60_clock_dll_create(double nominalRate, double bandwidthHz);
+void n60_clock_dll_destroy(n60_clock_dll *dll);
+/* Owner thread only. The next update starts a fresh measurement at the nominal rate. */
+void n60_clock_dll_reset(n60_clock_dll *dll);
+/* Realtime, owner thread. `frames` is the length of the block that begins at `hostSeconds` (seconds on any steady
+ * clock; the first call sets the origin). Ignores non-finite times, zero frames and times that do not advance. */
+void n60_clock_dll_update(n60_clock_dll *dll, uint32_t frames, double hostSeconds);
+/* Any thread. Measured frames per second of the host clock; the nominal rate until two updates have been seen. */
+double n60_clock_dll_rate(const n60_clock_dll *dll);
+/* Any thread. Number of updates accepted since the last reset. */
+uint64_t n60_clock_dll_updates(const n60_clock_dll *dll);
+
+/* ---- 2. Follower policy ---------------------------------------------------------------------------------------- */
+
+#define N60_CLOCK_STATE_UNLOCKED 0u /* measuring or lost lock: the satellite is muted */
+#define N60_CLOCK_STATE_LOCKING 1u  /* the ratio is being checked for stability: still muted */
+#define N60_CLOCK_STATE_LOCKED 2u   /* resampling at the tracked ratio */
+#define N60_CLOCK_STATE_BYPASS 3u   /* shared clock: bit-exact copy */
+
+typedef struct n60_clock_follower_config {
+    uint32_t structSize;          /* sizeof */
+    uint32_t reserved;
+    double masterRate;            /* nominal rates (Hz) */
+    double satelliteRate;
+    double fillTargetFrames;      /* the ring fill the trim centres on, in resampler input frames */
+    double maxRatioPpm;           /* beyond this the ratio is not credible: unlocked (default 500) */
+    double lockWindowSeconds;     /* the ratio must stay inside lockSpreadPpm for one window to lock (default 3) */
+    double lockSpreadPpm;         /* default 3 */
+    double bypassEnterPpm;        /* default 0.1 */
+    double bypassLeavePpm;        /* default 0.5 */
+    double bypassSettleSeconds;   /* default 60 */
+    double trimPpmPerFill;        /* proportional fill trim, ppm per unit of normalised fill error (default 1) */
+    double trimIntegralPpmPerSecond; /* default 0.02 */
+    double trimLimitPpm;          /* default 50 */
+    double slewPpmPerSecond;      /* limit on the change of the applied ratio while locked (default 20) */
+    double fillLimit;             /* |normalised fill error| beyond this loses lock (default 0.75) */
+} n60_clock_follower_config;
+
+/* Fills the defaults for the two nominal rates and a fill target. */
+void n60_clock_follower_config_default(n60_clock_follower_config *cfg, double masterRate, double satelliteRate,
+                                       double fillTargetFrames);
+
+typedef struct n60_clock_follower_status {
+    uint32_t state;               /* N60_CLOCK_STATE_* */
+    uint32_t bypass;              /* 1 in BYPASS */
+    uint32_t mute;                /* 1 unless LOCKED or BYPASS */
+    uint32_t reserved;
+    double ratioPpm;              /* the applied correction: input frames per output frame = nominal x (1 + ppm x 1e-6) */
+    double measuredPpm;           /* the DLL ratio before trim and slew, relative to the nominal ratio */
+    double fillError;             /* (fill - target) / target */
+    uint64_t lockCount;           /* times LOCKED was reached */
+    uint64_t lossCount;           /* times lock was lost */
+    uint64_t reserved2[4];        /* zero; later versions append fields here without changing the size */
+} n60_clock_follower_status;
+
+typedef struct n60_clock_follower n60_clock_follower;
+
+/* Control plane. Null for an invalid configuration. */
+n60_clock_follower *n60_clock_follower_create(const n60_clock_follower_config *cfg);
+void n60_clock_follower_destroy(n60_clock_follower *f);
+/* Back to UNLOCKED, the trim and the bypass timer cleared. */
+void n60_clock_follower_reset(n60_clock_follower *f);
+/* Realtime, satellite thread. Once per satellite callback. `masterRate` and `satelliteRate` are the DLL measurements
+ * (n60_clock_dll_rate), `fillFrames` the ring fill, `xruns` the running total of overruns plus underruns (any increase
+ * loses lock), `elapsedSeconds` the time since the previous call. Returns the new state. */
+uint32_t n60_clock_follower_update(n60_clock_follower *f, double masterRate, double satelliteRate, double fillFrames,
+                                   uint64_t xruns, double elapsedSeconds);
+/* Same thread as update (a plain copy, not atomic); the control plane reads a copy the satellite thread publishes. */
+void n60_clock_follower_status_get(const n60_clock_follower *f, n60_clock_follower_status *out);
+
+/* ---- 3. Resampler ---------------------------------------------------------------------------------------------- */
+
+typedef struct n60_clock_resampler_config {
+    uint32_t structSize;          /* sizeof */
+    uint32_t channels;            /* 1 to N60_CLOCK_MAX_CHANNELS */
+    double inputRate;             /* the master's rate (what push delivers) */
+    double outputRate;            /* the satellite's rate (what pull delivers) */
+    uint32_t capacityFrames;      /* ring size in lane frames (rounded up to a power of two); at least 256 */
+    uint32_t targetFillFrames;    /* pull starts when the ring holds this many lane frames; at least taps */
+    uint32_t taps;                /* 0 = N60_CLOCK_DEFAULT_TAPS; even, 16 to N60_CLOCK_MAX_TAPS */
+    uint32_t phases;              /* 0 = N60_CLOCK_DEFAULT_PHASES; 64 to N60_CLOCK_MAX_PHASES */
+    uint32_t lowFrequencyHalvings;/* 0 = full band; 1 to 4 = decimate by 2^n for subwoofer-only satellites */
+    uint32_t reserved;
+} n60_clock_resampler_config;
+
+typedef struct n60_clock_control {
+    double ratioPpm;              /* from the follower */
+    uint32_t bypass;              /* 1 = bit-exact copy (needs equal rates and a full-band lane; else ignored) */
+    uint32_t mute;                /* 1 = fade to silence, keep consuming */
+    double reserved[2];           /* zero; later versions read fields here */
+} n60_clock_control;
+
+typedef struct n60_clock_resampler_status {
+    uint32_t fillFrames;          /* lane frames held between the read position and the write index */
+    uint32_t primed;              /* 1 once output is running */
+    uint32_t bypassActive;        /* 1 while the output is the bit-exact copy (crossfade finished) */
+    uint32_t reserved;
+    uint64_t pushedFrames;        /* lane frames accepted */
+    uint64_t producedFrames;      /* output frames produced from real input */
+    uint64_t overruns;            /* push calls that dropped frames because the ring was full */
+    uint64_t droppedFrames;
+    uint64_t underruns;           /* pull calls that ran out of input after priming */
+    uint64_t starvedFrames;
+    uint64_t reserved2[4];        /* zero; later versions append fields here without changing the size */
+} n60_clock_resampler_status;
+
+typedef struct n60_clock_resampler n60_clock_resampler;
+
+/* Control plane: allocates the ring, the coefficient table and the filter state. Null on invalid input or failure. */
+n60_clock_resampler *n60_clock_resampler_create(const n60_clock_resampler_config *cfg);
+void n60_clock_resampler_destroy(n60_clock_resampler *r);
+/* Both sides idle. Clears the ring, the filters and the counters. */
+void n60_clock_resampler_reset(n60_clock_resampler *r);
+/* Fills the defaults: a ring of 8192 lane frames and a target of 1024 lane frames (21 ms and 2.7 ms at 384 kHz full band). The caller sizes both for
+ * its buffer size: the ring must hold the target plus two buffers, and a low-frequency lane divides the rate, so the same
+ * counts cover 2^halvings times as much time. */
+void n60_clock_resampler_config_default(n60_clock_resampler_config *cfg, double inputRate, double outputRate,
+                                        uint32_t channels);
+
+/* Realtime, master thread. Interleaved input at inputRate. Returns the lane frames accepted (the rest are dropped and
+ * counted). */
+uint32_t n60_clock_resampler_push(n60_clock_resampler *r, const float *interleaved, uint32_t frames);
+/* Realtime, satellite thread. Writes exactly `frames` interleaved output frames at outputRate; frames with no input
+ * behind them are silent (counted, and the next call re-primes behind a fade-in). Returns the frames made from real
+ * input. `ctl` may be null (ratio 0, no bypass, no mute). */
+uint32_t n60_clock_resampler_pull(n60_clock_resampler *r, float *interleaved, uint32_t frames,
+                                  const n60_clock_control *ctl);
+/* Realtime, satellite thread. Drops back to priming: the next pull waits for targetFillFrames and fades in. Use after
+ * the follower reports a lost lock. */
+void n60_clock_resampler_recentre(n60_clock_resampler *r);
+/* Any thread (relaxed reads). */
+void n60_clock_resampler_status_get(const n60_clock_resampler *r, n60_clock_resampler_status *out);
+/* Total latency in input frames (kernel half-width, plus the half-band stages of the low-frequency lane). */
+double n60_clock_resampler_latency_frames(const n60_clock_resampler *r);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
