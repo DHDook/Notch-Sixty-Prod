@@ -810,6 +810,7 @@ bool applyParam(SnapHeader *snap, uint32_t stageId, uint32_t paramIndex, float v
         if (validateParam(snap, r, paramIndex, value) != N60_STATUS_OK) return false;
         float *params = paramsOf(snap, r);
         params[paramIndex] = r.kind == N60_STAGE_DELAY ? std::floor(value + 0.5f) : value;
+        r.tailDirty = 1;  // E23 S5c: idleRefreshTails re-derives this stage's idle tail only
         // Only DELAY targets and protection look-ahead/oversampling feed the reported latency
         // (protection's latency inputs are not live, so DELAY is the only kind that changes it).
         if (latencyMayChange != nullptr && r.kind == N60_STAGE_DELAY) *latencyMayChange = true;

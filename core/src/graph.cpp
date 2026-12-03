@@ -688,8 +688,7 @@ static uint32_t idleBeforeRender(n60_graph *g, bool policy, bool silentInput, ui
         n60::idleComputeTails(g->current);
         restart();
     } else if (g->mailHead.load(std::memory_order_relaxed) != mailBefore) {  // a record was applied: live targets moved
-        n60::idleComputeTails(g->current);
-        restart();
+        if (n60::idleRefreshTails(g->current)) restart();  // only the stages whose parameters changed are re-derived
     }
     uint32_t blockers = 0;
     if (g->incoming != nullptr) {

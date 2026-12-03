@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <new>
 #include <vector>
 
@@ -31,8 +32,9 @@ void operator delete[](void *p, std::size_t) noexcept { if (p != nullptr && arme
 
 namespace {
 int failures = 0;
+const char *gCase = "";
 void check(bool ok, const char *what, double rate, double a = 0, double b = 0) {
-    if (!ok) { std::fprintf(stderr, "FAIL %s at %.0f (%g, %g)\n", what, rate, a, b); ++failures; }
+    if (!ok) { std::fprintf(stderr, "FAIL %s%s%s at %.0f (%g, %g)\n", gCase, *gCase != 0 ? ": " : "", what, rate, a, b); ++failures; }
 }
 constexpr double kRates[] = {44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000};
 constexpr uint32_t kBlock = 512;
@@ -59,7 +61,7 @@ struct Built {
     std::vector<n60_stage_desc> stages;
     n60_graph_desc desc{};
     uint32_t lanes = 0;
-    void add(uint32_t kind, uint32_t id, std::vector<float> p, uint64_t mask = 0, uint32_t laneA = N60_LANE_ALL, uint32_t laneB = 0) {
+    void add(uint32_t kind, uint32_t id, std::vector<float> p, uint64_t mask = 0, uint32_t laneA = N60_LANE_ALL, uint32_t laneB = 0, uint32_t capacity = 0) {
         n60_stage_desc s;
         std::memset(&s, 0, sizeof s);
         s.structSize = sizeof s;
@@ -68,6 +70,7 @@ struct Built {
         s.laneA = mask != 0 ? 0 : laneA;
         s.laneB = laneB;
         s.laneMask = mask;
+        s.capacityFrames = capacity;
         s.paramCount = static_cast<uint32_t>(p.size());
         store.push_back(std::move(p));
         s.params = s.paramCount == 0 ? nullptr : store.back().data();
@@ -127,6 +130,11 @@ void fullChain(Built &b, double rate, uint32_t roomTaps) {
     b.add(N60_STAGE_FINAL_METER, 18, {});
 }
 
+// Valid LOUDNESS parameters (a kind the idle table has not audited yet; E23 S5d).
+std::vector<float> loudnessParams() {
+    return {0, 0, -16, 10, 1, 3, 0, 0.5f, 0, 0, 80, 10, 3, 1, 0, 0, 200, 4000, 10, 2, 6, 100, 100, 500, -50, 1, 6, 10, 800, 0.2f, 0.8f, 0.5f};
+}
+
 // A short-tail chain on 2 lanes for the wake and blocker tests.
 void lightChain(Built &b, double rate, bool generator = false, bool symmetry = false) {
     b.begin(rate, 2);
@@ -135,8 +143,8 @@ void lightChain(Built &b, double rate, bool generator = false, bool symmetry = f
     if (generator) b.add(N60_STAGE_GENERATOR, 20, {3, -20, -6, 1000, 0, 0, 0, 0, 0, 1, 60});
     b.add(N60_STAGE_PEQ, 5, {0, 1000, 6, 1});
     b.add(N60_STAGE_FIR, 7, decaying(512, 5, 0.05f));
+    if (symmetry) b.add(N60_STAGE_LOUDNESS, 21, loudnessParams(), 0, 0, 1);  // still unaudited (E23 S5d)
     b.add(N60_STAGE_EXPANDER, 9, {-50, 2, -20, 5, 10, 1});
-    if (symmetry) b.add(N60_STAGE_SYMMETRY, 21, {0.0f}, 0, 0, 1);
     b.add(N60_STAGE_FINAL_METER, 18, {});
 }
 
@@ -347,6 +355,193 @@ void blockersAt(double rate) {
     }
 }
 
+// ---- 5. per-kind twins (E23 S5c) --------------------------------------------------------------------------------
+//
+// A stage kind is audited when a graph with it, idling, matches a never-idle twin through a burst, a silence long enough to
+// idle and a second burst, enters idle no sooner than the twin's last output above 2^-24, and holds exact zeros while idle.
+
+struct TwinResult {
+    bool idled = false;
+    float worst = 0;
+    uint32_t hold = 0;
+};
+
+TwinResult twinCase(const char *name, double rate, const std::function<void(Built &)> &make, double silenceSeconds = 0.5, double burstSeconds = 0.3) {
+    gCase = name;
+    TwinResult res;
+    Built ba, bb;
+    for (Built *b : {&ba, &bb}) {
+        b->begin(rate, 2);
+        b->add(N60_STAGE_SANITISE, 1, {});
+        make(*b);
+        b->add(N60_STAGE_FINAL_METER, 99, {});
+    }
+    Rig a, b;
+    check(a.build(ba.finish(), true) && b.build(bb.finish(), false), "build", rate);
+    if (a.g == nullptr || b.g == nullptr) { gCase = ""; return res; }
+    const uint32_t burstBlocks = static_cast<uint32_t>(burstSeconds * rate / kBlock) + 1;
+    n60_idle_status st = a.step(0.5f);
+    b.step(0.5f);
+    res.hold = st.holdFrames;
+    const uint32_t silenceBlocks = res.hold / kBlock + static_cast<uint32_t>(silenceSeconds * rate / kBlock) + 4;
+    const uint32_t resumeBlocks = static_cast<uint32_t>(0.2 * rate / kBlock) + 1;
+    const uint32_t total = burstBlocks + silenceBlocks + resumeBlocks + 40;
+    int64_t lastLoud = -1, firstIdle = -1;
+    bool wasIdle = false;
+    for (uint32_t k = 1; k < total; ++k) {
+        const bool loud = k < burstBlocks || (k >= burstBlocks + silenceBlocks && k < burstBlocks + silenceBlocks + resumeBlocks);
+        const float gain = loud ? 0.5f : 0.0f;
+        st = a.step(gain);
+        b.step(gain);
+        for (uint32_t c = 0; c < 2; ++c) {
+            for (uint32_t i = 0; i < kBlock; ++i) {
+                res.worst = std::max(res.worst, std::fabs(a.out[c][i] - b.out[c][i]));
+                if (k >= burstBlocks && k < burstBlocks + silenceBlocks && std::fabs(b.out[c][i]) > kBound) lastLoud = k;
+            }
+        }
+        if (st.idle != 0 && firstIdle < 0) firstIdle = k;
+        if (st.idle != 0 && wasIdle) check(a.peak() == 0.0f, "idle blocks are exact zeros", rate, a.peak());
+        wasIdle = st.idle != 0;
+    }
+    res.idled = firstIdle > 0;
+    check(res.idled, "the graph entered idle", rate, static_cast<double>(firstIdle));
+    check(firstIdle > lastLoud, "entry no earlier than the twin's last output above 2^-24", rate, static_cast<double>(firstIdle), static_cast<double>(lastLoud));
+    check(st.refusedTail == 0, "refusedTail is 0", rate, static_cast<double>(st.refusedTail));
+    check(res.worst <= kResume, "output matches the never-idle twin within the resume bound", rate, res.worst, kResume);
+    std::fprintf(stderr, "  %-22s %.0f: hold %.2f s, entry block %lld, worst diff %g\n", name, rate, res.hold / rate, static_cast<long long>(firstIdle), res.worst);
+    gCase = "";
+    return res;
+}
+
+std::vector<float> cleanupParams(bool dc, bool infra, float infraHz, float slope, bool notch, float fundamental, float q) {
+    std::vector<float> c(26, 0.0f);
+    c[0] = dc ? 1.0f : 0.0f; c[1] = infra ? 1.0f : 0.0f; c[2] = infraHz; c[3] = slope; c[4] = notch ? 1.0f : 0.0f; c[5] = fundamental;
+    c[6] = 3; c[7] = q; c[9] = 50;
+    for (int i = 10; i < 26; ++i) c[i] = -30;
+    return c;
+}
+
+std::vector<float> routeParams() {
+    std::vector<float> p(32, 0.0f);
+    for (uint32_t d = 0; d < 2; ++d) {
+        for (uint32_t e = 0; e < 8; ++e) p[16 * d + 2 * e] = -1.0f;
+        p[16 * d] = static_cast<float>(1 - d);  // swap the lanes
+        p[16 * d + 1] = 0.7f;
+    }
+    return p;
+}
+
+void kindsAt(double rate) {
+    const uint64_t both = maskOf(0, 2);
+    twinCase("symmetry", rate, [&](Built &b) { b.add(N60_STAGE_SYMMETRY, 20, {0.4f}, 0, 0, 1); });
+    twinCase("crossfeed", rate, [&](Built &b) { b.add(N60_STAGE_CROSSFEED, 20, {0.3f}, 0, 0, 1); });
+    twinCase("crosstalk", rate, [&](Built &b) { b.add(N60_STAGE_CROSSTALK, 20, {200, 0.7f}, 0, 0, 1); });
+    twinCase("headphone", rate, [&](Built &b) {
+        b.add(N60_STAGE_HEADPHONE, 20, {-6, 0.5f, 30, 0.09f, 400, 1, -1, 0, 1, 1, 1, 0, 150, 3, 0.7f, 2, 6000, -3, 1.0f}, 0, 0, 1);
+    });
+    twinCase("pause gate", rate, [&](Built &b) { b.add(N60_STAGE_PAUSE_GATE, 20, {-60, 6, 300, 100, 50}, both); });
+    twinCase("frac delay", rate, [&](Built &b) { b.add(N60_STAGE_FRAC_DELAY, 20, {37, 0.3f}, both); });
+    twinCase("route", rate, [&](Built &b) { b.add(N60_STAGE_ROUTE, 20, routeParams(), both); });
+    twinCase("xover", rate, [&](Built &b) {
+        b.add(N60_STAGE_XOVER, 20, {2, 4, 30, 2, 4, 2000, 0, 0, 1, 40, 0.7f, 25, 0.5f, 1, 0, 100, 4, 1.0f}, both);
+    });
+    twinCase("delta", rate, [&](Built &b) {
+        b.add(N60_STAGE_DELTA_CAPTURE, 20, {1}, 0, 0, 1, 4096);
+        b.add(N60_STAGE_PEQ, 21, {0, 800, 6, 1});
+        b.add(N60_STAGE_DELTA_SUBTRACT, 22, {1}, 0, 0, 1);
+    });
+    twinCase("image", rate, [&](Built &b) { b.add(N60_STAGE_IMAGE, 20, {0, 1, 1, 80, 3000, 0.5f, 1.5f, 1.5f}, 0, 0, 1); });
+    twinCase("deess", rate, [&](Built &b) { b.add(N60_STAGE_DEESS, 20, {1, 1500, -3, 1, 2000, -40, 4, -12, 0.5f, 1, 1000, 0}, 0, 0, 1); });
+    twinCase("denoiser", rate, [&](Built &b) { b.add(N60_STAGE_DENOISER, 20, {1, 2, 0, -60, 0, 0, 0, 0, 0}, both); });
+    twinCase("two band fir", rate, [&](Built &b) {
+        std::vector<float> p = {4, 64, 32, 10};
+        const std::vector<float> full = decaying(64, 3, 0.05f), low = decaying(32, 4, 0.05f);
+        p.insert(p.end(), full.begin(), full.end());
+        p.insert(p.end(), low.begin(), low.end());
+        b.add(N60_STAGE_ROOM_FIR_TWO_BAND, 20, p, both);
+    });
+    twinCase("bass mgmt", rate, [&](Built &b) {
+        b.add(N60_STAGE_BASS_MGMT, 20, {20, 0, 1, -1, 20, 0, 0, 0, 1, 0, 20, 6, 0.5f}, maskOf(0, 1));
+    });
+    twinCase("cleanup", rate, [&](Built &b) { b.add(N60_STAGE_CLEANUP, 20, cleanupParams(true, true, 10, 2, true, 40, 60), 0, 0, 1); });
+    twinCase("protection", rate, [&](Built &b) { b.add(N60_STAGE_PROTECTION, 20, {1, -6, 1, 500, 20, 1, 2}, both); });
+    twinCase("protection rider", rate, [&](Built &b) {
+        b.add(N60_STAGE_PROTECTION, 20, {1, -6, 1, 100, 5, 1, 2, 0, 0, 0, 0, 0, 0, 0, 1, 3, 6, 0, 4}, both);
+    });
+    twinCase("dyn eq upward", rate, [&](Built &b) {
+        b.add(N60_STAGE_DYN_EQ, 20, {1, 0, 40, 0.4f, 6, -40, 3, -12, 100, 1000, 2, -40, 3, 6, 0, 200}, both);
+    });
+    twinCase("compressor program", rate, [&](Built &b) {
+        b.add(N60_STAGE_COMPRESSOR, 20, {-60, 100, 24, 1, 500, 0, 0, 1, 300, 1, 0, 0, 1, 200, 0}, both);
+    });
+    twinCase("expander", rate, [&](Built &b) {
+        b.add(N60_STAGE_EXPANDER, 20, {-50, 2, -20, 5, 500, 1, 100, 0, 1, 200, 300, 0, 0}, both);
+    });
+}
+
+// The worst-case cascade (G63): the slowest members of several kinds in series. The graph tail is structural + 2 x the
+// slowest, and the cascade of recursive stages must still be at rest when it idles.
+void cascadeAt(double rate) {
+    const uint64_t both = maskOf(0, 2);
+    twinCase("cascade", rate, [&](Built &b) {
+        b.add(N60_STAGE_CLEANUP, 20, cleanupParams(true, true, 10, 2, true, 40, 30), 0, 0, 1);
+        b.add(N60_STAGE_PEQ, 21, {0, 20, 12, 0.5f, 1, 60, 6, 0.4f});
+        b.add(N60_STAGE_DYN_EQ, 22, {1, 0, 40, 0.4f, 6, -40, 3, -12, 100, 1000, 2, -40, 3, 6, 0, 200}, both);
+        b.add(N60_STAGE_COMPRESSOR, 23, {-60, 100, 24, 1, 500, 0, 0, 1, 300, 1, 0, 0, 1, 200, 0}, both);
+        b.add(N60_STAGE_EXPANDER, 24, {-50, 2, -20, 5, 500, 1, 100, 0, 1, 200, 300, 0, 0}, both);
+        b.add(N60_STAGE_PROTECTION, 25, {1, -6, 1, 500, 20, 1, 2}, both);
+    }, 0.5, 0.5);
+}
+
+// 1 s and 60 s of silence on the light chain: resume stays within the bound however long the stages were skipped.
+void longResumeAt(double rate, double seconds) {
+    char name[48];
+    std::snprintf(name, sizeof name, "light chain, %.0f s silence", seconds);
+    gCase = name;
+    Built ba, bb;
+    lightChain(ba, rate);
+    lightChain(bb, rate);
+    Rig a, b;
+    check(a.build(ba.finish(), true) && b.build(bb.finish(), false), "build", rate);
+    if (a.g == nullptr || b.g == nullptr) { gCase = ""; return; }
+    float worst = 0;
+    n60_idle_status st{};
+    const auto both = [&](float gain) {
+        st = a.step(gain);
+        b.step(gain);
+        for (uint32_t c = 0; c < 2; ++c) for (uint32_t i = 0; i < kBlock; ++i) worst = std::max(worst, std::fabs(a.out[c][i] - b.out[c][i]));
+    };
+    for (uint32_t k = 0; k < 40; ++k) both(0.5f);
+    const uint32_t silence = static_cast<uint32_t>(seconds * rate / kBlock);
+    for (uint32_t k = 0; k < silence; ++k) both(0.0f);
+    check(st.idle == 1 && st.entries == 1, "idle through the silence", rate, st.idle, static_cast<double>(st.entries));
+    for (uint32_t k = 0; k < 60; ++k) both(0.5f);
+    for (uint32_t k = 0; k < 60; ++k) both(0.0f);
+    check(worst <= kResume, "resume within the bound", rate, worst, kResume);
+    gCase = "";
+}
+
+// The tail follows a live parameter edit, one stage at a time (G63): a longer release lengthens the graph tail and putting
+// it back restores it.
+void incrementalAt(double rate) {
+    gCase = "incremental tails";
+    Built b;
+    lightChain(b, rate);
+    Rig r;
+    check(r.build(b.finish(), true), "build", rate);
+    if (r.g == nullptr) { gCase = ""; return; }
+    const uint32_t t0 = r.step(0.0f).tailFrames;
+    n60_param_record rec = {9, 4, 2000.0f, 0};
+    check(n60_graph_post_params(r.g, &rec, 1) == N60_STATUS_OK, "post", rate);
+    const uint32_t t1 = r.step(0.0f).tailFrames;
+    check(t1 > t0, "a longer release lengthens the tail", rate, t0, t1);
+    rec.value = 10.0f;
+    check(n60_graph_post_params(r.g, &rec, 1) == N60_STATUS_OK, "post back", rate);
+    const uint32_t t2 = r.step(0.0f).tailFrames;
+    check(t2 == t0, "putting it back restores the tail", rate, t0, t2);
+    gCase = "";
+}
+
 // ---- 4. NaN, allocation, status ---------------------------------------------------------------------------------
 
 void nanAndAllocAt(double rate) {
@@ -388,6 +583,11 @@ int main() {
         wakeAt(rate);
         blockersAt(rate);
         nanAndAllocAt(rate);
+        kindsAt(rate);
+        cascadeAt(rate);
+        longResumeAt(rate, 1.0);
+        longResumeAt(rate, 60.0);
+        incrementalAt(rate);
         std::fprintf(stderr, "rate %.0f done\n", rate);
     }
     if (failures != 0) {
