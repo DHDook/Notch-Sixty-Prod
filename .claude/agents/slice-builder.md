@@ -62,4 +62,9 @@ so everything you need is in the task message, `CLAUDE.md`, the epic's section o
    G-number and state; "none" if none), and a "Needs your decision" heading when any
    `open-question` gap exists.
 
+**Speed-mode trial (owner, 3 Dec 2026):** while `ci/speed_mode.sh` prints `on`, push once:
+make every commit (code, plan ticks, gaps) before the first `git push`, and after the PR is
+open push again only to fix a red CI run or a merge conflict, with all fixes in one push. Each
+push restarts a CI run of up to 90 minutes.
+
 Do not merge, do not wait for CI, and do not start a second slice.
