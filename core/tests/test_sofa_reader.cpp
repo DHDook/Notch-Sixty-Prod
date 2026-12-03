@@ -294,15 +294,42 @@ void sweep(const std::vector<uint8_t> &original, uint32_t stride, const char *la
 
 }  // namespace
 
+// G66b: positions stored as Type=spherical (azimuth deg, elevation deg, radius m) are served as Cartesian, as the macOS
+// bridge did through libmysofa. The file is the contiguous fixture with spherical source and receiver positions.
+void testSphericalPositions(const std::string &dir) {
+    std::vector<uint8_t> file;
+    CHECK(readFile(dir + "/simple_hrir_spherical.sofa", &file));
+    N60SOFAStatus status = N60SOFAStatusParseFailed;
+    N60SOFADocument *doc = N60SOFADocumentCreateFromBuffer(file.data(), file.size(), &status);
+    CHECK(doc != nullptr);
+    if (doc == nullptr) return;
+    const double pi = 3.14159265358979323846;
+    for (uint32_t m = 0; m < kM; ++m) {
+        const double az = 30.0 * m * pi / 180.0, el = (10.0 * m - 20.0) * pi / 180.0, r = 1.25 + 0.1 * m;
+        double xyz[3];
+        CHECK(N60SOFADocumentCopySourcePosition(doc, m, xyz));
+        CHECK(std::fabs(xyz[0] - r * std::cos(el) * std::cos(az)) < 1e-5);
+        CHECK(std::fabs(xyz[1] - r * std::cos(el) * std::sin(az)) < 1e-5);
+        CHECK(std::fabs(xyz[2] - r * std::sin(el)) < 1e-5);
+        CHECK(N60SOFADocumentCopyReceiverPosition(doc, m, 0, xyz));
+        CHECK(std::fabs(xyz[0]) < 1e-6 && std::fabs(xyz[1] - 0.09) < 1e-6 && std::fabs(xyz[2]) < 1e-6);
+        CHECK(N60SOFADocumentCopyReceiverPosition(doc, m, 1, xyz));
+        CHECK(std::fabs(xyz[0]) < 1e-6 && std::fabs(xyz[1] + 0.09) < 1e-6 && std::fabs(xyz[2]) < 1e-6);
+    }
+    N60SOFADocumentDestroy(doc);
+}
+
 int main(int argc, char **argv) {
     const std::string dir = argc > 1 ? argv[1] : ".";
     const uint32_t stride = argc > 2 ? static_cast<uint32_t>(std::atoi(argv[2])) : 1u;
     testChunkedAndContiguous(dir);
+    testSphericalPositions(dir);
     testGenericReader(dir);
     testRejects(dir);
     std::vector<uint8_t> file;
     if (readFile(dir + "/simple_hrir_chunked.sofa", &file)) sweep(file, stride == 0u ? 1u : stride, "chunked sweep");
     if (readFile(dir + "/simple_hrir_contig.sofa", &file)) sweep(file, stride == 0u ? 1u : stride, "contiguous sweep");
+    if (readFile(dir + "/simple_hrir_spherical.sofa", &file)) sweep(file, stride == 0u ? 1u : stride, "spherical sweep");
     if (failures != 0) {
         std::fprintf(stderr, "%d failure(s)\n", failures);
         return 1;

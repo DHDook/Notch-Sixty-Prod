@@ -64,12 +64,7 @@ def build() -> dict[str, Any]:
         deps["thirdPartyComponents"],
         key=lambda item: item["id"],
     ):
-        component_ref = (
-            "pkg:github/hoene/libmysofa@"
-            + component["version"]
-            if component["id"] == "libmysofa"
-            else "urn:notchsixty:component:" + component["id"]
-        )
+        component_ref = "urn:notchsixty:component:" + component["id"]
         dependency_refs.append(component_ref)
 
         license_path = ROOT / component["licenseFile"]

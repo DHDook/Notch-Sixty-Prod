@@ -31,7 +31,7 @@ for forbidden in ("GPL", "AGPL"):
     require(forbidden in policy.get("forbiddenDependencyLicenseFamilies", []), f"missing forbidden family {forbidden}")
 
 components = data.get("thirdPartyComponents")
-require(isinstance(components, list) and components, "third-party component catalog is empty")
+require(isinstance(components, list), "third-party component catalog missing (an empty list is valid: nothing is bundled)")
 ids = [component.get("id") for component in components if isinstance(component, dict)]
 require(len(ids) == len(components), "malformed component entry")
 require(len(set(ids)) == len(ids), "duplicate component IDs")

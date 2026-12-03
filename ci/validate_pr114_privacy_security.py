@@ -215,15 +215,7 @@ expected_false = (
 for key in expected_false:
     require(privacy.get(key) is False, f"privacy baseline must keep {key}=false")
 
-components = dependencies.get("thirdPartyComponents", [])
-require(len(components) == 1, "unexpected production dependency count")
-component = components[0]
-require(
-    component.get("id") == "libmysofa"
-    and component.get("version") == "1.3.4"
-    and component.get("realtimeRenderPath") is False,
-    "libmysofa production classification drifted",
-)
+require(dependencies.get("thirdPartyComponents", []) == [], "unexpected production dependency count")
 require(
     dependencies.get("policy", {}).get("unclassifiedProductionDependencyAllowed") is False,
     "unclassified production dependency policy must fail closed",

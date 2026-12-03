@@ -1,9 +1,9 @@
 #ifndef N60_SOFA_H
 #define N60_SOFA_H
-/* E21 S12 part 6: the portable half of the SOFA (AES69) reader. A platform backend decodes the HDF5 container (macOS: vendored
- * libmysofa in NotchSixty/Audio/SOFA, which needs zlib) and hands the decoded arrays to N60SOFADocumentCreate through a
- * caller-supplied N60SOFAInput (or N60SOFADocumentCreateFromBuffer decodes the file itself, G66a); this code validates the shape, rates and finiteness and serves coordinates, delays and impulse
- * responses. Control plane only: never called from an audio callback. Allocation: one small document object. Latency: none.
+/* E21 S12 part 6: the portable SOFA (AES69) reader. N60SOFADocumentCreateFromBuffer decodes a file from memory with the core's own reader (G66a, G66b); a backend may instead decode the HDF5 container itself
+ * and hand the decoded arrays to N60SOFADocumentCreate through a caller-supplied N60SOFAInput. The document validates the shape, rates and finiteness and serves coordinates, delays and impulse
+ * responses (positions are Cartesian: Type=spherical variables are converted on decode). Control plane only: never called from an audio callback.
+ * Allocation: one small document object plus the decoded arrays. Latency: none.
  * Rates: any positive finite file rate. Channels: up to 32 receivers, 64 emitters. Reset: not applicable (immutable once created). */
 
 #include <stdbool.h>

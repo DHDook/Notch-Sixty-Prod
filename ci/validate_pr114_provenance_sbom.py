@@ -77,8 +77,8 @@ supply = baseline.get("provenanceSupplyChain", {})
 expected_supply = {
     "productionDependencyManifestReconciled": True,
     "postPR42ProvenanceReconciled": True,
-    "bundledThirdPartyComponentCount": 1,
-    "vendorRootCount": 1,
+    "bundledThirdPartyComponentCount": 0,
+    "vendorRootCount": 0,
     "swiftPackageDependencyCount": 0,
     "cocoaPodsDependencyCount": 0,
     "packagedBinaryDependencyCount": 0,
@@ -117,18 +117,9 @@ for family in ("GPL", "AGPL"):
     require(family in policy.get("forbiddenDependencyLicenseFamilies", []),
             f"forbidden dependency family lost: {family}")
 
+# E21 S12 G66b: the SOFA decode is in-house (core/), so no third-party component is bundled or vendored.
 components = dependencies.get("thirdPartyComponents", [])
-require(len(components) == 1, "expected exactly one bundled third-party component")
-lib = components[0]
-require(lib.get("id") == "libmysofa", "bundled component is not libmysofa")
-require(lib.get("version") == "1.3.4", "libmysofa version drift")
-require(lib.get("license") == "BSD-3-Clause", "libmysofa license drift")
-require(lib.get("realtimeRenderPath") is False,
-        "libmysofa parsing must remain off realtime render path")
-
-declared_vendor_root = lib.get("vendoredRoot")
-require(declared_vendor_root == "NotchSixty/Audio/SOFA/Vendor/libmysofa",
-        "libmysofa vendor root drift")
+require(components == [], f"unexpected bundled third-party components: {components!r}")
 
 actual_vendor_roots: list[str] = []
 for vendor in (ROOT / "NotchSixty").rglob("Vendor"):
@@ -137,23 +128,10 @@ for vendor in (ROOT / "NotchSixty").rglob("Vendor"):
     for child in vendor.iterdir():
         if child.is_dir():
             actual_vendor_roots.append(str(child.relative_to(ROOT)))
-require(
-    sorted(actual_vendor_roots) == [declared_vendor_root],
-    f"unclassified vendor tree: {actual_vendor_roots}",
-)
-
-for source in lib.get("productionSourceFiles", []):
-    path = ROOT / source
-    require(path.is_file(), f"classified libmysofa source missing: {source}")
-    # The app target uses a folder-synchronised group (E1 S9): every file under NotchSixty/
-    # is compiled unless it is listed in the membership exceptions.
-    relative = source[len("NotchSixty/"):] if source.startswith("NotchSixty/") else None
-    require(relative is not None and relative not in project_membership_exceptions,
-            f"classified libmysofa source not compiled: {source}")
+require(not actual_vendor_roots, f"unclassified vendor tree: {actual_vendor_roots}")
 
 for token in (
-    "libmysofa v1.3.4",
-    "BSD 3-Clause",
+    "no third-party",
 ):
     require(token in root_notices, f"root notices missing {token!r}")
     require(token in shipped_notice, f"shipped notices missing {token!r}")
@@ -217,35 +195,19 @@ with tempfile.TemporaryDirectory() as temp:
     require(properties.get("notchsixty:productionSourceLicense") == "Proprietary",
             "SBOM source-license classification drift")
 
-    sbom_components = sbom.get("components", [])
-    require(len(sbom_components) == 1, "SBOM third-party component count drift")
-    sbom_lib = sbom_components[0]
-    require(sbom_lib.get("name") == "libmysofa", "SBOM dependency name drift")
-    require(sbom_lib.get("version") == "1.3.4", "SBOM dependency version drift")
-
-    lib_props = {
-        item["name"]: item["value"]
-        for item in sbom_lib.get("properties", [])
-    }
-    require(len(lib_props.get("notchsixty:licenseFileSHA256", "")) == 64,
-            "SBOM license hash missing")
-    require(len(lib_props.get("notchsixty:shippingNoticeSHA256", "")) == 64,
-            "SBOM notice hash missing")
-    require(len(lib_props.get("notchsixty:productionSourceSetSHA256", "")) == 64,
-            "SBOM source-set hash missing")
+    require(sbom.get("components", []) == [], "SBOM must list no third-party component")
 
     dependencies_graph = sbom.get("dependencies", [])
     root_ref = app.get("bom-ref")
     root_edges = [item for item in dependencies_graph if item.get("ref") == root_ref]
-    require(len(root_edges) == 1 and len(root_edges[0].get("dependsOn", [])) == 1,
-            "SBOM dependency graph does not show exactly one bundled dependency")
+    require(len(root_edges) == 1 and root_edges[0].get("dependsOn") == [],
+            "SBOM dependency graph must show no bundled dependency")
 
     digest = hashlib.sha256(first_bytes).hexdigest()
     require(len(digest) == 64, "SBOM document hash failed")
 
 for token in (
     "CycloneDX 1.5",
-    "libmysofa v1.3.4",
     "no Swift package",
     "no CocoaPods",
     "no packaged binary framework",

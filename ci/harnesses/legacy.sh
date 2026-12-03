@@ -83,18 +83,18 @@ for name in pr82_audio_unit_rack_exchange pr84a_audio_unit_stage_fault_gate; do
         "$RT/N60AudioUnitRackExchange.c" "$RT/N60AudioUnitLiveRackBridge.c" -lm
 done
 
-# SOFA/AES69 reader bridge (PR85; vendored libmysofa).
+# SOFA/AES69 macOS bridge (PR85, E21 G66b): file read plus the core's in-house decoder; behaviour checked on the generated fixtures.
 SOFA=NotchSixty/Audio/SOFA
-MYSOFA=$SOFA/Vendor/libmysofa
-if ! clang++ -std=c++20 -O2 -Wall -Wextra -Werror -fno-exceptions -fno-rtti -Icore/include -c core/src/sofa/sofa_document.cpp -o "$OUT/n60_sofa_document.o"; then
-    echo "failed to compile sofa_document" >&2
-    exit 1
-fi
-harness pr85_sofa_bridge -std=gnu11 -O2 -Wall -Wextra -I"$SOFA" -Icore/include -I"$MYSOFA/hrtf" -I"$MYSOFA/hdf" \
-    ci/validate_pr85_sofa_bridge.c "$SOFA/N60SOFABridge.c" "$OUT/n60_sofa_document.o" \
-    "$MYSOFA/hrtf/reader.c" "$MYSOFA/hrtf/tools.c" "$MYSOFA/hrtf/spherical.c" \
-    "$MYSOFA/hdf/superblock.c" "$MYSOFA/hdf/dataobject.c" "$MYSOFA/hdf/btree.c" \
-    "$MYSOFA/hdf/fractalhead.c" "$MYSOFA/hdf/gunzip.c" "$MYSOFA/hdf/gcol.c" -lz -lm
+SOFA_OBJS=()
+for unit in sofa_document sofa_file hdf5_reader inflate; do
+    if ! clang++ -std=c++20 -O2 -Wall -Wextra -Werror -fno-exceptions -fno-rtti -Icore/include -Icore/src -c "core/src/sofa/$unit.cpp" -o "$OUT/n60_$unit.o"; then
+        echo "failed to compile $unit" >&2
+        exit 1
+    fi
+    SOFA_OBJS+=("$OUT/n60_$unit.o")
+done
+harness pr85_sofa_bridge -std=gnu11 -O2 -Wall -Wextra -I"$SOFA" -Icore/include \
+    ci/validate_pr85_sofa_bridge.c "$SOFA/N60SOFABridge.c" "${SOFA_OBJS[@]}" -lc++ -lm
 
 # Output timing (PR96), FIR runtimes (PR107), realtime resource soak (PR101).
 harness pr96_output_timing_smoke -std=c11 -I"$RT" -Icore/include -framework CoreAudio ci/pr96_output_timing_smoke.c

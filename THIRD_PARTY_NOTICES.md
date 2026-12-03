@@ -1,23 +1,9 @@
 # Third-Party Notices
 
-Notch Sixty is proprietary software, but the production application now includes
-one approved vendored third-party component.
-
-## libmysofa v1.3.4
-
-- **Upstream:** `hoene/libmysofa`, tag `v1.3.4`
-- **License:** BSD 3-Clause
-- **Production use:** a minimal reader/HDF subset is vendored under
-  `NotchSixty/Audio/SOFA/Vendor/libmysofa` and compiled into the application
-  to decode user-selected SOFA/HRTF files.
-- **Realtime use:** native SOFA parsing is a control/offline import operation;
-  the vendored parser is not called from the realtime audio render callback.
-- **Redistribution:** the exact upstream license remains at
-  `NotchSixty/Audio/SOFA/Vendor/libmysofa/LICENSE`. PR102 also ships
-  `NotchSixty/ThirdPartyNotices.txt` as an application resource so the
-  required BSD notice accompanies binary redistribution.
-
-The app does **not** bundle upstream sample SOFA datasets.
+Notch Sixty is proprietary software and, since E21 G66b (3 Dec 2026), bundles no third-party source code or libraries.
+The SOFA/AES69 reader, including its DEFLATE decoder and HDF5 subset reader, is in-house code in `core/src/sofa`, written from the
+public RFC 1950, RFC 1951 and HDF5 file format specifications (see `docs/PROVENANCE.md`). The previously vendored libmysofa v1.3.4
+(BSD 3-Clause) and the zlib link were removed. The app does **not** bundle upstream sample SOFA datasets.
 
 ## Interoperability references
 

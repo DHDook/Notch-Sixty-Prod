@@ -10,6 +10,8 @@ Files written
   simple_hrir_chunked.sofa  SimpleFreeFieldHRIR, Data.IR chunked with shuffle + deflate (edge chunks on M and N), superblock
                             v0 / object header v1 (the layout netCDF-4 writes), one extra 1-D chunked dataset (100 chunks,
                             so the chunk B-tree has two levels).
+  simple_hrir_spherical.sofa  the contiguous file with SourcePosition and ReceiverPosition stored as Type=spherical
+                            (degrees, degrees, metres); the reader must serve Cartesian values (G66b).
   simple_hrir_contig.sofa   the same content, contiguous and uncompressed, plus big-endian and integer test variables.
   hdf5_modern.h5            not a SOFA file: libver=latest (superblock v3, object header v2, link messages, compact layout)
                             for the HDF5 reader tests.
@@ -38,7 +40,12 @@ def source_position():
     return np.array([[72.0 * m, 5.0 * m - 10.0, 1.25] for m in range(M)], dtype="<f8")
 
 
-def write_sofa(path, chunked, vlen_global_type):
+def spherical_source():
+    """(azimuth deg, elevation deg, radius m) per measurement, for the spherical-coordinate fixture."""
+    return np.array([[30.0 * m, 10.0 * m - 20.0, 1.25 + 0.1 * m] for m in range(M)], dtype="<f8")
+
+
+def write_sofa(path, chunked, vlen_global_type, spherical=False):
     with h5py.File(path, "w", libver="earliest") as f:
         scales = {}
         for name, size in (("M", M), ("R", R), ("E", E), ("N", N), ("I", 1), ("C", 3)):
@@ -55,8 +62,16 @@ def write_sofa(path, chunked, vlen_global_type):
         var("ListenerPosition", np.array([[0.0, 0.0, 0.0]], dtype="<f8"), "IC")
         var("ListenerUp", np.array([[0.0, 0.0, 1.0]], dtype="<f8"), "IC")
         var("ListenerView", np.array([[1.0, 0.0, 0.0]], dtype="<f8"), "IC")
-        var("ReceiverPosition", np.array([[[0.0], [0.09], [0.0]], [[0.0], [-0.09], [0.0]]], dtype="<f8"), "RCI")
-        var("SourcePosition", source_position(), "MC")
+        if spherical:
+            rx = var("ReceiverPosition", np.array([[[90.0], [0.0], [0.09]], [[-90.0], [0.0], [0.09]]], dtype="<f8"), "RCI")
+            rx.attrs.create("Type", np.bytes_(b"spherical"))  # fixed-length string attribute
+            rx.attrs.create("Units", np.bytes_(b"degree, degree, metre"))
+            sp = var("SourcePosition", spherical_source(), "MC")
+            sp.attrs.create("Type", "spherical", dtype=h5py.string_dtype())  # variable-length string attribute
+            sp.attrs.create("Units", "degree, degree, metre", dtype=h5py.string_dtype())
+        else:
+            var("ReceiverPosition", np.array([[[0.0], [0.09], [0.0]], [[0.0], [-0.09], [0.0]]], dtype="<f8"), "RCI")
+            var("SourcePosition", source_position(), "MC")
         var("EmitterPosition", np.array([[[0.0], [0.0], [0.0]]], dtype="<f8"), "ECI")
         var("Data.SamplingRate", np.array([FS], dtype="<f8"), "I")
         var("Data.Delay", np.array([[3.0, 4.5]], dtype="<f8"), "IR")
@@ -102,4 +117,5 @@ if __name__ == "__main__":
     os.makedirs(out, exist_ok=True)
     write_sofa(os.path.join(out, "simple_hrir_chunked.sofa"), True, True)
     write_sofa(os.path.join(out, "simple_hrir_contig.sofa"), False, False)
+    write_sofa(os.path.join(out, "simple_hrir_spherical.sofa"), False, False, spherical=True)
     write_modern(os.path.join(out, "hdf5_modern.h5"))

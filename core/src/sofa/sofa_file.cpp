@@ -1,5 +1,6 @@
 // E21 S12 G66a: decodes an AES69 (SOFA) file from memory with the in-house HDF5 reader and hands the arrays to the portable
 // document layer. Control thread only. Allocation: the decoded arrays (heap, nothrow) and the document. Untrusted input.
+#include <math.h>
 #include <new>
 #include <string.h>
 
@@ -26,6 +27,7 @@ const Variable kVariables[] = {
     {"Data.Delay", &N60SOFAInput::dataDelay},
 };
 constexpr size_t kVariableCount = sizeof(kVariables) / sizeof(kVariables[0]);
+constexpr size_t kCoordinateVariables = 6;  // the first six entries are position or orientation variables with a Type attribute
 
 struct Decoded {
     n60::NothrowArray<float> values[kVariableCount];
@@ -59,6 +61,28 @@ n60::hdf5::Status dimensionSize(const n60::hdf5::File &file, const char *name, u
     const uint64_t count = dataset.space.rank == 0u ? 1u : dataset.space.dims[0];
     if (count > UINT32_MAX) return n60::hdf5::Status::Limit;
     *size = static_cast<uint32_t>(count);
+    return n60::hdf5::Status::Ok;
+}
+
+// AES69 coordinate systems: a position variable whose Type attribute is "spherical" holds (azimuth deg, elevation deg, radius m)
+// triples; the product consumes one canonical Cartesian space (x forward, y left, z up), so they are converted here.
+// The triple is the contiguous C axis: the variable's dimensions must end in C (with an optional trailing I of size 1).
+n60::hdf5::Status convertSphericalToCartesian(float *values, uint64_t count, const char *dimensions) {
+    if (count % 3u != 0u) return n60::hdf5::Status::Malformed;
+    if (dimensions != nullptr && dimensions[0] != '\0') {
+        size_t length = strlen(dimensions);
+        while (length > 0u && dimensions[length - 1u] == 'I') --length;
+        if (length == 0u || dimensions[length - 1u] != 'C') return n60::hdf5::Status::Unsupported;
+    }
+    const double radiansPerDegree = 3.14159265358979323846 / 180.0;
+    for (uint64_t i = 0; i < count; i += 3u) {
+        const double azimuth = static_cast<double>(values[i]) * radiansPerDegree;
+        const double elevation = static_cast<double>(values[i + 1u]) * radiansPerDegree;
+        const double radius = static_cast<double>(values[i + 2u]);
+        values[i] = static_cast<float>(radius * cos(elevation) * cos(azimuth));
+        values[i + 1u] = static_cast<float>(radius * cos(elevation) * sin(azimuth));
+        values[i + 2u] = static_cast<float>(radius * sin(elevation));
+    }
     return n60::hdf5::Status::Ok;
 }
 
@@ -99,6 +123,13 @@ n60::hdf5::Status decode(const uint8_t *data, uint64_t size, Decoded &decoded, N
         if (s != Status::Ok) return s;
         s = file.dimensionNames(address, decoded.dimensions[i], kDimensionTextBytes);
         if (s != Status::Ok) return s;
+        if (i < kCoordinateVariables) {
+            char type[16];
+            if (file.stringAttribute(address, "Type", type, sizeof(type)) == Status::Ok && strcmp(type, "spherical") == 0) {
+                s = convertSphericalToCartesian(decoded.values[i].data(), count, decoded.dimensions[i]);
+                if (s != Status::Ok) return s;
+            }
+        }
         N60SOFAArray &array = input.*(kVariables[i].slot);
         array.values = decoded.values[i].data();
         array.elements = count;
