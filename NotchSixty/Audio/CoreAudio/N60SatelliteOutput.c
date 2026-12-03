@@ -120,8 +120,22 @@ n60_satellite *N60SatelliteTeeSetSatellite(N60SatelliteTee *tee, uint32_t slot, 
     return old == satellite ? NULL : old;
 }
 
+bool N60SatelliteTeeSetProbe(N60SatelliteTee *tee, n60_clock_probe *probe) {
+    if (tee == NULL) return false;
+    n60_clock_probe *old = atomic_exchange(&tee->probe, probe);  // sequentially consistent: pairs with the master's busy flag
+    if (old == NULL) return true;
+    n60_clock_probe_clear(old);
+    for (int i = 0; i < 400; ++i) {  // 400 x 0.5 ms, control plane
+        if (atomic_load(&tee->masterBusy) == 0u) return true;
+        usleep(500);
+    }
+    return false;
+}
+
 void N60SatelliteTeeActivate(N60SatelliteTee *tee, uint32_t slot) {
     if (tee == NULL || slot >= tee->slotCount || tee->slots[slot].satellite == NULL) return;
+    n60_clock_probe *probe = atomic_load(&tee->probe);
+    if (probe != NULL) n60_clock_probe_clear(probe);  // a probe that spans the restart would measure nothing useful
     n60_satellite_relock(tee->slots[slot].satellite);
     atomic_store(&tee->slots[slot].active, 1u);
 }
@@ -152,10 +166,13 @@ OSStatus N60SatelliteMasterIOProc(
     block.mBuffers[0].mDataByteSize = (UInt32)((size_t)phys * frames * sizeof(float));
     block.mBuffers[0].mData = tee->scratch;
     (void)N60LiveNChannelOutputIOProc(inDevice, inNow, inInputData, inInputTime, &block, inOutputTime, tee->bridge);
+    atomic_store(&tee->masterBusy, 1u);  // sequentially consistent, then read the probe and each slot's active flag
+    // E37 S4a: the offset probe writes its two channels of the flattened block, before the split.
+    n60_clock_probe *probe = atomic_load(&tee->probe);
+    if (probe != NULL) n60_clock_probe_render(probe, tee->scratch, phys, frames);
     N60SatelliteScatter(outOutputData, tee->scratch, phys, tee->masterFirst, tee->masterCount, frames);
 
     const double host = N60HostSecondsFromStamps(inOutputTime, inNow);
-    atomic_store(&tee->masterBusy, 1u);  // sequentially consistent, then read each slot's active flag
     for (uint32_t i = 0; i < tee->slotCount; ++i) {
         N60SatelliteSlot *slot = &tee->slots[i];
         if (atomic_load(&slot->active) == 0u || slot->satellite == NULL) continue;

@@ -1,5 +1,13 @@
 // E37 S2: one satellite output's path (two DLLs, follower, resampler) and the ring sizing rule. See n60/clock.h.
 //
+// E37 S4a, anchored delay (N60_CLOCK_SATELLITE_ANCHORED). The master publishes, per push, the ring's write index before
+// the block and the block's host time through a sequence lock (three relaxed atomics fenced by a sequence counter; the
+// satellite retries nothing and simply skips the anchor for one callback when it sees a write in progress). The
+// satellite turns its own block's host time into the graph frame the master presents at that moment
+// (wv = W0 + (t - t0) x master rate / 2^halvings, lane frames) and asks for the read head `delayLane` frames behind it. The
+// same host-time fill (wv minus the head) feeds the follower's trim, shifted so the follower still sees its configured
+// target, so the trim holds the anchored delay instead of the ring fill's sawtooth mean.
+//
 // Realtime (AGENTS.md section 4). Allocation: create only (nothrow). Synchronisation: push belongs to the master thread,
 // render to the satellite thread; they meet only in the resampler ring (single-producer single-consumer atomics) and the
 // master DLL's published rate. The control plane reaches the satellite thread through two relaxed atomic flags (relock,
@@ -9,10 +17,13 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstddef>
 #include <cstring>
+#include <limits>
 #include <new>
 
 #include "n60/clock.h"
+#include "resampler_internal.hpp"
 
 namespace {
 inline bool finitePositive(double v) { return std::isfinite(v) && v > 0.0; }
@@ -44,6 +55,12 @@ struct n60_satellite {
     uint64_t satInvalid = 0;                 // satellite thread
     std::atomic<uint64_t> pInvalid{0}, pFillFrames{0};
     std::atomic<uint64_t> pLock{0}, pLoss{0}, pOver{0}, pUnder{0}, pDropped{0}, pStarved{0}, pRelock{0};
+    // E37 S4a anchored delay. Master thread writes the anchor (sequence lock); satellite thread reads it.
+    bool anchored = false;
+    double delayLane = 0.0;  // lane frames between the anchor's virtual write index and the read head
+    std::atomic<uint32_t> anchorSeq{0};
+    std::atomic<uint64_t> anchorWrite{0};
+    std::atomic<double> anchorHost{0.0};
 };
 
 extern "C" {
@@ -74,7 +91,8 @@ uint32_t n60_clock_ring_sizing(double masterRate, double satelliteRate, uint32_t
 }
 
 n60_satellite *n60_satellite_create(const n60_satellite_config *c) {
-    if (c == nullptr || c->structSize < sizeof(n60_satellite_config) || c->channels == 0 ||
+    // A v3-sized struct (before the two v4 fields) is still accepted.
+    if (c == nullptr || c->structSize < offsetof(n60_satellite_config, anchorLeadFrames) || c->channels == 0 ||
         c->channels > N60_CLOCK_MAX_CHANNELS || !finitePositive(c->masterRate) || !finitePositive(c->satelliteRate))
         return nullptr;
     uint32_t cap = 0, tgt = 0;
@@ -83,10 +101,31 @@ n60_satellite *n60_satellite_create(const n60_satellite_config *c) {
         return nullptr;
     auto *s = new (std::nothrow) n60_satellite();
     if (s == nullptr) return nullptr;
-    s->cfg = *c;
+    std::memcpy(&s->cfg, c, std::min<size_t>(c->structSize, sizeof(n60_satellite_config)));
+    s->cfg.structSize = sizeof(n60_satellite_config);
     s->targetFrames = tgt;
     n60_clock_resampler_config rc;
     n60_clock_resampler_config_default(&rc, c->masterRate, c->satelliteRate, c->channels);
+    // v4 anchored: the two extra fields exist only in a v4-sized struct.
+    const bool v4 = c->structSize >= sizeof(n60_satellite_config);
+    const bool anchored = (c->flags & N60_CLOCK_SATELLITE_ANCHORED) != 0u && (c->flags & N60_CLOCK_FOLLOW_PROGRAM) == 0u;
+    const uint32_t lead = (anchored && v4) ? c->anchorLeadFrames : 0u;
+    const uint32_t history = (anchored && v4) ? c->anchorHistoryFrames : 0u;
+    const uint32_t D0 = 1u << c->lowFrequencyHalvings;
+    const uint64_t leadLane = (static_cast<uint64_t>(lead) + D0 - 1) / D0;
+    const uint64_t historyLane = (static_cast<uint64_t>(history) + D0 - 1) / D0;
+    if (anchored) {
+        // The head sits leadLane further back, and the master may run historyLane ahead: hold both, twice (a late block of
+        // either thread), on top of the v3 ring.
+        const uint64_t grown = static_cast<uint64_t>(cap) + 2ull * (leadLane + historyLane);
+        if (grown > N60_CLOCK_MAX_RING_FRAMES) {
+            delete s;
+            return nullptr;
+        }
+        cap = static_cast<uint32_t>(grown);
+    }
+    s->anchored = anchored;
+    s->delayLane = static_cast<double>(tgt + leadLane);
     rc.capacityFrames = cap;
     rc.targetFillFrames = tgt;
     rc.lowFrequencyHalvings = c->lowFrequencyHalvings;
@@ -102,7 +141,12 @@ n60_satellite *n60_satellite_create(const n60_satellite_config *c) {
         return nullptr;
     }
     const double D = static_cast<double>(1u << c->lowFrequencyHalvings);
-    const double inputFrames = n60_clock_resampler_latency_frames(s->resampler) + static_cast<double>(tgt) * D;
+    // Anchored: the head sits delayLane lane frames behind the frame the master presents; the half-band stages of a
+    // low-frequency lane add their delay on top (the kernel itself is zero-phase about the head).
+    const double inputFrames = s->anchored
+        ? s->delayLane * D + (n60_clock_resampler_latency_frames(s->resampler) -
+                              static_cast<double>(rc.taps ? rc.taps : N60_CLOCK_DEFAULT_TAPS) / 2.0 * D)
+        : n60_clock_resampler_latency_frames(s->resampler) + static_cast<double>(tgt) * D;
     s->latency = inputFrames * (c->satelliteRate / c->masterRate);
     s->pMasterRate.store(c->masterRate, std::memory_order_relaxed);
     s->pSatRate.store(c->satelliteRate, std::memory_order_relaxed);
@@ -122,6 +166,15 @@ uint32_t n60_satellite_push(n60_satellite *s, const float *in, uint32_t frames, 
     if (s == nullptr) return 0;
     if (!(std::isfinite(host) && host > 0.0)) s->masterInvalid.fetch_add(1, std::memory_order_relaxed);
     n60_clock_dll_update(s->masterDll, frames, host);
+    if (s->anchored && std::isfinite(host) && host > 0.0) {
+        const uint64_t w0 = n60::clockinternal::resamplerWriteIndex(s->resampler);
+        const uint32_t seq = s->anchorSeq.load(std::memory_order_relaxed);
+        s->anchorSeq.store(seq + 1u, std::memory_order_relaxed);  // odd: write in progress
+        std::atomic_thread_fence(std::memory_order_release);
+        s->anchorWrite.store(w0, std::memory_order_relaxed);
+        s->anchorHost.store(host, std::memory_order_relaxed);
+        s->anchorSeq.store(seq + 2u, std::memory_order_release);
+    }
     return n60_clock_resampler_push(s->resampler, in, frames);
 }
 
@@ -150,8 +203,28 @@ uint32_t n60_satellite_render(n60_satellite *s, float *out, uint32_t frames, dou
     const bool program = (s->cfg.flags & N60_CLOCK_FOLLOW_PROGRAM) != 0u;
     // A satellite that has not yet seen two blocks reports the nominal rate, which keeps the follower unlocked on the
     // measured ratio only until the DLLs have data; it needs lock-window seconds of stable ratio either way.
+    double fill = (program && rs.primed == 0u) ? static_cast<double>(s->targetFrames) : static_cast<double>(rs.fillFrames);
+    double anchorPos = std::numeric_limits<double>::quiet_NaN();
+    if (s->anchored && std::isfinite(host) && host > 0.0 && n60_clock_dll_updates(s->masterDll) >= 2) {
+        const uint32_t seq0 = s->anchorSeq.load(std::memory_order_acquire);
+        const uint64_t w0 = s->anchorWrite.load(std::memory_order_relaxed);
+        const double t0 = s->anchorHost.load(std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        const uint32_t seq1 = s->anchorSeq.load(std::memory_order_relaxed);
+        if ((seq0 & 1u) == 0u && seq0 == seq1 && seq0 != 0u) {
+            const double lanesPerSecond = n60_clock_dll_rate(s->masterDll) / static_cast<double>(1u << s->cfg.lowFrequencyHalvings);
+            const double virtualWrite = static_cast<double>(w0) + (host - t0) * lanesPerSecond;
+            anchorPos = virtualWrite - s->delayLane;
+            // The trim steers the host-time fill; shifted so the follower's own target (targetFrames) is the anchored delay.
+            fill = n60::clockinternal::resamplerPrimed(s->resampler)
+                       ? virtualWrite - n60::clockinternal::resamplerReadPosition(s->resampler) - s->delayLane +
+                             static_cast<double>(s->targetFrames)
+                       : static_cast<double>(s->targetFrames);
+        }
+    }
+    n60::clockinternal::resamplerSetAnchor(s->resampler, anchorPos);
     const uint32_t state = n60_clock_follower_update(
-        s->follower, n60_clock_dll_rate(s->masterDll), n60_clock_dll_rate(s->satDll), (program && rs.primed == 0u) ? static_cast<double>(s->targetFrames) : static_cast<double>(rs.fillFrames),
+        s->follower, n60_clock_dll_rate(s->masterDll), n60_clock_dll_rate(s->satDll), fill,
         rs.overruns + rs.underruns, dt);
     n60_clock_follower_status fs;
     n60_clock_follower_status_get(s->follower, &fs);

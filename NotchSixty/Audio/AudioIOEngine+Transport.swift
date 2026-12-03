@@ -74,7 +74,8 @@ extension AudioIOEngine {
         routing: SpeakerRoutingConfiguration,
         routePlan: LiveNChannelOutputRoutePlan,
         sampleRate: Double,
-        inputs: LiveGraphInputs
+        inputs: LiveGraphInputs,
+        deviceLatencySeconds: [String: Double] = [:]
     ) throws -> UnifiedGraphConfiguration {
         guard let shape = UnifiedGraphLayoutShape(roles: routePlan.programLayout.roles) else {
             throw LiveNChannelTransportError.unifiedGraphRejected(.laneCountMismatch)
@@ -104,7 +105,7 @@ extension AudioIOEngine {
             guard routing.outputEndpoints.count == routePlan.routedOutputPhysicalChannels.count else {
                 throw LiveNChannelTransportError.routingRefused("the routing outputs do not match the output plan.")
             }
-            return try compileRoutedAttachingTreatment(routing, onto: base)
+            return try compileRoutedAttachingTreatment(routing, onto: base, deviceLatencySeconds: deviceLatencySeconds)
         case .failure(let reason): throw LiveNChannelTransportError.unifiedGraphRejected(reason)
         }
     }
@@ -191,6 +192,8 @@ extension AudioIOEngine {
             audioUnitRack: stagedAudioUnitRack,
             unifiedGraphConfiguration: configuration
         )
+        // E37 S4a: once the satellites are up, the device latencies are known; align the outputs to them.
+        session.onSatellitesChanged = { [weak self] in MainActor.assumeIsolated { self?.refreshDeviceOffsetCompensation() } }
         programs.clearAll()
         nChannelTransportSession = session
     }

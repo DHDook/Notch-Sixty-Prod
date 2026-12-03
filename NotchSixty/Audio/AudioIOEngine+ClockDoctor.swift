@@ -25,4 +25,92 @@ extension AudioIOEngine {
         }
         try selectOutput(uid: uid)
     }
+
+    // MARK: E37 S4a: device offset compensation and measurement
+
+    /// Each output device's path latency for the routing compiler's alignment (G10), keyed by device UID: the HAL latency,
+    /// plus for a satellite its path latency and the stored residual for the pair and rates (reported only, "estimated",
+    /// until measured). Empty with `e37.clock-sync` off or when the route does not use the satellite path, so the graph is
+    /// then compiled exactly as before.
+    func deviceLatencyEntries(session: CoreAudioNChannelTransportSession) -> [String: DeviceLatencyCompensation.Entry] {
+        guard FeatureFlags().isEnabled(.clockSync), let output = session.satelliteOutput else { return [:] }
+        let snapshot = output.latencySnapshot()
+        guard let master = snapshot.master, !snapshot.satellites.isEmpty else { return [:] }
+        return DeviceLatencyCompensation.entries(
+            master: DeviceLatencyCompensation.Device(
+                uid: master.uid, rate: master.rate, halLatencySeconds: master.halLatencySeconds, addedLatencySeconds: 0),
+            satellites: snapshot.satellites.map {
+                DeviceLatencyCompensation.Device(
+                    uid: $0.uid, rate: $0.rate, halLatencySeconds: $0.halLatencySeconds, addedLatencySeconds: $0.addedLatencySeconds)
+            },
+            table: outputDeviceProfileConfiguration?.deviceOffsets)
+    }
+
+    func deviceLatencyCompensation(session: CoreAudioNChannelTransportSession) -> [String: Double] {
+        DeviceLatencyCompensation.seconds(deviceLatencyEntries(session: session))
+    }
+
+    /// Called when satellites come up or go and after a measurement: rebuilds the running graph through the normal live
+    /// edit when the alignment would move by at least a quarter frame. A refused rebuild keeps the running graph and says why.
+    func refreshDeviceOffsetCompensation() {
+        guard let session = nChannelTransportSession, session.routePlan.isRouted, let output = session.satelliteOutput,
+              liveGraphEditsAvailable else { return }
+        let map = deviceLatencyCompensation(session: session)
+        guard DeviceLatencyCompensation.moved(
+            from: output.appliedDeviceLatencySeconds, to: map, sampleRate: session.outputFormat.sampleRate) else { return }
+        do {
+            try republishLiveGraph(currentLiveGraphInputs)
+            output.appliedDeviceLatencySeconds = map
+        } catch {
+            setLastError("Device offset compensation was not applied: \((error as? LocalizedError)?.errorDescription ?? "\(error)")")
+        }
+    }
+
+    /// Measures the offset between the master and `satelliteUID` with the loopback cables in `setup`, stores the residual
+    /// in the output device profile and re-aligns the running graph. The satellite must be locked. A borrowed speaker
+    /// channel needs `amplifierOffConfirmed` (Q13). The "Measure offset" sheet (S4b) is the user-facing caller.
+    @discardableResult
+    func measureDeviceOffset(
+        satelliteUID: String, setup: DeviceOffsetLoopbackSetup, amplifierOffConfirmed: Bool = false,
+        recorder injected: ClockOffsetLoopbackRecording? = nil
+    ) async throws -> DeviceOffsetRecord {
+        guard FeatureFlags().isEnabled(.clockSync), let session = nChannelTransportSession,
+              let output = session.satelliteOutput else { throw ClockOffsetMeasurementError.noProbe }
+        try setup.checkCables(
+            usedOutputs: Set(speakerRoutingConfiguration?.outputEndpoints ?? []), amplifierOffConfirmed: amplifierOffConfirmed)
+        let snapshot = output.latencySnapshot()
+        guard let master = snapshot.master, let satellite = snapshot.satellites.first(where: { $0.uid == satelliteUID }),
+              satellite.followerState == N60_CLOCK_STATE_LOCKED || satellite.followerState == N60_CLOCK_STATE_BYPASS,
+              let masterCable = setup.output(deviceUID: master.uid), let satelliteCable = setup.output(deviceUID: satelliteUID),
+              let masterChannel = output.probeChannel(deviceUID: master.uid, channel: masterCable.channel),
+              let satelliteChannel = output.probeChannel(deviceUID: satelliteUID, channel: satelliteCable.channel)
+        else { throw ClockOffsetMeasurementError.noProbe }
+        let recorder: ClockOffsetLoopbackRecording
+        if let injected {
+            recorder = injected
+        } else {
+            guard let input = ((try? CoreAudioInputDeviceCatalog().inputDevices()) ?? []).first(where: { $0.uid == setup.inputDeviceUID }) else {
+                throw ClockOffsetMeasurementError.recorder("the loopback input is not connected")
+            }
+            recorder = try CoreAudioLoopbackRecorder(
+                deviceID: input.deviceID, channelA: setup.inputChannelA, channelB: setup.inputChannelB)
+        }
+        let measurer = ClockOffsetMeasurer(probe: output, recorder: recorder, masterRate: master.rate)
+        let result = try await measurer.measure(
+            masterChannel: masterChannel, satelliteChannel: satelliteChannel, masterName: master.uid, satelliteName: satelliteUID,
+            reportedMasterSeconds: master.halLatencySeconds ?? 0,
+            reportedSatelliteSeconds: (satellite.halLatencySeconds ?? 0) + satellite.addedLatencySeconds)
+        let record = DeviceOffsetRecord(
+            masterUID: master.uid, masterRate: master.rate, satelliteUID: satelliteUID, satelliteRate: satellite.rate,
+            residualSeconds: result.residualSeconds, spreadMasterFrames: result.spreadMasterFrames, measuredAt: Date())
+        var profile = outputDeviceProfileConfiguration ?? OutputDeviceProfileConfiguration()
+        var table = profile.deviceOffsets ?? DeviceOffsetTable()
+        table.store(record)
+        table.loopback = setup
+        profile.deviceOffsets = table
+        commitOutputDeviceProfileConfiguration(
+            profile, after: publishingNothing(because: "device offsets reach the graph through the alignment refresh below"))
+        refreshDeviceOffsetCompensation()
+        return record
+    }
 }

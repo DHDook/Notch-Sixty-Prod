@@ -129,6 +129,57 @@ final class SatelliteOutputTests: XCTestCase {
 
     // MARK: Controller with a fake driver
 
+    /// E37 S4a: the offset probe runs in the master callback after the graph and before the split: it replaces its master
+    /// channel bit-exactly from the cued block on, leaves every other channel as the graph rendered it, and a detached
+    /// probe touches nothing.
+    func testTeeProbeWritesItsChannelsBetweenRenderAndSplit() throws {
+        for rate in [44_100.0, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000] {
+            let bridge = try makeBridge(sampleRate: rate, gateFrames: 512)
+            defer { N60LiveNChannelBridgeDestroy(bridge) }
+            let tee = try XCTUnwrap(N60SatelliteTeeCreate(bridge, 6, 0, 4, 4096))
+            defer { N60SatelliteTeeDestroy(tee) }
+            let signal = ClockOffsetProbeSignal.samples(rate: rate)
+            XCTAssertEqual(signal.count, Int((0.05 * rate).rounded()))
+            let probe = try XCTUnwrap(signal.withUnsafeBufferPointer { n60_clock_probe_create($0.baseAddress!, UInt32($0.count)) })
+            XCTAssertTrue(N60SatelliteTeeSetProbe(tee, probe))
+            n60_clock_probe_set_targets(probe, 1, 5)  // master channel 1 and the satellite's first channel
+            let block = 256
+            var out = [Float]()
+            var host = 5_000.0
+            capture(bridge, frames: 512)
+            for _ in 0..<64 {  // past the start gate and its fade
+                renderMaster(tee, &out, frames: block, host: host)
+                capture(bridge, frames: block)
+                host += Double(block) / rate
+            }
+            let expected = expectedPhysical()
+            n60_clock_probe_cue(probe)
+            var played: [Float] = []
+            var otherDiffers = false
+            while played.count < signal.count + block {
+                renderMaster(tee, &out, frames: block, host: host)
+                capture(bridge, frames: block)
+                host += Double(block) / rate
+                for f in 0..<block {
+                    played.append(out[f * 4 + 1])
+                    for c in [0, 2, 3] where abs(out[f * 4 + c] - expected[c]) > 1e-4 { otherDiffers = true }
+                }
+            }
+            XCTAssertEqual(Array(played.prefix(signal.count)), signal, "\(rate): bit-exact probe on its master channel")
+            XCTAssertEqual(played[signal.count + block - 1], expected[1], accuracy: 1e-4, "\(rate): the graph output returns")
+            XCTAssertFalse(otherDiffers, "\(rate): other master channels untouched")
+            var status = n60_clock_probe_status()
+            n60_clock_probe_status_get(probe, &status)
+            XCTAssertEqual(status.played, 1, "\(rate): once per cue")
+
+            XCTAssertTrue(N60SatelliteTeeSetProbe(tee, nil))
+            n60_clock_probe_cue(probe)
+            renderMaster(tee, &out, frames: block, host: host)
+            XCTAssertEqual(out[(block - 1) * 4 + 1], expected[1], accuracy: 1e-4, "\(rate): a detached probe plays nothing")
+            n60_clock_probe_destroy(probe)
+        }
+    }
+
     func testControllerWaitsForTheSameDeviceAndRestartsOnReturnAndWake() throws {
         let bridge = UnsafeMutablePointer<N60LiveNChannelBridge>.allocate(capacity: 1)
         defer { bridge.deallocate() }

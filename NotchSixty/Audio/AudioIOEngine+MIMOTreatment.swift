@@ -113,8 +113,10 @@ extension AudioIOEngine {
 
     /// E19 S10: compiles the routing onto the base graph and attaches the staged treatment (routed or not) to the result.
     /// The attach keeps its own check (`makeSpec`), so a stage that does not fit this routing is left off and audio runs.
+    /// `deviceLatencySeconds` (E37 S4a): each output device's path latency for the alignment (empty with the flag off).
     func compileRoutedAttachingTreatment(
-        _ routing: SpeakerRoutingConfiguration, onto base: UnifiedGraphConfiguration
+        _ routing: SpeakerRoutingConfiguration, onto base: UnifiedGraphConfiguration,
+        deviceLatencySeconds: [String: Double] = [:]
     ) throws -> UnifiedGraphConfiguration {
         // E8 S14: mute, solo, Identify and the held first start are an overlay on the compiled copy; the stored routing is untouched.
         let routing = commissioningOverlay(of: routing)
@@ -125,9 +127,12 @@ extension AudioIOEngine {
             let commissioning = FeatureFlags().isEnabled(.activeCommissioning)
             var configuration = try SpeakerRoutingCompiler.compile(
                 routing, onto: base, preferLowLatency: commissioning && lowLatencyOutputProfileActive,
-                enforceDriverRoles: commissioning)
+                enforceDriverRoles: commissioning, deviceLatencySeconds: deviceLatencySeconds)
             attachStagedMIMOTreatment(to: &configuration)
             return configuration
+        } catch UnifiedGraphFallbackReason.latencyAlignment {
+            // E37 S4a: a device offset over the graph's delay limit.
+            throw LiveNChannelTransportError.unifiedGraphRejected(.latencyAlignment)
         } catch SpeakerRoutingCompileError.invalid(let errors) {
             throw LiveNChannelTransportError.routingRefused("the routing is not valid (\(errors.map { "\($0)" }.joined(separator: ", "))).")
         }

@@ -12,11 +12,13 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <new>
 
 #include "../halfband.hpp"
 #include "n60/clock.h"
 #include "n60/nothrow_array.hpp"
+#include "resampler_internal.hpp"
 
 static_assert(std::atomic<uint64_t>::is_always_lock_free, "ring indices must be lock-free");
 
@@ -90,6 +92,7 @@ struct n60_clock_resampler {
     int64_t posB = 0;
     bool primed = false, recentrePending = false, bypassPending = false;
     int64_t oldestPending = -1;
+    double anchor = std::numeric_limits<double>::quiet_NaN();  // E37 S4a: consumer-owned prime position (NaN: the v3 prime)
     std::atomic<bool> recentreRequest{false}, restartRequest{false};
 };
 
@@ -281,6 +284,7 @@ void resetState(n60_clock_resampler *r) {
     r->recentrePending = false;
     r->bypassPending = false;
     r->oldestPending = -1;
+    r->anchor = std::numeric_limits<double>::quiet_NaN();
 }
 
 }  // namespace
@@ -427,18 +431,35 @@ uint32_t n60_clock_resampler_pull(n60_clock_resampler *r, float *out, uint32_t f
         if (!r->primed) {
             const uint64_t w = r->write.load(std::memory_order_acquire);
             const uint64_t consumed = r->readIndex.load(std::memory_order_relaxed);
-            if (!r->recentrePending && w >= consumed + r->target) {
-                r->pos = static_cast<double>(w - r->target);
-                r->posB = static_cast<int64_t>(w - r->target);
+            bool prime = false;
+            double start = 0.0;
+            if (std::isfinite(r->anchor)) {
+                // E37 S4a, anchored: the head goes where the host-time anchor puts it, once the ring holds the frames the
+                // kernel needs there (older ones not yet reclaimed, newer ones already pushed); until then, silence.
+                const double p = r->anchor + static_cast<double>(i) * r->nominalStep * (1.0 + ppm * 1e-6);
+                const double held = static_cast<double>(r->reclaim.load(std::memory_order_relaxed)) + r->half + 1.0;
+                const double ahead = static_cast<double>(w) - static_cast<double>(r->half) - 1.0;
+                if (!r->recentrePending && p >= 0.0 && p >= held && p < ahead) {
+                    prime = true;
+                    start = p;
+                }
+            } else if (!r->recentrePending && w >= consumed + r->target) {
+                prime = true;
+                start = static_cast<double>(w - r->target);
+            }
+            if (prime) {
+                const int64_t head = static_cast<int64_t>(std::floor(start));
+                r->pos = start;
+                r->posB = std::isfinite(r->anchor) ? static_cast<int64_t>(std::llround(start)) : head;
                 r->mix = wantBypass ? 1.0 : 0.0;
                 r->gain = 0.0;
                 r->primed = true;
                 r->primedFlag.store(1, std::memory_order_relaxed);
-                r->readIndex.store(w - r->target, std::memory_order_relaxed);
+                r->readIndex.store(static_cast<uint64_t>(head), std::memory_order_relaxed);
                 // Free the ring behind the new read position now (a stale reclaim made the producer count overruns while
                 // unprimed), and clear the interpolator history so the old stream does not leak into the new one (E37 G3).
                 {
-                    const int64_t rc = static_cast<int64_t>(w - r->target) - static_cast<int64_t>(r->half) - 2;
+                    const int64_t rc = head - static_cast<int64_t>(r->half) - 2;
                     r->reclaim.store(rc > 0 ? static_cast<uint64_t>(rc) : 0u, std::memory_order_release);
                 }
                 for (uint32_t s = 0; s < r->halvings; ++s) {
@@ -532,3 +553,20 @@ double n60_clock_resampler_latency_frames(const n60_clock_resampler *r) {
 }
 
 }  // extern "C"
+
+namespace n60::clockinternal {
+
+uint64_t resamplerWriteIndex(const n60_clock_resampler *r) { return r ? r->write.load(std::memory_order_relaxed) : 0u; }
+
+void resamplerSetAnchor(n60_clock_resampler *r, double lanePosition) {
+    if (r != nullptr) r->anchor = lanePosition;
+}
+
+bool resamplerPrimed(const n60_clock_resampler *r) { return r != nullptr && r->primed; }
+
+double resamplerReadPosition(const n60_clock_resampler *r) {
+    if (r == nullptr) return 0.0;
+    return r->mix >= 1.0 ? static_cast<double>(r->posB) : r->pos;
+}
+
+}  // namespace n60::clockinternal

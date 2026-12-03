@@ -80,11 +80,17 @@ enum SpeakerRoutingCompiler {
     /// `enforceDriverRoles` is the `e8.active-commissioning` rule set (Swift decides, the compiler stays flag-free): the
     /// role defaults (a per-way limiter) are applied to a stored profile and the role and boost rules refuse one that
     /// breaks them (E8 S16, G12 and G13).
+    ///
+    /// `deviceLatencySeconds` (E37 S4a, G10): each output device's path latency by device UID (reported HAL latency, the
+    /// satellite path and the measured residual). Added to every output of that device before the latency alignment, so
+    /// the earlier device's outputs are delayed to match the later one. Empty (the default, and always with
+    /// `e37.clock-sync` off) leaves the output bit-identical. Throws `latencyAlignment` over the graph's delay limit.
     static func compile(
         _ stored: SpeakerRoutingConfiguration,
         onto base: UnifiedGraphConfiguration,
         preferLowLatency: Bool = false,
-        enforceDriverRoles: Bool = false
+        enforceDriverRoles: Bool = false,
+        deviceLatencySeconds: [String: Double] = [:]
     ) throws -> UnifiedGraphConfiguration {
         let routing = enforceDriverRoles ? stored.applyingProtectionDefaults() : stored
         let context = SpeakerRoutingContext(
@@ -191,9 +197,24 @@ enum SpeakerRoutingCompiler {
                 driverFIR: driverFIR, thermalLimit: thermalLimit))
             latencies.append((protection?.latencyFrames(sampleRate: base.sampleRate) ?? 0) + (driverFIR?.latencyFrames ?? 0))
         }
-        // Alignment: every physical output ends up with the same total latency (the largest limiter latency).
-        let target = latencies.max() ?? 0
-        for index in outputs.indices { outputs[index].delayFrames += Double(target - latencies[index]) }
+        // Alignment: every physical output ends up with the same total latency (the largest limiter latency, plus, E37 S4a,
+        // the latest device's path latency). With no device latencies this is the integer alignment it always was.
+        if deviceLatencySeconds.isEmpty {
+            let target = latencies.max() ?? 0
+            for index in outputs.indices { outputs[index].delayFrames += Double(target - latencies[index]) }
+        } else {
+            let totals = endpoints.indices.map { index in
+                Double(latencies[index]) + (deviceLatencySeconds[endpoints[index].deviceUID] ?? 0) * base.sampleRate
+            }
+            guard totals.allSatisfy(\.isFinite) else { throw UnifiedGraphFallbackReason.latencyAlignment }
+            let target = totals.max() ?? 0
+            for index in outputs.indices {
+                outputs[index].delayFrames += target - totals[index]
+                guard outputs[index].delayFrames <= Double(N60_GRAPH_MAX_DELAY_FRAMES) else {
+                    throw UnifiedGraphFallbackReason.latencyAlignment
+                }
+            }
+        }
 
         var config = base
         config.protection = nil          // replaced by the per-output protection above
