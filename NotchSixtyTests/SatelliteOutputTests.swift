@@ -140,7 +140,8 @@ final class SatelliteOutputTests: XCTestCase {
             defer { N60SatelliteTeeDestroy(tee) }
             let signal = ClockOffsetProbeSignal.samples(rate: rate)
             XCTAssertEqual(signal.count, Int((0.05 * rate).rounded()))
-            let probe = try XCTUnwrap(signal.withUnsafeBufferPointer { n60_clock_probe_create($0.baseAddress!, UInt32($0.count)) })
+            let probe = try XCTUnwrap(n60_clock_probe_create(rate))
+            XCTAssertEqual(Int(n60_clock_probe_frames(probe)), signal.count)
             XCTAssertTrue(N60SatelliteTeeSetProbe(tee, probe))
             n60_clock_probe_set_targets(probe, 1, 5)  // master channel 1 and the satellite's first channel
             let block = 256

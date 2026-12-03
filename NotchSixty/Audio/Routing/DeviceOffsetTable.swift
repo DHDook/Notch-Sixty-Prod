@@ -50,12 +50,19 @@ struct DeviceOffsetLoopbackSetup: Codable, Equatable, Sendable {
         /// A borrowed speaker channel needs the user's "this amplifier is off or unplugged" confirmation (Q13): the probe
         /// bypasses the way's crossover and limiter.
         case borrowedChannelNeedsConfirmation(deviceUID: String, channel: UInt32)
+        /// The cabled channel is not an output of the running path, so whether it drives a speaker cannot be checked.
+        case channelUnavailable(deviceUID: String, channel: UInt32)
     }
 
-    /// Q13 (owner, 3 Dec 2026): checks the cabled output channels against the routing's used outputs.
-    func checkCables(usedOutputs: Set<PhysicalOutputEndpoint>, amplifierOffConfirmed: Bool) throws {
+    /// Q13 (owner, 3 Dec 2026): checks the cabled output channels against what the running path drives. `isDriven` says
+    /// whether a cable's channel carries anything from the graph (true), nothing (false), or is not part of the path (nil:
+    /// refused). The engine answers it from the live route plan's flattened channels, not from the stored routing, so a
+    /// session with no routing (an output device profile) is checked too.
+    func checkCables(amplifierOffConfirmed: Bool, isDriven: (Output) -> Bool?) throws {
         for output in outputs {
-            let used = usedOutputs.contains(PhysicalOutputEndpoint(deviceUID: output.deviceUID, channelIndex: output.channel))
+            guard let used = isDriven(output) else {
+                throw CableRefusal.channelUnavailable(deviceUID: output.deviceUID, channel: output.channel)
+            }
             if output.isSpare, used {
                 throw CableRefusal.spareChannelInUse(deviceUID: output.deviceUID, channel: output.channel)
             }
@@ -104,6 +111,14 @@ struct DeviceOffsetTable: Codable, Equatable, Sendable {
     ) -> Bool {
         r.masterUID == masterUID && r.satelliteUID == satelliteUID && abs(r.masterRate - masterRate) < rateTolerance
             && abs(r.satelliteRate - satelliteRate) < rateTolerance
+    }
+}
+
+extension LiveNChannelOutputRoutePlan {
+    /// E37 S4a (Q13): every flattened physical channel the graph can drive on this plan: program channels, subwoofer
+    /// channels and routed outputs. A superset is safe here: it can only make a "spare" cable count as used.
+    var drivenPhysicalChannels: Set<UInt32> {
+        Set(programPhysicalChannels + subwooferPhysicalChannels + routedOutputPhysicalChannels)
     }
 }
 

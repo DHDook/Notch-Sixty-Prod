@@ -29,7 +29,8 @@ void N60LoopbackRecorderDestroy(N60LoopbackRecorder *r) {
 
 bool N60LoopbackRecorderArm(N60LoopbackRecorder *r) {
     if (atomic_load_explicit(&r->armed, memory_order_acquire) != 0u) return false;
-    atomic_store_explicit(&r->written, 0u, memory_order_relaxed);
+    const uint64_t generation = (atomic_load_explicit(&r->window, memory_order_relaxed) >> 32) + 1u;
+    atomic_store_explicit(&r->window, generation << 32, memory_order_release);
     atomic_store_explicit(&r->armed, 1u, memory_order_release);
     return true;
 }
@@ -37,7 +38,11 @@ bool N60LoopbackRecorderArm(N60LoopbackRecorder *r) {
 void N60LoopbackRecorderDisarm(N60LoopbackRecorder *r) { atomic_store_explicit(&r->armed, 0u, memory_order_release); }
 
 uint32_t N60LoopbackRecorderWritten(const N60LoopbackRecorder *r) {
-    return atomic_load_explicit(&r->written, memory_order_acquire);
+    return (uint32_t)(atomic_load_explicit(&r->window, memory_order_acquire) & 0xFFFFFFFFu);
+}
+
+uint64_t N60LoopbackRecorderMissingChannelBlocks(const N60LoopbackRecorder *r) {
+    return atomic_load_explicit(&r->missingChannelBlocks, memory_order_relaxed);
 }
 
 uint32_t N60LoopbackRecorderArmed(const N60LoopbackRecorder *r) {
@@ -80,7 +85,9 @@ OSStatus N60LoopbackRecorderIOProc(
     if (r == NULL || inInputData == NULL) return noErr;
     atomic_fetch_add_explicit(&r->callbacks, 1u, memory_order_relaxed);
     if (atomic_load_explicit(&r->armed, memory_order_acquire) == 0u) return noErr;
-    uint32_t written = atomic_load_explicit(&r->written, memory_order_relaxed);
+    uint64_t state = atomic_load_explicit(&r->window, memory_order_acquire);
+    uint32_t written = (uint32_t)(state & 0xFFFFFFFFu);
+    if (written >= r->capacityFrames) return noErr;
     const float *srcA = NULL, *srcB = NULL;
     uint32_t strideA = 0u, strideB = 0u, framesA = 0u, framesB = 0u;
     const bool haveA = N60LoopbackFind(inInputData, r->channelA, &srcA, &strideA, &framesA);
@@ -90,12 +97,24 @@ OSStatus N60LoopbackRecorderIOProc(
     if (!haveA || !haveB) atomic_fetch_add_explicit(&r->missingChannelBlocks, 1u, memory_order_relaxed);
     const uint32_t room = r->capacityFrames - written;
     const uint32_t n = frames < room ? frames : room;
-    for (uint32_t f = 0; f < n; ++f) {
-        r->a[written + f] = haveA && haveB ? srcA[(size_t)f * strideA] : 0.0f;
-        r->b[written + f] = haveA && haveB ? srcB[(size_t)f * strideB] : 0.0f;
+    if (haveA && haveB) {
+        for (uint32_t f = 0; f < n; ++f) {
+            r->a[written + f] = srcA[(size_t)f * strideA];
+            r->b[written + f] = srcB[(size_t)f * strideB];
+        }
+    } else {
+        for (uint32_t f = 0; f < n; ++f) {
+            r->a[written + f] = 0.0f;
+            r->b[written + f] = 0.0f;
+        }
     }
     written += n;
-    atomic_store_explicit(&r->written, written, memory_order_release);
-    if (written >= r->capacityFrames) atomic_store_explicit(&r->armed, 0u, memory_order_release);
+    // Publish only into the window this callback started in: a new Arm in between changed the generation, and this block
+    // belongs to the old window (the next callback writes the new one from frame 0).
+    const uint64_t next = (state & ~(uint64_t)0xFFFFFFFFu) | written;
+    if (atomic_compare_exchange_strong_explicit(&r->window, &state, next, memory_order_release, memory_order_relaxed)
+        && written >= r->capacityFrames) {
+        atomic_store_explicit(&r->armed, 0u, memory_order_release);
+    }
     return noErr;
 }

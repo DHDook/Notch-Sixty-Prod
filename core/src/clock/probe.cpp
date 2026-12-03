@@ -1,16 +1,21 @@
 // E37 S4a: the offset probe player (n60/clock.h section 6).
 //
-// Realtime (AGENTS.md section 4). Allocation: create only (nothrow; the signal is copied). Render: no allocation, no lock,
+// The signal is always the offset chirp the core generates (n60_measure_offset_chirp_defaults), never a caller's: the probe
+// bypasses crossovers and limiters, so its band and level are fixed here (Q13).
+//
+// Realtime (AGENTS.md section 4). Allocation: create only (nothrow). Render: no allocation, no lock,
 // no system call. Synchronisation: the control plane writes three atomics (packed targets, a cue counter, a clear
 // counter); render, on the master thread, is the only writer of the playback state and the published counters. Latency:
 // none. Rates: any (the signal is supplied at the master rate). Channels: any target below the block's channel count.
 // Reset: clear (next render).
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <new>
 
 #include "n60/clock.h"
+#include "n60/measure.h"
 #include "n60/nothrow_array.hpp"
 
 struct n60_clock_probe {
@@ -33,18 +38,27 @@ struct n60_clock_probe {
 
 extern "C" {
 
-n60_clock_probe *n60_clock_probe_create(const float *signal, uint32_t frames) {
-    if (signal == nullptr || frames == 0 || frames > N60_CLOCK_PROBE_MAX_FRAMES) return nullptr;
+n60_clock_probe *n60_clock_probe_create(double masterRate) {
+    // Only the offset chirp is ever played (Q13): the band and the level are fixed here, not by the caller.
+    if (!std::isfinite(masterRate) || masterRate < 40000.0 || masterRate > 768000.0) return nullptr;
+    n60_measure_chirp_params params;
+    n60_measure_offset_chirp_defaults(masterRate, &params);
+    uint64_t frames = 0;
+    if (n60_measure_chirp_length(&params, &frames) != N60_MEASURE_OK || frames == 0 || frames > N60_CLOCK_PROBE_MAX_FRAMES)
+        return nullptr;
     auto *p = new (std::nothrow) n60_clock_probe();
     if (p == nullptr) return nullptr;
-    if (!p->signal.allocate(frames)) {
+    uint64_t written = 0;
+    if (!p->signal.allocate(static_cast<size_t>(frames)) ||
+        n60_measure_chirp_generate(&params, p->signal.data(), frames, &written) != N60_MEASURE_OK || written != frames) {
         delete p;
         return nullptr;
     }
-    std::memcpy(p->signal.data(), signal, static_cast<size_t>(frames) * sizeof(float));
-    p->frames = frames;
+    p->frames = static_cast<uint32_t>(frames);
     return p;
 }
+
+uint32_t n60_clock_probe_frames(const n60_clock_probe *p) { return p ? p->frames : 0u; }
 
 void n60_clock_probe_destroy(n60_clock_probe *p) { delete p; }
 

@@ -12,6 +12,7 @@
 
 #include "n60/clock.h"
 #include "n60/measure.h"
+#include "clock/resampler_internal.hpp"
 #include "offset_sim.hpp"
 
 // Allocation counter armed around the realtime calls only.
@@ -60,16 +61,39 @@ constexpr double kPi = 3.14159265358979323846;
 
 void testProbe() {
     CHECK(n60_clock_abi_version() == N60_CLOCK_ABI_VERSION, "clock version");
-    CHECK(n60_clock_probe_create(nullptr, 10) == nullptr, "null signal");
-    float one = 1.0f;
-    CHECK(n60_clock_probe_create(&one, 0) == nullptr, "zero frames");
-    CHECK(n60_clock_probe_create(&one, N60_CLOCK_PROBE_MAX_FRAMES + 1) == nullptr, "too long");
+    // The probe plays only the offset chirp the core generates (Q13): there is no way to hand it a 0 dBFS or full-band
+    // signal, and a rate the chirp does not fit is refused.
+    CHECK(n60_clock_probe_create(0.0) == nullptr, "zero rate");
+    CHECK(n60_clock_probe_create(32000.0) == nullptr, "a rate below the chirp's band");
+    CHECK(n60_clock_probe_create(1.0e6) == nullptr, "a rate above the supported range");
+    CHECK(n60_clock_probe_create(std::nan("")) == nullptr, "NaN rate");
     for (double rate : kRates) {
         const std::vector<float> sig = offsetsim::chirp(rate);
         CHECK(sig.size() == static_cast<size_t>(std::llround(0.05 * rate)), "%.0f: 50 ms probe (%zu frames)", rate, sig.size());
-        n60_clock_probe *p = n60_clock_probe_create(sig.data(), static_cast<uint32_t>(sig.size()));
+        n60_clock_probe *p = n60_clock_probe_create(rate);
         CHECK(p != nullptr, "%.0f: create", rate);
         if (p == nullptr) continue;
+        CHECK(n60_clock_probe_frames(p) == sig.size(), "%.0f: probe length", rate);
+        // Level and band: peak at -30 dBFS (+0.1 dB), and no energy above 18 kHz beyond the fades' leakage.
+        {
+            float peak = 0.0f;
+            for (float v : sig) peak = std::max(peak, std::fabs(v));
+            CHECK(20.0 * std::log10(peak) <= -30.0 + 0.1, "%.0f: probe peak %.2f dBFS", rate, 20.0 * std::log10(peak));
+            // Goertzel power at 1 kHz and at 24 kHz (when below Nyquist) against the in-band power at 8 kHz.
+            auto power = [&](double f) {
+                const double w = 2.0 * kPi * f / rate, cw = 2.0 * std::cos(w);
+                double s1 = 0, s2 = 0;
+                for (float v : sig) {
+                    const double s0 = v + cw * s1 - s2;
+                    s2 = s1;
+                    s1 = s0;
+                }
+                return s1 * s1 + s2 * s2 - cw * s1 * s2;
+            };
+            const double inBand = power(8000.0);
+            CHECK(10.0 * std::log10(power(1000.0) / inBand) < -20.0, "%.0f: below the band", rate);
+            if (rate > 60000.0) CHECK(10.0 * std::log10(power(24000.0) / inBand) < -20.0, "%.0f: above the band", rate);
+        }
         const uint32_t ch = 6, block = 512;
         n60_clock_probe_set_targets(p, 1, 4);
         // A block of "music" on every channel: the probe replaces its two channels while it plays, nothing else.
@@ -310,24 +334,41 @@ void testSimulated() {
         const double e = residualError(c, r);
         CHECK(r.ok && r.status == N60_MEASURE_OK && std::fabs(e) < 1.0, "master %.0f satellite %.0f: residual error %.4f", pr[0], pr[1], e);
     }
-    // Ten restarts with random start phases and leads agree within one sample.
-    {
-        offsetsim::Rng rng(42);
+    // Ten restarts with random start phases and leads agree within a quarter frame (the measurement's spread limit), at
+    // every rate.
+    for (double rate : kRates) {
+        offsetsim::Rng rng(42 + static_cast<uint32_t>(rate));
         double lo = 1e9, hi = -1e9;
         for (uint32_t k = 0; k < 10; ++k) {
             offsetsim::Config c;
-            c.satRate = 44100;
+            c.masterRate = c.satRate = rate;
+            c.repeats = 2;
             c.satStart = 0.001 + 0.02 * rng.uniform();
             c.inputStart = 0.01 * rng.uniform();
             c.masterSafety = 0.002 * rng.uniform();
             c.satSafety = 0.002 * rng.uniform();
             c.seed = 100 + k;
             const offsetsim::Result r = offsetsim::run(c);
-            CHECK(r.ok && r.status == N60_MEASURE_OK, "restart %u: status %d", k, r.status);
+            CHECK(r.ok && r.status == N60_MEASURE_OK, "%.0f restart %u: status %d", rate, k, r.status);
             lo = std::min(lo, r.residualSeconds);
             hi = std::max(hi, r.residualSeconds);
         }
-        CHECK((hi - lo) * 48000 < 1.0, "10 restarts agree within one sample (range %.4f master frames)", (hi - lo) * 48000);
+        CHECK((hi - lo) * rate <= 0.25, "%.0f: 10 restarts agree within 0.25 frames (range %.4f)", rate, (hi - lo) * rate);
+    }
+    // Cold start (E37 S4a review): the satellite's callbacks begin before the master has pushed twice, with a start fill
+    // below two master blocks. The anchored path stays silent until it has an anchor instead of priming at a
+    // phase-dependent place, so the delay matches a normal start.
+    {
+        offsetsim::Config normal;
+        normal.masterBuf = 2048;
+        normal.satBuf = 64;
+        const offsetsim::Result a = offsetsim::run(normal);
+        offsetsim::Config cold = normal;
+        cold.satStart = -0.08;  // the satellite runs 80 ms (almost two master blocks) before the master's first block
+        const offsetsim::Result b = offsetsim::run(cold);
+        CHECK(a.ok && b.ok && a.status == N60_MEASURE_OK && b.status == N60_MEASURE_OK &&
+                  std::fabs(a.residualSeconds - b.residualSeconds) * 48000 <= 0.25,
+              "cold start keeps the delay (%.4f frames)", (a.residualSeconds - b.residualSeconds) * 48000);
     }
     // A re-lock inside one run (unplug and replug, wake) returns to the same delay.
     {
@@ -374,6 +415,64 @@ void testSimulated() {
     }
 }
 
+// Anchored mode in the resampler: no anchor this pull (a cold start, or a read that met the master mid-update) means
+// silence, not a v3 prime; the bounded fallback allows the v3 prime.
+void testAnchoredModeWaitsForAnAnchor() {
+    n60_clock_resampler_config rc;
+    n60_clock_resampler_config_default(&rc, 48000, 48000, 1);
+    n60_clock_resampler *r = n60_clock_resampler_create(&rc);
+    CHECK(r != nullptr, "resampler");
+    if (r == nullptr) return;
+    n60::clockinternal::resamplerSetAnchoredMode(r, true);
+    std::vector<float> in(4096, 0.5f), out(256, 1.0f);
+    n60_clock_resampler_push(r, in.data(), 4096);
+    n60::clockinternal::resamplerSetAnchor(r, std::nan(""));
+    n60_clock_resampler_pull(r, out.data(), 256, nullptr);
+    long nonzero = 0;
+    for (float v : out) nonzero += v != 0.0f;
+    CHECK(!n60::clockinternal::resamplerPrimed(r) && nonzero == 0, "no anchor: silent and unprimed (%ld)", nonzero);
+    n60::clockinternal::resamplerSetAnchor(r, 4096.0 - 1500.25);
+    n60_clock_resampler_pull(r, out.data(), 256, nullptr);
+    CHECK(n60::clockinternal::resamplerPrimed(r), "a finite anchor primes");
+    CHECK(std::fabs(n60::clockinternal::resamplerReadPosition(r) - (4096.0 - 1500.25 + 256.0)) < 1e-9,
+          "the head starts at the anchor (%.4f)", n60::clockinternal::resamplerReadPosition(r));
+    n60_clock_resampler_restart(r);
+    n60_clock_resampler_push(r, in.data(), 2048);
+    n60::clockinternal::resamplerSetAnchor(r, std::nan(""), true);
+    n60_clock_resampler_pull(r, out.data(), 256, nullptr);
+    CHECK(n60::clockinternal::resamplerPrimed(r), "the bounded fallback allows the v3 prime");
+    n60_clock_resampler_destroy(r);
+
+    // A satellite whose devices never deliver host times falls back after the bounded run and still plays.
+    n60_satellite_config sc{};
+    sc.structSize = sizeof sc;
+    sc.channels = 1;
+    sc.masterRate = sc.satelliteRate = 48000;
+    sc.masterBufferFrames = sc.satelliteBufferFrames = 256;
+    sc.flags = N60_CLOCK_SATELLITE_ANCHORED;
+    n60_satellite *s = n60_satellite_create(&sc);
+    CHECK(s != nullptr, "anchored satellite");
+    if (s == nullptr) return;
+    n60_satellite_status st;
+    std::vector<float> blk(256, 0.25f);
+    bool primedEarly = false;
+    for (int k = 0; k < 400; ++k) {
+        n60_satellite_push(s, blk.data(), 256, 0.0);
+        n60_satellite_render(s, out.data(), 256, 0.0);
+        n60_satellite_status_get(s, &st);
+        if (k < 200 && st.primed) primedEarly = true;
+    }
+    CHECK(!primedEarly && st.primed == 1, "no host time: silent for the bounded run, then the v3 prime (primed %u)", st.primed);
+    n60_satellite_destroy(s);
+
+    // Leads too large for the ring limit are clamped: the satellite is still created.
+    sc.anchorLeadFrames = 900000;
+    sc.anchorHistoryFrames = 900000;
+    s = n60_satellite_create(&sc);
+    CHECK(s != nullptr, "huge leads are clamped, not refused");
+    n60_satellite_destroy(s);
+}
+
 // Anchored push and render allocate nothing.
 void testAnchoredAlloc() {
     n60_satellite_config sc{};
@@ -406,6 +505,7 @@ int main() {
     testProbe();
     testEstimate();
     testAnchoredAlloc();
+    testAnchoredModeWaitsForAnAnchor();
     testSimulated();
     if (failures == 0) std::printf("clock offset: all passed\n");
     return failures == 0 ? 0 : 1;

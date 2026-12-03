@@ -106,8 +106,7 @@ inline Result run(const Config &c) {
     sc.anchorLeadFrames = static_cast<uint32_t>(std::ceil(leadS * c.masterRate));
     sc.anchorHistoryFrames = static_cast<uint32_t>(std::ceil(leadM * c.masterRate));
     n60_satellite *sat = n60_satellite_create(&sc);
-    const std::vector<float> probeSignal = chirp(c.masterRate);
-    n60_clock_probe *probe = n60_clock_probe_create(probeSignal.data(), static_cast<uint32_t>(probeSignal.size()));
+    n60_clock_probe *probe = n60_clock_probe_create(c.masterRate);
     if (sat == nullptr || probe == nullptr) {
         n60_satellite_destroy(sat);
         n60_clock_probe_destroy(probe);

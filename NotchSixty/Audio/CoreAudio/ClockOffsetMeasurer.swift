@@ -226,6 +226,7 @@ final class CoreAudioLoopbackRecorder: ClockOffsetLoopbackRecording {
     }
 
     func capture(seconds: Double, during action: () -> Void) async throws -> (a: [Float], b: [Float]) {
+        let missingBefore = N60LoopbackRecorderMissingChannelBlocks(recorder)
         guard procID != nil, N60LoopbackRecorderArm(recorder) else { throw ClockOffsetMeasurementError.recorder("busy") }
         // Wait until the callback is writing, so the probe lands inside the window.
         let deadline = Date().addingTimeInterval(1.0 + seconds * 4)
@@ -243,6 +244,10 @@ final class CoreAudioLoopbackRecorder: ClockOffsetLoopbackRecording {
                 throw ClockOffsetMeasurementError.recorder("the input stopped")
             }
             try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        // A block without both channels was recorded as silence: say so instead of a misleading "no signal on the cable".
+        guard N60LoopbackRecorderMissingChannelBlocks(recorder) == missingBefore else {
+            throw ClockOffsetMeasurementError.recorder("the input channel layout changed")
         }
         let n = Int(N60LoopbackRecorderWritten(recorder))
         let a = Array(UnsafeBufferPointer(start: recorder.pointee.a, count: n))

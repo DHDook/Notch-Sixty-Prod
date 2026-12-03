@@ -92,7 +92,9 @@ struct n60_clock_resampler {
     int64_t posB = 0;
     bool primed = false, recentrePending = false, bypassPending = false;
     int64_t oldestPending = -1;
-    double anchor = std::numeric_limits<double>::quiet_NaN();  // E37 S4a: consumer-owned prime position (NaN: the v3 prime)
+    double anchor = std::numeric_limits<double>::quiet_NaN();  // E37 S4a: consumer-owned prime position (NaN: none this pull)
+    bool anchoredMode = false;                                 // set at create by the satellite; never changes after
+    bool anchorFallback = false;                               // anchored mode: the v3 prime is allowed this pull
     std::atomic<bool> recentreRequest{false}, restartRequest{false};
 };
 
@@ -443,6 +445,9 @@ uint32_t n60_clock_resampler_pull(n60_clock_resampler *r, float *out, uint32_t f
                     prime = true;
                     start = p;
                 }
+            } else if (r->anchoredMode && !r->anchorFallback) {
+                // Anchored mode with no anchor this pull (cold start, or a read that met the master mid-update): stay
+                // silent rather than prime at a phase-dependent place.
             } else if (!r->recentrePending && w >= consumed + r->target) {
                 prime = true;
                 start = static_cast<double>(w - r->target);
@@ -558,8 +563,14 @@ namespace n60::clockinternal {
 
 uint64_t resamplerWriteIndex(const n60_clock_resampler *r) { return r ? r->write.load(std::memory_order_relaxed) : 0u; }
 
-void resamplerSetAnchor(n60_clock_resampler *r, double lanePosition) {
-    if (r != nullptr) r->anchor = lanePosition;
+void resamplerSetAnchoredMode(n60_clock_resampler *r, bool anchored) {
+    if (r != nullptr) r->anchoredMode = anchored;
+}
+
+void resamplerSetAnchor(n60_clock_resampler *r, double lanePosition, bool allowFallback) {
+    if (r == nullptr) return;
+    r->anchor = lanePosition;
+    r->anchorFallback = allowFallback;
 }
 
 bool resamplerPrimed(const n60_clock_resampler *r) { return r != nullptr && r->primed; }

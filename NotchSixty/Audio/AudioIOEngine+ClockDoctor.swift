@@ -76,8 +76,11 @@ extension AudioIOEngine {
     ) async throws -> DeviceOffsetRecord {
         guard FeatureFlags().isEnabled(.clockSync), let session = nChannelTransportSession,
               let output = session.satelliteOutput else { throw ClockOffsetMeasurementError.noProbe }
-        try setup.checkCables(
-            usedOutputs: Set(speakerRoutingConfiguration?.outputEndpoints ?? []), amplifierOffConfirmed: amplifierOffConfirmed)
+        // Q13 against the live path (not the stored routing, which is nil for a profile-only session).
+        let driven = session.routePlan.drivenPhysicalChannels
+        try setup.checkCables(amplifierOffConfirmed: amplifierOffConfirmed) { cable in
+            output.probeChannel(deviceUID: cable.deviceUID, channel: cable.channel).map { driven.contains($0) }
+        }
         let snapshot = output.latencySnapshot()
         guard let master = snapshot.master, let satellite = snapshot.satellites.first(where: { $0.uid == satelliteUID }),
               satellite.followerState == N60_CLOCK_STATE_LOCKED || satellite.followerState == N60_CLOCK_STATE_BYPASS,

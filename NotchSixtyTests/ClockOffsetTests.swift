@@ -159,22 +159,100 @@ final class ClockOffsetTests: XCTestCase {
     // MARK: Q13 cable rule
 
     func testCableRule() throws {
-        let used: Set = [PhysicalOutputEndpoint(deviceUID: "a", channelIndex: 0), PhysicalOutputEndpoint(deviceUID: "b", channelIndex: 1)]
+        // Flattened channels as the satellite controller maps them: device "a" at 0..7, "b" at 8..15.
+        func flat(_ o: DeviceOffsetLoopbackSetup.Output) -> UInt32? {
+            guard o.channel < 8 else { return nil }
+            return o.deviceUID == "a" ? o.channel : o.deviceUID == "b" ? 8 + o.channel : nil
+        }
+        let driven: Set<UInt32> = [0, 9]  // "a" out 1 and "b" out 2 carry speakers
+        let isDriven: (DeviceOffsetLoopbackSetup.Output) -> Bool? = { flat($0).map { driven.contains($0) } }
         let spare = DeviceOffsetLoopbackSetup(
             inputDeviceUID: "i", inputChannelA: 0, inputChannelB: 1,
             outputs: [.init(deviceUID: "a", channel: 7, isSpare: true), .init(deviceUID: "b", channel: 3, isSpare: true)])
-        XCTAssertNoThrow(try spare.checkCables(usedOutputs: used, amplifierOffConfirmed: false))
+        XCTAssertNoThrow(try spare.checkCables(amplifierOffConfirmed: false, isDriven: isDriven))
         var wrongSpare = spare
         wrongSpare.outputs[1].channel = 1
-        XCTAssertThrowsError(try wrongSpare.checkCables(usedOutputs: used, amplifierOffConfirmed: true)) {
+        XCTAssertThrowsError(try wrongSpare.checkCables(amplifierOffConfirmed: true, isDriven: isDriven)) {
             XCTAssertEqual($0 as? DeviceOffsetLoopbackSetup.CableRefusal, .spareChannelInUse(deviceUID: "b", channel: 1))
         }
         var borrowed = spare
         borrowed.outputs[0] = .init(deviceUID: "a", channel: 0, isSpare: false)
-        XCTAssertThrowsError(try borrowed.checkCables(usedOutputs: used, amplifierOffConfirmed: false)) {
+        XCTAssertThrowsError(try borrowed.checkCables(amplifierOffConfirmed: false, isDriven: isDriven)) {
             XCTAssertEqual($0 as? DeviceOffsetLoopbackSetup.CableRefusal, .borrowedChannelNeedsConfirmation(deviceUID: "a", channel: 0))
         }
-        XCTAssertNoThrow(try borrowed.checkCables(usedOutputs: used, amplifierOffConfirmed: true))
+        XCTAssertNoThrow(try borrowed.checkCables(amplifierOffConfirmed: true, isDriven: isDriven))
+        var outside = spare
+        outside.outputs[0] = .init(deviceUID: "c", channel: 0, isSpare: true)
+        XCTAssertThrowsError(try outside.checkCables(amplifierOffConfirmed: true, isDriven: isDriven)) {
+            XCTAssertEqual($0 as? DeviceOffsetLoopbackSetup.CableRefusal, .channelUnavailable(deviceUID: "c", channel: 0))
+        }
+    }
+
+    /// Review finding: a session with no speaker routing (an output device profile) still drives its program channels, so
+    /// a "spare" cable on one of them is refused; the used set comes from the live plan, not the stored routing.
+    func testDrivenChannelsComeFromTheLivePlanWithoutRouting() throws {
+        let plan = LiveNChannelOutputRoutePlan(
+            programLayout: .stereo, orderedDeviceUIDs: ["a", "b"], referenceDeviceUID: "a", physicalChannelCount: 8,
+            programPhysicalChannels: [0, 1], subwooferPhysicalChannels: [5], subwooferCount: 1,
+            bassManagementEnabled: true, speakerCalibrations: [:], subwooferCalibrations: [nil])
+        XCTAssertFalse(plan.isRouted)
+        XCTAssertEqual(plan.drivenPhysicalChannels, [0, 1, 5])
+        let setup = DeviceOffsetLoopbackSetup(
+            inputDeviceUID: "i", inputChannelA: 0, inputChannelB: 1,
+            outputs: [.init(deviceUID: "a", channel: 1, isSpare: true), .init(deviceUID: "b", channel: 3, isSpare: true)])
+        // "a" holds flattened 0..3 and "b" 4..7, so "b" out 2 is the subwoofer at 5 and "b" out 4 is 7.
+        let driven = plan.drivenPhysicalChannels
+        let isDriven: (DeviceOffsetLoopbackSetup.Output) -> Bool? = {
+            driven.contains(($0.deviceUID == "a" ? 0 : 4) + $0.channel)
+        }
+        XCTAssertThrowsError(try setup.checkCables(amplifierOffConfirmed: false, isDriven: isDriven)) {
+            XCTAssertEqual($0 as? DeviceOffsetLoopbackSetup.CableRefusal, .spareChannelInUse(deviceUID: "a", channel: 1))
+        }
+        var free = setup
+        free.outputs[0].channel = 3
+        XCTAssertNoThrow(try free.checkCables(amplifierOffConfirmed: false, isDriven: isDriven))
+        free.outputs[1].channel = 1
+        XCTAssertThrowsError(try free.checkCables(amplifierOffConfirmed: false, isDriven: isDriven)) {
+            XCTAssertEqual($0 as? DeviceOffsetLoopbackSetup.CableRefusal, .spareChannelInUse(deviceUID: "b", channel: 1))
+        }
+    }
+
+    // MARK: Loopback recorder IOProc
+
+    func testRecorderWindowAndChannelLayoutCounter() throws {
+        let recorder = try XCTUnwrap(N60LoopbackRecorderCreate(1_000, 1, 2))
+        defer { N60LoopbackRecorderDestroy(recorder) }
+        XCTAssertNil(N60LoopbackRecorderCreate(100, 1, 1), "two different channels")
+        func deliver(frames: Int, channels: UInt32) {
+            var samples = [Float](repeating: 0, count: frames * Int(channels))
+            for f in 0..<frames { for c in 0..<Int(channels) { samples[f * Int(channels) + c] = Float(c) + Float(f) * 1e-3 } }
+            samples.withUnsafeMutableBufferPointer { buffer in
+                var list = AudioBufferList(
+                    mNumberBuffers: 1,
+                    mBuffers: AudioBuffer(mNumberChannels: channels, mDataByteSize: UInt32(buffer.count * 4),
+                                          mData: UnsafeMutableRawPointer(buffer.baseAddress)))
+                var out = AudioBufferList()
+                var ts = AudioTimeStamp()
+                _ = N60LoopbackRecorderIOProc(0, &ts, &list, &ts, &out, &ts, UnsafeMutableRawPointer(recorder))
+            }
+        }
+        deliver(frames: 256, channels: 4)
+        XCTAssertEqual(N60LoopbackRecorderWritten(recorder), 0, "nothing recorded while disarmed")
+        XCTAssertTrue(N60LoopbackRecorderArm(recorder))
+        XCTAssertFalse(N60LoopbackRecorderArm(recorder), "busy while a window runs")
+        for _ in 0..<4 { deliver(frames: 256, channels: 4) }
+        XCTAssertEqual(N60LoopbackRecorderWritten(recorder), 1_000)
+        XCTAssertEqual(N60LoopbackRecorderArmed(recorder), 0, "a full window disarms itself")
+        XCTAssertEqual(recorder.pointee.a![3], 1 + 3e-3, accuracy: 1e-5)
+        XCTAssertEqual(recorder.pointee.b![3], 2 + 3e-3, accuracy: 1e-5)
+        // The input loses channel 2: those frames are silence and the counter says why.
+        let missing = N60LoopbackRecorderMissingChannelBlocks(recorder)
+        XCTAssertTrue(N60LoopbackRecorderArm(recorder))
+        XCTAssertEqual(N60LoopbackRecorderWritten(recorder), 0, "a new window starts at frame 0")
+        deliver(frames: 256, channels: 2)
+        XCTAssertEqual(N60LoopbackRecorderMissingChannelBlocks(recorder), missing + 1)
+        XCTAssertEqual(recorder.pointee.a![10], 0)
+        N60LoopbackRecorderDisarm(recorder)
     }
 
     // MARK: Measurer flow

@@ -365,6 +365,7 @@ final class SatelliteOutputController {
         let satLead = satTiming?.leadSeconds ?? Double(satBuffer) / max(device.nominalSampleRate, 1)
         let masterLead = masterTiming?.leadSeconds ?? Double(masterBufferFrames) / max(masterRate, 1)
         cfg.flags = N60_CLOCK_SATELLITE_ANCHORED
+        // The core clamps lead plus history to the ring limit, so a large lead never stops the satellite being created.
         cfg.anchorLeadFrames = UInt32(min((satLead * masterRate).rounded(.up), 262_144))
         cfg.anchorHistoryFrames = UInt32(min((masterLead * masterRate).rounded(.up), 262_144))
         guard satBuffer <= slot.pointee.maxFrames, let sat = n60_satellite_create(&cfg) else {
@@ -455,10 +456,8 @@ final class SatelliteOutputController {
 
     private func attachProbeLocked() {
         guard probe == nil else { return }
-        let signal = ClockOffsetProbeSignal.samples(rate: masterRate)
-        guard !signal.isEmpty,
-              let created = signal.withUnsafeBufferPointer({ n60_clock_probe_create($0.baseAddress!, UInt32($0.count)) })
-        else { return }
+        // The core generates the offset chirp itself (fixed band and level, Q13).
+        guard let created = n60_clock_probe_create(masterRate) else { return }
         n60_clock_probe_set_targets(created, N60_CLOCK_PROBE_NONE, N60_CLOCK_PROBE_NONE)
         if N60SatelliteTeeSetProbe(tee, created) {
             probe = created

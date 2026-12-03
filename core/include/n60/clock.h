@@ -298,10 +298,15 @@ double n60_satellite_latency_frames(const n60_satellite *s);
  * from the first frame of a block, once per cue; every other channel is untouched. Used by the offset measurement: the
  * same frame leaves on one master channel and one satellite channel, and a loopback recorder times the two arrivals.
  *
- * Realtime. Allocation: create only (the signal is copied). Render is allocation-free and lock-free; the control plane
+ * The signal is fixed: the core generates the offset chirp itself (n60_measure_offset_chirp_defaults: 2 to 18 kHz, 50 ms,
+ * -30 dBFS peak, 5 ms fades) at the master rate. The probe bypasses the graph, its crossovers and its limiters, so no
+ * caller can hand it anything louder or wider-band (Q13: a borrowed speaker channel gets milliwatts, never a full-band or
+ * full-scale signal).
+ *
+ * Realtime. Allocation: create only. Render is allocation-free and lock-free; the control plane
  * reaches it through atomics (targets, a cue counter and a clear counter). A cue that arrives while a playback runs waits
- * for its end and the next block start. Latency: none (it adds nothing to the path). Rates: any (the caller generates the
- * signal at the master rate). Channels: target indices below the block's channel count; others are ignored. Reset: clear. */
+ * for its end and the next block start. Latency: none (it adds nothing to the path). Rates: 40 to 768 kHz (the
+ * chirp's 18 kHz top needs at least 40 kHz). Channels: target indices below the block's channel count; others are ignored. Reset: clear. */
 #define N60_CLOCK_PROBE_NONE 0xFFFFFFFFu
 #define N60_CLOCK_PROBE_MAX_FRAMES (1u << 18)
 
@@ -314,8 +319,10 @@ typedef struct n60_clock_probe_status {
     uint32_t reserved;
 } n60_clock_probe_status;
 
-/* Control plane. Copies `frames` samples (1 to N60_CLOCK_PROBE_MAX_FRAMES). Null on invalid input or failure. */
-n60_clock_probe *n60_clock_probe_create(const float *signal, uint32_t frames);
+/* Control plane. Generates the offset chirp at `masterRate`. Null for a rate outside 40 to 768 kHz or on failure. */
+n60_clock_probe *n60_clock_probe_create(double masterRate);
+/* Any thread. The probe's length in frames (the chirp at its rate). */
+uint32_t n60_clock_probe_frames(const n60_clock_probe *p);
 void n60_clock_probe_destroy(n60_clock_probe *p);
 /* Any thread. The two flattened channels the next playback writes (N60_CLOCK_PROBE_NONE for none); read when a playback
  * starts, so a change never splits one. */
