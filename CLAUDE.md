@@ -86,6 +86,9 @@ minimum OS, removing a user-visible feature, or enabling any live ANC or MIMO tr
   the session shows, slice-builder and realtime-reviewer use Sonnet, and the other helpers use
   Haiku. The project model is Sonnet; switch with `/model opus` only for a
   one-off hard question.
+- Speed-mode trial (owner, 3 Dec 2026): while `ci/speed_mode.sh` prints `on`, slice-builder
+  runs on Opus for engine and `core/` slices and realtime-reviewer runs on Opus, and PRs aim
+  for about 1,500–3,000 lines (see slice-builder step 3). After the trial, the rules above apply.
 - Delegate: slice work to `slice-builder`; searching to `code-scout`; builds and tests to
   `build-test-runner`; plan updates to `plan-tracker`; PR text to `pr-writer`; engine reviews to
   `realtime-reviewer`. Any other subagent defaults to Haiku. Do not do these jobs in the main
