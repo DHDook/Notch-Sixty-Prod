@@ -85,6 +85,9 @@ uint32_t dspFirHistoryFrames(const SnapHeader *h) N60_RT_NONBLOCKING;
 // Profile of the first DENOISER stage of `h` to / from a plain value; false when `h` has no such stage.
 bool dspDenoiserExport(SnapHeader *h, n60_denoiser_state *out) N60_RT_NONBLOCKING;
 bool dspDenoiserImport(SnapHeader *h, const n60_denoiser_state *in) N60_RT_NONBLOCKING;
+// E23 S7a: the same for one given DENOISER stage (false for any other kind). A shed stage's restore holds its profile with these.
+bool dspDenoiserExportStage(SnapHeader *h, const StageRec &r, n60_denoiser_state *out) N60_RT_NONBLOCKING;
+bool dspDenoiserImportStage(SnapHeader *h, const StageRec &r, const n60_denoiser_state *in) N60_RT_NONBLOCKING;
 // Applies the kernel's "denoiser off" bookkeeping (quality change, profile command) to a parked state.
 void denoiserParkedApplyView(n60_denoiser_state *st, uint32_t fftSize, uint32_t revision, uint32_t command) N60_RT_NONBLOCKING;
 // Clears a state to the fresh profile of that FFT size, remembering `lastRevision`.

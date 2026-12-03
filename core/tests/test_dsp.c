@@ -561,8 +561,10 @@ static void testValidation(void) {
     st[0] = stageMask(N60_STAGE_GAIN, 1, 0x3, &gain, 1);
     CHECK(tryBuild(48000, 2, st, 1) == N60_STATUS_BAD_ARGUMENT, "lane mask on a basic stage rejected");
     st[0] = stage(N60_STAGE_COMPRESSOR, 1, N60_LANE_ALL, comp, 10);
-    st[0].reserved = 1;
-    CHECK(tryBuild(48000, 2, st, 1) == N60_STATUS_BAD_ARGUMENT, "reserved field rejected");
+    st[0].flags = N60_STAGE_FLAG_SHED; /* ABI v54: the field is the stage flags; the compressor is not sheddable */
+    CHECK(tryBuild(48000, 2, st, 1) == N60_STATUS_BAD_ARGUMENT, "shed flag on a kind that is not sheddable rejected");
+    st[0].flags = 2;
+    CHECK(tryBuild(48000, 2, st, 1) == N60_STATUS_BAD_ARGUMENT, "unknown stage flag rejected");
     /* Order: PEQ, dynamic EQ, compressor, expander is fine; compressor before PEQ is not. */
     float exp6[6] = {-50, 2, -20, 1, 100, 0};
     st[0] = stage(N60_STAGE_PEQ, 1, N60_LANE_ALL, peq, 4);

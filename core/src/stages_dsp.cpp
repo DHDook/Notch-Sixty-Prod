@@ -2305,8 +2305,12 @@ bool dspDenoiserCarry(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING {
 
 bool dspDenoiserExport(SnapHeader *h, n60_denoiser_state *out) N60_RT_NONBLOCKING {
     StageRec *r = firstDenoiser(h);
-    if (r == nullptr) return false;
-    DnView V = dnView(sharedState(h, *r));
+    return r != nullptr && dspDenoiserExportStage(h, *r, out);
+}
+
+bool dspDenoiserExportStage(SnapHeader *h, const StageRec &r, n60_denoiser_state *out) N60_RT_NONBLOCKING {
+    if (r.kind != N60_STAGE_DENOISER) return false;
+    DnView V = dnView(sharedState(h, r));
     const DnShared &S = *V.s;
     out->fftSize = S.n;
     out->flags = (S.profileReady ? kDnReady : 0u) | (S.captured ? kDnCaptured : 0u) |
@@ -2326,8 +2330,12 @@ bool dspDenoiserExport(SnapHeader *h, n60_denoiser_state *out) N60_RT_NONBLOCKIN
 
 bool dspDenoiserImport(SnapHeader *h, const n60_denoiser_state *in) N60_RT_NONBLOCKING {
     StageRec *r = firstDenoiser(h);
-    if (r == nullptr) return false;
-    DnView V = dnView(sharedState(h, *r));
+    return r != nullptr && dspDenoiserImportStage(h, *r, in);
+}
+
+bool dspDenoiserImportStage(SnapHeader *h, const StageRec &r, const n60_denoiser_state *in) N60_RT_NONBLOCKING {
+    if (r.kind != N60_STAGE_DENOISER) return false;
+    DnView V = dnView(sharedState(h, r));
     DnShared &S = *V.s;
     if (in->fftSize != S.n) {  // nothing usable for this stage: a fresh profile, as the kernel has after a reset
         dnClearProfile(S, 0);

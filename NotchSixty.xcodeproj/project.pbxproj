@@ -64,6 +64,7 @@
 
 		E6C000000000000000000030 /* graph.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E6C000000000000000000010 /* graph.cpp */; };
 		E23C00000000000000000039 /* idle.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E23C00000000000000000019 /* idle.cpp */; };
+		E23C0000000000000000003A /* shed.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E23C0000000000000000001A /* shed.cpp */; };
 		E6C000000000000000000031 /* snapshot.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E6C000000000000000000011 /* snapshot.cpp */; };
 		E21A3000000000000000A001 /* fft_vdsp.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A3000000000000000A002 /* fft_vdsp.cpp */; };
 		E6C000000000000000000032 /* fft.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E6C000000000000000000012 /* fft.cpp */; };
@@ -219,6 +220,7 @@
 
 		E6C000000000000000000010 /* graph.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = graph.cpp; sourceTree = "<group>"; };
 		E23C00000000000000000019 /* idle.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = idle.cpp; sourceTree = "<group>"; };
+		E23C0000000000000000001A /* shed.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = shed.cpp; sourceTree = "<group>"; };
 		E6C000000000000000000011 /* snapshot.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = snapshot.cpp; sourceTree = "<group>"; };
 		E21A3000000000000000A002 /* fft_vdsp.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../platform/apple/fft_vdsp.cpp; sourceTree = "<group>"; };
 		E21A3000000000000000A003 /* fft_backend.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = fft_backend.hpp; sourceTree = "<group>"; };
@@ -363,6 +365,7 @@
 			children = (
 				E6C000000000000000000010 /* graph.cpp */,
 				E23C00000000000000000019 /* idle.cpp */,
+				E23C0000000000000000001A /* shed.cpp */,
 				E6C000000000000000000011 /* snapshot.cpp */,
 				E6C000000000000000000012 /* fft.cpp */,
 				E21A3000000000000000A002 /* fft_vdsp.cpp */,
@@ -610,6 +613,7 @@
 			files = (
 				E6C000000000000000000030 /* graph.cpp in Sources */,
 				E23C00000000000000000039 /* idle.cpp in Sources */,
+				E23C0000000000000000003A /* shed.cpp in Sources */,
 				E6C000000000000000000031 /* snapshot.cpp in Sources */,
 				E6C000000000000000000032 /* fft.cpp in Sources */,
 				E21A3000000000000000A001 /* fft_vdsp.cpp in Sources */,

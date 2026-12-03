@@ -43,6 +43,7 @@ struct StageRec {
     uint32_t carrySrc;   // ABI v20 (E9 S2): 1 + index of the stage in the outgoing snapshot a lazy FIR carry copies from (0 = none)
     uint32_t tailFrames; // ABI v53 (E23 S5a): frames after exact-zero input until the stage output is below 2^-24 (idle.hpp)
     uint32_t tailDirty;  // E23 S5c: a live parameter changed since tailFrames was derived (idleRefreshTails recomputes only these)
+    uint32_t shedOff;    // ABI v54 (E23 S7a): arena offset of the stage's ShedState (shed.hpp); 0 = the kind is not sheddable
 };
 
 // ABI v13. The host callback of the EXTERNAL stage, owned by the graph handle (snapshots hold a pointer to it).
@@ -81,6 +82,7 @@ struct SnapHeader {
     uint64_t *rtBudget;     // E9 S2: bytes of bulk clearing / copying left in this callback (the graph's; null = unlimited)
     uint32_t idleTailFrames; // ABI v53: graph tail (idle.hpp); recomputed on the realtime thread when a record is applied
     float idleEntryPeak;     // ABI v53: output peak at or below which the graph may idle (2^-24, or the dither step)
+    uint32_t shedScratchOff; // ABI v54 (E23 S7a): one block of input per lane for a shed stage in transition (shed.hpp); 0 = none
     const conv::TailHost *tailHost;  // E20 S6b: realtime thread only; set by runSnapshot while workers are on, else null
 };
 

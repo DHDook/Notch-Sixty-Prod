@@ -11,6 +11,7 @@
 #include "stages_matrix.hpp"
 #include "stages_mimo.hpp"
 #include "stages_multiband.hpp"
+#include "shed.hpp"
 
 namespace n60 {
 namespace {
@@ -358,7 +359,9 @@ IdleClass idleClassOf(uint32_t kind) N60_RT_NONBLOCKING {
     }
 }
 
-uint32_t idleStageTail(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING {
+namespace {
+
+uint32_t plainStageTail(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING {
     const float *p = paramsOf(h, r);
     switch (r.kind) {
         case N60_STAGE_FIR: return r.paramCount + dspLatency(h, r) + 2 * N60_FIR_PARTITION_FRAMES;  // taps + latency + partition
@@ -397,6 +400,13 @@ uint32_t idleStageTail(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKIN
         case N60_STAGE_BINAURAL: return matrixIdleTail(h, r);
         default: return 0;  // memoryless (gain, M/S, mute, dither, sanitise, delta subtract) and the keep-running and blocker classes
     }
+}
+
+}  // namespace
+
+// E23 S7a: a shed stage's tail is its ring; one in transition adds its ring and fade to its own tail (shed.hpp).
+uint32_t idleStageTail(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING {
+    return shedIdleTail(h, r, plainStageTail(h, r));
 }
 
 namespace {
