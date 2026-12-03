@@ -12,7 +12,7 @@ import Foundation
 
 /// What can be heard as A or B.
 struct ComparisonCandidate: Identifiable, Equatable, Sendable {
-    enum Kind: Equatable, Sendable { case current, processingOff, preset(UUID), everythingOff, system(UUID) }
+    enum Kind: Equatable, Sendable { case current, processingOff, preset(UUID), everythingOff, system(UUID), rackOn, rackBypassed }
 
     var kind: Kind
     var name: String
@@ -26,9 +26,11 @@ struct ComparisonCandidate: Identifiable, Equatable, Sendable {
     var isSystemSide: Bool {
         switch kind {
         case .everythingOff, .system: return true
-        case .current, .processingOff, .preset: return false
+        case .current, .processingOff, .preset, .rackOn, .rackBypassed: return false
         }
     }
+
+    var isRackSide: Bool { kind == .rackOn || kind == .rackBypassed }
 
     var id: String {
         switch kind {
@@ -37,6 +39,8 @@ struct ComparisonCandidate: Identifiable, Equatable, Sendable {
         case .preset(let id): return id.uuidString
         case .everythingOff: return ComparisonCandidates.everythingOffID
         case .system(let id): return "system-\(id.uuidString)"
+        case .rackOn: return ComparisonCandidates.rackOnID
+        case .rackBypassed: return ComparisonCandidates.rackBypassedID
         }
     }
 }

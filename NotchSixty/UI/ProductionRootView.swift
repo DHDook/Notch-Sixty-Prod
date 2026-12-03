@@ -644,7 +644,8 @@ struct ProductionRootView: View {
                 profiles: product.profiles
             )
         case .blindListening:
-            ProductionBlindListeningWorkspace(engine: engine, profiles: product.profiles)
+            ProductionBlindListeningWorkspace(
+                engine: engine, profiles: product.profiles, rack: ProductRackComparing(product: product))
         case .acousticResearch:
             ProductionOptionalAudioResearchWorkspace(engine: engine)
         case .hardwareAcceptance:

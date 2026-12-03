@@ -1311,6 +1311,14 @@ struct ProductionPluginWorkspace: View {
                     .controlSize(.small)
                     .disabled(mutationInFlight)
                     .help("Bypass every plug-in. The rack keeps its delay, so level and timing do not jump.")
+                    if FeatureFlags().isEnabled(.blindListening) {
+                        Button("Compare blind…") {
+                            BlindListeningRequest.shared.requestRack()
+                        }
+                        .controlSize(.small)
+                        .disabled(mutationInFlight || AudioUnitRackBypass.isBypassed(host.rackConfiguration))
+                        .help("Listen to your own music with the rack on and bypassed, without knowing which is which. Playback must be running.")
+                    }
                 }
 
                 Text(
