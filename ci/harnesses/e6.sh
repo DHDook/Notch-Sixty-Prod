@@ -234,7 +234,7 @@ if selected e6_core_graph; then
         done
         if [ "$simd_scalar_ok" = 1 ] \
             && clang++ -std=c++20 -O2 -DN60_SIMD=0 -Icore/include -Icore/src core/tests/test_simd_parity.cpp \
-                "${simd_scalar_objs[@]}" -o "$OUT/e20_simd_parity_scalar" \
+                "${simd_scalar_objs[@]}" "${PROGRAM_OBJS[@]}" -o "$OUT/e20_simd_parity_scalar" \
             && run_timed "$OUT/e20_simd_parity_scalar" check \
             && run_timed "$OUT/e20_simd_parity" dump > "$OUT/e20_simd_dump_vector.txt" \
             && run_timed "$OUT/e20_simd_parity_scalar" dump > "$OUT/e20_simd_dump_scalar.txt" \
@@ -244,7 +244,7 @@ if selected e6_core_graph; then
             "${CORE_OBJS[@]}" -o "$OUT/e20_fft_conv" && run_timed "$OUT/e20_fft_conv" check; then :; else failed+=(e20_fft_conv); fi
         if [ "$simd_scalar_ok" = 1 ] \
             && clang++ -std=c++20 -O2 -DN60_SIMD=0 -Icore/include -Icore/src core/tests/test_fft_conv.cpp \
-                "${simd_scalar_objs[@]}" -o "$OUT/e20_fft_conv_scalar" \
+                "${simd_scalar_objs[@]}" "${PROGRAM_OBJS[@]}" -o "$OUT/e20_fft_conv_scalar" \
             && run_timed "$OUT/e20_fft_conv" dump > "$OUT/e20_fft_dump_vector.txt" \
             && run_timed "$OUT/e20_fft_conv_scalar" dump > "$OUT/e20_fft_dump_scalar.txt" \
             && cmp "$OUT/e20_fft_dump_vector.txt" "$OUT/e20_fft_dump_scalar.txt"; then :; else failed+=(e20_fft_scalar_parity); fi
