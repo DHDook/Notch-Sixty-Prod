@@ -583,8 +583,8 @@ Plan: `docs/epics/E17.md` (approved; S1 export core and S2 WAV set, Equalizer AP
 
 ### E30 Everyday listening controls (owner, 11 Nov 2026)
 
-New epic from the roadmap review. No epic file yet: epic-planner writes `docs/epics/E30.md` when
-`/next` reaches it. Flag `e30.everyday`, graduated by the last slice. Runs after E15 and the E17
+New epic from the roadmap review. Plan: `docs/epics/E30.md` (awaiting owner approval; slices S1–S10, Q1–Q7).
+Flag `e30.everyday`, graduated by the last slice. Runs after E15 and the E17
 dither stage. Suggested slice groups: controls first, rules second. Only Swift decides; the engine
 receives the result through the normal snapshot path.
 
