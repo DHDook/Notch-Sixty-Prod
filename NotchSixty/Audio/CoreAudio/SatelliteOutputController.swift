@@ -19,6 +19,38 @@ protocol SatelliteDeviceDriving: AnyObject {
     func start(deviceID: AudioDeviceID, procID: AudioDeviceIOProcID) -> OSStatus
     func stop(deviceID: AudioDeviceID, procID: AudioDeviceIOProcID)
     func destroy(deviceID: AudioDeviceID, procID: AudioDeviceIOProcID)
+    /// E37 S3 (G8): calls `handler` on the main queue when the device's nominal sample rate or buffer size changes, until
+    /// the returned token is released. Nil where the device cannot be observed.
+    func observeDeviceSettings(deviceID: AudioDeviceID, handler: @escaping () -> Void) -> AnyObject?
+}
+
+extension SatelliteDeviceDriving {
+    func observeDeviceSettings(deviceID: AudioDeviceID, handler: @escaping () -> Void) -> AnyObject? { nil }
+}
+
+/// Removes its Core Audio listeners when released.
+private final class DeviceSettingsObserver {
+    private let deviceID: AudioDeviceID
+    private var registered: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
+
+    init(deviceID: AudioDeviceID, handler: @escaping () -> Void) {
+        self.deviceID = deviceID
+        let block: AudioObjectPropertyListenerBlock = { _, _ in handler() }
+        for selector in [kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertyBufferFrameSize] {
+            var address = AudioObjectPropertyAddress(
+                mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            if AudioObjectAddPropertyListenerBlock(deviceID, &address, DispatchQueue.main, block) == noErr {
+                registered.append((address, block))
+            }
+        }
+    }
+
+    deinit {
+        for (address, block) in registered {
+            var address = address
+            AudioObjectRemovePropertyListenerBlock(deviceID, &address, DispatchQueue.main, block)
+        }
+    }
 }
 
 final class CoreAudioSatelliteDriver: SatelliteDeviceDriving {
@@ -46,6 +78,10 @@ final class CoreAudioSatelliteDriver: SatelliteDeviceDriving {
     func start(deviceID: AudioDeviceID, procID: AudioDeviceIOProcID) -> OSStatus { AudioDeviceStart(deviceID, procID) }
     func stop(deviceID: AudioDeviceID, procID: AudioDeviceIOProcID) { AudioDeviceStop(deviceID, procID) }
     func destroy(deviceID: AudioDeviceID, procID: AudioDeviceIOProcID) { AudioDeviceDestroyIOProcID(deviceID, procID) }
+
+    func observeDeviceSettings(deviceID: AudioDeviceID, handler: @escaping () -> Void) -> AnyObject? {
+        DeviceSettingsObserver(deviceID: deviceID, handler: handler)
+    }
 }
 
 /// One satellite device's place in the flattened physical channel set.
@@ -71,6 +107,8 @@ struct SatelliteReport: Equatable {
     let underruns: UInt64
     let overruns: UInt64
     let lockCount: UInt64
+    /// E37 S3 (G9): blocks the device delivered with no valid host time (the rate estimate ignored them).
+    var hostTimeInvalidBlocks: UInt64 = 0
 }
 
 final class SatelliteOutputController {
@@ -103,6 +141,9 @@ final class SatelliteOutputController {
         let slotIndex: UInt32
         var deviceID = AudioDeviceID(kAudioObjectUnknown)
         var rate = 0.0
+        var bufferFrames: UInt32 = 0
+        /// E37 S3 (G8): releases the device's settings listeners; set while the satellite is up.
+        var observer: AnyObject?
         var procID: AudioDeviceIOProcID?
         var state: SatelliteReport.State = .waitingForDevice("not started")
     }
@@ -209,7 +250,8 @@ final class SatelliteOutputController {
             }
             return SatelliteReport(
                 uid: entry.layout.uid, state: entry.state, addedLatencySeconds: latency, followerState: status.state,
-                ratioPpm: status.ratioPpm, underruns: status.underruns, overruns: status.overruns, lockCount: status.lockCount)
+                ratioPpm: status.ratioPpm, underruns: status.underruns, overruns: status.overruns, lockCount: status.lockCount,
+                hostTimeInvalidBlocks: status.hostTimeInvalidBlocks)
         }
     }
 
@@ -221,8 +263,11 @@ final class SatelliteOutputController {
             let present = devices.first { $0.uid == entries[i].layout.uid }
             if entries[i].procID != nil {
                 // Running: a device that left, or came back under a new ID, or a wake, restarts cleanly.
+                // G8: a changed rate or buffer size rebuilds the satellite at the new settings.
+                let bufferChanged = present.flatMap { driver.bufferFrames(of: $0.deviceID) }.map { $0 != entries[i].bufferFrames }
+                    ?? false
                 if present == nil || present?.deviceID != entries[i].deviceID || present?.nominalSampleRate != entries[i].rate
-                    || rebuildRunning {
+                    || bufferChanged || rebuildRunning {
                     tearDownLocked(&entries[i], reason: present == nil ? "device not present" : "restarting")
                     if let present { bringUpLocked(&entries[i], device: present) }
                 }
@@ -276,6 +321,8 @@ final class SatelliteOutputController {
         }
         entry.deviceID = device.deviceID
         entry.rate = device.nominalSampleRate
+        entry.bufferFrames = satBuffer
+        entry.observer = driver.observeDeviceSettings(deviceID: device.deviceID) { [weak self] in self?.refresh() }
         entry.procID = procID
         entry.state = .running
     }
@@ -287,6 +334,7 @@ final class SatelliteOutputController {
             driver.destroy(deviceID: entry.deviceID, procID: procID)
         }
         entry.procID = nil
+        entry.observer = nil
         // The slot is inactive either way. If the master did not leave its push, the satellite stays in the slot (and is
         // freed with the tee) rather than being retired under a live push.
         if quiesced { retireLocked(N60SatelliteTeeSetSatellite(tee, entry.slotIndex, nil)) }
