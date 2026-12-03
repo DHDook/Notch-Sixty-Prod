@@ -540,7 +540,7 @@ void lastKindsAt(double rate) {
     twinCase("loudness leveler", rate, [&](Built &b) { b.add(N60_STAGE_LOUDNESS, 20, loudnessParams(false, false, false, false, false, true, true), 0, 0, 1); });
 }
 
-// The long ones: the match measurement alone needs 90 s of silence, so these run on the two ends of the rate range only.
+// The long ones: the match measurement alone needs 90 s of silence, so these run on the two ends of the rate range only (a full run at all eight rates took over ten minutes).
 void loudnessAt(double rate) {
     twinCase("loudness match, gate off, contour per band integrated, leveler", rate, [&](Built &b) {
         b.add(N60_STAGE_LOUDNESS, 20, loudnessParams(true, false, true, true, true, true, false), 0, 0, 1);
@@ -548,6 +548,30 @@ void loudnessAt(double rate) {
     twinCase("loudness match gated, simple contour", rate, [&](Built &b) {
         b.add(N60_STAGE_LOUDNESS, 20, loudnessParams(true, true, true, false, false, false, false), 0, 0, 1);
     }, 0.5, 0.5);
+}
+
+// G65: how long idle entry waits with the loudness match on. Measured at every rate from the graph's own hold (no rendering):
+// the measurement alone is 30 time constants of 3 s, so entry waits minutes at every rate, not the 90 s first estimated.
+void loudnessHoldAt(double rate) {
+    struct Case { const char *name; bool match, gate, contour, perBand, integrated, leveler; };
+    const Case cases[] = {{"match only", true, false, false, false, false, false},
+                          {"match gated, simple contour", true, true, true, false, false, false},
+                          {"match, per band integrated, leveler", true, false, true, true, true, true}};
+    for (const Case &c : cases) {
+        gCase = c.name;
+        Built b;
+        b.begin(rate, 2);
+        b.add(N60_STAGE_SANITISE, 1, {});
+        b.add(N60_STAGE_LOUDNESS, 20, loudnessParams(c.match, c.gate, c.contour, c.perBand, c.integrated, c.leveler, false), 0, 0, 1);
+        Rig r;
+        check(r.build(b.finish(), true), "build loudness hold", rate);
+        if (r.g == nullptr) continue;
+        const n60_idle_status st = r.step(0.5f);
+        const double seconds = st.holdFrames / rate;
+        std::fprintf(stderr, "  loudness hold %-36s %.0f: %.1f s\n", c.name, rate, seconds);
+        check(seconds > 60.0 && seconds < 400.0, "the match hold is minutes (G65), bounded", rate, seconds);
+    }
+    gCase = "";
 }
 
 // The worst-case cascade (G63): the slowest members of several kinds in series. The graph tail is structural + 2 x the
@@ -661,6 +685,7 @@ int main() {
         longResumeAt(rate, 60.0);
         incrementalAt(rate);
         lastKindsAt(rate);
+        loudnessHoldAt(rate);
         if (rate == 44100 || rate == 384000) loudnessAt(rate);
         std::fprintf(stderr, "rate %.0f done\n", rate);
     }

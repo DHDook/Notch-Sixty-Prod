@@ -40,7 +40,7 @@ extension FeatureFlag {
         .setupFlow, .systemPages, .selfQualification, .headphonesPage, .activeAcousticsPage,
         .activeCommissioning, .settingsPage, .automation, .localAPI,
         .filterExport, .autoDither,
-        .simpleExpertModes, .driftMeter, .clockSync
+        .simpleExpertModes, .driftMeter, .clockSync, .idleRender
     ]
 
     /// E4 S14: the control plane renews a dead-man lease on the live anti-noise; the render path
@@ -584,6 +584,17 @@ extension FeatureFlag {
         id: "e37.clock-sync",
         title: "Multi-DAC clock sync",
         epic: "E37"
+    )
+
+    /// E23 S5: the engine skips whole blocks of exact digital silence once every tail has decayed (core `n60_graph_set_idle_policy`).
+    /// Swift posts the switch from `IdleRenderPolicy`, read once at launch, for the live stereo, N-channel and binaural
+    /// transports only, and holds it off while an ANC lane feed is bound. The core vetoes on its own for the generator, ANC,
+    /// MIMO, probe feed, AU rack and a rebuild. Off: every block renders, as before. Stays dark until the epic's last slice
+    /// graduates it; removed in the flag-cleanup phase.
+    static let idleRender = FeatureFlag(
+        id: "e23.idle-render",
+        title: "Idle render path",
+        epic: "E23"
     )
 }
 

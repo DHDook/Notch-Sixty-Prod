@@ -635,6 +635,7 @@ final class CoreAudioNChannelTransportSession {
             ) {
             case .success(let host):
                 unifiedGraphHost = host
+                host.enableIdleRender()  // E23 S5b
                 OutputDitherFollower.attach(to: host, routePlan: routePlan, selectedOutput: selectedOutput)  // E17 S6 (G20)
                 hostedAnc = configuration.ancActuators?.hostFed == true ? configuration.ancActuators : nil
                 hostedConfiguration = hostedAnc == nil ? nil : configuration
@@ -813,6 +814,7 @@ final class CoreAudioNChannelTransportSession {
             ) {
             case .success(let host):
                 unifiedGraphHost = host
+                host.enableIdleRender()  // E23 S5b
                 OutputDitherFollower.attach(to: host, routePlan: routePlan, selectedOutput: selectedOutput)  // E17 S6 (G20)
                 hostedAnc = configuration.ancActuators?.hostFed == true ? configuration.ancActuators : nil
                 hostedConfiguration = hostedAnc == nil ? nil : configuration
