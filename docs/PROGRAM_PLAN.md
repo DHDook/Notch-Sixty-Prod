@@ -108,9 +108,9 @@ reviewers compare with Dirac and REW), then engine depth, then breadth.
 10. E21 Portable C++ core, remaining items
     - first E33 Equalizer, Dynamics and Meters enhancements, S1–S10, then S12–S15, then S16–S17 (S16 event history first), then S18–S21, then S22–S25 (Plugins page), then S26–S27 (EQ filters and linear-phase lengths), then S11 (the ship slice; S12–S27 added by the owner 16–17 Nov 2026), after E32 and before these E21 items (owner, 15 Nov 2026, `docs/epics/E33.md` decision 1)
     - E34 S0 `e34/macos27-glass`, then S1 `e34/design-language`, run before the next page slice of any epic (owner, 17 Nov 2026, `docs/epics/E34.md` decisions 2, 9 and 10); then S8 `e34/sidebar-groups` after the owner's screen check; S2 waits for both
-11. E14 Upmixer, E15 Device-aware profiles, E17 Output integrity and interchange, E16 Automation and remote, then E30 Everyday listening controls and E31 Signal path and history (owner, 11 Nov 2026; E30 needs E15 and the E17 dither stage; E31 follows E30)
+11. E14 Upmixer, E15 Device-aware profiles, E17 Output integrity and interchange, E16 Automation and remote, (E30 Everyday listening controls and E31 Signal path and history moved to item 13a, owner, 3 Dec 2026)
     - then E8 S12–S16 active-speaker commissioning, in written order, before E12 S8 and before item 12 (owner approved the slices 16 Nov 2026; this position is proposed, the owner may move it; `docs/epics/E8.md`)
-    - E12 S9, then S12–S14 Dashboard and menu bar, run before E30 in this item so the E30 controls land in the remote (owner approved the slices 16 Nov 2026; this position is proposed, the owner may move it; `docs/epics/E12.md`)
+    - E12 S9, then S12–S14 Dashboard and menu bar, run before E30 (now item 13a) so the E30 controls land in the remote (owner approved the slices 16 Nov 2026; this position is proposed, the owner may move it; `docs/epics/E12.md`)
     - E13 S9–S11 Headphones page after E15 in this item, and E13 S12 after E12 S13 (owner approved the slices 17 Nov 2026; this position is proposed, the owner may move it; `docs/epics/E13.md`)
     - E12 S15–S17 System pages run after E12 S12–S14 and E8 S12–S16, and S16 before item 12; E12 S18 runs after item 13 (E29) (owner approved the slices 16 Nov 2026; this position is proposed, the owner may move it; `docs/epics/E12.md`)
     - E12 S19–S22 Active Acoustics page run after E12 S15–S17, in written order (owner approved the slices 16 Nov 2026; this position is proposed, the owner may move it; `docs/epics/E12.md`)
@@ -118,11 +118,12 @@ reviewers compare with Dirac and REW), then engine depth, then breadth.
     - E12 S26 `e12/compare-service` runs before E12 S13; E12 S27–S28 run after E12 S13 and E33 S24 (owner approved the slices 17 Nov 2026; this position is proposed, the owner may move it; `docs/epics/E12.md`)
     - E12 S29–S31 guided setup run after E12 S10, S11 and E34 S1; S30 after E12 S18; S31 last (owner approved the slices 17 Nov 2026; this position is proposed, the owner may move it; `docs/epics/E12.md`)
     - E34 S2–S7 run after the page slices above (E12 S12–S25, E13 S9–S12) and E33 S11, in written order, before item 14 (owner, 17 Nov 2026; `docs/epics/E34.md`)
-    - then E36 Optional virtual audio driver add-on, S1–S7 in written order (X1–X3 in the driver repository alongside), after E31 and before item 12 (owner, 21 Nov 2026; optional, never blocks item 14; `docs/epics/E36.md`)
+    - then E36 Optional virtual audio driver add-on, S1–S7 in written order (X1–X3 in the driver repository alongside), after E34 S2–S7 and before item 12 (owner, 21 Nov 2026, E31 dependency dropped 3 Dec 2026; optional, never blocks item 14; `docs/epics/E36.md`)
     - then E37 Multi-DAC clock sync, S1–S6 in written order, after E36 and before item 12 (owner approved the epic 30 Nov 2026; this position is proposed, the owner may move it; `docs/epics/E37.md`)
 12. E23 Legacy engine removal
 13. E29 Shared room position model (owner, 9 Nov 2026: unparked, in v1; plan `docs/epics/E29.md`; flag `e29.room-model`, graduated in S9, removed in FC)
     - then E35 3D sound from two speakers, S1–S4 in written order, after E29 and E13 S12, before item 14 (owner approved the epic 17 Nov 2026; this position is proposed, the owner may move it; S1's code waits for the patent attorney's review, E35 G1 and G4; `docs/epics/E35.md`)
+13a. E30 Everyday listening controls, then E31 Signal path and history (owner, 3 Dec 2026: deprioritised, run last before item 14; was in item 11; E30 needs E15 and the E17 dither stage; E31 follows E30; `docs/epics/E30.md`)
 14. E3 Hardware acceptance, then E22 Hardware validation, then FC flag cleanup, then E18 Launch readiness (owner-led, last) (owner, 11 Nov 2026; FC added 11 Nov 2026, flag graduation: epics graduate their flag instead of removing it; FC1, the flags-off nightly, lands before the first graduation)
 
 ## Phase 1 — Consolidate and qualify
