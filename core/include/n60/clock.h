@@ -36,7 +36,8 @@
 extern "C" {
 #endif
 
-#define N60_CLOCK_ABI_VERSION 2u /* v2 (E37 S2): n60_clock_ring_sizing and the n60_satellite object */
+#define N60_CLOCK_ABI_VERSION 3u /* v2 (E37 S2): n60_clock_ring_sizing and the n60_satellite object. v3 (E37 S2b): program mode
+                                  * (N60_CLOCK_FOLLOW_PROGRAM), satellite status fillFrames and hostTimeInvalidBlocks, ring cap 2^20 */
 
 #define N60_CLOCK_MAX_CHANNELS 40u
 #define N60_CLOCK_DEFAULT_TAPS 96u
@@ -44,6 +45,14 @@ extern "C" {
 #define N60_CLOCK_MAX_TAPS 128u
 #define N60_CLOCK_MAX_PHASES 4096u
 #define N60_CLOCK_FADE_FRAMES 512u /* bypass crossfade and mute ramp, in output frames */
+#define N60_CLOCK_MAX_RING_FRAMES (1u << 20) /* ring capacity limit in lane frames (v3; was 2^24) */
+
+/* Follower and satellite `flags` (v3; the old `reserved` word, so a zero word is the v2 behaviour, bit-identical).
+ * PROGRAM: the path carries live program audio (the capture-to-output bridges), so it never mutes for lock. While
+ * UNLOCKED or LOCKING the follower applies the measured ratio when it is credible (else 0 ppm) plus a fill trim with the
+ * gains of the legacy bridge controller; LOCKED hands over through the slew limit with no re-centre; an xrun still counts
+ * as a lost lock but only re-primes the resampler behind its own short fade. Bypass never engages. */
+#define N60_CLOCK_FOLLOW_PROGRAM 1u
 
 uint32_t n60_clock_abi_version(void);
 
@@ -73,7 +82,7 @@ uint64_t n60_clock_dll_updates(const n60_clock_dll *dll);
 
 typedef struct n60_clock_follower_config {
     uint32_t structSize;          /* sizeof */
-    uint32_t reserved;
+    uint32_t flags;               /* N60_CLOCK_FOLLOW_* (v3; 0 before) */
     double masterRate;            /* nominal rates (Hz) */
     double satelliteRate;
     double fillTargetFrames;      /* the ring fill the trim centres on, in resampler input frames */
@@ -93,6 +102,9 @@ typedef struct n60_clock_follower_config {
 /* Fills the defaults for the two nominal rates and a fill target. */
 void n60_clock_follower_config_default(n60_clock_follower_config *cfg, double masterRate, double satelliteRate,
                                        double fillTargetFrames);
+/* v3: sets N60_CLOCK_FOLLOW_PROGRAM and the legacy bridge gains (trim 300 ppm per unit fill error, integral 90 ppm/s, trim
+ * limit 1000 ppm, slew 120 ppm/s, credible ratio 1000 ppm) on a config filled by the _default function. */
+void n60_clock_follower_config_program(n60_clock_follower_config *cfg);
 
 typedef struct n60_clock_follower_status {
     uint32_t state;               /* N60_CLOCK_STATE_* */
@@ -196,7 +208,7 @@ double n60_clock_resampler_latency_frames(const n60_clock_resampler *r);
  * divided by 2^halvings). The target holds the satellite's longest block (converted to input frames), the master's
  * block and the kernel's look-ahead, so a block of either thread never starves or overruns the other; the capacity holds
  * the target plus one more of each block and the reclaim lag. Returns 1 on success, 0 for a non-positive rate or buffer
- * or a capacity above 2^24 frames (outputs untouched). */
+ * or a capacity above N60_CLOCK_MAX_RING_FRAMES (2^20) frames (outputs untouched). */
 uint32_t n60_clock_ring_sizing(double masterRate, double satelliteRate, uint32_t masterBufferFrames,
                                uint32_t satelliteBufferFrames, uint32_t lowFrequencyHalvings, uint32_t taps,
                                uint32_t *capacityFrames, uint32_t *targetFillFrames);
@@ -215,7 +227,7 @@ typedef struct n60_satellite_config {
     uint32_t masterBufferFrames;       /* the callbacks' buffer sizes, for n60_clock_ring_sizing */
     uint32_t satelliteBufferFrames;
     uint32_t lowFrequencyHalvings;     /* 0 = full band; 1 to 4 for a subwoofer-only satellite */
-    uint32_t reserved;
+    uint32_t flags;                    /* N60_CLOCK_FOLLOW_* (v3; 0 before): PROGRAM for the capture-to-output bridges */
 } n60_satellite_config;
 
 typedef struct n60_satellite_status {
@@ -231,7 +243,9 @@ typedef struct n60_satellite_status {
     uint64_t overruns, underruns;
     uint64_t droppedFrames, starvedFrames;
     uint64_t relockCount;              /* n60_satellite_relock calls honoured */
-    uint64_t reserved[4];              /* zero */
+    uint64_t hostTimeInvalidBlocks;    /* v3: push and render calls whose host time was 0 or not finite (the DLL ignored them) */
+    uint64_t fillFrames;               /* v3: lane frames held in the ring at the last render */
+    uint64_t reserved[2];              /* zero */
 } n60_satellite_status;
 
 typedef struct n60_satellite n60_satellite;

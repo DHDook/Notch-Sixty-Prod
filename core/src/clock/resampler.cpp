@@ -102,7 +102,7 @@ bool configValid(const n60_clock_resampler_config &c, uint32_t taps, uint32_t ph
     if (c.lowFrequencyHalvings > kMaxHalvings) return false;
     if (taps < 16 || taps > N60_CLOCK_MAX_TAPS || (taps & 1u)) return false;
     if (phases < 64 || phases > N60_CLOCK_MAX_PHASES) return false;
-    if (c.capacityFrames < 256 || c.capacityFrames > (1u << 24)) return false;
+    if (c.capacityFrames < 256 || c.capacityFrames > N60_CLOCK_MAX_RING_FRAMES) return false;
     if (c.targetFillFrames < taps || c.capacityFrames < 2u * c.targetFillFrames) return false;
     if (c.capacityFrames < c.targetFillFrames + 4u * taps) return false;
     return true;

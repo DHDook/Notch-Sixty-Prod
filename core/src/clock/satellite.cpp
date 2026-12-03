@@ -28,6 +28,7 @@ struct n60_satellite {
     n60_clock_resampler *resampler = nullptr;
     uint32_t lanes = 1;
     double latency = 0.0;
+    uint32_t targetFrames = 0;
     // Satellite-thread state.
     double lastHost = 0.0;
     bool haveHost = false;
@@ -39,6 +40,9 @@ struct n60_satellite {
     // Published copy (relaxed, per field).
     std::atomic<uint32_t> pState{0}, pPrimed{0};
     std::atomic<double> pRatio{0.0}, pMeasured{0.0}, pFill{0.0}, pMasterRate{0.0}, pSatRate{0.0};
+    std::atomic<uint64_t> masterInvalid{0};  // master thread
+    uint64_t satInvalid = 0;                 // satellite thread
+    std::atomic<uint64_t> pInvalid{0}, pFillFrames{0};
     std::atomic<uint64_t> pLock{0}, pLoss{0}, pOver{0}, pUnder{0}, pDropped{0}, pStarved{0}, pRelock{0};
 };
 
@@ -63,7 +67,7 @@ uint32_t n60_clock_ring_sizing(double masterRate, double satelliteRate, uint32_t
     const uint32_t half = t / 2;
     const uint64_t tgt = std::max<uint64_t>(256, 2ull * satBlock + masterBlock + 2ull * half);
     const uint64_t cap = std::max<uint64_t>(2ull * tgt, tgt + satBlock + 2ull * masterBlock + 4ull * t);
-    if (cap > (1u << 24)) return 0;
+    if (cap > N60_CLOCK_MAX_RING_FRAMES) return 0;
     *target = static_cast<uint32_t>(tgt);
     *capacity = static_cast<uint32_t>(cap);
     return 1;
@@ -80,6 +84,7 @@ n60_satellite *n60_satellite_create(const n60_satellite_config *c) {
     auto *s = new (std::nothrow) n60_satellite();
     if (s == nullptr) return nullptr;
     s->cfg = *c;
+    s->targetFrames = tgt;
     n60_clock_resampler_config rc;
     n60_clock_resampler_config_default(&rc, c->masterRate, c->satelliteRate, c->channels);
     rc.capacityFrames = cap;
@@ -87,6 +92,7 @@ n60_satellite *n60_satellite_create(const n60_satellite_config *c) {
     rc.lowFrequencyHalvings = c->lowFrequencyHalvings;
     n60_clock_follower_config fc;
     n60_clock_follower_config_default(&fc, c->masterRate, c->satelliteRate, static_cast<double>(tgt));
+    if ((c->flags & N60_CLOCK_FOLLOW_PROGRAM) != 0u) n60_clock_follower_config_program(&fc);
     s->masterDll = n60_clock_dll_create(c->masterRate, 0.0);
     s->satDll = n60_clock_dll_create(c->satelliteRate, 0.0);
     s->follower = n60_clock_follower_create(&fc);
@@ -114,6 +120,7 @@ void n60_satellite_destroy(n60_satellite *s) {
 
 uint32_t n60_satellite_push(n60_satellite *s, const float *in, uint32_t frames, double host) {
     if (s == nullptr) return 0;
+    if (!(std::isfinite(host) && host > 0.0)) s->masterInvalid.fetch_add(1, std::memory_order_relaxed);
     n60_clock_dll_update(s->masterDll, frames, host);
     return n60_clock_resampler_push(s->resampler, in, frames);
 }
@@ -127,6 +134,7 @@ uint32_t n60_satellite_render(n60_satellite *s, float *out, uint32_t frames, dou
         s->haveHost = false;
         ++s->relocks;
     }
+    if (!(std::isfinite(host) && host > 0.0)) ++s->satInvalid;
     n60_clock_dll_update(s->satDll, frames, host);
     double dt = static_cast<double>(frames) / s->cfg.satelliteRate;
     if (s->haveHost && std::isfinite(host) && host > s->lastHost) dt = host - s->lastHost;
@@ -136,10 +144,12 @@ uint32_t n60_satellite_render(n60_satellite *s, float *out, uint32_t frames, dou
     }
     n60_clock_resampler_status rs;
     n60_clock_resampler_status_get(s->resampler, &rs);
+    // Program mode holds the trim at zero error while the ring is unprimed (no integral wind-up before the first block).
+    const bool program = (s->cfg.flags & N60_CLOCK_FOLLOW_PROGRAM) != 0u;
     // A satellite that has not yet seen two blocks reports the nominal rate, which keeps the follower unlocked on the
     // measured ratio only until the DLLs have data; it needs lock-window seconds of stable ratio either way.
     const uint32_t state = n60_clock_follower_update(
-        s->follower, n60_clock_dll_rate(s->masterDll), n60_clock_dll_rate(s->satDll), static_cast<double>(rs.fillFrames),
+        s->follower, n60_clock_dll_rate(s->masterDll), n60_clock_dll_rate(s->satDll), (program && rs.primed == 0u) ? static_cast<double>(s->targetFrames) : static_cast<double>(rs.fillFrames),
         rs.overruns + rs.underruns, dt);
     n60_clock_follower_status fs;
     n60_clock_follower_status_get(s->follower, &fs);
@@ -151,7 +161,8 @@ uint32_t n60_satellite_render(n60_satellite *s, float *out, uint32_t frames, dou
         // Just locked, still muted: re-centre the ring so the fade-in starts at the target fill, however far the ratio
         // estimate let it wander while the lock window ran (a 100 ppm error over a few seconds is a thousand frames at 384 kHz).
         s->seenLockCount = fs.lockCount;
-        n60_clock_resampler_restart(s->resampler);
+        // Program mode never restarts: the output is playing and the ratio is already continuous (v3).
+        if ((s->cfg.flags & N60_CLOCK_FOLLOW_PROGRAM) == 0u) n60_clock_resampler_restart(s->resampler);
     }
     n60_clock_control ctl{};
     ctl.ratioPpm = fs.ratioPpm;
@@ -173,6 +184,8 @@ uint32_t n60_satellite_render(n60_satellite *s, float *out, uint32_t frames, dou
     s->pDropped.store(rs.droppedFrames, std::memory_order_relaxed);
     s->pStarved.store(rs.starvedFrames, std::memory_order_relaxed);
     s->pRelock.store(s->relocks, std::memory_order_relaxed);
+    s->pInvalid.store(s->satInvalid, std::memory_order_relaxed);
+    s->pFillFrames.store(rs.fillFrames, std::memory_order_relaxed);
     return made;
 }
 
@@ -203,6 +216,8 @@ void n60_satellite_status_get(const n60_satellite *s, n60_satellite_status *o) {
     o->droppedFrames = s->pDropped.load(std::memory_order_relaxed);
     o->starvedFrames = s->pStarved.load(std::memory_order_relaxed);
     o->relockCount = s->pRelock.load(std::memory_order_relaxed);
+    o->hostTimeInvalidBlocks = s->masterInvalid.load(std::memory_order_relaxed) + s->pInvalid.load(std::memory_order_relaxed);
+    o->fillFrames = s->pFillFrames.load(std::memory_order_relaxed);
 }
 
 double n60_satellite_latency_frames(const n60_satellite *s) { return s ? s->latency : 0.0; }
