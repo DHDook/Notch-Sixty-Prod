@@ -1,54 +1,19 @@
-#ifndef N60MultichannelMeasurementCampaign_h
-#define N60MultichannelMeasurementCampaign_h
+// Port of the legacy header-only N60MultichannelMeasurementCampaign.h (E21 S12 part 9): the same C names and arithmetic, now out of line in the core.
+// Offline design maths except the MIMO FIR runtime, which allocates only in Create and never in ProcessBlock.
+#include "n60/multichannel_measurement_campaign.h"
 
-#include <stdbool.h>
-#include <stdint.h>
-#include <stddef.h>
+#include <float.h>
+#include <math.h>
+#include <stdlib.h>
 #include <string.h>
-
-#include "N60MultichannelCalibration.h"
-
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-#define N60_CALIBRATION_OUTPUT_CHANNEL_UNMAPPED UINT32_MAX
-
-typedef struct {
-    N60CalibrationSourceDescriptor source;
-    uint32_t calibrationSourceIndex;
-    uint32_t physicalOutputChannelIndex;
-} N60MeasurementSourceRoute;
-
-typedef struct {
-    uint32_t seatIndex;
-    uint32_t sourceRouteIndex;
-    uint32_t calibrationSourceIndex;
-    uint32_t physicalOutputChannelIndex;
-    N60CalibrationSourceDescriptor source;
-    bool valid;
-} N60MeasurementTarget;
-
-typedef struct {
-    uint32_t seatCount;
-    uint32_t sourceRouteCount;
-    N60MeasurementSourceRoute routes[N60_CALIBRATION_MAX_SOURCES];
-    bool seatIncluded[N60_CALIBRATION_MAX_SEATS];
-    uint32_t totalMeasurementCount;
-    uint32_t completedMeasurementCount;
-    uint32_t cursorSeat;
-    uint32_t cursorRoute;
-    bool started;
-    bool complete;
-} N60MultichannelMeasurementCampaign;
 
 /// Creates a campaign from the calibration matrix plus an explicit physical-output
 /// map. Mapping remains a control-plane responsibility: semantic program roles are
 /// never assumed to equal Core Audio channel indices.
-static inline bool N60MultichannelMeasurementCampaignMake(
-    const N60MultichannelCalibrationMatrix * _Nonnull matrix,
-    const uint32_t * _Nonnull physicalOutputChannelsBySource,
-    N60MultichannelMeasurementCampaign * _Nonnull campaignOut
+bool N60MultichannelMeasurementCampaignMake(
+    const N60MultichannelCalibrationMatrix * N60_NONNULL matrix,
+    const uint32_t * N60_NONNULL physicalOutputChannelsBySource,
+    N60MultichannelMeasurementCampaign * N60_NONNULL campaignOut
 ) {
     if (matrix == NULL
         || physicalOutputChannelsBySource == NULL
@@ -60,7 +25,7 @@ static inline bool N60MultichannelMeasurementCampaignMake(
         return false;
     }
 
-    N60MultichannelMeasurementCampaign campaign = {0};
+    N60MultichannelMeasurementCampaign campaign = {};
     campaign.seatCount = matrix->seatCount;
     campaign.sourceRouteCount = matrix->sourceCount;
 
@@ -96,10 +61,10 @@ static inline bool N60MultichannelMeasurementCampaignMake(
     return true;
 }
 
-static inline N60MeasurementTarget N60MultichannelMeasurementCampaignCurrentTarget(
-    const N60MultichannelMeasurementCampaign * _Nullable campaign
+N60MeasurementTarget N60MultichannelMeasurementCampaignCurrentTarget(
+    const N60MultichannelMeasurementCampaign * N60_NULLABLE campaign
 ) {
-    N60MeasurementTarget target = {0};
+    N60MeasurementTarget target = {};
     if (campaign == NULL || campaign->complete || campaign->sourceRouteCount == 0u) return target;
 
     uint32_t seat = campaign->cursorSeat;
@@ -126,8 +91,8 @@ static inline N60MeasurementTarget N60MultichannelMeasurementCampaignCurrentTarg
     return target;
 }
 
-static inline bool N60MultichannelMeasurementCampaignStart(
-    N60MultichannelMeasurementCampaign * _Nonnull campaign
+bool N60MultichannelMeasurementCampaignStart(
+    N60MultichannelMeasurementCampaign * N60_NONNULL campaign
 ) {
     if (campaign == NULL || campaign->totalMeasurementCount == 0u) return false;
     campaign->completedMeasurementCount = 0u;
@@ -145,8 +110,8 @@ static inline bool N60MultichannelMeasurementCampaignStart(
 
 /// Advances only after the caller has fully materialized/analyzed the current
 /// source/seat measurement. This keeps asynchronous analysis ownership explicit.
-static inline bool N60MultichannelMeasurementCampaignCompleteCurrentTarget(
-    N60MultichannelMeasurementCampaign * _Nonnull campaign
+bool N60MultichannelMeasurementCampaignCompleteCurrentTarget(
+    N60MultichannelMeasurementCampaign * N60_NONNULL campaign
 ) {
     if (campaign == NULL || !campaign->started || campaign->complete) return false;
     const N60MeasurementTarget current = N60MultichannelMeasurementCampaignCurrentTarget(campaign);
@@ -171,16 +136,11 @@ static inline bool N60MultichannelMeasurementCampaignCompleteCurrentTarget(
     return true;
 }
 
-static inline float N60MultichannelMeasurementCampaignProgress(
-    const N60MultichannelMeasurementCampaign * _Nullable campaign
+float N60MultichannelMeasurementCampaignProgress(
+    const N60MultichannelMeasurementCampaign * N60_NULLABLE campaign
 ) {
     if (campaign == NULL || campaign->totalMeasurementCount == 0u) return 0.0f;
     if (campaign->complete) return 1.0f;
     return (float)campaign->completedMeasurementCount / (float)campaign->totalMeasurementCount;
 }
 
-#ifdef __cplusplus
-}
-#endif
-
-#endif

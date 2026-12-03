@@ -130,6 +130,10 @@ add_test(NAME n60core_parallel COMMAND n60core_parallel_test)
 add_test(NAME n60core_parallel_two_cores COMMAND n60core_parallel_test)
 set_tests_properties(n60core_parallel_two_cores PROPERTIES ENVIRONMENT "N60_PARALLEL_TEST_CPUS=2;N60_PARALLEL_TEST_LITE=1")
 
+add_executable(n60core_legacy_c_ports_test tests/test_legacy_c_ports.cpp)
+target_link_libraries(n60core_legacy_c_ports_test PRIVATE n60core)
+add_test(NAME n60core_legacy_c_ports COMMAND n60core_legacy_c_ports_test)
+
 add_executable(n60core_protection_parallel_test tests/test_protection_parallel.cpp)
 target_link_libraries(n60core_protection_parallel_test PRIVATE n60core Threads::Threads)
 add_test(NAME n60core_protection_parallel COMMAND n60core_protection_parallel_test)

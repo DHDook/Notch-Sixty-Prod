@@ -1,6 +1,7 @@
 #ifndef N60_BASS_MANAGEMENT_H
 #define N60_BASS_MANAGEMENT_H
 
+#include "n60/nullability.h"
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -63,7 +64,7 @@ typedef struct N60MultichannelBassManagementRuntime {
     N60BassManagedSourceRuntime sources[N60_MAX_PROGRAM_CHANNELS];
     N60CrossoverPreciseState lfeLowPass[N60_MAX_CROSSOVER_SECTIONS];
     N60BiquadState subEQ[N60_MAX_SUBWOOFER_OUTPUTS][N60_SUBWOOFER_MAX_EQ_SECTIONS];
-    float * _Nullable subDelayBuffers[N60_MAX_SUBWOOFER_OUTPUTS];
+    float * N60_NULLABLE subDelayBuffers[N60_MAX_SUBWOOFER_OUTPUTS];
     uint32_t subDelayWriteIndex;
     uint64_t protectionClampSamples[N60_MAX_SUBWOOFER_OUTPUTS];
     N60ProgramChannelLayout preparedLayout;
@@ -80,7 +81,7 @@ N60MultichannelBassManagementSnapshot N60MultichannelBassManagementSnapshotMake(
 );
 
 bool N60MultichannelBassManagementSetSourceCrossover(
-    N60MultichannelBassManagementSnapshot * _Nonnull snapshot,
+    N60MultichannelBassManagementSnapshot * N60_NONNULL snapshot,
     uint32_t channelIndex,
     double frequencyHz,
     N60CrossoverTopology topology,
@@ -88,56 +89,56 @@ bool N60MultichannelBassManagementSetSourceCrossover(
 );
 
 bool N60MultichannelBassManagementSetRedirectedBassRoute(
-    N60MultichannelBassManagementSnapshot * _Nonnull snapshot,
+    N60MultichannelBassManagementSnapshot * N60_NONNULL snapshot,
     uint32_t channelIndex,
     uint32_t subwooferIndex,
     float gainLinear
 );
 
 bool N60MultichannelBassManagementSetLFERoute(
-    N60MultichannelBassManagementSnapshot * _Nonnull snapshot,
+    N60MultichannelBassManagementSnapshot * N60_NONNULL snapshot,
     uint32_t subwooferIndex,
     float gainLinear
 );
 
 bool N60MultichannelBassManagementSetLFEGain(
-    N60MultichannelBassManagementSnapshot * _Nonnull snapshot,
+    N60MultichannelBassManagementSnapshot * N60_NONNULL snapshot,
     float gainLinear
 );
 
 bool N60MultichannelBassManagementSetLFELowPass(
-    N60MultichannelBassManagementSnapshot * _Nonnull snapshot,
+    N60MultichannelBassManagementSnapshot * N60_NONNULL snapshot,
     double frequencyHz,
     N60CrossoverTopology topology,
     bool enabled
 );
 
 bool N60SubwooferOutputSetGain(
-    N60MultichannelBassManagementSnapshot * _Nonnull snapshot,
+    N60MultichannelBassManagementSnapshot * N60_NONNULL snapshot,
     uint32_t subwooferIndex,
     float gainLinear
 );
 
 bool N60SubwooferOutputSetPolarityInverted(
-    N60MultichannelBassManagementSnapshot * _Nonnull snapshot,
+    N60MultichannelBassManagementSnapshot * N60_NONNULL snapshot,
     uint32_t subwooferIndex,
     bool inverted
 );
 
 bool N60SubwooferOutputSetDelayFrames(
-    N60MultichannelBassManagementSnapshot * _Nonnull snapshot,
+    N60MultichannelBassManagementSnapshot * N60_NONNULL snapshot,
     uint32_t subwooferIndex,
     uint32_t delayFrames
 );
 
 bool N60SubwooferOutputSetDelayMs(
-    N60MultichannelBassManagementSnapshot * _Nonnull snapshot,
+    N60MultichannelBassManagementSnapshot * N60_NONNULL snapshot,
     uint32_t subwooferIndex,
     double delayMs
 );
 
 bool N60SubwooferOutputSetEQBand(
-    N60MultichannelBassManagementSnapshot * _Nonnull snapshot,
+    N60MultichannelBassManagementSnapshot * N60_NONNULL snapshot,
     uint32_t subwooferIndex,
     uint32_t bandIndex,
     N60BiquadFilterType type,
@@ -148,37 +149,37 @@ bool N60SubwooferOutputSetEQBand(
 );
 
 bool N60SubwooferOutputSetProtection(
-    N60MultichannelBassManagementSnapshot * _Nonnull snapshot,
+    N60MultichannelBassManagementSnapshot * N60_NONNULL snapshot,
     uint32_t subwooferIndex,
     float ceilingLinear,
     bool enabled
 );
 
 bool N60MultichannelBassManagementSnapshotIsValid(
-    const N60MultichannelBassManagementSnapshot * _Nullable snapshot
+    const N60MultichannelBassManagementSnapshot * N60_NULLABLE snapshot
 );
 
-N60MultichannelBassManagementRuntime * _Nullable N60MultichannelBassManagementRuntimeCreate(void);
+N60MultichannelBassManagementRuntime * N60_NULLABLE N60MultichannelBassManagementRuntimeCreate(void);
 
 void N60MultichannelBassManagementRuntimeDestroy(
-    N60MultichannelBassManagementRuntime * _Nullable runtime
+    N60MultichannelBassManagementRuntime * N60_NULLABLE runtime
 );
 
 /// Control-plane preparation only. Clears all filter and delay history.
 bool N60MultichannelBassManagementRuntimePrepare(
-    N60MultichannelBassManagementRuntime * _Nonnull runtime,
-    const N60MultichannelBassManagementSnapshot * _Nonnull snapshot
+    N60MultichannelBassManagementRuntime * N60_NONNULL runtime,
+    const N60MultichannelBassManagementSnapshot * N60_NONNULL snapshot
 );
 
 bool N60MultichannelBassManagementRuntimeIsPreparedForSnapshot(
-    const N60MultichannelBassManagementRuntime * _Nullable runtime,
-    const N60MultichannelBassManagementSnapshot * _Nullable snapshot
+    const N60MultichannelBassManagementRuntime * N60_NULLABLE runtime,
+    const N60MultichannelBassManagementSnapshot * N60_NULLABLE snapshot
 );
 
 float N60BassManagementProcessCascade(
     float sample,
-    const N60CrossoverPreciseCoefficients * _Nonnull coefficients,
-    N60CrossoverPreciseState * _Nonnull states,
+    const N60CrossoverPreciseCoefficients * N60_NONNULL coefficients,
+    N60CrossoverPreciseState * N60_NONNULL states,
     uint32_t sectionCount
 );
 
@@ -187,11 +188,11 @@ float N60BassManagementProcessCascade(
 /// The native LFE program lane is consumed into the explicit LFE→Sub matrix and
 /// is zeroed in speakerOutputs; it is never treated as a physical sub channel.
 bool N60MultichannelBassManagementProcessFrame(
-    N60MultichannelBassManagementRuntime * _Nonnull runtime,
-    const N60MultichannelBassManagementSnapshot * _Nonnull snapshot,
-    const float * _Nonnull programInput,
-    float * _Nonnull speakerOutputs,
-    float * _Nonnull subwooferOutputs
+    N60MultichannelBassManagementRuntime * N60_NONNULL runtime,
+    const N60MultichannelBassManagementSnapshot * N60_NONNULL snapshot,
+    const float * N60_NONNULL programInput,
+    float * N60_NONNULL speakerOutputs,
+    float * N60_NONNULL subwooferOutputs
 );
 
 #ifdef __cplusplus

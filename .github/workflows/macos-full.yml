@@ -196,6 +196,10 @@ jobs:
               -Icore/include -Icore/src -c core/src/$f.cpp -o "$obj"
             LIB+=("$obj")
           done
+          # CORE_SOURCES leaves src/program out; the legacy multichannel calibration port (E21 S12 part 9) validates layouts with it.
+          clang++ -std=c++20 -O1 -g -fsanitize=thread -Wno-unknown-warning-option -fno-exceptions -fno-rtti \
+            -Icore/include -Icore/src -c core/src/program/program_layout.cpp -o "$RUNNER_TEMP/tsan_program_layout.o"
+          LIB+=("$RUNNER_TEMP/tsan_program_layout.o")
           clang++ -std=c++20 -O1 -g -fsanitize=thread -Icore/include core/tests/test_parallel.cpp "${LIB[@]}" -pthread \
             -o "$RUNNER_TEMP/tsan_parallel"
           N60_PARALLEL_TEST_LITE=1 TSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/tsan_parallel"
@@ -263,6 +267,10 @@ jobs:
               -Icore/include -Icore/src -c core/src/$f.cpp -o "$obj"
             LIB+=("$obj")
           done
+          # CORE_SOURCES leaves src/program out; the legacy multichannel calibration port (E21 S12 part 9) validates layouts with it.
+          $CXX -std=c++20 -O1 -g -Wall -Wextra -Werror -Werror=function-effects $SAN -fno-exceptions -fno-rtti \
+            -Icore/include -Icore/src -c core/src/program/program_layout.cpp -o "$RUNNER_TEMP/rtsan_program_layout.o"
+          LIB+=("$RUNNER_TEMP/rtsan_program_layout.o")
           for t in test_graph test_stages test_rebuild; do
             $CC -std=c11 -O1 -g -Wall -Wextra -Werror -Icore/include -c core/tests/$t.c -o "$RUNNER_TEMP/rtsan_$t.o"
             $CXX $SAN "$RUNNER_TEMP/rtsan_$t.o" "${LIB[@]}" -lm -pthread -o "$RUNNER_TEMP/rtsan_$t"

@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <time.h>
 
-#include "N60MIMOFIRRuntime.h"
+#include "n60/mimo_fir_runtime.h"
 
 static void set_tap(
     float *taps,

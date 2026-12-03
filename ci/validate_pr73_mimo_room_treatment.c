@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "N60MIMORoomTreatment.h"
+#include "n60/mimo_room_treatment.h"
 
 static N60MIMOComplex polar(double magnitude, double degrees) {
     const double radians = degrees * 3.14159265358979323846 / 180.0;

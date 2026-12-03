@@ -1,6 +1,7 @@
 #ifndef N60Crossover_h
 #define N60Crossover_h
 
+#include "n60/nullability.h"
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -41,7 +42,7 @@ static inline N60CrossoverPreciseCoefficients N60CrossoverPreciseIdentity(void) 
 
 static inline bool N60CrossoverPreciseDesign(
     N60BiquadFilterType type, double rate, double hz, double q,
-    N60CrossoverPreciseCoefficients * _Nonnull out
+    N60CrossoverPreciseCoefficients * N60_NONNULL out
 ) {
     if (!out || !isfinite(rate) || rate <= 0.0
         || !isfinite(hz) || hz <= 0.0 || hz >= 0.5 * rate
@@ -83,7 +84,7 @@ static inline bool N60CrossoverPreciseDesign(
 // calculate coefficients, or lock in the audio render callback.
 static inline float N60CrossoverPreciseProcessSample(
     N60CrossoverPreciseCoefficients c,
-    N60CrossoverPreciseState * _Nonnull state, float input
+    N60CrossoverPreciseState * N60_NONNULL state, float input
 ) {
     const double x = (double)input;
     const double y = c.b0 * x + state->z1;
@@ -142,8 +143,8 @@ static inline N60CrossoverSnapshot N60CrossoverSnapshotMakeBypassed(void) {
 
 static inline bool N60CrossoverTopologyQValues(
     N60CrossoverTopology topology,
-    double * _Nonnull qValues,
-    uint32_t * _Nonnull sectionCount
+    double * N60_NONNULL qValues,
+    uint32_t * N60_NONNULL sectionCount
 ) {
     if (qValues == NULL || sectionCount == NULL) {
         return false;
@@ -179,7 +180,7 @@ static inline bool N60CrossoverSnapshotMake(
     float subGainLinear,
     bool subPolarityInverted,
     bool enabled,
-    N60CrossoverSnapshot * _Nonnull snapshot
+    N60CrossoverSnapshot * N60_NONNULL snapshot
 ) {
     if (snapshot == NULL) {
         return false;
@@ -240,7 +241,7 @@ static inline bool N60CrossoverSnapshotSetSubPhaseAlignment(
     double frequencyHz,
     double q,
     bool enabled,
-    N60CrossoverSnapshot * _Nonnull snapshot
+    N60CrossoverSnapshot * N60_NONNULL snapshot
 ) {
     if (snapshot == NULL
         || !isfinite(sampleRate) || sampleRate <= 0.0
@@ -326,7 +327,7 @@ static inline bool N60SpeakerBusSplitterSnapshotMake(
     bool subPhaseAlignmentEnabled,
     double subPhaseAlignmentFrequencyHz,
     double subPhaseAlignmentQ,
-    N60SpeakerBusSplitterSnapshot * _Nonnull snapshot
+    N60SpeakerBusSplitterSnapshot * N60_NONNULL snapshot
 ) {
     if (snapshot == NULL
         || !isfinite(sampleRate) || sampleRate <= 0.0
