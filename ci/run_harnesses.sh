@@ -90,7 +90,9 @@ harness() {
     shift
     selected "$name" || return 0
     echo "::group::$name"
-    if clang "$@" "${PROGRAM_OBJS[@]}" -lc++ -o "$OUT/$name" && run_timed "$OUT/$name"; then
+    local extra=("${PROGRAM_OBJS[@]}") arg
+    for arg in "$@"; do [ "$arg" = "${PROGRAM_OBJS[0]}" ] && extra=(); done   # CORE_OBJS already carries them
+    if clang "$@" ${extra[@]+"${extra[@]}"} -lc++ -o "$OUT/$name" && run_timed "$OUT/$name"; then
         passed+=("$name")
     else
         failed+=("$name")
