@@ -145,6 +145,13 @@ N60SOFAStatus validate(N60SOFADocument &document) {
     if (in.dimI != 1u || in.dimC != 3u || in.dimM == 0u || in.dimR == 0u || in.dimE == 0u || in.dimN == 0u) return N60SOFAStatusInvalidDimensions;
     if (in.dimM > kMaxMeasurements || in.dimR > kMaxReceivers || in.dimE > kMaxEmitters || in.dimN > kMaxTaps) return N60SOFAStatusResourceLimit;
     if (!validateIRShape(in, document.emitterDependent)) return N60SOFAStatusInvalidArrayShape;
+    {  // G66a: the DIMENSION_LIST must let every impulse response be addressed, so a damaged or missing list is rejected here
+        uint64_t last = 0u;
+        const uint32_t lastEmitter = document.emitterDependent ? in.dimE - 1u : 0u;
+        if (!arrayIndex(in, in.dataIR, in.dimM - 1u, in.dimR - 1u, lastEmitter, in.dimN - 1u, 0u, &last) || last + 1u != in.dataIR.elements) {
+            return N60SOFAStatusInvalidArrayShape;
+        }
+    }
 
     double sampleRate = 0.0;
     if (!readScalar(in, in.dataSamplingRate, 0u, 0u, 0u, &sampleRate) || !isfinite(sampleRate) || sampleRate <= 0.0) {

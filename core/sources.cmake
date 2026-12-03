@@ -1,7 +1,7 @@
 # Single list of libn60core sources, relative to core/. E21 S1.
 # Read by core/CMakeLists.txt and, through ci/core_sources.sh, by every CI script. Add a new file here only.
 set(N60_CORE_SOURCES
-    src/graph.cpp src/snapshot.cpp src/fft.cpp src/stages_dsp.cpp src/conv/nufir.cpp src/stages_system.cpp
+    src/graph.cpp src/idle.cpp src/snapshot.cpp src/fft.cpp src/stages_dsp.cpp src/conv/nufir.cpp src/stages_system.cpp
     src/stages_matrix.cpp src/stages_generator.cpp src/stages_cleanup.cpp src/stages_image.cpp src/stages_loudness.cpp
     src/stages_multiband.cpp src/stages_route.cpp src/stages_mimo.cpp src/fold.cpp src/host.cpp src/layout.cpp src/resample.cpp
     src/measure/offline_fft.cpp src/measure/ess.cpp src/measure/deconvolve.cpp src/measure/reference_room.cpp
@@ -24,7 +24,8 @@ set(N60_CORE_SOURCES
     src/program/headphone_dsp.cpp src/program/binaural_profile.cpp src/program/binaural_renderer.cpp src/program/head_tracking.cpp
     src/program/head_tracked_binaural_runtime.cpp src/program/loudness_capture.cpp src/program/speaker_driver_processing.cpp
     src/program/subwoofer_tuning.cpp
-    src/sofa/sofa_document.cpp src/clock/estimator.cpp src/clock/resampler.cpp)
+    src/sofa/sofa_document.cpp src/sofa/inflate.cpp src/sofa/hdf5_reader.cpp src/sofa/sofa_file.cpp
+    src/clock/estimator.cpp src/clock/resampler.cpp)
 # C translation units of the core (existing C moved in, not rewritten): the Quiet Zone tonal runtime. Not read by ci/core_sources.sh,
 # which lists C++ only; the CI scripts compile it by name.
 set(N60_CORE_C_SOURCES src/anc/active_quiet_zone.c)

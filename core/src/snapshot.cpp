@@ -27,6 +27,7 @@
 #include "stages_matrix.hpp"
 #include "stages_system.hpp"
 #include "input_overs.hpp"
+#include "idle.hpp"
 
 #include <algorithm>
 #include <cfloat>
@@ -734,6 +735,7 @@ n60_status buildSnapshot(const n60_graph_desc &d, uint32_t epoch, SnapHeader **o
         freeSnapshot(h);
         return N60_STATUS_BAD_ARGUMENT;
     }
+    idleComputeTails(h);  // E23 S5a: per-stage tail bounds and the graph tail
     *out = h;
     return N60_STATUS_OK;
 }
@@ -1766,6 +1768,17 @@ void runSnapshot(SnapHeader *h, float *const *lanes, uint32_t frames, std::atomi
         if (parallel && (r.phase != 0 || r.kind == N60_STAGE_PROTECTION || r.kind == N60_STAGE_PEQ) && i + 1 >= h->parallelEnd) jobHostEnd(*jobs);
     }
     h->tailHost = nullptr;
+}
+
+// E23 S5a. The graph is idle: the lanes hold exact zeros, and only the keep-running stages (meters, input-over detector,
+// analyser taps, thermal limiter) see them. Every other stage is skipped.
+void runSnapshotIdle(SnapHeader *h, float *const *lanes, uint32_t frames, std::atomic<uint64_t> &sanitisedSamples) N60_RT_NONBLOCKING {
+    h->follower = 0;
+    h->tailHost = nullptr;
+    StageRec *table = stages(h);
+    for (uint32_t i = 0; i < h->stageCount; ++i) {
+        if (idleClassOf(table[i].kind) == IdleClass::Keep) runStage(h, table[i], lanes, frames, sanitisedSamples);
+    }
 }
 
 }  // namespace n60

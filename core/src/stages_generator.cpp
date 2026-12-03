@@ -332,6 +332,13 @@ void generatorInit(SnapHeader *h, const StageRec &r) {
     startStreams(h, r, S);
 }
 
+bool generatorIdleBlocked(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING {
+    if (r.paramCount > kParamsCued) return true;  // ABI v51 probe feed
+    const GenShared &G = *reinterpret_cast<const GenShared *>(bytes(h) + r.sharedOff);
+    const float *p = paramsOf(h, r);
+    return G.mix > 0.0 || (p[kActive] != 0.0f && G.expired == 0) || G.cuePending != 0;  // an expired generator is silent until [9] cycles
+}
+
 void runGenerator(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) N60_RT_NONBLOCKING {
     const float *p = paramsOf(h, r);
     uint8_t *sh = sharedState(h, r);
