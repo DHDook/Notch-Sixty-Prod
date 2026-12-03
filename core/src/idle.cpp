@@ -10,6 +10,7 @@
 #include "stages_generator.hpp"
 #include "stages_matrix.hpp"
 #include "stages_mimo.hpp"
+#include "stages_multiband.hpp"
 
 namespace n60 {
 namespace {
@@ -242,6 +243,61 @@ uint32_t twoBandTail(const SnapHeader *h, const StageRec &r) {
 // held, not decayed (design note S5, Q12: the denoiser profile is never touched); test_idle checks it with reduction off.
 uint32_t denoiserTail(const SnapHeader *h) { return clampFrames(4.0 * 4096.0 + 0.5 * h->sampleRate, h->sampleRate); }
 
+constexpr double kGainTau = 20.0;  // time constants for a dB-domain gain smoother (at most 20 dB of travel) to settle within 2^-24
+
+// STEREO_CROSSOVER (all parameters fixed at build): the mains high-pass and sub low-pass of any family and order up to 8, in
+// series with the optional alignment all-pass; the sub path runs the low-pass then the all-pass.
+uint32_t stereoCrossoverTail(const SnapHeader *h, const StageRec &r) {
+    const float *p = paramsOf(h, r);
+    const double rate = h->sampleRate;
+    if (r.paramCount < 8) return 0;
+    double worst = 2.0 * butterworthDecay(p[0], rate);  // Butterworth, Bessel and Linkwitz-Riley of any order up to 8, high-pass and low-pass
+    if (p[5] != 0.0f) worst += biquadDecay(p[6], p[7], rate);
+    return clampFrames(2.0 * worst + 64.0, rate);
+}
+
+// LOUDNESS: three parts, each on or off through a 5 ms bypass. Match and an integrated per-band contour share a 3 s
+// mean-square measurement that must fall to the 1e-12 floor (30 time constants) so a resume starts from the state a never-idle
+// twin reaches; the match gain then settles on its attack and release poles. The contour glides on a 50 ms pole and the
+// leveler runs two detectors, an envelope, a 0.5 Hz-class modulation high-pass and a modulation measurement, then its boost.
+uint32_t loudnessTail(const SnapHeader *h, const StageRec &r) {
+    const float *p = paramsOf(h, r);
+    const double rate = h->sampleRate;
+    if (r.paramCount < 32) return 0;
+    const bool matchOn = p[0] >= 0.5f;
+    const bool contourOn = p[6] >= 0.5f;
+    const bool integrated = contourOn && p[8] >= 0.5f && p[9] >= 0.5f;
+    const bool levOn = p[14] >= 0.5f;
+    double frames = msFrames(150.0, rate);  // a part fading to bypass on its 5 ms pole
+    if (matchOn || integrated) {
+        frames += kDetectorTau * 3.0 * rate;                                                                           // measurement
+        frames += 2.0 * (biquadDecay(38.13547, 0.5003270373, rate) + biquadDecay(1681.97445, 0.7071752369, rate));  // K-weighting
+        if (matchOn) frames += kGainTau * std::max(p[4], p[5]) * rate;
+    }
+    if (contourOn) frames += 2.0 * (biquadDecay(120.0, 0.7071067812, rate) + biquadDecay(8000.0, 0.7071067812, rate)) + kGainTau * 0.05 * rate;
+    if (levOn) {
+        const double modTau = 1.0 / (kTwoPi * std::max(static_cast<double>(p[25]), 0.1));
+        frames += 2.0 * std::max(biquadDecay(p[16], 0.7071067812, rate), biquadDecay(p[17], 0.7071067812, rate));
+        frames += kDetectorTau * (msFrames(p[21], rate) + msFrames(p[27], rate) + modTau * rate + msFrames(p[28], rate));
+        frames += kGainTau * msFrames(std::max(p[22], p[23]), rate);
+    }
+    return clampFrames(frames, rate);
+}
+
+// MULTIBAND: the lookahead rings, the crossover tree (the lowest corner decides; at most four sections in series), the band
+// sidechain high-pass, the RMS window and the slowest gain smoother. Off: only the lookahead and the 5 ms fade.
+uint32_t multibandTail(const SnapHeader *h, const StageRec &r) {
+    const double rate = h->sampleRate;
+    const MultibandIdle d = multibandIdle(h, r);
+    double frames = d.lookahead + msFrames(150.0, rate);
+    if (d.on) {
+        frames += 4.0 * butterworthDecay(d.lowestCornerHz, rate) + 64.0;
+        if (d.maxSidechainHz > 0.0f) frames += 2.0 * biquadDecay(d.maxSidechainHz, 0.7071067812, rate);
+        frames += kDetectorTau * msFrames(d.rmsWindowMs, rate) + kFullReduction * msFrames(d.slowestMs, rate);
+    }
+    return clampFrames(frames, rate);
+}
+
 // FRAC_DELAY: ring of 8192 frames and a Thiran all-pass of order at most 3.
 constexpr double kFracDelayFrames = 8192.0 + 4096.0;
 
@@ -292,6 +348,11 @@ IdleClass idleClassOf(uint32_t kind) N60_RT_NONBLOCKING {
         case N60_STAGE_DEESS:
         case N60_STAGE_DENOISER:
         case N60_STAGE_ROOM_FIR_TWO_BAND:  // DRIVER_FIR_TWO_BAND runs as ROOM_FIR_TWO_BAND
+        // E23 S5d: the last kinds, each with a per-kind twin test in test_idle.
+        case N60_STAGE_STEREO_CROSSOVER:
+        case N60_STAGE_LOUDNESS:
+        case N60_STAGE_MULTIBAND:
+        case N60_STAGE_BINAURAL:
             return IdleClass::Safe;
         default: return IdleClass::Unaudited;
     }
@@ -330,6 +391,10 @@ uint32_t idleStageTail(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKIN
         case N60_STAGE_DEESS: return deessTail(h, r);
         case N60_STAGE_DENOISER: return denoiserTail(h);
         case N60_STAGE_ROOM_FIR_TWO_BAND: return twoBandTail(h, r);
+        case N60_STAGE_STEREO_CROSSOVER: return stereoCrossoverTail(h, r);
+        case N60_STAGE_LOUDNESS: return loudnessTail(h, r);
+        case N60_STAGE_MULTIBAND: return multibandTail(h, r);
+        case N60_STAGE_BINAURAL: return matrixIdleTail(h, r);
         default: return 0;  // memoryless (gain, M/S, mute, dither, sanitise, delta subtract) and the keep-running and blocker classes
     }
 }
@@ -343,6 +408,7 @@ bool isStructural(uint32_t kind) {
         case N60_STAGE_DELAY:
         case N60_STAGE_FRAC_DELAY:
         case N60_STAGE_DELTA_CAPTURE:
+        case N60_STAGE_BINAURAL:
         case N60_STAGE_ROOM_FIR_TWO_BAND: return true;
         default: return false;
     }

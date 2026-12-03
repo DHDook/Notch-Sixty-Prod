@@ -423,6 +423,7 @@ add_test(NAME n60core_input_overs COMMAND n60core_input_overs_test)
 # E23 S5a: idle render path (ABI v53).
 add_executable(n60core_idle_test tests/test_idle.cpp)
 target_link_libraries(n60core_idle_test PRIVATE n60core)
+target_include_directories(n60core_idle_test PRIVATE src)
 add_test(NAME n60core_idle COMMAND n60core_idle_test)
 
 # E33 S13: LFE out of the compressor and expander detector, centre-aware dialogue leveler (ABI v45).

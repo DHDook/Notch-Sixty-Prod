@@ -857,4 +857,15 @@ uint32_t matrixLatency(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKIN
     return kPart + static_cast<uint32_t>(p[9]) + (p[11] != 0.0f ? N60_GRAPH_BINAURAL_FD_LATENCY : 0u);
 }
 
+uint32_t matrixIdleTail(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING {
+    const MxShared &S = *reinterpret_cast<const MxShared *>(sharedState(const_cast<SnapHeader *>(h), r));
+    const double rate = h->sampleRate;
+    uint32_t f = 1;
+    while (rate / f > static_cast<double>(kTailMaxRate) && f < 8) f *= 2;
+    uint64_t frames = uint64_t(S.parts) * kPart + matrixLatency(h, r) + 2 * kPart + S.ring;
+    if (S.tailTaps != 0) frames += uint64_t(S.tailTaps) + (256ull + 72ull + 2ull * 4096ull) * f;  // convolver block, half-band rings, largest partition
+    frames += static_cast<uint64_t>(30.0 * kYawTauSeconds * rate);                                    // yaw slew to its target
+    return static_cast<uint32_t>(std::min<uint64_t>(frames, 600ull * static_cast<uint64_t>(rate)));
+}
+
 }  // namespace n60

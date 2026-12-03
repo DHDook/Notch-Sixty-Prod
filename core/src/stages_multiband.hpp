@@ -38,6 +38,20 @@ void runMultiband(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fram
 // Live-edit check for one parameter (see validateParam): the two slopes are topology and are not live.
 n60_status validateMultibandParam(const SnapHeader *h, const StageRec &r, uint32_t idx, float value) N60_RT_NONBLOCKING;
 
+// E23 S5d: the live parameters an idle tail needs (see idle.cpp), read from the targets so it can run again after a record.
+// slowestMs is the slowest gain smoother over the bands (attack, release or, with auto release, the slow pole); rmsWindowMs
+// is 0 unless a band detects on RMS; lowestCornerHz is the lowest crossover corner.
+struct MultibandIdle {
+    bool on;
+    uint32_t lookahead;
+    uint32_t bands;
+    float lowestCornerHz;
+    float maxSidechainHz;
+    float rmsWindowMs;
+    float slowestMs;
+};
+MultibandIdle multibandIdle(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING;
+
 // Control thread. Band gain reduction (grMaxDb reset by the read).
 bool readMultiband(const SnapHeader *h, uint32_t stageId, n60_multiband_readback *out);
 

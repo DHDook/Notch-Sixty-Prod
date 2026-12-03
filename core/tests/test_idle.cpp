@@ -5,7 +5,8 @@
 //      blocks are exact zeros; the output matches the twin within the resume bound for the whole run, including the block
 //      that wakes it and the burst after it; meters and the input-over count match.
 //   2. A light chain: a parameter record and a published rebuild each wake the graph in the same call, and it idles again.
-//   3. Each blocker keeps the graph rendering: active generator, authorised ANC injection, an unaudited stage kind.
+//   3. Each blocker keeps the graph rendering: active generator, authorised ANC injection. Every stage kind is audited
+//      (E23 S5d): the class table has no Unaudited entry for a real kind.
 //   4. NaN is not silence (SANITISE still counts it); the policy off never idles; process allocates nothing while idle.
 #include <algorithm>
 #include <atomic>
@@ -19,6 +20,7 @@
 #include <new>
 #include <vector>
 
+#include "idle.hpp"
 #include "n60/graph.h"
 
 static std::atomic<bool> armed{false};
@@ -130,20 +132,14 @@ void fullChain(Built &b, double rate, uint32_t roomTaps) {
     b.add(N60_STAGE_FINAL_METER, 18, {});
 }
 
-// Valid LOUDNESS parameters (a kind the idle table has not audited yet; E23 S5d).
-std::vector<float> loudnessParams() {
-    return {0, 0, -16, 10, 1, 3, 0, 0.5f, 0, 0, 80, 10, 3, 1, 0, 0, 200, 4000, 10, 2, 6, 100, 100, 500, -50, 1, 6, 10, 800, 0.2f, 0.8f, 0.5f};
-}
-
 // A short-tail chain on 2 lanes for the wake and blocker tests.
-void lightChain(Built &b, double rate, bool generator = false, bool symmetry = false) {
+void lightChain(Built &b, double rate, bool generator = false) {
     b.begin(rate, 2);
     b.add(N60_STAGE_SANITISE, 1, {});
     b.add(N60_STAGE_GAIN, 3, {0.8f});
     if (generator) b.add(N60_STAGE_GENERATOR, 20, {3, -20, -6, 1000, 0, 0, 0, 0, 0, 1, 60});
     b.add(N60_STAGE_PEQ, 5, {0, 1000, 6, 1});
     b.add(N60_STAGE_FIR, 7, decaying(512, 5, 0.05f));
-    if (symmetry) b.add(N60_STAGE_LOUDNESS, 21, loudnessParams(), 0, 0, 1);  // still unaudited (E23 S5d)
     b.add(N60_STAGE_EXPANDER, 9, {-50, 2, -20, 5, 10, 1});
     b.add(N60_STAGE_FINAL_METER, 18, {});
 }
@@ -327,16 +323,6 @@ void blockersAt(double rate) {
         st = runSilence(r, static_cast<uint32_t>(2.5 * rate / kBlock) + st.holdFrames / kBlock + 20);
         check(st.idle == 1 && st.blockers == 0, "a stopped generator no longer blocks", rate, st.idle, st.blockers);
     }
-    // An unaudited stage kind refuses idle.
-    {
-        Built b;
-        lightChain(b, rate, false, true);
-        Rig r;
-        check(r.build(b.finish(), true), "build unaudited graph", rate);
-        if (r.g == nullptr) return;
-        const n60_idle_status st = runSilence(r, static_cast<uint32_t>(1.5 * rate / kBlock) + 40);
-        check(st.idle == 0 && (st.blockers & N60_IDLE_BLOCK_UNAUDITED) != 0, "an unaudited kind blocks idle", rate, st.idle, st.blockers);
-    }
     // Policy off never idles, and a graph that was idle returns to rendering when it is switched off.
     {
         Built b;
@@ -479,6 +465,91 @@ void kindsAt(double rate) {
     });
 }
 
+// E23 S5d: every stage kind a snapshot can hold is audited. The raw kinds below run as another kind (the snapshot maps them),
+// so the table is asked only about the kinds a StageRec keeps.
+void auditedKinds() {
+    gCase = "kind table";
+    for (uint32_t k = 1; k <= N60_STAGE_DITHER; ++k) {
+        switch (k) {
+            case N60_STAGE_ROOM_FIR: case N60_STAGE_SPEAKER_IR: case N60_STAGE_CORE_DYNAMICS: case N60_STAGE_OUTPUT_GAIN:
+            case N60_STAGE_FINAL_SANITISE: case N60_STAGE_FINAL_METER: case N60_STAGE_DRIVER_FIR: case N60_STAGE_DRIVER_FIR_TWO_BAND:
+            case N60_STAGE_LANE_DELAY: case N60_STAGE_PROBE_FEED: continue;
+            default: break;
+        }
+        check(n60::idleClassOf(k) != n60::IdleClass::Unaudited, "a real stage kind is audited", static_cast<double>(k));
+    }
+    check(n60::idleClassOf(0) == n60::IdleClass::Unaudited, "an unknown kind refuses idle", 0);
+    gCase = "";
+}
+
+// ---- 6. the last four kinds (E23 S5d) ---------------------------------------------------------------------------
+
+// LOUDNESS: 32 live values. Parts are chosen by the three flags; the rest are mid-range valid values.
+std::vector<float> loudnessParams(bool match, bool gate, bool contour, bool perBand, bool integrated, bool leveler, bool voiceGate) {
+    return {match ? 1.0f : 0.0f, gate ? 1.0f : 0.0f, -16, 10, 0.3f, 1, contour ? 1.0f : 0.0f, 1, perBand ? 1.0f : 0.0f,
+            integrated ? 1.0f : 0.0f, 80, 10, 3, 0.5f, leveler ? 1.0f : 0.0f, voiceGate ? 1.0f : 0.0f, 200, 4000, 10, 2, 6, 100, 100,
+            500, -50, 1, 6, 10, 800, 0.2f, 0.8f, 0.5f};
+}
+
+// MULTIBAND: the 29-value block (three bands, kernel layout) with the given make-up and auto-release flags.
+std::vector<float> multibandParams(bool on, float makeup, bool autoRelease) {
+    return {on ? 1.0f : 0.0f, 120, 3000, 0, 0,                                // on, corners, slopes
+            -40, -40, -40, 4, 4, 4, 5, 5, 5, 300, 300, 300, 6, 6, 6,         // threshold, ratio, attack, release, knee
+            80, 0, 0, makeup, 0, -makeup, autoRelease ? 1.0f : 0.0f, 0, autoRelease ? 1.0f : 0.0f};
+}
+
+// The 44-value block: RMS detection on band 0, a lookahead of 128 frames and the band-pass tree.
+std::vector<float> multibandTree() {
+    std::vector<float> p = multibandParams(true, 1.5f, false);
+    // bypass 3, solo 3, listen 3, detector 3 (band 0 on RMS), then the window ms, the lookahead frames and the split mode
+    const float tail[] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 100, 128, 1};
+    p.insert(p.end(), tail, tail + 15);
+    return p;
+}
+
+// BINAURAL for two sources on two ear lanes: `taps` early taps, an optional late tail and optional elevation set.
+std::vector<float> binauralParams(uint32_t taps, uint32_t tailTaps, bool elevation) {
+    const uint32_t n = 2;
+    std::vector<float> p = {0, 0, 0, static_cast<float>(taps), 1, 0, 0, 0, -1, 0, static_cast<float>(tailTaps), elevation ? 1.0f : 0.0f};
+    const std::vector<float> early = decaying(n * 2 * taps, 41, 0.3f);
+    p.insert(p.end(), early.begin(), early.end());
+    if (tailTaps != 0) {
+        const std::vector<float> tail = decaying(n * 2 * tailTaps, 42, 0.05f);
+        p.insert(p.end(), tail.begin(), tail.end());
+    }
+    if (elevation) {
+        p.insert(p.end(), {0.0f, 0.0f, 3.5f, 7.25f, 0.0f, 10.0f});  // pitch of set 0, step, one delay per (source, ear)
+    }
+    return p;
+}
+
+void lastKindsAt(double rate) {
+    const uint64_t both = maskOf(0, 2);
+    twinCase("stereo crossover LR24", rate, [&](Built &b) { b.add(N60_STAGE_STEREO_CROSSOVER, 20, {900, 0, 0, 1, 0, 1, 80, 0.7f}, 0, 0, 1); });
+    twinCase("stereo crossover 12 values", rate, [&](Built &b) {
+        b.add(N60_STAGE_STEREO_CROSSOVER, 20, {70, 0, 0, 0.8f, 1, 0, 80, 0.7f, N60_GRAPH_FILTER_LINKWITZ_RILEY, 8, N60_GRAPH_FILTER_BUTTERWORTH, 6}, 0, 0, 1);
+    });
+    twinCase("multiband", rate, [&](Built &b) { b.add(N60_STAGE_MULTIBAND, 20, multibandParams(true, 3.0f, false), 0, 0, 1); });
+    twinCase("multiband auto release", rate, [&](Built &b) { b.add(N60_STAGE_MULTIBAND, 20, multibandParams(true, -2.0f, true), 0, 0, 1); });
+    twinCase("multiband tree, rms, lookahead", rate, [&](Built &b) { b.add(N60_STAGE_MULTIBAND, 20, multibandTree(), 0, 0, 1); });
+    twinCase("multiband off", rate, [&](Built &b) { b.add(N60_STAGE_MULTIBAND, 20, multibandParams(false, 0.0f, false), 0, 0, 1); });
+    twinCase("binaural early", rate, [&](Built &b) { b.add(N60_STAGE_BINAURAL, 20, binauralParams(64, 0, false), both, 0, 1); });
+    twinCase("binaural tail", rate, [&](Built &b) { b.add(N60_STAGE_BINAURAL, 20, binauralParams(1200, 2000, false), both, 0, 1); });
+    twinCase("binaural elevation", rate, [&](Built &b) { b.add(N60_STAGE_BINAURAL, 20, binauralParams(128, 0, true), both, 0, 1); });
+    twinCase("loudness off", rate, [&](Built &b) { b.add(N60_STAGE_LOUDNESS, 20, loudnessParams(false, false, false, false, false, false, false), 0, 0, 1); });
+    twinCase("loudness leveler", rate, [&](Built &b) { b.add(N60_STAGE_LOUDNESS, 20, loudnessParams(false, false, false, false, false, true, true), 0, 0, 1); });
+}
+
+// The long ones: the match measurement alone needs 90 s of silence, so these run on the two ends of the rate range only.
+void loudnessAt(double rate) {
+    twinCase("loudness match, gate off, contour per band integrated, leveler", rate, [&](Built &b) {
+        b.add(N60_STAGE_LOUDNESS, 20, loudnessParams(true, false, true, true, true, true, false), 0, 0, 1);
+    }, 0.5, 0.5);
+    twinCase("loudness match gated, simple contour", rate, [&](Built &b) {
+        b.add(N60_STAGE_LOUDNESS, 20, loudnessParams(true, true, true, false, false, false, false), 0, 0, 1);
+    }, 0.5, 0.5);
+}
+
 // The worst-case cascade (G63): the slowest members of several kinds in series. The graph tail is structural + 2 x the
 // slowest, and the cascade of recursive stages must still be at rest when it idles.
 void cascadeAt(double rate) {
@@ -578,6 +649,7 @@ void nanAndAllocAt(double rate) {
 }  // namespace
 
 int main() {
+    auditedKinds();
     for (double rate : kRates) {
         fullChainAt(rate);
         wakeAt(rate);
@@ -588,6 +660,8 @@ int main() {
         longResumeAt(rate, 1.0);
         longResumeAt(rate, 60.0);
         incrementalAt(rate);
+        lastKindsAt(rate);
+        if (rate == 44100 || rate == 384000) loudnessAt(rate);
         std::fprintf(stderr, "rate %.0f done\n", rate);
     }
     if (failures != 0) {
