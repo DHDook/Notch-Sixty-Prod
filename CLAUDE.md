@@ -69,6 +69,11 @@ The owner already has a local test build of `main`; do not rebuild a baseline un
 8. **Keep going.** After a merge, or while a `needs-owner` PR waits, continue with the next
    slice that is independent of open PRs (branch from `main`, never stack). Stop after four PRs
    in a session, two open `needs-owner` PRs, a plan approval, bench work, or a phase gate.
+   **Speed-mode trial (owner, 3 Dec 2026):** while `ci/speed_mode.sh` prints `on`, `/next`
+   follows its speed-mode block (merge on green for eligible `needs-owner` PRs, labelled
+   `speed-merged` for review after merge; higher stop limits) and `pr.yml` runs parallel
+   XCTest with a narrower `core/` group. The end time is `N60_SPEED_MODE_UNTIL` in `pr.yml`.
+   After it, items 7 and 8 apply unchanged.
 9. **Bench work:** when a step needs physical hardware, write the steps as a checklist in
    `docs/epics/E<n>.md` under "Bench checks", tell the owner, and stop that slice there.
 

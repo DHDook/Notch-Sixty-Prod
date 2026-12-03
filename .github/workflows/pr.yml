@@ -21,6 +21,13 @@ on:
 permissions:
   contents: read
 
+# E1 speed-mode trial (owner, 3 Dec 2026). Until this UTC time the PR check runs XCTest in
+# parallel and a core/ change runs the engine and core test groups instead of the whole suite
+# (macos-full.yml still runs everything nightly). After it, both shortcuts switch off by
+# themselves and the check behaves as before. The owner extends the trial by moving this time.
+env:
+  N60_SPEED_MODE_UNTIL: '2026-12-04T17:00:00Z'   # 12:00 EST, 4 Dec 2026
+
 concurrency:
   group: pr-check-${{ github.ref }}
   cancel-in-progress: true
@@ -39,6 +46,18 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
+          # Speed-mode trial: ISO-8601 UTC strings compare correctly as text.
+          now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          if [[ "$now" < "$N60_SPEED_MODE_UNTIL" ]]; then
+            echo "speed=1" >> "$GITHUB_OUTPUT"
+            echo "Speed-mode trial active until $N60_SPEED_MODE_UNTIL: parallel XCTest, narrowed core/ group."
+            sed -E 's#^core/\*[[:space:]]+ALL$#core/*                                  *Core*,*Parity*,N60CoreABI*,UnifiedGraph*,*Bridge*,*Render*,*Graph*,EngineStateBox*,ParallelRenderWorkers*,*Engine*#' \
+              ci/test_groups.map > "$RUNNER_TEMP/speed_test_groups.map"
+            grep -q '^core/\*.*\*Core\*' "$RUNNER_TEMP/speed_test_groups.map" || { echo "speed map rewrite failed"; exit 1; }
+            export N60_TEST_GROUP_MAP="$RUNNER_TEMP/speed_test_groups.map"
+          else
+            echo "speed=0" >> "$GITHUB_OUTPUT"
+          fi
           # ci/select_tests.sh + ci/test_groups.map: engine, Audio, project, workflow and
           # unmapped paths run the whole suite; manual runs have no base and run everything.
           # The result goes to $RUNNER_TEMP/only_testing.txt, one -only-testing: per line (empty = all).
@@ -57,8 +76,12 @@ jobs:
           xcodebuild -version
 
       - name: Build and test (Debug)
+        env:
+          SPEED: ${{ steps.select.outputs.speed }}
         run: |
           set -o pipefail
+          PAR=()
+          if [ "$SPEED" = "1" ]; then PAR=(-parallel-testing-enabled YES); fi
           ONLY=()
           while IFS= read -r a; do [ -n "$a" ] && ONLY+=("$a"); done < "$RUNNER_TEMP/only_testing.txt"
           xcodebuild \
@@ -80,6 +103,7 @@ jobs:
             -skip-testing:NotchSixtyTests/SeatMeasurerTests/testBurstInOneRepeatAtOneSeatRejectsOnlyThere \
             -skip-testing:NotchSixtyTests/QuietZoneUpstreamSurveyTests/testAShortLeadSaysMoveFurtherOut \
             -skip-testing:NotchSixtyTests/FeedForwardLiveReferencePumpTests/testReferenceLandsOnTheOutputClockAtEightRatesWithDrift \
+            ${PAR[@]+"${PAR[@]}"} \
             ${ONLY[@]+"${ONLY[@]}"} \
             test 2>&1 | tee "$RUNNER_TEMP/xctest.log"
 
