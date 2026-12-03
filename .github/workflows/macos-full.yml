@@ -220,6 +220,20 @@ jobs:
             -o "$RUNNER_TEMP/tsan_bridge_threads"
           N60_TSAN_LITE=1 TSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/tsan_bridge_threads"
 
+      # E37 S2 (G2): the clock core's ring push against pull with recentre and restart, and the satellite's master and
+      # satellite threads, under ThreadSanitizer. core/src/clock is not in CORE_SOURCES, so the files are built here.
+      - name: Clock ring and satellite threads under ThreadSanitizer
+        run: |
+          set -euo pipefail
+          for f in estimator resampler satellite; do
+            clang++ -std=c++20 -O1 -g -fsanitize=thread -Wno-unknown-warning-option -fno-exceptions -fno-rtti \
+              -Icore/include -Icore/src -c core/src/clock/$f.cpp -o "$RUNNER_TEMP/tsan_clock_$f.o"
+          done
+          clang++ -std=c++20 -O1 -g -fsanitize=thread -Icore/include -Icore/src -Icore/tests core/tests/test_clock_threads.cpp \
+            "$RUNNER_TEMP/tsan_clock_estimator.o" "$RUNNER_TEMP/tsan_clock_resampler.o" "$RUNNER_TEMP/tsan_clock_satellite.o" \
+            -pthread -o "$RUNNER_TEMP/tsan_clock_threads"
+          TSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/tsan_clock_threads"
+
   # E20 S2: RealtimeSanitizer. Apple's clang does not ship -fsanitize=realtime, so the core tests run on Linux with
   # upstream LLVM 20 (apt.llvm.org; CI only, nothing shipped; owner decision Q6, 9 Nov 2026). Every function the audio
   # thread calls is [[clang::nonblocking]]; the sanitizer aborts a test that allocates, locks or blocks inside one.

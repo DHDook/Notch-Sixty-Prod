@@ -88,8 +88,9 @@ struct n60_clock_resampler {
     std::atomic<uint32_t> primedFlag{0}, bypassFlag{0};
     double pos = 0.0, mix = 0.0, gain = 0.0;
     int64_t posB = 0;
-    bool primed = false, recentrePending = false;
-    std::atomic<bool> recentreRequest{false};
+    bool primed = false, recentrePending = false, bypassPending = false;
+    int64_t oldestPending = -1;
+    std::atomic<bool> recentreRequest{false}, restartRequest{false};
 };
 
 namespace {
@@ -234,11 +235,21 @@ bool renderFrame(n60_clock_resampler *r, float *out, bool wantBypass, double ppm
         ++r->posB;
         oldest = std::min(oldest, r->posB);
     }
+    // Published once per block by publishProgress (E37 G3: no per-frame atomic stores).
+    r->oldestPending = oldest;
+    r->bypassPending = m == 1.0;
+    return true;
+}
+
+// Consumer side: publishes the read position, the reclaim index and the bypass flag, once per pull.
+void publishProgress(n60_clock_resampler *r) {
+    if (r->oldestPending < 0) return;
+    const int64_t oldest = r->oldestPending;
     r->readIndex.store(static_cast<uint64_t>(oldest), std::memory_order_relaxed);
     const int64_t rc = oldest - static_cast<int64_t>(r->half) - 2;
     r->reclaim.store(rc > 0 ? static_cast<uint64_t>(rc) : 0u, std::memory_order_release);
-    r->bypassFlag.store(m == 1.0 ? 1u : 0u, std::memory_order_relaxed);
-    return true;
+    r->bypassFlag.store(r->bypassPending ? 1u : 0u, std::memory_order_relaxed);
+    r->oldestPending = -1;
 }
 
 void resetState(n60_clock_resampler *r) {
@@ -261,12 +272,15 @@ void resetState(n60_clock_resampler *r) {
     r->primedFlag.store(0, std::memory_order_relaxed);
     r->bypassFlag.store(0, std::memory_order_relaxed);
     r->recentreRequest.store(false, std::memory_order_relaxed);
+    r->restartRequest.store(false, std::memory_order_relaxed);
     r->pos = 0.0;
     r->posB = 0;
     r->mix = 0.0;
     r->gain = 0.0;
     r->primed = false;
     r->recentrePending = false;
+    r->bypassPending = false;
+    r->oldestPending = -1;
 }
 
 }  // namespace
@@ -388,6 +402,15 @@ uint32_t n60_clock_resampler_pull(n60_clock_resampler *r, float *out, uint32_t f
         wantMute = ctl->mute != 0;
     }
     if (r->recentreRequest.exchange(false, std::memory_order_relaxed)) r->recentrePending = true;
+    if (r->restartRequest.exchange(false, std::memory_order_relaxed)) {
+        // The device restarted: its last output was silence, so drop to unprimed with zero gain (no fade-out).
+        r->primed = false;
+        r->primedFlag.store(0, std::memory_order_relaxed);
+        r->recentrePending = false;
+        r->gain = 0.0;
+        r->mix = 0.0;
+        r->pendCount = r->pendPos = 0;
+    }
     constexpr double kGainStep = 1.0 / N60_CLOCK_FADE_FRAMES;
     uint32_t made = 0;
     uint32_t i = 0;
@@ -412,6 +435,16 @@ uint32_t n60_clock_resampler_pull(n60_clock_resampler *r, float *out, uint32_t f
                 r->primed = true;
                 r->primedFlag.store(1, std::memory_order_relaxed);
                 r->readIndex.store(w - r->target, std::memory_order_relaxed);
+                // Free the ring behind the new read position now (a stale reclaim made the producer count overruns while
+                // unprimed), and clear the interpolator history so the old stream does not leak into the new one (E37 G3).
+                {
+                    const int64_t rc = static_cast<int64_t>(w - r->target) - static_cast<int64_t>(r->half) - 2;
+                    r->reclaim.store(rc > 0 ? static_cast<uint64_t>(rc) : 0u, std::memory_order_release);
+                }
+                for (uint32_t s = 0; s < r->halvings; ++s) {
+                    std::memset(r->itp[s].hist.data(), 0, r->itp[s].hist.size() * sizeof(float));
+                    r->itp[s].widx = r->itp[s].parity = 0;
+                }
             } else {
                 std::memset(frame, 0, ch * sizeof(float));
                 continue;
@@ -445,6 +478,9 @@ uint32_t n60_clock_resampler_pull(n60_clock_resampler *r, float *out, uint32_t f
             const float g = static_cast<float>(r->gain);
             for (uint32_t c = 0; c < ch; ++c) frame[c] *= g;
         }
+        for (uint32_t c = 0; c < ch; ++c) {
+            if (std::fabs(frame[c]) < 1e-30f) frame[c] = 0.0f;  // flush subnormal tails (E37 G3)
+        }
         ++made;
     }
     if (i < frames) {
@@ -457,12 +493,17 @@ uint32_t n60_clock_resampler_pull(n60_clock_resampler *r, float *out, uint32_t f
         r->gain = 0.0;
         r->pendCount = r->pendPos = 0;
     }
+    publishProgress(r);
     if (made) r->produced.fetch_add(made, std::memory_order_relaxed);
     return made;
 }
 
 void n60_clock_resampler_recentre(n60_clock_resampler *r) {
     if (r != nullptr) r->recentreRequest.store(true, std::memory_order_relaxed);
+}
+
+void n60_clock_resampler_restart(n60_clock_resampler *r) {
+    if (r != nullptr) r->restartRequest.store(true, std::memory_order_relaxed);
 }
 
 void n60_clock_resampler_status_get(const n60_clock_resampler *r, n60_clock_resampler_status *o) {

@@ -36,7 +36,7 @@
 extern "C" {
 #endif
 
-#define N60_CLOCK_ABI_VERSION 1u
+#define N60_CLOCK_ABI_VERSION 2u /* v2 (E37 S2): n60_clock_ring_sizing and the n60_satellite object */
 
 #define N60_CLOCK_MAX_CHANNELS 40u
 #define N60_CLOCK_DEFAULT_TAPS 96u
@@ -182,10 +182,81 @@ uint32_t n60_clock_resampler_pull(n60_clock_resampler *r, float *interleaved, ui
 /* Realtime, satellite thread. Drops back to priming: the next pull waits for targetFillFrames and fades in. Use after
  * the follower reports a lost lock. */
 void n60_clock_resampler_recentre(n60_clock_resampler *r);
+/* Any thread, request honoured at the next pull. Like recentre but without the fade-out: the output goes silent at once
+ * and the next lock fades in. For a device that was stopped (nothing was playing, so there is nothing to fade). */
+void n60_clock_resampler_restart(n60_clock_resampler *r);
 /* Any thread (relaxed reads). */
 void n60_clock_resampler_status_get(const n60_clock_resampler *r, n60_clock_resampler_status *out);
 /* Total latency in input frames (kernel half-width, plus the half-band stages of the low-frequency lane). */
 double n60_clock_resampler_latency_frames(const n60_clock_resampler *r);
+
+/* ---- 4. Ring sizing (E37 S2, G5) ------------------------------------------------------------------------------- */
+
+/* Sizes the resampler ring and its start fill from the two devices' buffer sizes and rates, in lane frames (the rate
+ * divided by 2^halvings). The target holds the satellite's longest block (converted to input frames), the master's
+ * block and the kernel's look-ahead, so a block of either thread never starves or overruns the other; the capacity holds
+ * the target plus one more of each block and the reclaim lag. Returns 1 on success, 0 for a non-positive rate or buffer
+ * or a capacity above 2^24 frames (outputs untouched). */
+uint32_t n60_clock_ring_sizing(double masterRate, double satelliteRate, uint32_t masterBufferFrames,
+                               uint32_t satelliteBufferFrames, uint32_t lowFrequencyHalvings, uint32_t taps,
+                               uint32_t *capacityFrames, uint32_t *targetFillFrames);
+
+/* ---- 5. Satellite output (E37 S2) ------------------------------------------------------------------------------ */
+
+/* One satellite device's whole path: the two DLLs, the follower and the resampler, driven from the two IOProcs.
+ * The master thread calls n60_satellite_push once per master callback; the satellite thread calls n60_satellite_render
+ * once per satellite callback. No lock, no allocation, no system call in either. Both rates may be anything from 44.1 to
+ * 384 kHz and need not be equal (equal rates are the shared-clock case: the bit-exact bypass). */
+typedef struct n60_satellite_config {
+    uint32_t structSize;               /* sizeof */
+    uint32_t channels;                 /* the satellite's channels, 1 to N60_CLOCK_MAX_CHANNELS */
+    double masterRate;                 /* nominal rates (Hz) */
+    double satelliteRate;
+    uint32_t masterBufferFrames;       /* the callbacks' buffer sizes, for n60_clock_ring_sizing */
+    uint32_t satelliteBufferFrames;
+    uint32_t lowFrequencyHalvings;     /* 0 = full band; 1 to 4 for a subwoofer-only satellite */
+    uint32_t reserved;
+} n60_satellite_config;
+
+typedef struct n60_satellite_status {
+    uint32_t state;                    /* N60_CLOCK_STATE_* */
+    uint32_t primed;
+    double ratioPpm;                   /* applied correction */
+    double measuredPpm;
+    double fillError;
+    double masterMeasuredRate;         /* DLL measurements (Hz) */
+    double satelliteMeasuredRate;
+    double latencyFrames;              /* what the path adds, in satellite output frames (n60_satellite_latency_frames) */
+    uint64_t lockCount, lossCount;
+    uint64_t overruns, underruns;
+    uint64_t droppedFrames, starvedFrames;
+    uint64_t relockCount;              /* n60_satellite_relock calls honoured */
+    uint64_t reserved[4];              /* zero */
+} n60_satellite_status;
+
+typedef struct n60_satellite n60_satellite;
+
+/* Control plane. Null on invalid input or failure. */
+n60_satellite *n60_satellite_create(const n60_satellite_config *cfg);
+void n60_satellite_destroy(n60_satellite *s);
+/* Master thread, once per master callback: interleaved frames at masterRate, and the block's host time in seconds
+ * (any steady clock, the same for every call). Returns the frames accepted. */
+uint32_t n60_satellite_push(n60_satellite *s, const float *interleaved, uint32_t frames, double masterHostSeconds);
+/* Satellite thread, once per satellite callback: writes exactly `frames` interleaved frames at satelliteRate (silence
+ * while unlocked or muted, fades on every start, stop and re-lock). `hostSeconds` is the block's host time. Returns the
+ * frames made from real input. */
+uint32_t n60_satellite_render(n60_satellite *s, float *interleaved, uint32_t frames, double satelliteHostSeconds);
+/* Any thread: asks the satellite thread to restart at its next callback: silent output, a fresh measurement, then a fade-in
+ * when it locks (after the device was stopped, replugged, slept or changed rate; nothing was playing, so no fade-out). Never touches the master side. */
+void n60_satellite_relock(n60_satellite *s);
+/* Any thread: the satellite thread mutes behind a fade while set (a user stop of that device). */
+void n60_satellite_set_muted(n60_satellite *s, uint32_t muted);
+/* Any thread (the satellite thread's last published copy, relaxed). */
+void n60_satellite_status_get(const n60_satellite *s, n60_satellite_status *out);
+/* Latency the path adds to the satellite's channels relative to the master's, in satellite output frames: the kernel
+ * look-ahead and half-band delays plus the ring's start fill. The device's own latency, safety offset and buffer are
+ * not included; the Core Audio side adds them. */
+double n60_satellite_latency_frames(const n60_satellite *s);
 
 #ifdef __cplusplus
 }

@@ -713,8 +713,20 @@ the devices share a clock. This is the explicit SRC product decision `AGENTS.md`
 are V2-26.
 
 - [~] S1 `e37/clock-core`: rate estimator and adaptive resampler in the core (does the E21 part 7 `N60AdaptiveSampleRate` port, Q4) (built dark in core only; wired by S2)
-- [ ] S2 `e37/satellite-outputs` (needs-owner: Core Audio transport): one IOProc and resampler per satellite DAC; flags-off keeps the aggregate
+- [~] S2 `e37/satellite-outputs` (needs-owner: Core Audio transport): one IOProc and resampler per satellite DAC; flags-off keeps the aggregate (built behind `e37.clock-sync`, PR pending; open: per-device latency consumers, S4)
+  - [x] Satellite output path: one IOProc per non-master device, SPSC rings from the graph, resampler per satellite, behind `e37.clock-sync`
+  - [x] Start, stop and re-lock fades per device; unplug, sleep and wake of one satellite waits for the same UID without stopping the master
+  - [x] Flags-off path keeps today's aggregate; tests for both
+  - [~] Latency reported per device (`CoreAudioNChannelTransportSession.satelliteReports()`); wiring: the E8 alignment and E31 signal path consumers in S4 (G10)
+  - [x] Simulated-device test harness (two fake clocks at ±100 ppm) used by S2 to S6
+  - [x] (G2) Two-thread TSan stress test of ring `push` against `pull` with `recentre`, on macos-full
+  - [x] (G3) Fix the S1 reviewer notes (hoist per-frame atomics, clear halfband history on re-prime, update `reclaim` at prime time, flush subnormals, slew the bypass exit, document the DLL outlier reset)
+  - [x] (G4) Read `e37.clock-sync` in Swift and start the satellite path from the UI route
+  - [x] (G5) Size ring and target from the device buffer size and rate
+- [ ] S2b `e37/bridge-switch`: switch bridges from N60AdaptiveSampleRate to n60/clock.h and delete the legacy port (G1)
 - [ ] S3 `e37/master-and-clock-doctor`: master chosen by what each device carries; shared-clock bypass shown; read-only clock doctor
+  - [ ] (G8) Re-run the satellite bring-up when a satellite device's sample rate or buffer size changes at runtime
+  - [ ] (G9) Count blocks without a valid host time and show the satellite state and lock time in the clock doctor
 - [ ] S4 `e37/offset-measure`: fixed offset between devices measured and compensated
 - [ ] S5 `e37/routing-guidance-and-health`: fix offered by the E8 S16 clock warning; live drift, lock and crossover phase error; drift alarm
 - [ ] S6 `e37/ship`: end-to-end test at the eight rates; `e37.clock-sync` graduated

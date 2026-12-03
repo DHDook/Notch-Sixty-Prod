@@ -36,6 +36,7 @@
 #import "n60/bass_management.h"
 #import "n60/live_nchannel_render_graph.h"
 #import "N60LiveNChannelBridge.h"
+#import "../CoreAudio/N60SatelliteOutput.h"
 #import "n60/loudness_capture.h"
 #import "N60BinauralHeadphoneBridge.h"
 #import "n60/subwoofer_tuning.h"

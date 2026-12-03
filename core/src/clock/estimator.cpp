@@ -80,7 +80,10 @@ void n60_clock_dll_update(n60_clock_dll *d, uint32_t frames, double hostSeconds)
     const double w = 2.0 * kPi * bw * block;
     d->tPred += 1.41421356237309505 * w * e;
     d->per += w * w * e / static_cast<double>(d->prevFrames);
-    // A period far from nominal means the timestamps are not this device's clock: restart on the next block.
+    // A period far from nominal means the timestamps are not this device's clock (a stalled or jumped time stamp, or a
+    // device that changed rate): the estimate is dropped and the next block starts a new measurement at the nominal
+    // rate. The published rate returns to nominal and `updates` to 0, which the follower reads as "not credible" and
+    // unlocks on (E37 G3: documented, behaviour unchanged).
     if (!(d->per > 0.5 / d->nominal && d->per < 2.0 / d->nominal)) {
         d->count = 0;
         d->rate.store(d->nominal, std::memory_order_relaxed);
@@ -259,7 +262,7 @@ uint32_t n60_clock_follower_update(n60_clock_follower *f, double masterRate, dou
         f->applied = 0.0;
         if (std::fabs(raw) > c.bypassLeavePpm) {
             s.state = N60_CLOCK_STATE_LOCKED;
-            f->applied = raw;
+            f->applied = 0.0;  // leaving bypass starts from the exact ratio and slews to the tracked one (E37 G3)
             f->bypassTimer = 0.0;
         }
         break;
