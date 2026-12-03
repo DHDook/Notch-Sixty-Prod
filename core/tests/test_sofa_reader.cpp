@@ -319,6 +319,101 @@ void testSphericalPositions(const std::string &dir) {
     N60SOFADocumentDestroy(doc);
 }
 
+// G74: version 2 object-header checksums and the fill-value message, on a file built in memory (superblock 3, a root group with
+// one link to a never-written contiguous float dataset of eight elements).
+void put32(std::vector<uint8_t> &v, uint32_t x) {
+    for (int i = 0; i < 4; ++i) v.push_back(static_cast<uint8_t>(x >> (8 * i)));
+}
+void put64(std::vector<uint8_t> &v, uint64_t x) {
+    for (int i = 0; i < 8; ++i) v.push_back(static_cast<uint8_t>(x >> (8 * i)));
+}
+void addMessage(std::vector<uint8_t> &v, uint8_t type, const std::vector<uint8_t> &body) {
+    v.push_back(type);
+    v.push_back(static_cast<uint8_t>(body.size()));
+    v.push_back(0);
+    v.push_back(0);
+    v.insert(v.end(), body.begin(), body.end());
+}
+void finishHeader(std::vector<uint8_t> &file, size_t headerStart) {
+    put32(file, n60::hdf5::lookup3(file.data() + headerStart, file.size() - headerStart));
+}
+// fillFlags: version 3 fill-value flags byte; 0x2a defines the value 2.5f, 0x0a leaves it undefined.
+std::vector<uint8_t> buildNeverWritten(uint8_t fillFlags) {
+    std::vector<uint8_t> f = {0x89, 'H', 'D', 'F', '\r', '\n', 0x1A, '\n', 3, 8, 8, 0};
+    put64(f, 0);
+    put64(f, ~0ull);
+    put64(f, 0);   // end of file, patched below
+    put64(f, 48);  // root group header
+    put32(f, 0);   // superblock checksum (not verified by the reader)
+    const size_t rootAt = f.size();
+    const char hdr[] = {'O', 'H', 'D', 'R', 2, 0};
+    f.insert(f.end(), hdr, hdr + 6);
+    f.push_back(16);
+    std::vector<uint8_t> link = {1, 0, 1, 'D'};
+    const uint64_t datasetAt = rootAt + 27;
+    for (int i = 0; i < 8; ++i) link.push_back(static_cast<uint8_t>(datasetAt >> (8 * i)));
+    addMessage(f, 0x06, link);
+    finishHeader(f, rootAt);
+    std::vector<uint8_t> body;
+    f.insert(f.end(), hdr, hdr + 6);
+    const size_t sizeAt = f.size();
+    f.push_back(0);
+    const size_t chunkStart = f.size();
+    std::vector<uint8_t> space = {2, 1, 0, 1};
+    for (int i = 0; i < 8; ++i) space.push_back(i == 0 ? 8 : 0);
+    addMessage(f, 0x01, space);
+    addMessage(f, 0x03, {0x11, 0x20, 0x1f, 0x00, 4, 0, 0, 0, 0, 0, 32, 0, 23, 8, 0, 23, 127, 0, 0, 0});
+    addMessage(f, 0x05, {3, fillFlags, 4, 0, 0, 0, 0, 0, 0x20, 0x40});
+    std::vector<uint8_t> layout = {3, 1};
+    put64(layout, ~0ull);
+    put64(layout, 32);
+    addMessage(f, 0x08, layout);
+    f[sizeAt] = static_cast<uint8_t>(f.size() - chunkStart);
+    finishHeader(f, rootAt + 27);
+    const uint64_t eof = f.size();
+    for (int i = 0; i < 8; ++i) f[28 + i] = static_cast<uint8_t>(eof >> (8 * i));
+    return f;
+}
+
+void testChecksumAndFill() {
+    using n60::hdf5::Status;
+    CHECK(n60::hdf5::lookup3(nullptr, 0) == 0xdeadbeefu);  // the published empty-input value
+    for (int variant = 0; variant < 2; ++variant) {
+        const std::vector<uint8_t> file = buildNeverWritten(variant == 0 ? 0x2a : 0x0a);
+        n60::hdf5::File reader;
+        CHECK(reader.open(file.data(), file.size()) == Status::Ok);
+        uint64_t address = 0;
+        n60::hdf5::Dataset dataset;
+        CHECK(reader.findChild("D", &address) == Status::Ok && reader.loadDataset(address, &dataset) == Status::Ok);
+        CHECK(dataset.fillDefined == (variant == 0));
+        float out[8];
+        for (float &x : out) x = -1.0f;
+        CHECK(reader.readFloats(dataset, out, 8) == Status::Ok);
+        bool ok = true;
+        for (float x : out) ok = ok && x == (variant == 0 ? 2.5f : 0.0f);
+        CHECK(ok);
+    }
+    // Any single damaged byte inside a checksummed header is caught: the root header fails open, the dataset header fails load.
+    const std::vector<uint8_t> good = buildNeverWritten(0x2a);
+    uint64_t caughtRoot = 0, caughtDataset = 0, rootBytes = 0, datasetBytes = 0;
+    for (size_t i = 48; i < good.size(); ++i) {
+        std::vector<uint8_t> bad = good;
+        bad[i] ^= 0x01;
+        n60::hdf5::File reader;
+        if (i < 48 + 27) {
+            ++rootBytes;
+            if (reader.open(bad.data(), bad.size()) != Status::Ok) ++caughtRoot;
+        } else if (reader.open(bad.data(), bad.size()) == Status::Ok) {
+            ++datasetBytes;
+            uint64_t address = 0;
+            n60::hdf5::Dataset dataset;
+            if (reader.findChild("D", &address) != Status::Ok || reader.loadDataset(address, &dataset) != Status::Ok) ++caughtDataset;
+        }
+    }
+    CHECK(rootBytes == 27 && caughtRoot == rootBytes);
+    CHECK(datasetBytes != 0 && caughtDataset == datasetBytes);
+}
+
 int main(int argc, char **argv) {
     const std::string dir = argc > 1 ? argv[1] : ".";
     const uint32_t stride = argc > 2 ? static_cast<uint32_t>(std::atoi(argv[2])) : 1u;
@@ -326,6 +421,7 @@ int main(int argc, char **argv) {
     testSphericalPositions(dir);
     testGenericReader(dir);
     testRejects(dir);
+    testChecksumAndFill();
     std::vector<uint8_t> file;
     if (readFile(dir + "/simple_hrir_chunked.sofa", &file)) sweep(file, stride == 0u ? 1u : stride, "chunked sweep");
     if (readFile(dir + "/simple_hrir_contig.sofa", &file)) sweep(file, stride == 0u ? 1u : stride, "contiguous sweep");

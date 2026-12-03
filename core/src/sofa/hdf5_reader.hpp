@@ -65,6 +65,10 @@ struct Dataset {
     uint32_t chunkElementSize = 0;
     Filter filters[8];
     uint32_t filterCount = 0;
+    // Fill value message (G74): the value unallocated storage and unwritten chunks read as, in the dataset's own type.
+    bool fillDefined = false;
+    uint8_t fillBytes[8] = {};
+    uint8_t fillSize = 0;
 };
 
 // Root-group attribute strings, stored back to back as name NUL value NUL.
@@ -82,6 +86,9 @@ struct StringAttributes {
     const char *find(const char *name) const;
 };
 
+// Jenkins lookup3 (hashlittle, initial value 0), the checksum of HDF5 version 2 object headers (public domain, B. Jenkins 2006).
+uint32_t lookup3(const uint8_t *data, uint64_t length);
+
 class File {
 public:
     // Parses the superblock and the root group's links. The buffer must outlive the File.
@@ -91,7 +98,7 @@ public:
     Status findChild(const char *name, uint64_t *objectAddress) const;
     Status loadDataset(uint64_t objectAddress, Dataset *dataset) const;
     // Converts every element to float (row-major, the file's index order). `out` holds `capacity` floats and must have
-    // at least space.count entries. Unallocated storage reads as zero.
+    // at least space.count entries. Unallocated storage reads as the fill value, zero when the file defines none.
     Status readFloats(const Dataset &dataset, float *out, uint64_t capacity) const;
     // The first element of a string attribute (fixed or variable length) as text; NotFound when absent or not a string.
     Status stringAttribute(uint64_t objectAddress, const char *name, char *out, size_t capacity) const;
@@ -127,6 +134,7 @@ private:
     bool readOffsetField(uint64_t offset, uint64_t *value) const { return read(offset, offsetSize_, value); }
     bool absolute(uint64_t address, uint64_t *result) const;
     bool undefined(uint64_t address) const;
+    bool checksumOk(uint64_t start, uint64_t end) const;
 
     Status loadHeader(uint64_t address, Header *header) const;
     Status parseDatatype(uint64_t offset, uint64_t length, Datatype *type) const;

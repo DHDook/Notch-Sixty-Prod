@@ -8,7 +8,7 @@
 namespace n60::hdf5 {
 namespace {
 
-constexpr uint16_t kMsgDataspace = 0x01, kMsgLinkInfo = 0x02, kMsgDatatype = 0x03, kMsgLink = 0x06, kMsgLayout = 0x08,
+constexpr uint16_t kMsgDataspace = 0x01, kMsgLinkInfo = 0x02, kMsgDatatype = 0x03, kMsgLink = 0x06, kMsgFill = 0x05, kMsgLayout = 0x08,
                    kMsgFilterPipeline = 0x0B, kMsgAttribute = 0x0C, kMsgContinuation = 0x10, kMsgSymbolTable = 0x11,
                    kMsgAttributeInfo = 0x15;
 constexpr uint32_t kMaxHeaderChunks = 64;
@@ -28,6 +28,8 @@ uint64_t loadUnsigned(const uint8_t *p, uint32_t size, bool bigEndian) {
     }
     return v;
 }
+
+inline uint32_t rotl(uint32_t x, uint32_t k) { return (x << k) | (x >> (32u - k)); }
 
 void convertRow(const uint8_t *src, const Datatype &type, uint64_t count, float *dst) {
     if (type.cls == 1) {
@@ -115,6 +117,43 @@ bool File::absolute(uint64_t address, uint64_t *result) const {
     return true;
 }
 
+uint32_t lookup3(const uint8_t *k, uint64_t length) {
+    uint32_t a, b, c;
+    a = b = c = 0xdeadbeefu + static_cast<uint32_t>(length);
+    auto word = [](const uint8_t *p) {
+        return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) | (static_cast<uint32_t>(p[2]) << 16) |
+               (static_cast<uint32_t>(p[3]) << 24);
+    };
+    while (length > 12) {
+        a += word(k);
+        b += word(k + 4);
+        c += word(k + 8);
+        a -= c; a ^= rotl(c, 4); c += b;
+        b -= a; b ^= rotl(a, 6); a += c;
+        c -= b; c ^= rotl(b, 8); b += a;
+        a -= c; a ^= rotl(c, 16); c += b;
+        b -= a; b ^= rotl(a, 19); a += c;
+        c -= b; c ^= rotl(b, 4); b += a;
+        length -= 12;
+        k += 12;
+    }
+    if (length == 0) return c;
+    for (uint64_t i = 0; i < length; ++i) {
+        const uint32_t byte = k[i];
+        if (i < 4) a += byte << (8u * static_cast<uint32_t>(i));
+        else if (i < 8) b += byte << (8u * static_cast<uint32_t>(i - 4));
+        else c += byte << (8u * static_cast<uint32_t>(i - 8));
+    }
+    c ^= b; c -= rotl(b, 14);
+    a ^= c; a -= rotl(c, 11);
+    b ^= a; b -= rotl(a, 25);
+    c ^= b; c -= rotl(b, 16);
+    a ^= c; a -= rotl(c, 4);
+    b ^= a; b -= rotl(a, 14);
+    c ^= b; c -= rotl(b, 24);
+    return c;
+}
+
 Status File::open(const uint8_t *data, uint64_t size) {
     data_ = data;
     size_ = size;
@@ -163,6 +202,13 @@ Status File::open(const uint8_t *data, uint64_t size) {
     return loadRootLinks();
 }
 
+// A version 2 header block stores the lookup3 checksum of its bytes [start, end) in the four bytes at `end`.
+bool File::checksumOk(uint64_t start, uint64_t end) const {
+    uint64_t stored = 0;
+    if (end < start || !in(start, end - start + 4u) || !read(end, 4, &stored)) return false;
+    return lookup3(data_ + start, end - start) == static_cast<uint32_t>(stored);
+}
+
 Status File::loadHeader(uint64_t address, Header *header) const {
     header->count = 0;
     uint64_t p;
@@ -186,6 +232,7 @@ Status File::loadHeader(uint64_t address, Header *header) const {
         if (!read(q, width, &v)) return Status::Malformed;
         q += width;
         if (!in(q, v) || !in(q + v, 4)) return Status::Malformed;
+        if (!checksumOk(p, q + v)) return Status::Malformed;
         creationOrder = (flags & 4u) != 0u;
         chunks[chunkCount++] = {q, q + v};
     } else {
@@ -217,7 +264,7 @@ Status File::loadHeader(uint64_t address, Header *header) const {
                 uint64_t abs;
                 if (!absolute(where, &abs) || !in(abs, length) || chunkCount >= kMaxHeaderChunks) return Status::Malformed;
                 if (v2) {
-                    if (length < 8 || memcmp(data_ + abs, "OCHK", 4) != 0) return Status::Malformed;
+                    if (length < 8 || memcmp(data_ + abs, "OCHK", 4) != 0 || !checksumOk(abs, abs + length - 4)) return Status::Malformed;
                     chunks[chunkCount++] = {abs + 4, abs + length - 4};
                 } else {
                     chunks[chunkCount++] = {abs, abs + length};
@@ -549,6 +596,32 @@ Status File::loadDataset(uint64_t objectAddress, Dataset *dataset) const {
                 return Status::Unsupported;
             }
             haveLayout = true;
+        } else if (m.type == kMsgFill) {
+            // Version 1/2: version, allocation time, write time, defined flag, then (v1 always, v2 when defined) size and value.
+            // Version 3: version, flags (bit 5 = defined), then size and value.
+            uint64_t version = 0, a = 0, size = 0, valueAt = 0;
+            bool defined = false;
+            if (m.size < 2u || !read(m.offset, 1, &version)) return Status::Malformed;
+            if (version == 3u) {
+                if (!read(m.offset + 1, 1, &a)) return Status::Malformed;
+                defined = (a & 0x20u) != 0u;
+                valueAt = 2u;
+            } else if (version == 1u || version == 2u) {
+                if (m.size < 4u || !read(m.offset + 3, 1, &a)) return Status::Malformed;
+                defined = a != 0u;
+                valueAt = 4u;
+            } else {
+                return Status::Unsupported;
+            }
+            if (defined) {
+                if (m.size < valueAt + 4u || !read(m.offset + valueAt, 4, &size) || size > m.size - valueAt - 4u) return Status::Malformed;
+                if (size != 0u) {
+                    if (size > sizeof(dataset->fillBytes)) return Status::Unsupported;
+                    for (uint64_t j = 0; j < size; ++j) dataset->fillBytes[j] = data_[m.offset + valueAt + 4u + j];
+                    dataset->fillDefined = true;
+                    dataset->fillSize = static_cast<uint8_t>(size);
+                }
+            }
         } else if (m.type == kMsgFilterPipeline) {
             uint64_t version = 0, count = 0;
             if (m.size < 2u || !read(m.offset, 1, &version) || !read(m.offset + 1, 1, &count)) return Status::Malformed;
@@ -675,7 +748,9 @@ Status File::readFloats(const Dataset &dataset, float *out, uint64_t capacity) c
     if (type.cls != 0u && type.cls != 1u) return Status::UnsupportedType;
     const uint64_t count = dataset.space.count;
     if (count > capacity || out == nullptr) return Status::Limit;
-    for (uint64_t i = 0; i < count; ++i) out[i] = 0.0f;
+    float fill = 0.0f;  // unallocated storage and unwritten chunks read as the fill value (G74)
+    if (dataset.fillDefined && dataset.fillSize == type.size) convertRow(dataset.fillBytes, type, 1, &fill);
+    for (uint64_t i = 0; i < count; ++i) out[i] = fill;
     if (count == 0u) return Status::Ok;
     const uint64_t bytes = count * type.size;  // count <= 2^40 and size <= 8
     if (dataset.layoutClass == 0u) {
@@ -684,7 +759,7 @@ Status File::readFloats(const Dataset &dataset, float *out, uint64_t capacity) c
         return Status::Ok;
     }
     if (dataset.layoutClass == 1u) {
-        if (undefined(dataset.address)) return Status::Ok;  // never written: fill value (zero)
+        if (undefined(dataset.address)) return Status::Ok;  // never written: the fill value
         uint64_t abs;
         if (dataset.dataSize < bytes || !absolute(dataset.address, &abs) || !in(abs, bytes)) return Status::Malformed;
         convertRow(data_ + abs, type, count, out);
