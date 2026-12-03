@@ -1,59 +1,16 @@
 #include "N60SOFABridge.h"
 
-#include "Vendor/libmysofa/hrtf/mysofa.h"
-
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
+// E21 S12 G66b: the decode is the core's own reader (N60SOFADocumentCreateFromBuffer: in-house inflate and HDF5 subset reader).
+// This file only gets the bytes: it applies the file-size limit, reads the user-selected file into memory and hands it over.
+// Control thread only (import); never called from an audio callback.
+
 #define N60_SOFA_MAX_FILE_BYTES (512ull * 1024ull * 1024ull)
-
-static const char *N60SOFAAttribute(void *context, const char *name) {
-    struct MYSOFA_HRTF *hrtf = (struct MYSOFA_HRTF *)context;
-    return mysofa_getAttribute(hrtf->attributes, (char *)name);
-}
-
-static void N60SOFARelease(void *context) {
-    mysofa_free((struct MYSOFA_HRTF *)context);
-}
-
-static N60SOFAArray N60SOFAWrapArray(const struct MYSOFA_ARRAY *array) {
-    N60SOFAArray result = {0};
-    result.values = array->values;
-    result.elements = array->elements;
-    result.dimensionList = mysofa_getAttribute(array->attributes, "DIMENSION_LIST");
-    return result;
-}
-
-static N60SOFADocument *N60SOFADocumentFromHRTF(struct MYSOFA_HRTF *hrtf, N60SOFAStatus *status) {
-    // Product code consumes a single canonical coordinate space.
-    mysofa_tocartesian(hrtf);
-
-    N60SOFAInput input = {0};
-    input.dimM = hrtf->M;
-    input.dimR = hrtf->R;
-    input.dimE = hrtf->E;
-    input.dimN = hrtf->N;
-    input.dimI = hrtf->I;
-    input.dimC = hrtf->C;
-    input.listenerPosition = N60SOFAWrapArray(&hrtf->ListenerPosition);
-    input.receiverPosition = N60SOFAWrapArray(&hrtf->ReceiverPosition);
-    input.sourcePosition = N60SOFAWrapArray(&hrtf->SourcePosition);
-    input.emitterPosition = N60SOFAWrapArray(&hrtf->EmitterPosition);
-    input.listenerUp = N60SOFAWrapArray(&hrtf->ListenerUp);
-    input.listenerView = N60SOFAWrapArray(&hrtf->ListenerView);
-    input.dataIR = N60SOFAWrapArray(&hrtf->DataIR);
-    input.dataSamplingRate = N60SOFAWrapArray(&hrtf->DataSamplingRate);
-    input.dataDelay = N60SOFAWrapArray(&hrtf->DataDelay);
-    input.attribute = N60SOFAAttribute;
-    input.release = N60SOFARelease;
-    input.context = hrtf;
-
-    N60SOFADocument *document = N60SOFADocumentCreate(&input, status);
-    if (document == NULL) mysofa_free(hrtf);  // the core leaves ownership with us on failure
-    return document;
-}
 
 N60SOFADocument *N60SOFADocumentOpenBuffer(const void *data, size_t size, N60SOFAStatus *status) {
     if (status != NULL) *status = N60SOFAStatusInvalidArgument;
@@ -62,14 +19,7 @@ N60SOFADocument *N60SOFADocumentOpenBuffer(const void *data, size_t size, N60SOF
         if (status != NULL) *status = N60SOFAStatusFileTooLarge;
         return NULL;
     }
-    int parserStatus = 0;
-    struct MYSOFA_HRTF *hrtf = mysofa_load_data((const char *)data, size, &parserStatus);
-    if (hrtf == NULL || parserStatus != MYSOFA_OK) {
-        mysofa_free(hrtf);
-        if (status != NULL) *status = N60SOFAStatusParseFailed;
-        return NULL;
-    }
-    return N60SOFADocumentFromHRTF(hrtf, status);
+    return N60SOFADocumentCreateFromBuffer((const uint8_t *)data, (uint64_t)size, status);
 }
 
 N60SOFADocument *N60SOFADocumentOpen(const char *path, N60SOFAStatus *status) {
@@ -86,12 +36,21 @@ N60SOFADocument *N60SOFADocumentOpen(const char *path, N60SOFAStatus *status) {
         return NULL;
     }
 
-    int parserStatus = 0;
-    struct MYSOFA_HRTF *hrtf = mysofa_load(path, &parserStatus);
-    if (hrtf == NULL || parserStatus != MYSOFA_OK) {
-        mysofa_free(hrtf);
+    const size_t size = (size_t)fileInfo.st_size;
+    uint8_t *bytes = (uint8_t *)malloc(size);
+    if (bytes == NULL) {
+        if (status != NULL) *status = N60SOFAStatusResourceLimit;
+        return NULL;
+    }
+    FILE *file = fopen(path, "rb");
+    const size_t got = file != NULL ? fread(bytes, 1u, size, file) : 0u;
+    if (file != NULL) fclose(file);
+    if (got != size) {
+        free(bytes);
         if (status != NULL) *status = N60SOFAStatusParseFailed;
         return NULL;
     }
-    return N60SOFADocumentFromHRTF(hrtf, status);
+    N60SOFADocument *document = N60SOFADocumentCreateFromBuffer(bytes, (uint64_t)size, status);
+    free(bytes);  // the document owns its decoded copy; the file bytes are not retained
+    return document;
 }

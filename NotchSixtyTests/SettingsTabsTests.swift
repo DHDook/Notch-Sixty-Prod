@@ -112,7 +112,8 @@ final class SettingsTabsTests: XCTestCase {
 
     func testAboutContentHasLicencesAndPrivacyStatement() throws {
         let licences = try XCTUnwrap(SettingsAboutContent.licenceText(bundle: Bundle(for: FeatureFlags.self)))
-        XCTAssertTrue(licences.contains("libmysofa"))
+        XCTAssertTrue(licences.contains("Third-Party Notices"))
+        XCTAssertFalse(licences.contains("libmysofa"), "the vendored SOFA reader was retired in E21 G66b")
         XCTAssertFalse(SettingsAboutContent.privacyStatement.isEmpty)
         XCTAssertTrue(SettingsAboutContent.privacyStatement.contains("does not send"))
     }

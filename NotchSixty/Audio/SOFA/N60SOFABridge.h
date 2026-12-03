@@ -1,8 +1,8 @@
 #ifndef N60SOFABridge_h
 #define N60SOFABridge_h
 
-// E21 S12 part 6: the document type, validation and accessors are core C++ (n60/sofa.h). This header keeps only the macOS
-// backend entry points: decoding the HDF5 container with the vendored libmysofa (needs zlib) into the core's N60SOFAInput.
+// E21 S12 part 6 and G66b: the document type, validation, accessors and the HDF5/AES69 decode are core C++ (n60/sofa.h). This
+// header keeps only the macOS entry points that read a user-selected file into memory and hand the bytes to the core reader.
 
 #include <stddef.h>
 

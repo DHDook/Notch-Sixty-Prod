@@ -26,14 +26,7 @@
     "NSAudioCaptureUsageDescription",
     "NSMicrophoneUsageDescription"
   ],
-  "productionDependencies": [
-    {
-      "id": "libmysofa",
-      "version": "1.3.4",
-      "license": "BSD-3-Clause",
-      "shippingNoticeRequired": true
-    }
-  ],
+  "productionDependencies": [],
   "evidenceClasses": [
     "remoteSoftware",
     "physicalHardware",
@@ -76,8 +69,8 @@
   "provenanceSupplyChain": {
     "productionDependencyManifestReconciled": true,
     "postPR42ProvenanceReconciled": true,
-    "bundledThirdPartyComponentCount": 1,
-    "vendorRootCount": 1,
+    "bundledThirdPartyComponentCount": 0,
+    "vendorRootCount": 0,
     "swiftPackageDependencyCount": 0,
     "cocoaPodsDependencyCount": 0,
     "packagedBinaryDependencyCount": 0,

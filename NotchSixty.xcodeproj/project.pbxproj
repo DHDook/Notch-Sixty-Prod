@@ -307,8 +307,6 @@
 		S60A00000000000000000011 /* Exceptions for "NotchSixty" folder in "NotchSixty" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
-				Audio/SOFA/Vendor/libmysofa/LICENSE,
-				Audio/SOFA/Vendor/libmysofa/README_NOTCH_SIXTY.md,
 				Info.plist,
 				NotchSixty.entitlements,
 			);
@@ -777,7 +775,6 @@
 				);
 				OTHER_LDFLAGS = (
 					"$(inherited)",
-					"-lz",
 					"-framework",
 					Accelerate,
 				);
@@ -823,7 +820,6 @@
 				);
 				OTHER_LDFLAGS = (
 					"$(inherited)",
-					"-lz",
 					"-framework",
 					Accelerate,
 				);

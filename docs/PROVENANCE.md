@@ -62,17 +62,17 @@ Historical GPL Notch Sixty / Equaliser implementation source is **not** a permit
 | PR42 REW interoperability | Original commercial implementation | Public/user-visible REW filter-text format | Parser/exporter authored in commercial repository; REW software not embedded. |
 | PR42 EasyEffects interoperability | Original commercial implementation | Public/user-visible EasyEffects preset JSON format | Import/export authored against proprietary EQ ownership model; EasyEffects not embedded. |
 | PR42 CamillaDSP interoperability | Original commercial implementation | Public CamillaDSP YAML configuration specification | Text exporter only; CamillaDSP is not linked/embedded/redistributed. |
-| Third-party production dependencies | Approved BSD dependency | libmysofa v1.3.4 (`hoene/libmysofa`) | Minimal reader/HDF subset vendored for native SOFA decoding; BSD 3-Clause license retained and shipped notice added by PR102. |
+| Third-party production dependencies | None bundled (E21 G66b, 3 Dec 2026) | Formerly libmysofa v1.3.4 (`hoene/libmysofa`, BSD 3-Clause), retired | The vendored reader/HDF subset and the zlib link were removed when the macOS SOFA bridge moved to the in-house core decoder; `THIRD_PARTY_NOTICES.md` and the shipped notice now state that nothing third-party is bundled. |
 | PR43–PR45 advanced speaker optimization, factory content and release hardening | Specification-derived / original | Public acoustics/DSP concepts + proprietary product/acceptance requirements | Measurement/optimization logic, curated factory content and commercial release hardening were authored in this repository; no external optimization engine or preset library is bundled. |
 | PR52–PR64 semantic N-channel and multichannel platform | Specification-derived / original | Apple Core Audio APIs, public channel-layout/routing conventions and standard crossover/bass-management mathematics | Semantic program layouts, routing, per-lane DSP, multichannel bass management, device profiles and calibration are proprietary integrations over public platform/DSP concepts. |
 | E8 A6a multi-sub search | Original / specification-derived | Weighted dB-squared objective of the A4 optimiser (owner-authored); SplitMix64 (Steele, Lea and Flood, 2014, public algorithm) | `core/src/correct/multisub_search.cpp` is an original multi-start local search. `ci/reference/n60_multisub_greedy_reference.h` is the owner-authored A4 greedy loop copied from `main` at 1d45a01, test-only. |
 | E8 A6b multi-sub EQ stage search | Original / specification-derived | Weighted dB-squared objective of the A4 optimiser (owner-authored); exact Viterbi dynamic programming for the per-sub chain move (standard method) | EQ stage search in `core/src/correct/multisub_search.cpp` is original. The owner-authored A4/A6a per-bin EQ sweep is copied from `main` at 0896e59 into `ci/reference/n60_multisub_greedy_reference.h` (test-only), with only the feasibility rule changed. |
-| PR56–PR66 headphone, binaural, virtual-speaker and head-tracking platform | Specification-derived / original | Public headphone/binaural/HRTF concepts, Apple motion/audio APIs and AES69/SOFA format semantics | Product models, render/runtime integration and UI are original; the separately classified libmysofa reader subset is the only bundled third-party code in this family. |
+| PR56–PR66 headphone, binaural, virtual-speaker and head-tracking platform | Specification-derived / original | Public headphone/binaural/HRTF concepts, Apple motion/audio APIs and AES69/SOFA format semantics | Product models, render/runtime integration and UI are original; the SOFA decode was the vendored libmysofa reader subset until E21 G66b replaced it with the in-house core decoder, so no third-party code remains in this family. |
 | PR69–PR71 adaptive sample-rate / clock transport | Specification-derived / original | Public resampling, clock-drift and interpolation concepts + proprietary transport architecture | Independently authored stereo/N-channel adaptive transport behavior; no external SRC library is bundled. |
 | PR72–PR77 ambient analysis and MIMO active room treatment | Specification-derived / original | Public array/acoustic-control, FIR/convolution and estimation concepts + proprietary safety/arming model | Analysis, design, FIR runtime, verification and live integration are first-party implementations. |
 | PR78 production information architecture | Original commercial implementation | Product UX requirements + SwiftUI APIs | Playback/System navigation and production workspace organization are owner-controlled application code. |
 | PR79–PR84 Audio Unit hosting | Specification-derived / original | Public Apple Audio Unit APIs + proprietary fault-containment/rack requirements | Discovery, offline preparation, live rack, mutation, UX and quarantine/fault handling are independently authored; user-installed Audio Units are not bundled dependencies. |
-| PR85 native SOFA/AES69 integration | Original bridge + approved BSD dependency | Public SOFA/AES69 format semantics + libmysofa v1.3.4 BSD-3-Clause reader subset | Import/control-plane bridge is proprietary; third-party reader files are exactly classified in the production dependency manifest and shipped notices. |
+| PR85 native SOFA/AES69 integration | Original bridge (libmysofa retired in E21 G66b) | Public SOFA/AES69 format semantics; decode by the in-house core reader (see E21 G66a below) | Import/control-plane bridge is proprietary. It used the BSD-3-Clause libmysofa v1.3.4 subset until E21 G66b; that code and its notice are removed. |
 | PR86–PR94 calibration prediction, intelligent targets, ambient compensation and room-treatment planning | Specification-derived / original | Public acoustic measurement, target-design, estimation and room-acoustics concepts | Prediction, target generation, monitoring, advisor, placement and treatment verification are first-party implementations. |
 | PR90–PR100 Active Acoustics / Quiet Zone / feed-forward foundations | Specification-derived / original | Public feed-forward control, FIR, timing/causality and acoustic-array concepts + proprietary safety/evidence model | Software foundations, rehearsal, timing calibration, causality/runtime and commissioning UX are original. Speaker-connected feed-forward output remains physically gated; no external ANC engine is bundled. |
 | PR101–PR102 reliability / commercial release evidence | Original commercial implementation | Proprietary reliability, acceptance, provenance and release requirements | Test harnesses, evidence classes, App Store preflight, dependency manifest and release-candidate tooling are first-party release engineering. |
@@ -127,7 +127,7 @@ As of that review:
 
 - unexplained production source origin: **none identified**;
 - unresolved GPL/AGPL production dependency: **none identified**;
-- linked/bundled third-party production component requiring a notice at the PR42 checkpoint: **none identified**; later PR85+ work added the approved BSD-licensed libmysofa v1.3.4 reader subset, reconciled by PR102;
+- linked/bundled third-party production component requiring a notice at the PR42 checkpoint: **none identified**; later PR85+ work added the approved BSD-licensed libmysofa v1.3.4 reader subset, reconciled by PR102 and retired by E21 G66b (none bundled now);
 - owner-authored reused asset without an ownership basis: **none identified**;
 - substantive PR34–PR42 implementation area without a provenance classification: **none identified**.
 
@@ -138,9 +138,10 @@ As of that review:
 
 
 
-### PR102 libmysofa reconciliation
+### PR102 libmysofa reconciliation (retired by E21 G66b, 3 Dec 2026)
 
-Post-PR42 SOFA/AES69 work added a deliberately vendored subset of
+Historical record. `NotchSixty/Audio/SOFA/Vendor/libmysofa` and the app's `-lz` link were deleted in E21 G66b; `release/production-dependencies.json`
+now lists no third-party component. Post-PR42 SOFA/AES69 work had added a deliberately vendored subset of
 `libmysofa v1.3.4` for native user-selected SOFA/HRTF decoding.
 
 - Upstream: `hoene/libmysofa`, tag `v1.3.4`.
@@ -154,8 +155,8 @@ Post-PR42 SOFA/AES69 work added a deliberately vendored subset of
 - Binary redistribution notice: `NotchSixty/ThirdPartyNotices.txt` is a
   production application resource and reproduces the required BSD notice.
 
-This supersedes the older PR42 statement that no bundled third-party
-production component required a redistribution notice.
+This superseded the older PR42 statement; after G66b the PR42 statement holds again: no bundled third-party production component
+requires a redistribution notice.
 
 ### E21 G66a: core SOFA decode (in-house, clean room)
 
@@ -165,9 +166,10 @@ the portable core. Owner decision of 2 Dec 2026 (option 1 of G66): in-house, no 
 - Sources of truth: RFC 1950 (zlib) and RFC 1951 (DEFLATE), the public HDF5 File Format Specification version 3.0, and AES69-2022
   for the variable and attribute names. Nothing was copied or adapted from libmysofa (`NotchSixty/Audio/SOFA/Vendor`) or from any other
   HDF5 or zlib source; libmysofa is not used as a coding reference. The canonical Huffman decode follows RFC 1951 section 3.2.2.
-- Test fixtures in `core/tests/fixtures/sofa` (`simple_hrir_chunked.sofa`, `simple_hrir_contig.sofa`, `hdf5_modern.h5`,
+- Test fixtures in `core/tests/fixtures/sofa` (`simple_hrir_chunked.sofa`, `simple_hrir_contig.sofa`, `simple_hrir_spherical.sofa`, `hdf5_modern.h5`,
   `inflate_vectors.bin`) were generated by this project with `tools/sofa/make_fixture.py` and `tools/sofa/make_inflate_vectors.py`
   from closed-form patterns (h5py and Python's zlib write the containers). They contain no third-party content, no measurement data
   and no third-party SOFA file. The generators are the source; the output is reproducible byte for byte.
 - Licences: nothing is added to the app or the core at runtime; h5py, numpy and Python's zlib are used only offline to make the
-  fixtures and are not distributed. `THIRD_PARTY_NOTICES.md` is unchanged. libmysofa and zlib stay in the app target until G66b.
+  fixtures and are not distributed. G66b (the macOS bridge switch) deleted libmysofa and the zlib link and updated `THIRD_PARTY_NOTICES.md`. The spherical-to-Cartesian
+  conversion in `core/src/sofa/sofa_file.cpp` follows the AES69 coordinate definition (x = r cos(el) cos(az), y = r cos(el) sin(az), z = r sin(el)).
