@@ -289,7 +289,8 @@ jobs:
             $CXX -std=c++20 -O1 -g -Wall -Wextra -Werror -Werror=function-effects $SAN -fno-exceptions -fno-rtti \
               -Icore/include -Icore/src -c "core/src/$f.cpp" -o "$obj"
             PROGRAM+=("$obj")
-          done < <(sed -n '/^set(N60_CORE_SOURCES/,/)/p' core/sources.cmake | grep -o 'src/program/[A-Za-z0-9_]*\.cpp' | sed 's|^src/||; s|\.cpp$||')
+          # program_layout is already in LIB (compiled above); listing it again defines every symbol twice at link time.
+          done < <(sed -n '/^set(N60_CORE_SOURCES/,/)/p' core/sources.cmake | grep -o 'src/program/[A-Za-z0-9_]*\.cpp' | sed 's|^src/||; s|\.cpp$||' | grep -v '^program/program_layout$')
           for t in test_alloc test_fpenv test_conv_rebuild test_protection_halfband; do
             EXTRA=()
             [ "$t" = test_alloc ] && EXTRA=("${PROGRAM[@]}")
