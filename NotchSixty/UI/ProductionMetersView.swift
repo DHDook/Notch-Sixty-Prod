@@ -502,7 +502,7 @@ struct ProductionMetersView: View {
                             transport.adaptiveInputSampleRate / 1_000.0,
                             transport.adaptiveOutputSampleRate / 1_000.0
                         ),
-                        detail: String(
+                        detail: (transport.clockLockStateName.map { "\($0) · " } ?? "") + String(
                             format: "%+.1f ppm · target %u frames · %llu dropped · %llu starved",
                             transport.adaptiveCorrectionPPM,
                             transport.adaptiveTargetBufferedFrames,

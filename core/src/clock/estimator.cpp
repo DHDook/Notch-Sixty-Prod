@@ -191,6 +191,9 @@ void n60_clock_follower_reset(n60_clock_follower *f) {
     f->st = n60_clock_follower_status{};
     f->st.state = N60_CLOCK_STATE_UNLOCKED;
     clearLock(f);
+    f->applied = 0.0;  // a fresh session: program mode keeps the ratio and trim only across a lost lock, not a reset
+    f->integral = 0.0;
+    f->st.ratioPpm = 0.0;
     f->haveXruns = false;
 }
 

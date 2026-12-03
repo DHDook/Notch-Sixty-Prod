@@ -269,6 +269,55 @@ final class RCSafetyReliabilityTests: XCTestCase {
         assertRampAcknowledgedInSilence(bridge, harness, sampleRate: 96_000)
     }
 
+    /// E37 S2b: the same starved-input ramp case on the clock core (program mode), plus the snapshot mapping and a
+    /// starved block re-arming the gate. The harness stamps carry no host time, so the fill loop alone steers.
+    func testClockSyncStereoBridgeMapsStatusRearmsGateAndAcknowledgesRamps() throws {
+        for (input, output) in [(48_000.0, 96_000.0), (96_000.0, 44_100.0), (44_100.0, 384_000.0)] {
+            let bridge = try XCTUnwrap(N60RealtimeAudioBridgeCreate(16_384))
+            let host = try BridgeGraphTestSupport.attachUnityGraph(bridge, rate: output)
+            defer { N60RealtimeAudioBridgeDestroy(bridge); withExtendedLifetime(host) {} }
+            XCTAssertTrue(N60RealtimeAudioBridgeConfigureClockSync(bridge, input, output, 256, 256))
+            N60RealtimeAudioBridgeConfigureOutputGate(bridge, 256, 1)
+            let harness = StereoIOProcHarness(bridge: bridge)
+            let label = "\(input) -> \(output) Hz"
+
+            // Starved input: the gate stays closed and a ramp is acknowledged in silence.
+            for _ in 0..<8 { _ = harness.render(frames: 256) }
+            XCTAssertFalse(N60RealtimeAudioBridgeGetSnapshot(bridge).outputGateOpen, label)
+            assertRampAcknowledgedInSilence(bridge, harness, sampleRate: output)
+
+            // Prime and play: audio at unity, gate open, status mapped.
+            harness.capture(frames: 8_192, value: 0.5)
+            var last: [Float] = []
+            var rendered = 0
+            var captured = 0
+            for _ in 0..<32 {
+                last = harness.render(frames: 256)
+                rendered += 256
+                let due = Int((Double(rendered) * input / output).rounded()) - captured
+                if due > 0 { harness.capture(frames: due, value: 0.5); captured += due }
+            }
+            var snapshot = N60RealtimeAudioBridgeGetSnapshot(bridge)
+            XCTAssertTrue(snapshot.outputGateOpen, label)
+            XCTAssertTrue(snapshot.clockSyncEnabled, label)
+            XCTAssertTrue(snapshot.adaptiveSampleRateEnabled, label)
+            XCTAssertEqual(last[200], 0.5, accuracy: 2.0e-3, label)
+            XCTAssertEqual(snapshot.bufferedFrames, UInt32(snapshot.clock.fillFrames), label)
+            XCTAssertGreaterThan(snapshot.clockLatencyFrames, 0, label)
+            XCTAssertEqual(snapshot.clockInputRate, input, label)
+            XCTAssertEqual(snapshot.clockOutputRate, output, label)
+
+            // Run dry: the gate re-arms, starved frames are counted and the ramp is still acknowledged.
+            for _ in 0..<200 where N60RealtimeAudioBridgeGetSnapshot(bridge).outputGateOpen {
+                _ = harness.render(frames: 256)
+            }
+            snapshot = N60RealtimeAudioBridgeGetSnapshot(bridge)
+            XCTAssertFalse(snapshot.outputGateOpen, "starvation re-arms the gate: \(label)")
+            XCTAssertGreaterThan(snapshot.clock.starvedFrames, 0, label)
+            assertRampAcknowledgedInSilence(bridge, harness, sampleRate: output)
+        }
+    }
+
     private static let standardSampleRates: [Double] = [
         44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000
     ]

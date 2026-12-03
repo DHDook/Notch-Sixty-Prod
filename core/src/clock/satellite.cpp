@@ -129,6 +129,8 @@ uint32_t n60_satellite_render(n60_satellite *s, float *out, uint32_t frames, dou
     if (s == nullptr || out == nullptr || frames == 0) return 0;
     if (s->relockRequest.exchange(false, std::memory_order_relaxed)) {
         n60_clock_follower_reset(s->follower);
+        s->seenLoss = 0;
+        s->seenLockCount = 0;
         n60_clock_dll_reset(s->satDll);
         n60_clock_resampler_restart(s->resampler);  // the device was stopped: silent already, so no fade-out
         s->haveHost = false;

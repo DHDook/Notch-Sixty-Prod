@@ -723,7 +723,7 @@ are V2-26.
   - [x] (G3) Fix the S1 reviewer notes (hoist per-frame atomics, clear halfband history on re-prime, update `reclaim` at prime time, flush subnormals, slew the bypass exit, document the DLL outlier reset)
   - [x] (G4) Read `e37.clock-sync` in Swift and start the satellite path from the UI route
   - [x] (G5) Size ring and target from the device buffer size and rate
-- [ ] S2b `e37/bridge-switch`: switch bridges from N60AdaptiveSampleRate to n60/clock.h and delete the legacy port (G1)
+- [~] S2b `e37/bridge-switch`: switch bridges from N60AdaptiveSampleRate to n60/clock.h and delete the legacy port (G1) (built behind `e37.clock-sync`, PR pending; wiring: S6 graduates the flag; legacy port deletion is the FC item below)
 - [ ] S3 `e37/master-and-clock-doctor`: master chosen by what each device carries; shared-clock bypass shown; read-only clock doctor
   - [ ] (G8) Re-run the satellite bring-up when a satellite device's sample rate or buffer size changes at runtime
   - [ ] (G9) Count blocks without a valid host time and show the satellite state and lock time in the clock doctor
@@ -786,6 +786,7 @@ Owner decision, 17 Nov 2026 (pass-or-fail rule; whole-app review): every check h
 - [ ] E4 S26a: ear-microphone check of the virtual-microphone design with a real head at the eight rates (E4 S26a wiring), including the adaptive worker holding the ear reduction as the noise drifts and the other-seat limit (G18)
 - [ ] E36 bench B1 to B10 and interop test with both repositories (E36 X2-G2, X2-G4, X2-G5, X3-G4, G7, G11, G18, G19, G23, G25): with a signed driver install on the owner's Mac, run the list in `docs/epics/E36.md` Bench checks (no capture indicator, install and removal, all rates, clock, sleep and unplug, force-quit, lip sync, sandboxed build, tap unchanged, App Review)
 - [ ] E37 bench (owner, 30 Nov 2026): run the list in `docs/epics/E37.md` Bench checks: 2-hour soak on two independently clocked DACs at the eight rates, one speaker split over two DACs with and without a shared clock and with E37 on and off, subwoofers on the satellite, bit-exact bypass on a shared clock, satellite unplug, sleep and rate change, offset by mic against loopback, CPU at 384 kHz with two satellites
+- [ ] E37 S2b program-mode clock bench (`docs/epics/E37.md` G12): two real DACs at 48 to 96 kHz with `e37.clock-sync` on, program audio plays with no mute and no click at start, after an underrun or across lock (loopback capture)
 - [ ] E8 D1 drift meter bench (owner, 1 Dec 2026): two DACs on independent clocks, a long run: the meter's ppm sign and size agree with a loopback measurement, and what is heard on the sub path; a shared-clock pair reads close to 0 ppm (`docs/epics/E8.md` Bench checks, G31)
 - [ ] E16 bench (G1, G3, G6, G7, G9, G11, G12; S6, 29 Nov 2026): run the list in `docs/epics/E16.md` Bench checks on a signed sandboxed Release build, including no sample-rate conversion added by a system or preset switch on a running engine at the eight rates, the Playback System picker in the 300 pt remote, and the listener's idle CPU under 0.1 percent
 - [ ] Run the remaining bench checks at every rate from 44.1 to 384 kHz
@@ -840,7 +841,9 @@ section 11); this phase removes the flags after the E22 bench, as small per-epic
 
 - [x] FC1 `fc/flags-off-ci`: nightly `macos-full` runs the suite with graduated flags off as well as on (before the first graduation)
 - [ ] Pin the e9 graduated flags explicitly in the test classes that assume them off (UnifiedGraphKernelCorpusTests, UnifiedGraphProgramDSPTests, UnifiedGraphStereoHeadphoneTests; E19 G40), so the flags-on run passes
-- [ ] Per-epic removal PRs, in order: E26, E28, E9, E13, E4, E19, E7, E15, E17, E30, E31, E20, E21, E29 (`e6.legacy-kernel` goes with E23)
+- [ ] Per-epic removal PRs, in order: E26, E28, E9, E13, E4, E19, E7, E15, E17, E30, E31, E20, E21, E29, E37 (`e6.legacy-kernel` goes with E23)
+- [ ] E37 flag-off bit-identity evidence (`docs/epics/E37.md` G14): before the legacy deletion, compare a golden hash of the legacy bridge output with the clock-sync flag off against the pre-S2b build
+- [ ] E37 legacy SRC deletion (E37 Q9, G1; no flag, one deletion-only needs-owner PR, never split): delete `N60AdaptiveSampleRate` (`core/src/program/adaptive_sample_rate.cpp`, `core/include/n60/adaptive_sample_rate.h`, the legacy `NotchSixty/Audio/Realtime` copy and its configure functions and flag-off branches in both bridges) and its CI and Xcode entries, after E22 has run the E37 bench
 - [ ] Never remove a flag with an open E22 bench item against its feature; live ANC and MIMO keep `LiveTreatmentArm`
 
 ### E18 Launch readiness

@@ -75,7 +75,39 @@ struct AudioTransportCounters: Equatable, Sendable {
     var adaptiveTargetBufferedFrames: UInt32 = 0
     var adaptiveDroppedInputFrames: UInt64 = 0
     var adaptiveStarvedOutputFrames: UInt64 = 0
-    var adaptiveControllerSaturationEvents: UInt64 = 0
+    /// E37 S2b: the legacy controller-saturation count is renamed; with the clock core it counts times lock was lost.
+    var adaptiveLockLosses: UInt64 = 0
+    /// E37 S2b: `N60_CLOCK_STATE_*` while the clock core runs the rate conversion; nil on the legacy path.
+    var clockLockState: UInt32?
+
+    /// E37 S2b: maps the clock core's status onto the existing adaptive fields (correctionPPM = ratioPpm,
+    /// bufferedFrames = fillFrames, dropped and starved frames, lock losses, target frames).
+    mutating func applyClock(
+        _ clock: n60_satellite_status, inputRate: Double, outputRate: Double, targetFrames: UInt32
+    ) {
+        adaptiveSampleRateEnabled = true
+        adaptiveInputSampleRate = inputRate
+        adaptiveOutputSampleRate = outputRate
+        adaptiveCorrectionPPM = clock.ratioPpm
+        adaptiveTargetBufferedFrames = targetFrames
+        adaptiveDroppedInputFrames = clock.droppedFrames
+        adaptiveStarvedOutputFrames = clock.starvedFrames
+        adaptiveLockLosses = clock.lossCount
+        bufferedFrames = UInt32(clamping: clock.fillFrames)
+        underrunFrames = clock.starvedFrames
+        overrunFrames = clock.droppedFrames
+        clockLockState = clock.state
+    }
+
+    var clockLockStateName: String? {
+        guard let clockLockState else { return nil }
+        switch clockLockState {
+        case UInt32(N60_CLOCK_STATE_LOCKED): return "locked"
+        case UInt32(N60_CLOCK_STATE_LOCKING): return "locking"
+        case UInt32(N60_CLOCK_STATE_BYPASS): return "shared clock"
+        default: return "measuring"
+        }
+    }
 
     init(snapshot: N60RealtimeAudioBridgeSnapshot) {
         captureCallbacks = snapshot.captureCallbacks
@@ -95,7 +127,12 @@ struct AudioTransportCounters: Equatable, Sendable {
         adaptiveTargetBufferedFrames = snapshot.adaptiveSampleRate.targetBufferedFrames
         adaptiveDroppedInputFrames = snapshot.adaptiveSampleRate.droppedInputFrames
         adaptiveStarvedOutputFrames = snapshot.adaptiveSampleRate.starvedOutputFrames
-        adaptiveControllerSaturationEvents = snapshot.adaptiveSampleRate.controllerSaturationEvents
+        adaptiveLockLosses = snapshot.adaptiveSampleRate.controllerSaturationEvents
+        if snapshot.clockSyncEnabled {
+            applyClock(
+                snapshot.clock, inputRate: snapshot.clockInputRate, outputRate: snapshot.clockOutputRate,
+                targetFrames: snapshot.clockTargetFrames)
+        }
     }
 
     init(
@@ -120,7 +157,8 @@ struct AudioTransportCounters: Equatable, Sendable {
         adaptiveTargetBufferedFrames: UInt32 = 0,
         adaptiveDroppedInputFrames: UInt64 = 0,
         adaptiveStarvedOutputFrames: UInt64 = 0,
-        adaptiveControllerSaturationEvents: UInt64 = 0
+        adaptiveLockLosses: UInt64 = 0,
+        clockLockState: UInt32? = nil
     ) {
         self.captureCallbacks = captureCallbacks
         self.outputCallbacks = outputCallbacks
@@ -143,7 +181,8 @@ struct AudioTransportCounters: Equatable, Sendable {
         self.adaptiveTargetBufferedFrames = adaptiveTargetBufferedFrames
         self.adaptiveDroppedInputFrames = adaptiveDroppedInputFrames
         self.adaptiveStarvedOutputFrames = adaptiveStarvedOutputFrames
-        self.adaptiveControllerSaturationEvents = adaptiveControllerSaturationEvents
+        self.adaptiveLockLosses = adaptiveLockLosses
+        self.clockLockState = clockLockState
     }
 
     static func + (lhs: Self, rhs: Self) -> Self {
@@ -169,7 +208,8 @@ struct AudioTransportCounters: Equatable, Sendable {
             adaptiveTargetBufferedFrames: rhs.adaptiveTargetBufferedFrames,
             adaptiveDroppedInputFrames: lhs.adaptiveDroppedInputFrames + rhs.adaptiveDroppedInputFrames,
             adaptiveStarvedOutputFrames: lhs.adaptiveStarvedOutputFrames + rhs.adaptiveStarvedOutputFrames,
-            adaptiveControllerSaturationEvents: lhs.adaptiveControllerSaturationEvents + rhs.adaptiveControllerSaturationEvents
+            adaptiveLockLosses: lhs.adaptiveLockLosses + rhs.adaptiveLockLosses,
+            clockLockState: rhs.clockLockState
         )
     }
 }
@@ -594,8 +634,29 @@ final class CoreAudioTransportSession {
                         capacityFrames: Self.bridgeCapacityFrames
                     )
                 }
-                let targetInputFrames = UInt32(target64)
+                var targetInputFrames = UInt32(target64)
                 gateMinimumFrames = UInt32(activation64)
+                if FeatureFlags.isEnabledProcessWide(.clockSync) {
+                    // E37 S2b: the clock core replaces the legacy adaptive SRC and sizes its own ring and target; the
+                    // bridge gate opens on the first full block of real input (the aggregate runs both IOProcs at
+                    // the output buffer size).
+                    var ringCapacity: UInt32 = 0
+                    var clockTarget: UInt32 = 0
+                    guard n60_clock_ring_sizing(
+                        tapFormat.sampleRate, outputFormat.sampleRate, outputBufferFrames, outputBufferFrames, 0, 0,
+                        &ringCapacity, &clockTarget) != 0 else {
+                        throw CoreAudioTransportError.outputBufferExceedsBridgeCapacity(
+                            bufferFrames: outputBufferFrames, capacityFrames: UInt32(N60_CLOCK_MAX_RING_FRAMES))
+                    }
+                    guard N60RealtimeAudioBridgeConfigureClockSync(
+                        newBridge, tapFormat.sampleRate, outputFormat.sampleRate, outputBufferFrames, outputBufferFrames
+                    ) else {
+                        throw CoreAudioTransportError.adaptiveSampleRateConfigurationFailed(
+                            tap: tapFormat.sampleRate, output: outputFormat.sampleRate)
+                    }
+                    targetInputFrames = clockTarget
+                    gateMinimumFrames = outputBufferFrames
+                } else {
                 guard N60RealtimeAudioBridgeConfigureAdaptiveSampleRate(
                     newBridge,
                     tapFormat.sampleRate,
@@ -606,6 +667,7 @@ final class CoreAudioTransportSession {
                         tap: tapFormat.sampleRate,
                         output: outputFormat.sampleRate
                     )
+                }
                 }
                 startupGateTargetFrames = targetInputFrames
                 startupGateActivationFrames = gateMinimumFrames

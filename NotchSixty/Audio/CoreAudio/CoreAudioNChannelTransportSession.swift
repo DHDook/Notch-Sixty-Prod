@@ -482,6 +482,7 @@ final class CoreAudioNChannelTransportSession {
             )
             var gateMinimumFrames = gatePolicy.activationBufferedFrames
             var adaptiveTargetInputFrames: UInt32?
+            let clockSyncEnabled = FeatureFlags.isEnabledProcessWide(.clockSync)
             if adaptiveSampleRateRequired {
                 let ratio = tapFormat.sampleRate / outputFormat.sampleRate
                 let inputFramesPerOutputBuffer = UInt32(
@@ -509,6 +510,20 @@ final class CoreAudioNChannelTransportSession {
                 gateMinimumFrames = UInt32(activation64)
                 startupGateTargetFrames = UInt32(target64)
                 startupGateActivationFrames = gateMinimumFrames
+                if clockSyncEnabled {
+                    // E37 S2b: the clock core sizes its own ring and target from the two buffer sizes; the bridge gate
+                    // opens on the first full block of real input, so the legacy minimum is not used.
+                    var ringCapacity: UInt32 = 0
+                    var clockTarget: UInt32 = 0
+                    guard n60_clock_ring_sizing(
+                        tapFormat.sampleRate, outputFormat.sampleRate, outputBufferFrames, outputBufferFrames, 0, 0,
+                        &ringCapacity, &clockTarget) != 0 else {
+                        throw LiveNChannelTransportError.outputBufferExceedsBridgeCapacity(
+                            bufferFrames: outputBufferFrames, capacityFrames: UInt32(N60_CLOCK_MAX_RING_FRAMES))
+                    }
+                    startupGateTargetFrames = clockTarget
+                    startupGateActivationFrames = outputBufferFrames
+                }
             } else {
                 guard gatePolicy.activationBufferedFrames <= Self.bridgeCapacityFrames else {
                     throw LiveNChannelTransportError.outputBufferExceedsBridgeCapacity(
@@ -565,7 +580,22 @@ final class CoreAudioNChannelTransportSession {
                         .speakerOptimizerFIRConfigurationFailed
                 }
             }
-            if let adaptiveTargetInputFrames {
+            if adaptiveTargetInputFrames != nil, clockSyncEnabled {
+                // E37 S2b: the clock core replaces the legacy adaptive SRC; sized by n60_clock_ring_sizing.
+                guard N60LiveNChannelBridgeConfigureClockSync(
+                    newBridge,
+                    tapFormat.sampleRate,
+                    outputFormat.sampleRate,
+                    outputBufferFrames,
+                    outputBufferFrames
+                ) else {
+                    N60LiveNChannelBridgeDestroy(newBridge)
+                    throw LiveNChannelTransportError.outputBufferExceedsBridgeCapacity(
+                        bufferFrames: outputBufferFrames,
+                        capacityFrames: Self.bridgeCapacityFrames
+                    )
+                }
+            } else if let adaptiveTargetInputFrames {
                 guard N60LiveNChannelBridgeConfigureAdaptiveSampleRate(
                     newBridge,
                     tapFormat.sampleRate,
@@ -1085,7 +1115,7 @@ final class CoreAudioNChannelTransportSession {
         guard let bridge else { return AudioTransportCounters() }
         let snapshot = N60LiveNChannelBridgeGetSnapshot(bridge)
         let adaptive = snapshot.adaptiveSampleRate
-        return AudioTransportCounters(
+        var counters = AudioTransportCounters(
             captureCallbacks: snapshot.captureCallbacks,
             outputCallbacks: snapshot.outputCallbacks,
             capturedFrames: snapshot.adaptiveSampleRateEnabled
@@ -1112,8 +1142,14 @@ final class CoreAudioNChannelTransportSession {
             adaptiveTargetBufferedFrames: adaptive.targetBufferedFrames,
             adaptiveDroppedInputFrames: adaptive.droppedInputFrames,
             adaptiveStarvedOutputFrames: adaptive.starvedOutputFrames,
-            adaptiveControllerSaturationEvents: adaptive.controllerSaturationEvents
+            adaptiveLockLosses: adaptive.controllerSaturationEvents
         )
+        if snapshot.clockSyncEnabled {
+            counters.applyClock(
+                snapshot.clock, inputRate: snapshot.clockInputRate, outputRate: snapshot.clockOutputRate,
+                targetFrames: snapshot.clockTargetFrames)
+        }
+        return counters
     }
 
     /// E6 S9c2: ramps the output to silence in the callback (sample domain) and waits, bounded, for the ramp to end,

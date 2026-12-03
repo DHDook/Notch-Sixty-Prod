@@ -8,6 +8,7 @@
 #include "n60/rt_attributes.h"
 #include "n60/host.h"
 #include "n60/adaptive_sample_rate.h"
+#include "n60/clock.h"
 #include "N60AudioUnitLiveRackBridge.h"
 #include "../UnifiedGraph/N60StereoConfigSnapshot.h"
 #include "N60FeedForwardOutputTiming.h"
@@ -263,6 +264,14 @@ typedef struct {
     N60OutputVUMeterSnapshot outputVUMeter;
     bool adaptiveSampleRateEnabled;
     N60AdaptiveSRCSnapshot adaptiveSampleRate;
+    /// E37 S2b: set (with adaptiveSampleRateEnabled) when the clock core runs the rate conversion; the legacy
+    /// adaptiveSampleRate struct is then zero. bufferedFrames carries clock.fillFrames.
+    bool clockSyncEnabled;
+    n60_satellite_status clock;
+    double clockInputRate;
+    double clockOutputRate;
+    uint32_t clockTargetFrames;
+    double clockLatencyFrames;
     /// E21 S12 part 2 (G35): the core host's block, fault and deadline counters; zero until a graph attaches.
     n60_host_stats hostStats;
 } N60RealtimeAudioBridgeSnapshot;
@@ -341,6 +350,18 @@ bool N60RealtimeAudioBridgeConfigureAdaptiveSampleRate(
     double inputSampleRate,
     double outputSampleRate,
     uint32_t targetBufferedInputFrames
+);
+// E37 S2b (behind e37.clock-sync; the Swift session chooses this or the legacy configure, never both). Control-plane
+// only, before callbacks start. The capture IOProc becomes the clock core's master and the output IOProc its satellite
+// (program mode: never mutes for lock; see n60/clock.h). Sized from the two devices' buffer frames by
+// n60_clock_ring_sizing; returns false when that sizing is refused (above the ring cap) or allocation fails. Equal rates
+// (within 0.5 Hz) return true and leave the plain ring in place, as the legacy configure does.
+bool N60RealtimeAudioBridgeConfigureClockSync(
+    N60RealtimeAudioBridge * _Nonnull bridge,
+    double inputSampleRate,
+    double outputSampleRate,
+    uint32_t inputBufferFrames,
+    uint32_t outputBufferFrames
 );
 bool N60RealtimeAudioBridgeAdaptiveSampleRateEnabled(
     const N60RealtimeAudioBridge * _Nonnull bridge
