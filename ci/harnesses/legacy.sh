@@ -17,7 +17,7 @@ harness pr43_driver_runtime "${STRICT[@]}" -include stddef.h -I"$RT" -Icore/incl
 # headphone and binaural DSP, calibration, spatial, transport, head tracking.
 harness pr53_channel_router "${STRICT[@]}" -I"$RT" -Icore/include ci/validate_pr53_channel_router.c -lm
 for name in pr54_nchannel_lanes pr55_multichannel_bass_management pr55_subwoofer_tuning pr56_headphone_dsp \
-    pr57_binaural_renderer pr59_advanced_spatial pr60_nchannel_transport \
+    pr57_binaural_renderer pr60_nchannel_transport \
     pr60_coreaudio_transport pr66_head_tracking; do
     harness "$name" "${STRICT[@]}" -O2 -I"$RT" -Icore/include "ci/validate_$name.c" -lm
 done
@@ -67,8 +67,14 @@ harness pr70_stereo_transport_sim "${STRICT[@]}" -O2 -I"$RT" -Icore/include ci/v
 harness pr71_nchannel_adaptive_src "${STRICT[@]}" -O2 -I"$RT" -Icore/include ci/validate_pr71_nchannel_adaptive_src.c -lm
 
 # MIMO room treatment (PR73-74; PR77 live integration deleted in E23 K3 part 2b).
-for name in pr73_mimo_room_treatment pr74_mimo_fir_runtime; do
-    harness "$name" "${STRICT[@]}" -O2 -I"$RT" -Icore/include "ci/validate_$name.c" -lm
+# PR59 spatial maths and the MIMO headers are core C++ now (E21 S12 part 9), so these link libn60core.
+if selected pr59_advanced_spatial || selected pr73_mimo_room_treatment || selected pr74_mimo_fir_runtime; then
+    build_core_objs
+fi
+for name in pr59_advanced_spatial pr73_mimo_room_treatment pr74_mimo_fir_runtime; do
+    # shellcheck disable=SC2086
+    harness "$name" "${STRICT[@]}" -O2 -I"$RT" -Icore/include "ci/validate_$name.c" \
+        ${CORE_OBJS[@]+"${CORE_OBJS[@]}"} -lc++ -lm
 done
 
 # Audio Unit rack exchange and stage-fault containment (PR82, PR84A).

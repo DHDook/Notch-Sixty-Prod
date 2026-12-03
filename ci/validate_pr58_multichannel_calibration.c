@@ -4,10 +4,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
-#include "N60MultichannelMeasurementCampaign.h"
+#include "n60/multichannel_measurement_campaign.h"
 #include "N60TargetedRoomMeasurementBridge.h"
-#include "N60SpeakerCorrectionDesigner.h"
-#include "N60MultiSubOptimizer.h"
+#include "n60/speaker_correction_designer.h"
+#include "n60/multisub_optimizer.h"
 
 static void closef(float actual, float expected, float tolerance) {
     assert(fabsf(actual - expected) <= tolerance);

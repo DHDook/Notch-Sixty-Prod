@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "n60/head_tracking.h"
-#include "N60MIMOCorrection.h"
+#include "n60/mimo_correction.h"
 #include "n60/linked_dynamics.h"
 #include "n60/downmix.h"
 

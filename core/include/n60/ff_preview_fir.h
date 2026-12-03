@@ -1,6 +1,7 @@
 #ifndef N60FeedForwardPreviewFIR_h
 #define N60FeedForwardPreviewFIR_h
 
+#include "n60/nullability.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -13,6 +14,8 @@ extern "C" {
 
 typedef struct N60FeedForwardPreviewFIR N60FeedForwardPreviewFIR;
 
+
+
 typedef struct {
     uint64_t renderedFrames;
     uint64_t sanitizedInputs;
@@ -22,34 +25,34 @@ typedef struct {
 
 /// Control plane only. This pure preview processor is deliberately NOT wired
 /// to a Core Audio output callback and has no feed-forward Arm control.
-N60FeedForwardPreviewFIR * _Nullable N60FeedForwardPreviewFIRCreate(void);
+N60FeedForwardPreviewFIR * N60_NULLABLE N60FeedForwardPreviewFIRCreate(void);
 void N60FeedForwardPreviewFIRDestroy(
-    N60FeedForwardPreviewFIR * _Nullable processor
+    N60FeedForwardPreviewFIR * N60_NULLABLE processor
 );
 void N60FeedForwardPreviewFIRReset(
-    N60FeedForwardPreviewFIR * _Nonnull processor
+    N60FeedForwardPreviewFIR * N60_NONNULL processor
 );
 
 /// Control-plane configuration only while rendering is stopped.
 /// Coefficients must be finite and each output's L1 gain <= -24 dBFS.
 bool N60FeedForwardPreviewFIRConfigure(
-    N60FeedForwardPreviewFIR * _Nonnull processor,
-    const float * _Nonnull leftTaps,
-    const float * _Nonnull rightTaps,
+    N60FeedForwardPreviewFIR * N60_NONNULL processor,
+    const float * N60_NONNULL leftTaps,
+    const float * N60_NONNULL rightTaps,
     uint32_t tapCount
 );
 
 /// Fully deterministic, allocation-free dry-run processing; never mixed into
 /// actual program audio. Null/invalid input produces zero anti-noise.
 void N60FeedForwardPreviewFIRProcessFrame(
-    N60FeedForwardPreviewFIR * _Nonnull processor,
+    N60FeedForwardPreviewFIR * N60_NONNULL processor,
     float reference,
-    float * _Nonnull left,
-    float * _Nonnull right
+    float * N60_NONNULL left,
+    float * N60_NONNULL right
 );
 
 N60FeedForwardPreviewFIRSnapshot N60FeedForwardPreviewFIRGetSnapshot(
-    const N60FeedForwardPreviewFIR * _Nonnull processor
+    const N60FeedForwardPreviewFIR * N60_NONNULL processor
 );
 
 #ifdef __cplusplus

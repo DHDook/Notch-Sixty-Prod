@@ -1,8 +1,10 @@
-#include "N60FeedForwardPreviewFIR.h"
+#include "n60/ff_preview_fir.h"
 
 #include <math.h>
+#include <new>
 #include <stdlib.h>
 #include <string.h>
+
 
 struct N60FeedForwardPreviewFIR {
     float history[N60_FEED_FORWARD_PREVIEW_MAX_TAPS];
@@ -16,11 +18,11 @@ struct N60FeedForwardPreviewFIR {
 };
 
 N60FeedForwardPreviewFIR *N60FeedForwardPreviewFIRCreate(void) {
-    return calloc(1u, sizeof(N60FeedForwardPreviewFIR));
+    return new (std::nothrow) N60FeedForwardPreviewFIR();
 }
 
 void N60FeedForwardPreviewFIRDestroy(N60FeedForwardPreviewFIR *processor) {
-    free(processor);
+    delete processor;
 }
 
 void N60FeedForwardPreviewFIRReset(N60FeedForwardPreviewFIR *processor) {
@@ -63,11 +65,23 @@ bool N60FeedForwardPreviewFIRConfigure(
     return true;
 }
 
+N60FeedForwardPreviewFIRSnapshot N60FeedForwardPreviewFIRGetSnapshot(
+    const N60FeedForwardPreviewFIR *processor
+) {
+    if (processor == NULL) return N60FeedForwardPreviewFIRSnapshot{};
+    N60FeedForwardPreviewFIRSnapshot snapshot{};
+    snapshot.renderedFrames = processor->renderedFrames;
+    snapshot.sanitizedInputs = processor->sanitizedInputs;
+    snapshot.limitedOutputFrames = processor->limitedOutputFrames;
+    snapshot.configured = processor->tapCount > 0;
+    return snapshot;
+}
+
 void N60FeedForwardPreviewFIRProcessFrame(
-    N60FeedForwardPreviewFIR *processor,
+    N60FeedForwardPreviewFIR * processor,
     float reference,
-    float *left,
-    float *right
+    float * left,
+    float * right
 ) {
     if (left != NULL) *left = 0;
     if (right != NULL) *right = 0;
@@ -112,16 +126,4 @@ void N60FeedForwardPreviewFIRProcessFrame(
     processor->renderedFrames += 1;
     *left = l;
     *right = r;
-}
-
-N60FeedForwardPreviewFIRSnapshot N60FeedForwardPreviewFIRGetSnapshot(
-    const N60FeedForwardPreviewFIR *processor
-) {
-    if (processor == NULL) return (N60FeedForwardPreviewFIRSnapshot){0};
-    return (N60FeedForwardPreviewFIRSnapshot){
-        .renderedFrames = processor->renderedFrames,
-        .sanitizedInputs = processor->sanitizedInputs,
-        .limitedOutputFrames = processor->limitedOutputFrames,
-        .configured = processor->tapCount > 0
-    };
 }

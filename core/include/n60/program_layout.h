@@ -1,6 +1,7 @@
 #ifndef N60_PROGRAM_LAYOUT_H
 #define N60_PROGRAM_LAYOUT_H
 
+#include "n60/nullability.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
@@ -86,7 +87,7 @@ static inline bool N60ProgramChannelRoleIsCustom(N60ProgramChannelRole role) {
 }
 
 N60ProgramChannelLayout N60ProgramChannelLayoutMakeCustom(
-    const N60ProgramChannelRole * _Nullable roles,
+    const N60ProgramChannelRole * N60_NULLABLE roles,
     uint32_t channelCount
 );
 
@@ -101,17 +102,17 @@ N60ProgramChannelLayout N60ProgramChannelLayoutMakeStandard(
 /// layouts must exactly match their canonical semantic order. Custom layouts may
 /// use any unique semantic roles within the fixed 32-channel limit.
 bool N60ProgramChannelLayoutIsValid(
-    const N60ProgramChannelLayout * _Nullable layout
+    const N60ProgramChannelLayout * N60_NULLABLE layout
 );
 
 int32_t N60ProgramChannelLayoutIndexOfRole(
-    const N60ProgramChannelLayout * _Nullable layout,
+    const N60ProgramChannelLayout * N60_NULLABLE layout,
     N60ProgramChannelRole role
 );
 
 /// Compatibility gate for the existing shipping stereo render kernel.
 bool N60ProgramChannelLayoutIsStereoCompatible(
-    const N60ProgramChannelLayout * _Nullable layout
+    const N60ProgramChannelLayout * N60_NULLABLE layout
 );
 
 #ifdef __cplusplus

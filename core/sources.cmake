@@ -25,7 +25,10 @@ set(N60_CORE_SOURCES
     src/program/head_tracked_binaural_runtime.cpp src/program/loudness_capture.cpp src/program/speaker_driver_processing.cpp
     src/program/subwoofer_tuning.cpp
     src/sofa/sofa_document.cpp src/sofa/inflate.cpp src/sofa/hdf5_reader.cpp src/sofa/sofa_file.cpp
-    src/clock/estimator.cpp src/clock/resampler.cpp)
+    src/clock/estimator.cpp src/clock/resampler.cpp
+    src/mimo/legacy_correction.cpp src/mimo/legacy_fir_runtime.cpp src/mimo/legacy_room_treatment.cpp
+    src/correct/legacy_multisub_optimizer.cpp src/correct/legacy_multichannel_calibration.cpp src/correct/legacy_measurement_campaign.cpp
+    src/speaker/legacy_correction_designer.cpp src/anc/ff_preview_fir.cpp src/anc/ff_deadline_bridge.cpp)
 # C translation units of the core (existing C moved in, not rewritten): the Quiet Zone tonal runtime. Not read by ci/core_sources.sh,
 # which lists C++ only; the CI scripts compile it by name.
 set(N60_CORE_C_SOURCES src/anc/active_quiet_zone.c)

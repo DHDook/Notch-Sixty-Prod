@@ -89,7 +89,7 @@ typedef struct {
     bool liveANCQualified;
 } N60FFDeadlineSnapshot;
 
-/// Allocates once on control plane. Requires power-of-two capacity 256..4096.
+/// Allocates once on control plane. Requires power-of-two capacity 256..N60_FF_DEADLINE_MAX_FRAMES (16384).
 /// No run-time allocation, locks or Core Audio calls in Process/Read.
 N60FeedForwardDeadlineBridge *N60FFDeadlineBridgeCreate(
     uint32_t capacityRecords,

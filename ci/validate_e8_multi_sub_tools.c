@@ -15,7 +15,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
-#include "N60MultiSubOptimizer.h"
+#include "n60/multisub_optimizer.h"
 #include "reference/n60_multisub_greedy_reference.h"
 
 #define MAXBINS 128u
