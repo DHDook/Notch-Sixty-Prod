@@ -231,7 +231,7 @@ void multiband5(Built &b, double rate) {
 }
 
 // Scenario ids. R4 splits into 2 and 8 lanes.
-const char *const kScenarioIds[] = {"R1", "R2", "R3", "R4a", "R4b", "R4c", "R4d", "R5", "R6", "R7", "R8", "R9", "R10", "R11"};
+const char *const kScenarioIds[] = {"R1", "R2", "R3", "R4a", "R4b", "R4c", "R4d", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R12w"};
 
 bool buildScenario(const std::string &id, double rate, uint32_t block, Built &b) {
     if (id == "R1") { b.begin(rate, block, 4); fullChain(b, rate, 2, 2, 8192); return true; }
@@ -248,6 +248,9 @@ bool buildScenario(const std::string &id, double rate, uint32_t block, Built &b)
     // R10 is the R1 full chain; runCell adds the ANC lane feed to every block (the combined cost; R7 is the feed alone).
     if (id == "R10") { b.begin(rate, block, 4); fullChain(b, rate, 2, 2, 8192); return true; }
     if (id == "R11") { b.begin(rate, block, 2); multiband5(b, rate); return true; }
+    // R12 and R12w (E23 S5a): the R1 chain with the idle policy on and exact-zero input. R12 times blocks while idle; R12w
+    // times the first non-zero block after idle (the wake block). runCell drives them.
+    if (id == "R12" || id == "R12w") { b.begin(rate, block, 4); fullChain(b, rate, 2, 2, 8192); return true; }
     if (id == "R6") { b.begin(rate, block, 2); widePeq(b, rate); return true; }
     if (id == "R5") {
         n60_layout lay;
@@ -497,6 +500,73 @@ struct WorkerHost {
     }
 };
 
+// R12 / R12w (E23 S5a). Feeds zeros until the graph reports idle (the hold is tens of seconds of audio on the R1 chain: its ambient release sets it), then either times idle
+// blocks (wake == false) or times one non-zero block per repetition (wake == true, then re-enters idle for the next).
+bool timeIdle(n60_graph *g, uint32_t lanes, double rate, uint32_t frames, const Config &cfg, Cell &cell, bool wake) {
+    static const Signal sig;
+    std::vector<float> outBuf(size_t(lanes) * 4096, 0.0f);
+    std::vector<float> zeros(4096, 0.0f);
+    const float *zp[kMaxLanes];
+    float *op[kMaxLanes];
+    for (uint32_t l = 0; l < lanes; ++l) { zp[l] = zeros.data(); op[l] = outBuf.data() + size_t(l) * 4096; }
+    const double period = frames / rate;
+    n60_graph_set_idle_policy(g, 1);
+    auto zeroBlock = [&]() {
+        const bool ok = n60_graph_process(g, zp, op, frames) == N60_STATUS_OK;
+        n60_graph_collect(g);
+        return ok;
+    };
+    auto enterIdle = [&]() {
+        const uint64_t limit = static_cast<uint64_t>(120.0 * rate / frames) + 64;
+        for (uint64_t i = 0; i < limit; ++i) {
+            if (!zeroBlock()) return false;
+            n60_idle_status st;
+            std::memset(&st, 0, sizeof st);
+            st.structSize = sizeof st;
+            if (n60_graph_get_idle_status(g, &st) == N60_STATUS_OK && st.idle) return true;
+        }
+        n60_idle_status st;
+        std::memset(&st, 0, sizeof st);
+        st.structSize = sizeof st;
+        n60_graph_get_idle_status(g, &st);
+        std::fprintf(stderr, "idle bench at %.0f: graph never went idle (policy %u blockers 0x%x tail %llu hold %llu silent %llu refusedTail %llu)\n", rate,
+                     st.policy, st.blockers, static_cast<unsigned long long>(st.tailFrames), static_cast<unsigned long long>(st.holdFrames),
+                     static_cast<unsigned long long>(st.silentFrames), static_cast<unsigned long long>(st.refusedTail));
+        return false;
+    };
+    if (!enterIdle()) return false;
+    uint64_t blk = 0;
+    if (wake) {
+        return bestOfRuns(cfg, [&](Rep &r) {
+            if (!enterIdle()) return false;
+            const auto t0 = Clock::now();
+            const bool ok = graphRun(g, lanes, frames, blk++, sig, outBuf);
+            const auto t1 = Clock::now();
+            if (!ok) return false;
+            const double t = std::chrono::duration<double>(t1 - t0).count() / period;
+            r = {t, t, t};
+            return true;
+        }, cell);
+    }
+    const uint64_t blocks = std::max<uint64_t>(32, static_cast<uint64_t>(cfg.seconds * rate / frames));
+    std::vector<double> times(blocks);
+    return bestOfRuns(cfg, [&](Rep &r) {
+        double sum = 0;
+        for (uint64_t i = 0; i < blocks; ++i) {
+            const auto t0 = Clock::now();
+            const bool ok = zeroBlock();
+            const auto t1 = Clock::now();
+            if (!ok) return false;
+            times[i] = std::chrono::duration<double>(t1 - t0).count() / period;
+            sum += times[i];
+        }
+        std::vector<double> sorted(times);
+        std::sort(sorted.begin(), sorted.end());
+        r = {sum / blocks, sorted[std::min<size_t>(sorted.size() - 1, static_cast<size_t>(0.999 * sorted.size()))], sorted.back()};
+        return true;
+    }, cell);
+}
+
 bool runCell(const std::string &id, double rate, uint32_t frames, const Config &cfg, Cell &cell, bool &finite, std::vector<n60_profile_entry> *prof, uint32_t workers = 0) {
     finite = true;
     if (id == "R7") {
@@ -525,6 +595,11 @@ bool runCell(const std::string &id, double rate, uint32_t frames, const Config &
     const n60_graph_desc *d = b.layoutGraph ? &b.desc : b.finish();
     const n60_status s = n60_graph_build(d, &g);
     if (s != N60_STATUS_OK || g == nullptr) { std::fprintf(stderr, "scenario %s at %.0f: build status %d\n", id.c_str(), rate, static_cast<int>(s)); return false; }
+    if (id == "R12" || id == "R12w") {
+        const bool done = timeIdle(g, b.lanes, rate, frames, cfg, cell, id == "R12w");
+        n60_graph_retire(g);
+        return done;
+    }
     WorkerHost host;
     if (workers != 0) host.start(g, workers);
     const bool ok = timeGraph(g, b.lanes, rate, frames, cfg, cell, finite);
@@ -620,6 +695,20 @@ Gate compareBudgets(const Results &cur, const Results &bud, bool enforce) {
         const std::string metric = kv.first.substr(c + 1);
         if (scn == "R4a" || scn == "R4b") scn = "R4";
         double limit = 0, value = kv.second;
+        // E23 S5a: R12 is judged against R1 of the same rate (mean at most 10%), R12w against R1 (p99.9 no worse).
+        if (scn == "R12" || scn == "R12w") {
+            const std::string r1 = "R1" + kv.first.substr(a);
+            const std::string metric2 = kv.first.substr(c + 1);
+            auto ref = cur.find(r1);
+            if (ref != cur.end() && ((scn == "R12" && metric2 == "mean") || (scn == "R12w" && metric2 == "p999"))) {
+                const double lim = scn == "R12" ? 0.1 * ref->second : ref->second;
+                if (value > lim) {
+                    std::printf("%s %s: %.4g over its R1 limit %.4g\n", enforce ? "FAIL" : "WARN(budget)", kv.first.c_str(), value, lim);
+                    enforce ? ++g.fails : ++g.warns;
+                }
+            }
+            continue;
+        }
         auto it = bud.find(scn + "/" + metric);
         if (it != bud.end() && (metric == "mean" || metric == "p999")) limit = it->second;
         if (metric == "mean") {
@@ -677,6 +766,12 @@ int selfTest() {
     Results r2 = {{"R2/48000/ref/mean", 0.9}, {"R2/48000/refw/mean", 0.3}};
     Results r2bad = {{"R2/48000/ref/mean", 0.3}, {"R2/48000/refw/mean", 0.9}};
     Results bud2 = {{"R2/mean", 0.5}, {"R2/fade2x", 0.8}};
+    {  // E23 S5a: R12 mean at most 10% of R1, R12w p99.9 no worse than R1 (relative rows, no budgets.json entry)
+        Results idleOk = {{"R1/48000/ref/mean", 0.2}, {"R1/48000/ref/p999", 0.3}, {"R12/48000/ref/mean", 0.019}, {"R12w/48000/ref/p999", 0.3}};
+        Results idleBad = {{"R1/48000/ref/mean", 0.2}, {"R1/48000/ref/p999", 0.3}, {"R12/48000/ref/mean", 0.021}, {"R12w/48000/ref/p999", 0.31}};
+        SELF(compareBudgets(idleOk, Results(), true).fails == 0, "R12 and R12w inside their R1 limits must pass");
+        SELF(compareBudgets(idleBad, Results(), true).fails == 2, "R12 over 10%% of R1 and R12w over R1 must fail");
+    }
     SELF(compareBudgets(r2, bud2, true).fails == 0, "R2 single-thread row is not the judged row");
     SELF(compareBudgets(r2bad, bud2, true).fails == 2, "R2 worker row over the mean and fade budgets fails");
 

@@ -35,6 +35,7 @@
 
 #include "n60/graph.h"
 #include "snapshot.hpp"
+#include "idle.hpp"
 #include "stages_cleanup.hpp"
 #include "stages_image.hpp"
 #include "stages_loudness.hpp"
@@ -159,6 +160,23 @@ struct n60_graph {
 
     // ABI v13: the EXTERNAL stage's host callback and its rebuild-fade scratch.
     n60::ExternalSlot external;
+
+    // ABI v53 (E23 S5a): idle render path. The policy is the control thread's switch (default off). Everything below it
+    // is realtime-thread state; the atomics mirror it for n60_graph_get_idle_status.
+    std::atomic<uint32_t> idlePolicy{0};
+    bool idleArmed = false;              // the policy as the realtime thread last saw it
+    bool idleOn = false;                 // the last block was skipped
+    uint32_t idleSilentFrames = 0;       // continuous silent input, saturating
+    uint32_t idleLastBlockers = 0;
+    n60::SnapHeader *idleSeen = nullptr; // snapshot the tails were computed for
+    std::atomic<uint32_t> idleOnMirror{0};
+    std::atomic<uint32_t> idleBlockersMirror{0};
+    std::atomic<uint32_t> idleTailMirror{0};
+    std::atomic<uint32_t> idleHoldMirror{0};
+    std::atomic<uint32_t> idleSilentMirror{0};
+    std::atomic<uint64_t> idleEntries{0};
+    std::atomic<uint64_t> idleBlocks{0};
+    std::atomic<uint64_t> idleRefused{0};
 };
 
 namespace {
@@ -644,6 +662,67 @@ uint32_t n60_graph_collect(n60_graph *g) {
     return freed;
 }
 
+static uint32_t idleHoldFrames(const n60_graph *g) N60_RT_NONBLOCKING {
+    const uint32_t floorFrames = static_cast<uint32_t>(g->sampleRate * n60::kIdleMinHoldSeconds + 0.5);
+    return std::max(g->current->idleTailFrames, floorFrames);
+}
+
+// E23 S5a: idle bookkeeping, realtime thread. Returns the blockers seen (0 = none). Called only while the policy is on, or on
+// the block that turns it off.
+static uint32_t idleBeforeRender(n60_graph *g, bool policy, bool silentInput, uint32_t mailBefore, uint32_t frames) N60_RT_NONBLOCKING {
+    const auto restart = [g] {
+        g->idleOn = false;
+        g->idleSilentFrames = 0;
+    };
+    if (policy != g->idleArmed) {  // switched on or off: start from rendering, with tails for the live parameters
+        g->idleArmed = policy;
+        restart();
+        g->idleSeen = nullptr;
+        if (!policy) {
+            g->idleOnMirror.store(0, std::memory_order_relaxed);
+            return 0;
+        }
+    }
+    if (g->idleSeen != g->current) {  // new snapshot adopted
+        g->idleSeen = g->current;
+        n60::idleComputeTails(g->current);
+        restart();
+    } else if (g->mailHead.load(std::memory_order_relaxed) != mailBefore) {  // a record was applied: live targets moved
+        n60::idleComputeTails(g->current);
+        restart();
+    }
+    uint32_t blockers = 0;
+    if (g->incoming != nullptr) {
+        blockers = N60_IDLE_BLOCK_REBUILD;
+    } else if (silentInput) {
+        blockers = n60::idleBlockers(g->current);
+    }
+    if (!silentInput || blockers != 0) {
+        restart();
+    } else {
+        g->idleSilentFrames = g->idleSilentFrames > 0xffffffffu - frames ? 0xffffffffu : g->idleSilentFrames + frames;
+    }
+    g->idleLastBlockers = blockers;
+    g->idleBlockersMirror.store(blockers, std::memory_order_relaxed);
+    g->idleTailMirror.store(g->current->idleTailFrames, std::memory_order_relaxed);
+    g->idleHoldMirror.store(idleHoldFrames(g), std::memory_order_relaxed);
+    g->idleSilentMirror.store(g->idleSilentFrames, std::memory_order_relaxed);
+    g->idleOnMirror.store(g->idleOn ? 1u : 0u, std::memory_order_relaxed);
+    return blockers;
+}
+
+// After a full render of a silent block: enter idle once the hold has elapsed and the output has already fallen to the bound.
+static void idleAfterRender(n60_graph *g, bool silentInput, uint32_t blockers, float *const *out, uint32_t outCount, uint32_t frames) N60_RT_NONBLOCKING {
+    if (!silentInput || blockers != 0 || g->incoming != nullptr || g->idleSilentFrames < idleHoldFrames(g)) return;
+    if (n60::idleAtOrBelow(out, outCount, frames, g->current->idleEntryPeak)) {
+        g->idleOn = true;
+        g->idleEntries.store(g->idleEntries.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+        g->idleOnMirror.store(1, std::memory_order_relaxed);
+    } else {
+        g->idleRefused.store(g->idleRefused.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+    }
+}
+
 n60_status n60_graph_process(n60_graph *g, const float *const *in, float *const *out, uint32_t frames) N60_RT_NONBLOCKING {
     if (g == nullptr || in == nullptr || out == nullptr) return N60_STATUS_BAD_ARGUMENT;
     if (frames > g->maxBlockFrames) return N60_STATUS_BAD_ARGUMENT;
@@ -662,8 +741,14 @@ n60_status n60_graph_process(n60_graph *g, const float *const *in, float *const 
     } jobsGuard{g->jobs};
     const auto loadStart = n60::rtNow();
     g->rtBudgetStart = g->rtBudget = rtBudgetFor(frames);
+    // E23 S5a: the silence test reads the input before the copy below (in and out may alias).
+    const bool idlePolicy = g->idlePolicy.load(std::memory_order_relaxed) != 0;
+    const bool silentInput = idlePolicy && n60::idleInputSilent(in, std::min(inCount, outCount), frames);
+    const uint32_t mailBefore = g->mailHead.load(std::memory_order_relaxed);
     adopt(g);
     drainMailbox(g);
+    uint32_t idleBlockers = 0;
+    if (idlePolicy || g->idleArmed) idleBlockers = idleBeforeRender(g, idlePolicy, silentInput, mailBefore, frames);
     const size_t bytes = static_cast<size_t>(frames) * sizeof(float);
     for (uint32_t c = 0; c < outCount; ++c) {
         float *dst = out[c];
@@ -676,10 +761,16 @@ n60_status n60_graph_process(n60_graph *g, const float *const *in, float *const 
             std::memset(dst, 0, bytes);
         }
     }
-    if (g->incoming == nullptr) {
-        n60::runSnapshot(g->current, out, frames, g->sanitised, false, &g->jobs);
+    if (g->idleOn) {
+        n60::runSnapshotIdle(g->current, out, frames, g->sanitised);  // exact-zero lanes; meters and taps only
+        g->idleBlocks.store(g->idleBlocks.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     } else {
-        rebuildBlock(g, out, frames);
+        if (g->incoming == nullptr) {
+            n60::runSnapshot(g->current, out, frames, g->sanitised, false, &g->jobs);
+        } else {
+            rebuildBlock(g, out, frames);
+        }
+        if (idlePolicy) idleAfterRender(g, silentInput, idleBlockers, out, outCount, frames);
     }
     g->budgetPeak.store(std::max(g->budgetPeak.load(std::memory_order_relaxed), g->rtBudgetStart - g->rtBudget),
                         std::memory_order_relaxed);
@@ -698,6 +789,26 @@ n60_status n60_graph_process(n60_graph *g, const float *const *in, float *const 
             g->loadBlocks = 0;
         }
     }
+    return N60_STATUS_OK;
+}
+
+void n60_graph_set_idle_policy(n60_graph *g, uint32_t enabled) {
+    if (g != nullptr) g->idlePolicy.store(enabled != 0 ? 1u : 0u, std::memory_order_relaxed);
+}
+
+n60_status n60_graph_get_idle_status(const n60_graph *g, n60_idle_status *out) {
+    if (g == nullptr || out == nullptr || out->structSize < sizeof(n60_idle_status)) return N60_STATUS_BAD_ARGUMENT;
+    std::memset(out, 0, sizeof *out);
+    out->structSize = sizeof(n60_idle_status);
+    out->policy = g->idlePolicy.load(std::memory_order_relaxed);
+    out->idle = g->idleOnMirror.load(std::memory_order_relaxed);
+    out->blockers = g->idleBlockersMirror.load(std::memory_order_relaxed);
+    out->tailFrames = g->idleTailMirror.load(std::memory_order_relaxed);
+    out->holdFrames = g->idleHoldMirror.load(std::memory_order_relaxed);
+    out->silentFrames = g->idleSilentMirror.load(std::memory_order_relaxed);
+    out->entries = g->idleEntries.load(std::memory_order_relaxed);
+    out->idleBlocks = g->idleBlocks.load(std::memory_order_relaxed);
+    out->refusedTail = g->idleRefused.load(std::memory_order_relaxed);
     return N60_STATUS_OK;
 }
 

@@ -535,6 +535,12 @@ n60_status validateMimoParam(const SnapHeader *, const StageRec &r, uint32_t idx
 
 uint32_t mimoLatency(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING { return shared(h, r).L; }
 
+bool mimoIdleBlocked(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING {
+    const MimoShared &M = shared(h, r);
+    const float *p = paramsOf(h, r);
+    return p[4] >= 0.5f || p[5] >= 0.5f || M.leaseFrames != 0 || M.u > 0.0f || M.held != 0 || M.fault != 0;
+}
+
 uint32_t mimoRebuildMute(SnapHeader *h, bool silentNow) N60_RT_NONBLOCKING {
     uint32_t n = 0;
     StageRec *table = stages(h);

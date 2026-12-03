@@ -41,6 +41,7 @@ struct StageRec {
     float applied;       // last target the state acted on (GAIN, DELAY)
     uint32_t phase;      // E20 S5: 0 = runs on the calling thread; n > 0 = member of parallel phase n (consecutive stages with the same n)
     uint32_t carrySrc;   // ABI v20 (E9 S2): 1 + index of the stage in the outgoing snapshot a lazy FIR carry copies from (0 = none)
+    uint32_t tailFrames; // ABI v53 (E23 S5a): frames after exact-zero input until the stage output is below 2^-24 (idle.hpp)
 };
 
 // ABI v13. The host callback of the EXTERNAL stage, owned by the graph handle (snapshots hold a pointer to it).
@@ -77,6 +78,8 @@ struct SnapHeader {
     uint32_t parallelEnd;   // E20 S6b (G27): 1 + index of the last stage with phase != 0 (0 = none); set at build
     ExternalSlot *external; // ABI v13: the graph's EXTERNAL callback slot (set by the graph before publication)
     uint64_t *rtBudget;     // E9 S2: bytes of bulk clearing / copying left in this callback (the graph's; null = unlimited)
+    uint32_t idleTailFrames; // ABI v53: graph tail (idle.hpp); recomputed on the realtime thread when a record is applied
+    float idleEntryPeak;     // ABI v53: output peak at or below which the graph may idle (2^-24, or the dither step)
     const conv::TailHost *tailHost;  // E20 S6b: realtime thread only; set by runSnapshot while workers are on, else null
 };
 
@@ -123,6 +126,10 @@ void freeSnapshot(SnapHeader *snap);
 // jobs (E20 S5): when set and it has workers, phases of lane-independent stages run as one job per lane (jobs.hpp).
 void runSnapshot(SnapHeader *snap, float *const *lanes, uint32_t frames,
                  std::atomic<uint64_t> &sanitisedSamples, bool follower = false, JobHost *jobs = nullptr) N60_RT_NONBLOCKING;
+
+// E23 S5a. Realtime thread. The idle render: `lanes` hold exact zeros; runs only the keep-running stages (idle.hpp).
+void runSnapshotIdle(SnapHeader *snap, float *const *lanes, uint32_t frames,
+                     std::atomic<uint64_t> &sanitisedSamples) N60_RT_NONBLOCKING;
 
 // Control or realtime thread (pure). Checks one live parameter edit against the stage's
 // kind and ranges: OK, BAD_ARGUMENT (index or value out of range) or UNSUPPORTED (the
