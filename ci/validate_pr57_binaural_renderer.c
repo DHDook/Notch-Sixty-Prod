@@ -2,7 +2,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdlib.h>
-#include "N60BinauralRenderer.h"
+#include "n60/binaural_renderer.h"
 
 static void closef(float actual, float expected, float tolerance) {
     assert(fabsf(actual - expected) <= tolerance);

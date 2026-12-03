@@ -12,9 +12,9 @@
 
 #include "N60ProgramTransport.h"
 #include "N60AudioUnitLiveRackBridge.h"
-#include "N60HeadTrackedBinauralRuntime.h"
-#include "N60HeadphoneDSP.h"
-#include "N60LoudnessCapture.h"
+#include "n60/head_tracked_binaural_runtime.h"
+#include "n60/headphone_dsp.h"
+#include "n60/loudness_capture.h"
 #include "n60/protection.h"
 #include "n60/graph.h"
 #include "../UnifiedGraph/N60GraphAudioUnitRack.h"

@@ -268,8 +268,18 @@ jobs:
             $CXX $SAN "$RUNNER_TEMP/rtsan_$t.o" "${LIB[@]}" -lm -pthread -o "$RUNNER_TEMP/rtsan_$t"
             N60_PARITY_NO_GOLDENS=1 "$RUNNER_TEMP/rtsan_$t"
           done
+          # E21 S12 part 8: test_alloc also runs the program-lane ports (core/src/program, left out of CORE_SOURCES).
+          PROGRAM=()
+          while IFS= read -r f; do
+            obj="$RUNNER_TEMP/rtsan_program_$(basename "$f" .cpp).o"
+            $CXX -std=c++20 -O1 -g -Wall -Wextra -Werror -Werror=function-effects $SAN -fno-exceptions -fno-rtti \
+              -Icore/include -Icore/src -c "core/src/$f.cpp" -o "$obj"
+            PROGRAM+=("$obj")
+          done < <(sed -n '/^set(N60_CORE_SOURCES/,/)/p' core/sources.cmake | grep -o 'src/program/[A-Za-z0-9_]*\.cpp' | sed 's|^src/||; s|\.cpp$||')
           for t in test_alloc test_fpenv test_conv_rebuild test_protection_halfband; do
+            EXTRA=()
+            [ "$t" = test_alloc ] && EXTRA=("${PROGRAM[@]}")
             $CXX -std=c++20 -O1 -g -Wall -Wextra -Werror $SAN -Icore/include -Icore/src core/tests/$t.cpp \
-              "${LIB[@]}" -pthread -o "$RUNNER_TEMP/rtsan_$t"
+              "${LIB[@]}" "${EXTRA[@]}" -pthread -o "$RUNNER_TEMP/rtsan_$t"
             "$RUNNER_TEMP/rtsan_$t"
           done

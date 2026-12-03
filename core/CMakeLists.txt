@@ -420,6 +420,11 @@ add_executable(n60core_input_overs_test tests/test_input_overs.cpp)
 target_link_libraries(n60core_input_overs_test PRIVATE n60core)
 add_test(NAME n60core_input_overs COMMAND n60core_input_overs_test)
 
+# E23 S5a: idle render path (ABI v53).
+add_executable(n60core_idle_test tests/test_idle.cpp)
+target_link_libraries(n60core_idle_test PRIVATE n60core)
+add_test(NAME n60core_idle COMMAND n60core_idle_test)
+
 # E33 S13: LFE out of the compressor and expander detector, centre-aware dialogue leveler (ABI v45).
 add_executable(n60core_surround_detector_test tests/test_surround_detector.cpp)
 target_link_libraries(n60core_surround_detector_test PRIVATE n60core)
@@ -461,10 +466,24 @@ add_test(NAME n60core_bridge_parts COMMAND n60core_bridge_parts_test)
 add_executable(n60core_sofa_document_test tests/test_sofa_document.cpp)
 target_link_libraries(n60core_sofa_document_test PRIVATE n60core)
 add_test(NAME n60core_sofa_document COMMAND n60core_sofa_document_test)
+# E21 S12 G66a: in-house DEFLATE/zlib and HDF5 reader behind N60SOFADocumentCreateFromBuffer, on generated AES69 fixtures
+# (tools/sofa/make_fixture.py); the reader test also sweeps truncations and corruptions (argument 2 is the sweep stride, 1 = every byte).
+add_executable(n60core_inflate_test tests/test_inflate.cpp)
+target_link_libraries(n60core_inflate_test PRIVATE n60core)
+target_include_directories(n60core_inflate_test PRIVATE src)
+add_test(NAME n60core_inflate COMMAND n60core_inflate_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/sofa)
+add_executable(n60core_sofa_reader_test tests/test_sofa_reader.cpp)
+target_link_libraries(n60core_sofa_reader_test PRIVATE n60core)
+target_include_directories(n60core_sofa_reader_test PRIVATE src)
+add_test(NAME n60core_sofa_reader COMMAND n60core_sofa_reader_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/sofa 1)
 # E21 S12 part 6: channel router, downmix, linked-dynamics maps and the legacy denoiser setter.
 add_executable(n60core_program_maps_test tests/test_program_maps.cpp)
 target_link_libraries(n60core_program_maps_test PRIVATE n60core)
 add_test(NAME n60core_program_maps COMMAND n60core_program_maps_test)
+# E21 S12 part 8: headphone DSP, binaural runtime, head tracking, loudness capture, driver processing and sub tuning at the eight rates.
+add_executable(n60core_headphone_binaural_test tests/test_headphone_binaural.cpp)
+target_link_libraries(n60core_headphone_binaural_test PRIVATE n60core)
+add_test(NAME n60core_headphone_binaural COMMAND n60core_headphone_binaural_test)
 # E21 S12 part 7: partitioned convolver on the core FFT, against direct convolution at the eight standard rates.
 add_executable(n60core_convolution_test tests/test_convolution.cpp)
 target_link_libraries(n60core_convolution_test PRIVATE n60core)

@@ -18,6 +18,7 @@ budgets for the portable engine core (`libn60core`). Harness: `core/bench/n60_be
 | R2 | Full chain, 6 mains + 2 subs, room FIR 4096 |
 | R3 | Full chain, 12 mains + 4 subs, room FIR 4096 |
 | R4a / R4b | 262144-tap FIR on 2 / 8 lanes |
+| R12 / R12w | R1 chain with the idle policy on and exact-zero input (E23 S5a): R12 times idle blocks, R12w the first non-zero block after idle |
 | R5 | Layout 9.1.6 binaural, 8192 taps |
 | R6 | 32 PEQ stages x 16 sections (512-slot cap) |
 | R8 | E19 MIMO treatment stage, armed, 8 sources, 4096 taps per filter (runs at fs/D inside the stage) |
@@ -187,6 +188,21 @@ Local M4 mean load %, reference block, 44.1 / 384 kHz: R8 0.9 / 4.5, R9 10 / 28,
 Idle-energy method: launch a Release build, start the engine with no audio playing, then record 5 minutes in Instruments
 with the Energy Log (or `powermetrics --samplers tasks`) and note Energy Impact and wakeups per second for the app;
 repeat with the engine stopped. First reading: not yet taken (E1 G7, E22).
+
+## After E23 S5a (idle render path)
+
+R12 is the R1 chain fed exact digital zero with the idle policy on, measured after the hold (tens of seconds of audio on this
+chain) has elapsed. R12w is the first non-zero block after idle. Limits, checked in `compareBudgets`: R12 mean at most 10%
+of R1 mean; R12w p99.9 no worse than R1 p99.9. Local mean load %, reference block, quick run (0.5 s, 3 runs), M-series Mac:
+
+| Row | 48 kHz | 384 kHz |
+|---|---|---|
+| R1 mean | 1.70 | 11.0 |
+| R12 mean (idle) | 0.016 | 0.11 |
+| R1 p99.9 | 2.87 | 13.1 |
+| R12w (wake block) | 1.00 | 9.2 |
+
+The R12w row is a single wake block per repetition, so its p99.9 is that block's time. The policy is dark until S5b.
 
 ## Release optimisation
 

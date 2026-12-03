@@ -190,7 +190,7 @@ typedef struct {
 #include "n60/speaker_output_map.h"
 #include "n60/capture_ring.h"
 
-#include "N60SpeakerDriverProcessing.h"
+#include "n60/speaker_driver_processing.h"
 
 typedef struct {
     float inputLeft;

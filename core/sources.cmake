@@ -1,7 +1,7 @@
 # Single list of libn60core sources, relative to core/. E21 S1.
 # Read by core/CMakeLists.txt and, through ci/core_sources.sh, by every CI script. Add a new file here only.
 set(N60_CORE_SOURCES
-    src/graph.cpp src/snapshot.cpp src/fft.cpp src/stages_dsp.cpp src/conv/nufir.cpp src/stages_system.cpp
+    src/graph.cpp src/idle.cpp src/snapshot.cpp src/fft.cpp src/stages_dsp.cpp src/conv/nufir.cpp src/stages_system.cpp
     src/stages_matrix.cpp src/stages_generator.cpp src/stages_cleanup.cpp src/stages_image.cpp src/stages_loudness.cpp
     src/stages_multiband.cpp src/stages_route.cpp src/stages_mimo.cpp src/fold.cpp src/host.cpp src/layout.cpp src/resample.cpp
     src/measure/offline_fft.cpp src/measure/ess.cpp src/measure/deconvolve.cpp src/measure/reference_room.cpp
@@ -21,7 +21,11 @@ set(N60_CORE_SOURCES
     src/program/denoiser_snapshot.cpp src/program/dynamics_config.cpp
     src/program/channel_router.cpp src/program/downmix.cpp src/program/linked_dynamics.cpp src/program/dynamics_legacy_advanced.cpp
     src/program/protection.cpp src/program/spectral_denoiser.cpp src/program/adaptive_sample_rate.cpp src/conv/convolution.cpp
-    src/sofa/sofa_document.cpp src/clock/estimator.cpp src/clock/resampler.cpp
+    src/program/headphone_dsp.cpp src/program/binaural_profile.cpp src/program/binaural_renderer.cpp src/program/head_tracking.cpp
+    src/program/head_tracked_binaural_runtime.cpp src/program/loudness_capture.cpp src/program/speaker_driver_processing.cpp
+    src/program/subwoofer_tuning.cpp
+    src/sofa/sofa_document.cpp src/sofa/inflate.cpp src/sofa/hdf5_reader.cpp src/sofa/sofa_file.cpp
+    src/clock/estimator.cpp src/clock/resampler.cpp
     src/mimo/legacy_correction.cpp src/mimo/legacy_fir_runtime.cpp src/mimo/legacy_room_treatment.cpp
     src/correct/legacy_multisub_optimizer.cpp src/correct/legacy_multichannel_calibration.cpp src/correct/legacy_measurement_campaign.cpp
     src/speaker/legacy_correction_designer.cpp src/anc/ff_preview_fir.cpp src/anc/ff_deadline_bridge.cpp)
