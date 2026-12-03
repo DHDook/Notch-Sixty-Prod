@@ -324,6 +324,10 @@ final class CoreAudioNChannelTransportSession {
     private var captureIOProcID: AudioDeviceIOProcID?
     private var outputIOProcID: AudioDeviceIOProcID?
     private var outputDeviceID = AudioDeviceID(kAudioObjectUnknown)
+    /// E37 S2: set when `e37.clock-sync` runs the graph on the master device alone and feeds the other devices through
+    /// their own IOProcs. nil on every other route (the aggregate path is unchanged).
+    private var satelliteTee: UnsafeMutablePointer<N60SatelliteTee>?
+    private var satelliteController: SatelliteOutputController?
     private var isCaptureStarted = false
     private var isOutputStarted = false
     private var stopped = false
@@ -361,13 +365,22 @@ final class CoreAudioNChannelTransportSession {
         outputGain: Float,
         audioUnitRack: AudioUnitLiveRackSwitchboard? = nil,
         unifiedGraphConfiguration: UnifiedGraphConfiguration,
-        ancFeedSplitter: N60SpeakerBusSplitterSnapshot? = nil
+        ancFeedSplitter: N60SpeakerBusSplitterSnapshot? = nil,
+        satelliteDriver: SatelliteDeviceDriving? = nil,
+        satelliteFlagEnabled: Bool? = nil
     ) throws {
         self.selectedOutput = selectedOutput
         self.routePlan = routePlan
         self.audioUnitRack = audioUnitRack
 
         let driverRequest = DriverCaptureSelection.shared.current
+        // E37 S2: the satellite path serves a multi-device route when the flag is on (the flag is read here, in Swift).
+        let satelliteDriver = satelliteDriver ?? CoreAudioSatelliteDriver()
+        let satelliteLayout = driverRequest == nil && SatelliteOutputController.isEligible(
+            routePlan: routePlan, selectedOutputUID: selectedOutput.uid,
+            flagEnabled: satelliteFlagEnabled ?? FeatureFlags.isEnabledProcessWide(.clockSync))
+            ? SatelliteOutputController.layout(routePlan: routePlan, devices: satelliteDriver.outputDevices()) : nil
+        let usesAggregateOutput = routePlan.usesMultiplePhysicalDevices && satelliteLayout == nil
         do {
             if driverRequest != nil, routePlan.usesMultiplePhysicalDevices {
                 throw DriverCaptureError.unsupportedSession("a multi-device output")
@@ -429,7 +442,7 @@ final class CoreAudioNChannelTransportSession {
             }
             try RateCapacity.requireSupportedTapRate(tapFormat.sampleRate)
             let adaptiveSampleRateRequired = abs(tapFormat.sampleRate - outputFormat.sampleRate) >= 0.5
-            if adaptiveSampleRateRequired, routePlan.usesMultiplePhysicalDevices {
+            if adaptiveSampleRateRequired, usesAggregateOutput {
                 // The existing semantic multi-device output uses one HAL
                 // Aggregate Device as its output clock domain. PR71 activates
                 // adaptive SRC for the independent tap -> physical-output path;
@@ -613,14 +626,14 @@ final class CoreAudioNChannelTransportSession {
 
             if driverLayout == nil {
                 var aggregateSpec = TapAggregateSpec(
-                    name: routePlan.usesMultiplePhysicalDevices
+                    name: usesAggregateOutput
                         ? "Notch Sixty Semantic Multi-Output"
                         : "Notch Sixty Semantic Tap",
                     uidPrefix: "com.dhdook.NotchSixty.semantic",
                     tapUID: description.uuid.uuidString,
                     tapDriftCompensation: false
                 )
-                if routePlan.usesMultiplePhysicalDevices {
+                if usesAggregateOutput {
                     aggregateSpec.subDevices = routePlan.orderedDeviceUIDs.map { uid in
                         .init(uid: uid, driftCompensation: uid != routePlan.referenceDeviceUID)
                     }
@@ -628,11 +641,11 @@ final class CoreAudioNChannelTransportSession {
                 }
                 try Self.check(
                     captureSource.createAggregate(aggregateSpec),
-                    operation: routePlan.usesMultiplePhysicalDevices
+                    operation: usesAggregateOutput
                         ? "create semantic multi-output aggregate device"
                         : "create semantic tap aggregate device"
                 )
-                if routePlan.usesMultiplePhysicalDevices {
+                if usesAggregateOutput {
                     try Self.waitForDeviceAlive(aggregateDeviceID)
                 }
 
@@ -664,7 +677,7 @@ final class CoreAudioNChannelTransportSession {
                 }
             }
 
-            outputDeviceID = routePlan.usesMultiplePhysicalDevices
+            outputDeviceID = usesAggregateOutput
                 ? aggregateDeviceID
                 : selectedOutput.deviceID
             let clientData = UnsafeMutableRawPointer(newBridge)
@@ -680,6 +693,23 @@ final class CoreAudioNChannelTransportSession {
                     operation: "create virtual driver semantic output IOProc"
                 )
             } else {
+                var outputProc: AudioDeviceIOProc = N60LiveNChannelOutputIOProc
+                var outputClientData = clientData
+                if let satelliteLayout {
+                    let tee = N60SatelliteTeeCreate(
+                        newBridge, routePlan.physicalChannelCount, satelliteLayout.master.firstChannel,
+                        satelliteLayout.master.channelCount, max(outputBufferFrames &* 2, 8192))
+                    guard let tee else { throw LiveNChannelTransportError.ioProcUnavailable(role: "satellite output") }
+                    satelliteTee = tee
+                    satelliteController = SatelliteOutputController(
+                        tee: tee, satellites: satelliteLayout.satellites, masterRate: outputFormat.sampleRate,
+                        masterBufferFrames: outputBufferFrames, driver: satelliteDriver, events: AudioHardwareEventMonitor())
+                    guard satelliteController != nil else {
+                        throw LiveNChannelTransportError.ioProcUnavailable(role: "satellite output")
+                    }
+                    outputProc = N60SatelliteMasterIOProc
+                    outputClientData = UnsafeMutableRawPointer(tee)
+                }
                 try Self.check(
                     AudioDeviceCreateIOProcID(
                         aggregateDeviceID,
@@ -692,8 +722,8 @@ final class CoreAudioNChannelTransportSession {
                 try Self.check(
                     AudioDeviceCreateIOProcID(
                         outputDeviceID,
-                        N60LiveNChannelOutputIOProc,
-                        clientData,
+                        outputProc,
+                        outputClientData,
                         &outputIOProcID
                     ),
                     operation: "create semantic output IOProc"
@@ -707,6 +737,7 @@ final class CoreAudioNChannelTransportSession {
             }
 
             try startIO()
+            satelliteController?.start()
         } catch {
             stop(fadeOut: false)
             throw error
@@ -1108,6 +1139,7 @@ final class CoreAudioNChannelTransportSession {
             // The callback-owned ramp above has ended (or timed out); make silence permanent before teardown.
             N60LiveNChannelBridgeSetOutputGain(bridge, 0)
         }
+        satelliteController?.stop(drain: fadeOut)  // E37 S2: the satellites stop first; the master was already ramped to silence
         if isOutputStarted, let outputIOProcID {
             AudioDeviceStop(outputDeviceID, outputIOProcID)
             isOutputStarted = false
@@ -1127,6 +1159,11 @@ final class CoreAudioNChannelTransportSession {
             AudioDeviceDestroyIOProcID(aggregateDeviceID, captureIOProcID)
             self.captureIOProcID = nil
         }
+        satelliteController = nil
+        if let satelliteTee {
+            N60SatelliteTeeDestroy(satelliteTee)
+            self.satelliteTee = nil
+        }
         driverAttachment?.close()
         driverAttachment = nil
         captureSource.close()
@@ -1142,6 +1179,9 @@ final class CoreAudioNChannelTransportSession {
         unifiedGraphHost = nil
         audioUnitRack = nil
     }
+
+    /// E37 S2: one report per satellite device (empty when the route does not use the satellite path).
+    func satelliteReports() -> [SatelliteReport] { satelliteController?.reports() ?? [] }
 
     /// Whether the callback renders lanes, bass management and subs through libn60core.
     var unifiedGraphActive: Bool { unifiedGraphHost != nil && bridge != nil }

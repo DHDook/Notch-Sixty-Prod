@@ -615,6 +615,15 @@ target_link_libraries(n60core_clock_test PRIVATE n60core)
 target_include_directories(n60core_clock_test PRIVATE tests)
 add_test(NAME n60core_clock COMMAND n60core_clock_test)
 
+# E37 S2: the satellite output path against two simulated clocks, and the ring across real threads (G2; TSan in macos-full).
+add_executable(n60core_satellite_test tests/test_satellite.cpp)
+target_link_libraries(n60core_satellite_test PRIVATE n60core)
+target_include_directories(n60core_satellite_test PRIVATE tests)
+add_test(NAME n60core_satellite COMMAND n60core_satellite_test)
+add_executable(n60core_clock_threads_test tests/test_clock_threads.cpp)
+target_link_libraries(n60core_clock_threads_test PRIVATE n60core)
+add_test(NAME n60core_clock_threads COMMAND n60core_clock_threads_test)
+
 # E13 S11: generic HRTF generator (n60/hrtf.h).
 add_executable(n60core_hrtf_test tests/test_hrtf.cpp)
 target_link_libraries(n60core_hrtf_test PRIVATE n60core)

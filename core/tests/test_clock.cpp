@@ -482,6 +482,9 @@ void testFollowerBypass() {
         CHECK(st.bypass == 1 && st.mute == 0 && st.ratioPpm == 0.0, "bypass status");
         CHECK(r.run(5.0, 0.3) == N60_CLOCK_STATE_BYPASS, "0.3 ppm stays in bypass");
         CHECK(r.run(0.02, 0.8) == N60_CLOCK_STATE_LOCKED, "0.8 ppm leaves bypass");
+        // E37 G3: leaving bypass starts from the exact ratio and slews (20 ppm/s) to the tracked one, no jump.
+        CHECK(r.status().bypass == 0 && r.status().ratioPpm >= 0.0 && r.status().ratioPpm < 0.8, "leaving bypass is slewed, not a jump (%.3f)", r.status().ratioPpm);
+        r.run(0.2, 0.8);
         CHECK(std::fabs(r.status().ratioPpm - 0.8) < 1e-6 && r.status().bypass == 0, "re-engaged at the ratio");
     }
     {  // A ratio of 0.2 ppm is neither inside the entry band nor out of lock: resampling, never bypass.
