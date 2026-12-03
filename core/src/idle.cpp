@@ -1,4 +1,4 @@
-// E23 S5a: idle render path tables (see idle.hpp).
+// E23 S5a, S5c: idle render path tables (see idle.hpp).
 #include "idle.hpp"
 
 #include <algorithm>
@@ -15,42 +15,235 @@ namespace n60 {
 namespace {
 
 constexpr double kLn2To24 = 16.635532333438686;  // ln(2^24): decay to 2^-24 of full scale
-constexpr double kFullReduction = 27.6;           // time constants for 96 dB of gain reduction to fall to within 2^-24 of rest
+constexpr double kFullReduction = 27.6;           // time constants for 96 dB of gain (dB domain) to fall to within 2^-24 of rest
 constexpr double kMaxSeconds = 600.0;
-// Stages with a recursive memory whose time constant the parameters do not fix cheaply. The 0.5 Hz DC blocker is
-// ln(2^24) / (2 pi 0.5) = 5.3 s at every rate; crossover and shelf corners stay above it. These are bounds, checked by
-// test_idle at the stage kinds it exercises.
-constexpr double kLongSeconds = 6.0;
-constexpr double kDynamicsSeconds = 3.0;
-// Program-dependent release stretches the set release by an unbounded-in-principle factor; 10x is the conservative bound
-// used here (a longer tail only delays entry, never breaks the wake bound).
-constexpr double kProgramReleaseFactor = 10.0;
+constexpr double kTwoPi = 6.283185307179586;
+constexpr double kDetectorTau = 30.0;             // time constants for a squared (RMS or power) detector to settle to rest
+constexpr double kButterworthMinRe = 0.195;       // sin(pi / 16): real part of the slowest pole of any Butterworth of order <= 8, per unit corner
+constexpr double kProgramReleaseFactor = 2.0;     // the compressor kernel's slow program release is poleD(min(2 x release, 5 s))
+constexpr double kRampFrames = 8192.0;            // the longest parameter ramp (4096 frames) with margin
 
 uint32_t secondsToFrames(double seconds, double rate) {
     return static_cast<uint32_t>(std::min(std::max(seconds, 0.0), kMaxSeconds) * rate + 0.5);
 }
 
-uint32_t peqTail(const SnapHeader *h, const StageRec &r) {
-    const float *p = paramsOf(h, r);
+uint32_t clampFrames(double frames, double rate) {
+    return static_cast<uint32_t>(std::min(std::max(frames, 0.0), kMaxSeconds * rate) + 0.5);
+}
+
+double msFrames(double ms, double rate) { return std::max(ms, 0.0) * 1e-3 * rate; }
+
+// Frames for the impulse response of a biquad of corner f (Hz) and quality q to fall to 2^-24: the analogue prototype pole
+// (a complex pair decays at w0 / (2 Q); real poles at the slower root).
+double biquadDecay(double f, double q, double rate) {
+    f = std::max(f, 1e-3);
+    q = std::max(q, 0.01);
+    const double w0 = kTwoPi * f / rate;  // rad per frame
+    const double k2 = 1.0 / (2.0 * q);
+    const double decay = q >= 0.5 ? w0 * k2 : w0 * (k2 - std::sqrt(std::max(k2 * k2 - 1.0, 0.0)));
+    return decay > 0.0 ? kLn2To24 / decay : kMaxSeconds * rate;
+}
+
+// A Butterworth-family filter of any order up to 8 (also Bessel, and the Linkwitz-Riley pairs) at corner f.
+double butterworthDecay(double f, double rate) {
+    return kLn2To24 / std::max(kTwoPi * std::max(f, 1e-3) / rate * kButterworthMinRe, 1e-12);
+}
+
+// PEQ-style sections (type, Hz, dB, Q) from p[first] to p[end): the slowest decay among them.
+double sectionsDecay(const float *p, uint32_t first, uint32_t end, double rate) {
     double worst = 0.0;
-    for (uint32_t k = 0; k + 3 < r.paramCount; k += 4) {
+    for (uint32_t k = first; k + 3 < end; k += 4) {
         // Types 9 and 10 carry an arbitrary numerator and denominator pair, so p[k + 1] is not a pole frequency: bound them
         // by the slowest pole a section may have (the 0.5 Hz DC blocker, below every filter corner).
         const int type = static_cast<int>(p[k]);
         const double f = (type == 9 || type == 10) ? 0.5 : std::max(static_cast<double>(p[k + 1]), 1e-3);
-        const double q = std::max(static_cast<double>(p[k + 3]), 0.01);
-        const double w0 = 2.0 * 3.14159265358979323846 * f / h->sampleRate;  // rad per frame
-        // Analogue prototype pole: complex pair decays at w0 / (2Q); real poles at the slower root.
-        const double k2 = 1.0 / (2.0 * q);
-        const double rate = q >= 0.5 ? w0 * k2 : w0 * (k2 - std::sqrt(std::max(k2 * k2 - 1.0, 0.0)));
-        if (rate > 0.0) worst = std::max(worst, kLn2To24 / rate);
+        worst = std::max(worst, biquadDecay(f, p[k + 3], rate));
     }
-    return static_cast<uint32_t>(std::min(2.0 * worst + 64.0, kMaxSeconds * h->sampleRate));  // 2x: warping and matched designs
+    return worst;
+}
+
+uint32_t peqTail(const SnapHeader *h, const StageRec &r) {
+    return clampFrames(2.0 * sectionsDecay(paramsOf(h, r), 0, r.paramCount, h->sampleRate) + 64.0, h->sampleRate);  // 2x: warping and matched designs
 }
 
 uint32_t releaseTail(const SnapHeader *h, double releaseMs, uint32_t lookahead) {
     return std::min(lookahead + secondsToFrames(kFullReduction * releaseMs * 1e-3, h->sampleRate), secondsToFrames(kMaxSeconds, h->sampleRate));
 }
+
+// BASS_MGMT: the main high-pass and bass low-pass at [0] (Linkwitz-Riley, or any family and order up to 8), the LFE low-pass [4],
+// then each sub's EQ sections; the corners and the sections are in series along the bass path.
+uint32_t bassMgmtTail(const SnapHeader *h, const StageRec &r) {
+    const float *p = paramsOf(h, r);
+    const double rate = h->sampleRate;
+    if (r.paramCount < 9) return 0;
+    const double split = std::max(butterworthDecay(p[0], rate), butterworthDecay(p[4], rate));
+    uint32_t i = 9;
+    const uint32_t n0 = static_cast<uint32_t>(std::max(p[8], 0.0f));
+    double eq = sectionsDecay(p, i, std::min(r.paramCount, i + 4 * n0), rate);
+    i += 4 * n0;
+    if (i < r.paramCount) {  // extension word, then per extra sub: lane, gain, polarity, section count, sections
+        const uint32_t extra = static_cast<uint32_t>(std::max(p[i], 0.0f)) & 7u;
+        ++i;
+        for (uint32_t s = 0; s < extra && i + 3 < r.paramCount; ++s) {
+            const uint32_t n = static_cast<uint32_t>(std::max(p[i + 3], 0.0f));
+            i += 4;
+            eq = std::max(eq, sectionsDecay(p, i, std::min(r.paramCount, i + 4 * n), rate));
+            i += 4 * n;
+        }
+    }
+    return clampFrames(2.0 * (split + eq) + 64.0 + kRampFrames, rate);
+}
+
+// CLEANUP: the parts run in series and each is on or off through a 5 ms mix, so the tail is the sum of the parts that are on.
+uint32_t cleanupTail(const SnapHeader *h, const StageRec &r) {
+    const float *p = paramsOf(h, r);
+    const double rate = h->sampleRate;
+    if (r.paramCount < 10) return 0;
+    double frames = kRampFrames;  // on/off mix and the notch retune crossfade
+    if (p[0] >= 0.5f) frames += kLn2To24 / (kTwoPi * 0.5 / rate);  // DC blocker, 0.5 Hz corner
+    if (p[1] >= 0.5f) {  // Butterworth of 2, 4 or 8 biquads: the sharpest section has Q = 1 / (2 sin(pi / (2 N)))
+        const double order = 4.0 * std::pow(2.0, std::min(std::max(static_cast<double>(p[3]), 0.0), 2.0));
+        frames += 2.0 * biquadDecay(p[2], 1.0 / (2.0 * std::sin(3.14159265358979323846 / (2.0 * order))), rate);
+    }
+    if (p[4] >= 0.5f) frames += 2.0 * biquadDecay(p[5], p[7], rate);  // the fundamental is the lowest and slowest notch
+    return clampFrames(frames, rate);
+}
+
+// PROTECTION: limiter release (dB-domain gain), auto release (400 ms blend plus the 1 s sustain follower), the gain rider
+// (speed 3, 10 or 30 s), the look-ahead and the half-band histories.
+uint32_t protectionTail(const SnapHeader *h, const StageRec &r) {
+    const float *p = paramsOf(h, r);
+    const double rate = h->sampleRate;
+    if (r.paramCount < 7) return 0;
+    const bool hasWord = r.paramCount == 8 || r.paramCount == 19;
+    const uint32_t word = hasWord ? static_cast<uint32_t>(std::max(p[r.paramCount - 1], 0.0f)) : 0u;
+    double seconds = 0.0;
+    if (p[0] >= 0.5f) {
+        seconds = (word & 4u) != 0 ? kFullReduction * (0.4 + 1.0) : kFullReduction * p[3] * 1e-3;
+        seconds += p[4] * 1e-3;  // look-ahead
+    }
+    if (r.paramCount >= 18 && p[14] >= 0.5f) {
+        const int speed = static_cast<int>(p[17]);
+        seconds = std::max(seconds, kFullReduction * (speed == 0 ? 3.0 : speed == 1 ? 10.0 : 30.0));
+    }
+    return clampFrames(seconds * rate + 1024.0, rate);
+}
+
+// DYN_EQ: per band the filter, the detector window and the slower of attack and release (the gain smoother runs in dB); an
+// upward band drifts toward its boost at silence, which these cover.
+uint32_t dynEqTail(const SnapHeader *h, const StageRec &r) {
+    const float *p = paramsOf(h, r);
+    const double rate = h->sampleRate;
+    double worst = 0.0;
+    for (uint32_t k = 1; k + (N60_DYN_EQ_BAND_PARAMS - 1) < r.paramCount; k += N60_DYN_EQ_BAND_PARAMS) {
+        const double filter = 2.0 * biquadDecay(p[k + 1], p[k + 2], rate);
+        const double det = kDetectorTau * msFrames(p[k + 14], rate) + kFullReduction * msFrames(std::max(p[k + 7], p[k + 8]), rate);
+        worst = std::max(worst, filter + det);
+    }
+    return clampFrames(worst + 64.0, rate);
+}
+
+uint32_t compressorTail(const SnapHeader *h, const StageRec &r) {
+    const float *p = paramsOf(h, r);
+    const double rate = h->sampleRate;
+    const double rel = r.paramCount > 4 ? p[4] : 0.0;
+    const double atk = r.paramCount > 3 ? p[3] : 0.0;
+    const bool prog = r.paramCount > 7 && p[7] >= 0.5f;
+    double ms = (prog ? kProgramReleaseFactor : 1.0) * rel;
+    if (r.paramCount > 6 && p[6] >= 0.5f) ms = std::max(ms, atk);
+    const double window = (r.paramCount > 13 && p[12] >= 0.5f) ? p[13] : 0.0;
+    const double hp = (r.paramCount > 8 && p[8] > 0.0f) ? 2.0 * biquadDecay(p[8], 0.7071, rate) : 0.0;  // side-chain high-pass
+    return clampFrames(releaseTail(h, ms, r.paramCount >= 15 ? static_cast<uint32_t>(p[14]) : 0u) + kDetectorTau * msFrames(window, rate) + hp, rate);
+}
+
+uint32_t expanderTail(const SnapHeader *h, const StageRec &r) {
+    const float *p = paramsOf(h, r);
+    const double rate = h->sampleRate;
+    // Opening and closing speeds can swap ([14]), so take the slower of attack and release, plus hold and the RMS window.
+    const double rel = r.paramCount > 4 ? std::max(p[3], p[4]) : 0.0;
+    const double hold = r.paramCount > 6 ? p[6] : 0.0;
+    const double window = (r.paramCount > 9 && p[8] >= 0.5f) ? p[9] : 0.0;
+    const double hp = (r.paramCount > 10 && p[10] > 0.0f) ? 2.0 * biquadDecay(p[10], 0.7071, rate) : 0.0;
+    return clampFrames(releaseTail(h, rel, r.paramCount >= 14 ? static_cast<uint32_t>(p[13]) : 0u) + msFrames(hold, rate) + kDetectorTau * msFrames(window, rate) + hp, rate);
+}
+
+// CROSSTALK: one-pole shadow low-pass at [0], run twice in the cancellation loop.
+uint32_t crosstalkTail(const SnapHeader *h, const StageRec &r) {
+    const double rate = h->sampleRate;
+    const double f = r.paramCount >= 1 ? std::max(static_cast<double>(paramsOf(h, r)[0]), 1.0) : 200.0;
+    return clampFrames(2.0 * kLn2To24 * rate / (kTwoPi * f) + kRampFrames, rate);
+}
+
+// HEADPHONE: the 512-frame delay ring, the crossfeed low-pass [4], the ear sections (A then B from [11]) and the ramp.
+uint32_t headphoneTail(const SnapHeader *h, const StageRec &r) {
+    const float *p = paramsOf(h, r);
+    const double rate = h->sampleRate;
+    if (r.paramCount < 11) return clampFrames(kRampFrames, rate);
+    const double lp = biquadDecay(p[4], 0.7071, rate);
+    const double sec = sectionsDecay(p, 11, r.paramCount, rate);
+    return clampFrames(512.0 + 2.0 * (lp + sec) + kRampFrames, rate);
+}
+
+// PAUSE_GATE: the detector falls at a fixed 10 ms (to rest from full scale down to the threshold, and on to 2^-24), then
+// the hold, then the fade-out; fade-in only runs when the signal is back.
+uint32_t pauseGateTail(const SnapHeader *h, const StageRec &r) {
+    const double rate = h->sampleRate;
+    if (r.paramCount < 5) return 0;
+    const float *p = paramsOf(h, r);
+    const double det = 10.0 * (kLn2To24 + std::abs(static_cast<double>(p[0])) * 0.115129);
+    return clampFrames(msFrames(det + p[2] + kLn2To24 * p[3], rate) + 1024.0, rate);
+}
+
+// XOVER: the two corners (any family, order up to 8), the Linkwitz transform poles and the EQ sections, in series.
+uint32_t xoverTail(const SnapHeader *h, const StageRec &r) {
+    const float *p = paramsOf(h, r);
+    const double rate = h->sampleRate;
+    if (r.paramCount < 14) return 0;
+    double worst = 0.0;
+    if (p[0] < 3.0f) worst += butterworthDecay(p[2], rate);
+    if (p[3] < 3.0f) worst += butterworthDecay(p[5], rate);
+    if (p[8] >= 0.5f) worst += biquadDecay(p[11], p[12], rate) + biquadDecay(p[9], p[10], rate);
+    worst += sectionsDecay(p, 14, r.paramCount, rate);
+    return clampFrames(2.0 * worst + 64.0 + kRampFrames, rate);
+}
+
+// IMAGE: the 5 ms glide and the widener's Linkwitz-Riley 4 splits (two Butterworth biquads, Q 0.7071, in series).
+uint32_t imageTail(const SnapHeader *h, const StageRec &r) {
+    const double rate = h->sampleRate;
+    if (r.paramCount < 5) return 0;
+    const float *p = paramsOf(h, r);
+    return clampFrames(4.0 * std::max(biquadDecay(p[3], 0.7071, rate), biquadDecay(p[4], 0.7071, rate)) + kRampFrames, rate);
+}
+
+// DEESS: the de-harsh shelf, the band-pass side chain (centre f 2^(-1/Q)) and the gain smoother (dB domain) at the slower
+// of attack and release.
+uint32_t deessTail(const SnapHeader *h, const StageRec &r) {
+    const double rate = h->sampleRate;
+    if (r.paramCount < 12) return 0;
+    const float *p = paramsOf(h, r);
+    const double shelf = biquadDecay(p[1], 0.7071, rate);
+    const double q = std::max(static_cast<double>(p[8]), 0.5);
+    const double band = biquadDecay(p[4] * std::pow(2.0, -1.0 / q), q, rate);
+    const double gain = kFullReduction * msFrames(std::max(p[9], p[10]), rate);
+    return clampFrames(2.0 * std::max(shelf, band) + gain + kDetectorTau * msFrames(10.0, rate) + kRampFrames, rate);
+}
+
+// Two-band room and driver FIR: [0] D, [1] N, [2] M, [3] E when paramCount = 4 + N + M. Full-rate taps, decimated taps (M x D
+// frames) and the half-band states.
+uint32_t twoBandTail(const SnapHeader *h, const StageRec &r) {
+    const float *p = paramsOf(h, r);
+    if (r.paramCount < 4) return 0;
+    const double d = std::max(static_cast<double>(p[0]), 1.0), n = p[1], m = p[2];
+    const double e = (r.paramCount == 4 + static_cast<uint32_t>(n) + static_cast<uint32_t>(m)) ? p[3] : 0.0;
+    return clampFrames(e + std::max(n, m * d) + dspLatency(h, r) + 2.0 * N60_FIR_PARTITION_FRAMES + 4096.0, h->sampleRate);
+}
+
+// DENOISER: the spectral frame (up to 4096), its overlap and the gain smoothing. The noise profile it learns in silence is
+// held, not decayed (design note S5, Q12: the denoiser profile is never touched); test_idle checks it with reduction off.
+uint32_t denoiserTail(const SnapHeader *h) { return clampFrames(4.0 * 4096.0 + 0.5 * h->sampleRate, h->sampleRate); }
+
+// FRAC_DELAY: ring of 8192 frames and a Thiran all-pass of order at most 3.
+constexpr double kFracDelayFrames = 8192.0 + 4096.0;
 
 }  // namespace
 
@@ -83,7 +276,23 @@ IdleClass idleClassOf(uint32_t kind) N60_RT_NONBLOCKING {
         case N60_STAGE_BASS_MGMT:
         case N60_STAGE_CLEANUP:
         case N60_STAGE_AMBIENT:
-        case N60_STAGE_PROTECTION: return IdleClass::Safe;
+        case N60_STAGE_PROTECTION:
+        // E23 S5c: audited from the parameters; each has a per-kind twin test in test_idle.
+        case N60_STAGE_SYMMETRY:
+        case N60_STAGE_CROSSFEED:
+        case N60_STAGE_CROSSTALK:
+        case N60_STAGE_HEADPHONE:
+        case N60_STAGE_PAUSE_GATE:
+        case N60_STAGE_FRAC_DELAY:
+        case N60_STAGE_ROUTE:
+        case N60_STAGE_XOVER:
+        case N60_STAGE_DELTA_CAPTURE:
+        case N60_STAGE_DELTA_SUBTRACT:
+        case N60_STAGE_IMAGE:
+        case N60_STAGE_DEESS:
+        case N60_STAGE_DENOISER:
+        case N60_STAGE_ROOM_FIR_TWO_BAND:  // DRIVER_FIR_TWO_BAND runs as ROOM_FIR_TWO_BAND
+            return IdleClass::Safe;
         default: return IdleClass::Unaudited;
     }
 }
@@ -94,62 +303,98 @@ uint32_t idleStageTail(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKIN
         case N60_STAGE_FIR: return r.paramCount + dspLatency(h, r) + 2 * N60_FIR_PARTITION_FRAMES;  // taps + latency + partition
         case N60_STAGE_DELAY: return r.capacity + secondsToFrames(0.005, h->sampleRate);  // frames in use (<= capacity) + 5 ms crossfade
         case N60_STAGE_PEQ: return peqTail(h, r);
-        case N60_STAGE_COMPRESSOR: {
-            // Release (times a bound for program-dependent release), the slower of attack and release for the feedback
-            // topology, the RMS window and the lookahead.
-            const double rel = r.paramCount > 4 ? p[4] : 0.0;
-            const double atk = r.paramCount > 3 ? p[3] : 0.0;
-            const bool prog = r.paramCount > 7 && p[7] >= 0.5f;
-            double ms = (prog ? kProgramReleaseFactor : 1.0) * rel;
-            if (r.paramCount > 6 && p[6] >= 0.5f) ms = std::max(ms, atk);
-            const double window = (r.paramCount > 13 && p[12] >= 0.5f) ? p[13] : 0.0;
-            return releaseTail(h, ms, r.paramCount >= 15 ? static_cast<uint32_t>(p[14]) : 0u) + secondsToFrames(window * 1e-3, h->sampleRate);
-        }
-        case N60_STAGE_EXPANDER: {
-            // Opening and closing speeds can swap ([14]), so take the slower of attack and release, plus hold and the RMS window.
-            const double rel = r.paramCount > 4 ? std::max(p[3], p[4]) : 0.0;
-            const double hold = r.paramCount > 6 ? p[6] : 0.0;
-            const double window = (r.paramCount > 9 && p[8] >= 0.5f) ? p[9] : 0.0;
-            return releaseTail(h, rel, r.paramCount >= 14 ? static_cast<uint32_t>(p[13]) : 0u) + secondsToFrames((hold + window) * 1e-3, h->sampleRate);
-        }
+        case N60_STAGE_COMPRESSOR: return compressorTail(h, r);
+        case N60_STAGE_EXPANDER: return expanderTail(h, r);
         case N60_STAGE_AMBIENT: {
             // Derived from the parts that are on: match release [5] s, leveler release [23] ms; a part that is off adds
             // nothing beyond the 6 s floor shared with the other slow stages.
-            double seconds = kLongSeconds;
+            double seconds = 6.0;
             if (r.paramCount > 5 && p[0] >= 0.5f) seconds = std::max(seconds, kLn2To24 * p[5]);
             if (r.paramCount > 23 && p[14] >= 0.5f) seconds = std::max(seconds, kLn2To24 * p[23] * 1e-3);
             return secondsToFrames(seconds, h->sampleRate);
         }
-        case N60_STAGE_DYN_EQ:
-        case N60_STAGE_BASS_MGMT:
-        case N60_STAGE_CLEANUP: return secondsToFrames(kLongSeconds, h->sampleRate);
-        case N60_STAGE_PROTECTION: return secondsToFrames(kDynamicsSeconds, h->sampleRate);
-        default: return 0;  // memoryless (gain, M/S, mute, dither, sanitise) and the keep-running and blocker classes
+        case N60_STAGE_DYN_EQ: return dynEqTail(h, r);
+        case N60_STAGE_BASS_MGMT: return bassMgmtTail(h, r);
+        case N60_STAGE_CLEANUP: return cleanupTail(h, r);
+        case N60_STAGE_PROTECTION: return protectionTail(h, r);
+        case N60_STAGE_SYMMETRY:
+        case N60_STAGE_CROSSFEED:
+        case N60_STAGE_ROUTE: return clampFrames(kRampFrames, h->sampleRate);  // memoryless; only the gain ramp
+        case N60_STAGE_CROSSTALK: return crosstalkTail(h, r);
+        case N60_STAGE_HEADPHONE: return headphoneTail(h, r);
+        case N60_STAGE_PAUSE_GATE: return pauseGateTail(h, r);
+        case N60_STAGE_FRAC_DELAY: return clampFrames(kFracDelayFrames, h->sampleRate);
+        case N60_STAGE_XOVER: return xoverTail(h, r);
+        case N60_STAGE_DELTA_CAPTURE: return r.capacity;  // the capture ring is all zeros once a full ring of zeros has passed
+        case N60_STAGE_IMAGE: return imageTail(h, r);
+        case N60_STAGE_DEESS: return deessTail(h, r);
+        case N60_STAGE_DENOISER: return denoiserTail(h);
+        case N60_STAGE_ROOM_FIR_TWO_BAND: return twoBandTail(h, r);
+        default: return 0;  // memoryless (gain, M/S, mute, dither, sanitise, delta subtract) and the keep-running and blocker classes
     }
 }
 
-void idleComputeTails(SnapHeader *h) N60_RT_NONBLOCKING {
-    StageRec *table = stages(h);
+namespace {
+
+// Delay lines and FIRs fill in series and add; every other stage is recursive memory that decays by feedback.
+bool isStructural(uint32_t kind) {
+    switch (kind) {
+        case N60_STAGE_FIR:
+        case N60_STAGE_DELAY:
+        case N60_STAGE_FRAC_DELAY:
+        case N60_STAGE_DELTA_CAPTURE:
+        case N60_STAGE_ROOM_FIR_TWO_BAND: return true;
+        default: return false;
+    }
+}
+
+void aggregate(SnapHeader *h) {
+    const StageRec *table = stages(h);
     uint64_t structural = 0;
     uint32_t recursive = 0;
     float entry = kIdleEntryPeak;
     for (uint32_t i = 0; i < h->stageCount; ++i) {
-        StageRec &r = table[i];
-        r.tailFrames = idleClassOf(r.kind) == IdleClass::Safe ? idleStageTail(h, r) : 0u;
-        switch (r.kind) {
-            case N60_STAGE_FIR:
-            case N60_STAGE_DELAY: structural += r.tailFrames; break;
-            default: recursive = std::max(recursive, r.tailFrames); break;
+        const StageRec &r = table[i];
+        if (isStructural(r.kind)) {
+            structural += r.tailFrames;
+        } else {
+            recursive = std::max(recursive, r.tailFrames);
         }
         if (r.kind == N60_STAGE_DITHER && r.paramCount >= 1) {
             entry = std::max(entry, std::ldexp(2.0f, 1 - static_cast<int>(paramsOf(h, r)[0])));  // TPDF peaks reach two steps of 2^-(bits-1)
         }
     }
-    // Memory that decays by feedback (filters, envelopes) overlaps in a cascade, so the slowest bounds them all; the factor
-    // 2 covers the cascade's t * exp(-t / tau) shape. Delay lines and FIRs fill in series and add.
+    // Memory that decays by feedback overlaps in a cascade, so the slowest bounds them all; the factor 2 covers the cascade's
+    // t * exp(-t / tau) shape. Delay lines and FIRs fill in series and add.
     const uint64_t total = structural + 2ull * recursive;
     h->idleTailFrames = static_cast<uint32_t>(std::min<uint64_t>(total, 0xffffffffu));
     h->idleEntryPeak = entry;
+}
+
+}  // namespace
+
+void idleComputeTails(SnapHeader *h) N60_RT_NONBLOCKING {
+    StageRec *table = stages(h);
+    for (uint32_t i = 0; i < h->stageCount; ++i) {
+        StageRec &r = table[i];
+        r.tailFrames = idleClassOf(r.kind) == IdleClass::Safe ? idleStageTail(h, r) : 0u;
+        r.tailDirty = 0;
+    }
+    aggregate(h);
+}
+
+bool idleRefreshTails(SnapHeader *h) N60_RT_NONBLOCKING {
+    StageRec *table = stages(h);
+    bool any = false;
+    for (uint32_t i = 0; i < h->stageCount; ++i) {
+        StageRec &r = table[i];
+        if (r.tailDirty == 0) continue;
+        r.tailDirty = 0;
+        r.tailFrames = idleClassOf(r.kind) == IdleClass::Safe ? idleStageTail(h, r) : 0u;
+        any = true;
+    }
+    if (any) aggregate(h);
+    return any;
 }
 
 uint32_t idleBlockers(const SnapHeader *h) N60_RT_NONBLOCKING {

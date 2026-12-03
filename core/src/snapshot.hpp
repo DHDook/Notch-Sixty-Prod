@@ -42,6 +42,7 @@ struct StageRec {
     uint32_t phase;      // E20 S5: 0 = runs on the calling thread; n > 0 = member of parallel phase n (consecutive stages with the same n)
     uint32_t carrySrc;   // ABI v20 (E9 S2): 1 + index of the stage in the outgoing snapshot a lazy FIR carry copies from (0 = none)
     uint32_t tailFrames; // ABI v53 (E23 S5a): frames after exact-zero input until the stage output is below 2^-24 (idle.hpp)
+    uint32_t tailDirty;  // E23 S5c: a live parameter changed since tailFrames was derived (idleRefreshTails recomputes only these)
 };
 
 // ABI v13. The host callback of the EXTERNAL stage, owned by the graph handle (snapshots hold a pointer to it).

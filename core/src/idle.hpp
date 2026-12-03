@@ -6,6 +6,14 @@
 // publication). Latency: unchanged. Rates: any (tails are in frames and scale with the snapshot rate). Channels: any.
 // Reset behaviour: none needed. Idle skips whole blocks while every audited stage holds its state, and state that decays
 // is below 2^-24 at entry (design note S5, Q13 as built: see docs/epics/E23.md).
+//
+// Frozen-state proof (E23 S5c, G61). While idle, Safe stages are skipped and their state is held. Entry needs the exact-zero
+// input to have lasted max(idleTailFrames, 100 ms) and the last output block at or below 2^-24. idleTailFrames is the sum of
+// the structural tails (FIR, delay, ring) plus twice the slowest recursive tail, each derived from the live parameters
+// (idleStageTail), so by entry every ring has flushed and every recursive state, gain smoother and ramp has fallen to within
+// 2^-24 of rest. A held state that is at rest differs from a never-idle twin's by at most that residue per stage, which is
+// the resume bound (4 x 2^-24) test_idle checks per kind, in a worst-case cascade, and after 1 s and 60 s of silence.
+// Kinds that learn in silence (the denoiser profile) are held by design (Q12). Kinds not yet audited refuse idle.
 #ifndef N60_CORE_IDLE_HPP
 #define N60_CORE_IDLE_HPP
 
@@ -32,6 +40,10 @@ uint32_t idleStageTail(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKIN
 
 // Sets every StageRec::tailFrames, SnapHeader::idleTailFrames and SnapHeader::idleEntryPeak.
 void idleComputeTails(SnapHeader *h) N60_RT_NONBLOCKING;
+
+// E23 S5c: re-derives only the stages whose live parameters changed (StageRec::tailDirty) and re-aggregates; returns whether
+// any stage was dirty. Cost follows the changed stages, not the chain.
+bool idleRefreshTails(SnapHeader *h) N60_RT_NONBLOCKING;
 
 // N60_IDLE_BLOCK_* bits for the snapshot's present state (0 = nothing forbids idle).
 uint32_t idleBlockers(const SnapHeader *h) N60_RT_NONBLOCKING;
