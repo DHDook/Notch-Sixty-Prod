@@ -724,7 +724,7 @@ are V2-26.
   - [x] (G4) Read `e37.clock-sync` in Swift and start the satellite path from the UI route
   - [x] (G5) Size ring and target from the device buffer size and rate
 - [~] S2b `e37/bridge-switch`: switch bridges from N60AdaptiveSampleRate to n60/clock.h and delete the legacy port (G1) (built behind `e37.clock-sync`, PR pending; wiring: S6 graduates the flag; legacy port deletion is the FC item below)
-- [ ] S3 `e37/master-and-clock-doctor`: master chosen by what each device carries; shared-clock bypass shown; read-only clock doctor
+- [x] S3 `e37/master-and-clock-doctor`: master chosen by what each device carries; shared-clock bypass shown; read-only clock doctor
   - [ ] (G8) Re-run the satellite bring-up when a satellite device's sample rate or buffer size changes at runtime
   - [ ] (G9) Count blocks without a valid host time and show the satellite state and lock time in the clock doctor
 - [ ] S4 `e37/offset-measure`: fixed offset between devices measured and compensated
@@ -786,6 +786,7 @@ Owner decision, 17 Nov 2026 (pass-or-fail rule; whole-app review): every check h
 - [ ] E4 S26a: ear-microphone check of the virtual-microphone design with a real head at the eight rates (E4 S26a wiring), including the adaptive worker holding the ear reduction as the noise drifts and the other-seat limit (G18)
 - [ ] E36 bench B1 to B10 and interop test with both repositories (E36 X2-G2, X2-G4, X2-G5, X3-G4, G7, G11, G18, G19, G23, G25): with a signed driver install on the owner's Mac, run the list in `docs/epics/E36.md` Bench checks (no capture indicator, install and removal, all rates, clock, sleep and unplug, force-quit, lip sync, sandboxed build, tap unchanged, App Review)
 - [ ] E37 bench (owner, 30 Nov 2026): run the list in `docs/epics/E37.md` Bench checks: 2-hour soak on two independently clocked DACs at the eight rates, one speaker split over two DACs with and without a shared clock and with E37 on and off, subwoofers on the satellite, bit-exact bypass on a shared clock, satellite unplug, sleep and rate change, offset by mic against loopback, CPU at 384 kHz with two satellites
+- [ ] E37 program-mode fill-loop tune (`docs/epics/E37.md` G13): during the S2b bench below, check whether the lightly damped ratio settling (about 2 minutes) matters; if it does, re-tune the program-mode fill loop gains (the legacy gains stay until then)
 - [ ] E37 S2b program-mode clock bench (`docs/epics/E37.md` G12): two real DACs at 48 to 96 kHz with `e37.clock-sync` on, program audio plays with no mute and no click at start, after an underrun or across lock (loopback capture)
 - [ ] E8 D1 drift meter bench (owner, 1 Dec 2026): two DACs on independent clocks, a long run: the meter's ppm sign and size agree with a loopback measurement, and what is heard on the sub path; a shared-clock pair reads close to 0 ppm (`docs/epics/E8.md` Bench checks, G31)
 - [ ] E16 bench (G1, G3, G6, G7, G9, G11, G12; S6, 29 Nov 2026): run the list in `docs/epics/E16.md` Bench checks on a signed sandboxed Release build, including no sample-rate conversion added by a system or preset switch on a running engine at the eight rates, the Playback System picker in the 300 pt remote, and the listener's idle CPU under 0.1 percent

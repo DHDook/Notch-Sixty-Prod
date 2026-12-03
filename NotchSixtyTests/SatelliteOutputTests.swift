@@ -189,6 +189,39 @@ final class SatelliteOutputTests: XCTestCase {
         controller.stop()
     }
 
+    /// G8: a satellite whose rate or buffer size changes at runtime is rebuilt at the new settings, driven by the observer.
+    func testControllerRebuildsWhenTheSatelliteRateOrBufferSizeChanges() throws {
+        let bridge = UnsafeMutablePointer<N60LiveNChannelBridge>.allocate(capacity: 1)
+        defer { bridge.deallocate() }
+        let tee = try XCTUnwrap(N60SatelliteTeeCreate(bridge, 6, 0, 4, 4096))
+        defer { N60SatelliteTeeDestroy(tee) }
+        let driver = FakeSatelliteDriver()
+        driver.devices = [Self.device(id: 31, uid: "sub", channels: 2, rate: 44_100)]
+        let controller = try XCTUnwrap(SatelliteOutputController(
+            tee: tee, satellites: [SatelliteChannelLayout(uid: "sub", firstChannel: 4, channelCount: 2)],
+            masterRate: 48_000, masterBufferFrames: 256, driver: driver, events: nil))
+        controller.start()
+        let observer = try XCTUnwrap(driver.handlers[31])
+        XCTAssertEqual(driver.log, ["create 31", "start 31"])
+
+        // Nothing changed: the observer firing restarts nothing.
+        observer()
+        XCTAssertEqual(driver.log.count, 2)
+
+        // The device's rate changes.
+        driver.devices = [Self.device(id: 31, uid: "sub", channels: 2, rate: 96_000)]
+        observer()
+        XCTAssertEqual(driver.log.suffix(4), ["stop 31", "destroy 31", "create 31", "start 31"])
+        XCTAssertEqual(controller.reports().map(\.state), [.running])
+
+        // Its buffer size changes.
+        driver.buffer = 480
+        observer()
+        XCTAssertEqual(driver.log.suffix(4), ["stop 31", "destroy 31", "create 31", "start 31"])
+        XCTAssertEqual(driver.log.count, 10)
+        controller.stop()
+    }
+
     // MARK: Eligibility and layout (the flags-off path stays the aggregate)
 
     func testOnlyAFlaggedMultiDeviceRouteOnItsReferenceUsesSatellites() {
@@ -329,7 +362,15 @@ private final class FakeSatelliteDriver: SatelliteDeviceDriving {
     private var nextProc = 1
 
     func outputDevices() -> [AudioOutputDevice] { devices }
-    func bufferFrames(of deviceID: AudioDeviceID) -> UInt32? { 240 }
+    var buffer: UInt32 = 240
+    var handlers: [AudioDeviceID: () -> Void] = [:]
+    func bufferFrames(of deviceID: AudioDeviceID) -> UInt32? { buffer }
+
+    private final class Token {}
+    func observeDeviceSettings(deviceID: AudioDeviceID, handler: @escaping () -> Void) -> AnyObject? {
+        handlers[deviceID] = handler
+        return Token()
+    }
 
     func createIOProc(deviceID: AudioDeviceID, proc: AudioDeviceIOProc, clientData: UnsafeMutableRawPointer)
         -> (status: OSStatus, procID: AudioDeviceIOProcID?) {
