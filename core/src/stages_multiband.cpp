@@ -796,6 +796,27 @@ void runMultiband(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fram
     }
 }
 
+MultibandIdle multibandIdle(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING {
+    const float *p = paramsOf(h, r);
+    Eff e;
+    decode(p, r.paramCount, e);
+    MultibandIdle d{};
+    d.on = p[kOn] > 0.5f;
+    d.lookahead = r.paramCount >= kParamsX ? static_cast<uint32_t>(std::max(p[kLookahead], 0.0f)) : 0u;
+    d.bands = std::min(std::max(e.n, 2u), kBands);
+    d.lowestCornerHz = e.corner[0];
+    for (uint32_t c = 1; c + 1 < d.bands; ++c) d.lowestCornerHz = std::min(d.lowestCornerHz, e.corner[c]);
+    bool anyRms = false;
+    for (uint32_t b = 0; b < d.bands; ++b) {
+        d.maxSidechainHz = std::max(d.maxSidechainHz, e.v[kSc][b]);
+        const float rel = e.v[kAuto][b] > 0.5f ? std::fmin(e.v[kRel][b] * 2.0f, 5000.0f) : e.v[kRel][b];
+        d.slowestMs = std::max(d.slowestMs, std::max(rel, e.v[kAtk][b]));
+        anyRms = anyRms || (r.paramCount >= kParamsX && e.v[kDet][b] > 0.5f);
+    }
+    d.rmsWindowMs = anyRms ? e.window : 0.0f;
+    return d;
+}
+
 n60_status validateMultibandParam(const SnapHeader *h, const StageRec &r, uint32_t idx, float value) N60_RT_NONBLOCKING {
     if (idx >= r.paramCount || !multibandParamOk(idx, value, h->sampleRate)) return N60_STATUS_BAD_ARGUMENT;
     // Topology: the slopes, the lookahead, the band split and the band count need a rebuild. Corners are live (range only here;

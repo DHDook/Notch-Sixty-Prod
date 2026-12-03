@@ -28,6 +28,11 @@ n60_status validateMatrixParam(const SnapHeader *h, const StageRec &r, uint32_t 
 // Frames of latency the stage adds between its source lanes and its ear lanes.
 uint32_t matrixLatency(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING;
 
+// E23 S5d: frames after the sources become exact zero until the ear lanes fall below 2^-24 (see idle.cpp): the early
+// histories, the late tail path with its decimation and the largest convolver block, the delay ring, the stage latency and
+// the 10 ms head-position smoothing. Control or realtime thread; reads the stage's fixed geometry and the declared latency.
+uint32_t matrixIdleTail(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING;
+
 }  // namespace n60
 
 #endif
