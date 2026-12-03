@@ -2,7 +2,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdint.h>
-#include "N60HeadTrackedBinauralRuntime.h"
+#include "n60/head_tracked_binaural_runtime.h"
 
 static void close_double(double actual, double expected, double tolerance) {
     assert(fabs(actual - expected) <= tolerance);

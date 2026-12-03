@@ -2,7 +2,7 @@
 #include <math.h>
 #include <stdio.h>
 
-#include "../NotchSixty/Audio/Realtime/N60SpeakerDriverProcessing.h"
+#include "n60/speaker_driver_processing.h"
 
 static int close_enough(float a, float b) {
     return fabsf(a - b) < 1.0e-5f;

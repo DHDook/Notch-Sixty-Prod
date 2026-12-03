@@ -39,6 +39,14 @@
 		E21A0000000000000000A0142 /* protection.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A0141 /* protection.cpp */; };
 		E21A0000000000000000A0152 /* spectral_denoiser.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A0151 /* spectral_denoiser.cpp */; };
 		E21A0000000000000000A0162 /* adaptive_sample_rate.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A0161 /* adaptive_sample_rate.cpp */; };
+		E21A0000000000000000A0301 /* headphone_dsp.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A0300 /* headphone_dsp.cpp */; };
+		E21A0000000000000000A0303 /* binaural_profile.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A0302 /* binaural_profile.cpp */; };
+		E21A0000000000000000A0305 /* binaural_renderer.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A0304 /* binaural_renderer.cpp */; };
+		E21A0000000000000000A0307 /* head_tracking.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A0306 /* head_tracking.cpp */; };
+		E21A0000000000000000A0309 /* head_tracked_binaural_runtime.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A0308 /* head_tracked_binaural_runtime.cpp */; };
+		E21A0000000000000000A0311 /* loudness_capture.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A0310 /* loudness_capture.cpp */; };
+		E21A0000000000000000A0313 /* speaker_driver_processing.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A0312 /* speaker_driver_processing.cpp */; };
+		E21A0000000000000000A0315 /* subwoofer_tuning.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A0314 /* subwoofer_tuning.cpp */; };
 		E21A0000000000000000A0172 /* convolution.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A0171 /* convolution.cpp */; };
 		E21A0000000000000000A0032 /* program_lane.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000A0031 /* program_lane.cpp */; };
 		E21A00000000000000004002 /* active_quiet_zone.c in Sources */ = {isa = PBXBuildFile; fileRef = E21A00000000000000004001 /* active_quiet_zone.c */; };
@@ -176,6 +184,14 @@
 		E21A0000000000000000A0141 /* protection.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = program/protection.cpp; sourceTree = "<group>"; };
 		E21A0000000000000000A0151 /* spectral_denoiser.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = program/spectral_denoiser.cpp; sourceTree = "<group>"; };
 		E21A0000000000000000A0161 /* adaptive_sample_rate.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = program/adaptive_sample_rate.cpp; sourceTree = "<group>"; };
+		E21A0000000000000000A0300 /* headphone_dsp.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = program/headphone_dsp.cpp; sourceTree = "<group>"; };
+		E21A0000000000000000A0302 /* binaural_profile.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = program/binaural_profile.cpp; sourceTree = "<group>"; };
+		E21A0000000000000000A0304 /* binaural_renderer.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = program/binaural_renderer.cpp; sourceTree = "<group>"; };
+		E21A0000000000000000A0306 /* head_tracking.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = program/head_tracking.cpp; sourceTree = "<group>"; };
+		E21A0000000000000000A0308 /* head_tracked_binaural_runtime.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = program/head_tracked_binaural_runtime.cpp; sourceTree = "<group>"; };
+		E21A0000000000000000A0310 /* loudness_capture.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = program/loudness_capture.cpp; sourceTree = "<group>"; };
+		E21A0000000000000000A0312 /* speaker_driver_processing.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = program/speaker_driver_processing.cpp; sourceTree = "<group>"; };
+		E21A0000000000000000A0314 /* subwoofer_tuning.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = program/subwoofer_tuning.cpp; sourceTree = "<group>"; };
 		E21A0000000000000000A0171 /* convolution.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = conv/convolution.cpp; sourceTree = "<group>"; };
 		E21A0000000000000000A0031 /* program_lane.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = program/program_lane.cpp; sourceTree = "<group>"; };
 		E21A00000000000000004001 /* active_quiet_zone.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = anc/active_quiet_zone.c; sourceTree = "<group>"; };
@@ -421,6 +437,14 @@
 				E21A0000000000000000A0141 /* protection.cpp */,
 				E21A0000000000000000A0151 /* spectral_denoiser.cpp */,
 				E21A0000000000000000A0161 /* adaptive_sample_rate.cpp */,
+				E21A0000000000000000A0300 /* headphone_dsp.cpp */,
+				E21A0000000000000000A0302 /* binaural_profile.cpp */,
+				E21A0000000000000000A0304 /* binaural_renderer.cpp */,
+				E21A0000000000000000A0306 /* head_tracking.cpp */,
+				E21A0000000000000000A0308 /* head_tracked_binaural_runtime.cpp */,
+				E21A0000000000000000A0310 /* loudness_capture.cpp */,
+				E21A0000000000000000A0312 /* speaker_driver_processing.cpp */,
+				E21A0000000000000000A0314 /* subwoofer_tuning.cpp */,
 				E21A0000000000000000A0171 /* convolution.cpp */,
 				E21A0000000000000000A0031 /* program_lane.cpp */,
 				E21A00000000000000004001 /* active_quiet_zone.c */,
@@ -649,6 +673,14 @@
 				E21A0000000000000000A0142 /* protection.cpp in Sources */,
 				E21A0000000000000000A0152 /* spectral_denoiser.cpp in Sources */,
 				E21A0000000000000000A0162 /* adaptive_sample_rate.cpp in Sources */,
+				E21A0000000000000000A0301 /* headphone_dsp.cpp in Sources */,
+				E21A0000000000000000A0303 /* binaural_profile.cpp in Sources */,
+				E21A0000000000000000A0305 /* binaural_renderer.cpp in Sources */,
+				E21A0000000000000000A0307 /* head_tracking.cpp in Sources */,
+				E21A0000000000000000A0309 /* head_tracked_binaural_runtime.cpp in Sources */,
+				E21A0000000000000000A0311 /* loudness_capture.cpp in Sources */,
+				E21A0000000000000000A0313 /* speaker_driver_processing.cpp in Sources */,
+				E21A0000000000000000A0315 /* subwoofer_tuning.cpp in Sources */,
 				E21A0000000000000000A0172 /* convolution.cpp in Sources */,
 				E21A0000000000000000A0032 /* program_lane.cpp in Sources */,
 				E21A00000000000000004002 /* active_quiet_zone.c in Sources */,

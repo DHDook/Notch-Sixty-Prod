@@ -1,70 +1,27 @@
-#ifndef N60HeadTrackedBinauralRuntime_h
-#define N60HeadTrackedBinauralRuntime_h
+// E21 S12 part 8: ported from NotchSixty/Audio/Realtime/N60HeadTrackedBinauralRuntime.h (header-only C) to core C++; same C types and function names.
+#include "n60/head_tracked_binaural_runtime.h"
 
-#include <stdatomic.h>
+#include "c_atomic_shim.hpp"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "N60BinauralRenderer.h"
-#include "N60HeadTracking.h"
-
-#ifdef __cplusplus
 extern "C" {
-#endif
 
-typedef struct {
-    bool lockFreePosePublication;
-    bool transitionBusy;
-    uint32_t activeRendererIndex;
-    uint64_t acceptedGenerations;
-    uint64_t completedTransitions;
-    uint64_t rejectedGenerations;
-    N60HeadPose currentPose;
-} N60HeadTrackedBinauralSnapshot;
-
-typedef struct {
-    uint64_t appliedCommandSequence;
-    bool active;
-    uint32_t oldIndex;
-    uint32_t newIndex;
-    uint32_t warmupFramesRemaining;
-    N60SpatialCrossfade crossfade;
-} N60HeadTrackedBinauralTransitionRuntime;
-
-typedef struct N60HeadTrackedBinauralRuntime {
-    N60BinauralRenderer * _Nullable renderers[2];
-    N60HeadPoseAtomic poseAtomic;
-
-    _Atomic uint32_t activeRendererIndex;
-    _Atomic bool transitionBusy;
-    _Atomic uint64_t commandSequence;
-    _Atomic uint32_t pendingRendererIndex;
-    _Atomic uint32_t pendingWarmupFrames;
-    _Atomic uint32_t pendingCrossfadeFrames;
-    _Atomic uint64_t acceptedGenerations;
-    _Atomic uint64_t completedTransitions;
-    _Atomic uint64_t rejectedGenerations;
-
-    N60HeadTrackedBinauralTransitionRuntime transition;
-} N60HeadTrackedBinauralRuntime;
-
-static inline void N60HeadTrackedBinauralBeginCommandWrite(
+void N60HeadTrackedBinauralBeginCommandWrite(
     N60HeadTrackedBinauralRuntime * _Nonnull runtime
 ) {
-    atomic_fetch_add_explicit(&runtime->commandSequence, 1u, memory_order_acq_rel);
+    n60a_fetch_add_explicit(&runtime->commandSequence, 1u, n60a::memory_order_acq_rel);
 }
 
-static inline void N60HeadTrackedBinauralEndCommandWrite(
+void N60HeadTrackedBinauralEndCommandWrite(
     N60HeadTrackedBinauralRuntime * _Nonnull runtime
 ) {
-    atomic_fetch_add_explicit(&runtime->commandSequence, 1u, memory_order_release);
+    n60a_fetch_add_explicit(&runtime->commandSequence, 1u, n60a::memory_order_release);
 }
 
-/// Control-plane creation. Both renderer objects and all FFT/history memory are
-/// allocated before callbacks start; only generation 0 is initially prepared.
-static inline N60HeadTrackedBinauralRuntime * _Nullable N60HeadTrackedBinauralRuntimeCreate(
+N60HeadTrackedBinauralRuntime * _Nullable N60HeadTrackedBinauralRuntimeCreate(
     N60BinauralProfileDescriptor initialDescriptor,
     const float * _Nonnull leftIRs,
     const float * _Nonnull rightIRs
@@ -99,19 +56,19 @@ static inline N60HeadTrackedBinauralRuntime * _Nullable N60HeadTrackedBinauralRu
         &runtime->poseAtomic,
         (N60HeadPose){ .yawDegrees = 0.0, .pitchDegrees = 0.0, .rollDegrees = 0.0 }
     );
-    atomic_init(&runtime->activeRendererIndex, 0u);
-    atomic_init(&runtime->transitionBusy, false);
-    atomic_init(&runtime->commandSequence, 0u);
-    atomic_init(&runtime->pendingRendererIndex, 1u);
-    atomic_init(&runtime->pendingWarmupFrames, 0u);
-    atomic_init(&runtime->pendingCrossfadeFrames, 0u);
-    atomic_init(&runtime->acceptedGenerations, 0u);
-    atomic_init(&runtime->completedTransitions, 0u);
-    atomic_init(&runtime->rejectedGenerations, 0u);
+    n60a_init(&runtime->activeRendererIndex, 0u);
+    n60a_init(&runtime->transitionBusy, false);
+    n60a_init(&runtime->commandSequence, 0u);
+    n60a_init(&runtime->pendingRendererIndex, 1u);
+    n60a_init(&runtime->pendingWarmupFrames, 0u);
+    n60a_init(&runtime->pendingCrossfadeFrames, 0u);
+    n60a_init(&runtime->acceptedGenerations, 0u);
+    n60a_init(&runtime->completedTransitions, 0u);
+    n60a_init(&runtime->rejectedGenerations, 0u);
     return runtime;
 }
 
-static inline void N60HeadTrackedBinauralRuntimeDestroy(
+void N60HeadTrackedBinauralRuntimeDestroy(
     N60HeadTrackedBinauralRuntime * _Nullable runtime
 ) {
     if (runtime == NULL) return;
@@ -122,8 +79,7 @@ static inline void N60HeadTrackedBinauralRuntimeDestroy(
     free(runtime);
 }
 
-/// Control-plane reset only; audio callbacks must be stopped.
-static inline bool N60HeadTrackedBinauralRuntimeReset(
+bool N60HeadTrackedBinauralRuntimeReset(
     N60HeadTrackedBinauralRuntime * _Nonnull runtime
 ) {
     if (runtime == NULL || runtime->renderers[0] == NULL
@@ -132,39 +88,39 @@ static inline bool N60HeadTrackedBinauralRuntimeReset(
     }
     N60BinauralRendererResetRuntime(runtime->renderers[0]);
     N60BinauralRendererResetRuntime(runtime->renderers[1]);
-    runtime->transition = (N60HeadTrackedBinauralTransitionRuntime){0};
-    atomic_store_explicit(&runtime->activeRendererIndex, 0u, memory_order_release);
-    atomic_store_explicit(&runtime->transitionBusy, false, memory_order_release);
-    atomic_store_explicit(&runtime->commandSequence, 0u, memory_order_release);
-    atomic_store_explicit(&runtime->acceptedGenerations, 0u, memory_order_relaxed);
-    atomic_store_explicit(&runtime->completedTransitions, 0u, memory_order_relaxed);
-    atomic_store_explicit(&runtime->rejectedGenerations, 0u, memory_order_relaxed);
+    runtime->transition = (N60HeadTrackedBinauralTransitionRuntime){};
+    n60a_store_explicit(&runtime->activeRendererIndex, 0u, n60a::memory_order_release);
+    n60a_store_explicit(&runtime->transitionBusy, false, n60a::memory_order_release);
+    n60a_store_explicit(&runtime->commandSequence, 0u, n60a::memory_order_release);
+    n60a_store_explicit(&runtime->acceptedGenerations, 0u, n60a::memory_order_relaxed);
+    n60a_store_explicit(&runtime->completedTransitions, 0u, n60a::memory_order_relaxed);
+    n60a_store_explicit(&runtime->rejectedGenerations, 0u, n60a::memory_order_relaxed);
     return N60HeadPoseAtomicPublish(
         &runtime->poseAtomic,
         (N60HeadPose){ .yawDegrees = 0.0, .pitchDegrees = 0.0, .rollDegrees = 0.0 }
     );
 }
 
-static inline bool N60HeadTrackedBinauralRuntimePoseIsLockFree(
+bool N60HeadTrackedBinauralRuntimePoseIsLockFree(
     const N60HeadTrackedBinauralRuntime * _Nullable runtime
 ) {
     return runtime != NULL && N60HeadPoseAtomicIsLockFree(&runtime->poseAtomic);
 }
 
-static inline bool N60HeadTrackedBinauralRuntimeCanPrepareGeneration(
+bool N60HeadTrackedBinauralRuntimeCanPrepareGeneration(
     const N60HeadTrackedBinauralRuntime * _Nullable runtime
 ) {
     return runtime != NULL
-        && !atomic_load_explicit(&runtime->transitionBusy, memory_order_acquire);
+        && !n60a_load_explicit(&runtime->transitionBusy, n60a::memory_order_acquire);
 }
 
-static inline bool N60HeadTrackedBinauralDescriptorMatchesActiveContract(
+bool N60HeadTrackedBinauralDescriptorMatchesActiveContract(
     const N60HeadTrackedBinauralRuntime * _Nonnull runtime,
     const N60BinauralProfileDescriptor * _Nonnull descriptor
 ) {
     if (runtime == NULL || descriptor == NULL) return false;
-    const uint32_t active = atomic_load_explicit(
-        &runtime->activeRendererIndex, memory_order_acquire
+    const uint32_t active = n60a_load_explicit(
+        &runtime->activeRendererIndex, n60a::memory_order_acquire
     );
     if (active > 1u || runtime->renderers[active] == NULL
         || !runtime->renderers[active]->prepared) {
@@ -188,10 +144,7 @@ static inline bool N60HeadTrackedBinauralDescriptorMatchesActiveContract(
     return true;
 }
 
-/// Control-plane generation preparation. Claims the inactive renderer with one
-/// atomic busy flag, writes all kernels off realtime, publishes one coherent
-/// PR59 pose snapshot, then sends a compact transition command to the callback.
-static inline bool N60HeadTrackedBinauralRuntimePrepareGeneration(
+bool N60HeadTrackedBinauralRuntimePrepareGeneration(
     N60HeadTrackedBinauralRuntime * _Nonnull runtime,
     N60BinauralProfileDescriptor descriptor,
     const float * _Nonnull leftIRs,
@@ -209,28 +162,28 @@ static inline bool N60HeadTrackedBinauralRuntimePrepareGeneration(
             runtime, &descriptor
         )) {
         if (runtime != NULL) {
-            atomic_fetch_add_explicit(
-                &runtime->rejectedGenerations, 1u, memory_order_relaxed
+            n60a_fetch_add_explicit(
+                &runtime->rejectedGenerations, 1u, n60a::memory_order_relaxed
             );
         }
         return false;
     }
 
     bool expected = false;
-    if (!atomic_compare_exchange_strong_explicit(
+    if (!n60a_compare_exchange_strong_explicit(
             &runtime->transitionBusy,
             &expected,
             true,
-            memory_order_acq_rel,
-            memory_order_acquire)) {
-        atomic_fetch_add_explicit(
-            &runtime->rejectedGenerations, 1u, memory_order_relaxed
+            n60a::memory_order_acq_rel,
+            n60a::memory_order_acquire)) {
+        n60a_fetch_add_explicit(
+            &runtime->rejectedGenerations, 1u, n60a::memory_order_relaxed
         );
         return false;
     }
 
-    const uint32_t active = atomic_load_explicit(
-        &runtime->activeRendererIndex, memory_order_acquire
+    const uint32_t active = n60a_load_explicit(
+        &runtime->activeRendererIndex, n60a::memory_order_acquire
     );
     const uint32_t inactive = active == 0u ? 1u : 0u;
     const bool prepared = runtime->renderers[inactive] != NULL
@@ -239,70 +192,67 @@ static inline bool N60HeadTrackedBinauralRuntimePrepareGeneration(
         )
         && N60HeadPoseAtomicPublish(&runtime->poseAtomic, pose);
     if (!prepared) {
-        atomic_store_explicit(
-            &runtime->transitionBusy, false, memory_order_release
+        n60a_store_explicit(
+            &runtime->transitionBusy, false, n60a::memory_order_release
         );
-        atomic_fetch_add_explicit(
-            &runtime->rejectedGenerations, 1u, memory_order_relaxed
+        n60a_fetch_add_explicit(
+            &runtime->rejectedGenerations, 1u, n60a::memory_order_relaxed
         );
         return false;
     }
 
     N60HeadTrackedBinauralBeginCommandWrite(runtime);
-    atomic_store_explicit(
-        &runtime->pendingRendererIndex, inactive, memory_order_relaxed
+    n60a_store_explicit(
+        &runtime->pendingRendererIndex, inactive, n60a::memory_order_relaxed
     );
-    atomic_store_explicit(
-        &runtime->pendingWarmupFrames, warmupFrames, memory_order_relaxed
+    n60a_store_explicit(
+        &runtime->pendingWarmupFrames, warmupFrames, n60a::memory_order_relaxed
     );
-    atomic_store_explicit(
-        &runtime->pendingCrossfadeFrames, crossfadeFrames, memory_order_relaxed
+    n60a_store_explicit(
+        &runtime->pendingCrossfadeFrames, crossfadeFrames, n60a::memory_order_relaxed
     );
     N60HeadTrackedBinauralEndCommandWrite(runtime);
-    atomic_fetch_add_explicit(
-        &runtime->acceptedGenerations, 1u, memory_order_relaxed
+    n60a_fetch_add_explicit(
+        &runtime->acceptedGenerations, 1u, n60a::memory_order_relaxed
     );
     return true;
 }
 
-/// Realtime callback boundary. Latches at most one generation command per audio
-/// buffer. No waiting/retry loop; an in-progress control-plane write is simply
-/// observed on the following callback.
-static inline void N60HeadTrackedBinauralRuntimeBeginBuffer(
+void N60HeadTrackedBinauralRuntimeBeginBuffer(
     N60HeadTrackedBinauralRuntime * _Nonnull runtime
 ) {
     if (runtime == NULL || runtime->transition.active) return;
-    const uint64_t before = atomic_load_explicit(
-        &runtime->commandSequence, memory_order_acquire
+    const uint64_t before = n60a_load_explicit(
+        &runtime->commandSequence, n60a::memory_order_acquire
     );
     if ((before & 1u) != 0u
         || before == runtime->transition.appliedCommandSequence) {
         return;
     }
-    const uint32_t pending = atomic_load_explicit(
-        &runtime->pendingRendererIndex, memory_order_relaxed
+    const uint32_t pending = n60a_load_explicit(
+        &runtime->pendingRendererIndex, n60a::memory_order_relaxed
     );
-    const uint32_t warmup = atomic_load_explicit(
-        &runtime->pendingWarmupFrames, memory_order_relaxed
+    const uint32_t warmup = n60a_load_explicit(
+        &runtime->pendingWarmupFrames, n60a::memory_order_relaxed
     );
-    const uint32_t crossfade = atomic_load_explicit(
-        &runtime->pendingCrossfadeFrames, memory_order_relaxed
+    const uint32_t crossfade = n60a_load_explicit(
+        &runtime->pendingCrossfadeFrames, n60a::memory_order_relaxed
     );
-    const uint64_t after = atomic_load_explicit(
-        &runtime->commandSequence, memory_order_acquire
+    const uint64_t after = n60a_load_explicit(
+        &runtime->commandSequence, n60a::memory_order_acquire
     );
     if (before != after || (after & 1u) != 0u || pending > 1u
         || crossfade == 0u) {
         return;
     }
 
-    const uint32_t active = atomic_load_explicit(
-        &runtime->activeRendererIndex, memory_order_acquire
+    const uint32_t active = n60a_load_explicit(
+        &runtime->activeRendererIndex, n60a::memory_order_acquire
     );
     if (pending == active) {
         runtime->transition.appliedCommandSequence = after;
-        atomic_store_explicit(
-            &runtime->transitionBusy, false, memory_order_release
+        n60a_store_explicit(
+            &runtime->transitionBusy, false, n60a::memory_order_release
         );
         return;
     }
@@ -317,10 +267,7 @@ static inline void N60HeadTrackedBinauralRuntimeBeginBuffer(
     );
 }
 
-/// Realtime-safe frame render. During a pending generation transition the new
-/// renderer is first warmed with live program history, then PR59 smoothstep
-/// crossfades two already-rendered stereo generations. No kernel prep/trig/search.
-static inline bool N60HeadTrackedBinauralRuntimeProcessFrame(
+bool N60HeadTrackedBinauralRuntimeProcessFrame(
     N60HeadTrackedBinauralRuntime * _Nonnull runtime,
     const float * _Nonnull programInput,
     uint32_t channelCount,
@@ -333,8 +280,8 @@ static inline bool N60HeadTrackedBinauralRuntimeProcessFrame(
     }
 
     if (!runtime->transition.active) {
-        const uint32_t active = atomic_load_explicit(
-            &runtime->activeRendererIndex, memory_order_relaxed
+        const uint32_t active = n60a_load_explicit(
+            &runtime->activeRendererIndex, n60a::memory_order_relaxed
         );
         if (active > 1u || runtime->renderers[active] == NULL) return false;
         return N60BinauralRendererProcessFrame(
@@ -379,60 +326,56 @@ static inline bool N60HeadTrackedBinauralRuntimeProcessFrame(
         outputRight
     );
     if (!runtime->transition.crossfade.active) {
-        atomic_store_explicit(
+        n60a_store_explicit(
             &runtime->activeRendererIndex,
             runtime->transition.newIndex,
-            memory_order_release
+            n60a::memory_order_release
         );
         runtime->transition.active = false;
-        atomic_fetch_add_explicit(
-            &runtime->completedTransitions, 1u, memory_order_relaxed
+        n60a_fetch_add_explicit(
+            &runtime->completedTransitions, 1u, n60a::memory_order_relaxed
         );
-        atomic_store_explicit(
-            &runtime->transitionBusy, false, memory_order_release
+        n60a_store_explicit(
+            &runtime->transitionBusy, false, n60a::memory_order_release
         );
     }
     return true;
 }
 
-static inline uint64_t N60HeadTrackedBinauralRuntimeLatencyFrames(
+uint64_t N60HeadTrackedBinauralRuntimeLatencyFrames(
     const N60HeadTrackedBinauralRuntime * _Nullable runtime
 ) {
     if (runtime == NULL) return 0u;
-    const uint32_t active = atomic_load_explicit(
-        &runtime->activeRendererIndex, memory_order_acquire
+    const uint32_t active = n60a_load_explicit(
+        &runtime->activeRendererIndex, n60a::memory_order_acquire
     );
     if (active > 1u || runtime->renderers[active] == NULL) return 0u;
     return N60BinauralRendererLatencyFrames(runtime->renderers[active]);
 }
 
-static inline N60HeadTrackedBinauralSnapshot N60HeadTrackedBinauralRuntimeGetSnapshot(
+N60HeadTrackedBinauralSnapshot N60HeadTrackedBinauralRuntimeGetSnapshot(
     const N60HeadTrackedBinauralRuntime * _Nullable runtime
 ) {
-    if (runtime == NULL) return (N60HeadTrackedBinauralSnapshot){0};
+    if (runtime == NULL) return (N60HeadTrackedBinauralSnapshot){};
     return (N60HeadTrackedBinauralSnapshot){
         .lockFreePosePublication = N60HeadTrackedBinauralRuntimePoseIsLockFree(runtime),
-        .transitionBusy = atomic_load_explicit(
-            &runtime->transitionBusy, memory_order_acquire
+        .transitionBusy = n60a_load_explicit(
+            &runtime->transitionBusy, n60a::memory_order_acquire
         ),
-        .activeRendererIndex = atomic_load_explicit(
-            &runtime->activeRendererIndex, memory_order_acquire
+        .activeRendererIndex = n60a_load_explicit(
+            &runtime->activeRendererIndex, n60a::memory_order_acquire
         ),
-        .acceptedGenerations = atomic_load_explicit(
-            &runtime->acceptedGenerations, memory_order_relaxed
+        .acceptedGenerations = n60a_load_explicit(
+            &runtime->acceptedGenerations, n60a::memory_order_relaxed
         ),
-        .completedTransitions = atomic_load_explicit(
-            &runtime->completedTransitions, memory_order_relaxed
+        .completedTransitions = n60a_load_explicit(
+            &runtime->completedTransitions, n60a::memory_order_relaxed
         ),
-        .rejectedGenerations = atomic_load_explicit(
-            &runtime->rejectedGenerations, memory_order_relaxed
+        .rejectedGenerations = n60a_load_explicit(
+            &runtime->rejectedGenerations, n60a::memory_order_relaxed
         ),
         .currentPose = N60HeadPoseAtomicLoad(&runtime->poseAtomic),
     };
 }
 
-#ifdef __cplusplus
-}
-#endif
-
-#endif
+}  // extern "C"

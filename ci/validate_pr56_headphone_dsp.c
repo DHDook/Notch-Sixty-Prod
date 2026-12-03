@@ -1,7 +1,7 @@
 
 #include <assert.h>
 #include <math.h>
-#include "N60HeadphoneDSP.h"
+#include "n60/headphone_dsp.h"
 
 static void closef(float actual, float expected, float tolerance) {
     assert(fabsf(actual - expected) <= tolerance);
