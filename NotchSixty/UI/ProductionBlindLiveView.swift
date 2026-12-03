@@ -38,9 +38,13 @@ final class BlindLiveModel: ObservableObject {
     /// The fixed switch time; tests shorten it.
     var switchHold = ComparisonSwitchTiming.fixedSeconds
 
-    init(profiles: ProductProfileController, history: BlindTestHistoryStore, player: ContentAuditionPlaying? = nil) {
+    /// E33 S24 (G80): the Plug-ins rack, when the page can compare it (needs `e33.page-enhancements`).
+    private let rack: RackComparing?
+
+    init(profiles: ProductProfileController, history: BlindTestHistoryStore, player: ContentAuditionPlaying? = nil, rack: RackComparing? = nil) {
         self.profiles = profiles
         self.history = history
+        self.rack = rack
         self.player = player ?? ProfileContentAuditionPlayer(profiles: profiles)
         reload()
     }
@@ -53,6 +57,7 @@ final class BlindLiveModel: ObservableObject {
             list.insert(ComparisonCandidates.everythingOff(current: current, context: context, bassOff: bassMayGoOff(context)), at: 2)
             list += ComparisonCandidates.systemProfiles(profiles.systemProfiles, current: current, context: context)
         }
+        if rack?.hasPlugins == true { list += ComparisonCandidates.rackSides(current: current) }
         candidates = list
     }
 
@@ -73,7 +78,12 @@ final class BlindLiveModel: ObservableObject {
         candidate.unavailableReason.map { "\(candidate.name) (\($0))" } ?? candidate.name
     }
 
-    func prefillFromRemote() {
+    func prefillFromRemote(target: BlindListeningRequest.Target = .content) {
+        if target == .rack, candidates.contains(where: { $0.kind == .rackOn }) {
+            sideAID = ComparisonCandidates.rackOnID
+            sideBID = ComparisonCandidates.rackBypassedID
+            return
+        }
         sideAID = "current"
         sideBID = "off"
     }
@@ -92,6 +102,24 @@ final class BlindLiveModel: ObservableObject {
         }
         if let reason = player.unavailableReason {
             error = reason
+            return
+        }
+        if a.isRackSide || b.isRackSide {
+            guard a.isRackSide, b.isRackSide, a.kind != b.kind else {
+                error = RackComparisonError.mixedSides.localizedDescription
+                return
+            }
+            guard let rack else { error = RackComparisonError.noPlugins.localizedDescription; return }
+            do {
+                // Side A of the service is "rack on" whichever order the pickers show.
+                let player = self.player
+                adopt(try BlindLiveComparison.makeRackService(
+                    rack: rack, kind: mode.kind, trialCount: trialCount,
+                    playbackUnavailableReason: { player.unavailableReason }, switchHold: switchHold),
+                      a: a.kind == .rackOn ? a : b, b: a.kind == .rackOn ? b : a)
+            } catch {
+                self.error = error.localizedDescription
+            }
             return
         }
         if a.isSystemSide || b.isSystemSide {
@@ -171,8 +199,8 @@ struct ProductionBlindLiveView: View {
     @State private var exportDocument: BlindTestExportFile?
     @State private var exporting = false
 
-    init(profiles: ProductProfileController, history: BlindTestHistoryStore) {
-        _model = StateObject(wrappedValue: BlindLiveModel(profiles: profiles, history: history))
+    init(profiles: ProductProfileController, history: BlindTestHistoryStore, rack: RackComparing? = nil) {
+        _model = StateObject(wrappedValue: BlindLiveModel(profiles: profiles, history: history, rack: rack))
     }
 
     var body: some View {
@@ -203,7 +231,7 @@ struct ProductionBlindLiveView: View {
     private func consumeRequest() {
         guard request.pending else { return }
         model.reload()
-        model.prefillFromRemote()
+        model.prefillFromRemote(target: request.target)
         request.take()
     }
 

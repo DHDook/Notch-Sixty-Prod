@@ -109,7 +109,11 @@ final class BeforeAfterModel: ObservableObject {
 @MainActor
 final class BlindListeningRequest: ObservableObject {
     static let shared = BlindListeningRequest()
+    /// E33 S24 (G80): which sides the page fills in. The remote panel asks for the content pair, the Plug-ins rack for the rack pair.
+    enum Target: Equatable { case content, rack }
     @Published var pending = false
-    func request() { pending = true }
+    private(set) var target = Target.content
+    func request() { target = .content; pending = true }
+    func requestRack() { target = .rack; pending = true }
     func take() { pending = false }
 }

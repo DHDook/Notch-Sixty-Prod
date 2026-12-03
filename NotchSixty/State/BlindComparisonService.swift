@@ -30,6 +30,8 @@ struct ComparisonLevelMatch: Equatable, Sendable {
     /// E12 S28b2: the level came from the electrical model of the whole graph (room correction and bass included), so it
     /// is approximate by construction: no room, no ear. The at-seat check is an E22 bench item.
     var isElectricalModel = false
+    /// E33 S24: the sides are the plug-in rack on and bypassed; a plug-in's gain is not measured, so no match was made.
+    var isRackUnmatched = false
 
     enum Side: Equatable, Sendable { case a, b }
 
@@ -84,6 +86,9 @@ struct ComparisonLevelMatch: Equatable, Sendable {
 
     /// Sentence for the page: what was turned down and what difference remains.
     var summary: String {
+        if isRackUnmatched {
+            return "Level is not matched: Notch Sixty cannot measure a plug-in's own gain, so one side may be louder and give itself away. Listen for sound, not loudness."
+        }
         let trim = max(abs(trimADB), abs(trimBDB))
         if isElectricalModel {
             return String(format: "Level matched by the electrical model of both systems, approximate: the louder side is turned down by %.1f dB. It cannot include your room or your ears.", trim)

@@ -10,6 +10,8 @@ struct ProductionBlindListeningWorkspace: View {
     var engine: AudioIOEngine
     /// E12 S27: with `e12.blind-listening` on the page can also test what the app does (needs the profiles).
     var profiles: ProductProfileController?
+    /// E33 S24 (G80): the Plug-ins rack as a comparison side, when the app has one.
+    var rack: RackComparing?
     @State private var liveMode = true
     @ObservedObject private var request = BlindListeningRequest.shared
     @ObservedObject private var history = BlindTestHistoryStore.shared
@@ -58,7 +60,7 @@ struct ProductionBlindListeningWorkspace: View {
                     }
                     .pickerStyle(.segmented)
                     .frame(maxWidth: 420)
-                    if liveMode { ProductionBlindLiveView(profiles: profiles, history: history) } else { fileBody }
+                    if liveMode { ProductionBlindLiveView(profiles: profiles, history: history, rack: rack) } else { fileBody }
                     BlindHistoryView(history: history)
                 }
             }
