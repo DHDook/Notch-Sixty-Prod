@@ -123,17 +123,34 @@ bool configValid(const n60_clock_follower_config &c) {
            std::isfinite(c.trimIntegralPpmPerSecond) && c.trimIntegralPpmPerSecond >= 0.0 && finitePositive(c.trimLimitPpm) &&
            finitePositive(c.slewPpmPerSecond) && finitePositive(c.fillLimit);
 }
+bool programMode(const n60_clock_follower *f) { return (f->cfg.flags & N60_CLOCK_FOLLOW_PROGRAM) != 0u; }
 void clearLock(n60_clock_follower *f) {
-    f->applied = 0.0;
-    f->integral = 0.0;
     f->bypassTimer = 0.0;
-    f->st.ratioPpm = 0.0;
     f->st.bypass = 0;
     f->st.mute = 1;
+    if (programMode(f)) {
+        // Program audio keeps playing: the applied ratio and the trim survive a lost lock (the ratio is still the best
+        // estimate), and nothing mutes.
+        f->st.mute = 0;
+        return;
+    }
+    f->applied = 0.0;
+    f->integral = 0.0;
+    f->st.ratioPpm = 0.0;
 }
 }  // namespace
 
 extern "C" {
+
+void n60_clock_follower_config_program(n60_clock_follower_config *c) {
+    if (c == nullptr) return;
+    c->flags |= N60_CLOCK_FOLLOW_PROGRAM;
+    c->trimPpmPerFill = 300.0;
+    c->trimIntegralPpmPerSecond = 90.0;
+    c->trimLimitPpm = 1000.0;
+    c->slewPpmPerSecond = 120.0;
+    c->maxRatioPpm = 1000.0;  // the legacy controller's limit: a tap or output clock up to 1,000 ppm off still plays
+}
 
 void n60_clock_follower_config_default(n60_clock_follower_config *c, double masterRate, double satelliteRate,
                                        double fillTargetFrames) {
@@ -174,6 +191,9 @@ void n60_clock_follower_reset(n60_clock_follower *f) {
     f->st = n60_clock_follower_status{};
     f->st.state = N60_CLOCK_STATE_UNLOCKED;
     clearLock(f);
+    f->applied = 0.0;  // a fresh session: program mode keeps the ratio and trim only across a lost lock, not a reset
+    f->integral = 0.0;
+    f->st.ratioPpm = 0.0;
     f->haveXruns = false;
 }
 
@@ -197,6 +217,48 @@ uint32_t n60_clock_follower_update(n60_clock_follower *f, double masterRate, dou
     s.measuredPpm = raw;
     s.fillError = err;
     const bool credible = std::fabs(raw) <= c.maxRatioPpm;
+
+    if (programMode(f)) {
+        // Program mode (v3): the state machine still runs (lock, loss) for diagnostics and the resampler's re-prime, but
+        // the applied ratio is one law in every state and nothing mutes.
+        if (s.state >= N60_CLOCK_STATE_LOCKED && (!credible || std::fabs(err) > c.fillLimit || xrunSeen)) {
+            ++s.lossCount;
+            s.state = N60_CLOCK_STATE_UNLOCKED;
+        } else if (s.state == N60_CLOCK_STATE_UNLOCKED) {
+            if (credible) {
+                s.state = N60_CLOCK_STATE_LOCKING;
+                f->winMin = f->winMax = raw;
+                f->winElapsed = 0.0;
+            }
+        } else if (s.state == N60_CLOCK_STATE_LOCKING) {
+            if (!credible || xrunSeen) {
+                s.state = N60_CLOCK_STATE_UNLOCKED;
+            } else {
+                f->winMin = raw < f->winMin ? raw : f->winMin;
+                f->winMax = raw > f->winMax ? raw : f->winMax;
+                if (f->winMax - f->winMin > c.lockSpreadPpm) {
+                    f->winMin = f->winMax = raw;
+                    f->winElapsed = 0.0;
+                } else {
+                    f->winElapsed += dt;
+                    if (f->winElapsed >= c.lockWindowSeconds) {
+                        s.state = N60_CLOCK_STATE_LOCKED;
+                        ++s.lockCount;
+                    }
+                }
+            }
+        } else {
+            s.state = N60_CLOCK_STATE_LOCKED;  // no bypass in program mode
+        }
+        f->integral = clampd(f->integral + c.trimIntegralPpmPerSecond * err * dt, -c.trimLimitPpm, c.trimLimitPpm);
+        const double trim = clampd(c.trimPpmPerFill * err + f->integral, -c.trimLimitPpm, c.trimLimitPpm);
+        const double maxStep = c.slewPpmPerSecond * dt;
+        f->applied += clampd((credible ? raw : 0.0) + trim - f->applied, -maxStep, maxStep);
+        s.bypass = 0;
+        s.mute = 0;
+        s.ratioPpm = f->applied;
+        return s.state;
+    }
 
     if (s.state >= N60_CLOCK_STATE_LOCKED) {
         if (!credible || std::fabs(err) > c.fillLimit || xrunSeen) {

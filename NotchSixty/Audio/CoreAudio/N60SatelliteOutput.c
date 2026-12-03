@@ -1,17 +1,11 @@
 #include "N60SatelliteOutput.h"
+#include "N60HostTime.h"
 
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 // E37 S2. See N60SatelliteOutput.h for the realtime notes. Control-plane functions allocate; the two IOProcs do not.
-
-static inline double N60SatelliteHostSeconds(const AudioTimeStamp *stamp, const AudioTimeStamp *fallback) {
-    const AudioTimeStamp *t = stamp;
-    if (t == NULL || (t->mFlags & kAudioTimeStampHostTimeValid) == 0u) t = fallback;
-    if (t == NULL || (t->mFlags & kAudioTimeStampHostTimeValid) == 0u) return 0.0;
-    return (double)AudioConvertHostTimeToNanos(t->mHostTime) * 1.0e-9;
-}
 
 // Copies `count` channels starting at `first` of an interleaved block (`stride` channels wide) into the flattened channels
 // 0..count-1 of `out`, and zeroes any remaining output channels. Realtime.
@@ -160,7 +154,7 @@ OSStatus N60SatelliteMasterIOProc(
     (void)N60LiveNChannelOutputIOProc(inDevice, inNow, inInputData, inInputTime, &block, inOutputTime, tee->bridge);
     N60SatelliteScatter(outOutputData, tee->scratch, phys, tee->masterFirst, tee->masterCount, frames);
 
-    const double host = N60SatelliteHostSeconds(inOutputTime, inNow);
+    const double host = N60HostSecondsFromStamps(inOutputTime, inNow);
     atomic_store(&tee->masterBusy, 1u);  // sequentially consistent, then read each slot's active flag
     for (uint32_t i = 0; i < tee->slotCount; ++i) {
         N60SatelliteSlot *slot = &tee->slots[i];
@@ -199,7 +193,7 @@ OSStatus N60SatelliteSlotIOProc(
         N60SatelliteZero(outOutputData);
         return noErr;
     }
-    (void)n60_satellite_render(slot->satellite, slot->renderScratch, frames, N60SatelliteHostSeconds(inOutputTime, inNow));
+    (void)n60_satellite_render(slot->satellite, slot->renderScratch, frames, N60HostSecondsFromStamps(inOutputTime, inNow));
     N60SatelliteScatter(outOutputData, slot->renderScratch, slot->channelCount, 0u, slot->channelCount, frames);
     return noErr;
 }

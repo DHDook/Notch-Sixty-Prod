@@ -69,7 +69,7 @@ void ringThreads(uint32_t halvings) {
     n60_clock_resampler_destroy(r);
 }
 
-void satelliteThreads() {
+void satelliteThreads(uint32_t flags) {
     n60_satellite_config c{};
     c.structSize = sizeof c;
     c.channels = 2;
@@ -77,6 +77,7 @@ void satelliteThreads() {
     c.satelliteRate = 48000;
     c.masterBufferFrames = 256;
     c.satelliteBufferFrames = 192;
+    c.flags = flags;  // 0 or N60_CLOCK_FOLLOW_PROGRAM (E37 S2b)
     n60_satellite *s = n60_satellite_create(&c);
     CHECK(s != nullptr, "create satellite");
     if (!s) return;
@@ -117,7 +118,8 @@ void satelliteThreads() {
 int main() {
     ringThreads(0);
     ringThreads(2);
-    satelliteThreads();
+    satelliteThreads(0);
+    satelliteThreads(N60_CLOCK_FOLLOW_PROGRAM);  // program mode: relock and mute interleaved with push and render
     if (failures == 0) std::printf("clock threads ok\n");
     return failures == 0 ? 0 : 1;
 }

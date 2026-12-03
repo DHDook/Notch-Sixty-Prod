@@ -14,6 +14,8 @@
 #include "n60/host.h"
 
 #include "n60/adaptive_sample_rate.h"
+#include "n60/clock.h"
+#include "../CoreAudio/N60HostTime.h"
 #include "N60AudioUnitLiveRackBridge.h"
 #include "n60/live_nchannel_render_graph.h"
 #include "n60/convolution.h"
@@ -54,6 +56,13 @@ typedef struct {
     bool adaptiveSampleRateEnabled;
     N60AdaptiveSRCSnapshot adaptiveSampleRate;
     uint64_t adaptiveTransportLatencyFrames;
+    /// E37 S2b: set (with adaptiveSampleRateEnabled) when the clock core runs the rate conversion; the legacy
+    /// adaptiveSampleRate struct is then zero and adaptiveTransportLatencyFrames is n60_satellite_latency_frames.
+    bool clockSyncEnabled;
+    n60_satellite_status clock;
+    double clockInputRate;
+    double clockOutputRate;
+    uint32_t clockTargetFrames;
     uint64_t safetyLimiterEngagedSamples;
     N60LiveNChannelMeterSnapshot meter;
     /// E21 S12 part 2 (G35): the core host's block, fault and deadline counters.
@@ -71,6 +80,12 @@ typedef struct {
 typedef struct N60LiveNChannelBridge {
     N60ProgramTransport * _Nullable transport;
     N60AdaptiveSRC * _Nullable adaptiveSRC;
+    /// E37 S2b: the multi-DAC clock core in program mode, instead of adaptiveSRC (behind e37.clock-sync). The capture
+    /// IOProc is its master, the output IOProc its satellite. Written by the control plane before IO starts.
+    n60_satellite * _Nullable clockSync;
+    double clockInputRate;
+    double clockOutputRate;
+    uint32_t clockTargetFrames;
     float * _Nullable adaptiveCaptureScratch;
     float * _Nullable adaptiveOutputScratch;
     N60AudioUnitLiveRackProcessor audioUnitRack;
@@ -374,6 +389,7 @@ static inline void N60LiveNChannelBridgeDestroy(
     if (bridge == NULL) return;
     N60ProgramTransportDestroy(bridge->transport);
     N60AdaptiveSRCDestroy(bridge->adaptiveSRC);
+    n60_satellite_destroy(bridge->clockSync);
     free(bridge->adaptiveCaptureScratch);
     free(bridge->adaptiveOutputScratch);
     free(bridge->audioUnitRackScratch);
@@ -398,6 +414,8 @@ static inline bool N60LiveNChannelBridgeReset(
     if (bridge->adaptiveSRC != NULL) {
         N60AdaptiveSRCReset(bridge->adaptiveSRC);
     }
+    // E37 S2b: IO stopped; the satellite thread restarts silent behind a fresh measurement at its next callback.
+    if (bridge->clockSync != NULL) n60_satellite_relock(bridge->clockSync);
     if (bridge->unifiedGraph != NULL) {
         (void)n60_host_init(&bridge->host, bridge->graph.sampleRate, bridge->graphMaxFrames); // clears the host stats
     }
@@ -470,10 +488,67 @@ static inline bool N60LiveNChannelBridgeConfigureAdaptiveSampleRate(
     return true;
 }
 
+/// E37 S2b (behind e37.clock-sync; the Swift session calls this or the legacy configure, never both). Control plane,
+/// before callbacks start. Capture is the clock core's master, output its satellite, in program mode (never mutes for
+/// lock; see n60/clock.h). Sized from the two devices' buffer frames by n60_clock_ring_sizing; false when that sizing is
+/// refused (above the ring cap) or allocation fails. Equal rates (within 0.5 Hz) return true and keep the plain ring.
+static inline bool N60LiveNChannelBridgeConfigureClockSync(
+    N60LiveNChannelBridge * _Nonnull bridge,
+    double inputSampleRate,
+    double outputSampleRate,
+    uint32_t inputBufferFrames,
+    uint32_t outputBufferFrames
+) {
+    if (bridge == NULL
+        || bridge->adaptiveSRC != NULL
+        || bridge->clockSync != NULL
+        || !isfinite(inputSampleRate) || inputSampleRate <= 0.0
+        || !isfinite(outputSampleRate) || outputSampleRate <= 0.0
+        || bridge->graph.programLayout.channelCount == 0u
+        || bridge->graph.programLayout.channelCount > N60_CLOCK_MAX_CHANNELS) {
+        return false;
+    }
+    if (fabs(inputSampleRate - outputSampleRate) < 0.5) return true;
+
+    const uint32_t channels = bridge->graph.programLayout.channelCount;
+    uint32_t ringCapacity = 0u, target = 0u;
+    if (!n60_clock_ring_sizing(inputSampleRate, outputSampleRate, inputBufferFrames, outputBufferFrames, 0u, 0u,
+                               &ringCapacity, &target)) {
+        return false;
+    }
+    n60_satellite_config configuration = {0};
+    configuration.structSize = (uint32_t)sizeof(configuration);
+    configuration.channels = channels;
+    configuration.masterRate = inputSampleRate;
+    configuration.satelliteRate = outputSampleRate;
+    configuration.masterBufferFrames = inputBufferFrames;
+    configuration.satelliteBufferFrames = outputBufferFrames;
+    configuration.flags = N60_CLOCK_FOLLOW_PROGRAM;
+    n60_satellite *satellite = n60_satellite_create(&configuration);
+    if (satellite == NULL) return false;
+
+    const size_t sampleCount = (size_t)N60ProgramTransportCapacityFrames(bridge->transport) * channels;
+    float *captureScratch = (float *)calloc(sampleCount, sizeof(float));
+    float *outputScratch = (float *)calloc(sampleCount, sizeof(float));
+    if (captureScratch == NULL || outputScratch == NULL) {
+        free(captureScratch);
+        free(outputScratch);
+        n60_satellite_destroy(satellite);
+        return false;
+    }
+    bridge->clockSync = satellite;
+    bridge->clockInputRate = inputSampleRate;
+    bridge->clockOutputRate = outputSampleRate;
+    bridge->clockTargetFrames = target;
+    bridge->adaptiveCaptureScratch = captureScratch;
+    bridge->adaptiveOutputScratch = outputScratch;
+    return true;
+}
+
 static inline bool N60LiveNChannelBridgeAdaptiveSampleRateEnabled(
     const N60LiveNChannelBridge * _Nullable bridge
 ) {
-    return bridge != NULL && bridge->adaptiveSRC != NULL;
+    return bridge != NULL && (bridge->adaptiveSRC != NULL || bridge->clockSync != NULL);
 }
 
 static inline bool N60LiveNChannelBridgeConfigureAudioUnitRack(
@@ -655,7 +730,7 @@ static inline N60LiveNChannelBridgeSnapshot N60LiveNChannelBridgeGetSnapshot(
                 ? bridge->audioUnitRack.latencyFrames
                 : 0u),
         .transport = N60ProgramTransportGetSnapshot(bridge->transport),
-        .adaptiveSampleRateEnabled = bridge->adaptiveSRC != NULL,
+        .adaptiveSampleRateEnabled = bridge->adaptiveSRC != NULL || bridge->clockSync != NULL,
         .safetyLimiterEngagedSamples = atomic_load_explicit(
             &bridge->safetyLimiterEngagedSamples,
             memory_order_relaxed
@@ -663,6 +738,14 @@ static inline N60LiveNChannelBridgeSnapshot N60LiveNChannelBridgeGetSnapshot(
         .meter = N60LiveNChannelBridgeGetMeterSnapshot(bridge),
     };
     n60_host_read_stats(&bridge->host, &result.hostStats);
+    if (bridge->clockSync != NULL) {
+        result.clockSyncEnabled = true;
+        n60_satellite_status_get(bridge->clockSync, &result.clock);
+        result.clockInputRate = bridge->clockInputRate;
+        result.clockOutputRate = bridge->clockOutputRate;
+        result.clockTargetFrames = bridge->clockTargetFrames;
+        result.adaptiveTransportLatencyFrames = (uint64_t)ceil(n60_satellite_latency_frames(bridge->clockSync));
+    }
     if (bridge->adaptiveSRC != NULL) {
         result.adaptiveSampleRate = N60AdaptiveSRCGetSnapshot(bridge->adaptiveSRC);
         result.adaptiveTransportLatencyFrames = (uint64_t)ceil(
@@ -784,8 +867,6 @@ static inline OSStatus N60LiveNChannelCaptureIOProc(
     void * _Nullable inClientData
 ) {
     (void)inDevice;
-    (void)inNow;
-    (void)inInputTime;
     (void)outOutputData;
     (void)inOutputTime;
 
@@ -793,7 +874,7 @@ static inline OSStatus N60LiveNChannelCaptureIOProc(
     if (bridge == NULL || bridge->transport == NULL || inInputData == NULL) return noErr;
     atomic_fetch_add_explicit(&bridge->captureCallbacks, 1u, memory_order_relaxed);
 
-    if (bridge->adaptiveSRC != NULL) {
+    if (bridge->adaptiveSRC != NULL || bridge->clockSync != NULL) {
         uint32_t frameCount = 0u;
         if (!N60ProgramTransportBufferFrameCount(
                 inInputData,
@@ -823,11 +904,19 @@ static inline OSStatus N60LiveNChannelCaptureIOProc(
             );
         }
         if (staged > 0u) {
-            (void)N60AdaptiveSRCPushInterleaved(
-                bridge->adaptiveSRC,
-                bridge->adaptiveCaptureScratch,
-                staged
-            );
+            if (bridge->clockSync != NULL) {
+                (void)n60_satellite_push(
+                    bridge->clockSync,
+                    bridge->adaptiveCaptureScratch,
+                    staged,
+                    N60HostSecondsFromStamps(inInputTime, inNow));
+            } else {
+                (void)N60AdaptiveSRCPushInterleaved(
+                    bridge->adaptiveSRC,
+                    bridge->adaptiveCaptureScratch,
+                    staged
+                );
+            }
         }
         return noErr;
     }
@@ -853,10 +942,8 @@ static inline OSStatus N60LiveNChannelOutputIOProc(
     void * _Nullable inClientData
 ) {
     (void)inDevice;
-    (void)inNow;
     (void)inInputData;
     (void)inInputTime;
-    (void)inOutputTime;
 
     N60LiveNChannelBridge *bridge = (N60LiveNChannelBridge *)inClientData;
     if (bridge == NULL
@@ -876,12 +963,25 @@ static inline OSStatus N60LiveNChannelOutputIOProc(
         return noErr;
     }
 
-    const bool adaptiveSampleRate = bridge->adaptiveSRC != NULL;
+    const bool clockSync = bridge->clockSync != NULL;
+    const bool adaptiveSampleRate = bridge->adaptiveSRC != NULL || clockSync;
+    uint32_t clockMade = 0u;
+    if (clockSync && frameCount <= N60ProgramTransportCapacityFrames(bridge->transport)) { // above capacity: stays silent
+        // E37 S2b: the satellite renders every callback (it keeps consuming and measuring); the gate opens on the first
+        // block made entirely from real input (a one-block minimum; the core already fades in on priming).
+        clockMade = n60_satellite_render(
+            bridge->clockSync,
+            bridge->adaptiveOutputScratch,
+            frameCount,
+            N60HostSecondsFromStamps(inOutputTime, inNow));
+    }
     if (!atomic_load_explicit(&bridge->outputGateOpen, memory_order_acquire)) {
-        const uint32_t bufferedFrames = adaptiveSampleRate
+        const uint32_t bufferedFrames = clockSync ? clockMade : adaptiveSampleRate
             ? N60AdaptiveSRCGetSnapshot(bridge->adaptiveSRC).bufferedFrames
             : N60ProgramTransportGetSnapshot(bridge->transport).bufferedFrames;
-        const bool gateReady = adaptiveSampleRate
+        const bool gateReady = clockSync
+            ? clockMade >= frameCount
+            : adaptiveSampleRate
             ? bufferedFrames >= bridge->outputGateMinimumBufferedFrames
             : (bufferedFrames >= bridge->outputGateMinimumBufferedFrames
                 && bufferedFrames >= frameCount);
@@ -897,14 +997,17 @@ static inline OSStatus N60LiveNChannelOutputIOProc(
     }
 
     if (adaptiveSampleRate) {
-        const uint32_t pulled = N60AdaptiveSRCPullInterleaved(
-            bridge->adaptiveSRC,
-            bridge->adaptiveOutputScratch,
-            frameCount
-        );
+        const uint32_t pulled = clockSync
+            ? clockMade
+            : N60AdaptiveSRCPullInterleaved(
+                bridge->adaptiveSRC,
+                bridge->adaptiveOutputScratch,
+                frameCount
+            );
         if (pulled < frameCount) {
             N60LiveNChannelZeroOutput(outOutputData);
-            N60AdaptiveSRCRelockConsumer(bridge->adaptiveSRC);
+            // The clock core re-primes itself behind its own fade: a clock-sync underrun never calls relock (E37 S2b).
+            if (!clockSync) N60AdaptiveSRCRelockConsumer(bridge->adaptiveSRC);
             atomic_store_explicit(&bridge->outputGateOpen, false, memory_order_release);
             bridge->startupFadeRemaining = bridge->startupFadeFrames;
             atomic_fetch_add_explicit(&bridge->gatedOutputCallbacks, 1u, memory_order_relaxed);

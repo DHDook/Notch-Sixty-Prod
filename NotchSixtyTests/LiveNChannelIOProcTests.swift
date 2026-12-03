@@ -111,6 +111,74 @@ final class LiveNChannelIOProcTests: XCTestCase {
         }
     }
 
+    /// E37 S2b: the clock core in program mode behind the N-channel bridge (flag e37.clock-sync). Primed audio plays at
+    /// the right level and routing across rate pairs with no host times supplied (the IOProc harness stamps are invalid,
+    /// so the fill loop alone steers), the snapshot maps the clock status, and a starved block re-arms the gate without a
+    /// relock call.
+    func testClockSyncPlaysAcrossRatePairsAndRearmsOnStarvation() throws {
+        let pairs: [(input: Double, output: Double)] = [
+            (48_000, 96_000), (44_100, 48_000), (192_000, 48_000), (96_000, 384_000),
+        ]
+        for pair in pairs {
+            let label = "\(pair.input) -> \(pair.output) Hz"
+            let bridge = try makeBridge(sampleRate: pair.output, gateFrames: 1)
+            defer { N60LiveNChannelBridgeDestroy(bridge) }
+            XCTAssertTrue(
+                N60LiveNChannelBridgeConfigureClockSync(bridge, pair.input, pair.output, UInt32(Self.block), UInt32(Self.block)),
+                label
+            )
+            XCTAssertFalse(
+                N60LiveNChannelBridgeConfigureClockSync(bridge, pair.input, pair.output, UInt32(Self.block), UInt32(Self.block)),
+                "a second configure is refused: \(label)"
+            )
+            let ratio = pair.input / pair.output
+            capture(bridge, frames: 4_096)
+            var renderedTotal = 0
+            var capturedTotal = 0
+            var output: [[Float]] = []
+            for _ in 0..<300 {
+                output = render(bridge, frames: Self.block)
+                renderedTotal += Self.block
+                let due = Int((Double(renderedTotal) * ratio).rounded()) - capturedTotal
+                if due > 0 {
+                    capture(bridge, frames: due)
+                    capturedTotal += due
+                }
+            }
+            assertFrame(output[Self.block - 1], matches: expectedPhysical(), label, accuracy: 2.0e-3)
+
+            var snapshot = N60LiveNChannelBridgeGetSnapshot(bridge)
+            XCTAssertTrue(snapshot.adaptiveSampleRateEnabled, label)
+            XCTAssertTrue(snapshot.clockSyncEnabled, label)
+            XCTAssertTrue(snapshot.outputGateOpen, label)
+            XCTAssertEqual(snapshot.renderFailures, 0, label)
+            XCTAssertEqual(snapshot.clock.hostTimeInvalidBlocks > 0, true, label)
+            XCTAssertEqual(
+                snapshot.adaptiveTransportLatencyFrames,
+                UInt64(ceil(snapshot.clock.latencyFrames)),
+                label
+            )
+            XCTAssertGreaterThan(snapshot.adaptiveTransportLatencyFrames, 0, label)
+
+            // Starve the input: the gate re-arms and the output is silent, then audio resumes after a re-prime.
+            var sawClosed = false
+            for _ in 0..<400 {
+                _ = render(bridge, frames: Self.block)
+                if !N60LiveNChannelBridgeGetSnapshot(bridge).outputGateOpen { sawClosed = true; break }
+            }
+            XCTAssertTrue(sawClosed, "starvation re-arms the gate: \(label)")
+            snapshot = N60LiveNChannelBridgeGetSnapshot(bridge)
+            XCTAssertGreaterThan(snapshot.clock.starvedFrames, 0, label)
+            capture(bridge, frames: 8_192)
+            var reopened = false
+            for _ in 0..<64 {
+                _ = render(bridge, frames: Self.block)
+                if N60LiveNChannelBridgeGetSnapshot(bridge).outputGateOpen { reopened = true; break }
+            }
+            XCTAssertTrue(reopened, "audio resumes after a re-prime: \(label)")
+        }
+    }
+
     // MARK: Fixtures
 
     /// E14 S1: a stereo app on a wider device-scoped tap. The tap delivers one channel per device channel, so the app's
