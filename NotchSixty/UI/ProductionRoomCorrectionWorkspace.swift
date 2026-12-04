@@ -328,6 +328,7 @@ struct ProductionRoomCorrectionWorkspace: View {
                 Text("Keep the microphone stationary until both sweeps and the decay tail finish.")
                     .font(DesignType.caption.font)
                     .foregroundStyle(.secondary)
+                MeasurementDropoutNote(watcher: calibration.dropoutWatcher)
                 Button("Cancel Measurement", role: .cancel) {
                     calibration.cancelMeasurement()
                 }

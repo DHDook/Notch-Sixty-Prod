@@ -88,7 +88,8 @@ final class BRIRLiveCaptureEnvironment: BRIRCaptureEnvironment {
             sweep: program.singleSweep, sweepStartFrame: program.leadInFrames, referenceChirp: nil, chirpStartFrame: 0)
         let timeout = Double(program.captureFrameCount) / sampleRate + Self.timeoutMarginSeconds
         let result = try await BRIRCaptureProcessor.captureChecked(
-            plan: plan, pass: pass, timeoutSeconds: timeout, makeTransport: factory)
+            plan: plan, pass: pass, timeoutSeconds: timeout, dropouts: calibration.microphone.dropoutWatcher,
+            makeTransport: factory)
         return BRIRPassOutcome(left: result.left, right: result.right, quality: result.quality)
     }
 }

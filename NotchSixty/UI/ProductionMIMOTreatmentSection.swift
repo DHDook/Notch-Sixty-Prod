@@ -74,6 +74,7 @@ struct ProductionMIMOTreatmentSection: View {
             if let status = controller.wayMeasureStatus {
                 Text(status).font(DesignType.caption.font).foregroundStyle(.secondary)
             }
+            if let watcher = controller.wayDropoutWatcher { MeasurementDropoutNote(watcher: watcher) }
         }
         .padding(DesignSpacing.l.pt)
         .glassEffect(.regular, in: .rect(cornerRadius: DesignRadius.large.pt))

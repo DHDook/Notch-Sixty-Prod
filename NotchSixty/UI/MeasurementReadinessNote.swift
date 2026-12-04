@@ -56,3 +56,19 @@ struct RepeatSummaryNote: View {
         }
     }
 }
+
+/// E24 S13: "measuring it again" while a sweep with dropouts is retaken, then the warning when the retake dropped out too.
+/// Shared by Room Correction, the multichannel campaign, the setup wizard, the Room Treatment way pass and BRIR capture.
+struct MeasurementDropoutNote: View {
+    @ObservedObject var watcher: MeasurementDropoutWatcher
+
+    var body: some View {
+        if let notice = watcher.notice {
+            Label(notice, systemImage: "exclamationmark.triangle")
+                .font(DesignType.caption.font)
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("measurement.dropout.notice")
+        }
+    }
+}

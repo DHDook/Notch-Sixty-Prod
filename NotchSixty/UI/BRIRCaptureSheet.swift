@@ -131,7 +131,13 @@ struct BRIRCaptureSheet: View {
             if let quality = flow.lastQuality {
                 Text("Last pass: \(quality.snrDB.isFinite ? "\(Int(quality.snrDB.rounded())) dB" : "clean") signal-to-noise, \(quality.clippedSamples) clipped samples")
                     .font(DesignType.caption.font.monospacedDigit()).foregroundStyle(.secondary)
+                if let warning = quality.dropoutWarning {
+                    Label(warning, systemImage: "exclamationmark.triangle")
+                        .font(DesignType.caption.font).foregroundStyle(.orange)
+                        .accessibilityIdentifier("brir.dropout.warning")
+                }
             }
+            MeasurementDropoutNote(watcher: microphone.dropoutWatcher)
             if flow.isCapturing { ProgressView("Capturing…") }
         }
     }

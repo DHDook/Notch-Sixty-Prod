@@ -425,7 +425,8 @@ the shipped UI.
 - [x] Process safeguards done (AGENTS.md section 12); ledger audit of E4, E6, E8, E9, E13 done (S8)
 - [x] S9 `e24/abx-wiring` (#335): UI caller for `RoomCorrectionABX` (E10 S9)
 - [x] S10 `e24/ledger-fixes`: E4 S21 excursion lower limit, E6 S5 and E8 S6 wiring checks
-- [ ] S13 `e24/measurement-dropout-retake`: a sweep captured with late blocks is retaken once, then kept with a warning (owner, 3 Dec 2026; E23 G79)
+- [x] S13 `e24/measurement-dropout-retake`: a sweep captured with late blocks is retaken once, then kept with a warning (owner, 3 Dec 2026; E23 G79)
+- [ ] S13b: verify trial sweep retake policy, way-pass dropout test, late-block keying, start-up coverage and no read-in of discarded takes (G4-G8)
 
 ### E25 Outputs and speaker arrangement, one-DAC support (owner, 1 Nov 2026)
 

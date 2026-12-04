@@ -87,7 +87,7 @@ final class MeasurementSeatPlanTests: XCTestCase {
             let fake = FakeTransport(capture: MultichannelCalibrationCapture(
                 samples: captures[0], referenceSamples: nil, seatSamples: Array(captures.dropFirst())))
             let records = try await MultiMicMeasurementRunner.run(
-                plan: plan, pass: pass, sampleRate: rate, timeoutSeconds: 2
+                plan: plan, pass: pass, sampleRate: rate, timeoutSeconds: 2, dropouts: MeasurementDropoutWatcher(lateBlocks: nil)
             ) { primary, additional in
                 delivered = (primary, additional)
                 return fake
@@ -111,7 +111,7 @@ final class MeasurementSeatPlanTests: XCTestCase {
         let fake = FakeTransport(capture: MultichannelCalibrationCapture(
             samples: captures[0], seatSamples: [captures[1]]))
         do {
-            _ = try await MultiMicMeasurementRunner.run(plan: plan, pass: pass, sampleRate: 48_000, timeoutSeconds: 1) { _, _ in fake }
+            _ = try await MultiMicMeasurementRunner.run(plan: plan, pass: pass, sampleRate: 48_000, timeoutSeconds: 1, dropouts: MeasurementDropoutWatcher(lateBlocks: nil)) { _, _ in fake }
             XCTFail("expected a missing mic")
         } catch {
             XCTAssertEqual(error as? MultiMicError, .missingMic(seat: 2))
@@ -120,7 +120,7 @@ final class MeasurementSeatPlanTests: XCTestCase {
         let silent = FakeTransport(capture: MultichannelCalibrationCapture(
             samples: captures[0], seatSamples: [captures[1], [Float](repeating: 0, count: captures[1].count)]))
         do {
-            _ = try await MultiMicMeasurementRunner.run(plan: plan, pass: pass, sampleRate: 48_000, timeoutSeconds: 1) { _, _ in silent }
+            _ = try await MultiMicMeasurementRunner.run(plan: plan, pass: pass, sampleRate: 48_000, timeoutSeconds: 1, dropouts: MeasurementDropoutWatcher(lateBlocks: nil)) { _, _ in silent }
             XCTFail("expected a missing mic")
         } catch {
             XCTAssertEqual(error as? MultiMicError, .missingMic(seat: 2))
@@ -131,7 +131,7 @@ final class MeasurementSeatPlanTests: XCTestCase {
         var plan = MeasurementSeatPlan()
         let (pass, captures) = try rig(rate: 48_000, delays: [0])
         do {
-            _ = try await MultiMicMeasurementRunner.run(plan: plan, pass: pass, sampleRate: 48_000, timeoutSeconds: 1) { _, _ in
+            _ = try await MultiMicMeasurementRunner.run(plan: plan, pass: pass, sampleRate: 48_000, timeoutSeconds: 1, dropouts: MeasurementDropoutWatcher(lateBlocks: nil)) { _, _ in
                 FakeTransport(capture: MultichannelCalibrationCapture(samples: captures[0]))
             }
             XCTFail("empty plan")
@@ -140,7 +140,8 @@ final class MeasurementSeatPlanTests: XCTestCase {
         let stuck = FakeTransport(capture: MultichannelCalibrationCapture(samples: captures[0]), completes: false)
         do {
             _ = try await MultiMicMeasurementRunner.run(
-                plan: plan, pass: pass, sampleRate: 48_000, timeoutSeconds: 0.1, pollSeconds: 0.01
+                plan: plan, pass: pass, sampleRate: 48_000, timeoutSeconds: 0.1, pollSeconds: 0.01,
+                dropouts: MeasurementDropoutWatcher(lateBlocks: nil)
             ) { _, _ in stuck }
             XCTFail("timeout")
         } catch { XCTAssertEqual(error as? MultiMicRunError, .timedOut) }
