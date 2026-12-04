@@ -11,22 +11,31 @@ extension AudioIOEngine {
     }
 
     /// The device, rate and layout the step-down is bound to; nil while stopped. A change clears the step-down.
+    /// G81: the output UID comes from the running session, not the route selection, so a selection change made before the
+    /// restart does not clear the step-down against the host still rendering on the old device.
     var overloadContextKey: OverloadContextKey? {
-        let uid = routeConfiguration.selectedOutputUID
         if let session = transportSession {
-            return OverloadContextKey(outputDeviceUID: uid, sampleRate: session.outputFormat.sampleRate, layout: "stereo")
+            return OverloadContextKey(
+                outputDeviceUID: session.selectedOutput.uid, sampleRate: session.outputFormat.sampleRate, layout: "stereo")
         }
         if let session = nChannelTransportSession {
             return OverloadContextKey(
-                outputDeviceUID: uid, sampleRate: session.outputFormat.sampleRate,
+                outputDeviceUID: session.selectedOutput.uid, sampleRate: session.outputFormat.sampleRate,
                 layout: "n-channel \(session.routePlan.programLayout.roles)")
         }
         if let session = binauralHeadphoneTransportSession {
-            return OverloadContextKey(outputDeviceUID: uid, sampleRate: session.outputFormat.sampleRate, layout: "binaural")
+            return OverloadContextKey(
+                outputDeviceUID: session.selectedOutput.uid, sampleRate: session.outputFormat.sampleRate, layout: "binaural")
         }
         return nil
     }
 
-    /// The selected output's Core Audio object, for the processor-overload listener.
-    var overloadOutputDeviceID: AudioObjectID? { selectedOutputDevice?.deviceID }
+    /// G80: the device the running session's output IOProc runs on (the aggregate on an aggregate-output route), where Core
+    /// Audio raises the processor-overload notice; nil while stopped.
+    var overloadOutputDeviceID: AudioObjectID? {
+        if let session = transportSession { return session.ioProcDeviceID }
+        if let session = nChannelTransportSession { return session.ioProcDeviceID }
+        if let session = binauralHeadphoneTransportSession { return session.selectedOutput.deviceID }
+        return nil
+    }
 }

@@ -421,6 +421,8 @@ final class CoreAudioTransportSession {
     private var captureIOProcID: AudioDeviceIOProcID?
     private var outputIOProcID: AudioDeviceIOProcID?
     private var outputDeviceID = AudioDeviceID(kAudioObjectUnknown)
+    /// E23 S7c (G80): the device the output IOProc runs on (the aggregate on an aggregate-output route).
+    var ioProcDeviceID: AudioDeviceID { outputDeviceID }
     private var isCaptureStarted = false
     private var isOutputStarted = false
     private var stopped = false
