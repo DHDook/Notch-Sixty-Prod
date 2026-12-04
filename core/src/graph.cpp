@@ -693,6 +693,11 @@ n60_status n60_graph_publish_prepared(n60_graph *g, n60_graph_prepared *p) {
     return N60_STATUS_OK;
 }
 
+n60_status n60_graph_validate(const n60_graph_desc *desc) {
+    if (desc == nullptr) return N60_STATUS_BAD_ARGUMENT;
+    return n60::checkDesc(*desc);
+}
+
 void n60_graph_prepared_free(n60_graph_prepared *p) {
     if (p == nullptr) return;
     n60::freeSnapshot(p->snap);

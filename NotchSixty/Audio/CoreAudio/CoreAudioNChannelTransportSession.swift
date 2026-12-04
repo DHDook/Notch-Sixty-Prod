@@ -959,9 +959,14 @@ final class CoreAudioNChannelTransportSession {
     /// E6 S9b: moves the running graph to `configuration` (posted parameters, or a faded rebuild; `postOnly` posts or throws
     /// `UnifiedGraphError.requiresRebuild` wrapped as `graphRepublishRefused`, E19 S12c). The channel
     /// counts must match the running graph; a CPU-budget or core refusal throws and the running graph keeps
-    /// rendering.
+    /// rendering. E23 S6b (G96): with `deferred`, a heavy topology change is validated here and built off the caller
+    /// (`UnifiedGraphHost.applyOffCaller`, result `.building`); `deferred` then gets nil once it swapped in or was
+    /// superseded, or the error. Never with a hosted Quiet Zone or a MIMO stage: those publish synchronously.
     @discardableResult
-    func republishGraph(_ configuration: UnifiedGraphConfiguration, postOnly: Bool = false) throws -> UnifiedGraphApplyResult {
+    func republishGraph(
+        _ configuration: UnifiedGraphConfiguration, postOnly: Bool = false,
+        deferred: (@Sendable (Error?) -> Void)? = nil
+    ) throws -> UnifiedGraphApplyResult {
 #if DEBUG
         if let failure = testingRepublishFailure {
             testingRepublishFailure = nil
@@ -974,6 +979,7 @@ final class CoreAudioNChannelTransportSession {
         var configuration = configuration
         ancLock.lock()
         if let anc = hostedAnc { configuration.ancActuators = anc }
+        let synchronous = postOnly || deferred == nil || hostedAnc != nil || mimoStage != nil
         // E19 S10: a stored stage that no longer fits the routing (routed stage, unrouted graph or the reverse) is dropped, so a
         // routing edit never costs the republish.
         if let mimo = mimoStage {
@@ -993,7 +999,20 @@ final class CoreAudioNChannelTransportSession {
         }
         do {
             // E19 S12c: post-only edits (the probe feed while a stage is armed) never rebuild; a rebuild request throws.
-            let result = postOnly ? try host.applyPostOnly(spec) : try host.apply(spec, linearFade: linearFadeForEQRepublish)
+            let result: UnifiedGraphApplyResult
+            if postOnly {
+                result = try host.applyPostOnly(spec)
+            } else if synchronous {
+                result = try host.apply(spec, linearFade: linearFadeForEQRepublish)
+            } else {
+                result = try host.applyOffCaller(spec, linearFade: linearFadeForEQRepublish) { outcome in
+                    if case .failure(let error) = outcome {
+                        deferred?(LiveNChannelTransportError.graphRepublishRefused(String(describing: error)))
+                    } else {
+                        deferred?(nil)
+                    }
+                }
+            }
             ancLock.lock()
             if hostedAnc != nil { hostedConfiguration = configuration }
             lastGraphConfiguration = configuration

@@ -155,6 +155,38 @@ final class UnifiedGraphBinauralTests: XCTestCase {
         }
     }
 
+    /// E23 S6b: a head pose posted while a topology change builds off the caller is carried onto the new snapshot, so the
+    /// image does not snap back to the pose the spec was made with.
+    func testPosePostedDuringAnOffCallerBuildCarriesOverAtEveryRate() throws {
+        for rate in Self.rates {
+            let built = try spec(rate: rate, headTracking: true).get()
+            let host = try UnifiedGraphHost(spec: built)
+            host.offCallerBuildFloats = 0
+            let (leftFront, rightFront) = try earLevels(host: host, rate: rate, lanes: 6)
+            var next = built
+            // A unity GAIN stage in rank order (after SANITISE, METER_IN and any input GAIN) is a topology change.
+            let early: Set<UInt32> = [N60_STAGE_SANITISE.rawValue, N60_STAGE_DELTA_CAPTURE.rawValue,
+                                      N60_STAGE_METER_IN.rawValue, N60_STAGE_GAIN.rawValue]
+            let at = next.stages.firstIndex { !early.contains($0.kind) } ?? next.stages.count
+            next.stages.insert(
+                UnifiedGraphStageSpec(kind: N60_STAGE_GAIN.rawValue, stageId: 250, laneA: N60_LANE_ALL, params: [1]), at: at)
+            let gate = DispatchSemaphore(value: 0)
+            host.deferredSwapGateForTesting = gate
+            XCTAssertEqual(try host.applyOffCaller(next), .building, "rate \(rate)")
+            try host.setBinauralPose(yaw: -60, pitch: 0, roll: 0)
+            gate.signal()
+            XCTAssertTrue(host.waitForDeferredBuilds(), "rate \(rate)")
+            let binaural = try XCTUnwrap(host.spec.stages.first { $0.stageId == N60_LSTAGE_BINAURAL })
+            XCTAssertTrue(host.spec.stages.contains { $0.stageId == 250 }, "the build swapped in at \(rate)")
+            XCTAssertEqual(binaural.params[0], -60, "the live yaw is the new snapshot's at \(rate)")
+            let (leftTurned, rightTurned) = try earLevels(host: host, rate: rate, lanes: 6)
+            XCTAssertNotEqual(leftTurned / max(rightTurned, 1e-9), leftFront / max(rightFront, 1e-9),
+                              accuracy: 0.2, "the new snapshot renders the turned head at \(rate)")
+            host.deferredSwapGateForTesting = nil
+            host.release()
+        }
+    }
+
     func testPoseWithoutBinauralStageThrows() throws {
         let stereo = try UnifiedGraphTranslator.layoutSpec(
             layoutIdentifier: UInt32(N60_LAYOUT_STEREO.rawValue), sampleRate: 48_000

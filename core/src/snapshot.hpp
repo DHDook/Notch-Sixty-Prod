@@ -122,6 +122,8 @@ double eqSectionMagnitude(const double c[5], double rate, double f) N60_RT_NONBL
 // the snapshot. Never touches live state.
 n60_status buildSnapshot(const n60_graph_desc &desc, uint32_t epoch, SnapHeader **out);
 n60_status validateDesc(const n60_graph_desc &desc);
+// Any thread (E23 S6b): validateDesc plus the arena layout check of buildSnapshot, without building anything.
+n60_status checkDesc(const n60_graph_desc &desc);
 void freeSnapshot(SnapHeader *snap);
 
 // Realtime thread. Runs the stages in place on `lanes` (outputChannels pointers).

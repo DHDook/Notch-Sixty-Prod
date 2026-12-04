@@ -379,6 +379,10 @@ final class CoreAudioTransportSession {
     private var analyserTapDemand: UInt8 = 0
     /// Integer inter-channel taps of the attached stereo graph, excluded from its reported latency.
     private var unifiedGraphLaneTapFrames: UInt32 = 0
+    /// E23 S6b: the refresh that set `unifiedGraphLaneTapFrames`, so a build that lands late never overwrites a later one's
+    /// taps; `refreshSerial` numbers every refresh. Both under `graphRefreshLock`.
+    private var laneTapSerial: UInt64 = 0
+    private var refreshSerial: UInt64 = 0
     /// E6 S8d: the taps of recently prepared kernel convolver programs, by generation, so a snapshot that references
     /// one can be rebuilt on the graph. The kernel snapshot carries only the generation. Only programs the core can
     /// hold (up to 32768 taps, 262144 with e9.long-fir) are kept, newest few per convolver (the kernel has three slots).
@@ -1199,10 +1203,13 @@ final class CoreAudioTransportSession {
     /// it leaves a running graph as it was and is recorded in `lastGraphRefusal`.
     @discardableResult
     private func refreshUnifiedGraph(
-        for snapshot: N60DSPGraphSnapshot, headphone candidate: HeadphoneDeviceProfileConfiguration? = nil
+        for snapshot: N60DSPGraphSnapshot, headphone candidate: HeadphoneDeviceProfileConfiguration? = nil,
+        synchronous: Bool = false
     ) -> Bool {
         graphRefreshLock.lock(); defer { graphRefreshLock.unlock() }
         guard let bridge else { return false }
+        refreshSerial &+= 1
+        let serial = refreshSerial
         lastGraphSnapshot = snapshot
         unifiedGraphFallbackReason = nil
         lastGraphRefusal = nil
@@ -1275,9 +1282,25 @@ final class CoreAudioTransportSession {
         if let audioUnitRack, !hosting {
             spec = spec.insertingExternalRackStage(latencyFrames: UInt32(clamping: max(audioUnitRack.latencyFrames, 0)))
         }
+        // The integer inter-channel taps and ear delays are applied per lane by the graph and are not part of its
+        // reported path latency, so they are removed from the readback (the eligible stereo setup has one tap pair,
+        // so the larger of the two is the lane offset).
+        let taps = configuration.lanes.enumerated().map { index, lane in
+            lane.interChannelTapFrames &+ (index < earDelayFrames.count ? earDelayFrames[index] : 0)
+        }.max() ?? 0
+        var building = false
         do {
             if let host = unifiedGraphHost {
-                try host.apply(spec, linearFade: linearFadeForEQRepublish)
+                if synchronous || hosting || host.retainedResource is ProfileAncFeed {
+                    // A graph that carries (or carried) the Quiet Zone feed publishes in step, never off the caller.
+                    try host.apply(spec, linearFade: linearFadeForEQRepublish)
+                } else {
+                    // E23 S6b (G96): validated here (a refusal throws before anything is committed); a heavy topology
+                    // change builds off this thread and swaps in later.
+                    building = try host.applyOffCaller(spec, linearFade: linearFadeForEQRepublish) { [weak self] outcome in
+                        DispatchQueue.main.async { self?.finishDeferredGraphBuild(outcome, serial: serial, laneTapFrames: taps) }
+                    } == .building
+                }
             } else {
                 let created = try UnifiedGraphHost(spec: spec)
                 if hosting, !installQuietZoneFeed(on: created) {
@@ -1303,13 +1326,10 @@ final class CoreAudioTransportSession {
                 }
                 rackBoundGraph = raw
             }
-            // The integer inter-channel taps and ear delays are applied per lane by the graph and are not part of its
-            // reported path latency, so they are removed from the readback (the eligible stereo setup has one tap pair,
-            // so the larger of the two is the lane offset).
-            let taps = configuration.lanes.enumerated().map { index, lane in
-                lane.interChannelTapFrames &+ (index < earDelayFrames.count ? earDelayFrames[index] : 0)
-            }.max() ?? 0
-            unifiedGraphLaneTapFrames = taps
+            if !building {
+                unifiedGraphLaneTapFrames = taps
+                laneTapSerial = serial
+            }
             if !N60RealtimeAudioBridgeUnifiedGraphActive(bridge) {
                 guard N60RealtimeAudioBridgeSetUnifiedGraphLanes(
                     bridge, raw, spec.maxBlockFrames, spec.sampleRate, UInt32(configuration.channelCount)
@@ -1410,6 +1430,30 @@ final class CoreAudioTransportSession {
         refreshUnifiedGraph(for: snapshot)
     }
 
+
+    /// E23 S6b (G96), control thread: a build off the control thread ended. Swapped in: its lane taps join the latency
+    /// readback, unless a later refresh already set its own. Failed after its spec validated (out of memory, or a publish
+    /// queue the render side never drained): the committed state (`lastGraphSnapshot`, the headphone profile) is
+    /// republished synchronously, so the graph and the session agree again; when that fails too, the refusal and the
+    /// failure count show in diagnostics and the running graph keeps rendering.
+    private func finishDeferredGraphBuild(
+        _ outcome: Result<UnifiedGraphApplyResult, Error>, serial: UInt64, laneTapFrames: UInt32
+    ) {
+        switch outcome {
+        case .success(.published):
+            graphRefreshLock.lock(); defer { graphRefreshLock.unlock() }
+            guard laneTapSerial < serial else { return }
+            unifiedGraphLaneTapFrames = laneTapFrames
+            laneTapSerial = serial
+        case .success:
+            return  // superseded: the later refresh owns the readback
+        case .failure:
+            guard bridge != nil, let snapshot = lastGraphSnapshot else { return }
+            if !refreshUnifiedGraph(for: snapshot, synchronous: true) {
+                graphRefreshLock.lock(); graphPublicationFailureCount &+= 1; graphRefreshLock.unlock()
+            }
+        }
+    }
 
     /// Control thread. Builds or updates the graph for `original` and, on the first publish of a session, starts IO.
     /// A refusal throws its named reason; with no graph attached no audio flows (design note 2).

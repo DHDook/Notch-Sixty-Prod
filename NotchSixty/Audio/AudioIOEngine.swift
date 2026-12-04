@@ -1198,36 +1198,4 @@ final class AudioIOEngine {
         guard liveGraphEditsAvailable else { throw LiveNChannelTransportError.configurationChangeRequiresRestart }
     }
 
-    /// Builds the graph for `inputs` and moves the running graph to it. Throws (a named reason) and leaves the
-    /// running graph untouched when the graph cannot take the edit; call it as the last step before committing state.
-    func republishLiveGraph(
-        _ inputs: LiveGraphInputs, headphoneBase: UnifiedGraphSpec? = nil, routing: SpeakerRoutingConfiguration? = nil
-    ) throws {
-        if let session = nChannelTransportSession {
-            let configuration = try makeLiveGraphConfiguration(session: session, inputs: inputs, routing: routing)
-            // E19 S6: a new topology rebuilds the graph, so the switch goes off first: the disarm word is stored with the
-            // stage and the rebuilt graph carries it disarmed (a rebuild never fades through live treatment).
-            if session.mimoStageAttached { mimoGraphTreatment.graphRebuilt() }
-            try session.republishGraph(configuration)
-        } else if let session = binauralHeadphoneTransportSession {
-            guard let base = headphoneBase ?? session.unifiedGraphBaseSpec,
-                  let shape = UnifiedGraphLayoutShape(roles: session.programLayout.roles) else {
-                throw LiveNChannelTransportError.configurationChangeRequiresRestart
-            }
-            let program = try makeUnifiedProgramDSP(
-                sampleRate: session.outputFormat.sampleRate, shape: shape, virtualSpeakers: true, inputs: inputs)
-            let combinedDB = inputs.gain.inputPreampDB + inputs.gain.headroomAttenuationDB + inputs.gain.outputGainDB
-            switch UnifiedGraphTranslator.binauralApplyProgram(
-                base: base, programDSP: program, programGain: Float(DSPGainConfiguration.linearGain(forDB: combinedDB))
-            ) {
-            case .success(let spec):
-                try session.republishGraph(spec)
-                if let headphoneBase { session.commitUnifiedGraphBaseSpec(headphoneBase) }
-            case .failure(let reason): throw LiveNChannelTransportError.unifiedGraphRejected(reason)
-            }
-        } else {
-            throw LiveNChannelTransportError.configurationChangeRequiresRestart
-        }
-    }
-
 }
