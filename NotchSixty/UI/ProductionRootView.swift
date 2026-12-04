@@ -213,6 +213,8 @@ struct ProductionProcessingStatus: Equatable {
             (title, systemImage, tone) = ("Switching Input…", "hourglass", .transitioning)
         case .waitingForInputDevice:
             (title, systemImage, tone) = ("Waiting for Input", "hourglass", .transitioning)
+        case .outputHeldByAnotherApp:
+            (title, systemImage, tone) = ("Output in Use", "lock.fill", .transitioning)
         case .stopping:
             (title, systemImage, tone) = ("Stopping…", "hourglass", .transitioning)
         case .failed:

@@ -36,7 +36,8 @@ struct ProductionMenuBarView: View {
 
     private var processingActive: Bool {
         switch engine.lifecycleState {
-        case .starting, .running, .reconfiguring, .recoveringOutput, .switchingInput, .waitingForInputDevice:
+        case .starting, .running, .reconfiguring, .recoveringOutput, .switchingInput, .waitingForInputDevice,
+             .outputHeldByAnotherApp:
             return true
         default:
             return false
@@ -48,7 +49,7 @@ struct ProductionMenuBarView: View {
             return false
         }
         switch engine.lifecycleState {
-        case .idle, .running, .reconfiguring, .recoveringOutput, .failed:
+        case .idle, .running, .reconfiguring, .recoveringOutput, .outputHeldByAnotherApp, .failed:
             return true
         default:
             return false
@@ -93,6 +94,7 @@ struct ProductionMenuBarView: View {
         case .recoveringOutput: return "Recovering Output"
         case .switchingInput: return "Switching Input"
         case .waitingForInputDevice: return "Waiting for Input"
+        case .outputHeldByAnotherApp: return "Output in Use by Another App"
         case .stopping: return "Stopping"
         }
     }
