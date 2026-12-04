@@ -105,7 +105,8 @@ extension AudioIOEngine {
                 throw LiveNChannelTransportError.routingRefused("the session is routed but no routing is set.")
             }
             configuration = try makeRoutedGraphConfiguration(
-                routing: activeRouting, routePlan: session.routePlan, sampleRate: rate, inputs: inputs)
+                routing: activeRouting, routePlan: session.routePlan, sampleRate: rate, inputs: inputs,
+                deviceLatencySeconds: deviceLatencyCompensation(session: session))
         } else {
             switch UnifiedGraphTranslator.nChannelEligibility(
                 routePlan: session.routePlan, sampleRate: rate, gainConfiguration: inputs.gain,

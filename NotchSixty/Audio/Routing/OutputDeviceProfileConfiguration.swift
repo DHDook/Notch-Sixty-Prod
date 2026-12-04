@@ -323,6 +323,9 @@ struct OutputDeviceProfileConfiguration: Codable, Equatable, Sendable {
     /// physical Sub. Mutually exclusive with the single-Sub PR108 record.
     var coherentMultiSubwooferAlignment:
         CoherentMultiSubwooferAlignmentDeploymentRecord?
+    /// E37 S4a: measured device offsets and the loopback cabling. Optional, so a stored profile without it decodes
+    /// unchanged and encodes byte-identically while it is nil.
+    var deviceOffsets: DeviceOffsetTable?
 
     init(
         enabled: Bool = false,
@@ -337,7 +340,8 @@ struct OutputDeviceProfileConfiguration: Codable, Equatable, Sendable {
         coherentSubwooferAlignment:
             CoherentSubwooferAlignmentDeploymentRecord? = nil,
         coherentMultiSubwooferAlignment:
-            CoherentMultiSubwooferAlignmentDeploymentRecord? = nil
+            CoherentMultiSubwooferAlignmentDeploymentRecord? = nil,
+        deviceOffsets: DeviceOffsetTable? = nil
     ) {
         self.enabled = enabled
         self.programLayout = programLayout
@@ -352,6 +356,7 @@ struct OutputDeviceProfileConfiguration: Codable, Equatable, Sendable {
             coherentSubwooferAlignment
         self.coherentMultiSubwooferAlignment =
             coherentMultiSubwooferAlignment
+        self.deviceOffsets = deviceOffsets
     }
 
     var requiredDeviceUIDs: Set<String> {

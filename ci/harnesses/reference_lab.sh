@@ -118,6 +118,17 @@ if selected e37_clock_resampler_reference; then
     echo "::endgroup::"
 fi
 
+# E37 S4a: device-offset loopback on the anchored satellite path against the hidden-latency model at the eight rates.
+if selected e37_offset_loopback_reference; then
+    echo "::group::e37_offset_loopback_reference"
+    if python3 ci/acoustic_reference_lab/e37_offset_loopback_reference.py; then
+        passed+=(e37_offset_loopback_reference)
+    else
+        failed+=(e37_offset_loopback_reference)
+    fi
+    echo "::endgroup::"
+fi
+
 # E33 S20 part 3 (G77): per-speaker-group EQ on a 5.1 session in linear phase, against an RBJ model at the eight rates.
 if selected e33_eq_groups_reference; then
     echo "::group::e33_eq_groups_reference"

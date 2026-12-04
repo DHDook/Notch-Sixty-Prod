@@ -36,8 +36,10 @@
 extern "C" {
 #endif
 
-#define N60_CLOCK_ABI_VERSION 3u /* v2 (E37 S2): n60_clock_ring_sizing and the n60_satellite object. v3 (E37 S2b): program mode
-                                  * (N60_CLOCK_FOLLOW_PROGRAM), satellite status fillFrames and hostTimeInvalidBlocks, ring cap 2^20 */
+#define N60_CLOCK_ABI_VERSION 4u /* v2 (E37 S2): n60_clock_ring_sizing and the n60_satellite object. v3 (E37 S2b): program mode
+                                  * (N60_CLOCK_FOLLOW_PROGRAM), satellite status fillFrames and hostTimeInvalidBlocks, ring cap 2^20.
+                                  * v4 (E37 S4a): anchored satellite delay (N60_CLOCK_SATELLITE_ANCHORED, two appended config
+                                  * fields) and the offset probe player (section 6) */
 
 #define N60_CLOCK_MAX_CHANNELS 40u
 #define N60_CLOCK_DEFAULT_TAPS 96u
@@ -53,6 +55,14 @@ extern "C" {
  * gains of the legacy bridge controller; LOCKED hands over through the slew limit with no re-centre; an xrun still counts
  * as a lost lock but only re-primes the resampler behind its own short fade. Bypass never engages. */
 #define N60_CLOCK_FOLLOW_PROGRAM 1u
+/* v4, satellite config only. ANCHORED: the satellite's delay behind the master is fixed in host time instead of following
+ * the phase of the two callbacks. Every prime (start, lock, re-lock, underrun) places the read head exactly
+ * targetFill + anchorLeadFrames master frames behind the frame the master presents at the satellite block's host time
+ * (from the master's last push and its measured rate), and the fill trim steers that host-time fill, not the ring fill
+ * (which carries a sawtooth of up to a master block). So the path delay is the same after every restart and equals
+ * n60_satellite_latency_frames, and a measured device offset (S4) stays valid. Needs valid host times on both sides;
+ * without them it primes as v3 does. Not for program mode. */
+#define N60_CLOCK_SATELLITE_ANCHORED 2u
 
 uint32_t n60_clock_abi_version(void);
 
@@ -227,7 +237,14 @@ typedef struct n60_satellite_config {
     uint32_t masterBufferFrames;       /* the callbacks' buffer sizes, for n60_clock_ring_sizing */
     uint32_t satelliteBufferFrames;
     uint32_t lowFrequencyHalvings;     /* 0 = full band; 1 to 4 for a subwoofer-only satellite */
-    uint32_t flags;                    /* N60_CLOCK_FOLLOW_* (v3; 0 before): PROGRAM for the capture-to-output bridges */
+    uint32_t flags;                    /* N60_CLOCK_FOLLOW_* (v3; 0 before): PROGRAM for the capture-to-output bridges;
+                                        * N60_CLOCK_SATELLITE_ANCHORED (v4) */
+    /* v4, read only with ANCHORED (a v3-sized struct is still accepted and reads them as 0). In master frames: */
+    uint32_t anchorLeadFrames;         /* how far ahead of the master the satellite's callback may run (its safety offset
+                                        * plus buffer, at the master rate): added to the anchored delay so the read head
+                                        * never needs frames the master has not pushed yet */
+    uint32_t anchorHistoryFrames;      /* how far ahead the master's callback may run (its safety offset plus buffer): extra
+                                        * ring so the read head's frames are still held when the satellite runs late */
 } n60_satellite_config;
 
 typedef struct n60_satellite_status {
@@ -268,9 +285,56 @@ void n60_satellite_set_muted(n60_satellite *s, uint32_t muted);
 /* Any thread (the satellite thread's last published copy, relaxed). */
 void n60_satellite_status_get(const n60_satellite *s, n60_satellite_status *out);
 /* Latency the path adds to the satellite's channels relative to the master's, in satellite output frames: the kernel
- * look-ahead and half-band delays plus the ring's start fill. The device's own latency, safety offset and buffer are
- * not included; the Core Audio side adds them. */
+ * look-ahead and half-band delays plus the ring's start fill (plus anchorLeadFrames when ANCHORED). The device's own
+ * latency, safety offset and buffer are not included; the Core Audio side adds them. Exact when ANCHORED (host-time
+ * presentation of the same graph frame); the mean when not. */
 double n60_satellite_latency_frames(const n60_satellite *s);
+
+/* ---- 6. Offset probe (v4, E37 S4a) ----------------------------------------------------------------------------- */
+
+/* A one-shot player the master callback runs over the flattened block after the graph renders it and before the block is
+ * split between the master and the satellites, so a probe written on a satellite channel travels through that
+ * satellite's ring, follower and resampler exactly as music does. It writes (replaces) its signal on up to two channels,
+ * from the first frame of a block, once per cue; every other channel is untouched. Used by the offset measurement: the
+ * same frame leaves on one master channel and one satellite channel, and a loopback recorder times the two arrivals.
+ *
+ * The signal is fixed: the core generates the offset chirp itself (n60_measure_offset_chirp_defaults: 2 to 18 kHz, 50 ms,
+ * -30 dBFS peak, 5 ms fades) at the master rate. The probe bypasses the graph, its crossovers and its limiters, so no
+ * caller can hand it anything louder or wider-band (Q13: a borrowed speaker channel gets milliwatts, never a full-band or
+ * full-scale signal).
+ *
+ * Realtime. Allocation: create only. Render is allocation-free and lock-free; the control plane
+ * reaches it through atomics (targets, a cue counter and a clear counter). A cue that arrives while a playback runs waits
+ * for its end and the next block start. Latency: none (it adds nothing to the path). Rates: 40 to 768 kHz (the
+ * chirp's 18 kHz top needs at least 40 kHz). Channels: target indices below the block's channel count; others are ignored. Reset: clear. */
+#define N60_CLOCK_PROBE_NONE 0xFFFFFFFFu
+#define N60_CLOCK_PROBE_MAX_FRAMES (1u << 18)
+
+typedef struct n60_clock_probe n60_clock_probe;
+
+typedef struct n60_clock_probe_status {
+    uint64_t cues;                     /* cues posted */
+    uint64_t played;                   /* playbacks finished */
+    uint32_t playing;                  /* 1 while a playback runs */
+    uint32_t reserved;
+} n60_clock_probe_status;
+
+/* Control plane. Generates the offset chirp at `masterRate`. Null for a rate outside 40 to 768 kHz or on failure. */
+n60_clock_probe *n60_clock_probe_create(double masterRate);
+/* Any thread. The probe's length in frames (the chirp at its rate). */
+uint32_t n60_clock_probe_frames(const n60_clock_probe *p);
+void n60_clock_probe_destroy(n60_clock_probe *p);
+/* Any thread. The two flattened channels the next playback writes (N60_CLOCK_PROBE_NONE for none); read when a playback
+ * starts, so a change never splits one. */
+void n60_clock_probe_set_targets(n60_clock_probe *p, uint32_t channelA, uint32_t channelB);
+/* Any thread. One more playback. */
+void n60_clock_probe_cue(n60_clock_probe *p);
+/* Any thread, honoured at the next render: stops a playback and drops every cue not yet started. */
+void n60_clock_probe_clear(n60_clock_probe *p);
+/* Realtime, master thread. Interleaved block of `channels` channels. */
+void n60_clock_probe_render(n60_clock_probe *p, float *interleaved, uint32_t channels, uint32_t frames);
+/* Any thread (relaxed). */
+void n60_clock_probe_status_get(const n60_clock_probe *p, n60_clock_probe_status *out);
 
 #ifdef __cplusplus
 }

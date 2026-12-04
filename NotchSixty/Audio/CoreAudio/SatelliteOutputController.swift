@@ -22,10 +22,21 @@ protocol SatelliteDeviceDriving: AnyObject {
     /// E37 S3 (G8): calls `handler` on the main queue when the device's nominal sample rate or buffer size changes, until
     /// the returned token is released. Nil where the device cannot be observed.
     func observeDeviceSettings(deviceID: AudioDeviceID, handler: @escaping () -> Void) -> AnyObject?
+    /// E37 S4a: the device's output timing from the HAL. Nil where it cannot be read.
+    func outputTiming(of deviceID: AudioDeviceID) -> SatelliteOutputTiming?
 }
 
 extension SatelliteDeviceDriving {
     func observeDeviceSettings(deviceID: AudioDeviceID, handler: @escaping () -> Void) -> AnyObject? { nil }
+    func outputTiming(of deviceID: AudioDeviceID) -> SatelliteOutputTiming? { nil }
+}
+
+/// E37 S4a: what the HAL reports about an output device's timing.
+struct SatelliteOutputTiming: Equatable {
+    /// Device latency, safety offset and stream latency (what the presented sound trails the output time stamp by).
+    var latencySeconds: Double
+    /// Safety offset plus buffer: how far ahead of its output time stamp the device's callback can run.
+    var leadSeconds: Double
 }
 
 /// Removes its Core Audio listeners when released.
@@ -82,6 +93,25 @@ final class CoreAudioSatelliteDriver: SatelliteDeviceDriving {
     func observeDeviceSettings(deviceID: AudioDeviceID, handler: @escaping () -> Void) -> AnyObject? {
         DeviceSettingsObserver(deviceID: deviceID, handler: handler)
     }
+
+    func outputTiming(of deviceID: AudioDeviceID) -> SatelliteOutputTiming? {
+        let reading = AudioDeviceLatencyReader.read(deviceID: deviceID, input: false, fallbackRate: 0)
+        guard reading.bufferSeconds > 0 else { return nil }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertySafetyOffset, mScope: kAudioObjectPropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain)
+        var safety: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        _ = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &safety)
+        var rateAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate, mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var rate = Float64(0)
+        var rateSize = UInt32(MemoryLayout<Float64>.size)
+        guard AudioObjectGetPropertyData(deviceID, &rateAddress, 0, nil, &rateSize, &rate) == noErr, rate > 0 else { return nil }
+        return SatelliteOutputTiming(
+            latencySeconds: reading.latencySeconds, leadSeconds: reading.bufferSeconds + Double(safety) / rate)
+    }
 }
 
 /// One satellite device's place in the flattened physical channel set.
@@ -109,6 +139,22 @@ struct SatelliteReport: Equatable {
     let lockCount: UInt64
     /// E37 S3 (G9): blocks the device delivered with no valid host time (the rate estimate ignored them).
     var hostTimeInvalidBlocks: UInt64 = 0
+}
+
+/// E37 S4a: what the offset compensation and the measurement need from the running path.
+struct SatelliteLatencySnapshot: Equatable {
+    struct Device: Equatable {
+        let uid: String
+        let rate: Double
+        let halLatencySeconds: Double?
+        /// The satellite path's latency (0 for the master).
+        let addedLatencySeconds: Double
+        let followerState: UInt32
+    }
+
+    let master: Device?
+    /// Running satellites only (a waiting one plays nothing, so it needs no alignment).
+    let satellites: [Device]
 }
 
 final class SatelliteOutputController {
@@ -142,6 +188,8 @@ final class SatelliteOutputController {
         var deviceID = AudioDeviceID(kAudioObjectUnknown)
         var rate = 0.0
         var bufferFrames: UInt32 = 0
+        /// E37 S4a: the HAL's output latency at bring-up.
+        var halLatencySeconds: Double?
         /// E37 S3 (G8): releases the device's settings listeners; set while the satellite is up.
         var observer: AnyObject?
         var procID: AudioDeviceIOProcID?
@@ -159,17 +207,27 @@ final class SatelliteOutputController {
     /// Satellites taken out of a slot. Freed only in `stop()`, after every satellite IOProc is destroyed, because an
     /// unplugged device may still have a callback in flight.
     private var retired: [OpaquePointer] = []
+    /// E37 S4a: the master device (for its HAL timing), the offset probe attached to the tee while running, and the master
+    /// timing read at start.
+    private let masterUID: String?
+    private var probe: OpaquePointer?
+    private var masterTiming: SatelliteOutputTiming?
+    /// E37 S4a: called on the main queue after satellites came up or went (the engine re-checks the offset compensation).
+    var onSatellitesChanged: (() -> Void)?
+    /// E37 S4a: the device latencies the running graph was last compiled with (main thread; the engine owns the value).
+    var appliedDeviceLatencySeconds: [String: Double] = [:]
 
     /// `tee` outlives the controller; the controller never destroys it.
     init?(
         tee: UnsafeMutablePointer<N60SatelliteTee>, satellites: [SatelliteChannelLayout], masterRate: Double,
-        masterBufferFrames: UInt32, driver: SatelliteDeviceDriving, events: AudioHardwareEvents?
+        masterBufferFrames: UInt32, driver: SatelliteDeviceDriving, events: AudioHardwareEvents?, masterUID: String? = nil
     ) {
         self.tee = tee
         self.driver = driver
         self.masterRate = masterRate
         self.masterBufferFrames = masterBufferFrames
         self.events = events
+        self.masterUID = masterUID
         for sat in satellites {
             let index = N60SatelliteTeeAddSlot(tee, sat.firstChannel, sat.channelCount)
             guard index >= 0 else { return nil }
@@ -185,6 +243,10 @@ final class SatelliteOutputController {
         defer { lock.unlock() }
         guard !running else { return }
         running = true
+        if let masterUID, let device = driver.outputDevices().first(where: { $0.uid == masterUID }) {
+            masterTiming = driver.outputTiming(of: device.deviceID)
+        }
+        attachProbeLocked()
         refreshLocked(rebuildRunning: false)
         if let events {
             events.onDeviceListChanged = { [weak self] in self?.refresh() }
@@ -216,6 +278,7 @@ final class SatelliteOutputController {
             usleep(UInt32(min(wait + 0.005, 0.25) * 1_000_000))
         }
         for i in entries.indices { tearDownLocked(&entries[i], reason: "stopped") }
+        detachProbeLocked()
         // Every satellite IOProc is destroyed now; retired satellites can go. A slot that could not be quiesced keeps its
         // satellite (the tee frees it) rather than risk a use after free.
         for sat in retired { n60_satellite_destroy(sat) }
@@ -258,6 +321,9 @@ final class SatelliteOutputController {
     // MARK: Locked helpers
 
     private func refreshLocked(rebuildRunning: Bool) {
+        defer {
+            DispatchQueue.main.async { [weak self] in self?.onSatellitesChanged?() }
+        }
         let devices = driver.outputDevices()
         for i in entries.indices {
             let present = devices.first { $0.uid == entries[i].layout.uid }
@@ -293,6 +359,15 @@ final class SatelliteOutputController {
         cfg.satelliteRate = device.nominalSampleRate
         cfg.masterBufferFrames = masterBufferFrames
         cfg.satelliteBufferFrames = satBuffer
+        // E37 S4a: the delay is anchored in host time, so it is the same after every start and re-lock and a measured
+        // offset stays valid. The leads bound how far either callback runs ahead of its output time stamp.
+        let satTiming = driver.outputTiming(of: device.deviceID)
+        let satLead = satTiming?.leadSeconds ?? Double(satBuffer) / max(device.nominalSampleRate, 1)
+        let masterLead = masterTiming?.leadSeconds ?? Double(masterBufferFrames) / max(masterRate, 1)
+        cfg.flags = N60_CLOCK_SATELLITE_ANCHORED
+        // The core clamps lead plus history to the ring limit, so a large lead never stops the satellite being created.
+        cfg.anchorLeadFrames = UInt32(min((satLead * masterRate).rounded(.up), 262_144))
+        cfg.anchorHistoryFrames = UInt32(min((masterLead * masterRate).rounded(.up), 262_144))
         guard satBuffer <= slot.pointee.maxFrames, let sat = n60_satellite_create(&cfg) else {
             entry.state = .waitingForDevice("satellite could not be created at \(device.nominalSampleRate) Hz")
             return
@@ -322,6 +397,7 @@ final class SatelliteOutputController {
         entry.deviceID = device.deviceID
         entry.rate = device.nominalSampleRate
         entry.bufferFrames = satBuffer
+        entry.halLatencySeconds = satTiming?.latencySeconds
         entry.observer = driver.observeDeviceSettings(deviceID: device.deviceID) { [weak self] in self?.refresh() }
         entry.procID = procID
         entry.state = .running
@@ -341,7 +417,89 @@ final class SatelliteOutputController {
         entry.state = .waitingForDevice(reason)
     }
 
+    // MARK: E37 S4a offset probe and latency snapshot
+
+    /// The latencies the alignment and the measurement need, for the master and every running satellite.
+    func latencySnapshot() -> SatelliteLatencySnapshot {
+        lock.lock()
+        defer { lock.unlock() }
+        let master = masterUID.map {
+            SatelliteLatencySnapshot.Device(
+                uid: $0, rate: masterRate, halLatencySeconds: masterTiming?.latencySeconds, addedLatencySeconds: 0,
+                followerState: N60_CLOCK_STATE_LOCKED)
+        }
+        let satellites: [SatelliteLatencySnapshot.Device] = entries.compactMap { entry in
+            guard entry.state == .running, let slot = N60SatelliteTeeSlot(tee, entry.slotIndex), let sat = slot.pointee.satellite
+            else { return nil }
+            var status = n60_satellite_status()
+            n60_satellite_status_get(sat, &status)
+            return SatelliteLatencySnapshot.Device(
+                uid: entry.layout.uid, rate: entry.rate, halLatencySeconds: entry.halLatencySeconds,
+                addedLatencySeconds: entry.rate > 0 ? n60_satellite_latency_frames(sat) / entry.rate : 0,
+                followerState: status.state)
+        }
+        return SatelliteLatencySnapshot(master: master, satellites: satellites)
+    }
+
+    /// The flattened channel of the master block that carries `channel` of `deviceUID` (the master or a satellite).
+    func probeChannel(deviceUID: String, channel: UInt32) -> UInt32? {
+        lock.lock()
+        defer { lock.unlock() }
+        if deviceUID == masterUID {
+            return channel < tee.pointee.masterCount ? tee.pointee.masterFirst + channel : nil
+        }
+        guard let layout = entries.first(where: { $0.layout.uid == deviceUID })?.layout, channel < layout.channelCount else {
+            return nil
+        }
+        return layout.firstChannel + channel
+    }
+
+    private func attachProbeLocked() {
+        guard probe == nil else { return }
+        // The core generates the offset chirp itself (fixed band and level, Q13).
+        guard let created = n60_clock_probe_create(masterRate) else { return }
+        n60_clock_probe_set_targets(created, N60_CLOCK_PROBE_NONE, N60_CLOCK_PROBE_NONE)
+        if N60SatelliteTeeSetProbe(tee, created) {
+            probe = created
+        } else {
+            n60_clock_probe_destroy(created)
+        }
+    }
+
+    private func detachProbeLocked() {
+        guard let old = probe else { return }
+        probe = nil
+        // If the master did not leave its block, the probe is left allocated rather than freed under a live render.
+        if N60SatelliteTeeSetProbe(tee, nil) { n60_clock_probe_destroy(old) }
+    }
+
     private func retireLocked(_ satellite: OpaquePointer?) {
         if let satellite { retired.append(satellite) }
+    }
+}
+
+extension SatelliteOutputController: ClockOffsetProbing {
+    func setProbeTargets(_ channelA: UInt32?, _ channelB: UInt32?) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard running, let probe else { return false }
+        n60_clock_probe_set_targets(probe, channelA ?? N60_CLOCK_PROBE_NONE, channelB ?? N60_CLOCK_PROBE_NONE)
+        return true
+    }
+
+    func cueProbe() {
+        lock.lock()
+        defer { lock.unlock() }
+        if let probe { n60_clock_probe_cue(probe) }
+    }
+
+    /// Playbacks finished since start (tests and diagnostics).
+    func probePlayedCount() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let probe else { return 0 }
+        var status = n60_clock_probe_status()
+        n60_clock_probe_status_get(probe, &status)
+        return status.played
     }
 }
