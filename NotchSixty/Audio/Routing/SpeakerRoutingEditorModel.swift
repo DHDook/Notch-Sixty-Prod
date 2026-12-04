@@ -801,6 +801,18 @@ extension SpeakerRoutingEditorModel {
         return other.map(EndpointMove.swapped) ?? .moved
     }
 
+    /// E37 S5: moves several ways to new endpoints in one edit (the routing guidance fix). The caller checks the targets are free.
+    func replaceEndpoints(_ moves: [(way: UUID, endpoint: PhysicalOutputEndpoint)]) {
+        let targets = Dictionary(uniqueKeysWithValues: moves.map { ($0.way, $0.endpoint) })
+        mutate {
+            for s in $0.speakers.indices {
+                for w in $0.speakers[s].ways.indices {
+                    if let endpoint = targets[$0.speakers[s].ways[w].id] { $0.speakers[s].ways[w].endpoint = endpoint }
+                }
+            }
+        }
+    }
+
     // MARK: Linear phase
 
     /// A speaker's crossover realisation over its filtered ways; nil when none is filtered (a sub, a full-range speaker).

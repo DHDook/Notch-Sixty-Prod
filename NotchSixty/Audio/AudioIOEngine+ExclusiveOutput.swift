@@ -11,15 +11,21 @@ extension AudioIOEngine {
         try watchExclusiveAccess(of: output)
     }
 
-    /// The other app holding `output` exclusively, or nil when the device is free or held by this process.
+    /// The other app holding `output` exclusively, or nil when the device is free, held by this process, or held by a
+    /// process that has exited (G76).
     func exclusiveHolder(of output: AudioOutputDevice) -> ExclusiveOutputHolder? {
         guard let pid = ExclusiveOutputAccess.otherHolderPID(
             hogOwner: eventMonitor.exclusiveAccessOwner(of: output.deviceID), ownPID: getpid()) else { return nil }
         return ExclusiveOutputHolder(pid: pid, name: ExclusiveOutputAccess.appName(pid: pid))
     }
 
-    /// Listener callback: the selected output's exclusive owner changed.
+    /// Listener callback: the watched device's exclusive owner changed. Idle after Stop with a restore pending (G88),
+    /// it puts the device back as soon as the other app lets go.
     func handleSelectedOutputExclusiveAccessChanged() {
+        if lifecycle.state == .idle {
+            retryPendingExclusiveRestore()
+            return
+        }
         guard let output = selectedOutputDevice else { return }
         let holder = exclusiveHolder(of: output)
         switch ExclusiveOutputAccess.action(state: lifecycle.state, heldByOther: holder != nil) {
@@ -43,6 +49,38 @@ extension AudioIOEngine {
     func holdIfExclusiveAccessRefused(_ error: Error, output: AudioOutputDevice) -> Bool {
         guard ExclusiveOutputAccess.isExclusiveAccessRefusal(error) else { return false }
         return holdIfOutputHeldByAnotherApp(output)
+    }
+
+    /// G74: the message for a '!hog' refusal from a device of the build other than the selected output (a fold or
+    /// spatial program source, or a routed output on another device), naming its holder. Nil for any other failure.
+    func exclusiveSourceRefusalMessage(_ error: Error, output: AudioOutputDevice) -> String? {
+        guard ExclusiveOutputAccess.isExclusiveAccessRefusal(error) else { return nil }
+        var uids = Set<String>()
+        if let plan = programFoldPlan, !plan.foldDown.usesDriverSource { uids.insert(plan.sourceUID) }
+        if let headphone = headphoneDeviceProfileConfiguration, headphone.enabled,
+           headphone.spatialMode == .virtualSpeakers, let source = headphone.programSourceDeviceUID {
+            uids.insert(source)
+        }
+        if let routing = speakerRoutingConfiguration, routing.enabled {
+            uids.formUnion(routing.outputEndpoints.map(\.deviceUID))
+        }
+        if let routing = multiOutputRoutingConfiguration, routing.enabled { uids.formUnion(routing.requiredDeviceUIDs) }
+        uids.remove(output.uid)
+        for uid in uids.sorted() {
+            guard let device = outputDevices.first(where: { $0.uid == uid }),
+                  let holder = exclusiveHolder(of: device) else { continue }
+            return ExclusiveOutputAccess.sourceHeldMessage(
+                holderName: holder.name, deviceName: device.name, outputName: output.name)
+        }
+        return nil
+    }
+
+    /// G92: a start-up state refused by Core Audio settles in idle, through `stopping` only where that step is allowed
+    /// (`requestingPermission` goes straight to idle).
+    func settleIdleAfterStartRefusal() {
+        guard lifecycle.state != .running, lifecycle.state != .idle else { return }
+        if AudioLifecycleStateMachine.canTransition(from: lifecycle.state, to: .stopping) { try? setLifecycle(.stopping) }
+        try? setLifecycle(.idle)
     }
 
     /// Tears the transport down and waits in `outputHeldByAnotherApp`. Rate changes are ignored while held; the rebuild
@@ -69,31 +107,57 @@ extension AudioIOEngine {
             resumeAfterExclusiveHold()
             return true
         }
-        var protection: ExclusiveOutputAccess.Protection?
-        if exclusiveHoldProtectsSelectedOutput {
-            // G73 (owner, option B): mute the crossover-fed device while held. The volume monitor stops first so the
-            // engine's own mute is not mirrored into the user's master volume (the rebuild reinstalls it).
-            masterVolumeController.stopMonitoring()
-            let (outcome, restore) = ExclusiveOutputAccess.protect(
-                deviceID: output.deviceID, uid: output.uid, controller: masterVolumeController)
-            protection = outcome
-            // A restore still pending from an earlier hold on this device (refused, unplugged, or stopped while held)
-            // keeps the original state, so the engine's own earlier mute is never mistaken for the user's.
-            if let pending = recovery.exclusiveHoldRestores[output.uid] {
-                recovery.setExclusiveHoldRestore(pending.merged(with: restore), for: output.uid)
-                if outcome == .alreadyMuted, pending.unmute { protection = .muted }
-                if outcome == .refused, pending.volume != nil,
-                   let level = (try? masterVolumeController.inspect(deviceID: output.deviceID))?.level,
-                   level <= ExclusiveOutputAccess.silentLevel {
-                    protection = .volumeLowered
-                }
-            } else if let restore {
-                recovery.setExclusiveHoldRestore(restore, for: output.uid)
-            }
+        // The volume monitor is off while held, so the engine's own mute (G73) is never mirrored into the user's master
+        // volume; the exit from the hold restarts it (G87).
+        masterVolumeController.stopMonitoring()
+        setLastError(ExclusiveOutputAccess.message(
+            holderName: holder?.name, outputName: output.name, protection: protectHeldOutput(output)))
+        // G76: an owner that exits without Core Audio clearing it is noticed by a periodic liveness check.
+        scheduleExclusiveHoldLivenessCheck(generation: recovery.advanceExclusiveHoldWatch())
+        return true
+    }
+
+    /// While held: watch the selected output again (it may have re-enumerated with a new AudioDeviceID, G76), resume if
+    /// it is free, and otherwise protect it again and refresh the message (a routing change may have made it a
+    /// crossover device, G90; a re-enumerated device may have come back unmuted).
+    func refreshExclusiveHold() {
+        guard lifecycle.state == .outputHeldByAnotherApp, let output = selectedOutputDevice else { return }
+        do {
+            try watchExclusiveAccess(of: output)
+        } catch {
+            forceFailedState(error)
+            return
+        }
+        guard let holder = exclusiveHolder(of: output) else {
+            resumeAfterExclusiveHold()
+            return
         }
         setLastError(ExclusiveOutputAccess.message(
-            holderName: holder?.name, outputName: output.name, protection: protection))
-        return true
+            holderName: holder.name, outputName: output.name, protection: protectHeldOutput(output)))
+    }
+
+    /// G73 (owner, option B): mutes the held device when it feeds drivers through the routing crossover, best effort,
+    /// and keeps what to put back. Nil when the device feeds no crossover (a record from earlier stays pending, so a
+    /// device the engine muted stays muted until the other app lets go).
+    private func protectHeldOutput(_ output: AudioOutputDevice) -> ExclusiveOutputAccess.Protection? {
+        guard exclusiveHoldProtectsSelectedOutput else { return nil }
+        let (outcome, restore) = ExclusiveOutputAccess.protect(
+            deviceID: output.deviceID, uid: output.uid, controller: masterVolumeController)
+        var protection = outcome
+        // A restore still pending from an earlier hold on this device (refused, unplugged, or stopped while held) keeps
+        // the original state, so the engine's own earlier mute is never mistaken for the user's.
+        if let pending = recovery.exclusiveHoldRestores[output.uid] {
+            recovery.setExclusiveHoldRestore(pending.merged(with: restore), for: output.uid)
+            if outcome == .alreadyMuted, pending.unmute { protection = .muted }
+            if outcome == .refused, pending.volume != nil,
+               let level = (try? masterVolumeController.inspect(deviceID: output.deviceID))?.level,
+               level <= ExclusiveOutputAccess.silentLevel {
+                protection = .volumeLowered
+            }
+        } else if let restore {
+            recovery.setExclusiveHoldRestore(restore, for: output.uid)
+        }
+        return protection
     }
 
     /// True while held on a selected output that feeds drivers through the routing crossover (E9): the engine keeps
@@ -101,6 +165,39 @@ extension AudioIOEngine {
     var exclusiveHoldProtectsSelectedOutput: Bool {
         guard lifecycle.state == .outputHeldByAnotherApp, let uid = selectedOutputDevice?.uid else { return false }
         return speakerRoutingConfiguration.map { ActiveSpeakerFailsafe.crossoverDeviceUIDs($0).contains(uid) } ?? false
+    }
+
+    /// True while the selected output still carries a mute or volume the engine set for a hold (G91).
+    var exclusiveRestorePendingForSelectedOutput: Bool {
+        guard let uid = selectedOutputDevice?.uid else { return false }
+        return recovery.exclusiveHoldRestores[uid] != nil
+    }
+
+    /// G86: an in-app volume or mute change while another app holds a protected device (held, or idle after Stop with
+    /// the engine's mute still on it) goes into the pending restore instead of the device, and is written on release.
+    /// Only the fields that changed are folded, so a change made outside the app while held is not overwritten.
+    /// Returns true when the change must not be written to the device now.
+    func foldMasterVolumeIntoPendingRestore(_ configuration: MasterVolumeConfiguration) -> Bool {
+        guard let output = selectedOutputDevice else { return false }
+        let pending = recovery.exclusiveHoldRestores[output.uid]
+        guard exclusiveHoldProtectsSelectedOutput || (pending != nil && exclusiveHolder(of: output) != nil) else {
+            return false
+        }
+        let current = masterVolumeConfiguration
+        let level = masterVolumeCapabilities.controlMode == .device && configuration.level != current.level
+            ? configuration.level : nil
+        let muted = masterVolumeCapabilities.usesDeviceMute && configuration.muted != current.muted
+            ? configuration.muted : nil
+        guard level != nil || muted != nil else { return true }
+        let record = pending ?? ExclusiveOutputAccess.ProtectionRestore(uid: output.uid, unmute: false, volume: nil)
+        recovery.setExclusiveHoldRestore(record.folding(level: level, muted: muted), for: output.uid)
+        return true
+    }
+
+    /// G89: setters clear the last error on success, except while held: the hold message (and its "quit it now"
+    /// instruction when Core Audio refused the mute) stays until the hold ends.
+    func clearLastErrorUnlessHeld() {
+        if lifecycle.state != .outputHeldByAnotherApp { setLastError(nil) }
     }
 
     /// Puts back the device mute or volume each hold set, per device UID. A record stays pending (and this returns
@@ -124,9 +221,19 @@ extension AudioIOEngine {
 
     /// `setLifecycle` calls this on every exit from the held state (release, Stop, Quit, unplug, failure).
     func exclusiveHoldEnded(next: AudioLifecycleState) {
+        _ = recovery.advanceExclusiveHoldWatch()  // ends the liveness checks of this hold (G76)
         let restored = restoreExclusiveHoldProtection()
-        // A rebuild reinstalls the volume monitor; Stop and Failed do not, so follow outside changes again here.
-        if next != .recoveringOutput { try? syncMasterVolumeMonitorToSelectedOutput() }
+        // G87, G91: follow outside volume changes again on every exit (a recovery that backs off or fails would
+        // otherwise leave the monitor off), unless the selected output still carries the engine's own mute, which
+        // must not be mirrored into the master volume; the restore restarts the monitor.
+        if !exclusiveRestorePendingForSelectedOutput { try? syncMasterVolumeMonitorToSelectedOutput() }
+        // G88: Stop while the other app still holds the device: keep watching it, so its release restores at once,
+        // and keep the liveness check (G76) for a holder that exits without Core Audio clearing the owner.
+        if next == .stopping, exclusiveRestorePendingForSelectedOutput, let output = selectedOutputDevice,
+           exclusiveHolder(of: output) != nil {
+            try? watchExclusiveAccess(of: output)
+            scheduleExclusiveHoldLivenessCheck(generation: recovery.advanceExclusiveHoldWatch())
+        }
         // A failure keeps its own reason; the pending restore is retried and reported on the next rebuild.
         if next != .failed, let message = pendingRestoreMessage(restored: restored) { setLastError(message) }
     }
@@ -136,18 +243,30 @@ extension AudioIOEngine {
         pendingRestoreMessage(restored: restoreExclusiveHoldProtection())
     }
 
-    /// Quit: a last try at pending restores (a holder that let go while the engine was idle has no listener), then the
-    /// volume monitor stops. Records still pending (held, refused, absent) are lost with the session (G84).
+    /// Quit: a last try at pending restores (a holder that let go while the engine was idle and whose release was not
+    /// seen), then the volume monitor stops. Records still pending (held, refused, absent) are lost with the session
+    /// (G84).
     func stopMasterVolumeForTermination() {
         restoreExclusiveHoldProtection()
         masterVolumeController.stopMonitoring()
     }
 
-    /// A device-list change: retry pending restores (a replugged device, a holder gone after Stop) unless a hold is
-    /// active. Silent: it never replaces a recovery or failure reason; Stop and the next rebuild report.
+    /// A device-list change, or the release of a device watched while idle (G88): retry pending restores (a replugged
+    /// device, a holder gone after Stop) unless a hold is active. It never replaces a recovery or failure reason; idle,
+    /// a restore of the selected output clears the "still holds" message and the watch ends once nothing is pending.
     func retryPendingExclusiveRestore() {
         guard lifecycle.state != .outputHeldByAnotherApp, !recovery.exclusiveHoldRestores.isEmpty else { return }
+        let selectedWasPending = exclusiveRestorePendingForSelectedOutput
         restoreExclusiveHoldProtection()
+        let selectedRestored = selectedWasPending && !exclusiveRestorePendingForSelectedOutput
+        // G91: the device no longer carries the engine's mute, so the monitor may follow it again.
+        if selectedRestored { try? syncMasterVolumeMonitorToSelectedOutput() }
+        // Idle: the watch and the "still holds" message end with the selected output's restore, or once nothing is
+        // pending (the output was switched after Stop and the old device's holder let go). Another pending device
+        // (unplugged) keeps its record for its replug without a message.
+        guard lifecycle.state == .idle, selectedRestored || recovery.exclusiveHoldRestores.isEmpty else { return }
+        eventMonitor.removeSelectedOutputSampleRateMonitor()
+        setLastError(nil)
     }
 
     /// Why a present device is still muted: another app still holds it, or Core Audio refused the unmute. An absent
@@ -172,6 +291,29 @@ extension AudioIOEngine {
         setLastError(nil)
         try? setLifecycle(.recoveringOutput)  // restores the device; says so if Core Audio refused
         scheduleRecoveryAttempt(generation: generation, delay: 0)
+    }
+
+    /// G76: while held, check every few seconds that the holder still exists. An owner whose process has exited reads
+    /// as free (`exclusiveHolder`), so the engine resumes and the rebuild either succeeds or fails with counted backoff.
+    /// Idle after Stop while held (G88), the same check retries the pending restore of the selected output.
+    func checkExclusiveHoldLiveness(generation: UInt64) {
+        guard generation == recovery.exclusiveHoldWatchGeneration else { return }
+        switch lifecycle.state {
+        case .outputHeldByAnotherApp:
+            handleSelectedOutputExclusiveAccessChanged()
+            if lifecycle.state == .outputHeldByAnotherApp { scheduleExclusiveHoldLivenessCheck(generation: generation) }
+        case .idle where exclusiveRestorePendingForSelectedOutput:
+            retryPendingExclusiveRestore()
+            if exclusiveRestorePendingForSelectedOutput { scheduleExclusiveHoldLivenessCheck(generation: generation) }
+        default:
+            return
+        }
+    }
+
+    private func scheduleExclusiveHoldLivenessCheck(generation: UInt64) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + ExclusiveOutputAccess.holderLivenessInterval) { [weak self] in
+            self?.checkExclusiveHoldLiveness(generation: generation)
+        }
     }
 
     private func watchExclusiveAccess(of output: AudioOutputDevice) throws {

@@ -92,7 +92,7 @@ extension AudioIOEngine {
 
         commitStereoEQConfiguration(configuration, after: receipt)
         commitEQConfiguration(legacyEQConfiguration(from: configuration), after: receipt)
-        setLastError(nil)
+        clearLastErrorUnlessHeld()
     }
 
     func applyPlaybackControlConfiguration(_ configuration: PlaybackControlConfiguration) throws {
@@ -181,6 +181,6 @@ extension AudioIOEngine {
         }
 
         commitPlaybackControlConfiguration(configuration, after: receipt)
-        setLastError(nil)
+        clearLastErrorUnlessHeld()
     }
 }

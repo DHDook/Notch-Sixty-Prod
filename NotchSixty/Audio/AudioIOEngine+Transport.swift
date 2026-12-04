@@ -34,10 +34,11 @@ extension AudioIOEngine {
             tearDownTransport(fadeOut: false)
             if ExclusiveOutputAccess.isExclusiveAccessRefusal(error), exclusiveHolder(of: output) != nil {
                 // E23 S8: start-up states cannot enter the hold directly; settle in idle, then wait for the device.
-                if lifecycle.state != .running { try? setLifecycle(.stopping); try? setLifecycle(.idle) }
+                settleIdleAfterStartRefusal()
                 if holdIfExclusiveAccessRefused(error, output: output) { return }
             }
             forceFailedState(error)
+            if let named = exclusiveSourceRefusalMessage(error, output: output) { setLastError(named) }  // G74
             throw error
         }
     }
@@ -51,6 +52,9 @@ extension AudioIOEngine {
     }
 
     func buildTransport(output: AudioOutputDevice) throws {
+        #if DEBUG
+        try transport.buildTransportInterceptorForTesting?(output)
+        #endif
         guard output.nominalSampleRate <= RateCapacity.supportedMaximumSampleRate else {
             throw CoreAudioTransportError.sampleRateAboveSupportedMaximum(
                 rate: output.nominalSampleRate, maximum: RateCapacity.supportedMaximumSampleRate)
@@ -150,9 +154,15 @@ extension AudioIOEngine {
         if let configuration, active { try validateSpeakerRoutingActivation(configuration) }
         guard configuration != speakerRoutingConfiguration else { return }
         let wasActive = speakerRoutingConfiguration?.enabled == true
+        if lifecycle.state == .outputHeldByAnotherApp {
+            // E23 G90: nothing of ours plays; store it, then mute the held device if it now feeds a crossover.
+            transport.setSpeakerRoutingConfiguration(configuration)
+            refreshExclusiveHold()
+            return
+        }
         guard lifecycle.state != .idle, active || wasActive else {
             transport.setSpeakerRoutingConfiguration(configuration)
-            setLastError(nil)
+            clearLastErrorUnlessHeld()
             return
         }
         if let configuration, active, let current = speakerRoutingConfiguration, wasActive,
@@ -161,11 +171,11 @@ extension AudioIOEngine {
            current.subwooferSourceCount == configuration.subwooferSourceCount {
             try republishLiveGraph(currentLiveGraphInputs, routing: configuration)
             transport.setSpeakerRoutingConfiguration(configuration)
-            setLastError(nil)
+            clearLastErrorUnlessHeld()
             return
         }
         transport.setSpeakerRoutingConfiguration(configuration)
-        setLastError(nil)
+        clearLastErrorUnlessHeld()
         scheduleSampleRateReconfiguration(countsAsSampleRateChange: false, fadeOut: true, settleDelay: 0.03)
     }
 
@@ -717,11 +727,14 @@ extension AudioIOEngine {
         if !selectedIsPresent {
             masterVolumeController.stopMonitoring()
             masterVolume.setCapabilities(.softwareOnly)
-        } else if lifecycle.state != .outputHeldByAnotherApp {
-            // E23 S8 (G73): while held the monitor stays off, so the engine's own mute is not mirrored.
+        } else if lifecycle.state != .outputHeldByAnotherApp, !exclusiveRestorePendingForSelectedOutput {
+            // E23 S8 (G73, G91): while held or still carrying the engine's own mute the monitor stays off, so that mute
+            // is not mirrored into the user's master volume; the restore restarts it.
             try? syncMasterVolumeMonitorToSelectedOutput()
         }
         retryPendingExclusiveRestore()
+        // E23 G76: a device that re-enumerated while held (new AudioDeviceID) is watched and protected again.
+        if selectedIsPresent, lifecycle.state == .outputHeldByAnotherApp { refreshExclusiveHold() }
 
         if (!selectedIsPresent || !spatialSourceIsPresent)
             && (lifecycle.state == .running || lifecycle.state == .reconfiguring

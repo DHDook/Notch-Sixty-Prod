@@ -26,6 +26,8 @@ final class OutputRecoveryState {
     private(set) var sampleRateChangesHandled: UInt64 = 0
     /// E23 S8 (G73): the device mute or volume to put back when the exclusive hold ends.
     @ObservationIgnored private(set) var exclusiveHoldRestores: [String: ExclusiveOutputAccess.ProtectionRestore] = [:]
+    /// E23 G76: the holder-liveness check of the current hold carries this value; every exit from the hold bumps it.
+    @ObservationIgnored private(set) var exclusiveHoldWatchGeneration: UInt64 = 0
 
     /// Discards every pending reconfiguration and recovery (Stop, quit). Later attempts see a stale generation.
     func cancelAllPending() {
@@ -69,6 +71,11 @@ final class OutputRecoveryState {
     func setResumeAfterWake(_ value: Bool) { resumeAfterWake = value }
     func setExclusiveHoldRestore(_ value: ExclusiveOutputAccess.ProtectionRestore?, for uid: String) {
         exclusiveHoldRestores[uid] = value
+    }
+    /// Invalidates any liveness check already scheduled and returns the value the next one must carry.
+    func advanceExclusiveHoldWatch() -> UInt64 {
+        exclusiveHoldWatchGeneration &+= 1
+        return exclusiveHoldWatchGeneration
     }
     func setLowLatencyRestorePending(_ value: Bool) { lowLatencyRestorePending = value }
     func setLowLatencyOutputProfileActive(_ value: Bool) { lowLatencyOutputProfileActive = value }

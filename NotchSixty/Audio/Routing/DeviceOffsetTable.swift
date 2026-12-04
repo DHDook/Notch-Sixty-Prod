@@ -110,6 +110,13 @@ struct DeviceOffsetTable: Codable, Equatable, Sendable {
         return find(referenceUID, deviceUID)?.offsetSeconds
     }
 
+    /// The stored aggregate record for this clock device, device and rate (for display); nil when not measured.
+    func aggregateRecord(referenceUID: String, deviceUID: String, sampleRate: Double) -> AggregateOffsetRecord? {
+        (aggregateRecords ?? []).last {
+            $0.referenceUID == referenceUID && $0.deviceUID == deviceUID && abs($0.sampleRate - sampleRate) < Self.rateTolerance
+        }
+    }
+
     /// Stores `new`, replacing a record of the same clock device, device and rate.
     mutating func storeAggregate(_ new: AggregateOffsetRecord) {
         var all = aggregateRecords ?? []

@@ -33,7 +33,9 @@ final class ExclusiveOutputAccessTests: XCTestCase {
         func monitorExclusiveAccess(of deviceID: AudioDeviceID, onChange: @escaping () -> Void) throws {
             exclusiveWatch = (deviceID, onChange)
         }
-        func exclusiveAccessOwner(of deviceID: AudioDeviceID) -> pid_t? { hogOwner }
+        /// Per-device owners (G74); a device not listed reads `hogOwner`.
+        var ownersByDevice: [AudioDeviceID: pid_t] = [:]
+        func exclusiveAccessOwner(of deviceID: AudioDeviceID) -> pid_t? { ownersByDevice[deviceID] ?? hogOwner }
         func stop() { removeSelectedOutputSampleRateMonitor() }
 
         func setOwner(_ pid: pid_t) {
@@ -68,7 +70,8 @@ final class ExclusiveOutputAccessTests: XCTestCase {
             }
             if !ignoreWrites { self.muted = muted }
         }
-        func monitor(deviceID: AudioDeviceID?) throws {}
+        var monitorCalls = 0
+        func monitor(deviceID: AudioDeviceID?) throws { monitorCalls += 1 }
         func stopMonitoring() { stopMonitoringCalls += 1 }
     }
 
@@ -151,7 +154,7 @@ final class ExclusiveOutputAccessTests: XCTestCase {
         XCTAssertNil(ExclusiveOutputAccess.otherHolderPID(hogOwner: 500, ownPID: 500))
         XCTAssertNil(ExclusiveOutputAccess.otherHolderPID(hogOwner: nil, ownPID: 500))
         XCTAssertNil(ExclusiveOutputAccess.otherHolderPID(hogOwner: 0, ownPID: 500))
-        XCTAssertEqual(ExclusiveOutputAccess.otherHolderPID(hogOwner: 812, ownPID: 500), 812)
+        XCTAssertEqual(ExclusiveOutputAccess.otherHolderPID(hogOwner: 812, ownPID: 500, isAlive: { _ in true }), 812)
     }
 
     func testActionPerState() {
@@ -170,7 +173,7 @@ final class ExclusiveOutputAccessTests: XCTestCase {
             CoreAudioTransportError.operationFailed(operation: "start output", status: kAudioDevicePermissionsError)))
         XCTAssertFalse(ExclusiveOutputAccess.isExclusiveAccessRefusal(
             CoreAudioTransportError.operationFailed(operation: "start output", status: kAudioHardwareUnspecifiedError)))
-        XCTAssertFalse(ExclusiveOutputAccess.isExclusiveAccessRefusal(CoreAudioTransportError.aggregateDeviceNotReady))
+        XCTAssertFalse(ExclusiveOutputAccess.isExclusiveAccessRefusal(CoreAudioTransportError.processObjectUnavailable))
     }
 
     func testMessageNamesHolderAndWarnsOnlyForACrossoverDevice() {
@@ -452,7 +455,7 @@ final class ExclusiveOutputAccessTests: XCTestCase {
         try engine.start()
         XCTAssertTrue(fake.muted)
         monitor.hogOwner = -1
-        engine.forceFailedState(CoreAudioTransportError.aggregateDeviceNotReady)
+        engine.forceFailedState(CoreAudioTransportError.processObjectUnavailable)
         XCTAssertEqual(engine.lifecycleState, .failed)
         XCTAssertFalse(fake.muted)
         engine.stop()
@@ -504,7 +507,7 @@ final class ExclusiveOutputAccessTests: XCTestCase {
     func testOwnerChangeWithoutReleaseKeepsWaiting() throws {
         let (engine, monitor, _) = makeEngine(owner: otherPID)
         try engine.start()
-        monitor.setOwner(otherPID + 1)
+        monitor.setOwner(getppid())  // a live process that is not this one
         XCTAssertEqual(engine.lifecycleState, .outputHeldByAnotherApp)
         XCTAssertNotNil(monitor.exclusiveWatch)
         engine.stop()
@@ -543,7 +546,7 @@ final class ExclusiveOutputAccessTests: XCTestCase {
             XCTAssertEqual(engine.lifecycleState, .idle)
         }
         let (engine, _, _) = makeEngine(owner: otherPID)
-        XCTAssertFalse(engine.holdIfExclusiveAccessRefused(CoreAudioTransportError.aggregateDeviceNotReady, output: dac))
+        XCTAssertFalse(engine.holdIfExclusiveAccessRefused(CoreAudioTransportError.processObjectUnavailable, output: dac))
         XCTAssertTrue(engine.holdIfExclusiveAccessRefused(refusal, output: dac))
         XCTAssertEqual(engine.lifecycleState, .outputHeldByAnotherApp)
         // Already held: a second refusal cannot re-enter, and says so.
@@ -555,5 +558,302 @@ final class ExclusiveOutputAccessTests: XCTestCase {
         XCTAssertNil(makeEngine(owner: getpid()).0.exclusiveHolder(of: dac))
         XCTAssertNil(makeEngine(owner: nil).0.exclusiveHolder(of: dac))
         XCTAssertEqual(makeEngine(owner: otherPID).0.exclusiveHolder(of: dac)?.pid, otherPID)
+    }
+
+    // MARK: S8 follow-ups (G74, G76, G77, G86-G92)
+
+    private let refusal = CoreAudioTransportError.operationFailed(
+        operation: "start output", status: kAudioDevicePermissionsError)
+    /// Above the highest pid macOS hands out, so no process has it.
+    private let exitedPID: pid_t = 999_999
+
+    /// G76: an owner whose process has exited is not a holder.
+    func testAnExitedOwnerIsNotAHolder() {
+        XCTAssertNil(ExclusiveOutputAccess.otherHolderPID(hogOwner: 812, ownPID: 500, isAlive: { _ in false }))
+        XCTAssertEqual(ExclusiveOutputAccess.otherHolderPID(hogOwner: 812, ownPID: 500, isAlive: { _ in true }), 812)
+        XCTAssertTrue(ExclusiveOutputAccess.isProcessAlive(getpid()))
+        XCTAssertTrue(ExclusiveOutputAccess.isProcessAlive(otherPID), "launchd exists even when signalling it is refused")
+        XCTAssertFalse(ExclusiveOutputAccess.isProcessAlive(exitedPID))
+        XCTAssertNil(makeEngine(owner: exitedPID).0.exclusiveHolder(of: dac))
+    }
+
+    /// G76: the liveness check ends a hold whose owner exited without Core Audio clearing it; a stale check does not.
+    func testLivenessCheckEndsAHoldWhoseOwnerExited() throws {
+        let (engine, monitor, _) = makeEngine(owner: otherPID)
+        try engine.start()
+        let generation = engine.recovery.exclusiveHoldWatchGeneration
+        monitor.hogOwner = exitedPID  // no listener event
+        engine.checkExclusiveHoldLiveness(generation: generation &- 1)
+        XCTAssertEqual(engine.lifecycleState, .outputHeldByAnotherApp, "a check from an earlier hold is ignored")
+        engine.checkExclusiveHoldLiveness(generation: generation)
+        XCTAssertEqual(engine.lifecycleState, .recoveringOutput)
+        XCTAssertNotEqual(engine.recovery.exclusiveHoldWatchGeneration, generation, "leaving the hold ends the checks")
+        engine.stop()
+    }
+
+    func testLivenessCheckKeepsWaitingWhileTheOwnerLives() throws {
+        let (engine, _, _) = makeEngine(owner: otherPID)
+        try engine.start()
+        engine.checkExclusiveHoldLiveness(generation: engine.recovery.exclusiveHoldWatchGeneration)
+        XCTAssertEqual(engine.lifecycleState, .outputHeldByAnotherApp)
+        engine.stop()
+    }
+
+    /// G76: a device that re-enumerates with a new AudioDeviceID while held is watched again and muted again.
+    func testReEnumeratedDeviceIsWatchedAndProtectedAgain() throws {
+        let (engine, monitor, catalog, fake) = try crossoverEngineWithCatalog(owner: otherPID)
+        try engine.start()
+        XCTAssertEqual(monitor.exclusiveWatch?.deviceID, crossoverDAC.deviceID)
+        let renumbered = AudioOutputDevice(
+            deviceID: 99, uid: crossoverDAC.uid, name: crossoverDAC.name, nominalSampleRate: 96_000,
+            availableSampleRateRanges: [], outputChannelCount: 4)
+        catalog.devices = [renumbered]
+        fake.muted = false  // the USB reset brought it back unmuted
+        monitor.onDeviceListChanged?()
+        XCTAssertEqual(engine.lifecycleState, .outputHeldByAnotherApp)
+        XCTAssertEqual(monitor.exclusiveWatch?.deviceID, 99)
+        XCTAssertTrue(fake.muted)
+        XCTAssertTrue(engine.lastErrorDescription?.contains("has muted Crossover DAC") == true)
+        monitor.setOwner(-1)
+        XCTAssertEqual(engine.lifecycleState, .recoveringOutput)
+        XCTAssertFalse(fake.muted, "the original record still undoes the engine's mute")
+        engine.stop()
+    }
+
+    /// G77, G92: a '!hog' refusal thrown by the build inside start() (the player took the device during the build)
+    /// settles in idle from a start-up state and then waits in the named state.
+    func testHogRefusalFromTheBuildDuringStartEntersTheHold() throws {
+        let (engine, monitor, _) = makeEngine(owner: -1)
+        engine.transport.buildTransportInterceptorForTesting = { [refusal, otherPID] _ in
+            monitor.hogOwner = otherPID
+            throw refusal
+        }
+        try engine.start()
+        XCTAssertEqual(engine.lifecycleState, .outputHeldByAnotherApp)
+        XCTAssertTrue(engine.lastErrorDescription?.contains("exclusive control of USB DAC") == true)
+        XCTAssertEqual(monitor.exclusiveWatch?.deviceID, dac.deviceID)
+        engine.stop()
+    }
+
+    /// G77: a '!hog' refusal from the build in the recovery attempt enters the hold; with the owner free it is an
+    /// ordinary counted build failure.
+    func testHogRefusalFromTheRecoveryBuild() throws {
+        let (engine, monitor, _) = makeEngine(owner: otherPID)
+        try engine.start()
+        monitor.setOwner(-1)
+        XCTAssertEqual(engine.lifecycleState, .recoveringOutput)
+        engine.transport.buildTransportInterceptorForTesting = { [refusal] _ in throw refusal }
+        engine.performRecoveryAttempt(generation: engine.recoveryGeneration)
+        XCTAssertEqual(engine.lifecycleState, .recoveringOutput)
+        XCTAssertEqual(engine.recoveryConsecutiveBuildFailures, 1)
+        XCTAssertTrue(engine.lastErrorDescription?.contains("not ready yet") == true)
+
+        engine.transport.buildTransportInterceptorForTesting = { [refusal, otherPID] _ in
+            monitor.hogOwner = otherPID
+            throw refusal
+        }
+        engine.performRecoveryAttempt(generation: engine.recoveryGeneration)
+        XCTAssertEqual(engine.lifecycleState, .outputHeldByAnotherApp)
+        XCTAssertTrue(engine.lastErrorDescription?.contains("exclusive control of USB DAC") == true)
+        engine.stop()
+    }
+
+    /// G74: a refusal from another device of the build names that device's holder (still a counted failure).
+    func testRefusalFromAnotherBuildDeviceNamesItsHolder() throws {
+        let satellite = AudioOutputDevice(
+            deviceID: 51, uid: "sat-dac", name: "Satellite DAC", nominalSampleRate: 96_000,
+            availableSampleRateRanges: [], outputChannelCount: 2)
+        let (engine, monitor, catalog) = makeEngine(owner: -1)
+        catalog.devices = [dac, satellite]
+        _ = try engine.refreshOutputDevices()
+        let ep = { (uid: String, i: UInt32) in PhysicalOutputEndpoint(deviceUID: uid, channelIndex: i) }
+        let routing = SpeakerRoutingTemplate.twoWay.build(
+            mains: [.init(lane: 0, name: "Left", endpoints: [ep(dac.uid, 0), ep(dac.uid, 1)]),
+                    .init(lane: 1, name: "Right", endpoints: [ep(satellite.uid, 0), ep(satellite.uid, 1)])],
+            subs: [], crossoverHz: [2_000])!
+        try engine.replaceSpeakerRoutingConfiguration(routing)
+        monitor.ownersByDevice[satellite.deviceID] = otherPID
+        XCTAssertNil(engine.exclusiveSourceRefusalMessage(CoreAudioTransportError.processObjectUnavailable, output: dac))
+        engine.transport.buildTransportInterceptorForTesting = { [refusal] _ in throw refusal }
+        XCTAssertThrowsError(try engine.start())
+        XCTAssertEqual(engine.lifecycleState, .failed, "only the selected output's owner can end a hold")
+        let message = try XCTUnwrap(engine.lastErrorDescription)
+        XCTAssertTrue(message.contains("exclusive control of Satellite DAC"), message)
+        XCTAssertTrue(message.contains("play to USB DAC"), message)
+    }
+
+    /// G86: an in-app mute or level change while held goes into the pending restore and is written on release.
+    func testInAppMuteWhileHeldIsKeptOnRelease() throws {
+        let (engine, monitor, fake) = try crossoverEngine(owner: otherPID)
+        try engine.syncMasterVolumeMonitorToSelectedOutput()
+        try engine.start()
+        try engine.setMasterMuted(true)
+        XCTAssertNotNil(engine.recovery.exclusiveHoldRestores["xo-dac"]?.userMuted)
+        monitor.setOwner(-1)
+        XCTAssertTrue(fake.muted, "the user muted in the app during the hold")
+        XCTAssertTrue(engine.recovery.exclusiveHoldRestores.isEmpty)
+        engine.stop()
+    }
+
+    func testInAppLevelWhileHeldIsWrittenOnRelease() throws {
+        let (engine, monitor, fake) = try crossoverEngine(owner: otherPID)
+        try engine.syncMasterVolumeMonitorToSelectedOutput()
+        try engine.start()
+        try engine.setMasterVolumeLevel(0.4)
+        XCTAssertEqual(fake.level, 0.7, "not written while held")
+        XCTAssertTrue(fake.muted)
+        monitor.setOwner(-1)
+        XCTAssertFalse(fake.muted)
+        XCTAssertEqual(fake.level, 0.4, accuracy: 1e-9)
+        XCTAssertEqual(engine.masterVolumeConfiguration.level, 0.4, accuracy: 1e-9)
+        engine.stop()
+    }
+
+    /// G87: every exit from the hold restarts the volume monitor, also on the way to a recovery that may back off.
+    func testReleaseRestartsTheVolumeMonitor() throws {
+        let (engine, monitor, fake) = try crossoverEngine(owner: otherPID)
+        try engine.start()
+        let calls = fake.monitorCalls
+        monitor.setOwner(-1)
+        XCTAssertEqual(engine.lifecycleState, .recoveringOutput)
+        XCTAssertGreaterThan(fake.monitorCalls, calls)
+        engine.stop()
+    }
+
+    /// G88, G91: Stop while still held keeps the watch and the monitor off (the engine's mute is not mirrored, and an
+    /// in-app change waits); the release while idle restores at once and the monitor follows the device again.
+    func testReleaseAfterStopWhileHeldRestoresAtOnce() throws {
+        let (engine, monitor, fake) = try crossoverEngine(owner: otherPID)
+        try engine.syncMasterVolumeMonitorToSelectedOutput()
+        try engine.start()
+        let calls = fake.monitorCalls
+        engine.stop()
+        XCTAssertEqual(engine.lifecycleState, .idle)
+        XCTAssertTrue(fake.muted)
+        XCTAssertEqual(fake.monitorCalls, calls, "not restarted while the device carries the engine's mute")
+        XCTAssertFalse(engine.masterVolumeConfiguration.muted, "the engine's mute is not mirrored")
+        XCTAssertNotNil(monitor.exclusiveWatch, "still watched while idle")
+        try engine.setMasterVolumeLevel(0.5)
+        XCTAssertEqual(fake.level, 0.7, "an in-app change waits for the release")
+        monitor.setOwner(-1)
+        XCTAssertFalse(fake.muted)
+        XCTAssertEqual(fake.level, 0.5, accuracy: 1e-9)
+        XCTAssertTrue(engine.recovery.exclusiveHoldRestores.isEmpty)
+        XCTAssertNil(monitor.exclusiveWatch)
+        XCTAssertGreaterThan(fake.monitorCalls, calls)
+        XCTAssertNil(engine.lastErrorDescription)
+        XCTAssertEqual(engine.lifecycleState, .idle)
+    }
+
+    /// G76: a check scheduled by an earlier hold does nothing after the engine left and re-entered the hold.
+    func testLivenessCheckFromAnEarlierHoldIsIgnoredAfterReEntry() throws {
+        let (engine, monitor, _) = makeEngine(owner: otherPID)
+        try engine.start()
+        let first = engine.recovery.exclusiveHoldWatchGeneration
+        engine.stop()
+        try engine.start()
+        XCTAssertEqual(engine.lifecycleState, .outputHeldByAnotherApp)
+        XCTAssertNotEqual(engine.recovery.exclusiveHoldWatchGeneration, first)
+        monitor.hogOwner = exitedPID
+        engine.checkExclusiveHoldLiveness(generation: first)
+        XCTAssertEqual(engine.lifecycleState, .outputHeldByAnotherApp)
+        engine.stop()
+    }
+
+    /// G76, G88: stopped while held, the liveness check restores the device once the holder has exited unseen.
+    func testIdleLivenessCheckRestoresAfterTheHolderExits() throws {
+        let (engine, monitor, fake) = try crossoverEngine(owner: otherPID)
+        try engine.start()
+        engine.stop()
+        XCTAssertTrue(fake.muted)
+        let generation = engine.recovery.exclusiveHoldWatchGeneration
+        engine.checkExclusiveHoldLiveness(generation: generation)
+        XCTAssertTrue(fake.muted, "the holder still lives")
+        monitor.hogOwner = exitedPID  // no listener event
+        engine.checkExclusiveHoldLiveness(generation: generation)
+        XCTAssertFalse(fake.muted)
+        XCTAssertNil(monitor.exclusiveWatch)
+        XCTAssertNil(engine.lastErrorDescription)
+    }
+
+    /// Idle: the selected output's restore ends the watch and the message even while an unplugged device's record
+    /// waits for its replug.
+    func testIdleReleaseClearsTheMessageWhileAnAbsentDeviceStillWaits() throws {
+        let (engine, monitor, fake) = try crossoverEngine(owner: otherPID)
+        try engine.start()
+        engine.stop()
+        engine.recovery.setExclusiveHoldRestore(.init(uid: "gone-dac", unmute: true, volume: nil), for: "gone-dac")
+        monitor.setOwner(-1)
+        XCTAssertFalse(fake.muted)
+        XCTAssertNil(monitor.exclusiveWatch)
+        XCTAssertNil(engine.lastErrorDescription)
+        XCTAssertNotNil(engine.recovery.exclusiveHoldRestores["gone-dac"])
+    }
+
+    /// Idle: after Stop while held and a switch to another output, the old device's release still ends the watch.
+    func testReleaseOfTheOldOutputAfterASwitchEndsTheWatch() throws {
+        let (engine, monitor, catalog, fake) = try crossoverEngineWithCatalog(owner: otherPID)
+        try engine.start()
+        engine.stop()
+        catalog.devices = [crossoverDAC, dac]
+        _ = try engine.refreshOutputDevices()
+        monitor.ownersByDevice[dac.deviceID] = -1
+        try engine.selectOutput(uid: dac.uid)
+        XCTAssertNotNil(monitor.exclusiveWatch)
+        monitor.setOwner(-1)
+        XCTAssertFalse(fake.muted)
+        XCTAssertTrue(engine.recovery.exclusiveHoldRestores.isEmpty)
+        XCTAssertNil(monitor.exclusiveWatch)
+        XCTAssertNil(engine.lastErrorDescription)
+    }
+
+    /// G89: setters keep the hold message while held.
+    func testSettersKeepTheHoldMessage() throws {
+        let (engine, _, _) = makeEngine(owner: otherPID)
+        try engine.start()
+        let message = engine.lastErrorDescription
+        XCTAssertNotNil(message)
+        engine.setEQEditChannel(.left)
+        XCTAssertEqual(engine.lastErrorDescription, message)
+        try engine.setMasterVolumeLevel(0.3)
+        XCTAssertEqual(engine.lastErrorDescription, message)
+        engine.stop()
+        engine.setEQEditChannel(.right)
+        XCTAssertNil(engine.lastErrorDescription, "idle, a setter clears it as before")
+    }
+
+    /// G90: a routing change while held that makes the held DAC a crossover device mutes it and updates the message.
+    func testRoutingChangeWhileHeldMutesANewCrossoverDevice() throws {
+        let (engine, monitor, _, fake) = makeEngine(owner: otherPID, device: crossoverDAC)
+        try engine.start()
+        XCTAssertEqual(engine.lifecycleState, .outputHeldByAnotherApp)
+        XCTAssertFalse(fake.muted)
+        XCTAssertFalse(engine.lastErrorDescription?.contains("tweeter") == true)
+        let uid = crossoverDAC.uid
+        let ep = { (i: UInt32) in PhysicalOutputEndpoint(deviceUID: uid, channelIndex: i) }
+        let routing = SpeakerRoutingTemplate.twoWay.build(
+            mains: [.init(lane: 0, name: "Left", endpoints: [ep(0), ep(1)]),
+                    .init(lane: 1, name: "Right", endpoints: [ep(2), ep(3)])],
+            subs: [], crossoverHz: [2_000])!
+        try engine.replaceSpeakerRoutingConfiguration(routing)
+        XCTAssertEqual(engine.lifecycleState, .outputHeldByAnotherApp)
+        XCTAssertTrue(fake.muted)
+        XCTAssertTrue(engine.lastErrorDescription?.contains("has muted Crossover DAC") == true)
+        monitor.setOwner(-1)
+        XCTAssertFalse(fake.muted)
+        engine.stop()
+    }
+
+    /// G92: a refused start settles in idle from every start-up state, through `stopping` only where allowed.
+    func testStartRefusalSettlesIdleFromStartUpStates() throws {
+        let (engine, _, _) = makeEngine(owner: -1)
+        try engine.setLifecycle(.requestingPermission)
+        XCTAssertFalse(AudioLifecycleStateMachine.canTransition(from: .requestingPermission, to: .stopping))
+        engine.settleIdleAfterStartRefusal()
+        XCTAssertEqual(engine.lifecycleState, .idle)
+        try engine.setLifecycle(.requestingPermission)
+        try engine.setLifecycle(.creatingTap)
+        engine.settleIdleAfterStartRefusal()
+        XCTAssertEqual(engine.lifecycleState, .idle)
     }
 }

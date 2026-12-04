@@ -32,18 +32,24 @@ enum ClockDriftRowText {
 
 struct ProductionClockDriftCard: View {
     var engine: AudioIOEngine
-    @StateObject private var meter: ClockDriftMeter
+    @StateObject private var ownMeter: ClockDriftMeter
+    /// E37 S5: the Routing editor shares one meter between this card and the clock doctor (no second poller). With
+    /// `e37.clock-sync` on the doctor polls it and this card only reads.
+    private let shared: ClockDriftMeter?
+    private var meter: ClockDriftMeter { shared ?? ownMeter }
 
     /// Tests supply the device list; production (nil) derives it from the engine's routing and output profile.
     private let targetsOverride: (() -> (devices: [ClockDriftDevice], referenceUID: String?))?
 
     init(
         engine: AudioIOEngine, source: DeviceClockSource = CoreAudioDeviceClockSource(),
+        sharedMeter: ClockDriftMeter? = nil,
         targetsOverride: (() -> (devices: [ClockDriftDevice], referenceUID: String?))? = nil
     ) {
         self.engine = engine
         self.targetsOverride = targetsOverride
-        _meter = StateObject(wrappedValue: ClockDriftMeter(source: source))
+        shared = sharedMeter
+        _ownMeter = StateObject(wrappedValue: ClockDriftMeter(source: source))
     }
 
     /// The UIDs of every device the current routing and output profile send audio to.
@@ -60,6 +66,7 @@ struct ProductionClockDriftCard: View {
     }
 
     private func refresh() {
+        if shared != nil, FeatureFlags().isEnabled(.clockSync) { return }
         let targets = targetsOverride?() ?? ClockDriftTargets.resolve(
             outputDevices: engine.outputDevices, usedUIDs: usedUIDs(),
             referenceUID: engine.outputDeviceProfileConfiguration?.referenceDeviceUID,
@@ -67,6 +74,21 @@ struct ProductionClockDriftCard: View {
         meter.configure(devices: targets.devices, referenceUID: targets.referenceUID)
         meter.poll()
     }
+
+    var body: some View {
+        DriftRowsView(meter: meter)
+            .task {
+                guard FeatureFlags().isEnabled(.driftMeter) else { return }
+                while !Task.isCancelled {
+                    refresh()
+                    try? await Task.sleep(for: .seconds(1))
+                }
+            }
+    }
+}
+
+private struct DriftRowsView: View {
+    @ObservedObject var meter: ClockDriftMeter
 
     var body: some View {
         Group {
@@ -88,13 +110,6 @@ struct ProductionClockDriftCard: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-            }
-        }
-        .task {
-            guard FeatureFlags().isEnabled(.driftMeter) else { return }
-            while !Task.isCancelled {
-                refresh()
-                try? await Task.sleep(for: .seconds(1))
             }
         }
     }

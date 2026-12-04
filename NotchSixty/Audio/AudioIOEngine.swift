@@ -313,13 +313,13 @@ final class AudioIOEngine {
             inputs.ambient = target
             try republishLiveGraph(inputs)
             ambientCompensationRuntimeTarget = target
-            lastErrorDescription = nil
+            clearLastErrorUnlessHeld()
             return
         }
 
         guard let session = transportSession else {
             ambientCompensationRuntimeTarget = target
-            lastErrorDescription = nil
+            clearLastErrorUnlessHeld()
             return
         }
 
@@ -368,7 +368,7 @@ final class AudioIOEngine {
         }
         ambientCompensationRuntimeTarget = target
         activeQuietZoneRuntimeTarget = candidateQuietZone
-        lastErrorDescription = nil
+        clearLastErrorUnlessHeld()
     }
 
     func clearAmbientCompensationRuntimeTarget() throws {
@@ -573,7 +573,7 @@ final class AudioIOEngine {
                 throw ActiveQuietZoneError.runtimeUnsupported
             }
             activeQuietZoneRuntimeTarget = target
-            lastErrorDescription = nil
+            clearLastErrorUnlessHeld()
             return
         }
 
@@ -612,7 +612,7 @@ final class AudioIOEngine {
         }
         syncActiveQuietZoneLease(active: target.active)
         activeQuietZoneRuntimeTarget = target
-        lastErrorDescription = nil
+        clearLastErrorUnlessHeld()
     }
 
     /// E26 S7b2b: the profile session's branch. The tonal snapshot goes to the feed; ANC_INJECT is authorised only for
@@ -636,7 +636,7 @@ final class AudioIOEngine {
         }
         syncActiveQuietZoneLease(active: target.active)
         activeQuietZoneRuntimeTarget = target
-        lastErrorDescription = nil
+        clearLastErrorUnlessHeld()
     }
 
     func clearActiveQuietZoneRuntimeTarget(

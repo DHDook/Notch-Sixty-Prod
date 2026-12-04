@@ -9,7 +9,7 @@ extension AudioIOEngine {
 
     func importNormalizedBinauralProfile(from url: URL) throws -> BinauralProfileReference {
         let reference = try binauralProfileAssetStore.importNormalizedDocument(from: url)
-        setLastError(nil)
+        clearLastErrorUnlessHeld()
         return reference
     }
 
@@ -21,7 +21,7 @@ extension AudioIOEngine {
             throw SpeakerDriverProcessingError.changesRequireIdle
         }
         commitSpeakerDriverProcessingConfiguration(configuration, after: publishingNothing(because: "stored only while idle, no session renders it"))
-        setLastError(nil)
+        clearLastErrorUnlessHeld()
     }
 
     func replaceBassManagementConfiguration(_ configuration: BassManagementConfiguration) throws {
@@ -102,7 +102,7 @@ extension AudioIOEngine {
             }
         }
         commitBassManagementConfiguration(configuration, after: receipt)
-        setLastError(nil)
+        clearLastErrorUnlessHeld()
     }
 
     @discardableResult
@@ -324,7 +324,7 @@ extension AudioIOEngine {
         commitDynamicsConfiguration(configuration, after: receipt)
         extrasStored = true
         committed = true
-        setLastError(nil)
+        clearLastErrorUnlessHeld()
         surfaceDynamicsListenRepostFailure()  // E28 S7d part 3 (G37): a rebuild that lost the listener is reported, not swallowed
     }
 
