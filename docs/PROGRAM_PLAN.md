@@ -772,7 +772,7 @@ unified graph only.
 - [x] Delete the legacy bridge MIMO path (`N60MIMOTreatment*.h`, `stagedRoomTreatment`), frozen since E19 S6 (E19 G25); K3 (bridge path and staging deleted in K3 part 2b; transition runtime deleted in part 2c)
 - [x] Delete `N60RenderKernel`, the old N-channel path and the `e6.legacy-kernel` flag: flag in K1, stereo kernel in K2 (closes E23 G8), N-channel path in K3
 - [x] With the kernel: delete the bridge per-frame output loop (E20 G8), the hand-set flush-to-zero in `N60OutputIOProc` (E20 G9), and the trusted legacy `nonblocking` declarations (E20 G44); K2 (`e23/k2-leftovers`: the output loop is tiled whole-buffer since K2b part 1; the hand-set flush-to-zero is replaced by the core scope `n60_host_fp_enter`/`n60_host_fp_leave`, tested by `ci/harness_e23_bridge_fpenv.c` at the eight rates; no legacy declaration is trusted, both IOProcs build with -Werror=function-effects) [not ticked: the task names no shipped-UI wiring; wiring slice: none named]
-- [ ] (E23 G104) Declare the E37 satellite realtime entries `n60_satellite_push`/`n60_satellite_render` nonblocking in `n60/clock.h` (verified in the core build) and drop their trust wrappers in the stereo bridge; S9
+- [ ] (E23 G110) Declare the E37 satellite realtime entries `n60_satellite_push`/`n60_satellite_render` nonblocking in `n60/clock.h` (verified in the core build) and drop their trust wrappers in the stereo bridge; S9
 - [x] Update `docs/DSP_KERNEL.md`, `docs/ARCHITECTURE.md` and the `AGENTS.md` mention, in coordination with E21; K3 part 2a
 - [x] Enforce the publish-then-commit order for the configuration setters (E23 G23; `PublishReceipt`, `e23/g23-publish-receipt`)
 

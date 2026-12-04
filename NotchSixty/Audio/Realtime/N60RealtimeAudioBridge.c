@@ -596,7 +596,7 @@ bool N60RealtimeAudioBridgeUnifiedGraphRunning(const N60RealtimeAudioBridge *bri
 }
 
 // E23 (E20 G44): the only calls in the two callbacks not declared nonblocking, each with its reason (the satellite
-// entries could be declared in n60/clock.h, E23 G104).
+// entries could be declared in n60/clock.h, E23 G110).
 // Every other callee is declared or inferred nonblocking; ci/harness_e23_bridge_fpenv.c builds this file with
 // -Werror=function-effects. No legacy declaration is trusted any more.
 N60_RT_TRUST_BEGIN_C
