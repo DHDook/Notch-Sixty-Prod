@@ -153,6 +153,8 @@ stopping slice work (a benchmark link error, a Linux `test_fpenv` crash, an LLVM
 - [x] S11 `e1/app-performance-tests` (performance review, owner approved 15 Nov 2026): `AppSignposts` around graph publish, EQ design, profile save and launch; timed `AppPerformanceTests` with budgets; idle-energy method in `docs/PERFORMANCE.md` (first reading is the E22 item below, E1 G7); bench rows R9 (MIMO 32 sources) and R10 (R1 chain plus ANC lane feed). `macos-full.yml` unchanged
 - [x] S12 `e1/xctest-flag-isolation` (E23 G72): per-worker flag override suite in the XCTest host and a per-test reset of overrides and launch-time graph policies (this PR)
 - [ ] S13 `e1/xctest-defaults-isolation` (G9, G10): only if a parallel flake traces to shared non-flag settings or the rack-readings watchdog timing
+- [x] Nightly health `e1/fix-nightly-bench-baseline-retry`: `n60_bench` retries cells over 1.5x baseline as it does budget breaches (runs 47072947533, 47161988724)
+- [ ] (G11) First nightly `macos-full` after that fix passes the render benchmark step
 
 ### E2 macOS 26 support
 

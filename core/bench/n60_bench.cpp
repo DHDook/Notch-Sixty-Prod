@@ -13,6 +13,7 @@
 // (lowest) of the repetitions for both the mean load and the p99.9 block load (a hosted runner's neighbour load only adds
 // time to single repetitions; a real regression slows all of them), plus the worst block seen (max). Cells with a budget
 // run up to 9 repetitions and stop at the first under budget, and cells still over after the sweep get up to 3 later passes (--retry-passes, G33); others run --runs (default 5).
+// Any cell over a budget or over 1.5x its baseline after the sweep gets those later passes too (E1 nightly health).
 //
 // Output is flat JSON ("R1/48000/ref/mean": 0.0123). --baseline compares every */mean key with a stored file:
 // fail above 1.5x, warn above 1.2x. --budgets checks the "ref" rows against budgets.json (E20 Q1); budget breaches
@@ -778,7 +779,22 @@ struct Gate {
     int fails = 0, warns = 0;
 };
 
-// Baseline gate: every */mean key present in both. Fail above 1.5x, warn above 1.2x.
+// Baseline gate: every */mean key present in both. Fail above kBaselineFail, warn above 1.2x.
+constexpr double kBaselineFail = 1.5;
+
+// E1 nightly health (3 Dec 2026): a cell is measured again in the retry passes when it is over its budget or over the
+// baseline fail ratio. Before this only budget breaches were retried, so after four hours of XCTest one burst of runner
+// contention on any one of about 240 cells failed the nightly, a different cell each attempt.
+bool cellNeedsRetry(const Results &res, const Results &base, const Config &cc, const std::string &km, const std::string &kp) {
+    const auto m = res.find(km);
+    if (m == res.end()) return false;
+    const auto p = res.find(kp);
+    if (cc.limMean > 0 && m->second > cc.limMean) return true;
+    if (cc.limP999 > 0 && p != res.end() && p->second > cc.limP999) return true;
+    const auto b = base.find(km);
+    return b != base.end() && b->second > 0 && m->second / b->second > kBaselineFail;
+}
+
 Gate compareBaseline(const Results &cur, const Results &base) {
     Gate g;
     for (const auto &kv : cur) {
@@ -786,7 +802,7 @@ Gate compareBaseline(const Results &cur, const Results &base) {
         auto it = base.find(kv.first);
         if (it == base.end() || it->second <= 0) continue;
         const double ratio = kv.second / it->second;
-        if (ratio > 1.5) { std::printf("FAIL %s: %.4g vs baseline %.4g (%.2fx)\n", kv.first.c_str(), kv.second, it->second, ratio); ++g.fails; }
+        if (ratio > kBaselineFail) { std::printf("FAIL %s: %.4g vs baseline %.4g (%.2fx)\n", kv.first.c_str(), kv.second, it->second, ratio); ++g.fails; }
         else if (ratio > 1.2) { std::printf("WARN %s: %.4g vs baseline %.4g (%.2fx)\n", kv.first.c_str(), kv.second, it->second, ratio); ++g.warns; }
     }
     return g;
@@ -930,6 +946,25 @@ int selfTest() {
         SELF(gate({0.9, 0.2, 0.9, 0.9, 0.9}, used) == 0 && used == bc.runs, "ungated cell runs all %d repetitions (used %d)", bc.runs, used);
     }
 
+    // 2c. Retry passes: a cell over the baseline fail ratio is measured again even without a budget (stress rows included);
+    // a cell at or under it, or with no baseline entry, is not; a budget breach still is.
+    {
+        Config none;
+        const Results base = {{"R1/48000/stress/mean", 0.10}, {"R1/48000/ref/mean", 0.10}};
+        const Results slow = {{"R1/48000/stress/mean", 0.16}, {"R1/48000/stress/p999", 0.2}};
+        const Results ok = {{"R1/48000/stress/mean", 0.14}, {"R1/48000/stress/p999", 0.2}};
+        SELF(cellNeedsRetry(slow, base, none, "R1/48000/stress/mean", "R1/48000/stress/p999"), "1.6x over baseline must be retried");
+        SELF(!cellNeedsRetry(ok, base, none, "R1/48000/stress/mean", "R1/48000/stress/p999"), "1.4x must not be retried");
+        SELF(!cellNeedsRetry(slow, Results(), none, "R1/48000/stress/mean", "R1/48000/stress/p999"), "no baseline entry, no budget: no retry");
+        Config lim;
+        lim.limMean = 0.12;
+        SELF(cellNeedsRetry(ok, Results(), lim, "R1/48000/stress/mean", "R1/48000/stress/p999"), "over the mean budget must be retried");
+        lim.limMean = 0;
+        lim.limP999 = 0.15;
+        SELF(cellNeedsRetry(ok, Results(), lim, "R1/48000/stress/mean", "R1/48000/stress/p999"), "over the p99.9 budget must be retried");
+        SELF(!cellNeedsRetry(ok, base, none, "R9/48000/ref/mean", "R9/48000/ref/p999"), "a cell with no result is not retried");
+    }
+
     // 3. Flat JSON round trip.
     writeJson("n60_bench_selftest.json", cur, Config());
     Results back;
@@ -1011,6 +1046,8 @@ int main(int argc, char **argv) {
     int errors = 0;
     Results budIn;  // read early: the budgeted cells use it to know when a repetition is good enough (G33)
     if (!cfg.budgets.empty()) readFlat(cfg.budgets, budIn);
+    Results baseIn;  // read early too: cells over the baseline fail ratio get the retry passes
+    const bool haveBase = !cfg.baseline.empty() && readFlat(cfg.baseline, baseIn);
     for (const std::string &id : cfg.scenarios) {
 #ifndef N60_BENCH_ANC
         if (id == "R7" || id == "R10") { std::fputs("note: R7 and R10 need -DN60_BENCH_ANC and the ANC objects; skipped\n", stderr); continue; }
@@ -1083,30 +1120,33 @@ int main(int argc, char **argv) {
             }
         }
     }
-    // G33: runner contention comes in bursts longer than one cell's repetitions, so cells still over a budget after the sweep
-    // are measured again in later passes (a pause between them) and keep their best. A real regression stays over budget.
-    if (!cfg.budgets.empty() && !cfg.profileOnly) {
+    // G33: runner contention comes in bursts longer than one cell's repetitions, so cells still over a budget, or over the
+    // baseline fail ratio, after the sweep are measured again in later passes (a pause between them) and keep their best.
+    // A real regression slows every pass and still fails.
+    if ((!cfg.budgets.empty() || haveBase) && !cfg.profileOnly) {
         for (int pass = 1; pass <= cfg.retryPasses; ++pass) {
             bool any = false;
             for (const std::string &id : cfg.scenarios) {
                 const bool w = (id == "R2" || id == "R3");
-                if (w && cfg.workers == 0) continue;
                 for (double rate : cfg.rates) {
-                    const char *label = w ? "refw" : "ref";
-                    Config cc = cfg;
-                    cellLimits(cc, budIn, id);
-                    const std::string km = key(id, rate, label, "mean"), kp = key(id, rate, label, "p999");
-                    if (!res.count(km) || !res.count(kp)) continue;
-                    const bool over = (cc.limMean > 0 && res[km] > cc.limMean) || (cc.limP999 > 0 && res[kp] > cc.limP999);
-                    if (!over) continue;
-                    if (!any) { std::this_thread::sleep_for(std::chrono::seconds(3)); any = true; }
-                    Cell cell;
-                    bool finite = true;
-                    if (!runCell(id, rate, refFrames(rate), cc, cell, finite, nullptr, w ? cfg.workers : 0) || !finite) continue;
-                    std::printf("%-4s %7.0f Hz %-6s retry %d: mean %6.2f%% (was %6.2f%%)  p99.9 %6.2f%% (was %6.2f%%)\n", id.c_str(), rate, label, pass,
-                                100 * cell.mean, 100 * res[km], 100 * cell.p999, 100 * res[kp]);
-                    res[km] = std::min(res[km], cell.mean);
-                    res[kp] = std::min(res[kp], cell.p999);
+                    for (const char *label : {"ref", "stress", "refw"}) {
+                        const bool isW = std::strcmp(label, "refw") == 0, isStress = std::strcmp(label, "stress") == 0;
+                        if (isW && (!w || cfg.workers == 0)) continue;
+                        Config cc = cfg;
+                        // Limits as in the sweep: budgets judge the ref row (the refw row for R2 and R3), never stress.
+                        if (!isStress && (isW || !w)) cellLimits(cc, budIn, id);
+                        const std::string km = key(id, rate, label, "mean"), kp = key(id, rate, label, "p999");
+                        if (!res.count(kp) || !cellNeedsRetry(res, baseIn, cc, km, kp)) continue;
+                        if (!any) { std::this_thread::sleep_for(std::chrono::seconds(3)); any = true; }
+                        const uint32_t frames = isStress ? refFrames(rate) / 4 : refFrames(rate);
+                        Cell cell;
+                        bool finite = true;
+                        if (!runCell(id, rate, frames, cc, cell, finite, nullptr, isW ? cfg.workers : 0) || !finite) continue;
+                        std::printf("%-4s %7.0f Hz %-6s retry %d: mean %6.2f%% (was %6.2f%%)  p99.9 %6.2f%% (was %6.2f%%)\n", id.c_str(), rate, label, pass,
+                                    100 * cell.mean, 100 * res[km], 100 * cell.p999, 100 * res[kp]);
+                        res[km] = std::min(res[km], cell.mean);
+                        res[kp] = std::min(res[kp], cell.p999);
+                    }
                 }
             }
             if (!any) break;
@@ -1124,9 +1164,8 @@ int main(int argc, char **argv) {
     writeJson(cfg.out, res, cfg);
     Gate total;
     if (!cfg.baseline.empty()) {
-        Results base;
-        if (readFlat(cfg.baseline, base)) {
-            const Gate g = compareBaseline(res, base);
+        if (haveBase) {
+            const Gate g = compareBaseline(res, baseIn);
             total.fails += g.fails;
             total.warns += g.warns;
         } else {
