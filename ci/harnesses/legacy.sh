@@ -40,6 +40,12 @@ harness e8_routed_output "${STRICT[@]}" -O2 -include stddef.h -I"$RT" -Icore/inc
 # shellcheck disable=SC2086
 harness e23_bridge_alloc "${STRICT[@]}" -O2 -include stddef.h -I"$RT" -Icore/include ci/harness_e23_bridge_alloc.c $ALL_RT \
     -Icore/include ${CORE_OBJS[@]+"${CORE_OBJS[@]}"} -lc++ -framework Accelerate -framework CoreAudio
+# E23 K2 leftovers (E20 G9, G44): the output callback flushes subnormals through the core scope and restores the
+# caller's mode; the realtime sources build with -Werror=function-effects, so both IOProcs are verified nonblocking.
+# shellcheck disable=SC2086
+harness e23_bridge_fpenv "${STRICT[@]}" -Wno-unknown-warning-option -Werror=function-effects -O2 -include stddef.h \
+    -I"$RT" -Icore/include ci/harness_e23_bridge_fpenv.c $ALL_RT \
+    -Icore/include ${CORE_OBJS[@]+"${CORE_OBJS[@]}"} -lc++ -framework Accelerate -framework CoreAudio
 # shellcheck disable=SC2086
 harness e6_shutdown_fade "${STRICT[@]}" -O2 -include stddef.h -I"$RT" -Icore/include ci/harness_e6_shutdown_fade.c $ALL_RT \
     -Icore/include ${CORE_OBJS[@]+"${CORE_OBJS[@]}"} -lc++ -framework Accelerate -framework CoreAudio

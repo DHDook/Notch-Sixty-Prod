@@ -1,7 +1,6 @@
 #include "N60RealtimeAudioBridge.h"
 #include "n60/speaker_bus_splitter.h"
 #include "n60/anc_lane_feed.h"
-#include "N60FloatEnv.h"
 #include "n60/rt_attributes.h"
 
 #include "n60/fold.h"
@@ -595,6 +594,26 @@ bool N60RealtimeAudioBridgeUnifiedGraphRunning(const N60RealtimeAudioBridge *bri
     );
     return attachment != NULL && atomic_load_explicit(&attachment->publishedRunning, memory_order_relaxed);
 }
+
+// E23 (E20 G44): the only calls in the two callbacks not declared nonblocking, each with its reason (the satellite
+// entries could be declared in n60/clock.h, E23 G104).
+// Every other callee is declared or inferred nonblocking; ci/harness_e23_bridge_fpenv.c builds this file with
+// -Werror=function-effects. No legacy declaration is trusted any more.
+N60_RT_TRUST_BEGIN_C
+// The monotonic clock read (commpage time base): no lock, no allocation.
+static inline N60_RT_NONBLOCKING_C uint64_t bridge_uptime_ns(void) {
+    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+}
+// E37 clock core realtime entries (n60/clock.h: master and satellite threads, no allocation, no lock).
+static inline N60_RT_NONBLOCKING_C uint32_t bridge_satellite_push(
+    n60_satellite *s, const float *interleaved, uint32_t frames, double hostSeconds) {
+    return n60_satellite_push(s, interleaved, frames, hostSeconds);
+}
+static inline N60_RT_NONBLOCKING_C uint32_t bridge_satellite_render(
+    n60_satellite *s, float *interleaved, uint32_t frames, double hostSeconds) {
+    return n60_satellite_render(s, interleaved, frames, hostSeconds);
+}
+N60_RT_TRUST_END_C
 
 // Callback. Decides, once per block, whether the graph runs. The graph is the only renderer (E23 K1b): there is no
 // kernel to hand over to or from. A graph that was not processed since it was last idle restarts its FIR history
@@ -1650,7 +1669,7 @@ N60_RT_NONBLOCKING_C OSStatus N60CaptureIOProc(
             inputRight += inputView.rightStride;
         }
         UInt32 accepted = bridge->clockSync != NULL
-            ? n60_satellite_push(
+            ? bridge_satellite_push(
                 bridge->clockSync,
                 bridge->adaptiveCaptureScratch,
                 framesToStage,
@@ -1746,8 +1765,9 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
     void *inClientData
 );
 
-// E20 S2: the whole output callback runs with subnormal flush-to-zero (the legacy kernel, speaker bus, drivers and
-// the graph); the caller's floating-point mode is restored on return, so the HAL thread is left as it was found.
+// E20 S2, E23 (E20 G9): the whole output callback runs with subnormal flush-to-zero (resampler, host gain, speaker bus,
+// driver processing and the graph) through the core's scope (n60_host_fp_enter); the caller's floating-point mode is
+// restored on return, so the HAL thread is left as it was found.
 N60_RT_NONBLOCKING_C OSStatus N60OutputIOProc(
     AudioDeviceID inDevice,
     const AudioTimeStamp *inNow,
@@ -1757,10 +1777,10 @@ N60_RT_NONBLOCKING_C OSStatus N60OutputIOProc(
     const AudioTimeStamp *inOutputTime,
     void *inClientData
 ) {
-    const uint64_t savedFloatEnv = N60FloatEnvEnterFlushToZero();
+    const uint64_t savedFloatEnv = n60_host_fp_enter();
     const OSStatus status = N60OutputIOProcBody(
         inDevice, inNow, inInputData, inInputTime, outOutputData, inOutputTime, inClientData);
-    N60FloatEnvRestore(savedFloatEnv);
+    n60_host_fp_leave(savedFloatEnv);
     return status;
 }
 
@@ -1819,7 +1839,7 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
         // first block made entirely from real input (a one-block minimum; the core already fades in on priming).
         // A buffer above the scratch capacity is never rendered (it stays gated and silent).
         if (frameCount <= bridge->capacityFrames) {
-            clockMade = n60_satellite_render(
+            clockMade = bridge_satellite_render(
                 bridge->clockSync,
                 bridge->adaptiveOutputScratch,
                 frameCount,
@@ -1914,15 +1934,13 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
     N60TransitionRampRuntime transitionRamp = bridge->transitionRuntime;
     N60StartupFadeRuntime startupFade = bridge->startupFadeRuntime;
 
-    // E23 K1b: decide whether the graph runs this block. Trusted (G44): the first block after an attach restarts the
-    // graph's FIR history through a core control-thread entry point (an O(1) epoch bump: no allocation, no lock).
-    N60_RT_TRUST_BEGIN_C
+    // E23 K1b: decide whether the graph runs this block. The first block after an attach restarts the graph's FIR
+    // history (n60_graph_invalidate_history, an O(1) epoch bump declared and verified nonblocking in the core).
     N60UnifiedGraphPlan unifiedPlan = plan_unified_block(
         bridge,
         !N60AudioUnitLiveRackProcessorIsValid(&bridge->audioUnitRack)
             || atomic_load_explicit(&bridge->unifiedGraphHostsRack, memory_order_acquire)
     );
-    N60_RT_TRUST_END_C
     // E4 S18a: the output buffer's host time anchors the anti-noise phase for the adaptive worker.
     const uint64_t outputHostTime =
         inOutputTime != NULL && (inOutputTime->mFlags & kAudioTimeStampHostTimeValid) != 0
@@ -2014,10 +2032,10 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
             hostBlock.chunkTap = bridge_chunk_tap;
             hostBlock.context = &chunkContext;
             chunkContext.analysisFramesToWrite = analysisFramesToWrite > chunkStart ? analysisFramesToWrite - chunkStart : 0u;
-            const uint64_t deadlineStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            const uint64_t deadlineStart = bridge_uptime_ns();
             (void)n60_host_process(&unified->host, graph, &hostBlock);
             // E21 S12 part 2 (G35): the host measures nothing; the backend gives it the chunk's elapsed time.
-            n60_host_account_deadline(&unified->host, chunkFrames, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - deadlineStart);
+            n60_host_account_deadline(&unified->host, chunkFrames, bridge_uptime_ns() - deadlineStart);
 
             for (uint32_t tile = 0u; tile < chunkFrames; tile += N60_BRIDGE_TILE_FRAMES) {
                 const uint32_t tn = chunkFrames - tile < N60_BRIDGE_TILE_FRAMES
