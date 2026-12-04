@@ -434,6 +434,8 @@ struct SystemSetupVerificationReport: Codable, Equatable, Sendable {
     var centresHz: [Double]? = nil
     var predictedDB: [Double]? = nil
     var measuredDB: [Double]? = nil
+    /// E24 S13c (G10): the check's sweep dropped out in its retake as well and was kept with this warning.
+    var captureWarning: String? = nil
 }
 
 /// The work behind each step. The real implementation wraps the calibration and room-correction
