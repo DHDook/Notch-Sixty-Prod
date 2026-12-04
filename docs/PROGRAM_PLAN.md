@@ -75,12 +75,13 @@ platforms; E6 (the unified graph) is the critical path, because eleven later epi
 | E35 | 3D sound from two speakers (owner, 17 Nov 2026) | 4 | E13, E29, E4 S26b (head position), E12 S26 (blind compare) (bench parts: E22) | Claude Code (Mac) | Crosstalk cancellation designed from the speaker angle or from the listener's in-ear measurement, surround from two speakers for 5.1 and 7.1 sources, and camera head follow, reachable from its own page |
 | E36 | Optional virtual audio driver add-on (owner, 21 Nov 2026; was V2-1; does not gate v1) | 4 (optional) | E25 S8a, E31, E12 S23; E18 website for the download | Claude Code (Mac) + driver repository + bench | The app reads its own virtual device as a second input path beside the tap, switches cleanly, reports its delay to macOS, and the device goes away when the app stops; tap stays the default |
 | E37 | Multi-DAC clock sync (owner, 30 Nov 2026) | 4 | E8, E24 S5b2 (bench parts: E22) | Claude Code (Mac) | Every satellite DAC is sample-locked by our own measured resampler or passed through bit-exact on a shared clock; the master is chosen by what each device carries; the fixed offset between devices is measured and compensated; health and routing guidance are on the routing editor |
+| E38 | v1 follow-ups (owner, 4 Dec 2026) | 4 | the closed epic each item follows; I1: E11, E24 (bench parts: E22) | Claude Code (Mac) | Every admitted one-off item is reachable from the shipped UI with its `e38.*` flag graduated; I1: a moving-mic power average saved as a magnitude-only measurement and usable as the room-correction and target source |
 | E23 | Legacy engine removal | 4 | E6 (incl. S12a–S12h), E4 S11, E7–E17 | Claude Code (Mac) | `N60RenderKernel`, the old N-channel path and the `e6.*` flags are gone; full suite green |
 | E22 | Hardware validation | 4 | all software epics | Bench | Every deferred bench check and owner acceptance check (including those that no longer gate a flag graduation) passes on `main` at every rate |
 | FC | Flag cleanup (owner, 11 Nov 2026) | 4 | E22 | Claude Code (Mac) | Every graduated flag and its dead branch removed in small per-epic PRs; nightly flags-off CI ran while flags existed |
 | E18 | Launch readiness | 4 | all | Owner + Claude Code | Signed, reviewed, accessible, competitive ABX done, App Store live |
 
-## Execution order (owner, 31 Oct 2026; E24 and E25 added 1 Nov 2026; E26 added 4 Nov 2026; E27 added 7 Nov 2026; E28 added 7 Nov 2026; E32 added 15 Nov 2026)
+## Execution order (owner, 31 Oct 2026; E24 and E25 added 1 Nov 2026; E26 added 4 Nov 2026; E27 added 7 Nov 2026; E28 added 7 Nov 2026; E32 added 15 Nov 2026; E38 added 4 Dec 2026)
 
 `/next` works down this list: the first epic with open slices whose dependencies are met. Within
 an epic, slices go in their written order. Competitive features come first (what buyers and
@@ -120,6 +121,7 @@ reviewers compare with Dirac and REW), then engine depth, then breadth.
     - E34 S2–S7 run after the page slices above (E12 S12–S25, E13 S9–S12) and E33 S11, in written order, before item 14 (owner, 17 Nov 2026; `docs/epics/E34.md`)
     - then E36 Optional virtual audio driver add-on, S1–S7 in written order (X1–X3 in the driver repository alongside), after E31 and before item 12 (owner, 21 Nov 2026; optional, never blocks item 14; `docs/epics/E36.md`)
     - then E37 Multi-DAC clock sync, S1–S6 in written order, after E36 and before item 12 (owner approved the epic 30 Nov 2026; this position is proposed, the owner may move it; `docs/epics/E37.md`)
+    - then E38 v1 follow-ups, item I1 (S1–S3) in written order, after E37 and before item 12; items admitted later run here too, ahead of the rest of item 12, and always before item 14 (owner created the epic 4 Dec 2026; this position is proposed, the owner may move it, `docs/epics/E38.md` Q1)
 12. E23 Legacy engine removal
 13. E29 Shared room position model (owner, 9 Nov 2026: unparked, in v1; plan `docs/epics/E29.md`; flag `e29.room-model`, graduated in S9, removed in FC)
     - then E35 3D sound from two speakers, S1–S4 in written order, after E29 and E13 S12, before item 14 (owner approved the epic 17 Nov 2026; this position is proposed, the owner may move it; S1's code waits for the patent attorney's review, E35 G1 and G4; `docs/epics/E35.md`)
@@ -739,6 +741,17 @@ are V2-26.
   - [x] S4c `e37/aggregate-offset`: the aggregate's offset for cross-device captures (G16, G19) (PR pending)
 - [x] S5 `e37/routing-guidance-and-health`: fix offered by the E8 S16 clock warning; live drift, lock and crossover phase error; drift alarm
 - [ ] S6 `e37/ship`: end-to-end test at the eight rates; `e37.clock-sync` graduated
+
+### E38 v1 follow-ups (owner, 4 Dec 2026)
+
+Plan: `docs/epics/E38.md`. A standing v1 epic for small one-off features found after their natural epic has closed.
+An item is admitted by the owner (recorded in the epic Log), takes at most three slices, has its own `e38.<item>` flag
+graduated in its last slice, and is added to this section by its first slice PR. Admissions close when E22 starts.
+
+- [ ] I1 moving-mic spatial averaging (admitted 4 Dec 2026; flag `e38.moving-mic-average`)
+  - [ ] S1 `e38/moving-mic-core` (needs-owner: engine core, generator, ABI): band-limited periodic pink generator type, `n60_measure_movavg_*` frame power accumulator, period per rate, reference-lab case at the eight rates
+  - [ ] S2 `e38/moving-mic-capture`: magnitude-only record fields, capture controller on the level session (3 s fade-in, countdown, cancel), sheet with live view, entries on the Room Correction card and library page behind the flag
+  - [ ] S3 `e38/moving-mic-source-and-ship`: moving-mic pair as the room-correction magnitude source (minimum-phase only) and intelligent target input, end-to-end test, E22 bench item, `e38.moving-mic-average` graduated
 
 ### E23 Legacy engine removal
 
