@@ -65,7 +65,7 @@ extension AudioIOEngine {
         commitGainConfiguration(configuration, after: receipt)
         commitAmbientCompensationRuntimeTarget(clampedAmbientTarget, after: receipt)
         commitActiveQuietZoneRuntimeTarget(candidateQuietZone, after: receipt)
-        setLastError(nil)
+        clearLastErrorUnlessHeld()
     }
 
     func applyRoomCorrectionConfiguration(_ configuration: RoomCorrectionConfiguration) throws {
@@ -147,7 +147,7 @@ extension AudioIOEngine {
             programs.setRoomCorrectionInactiveReason(nil)
         }
         commitRoomCorrectionConfiguration(configuration, after: receipt)
-        setLastError(nil)
+        clearLastErrorUnlessHeld()
     }
 
     /// E24 S3b: synthesises the lane plan at every rate the selected output exposes, before a deploy commits (Q8), so a
@@ -235,7 +235,7 @@ extension AudioIOEngine {
         }
 
         commitSpeakerIRConfiguration(configuration, after: receipt)
-        setLastError(nil)
+        clearLastErrorUnlessHeld()
     }
 
     /// The EQ FIR taps for the configured channel mode (left and optional second channel padded to one length), their

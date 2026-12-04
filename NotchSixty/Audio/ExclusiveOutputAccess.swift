@@ -39,11 +39,27 @@ enum ExclusiveOutputAccess {
         case resume
     }
 
-    /// The other process holding the device, or nil when it is free (-1), held by this process, or unreadable.
-    static func otherHolderPID(hogOwner: pid_t?, ownPID: pid_t) -> pid_t? {
-        guard let hogOwner, hogOwner > 0, hogOwner != ownPID else { return nil }
+    /// The other process holding the device, or nil when it is free (-1), held by this process, unreadable, or held by
+    /// a process that has exited (G76: a stale owner must not keep the engine waiting; a refusal from such a device is
+    /// then an ordinary counted build failure, so the recovery backoff ends it).
+    static func otherHolderPID(
+        hogOwner: pid_t?, ownPID: pid_t, isAlive: (pid_t) -> Bool = ExclusiveOutputAccess.isProcessAlive
+    ) -> pid_t? {
+        guard let hogOwner, hogOwner > 0, hogOwner != ownPID, isAlive(hogOwner) else { return nil }
         return hogOwner
     }
+
+    /// Whether a process exists: signal 0 checks without sending anything. Only "no such process" counts as gone; a
+    /// refusal (the sandbox, another user) means it exists. Limits: if the sandbox refuses signal 0 to every other
+    /// process, an exited holder is never detected here (Core Audio clearing the owner still ends the hold), and a pid
+    /// reused by a new process reads as alive.
+    static func isProcessAlive(_ pid: pid_t) -> Bool {
+        kill(pid, 0) == 0 || errno != ESRCH
+    }
+
+    /// How often a held engine checks that the holder still exists (G76). Core Audio normally clears the owner when a
+    /// process exits and the listener fires; this covers an owner that is never cleared.
+    static let holderLivenessInterval: TimeInterval = 5
 
     /// What a change of the device's exclusive owner means in each lifecycle state. Start-up states are covered by the
     /// check before each build; stopping, failed and the input states never react.
@@ -85,11 +101,23 @@ enum ExclusiveOutputAccess {
         let unmute: Bool
         /// Put this device volume back (one level for every channel: a left/right balance is not kept, G85).
         let volume: Double?
+        /// G86: a level the user set in the app while held; written on release instead of `volume`.
+        var userLevel: Double? = nil
+        /// G86: a mute the user set in the app while held; written on release instead of the engine's own unmute.
+        var userMuted: Bool? = nil
 
         /// A new hold on a device whose earlier restore is still pending keeps the earlier (original) state.
         func merged(with newer: ProtectionRestore?) -> ProtectionRestore {
             guard let newer, newer.uid == uid else { return self }
-            return ProtectionRestore(uid: uid, unmute: unmute || newer.unmute, volume: volume ?? newer.volume)
+            return ProtectionRestore(
+                uid: uid, unmute: unmute || newer.unmute, volume: volume ?? newer.volume,
+                userLevel: userLevel ?? newer.userLevel, userMuted: userMuted ?? newer.userMuted)
+        }
+
+        /// G86: the record with an in-app change made while held; a nil argument keeps the earlier choice.
+        func folding(level: Double?, muted: Bool?) -> ProtectionRestore {
+            ProtectionRestore(
+                uid: uid, unmute: unmute, volume: volume, userLevel: level ?? userLevel, userMuted: muted ?? userMuted)
         }
     }
 
@@ -121,22 +149,35 @@ enum ExclusiveOutputAccess {
     }
 
     /// Puts the device back and reads it back; false when Core Audio refused or the device cannot be read (the caller
-    /// keeps the record and tells the user). A change the user made while held wins: the mute is turned off only if the
-    /// device is still muted, and the volume is put back only if it is still at zero.
+    /// keeps the record and tells the user). An in-app change made while held (G86) is written as the user set it.
+    /// Otherwise a change made outside the app while held wins: the mute is turned off only if the device is still
+    /// muted, and the volume is put back only if it is still at zero.
     static func restore(
         _ restore: ProtectionRestore, deviceID: AudioDeviceID, controller: any MasterVolumeDeviceControlling
     ) -> Bool {
         guard let now = try? controller.inspect(deviceID: deviceID) else { return false }
-        let restoreMute = restore.unmute && now.muted == true
-        let restoreVolume = restore.volume.flatMap { volume in
-            (now.level.map { $0 <= silentLevel } ?? false) ? volume : nil
+        var targetMuted: Bool?
+        if let userMuted = restore.userMuted, now.capabilities.muteWritable {
+            targetMuted = userMuted
+        } else if restore.unmute, now.muted == true {
+            targetMuted = false
         }
-        if restoreMute { try? controller.setMuted(false, deviceID: deviceID) }
-        if let restoreVolume { try? controller.setVolume(restoreVolume, deviceID: deviceID) }
-        guard restoreMute || restoreVolume != nil else { return true }
+        var targetLevel: Double?
+        if let userLevel = restore.userLevel, now.capabilities.volumeWritable {
+            targetLevel = userLevel
+        } else if let volume = restore.volume, let level = now.level, level <= silentLevel {
+            targetLevel = volume
+        }
+        let writeMute = targetMuted != nil && now.muted != targetMuted
+        let writeLevel = targetLevel.map { target in now.level.map { abs($0 - target) > silentLevel } ?? true } ?? false
+        if writeMute, let targetMuted { try? controller.setMuted(targetMuted, deviceID: deviceID) }
+        if writeLevel, let targetLevel { try? controller.setVolume(targetLevel, deviceID: deviceID) }
+        guard writeMute || writeLevel else { return true }
         guard let after = try? controller.inspect(deviceID: deviceID) else { return false }
-        if restoreMute, after.muted == true { return false }
-        if restoreVolume != nil, let level = after.level, level <= silentLevel { return false }
+        if writeMute, after.muted != targetMuted { return false }
+        if writeLevel, let targetLevel, let level = after.level, (targetLevel > silentLevel) != (level > silentLevel) {
+            return false
+        }
         return true
     }
 
@@ -159,10 +200,19 @@ enum ExclusiveOutputAccess {
         return text
     }
 
-    /// Stop or Quit while the other app still holds a crossover-fed device: the engine leaves it muted.
+    /// Stop or Quit while the other app still holds a crossover-fed device: the engine leaves it muted. After Stop the
+    /// engine keeps watching the device and unmutes it when the other app lets go (G88); after Quit nothing watches.
     static func stillHeldMessage(holderName: String?, outputName: String) -> String {
         "\(holderName ?? "Another app") still holds \(outputName), so Notch Sixty leaves it muted to protect your "
-            + "drivers. Start Notch Sixty again after the other app lets go, or unmute it in System Settings > Sound."
+            + "drivers until the other app lets go. You can also unmute it in System Settings > Sound."
+    }
+
+    /// G74: a build refused because another app holds a device of the build other than the selected output (a fold or
+    /// spatial program source, or a routed output). Only the selected output is watched, so this stays an ordinary
+    /// counted build failure; the message names the holder instead of a raw Core Audio status.
+    static func sourceHeldMessage(holderName: String?, deviceName: String, outputName: String) -> String {
+        "\(holderName ?? "Another app") has taken exclusive control of \(deviceName), which Notch Sixty needs to play to "
+            + "\(outputName). Quit the other app or have it let go of \(deviceName)."
     }
 
     static func restoreFailedMessage(outputName: String) -> String {

@@ -51,7 +51,7 @@ extension AudioIOEngine {
         updated.setEditChannel(channel)
         commitStereoEQConfiguration(updated, after: publishingNothing(because: "the edit channel is not rendered"))
         commitEQConfiguration(legacyEQConfiguration(from: updated), after: publishingNothing(because: "the edit channel is not rendered"))
-        setLastError(nil)
+        clearLastErrorUnlessHeld()
     }
 
     func replaceStereoEQConfiguration(_ configuration: StereoEQConfiguration) throws {
@@ -355,7 +355,7 @@ extension AudioIOEngine {
         commitGainConfiguration(targetGain, after: receipt)
         commitAmbientCompensationRuntimeTarget(clampedAmbientTarget, after: receipt)
         commitActiveQuietZoneRuntimeTarget(candidateQuietZone, after: receipt)
-        setLastError(nil)
+        clearLastErrorUnlessHeld()
     }
 
     func setInputPreampDB(_ value: Double) throws {
@@ -451,7 +451,7 @@ extension AudioIOEngine {
         commitGainConfiguration(updated, after: receipt)
         commitAmbientCompensationRuntimeTarget(clampedAmbientTarget, after: receipt)
         commitActiveQuietZoneRuntimeTarget(candidateQuietZone, after: receipt)
-        setLastError(nil)
+        clearLastErrorUnlessHeld()
     }
 
     func setHeadroomAttenuationDB(_ value: Double) throws {
@@ -488,7 +488,7 @@ extension AudioIOEngine {
             throw MultiOutputRoutingError.routingChangeRequiresIdle
         }
         commitMultiOutputRoutingConfiguration(configuration, after: publishingNothing(because: "changes only while idle, no session renders it"))
-        setLastError(nil)
+        clearLastErrorUnlessHeld()
     }
 
     func replaceOutputDeviceProfileConfiguration(
@@ -509,7 +509,7 @@ extension AudioIOEngine {
             throw LiveNChannelTransportError.configurationChangeRequiresRestart
         }
         commitOutputDeviceProfileConfiguration(configuration, after: publishingNothing(because: "changes only while idle, the next session reads it"))
-        setLastError(nil)
+        clearLastErrorUnlessHeld()
     }
 
     func replaceHeadphoneDeviceProfileConfiguration(
@@ -558,7 +558,7 @@ extension AudioIOEngine {
             case .reconfigure:
                 try validateHeadphoneSessionKindChange(configuration)
                 commitHeadphoneDeviceProfileConfiguration(configuration, after: publishingNothing(because: "idle or a scheduled rebuild reads it"))
-                setLastError(nil)
+                clearLastErrorUnlessHeld()
                 scheduleSampleRateReconfiguration(countsAsSampleRateChange: false, fadeOut: true, settleDelay: 0.03)
                 return
             }
@@ -571,7 +571,7 @@ extension AudioIOEngine {
         } else {
             transport.setHeadTrackingRuntimeStatus(.disabled)
         }
-        setLastError(nil)
+        clearLastErrorUnlessHeld()
     }
 
     /// E6 S9c: everything a session-kind change would need at the rebuild, checked before the change is committed so
@@ -609,7 +609,7 @@ extension AudioIOEngine {
             }
         }
         commitStereoAlignment(alignment, after: receipt)
-        setLastError(nil)
+        clearLastErrorUnlessHeld()
     }
 
     /// The stored dynamics with the fold's output limiter merged in while a wider source is folded (stricter of each
@@ -631,7 +631,7 @@ extension AudioIOEngine {
         }
         guard plan != programFoldPlan else { return }
         commitProgramFoldPlan(plan, after: publishingNothing(because: "a new tap is built by the scheduled reconfiguration"))
-        setLastError(nil)
+        clearLastErrorUnlessHeld()
         if transportSession != nil {
             scheduleSampleRateReconfiguration(countsAsSampleRateChange: false, fadeOut: true, cause: .plannedProfileChange)
         }
@@ -654,7 +654,7 @@ extension AudioIOEngine {
             try session.applyLiveHeadphoneProfile(configuration)
         }
         commitHeadphoneDeviceProfileConfiguration(configuration, after: receipt)
-        setLastError(nil)
+        clearLastErrorUnlessHeld()
     }
 
     /// E6 S9c: a headphone profile edit inside one graph-rendered binaural session. The channel correction (headroom,
@@ -675,7 +675,7 @@ extension AudioIOEngine {
             }
         }
         commitHeadphoneDeviceProfileConfiguration(configuration, after: receipt)
-        setLastError(nil)
+        clearLastErrorUnlessHeld()
         if assetChanged { beginHeadphoneAssetSwap(session: session, profile: configuration) }
     }
 
@@ -728,7 +728,7 @@ extension AudioIOEngine {
             }
             try republishLiveGraph(currentLiveGraphInputs, headphoneBase: newBase)
             transport.setRenderedBinauralProfile(reference)
-            setLastError(nil)
+            clearLastErrorUnlessHeld()
         } catch {
             setLastError(error.localizedDescription)
             if var restored = headphoneDeviceProfileConfiguration, let rendered = renderedBinauralProfile {

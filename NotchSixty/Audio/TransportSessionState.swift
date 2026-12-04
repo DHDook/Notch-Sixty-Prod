@@ -26,6 +26,11 @@ final class TransportSessionState {
     private(set) var renderedBinauralProfile: BinauralProfileReference?
     /// Arm token for live treatment targets; advances on every teardown and every disarm.
     @ObservationIgnored private(set) var liveTreatmentGeneration: UInt64 = 0
+    #if DEBUG
+    /// E23 G77: tests run this before the Core Audio build, so a fake device can refuse a build (for example with
+    /// '!hog') through `start()` and the recovery attempt. Debug builds only; nil unless a test sets it.
+    @ObservationIgnored var buildTransportInterceptorForTesting: ((AudioOutputDevice) throws -> Void)?
+    #endif
 
     func setSession(_ value: CoreAudioTransportSession?) { session = value }
     func setBinauralHeadphoneSession(_ value: CoreAudioBinauralHeadphoneTransportSession?) { binauralHeadphoneSession = value }

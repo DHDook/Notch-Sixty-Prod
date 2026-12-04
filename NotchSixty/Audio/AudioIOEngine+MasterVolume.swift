@@ -16,9 +16,10 @@ extension AudioIOEngine {
             throw MasterVolumeConfigurationError.invalidLevel(configuration.level)
         }
 
-        // E23 S8 (G73): while held, the protective mute on a crossover-fed device is not overwritten from the app.
-        let holdProtects = exclusiveHoldProtectsSelectedOutput
-        if writeDevice, !holdProtects, let output = selectedOutputDevice {
+        // E23 S8 (G73, G86): while another app holds a protected device, the protective mute is not overwritten from
+        // the app; the change waits in the pending restore and is written on release.
+        let deferred = writeDevice && foldMasterVolumeIntoPendingRestore(configuration)
+        if writeDevice, !deferred, let output = selectedOutputDevice {
             if masterVolumeCapabilities.controlMode == .device {
                 try masterVolumeController.setVolume(configuration.level, deviceID: output.deviceID)
             }
@@ -53,7 +54,7 @@ extension AudioIOEngine {
 
         masterVolume.setConfiguration(configuration)
         persistSoftwareMasterVolumeIfNeeded()
-        if !holdProtects { setLastError(nil) }
+        if !deferred { clearLastErrorUnlessHeld() }
     }
 
     func persistSoftwareMasterVolumeIfNeeded() {
@@ -127,8 +128,7 @@ extension AudioIOEngine {
     func handleMasterVolumeDeviceChange() {
         do {
             try synchronizeMasterVolumeFromSelectedDevice()
-            // E23 S8 (G73): a volume event while held must not clear the hold message.
-            if lifecycle.state != .outputHeldByAnotherApp { setLastError(nil) }
+            clearLastErrorUnlessHeld()  // E23 S8 (G73): a volume event while held keeps the hold message
         } catch {
             setLastError(error.localizedDescription)
         }
