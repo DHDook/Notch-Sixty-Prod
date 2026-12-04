@@ -11,16 +11,19 @@ final class SpeakerRoutingAlignmentController: ObservableObject {
 
     private let model: SpeakerRoutingEditorModel
     private let sessions: () throws -> [SpeakerMeasurementLabSession]
-    private let planner = SpeakerRoutingAlignmentPlanner()
+    /// E37 S4c: the measured aggregate offsets (nil with `e37.clock-sync` off), read at each suggestion.
+    private let aggregateOffsets: () -> DeviceOffsetTable?
 
     init(
         model: SpeakerRoutingEditorModel,
         sessions: @escaping () throws -> [SpeakerMeasurementLabSession] = {
             try SpeakerMeasurementLabSessionStore().listRecentSessions(limit: 25)
-        }
+        },
+        aggregateOffsets: @escaping () -> DeviceOffsetTable? = { nil }
     ) {
         self.model = model
         self.sessions = sessions
+        self.aggregateOffsets = aggregateOffsets
     }
 
     var accepted: SpeakerRoutingAlignmentRecord? { model.alignmentRecord }
@@ -29,6 +32,8 @@ final class SpeakerRoutingAlignmentController: ObservableObject {
         verdict = nil
         verifyNote = nil
         do {
+            var planner = SpeakerRoutingAlignmentPlanner()
+            planner.aggregateOffsets = aggregateOffsets()
             plan = try planner.plan(speaker: speaker, sessions: try sessions())
             refusal = nil
         } catch {

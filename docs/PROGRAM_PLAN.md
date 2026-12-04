@@ -729,7 +729,7 @@ are V2-26.
   - [ ] (G9) Count blocks without a valid host time and show the satellite state and lock time in the clock doctor
 - [~] S4 offset measurement: fixed offset between devices measured and compensated (S4a `e37/offset-measure` built behind `e37.clock-sync`, #845: compensation from reported latencies wired; measurement wired by S4b; realtime review findings fixed)
   - [x] S4b `e37/offset-guidance`: "Measure offset" sheet, stale marking, clock doctor rows (wires the S4a measurement; G20)
-  - [ ] S4c `e37/aggregate-offset`: the aggregate's offset for cross-device captures (G16, G19)
+  - [x] S4c `e37/aggregate-offset`: the aggregate's offset for cross-device captures (G16, G19) (PR pending)
 - [ ] S5 `e37/routing-guidance-and-health`: fix offered by the E8 S16 clock warning; live drift, lock and crossover phase error; drift alarm
 - [ ] S6 `e37/ship`: end-to-end test at the eight rates; `e37.clock-sync` graduated
 

@@ -48,6 +48,14 @@ extension AudioIOEngine {
                     satelliteUID: satelliteUID, setup: setup, amplifierOffConfirmed: confirmed)
                 if let table = self.outputDeviceProfileConfiguration?.deviceOffsets { store?(table) }
                 return outcome
+            },
+            performAggregate: { [weak self] setup, confirmed in
+                // E37 S4c: the Lab (measurement aggregate) offset with the same cables.
+                guard let self else { throw ClockOffsetMeasurementError.noProbe }
+                let record = try await self.measureAggregateOffset(
+                    satelliteUID: satelliteUID, setup: setup, amplifierOffConfirmed: confirmed)
+                if let table = self.outputDeviceProfileConfiguration?.deviceOffsets { store?(table) }
+                return record
             })
     }
 }

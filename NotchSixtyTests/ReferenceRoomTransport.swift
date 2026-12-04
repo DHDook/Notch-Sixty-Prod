@@ -506,3 +506,149 @@ final class OfflineTrialSweepPlayer: TrialSweepPlaying {
 
     func stop() { stops += 1 }
 }
+
+/// E37 S4c (G19): the measurement aggregate with two loopback cables, through the real dual-input targeted bridge. Pass one
+/// collects what the bridge plays on the primary output (the master's cabled channel) and on the reference program's
+/// channel (the satellite's); the cables carry each to an input of one interface, the satellite's `offsetSeconds` later
+/// than the master's (fractional, by a windowed sinc), both after a common `pathSeconds`; pass two replays those as input A
+/// (primary) and input B (reference input), which the bridge captures. Each input has its own seeded -75 dBFS noise.
+final class ReferenceLoopbackTransport: MultichannelCalibrationTransporting {
+    enum Cabling { case straight, swapped, satelliteUnplugged }
+
+    private let bridge: UnsafeMutablePointer<N60TargetedRoomMeasurementBridge>
+    private let rate: Double
+    private let offsetSeconds: Double
+    private let pathSeconds: Double
+    private let cabling: Cabling
+    private let blockFrames: Int
+    private(set) var started = false
+    private(set) var cancelled = false
+
+    init(program: RoomCorrectionSweepProgram, inputChannelA: Int, inputChannelB: Int, masterChannel: UInt32,
+         satelliteProgram: MultichannelReferenceProgram, offsetSeconds: Double, pathSeconds: Double = 0.0031,
+         cabling: Cabling = .straight, blockFrames: Int = 512) throws {
+        guard let bridge = program.sweepSamples.withUnsafeBufferPointer({
+            N60TargetedRoomMeasurementBridgeCreateDualInput(
+                $0.baseAddress!, UInt32($0.count), UInt32(program.leadInFrames), UInt32(program.tailFrames),
+                UInt32(inputChannelA), UInt32(inputChannelB), masterChannel)
+        }) else { throw MultichannelCalibrationTransportError.bridgeAllocationFailed }
+        self.bridge = bridge
+        let attached = satelliteProgram.samples.withUnsafeBufferPointer {
+            N60TargetedRoomMeasurementBridgeAttachReferenceProgram(
+                bridge, $0.baseAddress, UInt32($0.count), UInt32(satelliteProgram.startFrame), satelliteProgram.outputChannelIndex)
+        }
+        guard attached else {
+            N60TargetedRoomMeasurementBridgeDestroy(bridge)
+            throw MultichannelCalibrationTransportError.invalidOutputProgram
+        }
+        rate = program.sampleRate
+        self.offsetSeconds = offsetSeconds
+        self.pathSeconds = pathSeconds
+        self.cabling = cabling
+        self.blockFrames = blockFrames
+    }
+
+    deinit { N60TargetedRoomMeasurementBridgeDestroy(bridge) }
+
+    /// `signal` delayed by `seconds` (scatter of a 64-tap Hann-windowed sinc from each non-zero sample).
+    static func delayed(_ signal: [Float], seconds: Double, rate: Double) -> [Float] {
+        let delay = seconds * rate
+        let whole = Int(delay.rounded(.down))
+        let fraction = delay - Double(whole)
+        let half = 32
+        let taps: [Double] = (-half + 1...half).map { j in
+            let x = Double(j) - fraction
+            let sinc = x == 0 ? 1.0 : sin(Double.pi * x) / (Double.pi * x)
+            return sinc * (0.5 + 0.5 * cos(Double.pi * x / Double(half)))
+        }
+        var out = [Double](repeating: 0, count: signal.count)
+        out.withUnsafeMutableBufferPointer { o in
+            signal.withUnsafeBufferPointer { s in
+                for k in 0..<s.count where s[k] != 0 {
+                    let v = Double(s[k])
+                    for (t, j) in (-half + 1...half).enumerated() {
+                        let n = k + whole + j
+                        if n >= 0, n < o.count { o[n] += v * taps[t] }
+                    }
+                }
+            }
+        }
+        return out.map { Float($0) }
+    }
+
+    private static func addNoise(_ x: inout [Float], seed: UInt32) {
+        var state = seed
+        for i in x.indices {
+            state = state &* 1_664_525 &+ 1_013_904_223
+            x[i] += (Float(state >> 8) / Float(1 << 24) - 0.5) * 0.0003
+        }
+    }
+
+    private func run(a: [Float]?, b: [Float]?, collect: Bool) -> (master: [Float], satellite: [Float]) {
+        N60TargetedRoomMeasurementBridgeReset(bridge)
+        let total = Int(bridge.pointee.captureFrameCount)
+        let silence = [Float](repeating: 0, count: total)
+        var master = [Float](repeating: 0, count: collect ? total : 0)
+        var satellite = master
+        var block = [Float](repeating: 0, count: blockFrames)
+        var referenceBlock = [Float](repeating: 0, count: blockFrames)
+        let micA = a ?? silence, micB = b ?? silence
+        var done = 0
+        while done < total {
+            let n = min(blockFrames, total - done)
+            let consumed = micA.withUnsafeBufferPointer { pa in
+                micB.withUnsafeBufferPointer { pb in
+                    block.withUnsafeMutableBufferPointer { out in
+                        referenceBlock.withUnsafeMutableBufferPointer { ref in
+                            N60TargetedRoomMeasurementProcessProgramStrided(
+                                bridge, pa.baseAddress! + done, 1, pb.baseAddress! + done, 1, out.baseAddress!, 1,
+                                ref.baseAddress, 1, UInt32(n))
+                        }
+                    }
+                }
+            }
+            if collect {
+                for i in 0..<Int(consumed) { master[done + i] = block[i]; satellite[done + i] = referenceBlock[i] }
+            }
+            done += n
+        }
+        return (master, satellite)
+    }
+
+    func start() throws {
+        let feed = run(a: nil, b: nil, collect: true)
+        let fromMaster = Self.delayed(feed.master, seconds: pathSeconds, rate: rate)
+        let fromSatellite = Self.delayed(feed.satellite, seconds: pathSeconds + offsetSeconds, rate: rate)
+        var a: [Float], b: [Float]
+        switch cabling {
+        case .straight: (a, b) = (fromMaster, fromSatellite)
+        case .swapped: (a, b) = (fromSatellite, fromMaster)
+        case .satelliteUnplugged: (a, b) = (fromMaster, [Float](repeating: 0, count: fromMaster.count))
+        }
+        Self.addNoise(&a, seed: 0x5EED_0001)
+        Self.addNoise(&b, seed: 0x5EED_0002)
+        _ = run(a: a, b: b, collect: false)
+        started = true
+    }
+
+    func snapshot() -> N60TargetedRoomMeasurementBridgeSnapshot? { N60TargetedRoomMeasurementBridgeGetSnapshot(bridge) }
+
+    func finishAndMaterialize() throws -> MultichannelCalibrationCapture {
+        let snapshot = N60TargetedRoomMeasurementBridgeGetSnapshot(bridge)
+        guard snapshot.complete else { throw MultichannelCalibrationTransportError.incompleteCapture }
+        var samples = [Float](repeating: 0, count: Int(snapshot.totalFrameCount))
+        var reference = samples
+        let copied = samples.withUnsafeMutableBufferPointer {
+            N60TargetedRoomMeasurementBridgeCopyCapture(bridge, $0.baseAddress!, UInt32($0.count))
+        }
+        let copiedReference = reference.withUnsafeMutableBufferPointer {
+            N60TargetedRoomMeasurementBridgeCopyReferenceCapture(bridge, $0.baseAddress!, UInt32($0.count))
+        }
+        guard copied == snapshot.totalFrameCount, copiedReference == copied else {
+            throw MultichannelCalibrationTransportError.incompleteCapture
+        }
+        return MultichannelCalibrationCapture(samples: samples, referenceSamples: reference)
+    }
+
+    func cancel() { cancelled = true }
+}
