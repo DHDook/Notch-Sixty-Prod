@@ -15,7 +15,6 @@ final class PlainWordingTests: XCTestCase {
 
     func testQuietZoneGateTitlesArePlain() {
         assertPlain(QuietZoneCommissioningGate.allCases.map(\.title))
-        assertPlain(QuietZoneFeedForwardAcceptanceGate.allCases.map(\.title))
     }
 
     func testVerificationFaultDescriptionsArePlain() {

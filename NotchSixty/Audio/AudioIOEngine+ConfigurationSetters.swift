@@ -328,12 +328,6 @@ extension AudioIOEngine {
         surfaceDynamicsListenRepostFailure()  // E28 S7d part 3 (G37): a rebuild that lost the listener is reported, not swallowed
     }
 
-    func loadRoomCorrectionValidationFilter() throws {
-        var updated = roomCorrectionConfiguration
-        updated.filter = .validation
-        try applyRoomCorrectionConfiguration(updated)
-    }
-
     func setRoomCorrectionEnabled(_ enabled: Bool) throws {
         var updated = roomCorrectionConfiguration
         updated.enabled = enabled
@@ -342,12 +336,6 @@ extension AudioIOEngine {
 
     func replaceRoomCorrectionConfiguration(_ configuration: RoomCorrectionConfiguration) throws {
         try applyRoomCorrectionConfiguration(configuration)
-    }
-
-    func loadSpeakerIRValidationFilter() throws {
-        var updated = speakerIRConfiguration
-        updated.filter = .validation
-        try applySpeakerIRConfiguration(updated)
     }
 
     func setSpeakerIREnabled(_ enabled: Bool) throws {
