@@ -53,7 +53,7 @@ struct ProductionRemotePanel: View {
 
     private var processingActive: Bool {
         switch engine.lifecycleState {
-        case .starting, .running, .reconfiguring, .recoveringOutput: return true
+        case .starting, .running, .reconfiguring, .recoveringOutput, .outputHeldByAnotherApp: return true
         default: return false
         }
     }
@@ -61,7 +61,7 @@ struct ProductionRemotePanel: View {
     private var canToggleProcessing: Bool {
         guard !product.recovery.safeLaunchActive else { return false }
         switch engine.lifecycleState {
-        case .idle, .running, .reconfiguring, .recoveringOutput, .failed: return true
+        case .idle, .running, .reconfiguring, .recoveringOutput, .outputHeldByAnotherApp, .failed: return true
         default: return false
         }
     }
@@ -118,6 +118,7 @@ struct ProductionRemotePanel: View {
         case .reconfiguring: return "Reconfiguring"
         case .switchingInput: return "Switching Input"
         case .waitingForInputDevice: return "Waiting for Input"
+        case .outputHeldByAnotherApp: return "Output in Use by Another App"
         case .recoveringOutput: return "Recovering Output"
         case .stopping: return "Stopping"
         }

@@ -129,7 +129,7 @@ extension MenuBarRemoteModel {
     static func outputPickerEnabled(lifecycle: AudioLifecycleState, switching: Bool) -> Bool {
         guard !switching else { return false }
         switch lifecycle {
-        case .idle, .running, .recoveringOutput, .failed: return true
+        case .idle, .running, .recoveringOutput, .outputHeldByAnotherApp, .failed: return true
         default: return false
         }
     }
