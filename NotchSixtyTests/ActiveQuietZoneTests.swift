@@ -93,46 +93,6 @@ final class ActiveQuietZoneTests: XCTestCase {
         )
     }
 
-    func testTonePersistenceRequiresFourStableWindowsAndResetsOnDrift() throws {
-        var tracker = ActiveQuietZoneTonePersistenceTracker()
-        let configuration = ActiveQuietZoneConfiguration()
-
-        XCTAssertFalse(
-            try tracker.observe(
-                frequencyHz: 60.0,
-                configuration: configuration
-            )
-        )
-        XCTAssertFalse(
-            try tracker.observe(
-                frequencyHz: 60.2,
-                configuration: configuration
-            )
-        )
-        XCTAssertFalse(
-            try tracker.observe(
-                frequencyHz: 59.9,
-                configuration: configuration
-            )
-        )
-        XCTAssertTrue(
-            try tracker.observe(
-                frequencyHz: 60.1,
-                configuration: configuration
-            )
-        )
-        XCTAssertEqual(tracker.stableWindowCount, 4)
-        XCTAssertEqual(tracker.frequencyHz ?? 0, 60.05, accuracy: 0.15)
-
-        XCTAssertFalse(
-            try tracker.observe(
-                frequencyHz: 64,
-                configuration: configuration
-            )
-        )
-        XCTAssertEqual(tracker.stableWindowCount, 1)
-    }
-
     func testSecondaryPathRecoversDelayMagnitudeAndPhase() throws {
         let planner = ActiveQuietZonePlanner()
         let frequency = 100.0

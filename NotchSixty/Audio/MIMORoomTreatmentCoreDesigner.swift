@@ -6,8 +6,8 @@ import Foundation
 /// callback. The maths is in libn60core; this type marshals the plants, calls the core, checks the realised taps
 /// against the solved response and maps core status codes to errors a screen can name.
 ///
-/// Feature flag `e19.mimo-treatment` (default off): `design(_:flags:)` refuses with `.featureOff` while it is off, and
-/// the existing `MIMORoomTreatmentDesigner` / `MIMORoomTreatmentFIRCompiler` path is untouched either way. Nothing
+/// Feature flag `e19.mimo-treatment` (default off): `design(_:flags:)` refuses with `.featureOff` while it is off (the
+/// old Swift designer and FIR compiler were deleted in E23 S9). Nothing
 /// in the app calls this yet (wiring is S6, the screen is S8); it never produces output by itself, and live output
 /// still needs a permit and the arm (design note 8).
 struct MIMOTreatmentSourceSpec: Equatable, Sendable {
