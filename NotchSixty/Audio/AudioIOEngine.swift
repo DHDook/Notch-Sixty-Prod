@@ -658,18 +658,6 @@ final class AudioIOEngine {
 
     var liveNChannelActive: Bool { nChannelTransportSession != nil }
 
-    /// E6 S12h part 3 (G50, G51): the delta audition runs on the program lanes of an unrouted speaker graph. A routed
-    /// session (each output has its own crossover, delay and protection) and Virtual Speakers (the ears are rendered
-    /// from the lanes) refuse it, so the picker does not offer it there.
-    var deltaAuditionAvailable: Bool {
-        if nChannelTransportSession?.routePlan.isRouted == true { return false }
-        if binauralHeadphoneTransportSession != nil { return false }
-        if let headphone = headphoneDeviceProfileConfiguration, headphone.enabled, headphone.spatialMode == .virtualSpeakers {
-            return false
-        }
-        return true
-    }
-
     /// Test seam (E6 S9c2): puts the engine in `.running` with a hardware-free N-channel session, so the live
     /// setters, the planner and the session-kind paths run against a real bridge and graph without Core Audio.
     func installTestingNChannelSession(_ session: CoreAudioNChannelTransportSession) throws {

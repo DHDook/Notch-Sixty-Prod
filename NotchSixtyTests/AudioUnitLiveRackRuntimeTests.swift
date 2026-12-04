@@ -532,7 +532,6 @@ final class AudioUnitLiveRackRuntimeTests: XCTestCase {
         for rate in [44_100.0, 48_000, 96_000, 192_000, 384_000] {
             var snapshot = N60DSPGraphSnapshotMakeUnity(rate)
             XCTAssertTrue(N60DSPGraphSnapshotSetSpeakerCrossfeed(&snapshot, 0.2, true))
-            XCTAssertTrue(N60DSPGraphSnapshotSetSymmetryBalance(&snapshot, -0.25, true))
             var forGraph = snapshot
             let configuration = try XCTUnwrap(UnifiedGraphTranslator.stereoConfiguration(snapshot: &forGraph, sampleRate: rate))
             let plainSpec = try configuration.makeSpec()

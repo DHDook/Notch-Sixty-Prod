@@ -124,21 +124,6 @@ extension AudioIOEngine {
         try applyPlaybackControlConfiguration(updated)
     }
 
-    func setSymmetryBalanceEnabled(_ enabled: Bool) throws {
-        var updated = playbackControlConfiguration
-        updated.symmetryBalanceEnabled = enabled
-        try applyPlaybackControlConfiguration(updated)
-    }
-
-    func setSymmetryBalancePosition(_ value: Double) throws {
-        guard value.isFinite, PlaybackControlConfiguration.symmetryBalanceRange.contains(value) else {
-            throw PlaybackControlConfigurationError.invalidSymmetryBalance(value)
-        }
-        var updated = playbackControlConfiguration
-        updated.symmetryBalancePosition = value
-        try applyPlaybackControlConfiguration(updated)
-    }
-
     func setChannelBalance(_ value: Double) throws {
         guard value.isFinite, PlaybackControlConfiguration.balanceRange.contains(value) else {
             throw PlaybackControlConfigurationError.invalidBalance(value)
@@ -170,9 +155,6 @@ extension AudioIOEngine {
     }
 
     func setAuditionMode(_ mode: AuditionMode) throws {
-        if mode == .delta, !deltaAuditionAvailable {
-            throw LiveNChannelTransportError.routingRefused("the delta audition is not available with speaker routing or Virtual Speakers; switch to Processed or Reference.")
-        }
         var updated = playbackControlConfiguration
         updated.auditionMode = mode
         try applyPlaybackControlConfiguration(updated)

@@ -184,19 +184,7 @@ static void testBass(double rate) {
 }
 
 static void testPairs(double rate) {
-    /* symmetry hard right, crossfeed, mute, ambient, headphone, crosstalk neutral */
-    {
-        const float sym[1] = {1.0f};
-        n60_stage_desc st[1] = {stgPair(N60_STAGE_SYMMETRY, 1, 0, 1, sym, 1)};
-        n60_graph *g = NULL;
-        build(rate, 2, st, 1, &g);
-        uint64_t pos = 0;
-        for (int c = 0; c < 2; c++) for (int i = 0; i < 1024; i++) bufIn[c][i] = 0.5f;
-        run(g, 2, 1024);
-        CHECK(fabs(bufOut[0][1023]) < 1e-6 && fabs(bufOut[1][1023] - 0.5 * sqrt(2.0)) < 1e-4, "rate %.0f symmetry gains", rate);
-        (void)pos;
-        n60_graph_retire(g);
-    }
+    /* crossfeed, mute, ambient, headphone, crosstalk neutral */
     {
         const float cf[1] = {0.5f};
         n60_stage_desc st[1] = {stgPair(N60_STAGE_CROSSFEED, 1, 0, 1, cf, 1)};
@@ -515,7 +503,7 @@ static void testChain(double rate) {
     taps[0] = 0.8f;
     const float amb[10] = {2.0f, 100, 0, 1, 1000, 1, 1, 8000, 0, 1};
     const float comp[10] = {-24, 3, 6, 5, 100, 0, 0, 0, 0, 1};
-    const float sym[1] = {0.1f}, cf[1] = {0.1f}, ct[2] = {900, 0.2f};
+    const float cf[1] = {0.1f}, ct[2] = {900, 0.2f};
     const float og[1] = {0.95f};
     float hp[11] = {-1, 0.3f, 45, 0.09f, 700, 0, 0, 0, 0, 0, 0};
     const float gate[5] = {-90, 6, 10, 5, 5};
@@ -537,7 +525,6 @@ static void testChain(double rate) {
         stgMask(N60_STAGE_SPEAKER_IR, 8, 0x3, taps, 150),
         stg(N60_STAGE_AMBIENT, 9, N60_LANE_ALL, amb, 10),
         stgMask(N60_STAGE_CORE_DYNAMICS, 10, 0x3, comp, 10),
-        stgPair(N60_STAGE_SYMMETRY, 11, 0, 1, sym, 1),
         stgPair(N60_STAGE_CROSSFEED, 12, 0, 1, cf, 1),
         stgPair(N60_STAGE_CROSSTALK, 13, 0, 1, ct, 2),
         stg(N60_STAGE_OUTPUT_GAIN, 14, 0, og, 1),
@@ -553,8 +540,8 @@ static void testChain(double rate) {
         stg(N60_STAGE_FINAL_METER, 24, N60_LANE_ALL, NULL, 0),
     };
     const uint32_t n = sizeof st / sizeof st[0];
-    st[16].capacityFrames = 64;
-    st[21].capacityFrames = 8192;
+    st[15].capacityFrames = 64;
+    st[20].capacityFrames = 8192;
     st[6].capacityFrames = 0;
 
     n60_graph *chain = NULL;
@@ -631,6 +618,23 @@ static void testProtectionNonFinite(double rate) {
     n60_graph_retire(g);
 }
 
+/* ABI v55 (E23 S9): stage kinds 20 (SYMMETRY) and 50, 51 (DELTA_CAPTURE, DELTA_SUBTRACT) are retired. A build that
+ * names one is refused with BAD_ARGUMENT and creates no graph, alone or ahead of a valid stage. */
+static void testRetiredKinds(double rate) {
+    const uint32_t retired[3] = {20u, 50u, 51u};
+    const float one[1] = {1.0f}, cf[1] = {0.2f};
+    for (int k = 0; k < 3; k++) {
+        n60_stage_desc st[2] = {stgPair(retired[k], 1, 0, 1, one, 1), stgPair(N60_STAGE_CROSSFEED, 2, 0, 1, cf, 1)};
+        st[0].capacityFrames = retired[k] == 50u ? 4096 : 0;
+        for (uint32_t n = 1; n <= 2; n++) {
+            n60_graph *g = NULL;
+            const n60_status s = build(rate, 2, st, n, &g);
+            CHECK(s == N60_STATUS_BAD_ARGUMENT && g == NULL, "rate %.0f: retired kind %u (count %u) refused (%d)", rate, retired[k], n, s);
+            if (g) n60_graph_retire(g);
+        }
+    }
+}
+
 int main(void) {
     testRejects();
     for (unsigned r = 0; r < 8; r++) {
@@ -640,6 +644,7 @@ int main(void) {
         testProtectionNonFinite(rate);
         testBass(rate);
         testPairs(rate);
+        testRetiredKinds(rate);
         testHeadphoneLive(rate);
         testGate(rate);
         testAnc(rate);

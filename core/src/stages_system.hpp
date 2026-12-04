@@ -1,5 +1,5 @@
 // libn60core ABI v4 system stages (E6 S5): bass management, ambient compensation,
-// symmetry, speaker crossfeed, crosstalk cancellation, headphone DSP, pause gate,
+// speaker crossfeed, crosstalk cancellation, headphone DSP, pause gate,
 // protection, mute and the ANC points (howl guard, injection, reference capture).
 // Declarations shared with snapshot.cpp, which owns the arena layout and stage table.
 #ifndef N60_CORE_STAGES_SYSTEM_HPP
@@ -57,13 +57,6 @@ uint32_t systemRebuildMute(SnapHeader *h, bool silentNow) N60_RT_NONBLOCKING;
 // sustained reduction and attenuation (the limiter and half-band state restart, as before).
 // Returns the bytes copied, for the caller to charge to the callback budget (G38).
 uint64_t systemRiderCarry(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING;
-
-// ABI v30. Control thread, last step of a snapshot build: works out each delta lane's delay from the latency the lane has
-// before the subtract, and binds the subtract to its capture. False when the ring cannot hold a block plus the delay.
-bool deltaFinalize(SnapHeader *h);
-// Realtime thread, at adopt: the capture ring of `to` starts from the same-id ring of `from` (bounded copy, no allocation).
-// Returns the bytes copied for the callback budget.
-uint64_t deltaCarry(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING;
 
 // Control thread. Protection limiter and true-peak readback (ABI v8); false for other kinds or lanes.
 bool readThermalDynamics(SnapHeader *h, const StageRec &r, uint32_t lane, n60_dynamics_readback *out);

@@ -549,10 +549,10 @@ final class ContentABComparisonController: ObservableObject {
     }
 }
 
+/// E23 S9 (G104, owner ruling 4 Dec 2026): listening symmetry is retired. Profiles saved before it still carry
+/// `symmetryBalanceEnabled` and `symmetryBalancePosition`; the synthesized decoder ignores those keys.
 struct PlaybackSystemControlState: Codable, Equatable, Sendable {
     var balance: Double
-    var symmetryBalanceEnabled: Bool
-    var symmetryBalancePosition: Double
     var speakerCrossfeedEnabled: Bool
     var speakerCrossfeedAmount: Double
     var crosstalkCancellationEnabled: Bool
@@ -562,8 +562,6 @@ struct PlaybackSystemControlState: Codable, Equatable, Sendable {
 
     init(_ playback: PlaybackControlConfiguration = PlaybackControlConfiguration()) {
         balance = playback.balance
-        symmetryBalanceEnabled = playback.symmetryBalanceEnabled
-        symmetryBalancePosition = playback.symmetryBalancePosition
         speakerCrossfeedEnabled = playback.speakerCrossfeedEnabled
         speakerCrossfeedAmount = playback.speakerCrossfeedAmount
         crosstalkCancellationEnabled = playback.crosstalkCancellationEnabled
@@ -575,8 +573,6 @@ struct PlaybackSystemControlState: Codable, Equatable, Sendable {
     func applying(to base: PlaybackControlConfiguration) -> PlaybackControlConfiguration {
         var result = base
         result.balance = balance
-        result.symmetryBalanceEnabled = symmetryBalanceEnabled
-        result.symmetryBalancePosition = symmetryBalancePosition
         result.speakerCrossfeedEnabled = speakerCrossfeedEnabled
         result.speakerCrossfeedAmount = speakerCrossfeedAmount
         result.crosstalkCancellationEnabled = crosstalkCancellationEnabled

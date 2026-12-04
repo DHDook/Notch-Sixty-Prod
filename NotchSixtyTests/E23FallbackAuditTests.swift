@@ -130,7 +130,7 @@ final class E23FallbackAuditTests: XCTestCase {
         XCTAssertNil(reason { _ in })
         XCTAssertEqual(reason { $0.inputGainLinear = 0 }, .snapshotGain)
         XCTAssertEqual(reason { $0.crossover.enabled = true; $0.crossover.frequencyHz = 0 }, .snapshotCrossover)
-        XCTAssertEqual(reason { $0.symmetryBalance.enabled = true; $0.symmetryBalance.position = 2 }, .snapshotSpatial)
+        XCTAssertEqual(reason { $0.speakerCrossfeed.enabled = true; $0.speakerCrossfeed.amount = 2 }, .snapshotSpatial)
         XCTAssertEqual(reason { $0.activeQuietZone.enabled = true }, .snapshotAmbientOrANC)
         XCTAssertEqual(reason { $0.protection.softClipperEnabled = true; $0.protection.clipperDriveLinear = 100 }, .snapshotProtection)
         XCTAssertEqual(reason { $0.protection.limiterEnabled = true; $0.protection.limiterCeilingLinear = 4 }, .protectionCeilingOutOfRange)

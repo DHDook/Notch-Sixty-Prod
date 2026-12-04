@@ -35,7 +35,7 @@ extern "C" {
 #endif
 
 /* Bumped on any incompatible change to a struct or function below. */
-#define N60_GRAPH_ABI_VERSION 54u
+#define N60_GRAPH_ABI_VERSION 55u
 
 typedef struct n60_graph n60_graph; /* opaque */
 
@@ -78,7 +78,7 @@ typedef enum n60_stage_kind {
     N60_STAGE_SPEAKER_IR = 15,    /* position 15. Speaker IR convolver (Program FIR rules). */
     N60_STAGE_AMBIENT = 18,       /* position 16. Ambient compensation: ramped level plus low-shelf, peaking and high-shelf bands. */
     N60_STAGE_CORE_DYNAMICS = 16, /* position 17. Post-EQ core dynamics (Compressor rules). */
-    N60_STAGE_SYMMETRY = 20,      /* position 18. Pair stage: symmetry position gains. */
+    /* 20 (listening symmetry, position 18) was retired in ABI v55 (E23 S9, G104); a description naming it is refused. */
     N60_STAGE_CROSSFEED = 21,     /* position 19. Pair stage: speaker crossfeed. */
     N60_STAGE_CROSSTALK = 22,     /* position 20. Pair stage: crosstalk cancellation. */
     N60_STAGE_OUTPUT_GAIN = 19,   /* position 21. Output gain and balance (GAIN rules, one lane per stage for balance). */
@@ -94,7 +94,7 @@ typedef enum n60_stage_kind {
     N60_STAGE_FINAL_SANITISE = 30,/* position 30. Sanitise rules. */
     N60_STAGE_FINAL_METER = 31,   /* position 31. Meter rules; read with n60_graph_read_meter. */
     /* ABI v6 matrix stage (E6 S7). See "Binaural" below. */
-    N60_STAGE_BINAURAL = 32,      /* position 17.5: after CORE_DYNAMICS, before SYMMETRY. N source lanes in, two lanes out. */
+    N60_STAGE_BINAURAL = 32,      /* position 17.5: after CORE_DYNAMICS, before CROSSFEED. N source lanes in, two lanes out. */
     /* ABI v11 (E6 S8d group 3). */
     N60_STAGE_FRAC_DELAY = 33,    /* position 24, with DELAY. Fractional delay: Thiran all-pass. See "Fractional delay" below. */
     /* ABI v12 (E6 S8d group 4). */
@@ -126,9 +126,8 @@ typedef enum n60_stage_kind {
     /* ABI v28 (E6 S12g2). Lane delay ahead of bass management: the N-channel path delays a program lane before the
      * crossover, so the bass sum carries the delay. Same parameters, state, crossfade and latency as N60_STAGE_DELAY. */
     N60_STAGE_LANE_DELAY = 49,       /* position 12.6: after EXTERNAL, before BASS_MGMT. Integer delay (DELAY rules). */
-    /* ABI v30 (E6 S12h part 2b). Delta audition: see "Delta audition" below. */
-    N60_STAGE_DELTA_CAPTURE = 50,    /* position 1.5: after SANITISE, before METER_IN. Pair stage: records the input. */
-    N60_STAGE_DELTA_SUBTRACT = 51,   /* position 27.5: after PROTECTION, before MUTE. Pair stage: output minus the aligned input. */
+    /* 50 and 51 (the whole-chain delta audition capture and subtract, ABI v30) were retired in ABI v55 (E23 S9, G17); a
+     * description naming either is refused. */
     /* ABI v33 (E19 S4). MIMO room treatment: see "MIMO treatment" below. */
     N60_STAGE_MIMO = 52,             /* position 13.5: after BASS_MGMT and STEREO_CROSSOVER, before ROOM_FIR. Lane mask of 1..8 source lanes. */
     /* ABI v40 (E19 S10). MIMO treatment on a routed graph: position 23.55, after ROUTE, before XOVER. See "MIMO treatment, routed". */
@@ -150,24 +149,8 @@ typedef enum n60_stage_kind {
  * snapshot never opens a window of unlimited level. ABI v50 (E8 S16 G16): a rebuild at the same sample rate carries a lane's state (same stage id and lane count), so an unrelated edit never gives a hot driver a fresh thermal window, and n60_graph_read_dynamics reads the stage (kind THERMAL_LIMIT; grNowDb and grMaxDb are the gain reduction in dB, the other fields 0). No latency, no
  * allocation; any sample rate; lanes 0..7 (a lane mask names up to 8); each lane of a mask has its own state. A non-finite input sample counts as the level and is passed unchanged. The mean square ripples at twice the signal frequency, so a very low tone (20 Hz) with the shortest time constant gets a gain ripple of a few tenths of a dB; use seconds for a woofer. A lane with no stage is unlimited. */
 
-/* Delta audition (ABI v30, E6 S12h part 2b; lane masks and fractional alignment in ABI v31, part 3). The stereo kernel's
- * delta mode: what the chain changed, output minus the input aligned to the output's latency. N60_STAGE_DELTA_CAPTURE
- * copies the (sanitised) input of its lanes into a ring; N60_STAGE_DELTA_SUBTRACT, after the protection stage, subtracts it,
- * each lane delayed by the latency that lane has accumulated before the subtract (the graph works the delay out when the
- * snapshot is built). The lanes are a pair (laneA, laneB distinct, laneMask 0) or, from ABI v31, a lane mask (laneMask
- * non-zero, laneA = laneB = 0; every set lane is captured and subtracted, in ascending order). The SUBTRACT must name the
- * same lanes as its CAPTURE. paramCount 1 with params[0] = 1 (the stage is on; a graph without the pair is not in delta
- * mode). CAPTURE's capacityFrames (1..N60_GRAPH_MAX_DELAY_FRAMES) is the ring length per lane and must be at least
- * maxBlockFrames plus the lane's latency before the subtract (plus 16 for a fractional lane), otherwise the build is
- * refused (BAD_ARGUMENT). A SUBTRACT needs one CAPTURE earlier in the chain and a CAPTURE needs one SUBTRACT (both or
- * neither). Neither adds latency. No live parameters. A rebuild carries the ring of a CAPTURE with the same id and lane
- * count. Fractional alignment (ABI v31): a protection stage with look-ahead reports its latency rounded up to a whole
- * frame; when the look-ahead is not a whole number of frames (an odd number of oversampled samples at 2x, 44.1 and
- * 88.2 kHz among them) the lane's true delay is the reported latency minus the rounding, and the reference is read through
- * a 32-tap Kaiser windowed-sinc interpolator at that fraction. It needs the whole part of the delay to be at least 15
- * frames, otherwise the build is refused (a protection stage always puts at least 32 frames before the subtract, so
- * this is a guard). Channel limit: a mask or pair names lanes below N60_GRAPH_MAX_CHANNELS (64); the ring is allocated
- * per captured lane (capacityFrames + 32 floats each), so a mask of 64 lanes at the maximum ring is the largest case. */
+/* ABI v55 (E23 S9): stage kinds 20 (SYMMETRY) and 50, 51 (DELTA_CAPTURE, DELTA_SUBTRACT) are retired; n60_graph_prepare,
+ * n60_graph_build and n60_graph_validate refuse them with BAD_ARGUMENT. No other stage or struct changes. */
 
 /* Image and de-ess (ABI v23, E6 S12b). The stereo kernel's stereo mode, widener, de-harsh and de-esser, same arithmetic.
  * Both are pair stages (laneA, laneB distinct, laneMask 0, capacityFrames 0); an off part is parked and costs nothing.
@@ -519,7 +502,7 @@ typedef int (*n60_external_process_fn)(void *context, const float *const *in, fl
  *  about 4 bytes x (E + 2048 + 5 x 1024) per lane); an unchanged stage (same id, params and lanes) carries its running
  *  state across a rebuild, a new or changed one warms silently for max(N + 256, latency + M*D) frames. */
 /* System stages (ABI v4). Lane rules: BASS_MGMT, PAUSE_GATE and ANC_CAPTURE take laneMask; AMBIENT, MUTE and
- * PROTECTION take laneMask or laneA/N60_LANE_ALL; SYMMETRY, CROSSFEED, CROSSTALK and HEADPHONE are pair
+ * PROTECTION take laneMask or laneA/N60_LANE_ALL; CROSSFEED, CROSSTALK and HEADPHONE are pair
  * stages on (laneA, laneB); ANC_GUARD and ANC_INJECT address one lane with laneA. ROOM_FIR, SPEAKER_IR,
  * CORE_DYNAMICS, OUTPUT_GAIN, FINAL_SANITISE and FINAL_METER follow the FIR, COMPRESSOR, GAIN, SANITISE and
  * METER_OUT rules. A "live" parameter may be posted; the rest need a new snapshot (UNSUPPORTED).
@@ -551,7 +534,7 @@ typedef int (*n60_external_process_fn)(void *context, const float *const *in, fl
  *  section are now live (a post of Hz, dB or Q crossfades that section's coefficients over the ramp window, state
  *  continued, never reset); the level ramps as before. A section at 0 dB with no state is skipped. A trailer of n = 0
  *  or no trailer is bit-identical to the ABI v31 stage; no added latency.
- * SYMMETRY. params: [0] position -1..1 (live). CROSSFEED. params: [0] amount 0..0.5 (live).
+ * CROSSFEED. params: [0] amount 0..0.5 (live).
  * CROSSTALK. params: [0] shadow low-pass Hz 200..2000 (live), [1] amount 0..1 (live).
  * HEADPHONE (pair A, B). params: [0] headroom dB (-30..0), [1] crossfeed amount 0..1 (live), [2] angle 15..90 deg,
  *  [3] radius 0.06..0.12 m, [4] crossfeed low-pass Hz (200..2000), [5] gain A dB, [6] gain B dB (live, -24..24),
@@ -861,9 +844,8 @@ void n60_graph_prepared_free(n60_graph_prepared *prepared);
  * n60_graph_prepare runs before it builds (ABI and struct size, rate, block size, channel counts, every stage check, the
  * arena size limit) and returns the status prepare would return for them, without designing or allocating any stage.
  * A host calls it before it commits an edit whose build it then runs on another thread, so a refused description fails
- * on the caller. N60_STATUS_OK does not promise that the build succeeds: allocation failure (OUT_OF_MEMORY) and the
- * delta-capture ring check (BAD_ARGUMENT for a DELTA_CAPTURE / DELTA_SUBTRACT pair whose ring cannot bridge the latency
- * between them) are found only while building. */
+ * on the caller. N60_STATUS_OK does not promise that the build succeeds: allocation failure (OUT_OF_MEMORY) is found only while
+ * building. */
 n60_status n60_graph_validate(const n60_graph_desc *desc);
 
 /* ABI v5 rebuild policy. fadeMs: crossfade length for later publishes, 0..500, default 20; 0 swaps

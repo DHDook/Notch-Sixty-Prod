@@ -425,7 +425,6 @@ std::vector<float> routeParams() {
 
 void kindsAt(double rate) {
     const uint64_t both = maskOf(0, 2);
-    twinCase("symmetry", rate, [&](Built &b) { b.add(N60_STAGE_SYMMETRY, 20, {0.4f}, 0, 0, 1); });
     twinCase("crossfeed", rate, [&](Built &b) { b.add(N60_STAGE_CROSSFEED, 20, {0.3f}, 0, 0, 1); });
     twinCase("crosstalk", rate, [&](Built &b) { b.add(N60_STAGE_CROSSTALK, 20, {200, 0.7f}, 0, 0, 1); });
     twinCase("headphone", rate, [&](Built &b) {
@@ -436,11 +435,6 @@ void kindsAt(double rate) {
     twinCase("route", rate, [&](Built &b) { b.add(N60_STAGE_ROUTE, 20, routeParams(), both); });
     twinCase("xover", rate, [&](Built &b) {
         b.add(N60_STAGE_XOVER, 20, {2, 4, 30, 2, 4, 2000, 0, 0, 1, 40, 0.7f, 25, 0.5f, 1, 0, 100, 4, 1.0f}, both);
-    });
-    twinCase("delta", rate, [&](Built &b) {
-        b.add(N60_STAGE_DELTA_CAPTURE, 20, {1}, 0, 0, 1, 4096);
-        b.add(N60_STAGE_PEQ, 21, {0, 800, 6, 1});
-        b.add(N60_STAGE_DELTA_SUBTRACT, 22, {1}, 0, 0, 1);
     });
     twinCase("image", rate, [&](Built &b) { b.add(N60_STAGE_IMAGE, 20, {0, 1, 1, 80, 3000, 0.5f, 1.5f, 1.5f}, 0, 0, 1); });
     twinCase("deess", rate, [&](Built &b) { b.add(N60_STAGE_DEESS, 20, {1, 1500, -3, 1, 2000, -40, 4, -12, 0.5f, 1, 1000, 0}, 0, 0, 1); });
@@ -480,6 +474,7 @@ void auditedKinds() {
             case N60_STAGE_ROOM_FIR: case N60_STAGE_SPEAKER_IR: case N60_STAGE_CORE_DYNAMICS: case N60_STAGE_OUTPUT_GAIN:
             case N60_STAGE_FINAL_SANITISE: case N60_STAGE_FINAL_METER: case N60_STAGE_DRIVER_FIR: case N60_STAGE_DRIVER_FIR_TWO_BAND:
             case N60_STAGE_LANE_DELAY: case N60_STAGE_PROBE_FEED: continue;
+            case 20u: case 50u: case 51u: continue;  // ABI v55 (E23 S9): SYMMETRY and the DELTA pair are retired
             default: break;
         }
         check(n60::idleClassOf(k) != n60::IdleClass::Unaudited, "a real stage kind is audited", static_cast<double>(k));
