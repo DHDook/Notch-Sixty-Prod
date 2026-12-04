@@ -124,6 +124,8 @@ final class ProductController: ObservableObject {
     /// E15 S5: read-only developer probe of the tap and device rates (nil unless the flag and developer tools are on).
     private var sourceRateProbe: SourceRateProbe?
     private var sourceRateProbeSubscription: ObservationSubscription?
+    /// E23 S7b: the overload step-down (flag `e23.overload-step-down`; off, it only counts late blocks for diagnostics).
+    private(set) var overloadStepDown: OverloadStepDownCoordinator?
     static let selectedOutputDefaultsKey = "audio.selectedOutputUID"
 
     init() {
@@ -267,6 +269,7 @@ final class ProductController: ObservableObject {
         self.outputFollow = follow.coordinator
         outputFollowObservers = follow.observers
         installScheduler()
+        installOverloadStepDown()
         installSourceRateProbe()
         ActiveAcousticsEventWiring.attach(quietZone: activeQuietZone, treatment: mimoTreatment, flags: FeatureFlags())
         observeAudioEngine()
@@ -419,6 +422,7 @@ final class ProductController: ObservableObject {
         self.outputFollow = follow.coordinator
         outputFollowObservers = follow.observers
         installScheduler()
+        installOverloadStepDown()
         ActiveAcousticsEventWiring.attach(quietZone: activeQuietZone, treatment: mimoTreatment, flags: FeatureFlags())
         observeAudioEngine()
     }
@@ -450,6 +454,14 @@ final class ProductController: ObservableObject {
         else { return }
         sourceRateProbe = built.probe
         sourceRateProbeSubscription = built.subscription
+    }
+
+    /// E23 S7b: the step-down polls the live graph once a second; it only ever disarms a treatment, never arms one.
+    private func installOverloadStepDown() {
+        overloadStepDown = OverloadStepDownWiring.make(
+            engine: audioEngine, flags: FeatureFlags(), recovery: recovery, calibration: calibration,
+            multichannel: multichannelCalibration, hardwareAcceptance: hardwareAcceptance, quietZone: activeQuietZone,
+            feedForward: feedForwardArming, mimo: mimoTreatment)
     }
 
     /// E15 S7: builds the schedule (flag off builds nothing). Content presets only, through `selectContentPreset`.
@@ -707,6 +719,7 @@ final class ProductController: ObservableObject {
         guard !didShutdownForTermination else { return }
         didShutdownForTermination = true
         activeQuietZone.stop()
+        overloadStepDown?.stop()
         ambientCompensation.stopMonitoring()
         multichannelCalibration.cancelMeasurement()
         calibration.cancelMeasurement()
@@ -774,6 +787,7 @@ final class ProductController: ObservableObject {
             "DSP Latency: \(latency)",
             "Quarantined Plug-ins: \(audioUnitHost.quarantinedComponentCount)",
         ] + recovery.diagnosticsLines() + (sourceRateProbe?.diagnosticsLines() ?? []) + activeQuietZone.flightRecorder.diagnosticsLines()
+            + (overloadStepDown?.diagnosticsLines() ?? [])
             + measurementReport(version: version, build: build).diagnosticsLines)
             .joined(separator: "\n")
     }

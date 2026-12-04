@@ -114,6 +114,7 @@ struct SafetyFlightRecorder: Sendable {
         case .treatmentFault: return "The room treatment went outside its safe bounds, so it was muted."
         case .downstreamChainChanged: return "A trim or the output chain changed, so the room treatment was stopped."
         case .featureSwitchedOff: return "The room treatment feature was switched off."
+        case .processingOverload: return "The processing missed its deadline (CPU overload), so the treatment was stopped before anything else was paused."
         }
     }
 }
