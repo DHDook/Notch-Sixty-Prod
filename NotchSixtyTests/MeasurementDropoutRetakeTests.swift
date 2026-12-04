@@ -21,7 +21,7 @@ final class MeasurementDropoutRetakeTests: XCTestCase {
                 count += take < perTake.count ? perTake[take] : 0
                 take += 1
             }
-            return MeasurementLateBlockCount(graph: ObjectIdentifier(self), count: count)
+            return MeasurementLateBlockCount(graph: self, count: count)
         }
     }
 
@@ -70,11 +70,11 @@ final class MeasurementDropoutRetakeTests: XCTestCase {
 
     func testLateBlockDeltaHandlesRebuildAndStop() {
         let a = ScriptedLateBlocks([]), b = ScriptedLateBlocks([])
-        let first = MeasurementLateBlockCount(graph: ObjectIdentifier(a), count: 10)
-        XCTAssertEqual(MeasurementDropoutWatcher.lateBlocks(from: first, to: .init(graph: ObjectIdentifier(a), count: 13)), 3)
-        XCTAssertEqual(MeasurementDropoutWatcher.lateBlocks(from: first, to: .init(graph: ObjectIdentifier(b), count: 5)), 5,
+        let first = MeasurementLateBlockCount(graph: a, count: 10)
+        XCTAssertEqual(MeasurementDropoutWatcher.lateBlocks(from: first, to: .init(graph: a, count: 13)), 3)
+        XCTAssertEqual(MeasurementDropoutWatcher.lateBlocks(from: first, to: .init(graph: b, count: 5)), 5,
                        "a graph rebuilt during the take counts from zero")
-        XCTAssertEqual(MeasurementDropoutWatcher.lateBlocks(from: nil, to: .init(graph: ObjectIdentifier(a), count: 2)), 2)
+        XCTAssertEqual(MeasurementDropoutWatcher.lateBlocks(from: nil, to: .init(graph: a, count: 2)), 2)
         XCTAssertEqual(MeasurementDropoutWatcher.lateBlocks(from: first, to: nil), 0, "a stopped graph is not a dropout")
     }
 

@@ -18,6 +18,11 @@ struct SystemSetupVerifyStep: View {
                     Button("Cancel check") { model.cancelVerification() }
                 }
             }
+            // E24 S13b (G4): "measuring it again" during the check's automatic retake, then the warning when the retake
+            // dropped out too. Shown only once a check runs, so a Measure step notice does not appear here early.
+            if model.isVerifying || model.verificationSummary != nil {
+                MeasurementDropoutNote(watcher: model.microphone.dropoutWatcher)
+            }
             if let summary = model.verificationSummary {
                 Label(summary.headline, systemImage: summary.verdict == .verified ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
                     .font(DesignType.sectionTitle.font)
