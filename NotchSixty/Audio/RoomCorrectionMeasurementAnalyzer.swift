@@ -320,7 +320,10 @@ struct RoomCorrectionMeasurementAnalyzer: Sendable {
         let count = program.repeatCount
         let period = program.repeatPeriodFrames
         let single = program.singleSweep
-        guard period >= single.count, observed.count == period * count else {
+        // E24 S13c (G9): a routed way's analysis program extends the last tail by the render's flush frames, so the
+        // observed train may run past `count` whole periods; each repeat is still one period from its own start.
+        guard period >= single.count, program.tailFrames >= period - single.count,
+              observed.count == (count - 1) * period + single.count + program.tailFrames else {
             throw RoomCorrectionMeasurementAnalysisError.invalidSweep
         }
         var excitation = [Float](repeating: 0, count: period)
@@ -347,7 +350,29 @@ struct RoomCorrectionMeasurementAnalyzer: Sendable {
         let median = valid[valid.count / 2]
         let tolerance = program.sampleRate * 0.001
         arrivals = arrivals.map { $0 >= 0 && abs($0 - median) <= tolerance ? $0 : median }
+        // E24 S13c (G9): the onset of a band-limited response (a routed way's passband sweep) wanders by tens of frames
+        // between repeats, which misaligns them before the coherence check. The repeats share one clock and one
+        // excitation, so each repeat's shift against the first comes from correlating whole periods; a shift beyond the
+        // tolerance, or a failed correlation, keeps the onset reading above.
+        let base = arrivals[0]
+        for r in 1..<count {
+            if let shift = Self.periodShift(of: segments[r], against: segments[0], sampleRate: program.sampleRate),
+               abs(shift) <= tolerance {
+                arrivals[r] = base + shift
+            }
+        }
         return (segments, arrivals)
+    }
+
+    /// Sub-sample shift (frames, later is positive) of one repeat period against another: the reference period, less
+    /// a margin at each end, is the correlation template. Nil when the correlation finds no clear peak.
+    static func periodShift(of segment: [Float], against reference: [Float], sampleRate: Double) -> Double? {
+        let margin = max(8, Int((sampleRate * 0.002).rounded(.up)))
+        guard segment.count == reference.count, reference.count > 4 * margin else { return nil }
+        let template = Array(reference[margin..<(reference.count - margin)])
+        guard let arrival = try? MeasurementCore.findArrival(
+            template: template, in: segment, sampleRate: sampleRate, minimumPeakDB: 0) else { return nil }
+        return arrival.frames - Double(margin)
     }
 
     /// Splits the observed train into its repeat periods, aligns them on each repeat's own direct
