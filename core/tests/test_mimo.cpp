@@ -96,7 +96,8 @@ struct Design {
 static Design design(const n60_mimo_problem &prob) {
     Design d;
     d.taps.assign(static_cast<size_t>(prob.source_count) * prob.source_count * prob.taps, 0.0f);
-    d.status = n60_mimo_design(&prob, d.taps.data(), d.taps.size(), &d.info);
+    std::vector<float> solved(static_cast<size_t>(prob.source_count) * prob.source_count * 1700 * 2);
+    d.status = n60_mimo_design_solved(&prob, d.taps.data(), d.taps.size(), solved.data(), solved.size(), &d.info);
     return d;
 }
 
@@ -368,7 +369,9 @@ static void testErrors() {
         CHECK(design(p).status == N60_MIMO_ERR_ARGUMENT, "primary seat");
         p = prob;
         float small[8];
-        CHECK(n60_mimo_design(&p, small, 8, nullptr) == N60_MIMO_ERR_CAPACITY, "capacity");
+        std::vector<float> solved(static_cast<size_t>(p.source_count) * p.source_count * 1700 * 2);
+        CHECK(n60_mimo_design_solved(&p, small, 8, solved.data(), solved.size(), nullptr) == N60_MIMO_ERR_CAPACITY, "capacity");
+        CHECK(n60_mimo_design_solved(&p, small, 8, nullptr, 0, nullptr) == N60_MIMO_ERR_ARGUMENT, "solved buffer required");
         p.sources[2].gain_limit_db = -20.0;   // an impossible budget: the design is refused naming the source
         const Design d = design(p);
         CHECK(d.status == N60_MIMO_ERR_HEADROOM && d.info.bad_source >= 0 && d.info.regularisation_steps == 4, "headroom refusal (%d, source %d, steps %u)",
@@ -393,7 +396,8 @@ static void testErrors() {
         p.program_count[0][0] = room.ir[2][0].size();
         std::vector<float> taps(p.taps);
         n60_mimo_info info;
-        CHECK(n60_mimo_design(&p, taps.data(), taps.size(), &info) == 0, "single source");
+        std::vector<float> solved(1700 * 2);
+        CHECK(n60_mimo_design_solved(&p, taps.data(), taps.size(), solved.data(), solved.size(), &info) == 0, "single source");
     }
 }
 
