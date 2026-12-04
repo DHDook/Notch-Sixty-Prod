@@ -34,6 +34,12 @@ protocol RoomCorrectionTrialHost: AnyObject, Sendable {
     func captureSweep(for candidate: RoomCorrectionDeployCandidate) async throws -> [Float]
     /// Restores the previous configuration. Must be safe to call when nothing was applied.
     func revertTrial() async
+    /// E24 S13c (G10): the warning the last captured sweep was kept with (dropouts in the sweep and in its retake), or nil.
+    func captureWarning() async -> String?
+}
+
+extension RoomCorrectionTrialHost {
+    func captureWarning() async -> String? { nil }
 }
 
 @MainActor
@@ -122,9 +128,11 @@ final class RoomCorrectionDeployController: ObservableObject {
                     // The deconvolved peak sits after the start of a minimum-phase filter's response; keep that early energy in the window.
                     preFrames: Int(candidate.lanePlan.declaredLatencyFrames) + Int(0.005 * candidate.sampleRate),
                     sampleRate: candidate.sampleRate, criteria: criteria)
-                let report = RoomCorrectionPostApplyVerifier.evaluate(
+                var report = RoomCorrectionPostApplyVerifier.evaluate(
                     designID: candidate.designID, sampleRate: candidate.sampleRate, predicted: candidate.predicted,
                     measured: measured, criteria: criteria)
+                // G10: a sweep kept with a dropout warning keeps that warning with the stored report.
+                report.captureWarning = await host.captureWarning()
                 if !report.passed { await host.revertTrial() }
                 return report
             } catch { return await fail(.analysisFailed, "\(error)") }

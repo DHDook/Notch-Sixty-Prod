@@ -4,7 +4,8 @@ import XCTest
 
 /// E24 S13b: the follow-ups of the dropout retake (owner rule 3 Dec 2026: a sweep with dropouts is retaken once, then kept
 /// with a warning). G4 the Verify trial sweep, G5 the MIMO way pass end to end, G6 late-block identity across hosts, G7
-/// start-up dropouts, G8 a discarded take is never read in. Driven through the production flows at the standard rates.
+/// start-up dropouts, G8 a discarded take is never read in. E24 S13c: G9 the way pass at the default three sweep repeats, G10
+/// a Verify check kept with a warning stores it with its report. Driven through the production flows at the standard rates.
 @MainActor
 final class MeasurementDropoutFollowupTests: XCTestCase {
     static var rates: [Double] { SystemSetupEndToEndTests.rates }
@@ -276,6 +277,8 @@ final class MeasurementDropoutFollowupTests: XCTestCase {
                 XCTAssertEqual(captures.last?.drained, scenario.outcome == .passed ? 1 : 0, label)
                 let notice = rig.microphone.dropoutWatcher.notice
                 XCTAssertEqual(notice.map { hasDropoutWarning([$0]) } ?? false, scenario.warned, "\(String(describing: notice)) (\(label))")
+                // G10: the kept-with-warning result is in the report, not only in the transient notice.
+                XCTAssertEqual(report.captureWarning.map { hasDropoutWarning([$0]) } ?? false, scenario.warned, label)
                 if scenario.outcome == .captureFailed {
                     XCTAssertTrue(report.detail.contains("overran"), "\(report.detail) (\(label))")
                     XCTAssertNil(notice, "a failed check shows its failure, not a kept-take warning (\(label))")
@@ -321,8 +324,6 @@ final class MeasurementDropoutFollowupTests: XCTestCase {
                 defer { rig.tearDown() }
                 let late = TakeLateBlocks(perTake)
                 rig.microphone.dropoutWatcher = MeasurementDropoutWatcher(lateBlocks: late)
-                // One sweep per pass: the way pass does not analyse a repeat train yet (G9, owner slice S13c).
-                rig.microphone.sweepRepeatCount = 1
                 rig.chooseTwoPointOneThroughWizard()
                 // The routed pair replaces the 2.1 sub assignment: clear the device profile, then bass management.
                 try rig.engine.replaceOutputDeviceProfileConfiguration(nil)
@@ -354,6 +355,12 @@ final class MeasurementDropoutFollowupTests: XCTestCase {
                 XCTAssertEqual(rig.transports.passCount, stored + takes - 1, context)
                 let captures = rig.calibration.wayCaptures
                 XCTAssertEqual(captures.count, stored, context)
+                // G9: the default three sweeps per pass, all aligned and kept, for every way and seat.
+                XCTAssertEqual(rig.microphone.sweepRepeatCount, 3, context)
+                for capture in captures {
+                    XCTAssertEqual(capture.channel.quality.repeatCount, 3, context)
+                    XCTAssertEqual(capture.channel.quality.rejectedRepeats ?? [], [], context)
+                }
                 let warnedCount = captures.filter { hasDropoutWarning($0.channel.quality.warnings) }.count
                 XCTAssertEqual(warnedCount, warned ? 1 : 0, "only the first way's kept retake carries the warning (\(context))")
                 if stored > 1 { XCTAssertNil(ways.dropoutWatcher?.notice, "later clean ways clear the notice (\(context))") }
@@ -460,5 +467,113 @@ final class MeasurementDropoutFollowupTests: XCTestCase {
             XCTAssertFalse(generator.trialGeneratorActive, stopAt)
             XCTAssertTrue(captures.allSatisfy { $0.stopped >= 1 }, stopAt)
         }
+    }
+
+    // MARK: G9: a repeat train of a band-limited sweep
+
+    /// A passband-limited sweep (the way pass's excitation) delayed by a known fraction of a frame: the period correlation
+    /// finds the shift that the onset of its smeared response cannot.
+    func testPeriodShiftFindsTheShiftOfABandLimitedRepeatAtEveryRate() throws {
+        for rate in Self.rates {
+            var settings = RoomCorrectionSweepSettings(sampleRate: rate)
+            settings.durationSeconds = 0.5
+            settings.startFrequencyHz = 30
+            settings.endFrequencyHz = 267
+            settings.levelDBFS = -30
+            let sweep = try RoomCorrectionSweepGenerator().makeProgram(settings: settings).singleSweep
+            let lead = 64
+            let period = sweep.count + Int(rate * 0.25)
+            let reference = [Float](repeating: 0, count: lead) + sweep + [Float](repeating: 0, count: period - sweep.count - lead)
+            for shift in [0.0, 7.0, -12.5, 0.3] {
+                let shifted = Self.delayed(reference, frames: shift)
+                let found = try XCTUnwrap(RoomCorrectionMeasurementAnalyzer.periodShift(
+                    of: shifted, against: reference, sampleRate: rate), "\(shift) at \(rate) Hz")
+                XCTAssertEqual(found, shift, accuracy: 0.05, "\(shift) at \(rate) Hz")
+            }
+            XCTAssertNil(RoomCorrectionMeasurementAnalyzer.periodShift(
+                of: Array(reference.dropLast()), against: reference, sampleRate: rate), "periods of unequal length")
+        }
+    }
+
+    /// `x` delayed by `frames` (fractional allowed) through a Hann-windowed sinc; exact enough for a sweep far below Nyquist.
+    private static func delayed(_ x: [Float], frames: Double) -> [Float] {
+        let taps = 32
+        var out = [Float](repeating: 0, count: x.count)
+        for i in x.indices {
+            let centre = Double(i) - frames
+            let base = Int(centre.rounded(.down))
+            var sum = 0.0
+            for k in max(0, base - taps + 1)...max(0, min(x.count - 1, base + taps)) {
+                let t = centre - Double(k)
+                guard abs(t) < Double(taps) else { continue }
+                let sinc = abs(t) < 1e-12 ? 1.0 : sin(Double.pi * t) / (Double.pi * t)
+                sum += Double(x[k]) * sinc * (0.5 + 0.5 * cos(Double.pi * t / Double(taps)))
+            }
+            out[i] = Float(sum)
+        }
+        return out
+    }
+
+    // MARK: G10: the Verify warning is stored with the report
+
+    /// The Verify step's production chain, `SystemSetupPostApplyMeasurer` → `RoomCorrectionDeployController` (with its
+    /// store) → `EngineRoomCorrectionTrialHost` → `EngineTrialSweepPlayer`: a check kept with a dropout warning returns the
+    /// warning in the flow's report and its summary, and the stored report read back from disk still carries it.
+    func testVerifyWarningIsStoredWithThePostApplyReportAtEveryRate() async throws {
+        for rate in Self.rates {
+            let design = try RoomCorrectionDeployControllerTests.referenceCandidate(rate: rate)
+            let heard = try await OfflineGraphTrialHost(room: RoomCorrectionDeployControllerTests.assumedRoom, rate: rate)
+                .captureSweep(for: design)
+            for (label, late, warned) in [("clean", [UInt64(0)], false), ("late twice", [4, 1], true)] {
+                let context = "\(label) at \(rate) Hz"
+                let rig = try OfflineSetupRig(rate: rate)
+                defer { rig.tearDown() }
+                let lateBlocks = TakeLateBlocks(late)  // held here: the count refers to its graph weakly
+                rig.microphone.dropoutWatcher = MeasurementDropoutWatcher(lateBlocks: lateBlocks)
+                let player = EngineTrialSweepPlayer(
+                    engine: rig.engine, microphone: rig.microphone, playback: FakeTrialControl(), generator: FakeGenerator(),
+                    makeCapture: { _, _, _ in FakeCapture(samples: heard, overrunFrames: 0) }, sleep: { _ in })
+                let storeURL = rig.root.appendingPathComponent("post-apply-\(UUID().uuidString).json")
+                let measurer = SystemSetupPostApplyMeasurer(
+                    host: EngineRoomCorrectionTrialHost(playback: player),
+                    controller: RoomCorrectionDeployController(storeURL: storeURL), timeoutSeconds: 120)
+                measurer.candidateProvider = { _ in design }
+                let report = try await measurer.measureMainSeat(predictedErrorDB: 1, sampleRate: rate)
+                XCTAssertTrue(report.passed, context)
+                XCTAssertEqual(player.takesPlayed, warned ? 2 : 1, context)
+                XCTAssertGreaterThan(lateBlocks.reads, 0, context)
+                XCTAssertEqual(report.captureWarning.map { hasDropoutWarning([$0]) } ?? false, warned, context)
+                let summary = SystemSetupVerificationSummary.make(report: report, designKind: .mixedPhase)
+                XCTAssertEqual(summary.verdict, .verified, context)
+                XCTAssertEqual(summary.detail.contains("Audio dropped out during this sweep"), warned, "\(summary.detail) (\(context))")
+                let reloaded = try XCTUnwrap(RoomCorrectionDeployController(storeURL: storeURL).storedReport, context)
+                XCTAssertEqual(reloaded.captureWarning, report.captureWarning, context)
+                // The flow's own report persists with the session: it round-trips too.
+                let data = try JSONEncoder().encode(report)
+                XCTAssertEqual(try JSONDecoder().decode(SystemSetupVerificationReport.self, from: data), report, context)
+            }
+        }
+    }
+
+    /// Reports stored before S13c have no warning key and still decode.
+    func testReportsWithoutTheWarningStillDecode() throws {
+        let report = RoomCorrectionPostApplyReport(
+            designID: "d", sampleRate: 48_000, outcome: .passed, detail: "", centres: [], predictedDB: [], measuredDB: [],
+            maxMagnitudeErrorDB: 0.5, predictedExcessGroupDelaySeconds: 0, measuredExcessGroupDelaySeconds: 0,
+            criteria: RoomCorrectionPostApplyCriteria(), date: Date(timeIntervalSince1970: 0), captureWarning: "w")
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(report)) as? [String: Any])
+        XCTAssertNotNil(object.removeValue(forKey: "captureWarning"))
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let old = try decoder.decode(RoomCorrectionPostApplyReport.self, from: JSONSerialization.data(withJSONObject: object))
+        XCTAssertNil(old.captureWarning)
+        XCTAssertEqual(old.designID, "d")
+        var flow = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: JSONEncoder().encode(SystemSetupVerificationReport(postApply: report, predictedErrorDB: 1))) as? [String: Any])
+        XCTAssertEqual(flow.removeValue(forKey: "captureWarning") as? String, "w")
+        XCTAssertNil(try JSONDecoder().decode(
+            SystemSetupVerificationReport.self, from: JSONSerialization.data(withJSONObject: flow)).captureWarning)
     }
 }

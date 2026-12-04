@@ -73,7 +73,8 @@ extension SystemSetupVerificationReport {
         self.init(
             passed: postApply.passed, predictedErrorDB: predictedErrorDB,
             measuredErrorDB: postApply.maxMagnitudeErrorDB, sampleRate: postApply.sampleRate,
-            centresHz: postApply.centres, predictedDB: postApply.predictedDB, measuredDB: postApply.measuredDB)
+            centresHz: postApply.centres, predictedDB: postApply.predictedDB, measuredDB: postApply.measuredDB,
+            captureWarning: postApply.captureWarning)
     }
 }
 
@@ -87,6 +88,15 @@ struct SystemSetupVerificationSummary: Equatable, Sendable {
 
     static func make(
         report: SystemSetupVerificationReport?, designKind: SystemSetupDesignKind, failure: String? = nil
+    ) -> SystemSetupVerificationSummary {
+        var summary = verdict(report: report, designKind: designKind, failure: failure)
+        // G10: a check kept with a dropout warning says so beside its verdict, from the stored report.
+        if let warning = report?.captureWarning { summary.detail += " " + warning }
+        return summary
+    }
+
+    private static func verdict(
+        report: SystemSetupVerificationReport?, designKind: SystemSetupDesignKind, failure: String?
     ) -> SystemSetupVerificationSummary {
         guard let report else {
             return .init(
