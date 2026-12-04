@@ -102,7 +102,9 @@ final class MIMORoomTreatmentCoreDesignerTests: XCTestCase {
             }
             var taps = [Float](repeating: 0, count: 4 * request.taps)
             var info = n60_mimo_info()
-            let status = n60_mimo_design(&problem, &taps, UInt64(taps.count), &info)
+            var solved = [Float](repeating: 0, count: 4 * 1700 * 2)
+            let status = n60_mimo_design_solved(
+                &problem, &taps, UInt64(taps.count), &solved, UInt64(solved.count), &info)
             XCTAssertEqual(status, N60_MIMO_OK, "rate \(rate)")
             XCTAssertEqual(result.filters.taps, taps, "rate \(rate): wrapper taps differ from the core")
             XCTAssertEqual(result.filters.lowRateHz, info.low_rate_hz, accuracy: 0)

@@ -50,6 +50,20 @@ final class MeterCadenceTests: XCTestCase {
         hub.unsubscribe(page)
     }
 
+    /// E23 S9 part 2 (G93): the step-down caps the poll rate but never stops it (the event history is fed from it).
+    func testTheStepDownCapSlowsButDoesNotStopThePoll() {
+        let hub = makeHub(visibility: FakeVisibility())
+        XCTAssertEqual(hub.effectiveHertz, 8, "no subscriber: the 8 Hz idle rate")
+        let token = hub.subscribe(hertz: 30)
+        XCTAssertEqual(hub.effectiveHertz, 30)
+        hub.maximumHertz = ProductionMeterHub.stepDownHertz
+        XCTAssertEqual(hub.effectiveHertz, 4)
+        XCTAssertEqual(hub.currentHertz, 30, "subscribers keep their own rates")
+        hub.maximumHertz = nil
+        XCTAssertEqual(hub.effectiveHertz, 30)
+        hub.unsubscribe(token)
+    }
+
     func testMonitorLoopDoesNoWorkWhileTheHubIsNotPolling() {
         let visibility = FakeVisibility()
         var processing = true

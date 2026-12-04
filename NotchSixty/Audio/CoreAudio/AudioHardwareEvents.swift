@@ -1,3 +1,4 @@
+import AppKit
 import CoreAudio
 import Foundation
 
@@ -28,3 +29,182 @@ extension AudioHardwareEvents {
 }
 
 extension AudioHardwareEventMonitor: AudioHardwareEvents {}
+
+final class AudioHardwareEventMonitor {
+    var onDeviceListChanged: (() -> Void)?
+    var onSelectedOutputSampleRateChanged: (() -> Void)?
+    var onWillSleep: (() -> Void)?
+    var onDidWake: (() -> Void)?
+
+    private var deviceListListener: AudioObjectPropertyListenerBlock?
+    private var sampleRateListener: AudioObjectPropertyListenerBlock?
+    private var monitoredOutputDeviceID: AudioDeviceID?
+    /// E23 S8: the exclusive-access (hog mode) watch on the selected output.
+    private var hogModeListener: AudioObjectPropertyListenerBlock?
+    private var hogModeDeviceID: AudioDeviceID?
+    private var notificationTokens: [NSObjectProtocol] = []
+
+    func start() throws {
+        try installDeviceListListener()
+        installPowerNotifications()
+    }
+
+    func monitorSampleRate(of deviceID: AudioDeviceID?) throws {
+        removeSelectedOutputSampleRateMonitor()
+        guard let deviceID else { return }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.onSelectedOutputSampleRateChanged?()
+        }
+        let status = AudioObjectAddPropertyListenerBlock(
+            deviceID,
+            &address,
+            DispatchQueue.main,
+            listener
+        )
+        guard status == noErr else {
+            throw CoreAudioTransportError.operationFailed(
+                operation: "install sample-rate listener",
+                status: status
+            )
+        }
+        monitoredOutputDeviceID = deviceID
+        sampleRateListener = listener
+    }
+
+    func monitorExclusiveAccess(of deviceID: AudioDeviceID, onChange: @escaping () -> Void) throws {
+        removeExclusiveAccessMonitor()
+        var address = Self.hogModeAddress
+        let listener: AudioObjectPropertyListenerBlock = { _, _ in onChange() }
+        let status = AudioObjectAddPropertyListenerBlock(deviceID, &address, DispatchQueue.main, listener)
+        guard status == noErr else {
+            throw CoreAudioTransportError.operationFailed(operation: "install exclusive-access listener", status: status)
+        }
+        hogModeDeviceID = deviceID
+        hogModeListener = listener
+    }
+
+    func exclusiveAccessOwner(of deviceID: AudioDeviceID) -> pid_t? {
+        var address = Self.hogModeAddress
+        var owner: pid_t = -1
+        var size = UInt32(MemoryLayout<pid_t>.size)
+        guard AudioObjectHasProperty(deviceID, &address),
+              AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &owner) == noErr else { return nil }
+        return owner
+    }
+
+    private static let hogModeAddress = AudioObjectPropertyAddress(
+        mSelector: kAudioDevicePropertyHogMode,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain
+    )
+
+    private func removeExclusiveAccessMonitor() {
+        if let deviceID = hogModeDeviceID, let hogModeListener {
+            var address = Self.hogModeAddress
+            AudioObjectRemovePropertyListenerBlock(deviceID, &address, DispatchQueue.main, hogModeListener)
+        }
+        hogModeDeviceID = nil
+        hogModeListener = nil
+    }
+
+    func removeSelectedOutputSampleRateMonitor() {
+        removeExclusiveAccessMonitor()
+        guard let deviceID = monitoredOutputDeviceID, let sampleRateListener else {
+            monitoredOutputDeviceID = nil
+            self.sampleRateListener = nil
+            return
+        }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        AudioObjectRemovePropertyListenerBlock(
+            deviceID,
+            &address,
+            DispatchQueue.main,
+            sampleRateListener
+        )
+        monitoredOutputDeviceID = nil
+        self.sampleRateListener = nil
+    }
+
+    func stop() {
+        removeSelectedOutputSampleRateMonitor()
+        if let deviceListListener {
+            var address = AudioObjectPropertyAddress(
+                mSelector: kAudioHardwarePropertyDevices,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            AudioObjectRemovePropertyListenerBlock(
+                AudioObjectID(kAudioObjectSystemObject),
+                &address,
+                DispatchQueue.main,
+                deviceListListener
+            )
+            self.deviceListListener = nil
+        }
+        for token in notificationTokens {
+            NSWorkspace.shared.notificationCenter.removeObserver(token)
+        }
+        notificationTokens.removeAll()
+    }
+
+    deinit {
+        stop()
+    }
+
+    private func installDeviceListListener() throws {
+        guard deviceListListener == nil else { return }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.onDeviceListChanged?()
+        }
+        let status = AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            DispatchQueue.main,
+            listener
+        )
+        guard status == noErr else {
+            throw CoreAudioTransportError.operationFailed(
+                operation: "install device-list listener",
+                status: status
+            )
+        }
+        deviceListListener = listener
+    }
+
+    private func installPowerNotifications() {
+        guard notificationTokens.isEmpty else { return }
+        let center = NSWorkspace.shared.notificationCenter
+        notificationTokens.append(
+            center.addObserver(
+                forName: NSWorkspace.willSleepNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.onWillSleep?()
+            }
+        )
+        notificationTokens.append(
+            center.addObserver(
+                forName: NSWorkspace.didWakeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.onDidWake?()
+            }
+        )
+    }
+}

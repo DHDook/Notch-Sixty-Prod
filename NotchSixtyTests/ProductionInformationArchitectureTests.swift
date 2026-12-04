@@ -732,47 +732,8 @@ final class ProductionInformationArchitectureTests: XCTestCase {
         )
     }
 
-
-
-    private func makeReviewPacket(
-        for package: QuietZonePhysicalEvidencePackage,
-        includeRecords: Bool = true
-    ) -> QuietZoneExternalReviewPacket {
-        let reviews: [QuietZoneExternalReviewAcknowledgment] =
-            includeRecords
-                ? [
-                    .init(
-                        role: .acoustics,
-                        reviewerID: "acoustics-reviewer",
-                        evidenceSHA256Hex: package.sha256Hex,
-                        reviewedAt: Date(timeIntervalSince1970: 1_000),
-                        decision: .recommendFurtherHardwareReview,
-                        notes: "Numerical acoustic evidence reviewed."
-                    ),
-                    .init(
-                        role: .electricalSafety,
-                        reviewerID: "safety-reviewer",
-                        evidenceSHA256Hex: package.sha256Hex,
-                        reviewedAt: Date(timeIntervalSince1970: 1_030),
-                        decision: .recommendFurtherHardwareReview,
-                        notes: "Fault witness metadata reviewed."
-                    ),
-                ]
-                : []
-
-        return QuietZoneExternalReviewPacket(
-            evidenceSHA256Hex: package.sha256Hex,
-            reviews: reviews,
-            numericalAcceptance: true,
-            independentRolesAcknowledged: true
-        )
-    }
-
     func testPhysicalEvidenceUXWaitsForRealCampaign() {
-        let snapshot = ActiveAcousticsPhysicalEvidenceUXSnapshot(
-            package: nil,
-            reviewPacket: nil
-        )
+        let snapshot = ActiveAcousticsPhysicalEvidenceUXSnapshot(package: nil)
 
         XCTAssertEqual(snapshot.state, .awaitingCampaign)
         XCTAssertTrue(snapshot.curvePoints.isEmpty)
@@ -787,10 +748,7 @@ final class ProductionInformationArchitectureTests: XCTestCase {
     func testPhysicalEvidenceUXShowsVerifiedNumericalPackageWithoutAuthorizingANC()
         throws {
         let package = try makePhysicalEvidencePackage()
-        let snapshot = ActiveAcousticsPhysicalEvidenceUXSnapshot(
-            package: package,
-            reviewPacket: nil
-        )
+        let snapshot = ActiveAcousticsPhysicalEvidenceUXSnapshot(package: package)
 
         XCTAssertEqual(snapshot.state, .numericalEvidenceAvailable)
         XCTAssertTrue(snapshot.digestIntegrityVerified)
@@ -801,17 +759,13 @@ final class ProductionInformationArchitectureTests: XCTestCase {
         XCTAssertEqual(snapshot.worstSeatReductionDB, 2.0)
         XCTAssertEqual(snapshot.worstFrequencyReductionDB, 1.0)
         XCTAssertEqual(snapshot.largestPrimaryBaselineDifferenceDB, 0.7)
-        XCTAssertFalse(snapshot.independentRolesAcknowledged)
         XCTAssertFalse(snapshot.instrumentEvidenceAuthenticated)
         XCTAssertFalse(snapshot.liveOutputAuthorized)
     }
 
     func testPhysicalEvidenceUXSuppressesTamperedPackageMetrics() throws {
         let package = try makePhysicalEvidencePackage(validDigest: false)
-        let snapshot = ActiveAcousticsPhysicalEvidenceUXSnapshot(
-            package: package,
-            reviewPacket: nil
-        )
+        let snapshot = ActiveAcousticsPhysicalEvidenceUXSnapshot(package: package)
 
         XCTAssertEqual(snapshot.state, .invalidPackage)
         XCTAssertFalse(snapshot.digestIntegrityVerified)
@@ -821,43 +775,10 @@ final class ProductionInformationArchitectureTests: XCTestCase {
         XCTAssertFalse(snapshot.liveOutputAuthorized)
     }
 
-    func testTwoRoleReviewStillDoesNotAuthenticatePhysicalEvidence() throws {
-        let package = try makePhysicalEvidencePackage()
-        let packet = makeReviewPacket(for: package)
-        let snapshot = ActiveAcousticsPhysicalEvidenceUXSnapshot(
-            package: package,
-            reviewPacket: packet
-        )
-
-        XCTAssertEqual(snapshot.state, .roleReviewAcknowledged)
-        XCTAssertTrue(snapshot.independentRolesAcknowledged)
-        XCTAssertFalse(snapshot.instrumentEvidenceAuthenticated)
-        XCTAssertFalse(snapshot.physicalAttenuationVerified)
-        XCTAssertFalse(snapshot.emergencyMuteHardwareVerified)
-        XCTAssertFalse(snapshot.liveOutputAuthorized)
-    }
-
-    func testClaimedReviewBoolWithoutRoleRecordsIsNotAccepted() throws {
-        let package = try makePhysicalEvidencePackage()
-        let packet = makeReviewPacket(for: package, includeRecords: false)
-        let snapshot = ActiveAcousticsPhysicalEvidenceUXSnapshot(
-            package: package,
-            reviewPacket: packet
-        )
-
-        XCTAssertEqual(snapshot.state, .numericalEvidenceAvailable)
-        XCTAssertFalse(snapshot.independentRolesAcknowledged)
-        XCTAssertFalse(snapshot.liveOutputAuthorized)
-    }
-
     func testEvidenceProvenanceShowsDigestValidRecordButNotAuthentication()
         throws {
         let package = try makePhysicalEvidencePackage()
-        let packet = makeReviewPacket(for: package)
-        let provenance = ActiveAcousticsEvidenceProvenanceUXSnapshot(
-            package: package,
-            reviewPacket: packet
-        )
+        let provenance = ActiveAcousticsEvidenceProvenanceUXSnapshot(package: package)
 
         XCTAssertEqual(provenance.microphoneID, "test-mic")
         XCTAssertEqual(provenance.microphoneChannel, 0)
@@ -869,10 +790,6 @@ final class ProductionInformationArchitectureTests: XCTestCase {
         XCTAssertEqual(provenance.sessionCount, 3)
         XCTAssertEqual(provenance.sourceCaptureCount, 9)
         XCTAssertEqual(provenance.faultWitnessCount, 15)
-        XCTAssertEqual(
-            Set(provenance.acknowledgedReviewRoles),
-            Set(["Acoustics", "Electrical safety"])
-        )
         XCTAssertFalse(provenance.reviewerIdentityCryptographicallyVerified)
         XCTAssertFalse(provenance.instrumentEvidenceIndependentlyAuthenticated)
         XCTAssertFalse(provenance.liveOutputAuthorized)

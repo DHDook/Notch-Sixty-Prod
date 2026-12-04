@@ -1029,7 +1029,7 @@ n60_status n60_graph_read_multiband(n60_graph *graph, uint32_t stageId, n60_mult
  * non-zero, laneA = laneB = 0, capacityFrames 0); the k-th lane of the mask is source k of the design. Delta form:
  *     y_s = x_s z^-L + g(n) * up( sum over t of E_st * down(x_t) ),     L = 10 D + tauFrames
  * where down / up are the Kaiser-sinc resamplers of n60/mimo.h (decimation D = 16, 32, 64, 128; 5 D samples of delay each),
- * E is the S x S matrix of low-rate FIR filters designed by n60_mimo_design and g is the arm gain. The stage runs at fs/D
+ * E is the S x S matrix of low-rate FIR filters designed by n60_mimo_design_solved and g is the arm gain. The stage runs at fs/D
  * for the filters: a direct-form head of 64 low-rate taps per filter plus a uniform-partition overlap-save FFT tail
  * (partition 64, FFT 128), so the matrix convolution adds no latency of its own. Unarmed (g = 0) the output is the input
  * delayed by exactly L frames, bit for bit; L is the same armed or not, and the same on every lane of the stage. The
@@ -1040,7 +1040,7 @@ n60_status n60_graph_read_multiband(n60_graph *graph, uint32_t stageId, n60_mult
  *   [4] arm (0/1, LIVE)  [5] trip (0/1, LIVE)  [6] heartbeat (LIVE), [7] lease ms (0 = none): see "MIMO treatment, routed"
  *   [8 .. 8+S) per-source row gain bound G_s (linear, > 0): the design's bound on the RMS of delta_s over the RMS of the
  *        program feeds
- *   [8+S ..) taps, E_st at ((s * S + t) * T + n), n = 0 .. T-1 (the layout of n60_mimo_design).
+ *   [8+S ..) taps, E_st at ((s * S + t) * T + n), n = 0 .. T-1 (the layout of n60_mimo_design_solved).
  * Only [4], [5] and [6] are live; everything else is topology (UNSUPPORTED).
  * Arming. arm = 1 starts a 3 s monotonic (smoothstep) fade of g from 0 to 1; arm = 0, trip = 1 or a latched fault brings it
  * back to 0 in 10 ms. trip = 1 also latches `held`. A graph rebuild latches `held` in both instances and starts the

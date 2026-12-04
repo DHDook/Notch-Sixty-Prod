@@ -463,7 +463,7 @@ final class ProductController: ObservableObject {
         overloadStepDown = OverloadStepDownWiring.make(
             engine: audioEngine, flags: FeatureFlags(), recovery: recovery, calibration: calibration,
             multichannel: multichannelCalibration, hardwareAcceptance: hardwareAcceptance, quietZone: activeQuietZone,
-            feedForward: feedForwardArming, mimo: mimoTreatment)
+            feedForward: feedForwardArming, mimo: mimoTreatment, programAnalyser: profiles.eqProgramAnalyser)
     }
 
     /// E15 S7: builds the schedule (flag off builds nothing). Content presets only, through `selectContentPreset`.

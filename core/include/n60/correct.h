@@ -37,7 +37,7 @@
 extern "C" {
 #endif
 
-#define N60_CORRECT_ABI_VERSION 7
+#define N60_CORRECT_ABI_VERSION 8 /* 8 (E23 S9 part 2): n60_correct_fdw_response removed (no caller) */
 
 #define N60_CORRECT_OK 0
 #define N60_CORRECT_ERR_ARGUMENT (-1)
@@ -145,11 +145,6 @@ typedef struct n60_correct_design_grid {
     double *seat_spread_db;           /* max - min seat level */
     double *boost_limit_db;           /* the boost limit actually applied */
 } n60_correct_design_grid;
-
-/* Frequency-dependent-window response of one seat (real and imaginary), the intermediate of the design. */
-int32_t n60_correct_fdw_response(const n60_correct_problem *problem, uint32_t channel, uint32_t seat,
-                                 const n60_correct_design_params *params, double *real, double *imag,
-                                 uint32_t capacity);
 
 /*
  * Excess phase of one seat on the grid in radians: the windowed phase less the minimum phase of

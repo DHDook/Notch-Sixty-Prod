@@ -229,22 +229,6 @@ void n60_correct_design_defaults(uint32_t mode, n60_correct_design_params *param
     params->coherence_high = 0.8;
 }
 
-int32_t n60_correct_fdw_response(const n60_correct_problem *problem, uint32_t channel, uint32_t seat,
-                                 const n60_correct_design_params *params, double *real, double *imag,
-                                 uint32_t capacity) {
-    if (!validProblem(problem, channel) || !validDesignParams(params) || seat >= problem->seat_count || real == nullptr || imag == nullptr) {
-        return N60_CORRECT_ERR_ARGUMENT;
-    }
-    if (capacity < kGrid) return N60_CORRECT_ERR_CAPACITY;
-    std::vector<Complex> response;
-    fdwSeat(seatOf(problem, channel, seat), problem->sample_rate, *params, response);
-    for (uint32_t g = 0; g < kGrid; ++g) {
-        real[g] = response[g].real();
-        imag[g] = response[g].imag();
-    }
-    return N60_CORRECT_OK;
-}
-
 int32_t n60_correct_seat_excess_phase(const n60_correct_problem *problem, uint32_t channel, uint32_t seat,
                                       const n60_correct_design_params *params, double *phase_rad,
                                       uint32_t capacity) {

@@ -1,0 +1,253 @@
+import CoreAudio
+import Foundation
+
+// Transport value types: the stream format, the transport counters and the startup gate policy. Split from
+// `CoreAudioError.swift` in E23 S9 part 2; no behaviour change.
+
+struct AudioStreamFormatDescription: Equatable, Sendable {
+    let sampleRate: Double
+    let formatID: AudioFormatID
+    let formatFlags: AudioFormatFlags
+    let bytesPerFrame: UInt32
+    let channelCount: UInt32
+    let bitsPerChannel: UInt32
+
+    init(_ format: AudioStreamBasicDescription) {
+        sampleRate = format.mSampleRate
+        formatID = format.mFormatID
+        formatFlags = format.mFormatFlags
+        bytesPerFrame = format.mBytesPerFrame
+        channelCount = format.mChannelsPerFrame
+        bitsPerChannel = format.mBitsPerChannel
+    }
+
+    var isFloatPCM: Bool {
+        formatID == kAudioFormatLinearPCM && (formatFlags & kAudioFormatFlagIsFloat) != 0
+    }
+
+    var isSupportedFloat32TransportFormat: Bool {
+        isFloatPCM && bitsPerChannel == 32 && channelCount > 0
+    }
+
+    var isSupportedStereoTransportFormat: Bool {
+        isSupportedFloat32TransportFormat && channelCount == 2
+    }
+}
+
+struct AudioTransportCounters: Equatable, Sendable {
+    var captureCallbacks: UInt64 = 0
+    var outputCallbacks: UInt64 = 0
+    var capturedFrames: UInt64 = 0
+    var deliveredFrames: UInt64 = 0
+    var underrunFrames: UInt64 = 0
+    var overrunFrames: UInt64 = 0
+    var unsupportedBufferLayouts: UInt64 = 0
+    var gatedOutputCallbacks: UInt64 = 0
+    var gatedOutputFrames: UInt64 = 0
+    var bufferedFrames: UInt32 = 0
+    var graphPublications: UInt64 = 0
+    var graphPublicationFailures: UInt64 = 0
+    var graphPublicationCoalescedUpdates: UInt64 = 0
+    var graphTransitionsScheduled: UInt64 = 0
+    var adaptiveSampleRateEnabled = false
+    var adaptiveInputSampleRate = 0.0
+    var adaptiveOutputSampleRate = 0.0
+    var adaptiveCorrectionPPM = 0.0
+    var adaptiveTargetBufferedFrames: UInt32 = 0
+    var adaptiveDroppedInputFrames: UInt64 = 0
+    var adaptiveStarvedOutputFrames: UInt64 = 0
+    /// E37 S2b: the legacy controller-saturation count is renamed; with the clock core it counts times lock was lost.
+    var adaptiveLockLosses: UInt64 = 0
+    /// E37 S2b: `N60_CLOCK_STATE_*` while the clock core runs the rate conversion; nil on the legacy path.
+    var clockLockState: UInt32?
+
+    /// E37 S2b: maps the clock core's status onto the existing adaptive fields (correctionPPM = ratioPpm,
+    /// bufferedFrames = fillFrames, dropped and starved frames, lock losses, target frames).
+    mutating func applyClock(
+        _ clock: n60_satellite_status, inputRate: Double, outputRate: Double, targetFrames: UInt32
+    ) {
+        adaptiveSampleRateEnabled = true
+        adaptiveInputSampleRate = inputRate
+        adaptiveOutputSampleRate = outputRate
+        adaptiveCorrectionPPM = clock.ratioPpm
+        adaptiveTargetBufferedFrames = targetFrames
+        adaptiveDroppedInputFrames = clock.droppedFrames
+        adaptiveStarvedOutputFrames = clock.starvedFrames
+        adaptiveLockLosses = clock.lossCount
+        bufferedFrames = UInt32(clamping: clock.fillFrames)
+        underrunFrames = clock.starvedFrames
+        overrunFrames = clock.droppedFrames
+        clockLockState = clock.state
+    }
+
+    var clockLockStateName: String? {
+        guard let clockLockState else { return nil }
+        switch clockLockState {
+        case UInt32(N60_CLOCK_STATE_LOCKED): return "locked"
+        case UInt32(N60_CLOCK_STATE_LOCKING): return "locking"
+        case UInt32(N60_CLOCK_STATE_BYPASS): return "shared clock"
+        default: return "measuring"
+        }
+    }
+
+    init(snapshot: N60RealtimeAudioBridgeSnapshot) {
+        captureCallbacks = snapshot.captureCallbacks
+        outputCallbacks = snapshot.outputCallbacks
+        capturedFrames = snapshot.capturedFrames
+        deliveredFrames = snapshot.deliveredFrames
+        underrunFrames = snapshot.underrunFrames
+        overrunFrames = snapshot.overrunFrames
+        unsupportedBufferLayouts = snapshot.unsupportedBufferLayouts
+        gatedOutputCallbacks = snapshot.gatedOutputCallbacks
+        gatedOutputFrames = snapshot.gatedOutputFrames
+        bufferedFrames = snapshot.bufferedFrames
+        adaptiveSampleRateEnabled = snapshot.adaptiveSampleRateEnabled
+        adaptiveInputSampleRate = snapshot.adaptiveSampleRate.inputSampleRate
+        adaptiveOutputSampleRate = snapshot.adaptiveSampleRate.outputSampleRate
+        adaptiveCorrectionPPM = snapshot.adaptiveSampleRate.correctionPPM
+        adaptiveTargetBufferedFrames = snapshot.adaptiveSampleRate.targetBufferedFrames
+        adaptiveDroppedInputFrames = snapshot.adaptiveSampleRate.droppedInputFrames
+        adaptiveStarvedOutputFrames = snapshot.adaptiveSampleRate.starvedOutputFrames
+        adaptiveLockLosses = snapshot.adaptiveSampleRate.controllerSaturationEvents
+        if snapshot.clockSyncEnabled {
+            applyClock(
+                snapshot.clock, inputRate: snapshot.clockInputRate, outputRate: snapshot.clockOutputRate,
+                targetFrames: snapshot.clockTargetFrames)
+        }
+    }
+
+    init(
+        captureCallbacks: UInt64 = 0,
+        outputCallbacks: UInt64 = 0,
+        capturedFrames: UInt64 = 0,
+        deliveredFrames: UInt64 = 0,
+        underrunFrames: UInt64 = 0,
+        overrunFrames: UInt64 = 0,
+        unsupportedBufferLayouts: UInt64 = 0,
+        gatedOutputCallbacks: UInt64 = 0,
+        gatedOutputFrames: UInt64 = 0,
+        bufferedFrames: UInt32 = 0,
+        graphPublications: UInt64 = 0,
+        graphPublicationFailures: UInt64 = 0,
+        graphPublicationCoalescedUpdates: UInt64 = 0,
+        graphTransitionsScheduled: UInt64 = 0,
+        adaptiveSampleRateEnabled: Bool = false,
+        adaptiveInputSampleRate: Double = 0,
+        adaptiveOutputSampleRate: Double = 0,
+        adaptiveCorrectionPPM: Double = 0,
+        adaptiveTargetBufferedFrames: UInt32 = 0,
+        adaptiveDroppedInputFrames: UInt64 = 0,
+        adaptiveStarvedOutputFrames: UInt64 = 0,
+        adaptiveLockLosses: UInt64 = 0,
+        clockLockState: UInt32? = nil
+    ) {
+        self.captureCallbacks = captureCallbacks
+        self.outputCallbacks = outputCallbacks
+        self.capturedFrames = capturedFrames
+        self.deliveredFrames = deliveredFrames
+        self.underrunFrames = underrunFrames
+        self.overrunFrames = overrunFrames
+        self.unsupportedBufferLayouts = unsupportedBufferLayouts
+        self.gatedOutputCallbacks = gatedOutputCallbacks
+        self.gatedOutputFrames = gatedOutputFrames
+        self.bufferedFrames = bufferedFrames
+        self.graphPublications = graphPublications
+        self.graphPublicationFailures = graphPublicationFailures
+        self.graphPublicationCoalescedUpdates = graphPublicationCoalescedUpdates
+        self.graphTransitionsScheduled = graphTransitionsScheduled
+        self.adaptiveSampleRateEnabled = adaptiveSampleRateEnabled
+        self.adaptiveInputSampleRate = adaptiveInputSampleRate
+        self.adaptiveOutputSampleRate = adaptiveOutputSampleRate
+        self.adaptiveCorrectionPPM = adaptiveCorrectionPPM
+        self.adaptiveTargetBufferedFrames = adaptiveTargetBufferedFrames
+        self.adaptiveDroppedInputFrames = adaptiveDroppedInputFrames
+        self.adaptiveStarvedOutputFrames = adaptiveStarvedOutputFrames
+        self.adaptiveLockLosses = adaptiveLockLosses
+        self.clockLockState = clockLockState
+    }
+
+    static func + (lhs: Self, rhs: Self) -> Self {
+        Self(
+            captureCallbacks: lhs.captureCallbacks + rhs.captureCallbacks,
+            outputCallbacks: lhs.outputCallbacks + rhs.outputCallbacks,
+            capturedFrames: lhs.capturedFrames + rhs.capturedFrames,
+            deliveredFrames: lhs.deliveredFrames + rhs.deliveredFrames,
+            underrunFrames: lhs.underrunFrames + rhs.underrunFrames,
+            overrunFrames: lhs.overrunFrames + rhs.overrunFrames,
+            unsupportedBufferLayouts: lhs.unsupportedBufferLayouts + rhs.unsupportedBufferLayouts,
+            gatedOutputCallbacks: lhs.gatedOutputCallbacks + rhs.gatedOutputCallbacks,
+            gatedOutputFrames: lhs.gatedOutputFrames + rhs.gatedOutputFrames,
+            bufferedFrames: rhs.bufferedFrames,
+            graphPublications: lhs.graphPublications + rhs.graphPublications,
+            graphPublicationFailures: lhs.graphPublicationFailures + rhs.graphPublicationFailures,
+            graphPublicationCoalescedUpdates: lhs.graphPublicationCoalescedUpdates + rhs.graphPublicationCoalescedUpdates,
+            graphTransitionsScheduled: lhs.graphTransitionsScheduled + rhs.graphTransitionsScheduled,
+            adaptiveSampleRateEnabled: rhs.adaptiveSampleRateEnabled,
+            adaptiveInputSampleRate: rhs.adaptiveInputSampleRate,
+            adaptiveOutputSampleRate: rhs.adaptiveOutputSampleRate,
+            adaptiveCorrectionPPM: rhs.adaptiveCorrectionPPM,
+            adaptiveTargetBufferedFrames: rhs.adaptiveTargetBufferedFrames,
+            adaptiveDroppedInputFrames: lhs.adaptiveDroppedInputFrames + rhs.adaptiveDroppedInputFrames,
+            adaptiveStarvedOutputFrames: lhs.adaptiveStarvedOutputFrames + rhs.adaptiveStarvedOutputFrames,
+            adaptiveLockLosses: lhs.adaptiveLockLosses + rhs.adaptiveLockLosses,
+            clockLockState: rhs.clockLockState
+        )
+    }
+}
+
+struct AudioStartupGatePolicy: Equatable, Sendable {
+    let steadyStateTargetFrames: UInt32
+    let activationBufferedFrames: UInt32
+    let fadeInFrames: UInt32
+
+    init(outputBufferFrames: UInt32, sampleRate: Double, fadeInMilliseconds: Double = 12.0) {
+        let bufferFrames = max(outputBufferFrames, 1)
+        steadyStateTargetFrames = bufferFrames
+        if bufferFrames > UInt32.max / 2 {
+            activationBufferedFrames = UInt32.max
+        } else {
+            activationBufferedFrames = bufferFrames * 2
+        }
+
+        let requestedFadeFrames = max(sampleRate, 1) * max(fadeInMilliseconds, 0) / 1_000.0
+        fadeInFrames = UInt32(min(max(requestedFadeFrames.rounded(), 1), Double(UInt32.max)))
+    }
+}
+
+/// E23 S9 part 2 (G103): the stereo session's graph publication counters (guarded by the session's refresh lock). Each
+/// `publishDSPGraph` counts once. One that applies in step counts when it returns. One that builds off the caller counts
+/// when the build ends: swapped in, a publication; superseded, nothing (the later publish counts); failed, a failure,
+/// unless the synchronous republish of the committed state succeeds, which is a publication. A deferred build started by
+/// any other refresh (analyser taps, the headphone profile) counts only a failure that the republish could not repair.
+struct GraphPublicationTally: Equatable, Sendable {
+    enum DeferredEnd: Equatable, Sendable {
+        case published
+        case superseded
+        case failedThenRepublished
+        case failedAndRefused
+    }
+
+    private(set) var publications: UInt64 = 0
+    private(set) var failures: UInt64 = 0
+
+    /// A publish returned: refused, applied in step, or building (counted later by `deferredBuildEnded`).
+    mutating func publishReturned(accepted: Bool, building: Bool) {
+        if !accepted {
+            failures &+= 1
+        } else if !building {
+            publications &+= 1
+        }
+    }
+
+    /// A build off the caller ended. `counted` is true when `publishDSPGraph` started it.
+    mutating func deferredBuildEnded(_ end: DeferredEnd, counted: Bool) {
+        switch end {
+        case .published, .failedThenRepublished:
+            if counted { publications &+= 1 }
+        case .superseded:
+            break
+        case .failedAndRefused:
+            failures &+= 1
+        }
+    }
+}

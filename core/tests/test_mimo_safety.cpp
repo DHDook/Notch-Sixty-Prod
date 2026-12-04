@@ -97,7 +97,8 @@ struct Result {
 static Result design(const n60_mimo_problem &prob) {
     Result r;
     r.taps.assign(size_t(prob.source_count) * prob.source_count * prob.taps, 0.0f);
-    r.status = n60_mimo_design(&prob, r.taps.data(), r.taps.size(), &r.info);
+    std::vector<float> solved(size_t(prob.source_count) * prob.source_count * 1700 * 2);
+    r.status = n60_mimo_design_solved(&prob, r.taps.data(), r.taps.size(), solved.data(), solved.size(), &r.info);
     return r;
 }
 
