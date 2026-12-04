@@ -7,8 +7,8 @@ protocol RoomCorrectionCalibrationTransporting: AnyObject {
     func snapshot() -> N60RoomMeasurementBridgeSnapshot?
     func finishAndMaterialize() throws -> RoomCorrectionCalibrationCapture
     func cancel()
-    /// E24 S13: the device the measurement IOProc runs on once started (aggregate or single device), for the dropout
-    /// watch; nil before start or when unknown.
+    /// E24 S13: the device the measurement IOProc runs on (aggregate or single device), for the dropout watch; nil when
+    /// unknown. E24 S13b (G7): known once the transport is built, because the watch begins before `start()`.
     var ioDeviceID: AudioObjectID? { get }
 }
 
@@ -397,13 +397,15 @@ final class RoomCorrectionCalibrationController: ObservableObject {
             activePlan = plan
             activeTransport = transport
             takeRequest = (output, input, selectedInputChannelIndex)
-            try transport.start()
+            // E24 S13b (G7): the watch begins before the IOProc starts, so start-up dropouts count.
             activeWatch = dropoutWatcher.begin(ioDevice: transport.ioDeviceID)
+            try transport.start()
 
             try stateMachine.transition(to: .measuring)
             publishState()
             lastErrorDescription = nil
         } catch {
+            activeWatch = nil
             activeTransport?.cancel()
             activeTransport = nil
             activePlan = nil
@@ -456,9 +458,11 @@ final class RoomCorrectionCalibrationController: ObservableObject {
             let next = try transportFactory(request.output, request.input, request.channel, plan)
             activeTransport = next
             takeAttempt += 1
-            try next.start()
+            // E24 S13b (G7): the watch begins before the IOProc starts, so start-up dropouts count.
             activeWatch = dropoutWatcher.begin(ioDevice: next.ioDeviceID)
+            try next.start()
         } catch {
+            activeWatch = nil
             activeTransport?.cancel()
             activeTransport = nil
             activePlan = nil

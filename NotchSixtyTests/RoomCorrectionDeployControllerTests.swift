@@ -123,11 +123,21 @@ final class OfflineGraphTrialHost: RoomCorrectionTrialHost, @unchecked Sendable 
 @MainActor
 final class RoomCorrectionDeployControllerTests: XCTestCase {
     static let rates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]
-    let assumed = ReferenceRoom(delayFrames: 120, resonanceHz: 100, gainDB: 6)
+    static let assumedRoom = ReferenceRoom(delayFrames: 120, resonanceHz: 100, gainDB: 6)
+    let assumed = RoomCorrectionDeployControllerTests.assumedRoom
 
     /// A design that undoes `assumed`'s resonance, published at `rate`, with the prediction for the assumed room.
     func candidate(rate: Double, mode: RoomCorrectionLatencyMode = .music20ms, kind: RoomCorrectionDeployCandidate.Kind = .mixedPhase,
                    id: String = "design-A") throws -> RoomCorrectionDeployCandidate {
+        try Self.referenceCandidate(rate: rate, mode: mode, kind: kind, id: id)
+    }
+
+    /// `candidate` for other suites (E24 S13b, the trial sweep's dropout retake).
+    static func referenceCandidate(
+        rate: Double, mode: RoomCorrectionLatencyMode = .music20ms, kind: RoomCorrectionDeployCandidate.Kind = .mixedPhase,
+        id: String = "design-A"
+    ) throws -> RoomCorrectionDeployCandidate {
+        let assumed = assumedRoom
         let frequencies = try RoomCorrectionCore.gridFrequencies()
         let grid = RoomCorrectionGridDesign(
             correctionDB: frequencies.map { -assumed.magnitudeDB(at: $0, rate: 48_000) },

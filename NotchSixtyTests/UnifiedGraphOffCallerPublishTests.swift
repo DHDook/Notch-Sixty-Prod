@@ -182,6 +182,45 @@ final class UnifiedGraphOffCallerPublishTests: XCTestCase {
         XCTAssertEqual(host.spec, wanted)
         host.release()
     }
+
+    /// E23 S9 part 2 (G101): the build, the swap and the synchronous fallback run on the host's own GCD build queue, never
+    /// on Swift's cooperative pool. A host state change while the build is in flight (dither) makes the swap fall back to
+    /// `applyLocked`; the completion of both a plain swap and a fallback runs on the build queue.
+    func testDeferredBuildAndFallbackRunOnTheBuildQueueAtStandardRates() throws {
+        for rate in Self.rates {
+            let host = try UnifiedGraphHost(spec: spec(rate))
+            host.offCallerBuildFloats = 0
+            final class Places: @unchecked Sendable {
+                private let lock = NSLock()
+                private var values: [Bool] = []
+                func add(_ value: Bool) { lock.lock(); values.append(value); lock.unlock() }
+                var all: [Bool] { lock.lock(); defer { lock.unlock() }; return values }
+            }
+            let places = Places()
+            let outcomes = Outcomes()
+            XCTAssertFalse(UnifiedGraphHost.isOnDeferredBuildQueue)
+            let first = spec(rate, firTaps: 1024)
+            XCTAssertEqual(try host.applyOffCaller(first, completion: {
+                places.add(UnifiedGraphHost.isOnDeferredBuildQueue); outcomes.add($0)
+            }), .building)
+            XCTAssertTrue(host.waitForDeferredBuilds())
+            XCTAssertEqual(host.spec, first, "at \(rate) Hz")
+
+            let gate = DispatchSemaphore(value: 0)
+            host.deferredSwapGateForTesting = gate
+            let second = spec(rate, firTaps: 2048, firSeed: 2)
+            XCTAssertEqual(try host.applyOffCaller(second, completion: {
+                places.add(UnifiedGraphHost.isOnDeferredBuildQueue); outcomes.add($0)
+            }), .building)
+            try host.setDither([OutputDitherGroup(bits: 16, laneMask: 0b11)])  // host-adjusted spec changes: fallback
+            gate.signal()
+            XCTAssertTrue(host.waitForDeferredBuilds())
+            host.deferredSwapGateForTesting = nil
+            XCTAssertEqual(outcomes.results, [.published, .published], "at \(rate) Hz")
+            XCTAssertEqual(places.all, [true, true], "completions ran on the build queue at \(rate) Hz")
+            host.release()
+        }
+    }
 }
 
 /// E23 S6b (G96): through the engine. A live generator edit on a running 5.1 N-channel session is a topology change (a new

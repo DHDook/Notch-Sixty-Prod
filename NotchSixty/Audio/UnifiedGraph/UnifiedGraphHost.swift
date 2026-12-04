@@ -423,7 +423,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
     /// The production publish (stereo, N-channel and binaural transports, the measurement session). Validates `newSpec`
     /// against the core synchronously and throws on refusal, before the caller commits anything. A parameter post, an
     /// unchanged spec, a light spec or one with a delta pair (whose ring check runs only in the build) applies at once, as
-    /// `apply` does. A heavy topology change returns `.building`: its snapshot builds on a detached task and swaps in
+    /// `apply` does. A heavy topology change returns `.building`: its snapshot builds on `deferredBuildQueue` and swaps in
     /// later; `completion` (any thread, never called synchronously) then gets `.published`, `.superseded` or the error.
     /// Until then `spec` is the old graph's.
     @discardableResult
@@ -436,12 +436,21 @@ final class UnifiedGraphHost: @unchecked Sendable {
             return try apply(newSpec, linearFade: linearFade)
         }
         deferredBuildStarted()
-        Task.detached(priority: .userInitiated) { [self] in
+        // E23 S9 part 2 (G101): the build, the swap and its synchronous fallback (`applyLocked` under the host lock) run
+        // on a GCD queue of their own, never on Swift's cooperative pool, so a wait on the host lock or the publish queue
+        // blocks no pool thread.
+        Self.deferredBuildQueue.async { [self] in
             let outcome: Result<UnifiedGraphApplyResult, Error>
             do {
+                // A plan superseded while it queued is not built (bounds the work a burst of edits leaves behind).
+                guard isCurrentPlan(plan) else {
+                    completion?(.success(.superseded))
+                    deferredBuildFinished()
+                    return
+                }
                 let prepared = try UnifiedGraphPreparedPublish(plan)
                 holdAtTestingGate()
-                outcome = .success(try await Self.swapRetryingQueueFull(prepared, into: self))
+                outcome = .success(try Self.swapRetryingQueueFullBlocking(prepared, into: self))
             } catch UnifiedGraphError.invalidConfiguration("graph released") {
                 outcome = .success(.superseded)  // the session tore the graph down while it built
             } catch {
@@ -451,6 +460,23 @@ final class UnifiedGraphHost: @unchecked Sendable {
             deferredBuildFinished()
         }
         return .building
+    }
+
+    /// The queue `applyOffCaller` builds and swaps on (concurrent: builds for different hosts run side by side; one host's
+    /// swaps serialise on its lock, and latest-wins drops a superseded one).
+    private static let deferredBuildQueueKey = DispatchSpecificKey<Bool>()
+    private static let deferredBuildQueue: DispatchQueue = {
+        let queue = DispatchQueue(label: "n60.graph.deferred-build", qos: .userInitiated, attributes: .concurrent)
+        queue.setSpecific(key: deferredBuildQueueKey, value: true)
+        return queue
+    }()
+
+    /// Tests: true on the `applyOffCaller` build queue (its completion runs there).
+    static var isOnDeferredBuildQueue: Bool { DispatchQueue.getSpecific(key: deferredBuildQueueKey) == true }
+
+    private func isCurrentPlan(_ plan: UnifiedGraphPreparedPublish.Plan) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return plan.generation == preparedGeneration
     }
 
     private func deferredBuildStarted() {
@@ -474,6 +500,21 @@ final class UnifiedGraphHost: @unchecked Sendable {
             if !deferredBuilds.wait(until: deadline) { return deferredBuildsInFlight == 0 }
         }
         return true
+    }
+
+    /// As `swapRetryingQueueFull`, blocking the calling thread between attempts (the `applyOffCaller` build queue only).
+    private static func swapRetryingQueueFullBlocking(_ prepared: UnifiedGraphPreparedPublish, into host: UnifiedGraphHost) throws
+        -> UnifiedGraphApplyResult {
+        var attempt = 0
+        while true {
+            do {
+                return try host.applyPrepared(prepared)
+            } catch UnifiedGraphError.coreStatus(N60_STATUS_QUEUE_FULL.rawValue) where attempt < 100 {
+                attempt += 1
+                host.collect()
+                usleep(2_000)
+            }
+        }
     }
 
     /// Swaps `prepared` in, collecting and retrying while the publish queue is full (the realtime side has not taken the

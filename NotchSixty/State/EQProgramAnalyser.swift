@@ -109,6 +109,9 @@ final class EQProgramAnalyserController: ObservableObject {
     @Published private(set) var isOn: Bool
     @Published private(set) var mode: EQAnalyserMode
     @Published private(set) var spectrum = EQProgramSpectrum.none
+    /// Set by the overload step-down while anything is paused (E23 S9 part 2, G93): the loop releases its demand and the
+    /// taps until the step-down restores.
+    @Published var paused = false
 
     private let source: EQProgramAnalysisSource
     private let defaults: UserDefaults
@@ -125,8 +128,8 @@ final class EQProgramAnalyserController: ObservableObject {
         source.setAnalyserTapsInstalled(true)
     }
 
-    /// True when the overlay should be capturing: switched on, transport running.
-    var isCapturing: Bool { isOn && source.isAnalysisRunning }
+    /// True when the overlay should be capturing: switched on, not paused by the step-down, transport running.
+    var isCapturing: Bool { isOn && !paused && source.isAnalysisRunning }
 
     func setOn(_ on: Bool) {
         guard on != isOn else { return }
@@ -160,7 +163,7 @@ final class EQProgramAnalyserController: ObservableObject {
             spectrum = .none
         }
         while !Task.isCancelled, isOn {
-            if source.isAnalysisRunning {
+            if source.isAnalysisRunning, !paused {
                 if !holdsDemand {
                     source.setAnalysisDemand(UInt32(N60_ANALYSIS_DEMAND_SPECTRUM))
                     holdsDemand = true

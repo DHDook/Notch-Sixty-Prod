@@ -5,6 +5,6 @@ import Foundation
 extension AudioIOEngine: MeasurementLateBlockReading {
     func measurementLateBlocks() -> MeasurementLateBlockCount? {
         guard let host = overloadLiveGraphHost, let load = host.renderLoad() else { return nil }
-        return MeasurementLateBlockCount(graph: ObjectIdentifier(host), count: load.lateBlocks &+ load.lateBlocksInRebuild)
+        return MeasurementLateBlockCount(graph: host, count: load.lateBlocks &+ load.lateBlocksInRebuild)
     }
 }

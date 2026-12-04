@@ -208,6 +208,17 @@ final class MeterReadbackHub<Context> {
     /// The poll rate: the fastest subscriber (0 with none).
     var currentHertz: Double { subscribers.values.map(\.hertz).max() ?? 0 }
 
+    /// A cap on the poll rate, set by the overload step-down while anything is paused (E23 S9 part 2, G93). Nil is no cap.
+    /// The poll keeps running under the cap because it also feeds the session event history.
+    var maximumHertz: Double?
+
+    /// The rate the poll loop uses: the fastest subscriber (8 Hz with none), capped by `maximumHertz`.
+    var effectiveHertz: Double {
+        let hertz = currentHertz > 0 ? currentHertz : 8
+        guard let maximumHertz else { return hertz }
+        return min(hertz, maximumHertz)
+    }
+
     /// Whether the meters window is on screen (not hidden or occluded), whatever the audio state.
     var isWindowVisible: Bool { visibility?.metersAreVisible ?? false }
 
@@ -262,8 +273,7 @@ final class MeterReadbackHub<Context> {
     }
 
     private var pollInterval: UInt64 {
-        let hertz = currentHertz > 0 ? currentHertz : 8
-        return UInt64(1_000_000_000.0 / max(hertz, 1))
+        UInt64(1_000_000_000.0 / max(effectiveHertz, 1))
     }
 
     private func startPollingIfNeeded() {

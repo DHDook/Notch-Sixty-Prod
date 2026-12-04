@@ -276,4 +276,113 @@ final class OverloadStepDownUITests: XCTestCase {
         coordinator.poll()
         XCTAssertEqual(added, [77, 78])
     }
+
+    // MARK: E23 S9 part 2 (G94, G95)
+
+    @MainActor
+    private final class FakeTreatments: OverloadTreatmentDisarming {
+        var armed = true
+        var anyTreatmentArmed: Bool { armed }
+        func disarmAllForOverload() -> [String] {
+            guard armed else { return [] }
+            armed = false
+            return ["Quiet Zone"]
+        }
+    }
+
+    /// G94: a restarted session on the same device re-registers; a session teardown (no target) detaches.
+    func testTheListenerFollowsTheSessionNotOnlyTheDevice() {
+        var added: [AudioObjectID] = []
+        var removed: [AudioObjectID] = []
+        let listener = ProcessorOverloadListener(registration: .init(
+            add: { d, _, _ in added.append(d); return true }, remove: { d, _, _ in removed.append(d) }))
+        let environment = FakeEnvironment()
+        environment.overloadTarget = FakeTarget()
+        environment.overloadOutputDevice = 77
+        let coordinator = OverloadStepDownCoordinator(enabled: true, environment: environment, treatments: nil, listener: listener)
+        coordinator.poll()
+        coordinator.poll()
+        XCTAssertEqual(added, [77], "the same session is registered once")
+        environment.overloadTarget = nil
+        coordinator.poll()
+        XCTAssertEqual(removed, [77], "no running session: the listener is removed")
+        XCTAssertNil(listener.deviceID)
+        environment.overloadTarget = FakeTarget()
+        coordinator.poll()
+        XCTAssertEqual(added, [77, 77], "a restarted session with the same AudioObjectID registers again")
+        environment.overloadTarget = FakeTarget()
+        coordinator.poll()
+        XCTAssertEqual(added, [77, 77, 77], "a new session on the same device re-registers")
+        XCTAssertEqual(removed, [77, 77], "and removes the old registration first")
+    }
+
+    /// G94: a refused registration is not retried every poll; a new device or session tries again.
+    func testARefusedRegistrationIsNotRetriedUntilTheSessionChanges() {
+        var attempts: [AudioObjectID] = []
+        var accept = false
+        let listener = ProcessorOverloadListener(registration: .init(
+            add: { d, _, _ in attempts.append(d); return accept }, remove: { _, _, _ in }))
+        let session = ObjectIdentifier(FakeTarget.self)
+        listener.attach(5, session: session)
+        listener.attach(5, session: session)
+        listener.attach(5, session: session)
+        XCTAssertEqual(attempts, [5], "refused once, not retried for the same device and session")
+        XCTAssertNil(listener.deviceID)
+        accept = true
+        listener.attach(6, session: session)
+        XCTAssertEqual(attempts, [5, 6])
+        XCTAssertEqual(listener.deviceID, 6)
+        listener.attach(nil)
+        listener.attach(5, session: session)
+        XCTAssertEqual(attempts, [5, 6, 5], "a teardown forgets the refusal")
+        XCTAssertEqual(listener.deviceID, 5)
+    }
+
+    /// G95: Restore all with only a disarmed treatment showing (level 0) logs one History event.
+    func testRestoreAllWithOnlyADisarmedTreatmentLogsAnEvent() {
+        let target = FakeTarget()
+        let environment = FakeEnvironment()
+        environment.overloadTarget = target
+        let treatments = FakeTreatments()
+        let coordinator = OverloadStepDownCoordinator(enabled: true, environment: environment, treatments: treatments)
+        var events: [String] = []
+        coordinator.onEvent = { events.append($0) }
+        coordinator.poll()
+        overload(coordinator, target, polls: 1)
+        XCTAssertEqual(coordinator.status.level, 0, "one late poll disarms but takes no step")
+        XCTAssertEqual(coordinator.status.disarmedTreatments, ["Quiet Zone"])
+        coordinator.restoreAll()
+        XCTAssertEqual(events.count, 1)
+        XCTAssertTrue(events.last?.contains("stay off until you arm them again") == true)
+        XCTAssertTrue(coordinator.status.disarmedTreatments.isEmpty)
+        coordinator.restoreAll()
+        XCTAssertEqual(events.count, 1, "nothing left to clear: no second event")
+    }
+
+    /// G93: the step-down's pause reaches the EQ program analyser and slows the shared meter read-back.
+    func testTheStepDownPausesTheProgramAnalyserAndThrottlesTheMeterHub() {
+        final class Source: EQProgramAnalysisSource {
+            var isAnalysisRunning = true
+            func setAnalysisDemand(_ demandMask: UInt32) {}
+            func productionAnalysisSnapshot() -> ProductionAnalysisSnapshot { .empty }
+            func setAnalyserTapsInstalled(_ installed: Bool) {}
+            func setAnalyserTapDemand(_ mask: UInt8) {}
+            var analyserTapsAvailable: Bool { false }
+            func analyserTapWindow(afterDynamics: Bool, frames: Int) -> EQAnalyserTapWindow? { nil }
+        }
+        let suite = "OverloadStepDownUITests.\(UUID().uuidString)"
+        let store = UserDefaults(suiteName: suite)!
+        defer { store.removePersistentDomain(forName: suite) }
+        let analyser = EQProgramAnalyserController(source: Source(), defaults: store)
+        analyser.setOn(true)
+        XCTAssertTrue(analyser.isCapturing)
+        defer { OverloadStepDownWiring.pauseOtherAnalysis(false, programAnalyser: nil) }
+        OverloadStepDownWiring.pauseOtherAnalysis(true, programAnalyser: analyser)
+        XCTAssertTrue(analyser.paused)
+        XCTAssertFalse(analyser.isCapturing, "paused: the overlay stops capturing")
+        XCTAssertTrue(ProductionMeterHub.stepDownThrottled)
+        OverloadStepDownWiring.pauseOtherAnalysis(false, programAnalyser: analyser)
+        XCTAssertTrue(analyser.isCapturing)
+        XCTAssertFalse(ProductionMeterHub.stepDownThrottled)
+    }
 }

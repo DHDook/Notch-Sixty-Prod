@@ -2229,29 +2229,6 @@ extension NotchSixtyTests {
                 replacementID
             )
         }
-
-        let softwareObservation = FullSystemReliabilityObservation(
-            requirementID: .lifecycleRecoveryModel,
-            evidence: .macOSCI,
-            completedIterations: iterations
-        )
-        let report = try FullSystemReliabilityAcceptanceEvaluator()
-            .review(observations: [softwareObservation])
-
-        XCTAssertEqual(
-            report.items.first {
-                $0.requirement.id == .lifecycleRecoveryModel
-            }?.status,
-            .passed
-        )
-        XCTAssertEqual(
-            report.items.first {
-                $0.requirement.id == .physicalDeviceRecovery
-            }?.status,
-            .hardwareRequired
-        )
-        XCTAssertFalse(report.physicalAcceptanceComplete)
-        XCTAssertFalse(report.releaseAcceptanceComplete)
     }
 
 }

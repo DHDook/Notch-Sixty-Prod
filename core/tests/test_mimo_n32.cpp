@@ -53,8 +53,9 @@ static void testRate(double fs) {
     prob.sources[31].excluded = 1;
     prob.sources[7].excluded = 1;
     std::vector<float> taps(static_cast<size_t>(kN) * kN * prob.taps), again(taps.size());
+    std::vector<float> solved(static_cast<size_t>(kN) * kN * 1700 * 2);
     n60_mimo_info info;
-    const int32_t st = n60_mimo_design(&prob, taps.data(), taps.size(), &info);
+    const int32_t st = n60_mimo_design_solved(&prob, taps.data(), taps.size(), solved.data(), solved.size(), &info);
     CHECK(st == N60_MIMO_OK, "N=32 design failed (%d) at %.0f, bad source %d", st, fs, info.bad_source);
     if (st != N60_MIMO_OK) return;
     CHECK(info.decimation >= 16, "decimation at %.0f", fs);
@@ -76,7 +77,7 @@ static void testRate(double fs) {
         CHECK(info.effort_peak_db[s] <= prob.sources[s].effort_limit_db + 1e-6, "effort peak %.2f dB source %u at %.0f", info.effort_peak_db[s], s, fs);
     }
     if (fs != 48000.0) return;   // the rerun doubles the cost; one rate shows determinism
-    const int32_t st2 = n60_mimo_design(&prob, again.data(), again.size(), nullptr);
+    const int32_t st2 = n60_mimo_design_solved(&prob, again.data(), again.size(), solved.data(), solved.size(), nullptr);
     CHECK(st2 == N60_MIMO_OK && taps == again, "N=32 design is not bit-identical between runs at %.0f", fs);
 }
 
@@ -84,8 +85,8 @@ static void testBeyondLimit() {
     n60_mimo_problem prob;
     n60_mimo_defaults(48000.0, kN, kSeats, &prob);
     prob.source_count = kN + 1;
-    std::vector<float> out(16);
-    CHECK(n60_mimo_design(&prob, out.data(), out.size(), nullptr) == N60_MIMO_ERR_ARGUMENT, "33 sources must be refused");
+    std::vector<float> out(16), solved(16);
+    CHECK(n60_mimo_design_solved(&prob, out.data(), out.size(), solved.data(), solved.size(), nullptr) == N60_MIMO_ERR_ARGUMENT, "33 sources must be refused");
 }
 
 int main() {
