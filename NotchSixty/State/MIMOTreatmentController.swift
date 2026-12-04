@@ -64,6 +64,12 @@ protocol TreatmentWayMeasuring: AnyObject {
     /// Plays and captures every missing in-band way; returns how many captures were stored. Playback stops for it.
     func measureMissingWays(overrides: [UUID: ClosedRange<Double>], excluded: Set<UUID>) async throws -> Int
     func wayCaptures() -> [MIMORoutedWayCapture]
+    /// E24 S13: the dropout watch of the way pass, for its retake notice; nil when the measurer has none.
+    var dropoutWatcher: MeasurementDropoutWatcher? { get }
+}
+
+extension TreatmentWayMeasuring {
+    var dropoutWatcher: MeasurementDropoutWatcher? { nil }
 }
 
 extension MIMOTreatmentHost {
@@ -294,6 +300,9 @@ final class MIMOTreatmentController: ObservableObject {
 
     /// Plays and captures the drivers the routed design still needs, at every included seat (the user's action; playback stops
     /// for it). The design then reads the stored captures. Never arms anything.
+    /// E24 S13: the way pass's dropout watch (retake notice and kept-with-warning text).
+    var wayDropoutWatcher: MeasurementDropoutWatcher? { wayMeasurer?.dropoutWatcher }
+
     func measureWays() async {
         guard isAvailable, let wayMeasurer, let routing = host.treatmentRouting(), routing.enabled, !isMeasuringWays else { return }
         isMeasuringWays = true

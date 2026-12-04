@@ -170,12 +170,13 @@ enum BRIRCaptureProcessor {
         pass: MultiMicPass,
         tapCount: Int? = nil,
         timeoutSeconds: Double,
+        dropouts: MeasurementDropoutWatcher,
         makeTransport: MultiMicTransportFactory
     ) async throws -> (left: [Float], right: [Float]) {
         let seats = try plan.earPlan()
         let records = try await MultiMicMeasurementRunner.run(
             plan: seats, pass: pass, sampleRate: plan.sampleRate,
-            timeoutSeconds: timeoutSeconds, makeTransport: makeTransport
+            timeoutSeconds: timeoutSeconds, dropouts: dropouts, makeTransport: makeTransport
         )
         return try process(records: records, tapCount: tapCount ?? plan.tapCount, sampleRate: plan.sampleRate)
     }

@@ -86,6 +86,7 @@ struct SystemSetupMeasureStep: View {
                 }
             }
             MeasurementReadinessNote(readiness: calibration.readiness, playbackNotice: model.measurePlaybackNotice)
+            MeasurementDropoutNote(watcher: microphone.dropoutWatcher)
             ProgressView(value: model.isMeasuring ? calibration.activeMeasurementProgress : progress.fraction)
             if let next = progress.next, model.isMeasuring {
                 Text("Measuring \(next.seat.name), \(next.source.displayName)").font(DesignType.caption.font)

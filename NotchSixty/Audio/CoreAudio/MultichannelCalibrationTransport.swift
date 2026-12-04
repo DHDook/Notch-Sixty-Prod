@@ -112,6 +112,8 @@ final class MultichannelCalibrationTransport {
     var isLevelSession: Bool { levelContext != nil }
     private var ioProcID: AudioDeviceIOProcID?
     private var calibrationDeviceID = AudioDeviceID(kAudioObjectUnknown)
+    /// E24 S13: the device the IOProc runs on, for the measurement dropout watch (processor-overload notices).
+    var ioDeviceID: AudioObjectID? { calibrationDeviceID == kAudioObjectUnknown ? nil : calibrationDeviceID }
     private var aggregateDeviceID = AudioDeviceID(kAudioObjectUnknown)
     private var originalSampleRates: [AudioDeviceID: Double] = [:]
     private var isStarted = false

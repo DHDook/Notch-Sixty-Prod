@@ -340,6 +340,7 @@ struct ProductionMultichannelCalibrationWorkspace: View {
                     .disabled(calibration.measurements.isEmpty)
                 }
                 MeasurementReadinessNote(readiness: calibration.readiness, playbackNotice: calibration.playbackNotice)
+                MeasurementDropoutNote(watcher: calibration.microphone.dropoutWatcher)
 
                 if !calibration.sources.isEmpty && !calibration.seats.isEmpty {
                     Divider()

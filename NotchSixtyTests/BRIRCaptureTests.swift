@@ -94,7 +94,7 @@ final class BRIRCaptureTests: XCTestCase {
             let p = plan(rate: rate, tapCount: taps)
             let pass = MultiMicPass(sweep: sweep, sweepStartFrame: start, referenceChirp: nil, chirpStartFrame: 0)
             let (left, right) = try await BRIRCaptureProcessor.capture(
-                plan: p, pass: pass, timeoutSeconds: 5, makeTransport: { _, _ in fake })
+                plan: p, pass: pass, timeoutSeconds: 5, dropouts: MeasurementDropoutWatcher(lateBlocks: nil), makeTransport: { _, _ in fake })
             XCTAssertEqual(left.count, taps)
 
             let onset = Int((2.0e-3 * rate).rounded()) - p.preRollFrames

@@ -118,11 +118,15 @@ extension CalibrationSeatMeasurer {
         let plan = try MeasurementSeatPlan(seats: inputs)
         let program = acquisition.analysisProgram
         let timeout = Double(program.captureFrameCount) / program.sampleRate + 15
-        var captures: [[Float]]
+        let captures: [[Float]]
+        let dropoutWarning: String?
         do {
-            captures = try await MultiMicMeasurementRunner.capture(
+            let take = try await MultiMicMeasurementRunner.captureTake(
                 plan: plan, timeoutSeconds: timeout, pollSeconds: pollSeconds,
+                dropouts: calibration.microphone.dropoutWatcher,
                 makeTransport: wayTransport(acquisition, calibration.engine.outputDevices))
+            captures = take.captures
+            dropoutWarning = take.dropoutWarning
         } catch MultiMicError.missingMic(let seat) {
             throw SeatMeasurerError.silentSeat(group.indices.contains(seat) ? group[seat].name : "seat \(seat + 1)")
         }
@@ -134,8 +138,9 @@ extension CalibrationSeatMeasurer {
         var results: [(speakerID: UUID, wayID: UUID, seatID: UUID, channel: RoomCorrectionChannelMeasurement)] = []
         for (k, seat) in group.enumerated() {
             try Task.checkCancellation()
-            let channel = try await analysis(
+            var channel = try await analysis(
                 captures[k], program, perSeat ? seat.microphone?.calibration : calibration.microphone.microphoneCalibration, nil)
+            if let dropoutWarning { channel.quality.warnings.append(dropoutWarning) }
             results.append((key.speakerID, key.wayID, seat.id, channel))
         }
         try Task.checkCancellation()
@@ -177,4 +182,6 @@ final class CalibrationTreatmentWayMeasurer: TreatmentWayMeasuring {
     }
 
     func wayCaptures() -> [MIMORoutedWayCapture] { calibration.routedWayCaptures() }
+
+    var dropoutWatcher: MeasurementDropoutWatcher? { calibration.microphone.dropoutWatcher }
 }

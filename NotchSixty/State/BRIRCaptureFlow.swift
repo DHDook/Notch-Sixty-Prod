@@ -219,7 +219,8 @@ final class BRIRCaptureFlow: ObservableObject {
                 try Task.checkCancellation()
                 lastQuality = BRIRPassQuality(
                     snrDB: min(leftCup.quality.snrDB, rightCup.quality.snrDB),
-                    clippedSamples: leftCup.quality.clippedSamples + rightCup.quality.clippedSamples)
+                    clippedSamples: leftCup.quality.clippedSamples + rightCup.quality.clippedSamples,
+                    dropoutWarning: leftCup.quality.dropoutWarning ?? rightCup.quality.dropoutWarning)
                 if let message = leftCup.quality.problem ?? rightCup.quality.problem { problem = message; return }
                 // Each ear is measured through its own earcup.
                 reseats.append((left: leftCup.left, right: rightCup.right))

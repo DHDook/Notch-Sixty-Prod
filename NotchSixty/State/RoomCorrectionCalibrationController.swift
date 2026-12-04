@@ -1,4 +1,5 @@
 import Combine
+import CoreAudio
 import Foundation
 
 protocol RoomCorrectionCalibrationTransporting: AnyObject {
@@ -6,6 +7,13 @@ protocol RoomCorrectionCalibrationTransporting: AnyObject {
     func snapshot() -> N60RoomMeasurementBridgeSnapshot?
     func finishAndMaterialize() throws -> RoomCorrectionCalibrationCapture
     func cancel()
+    /// E24 S13: the device the measurement IOProc runs on once started (aggregate or single device), for the dropout
+    /// watch; nil before start or when unknown.
+    var ioDeviceID: AudioObjectID? { get }
+}
+
+extension RoomCorrectionCalibrationTransporting {
+    var ioDeviceID: AudioObjectID? { nil }
 }
 
 extension RoomCorrectionCalibrationTransport: RoomCorrectionCalibrationTransporting {}
@@ -70,6 +78,12 @@ final class RoomCorrectionCalibrationController: ObservableObject {
     private var stateMachine = RoomCorrectionCalibrationStateMachine()
     private var activeTransport: (any RoomCorrectionCalibrationTransporting)?
     private var analysisGeneration: UInt64 = 0
+    /// E24 S13: the take being watched for dropouts, which attempt it is (0 first, 1 the retake), what a retake needs, and
+    /// the dropouts of a take kept with a warning (stamped on its analysis).
+    private var activeWatch: MeasurementTakeWatch?
+    private var takeAttempt = 0
+    private var takeRequest: (output: AudioOutputDevice, input: AudioInputDevice, channel: Int)?
+    private var keptTakeDropouts: UInt64 = 0
 
     @Published private(set) var state: RoomCorrectionCalibrationState = .idle
     @Published private(set) var permissionStatus: MicrophonePermissionStatus
@@ -85,6 +99,9 @@ final class RoomCorrectionCalibrationController: ObservableObject {
     @Published private(set) var playbackNotice: String?
     /// How this controller sees and stops normal playback; replaced in tests.
     var playbackControl: MeasurementPlaybackControl
+    /// E24 S13: dropout watch for every measurement take of the session (this controller, the multichannel campaign, the
+    /// multi-microphone, way and BRIR passes all read it here). Production reads the engine; tests replace it.
+    var dropoutWatcher: MeasurementDropoutWatcher
 
     @Published var sweepStartFrequencyHz = 20.0
     @Published var sweepEndFrequencyHz = 20_000.0
@@ -113,6 +130,7 @@ final class RoomCorrectionCalibrationController: ObservableObject {
     ) {
         self.engine = engine
         self.playbackControl = .engine(engine)
+        self.dropoutWatcher = .engine(engine)
         self.inputCatalog = inputCatalog
         self.permissionClient = permissionClient
         self.transportFactory = transportFactory
@@ -356,6 +374,9 @@ final class RoomCorrectionCalibrationController: ObservableObject {
             analysisGeneration &+= 1
             latestCapture = nil
             latestAnalysis = nil
+            takeAttempt = 0
+            keptTakeDropouts = 0
+            dropoutWatcher.clearNotice()
 
             playbackNotice = MeasurementPlaybackPolicy.stopPlaybackIfRunning(playbackControl)
             try stateMachine.transition(to: .arming)
@@ -375,7 +396,9 @@ final class RoomCorrectionCalibrationController: ObservableObject {
             )
             activePlan = plan
             activeTransport = transport
+            takeRequest = (output, input, selectedInputChannelIndex)
             try transport.start()
+            activeWatch = dropoutWatcher.begin(ioDevice: transport.ioDeviceID)
 
             try stateMachine.transition(to: .measuring)
             publishState()
@@ -401,12 +424,47 @@ final class RoomCorrectionCalibrationController: ObservableObject {
     /// Polls the atomic realtime snapshot and materializes capture data only after
     /// the dedicated IOProc timeline is complete. Returns true exactly when this
     /// call completed the active measurement.
+    /// E24 S13: a take that counted dropouts is retaken once (this call then returns false and the measurement keeps
+    /// running); a retake that counted dropouts too is kept and its analysis carries the warning.
     @discardableResult
     func finishMeasurementIfComplete() throws -> Bool {
         guard state == .measuring, let transport = activeTransport else { return false }
         guard transport.snapshot()?.complete == true else { return false }
+        let dropouts = activeWatch.map { dropoutWatcher.finish($0) } ?? 0
+        activeWatch = nil
+        switch dropoutWatcher.decide(attempt: takeAttempt, dropouts: dropouts) {
+        case .retake:
+            try retake(replacing: transport)
+            return false
+        case .keepWithWarning(let count):
+            keptTakeDropouts = count
+        case .keep:
+            break
+        }
         _ = try finishMeasurement()
         return true
+    }
+
+    /// Discards the finished take and plays the same plan again on a fresh transport.
+    private func retake(replacing transport: any RoomCorrectionCalibrationTransporting) throws {
+        transport.cancel()
+        activeTransport = nil
+        do {
+            guard let request = takeRequest, let plan = activePlan else {
+                throw RoomCorrectionCalibrationControllerError.measurementNotActive
+            }
+            let next = try transportFactory(request.output, request.input, request.channel, plan)
+            activeTransport = next
+            takeAttempt += 1
+            try next.start()
+            activeWatch = dropoutWatcher.begin(ioDevice: next.ioDeviceID)
+        } catch {
+            activeTransport?.cancel()
+            activeTransport = nil
+            activePlan = nil
+            recordFailure(error)
+            throw error
+        }
     }
 
     /// Called after the realtime transport reports completion. The materialized
@@ -416,6 +474,8 @@ final class RoomCorrectionCalibrationController: ObservableObject {
         guard state == .measuring, let transport = activeTransport else {
             throw RoomCorrectionCalibrationControllerError.measurementNotActive
         }
+        // E24 S13: a direct finish still removes the take's overload listener before the transport closes its device.
+        activeWatch = nil
         do {
             let capture = try transport.finishAndMaterialize()
             activeTransport = nil
@@ -451,8 +511,13 @@ final class RoomCorrectionCalibrationController: ObservableObject {
         let generation = analysisGeneration
         let activeMicrophoneCalibration = microphoneCalibration ?? self.microphoneCalibration
         do {
-            let analysis = try await analysisOperation(capture, plan, activeMicrophoneCalibration)
+            var analysis = try await analysisOperation(capture, plan, activeMicrophoneCalibration)
             guard generation == analysisGeneration, state == .analyzing else { return false }
+            if keptTakeDropouts > 0 {
+                let warning = MeasurementTakePolicy.warning(dropouts: keptTakeDropouts)
+                analysis.left.quality.warnings.append(warning)
+                analysis.right.quality.warnings.append(warning)
+            }
             latestAnalysis = analysis
             try stateMachine.transition(to: .reviewing)
             publishState()
@@ -467,6 +532,8 @@ final class RoomCorrectionCalibrationController: ObservableObject {
 
     func cancelMeasurement() {
         analysisGeneration &+= 1
+        activeWatch = nil
+        dropoutWatcher.clearNotice()
         activeTransport?.cancel()
         activeTransport = nil
         activePlan = nil
@@ -479,6 +546,8 @@ final class RoomCorrectionCalibrationController: ObservableObject {
 
     func resetAfterFailure() {
         analysisGeneration &+= 1
+        activeWatch = nil
+        dropoutWatcher.clearNotice()
         activeTransport?.cancel()
         activeTransport = nil
         activePlan = nil
@@ -510,6 +579,7 @@ final class RoomCorrectionCalibrationController: ObservableObject {
     }
 
     private func recordFailure(_ error: Error) {
+        activeWatch = nil
         activeTransport?.cancel()
         activeTransport = nil
         if state != .idle && state != .failed {

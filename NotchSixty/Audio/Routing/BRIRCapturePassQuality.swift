@@ -17,6 +17,8 @@ struct BRIRPassQuality: Equatable, Sendable {
     /// The worse ear.
     var snrDB: Double
     var clippedSamples: Int
+    /// E24 S13: set when the pass and its automatic retake both had audio dropouts; the pass is kept and the sheet warns.
+    var dropoutWarning: String? = nil
 
     var isClipped: Bool { clippedSamples > Self.allowedClippedSamples }
     var isTooNoisy: Bool { snrDB < Self.minimumSNRDB }
@@ -65,15 +67,18 @@ extension BRIRCaptureProcessor {
         pass: MultiMicPass,
         tapCount: Int? = nil,
         timeoutSeconds: Double,
+        dropouts: MeasurementDropoutWatcher,
         makeTransport: MultiMicTransportFactory
     ) async throws -> (left: [Float], right: [Float], quality: BRIRPassQuality) {
         let seats = try plan.earPlan()
-        let captures = try await MultiMicMeasurementRunner.capture(
-            plan: seats, timeoutSeconds: timeoutSeconds, makeTransport: makeTransport)
+        let take = try await MultiMicMeasurementRunner.captureTake(
+            plan: seats, timeoutSeconds: timeoutSeconds, dropouts: dropouts, makeTransport: makeTransport)
+        let captures = take.captures
         let records = try MeasurementCore.processMultiMic(
             captures: captures.map { Optional($0) }, seats: seats.multiMicSeats, mode: seats.mode,
             pass: pass, sampleRate: plan.sampleRate)
-        let quality = BRIRPassQualityAssessor.assess(captures: captures, records: records)
+        var quality = BRIRPassQualityAssessor.assess(captures: captures, records: records)
+        quality.dropoutWarning = take.dropoutWarning
         let responses = try process(records: records, tapCount: tapCount ?? plan.tapCount, sampleRate: plan.sampleRate)
         return (responses.left, responses.right, quality)
     }

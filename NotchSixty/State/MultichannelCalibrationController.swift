@@ -1,4 +1,5 @@
 import Combine
+import CoreAudio
 import Foundation
 
 protocol MultichannelCalibrationTransporting: AnyObject {
@@ -6,6 +7,12 @@ protocol MultichannelCalibrationTransporting: AnyObject {
     func snapshot() -> N60TargetedRoomMeasurementBridgeSnapshot?
     func finishAndMaterialize() throws -> MultichannelCalibrationCapture
     func cancel()
+    /// E24 S13: the device the measurement IOProc runs on once started, for the dropout watch; nil when unknown.
+    var ioDeviceID: AudioObjectID? { get }
+}
+
+extension MultichannelCalibrationTransporting {
+    var ioDeviceID: AudioObjectID? { nil }
 }
 
 extension MultichannelCalibrationTransport: MultichannelCalibrationTransporting {}
@@ -238,6 +245,12 @@ final class MultichannelCalibrationController: ObservableObject {
     private var activeProgram: RoomCorrectionSweepProgram?
     private var activeTarget: MultichannelCalibrationTarget?
     private var analysisGeneration: UInt64 = 0
+    /// E24 S13: the take being watched for dropouts (`microphone.dropoutWatcher`), its attempt, how to build its retake,
+    /// and the dropouts of a take kept with a warning.
+    private var activeWatch: MeasurementTakeWatch?
+    private var takeAttempt = 0
+    private var retakeTransport: (() throws -> any MultichannelCalibrationTransporting)?
+    private var keptTakeDropouts: UInt64 = 0
     private var campaignSystemID: UUID?
     private var campaignSignature = ""
     private var campaignSampleRate = 0.0
@@ -685,14 +698,15 @@ final class MultichannelCalibrationController: ObservableObject {
 
         let settings = microphone.sweepSettings(sampleRate: output.nominalSampleRate)
         let program = try sweepGenerator.makeProgram(settings: settings)
-        let transport = try transportFactory(
-            routePlan,
-            engine.outputDevices,
-            input,
-            microphone.selectedInputChannelIndex,
-            program,
-            physicalOutput
-        )
+        let factory = transportFactory
+        let outputs = engine.outputDevices
+        let inputChannel = microphone.selectedInputChannelIndex
+        let makeTransport = { try factory(routePlan, outputs, input, inputChannel, program, physicalOutput) }
+        let transport = try makeTransport()
+        retakeTransport = makeTransport
+        takeAttempt = 0
+        keptTakeDropouts = 0
+        microphone.dropoutWatcher.clearNotice()
         analysisGeneration &+= 1
         activeProgram = program
         activeTarget = MultichannelCalibrationTarget(
@@ -706,6 +720,7 @@ final class MultichannelCalibrationController: ObservableObject {
         intelligentTargetReport = nil
         do {
             try transport.start()
+            activeWatch = microphone.dropoutWatcher.begin(ioDevice: transport.ioDeviceID)
             state = .measuring
             lastErrorDescription = nil
         } catch {
@@ -731,6 +746,18 @@ final class MultichannelCalibrationController: ObservableObject {
     func finishMeasurementIfComplete() async throws -> Bool {
         guard state == .measuring, let transport = activeTransport else { return false }
         guard transport.snapshot()?.complete == true else { return false }
+        // E24 S13: a take with dropouts is retaken once; a retake with dropouts too is kept with a warning.
+        let dropouts = activeWatch.map { microphone.dropoutWatcher.finish($0) } ?? 0
+        activeWatch = nil
+        switch microphone.dropoutWatcher.decide(attempt: takeAttempt, dropouts: dropouts) {
+        case .retake:
+            try retake(replacing: transport)
+            return false
+        case .keepWithWarning(let count):
+            keptTakeDropouts = count
+        case .keep:
+            keptTakeDropouts = 0
+        }
         let capture: MultichannelCalibrationCapture
         do {
             capture = try transport.finishAndMaterialize()
@@ -754,12 +781,15 @@ final class MultichannelCalibrationController: ObservableObject {
         let generation = analysisGeneration
 
         do {
-            let analyzed = try await analysisOperation(
+            var analyzed = try await analysisOperation(
                 capture,
                 program,
                 microphone.microphoneCalibration
             )
             guard generation == analysisGeneration, state == .analyzing else { return false }
+            if keptTakeDropouts > 0 {
+                analyzed.quality.warnings.append(MeasurementTakePolicy.warning(dropouts: keptTakeDropouts))
+            }
             let compact = compactMeasurement(analyzed, sampleRate: program.sampleRate)
             measurements.removeAll {
                 $0.seatID == target.seat.id && $0.source == target.source
@@ -785,9 +815,32 @@ final class MultichannelCalibrationController: ObservableObject {
         }
     }
 
+    /// E24 S13: discards the finished take and plays the same sweep again on a fresh transport.
+    private func retake(replacing transport: any MultichannelCalibrationTransporting) throws {
+        transport.cancel()
+        activeTransport = nil
+        do {
+            guard let retakeTransport else { throw MultichannelCalibrationCampaignError.measurementNotActive }
+            let next = try retakeTransport()
+            activeTransport = next
+            takeAttempt += 1
+            try next.start()
+            activeWatch = microphone.dropoutWatcher.begin(ioDevice: next.ioDeviceID)
+        } catch {
+            activeTransport?.cancel()
+            activeTransport = nil
+            activeProgram = nil
+            activeTarget = nil
+            fail(error)
+            throw error
+        }
+    }
+
     func cancelMeasurement() {
         externalPassActive = false
         analysisGeneration &+= 1
+        activeWatch = nil
+        microphone.dropoutWatcher.clearNotice()
         activeTransport?.cancel()
         activeTransport = nil
         activeProgram = nil
@@ -1090,6 +1143,7 @@ final class MultichannelCalibrationController: ObservableObject {
     }
 
     private func clearInMemory() {
+        activeWatch = nil
         analysisGeneration &+= 1
         activeTransport?.cancel()
         activeTransport = nil
@@ -1106,6 +1160,7 @@ final class MultichannelCalibrationController: ObservableObject {
     }
 
     private func fail(_ error: Error) {
+        activeWatch = nil
         activeTransport?.cancel()
         activeTransport = nil
         activeProgram = nil

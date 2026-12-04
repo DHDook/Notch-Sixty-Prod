@@ -219,9 +219,13 @@ final class CalibrationSeatMeasurer: SystemSetupSeatMeasuring {
         let frames = timing.map { $0.extendedFrameCount(of: program) } ?? program.captureFrameCount
         let timeout = Double(frames) / pass.sampleRate + 15
         var captures: [[Float]]
+        let dropoutWarning: String?
         do {
-            captures = try await MultiMicMeasurementRunner.capture(
-                plan: plan, timeoutSeconds: timeout, pollSeconds: pollSeconds, makeTransport: transport(pass))
+            let take = try await MultiMicMeasurementRunner.captureTake(
+                plan: plan, timeoutSeconds: timeout, pollSeconds: pollSeconds,
+                dropouts: calibration.microphone.dropoutWatcher, makeTransport: transport(pass))
+            captures = take.captures
+            dropoutWarning = take.dropoutWarning
             if let timing { captures = try timing.align(captures).captures }
         } catch MultiMicError.missingMic(let seat) {
             throw SeatMeasurerError.silentSeat(group.indices.contains(seat) ? group[seat].name : "seat \(seat + 1)")
@@ -237,6 +241,7 @@ final class CalibrationSeatMeasurer: SystemSetupSeatMeasuring {
             try Task.checkCancellation()
             var channel = try await analysis(captures[k], program, seat.microphone?.calibration, shared)
             if timing != nil { channel.quality.warnings.append(MultiMicMode.separateDevices.timingWarning) }
+            if let dropoutWarning { channel.quality.warnings.append(dropoutWarning) }
             results.append((seat.id, source, channel))
         }
         try Task.checkCancellation()

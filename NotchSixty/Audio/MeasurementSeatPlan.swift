@@ -90,6 +90,12 @@ typealias MultiMicTransportFactory = (
     _ primary: MultichannelSeatInput, _ additional: [MultichannelSeatInput]
 ) throws -> any MultichannelCalibrationTransporting
 
+/// E24 S13: one pass's captures and, when the automatic retake also counted dropouts, the warning to keep with them.
+struct MultiMicTake {
+    var captures: [[Float]]
+    var dropoutWarning: String?
+}
+
 enum MultiMicMeasurementRunner {
     /// Runs one pass and returns one record per seat. The transport is always cancelled on failure
     /// or task cancellation, which restores any device rate it changed.
@@ -99,10 +105,12 @@ enum MultiMicMeasurementRunner {
         sampleRate: Double,
         timeoutSeconds: Double,
         pollSeconds: Double = 0.02,
+        dropouts: MeasurementDropoutWatcher,
         makeTransport: MultiMicTransportFactory
     ) async throws -> [MultiMicSeatRecord] {
-        let capture = try await captureMaterialized(
-            plan: plan, timeoutSeconds: timeoutSeconds, pollSeconds: pollSeconds, makeTransport: makeTransport)
+        let capture = try await captureWatched(
+            plan: plan, timeoutSeconds: timeoutSeconds, pollSeconds: pollSeconds, dropouts: dropouts,
+            makeTransport: makeTransport).capture
         return try records(from: capture, plan: plan, pass: pass, sampleRate: sampleRate)
     }
 
@@ -113,18 +121,59 @@ enum MultiMicMeasurementRunner {
         plan: MeasurementSeatPlan,
         timeoutSeconds: Double,
         pollSeconds: Double = 0.02,
+        dropouts: MeasurementDropoutWatcher,
         makeTransport: MultiMicTransportFactory
     ) async throws -> [[Float]] {
-        let capture = try await captureMaterialized(
-            plan: plan, timeoutSeconds: timeoutSeconds, pollSeconds: pollSeconds, makeTransport: makeTransport)
+        try await captureTake(
+            plan: plan, timeoutSeconds: timeoutSeconds, pollSeconds: pollSeconds, dropouts: dropouts,
+            makeTransport: makeTransport).captures
+    }
+
+    /// `capture` with the dropout warning of a pass whose retake also dropped out (E24 S13).
+    static func captureTake(
+        plan: MeasurementSeatPlan,
+        timeoutSeconds: Double,
+        pollSeconds: Double = 0.02,
+        dropouts: MeasurementDropoutWatcher,
+        makeTransport: MultiMicTransportFactory
+    ) async throws -> MultiMicTake {
+        let watched = try await captureWatched(
+            plan: plan, timeoutSeconds: timeoutSeconds, pollSeconds: pollSeconds, dropouts: dropouts,
+            makeTransport: makeTransport)
+        let capture = watched.capture
         var captures: [[Float]?] = [capture.samples] + capture.seatSamples.map { Optional($0) }
         while captures.count < plan.seats.count { captures.append(nil) }
         let length = captures.compactMap { $0?.count }.max() ?? 0
-        return try captures.prefix(plan.seats.count).enumerated().map { index, samples in
+        let seats = try captures.prefix(plan.seats.count).enumerated().map { index, samples in
             guard let samples, samples.count == length, samples.contains(where: { $0 != 0 }) else {
                 throw MultiMicError.missingMic(seat: index)
             }
             return samples
+        }
+        return MultiMicTake(
+            captures: seats, dropoutWarning: watched.keptDropouts > 0 ? MeasurementTakePolicy.warning(dropouts: watched.keptDropouts) : nil)
+    }
+
+    /// E24 S13: one pass with its dropout watch. A pass that counted dropouts is played again once on a fresh transport;
+    /// a retake that counted dropouts too is kept and `keptDropouts` says how many.
+    private static func captureWatched(
+        plan: MeasurementSeatPlan,
+        timeoutSeconds: Double,
+        pollSeconds: Double,
+        dropouts: MeasurementDropoutWatcher,
+        makeTransport: MultiMicTransportFactory
+    ) async throws -> (capture: MultichannelCalibrationCapture, keptDropouts: UInt64) {
+        await dropouts.clearNotice()
+        var attempt = 0
+        while true {
+            let (capture, counted) = try await captureMaterialized(
+                plan: plan, timeoutSeconds: timeoutSeconds, pollSeconds: pollSeconds, dropouts: dropouts,
+                makeTransport: makeTransport)
+            switch await dropouts.decide(attempt: attempt, dropouts: counted) {
+            case .keep: return (capture, 0)
+            case .keepWithWarning(let count): return (capture, count)
+            case .retake: attempt += 1
+            }
         }
     }
 
@@ -132,12 +181,17 @@ enum MultiMicMeasurementRunner {
         plan: MeasurementSeatPlan,
         timeoutSeconds: Double,
         pollSeconds: Double,
+        dropouts: MeasurementDropoutWatcher,
         makeTransport: MultiMicTransportFactory
-    ) async throws -> MultichannelCalibrationCapture {
+    ) async throws -> (MultichannelCalibrationCapture, UInt64) {
         guard let primary = plan.primary else { throw MultiMicRunError.emptyPlan }
         let transport = try makeTransport(primary, plan.additional)
+        var watch: MeasurementTakeWatch?
         do {
             try transport.start()
+            let ioDevice = transport.ioDeviceID
+            let started = await dropouts.begin(ioDevice: ioDevice)
+            watch = started
             let deadline = Date().addingTimeInterval(timeoutSeconds)
             while true {
                 try Task.checkCancellation()
@@ -146,8 +200,11 @@ enum MultiMicMeasurementRunner {
                 if Date() > deadline { throw MultiMicRunError.timedOut }
                 try await Task.sleep(nanoseconds: UInt64(pollSeconds * 1e9))
             }
-            return try transport.finishAndMaterialize()
+            let counted = await dropouts.finish(started)
+            return (try transport.finishAndMaterialize(), counted)
         } catch {
+            // Remove the overload listener on the main actor before the transport tears its device down.
+            if let watch { _ = await dropouts.finish(watch) }
             transport.cancel()
             throw error
         }
