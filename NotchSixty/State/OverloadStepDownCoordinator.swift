@@ -92,6 +92,14 @@ final class OverloadStepDownCoordinator: ObservableObject {
     private var rebuildBaseline: (host: ObjectIdentifier, value: UInt64)?
     private var lateInRebuild: UInt64 = 0
     private var shedMismatch: (host: ObjectIdentifier, stages: Set<UInt32>)?
+    private var announcedSteps = 0
+    private var analysisPaused = false
+
+    /// S7c: one plain sentence per step and per restore, for the History log (`SessionEventKind.stepDown`).
+    var onEvent: ((String) -> Void)?
+    /// S7c: true while the step-down has been taken at all, so the Meters pages stop their analysis consumers (RTA,
+    /// spectrogram, spectrum and stereo analysis); false again after Restore all or a context change.
+    var onAnalysisPause: ((Bool) -> Void)?
 
     init(
         enabled: Bool,
@@ -150,13 +158,17 @@ final class OverloadStepDownCoordinator: ObservableObject {
         }
         if controller.contextClears != clearsBefore { disarmed.removeAll() }
         reconcile(target)
+        announceNewSteps()
         publish(load: load, kinds: kinds, held: held)
     }
 
     /// The user's Restore all: every shed stage returns at once (a disarmed treatment stays disarmed).
     func restoreAll() {
+        let hadLevel = controller.level > 0
         _ = controller.restoreAll(now: clock())
         disarmed.removeAll()
+        if hadLevel { onEvent?("Restored everything paused to stop dropouts.") }
+        announcedSteps = 0
         let target = environment.overloadTarget
         reconcile(target)
         publish(load: target?.renderLoad(), kinds: target?.stageKinds ?? [], held: status.held)
@@ -190,6 +202,17 @@ final class OverloadStepDownCoordinator: ObservableObject {
         shedMismatch = (identity, target.repairShed(confirming: previous))
     }
 
+    /// One event per step taken; a context change that cleared the step-down starts the count again without an event.
+    private func announceNewSteps() {
+        let taken = controller.takenSteps
+        if taken.count < announcedSteps { announcedSteps = 0 }
+        while announcedSteps < taken.count {
+            let step = taken[announcedSteps]
+            onEvent?("Paused to stop dropouts: \(step.title).")
+            announcedSteps += 1
+        }
+    }
+
     private func publish(load: UnifiedGraphRenderLoad?, kinds: Set<UInt32>, held: Bool) {
         var next = OverloadStepDownStatus()
         next.level = controller.level
@@ -205,6 +228,11 @@ final class OverloadStepDownCoordinator: ObservableObject {
         next.peakLoad = load?.peakLoad ?? 0
         next.held = held
         if next != status { status = next }
+        let paused = next.level > 0
+        if paused != analysisPaused {
+            analysisPaused = paused
+            onAnalysisPause?(paused)
+        }
     }
 }
 
@@ -284,6 +312,12 @@ enum OverloadStepDownWiring {
             enabled: flags.isEnabled(.overloadStepDown), environment: environment,
             treatments: ProductOverloadTreatmentDisarmer(quietZone: quietZone, feedForward: feedForward, mimo: mimo),
             listener: ProductProcessEnvironment.isHostingTests ? nil : ProcessorOverloadListener())
+        // S7c: one History event per step and per restore; the analysis worker's demand pauses while anything is paused.
+        coordinator.onEvent = { ProductionMeterHub.eventHistory.noteStepDown($0) }
+        coordinator.onAnalysisPause = { [weak engine] paused in
+            guard let engine else { return }
+            ProductionMetersView.analysisDemandLedger(for: engine).paused = paused
+        }
         if !ProductProcessEnvironment.isHostingTests { coordinator.start() }
         return coordinator
     }

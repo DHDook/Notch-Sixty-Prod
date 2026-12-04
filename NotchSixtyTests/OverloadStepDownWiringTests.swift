@@ -99,6 +99,16 @@ final class OverloadStepDownWiringTests: XCTestCase {
         return spec
     }
 
+    /// The stereo chain with a crosstalk-cancellation stage ahead of the output gains (G83: CROSSTALK in a step-3 chain).
+    private func crosstalkSpec(rate: Double) throws -> UnifiedGraphSpec {
+        var spec = try stereoSpec(rate: rate)
+        let at = try XCTUnwrap(spec.stages.firstIndex { $0.kind == N60_STAGE_OUTPUT_GAIN.rawValue })
+        spec.stages.insert(UnifiedGraphStageSpec(
+            kind: N60_STAGE_CROSSTALK.rawValue, stageId: UnifiedGraphConfiguration.crosstalkStageId, laneA: 0, laneB: 1,
+            params: [1_500, 0.4]), at: at)
+        return spec
+    }
+
     // MARK: Rendering
 
     private func tone(lanes: Int, from start: Int, frames: Int, rate: Double) -> [[Float]] {
@@ -227,6 +237,32 @@ final class OverloadStepDownWiringTests: XCTestCase {
 
     func testFiveOneShedsInOrderAndRestoresAtEveryRate() throws {
         try runEndToEnd(fiveOneSpec(rate:), name: "5.1")
+    }
+
+    func testCrosstalkIsShedInStepThreeAndRestoresAtEveryRate() throws {
+        try runEndToEnd({ [self] in try crosstalkSpec(rate: $0) }, name: "stereo with crosstalk")
+        let host = try UnifiedGraphHost(spec: try crosstalkSpec(rate: 48_000))
+        defer { host.release() }
+        XCTAssertTrue(host.stageKinds.contains(N60_STAGE_CROSSTALK.rawValue))
+        XCTAssertTrue(OverloadStepDownPolicy.kinds(for: .otherEnhancements).contains(N60_STAGE_CROSSTALK.rawValue))
+    }
+
+    /// G83: a shed record posted straight before a republish (the rebuild is pending, no block has rendered since) is adopted
+    /// by the new graph: every stage ends shed, none is left running.
+    func testAShedPostedWhileARebuildIsPendingIsAdoptedByTheNewGraph() throws {
+        let rate = 48_000.0
+        let host = try UnifiedGraphHost(spec: try stereoSpec(rate: rate))
+        defer { host.release() }
+        let kinds = OverloadStepDownPolicy.shedKinds(level: 3)
+        let ids = host.stages(ofKinds: kinds).map(\.stageId)
+        XCTAssertFalse(ids.isEmpty)
+        try host.setShedKinds(kinds)
+        try host.setDither([OutputDitherGroup(bits: 24, laneMask: 0b11)])
+        var position = 0
+        var out: [[Float]] = []
+        try render(host, lanes: 2, rate: rate, position: &position, blocks: 120, into: &out)
+        for id in ids { XCTAssertEqual(host.shedState(stageId: id), N60_SHED_SHED, "stage \(id) adopted the shed") }
+        XCTAssertEqual(host.currentShedKinds, kinds.filter { n60_graph_stage_sheddable($0) != 0 })
     }
 
     func testBinauralShedsCrossfeedAndRestoresAtEveryRate() throws {

@@ -14,11 +14,29 @@ final class ProcessorOverloadListener {
     private var block: AudioObjectPropertyListenerBlock?
     private let queue = DispatchQueue.main
 
-    init() {}
+    /// Adds and removes the Core Audio property listener. Production uses the real calls; tests inject counters (G83).
+    struct Registration {
+        var add: (AudioObjectID, @escaping AudioObjectPropertyListenerBlock, DispatchQueue) -> Bool
+        var remove: (AudioObjectID, @escaping AudioObjectPropertyListenerBlock, DispatchQueue) -> Void
+
+        static let coreAudio = Registration(
+            add: { device, block, queue in
+                var address = ProcessorOverloadListener.address
+                return AudioObjectAddPropertyListenerBlock(device, &address, queue, block) == noErr
+            },
+            remove: { device, block, queue in
+                var address = ProcessorOverloadListener.address
+                AudioObjectRemovePropertyListenerBlock(device, &address, queue, block)
+            })
+    }
+
+    private let registration: Registration
+
+    init(registration: Registration = .coreAudio) { self.registration = registration }
 
     deinit { stop() }
 
-    private static var address: AudioObjectPropertyAddress {
+    fileprivate static var address: AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(
             mSelector: kAudioDeviceProcessorOverload,
             mScope: kAudioObjectPropertyScopeGlobal,
@@ -31,8 +49,7 @@ final class ProcessorOverloadListener {
         stop()
         guard let deviceID, deviceID != kAudioObjectUnknown else { return }
         let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.count &+= 1 }
-        var address = Self.address
-        if AudioObjectAddPropertyListenerBlock(deviceID, &address, queue, block) == noErr {
+        if registration.add(deviceID, block, queue) {
             self.deviceID = deviceID
             self.block = block
         }
@@ -40,8 +57,7 @@ final class ProcessorOverloadListener {
 
     func stop() {
         guard let deviceID, let block else { return }
-        var address = Self.address
-        AudioObjectRemovePropertyListenerBlock(deviceID, &address, queue, block)
+        registration.remove(deviceID, block, queue)
         self.deviceID = nil
         self.block = nil
     }

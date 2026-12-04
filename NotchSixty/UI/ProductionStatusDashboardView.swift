@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftUI
 
@@ -49,6 +50,7 @@ extension DashboardInputs {
         telemetry: DashboardTelemetry,
         failsafeMessage: String?,
         resumeNote: String? = nil,
+        overloadNotice: String? = nil,
         acousticsStatus: [AcousticsStatusLine] = [],
         usesDecibels: Bool,
         now: Date = Date()
@@ -103,6 +105,7 @@ extension DashboardInputs {
         i.lastError = engine.lastErrorDescription
         i.failsafeMessage = failsafeMessage
         i.resumeNote = resumeNote
+        i.overloadNotice = overloadNotice
         i.eventsInLastDay = history.eventsSince(now.addingTimeInterval(-86_400)).count
 
         i.clippedSamples = history.health.clippedSamples
@@ -129,7 +132,10 @@ struct ProductionStatusDashboardView: View {
     @ObservedObject var resume: ResumeProcessingCoordinator
     /// E12 S22: read-only status for Playback Adaptation and Quiet Zone. Nil in tests that do not need it.
     @ObservedObject var acoustics = AcousticsStatusSource()
+    /// E23 S7c: the overload step-down; its notice becomes an attention item. Nil in tests that do not need it.
+    var overload: OverloadStepDownCoordinator?
     var entryCard = AnyView(EmptyView())
+    @State private var overloadNotice: String?
     @ObservedObject private var history = ProductionMeterHub.eventHistory
     @AppStorage(PreferenceKeys.Application.volumeStepResolution)
     private var storedVolumeStepResolution = ApplicationVolumeStepResolution.standard.rawValue
@@ -140,6 +146,7 @@ struct ProductionStatusDashboardView: View {
             engine: engine, profiles: profiles, history: history, telemetry: telemetry,
             failsafeMessage: failsafeMessage,
             resumeNote: resume.skippedReason?.message,
+            overloadNotice: overloadNotice ?? overload?.status.notice,
             acousticsStatus: acoustics.lines(),
             usesDecibels: ApplicationVolumeStepResolution(storedValue: storedVolumeStepResolution)?.usesDecibels == true))
     }
@@ -163,6 +170,7 @@ struct ProductionStatusDashboardView: View {
             }
         }
         .task(id: engine.lifecycleState) { await runTelemetryLoop() }
+        .onReceive(overload?.$status.map(\.notice).eraseToAnyPublisher() ?? Empty<String?, Never>().eraseToAnyPublisher()) { overloadNotice = $0 }
     }
 
     // MARK: Pieces
