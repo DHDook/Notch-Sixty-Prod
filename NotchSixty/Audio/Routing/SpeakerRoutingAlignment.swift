@@ -65,6 +65,10 @@ struct SpeakerRoutingAlignmentMeasurement: Equatable, Sendable {
     var wayID: UUID
     var response: CrossoverCore.AlignmentResponse
     var sampleRate: Double
+    /// E37 S4c: the device the way played from and the measurement aggregate's reference (clock) device for that capture.
+    /// nil when unknown (a capture from before S4c has no reference).
+    var deviceUID: String? = nil
+    var aggregateReferenceUID: String? = nil
 }
 
 struct SpeakerRoutingAlignmentPlan: Equatable, Sendable {
@@ -104,6 +108,9 @@ struct SpeakerRoutingAlignmentPlan: Equatable, Sendable {
     var changes: [WayChange]
     var crossovers: [Crossover]
     var warnings: [String]
+    /// E37 S4c: seconds removed from each shifted way's arrival (the aggregate offset of its device); empty when no way
+    /// needed a shift or the correction is off.
+    var aggregateShiftsSeconds: [UUID: Double] = [:]
     var changesAnything: Bool { changes.contains { $0.changes } }
 }
 
@@ -113,6 +120,11 @@ struct SpeakerRoutingAlignmentPlanner: Sendable {
     static let searchLimitSeconds = 0.005
     static let minimumSNRDB = 20.0
     static let trimRangeDB = -60.0...24.0
+
+    /// E37 S4c: the measured aggregate offsets. When set (`e37.clock-sync` on), a way captured on a device other than the
+    /// aggregate's reference is shifted by that device's offset before design, and a way with no record is named in the
+    /// plan's warnings. nil keeps the planner exactly as before.
+    var aggregateOffsets: DeviceOffsetTable? = nil
 
     /// Ways in crossover order: lowest high-pass corner first (a way with none is the lowest).
     static func orderedWays(_ speaker: RoutedSpeaker) -> [RoutedWay] {
@@ -193,7 +205,36 @@ struct SpeakerRoutingAlignmentPlanner: Sendable {
             response: CrossoverCore.AlignmentResponse(
                 frequenciesHz: keep.map { tf.frequenciesHz[$0] }, magnitudeDB: keep.map { tf.magnitudeDB[$0] },
                 phaseRadians: keep.map { phase[$0] }, arrivalSeconds: arrival),
-            sampleRate: capture.sampleRate)
+            sampleRate: capture.sampleRate, deviceUID: provenance.physicalDestination.deviceUID,
+            aggregateReferenceUID: provenance.aggregateReferenceUID)
+    }
+
+    /// E37 S4c: shifts each way captured on a non-reference device by the aggregate offset stored for it. Only when the
+    /// speaker's ways play from more than one device (on one device the shifts would cancel). Returns the shifted
+    /// measurements, the shift per way and the ways that need one but have no record.
+    func correctingAggregateOffsets(
+        ways: [RoutedWay], measurements: [UUID: SpeakerRoutingAlignmentMeasurement]
+    ) -> (measurements: [UUID: SpeakerRoutingAlignmentMeasurement], shifts: [UUID: Double], missing: [UUID]) {
+        guard let table = aggregateOffsets else { return (measurements, [:], []) }
+        let device = { (way: RoutedWay) in measurements[way.id]?.deviceUID ?? way.endpoint.deviceUID }
+        guard Set(ways.map(device)).count > 1 else { return (measurements, [:], []) }
+        var out = measurements
+        var shifts: [UUID: Double] = [:]
+        var missing: [UUID] = []
+        for way in ways {
+            guard var m = out[way.id] else { continue }
+            let uid = device(way)
+            guard let reference = m.aggregateReferenceUID,
+                  let offset = table.aggregateOffsetSeconds(referenceUID: reference, deviceUID: uid, sampleRate: m.sampleRate) else {
+                missing.append(way.id)
+                continue
+            }
+            guard offset != 0 else { continue }
+            m.response.arrivalSeconds -= offset
+            out[way.id] = m
+            shifts[way.id] = offset
+        }
+        return (out, shifts, missing)
     }
 
     // MARK: The plan
@@ -210,6 +251,8 @@ struct SpeakerRoutingAlignmentPlanner: Sendable {
     ) throws -> SpeakerRoutingAlignmentPlan {
         let ways = Self.orderedWays(speaker)
         guard ways.count >= 2 else { throw SpeakerRoutingAlignmentRefusal.needsTwoWays }
+        let corrected = correctingAggregateOffsets(ways: ways, measurements: measurements)
+        let measurements = corrected.measurements
         var originals: [CrossoverCore.AlignmentResponse] = []
         var rates = Set<Double>()
         for way in ways {
@@ -227,7 +270,13 @@ struct SpeakerRoutingAlignmentPlanner: Sendable {
         var inverted = [Bool](repeating: false, count: ways.count)
         var suggestions: [CrossoverCore.AlignmentSuggestion] = []
         var corners: [Double] = []
-        var warnings: [String] = []
+        var warnings: [String] = ways.filter { corrected.missing.contains($0.id) }.map(Self.displayName).map {
+            "\($0) was measured through the measurement aggregate on another device, and that device's measured offset is "
+                + "missing (or the measurement predates it). Measure the offset from the clock doctor, measure \($0) again, "
+                + "then suggest again."
+        }
+        // Ways whose cross-device timing is measured: every way once the correction is on, less those with no record.
+        let timed = aggregateOffsets == nil ? Set<UUID>() : Set(ways.map(\.id)).subtracting(corrected.missing)
         for k in 1..<ways.count {
             let lowerName = Self.displayName(ways[k - 1]), upperName = Self.displayName(ways[k])
             guard let cornerHz = Self.corner(lower: ways[k - 1], upper: ways[k]) else {
@@ -262,7 +311,8 @@ struct SpeakerRoutingAlignmentPlanner: Sendable {
                 warnings.append("The delay between \(lowerName) and \(upperName) reached the \(Int(Self.searchLimitSeconds * 1_000)) ms search limit, so the real offset may be larger. Check the driver positions and the measurement distance, then measure again.")
             }
             // G24: ways on different devices are timed from separate captures; the arrival accuracy across clocks is unmeasured.
-            if ways[k - 1].endpoint.deviceUID != ways[k].endpoint.deviceUID {
+            if ways[k - 1].endpoint.deviceUID != ways[k].endpoint.deviceUID,
+               !(timed.contains(ways[k - 1].id) && timed.contains(ways[k].id)) {
                 warnings.append("\(lowerName) and \(upperName) play from different devices, so their relative timing depends on both clocks. Verify the sum after accepting.")
             }
             if suggestion.notchAfterDB > 3 {
@@ -307,7 +357,8 @@ struct SpeakerRoutingAlignmentPlanner: Sendable {
                 afterPhaseRadians: after.phaseRadians, targetDB: target.curve, maxDeviationFromTargetDB: target.maxDeviation))
         }
         return SpeakerRoutingAlignmentPlan(
-            speakerID: speaker.id, sampleRate: sampleRate, changes: changes, crossovers: crossovers, warnings: warnings)
+            speakerID: speaker.id, sampleRate: sampleRate, changes: changes, crossovers: crossovers, warnings: warnings,
+            aggregateShiftsSeconds: corrected.shifts)
     }
 
     /// 1/12-octave grid from 20 Hz to min(20 kHz, 0.45 fs).

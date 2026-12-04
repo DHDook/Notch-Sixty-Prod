@@ -416,6 +416,9 @@ final class SpeakerMeasurementLabController: ObservableObject {
                     selectedOutputUID: selectedOutputUID),
                 sweep: settings)
             routedProvenance = acquisition.provenance
+            if FeatureFlags().isEnabled(.clockSync) { // E37 S4c: the aggregate's clock device, for the offset shift
+                routedProvenance?.aggregateReferenceUID = acquisition.binding.carrierRoutePlan.referenceDeviceUID
+            }
             analysisProgram = acquisition.analysisProgram
             transport = try protectedTransportFactory(
                 acquisition.binding.carrierRoutePlan,

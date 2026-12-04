@@ -98,6 +98,22 @@ enum ClockOffsetText {
             samples(abs(difference), rate: masterRate), matched)
     }
 
+    /// E37 S4c: the aggregate offset result: which device is later through the measurement aggregate and what it is used for.
+    static func aggregateResult(masterName: String, satelliteName: String, offsetSeconds: Double, rate: Double) -> String {
+        let base: String
+        if abs(offsetSeconds) * rate < 0.5 {
+            base = "Through the measurement path the two devices play together within a sample."
+        } else {
+            let later = offsetSeconds > 0 ? satelliteName : masterName
+            let other = offsetSeconds > 0 ? masterName : satelliteName
+            base = String(
+                format: "Through the measurement path %@ plays %.3f ms (%@) later than %@.", later, abs(offsetSeconds) * 1_000,
+                samples(abs(offsetSeconds), rate: rate), other)
+        }
+        return base + " Lab measurements of a speaker split over both devices are corrected by it before alignment. "
+            + "Playback stops for this measurement; start it again when you finish."
+    }
+
     static func refusal(_ error: Error) -> String {
         if let refusal = error as? DeviceOffsetLoopbackSetup.CableRefusal {
             switch refusal {
@@ -159,13 +175,17 @@ final class ClockOffsetSheetModel: ObservableObject {
     @Published var satelliteChannel: UInt32
     @Published var amplifierOffConfirmed = false
     @Published private(set) var phase: Phase = .setup
+    /// E37 S4c: the aggregate offset measurement ("Measure for Lab"), with its own result line.
+    @Published private(set) var aggregatePhase: Phase = .setup
 
     private let perform: (DeviceOffsetLoopbackSetup, Bool) async throws -> ClockOffsetOutcome
+    private let performAggregate: ((DeviceOffsetLoopbackSetup, Bool) async throws -> AggregateOffsetRecord)?
 
     init(
         masterUID: String, masterName: String, satelliteUID: String, satelliteName: String, masterRate: Double,
         inputs: [AudioInputDevice], choices: [String: ClockOffsetCableChoices], stored: DeviceOffsetLoopbackSetup?,
-        perform: @escaping (DeviceOffsetLoopbackSetup, Bool) async throws -> ClockOffsetOutcome
+        perform: @escaping (DeviceOffsetLoopbackSetup, Bool) async throws -> ClockOffsetOutcome,
+        performAggregate: ((DeviceOffsetLoopbackSetup, Bool) async throws -> AggregateOffsetRecord)? = nil
     ) {
         self.masterUID = masterUID
         self.masterName = masterName
@@ -177,6 +197,7 @@ final class ClockOffsetSheetModel: ObservableObject {
         self.inputs = usable
         self.choices = choices
         self.perform = perform
+        self.performAggregate = performAggregate
         var storedHere: DeviceOffsetLoopbackSetup?
         if let stored, stored.output(deviceUID: masterUID) != nil, stored.output(deviceUID: satelliteUID) != nil,
            usable.contains(where: { $0.uid == stored.inputDeviceUID }) {
@@ -255,12 +276,40 @@ final class ClockOffsetSheetModel: ObservableObject {
             var text = ClockOffsetText.result(
                 masterName: masterName, satelliteName: satelliteName, masterSeconds: outcome.masterSeconds,
                 satelliteSeconds: outcome.satelliteSeconds, masterRate: masterRate)
-            if plan == .borrow { text += " Reconnect the amplifier you switched off." }
+            if plan == .borrow {
+                text += performAggregate == nil
+                    ? " Reconnect the amplifier you switched off."
+                    : " Leave the amplifier off if you measure for Lab too; otherwise reconnect it."
+            }
             phase = .done(text)
         } catch {
             phase = .failed(ClockOffsetText.refusal(error))
         }
     }
 
-    func reset() { phase = .setup }
+    /// The Lab offset needs the same cables and runs after the satellite measurement (it stops playback, which the
+    /// satellite measurement needs running).
+    var hasAggregateStep: Bool { performAggregate != nil }
+
+    var canMeasureAggregate: Bool {
+        guard performAggregate != nil, canMeasure, case .done = phase else { return false }
+        return aggregatePhase != .measuring
+    }
+
+    func measureAggregate() async {
+        guard canMeasureAggregate, let performAggregate else { return }
+        aggregatePhase = .measuring
+        do {
+            let record = try await performAggregate(setup, plan == .borrow && amplifierOffConfirmed)
+            var text = ClockOffsetText.aggregateResult(
+                masterName: masterName, satelliteName: satelliteName, offsetSeconds: record.offsetSeconds,
+                rate: record.sampleRate)
+            if plan == .borrow { text += " Reconnect the amplifier you switched off." }
+            aggregatePhase = .done(text)
+        } catch {
+            aggregatePhase = .failed(ClockOffsetText.refusal(error))
+        }
+    }
+
+    func reset() { phase = .setup; aggregatePhase = .setup }
 }

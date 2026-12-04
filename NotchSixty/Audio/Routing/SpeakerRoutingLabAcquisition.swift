@@ -149,6 +149,9 @@ struct SpeakerMeasurementLabRoutedWayCaptureProvenance: Codable, Equatable, Send
     var renderedPeakDBFS: Double
     var sourceFrameCount: Int
     var renderedFrameCount: Int
+    /// E37 S4c: the measurement aggregate's reference (clock) device for this capture, so the alignment planner can shift
+    /// out the aggregate offset of a way on another device. Absent in captures from before S4c.
+    var aggregateReferenceUID: String? = nil
 
     var limiterPreserved: Bool { way.limiter != nil }
 
