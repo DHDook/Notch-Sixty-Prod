@@ -154,6 +154,12 @@ struct ClockDoctorRow: Identifiable, Equatable {
     /// The satellite is up, so its offset can be measured now.
     var canMeasureOffset = false
     var offsetIsStale = false
+    /// E37 S5: live health lines. `driftLine` is the drift reading, `aggregateLine` the stale-marked Lab offset (G27),
+    /// `phaseLines` the phase error at each crossover between devices, `alarm` the implausible-drift alarm.
+    var driftLine: String?
+    var aggregateLine: String?
+    var phaseLines: [String] = []
+    var alarm: String?
 }
 
 enum ClockDoctorText {
@@ -199,7 +205,8 @@ final class ClockDoctorModel: ObservableObject {
 
     func update(
         reports: [SatelliteReport], devices: [AudioOutputDevice], masterUID: String?, recommended: String?, now: Date = Date(),
-        offsets: DeviceOffsetTable? = nil, showOffsets: Bool = false, inputUIDs: Set<String> = [], measuring: Bool = false
+        offsets: DeviceOffsetTable? = nil, showOffsets: Bool = false, inputUIDs: Set<String> = [], measuring: Bool = false,
+        drift: [String: ClockDriftRow.State] = [:], crossovers: [DeviceCrossover] = []
     ) {
         self.masterUID = masterUID
         recommendedMasterUID = recommended
@@ -248,6 +255,25 @@ final class ClockDoctorModel: ObservableObject {
                        report: report, masterUID: masterUID, isStale: true, setup: offsets?.loopback,
                        inputPresent: offsets?.loopback.map { inputUIDs.contains($0.inputDeviceUID) } ?? false, busy: measuring) {
                     rechecks.append(report.uid)
+                }
+            }
+            // E37 S5: live health.
+            var meterPPM: Double?
+            if case .measured(let ppm, _) = drift[report.uid] { meterPPM = ppm }
+            row.driftLine = ClockHealth.driftLine(meter: drift[report.uid], report: report)
+            if report.state == .running {
+                row.alarm = ClockHealth.driftAlarm(
+                    deviceName: row.name, meterPPM: meterPPM, ratioPPM: isLocked ? report.ratioPpm : nil)
+            }
+            if showOffsets, let masterUID, let device {
+                let record = offsets?.effectiveRecord(
+                    masterUID: masterUID, masterRate: masterRate, satelliteUID: report.uid, satelliteRate: device.nominalSampleRate)
+                row.phaseLines = ClockHealth.phaseLines(
+                    uid: report.uid, crossovers: crossovers, record: record,
+                    stale: staleTracker.staleness(uid: report.uid, record: record))
+                if let aggregate = offsets?.aggregateRecord(referenceUID: masterUID, deviceUID: report.uid, sampleRate: masterRate) {
+                    row.aggregateLine = ClockOffsetText.aggregateLine(
+                        record: aggregate, stale: staleTracker.staleness(uid: report.uid, measuredAt: aggregate.measuredAt))
                 }
             }
             built.append(row)

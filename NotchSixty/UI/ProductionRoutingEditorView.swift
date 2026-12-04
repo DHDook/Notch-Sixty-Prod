@@ -10,6 +10,8 @@ struct ProductionRoutingEditorView: View {
     @StateObject private var model: SpeakerRoutingEditorModel
     @StateObject private var commissioning: SpeakerCommissioningController
     @StateObject private var alignment: SpeakerRoutingAlignmentController
+    /// E37 S5: one drift meter for the drift card and the clock doctor.
+    @StateObject private var driftMeter = ClockDriftMeter(source: CoreAudioDeviceClockSource())
     @State private var actionError: String?
     @State private var interchangeNotes: [String] = []
     @State private var pendingSafe: PendingSafeChange?
@@ -67,8 +69,9 @@ struct ProductionRoutingEditorView: View {
             pipelineCard
             camillaCard
             if !model.messages.isEmpty { messagesCard }
-            ProductionClockDriftCard(engine: engine)
-            ProductionClockDoctorCard(engine: engine)
+            if FeatureFlags().isEnabled(.clockSync), hasSplitGuidance { splitGuidanceCard }
+            ProductionClockDriftCard(engine: engine, sharedMeter: driftMeter)
+            ProductionClockDoctorCard(engine: engine, meter: driftMeter)
             if let refusal = model.roleRefusal {
                 Label(refusal, systemImage: "exclamationmark.shield.fill")
                     .font(.callout).foregroundStyle(.orange).textSelection(.enabled)
@@ -823,6 +826,45 @@ struct ProductionRoutingEditorView: View {
             interchangeNotes = exported.warnings
         } catch {
             interchangeNotes = ["Export failed: \(error.localizedDescription)"]
+        }
+    }
+
+    /// E37 S5: the fix for a speaker split over two devices, and where the subwoofers belong.
+    private var hasSplitGuidance: Bool {
+        !model.splitFixes(devices: engine.outputDevices, masterUID: engine.clockMasterUID).isEmpty
+            || model.subwooferHint(devices: engine.outputDevices, masterUID: engine.clockMasterUID) != nil
+    }
+
+    private var splitGuidanceCard: some View {
+        GroupBox("Speakers on more than one device") {
+            VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) { splitGuidance }
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private var splitGuidance: some View {
+        let master = engine.clockMasterUID
+        ForEach(model.splitFixes(devices: engine.outputDevices, masterUID: master)) { fix in
+            VStack(alignment: .leading, spacing: 2) {
+                if let blocker = fix.blocker {
+                    Text("\(fix.speakerName) cannot be put on one device: \(blocker)")
+                        .font(DesignType.caption.font).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Button(fix.summary) {
+                        if !model.applySplitFix(fix) { actionError = "The routing changed; check it and try again." }
+                    }
+                    .disabled(engine.lifecycleState != .idle)
+                    Text("Keeps all of \(fix.speakerName)'s drivers on one clock, so the crossover phase no longer depends on drift compensation.")
+                        .font(DesignType.caption.font).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        if let hint = model.subwooferHint(devices: engine.outputDevices, masterUID: master) {
+            Label(hint.text, systemImage: "lightbulb").font(DesignType.caption.font)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

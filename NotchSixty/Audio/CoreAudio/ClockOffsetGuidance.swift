@@ -31,9 +31,12 @@ struct ClockOffsetStaleTracker {
     }
 
     /// Stale when an event happened after the record was measured.
-    func staleness(uid: String, record: DeviceOffsetRecord?) -> Stale? {
+    func staleness(uid: String, record: DeviceOffsetRecord?) -> Stale? { staleness(uid: uid, measuredAt: record?.measuredAt) }
+
+    /// E37 S5 (G27): the same rule for an aggregate offset record, which the same restart events make stale.
+    func staleness(uid: String, measuredAt: Date?) -> Stale? {
         guard let entry = stale[uid] else { return nil }
-        if let record, record.measuredAt >= entry.since { return nil }
+        if let measuredAt, measuredAt >= entry.since { return nil }
         return entry
     }
 }
@@ -70,6 +73,17 @@ enum ClockOffsetText {
         let base = "Offset measured \(date): plays \(size) \(direction) than reported "
             + "(\(samples(abs(record.residualSeconds), rate: masterRate)))."
         if let stale { return base + " Offset not checked since \(stale.event.phrase)." }
+        return base
+    }
+
+    /// E37 S5 (G27): the card's line for the Lab (aggregate) offset of one device, stale-marked like the satellite one.
+    static func aggregateLine(record: AggregateOffsetRecord, stale: ClockOffsetStaleTracker.Stale?) -> String {
+        let direction = record.offsetSeconds >= 0 ? "later" : "earlier"
+        let date = record.measuredAt.formatted(date: .abbreviated, time: .omitted)
+        let base = String(
+            format: "Lab offset measured %@: plays %.3f ms %@ than the master through the measurement path.", date,
+            abs(record.offsetSeconds) * 1_000, direction)
+        if let stale { return base + " Lab offset not checked since \(stale.event.phrase)." }
         return base
     }
 

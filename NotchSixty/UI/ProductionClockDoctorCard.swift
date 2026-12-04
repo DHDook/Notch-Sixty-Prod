@@ -8,6 +8,9 @@ import SwiftUI
 
 struct ProductionClockDoctorCard: View {
     var engine: AudioIOEngine
+    /// E37 S5: the drift meter shared with the drift card (one poller). The doctor configures and polls it with the clock
+    /// master as the reference, and reads each satellite's drift from it.
+    var meter: ClockDriftMeter?
     @StateObject private var model = ClockDoctorModel()
     @State private var actionError: String?
     @Environment(\.deviceOffsetStore) private var storeOffsets
@@ -20,10 +23,20 @@ struct ProductionClockDoctorCard: View {
         // Only a stored loopback needs the input list (to know the cabled interface is connected).
         let inputUIDs: Set<String> = table?.loopback == nil
             ? [] : Set(((try? CoreAudioInputDeviceCatalog().inputDevices()) ?? []).map(\.uid))
+        var drift: [String: ClockDriftRow.State] = [:]
+        if let meter, let masterUID = engine.clockMasterUID {
+            let used = ([masterUID] + engine.clockDoctorReports().map(\.uid))
+            let targets = ClockDriftTargets.resolve(
+                outputDevices: engine.outputDevices, usedUIDs: used, referenceUID: masterUID, selectedUID: masterUID)
+            meter.configure(devices: targets.devices, referenceUID: targets.referenceUID)
+            meter.poll()
+            drift = Dictionary(meter.rows.map { ($0.uid, $0.state) }, uniquingKeysWith: { first, _ in first })
+        }
         model.update(
             reports: engine.clockDoctorReports(), devices: engine.outputDevices,
             masterUID: engine.clockMasterUID, recommended: engine.recommendedClockMasterUID(),
-            offsets: table, showOffsets: true, inputUIDs: inputUIDs, measuring: autoRechecking || showSheet)
+            offsets: table, showOffsets: true, inputUIDs: inputUIDs, measuring: autoRechecking || showSheet,
+            drift: drift, crossovers: ClockHealth.crossovers(routing: engine.speakerRoutingConfiguration))
         runAutomaticRechecks()
     }
 
@@ -62,24 +75,7 @@ struct ProductionClockDoctorCard: View {
                 GroupBox("Clock master and sync") {
                     VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
                         ForEach(model.rows) { row in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(row.isMaster ? "\(row.name) (master)" : row.name).font(DesignType.label.font)
-                                Text(row.status).font(DesignType.caption.font).foregroundStyle(.secondary)
-                                ForEach(row.notes, id: \.self) { note in
-                                    Text(note).font(DesignType.caption.font).foregroundStyle(.secondary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                if let line = row.offsetLine {
-                                    Text(line).font(DesignType.caption.font)
-                                        .foregroundStyle(row.offsetIsStale ? StatusLevel.problem.color : .secondary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                if !row.isMaster, row.offsetLine != nil {
-                                    Button("Measure offset…") { openSheet(for: row.uid) }
-                                        .disabled(!row.canMeasureOffset || autoRechecking)
-                                }
-                            }
-                            .accessibilityElement(children: .combine)
+                            ClockDoctorRowView(row: row, measuring: autoRechecking) { openSheet(for: row.uid) }
                         }
                         if recommendationNeedsChange, let recommended = model.recommendedMasterUID {
                             let name = engine.outputDevices.first { $0.uid == recommended }?.name ?? recommended
@@ -123,5 +119,43 @@ struct ProductionClockDoctorCard: View {
             }
         }
         .disabled(engine.lifecycleState != .idle)
+    }
+}
+
+/// One device's block on the clock doctor card. Every line wraps (`fixedSize` vertical), so a long device name or note never
+/// widens the page (AGENTS.md section 13).
+struct ClockDoctorRowView: View {
+    let row: ClockDoctorRow
+    var measuring = false
+    var onMeasure: () -> Void = {}
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(row.isMaster ? "\(row.name) (master)" : row.name).font(DesignType.label.font)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(row.status).font(DesignType.caption.font).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let alarm = row.alarm {
+                Label(alarm, systemImage: "exclamationmark.triangle.fill")
+                    .font(DesignType.caption.font).foregroundStyle(StatusLevel.problem.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let line = row.driftLine { caption(line) }
+            ForEach(row.phaseLines, id: \.self) { caption($0) }
+            ForEach(row.notes, id: \.self) { caption($0) }
+            if let line = row.aggregateLine { caption(line, problem: row.offsetIsStale) }
+            if let line = row.offsetLine { caption(line, problem: row.offsetIsStale) }
+            if !row.isMaster, row.offsetLine != nil {
+                Button("Measure offset…", action: onMeasure).disabled(!row.canMeasureOffset || measuring)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func caption(_ text: String, problem: Bool = false) -> some View {
+        Text(text).font(DesignType.caption.font)
+            .foregroundStyle(problem ? StatusLevel.problem.color : .secondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
