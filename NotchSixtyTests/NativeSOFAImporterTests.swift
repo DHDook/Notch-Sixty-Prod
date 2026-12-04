@@ -88,151 +88,55 @@ final class NativeSOFAImporterTests: XCTestCase {
         }
     }
 
-    func testNativeGeneratedSOFAFixtureLoadsEndToEnd() throws {
-        guard let fixture = ProcessInfo.processInfo.environment[
-            "PR85_SOFA_FIXTURE"
-        ], !fixture.isEmpty else {
-            throw XCTSkip("PR85_SOFA_FIXTURE is not configured.")
+    // E23 S9 (G14): reads the checked-in synthetic AES69 fixtures (tools/sofa/make_fixture.py; no third-party data)
+    // through the product's native reader and the Swift adapter. Replaces the cases that skipped unless
+    // PR85_SOFA_FIXTURE or PR117D_SOFA_FIXTURE_DIR was set (no workflow set either). Delay baking at integer,
+    // fractional and negative delays is covered by the in-memory cases above.
+    func testCheckedInSOFAFixturesLoadEndToEnd() throws {
+        for name in ["simple_hrir_contig", "simple_hrir_chunked"] {
+            let url = Self.coreSOFAFixture(name)
+            let dataset = try NativeSOFAImporter().load(from: url)
+            XCTAssertEqual(dataset.measurementCount, 5, name)
+            XCTAssertEqual(dataset.receiverCount, 2, name)
+            XCTAssertEqual(dataset.emitterCount, 1, name)
+            XCTAssertEqual(dataset.tapCount, 96, name)
+            XCTAssertEqual(dataset.sampleRate, 48_000, accuracy: 1.0e-9, name)
+            XCTAssertEqual(dataset.provenance.sofaConvention, "SimpleFreeFieldHRIR", name)
+            // The fixture pattern: ((7m + 3r + n) mod 17 - 8) / 16 for the first 24 taps.
+            for m in 0..<5 {
+                for r in 0..<2 {
+                    let ir = Array(dataset.impulseResponse(measurement: m, receiver: r, emitter: 0))
+                    for n in 0..<24 {
+                        let expected = Float(((m * 7 + r * 3 + n) % 17) - 8) / 16
+                        XCTAssertEqual(ir[n], expected, "\(name) m\(m) r\(r) n\(n)")
+                    }
+                }
+            }
+            XCTAssertTrue(dataset.impulseResponses.allSatisfy(\.isFinite), name)
+
+            let asset = try SOFABinauralAssetAdapter().makeAsset(from: dataset, sourceURL: url)
+            XCTAssertEqual(asset.sampleRate, 48_000, accuracy: 1.0e-9, name)
+            XCTAssertEqual(asset.measurements.count, 5, name)
+            XCTAssertTrue(asset.measurements.allSatisfy {
+                $0.leftIR.allSatisfy(\.isFinite) && $0.rightIR.allSatisfy(\.isFinite)
+            }, name)
+            XCTAssertEqual(asset.importProvenance?.dataType, "FIR", name)
         }
-
-        let url = URL(fileURLWithPath: fixture)
-        let dataset = try NativeSOFAImporter().load(from: url)
-
-        XCTAssertEqual(dataset.measurementCount, 2)
-        XCTAssertEqual(dataset.receiverCount, 2)
-        XCTAssertEqual(dataset.emitterCount, 1)
-        XCTAssertEqual(dataset.tapCount, 8)
-        XCTAssertEqual(dataset.sampleRate, 48_000, accuracy: 1.0e-9)
-        XCTAssertEqual(
-            dataset.provenance.sofaConvention,
-            "SimpleFreeFieldHRIR"
-        )
-        XCTAssertEqual(dataset.provenance.sourceLicense, "CC0-1.0")
-
-        let asset = try SOFABinauralAssetAdapter().makeAsset(
-            from: dataset,
-            sourceURL: url
-        )
-        XCTAssertEqual(asset.measurements.count, 2)
-        XCTAssertEqual(
-            asset.measurements[0].azimuthDegrees,
-            -30,
-            accuracy: 0.01
-        )
-        XCTAssertEqual(
-            asset.measurements[1].azimuthDegrees,
-            30,
-            accuracy: 0.01
-        )
-        XCTAssertTrue(
-            asset.measurements.flatMap(\.leftIR).allSatisfy(\.isFinite)
-        )
-        XCTAssertEqual(asset.importProvenance?.dataType, "FIR")
     }
 
-    // PR117D: these three cases read actual generated NetCDF4/HDF5
-    // AES69 SOFA files through the product's native bridge and Swift adapter.
-    // The fixtures are generated only in CI, never redistributed.
-    func testPR117DReal384kHzSOFAIntegerDelayAndPersistence() throws {
-        let url = try pr117dFixture("integer384")
-        let dataset = try NativeSOFAImporter().load(from: url)
-        XCTAssertEqual(dataset.sampleRate, 384_000, accuracy: 0.000_001)
-        XCTAssertEqual(dataset.measurementCount, 2)
-        XCTAssertEqual(dataset.receiverCount, 2)
-        XCTAssertEqual(dataset.delaysSamples, [2, 5, 2, 5])
-        XCTAssertEqual(dataset.impulseResponse(
-            measurement: 0, receiver: 0, emitter: 0
-        ).first, 1.0)
-
-        let asset = try SOFABinauralAssetAdapter().makeAsset(
-            from: dataset, sourceURL: url
-        )
-        XCTAssertEqual(asset.sampleRate, 384_000, accuracy: 0.000_001)
-        XCTAssertEqual(asset.tapCount, 13)
-        XCTAssertEqual(asset.measurements.count, 2)
-        XCTAssertEqual(asset.measurements[0].azimuthDegrees,
-                       -30, accuracy: 0.01)
-        XCTAssertEqual(asset.measurements[1].azimuthDegrees,
-                       30, accuracy: 0.01)
-        XCTAssertEqual(asset.measurements[0].leftIR[2],
-                       1.0, accuracy: 1.0e-6)
-        XCTAssertEqual(asset.measurements[0].rightIR[5],
-                       0.5, accuracy: 1.0e-6)
-        XCTAssertEqual(asset.measurements[1].leftIR[2],
-                       0.25, accuracy: 1.0e-6)
-        XCTAssertEqual(asset.measurements[1].rightIR[5],
-                       0.75, accuracy: 1.0e-6)
-        XCTAssertEqual(asset.importProvenance?.dataType, "FIR")
-        XCTAssertEqual(asset.importProvenance?.sourceLicense, "CC0-1.0")
-        XCTAssertEqual(asset.importProvenance?.delayBakeCommonOffsetSamples,
-                       0)
-
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("pr117d-" + UUID().uuidString,
-                                    isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = BinauralProfileAssetStore(rootURL: root)
-        let reference = try store.importNormalizedDocument(from: url)
-        let restored = try store.load(id: reference.assetID)
-        XCTAssertEqual(restored.sampleRate, 384_000, accuracy: 1.0e-6)
-        XCTAssertEqual(restored.tapCount, asset.tapCount)
-        XCTAssertEqual(restored.measurements, asset.measurements)
-        XCTAssertEqual(restored.importProvenance?.dataType, "FIR")
-    }
-
-    func testPR117DRealSOFAFractionalDelayIsBakedWithoutDroppingEnergy() throws {
-        let url = try pr117dFixture("fractional48")
-        let dataset = try NativeSOFAImporter().load(from: url)
-        XCTAssertEqual(dataset.sampleRate, 48_000, accuracy: 1.0e-6)
-        XCTAssertEqual(Array(dataset.delaysSamples.prefix(2)), [0.5, 1.0])
-        let asset = try SOFABinauralAssetAdapter().makeAsset(
-            from: dataset, sourceURL: url
-        )
-        let left = asset.measurements[0].leftIR
-        let right = asset.measurements[0].rightIR
-        XCTAssertEqual(asset.sampleRate, 48_000, accuracy: 1.0e-6)
-        XCTAssertEqual(asset.importProvenance?.fractionalDelayKernelRadius,
-                       SOFABinauralAssetAdapter.fractionalDelayKernelRadius)
-        XCTAssertTrue(left.allSatisfy(\.isFinite))
-        XCTAssertTrue(right.allSatisfy(\.isFinite))
-        XCTAssertEqual(left.reduce(0, +), 1.0, accuracy: 0.003)
-        XCTAssertEqual(right.reduce(0, +), 0.5, accuracy: 0.000_001)
-    }
-
-    func testPR117DRealSOFANegativeDelayPreservesRelativeTiming() throws {
-        let url = try pr117dFixture("negative441")
-        let dataset = try NativeSOFAImporter().load(from: url)
-        XCTAssertEqual(dataset.sampleRate, 44_100, accuracy: 1.0e-6)
-        XCTAssertEqual(Array(dataset.delaysSamples.prefix(2)), [-1.0, 0.0])
-        let asset = try SOFABinauralAssetAdapter().makeAsset(
-            from: dataset, sourceURL: url
-        )
-        XCTAssertEqual(asset.sampleRate, 44_100, accuracy: 1.0e-6)
-        XCTAssertEqual(asset.tapCount, 9)
-        XCTAssertEqual(asset.importProvenance?.delayBakeCommonOffsetSamples,
-                       1.0)
-        XCTAssertEqual(asset.measurements[0].leftIR[0],
-                       1.0, accuracy: 1.0e-6)
-        XCTAssertEqual(asset.measurements[0].rightIR[1],
-                       0.5, accuracy: 1.0e-6)
-    }
-
-    func testPR117DRealSOFANonfiniteIRFailsClosed() throws {
-        let url = try pr117dFixture("nonfinite384")
+    func testTruncatedSOFAFileFailsClosed() throws {
+        let data = try Data(contentsOf: Self.coreSOFAFixture("simple_hrir_contig"))
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("e23-s9-truncated-\(UUID().uuidString).sofa")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try data.prefix(data.count / 2).write(to: url)
         XCTAssertThrowsError(try NativeSOFAImporter().load(from: url))
     }
 
-    private func pr117dFixture(_ name: String) throws -> URL {
-        guard let folder = ProcessInfo.processInfo.environment[
-            "PR117D_SOFA_FIXTURE_DIR"
-        ], !folder.isEmpty else {
-            throw XCTSkip("PR117D_SOFA_FIXTURE_DIR not configured")
-        }
-        let url = URL(fileURLWithPath: folder, isDirectory: true)
+    private static func coreSOFAFixture(_ name: String) -> URL {
+        URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("core/tests/fixtures/sofa")
             .appendingPathComponent(name).appendingPathExtension("sofa")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path),
-                      "Expected generated SOFA fixture: \(url.lastPathComponent)")
-        return url
     }
 
     private func makeDataset(
