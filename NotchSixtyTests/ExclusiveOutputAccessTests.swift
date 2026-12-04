@@ -341,7 +341,7 @@ final class ExclusiveOutputAccessTests: XCTestCase {
         try engine.start()
         engine.stop()
         engine.shutdownForTermination()
-        XCTAssertTrue(fake.muted, "still held at Quit: stays muted (G79)")
+        XCTAssertTrue(fake.muted, "still held at Quit: stays muted (G84)")
 
         let (engine2, monitor2, fake2) = try crossoverEngine(owner: otherPID)
         try engine2.start()

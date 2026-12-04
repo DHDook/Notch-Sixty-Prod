@@ -137,7 +137,7 @@ extension AudioIOEngine {
     }
 
     /// Quit: a last try at pending restores (a holder that let go while the engine was idle has no listener), then the
-    /// volume monitor stops. Records still pending (held, refused, absent) are lost with the session (G79).
+    /// volume monitor stops. Records still pending (held, refused, absent) are lost with the session (G84).
     func stopMasterVolumeForTermination() {
         restoreExclusiveHoldProtection()
         masterVolumeController.stopMonitoring()

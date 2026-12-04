@@ -17,7 +17,7 @@ import Foundation
 // also mutes it at the device (mute control, else volume scalar to zero) while it is held, best effort: Core Audio may
 // refuse while another process holds the device, and the message says so. The mute is restored when the other app lets
 // go (on any exit from the held state once the device is free); Stop, Quit or a force-quit while the other app still
-// holds it leave the device muted, which fails safe (E23 G79).
+// holds it leave the device muted, which fails safe (E23 G84).
 //
 // The engine names the state (`outputHeldByAnotherApp`), tears its transport down so it never fights for the device,
 // ignores rate changes while held, and rebuilds at the device's current rate once the device is free again.
@@ -83,7 +83,7 @@ enum ExclusiveOutputAccess {
         let uid: String
         /// Turn the device mute off again.
         let unmute: Bool
-        /// Put this device volume back (one level for every channel: a left/right balance is not kept, G80).
+        /// Put this device volume back (one level for every channel: a left/right balance is not kept, G85).
         let volume: Double?
 
         /// A new hold on a device whose earlier restore is still pending keeps the earlier (original) state.
