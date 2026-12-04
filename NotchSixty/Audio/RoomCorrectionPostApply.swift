@@ -63,6 +63,9 @@ struct RoomCorrectionPostApplyReport: Equatable, Codable, Sendable {
     var measuredExcessGroupDelaySeconds: Double
     var criteria: RoomCorrectionPostApplyCriteria
     var date: Date
+    /// E24 S13c (G10): the dropout warning of a check whose sweep dropped out in its automatic retake as well and was kept
+    /// (`MeasurementTakePolicy.warning`). Optional, so reports stored before it still decode.
+    var captureWarning: String? = nil
 
     var passed: Bool { outcome == .passed }
 }

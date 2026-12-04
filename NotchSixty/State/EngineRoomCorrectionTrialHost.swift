@@ -32,6 +32,12 @@ protocol TrialSweepPlaying: AnyObject {
     func playSweep(_ candidate: RoomCorrectionDeployCandidate) async throws -> [Float]
     /// Stops the generator and the capture. Safe to call when nothing plays.
     func stop()
+    /// E24 S13c (G10): the dropout warning the last `playSweep` result was kept with, or nil.
+    var keptWarning: String? { get }
+}
+
+extension TrialSweepPlaying {
+    var keptWarning: String? { nil }
 }
 
 final class EngineRoomCorrectionTrialHost: RoomCorrectionTrialHost, @unchecked Sendable {
@@ -48,6 +54,8 @@ final class EngineRoomCorrectionTrialHost: RoomCorrectionTrialHost, @unchecked S
     }
 
     func revertTrial() async { await MainActor.run { playback.stop() } }
+
+    func captureWarning() async -> String? { await MainActor.run { playback.keptWarning } }
 }
 
 /// The playback seam of the trial (E24 S11, Q4): tests inject a fake because the real engine cannot start without hardware.
@@ -160,6 +168,8 @@ final class EngineTrialSweepPlayer: TrialSweepPlaying {
     private let sleep: @MainActor (Double) async throws -> Void
     /// Takes started by the last `playSweep` (1, or 2 after a retake).
     private(set) var takesPlayed = 0
+    /// G10: the warning the last `playSweep` result was kept with (its retake dropped out too), or nil.
+    private(set) var keptWarning: String?
 
     init(
         engine: AudioIOEngine, microphone: RoomCorrectionCalibrationController, playback: TrialPlaybackControlling? = nil,
@@ -189,6 +199,7 @@ final class EngineTrialSweepPlayer: TrialSweepPlaying {
     func playSweep(_ candidate: RoomCorrectionDeployCandidate) async throws -> [Float] {
         try prepare()
         guard let input = microphone.selectedInputDevice else { throw RoomCorrectionTrialError.microphoneRequired }
+        keptWarning = nil
         defer { stop() }
         try await owner.acquire()
         let dropouts = microphone.dropoutWatcher
@@ -244,7 +255,10 @@ final class EngineTrialSweepPlayer: TrialSweepPlaying {
         case .keepWithWarning where overran:
             dropouts.clearNotice()
             throw RoomCorrectionTrialError.captureFailed("the capture buffer overran in the sweep and in its automatic retake.")
-        case .keep, .keepWithWarning:
+        case .keepWithWarning(let count):
+            keptWarning = MeasurementTakePolicy.warning(dropouts: count)
+            return capture.drain()
+        case .keep:
             return capture.drain()
         }
     }
