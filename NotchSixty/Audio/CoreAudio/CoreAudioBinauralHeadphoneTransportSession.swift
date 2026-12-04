@@ -461,8 +461,10 @@ final class CoreAudioBinauralHeadphoneTransportSession {
 
     /// E6 S9b: moves the running graph to `spec` (posted parameters, or a faded rebuild). The channel counts must
     /// match the running graph; a CPU-budget or core refusal throws and the running graph keeps rendering.
+    /// E23 S6b (G96): with `deferred`, a heavy topology change (new responses) is validated here and built off the caller
+    /// (`UnifiedGraphHost.applyOffCaller`, result `.building`); `deferred` then gets nil, or the error.
     @discardableResult
-    func republishGraph(_ spec: UnifiedGraphSpec) throws -> UnifiedGraphApplyResult {
+    func republishGraph(_ spec: UnifiedGraphSpec, deferred: (@Sendable (Error?) -> Void)? = nil) throws -> UnifiedGraphApplyResult {
         graphReferenceLock.lock()
         let host = bridge != nil ? unifiedGraphHost : nil
         graphReferenceLock.unlock()
@@ -483,7 +485,18 @@ final class CoreAudioBinauralHeadphoneTransportSession {
             for offset in 0..<3 { spec.stages[index].params[offset] = current.params[offset] }
         }
         do {
-            let result = try host.apply(spec)
+            let result: UnifiedGraphApplyResult
+            if let deferred {
+                result = try host.applyOffCaller(spec) { outcome in
+                    if case .failure(let error) = outcome {
+                        deferred(LiveNChannelTransportError.graphRepublishRefused(String(describing: error)))
+                    } else {
+                        deferred(nil)
+                    }
+                }
+            } else {
+                result = try host.apply(spec)
+            }
             // The rack stays bound across posts and rebuilds of the same graph; bind again only if the graph changed.
             // UnifiedGraphHost builds its graph once, so today this branch does not run; keep it only while that holds.
             if audioUnitRack != nil, let raw = host.rawGraph, rackBoundGraph != raw {

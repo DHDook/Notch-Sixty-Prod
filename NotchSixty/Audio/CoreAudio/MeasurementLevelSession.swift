@@ -176,11 +176,13 @@ final class MeasurementLevelSession {
         }
     }
 
-    /// Live level or lane change while playing: parameter posts, or a faded rebuild when the lanes change.
+    /// Live level or lane change while playing: parameter posts, or a faded rebuild when the lanes change. E23 S6b (G96):
+    /// through the production publish, so a refusal throws before anything changes; the generator and meter graph is far
+    /// below the off-caller weight, so it applies synchronously and the completion never runs.
     func update(_ settings: SignalGeneratorSettings, selection: SignalGeneratorLaneSelection) throws {
         guard isRunning, let host, let request else { return }
         let spec = try makeSpec(request, settings: settings, mask: try laneMask(for: selection, in: request), active: true)
-        do { _ = try host.apply(spec) } catch { throw MeasurementLevelSessionError.graphRejected("\(error)") }
+        do { _ = try host.applyOffCaller(spec) } catch { throw MeasurementLevelSessionError.graphRejected("\(error)") }
     }
 
     /// Ramps the generator to silence (100 ms), then stops the IOProc and releases the aggregate.

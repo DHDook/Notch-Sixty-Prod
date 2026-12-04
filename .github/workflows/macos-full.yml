@@ -203,6 +203,10 @@ jobs:
           clang++ -std=c++20 -O1 -g -fsanitize=thread -Icore/include core/tests/test_parallel.cpp "${LIB[@]}" -pthread \
             -o "$RUNNER_TEMP/tsan_parallel"
           N60_PARALLEL_TEST_LITE=1 TSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/tsan_parallel"
+          # E23 S6b (G97): n60_graph_prepare on worker threads while the graph renders and publish_prepared swaps it in.
+          clang++ -std=c++20 -O1 -g -fsanitize=thread -Icore/include core/tests/test_prepare.cpp "${LIB[@]}" -pthread \
+            -o "$RUNNER_TEMP/tsan_prepare"
+          TSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/tsan_prepare"
 
       # E21 S12 part 5 (G63): the stereo bridge's capture ring and output-gate seqlock under ThreadSanitizer. These ports live in
       # core/src/program, which CORE_SOURCES leaves out, so the three objects the test needs are built here.
@@ -291,7 +295,9 @@ jobs:
             PROGRAM+=("$obj")
           # program_layout is already in LIB (compiled above); listing it again defines every symbol twice at link time.
           done < <(sed -n '/^set(N60_CORE_SOURCES/,/)/p' core/sources.cmake | grep -o 'src/program/[A-Za-z0-9_]*\.cpp' | sed 's|^src/||; s|\.cpp$||' | grep -v '^program/program_layout$')
-          for t in test_alloc test_fpenv test_conv_rebuild test_protection_halfband; do
+          # E23 S6b (G64): test_idle runs the idle path with two worker threads (a lock-free wake); test_prepare builds on worker
+          # threads while the graph renders.
+          for t in test_alloc test_fpenv test_conv_rebuild test_protection_halfband test_idle test_prepare; do
             EXTRA=()
             [ "$t" = test_alloc ] && EXTRA=("${PROGRAM[@]}")
             $CXX -std=c++20 -O1 -g -Wall -Wextra -Werror $SAN -Icore/include -Icore/src core/tests/$t.cpp \

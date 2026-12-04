@@ -857,6 +857,15 @@ n60_status n60_graph_prepare(const n60_graph_desc *desc, n60_graph_prepared **ou
 n60_status n60_graph_publish_prepared(n60_graph *graph, n60_graph_prepared *prepared);
 void n60_graph_prepared_free(n60_graph_prepared *prepared);
 
+/* E23 S6b (G96; append-only, no ABI bump). Any thread, no graph needed, allocates nothing. Runs the checks
+ * n60_graph_prepare runs before it builds (ABI and struct size, rate, block size, channel counts, every stage check, the
+ * arena size limit) and returns the status prepare would return for them, without designing or allocating any stage.
+ * A host calls it before it commits an edit whose build it then runs on another thread, so a refused description fails
+ * on the caller. N60_STATUS_OK does not promise that the build succeeds: allocation failure (OUT_OF_MEMORY) and the
+ * delta-capture ring check (BAD_ARGUMENT for a DELTA_CAPTURE / DELTA_SUBTRACT pair whose ring cannot bridge the latency
+ * between them) are found only while building. */
+n60_status n60_graph_validate(const n60_graph_desc *desc);
+
 /* ABI v5 rebuild policy. fadeMs: crossfade length for later publishes, 0..500, default 20; 0 swaps
  * instantly (not click-free, and without the silent warm-up, so a new or changed FIR is heard partially built).
  * cpuBudgetPercent: 0 = off (default); otherwise a rebuild is refused,

@@ -8,6 +8,10 @@
 //   3. Each blocker keeps the graph rendering: active generator, authorised ANC injection. Every stage kind is audited
 //      (E23 S5d): the class table has no Unaudited entry for a real kind.
 //   4. NaN is not silence (SANITISE still counts it); the policy off never idles; process allocates nothing while idle.
+//   5. E23 S6b (G64): the R1 chain with two worker threads (lane-parallel FIR phases) idles and resumes as the
+//      single-threaded never-idle twin renders, within the resume bound; idle blocks wake no worker and are exact zeros;
+//      the workers ran phases before and after idle. The worker host is lock-free (the wake only bumps an atomic), so
+//      the case also runs under RealtimeSanitizer.
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -18,6 +22,8 @@
 #include <deque>
 #include <functional>
 #include <new>
+#include "platform/fpenv.hpp"
+#include <thread>
 #include <vector>
 
 #include "idle.hpp"
@@ -637,6 +643,103 @@ void incrementalAt(double rate) {
     gCase = "";
 }
 
+// ---- 5. two worker threads (G64) -------------------------------------------------------------------------------
+
+// Lock-free worker host: the wake (render thread) bumps an epoch; each worker yields until it changes, then joins the
+// callback's jobs. No mutex or condition variable, so the render thread stays nonblocking under RealtimeSanitizer.
+struct SpinWorkers {
+    n60_graph *g = nullptr;
+    std::atomic<uint64_t> epoch{0};
+    std::atomic<bool> quit{false};
+    std::vector<std::thread> threads;
+    static void wake(void *ctx, uint32_t) { static_cast<SpinWorkers *>(ctx)->epoch.fetch_add(1, std::memory_order_release); }
+    void start(n60_graph *graph, uint32_t workers) {
+        g = graph;
+        n60_graph_set_wake(g, &SpinWorkers::wake, this);
+        n60_graph_set_workers(g, workers);
+        for (uint32_t w = 1; w <= workers; ++w) {
+            threads.emplace_back([this, w] {
+                n60::ScopedFlushToZero ftz;  // host duty (graph.h): workers run with flush-to-zero, as the render thread does
+                uint64_t seen = 0;
+                while (!quit.load(std::memory_order_acquire)) {
+                    const uint64_t now = epoch.load(std::memory_order_acquire);
+                    if (now == seen) { std::this_thread::yield(); continue; }
+                    seen = now;
+                    n60_graph_worker_run(g, w);
+                }
+            });
+        }
+    }
+    void stop() {
+        n60_graph_set_workers(g, 0);
+        quit.store(true, std::memory_order_release);
+        for (auto &t : threads) t.join();
+        threads.clear();
+        n60_graph_set_wake(g, nullptr, nullptr);
+    }
+};
+
+n60_graph_parallel_stats parallelStats(n60_graph *g) {
+    n60_graph_parallel_stats s;
+    std::memset(&s, 0, sizeof s);
+    s.structSize = sizeof s;
+    n60_graph_read_parallel(g, &s);
+    return s;
+}
+
+void twoWorkersAt(double rate) {
+    gCase = "two workers";
+    Built ba, bb;
+    fullChain(ba, rate, 1024);
+    fullChain(bb, rate, 1024);
+    Rig a, b;
+    check(a.build(ba.finish(), true) && b.build(bb.finish(), false), "build", rate);
+    if (a.g == nullptr || b.g == nullptr) { gCase = ""; return; }
+    SpinWorkers host;
+    host.start(a.g, 2);
+    const uint32_t burstBlocks = static_cast<uint32_t>(0.3 * rate / kBlock) + 1;
+    n60_idle_status st = a.step(0.5f, true);
+    b.step(0.5f, true);
+    const uint32_t silenceBlocks = st.holdFrames / kBlock + static_cast<uint32_t>(1.0 * rate / kBlock) + 4;
+    const uint32_t resumeBlocks = burstBlocks;
+    const uint32_t total = burstBlocks + silenceBlocks + resumeBlocks + 20;
+    float worst = 0;
+    bool enteredIdle = false, zerosWhileIdle = true, wokeWhileIdle = false, resumed = false;
+    uint64_t phasesBeforeIdle = 0;
+    for (uint32_t k = 1; k < total; ++k) {
+        const bool loud = k < burstBlocks || (k >= burstBlocks + silenceBlocks && k < burstBlocks + silenceBlocks + resumeBlocks);
+        const n60_graph_parallel_stats before = parallelStats(a.g);
+        const n60_idle_status sa = a.step(loud ? 0.5f : 0.0f);
+        b.step(loud ? 0.5f : 0.0f);
+        const n60_graph_parallel_stats after = parallelStats(a.g);
+        for (uint32_t c = 0; c < a.lanes; ++c)
+            for (uint32_t i = 0; i < kBlock; ++i) worst = std::max(worst, std::fabs(a.out[c][i] - b.out[c][i]));
+        if (sa.idle != 0) {
+            if (!enteredIdle) phasesBeforeIdle = before.parallelPhases;
+            enteredIdle = true;
+            if (a.peak() != 0.0f) zerosWhileIdle = false;
+            // A block that stays idle (it was idle before and after) must not wake the workers.
+            if (after.wakes != before.wakes && st.idle != 0) wokeWhileIdle = true;
+        } else if (enteredIdle) {
+            resumed = true;
+        }
+        st = sa;
+    }
+    const n60_graph_parallel_stats end = parallelStats(a.g);
+    host.stop();
+    check(enteredIdle, "the two-worker graph entered idle", rate);
+    check(zerosWhileIdle, "idle blocks are exact zeros with workers", rate);
+    check(!wokeWhileIdle, "an idle block wakes no worker", rate);
+    check(resumed, "the two-worker graph resumed", rate);
+    check(phasesBeforeIdle > 0 && end.parallelPhases > phasesBeforeIdle, "parallel phases ran before and after idle", rate,
+          static_cast<double>(phasesBeforeIdle), static_cast<double>(end.parallelPhases));
+    check(worst <= kResume, "two workers match the single-threaded never-idle twin within the resume bound", rate, worst, kResume);
+    std::fprintf(stderr, "  two workers %.0f: phases %llu, on workers %llu, late joins %llu, worst diff %g\n", rate,
+                 static_cast<unsigned long long>(end.parallelPhases), static_cast<unsigned long long>(end.jobsOnWorkers),
+                 static_cast<unsigned long long>(end.lateJoins), worst);
+    gCase = "";
+}
+
 // ---- 4. NaN, allocation, status ---------------------------------------------------------------------------------
 
 void nanAndAllocAt(double rate) {
@@ -686,6 +789,7 @@ int main() {
         incrementalAt(rate);
         lastKindsAt(rate);
         loudnessHoldAt(rate);
+        twoWorkersAt(rate);
         if (rate == 44100 || rate == 384000) loudnessAt(rate);
         std::fprintf(stderr, "rate %.0f done\n", rate);
     }

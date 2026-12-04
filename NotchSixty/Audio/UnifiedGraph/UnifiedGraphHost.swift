@@ -16,6 +16,12 @@ enum UnifiedGraphApplyResult: Equatable {
     case posted(count: Int)
     /// New topology: published, so the core warms it up and fades from the old graph.
     case published
+    /// E23 S6b (G96): a build off the caller was not swapped in because a later edit (or a release) superseded it. The later
+    /// spec is the graph's, or is building.
+    case superseded
+    /// E23 S6b (G96): `applyOffCaller` validated the spec and is building its snapshot on a detached task; the completion
+    /// reports how it ended. The recorded `spec` changes only when the build swaps in.
+    case building
 }
 
 /// E23 S6 (G11): a graph snapshot built with `n60_graph_prepare` off the control thread, waiting for
@@ -48,6 +54,14 @@ final class UnifiedGraphPreparedPublish: @unchecked Sendable {
         let taken = raw
         raw = nil
         return taken
+    }
+
+    /// Takes back a snapshot that `n60_graph_publish_prepared` refused with QUEUE_FULL (the caller still owns it), so the
+    /// swap can be retried.
+    fileprivate func giveBack(_ snapshot: OpaquePointer) {
+        lock.lock(); defer { lock.unlock() }
+        precondition(raw == nil, "a prepared snapshot is handed back only after take")
+        raw = snapshot
     }
 
     deinit { n60_graph_prepared_free(raw) }
@@ -285,8 +299,10 @@ final class UnifiedGraphHost: @unchecked Sendable {
     @discardableResult
     func apply(_ newSpec: UnifiedGraphSpec, linearFade: Bool = false) throws -> UnifiedGraphApplyResult {
         lock.lock(); defer { lock.unlock() }
-        preparedGeneration &+= 1  // supersedes a build in flight (E23 S6)
         let result = try applyLocked(newSpec, linearFade: linearFade)
+        // Supersedes a build in flight (E23 S6). Only on success (E23 S6b): a refused edit leaves the graph as it was, so a
+        // build of the last accepted edit still swaps in.
+        preparedGeneration &+= 1
         retuneParallelRenderLocked()
         return result
     }
@@ -296,56 +312,184 @@ final class UnifiedGraphHost: @unchecked Sendable {
     /// Like `apply`, but a topology change builds its snapshot (stage design, FIR partitioning, arena layout: about 10 ms
     /// for eight distinct 262,144-tap filters on an M4, `core/bench` R16 publish_ms) on a detached task, so the calling
     /// actor is free while it builds. Parameter posts and unchanged specs return at once, as `apply` does. Latest wins: when
-    /// a later `apply`, `applyPostOnly` or `applyBuildingOffCaller` lands while this one builds, this one returns
-    /// `.unchanged` without publishing (the later spec is already the graph's, or is building). When the host's own state
-    /// (dither, shed flags, the input-over detector) changed while it built, the build is dropped and the spec is applied
-    /// synchronously instead. A later call that throws (for example `applyPostOnly` with `requiresRebuild`) also supersedes
-    /// the build, so `.unchanged` here means "not swapped by this call", not "already applied". The swap and any fallback
-    /// run on the cooperative pool under the host lock (the core's one-control-thread rule holds through the lock).
+    /// a later `apply`, `applyPostOnly`, `applyOffCaller` or `applyBuildingOffCaller` lands while this one builds, this one
+    /// returns `.superseded` without publishing (the later spec is already the graph's, or is building). When the host's own
+    /// state (dither, shed flags, the input-over detector) changed while it built, the build is dropped and the spec is
+    /// applied synchronously instead. A later call that throws does not supersede the build (E23 S6b). The swap and any
+    /// fallback run on the cooperative pool under the host lock (the core's one-control-thread rule holds through the lock).
     @discardableResult
     func applyBuildingOffCaller(_ newSpec: UnifiedGraphSpec, linearFade: Bool = false) async throws -> UnifiedGraphApplyResult {
         guard let plan = try planPreparedPublish(newSpec, linearFade: linearFade) else {
             return try apply(newSpec, linearFade: linearFade)
         }
         let prepared = try await Task.detached(priority: .userInitiated) { try UnifiedGraphPreparedPublish(plan) }.value
-        return try applyPrepared(prepared)
+        return try await Self.swapRetryingQueueFull(prepared, into: self)
     }
 
     /// Step 1, any thread: what a publish of `requested` would build, or nil when `apply` would post parameters or change
-    /// nothing (no build needed). Takes a new generation, which supersedes any build in flight.
+    /// nothing (no build needed). A spec the core would refuse throws here (`n60_graph_validate`, E23 S6b) and leaves any
+    /// build in flight alone; an accepted one takes a new generation, which supersedes any build in flight.
     func planPreparedPublish(_ requested: UnifiedGraphSpec, linearFade: Bool = false) throws -> UnifiedGraphPreparedPublish.Plan? {
         lock.lock(); defer { lock.unlock() }
         guard graph != nil else { throw UnifiedGraphError.invalidConfiguration("graph released") }
-        preparedGeneration &+= 1
         let adjusted = adjustedLocked(requested)
-        if adjusted == spec { return nil }
-        if adjusted.hasSameTopology(as: spec), !(linearFade && adjusted.changesPeqBandType(since: spec)) { return nil }
+        if adjusted == spec || (adjusted.hasSameTopology(as: spec) && !(linearFade && adjusted.changesPeqBandType(since: spec))) {
+            return nil  // the caller applies synchronously next, which supersedes a build in flight on success
+        }
+        let status = adjusted.withDescription { n60_graph_validate($0) }
+        guard status == N60_STATUS_OK else { throw UnifiedGraphError.coreStatus(status.rawValue) }
+        preparedGeneration &+= 1
         return UnifiedGraphPreparedPublish.Plan(requested: requested, adjusted: adjusted, linearFade: linearFade,
                                                 generation: preparedGeneration)
     }
 
     /// Step 3, control thread: swaps a prepared snapshot in, with the fade law of its plan. A build superseded by a later
-    /// plan or apply returns `.unchanged`; one whose host-adjusted spec no longer matches falls back to `apply`.
+    /// plan or apply returns `.superseded`; one whose host-adjusted spec no longer matches falls back to `apply`. A full
+    /// publish queue throws `coreStatus(QUEUE_FULL)` and keeps the plan current, with the snapshot back in `prepared`, so
+    /// the caller may collect and retry.
     @discardableResult
     func applyPrepared(_ prepared: UnifiedGraphPreparedPublish) throws -> UnifiedGraphApplyResult {
         lock.lock(); defer { lock.unlock() }
         guard let graph else { throw UnifiedGraphError.invalidConfiguration("graph released") }
-        guard prepared.plan.generation == preparedGeneration else { return .unchanged }
-        preparedGeneration &+= 1  // one swap per plan
+        guard prepared.plan.generation == preparedGeneration else { return .superseded }
         guard adjustedLocked(prepared.plan.requested) == prepared.plan.adjusted, let raw = prepared.take() else {
             let result = try applyLocked(prepared.plan.requested, linearFade: prepared.plan.linearFade)
+            preparedGeneration &+= 1  // one swap per plan
             retuneParallelRenderLocked()
             return result
         }
         setFadeLaw(linear: prepared.plan.linearFade)
         let status = n60_graph_publish_prepared(graph, raw)
+        if status == N60_STATUS_QUEUE_FULL {
+            prepared.giveBack(raw)  // still the caller's (graph.h); the generation stays, so a retry can swap it
+            throw UnifiedGraphError.coreStatus(status.rawValue)
+        }
+        preparedGeneration &+= 1  // one swap per plan
         guard status == N60_STATUS_OK else {
             n60_graph_prepared_free(raw)
             throw UnifiedGraphError.coreStatus(status.rawValue)
         }
+        // The live head pose (posted straight to the mailbox while this built) wins over the pose the spec was made with.
+        let livePose = binauralPoseLocked(spec)
         let result = didPublishLocked(prepared.plan.adjusted)
+        if let livePose { carryBinauralPoseLocked(livePose, graph: graph) }
         retuneParallelRenderLocked()
         return result
+    }
+
+    /// The BINAURAL stage's yaw, pitch and roll when it was built with head tracking (more than one orientation).
+    private func binauralPoseLocked(_ of: UnifiedGraphSpec) -> [Float]? {
+        guard let index = of.stages.firstIndex(where: { $0.stageId == N60_LSTAGE_BINAURAL }),
+              of.stages[index].params.count >= 5, of.stages[index].params[4] > 1 else { return nil }
+        return Array(of.stages[index].params[0..<3])
+    }
+
+    /// Posts `pose` to the just-published snapshot when the snapshot's own pose differs.
+    private func carryBinauralPoseLocked(_ pose: [Float], graph: OpaquePointer) {
+        guard let built = binauralPoseLocked(spec), built != pose,
+              let index = spec.stages.firstIndex(where: { $0.stageId == N60_LSTAGE_BINAURAL }) else { return }
+        let stageId = spec.stages[index].stageId
+        let records = pose.enumerated().map {
+            n60_param_record(stageId: stageId, paramIndex: UInt32($0.offset), value: $0.element, reserved: 0)
+        }
+        let status = records.withUnsafeBufferPointer { n60_graph_post_params(graph, $0.baseAddress, UInt32($0.count)) }
+        guard status == N60_STATUS_OK else { return }  // the next pose post moves it; until then the built pose holds
+        for (offset, value) in pose.enumerated() { spec.stages[index].params[offset] = value }
+    }
+
+    // MARK: Production publish off the caller (E23 S6b, G96)
+
+    /// Specs whose parameter floats (FIR taps, convolution and binaural responses) total at least this many build off the
+    /// caller in `applyOffCaller`; lighter ones apply synchronously, as `apply` does. Below 65,536 floats (a 32,768-tap
+    /// stereo room filter) the build is a fraction of a millisecond (R14/R15 publish_ms about 0.1 ms); eight
+    /// 262,144-tap filters take about 10 ms (R16).
+    static let defaultOffCallerBuildFloats = 65_536
+    private var offCallerBuildFloatsValue = UnifiedGraphHost.defaultOffCallerBuildFloats
+    /// Tests lower it to 0 to send every topology change through the detached build.
+    var offCallerBuildFloats: Int {
+        get { lock.lock(); defer { lock.unlock() }; return offCallerBuildFloatsValue }
+        set { lock.lock(); offCallerBuildFloatsValue = max(0, newValue); lock.unlock() }
+    }
+    private let deferredBuilds = NSCondition()
+    private var deferredBuildsInFlight = 0
+    /// Tests: when set, a deferred build waits on it after building and before its swap, so a test can land edits while
+    /// the build is in flight.
+    var deferredSwapGateForTesting: DispatchSemaphore? {
+        get { lock.lock(); defer { lock.unlock() }; return deferredSwapGate }
+        set { lock.lock(); deferredSwapGate = newValue; lock.unlock() }
+    }
+    private var deferredSwapGate: DispatchSemaphore?
+
+    /// The production publish (stereo, N-channel and binaural transports, the measurement session). Validates `newSpec`
+    /// against the core synchronously and throws on refusal, before the caller commits anything. A parameter post, an
+    /// unchanged spec, a light spec or one with a delta pair (whose ring check runs only in the build) applies at once, as
+    /// `apply` does. A heavy topology change returns `.building`: its snapshot builds on a detached task and swaps in
+    /// later; `completion` (any thread, never called synchronously) then gets `.published`, `.superseded` or the error.
+    /// Until then `spec` is the old graph's.
+    @discardableResult
+    func applyOffCaller(
+        _ newSpec: UnifiedGraphSpec, linearFade: Bool = false,
+        completion: (@Sendable (Result<UnifiedGraphApplyResult, Error>) -> Void)? = nil
+    ) throws -> UnifiedGraphApplyResult {
+        guard newSpec.parameterFloatCount >= offCallerBuildFloats, !newSpec.hasDeltaPair,
+              let plan = try planPreparedPublish(newSpec, linearFade: linearFade) else {
+            return try apply(newSpec, linearFade: linearFade)
+        }
+        deferredBuildStarted()
+        Task.detached(priority: .userInitiated) { [self] in
+            let outcome: Result<UnifiedGraphApplyResult, Error>
+            do {
+                let prepared = try UnifiedGraphPreparedPublish(plan)
+                holdAtTestingGate()
+                outcome = .success(try await Self.swapRetryingQueueFull(prepared, into: self))
+            } catch UnifiedGraphError.invalidConfiguration("graph released") {
+                outcome = .success(.superseded)  // the session tore the graph down while it built
+            } catch {
+                outcome = .failure(error)
+            }
+            completion?(outcome)
+            deferredBuildFinished()
+        }
+        return .building
+    }
+
+    private func deferredBuildStarted() {
+        deferredBuilds.lock(); deferredBuildsInFlight += 1; deferredBuilds.unlock()
+    }
+
+    private func deferredBuildFinished() {
+        deferredBuilds.lock(); defer { deferredBuilds.unlock() }
+        deferredBuildsInFlight -= 1
+        deferredBuilds.broadcast()
+    }
+
+    private func holdAtTestingGate() { deferredSwapGateForTesting?.wait() }
+
+    /// Tests: waits until every `applyOffCaller` build has swapped (or failed) and called its completion. False on timeout.
+    @discardableResult
+    func waitForDeferredBuilds(timeout: TimeInterval = 10) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        deferredBuilds.lock(); defer { deferredBuilds.unlock() }
+        while deferredBuildsInFlight > 0 {
+            if !deferredBuilds.wait(until: deadline) { return deferredBuildsInFlight == 0 }
+        }
+        return true
+    }
+
+    /// Swaps `prepared` in, collecting and retrying while the publish queue is full (the realtime side has not taken the
+    /// previous snapshot yet), for up to about 200 ms; then the QUEUE_FULL error is thrown.
+    private static func swapRetryingQueueFull(_ prepared: UnifiedGraphPreparedPublish, into host: UnifiedGraphHost) async throws
+        -> UnifiedGraphApplyResult {
+        var attempt = 0
+        while true {
+            do {
+                return try host.applyPrepared(prepared)
+            } catch UnifiedGraphError.coreStatus(N60_STATUS_QUEUE_FULL.rawValue) where attempt < 100 {
+                attempt += 1
+                host.collect()
+                try? await Task.sleep(nanoseconds: 2_000_000)
+            }
+        }
     }
 
     /// Bumped by every plan, apply and swap; a prepared build swaps only while it still holds the newest number.
@@ -358,15 +502,18 @@ final class UnifiedGraphHost: @unchecked Sendable {
     func applyPostOnly(_ newSpec: UnifiedGraphSpec) throws -> UnifiedGraphApplyResult {
         lock.lock(); defer { lock.unlock() }
         guard let graph else { throw UnifiedGraphError.invalidConfiguration("graph released") }
-        preparedGeneration &+= 1  // supersedes a build in flight (E23 S6)
         var wanted = withShedFlagsLocked(withDitherLocked(newSpec))
         if let index = inputOversIndexLocked(in: wanted) {
             wanted.stages[index].params = [inputOverDetect ? 1 : 0, inputOverGeneration]
         }
-        if wanted == spec { return .unchanged }
+        if wanted == spec {
+            preparedGeneration &+= 1  // supersedes a build in flight (E23 S6), only on success (S6b)
+            return .unchanged
+        }
         guard wanted.hasSameTopology(as: spec), !wanted.changesPeqBandType(since: spec) else { throw UnifiedGraphError.requiresRebuild }
         let records = wanted.changedParameters(since: spec)
         if records.isEmpty {
+            preparedGeneration &+= 1
             spec = wanted
             return .unchanged
         }
@@ -375,6 +522,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
             if status == N60_STATUS_UNSUPPORTED || status == N60_STATUS_QUEUE_FULL { throw UnifiedGraphError.requiresRebuild }
             throw UnifiedGraphError.coreStatus(status.rawValue)
         }
+        preparedGeneration &+= 1
         spec = wanted
         return .posted(count: records.count)
     }
@@ -1166,4 +1314,14 @@ struct UnifiedGraphDynamicsReading: Equatable, Sendable {
     let inputTruePeakLinear: Float
     let outputTruePeakLinear: Float
     let truePeakGuardActive: Bool
+}
+
+extension UnifiedGraphSpec {
+    /// E23 S6b: every stage's parameter floats added up, the rough cost of a build (FIR taps and responses dominate it).
+    var parameterFloatCount: Int { stages.reduce(0) { $0 + $1.params.count } }
+
+    /// E23 S6b: true when the spec has a delta capture or subtract stage, whose ring check runs only in the build.
+    var hasDeltaPair: Bool {
+        stages.contains { $0.kind == N60_STAGE_DELTA_CAPTURE.rawValue || $0.kind == N60_STAGE_DELTA_SUBTRACT.rawValue }
+    }
 }

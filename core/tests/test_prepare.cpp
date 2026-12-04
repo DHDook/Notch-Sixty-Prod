@@ -7,7 +7,11 @@
 //   4. Errors: an ABI mismatch or a bad stage fails prepare with NULL out; a prepared snapshot of another rate is refused
 //      with BAD_ARGUMENT and stays owned by the caller, which can free it; free(NULL) is a no-op.
 //   5. Several prepares run at once on different threads (no shared state).
+//   6. E23 S6b (G96): n60_graph_validate returns what prepare returns for a valid or refused description, allocating
+//      nothing, so a host can refuse an edit on the caller before it builds on another thread.
+#include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -16,6 +20,16 @@
 #include <vector>
 
 #include "n60/graph.h"
+
+// Counts allocations while `counting` is set (validate must allocate nothing).
+static std::atomic<bool> counting{false};
+static std::atomic<long> allocations{0};
+void *operator new(std::size_t n) { if (counting.load()) allocations.fetch_add(1); return std::malloc(n ? n : 1); }
+void *operator new[](std::size_t n) { if (counting.load()) allocations.fetch_add(1); return std::malloc(n ? n : 1); }
+void operator delete(void *p) noexcept { std::free(p); }
+void operator delete[](void *p) noexcept { std::free(p); }
+void operator delete(void *p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void *p, std::size_t) noexcept { std::free(p); }
 
 namespace {
 int failures = 0;
@@ -223,6 +237,52 @@ void runRate(double rate) {
     n60_graph_prepared_free(nullptr);
     check(n60_graph_publish_prepared(rig.g, nullptr) == N60_STATUS_BAD_ARGUMENT, "NULL prepared", rate);
     check(n60_graph_prepare(nullptr, &q) == N60_STATUS_BAD_ARGUMENT && q == nullptr, "NULL desc", rate);
+
+    // 6. validate agrees with prepare and allocates nothing.
+    Built v1, v2;
+    const n60_graph_desc *longDesc = chain(v1, rate, 1);
+    const n60_graph_desc *shortDesc = chain(v2, rate, 0);
+    const n60_graph_desc *badDesc = badStage.finish();
+    allocations.store(0);
+    counting.store(true);
+    const n60_status validLong = n60_graph_validate(longDesc);
+    const n60_status validShort = n60_graph_validate(shortDesc);
+    const n60_status refusedAbi = n60_graph_validate(&wrongAbi);
+    const n60_status refusedStage = n60_graph_validate(badDesc);
+    counting.store(false);
+    check(allocations.load() == 0, "validate allocates nothing", rate);
+    check(validLong == N60_STATUS_OK && validShort == N60_STATUS_OK, "validate accepts what prepare builds", rate);
+    check(refusedAbi == N60_STATUS_ABI_MISMATCH, "validate refuses an ABI mismatch as prepare does", rate);
+    q = nullptr;
+    const n60_status preparedStage = n60_graph_prepare(badStage.finish(), &q);
+    check(refusedStage != N60_STATUS_OK && refusedStage == preparedStage, "validate refuses a bad stage with prepare's status", rate);
+    n60_graph_prepared_free(q);
+    check(n60_graph_validate(nullptr) == N60_STATUS_BAD_ARGUMENT, "validate NULL desc", rate);
+    Built wrongRate;
+    n60_graph_desc slow = *chain(wrongRate, rate, 0);
+    slow.sampleRate = 1000;
+    q = nullptr;
+    check(n60_graph_validate(&slow) == n60_graph_prepare(&slow, &q) && q == nullptr, "validate refuses an out-of-range rate", rate);
+    // The arena limit (the check the S6b refactor moved into layoutArena): 80 maximum-length delays need more than 2 GiB.
+    Built huge;
+    huge.begin(rate);
+    huge.add(N60_STAGE_SANITISE, 1, {});
+    for (uint32_t k = 0; k < 80; ++k) {
+        huge.add(N60_STAGE_DELAY, 100 + k, {0});
+        huge.stages.back().capacityFrames = N60_GRAPH_MAX_DELAY_FRAMES;
+    }
+    huge.add(N60_STAGE_FINAL_METER, 30, {});
+    const n60_graph_desc *hugeDesc = huge.finish();
+    allocations.store(0);
+    counting.store(true);
+    const n60_status hugeValid = n60_graph_validate(hugeDesc);
+    counting.store(false);
+    check(allocations.load() == 0, "validate allocates nothing over the arena limit", rate);
+    q = nullptr;
+    const n60_status hugePrepared = n60_graph_prepare(hugeDesc, &q);
+    check(hugeValid == N60_STATUS_OUT_OF_MEMORY && hugePrepared == N60_STATUS_OUT_OF_MEMORY && q == nullptr,
+          "validate and prepare refuse a graph over the arena limit", rate);
+    n60_graph_prepared_free(q);
 }
 
 void concurrentPrepares() {

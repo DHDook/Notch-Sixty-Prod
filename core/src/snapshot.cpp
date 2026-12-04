@@ -585,17 +585,20 @@ n60_status validateDesc(const n60_graph_desc &d) {
     return N60_STATUS_OK;
 }
 
-n60_status buildSnapshot(const n60_graph_desc &d, uint32_t epoch, SnapHeader **out) {
-    *out = nullptr;
-    const n60_status valid = validateDesc(d);
-    if (valid != N60_STATUS_OK) return valid;
+namespace {
+// Arena layout of one description (pass 1 of buildSnapshot): offsets only, nothing allocated.
+struct StagePlan { size_t params, state, coef, shared, end, shed; };
+struct ArenaPlan {
+    size_t tableOff = 0, shedScratchOff = 0, total = 0;
+    StagePlan stage[N60_GRAPH_MAX_STAGES];
+};
 
-    // Pass 1: lay out the arena.
+// Lays out the arena of a validated description. OUT_OF_MEMORY when it would exceed kMaxArenaBytes.
+n60_status layoutArena(const n60_graph_desc &d, ArenaPlan &a) {
     size_t off = alignUp(sizeof(SnapHeader));
-    const size_t tableOff = off;
+    a.tableOff = off;
     off += alignUp(sizeof(StageRec) * d.stageCount);
-    struct Plan { size_t params, state, coef, shared, end, shed; };
-    Plan plan[N60_GRAPH_MAX_STAGES];
+    StagePlan *plan = a.stage;
     for (uint32_t i = 0; i < d.stageCount; ++i) {
         n60_stage_desc s = d.stages[i];
         s.kind = canonKind(s.kind);
@@ -620,9 +623,34 @@ n60_status buildSnapshot(const n60_graph_desc &d, uint32_t epoch, SnapHeader **o
         shedScratch = std::max(shedScratch, shedScratchBytes(d.stages[i], d.outputChannels, d.maxBlockFrames));
         if (off > kMaxArenaBytes) return N60_STATUS_OUT_OF_MEMORY;
     }
-    const size_t shedScratchOff = shedScratch != 0 ? off : 0;
+    a.shedScratchOff = shedScratch != 0 ? off : 0;
     off += shedScratch;
     if (off > kMaxArenaBytes) return N60_STATUS_OUT_OF_MEMORY;
+    a.total = off;
+    return N60_STATUS_OK;
+}
+}  // namespace
+
+n60_status checkDesc(const n60_graph_desc &d) {
+    const n60_status valid = validateDesc(d);
+    if (valid != N60_STATUS_OK) return valid;
+    ArenaPlan a;  // about 12 KB of stack, as buildSnapshot's own plan
+    return layoutArena(d, a);
+}
+
+n60_status buildSnapshot(const n60_graph_desc &d, uint32_t epoch, SnapHeader **out) {
+    *out = nullptr;
+    const n60_status valid = validateDesc(d);
+    if (valid != N60_STATUS_OK) return valid;
+
+    // Pass 1: lay out the arena.
+    ArenaPlan arena;
+    const n60_status laid = layoutArena(d, arena);
+    if (laid != N60_STATUS_OK) return laid;
+    const StagePlan *plan = arena.stage;
+    const size_t tableOff = arena.tableOff;
+    const size_t shedScratchOff = arena.shedScratchOff;
+    const size_t off = arena.total;
 
     // One allocation, aligned to 64 bytes by hand (no aligned-new on the build path).
     uint8_t *raw = new (std::nothrow) uint8_t[off + 64];

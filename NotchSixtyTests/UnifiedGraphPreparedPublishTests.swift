@@ -99,7 +99,7 @@ final class UnifiedGraphPreparedPublishTests: XCTestCase {
             // A synchronous apply lands while the build runs: the build must not undo it.
             let later = spec(rate, gain: 0.3, firTaps: 1024, firSeed: 3)
             XCTAssertEqual(try host.apply(later), .published)
-            XCTAssertEqual(try host.applyPrepared(built), .unchanged)
+            XCTAssertEqual(try host.applyPrepared(built), .superseded)
             XCTAssertEqual(host.spec, later)
 
             // Two plans: only the newer swaps, and only once.
@@ -108,10 +108,10 @@ final class UnifiedGraphPreparedPublishTests: XCTestCase {
             let second = try XCTUnwrap(try host.planPreparedPublish(secondSpec))
             let builtFirst = try UnifiedGraphPreparedPublish(first)
             let builtSecond = try UnifiedGraphPreparedPublish(second)
-            XCTAssertEqual(try host.applyPrepared(builtFirst), .unchanged)
+            XCTAssertEqual(try host.applyPrepared(builtFirst), .superseded)
             XCTAssertEqual(try host.applyPrepared(builtSecond), .published)
             XCTAssertEqual(host.spec, secondSpec)
-            XCTAssertEqual(try host.applyPrepared(builtSecond), .unchanged, "a plan swaps once")
+            XCTAssertEqual(try host.applyPrepared(builtSecond), .superseded, "a plan swaps once")
             host.release()
         }
     }
