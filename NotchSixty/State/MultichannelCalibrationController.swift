@@ -7,7 +7,8 @@ protocol MultichannelCalibrationTransporting: AnyObject {
     func snapshot() -> N60TargetedRoomMeasurementBridgeSnapshot?
     func finishAndMaterialize() throws -> MultichannelCalibrationCapture
     func cancel()
-    /// E24 S13: the device the measurement IOProc runs on once started, for the dropout watch; nil when unknown.
+    /// E24 S13: the device the measurement IOProc runs on, for the dropout watch; nil when unknown. E24 S13b (G7): known
+    /// once the transport is built, because the watch begins before `start()`.
     var ioDeviceID: AudioObjectID? { get }
 }
 
@@ -719,11 +720,13 @@ final class MultichannelCalibrationController: ObservableObject {
         latestPrediction = nil
         intelligentTargetReport = nil
         do {
-            try transport.start()
+            // E24 S13b (G7): the watch begins before the IOProc starts, so start-up dropouts count.
             activeWatch = microphone.dropoutWatcher.begin(ioDevice: transport.ioDeviceID)
+            try transport.start()
             state = .measuring
             lastErrorDescription = nil
         } catch {
+            activeWatch = nil
             transport.cancel()
             activeTransport = nil
             activeProgram = nil
@@ -824,9 +827,11 @@ final class MultichannelCalibrationController: ObservableObject {
             let next = try retakeTransport()
             activeTransport = next
             takeAttempt += 1
-            try next.start()
+            // E24 S13b (G7): the watch begins before the IOProc starts, so start-up dropouts count.
             activeWatch = microphone.dropoutWatcher.begin(ioDevice: next.ioDeviceID)
+            try next.start()
         } catch {
+            activeWatch = nil
             activeTransport?.cancel()
             activeTransport = nil
             activeProgram = nil

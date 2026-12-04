@@ -113,8 +113,38 @@ final class TrialPlaybackOwner {
     }
 }
 
+/// The microphone side of one trial take (E24 S13b): `MicrophoneRingCapture` in production, a fake in tests.
+@MainActor
+protocol TrialMicrophoneCapturing: AnyObject {
+    var overrunFrames: UInt64 { get }
+    func start() throws
+    func drain() -> [Float]
+    func stop()
+}
+
+extension MicrophoneRingCapture: TrialMicrophoneCapturing {}
+
+/// Builds the microphone capture of one take: input device, input channel, sample rate.
+typealias TrialMicrophoneCaptureFactory = @MainActor (AudioInputDevice, Int, Double) throws -> any TrialMicrophoneCapturing
+
+/// The generator side of the trial: the same call `AudioIOEngine.setLiveGenerator` makes, and whether one plays.
+@MainActor
+protocol TrialSweepGeneratorHost: SystemSetupGeneratorHost {
+    var trialGeneratorActive: Bool { get }
+}
+
+extension AudioIOEngine: TrialSweepGeneratorHost {
+    var trialGeneratorActive: Bool { liveGenerator != nil }
+}
+
 /// The production sweep player: the generator joins the live graph (other audio muted for the sweep) and a microphone-only
 /// IOProc fills a monitor ring that is drained after the sweep.
+///
+/// E24 S13b (G4): each take is watched for dropouts like every other measurement sweep (owner, 3 Dec 2026): the live graph's
+/// late blocks (the sweep plays through it) plus Core Audio overload notices on the microphone's device, through the
+/// session's `MeasurementDropoutWatcher` (`microphone.dropoutWatcher`). A take with dropouts is retaken once; a retake with
+/// dropouts too is kept and the Verify step shows the warning. A microphone ring that overran lost samples: it counts as a
+/// dropout, and a retake that overran too cannot be kept, so the check fails as before.
 @MainActor
 final class EngineTrialSweepPlayer: TrialSweepPlaying {
     /// Silence before the sweep and after its end plus the filter's latency.
@@ -123,13 +153,30 @@ final class EngineTrialSweepPlayer: TrialSweepPlaying {
 
     private let engine: AudioIOEngine
     private let microphone: RoomCorrectionCalibrationController
-    private var capture: MicrophoneRingCapture?
+    private var capture: (any TrialMicrophoneCapturing)?
     private let owner: TrialPlaybackOwner
+    private let generator: TrialSweepGeneratorHost
+    private let makeCapture: TrialMicrophoneCaptureFactory
+    private let sleep: @MainActor (Double) async throws -> Void
+    /// Takes started by the last `playSweep` (1, or 2 after a retake).
+    private(set) var takesPlayed = 0
 
-    init(engine: AudioIOEngine, microphone: RoomCorrectionCalibrationController, playback: TrialPlaybackControlling? = nil) {
+    init(
+        engine: AudioIOEngine, microphone: RoomCorrectionCalibrationController, playback: TrialPlaybackControlling? = nil,
+        generator: TrialSweepGeneratorHost? = nil,
+        makeCapture: @escaping TrialMicrophoneCaptureFactory = { device, channel, rate in
+            try MicrophoneRingCapture(device: device, channel: channel, sampleRate: rate)
+        },
+        sleep: @escaping @MainActor (Double) async throws -> Void = { seconds in
+            try await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+        }
+    ) {
         self.engine = engine
         self.microphone = microphone
         owner = TrialPlaybackOwner(control: playback ?? EngineTrialPlaybackControl(engine: engine))
+        self.generator = generator ?? engine
+        self.makeCapture = makeCapture
+        self.sleep = sleep
     }
 
     func prepare() throws {
@@ -144,33 +191,69 @@ final class EngineTrialSweepPlayer: TrialSweepPlaying {
         guard let input = microphone.selectedInputDevice else { throw RoomCorrectionTrialError.microphoneRequired }
         defer { stop() }
         try await owner.acquire()
+        let dropouts = microphone.dropoutWatcher
+        dropouts.clearNotice()
+        takesPlayed = 0
+        var attempt = 0
+        do {
+            while true {
+                if let samples = try await playTake(candidate, input: input, attempt: attempt, dropouts: dropouts) {
+                    return samples
+                }
+                attempt += 1
+            }
+        } catch {
+            // A check that failed, was cancelled or timed out shows its own result, not "measuring it again".
+            dropouts.clearNotice()
+            throw error
+        }
+    }
+
+    /// One take; nil when it is to be retaken. Keep or retake is decided before the ring is drained, so a discarded take is
+    /// never read in (as G8 for the shared capture).
+    private func playTake(
+        _ candidate: RoomCorrectionDeployCandidate, input: AudioInputDevice, attempt: Int, dropouts: MeasurementDropoutWatcher
+    ) async throws -> [Float]? {
         var settings = SignalGeneratorSettings()
         settings.kind = .sweep
         settings.lowHz = candidate.sweepStartHz
         settings.highHz = min(candidate.sweepEndHz, 0.45 * candidate.sampleRate)
         settings.periodFrames = candidate.sweepFrames
         settings.muteOtherAudio = true
-        let capture = try MicrophoneRingCapture(
-            device: input, channel: microphone.selectedInputChannelIndex, sampleRate: candidate.sampleRate)
+        let capture = try makeCapture(input, microphone.selectedInputChannelIndex, candidate.sampleRate)
         self.capture = capture
+        takesPlayed += 1
+        // G7: the baseline and the overload listener start before the microphone IOProc does.
+        let watch = dropouts.begin(ioDevice: input.deviceID)
+        defer { _ = dropouts.finish(watch) }  // a read take reads 0 here; an error path removes the listener
         try capture.start()
-        try await Task.sleep(nanoseconds: UInt64(Self.leadSeconds * 1e9))
-        do { try engine.setLiveGenerator(settings, selection: .lane(candidate.measuredLane)) } catch {
+        try await sleep(Self.leadSeconds)
+        do { try generator.setLiveGenerator(settings, selection: .lane(candidate.measuredLane)) } catch {
             throw RoomCorrectionTrialError.captureFailed("the sweep could not join the live graph (\(error.localizedDescription)).")
         }
         let seconds = Double(candidate.sweepFrames + Int(candidate.lanePlan.declaredLatencyFrames)) / candidate.sampleRate
-        try await Task.sleep(nanoseconds: UInt64((seconds + Self.tailSeconds) * 1e9))
-        _ = try? engine.setLiveGenerator(nil, selection: .allProgram(includeLFE: false))
-        let samples = capture.drain()
-        guard capture.overrunFrames == 0 else { throw RoomCorrectionTrialError.captureFailed("the capture buffer overran.") }
-        return samples
+        try await sleep(seconds + Self.tailSeconds)
+        _ = try? generator.setLiveGenerator(nil, selection: .allProgram(includeLFE: false))
+        let overran = capture.overrunFrames > 0
+        let counted = dropouts.finish(watch) &+ (overran ? 1 : 0)
+        switch dropouts.decide(attempt: attempt, dropouts: counted) {
+        case .retake:
+            capture.stop()
+            self.capture = nil
+            return nil
+        case .keepWithWarning where overran:
+            dropouts.clearNotice()
+            throw RoomCorrectionTrialError.captureFailed("the capture buffer overran in the sweep and in its automatic retake.")
+        case .keep, .keepWithWarning:
+            return capture.drain()
+        }
     }
 
     func stop() {
         capture?.stop()
         capture = nil
-        if engine.liveGenerator != nil {
-            _ = try? engine.setLiveGenerator(nil, selection: .allProgram(includeLFE: false))
+        if generator.trialGeneratorActive {
+            _ = try? generator.setLiveGenerator(nil, selection: .allProgram(includeLFE: false))
         }
         owner.release()
     }
@@ -207,7 +290,12 @@ final class MicrophoneRingCapture {
         var status = AudioDeviceCreateIOProcID(device.deviceID, N60MeasurementMonitorIOProc, UnsafeMutableRawPointer(context), &ioProc)
         guard status == noErr, ioProc != nil else { throw RoomCorrectionTrialError.captureFailed("OSStatus \(status).") }
         status = AudioDeviceStart(device.deviceID, ioProc)
-        guard status == noErr else { throw RoomCorrectionTrialError.captureFailed("OSStatus \(status).") }
+        guard status == noErr else {
+            // A failed start does not leave its IOProc ID behind (stop() only tears down a running capture).
+            if let created = ioProc { AudioDeviceDestroyIOProcID(device.deviceID, created) }
+            ioProc = nil
+            throw RoomCorrectionTrialError.captureFailed("OSStatus \(status).")
+        }
         running = true
     }
 

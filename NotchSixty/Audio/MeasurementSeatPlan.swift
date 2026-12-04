@@ -166,32 +166,32 @@ enum MultiMicMeasurementRunner {
         await dropouts.clearNotice()
         var attempt = 0
         while true {
-            let (capture, counted) = try await captureMaterialized(
-                plan: plan, timeoutSeconds: timeoutSeconds, pollSeconds: pollSeconds, dropouts: dropouts,
-                makeTransport: makeTransport)
-            switch await dropouts.decide(attempt: attempt, dropouts: counted) {
-            case .keep: return (capture, 0)
-            case .keepWithWarning(let count): return (capture, count)
-            case .retake: attempt += 1
+            if let kept = try await captureOnce(
+                plan: plan, attempt: attempt, timeoutSeconds: timeoutSeconds, pollSeconds: pollSeconds, dropouts: dropouts,
+                makeTransport: makeTransport) {
+                return kept
             }
+            attempt += 1
         }
     }
 
-    private static func captureMaterialized(
+    /// One take of a pass; nil when it is to be retaken. E24 S13b (G8): keep or retake is decided before the capture is read
+    /// in, so a discarded take is cancelled (which also restores any device rate it changed) and never materialized. (G7) The
+    /// dropout watch begins before the IOProc starts: the transport knows its device once it is built.
+    private static func captureOnce(
         plan: MeasurementSeatPlan,
+        attempt: Int,
         timeoutSeconds: Double,
         pollSeconds: Double,
         dropouts: MeasurementDropoutWatcher,
         makeTransport: MultiMicTransportFactory
-    ) async throws -> (MultichannelCalibrationCapture, UInt64) {
+    ) async throws -> (capture: MultichannelCalibrationCapture, keptDropouts: UInt64)? {
         guard let primary = plan.primary else { throw MultiMicRunError.emptyPlan }
         let transport = try makeTransport(primary, plan.additional)
-        var watch: MeasurementTakeWatch?
+        let ioDevice = transport.ioDeviceID
+        let watch = await dropouts.begin(ioDevice: ioDevice)
         do {
             try transport.start()
-            let ioDevice = transport.ioDeviceID
-            let started = await dropouts.begin(ioDevice: ioDevice)
-            watch = started
             let deadline = Date().addingTimeInterval(timeoutSeconds)
             while true {
                 try Task.checkCancellation()
@@ -200,11 +200,20 @@ enum MultiMicMeasurementRunner {
                 if Date() > deadline { throw MultiMicRunError.timedOut }
                 try await Task.sleep(nanoseconds: UInt64(pollSeconds * 1e9))
             }
-            let counted = await dropouts.finish(started)
-            return (try transport.finishAndMaterialize(), counted)
+            let counted = await dropouts.finish(watch)
+            switch await dropouts.decide(attempt: attempt, dropouts: counted) {
+            case .retake:
+                transport.cancel()
+                return nil
+            case .keep:
+                return (try transport.finishAndMaterialize(), 0)
+            case .keepWithWarning(let count):
+                return (try transport.finishAndMaterialize(), count)
+            }
         } catch {
-            // Remove the overload listener on the main actor before the transport tears its device down.
-            if let watch { _ = await dropouts.finish(watch) }
+            // Remove the overload listener on the main actor before the transport tears its device down (a second
+            // finish of a read take does nothing).
+            _ = await dropouts.finish(watch)
             transport.cancel()
             throw error
         }
