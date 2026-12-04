@@ -1283,6 +1283,7 @@ final class CoreAudioTransportSession {
                     throw UnifiedGraphError.unsupportedConfiguration("Quiet Zone feed")
                 }
                 unifiedGraphHost = created
+                created.enableIdleRender()  // E23 S5b: the live stereo transport opts in (flag and ANC feed still decide)
                 OutputDitherFollower.attach(to: created, device: selectedOutput, laneCount: Int(created.outputChannels))
             }
             guard let host = unifiedGraphHost, let raw = host.rawGraph else { return refuse(.attachFailed) }

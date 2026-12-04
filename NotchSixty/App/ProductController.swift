@@ -199,6 +199,7 @@ final class ProductController: ObservableObject {
         UnifiedGraphFIRScheme.refresh()
         UnifiedGraphOutputProtection.refresh()
         ParallelRenderPolicy.refresh()
+        IdleRenderPolicy.refresh()
         UnifiedGraphLiveHeadphoneTuning.refresh()
         activeQuietZone.subAwareAncEnabled = FeatureFlags().isEnabled(.subAwareAnc)
         if activeQuietZone.subAwareAncEnabled {
@@ -351,6 +352,7 @@ final class ProductController: ObservableObject {
         UnifiedGraphFIRScheme.refresh()
         UnifiedGraphOutputProtection.refresh()
         ParallelRenderPolicy.refresh()
+        IdleRenderPolicy.refresh()
         UnifiedGraphLiveHeadphoneTuning.refresh()
         activeQuietZone.subAwareAncEnabled = FeatureFlags().isEnabled(.subAwareAnc)
         if activeQuietZone.subAwareAncEnabled {

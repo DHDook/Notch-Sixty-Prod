@@ -79,9 +79,58 @@ final class UnifiedGraphHost: @unchecked Sendable {
     /// holds a strong reference to it while it works.
     var retainedResource: AnyObject? {
         get { lock.lock(); defer { lock.unlock() }; return retained }
-        set { lock.lock(); defer { lock.unlock() }; retained = newValue }
+        set { lock.lock(); defer { lock.unlock() }; retained = newValue; refreshIdlePolicyLocked() }
     }
     private var retained: AnyObject?
+
+    // MARK: Idle render policy (E23 S5b)
+
+    private var idleOptedIn = false
+    private var idleHeldOff = false
+
+    /// A live transport (stereo, N-channel or binaural) opts its host in to the idle render path. Control thread, before IO
+    /// starts. Measurement, export and offline hosts never call it. The switch still needs the `e23.idle-render` flag.
+    func enableIdleRender() {
+        lock.lock(); defer { lock.unlock() }
+        idleOptedIn = true
+        refreshIdlePolicyLocked()
+    }
+
+    /// Holds the idle switch off (or releases it) while something outside the graph needs every block, for example a
+    /// measurement session capturing through the live path. Control thread.
+    func setIdleHeldOff(_ held: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        idleHeldOff = held
+        refreshIdlePolicyLocked()
+    }
+
+    /// Posts the switch again from the current flag value (a flag change, or a test).
+    func refreshIdlePolicy() {
+        lock.lock(); defer { lock.unlock() }
+        refreshIdlePolicyLocked()
+    }
+
+    /// The value last posted to the core: flag on, opted in, no ANC lane feed bound, not held off.
+    var idlePolicyOn: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return IdleRenderPolicy.policy(flag: IdleRenderPolicy.isEnabled, optedIn: idleOptedIn, ancFeedBound: retained != nil, heldOff: idleHeldOff)
+    }
+
+    /// The core's idle counters (control thread, any time). Nil when the graph is released.
+    func idleStatus() -> n60_idle_status? {
+        lock.lock(); defer { lock.unlock() }
+        guard let graph else { return nil }
+        var status = n60_idle_status()
+        status.structSize = UInt32(MemoryLayout<n60_idle_status>.size)
+        guard n60_graph_get_idle_status(graph, &status) == N60_STATUS_OK else { return nil }
+        return status
+    }
+
+    private func refreshIdlePolicyLocked() {
+        guard let graph else { return }
+        let on = IdleRenderPolicy.policy(flag: IdleRenderPolicy.isEnabled, optedIn: idleOptedIn, ancFeedBound: retained != nil, heldOff: idleHeldOff)
+        n60_graph_set_idle_policy(graph, on ? 1 : 0)
+    }
 
     /// E26 S7b2: sum of the trip counts of the guard stages, read from the newest published snapshot. Control thread.
     func guardTripCount(stageIds: [UInt32]) -> UInt64 {
