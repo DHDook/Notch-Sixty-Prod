@@ -420,6 +420,11 @@ add_executable(n60core_input_overs_test tests/test_input_overs.cpp)
 target_link_libraries(n60core_input_overs_test PRIVATE n60core)
 add_test(NAME n60core_input_overs COMMAND n60core_input_overs_test)
 
+# E23 S6: n60_graph_prepare / n60_graph_publish_prepared (G11; append-only, no ABI bump).
+add_executable(n60core_prepare_test tests/test_prepare.cpp)
+target_link_libraries(n60core_prepare_test PRIVATE n60core)
+add_test(NAME n60core_prepare COMMAND n60core_prepare_test)
+
 # E23 S5a: idle render path (ABI v53).
 add_executable(n60core_idle_test tests/test_idle.cpp)
 target_link_libraries(n60core_idle_test PRIVATE n60core)

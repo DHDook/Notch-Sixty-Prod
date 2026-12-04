@@ -51,6 +51,9 @@ struct DashboardInputs: Equatable {
     /// E12 S24: why processing was not resumed at launch; nil when nothing needs saying.
     var resumeNote: String?
 
+    /// E23 S7c (E12 G69): what the overload step-down paused and why (`OverloadStepDownStatus.notice`); nil when nothing is.
+    var overloadNotice: String?
+
     var path: DashboardPath = .stereoSpeakers
     /// Speaker count and way count when speaker routing is on; nil otherwise.
     var routing: DashboardRouting?
@@ -117,6 +120,8 @@ enum DashboardAttentionKind: String, Equatable {
     case engineError, waitingForDevice, activeSpeakerFailsafe, calibrationOutOfDate, sessionEvents, resumeSkipped
     /// E8 S14 (E12 G70): the routing has ways nobody has identified yet, or ways are muted or soloed.
     case routingUnconfirmed, waysMutedOrSoloed
+    /// E23 S7c (E12 G69): the engine missed its deadline and optional stages were paused (or a treatment was stopped).
+    case processingOverload
 }
 
 struct DashboardAttentionItem: Identifiable, Equatable {
@@ -194,6 +199,11 @@ enum DashboardModel {
         if let error = i.lastError, !error.isEmpty {
             items.append(.init(
                 kind: .engineError, text: error, buttonTitle: "See Transport",
+                destination: .init(.meters, metersPage: .transport), isWarning: true))
+        }
+        if let notice = i.overloadNotice, !notice.isEmpty {
+            items.append(.init(
+                kind: .processingOverload, text: notice, buttonTitle: "See Transport",
                 destination: .init(.meters, metersPage: .transport), isWarning: true))
         }
         if i.unconfirmedWays > 0 {

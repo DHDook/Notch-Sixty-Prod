@@ -5,7 +5,8 @@
  * so the macOS Swift shell, a Linux test host and any future shell call the same
  * entry points. No Apple type appears here or anywhere in the core.
  *
- * Threading: every call except n60_graph_process belongs to the control thread
+ * Threading: every call except n60_graph_process, n60_graph_prepare and
+ * n60_graph_prepared_free (any thread, E23 S6) belongs to the control thread
  * (one control thread at a time). n60_graph_process is the only call made from
  * the realtime thread. It never allocates, locks, throws or logs. Buffers are
  * planar (non-interleaved) 32-bit float, one pointer per channel, processed a
@@ -835,6 +836,26 @@ void n60_graph_denoiser_import(n60_graph *graph, const n60_denoiser_state *in);
  * host posts a new re-arm revision. Parameter records posted before a publish
  * are dropped at adoption: repeat them in the new descriptor. */
 n60_status n60_graph_publish(n60_graph *graph, const n60_graph_desc *desc);
+
+/* E23 S6 (G11; append-only, no ABI bump). The two halves of n60_graph_publish, so the expensive half (validation, stage
+ * design, FIR partitioning and arena layout) can run on any thread while the graph keeps rendering.
+ *
+ * n60_graph_prepare: any thread, needs no graph and touches no graph state, so several may run at once. Validates `desc`
+ * exactly as n60_graph_publish does (ABI and struct size, stage checks) and builds the snapshot. On N60_STATUS_OK
+ * *outPrepared owns the snapshot; on any error it is set to NULL.
+ *
+ * n60_graph_publish_prepared: control thread (the same thread rules as n60_graph_publish). Queues the prepared snapshot
+ * exactly as n60_graph_publish would have queued the same description now: it is stamped with the graph's next epoch,
+ * rebuild fade length and fade law (n60_rebuild_options at this call, not at prepare). Rendering is bit-identical to
+ * n60_graph_publish(desc). On N60_STATUS_OK the graph takes ownership and `prepared` must not be used again. On any error
+ * (N60_STATUS_BAD_ARGUMENT for a different rate, block size or channel count than the graph's; N60_STATUS_QUEUE_FULL as
+ * n60_graph_publish) nothing changes and the caller still owns `prepared`: retry or free it.
+ *
+ * n60_graph_prepared_free: any thread; frees a prepared snapshot that was never published. NULL is a no-op. */
+typedef struct n60_graph_prepared n60_graph_prepared; /* opaque */
+n60_status n60_graph_prepare(const n60_graph_desc *desc, n60_graph_prepared **outPrepared);
+n60_status n60_graph_publish_prepared(n60_graph *graph, n60_graph_prepared *prepared);
+void n60_graph_prepared_free(n60_graph_prepared *prepared);
 
 /* ABI v5 rebuild policy. fadeMs: crossfade length for later publishes, 0..500, default 20; 0 swaps
  * instantly (not click-free, and without the silent warm-up, so a new or changed FIR is heard partially built).

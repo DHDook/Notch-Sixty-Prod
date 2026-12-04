@@ -11,13 +11,13 @@ final class EQLinearPhaseLengthTests: XCTestCase {
     override func setUp() {
         super.setUp()
         let key = FeatureFlags.key(for: .eqPageEnhancements)
-        savedFlag = UserDefaults.standard.object(forKey: key)
-        UserDefaults.standard.set(true, forKey: key)
+        savedFlag = FeatureFlags.overrideDefaults.object(forKey: key)
+        FeatureFlags.overrideDefaults.set(true, forKey: key)
     }
 
     override func tearDown() {
         let key = FeatureFlags.key(for: .eqPageEnhancements)
-        if let savedFlag { UserDefaults.standard.set(savedFlag, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
+        if let savedFlag { FeatureFlags.overrideDefaults.set(savedFlag, forKey: key) } else { FeatureFlags.overrideDefaults.removeObject(forKey: key) }
         super.tearDown()
     }
 
@@ -99,7 +99,7 @@ final class EQLinearPhaseLengthTests: XCTestCase {
         XCTAssertEqual(design.left.count, EQLinearPhaseLength.ms85.tapCount(sampleRate: 48_000))
         XCTAssertEqual(Int(design.designInfo?.groupDelayFrames ?? 0), 4_080)
 
-        UserDefaults.standard.set(false, forKey: FeatureFlags.key(for: .eqPageEnhancements))
+        FeatureFlags.overrideDefaults.set(false, forKey: FeatureFlags.key(for: .eqPageEnhancements))
         let off = try EQFIRDesigner.design(long, sampleRate: 48_000)
         XCTAssertEqual(off.left.count, EQLinearPhaseLength.ms21.tapCount(sampleRate: 48_000))
     }

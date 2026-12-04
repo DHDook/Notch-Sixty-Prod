@@ -158,6 +158,8 @@ struct ProductionMetersView: View {
     /// E12 S12: a page the Dashboard asked for; taken once on appear, then `onPageRequestTaken` clears it.
     var requestedPage: ProductionMetersPage?
     var onPageRequestTaken: () -> Void = {}
+    /// E23 S7c: the overload step-down; its Processing load card sits on Transport & Recovery. Nil hides the card.
+    var overload: OverloadStepDownCoordinator?
     @State private var page: ProductionMetersPage = .levels
     @State private var assistantCommandError: String?
     /// E32 S3 (R19, design 7): everything that changes per tick lives in `tick`, which only `MeterTickScope`
@@ -522,6 +524,8 @@ struct ProductionMetersView: View {
                     detail: diagnostics?.selectedOutputName ?? diagnostics?.selectedOutputUID ?? "No output selected"
                 )
             }
+
+            if let overload, overload.enabled { ProductionOverloadCard(coordinator: overload) }
 
             if let error = diagnostics?.lastErrorDescription {
                 Label(error, systemImage: "exclamationmark.triangle.fill")

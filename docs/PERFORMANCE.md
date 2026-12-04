@@ -20,6 +20,7 @@ budgets for the portable engine core (`libn60core`). Harness: `core/bench/n60_be
 | R4a / R4b | 262144-tap FIR on 2 / 8 lanes |
 | R12 / R12w | R1 chain with the idle policy on and exact-zero input (E23 S5a): R12 times idle blocks, R12w the first non-zero block after idle |
 | R13 / R13s | R2 chain plus denoiser, multiband (10 ms look-ahead), de-esser, image, crossfeed and crosstalk (E23 S7a): R13 with them running, R13s with steps 2 and 3 of the overload step-down built shed |
+| R14 / R15 / R16 | Rebuild in progress (E23 S6): the R1 chain, the R2 chain, and 8 lanes of distinct 262,144-tap FIRs; only the blocks from a publish until the rebuild ends (old and new snapshots rendering together through warm-up and fade) are timed, and `publish_ms` records the control-thread cost of `n60_graph_publish` |
 | R5 | Layout 9.1.6 binaural, 8192 taps |
 | R6 | 32 PEQ stages x 16 sections (512-slot cap) |
 | R8 | E19 MIMO treatment stage, armed, 8 sources, 4096 taps per filter (runs at fs/D inside the stage) |
@@ -204,6 +205,28 @@ of R1 mean; R12w p99.9 no worse than R1 p99.9. Local mean load %, reference bloc
 | R12w (wake block) | 1.00 | 9.2 |
 
 The R12w row is a single wake block per repetition, so its p99.9 is that block's time. The policy is dark until S5b.
+
+## R14 to R16: rebuild in progress (E23 S6)
+
+Each repetition publishes the same description again (a full rebuild: new snapshot, silent warm-up for its latency and the
+lazy FIR carry plus settle, then the 20 ms fade) and times every block until the rebuild status is idle again. Limit:
+`R14/mean` at most 0.8 (`budgets.json`), the fade budget applied to the real row; the R1 twice-the-mean rule stays.
+Local M4, reference block, mean load % (steady row for comparison) and control-thread publish time:
+
+| Row | 48 kHz | 192 kHz | 384 kHz | publish |
+|---|---|---|---|---|
+| R1 (steady) | 1.41 | 5.34 | 11.07 | |
+| R14 (rebuild, R1 chain) | 2.65 | 10.84 | 21.91 | 0.1 ms |
+| R2 (steady) | 2.43 | | 19.38 | |
+| R15 (rebuild, R2 chain) | 4.90 | | 39.66 | 0.1 ms |
+| R16 (rebuild, 8 long FIRs) | 2.25 | 9.09 | 19.54 | 9.5 to 10.6 ms |
+
+A rebuild costs about twice the steady render, as the fade rule assumed, and stays under half the block period at
+384 kHz on the M4. Decision (G10): the core's rebuild CPU budget stays off. It is measured during warm-up and checked
+only when warm-up ends, so a refusal comes after the cost is paid and drops the user's edit; the warm-up length is set
+by the FIR carry and its fixed 12,288-frame settle, which no cut can skip without wrong audio. Reusing unchanged stages
+across a publish is not needed on this evidence. The publish itself (stage design, FIR partitioning) is up to about
+10 ms on the control thread for R16, which `n60_graph_prepare` now moves off it (G11).
 
 ## Release optimisation
 
