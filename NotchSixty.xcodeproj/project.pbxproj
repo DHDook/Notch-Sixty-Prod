@@ -854,6 +854,7 @@
 				);
 				CODE_SIGN_STYLE = Automatic;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_NSPrincipalClass = N60TestProcessIsolation;
 				PRODUCT_BUNDLE_IDENTIFIER = com.dhdook.NotchSixtyTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
@@ -871,6 +872,7 @@
 				);
 				CODE_SIGN_STYLE = Automatic;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_NSPrincipalClass = N60TestProcessIsolation;
 				PRODUCT_BUNDLE_IDENTIFIER = com.dhdook.NotchSixtyTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;

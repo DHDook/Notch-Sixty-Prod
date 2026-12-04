@@ -151,6 +151,8 @@ stopping slice work (a benchmark link error, a Linux `test_fpenv` crash, an LLVM
 - [x] S9 `e1/project-layout`: folder-synchronised Xcode groups so new files need no project edit; split `ci/run_harnesses.sh` into one script per epic (`ci/harnesses/<epic>.sh`)
 - [x] S10 `e1/info-plist-audio-capture-key` (G4, closed): the built app's Info.plist lacks `NSAudioCaptureUsageDescription` (build settings set it, `GENERATE_INFOPLIST_FILE=YES`, `NotchSixty/Info.plist` is unused); confirm on `main` and fix so the system-audio permission prompt shows the text
 - [x] S11 `e1/app-performance-tests` (performance review, owner approved 15 Nov 2026): `AppSignposts` around graph publish, EQ design, profile save and launch; timed `AppPerformanceTests` with budgets; idle-energy method in `docs/PERFORMANCE.md` (first reading is the E22 item below, E1 G7); bench rows R9 (MIMO 32 sources) and R10 (R1 chain plus ANC lane feed). `macos-full.yml` unchanged
+- [x] S12 `e1/xctest-flag-isolation` (E23 G72): per-worker flag override suite in the XCTest host and a per-test reset of overrides and launch-time graph policies (this PR)
+- [ ] S13 `e1/xctest-defaults-isolation` (G9, G10): only if a parallel flake traces to shared non-flag settings or the rack-readings watchdog timing
 
 ### E2 macOS 26 support
 

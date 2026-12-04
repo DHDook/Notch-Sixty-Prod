@@ -119,7 +119,9 @@ final class OutputProtectionTests: XCTestCase {
         let previous = UnifiedGraphOutputProtection.apply(settings: OutputProtectionSettings())
         defer {
             UnifiedGraphOutputProtection.apply(settings: previous)
-            UnifiedGraphOutputProtection.refresh(try? flags(on: false))
+            // Back to the launch value (the graduated flag as the app reads it), never "off": a later test in this worker
+            // builds MIMO stages, which need the hard limit (E23 G72).
+            UnifiedGraphOutputProtection.refresh()
         }
         let custom = OutputProtectionSettings(independent: true, lanes: [2: .init(enabled: true, ceilingDB: -8)])
         UnifiedGraphOutputProtection.refresh(try flags(on: false), settings: custom)

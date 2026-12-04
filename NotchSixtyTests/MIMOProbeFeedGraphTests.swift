@@ -245,6 +245,7 @@ final class MIMOProbeFeedGraphTests: XCTestCase {
         try engine.replaceBassManagementConfiguration(bass)
         try engine.installTestingNChannelSession(session)
         if stage {
+            try requireLaunchHardLimit()
             let mimo = try UnifiedGraphMIMOStage(filters: filters(rate: rate, sources: 3), sourceLanes: [0, 1, 6])
             engine.mimoGraphTreatment.stage(mimo)
             try session.applyMIMOStage(mimo)
@@ -403,7 +404,15 @@ final class MIMOProbeFeedGraphTests: XCTestCase {
 
     /// A running routed session: two bi-amped mains (Left on outputs 0 and 1, Right on 2 and 3, 300 Hz LR4), a routed stage on
     /// the four way outputs (source k is `routing.speakers[k]`).
+    /// The engine republishes with the process-wide output protection policy, and a MIMO stage needs its hard limit. Say so
+    /// plainly instead of failing later with `specRejected` when something left the policy off (E23 G72).
+    private func requireLaunchHardLimit() throws {
+        _ = try XCTUnwrap(UnifiedGraphOutputProtection.current(),
+                          "output protection is off in this process: the launch policy was not restored by an earlier test")
+    }
+
     private func makeRoutedEngine(rate: Double) throws -> (AudioIOEngine, CoreAudioNChannelTransportSession) {
+        try requireLaunchHardLimit()
         var left = RoutedSpeaker(source: .program(0), ways: [way("L low", 0, low: lr(300)), way("L mid", 1, high: lr(300))])
         left.name = "Left"
         var right = RoutedSpeaker(source: .program(1), ways: [way("R low", 2, low: lr(300)), way("R mid", 3, high: lr(300))])

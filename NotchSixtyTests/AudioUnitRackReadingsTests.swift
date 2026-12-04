@@ -84,7 +84,6 @@ final class AudioUnitRackReadingsTests: XCTestCase {
     }
 
     func testStageLoadReadingFollowsRenderTimeAtEveryRate() throws {
-        var previous: Double?
         for rate in Self.rates {
             let stage = try makeStage(rate: rate, sleep: 0.002)
             let ramp = (0..<128).map { Float($0) }
@@ -105,10 +104,10 @@ final class AudioUnitRackReadingsTests: XCTestCase {
             // The watchdog budget is at least 10 ms, so 2 ms of work is below it.
             XCTAssertLessThan(reading.watchdogLoad, 1, "rate \(rate)")
             XCTAssertEqual(stage.takeLoadReading(), .idle, "taking clears the peak")
-            if let previous, rate >= 88_200 {
-                XCTAssertGreaterThan(reading.bufferLoad, previous * 0.5, "load grows with the rate (shorter buffer)")
-            }
-            previous = reading.bufferLoad
+            // The load grows with the rate (a shorter buffer): the 2 ms sleep alone is at least 0.002 * rate / 64 buffers.
+            // Checked against that floor, not the previous rate's reading, because a sleep that overshoots under parallel
+            // test load would make the previous reading, and so the comparison, a matter of scheduling (E23 G72).
+            XCTAssertGreaterThanOrEqual(reading.bufferLoad, 0.002 * rate / 64 * 0.99, "load grows with the rate at \(rate)")
         }
     }
 

@@ -422,6 +422,31 @@ final class FeatureFlags: ObservableObject {
         #endif
     }
 
+    /// Where debug overrides are stored: `.standard` in the app. While the process hosts XCTest it is a suite of its own,
+    /// named after the process: parallel test workers are separate processes that share the app's `.standard` domain
+    /// (through cfprefsd), so one worker's override would otherwise reach another worker's test (E1 S12, E23 G72). The
+    /// test bundle empties it after every test. Release builds ignore stored overrides either way. A constant reference to
+    /// a `UserDefaults`, which Foundation documents as thread-safe, so `nonisolated(unsafe)` only spells out the missing
+    /// `Sendable` conformance.
+    nonisolated(unsafe) static let overrideDefaults: UserDefaults = {
+        let process = ProcessInfo.processInfo
+        guard let name = overrideSuiteName(environment: process.environment, processIdentifier: process.processIdentifier),
+              let suite = UserDefaults(suiteName: name) else {
+            return .standard
+        }
+        suite.removePersistentDomain(forName: name)  // a reused process id starts with no overrides
+        return suite
+    }()
+
+    /// Prefix of the per-process override suite used while hosting XCTest.
+    nonisolated static let testOverrideSuitePrefix = "NotchSixty.xctest-feature-overrides."
+
+    /// The per-process override suite while hosting XCTest; nil otherwise, where the app keeps `.standard`.
+    nonisolated static func overrideSuiteName(environment: [String: String], processIdentifier: Int32) -> String? {
+        guard environment["XCTestConfigurationFilePath"] != nil else { return nil }
+        return testOverrideSuitePrefix + String(processIdentifier)
+    }
+
     let known: [FeatureFlag]
     let policy: OverridePolicy
     private let defaults: UserDefaults
@@ -430,7 +455,7 @@ final class FeatureFlags: ObservableObject {
 
     init(
         known: [FeatureFlag] = FeatureFlag.all,
-        defaults: UserDefaults = .standard,
+        defaults: UserDefaults = FeatureFlags.overrideDefaults,
         policy: OverridePolicy = FeatureFlags.buildPolicy,
         arguments: [String] = ProcessInfo.processInfo.arguments,
         environment: [String: String] = ProcessInfo.processInfo.environment
@@ -470,7 +495,7 @@ final class FeatureFlags: ObservableObject {
             arguments: ProcessInfo.processInfo.arguments, environment: ProcessInfo.processInfo.environment)
         if launch.off.contains(flag.id) { return false }
         if launch.on.contains(flag.id) { return true }
-        if policy == .storedOverrides, let stored = UserDefaults.standard.object(forKey: key(for: flag)) as? Bool {
+        if policy == .storedOverrides, let stored = overrideDefaults.object(forKey: key(for: flag)) as? Bool {
             return stored
         }
         return flag.resolvedDefault
