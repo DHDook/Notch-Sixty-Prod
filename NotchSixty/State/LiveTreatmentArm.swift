@@ -46,6 +46,8 @@ enum LiveTreatmentDisarmReason: String, Equatable, Sendable {
     case downstreamChainChanged
     /// E19 S6: the feature flag was switched off while armed.
     case featureSwitchedOff
+    /// E23 S7b: the engine missed its render deadline while armed, so the treatment stopped before any stage was shed.
+    case processingOverload
 
     /// Shown in the UI after an automatic disarm. Nil for the user's own action.
     var message: String? {
@@ -73,6 +75,7 @@ enum LiveTreatmentDisarmReason: String, Equatable, Sendable {
         case .treatmentFault: return "Muted: the room treatment went outside its safe bounds. Re-arm to continue."
         case .downstreamChainChanged: return "Disarmed: an output trim or the chain after the treatment changed. Re-arm to continue."
         case .featureSwitchedOff: return "Disarmed: room treatment was switched off."
+        case .processingOverload: return "Disarmed: the Mac could not keep up with the processing. Re-arm to continue."
         }
     }
 }

@@ -38,7 +38,7 @@ extension FeatureFlag {
         .eqPageEnhancements, .dynamicsSound, .designLanguage, .followOutput, .dashboardRemote, .virtualDriver, .benchKit,
         .blindListening,
         .setupFlow, .systemPages, .selfQualification, .headphonesPage, .activeAcousticsPage,
-        .activeCommissioning, .settingsPage, .automation, .localAPI,
+        .activeCommissioning, .settingsPage, .automation, .localAPI, .overloadStepDown,
         .filterExport, .autoDither,
         .simpleExpertModes, .driftMeter, .clockSync, .idleRender
     ]
