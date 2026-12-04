@@ -533,7 +533,28 @@ bool sameFixed(const n60_graph *g, const n60_graph_desc *d) {
            d->inputChannels == g->inputChannels && d->outputChannels == g->outputChannels;
 }
 
+// Control thread. The queueing half of a publish (E23 S6): stamps a built snapshot with the graph's next epoch and its
+// rebuild policy and makes it the pending one; a pending snapshot it supersedes never reached the realtime thread.
+void queueSnapshot(n60_graph *g, n60::SnapHeader *snap) {
+    snap->epoch = g->nextEpoch++;
+    snap->external = &g->external;
+    snap->rtBudget = &g->rtBudget;
+    snap->fadeFrames = g->fadeFrames;
+    snap->fadeLinear = g->fadeLinear;
+    g->latest = snap;
+    g->publishedEpoch.store(snap->epoch, std::memory_order_release);
+    n60::SnapHeader *superseded = g->pending.exchange(snap, std::memory_order_acq_rel);
+    n60::freeSnapshot(superseded);
+}
+
 }  // namespace
+
+// E23 S6: a snapshot built by n60_graph_prepare, with the fixed shape it was built for.
+struct n60_graph_prepared {
+    n60::SnapHeader *snap = nullptr;
+    double sampleRate = 0;
+    uint32_t maxBlockFrames = 0, inputChannels = 0, outputChannels = 0;
+};
 
 extern "C" {
 
@@ -636,6 +657,48 @@ n60_status n60_graph_build(const n60_graph_desc *desc, n60_graph **outGraph) {
     return N60_STATUS_OK;
 }
 
+n60_status n60_graph_prepare(const n60_graph_desc *desc, n60_graph_prepared **outPrepared) {
+    if (outPrepared == nullptr) return N60_STATUS_BAD_ARGUMENT;
+    *outPrepared = nullptr;
+    if (desc == nullptr) return N60_STATUS_BAD_ARGUMENT;
+    if (desc->abiVersion != N60_GRAPH_ABI_VERSION || desc->structSize != sizeof(n60_graph_desc)) {
+        return N60_STATUS_ABI_MISMATCH;
+    }
+    n60_graph_prepared *p = new (std::nothrow) n60_graph_prepared;
+    if (p == nullptr) return N60_STATUS_OUT_OF_MEMORY;
+    // The epoch is a placeholder: n60_graph_publish_prepared stamps the graph's next one (buildSnapshot reads it nowhere else).
+    const n60_status st = n60::buildSnapshot(*desc, 0, &p->snap);
+    if (st != N60_STATUS_OK) {
+        delete p;
+        return st;
+    }
+    p->sampleRate = desc->sampleRate;
+    p->maxBlockFrames = desc->maxBlockFrames;
+    p->inputChannels = desc->inputChannels;
+    p->outputChannels = desc->outputChannels;
+    *outPrepared = p;
+    return N60_STATUS_OK;
+}
+
+n60_status n60_graph_publish_prepared(n60_graph *g, n60_graph_prepared *p) {
+    if (g == nullptr || p == nullptr || p->snap == nullptr) return N60_STATUS_BAD_ARGUMENT;
+    if (p->sampleRate != g->sampleRate || p->maxBlockFrames != g->maxBlockFrames || p->inputChannels != g->inputChannels ||
+        p->outputChannels != g->outputChannels) {
+        return N60_STATUS_BAD_ARGUMENT;
+    }
+    if (retireOccupancy(g) > kRetireSlots - 3) return N60_STATUS_QUEUE_FULL;
+    queueSnapshot(g, p->snap);
+    p->snap = nullptr;
+    delete p;
+    return N60_STATUS_OK;
+}
+
+void n60_graph_prepared_free(n60_graph_prepared *p) {
+    if (p == nullptr) return;
+    n60::freeSnapshot(p->snap);
+    delete p;
+}
+
 n60_status n60_graph_publish(n60_graph *g, const n60_graph_desc *desc) {
     if (g == nullptr || desc == nullptr) return N60_STATUS_BAD_ARGUMENT;
     if (desc->abiVersion != N60_GRAPH_ABI_VERSION || desc->structSize != sizeof(n60_graph_desc)) {
@@ -647,17 +710,9 @@ n60_status n60_graph_publish(n60_graph *g, const n60_graph_desc *desc) {
     static_assert(kRetireSlots >= 8, "retire ring must cover the reserve");
     if (retireOccupancy(g) > kRetireSlots - 3) return N60_STATUS_QUEUE_FULL;
     n60::SnapHeader *snap = nullptr;
-    const n60_status st = n60::buildSnapshot(*desc, g->nextEpoch, &snap);
+    const n60_status st = n60::buildSnapshot(*desc, 0, &snap);
     if (st != N60_STATUS_OK) return st;
-    ++g->nextEpoch;
-    snap->external = &g->external;
-    snap->rtBudget = &g->rtBudget;
-    snap->fadeFrames = g->fadeFrames;
-    snap->fadeLinear = g->fadeLinear;
-    g->latest = snap;
-    g->publishedEpoch.store(snap->epoch, std::memory_order_release);
-    n60::SnapHeader *superseded = g->pending.exchange(snap, std::memory_order_acq_rel);
-    n60::freeSnapshot(superseded);  // never reached the realtime thread
+    queueSnapshot(g, snap);
     return N60_STATUS_OK;
 }
 

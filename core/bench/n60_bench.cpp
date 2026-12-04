@@ -6,6 +6,7 @@
 //   R5 binaural, 16 sources, 8,192 taps         R6 wide PEQ at the 512-slot cap (E6 G30)
 //   R8 MIMO treatment stage, 8 sources, armed (E20 S8)   R11 five-band multiband with lookahead (E33 S5b)
 //   R13 R2 plus denoiser, multiband, de-ess, image, crossfeed, crosstalk; R13s the same with them shed (E23 S7a)
+//   R14 / R15 / R16 rebuild in progress on the R1 / R2 chain / R4b long FIR: blocks timed only while a publish warms and fades (E23 S6)
 //   R7 ANC lane feed maths, offline (built only with -DN60_BENCH_ANC; compute only, nothing reaches a device)
 // at the eight standard rates and two block sizes: "ref" is 2.67 ms (128 frames at 48 kHz, 1,024 at 384 kHz) and
 // "stress" a quarter of that. Load = render time / buffer period on one core. Each cell reports the best
@@ -252,7 +253,7 @@ void multiband5(Built &b, double rate) {
 }
 
 // Scenario ids. R4 splits into 2 and 8 lanes.
-const char *const kScenarioIds[] = {"R1", "R2", "R3", "R4a", "R4b", "R4c", "R4d", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R12w", "R13", "R13s"};
+const char *const kScenarioIds[] = {"R1", "R2", "R3", "R4a", "R4b", "R4c", "R4d", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R12w", "R13", "R13s", "R14", "R15", "R16"};
 
 bool buildScenario(const std::string &id, double rate, uint32_t block, Built &b) {
     if (id == "R1") { b.begin(rate, block, 4); fullChain(b, rate, 2, 2, 8192); return true; }
@@ -275,6 +276,19 @@ bool buildScenario(const std::string &id, double rate, uint32_t block, Built &b)
     // R13 and R13s (E23 S7a): the R2 chain with the enhancement stages on; R13s has steps 2 and 3 of the overload step-down shed.
     if (id == "R13") { b.begin(rate, block, 8); fullChain(b, rate, 6, 2, 4096, kExtrasOn); return true; }
     if (id == "R13s") { b.begin(rate, block, 8); fullChain(b, rate, 6, 2, 4096, kExtrasShed); return true; }
+    // R14 and R15 (E23 S6, G10): the R1 and R2 chains while a rebuild is in progress. runCell publishes the same description
+    // again and times only the blocks from adoption to the end of the fade, when both graphs render.
+    if (id == "R14") { b.begin(rate, block, 4); fullChain(b, rate, 2, 2, 8192); return true; }
+    if (id == "R15") { b.begin(rate, block, 8); fullChain(b, rate, 6, 2, 4096); return true; }
+    // R16: 8 lanes, each with its own 262,144-tap FIR (no shared spectra), while it rebuilds: the lazy carry of the long
+    // histories dominates the render, and the publish partitions eight distinct filters.
+    if (id == "R16") {
+        b.begin(rate, block, 8);
+        b.add(N60_STAGE_SANITISE, 1, {});
+        for (uint32_t l = 0; l < 8; ++l) b.add(N60_STAGE_FIR, 10 + l, decaying(262144, 30 + l, 0.01f), 1ull << l);
+        b.add(N60_STAGE_FINAL_METER, 3, {});
+        return true;
+    }
     if (id == "R6") { b.begin(rate, block, 2); widePeq(b, rate); return true; }
     if (id == "R5") {
         n60_layout lay;
@@ -591,7 +605,75 @@ bool timeIdle(n60_graph *g, uint32_t lanes, double rate, uint32_t frames, const 
     }, cell);
 }
 
+// R14 / R15 (E23 S6, G10). Publishes `d` again and again on the live graph (the rebuild options are the core defaults: 20 ms
+// equal-power fade, no CPU budget) and times only the blocks that render while a rebuild is in flight: the block that adopts
+// the new snapshot, the warm-up (both graphs render, the lazy FIR carry copies) and the fade. Each repetition covers at least
+// `seconds` of such blocks and one whole rebuild. `publishMs` gets the mean wall time of n60_graph_publish (the control-thread
+// snapshot build, FIR partitioning included), the cost G11 moves off the main actor.
+bool timeRebuild(n60_graph *g, const n60_graph_desc *d, uint32_t lanes, double rate, uint32_t frames, const Config &cfg, Cell &cell, bool &finite,
+                 double &publishMs) {
+    static const Signal sig;
+    std::vector<float> outBuf(size_t(lanes) * 4096, 0.0f);
+    const double period = frames / rate;
+    const uint64_t want = std::max<uint64_t>(32, static_cast<uint64_t>(cfg.seconds * rate / frames));
+    const uint64_t limit = static_cast<uint64_t>(30.0 * rate / frames) + 64;  // one rebuild never lasts 30 s of audio
+    uint64_t blk = 0;
+    for (int i = 0; i < 64; ++i) if (!graphRun(g, lanes, frames, blk++, sig, outBuf)) return false;
+    double pubSum = 0;
+    uint64_t pubCount = 0;
+    std::vector<double> times;
+    finite = true;
+    const bool ok = bestOfRuns(cfg, [&](Rep &r) {
+        times.clear();
+        double sum = 0;
+        while (times.size() < want) {
+            n60_rebuild_status before;
+            std::memset(&before, 0, sizeof before);
+            before.structSize = sizeof before;
+            if (n60_graph_get_rebuild_status(g, &before) != N60_STATUS_OK) return false;
+            const auto p0 = Clock::now();
+            if (n60_graph_publish(g, d) != N60_STATUS_OK) return false;
+            pubSum += std::chrono::duration<double>(Clock::now() - p0).count();
+            ++pubCount;
+            for (uint64_t n = 0;; ++n) {
+                if (n > limit) { std::fprintf(stderr, "rebuild bench at %.0f: the rebuild never finished\n", rate); return false; }
+                const auto t0 = Clock::now();
+                const bool okBlock = graphRun(g, lanes, frames, blk++, sig, outBuf);
+                const auto t1 = Clock::now();
+                if (!okBlock) return false;
+                const double t = std::chrono::duration<double>(t1 - t0).count() / period;
+                times.push_back(t);
+                sum += t;
+                n60_rebuild_status st;
+                std::memset(&st, 0, sizeof st);
+                st.structSize = sizeof st;
+                if (n60_graph_get_rebuild_status(g, &st) != N60_STATUS_OK) return false;
+                if (st.state == 0) {
+                    if (st.completed != before.completed + 1) { std::fprintf(stderr, "rebuild bench at %.0f: result %u\n", rate, st.lastResult); return false; }
+                    break;
+                }
+            }
+        }
+        for (uint32_t l = 0; l < lanes; ++l) for (uint32_t i = 0; i < frames; ++i) if (!std::isfinite(outBuf[size_t(l) * 4096 + i])) finite = false;
+        std::vector<double> sorted(times);
+        std::sort(sorted.begin(), sorted.end());
+        r = {sum / static_cast<double>(times.size()), sorted[std::min<size_t>(sorted.size() - 1, static_cast<size_t>(0.999 * sorted.size()))], sorted.back()};
+        return true;
+    }, cell);
+    publishMs = pubCount != 0 ? 1e3 * pubSum / static_cast<double>(pubCount) : 0;
+    return ok;
+}
+
+bool runCellPublish(const std::string &id, double rate, uint32_t frames, const Config &cfg, Cell &cell, bool &finite, std::vector<n60_profile_entry> *prof,
+                    uint32_t workers, double &publishMs);
+
 bool runCell(const std::string &id, double rate, uint32_t frames, const Config &cfg, Cell &cell, bool &finite, std::vector<n60_profile_entry> *prof, uint32_t workers = 0) {
+    double unusedPublishMs = 0;
+    return runCellPublish(id, rate, frames, cfg, cell, finite, prof, workers, unusedPublishMs);
+}
+
+bool runCellPublish(const std::string &id, double rate, uint32_t frames, const Config &cfg, Cell &cell, bool &finite, std::vector<n60_profile_entry> *prof,
+                    uint32_t workers, double &publishMs) {
     finite = true;
     if (id == "R7") {
 #ifdef N60_BENCH_ANC
@@ -621,6 +703,11 @@ bool runCell(const std::string &id, double rate, uint32_t frames, const Config &
     if (s != N60_STATUS_OK || g == nullptr) { std::fprintf(stderr, "scenario %s at %.0f: build status %d\n", id.c_str(), rate, static_cast<int>(s)); return false; }
     if (id == "R12" || id == "R12w") {
         const bool done = timeIdle(g, b.lanes, rate, frames, cfg, cell, id == "R12w");
+        n60_graph_retire(g);
+        return done;
+    }
+    if (id == "R14" || id == "R15" || id == "R16") {
+        const bool done = timeRebuild(g, d, b.lanes, rate, frames, cfg, cell, finite, publishMs);
         n60_graph_retire(g);
         return done;
     }
@@ -807,6 +894,13 @@ int selfTest() {
         SELF(compareBudgets(idleOk, Results(), true).fails == 0, "R12 and R12w inside their R1 limits must pass");
         SELF(compareBudgets(idleBad, Results(), true).fails == 2, "R12 over 10%% of R1 and R12w over R1 must fail");
     }
+    {  // E23 S6: R14 (rebuild in progress on the R1 chain) is judged on its own mean budget from budgets.json
+        Results rebuildOk = {{"R14/48000/ref/mean", 0.7}};
+        Results rebuildBad = {{"R14/48000/ref/mean", 0.85}};
+        Results bud14 = {{"R14/mean", 0.8}};
+        SELF(compareBudgets(rebuildOk, bud14, true).fails == 0, "an R14 mean under 0.8 must pass");
+        SELF(compareBudgets(rebuildBad, bud14, true).fails == 1, "an R14 mean over 0.8 must fail");
+    }
     {  // E23 S7a: R13s mean below R13 mean (relative rows, no budgets.json entry)
         Results shedOk = {{"R13/48000/ref/mean", 0.5}, {"R13s/48000/ref/mean", 0.3}};
         Results shedBad = {{"R13/48000/ref/mean", 0.3}, {"R13s/48000/ref/mean", 0.3}};
@@ -930,7 +1024,8 @@ int main(int argc, char **argv) {
                 std::vector<n60_profile_entry> prof;
                 Config cc = cfg;
                 if (blockKind == 0 && id != "R2" && id != "R3") cellLimits(cc, budIn, id);
-                if (!runCell(id, rate, frames, cc, cell, finite, (cfg.profile && blockKind == 0) ? &prof : nullptr)) {
+                double publishMs = 0;
+                if (!runCellPublish(id, rate, frames, cc, cell, finite, (cfg.profile && blockKind == 0) ? &prof : nullptr, 0, publishMs)) {
                     std::fprintf(stderr, "scenario %s rate %.0f %s block did not run\n", id.c_str(), rate, label);
                     ++errors;
                     continue;
@@ -940,9 +1035,12 @@ int main(int argc, char **argv) {
                     res[key(id, rate, label, "mean")] = cell.mean;
                     res[key(id, rate, label, "p999")] = cell.p999;
                     res[key(id, rate, label, "max")] = cell.max;
+                    if (id == "R14" || id == "R15" || id == "R16") res[key(id, rate, label, "publish_ms")] = publishMs;  // E23 S6: control-thread build time
                 }
-                std::printf("%-4s %7.0f Hz %-6s %4u frames  mean %6.2f%%  p99.9 %6.2f%%  max %6.2f%%\n", id.c_str(), rate, label, frames,
+                std::printf("%-4s %7.0f Hz %-6s %4u frames  mean %6.2f%%  p99.9 %6.2f%%  max %6.2f%%", id.c_str(), rate, label, frames,
                             100 * cell.mean, 100 * cell.p999, 100 * cell.max);
+                if (id == "R14" || id == "R15" || id == "R16") std::printf("  publish %.2f ms", publishMs);
+                std::printf("\n");
                 for (const auto &e : prof) {
                     if (e.laneFrames == 0) continue;
                     char k[96];
