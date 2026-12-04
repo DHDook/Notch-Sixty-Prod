@@ -1807,6 +1807,21 @@ final class ProductProfileController: ObservableObject {
         }
     }
 
+    /// E37 S4b (G20): saves a measured device-offset table into the selected Playback System. The running engine already holds
+    /// it (the measurement committed it), so this only updates the stored profile and writes the archive.
+    func storeDeviceOffsets(_ table: DeviceOffsetTable?) {
+        guard let selectedSystemProfileID,
+              let index = systemProfiles.firstIndex(where: { $0.id == selectedSystemProfileID }),
+              var profile = systemProfiles[index].state.outputDeviceProfile else { return }
+        profile.deviceOffsets = table
+        systemProfiles[index].state.outputDeviceProfile = profile
+        do {
+            try persistThrowing()
+        } catch {
+            lastErrorDescription = error.localizedDescription
+        }
+    }
+
     func replaceSelectedSystemHeadphoneDeviceProfile(
         _ configuration: HeadphoneDeviceProfileConfiguration?,
         fittedResponseID: UUID? = nil,

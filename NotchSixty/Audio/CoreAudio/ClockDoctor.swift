@@ -149,6 +149,11 @@ struct ClockDoctorRow: Identifiable, Equatable {
     let status: String
     /// Extra lines: the host-time warning and the setup advice.
     let notes: [String]
+    /// E37 S4b: the offset line (measured, estimated or not checked since an event); nil when the offset view is off.
+    var offsetLine: String?
+    /// The satellite is up, so its offset can be measured now.
+    var canMeasureOffset = false
+    var offsetIsStale = false
 }
 
 enum ClockDoctorText {
@@ -183,17 +188,26 @@ final class ClockDoctorModel: ObservableObject {
     @Published private(set) var recommendedMasterUID: String?
     @Published private(set) var masterUID: String?
     private var lockedSince: [String: Date] = [:]
+    private var staleTracker = ClockOffsetStaleTracker()
+    private var attemptedRechecks: Set<String> = []
+    private var currentRecheckKey: [String: String] = [:]
+    /// E37 S4b: satellites whose stale offset should be re-checked now by the permanent loopback (G20).
+    @Published private(set) var recheckUIDs: [String] = []
     private let sources: DeviceClockSourceReading
 
     init(sources: DeviceClockSourceReading = CoreAudioClockSourceReader()) { self.sources = sources }
 
     func update(
-        reports: [SatelliteReport], devices: [AudioOutputDevice], masterUID: String?, recommended: String?, now: Date = Date()
+        reports: [SatelliteReport], devices: [AudioOutputDevice], masterUID: String?, recommended: String?, now: Date = Date(),
+        offsets: DeviceOffsetTable? = nil, showOffsets: Bool = false, inputUIDs: Set<String> = [], measuring: Bool = false
     ) {
         self.masterUID = masterUID
         recommendedMasterUID = recommended
         let masterName = devices.first { $0.uid == masterUID }?.name ?? "the master"
         var built: [ClockDoctorRow] = []
+        var rechecks: [String] = []
+        let masterRate = devices.first { $0.uid == masterUID }?.nominalSampleRate ?? 48_000
+        if showOffsets { staleTracker.observe(reports, now: now) }
         if let masterUID {
             built.append(ClockDoctorRow(
                 uid: masterUID, name: masterName, isMaster: true,
@@ -215,10 +229,35 @@ final class ClockDoctorModel: ObservableObject {
                 notes.append(ClockDoctorAdvice.advice(
                     deviceName: device.name, masterName: masterName, sources: sources.clockSources(of: device.deviceID)))
             }
-            built.append(ClockDoctorRow(
+            var row = ClockDoctorRow(
                 uid: report.uid, name: device?.name ?? report.uid, isMaster: false,
-                status: ClockDoctorText.status(report: report, masterName: masterName, lockedForSeconds: held), notes: notes))
+                status: ClockDoctorText.status(report: report, masterName: masterName, lockedForSeconds: held), notes: notes)
+            if showOffsets, let masterUID {
+                let record = device.flatMap {
+                    offsets?.effectiveRecord(
+                        masterUID: masterUID, masterRate: masterRate, satelliteUID: report.uid, satelliteRate: $0.nominalSampleRate)
+                }
+                let stale = staleTracker.staleness(uid: report.uid, record: record)
+                row.offsetLine = ClockOffsetText.line(record: record, stale: stale, masterRate: masterRate)
+                row.offsetIsStale = stale != nil
+                row.canMeasureOffset = report.state == .running && isLocked
+                let key = "\(report.uid)|\(stale?.since.timeIntervalSince1970 ?? 0)"
+                currentRecheckKey[report.uid] = key
+                if stale != nil, !attemptedRechecks.contains(key),
+                   ClockOffsetRecheckPolicy.shouldRecheck(
+                       report: report, masterUID: masterUID, isStale: true, setup: offsets?.loopback,
+                       inputPresent: offsets?.loopback.map { inputUIDs.contains($0.inputDeviceUID) } ?? false, busy: measuring) {
+                    rechecks.append(report.uid)
+                }
+            }
+            built.append(row)
         }
+        recheckUIDs = rechecks
         rows = built
+    }
+
+    /// The card calls this when it starts an automatic re-check, so a failure is not retried until the next stale event.
+    func markRecheckAttempted(uid: String) {
+        if let key = currentRecheckKey[uid] { attemptedRechecks.insert(key) }
     }
 }

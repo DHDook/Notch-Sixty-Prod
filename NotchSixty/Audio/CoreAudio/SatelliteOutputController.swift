@@ -139,6 +139,23 @@ struct SatelliteReport: Equatable {
     let lockCount: UInt64
     /// E37 S3 (G9): blocks the device delivered with no valid host time (the rate estimate ignored them).
     var hostTimeInvalidBlocks: UInt64 = 0
+    /// E37 S4b: counts the restarts that make a stored offset worth re-checking (sleep and wake, the device's return, a rate
+    /// change; a buffer-size change does not count, its effect is in the reported latency) and the last one's cause.
+    var staleGeneration: UInt64 = 0
+    var staleEvent: OffsetStaleEvent?
+}
+
+/// E37 S4b: why a stored device offset may no longer hold.
+enum OffsetStaleEvent: String, Equatable, Sendable {
+    case wake, returned, rateChange
+
+    var phrase: String {
+        switch self {
+        case .wake: "sleep and wake"
+        case .returned: "the device returned"
+        case .rateChange: "a rate change"
+        }
+    }
 }
 
 /// E37 S4a: what the offset compensation and the measurement need from the running path.
@@ -194,6 +211,11 @@ final class SatelliteOutputController {
         var observer: AnyObject?
         var procID: AudioDeviceIOProcID?
         var state: SatelliteReport.State = .waitingForDevice("not started")
+        /// E37 S4b: set when a restart is caused by an event that stales the stored offset; counted once the satellite is up.
+        var pendingStaleEvent: OffsetStaleEvent?
+        var hasBeenUp = false
+        var staleGeneration: UInt64 = 0
+        var staleEvent: OffsetStaleEvent?
     }
 
     private let tee: UnsafeMutablePointer<N60SatelliteTee>
@@ -314,7 +336,8 @@ final class SatelliteOutputController {
             return SatelliteReport(
                 uid: entry.layout.uid, state: entry.state, addedLatencySeconds: latency, followerState: status.state,
                 ratioPpm: status.ratioPpm, underruns: status.underruns, overruns: status.overruns, lockCount: status.lockCount,
-                hostTimeInvalidBlocks: status.hostTimeInvalidBlocks)
+                hostTimeInvalidBlocks: status.hostTimeInvalidBlocks, staleGeneration: entry.staleGeneration,
+                staleEvent: entry.staleEvent)
         }
     }
 
@@ -334,10 +357,18 @@ final class SatelliteOutputController {
                     ?? false
                 if present == nil || present?.deviceID != entries[i].deviceID || present?.nominalSampleRate != entries[i].rate
                     || bufferChanged || rebuildRunning {
+                    if rebuildRunning {
+                        entries[i].pendingStaleEvent = .wake
+                    } else if present == nil || present?.deviceID != entries[i].deviceID {
+                        entries[i].pendingStaleEvent = .returned
+                    } else if present?.nominalSampleRate != entries[i].rate {
+                        entries[i].pendingStaleEvent = .rateChange
+                    }
                     tearDownLocked(&entries[i], reason: present == nil ? "device not present" : "restarting")
                     if let present { bringUpLocked(&entries[i], device: present) }
                 }
             } else if let present {
+                if entries[i].hasBeenUp, entries[i].pendingStaleEvent == nil { entries[i].pendingStaleEvent = .returned }
                 bringUpLocked(&entries[i], device: present)
             } else {
                 entries[i].state = .waitingForDevice("device not present")
@@ -401,6 +432,12 @@ final class SatelliteOutputController {
         entry.observer = driver.observeDeviceSettings(deviceID: device.deviceID) { [weak self] in self?.refresh() }
         entry.procID = procID
         entry.state = .running
+        entry.hasBeenUp = true
+        if let event = entry.pendingStaleEvent {
+            entry.staleGeneration += 1
+            entry.staleEvent = event
+            entry.pendingStaleEvent = nil
+        }
     }
 
     private func tearDownLocked(_ entry: inout Entry, reason: String) {
