@@ -93,10 +93,17 @@ extension AudioIOEngine {
                 beginOutputRecovery()
                 return
             }
+            // E23 S8: an exclusive-mode player usually changes the rate as it takes the device; wait, never fight it.
+            if holdIfOutputHeldByAnotherApp(output) { return }
             detachAudioUnitRackIfIncompatible(with: output)
             if lowLatencyRestorePending { restoreLowLatencyBuffers() }
-            try buildTransport(output: output)
-            try eventMonitor.monitorSampleRate(of: output.deviceID)
+            do {
+                try buildTransport(output: output)
+            } catch {
+                if holdIfExclusiveAccessRefused(error, output: output) { return }
+                throw error
+            }
+            try monitorSelectedOutput(output)
             try syncMasterVolumeMonitorToSelectedOutput()
             if countsAsSampleRateChange { recovery.recordSampleRateChange() }
             recovery.finishReconfiguration()
@@ -110,7 +117,8 @@ extension AudioIOEngine {
     }
 
     func beginOutputRecovery() {
-        guard lifecycle.state == .running || lifecycle.state == .reconfiguring else { return }
+        guard lifecycle.state == .running || lifecycle.state == .reconfiguring
+            || lifecycle.state == .outputHeldByAnotherApp else { return }
         let generation = recovery.beginRecoveryGeneration()
         try? setLifecycle(.recoveringOutput)
         eventMonitor.removeSelectedOutputSampleRateMonitor()
@@ -153,10 +161,12 @@ extension AudioIOEngine {
                 )
                 return
             }
+            // E23 S8: held by another app; wait in the named state (not a build failure).
+            if holdIfOutputHeldByAnotherApp(output) { return }
             do {
                 detachAudioUnitRackIfIncompatible(with: output)
                 try buildTransport(output: output)
-                try eventMonitor.monitorSampleRate(of: output.deviceID)
+                try monitorSelectedOutput(output)
                 try syncMasterVolumeMonitorToSelectedOutput()
                 recovery.recordRecoverySuccess()
                 try setLifecycle(.running)
@@ -165,8 +175,9 @@ extension AudioIOEngine {
                 requestAudioUnitRackRebuildIfPending()
                 return
             } catch {
-                let consecutiveFailures = recovery.recordRecoveryBuildFailure()
                 tearDownTransport(fadeOut: false)
+                if holdIfExclusiveAccessRefused(error, output: output) { return }
+                let consecutiveFailures = recovery.recordRecoveryBuildFailure()
                 if OutputRecoveryRetryPolicy.shouldFail(
                     afterConsecutiveFailures: consecutiveFailures
                 ) {

@@ -1725,6 +1725,9 @@ final class AudioHardwareEventMonitor {
     private var deviceListListener: AudioObjectPropertyListenerBlock?
     private var sampleRateListener: AudioObjectPropertyListenerBlock?
     private var monitoredOutputDeviceID: AudioDeviceID?
+    /// E23 S8: the exclusive-access (hog mode) watch on the selected output.
+    private var hogModeListener: AudioObjectPropertyListenerBlock?
+    private var hogModeDeviceID: AudioDeviceID?
     private var notificationTokens: [NSObjectProtocol] = []
 
     func start() throws {
@@ -1759,7 +1762,44 @@ final class AudioHardwareEventMonitor {
         sampleRateListener = listener
     }
 
+    func monitorExclusiveAccess(of deviceID: AudioDeviceID, onChange: @escaping () -> Void) throws {
+        removeExclusiveAccessMonitor()
+        var address = Self.hogModeAddress
+        let listener: AudioObjectPropertyListenerBlock = { _, _ in onChange() }
+        let status = AudioObjectAddPropertyListenerBlock(deviceID, &address, DispatchQueue.main, listener)
+        guard status == noErr else {
+            throw CoreAudioTransportError.operationFailed(operation: "install exclusive-access listener", status: status)
+        }
+        hogModeDeviceID = deviceID
+        hogModeListener = listener
+    }
+
+    func exclusiveAccessOwner(of deviceID: AudioDeviceID) -> pid_t? {
+        var address = Self.hogModeAddress
+        var owner: pid_t = -1
+        var size = UInt32(MemoryLayout<pid_t>.size)
+        guard AudioObjectHasProperty(deviceID, &address),
+              AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &owner) == noErr else { return nil }
+        return owner
+    }
+
+    private static let hogModeAddress = AudioObjectPropertyAddress(
+        mSelector: kAudioDevicePropertyHogMode,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain
+    )
+
+    private func removeExclusiveAccessMonitor() {
+        if let deviceID = hogModeDeviceID, let hogModeListener {
+            var address = Self.hogModeAddress
+            AudioObjectRemovePropertyListenerBlock(deviceID, &address, DispatchQueue.main, hogModeListener)
+        }
+        hogModeDeviceID = nil
+        hogModeListener = nil
+    }
+
     func removeSelectedOutputSampleRateMonitor() {
+        removeExclusiveAccessMonitor()
         guard let deviceID = monitoredOutputDeviceID, let sampleRateListener else {
             monitoredOutputDeviceID = nil
             self.sampleRateListener = nil

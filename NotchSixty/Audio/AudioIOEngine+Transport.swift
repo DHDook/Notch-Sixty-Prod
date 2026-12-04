@@ -16,6 +16,8 @@ extension AudioIOEngine {
         if resetProcessingSessionCounters {
             transport.resetProcessingSessionCounters()
         }
+        // E23 S8: another app holds the output exclusively; wait for it instead of failing.
+        if holdIfOutputHeldByAnotherApp(output) { return }
 
         do {
             try setLifecycle(.requestingPermission)
@@ -25,11 +27,16 @@ extension AudioIOEngine {
             try setLifecycle(.openingOutput)
             try setLifecycle(.starting)
             try setLifecycle(.running)
-            try eventMonitor.monitorSampleRate(of: output.deviceID)
+            try monitorSelectedOutput(output)
             try syncMasterVolumeMonitorToSelectedOutput()
             setLastError(nil)
         } catch {
             tearDownTransport(fadeOut: false)
+            if ExclusiveOutputAccess.isExclusiveAccessRefusal(error), exclusiveHolder(of: output) != nil {
+                // E23 S8: start-up states cannot enter the hold directly; settle in idle, then wait for the device.
+                if lifecycle.state != .running { try? setLifecycle(.stopping); try? setLifecycle(.idle) }
+                if holdIfExclusiveAccessRefused(error, output: output) { return }
+            }
             forceFailedState(error)
             throw error
         }
@@ -713,7 +720,8 @@ extension AudioIOEngine {
         }
 
         if (!selectedIsPresent || !spatialSourceIsPresent)
-            && (lifecycle.state == .running || lifecycle.state == .reconfiguring) {
+            && (lifecycle.state == .running || lifecycle.state == .reconfiguring
+                || lifecycle.state == .outputHeldByAnotherApp) {
             beginOutputRecovery()
             return
         }

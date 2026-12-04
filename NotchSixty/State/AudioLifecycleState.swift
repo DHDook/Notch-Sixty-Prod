@@ -14,6 +14,9 @@ enum AudioLifecycleState: String, CaseIterable, Equatable, Sendable {
     case switchingInput
     /// E36: the chosen input (the virtual device) is absent or refused; waits for it, never falls back to the tap.
     case waitingForInputDevice
+    /// E23 S8: another app holds the selected output in exclusive (hog) mode. The transport is torn down, nothing of ours
+    /// plays, and the engine waits for the same device to be released, then rebuilds through `recoveringOutput`.
+    case outputHeldByAnotherApp
     case stopping
     case failed
 }
@@ -53,6 +56,7 @@ struct AudioLifecycleStateMachine: Equatable, Sendable {
                 || nextState == .creatingTap
                 || nextState == .recoveringOutput
                 || nextState == .waitingForInputDevice
+                || nextState == .outputHeldByAnotherApp
         case .requestingPermission:
             return nextState == .creatingTap || nextState == .idle || nextState == .failed
         case .creatingTap:
@@ -65,11 +69,17 @@ struct AudioLifecycleStateMachine: Equatable, Sendable {
             return nextState == .running || nextState == .stopping || nextState == .failed
         case .running:
             return nextState == .reconfiguring || nextState == .recoveringOutput || nextState == .switchingInput
-                || nextState == .waitingForInputDevice || nextState == .stopping || nextState == .failed
+                || nextState == .waitingForInputDevice || nextState == .outputHeldByAnotherApp
+                || nextState == .stopping || nextState == .failed
         case .reconfiguring:
-            return nextState == .running || nextState == .recoveringOutput || nextState == .stopping || nextState == .failed
+            return nextState == .running || nextState == .recoveringOutput || nextState == .outputHeldByAnotherApp
+                || nextState == .stopping || nextState == .failed
         case .recoveringOutput:
-            return nextState == .running || nextState == .reconfiguring || nextState == .stopping || nextState == .failed
+            return nextState == .running || nextState == .reconfiguring || nextState == .outputHeldByAnotherApp
+                || nextState == .stopping || nextState == .failed
+        case .outputHeldByAnotherApp:
+            // Released (or the device went away): rebuild through the recovery loop, which waits for the same UID.
+            return nextState == .recoveringOutput || nextState == .stopping || nextState == .failed
         case .switchingInput:
             return nextState == .running || nextState == .waitingForInputDevice || nextState == .stopping
                 || nextState == .failed

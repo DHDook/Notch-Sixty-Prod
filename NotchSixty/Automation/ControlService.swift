@@ -95,7 +95,7 @@ final class ControlService {
 
     static func isProcessing(_ state: AudioLifecycleState) -> Bool {
         switch state {
-        case .starting, .running, .reconfiguring, .recoveringOutput: return true
+        case .starting, .running, .reconfiguring, .recoveringOutput, .outputHeldByAnotherApp: return true
         default: return false
         }
     }
