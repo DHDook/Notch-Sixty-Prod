@@ -1,40 +1,20 @@
 import Foundation
 
-/// E4 S26a: tonal virtual microphone ("remote microphone" technique) for the quiet zone at the ears.
-///
-/// Pure phasor maths, offline and not wired to any output: nothing here arms or drives anti-noise.
-/// Derivation (single tone, single anti-noise output y, complex phasors at the tone frequency):
-///   - monitor error  e_mon = d_mon + S_mon y     (the real microphone, always present)
-///   - ear error      e_ear = d_ear + S_ear y     (not measured live)
-///   - for a steady tone d_ear = R d_mon, with R the monitor-to-ear ratio surveyed at setup.
-///   - virtual error  e_virt = R (e_mon - Ŝ_mon y) + Ŝ_ear y = R e_mon + (Ŝ_ear - R Ŝ_mon) y
-/// So the S18 worker adapts on e_mon with the effective secondary path Ŝ_eff = Ŝ_ear - R Ŝ_mon.
-/// Each ear position is a Room Correction measurement position, so Ŝ_ear comes from its impulse
-/// responses. Ratio method (Elliott and Garcia-Bonito, "Active control of sound at a remote
-/// microphone", 1995, remote-microphone technique): both visits measure the noise phasor against
-/// the canceller oscillator, which the S19 PLL keeps locked, so they are comparable in time.
-/// Realtime: not used on an audio thread; pure value maths. Sample rate: only the lock-in
-/// helper sees it, and it is exact at any device rate up to 384 kHz.
-enum QuietZoneTonePhasor {
-    /// Lock-in demodulation of `samples` at `frequencyHz`: the phasor A e^{jφ} of A cos(2π f t + φ),
-    /// with t = 0 at the first sample, using a Hann window so a partial cycle count does not bias it.
-    static func measure(samples: [Float], frequencyHz: Double, sampleRate: Double) -> ActiveQuietZoneComplex? {
-        let n = samples.count
-        guard n >= 16, frequencyHz > 0, sampleRate > 0, frequencyHz < sampleRate / 2 else { return nil }
-        var re = 0.0, im = 0.0, wsum = 0.0
-        let w = 2 * Double.pi * frequencyHz / sampleRate
-        for i in 0..<n {
-            let win = 0.5 - 0.5 * cos(2 * Double.pi * (Double(i) + 0.5) / Double(n))
-            let x = Double(samples[i]) * win
-            re += x * cos(w * Double(i))
-            im -= x * sin(w * Double(i))
-            wsum += win
-        }
-        guard wsum > 0 else { return nil }
-        let scale = 2 / wsum
-        return ActiveQuietZoneComplex(real: re * scale, imaginary: im * scale)
-    }
-}
+// E4 S26a: tonal virtual microphone ("remote microphone" technique) for the quiet zone at the ears.
+//
+// Pure phasor maths, offline and not wired to any output: nothing here arms or drives anti-noise.
+// Derivation (single tone, single anti-noise output y, complex phasors at the tone frequency):
+//   - monitor error  e_mon = d_mon + S_mon y     (the real microphone, always present)
+//   - ear error      e_ear = d_ear + S_ear y     (not measured live)
+//   - for a steady tone d_ear = R d_mon, with R the monitor-to-ear ratio surveyed at setup.
+//   - virtual error  e_virt = R (e_mon - Ŝ_mon y) + Ŝ_ear y = R e_mon + (Ŝ_ear - R Ŝ_mon) y
+// So the S18 worker adapts on e_mon with the effective secondary path Ŝ_eff = Ŝ_ear - R Ŝ_mon.
+// Each ear position is a Room Correction measurement position, so Ŝ_ear comes from its impulse
+// responses. Ratio method (Elliott and Garcia-Bonito, "Active control of sound at a remote
+// microphone", 1995, remote-microphone technique): both visits measure the noise phasor against
+// the canceller oscillator, which the S19 PLL keeps locked, so they are comparable in time.
+// Realtime: not used on an audio thread; pure value maths. Sample rate: only the lock-in
+// helper sees it, and it is exact at any device rate up to 384 kHz.
 
 /// Repeated noise phasors at one position for one tone, each against the canceller oscillator.
 struct QuietZoneVirtualMicVisit: Equatable, Sendable {
