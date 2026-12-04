@@ -107,13 +107,25 @@ if selected e8_thermal_limit_reference; then
     echo "::endgroup::"
 fi
 
-# E37 S1: clock-follower resampler flatness and image rejection against the written ratio model at the eight rates.
+# E37 S1, S6 (G7): clock-follower resampler flatness, image rejection and residual phase error against the written ratio
+# model at the eight rates.
 if selected e37_clock_resampler_reference; then
     echo "::group::e37_clock_resampler_reference"
     if python3 ci/acoustic_reference_lab/e37_clock_resampler_reference.py; then
         passed+=(e37_clock_resampler_reference)
     else
         failed+=(e37_clock_resampler_reference)
+    fi
+    echo "::endgroup::"
+fi
+
+# E37 S6 (G6): DLL and satellite follower lock time, step response and bypass against the written model at the eight rates.
+if selected e37_clock_follower_reference; then
+    echo "::group::e37_clock_follower_reference"
+    if python3 ci/acoustic_reference_lab/e37_clock_follower_reference.py; then
+        passed+=(e37_clock_follower_reference)
+    else
+        failed+=(e37_clock_follower_reference)
     fi
     echo "::endgroup::"
 fi

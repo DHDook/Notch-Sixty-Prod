@@ -50,6 +50,12 @@ extension AudioIOEngine {
         DeviceLatencyCompensation.seconds(deviceLatencyEntries(session: session))
     }
 
+    /// E37 S4a: once the satellites are up, the device latencies are known; align the outputs to them. The routed start
+    /// calls this right after creating the session; the session forwards it to its already running satellite controller.
+    func observeSatelliteChanges(of session: CoreAudioNChannelTransportSession) {
+        session.onSatellitesChanged = { [weak self] in MainActor.assumeIsolated { self?.refreshDeviceOffsetCompensation() } }
+    }
+
     /// Called when satellites come up or go and after a measurement: rebuilds the running graph through the normal live
     /// edit when the alignment would move by at least a quarter frame. A refused rebuild keeps the running graph and says why.
     func refreshDeviceOffsetCompensation() {

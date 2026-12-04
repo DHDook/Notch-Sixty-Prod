@@ -274,6 +274,65 @@ final class SatelliteOutputTests: XCTestCase {
         controller.stop()
     }
 
+    /// E37 S6 (G22): the restart events that make a measured offset stale (wake, unplug and return, a rate change) each
+    /// count once on the satellite's report, driven through the fake driver; a buffer-size rebuild and an idle device-list
+    /// event count nothing, and a satellite that is waiting for its device keeps the count until it comes back.
+    func testControllerCountsWakeReturnAndRateChangeButNotABufferSizeChange() throws {
+        let bridge = UnsafeMutablePointer<N60LiveNChannelBridge>.allocate(capacity: 1)
+        defer { bridge.deallocate() }
+        let tee = try XCTUnwrap(N60SatelliteTeeCreate(bridge, 6, 0, 4, 4096))
+        defer { N60SatelliteTeeDestroy(tee) }
+        let driver = FakeSatelliteDriver()
+        driver.devices = [Self.device(id: 41, uid: "sub", channels: 2, rate: 48_000)]
+        let controller = try XCTUnwrap(SatelliteOutputController(
+            tee: tee, satellites: [SatelliteChannelLayout(uid: "sub", firstChannel: 4, channelCount: 2)],
+            masterRate: 48_000, masterBufferFrames: 256, driver: driver, events: nil))
+        func stale() throws -> (UInt64, OffsetStaleEvent?) {
+            let report = try XCTUnwrap(controller.reports().first)
+            return (report.staleGeneration, report.staleEvent)
+        }
+
+        // The first bring-up is not a restart.
+        controller.start()
+        XCTAssertEqual(try stale().0, 0)
+        XCTAssertNil(try stale().1)
+        controller.refresh()
+        XCTAssertEqual(try stale().0, 0, "a device-list event that changes nothing is not a restart")
+
+        // Wake.
+        controller.didWake()
+        XCTAssertEqual(try stale().0, 1)
+        XCTAssertEqual(try stale().1, .wake)
+
+        // Unplug: nothing counts while the device is away; its return under a new device ID counts once.
+        driver.devices = []
+        controller.refresh()
+        XCTAssertEqual(try stale().0, 1)
+        controller.refresh()
+        XCTAssertEqual(try stale().0, 1)
+        driver.devices = [Self.device(id: 42, uid: "sub", channels: 2, rate: 48_000)]
+        controller.refresh()
+        XCTAssertEqual(controller.reports().map(\.state), [.running])
+        XCTAssertEqual(try stale().0, 2)
+        XCTAssertEqual(try stale().1, .returned)
+
+        // A rate change, reported by the device-settings observer.
+        let observer = try XCTUnwrap(driver.handlers[42])
+        driver.devices = [Self.device(id: 42, uid: "sub", channels: 2, rate: 96_000)]
+        observer()
+        XCTAssertEqual(try stale().0, 3)
+        XCTAssertEqual(try stale().1, .rateChange)
+
+        // A buffer-size change rebuilds the satellite but leaves the offset valid.
+        let rebuilds = driver.log.count
+        driver.buffer = 480
+        try XCTUnwrap(driver.handlers[42])()
+        XCTAssertEqual(driver.log.count, rebuilds + 4, "the satellite was rebuilt at the new buffer size")
+        XCTAssertEqual(try stale().0, 3)
+        XCTAssertEqual(try stale().1, .rateChange)
+        controller.stop()
+    }
+
     // MARK: Eligibility and layout (the flags-off path stays the aggregate)
 
     func testOnlyAFlaggedMultiDeviceRouteOnItsReferenceUsesSatellites() {
@@ -407,7 +466,8 @@ final class SatelliteOutputTests: XCTestCase {
     }
 }
 
-private final class FakeSatelliteDriver: SatelliteDeviceDriving {
+/// A fake Core Audio driver for the satellite path (shared with `ClockSyncEndToEndTests`).
+final class FakeSatelliteDriver: SatelliteDeviceDriving {
     var devices: [AudioOutputDevice] = []
     var log: [String] = []
     var startStatus: OSStatus = noErr
@@ -417,6 +477,8 @@ private final class FakeSatelliteDriver: SatelliteDeviceDriving {
     var buffer: UInt32 = 240
     var handlers: [AudioDeviceID: () -> Void] = [:]
     func bufferFrames(of deviceID: AudioDeviceID) -> UInt32? { buffer }
+    var timings: [AudioDeviceID: SatelliteOutputTiming] = [:]
+    func outputTiming(of deviceID: AudioDeviceID) -> SatelliteOutputTiming? { timings[deviceID] }
 
     private final class Token {}
     func observeDeviceSettings(deviceID: AudioDeviceID, handler: @escaping () -> Void) -> AnyObject? {

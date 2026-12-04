@@ -330,8 +330,12 @@ final class CoreAudioNChannelTransportSession {
     /// their own IOProcs. nil on every other route (the aggregate path is unchanged).
     private var satelliteTee: UnsafeMutablePointer<N60SatelliteTee>?
     private var satelliteController: SatelliteOutputController?
-    /// E37 S4a: handed to the satellite controller when it is created (the engine re-checks the offset compensation).
-    var onSatellitesChanged: (() -> Void)?
+    /// E37 S4a: the engine re-checks the offset compensation when satellites come up or go. The controller is created
+    /// and started inside `init`, before the engine can set this, so a later assignment is forwarded to it (S6: the first
+    /// report was lost before; the controller calls it asynchronously on the main queue, after the assignment).
+    var onSatellitesChanged: (() -> Void)? {
+        didSet { satelliteController?.onSatellitesChanged = onSatellitesChanged }
+    }
     private var isCaptureStarted = false
     private var isOutputStarted = false
     private var stopped = false
@@ -740,7 +744,6 @@ final class CoreAudioNChannelTransportSession {
                         tee: tee, satellites: satelliteLayout.satellites, masterRate: outputFormat.sampleRate,
                         masterBufferFrames: outputBufferFrames, driver: satelliteDriver, events: AudioHardwareEventMonitor(),
                         masterUID: satelliteLayout.master.uid)
-                    satelliteController?.onSatellitesChanged = onSatellitesChanged
                     guard satelliteController != nil else {
                         throw LiveNChannelTransportError.ioProcUnavailable(role: "satellite output")
                     }
@@ -792,7 +795,8 @@ final class CoreAudioNChannelTransportSession {
         sampleRate: Double,
         outputBufferFrames: UInt32 = 512,
         unifiedGraphConfiguration: UnifiedGraphConfiguration,
-        ancFeedSplitter: N60SpeakerBusSplitterSnapshot? = nil
+        ancFeedSplitter: N60SpeakerBusSplitterSnapshot? = nil,
+        satelliteDriver: SatelliteDeviceDriving? = nil
     ) throws {
         self.selectedOutput = selectedOutput
         self.routePlan = routePlan
@@ -835,6 +839,28 @@ final class CoreAudioNChannelTransportSession {
         installLoudnessWorker(newBridge, sampleRate: sampleRate)
         registerHostTimeSink(newBridge, host: unifiedGraphHost)
         if hostedAnc != nil { N60LiveNChannelBridgeSetOutputGain(newBridge, 1) }
+        // E37 S6: with a fake driver, the satellite path is built exactly as the production init builds it (same
+        // eligibility, layout, tee and controller); only the master IOProc is left to the test, which calls it directly.
+        if let satelliteDriver, SatelliteOutputController.isEligible(
+            routePlan: routePlan, selectedOutputUID: selectedOutput.uid,
+            flagEnabled: FeatureFlags.isEnabledProcessWide(.clockSync)),
+           let layout = SatelliteOutputController.layout(routePlan: routePlan, devices: satelliteDriver.outputDevices()) {
+            guard let tee = N60SatelliteTeeCreate(
+                newBridge, routePlan.physicalChannelCount, layout.master.firstChannel, layout.master.channelCount,
+                max(outputBufferFrames &* 2, 8192)) else {
+                stop(fadeOut: false)
+                throw LiveNChannelTransportError.ioProcUnavailable(role: "satellite output")
+            }
+            satelliteTee = tee
+            satelliteController = SatelliteOutputController(
+                tee: tee, satellites: layout.satellites, masterRate: sampleRate, masterBufferFrames: outputBufferFrames,
+                driver: satelliteDriver, events: nil, masterUID: layout.master.uid)
+            guard satelliteController != nil else {
+                stop(fadeOut: false)
+                throw LiveNChannelTransportError.ioProcUnavailable(role: "satellite output")
+            }
+            satelliteController?.start()
+        }
     }
 
     deinit {
@@ -885,6 +911,9 @@ final class CoreAudioNChannelTransportSession {
         }
         return output
     }
+
+    /// Test seam (E37 S6): the satellite tee the test drives with `N60SatelliteMasterIOProc` and the slot IOProcs.
+    var testingSatelliteTee: UnsafeMutablePointer<N60SatelliteTee>? { satelliteTee }
 
     /// Test seam (G29): replaces the bridge's host-time sink while no block runs; nil restores the feed's own sink.
     func testingSwapHostTimeSink(_ function: N60LiveNChannelHostTimeSinkFunction?, context: UnsafeMutableRawPointer?) {
