@@ -74,9 +74,52 @@ struct DeviceOffsetLoopbackSetup: Codable, Equatable, Sendable {
     }
 }
 
+/// E37 S4c (Q11 (ii)): the offset between two devices as the HAL measurement aggregate plays them, measured with the same
+/// loopback cables. Calibration and Lab captures run on that aggregate (Q3), so a capture of a speaker on a non-reference
+/// device carries this offset; the satellite path removes its own offset (S4a), so the capture is shifted by this one
+/// before an alignment is designed. The whole offset is stored (not a residual): the aggregate's internal alignment is
+/// not reported per device. Keyed by the aggregate's reference (clock) device, the other device and the one rate the
+/// aggregate runs at.
+struct AggregateOffsetRecord: Codable, Equatable, Sendable {
+    var referenceUID: String
+    var deviceUID: String
+    var sampleRate: Double
+    /// Seconds `deviceUID` plays later than `referenceUID` through the aggregate (negative: earlier).
+    var offsetSeconds: Double
+    /// The repeats' range, in frames at `sampleRate`.
+    var spreadFrames: Double
+    var measuredAt: Date
+}
+
 struct DeviceOffsetTable: Codable, Equatable, Sendable {
     var records: [DeviceOffsetRecord] = []
     var loopback: DeviceOffsetLoopbackSetup?
+    /// E37 S4c: the aggregate's offsets, beside the satellite records. Optional so a table stored before S4c (or with no
+    /// aggregate measurement) encodes byte-identically.
+    var aggregateRecords: [AggregateOffsetRecord]?
+
+    /// How much later `deviceUID` plays than `referenceUID` through the measurement aggregate at `sampleRate`. nil: not
+    /// measured with this clock device, pair and rate. A record measured with the other device as the aggregate's clock
+    /// is not negated: which device is the clock changes the aggregate's alignment. 0 for the reference itself.
+    func aggregateOffsetSeconds(referenceUID: String, deviceUID: String, sampleRate: Double) -> Double? {
+        if referenceUID == deviceUID { return 0 }
+        let all = aggregateRecords ?? []
+        func find(_ ref: String, _ dev: String) -> AggregateOffsetRecord? {
+            all.last { $0.referenceUID == ref && $0.deviceUID == dev && abs($0.sampleRate - sampleRate) < Self.rateTolerance }
+        }
+        return find(referenceUID, deviceUID)?.offsetSeconds
+    }
+
+    /// Stores `new`, replacing a record of the same clock device, device and rate.
+    mutating func storeAggregate(_ new: AggregateOffsetRecord) {
+        var all = aggregateRecords ?? []
+        all.removeAll {
+            abs($0.sampleRate - new.sampleRate) < Self.rateTolerance
+                && $0.referenceUID == new.referenceUID && $0.deviceUID == new.deviceUID
+        }
+        all.append(new)
+        aggregateRecords = all
+    }
 
     /// Two nominal rates are the same setting when they differ by less than this.
     static let rateTolerance = 0.5

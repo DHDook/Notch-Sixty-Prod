@@ -12,6 +12,9 @@ struct UnifiedGraphStageSpec: Equatable {
     var laneMask: UInt64 = 0
     var capacityFrames: UInt32 = 0
     var params: [Float] = []
+    /// E23 S7b (graph ABI v54): `N60_STAGE_FLAG_*` bits, today only `N60_STAGE_FLAG_SHED`. Only `UnifiedGraphHost` sets it,
+    /// from its overload shed set; a live shed is a parameter record, so the bit is not part of the topology.
+    var flags: UInt32 = 0
 }
 
 /// E6 S8d (ABI v9): what the kernel's denoiser sees while it is off, so a graph without the stage keeps
@@ -239,7 +242,7 @@ struct UnifiedGraphSpec: Equatable {
                 }
                 out.append(UnifiedGraphStageSpec(
                     kind: s.kind, stageId: s.stageId, laneA: s.laneA, laneB: s.laneB,
-                    laneMask: s.laneMask, capacityFrames: s.capacityFrames, params: params
+                    laneMask: s.laneMask, capacityFrames: s.capacityFrames, params: params, flags: s.flags
                 ))
             }
         }
@@ -286,6 +289,7 @@ struct UnifiedGraphSpec: Equatable {
             desc.laneB = stage.laneB
             desc.capacityFrames = stage.capacityFrames
             desc.laneMask = stage.laneMask
+            desc.flags = stage.flags
             desc.paramCount = UInt32(stage.params.count)
             if !stage.params.isEmpty {
                 let buffer = UnsafeMutablePointer<Float>.allocate(capacity: stage.params.count)

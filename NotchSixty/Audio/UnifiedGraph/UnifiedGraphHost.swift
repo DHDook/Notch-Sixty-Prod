@@ -231,6 +231,8 @@ final class UnifiedGraphHost: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         var out = spec
         out.stages.removeAll { $0.kind == N60_STAGE_DITHER.rawValue }
+        // E23 S7b: the overload shed belongs to this live host; a spec copied for export or measurement builds unshed.
+        for index in out.stages.indices { out.stages[index].flags &= ~UInt32(N60_STAGE_FLAG_SHED) }
         return out
     }
 
@@ -260,7 +262,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
     func applyPostOnly(_ newSpec: UnifiedGraphSpec) throws -> UnifiedGraphApplyResult {
         lock.lock(); defer { lock.unlock() }
         guard let graph else { throw UnifiedGraphError.invalidConfiguration("graph released") }
-        var wanted = withDitherLocked(newSpec)
+        var wanted = withShedFlagsLocked(withDitherLocked(newSpec))
         if let index = inputOversIndexLocked(in: wanted) {
             wanted.stages[index].params = [inputOverDetect ? 1 : 0, inputOverGeneration]
         }
@@ -604,7 +606,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
     private func applyLocked(_ requested: UnifiedGraphSpec, linearFade: Bool = false) throws -> UnifiedGraphApplyResult {
         guard let graph else { throw UnifiedGraphError.invalidConfiguration("graph released") }
         // E33 S10: the live detector state belongs to the host; a spec from the translator carries detect 0, generation 0.
-        var newSpec = withDitherLocked(requested)
+        var newSpec = withShedFlagsLocked(withDitherLocked(requested))
         if let index = inputOversIndexLocked(in: newSpec) {
             newSpec.stages[index].params = [inputOverDetect ? 1 : 0, inputOverGeneration]
         }
@@ -784,14 +786,112 @@ final class UnifiedGraphHost: @unchecked Sendable {
     }
 
     /// E20 S10 part 6 (G12): the render load over the last completed one-second window
-    /// (`n60_graph_read_load`); nil when no graph renders. Control plane.
+    /// (`n60_graph_read_load`); nil when no graph renders. Control plane. E23 S7b: with the late-block counts.
     func renderLoad() -> UnifiedGraphRenderLoad? {
         lock.lock(); defer { lock.unlock() }
         guard let graph else { return nil }
         var out = n60_graph_load()
         out.structSize = UInt32(MemoryLayout<n60_graph_load>.size)
         guard n60_graph_read_load(graph, &out) == N60_STATUS_OK else { return nil }
-        return UnifiedGraphRenderLoad(windowBlocks: out.windowBlocks, meanLoad: out.meanLoad, peakLoad: out.peakLoad)
+        return UnifiedGraphRenderLoad(
+            windowBlocks: out.windowBlocks, meanLoad: out.meanLoad, peakLoad: out.peakLoad,
+            lateBlocks: out.lateBlocks, lateBlocksInRebuild: out.lateBlocksInRebuild, deadlineFraction: out.deadlineFraction)
+    }
+
+    // MARK: Overload shed (E23 S7b, graph ABI v54)
+
+    /// Stage kinds the overload step-down has shed on this host (`OverloadStepDownPolicy`). Host-owned like the dither
+    /// groups, so every spec applied later (stereo, N-channel, routed, binaural) builds those stages shed and a user edit or
+    /// preset switch never brings one back. Only sheddable kinds (`n60_graph_stage_sheddable`) are kept.
+    private var shedKinds: Set<UInt32> = []
+
+    /// `spec` with `N60_STAGE_FLAG_SHED` set on exactly the stages whose kind is in `shedKinds`.
+    private func withShedFlagsLocked(_ spec: UnifiedGraphSpec) -> UnifiedGraphSpec {
+        var out = spec
+        let bit = UInt32(N60_STAGE_FLAG_SHED)
+        for index in out.stages.indices {
+            if shedKinds.contains(out.stages[index].kind) { out.stages[index].flags |= bit } else { out.stages[index].flags &= ~bit }
+        }
+        return out
+    }
+
+    /// The kinds now shed (control plane, for the step-down and tests).
+    var currentShedKinds: Set<UInt32> { lock.lock(); defer { lock.unlock() }; return shedKinds }
+
+    /// Sheds (or restores) stages by kind without a rebuild: one `N60_PARAM_SHED` record per stage whose state changes, then
+    /// the recorded spec carries the build flag so later publishes keep the stage shed (S7a: the record goes first, the flag
+    /// follows). Kinds the core does not allow to shed are ignored. Throws when the mailbox refuses the records; nothing is
+    /// changed then and the caller tries again at its next poll. Control plane.
+    func setShedKinds(_ kinds: Set<UInt32>) throws {
+        lock.lock(); defer { lock.unlock() }
+        guard let graph else { throw UnifiedGraphError.invalidConfiguration("graph released") }
+        let wanted = kinds.filter { n60_graph_stage_sheddable($0) != 0 }
+        guard wanted != shedKinds else { return }
+        var records: [n60_param_record] = []
+        for stage in spec.stages where n60_graph_stage_sheddable(stage.kind) != 0 {
+            let shed = wanted.contains(stage.kind)
+            guard shed != shedKinds.contains(stage.kind) else { continue }
+            records.append(n60_param_record(stageId: stage.stageId, paramIndex: N60_PARAM_SHED, value: shed ? 1 : 0, reserved: 0))
+        }
+        if !records.isEmpty {
+            let status = records.withUnsafeBufferPointer { n60_graph_post_params(graph, $0.baseAddress, UInt32($0.count)) }
+            guard status == N60_STATUS_OK else { throw UnifiedGraphError.coreStatus(status.rawValue) }
+        }
+        shedKinds = wanted
+        spec = withShedFlagsLocked(spec)
+    }
+
+    /// Compares each sheddable stage's read-back state with the shed set and reposts the switch for stages that disagree now
+    /// and disagreed in `previous` (a record the core dropped with a refused or cancelled snapshot). Returns the stage IDs
+    /// that disagree now. Fading states agree with their target. Control plane.
+    func repairShed(confirming previous: Set<UInt32>) -> Set<UInt32> {
+        lock.lock(); defer { lock.unlock() }
+        guard let graph else { return [] }
+        var mismatched: Set<UInt32> = []
+        var records: [n60_param_record] = []
+        for stage in spec.stages where n60_graph_stage_sheddable(stage.kind) != 0 {
+            var state: UInt32 = 0
+            guard n60_graph_read_shed(graph, stage.stageId, &state) == N60_STATUS_OK else { continue }
+            let shed = shedKinds.contains(stage.kind)
+            let headingShed = state == N60_SHED_SHEDDING || state == N60_SHED_SHED
+            guard shed != headingShed else { continue }
+            mismatched.insert(stage.stageId)
+            if previous.contains(stage.stageId) {
+                records.append(n60_param_record(stageId: stage.stageId, paramIndex: N60_PARAM_SHED, value: shed ? 1 : 0, reserved: 0))
+            }
+        }
+        if !records.isEmpty {
+            _ = records.withUnsafeBufferPointer { n60_graph_post_params(graph, $0.baseAddress, UInt32($0.count)) }
+        }
+        return mismatched
+    }
+
+    /// Test seam: posts one shed switch behind the shed set's back, as if a record had been lost (the case `repairShed`
+    /// mends).
+    func postShedSwitchForTesting(stageId: UInt32, shed: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        guard let graph else { return }
+        var record = n60_param_record(stageId: stageId, paramIndex: N60_PARAM_SHED, value: shed ? 1 : 0, reserved: 0)
+        _ = n60_graph_post_params(graph, &record, 1)
+    }
+
+    /// The shed state of a stage (`N60_SHED_*`); nil for an unknown or non-sheddable stage. Control plane.
+    func shedState(stageId: UInt32) -> UInt32? {
+        lock.lock(); defer { lock.unlock() }
+        guard let graph else { return nil }
+        var state: UInt32 = 0
+        guard n60_graph_read_shed(graph, stageId, &state) == N60_STATUS_OK else { return nil }
+        return state
+    }
+
+    /// Stage kinds in the recorded spec (control plane): what a step-down step can act on, and whether a generator or probe
+    /// feed is running.
+    var stageKinds: Set<UInt32> { lock.lock(); defer { lock.unlock() }; return Set(spec.stages.map(\.kind)) }
+
+    /// Stages of the recorded spec whose kind is in `kinds`, in graph order (control plane, for the notice and tests).
+    func stages(ofKinds kinds: Set<UInt32>) -> [UnifiedGraphStageSpec] {
+        lock.lock(); defer { lock.unlock() }
+        return spec.stages.filter { kinds.contains($0.kind) }
     }
 
     /// Gain reduction, true-peak and guard readings of the graph's compressor and protection
@@ -939,6 +1039,11 @@ struct UnifiedGraphRenderLoad: Equatable, Sendable {
     let windowBlocks: UInt32
     let meanLoad: Float
     let peakLoad: Float
+    /// E23 S7b (graph ABI v54): blocks whose render time passed `deadlineFraction` of the block period, monotonic since the
+    /// graph was built; blocks that ran while a rebuild warmed or faded count in `lateBlocksInRebuild` instead.
+    var lateBlocks: UInt64 = 0
+    var lateBlocksInRebuild: UInt64 = 0
+    var deadlineFraction: Float = N60_GRAPH_DEADLINE_FRACTION_DEFAULT
 
     var displayText: String {
         guard windowBlocks > 0 else { return "measuring" }

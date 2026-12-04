@@ -27,6 +27,7 @@ struct ProductionClockOffsetSheet: View {
                 }
                 .disabled(model.phase == .measuring)
                 phaseView
+                aggregateView
                 ViewThatFits(in: .horizontal) {
                     HStack { buttons }
                     VStack(alignment: .leading) { buttons }
@@ -103,9 +104,32 @@ struct ProductionClockOffsetSheet: View {
         }
     }
 
+    /// E37 S4c: the Lab (measurement aggregate) offset, offered once the satellite offset is measured.
+    @ViewBuilder
+    private var aggregateView: some View {
+        if model.hasAggregateStep, case .done = model.phase {
+            Text("Measure for Lab: with the same cables, time the two devices through the measurement path the Lab uses, so "
+                + "Lab measurements of a speaker split over both devices line up. This stops playback for about 5 seconds.")
+                .font(DesignType.caption.font).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        switch model.aggregatePhase {
+        case .setup: EmptyView()
+        case .measuring: ProgressView("Measuring through the measurement path")
+        case .done(let text):
+            Text(text).font(DesignType.caption.font).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("offset-aggregate-result")
+        case .failed(let text):
+            Text(text).font(DesignType.caption.font).foregroundStyle(StatusLevel.problem.color)
+                .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("offset-aggregate-failure")
+        }
+    }
+
     @ViewBuilder
     private var buttons: some View {
         Button("Measure") { Task { await model.measure() } }.disabled(!model.canMeasure)
+        if model.hasAggregateStep {
+            Button("Measure for Lab") { Task { await model.measureAggregate() } }.disabled(!model.canMeasureAggregate)
+        }
         Button(model.phase == .setup ? "Cancel" : "Close", action: onClose)
     }
 }

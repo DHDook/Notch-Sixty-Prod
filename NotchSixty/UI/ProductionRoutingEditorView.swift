@@ -36,7 +36,8 @@ struct ProductionRoutingEditorView: View {
         Self.syncContext(model, engine: engine)
         _model = StateObject(wrappedValue: model)
         _commissioning = StateObject(wrappedValue: SpeakerCommissioningController(host: engine))
-        _alignment = StateObject(wrappedValue: SpeakerRoutingAlignmentController(model: model))
+        _alignment = StateObject(wrappedValue: SpeakerRoutingAlignmentController(
+            model: model, aggregateOffsets: { [weak engine] in engine?.aggregateOffsetTableForAlignment() }))
     }
 
     /// E8 A5: the model follows the live profile, layout, bass management and device rate; it is never re-created.

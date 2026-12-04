@@ -895,6 +895,15 @@ final class MIMOTreatmentController: ObservableObject {
         refreshReadout()
     }
 
+    /// E23 S7b: a processing overload disarms Room Treatment with `.processingOverload` before any stage is shed. Never arms.
+    func disarmForOverload() {
+        host.disarmTreatment(reason: .processingOverload)
+        refreshReadout()
+    }
+
+    /// E23 S7b: the arm switch itself (no readout refresh), read once a second by the overload step-down.
+    var isTreatmentArmedNow: Bool { host.treatment.arm.isArmed }
+
     func bypass() {
         bypassRequested = true
         host.disarmTreatment()
