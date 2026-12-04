@@ -8,6 +8,8 @@ enum SessionEventKind: String, Codable, CaseIterable, Sendable {
     case clip, truePeakOver, limiter, protection, dropout, deviceLoss, deviceRecovered, rateChange, inputOver
     /// E12 S20: an Active Acoustics arm, disarm, guard trip or bypass. `place` holds the sentence in plain words.
     case treatment
+    /// E23 S7c: the overload step-down paused stages (one event per step) or the user restored them. `place` holds the sentence.
+    case stepDown
 
     var title: String {
         switch self {
@@ -21,6 +23,7 @@ enum SessionEventKind: String, Codable, CaseIterable, Sendable {
         case .rateChange: return "Rate change"
         case .inputOver: return "Input overs"
         case .treatment: return "Active acoustics"
+        case .stepDown: return "Overload step-down"
         }
     }
 }
@@ -50,13 +53,13 @@ struct SessionEvent: Codable, Equatable, Identifiable, Sendable {
         case .deviceLoss, .deviceRecovered: return ""
         case .rateChange: return String(format: "%.1f kHz", amount / 1_000)
         case .inputOver: return "\(Int(amount)) overs"
-        case .treatment: return ""
+        case .treatment, .stepDown: return ""
         }
     }
 
     /// One line for the History card, VoiceOver and the text export (time added by the caller).
     func summary(timeText: String) -> String {
-        if kind == .treatment { return "\(timeText) · \(place)" }
+        if kind == .treatment || kind == .stepDown { return "\(timeText) · \(place)" }
         var parts = [timeText, kind.title]
         if !place.isEmpty { parts.append(place) }
         let d = detail
@@ -171,6 +174,11 @@ struct SessionEventLog: Equatable, Sendable {
         for (lane, count) in counts.enumerated() where count > last[lane] {
             record(.inputOver, place: "Input \(lane + 1)", amount: Double(count - last[lane]), at: now, sum: true)
         }
+    }
+
+    /// E23 S7c: one overload step-down or restore, in plain words. Never merged: each is its own event.
+    mutating func noteStepDown(_ sentence: String, at now: Date) {
+        append(SessionEvent(id: UUID(), time: now, lastTime: now, kind: .stepDown, place: sentence, amount: 0, count: 1))
     }
 
     /// E12 S20: one plain-words sentence (an arm, a disarm, a guard trip or a bypass). Never merged: each is its own event.
@@ -349,6 +357,13 @@ final class SessionEventHistory: ObservableObject {
     /// E12 S20: Active Acoustics arm, disarm, guard trip and bypass, in plain words.
     func noteTreatment(_ sentence: String, now: Date = Date()) {
         log.note(sentence, at: now)
+        dirty = true
+        saveIfDue(now: now)
+    }
+
+    /// E23 S7c: an overload step (or the user's Restore all), in plain words.
+    func noteStepDown(_ sentence: String, now: Date = Date()) {
+        log.noteStepDown(sentence, at: now)
         dirty = true
         saveIfDue(now: now)
     }

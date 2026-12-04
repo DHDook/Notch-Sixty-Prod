@@ -328,8 +328,14 @@ final class AnalysisDemandLedger {
 
     init(apply: @escaping (UInt32) -> Void) { self.apply = apply }
 
-    /// The union of every held mask (0 when none).
-    var effective: UInt32 { holders.values.reduce(0, |) }
+    /// E23 S7c: while the overload step-down has paused analysis, the worker gets no demand (RTA, spectrogram, spectrum, stereo
+    /// and loudness analysis stop competing for cores); the held masks are kept and come back with Restore all.
+    var paused = false {
+        didSet { if paused != oldValue { apply(effective) } }
+    }
+
+    /// The union of every held mask (0 when none or while paused).
+    var effective: UInt32 { paused ? 0 : holders.values.reduce(0, |) }
 
     /// Holds `mask` and publishes the union. Returns the token that releases it.
     func acquire(_ mask: UInt32) -> UUID {

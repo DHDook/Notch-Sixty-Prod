@@ -324,6 +324,8 @@ final class CoreAudioNChannelTransportSession {
     private var captureIOProcID: AudioDeviceIOProcID?
     private var outputIOProcID: AudioDeviceIOProcID?
     private var outputDeviceID = AudioDeviceID(kAudioObjectUnknown)
+    /// E23 S7c (G80): the device the output IOProc runs on (the aggregate on an aggregate-output route).
+    var ioProcDeviceID: AudioDeviceID { outputDeviceID }
     /// E37 S2: set when `e37.clock-sync` runs the graph on the master device alone and feeds the other devices through
     /// their own IOProcs. nil on every other route (the aggregate path is unchanged).
     private var satelliteTee: UnsafeMutablePointer<N60SatelliteTee>?

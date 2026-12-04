@@ -581,6 +581,7 @@ struct ProductionRootView: View {
                     acoustics: AcousticsStatusSource(
                         ambient: product.ambientCompensation, quietZone: product.activeQuietZone,
                         microphone: product.calibration, mimoTreatment: product.mimoTreatment),
+                    overload: product.overloadStepDown,
                     entryCard: setupEntryCard)
             } else {
                 ProductionDashboardView(engine: engine, entryCard: setupEntryCard)
@@ -599,7 +600,8 @@ struct ProductionRootView: View {
                 engine: engine,
                 assistant: product.headroomAssistant,
                 requestedPage: navigation.requestedMetersPage,
-                onPageRequestTaken: { navigation.requestedMetersPage = nil }
+                onPageRequestTaken: { navigation.requestedMetersPage = nil },
+                overload: product.overloadStepDown
             )
         case .speakers:
             ProductionSpeakersView(engine: engine, profiles: product.profiles)
