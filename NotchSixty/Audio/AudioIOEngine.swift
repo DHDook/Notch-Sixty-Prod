@@ -1070,7 +1070,7 @@ final class AudioIOEngine {
                 restoreLowLatencyBuffers()
             }
         }
-        masterVolumeController.stopMonitoring()
+        stopMasterVolumeForTermination()
         onVolumeKeyRouteChange?(false)
         eventMonitor.stop()
     }

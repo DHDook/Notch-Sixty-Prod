@@ -29,7 +29,7 @@ extension AudioIOEngine {
             try setLifecycle(.running)
             try monitorSelectedOutput(output)
             try syncMasterVolumeMonitorToSelectedOutput()
-            setLastError(nil)
+            setLastError(exclusiveRestoreMessageAfterRebuild())
         } catch {
             tearDownTransport(fadeOut: false)
             if ExclusiveOutputAccess.isExclusiveAccessRefusal(error), exclusiveHolder(of: output) != nil {
@@ -43,8 +43,11 @@ extension AudioIOEngine {
     }
 
     func setLifecycle(_ nextState: AudioLifecycleState) throws {
+        let leavingHold = lifecycle.state == .outputHeldByAnotherApp && nextState != .outputHeldByAnotherApp
         try lifecycle.transition(to: nextState)
         mirrorLifecycleState()
+        // E23 S8 (G73): every exit from the hold puts back the device mute or volume the hold set.
+        if leavingHold { exclusiveHoldEnded(next: nextState) }
     }
 
     func buildTransport(output: AudioOutputDevice) throws {
@@ -697,8 +700,7 @@ extension AudioIOEngine {
     func forceFailedState(_ error: Error) {
         setLastError(error.localizedDescription)
         if AudioLifecycleStateMachine.canTransition(from: lifecycle.state, to: .failed) {
-            try? lifecycle.transition(to: .failed)
-            mirrorLifecycleState()
+            try? setLifecycle(.failed)  // runs the G73 restore when leaving the exclusive hold
         }
     }
 
@@ -715,9 +717,11 @@ extension AudioIOEngine {
         if !selectedIsPresent {
             masterVolumeController.stopMonitoring()
             masterVolume.setCapabilities(.softwareOnly)
-        } else {
+        } else if lifecycle.state != .outputHeldByAnotherApp {
+            // E23 S8 (G73): while held the monitor stays off, so the engine's own mute is not mirrored.
             try? syncMasterVolumeMonitorToSelectedOutput()
         }
+        retryPendingExclusiveRestore()
 
         if (!selectedIsPresent || !spatialSourceIsPresent)
             && (lifecycle.state == .running || lifecycle.state == .reconfiguring

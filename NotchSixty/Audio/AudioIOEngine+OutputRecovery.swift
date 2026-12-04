@@ -108,7 +108,7 @@ extension AudioIOEngine {
             if countsAsSampleRateChange { recovery.recordSampleRateChange() }
             recovery.finishReconfiguration()
             try setLifecycle(.running)
-            setLastError(nil)
+            setLastError(exclusiveRestoreMessageAfterRebuild())
             requestAudioUnitRackRebuildIfPending()
         } catch {
             tearDownTransport(fadeOut: false)
@@ -170,7 +170,7 @@ extension AudioIOEngine {
                 try syncMasterVolumeMonitorToSelectedOutput()
                 recovery.recordRecoverySuccess()
                 try setLifecycle(.running)
-                setLastError(nil)
+                setLastError(exclusiveRestoreMessageAfterRebuild())
                 recovery.finishRecovery()
                 requestAudioUnitRackRebuildIfPending()
                 return
