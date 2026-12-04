@@ -162,6 +162,53 @@ int main() {
         n60_graph_retire(g);
     }
 
+    // E23 S7a (ABI v54): the overload shed. Shed and restore records on the image and de-ess pair and on a denoiser (ring of its
+    // FFT size, profile held across a restore), reversed mid-fade, and republishes that keep the stages shed (ring carry) or
+    // bring one back running (reset at adopt): neither the blocks nor the adopt allocate or free.
+    for (double rate : rates) {
+        constexpr uint32_t N = 512;
+        const float img[8] = {1, 1, 0, 200, 4000, 0.5f, 1.5f, 1.5f};
+        const float dee[12] = {1, 3500, -3, 1, 6500, -30, 6, -12, 2, 1, 50, 0};
+        const float dn[9] = {1, 0, 0, -60, 0, 0, 0, 0, 0};
+        n60_stage_desc st[3] = {stage(N60_STAGE_DENOISER, 3, N60_LANE_ALL, dn, 9), stage(N60_STAGE_IMAGE, 1, 0, img, 8, 0, 1),
+                                stage(N60_STAGE_DEESS, 2, 0, dee, 12, 0, 1)};
+        n60_graph_desc d{};
+        d.structSize = sizeof d;
+        d.abiVersion = N60_GRAPH_ABI_VERSION;
+        d.sampleRate = rate;
+        d.maxBlockFrames = N;
+        d.inputChannels = d.outputChannels = 2;
+        d.stages = st;
+        d.stageCount = 3;
+        n60_graph *g = nullptr;
+        CHECK(n60_graph_build(&d, &g) == N60_STATUS_OK, "build shed");
+        n60_rebuild_options instant{sizeof instant, 0.0f, 0.0f, 0};
+        float l[N], r[N], ol[N], orr[N];
+        for (uint32_t i = 0; i < N; i++) { l[i] = 0.3f * std::sin(0.9f * i); r[i] = 0.3f * std::cos(1.1f * i); }
+        const float *in[2] = {l, r};
+        float *out[2] = {ol, orr};
+        for (int round = 0; round < 24; round++) {
+            const float v = static_cast<float>(round & 1);
+            if (round % 6 == 5) {  // republish: every stage flagged shed, or (every 12th) none, so a shed twin's stage resets
+                for (n60_stage_desc &x : st) x.flags = (round % 12 == 5) ? N60_STAGE_FLAG_SHED : 0u;
+                CHECK(n60_graph_set_rebuild_options(g, &instant) == N60_STATUS_OK, "instant");
+                CHECK(n60_graph_publish(g, &d) == N60_STATUS_OK, "publish shed");
+            }
+            n60_param_record rec[3] = {{1, N60_PARAM_SHED, v, 0}, {2, N60_PARAM_SHED, v, 0}, {3, N60_PARAM_SHED, v, 0}};
+            CHECK(n60_graph_post_params(g, rec, 3) == N60_STATUS_OK, "post shed");
+            allocs = 0;
+            frees = 0;
+            armed = true;
+            n60_status s2 = n60_graph_process(g, in, out, N);
+            for (int k = 0; k < 6; k++) s2 = static_cast<n60_status>(s2 | n60_graph_process(g, in, out, 1 + 97 * k));
+            armed = false;
+            CHECK(s2 == N60_STATUS_OK, "process shed");
+            CHECK(allocs == 0 && frees == 0, "shed rate %.0f round %d: allocated %ld / freed %ld", rate, round, allocs.load(), frees.load());
+            n60_graph_collect(g);
+        }
+        n60_graph_retire(g);
+    }
+
     // E6 S12h part 2b: the delta audition pair (ABI v30) around a gain and a lane delay, with a rebuild that carries the
     // capture ring: neither the blocks nor the adopt allocate or free.
     for (double rate : rates) {

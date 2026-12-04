@@ -1,0 +1,910 @@
+// E23 S7a (graph ABI v54): late-block counting and the overload shed, at the eight standard rates, with reference and stress
+// blocks and with 0 and 2 render workers. Linked with a graph.cpp built with -DN60_GRAPH_PROFILE for the render-cost hook
+// (graph_debug.hpp); everything else is the product library.
+//   1. Late blocks: the count is exact at injected render costs of 0.5, 0.89, 0.91 and 1.2 of the block period against the
+//      default fraction 0.9, follows a changed fraction, refuses fractions outside 0.5..1.0, and counts blocks rendered while a
+//      rebuild warms or fades separately.
+//   2. Each sheddable kind (and a fade reversed midway): after the shed record and its fade the output is the input delayed by the stage latency, bit for
+//      bit, and n60_graph_latency_frames never changes; no output step exceeds the linear 10 ms crossfade bound on shed or
+//      restore; after restore the output matches a freshly built stage fed from the restore frame within 2^-24 (the denoiser
+//      keeps its profile). Observers (METER_OUT, the analyser taps) never touch audio and stop while shed.
+//   3. Every kind outside the table refuses the record and the build flag; the table is exactly the documented set.
+//   4. A build-flagged stage starts shed; a rebuild that keeps it shed (instant swap or linear fade) has no fade-in.
+//   5. A shed or restore record wakes an idle graph; nothing allocates in n60_graph_process on the shed paths.
+//   6. Reference lab: the every-stage stereo chain and an R2-style 5.1 + 2 sub chain with steps 1-3 built shed match the same
+//      chains built without those stages, fed the input delayed by the shed latency, within 2^-24.
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <functional>
+#include <mutex>
+#include <new>
+#include <thread>
+#include <vector>
+
+#include "graph_debug.hpp"
+#include "n60/graph.h"
+
+static std::atomic<bool> armed{false};
+static std::atomic<long> allocs{0};
+void *operator new(std::size_t n) { if (armed.load()) allocs.fetch_add(1); return std::malloc(n ? n : 1); }
+void *operator new[](std::size_t n) { if (armed.load()) allocs.fetch_add(1); return std::malloc(n ? n : 1); }
+void *operator new(std::size_t n, const std::nothrow_t &) noexcept { if (armed.load()) allocs.fetch_add(1); return std::malloc(n ? n : 1); }
+void *operator new[](std::size_t n, const std::nothrow_t &) noexcept { if (armed.load()) allocs.fetch_add(1); return std::malloc(n ? n : 1); }
+void operator delete(void *p) noexcept { if (p != nullptr && armed.load()) allocs.fetch_add(1); std::free(p); }
+void operator delete[](void *p) noexcept { if (p != nullptr && armed.load()) allocs.fetch_add(1); std::free(p); }
+void operator delete(void *p, std::size_t) noexcept { if (p != nullptr && armed.load()) allocs.fetch_add(1); std::free(p); }
+void operator delete[](void *p, std::size_t) noexcept { if (p != nullptr && armed.load()) allocs.fetch_add(1); std::free(p); }
+
+namespace {
+
+int failures = 0;
+const char *gCase = "";
+void check(bool ok, const char *what, double rate, double a = 0, double b = 0) {
+    if (!ok) {
+        std::fprintf(stderr, "FAIL %s%s%s at %.0f (%g, %g)\n", gCase, *gCase != 0 ? ": " : "", what, rate, a, b);
+        ++failures;
+    }
+}
+
+constexpr double kRates[] = {44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000};
+constexpr float kBound = 5.9604645e-8f;  // 2^-24
+constexpr uint32_t kTapRing = 16384;
+
+uint64_t mix(uint64_t x) {
+    x += 0x9E3779B97F4A7C15ull;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+    return x ^ (x >> 31);
+}
+float noise(uint64_t pos, uint64_t seed) {
+    return static_cast<float>(static_cast<int64_t>(mix(pos * 64 + seed * 0x1000193ull)) >> 40) / 8388608.0f * 0.25f;
+}
+std::vector<float> decaying(uint32_t taps, uint64_t seed, float scale) {
+    std::vector<float> h(taps);
+    for (uint32_t n = 0; n < taps; ++n) h[n] = noise(n, seed) * scale * static_cast<float>(std::exp(-6.0 * n / taps));
+    return h;
+}
+// Program-like input: noise plus a swept-level tone, so the dynamics stages move.
+float program(uint64_t n, uint32_t lane, double rate) {
+    const double env = 0.5 + 0.45 * std::sin(6.283185307179586 * 1.7 * static_cast<double>(n) / rate);
+    const double tone = 0.4 * std::sin(6.283185307179586 * (220.0 + 110.0 * lane) * static_cast<double>(n) / rate);
+    return static_cast<float>(env * (tone + 2.0 * noise(n, lane + 1)));
+}
+
+// Block lengths: reference is 128 frames scaled by the rate's octave above 48 kHz (core/bench), stress is a quarter of it.
+uint32_t refFrames(double rate) {
+    uint32_t f = 128;
+    for (double r = 88000; r <= rate; r *= 2) f *= 2;
+    return f;
+}
+
+struct Built {
+    std::deque<std::vector<float>> store;
+    std::vector<n60_stage_desc> stages;
+    n60_graph_desc desc{};
+    void add(uint32_t kind, uint32_t id, std::vector<float> p, uint64_t mask = 0, uint32_t laneA = N60_LANE_ALL, uint32_t laneB = 0,
+             uint32_t capacity = 0, uint32_t flags = 0) {
+        n60_stage_desc s;
+        std::memset(&s, 0, sizeof s);
+        s.structSize = sizeof s;
+        s.kind = kind;
+        s.stageId = id;
+        s.laneA = mask != 0 ? 0 : laneA;
+        s.laneB = laneB;
+        s.laneMask = mask;
+        s.capacityFrames = capacity;
+        s.flags = flags;
+        s.paramCount = static_cast<uint32_t>(p.size());
+        store.push_back(std::move(p));
+        s.params = s.paramCount == 0 ? nullptr : store.back().data();
+        stages.push_back(s);
+    }
+    void begin(double rate, uint32_t lanes, uint32_t maxBlock) {
+        std::memset(&desc, 0, sizeof desc);
+        desc.structSize = sizeof desc;
+        desc.abiVersion = N60_GRAPH_ABI_VERSION;
+        desc.sampleRate = rate;
+        desc.maxBlockFrames = maxBlock;
+        desc.inputChannels = desc.outputChannels = lanes;
+        desc.firScheme = N60_FIR_SCHEME_NONUNIFORM;
+    }
+    const n60_graph_desc *finish() {
+        desc.stages = stages.data();
+        desc.stageCount = static_cast<uint32_t>(stages.size());
+        return &desc;
+    }
+};
+
+uint64_t maskOf(uint32_t first, uint32_t count) {
+    uint64_t m = 0;
+    for (uint32_t i = 0; i < count; ++i) m |= 1ull << (first + i);
+    return m;
+}
+
+// ---- stage parameter blocks (the same values test_idle audits) --------------------------------------------------------
+
+std::vector<float> denoiserParams() { return {1, 1, 0, -60, 0, 0, 0, 0, 0}; }  // on, quality 1 (FFT 2048: latency 2048)
+// MULTIBAND: three bands, RMS on band 0, the band-pass tree and a look-ahead of `lookahead` frames (the 44-value block).
+std::vector<float> multibandParams(uint32_t lookahead) {
+    std::vector<float> p = {1, 120, 3000, 0, 0, -40, -40, -40, 4, 4, 4, 5, 5, 5, 300, 300, 300, 6, 6, 6, 80, 0, 0, 1.5f, 0, -1.5f, 0, 0, 0};
+    const float tail[] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 100, static_cast<float>(lookahead), 1};
+    p.insert(p.end(), tail, tail + 15);
+    return p;
+}
+std::vector<float> imageParams() { return {0, 1, 1, 80, 3000, 0.5f, 1.5f, 1.5f}; }
+std::vector<float> deessParams() { return {1, 1500, -3, 1, 2000, -40, 4, -12, 0.5f, 1, 1000, 0}; }
+
+// The every-stage production chain (core/bench R1 / R2) on `mains` main lanes and `subs` sub lanes.
+void fullChain(Built &b, uint32_t mains, uint32_t subs, uint32_t roomTaps) {
+    const uint64_t mainMask = maskOf(0, mains);
+    std::vector<float> cleanup(26, 0.0f);
+    cleanup[0] = 1; cleanup[1] = 1; cleanup[2] = 20; cleanup[3] = 1; cleanup[5] = 50; cleanup[6] = 3; cleanup[7] = 20; cleanup[9] = 50;
+    for (int i = 10; i < 26; ++i) cleanup[i] = -30;
+    b.add(N60_STAGE_SANITISE, 1, {});
+    b.add(N60_STAGE_METER_IN, 2, {1, 0});
+    b.add(N60_STAGE_GAIN, 3, {0.8f});
+    b.add(N60_STAGE_CLEANUP, 4, cleanup, 0, 0, 1);
+    b.add(N60_STAGE_PEQ, 5, {0, 60, 9, 2, 2, 6000, -6, 0.7f, 0, 250, -3, 1.2f, 0, 1500, 2, 1.5f});
+    b.add(N60_STAGE_DYN_EQ, 6, {1, 0, 1000, 1, 0, -40, 3, -12, 10, 100, 0, -40, 3, 6, 0, 20});
+    b.add(N60_STAGE_FIR, 7, decaying(2048, 5, 0.02f), mainMask);
+    b.add(N60_STAGE_COMPRESSOR, 8, {-30, 4, 6, 5, 80, 2, 0, 1, 100, 1});
+    b.add(N60_STAGE_EXPANDER, 9, {-50, 2, -20, 5, 80, 1});
+    b.add(N60_STAGE_METER_OUT, 10, {});
+    std::vector<float> bm = {80, 0, static_cast<float>(mains), -1, 120, 0, 0, 0, 0};
+    bm.push_back(static_cast<float>(subs - 1));
+    for (uint32_t s = 1; s < subs; ++s) { bm.push_back(static_cast<float>(mains + s)); bm.push_back(0); bm.push_back(0); bm.push_back(0); }
+    b.add(N60_STAGE_BASS_MGMT, 11, bm, mainMask);
+    b.add(N60_STAGE_ROOM_FIR, 12, decaying(roomTaps, 6, 0.02f), mainMask);
+    b.add(N60_STAGE_AMBIENT, 13, {3, 100, 0, 1, 1000, 1, 1, 8000, 0, 1});
+    b.add(N60_STAGE_CORE_DYNAMICS, 14, {-30, 4, 6, 5, 80, 2, 0, 1, 100, 1});
+    b.add(N60_STAGE_OUTPUT_GAIN, 15, {0.9f});
+    b.add(N60_STAGE_PROTECTION, 16, {1, -1, 1, 50, 5, 1, 2});
+    b.add(N60_STAGE_FINAL_SANITISE, 17, {});
+    b.add(N60_STAGE_FINAL_METER, 18, {});
+}
+
+// ---- workers (the E20 S5 host protocol: the wake only signals) -------------------------------------------------------------
+
+struct Workers {
+    n60_graph *g = nullptr;
+    std::mutex m;
+    std::condition_variable cv;
+    std::atomic<uint64_t> epoch{0};
+    std::atomic<bool> quit{false};
+    std::vector<std::thread> threads;
+    static void wake(void *ctx, uint32_t) {
+        Workers *w = static_cast<Workers *>(ctx);
+        { std::lock_guard<std::mutex> lk(w->m); w->epoch.fetch_add(1); }
+        w->cv.notify_all();
+    }
+    void start(n60_graph *graph, uint32_t count) {
+        if (count == 0) return;
+        g = graph;
+        n60_graph_set_wake(g, &Workers::wake, this);
+        n60_graph_set_workers(g, count);
+        for (uint32_t w = 1; w <= count; ++w) {
+            threads.emplace_back([this, w] {
+                uint64_t seen = 0;
+                for (;;) {
+                    {
+                        std::unique_lock<std::mutex> lk(m);
+                        cv.wait(lk, [&] { return quit.load() || epoch.load() != seen; });
+                        if (quit.load()) return;
+                        seen = epoch.load();
+                    }
+                    n60_graph_worker_run(g, w);
+                }
+            });
+        }
+    }
+    void stop() {
+        if (g == nullptr) return;
+        n60_graph_set_workers(g, 0);
+        { std::lock_guard<std::mutex> lk(m); quit = true; }
+        cv.notify_all();
+        for (auto &t : threads) t.join();
+        threads.clear();
+        n60_graph_set_wake(g, nullptr, nullptr);
+        g = nullptr;
+    }
+    ~Workers() { stop(); }
+};
+
+// A graph fed a deterministic stream; keeps the whole input and output so delays can be checked against the absolute frame.
+struct Rig {
+    n60_graph *g = nullptr;
+    uint32_t lanes = 0;
+    double rate = 0;
+    uint64_t frame = 0;  // frames processed
+    uint64_t offset = 0; // input frame index of this rig's frame 0 (a twin built later reads the same stream)
+    bool zeros = false;
+    uint64_t silentBefore = 0;  // input frames that are silence (start-up fades of the stages settle on them)
+    std::vector<std::vector<float>> in, out;
+    std::vector<float> ib, ob;
+    Workers workers;
+    bool build(const n60_graph_desc *d, uint32_t workerCount = 0) {
+        lanes = d->outputChannels;
+        rate = d->sampleRate;
+        in.assign(lanes, {});
+        out.assign(lanes, {});
+        ib.assign(static_cast<size_t>(lanes) * d->maxBlockFrames, 0.0f);
+        ob.assign(ib.size(), 0.0f);
+        if (n60_graph_build(d, &g) != N60_STATUS_OK) return false;
+        workers.start(g, workerCount);
+        return true;
+    }
+    ~Rig() {
+        workers.stop();
+        if (g != nullptr) n60_graph_retire(g);
+    }
+    float sample(uint64_t n, uint32_t c) const { return (zeros || n + offset < silentBefore) ? 0.0f : program(n + offset, c, rate); }
+    void step(uint32_t frames) {
+        const float *ip[N60_GRAPH_MAX_CHANNELS];
+        float *op[N60_GRAPH_MAX_CHANNELS];
+        for (uint32_t c = 0; c < lanes; ++c) {
+            float *x = ib.data() + static_cast<size_t>(c) * frames;
+            for (uint32_t i = 0; i < frames; ++i) x[i] = sample(frame + i, c);
+            ip[c] = x;
+            op[c] = ob.data() + static_cast<size_t>(c) * frames;
+        }
+        n60_graph_process(g, ip, op, frames);
+        for (uint32_t c = 0; c < lanes; ++c) {
+            in[c].insert(in[c].end(), ip[c], ip[c] + frames);
+            out[c].insert(out[c].end(), op[c], op[c] + frames);
+        }
+        frame += frames;
+    }
+    uint32_t shed(uint32_t id) const {
+        uint32_t s = 99;
+        return n60_graph_read_shed(g, id, &s) == N60_STATUS_OK ? s : 99u;
+    }
+};
+
+n60_status post(n60_graph *g, uint32_t id, float v) {
+    const n60_param_record r = {id, N60_PARAM_SHED, v, 0};
+    return n60_graph_post_params(g, &r, 1);
+}
+
+n60_graph_load readLoad(n60_graph *g) {
+    n60_graph_load ld{};
+    ld.structSize = sizeof ld;
+    n60_graph_read_load(g, &ld);
+    return ld;
+}
+
+// ---- 1. late blocks -----------------------------------------------------------------------------------------------------
+
+void lateBlocksAt(double rate, uint32_t block, uint32_t workers) {
+    gCase = "late blocks";
+    Built b;
+    b.begin(rate, 2, block);
+    b.add(N60_STAGE_GAIN, 3, {0.8f});
+    b.add(N60_STAGE_PEQ, 5, {0, 1000, 6, 1});
+    Rig r;
+    check(r.build(b.finish(), workers), "build", rate);
+    if (r.g == nullptr) return;
+    n60_graph_load ld = readLoad(r.g);
+    check(ld.deadlineFraction == N60_GRAPH_DEADLINE_FRACTION_DEFAULT && ld.lateBlocks == 0 && ld.lateBlocksInRebuild == 0,
+          "defaults", rate, ld.deadlineFraction, static_cast<double>(ld.lateBlocks));
+    const uint32_t n = 20;
+    uint64_t expect = 0;
+    for (double ratio : {0.5, 0.89, 0.91, 1.2}) {
+        n60_graph_debug_set_render_cost(r.g, ratio);
+        for (uint32_t i = 0; i < n; ++i) r.step(block);
+        if (ratio > 0.9) expect += n;
+        ld = readLoad(r.g);
+        check(ld.lateBlocks == expect && ld.lateBlocksInRebuild == 0, "late count exact", rate, ratio, static_cast<double>(ld.lateBlocks));
+    }
+    check(n60_graph_set_deadline_fraction(r.g, 0.5f) == N60_STATUS_OK, "fraction 0.5 accepted", rate);
+    n60_graph_debug_set_render_cost(r.g, 0.89);
+    for (uint32_t i = 0; i < n; ++i) r.step(block);
+    expect += n;
+    ld = readLoad(r.g);
+    check(ld.lateBlocks == expect && ld.deadlineFraction == 0.5f, "a lower fraction counts 0.89 as late", rate, static_cast<double>(ld.lateBlocks));
+    for (float bad : {0.49f, 1.01f, NAN, -1.0f}) {
+        check(n60_graph_set_deadline_fraction(r.g, bad) == N60_STATUS_BAD_ARGUMENT, "fraction outside 0.5..1 refused", rate, bad);
+    }
+    check(n60_graph_set_deadline_fraction(nullptr, 0.9f) == N60_STATUS_BAD_ARGUMENT, "null graph refused", rate);
+    check(n60_graph_set_deadline_fraction(r.g, 0.9f) == N60_STATUS_OK && readLoad(r.g).deadlineFraction == 0.9f, "fraction 0.9 back", rate);
+
+    // A rebuild: blocks rendered while it warms or fades count apart.
+    n60_graph_debug_set_render_cost(r.g, 1.2);
+    Built b2;
+    b2.begin(rate, 2, block);
+    b2.add(N60_STAGE_GAIN, 3, {0.7f});
+    b2.add(N60_STAGE_PEQ, 5, {0, 2000, 3, 1});
+    check(n60_graph_publish(r.g, b2.finish()) == N60_STATUS_OK, "publish", rate);
+    uint64_t inRebuild = 0, outside = 0;
+    for (uint32_t i = 0; i < 400; ++i) {
+        n60_rebuild_status before{};
+        before.structSize = sizeof before;
+        n60_graph_get_rebuild_status(r.g, &before);
+        r.step(block);
+        n60_rebuild_status after{};
+        after.structSize = sizeof after;
+        n60_graph_get_rebuild_status(r.g, &after);
+        if (after.state != 0 || after.completed != before.completed) ++inRebuild; else ++outside;
+        n60_graph_collect(r.g);
+    }
+    ld = readLoad(r.g);
+    check(inRebuild > 0, "the rebuild ran", rate);
+    check(ld.lateBlocksInRebuild == inRebuild, "rebuild blocks counted apart", rate, static_cast<double>(ld.lateBlocksInRebuild), static_cast<double>(inRebuild));
+    check(ld.lateBlocks == expect + outside, "other blocks counted as late", rate, static_cast<double>(ld.lateBlocks), static_cast<double>(expect + outside));
+    n60_graph_debug_set_render_cost(r.g, 0.0);
+}
+
+// ---- 2. each sheddable kind -------------------------------------------------------------------------------------------------
+
+struct KindCase {
+    const char *name;
+    std::function<void(Built &, uint32_t flags)> add;
+    uint32_t id;
+};
+
+const std::vector<KindCase> &audioKinds() {
+    static const std::vector<KindCase> k = {
+        {"denoiser", [](Built &b, uint32_t f) { b.add(N60_STAGE_DENOISER, 20, denoiserParams(), maskOf(0, 2), 0, 0, 0, f); }, 20},
+        {"multiband", [](Built &b, uint32_t f) { b.add(N60_STAGE_MULTIBAND, 21, multibandParams(128), 0, 0, 1, 0, f); }, 21},
+        {"deess", [](Built &b, uint32_t f) { b.add(N60_STAGE_DEESS, 22, deessParams(), 0, 0, 1, 0, f); }, 22},
+        {"image", [](Built &b, uint32_t f) { b.add(N60_STAGE_IMAGE, 23, imageParams(), 0, 0, 1, 0, f); }, 23},
+        {"crossfeed", [](Built &b, uint32_t f) { b.add(N60_STAGE_CROSSFEED, 24, {0.3f}, 0, 0, 1, 0, f); }, 24},
+        {"crosstalk", [](Built &b, uint32_t f) { b.add(N60_STAGE_CROSSTALK, 25, {200, 0.7f}, 0, 0, 1, 0, f); }, 25},
+    };
+    return k;
+}
+
+void singleStage(Built &b, double rate, uint32_t block, const KindCase &k, uint32_t flags) {
+    b.begin(rate, 2, block);
+    b.add(N60_STAGE_SANITISE, 1, {});
+    k.add(b, flags);
+    b.add(N60_STAGE_FINAL_METER, 18, {});
+}
+
+// Largest |out[n] - out[n-1]| beyond the linear crossfade bound between `from` and `to` over [a, e): the bound is
+// max(|d from|, |d to|) + max|to - from| / F (the derivative of from + t (to - from) with t stepping 1/F).
+double stepExcess(const std::vector<float> &out, const std::vector<float> &from, const std::vector<float> &to, uint64_t a, uint64_t e,
+                  uint32_t fade) {
+    double maxDiff = 0;
+    for (uint64_t n = a; n < e; ++n) maxDiff = std::max(maxDiff, std::fabs(static_cast<double>(to[n]) - from[n]));
+    double worst = 0;
+    for (uint64_t n = std::max<uint64_t>(a, 1); n < e; ++n) {
+        const double step = std::fabs(static_cast<double>(out[n]) - out[n - 1]);
+        const double own = std::max(std::fabs(static_cast<double>(from[n]) - from[n - 1]), std::fabs(static_cast<double>(to[n]) - to[n - 1]));
+        worst = std::max(worst, step - (own + maxDiff / fade + 1e-6));
+    }
+    return worst;
+}
+
+void kindAt(double rate, uint32_t block, const KindCase &k, uint32_t workers) {
+    gCase = k.name;
+    const uint32_t fade = static_cast<uint32_t>(std::lround(0.010 * rate));
+    Built bs, bt;
+    singleStage(bs, rate, block, k, 0);
+    singleStage(bt, rate, block, k, 0);
+    Rig g, twin;
+    check(g.build(bs.finish(), workers) && twin.build(bt.finish(), 0), "build", rate);
+    if (g.g == nullptr || twin.g == nullptr) return;
+    const uint32_t L = n60_graph_latency_frames(g.g);
+    check(L == n60_graph_latency_frames(twin.g), "latency", rate, L);
+    check(g.shed(k.id) == N60_SHED_RUNNING, "starts running", rate, g.shed(k.id));
+    const uint32_t lead = static_cast<uint32_t>(0.03 * rate / block) + 1;
+    for (uint32_t i = 0; i < lead; ++i) { g.step(block); twin.step(block); }
+    // Shed.
+    check(post(g.g, k.id, 1.0f) == N60_STATUS_OK, "shed record accepted", rate);
+    const uint64_t a = g.frame;
+    uint64_t e = 0;
+    for (uint32_t i = 0; i < 20000 && e == 0; ++i) {
+        g.step(block);
+        twin.step(block);
+        check(n60_graph_latency_frames(g.g) == L, "latency never moves while shedding", rate, n60_graph_latency_frames(g.g));
+        const uint32_t s = g.shed(k.id);
+        if (s == N60_SHED_SHED) e = g.frame;
+        else check(s == N60_SHED_SHEDDING, "shedding while it fades", rate, s);
+    }
+    check(e != 0 && e - a <= static_cast<uint64_t>(L) + fade + 2u * block, "shed within latency + 10 ms", rate, static_cast<double>(e - a));
+    if (e == 0) return;
+    auto delayed = [&](uint32_t c) {
+        std::vector<float> d(g.in[c].size(), 0.0f);
+        for (size_t n = L; n < d.size(); ++n) d[n] = g.in[c][n - L];
+        return d;
+    };
+    double worst = 0;
+    for (uint32_t c = 0; c < 2; ++c) worst = std::max(worst, stepExcess(g.out[c], twin.out[c], delayed(c), a, e, fade));
+    check(worst <= 0, "shed step within the linear crossfade bound", rate, worst);
+    const uint32_t hold = static_cast<uint32_t>(0.05 * rate / block) + 1;
+    for (uint32_t i = 0; i < hold; ++i) {
+        g.step(block);
+        check(g.shed(k.id) == N60_SHED_SHED && n60_graph_latency_frames(g.g) == L, "stays shed, latency unchanged", rate);
+    }
+    {
+        bool exact = true;
+        for (uint32_t c = 0; c < 2; ++c) {
+            const std::vector<float> d = delayed(c);
+            for (uint64_t n = e; n < g.frame; ++n) exact = exact && std::memcmp(&g.out[c][n], &d[n], sizeof(float)) == 0;
+        }
+        check(exact, "shed output is the input delayed by the latency, bit for bit", rate, L);
+    }
+    // Restore. The stage restarts once the copy back to its state at build is done: in the record's block when it fits the
+    // callback's bulk allowance, a few blocks later for a large denoiser. The reference is a freshly built stage (holding the
+    // same denoiser profile) fed from that frame; the restart block is the candidate the output matches.
+    n60_denoiser_state *held = new n60_denoiser_state;
+    n60_denoiser_state *after = new n60_denoiser_state;
+    const bool hasProfile = n60_graph_denoiser_export(g.g, held) != 0;
+    constexpr uint32_t kCandidates = 6;
+    std::deque<Built> fb(kCandidates);
+    std::deque<Rig> fresh(kCandidates);
+    for (uint32_t c = 0; c < kCandidates; ++c) {
+        singleStage(fb[c], rate, block, k, 0);
+        check(fresh[c].build(fb[c].finish(), 0), "build fresh", rate);
+        fresh[c].offset = g.frame + static_cast<uint64_t>(c) * block;
+        if (hasProfile) n60_graph_denoiser_import(fresh[c].g, held);
+    }
+    check(post(g.g, k.id, 0.0f) == N60_STATUS_OK, "restore record accepted", rate);
+    const uint64_t r = g.frame;
+    uint64_t e2 = 0;
+    auto stepAll = [&] {
+        for (uint32_t c = 0; c < kCandidates; ++c) {
+            if (g.frame >= r + static_cast<uint64_t>(c) * block) fresh[c].step(block);
+        }
+        g.step(block);
+    };
+    for (uint32_t i = 0; i < 20000 && e2 == 0; ++i) {
+        stepAll();
+        check(n60_graph_latency_frames(g.g) == L, "latency never moves while restoring", rate);
+        const uint32_t s = g.shed(k.id);
+        if (s == N60_SHED_RUNNING) e2 = g.frame;
+        else check(s == N60_SHED_RESTORING, "restoring while it fades in", rate, s);
+    }
+    // The copy is spread over callbacks within the bulk allowance (1 KiB per frame of block, so about stateBytes / 1024 frames:
+    // under 300 frames for these stages) plus up to two partial blocks.
+    check(e2 != 0 && e2 - r <= static_cast<uint64_t>(L) + fade + 4u * block + 300u, "restored within latency + 10 ms + the copy", rate,
+          static_cast<double>(e2 - r));
+    if (hasProfile) {
+        const bool exp = n60_graph_denoiser_export(g.g, after) != 0;
+        const size_t bins = held->fftSize / 2 + 1;
+        check(exp && after->fftSize == held->fftSize && after->flags == held->flags &&
+                  std::memcmp(after->noise, held->noise, sizeof(float) * bins) == 0,
+              "the denoiser profile is held across the restore", rate);
+    }
+    delete held;
+    delete after;
+    if (e2 == 0) return;
+    for (uint32_t i = 0; i < hold; ++i) stepAll();
+    double restoreWorst = 1e30, diff = 1e30;
+    for (uint32_t cand = 0; cand < kCandidates; ++cand) {
+        const uint64_t start = r + static_cast<uint64_t>(cand) * block;
+        double w = 0, dd = 0;
+        for (uint32_t c = 0; c < 2; ++c) {
+            std::vector<float> y(g.out[c].size(), 0.0f);  // the fresh stage's output on the absolute frame axis
+            for (uint64_t n = 0; n < fresh[cand].frame; ++n) y[start + n] = fresh[cand].out[c][n];
+            w = std::max(w, stepExcess(g.out[c], delayed(c), y, std::max(start, r), e2, fade));
+            for (uint64_t n = e2; n < g.frame; ++n) dd = std::max(dd, std::fabs(static_cast<double>(g.out[c][n]) - y[n]));
+        }
+        if (dd < diff) { diff = dd; restoreWorst = w; }
+    }
+    check(restoreWorst <= 0, "restore step within the linear crossfade bound", rate, restoreWorst);
+    check(diff <= kBound, "after restore the output matches a freshly built stage", rate, diff);
+    if (std::getenv("SHED_VERBOSE")) std::printf("%s %.0f L=%u shed %llu restore %llu worst %g %g diff %g\n", k.name, rate, L, (unsigned long long)(e - a), (unsigned long long)(e2 - r), worst, restoreWorst, diff);
+}
+
+// A restore that arrives mid-fade reverses the fade from the same mix point: no step beyond the crossfade bound, and since the
+// stage never stopped, its output afterwards is the never-shed twin's, bit for bit.
+void reversalAt(double rate, uint32_t block, const KindCase &k) {
+    gCase = k.name;
+    const uint32_t fade = static_cast<uint32_t>(std::lround(0.010 * rate));
+    Built bs, bt;
+    singleStage(bs, rate, block, k, 0);
+    singleStage(bt, rate, block, k, 0);
+    Rig g, twin;
+    check(g.build(bs.finish()) && twin.build(bt.finish()), "build", rate);
+    if (g.g == nullptr || twin.g == nullptr) return;
+    const uint32_t L = n60_graph_latency_frames(g.g);
+    for (uint32_t i = 0; i < static_cast<uint32_t>(0.02 * rate / block) + 1; ++i) { g.step(block); twin.step(block); }
+    post(g.g, k.id, 1.0f);
+    const uint64_t a = g.frame;
+    bool fading = false;
+    for (uint32_t i = 0; i < 20000 && !fading; ++i) {
+        g.step(block);
+        twin.step(block);
+        for (uint64_t n = g.frame - block; n < g.frame && !fading; ++n) fading = g.out[0][n] != twin.out[0][n] || g.out[1][n] != twin.out[1][n];
+    }
+    check(fading && g.shed(k.id) == N60_SHED_SHEDDING && fade > block, "caught mid-fade", rate);
+    post(g.g, k.id, 0.0f);
+    uint64_t e = 0;
+    for (uint32_t i = 0; i < 20000 && e == 0; ++i) {
+        g.step(block);
+        twin.step(block);
+        if (g.shed(k.id) == N60_SHED_RUNNING) e = g.frame;
+    }
+    check(e != 0 && e - a <= static_cast<uint64_t>(L) + 2u * fade + 4u * block, "back to running", rate);
+    for (uint32_t i = 0; i < 8; ++i) { g.step(block); twin.step(block); }
+    double worst = 0;
+    bool same = true;
+    for (uint32_t c = 0; c < 2; ++c) {
+        std::vector<float> d(g.in[c].size(), 0.0f);
+        for (size_t n = L; n < d.size(); ++n) d[n] = g.in[c][n - L];
+        worst = std::max(worst, stepExcess(g.out[c], twin.out[c], d, a, e, fade));
+        for (uint64_t n = e; n < g.frame; ++n) same = same && std::memcmp(&g.out[c][n], &twin.out[c][n], sizeof(float)) == 0;
+    }
+    check(worst <= 0, "a reversed fade stays within the crossfade bound", rate, worst);
+    check(same, "after a reversed fade the stage is the never-shed twin, bit for bit", rate);
+}
+
+// Observers: audio untouched in every state; while shed they stop (meter peak and tap capture frozen).
+void observersAt(double rate, uint32_t block) {
+    gCase = "observers";
+    Built b;
+    b.begin(rate, 2, block);
+    b.add(N60_STAGE_SANITISE, 1, {});
+    b.add(N60_STAGE_ANALYSER_TAP_EQ, 30, {1}, maskOf(0, 2), 0, 0, kTapRing);
+    b.add(N60_STAGE_ANALYSER_TAP_DYN, 31, {1}, maskOf(0, 2), 0, 0, kTapRing);
+    b.add(N60_STAGE_METER_OUT, 32, {});
+    b.add(N60_STAGE_FINAL_METER, 18, {});
+    Rig g;
+    check(g.build(b.finish()), "build", rate);
+    if (g.g == nullptr) return;
+    for (uint32_t i = 0; i < 8; ++i) g.step(block);
+    const n60_param_record shedAll[3] = {{30, N60_PARAM_SHED, 1, 0}, {31, N60_PARAM_SHED, 1, 0}, {32, N60_PARAM_SHED, 1, 0}};
+    check(n60_graph_post_params(g.g, shedAll, 3) == N60_STATUS_OK, "shed records", rate);
+    g.step(block);
+    float pk = 0, rms = 0;
+    n60_graph_read_meter(g.g, 32, 0, &pk, &rms);  // clears the peak
+    uint64_t w0 = 0, w1 = 0;
+    n60_graph_read_capture(g.g, 30, 0, 0, nullptr, 0, &w0);
+    for (uint32_t i = 0; i < 8; ++i) g.step(block);
+    check(g.shed(30) == N60_SHED_SHED && g.shed(31) == N60_SHED_SHED && g.shed(32) == N60_SHED_SHED, "observers shed at once", rate);
+    n60_graph_read_meter(g.g, 32, 0, &pk, &rms);
+    n60_graph_read_capture(g.g, 30, 0, 0, nullptr, 0, &w1);
+    check(pk == 0.0f && w1 == w0, "a shed meter and tap stop", rate, pk, static_cast<double>(w1 - w0));
+    const n60_param_record back[3] = {{30, N60_PARAM_SHED, 0, 0}, {31, N60_PARAM_SHED, 0, 0}, {32, N60_PARAM_SHED, 0, 0}};
+    check(n60_graph_post_params(g.g, back, 3) == N60_STATUS_OK, "restore records", rate);
+    for (uint32_t i = 0; i < 8; ++i) g.step(block);
+    n60_graph_read_meter(g.g, 32, 0, &pk, &rms);
+    n60_graph_read_capture(g.g, 30, 0, 0, nullptr, 0, &w1);
+    check(g.shed(32) == N60_SHED_RUNNING && pk > 0.0f && w1 > w0, "restored observers run again", rate, pk);
+    bool same = n60_graph_latency_frames(g.g) == 0;
+    for (uint32_t c = 0; c < 2; ++c) same = same && std::memcmp(g.out[c].data(), g.in[c].data(), sizeof(float) * g.out[c].size()) == 0;
+    check(same, "observers never touch the audio", rate);
+}
+
+// ---- 3. refusals and the table ------------------------------------------------------------------------------------------------
+
+void refusals() {
+    gCase = "refusals";
+    const double rate = 48000;
+    Built c;
+    c.begin(rate, 4, 256);
+    fullChain(c, 2, 2, 1024);
+    n60_graph *g = nullptr;
+    check(n60_graph_build(c.finish(), &g) == N60_STATUS_OK, "build the production chain", rate);
+    if (g == nullptr) return;
+    for (const n60_stage_desc &s : c.stages) {
+        uint32_t st = 0;
+        const bool expectSheddable = s.kind == N60_STAGE_METER_OUT;
+        check((n60_graph_read_shed(g, s.stageId, &st) == N60_STATUS_OK) == expectSheddable, "read_shed only for sheddable stages", rate, s.kind);
+        if (expectSheddable) continue;
+        const n60_param_record r = {s.stageId, N60_PARAM_SHED, 1, 0};
+        check(n60_graph_post_params(g, &r, 1) == N60_STATUS_BAD_ARGUMENT, "a kind outside the table refuses the record", rate, s.kind);
+        Built f;
+        f.begin(rate, 4, 256);
+        fullChain(f, 2, 2, 1024);
+        for (n60_stage_desc &x : f.stages) {
+            if (x.stageId == s.stageId) x.flags = N60_STAGE_FLAG_SHED;
+        }
+        n60_graph *h = nullptr;
+        check(n60_graph_build(f.finish(), &h) == N60_STATUS_BAD_ARGUMENT, "a kind outside the table refuses the build flag", rate, s.kind);
+        if (h != nullptr) n60_graph_retire(h);
+    }
+    // METER_OUT is sheddable; FINAL_METER (runs as a meter) is not.
+    const n60_param_record ok = {10, N60_PARAM_SHED, 1, 0};
+    check(n60_graph_post_params(g, &ok, 1) == N60_STATUS_OK, "METER_OUT takes the record", rate);
+    const n60_param_record half = {10, N60_PARAM_SHED, 0.5f, 0};
+    check(n60_graph_post_params(g, &half, 1) == N60_STATUS_BAD_ARGUMENT, "a value other than 0 or 1 is refused", rate);
+    uint32_t st = 0;
+    check(n60_graph_read_shed(g, 999, &st) == N60_STATUS_BAD_ARGUMENT && n60_graph_read_shed(g, 10, nullptr) == N60_STATUS_BAD_ARGUMENT,
+          "read_shed argument checks", rate);
+    n60_graph_retire(g);
+    // The table is exactly the documented set.
+    const uint32_t sheddable[] = {N60_STAGE_ANALYSER_TAP_EQ, N60_STAGE_ANALYSER_TAP_DYN, N60_STAGE_METER_OUT, N60_STAGE_DENOISER,
+                                  N60_STAGE_MULTIBAND, N60_STAGE_DEESS, N60_STAGE_IMAGE, N60_STAGE_CROSSTALK, N60_STAGE_CROSSFEED};
+    for (uint32_t kind = 0; kind < 128; ++kind) {
+        bool want = false;
+        for (uint32_t s : sheddable) want = want || s == kind;
+        check(n60_graph_stage_sheddable(kind) == (want ? 1u : 0u), "sheddable table", rate, kind);
+    }
+    // Two more kinds outside the production chain through the build flag: a pair stage and DELAY.
+    {
+        Built d;
+        d.begin(rate, 2, 256);
+        d.add(N60_STAGE_SYMMETRY, 40, {1, 1}, 0, 0, 1, 0, N60_STAGE_FLAG_SHED);
+        n60_graph *h = nullptr;
+        check(n60_graph_build(d.finish(), &h) == N60_STATUS_BAD_ARGUMENT, "SYMMETRY refuses the build flag", rate);
+        if (h != nullptr) n60_graph_retire(h);
+        Built e;
+        e.begin(rate, 2, 256);
+        e.add(N60_STAGE_DELAY, 41, {0}, 0, N60_LANE_ALL, 0, 64, N60_STAGE_FLAG_SHED);
+        check(n60_graph_build(e.finish(), &h) == N60_STATUS_BAD_ARGUMENT, "DELAY refuses the build flag", rate);
+        if (h != nullptr) n60_graph_retire(h);
+    }
+}
+
+// ---- 4. built shed, and a rebuild that keeps it shed ----------------------------------------------------------------------
+
+void builtShedAt(double rate, uint32_t block) {
+    for (const KindCase &k : audioKinds()) {
+        gCase = k.name;
+        Built b;
+        singleStage(b, rate, block, k, N60_STAGE_FLAG_SHED);
+        Rig g;
+        check(g.build(b.finish()), "build flagged", rate);
+        if (g.g == nullptr) continue;
+        const uint32_t L = n60_graph_latency_frames(g.g);
+        check(g.shed(k.id) == N60_SHED_SHED, "a build-flagged stage starts shed", rate, g.shed(k.id));
+        const uint32_t blocks = static_cast<uint32_t>(0.02 * rate / block) + 1;
+        for (uint32_t i = 0; i < blocks; ++i) g.step(block);
+        // Republish the same flagged description: an instant swap, then a linear 20 ms fade.
+        n60_rebuild_options o{};
+        o.structSize = sizeof o;
+        o.fadeMs = 0.0f;
+        n60_graph_set_rebuild_options(g.g, &o);
+        Built b2;
+        singleStage(b2, rate, block, k, N60_STAGE_FLAG_SHED);
+        check(n60_graph_publish(g.g, b2.finish()) == N60_STATUS_OK, "publish (instant)", rate);
+        for (uint32_t i = 0; i < blocks; ++i) { g.step(block); n60_graph_collect(g.g); }
+        const uint64_t instantEnd = g.frame;
+        o.fadeMs = 20.0f;
+        o.reserved = 1;  // linear law
+        n60_graph_set_rebuild_options(g.g, &o);
+        Built b3;
+        singleStage(b3, rate, block, k, N60_STAGE_FLAG_SHED);
+        check(n60_graph_publish(g.g, b3.finish()) == N60_STATUS_OK, "publish (fade)", rate);
+        for (uint32_t i = 0; i < 4 * blocks + static_cast<uint32_t>(rate * 0.1 / block); ++i) {
+            g.step(block);
+            n60_graph_collect(g.g);
+            check(g.shed(k.id) == N60_SHED_SHED && n60_graph_latency_frames(g.g) == L, "stays shed across the rebuild", rate);
+        }
+        bool exact = true;
+        double diff = 0;
+        for (uint32_t c = 0; c < 2; ++c) {
+            for (uint64_t n = 0; n < g.frame; ++n) {
+                const float d = n >= L ? g.in[c][n - L] : 0.0f;
+                if (n < instantEnd) exact = exact && std::memcmp(&g.out[c][n], &d, sizeof d) == 0;
+                else diff = std::max(diff, std::fabs(static_cast<double>(g.out[c][n]) - d));
+            }
+        }
+        check(exact, "built shed and an instant republish: the delayed input, bit for bit", rate, L);
+        check(diff <= kBound, "a faded republish keeps it shed with no fade-in", rate, diff);
+    }
+}
+
+// ---- 5. idle wake and allocation ------------------------------------------------------------------------------------------
+
+void idleWakeAt(double rate) {
+    gCase = "idle wake";
+    const uint32_t block = 512;
+    Built b;
+    b.begin(rate, 2, block);
+    b.add(N60_STAGE_SANITISE, 1, {});
+    b.add(N60_STAGE_GAIN, 3, {0.8f});
+    b.add(N60_STAGE_CROSSFEED, 24, {0.3f}, 0, 0, 1);
+    b.add(N60_STAGE_FINAL_METER, 18, {});
+    Rig g;
+    check(g.build(b.finish()), "build", rate);
+    if (g.g == nullptr) return;
+    n60_graph_set_idle_policy(g.g, 1);
+    g.zeros = true;
+    auto status = [&] {
+        n60_idle_status s{};
+        s.structSize = sizeof s;
+        n60_graph_get_idle_status(g.g, &s);
+        return s;
+    };
+    auto idleWithin = [&](double seconds) {
+        for (uint32_t i = 0; i < static_cast<uint32_t>(seconds * rate / block) + 2; ++i) {
+            g.step(block);
+            if (status().idle != 0) return true;
+        }
+        return false;
+    };
+    check(idleWithin(2.0), "idles on silence", rate);
+    for (float v : {1.0f, 0.0f}) {
+        check(post(g.g, 24, v) == N60_STATUS_OK, "record", rate, v);
+        const uint64_t before = status().idleBlocks;
+        g.step(block);
+        check(status().idle == 0 && status().idleBlocks == before, "a shed or restore record wakes the graph in the same call", rate, v);
+        check(idleWithin(2.0), "idles again", rate, v);
+    }
+}
+
+void allocationAt(double rate) {
+    gCase = "allocation";
+    const uint32_t block = refFrames(rate);
+    Built b;
+    b.begin(rate, 2, block);
+    b.add(N60_STAGE_SANITISE, 1, {});
+    b.add(N60_STAGE_DENOISER, 20, denoiserParams(), maskOf(0, 2));
+    b.add(N60_STAGE_IMAGE, 23, imageParams(), 0, 0, 1);
+    b.add(N60_STAGE_DEESS, 22, deessParams(), 0, 0, 1);
+    b.add(N60_STAGE_MULTIBAND, 21, multibandParams(256), 0, 0, 1);
+    b.add(N60_STAGE_METER_OUT, 32, {});
+    b.add(N60_STAGE_CROSSFEED, 24, {0.3f}, 0, 0, 1);
+    b.add(N60_STAGE_CROSSTALK, 25, {200, 0.7f}, 0, 0, 1);
+    b.add(N60_STAGE_FINAL_METER, 18, {});
+    Rig g;
+    check(g.build(b.finish()), "build", rate);
+    if (g.g == nullptr) return;
+    g.in.clear();  // the rig's history vectors would allocate: drop them for this case
+    const uint32_t ids[] = {20, 21, 22, 23, 24, 25, 32};
+    const uint32_t steps = static_cast<uint32_t>(0.08 * rate / block) + 2;
+    const float *ip[2];
+    float *op[2];
+    std::vector<float> x(2 * block), y(2 * block);
+    for (uint32_t c = 0; c < 2; ++c) { ip[c] = x.data() + c * block; op[c] = y.data() + c * block; }
+    uint64_t frame = 0;
+    long seen = 0;
+    for (float v : {1.0f, 0.0f, 1.0f, 0.0f}) {
+        for (uint32_t id : ids) post(g.g, id, v);
+        for (uint32_t s = 0; s < steps; ++s) {
+            for (uint32_t c = 0; c < 2; ++c) for (uint32_t i = 0; i < block; ++i) x[c * block + i] = program(frame + i, c, rate);
+            allocs = 0;
+            armed = true;
+            n60_graph_process(g.g, ip, op, block);
+            armed = false;
+            seen += allocs.load();
+            frame += block;
+            if (s == steps / 3) {  // reversals mid-fade
+                for (uint32_t id : ids) {
+                    post(g.g, id, v == 0.0f ? 1.0f : 0.0f);
+                    post(g.g, id, v);
+                }
+            }
+        }
+    }
+    check(seen == 0, "process allocates nothing while shedding, shed, restoring and reversing", rate, static_cast<double>(seen));
+    g.out.clear();
+    g.lanes = 0;
+}
+
+// ---- 6. reference lab ---------------------------------------------------------------------------------------------------
+
+// The step 1-3 stages: the denoiser on every lane (FFT 2048) and a multiband pair with a 2048-frame look-ahead on every lane pair,
+// so every lane is delayed by the same 4096 frames; image, de-ess, crossfeed and crosstalk on the first pair (0 latency); the
+// analyser taps and METER_OUT.
+// Builds the chain with (shed = true) or without the step 1-3 stages, in rank order.
+// A unit first tap and a decaying tail, so the chain keeps program level and 2^-24 is a tight bound.
+std::vector<float> unitLed(uint32_t taps, uint64_t seed) {
+    std::vector<float> h = decaying(taps, seed, 0.1f);
+    h[0] = 1.0f;
+    return h;
+}
+
+void labChain(Built &b, double rate, uint32_t block, uint32_t mains, uint32_t subs, uint32_t roomTaps, bool withShed) {
+    const uint32_t lanes = mains + subs;
+    const uint32_t F = N60_STAGE_FLAG_SHED;
+    const uint64_t mainMask = maskOf(0, mains);
+    b.begin(rate, lanes, block);
+    std::vector<float> cleanup(26, 0.0f);
+    cleanup[0] = 1; cleanup[1] = 1; cleanup[2] = 20; cleanup[3] = 1; cleanup[5] = 50; cleanup[6] = 3; cleanup[7] = 20; cleanup[9] = 50;
+    for (int i = 10; i < 26; ++i) cleanup[i] = -30;
+    b.add(N60_STAGE_SANITISE, 1, {});
+    b.add(N60_STAGE_METER_IN, 2, {1, 0});
+    b.add(N60_STAGE_GAIN, 3, {0.8f});
+    b.add(N60_STAGE_CLEANUP, 4, cleanup, 0, 0, 1);
+    if (withShed) b.add(N60_STAGE_DENOISER, 20, denoiserParams(), maskOf(0, lanes), 0, 0, 0, F);
+    b.add(N60_STAGE_PEQ, 5, {0, 60, 9, 2, 2, 6000, -6, 0.7f, 0, 250, -3, 1.2f, 0, 1500, 2, 1.5f});
+    b.add(N60_STAGE_DYN_EQ, 6, {1, 0, 1000, 1, 0, -40, 3, -12, 10, 100, 0, -40, 3, 6, 0, 20});
+    b.add(N60_STAGE_FIR, 7, unitLed(2048, 5), mainMask);
+    if (withShed) {
+        b.add(N60_STAGE_ANALYSER_TAP_EQ, 30, {1}, maskOf(0, 2), 0, 0, kTapRing, F);
+        b.add(N60_STAGE_IMAGE, 23, imageParams(), 0, 0, 1, 0, F);
+        b.add(N60_STAGE_DEESS, 22, deessParams(), 0, 0, 1, 0, F);
+        for (uint32_t p = 0; p + 1 < lanes; p += 2) b.add(N60_STAGE_MULTIBAND, 50 + p, multibandParams(2048), 0, p, p + 1, 0, F);
+    }
+    b.add(N60_STAGE_COMPRESSOR, 8, {-30, 4, 6, 5, 80, 2, 0, 1, 100, 1});
+    b.add(N60_STAGE_EXPANDER, 9, {-50, 2, -20, 5, 80, 1});
+    if (withShed) b.add(N60_STAGE_ANALYSER_TAP_DYN, 31, {1}, maskOf(0, 2), 0, 0, kTapRing, F);
+    if (withShed) b.add(N60_STAGE_METER_OUT, 10, {}, 0, N60_LANE_ALL, 0, 0, F);
+    std::vector<float> bm = {80, 0, static_cast<float>(mains), -1, 120, 0, 0, 0, 0};
+    bm.push_back(static_cast<float>(subs - 1));
+    for (uint32_t s = 1; s < subs; ++s) { bm.push_back(static_cast<float>(mains + s)); bm.push_back(0); bm.push_back(0); bm.push_back(0); }
+    b.add(N60_STAGE_BASS_MGMT, 11, bm, mainMask);
+    b.add(N60_STAGE_ROOM_FIR, 12, unitLed(roomTaps, 6), mainMask);
+    b.add(N60_STAGE_AMBIENT, 13, {3, 100, 0, 1, 1000, 1, 1, 8000, 0, 1});
+    b.add(N60_STAGE_CORE_DYNAMICS, 14, {-30, 4, 6, 5, 80, 2, 0, 1, 100, 1});
+    if (withShed) {
+        b.add(N60_STAGE_CROSSFEED, 24, {0.3f}, 0, 0, 1, 0, F);
+        b.add(N60_STAGE_CROSSTALK, 25, {200, 0.7f}, 0, 0, 1, 0, F);
+    }
+    b.add(N60_STAGE_OUTPUT_GAIN, 15, {0.9f});
+    b.add(N60_STAGE_PROTECTION, 16, {1, -1, 1, 50, 5, 1, 2});
+    b.add(N60_STAGE_FINAL_SANITISE, 17, {});
+    b.add(N60_STAGE_FINAL_METER, 18, {});
+}
+
+void labAt(double rate, const char *name, uint32_t mains, uint32_t subs, uint32_t roomTaps, uint32_t block, uint32_t workers) {
+    gCase = name;
+    constexpr uint32_t kShift = 2048 + 2048;  // denoiser FFT + multiband look-ahead
+    Built bs, br;
+    labChain(bs, rate, block, mains, subs, roomTaps, true);
+    labChain(br, rate, block, mains, subs, roomTaps, false);
+    Rig shed, ref;
+    check(shed.build(bs.finish(), workers) && ref.build(br.finish(), workers), "build", rate);
+    if (shed.g == nullptr || ref.g == nullptr) return;
+    check(n60_graph_latency_frames(shed.g) == n60_graph_latency_frames(ref.g) + kShift, "latency is the reference plus the shed delay", rate,
+          n60_graph_latency_frames(shed.g), n60_graph_latency_frames(ref.g));
+    // Both start with 0.2 s of silence, so the stages' start-up fades (the cleanup sections fade in from build) are over before
+    // the program starts; the reference then hears the same stream delayed by the shed latency.
+    shed.silentBefore = static_cast<uint64_t>(0.2 * rate);
+    const uint32_t blocks = static_cast<uint32_t>(0.45 * rate / block) + kShift / block + 1;
+    for (uint32_t i = 0; i < blocks; ++i) shed.step(block);
+    // Rebuild the reference input by hand: a delayed copy, block by block.
+    {
+        const uint32_t lanes = ref.lanes;
+        std::vector<float> x(static_cast<size_t>(lanes) * block), y(x.size());
+        const float *ip[N60_GRAPH_MAX_CHANNELS];
+        float *op[N60_GRAPH_MAX_CHANNELS];
+        for (uint32_t i = 0; i < blocks; ++i) {
+            for (uint32_t c = 0; c < lanes; ++c) {
+                for (uint32_t k = 0; k < block; ++k) {
+                    const uint64_t n = static_cast<uint64_t>(i) * block + k;
+                    x[c * block + k] = n >= kShift ? shed.in[c][n - kShift] : 0.0f;
+                }
+                ip[c] = x.data() + static_cast<size_t>(c) * block;
+                op[c] = y.data() + static_cast<size_t>(c) * block;
+            }
+            n60_graph_process(ref.g, ip, op, block);
+            for (uint32_t c = 0; c < lanes; ++c) ref.out[c].insert(ref.out[c].end(), op[c], op[c] + block);
+        }
+    }
+    double diff = 0, peak = 0;
+    for (uint32_t c = 0; c < shed.lanes; ++c) {
+        for (size_t n = 0; n < shed.out[c].size(); ++n) {
+            diff = std::max(diff, std::fabs(static_cast<double>(shed.out[c][n]) - ref.out[c][n]));
+            peak = std::max(peak, std::fabs(static_cast<double>(ref.out[c][n])));
+        }
+    }
+    check(peak > 0.02, "the chain carries signal", rate, peak);
+    check(diff <= kBound, "steps 1-3 shed match the chain without them plus an equal delay", rate, diff);
+}
+
+}  // namespace
+
+int main(int argc, char **argv) {
+    const bool quick = argc > 1 && std::strcmp(argv[1], "quick") == 0;
+    refusals();
+    for (double rate : kRates) {
+        const uint32_t ref = refFrames(rate), stress = ref / 4;
+        for (uint32_t workers : {0u, 2u}) lateBlocksAt(rate, ref, workers);
+        lateBlocksAt(rate, stress, 0);
+        for (const KindCase &k : audioKinds()) {
+            kindAt(rate, ref, k, 0);
+            if (!quick) kindAt(rate, stress, k, 2);
+        }
+        reversalAt(rate, ref, audioKinds()[1]);  // multiband: a ring
+        reversalAt(rate, ref, audioKinds()[3]);  // image: none
+        observersAt(rate, ref);
+        builtShedAt(rate, ref);
+        if (!quick) builtShedAt(rate, stress);
+        idleWakeAt(rate);
+        allocationAt(rate);
+        for (uint32_t workers : {0u, 2u}) {
+            labAt(rate, "lab: every-stage stereo", 2, 2, 8192, ref, workers);
+            labAt(rate, "lab: R2 5.1 + 2 subs", 6, 2, 4096, ref, workers);
+        }
+        if (!quick) labAt(rate, "lab: every-stage stereo (stress blocks)", 2, 2, 8192, stress, 2);
+        std::printf("rate %.0f done\n", rate);
+    }
+    if (failures != 0) {
+        std::fprintf(stderr, "%d shed check(s) failed\n", failures);
+        return 1;
+    }
+    std::puts("shed tests passed");
+    return 0;
+}

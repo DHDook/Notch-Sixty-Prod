@@ -5,6 +5,7 @@
 //   R3 7.1.4 plus 4 subs                        R4 262,144-tap FIR on 2 and 8 lanes (R4a, R4b); 32,768 taps (R4c, R4d, E9 S8)
 //   R5 binaural, 16 sources, 8,192 taps         R6 wide PEQ at the 512-slot cap (E6 G30)
 //   R8 MIMO treatment stage, 8 sources, armed (E20 S8)   R11 five-band multiband with lookahead (E33 S5b)
+//   R13 R2 plus denoiser, multiband, de-ess, image, crossfeed, crosstalk; R13s the same with them shed (E23 S7a)
 //   R7 ANC lane feed maths, offline (built only with -DN60_BENCH_ANC; compute only, nothing reaches a device)
 // at the eight standard rates and two block sizes: "ref" is 2.67 ms (128 frames at 48 kHz, 1,024 at 384 kHz) and
 // "stress" a quarter of that. Load = render time / buffer period on one core. Each cell reports the best
@@ -98,10 +99,12 @@ struct Built {
         store.push_back(std::move(v));
         return store.back().data();
     }
-    void add(uint32_t kind, uint32_t id, std::vector<float> p, uint64_t mask = 0, uint32_t laneA = N60_LANE_ALL, uint32_t laneB = 0) {
+    void add(uint32_t kind, uint32_t id, std::vector<float> p, uint64_t mask = 0, uint32_t laneA = N60_LANE_ALL, uint32_t laneB = 0,
+             uint32_t flags = 0) {
         n60_stage_desc s;
         std::memset(&s, 0, sizeof s);
         s.structSize = sizeof s;
+        s.flags = flags;
         s.kind = kind;
         s.stageId = id;
         s.laneA = mask != 0 ? 0 : laneA;
@@ -134,8 +137,14 @@ uint64_t maskOf(uint32_t first, uint32_t count) {
     return m;
 }
 
+// E23 S7a: the enhancement stages R13 adds to the R2 chain. extras 1: denoiser on the mains, multiband (10 ms look-ahead),
+// de-esser, image, crossfeed and crosstalk on the front pair, all running. extras 2: the same with steps 2 and 3 of the overload
+// step-down built shed (N60_STAGE_FLAG_SHED), so they cost only their delay rings.
+enum Extras { kExtrasNone = 0, kExtrasOn = 1, kExtrasShed = 2 };
+
 // Every stage of the production chain on `mains` main lanes (0..mains-1) and `subs` sub lanes after them.
-void fullChain(Built &b, double rate, uint32_t mains, uint32_t subs, uint32_t roomTaps) {
+void fullChain(Built &b, double rate, uint32_t mains, uint32_t subs, uint32_t roomTaps, int extras = kExtrasNone) {
+    const uint32_t shed = extras == kExtrasShed ? N60_STAGE_FLAG_SHED : 0u;
     const uint32_t lanes = mains + subs;
     const uint64_t mainMask = maskOf(0, mains);
     std::vector<float> cleanup(26, 0.0f);
@@ -145,9 +154,17 @@ void fullChain(Built &b, double rate, uint32_t mains, uint32_t subs, uint32_t ro
     b.add(N60_STAGE_METER_IN, 2, {});
     b.add(N60_STAGE_GAIN, 3, {0.8f});
     b.add(N60_STAGE_CLEANUP, 4, cleanup, 0, 0, 1);
+    if (extras != kExtrasNone) b.add(N60_STAGE_DENOISER, 20, {1, 1, 0, -60, 0, 0, 0, 0, 0}, mainMask, 0, 0, shed);
     b.add(N60_STAGE_PEQ, 5, {0, 60, 9, 2, 2, 6000, -6, 0.7f, 0, 250, -3, 1.2f, 0, 1500, 2, 1.5f});
     b.add(N60_STAGE_DYN_EQ, 6, {1, 0, 1000, 1, 0, -40, 3, -12, 10, 100, 0, -40, 3, 6, 0, 20});
     b.add(N60_STAGE_FIR, 7, decaying(2048, 5, 0.02f), mainMask);
+    if (extras != kExtrasNone) {
+        b.add(N60_STAGE_IMAGE, 23, {0, 1, 1, 80, 3000, 0.5f, 1.5f, 1.5f}, 0, 0, 1, shed);
+        b.add(N60_STAGE_DEESS, 22, {1, 1500, -3, 1, 2000, -40, 4, -12, 0.5f, 1, 1000, 0}, 0, 0, 1, shed);
+        std::vector<float> mb = {1, 120, 3000, 0, 0, -40, -40, -40, 4, 4, 4, 5, 5, 5, 300, 300, 300, 6, 6, 6, 80, 0, 0, 1.5f, 0, -1.5f, 0, 0, 0,
+                                 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 100, static_cast<float>(static_cast<uint32_t>(rate * 0.010)), 1};
+        b.add(N60_STAGE_MULTIBAND, 21, mb, 0, 0, 1, shed);
+    }
     b.add(N60_STAGE_COMPRESSOR, 8, {-30, 4, 6, 5, 80, 2, 0, 1, 100, 1});
     b.add(N60_STAGE_EXPANDER, 9, {-50, 2, -20, 5, 80, 1});
     b.add(N60_STAGE_METER_OUT, 10, {});
@@ -160,6 +177,10 @@ void fullChain(Built &b, double rate, uint32_t mains, uint32_t subs, uint32_t ro
     b.add(N60_STAGE_ROOM_FIR, 12, decaying(roomTaps, 6, 0.02f), mainMask);
     b.add(N60_STAGE_AMBIENT, 13, {3, 100, 0, 1, 1000, 1, 1, 8000, 0, 1});
     b.add(N60_STAGE_CORE_DYNAMICS, 14, {-30, 4, 6, 5, 80, 2, 0, 1, 100, 1});
+    if (extras != kExtrasNone) {
+        b.add(N60_STAGE_CROSSFEED, 24, {0.3f}, 0, 0, 1, shed);
+        b.add(N60_STAGE_CROSSTALK, 25, {200, 0.7f}, 0, 0, 1, shed);
+    }
     b.add(N60_STAGE_OUTPUT_GAIN, 15, {0.9f});
     b.add(N60_STAGE_PROTECTION, 16, {1, -1, 1, 50, 5, 1, 2});
     b.add(N60_STAGE_FINAL_SANITISE, 17, {});
@@ -231,7 +252,7 @@ void multiband5(Built &b, double rate) {
 }
 
 // Scenario ids. R4 splits into 2 and 8 lanes.
-const char *const kScenarioIds[] = {"R1", "R2", "R3", "R4a", "R4b", "R4c", "R4d", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R12w"};
+const char *const kScenarioIds[] = {"R1", "R2", "R3", "R4a", "R4b", "R4c", "R4d", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R12w", "R13", "R13s"};
 
 bool buildScenario(const std::string &id, double rate, uint32_t block, Built &b) {
     if (id == "R1") { b.begin(rate, block, 4); fullChain(b, rate, 2, 2, 8192); return true; }
@@ -251,6 +272,9 @@ bool buildScenario(const std::string &id, double rate, uint32_t block, Built &b)
     // R12 and R12w (E23 S5a): the R1 chain with the idle policy on and exact-zero input. R12 times blocks while idle; R12w
     // times the first non-zero block after idle (the wake block). runCell drives them.
     if (id == "R12" || id == "R12w") { b.begin(rate, block, 4); fullChain(b, rate, 2, 2, 8192); return true; }
+    // R13 and R13s (E23 S7a): the R2 chain with the enhancement stages on; R13s has steps 2 and 3 of the overload step-down shed.
+    if (id == "R13") { b.begin(rate, block, 8); fullChain(b, rate, 6, 2, 4096, kExtrasOn); return true; }
+    if (id == "R13s") { b.begin(rate, block, 8); fullChain(b, rate, 6, 2, 4096, kExtrasShed); return true; }
     if (id == "R6") { b.begin(rate, block, 2); widePeq(b, rate); return true; }
     if (id == "R5") {
         n60_layout lay;
@@ -709,6 +733,17 @@ Gate compareBudgets(const Results &cur, const Results &bud, bool enforce) {
             }
             continue;
         }
+        // E23 S7a: R13s (steps 2 and 3 shed) must cost less than R13 (the same chain running) at the same rate: mean, ref row.
+        if (scn == "R13s" || scn == "R13") {
+            if (scn == "R13s" && metric == "mean") {
+                auto on = cur.find("R13" + kv.first.substr(a));
+                if (on != cur.end() && !(value < on->second)) {
+                    std::printf("%s %s: %.4g not below R13 %.4g\n", enforce ? "FAIL" : "WARN(budget)", kv.first.c_str(), value, on->second);
+                    enforce ? ++g.fails : ++g.warns;
+                }
+            }
+            continue;
+        }
         auto it = bud.find(scn + "/" + metric);
         if (it != bud.end() && (metric == "mean" || metric == "p999")) limit = it->second;
         if (metric == "mean") {
@@ -771,6 +806,12 @@ int selfTest() {
         Results idleBad = {{"R1/48000/ref/mean", 0.2}, {"R1/48000/ref/p999", 0.3}, {"R12/48000/ref/mean", 0.021}, {"R12w/48000/ref/p999", 0.31}};
         SELF(compareBudgets(idleOk, Results(), true).fails == 0, "R12 and R12w inside their R1 limits must pass");
         SELF(compareBudgets(idleBad, Results(), true).fails == 2, "R12 over 10%% of R1 and R12w over R1 must fail");
+    }
+    {  // E23 S7a: R13s mean below R13 mean (relative rows, no budgets.json entry)
+        Results shedOk = {{"R13/48000/ref/mean", 0.5}, {"R13s/48000/ref/mean", 0.3}};
+        Results shedBad = {{"R13/48000/ref/mean", 0.3}, {"R13s/48000/ref/mean", 0.3}};
+        SELF(compareBudgets(shedOk, Results(), true).fails == 0, "R13s below R13 must pass");
+        SELF(compareBudgets(shedBad, Results(), true).fails == 1, "R13s not below R13 must fail");
     }
     SELF(compareBudgets(r2, bud2, true).fails == 0, "R2 single-thread row is not the judged row");
     SELF(compareBudgets(r2bad, bud2, true).fails == 2, "R2 worker row over the mean and fade budgets fails");

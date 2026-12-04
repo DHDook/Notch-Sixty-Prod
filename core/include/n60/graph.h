@@ -34,7 +34,7 @@ extern "C" {
 #endif
 
 /* Bumped on any incompatible change to a struct or function below. */
-#define N60_GRAPH_ABI_VERSION 53u
+#define N60_GRAPH_ABI_VERSION 54u
 
 typedef struct n60_graph n60_graph; /* opaque */
 
@@ -699,9 +699,12 @@ typedef struct n60_stage_desc {
     uint32_t capacityFrames;  /* DELAY: largest delay this stage can ever be set to; FIR: declared filter latency; otherwise 0 */
     const float *params;      /* initial parameter values (copied) */
     uint32_t paramCount;
-    uint32_t reserved;        /* must be 0 */
+    uint32_t flags;           /* ABI v54 (was `reserved`, same size): N60_STAGE_FLAG_*; other bits must be 0 */
     uint64_t laneMask;        /* ABI v3: lane set for the stages listed above; 0 = use laneA */
 } n60_stage_desc;
+
+/* ABI v54 (E23 S7a): the stage is built shed (see "Overload shed" below). BAD_ARGUMENT on a kind that is not sheddable. */
+#define N60_STAGE_FLAG_SHED 0x1u
 
 typedef struct n60_graph_desc {
     uint32_t structSize;      /* sizeof(n60_graph_desc) as seen by the caller */
@@ -1084,8 +1087,58 @@ typedef struct n60_graph_load {
     uint32_t windowBlocks;       /* blocks in the published window */
     float meanLoad;
     float peakLoad;
+    /* ABI v54 (E23 S7a). Late blocks, monotonic since build: n60_graph_process calls whose measured render time exceeded
+     * deadlineFraction x the block period (frames / sampleRate). A block rendered while a rebuild warms or fades (two graphs
+     * render) counts in lateBlocksInRebuild instead of lateBlocks: that cost belongs to the rebuild, not to overload. */
+    float deadlineFraction;      /* the fraction in force (n60_graph_set_deadline_fraction) */
+    uint32_t reserved;           /* 0 */
+    uint64_t lateBlocks;
+    uint64_t lateBlocksInRebuild;
 } n60_graph_load;
 n60_status n60_graph_read_load(const n60_graph *graph, n60_graph_load *outLoad);
+
+/* ABI v54 (E23 S7a). Control thread, any time: the share of the block period n60_graph_process may use before the block
+ * counts as late. 0.5 to 1.0 (default 0.9: the rest of the period is the host's own work around the graph); BAD_ARGUMENT
+ * otherwise (NaN included). Atomic; takes effect at the next block. Counting needs no extra clock read: the load window
+ * already times every call. */
+#define N60_GRAPH_DEADLINE_FRACTION_DEFAULT 0.9f
+n60_status n60_graph_set_deadline_fraction(n60_graph *graph, float fraction);
+
+/* Overload shed (ABI v54, E23 S7a). A live switch that takes a stage out of the audio without a rebuild, so the host can
+ * step down under CPU overload. The core only says which kinds MAY be shed; the host alone chooses (E23 design note S7).
+ *
+ * Sheddable kinds: ANALYSER_TAP_EQ, ANALYSER_TAP_DYN and METER_OUT (observers: shedding stops them; audio is untouched),
+ * and DENOISER, MULTIBAND, DEESS, IMAGE, CROSSTALK and CROSSFEED. Every other kind (protection, crossovers, routing, delays,
+ * gains, MUTE, ANC, MIMO, BINAURAL, GENERATOR, PROBE_FEED, DITHER, FINAL_METER, METER_IN, EQ, FIR, loudness, dynamics, ...)
+ * refuses the record and the build flag with BAD_ARGUMENT.
+ *
+ * Shed: post { stageId, N60_PARAM_SHED, 1 } (0 restores) through n60_graph_post_params, or build the stage with
+ * N60_STAGE_FLAG_SHED. A shed stage outputs its input delayed by exactly its own latency (the denoiser's FFT size, the
+ * multiband look-ahead, 0 for the others) from a ring allocated at build, so n60_graph_latency_frames never moves and
+ * nothing rebuilds. Going down: the stage keeps running while the ring fills for its latency, then its output crossfades
+ * linearly over 10 ms to the delayed input (the two signals are correlated), then it stops and its state is frozen. Coming
+ * back: the stage's signal state returns to its state at build (held state stays: the denoiser's learned or captured
+ * profile; the copy is spread over callbacks within the graph's bulk allowance, so a large denoiser restarts a few blocks
+ * later), it runs silently for its latency while the delayed input is heard, then crossfades back over 10 ms. Observers stop
+ * and start at once (no fade: their audio is untouched). Live
+ * parameters edited since the build reach their targets through the stage's own live-edit ramp. A record that reverses a
+ * fade in progress reverses it from the same mix point. A stage built shed starts shed with no fade; a rebuild that keeps
+ * it shed carries its ring, so it stays shed with no fade-in. The record is an applied parameter record, so it wakes an
+ * idle graph (S5); a shed stage's idle tail is its ring length.
+ * Realtime: no allocation (rings, the state copy and one block of input per lane are in the snapshot arena), mailbox
+ * records only, any rate, the stage's own lanes; the restore copy is bounded per callback (1 KiB per frame, at least 4 KiB). */
+#define N60_PARAM_SHED 0xFFFF0001u
+
+#define N60_SHED_RUNNING 0u   /* processing normally */
+#define N60_SHED_SHEDDING 1u  /* filling its ring or fading out */
+#define N60_SHED_SHED 2u      /* delayed input only; the stage does not run */
+#define N60_SHED_RESTORING 3u /* running silently for its latency or fading back in */
+
+/* Control thread. The shed state of a stage of the live graph (or of the newest published one when the live graph has no
+ * such stage). BAD_ARGUMENT for an unknown id or a kind that is not sheddable. */
+n60_status n60_graph_read_shed(n60_graph *graph, uint32_t stageId, uint32_t *outState);
+/* 1 when stage kind `kind` may be shed (the table above), else 0. Pure. */
+uint32_t n60_graph_stage_sheddable(uint32_t kind);
 
 /* E20 S5. Parallel render: worker threads owned by the host. The core creates none.
  *

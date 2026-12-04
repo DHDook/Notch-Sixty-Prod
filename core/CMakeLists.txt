@@ -770,3 +770,12 @@ add_test(NAME n60core_render_7_1_384k COMMAND n60_render --layout 7.1 --rate 384
 add_executable(n60core_export_test tests/test_export.cpp)
 target_link_libraries(n60core_export_test PRIVATE n60core)
 add_test(NAME n60core_export COMMAND n60core_export_test)
+
+# E23 S7a: late blocks and the overload shed (ABI v54). graph.cpp is compiled into the test with -DN60_GRAPH_PROFILE for the
+# render-cost hook (graph_debug.hpp); its object comes first on the link line, so the library's graph.o is not pulled in.
+add_executable(n60core_shed_test tests/test_shed.cpp src/graph.cpp)
+target_compile_definitions(n60core_shed_test PRIVATE N60_GRAPH_PROFILE)
+target_compile_options(n60core_shed_test PRIVATE -Wno-unknown-warning-option)
+target_include_directories(n60core_shed_test PRIVATE src)
+target_link_libraries(n60core_shed_test PRIVATE n60core Threads::Threads)
+add_test(NAME n60core_shed COMMAND n60core_shed_test)

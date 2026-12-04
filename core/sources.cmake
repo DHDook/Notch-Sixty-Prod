@@ -1,7 +1,7 @@
 # Single list of libn60core sources, relative to core/. E21 S1.
 # Read by core/CMakeLists.txt and, through ci/core_sources.sh, by every CI script. Add a new file here only.
 set(N60_CORE_SOURCES
-    src/graph.cpp src/idle.cpp src/snapshot.cpp src/fft.cpp src/stages_dsp.cpp src/conv/nufir.cpp src/stages_system.cpp
+    src/graph.cpp src/idle.cpp src/shed.cpp src/snapshot.cpp src/fft.cpp src/stages_dsp.cpp src/conv/nufir.cpp src/stages_system.cpp
     src/stages_matrix.cpp src/stages_generator.cpp src/stages_cleanup.cpp src/stages_image.cpp src/stages_loudness.cpp
     src/stages_multiband.cpp src/stages_route.cpp src/stages_mimo.cpp src/fold.cpp src/host.cpp src/layout.cpp src/resample.cpp
     src/measure/offline_fft.cpp src/measure/ess.cpp src/measure/deconvolve.cpp src/measure/reference_room.cpp

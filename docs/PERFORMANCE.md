@@ -19,6 +19,7 @@ budgets for the portable engine core (`libn60core`). Harness: `core/bench/n60_be
 | R3 | Full chain, 12 mains + 4 subs, room FIR 4096 |
 | R4a / R4b | 262144-tap FIR on 2 / 8 lanes |
 | R12 / R12w | R1 chain with the idle policy on and exact-zero input (E23 S5a): R12 times idle blocks, R12w the first non-zero block after idle |
+| R13 / R13s | R2 chain plus denoiser, multiband (10 ms look-ahead), de-esser, image, crossfeed and crosstalk (E23 S7a): R13 with them running, R13s with steps 2 and 3 of the overload step-down built shed |
 | R5 | Layout 9.1.6 binaural, 8192 taps |
 | R6 | 32 PEQ stages x 16 sections (512-slot cap) |
 | R8 | E19 MIMO treatment stage, armed, 8 sources, 4096 taps per filter (runs at fs/D inside the stage) |
@@ -209,3 +210,13 @@ The R12w row is a single wake block per repetition, so its p99.9 is that block's
 Xcode Release for the app target now sets `-O3` for C++ (`OTHER_CPLUSPLUSFLAGS`). On the M4, -O3 ran
 about 35% faster than -Os/-O2 on R1 and R3, over the plan's 10% threshold. Measured on an M4, not an
 M1 (re-check at the E22 bench).
+
+## R13 and R13s: overload shed (E23 S7a)
+
+R13 is the R2 chain (5.1 plus 2 subs) with the enhancement stages the overload step-down may shed: the denoiser on the mains,
+multiband with a 10 ms look-ahead, de-esser and image on the front pair, crossfeed and crosstalk. R13s is the same chain with
+steps 2 and 3 built shed (`N60_STAGE_FLAG_SHED`), so those stages cost only their delay rings. Limit, checked in
+`compareBudgets` (relative rows, no `budgets.json` entry): R13s mean below R13 mean at the same rate, reference block. The
+absolute figures are set from the first nightly run. One local run on a shared Linux cloud core (not the M-series reference,
+0.5 s, 2 runs, mean load): 48 kHz R2 0.087, R13 0.098, R13s 0.078; 384 kHz R2 0.659, R13 0.801, R13s 0.653.
+

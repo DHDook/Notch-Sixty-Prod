@@ -14,4 +14,9 @@ extern "C" uint64_t n60_graph_debug_rt_budget(uint32_t frames);
 // Lazy FIR carries given up because a parameter upstream of the filter was posted during the copy window.
 extern "C" uint32_t n60_graph_debug_carry_abandoned(const n60_graph *graph);
 
+// E23 S7a: from the next block, the load window (and so the late-block count) measures every n60_graph_process call as
+// `ratio` x its block period instead of reading the clock (ratio <= 0 goes back to the clock). Defined only when graph.cpp is
+// built with -DN60_GRAPH_PROFILE, like the profile hooks (n60/profile.h); product builds do not have it.
+extern "C" void n60_graph_debug_set_render_cost(n60_graph *graph, double ratio);
+
 #endif
