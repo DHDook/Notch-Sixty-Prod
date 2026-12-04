@@ -18,7 +18,7 @@
 extern "C" {
 #endif
 
-#define N60_MEASURE_ABI_VERSION 5
+#define N60_MEASURE_ABI_VERSION 6 /* v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
 
 #define N60_MEASURE_OK 0
 #define N60_MEASURE_ERR_ARGUMENT (-1)
@@ -29,6 +29,10 @@ extern "C" {
 #define N60_MEASURE_ERR_TIMING_REFERENCE (-6)   /* reference correlation peak too weak (E11 S2) */
 #define N60_MEASURE_ERR_NO_ACCEPTED_REPEATS (-7)
 #define N60_MEASURE_ERR_NO_ARRIVAL (-8)         /* no direct arrival above the noise (E21 S5) */
+#define N60_MEASURE_ERR_OFFSET_WEAK (-9)         /* v6: a probe arrival under the peak threshold */
+#define N60_MEASURE_ERR_OFFSET_WRONG_INPUT (-10) /* v6: a probe arrived on the other input (swapped or crossed cable) */
+#define N60_MEASURE_ERR_OFFSET_SPREAD (-11)      /* v6: the repeats disagree by more than the spread limit */
+#define N60_MEASURE_ERR_OFFSET_LIMIT (-12)       /* v6: the offset is over the graph's delay limit */
 
 /* Largest offline transform: 2^24 points (a 30 s sweep plus tail at 384 kHz). */
 #define N60_MEASURE_MAX_TRANSFORM 16777216u
@@ -252,6 +256,67 @@ int32_t n60_measure_average_repeats(const n60_measure_average_params *params,
                                     const float *const *repeats, const double *arrivals,
                                     float *out, uint64_t capacity,
                                     n60_measure_average_result *result_out);
+
+/* ---- Device offset (v6, E37 S4a) ----
+ *
+ * The fixed time between two output devices playing the same graph frame, measured with a loopback cable: the master
+ * device's probe channel goes to input A and the satellite's to input B of one two-input device, so both arrivals share
+ * one converter clock and the input's own latency and drift cancel in the difference. The probe is the timing chirp
+ * (n60_measure_chirp_*) with the offset defaults below; the template is the same chirp generated at the capture rate.
+ * The band stops at 18 kHz so the same continuous signal exists at every standard rate (below 0.45 x 44.1 kHz and inside
+ * the clock resampler's passband), whatever the master, satellite and capture rates are.
+ *
+ * Per repeat, the sub-sample arrival on each input (n60_measure_find_arrival), then B - A; the result is the median of the
+ * repeats and their spread (largest minus smallest). Refused by name: an arrival under min_peak_db (WEAK), a spread over
+ * max_spread_master_frames (SPREAD), an offset over max_offset_master_frames (LIMIT). The cable check plays one probe at a
+ * time and refuses an arrival on the other input (WRONG_INPUT). Offline: allocates, deterministic. */
+
+#define N60_MEASURE_OFFSET_MAX_REPEATS 16
+
+/* 2 kHz to 18 kHz, 50 ms, -30 dBFS peak, 5 ms fades, at `sample_rate`. */
+void n60_measure_offset_chirp_defaults(double sample_rate, n60_measure_chirp_params *params);
+
+typedef struct n60_measure_offset_params {
+    double capture_rate;              /* the loopback input's rate (Hz) */
+    double master_rate;               /* the graph's rate (Hz): the unit of the limits and of offset_master_frames */
+    double min_peak_db;               /* 20: correlation peak over its neighbourhood */
+    double max_spread_master_frames;  /* 0.25 */
+    double max_offset_master_frames;  /* 4194304 (the graph's delay limit, N60_GRAPH_MAX_DELAY_FRAMES) */
+} n60_measure_offset_params;
+
+void n60_measure_offset_defaults(double capture_rate, double master_rate, n60_measure_offset_params *params);
+
+typedef struct n60_measure_offset_result {
+    uint32_t repeat_count;
+    uint32_t reserved;
+    double offset_seconds;            /* median B - A: positive when the satellite (input B) arrives later */
+    double offset_master_frames;      /* offset_seconds x master_rate */
+    double spread_master_frames;      /* (largest - smallest difference) x master_rate */
+    double weakest_peak_db;           /* the lowest arrival peak of every repeat on both inputs */
+    double difference_seconds[N60_MEASURE_OFFSET_MAX_REPEATS];
+} n60_measure_offset_result;
+
+/*
+ * `input_a` and `input_b` hold `repeats` captures of `frames_per_repeat` frames each, back to back (repeat r starts at
+ * r x frames_per_repeat), at capture_rate. `tmpl` is the chirp at capture_rate. The result is filled whenever the
+ * arguments are valid, refused or not, so the UI can say why.
+ */
+int32_t n60_measure_offset_estimate(const n60_measure_offset_params *params, const float *tmpl, uint64_t tmpl_count,
+                                    const float *input_a, const float *input_b, uint64_t frames_per_repeat,
+                                    uint32_t repeats, n60_measure_offset_result *result_out);
+
+typedef struct n60_measure_offset_cable {
+    double peak_db_a;                 /* arrival peak on each input (-300 when no correlation at all) */
+    double peak_db_b;
+    uint32_t arrived_on;              /* 0 = A, 1 = B, 2 = both, 3 = neither */
+    uint32_t reserved;
+} n60_measure_offset_cable;
+
+/* One probe played on one device only: OK when it arrives on `expected_input` (0 = A, 1 = B) and not on the other;
+ * WRONG_INPUT when it arrives on the other (or on both); WEAK when it arrives on neither. */
+int32_t n60_measure_offset_check_cable(const n60_measure_offset_params *params, const float *tmpl, uint64_t tmpl_count,
+                                       const float *input_a, const float *input_b, uint64_t frames,
+                                       uint32_t expected_input, n60_measure_offset_cable *cable_out);
 
 /* ---- Harmonic distortion from a synchronised-ESS response (E11 S3, design note 9) ---- */
 

@@ -16,6 +16,12 @@
 // satellite adds `n60_satellite_latency_frames`. Sample rates: any (each device keeps its native rate). Channels: the
 // master block is the flattened physical count (the bridge's limit), a satellite carries 1 to N60_CLOCK_MAX_CHANNELS.
 // Reset: `N60SatelliteTeeActivate` relocks (silent restart, fade-in on lock).
+//
+// E37 S4a: an optional offset probe (`n60_clock_probe`) runs over the flattened block after the graph renders it and
+// before the master scatter and the satellite pushes, so a probe on a satellite channel goes through its ring and
+// resampler as music does. Attach and detach use the same busy/active handshake as a slot: the pointer is atomic, the
+// master marks itself busy before it loads it, and detach waits (bounded) for the master to leave before the caller frees
+// the probe. Activating a slot and stopping clear the probe (a restarting satellite invalidates a measurement).
 
 #include <CoreAudio/CoreAudio.h>
 #include <stdatomic.h>
@@ -52,7 +58,8 @@ typedef struct N60SatelliteTee {
     float * _Nullable scratch;             // physicalChannelCount x maxFrames
     uint32_t slotCount;
     N60SatelliteSlot slots[N60_SATELLITE_MAX_SLOTS];
-    _Atomic uint32_t masterBusy;           // 1 while the master IOProc may touch a slot's satellite
+    _Atomic uint32_t masterBusy;           // 1 while the master IOProc may touch a slot's satellite or the probe
+    _Atomic(n60_clock_probe * _Nullable) probe; // E37 S4a: the offset probe (control plane attaches and detaches)
     _Atomic uint64_t masterCallbacks;
     _Atomic uint64_t oversizedBlocks;
 } N60SatelliteTee;
@@ -78,6 +85,10 @@ bool N60SatelliteTeeQuiesce(N60SatelliteTee * _Nonnull tee, uint32_t slot);
 n60_satellite * _Nullable N60SatelliteTeeSetSatellite(N60SatelliteTee * _Nonnull tee, uint32_t slot, n60_satellite * _Nullable satellite);
 // Relocks the satellite and lets the master push into it again. Call before starting the device's IOProc.
 void N60SatelliteTeeActivate(N60SatelliteTee * _Nonnull tee, uint32_t slot);
+
+// E37 S4a. Attaches the probe (null detaches). Returns false when the master did not leave its block within the bound; the
+// old probe must then not be freed. Control plane.
+bool N60SatelliteTeeSetProbe(N60SatelliteTee * _Nonnull tee, n60_clock_probe * _Nullable probe);
 
 // The master device's output IOProc (clientData: the tee) and a satellite device's output IOProc (clientData: the slot).
 OSStatus N60SatelliteMasterIOProc(

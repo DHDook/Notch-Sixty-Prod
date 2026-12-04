@@ -27,6 +27,10 @@ so everything you need is in the task message, `CLAUDE.md`, the epic's section o
    it has the same risk class and needs no new owner decision; split only when one PR would
    mix risk classes or exceed about 2,500 lines. Never open a PR that only edits plans or
    records decisions: those edits ride in this slice's PR.
+   **Speed-mode trial (owner, 3 Dec 2026):** while `ci/speed_mode.sh` prints `on`, aim for
+   about 1,500–3,000 changed lines instead, split above about 3,500, and fold in the next slice
+   of the same epic whenever it depends on this one and has the same risk class (each PR costs
+   a CI run of up to 90 minutes). The risk-class split rule is unchanged.
    Create branch `<epic-lowercase>/<slice-name>` from an up-to-date `main`. Use the code-scout
    agent to find files instead of reading large files. Never read `AudioIOEngine.swift`,
    `N60RealtimeAudioBridge.c` or `ProductProfiles.swift` whole; read line ranges.
@@ -41,7 +45,8 @@ so everything you need is in the task message, `CLAUDE.md`, the epic's section o
    on a graduated flag. Bench "is it good" acceptance goes to E22.
 5. Verify with the build-test-runner agent, affected test classes and harnesses only. If the
    change touches the engine, `NotchSixty/Audio/Realtime`, Core Audio, or anything called from
-   an audio callback, run the realtime-reviewer agent and fix what it flags. At most two fix
+   an audio callback, run the realtime-reviewer agent and fix what it flags (while
+   `ci/speed_mode.sh` prints `on`, start it with `model: "opus"`). At most two fix
    rounds; if still failing, push the branch, and return "BLOCKED" with the failure.
 6. Use the plan-tracker agent (give it the PR title and a one-line summary) to tick the slice in `docs/PROGRAM_PLAN.md`, update
    `docs/epics/<EPIC>.md` Status, on this branch. Never edit `CLAUDE.md` for status.

@@ -64,6 +64,7 @@
 
 		E6C000000000000000000030 /* graph.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E6C000000000000000000010 /* graph.cpp */; };
 		E23C00000000000000000039 /* idle.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E23C00000000000000000019 /* idle.cpp */; };
+		E23C0000000000000000003A /* shed.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E23C0000000000000000001A /* shed.cpp */; };
 		E6C000000000000000000031 /* snapshot.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E6C000000000000000000011 /* snapshot.cpp */; };
 		E21A3000000000000000A001 /* fft_vdsp.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A3000000000000000A002 /* fft_vdsp.cpp */; };
 		E6C000000000000000000032 /* fft.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E6C000000000000000000012 /* fft.cpp */; };
@@ -122,6 +123,8 @@
 		E37A1000000000000000A002 /* estimator.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E37A1000000000000000A001 /* estimator.cpp */; };
 		E37A1000000000000000B002 /* resampler.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E37A1000000000000000B001 /* resampler.cpp */; };
 		E37A1000000000000000C002 /* satellite.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E37A1000000000000000C001 /* satellite.cpp */; };
+		E37A1000000000000000C004 /* probe.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E37A1000000000000000C003 /* probe.cpp */; };
+		E37A1000000000000000C006 /* offset.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E37A1000000000000000C005 /* offset.cpp */; };
 		E36A3000000000000000A002 /* vd_ring.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E36A3000000000000000A001 /* vd_ring.cpp */; };
 		E25F0000000000000000F002 /* fold.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E25F0000000000000000F001 /* fold.cpp */; };
 		E21F1100000000000000A002 /* host.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21F1100000000000000A001 /* host.cpp */; };
@@ -219,6 +222,7 @@
 
 		E6C000000000000000000010 /* graph.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = graph.cpp; sourceTree = "<group>"; };
 		E23C00000000000000000019 /* idle.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = idle.cpp; sourceTree = "<group>"; };
+		E23C0000000000000000001A /* shed.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = shed.cpp; sourceTree = "<group>"; };
 		E6C000000000000000000011 /* snapshot.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = snapshot.cpp; sourceTree = "<group>"; };
 		E21A3000000000000000A002 /* fft_vdsp.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../platform/apple/fft_vdsp.cpp; sourceTree = "<group>"; };
 		E21A3000000000000000A003 /* fft_backend.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = fft_backend.hpp; sourceTree = "<group>"; };
@@ -290,6 +294,8 @@
 		E37A1000000000000000A001 /* estimator.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = clock/estimator.cpp; sourceTree = "<group>"; };
 		E37A1000000000000000B001 /* resampler.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = clock/resampler.cpp; sourceTree = "<group>"; };
 		E37A1000000000000000C001 /* satellite.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = clock/satellite.cpp; sourceTree = "<group>"; };
+		E37A1000000000000000C003 /* probe.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = clock/probe.cpp; sourceTree = "<group>"; };
+		E37A1000000000000000C005 /* offset.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/offset.cpp; sourceTree = "<group>"; };
 		E36A3000000000000000A001 /* vd_ring.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = vd_ring.cpp; sourceTree = "<group>"; };
 		E25F0000000000000000F001 /* fold.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = fold.cpp; sourceTree = "<group>"; };
 		E21F1100000000000000A001 /* host.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = host.cpp; sourceTree = "<group>"; };
@@ -363,6 +369,7 @@
 			children = (
 				E6C000000000000000000010 /* graph.cpp */,
 				E23C00000000000000000019 /* idle.cpp */,
+				E23C0000000000000000001A /* shed.cpp */,
 				E6C000000000000000000011 /* snapshot.cpp */,
 				E6C000000000000000000012 /* fft.cpp */,
 				E21A3000000000000000A002 /* fft_vdsp.cpp */,
@@ -390,6 +397,8 @@
 				E37A1000000000000000A001 /* estimator.cpp */,
 				E37A1000000000000000B001 /* resampler.cpp */,
 				E37A1000000000000000C001 /* satellite.cpp */,
+				E37A1000000000000000C003 /* probe.cpp */,
+				E37A1000000000000000C005 /* offset.cpp */,
 				E7A20000000000000000A001 /* resample.cpp */,
 				E6C000000000000000000016 /* layout.cpp */,
 				E11C00000000000000000011 /* offline_fft.cpp */,
@@ -610,6 +619,7 @@
 			files = (
 				E6C000000000000000000030 /* graph.cpp in Sources */,
 				E23C00000000000000000039 /* idle.cpp in Sources */,
+				E23C0000000000000000003A /* shed.cpp in Sources */,
 				E6C000000000000000000031 /* snapshot.cpp in Sources */,
 				E6C000000000000000000032 /* fft.cpp in Sources */,
 				E21A3000000000000000A001 /* fft_vdsp.cpp in Sources */,
@@ -636,6 +646,8 @@
 				E37A1000000000000000A002 /* estimator.cpp in Sources */,
 				E37A1000000000000000B002 /* resampler.cpp in Sources */,
 				E37A1000000000000000C002 /* satellite.cpp in Sources */,
+				E37A1000000000000000C004 /* probe.cpp in Sources */,
+				E37A1000000000000000C006 /* offset.cpp in Sources */,
 				E7A20000000000000000A002 /* resample.cpp in Sources */,
 				E6C000000000000000000036 /* layout.cpp in Sources */,
 				E11C00000000000000000031 /* offline_fft.cpp in Sources */,

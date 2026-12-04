@@ -328,6 +328,8 @@ final class CoreAudioNChannelTransportSession {
     /// their own IOProcs. nil on every other route (the aggregate path is unchanged).
     private var satelliteTee: UnsafeMutablePointer<N60SatelliteTee>?
     private var satelliteController: SatelliteOutputController?
+    /// E37 S4a: handed to the satellite controller when it is created (the engine re-checks the offset compensation).
+    var onSatellitesChanged: (() -> Void)?
     private var isCaptureStarted = false
     private var isOutputStarted = false
     private var stopped = false
@@ -734,7 +736,9 @@ final class CoreAudioNChannelTransportSession {
                     satelliteTee = tee
                     satelliteController = SatelliteOutputController(
                         tee: tee, satellites: satelliteLayout.satellites, masterRate: outputFormat.sampleRate,
-                        masterBufferFrames: outputBufferFrames, driver: satelliteDriver, events: AudioHardwareEventMonitor())
+                        masterBufferFrames: outputBufferFrames, driver: satelliteDriver, events: AudioHardwareEventMonitor(),
+                        masterUID: satelliteLayout.master.uid)
+                    satelliteController?.onSatellitesChanged = onSatellitesChanged
                     guard satelliteController != nil else {
                         throw LiveNChannelTransportError.ioProcUnavailable(role: "satellite output")
                     }
@@ -1220,6 +1224,8 @@ final class CoreAudioNChannelTransportSession {
 
     /// E37 S2: one report per satellite device (empty when the route does not use the satellite path).
     func satelliteReports() -> [SatelliteReport] { satelliteController?.reports() ?? [] }
+    /// E37 S4a: the satellite path's controller (offset probe, latencies); nil when the route does not use it.
+    var satelliteOutput: SatelliteOutputController? { satelliteController }
 
     /// Whether the callback renders lanes, bass management and subs through libn60core.
     var unifiedGraphActive: Bool { unifiedGraphHost != nil && bridge != nil }

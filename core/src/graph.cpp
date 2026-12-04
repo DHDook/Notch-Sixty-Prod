@@ -25,8 +25,13 @@
 //    stage that is the same filter in the new snapshot (id, taps, lanes) has its running state copied at adoption
 //    (one bounded memcpy per lane), so an unrelated topology change never restarts a convolver; a new or changed
 //    one warms for its whole tap length before the crossfade.
+//  - late blocks (ABI v54, E23 S7a): the load window's existing clock pair also decides whether the block was late (render
+//    time over the deadline fraction of its period); one relaxed single-writer counter store, no extra clock read. Blocks
+//    rendered during a rebuild are counted apart. The overload shed itself is shed.hpp (a stage-level state switch driven by
+//    mailbox records; nothing rebuilds and the latency never moves).
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -36,6 +41,7 @@
 #include "n60/graph.h"
 #include "snapshot.hpp"
 #include "idle.hpp"
+#include "shed.hpp"
 #include "stages_cleanup.hpp"
 #include "stages_image.hpp"
 #include "stages_loudness.hpp"
@@ -177,6 +183,15 @@ struct n60_graph {
     std::atomic<uint64_t> idleEntries{0};
     std::atomic<uint64_t> idleBlocks{0};
     std::atomic<uint64_t> idleRefused{0};
+
+    // ABI v54 (E23 S7a): late blocks. The fraction is the control thread's (float bits); the counts are the realtime thread's
+    // (single writer: load and store, no read-modify-write).
+    std::atomic<uint32_t> deadlineBits{0x3f666666u};  // N60_GRAPH_DEADLINE_FRACTION_DEFAULT (0.9f)
+    std::atomic<uint64_t> lateBlocks{0};
+    std::atomic<uint64_t> lateBlocksInRebuild{0};
+#ifdef N60_GRAPH_PROFILE
+    std::atomic<uint64_t> debugCostBits{0};  // test hook: a render-cost ratio (double bits) the load window reports instead of the clock
+#endif
 };
 
 namespace {
@@ -264,6 +279,7 @@ uint64_t carrySmallState(n60::SnapHeader *from, n60::SnapHeader *to) {
     bytes += n60::expanderCarry(from, to);             // ABI v41: the expander lookahead rings
     bytes += n60::carryInputOvers(from, to);           // ABI v44: input-over totals
     bytes += n60::deltaCarry(from, to);                // ABI v30: the delta capture ring
+    bytes += n60::shedCarry(from, to);                 // ABI v54: shed rings (last: it may reset a stage the others carried)
     return bytes;
 }
 
@@ -748,6 +764,7 @@ n60_status n60_graph_process(n60_graph *g, const float *const *in, float *const 
     drainMailbox(g);
     uint32_t idleBlockers = 0;
     if (idlePolicy || g->idleArmed) idleBlockers = idleBeforeRender(g, idlePolicy, silentInput, mailBefore, frames);
+    const bool rebuilding = g->incoming != nullptr;  // E23 S7a: a late block during a rebuild is the rebuild's cost
     const size_t bytes = static_cast<size_t>(frames) * sizeof(float);
     for (uint32_t c = 0; c < outCount; ++c) {
         float *dst = out[c];
@@ -774,8 +791,16 @@ n60_status n60_graph_process(n60_graph *g, const float *const *in, float *const 
     g->budgetPeak.store(std::max(g->budgetPeak.load(std::memory_order_relaxed), g->rtBudgetStart - g->rtBudget),
                         std::memory_order_relaxed);
     {
-        const double busy = std::chrono::duration<double>(n60::rtNow() - loadStart).count();
+        double busy = std::chrono::duration<double>(n60::rtNow() - loadStart).count();
         const double period = static_cast<double>(frames) / g->sampleRate;
+#ifdef N60_GRAPH_PROFILE
+        if (const uint64_t cb = g->debugCostBits.load(std::memory_order_relaxed); cb != 0) busy = std::bit_cast<double>(cb) * period;
+#endif
+        // E23 S7a: a late block took more than the deadline fraction of its period. No extra clock read.
+        if (busy > static_cast<double>(loadFloat(g->deadlineBits)) * period) {
+            std::atomic<uint64_t> &late = rebuilding ? g->lateBlocksInRebuild : g->lateBlocks;
+            late.store(late.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+        }
         g->loadBusy += busy;
         g->loadPeriod += period;
         g->loadPeak = std::max(g->loadPeak, busy / period);
@@ -914,8 +939,36 @@ n60_status n60_graph_read_load(const n60_graph *g, n60_graph_load *out) {
     out->windowBlocks = g->loadWindowBlocks.load(std::memory_order_acquire);
     out->meanLoad = out->windowBlocks != 0 ? loadFloat(g->loadMeanBits) : 0.0f;
     out->peakLoad = out->windowBlocks != 0 ? loadFloat(g->loadPeakBits) : 0.0f;
+    out->deadlineFraction = loadFloat(g->deadlineBits);
+    out->reserved = 0;
+    out->lateBlocks = g->lateBlocks.load(std::memory_order_relaxed);
+    out->lateBlocksInRebuild = g->lateBlocksInRebuild.load(std::memory_order_relaxed);
     return N60_STATUS_OK;
 }
+
+n60_status n60_graph_set_deadline_fraction(n60_graph *g, float fraction) {
+    if (g == nullptr || !(fraction >= 0.5f && fraction <= 1.0f)) return N60_STATUS_BAD_ARGUMENT;
+    storeFloat(g->deadlineBits, fraction);
+    return N60_STATUS_OK;
+}
+
+n60_status n60_graph_read_shed(n60_graph *g, uint32_t stageId, uint32_t *outState) {
+    if (g == nullptr || outState == nullptr) return N60_STATUS_BAD_ARGUMENT;
+    syncLatest(g);
+    // The live snapshot holds the state the listener hears (control thread: it is retired only by collect on this thread).
+    n60::SnapHeader *live = g->liveSnap.load(std::memory_order_acquire);
+    if (live != nullptr && n60::shedRead(live, stageId, outState)) return N60_STATUS_OK;
+    return n60::shedRead(g->latest, stageId, outState) ? N60_STATUS_OK : N60_STATUS_BAD_ARGUMENT;
+}
+
+uint32_t n60_graph_stage_sheddable(uint32_t kind) { return n60::shedKindSheddable(kind) ? 1u : 0u; }
+
+#ifdef N60_GRAPH_PROFILE
+// E23 S7a test hook (graph_debug.hpp): compiled only with -DN60_GRAPH_PROFILE, like the profile hooks; absent from product builds.
+void n60_graph_debug_set_render_cost(n60_graph *g, double ratio) {
+    if (g != nullptr) g->debugCostBits.store(ratio > 0.0 ? std::bit_cast<uint64_t>(ratio) : 0u, std::memory_order_relaxed);
+}
+#endif
 
 void n60_graph_get_stats(const n60_graph *g, n60_graph_stats *s) {
     if (g == nullptr || s == nullptr) return;

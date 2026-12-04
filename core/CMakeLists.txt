@@ -630,6 +630,11 @@ add_executable(n60core_satellite_program_test tests/test_satellite_program.cpp)
 target_link_libraries(n60core_satellite_program_test PRIVATE n60core)
 target_include_directories(n60core_satellite_program_test PRIVATE tests)
 add_test(NAME n60core_satellite_program COMMAND n60core_satellite_program_test)
+# E37 S4a: offset probe, offset estimate and the anchored satellite delay against simulated devices and a loopback input.
+add_executable(n60core_clock_offset_test tests/test_clock_offset.cpp)
+target_link_libraries(n60core_clock_offset_test PRIVATE n60core)
+target_include_directories(n60core_clock_offset_test PRIVATE tests src)
+add_test(NAME n60core_clock_offset COMMAND n60core_clock_offset_test)
 add_executable(n60core_clock_threads_test tests/test_clock_threads.cpp)
 target_link_libraries(n60core_clock_threads_test PRIVATE n60core)
 add_test(NAME n60core_clock_threads COMMAND n60core_clock_threads_test)
@@ -765,3 +770,12 @@ add_test(NAME n60core_render_7_1_384k COMMAND n60_render --layout 7.1 --rate 384
 add_executable(n60core_export_test tests/test_export.cpp)
 target_link_libraries(n60core_export_test PRIVATE n60core)
 add_test(NAME n60core_export COMMAND n60core_export_test)
+
+# E23 S7a: late blocks and the overload shed (ABI v54). graph.cpp is compiled into the test with -DN60_GRAPH_PROFILE for the
+# render-cost hook (graph_debug.hpp); its object comes first on the link line, so the library's graph.o is not pulled in.
+add_executable(n60core_shed_test tests/test_shed.cpp src/graph.cpp)
+target_compile_definitions(n60core_shed_test PRIVATE N60_GRAPH_PROFILE)
+target_compile_options(n60core_shed_test PRIVATE -Wno-unknown-warning-option)
+target_include_directories(n60core_shed_test PRIVATE src)
+target_link_libraries(n60core_shed_test PRIVATE n60core Threads::Threads)
+add_test(NAME n60core_shed COMMAND n60core_shed_test)

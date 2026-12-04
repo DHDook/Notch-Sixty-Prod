@@ -65,6 +65,9 @@ the matching parts of steps 4 and 5:
    independent work as in step 4 (`needs-owner`) while the plan waits.
 3. **Build it in a fresh context.** Start the slice-builder agent with: the epic ID, the slice
    name(s), one sentence of intent, and any owner decision from this session that affects it. Wait for its summary. Do not repeat its work.
+   While `ci/speed_mode.sh` prints `on` (owner, 3 Dec 2026), start slice-builder with
+   `model: "opus"` when the slice changes `core/`, `NotchSixty/Audio/` or anything called from
+   an audio callback; other slices stay on Sonnet.
    - A hand-back with no `## Gaps` section is rejected: resume the same slice-builder (SendMessage)
      to add it, record the gaps in the epic file and the PR body, and push.
    - Never pick up a `scoped` gap on its own. It runs only when its owning slice comes up in

@@ -28,6 +28,7 @@
 #include "stages_system.hpp"
 #include "input_overs.hpp"
 #include "idle.hpp"
+#include "shed.hpp"
 
 #include <algorithm>
 #include <cfloat>
@@ -406,7 +407,11 @@ n60_status validateDesc(const n60_graph_desc &d) {
             }
         }
         s.kind = canonKind(s.kind);
-        if (rank == 0 || rank < lastRank || s.reserved != 0) return N60_STATUS_BAD_ARGUMENT;
+        if (rank == 0 || rank < lastRank) return N60_STATUS_BAD_ARGUMENT;
+        // ABI v54 (E23 S7a): the stage flags. N60_STAGE_FLAG_SHED only on a sheddable kind (the description's kind).
+        if ((s.flags & ~N60_STAGE_FLAG_SHED) != 0 || ((s.flags & N60_STAGE_FLAG_SHED) != 0 && !shedKindSheddable(d.stages[i].kind))) {
+            return N60_STATUS_BAD_ARGUMENT;
+        }
         lastRank = rank;
         for (uint32_t j = 0; j < i; ++j) {
             if (d.stages[j].stageId == s.stageId) return N60_STATUS_BAD_ARGUMENT;
@@ -589,7 +594,7 @@ n60_status buildSnapshot(const n60_graph_desc &d, uint32_t epoch, SnapHeader **o
     size_t off = alignUp(sizeof(SnapHeader));
     const size_t tableOff = off;
     off += alignUp(sizeof(StageRec) * d.stageCount);
-    struct Plan { size_t params, state, coef, shared; };
+    struct Plan { size_t params, state, coef, shared, end, shed; };
     Plan plan[N60_GRAPH_MAX_STAGES];
     for (uint32_t i = 0; i < d.stageCount; ++i) {
         n60_stage_desc s = d.stages[i];
@@ -602,8 +607,22 @@ n60_status buildSnapshot(const n60_graph_desc &d, uint32_t epoch, SnapHeader **o
         if (s.kind == N60_STAGE_PEQ) off += alignUp(sizeof(PeqSec) * (s.paramCount / kPeqParamsPerSection));
         plan[i].shared = off;
         off += alignUp(sharedBytesFor(s, d.sampleRate, d.firScheme));
+        plan[i].end = off;
         if (off > kMaxArenaBytes) return N60_STATUS_OUT_OF_MEMORY;
     }
+    // ABI v54 (E23 S7a): the shed regions of the sheddable stages and one block of input per lane for a stage in transition,
+    // after every stage (so the stage blocks keep their layout; upstreamBytes reads a shared extent as the gap to the next stage).
+    size_t shedScratch = 0;
+    for (uint32_t i = 0; i < d.stageCount; ++i) {
+        const size_t region = shedRegionBytes(d.stages[i], d.outputChannels, plan[i].end - plan[i].state);
+        plan[i].shed = region != 0 ? off : 0;
+        off += region;
+        shedScratch = std::max(shedScratch, shedScratchBytes(d.stages[i], d.outputChannels, d.maxBlockFrames));
+        if (off > kMaxArenaBytes) return N60_STATUS_OUT_OF_MEMORY;
+    }
+    const size_t shedScratchOff = shedScratch != 0 ? off : 0;
+    off += shedScratch;
+    if (off > kMaxArenaBytes) return N60_STATUS_OUT_OF_MEMORY;
 
     // One allocation, aligned to 64 bytes by hand (no aligned-new on the build path).
     uint8_t *raw = new (std::nothrow) uint8_t[off + 64];
@@ -625,6 +644,7 @@ n60_status buildSnapshot(const n60_graph_desc &d, uint32_t epoch, SnapHeader **o
     h->parkRevision = d.parkRevision;
     h->parkCommand = d.parkCommand;
     h->firScheme = d.firScheme;
+    h->shedScratchOff = static_cast<uint32_t>(shedScratchOff);
 
     // Pass 2: fill the stage table, parameters and initial state.
     for (uint32_t i = 0; i < d.stageCount; ++i) {
@@ -735,6 +755,15 @@ n60_status buildSnapshot(const n60_graph_desc &d, uint32_t epoch, SnapHeader **o
         freeSnapshot(h);
         return N60_STATUS_BAD_ARGUMENT;
     }
+    // E23 S7a: every stage is initialised, so each sheddable stage's state at build (its restore point) is final.
+    for (uint32_t i = 0; i < d.stageCount; ++i) {
+        if (plan[i].shed == 0) continue;
+        if (!shedInit(h, stages(h)[i], static_cast<uint32_t>(plan[i].shed), d.stages[i].kind, d.stages[i].flags,
+                      static_cast<uint32_t>(plan[i].state), static_cast<uint32_t>(plan[i].end - plan[i].state))) {
+            freeSnapshot(h);
+            return N60_STATUS_BAD_ARGUMENT;
+        }
+    }
     idleComputeTails(h);  // E23 S5a: per-stage tail bounds and the graph tail
     *out = h;
     return N60_STATUS_OK;
@@ -756,6 +785,7 @@ const StageRec *findStage(const SnapHeader *snap, uint32_t stageId) {
 
 n60_status validateParam(const SnapHeader *snap, const StageRec &r, uint32_t paramIndex, float value) {
     if (!std::isfinite(value)) return N60_STATUS_BAD_ARGUMENT;
+    if (paramIndex == N60_PARAM_SHED) return shedValidate(r, value);  // ABI v54 (E23 S7a): any kind; refused unless sheddable
     switch (r.kind) {
         case N60_STAGE_METER_IN:  // ABI v44: [0] detect (0 or 1), [1] generation (integer 0..16777216)
             if (paramIndex == 0) return (value == 0.0f || value == 1.0f) ? N60_STATUS_OK : N60_STATUS_BAD_ARGUMENT;
@@ -808,6 +838,11 @@ bool applyParam(SnapHeader *snap, uint32_t stageId, uint32_t paramIndex, float v
         StageRec &r = table[i];
         if (r.id != stageId) continue;
         if (validateParam(snap, r, paramIndex, value) != N60_STATUS_OK) return false;
+        if (paramIndex == N60_PARAM_SHED) {  // E23 S7a: a state switch, not a parameter; the latency never changes
+            shedApply(snap, r, value != 0.0f);
+            r.tailDirty = 1;  // the idle tail follows the shed state, and an applied record wakes an idle graph
+            return true;
+        }
         float *params = paramsOf(snap, r);
         params[paramIndex] = r.kind == N60_STAGE_DELAY ? std::floor(value + 0.5f) : value;
         r.tailDirty = 1;  // E23 S5c: idleRefreshTails re-derives this stage's idle tail only
@@ -1358,7 +1393,7 @@ uint32_t carryUpstreamState(SnapHeader *from, SnapHeader *to, uint32_t i, uint64
 
 namespace {
 
-void runStage(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames, std::atomic<uint64_t> &sanitisedSamples) {
+void runStageKind(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames, std::atomic<uint64_t> &sanitisedSamples) {
     switch (r.kind) {
         case N60_STAGE_SANITISE: {
             uint64_t bad = 0;
@@ -1403,6 +1438,17 @@ void runStage(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames, 
             }
             break;
     }
+}
+
+// E23 S7a: a sheddable stage that is not running plainly goes through its shed state machine (shed.hpp). Sheddable kinds
+// never run in a parallel phase or the PEQ and protection job paths, so this is their only way in.
+void runStage(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames, std::atomic<uint64_t> &sanitisedSamples) {
+    if (shedPlain(h, r)) {
+        runStageKind(h, r, lanes, frames, sanitisedSamples);
+        return;
+    }
+    if (shedBefore(h, r, lanes, frames)) runStageKind(h, r, lanes, frames, sanitisedSamples);
+    shedAfter(h, r, lanes, frames);
 }
 
 }  // namespace

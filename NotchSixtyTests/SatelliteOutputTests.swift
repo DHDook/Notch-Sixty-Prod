@@ -129,6 +129,58 @@ final class SatelliteOutputTests: XCTestCase {
 
     // MARK: Controller with a fake driver
 
+    /// E37 S4a: the offset probe runs in the master callback after the graph and before the split: it replaces its master
+    /// channel bit-exactly from the cued block on, leaves every other channel as the graph rendered it, and a detached
+    /// probe touches nothing.
+    func testTeeProbeWritesItsChannelsBetweenRenderAndSplit() throws {
+        for rate in [44_100.0, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000] {
+            let bridge = try makeBridge(sampleRate: rate, gateFrames: 512)
+            defer { N60LiveNChannelBridgeDestroy(bridge) }
+            let tee = try XCTUnwrap(N60SatelliteTeeCreate(bridge, 6, 0, 4, 4096))
+            defer { N60SatelliteTeeDestroy(tee) }
+            let signal = ClockOffsetProbeSignal.samples(rate: rate)
+            XCTAssertEqual(signal.count, Int((0.05 * rate).rounded()))
+            let probe = try XCTUnwrap(n60_clock_probe_create(rate))
+            XCTAssertEqual(Int(n60_clock_probe_frames(probe)), signal.count)
+            XCTAssertTrue(N60SatelliteTeeSetProbe(tee, probe))
+            n60_clock_probe_set_targets(probe, 1, 5)  // master channel 1 and the satellite's first channel
+            let block = 256
+            var out = [Float]()
+            var host = 5_000.0
+            capture(bridge, frames: 512)
+            for _ in 0..<64 {  // past the start gate and its fade
+                renderMaster(tee, &out, frames: block, host: host)
+                capture(bridge, frames: block)
+                host += Double(block) / rate
+            }
+            let expected = expectedPhysical()
+            n60_clock_probe_cue(probe)
+            var played: [Float] = []
+            var otherDiffers = false
+            while played.count < signal.count + block {
+                renderMaster(tee, &out, frames: block, host: host)
+                capture(bridge, frames: block)
+                host += Double(block) / rate
+                for f in 0..<block {
+                    played.append(out[f * 4 + 1])
+                    for c in [0, 2, 3] where abs(out[f * 4 + c] - expected[c]) > 1e-4 { otherDiffers = true }
+                }
+            }
+            XCTAssertEqual(Array(played.prefix(signal.count)), signal, "\(rate): bit-exact probe on its master channel")
+            XCTAssertEqual(played[signal.count + block - 1], expected[1], accuracy: 1e-4, "\(rate): the graph output returns")
+            XCTAssertFalse(otherDiffers, "\(rate): other master channels untouched")
+            var status = n60_clock_probe_status()
+            n60_clock_probe_status_get(probe, &status)
+            XCTAssertEqual(status.played, 1, "\(rate): once per cue")
+
+            XCTAssertTrue(N60SatelliteTeeSetProbe(tee, nil))
+            n60_clock_probe_cue(probe)
+            renderMaster(tee, &out, frames: block, host: host)
+            XCTAssertEqual(out[(block - 1) * 4 + 1], expected[1], accuracy: 1e-4, "\(rate): a detached probe plays nothing")
+            n60_clock_probe_destroy(probe)
+        }
+    }
+
     func testControllerWaitsForTheSameDeviceAndRestartsOnReturnAndWake() throws {
         let bridge = UnsafeMutablePointer<N60LiveNChannelBridge>.allocate(capacity: 1)
         defer { bridge.deallocate() }
@@ -186,6 +238,39 @@ final class SatelliteOutputTests: XCTestCase {
         driver.startStatus = noErr
         controller.refresh()
         XCTAssertEqual(controller.reports().map(\.state), [.running])
+        controller.stop()
+    }
+
+    /// G8: a satellite whose rate or buffer size changes at runtime is rebuilt at the new settings, driven by the observer.
+    func testControllerRebuildsWhenTheSatelliteRateOrBufferSizeChanges() throws {
+        let bridge = UnsafeMutablePointer<N60LiveNChannelBridge>.allocate(capacity: 1)
+        defer { bridge.deallocate() }
+        let tee = try XCTUnwrap(N60SatelliteTeeCreate(bridge, 6, 0, 4, 4096))
+        defer { N60SatelliteTeeDestroy(tee) }
+        let driver = FakeSatelliteDriver()
+        driver.devices = [Self.device(id: 31, uid: "sub", channels: 2, rate: 44_100)]
+        let controller = try XCTUnwrap(SatelliteOutputController(
+            tee: tee, satellites: [SatelliteChannelLayout(uid: "sub", firstChannel: 4, channelCount: 2)],
+            masterRate: 48_000, masterBufferFrames: 256, driver: driver, events: nil))
+        controller.start()
+        let observer = try XCTUnwrap(driver.handlers[31])
+        XCTAssertEqual(driver.log, ["create 31", "start 31"])
+
+        // Nothing changed: the observer firing restarts nothing.
+        observer()
+        XCTAssertEqual(driver.log.count, 2)
+
+        // The device's rate changes.
+        driver.devices = [Self.device(id: 31, uid: "sub", channels: 2, rate: 96_000)]
+        observer()
+        XCTAssertEqual(driver.log.suffix(4), ["stop 31", "destroy 31", "create 31", "start 31"])
+        XCTAssertEqual(controller.reports().map(\.state), [.running])
+
+        // Its buffer size changes.
+        driver.buffer = 480
+        observer()
+        XCTAssertEqual(driver.log.suffix(4), ["stop 31", "destroy 31", "create 31", "start 31"])
+        XCTAssertEqual(driver.log.count, 10)
         controller.stop()
     }
 
@@ -329,7 +414,15 @@ private final class FakeSatelliteDriver: SatelliteDeviceDriving {
     private var nextProc = 1
 
     func outputDevices() -> [AudioOutputDevice] { devices }
-    func bufferFrames(of deviceID: AudioDeviceID) -> UInt32? { 240 }
+    var buffer: UInt32 = 240
+    var handlers: [AudioDeviceID: () -> Void] = [:]
+    func bufferFrames(of deviceID: AudioDeviceID) -> UInt32? { buffer }
+
+    private final class Token {}
+    func observeDeviceSettings(deviceID: AudioDeviceID, handler: @escaping () -> Void) -> AnyObject? {
+        handlers[deviceID] = handler
+        return Token()
+    }
 
     func createIOProc(deviceID: AudioDeviceID, proc: AudioDeviceIOProc, clientData: UnsafeMutableRawPointer)
         -> (status: OSStatus, procID: AudioDeviceIOProcID?) {
