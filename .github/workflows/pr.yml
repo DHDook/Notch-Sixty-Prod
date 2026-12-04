@@ -26,7 +26,7 @@ permissions:
 # (macos-full.yml still runs everything nightly). After it, both shortcuts switch off by
 # themselves and the check behaves as before. The owner extends the trial by moving this time.
 env:
-  N60_SPEED_MODE_UNTIL: '2026-12-04T17:00:00Z'   # 12:00 EST, 4 Dec 2026
+  N60_SPEED_MODE_UNTIL: '2026-12-05T17:00:00Z'   # 12:00 EST, 5 Dec 2026 (owner extended 4 Dec 2026)
 
 concurrency:
   group: pr-check-${{ github.ref }}
