@@ -776,11 +776,26 @@ add_executable(n60core_export_test tests/test_export.cpp)
 target_link_libraries(n60core_export_test PRIVATE n60core)
 add_test(NAME n60core_export COMMAND n60core_export_test)
 
-# E23 S7a: late blocks and the overload shed (ABI v54). graph.cpp is compiled into the test with -DN60_GRAPH_PROFILE for the
-# render-cost hook (graph_debug.hpp); its object comes first on the link line, so the library's graph.o is not pulled in.
-add_executable(n60core_shed_test tests/test_shed.cpp src/graph.cpp)
+# E23 S7a: late blocks and the overload shed (ABI v54). The test needs graph.cpp built with -DN60_GRAPH_PROFILE for the
+# render-cost hook (graph_debug.hpp). E1 nightly fix (4 Dec 2026): that copy is its own static library, linked before n60core,
+# so every linker resolves the graph symbols from it and never pulls n60core's graph object. Compiling graph.cpp into the
+# test executable relied on the object coming first on the link line, which MSBuild does not guarantee (lld-link reported
+# every n60_graph_* symbol twice on core-windows).
+add_library(n60core_graph_profile STATIC src/graph.cpp)
+target_compile_definitions(n60core_graph_profile PRIVATE N60_GRAPH_PROFILE)
+target_include_directories(n60core_graph_profile PRIVATE src)
+get_target_property(N60_GRAPH_PROFILE_OPTS n60core COMPILE_OPTIONS)
+if(N60_GRAPH_PROFILE_OPTS)
+  target_compile_options(n60core_graph_profile PRIVATE ${N60_GRAPH_PROFILE_OPTS})
+endif()
+get_target_property(N60_GRAPH_PROFILE_DEFS n60core COMPILE_DEFINITIONS)
+if(N60_GRAPH_PROFILE_DEFS)
+  target_compile_definitions(n60core_graph_profile PRIVATE ${N60_GRAPH_PROFILE_DEFS})
+endif()
+target_link_libraries(n60core_graph_profile PUBLIC n60core)
+add_executable(n60core_shed_test tests/test_shed.cpp)
 target_compile_definitions(n60core_shed_test PRIVATE N60_GRAPH_PROFILE)
 target_compile_options(n60core_shed_test PRIVATE -Wno-unknown-warning-option)
 target_include_directories(n60core_shed_test PRIVATE src)
-target_link_libraries(n60core_shed_test PRIVATE n60core Threads::Threads)
+target_link_libraries(n60core_shed_test PRIVATE n60core_graph_profile n60core Threads::Threads)
 add_test(NAME n60core_shed COMMAND n60core_shed_test)
