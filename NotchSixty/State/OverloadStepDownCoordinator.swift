@@ -135,8 +135,10 @@ final class OverloadStepDownCoordinator: ObservableObject {
 
     /// One poll: read, decide, act.
     func poll() {
-        listener?.attach(environment.overloadOutputDevice)
         let target = environment.overloadTarget
+        // G94: the listener follows the running session; no session (teardown) detaches it, and a restarted session on
+        // the same device re-registers.
+        listener?.attach(target == nil ? nil : environment.overloadOutputDevice, session: target.map { ObjectIdentifier($0) })
         let load = target?.renderLoad()
         let kinds = target?.stageKinds ?? []
         let held = environment.measurementActive || !kinds.isDisjoint(with: OverloadStepDownPolicy.holdKinds)
@@ -165,9 +167,15 @@ final class OverloadStepDownCoordinator: ObservableObject {
     /// The user's Restore all: every shed stage returns at once (a disarmed treatment stays disarmed).
     func restoreAll() {
         let hadLevel = controller.level > 0
+        let hadDisarmed = !disarmed.isEmpty
         _ = controller.restoreAll(now: clock())
         disarmed.removeAll()
-        if hadLevel { onEvent?("Restored everything paused to stop dropouts.") }
+        if hadLevel {
+            onEvent?("Restored everything paused to stop dropouts.")
+        } else if hadDisarmed {
+            // G95: only the disarmed-treatment notice was showing.
+            onEvent?("Cleared the dropout notice. Treatments switched off to stop dropouts stay off until you arm them again.")
+        }
         announcedSteps = 0
         let target = environment.overloadTarget
         reconcile(target)
@@ -301,7 +309,8 @@ enum OverloadStepDownWiring {
         engine: AudioIOEngine, flags: FeatureFlags,
         recovery: ProductRecoveryController, calibration: RoomCorrectionCalibrationController,
         multichannel: MultichannelCalibrationController, hardwareAcceptance: HardwareAcceptanceController?,
-        quietZone: ActiveQuietZoneController, feedForward: FeedForwardLiveArmingController?, mimo: MIMOTreatmentController
+        quietZone: ActiveQuietZoneController, feedForward: FeedForwardLiveArmingController?, mimo: MIMOTreatmentController,
+        programAnalyser: EQProgramAnalyserController? = nil
     ) -> OverloadStepDownCoordinator {
         let environment = ProductOverloadEnvironment(
             engine: engine,
@@ -313,12 +322,22 @@ enum OverloadStepDownWiring {
             treatments: ProductOverloadTreatmentDisarmer(quietZone: quietZone, feedForward: feedForward, mimo: mimo),
             listener: ProductProcessEnvironment.isHostingTests ? nil : ProcessorOverloadListener())
         // S7c: one History event per step and per restore; the analysis worker's demand pauses while anything is paused.
+        // G93 (S9 part 2): the EQ program analyser pauses too, and the meter read-back (which also feeds the event
+        // history) drops to `ProductionMeterHub.stepDownHertz` rather than stopping, so no dropout or clip count is lost.
         coordinator.onEvent = { ProductionMeterHub.eventHistory.noteStepDown($0) }
-        coordinator.onAnalysisPause = { [weak engine] paused in
+        coordinator.onAnalysisPause = { [weak engine, weak programAnalyser] paused in
+            pauseOtherAnalysis(paused, programAnalyser: programAnalyser)
             guard let engine else { return }
             ProductionMetersView.analysisDemandLedger(for: engine).paused = paused
         }
         if !ProductProcessEnvironment.isHostingTests { coordinator.start() }
         return coordinator
+    }
+
+    /// G93: the consumers outside the Meters pages' ledger. The EQ program analyser stops capturing; the shared meter
+    /// read-back slows to `ProductionMeterHub.stepDownHertz`.
+    static func pauseOtherAnalysis(_ paused: Bool, programAnalyser: EQProgramAnalyserController?) {
+        programAnalyser?.paused = paused
+        ProductionMeterHub.stepDownThrottled = paused
     }
 }

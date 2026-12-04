@@ -197,10 +197,6 @@ int32_t designImpl(const n60_mimo_problem *p, float *delta_out, uint64_t capacit
                    uint64_t solved_capacity, n60_mimo_info *infoOut);
 }  // namespace
 
-int32_t n60_mimo_design(const n60_mimo_problem *p, float *delta_out, uint64_t capacity, n60_mimo_info *infoOut) {
-    return designImpl(p, delta_out, capacity, nullptr, 0, infoOut);
-}
-
 int32_t n60_mimo_design_solved(const n60_mimo_problem *p, float *delta_out, uint64_t capacity, float *solved_out,
                                uint64_t solved_capacity, n60_mimo_info *infoOut) {
     if (solved_out == nullptr) return N60_MIMO_ERR_ARGUMENT;

@@ -411,6 +411,15 @@ enum ProductionMeterHub {
     /// feeds it, so it fills while any meter reader is polling, whichever page is open.
     static let eventHistory = SessionEventHistory(store: SessionEventStore(url: SessionEventStore.defaultURL()))
 
+    /// The read-back rate while the overload step-down has paused anything (E23 S9 part 2, G93). The poll is slowed, not
+    /// stopped: the event history's dropout and clip counts come from it.
+    static let stepDownHertz = 4.0
+
+    /// Set by the overload step-down; caps the shared hub at `stepDownHertz` while true.
+    static var stepDownThrottled = false {
+        didSet { hub?.maximumHertz = stepDownThrottled ? stepDownHertz : nil }
+    }
+
     static func shared(for engine: AudioIOEngine) -> MeterReadbackHub<ProductionMeterContext> {
         if let hub { return hub }
         let flags = FeatureFlags()
@@ -430,6 +439,7 @@ enum ProductionMeterHub {
                 return result
             }
         )
+        created.maximumHertz = stepDownThrottled ? stepDownHertz : nil
         hub = created
         return created
     }

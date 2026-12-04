@@ -36,7 +36,7 @@
 extern "C" {
 #endif
 
-#define N60_MIMO_ABI_VERSION 3 /* 3 (E21 S1): N60_MIMO_MAX_SOURCES is 32 (was 8); struct arrays widen */
+#define N60_MIMO_ABI_VERSION 4 /* 4 (E23 S9 part 2): n60_mimo_design removed, use n60_mimo_design_solved; 3 (E21 S1): N60_MIMO_MAX_SOURCES is 32 (was 8) */
 
 #define N60_MIMO_OK 0
 #define N60_MIMO_ERR_ARGUMENT (-1)
@@ -124,7 +124,7 @@ uint32_t n60_mimo_abi_version(void);
 void n60_mimo_defaults(double sample_rate, uint32_t source_count, uint32_t seat_count, n60_mimo_problem *problem);
 
 /* Setters for hosts that cannot index the fixed pointer tables (Swift). Bounds are checked; the plant pointers must
- * stay valid until n60_mimo_design returns. `injection` may be NULL (same as program); a negative arrival detects it. */
+ * stay valid until n60_mimo_design_solved returns. `injection` may be NULL (same as program); a negative arrival detects it. */
 int32_t n60_mimo_problem_set_plant(n60_mimo_problem *problem, uint32_t source, uint32_t seat, const float *program,
                                    uint64_t program_count, const float *injection, uint64_t injection_count,
                                    double program_arrival_seconds);
@@ -153,12 +153,8 @@ void n60_mimo_tap_response(const float *taps, uint32_t count, double sample_rate
  * Designs E. `delta_out` holds source_count * source_count * taps floats at the low rate, E_st at
  * ((s * source_count + t) * taps), with t = 0 the plant time origin (E is the delta on top of the tau delay).
  * Errors name the source or seat in info (bad_source, bad_seat), which is filled on every return.
- */
-int32_t n60_mimo_design(const n60_mimo_problem *problem, float *delta_out, uint64_t capacity, n60_mimo_info *info);
-
-/*
- * Same as n60_mimo_design, and also writes the solved per-bin response E_st(f_k) before it is synthesised into
- * taps: `solved_out` holds source_count * source_count * grid_bins complex values as interleaved floats (re, im),
+ * It also writes the solved per-bin response E_st(f_k) before it is synthesised into
+ * taps (required, non-null): `solved_out` holds source_count * source_count * grid_bins complex values as interleaved floats (re, im),
  * E_st bin k at ((s * source_count + t) * grid_bins + k) * 2, on the grid f_k = grid_low_hz + k * 0.5 Hz.
  * Needs source_count^2 * grid_bins * 2 floats (grid_bins is at most 1,700; there is no size query:
  * allocate source_count^2 * 1700 * 2 and pass that capacity).

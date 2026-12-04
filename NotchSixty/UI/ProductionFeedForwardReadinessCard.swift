@@ -275,7 +275,6 @@ enum ActiveAcousticsPhysicalEvidenceUXState: Equatable {
     case awaitingCampaign
     case invalidPackage
     case numericalEvidenceAvailable
-    case roleReviewAcknowledged
 
     var caption: String {
         switch self {
@@ -285,8 +284,6 @@ enum ActiveAcousticsPhysicalEvidenceUXState: Equatable {
             return "EVIDENCE INTEGRITY FAILED"
         case .numericalEvidenceAvailable:
             return "NUMERICAL EVIDENCE · UNAUTHENTICATED"
-        case .roleReviewAcknowledged:
-            return "TWO-ROLE REVIEW · STILL UNAUTHENTICATED"
         }
     }
 }
@@ -304,17 +301,13 @@ struct ActiveAcousticsPhysicalEvidenceUXSnapshot: Equatable {
     let curvePoints: [ActiveAcousticsEvidenceCurvePoint]
     let digestPrefix: String?
     let digestIntegrityVerified: Bool
-    let independentRolesAcknowledged: Bool
 
     let instrumentEvidenceAuthenticated = false
     let physicalAttenuationVerified = false
     let emergencyMuteHardwareVerified = false
     let liveOutputAuthorized = false
 
-    init(
-        package: QuietZonePhysicalEvidencePackage?,
-        reviewPacket: QuietZoneExternalReviewPacket?
-    ) {
+    init(package: QuietZonePhysicalEvidencePackage?) {
         guard let package else {
             state = .awaitingCampaign
             initialPrimaryReductionDB = nil
@@ -328,7 +321,6 @@ struct ActiveAcousticsPhysicalEvidenceUXSnapshot: Equatable {
             curvePoints = []
             digestPrefix = nil
             digestIntegrityVerified = false
-            independentRolesAcknowledged = false
             return
         }
 
@@ -350,28 +342,10 @@ struct ActiveAcousticsPhysicalEvidenceUXSnapshot: Equatable {
             curvePoints = []
             digestPrefix = String(package.sha256Hex.prefix(12))
             digestIntegrityVerified = false
-            independentRolesAcknowledged = false
             return
         }
 
-        let reviews = reviewPacket?.reviews ?? []
-        let requiredRoles = Set(QuietZoneExternalReviewRole.allCases.map(\.rawValue))
-        let suppliedRoles = Set(reviews.map { $0.role.rawValue })
-        let reviewed =
-            reviewPacket?.evidenceSHA256Hex == package.sha256Hex
-            && reviewPacket?.numericalAcceptance == true
-            && reviewPacket?.independentRolesAcknowledged == true
-            && reviews.count == QuietZoneExternalReviewRole.allCases.count
-            && suppliedRoles == requiredRoles
-            && reviews.allSatisfy {
-                $0.evidenceSHA256Hex == package.sha256Hex
-                    && $0.decision == .recommendFurtherHardwareReview
-            }
-
-        state =
-            reviewed
-                ? .roleReviewAcknowledged
-                : .numericalEvidenceAvailable
+        state = .numericalEvidenceAvailable
         initialPrimaryReductionDB =
             package.campaignReview.firstPrimaryReductionDB
         neighboringSeatReductionDB =
@@ -401,7 +375,6 @@ struct ActiveAcousticsPhysicalEvidenceUXSnapshot: Equatable {
         }
         digestPrefix = String(package.sha256Hex.prefix(12))
         digestIntegrityVerified = verified
-        independentRolesAcknowledged = reviewed
     }
 }
 
@@ -421,19 +394,12 @@ struct ActiveAcousticsEvidenceProvenanceUXSnapshot: Equatable {
     let sourceCaptureCount: Int
     let faultWitnessCount: Int
     let digestPrefix: String?
-    let acknowledgedReviewRoles: [String]
     let reviewerIdentityCryptographicallyVerified = false
     let instrumentEvidenceIndependentlyAuthenticated = false
     let liveOutputAuthorized = false
 
-    init(
-        package: QuietZonePhysicalEvidencePackage?,
-        reviewPacket: QuietZoneExternalReviewPacket?
-    ) {
-        let evidence = ActiveAcousticsPhysicalEvidenceUXSnapshot(
-            package: package,
-            reviewPacket: reviewPacket
-        )
+    init(package: QuietZonePhysicalEvidencePackage?) {
+        let evidence = ActiveAcousticsPhysicalEvidenceUXSnapshot(package: package)
         guard let package, evidence.digestIntegrityVerified else {
             statusCaption =
                 package == nil
@@ -453,7 +419,6 @@ struct ActiveAcousticsEvidenceProvenanceUXSnapshot: Equatable {
             digestPrefix = package.map {
                 String($0.sha256Hex.prefix(12))
             }
-            acknowledgedReviewRoles = []
             return
         }
 
@@ -471,21 +436,6 @@ struct ActiveAcousticsEvidenceProvenanceUXSnapshot: Equatable {
         sourceCaptureCount = package.rawSourceLaunchCount
         faultWitnessCount = package.rawFaultWitnessCount
         digestPrefix = String(package.sha256Hex.prefix(12))
-
-        if evidence.independentRolesAcknowledged {
-            acknowledgedReviewRoles = (reviewPacket?.reviews ?? [])
-                .map { item in
-                    switch item.role {
-                    case .acoustics:
-                        return "Acoustics"
-                    case .electricalSafety:
-                        return "Electrical safety"
-                    }
-                }
-                .sorted()
-        } else {
-            acknowledgedReviewRoles = []
-        }
     }
 }
 
@@ -620,16 +570,13 @@ private struct ActiveAcousticsEvidenceReductionCurveView: View {
 struct ProductionFeedForwardReadinessCard: View {
     @ObservedObject var quietZone: ActiveQuietZoneController
     let physicalEvidence: QuietZonePhysicalEvidencePackage?
-    let independentReview: QuietZoneExternalReviewPacket?
 
     init(
         quietZone: ActiveQuietZoneController,
-        physicalEvidence: QuietZonePhysicalEvidencePackage? = nil,
-        independentReview: QuietZoneExternalReviewPacket? = nil
+        physicalEvidence: QuietZonePhysicalEvidencePackage? = nil
     ) {
         _quietZone = ObservedObject(wrappedValue: quietZone)
         self.physicalEvidence = physicalEvidence
-        self.independentReview = independentReview
     }
 
     var body: some View {
@@ -924,10 +871,7 @@ struct ProductionFeedForwardReadinessCard: View {
 
 
     private var evidenceProvenance: some View {
-        let provenance = ActiveAcousticsEvidenceProvenanceUXSnapshot(
-            package: physicalEvidence,
-            reviewPacket: independentReview
-        )
+        let provenance = ActiveAcousticsEvidenceProvenanceUXSnapshot(package: physicalEvidence)
 
         return VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
             HStack(alignment: .firstTextBaseline) {
@@ -1001,14 +945,9 @@ struct ProductionFeedForwardReadinessCard: View {
                     VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
                         Text("Acknowledged review roles")
                             .font(DesignType.caption.font.bold())
-                        Text(
-                            provenance.acknowledgedReviewRoles.isEmpty
-                                ? "None established"
-                                : provenance.acknowledgedReviewRoles
-                                    .joined(separator: " · ")
-                        )
-                        .font(DesignType.caption.font)
-                        .foregroundStyle(.secondary)
+                        Text("None established")
+                            .font(DesignType.caption.font)
+                            .foregroundStyle(.secondary)
                     }
                     Spacer()
                     Text("IDENTITY UNVERIFIED")
@@ -1045,10 +984,7 @@ struct ProductionFeedForwardReadinessCard: View {
     }
 
     private var physicalEvidenceVisualization: some View {
-        let snapshot = ActiveAcousticsPhysicalEvidenceUXSnapshot(
-            package: physicalEvidence,
-            reviewPacket: independentReview
-        )
+        let snapshot = ActiveAcousticsPhysicalEvidenceUXSnapshot(package: physicalEvidence)
 
         return VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
             HStack(alignment: .firstTextBaseline) {
@@ -1171,9 +1107,7 @@ struct ProductionFeedForwardReadinessCard: View {
                 )
                 verificationCell(
                     "Independent role review",
-                    snapshot.independentRolesAcknowledged
-                        ? "2 ROLES ACKNOWLEDGED"
-                        : "NOT ESTABLISHED",
+                    "NOT ESTABLISHED",
                     "Claimed acoustics and electrical-safety review does not cryptographically identify either reviewer."
                 )
                 verificationCell(
