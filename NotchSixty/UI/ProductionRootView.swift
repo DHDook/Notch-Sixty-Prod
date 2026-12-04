@@ -404,6 +404,7 @@ struct ProductionRootView: View {
         }
         .frame(minWidth: minimumWindowWidth, minHeight: 680)
         .environment(\.interfaceMode, interfaceMode)
+        .environment(\.deviceOffsetStore, { [profiles = product.profiles] table in profiles.storeDeviceOffsets(table) })
         .onChange(of: interfaceMode, initial: true) { _, mode in
             // A page the new mode hides gives way to the Dashboard. Developer tools are opened on purpose and stay.
             if let current = navigation.selection, !ProductionSection.developerTools.contains(current),

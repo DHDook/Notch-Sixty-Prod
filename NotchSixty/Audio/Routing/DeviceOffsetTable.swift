@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 // E37 S4a: the measured fixed offset between output devices, stored in the output device profile (it belongs to the device
 // set, like `referenceDeviceUID`). Only the unreported part is stored, the residual: the loopback-measured offset minus
@@ -89,6 +90,22 @@ struct DeviceOffsetTable: Codable, Equatable, Sendable {
                 .map { -$0.residualSeconds }
     }
 
+    /// The stored record for this pair as seen from this master: a reversed record comes back swapped and negated (the same
+    /// two converters measured from the other side). For display; the residual alone comes from `residualSeconds`.
+    func effectiveRecord(masterUID: String, masterRate: Double, satelliteUID: String, satelliteRate: Double) -> DeviceOffsetRecord? {
+        if let direct = record(masterUID: masterUID, masterRate: masterRate, satelliteUID: satelliteUID, satelliteRate: satelliteRate) {
+            return direct
+        }
+        guard var reversed = record(
+            masterUID: satelliteUID, masterRate: satelliteRate, satelliteUID: masterUID, satelliteRate: masterRate) else { return nil }
+        reversed.masterUID = masterUID
+        reversed.masterRate = masterRate
+        reversed.satelliteUID = satelliteUID
+        reversed.satelliteRate = satelliteRate
+        reversed.residualSeconds = -reversed.residualSeconds
+        return reversed
+    }
+
     /// Stores `new`, replacing a record of the same pair and rates in either direction.
     mutating func store(_ new: DeviceOffsetRecord) {
         records.removeAll {
@@ -169,5 +186,17 @@ enum DeviceLatencyCompensation {
             return true
         }
         return false
+    }
+}
+
+private struct DeviceOffsetStoreKey: EnvironmentKey {
+    static let defaultValue: (@MainActor (DeviceOffsetTable) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    /// E37 S4b: set once at the root; saves a measured offset table into the selected Playback System.
+    var deviceOffsetStore: (@MainActor (DeviceOffsetTable) -> Void)? {
+        get { self[DeviceOffsetStoreKey.self] }
+        set { self[DeviceOffsetStoreKey.self] = newValue }
     }
 }

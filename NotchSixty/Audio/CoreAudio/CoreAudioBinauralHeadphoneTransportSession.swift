@@ -300,6 +300,7 @@ final class CoreAudioBinauralHeadphoneTransportSession {
             ) {
             case .success(let host):
                 unifiedGraphHost = host
+                host.enableIdleRender()  // E23 S5b
                 OutputDitherFollower.attach(to: host, device: selectedOutput, laneCount: Int(host.outputChannels))
                 if audioUnitRack != nil { rackBoundGraph = host.rawGraph }
                 unifiedGraphBaseSpec = baseSpec

@@ -727,8 +727,8 @@ are V2-26.
 - [x] S3 `e37/master-and-clock-doctor`: master chosen by what each device carries; shared-clock bypass shown; read-only clock doctor
   - [ ] (G8) Re-run the satellite bring-up when a satellite device's sample rate or buffer size changes at runtime
   - [ ] (G9) Count blocks without a valid host time and show the satellite state and lock time in the clock doctor
-- [~] S4 offset measurement: fixed offset between devices measured and compensated (S4a `e37/offset-measure` built behind `e37.clock-sync`, #845: compensation from reported latencies wired; measurement built dark, wired by S4b; realtime review findings fixed)
-  - [ ] S4b `e37/offset-guidance`: "Measure offset" sheet, stale marking, clock doctor rows (wires the S4a measurement; G20)
+- [~] S4 offset measurement: fixed offset between devices measured and compensated (S4a `e37/offset-measure` built behind `e37.clock-sync`, #845: compensation from reported latencies wired; measurement wired by S4b; realtime review findings fixed)
+  - [x] S4b `e37/offset-guidance`: "Measure offset" sheet, stale marking, clock doctor rows (wires the S4a measurement; G20)
   - [ ] S4c `e37/aggregate-offset`: the aggregate's offset for cross-device captures (G16, G19)
 - [ ] S5 `e37/routing-guidance-and-health`: fix offered by the E8 S16 clock warning; live drift, lock and crossover phase error; drift alarm
 - [ ] S6 `e37/ship`: end-to-end test at the eight rates; `e37.clock-sync` graduated
@@ -751,6 +751,7 @@ unified graph only.
 - [x] S3 `e23/content-view-removal` (owner, 11 Nov 2026; needs-owner): deleted `ContentView.swift` and its debug tab; controls with no production home are in E23 G17 (S9)
 - [ ] S4 `e23/audio-io-engine-split` (owner, 11 Nov 2026; needs-owner: `AudioIOEngine.swift`): split `AudioIOEngine.swift` (6,382 lines) along its legacy-path seams as the kernel paths go. From now on no slice in any epic may make the file longer
 - [~] S5c `e23/idle-audit` (needs-owner, engine): built dark, with the idle audit of the kinds from parameters, derived tails, cascade and resume tests and incremental tail recompute; wiring slice: S5b
+- [~] S5b `e23/idle-render-wiring` (needs-owner, engine): `UnifiedGraphHost` posts the idle policy from the dark flag `e23.idle-render` in the stereo, N-channel and binaural sessions, held off while an ANC lane feed is bound; end-to-end test at the eight rates; not ticked until G65 (loudness match entry 221-307 s, owner question) is answered; graduation in S9 (G71)
 - [~] S5d `e23/idle-stages` (needs-owner, engine): audit the kinds S5c left unaudited (STEREO_CROSSOVER, LOUDNESS, MULTIBAND, BINAURAL) with per-kind twin tests at the eight rates; before S5b's 5.1 and binaural test
 - [ ] S5 `e23/idle-render-path` (performance review, owner approved 15 Nov 2026); needs-owner, engine; after the kernel is deleted: skip or cut rendering when the input is silent and every tail has decayed, never while ANC, MIMO treatment or the generator is active; idle bench row
 - [ ] S6 `e23/rebuild-cost` (performance review, owner approved 15 Nov 2026); needs-owner, engine: "rebuild in progress" bench row, then switch the rebuild CPU budget on or reuse unchanged stages (the host sets `cpuBudgetPercent` to 0 today); build new graphs off the main actor (the linear-phase EQ design moved to E33 S27, owner 17 Nov 2026); debounce profile saving if drags reach it
