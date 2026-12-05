@@ -40,7 +40,7 @@ extension FeatureFlag {
         .setupFlow, .systemPages, .selfQualification, .headphonesPage, .activeAcousticsPage,
         .activeCommissioning, .settingsPage, .automation, .localAPI, .overloadStepDown,
         .filterExport, .autoDither,
-        .simpleExpertModes, .driftMeter, .clockSync, .idleRender
+        .simpleExpertModes, .driftMeter, .clockSync, .idleRender, .signalPath
     ]
 
     /// E4 S14: the control plane renews a dead-man lease on the live anti-noise; the render path
@@ -620,6 +620,16 @@ extension FeatureFlag {
         id: "e23.idle-render",
         title: "Idle render path",
         epic: "E23"
+    )
+
+    /// E31: the signal path view, total added delay, undo on every page and configuration snapshots. S1 adds the model
+    /// (`SignalPathModel`, `BitExactEvaluator`) and the core latency query with no reader of the flag; S2 shows the
+    /// Playback > Signal path page behind it. Swift only; the engine never reads it. Off: no Signal path page, today's
+    /// pages. Stays dark until S7 graduates it; removed in the flag-cleanup phase.
+    static let signalPath = FeatureFlag(
+        id: "e31.signal-path",
+        title: "Signal path and history",
+        epic: "E31"
     )
 }
 

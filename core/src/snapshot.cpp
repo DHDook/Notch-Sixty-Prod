@@ -882,34 +882,83 @@ bool applyParam(SnapHeader *snap, uint32_t stageId, uint32_t paramIndex, float v
     return false;
 }
 
+// ABI v57 (E31 S1): the one per-stage latency rule. The frames stage `r` adds to each lane it writes; for a matrix stage,
+// what its ear lanes add after they take the worst source lane. n60_graph_describe_latency reports the same values.
+uint32_t stageAddedLatency(const SnapHeader *snap, const StageRec &r) N60_RT_NONBLOCKING {
+    if (r.kind == N60_STAGE_DELAY) return static_cast<uint32_t>(reinterpret_cast<const float *>(bytes(snap) + r.paramsOff)[0]);
+    if (isDspKind(r.kind)) return dspLatency(snap, r);
+    if (isMultibandKind(r.kind)) return multibandLatency(snap, r);
+    if (isSystemKind(r.kind)) return systemLatency(snap, r);
+    if (isMimoKind(r.kind)) return mimoLatency(snap, r);
+    if (isMatrixKind(r.kind)) return matrixLatency(snap, r);
+    return 0;
+}
+
+// Adds stage `r` to the per-lane totals. N source lanes of a matrix stage collapse onto two ear lanes: the ears carry the
+// worst source latency plus the stage's own, and the other source lanes (cleared by the stage) read 0.
+namespace {
+void applyStageLatency(const SnapHeader *snap, const StageRec &r, uint32_t *perLane) N60_RT_NONBLOCKING {
+    const uint32_t frames = stageAddedLatency(snap, r);
+    if (isMatrixKind(r.kind)) {
+        uint32_t worstSrc = 0;
+        for (uint32_t l = 0; l < r.laneCount; ++l) worstSrc = std::max(worstSrc, perLane[laneOf(r, l)]);
+        for (uint32_t l = 0; l < r.laneCount; ++l) perLane[laneOf(r, l)] = 0;
+        perLane[r.laneA] = perLane[r.laneB] = worstSrc + frames;
+        return;
+    }
+    if (frames == 0) return;
+    for (uint32_t l = 0; l < r.laneCount; ++l) perLane[laneOf(r, l)] += frames;
+}
+}  // namespace
+
 // Frames of latency each lane has accumulated through the stages before `upTo` (stage count for the whole chain).
-void snapshotLaneLatency(const SnapHeader *snap, uint32_t upTo, uint32_t *perLane) {
+void snapshotLaneLatency(const SnapHeader *snap, uint32_t upTo, uint32_t *perLane) N60_RT_NONBLOCKING {
     for (uint32_t l = 0; l < N60_GRAPH_MAX_CHANNELS; ++l) perLane[l] = 0;
     const StageRec *table = stages(snap);
-    for (uint32_t i = 0; i < snap->stageCount && i < upTo; ++i) {
+    for (uint32_t i = 0; i < snap->stageCount && i < upTo; ++i) applyStageLatency(snap, table[i], perLane);
+}
+
+// ABI v57 (E31 S1), control or worker thread: n60_graph_describe_latency over a built snapshot. `out` and `pathFrames` may
+// be null; `kinds` holds the described (not canonical) kind of each stage.
+void describeSnapshotLatency(const SnapHeader *snap, const uint32_t *kinds, n60_stage_latency *out, uint32_t *pathFrames,
+                             n60_latency_report *report) {
+    uint32_t perLane[N60_GRAPH_MAX_CHANNELS];
+    for (uint32_t l = 0; l < N60_GRAPH_MAX_CHANNELS; ++l) perLane[l] = 0;
+    const StageRec *table = stages(snap);
+    const uint32_t outCh = snap->outputChannels;
+    for (uint32_t i = 0; i < snap->stageCount; ++i) {
         const StageRec &r = table[i];
-        uint32_t frames = 0;
-        if (r.kind == N60_STAGE_DELAY) {
-            frames = static_cast<uint32_t>(reinterpret_cast<const float *>(bytes(snap) + r.paramsOff)[0]);
-        } else if (isDspKind(r.kind)) {
-            frames = dspLatency(snap, r);
-        } else if (isMultibandKind(r.kind)) {
-            frames = multibandLatency(snap, r);
-        } else if (isSystemKind(r.kind)) {
-            frames = systemLatency(snap, r);
-        } else if (isMimoKind(r.kind)) {
-            frames = mimoLatency(snap, r);
-        } else if (isMatrixKind(r.kind)) {
-            // N source lanes collapse onto two ear lanes: the ears carry the worst source latency.
-            uint32_t worstSrc = 0;
-            for (uint32_t l = 0; l < r.laneCount; ++l) worstSrc = std::max(worstSrc, perLane[laneOf(r, l)]);
-            for (uint32_t l = 0; l < r.laneCount; ++l) perLane[laneOf(r, l)] = 0;
-            perLane[r.laneA] = perLane[r.laneB] = worstSrc + matrixLatency(snap, r);
-            continue;
+        applyStageLatency(snap, r, perLane);
+        if (out != nullptr) {
+            n60_stage_latency &e = out[i];
+            e.stageId = r.id;
+            e.kind = kinds[i];
+            e.frames = stageAddedLatency(snap, r);
+            const float *p = reinterpret_cast<const float *>(bytes(snap) + r.paramsOff);
+            // r.kind is canonical: DRIVER_FIR_TWO_BAND is built as ROOM_FIR_TWO_BAND, so this covers both two-band kinds.
+            e.rateDivisor = (r.kind == N60_STAGE_ROOM_FIR_TWO_BAND || isMimoKind(r.kind)) && r.paramCount > 0
+                                ? std::max(1u, static_cast<uint32_t>(p[0]))
+                                : 1u;
+            uint64_t mask = 0;
+            if (isMatrixKind(r.kind)) {
+                mask = (uint64_t{1} << r.laneA) | (uint64_t{1} << r.laneB);
+            } else {
+                for (uint32_t l = 0; l < r.laneCount; ++l) mask |= uint64_t{1} << laneOf(r, l);
+            }
+            e.laneMask = mask;
         }
-        if (frames == 0) continue;
-        for (uint32_t l = 0; l < r.laneCount; ++l) perLane[laneOf(r, l)] += frames;
+        if (pathFrames != nullptr) {
+            for (uint32_t l = 0; l < outCh; ++l) pathFrames[static_cast<size_t>(i) * outCh + l] = perLane[l];
+        }
     }
+    report->stageCount = snap->stageCount;
+    report->outputChannels = outCh;
+    uint32_t worst = 0;
+    for (uint32_t l = 0; l < N60_GRAPH_MAX_CHANNELS; ++l) {
+        report->laneFrames[l] = l < outCh ? perLane[l] : 0u;
+        if (l < outCh) worst = std::max(worst, perLane[l]);
+    }
+    report->maxFrames = worst;
 }
 
 uint32_t snapshotLatency(const SnapHeader *snap) N60_RT_NONBLOCKING {
