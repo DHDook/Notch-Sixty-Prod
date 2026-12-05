@@ -776,6 +776,17 @@ void nanAndAllocAt(double rate) {
 }  // namespace
 
 int main() {
+    // E23 G102: N60_IDLE_TWO_WORKERS_ONLY=1 runs only the two-worker cases (the macos-full ThreadSanitizer step).
+    const char *twoOnly = std::getenv("N60_IDLE_TWO_WORKERS_ONLY");
+    if (twoOnly != nullptr && twoOnly[0] == '1') {
+        for (double rate : kRates) twoWorkersAt(rate);
+        if (failures != 0) {
+            std::fprintf(stderr, "%d failure(s)\n", failures);
+            return 1;
+        }
+        std::puts("n60core idle (two workers): ok");
+        return 0;
+    }
     auditedKinds();
     for (double rate : kRates) {
         fullChainAt(rate);

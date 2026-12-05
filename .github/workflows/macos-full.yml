@@ -207,6 +207,10 @@ jobs:
           clang++ -std=c++20 -O1 -g -fsanitize=thread -Icore/include core/tests/test_prepare.cpp "${LIB[@]}" -pthread \
             -o "$RUNNER_TEMP/tsan_prepare"
           TSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/tsan_prepare"
+          # E23 G102: the two-worker idle cases (lock-free wake, workers parked through idle blocks) at every standard rate.
+          clang++ -std=c++20 -O1 -g -fsanitize=thread -Icore/include -Icore/src core/tests/test_idle.cpp "${LIB[@]}" -pthread \
+            -o "$RUNNER_TEMP/tsan_idle"
+          N60_IDLE_TWO_WORKERS_ONLY=1 TSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/tsan_idle"
 
       # E21 S12 part 5 (G63): the stereo bridge's capture ring and output-gate seqlock under ThreadSanitizer. These ports live in
       # core/src/program, which CORE_SOURCES leaves out, so the three objects the test needs are built here.
