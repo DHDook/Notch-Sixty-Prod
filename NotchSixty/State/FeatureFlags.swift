@@ -40,7 +40,7 @@ extension FeatureFlag {
         .setupFlow, .systemPages, .selfQualification, .headphonesPage, .activeAcousticsPage,
         .activeCommissioning, .settingsPage, .automation, .localAPI, .overloadStepDown,
         .filterExport, .autoDither,
-        .simpleExpertModes, .driftMeter, .clockSync, .idleRender
+        .simpleExpertModes, .driftMeter, .clockSync, .idleRender, .signalPath
     ]
 
     /// E4 S14: the control plane renews a dead-man lease on the live anti-noise; the render path
@@ -620,6 +620,18 @@ extension FeatureFlag {
         id: "e23.idle-render",
         title: "Idle render path",
         epic: "E23"
+    )
+}
+
+extension FeatureFlag {
+    /// E31: signal path and history. S4 adds undo and redo on the Headphones, Plug-ins and Room Correction pages (Edit menu,
+    /// Cmd-Z and Shift-Cmd-Z); later slices add the per-stage latency view, lip-sync, protected-page undo and snapshots.
+    /// Swift only; the engine never reads it. Off: no undo on those pages, as before. Dark until S7 graduates it; removed in the
+    /// flag-cleanup phase.
+    static let signalPath = FeatureFlag(
+        id: "e31.signal-path",
+        title: "Signal path and history",
+        epic: "E31"
     )
 }
 
