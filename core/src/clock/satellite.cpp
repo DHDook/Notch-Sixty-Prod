@@ -279,7 +279,9 @@ uint32_t n60_satellite_render(n60_satellite *s, float *out, uint32_t frames, dou
 }
 
 void n60_satellite_relock(n60_satellite *s) {
-    if (s != nullptr) s->relockRequest.store(true, std::memory_order_relaxed);
+    if (s == nullptr) return;
+    n60::clockinternal::resamplerRearmStartupGate(s->resampler);  // E37 G30: the restart's start-up drops are not overruns
+    s->relockRequest.store(true, std::memory_order_relaxed);
 }
 
 void n60_satellite_set_muted(n60_satellite *s, uint32_t muted) {
