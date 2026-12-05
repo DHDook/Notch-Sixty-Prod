@@ -345,15 +345,12 @@ final class SpeakerMeasurementLabController: ObservableObject {
         activeCapabilityPlan = capability
 
         if step.labProtocol.request.mode == .coherentMainsSubTiming {
-            guard let reference =
-                    session.sharedClockReferenceConfiguration,
-                  let source = step.labProtocol.captureSource,
-                  coherentEndpointDeviceUID(
-                      for: source,
-                      profile: profile
-                  ) == reference.outputReferenceDeviceUID,
-                  reference.outputReferenceDeviceUID
-                    == routePlan.referenceDeviceUID else {
+            guard Self.coherentLegIsOnReferenceDevice(
+                      legDeviceUID: step.labProtocol.captureSource.flatMap {
+                          coherentEndpointDeviceUID(for: $0, profile: profile)
+                      },
+                      reference: session.sharedClockReferenceConfiguration,
+                      routePlan: routePlan) else {
                 state = .blocked
                 let error = SpeakerMeasurementLabControllerError
                     .transportBlocked(
@@ -654,6 +651,19 @@ final class SpeakerMeasurementLabController: ObservableObject {
             throw SpeakerMeasurementLabControllerError
                 .sessionEnvironmentChanged
         }
+    }
+
+    /// E37 S4c, S6 (G25): a coherent mains/sub leg is captured with no aggregate offset shift, so it must play on the
+    /// aggregate's clock (reference) device: the leg's device, the simultaneous reference path's output device and the
+    /// route plan's reference must all be the same device. Anything else is refused before playback stops.
+    static func coherentLegIsOnReferenceDevice(
+        legDeviceUID: String?,
+        reference: SpeakerMeasurementLabSharedClockReferenceConfiguration?,
+        routePlan: LiveNChannelOutputRoutePlan
+    ) -> Bool {
+        guard let legDeviceUID, let reference else { return false }
+        return legDeviceUID == reference.outputReferenceDeviceUID
+            && reference.outputReferenceDeviceUID == routePlan.referenceDeviceUID
     }
 
     private func coherentEndpointDeviceUID(

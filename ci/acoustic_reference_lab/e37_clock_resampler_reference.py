@@ -6,6 +6,12 @@ resampled at -300, 0 and +120 ppm. The oracle is the written model (n60/clock.h)
 n (1 + ppm 1e-6) gives the same sine at f (1 + ppm 1e-6) cycles per sample with unit amplitude. The kernel targets (E37 Q1)
 are a passband flat to 0.01 dB up to 0.9 of the lower Nyquist and at least 120 dB of image and alias rejection; the lab
 allows 5 dB of margin for table interpolation and float rounding (-115 dB).
+
+E37 S6 (G7): the residual phase error against the ideal delay. The written model places output frame k at the read
+position the ratio recurrence gives (the start lane position plus k (1 + ppm 1e-6)), with the kernel's group delay already
+taken out by the ring's start fill. So the output's fitted phase must equal the phase of the continuous sine sampled at
+those exact positions. A residual at -115 dB can move the fitted phase by at most about 10^(-115/20) rad (1e-4 degrees);
+the lab allows 0.001 degrees and 1e-5 output samples of delay error, at every rate, ratio and tone.
 """
 import math
 from pathlib import Path
@@ -20,6 +26,8 @@ PPMS = (-300.0, 0.0, 120.0)
 FRACS = (0.02, 0.45, 0.9)
 FLATNESS_DB = 0.01
 RESIDUAL_DB = -115.0
+PHASE_DEGREES = 1e-3
+DELAY_SAMPLES = 1e-5
 
 
 def require(ok, detail):
@@ -57,12 +65,17 @@ def main():
     for row in rows:
         rate, ppm, frac = float(row[1]), float(row[2]), float(row[3])
         amp, residual, cps = float(row[4]), float(row[5]), float(row[6])
+        require(len(row) == 9, "row without the phase columns: %s" % row)
+        phase_deg, delay = float(row[7]), float(row[8])
         seen.add((rate, ppm, frac))
         want_cps = frac * rate / 2.0 / rate * (1.0 + ppm * 1e-6)
         require(abs(cps - want_cps) < 1e-12, "oracle frequency %s" % row)
         flat = abs(20.0 * math.log10(amp))
         require(flat < FLATNESS_DB, "rate %.0f ppm %.0f at %.2f Nyquist: amplitude error %.4f dB" % (rate, ppm, frac, flat))
         require(residual < RESIDUAL_DB, "rate %.0f ppm %.0f at %.2f Nyquist: residual %.1f dB" % (rate, ppm, frac, residual))
+        require(abs(phase_deg) < PHASE_DEGREES, "rate %.0f ppm %.0f at %.2f Nyquist: phase error %.3g degrees" % (rate, ppm, frac, phase_deg))
+        require(abs(delay) < DELAY_SAMPLES, "rate %.0f ppm %.0f at %.2f Nyquist: delay error %.3g samples" % (rate, ppm, frac, delay))
+        require(abs(delay - phase_deg / 360.0 / cps) <= 1e-4 * abs(delay) + 1e-12, "rate %.0f: delay and phase disagree %s" % (rate, row))
     require(len(seen) == len(rows), "duplicate cases")
     print("E37 clock resampler reference ok: %d cases" % len(rows))
 

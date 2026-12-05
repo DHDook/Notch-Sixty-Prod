@@ -212,8 +212,7 @@ extension AudioIOEngine {
             audioUnitRack: stagedAudioUnitRack,
             unifiedGraphConfiguration: configuration
         )
-        // E37 S4a: once the satellites are up, the device latencies are known; align the outputs to them.
-        session.onSatellitesChanged = { [weak self] in MainActor.assumeIsolated { self?.refreshDeviceOffsetCompensation() } }
+        observeSatelliteChanges(of: session)
         programs.clearAll()
         nChannelTransportSession = session
     }
