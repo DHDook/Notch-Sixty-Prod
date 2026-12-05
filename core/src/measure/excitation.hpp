@@ -13,14 +13,16 @@ namespace n60::measure {
 enum class NoiseShape : uint32_t {
     Pink,      // f^-1/2 with a second-order 10 Hz high-pass (generator types 1 and 4)
     BandPink,  // Pink with 4th-order zero-phase edges at low and high (types 2 and 6)
-    BandWhite  // flat with the same edges (type 7, E38 S1 / Q8)
+    BandWhite  // flat, the same 4th-order low edge and an 8th-order high edge (type 7, E38 S1 / Q8, G2)
 };
 
 // Relative bin magnitude at f > 0 before unit-RMS scaling. low and high are the generator's float edge parameters.
 inline double noiseMagnitude(NoiseShape shape, double f, double low, double high) {
     if (shape == NoiseShape::BandWhite) {
-        const double a = std::pow(low / f, 8.0);  // order 4 per edge
-        const double b = std::pow(f / high, 8.0);
+        // E38 G2 (owner, 5 Dec 2026): white has no 1/f slope to help, so its high edge is 8th order (48 dB one
+        // octave up, still -3.01 dB at the edge) to be at least 40 dB down one octave above 20 kHz like pink.
+        const double a = std::pow(low / f, 8.0);    // order 4
+        const double b = std::pow(f / high, 16.0);  // order 8
         return 1.0 / std::sqrt((1.0 + a) * (1.0 + b));
     }
     double mag = 1.0 / std::sqrt(f);

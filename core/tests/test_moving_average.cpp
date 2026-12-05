@@ -650,7 +650,8 @@ static void testBandGenerators(double rate) {
         };
         auto edgeDb = [&](uint32_t k) {
             const double fk = rate * k / n;
-            return -10.0 * std::log10((1.0 + std::pow(10.0 / fk, 8)) * (1.0 + std::pow(fk / double(high), 8)));
+            const double highOrder2 = pink ? 8.0 : 16.0;  // white's high edge is 8th order (E38 G2)
+            return -10.0 * std::log10((1.0 + std::pow(10.0 / fk, 8)) * (1.0 + std::pow(fk / double(high), highOrder2)));
         };
         auto binOf = [&](double f) { return uint32_t(std::lround(f * n / rate)); };
         const double mid = shapeDb(binOf(1000.0)) - edgeDb(binOf(1000.0));
@@ -663,8 +664,8 @@ static void testBandGenerators(double rate) {
         if (rate >= 88200.0) {
             const double ref = densityDb(s, n, rate, 1000.0, 0.0);
             const double above = densityDb(s, n, rate, 40000.0, ref);
-            // Pink: 1/f (-16 dB) and the 4th-order edge (-24.1 dB). White has the same edge only (see E38 G2).
-            const double want = pink ? -40.0 : -23.5;
+            // Pink: 1/f (-16 dB) and the 4th-order edge (-24.1 dB). White: the 8th-order edge (-48.2 dB; E38 G2).
+            const double want = -40.0;
             CHECK(above <= want, "%.0f type %u one octave above 20 kHz %.1f dB (want <= %.0f)", rate, type, above, want);
         }
         n60_graph_retire(g);

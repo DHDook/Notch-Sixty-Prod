@@ -10,8 +10,8 @@ struct SignalGeneratorSettings: Equatable, Sendable {
         /// E38 S1 (graph ABI v56): periodic pink with the band edges `lowHz` and `highHz` (4th-order zero-phase) and period
         /// `periodFrames`. The moving-microphone average's excitation, and what the card's Periodic pink plays.
         case periodicBandPink
-        /// E38 S1 / Q8 (graph ABI v56): seeded table white with the same band edges, at least 2 s long. What the card's
-        /// White plays.
+        /// E38 S1 / Q8 (graph ABI v56): seeded table white with the same low edge and an 8th-order high edge (G2), at
+        /// least 2 s long. What the card's White plays.
         case bandWhite
     }
 
