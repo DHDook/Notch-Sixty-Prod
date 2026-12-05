@@ -552,6 +552,61 @@ static void testTwoBand(double fs) {
 
 }  // namespace
 
+// E38 S1 (Q2 hybrid, correct ABI v9): measured_db_override. NULL, or a struct_size that stops before the field, is
+// bit-identical to the seats' design; set, the measured magnitude is the override (exactly, with no smoothing) while
+// the excess-phase correction and the coherence are still the seats'.
+static bool sameArrays(const GridBuffers &a, const GridBuffers &b, bool magnitude) {
+    const size_t bytes = N60_CORRECT_GRID_POINTS * sizeof(double);
+    bool same = std::memcmp(a.phase.data(), b.phase.data(), bytes) == 0 && std::memcmp(a.coherence.data(), b.coherence.data(), bytes) == 0 &&
+                std::memcmp(a.spread.data(), b.spread.data(), bytes) == 0;
+    if (magnitude)
+        same = same && std::memcmp(a.db.data(), b.db.data(), bytes) == 0 && std::memcmp(a.measured.data(), b.measured.data(), bytes) == 0 &&
+               std::memcmp(a.boost.data(), b.boost.data(), bytes) == 0;
+    return same;
+}
+
+static void testMeasuredOverride(double fs) {
+    Room room;
+    buildRoom(room, fs, 3);
+    for (uint32_t mode : {N60_CORRECT_MODE_MIXED_PHASE, N60_CORRECT_MODE_MIN_PHASE}) {
+        n60_correct_design_params dp{};
+        n60_correct_design_defaults(mode, &dp);
+        CHECK(dp.measured_db_override == nullptr, "defaults leave the override NULL");
+        GridBuffers base, again, old;
+        CHECK(n60_correct_design_channel(&room.problem, 0, &dp, &base.grid) == 0, "base design %g", fs);
+        CHECK(n60_correct_design_channel(&room.problem, 0, &dp, &again.grid) == 0 && sameArrays(base, again, true),
+              "NULL override is bit-identical at %g", fs);
+        // A caller built against ABI 8: struct_size ends before the field, whatever the memory holds.
+        std::vector<double> junk(N60_CORRECT_GRID_POINTS, 40.0);
+        n60_correct_design_params v8 = dp;
+        v8.struct_size = uint32_t(offsetof(n60_correct_design_params, measured_db_override));
+        v8.measured_db_override = junk.data();
+        CHECK(n60_correct_design_channel(&room.problem, 0, &v8, &old.grid) == 0 && sameArrays(base, old, true),
+              "ABI 8 struct ignores the field at %g", fs);
+
+        // With no smoothing the measured magnitude is the override exactly; the phase side is unchanged.
+        n60_correct_design_params raw = dp;
+        raw.smoothing_octaves = 0.0;
+        GridBuffers seats, hybrid;
+        CHECK(n60_correct_design_channel(&room.problem, 0, &raw, &seats.grid) == 0, "unsmoothed design %g", fs);
+        const std::vector<double> f = gridFrequencies();
+        std::vector<double> outside(N60_CORRECT_GRID_POINTS);
+        for (size_t i = 0; i < outside.size(); ++i) outside[i] = seats.measured[i] + 3.0 * std::sin(std::log2(f[i] / 20.0));
+        raw.measured_db_override = outside.data();
+        CHECK(n60_correct_design_channel(&room.problem, 0, &raw, &hybrid.grid) == 0, "override design %g", fs);
+        double worst = 0, moved = 0;
+        for (size_t i = 0; i < outside.size(); ++i) {
+            worst = std::max(worst, std::fabs(hybrid.measured[i] - outside[i]));
+            moved = std::max(moved, std::fabs(hybrid.db[i] - seats.db[i]));
+        }
+        CHECK(worst < 1e-9, "measured follows the override at %g (%g dB)", fs, worst);
+        CHECK(moved > 1.0, "the correction follows the override at %g (%g dB)", fs, moved);
+        CHECK(sameArrays(seats, hybrid, false), "phase, coherence and spread still come from the seats at %g", fs);
+        outside[100] = NAN;
+        CHECK(n60_correct_design_channel(&room.problem, 0, &raw, &hybrid.grid) == N60_CORRECT_ERR_ARGUMENT, "non-finite override");
+    }
+}
+
 int main(int argc, char **argv) {
     verbose = argc > 1 && std::strcmp(argv[1], "-v") == 0;
     testBasics();
@@ -567,6 +622,7 @@ int main(int argc, char **argv) {
         testWeightMovesTowardSeat(fs);
         testLatencyModes(fs);
         testTwoBand(fs);
+        testMeasuredOverride(fs);
         const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         if (verbose) std::printf("rate %g done in %.2f s\n", fs, s);
     }

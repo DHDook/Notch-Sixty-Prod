@@ -18,7 +18,7 @@
 extern "C" {
 #endif
 
-#define N60_MEASURE_ABI_VERSION 6 /* v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
+#define N60_MEASURE_ABI_VERSION 7 /* v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
 
 #define N60_MEASURE_OK 0
 #define N60_MEASURE_ERR_ARGUMENT (-1)
@@ -33,6 +33,9 @@ extern "C" {
 #define N60_MEASURE_ERR_OFFSET_WRONG_INPUT (-10) /* v6: a probe arrived on the other input (swapped or crossed cable) */
 #define N60_MEASURE_ERR_OFFSET_SPREAD (-11)      /* v6: the repeats disagree by more than the spread limit */
 #define N60_MEASURE_ERR_OFFSET_LIMIT (-12)       /* v6: the offset is over the graph's delay limit */
+#define N60_MEASURE_ERR_MOVAVG_TOO_FEW (-13)     /* v7: fewer accepted moving-mic frames than min_frames */
+#define N60_MEASURE_ERR_MOVAVG_REJECTED (-14)    /* v7: more than max_reject_fraction of the frames were rejected */
+#define N60_MEASURE_ERR_MOVAVG_NO_SIGNAL (-15)   /* v7: the cell SNR at snr_centre_hz is under snr_db */
 
 /* Largest offline transform: 2^24 points (a 30 s sweep plus tail at 384 kHz). */
 #define N60_MEASURE_MAX_TRANSFORM 16777216u
@@ -601,6 +604,108 @@ typedef struct n60_measure_stereo_bands_params {
  */
 int32_t n60_measure_stereo_band_amplitude(const n60_measure_stereo_bands_params *params, const float *left,
                                           const float *right, double *frequency_hz, double *amplitude);
+
+/* ---- Moving-microphone spatial average (ABI v7, E38 S1) ----
+ *
+ * The user moves the microphone slowly over the listening area while one speaker plays the generator's
+ * N60_GENERATOR_PERIODIC_BAND_PINK (n60/graph.h, graph ABI v56) with period P. The mic stream is cut into consecutive,
+ * non-overlapping frames of exactly P samples (rectangular window: leakage-free for a still mic, and a circular shift
+ * leaves |Y_k| unchanged, so no reference channel and no arrival alignment are needed). Accepted frames are averaged in
+ * power, P_k = mean |Y_k|^2, and |H_k|^2 = P_k / |X_k|^2, where |X_k| is the exact magnitude of the played table (the
+ * same function the generator builds it from) times the level. Movement or a mic clock offset only moves power between
+ * neighbouring bins, which the grid cells sum. This is a power average (peaks weigh more), unlike the dB mean the
+ * sweep aggregator takes across positions.
+ *
+ * Grid: the sweep analyser's log grid (n60_measure_response_grid's frequencies for the same start, end and count).
+ * Each point is the power mean of |H_k|^2 over the bins between its geometric neighbours; a cell with no bin
+ * interpolates |H|^2 linearly between the two bins around its frequency. Nothing is smoothed. A unity loop reads 0 dB.
+ *
+ * Frames: a frame is rejected if any sample reaches clip_level, if a block pushed with N60_MEASURE_MOVAVG_DROPOUT
+ * overlaps it, or if its in-band power (bins from low_hz to high_hz) is more than reject_db from the lower median of
+ * the in-band powers of every frame so far that was not clipped or dropped (the current one included). Noise-floor
+ * frames (pushed with the noise kind while nothing plays) give N_k; the usable range is the contiguous run of grid
+ * points around snr_centre_hz whose cell SNR, (signal - noise) / noise, is at least snr_db. With no noise frames it is
+ * the whole grid.
+ *
+ * Threading and memory: off-thread maths, not a graph stage. create allocates everything (frame buffer, FFT plan,
+ * accumulators); push, snapshot and finish allocate nothing and never block. One thread at a time per object.
+ * A push that completes a frame runs one period-length FFT (2^19 points at 384 kHz) and a median, so call it from
+ * a worker thread, never from an audio IO callback.
+ * Deterministic: fixed summation order, no threads, no randomness. */
+
+#define N60_MEASURE_MOVAVG_PERIOD_MIN 32768u   /* 2^15, the period rule's floor; create also accepts any power of two from 256 */
+#define N60_MEASURE_MOVAVG_PERIOD_MAX 1048576u /* 2^20, the generator's period limit */
+
+#define N60_MEASURE_MOVAVG_DISCARD 0u /* countdown, fade-in, settling, fade-out: not analysed */
+#define N60_MEASURE_MOVAVG_NOISE 1u   /* silence before the excitation starts: the noise floor */
+#define N60_MEASURE_MOVAVG_SIGNAL 2u  /* the capture */
+
+#define N60_MEASURE_MOVAVG_DROPOUT 1u /* push flag: the block overlaps a ring overrun or a reported dropout */
+
+typedef struct n60_measure_movavg n60_measure_movavg; /* opaque */
+
+typedef struct n60_measure_movavg_params {
+    uint32_t struct_size;
+    double sample_rate;         /* 8 kHz .. 768 kHz */
+    uint32_t period_frames;     /* the generator period: n60_measure_movavg_period(sample_rate) */
+    double low_hz;              /* excitation band edges, the generator's [4] and [5]: 20, min(20000, 0.45 fs) */
+    double high_hz;
+    double level_dbfs;          /* excitation RMS level, the generator's [0] after its ceiling clamp: -20 */
+    double grid_start_hz;       /* the sweep grid: 20, 20000, 512 points */
+    double grid_end_hz;
+    uint32_t grid_points;       /* 2 .. 65536 */
+    double reject_db;           /* in-band power distance from the running median that rejects a frame: 10 */
+    double clip_level;          /* a sample magnitude at or above this rejects the frame: 0.999 */
+    uint32_t min_frames;        /* accepted frames needed: 8 */
+    double max_reject_fraction; /* rejected / (accepted + rejected) allowed: 0.25 */
+    double snr_db;              /* cell SNR for the usable range: 10 */
+    double snr_centre_hz;       /* the usable range grows from the grid point nearest this: 1000 */
+    uint32_t max_frames;        /* frames whose in-band power is kept for the median (later frames are refused): 4096 */
+} n60_measure_movavg_params;
+
+/* Smallest power of two >= sample_rate x 1 s, clamped to [PERIOD_MIN, PERIOD_MAX]; 0 for a bad rate. */
+uint32_t n60_measure_movavg_period(double sample_rate);
+void n60_measure_movavg_defaults(double sample_rate, n60_measure_movavg_params *params);
+
+/* One period of the excitation exactly as the generator's table holds it (type 6 with this period, edges and seed),
+ * times the level: period_frames floats. The generator's lanes read the same table at different offsets. */
+/* seed: 0 .. 16777216, as the generator. */
+int32_t n60_measure_movavg_excitation(const n60_measure_movavg_params *params, uint32_t seed, float *out,
+                                      uint64_t capacity);
+
+int32_t n60_measure_movavg_create(const n60_measure_movavg_params *params, n60_measure_movavg **out);
+void n60_measure_movavg_destroy(n60_measure_movavg *avg);
+
+/* Appends `count` mono mic samples of one kind. A change of kind drops the partial frame and starts a new one.
+ * flags: N60_MEASURE_MOVAVG_DROPOUT marks the frame these samples land in. */
+int32_t n60_measure_movavg_push(n60_measure_movavg *avg, const float *samples, uint64_t count, uint32_t kind,
+                                uint32_t flags);
+
+typedef struct n60_measure_movavg_status {
+    uint32_t accepted_frames;
+    uint32_t rejected_frames;   /* clipped + dropout + level */
+    uint32_t rejected_clipped;
+    uint32_t rejected_dropout;
+    uint32_t rejected_level;
+    uint32_t noise_frames;
+    double last_frame_level_db; /* in-band power of the last signal frame re the median (0 before any) */
+    double frame_spread_db;     /* max - min in-band power of the accepted frames (0 before two) */
+    double usable_low_hz;       /* finish only: the usable range (0, 0 when none) */
+    double usable_high_hz;
+    uint32_t noise_frames_skipped; /* noise frames that clipped or overlapped a dropout (not in the noise floor) */
+    uint32_t refused_frames;       /* signal frames after max_frames level records (not analysed) */
+} n60_measure_movavg_status;
+
+/* The running average after the frames so far, for a live view. frequency_hz and magnitude_db take grid_points
+ * values (either may be NULL); a grid point reads -240 dB before any accepted frame. status may be NULL. */
+int32_t n60_measure_movavg_snapshot(const n60_measure_movavg *avg, double *frequency_hz, double *magnitude_db,
+                                    uint64_t capacity, n60_measure_movavg_status *status);
+
+/* The final average: as snapshot, plus the usable range in status and, when snr_db_out is not NULL, the cell SNR in
+ * dB per grid point (+240 with no noise frames). Returns ERR_MOVAVG_TOO_FEW, ERR_MOVAVG_REJECTED or
+ * ERR_MOVAVG_NO_SIGNAL when the take fails; the arrays and status are still written. */
+int32_t n60_measure_movavg_finish(const n60_measure_movavg *avg, double *frequency_hz, double *magnitude_db,
+                                  double *snr_db_out, uint64_t capacity, n60_measure_movavg_status *status);
 
 #ifdef __cplusplus
 }

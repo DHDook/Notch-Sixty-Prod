@@ -626,7 +626,8 @@ it adds no work to the audio callback.
 - [ ] Lip sync (owner, 17 Nov 2026; end-state review): the view shows the total delay the app adds, with a hint to set the video player's audio offset to match; the total equals the measured delay at the eight rates; it also feeds the virtual driver's reported latency (`AudioInputPathModel.production` `latencySource`, E36 G13). In v2 the virtual device reports it to macOS (V2-1 D6)
 - [ ] Show the EQ linear-phase delay in the signal-path view (E33 G100)
 - [ ] A clear bit-exact indication: shown only when no stage changes the samples (uses the E17 output-integrity checks; includes the bypass bit-transparent indication on the meters, E33 decision 7)
-- [~] Undo and redo on every page: S4 `e31/undo-pages` built dark behind `e31.signal-path` for Headphones, Plug-ins and Room Correction; wiring: Speakers & Room undo (E31 G1, after #868) and S5 protected pages, graduation in S7
+- [~] Undo and redo on every page: S4 `e31/undo-pages` built dark behind `e31.signal-path` for Headphones, Plug-ins, Room Correction and Speakers & Room (part 2); wiring: S5 protected pages, graduation in S7
+  - [ ] S7: hosted-page Cmd-Z and routing-editor resync check for Speakers & Room undo (E31 G4, with G2)
 - [ ] Named snapshots of the whole configuration, with restore
 - [ ] Level-matched A/B comparison between two snapshots, using the E12 S26 comparison service; snapshots join the Blind Listening candidate list (E12 S27)
 - [ ] Tests: the view matches the running graph at the eight rates; undo and redo restore the exact configuration; snapshot restore goes through the normal rebuild-with-fade path
@@ -750,7 +751,7 @@ An item is admitted by the owner (recorded in the epic Log), takes at most three
 graduated in its last slice, and is added to this section by its first slice PR. Admissions close when E22 starts.
 
 - [ ] I1 moving-mic spatial averaging (admitted 4 Dec 2026; flag `e38.moving-mic-average`)
-  - [ ] S1 `e38/moving-mic-core` (needs-owner: engine core, generator, ABI): band-limited periodic pink generator type, `n60_measure_movavg_*` frame power accumulator, period per rate, Pink, Periodic pink and White on the Signal generator card capped at 20 kHz (E38 G1, Q8), a measured-magnitude override in the multi-seat correction design (correct ABI 9, Q2), reference-lab case at the eight rates
+  - [~] S1 `e38/moving-mic-core` (needs-owner: engine core, generator, ABI): band-limited periodic pink generator type, `n60_measure_movavg_*` frame power accumulator, period per rate, Pink, Periodic pink and White on the Signal generator card capped at 20 kHz (E38 G1, Q8), a measured-magnitude override in the multi-seat correction design (correct ABI 9, Q2), reference-lab case at the eight rates — #869 (card noise reachable; the averager and override are wired by S2 and S3)
   - [ ] S2 `e38/moving-mic-capture` (needs-owner): magnitude-only record fields, capture controller on the level session, or on active-crossover layouts the running graph with correction bypassed (3 s fade-in, countdown, cancel), sheet with live view, entries on the Room Correction card and library page behind the flag
   - [ ] S3 `e38/moving-mic-source-and-ship`: moving-mic pair as the room-correction magnitude source above the sub crossover (minimum-phase, or mixed-phase with excess phase from at least three sweep positions where they agree, Q2; sweep positions and their joint-bass designs kept below) and intelligent target input, end-to-end test, E22 bench item, `e38.moving-mic-average` graduated
 
