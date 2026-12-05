@@ -117,7 +117,11 @@ struct ProductionRoutingEditorView: View {
             if state == .idle { commissioning.sessionStopped() }
             commissioning.refresh()
         }
-        .onChange(of: engine.speakerRoutingConfiguration) { _, _ in commissioning.refresh() }
+        .onChange(of: engine.speakerRoutingConfiguration) { _, configuration in
+            commissioning.refresh()
+            // E31 S4: an undo or redo of the Speakers page changes the engine's matrix; show it in the editor.
+            if let configuration, configuration != model.configuration { model.revert(to: configuration) }
+        }
         .onChange(of: engine.outputDeviceProfileConfiguration) { _, _ in Self.syncContext(model, engine: engine) }
         .onChange(of: engine.selectedOutputDevice) { _, _ in Self.syncContext(model, engine: engine) }
         .onChange(of: engine.bassManagementConfiguration.enabled) { _, _ in Self.syncContext(model, engine: engine) }
