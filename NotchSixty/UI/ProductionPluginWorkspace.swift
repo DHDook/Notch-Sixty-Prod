@@ -927,6 +927,10 @@ struct ProductionPluginWorkspace: View {
     /// E33 S24: latest load reading per slot, refreshed by the poll below while the page is shown.
     @State private var loadReadings: [UUID: AudioUnitLoadReading] = [:]
     @State private var showIncompatible = false
+    /// E31 S4: undo and redo of the rack (order, bypass, mix, plug-in state), behind `e31.signal-path`. Every edit on
+    /// this page goes through `runMutation`, which records it; a rack change from anywhere else clears the history.
+    @State private var history = EditHistory<AudioUnitRackConfiguration>()
+    @Environment(\.undoManager) private var undoManager
 
     init(product: ProductController) {
         self.product = product
@@ -1092,8 +1096,14 @@ struct ProductionPluginWorkspace: View {
             host.startWatchingRegistrations { processingFormat }
             await pollLoadReadings()
         }
+        .onAppear { configureHistory() }
+        .onChange(of: undoManager.map(ObjectIdentifier.init)) { _, _ in configureHistory() }
+        .onChange(of: host.rackConfiguration) { _, _ in
+            if undoEnabled { history.observeLiveChange() }
+        }
         .onDisappear {
             host.stopWatchingRegistrations()
+            history.clear()
         }
         .sheet(item: $addTarget) { target in
             addPluginSheet(target)
@@ -1897,6 +1907,24 @@ struct ProductionPluginWorkspace: View {
         }
     }
 
+    private var undoEnabled: Bool { FeatureFlags.isEnabledProcessWide(.signalPath) }
+
+    private func configureHistory() {
+        guard undoEnabled else { return }
+        history.maxSteps = 20  // a rack holds plug-in state blobs of up to 8 MB per slot
+        history.configure(
+            undoManager: undoManager,
+            live: { host.rackConfiguration },
+            applyAsync: { target in
+                let before = host.rackConfiguration
+                _ = try await product.mutateAudioUnitRack(.replaceConfiguration(target))
+                // Redoing a whole-rack bypass: keep the earlier flags so turning the bypass off restores them.
+                let bypassed = AudioUnitRackBypass.bypassing(before)
+                if bypassed.configuration == target { host.rememberRackBypass(saved: bypassed.saved) }
+            }
+        )
+    }
+
     private func setRackBypassed(_ bypassed: Bool) {
         let configuration: AudioUnitRackConfiguration
         if bypassed {
@@ -2043,6 +2071,7 @@ struct ProductionPluginWorkspace: View {
         guard !mutationInFlight else { return }
         mutationInFlight = true
         commandError = nil
+        let before = host.rackConfiguration
 
         Task { @MainActor in
             defer { mutationInFlight = false }
@@ -2051,6 +2080,10 @@ struct ProductionPluginWorkspace: View {
                     try await product.mutateAudioUnitRack(
                         mutation
                     )
+                if undoEnabled {
+                    let step = PluginRackEditNaming.describe(before, host.rackConfiguration)
+                    history.record(before: before, after: host.rackConfiguration, name: step.name, coalesceKey: step.key)
+                }
                 lastMutationSummary =
                     activationSummary(activation)
                 onSuccess?()

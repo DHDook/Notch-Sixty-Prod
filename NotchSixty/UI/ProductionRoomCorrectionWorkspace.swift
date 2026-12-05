@@ -24,6 +24,9 @@ struct ProductionRoomCorrectionWorkspace: View {
     @State private var maximumBoostDB = 4.0
     @State private var maximumCutDB = 8.0
     @State private var requestedTapCount = 4_096
+    /// E31 S4: undo and redo of the target, shaping and design settings, behind `e31.signal-path`.
+    @State private var history = EditHistory<RoomCorrectionPageEditState>()
+    @Environment(\.undoManager) private var undoManager
     @State private var designName = ""
     @State private var designPreview: RoomCorrectionCorrectionPreview?
     @State private var intelligentTargetPreference:
@@ -113,7 +116,14 @@ struct ProductionRoomCorrectionWorkspace: View {
         }
         .task(id: projects.selectedDesign?.id) {
             syncDesignControlsFromProject()
+            if undoEnabled { history.rebase() }
         }
+        .onAppear { configureHistory() }
+        .onChange(of: undoManager.map(ObjectIdentifier.init)) { _, _ in configureHistory() }
+        .onChange(of: undoState) { _, _ in
+            if undoEnabled { history.observeEdit(describe: RoomCorrectionPageEditState.describe) }
+        }
+        .onDisappear { history.clear() }
         .task(id: projects.project?.modifiedAt) {
             designPreview = nil
         }
@@ -1091,6 +1101,37 @@ struct ProductionRoomCorrectionWorkspace: View {
         } catch {
             actionError = error.localizedDescription
         }
+    }
+
+    private var undoEnabled: Bool { FeatureFlags.isEnabledProcessWide(.signalPath) }
+
+    private var undoState: RoomCorrectionPageEditState {
+        RoomCorrectionPageEditState(
+            projectID: projects.project?.id,
+            target: projects.target,
+            shaping: projects.targetShaping,
+            parameters: currentDesignParameters
+        )
+    }
+
+    private func configureHistory() {
+        guard undoEnabled else { return }
+        history.configure(
+            undoManager: undoManager,
+            live: { undoState },
+            apply: { state in
+                if state.shaping != projects.targetShaping { try projects.setTargetShaping(state.shaping) }
+                if let target = state.target, target != projects.target { try projects.setTarget(target) }
+                correctionLowHz = state.parameters.correctionLowHz
+                correctionHighHz = state.parameters.correctionHighHz
+                smoothingOctaves = state.parameters.smoothingOctaves
+                maximumBoostDB = state.parameters.maximumBoostDB
+                maximumCutDB = state.parameters.maximumCutDB
+                requestedTapCount = state.parameters.requestedTapCount
+                targetEditorText = projects.target.map(serializedTarget) ?? ""
+                designPreview = nil
+            }
+        )
     }
 
     private var currentDesignParameters: RoomCorrectionDesignParameters {
