@@ -37,7 +37,7 @@
 extern "C" {
 #endif
 
-#define N60_CORRECT_ABI_VERSION 8 /* 8 (E23 S9 part 2): n60_correct_fdw_response removed (no caller) */
+#define N60_CORRECT_ABI_VERSION 9 /* 9 (E38 S1): measured_db_override appended to n60_correct_design_params; 8 (E23 S9 part 2): n60_correct_fdw_response removed (no caller) */
 
 #define N60_CORRECT_OK 0
 #define N60_CORRECT_ERR_ARGUMENT (-1)
@@ -132,6 +132,11 @@ typedef struct n60_correct_design_params {
     const double *target_frequencies_hz; /* target curve (log-frequency interpolation); NULL: flat */
     const double *target_gain_db;
     uint32_t target_points;
+    /* ABI v9 (E38 S1, Q2 hybrid): N60_CORRECT_GRID_POINTS magnitudes in dB on the correction grid, for example a
+     * moving-microphone average. NULL (or a struct_size that ends before this field): the measured magnitude is the
+     * seats' weighted power average, as before. Set: the measured magnitude is this response, power-smoothed by
+     * smoothing_octaves like a seat; the seat spread, excess phase and coherence still come from the seats. */
+    const double *measured_db_override;
 } n60_correct_design_params;
 
 void n60_correct_design_defaults(uint32_t mode, n60_correct_design_params *params);
