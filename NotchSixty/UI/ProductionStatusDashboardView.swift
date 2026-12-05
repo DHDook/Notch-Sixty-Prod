@@ -106,6 +106,7 @@ extension DashboardInputs {
         i.failsafeMessage = failsafeMessage
         i.resumeNote = resumeNote
         i.overloadNotice = overloadNotice
+        i.clockDriftAlarm = engine.clockDriftAlarm
         i.eventsInLastDay = history.eventsSince(now.addingTimeInterval(-86_400)).count
 
         i.clippedSamples = history.health.clippedSamples

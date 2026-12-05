@@ -335,6 +335,42 @@ void testMuteFades() {
 }
 }  // namespace
 
+// E37 G30: the master's pushes before the satellite's first render overflow the ring but are start-up fill, not overruns;
+// from the first render on a full ring counts, and a relock (a stop and start keeping the satellite) re-arms the gate.
+void testStartupDropsAreNotOverruns() {
+    n60_satellite *s = make(48000, 512, 480);
+    std::vector<float> block(512, 0.1f), out(480);
+    n60_satellite_status st{};
+    double t = 0.0;
+    auto flood = [&] {
+        for (int k = 0; k < 64; ++k) {
+            n60_satellite_push(s, block.data(), 512, t);
+            t += 512.0 / 48000.0;
+        }
+    };
+    // The status publishes the counters inside render, so each flood is followed by a render before reading it.
+    // That render's own pull opens the gate only after the flood's pushes were counted (or not).
+    auto floodThenRender = [&] {
+        flood();
+        n60_satellite_render(s, out.data(), 480, t);
+        n60_satellite_status_get(s, &st);
+    };
+    floodThenRender();
+    CHECK(st.overruns == 0 && st.droppedFrames == 0, "before the first render: overruns %llu dropped %llu",
+          static_cast<unsigned long long>(st.overruns), static_cast<unsigned long long>(st.droppedFrames));
+    floodThenRender();
+    const unsigned long long running = st.overruns;
+    CHECK(running > 0 && st.droppedFrames > 0, "after the first render a full ring counts: overruns %llu", running);
+    n60_satellite_relock(s);
+    floodThenRender();
+    CHECK(st.overruns == running, "after relock, before the next render: overruns %llu (was %llu)",
+          static_cast<unsigned long long>(st.overruns), running);
+    floodThenRender();
+    CHECK(st.overruns > running, "after the next render a full ring counts again: overruns %llu",
+          static_cast<unsigned long long>(st.overruns));
+    n60_satellite_destroy(s);
+}
+
 int main() {
     testSizing();
     testInvalid();
@@ -345,6 +381,7 @@ int main() {
     testLargeBuffersAndLowFrequencyLane();
     testSatelliteGoneAndBack();
     testSharedClockBypass();
+    testStartupDropsAreNotOverruns();
     if (failures == 0) std::printf("satellite ok\n");
     return failures == 0 ? 0 : 1;
 }

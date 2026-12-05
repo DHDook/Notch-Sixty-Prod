@@ -264,4 +264,113 @@ final class ClockHealthTests: XCTestCase {
             XCTAssertGreaterThan(page.hosting.fittingSize.height, 60)
         }
     }
+
+    // MARK: G28: the alarm outside the card
+
+    func testReportAlarmNeedsARunningLockedSatelliteAtTwoHundredPpm() {
+        let devices = [device("devA"), device("devB")]
+        XCTAssertTrue(ClockHealth.driftAlarm(reports: [report(ppm: 240)], devices: devices)?.hasPrefix("Name of devB runs +240 ppm") == true)
+        XCTAssertNotNil(ClockHealth.driftAlarm(reports: [report(state: N60_CLOCK_STATE_BYPASS, ppm: -260)], devices: devices))
+        XCTAssertNil(ClockHealth.driftAlarm(reports: [report(ppm: 18)], devices: devices), "ordinary drift")
+        XCTAssertNil(ClockHealth.driftAlarm(reports: [report(state: N60_CLOCK_STATE_LOCKING, ppm: 240)], devices: devices),
+                     "a ratio that is not locked yet is no reading")
+        let waiting = SatelliteReport(
+            uid: "devB", state: .waitingForDevice("gone"), addedLatencySeconds: 0, followerState: N60_CLOCK_STATE_LOCKED,
+            ratioPpm: 240, underruns: 0, overruns: 0, lockCount: 1)
+        XCTAssertNil(ClockHealth.driftAlarm(reports: [waiting], devices: devices))
+    }
+
+    func testTransportSummaryCountsLockedSatellitesAndCarriesTheAlarm() throws {
+        let devices = [device("devA"), device("devB"), device("devC")]
+        XCTAssertNil(ClockHealth.transportSummary(reports: [], devices: devices), "no satellite: no card")
+        let calm = try XCTUnwrap(ClockHealth.transportSummary(
+            reports: [report(ppm: 12.3), report(state: N60_CLOCK_STATE_LOCKING, uid: "devC", ppm: 0)], devices: devices))
+        XCTAssertEqual(calm.value, "1 of 2 locked")
+        XCTAssertEqual(calm.detail, "Largest correction +12.3 ppm (Name of devB)")
+        let silent = try XCTUnwrap(ClockHealth.transportSummary(
+            reports: [report(state: N60_CLOCK_STATE_LOCKING, ppm: 0)], devices: devices))
+        XCTAssertEqual(silent.value, "0 of 1 locked")
+        XCTAssertTrue(silent.detail.contains("silent until they lock"))
+        let alarmed = try XCTUnwrap(ClockHealth.transportSummary(reports: [report(ppm: 240)], devices: devices))
+        XCTAssertEqual(alarmed.detail, ClockHealth.driftAlarm(reports: [report(ppm: 240)], devices: devices))
+    }
+
+    func testAttentionItemTextDestinationAndOrder() {
+        var i = DashboardInputs()
+        XCTAssertFalse(DashboardModel.attention(i).contains { $0.kind == .implausibleClockDrift }, "no alarm: no item")
+        let alarm = ClockHealth.driftAlarm(reports: [report(ppm: 240)], devices: [device("devA"), device("devB")])
+        i.clockDriftAlarm = alarm
+        i.overloadNotice = "Paused to stop dropouts: Denoiser."
+        i.unconfirmedWays = 1
+        let items = DashboardModel.attention(i)
+        XCTAssertEqual(items.map(\.kind), [.processingOverload, .implausibleClockDrift, .routingUnconfirmed])
+        let item = items[1]
+        XCTAssertEqual(item.text, alarm)
+        XCTAssertEqual(item.buttonTitle, "See Transport")
+        XCTAssertEqual(item.destination, .init(.meters, metersPage: .transport))
+        XCTAssertTrue(item.isWarning)
+    }
+
+    // MARK: G29: the full card, hosted
+
+    private final class FakeClock: DeviceClockSource {
+        var readings: [String: DeviceClockReading] = [:]
+        func reading(for device: ClockDriftDevice) -> DeviceClockReading { readings[device.uid] ?? .unavailable }
+    }
+
+    /// The card itself, hosted with an engine routed over two DACs, a fake satellite report (locked, resampling at 240 ppm)
+    /// and a drift meter on a fake clock source 240 ppm apart: its refresh builds the drift, phase and alarm lines, and it
+    /// fits both screen sizes. Bare `Text` rows are not reachable from a hosted view (G107), so the lines are read from the
+    /// model the hosted card filled in its own refresh.
+    func testHostedCardShowsDriftPhaseAndAlarmLinesAtBothScreenSizes() throws {
+        let flags = FeatureFlags()
+        flags.setEnabled(true, for: .clockSync)
+        defer { flags.resetOverrides() }
+        let devices = [
+            AudioOutputDevice(
+                deviceID: 10, uid: "devA", name: "Main DAC", nominalSampleRate: 48_000,
+                availableSampleRateRanges: [AudioSampleRateRange(minimum: 44_100, maximum: 384_000)], outputChannelCount: 4),
+            AudioOutputDevice(
+                deviceID: 11, uid: "devB", name: "Tweeter DAC", nominalSampleRate: 48_000,
+                availableSampleRateRanges: [AudioSampleRateRange(minimum: 44_100, maximum: 384_000)], outputChannelCount: 4),
+        ]
+        let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: devices))
+        _ = try engine.refreshOutputDevices()
+        try engine.selectOutput(uid: "devA")
+        let routing = try XCTUnwrap(SpeakerRoutingTemplate.twoWay.build(
+            mains: [.init(lane: 0, name: "Left", endpoints: [ep(0), ep(0, "devB")]),
+                    .init(lane: 1, name: "Right", endpoints: [ep(1), ep(1, "devB")])],
+            crossoverHz: [2_000]))
+        try engine.replaceSpeakerRoutingConfiguration(routing)
+        XCTAssertNotNil(engine.recommendedClockMasterUID(), "two devices: the card shows")
+        let source = FakeClock()
+        source.readings = ["devA": .rateScalar(1), "devB": .rateScalar(1 / (1 + 240e-6))]
+        let reports = [report(ppm: 240)]
+        for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {
+            // The meter has settled (three readings), as after a few seconds of the card's one-second poll.
+            let meter = ClockDriftMeter(source: source)
+            let targets = ClockDriftTargets.resolve(
+                outputDevices: engine.outputDevices, usedUIDs: ["devA", "devB"], referenceUID: "devA", selectedUID: "devA")
+            meter.configure(devices: targets.devices, referenceUID: targets.referenceUID)
+            for _ in 0..<ClockDriftMeter.settleReadings { meter.poll() }
+            let model = ClockDoctorModel(sources: NoSources())
+            let width = size.width - 280
+            let page = HostedPage(
+                ProductionClockDoctorCard(engine: engine, meter: meter, model: model, reportSource: { reports })
+                    .frame(width: width),
+                size: CGSize(width: width, height: 1_500))
+            page.settle(0.5)
+            XCTAssertEqual(model.rows.map(\.uid), ["devA", "devB"], "\(size.width): the master and the satellite")
+            XCTAssertEqual(model.masterUID, "devA")
+            let row = try XCTUnwrap(model.rows.first { $0.uid == "devB" })
+            XCTAssertEqual(row.name, "Tweeter DAC")
+            XCTAssertEqual(row.driftLine, "Drift: clock +240.0 ppm from the master (Core Audio); resampling at +240.0 ppm")
+            XCTAssertEqual(row.phaseLines.count, 2, "Left and Right cross over between the devices")
+            XCTAssertTrue(row.phaseLines.allSatisfy { $0.contains("crosses over at 2000 Hz between devices") }, "\(row.phaseLines)")
+            XCTAssertTrue(row.alarm?.hasPrefix("Tweeter DAC runs +240 ppm from the master") == true, row.alarm ?? "nil")
+            XCTAssertNil(model.rows.first { $0.isMaster }?.alarm)
+            XCTAssertLessThanOrEqual(page.hosting.fittingSize.width, width + 0.5, "the card is wider than the page at \(size.width)")
+            XCTAssertGreaterThan(page.hosting.fittingSize.height, 100, "\(size.width): the card is drawn")
+        }
+    }
 }

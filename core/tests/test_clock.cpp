@@ -280,6 +280,34 @@ void testPrimingAndStarvation() {
     n60_clock_resampler_destroy(r);
 }
 
+// E37 G30: drops before the consumer's first pull are start-up fill (a satellite that starts after the master), not
+// overruns; from the first pull on, a full ring counts. A reset starts the rule again.
+void testStartupDropsAreNotOverruns() {
+    n60_clock_resampler_config cfg;
+    n60_clock_resampler_config_default(&cfg, 48000, 48000, 1);
+    n60_clock_resampler *r = n60_clock_resampler_create(&cfg);
+    std::vector<float> flood(20000, 0.1f), out(256);
+    n60_clock_resampler_status st;
+    for (int k = 0; k < 3; ++k) {
+        const uint32_t accepted = n60_clock_resampler_push(r, flood.data(), 20000);
+        CHECK(accepted < 20000, "the flood overflows the ring");
+    }
+    n60_clock_resampler_status_get(r, &st);
+    CHECK(st.overruns == 0 && st.droppedFrames == 0, "before the first pull: overruns %llu dropped %llu",
+          static_cast<unsigned long long>(st.overruns), static_cast<unsigned long long>(st.droppedFrames));
+    n60_clock_resampler_pull(r, out.data(), 256, nullptr);
+    const uint32_t accepted = n60_clock_resampler_push(r, flood.data(), 20000);
+    n60_clock_resampler_status_get(r, &st);
+    CHECK(st.overruns == 1 && st.droppedFrames == 20000 - accepted, "after the first pull: overruns %llu dropped %llu",
+          static_cast<unsigned long long>(st.overruns), static_cast<unsigned long long>(st.droppedFrames));
+    n60_clock_resampler_reset(r);
+    n60_clock_resampler_push(r, flood.data(), 20000);
+    n60_clock_resampler_status_get(r, &st);
+    CHECK(st.overruns == 0 && st.droppedFrames == 0, "after reset: overruns %llu",
+          static_cast<unsigned long long>(st.overruns));
+    n60_clock_resampler_destroy(r);
+}
+
 void testInvalidArguments() {
     n60_clock_resampler_config cfg;
     n60_clock_resampler_config_default(&cfg, 48000, 48000, 2);
@@ -709,6 +737,7 @@ int main() {
     testLowFrequencyLane();
     testLowFrequencyLatency();
     testPrimingAndStarvation();
+    testStartupDropsAreNotOverruns();
     testInvalidArguments();
     testRateConversionTone();
     testDll();
