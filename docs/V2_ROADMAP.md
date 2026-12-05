@@ -28,7 +28,7 @@ constraints follow from that, and most of v2 is what becomes possible when one i
 | macOS only | V2-4 (iPhone and iPad companion for the Mac app); other platforms are v3 (V3-1 to V3-3) |
 | No licensed decoders or data | V2-6, V2-7, V2-8 |
 
-The other epics (V2-9 to V2-11, V2-13 and V2-15 to V2-25) are features left out of v1 for priority or scope; the last column of the table below says which need an owner decision first.
+The other epics (V2-9 to V2-11, V2-13, V2-15 to V2-25 and V2-29) are features left out of v1 for priority or scope; the last column of the table below says which need an owner decision first.
 
 ## Epics at a glance
 
@@ -42,7 +42,7 @@ The other epics (V2-9 to V2-11, V2-13 and V2-15 to V2-25) are features left out 
 | V2-6 | Licensed immersive decoding | Large | E14, V2-9 | Yes: licence and product decision |
 | V2-7 | Built-in headphone and speaker data | Medium | E13 | Yes: licence |
 | V2-8 | Personal HRTF and hearing profile | Medium | E13, V2-4 | Yes if a partner or licence is used |
-| V2-9 | Upmixer modes and tuning | Small to medium | E14 | Only for the ML mask mode: its patent search and training-data licence |
+| V2-9 | Upmixer modes and tuning | Small to medium | E14; V2-29 for the ML mask mode | Only for the ML mask mode: its patent search and training-data licence |
 | V2-10 | Quiet Zone on any output count | Large | E26, E19 | Yes: written MIMO authorisation |
 | V2-11 | Headphone listening dose | Small | E13 | No |
 | V2-12 | Parked: see "Conditional and undecided items" (owner, 17 Nov 2026) | | | |
@@ -55,11 +55,12 @@ The other epics (V2-9 to V2-11, V2-13 and V2-15 to V2-25) are features left out 
 | V2-19 | Rates above 384 kHz | Small to medium | E7 | Yes: changes the `AGENTS.md` section 8 rate list |
 | V2-20 | Second zone | Medium to large | E8 | Yes: changes the one-selected-output rule in `AGENTS.md` section 3 |
 | V2-21 | Speaker remapping and reflection control | Large | E6, E10, E14, E19 | Yes: needs a multi-capsule microphone |
-| V2-22 | Dialogue separation | Medium to large | E14, E21, E33 S13 | Yes: which option after the investigation, and the training-data licence |
+| V2-22 | Dialogue separation | Medium to large | E14, E21, E33 S13, V2-29 | Yes: which option after the investigation, and the training-data licence |
 | V2-23 | Per-band EQ placement and linear-phase multiband | Small to medium | E33 (S5b, S20, S27) | No |
 | V2-24 | Languages | Medium | v1 | Yes: which languages, and who translates |
 | V2-25 | Adaptive device rate | Medium | E7, E17 | Yes: changes the selected-output-is-authoritative rule in `AGENTS.md` section 3 |
 | V2-27 | Adaptive resampler for multi-DAC drift | Medium | E8 drift meter, E37 | Yes: an explicit DSP decision under `AGENTS.md` section 3 |
+| V2-29 | ML core (V2-28 is claimed by E35 head following, PR #875) | Medium | E21 | Yes: any third-party runtime; per user, the training-data licence and patent search |
 
 Sizes are rough: small is one or two slices, medium three to six, large more than six.
 
@@ -191,7 +192,7 @@ v1 (E14) ships one upmix with a single strength control.
 - [ ] Per-layout presets
 - [ ] Tuning controls: centre width, surround level, height level, decorrelation
 - [ ] Stereo upmix before the Virtual Speakers renderer on headphones (E14 Q5: v1 upmixes speakers only; owner, 25 Nov 2026)
-- [ ] Explore an ML time-frequency mask upmix mode beside E14's correlation mask (owner, 5 Dec 2026). It needs its own patent search first (Sony, Dolby and others hold mask-based separation and upmix patents), and it trains only on data we are licensed to use: MUSDB18 is research-only and not allowed. Provenance and licence entries for every dataset and the model. It may share the model interface and runtime with V2-22
+- [ ] Explore an ML time-frequency mask upmix mode beside E14's correlation mask (owner, 5 Dec 2026). It needs its own patent search first (Sony, Dolby and others hold mask-based separation and upmix patents), and it trains only on data we are licensed to use: MUSDB18 is research-only and not allowed. Provenance and licence entries for every dataset and the model. It depends on V2-29 (ML core) and shares the frequency-domain mask path with V2-22
 
 ### V2-10 Quiet Zone on any output count
 
@@ -265,7 +266,7 @@ v1 lifts dialogue only where the source has a centre channel (E33 S13). This bri
 
 - [ ] Investigation first: compare a dialogue level on E14's upmixed centre channel with a trained separation model, on clarity, artefacts, added delay and CPU, including how a model trained at one rate serves every device rate up to 384 kHz; the owner chooses before planning
 - [ ] A trained model trains only on data we own or license (MUSDB18 and similar datasets are non-commercial); provenance and licence entries for every dataset and for the model
-- [ ] The model sits behind a core interface with a Core ML backend in `core/platform/macos`. It runs on its own thread with a fixed, reported delay, never in the audio callback
+- [ ] The model runs on V2-29 (ML core), sharing the frequency-domain mask path with the V2-9 ML upmix mask; a Core ML backend in `core/platform/macos` only if V2-29's owner decision allows one. It runs on its own thread with a fixed, reported delay, never in the audio callback
 - [ ] Tests at the eight rates; bench: dialogue clarity by ear on film and TV sources
 
 ### V2-23 Per-band EQ placement and linear-phase multiband (owner, 17 Nov 2026; from the end-state review)
@@ -312,6 +313,16 @@ The E8 drift meter (`e8.drift-meter`) only measures and shows each output device
 - [ ] Tests at the eight rates; E22 checks a long run on two DACs against what is heard on the sub path
 
 Do not start before the owner says so. E37 (v1) covers drift handling for satellite DACs; this row is for what E37 leaves out.
+
+### V2-29 ML core (owner, 5 Dec 2026)
+
+A small in-house C++ inference engine in `core/`, shared by every learned feature.
+
+- [ ] Fixed weights and deterministic output, so results can be tested bit for bit; no Apple framework; no third-party runtime unless the owner approves one (`AGENTS.md` section 7)
+- [ ] First users: the ML upmix mask (V2-9) and dialogue separation (V2-22), which share the frequency-domain mask path; third, offline checks of measurement captures for noise, door slams, a moved microphone, clipping and wrong channels
+- [ ] Possible later: advisory noise-type detection for Quiet Zone, never inside the live ANC loop; content awareness
+- [ ] Not for correction or filter design maths, or for photo-based HRTFs
+- [ ] Each user needs training data we are licensed to use and, where relevant, its own patent search, recorded in `docs/PROVENANCE.md` and `THIRD_PARTY_NOTICES.md`
 
 ## v3: other platforms (owner, 17 Nov 2026)
 
