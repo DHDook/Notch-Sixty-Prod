@@ -42,7 +42,7 @@ The other epics (V2-9 to V2-11, V2-13 and V2-15 to V2-25) are features left out 
 | V2-6 | Licensed immersive decoding | Large | E14, V2-9 | Yes: licence and product decision |
 | V2-7 | Built-in headphone and speaker data | Medium | E13 | Yes: licence |
 | V2-8 | Personal HRTF and hearing profile | Medium | E13, V2-4 | Yes if a partner or licence is used |
-| V2-9 | Upmixer modes and tuning | Small to medium | E14 | No |
+| V2-9 | Upmixer modes and tuning | Small to medium | E14 | Only for the ML mask mode: its patent search and training-data licence |
 | V2-10 | Quiet Zone on any output count | Large | E26, E19 | Yes: written MIMO authorisation |
 | V2-11 | Headphone listening dose | Small | E13 | No |
 | V2-12 | Parked: see "Conditional and undecided items" (owner, 17 Nov 2026) | | | |
@@ -191,6 +191,7 @@ v1 (E14) ships one upmix with a single strength control.
 - [ ] Per-layout presets
 - [ ] Tuning controls: centre width, surround level, height level, decorrelation
 - [ ] Stereo upmix before the Virtual Speakers renderer on headphones (E14 Q5: v1 upmixes speakers only; owner, 25 Nov 2026)
+- [ ] Explore an ML time-frequency mask upmix mode beside E14's correlation mask (owner, 5 Dec 2026). It needs its own patent search first (Sony, Dolby and others hold mask-based separation and upmix patents), and it trains only on data we are licensed to use: MUSDB18 is research-only and not allowed. Provenance and licence entries for every dataset and the model. It may share the model interface and runtime with V2-22
 
 ### V2-10 Quiet Zone on any output count
 
