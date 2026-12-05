@@ -617,8 +617,7 @@ receives the result through the normal snapshot path.
 
 ### E31 Signal path and history (owner, 11 Nov 2026)
 
-New epic from the roadmap review. No epic file yet: epic-planner writes `docs/epics/E31.md` when
-`/next` reaches it. Flag `e31.signal-path`, graduated by the last slice. Runs after E30. The
+New epic from the roadmap review. Plan: `docs/epics/E31.md` (S1–S7, plan PR `e31/plan`, 5 Dec 2026). Flag `e31.signal-path`, graduated by the last slice. Runs after E30. The
 signal-path view reads what the engine already reports through the snapshot and telemetry paths;
 it adds no work to the audio callback.
 
