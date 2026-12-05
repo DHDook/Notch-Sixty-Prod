@@ -164,6 +164,16 @@ n60_status n60_host_process(n60_host *host, n60_graph *graph, const n60_host_blo
  * host's rate. The backend measures the time; the core reads no clock. */
 void n60_host_account_deadline(n60_host *host, uint32_t frames, uint64_t elapsedNs) N60_HOST_EFFECTS;
 
+/* E23 K2 leftovers (E20 G9): the floating-point scope of a platform callback body. n60_host_fp_enter sets subnormal
+ * flush-to-zero on the calling thread (AArch64 FPCR.FZ; x86 MXCSR FTZ and DAZ; no-op elsewhere) and returns the
+ * caller's control word; n60_host_fp_leave(saved) puts it back. A backend brackets its whole callback with the pair,
+ * so the C code it runs outside n60_graph_process (speaker bus, driver processing, resampling) sees the same flush
+ * mode as the graph. The one implementation is core/src/platform/fpenv.hpp; backends never write the register.
+ * Allocation: none. Synchronisation: none (per-thread register). Latency: two register moves. Rate and channel
+ * assumptions: none. Reset: leave restores the saved word; nothing persists. No -ffast-math: NaN and Inf unchanged. */
+uint64_t n60_host_fp_enter(void) N60_HOST_EFFECTS;
+void n60_host_fp_leave(uint64_t saved) N60_HOST_EFFECTS;
+
 /* Any thread. */
 void n60_host_read_stats(const n60_host *host, n60_host_stats *out);
 

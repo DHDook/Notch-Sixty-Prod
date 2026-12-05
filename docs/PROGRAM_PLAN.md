@@ -75,12 +75,13 @@ platforms; E6 (the unified graph) is the critical path, because eleven later epi
 | E35 | 3D sound from two speakers (owner, 17 Nov 2026) | 4 | E13, E29, E4 S26b (head position), E12 S26 (blind compare) (bench parts: E22) | Claude Code (Mac) | Crosstalk cancellation designed from the speaker angle or from the listener's in-ear measurement, surround from two speakers for 5.1 and 7.1 sources, and camera head follow, reachable from its own page |
 | E36 | Optional virtual audio driver add-on (owner, 21 Nov 2026; was V2-1; does not gate v1) | 4 (optional) | E25 S8a, E31, E12 S23; E18 website for the download | Claude Code (Mac) + driver repository + bench | The app reads its own virtual device as a second input path beside the tap, switches cleanly, reports its delay to macOS, and the device goes away when the app stops; tap stays the default |
 | E37 | Multi-DAC clock sync (owner, 30 Nov 2026) | 4 | E8, E24 S5b2 (bench parts: E22) | Claude Code (Mac) | Every satellite DAC is sample-locked by our own measured resampler or passed through bit-exact on a shared clock; the master is chosen by what each device carries; the fixed offset between devices is measured and compensated; health and routing guidance are on the routing editor |
+| E38 | v1 follow-ups (owner, 4 Dec 2026) | 4 | the closed epic each item follows; I1: E11, E24 (bench parts: E22) | Claude Code (Mac) | Every admitted one-off item is reachable from the shipped UI with its `e38.*` flag graduated; I1: a moving-mic power average saved as a magnitude-only measurement and usable as the room-correction and target source |
 | E23 | Legacy engine removal | 4 | E6 (incl. S12a–S12h), E4 S11, E7–E17 | Claude Code (Mac) | `N60RenderKernel`, the old N-channel path and the `e6.*` flags are gone; full suite green |
 | E22 | Hardware validation | 4 | all software epics | Bench | Every deferred bench check and owner acceptance check (including those that no longer gate a flag graduation) passes on `main` at every rate |
 | FC | Flag cleanup (owner, 11 Nov 2026) | 4 | E22 | Claude Code (Mac) | Every graduated flag and its dead branch removed in small per-epic PRs; nightly flags-off CI ran while flags existed |
 | E18 | Launch readiness | 4 | all | Owner + Claude Code | Signed, reviewed, accessible, competitive ABX done, App Store live |
 
-## Execution order (owner, 31 Oct 2026; E24 and E25 added 1 Nov 2026; E26 added 4 Nov 2026; E27 added 7 Nov 2026; E28 added 7 Nov 2026; E32 added 15 Nov 2026)
+## Execution order (owner, 31 Oct 2026; E24 and E25 added 1 Nov 2026; E26 added 4 Nov 2026; E27 added 7 Nov 2026; E28 added 7 Nov 2026; E32 added 15 Nov 2026; E38 added 4 Dec 2026)
 
 `/next` works down this list: the first epic with open slices whose dependencies are met. Within
 an epic, slices go in their written order. Competitive features come first (what buyers and
@@ -120,6 +121,7 @@ reviewers compare with Dirac and REW), then engine depth, then breadth.
     - E34 S2–S7 run after the page slices above (E12 S12–S25, E13 S9–S12) and E33 S11, in written order, before item 14 (owner, 17 Nov 2026; `docs/epics/E34.md`)
     - then E36 Optional virtual audio driver add-on, S1–S7 in written order (X1–X3 in the driver repository alongside), after E31 and before item 12 (owner, 21 Nov 2026; optional, never blocks item 14; `docs/epics/E36.md`)
     - then E37 Multi-DAC clock sync, S1–S6 in written order, after E36 and before item 12 (owner approved the epic 30 Nov 2026; this position is proposed, the owner may move it; `docs/epics/E37.md`)
+    - then E38 v1 follow-ups, item I1 (S1–S3) in written order, after E37 and before item 12; items admitted later run here too, ahead of the rest of item 12, and always before item 14 (owner created the epic and confirmed this position 4 Dec 2026, `docs/epics/E38.md` Q1)
 12. E23 Legacy engine removal
 13. E29 Shared room position model (owner, 9 Nov 2026: unparked, in v1; plan `docs/epics/E29.md`; flag `e29.room-model`, graduated in S9, removed in FC)
     - then E35 3D sound from two speakers, S1–S4 in written order, after E29 and E13 S12, before item 14 (owner approved the epic 17 Nov 2026; this position is proposed, the owner may move it; S1's code waits for the patent attorney's review, E35 G1 and G4; `docs/epics/E35.md`)
@@ -740,6 +742,17 @@ are V2-26.
 - [x] S5 `e37/routing-guidance-and-health`: fix offered by the E8 S16 clock warning; live drift, lock and crossover phase error; drift alarm
 - [ ] S6 `e37/ship`: end-to-end test at the eight rates; `e37.clock-sync` graduated
 
+### E38 v1 follow-ups (owner, 4 Dec 2026)
+
+Plan: `docs/epics/E38.md`. A standing v1 epic for small one-off features found after their natural epic has closed.
+An item is admitted by the owner (recorded in the epic Log), takes at most three slices, has its own `e38.<item>` flag
+graduated in its last slice, and is added to this section by its first slice PR. Admissions close when E22 starts.
+
+- [ ] I1 moving-mic spatial averaging (admitted 4 Dec 2026; flag `e38.moving-mic-average`)
+  - [ ] S1 `e38/moving-mic-core` (needs-owner: engine core, generator, ABI): band-limited periodic pink generator type, `n60_measure_movavg_*` frame power accumulator, period per rate, Pink, Periodic pink and White on the Signal generator card capped at 20 kHz (E38 G1, Q8), a measured-magnitude override in the multi-seat correction design (correct ABI 9, Q2), reference-lab case at the eight rates
+  - [ ] S2 `e38/moving-mic-capture` (needs-owner): magnitude-only record fields, capture controller on the level session, or on active-crossover layouts the running graph with correction bypassed (3 s fade-in, countdown, cancel), sheet with live view, entries on the Room Correction card and library page behind the flag
+  - [ ] S3 `e38/moving-mic-source-and-ship`: moving-mic pair as the room-correction magnitude source above the sub crossover (minimum-phase, or mixed-phase with excess phase from at least three sweep positions where they agree, Q2; sweep positions and their joint-bass designs kept below) and intelligent target input, end-to-end test, E22 bench item, `e38.moving-mic-average` graduated
+
 ### E23 Legacy engine removal
 
 Owner decision, 20 Oct 2026: the kernel stays behind `e6.legacy-kernel` until late in the roadmap,
@@ -769,10 +782,11 @@ unified graph only.
 - [x] S7c `e23/overload-ui` (low-risk, UI): Dashboard overload attention item, Transport "Processing load" card with Restore all, History step-down event, analysis pause; flag `e23.overload-step-down` stays off until S9 (PR pending)
 - [x] S8 `e23/exclusive-mode-players` (failure and rate review, owner approved 15 Nov 2026); investigation first: find out what the listener hears when another app takes exclusive (hog) control of the selected DAC or changes its rate, then make it a named state with a clear message, never silence without a reason or unprocessed audio to a protected system (E23 G13). E22 bench: one exclusive-mode player on a real DAC (built, PR pending; G73 decided, option B: crossover-fed DAC muted while held; G74, G76, G77, G86-G92 open)
 - [ ] S9 `e23/dead-code-cleanup` (codebase audit, owner approved 15 Nov 2026); needs-owner (ANC and MIMO files): delete the Swift files and types the app never reaches (early Quiet Zone and PR98 types, the old Swift MIMO designer and FIR compiler, unused acceptance evaluators), remove or decide core functions with no app caller, split and rename `CoreAudioError.swift`, make the two skipped SOFA tests run or delete them (G14). List in `docs/epics/E23.md`. Part 1 (Swift files and types, SOFA tests, loaders) merged (#860). Part 2 (`e23/dead-code-cleanup-2`): core functions, `CoreAudioError.swift` split, G93-G95, G101, G103 done; Part 2 merged (#863). Part 3 (`e23/dead-code-cleanup-3`): listening symmetry retired and speaker crossfeed given a Speakers-page control (owner, G104), whole-chain Delta audition removed (graph ABI v55), G105, G106 and G109 done; G111-G113 remain with S9.
-- [ ] Remove the kernel headphone-delay clamp (4,095 frames) with the kernel (E7 G1); K2
+- [x] Remove the kernel headphone-delay clamp (4,095 frames) with the kernel (E7 G1); K2 (the clamp went with the kernel in K2; the graph's ear DELAY stages carry 20 ms at every rate: stereo test in K2b part 1, binaural `RateCapacityTests.testTwentyMillisecondEarDelayOnTheBinauralGraphAtEveryRate` in `e23/k2-leftovers`) [not ticked: the task names no shipped-UI wiring; wiring slice: none named]
 - [x] Delete the legacy bridge MIMO path (`N60MIMOTreatment*.h`, `stagedRoomTreatment`), frozen since E19 S6 (E19 G25); K3 (bridge path and staging deleted in K3 part 2b; transition runtime deleted in part 2c)
 - [x] Delete `N60RenderKernel`, the old N-channel path and the `e6.legacy-kernel` flag: flag in K1, stereo kernel in K2 (closes E23 G8), N-channel path in K3
-- [ ] With the kernel: delete the bridge per-frame output loop (E20 G8), the hand-set flush-to-zero in `N60OutputIOProc` (E20 G9), and the trusted legacy `nonblocking` declarations (E20 G44); K2
+- [x] With the kernel: delete the bridge per-frame output loop (E20 G8), the hand-set flush-to-zero in `N60OutputIOProc` (E20 G9), and the trusted legacy `nonblocking` declarations (E20 G44); K2 (`e23/k2-leftovers`: the output loop is tiled whole-buffer since K2b part 1; the hand-set flush-to-zero is replaced by the core scope `n60_host_fp_enter`/`n60_host_fp_leave`, tested by `ci/harness_e23_bridge_fpenv.c` at the eight rates; no legacy declaration is trusted, both IOProcs build with -Werror=function-effects) [not ticked: the task names no shipped-UI wiring; wiring slice: none named]
+- [ ] (E23 G110) Declare the E37 satellite realtime entries `n60_satellite_push`/`n60_satellite_render` nonblocking in `n60/clock.h` (verified in the core build) and drop their trust wrappers in the stereo bridge; S9
 - [x] Update `docs/DSP_KERNEL.md`, `docs/ARCHITECTURE.md` and the `AGENTS.md` mention, in coordination with E21; K3 part 2a
 - [x] Enforce the publish-then-commit order for the configuration setters (E23 G23; `PublishReceipt`, `e23/g23-publish-receipt`)
 

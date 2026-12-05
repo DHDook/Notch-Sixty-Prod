@@ -567,7 +567,7 @@ int n60_graph_denoiser_export(n60_graph *g, n60_denoiser_state *out) {
     return 1;
 }
 
-void n60_graph_invalidate_history(n60_graph *g) {
+void n60_graph_invalidate_history(n60_graph *g) N60_RT_NONBLOCKING {
     if (g == nullptr) return;
     g->current->historyEpoch++;
     if (g->incoming != nullptr) g->incoming->historyEpoch++;
