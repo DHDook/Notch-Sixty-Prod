@@ -54,6 +54,9 @@ struct DashboardInputs: Equatable {
     /// E23 S7c (E12 G69): what the overload step-down paused and why (`OverloadStepDownStatus.notice`); nil when nothing is.
     var overloadNotice: String?
 
+    /// E37 G28: a satellite DAC resamples by 200 ppm or more (`AudioIOEngine.clockDriftAlarm`); nil otherwise.
+    var clockDriftAlarm: String?
+
     var path: DashboardPath = .stereoSpeakers
     /// Speaker count and way count when speaker routing is on; nil otherwise.
     var routing: DashboardRouting?
@@ -122,6 +125,8 @@ enum DashboardAttentionKind: String, Equatable {
     case routingUnconfirmed, waysMutedOrSoloed
     /// E23 S7c (E12 G69): the engine missed its deadline and optional stages were paused (or a treatment was stopped).
     case processingOverload
+    /// E37 G28: a satellite DAC's clock differs from the master by an implausible amount (wrong nominal rate).
+    case implausibleClockDrift
 }
 
 struct DashboardAttentionItem: Identifiable, Equatable {
@@ -204,6 +209,11 @@ enum DashboardModel {
         if let notice = i.overloadNotice, !notice.isEmpty {
             items.append(.init(
                 kind: .processingOverload, text: notice, buttonTitle: "See Transport",
+                destination: .init(.meters, metersPage: .transport), isWarning: true))
+        }
+        if let alarm = i.clockDriftAlarm, !alarm.isEmpty {
+            items.append(.init(
+                kind: .implausibleClockDrift, text: alarm, buttonTitle: "See Transport",
                 destination: .init(.meters, metersPage: .transport), isWarning: true))
         }
         if i.unconfirmedWays > 0 {

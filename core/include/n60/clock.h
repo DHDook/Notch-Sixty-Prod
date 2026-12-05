@@ -173,8 +173,10 @@ typedef struct n60_clock_resampler_status {
     uint32_t reserved;
     uint64_t pushedFrames;        /* lane frames accepted */
     uint64_t producedFrames;      /* output frames produced from real input */
-    uint64_t overruns;            /* push calls that dropped frames because the ring was full */
-    uint64_t droppedFrames;
+    uint64_t overruns;            /* push calls that dropped frames because the ring was full, counted from the first pull
+                                     after create, reset or a satellite relock (earlier drops are start-up fill, not
+                                     overruns; E37 G30) */
+    uint64_t droppedFrames;       /* lane frames those counted push calls dropped */
     uint64_t underruns;           /* pull calls that ran out of input after priming */
     uint64_t starvedFrames;
     uint64_t reserved2[4];        /* zero; later versions append fields here without changing the size */
@@ -278,7 +280,8 @@ uint32_t n60_satellite_push(n60_satellite *s, const float *interleaved, uint32_t
  * frames made from real input. */
 uint32_t n60_satellite_render(n60_satellite *s, float *interleaved, uint32_t frames, double satelliteHostSeconds);
 /* Any thread: asks the satellite thread to restart at its next callback: silent output, a fresh measurement, then a fade-in
- * when it locks (after the device was stopped, replugged, slept or changed rate; nothing was playing, so no fade-out). Never touches the master side. */
+ * when it locks (after the device was stopped, replugged, slept or changed rate; nothing was playing, so no fade-out). Never touches the master side.
+ * Ring drops before the satellite's next render are start-up fill again and are not counted as overruns (E37 G30). */
 void n60_satellite_relock(n60_satellite *s);
 /* Any thread: the satellite thread mutes behind a fade while set (a user stop of that device). */
 void n60_satellite_set_muted(n60_satellite *s, uint32_t muted);
