@@ -80,6 +80,7 @@ struct ProductionSpeakersView: View {
                     verificationCard
                 }
                 ProductionProgramSourceCard(engine: engine, profiles: profiles)
+                SpeakerCrossfeedCard(engine: engine)
                 errorLabel
             }
         }
@@ -115,6 +116,7 @@ struct ProductionSpeakersView: View {
                 ProductionProfileSubwooferCard(engine: engine, profiles: profiles)
                 ProductionProgramSourceCard(engine: engine, profiles: profiles)
                 playbackSystemCard
+                SpeakerCrossfeedCard(engine: engine)
                 SystemCapabilityNoteCard(
                     title: "Saved with this profile", features: SystemCapabilityText.profileFeatures,
                     profiles: profiles, deviceChannelCount: Int(engine.selectedOutputDevice?.outputChannelCount ?? 0),

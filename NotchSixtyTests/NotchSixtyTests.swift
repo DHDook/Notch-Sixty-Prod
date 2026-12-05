@@ -385,74 +385,30 @@ final class NotchSixtyTests: XCTestCase {
         }
     }
 
-    func testSymmetryBalanceGraphUsesSeparateConstantPowerStage() throws {
-        let playback = PlaybackControlConfiguration(
-            balance: 0,
-            symmetryBalanceEnabled: true,
-            symmetryBalancePosition: -1
-        )
+    /// E23 S9 (G104, owner ruling 4 Dec 2026): listening symmetry is retired. A System profile saved before that still
+    /// carries the two symmetry keys; it decodes, the old keys are ignored for behaviour and equality, they pass through a
+    /// re-save (so old backups keep their integrity hash), and every other playback value survives.
+    func testOldPlaybackStateWithSymmetryKeysStillDecodes() throws {
+        let json = """
+        {"balance": 0.25, "symmetryBalanceEnabled": true, "symmetryBalancePosition": -0.6,
+         "speakerCrossfeedEnabled": true, "speakerCrossfeedAmount": 0.3,
+         "crosstalkCancellationEnabled": false, "crosstalkCancellationAmount": 0.5,
+         "crosstalkHeadShadowFrequencyHz": 700, "interChannelDelayMs": 0.5}
+        """
+        let state = try JSONDecoder().decode(PlaybackSystemControlState.self, from: Data(json.utf8))
+        XCTAssertEqual(state.balance, 0.25)
+        XCTAssertTrue(state.speakerCrossfeedEnabled)
+        XCTAssertEqual(state.speakerCrossfeedAmount, 0.3)
+        XCTAssertEqual(state.interChannelDelayMs, 0.5)
+        let encoded = try XCTUnwrap(String(data: try JSONEncoder().encode(state), encoding: .utf8))
+        XCTAssertTrue(encoded.contains("symmetryBalanceEnabled"), "a re-saved profile passes the retired keys through")
+        let applied = state.applying(to: PlaybackControlConfiguration())
+        XCTAssertEqual(applied.speakerCrossfeedAmount, 0.3)
         let graph = try StereoEQConfiguration().makeGraphSnapshot(
-            sampleRate: 48_000,
-            gainConfiguration: DSPGainConfiguration(),
-            bassManagementConfiguration: BassManagementConfiguration(),
-            playbackConfiguration: playback
-        )
-        XCTAssertTrue(graph.symmetryBalance.enabled)
-        XCTAssertEqual(graph.symmetryBalance.position, -1, accuracy: 0.000_001)
-        XCTAssertEqual(graph.symmetryBalance.leftGainLinear, Float(2).squareRoot(), accuracy: 0.000_01)
-        XCTAssertEqual(graph.symmetryBalance.rightGainLinear, 0, accuracy: 0.000_01)
-        XCTAssertEqual(graph.balanceGainLeftLinear, 1)
-        XCTAssertEqual(graph.balanceGainRightLinear, 1)
-    }
-
-    func testSymmetryBalanceCenterIsUnityAndDisabledPathIsTransparent() throws {
-        for enabled in [false, true] {
-            let playback = PlaybackControlConfiguration(
-                symmetryBalanceEnabled: enabled,
-                symmetryBalancePosition: 0
-            )
-            let graph = try StereoEQConfiguration().makeGraphSnapshot(
-                sampleRate: 384_000,
-                gainConfiguration: DSPGainConfiguration(),
-                bassManagementConfiguration: BassManagementConfiguration(),
-                playbackConfiguration: playback
-            )
-            XCTAssertEqual(graph.symmetryBalance.leftGainLinear, 1, accuracy: 0.000_01)
-            XCTAssertEqual(graph.symmetryBalance.rightGainLinear, 1, accuracy: 0.000_01)
-        }
-    }
-
-    func testSymmetryBalanceRealtimeExtremePreservesConstantPower() throws {
-        guard let kernel = GraphStereoRig.create() else {
-            XCTFail("Unable to allocate render kernel")
-            return
-        }
-        defer { kernel.destroy() }
-
-        var graph = N60DSPGraphSnapshotMakeUnity(96_000)
-        XCTAssertTrue(N60DSPGraphSnapshotSetSymmetryBalance(&graph, -1, true))
-        XCTAssertTrue(kernel.publish(graph))
-
-        var left: Float = 0
-        var right: Float = 0
-        kernel.processFrame(0.25, 0.25, &left, &right)
-        XCTAssertEqual(left, 0.25 * Float(2).squareRoot(), accuracy: 0.000_01)
-        XCTAssertEqual(right, 0, accuracy: 0.000_01)
-    }
-
-    func testSymmetryBalanceRejectsInvalidPosition() throws {
-        let invalid = PlaybackControlConfiguration(
-            symmetryBalanceEnabled: true,
-            symmetryBalancePosition: 1.1
-        )
-        XCTAssertThrowsError(try StereoEQConfiguration().makeGraphSnapshot(
-            sampleRate: 48_000,
-            gainConfiguration: DSPGainConfiguration(),
-            bassManagementConfiguration: BassManagementConfiguration(),
-            playbackConfiguration: invalid
-        )) { error in
-            XCTAssertEqual(error as? PlaybackControlConfigurationError, .invalidSymmetryBalance(1.1))
-        }
+            sampleRate: 48_000, gainConfiguration: DSPGainConfiguration(),
+            bassManagementConfiguration: BassManagementConfiguration(), playbackConfiguration: applied)
+        XCTAssertTrue(graph.speakerCrossfeed.enabled)
+        XCTAssertEqual(graph.speakerCrossfeed.amount, 0.3, accuracy: 1e-6)
     }
 
     func testBootstrapTestBundleRuns() {
@@ -1123,12 +1079,6 @@ final class NotchSixtyTests: XCTestCase {
         kernel.processFrame(0.3, -0.2, &left, &right)
         XCTAssertEqual(left, 0.3, accuracy: 0.000_001)
         XCTAssertEqual(right, -0.2, accuracy: 0.000_001)
-
-        graph.auditionMode = N60AuditionModeDelta
-        XCTAssertTrue(kernel.publish(graph))
-        kernel.processFrame(0.3, -0.2, &left, &right)
-        XCTAssertEqual(left, 0.0, accuracy: 0.000_001)
-        XCTAssertEqual(right, 0.0, accuracy: 0.000_001)
     }
 
     func testMidSideMinimumPhaseRoutesMidAndSideIndependently() throws {
@@ -2103,13 +2053,13 @@ extension NotchSixtyTests {
 
         var playback = PlaybackControlConfiguration()
         playback.globalBypassed = true
-        playback.auditionMode = .delta
+        playback.auditionMode = .reference
         var systemPlayback = PlaybackSystemControlState(playback)
         systemPlayback.balance = 0.2
         systemPlayback.interChannelDelayMs = 0.75
         let appliedPlayback = systemPlayback.applying(to: playback)
         XCTAssertTrue(appliedPlayback.globalBypassed)
-        XCTAssertEqual(appliedPlayback.auditionMode, .delta)
+        XCTAssertEqual(appliedPlayback.auditionMode, .reference)
         XCTAssertEqual(appliedPlayback.balance, 0.2)
         XCTAssertEqual(appliedPlayback.interChannelDelayMs, 0.75)
 

@@ -521,9 +521,6 @@ add_executable(n60core_resample_test tests/test_resample.cpp)
 target_link_libraries(n60core_resample_test PRIVATE n60core)
 add_test(NAME n60core_resample COMMAND n60core_resample_test)
 
-add_executable(n60core_delta_audition_test tests/test_delta_audition.cpp)
-target_link_libraries(n60core_delta_audition_test PRIVATE n60core)
-add_test(NAME n60core_delta_audition COMMAND n60core_delta_audition_test)
 
 # E6 S12d: multiband compressor stage (ABI v25).
 add_executable(n60core_multiband_test tests/test_multiband.cpp)
@@ -658,6 +655,11 @@ add_test(NAME n60core_roommodel COMMAND n60core_roommodel_test)
 add_executable(n60core_upmix_test tests/test_upmix.cpp)
 target_link_libraries(n60core_upmix_test PRIVATE n60core)
 add_test(NAME n60core_upmix COMMAND n60core_upmix_test)
+
+# E35 S1: crosstalk cancellation design (n60/xtc.h).
+add_executable(n60core_xtc_test tests/test_xtc.cpp)
+target_link_libraries(n60core_xtc_test PRIVATE n60core)
+add_test(NAME n60core_xtc COMMAND n60core_xtc_test)
 
 # E21 S10b: passive ambient field analysis (n60/anc_design.h v2).
 add_executable(n60core_ambient_field_test tests/test_ambient_field.cpp)

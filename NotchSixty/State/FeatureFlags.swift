@@ -36,7 +36,7 @@ extension FeatureFlag {
         .subAwareAnc, .longFIR, .outputProtection, .headphones, .mimoTreatment, .dynamicsExtras, .roomModel,
         .parallelRender, .multirate, .rateAdapt, .coreDesigners,
         .eqPageEnhancements, .dynamicsSound, .designLanguage, .followOutput, .dashboardRemote, .virtualDriver, .benchKit,
-        .blindListening,
+        .blindListening, .speaker3D,
         .setupFlow, .systemPages, .selfQualification, .headphonesPage, .activeAcousticsPage,
         .activeCommissioning, .settingsPage, .automation, .localAPI, .overloadStepDown,
         .filterExport, .autoDither,
@@ -621,11 +621,14 @@ extension FeatureFlag {
         title: "Idle render path",
         epic: "E23"
     )
+}
 
-    /// E31: the signal path view, total added delay, undo on every page and configuration snapshots. S1 adds the model
-    /// (`SignalPathModel`, `BitExactEvaluator`) and the core latency query with no reader of the flag; S2 shows the
-    /// Playback > Signal path page behind it. Swift only; the engine never reads it. Off: no Signal path page, today's
-    /// pages. Stays dark until S7 graduates it; removed in the flag-cleanup phase.
+extension FeatureFlag {
+    /// E31: signal path and history. S1 adds the model (`SignalPathModel`, `BitExactEvaluator`) and the core latency query
+    /// with no reader of the flag; S4 adds undo and redo on the Headphones, Plug-ins and Room Correction pages (Edit menu,
+    /// Cmd-Z and Shift-Cmd-Z); S2 shows the Playback > Signal path page; later slices add lip-sync, protected-page undo and snapshots.
+    /// Swift only; the engine never reads it. Off: no undo on those pages, as before. Dark until S7 graduates it; removed in the
+    /// flag-cleanup phase.
     static let signalPath = FeatureFlag(
         id: "e31.signal-path",
         title: "Signal path and history",
@@ -674,5 +677,16 @@ extension FeatureFlag {
         title: "Output dither",
         epic: "E17",
         graduated: true
+    )
+}
+
+extension FeatureFlag {
+    /// E35: 3D sound from two speakers (crosstalk cancellation). S1 adds only the design core (`n60/xtc.h`); no Swift reads
+    /// the flag yet (S2 builds the stage, S3 the page). Off: the app is as before. Dark until S3 graduates it; removed in the
+    /// flag-cleanup phase.
+    static let speaker3D = FeatureFlag(
+        id: "e35.speaker-3d",
+        title: "3D sound from two speakers",
+        epic: "E35"
     )
 }

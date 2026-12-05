@@ -623,9 +623,9 @@ void refusals() {
     {
         Built d;
         d.begin(rate, 2, 256);
-        d.add(N60_STAGE_SYMMETRY, 40, {1, 1}, 0, 0, 1, 0, N60_STAGE_FLAG_SHED);
+        d.add(N60_STAGE_HEADPHONE, 40, {-1, 0.5f, 45, 0.09f, 700, 0, 0, 0, 0, 0, 0}, 0, 0, 1, 0, N60_STAGE_FLAG_SHED);
         n60_graph *h = nullptr;
-        check(n60_graph_build(d.finish(), &h) == N60_STATUS_BAD_ARGUMENT, "SYMMETRY refuses the build flag", rate);
+        check(n60_graph_build(d.finish(), &h) == N60_STATUS_BAD_ARGUMENT, "HEADPHONE refuses the build flag", rate);
         if (h != nullptr) n60_graph_retire(h);
         Built e;
         e.begin(rate, 2, 256);

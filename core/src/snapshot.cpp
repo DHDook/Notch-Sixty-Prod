@@ -266,7 +266,6 @@ uint32_t rankBase(uint32_t kind) {
         case N60_STAGE_SPEAKER_IR: return 15;
         case N60_STAGE_AMBIENT: return 16;
         case N60_STAGE_CORE_DYNAMICS: return 17;
-        case N60_STAGE_SYMMETRY: return 18;
         case N60_STAGE_CROSSFEED: return 19;
         case N60_STAGE_CROSSTALK: return 20;
         case N60_STAGE_OUTPUT_GAIN: return 21;
@@ -286,13 +285,11 @@ uint32_t rankBase(uint32_t kind) {
 }
 
 // Ranks are scaled by ten so a stage can sit between two older kinds (BINAURAL, 17.5: after
-// CORE_DYNAMICS and before SYMMETRY).
+// CORE_DYNAMICS and before CROSSFEED).
 uint32_t rankOf(uint32_t kind) {
     if (kind == N60_STAGE_BINAURAL) return 175;
     if (kind == N60_STAGE_EXTERNAL) return 125;
     if (kind == N60_STAGE_LANE_DELAY) return 126;       // ABI v28: after EXTERNAL, before BASS_MGMT (130); runs as DELAY
-    if (kind == N60_STAGE_DELTA_CAPTURE) return 15;     // ABI v30: after SANITISE (10), before METER_IN (20)
-    if (kind == N60_STAGE_DELTA_SUBTRACT) return 275;   // ABI v30: after PROTECTION (270), before MUTE (280)
     if (kind == N60_STAGE_GENERATOR) return 35;
     if (kind == N60_STAGE_CLEANUP) return 37;           // ABI v22: after the generator, before the denoiser (rank 40)
     if (kind == N60_STAGE_IMAGE) return 96;             // ABI v23: after the EQ tap, before the de-esser and the compressor
@@ -551,19 +548,6 @@ n60_status validateDesc(const n60_graph_desc &d) {
         total += stateStrideFor(s, d.sampleRate, d.firScheme) * laneCountFor(s, d.outputChannels);
         if (total > kMaxArenaBytes) return N60_STATUS_OUT_OF_MEMORY;
     }
-    // ABI v30: a delta audition is a capture and a subtract on the same pair, in that order, one pair per graph.
-    {
-        uint32_t captures = 0, subtracts = 0, capIdx = 0, subIdx = 0;
-        for (uint32_t i = 0; i < d.stageCount; ++i) {
-            if (d.stages[i].kind == N60_STAGE_DELTA_CAPTURE) { ++captures; capIdx = i; }
-            if (d.stages[i].kind == N60_STAGE_DELTA_SUBTRACT) { ++subtracts; subIdx = i; }
-        }
-        if (captures != subtracts || captures > 1) return N60_STATUS_BAD_ARGUMENT;
-        if (captures == 1 && (d.stages[capIdx].laneA != d.stages[subIdx].laneA || d.stages[capIdx].laneB != d.stages[subIdx].laneB ||
-                              d.stages[capIdx].laneMask != d.stages[subIdx].laneMask || capIdx > subIdx)) {
-            return N60_STATUS_BAD_ARGUMENT;
-        }
-    }
     // Every M/S decode must undo exactly one earlier encode on the same lane pair.
     bool used[N60_GRAPH_MAX_STAGES] = {};
     for (uint32_t i = 0; i < d.stageCount; ++i) {
@@ -779,10 +763,6 @@ n60_status buildSnapshot(const n60_graph_desc &d, uint32_t epoch, SnapHeader **o
             h->parallelEnd = i + 1;  // G27: workers have nothing left to claim after this stage
         }
     }
-    if (!deltaFinalize(h)) {  // ABI v30: the delta ring must hold each lane's latency plus a block
-        freeSnapshot(h);
-        return N60_STATUS_BAD_ARGUMENT;
-    }
     // E23 S7a: every stage is initialised, so each sheddable stage's state at build (its restore point) is final.
     for (uint32_t i = 0; i < d.stageCount; ++i) {
         if (plan[i].shed == 0) continue;
@@ -824,11 +804,6 @@ n60_status validateParam(const SnapHeader *snap, const StageRec &r, uint32_t par
         case N60_STAGE_GAIN:
             return (paramIndex != 0 || value < -10000.0f || value > 10000.0f) ? N60_STATUS_BAD_ARGUMENT : N60_STATUS_OK;  // ABI v19: negative inverts polarity
         case N60_STAGE_DELAY:
-            // A delta audition fixes each lane's alignment ring delay at build time, so a live delay edit would
-            // misalign the subtraction: the change rebuilds the graph instead.
-            for (uint32_t i = 0; i < snap->stageCount; ++i) {
-                if (stages(snap)[i].kind == N60_STAGE_DELTA_CAPTURE) return N60_STATUS_UNSUPPORTED;
-            }
             return (paramIndex != 0 || value < 0.0f || value > static_cast<float>(r.capacity))
                        ? N60_STATUS_BAD_ARGUMENT
                        : N60_STATUS_OK;
@@ -1366,7 +1341,6 @@ UpstreamKind upstreamKindOf(uint32_t kind) {
         // crossover histories, the gate and routing ramps, the generator and external processor, the image, loudness,
         // de-ess and multiband detectors), so a lazily carried FIR behind one warms in full. test_conv_rebuild covers
         // every kind below at the eight standard rates. Any new stateful kind must be added here deliberately.
-        case N60_STAGE_SYMMETRY:
         case N60_STAGE_CROSSFEED:
         case N60_STAGE_CROSSTALK:
         case N60_STAGE_HEADPHONE:

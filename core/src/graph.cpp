@@ -279,7 +279,6 @@ uint64_t carrySmallState(n60::SnapHeader *from, n60::SnapHeader *to) {
     bytes += n60::multibandCarry(from, to);
     bytes += n60::expanderCarry(from, to);             // ABI v41: the expander lookahead rings
     bytes += n60::carryInputOvers(from, to);           // ABI v44: input-over totals
-    bytes += n60::deltaCarry(from, to);                // ABI v30: the delta capture ring
     bytes += n60::shedCarry(from, to);                 // ABI v54: shed rings (last: it may reset a stage the others carried)
     return bytes;
 }

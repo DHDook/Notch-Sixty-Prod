@@ -755,10 +755,6 @@ static inline N60UnifiedGraphUnsupportedReason N60UnifiedGraphSnapshotUnsupporte
         if (mask & N60_EQ_CHANNEL_RIGHT) perLane[1] += slots;
     }
     if (perLane[0] > 512u || perLane[1] > 512u) return N60UnifiedGraphUnsupportedEQSection;
-    if (s->symmetryBalance.enabled
-            && !(s->symmetryBalance.position >= -1.0 && s->symmetryBalance.position <= 1.0)) {
-        return N60UnifiedGraphUnsupportedSpatial;
-    }
     if (s->speakerCrossfeed.enabled
             && !(s->speakerCrossfeed.amount >= 0.0f && s->speakerCrossfeed.amount <= 0.5f)) {
         return N60UnifiedGraphUnsupportedSpatial;

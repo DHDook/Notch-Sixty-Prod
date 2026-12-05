@@ -90,7 +90,7 @@ enum BitExactEvaluator {
         // Observers and checks that pass finite in-range audio unchanged.
         case N60_STAGE_SANITISE.rawValue, N60_STAGE_FINAL_SANITISE.rawValue, N60_STAGE_METER_IN.rawValue,
              N60_STAGE_METER_OUT.rawValue, N60_STAGE_FINAL_METER.rawValue, N60_STAGE_ANALYSER_TAP_EQ.rawValue,
-             N60_STAGE_ANALYSER_TAP_DYN.rawValue, N60_STAGE_DELTA_CAPTURE.rawValue, N60_STAGE_PAUSE_GATE.rawValue:
+             N60_STAGE_ANALYSER_TAP_DYN.rawValue, N60_STAGE_PAUSE_GATE.rawValue:
             return true
         case N60_STAGE_GAIN.rawValue, N60_STAGE_OUTPUT_GAIN.rawValue:
             return p.first == 1
