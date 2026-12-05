@@ -549,8 +549,10 @@ final class ContentABComparisonController: ObservableObject {
     }
 }
 
-/// E23 S9 (G104, owner ruling 4 Dec 2026): listening symmetry is retired. Profiles saved before it still carry
-/// `symmetryBalanceEnabled` and `symmetryBalancePosition`; the synthesized decoder ignores those keys.
+/// E23 S9 (G104, owner ruling 4 Dec 2026): listening symmetry is retired. Profiles and backups saved before it
+/// still carry `symmetryBalanceEnabled` and `symmetryBalancePosition`. They are kept only as opaque pass-through
+/// values so a re-encoded old backup hashes the same and passes its integrity check; nothing reads them, new state
+/// never writes them, and equality ignores them.
 struct PlaybackSystemControlState: Codable, Equatable, Sendable {
     var balance: Double
     var speakerCrossfeedEnabled: Bool
@@ -559,6 +561,20 @@ struct PlaybackSystemControlState: Codable, Equatable, Sendable {
     var crosstalkCancellationAmount: Double
     var crosstalkHeadShadowFrequencyHz: Double
     var interChannelDelayMs: Double
+    /// Retired (G104). Pass-through only; never read.
+    private(set) var symmetryBalanceEnabled: Bool?
+    /// Retired (G104). Pass-through only; never read.
+    private(set) var symmetryBalancePosition: Double?
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.balance == rhs.balance
+            && lhs.speakerCrossfeedEnabled == rhs.speakerCrossfeedEnabled
+            && lhs.speakerCrossfeedAmount == rhs.speakerCrossfeedAmount
+            && lhs.crosstalkCancellationEnabled == rhs.crosstalkCancellationEnabled
+            && lhs.crosstalkCancellationAmount == rhs.crosstalkCancellationAmount
+            && lhs.crosstalkHeadShadowFrequencyHz == rhs.crosstalkHeadShadowFrequencyHz
+            && lhs.interChannelDelayMs == rhs.interChannelDelayMs
+    }
 
     init(_ playback: PlaybackControlConfiguration = PlaybackControlConfiguration()) {
         balance = playback.balance
