@@ -69,7 +69,7 @@ platforms; E6 (the unified graph) is the critical path, because eleven later epi
 | E17 | Output integrity and interchange (was Export and dither) | 4 | E8, E10 | Claude Code (Mac) | MiniDSP, APO, WAV, FIR, biquad and CamillaDSP exports; REW, FRD, ZMA and APO import; device format shown; automatic dither |
 | E29 | Shared room position model | 4 | see `docs/epics/E29.md` | Claude Code (Mac) | One room position model feeds correction, treatment and Quiet Zone |
 | E30 | Everyday listening controls | 4 | E15, E17 (dither, for software volume) | Claude Code (Mac) | House curves, quick controls, volume features and per-app rules reachable from the menu bar remote, with their state shown on the Dashboard |
-| E31 | Signal path and history | 4 | E6, E12, E17 (output integrity), E30 | Claude Code (Mac) | One view shows every stage with rate, bit depth, latency, gain and headroom and says when the path is bit-exact; undo, redo and named snapshots with level-matched comparison on every page |
+| E31 | Signal path and history | 4 | E6, E12, E17 (output integrity) | Claude Code (Mac) | One view shows every stage with rate, bit depth, latency, gain and headroom and says when the path is bit-exact; undo, redo and named snapshots with level-matched comparison on every page |
 | E33 | Equalizer, Dynamics and Meters enhancements (owner, 15 Nov 2026) | 3–4 | E32, E27, E28 (bench parts: E22) | Claude Code (Mac) | The 15 Nov 2026 review's approved features are reachable from the three pages: two-column band editor, subsonic bands, APO import and export, band clipboard, one preamp model; numbered dynamics chain, expander lookahead, 2–5 multiband bands; meter zones, shared hold and resets, loudness history; PLR, spectrogram, bit activity, input overs, dropout counter, balance, per-band correlation, headroom strip and RTA |
 | E34 | Design language and UI consistency (owner, 17 Nov 2026) | 4 | E12 (page slices), E13, E33 for S2–S7; none for S0, S1 (screen checks: E22) | Claude Code (Mac) | One written design language in the macOS 27 Liquid Glass style; every page built from shared values and components; one rule each for states, dialogs, menus, keyboard, accessibility settings and window sizes |
 | E35 | 3D sound from two speakers (owner, 17 Nov 2026) | 4 | E13, E29, E4 S26b (head position), E12 S26 (blind compare) (bench parts: E22) | Claude Code (Mac) | Crosstalk cancellation designed from the speaker angle or from the listener's in-ear measurement, surround from two speakers for 5.1 and 7.1 sources, and camera head follow, reachable from its own page |
@@ -109,7 +109,7 @@ reviewers compare with Dirac and REW), then engine depth, then breadth.
 10. E21 Portable C++ core, remaining items
     - first E33 Equalizer, Dynamics and Meters enhancements, S1–S10, then S12–S15, then S16–S17 (S16 event history first), then S18–S21, then S22–S25 (Plugins page), then S26–S27 (EQ filters and linear-phase lengths), then S11 (the ship slice; S12–S27 added by the owner 16–17 Nov 2026), after E32 and before these E21 items (owner, 15 Nov 2026, `docs/epics/E33.md` decision 1)
     - E34 S0 `e34/macos27-glass`, then S1 `e34/design-language`, run before the next page slice of any epic (owner, 17 Nov 2026, `docs/epics/E34.md` decisions 2, 9 and 10); then S8 `e34/sidebar-groups` after the owner's screen check; S2 waits for both
-11. E14 Upmixer, E15 Device-aware profiles, E17 Output integrity and interchange, E16 Automation and remote, then E30 Everyday listening controls and E31 Signal path and history (owner, 11 Nov 2026; E30 needs E15 and the E17 dither stage; E31 follows E30)
+11. E14 Upmixer, E15 Device-aware profiles, E17 Output integrity and interchange, E16 Automation and remote, then E31 Signal path and history and E30 Everyday listening controls (owner, 11 Nov 2026; E30 needs E15 and the E17 dither stage; E31 runs before E30, owner 5 Dec 2026)
     - then E8 S12–S16 active-speaker commissioning, in written order, before E12 S8 and before item 12 (owner approved the slices 16 Nov 2026; this position is proposed, the owner may move it; `docs/epics/E8.md`)
     - E12 S9, then S12–S14 Dashboard and menu bar, run before E30 in this item so the E30 controls land in the remote (owner approved the slices 16 Nov 2026; this position is proposed, the owner may move it; `docs/epics/E12.md`)
     - E13 S9–S11 Headphones page after E15 in this item, and E13 S12 after E12 S13 (owner approved the slices 17 Nov 2026; this position is proposed, the owner may move it; `docs/epics/E13.md`)
@@ -617,7 +617,7 @@ receives the result through the normal snapshot path.
 
 ### E31 Signal path and history (owner, 11 Nov 2026)
 
-New epic from the roadmap review. Plan: `docs/epics/E31.md` (S1–S7, plan PR `e31/plan`, 5 Dec 2026). Flag `e31.signal-path`, graduated by the last slice. Runs after E30. The
+New epic from the roadmap review. Plan: `docs/epics/E31.md` (S1–S7, plan PR `e31/plan`, 5 Dec 2026). Flag `e31.signal-path`, graduated by the last slice. Runs before E30 (owner, 5 Dec 2026). The
 signal-path view reads what the engine already reports through the snapshot and telemetry paths;
 it adds no work to the audio callback.
 
