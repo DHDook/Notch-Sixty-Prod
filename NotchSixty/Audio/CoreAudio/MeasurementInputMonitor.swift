@@ -30,6 +30,8 @@ final class MeasurementInputMonitor: ObservableObject {
     @Published private(set) var isCalibrated = false
     @Published private(set) var lastError: String?
     @Published private(set) var log = MeasurementLevelLog(calibrated: false, weighting: .a)
+    /// The rate of the input being drained (the microphone's own, or the attached ring's); 0 when stopped.
+    private(set) var sampleRate = 0.0
 
     var weighting = SPLWeighting.a
     var rtaSettings = RTASettings()
@@ -68,6 +70,7 @@ final class MeasurementInputMonitor: ObservableObject {
                 calibrationOffsetDB: calibrationOffset)
             ring = externalRing
             self.pipeline = pipeline
+            self.sampleRate = sampleRate
             log = MeasurementLevelLog(calibrated: isCalibrated, weighting: weighting)
             startedAt = Date()
             startTimer(pipeline: pipeline)
@@ -95,6 +98,15 @@ final class MeasurementInputMonitor: ObservableObject {
                 }
             }
         }
+    }
+
+    /// E38 S2: hands every drained block to `sink` as well (nil removes it), on the worker queue, from the next drain.
+    /// Returns false when nothing is running to drain.
+    @discardableResult
+    func setBlockSink(_ sink: MonitorBlockSink?) -> Bool {
+        guard let pipeline else { return false }
+        queue.async { pipeline.blockSink = sink }
+        return true
     }
 
     func resetReadings() {
@@ -136,6 +148,7 @@ final class MeasurementInputMonitor: ObservableObject {
         }
         self.ring = ring
         self.pipeline = pipeline
+        self.sampleRate = sampleRate
         self.context = context
         self.deviceID = microphone.deviceID
         log = MeasurementLevelLog(calibrated: isCalibrated, weighting: weighting)
@@ -157,11 +170,14 @@ final class MeasurementInputMonitor: ObservableObject {
             AudioDeviceDestroyIOProcID(deviceID, ioProc)
         }
         ioProc = nil
-        queue.sync {}  // let a drain in flight finish before the analysers go
+        // Let a drain in flight finish before the analysers go; the block sink is cleared on the drain queue it lives on.
+        let draining = pipeline
+        queue.sync { draining?.blockSink = nil }
         if let context { N60MeasurementMonitorContextDestroy(context) }
         context = nil
         pipeline = nil
         ring = nil
+        sampleRate = 0
     }
 
     private func startTimer(pipeline: MeasurementMonitorPipeline) {

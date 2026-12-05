@@ -240,7 +240,8 @@ extension ProfileContentAuditionPlayer: SystemAuditionPlaying {
             appliedOverride = override
         } catch {
             // A restore must always clear the slot, even when the republish itself fails.
-            if override == nil { profiles.engine.auditionOverride = nil; appliedOverride = nil }
+            // E38 S2: never the moving-mic take's slot, which only the take itself clears.
+            if override == nil, !profiles.engine.measurementTakeActive { profiles.engine.auditionOverride = nil; appliedOverride = nil }
             throw error
         }
     }
