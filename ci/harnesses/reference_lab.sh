@@ -74,6 +74,17 @@ if selected e13_generic_hrtf_reference; then
     echo "::endgroup::"
 fi
 
+# E38 S1: moving-microphone spatial average (still and moving mic, multiroom) against the seats' power mean at the eight rates.
+if selected e38_movingmic_reference; then
+    echo "::group::e38_movingmic_reference"
+    if python3 -I ci/acoustic_reference_lab/e38_movingmic_reference.py; then
+        passed+=(e38_movingmic_reference)
+    else
+        failed+=(e38_movingmic_reference)
+    fi
+    echo "::endgroup::"
+fi
+
 # E33 S27 (G52): linear-phase EQ lengths (21, 85, 170, 340 ms) against an RBJ model at the eight rates.
 if selected e33_eq_linear_length_reference; then
     echo "::group::e33_eq_linear_length_reference"
