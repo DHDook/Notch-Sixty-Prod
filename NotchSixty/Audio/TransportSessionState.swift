@@ -30,6 +30,9 @@ final class TransportSessionState {
     /// E23 G77: tests run this before the Core Audio build, so a fake device can refuse a build (for example with
     /// '!hog') through `start()` and the recovery attempt. Debug builds only; nil unless a test sets it.
     @ObservationIgnored var buildTransportInterceptorForTesting: ((AudioOutputDevice) throws -> Void)?
+    /// E37 G31: when set, `buildRoutedTransport` makes its session here instead of on the HAL, so a test can run the
+    /// production routed build (and its satellite wiring) on a fake driver. Debug builds only; nil unless a test sets it.
+    @ObservationIgnored var routedSessionFactoryForTesting: ((RoutedSessionRequest) throws -> CoreAudioNChannelTransportSession)?
     #endif
 
     func setSession(_ value: CoreAudioTransportSession?) { session = value }

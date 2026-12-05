@@ -44,6 +44,12 @@ final class EditHistory<State: Equatable> {
     private weak var undoManager: UndoManager?
     private var live: (() -> State)?
     private var apply: ((State) throws -> Void)?
+    /// E31 S4: for a page whose live state changes only after an asynchronous commit (the Plug-ins rack). The undo
+    /// bookkeeping is done at once (an `UndoManager` can only register the redo during the undo); a failed apply clears the history.
+    private var applyAsync: ((State) async throws -> Void)?
+    private var pendingApply: Task<Void, Never>?
+    /// Steps kept. Pages whose state is large (the Plug-ins rack holds plug-in state blobs) lower it.
+    var maxSteps = EditHistory.depth
     private let normalize: (State) -> State
     /// Menu wording derived from the two values, when the name cannot be known when a gesture begins (EQ).
     private let nameFor: ((State, State) -> String)?
@@ -82,8 +88,53 @@ final class EditHistory<State: Equatable> {
         self.undoManager = undoManager
         self.live = live
         self.apply = apply
-        undoManager?.levelsOfUndo = Self.depth
+        self.applyAsync = nil
+        undoManager?.levelsOfUndo = maxSteps
         expected = live()
+    }
+
+    /// As `configure`, with an asynchronous apply (see `applyAsync`).
+    func configure(
+        undoManager: UndoManager?,
+        live: @escaping () -> State,
+        applyAsync: @escaping (State) async throws -> Void
+    ) {
+        if self.undoManager !== undoManager { clear() }
+        self.undoManager = undoManager
+        self.live = live
+        self.apply = nil
+        self.applyAsync = applyAsync
+        undoManager?.levelsOfUndo = maxSteps
+        expected = live()
+    }
+
+    /// Waits for an undo or redo that is still being applied (tests).
+    func settle() async { await pendingApply?.value }
+
+    /// E31 S4: for pages whose edits go straight to the live state without a call to `record`. Called when the
+    /// live value changes: a change this history did not make is recorded as one step, named by `describe`
+    /// (name and coalescing key). Use `reset()` first for a change that is not an edit (profile switch, save).
+    /// `describe` returns nil for a change that is not an edit (another project was loaded): the history is cleared.
+    func observeEdit(describe: (State, State) -> (name: String, key: String?)?) {
+        guard gestureBefore == nil, let live, let expected else { return }
+        let current = live()
+        guard normalize(expected) != normalize(current) else { return }
+        guard let (name, key) = describe(expected, current) else {
+            reset()
+            return
+        }
+        record(before: expected, after: current, name: name, coalesceKey: key)
+    }
+
+    /// Takes the live value as the new baseline and keeps the steps (an undo that no longer matches clears them).
+    func rebase() {
+        if let live { expected = live() }
+    }
+
+    /// Drops every step and takes the live value as the new baseline.
+    func reset() {
+        clear()
+        if let live { expected = live() }
     }
 
     // MARK: Recording
@@ -111,7 +162,7 @@ final class EditHistory<State: Equatable> {
         let entry = Entry(before: before, after: after, name: nameFor?(before, after) ?? name)
         registerUndo(entry)
         undoEntries.append(entry)
-        if undoEntries.count > Self.depth { undoEntries.removeFirst(undoEntries.count - Self.depth) }
+        if undoEntries.count > maxSteps { undoEntries.removeFirst(undoEntries.count - maxSteps) }
         redoEntries.removeAll()
         lastEntry = entry
         lastKey = coalesceKey
@@ -204,7 +255,7 @@ final class EditHistory<State: Equatable> {
     private func restore(_ entry: Entry, toBefore: Bool) {
         lastEntry = nil
         lastKey = nil
-        guard let live, let apply else { return }
+        guard let live, apply != nil || applyAsync != nil else { return }
         let current = live()
         let source = toBefore ? entry.after : entry.before
         guard normalize(current) == normalize(source) else {
@@ -212,14 +263,23 @@ final class EditHistory<State: Equatable> {
             expected = current
             return
         }
-        do {
-            try apply(adjustRestored(toBefore ? entry.before : entry.after, current))
-        } catch {
-            clear()
+        let target = adjustRestored(toBefore ? entry.before : entry.after, current)
+        if let applyAsync {
+            expected = target
+            pendingApply = Task { @MainActor [weak self] in
+                do { try await applyAsync(target) } catch {
+                    self?.clear()
+                    if let live = self?.live { self?.expected = live() }
+                }
+            }
+        } else if let apply {
+            do { try apply(target) } catch {
+                clear()
+                expected = live()
+                return
+            }
             expected = live()
-            return
         }
-        expected = live()
         if toBefore {
             undoEntries.removeAll { $0 === entry }
             redoEntries.append(entry)

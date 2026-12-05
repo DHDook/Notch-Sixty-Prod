@@ -88,6 +88,11 @@ struct n60_clock_resampler {
     std::atomic<uint64_t> readIndex{0};
     std::atomic<uint64_t> produced{0}, starved{0}, underruns{0};
     std::atomic<uint32_t> primedFlag{0}, bypassFlag{0};
+    // E37 G30: set by the first pull after create, reset or a re-arm (satellite relock). Until the consumer runs, the
+    // producer's drops are start-up fill (a satellite that starts after the master), not overruns, so push does not count
+    // them. Pull sets it; the control thread clears it, normally while both sides are stopped (a clear while running only
+    // mis-gates one callback's count).
+    std::atomic<uint32_t> pulledFlag{0};
     double pos = 0.0, mix = 0.0, gain = 0.0;
     int64_t posB = 0;
     bool primed = false, recentrePending = false, bypassPending = false;
@@ -276,6 +281,7 @@ void resetState(n60_clock_resampler *r) {
     r->underruns.store(0, std::memory_order_relaxed);
     r->primedFlag.store(0, std::memory_order_relaxed);
     r->bypassFlag.store(0, std::memory_order_relaxed);
+    r->pulledFlag.store(0, std::memory_order_relaxed);
     r->recentreRequest.store(false, std::memory_order_relaxed);
     r->restartRequest.store(false, std::memory_order_relaxed);
     r->pos = 0.0;
@@ -390,7 +396,7 @@ uint32_t n60_clock_resampler_push(n60_clock_resampler *r, const float *input, ui
         done += n;
     }
     if (acceptedTotal) r->pushed.fetch_add(acceptedTotal, std::memory_order_relaxed);
-    if (droppedTotal) {
+    if (droppedTotal && r->pulledFlag.load(std::memory_order_relaxed) != 0u) {
         r->dropped.fetch_add(droppedTotal, std::memory_order_relaxed);
         r->overruns.fetch_add(1, std::memory_order_relaxed);
     }
@@ -399,6 +405,7 @@ uint32_t n60_clock_resampler_push(n60_clock_resampler *r, const float *input, ui
 
 uint32_t n60_clock_resampler_pull(n60_clock_resampler *r, float *out, uint32_t frames, const n60_clock_control *ctl) {
     if (r == nullptr || out == nullptr || frames == 0) return 0;
+    if (r->pulledFlag.load(std::memory_order_relaxed) == 0u) r->pulledFlag.store(1, std::memory_order_relaxed);
     const uint32_t ch = r->channels;
     double ppm = 0.0;
     bool wantBypass = false, wantMute = false;
@@ -574,6 +581,10 @@ void resamplerSetAnchor(n60_clock_resampler *r, double lanePosition, bool allowF
 }
 
 bool resamplerPrimed(const n60_clock_resampler *r) { return r != nullptr && r->primed; }
+
+void resamplerRearmStartupGate(n60_clock_resampler *r) {
+    if (r != nullptr) r->pulledFlag.store(0, std::memory_order_relaxed);
+}
 
 double resamplerReadPosition(const n60_clock_resampler *r) {
     if (r == nullptr) return 0.0;

@@ -162,6 +162,34 @@ enum ClockHealth {
             deviceName, worst)
     }
 
+    /// E37 G28: the first implausible-drift alarm among the running, locked satellites, from the ratio each one resamples
+    /// at, for the Dashboard attention item and the Transport page. The clock doctor card also raises it from Core Audio's
+    /// clock reading (its drift meter), which catches a device that never locks; this one needs no meter.
+    static func driftAlarm(reports: [SatelliteReport], devices: [AudioOutputDevice]) -> String? {
+        for report in reports where report.state == .running {
+            guard report.followerState == N60_CLOCK_STATE_LOCKED || report.followerState == N60_CLOCK_STATE_BYPASS else { continue }
+            let name = devices.first { $0.uid == report.uid }?.name ?? report.uid
+            if let alarm = driftAlarm(deviceName: name, meterPPM: nil, ratioPPM: report.ratioPpm) { return alarm }
+        }
+        return nil
+    }
+
+    /// E37 G28: the Transport page's clock sync card: how many satellites are locked, and the alarm or the worst ratio.
+    /// nil when the route has no satellite.
+    static func transportSummary(reports: [SatelliteReport], devices: [AudioOutputDevice]) -> (value: String, detail: String)? {
+        guard !reports.isEmpty else { return nil }
+        let locked = reports.filter {
+            $0.state == .running && ($0.followerState == N60_CLOCK_STATE_LOCKED || $0.followerState == N60_CLOCK_STATE_BYPASS)
+        }
+        let value = "\(locked.count) of \(reports.count) locked"
+        if let alarm = driftAlarm(reports: reports, devices: devices) { return (value, alarm) }
+        guard let worst = locked.max(by: { abs($0.ratioPpm) < abs($1.ratioPpm) }) else {
+            return (value, "Satellites are silent until they lock (a few seconds after start).")
+        }
+        let name = devices.first { $0.uid == worst.uid }?.name ?? worst.uid
+        return (value, String(format: "Largest correction %+.1f ppm (%@)", worst.ratioPpm, name))
+    }
+
     /// One line of live drift: Core Audio's raw clock reading and the ratio the resampler follows.
     static func driftLine(meter: ClockDriftRow.State?, report: SatelliteReport) -> String? {
         guard case .running = report.state else { return nil }

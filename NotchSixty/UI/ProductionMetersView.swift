@@ -527,6 +527,19 @@ struct ProductionMetersView: View {
 
             if let overload, overload.enabled { ProductionOverloadCard(coordinator: overload) }
 
+            // E37 G28: the multi-DAC clock sync line, with the implausible-drift alarm when a satellite needs it.
+            if let clock = engine.clockSyncTransportSummary {
+                let alarm = engine.clockDriftAlarm
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: DesignSpacing.m.pt)], spacing: DesignSpacing.m.pt) {
+                    metricCard(title: "Clock Sync", value: clock.value, detail: alarm == nil ? clock.detail : nil)
+                }
+                if let alarm {
+                    Label(alarm, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(StatusLevel.problem.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
             if let error = diagnostics?.lastErrorDescription {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(StatusLevel.attention.color)

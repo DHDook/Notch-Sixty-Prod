@@ -9,6 +9,9 @@ struct ProductionHeadphoneWorkspace: View {
     var calibration: MultichannelCalibrationController?
 
     @State private var draft = HeadphoneDeviceProfileConfiguration()
+    /// E31 S4: undo and redo of the draft (Edit menu), behind `e31.signal-path`. Apply saves; undo steps the draft only.
+    @State private var history = EditHistory<HeadphoneDeviceProfileConfiguration>()
+    @Environment(\.undoManager) private var undoManager
     /// E13 S3: previews draft edits on the running graph without saving them.
     @State private var tuner: HeadphoneLiveTuner?
     @State private var importingSpatialProfile = false
@@ -106,14 +109,23 @@ struct ProductionHeadphoneWorkspace: View {
             }
         }
         .onChange(of: draft) { _, newDraft in
+            if undoEnabled {
+                history.observeEdit { EditStepNaming.describe($0, $1, fallback: "Edit Headphones") }
+            }
             keepAutoHeadroom(newDraft)
             previewLive(newDraft)
+        }
+        .onChange(of: undoManager.map(ObjectIdentifier.init)) { _, _ in
+            if undoEnabled { configureHistory() }
         }
         .onChange(of: selectedResponseID) { _, _ in adoptRecordTarget(); refreshFitPreview() }
         .onChange(of: selectedTargetID) { _, _ in refreshFitPreview() }
         .onChange(of: shaping) { _, _ in refreshFitPreview() }
         .onChange(of: engine.lifecycleState) { _, _ in restoreLivePreview() }
-        .onDisappear { restoreLivePreview() }
+        .onDisappear {
+            restoreLivePreview()
+            history.clear()
+        }
         .sheet(isPresented: Binding(
             get: { brirFlow != nil },
             set: { if !$0 { brirFlow?.cancel(); brirFlow = nil } }
@@ -1481,6 +1493,13 @@ struct ProductionHeadphoneWorkspace: View {
         }
         actionError = nil
         statusMessage = nil
+        if undoEnabled { configureHistory(); history.reset() }
+    }
+
+    private var undoEnabled: Bool { FeatureFlags.isEnabledProcessWide(.signalPath) }
+
+    private func configureHistory() {
+        history.configure(undoManager: undoManager, live: { draft }, apply: { draft = $0 })
     }
 
     private func applyDraft() {
@@ -1504,6 +1523,7 @@ struct ProductionHeadphoneWorkspace: View {
             statusMessage = draft.enabled
                 ? "Headphone Device Profile deployed. Start processing to use \(draft.spatialMode.displayName)."
                 : "Headphone Device Profile saved disabled."
+            if undoEnabled { history.reset() }
         } catch {
             actionError = error.localizedDescription
         }

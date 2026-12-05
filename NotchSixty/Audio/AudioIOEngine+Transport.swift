@@ -199,14 +199,10 @@ extension AudioIOEngine {
         let configuration = try makeRoutedGraphConfiguration(
             routing: routing, routePlan: routePlan, sampleRate: output.nominalSampleRate,
             inputs: currentLiveGraphInputs)
-        let session = try CoreAudioNChannelTransportSession(
-            selectedOutput: output,
-            routePlan: routePlan,
-            renderGraph: renderGraph,
-            outputGain: currentMasterSoftwareGain,
-            audioUnitRack: stagedAudioUnitRack,
-            unifiedGraphConfiguration: configuration
-        )
+        let request = RoutedSessionRequest(
+            output: output, routePlan: routePlan, renderGraph: renderGraph, outputGain: currentMasterSoftwareGain,
+            audioUnitRack: stagedAudioUnitRack, configuration: configuration)
+        let session = try makeRoutedSession(request)
         observeSatelliteChanges(of: session)
         programs.clearAll()
         nChannelTransportSession = session

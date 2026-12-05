@@ -1,9 +1,32 @@
 import Foundation
 
+/// What `buildRoutedTransport` hands the session it creates (E37 G31: also what a test's session factory receives).
+struct RoutedSessionRequest {
+    let output: AudioOutputDevice
+    let routePlan: LiveNChannelOutputRoutePlan
+    let renderGraph: N60LiveNChannelRenderGraph
+    let outputGain: Float
+    let audioUnitRack: AudioUnitLiveRackSwitchboard?
+    let configuration: UnifiedGraphConfiguration
+}
+
 // E37 S3: the engine's read side for the clock doctor and the master choice. Kept out of `AudioIOEngine.swift`.
 extension AudioIOEngine {
     /// One report per satellite device; empty when the route does not use the satellite path.
     func clockDoctorReports() -> [SatelliteReport] { nChannelTransportSession?.satelliteReports() ?? [] }
+
+    /// E37 G28: the implausible-drift alarm for the Dashboard attention item and the Transport page; nil with
+    /// `e37.clock-sync` off, without satellites, or while every locked satellite resamples by less than 200 ppm.
+    var clockDriftAlarm: String? {
+        guard FeatureFlags().isEnabled(.clockSync) else { return nil }
+        return ClockHealth.driftAlarm(reports: clockDoctorReports(), devices: outputDevices)
+    }
+
+    /// E37 G28: the Transport page's clock sync card; nil with the flag off or without satellites.
+    var clockSyncTransportSummary: (value: String, detail: String)? {
+        guard FeatureFlags().isEnabled(.clockSync) else { return nil }
+        return ClockHealth.transportSummary(reports: clockDoctorReports(), devices: outputDevices)
+    }
 
     /// The device that runs the graph's clock: the selected output (a multi-device route requires it to be the reference).
     var clockMasterUID: String? { selectedOutputDevice?.uid }
@@ -54,6 +77,18 @@ extension AudioIOEngine {
     /// calls this right after creating the session; the session forwards it to its already running satellite controller.
     func observeSatelliteChanges(of session: CoreAudioNChannelTransportSession) {
         session.onSatellitesChanged = { [weak self] in MainActor.assumeIsolated { self?.refreshDeviceOffsetCompensation() } }
+    }
+
+    /// The routed start's session: on the HAL, or (debug builds, E37 G31) from a test's factory on a fake driver, so the
+    /// `observeSatelliteChanges` call after it in `buildRoutedTransport` is pinned by a test.
+    func makeRoutedSession(_ request: RoutedSessionRequest) throws -> CoreAudioNChannelTransportSession {
+        #if DEBUG
+        if let factory = transport.routedSessionFactoryForTesting { return try factory(request) }
+        #endif
+        return try CoreAudioNChannelTransportSession(
+            selectedOutput: request.output, routePlan: request.routePlan, renderGraph: request.renderGraph,
+            outputGain: request.outputGain, audioUnitRack: request.audioUnitRack,
+            unifiedGraphConfiguration: request.configuration)
     }
 
     /// Called when satellites come up or go and after a measurement: rebuilds the running graph through the normal live
