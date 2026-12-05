@@ -1340,7 +1340,7 @@ void runAmbient(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames
     ambientFinish(h, r, frames);
 }
 
-constexpr uint32_t kSymChunk = 256;  // chunk of the pair stages' ramp buffers
+constexpr uint32_t kPairChunk = 256;  // chunk of the pair stages' ramp buffers
 
 void runCrossfeed(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) {
     CfShared &s = *reinterpret_cast<CfShared *>(sharedState(h, r));
@@ -1353,9 +1353,9 @@ void runCrossfeed(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fram
     float *b = lanes[r.laneB];
     // E20 S10 part 4 (G14): the blend ramp is filled a chunk at a time and the blend runs four frames per step:
     // a = fma(d, l, c * r), b = fma(d, r, c * l) with d = 1 - c, the same arithmetic in the vector body and the tail.
-    float cv[kSymChunk];
+    float cv[kPairChunk];
     for (uint32_t done = 0; done < frames;) {
-        const uint32_t n = std::min(kSymChunk, frames - done);
+        const uint32_t n = std::min(kPairChunk, frames - done);
         simd::rampFill(cv, s.a.cur, s.a.target, s.a.step, s.a.remaining, n);
         float *pa = a + done, *pb = b + done;
         uint32_t i = 0;

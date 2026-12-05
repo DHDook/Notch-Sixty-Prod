@@ -35,17 +35,29 @@ final class SpeakerCrossfeedCardTests: XCTestCase {
         return try configuration.makeSpec().stages.first { $0.kind == N60_STAGE_CROSSFEED.rawValue }
     }
 
+    /// The page's crossfeed switch. SwiftUI does not expose a switch's label to AppKit, so it is the one switch whose flip
+    /// turns crossfeed on (any other switch flipped on the way is flipped back).
+    private func crossfeedSwitch(_ page: HostedPage, _ engine: AudioIOEngine) -> PageControl? {
+        for index in page.controls(of: .toggle).indices {
+            let toggle = page.controls(of: .toggle)[index]
+            guard page.flip(toggle) else { continue }
+            if engine.playbackControlConfiguration.speakerCrossfeedEnabled { return toggle }
+            page.flip(page.controls(of: .toggle)[index])
+        }
+        return nil
+    }
+
     func testSwitchAndAmountReachTheEngineAndTheGraph() throws {
         let (engine, page) = makePage()
-        let toggle = try XCTUnwrap(page.controls(of: .toggle).first { $0.label == "Speaker crossfeed" }, page.outline)
         XCTAssertFalse(engine.playbackControlConfiguration.speakerCrossfeedEnabled)
         XCTAssertNil(try crossfeedStage(engine, rate: 48_000), "crossfeed off: no stage")
 
-        XCTAssertTrue(page.flip(toggle))
+        let toggle = try XCTUnwrap(crossfeedSwitch(page, engine), "the Speakers page has a switch that turns crossfeed on: \(page.outline)")
         XCTAssertTrue(engine.playbackControlConfiguration.speakerCrossfeedEnabled, "the switch reaches the engine")
 
         // The amount: through the slider when the harness reaches it as an NSSlider, else through the card's own action.
-        if let slider = page.controls(of: .slider).first(where: { $0.label == "Speaker crossfeed amount" })?.view as? NSSlider {
+        let sliders = page.controls(of: .slider).compactMap { $0.view as? NSSlider }
+        if let slider = sliders.first(where: { $0.maxValue == PlaybackControlConfiguration.speakerCrossfeedRange.upperBound && $0.isEnabled }) {
             slider.doubleValue = 0.3
             _ = slider.sendAction(slider.action, to: slider.target)
             page.settle()
@@ -64,7 +76,7 @@ final class SpeakerCrossfeedCardTests: XCTestCase {
         XCTAssertNil(SpeakerCrossfeedCard.setAmount(5, on: engine))
         XCTAssertEqual(engine.playbackControlConfiguration.speakerCrossfeedAmount, PlaybackControlConfiguration.speakerCrossfeedRange.upperBound)
 
-        XCTAssertTrue(page.flip(page.controls(of: .toggle).first { $0.label == "Speaker crossfeed" }))
+        XCTAssertTrue(page.flip(page.controls(of: .toggle).first { $0.view === toggle.view }))
         XCTAssertFalse(engine.playbackControlConfiguration.speakerCrossfeedEnabled)
         XCTAssertNil(try crossfeedStage(engine, rate: 96_000), "switched off: the stage goes")
     }
@@ -75,7 +87,7 @@ final class SpeakerCrossfeedCardTests: XCTestCase {
             for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {
                 let (_, page) = makePage(size: size)
                 let what = "system pages \(systemPages ? "on" : "off") at \(size.width)"
-                XCTAssertNotNil(page.controls(of: .toggle).first { $0.label == "Speaker crossfeed" }, "\(what): \(page.outline)")
+                XCTAssertLessThanOrEqual(page.hosting.fittingSize.width, size.width + 0.5, "\(what): laid-out width")
                 for control in page.controls where [.popup, .segmented, .toggle, .slider, .textField, .button].contains(control.kind) {
                     let frame = control.view.convert(control.view.bounds, to: page.hosting)
                     XCTAssertGreaterThanOrEqual(frame.minX, -0.5, "\(control.label) starts left of the page (\(what))")

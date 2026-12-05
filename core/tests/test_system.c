@@ -619,7 +619,8 @@ static void testProtectionNonFinite(double rate) {
 }
 
 /* ABI v55 (E23 S9): stage kinds 20 (SYMMETRY) and 50, 51 (DELTA_CAPTURE, DELTA_SUBTRACT) are retired. A build that
- * names one is refused with BAD_ARGUMENT and creates no graph, alone or ahead of a valid stage. */
+ * names one is refused with BAD_ARGUMENT and creates no graph, alone or ahead of a valid stage; n60_graph_validate and
+ * n60_graph_prepare refuse it too. */
 static void testRetiredKinds(double rate) {
     const uint32_t retired[3] = {20u, 50u, 51u};
     const float one[1] = {1.0f}, cf[1] = {0.2f};
@@ -631,6 +632,21 @@ static void testRetiredKinds(double rate) {
             const n60_status s = build(rate, 2, st, n, &g);
             CHECK(s == N60_STATUS_BAD_ARGUMENT && g == NULL, "rate %.0f: retired kind %u (count %u) refused (%d)", rate, retired[k], n, s);
             if (g) n60_graph_retire(g);
+            n60_graph_desc d;
+            memset(&d, 0, sizeof d);
+            d.structSize = sizeof d;
+            d.abiVersion = N60_GRAPH_ABI_VERSION;
+            d.sampleRate = rate;
+            d.maxBlockFrames = MAXN;
+            d.inputChannels = d.outputChannels = 2;
+            d.stages = st;
+            d.stageCount = n;
+            const n60_status v = n60_graph_validate(&d);
+            CHECK(v == N60_STATUS_BAD_ARGUMENT, "rate %.0f: validate refuses retired kind %u (count %u) (%d)", rate, retired[k], n, v);
+            n60_graph_prepared *p = NULL;
+            const n60_status ps = n60_graph_prepare(&d, &p);
+            CHECK(ps == N60_STATUS_BAD_ARGUMENT && p == NULL, "rate %.0f: prepare refuses retired kind %u (count %u) (%d)", rate, retired[k], n, ps);
+            if (p) n60_graph_prepared_free(p);
         }
     }
 }
