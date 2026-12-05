@@ -750,7 +750,7 @@ graduated in its last slice, and is added to this section by its first slice PR.
 
 - [ ] I1 moving-mic spatial averaging (admitted 4 Dec 2026; flag `e38.moving-mic-average`)
   - [ ] S1 `e38/moving-mic-core` (needs-owner: engine core, generator, ABI): band-limited periodic pink generator type, `n60_measure_movavg_*` frame power accumulator, period per rate, Pink and Periodic pink on the Signal generator card capped at 20 kHz (E38 G1), reference-lab case at the eight rates
-  - [ ] S2 `e38/moving-mic-capture`: magnitude-only record fields, capture controller on the level session (3 s fade-in, countdown, cancel), sheet with live view, entries on the Room Correction card and library page behind the flag
+  - [ ] S2 `e38/moving-mic-capture` (needs-owner): magnitude-only record fields, capture controller on the level session, or on active-crossover layouts the running graph with correction bypassed (3 s fade-in, countdown, cancel), sheet with live view, entries on the Room Correction card and library page behind the flag
   - [ ] S3 `e38/moving-mic-source-and-ship`: moving-mic pair as the room-correction magnitude source above the sub crossover (minimum-phase there; sweep positions and their joint-bass and mixed-phase designs kept below) and intelligent target input, end-to-end test, E22 bench item, `e38.moving-mic-average` graduated
 
 ### E23 Legacy engine removal
