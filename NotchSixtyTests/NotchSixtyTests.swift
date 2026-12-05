@@ -386,7 +386,8 @@ final class NotchSixtyTests: XCTestCase {
     }
 
     /// E23 S9 (G104, owner ruling 4 Dec 2026): listening symmetry is retired. A System profile saved before that still
-    /// carries the two symmetry keys; it decodes, the old keys are ignored, and every other playback value survives.
+    /// carries the two symmetry keys; it decodes, the old keys are ignored for behaviour and equality, they pass through a
+    /// re-save (so old backups keep their integrity hash), and every other playback value survives.
     func testOldPlaybackStateWithSymmetryKeysStillDecodes() throws {
         let json = """
         {"balance": 0.25, "symmetryBalanceEnabled": true, "symmetryBalancePosition": -0.6,
@@ -400,7 +401,7 @@ final class NotchSixtyTests: XCTestCase {
         XCTAssertEqual(state.speakerCrossfeedAmount, 0.3)
         XCTAssertEqual(state.interChannelDelayMs, 0.5)
         let encoded = try XCTUnwrap(String(data: try JSONEncoder().encode(state), encoding: .utf8))
-        XCTAssertFalse(encoded.contains("symmetry"), "a re-saved profile drops the retired keys")
+        XCTAssertTrue(encoded.contains("symmetryBalanceEnabled"), "a re-saved profile passes the retired keys through")
         let applied = state.applying(to: PlaybackControlConfiguration())
         XCTAssertEqual(applied.speakerCrossfeedAmount, 0.3)
         let graph = try StereoEQConfiguration().makeGraphSnapshot(
