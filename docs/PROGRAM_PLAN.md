@@ -121,7 +121,7 @@ reviewers compare with Dirac and REW), then engine depth, then breadth.
     - E34 S2–S7 run after the page slices above (E12 S12–S25, E13 S9–S12) and E33 S11, in written order, before item 14 (owner, 17 Nov 2026; `docs/epics/E34.md`)
     - then E36 Optional virtual audio driver add-on, S1–S7 in written order (X1–X3 in the driver repository alongside), after E31 and before item 12 (owner, 21 Nov 2026; optional, never blocks item 14; `docs/epics/E36.md`)
     - then E37 Multi-DAC clock sync, S1–S6 in written order, after E36 and before item 12 (owner approved the epic 30 Nov 2026; this position is proposed, the owner may move it; `docs/epics/E37.md`)
-    - then E38 v1 follow-ups, item I1 (S1–S3) in written order, after E37 and before item 12; items admitted later run here too, ahead of the rest of item 12, and always before item 14 (owner created the epic 4 Dec 2026; this position is proposed, the owner may move it, `docs/epics/E38.md` Q1)
+    - then E38 v1 follow-ups, item I1 (S1–S3) in written order, after E37 and before item 12; items admitted later run here too, ahead of the rest of item 12, and always before item 14 (owner created the epic and confirmed this position 4 Dec 2026, `docs/epics/E38.md` Q1)
 12. E23 Legacy engine removal
 13. E29 Shared room position model (owner, 9 Nov 2026: unparked, in v1; plan `docs/epics/E29.md`; flag `e29.room-model`, graduated in S9, removed in FC)
     - then E35 3D sound from two speakers, S1–S4 in written order, after E29 and E13 S12, before item 14 (owner approved the epic 17 Nov 2026; this position is proposed, the owner may move it; S1's code waits for the patent attorney's review, E35 G1 and G4; `docs/epics/E35.md`)
@@ -749,9 +749,9 @@ An item is admitted by the owner (recorded in the epic Log), takes at most three
 graduated in its last slice, and is added to this section by its first slice PR. Admissions close when E22 starts.
 
 - [ ] I1 moving-mic spatial averaging (admitted 4 Dec 2026; flag `e38.moving-mic-average`)
-  - [ ] S1 `e38/moving-mic-core` (needs-owner: engine core, generator, ABI): band-limited periodic pink generator type, `n60_measure_movavg_*` frame power accumulator, period per rate, Pink and Periodic pink on the Signal generator card capped at 20 kHz (E38 G1), reference-lab case at the eight rates
+  - [ ] S1 `e38/moving-mic-core` (needs-owner: engine core, generator, ABI): band-limited periodic pink generator type, `n60_measure_movavg_*` frame power accumulator, period per rate, Pink, Periodic pink and White on the Signal generator card capped at 20 kHz (E38 G1, Q8), a measured-magnitude override in the multi-seat correction design (correct ABI 9, Q2), reference-lab case at the eight rates
   - [ ] S2 `e38/moving-mic-capture` (needs-owner): magnitude-only record fields, capture controller on the level session, or on active-crossover layouts the running graph with correction bypassed (3 s fade-in, countdown, cancel), sheet with live view, entries on the Room Correction card and library page behind the flag
-  - [ ] S3 `e38/moving-mic-source-and-ship`: moving-mic pair as the room-correction magnitude source above the sub crossover (minimum-phase there; sweep positions and their joint-bass and mixed-phase designs kept below) and intelligent target input, end-to-end test, E22 bench item, `e38.moving-mic-average` graduated
+  - [ ] S3 `e38/moving-mic-source-and-ship`: moving-mic pair as the room-correction magnitude source above the sub crossover (minimum-phase, or mixed-phase with excess phase from at least three sweep positions where they agree, Q2; sweep positions and their joint-bass designs kept below) and intelligent target input, end-to-end test, E22 bench item, `e38.moving-mic-average` graduated
 
 ### E23 Legacy engine removal
 
