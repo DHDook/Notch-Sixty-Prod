@@ -375,6 +375,12 @@ static void testRefusals() {
     CHECKF(n60_xtc_design_model(&bad, &g, f.data(), f.size(), nullptr) == N60_XTC_ERR_ARGUMENT, "beta below the floor");
     bad.regularisation = N60_XTC_MIN_REGULARISATION;
     CHECKF(n60_xtc_design_model(&bad, &g, f.data(), f.size(), nullptr) == N60_XTC_OK, "beta at the floor");
+    bad.regularisation = 101.0;
+    CHECKF(n60_xtc_design_model(&bad, &g, f.data(), f.size(), nullptr) == N60_XTC_ERR_ARGUMENT, "beta above the ceiling");
+    bad.regularisation = N60_XTC_MAX_REGULARISATION;
+    CHECKF(n60_xtc_design_model(&bad, &g, f.data(), f.size(), nullptr) == N60_XTC_OK, "beta at the ceiling");
+    bad.regularisation = std::nan("");
+    CHECKF(n60_xtc_design_model(&bad, &g, f.data(), f.size(), nullptr) == N60_XTC_ERR_ARGUMENT, "beta NaN");
     n60_xtc_info shortInfo;
     std::memset(&shortInfo, 0, sizeof shortInfo);
     shortInfo.struct_size = 8;

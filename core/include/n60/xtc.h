@@ -28,7 +28,8 @@
  * sqrt 2 / (2 sqrt beta), and with strength a (C_a = a C + (1 - a) delay I) at most a sqrt 2 / (2 sqrt beta) + 1 - a.
  * n60_xtc_gain_bound_db returns that figure from beta and strength alone. Cutting the filters to tap_count taps can
  * overshoot it slightly when the ideal inverse is longer than the filter (a reflective measured plant), so the design
- * also reports headroom_db, the larger of the bound and the realised gain; that is the figure given to E9. Both are
+ * also reports headroom_db, the larger of the bound and the realised gain on a dense grid, plus a 0.35 dB allowance
+ * (an allowance, not a proof) for the gain between grid points; that is the figure given to E9. Both are
  * steady-state gains per frequency, not bounds on the sample peak of a broadband signal.
  *
  * Two sources for the plant.
