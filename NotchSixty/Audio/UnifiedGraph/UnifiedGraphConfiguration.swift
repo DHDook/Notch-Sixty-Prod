@@ -85,7 +85,6 @@ struct UnifiedGraphStereoStages: Equatable, Sendable {
     var compressor: [Float]?
     var expander: [Float]?
     var ambient: [Float]?
-    var symmetryPosition: Float?
     var crossfeedAmount: Float?
     var crosstalk: [Float]?
     var pauseGate: [Float]?
@@ -195,9 +194,6 @@ struct UnifiedGraphOptimizerFIR: Equatable, Sendable {
 struct UnifiedGraphConfiguration: Equatable, Sendable {
     var sampleRate: Double
     var maxBlockFrames: UInt32 = RateCapacity.fixedRingFrames
-    /// E6 S12e follow-up (G27): delta audition. A CAPTURE stage records each front lane right after the input sanitiser and
-    /// a SUBTRACT stage after the protection leaves processed minus the lane-aligned input, as the kernel does.
-    var deltaAudition = false
     var lanes: [UnifiedGraphLane]
     var inputGain: Float = 1
     /// E11 S7: measurement source stage params (11 floats, or 13 for the cued sweep of ABI v48, from `SignalGeneratorSettings.stageParams`), placed after the
@@ -311,15 +307,6 @@ struct UnifiedGraphConfiguration: Equatable, Sendable {
             }
         }
         add(N60_STAGE_SANITISE, N60_LSTAGE_SANITISE, lane: all)
-        if deltaAudition {
-            // ABI v31 (E6 S12h part 3, G50): the capture covers every program lane as a mask; sub and routed lanes are not
-            // part of the program, so they are outside the delta.
-            // The ring must hold a block plus the longest lane latency (the core refuses a build that does not fit).
-            let ring = min(maxBlockFrames + Self.deltaRingMargin, N60_GRAPH_MAX_DELAY_FRAMES)
-            stages.append(UnifiedGraphStageSpec(
-                kind: N60_STAGE_DELTA_CAPTURE.rawValue, stageId: Self.deltaCaptureStageId, laneA: 0, laneMask: programMask,
-                capacityFrames: ring, params: [1]))
-        }
         // E33 S10 (graph ABI v44): detect and generation, both 0; the host publishes them live (UnifiedGraphHost).
         add(N60_STAGE_METER_IN, N60_LSTAGE_METER_IN, lane: all, params: FeatureFlags.isEnabledProcessWide(.eqPageEnhancements) ? [0, 0] : [])
         add(N60_STAGE_GAIN, N60_LSTAGE_INPUT_GAIN, lane: all, params: [inputGain])
@@ -506,11 +493,6 @@ struct UnifiedGraphConfiguration: Equatable, Sendable {
             // The kernel runs its core dynamics after the room and speaker convolvers.
             add(N60_STAGE_CORE_DYNAMICS, Self.compressorStageId, mask: programMask, params: params)
         }
-        if let position = stereo.symmetryPosition {
-            stages.append(UnifiedGraphStageSpec(
-                kind: N60_STAGE_SYMMETRY.rawValue, stageId: Self.symmetryStageId, laneA: 0, laneB: 1,
-                params: [position]))
-        }
         if let amount = stereo.crossfeedAmount {
             stages.append(UnifiedGraphStageSpec(
                 kind: N60_STAGE_CROSSFEED.rawValue, stageId: Self.crossfeedStageId, laneA: 0, laneB: 1,
@@ -613,11 +595,6 @@ struct UnifiedGraphConfiguration: Equatable, Sendable {
                 add(N60_STAGE_PROTECTION, N60_LSTAGE_PROTECTION, mask: mask, params: params)
             }
         }
-        if deltaAudition {
-            stages.append(UnifiedGraphStageSpec(
-                kind: N60_STAGE_DELTA_SUBTRACT.rawValue, stageId: Self.deltaSubtractStageId, laneA: 0, laneMask: programMask,
-                params: [1]))
-        }
         if mutedLanes != 0 {
             // The MUTE rank is after ANC_INJECT, so a muted lane would also silence anti-noise on it.
             guard ancActuators == nil else { throw UnifiedGraphError.unsupportedConfiguration("monitor mute with ANC actuators") }
@@ -660,7 +637,6 @@ struct UnifiedGraphConfiguration: Equatable, Sendable {
     static let compressorStageId: UInt32 = 600
     static let expanderStageId: UInt32 = 601
     static let ambientStageId: UInt32 = 602
-    static let symmetryStageId: UInt32 = 603
     static let crossfeedStageId: UInt32 = 604
     static let crosstalkStageId: UInt32 = 605
     static let pauseGateStageId: UInt32 = 606
@@ -675,11 +651,7 @@ struct UnifiedGraphConfiguration: Equatable, Sendable {
     static let multibandStageId: UInt32 = 626
     /// E33 S5b: the multiband block with 2 to 5 bands (graph ABI 42).
     static let multibandBandsParamCount = 73
-    static let deltaCaptureStageId: UInt32 = 627
-    static let deltaSubtractStageId: UInt32 = 628
     static let monitorMuteStageId: UInt32 = 629
-    /// Ring frames beyond one block: the largest lane latency the delta audition can align (FIR, protection, delays).
-    static let deltaRingMargin: UInt32 = 131_072
     static let analyserTapEQStageId: UInt32 = 620
     static let analyserTapDynStageId: UInt32 = 621
     /// FIR stages take two consecutive ids (left, right) when the channels differ.

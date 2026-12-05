@@ -86,10 +86,6 @@ extension AudioIOEngine {
         session: CoreAudioNChannelTransportSession, inputs: LiveGraphInputs, routing: SpeakerRoutingConfiguration?
     ) throws -> UnifiedGraphConfiguration {
         let rate = session.outputFormat.sampleRate
-        // The delta refusal comes before the program build so a refused edit costs nothing (G51).
-        if session.routePlan.isRouted, inputs.playback.auditionMode == .delta {
-            throw LiveNChannelTransportError.routingRefused("the delta audition is not available with speaker routing; switch to Processed or Reference.")
-        }
         guard let shape = UnifiedGraphLayoutShape(roles: session.routePlan.programLayout.roles) else {
             throw LiveNChannelTransportError.unifiedGraphRejected(.laneCountMismatch)
         }

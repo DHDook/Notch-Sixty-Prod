@@ -145,7 +145,6 @@ struct FilterExportPlan: Equatable, Sendable {
         case s(N60_STAGE_ROOM_FIR): return ("Room correction FIR", .exported)
         case s(N60_STAGE_ROOM_FIR_TWO_BAND): return ("Room correction FIR (two band)", .exported)
         case s(N60_STAGE_SPEAKER_IR): return ("Speaker impulse response", .exported)
-        case s(N60_STAGE_SYMMETRY): return ("Symmetry", .exported)
         case s(N60_STAGE_OUTPUT_GAIN): return ("Output gain", .exported)
         case s(N60_STAGE_ROUTE): return ("Speaker routing", .exported)
         case s(N60_STAGE_XOVER): return ("Driver crossover", .exported)
@@ -183,7 +182,7 @@ struct FilterExportPlan: Equatable, Sendable {
 
         case s(N60_STAGE_SANITISE), s(N60_STAGE_METER_IN), s(N60_STAGE_METER_OUT), s(N60_STAGE_FINAL_SANITISE),
              s(N60_STAGE_FINAL_METER), s(N60_STAGE_ANALYSER_TAP_EQ), s(N60_STAGE_ANALYSER_TAP_DYN),
-             s(N60_STAGE_DELTA_CAPTURE), s(N60_STAGE_DELTA_SUBTRACT), s(N60_STAGE_MUTE), s(N60_STAGE_ANC_CAPTURE),
+             s(N60_STAGE_MUTE), s(N60_STAGE_ANC_CAPTURE),
              s(N60_STAGE_GENERATOR), s(N60_STAGE_PROBE_FEED), s(N60_STAGE_DITHER):
             return ("Non-audible stage", .ignored)
         default:

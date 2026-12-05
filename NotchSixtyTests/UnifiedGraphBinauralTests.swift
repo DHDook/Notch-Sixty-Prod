@@ -165,7 +165,7 @@ final class UnifiedGraphBinauralTests: XCTestCase {
             let (leftFront, rightFront) = try earLevels(host: host, rate: rate, lanes: 6)
             var next = built
             // A unity GAIN stage in rank order (after SANITISE, METER_IN and any input GAIN) is a topology change.
-            let early: Set<UInt32> = [N60_STAGE_SANITISE.rawValue, N60_STAGE_DELTA_CAPTURE.rawValue,
+            let early: Set<UInt32> = [N60_STAGE_SANITISE.rawValue,
                                       N60_STAGE_METER_IN.rawValue, N60_STAGE_GAIN.rawValue]
             let at = next.stages.firstIndex { !early.contains($0.kind) } ?? next.stages.count
             next.stages.insert(

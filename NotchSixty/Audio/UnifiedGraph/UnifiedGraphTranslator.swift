@@ -150,8 +150,6 @@ enum UnifiedGraphTranslator {
         // lanes is folded into the one bass management below instead of a second split.
         configuration.stereoStages = stages
         configuration.firScheme = firScheme
-        // E6 S12e follow-up (G27): the delta audition runs the full processed chain and subtracts the aligned input.
-        configuration.deltaAudition = snapshot.auditionMode == N60AuditionModeDelta
         if let alignment { apply(alignment, to: &configuration) }
         if d5 {
             // The processed path's latency is what the control plane reports for this snapshot; the graph pads the lanes
@@ -374,9 +372,6 @@ enum UnifiedGraphTranslator {
                     Float(x.subPhaseAlignmentFrequencyHz), Float(x.subPhaseAlignmentQ),
                 ]
             }
-            if pointer.pointee.symmetryBalance.enabled {
-                stages.symmetryPosition = Float(pointer.pointee.symmetryBalance.position)
-            }
             if pointer.pointee.speakerCrossfeed.enabled {
                 stages.crossfeedAmount = pointer.pointee.speakerCrossfeed.amount
             }
@@ -579,7 +574,6 @@ enum UnifiedGraphTranslator {
             configuration.orderPolicy = .canonical
             if let programDSP, !programDSP.isNeutral {
                 configuration.programDSP = programDSP
-                configuration.deltaAudition = programDSP.deltaAudition
             }
             // Dry run, so the reason is known here and not as a bare "spec rejected" at session start.
             do { _ = try configuration.makeSpec() } catch let reason as UnifiedGraphFallbackReason {

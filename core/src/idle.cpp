@@ -335,7 +335,6 @@ IdleClass idleClassOf(uint32_t kind) N60_RT_NONBLOCKING {
         case N60_STAGE_AMBIENT:
         case N60_STAGE_PROTECTION:
         // E23 S5c: audited from the parameters; each has a per-kind twin test in test_idle.
-        case N60_STAGE_SYMMETRY:
         case N60_STAGE_CROSSFEED:
         case N60_STAGE_CROSSTALK:
         case N60_STAGE_HEADPHONE:
@@ -343,8 +342,6 @@ IdleClass idleClassOf(uint32_t kind) N60_RT_NONBLOCKING {
         case N60_STAGE_FRAC_DELAY:
         case N60_STAGE_ROUTE:
         case N60_STAGE_XOVER:
-        case N60_STAGE_DELTA_CAPTURE:
-        case N60_STAGE_DELTA_SUBTRACT:
         case N60_STAGE_IMAGE:
         case N60_STAGE_DEESS:
         case N60_STAGE_DENOISER:
@@ -381,7 +378,6 @@ uint32_t plainStageTail(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKI
         case N60_STAGE_BASS_MGMT: return bassMgmtTail(h, r);
         case N60_STAGE_CLEANUP: return cleanupTail(h, r);
         case N60_STAGE_PROTECTION: return protectionTail(h, r);
-        case N60_STAGE_SYMMETRY:
         case N60_STAGE_CROSSFEED:
         case N60_STAGE_ROUTE: return clampFrames(kRampFrames, h->sampleRate);  // memoryless; only the gain ramp
         case N60_STAGE_CROSSTALK: return crosstalkTail(h, r);
@@ -389,7 +385,6 @@ uint32_t plainStageTail(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKI
         case N60_STAGE_PAUSE_GATE: return pauseGateTail(h, r);
         case N60_STAGE_FRAC_DELAY: return clampFrames(kFracDelayFrames, h->sampleRate);
         case N60_STAGE_XOVER: return xoverTail(h, r);
-        case N60_STAGE_DELTA_CAPTURE: return r.capacity;  // the capture ring is all zeros once a full ring of zeros has passed
         case N60_STAGE_IMAGE: return imageTail(h, r);
         case N60_STAGE_DEESS: return deessTail(h, r);
         case N60_STAGE_DENOISER: return denoiserTail(h);
@@ -398,7 +393,7 @@ uint32_t plainStageTail(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKI
         case N60_STAGE_LOUDNESS: return loudnessTail(h, r);
         case N60_STAGE_MULTIBAND: return multibandTail(h, r);
         case N60_STAGE_BINAURAL: return matrixIdleTail(h, r);
-        default: return 0;  // memoryless (gain, M/S, mute, dither, sanitise, delta subtract) and the keep-running and blocker classes
+        default: return 0;  // memoryless (gain, M/S, mute, dither, sanitise) and the keep-running and blocker classes
     }
 }
 
@@ -417,7 +412,6 @@ bool isStructural(uint32_t kind) {
         case N60_STAGE_FIR:
         case N60_STAGE_DELAY:
         case N60_STAGE_FRAC_DELAY:
-        case N60_STAGE_DELTA_CAPTURE:
         case N60_STAGE_BINAURAL:
         case N60_STAGE_ROOM_FIR_TWO_BAND: return true;
         default: return false;

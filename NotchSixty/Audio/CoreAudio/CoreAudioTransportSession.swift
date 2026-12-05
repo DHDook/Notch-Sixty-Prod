@@ -114,9 +114,8 @@ final class CoreAudioTransportSession {
     /// E23 K1b: publications the graph accepted and refused (guarded by `graphRefreshLock`); E23 S9 part 2 (G103): a
     /// publish that builds off the caller counts once, when its build ends.
     private var publicationTally = GraphPublicationTally()
-    /// Whether the last accepted refresh left a build in flight, and the refresh serials `publishDSPGraph` counts when
-    /// their build ends (both guarded by `graphRefreshLock`).
-    private var lastRefreshDeferred = false
+    /// The refresh serials `publishDSPGraph` counts when their build ends (guarded by `graphRefreshLock`; E23 S9 part 3,
+    /// G109: recorded by the refresh itself, under the lock it builds under, so the count needs no main-thread ordering).
     private var countedDeferredSerials: Set<UInt64> = []
     private var analysisWorker: ProductionAnalysisWorker?
     private var audioUnitRack: AudioUnitLiveRackSwitchboard?
@@ -905,17 +904,21 @@ final class CoreAudioTransportSession {
     var unifiedGraphReadback: UnifiedGraphHost? { unifiedGraphActive ? unifiedGraphHost : nil }
 
     /// Control thread. Builds or updates the core graph for `snapshot` and attaches it. A refusal never falls back:
-    /// it leaves a running graph as it was and is recorded in `lastGraphRefusal`.
+    /// it leaves a running graph as it was and is recorded in `lastGraphRefusal`. With `countingPublication` (only
+    /// `publishDSPGraph`), the outcome joins the publication tally under the same lock hold: refused or applied in step
+    /// now, a build off the caller when it ends (E23 S9 part 3, G109).
     @discardableResult
     private func refreshUnifiedGraph(
         for snapshot: N60DSPGraphSnapshot, headphone candidate: HeadphoneDeviceProfileConfiguration? = nil,
-        synchronous: Bool = false
+        synchronous: Bool = false, countingPublication: Bool = false
     ) -> Bool {
         graphRefreshLock.lock(); defer { graphRefreshLock.unlock() }
-        guard let bridge else { return false }
+        guard let bridge else {
+            if countingPublication { publicationTally.publishReturned(accepted: false, building: false) }
+            return false
+        }
         refreshSerial &+= 1
         let serial = refreshSerial
-        lastRefreshDeferred = false
         lastGraphSnapshot = snapshot
         unifiedGraphFallbackReason = nil
         lastGraphRefusal = nil
@@ -923,6 +926,7 @@ final class CoreAudioTransportSession {
         // E23 K1: there is no kernel to fall back to. A refusal leaves a running graph as it was (the edit is rejected
         // and the caller throws the reason); with no graph attached the start fails with the reason.
         func refuse(_ reason: UnifiedGraphFallbackReason) -> Bool {
+            if countingPublication { publicationTally.publishReturned(accepted: false, building: false) }
             lastGraphRefusal = reason
             if !N60RealtimeAudioBridgeUnifiedGraphActive(bridge) { unifiedGraphFallbackReason = reason }
             return false
@@ -1054,7 +1058,10 @@ final class CoreAudioTransportSession {
             }
             unifiedGraphHost?.collect()
             if let candidate { headphoneProfile = candidate }
-            lastRefreshDeferred = building
+            if countingPublication {
+                publicationTally.publishReturned(accepted: true, building: building)
+                if building { countedDeferredSerials.insert(serial) }
+            }
             return true
         } catch {
             return refuse(unifiedGraphHost == nil ? .graphBuildFailed : .specRejected)
@@ -1159,7 +1166,13 @@ final class CoreAudioTransportSession {
         case .success:
             return  // superseded: the later refresh owns the readback and its own count
         case .failure:
-            guard bridge != nil, let snapshot = lastGraphSnapshot else { return }
+            guard bridge != nil, let snapshot = lastGraphSnapshot else {
+                // E23 S9 part 3 (G109): the session tore down while the build failed; nothing repairs it, so it counts.
+                graphRefreshLock.lock()
+                publicationTally.deferredBuildEnded(.failedAndRefused, counted: counted)
+                graphRefreshLock.unlock()
+                return
+            }
             let republished = refreshUnifiedGraph(for: snapshot, synchronous: true)
             graphRefreshLock.lock()
             publicationTally.deferredBuildEnded(republished ? .failedThenRepublished : .failedAndRefused, counted: counted)
@@ -1173,12 +1186,7 @@ final class CoreAudioTransportSession {
         let signpost = AppSignposts.signposter.beginInterval("publishDSPGraph")
         defer { AppSignposts.signposter.endInterval("publishDSPGraph", signpost) }
         guard bridge != nil else { throw CoreAudioTransportError.dspGraphPublicationFailed }
-        let accepted = refreshUnifiedGraph(for: original)
-        graphRefreshLock.lock()
-        let building = accepted && lastRefreshDeferred
-        publicationTally.publishReturned(accepted: accepted, building: building)
-        if building { countedDeferredSerials.insert(refreshSerial) }
-        graphRefreshLock.unlock()
+        let accepted = refreshUnifiedGraph(for: original, countingPublication: true)
         guard accepted else {
             throw LiveNChannelTransportError.unifiedGraphRejected(lastGraphRefusal ?? .specRejected)
         }

@@ -114,8 +114,6 @@ struct UnifiedGraphProgramDSP: Equatable, Sendable {
     /// E24 S3c: the subwoofer source lanes after the program lanes (`count ..< count + subLaneCount`). A lane plan may
     /// cover them (joint bass grids); on a routed graph the routed output lanes after them are outside the plan.
     var subLaneCount = 0
-    /// E6 S12h part 3 (G50): the delta audition (processed minus input, aligned per lane) over the program lanes.
-    var deltaAudition = false
     /// E9 S5: protection on every output. Sub lanes `count ..< count + protectedSubLanes` get their own stage with the
     /// program settings; independent mode gives every program lane one. nil leaves the graph as before.
     var outputProtection: UnifiedGraphOutputProtection?
@@ -155,7 +153,7 @@ struct UnifiedGraphProgramDSP: Equatable, Sendable {
             guard lane.delayMilliseconds == 0, lane.delayFrames == 0 else { return false }
             return lane.fractionalDelayFrames == nil
         }
-        guard rest.isEmpty, groupEQ.isEmpty, !deltaAudition, roomLanes == nil, laneDelayFrames.isEmpty, plain(left), plain(right), inputGain == 1 else { return false }
+        guard rest.isEmpty, groupEQ.isEmpty, roomLanes == nil, laneDelayFrames.isEmpty, plain(left), plain(right), inputGain == 1 else { return false }
         return protection == nil
     }
 
@@ -210,7 +208,7 @@ struct UnifiedGraphProgramDSP: Equatable, Sendable {
         let hasDelay = [left, right].contains {
             $0.delayMilliseconds != 0 || $0.delayFrames != 0 || $0.fractionalDelayFrames != nil
         }
-        let needsFront = st.symmetryPosition != nil || st.crossfeedAmount != nil || st.crosstalk != nil
+        let needsFront = st.crossfeedAmount != nil || st.crosstalk != nil
             || hasPostConvolver || hasDelay
         if needsFront {
             if virtualSpeakers { throw UnifiedGraphFallbackReason.virtualSpeakersSpeakerStage }
@@ -441,10 +439,6 @@ struct UnifiedGraphProgramDSP: Equatable, Sendable {
             add(N60_STAGE_AMBIENT, UnifiedGraphConfiguration.ambientStageId, mask: programMask, params: params)
         }
         if let fl = shape.frontLeft, let fr = shape.frontRight, !virtualSpeakers {
-            if let position = st.symmetryPosition {
-                add(N60_STAGE_SYMMETRY, UnifiedGraphConfiguration.symmetryStageId,
-                    lane: UInt32(fl), laneB: UInt32(fr), params: [position])
-            }
             if let amount = st.crossfeedAmount {
                 add(N60_STAGE_CROSSFEED, UnifiedGraphConfiguration.crossfeedStageId,
                     lane: UInt32(fl), laneB: UInt32(fr), params: [amount])
@@ -579,7 +573,7 @@ struct UnifiedGraphProgramDSP: Equatable, Sendable {
         N60_STAGE_GENERATOR.rawValue: 3.5, N60_STAGE_EXTERNAL.rawValue: 12.5, N60_STAGE_LANE_DELAY.rawValue: 12.6, N60_STAGE_BASS_MGMT.rawValue: 13,
         N60_STAGE_STEREO_CROSSOVER.rawValue: 13, N60_STAGE_ROOM_FIR.rawValue: 14, N60_STAGE_ROOM_FIR_TWO_BAND.rawValue: 14,
         N60_STAGE_SPEAKER_IR.rawValue: 15, N60_STAGE_AMBIENT.rawValue: 16, N60_STAGE_CORE_DYNAMICS.rawValue: 17,
-        N60_STAGE_BINAURAL.rawValue: 17.5, N60_STAGE_SYMMETRY.rawValue: 18, N60_STAGE_CROSSFEED.rawValue: 19,
+        N60_STAGE_BINAURAL.rawValue: 17.5, N60_STAGE_CROSSFEED.rawValue: 19,
         N60_STAGE_CROSSTALK.rawValue: 20, N60_STAGE_OUTPUT_GAIN.rawValue: 21, N60_STAGE_HEADPHONE.rawValue: 22,
         N60_STAGE_PAUSE_GATE.rawValue: 23, N60_STAGE_DELAY.rawValue: 24, N60_STAGE_FRAC_DELAY.rawValue: 24,
         N60_STAGE_ANC_GUARD.rawValue: 25, N60_STAGE_ANC_INJECT.rawValue: 26, N60_STAGE_PROTECTION.rawValue: 27,
@@ -590,6 +584,5 @@ struct UnifiedGraphProgramDSP: Equatable, Sendable {
         N60_STAGE_MIMO.rawValue: 13.5, N60_STAGE_MIMO_ROUTED.rawValue: 23.55,
         N60_STAGE_ROUTE.rawValue: 23.5, N60_STAGE_XOVER.rawValue: 23.6,
         N60_STAGE_DRIVER_FIR.rawValue: 23.7, N60_STAGE_DRIVER_FIR_TWO_BAND.rawValue: 23.7,
-        N60_STAGE_DELTA_CAPTURE.rawValue: 1.5, N60_STAGE_DELTA_SUBTRACT.rawValue: 27.5,
     ]
 }

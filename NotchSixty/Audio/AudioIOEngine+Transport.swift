@@ -94,11 +94,6 @@ extension AudioIOEngine {
         guard let shape = UnifiedGraphLayoutShape(roles: routePlan.programLayout.roles) else {
             throw LiveNChannelTransportError.unifiedGraphRejected(.laneCountMismatch)
         }
-        // E6 S12h part 3 (G51 decision): a delta cannot be compared across a routing (each output has its own
-        // crossover, delay and protection), so a routed session refuses it and the picker offers it only unrouted.
-        if inputs.playback.auditionMode == .delta {
-            throw LiveNChannelTransportError.routingRefused("the delta audition is not available with speaker routing; switch to Processed or Reference.")
-        }
         let program = try makeUnifiedProgramDSP(
             sampleRate: sampleRate, shape: shape, virtualSpeakers: false,
             subwooferCount: Int(routePlan.subwooferCount), inputs: inputs)

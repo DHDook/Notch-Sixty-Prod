@@ -374,42 +374,6 @@ final class StereoPlaybackControlTests: XCTestCase {
         XCTAssertEqual(outputs[5], -0.25, accuracy: 0.000_001)
     }
 
-    func testDeltaAuditionNullsUnityConvolutionAgainstLatencyMatchedReference() {
-        guard let kernel = GraphStereoRig.create() else {
-            return XCTFail("Unable to create render kernel")
-        }
-        defer { kernel.destroy() }
-
-        var program = N60ConvolutionProgramInfo()
-        let taps: [Float] = [1]
-        XCTAssertTrue(taps.withUnsafeBufferPointer { buffer in
-            kernel.prepareConvolutionProgram(0,
-                buffer.baseAddress!,
-                nil,
-                UInt32(buffer.count),
-                0,
-                &program
-            )
-        })
-
-        var graph = N60DSPGraphSnapshotMakeUnity(96_000)
-        XCTAssertTrue(N60DSPGraphSnapshotSetConvolutionProgram(&graph, 0, program, true))
-        graph.auditionMode = N60AuditionModeDelta
-        XCTAssertTrue(kernel.publish(graph))
-
-        var maxAbs: Float = 0
-        for frame in 0..<2_000 {
-            let sample = Float(sin(Double(frame) * 0.031) * 0.4)
-            var left: Float = 0
-            var right: Float = 0
-            kernel.processFrame(sample, -sample, &left, &right)
-            if frame > Int(program.engineLatencyFrames) + 16 {
-                maxAbs = max(maxAbs, abs(left), abs(right))
-            }
-        }
-        XCTAssertLessThan(maxAbs, 0.000_01)
-    }
-
     func testGlobalBypassStillAppliesMasterGain() {
         guard let kernel = GraphStereoRig.create() else {
             return XCTFail("Unable to create render kernel")
@@ -417,9 +381,6 @@ final class StereoPlaybackControlTests: XCTestCase {
         defer { kernel.destroy() }
 
         var graph = N60DSPGraphSnapshotMakeUnity(96_000)
-        // E23 T1 (G31): the kernel let a global bypass win over the delta audition; the graph runs the delta audition
-        // (processed minus aligned input) and reads zero, so only the bypass is published here. The combination is not
-        // reachable from the UI (E23 G17: no production Delta control), and S9 decides that control.
         graph.bypassed = true
         graph.latencyFrames = 128
         graph.masterGainLinear = 0.5
@@ -557,7 +518,6 @@ final class StereoPlaybackControlTests: XCTestCase {
         let globalBypassStates = [
             PlaybackControlConfiguration(balance: 0, globalBypassed: true, auditionMode: .processed),
             PlaybackControlConfiguration(balance: 0, globalBypassed: true, auditionMode: .reference),
-            PlaybackControlConfiguration(balance: 0, globalBypassed: true, auditionMode: .delta),
         ]
 
         for playback in globalBypassStates {
@@ -569,10 +529,10 @@ final class StereoPlaybackControlTests: XCTestCase {
         }
     }
 
-    func testReferenceAndDeltaKeepFIRStagesPrepared() {
+    func testReferenceKeepsFIRStagesPrepared() {
         let linearEQ = StereoEQConfiguration(phaseMode: .linearPhase)
         let room = RoomCorrectionConfiguration(enabled: true, filter: .validation)
-        for mode in [AuditionMode.reference, .delta] {
+        for mode in [AuditionMode.reference] {
             let playback = PlaybackControlConfiguration(auditionMode: mode)
             XCTAssertFalse(FIRUpdatePolicy.isRawBypassed(playback))
             XCTAssertTrue(FIRUpdatePolicy.shouldPrepareLinearPhase(stereoEQ: linearEQ, playback: playback))
@@ -593,7 +553,6 @@ final class StereoPlaybackControlTests: XCTestCase {
         let cases = [
             (N60AuditionModeProcessed, Float(0.5)),
             (N60AuditionModeReference, Float(1.0)),
-            (N60AuditionModeDelta, Float(-0.5)),
         ]
 
         for (mode, expectedScale) in cases {
@@ -720,8 +679,7 @@ final class StereoPlaybackControlTests: XCTestCase {
         let sequence: [(PlaybackControlConfiguration, Bool)] = [
             (PlaybackControlConfiguration(auditionMode: .processed), true),
             (PlaybackControlConfiguration(auditionMode: .reference), true),
-            (PlaybackControlConfiguration(auditionMode: .delta), true),
-            (PlaybackControlConfiguration(globalBypassed: true, auditionMode: .delta), false),
+            (PlaybackControlConfiguration(globalBypassed: true, auditionMode: .processed), false),
             (PlaybackControlConfiguration(globalBypassed: true, auditionMode: .reference), false),
             (PlaybackControlConfiguration(auditionMode: .processed), true),
         ]
