@@ -805,10 +805,27 @@ n60_status n60_graph_build(const n60_graph_desc *desc, n60_graph **outGraph);
  * Returns 1 when there is one, 0 when not (then *out is untouched). */
 int n60_graph_denoiser_export(n60_graph *graph, n60_denoiser_state *out);
 
+/* The realtime effect of n60_graph_process and n60_graph_invalidate_history (see n60_graph_process). */
+#if defined(__cplusplus) && defined(__clang__) && defined(__has_cpp_attribute)
+#if __has_cpp_attribute(clang::nonblocking)
+#define N60_GRAPH_PROCESS_EFFECTS noexcept [[clang::nonblocking]]
+#endif
+#endif
+/* E20 S10 part 7: a C caller (the bridge) sees the same effect as __attribute__((nonblocking)), so its own callbacks
+ * can be checked with -Wfunction-effects. */
+#if !defined(__cplusplus) && defined(__clang__) && defined(__has_attribute)
+#if __has_attribute(nonblocking)
+#define N60_GRAPH_PROCESS_EFFECTS __attribute__((nonblocking))
+#endif
+#endif
+#ifndef N60_GRAPH_PROCESS_EFFECTS
+#define N60_GRAPH_PROCESS_EFFECTS
+#endif
+
 /* ABI v10 (E6 S8d). Realtime thread only. Drops the input history of every FIR / ROOM_FIR / SPEAKER_IR stage of the
  * live graph (and the incoming and waiting snapshots of a rebuild) in O(1): the stages restart from silence the next time they run, so a
  * graph that was not rendering does not replay stale audio when it takes over. Nothing is cleared or allocated here. */
-void n60_graph_invalidate_history(n60_graph *graph);
+void n60_graph_invalidate_history(n60_graph *graph) N60_GRAPH_PROCESS_EFFECTS;
 
 /* ABI v10. Realtime thread only. Input frames the FIR stages of the live, incoming and waiting snapshots need to be fully warm (longest taps plus
  * one 256-frame partition; 0 when there is none). A host that renders the graph silently before it takes over should
@@ -917,21 +934,6 @@ uint32_t n60_graph_collect(n60_graph *graph);
  * Callers must not pass NULL pointers.
  * E20 S2: C++ callers with clang function effects see it as noexcept and nonblocking (verified in the core build).
  * The call runs with subnormal flush-to-zero set and restores the caller's floating-point mode on return. */
-#if defined(__cplusplus) && defined(__clang__) && defined(__has_cpp_attribute)
-#if __has_cpp_attribute(clang::nonblocking)
-#define N60_GRAPH_PROCESS_EFFECTS noexcept [[clang::nonblocking]]
-#endif
-#endif
-/* E20 S10 part 7: a C caller (the bridge) sees the same effect as __attribute__((nonblocking)), so its own callbacks
- * can be checked with -Wfunction-effects. */
-#if !defined(__cplusplus) && defined(__clang__) && defined(__has_attribute)
-#if __has_attribute(nonblocking)
-#define N60_GRAPH_PROCESS_EFFECTS __attribute__((nonblocking))
-#endif
-#endif
-#ifndef N60_GRAPH_PROCESS_EFFECTS
-#define N60_GRAPH_PROCESS_EFFECTS
-#endif
 n60_status n60_graph_process(n60_graph *graph, const float *const *in, float *const *out, uint32_t frames) N60_GRAPH_PROCESS_EFFECTS;
 
 /* One parameter target for a stage (latest wins, coalesced at block start).

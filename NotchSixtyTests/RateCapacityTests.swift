@@ -103,6 +103,33 @@ final class RateCapacityTests: XCTestCase {
         }
     }
 
+    /// E23 K2 leftovers (E7 G1): the kernel's 4,095-frame headphone-delay clamp went with the kernel; the binaural graph
+    /// (Virtual Speakers) carries the full 20 ms ear delay through the same DELAY stages at every standard rate,
+    /// including 352.8 and 384 kHz where it is longer than the old fixed line. The left-ear arrival with a 20 ms delay
+    /// is exactly the delay later than with none.
+    func testTwentyMillisecondEarDelayOnTheBinauralGraphAtEveryRate() throws {
+        for rate in Self.rates {
+            func spec(_ milliseconds: Double) throws -> UnifiedGraphSpec {
+                var profile = HeadphoneDeviceProfileConfiguration()
+                profile.programLayout = .fiveOne
+                profile.spatialMode = .virtualSpeakers
+                profile.left.delayMilliseconds = milliseconds
+                return try UnifiedGraphTranslator.binauralBaseSpec(
+                    asset: BinauralProfileAsset.validationStereo(sampleRate: rate), layout: .fiveOne, profile: profile,
+                    outputChannels: 2, sampleRate: rate, headTracking: false).get()
+            }
+            let wanted = Int((rate * 0.020).rounded())
+            if rate >= 352_800 {
+                XCTAssertGreaterThan(UInt32(wanted), UInt32(N60_HEADPHONE_MAX_DELAY_FRAMES), "\(rate) exceeds the old line")
+            }
+            let frames = total(0.020, rate) + 2 * block
+            let dry = try arrival(try spec(0), inLane: 0, outLane: 0, frames: frames)
+            let delayed = try arrival(try spec(20), inLane: 0, outLane: 0, frames: frames)
+            XCTAssertGreaterThanOrEqual(dry, 0, "dry arrival at \(rate)")
+            XCTAssertEqual(delayed - dry, wanted, "20 ms left-ear delay at \(rate)")
+        }
+    }
+
     // MARK: fractional delay, 500 ms at every rate
 
     func testFiveHundredMillisecondLaneFractionalDelayOnTheConfigurationPath() throws {

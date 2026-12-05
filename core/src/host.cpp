@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstring>
 
+#include "platform/fpenv.hpp"
 #include "platform/rt.hpp"
 
 namespace {
@@ -184,6 +185,18 @@ void n60_host_read_stats(const n60_host *host, n60_host_stats *out) {
     out->deadlineOverruns = load(host, kDeadlineOverruns);
     out->worstLoad = bitsFloat(std::atomic_ref<uint32_t>(const_cast<uint32_t &>(host->worstLoadBits))
                                    .load(std::memory_order_relaxed));
+}
+
+// E23 (E20 G9): the callback floating-point scope; one implementation, platform/fpenv.hpp.
+uint64_t n60_host_fp_enter(void) N60_HOST_EFFECTS {
+    const uint64_t saved = n60::fpenvRead();
+    const uint64_t want = saved | n60::fpenvFlushMask();
+    if (want != saved) n60::fpenvWrite(want);
+    return saved;
+}
+
+void n60_host_fp_leave(uint64_t saved) N60_HOST_EFFECTS {
+    n60::fpenvWrite(saved);
 }
 
 }  // extern "C"
