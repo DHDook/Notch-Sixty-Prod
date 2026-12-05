@@ -354,7 +354,10 @@ struct HeadroomModel {
         }
         switch kind {
         case N60_STAGE_CROSSTALK.rawValue:
-            if p.count > 1 { add(1 + Double(max(0, p[1])), to: selected) }
+            // E35 S2 (graph ABI v58): [3] is the designer's headroom_db at strength 1, the larger of the a-priori bound and
+            // the realised row gain max_i (|C_i0| + |C_i1|), so a full-scale signal on both inputs at once is covered. A mix
+            // (1 - s) I + s C never exceeds max(1, that gain), so the strength-1 figure bounds every strength.
+            if p.count > 3 { add(pow(10, Double(max(0, p[3])) / 20), to: selected) }
         case N60_STAGE_IMAGE.rawValue:
             // A widener scales the side signal by up to the widest band width, so a fully out-of-phase input gains that much.
             if p.count >= 8, p[1] == 1 { add(max(1, Double(max(p[5], p[6], p[7]))), to: selected) }

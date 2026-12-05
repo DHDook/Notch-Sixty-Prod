@@ -591,7 +591,7 @@ int main() {
             ambT[12 + 3 * k] = -1.0f - 0.2f * static_cast<float>(k % 4);
             ambT[13 + 3 * k] = 4.32f;
         }
-        const float cf2[1] = {0.35f}, cf[1] = {0.2f}, ct[2] = {900, 0.3f}, og[1] = {0.9f};
+        const float cf2[1] = {0.35f}, cf[1] = {0.2f}, ct[36] = {8, 2, 0.3f, 6, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0}, og[1] = {0.9f};
         const float hp[11] = {-1, 0.5f, 45, 0.09f, 700, 0, 0, 0, 0, 0, 0};
         const float gate[5] = {-90, 6, 10, 5, 5};
         float gp[28] = {-1, -1, 3, 2, 6, 6, 3, 0.9f, -60, 0.005f, 0, 0};
@@ -605,7 +605,7 @@ int main() {
             stage(N60_STAGE_AMBIENT, 3, N60_LANE_ALL, ambT, 62),
             stage(N60_STAGE_CROSSFEED, 4, 0, cf2, 1, 0, 1),  // ABI v55: was SYMMETRY (retired)
             stage(N60_STAGE_CROSSFEED, 5, 0, cf, 1, 0, 1),
-            stage(N60_STAGE_CROSSTALK, 6, 0, ct, 2, 0, 1),
+            stage(N60_STAGE_CROSSTALK, 6, 0, ct, 36, 0, 1),
             stage(N60_STAGE_OUTPUT_GAIN, 7, 0, og, 1),
             stage(N60_STAGE_HEADPHONE, 8, 0, hp, 11, 0, 1),
             stage(N60_STAGE_PAUSE_GATE, 9, 0, gate, 5),
@@ -1045,7 +1045,7 @@ int main() {
             ambT[12 + 3 * k] = -1.0f - 0.2f * static_cast<float>(k % 4);
             ambT[13 + 3 * k] = 4.32f;
         }
-        const float cf2[1] = {0.35f}, cf[1] = {0.2f}, ct[2] = {900, 0.3f}, og[1] = {0.9f};
+        const float cf2[1] = {0.35f}, cf[1] = {0.2f}, ct[36] = {8, 2, 0.3f, 6, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0}, og[1] = {0.9f};
         const float gate[5] = {-90, 6, 10, 5, 5};
         const float prot[7] = {1, -1, 1, 50, 5, 1, 2};
         float taps[700], room[300];
@@ -1071,7 +1071,7 @@ int main() {
             stage(N60_STAGE_AMBIENT, 16, 0, ambT, 62),
             stage(N60_STAGE_CROSSFEED, 17, 0, cf2, 1, 0, 1),  // ABI v55: was SYMMETRY (retired)
             stage(N60_STAGE_CROSSFEED, 18, 0, cf, 1, 0, 1),
-            stage(N60_STAGE_CROSSTALK, 19, 0, ct, 2, 0, 1),
+            stage(N60_STAGE_CROSSTALK, 19, 0, ct, 36, 0, 1),
             stage(N60_STAGE_OUTPUT_GAIN, 20, N60_LANE_ALL, og, 1),
             stage(N60_STAGE_PAUSE_GATE, 21, 0, gate, 5),
             stage(N60_STAGE_DELAY, 22, N60_LANE_ALL, &delay, 1, 256),

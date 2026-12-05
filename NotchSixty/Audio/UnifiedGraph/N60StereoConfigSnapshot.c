@@ -101,7 +101,6 @@ N60DSPGraphSnapshot N60DSPGraphSnapshotMakeUnity(double sampleRate) {
     snapshot.balanceGainRightLinear = 1.0f;
     snapshot.speakerCrossfeed.enabled = false;
     snapshot.speakerCrossfeed.amount = 0.0f;
-    (void)N60CrosstalkCancellationDesign(sampleRate, 0.5, 700.0, false, &snapshot.crosstalkCancellation);
     snapshot.meteringEnabled = false;
     snapshot.bypassed = false;
     snapshot.auditionMode = N60AuditionModeProcessed;
@@ -158,20 +157,6 @@ bool N60DSPGraphSnapshotSetSpeakerCrossfeed(
     N60SpeakerCrossfeedSnapshot crossfeed = {0};
     if (!N60SpeakerCrossfeedDesign(amount, enabled, &crossfeed)) return false;
     snapshot->speakerCrossfeed = crossfeed;
-    return true;
-}
-
-bool N60DSPGraphSnapshotSetCrosstalkCancellation(
-    N60DSPGraphSnapshot *snapshot,
-    double amount,
-    double headShadowFrequencyHz,
-    bool enabled
-) {
-    if (snapshot == NULL) return false;
-    N60CrosstalkCancellationSnapshot cancellation = {0};
-    if (!N60CrosstalkCancellationDesign(
-            snapshot->sampleRate, amount, headShadowFrequencyHz, enabled, &cancellation)) return false;
-    snapshot->crosstalkCancellation = cancellation;
     return true;
 }
 

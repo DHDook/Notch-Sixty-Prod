@@ -34,6 +34,7 @@
 #include "fft.hpp"
 #include "halfband.hpp"
 #include "simd/simd.hpp"
+#include "xtc/stage.hpp"
 
 namespace n60 {
 namespace {
@@ -2057,6 +2058,10 @@ uint32_t dspFirCarry(SnapHeader *from, SnapHeader *to, bool lazy, bool *pending,
             warm = std::max(warm, rfCarry(from, to, b));
             continue;
         }
+        if (b.kind == N60_STAGE_CROSSTALK) {  // E35 S2: never carried; warms for its whole filter length
+            warm = std::max(warm, xtc::historyFrames(paramsOf(to, b)));
+            continue;
+        }
         if (b.kind != N60_STAGE_FIR) continue;
         bool carried = false, staleSource = false;
         StageRec *src = stages(from);
@@ -2223,6 +2228,7 @@ uint32_t dspFirHistoryFrames(const SnapHeader *h) N60_RT_NONBLOCKING {
     const StageRec *s = stages(h);
     for (uint32_t i = 0; i < h->stageCount; ++i) {
         if (s[i].kind == N60_STAGE_FIR) frames = std::max(frames, s[i].paramCount + kPart);
+        if (s[i].kind == N60_STAGE_CROSSTALK) frames = std::max(frames, xtc::historyFrames(paramsOf(h, s[i])));
         if (s[i].kind == N60_STAGE_ROOM_FIR_TWO_BAND) {
             frames = std::max(frames, rfWarmFrames(*reinterpret_cast<const RfShared *>(bytes(h) + s[i].sharedOff)));
         }

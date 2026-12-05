@@ -35,7 +35,7 @@ extern "C" {
 #endif
 
 /* Bumped on any incompatible change to a struct or function below. */
-#define N60_GRAPH_ABI_VERSION 55u
+#define N60_GRAPH_ABI_VERSION 58u
 
 typedef struct n60_graph n60_graph; /* opaque */
 
@@ -535,7 +535,16 @@ typedef int (*n60_external_process_fn)(void *context, const float *const *in, fl
  *  continued, never reset); the level ramps as before. A section at 0 dB with no state is skipped. A trailer of n = 0
  *  or no trailer is bit-identical to the ABI v31 stage; no added latency.
  * CROSSFEED. params: [0] amount 0..0.5 (live).
- * CROSSTALK. params: [0] shadow low-pass Hz 200..2000 (live), [1] amount 0..1 (live).
+ * CROSSTALK (ABI v58, E35 S2: replaces the one-knob shadow canceller of ABI v4). A two-in two-out FIR on (laneA, laneB).
+ *  params: [0] T taps per filter (integer 1..32768), [1] m modelling delay in frames (integer 0..T-1), [2] strength 0..1
+ *  (live, ramped over the ramp window), [3] declared headroom dB (0..60: the design's headroom_db, read by the host's
+ *  headroom model only), then 4 T taps (finite): A from input A, A from input B, B from input A, B from input B (the order
+ *  of n60_xtc_design_model in n60/xtc.h, A = left). paramCount 4 + 4 T. Output y = d + s (c - d): c is the 2x2
+ *  convolution, d is the input delayed by 256 + m frames, s the strength; s = 0 is a bit-exact delay of 256 + m and
+ *  s = 1 the canceller alone. Latency 256 + m frames (one 256-frame partition, uniformly partitioned overlap-save).
+ *  Taps, m and headroom are topology (UNSUPPORTED as a post): new filters are a new snapshot, warmed silently for T + 256
+ *  frames and crossfaded in; the stage's state is never carried across a rebuild. n60_graph_invalidate_history drops its
+ *  history. Shed (ABI v54) delays by 256 + m.
  * HEADPHONE (pair A, B). params: [0] headroom dB (-30..0), [1] crossfeed amount 0..1 (live), [2] angle 15..90 deg,
  *  [3] radius 0.06..0.12 m, [4] crossfeed low-pass Hz (200..2000), [5] gain A dB, [6] gain B dB (live, -24..24),
  *  [7] polarity A, [8] polarity B (0/1), [9] sections nA, [10] sections nB (0..16), then 4 per section (A, then B).
@@ -1128,7 +1137,7 @@ n60_status n60_graph_set_deadline_fraction(n60_graph *graph, float fraction);
  *
  * Shed: post { stageId, N60_PARAM_SHED, 1 } (0 restores) through n60_graph_post_params, or build the stage with
  * N60_STAGE_FLAG_SHED. A shed stage outputs its input delayed by exactly its own latency (the denoiser's FFT size, the
- * multiband look-ahead, 0 for the others) from a ring allocated at build, so n60_graph_latency_frames never moves and
+ * multiband look-ahead, 256 + m for CROSSTALK, 0 for the others) from a ring allocated at build, so n60_graph_latency_frames never moves and
  * nothing rebuilds. Going down: the stage keeps running while the ring fills for its latency, then its output crossfades
  * linearly over 10 ms to the delayed input (the two signals are correlated), then it stops and its state is frozen. Coming
  * back: the stage's signal state returns to its state at build (held state stays: the denoiser's learned or captured

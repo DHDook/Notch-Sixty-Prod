@@ -695,8 +695,8 @@ the filter uses constant Kirkeby regularisation (one beta) only, model mode uses
 the owner accepted our own patent research in place of an attorney's review (5 Dec 2026).
 
 - [x] S1 `e35/xtc-design` (needs-owner: engine core; G1 and G4 closed 5 Dec 2026, owner decision 6: own patent research accepted in place of an attorney's review): written design note with checked public sources and a comparison with the claims of US 9,167,344 and US 11,589,162, then C++ design maths in `core/` (two-by-two inverse with constant Kirkeby beta, from free-field two point sources or from measured speaker-to-ear responses; no regularisation calculated per frequency and no clamping to a flat level), flag added; built in the core, not reachable from the UI until S3 (wiring: S2 and S3)
-- [ ] S2 `e35/xtc-stage` (needs-owner: realtime engine; owns G2): the graph's crosstalk stage becomes a two-in two-out FIR; the one-knob model and its engineering toggle go; the E13 virtual-speaker renderer may feed it for 5.1 and 7.1 sources
-- [ ] S3 `e35/page-and-setup` (low-risk): production page with on/off, strength, speaker angle from E29 or typed in, measured mode through the E13 in-ear capture, "Surround from two speakers", and "Compare blind…" through E12 S26
+- [~] S2 `e35/xtc-stage` (needs-owner: realtime engine; owns G2): the graph's crosstalk stage becomes a two-in two-out FIR; the one-knob model and its engineering toggle go; the E13 virtual-speaker renderer may feed it for 5.1 and 7.1 sources; built dark (this PR): stage, headroom and retirement done, wired by S3; the virtual-speaker feed moved to S3 (G6)
+- [ ] S3 `e35/page-and-setup` (low-risk): production page with on/off, strength, speaker angle from E29 or typed in, measured mode through the E13 in-ear capture, "Surround from two speakers", and "Compare blind…" through E12 S26; feeds the E13 virtual-speaker renderer into the canceller for 5.1 and 7.1 (G6); bench row for the 384 kHz canceller (G7)
 - [ ] S4 `e35/head-follow-ship`: moved to v2 as V2-28 (owner, 5 Dec 2026; `docs/V2_ROADMAP.md`); not part of E35 v1
 
 ### E36 Optional virtual audio driver add-on (owner, 21 Nov 2026; was V2-1)

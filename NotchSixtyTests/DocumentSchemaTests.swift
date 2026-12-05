@@ -94,6 +94,30 @@ final class DocumentSchemaTests: XCTestCase {
         XCTAssertEqual(reencoded["symmetryBalancePosition"] as? Double, 0.75)
     }
 
+    /// E35 S2: the one-knob crosstalk canceller is retired. A profile saved before it carries three `crosstalk*` keys;
+    /// a fresh state never writes them, an old one decodes, compares equal to a fresh one and re-encodes them unchanged.
+    func testRetiredCrosstalkKeysPassThroughAndAreIgnored() throws {
+        let fresh = PlaybackSystemControlState()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let freshJSON = try encoder.encode(fresh)
+        XCTAssertFalse(String(decoding: freshJSON, as: UTF8.self).contains("crosstalk"))
+
+        var object = try XCTUnwrap(try JSONSerialization.jsonObject(with: freshJSON) as? [String: Any])
+        object["crosstalkCancellationEnabled"] = true
+        object["crosstalkCancellationAmount"] = 0.8
+        object["crosstalkHeadShadowFrequencyHz"] = 900.0
+        let oldJSON = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+        let old = try JSONDecoder().decode(PlaybackSystemControlState.self, from: oldJSON)
+        XCTAssertEqual(old, fresh)
+        XCTAssertEqual(old.applying(to: PlaybackControlConfiguration()), fresh.applying(to: PlaybackControlConfiguration()))
+        let reencoded = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: try encoder.encode(old)) as? [String: Any])
+        XCTAssertEqual(reencoded["crosstalkCancellationEnabled"] as? Bool, true)
+        XCTAssertEqual(reencoded["crosstalkCancellationAmount"] as? Double, 0.8)
+        XCTAssertEqual(reencoded["crosstalkHeadShadowFrequencyHz"] as? Double, 900)
+    }
+
     func testFreshExportConformsToTheBackupSchema() throws {
         let (service, root) = makeBackupService()
         defer { try? FileManager.default.removeItem(at: root) }
