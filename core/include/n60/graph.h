@@ -35,7 +35,7 @@ extern "C" {
 #endif
 
 /* Bumped on any incompatible change to a struct or function below. */
-#define N60_GRAPH_ABI_VERSION 55u
+#define N60_GRAPH_ABI_VERSION 56u
 
 typedef struct n60_graph n60_graph; /* opaque */
 
@@ -275,6 +275,16 @@ typedef enum n60_stage_kind {
  * selection and restarts the auto-stop timer. A cue written while a selected lane is still playing a sweep is held to
  * its end, so a sweep is never cut; it starts at the first sample of a block. A rebuilt stage never replays the cue
  * it was built with. Only the sweep type takes 13 values. The 11-value block is bit-identical to ABI v47. */
+/* ABI v56 (E38 S1): two table types that keep every bit of their power inside a band, for measuring at high rates.
+ * N60_GENERATOR_PERIODIC_BAND_PINK is the periodic pink of type 4 (period [6], power of two 256..1048576) with the band
+ * edges of type 2 ([4] low, [5] high: 10..0.45 fs, high >= 1.05 low, each the -3 dB point of a 4th-order zero-phase
+ * slope on the bin magnitudes). N60_GENERATOR_BAND_WHITE is a flat spectrum with the same low edge and an 8th-order
+ * high edge (-3 dB at [5], about 48 dB down one octave above it; E38 G2), played from a seeded
+ * table of the pink types' length (at least 2 s), so it repeats and is bit-identical for a seed. Types 0 to 5 are
+ * unchanged. The moving-microphone average (n60_measure_movavg_*, n60/measure.h) divides by the exact bin magnitudes
+ * of the type 6 table. */
+#define N60_GENERATOR_PERIODIC_BAND_PINK 6u
+#define N60_GENERATOR_BAND_WHITE 7u
 
 /* Output dither (ABI v52, E17 S4). N60_STAGE_DITHER sits at position 30.5, after FINAL_SANITISE and before FINAL_METER,
  * so the meter reads what the device receives. Lanes: laneMask only (laneA = laneB = 0, capacityFrames 0); a lane outside

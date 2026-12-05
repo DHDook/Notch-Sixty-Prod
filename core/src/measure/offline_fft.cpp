@@ -59,28 +59,13 @@ bool makeTwiddles(uint64_t n, std::vector<Cplx> &tw) {
 
 }  // namespace
 
-bool realForward(const double *x, uint64_t n, std::vector<Cplx> &spectrum) {
-    if (!validSize(n) || x == nullptr) return false;
-    spectrum.clear();
-    if (n == 2) {
-        spectrum.resize(2);
-        spectrum[0] = Cplx{x[0] + x[1], 0.0};
-        spectrum[1] = Cplx{x[0] - x[1], 0.0};
-        return true;
-    }
+// Packs n real samples into an n/2-point complex transform, then splits it into n/2+1 bins. tw holds
+// makeTwiddles(n); z has room for n/2 values. Allocates nothing (E38 S1 shares it with the planned transform).
+static void realForwardCore(const double *x, uint64_t n, const Cplx *tw, Cplx *z, Cplx *spectrum) {
     const uint64_t m = n / 2;
-    std::vector<Cplx> tw;
-    std::vector<Cplx> z;
-    {
-        // Allocation failure must not throw across the C boundary: callers build with
-        // -fno-exceptions, so a failed allocation terminates; sizes are bounded by kMaxSize.
-        if (!makeTwiddles(n, tw)) return false;
-        z.resize(m);
-    }
     for (uint64_t j = 0; j < m; ++j) z[j] = Cplx{x[2 * j], x[2 * j + 1]};
     // The m-point stage needs exp(-2 pi i j / m) = tw[2 j].
-    if (m >= 2) complexTransform(z.data(), m, tw.data(), 2, -1);
-    spectrum.resize(m + 1);
+    if (m >= 2) complexTransform(z, m, tw, 2, -1);
     for (uint64_t k = 0; k <= m; ++k) {
         const Cplx a = z[k % m];
         const Cplx b = z[(m - k) % m];
@@ -101,6 +86,42 @@ bool realForward(const double *x, uint64_t n, std::vector<Cplx> &spectrum) {
     }
     spectrum[0].im = 0.0;
     spectrum[m].im = 0.0;
+}
+
+bool realForward(const double *x, uint64_t n, std::vector<Cplx> &spectrum) {
+    if (!validSize(n) || x == nullptr) return false;
+    spectrum.clear();
+    if (n == 2) {
+        spectrum.resize(2);
+        spectrum[0] = Cplx{x[0] + x[1], 0.0};
+        spectrum[1] = Cplx{x[0] - x[1], 0.0};
+        return true;
+    }
+    const uint64_t m = n / 2;
+    std::vector<Cplx> tw;
+    std::vector<Cplx> z;
+    {
+        // Allocation failure must not throw across the C boundary: callers build with
+        // -fno-exceptions, so a failed allocation terminates; sizes are bounded by kMaxSize.
+        if (!makeTwiddles(n, tw)) return false;
+        z.resize(m);
+    }
+    spectrum.resize(m + 1);
+    realForwardCore(x, n, tw.data(), z.data(), spectrum.data());
+    return true;
+}
+
+bool realPlanInit(RealPlan &plan, uint64_t n) {
+    if (!validSize(n) || n < 4) return false;
+    if (!makeTwiddles(n, plan.twiddles)) return false;
+    plan.work.assign(n / 2, Cplx{0.0, 0.0});
+    plan.n = n;
+    return true;
+}
+
+bool realForwardPlanned(RealPlan &plan, const double *x, Cplx *spectrum) {
+    if (plan.n < 4 || x == nullptr || spectrum == nullptr || plan.twiddles.size() != plan.n / 2 || plan.work.size() != plan.n / 2) return false;
+    realForwardCore(x, plan.n, plan.twiddles.data(), plan.work.data(), spectrum);
     return true;
 }
 
@@ -152,5 +173,7 @@ namespace n60::fft::offline {
 bool validSize(uint64_t n) { return n >= 2 && n <= kMaxSize && (n & (n - 1)) == 0; }
 bool realForward(const double *x, uint64_t n, std::vector<Cplx> &spectrum) { return N60_FFT_IMPL::realForward(x, n, spectrum); }
 bool realInverse(const std::vector<Cplx> &spectrum, uint64_t n, std::vector<double> &x) { return N60_FFT_IMPL::realInverse(spectrum, n, x); }
+bool realPlanInit(RealPlan &plan, uint64_t n) { return portable::realPlanInit(plan, n); }
+bool realForwardPlanned(RealPlan &plan, const double *x, Cplx *spectrum) { return portable::realForwardPlanned(plan, x, spectrum); }
 }  // namespace n60::fft::offline
 #undef N60_FFT_IMPL

@@ -248,6 +248,12 @@ target_include_directories(n60core_generator_test PRIVATE src)
 target_link_libraries(n60core_generator_test PRIVATE n60core)
 add_test(NAME n60core_generator COMMAND n60core_generator_test)
 
+# E38 S1: moving-microphone average (measure ABI v7) and the band generators (graph ABI v56).
+add_executable(n60core_moving_average_test tests/test_moving_average.cpp)
+target_include_directories(n60core_moving_average_test PRIVATE src tests)
+target_link_libraries(n60core_moving_average_test PRIVATE n60core)
+add_test(NAME n60core_moving_average COMMAND n60core_moving_average_test)
+
 # E19 S12c-sub: probe feed stage (ABI v51).
 add_executable(n60core_probe_feed_test tests/test_probe_feed.cpp)
 target_include_directories(n60core_probe_feed_test PRIVATE src)
