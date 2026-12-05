@@ -656,6 +656,11 @@ add_executable(n60core_upmix_test tests/test_upmix.cpp)
 target_link_libraries(n60core_upmix_test PRIVATE n60core)
 add_test(NAME n60core_upmix COMMAND n60core_upmix_test)
 
+# E35 S1: crosstalk cancellation design (n60/xtc.h).
+add_executable(n60core_xtc_test tests/test_xtc.cpp)
+target_link_libraries(n60core_xtc_test PRIVATE n60core)
+add_test(NAME n60core_xtc COMMAND n60core_xtc_test)
+
 # E21 S10b: passive ambient field analysis (n60/anc_design.h v2).
 add_executable(n60core_ambient_field_test tests/test_ambient_field.cpp)
 target_link_libraries(n60core_ambient_field_test PRIVATE n60core)

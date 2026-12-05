@@ -29,6 +29,7 @@
 #include "n60/speaker.h"
 #include "n60/upmix.h"
 #include "n60/xover.h"
+#include "n60/xtc.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -80,6 +81,8 @@ typedef struct n60_core_abi_info {
     uint32_t exportVersion;         /* E17 S3, appended; the export domain has no principal struct */
     uint32_t clockVersion;          /* E37 S1, appended */
     uint32_t clockResamplerConfigSize; /* sizeof(n60_clock_resampler_config) */
+    uint32_t xtcVersion;            /* E35 S1, appended */
+    uint32_t xtcOptionsSize;        /* sizeof(n60_xtc_options) */
 } n60_core_abi_info;
 
 /* Returns 1 and fills info, or 0 for a null pointer or a structSize smaller than the first two fields. */

@@ -36,7 +36,7 @@ extension FeatureFlag {
         .subAwareAnc, .longFIR, .outputProtection, .headphones, .mimoTreatment, .dynamicsExtras, .roomModel,
         .parallelRender, .multirate, .rateAdapt, .coreDesigners,
         .eqPageEnhancements, .dynamicsSound, .designLanguage, .followOutput, .dashboardRemote, .virtualDriver, .benchKit,
-        .blindListening,
+        .blindListening, .speaker3D,
         .setupFlow, .systemPages, .selfQualification, .headphonesPage, .activeAcousticsPage,
         .activeCommissioning, .settingsPage, .automation, .localAPI, .overloadStepDown,
         .filterExport, .autoDither,
@@ -676,5 +676,16 @@ extension FeatureFlag {
         title: "Output dither",
         epic: "E17",
         graduated: true
+    )
+}
+
+extension FeatureFlag {
+    /// E35: 3D sound from two speakers (crosstalk cancellation). S1 adds only the design core (`n60/xtc.h`); no Swift reads
+    /// the flag yet (S2 builds the stage, S3 the page). Off: the app is as before. Dark until S3 graduates it; removed in the
+    /// flag-cleanup phase.
+    static let speaker3D = FeatureFlag(
+        id: "e35.speaker-3d",
+        title: "3D sound from two speakers",
+        epic: "E35"
     )
 }
