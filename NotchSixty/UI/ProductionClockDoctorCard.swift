@@ -11,12 +11,26 @@ struct ProductionClockDoctorCard: View {
     /// E37 S5: the drift meter shared with the drift card (one poller). The doctor configures and polls it with the clock
     /// master as the reference, and reads each satellite's drift from it.
     var meter: ClockDriftMeter?
-    @StateObject private var model = ClockDoctorModel()
+    /// Where the satellite reports come from: the engine's running session; a test (E37 G29) passes a fake report.
+    var reportSource: (() -> [SatelliteReport])?
+    @StateObject private var model: ClockDoctorModel
     @State private var actionError: String?
     @Environment(\.deviceOffsetStore) private var storeOffsets
     @State private var sheetModel: ClockOffsetSheetModel?
     @State private var showSheet = false
     @State private var autoRechecking = false
+
+    init(
+        engine: AudioIOEngine, meter: ClockDriftMeter? = nil, model: ClockDoctorModel? = nil,
+        reportSource: (() -> [SatelliteReport])? = nil
+    ) {
+        self.engine = engine
+        self.meter = meter
+        self.reportSource = reportSource
+        _model = StateObject(wrappedValue: model ?? ClockDoctorModel())
+    }
+
+    private func reports() -> [SatelliteReport] { reportSource?() ?? engine.clockDoctorReports() }
 
     private func refresh() {
         let table = engine.outputDeviceProfileConfiguration?.deviceOffsets
@@ -25,7 +39,7 @@ struct ProductionClockDoctorCard: View {
             ? [] : Set(((try? CoreAudioInputDeviceCatalog().inputDevices()) ?? []).map(\.uid))
         var drift: [String: ClockDriftRow.State] = [:]
         if let meter, let masterUID = engine.clockMasterUID {
-            let used = ([masterUID] + engine.clockDoctorReports().map(\.uid))
+            let used = ([masterUID] + reports().map(\.uid))
             let targets = ClockDriftTargets.resolve(
                 outputDevices: engine.outputDevices, usedUIDs: used, referenceUID: masterUID, selectedUID: masterUID)
             meter.configure(devices: targets.devices, referenceUID: targets.referenceUID)
@@ -33,7 +47,7 @@ struct ProductionClockDoctorCard: View {
             drift = Dictionary(meter.rows.map { ($0.uid, $0.state) }, uniquingKeysWith: { first, _ in first })
         }
         model.update(
-            reports: engine.clockDoctorReports(), devices: engine.outputDevices,
+            reports: reports(), devices: engine.outputDevices,
             masterUID: engine.clockMasterUID, recommended: engine.recommendedClockMasterUID(),
             offsets: table, showOffsets: true, inputUIDs: inputUIDs, measuring: autoRechecking || showSheet,
             drift: drift, crossovers: ClockHealth.crossovers(routing: engine.speakerRoutingConfiguration))

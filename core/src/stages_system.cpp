@@ -95,7 +95,7 @@ constexpr double kButterQ = 0.70710678118654752440;
 
 // ---- lane rules --------------------------------------------------------------------
 
-enum class Lanes { MaskOnly, MaskOrOne, Pair, PairOrMask, Single };
+enum class Lanes { MaskOnly, MaskOrOne, Pair, Single };
 
 bool lanesOk(const n60_stage_desc &s, uint32_t outCh, Lanes rule) {
     const bool maskInRange = outCh >= 64 || (s.laneMask >> outCh) == 0;
@@ -105,9 +105,6 @@ bool lanesOk(const n60_stage_desc &s, uint32_t outCh, Lanes rule) {
             if (s.laneMask != 0) return s.laneA == 0 && s.laneB == 0 && maskInRange;
             return s.laneB == 0 && (s.laneA == N60_LANE_ALL || s.laneA < outCh);
         case Lanes::Pair: return s.laneMask == 0 && s.laneA < outCh && s.laneB < outCh && s.laneA != s.laneB;
-        case Lanes::PairOrMask:
-            if (s.laneMask != 0) return s.laneA == 0 && s.laneB == 0 && maskInRange;
-            return s.laneA < outCh && s.laneB < outCh && s.laneA != s.laneB;
         case Lanes::Single: return s.laneMask == 0 && s.laneB == 0 && s.laneA < outCh;
     }
     return false;
@@ -125,13 +122,10 @@ Lanes ruleOf(uint32_t kind) {
         case N60_STAGE_ANALYSER_TAP_DYN:
         case N60_STAGE_DITHER:  // ABI v52
         case N60_STAGE_ANC_CAPTURE: return Lanes::MaskOnly;
-        case N60_STAGE_SYMMETRY:
         case N60_STAGE_CROSSFEED:
         case N60_STAGE_CROSSTALK:
         case N60_STAGE_STEREO_CROSSOVER:
         case N60_STAGE_HEADPHONE: return Lanes::Pair;
-        case N60_STAGE_DELTA_CAPTURE:
-        case N60_STAGE_DELTA_SUBTRACT: return Lanes::PairOrMask;  // ABI v31: a lane pair, or a lane mask
         case N60_STAGE_ANC_GUARD:
         case N60_STAGE_ANC_INJECT: return Lanes::Single;
         default: return Lanes::MaskOrOne;
@@ -219,7 +213,6 @@ uint32_t expectedParamCount(uint32_t kind, const float *p, uint32_t have) {
             return have >= 11 && isInt(p[10]) && p[10] >= 0.0f && p[10] <= static_cast<float>(kAmbMaxTrailer)
                        ? 11u + 3u * static_cast<uint32_t>(p[10])
                        : 0u;
-        case N60_STAGE_SYMMETRY: return 1;
         case N60_STAGE_CROSSFEED: return 1;
         case N60_STAGE_CROSSTALK: return 2;
         case N60_STAGE_HEADPHONE:
@@ -234,8 +227,6 @@ uint32_t expectedParamCount(uint32_t kind, const float *p, uint32_t have) {
         case N60_STAGE_MUTE: return 1;
         case N60_STAGE_THERMAL_LIMIT: return 2;  // ABI v49: level dBFS, time constant ms
         case N60_STAGE_DITHER: return 1;         // ABI v52: bits
-        case N60_STAGE_DELTA_CAPTURE:
-        case N60_STAGE_DELTA_SUBTRACT: return 1;
         case N60_STAGE_EXTERNAL: return 1;
         case N60_STAGE_FRAC_DELAY: return 2;
         case N60_STAGE_ANC_GUARD: return kGuardParams;
@@ -347,10 +338,6 @@ struct AmbShared {
     uint32_t xf[kAmbMaxSec];    // frames left in a section's coefficient crossfade
     uint32_t n;                 // sections in use: 3 + trailer count
     uint32_t pad;
-};
-struct SymShared {
-    Ramp gl, gr;
-    float seen;
 };
 struct CfShared {
     Ramp a;
@@ -545,32 +532,6 @@ struct XoShared {
     float gain, pad;
 };
 
-// ABI v30 delta audition. CAPTURE keeps the last `cap` input frames of each lane; `wp` is the next write slot of both.
-// ABI v31: n lanes (a pair, or the lanes of a mask in ascending order). delay[k] is the whole-frame delay of lane k's
-// aligned reference; frac[k] is non-zero when the lane's protection look-ahead leaves a fraction of a frame (the reference
-// is then read through a windowed-sinc interpolator of kDeltaTaps taps).
-constexpr uint32_t kDeltaTaps = 32;
-struct DeltaShared {
-    uint32_t cap, wp, n, keepNeed;
-    uint32_t delay[N60_GRAPH_MAX_CHANNELS];
-    float frac[N60_GRAPH_MAX_CHANNELS];
-    // followed by float ring[n][cap], then float taps[n][kDeltaTaps]
-};
-struct DeltaTie {  // SUBTRACT: the index of its CAPTURE in the stage table, bound when the snapshot is built
-    uint32_t capture, bound;
-};
-inline float *deltaRing(DeltaShared *d, uint32_t k) { return reinterpret_cast<float *>(d + 1) + size_t(k) * d->cap; }
-inline float *deltaTaps(DeltaShared *d, uint32_t k) {
-    return reinterpret_cast<float *>(d + 1) + size_t(d->n) * d->cap + size_t(k) * kDeltaTaps;
-}
-inline uint32_t deltaLaneCount(const n60_stage_desc &s) {
-    return s.laneMask != 0 ? static_cast<uint32_t>(std::popcount(s.laneMask)) : 2u;
-}
-inline uint32_t deltaLaneCount(const StageRec &r) { return r.laneMask != 0 ? r.laneCount : 2u; }
-inline uint32_t deltaLane(const StageRec &r, uint32_t k) {
-    return r.laneMask != 0 ? laneOf(r, k) : (k == 0 ? r.laneA : r.laneB);
-}
-
 struct GuardBand {
     double b0, b2, a1, a2, z1, z2;
 };
@@ -616,7 +577,6 @@ bool isSystemKind(uint32_t kind) N60_RT_NONBLOCKING {
     switch (kind) {
         case N60_STAGE_BASS_MGMT:
         case N60_STAGE_AMBIENT:
-        case N60_STAGE_SYMMETRY:
         case N60_STAGE_CROSSFEED:
         case N60_STAGE_CROSSTALK:
         case N60_STAGE_HEADPHONE:
@@ -629,8 +589,6 @@ bool isSystemKind(uint32_t kind) N60_RT_NONBLOCKING {
         case N60_STAGE_DITHER:
         case N60_STAGE_FRAC_DELAY:
         case N60_STAGE_STEREO_CROSSOVER:
-        case N60_STAGE_DELTA_CAPTURE:
-        case N60_STAGE_DELTA_SUBTRACT:
         case N60_STAGE_EXTERNAL:
         case N60_STAGE_ANALYSER_TAP_EQ:
         case N60_STAGE_ANALYSER_TAP_DYN:
@@ -671,7 +629,6 @@ bool paramOk(uint32_t kind, uint32_t i, float v, const float *p, double rate, ui
             if (i >= 11) return inR(t[0], 20.0, rate * 0.45) && inR(t[1], kAmbMinDb, kAmbMaxDb) && inR(t[2], kAmbMinQ, kAmbMaxQ);
             return true;
         }
-        case N60_STAGE_SYMMETRY: return inR(v, -1.0, 1.0);
         case N60_STAGE_CROSSFEED: return inR(v, 0.0, 0.5);
         case N60_STAGE_CROSSTALK: return i == 0 ? inR(v, 200.0, 2000.0) : inR(v, 0.0, 1.0);
         case N60_STAGE_HEADPHONE:
@@ -734,8 +691,6 @@ bool paramOk(uint32_t kind, uint32_t i, float v, const float *p, double rate, ui
         case N60_STAGE_MUTE: return v == 0.0f || v == 1.0f;
         case N60_STAGE_THERMAL_LIMIT: return i == 0 ? inR(v, -60.0, 0.0) : inR(v, 100.0, 30000.0);
         case N60_STAGE_DITHER: return isInt(v) && v >= 8.0f && v <= 24.0f;
-        case N60_STAGE_DELTA_CAPTURE:
-        case N60_STAGE_DELTA_SUBTRACT: return v == 1.0f;
         case N60_STAGE_EXTERNAL: return v == 0.0f || v == 1.0f;
         case N60_STAGE_FRAC_DELAY: return i == 0 ? (isInt(v) && v >= 0.0f && v <= static_cast<float>(kFdCapacity - 2u)) : inR(v, 0.0, 1.0);
         case N60_STAGE_ANC_GUARD:
@@ -773,8 +728,6 @@ bool paramOk(uint32_t kind, uint32_t i, float v, const float *p, double rate, ui
 n60_status validateSystemStage(const n60_stage_desc &s, double rate, uint32_t outCh) {
     if (!lanesOk(s, outCh, ruleOf(s.kind))) return N60_STATUS_BAD_ARGUMENT;
     if (s.kind == N60_STAGE_ANC_CAPTURE || isAnalyserTap(s.kind)) {
-        if (s.capacityFrames < 1 || s.capacityFrames > N60_GRAPH_MAX_DELAY_FRAMES) return N60_STATUS_BAD_ARGUMENT;
-    } else if (s.kind == N60_STAGE_DELTA_CAPTURE) {
         if (s.capacityFrames < 1 || s.capacityFrames > N60_GRAPH_MAX_DELAY_FRAMES) return N60_STATUS_BAD_ARGUMENT;
     } else if (s.kind == N60_STAGE_EXTERNAL) {
         if (s.capacityFrames > N60_GRAPH_MAX_DELAY_FRAMES) return N60_STATUS_BAD_ARGUMENT;
@@ -873,7 +826,6 @@ void systemSizes(const n60_stage_desc &s, double rate, size_t &perLane, size_t &
     shared = 0;
     switch (s.kind) {
         case N60_STAGE_AMBIENT: perLane = up(sizeof(AmbLane)); shared = up(sizeof(AmbShared)); break;
-        case N60_STAGE_SYMMETRY: shared = up(sizeof(SymShared)); break;
         case N60_STAGE_CROSSFEED: shared = up(sizeof(CfShared)); break;
         case N60_STAGE_CROSSTALK: shared = up(sizeof(CtShared)); break;
         case N60_STAGE_HEADPHONE: shared = up(sizeof(HpShared)); break;
@@ -884,10 +836,6 @@ void systemSizes(const n60_stage_desc &s, double rate, size_t &perLane, size_t &
         case N60_STAGE_DITHER: perLane = up(sizeof(DitherLane)); break;
         case N60_STAGE_FRAC_DELAY: perLane = up(sizeof(FdLane)); break;
         case N60_STAGE_STEREO_CROSSOVER: perLane = up(sizeof(XoLane)); shared = up(sizeof(XoShared)); break;
-        case N60_STAGE_DELTA_CAPTURE:
-            shared = up(sizeof(DeltaShared) + size_t(deltaLaneCount(s)) * (size_t(s.capacityFrames) + kDeltaTaps) * sizeof(float));
-            break;
-        case N60_STAGE_DELTA_SUBTRACT: shared = up(sizeof(DeltaTie)); break;
         case N60_STAGE_ANC_INJECT: shared = up(sizeof(InjectShared)); break;
         case N60_STAGE_ANC_GUARD: shared = up(sizeof(GuardState)); break;
         case N60_STAGE_ANALYSER_TAP_EQ:
@@ -999,14 +947,6 @@ void systemInit(SnapHeader *h, const StageRec &r) {
                 rampInit(a->g, static_cast<float>(db2lin(p[0])));
                 a->seen = p[0];
             }
-            break;
-        }
-        case N60_STAGE_SYMMETRY: {
-            SymShared *s = reinterpret_cast<SymShared *>(sh);
-            const double a = (static_cast<double>(p[0]) + 1.0) * kPi * 0.25;
-            rampInit(s->gl, static_cast<float>(std::sqrt(2.0) * std::cos(a)));
-            rampInit(s->gr, static_cast<float>(std::sqrt(2.0) * std::sin(a)));
-            s->seen = p[0];
             break;
         }
         case N60_STAGE_CROSSFEED: {
@@ -1273,7 +1213,6 @@ n60_status validateSystemParam(const SnapHeader *h, const StageRec &r, uint32_t 
             return N60_STATUS_UNSUPPORTED;  // lane indexes, section counts, extra-sub count
         }
         case N60_STAGE_AMBIENT: live = idx != 10; break;  // ABI v32: bands and trailer sections are live; the count is topology
-        case N60_STAGE_SYMMETRY:
         case N60_STAGE_CROSSFEED: live = true; break;
         case N60_STAGE_CROSSTALK: live = true; break;
         case N60_STAGE_HEADPHONE: {
@@ -1401,29 +1340,7 @@ void runAmbient(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames
     ambientFinish(h, r, frames);
 }
 
-constexpr uint32_t kSymChunk = 256;
-
-void runSymmetry(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) {
-    SymShared &s = *reinterpret_cast<SymShared *>(sharedState(h, r));
-    const float pos = paramsOf(h, r)[0];
-    if (pos != s.seen) {
-        s.seen = pos;
-        const double a = (static_cast<double>(pos) + 1.0) * kPi * 0.25;
-        rampSet(s.gl, static_cast<float>(std::sqrt(2.0) * std::cos(a)), h->rampFrames);
-        rampSet(s.gr, static_cast<float>(std::sqrt(2.0) * std::sin(a)), h->rampFrames);
-    }
-    float *a = lanes[r.laneA];
-    float *b = lanes[r.laneB];
-    float gv[kSymChunk];
-    for (uint32_t done = 0; done < frames;) {
-        const uint32_t n = std::min(kSymChunk, frames - done);
-        simd::rampFill(gv, s.gl.cur, s.gl.target, s.gl.step, s.gl.remaining, n);
-        simd::mulVec(a + done, a + done, gv, n);
-        simd::rampFill(gv, s.gr.cur, s.gr.target, s.gr.step, s.gr.remaining, n);
-        simd::mulVec(b + done, b + done, gv, n);
-        done += n;
-    }
-}
+constexpr uint32_t kPairChunk = 256;  // chunk of the pair stages' ramp buffers
 
 void runCrossfeed(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) {
     CfShared &s = *reinterpret_cast<CfShared *>(sharedState(h, r));
@@ -1436,9 +1353,9 @@ void runCrossfeed(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fram
     float *b = lanes[r.laneB];
     // E20 S10 part 4 (G14): the blend ramp is filled a chunk at a time and the blend runs four frames per step:
     // a = fma(d, l, c * r), b = fma(d, r, c * l) with d = 1 - c, the same arithmetic in the vector body and the tail.
-    float cv[kSymChunk];
+    float cv[kPairChunk];
     for (uint32_t done = 0; done < frames;) {
-        const uint32_t n = std::min(kSymChunk, frames - done);
+        const uint32_t n = std::min(kPairChunk, frames - done);
         simd::rampFill(cv, s.a.cur, s.a.target, s.a.step, s.a.remaining, n);
         float *pa = a + done, *pb = b + done;
         uint32_t i = 0;
@@ -2069,75 +1986,6 @@ void runCapture(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames
         }
     }
     cs.written.store(w + frames, std::memory_order_release);
-}
-
-// ---- delta audition (ABI v30) ---------------------------------------------------------------
-
-void runDeltaCapture(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) {
-    DeltaShared &d = *reinterpret_cast<DeltaShared *>(sharedState(h, r));
-    const uint32_t cap = d.cap;
-    for (uint32_t k = 0; k < d.n; ++k) {
-        float *ring = deltaRing(&d, k);
-        const float *in = lanes[deltaLane(r, k)];
-        uint32_t pos = d.wp;
-        for (uint32_t i = 0; i < frames; ++i) {
-            ring[pos] = in[i];
-            if (++pos == cap) pos = 0;
-        }
-    }
-    d.wp = (d.wp + frames) % cap;
-}
-
-void runDeltaSubtract(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) {
-    DeltaTie &t = *reinterpret_cast<DeltaTie *>(sharedState(h, r));
-    if (t.bound == 0) return;
-    StageRec &c = stages(h)[t.capture];
-    DeltaShared &d = *reinterpret_cast<DeltaShared *>(sharedState(h, c));
-    const uint32_t cap = d.cap;
-    for (uint32_t k = 0; k < d.n; ++k) {
-        float *ring = deltaRing(&d, k);
-        float *out = lanes[deltaLane(c, k)];
-        const uint32_t delay = d.delay[k];
-        // The capture ran first in this block: frame i of the block sits `frames - i` slots behind d.wp.
-        uint32_t pos = (d.wp + cap - ((frames + delay) % cap)) % cap;
-        if (d.frac[k] == 0.0f) {
-            for (uint32_t i = 0; i < frames; ++i) {
-                out[i] -= ring[pos];
-                if (++pos == cap) pos = 0;
-            }
-            continue;
-        }
-        // Fractional alignment (a protection look-ahead that is not a whole number of frames): ring[pos] is the input
-        // delayed by the whole part; the taps read it from kDeltaTaps / 2 - 1 frames newer to kDeltaTaps / 2 older.
-        // The 32 history samples newest-first end at `newest`; when they do not wrap the ring they are a contiguous run read
-        // backwards, so the dot product has no per-tap wrap test. The float32 accumulator is enough: the taps sum to 1
-        // (designDeltaTaps normalises them) and the 32 products are of one signal, so the rounding error is a few 1e-7
-        // relative to the signal, far below the 24-bit-equivalent floor of the delta being listened to. Four partial sums
-        // keep the loop free of a serial dependency.
-        const float *tap = deltaTaps(&d, k);
-        constexpr uint32_t kOldest = kDeltaTaps - 1;
-        for (uint32_t i = 0; i < frames; ++i) {
-            uint32_t newest = pos + kDeltaTaps / 2 - 1;
-            if (newest >= cap) newest -= cap;
-            const float *run;
-            float window[kDeltaTaps];
-            if (newest >= kOldest) {
-                run = ring + (newest - kOldest);  // oldest..newest, ascending
-            } else {  // the run wraps (rare: once per ring revolution); gather it in the same order
-                for (uint32_t j = 0; j < kDeltaTaps; ++j) window[kOldest - j] = ring[newest >= j ? newest - j : newest + cap - j];
-                run = window;
-            }
-            float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
-            for (uint32_t j = 0; j < kDeltaTaps; j += 4) {
-                a0 += run[kOldest - j] * tap[j];
-                a1 += run[kOldest - j - 1] * tap[j + 1];
-                a2 += run[kOldest - j - 2] * tap[j + 2];
-                a3 += run[kOldest - j - 3] * tap[j + 3];
-            }
-            out[i] -= (a0 + a1) + (a2 + a3);
-            if (++pos == cap) pos = 0;
-        }
-    }
 }
 
 // ---- protection ---------------------------------------------------------------------------
@@ -2908,7 +2756,6 @@ void systemLaneFinish(SnapHeader *h, StageRec &r, uint32_t frames) N60_RT_NONBLO
 void runSystem(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) N60_RT_NONBLOCKING {
     switch (r.kind) {
         case N60_STAGE_AMBIENT: runAmbient(h, r, lanes, frames); break;
-        case N60_STAGE_SYMMETRY: runSymmetry(h, r, lanes, frames); break;
         case N60_STAGE_CROSSFEED: runCrossfeed(h, r, lanes, frames); break;
         case N60_STAGE_CROSSTALK: runCrosstalk(h, r, lanes, frames); break;
         case N60_STAGE_HEADPHONE: runHeadphone(h, r, lanes, frames); break;
@@ -2920,8 +2767,6 @@ void runSystem(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames)
         case N60_STAGE_EXTERNAL: runExternal(h, r, lanes, frames); break;
         case N60_STAGE_FRAC_DELAY: runFracDelay(h, r, lanes, frames); break;
         case N60_STAGE_STEREO_CROSSOVER: runStereoCrossover(h, r, lanes, frames); break;
-        case N60_STAGE_DELTA_CAPTURE: runDeltaCapture(h, r, lanes, frames); break;
-        case N60_STAGE_DELTA_SUBTRACT: runDeltaSubtract(h, r, lanes, frames); break;
         case N60_STAGE_ANC_INJECT: runInject(h, r, lanes, frames); break;
         case N60_STAGE_ANALYSER_TAP_EQ:
         case N60_STAGE_ANALYSER_TAP_DYN:
@@ -3096,131 +2941,6 @@ n60_status readCapture(const SnapHeader *h, uint32_t stageId, uint32_t lane, uin
     const uint64_t w2 = cs.claimed.load(std::memory_order_relaxed);
     if (w2 - startSample > cap) return N60_STATUS_UNSUPPORTED;  // overwritten while copying
     return N60_STATUS_OK;
-}
-
-}  // namespace n60
-
-// ---- delta audition: binding and rebuild carry -----------------------------------------------
-
-namespace n60 {
-
-static double besselI0(double x) {
-    double sum = 1.0, term = 1.0;
-    for (int k = 1; k < 60; ++k) {
-        term *= (x / (2.0 * k)) * (x / (2.0 * k));
-        sum += term;
-    }
-    return sum;
-}
-
-// Windowed-sinc taps (Kaiser, beta 9) for a delay of M + f frames read as x[n - M - j], j = -15..16 (tap index j + 15).
-static void designDeltaTaps(double f, float *taps) {
-    constexpr double kPi = 3.14159265358979323846;
-    constexpr double beta = 9.0;
-    const int half = static_cast<int>(kDeltaTaps / 2);
-    double sum = 0.0;
-    double v[kDeltaTaps];
-    for (int t = 0; t < static_cast<int>(kDeltaTaps); ++t) {
-        const double x = static_cast<double>(t - (half - 1)) - f;
-        const double w = besselI0(beta * std::sqrt(std::fmax(0.0, 1.0 - (x / half) * (x / half)))) / besselI0(beta);
-        v[t] = (std::fabs(x) < 1e-12 ? 1.0 : std::sin(kPi * x) / (kPi * x)) * w;
-        sum += v[t];
-    }
-    for (uint32_t t = 0; t < kDeltaTaps; ++t) taps[t] = static_cast<float>(v[t] / sum);
-}
-
-bool deltaFinalize(SnapHeader *h) {
-    StageRec *table = stages(h);
-    uint32_t capIdx = h->stageCount, subIdx = h->stageCount;
-    for (uint32_t i = 0; i < h->stageCount; ++i) {
-        if (table[i].kind == N60_STAGE_DELTA_CAPTURE) capIdx = i;
-        if (table[i].kind == N60_STAGE_DELTA_SUBTRACT) subIdx = i;
-    }
-    if (capIdx == h->stageCount && subIdx == h->stageCount) return true;
-    if (capIdx >= subIdx || subIdx >= h->stageCount) return false;
-    uint32_t perLane[N60_GRAPH_MAX_CHANNELS];
-    uint32_t atCapture[N60_GRAPH_MAX_CHANNELS];
-    snapshotLaneLatency(h, subIdx, perLane);
-    snapshotLaneLatency(h, capIdx, atCapture);  // only the latency between the two stages must be bridged
-    for (uint32_t l = 0; l < N60_GRAPH_MAX_CHANNELS; ++l) perLane[l] = perLane[l] >= atCapture[l] ? perLane[l] - atCapture[l] : 0;
-    // ABI v31 (G52): a protection look-ahead of a non-whole number of frames is reported rounded up, so the lane's true
-    // delay is the reported latency minus the rounding. Track it per lane as a fraction of a frame.
-    double over[N60_GRAPH_MAX_CHANNELS] = {};
-    for (uint32_t i = capIdx + 1; i < subIdx; ++i) {
-        const StageRec &r = table[i];
-        if (r.kind != N60_STAGE_PROTECTION) continue;
-        const ProtCfg pc = protCfg(paramsOf(h, r), h->sampleRate, r.paramCount);
-        if (pc.factor < 2 || pc.laHigh % pc.factor == 0) continue;
-        const double rounding = static_cast<double>(pc.factor - pc.laHigh % pc.factor) / static_cast<double>(pc.factor);
-        for (uint32_t l = 0; l < r.laneCount; ++l) over[laneOf(r, l)] += rounding;
-    }
-    StageRec &c = table[capIdx];
-    DeltaShared &d = *reinterpret_cast<DeltaShared *>(sharedState(h, c));
-    d.cap = c.capacity;
-    d.wp = 0;
-    d.n = deltaLaneCount(c);
-    if (d.n > N60_GRAPH_MAX_CHANNELS) return false;
-    uint64_t need = 0;
-    uint32_t keepNeed = 0;
-    for (uint32_t k = 0; k < d.n; ++k) {
-        const uint32_t lane = deltaLane(c, k);
-        double exact = static_cast<double>(perLane[lane]) - over[lane];
-        if (exact < 0.0) exact = 0.0;
-        uint32_t whole = static_cast<uint32_t>(std::floor(exact + 1e-9));
-        double f = exact - static_cast<double>(whole);
-        if (f < 1e-6) f = 0.0;
-        d.frac[k] = static_cast<float>(f);
-        d.delay[k] = whole;
-        uint32_t extra = 0;
-        if (f != 0.0) {
-            // The interpolator reads kDeltaTaps / 2 - 1 frames newer than the whole delay, so that must not be the future.
-            if (whole < kDeltaTaps / 2 - 1) return false;
-            designDeltaTaps(f, deltaTaps(&d, k));
-            extra = kDeltaTaps / 2;
-        }
-        need = std::max<uint64_t>(need, uint64_t(h->maxBlockFrames) + whole + extra);
-        keepNeed = std::max(keepNeed, whole + extra);
-    }
-    d.keepNeed = keepNeed;
-    if (need > d.cap) return false;
-    DeltaTie &t = *reinterpret_cast<DeltaTie *>(sharedState(h, table[subIdx]));
-    t.capture = capIdx;
-    t.bound = 1;
-    return true;
-}
-
-uint64_t deltaCarry(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING {
-    if (from == nullptr || to == nullptr) return 0;
-    StageRec *dst = stages(to);
-    const StageRec *src = stages(from);
-    uint64_t bytes = 0;
-    for (uint32_t i = 0; i < to->stageCount; ++i) {
-        if (dst[i].kind != N60_STAGE_DELTA_CAPTURE) continue;
-        for (uint32_t j = 0; j < from->stageCount; ++j) {
-            if (src[j].kind != N60_STAGE_DELTA_CAPTURE || src[j].id != dst[i].id) continue;
-            DeltaShared &a = *reinterpret_cast<DeltaShared *>(sharedState(from, src[j]));
-            DeltaShared &b = *reinterpret_cast<DeltaShared *>(sharedState(to, dst[i]));
-            if (a.n != b.n) break;  // another lane set: the history belongs to other lanes
-            // Copy the newest frames the new ring can keep and still take a block, and no more than its alignment can
-            // read: oldest first, so the history ends at wp.
-            uint32_t keep = std::min(a.cap, b.cap) > to->maxBlockFrames ? std::min(a.cap, b.cap) - to->maxBlockFrames : 0u;
-            keep = std::min(keep, b.keepNeed);
-            for (uint32_t k = 0; k < b.n; ++k) {
-                const float *ra = deltaRing(&a, k);
-                float *rb = deltaRing(&b, k);
-                uint32_t pa = (a.wp + a.cap - keep % a.cap) % a.cap;
-                for (uint32_t n = 0; n < keep; ++n) {
-                    rb[n] = ra[pa];
-                    if (++pa == a.cap) pa = 0;
-                }
-                for (uint32_t n = keep; n < b.cap; ++n) rb[n] = 0.0f;
-            }
-            b.wp = keep % b.cap;
-            bytes += uint64_t(b.n) * uint64_t(keep) * sizeof(float);
-            break;
-        }
-    }
-    return bytes;
 }
 
 }  // namespace n60

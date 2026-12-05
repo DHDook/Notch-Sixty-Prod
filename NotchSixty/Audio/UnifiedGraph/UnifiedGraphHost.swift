@@ -307,24 +307,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
         return result
     }
 
-    // MARK: Publish built off the caller's thread (E23 S6, G11)
-
-    /// Like `apply`, but a topology change builds its snapshot (stage design, FIR partitioning, arena layout: about 10 ms
-    /// for eight distinct 262,144-tap filters on an M4, `core/bench` R16 publish_ms) on a detached task, so the calling
-    /// actor is free while it builds. Parameter posts and unchanged specs return at once, as `apply` does. Latest wins: when
-    /// a later `apply`, `applyPostOnly`, `applyOffCaller` or `applyBuildingOffCaller` lands while this one builds, this one
-    /// returns `.superseded` without publishing (the later spec is already the graph's, or is building). When the host's own
-    /// state (dither, shed flags, the input-over detector) changed while it built, the build is dropped and the spec is
-    /// applied synchronously instead. A later call that throws does not supersede the build (E23 S6b). The swap and any
-    /// fallback run on the cooperative pool under the host lock (the core's one-control-thread rule holds through the lock).
-    @discardableResult
-    func applyBuildingOffCaller(_ newSpec: UnifiedGraphSpec, linearFade: Bool = false) async throws -> UnifiedGraphApplyResult {
-        guard let plan = try planPreparedPublish(newSpec, linearFade: linearFade) else {
-            return try apply(newSpec, linearFade: linearFade)
-        }
-        let prepared = try await Task.detached(priority: .userInitiated) { try UnifiedGraphPreparedPublish(plan) }.value
-        return try await Self.swapRetryingQueueFull(prepared, into: self)
-    }
+    // MARK: Publish built off the caller's thread (E23 S6, G11; `applyOffCaller` since E23 S6b)
 
     /// Step 1, any thread: what a publish of `requested` would build, or nil when `apply` would post parameters or change
     /// nothing (no build needed). A spec the core would refuse throws here (`n60_graph_validate`, E23 S6b) and leaves any
@@ -422,8 +405,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
 
     /// The production publish (stereo, N-channel and binaural transports, the measurement session). Validates `newSpec`
     /// against the core synchronously and throws on refusal, before the caller commits anything. A parameter post, an
-    /// unchanged spec, a light spec or one with a delta pair (whose ring check runs only in the build) applies at once, as
-    /// `apply` does. A heavy topology change returns `.building`: its snapshot builds on `deferredBuildQueue` and swaps in
+    /// unchanged spec or a light spec applies at once, as `apply` does. A heavy topology change returns `.building`: its snapshot builds on `deferredBuildQueue` and swaps in
     /// later; `completion` (any thread, never called synchronously) then gets `.published`, `.superseded` or the error.
     /// Until then `spec` is the old graph's.
     @discardableResult
@@ -431,7 +413,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
         _ newSpec: UnifiedGraphSpec, linearFade: Bool = false,
         completion: (@Sendable (Result<UnifiedGraphApplyResult, Error>) -> Void)? = nil
     ) throws -> UnifiedGraphApplyResult {
-        guard newSpec.parameterFloatCount >= offCallerBuildFloats, !newSpec.hasDeltaPair,
+        guard newSpec.parameterFloatCount >= offCallerBuildFloats,
               let plan = try planPreparedPublish(newSpec, linearFade: linearFade) else {
             return try apply(newSpec, linearFade: linearFade)
         }
@@ -502,7 +484,9 @@ final class UnifiedGraphHost: @unchecked Sendable {
         return true
     }
 
-    /// As `swapRetryingQueueFull`, blocking the calling thread between attempts (the `applyOffCaller` build queue only).
+    /// Swaps `prepared` in, collecting and retrying while the publish queue is full (the realtime side has not taken the
+    /// previous snapshot yet), for up to about 200 ms; then the QUEUE_FULL error is thrown. Blocks the calling thread
+    /// between attempts (the `applyOffCaller` build queue only).
     private static func swapRetryingQueueFullBlocking(_ prepared: UnifiedGraphPreparedPublish, into host: UnifiedGraphHost) throws
         -> UnifiedGraphApplyResult {
         var attempt = 0
@@ -513,22 +497,6 @@ final class UnifiedGraphHost: @unchecked Sendable {
                 attempt += 1
                 host.collect()
                 usleep(2_000)
-            }
-        }
-    }
-
-    /// Swaps `prepared` in, collecting and retrying while the publish queue is full (the realtime side has not taken the
-    /// previous snapshot yet), for up to about 200 ms; then the QUEUE_FULL error is thrown.
-    private static func swapRetryingQueueFull(_ prepared: UnifiedGraphPreparedPublish, into host: UnifiedGraphHost) async throws
-        -> UnifiedGraphApplyResult {
-        var attempt = 0
-        while true {
-            do {
-                return try host.applyPrepared(prepared)
-            } catch UnifiedGraphError.coreStatus(N60_STATUS_QUEUE_FULL.rawValue) where attempt < 100 {
-                attempt += 1
-                host.collect()
-                try? await Task.sleep(nanoseconds: 2_000_000)
             }
         }
     }
@@ -1360,9 +1328,4 @@ struct UnifiedGraphDynamicsReading: Equatable, Sendable {
 extension UnifiedGraphSpec {
     /// E23 S6b: every stage's parameter floats added up, the rough cost of a build (FIR taps and responses dominate it).
     var parameterFloatCount: Int { stages.reduce(0) { $0 + $1.params.count } }
-
-    /// E23 S6b: true when the spec has a delta capture or subtract stage, whose ring check runs only in the build.
-    var hasDeltaPair: Bool {
-        stages.contains { $0.kind == N60_STAGE_DELTA_CAPTURE.rawValue || $0.kind == N60_STAGE_DELTA_SUBTRACT.rawValue }
-    }
 }

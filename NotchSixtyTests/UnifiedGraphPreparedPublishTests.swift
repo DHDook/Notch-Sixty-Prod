@@ -1,8 +1,8 @@
 import XCTest
 @testable import NotchSixty
 
-/// E23 S6 (G11): `UnifiedGraphHost.applyBuildingOffCaller` builds a topology change's snapshot on a detached task and swaps
-/// it in. At the eight standard rates it must render bit-identically to `apply` of the same spec (through warm-up, fade
+/// E23 S6 (G11): `UnifiedGraphHost.applyOffCaller` builds a topology change's snapshot on its build queue and swaps it in
+/// (E23 S9 part 3, G109: the test-only async variant that ran on the cooperative pool is gone). At the eight standard rates it must render bit-identically to `apply` of the same spec (through warm-up, fade
 /// and after), post parameter-only edits without a build, and let a later edit win over a build still in flight.
 final class UnifiedGraphPreparedPublishTests: XCTestCase {
     private static let rates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]
@@ -51,6 +51,20 @@ final class UnifiedGraphPreparedPublishTests: XCTestCase {
         XCTAssertLessThan(guardBlocks, 20_000, "rebuild never finished at \(rate) Hz", file: file, line: line)
     }
 
+    /// `applyOffCaller` with every topology change built off the caller, awaiting its completion when it builds.
+    private func applyBuilding(_ host: UnifiedGraphHost, _ next: UnifiedGraphSpec,
+                               linearFade: Bool = false) async throws -> UnifiedGraphApplyResult {
+        host.offCallerBuildFloats = 0
+        return try await withCheckedThrowingContinuation { continuation in
+            do {
+                let immediate = try host.applyOffCaller(next, linearFade: linearFade) { continuation.resume(with: $0) }
+                if immediate != .building { continuation.resume(returning: immediate) }
+            } catch {
+                continuation.resume(throwing: error)
+            }
+        }
+    }
+
     func testBuildOffCallerRendersAsApplyAtStandardRates() async throws {
         for rate in Self.rates {
             let twin = try UnifiedGraphHost(spec: spec(rate))
@@ -62,7 +76,7 @@ final class UnifiedGraphPreparedPublishTests: XCTestCase {
             let next = spec(rate, firTaps: 4096)
             XCTAssertNotNil(try host.planPreparedPublish(next), "a topology change needs a build at \(rate) Hz")
             XCTAssertEqual(try twin.apply(next), .published)
-            let result = try await host.applyBuildingOffCaller(next)
+            let result = try await applyBuilding(host, next)
             XCTAssertEqual(result, .published, "at \(rate) Hz")
             XCTAssertEqual(host.spec, twin.spec)
             XCTAssertEqual(host.latencyFrames, twin.latencyFrames)
@@ -72,19 +86,19 @@ final class UnifiedGraphPreparedPublishTests: XCTestCase {
             let posted = spec(rate, gain: 0.5, firTaps: 4096)
             XCTAssertNil(try host.planPreparedPublish(posted))
             XCTAssertEqual(try twin.apply(posted), .posted(count: 1))
-            let postedResult = try await host.applyBuildingOffCaller(posted)
+            let postedResult = try await applyBuilding(host, posted)
             XCTAssertEqual(postedResult, .posted(count: 1))
             try renderTogether(twin, host, from: &index, after: 8, rate: rate)
 
             // The linear fade law travels with the plan.
             let linear = spec(rate, gain: 0.5, firTaps: 2048, firSeed: 2)
             XCTAssertEqual(try twin.apply(linear, linearFade: true), .published)
-            let linearResult = try await host.applyBuildingOffCaller(linear, linearFade: true)
+            let linearResult = try await applyBuilding(host, linear, linearFade: true)
             XCTAssertEqual(linearResult, .published)
             try renderTogether(twin, host, from: &index, after: 4, rate: rate)
 
             // Unchanged.
-            let same = try await host.applyBuildingOffCaller(linear)
+            let same = try await applyBuilding(host, linear)
             XCTAssertEqual(same, .unchanged)
             twin.release()
             host.release()
@@ -122,7 +136,7 @@ final class UnifiedGraphPreparedPublishTests: XCTestCase {
         var bad = spec(rate, firTaps: 256)
         bad.stages.append(UnifiedGraphStageSpec(kind: N60_STAGE_GAIN.rawValue, stageId: 3, laneA: N60_LANE_ALL, params: [0.5]))
         do {
-            _ = try await host.applyBuildingOffCaller(bad)
+            _ = try await applyBuilding(host, bad)
             XCTFail("a duplicate stage id must fail the build")
         } catch let error as UnifiedGraphError {
             guard case .coreStatus = error else { return XCTFail("unexpected \(error)") }

@@ -165,8 +165,9 @@ final class ClockSyncEndToEndTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(lockedAt ?? 0, 3, "\(rate): locked before the lock window")
 
             // The master ran 0.25 s alone before the satellite's first block; what it pushed meanwhile overflowed the ring
-            // and is counted as overruns (G30). From lock on nothing may be lost.
+            // but is start-up fill, not an overrun (G30). From lock on nothing may be lost.
             let atLock = try XCTUnwrap(run.output.reports().first)
+            XCTAssertEqual(atLock.overruns, 0, "\(rate): the master's start-up pushes counted as overruns")
             // Q13: a "spare" cable on a speaker channel is refused before anything plays.
             var onSpeaker = Self.spareCables()
             onSpeaker.outputs[1].channel = 0
@@ -220,6 +221,93 @@ final class ClockSyncEndToEndTests: XCTestCase {
             XCTAssertEqual(report.followerState, N60_CLOCK_STATE_LOCKED, "\(rate)")
             XCTAssertEqual(report.ratioPpm, -37 / (1 + 37e-6), accuracy: 0.5, "\(rate)")
             XCTAssertEqual(report.underruns + report.overruns, 0, "\(rate)")
+        }
+    }
+
+    // MARK: G28
+
+    /// A satellite 250 ppm off the master locks (the follower takes it) and the engine raises the implausible-drift alarm
+    /// that the Dashboard attention item and the Transport page show; an ordinary 37 ppm satellite raises none.
+    func testImplausibleDriftRaisesTheEngineAlarmThroughProductionWiring() throws {
+        for (ppm, alarmed) in [(250.0, true), (37.0, false)] {
+            let run = try start(rate: 48_000)
+            defer { run.engine.removeTestingNChannelSession() }
+            XCTAssertNil(run.engine.clockDriftAlarm, "nothing locked yet")
+            let rig = try XCTUnwrap(SatelliteRig(
+                session: run.session, output: run.output, rate: 48_000, masterBuffer: 512, satelliteBuffer: 480,
+                satelliteOffsetFrames: 1_000, satellitePpm: ppm, masterAirFrames: 0, satelliteAirFrames: 0))
+            XCTAssertNotNil(rig.run(until: 6) { $0.followerState == N60_CLOCK_STATE_LOCKED }, "\(ppm) ppm")
+            let summary = try XCTUnwrap(run.engine.clockSyncTransportSummary)
+            XCTAssertEqual(summary.value, "1 of 1 locked")
+            if alarmed {
+                let alarm = try XCTUnwrap(run.engine.clockDriftAlarm)
+                XCTAssertTrue(alarm.hasPrefix("sat runs -250 ppm from the master"), alarm)
+                XCTAssertEqual(summary.detail, alarm)
+            } else {
+                XCTAssertNil(run.engine.clockDriftAlarm)
+                XCTAssertTrue(summary.detail.hasPrefix("Largest correction -37."), summary.detail)
+            }
+            flags.setEnabled(false, for: .clockSync)
+            XCTAssertNil(run.engine.clockDriftAlarm, "flag off: no alarm")
+            XCTAssertNil(run.engine.clockSyncTransportSummary)
+            flags.setEnabled(true, for: .clockSync)
+        }
+    }
+
+    // MARK: G31
+
+    /// The routed start itself (`buildTransport`, then `buildRoutedTransport`) wires the satellite callback: its session
+    /// comes from the debug factory on a fake driver, and the test does not call `observeSatelliteChanges`. Deleting the
+    /// call in `buildRoutedTransport` leaves the callback nil and the graph unaligned.
+    func testRoutedStartWiresTheSatelliteCallbackAtEveryRate() async throws {
+        for rate in Self.rates {
+            let devices = [Self.device(id: 10, uid: "main", rate: rate), Self.device(id: 11, uid: "sat", rate: rate)]
+            let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: devices))
+            _ = try engine.refreshOutputDevices()
+            try engine.selectOutput(uid: "main")
+            try engine.replaceSpeakerRoutingConfiguration(Self.splitRouting())
+            let output = try XCTUnwrap(engine.selectedOutputDevice)
+            let driver = FakeSatelliteDriver()
+            driver.devices = devices
+            driver.buffer = 480
+            driver.timings = Self.timings(rate: rate)
+            var requests: [RoutedSessionRequest] = []
+            engine.transport.routedSessionFactoryForTesting = { request in
+                requests.append(request)
+                let descriptions = [kAudioChannelLabel_Left, kAudioChannelLabel_Right].map {
+                    AudioChannelDescription(mChannelLabel: $0, mChannelFlags: [], mCoordinates: (0, 0, 0))
+                }
+                var inputMap = N60ProgramInputMap()
+                _ = descriptions.withUnsafeBufferPointer {
+                    N60ProgramInputMapCompile($0.baseAddress!, UInt32($0.count), request.renderGraph.programLayout, &inputMap)
+                }
+                return try CoreAudioNChannelTransportSession(
+                    testingSelectedOutput: request.output, routePlan: request.routePlan, renderGraph: request.renderGraph,
+                    inputMap: inputMap, sampleRate: request.output.nominalSampleRate,
+                    unifiedGraphConfiguration: request.configuration, satelliteDriver: driver)
+            }
+            for state: AudioLifecycleState in [.creatingTap, .creatingAggregate, .openingOutput] { try engine.setLifecycle(state) }
+            try engine.buildTransport(output: output)
+            for state: AudioLifecycleState in [.starting, .running] { try engine.setLifecycle(state) }
+            defer {
+                engine.removeTestingNChannelSession()
+                engine.transport.routedSessionFactoryForTesting = nil
+            }
+
+            XCTAssertEqual(requests.count, 1, "\(rate): the routed start made one session through the factory")
+            XCTAssertEqual(requests.first?.output.uid, "main")
+            let session = try XCTUnwrap(engine.nChannelTransportSession, "\(rate)")
+            XCTAssertTrue(session.routePlan.isRouted)
+            XCTAssertNotNil(session.onSatellitesChanged, "\(rate): the routed start did not wire the satellite callback")
+            let satellites = try XCTUnwrap(session.satelliteOutput, "\(rate): the flagged two-device route runs the satellite path")
+            XCTAssertEqual(driver.log, ["create 11", "start 11"])
+
+            // The first satellite report reaches the engine through the callback the start wired and aligns the graph.
+            await drainMainQueue()
+            let expected = engine.deviceLatencyCompensation(session: session)
+            XCTAssertFalse(expected.isEmpty, "\(rate)")
+            XCTAssertEqual(satellites.appliedDeviceLatencySeconds, expected, "\(rate)")
+            try assertAligned(Running(engine: engine, session: session, output: satellites, driver: driver), rate: rate)
         }
     }
 
