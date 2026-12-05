@@ -81,3 +81,15 @@ enum PluginRackEditNaming {
         return ("Edit Plug-in", nil)
     }
 }
+
+/// E31 S4: after an undo or redo of the Plug-ins rack lands, whole-rack bypass needs its earlier flags again.
+enum PluginRackUndoBypass {
+    /// The flags to remember when `applied` is the whole-rack bypass of `previous` (a redo of "Bypass Rack"); nil otherwise.
+    static func savedFlags(
+        previous: AudioUnitRackConfiguration,
+        applied: AudioUnitRackConfiguration
+    ) -> [UUID: Bool]? {
+        let bypassed = AudioUnitRackBypass.bypassing(previous)
+        return bypassed.configuration == applied ? bypassed.saved : nil
+    }
+}

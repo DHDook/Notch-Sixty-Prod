@@ -1919,8 +1919,9 @@ struct ProductionPluginWorkspace: View {
                 let before = host.rackConfiguration
                 _ = try await product.mutateAudioUnitRack(.replaceConfiguration(target))
                 // Redoing a whole-rack bypass: keep the earlier flags so turning the bypass off restores them.
-                let bypassed = AudioUnitRackBypass.bypassing(before)
-                if bypassed.configuration == target { host.rememberRackBypass(saved: bypassed.saved) }
+                if let saved = PluginRackUndoBypass.savedFlags(previous: before, applied: target) {
+                    host.rememberRackBypass(saved: saved)
+                }
             }
         )
     }

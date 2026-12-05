@@ -222,6 +222,26 @@ final class E31UndoPagesTests: XCTestCase {
         XCTAssertEqual(page.rack, final)
     }
 
+    func testRedoOfWholeRackBypassRestoresRememberedFlags() {
+        var rack = occupiedRack()
+        rack.slots[1].bypassed = true  // slot 1 was already bypassed before the whole-rack bypass
+        let host = AudioUnitHostController(rackConfiguration: rack)
+        let result = AudioUnitRackBypass.bypassing(rack)
+
+        // Redo lands the bypassed rack; the helper supplies the earlier flags.
+        try? host.replaceRackConfiguration(result.configuration)
+        let saved = PluginRackUndoBypass.savedFlags(previous: rack, applied: result.configuration)
+        XCTAssertEqual(saved, result.saved)
+        host.rememberRackBypass(saved: saved ?? [:])
+        XCTAssertEqual(host.rackBypassSaved, result.saved)
+
+        // Turning the bypass off restores slot 0 to on and keeps slot 1 bypassed.
+        let restored = AudioUnitRackBypass.restoring(host.rackConfiguration, saved: host.rackBypassSaved)
+        XCTAssertEqual(restored, rack)
+        // An unrelated applied rack remembers nothing.
+        XCTAssertNil(PluginRackUndoBypass.savedFlags(previous: rack, applied: occupiedRack()))
+    }
+
     func testRackMixDragCoalesces() {
         let page = RackPage(occupiedRack())
         for mix in [0.9, 0.8, 0.7] {
