@@ -13,13 +13,6 @@ extern "C" {
 
 typedef struct {
     bool enabled;
-    double position;
-    float leftGainLinear;
-    float rightGainLinear;
-} N60SymmetryBalanceSnapshot;
-
-typedef struct {
-    bool enabled;
     float amount;
 } N60SpeakerCrossfeedSnapshot;
 
@@ -46,14 +39,6 @@ bool N60SpeakerCrossfeedDesign(
     double amount,
     bool enabled,
     N60SpeakerCrossfeedSnapshot *snapshotOut
-);
-
-bool N60SymmetryBalanceSnapshotIsValid(N60SymmetryBalanceSnapshot snapshot);
-
-bool N60SymmetryBalanceDesign(
-    double position,
-    bool enabled,
-    N60SymmetryBalanceSnapshot *snapshotOut
 );
 
 #ifdef __cplusplus

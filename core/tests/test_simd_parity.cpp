@@ -140,7 +140,6 @@ void buildChain(Chain &c, uint32_t lanes, bool withCoupling) {
     c.add(N60_STAGE_METER_OUT, 9, {});
     if (withCoupling) addBass(c, lanes);
     if (withCoupling) c.add(N60_STAGE_CORE_DYNAMICS, kDynId, {-18, 3, 4, 2, 90, 1, 0, 1, 80, 0});  // legacy 10 values, side-chain high-pass
-    if (withCoupling && lanes >= 2) c.add(N60_STAGE_SYMMETRY, 11, {0.35f}, 0, 1);  // ramps in on the first block (G14)
     if (withCoupling && lanes >= 2) c.add(N60_STAGE_CROSSFEED, 18, {0.3f}, 0, 1);       // E20 S10 part 4: the blend ramps in too
     // High-pass Linkwitz-Riley 4 at 60 Hz, low-pass off, trim -1 dB, one EQ section.
     c.add(N60_STAGE_XOVER, kXoverId, {2, 4, 60, 3, 0, 0, -1, 0, 0, 0, 0, 0, 0, 1, 0, 3000, 2, 1.1f});

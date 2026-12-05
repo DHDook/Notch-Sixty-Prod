@@ -130,7 +130,6 @@ enum MIMOUnroutedPlantModel {
         up.mimo = nil
         // E19 G46: a routed graph's feed at the stage is on the source lanes, before ROUTE, so a render stops there.
         up.routing = nil
-        up.deltaAudition = false
         up.stereoStages.roomFIR = nil
         up.stereoStages.speakerIR = nil
         up.outputProtection = nil

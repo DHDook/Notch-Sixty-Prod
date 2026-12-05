@@ -521,9 +521,6 @@ add_executable(n60core_resample_test tests/test_resample.cpp)
 target_link_libraries(n60core_resample_test PRIVATE n60core)
 add_test(NAME n60core_resample COMMAND n60core_resample_test)
 
-add_executable(n60core_delta_audition_test tests/test_delta_audition.cpp)
-target_link_libraries(n60core_delta_audition_test PRIVATE n60core)
-add_test(NAME n60core_delta_audition COMMAND n60core_delta_audition_test)
 
 # E6 S12d: multiband compressor stage (ABI v25).
 add_executable(n60core_multiband_test tests/test_multiband.cpp)

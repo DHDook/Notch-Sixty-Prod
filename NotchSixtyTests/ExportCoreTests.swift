@@ -52,7 +52,10 @@ final class ExportCoreTests: XCTestCase {
     }
 
     func testEveryKindIsClassified() {
-        for raw in 1...54 {
+        // Kinds 20 (listening symmetry) and 50, 51 (whole-chain delta audition) were retired in graph ABI v55
+        // (E23 S9, G104 and G17): the core refuses them, so no export can ever meet one.
+        let retired: Set<Int> = [20, 50, 51]
+        for raw in 1...54 where !retired.contains(raw) {
             let kind = n60_stage_kind(rawValue: UInt32(raw))
             XCTAssertFalse(FilterExportPlan.classify(kind.rawValue).name.hasPrefix("Stage "), "kind \(raw) is not classified")
         }

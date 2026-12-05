@@ -650,7 +650,6 @@ final class RCSafetyReliabilityTests: XCTestCase {
         XCTAssertFalse(playback.hasActiveImageProcessing)
 
         playback.speakerCrossfeedAmount = 0.3
-        playback.symmetryBalancePosition = 0.4
         playback.crosstalkCancellationAmount = 0.9
         XCTAssertNotEqual(playback, PlaybackControlConfiguration())
         XCTAssertFalse(playback.hasActiveImageProcessing)

@@ -708,7 +708,7 @@ struct RefusedKind {
     uint32_t firKind;
 };
 constexpr RefusedKind kRefusedKinds[] = {
-    {"SYMMETRY", N60_STAGE_SYMMETRY, N60_STAGE_DRIVER_FIR},   {"CROSSFEED", N60_STAGE_CROSSFEED, N60_STAGE_DRIVER_FIR},
+    {"CROSSFEED", N60_STAGE_CROSSFEED, N60_STAGE_DRIVER_FIR},
     {"CROSSTALK", N60_STAGE_CROSSTALK, N60_STAGE_DRIVER_FIR}, {"HEADPHONE", N60_STAGE_HEADPHONE, N60_STAGE_DRIVER_FIR},
     {"PAUSE_GATE", N60_STAGE_PAUSE_GATE, N60_STAGE_DRIVER_FIR}, {"ROUTE", N60_STAGE_ROUTE, N60_STAGE_DRIVER_FIR},
     {"XOVER", N60_STAGE_XOVER, N60_STAGE_DRIVER_FIR},         {"GENERATOR", N60_STAGE_GENERATOR, N60_STAGE_ROOM_FIR},
@@ -721,7 +721,7 @@ void testRefusedKind(double rate, size_t which) {
     const RefusedKind &k = kRefusedKinds[which];
     const uint32_t taps = 32768;
     std::vector<float> h = decaying(taps, 223, 0.02f);
-    const float sym[1] = {0.2f}, cf[1] = {0.2f}, ct[2] = {900, 0.3f}, gate[5] = {-90, 6, 10, 5, 5};
+    const float cf[1] = {0.2f}, ct[2] = {900, 0.3f}, gate[5] = {-90, 6, 10, 5, 5};
     const float hp[11] = {-1, 0.5f, 45, 0.09f, 700, 0, 0, 0, 0, 0, 0};
     const float gen[11] = {1, -20, -6, 1000, 1000, 4000, 4096, 1, 1, 1, 600};
     const float ext[1] = {0};
@@ -737,7 +737,6 @@ void testRefusedKind(double rate, size_t which) {
     const float xo[14] = {3, 0, 100, 3, 0, 1000, 0, 0, 0, 50, 0.707f, 25, 0.5f, 0};
     n60_stage_desc up;
     switch (k.kind) {
-        case N60_STAGE_SYMMETRY: up = stageLanes(k.kind, 4, 0, 1, 0, sym, 1); break;
         case N60_STAGE_CROSSFEED: up = stageLanes(k.kind, 4, 0, 1, 0, cf, 1); break;
         case N60_STAGE_CROSSTALK: up = stageLanes(k.kind, 4, 0, 1, 0, ct, 2); break;
         case N60_STAGE_HEADPHONE: up = stageLanes(k.kind, 4, 0, 1, 0, hp, 11); break;

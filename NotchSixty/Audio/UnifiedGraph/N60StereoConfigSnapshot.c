@@ -99,10 +99,6 @@ N60DSPGraphSnapshot N60DSPGraphSnapshotMakeUnity(double sampleRate) {
     snapshot.masterGainLinear = 1.0f;
     snapshot.balanceGainLeftLinear = 1.0f;
     snapshot.balanceGainRightLinear = 1.0f;
-    snapshot.symmetryBalance.enabled = false;
-    snapshot.symmetryBalance.position = 0.0;
-    snapshot.symmetryBalance.leftGainLinear = 1.0f;
-    snapshot.symmetryBalance.rightGainLinear = 1.0f;
     snapshot.speakerCrossfeed.enabled = false;
     snapshot.speakerCrossfeed.amount = 0.0f;
     (void)N60CrosstalkCancellationDesign(sampleRate, 0.5, 700.0, false, &snapshot.crosstalkCancellation);
@@ -151,18 +147,6 @@ void N60DSPGraphSnapshotClearEQ(N60DSPGraphSnapshot *snapshot) {
     memset(snapshot->eqBands, 0, sizeof(snapshot->eqBands));
     memset(snapshot->eqBandChannelMasks, 0, sizeof(snapshot->eqBandChannelMasks));
     snapshot->eqBandCount = 0;
-}
-
-bool N60DSPGraphSnapshotSetSymmetryBalance(
-    N60DSPGraphSnapshot *snapshot,
-    double position,
-    bool enabled
-) {
-    if (snapshot == NULL) return false;
-    N60SymmetryBalanceSnapshot symmetry = {0};
-    if (!N60SymmetryBalanceDesign(position, enabled, &symmetry)) return false;
-    snapshot->symmetryBalance = symmetry;
-    return true;
 }
 
 bool N60DSPGraphSnapshotSetSpeakerCrossfeed(
