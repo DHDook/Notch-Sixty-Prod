@@ -1,4 +1,4 @@
-// E14 S1: behavioural tests for the stereo upmixer (n60/upmix.h) at the eight standard rates 44.1 to 384 kHz.
+// E14 S1 and S1b: behavioural tests for the stereo upmixer (n60/upmix.h) at the eight standard rates 44.1 to 384 kHz.
 // Signals are seeded multisines (a mono or hard-panned programme) and seeded white noise (an uncorrelated one);
 // everything is deterministic. Levels are measured after the statistics and the strength fade-in have settled.
 #include "n60/n60.h"
@@ -372,6 +372,155 @@ static void testDecorrelation() {
         }
 }
 
+// ---- E14 S1b: correlation mask and level-only panning ----
+
+// A tone of amplitude `amp` at `freq`, phase offset `phase` radians.
+static Buf tone(double rate, uint32_t n, double amp, double freq, double phase) {
+    Buf b(n);
+    for (uint32_t i = 0; i < n; ++i) b[i] = static_cast<float>(amp * std::sin(2.0 * kPi * freq * i / rate + phase));
+    return b;
+}
+
+// Pairwise constant-power target over L, C, R at strength 1 for pan angle theta (radians, 0 = left, pi/2 = right).
+static void pairwiseTarget(double theta, double g[3]) {
+    const double q = kPi / 4.0;
+    if (theta < q) {
+        const double a = theta / q * (kPi / 2.0);
+        g[0] = std::cos(a); g[1] = std::sin(a); g[2] = 0.0;
+    } else {
+        const double a = (theta - q) / q * (kPi / 2.0);
+        g[0] = 0.0; g[1] = std::cos(a); g[2] = std::sin(a);
+    }
+}
+
+// A tone amplitude-panned at 0..90 degrees lands on L, C, R at the pairwise constant-power target (100 %).
+static void testPannedToneLandsOnTarget() {
+    for (double rate : kRates) {
+        const uint32_t n = static_cast<uint32_t>(rate * 1.5), from = static_cast<uint32_t>(rate * 1.0);
+        for (int deg = 0; deg <= 90; deg += 15) {
+            const double th = deg * kPi / 180.0;
+            const Buf l = tone(rate, n, 0.2 * std::cos(th), 1000.0, 0.0), r = tone(rate, n, 0.2 * std::sin(th), 1000.0, 0.0);
+            const n60_upmix_config cfg = makeConfig(N60_LAYOUT_5_1, rate, 1.0f);
+            const std::vector<Buf> out = run(cfg, l, r);
+            const double pin = power(l, from, n) + power(r, from, n);
+            double g[3];
+            pairwiseTarget(th, g);
+            const uint32_t roles[3] = {N60_ROLE_FRONT_LEFT, N60_ROLE_FRONT_CENTER, N60_ROLE_FRONT_RIGHT};
+            for (int j = 0; j < 3; ++j) {
+                const double got = power(out[laneOf(cfg, roles[j])], from, n);
+                if (g[j] * g[j] > 1e-3)
+                    CHECKF(std::fabs(db(got) - db(g[j] * g[j] * pin)) < 0.5, "pan %d deg: lane %d %.2f dB vs target %.2f at %.0f",
+                           deg, j, db(got), db(g[j] * g[j] * pin), rate);
+                else
+                    CHECKF(db(got) - db(pin) < -40.0, "pan %d deg: lane %d %.1f dB re input at %.0f", deg, j, db(got) - db(pin),
+                           rate);
+            }
+            for (uint32_t c = 0; c < cfg.channelCount; ++c)
+                if (leftSide(cfg.roles[c]) || rightSide(cfg.roles[c]))
+                    CHECKF(db(power(out[c], from, n)) - db(pin) < -40.0, "pan %d deg: ambient lane %u at %.0f", deg, c, rate);
+            if (deg == 30 && (rate == 48000 || rate == 384000)) {
+                for (uint32_t block : {1u, 7u, 256u, 4096u}) {
+                    const std::vector<Buf> b = run(cfg, l, r, block);
+                    bool eq = true;
+                    for (uint32_t c = 0; c < cfg.channelCount; ++c)
+                        eq = eq && std::memcmp(out[c].data(), b[c].data(), n * sizeof(float)) == 0;
+                    CHECKF(eq, "panned tone: block %u bit-identical at %.0f", block, rate);
+                }
+            }
+        }
+    }
+}
+
+// The pan index reads level only: a 30 degree level pan gives the same L:C:R with 0 and 20 degrees inter-channel phase.
+static void testPanIgnoresPhase() {
+    for (double rate : kRates) {
+        const uint32_t n = static_cast<uint32_t>(rate * 1.5), from = static_cast<uint32_t>(rate * 1.0);
+        const double th = 30.0 * kPi / 180.0;
+        double lc[2] = {0, 0};
+        for (int k = 0; k < 2; ++k) {
+            const double phase = k == 0 ? 0.0 : -20.0 * kPi / 180.0;
+            const Buf l = tone(rate, n, 0.2 * std::cos(th), 1000.0, 0.0), r = tone(rate, n, 0.2 * std::sin(th), 1000.0, phase);
+            const n60_upmix_config cfg = makeConfig(N60_LAYOUT_5_1, rate, 1.0f);
+            const std::vector<Buf> out = run(cfg, l, r);
+            const double pl = power(out[laneOf(cfg, N60_ROLE_FRONT_LEFT)], from, n);
+            const double pc = power(out[laneOf(cfg, N60_ROLE_FRONT_CENTER)], from, n);
+            const double pr = power(out[laneOf(cfg, N60_ROLE_FRONT_RIGHT)], from, n);
+            lc[k] = db(pc) - db(pl);
+            CHECKF(db(pr) - db(pl + pc) < -40.0, "30 deg pan, phase %d: R %.1f dB re L+C at %.0f", k * 20, db(pr) - db(pl + pc),
+                   rate);
+        }
+        CHECKF(std::fabs(lc[0] - lc[1]) < 0.5, "30 deg pan: C/L %.2f dB at 0 deg phase vs %.2f at 20 deg at %.0f", lc[0], lc[1],
+               rate);
+    }
+}
+
+// Anti-phase programme (L = -R) is never centred: C silent, surrounds at the ambience design level.
+static void testAntiPhaseIsAmbience() {
+    const double kA = N60_UPMIX_AMBIENCE_FRACTION;
+    for (const Layout &lay : kLayouts) {
+        for (double rate : kRates) {
+            if (lay.id != N60_LAYOUT_7_1_4 && rate != 48000 && rate != 384000) continue;
+            const uint32_t n = static_cast<uint32_t>(rate * 4.0), from = static_cast<uint32_t>(rate * 2.5);
+            const double sigma = 0.1;
+            const Buf l = noise(51, n, sigma);
+            Buf r(n);
+            for (uint32_t i = 0; i < n; ++i) r[i] = -l[i];
+            const n60_upmix_config cfg = makeConfig(lay.id, rate, 1.0f);
+            const std::vector<Buf> out = run(cfg, l, r);
+            const double pin = sigma * sigma;
+            const double pc = power(out[laneOf(cfg, N60_ROLE_FRONT_CENTER)], from, n);
+            CHECKF(db(pc) - db(2.0 * pin) < -40.0, "%s anti-phase: C %.1f dB re input at %.0f", lay.name, db(pc) - db(2.0 * pin),
+                   rate);
+            uint32_t nl = 0, nr = 0;
+            for (uint32_t c = 0; c < cfg.channelCount; ++c) {
+                if (leftSide(cfg.roles[c])) ++nl;
+                if (rightSide(cfg.roles[c])) ++nr;
+            }
+            const double band = std::fmin(1.0, N60_UPMIX_MAX_HZ / (rate / 2.0));
+            for (uint32_t c = 0; c < cfg.channelCount; ++c) {
+                const uint32_t role = cfg.roles[c];
+                if (!leftSide(role) && !rightSide(role)) continue;
+                const double expect = pin * band * kA / (leftSide(role) ? nl : nr);
+                const double got = power(out[c], from, n);
+                CHECKF(std::fabs(db(got) - db(expect)) < 1.0, "%s anti-phase: lane %u (role %u) %.2f dB vs design %.2f at %.0f",
+                       lay.name, c, role, db(got), db(expect), rate);
+            }
+        }
+    }
+}
+
+// An equal-level tone with R a quarter period late (correlation near 0) is not centred.
+static void testQuarterPeriodShiftNotCentred() {
+    for (double rate : kRates) {
+        const uint32_t n = static_cast<uint32_t>(rate * 1.5), from = static_cast<uint32_t>(rate * 1.0);
+        const Buf l = tone(rate, n, 0.2, 1000.0, 0.0), r = tone(rate, n, 0.2, 1000.0, -kPi / 2.0);
+        const n60_upmix_config cfg = makeConfig(N60_LAYOUT_5_1, rate, 1.0f);
+        const std::vector<Buf> out = run(cfg, l, r);
+        const double pin = power(l, from, n) + power(r, from, n);
+        const double pc = power(out[laneOf(cfg, N60_ROLE_FRONT_CENTER)], from, n);
+        CHECKF(db(pc) - db(pin) < -20.0, "quarter-period shift: C %.1f dB re input at %.0f", db(pc) - db(pin), rate);
+    }
+}
+
+// Left-only noise (R silent) stays on L at every strength.
+static void testLeftOnlyNoiseStaysLeft() {
+    for (double rate : kRates) {
+        const uint32_t n = static_cast<uint32_t>(rate * 1.5), from = static_cast<uint32_t>(rate * 1.0);
+        const Buf l = noise(61, n, 0.1), r(n, 0.0f);
+        for (float st : {0.0f, 0.25f, 0.5f, 0.75f, 1.0f}) {
+            const n60_upmix_config cfg = makeConfig(N60_LAYOUT_7_1_4, rate, st);
+            const std::vector<Buf> out = run(cfg, l, r);
+            const double pl = power(out[laneOf(cfg, N60_ROLE_FRONT_LEFT)], from, n);
+            CHECKF(std::fabs(db(pl) - db(power(l, from, n))) < 0.5, "left-only s=%.2f: L level at %.0f", st, rate);
+            for (uint32_t c = 0; c < cfg.channelCount; ++c) {
+                if (cfg.roles[c] == N60_ROLE_FRONT_LEFT) continue;
+                CHECKF(db(power(out[c], from, n)) - db(pl) < -40.0, "left-only s=%.2f: lane %u (role %u) %.1f dB at %.0f", st, c,
+                       cfg.roles[c], db(power(out[c], from, n)) - db(pl), rate);
+            }
+        }
+    }
+}
+
 int main() {
     testAbiAndRates();
     testBadArguments();
@@ -384,6 +533,11 @@ int main() {
     testStrengthIsMonotonic();
     testRobustAndDeterministic();
     testDecorrelation();
+    testPannedToneLandsOnTarget();
+    testPanIgnoresPhase();
+    testAntiPhaseIsAmbience();
+    testQuarterPeriodShiftNotCentred();
+    testLeftOnlyNoiseStaysLeft();
     if (failures == 0) std::printf("n60core_upmix: all checks passed\n");
     return failures == 0 ? 0 : 1;
 }

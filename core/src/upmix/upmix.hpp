@@ -1,5 +1,5 @@
-// E14 S1: stereo upmix engine (n60/upmix.h). STFT primary/ambience decomposition, role-based panning, seeded
-// decorrelators. The realtime stage (E14 S2) wraps this class.
+// E14 S1 (method revised in S1b): stereo upmix engine (n60/upmix.h). STFT inter-channel correlation mask splitting
+// primary from ambience, level-only role-based panning, seeded decorrelators. The realtime stage (E14 S2) wraps this class.
 //
 // Realtime documentation (docs/REALTIME_RULES.md):
 //  - allocation: init allocates one arena (the only allocation); process, setStrength and reset allocate nothing.
@@ -73,7 +73,7 @@ private:
     float *out_[5] = {};                         // inverse buffers: L, C, R, ambience left, ambience right (n + 2)
     float *ola_[5] = {};                         // overlap-add accumulators, n each
     float *fifo_[5] = {};                        // finished samples, n each (ring, mask n - 1)
-    float *pll_ = nullptr, *prr_ = nullptr, *plrRe_ = nullptr, *plrIm_ = nullptr;  // smoothed statistics, bins each
+    float *pll_ = nullptr, *prr_ = nullptr, *plr_ = nullptr;  // smoothed E|L|^2, E|R|^2, Re E[L R*], bins each
     void *plan_ = nullptr;
 };
 
