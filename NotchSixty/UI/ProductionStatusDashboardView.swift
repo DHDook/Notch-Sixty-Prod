@@ -137,6 +137,7 @@ struct ProductionStatusDashboardView: View {
     var overload: OverloadStepDownCoordinator?
     var entryCard = AnyView(EmptyView())
     @State private var overloadNotice: String?
+    @Environment(\.openSignalPath) private var openSignalPath
     @ObservedObject private var history = ProductionMeterHub.eventHistory
     @AppStorage(PreferenceKeys.Application.volumeStepResolution)
     private var storedVolumeStepResolution = ApplicationVolumeStepResolution.standard.rawValue
@@ -246,18 +247,30 @@ struct ProductionStatusDashboardView: View {
             Text("Health").font(DesignType.sectionTitle.font)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: DesignSpacing.m.pt)], spacing: DesignSpacing.m.pt) {
                 ForEach(items) { item in
-                    VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
-                        Text(item.title).font(DesignType.caption.font).foregroundStyle(.secondary)
-                        Text(item.value).font(DesignType.body.font.monospacedDigit())
-                            .foregroundStyle(item.state == .warning ? Color.orange : Color.primary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(DesignSpacing.m.pt)
-                    .designSurface(.medium)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("dashboard.health.\(item.id)")
+                    healthTile(item)
                 }
             }
+        }
+    }
+
+    /// E31 S2: the latency item opens the Signal path page (Playback, expert mode) when `e31.signal-path` is on.
+    @ViewBuilder private func healthTile(_ item: DashboardHealthItem) -> some View {
+        let tile = VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
+            Text(item.title).font(DesignType.caption.font).foregroundStyle(.secondary)
+            Text(item.value).font(DesignType.body.font.monospacedDigit())
+                .foregroundStyle(item.state == .warning ? Color.orange : Color.primary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(DesignSpacing.m.pt)
+        .designSurface(.medium)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("dashboard.health.\(item.id)")
+        if item.id == "latency", let openSignalPath {
+            Button { openSignalPath() } label: { tile.contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens Signal path")
+        } else {
+            tile
         }
     }
 

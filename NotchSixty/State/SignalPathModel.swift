@@ -37,6 +37,17 @@ struct SignalPathRow: Equatable, Sendable {
     /// model could not bound the prefix (see `incomplete`).
     var cumulativeHeadroomDB: Double?
     var incomplete: [String]
+    /// E31 S2: a second line for the row (the rack's declared latency, a satellite's lock state); nil when there is none.
+    var detail: String? = nil
+}
+
+/// E31 S2 (G5): the Audio Unit rack plan the engine holds (`AudioUnitLiveRackSwitchboard`): its declared latency and the
+/// channel count it processes. The model puts the rack in the chain with `UnifiedGraphSpec.insertingExternalRackStage`
+/// when the published spec does not carry one yet, so the rack's row, its latency and the totals come from the same core
+/// description as every other stage.
+struct SignalPathRack: Equatable, Sendable {
+    var latencyFrames: Int
+    var channelCount: Int
 }
 
 struct SignalPathModel: Equatable, Sendable {
@@ -56,7 +67,15 @@ struct SignalPathModel: Equatable, Sendable {
 
     /// Builds the model. Allocates and calls the core (snapshot build, headroom evaluation): control or worker thread only,
     /// never the render thread. Deterministic for the same inputs.
-    static func build(spec: UnifiedGraphSpec, lane: Int, outputFormat: OutputStreamFormat?) throws -> SignalPathModel {
+    static func build(
+        spec published: UnifiedGraphSpec, lane: Int, outputFormat: OutputStreamFormat?, rack: SignalPathRack? = nil
+    ) throws -> SignalPathModel {
+        var spec = published
+        if let rack, !spec.stages.contains(where: { $0.kind == N60_STAGE_EXTERNAL.rawValue }) {
+            spec = spec.insertingExternalRackStage(
+                latencyFrames: UInt32(clamping: max(rack.latencyFrames, 0)),
+                laneCount: min(max(rack.channelCount, 1), Int(spec.outputChannels)))
+        }
         let laneCount = Int(spec.outputChannels)
         guard lane >= 0, lane < laneCount else { throw Failure.laneOutOfRange(lane) }
         let latency: UnifiedGraphLatency
@@ -87,7 +106,8 @@ struct SignalPathModel: Equatable, Sendable {
                 bandRateHz: entry.rateDivisor > 1 ? spec.sampleRate / Double(entry.rateDivisor) : nil,
                 bitDepth: bitDepth(of: stage), latencyFrames: frames, latencyMs: milliseconds(frames, spec.sampleRate),
                 cumulativeLatencyFrames: latency.pathFrames[index][lane], designGainDB: gain, cumulativeHeadroomDB: headroom,
-                incomplete: Array(Set(incomplete)).sorted()))
+                incomplete: Array(Set(incomplete)).sorted(),
+                detail: stage.kind == N60_STAGE_EXTERNAL.rawValue ? "Declared latency \(frames) frames" : nil))
         }
         let laneTotal = latency.laneFrames[lane]
         rows.append(SignalPathRow(
@@ -101,8 +121,10 @@ struct SignalPathModel: Equatable, Sendable {
     }
 
     /// Runs `build` on a detached utility task, so the main actor never waits on the core (design note 2: rebuilt on publish).
-    static func buildOffMain(spec: UnifiedGraphSpec, lane: Int, outputFormat: OutputStreamFormat?) async throws -> SignalPathModel {
-        try await Task.detached(priority: .utility) { try build(spec: spec, lane: lane, outputFormat: outputFormat) }.value
+    static func buildOffMain(
+        spec: UnifiedGraphSpec, lane: Int, outputFormat: OutputStreamFormat?, rack: SignalPathRack? = nil
+    ) async throws -> SignalPathModel {
+        try await Task.detached(priority: .utility) { try build(spec: spec, lane: lane, outputFormat: outputFormat, rack: rack) }.value
     }
 
     private static func analyse(_ spec: UnifiedGraphSpec, stages: [UnifiedGraphStageSpec], lane: Int) -> OutputHeadroom {

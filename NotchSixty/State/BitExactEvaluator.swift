@@ -16,6 +16,8 @@ enum BitExactReason: Equatable, Sendable {
     case outputFormat(String)
     /// (c) A satellite output runs through a clock-following resampler.
     case satelliteResampling
+    /// (d) E31 S2: a dynamics stage or the protection limiter is reducing gain this second.
+    case liveGainReduction(String)
 
     var text: String {
         switch self {
@@ -26,6 +28,7 @@ enum BitExactReason: Equatable, Sendable {
         case .ditherStage: return "Dither is on"
         case .outputFormat(let label): return "The output format is \(label)"
         case .satelliteResampling: return "A satellite output is resampled to follow the clock"
+        case .liveGainReduction(let name): return "\(name) is reducing the level right now"
         }
     }
 }
@@ -33,10 +36,18 @@ enum BitExactReason: Equatable, Sendable {
 struct BitExactVerdict: Equatable, Sendable {
     var reasons: [BitExactReason]
     var isBitExact: Bool { reasons.isEmpty }
+
+    /// E31 S2, part (d): the verdict with this second's live gain reduction folded in. `reductions` names each stage and its
+    /// reduction in dB; anything above `threshold` (0.05 dB, the Dashboard's "not needed" line) breaks bit-exactness.
+    func withLive(reductions: [(name: String, db: Float)], threshold: Float = 0.05) -> BitExactVerdict {
+        var out = self
+        for item in reductions where item.db > threshold { out.reasons.append(.liveGainReduction(item.name)) }
+        return out
+    }
 }
 
 /// E31 S1 (design note 5, parts a to c): is the published signal path bit-exact? Part (d), "no live gain reduction this
-/// second", needs the live meters and belongs to the Signal path view (S2). The render never touches the live graph: it
+/// second", needs the live meters: the Signal path view folds it in with `BitExactVerdict.withLive` (S2). The render never touches the live graph: it
 /// builds its own `UnifiedGraphHost` from the spec and renders it offline. Allocates (a graph, the noise and output
 /// buffers): worker thread only, through `evaluateOffMain` after each publish. Deterministic (seeded noise).
 enum BitExactEvaluator {

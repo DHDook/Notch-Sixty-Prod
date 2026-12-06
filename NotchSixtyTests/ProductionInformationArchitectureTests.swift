@@ -367,7 +367,7 @@ final class ProductionInformationArchitectureTests: XCTestCase {
         XCTAssertEqual(Set(grouped).count, grouped.count)
         XCTAssertEqual(
             Set(grouped.map { $0.systemAreaDestination.section }
-                + ProductionSection.developerTools + [.dashboard])
+                + ProductionSection.developerTools + [.dashboard, .signalPath])
                 .union(ProductionSection.allCases.filter { $0.systemAreaDestination.section == .system }),
             Set(ProductionSection.allCases),
             "every section is in the sidebar or the Developer menu (.system is the System area row)"
@@ -416,7 +416,7 @@ final class ProductionInformationArchitectureTests: XCTestCase {
 
     func testEverySectionIsReachableUnderBothSidebarLayouts() {
         for flag in [false, true] {
-            let rows = Set(ProductionSection.sidebarGroups(designLanguage: flag).flatMap(\.sections))
+            let rows = Set(ProductionSection.sidebarGroups(designLanguage: flag, signalPath: true).flatMap(\.sections))
             for section in ProductionSection.allCases where section != .dashboard {
                 let destination = section.systemAreaDestination.section
                 XCTAssertTrue(

@@ -7,6 +7,7 @@ enum ProductionSection: String, CaseIterable, Identifiable, Hashable {
     case equalizer
     case dynamics
     case meters
+    case signalPath
     case system
     case speakers
     case headphones
@@ -42,9 +43,12 @@ enum ProductionSection: String, CaseIterable, Identifiable, Hashable {
     /// group until the user moves to another section.
     static func sidebarGroups(
         selection: ProductionSection? = nil,
-        designLanguage: Bool = false
+        designLanguage: Bool = false,
+        signalPath: Bool = false
     ) -> [ProductionSidebarGroup] {
-        var groups = designLanguage ? designLanguageGroups : [
+        // E31 S2 (Q2): the Signal path row follows Meters in the Playback group, behind `e31.signal-path`.
+        let playback = signalPath ? Self.playback + [.signalPath] : Self.playback
+        var groups = designLanguage ? designLanguageGroups(playback: playback) : [
             ProductionSidebarGroup(title: "Playback", sections: playback),
             ProductionSidebarGroup(title: "System", sections: systemAreaSections),
             ProductionSidebarGroup(title: "Tools", sections: systemAreaTools),
@@ -59,11 +63,15 @@ enum ProductionSection: String, CaseIterable, Identifiable, Hashable {
     /// E34 S8 (behind `e34.design-language`): Playback changes or shows the
     /// sound now, Setup is done once per system, Tools is optional. The
     /// Extensions group is gone; Plug-ins moved to Tools.
-    static let designLanguageGroups: [ProductionSidebarGroup] = [
-        ProductionSidebarGroup(title: "Playback", sections: playback),
-        ProductionSidebarGroup(title: "Setup", sections: [.system, .headphones, .activeAcoustics]),
-        ProductionSidebarGroup(title: "Tools", sections: [.plugins, .blindListening]),
-    ]
+    static let designLanguageGroups: [ProductionSidebarGroup] = designLanguageGroups(playback: playback)
+
+    static func designLanguageGroups(playback: [ProductionSection]) -> [ProductionSidebarGroup] {
+        [
+            ProductionSidebarGroup(title: "Playback", sections: playback),
+            ProductionSidebarGroup(title: "Setup", sections: [.system, .headphones, .activeAcoustics]),
+            ProductionSidebarGroup(title: "Tools", sections: [.plugins, .blindListening]),
+        ]
+    }
 
     /// The row title in the sidebar. The System row is "Speakers & Room"
     /// under the new groups; the page keeps its own title.
@@ -79,6 +87,7 @@ enum ProductionSection: String, CaseIterable, Identifiable, Hashable {
         case .equalizer: return "Equalizer"
         case .dynamics: return "Dynamics"
         case .meters: return "Meters"
+        case .signalPath: return "Signal path"
         case .system: return "System"
         case .speakers: return "Speakers"
         case .headphones: return "Headphones"
@@ -100,6 +109,7 @@ enum ProductionSection: String, CaseIterable, Identifiable, Hashable {
         case .equalizer: return "slider.horizontal.3"
         case .dynamics: return "waveform.path.ecg"
         case .meters: return "chart.xyaxis.line"
+        case .signalPath: return "point.topleft.down.to.point.bottomright.curvepath"
         case .system: return "slider.horizontal.below.square.and.square.filled"
         case .speakers: return "hifispeaker.2.fill"
         case .headphones: return "headphones"
@@ -372,6 +382,12 @@ struct ProductionRootView: View {
         return "\(output.name) · \(String(format: "%.1f", output.nominalSampleRate / 1_000)) kHz"
     }
 
+    private var openSignalPathAction: (@MainActor () -> Void)? {
+        guard FeatureFlags().isEnabled(.signalPath), interfaceMode.shows(.signalPath) else { return nil }
+        let navigation = navigation
+        return { navigation.navigate(to: .signalPath) }
+    }
+
     var body: some View {
         NavigationSplitView {
             List(selection: sidebarSelection) {
@@ -383,7 +399,8 @@ struct ProductionRootView: View {
 
                 ForEach(interfaceMode.filtered(ProductionSection.sidebarGroups(
                     selection: selection,
-                    designLanguage: FeatureFlags().isEnabled(.designLanguage)
+                    designLanguage: FeatureFlags().isEnabled(.designLanguage),
+                    signalPath: FeatureFlags().isEnabled(.signalPath)
                 ))) { group in
                     Section(group.title) {
                         ForEach(group.sections) { section in
@@ -404,6 +421,7 @@ struct ProductionRootView: View {
         }
         .frame(minWidth: minimumWindowWidth, minHeight: 680)
         .environment(\.interfaceMode, interfaceMode)
+        .environment(\.openSignalPath, openSignalPathAction)
         .environment(\.deviceOffsetStore, { [profiles = product.profiles] table in profiles.storeDeviceOffsets(table) })
         .onChange(of: interfaceMode, initial: true) { _, mode in
             // A page the new mode hides gives way to the Dashboard. Developer tools are opened on purpose and stay.
@@ -603,6 +621,8 @@ struct ProductionRootView: View {
                 onPageRequestTaken: { navigation.requestedMetersPage = nil },
                 overload: product.overloadStepDown
             )
+        case .signalPath:
+            ProductionSignalPathView(engine: engine)
         case .speakers:
             ProductionSpeakersView(engine: engine, profiles: product.profiles)
         case .headphones:
