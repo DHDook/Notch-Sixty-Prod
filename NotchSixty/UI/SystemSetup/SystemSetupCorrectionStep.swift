@@ -7,6 +7,8 @@ struct SystemSetupCorrectionStep: View {
     @ObservedObject var model: SystemSetupFlowModel
     @Environment(\.interfaceMode) private var interfaceMode
 
+    private var timingOnly: Bool { model.effectiveCorrectionKind == .timingOnly }
+
     var body: some View {
         VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
             Text("Correct the room").font(DesignType.sectionTitle.font)
@@ -16,10 +18,11 @@ struct SystemSetupCorrectionStep: View {
                 Label(WirelessOutputPolicy.measurementRefusal, systemImage: "wave.3.right").font(DesignType.label.font)
             }
             if let note = model.correctionNote { Label(note, systemImage: "info.circle").font(DesignType.label.font) }
-            if let limit = model.correctionLimitHz {
+            if model.timingOnlyEnabled { SystemSetupCorrectionKindChoice(model: model) }
+            if !timingOnly, let limit = model.correctionLimitHz {
                 Label(SystemSetupCorrectionLimit.note(limitHz: limit), systemImage: "exclamationmark.triangle").font(DesignType.label.font)
             }
-            if let limit = model.correctionLimitHz, interfaceMode.showsCorrectionLimitControl(flagEnabled: FeatureFlags().isEnabled(.simpleExpertModes)) {
+            if !timingOnly, let limit = model.correctionLimitHz, interfaceMode.showsCorrectionLimitControl(flagEnabled: FeatureFlags().isEnabled(.simpleExpertModes)) {
                 SystemSetupCorrectionLimitControl(model: model, limitHz: limit)
             }
             if let advice = model.receiverAdvice { Text(advice).font(DesignType.label.font).foregroundStyle(.secondary) }
@@ -27,12 +30,15 @@ struct SystemSetupCorrectionStep: View {
                 ForEach(SystemSetupCorrectionMode.allCases) { Text($0.title).tag($0) }
             }
             .pickerStyle(.segmented)
+            .disabled(timingOnly)
             Text(model.correctionMode.detail).font(DesignType.label.font).foregroundStyle(.secondary)
-            Picker("Sound", selection: $model.correctionTarget) {
-                ForEach(model.correctionTargetChoices) { Text($0.title).tag($0) }
+            if !timingOnly {
+                Picker("Sound", selection: $model.correctionTarget) {
+                    ForEach(model.correctionTargetChoices) { Text($0.title).tag($0) }
+                }
+                .onAppear { model.refreshCorrectionTargets() }
+                Text(model.correctionTarget.detail).font(DesignType.label.font).foregroundStyle(.secondary)
             }
-            .onAppear { model.refreshCorrectionTargets() }
-            Text(model.correctionTarget.detail).font(DesignType.label.font).foregroundStyle(.secondary)
             if !model.seatPredictions.isEmpty {
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
                     GridRow { Text("Seat").bold(); Text(SystemSetupTerm.errorNow.plainLabel).bold(); Text("Predicted").bold() }
@@ -49,10 +55,33 @@ struct SystemSetupCorrectionStep: View {
                                   emptyNote: "The graph appears once your seats are measured.")
             SystemSetupTermNotes(step: .correction)
             HStack {
-                Button("Apply") { Task { await model.applyCorrection() } }.disabled(model.choices.correctionApplied)
+                Button("Apply") { Task { await model.applyCorrection() } }
+                    .disabled(model.choices.correctionApplied || model.timingOnlySeatRefusal != nil)
                 Button("Revert") { model.revertCorrection() }.disabled(!model.choices.correctionApplied)
                 if model.choices.correctionApplied { Label("Applied", systemImage: "checkmark.circle.fill") }
             }
+        }
+    }
+}
+
+/// E38 S5 (I2, Q9–Q11): the "Correct" choice, level and timing or timing only, with its notes. Shown while
+/// `e38.timing-only-correction` is on; fixed once a correction is applied (Revert to change it).
+struct SystemSetupCorrectionKindChoice: View {
+    @ObservedObject var model: SystemSetupFlowModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
+            Picker("Correct", selection: Binding(get: { model.correctionKind }, set: { model.chooseCorrectionKind($0) })) {
+                ForEach(RoomCorrectionCorrectionKind.allCases, id: \.self) { Text(SystemSetupTimingOnly.title($0)).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .disabled(model.choices.correctionApplied)
+            Text(SystemSetupTimingOnly.detail(model.correctionKind)).font(DesignType.label.font).foregroundStyle(.secondary)
+            if let refusal = model.timingOnlySeatRefusal {
+                Label(refusal, systemImage: "exclamationmark.triangle").font(DesignType.label.font)
+            }
+            if let note = model.timingOnlyEQNote { Label(note, systemImage: "slider.horizontal.3").font(DesignType.label.font) }
+            if let note = model.timingOnlyBassNote { Label(note, systemImage: "speaker.wave.2").font(DesignType.label.font) }
         }
     }
 }

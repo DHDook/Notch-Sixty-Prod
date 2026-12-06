@@ -89,9 +89,12 @@ enum RoomCorrectionLaneComposer {
             }
         }
         let mode = room?.design.latencyMode ?? bass!.design.latencyMode
+        // E38 S5: the room design's kind carries over, so its zero-dB lanes stay all-passes; lanes composed with a bass grid
+        // are no longer zero dB and synthesise as level and timing (Q11).
         let design = RoomCorrectionMultiLaneDesign(
             latencyMode: mode, laneCount: total,
-            lanes: grids.keys.sorted().map { RoomCorrectionLaneDesign(lane: $0, grid: grids[$0]!) })
+            lanes: grids.keys.sorted().map { RoomCorrectionLaneDesign(lane: $0, grid: grids[$0]!) },
+            correctionKind: room?.design.correctionKind ?? .levelAndTiming)
         let install = RoomCorrectionLaneInstall(
             name: name, design: design,
             laneDelays: delays.keys.sorted().map { RoomCorrectionLaneDelay(lane: $0, seconds: delays[$0]!) },

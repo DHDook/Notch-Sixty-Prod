@@ -288,11 +288,12 @@ final class RoomCorrectionTimingOnlyTests: XCTestCase {
 
     // MARK: Flag
 
-    func testFlagIsListedAndOff() {
+    /// E38 S5 graduates the flag: listed, on by default, still switchable off.
+    func testFlagIsListedAndGraduated() {
         XCTAssertTrue(FeatureFlag.all.contains(.timingOnlyCorrection))
         XCTAssertEqual(FeatureFlag.timingOnlyCorrection.id, "e38.timing-only-correction")
         XCTAssertEqual(FeatureFlag.timingOnlyCorrection.epic, "E38")
-        XCTAssertFalse(FeatureFlag.timingOnlyCorrection.graduated)
-        XCTAssertFalse(FeatureFlag.timingOnlyCorrection.resolvedDefault)
+        XCTAssertTrue(FeatureFlag.timingOnlyCorrection.graduated)
+        XCTAssertTrue(FeatureFlag.timingOnlyCorrection.resolvedDefault)
     }
 }
