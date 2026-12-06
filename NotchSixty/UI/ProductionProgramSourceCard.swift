@@ -44,6 +44,10 @@ struct ProductionProgramSourceCard: View {
                 }
                 .disabled(!controller.foldApplies || !controller.foldDown.isActive)
 
+                if controller.surroundOffered {
+                    surroundControls
+                }
+
                 Text(controller.resolutionText).font(DesignType.label.font)
                 if controller.foldDown.usesDriverSource {
                     Text(ProgramSourceController.driverSourceNote).font(DesignType.caption.font).foregroundStyle(.secondary)
@@ -61,6 +65,34 @@ struct ProductionProgramSourceCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.regularMaterial, in: .rect(cornerRadius: DesignRadius.large.pt))
             .overlay { RoundedRectangle(cornerRadius: DesignRadius.large.pt, style: .continuous).stroke(.quaternary, lineWidth: 0.5) }
+            .onAppear { controller.refreshSurroundProfiles() }
+        }
+    }
+
+    /// E35 S3 part 5 (flag `e35.speaker-3d`): render the wider programme as virtual speakers into the crosstalk
+    /// canceller instead of folding it. Imported SOFA files and in-ear captures only, never the generic head model.
+    @ViewBuilder private var surroundControls: some View {
+        Picker("Surround", selection: Binding(
+            get: { controller.surround }, set: { controller.setSurround($0) }
+        )) {
+            Text("Fold to two feeds").tag(ProgramSurroundRender.fold)
+            Text("Surround from two speakers").tag(ProgramSurroundRender.virtualSpeakers)
+        }
+        .disabled(!controller.foldApplies || !controller.foldDown.isActive)
+
+        if controller.surround == .virtualSpeakers {
+            Picker("Spatial profile", selection: Binding(
+                get: { controller.foldDown.virtualSpeakerProfile?.assetID },
+                set: { id in controller.setSurroundProfile(controller.surroundProfiles.first { $0.assetID == id }) }
+            )) {
+                Text("Choose a profile").tag(UUID?.none)
+                ForEach(controller.surroundProfiles, id: \.assetID) { reference in
+                    Text(reference.displayName).tag(Optional(reference.assetID))
+                }
+            }
+            .disabled(!controller.foldApplies || !controller.foldDown.isActive)
+            Text(controller.surroundStatusText).font(DesignType.caption.font).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

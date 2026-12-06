@@ -44,10 +44,10 @@ final class ProgramSourceController: ObservableObject {
     private let profiles: ProductProfileController
     private let flags: FeatureFlags
 
-    init(engine: any ProgramFoldDownEngine, profiles: ProductProfileController, flags: FeatureFlags = FeatureFlags()) {
+    init(engine: any ProgramFoldDownEngine, profiles: ProductProfileController, flags: FeatureFlags? = nil) {
         self.engine = engine
         self.profiles = profiles
-        self.flags = flags
+        self.flags = flags ?? FeatureFlags()
     }
 
     /// E35 S3 part 5: "Surround from two speakers" is offered beside the fold while `e35.speaker-3d` is on.
@@ -148,7 +148,6 @@ final class ProgramSourceController: ObservableObject {
         guard surroundOffered else { return }
         if let reference, GenericHRTF.isGeneric(reference) {
             lastError = ProgramSurroundStatus.genericProfileReason
-            objectWillChange.send()
             return
         }
         edit { $0.virtualSpeakerProfile = reference }

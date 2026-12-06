@@ -73,7 +73,9 @@ void n60_xtc_surround_free(n60_xtc_surround *renderer);
 uint32_t n60_xtc_surround_latency_frames(const n60_xtc_surround *renderer);
 
 /* The linear programme gain the renderer applies: 1, or with peak_safe 1 / (the larger ear's sum over every channel
- * and tap of |response|) when that sum exceeds 1. The responses' worst case, so it is a bound, not a typical figure. */
+ * and tap of |response|) when that sum exceeds 1. The responses' worst case, so it is a bound, not a typical figure. Above
+ * N60_GRAPH_BINAURAL_TAIL_MAX_RATE the stage runs the late tail decimated; the bound still uses the undecimated tail, so
+ * for that part it is approximate. */
 float n60_xtc_surround_gain(const n60_xtc_surround *renderer);
 
 /* Realtime thread. Renders `frames` frames (any count; the renderer works in chunks of max_block_frames). channels[c]

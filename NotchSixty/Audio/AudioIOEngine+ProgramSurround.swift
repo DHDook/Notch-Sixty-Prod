@@ -8,7 +8,7 @@ extension AudioIOEngine {
     /// The fixed-head responses for the session about to be built, or nil (the matrix fold runs). Records the reason
     /// when the render was chosen but cannot run here.
     func programSurroundDesign(for plan: ProgramFoldDownPlan?, sampleRate: Double) -> VirtualSpeakerSurroundDesign? {
-        guard let plan, plan.foldDown.surround == .virtualSpeakers else {
+        guard let plan, plan.foldDown.surround == .virtualSpeakers, FeatureFlags().isEnabled(.speaker3D) else {
             transport.setProgramSurroundStatus(.fold)
             return nil
         }

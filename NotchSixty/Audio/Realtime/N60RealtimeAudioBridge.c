@@ -1667,7 +1667,7 @@ N60_RT_NONBLOCKING_C OSStatus N60CaptureIOProc(
         if (firstRun > foldToWrite) firstRun = foldToWrite;
         fold_capture_run(bridge, foldView.channel, foldView.stride, firstRun, (float *)&bridge->frames[ringIndex]);
         if (foldToWrite > firstRun) {
-            const float *shifted[N60_FOLD_MAX_CHANNELS];
+            const float *shifted[N60_FOLD_MAX_CHANNELS] = {0}; /* unused inputs read as NULL: the renderer writes silence */
             for (uint32_t c = 0; c < bridge->foldMatrix.channel_count; ++c) {
                 shifted[c] = foldView.channel[c] + (size_t)firstRun * foldView.stride[c];
             }
