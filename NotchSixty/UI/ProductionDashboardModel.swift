@@ -99,6 +99,8 @@ struct DashboardInputs: Equatable {
     var bufferMilliseconds: Double?
     var integratedLUFS: Double?
     var truePeakDBTP: Double?
+    /// E31 S3 (behind `e31.signal-path`): the lip-sync total; when set, the latency tile shows it instead of the G71 sum.
+    var lipSync: SignalPathTotals?
 }
 
 struct DashboardCard: Identifiable, Equatable {
@@ -117,6 +119,8 @@ struct DashboardHealthItem: Identifiable, Equatable {
     var title: String
     var value: String
     var state: DashboardHealthState
+    /// A second, smaller line (E31 S3: the lip-sync hint under the added delay).
+    var detail: String? = nil
 }
 
 enum DashboardAttentionKind: String, Equatable {
@@ -273,7 +277,12 @@ enum DashboardModel {
         items.append(.init(
             id: "dropouts", title: "Dropouts", value: i.dropoutEvents == 0 ? "None" : "\(i.dropoutEvents)",
             state: i.dropoutEvents == 0 ? .good : .warning))
-        if let ms = i.latencyMilliseconds {
+        if let lipSync = i.lipSync {
+            // E31 S3: "added by Notch Sixty" (Q6), with "to the speaker" and the hint on the line below.
+            let speaker = lipSync.toSpeakerSeconds.map { "To the speaker \(SignalPathTotals.milliseconds($0)). " } ?? ""
+            items.append(.init(
+                id: "latency", title: "Added delay", value: lipSync.addedText, state: .good, detail: speaker + lipSync.shortHint))
+        } else if let ms = i.latencyMilliseconds {
             if let device = i.deviceLatencyMilliseconds, let buffer = i.bufferMilliseconds {
                 // G71: processing plus the output device's own latency and its I/O buffer.
                 items.append(.init(

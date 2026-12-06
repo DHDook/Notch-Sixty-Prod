@@ -106,6 +106,7 @@ final class SignalPathPageModel: ObservableObject {
         var satellites: [SignalPathSatelliteRow]
         var buffer: Double?
         var device: Double?
+        var input: SignalPathInputBuffering?
     }
 
     /// The verdict with this second's gain reduction folded in (part d).
@@ -125,7 +126,7 @@ final class SignalPathPageModel: ObservableObject {
             spec: snapshot.spec, rack: snapshot.rack, format: snapshot.outputFormat, lane: chosen,
             resampling: snapshot.satelliteResampling,
             satellites: snapshot.satellites.map { var row = $0; row.lockLine = ""; return row },
-            buffer: snapshot.bufferSeconds, device: snapshot.deviceSeconds)
+            buffer: snapshot.bufferSeconds, device: snapshot.deviceSeconds, input: snapshot.input)
         // The lock line carries a live ppm figure; show it fresh without rebuilding the model.
         if model != nil, satellites.count == snapshot.satellites.count { satellites = snapshot.satellites }
         guard key != lastKey else { return }
@@ -145,7 +146,7 @@ final class SignalPathPageModel: ObservableObject {
             let rackFrames = built.rows.first { $0.kind == N60_STAGE_EXTERNAL.rawValue }?.latencyFrames ?? 0
             totals = SignalPathTotals(
                 sampleRate: built.sampleRate, graphFrames: built.graphLatencyFrames, bufferSeconds: snapshot.bufferSeconds,
-                deviceSeconds: snapshot.deviceSeconds, rackFrames: rackFrames)
+                deviceSeconds: snapshot.deviceSeconds, rackFrames: rackFrames, input: snapshot.input)
             message = nil
             if chosen != lane { lane = chosen }
         } catch {
@@ -250,7 +251,8 @@ struct ProductionSignalPathView: View {
                 HStack(alignment: .firstTextBaseline, spacing: DesignSpacing.xl.pt) { totalItems(totals) }
                 VStack(alignment: .leading, spacing: DesignSpacing.s.pt) { totalItems(totals) }
             }
-            Text(totals.hint(virtualDriverInput: false)).font(.callout).foregroundStyle(.secondary)
+            Text(totals.hint).font(.callout).foregroundStyle(.secondary)
+                .accessibilityIdentifier("signalpath.hint")
             if let verdict = page.verdict, !verdict.isBitExact {
                 Text("Not bit-exact: " + verdict.reasons.map(\.text).joined(separator: "; ") + ".")
                     .font(.callout).foregroundStyle(.secondary)
@@ -262,6 +264,9 @@ struct ProductionSignalPathView: View {
     @ViewBuilder private func totalItems(_ totals: SignalPathTotals) -> some View {
         labelled("Added by Notch Sixty", totals.addedText, id: "signalpath.added")
         labelled("To the speaker", totals.toSpeakerText, id: "signalpath.speaker")
+        if let input = totals.inputText {
+            labelled(totals.virtualDriverInput ? "Driver input buffer" : "Capture input buffer", input, id: "signalpath.input")
+        }
         if totals.rackFrames > 0 {
             labelled("Audio Unit rack", SignalPathTotals.milliseconds(Double(totals.rackFrames) / max(totals.sampleRate, 1)),
                      id: "signalpath.rack")

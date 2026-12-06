@@ -3,28 +3,68 @@ import Foundation
 /// E31 S2 (design notes 3 and 4): what the Signal path page adds around `SignalPathModel`. Pure value types and rules, built
 /// from reads the engine makes on the control plane; nothing here touches the audio thread or the live graph.
 
-/// The total delay the app adds (lip sync). "Added by Notch Sixty" is the graph's latency (the lane maximum, which already
-/// holds the AU rack, the EQ's linear-phase delay and the satellite alignment delays the routing compiler put in the graph)
-/// plus the output I/O buffer. "To the speaker" also adds the device's own latency.
+/// E31 S3 (G12): what sits in front of the graph. Tap path: the private aggregate's input side (its buffer, latency and
+/// safety offset) plus the bridge's steady-state queue. Virtual-driver path: the ring prime the reader holds plus the same
+/// bridge queue. Timing model (also the reference lab's, `e31_lipsync_reference.py`): a sample waits for its capture buffer
+/// to fill, then for the queue ahead of it, so both count whole.
+struct SignalPathInputBuffering: Equatable, Sendable {
+    enum Path: String, Equatable, Sendable {
+        case processTap
+        case virtualDriver
+    }
+
+    var path: Path
+    /// Tap path: the aggregate's input buffer plus its input latency and safety offset. Driver path: the ring prime.
+    var captureSeconds: Double
+    /// The bridge's steady-state target fill.
+    var queueSeconds: Double
+
+    var seconds: Double { captureSeconds + queueSeconds }
+
+    /// From a session's capture side. `aggregateReading` is the aggregate's input-scope Core Audio reading (tap path only).
+    static func make(_ buffering: TransportCaptureBuffering, aggregateReading: AudioDeviceLatencyReader.Reading?) -> SignalPathInputBuffering? {
+        let rate = buffering.inputRate
+        guard rate.isFinite, rate > 0 else { return nil }
+        let queue = Double(buffering.bridgeTargetFrames) / rate
+        if let prime = buffering.ringPrimeFrames {
+            return SignalPathInputBuffering(path: .virtualDriver, captureSeconds: Double(prime) / rate, queueSeconds: queue)
+        }
+        // Tap path without an aggregate reading (no aggregate yet): not reported, rather than a 0 ms capture side.
+        guard let aggregateReading else { return nil }
+        let capture = aggregateReading.bufferSeconds + aggregateReading.latencySeconds
+        return SignalPathInputBuffering(path: .processTap, captureSeconds: capture, queueSeconds: queue)
+    }
+}
+
+/// The total delay the app adds (lip sync, design note 4). "Added by Notch Sixty" is the input side (capture buffer and the
+/// bridge queue, or the driver's ring), the graph's latency (the lane maximum, which already holds the AU rack, the EQ's
+/// linear-phase delay and the satellite alignment delays the routing compiler put in the graph) and the output I/O buffer.
+/// "To the speaker" also adds the device's own latency.
 struct SignalPathTotals: Equatable, Sendable {
     var sampleRate: Double
     /// `SignalPathModel.graphLatencyFrames`: the largest lane, as the core reports it.
     var graphFrames: Int
     /// The output device's I/O buffer, in seconds; nil when it could not be read.
     var bufferSeconds: Double?
-    /// The output device's own latency (HAL latency, safety offset, stream latency); with satellites, the slowest device's.
+    /// The output device's own latency (HAL latency, safety offset, stream latency). With satellites, the earliest device's
+    /// (`alignedDeviceSeconds`): the compiler delays every other output to land with the slowest one, so the lane with the
+    /// largest graph delay is the fastest device's.
     var deviceSeconds: Double?
     /// Frames of the graph total that are the AU rack's declared latency (a part of `graphFrames`, shown on its own line).
     var rackFrames: Int = 0
+    /// E31 S3 (G12): the input side; nil when the session could not report it.
+    var input: SignalPathInputBuffering?
 
     var graphSeconds: Double { sampleRate > 0 ? Double(graphFrames) / sampleRate : 0 }
-    var addedSeconds: Double { graphSeconds + (bufferSeconds ?? 0) }
+    var addedSeconds: Double { (input?.seconds ?? 0) + graphSeconds + (bufferSeconds ?? 0) }
     var toSpeakerSeconds: Double? { deviceSeconds.map { addedSeconds + $0 } }
+    var virtualDriverInput: Bool { input?.path == .virtualDriver }
 
     static func milliseconds(_ seconds: Double) -> String { String(format: "%.1f ms", seconds * 1_000) }
 
     var addedText: String { Self.milliseconds(addedSeconds) }
     var toSpeakerText: String { toSpeakerSeconds.map(Self.milliseconds) ?? "Not reported by the device" }
+    var inputText: String? { input.map { Self.milliseconds($0.seconds) } }
 
     /// The lip-sync hint (design note 4). With the virtual driver as the input, macOS already receives "to the speaker"
     /// from the driver (E36 G13), so the player needs no offset for the app's own delay.
@@ -33,6 +73,30 @@ struct SignalPathTotals: Equatable, Sendable {
             return "Video players already receive the delay to the speaker from the Notch Sixty driver, so no audio offset is needed."
         }
         return "If video looks ahead of the sound, set the video player's audio offset to \(addedText)."
+    }
+
+    /// The hint for the input this total was read on.
+    var hint: String { hint(virtualDriverInput: virtualDriverInput) }
+
+    /// A short form for the Dashboard tile.
+    var shortHint: String {
+        virtualDriverInput ? "Video players get this from the driver" : "Video audio offset: \(addedText)"
+    }
+
+    /// The device latency the total adds after "added by Notch Sixty". One output: its own. Satellites (the E37 map by UID):
+    /// the earliest device, because the routing compiler delays each lane so every device lands with the slowest one. Until
+    /// the compiler has applied the current E37 alignment (or for a move under its rebuild threshold) this under-reports by
+    /// up to the satellite spread; the next poll corrects it.
+    static func alignedDeviceSeconds(single: Double?, satellites entries: [String: Double]) -> Double? {
+        entries.values.min() ?? single
+    }
+
+    /// What the virtual driver tells macOS (E36 G13): "added by Notch Sixty" and the device latency, in frames at the output
+    /// rate (the driver runs at the DAC's rate), so the written total is "to the speaker". nil until the rate is known.
+    var driverLatencyInputs: DriverLatencyInputs? {
+        guard sampleRate.isFinite, sampleRate > 0 else { return nil }
+        func frames(_ seconds: Double) -> UInt32 { UInt32(clamping: Int((max(seconds, 0) * sampleRate).rounded())) }
+        return DriverLatencyInputs(addedDelayFrames: frames(addedSeconds), deviceLatencyFrames: frames(deviceSeconds ?? 0))
     }
 }
 

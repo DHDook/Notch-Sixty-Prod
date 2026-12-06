@@ -307,6 +307,15 @@ final class CoreAudioNChannelTransportSession {
         return N60LiveNChannelBridgeGetSnapshot(bridge).outputGateOpen
     }
 
+    /// E31 S3 (G12): the capture side of this session, for the lip-sync total. Main actor only: the properties it reads
+    /// are written by build, start and stop, which the engine runs on the main actor.
+    var captureBuffering: TransportCaptureBuffering {
+        TransportCaptureBuffering(
+            aggregateDeviceID: driverAttachment == nil ? aggregateDeviceID : nil, ringPrimeFrames: driverAttachment?.primeFrames,
+            bridgeTargetFrames: startupGateTargetFrames,
+            inputRate: driverAttachment == nil ? tapFormat.sampleRate : outputFormat.sampleRate)
+    }
+
     private var bridge: UnsafeMutablePointer<N60LiveNChannelBridge>?
     /// E6 S8b2b: the libn60core graph rendering this session (the only renderer, so a setup the
     /// core refuses fails the start). Created before IO starts and released only after
