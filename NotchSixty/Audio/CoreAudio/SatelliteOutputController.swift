@@ -164,7 +164,8 @@ struct SatelliteLatencySnapshot: Equatable {
         let uid: String
         let rate: Double
         let halLatencySeconds: Double?
-        /// The satellite path's latency (0 for the master).
+        /// The satellite path's latency (0 for the master). Anchored, it includes the satellite's lead (its I/O buffer and
+        /// safety offset), so the device's entry in the E37 map counts its own buffer (E31 G22).
         let addedLatencySeconds: Double
         let followerState: UInt32
     }

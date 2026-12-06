@@ -530,7 +530,9 @@ extension AudioIOEngine {
             .makeRealtimeSnapshot(sampleRate: output.nominalSampleRate)
         var foldSource: AudioOutputDevice?
         var foldPlan: ProgramFoldDownPlan?
+        var surroundDesign: VirtualSpeakerSurroundDesign?
         transport.setFoldMatrixInUse(nil)
+        transport.setProgramSurroundStatus(.fold)
         switch programFoldBuildDecision(for: output) {
         case .standard: break
         case .tapSource(let device):
@@ -541,6 +543,7 @@ extension AudioIOEngine {
             }
             foldSource = device
             foldPlan = programFoldPlan
+            surroundDesign = programSurroundDesign(for: programFoldPlan, sampleRate: output.nominalSampleRate)
             transport.setFoldMatrixInUse(programFoldPlan?.matrix)
         case .waitForSource(let uid): throw CoreAudioTransportError.programFoldFailed(.sourceUnavailable(uid: uid))
         case .refuse(let reason): throw CoreAudioTransportError.programFoldFailed(reason)
@@ -554,8 +557,10 @@ extension AudioIOEngine {
             speakerDriverProcessingSnapshot: speakerDriverProcessingSnapshot,
             audioUnitRack: stagedAudioUnitRack,
             programSource: foldSource,
-            programFoldPlan: foldPlan
+            programFoldPlan: foldPlan,
+            surroundDesign: surroundDesign
         )
+        recordProgramSurround(session)
         // E6 S12h part 2b: a plain stereo speaker session renders the Quiet Zone on the unified graph (the ANC lane feed
         // as its EXTERNAL stage). Decided here, before the first graph is built, and never changed for the session.
         // Authorisation is unchanged: only a snapshot carrying `activeQuietZone.enabled` (an armed target) arms the feed.

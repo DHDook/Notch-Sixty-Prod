@@ -30,6 +30,7 @@
 #include "n60/upmix.h"
 #include "n60/xover.h"
 #include "n60/xtc.h"
+#include "n60/xtc_surround.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -84,6 +85,8 @@ typedef struct n60_core_abi_info {
     uint32_t xtcVersion;            /* E35 S1, appended */
     uint32_t xtcOptionsSize;        /* sizeof(n60_xtc_options) */
     uint32_t stageLatencySize;      /* E31 S1 (graph ABI v57), appended: sizeof(n60_stage_latency) */
+    uint32_t xtcSurroundVersion;    /* E35 S3 part 5, appended */
+    uint32_t xtcSurroundOptionsSize; /* sizeof(n60_xtc_surround_options) */
 } n60_core_abi_info;
 
 /* Returns 1 and fills info, or 0 for a null pointer or a structSize smaller than the first two fields. */

@@ -25,7 +25,9 @@ extension AudioIOEngine {
             // A binaural (Virtual Speakers) session never carries the canceller, and with nothing playing the next
             // session start designs it: nothing to publish in either case.
         }
+        let previous = speaker3DRuntime.settings
         speaker3DRuntime.commit(settings, after: receipt)
+        rebuildForSurroundIfNeeded(previous: previous, next: settings)
         clearLastErrorUnlessHeld()
     }
 

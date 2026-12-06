@@ -638,6 +638,10 @@ add_executable(n60core_satellite_program_test tests/test_satellite_program.cpp)
 target_link_libraries(n60core_satellite_program_test PRIVATE n60core)
 target_include_directories(n60core_satellite_program_test PRIVATE tests)
 add_test(NAME n60core_satellite_program COMMAND n60core_satellite_program_test)
+# E31 S7 part 2 (G21, G22): the lip-sync input side against the bridges' rate converters and the anchored satellite lead.
+add_executable(n60core_lipsync_input_delay_test tests/test_lipsync_input_delay.cpp)
+target_link_libraries(n60core_lipsync_input_delay_test PRIVATE n60core)
+add_test(NAME n60core_lipsync_input_delay COMMAND n60core_lipsync_input_delay_test)
 # E37 S4a: offset probe, offset estimate and the anchored satellite delay against simulated devices and a loopback input.
 add_executable(n60core_clock_offset_test tests/test_clock_offset.cpp)
 target_link_libraries(n60core_clock_offset_test PRIVATE n60core)
@@ -670,6 +674,10 @@ add_test(NAME n60core_xtc COMMAND n60core_xtc_test)
 add_executable(n60core_xtc_stage_test tests/test_xtc_stage.cpp)
 target_link_libraries(n60core_xtc_stage_test PRIVATE n60core)
 add_test(NAME n60core_xtc_stage COMMAND n60core_xtc_stage_test)
+# E35 S3 part 5 (G6): surround from two speakers, the capture-side virtual-speaker render (n60/xtc_surround.h).
+add_executable(n60core_xtc_surround_test tests/test_xtc_surround.cpp)
+target_link_libraries(n60core_xtc_surround_test PRIVATE n60core)
+add_test(NAME n60core_xtc_surround COMMAND n60core_xtc_surround_test)
 
 # E21 S10b: passive ambient field analysis (n60/anc_design.h v2).
 add_executable(n60core_ambient_field_test tests/test_ambient_field.cpp)
