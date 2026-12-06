@@ -83,6 +83,9 @@ final class FakeMovingMicEnvironment: MovingMicCaptureEnvironment {
     var playbackNotice: String?
     /// Adds one dropout every time the controller asks (every frame).
     var dropOnEveryFrame = false
+    /// Adds one dropout when the controller asks for the `dropOnCall`-th time (1 is the first frame's event).
+    var dropOnCall: Int?
+    private(set) var dropoutCalls = 0
     private(set) var dropouts: UInt64 = 0
     private(set) var watching = false
     private(set) var playbacks: [MovingMicPlayback] = []
@@ -111,7 +114,8 @@ final class FakeMovingMicEnvironment: MovingMicCaptureEnvironment {
     }
     func beginDropoutWatch() { watching = true; dropouts = 0 }
     func dropoutCount() -> UInt64 {
-        if dropOnEveryFrame { dropouts += 1 }
+        dropoutCalls += 1
+        if dropOnEveryFrame || dropOnCall == dropoutCalls { dropouts += 1 }
         return dropouts
     }
     func endDropoutWatch() { watching = false }
@@ -495,6 +499,30 @@ final class MovingMicCaptureTests: XCTestCase {
         XCTAssertEqual(frames[2].status.rejectedDropout, 1, "only that one")
     }
 
+    /// G8 (E38 S3, recorded lag): the device dropout count is read when a frame's event arrives, so a dropout reported
+    /// at the first frame's event is charged to the second frame, and only that one.
+    func testADeviceDropoutIsChargedToTheNextFrame() throws {
+        let rate = 48_000.0
+        let environment = FakeMovingMicEnvironment(rate: rate)
+        environment.dropOnCall = 1
+        let monitor = FakeMovingMicMonitor()
+        monitor.openRate = rate
+        let controller = controller(.single, environment: environment, monitor: monitor)
+        controller.start()
+        var room: SimulatedMovingMicRoom?
+        var seen: [MovingMicLiveFrame] = []
+        try drive(controller, monitor, environment, room: &room, block: 1_024) {
+            if let live = controller.live, seen.last != live { seen.append(live) }
+            return seen.count >= 3
+        }
+        XCTAssertGreaterThanOrEqual(seen.count, 3)
+        guard seen.count >= 3 else { return }
+        XCTAssertEqual(seen[0].status.rejectedDropout, 0, "the frame whose event read the dropout was already kept")
+        XCTAssertEqual(seen[1].status.rejectedDropout, 1, "the next frame carries it")
+        XCTAssertEqual(seen[2].status.rejectedDropout, 1, "and only that one")
+        controller.cancel()
+    }
+
     func testOutputChangeStopsTheTake() throws {
         let environment = FakeMovingMicEnvironment(rate: 48_000)
         let monitor = FakeMovingMicMonitor()
@@ -599,6 +627,27 @@ final class MovingMicCaptureTests: XCTestCase {
         XCTAssertFalse(curve.isMagnitudeOnly)
     }
 
+    /// A moving-mic record written by S2, before the summary carried a capture stamp (E38 S3).
+    func testS2MovingMicRecordsWithoutAStampDecode() throws {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .secondsSince1970
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .secondsSince1970
+        var record = movingMicRecord()
+        record.movingMic?.captureStamp = RoomCaptureStamp(
+            timingTier: nil, sessionID: nil, outputDeviceUID: "dac", arrangementRevision: "r1")
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(record)) as? [String: Any])
+        var summary = try XCTUnwrap(object["movingMic"] as? [String: Any])
+        XCTAssertNotNil(summary["captureStamp"])
+        summary["captureStamp"] = nil
+        object["movingMic"] = summary
+        let decoded = try decoder.decode(MeasurementRecord.self, from: JSONSerialization.data(withJSONObject: object))
+        XCTAssertNil(decoded.movingMic?.captureStamp)
+        var expected = record
+        expected.movingMic?.captureStamp = nil
+        XCTAssertEqual(decoded.movingMic, expected.movingMic)
+    }
+
     private func movingMicRecord() -> MeasurementRecord {
         var record = MeasurementRecord(name: "Moving", createdAt: Date(timeIntervalSince1970: 1_000), sampleRate: 48_000)
         record.method = .movingMicrophone
@@ -666,7 +715,7 @@ final class MovingMicCaptureTests: XCTestCase {
         XCTAssertTrue(MovingMicCaptureLauncher.isAvailable)
         XCTAssertTrue(withEntry.showsMovingMicEntry, "flag on shows it")
         XCTAssertFalse(withoutEntry.showsMovingMicEntry, "a page without a launcher never shows it")
-        XCTAssertFalse(FeatureFlag.movingMicAverage.graduated, "S2 keeps the flag dark")
+        XCTAssertTrue(FeatureFlag.movingMicAverage.graduated, "S3 graduates the flag")
     }
 
     func testTheSheetFitsAt1280x800And1920x1000InEveryState() throws {

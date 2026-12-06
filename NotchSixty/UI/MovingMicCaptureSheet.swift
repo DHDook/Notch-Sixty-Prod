@@ -23,17 +23,21 @@ struct MovingMicCaptureSheetHost: View {
     @StateObject private var controller: MovingMicCaptureController
     let library: MeasurementLibrary
     var onSaved: () -> Void = {}
+    var onUseAsSource: MovingMicCaptureSheet.UseAsSource?
     @Environment(\.dismiss) private var dismiss
 
     init(launcher: MovingMicCaptureLauncher, mode: MovingMicCaptureController.Mode, library: MeasurementLibrary,
-         onSaved: @escaping () -> Void = {}) {
+         onSaved: @escaping () -> Void = {}, onUseAsSource: MovingMicCaptureSheet.UseAsSource? = nil) {
         _controller = StateObject(wrappedValue: launcher.makeController(mode))
         self.library = library
         self.onSaved = onSaved
+        self.onUseAsSource = onUseAsSource
     }
 
     var body: some View {
-        MovingMicCaptureSheet(controller: controller, library: library, onSaved: onSaved, onClose: { dismiss() })
+        MovingMicCaptureSheet(
+            controller: controller, library: library, onSaved: onSaved, onUseAsSource: onUseAsSource,
+            onClose: { dismiss() })
             .onDisappear { controller.cancel() }
     }
 }
@@ -43,6 +47,9 @@ struct MovingMicCaptureSheet: View {
     @ObservedObject var controller: MovingMicCaptureController
     let library: MeasurementLibrary
     var onSaved: () -> Void = {}
+    /// E38 S3: "Use in Room Correction" for a finished pair: saves it, then makes it the correction source.
+    typealias UseAsSource = @MainActor (MeasurementRecord, MeasurementRecord) throws -> Void
+    var onUseAsSource: UseAsSource?
     var onClose: () -> Void = {}
     @State private var saveError: String?
 
@@ -183,6 +190,20 @@ struct MovingMicCaptureSheet: View {
             HStack {
                 Button("Retake") { saveError = nil; controller.retake() }
                 Spacer()
+                if let onUseAsSource, controller.takes.count == 2 {
+                    Button("Save and Use in Room Correction") {
+                        do {
+                            let saved = try controller.save(to: library)
+                            onSaved()
+                            if let pair = RoomCorrectionMagnitudeSource.pairs(in: saved).first {
+                                try onUseAsSource(pair.left, pair.right)
+                            }
+                            onClose()
+                        } catch {
+                            saveError = error.localizedDescription
+                        }
+                    }
+                }
                 Button("Save") {
                     do {
                         try controller.save(to: library)

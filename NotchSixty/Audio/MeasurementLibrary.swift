@@ -84,6 +84,9 @@ struct MovingMicCaptureSummary: Codable, Equatable, Sendable {
     var areaLabel: String
     /// Shared by the left and right takes of one pair; nil for a single-lane take.
     var pairID: UUID?
+    /// E38 S3: output device and arrangement when the take was captured, so a correction source made from it can be
+    /// judged stale by the E29 rule. Nil for takes saved before S3. Optional, so stored records decode unchanged.
+    var captureStamp: RoomCaptureStamp? = nil
 }
 
 enum MeasurementLibraryError: Error, Equatable, LocalizedError {

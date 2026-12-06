@@ -191,6 +191,8 @@ enum RoomCorrectionProjectControllerError: Error, Equatable, LocalizedError {
     case designVerificationRejected([String])
     /// E24 S11: the installed correction carries joint-bass grids on the subwoofer lanes, which this stereo filter would drop.
     case jointBassInstalled
+    /// E38 S3: the moving-mic source cannot be used as it stands (stale, or refused by the source policy).
+    case magnitudeSourceUnusable(String)
 
     var errorDescription: String? {
         switch self {
@@ -224,6 +226,8 @@ enum RoomCorrectionProjectControllerError: Error, Equatable, LocalizedError {
             return "The included measurements do not share a usable frequency range for correction design."
         case .designVerificationRequired:
             return "Verify the selected room-correction design before deployment."
+        case .magnitudeSourceUnusable(let reason):
+            return reason
         case .jointBassInstalled:
             return "Guided Setup installed joint bass grids on the subwoofers. Deploying this stereo filter would remove them. Use Revert in the Guided Setup bass step first, or run Guided Setup again."
         case .designVerificationRejected(let reasons):
@@ -240,7 +244,18 @@ final class RoomCorrectionProjectController: ObservableObject {
     private let aggregator = RoomCorrectionSpatialAggregator()
     private let designVerifier = RoomCorrectionDesignPredictionVerifier()
 
-    @Published private(set) var project: RoomCorrectionProject?
+    @Published private(set) var project: RoomCorrectionProject? {
+        didSet {
+            guard project?.id != oldValue?.id else { return }
+            magnitudeSource = project.flatMap { try? store.loadMagnitudeSource(projectID: $0.id) }
+        }
+    }
+    /// E38 S3 (note 10): the project's moving-mic pair, stored beside it; nil for "Sweep positions" only.
+    @Published private(set) var magnitudeSource: RoomCorrectionMagnitudeSource?
+    /// The subwoofer split for the selected Playback System (bass management, or the routed sub way).
+    var sourceSplit: () -> RoomCorrectionSourceSplit = { RoomCorrectionSourceSplit(frequencyHz: 200, hasSubwoofer: false) }
+    /// The moving-mic entries' own gate (`MovingMicCaptureLauncher.isAvailable`); off keeps every design on sweeps.
+    var magnitudeSourceAvailable: () -> Bool = { MovingMicCaptureLauncher.isAvailable }
     @Published private(set) var selectedDesignVerification:
         RoomCorrectionDesignVerificationReport?
     @Published private(set) var lastGeneratedTargetReport:
@@ -253,6 +268,10 @@ final class RoomCorrectionProjectController: ObservableObject {
     ) {
         self.profiles = profiles
         self.store = store
+        sourceSplit = { [weak profiles] in
+            let state = profiles?.selectedSystemProfile?.state
+            return RoomCorrectionSourceSplit.resolve(bassManagement: state?.bassManagement, routing: state?.speakerRouting)
+        }
     }
 
     var selectedPlaybackSystemID: UUID? { profiles.selectedSystemProfileID }
@@ -262,7 +281,11 @@ final class RoomCorrectionProjectController: ObservableObject {
         project?.measurements ?? []
     }
 
-    var aggregate: RoomCorrectionAggregateResponse? { project?.aggregate }
+    /// The aggregate designs use: the moving-mic source joined to the sweep aggregate when it is selected.
+    var aggregate: RoomCorrectionAggregateResponse? {
+        guard let project else { return nil }
+        return (try? combinedSource(in: project))?.combined.aggregate ?? project.aggregate
+    }
     var target: RoomCorrectionTargetCurve? { project?.target }
     var designs: [RoomCorrectionDesign] { project?.designs ?? [] }
     var selectedDesign: RoomCorrectionDesign? {
@@ -299,6 +322,10 @@ final class RoomCorrectionProjectController: ObservableObject {
                 expected: systemID, actual: adopted.playbackSystemID)
         }
         lastGeneratedTargetReport = nil
+        // E38 S3: the guided setup builds a new project from its seats; the selected moving-mic source goes with it.
+        if let carried = magnitudeSource, project?.playbackSystemID == systemID, project?.id != adopted.id {
+            try store.saveMagnitudeSource(carried, projectID: adopted.id)
+        }
         try persistAndPublish(adopted)
     }
 
@@ -507,13 +534,16 @@ final class RoomCorrectionProjectController: ObservableObject {
         modifiedAt: Date = Date()
     ) throws -> IntelligentTargetGenerationReport {
         var updated = try requiredProject()
-        guard let aggregate = updated.aggregate else {
+        let source = try usableCombinedSource(in: updated)
+        guard let aggregate = source?.combined.aggregate ?? updated.aggregate else {
             throw RoomCorrectionProjectControllerError.aggregateUnavailable
         }
-        _ = try usableDesignRange(in: updated)
+        _ = try usableDesignRange(in: updated, source: source)
+        // E38 S3: with the moving-mic source its combined response is evidence too (the only evidence with no positions).
         let report = try IntelligentRoomTargetGenerator().generate(
             aggregate: aggregate,
-            positions: try gatedPositions(updated.measurements),
+            positions: try gatedPositions(updated.measurements)
+                + (source.map { [$0.combined.verificationPosition(for: $0.source)] } ?? []),
             parameters: parameters,
             preference: preference
         )
@@ -529,17 +559,18 @@ final class RoomCorrectionProjectController: ObservableObject {
         parameters: RoomCorrectionDesignParameters
     ) throws -> RoomCorrectionCorrectionPreview {
         let current = try requiredProject()
-        guard let aggregate = current.aggregate else {
+        let source = try usableCombinedSource(in: current)
+        guard let aggregate = source?.combined.aggregate ?? current.aggregate else {
             throw RoomCorrectionProjectControllerError.aggregateUnavailable
         }
         guard let target = current.target else {
             throw RoomCorrectionProjectControllerError.targetUnavailable
         }
-        let usable = try usableDesignRange(in: current)
+        let usable = try usableDesignRange(in: current, source: source)
         return try RoomCorrectionCorrectionPreviewDesigner().preview(
             aggregate: aggregate,
             target: target,
-            parameters: parameters,
+            parameters: Self.sourceSmoothed(parameters, usesSource: source != nil),
             usableLowHz: usable.low,
             usableHighHz: usable.high
         )
@@ -552,27 +583,31 @@ final class RoomCorrectionProjectController: ObservableObject {
         createdAt: Date = Date()
     ) throws -> RoomCorrectionDesign {
         var updated = try requiredProject()
-        guard let aggregate = updated.aggregate else {
+        let source = try usableCombinedSource(in: updated)
+        guard let aggregate = source?.combined.aggregate ?? updated.aggregate else {
             throw RoomCorrectionProjectControllerError.aggregateUnavailable
         }
         guard let target = updated.target else {
             throw RoomCorrectionProjectControllerError.targetUnavailable
         }
-        guard let sweep = updated.sweep else {
+        guard let sampleRate = updated.sweep?.sampleRate ?? source?.source.sampleRate else {
             throw RoomCorrectionProjectControllerError.aggregateUnavailable
         }
-        let usable = try usableDesignRange(in: updated)
+        let usable = try usableDesignRange(in: updated, source: source)
         let designPositions = try gatedPositions(updated.measurements)
+        // E38 S3: a design from the moving-mic source records the source's ID beside the sweep positions, so
+        // verification checks it against the combined response and a replaced or removed pair makes it stale.
         let result = try RoomCorrectionFIRDesigner().design(
             aggregate: aggregate,
             target: target,
-            parameters: parameters,
-            sampleRate: sweep.sampleRate,
+            parameters: Self.sourceSmoothed(parameters, usesSource: source != nil),
+            sampleRate: sampleRate,
             usableLowHz: usable.low,
             usableHighHz: usable.high,
             sourcePositions: designPositions
                 .filter { $0.included && $0.weight > 0 }
-                .map { RoomCorrectionDesignSourcePosition(id: $0.id, weight: $0.weight) },
+                .map { RoomCorrectionDesignSourcePosition(id: $0.id, weight: $0.weight) }
+                + (source.map { [RoomCorrectionDesignSourcePosition(id: $0.source.id, weight: 1)] } ?? []),
             name: proposedName,
             createdAt: createdAt
         )
@@ -625,7 +660,7 @@ final class RoomCorrectionProjectController: ObservableObject {
         }
         return try designVerifier.verify(
             design: design,
-            positions: current.measurements
+            positions: current.measurements + sourceVerificationPositions(in: current, design: design)
         )
     }
 
@@ -640,6 +675,11 @@ final class RoomCorrectionProjectController: ObservableObject {
         if let lanes = profiles.selectedSystemProfile?.state.roomCorrection.lanes,
            lanes.design.lanes.contains(where: { $0.lane >= lanes.programLaneCount }) {
             throw RoomCorrectionProjectControllerError.jointBassInstalled
+        }
+        if let current = project, let source = try? combinedSource(in: current),
+           design.sourcePositions?.contains(where: { $0.id == source.source.id }) == true,
+           let reason = source.source.staleReason(current: captureStamp?()) {
+            throw RoomCorrectionProjectControllerError.magnitudeSourceUnusable(reason)
         }
         let report = try verification(for: design)
         selectedDesignVerification = report
@@ -739,12 +779,13 @@ final class RoomCorrectionProjectController: ObservableObject {
                 ?? (try? store.load(summary.projectID)),
               let design = source.designs.first(where: { $0.id == summary.activeDesignID }),
               (try? design.deploymentFilter()) == deployed,
-              let aggregate = source.aggregate,
+              let inputs = designAggregate(of: source, design: design),
               let target = design.target ?? source.target else {
             return nil
         }
+        let aggregate = inputs.aggregate
         if let positions = design.sourcePositions,
-           Set(positions.map(\.id)) != Set(aggregate.includedPositionIDs) {
+           Set(positions.map(\.id)) != Set(aggregate.includedPositionIDs + inputs.sourceIDs) {
             return nil
         }
         let nyquistLimit = sampleRate * 0.5 * 0.98
@@ -803,19 +844,29 @@ final class RoomCorrectionProjectController: ObservableObject {
         return project
     }
 
-    private func usableDesignRange(in project: RoomCorrectionProject) throws -> (low: Double, high: Double) {
-        guard let aggregate = project.aggregate,
+    private func usableDesignRange(
+        in project: RoomCorrectionProject, source: CombinedMagnitudeSource? = nil
+    ) throws -> (low: Double, high: Double) {
+        guard let aggregate = source?.combined.aggregate ?? project.aggregate,
               let aggregateLow = aggregate.leftResponse.frequenciesHz.first,
               let aggregateHigh = aggregate.leftResponse.frequenciesHz.last else {
             throw RoomCorrectionProjectControllerError.aggregateUnavailable
         }
         let contributors = project.measurements.filter { $0.included && $0.weight > 0 }
+        // E38 S3: with no sweep positions the moving-mic pair sets the whole range.
+        if let source, contributors.isEmpty {
+            let low = max(aggregateLow, source.source.usableLowHz)
+            let high = min(aggregateHigh, source.source.usableHighHz)
+            guard high > low else { throw RoomCorrectionProjectControllerError.noUsableMeasurementRange }
+            return (low, high)
+        }
         guard !contributors.isEmpty else {
             throw RoomCorrectionProjectControllerError.aggregateUnavailable
         }
 
         var low = aggregateLow
-        var high = aggregateHigh
+        // E38 S3: above the split the pair is the response, so its usable top bounds the range.
+        var high = source.map { min(aggregateHigh, $0.source.usableHighHz) } ?? aggregateHigh
         for position in contributors {
             for (pass, measurement) in [
                 (RoomCorrectionMeasurementPass.left, position.left),
@@ -858,6 +909,123 @@ final class RoomCorrectionProjectController: ObservableObject {
         }
     }
 
+    // MARK: - E38 S3 moving-mic source
+
+    struct CombinedMagnitudeSource: Equatable {
+        var source: RoomCorrectionMagnitudeSource
+        var combined: RoomCorrectionCombinedSource
+    }
+
+    /// The selected moving-mic source joined to the sweep aggregate, nil on "Sweep positions" (or with the gate off).
+    /// Throws when the source policy refuses it (a sub and no sweep position).
+    func combinedSource(in project: RoomCorrectionProject) throws -> CombinedMagnitudeSource? {
+        try combinedSource(in: project, source: project.id == self.project?.id ? magnitudeSource : nil)
+    }
+
+    private func combinedSource(
+        in project: RoomCorrectionProject, source: RoomCorrectionMagnitudeSource?
+    ) throws -> CombinedMagnitudeSource? {
+        guard let source, source.active, magnitudeSourceAvailable() else { return nil }
+        let combined = try RoomCorrectionSourceCombiner.combine(
+            source: source, sweep: project.aggregate, split: sourceSplit(),
+            generatedAt: project.aggregate?.generatedAt ?? source.capturedAt)
+        return CombinedMagnitudeSource(source: source, combined: combined)
+    }
+
+    /// The source for a new design or target: refused with the reason when stale or not allowed.
+    private func usableCombinedSource(in project: RoomCorrectionProject) throws -> CombinedMagnitudeSource? {
+        do {
+            guard let source = try combinedSource(in: project) else { return nil }
+            if let reason = source.source.staleReason(current: captureStamp?()) {
+                throw RoomCorrectionProjectControllerError.magnitudeSourceUnusable(reason)
+            }
+            return source
+        } catch let error as RoomCorrectionMagnitudeSourceError {
+            throw RoomCorrectionProjectControllerError.magnitudeSourceUnusable(error.localizedDescription)
+        }
+    }
+
+    /// The combined response as a verification position, for a design that recorded the current source's ID.
+    private func sourceVerificationPositions(
+        in project: RoomCorrectionProject, design: RoomCorrectionDesign
+    ) -> [RoomCorrectionMeasurementPosition] {
+        guard let source = try? combinedSource(in: project),
+              design.sourcePositions?.contains(where: { $0.id == source.source.id }) == true else { return [] }
+        return [source.combined.verificationPosition(for: source.source)]
+    }
+
+    /// The aggregate a stored design was made from: the combined source when it recorded the current source's ID,
+    /// else the sweep aggregate. `sourceIDs` holds the source's ID when it applies.
+    private func designAggregate(
+        of project: RoomCorrectionProject, design: RoomCorrectionDesign
+    ) -> (aggregate: RoomCorrectionAggregateResponse, sourceIDs: [UUID])? {
+        let stored = project.id == self.project?.id ? magnitudeSource : (try? store.loadMagnitudeSource(projectID: project.id))
+        if let stored, design.sourcePositions?.contains(where: { $0.id == stored.id }) == true {
+            guard let source = try? combinedSource(in: project, source: stored) else { return nil }
+            return (source.combined.aggregate, [stored.id])
+        }
+        return project.aggregate.map { ($0, []) }
+    }
+
+    /// G3 (E38 S3): the moving-mic average reaches a design power-smoothed at 1/6 octave or coarser, where the
+    /// +-100 ppm mic-clock case holds 0.3 dB (finer, rectangular-frame leakage reaches about 0.55 dB).
+    static let minimumSourceSmoothingOctaves = 1.0 / 6.0
+
+    static func sourceSmoothed(
+        _ parameters: RoomCorrectionDesignParameters, usesSource: Bool
+    ) -> RoomCorrectionDesignParameters {
+        guard usesSource else { return parameters }
+        var smoothed = parameters
+        smoothed.smoothingOctaves = max(parameters.smoothingOctaves, minimumSourceSmoothingOctaves)
+        return smoothed
+    }
+
+    /// "Use in Room Correction" for a moving-mic pair: copies it into the project (starting one when there is none)
+    /// and selects it.
+    func useMovingMicPair(left: MeasurementRecord, right: MeasurementRecord, now: Date = Date()) throws {
+        var source = try RoomCorrectionMagnitudeSource.make(left: left, right: right)
+        if source.captureStamp == nil { source.captureStamp = captureStamp?() }
+        if (try? requiredProject()) == nil { try startNewProject(now: now) }
+        let current = try requiredProject()
+        let split = sourceSplit()
+        if let reason = RoomCorrectionSourcePolicy.refusal(
+            .minimumPhase, sweepPositions: current.aggregate?.includedPositionIDs.count ?? 0, split: split) {
+            throw RoomCorrectionProjectControllerError.magnitudeSourceUnusable(reason)
+        }
+        try store.saveMagnitudeSource(source, projectID: current.id)
+        magnitudeSource = source
+        lastGeneratedTargetReport = nil
+        lastErrorDescription = nil
+    }
+
+    /// The source picker: "Moving-mic average" (true) or "Sweep positions" (false). The pair is kept either way.
+    func setMagnitudeSourceActive(_ active: Bool) throws {
+        let current = try requiredProject()
+        guard var source = magnitudeSource, source.active != active else { return }
+        source.active = active
+        try store.saveMagnitudeSource(source, projectID: current.id)
+        magnitudeSource = source
+        lastGeneratedTargetReport = nil
+    }
+
+    /// What the Room Correction page shows about the source: the join warning, staleness and a refusal.
+    var magnitudeSourceNotes: [String] {
+        guard let project, let source = magnitudeSource, source.active, magnitudeSourceAvailable() else { return [] }
+        var notes: [String] = []
+        do {
+            if let combined = try combinedSource(in: project) {
+                if let warning = combined.combined.levelWarning { notes.append(warning) }
+                if let stale = source.staleReason(current: captureStamp?()) { notes.append(stale) }
+            }
+        } catch {
+            notes.append(error.localizedDescription)
+        }
+        return notes
+    }
+
+    /// The split the page shows next to the picker.
+    var magnitudeSourceSplit: RoomCorrectionSourceSplit { sourceSplit() }
+
     private func persistAndPublish(_ updated: RoomCorrectionProject) throws {
         try store.save(updated)
         project = updated
@@ -877,7 +1045,7 @@ final class RoomCorrectionProjectController: ObservableObject {
         }
         selectedDesignVerification = try? designVerifier.verify(
             design: design,
-            positions: project.measurements
+            positions: project.measurements + sourceVerificationPositions(in: project, design: design)
         )
     }
 

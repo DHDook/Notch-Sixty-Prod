@@ -63,6 +63,8 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     /// Correction produced, and the bass design's grids; the installed `lanes` is always their composition.
     private var roomBeforeBass: (configuration: RoomCorrectionConfiguration, summary: RoomCorrectionCalibrationSummary?)?
     private var roomOnlyInstall: RoomCorrectionLaneInstall?
+    /// E38 S3: why the last lane design did not use the moving-mic source as asked (stale, or mixed-phase refused).
+    private(set) var laneSourceNotice: String?
     private var bassLanePlan: RoomCorrectionBassApplyPlan?
     private let verifier: SystemSetupPostApplyMeasuring
     private let seats: SystemSetupSeatMeasuring
@@ -1093,7 +1095,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
                 flow.choices.designKind = correctionMode.designKind(mixedPhaseAllowed: false)
             }
             flow.choices.correctionApplied = true
-            message = nil
+            message = laneSourceNotice
         } catch {
             message = error.localizedDescription
         }
@@ -1110,7 +1112,16 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         guard let shape = UnifiedGraphLayoutShape(roles: routePlan.programLayout.roles) else { return nil }
         let included = calibration.seats.filter { $0.included && $0.weight > 0 }
         guard !included.isEmpty else { return nil }
-        let mode = forceMode ?? correctionMode.latencyMode
+        var mode = forceMode ?? correctionMode.latencyMode
+        // E38 S3 (note 10, Q2): with the moving-mic source the lanes take their magnitude from it above the split and
+        // their excess phase from the seats; mixed-phase needs three seats, else minimum-phase with the reason.
+        let laneSource = roomProjects.laneDesignSource()
+        laneSourceNotice = laneSource.notice
+        if let use = laneSource.use, mode.isMixedPhase,
+           let reason = RoomCorrectionSourcePolicy.refusal(.mixedPhase, sweepPositions: included.count, split: use.split) {
+            mode = .video
+            laneSourceNotice = reason
+        }
         let limitHz = correctionLimitHz
         let gridFrequencies = limitHz == nil ? [] : try RoomCorrectionCore.gridFrequencies()
         var lanes: [RoomCorrectionLaneDesign] = []
@@ -1126,8 +1137,15 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
                 }
                 return .init(samples: measurement.channel.impulseResponse, arrivalFrames: arrival * rate, weight: seat.weight)
             }
+            let pair = laneSource.use.map { source == .speaker(.frontLeft) ? $0.source.leftResponse : $0.source.rightResponse }
+            let split = laneSource.use?.split
+            let laneMode = mode
             var grid = try await Task.detached(priority: .userInitiated) {
-                try RoomCorrectionCore.designGrid(seats: seats, sampleRate: rate, mainSeat: 0, mode: mode)
+                if let pair, let split {
+                    return try RoomCorrectionLaneSourceDesign.designGrid(
+                        seats: seats, sampleRate: rate, mode: laneMode, pair: pair, split: split).design
+                }
+                return try RoomCorrectionCore.designGrid(seats: seats, sampleRate: rate, mainSeat: 0, mode: laneMode)
             }.value
             if let limitHz { SystemSetupCorrectionLimit.apply(to: &grid, frequenciesHz: gridFrequencies, limitHz: limitHz) }
             lanes.append(RoomCorrectionLaneDesign(lane: lane, grid: grid))

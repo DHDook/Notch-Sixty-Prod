@@ -363,7 +363,11 @@ final class CoreAudioNChannelTransportSession {
     private let ancAuthoriseLock = NSLock()
 #if DEBUG
     /// Test seam (G27): the next `republishGraph` throws this once. Compiled out of release builds (G32).
-    var testingRepublishFailure: LiveNChannelTransportError?
+    var testingRepublishFailure: LiveNChannelTransportError? {
+        didSet { if testingRepublishFailure == nil { testingRepublishFailureCount = 1 } }
+    }
+    /// How many `republishGraph` calls in a row throw `testingRepublishFailure` (E38 S3, G7: a retry that fails too).
+    var testingRepublishFailureCount = 1
 #endif
 
     init(
@@ -998,7 +1002,10 @@ final class CoreAudioNChannelTransportSession {
     ) throws -> UnifiedGraphApplyResult {
 #if DEBUG
         if let failure = testingRepublishFailure {
-            testingRepublishFailure = nil
+            testingRepublishFailureCount -= 1
+            if testingRepublishFailureCount <= 0 {
+                testingRepublishFailure = nil
+            }
             throw failure
         }
 #endif

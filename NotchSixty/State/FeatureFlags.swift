@@ -694,12 +694,14 @@ extension FeatureFlag {
 
 extension FeatureFlag {
     /// E38 I1: moving-mic spatial averaging. S2 adds the capture sheet (Room Correction "2. Measure" card and the
-    /// measurement library) and magnitude-only library records; S3 makes a moving-mic pair a correction source. Swift
-    /// only; the engine never reads it. Off: neither entry shows. Dark until S3 graduates it; removed in the flag-cleanup
-    /// phase.
+    /// measurement library) and magnitude-only library records; S3 makes a moving-mic pair a correction source (the
+    /// Room Correction "Correction source" card, the library and the guided setup lanes). Swift only; the engine never
+    /// reads it. Off: no moving-mic entry or source shows and designs use the sweeps. Graduated in S3 (default on);
+    /// removed in the flag-cleanup phase.
     static let movingMicAverage = FeatureFlag(
         id: "e38.moving-mic-average",
         title: "Moving-mic average",
-        epic: "E38"
+        epic: "E38",
+        graduated: true
     )
 }

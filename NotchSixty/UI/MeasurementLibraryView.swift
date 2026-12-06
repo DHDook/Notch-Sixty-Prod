@@ -74,6 +74,14 @@ final class MeasurementLibraryModel: ObservableObject {
         }
     }
 
+    /// E38 S3: sets a moving-mic pair as the Room Correction magnitude source.
+    func useMovingMicPair(left: MeasurementRecord, right: MeasurementRecord, projects: RoomCorrectionProjectController) {
+        perform {
+            try projects.useMovingMicPair(left: left, right: right)
+            message = "The Room Correction project now uses \(RoomCorrectionMagnitudeSource.displayName.lowercased()) \(left.name.replacingOccurrences(of: " · Left", with: ""))."
+        }
+    }
+
     func useInRoomCorrection(
         left: UUID, right: UUID, projects: RoomCorrectionProjectController
     ) {
@@ -190,6 +198,7 @@ struct MeasurementLibraryView: View {
     @State private var newGroup = ""
     @State private var leftID: UUID?
     @State private var rightID: UUID?
+    @State private var movingMicPairID: UUID?
 
     private static let palette: [Color] = [.blue, .orange, .green, .pink, .purple, .teal, .yellow, .red]
 
@@ -214,6 +223,7 @@ struct MeasurementLibraryView: View {
                 ForEach(model.records) { record in row(record) }
                 if model.records.isEmpty { Text("No saved measurements yet.").foregroundStyle(.secondary) }
                 if projects != nil { roomCorrectionRow }
+                if projects != nil, MovingMicCaptureLauncher.isAvailable, !movingMicPairs.isEmpty { movingMicSourceRow }
                 ForEach(model.loadErrors, id: \.self) { Text("Skipped: \($0)").font(DesignType.caption.font).foregroundStyle(StatusLevel.attention.color) }
                 if let message = model.message { Text(message).font(DesignType.caption.font).foregroundStyle(.secondary) }
             }
@@ -326,13 +336,35 @@ struct MeasurementLibraryView: View {
 
     private var roomCorrectionRow: some View {
         HStack {
-            // E38 S2: a magnitude-only record cannot feed the sweep-based correction (S3 adds its own source).
+            // E38 S2: a magnitude-only record cannot feed the sweep-based correction (S3: moving-mic pairs use the row below).
             Picker("Left", selection: $leftID) { Text("None").tag(UUID?.none); ForEach(sweepRecords) { Text($0.name).tag(UUID?.some($0.id)) } }
             Picker("Right", selection: $rightID) { Text("None").tag(UUID?.none); ForEach(sweepRecords) { Text($0.name).tag(UUID?.some($0.id)) } }
             Button("Use in Room Correction") {
                 if let leftID, let rightID, let projects { model.useInRoomCorrection(left: leftID, right: rightID, projects: projects) }
             }
             .disabled(leftID == nil || rightID == nil || projects == nil)
+        }
+    }
+
+    /// E38 S3: a saved moving-mic Left and Right pair becomes the Room Correction magnitude source.
+    private var movingMicPairs: [(left: MeasurementRecord, right: MeasurementRecord)] {
+        RoomCorrectionMagnitudeSource.pairs(in: model.records)
+    }
+
+    private var movingMicSourceRow: some View {
+        HStack {
+            Picker("Moving-mic pair", selection: $movingMicPairID) {
+                Text("None").tag(UUID?.none)
+                ForEach(movingMicPairs, id: \.left.id) { pair in
+                    Text(pair.left.name.replacingOccurrences(of: " · Left", with: "")).tag(UUID?.some(pair.left.id))
+                }
+            }
+            Button("Use in Room Correction") {
+                if let projects, let pair = movingMicPairs.first(where: { $0.left.id == movingMicPairID }) {
+                    model.useMovingMicPair(left: pair.left, right: pair.right, projects: projects)
+                }
+            }
+            .disabled(movingMicPairID == nil || projects == nil)
         }
     }
 }

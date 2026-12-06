@@ -67,6 +67,12 @@ protocol MovingMicCaptureEnvironment: AnyObject {
     /// Dropouts counted since `beginDropoutWatch`.
     func dropoutCount() -> UInt64
     func endDropoutWatch()
+    /// E38 S3: output device and arrangement now, stamped on the records so a correction source can be judged stale.
+    var captureStamp: RoomCaptureStamp? { get }
+}
+
+extension MovingMicCaptureEnvironment {
+    var captureStamp: RoomCaptureStamp? { nil }
 }
 
 // MARK: - Playbacks
@@ -149,6 +155,7 @@ final class LiveGraphMovingMicPlayback: MovingMicPlayback {
 @MainActor
 final class EngineMovingMicEnvironment: MovingMicCaptureEnvironment {
     private let engine: AudioIOEngine
+    private let profiles: ProductProfileController
     private let calibration: RoomCorrectionCalibrationController
     private let levelEnvironment: EngineLevelSessionEnvironment
     private let transport: LevelSessionTransportFactory
@@ -157,6 +164,7 @@ final class EngineMovingMicEnvironment: MovingMicCaptureEnvironment {
     init(engine: AudioIOEngine, profiles: ProductProfileController, calibration: RoomCorrectionCalibrationController,
          transport: @escaping LevelSessionTransportFactory = LevelSessionHardware.transportFactory) {
         self.engine = engine
+        self.profiles = profiles
         self.calibration = calibration
         self.transport = transport
         levelEnvironment = EngineLevelSessionEnvironment(engine: engine, profiles: profiles, microphone: calibration)
@@ -182,6 +190,12 @@ final class EngineMovingMicEnvironment: MovingMicCaptureEnvironment {
     var outputUID: String? { engine.routeConfiguration.selectedOutputUID }
     var microphoneName: String? { calibration.selectedInputDevice?.name }
     var microphoneCalibration: RoomCorrectionMicrophoneCalibration? { calibration.microphoneCalibration }
+    /// The same facts the room model stamps on a retained sweep position (`RoomModelLiveWiring`).
+    var captureStamp: RoomCaptureStamp? {
+        RoomCaptureStamp(
+            timingTier: nil, sessionID: nil, outputDeviceUID: engine.selectedOutputDevice?.uid,
+            arrangementRevision: RoomModelArrangementRevision.revision(of: profiles.selectedSystemProfile?.state.systemArrangement))
+    }
 
     func route() throws -> MovingMicRoute {
         if try levelEnvironment.isRoutedLayout() {

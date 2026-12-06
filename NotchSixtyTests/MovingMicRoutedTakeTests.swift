@@ -231,3 +231,168 @@ final class MovingMicRoutedTakeTests: XCTestCase {
         XCTAssertEqual(engine.liveGenerator?.settings.sineHz, 440, "and the other signal playing")
     }
 }
+
+// MARK: - E38 S3: the routed take end to end (G6) and the engine's exits (G7)
+
+/// A mutable device list, so a test can unplug the selected output.
+final class MutableOutputCatalog: OutputDeviceCataloging {
+    var devices: [AudioOutputDevice]
+    init(devices: [AudioOutputDevice]) { self.devices = devices }
+    func outputDevices() throws -> [AudioOutputDevice] { devices }
+}
+
+extension MovingMicRoutedTakeTests {
+    /// G6: the moving-mic controller drives `LiveGraphMovingMicPlayback` on a routed two-way; the running graph's two
+    /// Left ways sum in a simulated room into the microphone sink. The record matches the summed speaker in the room
+    /// (LR8 ways sum to an all-pass, so the room alone) at the eight rates; the take ends with the slot and generator
+    /// clear; the saved pair becomes the Room Correction source and gives a minimum-phase design with no sweep position.
+    func testControllerThroughTheRoutedGraphMatchesTheSummedSpeakerAtEveryRate() throws {
+        for rate in Self.rates {
+            let routing = twoWay()
+            let engine = try idleEngine(rate: rate, routing: routing)
+            try startRouted(engine, routing: routing, rate: rate)
+            defer { engine.removeTestingNChannelSession() }
+            let host = try XCTUnwrap(engine.nChannelTransportSession?.unifiedGraphReadback)
+            let environment = FakeMovingMicEnvironment(rate: rate)
+            environment.playbackFactory = { _ in LiveGraphMovingMicPlayback(engine: engine) }
+            let monitor = FakeMovingMicMonitor()
+            monitor.openRate = rate
+            let controller = MovingMicCaptureController(
+                mode: .single, environment: environment, monitor: monitor,
+                hop: { work in MainActor.assumeIsolated { work() } }, schedule: { _, _ in })
+            controller.captureSeconds = 15
+            controller.lane = 0
+            controller.start()
+            XCTAssertTrue(engine.measurementTakeActive, "\(rate): the take holds the slot")
+
+            let taps = SimulatedMovingMicRoom.taps
+            var history = [Double](repeating: 0, count: taps.count)
+            var otherPeak: Float = 0
+            var blocks = 0
+            while controller.isRunning, let sink = monitor.sink, blocks < 1_000_000 {
+                let n = 512
+                let silence = [[Float]](repeating: [Float](repeating: 0, count: n), count: Int(host.spec.inputChannels))
+                let out = try host.processOffline(input: silence, frames: n)
+                let first = out.count - 4
+                var mic = [Float](repeating: 0, count: n)
+                for f in 0..<n {
+                    for k in stride(from: taps.count - 1, to: 0, by: -1) { history[k] = history[k - 1] }
+                    history[0] = Double(out[first][f]) + Double(out[first + 1][f])
+                    var acc = 0.0
+                    for k in 0..<taps.count { acc += taps[k] * history[k] }
+                    mic[f] = Float(acc)
+                    otherPeak = max(otherPeak, abs(out[first + 2][f]), abs(out[first + 3][f]))
+                }
+                sink.consume(mic, overrunFrames: 0)
+                blocks += 1
+            }
+            XCTAssertEqual(controller.phase, .result, "\(rate)")
+            XCTAssertEqual(otherPeak, 0, "\(rate): the Right speaker stays silent")
+            XCTAssertFalse(engine.measurementTakeActive, "\(rate): the take released the slot")
+            XCTAssertNil(engine.liveGenerator, "\(rate)")
+            let take = try XCTUnwrap(controller.takes.first, "\(rate)")
+            XCTAssertEqual(take.result.status.rejectedFrames, 0, "\(rate)")
+            let top = 0.9 * min(20_000, 0.45 * rate)
+            var worst = 0.0
+            for (hz, db) in zip(take.result.frequenciesHz, take.result.magnitudeDB) where hz >= 30 && hz <= top {
+                worst = max(worst, abs(db - SimulatedMovingMicRoom.responseDB(hz: hz, rate: rate)))
+            }
+            XCTAssertLessThan(worst, 0.5, "\(rate) Hz: worst \(worst) dB against the summed speaker in the room")
+
+            // The record, paired, becomes the correction source and designs with no sweep position (no sub).
+            var left = try XCTUnwrap(controller.records(createdAt: Date(timeIntervalSince1970: 1_800_000_000)).first)
+            let pairID = UUID()
+            left.channel = "Left"
+            left.movingMic?.pairID = pairID
+            var right = left
+            right.id = UUID()
+            right.channel = "Right"
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("E38S3-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let profiles = ProductProfileController(
+                engine: AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: [])),
+                storageURL: root.appendingPathComponent("profiles.json"))
+            let projects = RoomCorrectionProjectController(
+                profiles: profiles, store: RoomCorrectionProjectStore(rootDirectory: root.appendingPathComponent("rc")))
+            let pair = try XCTUnwrap(RoomCorrectionMagnitudeSource.pairs(in: [left, right]).first)
+            try projects.useMovingMicPair(left: pair.left, right: pair.right)
+            try projects.setTarget(RoomCorrectionBuiltInTarget.flat.curve)
+            let design = try projects.generateDesign(parameters: RoomCorrectionDesignParameters(
+                correctionLowHz: 40, correctionHighHz: 10_000, smoothingOctaves: 1.0 / 12.0, maximumBoostDB: 6,
+                maximumCutDB: 12, requestedTapCount: min(Int(N60_CONVOLUTION_MAX_TAPS), Int(4_096 * rate / 48_000))))
+            XCTAssertEqual(design.sampleRate, rate)
+            XCTAssertEqual(design.sourcePositions, [RoomCorrectionDesignSourcePosition(id: try XCTUnwrap(projects.magnitudeSource).id, weight: 1)])
+            XCTAssertEqual(design.parameters.smoothingOctaves, 1.0 / 6.0, accuracy: 1e-12, "G3: the source reaches the design at 1/6 octave")
+            let report = try projects.verification(for: design)
+            // The room is a five-tap FIR at the device rate, so its in-band ripple shrinks as the rate rises; where it has
+            // something to correct the design must improve it, and where it is nearly flat it must not make it worse.
+            let band = stride(from: 40.0, through: 10_000, by: 10).map { SimulatedMovingMicRoom.responseDB(hz: $0, rate: rate) }
+            let ripple = (band.max() ?? 0) - (band.min() ?? 0)
+            if ripple > 4 {
+                XCTAssertGreaterThan(report.improvementDB, 0, "\(rate): the design flattens the measured room (ripple \(ripple) dB)")
+            } else {
+                XCTAssertGreaterThan(report.improvementDB, -0.5, "\(rate): a nearly flat room stays flat (ripple \(ripple) dB)")
+            }
+        }
+    }
+
+    /// G7: `endMeasurementTake` keeps the slot and the generator when both republishes fail (the graph still plays the
+    /// take), and one failure is retried; the retry or a later call removes both.
+    func testEndingTheTakeSurvivesFailedRepublishes() throws {
+        let rate = 48_000.0
+        let routing = twoWay()
+        let engine = try idleEngine(rate: rate, routing: routing)
+        try startRouted(engine, routing: routing, rate: rate)
+        defer { engine.removeTestingNChannelSession() }
+        let session = try XCTUnwrap(engine.nChannelTransportSession)
+
+        try engine.playMeasurementTake(sine(1_000), lane: 0)
+        session.testingRepublishFailure = .configurationChangeRequiresRestart
+        session.testingRepublishFailureCount = 2
+        XCTAssertFalse(engine.endMeasurementTake(), "both republishes failed")
+        XCTAssertTrue(engine.measurementTakeActive, "the slot stays, matching the graph that still plays the take")
+        XCTAssertEqual(engine.liveGenerator?.settings.sineHz, 1_000)
+        XCTAssertGreaterThan(rmsDB(try render(engine, rate: rate)[0]), -60, "and the noise still plays")
+        XCTAssertTrue(engine.endMeasurementTake(), "a later call removes it")
+        XCTAssertFalse(engine.measurementTakeActive)
+        XCTAssertNil(engine.liveGenerator)
+        XCTAssertLessThan(rmsDB(try render(engine, rate: rate)[0]), -100, "silent once removed")
+
+        try engine.playMeasurementTake(sine(1_000), lane: 0)
+        session.testingRepublishFailure = .configurationChangeRequiresRestart
+        XCTAssertTrue(engine.endMeasurementTake(), "one failure is retried")
+        XCTAssertFalse(engine.measurementTakeActive)
+        XCTAssertNil(engine.liveGenerator)
+    }
+
+    /// G7: unplugging the selected output while a take plays tears the transport down through output recovery, which
+    /// clears the slot and the generator, and the controller's playback reports the stop once.
+    func testUnpluggingTheOutputClearsTheTake() throws {
+        let rate = 48_000.0
+        let routing = twoWay()
+        let catalog = MutableOutputCatalog(devices: [device(rate: rate)])
+        let engine = AudioIOEngine(deviceCatalog: catalog)
+        _ = try engine.refreshOutputDevices()
+        try engine.selectOutput(uid: "fixture")
+        try engine.replaceSpeakerRoutingConfiguration(routing)
+        try startRouted(engine, routing: routing, rate: rate)
+        defer { engine.stop(); engine.removeTestingNChannelSession() }
+        let playback = LiveGraphMovingMicPlayback(engine: engine)
+        var ended: [String] = []
+        playback.onEnded = { ended.append($0) }
+        try playback.play(sine(1_000), lane: 0)
+        XCTAssertTrue(engine.measurementTakeActive)
+
+        catalog.devices = []
+        engine.handleDeviceListChanged()
+        XCTAssertEqual(engine.lifecycleState, .recoveringOutput)
+        XCTAssertNil(engine.nChannelTransportSession)
+        XCTAssertFalse(engine.measurementTakeActive, "the teardown drops the slot")
+        XCTAssertNil(engine.auditionOverride)
+        XCTAssertNil(engine.liveGenerator)
+        let deadline = Date().addingTimeInterval(2)
+        while ended.isEmpty, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        XCTAssertEqual(ended, ["The noise stopped because playback stopped."])
+        XCTAssertTrue(playback.stop(), "stopping after the teardown does nothing")
+    }
+}
