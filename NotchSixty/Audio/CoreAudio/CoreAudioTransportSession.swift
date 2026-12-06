@@ -1242,6 +1242,13 @@ final class CoreAudioTransportSession {
         }
     }
 
+    /// E31 S7 part 2b (G28), control thread: publishes the session's committed graph (the last snapshot and stage state) in
+    /// step, after a batch publish built off the caller failed. False when no graph is attached or the graph refuses it.
+    func republishCommittedGraphInStep() -> Bool {
+        guard let snapshot = lastGraphSnapshot else { return false }
+        return refreshUnifiedGraph(for: snapshot, synchronous: true)
+    }
+
     /// Control thread. Builds or updates the graph for `original` and, on the first publish of a session, starts IO.
     /// A refusal throws its named reason; with no graph attached no audio flows (design note 2).
     func publishDSPGraph(_ original: N60DSPGraphSnapshot) throws {

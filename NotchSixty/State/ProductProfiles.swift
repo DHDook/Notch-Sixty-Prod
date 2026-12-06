@@ -1491,6 +1491,25 @@ final class ProductProfileController: ObservableObject {
     /// after an explicit recovery choice. The apply is transactional across
     /// Playback-System and Content-Preset domains.
     func applySelectedLayersNow() throws {
+        // E31 S7 part 2b (G28): system and content together are one faded publish. A batch whose publish fails left the old
+        // graph rendering with the new state committed: the previous state is put back (which publishes nothing).
+        let previousSystem = captureSystemState()
+        let previousContent = captureContentState()
+        let previousRestored = didRestoreSelection
+        do {
+            try engine.batchingGraphPublishes { try applySelectedLayersInBatch() }
+        } catch let failure as GraphPublishBatchFailure {
+            try? engine.batchingGraphPublishes {
+                try? applySystemState(previousSystem, profileName: "Recovery rollback")
+                try? applyContentState(previousContent)
+            }
+            didRestoreSelection = previousRestored
+            lastErrorDescription = failure.localizedDescription
+            throw failure
+        }
+    }
+
+    private func applySelectedLayersInBatch() throws {
         let previousSystem = captureSystemState()
         let previousContent = captureContentState()
 
@@ -2300,20 +2319,29 @@ final class ProductProfileController: ObservableObject {
                 }
                 try engine.selectOutput(uid: associated)
             }
-            try applySystemEngineState(state)
+            // E31 S7 part 2b (G28): the whole switch, and a refusal's rollback, is one faded publish.
+            try engine.batchingGraphPublishes {
+                do { try applySystemEngineState(state) } catch {
+                    try? applySystemEngineState(previous, bestEffort: true)
+                    throw error
+                }
+            }
         } catch {
             if engine.lifecycleState == .idle,
                engine.routeConfiguration.selectedOutputUID != previousOutputUID {
                 try? engine.selectOutput(uid: previousOutputUID)
             }
-            try? applySystemEngineState(previous, bestEffort: true)
+            // A refused output, or a batch whose publish failed (the old graph still renders): put the engine state back.
+            // After an in-batch rollback this is a no-op.
+            try? engine.batchingGraphPublishes { try applySystemEngineState(previous, bestEffort: true) }
             throw error
         }
     }
 
     /// The one engine setter order for a playback system (a profile switch, the launch restore and, E31 S7 G18, a
-    /// configuration snapshot restore). Validates first, then sets each domain through its validated setter, so every
-    /// publish takes the normal rebuild-with-fade path. `bestEffort` is the rollback: no validation, and a refused setter
+    /// configuration snapshot restore). Validates first, then sets each domain through its validated setter. Its callers
+    /// run it inside `AudioIOEngine.batchingGraphPublishes` (E31 S7 part 2b, G28), so the setters' publishes become one
+    /// faded publish of the final graph. `bestEffort` is the rollback: no validation, and a refused setter
     /// does not stop the ones after it. Never selects an output and never reads or sets an arm.
     func applySystemEngineState(_ state: PlaybackSystemState, bestEffort: Bool = false) throws {
         if !bestEffort {

@@ -1031,6 +1031,8 @@ final class CoreAudioNChannelTransportSession {
         ancLock.lock()
         if let anc = hostedAnc { configuration.ancActuators = anc }
         let synchronous = postOnly || deferred == nil || hostedAnc != nil || mimoStage != nil
+        // E31 S7 part 2b: a live treatment stage publishes in step even inside a publish batch (arming follows the publish).
+        let inStep = hostedAnc != nil || mimoStage != nil
         // E19 S10: a stored stage that no longer fits the routing (routed stage, unrouted graph or the reverse) is dropped, so a
         // routing edit never costs the republish.
         if let mimo = mimoStage {
@@ -1054,7 +1056,7 @@ final class CoreAudioNChannelTransportSession {
             if postOnly {
                 result = try host.applyPostOnly(spec)
             } else if synchronous {
-                result = try host.apply(spec, linearFade: linearFadeForEQRepublish)
+                result = try host.apply(spec, linearFade: linearFadeForEQRepublish, bypassingBatch: inStep)
             } else {
                 result = try host.applyOffCaller(spec, linearFade: linearFadeForEQRepublish) { outcome in
                     if case .failure(let error) = outcome {
