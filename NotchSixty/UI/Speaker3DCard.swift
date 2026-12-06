@@ -6,6 +6,8 @@ import SwiftUI
 struct Speaker3DCard: View {
     @StateObject private var controller: Speaker3DController
     @State private var draft: Speaker3DSettings?
+    @Environment(\.speaker3DCalibration) private var calibration
+    @State private var measureFlow: Speaker3DMeasureFlow?
 
     init(engine: AudioIOEngine, profiles: ProductProfileController) {
         _controller = StateObject(wrappedValue: Speaker3DController(engine: engine, profiles: profiles))
@@ -33,11 +35,14 @@ struct Speaker3DCard: View {
                 .disabled(!controller.canEdit)
                 .accessibilityIdentifier("speaker3d-toggle")
             }
+            // Measuring is allowed while 3D sound is off: saving a measurement switches it on.
+            sourceRow.disabled(!controller.canEdit)
             Group {
                 sliderRow(
                     "Strength", value: \.strength, range: Speaker3DSettings.strengthRange, step: 0.01, unit: .percent,
                     text: String(format: "%.0f %%", shown.strength * 100), id: "speaker3d-strength"
                 ) { controller.setStrength($0) }
+                Group {
                 sliderRow(
                     "Speaker angle (each side)", value: \.halfAngleDegrees, range: Speaker3DSettings.halfAngleRange,
                     step: 0.5, unit: .degrees, text: String(format: "%.1f°", shown.halfAngleDegrees), id: "speaker3d-angle"
@@ -51,6 +56,8 @@ struct Speaker3DCard: View {
                     HStack(spacing: 12) { positionsButton; positionsNote }
                     VStack(alignment: .leading, spacing: 6) { positionsButton; positionsNote }
                 }
+                }
+                .disabled(shown.source == .measured)
             }
             .disabled(!controller.canEdit || !controller.settings.enabled)
             Label(controller.status.text, systemImage: statusSymbol)
@@ -67,6 +74,13 @@ struct Speaker3DCard: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .sheet(isPresented: Binding(get: { measureFlow != nil }, set: { if !$0 { measureFlow = nil } })) {
+            if let measureFlow, let calibration {
+                Speaker3DMeasureSheet(
+                    flow: measureFlow, microphone: calibration.microphone,
+                    onSaved: { controller.useMeasurement($0) }, onClose: { self.measureFlow = nil })
+            }
+        }
         .background(.regularMaterial, in: .rect(cornerRadius: 22))
         .overlay {
             RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -80,6 +94,44 @@ struct Speaker3DCard: View {
         case .waitingForPlayback: return "clock"
         case .active: return "checkmark.circle"
         case .refused: return "info.circle"
+        }
+    }
+
+    /// E35 S3 part 4: design from the speaker angle or from the in-ear measurement, and the button that takes one.
+    private var sourceRow: some View {
+        let picker = Picker("Design from", selection: Binding(
+            get: { controller.settings.source }, set: { controller.setSource($0) }
+        )) {
+            ForEach(Speaker3DDesignSource.allCases, id: \.self) { Text($0.title).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .fixedSize()
+        .accessibilityIdentifier("speaker3d-source")
+        return VStack(alignment: .leading, spacing: 4) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) { Text("Design from").frame(width: 190, alignment: .leading); picker; measureButton }
+                VStack(alignment: .leading, spacing: 6) { HStack(spacing: 12) { Text("Design from"); picker }; measureButton }
+                VStack(alignment: .leading, spacing: 6) { Text("Design from"); picker; measureButton }
+            }
+            if let note = controller.measurementNote {
+                Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("speaker3d-measurement-note")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var measureButton: some View {
+        if let calibration {
+            Button("Measure at my ears…") {
+                guard let rate = calibration.engine.selectedOutputDevice?.nominalSampleRate, rate > 0 else { return }
+                measureFlow = Speaker3DMeasureFlow(
+                    environment: Speaker3DLiveMeasureEnvironment(
+                        calibration: calibration, store: calibration.engine.speaker3DRuntime.measurementStore),
+                    sampleRate: rate)
+            }
+            .disabled(calibration.engine.selectedOutputDevice == nil)
+            .accessibilityIdentifier("speaker3d-measure")
         }
     }
 

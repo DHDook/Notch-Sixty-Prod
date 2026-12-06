@@ -54,6 +54,32 @@ final class Speaker3DController: ObservableObject {
         edit { $0.distanceMeters = Speaker3DSettings.clamp(meters, Speaker3DSettings.distanceRange, 2) }
     }
 
+    /// E35 S3 part 4: design from the speaker angle or from the in-ear measurement. Measured needs a measurement.
+    func setSource(_ source: Speaker3DDesignSource) {
+        if source == .measured, (arrangement?.speaker3D ?? settings).measurement == nil {
+            lastError = Speaker3DError.noMeasurement.errorDescription
+            objectWillChange.send()
+            return
+        }
+        edit { $0.source = source }
+    }
+
+    /// A finished in-ear measurement becomes the design source (and turns the canceller on: the user measured for it).
+    func useMeasurement(_ reference: Speaker3DMeasurementReference) {
+        edit {
+            $0.measurement = reference
+            $0.source = .measured
+            $0.enabled = true
+        }
+    }
+
+    /// What the card says about the stored measurement, or nil.
+    var measurementNote: String? {
+        guard let reference = settings.measurement else { return nil }
+        let date = reference.createdAt.formatted(date: .abbreviated, time: .shortened)
+        return "In-ear measurement of \(date) at \(Speaker3DStatus.kilohertz(reference.sampleRate)) kHz."
+    }
+
     static let noRoomPositionsNote = "No room positions are saved yet. Enter them under Room Correction, Room geometry."
     static let unusableRoomPositionsNote = "The saved room positions do not put one speaker on each side in front of the seat, within 3° to 60° and 0.3 to 6 m."
 
