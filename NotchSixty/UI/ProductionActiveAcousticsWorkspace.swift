@@ -283,6 +283,9 @@ struct ProductionActiveAcousticsWorkspace: View {
     @State private var ambientActionError: String?
     @State private var quietZoneActionError: String?
     @State private var advancedExpanded = false
+    /// E31 S5: undo and redo of the adaptation tuning and Quiet Zone ceilings. Never covers the arm.
+    @State private var history = EditHistory<ActiveAcousticsEditState>()
+    @Environment(\.undoManager) private var undoManager
     /// E12 S8 (G98): the Advanced disclosure shows in expert mode only.
     @Environment(\.interfaceMode) private var interfaceMode
     /// E12 S20: results kept for the "Earlier results" list.
@@ -318,6 +321,15 @@ struct ProductionActiveAcousticsWorkspace: View {
                 }
             }
         }
+        .onAppear { configureHistory() }
+        .onChange(of: undoManager.map(ObjectIdentifier.init)) { _, _ in configureHistory() }
+        .onChange(of: undoState) { _, _ in
+            if undoEnabled { history.observeEdit(describe: ActiveAcousticsEditState.describe) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .editHistoryRefused)) { note in
+            if let reason = note.userInfo?["reason"] as? String { ambientActionError = reason }
+        }
+        .onDisappear { history.clear() }
         // E12 S20: a compare ends on a tab change, when the page goes away and on quit.
         .onChange(of: selection) { _, _ in releaseCompare() }
         .onDisappear { releaseCompare() }
@@ -348,6 +360,22 @@ struct ProductionActiveAcousticsWorkspace: View {
             return AcousticsResultModel.roomTreatment(
                 predicted: mimoTreatment.seatDecays, measured: mimoTreatment.measuredSeatDecays)
         }
+    }
+
+    private var undoEnabled: Bool { FeatureFlags.isEnabledProcessWide(.signalPath) }
+
+    private var undoState: ActiveAcousticsEditState {
+        ActiveAcousticsEditState.current(ambient: ambient, quietZone: quietZone)
+    }
+
+    private func configureHistory() {
+        guard undoEnabled else { return }
+        history.configure(
+            undoManager: undoManager,
+            live: { undoState },
+            apply: { target in
+                try ActiveAcousticsEditState.apply(target, ambient: ambient, quietZone: quietZone)
+            })
     }
 
     func releaseCompare() {
