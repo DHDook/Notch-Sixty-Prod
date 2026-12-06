@@ -70,3 +70,33 @@ if selected e35_xtc_measured_reference; then
     fi
     echo "::endgroup::"
 fi
+
+# E35 S3 part 5 (G6): surround from two speakers, the capture-side virtual-speaker renderer (n60/xtc_surround.h):
+# refusals, 7.1 from an interleaved capture through a channel map against direct convolution at the eight rates, the
+# late tail, the peak-safe gain, determinism, no allocation while processing, silence on bad arguments.
+if selected e35_xtc_surround; then
+    build_core_objs
+    if [ "$CORE_OK" = 1 ]; then
+        if clang++ -std=c++20 -O2 -Wall -Wextra -Werror -Icore/include -Icore/src core/tests/test_xtc_surround.cpp \
+            "${CORE_OBJS[@]}" -o "$OUT/e35_core_xtc_surround" && run_timed "$OUT/e35_core_xtc_surround"; then
+            passed+=(e35_xtc_surround)
+        else
+            failed+=(e35_xtc_surround)
+        fi
+    else
+        failed+=(e35_xtc_surround)
+    fi
+fi
+
+# E35 S3 part 5 (G6): acoustic reference lab: the render against an independent direct convolution, and each virtual
+# speaker through the constant-beta Kirkeby inverse of the free-field plant arriving at the ears within 0.5 dB of the
+# ideal render's fidelity (at least 12 dB), at the eight standard rates.
+if selected e35_xtc_surround_reference; then
+    echo "::group::e35_xtc_surround_reference"
+    if python3 ci/acoustic_reference_lab/e35_xtc_surround_reference.py; then
+        passed+=(e35_xtc_surround_reference)
+    else
+        failed+=(e35_xtc_surround_reference)
+    fi
+    echo "::endgroup::"
+fi

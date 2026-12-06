@@ -670,6 +670,10 @@ add_test(NAME n60core_xtc COMMAND n60core_xtc_test)
 add_executable(n60core_xtc_stage_test tests/test_xtc_stage.cpp)
 target_link_libraries(n60core_xtc_stage_test PRIVATE n60core)
 add_test(NAME n60core_xtc_stage COMMAND n60core_xtc_stage_test)
+# E35 S3 part 5 (G6): surround from two speakers, the capture-side virtual-speaker render (n60/xtc_surround.h).
+add_executable(n60core_xtc_surround_test tests/test_xtc_surround.cpp)
+target_link_libraries(n60core_xtc_surround_test PRIVATE n60core)
+add_test(NAME n60core_xtc_surround COMMAND n60core_xtc_surround_test)
 
 # E21 S10b: passive ambient field analysis (n60/anc_design.h v2).
 add_executable(n60core_ambient_field_test tests/test_ambient_field.cpp)

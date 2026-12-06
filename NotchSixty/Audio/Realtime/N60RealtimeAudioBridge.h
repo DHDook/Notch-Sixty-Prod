@@ -380,6 +380,19 @@ bool N60RealtimeAudioBridgeConfigureProgramFold(
 bool N60RealtimeAudioBridgeProgramFoldConfigured(
     const N60RealtimeAudioBridge * _Nonnull bridge
 );
+// E35 S3 part 5 (G6): the capture fold renders the program through the virtual-speaker renderer (n60/xtc_surround.h)
+// instead of a gain matrix, for the crosstalk canceller on the output. Same rules as ConfigureProgramFold: before IO
+// starts, once, never with adaptive rate conversion or clock sync, 3..16 channels. The caller owns the renderer and
+// frees it only after N60RealtimeAudioBridgeDestroy.
+struct n60_xtc_surround;
+bool N60RealtimeAudioBridgeConfigureProgramFoldVirtual(
+    N60RealtimeAudioBridge * _Nonnull bridge,
+    struct n60_xtc_surround * _Nonnull renderer,
+    uint32_t channelCount
+);
+bool N60RealtimeAudioBridgeProgramFoldVirtual(
+    const N60RealtimeAudioBridge * _Nonnull bridge
+);
 // Control-plane only. Configure before callbacks start. The processor context
 // remains owned by the Swift transport session for the entire IOProc lifetime.
 bool N60RealtimeAudioBridgeConfigureAudioUnitRack(
