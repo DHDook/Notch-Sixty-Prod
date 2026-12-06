@@ -757,6 +757,7 @@ graduated in its last slice, and is added to this section by its first slice PR.
 - [ ] I2 timing-only correction (admitted 4 Dec 2026; flag `e38.timing-only-correction`; plan approved by the owner 6 Dec 2026)
   - [ ] S4 `e38/timing-only-core` (needs-owner: engine core, correct ABI 10): excess-phase-only design mode (0 dB magnitude, mixed-phase excess phase), all-pass deviation in the synth report and a refusal above 0.25 dB, lane-design correction kind with no video fallback, timing-only post-apply check, flag added off, reference-lab case at the eight rates
   - [ ] S5 `e38/timing-only-ship`: "Timing only (keep my EQ)" on the guided "Correct the room" step (Music only, three seats, target and source skipped, EQ note, group-delay graph, ABX against off), end-to-end test, E22 bench item, `e38.timing-only-correction` graduated
+- [ ] I3 timing correction on the Room Correction page (admitted 6 Dec 2026; flag `e38.page-timing-correction`; after I2; slice plan written when it comes up): the page keeps each seat's impulse response and arrival and offers level only, mixed phase and timing only, as the guided step does (about two slices, S6 and S7)
 
 ### E23 Legacy engine removal
 
