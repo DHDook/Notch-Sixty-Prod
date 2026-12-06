@@ -9,6 +9,8 @@ struct MeasurementAnalysisTab: View {
     var projects: RoomCorrectionProjectController?
     var equalizerBands: [EQBand] = []
     var outputSampleRate: Double = 48_000
+    /// E38 S2: the library's moving-mic entry; nil hides it.
+    var movingMic: MovingMicCaptureLauncher?
 
     @StateObject private var libraryModel = MeasurementLibraryModel()
     @State private var selection: String?
@@ -34,7 +36,7 @@ struct MeasurementAnalysisTab: View {
                         ForEach(liveSources) { Text("Latest \($0.displayTitle)").tag($0.id) }
                         if !libraryModel.records.isEmpty {
                             Divider()
-                            ForEach(libraryModel.records.filter(\.hasImpulseResponse)) {
+                            ForEach(libraryModel.records.filter { $0.hasImpulseResponse && !$0.isMagnitudeOnly }) {
                                 Text("Library: \($0.name)").tag("library-\($0.id.uuidString)")
                             }
                         }
@@ -52,7 +54,7 @@ struct MeasurementAnalysisTab: View {
             MeasurementAnalysisCard(source: selectedSource)
             MeasurementLibraryView(
                 model: libraryModel, latestCapture: latestCapture, projects: projects,
-                equalizerBands: equalizerBands, outputSampleRate: outputSampleRate)
+                equalizerBands: equalizerBands, outputSampleRate: outputSampleRate, movingMic: movingMic)
         }
         .onAppear { libraryModel.reload() }
         .task(id: selectedSource?.id) {

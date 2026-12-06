@@ -40,7 +40,8 @@ extension FeatureFlag {
         .setupFlow, .systemPages, .selfQualification, .headphonesPage, .activeAcousticsPage,
         .activeCommissioning, .settingsPage, .automation, .localAPI, .overloadStepDown,
         .filterExport, .autoDither,
-        .simpleExpertModes, .driftMeter, .clockSync, .idleRender, .signalPath
+        .simpleExpertModes, .driftMeter, .clockSync, .idleRender, .signalPath,
+        .movingMicAverage
     ]
 
     /// E4 S14: the control plane renews a dead-man lease on the live anti-noise; the render path
@@ -624,8 +625,9 @@ extension FeatureFlag {
 }
 
 extension FeatureFlag {
-    /// E31: signal path and history. S4 adds undo and redo on the Headphones, Plug-ins and Room Correction pages (Edit menu,
-    /// Cmd-Z and Shift-Cmd-Z); later slices add the per-stage latency view, lip-sync, protected-page undo and snapshots.
+    /// E31: signal path and history. S1 adds the model (`SignalPathModel`, `BitExactEvaluator`) and the core latency query
+    /// with no reader of the flag; S4 adds undo and redo on the Headphones, Plug-ins and Room Correction pages (Edit menu,
+    /// Cmd-Z and Shift-Cmd-Z); S2 shows the Playback > Signal path page; later slices add lip-sync, protected-page undo and snapshots.
     /// Swift only; the engine never reads it. Off: no undo on those pages, as before. Dark until S7 graduates it; removed in the
     /// flag-cleanup phase.
     static let signalPath = FeatureFlag(
@@ -687,5 +689,17 @@ extension FeatureFlag {
         id: "e35.speaker-3d",
         title: "3D sound from two speakers",
         epic: "E35"
+    )
+}
+
+extension FeatureFlag {
+    /// E38 I1: moving-mic spatial averaging. S2 adds the capture sheet (Room Correction "2. Measure" card and the
+    /// measurement library) and magnitude-only library records; S3 makes a moving-mic pair a correction source. Swift
+    /// only; the engine never reads it. Off: neither entry shows. Dark until S3 graduates it; removed in the flag-cleanup
+    /// phase.
+    static let movingMicAverage = FeatureFlag(
+        id: "e38.moving-mic-average",
+        title: "Moving-mic average",
+        epic: "E38"
     )
 }

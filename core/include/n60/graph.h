@@ -1258,6 +1258,8 @@ n60_status n60_graph_read_capture(n60_graph *graph, uint32_t stageId, uint32_t l
  * size) and protection stages (oversampling plus look-ahead); 0 with none. Updated by the realtime thread when
  * it adopts a snapshot or applies a delay parameter. */
 uint32_t n60_graph_latency_frames(const n60_graph *graph);
+/* ABI v57: n60_graph_latency_frames and n60_graph_describe_latency (below) take each stage's frames from one per-stage
+ * rule in the core, so the two always agree for the same description. */
 
 /* ===== ABI v6 (E6 S7): program layouts and the graph builder ================================
  * Stereo is the 2-channel layout {FL, FR}; 5.1 and larger layouts are lists of semantic roles
@@ -1435,6 +1437,47 @@ typedef struct n60_idle_status {
 void n60_graph_set_idle_policy(n60_graph *graph, uint32_t enabled);
 /* Any thread. Fills *out (needs out->structSize >= sizeof(n60_idle_status)). BAD_ARGUMENT otherwise. */
 n60_status n60_graph_get_idle_status(const n60_graph *graph, n60_idle_status *out);
+
+/* ===== ABI v57 (E31 S1): per-stage latency ======================================================================
+ * One latency rule. n60_graph_describe_latency reports, for a description, the frames each stage adds and the latency
+ * every output lane has accumulated after each stage, from the same per-stage function the graph uses for
+ * n60_graph_latency_frames, so report->maxFrames equals n60_graph_latency_frames of a graph built (or published) from the
+ * same description, before any live DELAY edit. Per stage:
+ *  - DELAY and LANE_DELAY: params[0] (rounded as the build rounds it); FRAC_DELAY: params[0] (the whole frames);
+ *  - FIR, ROOM_FIR, SPEAKER_IR, DRIVER_FIR (the EQ's linear-phase FIR included): 256 + capacityFrames;
+ *  - ROOM_FIR_TWO_BAND and DRIVER_FIR_TWO_BAND: 4*18*(D-1) + 256*D + capacityFrames;
+ *  - DENOISER: its FFT size; COMPRESSOR and CORE_DYNAMICS: lookahead [14]; EXPANDER: lookahead [13]; MULTIBAND: its
+ *    lookahead; PROTECTION: the half-band delay plus the rounded-up look-ahead (see PROTECTION);
+ *  - EXTERNAL: capacityFrames (the processor's declared latency); MIMO and MIMO_ROUTED: L = 10 D + tauFrames;
+ *  - BINAURAL: 128 + [9] (+ N60_GRAPH_BINAURAL_FD_LATENCY with elevation sets). The ear lanes first take the largest
+ *    latency of the source lanes, then add the stage's frames; the other source lanes go to 0 (the stage clears them);
+ *  - every other kind: 0.
+ * Any thread, no graph needed. It builds the snapshot exactly as n60_graph_prepare does (so it allocates, designs every
+ * stage and takes as long as a prepare) and frees it before returning; never call it from an audio callback. Same
+ * validation and status as n60_graph_prepare.
+ * stages: NULL, or at least stageCapacity >= desc->stageCount entries, filled in description order.
+ * pathFrames: NULL, or stageCapacity * desc->outputChannels entries: pathFrames[i * outputChannels + lane] is the latency
+ * of output lane `lane` after stage i. Either non-NULL with stageCapacity < desc->stageCount is BAD_ARGUMENT.
+ * report: needs report->structSize >= sizeof(n60_latency_report) (BAD_ARGUMENT otherwise); filled on N60_STATUS_OK.
+ * Latency in frames at the description's rate; ms = frames * 1000 / sampleRate. */
+typedef struct n60_stage_latency {
+    uint32_t stageId;
+    uint32_t kind;            /* the kind as described (LANE_DELAY stays LANE_DELAY) */
+    uint32_t frames;          /* frames the stage adds to each lane it writes */
+    uint32_t rateDivisor;     /* 1, or the decimation D of the stage's low band (two-band FIR [0], MIMO [0]) */
+    uint64_t laneMask;        /* the lanes the stage adds `frames` to (BINAURAL: its two ear lanes) */
+} n60_stage_latency;
+
+typedef struct n60_latency_report {
+    uint32_t structSize;      /* sizeof(n60_latency_report); set by the caller */
+    uint32_t stageCount;      /* desc->stageCount */
+    uint32_t outputChannels;  /* desc->outputChannels */
+    uint32_t maxFrames;       /* largest laneFrames over the output lanes: n60_graph_latency_frames after the build */
+    uint32_t laneFrames[N60_GRAPH_MAX_CHANNELS]; /* total per output lane; lanes >= outputChannels read 0 */
+} n60_latency_report;
+
+n60_status n60_graph_describe_latency(const n60_graph_desc *desc, n60_stage_latency *stages, uint32_t stageCapacity,
+                                      uint32_t *pathFrames, n60_latency_report *report);
 
 #ifdef __cplusplus
 }

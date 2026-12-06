@@ -146,7 +146,12 @@ n60_status validateParam(const SnapHeader *snap, const StageRec &stage, uint32_t
 bool applyParam(SnapHeader *snap, uint32_t stageId, uint32_t paramIndex, float value, bool *latencyMayChange) N60_RT_NONBLOCKING;
 uint32_t snapshotLatency(const SnapHeader *snap) N60_RT_NONBLOCKING;
 // Frames of latency each of the N60_GRAPH_MAX_CHANNELS lanes has accumulated before stage index `upTo`.
-void snapshotLaneLatency(const SnapHeader *snap, uint32_t upTo, uint32_t *perLane);
+void snapshotLaneLatency(const SnapHeader *snap, uint32_t upTo, uint32_t *perLane) N60_RT_NONBLOCKING;
+// ABI v57 (E31 S1): the frames one stage adds to each lane it writes (the one latency rule; see snapshot.cpp), and the
+// n60_graph_describe_latency walk over a built snapshot (`kinds`: the described kind of each stage).
+uint32_t stageAddedLatency(const SnapHeader *snap, const StageRec &r) N60_RT_NONBLOCKING;
+void describeSnapshotLatency(const SnapHeader *snap, const uint32_t *kinds, n60_stage_latency *out, uint32_t *pathFrames,
+                             n60_latency_report *report);
 
 // Realtime thread (E9 S2c, closes G7; S2d, closes G9). The stages before index `i` of `to` are the same stages as in
 // `from` (the caller has checked kind, id, lanes and parameters).

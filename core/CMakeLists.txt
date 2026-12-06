@@ -811,3 +811,8 @@ target_compile_options(n60core_shed_test PRIVATE -Wno-unknown-warning-option)
 target_include_directories(n60core_shed_test PRIVATE src)
 target_link_libraries(n60core_shed_test PRIVATE n60core_graph_profile n60core Threads::Threads)
 add_test(NAME n60core_shed COMMAND n60core_shed_test)
+
+# E31 S1: n60_graph_describe_latency, the per-stage latency rule, against impulses through built graphs at the eight rates.
+add_executable(n60core_stage_latency_test tests/test_stage_latency.cpp)
+target_link_libraries(n60core_stage_latency_test PRIVATE n60core)
+add_test(NAME n60core_stage_latency COMMAND n60core_stage_latency_test)

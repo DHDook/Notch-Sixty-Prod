@@ -162,3 +162,15 @@ if selected e33_eq_groups_reference; then
     fi
     echo "::endgroup::"
 fi
+
+# E31 S1: n60_graph_describe_latency per-stage frames against impulses through built graphs and the header's latency rules
+# at the eight rates.
+if selected e31_stage_latency_reference; then
+    echo "::group::e31_stage_latency_reference"
+    if python3 ci/acoustic_reference_lab/e31_stage_latency_reference.py; then
+        passed+=(e31_stage_latency_reference)
+    else
+        failed+=(e31_stage_latency_reference)
+    fi
+    echo "::endgroup::"
+fi

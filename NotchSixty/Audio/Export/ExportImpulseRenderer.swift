@@ -56,7 +56,7 @@ enum ExportImpulseRenderer {
         guard inputs > 0, outputs > 0, spec.sampleRate > 0 else { throw ExportImpulseError.invalidSpec("channel count or rate") }
         let block = max(1, min(Int(spec.maxBlockFrames), 4_096))
         let cap = maxFrames + maxFrames / 4 // room for leading latency beyond the longest kept response
-        let horizon = min(cap, latencyBound(of: spec) + minFrames)
+        let horizon = min(cap, try latencyBound(of: spec) + minFrames)
 
         var raw: [[[Float]]] = []
         var globalPeak: Float = 0
@@ -152,21 +152,27 @@ enum ExportImpulseRenderer {
         try await Task.detached(priority: .utility) { try render(plan: plan, options: options) }.value
     }
 
-    /// An upper bound on where the response can start: every delay stage and every FIR length in the chain, summed.
-    private static func latencyBound(of spec: UnifiedGraphSpec) -> Int {
-        var total = 0
+    /// An upper bound on where the response can still be speaking: the core's latency for the chain (E31 S1,
+    /// `n60_graph_describe_latency`, the rule `n60_graph_latency_frames` uses, so the per-kind rules live only in the core)
+    /// plus how long each FIR can ring after it starts (its taps; a two-band FIR's low band at its decimated length).
+    private static func latencyBound(of spec: UnifiedGraphSpec) throws -> Int {
+        let latency: UnifiedGraphLatency
+        do { latency = try UnifiedGraphLatency.describe(spec) } catch { throw ExportImpulseError.invalidSpec("latency: \(error)") }
+        var extent = 0
         for stage in spec.stages {
             switch stage.kind {
-            case N60_STAGE_DELAY.rawValue, N60_STAGE_LANE_DELAY.rawValue, N60_STAGE_FRAC_DELAY.rawValue:
-                total += Int(stage.params.first ?? 0) + 1
             case N60_STAGE_FIR.rawValue, N60_STAGE_ROOM_FIR.rawValue, N60_STAGE_SPEAKER_IR.rawValue, N60_STAGE_DRIVER_FIR.rawValue:
-                total += stage.params.count
+                extent += stage.params.count
             case N60_STAGE_ROOM_FIR_TWO_BAND.rawValue, N60_STAGE_DRIVER_FIR_TWO_BAND.rawValue:
-                total += stage.params.count
+                let p = stage.params
+                guard p.count >= 3 else { extent += p.count; break }
+                let factor = Int(p[0]), full = Int(p[1]), low = Int(p[2])
+                let pureDelay = p.count == 4 + full + low ? Int(p[3]) : 0
+                extent += full + pureDelay + low * max(1, factor)
             default: break
             }
         }
-        return total
+        return latency.maxFrames + extent
     }
 
     private static func nextPowerOfTwo(_ n: Int) -> Int {

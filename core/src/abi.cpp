@@ -49,6 +49,7 @@ extern "C" int n60_core_abi(n60_core_abi_info *info, size_t info_size) {
     out.clockResamplerConfigSize = static_cast<uint32_t>(sizeof(n60_clock_resampler_config));
     out.xtcVersion = n60_xtc_abi_version();
     out.xtcOptionsSize = static_cast<uint32_t>(sizeof(n60_xtc_options));
+    out.stageLatencySize = static_cast<uint32_t>(sizeof(n60_stage_latency));
     const size_t n = info_size < sizeof out ? info_size : sizeof out;
     out.structSize = static_cast<uint32_t>(n);
     memcpy(info, &out, n);

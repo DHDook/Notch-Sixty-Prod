@@ -178,6 +178,9 @@ final class MeasurementMonitorPipeline: @unchecked Sendable {
     let meter: SPLMeterCore
     let rta: RTAAnalyzerCore
     let sampleRate: Double
+    /// E38 S2 (design note 6): a second consumer of the drained blocks (the moving-mic averager). The ring has one
+    /// consumer, so the meter, the RTA and the sink share this drain. Set and read on the drain's queue only.
+    var blockSink: MonitorBlockSink?
 
     init(ring: MonitorSampleRing, sampleRate: Double, weighting: SPLWeighting, rta settings: RTASettings, calibrationOffsetDB: Double) throws {
         self.ring = ring
@@ -205,6 +208,7 @@ final class MeasurementMonitorPipeline: @unchecked Sendable {
             if samples.isEmpty { break }
             meter.process(samples)
             rta.process(samples)
+            blockSink?.consume(samples, overrunFrames: ring.overrunFrames)
             total += samples.count
         }
         return total
@@ -215,6 +219,13 @@ final class MeasurementMonitorPipeline: @unchecked Sendable {
         meter.reset()
         rta.reset()
     }
+}
+
+/// E38 S2: takes every block the monitor pipeline drains, on the drain's worker queue (never an audio callback).
+/// `overrunFrames` is the ring's running overrun count when the block was popped: a rise since the last block means
+/// samples were lost just before this one.
+protocol MonitorBlockSink: AnyObject {
+    func consume(_ samples: [Float], overrunFrames: UInt64)
 }
 
 /// One CSV row per logging interval. Header: seconds, weighting, Fast, Slow, Leq, C-peak. A reading made with no
