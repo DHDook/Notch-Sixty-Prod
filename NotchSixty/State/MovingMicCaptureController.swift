@@ -217,6 +217,12 @@ final class MovingMicCaptureController: ObservableObject {
         case .frame(let frame):
             live = frame
             splDB = monitor.reading?.slowDB
+            // G8 (E38 S3, recorded lag): the device dropout count is read here, on the main actor, when a frame's event
+            // arrives, so a dropout that hit frame k is charged to frame k + 1 (the frame the next block lands in):
+            // frame k may be kept and k + 1 is rejected. `testADeviceDropoutIsChargedToTheNextFrame` holds the lag. A
+            // device dropout is a gap of at most one device buffer in one of the take's 15 to 60 s of periods, and the
+            // power average dilutes it; ring overruns, which lose samples in this app, are charged on the drain queue to
+            // the right frame.
             let dropouts = environment.dropoutCount()
             if dropouts > lastDropouts {
                 lastDropouts = dropouts
@@ -281,11 +287,12 @@ final class MovingMicCaptureController: ObservableObject {
     /// The records the finished takes save as: magnitude only, no impulse response, no phase; a pair shares one id.
     func records(createdAt: Date = Date()) -> [MeasurementRecord] {
         let pairID: UUID? = takes.count > 1 ? UUID() : nil
-        let stamp = createdAt.formatted(date: .abbreviated, time: .shortened)
+        let dateText = createdAt.formatted(date: .abbreviated, time: .shortened)
+        let stamp = environment.captureStamp
         return takes.map { take in
             let status = take.result.status
             var record = MeasurementRecord(
-                name: "Moving-mic average · \(take.laneName) · \(stamp)", group: "Moving mic", tags: ["moving-mic"],
+                name: "Moving-mic average · \(take.laneName) · \(dateText)", group: "Moving mic", tags: ["moving-mic"],
                 createdAt: createdAt, sampleRate: take.sampleRate)
             record.channel = take.laneName
             record.notes = areaLabel
@@ -304,7 +311,7 @@ final class MovingMicCaptureController: ObservableObject {
                 durationSeconds: Double(status.acceptedFrames * take.timeline.periodFrames) / take.sampleRate,
                 levelDBFS: params.level_dbfs, bandLowHz: params.low_hz, bandHighHz: params.high_hz,
                 usableLowHz: status.usableLowHz, usableHighHz: status.usableHighHz, frameSpreadDB: status.frameSpreadDB,
-                areaLabel: areaLabel, pairID: pairID)
+                areaLabel: areaLabel, pairID: pairID, captureStamp: stamp)
             return record
         }
     }
