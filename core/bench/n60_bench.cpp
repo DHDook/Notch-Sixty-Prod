@@ -6,6 +6,8 @@
 //   R5 binaural, 16 sources, 8,192 taps         R6 wide PEQ at the 512-slot cap (E6 G30)
 //   R8 MIMO treatment stage, 8 sources, armed (E20 S8)   R11 five-band multiband with lookahead (E33 S5b)
 //   R13 R2 plus denoiser, multiband, de-ess, image, crossfeed, crosstalk; R13s the same with them shed (E23 S7a)
+//   R17 the E35 crosstalk canceller alone on two lanes at the design length (40 ms of taps: 2,048 at 48 kHz, 16,384 at
+//       384 kHz), also at a 16-frame "tiny" block, where one callback in sixteen completes a 256-frame partition (E35 G7)
 //   R14 / R15 / R16 rebuild in progress on the R1 / R2 chain / R4b long FIR: blocks timed only while a publish warms and fades (E23 S6)
 //   R7 ANC lane feed maths, offline (built only with -DN60_BENCH_ANC; compute only, nothing reaches a device)
 // at the eight standard rates and two block sizes: "ref" is 2.67 ms (128 frames at 48 kHz, 1,024 at 384 kHz) and
@@ -254,7 +256,7 @@ void multiband5(Built &b, double rate) {
 }
 
 // Scenario ids. R4 splits into 2 and 8 lanes.
-const char *const kScenarioIds[] = {"R1", "R2", "R3", "R4a", "R4b", "R4c", "R4d", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R12w", "R13", "R13s", "R14", "R15", "R16"};
+const char *const kScenarioIds[] = {"R1", "R2", "R3", "R4a", "R4b", "R4c", "R4d", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R12w", "R13", "R13s", "R14", "R15", "R16", "R17"};
 
 bool buildScenario(const std::string &id, double rate, uint32_t block, Built &b) {
     if (id == "R1") { b.begin(rate, block, 4); fullChain(b, rate, 2, 2, 8192); return true; }
@@ -288,6 +290,20 @@ bool buildScenario(const std::string &id, double rate, uint32_t block, Built &b)
         b.add(N60_STAGE_SANITISE, 1, {});
         for (uint32_t l = 0; l < 8; ++l) b.add(N60_STAGE_FIR, 10 + l, decaying(262144, 30 + l, 0.01f), 1ull << l);
         b.add(N60_STAGE_FINAL_METER, 3, {});
+        return true;
+    }
+    // R17 (E35 S3, G7): the CROSSTALK stage as production builds it, [T, m, strength, headroom dB, 4 T taps], with the design's
+    // tap count (the power of two at or above 40 ms) and modelling delay T / 2.
+    if (id == "R17") {
+        uint32_t taps = 256;
+        while (taps < 0.04 * rate) taps *= 2;
+        std::vector<float> p{float(taps), float(taps / 2), 1.0f, 10.0f};
+        for (uint32_t f = 0; f < 4; ++f) {
+            const std::vector<float> h = decaying(taps, 40 + f, f == 0 || f == 3 ? 0.5f : 0.2f);
+            p.insert(p.end(), h.begin(), h.end());
+        }
+        b.begin(rate, block, 2);
+        b.add(N60_STAGE_CROSSTALK, 1, std::move(p), 0, 0, 1);
         return true;
     }
     if (id == "R6") { b.begin(rate, block, 2); widePeq(b, rate); return true; }
@@ -1053,9 +1069,11 @@ int main(int argc, char **argv) {
         if (id == "R7" || id == "R10") { std::fputs("note: R7 and R10 need -DN60_BENCH_ANC and the ANC objects; skipped\n", stderr); continue; }
 #endif
         for (double rate : cfg.rates) {
-            for (int blockKind = 0; blockKind < (cfg.profileOnly ? 1 : 2); ++blockKind) {
-                const uint32_t frames = blockKind == 0 ? refFrames(rate) : refFrames(rate) / 4;
-                const char *label = blockKind == 0 ? "ref" : "stress";
+            // R17 also runs a 16-frame "tiny" block (E35 G7): the smallest buffer Core Audio offers at high rates.
+            const int blockKinds = cfg.profileOnly ? 1 : (id == "R17" ? 3 : 2);
+            for (int blockKind = 0; blockKind < blockKinds; ++blockKind) {
+                const uint32_t frames = blockKind == 0 ? refFrames(rate) : blockKind == 1 ? refFrames(rate) / 4 : 16u;
+                const char *label = blockKind == 0 ? "ref" : blockKind == 1 ? "stress" : "tiny";
                 Cell cell;
                 bool finite = true;
                 std::vector<n60_profile_entry> prof;

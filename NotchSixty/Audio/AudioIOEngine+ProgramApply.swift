@@ -536,6 +536,11 @@ extension AudioIOEngine {
             base: stereo.stereoStages.ambient, plannedCutsDB: cuts, sampleRate: sampleRate) {
             stereo.stereoStages.ambient = params
         }
+        // E35 S3: the crosstalk canceller rides on the front pair of a two-speaker layout; Virtual Speakers and wider
+        // layouts leave it out (the page names why). The design is cached per rate and geometry.
+        stereo.stereoStages.crosstalk = speaker3DRuntime.stage(
+            inputs.speaker3D, sampleRate: sampleRate, placement: Speaker3DPlacement(shape: shape, virtualSpeakers: virtualSpeakers)
+        ).parameters
         // Bypassed EQ covers every lane (the other program stages follow the lane set of the EQ mode).
         let mode: UnifiedGraphProgramDSP.EQMode
         switch inputs.stereoEQ.bypassed ? .linked : inputs.stereoEQ.channelMode {
