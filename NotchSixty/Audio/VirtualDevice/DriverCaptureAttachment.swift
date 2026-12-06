@@ -142,10 +142,13 @@ final class DriverCaptureAttachment {
     let layout: VirtualDeviceLayout
     /// The client data for `N60VirtualRingOutputIOProc` on the DAC.
     let outputClientData: UnsafeMutableRawPointer
+    /// E31 S3: the ring prime the reader holds, in DAC frames (part of the delay the app adds on this path).
+    let primeFrames: UInt32
 
-    private init(source: VirtualDeviceCaptureSource, layout: VirtualDeviceLayout, pump: OpaquePointer) {
+    private init(source: VirtualDeviceCaptureSource, layout: VirtualDeviceLayout, pump: OpaquePointer, primeFrames: UInt32) {
         self.source = source
         self.layout = layout
+        self.primeFrames = primeFrames
         self.outputClientData = UnsafeMutableRawPointer(pump)
     }
 
@@ -160,9 +163,10 @@ final class DriverCaptureAttachment {
             throw DriverCaptureError.unsupportedChannelCount(channelCount)
         }
         let source = VirtualDeviceCaptureSource(mapper: request.mapper, access: request.access)
+        let callbackFrames = Swift.max(maxCallbackFrames, 64)
         let configuration = VirtualDeviceCaptureSource.Configuration(
             outputUID: outputUID, dacRate: dacRate, dacRates: request.dacRates(outputDeviceID, dacRate), layout: layout,
-            maxCallbackFrames: Swift.max(maxCallbackFrames, 64), appGroupID: request.appGroupID, plugIn: request.plugIn)
+            maxCallbackFrames: callbackFrames, appGroupID: request.appGroupID, plugIn: request.plugIn)
         do {
             try source.open(configuration, clientData: clientData, captureProc: captureProc, outputProc: outputProc)
         } catch {
@@ -170,7 +174,9 @@ final class DriverCaptureAttachment {
         }
         guard let pump = source.pump else { throw DriverCaptureError.open("no pump") }
         source.startSteering(scheduler: request.scheduler)
-        return DriverCaptureAttachment(source: source, layout: layout, pump: pump)
+        return DriverCaptureAttachment(
+            source: source, layout: layout, pump: pump,
+            primeFrames: VirtualDeviceCaptureSource.primeFrames(maxCallbackFrames: callbackFrames))
     }
 
     /// The session has already stopped its IOProc.

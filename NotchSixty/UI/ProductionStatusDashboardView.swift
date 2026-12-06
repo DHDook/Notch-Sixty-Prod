@@ -15,6 +15,8 @@ struct DashboardTelemetry: Equatable {
     var deviceLatencyMilliseconds: Double?
     var bufferMilliseconds: Double?
     var integratedLUFS: Double?
+    /// E31 S3: the lip-sync total, read only while `e31.signal-path` is on.
+    var lipSync: SignalPathTotals?
 }
 
 extension DashboardInputs {
@@ -119,6 +121,7 @@ extension DashboardInputs {
         i.deviceLatencyMilliseconds = telemetry.deviceLatencyMilliseconds
         i.bufferMilliseconds = telemetry.bufferMilliseconds
         i.integratedLUFS = telemetry.integratedLUFS
+        i.lipSync = telemetry.lipSync
         let peak = history.health.peakOutputLinear
         i.truePeakDBTP = peak > 0 ? 20 * log10(Double(peak)) : nil
         return i
@@ -259,6 +262,10 @@ struct ProductionStatusDashboardView: View {
             Text(item.title).font(DesignType.caption.font).foregroundStyle(.secondary)
             Text(item.value).font(DesignType.body.font.monospacedDigit())
                 .foregroundStyle(item.state == .warning ? Color.orange : Color.primary)
+            if let detail = item.detail {
+                Text(detail).font(DesignType.caption.font).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(DesignSpacing.m.pt)
@@ -336,6 +343,7 @@ struct ProductionStatusDashboardView: View {
                 }
             }
             next.integratedLUFS = engine.productionAnalysisSnapshot().loudnessOutput?.integrated
+            if FeatureFlags().isEnabled(.signalPath) { next.lipSync = engine.lipSyncTotals() }
             if next != telemetry { telemetry = next }
             try? await Task.sleep(nanoseconds: 500_000_000)
         }

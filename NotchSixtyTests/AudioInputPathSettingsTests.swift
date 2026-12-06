@@ -52,7 +52,7 @@ final class AudioInputPathSettingsTests: XCTestCase {
     /// page, and ships with the tap as the selected path.
     func testProductionModelOpensThePlaceholderDownloadPageAndKeepsTheTap() {
         var opened: [URL] = []
-        let m = AudioInputPathModel.production(openURL: { opened.append($0) })
+        let m = AudioInputPathModel.production(openURL: { opened.append($0) }, latencySource: { nil })
         XCTAssertTrue(m.canOpenDownloadPage)
         XCTAssertEqual(m.selectedPath, .processTap, "graduated means available, never switched on")
         m.openDownloadPage()

@@ -32,6 +32,15 @@ final class CoreAudioTransportSession {
         return N60RealtimeAudioBridgeGetSnapshot(bridge).outputGateOpen
     }
 
+    /// E31 S3 (G12): the capture side of this session, for the lip-sync total. Main actor only: the properties it reads
+    /// are written by build, start and stop, which the engine runs on the main actor.
+    var captureBuffering: TransportCaptureBuffering {
+        TransportCaptureBuffering(
+            aggregateDeviceID: driverAttachment == nil ? aggregateDeviceID : nil, ringPrimeFrames: driverAttachment?.primeFrames,
+            bridgeTargetFrames: startupGateTargetFrames,
+            inputRate: driverAttachment == nil ? tapFormat.sampleRate : outputFormat.sampleRate)
+    }
+
     /// E21 S12 part 2 (G35): the core host's block, fault and deadline counters for this session's graph.
     func hostDeadlineReading() -> HostDeadlineReading? {
         guard let bridge else { return nil }

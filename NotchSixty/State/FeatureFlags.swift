@@ -627,7 +627,8 @@ extension FeatureFlag {
 extension FeatureFlag {
     /// E31: signal path and history. S1 adds the model (`SignalPathModel`, `BitExactEvaluator`) and the core latency query
     /// with no reader of the flag; S4 adds undo and redo on the Headphones, Plug-ins and Room Correction pages (Edit menu,
-    /// Cmd-Z and Shift-Cmd-Z); S2 shows the Playback > Signal path page; later slices add lip-sync, protected-page undo and snapshots.
+    /// Cmd-Z and Shift-Cmd-Z); S2 shows the Playback > Signal path page; S3 adds the lip-sync total to the Dashboard latency tile
+    /// and writes "to the speaker" to the virtual driver (E36 G13); later slices add protected-page undo and snapshots.
     /// Swift only; the engine never reads it. Off: no undo on those pages, as before. Dark until S7 graduates it; removed in the
     /// flag-cleanup phase.
     static let signalPath = FeatureFlag(

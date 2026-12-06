@@ -111,7 +111,8 @@ final class ProductController: ObservableObject {
     private(set) var scheduler: ProfileScheduler?
     private var schedulerObservers: [AnyObject] = []
     /// E36 S5: the Settings audio input path (tap or virtual driver), owned here so Quit can restore the system output.
-    let audioInputPath = AudioInputPathModel.production(openURL: { NSWorkspace.shared.open($0) })
+    /// E31 S3: its latency source is the engine's lip-sync total (E36 G13), behind `e31.signal-path`.
+    let audioInputPath: AudioInputPathModel
     private var calibrationObservation: AnyCancellable?
     private var multichannelCalibrationObservation: AnyCancellable?
     private var ambientCompensationObservation: AnyCancellable?
@@ -139,6 +140,9 @@ final class ProductController: ObservableObject {
             ),
             masterVolumeStore: UserDefaultsMasterVolumeStore()
         )
+        audioInputPath = AudioInputPathModel.production(
+            openURL: { NSWorkspace.shared.open($0) },
+            latencySource: LipSyncLatencySource.make(totals: { [weak audioEngine] in audioEngine?.lipSyncTotals() }))
         // E4 S32: the live-output flags are decided in one place so a test drives the production configuration.
         let adaptiveTonalLive = QuietZoneFlagWiring.configureEngine(audioEngine, flags: FeatureFlags())
         let audioUnitHost = AudioUnitHostController()
@@ -294,6 +298,9 @@ final class ProductController: ObservableObject {
         recoveryStore: ProductRecoveryStore =
             ProductRecoveryStore(storageURL: nil)
     ) {
+        audioInputPath = AudioInputPathModel.production(
+            openURL: { NSWorkspace.shared.open($0) },
+            latencySource: LipSyncLatencySource.make(totals: { [weak audioEngine] in audioEngine?.lipSyncTotals() }))
         let audioUnitHost = AudioUnitHostController()
         audioUnitHost.rateAdaptEnabled = FeatureFlags().isEnabled(.rateAdapt)
         let profiles = ProductProfileController(
