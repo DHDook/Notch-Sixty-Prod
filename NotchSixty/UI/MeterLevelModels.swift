@@ -192,15 +192,28 @@ final class MeterReadbackHub<Context> {
     private var pollTask: Task<Void, Never>?
     private(set) var pollCount = 0
     private(set) var latestContext: Context?
+    /// When `latestContext` was read (the `now` clock, seconds); nil before the first poll.
+    private(set) var latestContextAt: TimeInterval?
+    private let now: () -> TimeInterval
 
     init(
         visibility: any MeterVisibilityProviding,
         isProcessing: @escaping @MainActor () -> Bool,
+        now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         source: @escaping @MainActor () -> MeterFrame<Context>?
     ) {
         self.visibility = visibility
         self.isProcessing = isProcessing
+        self.now = now
         self.source = source
+    }
+
+    /// E31 S7 (G14): the latest context only while it is at most `maxAge` seconds old. The hub stops polling when the
+    /// meters window is hidden or playback stops, so `latestContext` alone can describe a moment long past (a stale
+    /// "reducing the level right now"); a reader that shows it as live state asks for a fresh one instead.
+    func freshContext(maxAge: TimeInterval) -> Context? {
+        guard let latestContextAt, now() - latestContextAt <= maxAge else { return nil }
+        return latestContext
     }
 
     var subscriberCount: Int { subscribers.count }
@@ -258,6 +271,7 @@ final class MeterReadbackHub<Context> {
         guard shouldPoll, let frame = source() else { return false }
         pollCount += 1
         latestContext = frame.context
+        latestContextAt = now()
         for token in subscribers.keys {
             guard var subscriber = subscribers[token] else { continue }
             for (id, reading) in frame.channels {
