@@ -91,7 +91,7 @@ final class SetupModesGraduationTests: XCTestCase {
         XCTAssertEqual(InterfaceMode.effective(stored: nil, flagEnabled: FeatureFlags().isEnabled(.simpleExpertModes)), .simple)
         let groups = ProductionSection.sidebarGroups()
         let simple = InterfaceMode.simple.filtered(groups).flatMap(\.sections)
-        XCTAssertEqual(Set(simple), InterfaceMode.simpleSections.subtracting([.dashboard]),
+        XCTAssertEqual(Set(simple), InterfaceMode.simpleSections.subtracting([.dashboard, .speaker3D]),
                        "the Dashboard is its own sidebar row, outside the groups")
         XCTAssertEqual(InterfaceMode.expert.filtered(groups).flatMap(\.sections), groups.flatMap(\.sections))
     }

@@ -864,6 +864,7 @@ enum ProductionUserGuideCatalog {
         case .dynamics: return "dynamics"
         case .meters: return "meters"
         case .signalPath: return "meters"
+        case .speaker3D: return "speakers"
         case .system: return "speakers"
         case .speakers: return "speakers"
         case .headphones: return "headphones"
