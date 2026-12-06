@@ -883,6 +883,27 @@ final class CoreAudioTransportSession {
     /// E25 S2. Before the session starts: the alignment its first graph is built with.
     func setInitialStereoAlignment(_ alignment: StereoBassAlignment?) { stereoAlignment = alignment }
 
+    /// E35 S3: the CROSSTALK stage list (graph ABI v58) the next graph build adds on lanes 0 and 1, or nil for none.
+    /// Designed by the engine on the control thread (`Speaker3DRuntime`); the session only carries it. Global bypass,
+    /// the reference audition and a headphone profile leave it out of the graph.
+    private var crosstalkParameters: [Float]?
+
+    /// E35 S3. Before the session starts: the canceller its first graph is built with.
+    func setInitialCrosstalk(_ parameters: [Float]?) { crosstalkParameters = parameters }
+
+    /// E35 S3. Control thread. Adds, changes (a strength edit is a posted parameter) or removes the canceller on the
+    /// running graph. A refused edit restores the previous list, which still matches the running graph, and throws.
+    func applyCrosstalk(_ parameters: [Float]?) throws {
+        let previous = crosstalkParameters
+        guard parameters != previous else { return }
+        crosstalkParameters = parameters
+        guard let snapshot = lastGraphSnapshot else { return }
+        if !refreshUnifiedGraph(for: snapshot) {
+            crosstalkParameters = previous
+            throw LiveNChannelTransportError.unifiedGraphRejected(lastGraphRefusal ?? .specRejected)
+        }
+    }
+
     func setDynamicsExtras(_ extras: DynamicsGraphExtras?) { dynamicsExtras = extras }
 
     /// E25 S2. Control thread. Sets the mono-bass filter and speaker feed calibration of this stereo session. The
@@ -961,6 +982,10 @@ final class CoreAudioTransportSession {
            let params = AmbientUnmaskOverlay.stageParameters(
             base: configuration.stereoStages.ambient, plannedCutsDB: cuts, sampleRate: outputFormat.sampleRate) {
             configuration.stereoStages.ambient = params
+        }
+        if let crosstalkParameters, !headphoneDSPConfigured,
+           !(mutable.bypassed || mutable.auditionMode == N60AuditionModeReference) {
+            configuration.stereoStages.crosstalk = crosstalkParameters
         }
         if let liveGenerator {
             configuration.generatorParams = liveGenerator.params
