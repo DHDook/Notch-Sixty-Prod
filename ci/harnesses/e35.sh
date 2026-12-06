@@ -57,3 +57,16 @@ if selected e35_xtc_stage_reference; then
     fi
     echo "::endgroup::"
 fi
+
+# E35 S3 part 4 (G5): acoustic reference lab: measured mode from responses cut as the in-ear measurement cuts them (one
+# time base, 2 ms pre-roll, 50 ms, quiet capture level) against an independent evaluation of the constant-beta Kirkeby
+# inverse with the remaining common delay accounted, and the separation at the ears, at the eight rates.
+if selected e35_xtc_measured_reference; then
+    echo "::group::e35_xtc_measured_reference"
+    if python3 ci/acoustic_reference_lab/e35_xtc_measured_reference.py; then
+        passed+=(e35_xtc_measured_reference)
+    else
+        failed+=(e35_xtc_measured_reference)
+    fi
+    echo "::endgroup::"
+fi
