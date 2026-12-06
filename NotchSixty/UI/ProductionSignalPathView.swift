@@ -182,10 +182,22 @@ final class SignalPathPageModel: ObservableObject {
 struct ProductionSignalPathView: View {
     @StateObject private var page: SignalPathPageModel
 
-    init(engine: AudioIOEngine) { _page = StateObject(wrappedValue: SignalPathPageModel(source: EngineSignalPathSource(engine: engine))) }
-    init(source: SignalPathSource) { _page = StateObject(wrappedValue: SignalPathPageModel(source: source)) }
+    /// E31 S6: the Snapshots list; nil leaves the page as it was.
+    private let snapshots: ConfigurationSnapshotService?
+
+    init(engine: AudioIOEngine, snapshots: ConfigurationSnapshotService? = nil) {
+        _page = StateObject(wrappedValue: SignalPathPageModel(source: EngineSignalPathSource(engine: engine)))
+        self.snapshots = snapshots
+    }
+    init(source: SignalPathSource) {
+        _page = StateObject(wrappedValue: SignalPathPageModel(source: source))
+        snapshots = nil
+    }
     /// A page over a model the caller already filled (the page tests read the rows from that same model).
-    init(model: SignalPathPageModel) { _page = StateObject(wrappedValue: model) }
+    init(model: SignalPathPageModel) {
+        _page = StateObject(wrappedValue: model)
+        snapshots = nil
+    }
 
     var body: some View {
         ProductionPageContainer {
@@ -200,6 +212,7 @@ struct ProductionSignalPathView: View {
                     stageTable(model)
                 }
                 if !page.satellites.isEmpty { satelliteCard }
+                if let snapshots { SignalPathSnapshotsCard(service: snapshots) }
             }
         }
         .task { await page.run() }

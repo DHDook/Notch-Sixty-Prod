@@ -628,7 +628,7 @@ it adds no work to the audio callback.
 - [x] A clear bit-exact indication: shown only when no stage changes the samples (uses the E17 output-integrity checks; includes the bypass bit-transparent indication on the meters, E33 decision 7)
 - [~] Undo and redo on every page: S4 `e31/undo-pages` built dark behind `e31.signal-path` for Headphones, Plug-ins, Room Correction and Speakers & Room (part 2); wiring: S5 protected pages, graduation in S7
   - [ ] S7: hosted-page Cmd-Z and routing-editor resync check for Speakers & Room undo (E31 G4, with G2)
-- [ ] Named snapshots of the whole configuration, with restore
+- [~] Named snapshots of the whole configuration, with restore: S6 `e31/snapshots` built dark behind `e31.signal-path` (Signal path page list, backup bundle); wiring: graduation in S7
 - [ ] Level-matched A/B comparison between two snapshots, using the E12 S26 comparison service; snapshots join the Blind Listening candidate list (E12 S27)
 - [ ] Tests: the view matches the running graph at the eight rates; undo and redo restore the exact configuration; snapshot restore goes through the normal rebuild-with-fade path
 - [ ] Ship slice graduates `e31.signal-path` (default on; removal is the FC phase)

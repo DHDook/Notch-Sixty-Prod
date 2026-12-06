@@ -630,7 +630,7 @@ struct ProductionRootView: View {
                 overload: product.overloadStepDown
             )
         case .signalPath:
-            ProductionSignalPathView(engine: engine)
+            ProductionSignalPathView(engine: engine, snapshots: product.snapshots)
         case .speaker3D:
             ProductionSpeaker3DView(engine: engine, profiles: product.profiles)
         case .speakers:
