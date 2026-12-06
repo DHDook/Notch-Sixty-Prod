@@ -10,6 +10,21 @@ import Observation
 // never tuned per setup; model mode is free-field point sources only, with no head model. Nothing here is armed: no
 // microphone is in the loop while playing.
 
+/// Where the canceller's plant comes from (E35 design note, "Two sources for the plant").
+enum Speaker3DDesignSource: String, Codable, Equatable, Sendable, CaseIterable {
+    /// Free-field point sources at the typed angle and distance (no head model).
+    case model
+    /// The listener's own in-ear measurement (`Speaker3DMeasurement`, E35 S3 part 4).
+    case measured
+
+    var title: String {
+        switch self {
+        case .model: return "Speaker angle"
+        case .measured: return "My in-ear measurement"
+        }
+    }
+}
+
 /// What the user chose. Stored on `SystemArrangement.speaker3D` (additive: older files decode without it).
 struct Speaker3DSettings: Codable, Equatable, Sendable {
     /// Half the angle the two speakers make at the seat. The design accepts anything in front; the page offers 3 to 60.
@@ -23,12 +38,21 @@ struct Speaker3DSettings: Codable, Equatable, Sendable {
     var strength = 1.0
     var halfAngleDegrees = 30.0
     var distanceMeters = 2.0
+    /// E35 S3 part 4: model (angle and distance) or the in-ear measurement. Absent in older files decodes as model.
+    var source = Speaker3DDesignSource.model
+    /// The in-ear measurement the measured source designs from (kept when the user switches back to the model).
+    var measurement: Speaker3DMeasurementReference?
 
-    init(enabled: Bool = false, strength: Double = 1.0, halfAngleDegrees: Double = 30.0, distanceMeters: Double = 2.0) {
+    init(
+        enabled: Bool = false, strength: Double = 1.0, halfAngleDegrees: Double = 30.0, distanceMeters: Double = 2.0,
+        source: Speaker3DDesignSource = .model, measurement: Speaker3DMeasurementReference? = nil
+    ) {
         self.enabled = enabled
         self.strength = strength
         self.halfAngleDegrees = halfAngleDegrees
         self.distanceMeters = distanceMeters
+        self.source = source
+        self.measurement = measurement
     }
 
     /// Values outside the ranges (a hand-edited file) are pulled inside them, so a profile load never fails on them.
@@ -38,6 +62,9 @@ struct Speaker3DSettings: Codable, Equatable, Sendable {
         strength = Self.clamp(try c.decodeIfPresent(Double.self, forKey: .strength), Self.strengthRange, 1)
         halfAngleDegrees = Self.clamp(try c.decodeIfPresent(Double.self, forKey: .halfAngleDegrees), Self.halfAngleRange, 30)
         distanceMeters = Self.clamp(try c.decodeIfPresent(Double.self, forKey: .distanceMeters), Self.distanceRange, 2)
+        // An unknown source (a newer file) falls back to the model rather than failing the profile load.
+        source = (try? c.decodeIfPresent(Speaker3DDesignSource.self, forKey: .source)) ?? .model
+        measurement = try? c.decodeIfPresent(Speaker3DMeasurementReference.self, forKey: .measurement)
     }
 
     static func clamp(_ value: Double?, _ range: ClosedRange<Double>, _ fallback: Double) -> Double {
@@ -50,6 +77,7 @@ struct Speaker3DSettings: Codable, Equatable, Sendable {
         if !strength.isFinite || !Self.strengthRange.contains(strength) { return .strength(strength) }
         if !halfAngleDegrees.isFinite || !Self.halfAngleRange.contains(halfAngleDegrees) { return .angle(halfAngleDegrees) }
         if !distanceMeters.isFinite || !Self.distanceRange.contains(distanceMeters) { return .distance(distanceMeters) }
+        if source == .measured, measurement == nil { return .noMeasurement }
         return nil
     }
 
@@ -83,6 +111,7 @@ enum Speaker3DError: Error, Equatable, LocalizedError {
     case angle(Double)
     case distance(Double)
     case noSpeakerSetup
+    case noMeasurement
 
     var errorDescription: String? {
         switch self {
@@ -91,6 +120,7 @@ enum Speaker3DError: Error, Equatable, LocalizedError {
             return "Speaker angle \(v)° is outside \(Int(Speaker3DSettings.halfAngleRange.lowerBound))° to \(Int(Speaker3DSettings.halfAngleRange.upperBound))°."
         case .distance(let v): return "Speaker distance \(v) m is outside 0.3 to 6 m."
         case .noSpeakerSetup: return "Set up your speakers first (Speakers & Room), then turn on 3D sound."
+        case .noMeasurement: return "Measure at your ears first, or design from the speaker angle."
         }
     }
 }
@@ -135,23 +165,36 @@ enum Speaker3DStatus: Equatable, Sendable {
     }
     static let bypassedReason = "3D sound from two speakers is off while all processing is bypassed or the reference is playing."
     static let noFrontPairReason = "3D sound from two speakers needs a front left and front right speaker in the layout."
+    /// Measured mode at another rate: the responses are not resampled (no hidden SRC); the user measures again or uses
+    /// the model.
+    static func measurementRateReason(measured: Double, output: Double) -> String {
+        "Your in-ear measurement was made at \(kilohertz(measured)) kHz and the output runs at \(kilohertz(output)) kHz. Measure again at this rate, or design from the speaker angle."
+    }
+    static func kilohertz(_ rate: Double) -> String {
+        let k = rate / 1_000
+        return k == k.rounded() ? String(format: "%.0f", k) : String(format: "%.1f", k)
+    }
 }
 
-/// The engine's canceller state: the applied settings and one cached design per rate and geometry. Used only from the
+/// The engine's canceller state: the applied settings and one cached design per rate and geometry (or per in-ear
+/// measurement, read from `measurementStore` on the main actor when first designed). Used only from the
 /// engine's main actor (graph builds and the page's status read); the design cache keeps a strength edit, or a return to a recent rate, from redesigning.
 @Observable
 final class Speaker3DRuntime {
     private(set) var settings = Speaker3DSettings()
     /// Designs run so far (a cache hit runs none). Tests read it.
     @ObservationIgnored private(set) var designCount = 0
+    /// Where measured mode reads its responses (tests inject a temporary folder).
+    @ObservationIgnored var measurementStore = Speaker3DMeasurementStore()
 
-    private struct Key: Equatable {
-        var sampleRate: Double
-        var halfAngleDegrees: Double
-        var distanceMeters: Double
+    private enum Key: Equatable {
+        case model(sampleRate: Double, halfAngleDegrees: Double, distanceMeters: Double)
+        case measured(UUID)
     }
     @ObservationIgnored private var cache: [(key: Key, design: CrosstalkCancellerDesign)] = []
     private static let cacheLimit = 2
+    /// The last measured design that failed (missing or unusable file), so a status read does not repeat the file read.
+    private var measuredRefusal: (key: Key, reason: String)?
 
     func commit(_ settings: Speaker3DSettings, after _: PublishReceipt) { self.settings = settings }
 
@@ -171,19 +214,40 @@ final class Speaker3DRuntime {
         default: break
         }
         if let issue = settings.issue { return (nil, .refused(issue.errorDescription ?? "")) }
-        let key = Key(sampleRate: sampleRate, halfAngleDegrees: settings.halfAngleDegrees, distanceMeters: settings.distanceMeters)
+        let key: Key
+        var measured: Speaker3DMeasurementReference?
+        switch settings.source {
+        case .model:
+            key = .model(sampleRate: sampleRate, halfAngleDegrees: settings.halfAngleDegrees, distanceMeters: settings.distanceMeters)
+        case .measured:
+            guard let reference = settings.measurement else {
+                return (nil, .refused(Speaker3DError.noMeasurement.errorDescription ?? ""))
+            }
+            // Named before any file is read: the measurement is never resampled to the output rate.
+            guard abs(reference.sampleRate - sampleRate) < 0.5 else {
+                return (nil, .refused(Speaker3DStatus.measurementRateReason(measured: reference.sampleRate, output: sampleRate)))
+            }
+            key = .measured(reference.id)
+            measured = reference
+        }
         let design: CrosstalkCancellerDesign
         if let hit = cache.first(where: { $0.key == key }) {
             design = hit.design
+        } else if let refusal = measuredRefusal, refusal.key == key {
+            return (nil, .refused(refusal.reason))
         } else {
             do {
-                design = try CrosstalkCancellerDesign.model(
-                    sampleRate: sampleRate, halfAngleDegrees: settings.halfAngleDegrees,
-                    distanceMeters: settings.distanceMeters, strength: 1)
-            } catch let refusal as CrosstalkCancellerDesign.Refusal {
-                return (nil, .refused(refusal.reason))
+                if let measured {
+                    design = try measurementStore.load(measured).design()
+                } else {
+                    design = try CrosstalkCancellerDesign.model(
+                        sampleRate: sampleRate, halfAngleDegrees: settings.halfAngleDegrees,
+                        distanceMeters: settings.distanceMeters, strength: 1)
+                }
             } catch {
-                return (nil, .refused(error.localizedDescription))
+                let reason = (error as? CrosstalkCancellerDesign.Refusal)?.reason ?? error.localizedDescription
+                if measured != nil { measuredRefusal = (key, reason) }
+                return (nil, .refused(reason))
             }
             designCount += 1
             cache.insert((key, design), at: 0)
