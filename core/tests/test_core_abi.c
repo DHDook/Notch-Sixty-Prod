@@ -50,6 +50,7 @@ int main(void) {
     CHECK(info.clockResamplerConfigSize == sizeof(n60_clock_resampler_config), "clock config size");
     CHECK(info.xtcVersion == N60_XTC_ABI_VERSION, "xtc version");
     CHECK(info.xtcOptionsSize == sizeof(n60_xtc_options), "xtc options size");
+    CHECK(info.stageLatencySize == sizeof(n60_stage_latency), "stage latency size");
     CHECK(n60_core_abi(NULL, sizeof info) == 0, "null");
     CHECK(n60_core_abi(&info, 4) == 0, "truncated");
     memset(&info, 0xAB, sizeof info);
