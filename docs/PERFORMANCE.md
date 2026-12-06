@@ -240,10 +240,24 @@ The CROSSTALK stage (graph ABI v58) alone on two lanes, with decaying filters, a
 | Stress (256 frames) | | | | 4.1 | |
 | Tiny (16 frames) | 0.13 | 1.51 | 2.75 | 52 to 53 | 70 to 89 |
 
-The tiny block at 384 kHz misses the R1 p99.9 limit of 50%: the partitioned convolution does a whole partition's FFT
-work in the callback that completes it. Spreading that work over the partition's callbacks is E35 gap G7 (slice S3c);
-the `e35.speaker-3d` flag does not graduate before it. R17 has no budget or baseline entry yet, like R15 and R16; it is
-reported in the results JSON.
+Before E35 S3 part 2 the tiny block at 384 kHz missed the R1 p99.9 limit of 50%: the partitioned convolution did a whole
+partition's work in the callback that completed it.
+
+**Spread partition work (E35 S3 part 2, G7).** The multiply-accumulates of the older partitions (q >= 1) are now summed
+during the partition, a share in each callback by its fill, all done by frame 224 of 256; the completing callback does only
+the four 512-point transforms and the newest partition's products. The output is bit-identical for any block sizes and
+matches a double-precision direct convolution within 2e-5 at the eight standard rates (`test_xtc_stage`). Local M4, same
+session, 16-frame block, load % of the block period:
+
+| Build | 48 kHz mean | 48 kHz p99.9 | 384 kHz mean | 384 kHz p99.9 | 384 kHz max |
+|---|---|---|---|---|---|
+| Before (S2 stage) | 0.10 to 0.14 | 1.3 to 1.8 | 2.5 to 2.6 | 48 to 56 | 70 to 74 |
+| After (spread) | 0.10 | 0.7 to 1.0 | 2.7 to 2.8 | 6.5 to 23 | 31 to 45 |
+
+Budget: R17 is judged with the R1 limits (mean at most 25%, p99.9 at most 50%) on its reference row and on its tiny row
+(`budgets.json`, `compareBudgets`); the stress row is not judged. Baseline rows for R17 are in
+`core/bench/baseline-macos-arm64.json`; they are provisional (the local M4 run scaled per rate by the committed R1 reference
+mean over the same run's R1 reference mean, 1.7x to 2.1x) until the first nightly replaces them (E35 G10).
 
 ## Release optimisation
 

@@ -2,7 +2,7 @@
 // Covers the parameter contract (refusals, live and topology posts), the reported latency, strength 0 as a bit-exact
 // delay, strength 1 against a direct double-precision 2x2 convolution at any block size, the strength mix, separation at
 // the ears through a measured plant at the eight standard rates, a click-free filter swap while playing, history reset
-// and shedding. Everything is deterministic (seeded xorshift).
+// and shedding, and the spread partition work at the design length (E35 S3, G7). Everything is deterministic (seeded xorshift).
 #include "n60/graph.h"
 #include "n60/xtc.h"
 
@@ -500,10 +500,65 @@ static void testShed() {
     CHECKF(n60_graph_latency_frames(G.g) == kPart + m, "shedding keeps the latency");
 }
 
+// E35 S3 (G7): the multiply-accumulates of the older partitions are spread over a partition's callbacks. At the design length
+// for each standard rate (40 ms of taps rounded up to a power of two: 2,048 to 16,384), the output at a 16-frame block and
+// at irregular blocks is bit-identical to one large block, and matches the direct double-precision convolution over the
+// last frames, where every partition of the filters is in use.
+static void testSpreadAtDesignLength() {
+    for (double fs : kRates) {
+        uint32_t T = 256;
+        while (T < 0.04 * fs) T *= 2;
+        const uint32_t m = T / 2;
+        const Buf f = randomFilters(T);
+        const size_t N = size_t(T) + 3 * kPart + 1000;
+        Buf a(N), b(N);
+        for (size_t i = 0; i < N; ++i) {
+            a[i] = noise();
+            b[i] = noise();
+        }
+        Buf bigA, bigB, tinyA, tinyB, oddA, oddB;
+        {
+            Graph G;
+            CHECKF(G.make(fs, params(T, m, 1, 0, f)) == N60_STATUS_OK, "build at %.0f", fs);
+            G.run(a, b, bigA, bigB, kMaxBlock);
+        }
+        {
+            Graph G;
+            CHECKF(G.make(fs, params(T, m, 1, 0, f)) == N60_STATUS_OK, "build at %.0f", fs);
+            G.run(a, b, tinyA, tinyB, 16);
+        }
+        {
+            const std::vector<uint32_t> sizes = {16, 1, 223, 9, 256, 31, 2048, 17};
+            Graph G;
+            CHECKF(G.make(fs, params(T, m, 1, 0, f)) == N60_STATUS_OK, "build at %.0f", fs);
+            G.run(a, b, oddA, oddB, 0, &sizes);
+        }
+        CHECKF(tinyA == bigA && tinyB == bigB, "%.0f Hz, %u taps: 16-frame blocks give the same output as one block", fs, T);
+        CHECKF(oddA == bigA && oddB == bigB, "%.0f Hz, %u taps: irregular blocks give the same output as one block", fs, T);
+        // Direct convolution over the last 512 frames only (the full sum costs N T operations per frame).
+        const float *fAA = f.data(), *fAB = fAA + T, *fBA = fAB + T, *fBB = fBA + T;
+        double err = 0.0, peak = 0.0;
+        for (size_t n = N - 512; n < N; ++n) {
+            const size_t top = n - kPart;
+            double sa = 0.0, sb = 0.0;
+            for (uint32_t k = 0; k < T; ++k) {
+                const double xa = a[top - k], xb = b[top - k];
+                sa += fAA[k] * xa + fAB[k] * xb;
+                sb += fBA[k] * xa + fBB[k] * xb;
+            }
+            err = std::fmax(err, std::fmax(std::fabs(bigA[n] - sa), std::fabs(bigB[n] - sb)));
+            peak = std::fmax(peak, std::fmax(std::fabs(sa), std::fabs(sb)));
+        }
+        CHECKF(err < 2e-5 && peak > 0.1, "%.0f Hz, %u taps: matches the direct convolution (max error %g, peak %g)", fs, T,
+               err, peak);
+    }
+}
+
 int main() {
     testRefusals();
     testLatencyAndDelay();
     testConvolution();
+    testSpreadAtDesignLength();
     testEdgeShapes();
     testSeparation();
     testSwap();
