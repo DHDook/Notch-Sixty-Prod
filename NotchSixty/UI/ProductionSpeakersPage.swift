@@ -23,7 +23,6 @@ struct ProductionSpeakersView: View {
     /// E12 S16: the flag decides the layout (Swift only; the engine never reads it).
     private var systemPages: Bool { FeatureFlags().isEnabled(.systemPages) }
     /// E35 S3: "3D sound from two speakers" (crosstalk cancellation).
-    private var speaker3D: Bool { FeatureFlags().isEnabled(.speaker3D) }
 
     private var page: SpeakersPageModel {
         SpeakersPageModel.make(
@@ -108,7 +107,6 @@ struct ProductionSpeakersView: View {
                 }
                 ProductionProgramSourceCard(engine: engine, profiles: profiles)
                 SpeakerCrossfeedCard(engine: engine)
-                if speaker3D { Speaker3DCard(engine: engine, profiles: profiles) }
                 errorLabel
             }
         }
@@ -145,7 +143,6 @@ struct ProductionSpeakersView: View {
                 ProductionProgramSourceCard(engine: engine, profiles: profiles)
                 playbackSystemCard
                 SpeakerCrossfeedCard(engine: engine)
-                if speaker3D { Speaker3DCard(engine: engine, profiles: profiles) }
                 SystemCapabilityNoteCard(
                     title: "Saved with this profile", features: SystemCapabilityText.profileFeatures,
                     profiles: profiles, deviceChannelCount: Int(engine.selectedOutputDevice?.outputChannelCount ?? 0),

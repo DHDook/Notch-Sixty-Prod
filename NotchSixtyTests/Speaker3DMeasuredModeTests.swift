@@ -475,9 +475,8 @@ final class Speaker3DMeasuredModeTests: XCTestCase {
         try rig.profiles.replaceSelectedSystemArrangement(stereoArrangement())
         for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {
             let page = HostedPage(
-                ProductionPageContainer {
-                    Speaker3DCard(engine: rig.engine, profiles: rig.profiles).environment(\.speaker3DCalibration, rig.calibration)
-                },
+                // The Playback > 3D sound page as the root view hosts it, with the calibration controller in the environment.
+                ProductionSpeaker3DView(engine: rig.engine, profiles: rig.profiles).environment(\.speaker3DCalibration, rig.calibration),
                 size: size)
             // A plain SwiftUI button is drawn, not hosted as an NSButton, so the harness cannot see "Measure at my ears"
             // (G107 limit); the segmented "Design from" picker in the same reflowing row is checked instead.

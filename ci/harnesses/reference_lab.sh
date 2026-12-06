@@ -174,3 +174,15 @@ if selected e31_stage_latency_reference; then
     fi
     echo "::endgroup::"
 fi
+
+# E31 S3: the lip-sync total. An impulse through a fake transport with the production timing and a graph with the
+# linear-phase EQ, an AU rack fake, a satellite alignment and a protection look-ahead arrives where the total predicts.
+if selected e31_lipsync_reference; then
+    echo "::group::e31_lipsync_reference"
+    if python3 ci/acoustic_reference_lab/e31_lipsync_reference.py; then
+        passed+=(e31_lipsync_reference)
+    else
+        failed+=(e31_lipsync_reference)
+    fi
+    echo "::endgroup::"
+fi
