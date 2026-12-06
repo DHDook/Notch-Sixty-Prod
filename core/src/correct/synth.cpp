@@ -6,6 +6,8 @@
 // tapered with a half-Hann ramp so it fits the budget. The declared latency is L, exactly.
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstring>
 
 #include "common.hpp"
 #include "../halfband.hpp"
@@ -17,10 +19,35 @@ using namespace n60::correct;
 using n60::fft::offline::Cplx;
 
 constexpr uint64_t kMaxTransform = 1ull << 22;
+// ABI v10 (E38 S4): fixed projection passes of an excess-phase-only filter (deterministic; no convergence test).
+constexpr uint32_t kAllpassPasses = 32;
+// ABI v10 (E38 S4): the fade-in of the projected taps (the support constraint), in place of the half-Hann over L.
+constexpr double kAllpassFadeSeconds = 0.002;
+
+// ABI v10 (E38 S4): the band an excess-phase-only filter is checked over. A struct_size that ends before the fields
+// means the defaults (20 Hz to 20 kHz); the top is limited to 0.45 fs.
+void allpassBand(const n60_correct_synth_params *p, double &low, double &high) {
+    low = 20.0;
+    high = 20000.0;
+    if (p->struct_size >= offsetof(n60_correct_synth_params, correction_high_hz) + sizeof(double)) {
+        low = p->correction_low_hz;
+        high = p->correction_high_hz;
+    }
+    high = std::min(high, 0.45 * p->sample_rate);
+}
 
 bool validSynth(const n60_correct_synth_params *p) {
     if (p == nullptr) return false;
-    if (p->mode != N60_CORRECT_MODE_MIN_PHASE && p->mode != N60_CORRECT_MODE_MIXED_PHASE) return false;
+    if (p->mode != N60_CORRECT_MODE_MIN_PHASE && p->mode != N60_CORRECT_MODE_MIXED_PHASE &&
+        p->mode != N60_CORRECT_MODE_EXCESS_PHASE_ONLY) {
+        return false;
+    }
+    if (p->mode == N60_CORRECT_MODE_EXCESS_PHASE_ONLY) {
+        if (!std::isfinite(p->sample_rate)) return false;
+        double low = 0.0, high = 0.0;
+        allpassBand(p, low, high);
+        if (!std::isfinite(low) || !std::isfinite(high) || !(low >= 1.0) || !(high > low)) return false;
+    }
     if (!std::isfinite(p->sample_rate) || p->sample_rate < 8000.0 || p->sample_rate > 768000.0) return false;
     if (p->tap_count == 0 || p->tap_count > N60_CORRECT_MAX_TAPS) return false;
     if (!std::isfinite(p->latency_seconds) || p->latency_seconds < 0.0 || p->latency_seconds > 1.0) return false;
@@ -61,6 +88,125 @@ double resamplerResponse(double hz, double rate, uint32_t levels) {
     return r;
 }
 
+// The 1/48-octave check points of an excess-phase-only filter: low_hz * 2^(i / 48) below high_hz, then high_hz.
+std::vector<double> allpassPoints(double low, double high) {
+    std::vector<double> points;
+    for (uint32_t i = 0;; ++i) {
+        const double f = low * std::exp2(static_cast<double>(i) / static_cast<double>(N60_CORRECT_GRID_PER_OCTAVE));
+        if (!(f < high)) break;
+        points.push_back(f);
+    }
+    points.push_back(high);
+    return points;
+}
+
+// Largest |20 log10 |H(f)|| of single-band taps at the check points, by direct DTFT. The phasor is advanced by
+// rotation and re-anchored with cos and sin every 256 taps, so the error stays at rounding level for 262144 taps.
+double singleBandDeviationDb(const float *taps, uint64_t count, double fs, const std::vector<double> &points) {
+    constexpr uint64_t kAnchor = 256;
+    double worst = 0.0;
+    for (double f : points) {
+        const double w = 2.0 * kPi * f / fs;
+        const double stepRe = std::cos(w), stepIm = -std::sin(w);
+        double re = 0.0, im = 0.0, pRe = 1.0, pIm = 0.0;
+        for (uint64_t n = 0; n < count; ++n) {
+            if (n % kAnchor == 0) {
+                const double a = w * static_cast<double>(n);
+                pRe = std::cos(a);
+                pIm = -std::sin(a);
+            }
+            const double v = static_cast<double>(taps[n]);
+            re += v * pRe;
+            im += v * pIm;
+            const double r = pRe * stepRe - pIm * stepIm;
+            pIm = pRe * stepIm + pIm * stepRe;
+            pRe = r;
+        }
+        const double db = std::fabs(20.0 * std::log10(std::max(std::hypot(re, im), 1e-12)));
+        if (!std::isfinite(db)) return HUGE_VAL;  // never let a NaN pass the all-pass check
+        worst = std::max(worst, db);
+    }
+    return worst;
+}
+
+// The single-band filter of n60_correct_synthesize as doubles, delayed by L and windowed: `size` is the transform length
+// (at least 8 tapCount). Shared with the two-band synthesis of an excess-phase-only filter (E38 S4).
+int32_t singleBandImpulse(const n60_correct_synth_params *params, const n60_correct_design_grid *grid, uint64_t tapCount,
+                          uint64_t latency, uint64_t size, std::vector<double> &out) {
+    const double fs = params->sample_rate;
+    const bool phaseOnly = params->mode == N60_CORRECT_MODE_EXCESS_PHASE_ONLY;
+    const bool mixed = params->mode == N60_CORRECT_MODE_MIXED_PHASE || phaseOnly;
+
+    const uint64_t half = size / 2;
+    std::vector<double> logMagnitude(half + 1), extra(half + 1, 0.0);
+    for (uint64_t k = 0; k <= half; ++k) {
+        const double f = static_cast<double>(k) * fs / static_cast<double>(size);
+        logMagnitude[k] = dbToNeper(interpolateGrid(grid->correction_db, f, 0.0));
+        if (mixed) extra[k] = interpolateGrid(grid->correction_phase_rad, f, 0.0);
+    }
+    std::vector<double> phase;
+    if (!minimumPhase(logMagnitude, size, phase)) return N60_CORRECT_ERR_ALLOC;
+    std::vector<Cplx> spectrum(half + 1);
+    for (uint64_t k = 0; k <= half; ++k) {
+        const double amplitude = std::exp(logMagnitude[k]);
+        const double p = (k == 0 || k == half) ? 0.0 : phase[k] + extra[k];
+        spectrum[k] = Cplx{amplitude * std::cos(p), amplitude * std::sin(p)};
+    }
+    std::vector<double> impulse;
+    if (!n60::fft::offline::realInverse(spectrum, size, impulse)) return N60_CORRECT_ERR_ALLOC;
+
+    // Delay by L (circular shift), taper the part that precedes the start of the filter.
+    out.assign(tapCount, 0.0);
+    const int64_t taper = std::min<int64_t>(static_cast<int64_t>(tapCount) - 1,
+                                            std::max<int64_t>(1, static_cast<int64_t>(static_cast<double>(tapCount) * params->tail_taper_fraction)));
+    // `shift` is the circular delay applied while reading `source` (L for the first pass, 0 for projection passes,
+    // whose impulse is already delayed).
+    const auto shape = [&](const std::vector<double> &source, uint64_t shift, uint64_t fade) {
+        for (uint64_t n = 0; n < tapCount; ++n) {
+            const uint64_t index = (n + size - shift) % size;
+            double v = source[index];
+            if (n < fade) v *= 0.5 * (1.0 - std::cos(kPi * static_cast<double>(n) / static_cast<double>(fade)));
+            out[n] = v;
+        }
+        if (params->tail_taper_fraction > 0.0) {
+            const int64_t start = static_cast<int64_t>(tapCount) - taper;
+            for (int64_t i = start; i < static_cast<int64_t>(tapCount); ++i) {
+                const double position = static_cast<double>(i - start + 1) / static_cast<double>(taper);
+                out[static_cast<size_t>(i)] *= 0.5 + 0.5 * std::cos(kPi * position);
+            }
+        }
+    };
+    const uint64_t edgeFade =
+        phaseOnly ? std::min<uint64_t>(latency, static_cast<uint64_t>(std::llround(kAllpassFadeSeconds * fs))) : latency;
+    shape(impulse, latency, edgeFade);
+    // ABI v10 (E38 S4): the windows above change the magnitude of a long phase correction. In mode 2 the taps are
+    // projected alternately onto unit magnitude (keeping each bin's phase) and back onto the windowed support, a fixed
+    // number of times, so the result is the all-pass nearest the target phase that fits the taps.
+    if (phaseOnly) {
+        std::vector<double> padded(size, 0.0);
+        std::vector<Cplx> bins;
+        for (uint32_t pass = 0; pass < kAllpassPasses; ++pass) {
+            std::fill(padded.begin(), padded.end(), 0.0);
+            std::copy(out.begin(), out.end(), padded.begin());
+            if (!n60::fft::offline::realForward(padded.data(), size, bins)) return N60_CORRECT_ERR_ALLOC;
+            for (uint64_t k = 0; k <= half; ++k) {
+                const double m = std::hypot(bins[k].re, bins[k].im);
+                if (m > 1e-9) {
+                    bins[k] = Cplx{bins[k].re / m, bins[k].im / m};
+                } else {
+                    // A vanished bin takes the target's phase, delayed by L like the taps, at unit magnitude.
+                    const double a = std::atan2(spectrum[k].im, spectrum[k].re) -
+                                     2.0 * kPi * static_cast<double>(k) * static_cast<double>(latency) / static_cast<double>(size);
+                    bins[k] = Cplx{std::cos(a), std::sin(a)};
+                }
+            }
+            if (!n60::fft::offline::realInverse(bins, size, impulse)) return N60_CORRECT_ERR_ALLOC;
+            shape(impulse, 0, edgeFade);
+        }
+    }
+    return N60_CORRECT_OK;
+}
+
 uint32_t levelsOf(uint32_t d) {
     uint32_t l = 0;
     while ((1u << l) < d) ++l;
@@ -81,6 +227,8 @@ void n60_correct_synth_defaults(uint32_t mode, double sample_rate, uint32_t tap_
     params->tap_count = tap_count;
     params->latency_seconds = latency_seconds;
     params->tail_taper_fraction = 0.10;
+    params->correction_low_hz = 20.0;
+    params->correction_high_hz = 20000.0;
 }
 
 int32_t n60_correct_synthesize(const n60_correct_synth_params *params, const n60_correct_design_grid *grid,
@@ -95,45 +243,12 @@ int32_t n60_correct_synthesize(const n60_correct_synth_params *params, const n60
     const uint64_t tapCount = params->tap_count;
     const uint64_t latency = static_cast<uint64_t>(std::llround(params->latency_seconds * fs));
     if (latency + 64 >= tapCount) return N60_CORRECT_ERR_ARGUMENT;
-    const bool mixed = params->mode == N60_CORRECT_MODE_MIXED_PHASE;
-
+    const bool phaseOnly = params->mode == N60_CORRECT_MODE_EXCESS_PHASE_ONLY;
     const uint64_t size = nextPow2(std::max<uint64_t>(16384, tapCount * 8));
     if (size > kMaxTransform) return N60_CORRECT_ERR_SIZE;
-    const uint64_t half = size / 2;
-    std::vector<double> logMagnitude(half + 1), extra(half + 1, 0.0);
-    for (uint64_t k = 0; k <= half; ++k) {
-        const double f = static_cast<double>(k) * fs / static_cast<double>(size);
-        logMagnitude[k] = dbToNeper(interpolateGrid(grid->correction_db, f, 0.0));
-        if (mixed) extra[k] = interpolateGrid(grid->correction_phase_rad, f, 0.0);
-    }
-    std::vector<double> phase;
-    if (!minimumPhase(logMagnitude, size, phase)) return N60_CORRECT_ERR_ALLOC;
-    std::vector<Cplx> spectrum(half + 1);
-    for (uint64_t k = 0; k <= half; ++k) {
-        const double amplitude = std::exp(logMagnitude[k]);
-        const double p = (k == 0 || k == half) ? 0.0 : phase[k] + extra[k];
-        spectrum[k] = Cplx{amplitude * std::cos(p), amplitude * std::sin(p)};
-    }
-    std::vector<double> impulse;
-    if (!n60::fft::offline::realInverse(spectrum, size, impulse)) return N60_CORRECT_ERR_ALLOC;
-
-    // Delay by L (circular shift), taper the part that precedes the start of the filter.
-    std::vector<double> out(tapCount);
-    for (uint64_t n = 0; n < tapCount; ++n) {
-        const uint64_t index = (n + size - latency) % size;
-        double v = impulse[index];
-        if (n < latency) v *= 0.5 * (1.0 - std::cos(kPi * static_cast<double>(n) / static_cast<double>(latency)));
-        out[n] = v;
-    }
-    const int64_t taper = std::min<int64_t>(static_cast<int64_t>(tapCount) - 1,
-                                            std::max<int64_t>(1, static_cast<int64_t>(static_cast<double>(tapCount) * params->tail_taper_fraction)));
-    if (params->tail_taper_fraction > 0.0) {
-        const int64_t start = static_cast<int64_t>(tapCount) - taper;
-        for (int64_t i = start; i < static_cast<int64_t>(tapCount); ++i) {
-            const double position = static_cast<double>(i - start + 1) / static_cast<double>(taper);
-            out[static_cast<size_t>(i)] *= 0.5 + 0.5 * std::cos(kPi * position);
-        }
-    }
+    std::vector<double> out;
+    const int32_t shaped = singleBandImpulse(params, grid, tapCount, latency, size, out);
+    if (shaped != N60_CORRECT_OK) return shaped;
     for (uint64_t n = 0; n < tapCount; ++n) {
         if (!std::isfinite(out[n])) return N60_CORRECT_ERR_NONFINITE;
         taps[n] = static_cast<float>(out[n]);
@@ -159,6 +274,14 @@ int32_t n60_correct_synthesize(const n60_correct_synth_params *params, const n60
         for (const Cplx &c : response) peak = std::max(peak, std::hypot(c.re, c.im));
         report->peak_gain_db = peak > 1.0 ? 20.0 * std::log10(peak) : 0.0;
     }
+    // ABI v10 (E38 S4): an excess-phase-only filter must be an all-pass over its band, or it is refused.
+    if (phaseOnly) {
+        double low = 0.0, high = 0.0;
+        allpassBand(params, low, high);
+        const double deviation = singleBandDeviationDb(taps, tapCount, fs, allpassPoints(low, high));
+        if (report != nullptr) report->allpass_deviation_db = deviation;
+        if (!(deviation <= N60_CORRECT_ALLPASS_LIMIT_DB)) return N60_CORRECT_ERR_NOT_ALLPASS;
+    }
     return N60_CORRECT_OK;
 }
 
@@ -183,7 +306,8 @@ int32_t n60_correct_synthesize_two_band(const n60_correct_synth_params *params, 
     const uint64_t span = params->tap_count;
     const uint64_t latency = static_cast<uint64_t>(std::llround(params->latency_seconds * fs));
     if (latency + 64 >= span) return N60_CORRECT_ERR_ARGUMENT;
-    const bool mixed = params->mode == N60_CORRECT_MODE_MIXED_PHASE;
+    const bool phaseOnly = params->mode == N60_CORRECT_MODE_EXCESS_PHASE_ONLY;
+    const bool mixed = params->mode == N60_CORRECT_MODE_MIXED_PHASE || phaseOnly;
     const uint64_t ramp = mixed ? std::min<uint64_t>(latency, static_cast<uint64_t>(std::llround(0.25 * static_cast<double>(latency)))) : 0;
     const uint64_t extra = latency - ramp;
     if (extra > (1ull << 22)) return N60_CORRECT_ERR_SIZE;
@@ -204,12 +328,23 @@ int32_t n60_correct_synthesize_two_band(const n60_correct_synth_params *params, 
     }
     std::vector<double> phase;
     if (!minimumPhase(logMagnitude, size, phase)) return N60_CORRECT_ERR_ALLOC;
+    // ABI v10 (E38 S4): an excess-phase-only filter splits the projected single-band all-pass of the whole span (moved
+    // back to time zero) rather than the raw target, so the combined response stays an all-pass.
+    std::vector<Cplx> allpass;
+    if (phaseOnly) {
+        std::vector<double> single;
+        const int32_t shaped = singleBandImpulse(params, grid, span, latency, size, single);
+        if (shaped != N60_CORRECT_OK) return shaped;
+        std::vector<double> padded(size, 0.0);
+        for (uint64_t n = 0; n < span; ++n) padded[(n + size - latency) % size] = single[n];
+        if (!n60::fft::offline::realForward(padded.data(), size, allpass)) return N60_CORRECT_ERR_ALLOC;
+    }
     std::vector<Cplx> fullSpectrum(half + 1), lowSpectrum(half + 1);
     for (uint64_t k = 0; k <= half; ++k) {
         const double f = static_cast<double>(k) * fs / static_cast<double>(size);
         const double amplitude = std::exp(logMagnitude[k]);
         const double p = (k == 0 || k == half) ? 0.0 : phase[k] + extraPhase[k];
-        const Cplx t{amplitude * std::cos(p), amplitude * std::sin(p)};
+        const Cplx t = phaseOnly ? allpass[k] : Cplx{amplitude * std::cos(p), amplitude * std::sin(p)};
         const double w = handOver(f, lowRate);
         fullSpectrum[k] = Cplx{t.re * (1.0 - w), t.im * (1.0 - w)};
         if (w > 0.0) {
@@ -227,8 +362,11 @@ int32_t n60_correct_synthesize_two_band(const n60_correct_synth_params *params, 
     fullSpectrum.clear();
     lowSpectrum.clear();
 
+    // Mode 2 keeps only the short fade-in of its projected all-pass (E38 S4); modes 0 and 1 taper over L.
+    const uint64_t preFade =
+        phaseOnly ? std::min<uint64_t>(latency, static_cast<uint64_t>(std::llround(kAllpassFadeSeconds * fs))) : latency;
     auto preTaper = [&](uint64_t absolute) {  // absolute full-rate time from the filter start
-        return absolute < latency ? 0.5 * (1.0 - std::cos(kPi * static_cast<double>(absolute) / static_cast<double>(latency))) : 1.0;
+        return absolute < preFade ? 0.5 * (1.0 - std::cos(kPi * static_cast<double>(absolute) / static_cast<double>(preFade))) : 1.0;
     };
     auto tailTaper = [&](std::vector<double> &v) {
         const int64_t count = static_cast<int64_t>(v.size());
@@ -278,6 +416,21 @@ int32_t n60_correct_synthesize_two_band(const n60_correct_synth_params *params, 
         for (double m : mag) peak = std::max(peak, m);
         report->peak_gain_db = peak > 0.0 ? peak : 0.0;
     }
+    // ABI v10 (E38 S4): the combined response of an excess-phase-only filter must be an all-pass over its band.
+    if (phaseOnly) {
+        double low = 0.0, high = 0.0;
+        allpassBand(params, low, high);
+        const std::vector<double> points = allpassPoints(low, high);
+        std::vector<double> mag(points.size()), ph(points.size());
+        const int32_t status = n60_correct_two_band_response(fs, D, static_cast<uint32_t>(extra), static_cast<uint32_t>(latency), fullTaps,
+                                                              static_cast<uint32_t>(fullCount), lowTaps, static_cast<uint32_t>(lowCount),
+                                                              points.data(), static_cast<uint32_t>(points.size()), mag.data(), ph.data());
+        if (status != N60_CORRECT_OK) return status;
+        double deviation = 0.0;
+        for (double m : mag) deviation = std::max(deviation, std::fabs(m));
+        if (report != nullptr) report->allpass_deviation_db = deviation;
+        if (!(deviation <= N60_CORRECT_ALLPASS_LIMIT_DB)) return N60_CORRECT_ERR_NOT_ALLPASS;
+    }
     return N60_CORRECT_OK;
 }
 
@@ -324,6 +477,7 @@ const char *n60_correct_status_name(int32_t status) {
         case N60_CORRECT_ERR_PRERINGING: return "pre-ringing audit failed";
         case N60_CORRECT_ERR_TIMING: return "no inter-channel timing";
         case N60_CORRECT_ERR_TOO_LONG: return "filter longer than the longest supported (262144 taps)";
+        case N60_CORRECT_ERR_NOT_ALLPASS: return "timing-only filter would change the level by more than 0.25 dB";
         default: return "unknown status";
     }
 }
@@ -556,7 +710,15 @@ int32_t n60_correct_design_channel_taps(const n60_correct_problem *problem, uint
     grid.correction_phase_rad = phase.data();
     int32_t status = n60_correct_design_channel(problem, channel, design, &grid);
     if (status != N60_CORRECT_OK) return status;
-    status = n60_correct_synthesize(synth, &grid, taps, capacity, &report->synth);
+    // ABI v10 (E38 S4): an excess-phase-only filter is checked over the design's own correction band.
+    // The fields before the band are present in every ABI version; the band comes from the design.
+    n60_correct_synth_params bandParams{};
+    std::memcpy(&bandParams, synth, offsetof(n60_correct_synth_params, correction_low_hz));
+    bandParams.struct_size = sizeof(n60_correct_synth_params);
+    bandParams.correction_low_hz = design->correction_low_hz;
+    bandParams.correction_high_hz = design->correction_high_hz;
+    status = n60_correct_synthesize(design->mode == N60_CORRECT_MODE_EXCESS_PHASE_ONLY ? &bandParams : synth, &grid, taps, capacity,
+                                    &report->synth);
     if (status != N60_CORRECT_OK) return status;
     if (design->mode == N60_CORRECT_MODE_MIN_PHASE) return N60_CORRECT_OK;
     const n60_correct_seat_ir &main = problem->irs[static_cast<size_t>(channel) * problem->seat_count + problem->main_seat];

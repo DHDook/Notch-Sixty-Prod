@@ -84,15 +84,19 @@ enum RoomCorrectionCore {
         mode: RoomCorrectionLatencyMode,
         phaseLimitHz: Double = 500,
         maximumBoostDB: Double = 6,
-        measuredOverrideDB: [Double]? = nil
+        measuredOverrideDB: [Double]? = nil,
+        kind: RoomCorrectionCorrectionKind = .levelAndTiming
     ) throws -> RoomCorrectionGridDesign {
         try designGridMeasuring(
             seats: seats, sampleRate: sampleRate, mainSeat: mainSeat, mode: mode, phaseLimitHz: phaseLimitHz,
-            maximumBoostDB: maximumBoostDB, measuredOverrideDB: measuredOverrideDB).design
+            maximumBoostDB: maximumBoostDB, measuredOverrideDB: measuredOverrideDB, kind: kind).design
     }
 
     /// `designGrid` that also returns the measured magnitude the design used (`measured_db`, after the core's
     /// smoothing of `smoothingOctaves`; nil keeps the core default of 1/6 octave).
+    ///
+    /// E38 S4: `kind` `.timingOnly` designs with `N60_CORRECT_MODE_EXCESS_PHASE_ONLY` (correction 0 dB at every grid
+    /// point, the mixed-phase excess-phase correction unchanged); it needs a music `mode`.
     static func designGridMeasuring(
         seats: [SeatImpulseResponse],
         sampleRate: Double,
@@ -101,8 +105,10 @@ enum RoomCorrectionCore {
         phaseLimitHz: Double = 500,
         maximumBoostDB: Double = 6,
         measuredOverrideDB: [Double]? = nil,
-        smoothingOctaves: Double? = nil
+        smoothingOctaves: Double? = nil,
+        kind: RoomCorrectionCorrectionKind = .levelAndTiming
     ) throws -> (design: RoomCorrectionGridDesign, measuredDB: [Double]) {
+        let designMode = try kind.coreMode(for: mode)
         let count = Int(n60_correct_grid_size())
         if let measuredOverrideDB {
             guard measuredOverrideDB.count == count, measuredOverrideDB.allSatisfy(\.isFinite) else {
@@ -121,7 +127,7 @@ enum RoomCorrectionCore {
                 arrival_frames: seat.arrivalFrames, weight: seat.weight)
         }
         var params = n60_correct_design_params()
-        n60_correct_design_defaults(mode.designMode, &params)
+        n60_correct_design_defaults(designMode, &params)
         params.phase_limit_hz = phaseLimitHz
         params.max_boost_db = maximumBoostDB
         if let smoothingOctaves { params.smoothing_octaves = smoothingOctaves }
@@ -166,18 +172,22 @@ enum RoomCorrectionCore {
     }
 
     /// Synthesises a grid design into taps at the device rate. Returns the taps and the declared latency.
+    /// E38 S4: `kind` `.timingOnly` synthesises in `N60_CORRECT_MODE_EXCESS_PHASE_ONLY`; a filter that is not an all-pass
+    /// within 0.25 dB throws `.status(N60_CORRECT_ERR_NOT_ALLPASS)`.
     static func synthesize(
         _ design: RoomCorrectionGridDesign,
         sampleRate: Double,
-        mode: RoomCorrectionLatencyMode
+        mode: RoomCorrectionLatencyMode,
+        kind: RoomCorrectionCorrectionKind = .levelAndTiming
     ) throws -> (taps: [Float], declaredLatencyFrames: UInt32) {
+        let designMode = try kind.coreMode(for: mode)
         let tapCount = Int(n60_correct_latency_mode_tap_count(mode.rawValue, sampleRate))
         guard tapCount > 0, design.correctionDB.count == Int(n60_correct_grid_size()),
               design.correctionPhaseRadians.count == design.correctionDB.count else {
             throw CoreError.status(-1)
         }
         var params = n60_correct_synth_params()
-        n60_correct_synth_defaults(mode.designMode, sampleRate, UInt32(tapCount), mode.budgetSeconds, &params)
+        n60_correct_synth_defaults(designMode, sampleRate, UInt32(tapCount), mode.budgetSeconds, &params)
         var taps = [Float](repeating: 0, count: tapCount)
         var report = n60_correct_synth_report()
         var db = design.correctionDB
@@ -213,15 +223,17 @@ extension RoomCorrectionCore {
     static func synthesizeTwoBand(
         _ design: RoomCorrectionGridDesign,
         sampleRate: Double,
-        mode: RoomCorrectionLatencyMode
+        mode: RoomCorrectionLatencyMode,
+        kind: RoomCorrectionCorrectionKind = .levelAndTiming
     ) throws -> TwoBandSynthesis {
+        let designMode = try kind.coreMode(for: mode)
         let tapCount = Int(n60_correct_latency_mode_tap_count(mode.rawValue, sampleRate))
         guard tapCount > 0, design.correctionDB.count == Int(n60_correct_grid_size()),
               design.correctionPhaseRadians.count == design.correctionDB.count else {
             throw CoreError.status(-1)
         }
         var params = n60_correct_synth_params()
-        n60_correct_synth_defaults(mode.designMode, sampleRate, UInt32(tapCount), mode.budgetSeconds, &params)
+        n60_correct_synth_defaults(designMode, sampleRate, UInt32(tapCount), mode.budgetSeconds, &params)
         var full = [Float](repeating: 0, count: 32_768)
         var low = [Float](repeating: 0, count: 32_768)
         var report = n60_correct_two_band_report()
