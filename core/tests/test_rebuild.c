@@ -266,9 +266,9 @@ static void testBassCrossover(double rate) {
 }
 
 static void testCrosstalkAndCrossfeed(double rate) {
-    float xt[2] = {800, 0.0f};
+    float xt[36] = {8, 2, 0.0f, 6, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0};
     float cf[1] = {0.0f};
-    n60_stage_desc st[2] = {stgPair(N60_STAGE_CROSSFEED, 1, 0, 1, cf, 1), stgPair(N60_STAGE_CROSSTALK, 2, 0, 1, xt, 2)};
+    n60_stage_desc st[2] = {stgPair(N60_STAGE_CROSSFEED, 1, 0, 1, cf, 1), stgPair(N60_STAGE_CROSSTALK, 2, 0, 1, xt, 36)};
     n60_graph *g = build(rate, 2, st, 2);
     if (!g) return;
     Src s;
@@ -282,7 +282,7 @@ static void testCrosstalkAndCrossfeed(double rate) {
     prev1 = s.out[1][BLOCK - 1];
     const float amounts[] = {1.0f, 0.2f, 0.9f, 0.0f};
     for (unsigned k = 0; k < sizeof amounts / sizeof *amounts; k++) {
-        post(g, 2, 1, amounts[k]);
+        post(g, 2, 2, amounts[k]);  /* E35 S2: [2] strength */
         post(g, 1, 0, 0.5f * amounts[k]);
         for (int b = 0; b < blocksFor(rate, 0.03); b++) {
             step(g, &s, BLOCK);

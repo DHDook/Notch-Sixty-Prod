@@ -721,7 +721,7 @@ void testRefusedKind(double rate, size_t which) {
     const RefusedKind &k = kRefusedKinds[which];
     const uint32_t taps = 32768;
     std::vector<float> h = decaying(taps, 223, 0.02f);
-    const float cf[1] = {0.2f}, ct[2] = {900, 0.3f}, gate[5] = {-90, 6, 10, 5, 5};
+    const float cf[1] = {0.2f}, ct[36] = {8, 2, 0.3f, 6, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0}, gate[5] = {-90, 6, 10, 5, 5};
     const float hp[11] = {-1, 0.5f, 45, 0.09f, 700, 0, 0, 0, 0, 0, 0};
     const float gen[11] = {1, -20, -6, 1000, 1000, 4000, 4096, 1, 1, 1, 600};
     const float ext[1] = {0};
@@ -738,7 +738,7 @@ void testRefusedKind(double rate, size_t which) {
     n60_stage_desc up;
     switch (k.kind) {
         case N60_STAGE_CROSSFEED: up = stageLanes(k.kind, 4, 0, 1, 0, cf, 1); break;
-        case N60_STAGE_CROSSTALK: up = stageLanes(k.kind, 4, 0, 1, 0, ct, 2); break;
+        case N60_STAGE_CROSSTALK: up = stageLanes(k.kind, 4, 0, 1, 0, ct, 36); break;
         case N60_STAGE_HEADPHONE: up = stageLanes(k.kind, 4, 0, 1, 0, hp, 11); break;
         case N60_STAGE_PAUSE_GATE: up = stageLanes(k.kind, 4, 0, 0, 0x3, gate, 5); break;
         case N60_STAGE_ROUTE: up = stageLanes(k.kind, 4, 0, 0, 1u << 1, route, 16); break;

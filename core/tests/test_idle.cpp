@@ -426,7 +426,7 @@ std::vector<float> routeParams() {
 void kindsAt(double rate) {
     const uint64_t both = maskOf(0, 2);
     twinCase("crossfeed", rate, [&](Built &b) { b.add(N60_STAGE_CROSSFEED, 20, {0.3f}, 0, 0, 1); });
-    twinCase("crosstalk", rate, [&](Built &b) { b.add(N60_STAGE_CROSSTALK, 20, {200, 0.7f}, 0, 0, 1); });
+    twinCase("crosstalk", rate, [&](Built &b) { b.add(N60_STAGE_CROSSTALK, 20, {8, 2, 0.7f, 6, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0}, 0, 0, 1); });
     twinCase("headphone", rate, [&](Built &b) {
         b.add(N60_STAGE_HEADPHONE, 20, {-6, 0.5f, 30, 0.09f, 400, 1, -1, 0, 1, 1, 1, 0, 150, 3, 0.7f, 2, 6000, -3, 1.0f}, 0, 0, 1);
     });

@@ -12,6 +12,7 @@
 #include "stages_mimo.hpp"
 #include "stages_multiband.hpp"
 #include "shed.hpp"
+#include "xtc/stage.hpp"
 
 namespace n60 {
 namespace {
@@ -169,11 +170,9 @@ uint32_t expanderTail(const SnapHeader *h, const StageRec &r) {
     return clampFrames(releaseTail(h, rel, r.paramCount >= 14 ? static_cast<uint32_t>(p[13]) : 0u) + msFrames(hold, rate) + kDetectorTau * msFrames(window, rate) + hp, rate);
 }
 
-// CROSSTALK: one-pole shadow low-pass at [0], run twice in the cancellation loop.
+// CROSSTALK (E35 S2): a 2x2 FIR of [0] taps behind one 256-frame partition and the dry delay, plus the strength ramp.
 uint32_t crosstalkTail(const SnapHeader *h, const StageRec &r) {
-    const double rate = h->sampleRate;
-    const double f = r.paramCount >= 1 ? std::max(static_cast<double>(paramsOf(h, r)[0]), 1.0) : 200.0;
-    return clampFrames(2.0 * kLn2To24 * rate / (kTwoPi * f) + kRampFrames, rate);
+    return clampFrames(static_cast<double>(xtc::tailFrames(paramsOf(h, r))) + kRampFrames, h->sampleRate);
 }
 
 // HEADPHONE: the 512-frame delay ring, the crossfeed low-pass [4], the ear sections (A then B from [11]) and the ramp.
