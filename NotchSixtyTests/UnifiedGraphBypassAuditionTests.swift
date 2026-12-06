@@ -121,43 +121,6 @@ final class UnifiedGraphBypassAuditionTests: XCTestCase {
         }
     }
 
-    /// E6 S12e follow-up (G27): the delta audition runs on the graph as processed minus the lane-aligned input, the
-    /// kernel's definition, at every rate. The reference is the same snapshot rendered without the audition.
-    func testDeltaAuditionIsProcessedMinusTheAlignedInputAtEveryRate() throws {
-        for rate in EQRenderHarness.rates {
-            let engine = try engine(rate: rate)
-            try engine.addEQBand(EQBand(type: .peaking, frequencyHz: 1_000, gainDB: 6, q: 1))
-            var dynamics = DynamicsConfiguration()
-            dynamics.compressor.enabled = true
-            try engine.replaceDynamicsConfiguration(dynamics)
-            var processed = try engine.stereoTransportStartGraph(sampleRate: rate)
-            processed.latencyFrames = 0
-            var delta = processed
-            delta.auditionMode = N60AuditionModeDelta
-            var plainSnapshot = processed
-            let plain = try XCTUnwrap(UnifiedGraphTranslator.stereoConfiguration(snapshot: &plainSnapshot, sampleRate: rate))
-            let audition = try XCTUnwrap(
-                UnifiedGraphTranslator.stereoConfiguration(snapshot: &delta, sampleRate: rate),
-                "delta audition is eligible on the graph at \(rate)")
-            XCTAssertTrue(audition.deltaAudition)
-            XCTAssertFalse(plain.deltaAudition)
-            let input = noise(8_192, amplitude: 0.5)
-            let plainHost = try UnifiedGraphHost(spec: try plain.makeSpec())
-            let deltaHost = try UnifiedGraphHost(spec: try audition.makeSpec())
-            XCTAssertEqual(deltaHost.latencyFrames, plainHost.latencyFrames, "the pair adds no latency at \(rate)")
-            let latency = Int(plainHost.latencyFrames)
-            let expectedProcessed = try render(plainHost, input)
-            let actual = try render(deltaHost, input)
-            var worst: Float = 0
-            for n in 0..<actual.count {
-                let aligned: Float = n >= latency ? input[n - latency] : 0
-                worst = max(worst, abs(actual[n] - (expectedProcessed[n] - aligned)))
-            }
-            XCTAssertLessThan(worst, 1e-5, "delta equals processed minus aligned input at \(rate)")
-            XCTAssertGreaterThan(actual.map { abs($0) }.max() ?? 0, 0.01, "the delta is audible at \(rate)")
-        }
-    }
-
     /// E6 S12e follow-up (G28): bypass and the reference audition with a room correction and a limiter on. The room
     /// correction leaves the path (D5), its latency is kept as a pad, and the limiter ceiling still holds, at every rate.
     func testBypassWithRoomCorrectionAndLimiterEqualsAProgramFreeGraphAtEveryRate() throws {

@@ -248,6 +248,12 @@ target_include_directories(n60core_generator_test PRIVATE src)
 target_link_libraries(n60core_generator_test PRIVATE n60core)
 add_test(NAME n60core_generator COMMAND n60core_generator_test)
 
+# E38 S1: moving-microphone average (measure ABI v7) and the band generators (graph ABI v56).
+add_executable(n60core_moving_average_test tests/test_moving_average.cpp)
+target_include_directories(n60core_moving_average_test PRIVATE src tests)
+target_link_libraries(n60core_moving_average_test PRIVATE n60core)
+add_test(NAME n60core_moving_average COMMAND n60core_moving_average_test)
+
 # E19 S12c-sub: probe feed stage (ABI v51).
 add_executable(n60core_probe_feed_test tests/test_probe_feed.cpp)
 target_include_directories(n60core_probe_feed_test PRIVATE src)
@@ -521,9 +527,6 @@ add_executable(n60core_resample_test tests/test_resample.cpp)
 target_link_libraries(n60core_resample_test PRIVATE n60core)
 add_test(NAME n60core_resample COMMAND n60core_resample_test)
 
-add_executable(n60core_delta_audition_test tests/test_delta_audition.cpp)
-target_link_libraries(n60core_delta_audition_test PRIVATE n60core)
-add_test(NAME n60core_delta_audition COMMAND n60core_delta_audition_test)
 
 # E6 S12d: multiband compressor stage (ABI v25).
 add_executable(n60core_multiband_test tests/test_multiband.cpp)
@@ -635,6 +638,10 @@ add_executable(n60core_satellite_program_test tests/test_satellite_program.cpp)
 target_link_libraries(n60core_satellite_program_test PRIVATE n60core)
 target_include_directories(n60core_satellite_program_test PRIVATE tests)
 add_test(NAME n60core_satellite_program COMMAND n60core_satellite_program_test)
+# E31 S7 part 2 (G21, G22): the lip-sync input side against the bridges' rate converters and the anchored satellite lead.
+add_executable(n60core_lipsync_input_delay_test tests/test_lipsync_input_delay.cpp)
+target_link_libraries(n60core_lipsync_input_delay_test PRIVATE n60core)
+add_test(NAME n60core_lipsync_input_delay COMMAND n60core_lipsync_input_delay_test)
 # E37 S4a: offset probe, offset estimate and the anchored satellite delay against simulated devices and a loopback input.
 add_executable(n60core_clock_offset_test tests/test_clock_offset.cpp)
 target_link_libraries(n60core_clock_offset_test PRIVATE n60core)
@@ -658,6 +665,19 @@ add_test(NAME n60core_roommodel COMMAND n60core_roommodel_test)
 add_executable(n60core_upmix_test tests/test_upmix.cpp)
 target_link_libraries(n60core_upmix_test PRIVATE n60core)
 add_test(NAME n60core_upmix COMMAND n60core_upmix_test)
+
+# E35 S1: crosstalk cancellation design (n60/xtc.h).
+add_executable(n60core_xtc_test tests/test_xtc.cpp)
+target_link_libraries(n60core_xtc_test PRIVATE n60core)
+add_test(NAME n60core_xtc COMMAND n60core_xtc_test)
+# E35 S2: the CROSSTALK stage (graph ABI v58).
+add_executable(n60core_xtc_stage_test tests/test_xtc_stage.cpp)
+target_link_libraries(n60core_xtc_stage_test PRIVATE n60core)
+add_test(NAME n60core_xtc_stage COMMAND n60core_xtc_stage_test)
+# E35 S3 part 5 (G6): surround from two speakers, the capture-side virtual-speaker render (n60/xtc_surround.h).
+add_executable(n60core_xtc_surround_test tests/test_xtc_surround.cpp)
+target_link_libraries(n60core_xtc_surround_test PRIVATE n60core)
+add_test(NAME n60core_xtc_surround COMMAND n60core_xtc_surround_test)
 
 # E21 S10b: passive ambient field analysis (n60/anc_design.h v2).
 add_executable(n60core_ambient_field_test tests/test_ambient_field.cpp)
@@ -799,3 +819,8 @@ target_compile_options(n60core_shed_test PRIVATE -Wno-unknown-warning-option)
 target_include_directories(n60core_shed_test PRIVATE src)
 target_link_libraries(n60core_shed_test PRIVATE n60core_graph_profile n60core Threads::Threads)
 add_test(NAME n60core_shed COMMAND n60core_shed_test)
+
+# E31 S1: n60_graph_describe_latency, the per-stage latency rule, against impulses through built graphs at the eight rates.
+add_executable(n60core_stage_latency_test tests/test_stage_latency.cpp)
+target_link_libraries(n60core_stage_latency_test PRIVATE n60core)
+add_test(NAME n60core_stage_latency COMMAND n60core_stage_latency_test)

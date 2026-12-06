@@ -39,9 +39,8 @@ final class RealtimeStageContractTests: XCTestCase {
         XCTAssertGreaterThan(snapshot.deliveredFrames, UInt64(capacity) * 8)
     }
 
-    // Once crossfeed and crosstalk cancellation are switched off and their
-    // smoothed amounts settle at zero, the stages are parked: output must be
-    // bit-identical to input, with no residue from the head-shadow filter.
+    // Once crossfeed is switched off and its smoothed amount settles at zero,
+    // the stage is parked: output must be bit-identical to input.
     func testDisabledSpeakerStagesBecomeBitTransparentAtEveryRate() throws {
         for sampleRate in Self.standardSampleRates {
             let kernel = try XCTUnwrap(GraphStereoRig.create())
@@ -49,7 +48,6 @@ final class RealtimeStageContractTests: XCTestCase {
 
             var enabled = N60DSPGraphSnapshotMakeUnity(sampleRate)
             XCTAssertTrue(N60DSPGraphSnapshotSetSpeakerCrossfeed(&enabled, 0.5, true))
-            XCTAssertTrue(N60DSPGraphSnapshotSetCrosstalkCancellation(&enabled, 0.5, 700, true))
             XCTAssertTrue(kernel.publish(enabled))
             var left: Float = 0
             var right: Float = 0

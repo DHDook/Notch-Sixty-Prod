@@ -3,6 +3,7 @@
 // (including the block that adopts a new snapshot, drains the mailbox and hands the
 // old snapshot to the retire queue), and requires both counts to stay zero.
 // Control-thread calls (build, publish, post, collect) are allowed to allocate.
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -16,6 +17,7 @@
 #include "n60/head_tracked_binaural_runtime.h"
 #include "n60/headphone_dsp.h"
 #include "n60/loudness_capture.h"
+#include "n60/measure.h"
 #include "n60/speaker_driver_processing.h"
 #include "upmix/upmix.hpp"
 
@@ -207,42 +209,6 @@ int main() {
             n60_graph_collect(g);
         }
         n60_graph_retire(g);
-    }
-
-    // E6 S12h part 2b: the delta audition pair (ABI v30) around a gain and a lane delay, with a rebuild that carries the
-    // capture ring: neither the blocks nor the adopt allocate or free.
-    for (double rate : rates) {
-        constexpr uint32_t N = 512;
-        const float one[1] = {1.0f}, g[1] = {0.5f}, dl[1] = {37.0f};
-        n60_stage_desc st[4] = {stage(N60_STAGE_DELTA_CAPTURE, 1, 0, one, 1, 4096, 1), stage(N60_STAGE_GAIN, 2, N60_LANE_ALL, g, 1),
-                                stage(N60_STAGE_DELAY, 3, 0, dl, 1, 64), stage(N60_STAGE_DELTA_SUBTRACT, 4, 0, one, 1, 0, 1)};
-        n60_graph_desc d{};
-        d.structSize = sizeof d;
-        d.abiVersion = N60_GRAPH_ABI_VERSION;
-        d.sampleRate = rate;
-        d.maxBlockFrames = N;
-        d.inputChannels = d.outputChannels = 2;
-        d.stages = st;
-        d.stageCount = 4;
-        n60_graph *gr = nullptr;
-        CHECK(n60_graph_build(&d, &gr) == N60_STATUS_OK, "build delta");
-        float l[N], r[N], ol[N], orr[N];
-        for (uint32_t i = 0; i < N; i++) { l[i] = 0.3f * std::sin(0.9f * i); r[i] = 0.3f * std::cos(1.1f * i); }
-        const float *in[2] = {l, r};
-        float *out[2] = {ol, orr};
-        for (int round = 0; round < 12; round++) {
-            if (round % 4 == 3) CHECK(n60_graph_publish(gr, &d) == N60_STATUS_OK, "publish delta");
-            allocs = 0;
-            frees = 0;
-            armed = true;
-            n60_status s2 = n60_graph_process(gr, in, out, N);
-            for (int k = 0; k < 3; k++) s2 = static_cast<n60_status>(s2 | n60_graph_process(gr, in, out, 1 + 97 * k));
-            armed = false;
-            CHECK(s2 == N60_STATUS_OK, "process delta");
-            CHECK(allocs == 0 && frees == 0, "delta rate %.0f round %d: allocated %ld / freed %ld", rate, round, allocs.load(), frees.load());
-            n60_graph_collect(gr);
-        }
-        n60_graph_retire(gr);
     }
 
     // E6 S12c: LOUDNESS with every part on, live edits that redesign the filters (strength, band edges, windows, enable
@@ -627,7 +593,7 @@ int main() {
             ambT[12 + 3 * k] = -1.0f - 0.2f * static_cast<float>(k % 4);
             ambT[13 + 3 * k] = 4.32f;
         }
-        const float sym[1] = {0.2f}, cf[1] = {0.2f}, ct[2] = {900, 0.3f}, og[1] = {0.9f};
+        const float cf2[1] = {0.35f}, cf[1] = {0.2f}, ct[36] = {8, 2, 0.3f, 6, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0}, og[1] = {0.9f};
         const float hp[11] = {-1, 0.5f, 45, 0.09f, 700, 0, 0, 0, 0, 0, 0};
         const float gate[5] = {-90, 6, 10, 5, 5};
         float gp[28] = {-1, -1, 3, 2, 6, 6, 3, 0.9f, -60, 0.005f, 0, 0};
@@ -639,9 +605,9 @@ int main() {
             stage(N60_STAGE_BASS_MGMT, 1, 0, bm, 9),
             stage(N60_STAGE_ROOM_FIR, 2, 0, taps, 300),
             stage(N60_STAGE_AMBIENT, 3, N60_LANE_ALL, ambT, 62),
-            stage(N60_STAGE_SYMMETRY, 4, 0, sym, 1, 0, 1),
+            stage(N60_STAGE_CROSSFEED, 4, 0, cf2, 1, 0, 1),  // ABI v55: was SYMMETRY (retired)
             stage(N60_STAGE_CROSSFEED, 5, 0, cf, 1, 0, 1),
-            stage(N60_STAGE_CROSSTALK, 6, 0, ct, 2, 0, 1),
+            stage(N60_STAGE_CROSSTALK, 6, 0, ct, 36, 0, 1),
             stage(N60_STAGE_OUTPUT_GAIN, 7, 0, og, 1),
             stage(N60_STAGE_HEADPHONE, 8, 0, hp, 11, 0, 1),
             stage(N60_STAGE_PAUSE_GATE, 9, 0, gate, 5),
@@ -673,7 +639,7 @@ int main() {
         for (int round = 0; round < 16; round++) {
             n60_graph_desc &d = (round % 8 == 7) ? db : da;
             CHECK(n60_graph_publish(g, &d) == N60_STATUS_OK, "publish S5");
-            n60_param_record rec[4] = {{1, 1, -3.0f + round * 0.1f, 0}, {4, 0, -0.5f + 0.05f * round, 0}, {12, 1, -2.0f, 0}, {9, 0, 0, 0}};
+            n60_param_record rec[4] = {{1, 1, -3.0f + round * 0.1f, 0}, {4, 0, 0.02f * round, 0}, {12, 1, -2.0f, 0}, {9, 0, 0, 0}};
             n60_status ps = n60_graph_post_params(g, rec, (round % 8 == 7) ? 0 : 3);
             CHECK(ps == N60_STATUS_OK, "post S5 (%d)", ps);
             for (int c = 0; c < 4; c++) {
@@ -1081,7 +1047,7 @@ int main() {
             ambT[12 + 3 * k] = -1.0f - 0.2f * static_cast<float>(k % 4);
             ambT[13 + 3 * k] = 4.32f;
         }
-        const float sym[1] = {0.2f}, cf[1] = {0.2f}, ct[2] = {900, 0.3f}, og[1] = {0.9f};
+        const float cf2[1] = {0.35f}, cf[1] = {0.2f}, ct[36] = {8, 2, 0.3f, 6, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0}, og[1] = {0.9f};
         const float gate[5] = {-90, 6, 10, 5, 5};
         const float prot[7] = {1, -1, 1, 50, 5, 1, 2};
         float taps[700], room[300];
@@ -1105,9 +1071,9 @@ int main() {
             stage(N60_STAGE_ROOM_FIR, 14, 0, room, 300),
             stage(N60_STAGE_SPEAKER_IR, 15, 0, room, 150),
             stage(N60_STAGE_AMBIENT, 16, 0, ambT, 62),
-            stage(N60_STAGE_SYMMETRY, 17, 0, sym, 1, 0, 1),
+            stage(N60_STAGE_CROSSFEED, 17, 0, cf2, 1, 0, 1),  // ABI v55: was SYMMETRY (retired)
             stage(N60_STAGE_CROSSFEED, 18, 0, cf, 1, 0, 1),
-            stage(N60_STAGE_CROSSTALK, 19, 0, ct, 2, 0, 1),
+            stage(N60_STAGE_CROSSTALK, 19, 0, ct, 36, 0, 1),
             stage(N60_STAGE_OUTPUT_GAIN, 20, N60_LANE_ALL, og, 1),
             stage(N60_STAGE_PAUSE_GATE, 21, 0, gate, 5),
             stage(N60_STAGE_DELAY, 22, N60_LANE_ALL, &delay, 1, 256),
@@ -1447,6 +1413,76 @@ int main() {
         N60LoudnessCaptureDestroy(lc);
         N60HeadTrackedBinauralRuntimeDestroy(bt);
         N60HeadphoneDSPRuntimeDestroy(hr);
+    }
+    // E38 S2 (G5): the band-limited table generators (types 6 and 7) render without allocating, and the moving-mic
+    // averager's push, snapshot and finish (called per block from the monitor's drain) allocate nothing either.
+    for (double rate : rates) {
+        constexpr uint32_t N = 512;
+        const uint32_t period = n60_measure_movavg_period(rate);
+        for (uint32_t type : {N60_GENERATOR_PERIODIC_BAND_PINK, N60_GENERATOR_BAND_WHITE}) {
+            const float high = static_cast<float>(std::fmin(20000.0, 0.45 * rate));
+            const float gp[11] = {static_cast<float>(type), -20, -6, 1000, 20, high, static_cast<float>(period), 1, 1, 1, 60};
+            n60_stage_desc s = stage(N60_STAGE_GENERATOR, 1, N60_LANE_ALL, gp, 11);
+            n60_graph_desc d{};
+            d.structSize = sizeof d;
+            d.abiVersion = N60_GRAPH_ABI_VERSION;
+            d.sampleRate = rate;
+            d.maxBlockFrames = N;
+            d.inputChannels = d.outputChannels = 2;
+            d.stages = &s;
+            d.stageCount = 1;
+            n60_graph *g = nullptr;
+            CHECK(n60_graph_build(&d, &g) == N60_STATUS_OK, "generator type %u build at %.0f", type, rate);
+            if (g == nullptr) continue;
+            float l[N] = {}, r[N] = {}, ol[N], orr[N];
+            const float *in[2] = {l, r};
+            float *out[2] = {ol, orr};
+            n60_graph_process(g, in, out, N);  // first block adopts the snapshot
+            allocs = 0;
+            frees = 0;
+            armed = true;
+            n60_status st = N60_STATUS_OK;
+            for (int k = 0; k < 64; k++) st = static_cast<n60_status>(st | n60_graph_process(g, in, out, k % 3 ? N : 37));
+            armed = false;
+            CHECK(st == N60_STATUS_OK, "generator type %u process at %.0f", type, rate);
+            CHECK(allocs == 0 && frees == 0, "generator type %u rate %.0f: allocated %ld / freed %ld", type, rate,
+                  allocs.load(), frees.load());
+            float peak = 0;
+            for (uint32_t i = 0; i < N; i++) peak = std::fmax(peak, std::fabs(ol[i]));
+            CHECK(peak > 0.0f, "generator type %u plays at %.0f", type, rate);
+            n60_graph_retire(g);
+        }
+
+        n60_measure_movavg_params p;
+        n60_measure_movavg_defaults(rate, &p);
+        n60_measure_movavg *avg = nullptr;
+        CHECK(n60_measure_movavg_create(&p, &avg) == 0, "movavg create at %.0f", rate);
+        if (avg == nullptr) continue;
+        std::vector<float> excitation(period), block(period);
+        CHECK(n60_measure_movavg_excitation(&p, 1, excitation.data(), period) == 0, "movavg excitation at %.0f", rate);
+        std::vector<double> hz(p.grid_points), db(p.grid_points), snr(p.grid_points);
+        n60_measure_movavg_status status{};
+        uint32_t lcg = 1;
+        allocs = 0;
+        frees = 0;
+        armed = true;
+        for (int frame = 0; frame < 2; frame++) {
+            for (uint32_t i = 0; i < period; i++) { lcg = lcg * 1664525u + 1013904223u; block[i] = 1e-4f * ((lcg >> 9) / 8388608.0f - 0.5f); }
+            n60_measure_movavg_push(avg, block.data(), period, N60_MEASURE_MOVAVG_NOISE, 0);
+        }
+        for (int frame = 0; frame < 10; frame++) {
+            for (uint32_t off = 0; off < period; off += N)
+                n60_measure_movavg_push(avg, excitation.data() + off, std::min<uint64_t>(N, period - off), N60_MEASURE_MOVAVG_SIGNAL,
+                                        frame == 4 ? N60_MEASURE_MOVAVG_DROPOUT : 0);
+            n60_measure_movavg_snapshot(avg, hz.data(), db.data(), p.grid_points, &status);
+        }
+        const int32_t finished = n60_measure_movavg_finish(avg, hz.data(), db.data(), snr.data(), p.grid_points, &status);
+        armed = false;
+        CHECK(finished == 0, "movavg finish at %.0f (%d)", rate, finished);
+        CHECK(status.accepted_frames == 9 && status.rejected_dropout == 1, "movavg frames at %.0f: %u accepted, %u dropout",
+              rate, status.accepted_frames, status.rejected_dropout);
+        CHECK(allocs == 0 && frees == 0, "movavg rate %.0f: allocated %ld / freed %ld", rate, allocs.load(), frees.load());
+        n60_measure_movavg_destroy(avg);
     }
     if (failures) {
         std::fprintf(stderr, "%d failure(s)\n", failures);

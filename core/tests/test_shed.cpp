@@ -355,7 +355,7 @@ const std::vector<KindCase> &audioKinds() {
         {"deess", [](Built &b, uint32_t f) { b.add(N60_STAGE_DEESS, 22, deessParams(), 0, 0, 1, 0, f); }, 22},
         {"image", [](Built &b, uint32_t f) { b.add(N60_STAGE_IMAGE, 23, imageParams(), 0, 0, 1, 0, f); }, 23},
         {"crossfeed", [](Built &b, uint32_t f) { b.add(N60_STAGE_CROSSFEED, 24, {0.3f}, 0, 0, 1, 0, f); }, 24},
-        {"crosstalk", [](Built &b, uint32_t f) { b.add(N60_STAGE_CROSSTALK, 25, {200, 0.7f}, 0, 0, 1, 0, f); }, 25},
+        {"crosstalk", [](Built &b, uint32_t f) { b.add(N60_STAGE_CROSSTALK, 25, {8, 2, 0.7f, 6, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0}, 0, 0, 1, 0, f); }, 25},
     };
     return k;
 }
@@ -623,9 +623,9 @@ void refusals() {
     {
         Built d;
         d.begin(rate, 2, 256);
-        d.add(N60_STAGE_SYMMETRY, 40, {1, 1}, 0, 0, 1, 0, N60_STAGE_FLAG_SHED);
+        d.add(N60_STAGE_HEADPHONE, 40, {-1, 0.5f, 45, 0.09f, 700, 0, 0, 0, 0, 0, 0}, 0, 0, 1, 0, N60_STAGE_FLAG_SHED);
         n60_graph *h = nullptr;
-        check(n60_graph_build(d.finish(), &h) == N60_STATUS_BAD_ARGUMENT, "SYMMETRY refuses the build flag", rate);
+        check(n60_graph_build(d.finish(), &h) == N60_STATUS_BAD_ARGUMENT, "HEADPHONE refuses the build flag", rate);
         if (h != nullptr) n60_graph_retire(h);
         Built e;
         e.begin(rate, 2, 256);
@@ -735,7 +735,7 @@ void allocationAt(double rate) {
     b.add(N60_STAGE_MULTIBAND, 21, multibandParams(256), 0, 0, 1);
     b.add(N60_STAGE_METER_OUT, 32, {});
     b.add(N60_STAGE_CROSSFEED, 24, {0.3f}, 0, 0, 1);
-    b.add(N60_STAGE_CROSSTALK, 25, {200, 0.7f}, 0, 0, 1);
+    b.add(N60_STAGE_CROSSTALK, 25, {8, 2, 0.7f, 6, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0}, 0, 0, 1);
     b.add(N60_STAGE_FINAL_METER, 18, {});
     Rig g;
     check(g.build(b.finish()), "build", rate);
@@ -775,14 +775,29 @@ void allocationAt(double rate) {
 // ---- 6. reference lab ---------------------------------------------------------------------------------------------------
 
 // The step 1-3 stages: the denoiser on every lane (FFT 2048) and a multiband pair with a 2048-frame look-ahead on every lane pair,
-// so every lane is delayed by the same 4096 frames; image, de-ess, crossfeed and crosstalk on the first pair (0 latency); the
-// analyser taps and METER_OUT.
+// so every lane is delayed by the same 4096 frames; image, de-ess and crossfeed on the first pair (0 latency); the analyser
+// taps and METER_OUT. The crosstalk canceller (512 frames) is on every pair in both chains.
 // Builds the chain with (shed = true) or without the step 1-3 stages, in rank order.
 // A unit first tap and a decaying tail, so the chain keeps program level and 2^-24 is a tight bound.
 std::vector<float> unitLed(uint32_t taps, uint64_t seed) {
     std::vector<float> h = decaying(taps, seed, 0.1f);
     h[0] = 1.0f;
     return h;
+}
+
+// A 512-tap canceller with m = 256: direct paths a delayed unit, cross paths -0.3 one frame later.
+std::vector<float> labCrosstalk(float strength) {
+    constexpr uint32_t T = 512, m = 256;
+    std::vector<float> p(4 + 4 * T, 0.0f);
+    p[0] = T;
+    p[1] = m;
+    p[2] = strength;
+    p[3] = 6.0f;
+    p[4 + m] = 1.0f;
+    p[4 + T + m + 1] = -0.3f;
+    p[4 + 2 * T + m + 1] = -0.3f;
+    p[4 + 3 * T + m] = 1.0f;
+    return p;
 }
 
 void labChain(Built &b, double rate, uint32_t block, uint32_t mains, uint32_t subs, uint32_t roomTaps, bool withShed) {
@@ -820,7 +835,11 @@ void labChain(Built &b, double rate, uint32_t block, uint32_t mains, uint32_t su
     b.add(N60_STAGE_CORE_DYNAMICS, 14, {-30, 4, 6, 5, 80, 2, 0, 1, 100, 1});
     if (withShed) {
         b.add(N60_STAGE_CROSSFEED, 24, {0.3f}, 0, 0, 1, 0, F);
-        b.add(N60_STAGE_CROSSTALK, 25, {200, 0.7f}, 0, 0, 1, 0, F);
+    }
+    // E35 S2: the canceller has a latency (256 + m = 512 here), so both chains have it on every lane pair at the same place: shed
+    // in the one under test, at strength 0 (a bit-exact delay of the same 512 frames) in the reference.
+    for (uint32_t p = 0; p + 1 < lanes; p += 2) {
+        b.add(N60_STAGE_CROSSTALK, 70 + p, labCrosstalk(withShed ? 0.7f : 0.0f), 0, p, p + 1, 0, withShed ? F : 0u);
     }
     b.add(N60_STAGE_OUTPUT_GAIN, 15, {0.9f});
     b.add(N60_STAGE_PROTECTION, 16, {1, -1, 1, 50, 5, 1, 2});

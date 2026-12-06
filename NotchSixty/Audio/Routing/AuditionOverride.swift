@@ -30,6 +30,13 @@ struct AuditionOverride: Equatable, Sendable {
     var gain: Float = 1
     /// Frames added to every source lane (mains and subwoofers) before bass management, so both sides arrive together.
     var latencyPadFrames: UInt32 = 0
+    /// E38 S2: the user's program EQ is bypassed for the graph build (a moving-mic take measures the speaker without it).
+    /// Only the measurement take sets it, so it also marks the slot as the take's.
+    var bypassUserEQ = false
+
+    /// E38 S2 (design note 7, Q4): a moving-mic take on an active-crossover layout. No room correction and no user EQ;
+    /// crossover, driver EQ, delays, bass management and protection stay as stored.
+    static let measurementTake = AuditionOverride(roomCorrection: .off, bypassUserEQ: true)
 
     /// The ABX sheet's override: a lane design, level trim and latency match.
     static func lanes(_ install: RoomCorrectionLaneInstall, gain: Float, latencyPadFrames: UInt32) -> AuditionOverride {

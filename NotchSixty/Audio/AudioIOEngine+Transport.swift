@@ -94,11 +94,6 @@ extension AudioIOEngine {
         guard let shape = UnifiedGraphLayoutShape(roles: routePlan.programLayout.roles) else {
             throw LiveNChannelTransportError.unifiedGraphRejected(.laneCountMismatch)
         }
-        // E6 S12h part 3 (G51 decision): a delta cannot be compared across a routing (each output has its own
-        // crossover, delay and protection), so a routed session refuses it and the picker offers it only unrouted.
-        if inputs.playback.auditionMode == .delta {
-            throw LiveNChannelTransportError.routingRefused("the delta audition is not available with speaker routing; switch to Processed or Reference.")
-        }
         let program = try makeUnifiedProgramDSP(
             sampleRate: sampleRate, shape: shape, virtualSpeakers: false,
             subwooferCount: Int(routePlan.subwooferCount), inputs: inputs)
@@ -535,7 +530,9 @@ extension AudioIOEngine {
             .makeRealtimeSnapshot(sampleRate: output.nominalSampleRate)
         var foldSource: AudioOutputDevice?
         var foldPlan: ProgramFoldDownPlan?
+        var surroundDesign: VirtualSpeakerSurroundDesign?
         transport.setFoldMatrixInUse(nil)
+        transport.setProgramSurroundStatus(.fold)
         switch programFoldBuildDecision(for: output) {
         case .standard: break
         case .tapSource(let device):
@@ -546,6 +543,7 @@ extension AudioIOEngine {
             }
             foldSource = device
             foldPlan = programFoldPlan
+            surroundDesign = programSurroundDesign(for: programFoldPlan, sampleRate: output.nominalSampleRate)
             transport.setFoldMatrixInUse(programFoldPlan?.matrix)
         case .waitForSource(let uid): throw CoreAudioTransportError.programFoldFailed(.sourceUnavailable(uid: uid))
         case .refuse(let reason): throw CoreAudioTransportError.programFoldFailed(reason)
@@ -559,8 +557,10 @@ extension AudioIOEngine {
             speakerDriverProcessingSnapshot: speakerDriverProcessingSnapshot,
             audioUnitRack: stagedAudioUnitRack,
             programSource: foldSource,
-            programFoldPlan: foldPlan
+            programFoldPlan: foldPlan,
+            surroundDesign: surroundDesign
         )
+        recordProgramSurround(session)
         // E6 S12h part 2b: a plain stereo speaker session renders the Quiet Zone on the unified graph (the ANC lane feed
         // as its EXTERNAL stage). Decided here, before the first graph is built, and never changed for the session.
         // Authorisation is unchanged: only a snapshot carrying `activeQuietZone.enabled` (an armed target) arms the feed.
@@ -569,6 +569,7 @@ extension AudioIOEngine {
             && outputDeviceProfileConfiguration?.enabled != true
             && multiOutputRoutingConfiguration?.enabled != true
         session.setInitialStereoAlignment(stereoAlignment)
+        session.setInitialCrosstalk(speaker3DStereoParameters(sampleRate: session.outputFormat.sampleRate))
         session.setDynamicsExtras(DynamicsGraphExtras.make(
             dynamicsConfiguration, sampleRate: session.outputFormat.sampleRate, flagOn: FeatureFlags().isEnabled(.dynamicsExtras)))
         session.setInitialAnalyserTaps(installed: analyserTapsInstalled)

@@ -132,7 +132,6 @@ final class UnifiedGraphKernelCorpusTests: XCTestCase {
         s.mixedPhaseEnabled = true
         s.mixedPhaseCorrectionSectionCount = 1
         if !dynamicEQ { s.eqMidSideMode = true }
-        XCTAssertTrue(N60DSPGraphSnapshotSetSymmetryBalance(&s, -0.15, true))
         XCTAssertTrue(N60DSPGraphSnapshotSetSpeakerCrossfeed(&s, 0.2, true))
         XCTAssertTrue(N60DSPGraphSnapshotSetInterChannelDelay(&s, 24.0 * 1000.0 / rate))
         XCTAssertTrue(N60CrossoverSnapshotMake(
@@ -177,7 +176,6 @@ final class UnifiedGraphKernelCorpusTests: XCTestCase {
             XCTAssertTrue(N60DSPGraphSnapshotSetEQBandForChannels(
                 &s, 1, UInt8(N60_EQ_CHANNEL_STEREO), N60BiquadFilterTypeHighShelf, 6_000, 2, 0.7, true))
             s.eqMidSideMode = true
-            XCTAssertTrue(N60DSPGraphSnapshotSetSymmetryBalance(&s, -0.2, true))
             XCTAssertTrue(N60DSPGraphSnapshotSetSpeakerCrossfeed(&s, 0.2, true))
             XCTAssertTrue(N60DSPGraphSnapshotSetInterChannelDelay(&s, 24.0 * 1000.0 / rate))
             XCTAssertTrue(N60CrossoverSnapshotMake(

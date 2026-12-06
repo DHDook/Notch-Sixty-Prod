@@ -14,6 +14,8 @@ final class TransportSessionState {
     private(set) var headTrackingRuntimeStatus = HeadTrackingRuntimeStatus.disabled
     /// The matrix of the session that is running or being built; the protection merge keys on it.
     private(set) var foldMatrixInUse: FoldDownMatrix?
+    /// E35 S3 part 5 (G6): whether the running fold is the virtual-speaker render, or why it is not.
+    private(set) var programSurroundStatus = ProgramSurroundStatus.fold
     private(set) var lifetimeArchivedCounters = AudioTransportCounters()
     private(set) var processingSessionArchivedCounters = AudioTransportCounters()
     private(set) var speakerRoutingConfiguration: SpeakerRoutingConfiguration?
@@ -40,6 +42,7 @@ final class TransportSessionState {
     func setHeadTrackingController(_ value: SpatialHeadTrackingController?) { headTrackingController = value }
     func setHeadTrackingRuntimeStatus(_ value: HeadTrackingRuntimeStatus) { headTrackingRuntimeStatus = value }
     func setFoldMatrixInUse(_ value: FoldDownMatrix?) { foldMatrixInUse = value }
+    func setProgramSurroundStatus(_ value: ProgramSurroundStatus) { programSurroundStatus = value }
     func setSpeakerRoutingConfiguration(_ value: SpeakerRoutingConfiguration?) { speakerRoutingConfiguration = value }
     func setCommissioning(_ value: SpeakerCommissioningState) { commissioning = value }
     func setCommissioningConfirmations(_ value: SpeakerCommissioningConfirmations) { commissioningConfirmations = value }
@@ -65,6 +68,7 @@ extension AudioIOEngine {
     var headTrackingController: SpatialHeadTrackingController? { transport.headTrackingController }
     var headTrackingRuntimeStatus: HeadTrackingRuntimeStatus { transport.headTrackingRuntimeStatus }
     var foldMatrixInUse: FoldDownMatrix? { transport.foldMatrixInUse }
+    var programSurroundStatus: ProgramSurroundStatus { transport.programSurroundStatus }
     var lifetimeArchivedCounters: AudioTransportCounters { transport.lifetimeArchivedCounters }
     var processingSessionArchivedCounters: AudioTransportCounters { transport.processingSessionArchivedCounters }
     var speakerRoutingConfiguration: SpeakerRoutingConfiguration? { transport.speakerRoutingConfiguration }

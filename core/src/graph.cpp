@@ -12,7 +12,8 @@
 //    graphs run for the duration, so the block cost is the sum of both; an optional CPU budget refuses a
 //    rebuild whose measured warm-up cost is too high. The timing call (steady_clock) is the only
 //    system interaction on the callback and only happens while a budget is set and a rebuild is warming.
-//  - latency: reported by n60_graph_latency_frames (sum of DELAY stages per lane).
+//  - latency: reported by n60_graph_latency_frames (per lane, the sum of each stage's frames from one rule, stageAddedLatency;
+//    n60_graph_describe_latency reports the same per stage, ABI v57).
 //  - sample rate: fixed at build, any rate in [8 kHz, 768 kHz]; no resampling.
 //  - channels: 1..N60_GRAPH_MAX_CHANNELS in and out, fixed at build.
 //  - reset: a topology change is a new snapshot with fresh state, warmed up before it is heard; there is
@@ -278,7 +279,6 @@ uint64_t carrySmallState(n60::SnapHeader *from, n60::SnapHeader *to) {
     bytes += n60::multibandCarry(from, to);
     bytes += n60::expanderCarry(from, to);             // ABI v41: the expander lookahead rings
     bytes += n60::carryInputOvers(from, to);           // ABI v44: input-over totals
-    bytes += n60::deltaCarry(from, to);                // ABI v30: the delta capture ring
     bytes += n60::shedCarry(from, to);                 // ABI v54: shed rings (last: it may reset a stage the others carried)
     return bytes;
 }
@@ -1151,6 +1151,23 @@ n60_status n60_graph_get_rebuild_status(const n60_graph *g, n60_rebuild_status *
 
 uint32_t n60_graph_latency_frames(const n60_graph *g) {
     return g == nullptr ? 0u : g->latency.load(std::memory_order_relaxed);
+}
+
+// ABI v57 (E31 S1). Off-thread: builds the snapshot as n60_graph_prepare does, walks it with the per-stage latency rule
+// n60_graph_latency_frames uses (snapshot.cpp, stageAddedLatency) and frees it. Never called from the audio callback.
+n60_status n60_graph_describe_latency(const n60_graph_desc *desc, n60_stage_latency *stages, uint32_t stageCapacity,
+                                      uint32_t *pathFrames, n60_latency_report *report) {
+    if (desc == nullptr || report == nullptr || report->structSize < sizeof(n60_latency_report)) return N60_STATUS_BAD_ARGUMENT;
+    if (desc->abiVersion != N60_GRAPH_ABI_VERSION || desc->structSize != sizeof(n60_graph_desc)) return N60_STATUS_ABI_MISMATCH;
+    if ((stages != nullptr || pathFrames != nullptr) && stageCapacity < desc->stageCount) return N60_STATUS_BAD_ARGUMENT;
+    n60::SnapHeader *snap = nullptr;
+    const n60_status st = n60::buildSnapshot(*desc, 0, &snap);
+    if (st != N60_STATUS_OK) return st;
+    uint32_t kinds[N60_GRAPH_MAX_STAGES];
+    for (uint32_t i = 0; i < desc->stageCount && i < N60_GRAPH_MAX_STAGES; ++i) kinds[i] = desc->stages[i].kind;
+    n60::describeSnapshotLatency(snap, kinds, stages, pathFrames, report);
+    n60::freeSnapshot(snap);
+    return N60_STATUS_OK;
 }
 
 }  // extern "C"

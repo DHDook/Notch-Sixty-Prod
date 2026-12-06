@@ -9,7 +9,7 @@
 //    block of input per lane (maxBlockFrames floats each) for the stage in transition.
 //  - synchronisation: the state machine is the realtime thread's (driven by mailbox records and the build flag); the control
 //    thread reads only the `mirror` atomic (n60_graph_read_shed).
-//  - latency: unchanged. A shed stage delays by its own latency (DENOISER: FFT size; MULTIBAND: look-ahead; others 0).
+//  - latency: unchanged. A shed stage delays by its own latency (DENOISER: FFT size; MULTIBAND: look-ahead; CROSSTALK: 256 + its modelling delay; others 0).
 //  - sample rate: any. The fade is 10 ms of frames (at least 1).
 //  - channels: the stage's own lanes (a pair for IMAGE, DEESS, MULTIBAND, CROSSFEED and CROSSTALK; the lane set for DENOISER).
 //  - reset: a restore copies the stage's state at build back over its state (held state, the denoiser profile, is kept).

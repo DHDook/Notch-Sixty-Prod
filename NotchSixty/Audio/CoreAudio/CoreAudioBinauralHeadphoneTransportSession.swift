@@ -64,6 +64,15 @@ final class CoreAudioBinauralHeadphoneTransportSession {
         return N60BinauralHeadphoneBridgeGetSnapshot(bridge).outputGateOpen
     }
 
+    /// E31 S3 (G12): the capture side of this session, for the lip-sync total. Main actor only: the properties it reads
+    /// are written by build, start and stop, which the engine runs on the main actor.
+    var captureBuffering: TransportCaptureBuffering {
+        TransportCaptureBuffering(
+            aggregateDeviceID: driverAttachment == nil ? aggregateDeviceID : nil, ringPrimeFrames: driverAttachment?.primeFrames,
+            bridgeTargetFrames: startupGateTargetFrames,
+            inputRate: driverAttachment == nil ? tapFormat.sampleRate : outputFormat.sampleRate)
+    }
+
     var algorithmicLatencyFrames: UInt64 {
         guard let bridge else { return 0 }
         return N60BinauralHeadphoneBridgeGetSnapshot(bridge).algorithmicLatencyFrames

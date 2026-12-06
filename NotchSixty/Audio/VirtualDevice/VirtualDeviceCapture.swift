@@ -144,6 +144,10 @@ final class VirtualDeviceCaptureSource: CaptureSource {
 
     var captureDeviceID: AudioDeviceID { AudioDeviceID(kAudioObjectUnknown) }
 
+    /// The fill the ring reader primes to and the steering holds: two of the largest callbacks or 1024 frames, whichever is
+    /// more (E31 S3: part of the delay the app adds on the driver path).
+    static func primeFrames(maxCallbackFrames: UInt32) -> UInt32 { Swift.max(UInt32(1024), maxCallbackFrames.multipliedReportingOverflow(by: 2).overflow ? .max : maxCallbackFrames * 2) }
+
     init(mapper: any VirtualRingMapper = SystemVirtualRingMapper(), access: any DriverPluginAccess) {
         self.mapper = mapper
         self.control = DriverControlWriter(access: access)
@@ -182,7 +186,7 @@ final class VirtualDeviceCaptureSource: CaptureSource {
         case .success(let value): mapped = value
         case .failure(.unavailable(let code)): throw OpenError.ringUnavailable(code)
         }
-        let prime = Swift.max(UInt32(1024), configuration.maxCallbackFrames * 2)
+        let prime = Self.primeFrames(maxCallbackFrames: configuration.maxCallbackFrames)
         guard let created = N60VirtualRingPumpCreateWithProcs(
             clientData, captureProc, outputProc, UInt32(pumpChannels ?? configuration.layout.channelCount), mapped.base, mapped.bytes, prime,
             configuration.maxCallbackFrames) else {

@@ -9,6 +9,7 @@
 
 #include "stages_dsp.hpp"
 #include "stages_multiband.hpp"
+#include "xtc/stage.hpp"
 
 namespace n60 {
 namespace {
@@ -39,12 +40,14 @@ uint32_t shedLanes(const n60_stage_desc &s, uint32_t outCh) {
 uint32_t ringFromDesc(const n60_stage_desc &s) {
     if (s.kind == N60_STAGE_DENOISER && s.paramCount > 1) return 1024u << static_cast<uint32_t>(s.params[1]);
     if (s.kind == N60_STAGE_MULTIBAND && s.paramCount >= kMbLookaheadBlock) return static_cast<uint32_t>(s.params[kMbLookahead]);
+    if (s.kind == N60_STAGE_CROSSTALK && s.paramCount >= xtc::kFixedParams) return xtc::latency(s.params);  // E35 S2
     return 0;
 }
 
 uint32_t stageLatency(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING {
     if (r.kind == N60_STAGE_DENOISER) return dspLatency(h, r);
     if (r.kind == N60_STAGE_MULTIBAND) return multibandLatency(h, r);
+    if (r.kind == N60_STAGE_CROSSTALK) return xtc::latency(paramsOf(h, r));
     return 0;
 }
 

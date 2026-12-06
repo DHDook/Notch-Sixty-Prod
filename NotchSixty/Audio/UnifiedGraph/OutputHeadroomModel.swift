@@ -24,7 +24,7 @@ enum HeadroomStageKind: Equatable, Sendable {
         var t: [UInt32: HeadroomStageKind] = [:]
         func set(_ kinds: [n60_stage_kind], _ value: HeadroomStageKind) { kinds.forEach { t[$0.rawValue] = value } }
         set([N60_STAGE_SANITISE, N60_STAGE_METER_IN, N60_STAGE_METER_OUT, N60_STAGE_FINAL_SANITISE, N60_STAGE_FINAL_METER,
-             N60_STAGE_ANALYSER_TAP_EQ, N60_STAGE_ANALYSER_TAP_DYN, N60_STAGE_DELTA_CAPTURE, N60_STAGE_ANC_CAPTURE,
+             N60_STAGE_ANALYSER_TAP_EQ, N60_STAGE_ANALYSER_TAP_DYN, N60_STAGE_ANC_CAPTURE,
              N60_STAGE_DENOISER, N60_STAGE_EXPANDER, N60_STAGE_DEESS, N60_STAGE_CLEANUP, N60_STAGE_PAUSE_GATE,
              N60_STAGE_MUTE, N60_STAGE_THERMAL_LIMIT, N60_STAGE_PROTECTION, N60_STAGE_ANC_GUARD, N60_STAGE_GENERATOR, N60_STAGE_PROBE_FEED, N60_STAGE_DITHER, N60_STAGE_FRAC_DELAY,
              N60_STAGE_CROSSFEED, N60_STAGE_MS_ENCODE, N60_STAGE_MS_DECODE], .passive)
@@ -32,9 +32,9 @@ enum HeadroomStageKind: Equatable, Sendable {
              N60_STAGE_SPEAKER_IR, N60_STAGE_DRIVER_FIR, N60_STAGE_COMPRESSOR, N60_STAGE_CORE_DYNAMICS, N60_STAGE_DELAY,
              N60_STAGE_LANE_DELAY, N60_STAGE_AMBIENT, N60_STAGE_BASS_MGMT, N60_STAGE_ROUTE, N60_STAGE_XOVER,
              N60_STAGE_ROOM_FIR_TWO_BAND, N60_STAGE_DRIVER_FIR_TWO_BAND, N60_STAGE_BINAURAL], .modelled)
-        set([N60_STAGE_SYMMETRY, N60_STAGE_CROSSTALK, N60_STAGE_HEADPHONE, N60_STAGE_IMAGE, N60_STAGE_LOUDNESS,
+        set([N60_STAGE_CROSSTALK, N60_STAGE_HEADPHONE, N60_STAGE_IMAGE, N60_STAGE_LOUDNESS,
              N60_STAGE_MULTIBAND, N60_STAGE_STEREO_CROSSOVER, N60_STAGE_ANC_INJECT, N60_STAGE_MIMO, N60_STAGE_MIMO_ROUTED], .bounded)
-        set([N60_STAGE_EXTERNAL, N60_STAGE_DELTA_SUBTRACT], .unmodelled)
+        set([N60_STAGE_EXTERNAL], .unmodelled)
         return t
     }()
 
@@ -42,7 +42,6 @@ enum HeadroomStageKind: Equatable, Sendable {
     static func name(_ kind: UInt32) -> String {
         switch kind {
         case N60_STAGE_EXTERNAL.rawValue: return "Audio Unit rack"
-        case N60_STAGE_DELTA_SUBTRACT.rawValue: return "delta audition"
         default: return "stage \(kind)"
         }
     }
@@ -141,7 +140,7 @@ struct HeadroomModel {
     }
 
     private static let pairKinds: Set<UInt32> = [
-        N60_STAGE_SYMMETRY, N60_STAGE_CROSSFEED, N60_STAGE_CROSSTALK, N60_STAGE_HEADPHONE, N60_STAGE_IMAGE,
+        N60_STAGE_CROSSFEED, N60_STAGE_CROSSTALK, N60_STAGE_HEADPHONE, N60_STAGE_IMAGE,
         N60_STAGE_LOUDNESS, N60_STAGE_MULTIBAND, N60_STAGE_STEREO_CROSSOVER, N60_STAGE_MS_ENCODE, N60_STAGE_MS_DECODE,
         N60_STAGE_CLEANUP, N60_STAGE_DEESS,
     ].reduce(into: Set<UInt32>()) { $0.insert($1.rawValue) }
@@ -354,10 +353,11 @@ struct HeadroomModel {
             for index in indices where !lanes[index].silent { lanes[index].append(Self.gainStage(linear)) }
         }
         switch kind {
-        case N60_STAGE_SYMMETRY.rawValue:
-            add(2.0.squareRoot(), to: selected) // gains are sqrt(2) cos / sin of the position: at most +3.01 dB
         case N60_STAGE_CROSSTALK.rawValue:
-            if p.count > 1 { add(1 + Double(max(0, p[1])), to: selected) }
+            // E35 S2 (graph ABI v58): [3] is the designer's headroom_db at strength 1, the larger of the a-priori bound and
+            // the realised row gain max_i (|C_i0| + |C_i1|), so a full-scale signal on both inputs at once is covered. A mix
+            // (1 - s) I + s C never exceeds max(1, that gain), so the strength-1 figure bounds every strength.
+            if p.count > 3 { add(pow(10, Double(max(0, p[3])) / 20), to: selected) }
         case N60_STAGE_IMAGE.rawValue:
             // A widener scales the side signal by up to the widest band width, so a fully out-of-phase input gains that much.
             if p.count >= 8, p[1] == 1 { add(max(1, Double(max(p[5], p[6], p[7]))), to: selected) }

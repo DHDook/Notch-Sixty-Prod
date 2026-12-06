@@ -34,8 +34,10 @@ final class MeasurementGeneratorController: ObservableObject {
         play(settings)
     }
 
-    func play(_ settings: SignalGeneratorSettings, selection: SignalGeneratorLaneSelection = .allProgram(includeLFE: false)) {
-        guard !isPlaying else { return update(settings) }
+    func play(_ requested: SignalGeneratorSettings, selection: SignalGeneratorLaneSelection = .allProgram(includeLFE: false)) {
+        guard !isPlaying else { return update(requested, selection: selection) }
+        // E38 S1 (G1, Q8): White, Pink and Periodic pink play band-limited to 20 kHz (capped at 0.45 fs).
+        let settings = requested.cardPlayback
         do {
             guard settings.stageParams(active: true, sampleRate: engine.selectedOutputDevice?.nominalSampleRate ?? 48_000) != nil else {
                 throw MeasurementLevelSessionError.invalidSettings
@@ -78,8 +80,9 @@ final class MeasurementGeneratorController: ObservableObject {
     }
 
     /// Live level or signal change while playing.
-    func update(_ settings: SignalGeneratorSettings, selection: SignalGeneratorLaneSelection = .allProgram(includeLFE: false)) {
+    func update(_ requested: SignalGeneratorSettings, selection: SignalGeneratorLaneSelection = .allProgram(includeLFE: false)) {
         guard isPlaying else { return }
+        let settings = requested.cardPlayback
         do {
             if usesLiveGraph { try engine.setLiveGenerator(settings, selection: selection) }
             else { try session.update(settings, selection: selection) }

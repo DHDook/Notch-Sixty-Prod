@@ -6,6 +6,7 @@
 // -arg(sum w e^{j phi}) * g(R). Offline only; double precision; fixed summation order.
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <complex>
 
 #include "common.hpp"
@@ -283,9 +284,22 @@ int32_t n60_correct_design_channel(const n60_correct_problem *problem, uint32_t 
         }
     }
 
+    // ABI v9 (Q2 hybrid): an outside magnitude replaces the seats' power average, smoothed the same way.
+    const double *measuredOverride = params->struct_size >= offsetof(n60_correct_design_params, measured_db_override) + sizeof(const double *)
+                                 ? params->measured_db_override
+                                 : nullptr;
+    std::vector<double> overridePower;
+    if (measuredOverride != nullptr) {
+        overridePower.resize(kGrid);
+        for (uint32_t g = 0; g < kGrid; ++g) {
+            if (!std::isfinite(measuredOverride[g])) return N60_CORRECT_ERR_ARGUMENT;
+            overridePower[g] = std::pow(10.0, measuredOverride[g] / 10.0);
+        }
+        smoothPower(overridePower, halfWidth);
+    }
     std::vector<double> measured(kGrid), spread(kGrid), raw(kGrid);
     for (uint32_t g = 0; g < kGrid; ++g) {
-        measured[g] = 10.0 * std::log10(std::max(powerSum[g] / weightSum, 1e-24));
+        measured[g] = 10.0 * std::log10(std::max(measuredOverride != nullptr ? overridePower[g] : powerSum[g] / weightSum, 1e-24));
         spread[g] = seatHigh[g] - seatLow[g];
         const double f = gridFrequency(g);
         const double target = params->target_points > 0

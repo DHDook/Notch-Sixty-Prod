@@ -45,6 +45,7 @@ extension AudioIOEngine {
     /// when the graph cannot take it. Clearing never fails to clear.
     func setAuditionOverride(_ override: AuditionOverride?) throws {
         if override == nil, auditionOverride == nil { return }
+        if measurementTakeActive { throw AuditionOverrideError.unavailable(Self.measurementTakeHoldsSlot) }  // E38 S2
         if override == nil {
             auditionOverride = nil
             if nChannelTransportSession != nil { try republishLiveGraph(currentLiveGraphInputs) }
@@ -85,11 +86,9 @@ extension AudioIOEngine {
     func makeLiveGraphConfiguration(
         session: CoreAudioNChannelTransportSession, inputs: LiveGraphInputs, routing: SpeakerRoutingConfiguration?
     ) throws -> UnifiedGraphConfiguration {
+        var inputs = inputs
+        if auditionOverride?.bypassUserEQ == true { inputs.stereoEQ.bypassed = true }  // E38 S2: the take's EQ bypass
         let rate = session.outputFormat.sampleRate
-        // The delta refusal comes before the program build so a refused edit costs nothing (G51).
-        if session.routePlan.isRouted, inputs.playback.auditionMode == .delta {
-            throw LiveNChannelTransportError.routingRefused("the delta audition is not available with speaker routing; switch to Processed or Reference.")
-        }
         guard let shape = UnifiedGraphLayoutShape(roles: session.routePlan.programLayout.roles) else {
             throw LiveNChannelTransportError.unifiedGraphRejected(.laneCountMismatch)
         }
@@ -158,6 +157,7 @@ extension AudioIOEngine {
     func applyAuditionSide(
         content: ContentABAuditionState, attenuationDB: Double, override: AuditionOverride?
     ) throws {
+        if measurementTakeActive { throw AuditionOverrideError.unavailable(Self.measurementTakeHoldsSlot) }  // E38 S2
         if let override {
             guard override.isWellFormed else { throw AuditionOverrideError.malformed }
             if override.latencyPadFrames > N60_GRAPH_MAX_DELAY_FRAMES { throw AuditionOverrideError.padTooLong }

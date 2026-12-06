@@ -7,6 +7,10 @@ struct ProductionSpeakersView: View {
     var engine: AudioIOEngine
     @ObservedObject var profiles: ProductProfileController
     @State private var actionError: String?
+    /// E31 S4 part 2: undo and redo of the arrangement, routing matrix (level, delay, polarity, crossovers) and bass
+    /// crossover, behind `e31.signal-path`. The page observes the live value; the cards are unchanged.
+    @State private var history = EditHistory<SpeakersPageEditState>()
+    @Environment(\.undoManager) private var undoManager
 
     private var routing: MultiOutputRoutingConfiguration {
         profiles.selectedSystemOutputRouting
@@ -18,6 +22,7 @@ struct ProductionSpeakersView: View {
 
     /// E12 S16: the flag decides the layout (Swift only; the engine never reads it).
     private var systemPages: Bool { FeatureFlags().isEnabled(.systemPages) }
+    /// E35 S3: "3D sound from two speakers" (crosstalk cancellation).
 
     private var page: SpeakersPageModel {
         SpeakersPageModel.make(
@@ -37,9 +42,30 @@ struct ProductionSpeakersView: View {
         catch { actionError = error.localizedDescription }
     }
 
-    @ViewBuilder
     var body: some View {
-        if systemPages { ownedBody } else { legacyBody }
+        Group {
+            if systemPages { ownedBody } else { legacyBody }
+        }
+        .onAppear { configureHistory() }
+        .onChange(of: undoManager.map(ObjectIdentifier.init)) { _, _ in configureHistory() }
+        .onChange(of: undoState) { _, _ in
+            if undoEnabled { history.observeEdit(describe: SpeakersPageEditState.describe) }
+        }
+        .onDisappear { history.clear() }
+    }
+
+    private var undoEnabled: Bool { FeatureFlags.isEnabledProcessWide(.signalPath) }
+
+    private var undoState: SpeakersPageEditState {
+        SpeakersPageEditState.current(engine: engine, profiles: profiles)
+    }
+
+    private func configureHistory() {
+        guard undoEnabled else { return }
+        history.configure(
+            undoManager: undoManager,
+            live: { undoState },
+            apply: { target in try SpeakersPageEditState.apply(target, engine: engine, profiles: profiles) })
     }
 
     /// E12 S16 (G16, G17): one owner of bass and routing, the arrangement editor, and only the owner's cards.
@@ -80,6 +106,7 @@ struct ProductionSpeakersView: View {
                     verificationCard
                 }
                 ProductionProgramSourceCard(engine: engine, profiles: profiles)
+                SpeakerCrossfeedCard(engine: engine)
                 errorLabel
             }
         }
@@ -115,6 +142,7 @@ struct ProductionSpeakersView: View {
                 ProductionProfileSubwooferCard(engine: engine, profiles: profiles)
                 ProductionProgramSourceCard(engine: engine, profiles: profiles)
                 playbackSystemCard
+                SpeakerCrossfeedCard(engine: engine)
                 SystemCapabilityNoteCard(
                     title: "Saved with this profile", features: SystemCapabilityText.profileFeatures,
                     profiles: profiles, deviceChannelCount: Int(engine.selectedOutputDevice?.outputChannelCount ?? 0),

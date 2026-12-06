@@ -64,6 +64,8 @@ struct NotchSixtyBackupBundle: Codable, Sendable {
     /// E12 S28: finished Blind Listening tests. Optional so older backups still decode; the manifest lists the domain
     /// only when the list is present and not empty.
     var blindListeningHistory: [BlindTestRecord]? = nil
+    /// E31 S6: named configuration snapshots. Optional, so older backups decode.
+    var configurationSnapshots: [ConfigurationSnapshot]? = nil
     var manifest: NotchSixtyBackupManifest
 }
 
@@ -121,6 +123,7 @@ final class NotchSixtyBackupService {
     private let labStore: SpeakerMeasurementLabSessionStore
     private let binauralStore: BinauralProfileAssetStore
     private let blindHistory: BlindTestHistoryStore?
+    private let snapshotStore: ConfigurationSnapshotStore?
 
     private enum RollbackValue<T> {
         case absent
@@ -134,9 +137,11 @@ final class NotchSixtyBackupService {
             SpeakerMeasurementLabSessionStore(),
         binauralStore: BinauralProfileAssetStore =
             BinauralProfileAssetStore(),
-        blindHistory: BlindTestHistoryStore? = nil
+        blindHistory: BlindTestHistoryStore? = nil,
+        snapshotStore: ConfigurationSnapshotStore? = nil
     ) {
         self.blindHistory = blindHistory
+        self.snapshotStore = snapshotStore
         self.profiles = profiles
         self.roomStore = roomStore
         self.labStore = labStore
@@ -171,13 +176,15 @@ final class NotchSixtyBackupService {
         for asset in assets { try asset.validate() }
 
         let history = blindHistory.map(\.records).flatMap { $0.isEmpty ? nil : $0 }
+        let snapshots = snapshotStore.map(\.snapshots).flatMap { $0.isEmpty ? nil : $0 }
         let manifest = try makeManifest(
             profiles: profileSnapshot,
             projects: projects,
             sessions: sessions,
             assets: assets,
             preferences: preferences,
-            blindHistory: history
+            blindHistory: history,
+            snapshots: snapshots
         )
 
         let bundle = NotchSixtyBackupBundle(
@@ -190,6 +197,7 @@ final class NotchSixtyBackupService {
             binauralAssets: assets,
             preferences: preferences,
             blindListeningHistory: history,
+            configurationSnapshots: snapshots,
             manifest: manifest
         )
         return try Self.encoder().encode(bundle)
@@ -265,6 +273,7 @@ final class NotchSixtyBackupService {
             let profileReport =
                 try profiles.restoreBackupSnapshot(bundle.profiles)
             if let records = bundle.blindListeningHistory { blindHistory?.merge(records) }
+            if let snapshots = bundle.configurationSnapshots { snapshotStore?.merge(snapshots) }
 
             return (
                 NotchSixtyBackupRestoreReport(
@@ -376,7 +385,8 @@ final class NotchSixtyBackupService {
             sessions: bundle.measurementLabSessions,
             assets: bundle.binauralAssets,
             preferences: bundle.preferences,
-            blindHistory: bundle.blindListeningHistory.flatMap { $0.isEmpty ? nil : $0 }
+            blindHistory: bundle.blindListeningHistory.flatMap { $0.isEmpty ? nil : $0 },
+            snapshots: bundle.configurationSnapshots.flatMap { $0.isEmpty ? nil : $0 }
         )
         guard expected == bundle.manifest else {
             let actualByDomain = Dictionary(
@@ -396,7 +406,8 @@ final class NotchSixtyBackupService {
         sessions: [SpeakerMeasurementLabSession],
         assets: [BinauralProfileAsset],
         preferences: NotchSixtyBackupPreferences,
-        blindHistory: [BlindTestRecord]? = nil
+        blindHistory: [BlindTestRecord]? = nil,
+        snapshots: [ConfigurationSnapshot]? = nil
     ) throws -> NotchSixtyBackupManifest {
         var domains: [(String, Data)] = [
             ("profiles", try Self.encoder().encode(profiles)),
@@ -413,6 +424,9 @@ final class NotchSixtyBackupService {
         ]
         if let blindHistory {
             domains.append(("blind-listening-history", try Self.encoder().encode(blindHistory)))
+        }
+        if let snapshots {
+            domains.append(("configuration-snapshots", try Self.encoder().encode(snapshots)))
         }
         let entries = domains.map { domain, data in
             NotchSixtyBackupManifestEntry(

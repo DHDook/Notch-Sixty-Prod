@@ -74,6 +74,17 @@ if selected e13_generic_hrtf_reference; then
     echo "::endgroup::"
 fi
 
+# E38 S1: moving-microphone spatial average (still and moving mic, multiroom) against the seats' power mean at the eight rates.
+if selected e38_movingmic_reference; then
+    echo "::group::e38_movingmic_reference"
+    if python3 -I ci/acoustic_reference_lab/e38_movingmic_reference.py; then
+        passed+=(e38_movingmic_reference)
+    else
+        failed+=(e38_movingmic_reference)
+    fi
+    echo "::endgroup::"
+fi
+
 # E33 S27 (G52): linear-phase EQ lengths (21, 85, 170, 340 ms) against an RBJ model at the eight rates.
 if selected e33_eq_linear_length_reference; then
     echo "::group::e33_eq_linear_length_reference"
@@ -148,6 +159,30 @@ if selected e33_eq_groups_reference; then
         passed+=(e33_eq_groups_reference)
     else
         failed+=(e33_eq_groups_reference)
+    fi
+    echo "::endgroup::"
+fi
+
+# E31 S1: n60_graph_describe_latency per-stage frames against impulses through built graphs and the header's latency rules
+# at the eight rates.
+if selected e31_stage_latency_reference; then
+    echo "::group::e31_stage_latency_reference"
+    if python3 ci/acoustic_reference_lab/e31_stage_latency_reference.py; then
+        passed+=(e31_stage_latency_reference)
+    else
+        failed+=(e31_stage_latency_reference)
+    fi
+    echo "::endgroup::"
+fi
+
+# E31 S3: the lip-sync total. An impulse through a fake transport with the production timing and a graph with the
+# linear-phase EQ, an AU rack fake, a satellite alignment and a protection look-ahead arrives where the total predicts.
+if selected e31_lipsync_reference; then
+    echo "::group::e31_lipsync_reference"
+    if python3 ci/acoustic_reference_lab/e31_lipsync_reference.py; then
+        passed+=(e31_lipsync_reference)
+    else
+        failed+=(e31_lipsync_reference)
     fi
     echo "::endgroup::"
 fi

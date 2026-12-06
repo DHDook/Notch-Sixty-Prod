@@ -105,7 +105,8 @@ final class OverloadStepDownWiringTests: XCTestCase {
         let at = try XCTUnwrap(spec.stages.firstIndex { $0.kind == N60_STAGE_OUTPUT_GAIN.rawValue })
         spec.stages.insert(UnifiedGraphStageSpec(
             kind: N60_STAGE_CROSSTALK.rawValue, stageId: UnifiedGraphConfiguration.crosstalkStageId, laneA: 0, laneB: 1,
-            params: [1_500, 0.4]), at: at)
+            params: try CrosstalkCancellerDesign.model(
+                sampleRate: rate, halfAngleDegrees: 30, distanceMeters: 2, strength: 1).parameters), at: at)
         return spec
     }
 

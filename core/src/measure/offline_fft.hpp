@@ -29,6 +29,18 @@ bool realForward(const double *x, uint64_t n, std::vector<Cplx> &spectrum);
 // Inverse of realForward, scaled by 1/n so realInverse(realForward(x)) == x.
 bool realInverse(const std::vector<Cplx> &spectrum, uint64_t n, std::vector<double> &x);
 
+// E38 S1: a reusable forward plan for a caller that transforms many frames of one size (the moving-microphone
+// average). realPlanInit allocates the twiddles and the work buffer once; realForwardPlanned then allocates nothing
+// and writes n/2+1 bins to `spectrum`. Same contract as realForward (unnormalised). It is the in-house transform on
+// every build (off-thread measurement maths, so the vDSP backend is not needed here).
+struct RealPlan {
+    uint64_t n = 0;
+    std::vector<Cplx> twiddles;
+    std::vector<Cplx> work;
+};
+bool realPlanInit(RealPlan &plan, uint64_t n);
+bool realForwardPlanned(RealPlan &plan, const double *x, Cplx *spectrum);
+
 }  // namespace n60::fft::offline
 
 #endif

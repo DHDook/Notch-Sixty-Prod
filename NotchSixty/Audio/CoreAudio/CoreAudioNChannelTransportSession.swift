@@ -300,11 +300,23 @@ final class CoreAudioNChannelTransportSession {
     private(set) var tapFormat = AudioStreamFormatDescription(AudioStreamBasicDescription())
     private(set) var outputFormat = AudioStreamFormatDescription(AudioStreamBasicDescription())
     private(set) var startupGateTargetFrames: UInt32 = 0
+    /// E31 S7 part 2 (G21): see `TransportCaptureBuffering.rateConverting`.
+    private(set) var startupGateRateConverting = false
     private(set) var startupGateActivationFrames: UInt32 = 0
 
     var startupGateOpened: Bool {
         guard let bridge else { return false }
         return N60LiveNChannelBridgeGetSnapshot(bridge).outputGateOpen
+    }
+
+    /// E31 S3 (G12): the capture side of this session, for the lip-sync total. Main actor only: the properties it reads
+    /// are written by build, start and stop, which the engine runs on the main actor.
+    var captureBuffering: TransportCaptureBuffering {
+        TransportCaptureBuffering(
+            aggregateDeviceID: driverAttachment == nil ? aggregateDeviceID : nil, ringPrimeFrames: driverAttachment?.primeFrames,
+            bridgeTargetFrames: startupGateTargetFrames,
+            inputRate: driverAttachment == nil ? tapFormat.sampleRate : outputFormat.sampleRate,
+            rateConverting: startupGateRateConverting)
     }
 
     private var bridge: UnsafeMutablePointer<N60LiveNChannelBridge>?
@@ -363,7 +375,11 @@ final class CoreAudioNChannelTransportSession {
     private let ancAuthoriseLock = NSLock()
 #if DEBUG
     /// Test seam (G27): the next `republishGraph` throws this once. Compiled out of release builds (G32).
-    var testingRepublishFailure: LiveNChannelTransportError?
+    var testingRepublishFailure: LiveNChannelTransportError? {
+        didSet { if testingRepublishFailure == nil { testingRepublishFailureCount = 1 } }
+    }
+    /// How many `republishGraph` calls in a row throw `testingRepublishFailure` (E38 S3, G7: a retry that fails too).
+    var testingRepublishFailureCount = 1
 #endif
 
     init(
@@ -500,6 +516,7 @@ final class CoreAudioNChannelTransportSession {
                     )
                 )
                 let lookahead = UInt32(N60_ADAPTIVE_SRC_DEFAULT_TAPS / 2)
+                // `legacyTarget` in core/tests/test_lipsync_input_delay.cpp mirrors this sizing (E31 G21); keep them in step.
                 let target64 = max(
                     UInt64(256),
                     UInt64(inputFramesPerOutputBuffer) * 3 + UInt64(lookahead) * 2
@@ -517,6 +534,7 @@ final class CoreAudioNChannelTransportSession {
                 adaptiveTargetInputFrames = UInt32(target64)
                 gateMinimumFrames = UInt32(activation64)
                 startupGateTargetFrames = UInt32(target64)
+                startupGateRateConverting = true  // both the clock core and the legacy SRC (G21)
                 startupGateActivationFrames = gateMinimumFrames
                 if clockSyncEnabled {
                     // E37 S2b: the clock core sizes its own ring and target from the two buffer sizes; the bridge gate
@@ -540,6 +558,7 @@ final class CoreAudioNChannelTransportSession {
                     )
                 }
                 startupGateTargetFrames = gatePolicy.steadyStateTargetFrames
+                startupGateRateConverting = false
                 startupGateActivationFrames = gatePolicy.activationBufferedFrames
             }
 
@@ -998,7 +1017,10 @@ final class CoreAudioNChannelTransportSession {
     ) throws -> UnifiedGraphApplyResult {
 #if DEBUG
         if let failure = testingRepublishFailure {
-            testingRepublishFailure = nil
+            testingRepublishFailureCount -= 1
+            if testingRepublishFailureCount <= 0 {
+                testingRepublishFailure = nil
+            }
             throw failure
         }
 #endif

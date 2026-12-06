@@ -85,30 +85,6 @@ extension AudioIOEngine {
         try applyPlaybackControlConfiguration(configuration)
     }
 
-    func setCrosstalkCancellationEnabled(_ enabled: Bool) throws {
-        var updated = playbackControlConfiguration
-        updated.crosstalkCancellationEnabled = enabled
-        try applyPlaybackControlConfiguration(updated)
-    }
-
-    func setCrosstalkCancellationAmount(_ value: Double) throws {
-        guard value.isFinite, PlaybackControlConfiguration.crosstalkCancellationAmountRange.contains(value) else {
-            throw PlaybackControlConfigurationError.invalidCrosstalkCancellationAmount(value)
-        }
-        var updated = playbackControlConfiguration
-        updated.crosstalkCancellationAmount = value
-        try applyPlaybackControlConfiguration(updated)
-    }
-
-    func setCrosstalkHeadShadowFrequency(_ value: Double) throws {
-        guard value.isFinite, PlaybackControlConfiguration.crosstalkHeadShadowFrequencyRange.contains(value) else {
-            throw PlaybackControlConfigurationError.invalidCrosstalkHeadShadowFrequency(value)
-        }
-        var updated = playbackControlConfiguration
-        updated.crosstalkHeadShadowFrequencyHz = value
-        try applyPlaybackControlConfiguration(updated)
-    }
-
     func setSpeakerCrossfeedEnabled(_ enabled: Bool) throws {
         var updated = playbackControlConfiguration
         updated.speakerCrossfeedEnabled = enabled
@@ -121,21 +97,6 @@ extension AudioIOEngine {
         }
         var updated = playbackControlConfiguration
         updated.speakerCrossfeedAmount = value
-        try applyPlaybackControlConfiguration(updated)
-    }
-
-    func setSymmetryBalanceEnabled(_ enabled: Bool) throws {
-        var updated = playbackControlConfiguration
-        updated.symmetryBalanceEnabled = enabled
-        try applyPlaybackControlConfiguration(updated)
-    }
-
-    func setSymmetryBalancePosition(_ value: Double) throws {
-        guard value.isFinite, PlaybackControlConfiguration.symmetryBalanceRange.contains(value) else {
-            throw PlaybackControlConfigurationError.invalidSymmetryBalance(value)
-        }
-        var updated = playbackControlConfiguration
-        updated.symmetryBalancePosition = value
         try applyPlaybackControlConfiguration(updated)
     }
 
@@ -170,9 +131,6 @@ extension AudioIOEngine {
     }
 
     func setAuditionMode(_ mode: AuditionMode) throws {
-        if mode == .delta, !deltaAuditionAvailable {
-            throw LiveNChannelTransportError.routingRefused("the delta audition is not available with speaker routing or Virtual Speakers; switch to Processed or Reference.")
-        }
         var updated = playbackControlConfiguration
         updated.auditionMode = mode
         try applyPlaybackControlConfiguration(updated)

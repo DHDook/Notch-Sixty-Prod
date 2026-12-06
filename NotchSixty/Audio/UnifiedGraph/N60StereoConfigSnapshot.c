@@ -99,13 +99,8 @@ N60DSPGraphSnapshot N60DSPGraphSnapshotMakeUnity(double sampleRate) {
     snapshot.masterGainLinear = 1.0f;
     snapshot.balanceGainLeftLinear = 1.0f;
     snapshot.balanceGainRightLinear = 1.0f;
-    snapshot.symmetryBalance.enabled = false;
-    snapshot.symmetryBalance.position = 0.0;
-    snapshot.symmetryBalance.leftGainLinear = 1.0f;
-    snapshot.symmetryBalance.rightGainLinear = 1.0f;
     snapshot.speakerCrossfeed.enabled = false;
     snapshot.speakerCrossfeed.amount = 0.0f;
-    (void)N60CrosstalkCancellationDesign(sampleRate, 0.5, 700.0, false, &snapshot.crosstalkCancellation);
     snapshot.meteringEnabled = false;
     snapshot.bypassed = false;
     snapshot.auditionMode = N60AuditionModeProcessed;
@@ -153,18 +148,6 @@ void N60DSPGraphSnapshotClearEQ(N60DSPGraphSnapshot *snapshot) {
     snapshot->eqBandCount = 0;
 }
 
-bool N60DSPGraphSnapshotSetSymmetryBalance(
-    N60DSPGraphSnapshot *snapshot,
-    double position,
-    bool enabled
-) {
-    if (snapshot == NULL) return false;
-    N60SymmetryBalanceSnapshot symmetry = {0};
-    if (!N60SymmetryBalanceDesign(position, enabled, &symmetry)) return false;
-    snapshot->symmetryBalance = symmetry;
-    return true;
-}
-
 bool N60DSPGraphSnapshotSetSpeakerCrossfeed(
     N60DSPGraphSnapshot *snapshot,
     double amount,
@@ -174,20 +157,6 @@ bool N60DSPGraphSnapshotSetSpeakerCrossfeed(
     N60SpeakerCrossfeedSnapshot crossfeed = {0};
     if (!N60SpeakerCrossfeedDesign(amount, enabled, &crossfeed)) return false;
     snapshot->speakerCrossfeed = crossfeed;
-    return true;
-}
-
-bool N60DSPGraphSnapshotSetCrosstalkCancellation(
-    N60DSPGraphSnapshot *snapshot,
-    double amount,
-    double headShadowFrequencyHz,
-    bool enabled
-) {
-    if (snapshot == NULL) return false;
-    N60CrosstalkCancellationSnapshot cancellation = {0};
-    if (!N60CrosstalkCancellationDesign(
-            snapshot->sampleRate, amount, headShadowFrequencyHz, enabled, &cancellation)) return false;
-    snapshot->crosstalkCancellation = cancellation;
     return true;
 }
 

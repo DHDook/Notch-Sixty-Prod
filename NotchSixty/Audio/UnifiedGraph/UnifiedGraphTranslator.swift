@@ -150,8 +150,6 @@ enum UnifiedGraphTranslator {
         // lanes is folded into the one bass management below instead of a second split.
         configuration.stereoStages = stages
         configuration.firScheme = firScheme
-        // E6 S12e follow-up (G27): the delta audition runs the full processed chain and subtracts the aligned input.
-        configuration.deltaAudition = snapshot.auditionMode == N60AuditionModeDelta
         if let alignment { apply(alignment, to: &configuration) }
         if d5 {
             // The processed path's latency is what the control plane reports for this snapshot; the graph pads the lanes
@@ -374,15 +372,8 @@ enum UnifiedGraphTranslator {
                     Float(x.subPhaseAlignmentFrequencyHz), Float(x.subPhaseAlignmentQ),
                 ]
             }
-            if pointer.pointee.symmetryBalance.enabled {
-                stages.symmetryPosition = Float(pointer.pointee.symmetryBalance.position)
-            }
             if pointer.pointee.speakerCrossfeed.enabled {
                 stages.crossfeedAmount = pointer.pointee.speakerCrossfeed.amount
-            }
-            if pointer.pointee.crosstalkCancellation.enabled {
-                let c = pointer.pointee.crosstalkCancellation
-                stages.crosstalk = [Float(c.headShadowFrequencyHz), c.amount]
             }
             if pointer.pointee.interChannelDelay.enabled {
                 var frames: (UInt32, UInt32) = (0, 0)
@@ -579,7 +570,6 @@ enum UnifiedGraphTranslator {
             configuration.orderPolicy = .canonical
             if let programDSP, !programDSP.isNeutral {
                 configuration.programDSP = programDSP
-                configuration.deltaAudition = programDSP.deltaAudition
             }
             // Dry run, so the reason is known here and not as a bare "spec rejected" at session start.
             do { _ = try configuration.makeSpec() } catch let reason as UnifiedGraphFallbackReason {
@@ -653,6 +643,52 @@ enum UnifiedGraphTranslator {
         }
         return onset
     }
+    /// The facing-forward response set of `asset` for `layout`, trimmed and split the way the BINAURAL stage takes it
+    /// (E13 S4): the common onset is trimmed (the latency declaration drops by what was trimmed, less a 1 ms margin), at
+    /// most one second is kept, and each response splits at 20 ms into the early part and the late tail, which the stage
+    /// convolves with non-uniform partitions at a rate of at most 96 kHz. Shared by the headphone binaural graph and the
+    /// E35 surround render (`VirtualSpeakerSurroundDesign`), so both hear the same virtual speakers.
+    static func binauralFixedHeadResponses(
+        asset: BinauralProfileAsset, layout: OutputProgramLayout, sampleRate: Double
+    ) -> Result<BinauralFixedHeadResponses, UnifiedGraphFallbackReason> {
+        let channels = layout.roles.count
+        let sourceTaps = asset.tapCount
+        let reference: PreparedBinauralProfile
+        do {
+            reference = try asset.prepare(
+                for: layout, headPose: N60HeadPose(yawDegrees: 0, pitchDegrees: 0, rollDegrees: 0))
+        } catch {
+            return .failure(.specRejected)
+        }
+        let margin = Int((binauralOnsetMarginSeconds * sampleRate).rounded(.up))
+        let trim = max(0, binauralOnsetFrames(left: reference.leftIRs, right: reference.rightIRs, taps: sourceTaps) - margin)
+        let usable = min(sourceTaps - trim, Int((binauralMaxResponseSeconds * sampleRate).rounded(.up)))
+        guard usable >= 1 else { return .failure(.binauralBudget) }
+        let earlyLimit = min(Int(N60_GRAPH_BINAURAL_MAX_TAPS), Int((binauralEarlySeconds * sampleRate).rounded()))
+        let earlyTaps = min(usable, earlyLimit)
+        let tailTaps = usable - earlyTaps
+        guard channels * 2 * tailTaps <= binauralMaxTailFloats else { return .failure(.binauralBudget) }
+        var early: [Float] = []
+        early.reserveCapacity(channels * 2 * earlyTaps)
+        var tail: [Float] = []
+        tail.reserveCapacity(channels * 2 * tailTaps)
+        for channel in 0..<channels {
+            let base = channel * sourceTaps + trim
+            early.append(contentsOf: reference.leftIRs[base..<(base + earlyTaps)])
+            early.append(contentsOf: reference.rightIRs[base..<(base + earlyTaps)])
+            tail.append(contentsOf: reference.leftIRs[(base + earlyTaps)..<(base + usable)])
+            tail.append(contentsOf: reference.rightIRs[(base + earlyTaps)..<(base + usable)])
+        }
+        var equalEar: Int32 = -1
+        if reference.descriptor.lfeMode == N60BinauralLFEModeEqualEar,
+           let lfe = layout.roles.firstIndex(of: .lowFrequencyEffects) {
+            equalEar = Int32(lfe)
+        }
+        return .success(BinauralFixedHeadResponses(
+            reference: reference, trim: trim, earlyTaps: earlyTaps, tailTaps: tailTaps, early: early, tail: tail,
+            equalEarChannel: equalEar, declaredLatency: UInt32(max(0, asset.declaredLatencyFrames - trim))))
+    }
+
     /// Head-yaw cells of a head-tracked set (15 degree steps, wrapped).
     static let binauralTrackedOrientations: UInt32 = 24
     /// Head pitches of the elevation sets of a head-tracked HRTF (E13 S5): the stage blends between them bilinearly
@@ -792,26 +828,17 @@ enum UnifiedGraphTranslator {
         guard headphoneStagesEligible(profile: profile, sampleRate: sampleRate) else { return .failure(.headphoneDSP) }
 
         let channels = layout.roles.count
-        // E13 S4: the common onset is trimmed (the latency declaration drops by what was trimmed), then each response
-        // splits at 20 ms into the per-orientation early part and a tail shared by every orientation (the facing-forward
-        // set's), which the stage convolves with non-uniform partitions at a rate of at most 96 kHz.
         let sourceTaps = asset.tapCount
-        let reference: PreparedBinauralProfile
-        do {
-            reference = try asset.prepare(
-                for: layout, headPose: N60HeadPose(yawDegrees: 0, pitchDegrees: 0, rollDegrees: 0))
-        } catch {
-            return .failure(.specRejected)
+        let fixed: BinauralFixedHeadResponses
+        switch binauralFixedHeadResponses(asset: asset, layout: layout, sampleRate: sampleRate) {
+        case .success(let value): fixed = value
+        case .failure(let reason): return .failure(reason)
         }
-        let margin = Int((binauralOnsetMarginSeconds * sampleRate).rounded(.up))
-        let trim = max(0, binauralOnsetFrames(left: reference.leftIRs, right: reference.rightIRs, taps: sourceTaps) - margin)
-        let usable = min(sourceTaps - trim, Int((binauralMaxResponseSeconds * sampleRate).rounded(.up)))
-        guard usable >= 1 else { return .failure(.binauralBudget) }
-        let earlyLimit = min(Int(N60_GRAPH_BINAURAL_MAX_TAPS), Int((binauralEarlySeconds * sampleRate).rounded()))
-        let earlyTaps = min(usable, earlyLimit)
-        let tailTaps = usable - earlyTaps
+        let trim = fixed.trim
+        let usable = fixed.earlyTaps + fixed.tailTaps
+        let earlyTaps = fixed.earlyTaps
+        let tailTaps = fixed.tailTaps
         let perSet = channels * 2 * earlyTaps
-        guard channels * 2 * tailTaps <= binauralMaxTailFloats else { return .failure(.binauralBudget) }
         // E13 S5: head tracking interpolates between delay-separated sets over yaw (and head pitch, for an HRTF that has
         // elevation data); a fixed head keeps the single set as it is.
         var plan = BinauralTrackingPlan(yawSets: 1, elevations: 1, coarsened: false)
@@ -837,18 +864,8 @@ enum UnifiedGraphTranslator {
         var responses: [Float] = []
         responses.reserveCapacity(perSet * Int(orientations))
         var wideResponses: [Float] = []
-        var tail: [Float] = []
-        tail.reserveCapacity(channels * 2 * tailTaps)
-        var equalEar: Int32 = -1
-        if reference.descriptor.lfeMode == N60BinauralLFEModeEqualEar,
-           let lfe = layout.roles.firstIndex(of: .lowFrequencyEffects) {
-            equalEar = Int32(lfe)
-        }
-        for channel in 0..<channels {
-            let base = channel * sourceTaps + trim + earlyTaps
-            tail.append(contentsOf: reference.leftIRs[base..<(base + tailTaps)])
-            tail.append(contentsOf: reference.rightIRs[base..<(base + tailTaps)])
-        }
+        let tail = fixed.tail
+        let equalEar = fixed.equalEarChannel
         func appendEarly(_ prepared: PreparedBinauralProfile, length: Int, into out: inout [Float]) {
             for channel in 0..<channels {
                 let base = channel * sourceTaps + trim
@@ -860,7 +877,7 @@ enum UnifiedGraphTranslator {
             for pitch in pitches {
                 for yawSet in 0..<Int(plan.yawSets) {
                     if !headTracking {
-                        appendEarly(reference, length: earlyTaps, into: &responses)
+                        responses.append(contentsOf: fixed.early)
                         continue
                     }
                     let pose = N60HeadPose(
@@ -915,7 +932,7 @@ enum UnifiedGraphTranslator {
             binaural.yawStepDeg = step
             binaural.wrap = headTracking ? 1 : 0
             binaural.equalEarChannel = equalEar
-            binaural.declaredLatency = UInt32(max(0, asset.declaredLatencyFrames - trim))
+            binaural.declaredLatency = fixed.declaredLatency
             binaural.responses = responsePointer.baseAddress
             return setDelays.withUnsafeBufferPointer { delayPointer in
               tail.withUnsafeBufferPointer { tailPointer in
@@ -1310,4 +1327,17 @@ enum UnifiedGraphFallbackReason: String, Error, Equatable, Sendable, CaseIterabl
         case .externalStageInUse: "graph already has an external stage, so the Audio Unit rack has no slot"
         }
     }
+}
+
+/// The facing-forward response set of a binaural asset, laid out for `n60_binaural_profile` with one orientation:
+/// `early` is channel, ear (left, right), tap; `tail` the same for the late tail (`tailTaps` 0: none).
+struct BinauralFixedHeadResponses {
+    var reference: PreparedBinauralProfile
+    var trim: Int
+    var earlyTaps: Int
+    var tailTaps: Int
+    var early: [Float]
+    var tail: [Float]
+    var equalEarChannel: Int32
+    var declaredLatency: UInt32
 }

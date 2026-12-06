@@ -600,17 +600,12 @@ final class UnifiedGraphStageParityTests: XCTestCase {
         }
     }
 
-    func testSymmetryCrossfeedAndCrosstalkMatchTheKernelAtEveryRate() throws {
+    // E35 S2: the one-knob crosstalk canceller this test also covered is retired (CROSSTALK is a 2x2 FIR, tested in core).
+    func testSpeakerCrossfeedMatchesTheKernelAtEveryRate() throws {
         for rate in Self.rates {
             var s = N60DSPGraphSnapshotMakeUnity(rate)
-            XCTAssertTrue(N60DSPGraphSnapshotSetSymmetryBalance(&s, 0.4, true))
-            try assertParity(s, rate: rate, "symmetry")
-            s = N60DSPGraphSnapshotMakeUnity(rate)
             XCTAssertTrue(N60DSPGraphSnapshotSetSpeakerCrossfeed(&s, 0.3, true))
             try assertParity(s, rate: rate, "crossfeed")
-            s = N60DSPGraphSnapshotMakeUnity(rate)
-            XCTAssertTrue(N60DSPGraphSnapshotSetCrosstalkCancellation(&s, 0.5, 700, true))
-            try assertParity(s, rate: rate, "crosstalk")
         }
     }
 
@@ -666,30 +661,6 @@ final class UnifiedGraphStageParityTests: XCTestCase {
                 XCTAssertTrue(N60CrossoverSnapshotMake(rate, 90, topology, mode, 0.7, invert, true, &s.crossover))
                 XCTAssertTrue(N60CrossoverSnapshotSetSubPhaseAlignment(rate, 70, 0.8, align, &s.crossover))
                 try assertParity(s, rate: rate, "crossover \(topology.rawValue) \(mode.rawValue)")
-            }
-        }
-    }
-
-    /// E6 S12h part 3 (G51): the delta audition with the stereo crossover and program EQ on matches the kernel's delta
-    /// (processed minus the input delayed by the snapshot's latency) at every rate. The crossover's mains-only and
-    /// sub-only monitor modes and a polarity-inverted, phase-aligned sub are included.
-    func testDeltaAuditionWithTheStereoCrossoverMatchesTheKernelAtEveryRate() throws {
-        for rate in Self.rates {
-            for (topology, mode, align, invert) in [
-                (N60CrossoverTopologyLinkwitzRiley24, N60CrossoverMonitorModeRecombined, false, false),
-                (N60CrossoverTopologyLinkwitzRiley48, N60CrossoverMonitorModeMainsOnly, false, true),
-                (N60CrossoverTopologyLinkwitzRiley24, N60CrossoverMonitorModeSubOnly, true, false),
-            ] {
-                var s = N60DSPGraphSnapshotMakeUnity(rate)
-                XCTAssertTrue(N60DSPGraphSnapshotSetEQBandForChannels(
-                    &s, 0, UInt8(N60_EQ_CHANNEL_LEFT), N60BiquadFilterTypePeaking, 1_000, 6, 1.0, true))
-                XCTAssertTrue(N60DSPGraphSnapshotSetEQBandForChannels(
-                    &s, 1, UInt8(N60_EQ_CHANNEL_RIGHT), N60BiquadFilterTypeHighShelf, 4_000, -4, 0.707, true))
-                XCTAssertTrue(N60CrossoverSnapshotMake(rate, 90, topology, mode, 0.7, invert, true, &s.crossover))
-                XCTAssertTrue(N60CrossoverSnapshotSetSubPhaseAlignment(rate, 70, 0.8, align, &s.crossover))
-                s.auditionMode = N60AuditionModeDelta
-                try assertParity(s, rate: rate,
-                                 "delta with crossover \(topology.rawValue) \(mode.rawValue)")
             }
         }
     }
@@ -777,7 +748,6 @@ final class UnifiedGraphStageParityTests: XCTestCase {
             XCTAssertTrue(N60DSPGraphSnapshotSetEQBandForChannels(
                 &s, 0, UInt8(N60_EQ_CHANNEL_STEREO), N60BiquadFilterTypePeaking, 2_000, -3, 1.2, true))
             s.eqMidSideMode = true
-            XCTAssertTrue(N60DSPGraphSnapshotSetSymmetryBalance(&s, -0.2, true))
             XCTAssertTrue(N60DSPGraphSnapshotSetSpeakerCrossfeed(&s, 0.2, true))
             XCTAssertTrue(N60DSPGraphSnapshotSetInterChannelDelay(&s, 24.0 * 1000.0 / rate))
             s.outputGainLinear = 0.8
@@ -1174,11 +1144,6 @@ extension UnifiedGraphStageParityTests {
         let p = try prepare(kind: .roomCorrection, slot: 0, left: taps(count: 500, seed: 0.2), right: nil, declared: 0)
         var s = N60DSPGraphSnapshotMakeUnity(rate)
         select(&s, kind: .roomCorrection, slot: 0, p)
-        var delta = N60DSPGraphSnapshotMakeUnity(rate)
-        delta.auditionMode = N60AuditionModeDelta
-        if case .failure(let reason) = UnifiedGraphTranslator.stereoEligibility(snapshot: &delta, sampleRate: rate) {
-            XCTFail("delta audition attaches on the graph (G27), got \(reason)")
-        }
         if case .failure(let reason) = UnifiedGraphTranslator.stereoEligibility(
             snapshot: &s, sampleRate: rate, programs: lookup(.roomCorrection, [p])) {
             XCTFail("room FIR alone must attach, got \(reason)")
@@ -1327,7 +1292,7 @@ extension UnifiedGraphStageParityTests {
         var a = s
         let c0 = try XCTUnwrap(UnifiedGraphTranslator.stereoConfiguration(
             snapshot: &a, sampleRate: rate, programs: lookup(.convolution, [p])))
-        XCTAssertTrue(N60DSPGraphSnapshotSetSymmetryBalance(&s, 0.4, true))
+        XCTAssertTrue(N60DSPGraphSnapshotSetSpeakerCrossfeed(&s, 0.4, true))
         var b = s
         let c1 = try XCTUnwrap(UnifiedGraphTranslator.stereoConfiguration(
             snapshot: &b, sampleRate: rate, programs: lookup(.convolution, [p])))

@@ -38,6 +38,7 @@
         }
       }
     },
+    "configurationSnapshots": { "type": "array", "items": { "type": "object", "required": ["schemaVersion", "id", "name", "createdAt"] } },
     "preferences": {
       "type": "object",
       "additionalProperties": false,

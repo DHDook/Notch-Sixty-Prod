@@ -21,6 +21,8 @@ budgets for the portable engine core (`libn60core`). Harness: `core/bench/n60_be
 | R12 / R12w | R1 chain with the idle policy on and exact-zero input (E23 S5a): R12 times idle blocks, R12w the first non-zero block after idle |
 | R13 / R13s | R2 chain plus denoiser, multiband (10 ms look-ahead), de-esser, image, crossfeed and crosstalk (E23 S7a): R13 with them running, R13s with steps 2 and 3 of the overload step-down built shed |
 | R14 / R15 / R16 | Rebuild in progress (E23 S6): the R1 chain, the R2 chain, and 8 lanes of distinct 262,144-tap FIRs; only the blocks from a publish until the rebuild ends (old and new snapshots rendering together through warm-up and fade) are timed, and `publish_ms` records the control-thread cost of `n60_graph_publish` |
+| R17 | E35 crosstalk canceller alone on a stereo pair, taps the power of two at or above 40 ms (2,048 at 48 kHz, 16,384 at 384 kHz); also run at a 16-frame "tiny" block |
+| R18 | E35 surround from two speakers: 7.1 virtual-speaker render (20 ms early responses, 80 ms tail) into the R17 canceller on one thread; also run at the 16-frame "tiny" block |
 | R5 | Layout 9.1.6 binaural, 8192 taps |
 | R6 | 32 PEQ stages x 16 sections (512-slot cap) |
 | R8 | E19 MIMO treatment stage, armed, 8 sources, 4096 taps per filter (runs at fs/D inside the stage) |
@@ -227,6 +229,54 @@ only when warm-up ends, so a refusal comes after the cost is paid and drops the 
 by the FIR carry and its fixed 12,288-frame settle, which no cut can skip without wrong audio. Reusing unchanged stages
 across a publish is not needed on this evidence. The publish itself (stage design, FIR partitioning) is up to about
 10 ms on the control thread for R16, which `n60_graph_prepare` now moves off it (G11).
+
+## R17: crosstalk canceller (E35 S3)
+
+The CROSSTALK stage (graph ABI v58) alone on two lanes, with decaying filters, at the reference and stress blocks and a
+16-frame "tiny" block (R17 only). Local M4, load % of the block period:
+
+| Block | 48 kHz mean | 48 kHz p99.9 | 384 kHz mean | 384 kHz p99.9 | 384 kHz max |
+|---|---|---|---|---|---|
+| Reference | 0.11 | 0.47 | 2.6 | 3.1 | |
+| Stress (256 frames) | | | | 4.1 | |
+| Tiny (16 frames) | 0.13 | 1.51 | 2.75 | 52 to 53 | 70 to 89 |
+
+Before E35 S3 part 2 the tiny block at 384 kHz missed the R1 p99.9 limit of 50%: the partitioned convolution did a whole
+partition's work in the callback that completed it.
+
+**Spread partition work (E35 S3 part 2, G7).** The multiply-accumulates of the older partitions (q >= 1) are now summed
+during the partition, a share in each callback by its fill, all done by frame 224 of 256; the completing callback does only
+the four 512-point transforms and the newest partition's products. The output is bit-identical for any block sizes and
+matches a double-precision direct convolution within 2e-5 at the eight standard rates (`test_xtc_stage`). Local M4, same
+session, 16-frame block, load % of the block period:
+
+| Build | 48 kHz mean | 48 kHz p99.9 | 384 kHz mean | 384 kHz p99.9 | 384 kHz max |
+|---|---|---|---|---|---|
+| Before (S2 stage) | 0.10 to 0.14 | 1.3 to 1.8 | 2.5 to 2.6 | 48 to 56 | 70 to 74 |
+| After (spread) | 0.10 | 0.7 to 1.0 | 2.7 to 2.8 | 6.5 to 23 | 31 to 45 |
+
+Budget: R17 is judged with the R1 limits (mean at most 25%, p99.9 at most 50%) on its reference row and on its tiny row
+(`budgets.json`, `compareBudgets`); the stress row is not judged. Baseline rows for R17 are in
+`core/bench/baseline-macos-arm64.json`; they are provisional (the local M4 run scaled per rate by the committed R1 reference
+mean over the same run's R1 reference mean, 1.7x to 2.1x) until the first nightly replaces them (E35 G10).
+
+## R18: surround from two speakers (E35 S3 part 5)
+
+The capture-side virtual-speaker renderer (`n60/xtc_surround.h`: the BINAURAL stage for 7.1 with 20 ms early responses
+and an 80 ms late tail, peak-safe) followed by the R17 canceller graph, both in the same callback, as on the virtual
+driver path where the capture fold runs inside the DAC callback (on the tap path the render runs on the capture thread,
+so this is the worst case). Local M4, load % of the block period, best of 3:
+
+| Block | 48 kHz mean | 48 kHz p99.9 | 96 kHz mean | 192 kHz mean | 384 kHz mean | 384 kHz p99.9 |
+|---|---|---|---|---|---|---|
+| Reference | 1.5 | 5.2 | 4.4 | 7.7 | 18.5 | 24.6 |
+| Stress | 1.5 | 20 | 4.5 | 7.6 | 18.6 | 52 |
+| Tiny (16 frames) | 1.6 | 40 | 4.5 | 8.4 | 19.7 | 652 |
+
+The combined path fits the callback at 384 kHz at the reference block. At a 16-frame block the callback that completes a
+BINAURAL partition does the whole partition's work (the canceller's own work is spread since G7), so it overruns at 96 kHz
+and above; gap G14 owns spreading it. Budget: the ref row with the R2 mean limit (at most 50%) and p99.9 at most 80%;
+the tiny row is reported, not judged. No baseline rows yet; the first nightly provides them (G15).
 
 ## Release optimisation
 

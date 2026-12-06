@@ -15,6 +15,8 @@ struct DashboardTelemetry: Equatable {
     var deviceLatencyMilliseconds: Double?
     var bufferMilliseconds: Double?
     var integratedLUFS: Double?
+    /// E31 S3: the lip-sync total, read only while `e31.signal-path` is on.
+    var lipSync: SignalPathTotals?
 }
 
 extension DashboardInputs {
@@ -119,6 +121,7 @@ extension DashboardInputs {
         i.deviceLatencyMilliseconds = telemetry.deviceLatencyMilliseconds
         i.bufferMilliseconds = telemetry.bufferMilliseconds
         i.integratedLUFS = telemetry.integratedLUFS
+        i.lipSync = telemetry.lipSync
         let peak = history.health.peakOutputLinear
         i.truePeakDBTP = peak > 0 ? 20 * log10(Double(peak)) : nil
         return i
@@ -137,6 +140,7 @@ struct ProductionStatusDashboardView: View {
     var overload: OverloadStepDownCoordinator?
     var entryCard = AnyView(EmptyView())
     @State private var overloadNotice: String?
+    @Environment(\.openSignalPath) private var openSignalPath
     @ObservedObject private var history = ProductionMeterHub.eventHistory
     @AppStorage(PreferenceKeys.Application.volumeStepResolution)
     private var storedVolumeStepResolution = ApplicationVolumeStepResolution.standard.rawValue
@@ -246,18 +250,34 @@ struct ProductionStatusDashboardView: View {
             Text("Health").font(DesignType.sectionTitle.font)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: DesignSpacing.m.pt)], spacing: DesignSpacing.m.pt) {
                 ForEach(items) { item in
-                    VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
-                        Text(item.title).font(DesignType.caption.font).foregroundStyle(.secondary)
-                        Text(item.value).font(DesignType.body.font.monospacedDigit())
-                            .foregroundStyle(item.state == .warning ? Color.orange : Color.primary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(DesignSpacing.m.pt)
-                    .designSurface(.medium)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("dashboard.health.\(item.id)")
+                    healthTile(item)
                 }
             }
+        }
+    }
+
+    /// E31 S2: the latency item opens the Signal path page (Playback, expert mode) when `e31.signal-path` is on.
+    @ViewBuilder private func healthTile(_ item: DashboardHealthItem) -> some View {
+        let tile = VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
+            Text(item.title).font(DesignType.caption.font).foregroundStyle(.secondary)
+            Text(item.value).font(DesignType.body.font.monospacedDigit())
+                .foregroundStyle(item.state == .warning ? Color.orange : Color.primary)
+            if let detail = item.detail {
+                Text(detail).font(DesignType.caption.font).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(DesignSpacing.m.pt)
+        .designSurface(.medium)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("dashboard.health.\(item.id)")
+        if item.id == "latency", let openSignalPath {
+            Button { openSignalPath() } label: { tile.contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens Signal path")
+        } else {
+            tile
         }
     }
 
@@ -317,12 +337,17 @@ struct ProductionStatusDashboardView: View {
                 if let rate = context.diagnostics.outputSampleRate, rate > 0,
                    let uid = engine.routeConfiguration.selectedOutputUID,
                    let output = engine.outputDevices.first(where: { $0.uid == uid }) {
-                    let reading = AudioDeviceLatencyReader.read(deviceID: output.deviceID, input: false, fallbackRate: rate)
+                    // E31 S7 part 2 (G25): the Core Audio property reads run off the main actor.
+                    let deviceID = output.deviceID
+                    let reading = await Task.detached(priority: .utility) {
+                        AudioDeviceLatencyReader.read(deviceID: deviceID, input: false, fallbackRate: rate)
+                    }.value
                     next.deviceLatencyMilliseconds = reading.latencySeconds * 1_000
                     next.bufferMilliseconds = reading.bufferSeconds * 1_000
                 }
             }
             next.integratedLUFS = engine.productionAnalysisSnapshot().loudnessOutput?.integrated
+            if FeatureFlags().isEnabled(.signalPath) { next.lipSync = await engine.lipSyncTotalsOffMain() }
             if next != telemetry { telemetry = next }
             try? await Task.sleep(nanoseconds: 500_000_000)
         }

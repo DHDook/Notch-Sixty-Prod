@@ -39,7 +39,7 @@ extern "C" {
 typedef enum {
     N60AuditionModeProcessed = 0,
     N60AuditionModeReference = 1,
-    N60AuditionModeDelta = 2,
+    /* 2 was the whole-chain delta audition, retired in E23 S9 (G107). */
 } N60AuditionMode;
 
 #define N60_AMBIENT_COMPENSATION_BAND_COUNT 3u
@@ -70,9 +70,7 @@ typedef struct {
     float masterGainLinear;
     float balanceGainLeftLinear;
     float balanceGainRightLinear;
-    N60SymmetryBalanceSnapshot symmetryBalance;
     N60SpeakerCrossfeedSnapshot speakerCrossfeed;
-    N60CrosstalkCancellationSnapshot crosstalkCancellation;
     bool meteringEnabled;
     bool bypassed;
     N60AuditionMode auditionMode;
@@ -107,20 +105,9 @@ bool N60DSPGraphSnapshotSetMeteringEnabled(
     bool enabled
 );
 void N60DSPGraphSnapshotClearEQ(N60DSPGraphSnapshot * _Nonnull snapshot);
-bool N60DSPGraphSnapshotSetSymmetryBalance(
-    N60DSPGraphSnapshot * _Nonnull snapshot,
-    double position,
-    bool enabled
-);
 bool N60DSPGraphSnapshotSetSpeakerCrossfeed(
     N60DSPGraphSnapshot * _Nonnull snapshot,
     double amount,
-    bool enabled
-);
-bool N60DSPGraphSnapshotSetCrosstalkCancellation(
-    N60DSPGraphSnapshot * _Nonnull snapshot,
-    double amount,
-    double headShadowFrequencyHz,
     bool enabled
 );
 bool N60DSPGraphSnapshotSetInterChannelDelay(

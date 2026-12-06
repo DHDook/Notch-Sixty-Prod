@@ -60,7 +60,12 @@ struct ProductionBlindListeningWorkspace: View {
                     }
                     .pickerStyle(.segmented)
                     .frame(maxWidth: 420)
-                    if liveMode { ProductionBlindLiveView(profiles: profiles, history: history, rack: rack) } else { fileBody }
+                    if liveMode {
+                        // E31 S7: snapshots join the sides while `e31.signal-path` is on (the store the Signal path page uses).
+                        ProductionBlindLiveView(
+                            profiles: profiles, history: history, rack: rack,
+                            snapshots: FeatureFlags().isEnabled(.signalPath) ? ConfigurationSnapshotStore.shared : nil)
+                    } else { fileBody }
                     BlindHistoryView(history: history)
                 }
             }

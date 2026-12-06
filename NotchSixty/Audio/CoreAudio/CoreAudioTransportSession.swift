@@ -22,14 +22,31 @@ final class CoreAudioTransportSession {
     /// the standard session, which taps the selected output itself.
     let programSource: AudioOutputDevice?
     let programFoldPlan: ProgramFoldDownPlan?
+    /// E35 S3 part 5 (G6): the virtual-speaker render that replaces the fold matrix, or nil (matrix fold, or none). The
+    /// bridge's capture callback processes it, so it is released only after the bridge is destroyed (`stop`).
+    private(set) var surroundRenderer: VirtualSpeakerSurroundRenderer?
+    /// Why a requested surround render fell back to the matrix fold inside this session (nil: it did not).
+    private(set) var surroundFallbackReason: String?
     private(set) var tapFormat = AudioStreamFormatDescription(AudioStreamBasicDescription())
     private(set) var outputFormat = AudioStreamFormatDescription(AudioStreamBasicDescription())
     private(set) var startupGateTargetFrames: UInt32 = 0
+    /// E31 S7 part 2 (G21): see `TransportCaptureBuffering.rateConverting`.
+    private(set) var startupGateRateConverting = false
     private(set) var startupGateActivationFrames: UInt32 = 0
 
     var startupGateOpened: Bool {
         guard let bridge else { return false }
         return N60RealtimeAudioBridgeGetSnapshot(bridge).outputGateOpen
+    }
+
+    /// E31 S3 (G12): the capture side of this session, for the lip-sync total. Main actor only: the properties it reads
+    /// are written by build, start and stop, which the engine runs on the main actor.
+    var captureBuffering: TransportCaptureBuffering {
+        TransportCaptureBuffering(
+            aggregateDeviceID: driverAttachment == nil ? aggregateDeviceID : nil, ringPrimeFrames: driverAttachment?.primeFrames,
+            bridgeTargetFrames: startupGateTargetFrames,
+            inputRate: driverAttachment == nil ? tapFormat.sampleRate : outputFormat.sampleRate,
+            rateConverting: startupGateRateConverting)
     }
 
     /// E21 S12 part 2 (G35): the core host's block, fault and deadline counters for this session's graph.
@@ -114,9 +131,8 @@ final class CoreAudioTransportSession {
     /// E23 K1b: publications the graph accepted and refused (guarded by `graphRefreshLock`); E23 S9 part 2 (G103): a
     /// publish that builds off the caller counts once, when its build ends.
     private var publicationTally = GraphPublicationTally()
-    /// Whether the last accepted refresh left a build in flight, and the refresh serials `publishDSPGraph` counts when
-    /// their build ends (both guarded by `graphRefreshLock`).
-    private var lastRefreshDeferred = false
+    /// The refresh serials `publishDSPGraph` counts when their build ends (guarded by `graphRefreshLock`; E23 S9 part 3,
+    /// G109: recorded by the refresh itself, under the lock it builds under, so the count needs no main-thread ordering).
     private var countedDeferredSerials: Set<UInt64> = []
     private var analysisWorker: ProductionAnalysisWorker?
     private var audioUnitRack: AudioUnitLiveRackSwitchboard?
@@ -145,7 +161,8 @@ final class CoreAudioTransportSession {
         speakerDriverProcessingSnapshot: N60SpeakerDriverProcessingSnapshot? = nil,
         audioUnitRack: AudioUnitLiveRackSwitchboard? = nil,
         programSource: AudioOutputDevice? = nil,
-        programFoldPlan: ProgramFoldDownPlan? = nil
+        programFoldPlan: ProgramFoldDownPlan? = nil,
+        surroundDesign: VirtualSpeakerSurroundDesign? = nil
     ) throws {
         precondition(sameDeviceOutputPlan == nil || aggregateDeviceOutputPlan == nil)
         precondition((programSource == nil) == (programFoldPlan == nil))
@@ -225,6 +242,16 @@ final class CoreAudioTransportSession {
                     throw CoreAudioTransportError.programFoldFailed(.sourceChannelLayoutUnresolved)
                 }
                 foldGains = gains
+                if let surroundDesign {
+                    if abs(surroundDesign.sampleRate - outputFormat.sampleRate) < 0.5, let map = VirtualSpeakerSurroundDesign.sourceChannels(
+                        layout: surroundDesign.layout, streamRoles: streamRoles.compactMap { $0 }),
+                       let renderer = VirtualSpeakerSurroundRenderer(design: surroundDesign, sourceChannels: map) {
+                        surroundRenderer = renderer
+                    } else {
+                        surroundFallbackReason = ProgramSurroundStatus.profileUnusableReason(
+                            surroundDesign.profileName, sampleRate: outputFormat.sampleRate)
+                    }
+                }
             } else {
                 guard tapFormat.isSupportedStereoTransportFormat else {
                     throw CoreAudioTransportError.unsupportedFormat(role: "tap", format: tapFormat)
@@ -331,6 +358,7 @@ final class CoreAudioTransportSession {
                 // around the PI target. Two quanta proved too shallow under
                 // independently scheduled HAL callbacks because controller
                 // settling could consume the FIR look-ahead margin.
+                // `legacyTarget` in core/tests/test_lipsync_input_delay.cpp mirrors this sizing (E31 G21); keep them in step.
                 let target64 = max(
                     UInt64(256),
                     UInt64(inputFramesPerOutputBuffer) * 3 + UInt64(lookahead) * 2
@@ -381,6 +409,7 @@ final class CoreAudioTransportSession {
                 }
                 }
                 startupGateTargetFrames = targetInputFrames
+                startupGateRateConverting = true  // both the clock core and the legacy SRC (G21)
                 startupGateActivationFrames = gateMinimumFrames
             } else {
                 guard gatePolicy.activationBufferedFrames <= Self.bridgeCapacityFrames else {
@@ -390,10 +419,17 @@ final class CoreAudioTransportSession {
                     )
                 }
                 startupGateTargetFrames = gatePolicy.steadyStateTargetFrames
+                startupGateRateConverting = false
                 startupGateActivationFrames = gatePolicy.activationBufferedFrames
             }
 
-            if let foldGains {
+            if let surroundRenderer, let foldGains {
+                // Before IO starts: the capture callback reads the renderer without a lock.
+                guard N60RealtimeAudioBridgeConfigureProgramFoldVirtual(
+                    newBridge, surroundRenderer.pointer, UInt32(foldGains.left.count)) else {
+                    throw CoreAudioTransportError.programFoldFailed(.sourceChannelLayoutUnresolved)
+                }
+            } else if let foldGains {
                 // Before IO starts: the capture callback reads the matrix without a lock.
                 var left = foldGains.left
                 var right = foldGains.right
@@ -884,6 +920,27 @@ final class CoreAudioTransportSession {
     /// E25 S2. Before the session starts: the alignment its first graph is built with.
     func setInitialStereoAlignment(_ alignment: StereoBassAlignment?) { stereoAlignment = alignment }
 
+    /// E35 S3: the CROSSTALK stage list (graph ABI v58) the next graph build adds on lanes 0 and 1, or nil for none.
+    /// Designed by the engine on the control thread (`Speaker3DRuntime`); the session only carries it. Global bypass,
+    /// the reference audition and a headphone profile leave it out of the graph.
+    private var crosstalkParameters: [Float]?
+
+    /// E35 S3. Before the session starts: the canceller its first graph is built with.
+    func setInitialCrosstalk(_ parameters: [Float]?) { crosstalkParameters = parameters }
+
+    /// E35 S3. Control thread. Adds, changes (a strength edit is a posted parameter) or removes the canceller on the
+    /// running graph. A refused edit restores the previous list, which still matches the running graph, and throws.
+    func applyCrosstalk(_ parameters: [Float]?) throws {
+        let previous = crosstalkParameters
+        guard parameters != previous else { return }
+        crosstalkParameters = parameters
+        guard let snapshot = lastGraphSnapshot else { return }
+        if !refreshUnifiedGraph(for: snapshot) {
+            crosstalkParameters = previous
+            throw LiveNChannelTransportError.unifiedGraphRejected(lastGraphRefusal ?? .specRejected)
+        }
+    }
+
     func setDynamicsExtras(_ extras: DynamicsGraphExtras?) { dynamicsExtras = extras }
 
     /// E25 S2. Control thread. Sets the mono-bass filter and speaker feed calibration of this stereo session. The
@@ -905,17 +962,21 @@ final class CoreAudioTransportSession {
     var unifiedGraphReadback: UnifiedGraphHost? { unifiedGraphActive ? unifiedGraphHost : nil }
 
     /// Control thread. Builds or updates the core graph for `snapshot` and attaches it. A refusal never falls back:
-    /// it leaves a running graph as it was and is recorded in `lastGraphRefusal`.
+    /// it leaves a running graph as it was and is recorded in `lastGraphRefusal`. With `countingPublication` (only
+    /// `publishDSPGraph`), the outcome joins the publication tally under the same lock hold: refused or applied in step
+    /// now, a build off the caller when it ends (E23 S9 part 3, G109).
     @discardableResult
     private func refreshUnifiedGraph(
         for snapshot: N60DSPGraphSnapshot, headphone candidate: HeadphoneDeviceProfileConfiguration? = nil,
-        synchronous: Bool = false
+        synchronous: Bool = false, countingPublication: Bool = false
     ) -> Bool {
         graphRefreshLock.lock(); defer { graphRefreshLock.unlock() }
-        guard let bridge else { return false }
+        guard let bridge else {
+            if countingPublication { publicationTally.publishReturned(accepted: false, building: false) }
+            return false
+        }
         refreshSerial &+= 1
         let serial = refreshSerial
-        lastRefreshDeferred = false
         lastGraphSnapshot = snapshot
         unifiedGraphFallbackReason = nil
         lastGraphRefusal = nil
@@ -923,6 +984,7 @@ final class CoreAudioTransportSession {
         // E23 K1: there is no kernel to fall back to. A refusal leaves a running graph as it was (the edit is rejected
         // and the caller throws the reason); with no graph attached the start fails with the reason.
         func refuse(_ reason: UnifiedGraphFallbackReason) -> Bool {
+            if countingPublication { publicationTally.publishReturned(accepted: false, building: false) }
             lastGraphRefusal = reason
             if !N60RealtimeAudioBridgeUnifiedGraphActive(bridge) { unifiedGraphFallbackReason = reason }
             return false
@@ -957,6 +1019,10 @@ final class CoreAudioTransportSession {
            let params = AmbientUnmaskOverlay.stageParameters(
             base: configuration.stereoStages.ambient, plannedCutsDB: cuts, sampleRate: outputFormat.sampleRate) {
             configuration.stereoStages.ambient = params
+        }
+        if let crosstalkParameters, !headphoneDSPConfigured,
+           !(mutable.bypassed || mutable.auditionMode == N60AuditionModeReference) {
+            configuration.stereoStages.crosstalk = crosstalkParameters
         }
         if let liveGenerator {
             configuration.generatorParams = liveGenerator.params
@@ -1054,7 +1120,10 @@ final class CoreAudioTransportSession {
             }
             unifiedGraphHost?.collect()
             if let candidate { headphoneProfile = candidate }
-            lastRefreshDeferred = building
+            if countingPublication {
+                publicationTally.publishReturned(accepted: true, building: building)
+                if building { countedDeferredSerials.insert(serial) }
+            }
             return true
         } catch {
             return refuse(unifiedGraphHost == nil ? .graphBuildFailed : .specRejected)
@@ -1159,7 +1228,13 @@ final class CoreAudioTransportSession {
         case .success:
             return  // superseded: the later refresh owns the readback and its own count
         case .failure:
-            guard bridge != nil, let snapshot = lastGraphSnapshot else { return }
+            guard bridge != nil, let snapshot = lastGraphSnapshot else {
+                // E23 S9 part 3 (G109): the session tore down while the build failed; nothing repairs it, so it counts.
+                graphRefreshLock.lock()
+                publicationTally.deferredBuildEnded(.failedAndRefused, counted: counted)
+                graphRefreshLock.unlock()
+                return
+            }
             let republished = refreshUnifiedGraph(for: snapshot, synchronous: true)
             graphRefreshLock.lock()
             publicationTally.deferredBuildEnded(republished ? .failedThenRepublished : .failedAndRefused, counted: counted)
@@ -1173,12 +1248,7 @@ final class CoreAudioTransportSession {
         let signpost = AppSignposts.signposter.beginInterval("publishDSPGraph")
         defer { AppSignposts.signposter.endInterval("publishDSPGraph", signpost) }
         guard bridge != nil else { throw CoreAudioTransportError.dspGraphPublicationFailed }
-        let accepted = refreshUnifiedGraph(for: original)
-        graphRefreshLock.lock()
-        let building = accepted && lastRefreshDeferred
-        publicationTally.publishReturned(accepted: accepted, building: building)
-        if building { countedDeferredSerials.insert(refreshSerial) }
-        graphRefreshLock.unlock()
+        let accepted = refreshUnifiedGraph(for: original, countingPublication: true)
         guard accepted else {
             throw LiveNChannelTransportError.unifiedGraphRejected(lastGraphRefusal ?? .specRejected)
         }
@@ -1251,6 +1321,8 @@ final class CoreAudioTransportSession {
             N60RealtimeAudioBridgeDestroy(bridge)
             self.bridge = nil
         }
+        // E35 S3 part 5: the surround render outlives the bridge whose capture callback ran it.
+        surroundRenderer = nil
         // The host outlives the bridge that rendered it; release it only after destroy.
         unifiedGraphHost?.release()
         unifiedGraphHost = nil

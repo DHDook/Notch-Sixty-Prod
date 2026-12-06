@@ -56,6 +56,7 @@ final class AudioIOEngine {
     let binauralProfileAssetStore: BinauralProfileAssetStore
     /// E6 S9c: converted HRTF assets per (asset, rate), shared by session start and live asset swaps.
     let binauralAssetCache = BinauralResampledAssetCache()
+    let speaker3DRuntime = Speaker3DRuntime()  // E35 S3: the crosstalk canceller's settings, status and design cache
     /// Newest live HRTF asset swap request; an older prepare that finishes later is dropped.
     private(set) var headphoneAssetGeneration: UInt64 = 0
     let masterVolumeStore: (any MasterVolumePersisting)?
@@ -658,18 +659,6 @@ final class AudioIOEngine {
 
     var liveNChannelActive: Bool { nChannelTransportSession != nil }
 
-    /// E6 S12h part 3 (G50, G51): the delta audition runs on the program lanes of an unrouted speaker graph. A routed
-    /// session (each output has its own crossover, delay and protection) and Virtual Speakers (the ears are rendered
-    /// from the lanes) refuse it, so the picker does not offer it there.
-    var deltaAuditionAvailable: Bool {
-        if nChannelTransportSession?.routePlan.isRouted == true { return false }
-        if binauralHeadphoneTransportSession != nil { return false }
-        if let headphone = headphoneDeviceProfileConfiguration, headphone.enabled, headphone.spatialMode == .virtualSpeakers {
-            return false
-        }
-        return true
-    }
-
     /// Test seam (E6 S9c2): puts the engine in `.running` with a hardware-free N-channel session, so the live
     /// setters, the planner and the session-kind paths run against a real bridge and graph without Core Audio.
     func installTestingNChannelSession(_ session: CoreAudioNChannelTransportSession) throws {
@@ -1085,8 +1074,7 @@ final class AudioIOEngine {
 
     // MARK: E6 S9b live edits on a graph-rendered N-channel or binaural session
 
-    /// Every engine setting that shapes an N-channel or binaural graph, so a setter can build the graph for the
-    /// candidate value and publish it before it commits the value.
+    /// Every engine setting that shapes an N-channel or binaural graph, so a setter can publish a candidate before it commits it.
     struct LiveGraphInputs {
         var stereoEQ: StereoEQConfiguration
         var dynamics: DynamicsConfiguration
@@ -1096,9 +1084,9 @@ final class AudioIOEngine {
         var room: RoomCorrectionConfiguration
         var speakerIR: SpeakerIRConfiguration
         var ambient: AmbientCompensationTarget
-        /// E12 S4a: the guided-setup Level step's noise. nil (the default) means no generator stage. Any hand-built
-        /// inputs must carry this forward or a later edit drops the noise.
+        /// E12 S4a: the guided-setup Level step's noise (nil: no generator stage). Hand-built inputs must carry it forward.
         var generator: LiveGenerator?
+        var speaker3D = Speaker3DSettings()  // E35 S3: the crosstalk canceller (front pair of a two-speaker layout)
     }
 
     /// E12 S4a: the generator currently published to the live graph, or nil when none is playing. Never persisted:
@@ -1116,7 +1104,7 @@ final class AudioIOEngine {
     /// leaves the playing state as it was when the running session cannot take the edit (kernel render, binaural,
     /// flag off), the selection matches no lane, or the settings cannot form a stage at the output rate.
     func setLiveGenerator(_ settings: SignalGeneratorSettings?, selection: SignalGeneratorLaneSelection = .allProgram(includeLFE: false)) throws {
-        if probeStimulusInstalled { throw MIMOProbeFeedError.generatorBusy }  // E19 S12c: the probe owns the stage
+        try refuseGeneratorEditWhileOwned()  // E19 S12c probe, E38 S2 moving-mic take: each owns the stage while it runs
         if let session = nChannelTransportSession, liveGraphEditsAvailable {
             var wanted: LiveGenerator?
             if let settings {
@@ -1168,7 +1156,7 @@ final class AudioIOEngine {
             playback: playbackControlConfiguration, gain: gainConfiguration,
             bass: bassManagementConfiguration, room: roomCorrectionConfiguration,
             speakerIR: speakerIRConfiguration, ambient: ambientCompensationRuntimeTarget,
-            generator: liveGenerator)
+            generator: liveGenerator, speaker3D: speaker3DRuntime.settings)
     }
 
     /// True when the running N-channel or binaural session is rendered by the graph, so the setters can republish

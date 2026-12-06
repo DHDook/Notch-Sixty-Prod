@@ -189,9 +189,10 @@ final class AudioInputPathModel: ObservableObject {
     }
 
     /// Production wiring (E36 S5): real Core Audio status, system output and persisted previous-output record.
-    /// `latencySource` supplies the total added delay plus the DAC latency; E31 provides the production value (gap G13).
+    /// `latencySource` supplies the total added delay plus the DAC latency; production passes `LipSyncLatencySource` (E31 S3,
+    /// closes E36 G13).
     static func production(
-        openURL: @escaping (URL) -> Void, latencySource: @escaping () -> DriverLatencyInputs? = { nil }
+        openURL: @escaping (URL) -> Void, latencySource: @escaping () -> DriverLatencyInputs?
     ) -> AudioInputPathModel {
         let access = SystemHALPropertyStore()
         let driver = DriverStatusModel(

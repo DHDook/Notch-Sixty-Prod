@@ -8,6 +8,8 @@ import Foundation
 enum RoomCorrectionCore {
     enum CoreError: Error, Equatable {
         case status(Int32)
+        /// A measured-magnitude override that is not one finite value per grid point (E38 S3).
+        case invalidMeasuredOverride
     }
 
     static var abiVersion: UInt32 { n60_correct_abi_version() }
@@ -70,14 +72,43 @@ enum RoomCorrectionCore {
     }
 
     /// Designs one channel on the correction grid from its impulse responses at every seat.
+    ///
+    /// E38 S3 (Q2 hybrid): `measuredOverrideDB` (one value per grid point, for example a moving-mic average joined to
+    /// the seats' own magnitude) replaces the seats' measured magnitude; the core power-smooths it by its
+    /// `smoothing_octaves` (1/6 octave) like a seat, and the seat spread, excess phase and coherence still come from
+    /// the seats. Off-thread design maths; allocates.
     static func designGrid(
         seats: [SeatImpulseResponse],
         sampleRate: Double,
         mainSeat: Int,
         mode: RoomCorrectionLatencyMode,
         phaseLimitHz: Double = 500,
-        maximumBoostDB: Double = 6
+        maximumBoostDB: Double = 6,
+        measuredOverrideDB: [Double]? = nil
     ) throws -> RoomCorrectionGridDesign {
+        try designGridMeasuring(
+            seats: seats, sampleRate: sampleRate, mainSeat: mainSeat, mode: mode, phaseLimitHz: phaseLimitHz,
+            maximumBoostDB: maximumBoostDB, measuredOverrideDB: measuredOverrideDB).design
+    }
+
+    /// `designGrid` that also returns the measured magnitude the design used (`measured_db`, after the core's
+    /// smoothing of `smoothingOctaves`; nil keeps the core default of 1/6 octave).
+    static func designGridMeasuring(
+        seats: [SeatImpulseResponse],
+        sampleRate: Double,
+        mainSeat: Int,
+        mode: RoomCorrectionLatencyMode,
+        phaseLimitHz: Double = 500,
+        maximumBoostDB: Double = 6,
+        measuredOverrideDB: [Double]? = nil,
+        smoothingOctaves: Double? = nil
+    ) throws -> (design: RoomCorrectionGridDesign, measuredDB: [Double]) {
+        let count = Int(n60_correct_grid_size())
+        if let measuredOverrideDB {
+            guard measuredOverrideDB.count == count, measuredOverrideDB.allSatisfy(\.isFinite) else {
+                throw CoreError.invalidMeasuredOverride
+            }
+        }
         let buffers = seats.map { seat -> UnsafeMutablePointer<Float> in
             let pointer = UnsafeMutablePointer<Float>.allocate(capacity: max(seat.samples.count, 1))
             pointer.initialize(from: seat.samples, count: seat.samples.count)
@@ -93,7 +124,8 @@ enum RoomCorrectionCore {
         n60_correct_design_defaults(mode.designMode, &params)
         params.phase_limit_hz = phaseLimitHz
         params.max_boost_db = maximumBoostDB
-        let count = Int(n60_correct_grid_size())
+        if let smoothingOctaves { params.smoothing_octaves = smoothingOctaves }
+        var measured = [Double](repeating: 0, count: count)
         var design = RoomCorrectionGridDesign(
             correctionDB: [Double](repeating: 0, count: count), correctionPhaseRadians: [Double](repeating: 0, count: count),
             coherence: [Double](repeating: 0, count: count), seatContribution: [])
@@ -106,10 +138,20 @@ enum RoomCorrectionCore {
             let designStatus: Int32 = design.correctionDB.withUnsafeMutableBufferPointer { db in
                 design.correctionPhaseRadians.withUnsafeMutableBufferPointer { phase in
                     design.coherence.withUnsafeMutableBufferPointer { coherence in
-                        var grid = n60_correct_design_grid(
-                            correction_db: db.baseAddress, correction_phase_rad: phase.baseAddress,
-                            coherence: coherence.baseAddress, measured_db: nil, seat_spread_db: nil, boost_limit_db: nil)
-                        return n60_correct_design_channel(&problem, 0, &params, &grid)
+                        measured.withUnsafeMutableBufferPointer { measuredPointer in
+                            var grid = n60_correct_design_grid(
+                                correction_db: db.baseAddress, correction_phase_rad: phase.baseAddress,
+                                coherence: coherence.baseAddress, measured_db: measuredPointer.baseAddress,
+                                seat_spread_db: nil, boost_limit_db: nil)
+                            guard let measuredOverrideDB else {
+                                return n60_correct_design_channel(&problem, 0, &params, &grid)
+                            }
+                            return measuredOverrideDB.withUnsafeBufferPointer { override in
+                                params.measured_db_override = override.baseAddress
+                                defer { params.measured_db_override = nil }
+                                return n60_correct_design_channel(&problem, 0, &params, &grid)
+                            }
+                        }
                     }
                 }
             }
@@ -120,7 +162,7 @@ enum RoomCorrectionCore {
         }
         guard status == 0 else { throw CoreError.status(status) }
         design.seatContribution = contribution
-        return design
+        return (design, measured)
     }
 
     /// Synthesises a grid design into taps at the device rate. Returns the taps and the declared latency.

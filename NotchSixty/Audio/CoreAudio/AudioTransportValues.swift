@@ -195,6 +195,25 @@ struct AudioTransportCounters: Equatable, Sendable {
     }
 }
 
+/// E31 S3 (G12): what a running session holds before the graph, for the lip-sync total. Read on the control plane.
+/// Tap path: the private aggregate (its input buffer, latency and safety offset are read from Core Audio) and the bridge's
+/// steady-state queue. Virtual-driver path: the ring prime the reader keeps and the same bridge queue.
+struct TransportCaptureBuffering: Equatable, Sendable {
+    /// The tap aggregate; nil on the virtual-driver path.
+    var aggregateDeviceID: AudioDeviceID?
+    /// The virtual-driver ring prime, in frames at `inputRate`; nil on the tap path.
+    var ringPrimeFrames: UInt32?
+    /// The bridge's steady-state target fill (`startupGateTargetFrames`), in frames at `inputRate`.
+    var bridgeTargetFrames: UInt32
+    /// The clock the two frame counts above run on: the tap's rate, or the DAC's on the driver path.
+    var inputRate: Double
+    /// E31 S7 part 2 (G21): the bridge converts the rate (the clock core with e37.clock-sync, or the legacy adaptive SRC).
+    /// Its capture and output callbacks then run at two periods that are not phase-locked, so the target already holds
+    /// part of the block just captured (`SignalPathInputBuffering.make`); false for the same-rate queue, whose target
+    /// waits behind the whole block. Measured by `n60core_lipsync_input_delay`.
+    var rateConverting = false
+}
+
 struct AudioStartupGatePolicy: Equatable, Sendable {
     let steadyStateTargetFrames: UInt32
     let activationBufferedFrames: UInt32

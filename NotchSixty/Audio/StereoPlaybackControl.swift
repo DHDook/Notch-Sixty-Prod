@@ -518,15 +518,6 @@ struct StereoEQConfiguration: Equatable, Codable, Sendable {
         let balance = playbackConfiguration.balanceLinearGains
         graph.balanceGainLeftLinear = balance.left
         graph.balanceGainRightLinear = balance.right
-        guard N60DSPGraphSnapshotSetSymmetryBalance(
-            &graph,
-            playbackConfiguration.symmetryBalancePosition,
-            playbackConfiguration.symmetryBalanceEnabled
-        ) else {
-            throw PlaybackControlConfigurationError.invalidSymmetryBalance(
-                playbackConfiguration.symmetryBalancePosition
-            )
-        }
         guard N60DSPGraphSnapshotSetSpeakerCrossfeed(
             &graph,
             playbackConfiguration.speakerCrossfeedAmount,
@@ -534,30 +525,6 @@ struct StereoEQConfiguration: Equatable, Codable, Sendable {
         ) else {
             throw PlaybackControlConfigurationError.invalidSpeakerCrossfeed(
                 playbackConfiguration.speakerCrossfeedAmount
-            )
-        }
-        guard PlaybackControlConfiguration.crosstalkCancellationAmountRange.contains(
-            playbackConfiguration.crosstalkCancellationAmount
-        ) else {
-            throw PlaybackControlConfigurationError.invalidCrosstalkCancellationAmount(
-                playbackConfiguration.crosstalkCancellationAmount
-            )
-        }
-        guard PlaybackControlConfiguration.crosstalkHeadShadowFrequencyRange.contains(
-            playbackConfiguration.crosstalkHeadShadowFrequencyHz
-        ) else {
-            throw PlaybackControlConfigurationError.invalidCrosstalkHeadShadowFrequency(
-                playbackConfiguration.crosstalkHeadShadowFrequencyHz
-            )
-        }
-        guard N60DSPGraphSnapshotSetCrosstalkCancellation(
-            &graph,
-            playbackConfiguration.crosstalkCancellationAmount,
-            playbackConfiguration.crosstalkHeadShadowFrequencyHz,
-            playbackConfiguration.crosstalkCancellationEnabled
-        ) else {
-            throw PlaybackControlConfigurationError.invalidCrosstalkHeadShadowFrequency(
-                playbackConfiguration.crosstalkHeadShadowFrequencyHz
             )
         }
         graph.bypassed = playbackConfiguration.globalBypassed
@@ -979,9 +946,7 @@ extension PlaybackControlConfiguration {
     /// Global bypass is reported separately.
     var hasActiveImageProcessing: Bool {
         abs(balance) > 1.0e-9
-            || (symmetryBalanceEnabled && abs(symmetryBalancePosition) > 1.0e-9)
             || (speakerCrossfeedEnabled && speakerCrossfeedAmount > 0)
-            || (crosstalkCancellationEnabled && crosstalkCancellationAmount > 0)
             || abs(interChannelDelayMs) > 1.0e-9
             || auditionMode != .processed
     }
@@ -990,7 +955,6 @@ extension PlaybackControlConfiguration {
 enum AuditionMode: String, CaseIterable, Identifiable, Sendable {
     case processed
     case reference
-    case delta
 
     var id: String { rawValue }
 
@@ -998,7 +962,6 @@ enum AuditionMode: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .processed: return "Processed"
         case .reference: return "Reference"
-        case .delta: return "Delta"
         }
     }
 
@@ -1006,53 +969,34 @@ enum AuditionMode: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .processed: return N60AuditionModeProcessed
         case .reference: return N60AuditionModeReference
-        case .delta: return N60AuditionModeDelta
         }
     }
 }
 
 struct PlaybackControlConfiguration: Equatable, Sendable {
     static let balanceRange = -1.0...1.0
-    static let symmetryBalanceRange = -1.0...1.0
     static let speakerCrossfeedRange = 0.0...0.5
-    static let crosstalkCancellationAmountRange = 0.0...1.0
-    static let crosstalkHeadShadowFrequencyRange = 200.0...2000.0
     static let interChannelDelayRange = -20.0...20.0
 
     var balance: Double
-    var symmetryBalanceEnabled: Bool
-    var symmetryBalancePosition: Double
     var speakerCrossfeedEnabled: Bool
     var speakerCrossfeedAmount: Double
-    var crosstalkCancellationEnabled: Bool
-    var crosstalkCancellationAmount: Double
-    var crosstalkHeadShadowFrequencyHz: Double
     var interChannelDelayMs: Double
     var globalBypassed: Bool
     var auditionMode: AuditionMode
 
     init(
         balance: Double = 0,
-        symmetryBalanceEnabled: Bool = false,
-        symmetryBalancePosition: Double = 0,
         speakerCrossfeedEnabled: Bool = false,
         speakerCrossfeedAmount: Double = 0,
-        crosstalkCancellationEnabled: Bool = false,
-        crosstalkCancellationAmount: Double = 0.5,
-        crosstalkHeadShadowFrequencyHz: Double = 700,
         interChannelDelayMs: Double = 0,
         globalBypassed: Bool = false,
         flatAuditionEnabled: Bool = false,
         auditionMode: AuditionMode? = nil
     ) {
         self.balance = balance
-        self.symmetryBalanceEnabled = symmetryBalanceEnabled
-        self.symmetryBalancePosition = symmetryBalancePosition
         self.speakerCrossfeedEnabled = speakerCrossfeedEnabled
         self.speakerCrossfeedAmount = speakerCrossfeedAmount
-        self.crosstalkCancellationEnabled = crosstalkCancellationEnabled
-        self.crosstalkCancellationAmount = crosstalkCancellationAmount
-        self.crosstalkHeadShadowFrequencyHz = crosstalkHeadShadowFrequencyHz
         self.interChannelDelayMs = interChannelDelayMs
         self.globalBypassed = globalBypassed
         self.auditionMode = auditionMode ?? (flatAuditionEnabled ? .reference : .processed)
@@ -1077,24 +1021,15 @@ struct PlaybackControlConfiguration: Equatable, Sendable {
 
 enum PlaybackControlConfigurationError: Error, LocalizedError, Equatable {
     case invalidBalance(Double)
-    case invalidSymmetryBalance(Double)
     case invalidSpeakerCrossfeed(Double)
-    case invalidCrosstalkCancellationAmount(Double)
-    case invalidCrosstalkHeadShadowFrequency(Double)
     case invalidInterChannelDelay(Double)
 
     var errorDescription: String? {
         switch self {
         case .invalidBalance(let value):
             return "Channel balance \(value) is outside the supported -1...+1 range."
-        case .invalidSymmetryBalance(let value):
-            return "Listening-position symmetry \(value) is outside the supported -1...+1 range."
         case .invalidSpeakerCrossfeed(let value):
             return "Speaker crossfeed \(value) is outside the supported 0...0.5 range."
-        case .invalidCrosstalkCancellationAmount(let value):
-            return "Crosstalk cancellation amount \(value) is outside the supported 0...1 range."
-        case .invalidCrosstalkHeadShadowFrequency(let value):
-            return "Crosstalk head-shadow frequency \(value) Hz is outside the supported 200...2000 Hz range."
         case .invalidInterChannelDelay(let value):
             return "Inter-channel delay \(value) ms is outside the supported -20...+20 ms range."
         }

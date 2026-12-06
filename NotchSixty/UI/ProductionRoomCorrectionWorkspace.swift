@@ -15,6 +15,8 @@ struct ProductionRoomCorrectionWorkspace: View {
 
     @State private var actionError: String?
     @State private var positionName = ""
+    @State private var showsMovingMic = false
+    @State private var movingMicPairs: [(left: MeasurementRecord, right: MeasurementRecord)] = []
     @State private var importingMicrophoneCalibration = false
     @State private var importingTargetCurve = false
     @State private var targetEditorText = ""
@@ -65,6 +67,11 @@ struct ProductionRoomCorrectionWorkspace: View {
                     positionsCard
                 }
 
+                if mode.showsDesign,
+                   RoomCorrectionMagnitudeSourceCard.shows(projects: projects, pairCount: movingMicPairs.count) {
+                    RoomCorrectionMagnitudeSourceCard(projects: projects, pairs: movingMicPairs) { actionError = $0 }
+                }
+
                 if mode.showsDesign, projects.aggregate != nil {
                     targetDesignCard
                     RoomCorrectionTargetEditorCard(
@@ -89,6 +96,7 @@ struct ProductionRoomCorrectionWorkspace: View {
             }
         }
         .task { calibration.prepareForUse() }
+        .task { reloadMovingMicPairs() }
         .task(id: profiles.selectedSystemProfileID) {
             projects.prepareForUse()
             do {
@@ -306,6 +314,16 @@ struct ProductionRoomCorrectionWorkspace: View {
         }
     }
 
+    /// E38 S3: the library's saved moving-mic pairs for the source card (read when the page opens and after a save).
+    private func reloadMovingMicPairs() {
+        guard MovingMicCaptureLauncher.isAvailable,
+              let records = try? MeasurementLibrary(root: MeasurementLibrary.defaultRoot()).load().records else {
+            movingMicPairs = []
+            return
+        }
+        movingMicPairs = RoomCorrectionMagnitudeSource.pairs(in: records)
+    }
+
     private var measurementCard: some View {
         VStack(alignment: .leading, spacing: DesignSpacing.l.pt) {
             Text("2. Measure").font(DesignType.sectionTitle.font)
@@ -392,6 +410,17 @@ struct ProductionRoomCorrectionWorkspace: View {
                 Text("This capture measures one listening position. After analysis, keep it as a named position below, then repeat for additional seats.")
                     .font(DesignType.caption.font)
                     .foregroundStyle(.secondary)
+                if MovingMicCaptureLauncher.isAvailable {
+                    // E38 S2: a magnitude-only Left and Right average over the listening area, saved to the library.
+                    Button("Measure a Moving-Mic Average...") { showsMovingMic = true }
+                        .sheet(isPresented: $showsMovingMic) {
+                            MovingMicCaptureSheetHost(
+                                launcher: MovingMicCaptureLauncher(engine: engine, profiles: profiles, calibration: calibration),
+                                mode: .pair, library: MeasurementLibrary(root: MeasurementLibrary.defaultRoot()),
+                                onSaved: { reloadMovingMicPairs() },
+                                onUseAsSource: { try projects.useMovingMicPair(left: $0, right: $1) })
+                        }
+                }
             }
         }
         .padding(DesignSpacing.xl.pt)

@@ -36,11 +36,12 @@ extension FeatureFlag {
         .subAwareAnc, .longFIR, .outputProtection, .headphones, .mimoTreatment, .dynamicsExtras, .roomModel,
         .parallelRender, .multirate, .rateAdapt, .coreDesigners,
         .eqPageEnhancements, .dynamicsSound, .designLanguage, .followOutput, .dashboardRemote, .virtualDriver, .benchKit,
-        .blindListening,
+        .blindListening, .speaker3D,
         .setupFlow, .systemPages, .selfQualification, .headphonesPage, .activeAcousticsPage,
         .activeCommissioning, .settingsPage, .automation, .localAPI, .overloadStepDown,
         .filterExport, .autoDither,
-        .simpleExpertModes, .driftMeter, .clockSync, .idleRender, .signalPath
+        .simpleExpertModes, .driftMeter, .clockSync, .idleRender, .signalPath,
+        .movingMicAverage
     ]
 
     /// E4 S14: the control plane renews a dead-man lease on the live anti-noise; the render path
@@ -624,8 +625,10 @@ extension FeatureFlag {
 }
 
 extension FeatureFlag {
-    /// E31: signal path and history. S4 adds undo and redo on the Headphones, Plug-ins and Room Correction pages (Edit menu,
-    /// Cmd-Z and Shift-Cmd-Z); later slices add the per-stage latency view, lip-sync, protected-page undo and snapshots.
+    /// E31: signal path and history. S1 adds the model (`SignalPathModel`, `BitExactEvaluator`) and the core latency query
+    /// with no reader of the flag; S4 adds undo and redo on the Headphones, Plug-ins and Room Correction pages (Edit menu,
+    /// Cmd-Z and Shift-Cmd-Z); S2 shows the Playback > Signal path page; S3 adds the lip-sync total to the Dashboard latency tile
+    /// and writes "to the speaker" to the virtual driver (E36 G13); later slices add protected-page undo and snapshots.
     /// Swift only; the engine never reads it. Off: no undo on those pages, as before. Dark until S7 graduates it; removed in the
     /// flag-cleanup phase.
     static let signalPath = FeatureFlag(
@@ -675,6 +678,31 @@ extension FeatureFlag {
         id: "e17.dither",
         title: "Output dither",
         epic: "E17",
+        graduated: true
+    )
+}
+
+extension FeatureFlag {
+    /// E35: 3D sound from two speakers (crosstalk cancellation). S1 adds only the design core (`n60/xtc.h`); no Swift reads
+    /// the flag yet (S2 builds the stage, S3 the page). Off: the app is as before. Dark until S3 graduates it; removed in the
+    /// flag-cleanup phase.
+    static let speaker3D = FeatureFlag(
+        id: "e35.speaker-3d",
+        title: "3D sound from two speakers",
+        epic: "E35"
+    )
+}
+
+extension FeatureFlag {
+    /// E38 I1: moving-mic spatial averaging. S2 adds the capture sheet (Room Correction "2. Measure" card and the
+    /// measurement library) and magnitude-only library records; S3 makes a moving-mic pair a correction source (the
+    /// Room Correction "Correction source" card, the library and the guided setup lanes). Swift only; the engine never
+    /// reads it. Off: no moving-mic entry or source shows and designs use the sweeps. Graduated in S3 (default on);
+    /// removed in the flag-cleanup phase.
+    static let movingMicAverage = FeatureFlag(
+        id: "e38.moving-mic-average",
+        title: "Moving-mic average",
+        epic: "E38",
         graduated: true
     )
 }

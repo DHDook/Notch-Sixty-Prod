@@ -74,6 +74,8 @@ final class EditHistory<State: Equatable> {
         self.adjustRestored = adjustRestored
     }
 
+    /// The message of the last refused undo or redo (E31 S5), nil until one is refused.
+    private(set) var lastRefusal: String?
     var undoCount: Int { undoEntries.count }
     var redoCount: Int { redoEntries.count }
     var isGestureOpen: Bool { gestureBefore != nil }
@@ -250,6 +252,15 @@ final class EditHistory<State: Equatable> {
         undoManager.setActionName(entry.name)
     }
 
+    /// E31 S5: an undo or redo the page refused (validation, current hardware) keeps the live value; the reason is shown
+    /// on the page that is open, which listens for `.editHistoryRefused`.
+    private func announceRefusal(_ entry: Entry, toBefore: Bool, error: Error) {
+        let verb = toBefore ? "undo" : "redo"
+        let message = "Could not \(verb) \(entry.name): \(error.localizedDescription) The current value is kept."
+        lastRefusal = message
+        NotificationCenter.default.post(name: .editHistoryRefused, object: nil, userInfo: ["reason": message])
+    }
+
     /// Moves the live state from one side of `entry` to the other, if it is still on the side the
     /// entry expects; otherwise the history is stale and is cleared.
     private func restore(_ entry: Entry, toBefore: Bool) {
@@ -268,12 +279,14 @@ final class EditHistory<State: Equatable> {
             expected = target
             pendingApply = Task { @MainActor [weak self] in
                 do { try await applyAsync(target) } catch {
+                    self?.announceRefusal(entry, toBefore: toBefore, error: error)
                     self?.clear()
                     if let live = self?.live { self?.expected = live() }
                 }
             }
         } else if let apply {
             do { try apply(target) } catch {
+                announceRefusal(entry, toBefore: toBefore, error: error)
                 clear()
                 expected = live()
                 return
@@ -290,4 +303,9 @@ final class EditHistory<State: Equatable> {
             registerUndo(entry)
         }
     }
+}
+
+extension Notification.Name {
+    /// E31 S5: posted when an undo or redo is refused; `userInfo["reason"]` is the sentence to show.
+    static let editHistoryRefused = Notification.Name("NotchSixty.editHistoryRefused")
 }

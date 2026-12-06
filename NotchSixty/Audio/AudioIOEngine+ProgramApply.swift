@@ -411,12 +411,6 @@ extension AudioIOEngine {
         let inputs = candidate ?? currentLiveGraphInputs
         let playback = inputs.playback
         if FIRUpdatePolicy.isRawBypassed(playback) || playback.auditionMode == .reference { return nil }
-        // E6 S12h part 3 (G50): the delta runs on the program lanes of a speaker graph (mask form, ABI v31). Virtual
-        // Speakers renders the ears from the lanes, so a lane delta would not be what the listener hears.
-        let deltaAudition = playback.auditionMode == .delta
-        if deltaAudition, virtualSpeakers {
-            throw LiveNChannelTransportError.unsupportedActiveDSP("delta audition in Virtual Speakers mode")
-        }
         // E8 S11b: stereo plus sub lanes folds the user's crossover (monitor mode, phase alignment, filter) into the
         // session's one bass management; every other layout keeps the route plan's own split and a disabled crossover.
         let subLaneTotal = subwooferCount ?? 0
@@ -542,6 +536,11 @@ extension AudioIOEngine {
             base: stereo.stereoStages.ambient, plannedCutsDB: cuts, sampleRate: sampleRate) {
             stereo.stereoStages.ambient = params
         }
+        // E35 S3: the crosstalk canceller rides on the front pair of a two-speaker layout; Virtual Speakers and wider
+        // layouts leave it out (the page names why). The design is cached per rate and geometry.
+        stereo.stereoStages.crosstalk = speaker3DRuntime.stage(
+            inputs.speaker3D, sampleRate: sampleRate, placement: Speaker3DPlacement(shape: shape, virtualSpeakers: virtualSpeakers)
+        ).parameters
         // Bypassed EQ covers every lane (the other program stages follow the lane set of the EQ mode).
         let mode: UnifiedGraphProgramDSP.EQMode
         switch inputs.stereoEQ.bypassed ? .linked : inputs.stereoEQ.channelMode {
@@ -551,7 +550,6 @@ extension AudioIOEngine {
         }
         var program = UnifiedGraphProgramDSP(
             stereo: stereo, shape: shape, eqMode: mode, virtualSpeakers: virtualSpeakers, groupEQ: try inputs.stereoEQ.groupCurves(shape: shape, sampleRate: sampleRate))
-        program.deltaAudition = deltaAudition
         // The latency match: every source lane (mains and, with a lane plan, subwoofers) arrives `pad` frames later, before
         // bass management. Without a lane plan the subs are derived from the delayed mains.
         var padDelays = installedLanes?.delays ?? [:]

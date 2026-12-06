@@ -266,7 +266,6 @@ uint32_t rankBase(uint32_t kind) {
         case N60_STAGE_SPEAKER_IR: return 15;
         case N60_STAGE_AMBIENT: return 16;
         case N60_STAGE_CORE_DYNAMICS: return 17;
-        case N60_STAGE_SYMMETRY: return 18;
         case N60_STAGE_CROSSFEED: return 19;
         case N60_STAGE_CROSSTALK: return 20;
         case N60_STAGE_OUTPUT_GAIN: return 21;
@@ -286,13 +285,11 @@ uint32_t rankBase(uint32_t kind) {
 }
 
 // Ranks are scaled by ten so a stage can sit between two older kinds (BINAURAL, 17.5: after
-// CORE_DYNAMICS and before SYMMETRY).
+// CORE_DYNAMICS and before CROSSFEED).
 uint32_t rankOf(uint32_t kind) {
     if (kind == N60_STAGE_BINAURAL) return 175;
     if (kind == N60_STAGE_EXTERNAL) return 125;
     if (kind == N60_STAGE_LANE_DELAY) return 126;       // ABI v28: after EXTERNAL, before BASS_MGMT (130); runs as DELAY
-    if (kind == N60_STAGE_DELTA_CAPTURE) return 15;     // ABI v30: after SANITISE (10), before METER_IN (20)
-    if (kind == N60_STAGE_DELTA_SUBTRACT) return 275;   // ABI v30: after PROTECTION (270), before MUTE (280)
     if (kind == N60_STAGE_GENERATOR) return 35;
     if (kind == N60_STAGE_CLEANUP) return 37;           // ABI v22: after the generator, before the denoiser (rank 40)
     if (kind == N60_STAGE_IMAGE) return 96;             // ABI v23: after the EQ tap, before the de-esser and the compressor
@@ -551,19 +548,6 @@ n60_status validateDesc(const n60_graph_desc &d) {
         total += stateStrideFor(s, d.sampleRate, d.firScheme) * laneCountFor(s, d.outputChannels);
         if (total > kMaxArenaBytes) return N60_STATUS_OUT_OF_MEMORY;
     }
-    // ABI v30: a delta audition is a capture and a subtract on the same pair, in that order, one pair per graph.
-    {
-        uint32_t captures = 0, subtracts = 0, capIdx = 0, subIdx = 0;
-        for (uint32_t i = 0; i < d.stageCount; ++i) {
-            if (d.stages[i].kind == N60_STAGE_DELTA_CAPTURE) { ++captures; capIdx = i; }
-            if (d.stages[i].kind == N60_STAGE_DELTA_SUBTRACT) { ++subtracts; subIdx = i; }
-        }
-        if (captures != subtracts || captures > 1) return N60_STATUS_BAD_ARGUMENT;
-        if (captures == 1 && (d.stages[capIdx].laneA != d.stages[subIdx].laneA || d.stages[capIdx].laneB != d.stages[subIdx].laneB ||
-                              d.stages[capIdx].laneMask != d.stages[subIdx].laneMask || capIdx > subIdx)) {
-            return N60_STATUS_BAD_ARGUMENT;
-        }
-    }
     // Every M/S decode must undo exactly one earlier encode on the same lane pair.
     bool used[N60_GRAPH_MAX_STAGES] = {};
     for (uint32_t i = 0; i < d.stageCount; ++i) {
@@ -779,10 +763,6 @@ n60_status buildSnapshot(const n60_graph_desc &d, uint32_t epoch, SnapHeader **o
             h->parallelEnd = i + 1;  // G27: workers have nothing left to claim after this stage
         }
     }
-    if (!deltaFinalize(h)) {  // ABI v30: the delta ring must hold each lane's latency plus a block
-        freeSnapshot(h);
-        return N60_STATUS_BAD_ARGUMENT;
-    }
     // E23 S7a: every stage is initialised, so each sheddable stage's state at build (its restore point) is final.
     for (uint32_t i = 0; i < d.stageCount; ++i) {
         if (plan[i].shed == 0) continue;
@@ -824,11 +804,6 @@ n60_status validateParam(const SnapHeader *snap, const StageRec &r, uint32_t par
         case N60_STAGE_GAIN:
             return (paramIndex != 0 || value < -10000.0f || value > 10000.0f) ? N60_STATUS_BAD_ARGUMENT : N60_STATUS_OK;  // ABI v19: negative inverts polarity
         case N60_STAGE_DELAY:
-            // A delta audition fixes each lane's alignment ring delay at build time, so a live delay edit would
-            // misalign the subtraction: the change rebuilds the graph instead.
-            for (uint32_t i = 0; i < snap->stageCount; ++i) {
-                if (stages(snap)[i].kind == N60_STAGE_DELTA_CAPTURE) return N60_STATUS_UNSUPPORTED;
-            }
             return (paramIndex != 0 || value < 0.0f || value > static_cast<float>(r.capacity))
                        ? N60_STATUS_BAD_ARGUMENT
                        : N60_STATUS_OK;
@@ -882,34 +857,83 @@ bool applyParam(SnapHeader *snap, uint32_t stageId, uint32_t paramIndex, float v
     return false;
 }
 
+// ABI v57 (E31 S1): the one per-stage latency rule. The frames stage `r` adds to each lane it writes; for a matrix stage,
+// what its ear lanes add after they take the worst source lane. n60_graph_describe_latency reports the same values.
+uint32_t stageAddedLatency(const SnapHeader *snap, const StageRec &r) N60_RT_NONBLOCKING {
+    if (r.kind == N60_STAGE_DELAY) return static_cast<uint32_t>(reinterpret_cast<const float *>(bytes(snap) + r.paramsOff)[0]);
+    if (isDspKind(r.kind)) return dspLatency(snap, r);
+    if (isMultibandKind(r.kind)) return multibandLatency(snap, r);
+    if (isSystemKind(r.kind)) return systemLatency(snap, r);
+    if (isMimoKind(r.kind)) return mimoLatency(snap, r);
+    if (isMatrixKind(r.kind)) return matrixLatency(snap, r);
+    return 0;
+}
+
+// Adds stage `r` to the per-lane totals. N source lanes of a matrix stage collapse onto two ear lanes: the ears carry the
+// worst source latency plus the stage's own, and the other source lanes (cleared by the stage) read 0.
+namespace {
+void applyStageLatency(const SnapHeader *snap, const StageRec &r, uint32_t *perLane) N60_RT_NONBLOCKING {
+    const uint32_t frames = stageAddedLatency(snap, r);
+    if (isMatrixKind(r.kind)) {
+        uint32_t worstSrc = 0;
+        for (uint32_t l = 0; l < r.laneCount; ++l) worstSrc = std::max(worstSrc, perLane[laneOf(r, l)]);
+        for (uint32_t l = 0; l < r.laneCount; ++l) perLane[laneOf(r, l)] = 0;
+        perLane[r.laneA] = perLane[r.laneB] = worstSrc + frames;
+        return;
+    }
+    if (frames == 0) return;
+    for (uint32_t l = 0; l < r.laneCount; ++l) perLane[laneOf(r, l)] += frames;
+}
+}  // namespace
+
 // Frames of latency each lane has accumulated through the stages before `upTo` (stage count for the whole chain).
-void snapshotLaneLatency(const SnapHeader *snap, uint32_t upTo, uint32_t *perLane) {
+void snapshotLaneLatency(const SnapHeader *snap, uint32_t upTo, uint32_t *perLane) N60_RT_NONBLOCKING {
     for (uint32_t l = 0; l < N60_GRAPH_MAX_CHANNELS; ++l) perLane[l] = 0;
     const StageRec *table = stages(snap);
-    for (uint32_t i = 0; i < snap->stageCount && i < upTo; ++i) {
+    for (uint32_t i = 0; i < snap->stageCount && i < upTo; ++i) applyStageLatency(snap, table[i], perLane);
+}
+
+// ABI v57 (E31 S1), control or worker thread: n60_graph_describe_latency over a built snapshot. `out` and `pathFrames` may
+// be null; `kinds` holds the described (not canonical) kind of each stage.
+void describeSnapshotLatency(const SnapHeader *snap, const uint32_t *kinds, n60_stage_latency *out, uint32_t *pathFrames,
+                             n60_latency_report *report) {
+    uint32_t perLane[N60_GRAPH_MAX_CHANNELS];
+    for (uint32_t l = 0; l < N60_GRAPH_MAX_CHANNELS; ++l) perLane[l] = 0;
+    const StageRec *table = stages(snap);
+    const uint32_t outCh = snap->outputChannels;
+    for (uint32_t i = 0; i < snap->stageCount; ++i) {
         const StageRec &r = table[i];
-        uint32_t frames = 0;
-        if (r.kind == N60_STAGE_DELAY) {
-            frames = static_cast<uint32_t>(reinterpret_cast<const float *>(bytes(snap) + r.paramsOff)[0]);
-        } else if (isDspKind(r.kind)) {
-            frames = dspLatency(snap, r);
-        } else if (isMultibandKind(r.kind)) {
-            frames = multibandLatency(snap, r);
-        } else if (isSystemKind(r.kind)) {
-            frames = systemLatency(snap, r);
-        } else if (isMimoKind(r.kind)) {
-            frames = mimoLatency(snap, r);
-        } else if (isMatrixKind(r.kind)) {
-            // N source lanes collapse onto two ear lanes: the ears carry the worst source latency.
-            uint32_t worstSrc = 0;
-            for (uint32_t l = 0; l < r.laneCount; ++l) worstSrc = std::max(worstSrc, perLane[laneOf(r, l)]);
-            for (uint32_t l = 0; l < r.laneCount; ++l) perLane[laneOf(r, l)] = 0;
-            perLane[r.laneA] = perLane[r.laneB] = worstSrc + matrixLatency(snap, r);
-            continue;
+        applyStageLatency(snap, r, perLane);
+        if (out != nullptr) {
+            n60_stage_latency &e = out[i];
+            e.stageId = r.id;
+            e.kind = kinds[i];
+            e.frames = stageAddedLatency(snap, r);
+            const float *p = reinterpret_cast<const float *>(bytes(snap) + r.paramsOff);
+            // r.kind is canonical: DRIVER_FIR_TWO_BAND is built as ROOM_FIR_TWO_BAND, so this covers both two-band kinds.
+            e.rateDivisor = (r.kind == N60_STAGE_ROOM_FIR_TWO_BAND || isMimoKind(r.kind)) && r.paramCount > 0
+                                ? std::max(1u, static_cast<uint32_t>(p[0]))
+                                : 1u;
+            uint64_t mask = 0;
+            if (isMatrixKind(r.kind)) {
+                mask = (uint64_t{1} << r.laneA) | (uint64_t{1} << r.laneB);
+            } else {
+                for (uint32_t l = 0; l < r.laneCount; ++l) mask |= uint64_t{1} << laneOf(r, l);
+            }
+            e.laneMask = mask;
         }
-        if (frames == 0) continue;
-        for (uint32_t l = 0; l < r.laneCount; ++l) perLane[laneOf(r, l)] += frames;
+        if (pathFrames != nullptr) {
+            for (uint32_t l = 0; l < outCh; ++l) pathFrames[static_cast<size_t>(i) * outCh + l] = perLane[l];
+        }
     }
+    report->stageCount = snap->stageCount;
+    report->outputChannels = outCh;
+    uint32_t worst = 0;
+    for (uint32_t l = 0; l < N60_GRAPH_MAX_CHANNELS; ++l) {
+        report->laneFrames[l] = l < outCh ? perLane[l] : 0u;
+        if (l < outCh) worst = std::max(worst, perLane[l]);
+    }
+    report->maxFrames = worst;
 }
 
 uint32_t snapshotLatency(const SnapHeader *snap) N60_RT_NONBLOCKING {
@@ -1317,7 +1341,6 @@ UpstreamKind upstreamKindOf(uint32_t kind) {
         // crossover histories, the gate and routing ramps, the generator and external processor, the image, loudness,
         // de-ess and multiband detectors), so a lazily carried FIR behind one warms in full. test_conv_rebuild covers
         // every kind below at the eight standard rates. Any new stateful kind must be added here deliberately.
-        case N60_STAGE_SYMMETRY:
         case N60_STAGE_CROSSFEED:
         case N60_STAGE_CROSSTALK:
         case N60_STAGE_HEADPHONE:

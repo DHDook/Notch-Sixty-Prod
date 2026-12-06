@@ -1,5 +1,6 @@
 // libn60core ABI v14 generator stage (E11 S7, design note 8): white noise, pink noise, band-limited pink noise,
-// sine tone and FFT-length periodic pink noise as a graph source. Portable C++20, standard library plus the
+// sine tone and FFT-length periodic pink noise as a graph source; ABI v56 (E38 S1) adds periodic band-limited pink and
+// band-limited (table) white, whose tables come from measure/excitation like the pink ones. Portable C++20, standard library plus the
 // offline FFT of the measurement core; no Apple framework, no exceptions, no RTTI.
 //
 // Derivations. Pink and band-limited pink are built once, on the control thread, as a periodic table: bin
@@ -31,7 +32,7 @@
 #include <cstring>
 #include <vector>
 
-#include "measure/offline_fft.hpp"
+#include "measure/excitation.hpp"
 #include "n60/measure.h"
 
 namespace n60 {
@@ -115,13 +116,20 @@ uint32_t tableLengthFor(uint32_t type, const float *p, double rate) {
         if (!sweepParams(p, rate, e) || n60_measure_ess_describe(&e, &info) != N60_MEASURE_OK) return 0;
         return static_cast<uint32_t>(info.frame_count);
     }
-    if (type == N60_GENERATOR_PERIODIC_PINK) return static_cast<uint32_t>(p[kPeriod]);
-    if (type == N60_GENERATOR_PINK || type == N60_GENERATOR_BAND_PINK) {
+    if (type == N60_GENERATOR_PERIODIC_PINK || type == N60_GENERATOR_PERIODIC_BAND_PINK) return static_cast<uint32_t>(p[kPeriod]);
+    if (type == N60_GENERATOR_PINK || type == N60_GENERATOR_BAND_PINK || type == N60_GENERATOR_BAND_WHITE) {
         uint32_t n = 1u << 10;
         while (n < 2.0 * rate) n <<= 1;
         return n;
     }
     return 0;
+}
+
+// The table shape of a table type (E38 S1 adds the periodic band pink and band white tables).
+measure::NoiseShape shapeOf(uint32_t type) {
+    if (type == N60_GENERATOR_BAND_PINK || type == N60_GENERATOR_PERIODIC_BAND_PINK) return measure::NoiseShape::BandPink;
+    if (type == N60_GENERATOR_BAND_WHITE) return measure::NoiseShape::BandWhite;
+    return measure::NoiseShape::Pink;
 }
 
 uint32_t pcgNext(GenLane &g) {
@@ -181,17 +189,18 @@ n60_status validateGeneratorStage(const n60_stage_desc &s, double rate, uint32_t
         return N60_STATUS_BAD_ARGUMENT;
     }
     const float *p = s.params;
-    if (!isInt(p[kType]) || p[kType] < 0.0f || p[kType] > static_cast<float>(N60_GENERATOR_SWEEP)) {
+    if (!isInt(p[kType]) || p[kType] < 0.0f || p[kType] > static_cast<float>(N60_GENERATOR_BAND_WHITE)) {
         return N60_STATUS_BAD_ARGUMENT;
     }
     const uint32_t type = static_cast<uint32_t>(p[kType]);
     if (!inR(p[kLevel], -120.0, 0.0) || !inR(p[kCeiling], -60.0, kCeilingMaxDb)) return N60_STATUS_BAD_ARGUMENT;
     if (type == N60_GENERATOR_SINE && !inR(p[kFreq], 1.0, 0.45 * rate)) return N60_STATUS_BAD_ARGUMENT;
-    if (type == N60_GENERATOR_BAND_PINK &&
+    const bool banded = type == N60_GENERATOR_BAND_PINK || type == N60_GENERATOR_PERIODIC_BAND_PINK || type == N60_GENERATOR_BAND_WHITE;
+    if (banded &&
         !(inR(p[kLow], 10.0, 0.45 * rate) && inR(p[kHigh], 10.0, 0.45 * rate) && p[kHigh] >= 1.05f * p[kLow])) {
         return N60_STATUS_BAD_ARGUMENT;
     }
-    if (type == N60_GENERATOR_PERIODIC_PINK &&
+    if ((type == N60_GENERATOR_PERIODIC_PINK || type == N60_GENERATOR_PERIODIC_BAND_PINK) &&
         !(isInt(p[kPeriod]) && p[kPeriod] >= 256.0f && p[kPeriod] <= 1048576.0f && isPow2(static_cast<uint32_t>(p[kPeriod])))) {
         return N60_STATUS_BAD_ARGUMENT;
     }
@@ -296,38 +305,9 @@ void generatorInit(SnapHeader *h, const StageRec &r) {
         float *table = reinterpret_cast<float *>(sh + up(sizeof(GenShared)));
         if (sweepParams(p, h->sampleRate, e)) n60_measure_ess_generate(&e, table, S.tableLen, &info);
     } else if (S.tableLen != 0) {
-        const uint32_t n = S.tableLen;
-        const double rate = h->sampleRate;
-        const bool banded = type == N60_GENERATOR_BAND_PINK;
-        std::vector<fft::offline::Cplx> spec(n / 2 + 1);
-        GenLane rng;
-        pcgSeed(rng, static_cast<uint64_t>(p[kSeed]), 0x7F4A7C15u);
-        spec[0] = {0.0, 0.0};
-        for (uint32_t k = 1; k <= n / 2; ++k) {
-            const double f = rate * double(k) / double(n);
-            double mag = 1.0 / std::sqrt(f);
-            const double hp = 10.0 / f;
-            mag /= std::sqrt(1.0 + hp * hp * hp * hp);  // second-order 10 Hz high-pass
-            if (banded) {
-                const double a = std::pow(p[kLow] / f, 8.0);   // order 4 per edge
-                const double b = std::pow(f / p[kHigh], 8.0);
-                mag /= std::sqrt((1.0 + a) * (1.0 + b));
-            }
-            if (k == n / 2) {
-                spec[k] = {mag * ((pcgNext(rng) & 1u) ? 1.0 : -1.0), 0.0};  // Nyquist bin is real
-            } else {
-                const double ph = 2.0 * kPi * (double(pcgNext(rng)) / 4294967296.0);
-                spec[k] = {mag * std::cos(ph), mag * std::sin(ph)};
-            }
-        }
-        std::vector<double> x;
+        // E38 S1: the table builder and its magnitudes live in measure/excitation, shared with the moving-mic average.
         float *table = reinterpret_cast<float *>(sh + up(sizeof(GenShared)));
-        if (fft::offline::realInverse(spec, n, x)) {
-            double e = 0.0;
-            for (double v : x) e += v * v;
-            const double scale = e > 0.0 ? 1.0 / std::sqrt(e / double(n)) : 0.0;
-            for (uint32_t i = 0; i < n; ++i) table[i] = static_cast<float>(x[i] * scale);
-        }
+        measure::buildNoiseTable(shapeOf(type), h->sampleRate, S.tableLen, p[kLow], p[kHigh], static_cast<uint64_t>(p[kSeed]), table);
     }
     startStreams(h, r, S);
 }

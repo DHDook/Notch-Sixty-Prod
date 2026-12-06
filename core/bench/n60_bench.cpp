@@ -6,6 +6,10 @@
 //   R5 binaural, 16 sources, 8,192 taps         R6 wide PEQ at the 512-slot cap (E6 G30)
 //   R8 MIMO treatment stage, 8 sources, armed (E20 S8)   R11 five-band multiband with lookahead (E33 S5b)
 //   R13 R2 plus denoiser, multiband, de-ess, image, crossfeed, crosstalk; R13s the same with them shed (E23 S7a)
+//   R17 the E35 crosstalk canceller alone on two lanes at the design length (40 ms of taps: 2,048 at 48 kHz, 16,384 at
+//       384 kHz), also at a 16-frame "tiny" block, where one callback in sixteen completes a 256-frame partition (E35 G7)
+//   R18 surround from two speakers (E35 G6): the 7.1 capture-side virtual-speaker render (n60/xtc_surround.h, 20 ms early
+//       responses and an 80 ms late tail) followed by the R17 canceller, both on one thread as on the driver path; also tiny
 //   R14 / R15 / R16 rebuild in progress on the R1 / R2 chain / R4b long FIR: blocks timed only while a publish warms and fades (E23 S6)
 //   R7 ANC lane feed maths, offline (built only with -DN60_BENCH_ANC; compute only, nothing reaches a device)
 // at the eight standard rates and two block sizes: "ref" is 2.67 ms (128 frames at 48 kHz, 1,024 at 384 kHz) and
@@ -16,7 +20,7 @@
 // Any cell over a budget or over 1.5x its baseline after the sweep gets those later passes too (E1 nightly health).
 //
 // Output is flat JSON ("R1/48000/ref/mean": 0.0123). --baseline compares every */mean key with a stored file:
-// fail above 1.5x, warn above 1.2x. --budgets checks the "ref" rows against budgets.json (E20 Q1); budget breaches
+// fail above 1.5x, warn above 1.2x. --budgets checks the "ref" rows (and R17's "tiny" rows) against budgets.json (E20 Q1); budget breaches
 // are warnings until --enforce-budgets (turned on by E20 S10). --profile-only skips the load numbers (the hooks distort
 // them) and reports only the profile rows. With a build that defines N60_GRAPH_PROFILE for
 // libn60core (see n60/profile.h), --profile also reports per-stage-kind ns per lane-sample ("R1/48000/prof/17").
@@ -43,6 +47,7 @@
 #include "n60/graph.h"
 #include "n60/mimo.h"
 #include "n60/profile.h"
+#include "n60/xtc_surround.h"
 
 #ifdef N60_BENCH_ANC
 #include "n60/anc_lane_feed.h"
@@ -181,7 +186,7 @@ void fullChain(Built &b, double rate, uint32_t mains, uint32_t subs, uint32_t ro
     b.add(N60_STAGE_CORE_DYNAMICS, 14, {-30, 4, 6, 5, 80, 2, 0, 1, 100, 1});
     if (extras != kExtrasNone) {
         b.add(N60_STAGE_CROSSFEED, 24, {0.3f}, 0, 0, 1, shed);
-        b.add(N60_STAGE_CROSSTALK, 25, {200, 0.7f}, 0, 0, 1, shed);
+        b.add(N60_STAGE_CROSSTALK, 25, {8, 2, 0.7f, 6, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0}, 0, 0, 1, shed);
     }
     b.add(N60_STAGE_OUTPUT_GAIN, 15, {0.9f});
     b.add(N60_STAGE_PROTECTION, 16, {1, -1, 1, 50, 5, 1, 2});
@@ -254,7 +259,7 @@ void multiband5(Built &b, double rate) {
 }
 
 // Scenario ids. R4 splits into 2 and 8 lanes.
-const char *const kScenarioIds[] = {"R1", "R2", "R3", "R4a", "R4b", "R4c", "R4d", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R12w", "R13", "R13s", "R14", "R15", "R16"};
+const char *const kScenarioIds[] = {"R1", "R2", "R3", "R4a", "R4b", "R4c", "R4d", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R12w", "R13", "R13s", "R14", "R15", "R16", "R17", "R18"};
 
 bool buildScenario(const std::string &id, double rate, uint32_t block, Built &b) {
     if (id == "R1") { b.begin(rate, block, 4); fullChain(b, rate, 2, 2, 8192); return true; }
@@ -288,6 +293,20 @@ bool buildScenario(const std::string &id, double rate, uint32_t block, Built &b)
         b.add(N60_STAGE_SANITISE, 1, {});
         for (uint32_t l = 0; l < 8; ++l) b.add(N60_STAGE_FIR, 10 + l, decaying(262144, 30 + l, 0.01f), 1ull << l);
         b.add(N60_STAGE_FINAL_METER, 3, {});
+        return true;
+    }
+    // R17 (E35 S3, G7): the CROSSTALK stage as production builds it, [T, m, strength, headroom dB, 4 T taps], with the design's
+    // tap count (the power of two at or above 40 ms) and modelling delay T / 2.
+    if (id == "R17" || id == "R18") {
+        uint32_t taps = 256;
+        while (taps < 0.04 * rate) taps *= 2;
+        std::vector<float> p{float(taps), float(taps / 2), 1.0f, 10.0f};
+        for (uint32_t f = 0; f < 4; ++f) {
+            const std::vector<float> h = decaying(taps, 40 + f, f == 0 || f == 3 ? 0.5f : 0.2f);
+            p.insert(p.end(), h.begin(), h.end());
+        }
+        b.begin(rate, block, 2);
+        b.add(N60_STAGE_CROSSTALK, 1, std::move(p), 0, 0, 1);
         return true;
     }
     if (id == "R6") { b.begin(rate, block, 2); widePeq(b, rate); return true; }
@@ -668,6 +687,80 @@ bool timeRebuild(n60_graph *g, const n60_graph_desc *d, uint32_t lanes, double r
 bool runCellPublish(const std::string &id, double rate, uint32_t frames, const Config &cfg, Cell &cell, bool &finite, std::vector<n60_profile_entry> *prof,
                     uint32_t workers, double &publishMs);
 
+// R18 (E35 S3 part 5, G6): surround from two speakers. Each block renders an eight-channel interleaved capture to two ear
+// signals with the capture-side virtual-speaker renderer (7.1, 20 ms early responses, an 80 ms late tail, the production
+// split) and then runs the R17 canceller graph `g` on them, the order and thread the driver path uses.
+bool timeSurround(n60_graph *g, double rate, uint32_t frames, const Config &cfg, Cell &cell, bool &finite) {
+    n60_layout lay;
+    if (n60_layout_standard(N60_LAYOUT_7_1, &lay) != N60_STATUS_OK) return false;
+    const uint32_t ch = lay.channelCount;
+    const uint32_t early = std::min<uint32_t>(N60_GRAPH_BINAURAL_MAX_TAPS, static_cast<uint32_t>(std::lround(0.020 * rate)));
+    const uint32_t tail = static_cast<uint32_t>(std::lround(0.080 * rate));
+    std::vector<float> e(size_t(ch) * 2 * early), t(size_t(ch) * 2 * tail);
+    for (size_t i = 0; i < e.size(); ++i) e[i] = noise(i, 11) * 0.3f * static_cast<float>(std::exp(-4.0 * double(i % early) / early));
+    for (size_t i = 0; i < t.size(); ++i) t[i] = noise(i, 12) * 0.02f * static_cast<float>(std::exp(-5.0 * double(i % tail) / tail));
+    n60_binaural_profile p;
+    std::memset(&p, 0, sizeof p);
+    p.structSize = sizeof p;
+    p.taps = early;
+    p.orientations = 1;
+    p.equalEarChannel = -1;
+    p.responses = e.data();
+    p.tailTaps = tail;
+    p.tailResponses = t.data();
+    n60_xtc_surround_options o;
+    std::memset(&o, 0, sizeof o);
+    o.struct_size = sizeof o;
+    o.max_block_frames = std::max<uint32_t>(frames, 16u);
+    o.sample_rate = rate;
+    o.layout = &lay;
+    o.profile = &p;
+    o.peak_safe = 1;
+    n60_xtc_surround *r = nullptr;
+    if (n60_xtc_surround_create(&o, &r) != N60_STATUS_OK || r == nullptr) return false;
+    std::vector<float> capture((size_t(1) << 16) * ch);
+    for (size_t i = 0; i < capture.size(); ++i) capture[i] = noise(i, 13) * 0.25f;
+    std::vector<float> ears(2u * 4096u), lanes(2u * 4096u), outBuf(2u * 4096u);
+    const double period = frames / rate;
+    const uint64_t blocks = std::max<uint64_t>(32, static_cast<uint64_t>(cfg.seconds * rate / frames));
+    uint64_t blk = 0;
+    const uint32_t strides[N60_XTC_SURROUND_MAX_CHANNELS] = {ch, ch, ch, ch, ch, ch, ch, ch, ch, ch, ch, ch, ch, ch, ch, ch};
+    auto block = [&]() -> bool {
+        const size_t at = ((blk++ * 509u) % ((size_t(1) << 16) - 4096u)) * ch;
+        const float *in[N60_XTC_SURROUND_MAX_CHANNELS];
+        for (uint32_t c = 0; c < ch; ++c) in[c] = capture.data() + at + c;
+        n60_xtc_surround_process(r, in, strides, frames, ears.data());
+        for (uint32_t i = 0; i < frames; ++i) { lanes[i] = ears[2u * i]; lanes[4096u + i] = ears[2u * i + 1u]; }
+        const float *ip[2] = {lanes.data(), lanes.data() + 4096};
+        float *op[2] = {outBuf.data(), outBuf.data() + 4096};
+        const bool ok = n60_graph_process(g, ip, op, frames) == N60_STATUS_OK;
+        n60_graph_collect(g);
+        return ok;
+    };
+    bool ok = true;
+    for (int i = 0; i < 64 && ok; ++i) ok = block();  // warm-up
+    std::vector<double> times(blocks);
+    finite = true;
+    ok = ok && bestOfRuns(cfg, [&](Rep &rep) {
+        double sum = 0;
+        for (uint64_t i = 0; i < blocks; ++i) {
+            const auto t0 = Clock::now();
+            const bool fine = block();
+            const auto t1 = Clock::now();
+            if (!fine) return false;
+            times[i] = std::chrono::duration<double>(t1 - t0).count() / period;
+            sum += times[i];
+        }
+        for (uint32_t l = 0; l < 2; ++l) for (uint32_t i = 0; i < frames; ++i) if (!std::isfinite(outBuf[size_t(l) * 4096 + i])) finite = false;
+        std::vector<double> sorted(times);
+        std::sort(sorted.begin(), sorted.end());
+        rep = {sum / blocks, sorted[std::min<size_t>(sorted.size() - 1, static_cast<size_t>(0.999 * sorted.size()))], sorted.back()};
+        return true;
+    }, cell);
+    n60_xtc_surround_free(r);
+    return ok;
+}
+
 bool runCell(const std::string &id, double rate, uint32_t frames, const Config &cfg, Cell &cell, bool &finite, std::vector<n60_profile_entry> *prof, uint32_t workers = 0) {
     double unusedPublishMs = 0;
     return runCellPublish(id, rate, frames, cfg, cell, finite, prof, workers, unusedPublishMs);
@@ -704,6 +797,11 @@ bool runCellPublish(const std::string &id, double rate, uint32_t frames, const C
     if (s != N60_STATUS_OK || g == nullptr) { std::fprintf(stderr, "scenario %s at %.0f: build status %d\n", id.c_str(), rate, static_cast<int>(s)); return false; }
     if (id == "R12" || id == "R12w") {
         const bool done = timeIdle(g, b.lanes, rate, frames, cfg, cell, id == "R12w");
+        n60_graph_retire(g);
+        return done;
+    }
+    if (id == "R18") {
+        const bool done = timeSurround(g, rate, frames, cfg, cell, finite);
         n60_graph_retire(g);
         return done;
     }
@@ -817,8 +915,11 @@ Gate compareBudgets(const Results &cur, const Results &bud, bool enforce) {
         if (c == std::string::npos) continue;
         std::string scn = kv.first.substr(0, a);
         // R2 and R3 are judged on the critical path with workers ("refw", E20 S10); the others on the single-thread "ref" row.
+        // E35 S3 (G7): R17 is judged on the "tiny" 16-frame row as well, where the partition-completing callback is a large
+        // share of the block.
         const char *judged = (scn == "R2" || scn == "R3") ? "refw" : "ref";
-        if (kv.first.compare(b + 1, c - b - 1, judged) != 0) continue;
+        const bool tinyJudged = scn == "R17" && kv.first.compare(b + 1, c - b - 1, "tiny") == 0;
+        if (!tinyJudged && kv.first.compare(b + 1, c - b - 1, judged) != 0) continue;
         const std::string metric = kv.first.substr(c + 1);
         if (scn == "R4a" || scn == "R4b") scn = "R4";
         double limit = 0, value = kv.second;
@@ -922,6 +1023,13 @@ int selfTest() {
         Results shedBad = {{"R13/48000/ref/mean", 0.3}, {"R13s/48000/ref/mean", 0.3}};
         SELF(compareBudgets(shedOk, Results(), true).fails == 0, "R13s below R13 must pass");
         SELF(compareBudgets(shedBad, Results(), true).fails == 1, "R13s not below R13 must fail");
+    }
+    {  // E35 S3 (G7): R17 is judged on the reference row and on the 16-frame tiny row; its stress row is not judged.
+        Results bud17 = {{"R17/mean", 0.25}, {"R17/p999", 0.5}};
+        Results tinyOk = {{"R17/384000/ref/p999", 0.05}, {"R17/384000/tiny/p999", 0.3}, {"R17/384000/stress/p999", 0.9}};
+        Results tinyBad = {{"R17/384000/ref/p999", 0.05}, {"R17/384000/tiny/p999", 0.53}};
+        SELF(compareBudgets(tinyOk, bud17, true).fails == 0, "R17 tiny p99.9 under 0.5 passes; the stress row is not judged");
+        SELF(compareBudgets(tinyBad, bud17, true).fails == 1, "R17 tiny p99.9 over 0.5 must fail");
     }
     SELF(compareBudgets(r2, bud2, true).fails == 0, "R2 single-thread row is not the judged row");
     SELF(compareBudgets(r2bad, bud2, true).fails == 2, "R2 worker row over the mean and fade budgets fails");
@@ -1053,14 +1161,17 @@ int main(int argc, char **argv) {
         if (id == "R7" || id == "R10") { std::fputs("note: R7 and R10 need -DN60_BENCH_ANC and the ANC objects; skipped\n", stderr); continue; }
 #endif
         for (double rate : cfg.rates) {
-            for (int blockKind = 0; blockKind < (cfg.profileOnly ? 1 : 2); ++blockKind) {
-                const uint32_t frames = blockKind == 0 ? refFrames(rate) : refFrames(rate) / 4;
-                const char *label = blockKind == 0 ? "ref" : "stress";
+            // R17 and R18 also run a 16-frame "tiny" block (E35 G7): the smallest buffer Core Audio offers at high rates.
+            // Only R17's tiny row is judged; R18's is reported (the BINAURAL stage does not spread its partition work, G14).
+            const int blockKinds = cfg.profileOnly ? 1 : (id == "R17" || id == "R18" ? 3 : 2);
+            for (int blockKind = 0; blockKind < blockKinds; ++blockKind) {
+                const uint32_t frames = blockKind == 0 ? refFrames(rate) : blockKind == 1 ? refFrames(rate) / 4 : 16u;
+                const char *label = blockKind == 0 ? "ref" : blockKind == 1 ? "stress" : "tiny";
                 Cell cell;
                 bool finite = true;
                 std::vector<n60_profile_entry> prof;
                 Config cc = cfg;
-                if (blockKind == 0 && id != "R2" && id != "R3") cellLimits(cc, budIn, id);
+                if ((blockKind == 0 && id != "R2" && id != "R3") || (blockKind == 2 && id == "R17")) cellLimits(cc, budIn, id);  // tiny judged: R17 only
                 double publishMs = 0;
                 if (!runCellPublish(id, rate, frames, cc, cell, finite, (cfg.profile && blockKind == 0) ? &prof : nullptr, 0, publishMs)) {
                     std::fprintf(stderr, "scenario %s rate %.0f %s block did not run\n", id.c_str(), rate, label);
@@ -1129,16 +1240,18 @@ int main(int argc, char **argv) {
             for (const std::string &id : cfg.scenarios) {
                 const bool w = (id == "R2" || id == "R3");
                 for (double rate : cfg.rates) {
-                    for (const char *label : {"ref", "stress", "refw"}) {
+                    for (const char *label : {"ref", "stress", "refw", "tiny"}) {
                         const bool isW = std::strcmp(label, "refw") == 0, isStress = std::strcmp(label, "stress") == 0;
+                        const bool isTiny = std::strcmp(label, "tiny") == 0;  // R17 and R18 (E35 G7, G6)
                         if (isW && (!w || cfg.workers == 0)) continue;
                         Config cc = cfg;
-                        // Limits as in the sweep: budgets judge the ref row (the refw row for R2 and R3), never stress.
-                        if (!isStress && (isW || !w)) cellLimits(cc, budIn, id);
+                        // Limits as in the sweep: budgets judge the ref row (the refw row for R2 and R3, and the tiny row
+                        // too for R17), never stress.
+                        if (!isStress && (isW || !w) && (!isTiny || id == "R17")) cellLimits(cc, budIn, id);
                         const std::string km = key(id, rate, label, "mean"), kp = key(id, rate, label, "p999");
                         if (!res.count(kp) || !cellNeedsRetry(res, baseIn, cc, km, kp)) continue;
                         if (!any) { std::this_thread::sleep_for(std::chrono::seconds(3)); any = true; }
-                        const uint32_t frames = isStress ? refFrames(rate) / 4 : refFrames(rate);
+                        const uint32_t frames = isTiny ? 16u : isStress ? refFrames(rate) / 4 : refFrames(rate);
                         Cell cell;
                         bool finite = true;
                         if (!runCell(id, rate, frames, cc, cell, finite, nullptr, isW ? cfg.workers : 0) || !finite) continue;

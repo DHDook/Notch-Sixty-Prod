@@ -60,7 +60,8 @@ The other epics (V2-9 to V2-11, V2-13, V2-15 to V2-25 and V2-29) are features le
 | V2-24 | Languages | Medium | v1 | Yes: which languages, and who translates |
 | V2-25 | Adaptive device rate | Medium | E7, E17 | Yes: changes the selected-output-is-authoritative rule in `AGENTS.md` section 3 |
 | V2-27 | Adaptive resampler for multi-DAC drift | Medium | E8 drift meter, E37 | Yes: an explicit DSP decision under `AGENTS.md` section 3 |
-| V2-29 | ML core (V2-28 is claimed by E35 head following, PR #875) | Medium | E21 | Yes: any third-party runtime; per user, the training-data licence and patent search |
+| V2-28 | E35 head following | Medium | E35, E4 S26b | Yes: patent risk (see the section) |
+| V2-29 | ML core | Medium | E21 | Yes: any third-party runtime; per user, the training-data licence and patent search |
 
 Sizes are rough: small is one or two slices, medium three to six, large more than six.
 
@@ -313,6 +314,23 @@ The E8 drift meter (`e8.drift-meter`) only measures and shows each output device
 - [ ] Tests at the eight rates; E22 checks a long run on two DACs against what is heard on the sub path
 
 Do not start before the owner says so. E37 (v1) covers drift handling for satellite DACs; this row is for what E37 leaves out.
+
+### V2-28 E35 head following (owner, 5 Dec 2026; was E35 S4)
+
+The crosstalk canceller of E35 follows the listener's head from the E4 S26b camera position, so the sweet spot moves
+with the head.
+
+- [ ] Filters follow the head, blended between positions without clicks; measured mode captures the left and right head
+      positions
+- [ ] If built, use blending between precomputed filter sets (the art of the expired MIT US 6,243,476), never a filter
+      recomputed from the tracked position, and refuse the built-in speakers
+- [ ] Camera rules are E4 S26b's: the camera light is on only while head following is on; it stops on disable, sleep
+      and background
+- [ ] Tests at the eight rates: blend continuity through a simulated head sweep; E22 checks sweet-spot width
+- Patent risk (our own research, not legal advice): Amazon US 9,277,343 (to about 2033), Apple US 10,652,687, and the
+  revivable Jawbone US 11,140,502 and US 11,395,086. Owner review of the claims before planning.
+
+Do not start before the owner says so.
 
 ### V2-29 ML core (owner, 5 Dec 2026)
 

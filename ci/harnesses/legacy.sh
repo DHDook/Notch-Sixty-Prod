@@ -5,7 +5,7 @@
 for name in bandpass compiled_eq constantq linkwitz; do
     harness "pr34_$name" "${STRICT[@]}" "ci/validate_pr34_$name.c"
 done
-for name in crosstalk_cancellation mixed_phase speaker_crossfeed symmetry_balance; do
+for name in mixed_phase speaker_crossfeed; do
     harness "pr34_$name" "${STRICT[@]}" "ci/validate_pr34_$name.c" -lm
 done
 harness pr34_dynamic_domains "${STRICT[@]}" -I"$RT" -Icore/include ci/validate_pr34_dynamic_domains.c -lm
