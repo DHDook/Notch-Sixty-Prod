@@ -117,6 +117,10 @@ struct ProductionRoutingEditorView: View {
             if state == .idle { commissioning.sessionStopped() }
             commissioning.refresh()
         }
+        // E31 S5: a refused undo of a protection value (ceiling, power limit) shows its reason here.
+        .onReceive(NotificationCenter.default.publisher(for: .editHistoryRefused)) { note in
+            if let reason = note.userInfo?["reason"] as? String { actionError = reason }
+        }
         .onChange(of: engine.speakerRoutingConfiguration) { _, configuration in
             commissioning.refresh()
             // E31 S4: an undo or redo of the Speakers page changes the engine's matrix; show it in the editor.
