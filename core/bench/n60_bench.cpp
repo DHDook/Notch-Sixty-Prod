@@ -18,7 +18,7 @@
 // Any cell over a budget or over 1.5x its baseline after the sweep gets those later passes too (E1 nightly health).
 //
 // Output is flat JSON ("R1/48000/ref/mean": 0.0123). --baseline compares every */mean key with a stored file:
-// fail above 1.5x, warn above 1.2x. --budgets checks the "ref" rows against budgets.json (E20 Q1); budget breaches
+// fail above 1.5x, warn above 1.2x. --budgets checks the "ref" rows (and R17's "tiny" rows) against budgets.json (E20 Q1); budget breaches
 // are warnings until --enforce-budgets (turned on by E20 S10). --profile-only skips the load numbers (the hooks distort
 // them) and reports only the profile rows. With a build that defines N60_GRAPH_PROFILE for
 // libn60core (see n60/profile.h), --profile also reports per-stage-kind ns per lane-sample ("R1/48000/prof/17").
@@ -833,8 +833,11 @@ Gate compareBudgets(const Results &cur, const Results &bud, bool enforce) {
         if (c == std::string::npos) continue;
         std::string scn = kv.first.substr(0, a);
         // R2 and R3 are judged on the critical path with workers ("refw", E20 S10); the others on the single-thread "ref" row.
+        // E35 S3 (G7): R17 is judged on the "tiny" 16-frame row as well, where the partition-completing callback is a large
+        // share of the block.
         const char *judged = (scn == "R2" || scn == "R3") ? "refw" : "ref";
-        if (kv.first.compare(b + 1, c - b - 1, judged) != 0) continue;
+        const bool tinyJudged = scn == "R17" && kv.first.compare(b + 1, c - b - 1, "tiny") == 0;
+        if (!tinyJudged && kv.first.compare(b + 1, c - b - 1, judged) != 0) continue;
         const std::string metric = kv.first.substr(c + 1);
         if (scn == "R4a" || scn == "R4b") scn = "R4";
         double limit = 0, value = kv.second;
@@ -938,6 +941,13 @@ int selfTest() {
         Results shedBad = {{"R13/48000/ref/mean", 0.3}, {"R13s/48000/ref/mean", 0.3}};
         SELF(compareBudgets(shedOk, Results(), true).fails == 0, "R13s below R13 must pass");
         SELF(compareBudgets(shedBad, Results(), true).fails == 1, "R13s not below R13 must fail");
+    }
+    {  // E35 S3 (G7): R17 is judged on the reference row and on the 16-frame tiny row; its stress row is not judged.
+        Results bud17 = {{"R17/mean", 0.25}, {"R17/p999", 0.5}};
+        Results tinyOk = {{"R17/384000/ref/p999", 0.05}, {"R17/384000/tiny/p999", 0.3}, {"R17/384000/stress/p999", 0.9}};
+        Results tinyBad = {{"R17/384000/ref/p999", 0.05}, {"R17/384000/tiny/p999", 0.53}};
+        SELF(compareBudgets(tinyOk, bud17, true).fails == 0, "R17 tiny p99.9 under 0.5 passes; the stress row is not judged");
+        SELF(compareBudgets(tinyBad, bud17, true).fails == 1, "R17 tiny p99.9 over 0.5 must fail");
     }
     SELF(compareBudgets(r2, bud2, true).fails == 0, "R2 single-thread row is not the judged row");
     SELF(compareBudgets(r2bad, bud2, true).fails == 2, "R2 worker row over the mean and fade budgets fails");
@@ -1078,7 +1088,7 @@ int main(int argc, char **argv) {
                 bool finite = true;
                 std::vector<n60_profile_entry> prof;
                 Config cc = cfg;
-                if (blockKind == 0 && id != "R2" && id != "R3") cellLimits(cc, budIn, id);
+                if ((blockKind == 0 && id != "R2" && id != "R3") || blockKind == 2) cellLimits(cc, budIn, id);  // tiny: R17 only
                 double publishMs = 0;
                 if (!runCellPublish(id, rate, frames, cc, cell, finite, (cfg.profile && blockKind == 0) ? &prof : nullptr, 0, publishMs)) {
                     std::fprintf(stderr, "scenario %s rate %.0f %s block did not run\n", id.c_str(), rate, label);
@@ -1147,16 +1157,18 @@ int main(int argc, char **argv) {
             for (const std::string &id : cfg.scenarios) {
                 const bool w = (id == "R2" || id == "R3");
                 for (double rate : cfg.rates) {
-                    for (const char *label : {"ref", "stress", "refw"}) {
+                    for (const char *label : {"ref", "stress", "refw", "tiny"}) {
                         const bool isW = std::strcmp(label, "refw") == 0, isStress = std::strcmp(label, "stress") == 0;
+                        const bool isTiny = std::strcmp(label, "tiny") == 0;  // R17 only (E35 G7)
                         if (isW && (!w || cfg.workers == 0)) continue;
                         Config cc = cfg;
-                        // Limits as in the sweep: budgets judge the ref row (the refw row for R2 and R3), never stress.
+                        // Limits as in the sweep: budgets judge the ref row (the refw row for R2 and R3, and the tiny row
+                        // too for R17), never stress.
                         if (!isStress && (isW || !w)) cellLimits(cc, budIn, id);
                         const std::string km = key(id, rate, label, "mean"), kp = key(id, rate, label, "p999");
                         if (!res.count(kp) || !cellNeedsRetry(res, baseIn, cc, km, kp)) continue;
                         if (!any) { std::this_thread::sleep_for(std::chrono::seconds(3)); any = true; }
-                        const uint32_t frames = isStress ? refFrames(rate) / 4 : refFrames(rate);
+                        const uint32_t frames = isTiny ? 16u : isStress ? refFrames(rate) / 4 : refFrames(rate);
                         Cell cell;
                         bool finite = true;
                         if (!runCell(id, rate, frames, cc, cell, finite, nullptr, isW ? cfg.workers : 0) || !finite) continue;

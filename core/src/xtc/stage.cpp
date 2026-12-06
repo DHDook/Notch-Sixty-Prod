@@ -7,6 +7,14 @@
 //   sum over q < P of H(o, A)[q] X_A[now - q] + H(o, B)[q] X_B[now - q],
 // whose last B samples are the linear convolution for the newest partition; they are played during the next partition, so
 // the stage adds B frames to the filters' own modelling delay m.
+//
+// Spreading (E35 S3, G7): the terms q >= 1 use only spectra that exist before the partition completes, so they are summed
+// into the accumulators during the partition, a share in each callback, in ascending q; the callback that completes the
+// partition does only the two forward transforms, the q = 0 term and the two inverse transforms. The shares are taken by
+// the partition's fill (all q >= 1 terms are done by frame kSpreadEnd), so a 16-frame callback at 384 kHz does about 1/14 of
+// the multiply-accumulates instead of all of them at once. Each output bin is the same sum, q = 1 .. P - 1 then q = 0, in
+// that order whatever the block sizes, so the output does not depend on the callback size. Against the S2 order (q = 0
+// first) only the rounding of the sum changes; both match a double-precision direct convolution within 2e-5.
 #include "stage.hpp"
 
 #include <algorithm>
@@ -27,6 +35,7 @@ constexpr uint32_t kBins = kPart + 1;                 // 257 complex bins of a r
 constexpr uint32_t kStride = 2 * kBins + 2;           // floats per spectrum slot (514 used, padded to a multiple of 4)
 constexpr uint32_t kMaxTaps = N60_FIR_MAX_TAPS;       // 32768
 constexpr float kMaxHeadroomDb = 60.0f;
+constexpr uint32_t kSpreadEnd = kPart - 32;           // every q >= 1 term is summed by this fill (two 16-frame callbacks spare)
 
 size_t up(size_t v) { return (v + 63) & ~size_t(63); }
 bool isInt(float v) { return std::isfinite(v) && v == std::floor(v); }
@@ -40,6 +49,7 @@ struct Shared {
     uint32_t dryPos;                      // next dry ring slot (both lanes)
     uint32_t dryFilled;                   // dry samples written since the last reset (capped at dryLen)
     uint32_t rampLeft;
+    uint32_t tailDone;                    // q >= 1 terms already summed into the accumulators for the coming step (G7)
     float seen;                           // last strength target seen
     float cur, target, step;              // strength ramp
 };
@@ -73,20 +83,52 @@ Layout layoutOf(uint32_t parts, uint32_t dryLen) {
 
 uint32_t partsOf(uint32_t taps) { return (taps + kPart - 1) / kPart; }
 
-void resetHistory(Shared &S, float *in, float *out) N60_RT_NONBLOCKING {
+void resetHistory(Shared &S, float *in, float *out, float *acc) N60_RT_NONBLOCKING {
     S.fill = 0;
     S.head = 0;
     S.valid = 0;
     S.dryPos = 0;
     S.dryFilled = 0;
+    S.tailDone = 0;
     std::memset(in, 0, sizeof(float) * 2 * kFft);
     std::memset(out, 0, sizeof(float) * 2 * kPart);
+    std::memset(acc, 0, sizeof(float) * 2 * kStride);
 }
 
-// One partition is complete: transform both inputs, accumulate the four products, transform back into the output buffers.
+// Terms q >= 1 of the coming step: min(valid, parts - 1) of them (valid counts the spectra already in the ring).
+inline uint32_t tailTotal(const Shared &S) N60_RT_NONBLOCKING { return std::min(S.valid, S.parts - 1); }
+
+// The q >= 1 share due at the current fill: none at fill 0, all of them from kSpreadEnd on.
+inline uint32_t tailDue(const Shared &S) N60_RT_NONBLOCKING {
+    const uint32_t total = tailTotal(S);
+    if (S.fill >= kSpreadEnd) return total;
+    return static_cast<uint32_t>((uint64_t(total) * S.fill + kSpreadEnd - 1) / kSpreadEnd);
+}
+
+// Adds the four products of partition q to the two accumulators, with the input spectra `slot` (q partitions old).
+inline void term(const Shared &S, uint8_t *base, const Layout &L, uint32_t q, uint32_t slot) N60_RT_NONBLOCKING {
+    const size_t P = S.parts;
+    const float *H = reinterpret_cast<const float *>(base + L.spectra);
+    const float *ring = reinterpret_cast<const float *>(base + L.ring);
+    float *accA = reinterpret_cast<float *>(base + L.acc), *accB = accA + kStride;
+    const size_t hq = size_t(q) * kStride, xs = size_t(slot) * kStride;
+    const float *xA = ring + xs, *xB = ring + P * kStride + xs;
+    simd::cmacSpan(accA, accA, H + hq, xA, kBins);
+    simd::cmacSpan(accA, accA, H + P * kStride + hq, xB, kBins);
+    simd::cmacSpan(accB, accB, H + 2 * P * kStride + hq, xA, kBins);
+    simd::cmacSpan(accB, accB, H + 3 * P * kStride + hq, xB, kBins);
+}
+
+// Sums the q >= 1 terms up to `due` (ascending q). Term q reads ring slot head - q, which the coming step does not overwrite.
+void advanceTail(Shared &S, uint8_t *base, const Layout &L, uint32_t due) N60_RT_NONBLOCKING {
+    for (uint32_t q = S.tailDone + 1; q <= due; ++q) term(S, base, L, q, S.head >= q ? S.head - q : S.head + S.parts - q);
+    if (due > S.tailDone) S.tailDone = due;
+}
+
+// One partition is complete (every q >= 1 term already summed): transform both inputs, add the q = 0 products, transform
+// back into the output buffers and clear the accumulators for the next partition.
 void step(Shared &S, uint8_t *base, const Layout &L) N60_RT_NONBLOCKING {
     const void *plan = base + L.plan;
-    const float *H = reinterpret_cast<const float *>(base + L.spectra);
     float *ring = reinterpret_cast<float *>(base + L.ring);
     float *in = reinterpret_cast<float *>(base + L.in);
     float *out = reinterpret_cast<float *>(base + L.out);
@@ -101,23 +143,14 @@ void step(Shared &S, uint8_t *base, const Layout &L) N60_RT_NONBLOCKING {
         std::memcpy(x, x + kPart, sizeof(float) * kPart);
     }
     if (S.valid < S.parts) ++S.valid;
-    std::memset(acc, 0, sizeof(float) * 2 * kStride);
+    term(S, base, L, 0, S.head);
     float *accA = acc, *accB = acc + kStride;
-    const float *xA = ring, *xB = ring + P * kStride;
-    const float *hAA = H, *hAB = H + P * kStride, *hBA = H + 2 * P * kStride, *hBB = H + 3 * P * kStride;
-    uint32_t slot = S.head;
-    for (uint32_t q = 0; q < S.valid; ++q) {
-        const size_t hq = size_t(q) * kStride, xs = size_t(slot) * kStride;
-        simd::cmacSpan(accA, accA, hAA + hq, xA + xs, kBins);
-        simd::cmacSpan(accA, accA, hAB + hq, xB + xs, kBins);
-        simd::cmacSpan(accB, accB, hBA + hq, xA + xs, kBins);
-        simd::cmacSpan(accB, accB, hBB + hq, xB + xs, kBins);
-        slot = slot == 0 ? S.parts - 1 : slot - 1;
-    }
     fft::inverseReal(plan, accA);
     fft::inverseReal(plan, accB);
     std::memcpy(out, accA + kPart, sizeof(float) * kPart);
     std::memcpy(out + kPart, accB + kPart, sizeof(float) * kPart);
+    std::memset(acc, 0, sizeof(float) * 2 * kStride);
+    S.tailDone = 0;
     S.head = S.head + 1 == S.parts ? 0 : S.head + 1;
 }
 
@@ -188,7 +221,7 @@ void run(SnapHeader *h, StageRec &r, float *a, float *b, uint32_t frames) N60_RT
     float *dry = reinterpret_cast<float *>(base + L.dry);
     if (S.epoch != h->historyEpoch) {
         S.epoch = h->historyEpoch;
-        resetHistory(S, in, out);
+        resetHistory(S, in, out, reinterpret_cast<float *>(base + L.acc));
     }
     if (p[2] != S.seen) {
         S.seen = p[2];
@@ -235,6 +268,7 @@ void run(SnapHeader *h, StageRec &r, float *a, float *b, uint32_t frames) N60_RT
         }
         S.fill += n;
         done += n;
+        advanceTail(S, base, L, tailDue(S));
         if (S.fill == kPart) {
             S.fill = 0;
             step(S, base, L);
