@@ -41,7 +41,8 @@ extension FeatureFlag {
         .activeCommissioning, .settingsPage, .automation, .localAPI, .overloadStepDown,
         .filterExport, .autoDither,
         .simpleExpertModes, .driftMeter, .clockSync, .idleRender, .signalPath,
-        .movingMicAverage, .timingOnlyCorrection
+        .movingMicAverage, .timingOnlyCorrection,
+        .silenceWhenOff
     ]
 
     /// E4 S14: the control plane renews a dead-man lease on the live anti-noise; the render path

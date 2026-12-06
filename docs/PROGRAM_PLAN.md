@@ -715,6 +715,7 @@ graduated in S7. Slices S1–S7 (app) and X1–X3 (driver repository) are listed
 - [x] S6b `e36/driver-layouts` (needs-owner: Core Audio transport; fold from the driver's ring for a stereo DAC, active stereo on a multichannel DAC, rate following off by default; G14 closed, G22-G23 scoped)
 - [x] X1 `driver/core` in the driver repository: built, driver PR #2 https://github.com/DHDook/Notch-Sixty-Prod-Driver/pull/2 (open, not merged); gaps G24-G26 scoped to X2
 - [x] S3b `e36/virtual-session` (needs-owner: Core Audio transport; session constructors on hardware are bench B3/B8, G19): the three sessions choose the ring source when the driver path is on, real shared-memory mapping under the app group, production steering timer; end-to-end test through the switch (G4, G10, G15, G16)
+- [ ] S8 `e36/processing-off-policy` (owner, 6 Dec 2026; needs-owner): the driver input path honours E38 I6's processing-off policy (silence, or forward at the app's volume, never full level); E36 G29
 
 ### E37 Multi-DAC clock sync (owner, 30 Nov 2026)
 
@@ -759,6 +760,9 @@ graduated in its last slice, and is added to this section by its first slice PR.
   - [~] S4 `e38/timing-only-core` (needs-owner: engine core, correct ABI 10): excess-phase-only design mode (0 dB magnitude, mixed-phase excess phase), all-pass deviation in the synth report and a refusal above 0.25 dB, lane-design correction kind with no video fallback, timing-only post-apply check, flag added off, reference-lab case at the eight rates (built dark; wired by S5)
   - [ ] S5 `e38/timing-only-ship`: "Timing only (keep my EQ)" on the guided "Correct the room" step (Music only, three seats, target and source skipped, EQ note, group-delay graph, ABX against off), end-to-end test, E22 bench item, `e38.timing-only-correction` graduated
 - [ ] I3 timing correction on the Room Correction page (admitted 6 Dec 2026; flag `e38.page-timing-correction`; after I2; slice plan written when it comes up): the page keeps each seat's impulse response and arrival and offers level only, mixed phase and timing only, as the guided step does (about two slices, S6 and S7)
+- [ ] I6 silence the Mac when processing is off (admitted 6 Dec 2026; flag `e38.silence-when-off`)
+  - [~] S8 `e38/silence-when-off` (needs-owner: Core Audio process tap, lifecycle hook): one path-independent processing-off policy, muted device-scoped silence tap on the output the session taps, Settings switch (on by default), processing-off status on Dashboard, menu bar panel, tray icon and Settings, volume greyed while off, flag added off — PR pending (built dark; wired by S9)
+  - [ ] S9 `e38/silence-when-off-ship`: volume keys, hotkeys and Local API lock (G11), legacy dashboard line (G12), refusal retry, recovery and exclusive-owner watch (G15–G18), E22 item "E38 I6 bench checks", end-to-end test, flag graduated (after E36 S8)
 
 ### E23 Legacy engine removal
 

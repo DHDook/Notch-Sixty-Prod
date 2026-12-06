@@ -609,6 +609,7 @@ struct ProductionRootView: View {
                         ambient: product.ambientCompensation, quietZone: product.activeQuietZone,
                         microphone: product.calibration, mimoTreatment: product.mimoTreatment),
                     overload: product.overloadStepDown,
+                    processingOff: product.processingOffSilence,
                     entryCard: setupEntryCard)
             } else {
                 ProductionDashboardView(engine: engine, entryCard: setupEntryCard)
