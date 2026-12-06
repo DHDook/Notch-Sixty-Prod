@@ -622,10 +622,10 @@ New epic from the roadmap review. Plan: `docs/epics/E31.md` (S1–S7, plan PR `e
 signal-path view reads what the engine already reports through the snapshot and telemetry paths;
 it adds no work to the audio callback.
 
-- [ ] Signal-path view: every stage in order with its sample rate, bit depth, latency, gain and remaining headroom (owns per-stage headroom beyond E33's four-point meter strip; E33 decision 7)
-- [ ] Lip sync (owner, 17 Nov 2026; end-state review): the view shows the total delay the app adds, with a hint to set the video player's audio offset to match; the total equals the measured delay at the eight rates; it also feeds the virtual driver's reported latency (`AudioInputPathModel.production` `latencySource`, E36 G13). In v2 the virtual device reports it to macOS (V2-1 D6)
-- [ ] Show the EQ linear-phase delay in the signal-path view (E33 G100)
-- [ ] A clear bit-exact indication: shown only when no stage changes the samples (uses the E17 output-integrity checks; includes the bypass bit-transparent indication on the meters, E33 decision 7)
+- [x] Signal-path view (S2, behind `e31.signal-path`; live-peak limits G11): every stage in order with its sample rate, bit depth, latency, gain and remaining headroom (owns per-stage headroom beyond E33's four-point meter strip; E33 decision 7)
+- [~] Lip sync (S2 shows added and to-the-speaker latency; hint text and the driver `latencySource` are S3, G12) (owner, 17 Nov 2026; end-state review): the view shows the total delay the app adds, with a hint to set the video player's audio offset to match; the total equals the measured delay at the eight rates; it also feeds the virtual driver's reported latency (`AudioInputPathModel.production` `latencySource`, E36 G13). In v2 the virtual device reports it to macOS (V2-1 D6)
+- [x] Show the EQ linear-phase delay in the signal-path view (E33 G100)
+- [x] A clear bit-exact indication: shown only when no stage changes the samples (uses the E17 output-integrity checks; includes the bypass bit-transparent indication on the meters, E33 decision 7)
 - [~] Undo and redo on every page: S4 `e31/undo-pages` built dark behind `e31.signal-path` for Headphones, Plug-ins, Room Correction and Speakers & Room (part 2); wiring: S5 protected pages, graduation in S7
   - [ ] S7: hosted-page Cmd-Z and routing-editor resync check for Speakers & Room undo (E31 G4, with G2)
 - [ ] Named snapshots of the whole configuration, with restore

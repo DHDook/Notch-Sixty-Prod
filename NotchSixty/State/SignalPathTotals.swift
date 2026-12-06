@@ -1,0 +1,105 @@
+import Foundation
+
+/// E31 S2 (design notes 3 and 4): what the Signal path page adds around `SignalPathModel`. Pure value types and rules, built
+/// from reads the engine makes on the control plane; nothing here touches the audio thread or the live graph.
+
+/// The total delay the app adds (lip sync). "Added by Notch Sixty" is the graph's latency (the lane maximum, which already
+/// holds the AU rack, the EQ's linear-phase delay and the satellite alignment delays the routing compiler put in the graph)
+/// plus the output I/O buffer. "To the speaker" also adds the device's own latency.
+struct SignalPathTotals: Equatable, Sendable {
+    var sampleRate: Double
+    /// `SignalPathModel.graphLatencyFrames`: the largest lane, as the core reports it.
+    var graphFrames: Int
+    /// The output device's I/O buffer, in seconds; nil when it could not be read.
+    var bufferSeconds: Double?
+    /// The output device's own latency (HAL latency, safety offset, stream latency); with satellites, the slowest device's.
+    var deviceSeconds: Double?
+    /// Frames of the graph total that are the AU rack's declared latency (a part of `graphFrames`, shown on its own line).
+    var rackFrames: Int = 0
+
+    var graphSeconds: Double { sampleRate > 0 ? Double(graphFrames) / sampleRate : 0 }
+    var addedSeconds: Double { graphSeconds + (bufferSeconds ?? 0) }
+    var toSpeakerSeconds: Double? { deviceSeconds.map { addedSeconds + $0 } }
+
+    static func milliseconds(_ seconds: Double) -> String { String(format: "%.1f ms", seconds * 1_000) }
+
+    var addedText: String { Self.milliseconds(addedSeconds) }
+    var toSpeakerText: String { toSpeakerSeconds.map(Self.milliseconds) ?? "Not reported by the device" }
+
+    /// The lip-sync hint (design note 4). With the virtual driver as the input, macOS already receives "to the speaker"
+    /// from the driver (E36 G13), so the player needs no offset for the app's own delay.
+    func hint(virtualDriverInput: Bool) -> String {
+        if virtualDriverInput {
+            return "Video players already receive the delay to the speaker from the Notch Sixty driver, so no audio offset is needed."
+        }
+        return "If video looks ahead of the sound, set the video player's audio offset to \(addedText)."
+    }
+}
+
+/// One satellite device's row (E37 G10 and G15): the path latency and offset compensation from the E37 map and the lock line.
+struct SignalPathSatelliteRow: Equatable, Sendable, Identifiable {
+    var id: String { uid }
+    var uid: String
+    var name: String
+    /// The device's path latency in seconds (HAL latency, what the satellite path adds, and the stored residual).
+    var pathLatencySeconds: Double
+    /// false: reported latencies only, "estimated" until the offset is measured.
+    var measured: Bool
+    /// How much later than the master this device is, in seconds (what the routing compiler delays the others by).
+    var offsetFromMasterSeconds: Double
+    /// "Locked to <device>: no resampling", or the resampler state (`ClockDoctorText.status`).
+    var lockLine: String
+    /// The satellite follows the clock by resampling (not locked 1:1), which breaks bit-exact.
+    var resampling: Bool
+
+    var latencyText: String {
+        SignalPathTotals.milliseconds(pathLatencySeconds) + (measured ? "" : " (estimated)")
+    }
+
+    /// Rows for every satellite report, in the report order. `entries` is the E37 map (`deviceLatencyEntries`), keyed by UID.
+    static func rows(
+        reports: [SatelliteReport], devices: [AudioOutputDevice], masterUID: String?,
+        entries: [String: DeviceLatencyCompensation.Entry], now: Date = Date()
+    ) -> [SignalPathSatelliteRow] {
+        let masterName = devices.first { $0.uid == masterUID }?.name ?? "the master"
+        let masterSeconds = masterUID.flatMap { entries[$0]?.seconds } ?? 0
+        return reports.map { report in
+            let entry = entries[report.uid]
+            let name = devices.first { $0.uid == report.uid }?.name ?? report.uid
+            let locked = report.followerState == N60_CLOCK_STATE_LOCKED
+            return SignalPathSatelliteRow(
+                uid: report.uid, name: name, pathLatencySeconds: entry?.seconds ?? report.addedLatencySeconds,
+                measured: entry?.measured ?? false, offsetFromMasterSeconds: (entry?.seconds ?? 0) - masterSeconds,
+                lockLine: ClockDoctorText.status(report: report, masterName: masterName, lockedForSeconds: nil),
+                resampling: locked)
+        }
+    }
+}
+
+/// Live values of one poll (4 Hz), from the shared meter hub: the only reader of the read-and-reset meters.
+struct SignalPathLive: Equatable, Sendable {
+    /// Peak (dBFS) per meter point and lane 0 and 1 (the stereo readings the hub carries); nil when not reported.
+    var peakDBFS: [UInt32: [Double]] = [:]
+    /// Gain reduction (positive dB) per stage kind that reports one.
+    var reductionDB: [UInt32: Float] = [:]
+
+    static let floorDB = -120.0
+
+    /// The meter stage kinds the hub reports peaks for: input, post-EQ and final output (the other two meter points, the
+    /// analyser taps, have no hub reading, see E31 gap G11).
+    static let meterKinds: [UInt32] = [N60_STAGE_METER_IN.rawValue, N60_STAGE_METER_OUT.rawValue, N60_STAGE_FINAL_METER.rawValue]
+
+    func peak(forKind kind: UInt32, lane: Int) -> Double? {
+        guard let values = peakDBFS[kind], lane >= 0, lane < values.count else { return nil }
+        return values[lane]
+    }
+
+    func reduction(forKind kind: UInt32) -> Float? { reductionDB[kind] }
+
+    /// The reductions the bit-exact part (d) looks at, named for the reason text.
+    var namedReductions: [(name: String, db: Float)] {
+        reductionDB.sorted { $0.key < $1.key }.map { (SignalPathNames.name(kind: $0.key), $0.value) }
+    }
+
+    static func db(linear: Float) -> Double { linear > 0 ? max(floorDB, 20 * log10(Double(linear))) : floorDB }
+}

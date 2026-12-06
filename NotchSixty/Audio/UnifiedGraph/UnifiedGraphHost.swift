@@ -285,6 +285,16 @@ final class UnifiedGraphHost: @unchecked Sendable {
         return out
     }
 
+    /// E31 S2 (G7): the spec as the running graph was built, with the host's DITHER stages in place (and without the
+    /// overload shed flags, which belong to this live host), for the bit-exact evaluator: `currentSpec` strips the dither,
+    /// so a caller passing it would miss a quantiser the host added at apply time. Read under the host lock. Control plane.
+    var appliedSpec: UnifiedGraphSpec {
+        lock.lock(); defer { lock.unlock() }
+        var out = withDitherLocked(spec)
+        for index in out.stages.indices { out.stages[index].flags &= ~UInt32(N60_STAGE_FLAG_SHED) }
+        return out
+    }
+
     var inputChannels: UInt32 { lock.lock(); defer { lock.unlock() }; return spec.inputChannels }
     var outputChannels: UInt32 { lock.lock(); defer { lock.unlock() }; return spec.outputChannels }
 
