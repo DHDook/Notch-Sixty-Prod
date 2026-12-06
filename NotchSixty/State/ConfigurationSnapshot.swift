@@ -57,6 +57,20 @@ enum ConfigurationSnapshotHash {
             label: kind == .filter ? "Room correction filter" : "Room correction lane plan")
     }
 
+    /// The stored correction a reference names: the live one or any Playback System's, matched by kind and hash.
+    static func resolve(
+        _ reference: ConfigurationSnapshotCorrection, among candidates: [RoomCorrectionConfiguration]
+    ) -> RoomCorrectionConfiguration? {
+        candidates.first { hash($0) == reference.sha256 && self.reference(of: $0)?.kind == reference.kind }
+    }
+
+    @MainActor
+    static func resolve(
+        _ reference: ConfigurationSnapshotCorrection, engine: AudioIOEngine, profiles: ProductProfileController
+    ) -> RoomCorrectionConfiguration? {
+        resolve(reference, among: [engine.roomCorrectionConfiguration] + profiles.systemProfiles.map(\.state.roomCorrection))
+    }
+
     static func hash(_ configuration: RoomCorrectionConfiguration) -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -275,10 +289,6 @@ final class ConfigurationSnapshotService: ObservableObject {
     }
 
     private func resolveCorrection(_ reference: ConfigurationSnapshotCorrection) -> RoomCorrectionConfiguration? {
-        let candidates = [engine.roomCorrectionConfiguration] + profiles.systemProfiles.map(\.state.roomCorrection)
-        return candidates.first {
-            ConfigurationSnapshotHash.hash($0) == reference.sha256
-                && ConfigurationSnapshotHash.reference(of: $0)?.kind == reference.kind
-        }
+        ConfigurationSnapshotHash.resolve(reference, engine: engine, profiles: profiles)
     }
 }

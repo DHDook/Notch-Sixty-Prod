@@ -53,11 +53,15 @@ final class EngineSignalPathSource: SignalPathSource {
         demand = nil
     }
 
+    /// The oldest hub context the page shows as live (G14).
+    static let liveMaxAge: TimeInterval = 1
+
     func live() -> SignalPathLive? {
         guard let subscription else { return nil }
         let hub = ProductionMeterHub.shared(for: engine)
         _ = hub.take(subscription)
-        guard let kernel = hub.latestContext?.diagnostics.renderKernelDiagnostics else { return nil }
+        // G14: a context older than one second (meters window hidden, playback stopped) is not live state.
+        guard let kernel = hub.freshContext(maxAge: Self.liveMaxAge)?.diagnostics.renderKernelDiagnostics else { return nil }
         func peaks(_ reading: StereoMeterReading) -> [Double] {
             [SignalPathLive.db(linear: reading.peakLeft), SignalPathLive.db(linear: reading.peakRight)]
         }

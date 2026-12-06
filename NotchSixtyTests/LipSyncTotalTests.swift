@@ -50,9 +50,16 @@ final class LipSyncTotalTests: XCTestCase {
         return F.stage(N60_STAGE_FIR, id: 4, laneA: 0, mask: 3, capacity: delay, params: taps)
     }
 
-    private func chain(_ rate: Double, alignFrames: UInt32, rackFrames: UInt32) throws -> UnifiedGraphSpec {
+    /// `fraction` nil: the integer LANE_DELAY alignment. Otherwise the alignment is a FRAC_DELAY (Thiran all-pass) of
+    /// `alignFrames + fraction` frames at the DELAY position, as the routing compiler builds a fractional one (G26).
+    private func chain(_ rate: Double, alignFrames: UInt32, rackFrames: UInt32, fraction: Float? = nil) throws -> UnifiedGraphSpec {
         var protection = UnifiedGraphOutputProtection.hardLimitParameters
         protection[4] = 10
+        let align: UnifiedGraphStageSpec? = fraction == nil
+            ? F.stage(N60_STAGE_LANE_DELAY, id: 6, laneA: 0, capacity: 1_024, params: [Float(alignFrames)]) : nil
+        let fractional: UnifiedGraphStageSpec? = fraction.map {
+            F.stage(N60_STAGE_FRAC_DELAY, id: 9, laneA: 0, params: [Float(alignFrames), $0])
+        }
         return UnifiedGraphSpec(sampleRate: rate, maxBlockFrames: 512, inputChannels: 2, outputChannels: 2, stages: [
             F.stage(N60_STAGE_SANITISE, id: 1),
             F.stage(N60_STAGE_METER_IN, id: 2),
@@ -60,10 +67,11 @@ final class LipSyncTotalTests: XCTestCase {
             try linearPhaseEQ(rate),
             F.stage(N60_STAGE_METER_OUT, id: 5),
             // The satellite alignment the routing compiler adds: lane 0 is the master, lane 1 the later satellite.
-            F.stage(N60_STAGE_LANE_DELAY, id: 6, laneA: 0, capacity: 1_024, params: [Float(alignFrames)]),
+            align,
+            fractional,
             F.stage(N60_STAGE_PROTECTION, id: 7, params: protection),
             F.stage(N60_STAGE_FINAL_METER, id: 8),
-        ], denoiserPark: nil).insertingExternalRackStage(latencyFrames: rackFrames)
+        ].compactMap { $0 }, denoiserPark: nil).insertingExternalRackStage(latencyFrames: rackFrames)
     }
 
     /// The fake transport. Returns, per lane, the speaker frame of the largest output sample minus the impulse's frame.
@@ -98,9 +106,19 @@ final class LipSyncTotalTests: XCTestCase {
     }
 
     func testImpulseReachesTheSpeakerWhereTheTotalPredictsAtEveryRate() throws {
+        try assertImpulseArrival(fraction: nil)
+    }
+
+    /// G26: the satellite alignment as a Thiran fractional delay (96.5 frames). The core reports the whole frames as the
+    /// latency; the half frame lands within the one-frame tolerance at every rate.
+    func testFractionalDelayAlignmentReachesTheSpeakerWhereTheTotalPredictsAtEveryRate() throws {
+        try assertImpulseArrival(fraction: 0.5)
+    }
+
+    private func assertImpulseArrival(fraction: Float?) throws {
         let buffer = 512, captureLatency = 40, rackFrames = 37, align = 96, master = 48
         for rate in F.rates {
-            let spec = try chain(rate, alignFrames: UInt32(align), rackFrames: UInt32(rackFrames))
+            let spec = try chain(rate, alignFrames: UInt32(align), rackFrames: UInt32(rackFrames), fraction: fraction)
             let host = try UnifiedGraphHost(spec: spec)
             defer { host.release() }
             let rack = DelayRack(frames: rackFrames, channels: 2)
@@ -130,7 +148,10 @@ final class LipSyncTotalTests: XCTestCase {
                             deviceLatency: [master, master + align], impulseAt: 3 * buffer + 100, callbacks: callbacks)
             }
             for lane in 0..<2 {
-                XCTAssertEqual(Double(measured[lane]), predicted, accuracy: 1, "lane \(lane) at \(rate)")
+                // The core reports a FRAC_DELAY's whole frames as its latency (graph.h "Fractional delay"); the Thiran
+                // all-pass's fraction (here on lane 0) is the only part the total leaves out.
+                let fractionFrames = lane == 0 ? Double(fraction ?? 0) : 0
+                XCTAssertEqual(Double(measured[lane]), predicted + fractionFrames, accuracy: 1, "lane \(lane) at \(rate)")
             }
             XCTAssertEqual(try XCTUnwrap(totals.driverLatencyInputs).totalFrames, UInt32(predicted.rounded()), "driver value at \(rate)")
         }

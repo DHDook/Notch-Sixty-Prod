@@ -23,7 +23,15 @@ struct SystemAuditionContext: Equatable, Sendable {
 /// Whether a saved system profile can be a side, and the override that plays it.
 enum SystemSideEligibility {
     static func evaluate(profile: PlaybackSystemProfile, context: SystemAuditionContext) -> (override: AuditionOverride?, reason: String?) {
-        let saved = profile.state, running = context.running
+        evaluate(saved: profile.state, context: context, allowsSameSystem: false)
+    }
+
+    /// `allowsSameSystem` (E31 S7 snapshot sides): a saved system that plays the same room correction and bass management
+    /// as now is a side with no override (its content settings still differ), instead of being greyed.
+    static func evaluate(
+        saved: PlaybackSystemState, context: SystemAuditionContext, allowsSameSystem: Bool
+    ) -> (override: AuditionOverride?, reason: String?) {
+        let running = context.running
         if let refusal = context.refusal { return (nil, refusal) }
         if let uid = saved.associatedOutputUID, uid != running.associatedOutputUID { return (nil, "uses a different output") }
         if saved.systemArrangement != running.systemArrangement { return (nil, "uses a different speaker arrangement") }
@@ -55,7 +63,7 @@ enum SystemSideEligibility {
         }
         if saved.bassManagement != running.bassManagement { override.bassManagement = saved.bassManagement }
         guard override.roomCorrection != .applied || override.bassManagement != nil else {
-            return (nil, "plays the same room correction and bass management as now")
+            return allowsSameSystem ? (nil, nil) : (nil, "plays the same room correction and bass management as now")
         }
         return (override, nil)
     }
@@ -183,6 +191,8 @@ extension BlindLiveComparison {
         for side in [a, b] where side.unavailableReason != nil {
             throw AuditionOverrideError.unavailable(side.unavailableReason ?? "")
         }
+        // E31 S7: two snapshots (or a snapshot and a profile) can differ by id yet play the same thing.
+        guard a.state != b.state || a.systemOverride != b.systemOverride else { throw BlindLiveComparisonError.identicalSides }
         if let reason = player.unavailableReason { throw AuditionOverrideError.unavailable(reason) }
         let pair = try await systemPair(player: player, a: a, b: b)
         let level = pair.match

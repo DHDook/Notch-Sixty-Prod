@@ -2276,7 +2276,8 @@ final class ProductProfileController: ObservableObject {
         persist()
     }
 
-    private func applyContentState(_ state: ContentPresetState) throws {
+    /// E31 S7 (G18): internal so a configuration snapshot restore applies content the same way a preset switch does.
+    func applyContentState(_ state: ContentPresetState) throws {
         let previous = captureContentState()
         do {
             try applyContentStateWithoutAudioUnitRack(state)
@@ -2299,6 +2300,23 @@ final class ProductProfileController: ObservableObject {
                 }
                 try engine.selectOutput(uid: associated)
             }
+            try applySystemEngineState(state)
+        } catch {
+            if engine.lifecycleState == .idle,
+               engine.routeConfiguration.selectedOutputUID != previousOutputUID {
+                try? engine.selectOutput(uid: previousOutputUID)
+            }
+            try? applySystemEngineState(previous, bestEffort: true)
+            throw error
+        }
+    }
+
+    /// The one engine setter order for a playback system (a profile switch, the launch restore and, E31 S7 G18, a
+    /// configuration snapshot restore). Validates first, then sets each domain through its validated setter, so every
+    /// publish takes the normal rebuild-with-fade path. `bestEffort` is the rollback: no validation, and a refused setter
+    /// does not stop the ones after it. Never selects an output and never reads or sets an arm.
+    func applySystemEngineState(_ state: PlaybackSystemState, bestEffort: Bool = false) throws {
+        if !bestEffort {
             if state.outputRouting?.enabled == true, state.outputDeviceProfile?.enabled == true {
                 throw OutputDeviceProfileError.legacyPhysicalRoutingConflict
             }
@@ -2315,49 +2333,31 @@ final class ProductProfileController: ObservableObject {
                     bassManagementEnabled: state.bassManagement.enabled
                 )
             }
-
-            let playback = state.playback.applying(to: engine.playbackControlConfiguration)
-            let gain = state.composingGain(over: engine.gainConfiguration)
-            // Remove the previous system's semantic routing contract before
-            // applying bass/routing state owned by the target system. The target
-            // profile is reinstalled only after its bass-management dependency.
-            try engine.replaceHeadphoneDeviceProfileConfiguration(nil)
-            try engine.replaceOutputDeviceProfileConfiguration(nil)
-            try engine.replaceMultiOutputRoutingConfiguration(state.outputRouting)
+        }
+        func step(_ body: () throws -> Void) throws {
+            if bestEffort { try? body() } else { try body() }
+        }
+        let playback = state.playback.applying(to: engine.playbackControlConfiguration)
+        let gain = state.composingGain(over: engine.gainConfiguration)
+        // Remove the previous system's semantic routing contract before
+        // applying bass/routing state owned by the target system. The target
+        // profile is reinstalled only after its bass-management dependency.
+        try step { try engine.replaceHeadphoneDeviceProfileConfiguration(nil) }
+        try step { try engine.replaceOutputDeviceProfileConfiguration(nil) }
+        try step { try engine.replaceMultiOutputRoutingConfiguration(state.outputRouting) }
+        try step {
             try engine.replaceSpeakerDriverProcessingConfiguration(
                 state.speakerDriverProcessing ?? SpeakerDriverProcessingConfiguration()
             )
-            try engine.replacePlaybackControlConfiguration(playback)
-            try engine.replaceBassManagementConfiguration(state.bassManagement)
-            try engine.replaceOutputDeviceProfileConfiguration(state.outputDeviceProfile)
-            try engine.replaceGainConfiguration(gain)
-            try engine.replaceRoomCorrectionConfiguration(state.roomCorrection)
-            try engine.replaceSpeakerIRConfiguration(state.speakerIR)
-            try engine.replaceHeadphoneDeviceProfileConfiguration(state.headphoneDeviceProfile)
-            try applyStoredArrangement(state)
-        } catch {
-            if engine.lifecycleState == .idle,
-               engine.routeConfiguration.selectedOutputUID != previousOutputUID {
-                try? engine.selectOutput(uid: previousOutputUID)
-            }
-            let playback = previous.playback.applying(to: engine.playbackControlConfiguration)
-            let gain = previous.composingGain(over: engine.gainConfiguration)
-            try? engine.replaceHeadphoneDeviceProfileConfiguration(nil)
-            try? engine.replaceOutputDeviceProfileConfiguration(nil)
-            try? engine.replaceMultiOutputRoutingConfiguration(previous.outputRouting)
-            try? engine.replaceSpeakerDriverProcessingConfiguration(
-                previous.speakerDriverProcessing ?? SpeakerDriverProcessingConfiguration()
-            )
-            try? engine.replacePlaybackControlConfiguration(playback)
-            try? engine.replaceBassManagementConfiguration(previous.bassManagement)
-            try? engine.replaceOutputDeviceProfileConfiguration(previous.outputDeviceProfile)
-            try? engine.replaceGainConfiguration(gain)
-            try? engine.replaceRoomCorrectionConfiguration(previous.roomCorrection)
-            try? engine.replaceSpeakerIRConfiguration(previous.speakerIR)
-            try? engine.replaceHeadphoneDeviceProfileConfiguration(previous.headphoneDeviceProfile)
-            try? applyStoredArrangement(previous)
-            throw error
         }
+        try step { try engine.replacePlaybackControlConfiguration(playback) }
+        try step { try engine.replaceBassManagementConfiguration(state.bassManagement) }
+        try step { try engine.replaceOutputDeviceProfileConfiguration(state.outputDeviceProfile) }
+        try step { try engine.replaceGainConfiguration(gain) }
+        try step { try engine.replaceRoomCorrectionConfiguration(state.roomCorrection) }
+        try step { try engine.replaceSpeakerIRConfiguration(state.speakerIR) }
+        try step { try engine.replaceHeadphoneDeviceProfileConfiguration(state.headphoneDeviceProfile) }
+        try step { try applyStoredArrangement(state) }
     }
 
     /// E25 S8c: the stored arrangement (migrated from older profiles) is compiled

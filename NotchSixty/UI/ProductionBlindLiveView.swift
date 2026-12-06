@@ -40,11 +40,17 @@ final class BlindLiveModel: ObservableObject {
 
     /// E33 S24 (G80): the Plug-ins rack, when the page can compare it (needs `e33.page-enhancements`).
     private let rack: RackComparing?
+    /// E31 S7 (design note 8): the saved configuration snapshots, listed as system sides; nil with `e31.signal-path` off.
+    private let snapshots: ConfigurationSnapshotStore?
 
-    init(profiles: ProductProfileController, history: BlindTestHistoryStore, player: ContentAuditionPlaying? = nil, rack: RackComparing? = nil) {
+    init(
+        profiles: ProductProfileController, history: BlindTestHistoryStore, player: ContentAuditionPlaying? = nil,
+        rack: RackComparing? = nil, snapshots: ConfigurationSnapshotStore? = nil
+    ) {
         self.profiles = profiles
         self.history = history
         self.rack = rack
+        self.snapshots = snapshots
         self.player = player ?? ProfileContentAuditionPlayer(profiles: profiles)
         reload()
     }
@@ -56,6 +62,13 @@ final class BlindLiveModel: ObservableObject {
             let context = system.systemContext
             list.insert(ComparisonCandidates.everythingOff(current: current, context: context, bassOff: bassMayGoOff(context)), at: 2)
             list += ComparisonCandidates.systemProfiles(profiles.systemProfiles, current: current, context: context)
+            if let snapshots {
+                let profiles = self.profiles
+                list += ComparisonCandidates.snapshots(
+                    snapshots.snapshots, context: context, outputUID: profiles.engine.routeConfiguration.selectedOutputUID,
+                    rack: profiles.captureContentState().audioUnitRack,
+                    resolve: { ConfigurationSnapshotHash.resolve($0, engine: profiles.engine, profiles: profiles) })
+            }
         }
         if rack?.hasPlugins == true { list += ComparisonCandidates.rackSides(current: current) }
         candidates = list
@@ -199,13 +212,16 @@ struct ProductionBlindLiveView: View {
     @State private var exportDocument: BlindTestExportFile?
     @State private var exporting = false
 
-    init(profiles: ProductProfileController, history: BlindTestHistoryStore, rack: RackComparing? = nil) {
-        _model = StateObject(wrappedValue: BlindLiveModel(profiles: profiles, history: history, rack: rack))
+    init(
+        profiles: ProductProfileController, history: BlindTestHistoryStore, rack: RackComparing? = nil,
+        snapshots: ConfigurationSnapshotStore? = nil
+    ) {
+        _model = StateObject(wrappedValue: BlindLiveModel(profiles: profiles, history: history, rack: rack, snapshots: snapshots))
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: DesignSpacing.l.pt) {
-            Text("Play your own music through the app, then try to tell two settings apart, or say which you prefer. Level is matched first: the louder side is turned down, never the quieter one turned up. Sides can be content settings (equaliser, preamp, dynamics), a saved system profile, or everything off. \"Everything off\" never turns off output protection, speaker-driver processing, a bi-amp or tri-amp splitter, routing or master volume. Output protection stays on for every side.")
+            Text("Play your own music through the app, then try to tell two settings apart, or say which you prefer. Level is matched first: the louder side is turned down, never the quieter one turned up. Sides can be content settings (equaliser, preamp, dynamics), a saved system profile, a saved snapshot, or everything off. A snapshot plays only for the test and is never restored or saved. \"Everything off\" never turns off output protection, speaker-driver processing, a bi-amp or tri-amp splitter, routing or master volume. Output protection stays on for every side.")
                 .foregroundStyle(.secondary)
             if let service = model.service {
                 BlindLiveRunView(service: service, kind: model.mode.kind, record: model.finishedRecord, onExport: {
