@@ -37,7 +37,7 @@
 extern "C" {
 #endif
 
-#define N60_CORRECT_ABI_VERSION 9 /* 9 (E38 S1): measured_db_override appended to n60_correct_design_params; 8 (E23 S9 part 2): n60_correct_fdw_response removed (no caller) */
+#define N60_CORRECT_ABI_VERSION 10 /* 10 (E38 S4): N60_CORRECT_MODE_EXCESS_PHASE_ONLY, N60_CORRECT_ERR_NOT_ALLPASS, allpass_deviation_db appended to both synth reports, correction band appended to n60_correct_synth_params; 9 (E38 S1): measured_db_override appended to n60_correct_design_params; 8 (E23 S9 part 2): n60_correct_fdw_response removed (no caller) */
 
 #define N60_CORRECT_OK 0
 #define N60_CORRECT_ERR_ARGUMENT (-1)
@@ -48,6 +48,10 @@ extern "C" {
 #define N60_CORRECT_ERR_PRERINGING (-6) /* the design is blocked: see the report for the band */
 #define N60_CORRECT_ERR_TIMING (-7)     /* the problem has no inter-channel timing (E11 tier 3): blocked */
 #define N60_CORRECT_ERR_TOO_LONG (-8)   /* ABI v4 (E9 S4): the design needs more taps than the stage scheme allows */
+#define N60_CORRECT_ERR_NOT_ALLPASS (-9) /* ABI v10 (E38 S4): an excess-phase-only filter departs from 0 dB by more than the limit */
+
+/* ABI v10 (E38 S4): the largest |magnitude| (dB) an excess-phase-only filter may have over its correction band. */
+#define N60_CORRECT_ALLPASS_LIMIT_DB 0.25
 
 /* Single-band stage limits: the uniform scheme (firScheme 0) and the non-uniform scheme (firScheme 1, e9.long-fir). */
 #define N60_CORRECT_STAGE_TAPS 32768u
@@ -64,6 +68,15 @@ extern "C" {
 
 #define N60_CORRECT_MODE_MIN_PHASE 0u   /* magnitude only; low latency / video mode */
 #define N60_CORRECT_MODE_MIXED_PHASE 1u /* excess phase corrected where seats agree; music mode */
+/*
+ * ABI v10 (E38 S4, timing-only correction): the excess phase of mixed mode with the magnitude correction at exactly
+ * 0 dB at every grid point, so the filter is an all-pass that leaves the user's (minimum-phase) EQ in charge of tone.
+ * design_channel fills measured_db, spread and coherence as in mixed mode and writes correction_phase_rad bit-identical
+ * to mixed mode on the same seats and params; measured_db_override changes measured_db only. Synthesis treats it as
+ * mixed and refuses (N60_CORRECT_ERR_NOT_ALLPASS) taps whose magnitude departs from 0 dB by more than
+ * N60_CORRECT_ALLPASS_LIMIT_DB over the correction band. The pre-ringing audit runs.
+ */
+#define N60_CORRECT_MODE_EXCESS_PHASE_ONLY 2u
 
 uint32_t n60_correct_abi_version(void);
 
@@ -211,6 +224,11 @@ typedef struct n60_correct_synth_params {
     uint32_t tap_count;             /* 1 .. N60_CORRECT_MAX_TAPS; must exceed the latency */
     double latency_seconds;         /* the budget L; rounded to whole frames; 0 in minimum-phase mode */
     double tail_taper_fraction;     /* 0.10 */
+    /* ABI v10 (E38 S4): the band over which an excess-phase-only filter is checked to be all-pass (the design's
+     * correction_low_hz and correction_high_hz; the top is limited to 0.45 fs). Defaults 20 Hz and 20 kHz; a
+     * struct_size that ends before these fields means the defaults. Read only in N60_CORRECT_MODE_EXCESS_PHASE_ONLY. */
+    double correction_low_hz;
+    double correction_high_hz;
 } n60_correct_synth_params;
 
 void n60_correct_synth_defaults(uint32_t mode, double sample_rate, uint32_t tap_count, double latency_seconds,
@@ -220,9 +238,18 @@ typedef struct n60_correct_synth_report {
     uint32_t declared_latency_frames;  /* exactly round(latency_seconds * sample_rate) */
     double peak_gain_db;               /* largest positive gain of the taps, for headroom */
     uint32_t effective_latency_frames; /* mixed phase: the declared latency; minimum phase: the tap peak position */
+    /* ABI v10 (E38 S4): in N60_CORRECT_MODE_EXCESS_PHASE_ONLY, the largest |20 log10 |H(f)|| of the taps at 1/48-octave
+     * points from correction_low_hz to min(correction_high_hz, 0.45 fs), the end point included; 0 in other modes. Filled
+     * also when the design is refused with N60_CORRECT_ERR_NOT_ALLPASS. */
+    double allpass_deviation_db;
 } n60_correct_synth_report;
 
-/* Synthesises a design into taps at any sample rate. Correction above the grid is unity. */
+/*
+ * Synthesises a design into taps at any sample rate. Correction above the grid is unity. In
+ * N60_CORRECT_MODE_EXCESS_PHASE_ONLY (ABI v10) the taps are written and then checked: N60_CORRECT_ERR_NOT_ALLPASS when
+ * allpass_deviation_db exceeds N60_CORRECT_ALLPASS_LIMIT_DB (the taps must not be deployed); the two-band synthesis does
+ * the same on its combined response.
+ */
 int32_t n60_correct_synthesize(const n60_correct_synth_params *params, const n60_correct_design_grid *grid,
                                float *taps, uint64_t capacity, n60_correct_synth_report *report);
 
@@ -243,6 +270,7 @@ typedef struct n60_correct_two_band_report {
     uint32_t low_tap_count;            /* M */
     uint32_t declared_latency_frames;  /* L */
     double peak_gain_db;               /* of the combined response, for headroom */
+    double allpass_deviation_db;       /* ABI v10 (E38 S4): as in n60_correct_synth_report, of the combined response */
 } n60_correct_two_band_report;
 
 /* The decimation that makes fs / D 11.025 or 12 kHz (1 below 16 kHz). */
@@ -353,6 +381,8 @@ int32_t n60_correct_audit_prering(const n60_correct_seat_ir *seat, double sample
                                   uint32_t tap_count, double low_hz, double high_hz,
                                   n60_correct_prering_report *report);
 
+/* Output reports carry no struct_size: a caller must be built against the header of the core it links (ABI v10 grew
+ * n60_correct_synth_report, which moved `prering` below). */
 typedef struct n60_correct_channel_report {
     n60_correct_synth_report synth;
     n60_correct_prering_report prering;
@@ -361,7 +391,9 @@ typedef struct n60_correct_channel_report {
 /*
  * One call: design the channel on the grid, synthesise at the problem's rate, audit at the main
  * seat. Returns N60_CORRECT_ERR_PRERINGING (taps written but not to be deployed) when a band
- * fails; minimum-phase mode skips the audit.
+ * fails; minimum-phase mode skips the audit. In N60_CORRECT_MODE_EXCESS_PHASE_ONLY (ABI v10) the all-pass check uses
+ * the design's correction_low_hz and correction_high_hz, and N60_CORRECT_ERR_NOT_ALLPASS (taps written but not to be
+ * deployed, no audit) is returned when it fails.
  */
 int32_t n60_correct_design_channel_taps(const n60_correct_problem *problem, uint32_t channel,
                                         const n60_correct_design_params *design,

@@ -216,8 +216,15 @@ struct RoomCorrectionPredictionCheck: Equatable, Codable, Sendable {
     /// latency that covers the filter's main tap (no pre-ringing beyond the budget).
     static func check(
         stage: RoomCorrectionLaneStage, grid: RoomCorrectionGridDesign, sampleRate: Double,
-        declaredLatencyFrames: UInt32, latencyMode: RoomCorrectionLatencyMode, criteria: RoomCorrectionPostApplyCriteria
+        declaredLatencyFrames: UInt32, latencyMode: RoomCorrectionLatencyMode, criteria: RoomCorrectionPostApplyCriteria,
+        kind: RoomCorrectionCorrectionKind = .levelAndTiming
     ) throws -> RoomCorrectionPredictionCheck {
+        // E38 S4 (note 7): a timing-only lane's zero-dB grid is checked as an all-pass (`rmsErrorDB` then holds the
+        // largest level change in dB).
+        if kind.synthesisKind(for: grid) == .timingOnly {
+            return try RoomCorrectionTimingOnlyCheck.check(
+                stage: stage, sampleRate: sampleRate, declaredLatencyFrames: declaredLatencyFrames, latencyMode: latencyMode)
+        }
         var reasons: [String] = []
         if !stage.taps.allSatisfy({ $0.isFinite }) || !(stage.twoBand?.lowTaps.allSatisfy { $0.isFinite } ?? true) {
             reasons.append("The filter contains non-finite taps.")

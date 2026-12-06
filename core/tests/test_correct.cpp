@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "measure/offline_fft.hpp"
@@ -607,6 +609,282 @@ static void testMeasuredOverride(double fs) {
     }
 }
 
+// ---- E38 S4 (I2, correct ABI v10): timing-only correction, N60_CORRECT_MODE_EXCESS_PHASE_ONLY ----
+
+// Direct-sum magnitude (dB) of single-band taps with a fresh cos and sin per tap: an implementation independent of the
+// core's rotating-phasor check.
+static double directDb(const std::vector<float> &taps, size_t count, double hz, double fs) {
+    double re = 0, im = 0;
+    const double w = 2.0 * kPi * hz / fs;
+    for (size_t n = 0; n < count; ++n) {
+        re += taps[n] * std::cos(w * static_cast<double>(n));
+        im -= taps[n] * std::sin(w * static_cast<double>(n));
+    }
+    return 20.0 * std::log10(std::max(1e-12, std::hypot(re, im)));
+}
+
+static std::vector<double> allpassCheckPoints(double low, double high) {
+    std::vector<double> p;
+    for (uint32_t i = 0;; ++i) {
+        const double f = low * std::exp2(i / 48.0);
+        if (!(f < high)) break;
+        p.push_back(f);
+    }
+    p.push_back(high);
+    return p;
+}
+
+// Grid phase at hz, linear in log frequency between grid points.
+static double interpolatePhase(const GridBuffers &g, double hz) {
+    static const std::vector<double> f = gridFrequencies();
+    const auto it = std::lower_bound(f.begin(), f.end(), hz);
+    if (it == f.begin()) return g.phase.front();
+    if (it == f.end()) return g.phase.back();
+    const size_t i = static_cast<size_t>(it - f.begin());
+    const double t = std::log(hz / f[i - 1]) / std::log(f[i] / f[i - 1]);
+    return g.phase[i - 1] + t * (g.phase[i] - g.phase[i - 1]);
+}
+
+// Three RBJ peaking sections (+6 dB at 70 Hz, -6 dB at 220 Hz, +6 dB at 1.2 kHz): a minimum-phase user EQ.
+static void applyPeq(std::vector<float> &ir, double fs) {
+    const double sections[3][3] = {{70.0, 6.0, 1.0}, {220.0, -6.0, 1.4}, {1200.0, 6.0, 1.0}};
+    for (const auto &s : sections) {
+        const double a = std::pow(10.0, s[1] / 40.0), w0 = 2 * kPi * s[0] / fs, alpha = std::sin(w0) / (2 * s[2]), c = std::cos(w0);
+        const double a0 = 1 + alpha / a;
+        const double b0 = (1 + alpha * a) / a0, b1 = -2 * c / a0, b2 = (1 - alpha * a) / a0, a1 = -2 * c / a0, a2 = (1 - alpha / a) / a0;
+        double x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+        for (float &v : ir) {
+            const double x = v, y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+            x2 = x1; x1 = x; y2 = y1; y1 = y;
+            v = static_cast<float>(y);
+        }
+    }
+}
+
+// Design: mode 2 writes exactly 0 dB, and its phase, coherence, measured magnitude and spread are bit-identical to mode 1.
+// measured_db_override changes measured_db only. Reruns are bit-identical.
+static void testTimingOnlyDesign(double fs, uint32_t seats) {
+    Room room;
+    buildRoom(room, fs, seats);
+    if (seats >= 4) divergeSeats(room);
+    n60_correct_design_params mixed{}, timing{};
+    n60_correct_design_defaults(N60_CORRECT_MODE_MIXED_PHASE, &mixed);
+    n60_correct_design_defaults(N60_CORRECT_MODE_EXCESS_PHASE_ONLY, &timing);
+    CHECK(timing.mode == N60_CORRECT_MODE_EXCESS_PHASE_ONLY, "defaults keep mode 2");
+    GridBuffers gm, gt, again;
+    CHECK(n60_correct_design_channel(&room.problem, 0, &mixed, &gm.grid) == 0, "mixed design %g/%u", fs, seats);
+    CHECK(n60_correct_design_channel(&room.problem, 0, &timing, &gt.grid) == 0, "timing-only design %g/%u", fs, seats);
+    bool zeroDb = true;
+    for (double v : gt.db) zeroDb = zeroDb && v == 0.0;
+    CHECK(zeroDb, "timing-only correction is exactly 0 dB at %g/%u", fs, seats);
+    const size_t bytes = N60_CORRECT_GRID_POINTS * sizeof(double);
+    CHECK(sameArrays(gm, gt, false), "phase, coherence and spread bit-identical to mixed at %g/%u", fs, seats);
+    CHECK(std::memcmp(gm.measured.data(), gt.measured.data(), bytes) == 0, "measured bit-identical to mixed at %g/%u", fs, seats);
+    bool anyPhase = false;
+    for (double v : gt.phase) anyPhase = anyPhase || v != 0.0;
+    CHECK(anyPhase, "timing-only design corrects phase at %g/%u", fs, seats);
+    CHECK(n60_correct_design_channel(&room.problem, 0, &timing, &again.grid) == 0 && sameArrays(gt, again, true),
+          "timing-only design reruns bit-identical at %g/%u", fs, seats);
+
+    // An outside magnitude moves measured_db only; the correction stays at 0 dB and the phase is unchanged.
+    std::vector<double> outside(N60_CORRECT_GRID_POINTS);
+    for (size_t i = 0; i < outside.size(); ++i) outside[i] = gt.measured[i] + 4.0 * std::sin(0.05 * static_cast<double>(i));
+    n60_correct_design_params withOverride = timing;
+    withOverride.measured_db_override = outside.data();
+    GridBuffers go;
+    CHECK(n60_correct_design_channel(&room.problem, 0, &withOverride, &go.grid) == 0, "override design %g", fs);
+    bool zero = true;
+    for (double v : go.db) zero = zero && v == 0.0;
+    CHECK(zero, "measured_db_override leaves the timing-only correction at 0 dB at %g/%u", fs, seats);
+    CHECK(sameArrays(gt, go, false), "override leaves the timing-only phase at %g/%u", fs, seats);
+    CHECK(std::memcmp(go.measured.data(), gt.measured.data(), bytes) != 0, "override changes measured_db at %g", fs);
+
+    // Excess group delay at the main seat falls by at least 70% between 30 and 300 Hz (as testMixedPhase).
+    if (seats <= 3) {
+        const std::vector<double> f = gridFrequencies();
+        std::vector<double> excess(N60_CORRECT_GRID_POINTS), residual(N60_CORRECT_GRID_POINTS);
+        CHECK(n60_correct_seat_excess_phase(&room.problem, 0, 0, &timing, excess.data(), N60_CORRECT_GRID_POINTS) == 0, "excess");
+        for (size_t i = 0; i < residual.size(); ++i) residual[i] = excess[i] + gt.phase[i];
+        const double before = rmsGroupDelay(f, excess, nullptr, 30.0, 300.0), after = rmsGroupDelay(f, residual, nullptr, 30.0, 300.0);
+        if (verbose) std::printf("  %g/%u: timing-only excess gd %.3f -> %.3f ms\n", fs, seats, before * 1e3, after * 1e3);
+        CHECK(before > 0.004 && after < 0.30 * before, "timing-only excess group delay falls >= 70%% at %g/%u: %g -> %g ms", fs, seats,
+              before * 1e3, after * 1e3);
+    }
+}
+
+// Synthesis at the Music 50 ms budget, single band and two-band: all-pass within 0.25 dB, the reported deviation agrees
+// with an independent direct DFT within 0.01 dB, peak gain at most 0.3 dB, and the pre-ringing audit runs.
+static void testTimingOnlySynthesis(double fs, uint32_t seats) {
+    Room room;
+    buildRoom(room, fs, seats);
+    n60_correct_design_params dp{};
+    n60_correct_design_defaults(N60_CORRECT_MODE_EXCESS_PHASE_ONLY, &dp);
+    const uint32_t tapCount = n60_correct_latency_mode_tap_count(N60_CORRECT_LATENCY_MUSIC_50MS, fs);
+    n60_correct_synth_params sp{};
+    n60_correct_synth_defaults(N60_CORRECT_MODE_EXCESS_PHASE_ONLY, fs, tapCount, 0.05, &sp);
+    CHECK(sp.correction_low_hz == 20.0 && sp.correction_high_hz == 20000.0, "synth defaults hold the 20 Hz .. 20 kHz band");
+    std::vector<float> taps(tapCount);
+    n60_correct_channel_report report{};
+    const int32_t status = n60_correct_design_channel_taps(&room.problem, 0, &dp, &sp, taps.data(), taps.size(), &report);
+    CHECK(status == 0, "timing-only taps at %g/%u: %d (deviation %g dB, failed bands %u)", fs, seats, status,
+          report.synth.allpass_deviation_db, report.prering.failed_count);
+    CHECK(report.prering.band_count > 15, "pre-ringing audit runs on mode 2 at %g: %u bands", fs, report.prering.band_count);
+    CHECK(report.synth.declared_latency_frames == static_cast<uint32_t>(std::llround(0.05 * fs)), "declared latency at %g", fs);
+    CHECK(report.synth.allpass_deviation_db <= N60_CORRECT_ALLPASS_LIMIT_DB, "all-pass within 0.25 dB at %g/%u: %g", fs, seats,
+          report.synth.allpass_deviation_db);
+    CHECK(report.synth.peak_gain_db <= 0.3, "peak gain at most 0.3 dB at %g/%u: %g", fs, seats, report.synth.peak_gain_db);
+    if (verbose) std::printf("  %g/%u: timing-only deviation %.4f dB peak %.4f dB\n", fs, seats, report.synth.allpass_deviation_db,
+                             report.synth.peak_gain_db);
+    if (seats == 3) {
+        double worst = 0;
+        for (double f : allpassCheckPoints(20.0, std::min(20000.0, 0.45 * fs))) worst = std::max(worst, std::fabs(directDb(taps, tapCount, f, fs)));
+        CHECK(std::fabs(worst - report.synth.allpass_deviation_db) < 0.01, "deviation %g agrees with a direct DFT %g at %g",
+              report.synth.allpass_deviation_db, worst, fs);
+        // Reruns are bit-identical.
+        std::vector<float> rerun(tapCount);
+        n60_correct_channel_report r2{};
+        CHECK(n60_correct_design_channel_taps(&room.problem, 0, &dp, &sp, rerun.data(), rerun.size(), &r2) == 0 &&
+                  std::memcmp(rerun.data(), taps.data(), taps.size() * sizeof(float)) == 0,
+              "timing-only taps bit-identical on rerun at %g", fs);
+
+        // Two-band: the same design through the two-band stage is all-pass too.
+        GridBuffers g;
+        CHECK(n60_correct_design_channel(&room.problem, 0, &dp, &g.grid) == 0, "grid");
+        std::vector<float> full(32768), low(32768);
+        n60_correct_two_band_report tr{};
+        const int32_t two = n60_correct_synthesize_two_band(&sp, &g.grid, full.data(), full.size(), low.data(), low.size(), &tr);
+        CHECK(two == 0, "two-band timing-only at %g: %d (%g dB)", fs, two, tr.allpass_deviation_db);
+        CHECK(tr.allpass_deviation_db <= N60_CORRECT_ALLPASS_LIMIT_DB && tr.peak_gain_db <= 0.3, "two-band all-pass at %g: %g dB, peak %g",
+              fs, tr.allpass_deviation_db, tr.peak_gain_db);
+        // Mixed synthesis of the same zero-dB grid keeps its half-Hann pre-window and is not checked (mode 1 unchanged):
+        // it reports no deviation, and its level does move, which is why mode 2 projects onto an all-pass.
+        n60_correct_synth_params mixed = sp;
+        mixed.mode = N60_CORRECT_MODE_MIXED_PHASE;
+        std::vector<float> mixedTaps(tapCount);
+        n60_correct_synth_report mr{};
+        CHECK(n60_correct_synthesize(&mixed, &g.grid, mixedTaps.data(), mixedTaps.size(), &mr) == 0 && mr.allpass_deviation_db == 0.0,
+              "mode 1 reports no deviation at %g", fs);
+        double mixedWorst = 0;
+        for (double f : allpassCheckPoints(20.0, std::min(20000.0, 0.45 * fs)))
+            mixedWorst = std::max(mixedWorst, std::fabs(directDb(mixedTaps, tapCount, f, fs)));
+        CHECK(mixedWorst > N60_CORRECT_ALLPASS_LIMIT_DB, "mixed taps of a zero-dB grid are not all-pass at %g: %g dB", fs, mixedWorst);
+        // Mode 2 keeps the target phase: the response with the declared delay removed is within 0.1 rad RMS of the grid
+        // phase from 30 Hz to the phase limit.
+        const double latency = std::llround(0.05 * fs);
+        double sum = 0;
+        size_t count = 0;
+        for (double f : allpassCheckPoints(30.0, dp.phase_limit_hz)) {
+            double re = 0, im = 0;
+            const double w = 2.0 * kPi * f / fs;
+            for (size_t n = 0; n < tapCount; ++n) {
+                re += taps[n] * std::cos(w * (static_cast<double>(n) - latency));
+                im -= taps[n] * std::sin(w * (static_cast<double>(n) - latency));
+            }
+            const double target = interpolatePhase(g, f);
+            const double d = std::remainder(std::atan2(im, re) - target, 2.0 * kPi);
+            sum += d * d;
+            ++count;
+        }
+        const double rms = std::sqrt(sum / static_cast<double>(count));
+        if (verbose) std::printf("  %g: timing-only phase error %.4f rad RMS, mixed level %.3f dB\n", fs, rms, mixedWorst);
+        CHECK(rms < 0.1, "timing-only taps follow the target phase at %g: %g rad RMS", fs, rms);
+    }
+}
+
+// Note 2: a minimum-phase user EQ in front of the room does not change the timing-only correction below the phase limit.
+static void testTimingOnlyIgnoresPeq(double fs) {
+    Room room, eq;
+    buildRoom(room, fs, 3);
+    buildRoom(eq, fs, 3);
+    for (std::vector<float> &ir : eq.irs) applyPeq(ir, fs);
+    n60_correct_design_params dp{};
+    n60_correct_design_defaults(N60_CORRECT_MODE_EXCESS_PHASE_ONLY, &dp);
+    GridBuffers plain, filtered;
+    CHECK(n60_correct_design_channel(&room.problem, 0, &dp, &plain.grid) == 0, "plain");
+    CHECK(n60_correct_design_channel(&eq.problem, 0, &dp, &filtered.grid) == 0, "with PEQ");
+    const std::vector<double> f = gridFrequencies();
+    double worst = 0, worstHz = 0;
+    bool zero = true;
+    for (size_t i = 0; i < f.size(); ++i) {
+        zero = zero && filtered.db[i] == 0.0;
+        if (f[i] >= dp.phase_limit_hz) continue;
+        const double d = std::fabs(plain.phase[i] - filtered.phase[i]);
+        if (d > worst) { worst = d; worstHz = f[i]; }
+    }
+    CHECK(zero, "PEQ seats still give 0 dB at %g", fs);
+    if (verbose) std::printf("  %g: PEQ phase difference %.4f rad at %g Hz\n", fs, worst, worstHz);
+    CHECK(worst < 0.05, "minimum-phase PEQ leaves the timing-only phase within 0.05 rad at %g: %g at %g Hz", fs, worst, worstHz);
+}
+
+// Refusals, bands, status names and the ABI 9 struct.
+static void testTimingOnlyRefusals(double fs) {
+    Room room;
+    buildRoom(room, fs, 3);
+    n60_correct_design_params dp{};
+    n60_correct_design_defaults(N60_CORRECT_MODE_EXCESS_PHASE_ONLY, &dp);
+    GridBuffers g;
+    CHECK(n60_correct_design_channel(&room.problem, 0, &dp, &g.grid) == 0, "design");
+
+    // An over-short tap count truncates the all-pass response: refused by name, with the deviation reported.
+    const uint32_t latency = static_cast<uint32_t>(std::llround(0.05 * fs));
+    const uint32_t shortCount = latency + std::max<uint32_t>(65, static_cast<uint32_t>(0.002 * fs));
+    n60_correct_synth_params sp{};
+    n60_correct_synth_defaults(N60_CORRECT_MODE_EXCESS_PHASE_ONLY, fs, shortCount, 0.05, &sp);
+    std::vector<float> taps(shortCount);
+    n60_correct_synth_report sr{};
+    const int32_t refused = n60_correct_synthesize(&sp, &g.grid, taps.data(), taps.size(), &sr);
+    CHECK(refused == N60_CORRECT_ERR_NOT_ALLPASS, "over-short timing-only filter refused at %g: %d (%g dB)", fs, refused, sr.allpass_deviation_db);
+    CHECK(sr.allpass_deviation_db > N60_CORRECT_ALLPASS_LIMIT_DB, "refusal reports the deviation at %g: %g", fs, sr.allpass_deviation_db);
+    CHECK(n60_correct_synthesize(&sp, &g.grid, taps.data(), taps.size(), nullptr) == N60_CORRECT_ERR_NOT_ALLPASS, "refused without a report");
+    n60_correct_channel_report cr{};
+    CHECK(n60_correct_design_channel_taps(&room.problem, 0, &dp, &sp, taps.data(), taps.size(), &cr) == N60_CORRECT_ERR_NOT_ALLPASS,
+          "one-call design refuses too at %g", fs);
+    // The same short filter in mixed mode is not checked (modes 0 and 1 are unchanged).
+    n60_correct_synth_params mixed = sp;
+    mixed.mode = N60_CORRECT_MODE_MIXED_PHASE;
+    n60_correct_synth_report mr{};
+    CHECK(n60_correct_synthesize(&mixed, &g.grid, taps.data(), taps.size(), &mr) == 0 && mr.allpass_deviation_db == 0.0, "mixed unchecked");
+
+    // A caller built against ABI 9: struct_size ends before the band, whatever the memory holds; the defaults apply.
+    const uint32_t tapCount = n60_correct_latency_mode_tap_count(N60_CORRECT_LATENCY_MUSIC_50MS, fs);
+    n60_correct_synth_params full{};
+    n60_correct_synth_defaults(N60_CORRECT_MODE_EXCESS_PHASE_ONLY, fs, tapCount, 0.05, &full);
+    n60_correct_synth_params v9 = full;
+    v9.struct_size = uint32_t(offsetof(n60_correct_synth_params, correction_low_hz));
+    v9.correction_low_hz = -5.0;
+    v9.correction_high_hz = NAN;
+    std::vector<float> a(tapCount), b(tapCount);
+    n60_correct_synth_report ra{}, rb{};
+    CHECK(n60_correct_synthesize(&full, &g.grid, a.data(), a.size(), &ra) == 0, "full struct");
+    CHECK(n60_correct_synthesize(&v9, &g.grid, b.data(), b.size(), &rb) == 0, "ABI 9 struct uses the default band");
+    CHECK(std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0 && ra.allpass_deviation_db == rb.allpass_deviation_db, "same result");
+    // Modes 0 and 1 ignore the band fields entirely.
+    for (uint32_t mode : {N60_CORRECT_MODE_MIN_PHASE, N60_CORRECT_MODE_MIXED_PHASE}) {
+        n60_correct_synth_params m{}, junk{};
+        n60_correct_synth_defaults(mode, fs, tapCount, mode == N60_CORRECT_MODE_MIN_PHASE ? 0.0 : 0.05, &m);
+        junk = m;
+        junk.correction_low_hz = NAN;
+        junk.struct_size = uint32_t(offsetof(n60_correct_synth_params, correction_low_hz));
+        CHECK(n60_correct_synthesize(&m, &g.grid, a.data(), a.size(), nullptr) == 0 &&
+                  n60_correct_synthesize(&junk, &g.grid, b.data(), b.size(), nullptr) == 0 &&
+                  std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0,
+              "mode %u is unaffected by the band fields at %g", mode, fs);
+    }
+    // A band that is not a band is refused.
+    n60_correct_synth_params bad = full;
+    bad.correction_low_hz = 30000.0;
+    CHECK(n60_correct_synthesize(&bad, &g.grid, a.data(), a.size(), nullptr) == N60_CORRECT_ERR_ARGUMENT, "empty band refused");
+    bad = full;
+    bad.correction_high_hz = NAN;
+    CHECK(n60_correct_synthesize(&bad, &g.grid, a.data(), a.size(), nullptr) == N60_CORRECT_ERR_ARGUMENT, "non-finite band refused");
+    // Unknown modes stay refused.
+    n60_correct_design_params unknown = dp;
+    unknown.mode = 3;
+    CHECK(n60_correct_design_channel(&room.problem, 0, &unknown, &g.grid) == N60_CORRECT_ERR_ARGUMENT, "mode 3 refused");
+    const std::string name = n60_correct_status_name(N60_CORRECT_ERR_NOT_ALLPASS);
+    CHECK(name.find("0.25 dB") != std::string::npos, "status name: %s", name.c_str());
+}
+
 int main(int argc, char **argv) {
     verbose = argc > 1 && std::strcmp(argv[1], "-v") == 0;
     testBasics();
@@ -623,6 +901,10 @@ int main(int argc, char **argv) {
         testLatencyModes(fs);
         testTwoBand(fs);
         testMeasuredOverride(fs);
+        for (uint32_t seats : {1u, 3u, 4u, 5u, 6u}) testTimingOnlyDesign(fs, seats);
+        for (uint32_t seats : {1u, 3u, 6u}) testTimingOnlySynthesis(fs, seats);
+        testTimingOnlyIgnoresPeq(fs);
+        testTimingOnlyRefusals(fs);
         const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         if (verbose) std::printf("rate %g done in %.2f s\n", fs, s);
     }
