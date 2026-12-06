@@ -135,13 +135,13 @@ int main() {
             const float ld[32] = {1, 1, -20, 10, 0.5f, 2, 1, 0.6f, 1, 1, 80, 12, 3, 0.5f,
                                   1, 1, 1000, 5000, 3, 6, 9, 200, 80, 600, -60, 3, 7, 12, 800, 0.1f, 0.5f, 0.3f};
             const float mb[29] = {1, 120, 2500, 1, 0, -30, -26, -28, 4, 3, 6, 10, 5, 2, 120, 80, 60, 6, 4, 0, 60, 0, 120, 0, 1, 0, 1, 0, 1};
-            const float xt[2] = {800, 0.5f};
+            const float xt[36] = {8, 2, 0.5f, 6, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0};
             const float hp[11] = {-3, 0.5f, 30, 0.09f, 700, 0, 0, 0, 0, 0, 0};
             const float pg[5] = {-90, 6, 10, 5, 5};
             struct Case { const char *name; uint32_t kind; const float *p; uint32_t np; bool pair; bool exactZero; } cases[] = {
                 {"cleanup", N60_STAGE_CLEANUP, clean, 26, true, false}, {"image", N60_STAGE_IMAGE, img, 8, true, true},
                 {"loudness", N60_STAGE_LOUDNESS, ld, 32, true, true}, {"multiband", N60_STAGE_MULTIBAND, mb, 29, true, true},
-                {"crosstalk", N60_STAGE_CROSSTALK, xt, 2, true, true}, {"headphone", N60_STAGE_HEADPHONE, hp, 11, true, true},
+                {"crosstalk", N60_STAGE_CROSSTALK, xt, 36, true, true}, {"headphone", N60_STAGE_HEADPHONE, hp, 11, true, true},
                 {"pause gate", N60_STAGE_PAUSE_GATE, pg, 5, false, true}};
             for (const Case &c : cases) {
                 n60_stage_desc st[1] = {stage(c.kind, 1, c.p, c.np)};

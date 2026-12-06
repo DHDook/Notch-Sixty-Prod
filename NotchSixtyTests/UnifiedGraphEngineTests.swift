@@ -600,14 +600,12 @@ final class UnifiedGraphStageParityTests: XCTestCase {
         }
     }
 
-    func testCrossfeedAndCrosstalkMatchTheKernelAtEveryRate() throws {
+    // E35 S2: the one-knob crosstalk canceller this test also covered is retired (CROSSTALK is a 2x2 FIR, tested in core).
+    func testSpeakerCrossfeedMatchesTheKernelAtEveryRate() throws {
         for rate in Self.rates {
             var s = N60DSPGraphSnapshotMakeUnity(rate)
             XCTAssertTrue(N60DSPGraphSnapshotSetSpeakerCrossfeed(&s, 0.3, true))
             try assertParity(s, rate: rate, "crossfeed")
-            s = N60DSPGraphSnapshotMakeUnity(rate)
-            XCTAssertTrue(N60DSPGraphSnapshotSetCrosstalkCancellation(&s, 0.5, 700, true))
-            try assertParity(s, rate: rate, "crosstalk")
         }
     }
 

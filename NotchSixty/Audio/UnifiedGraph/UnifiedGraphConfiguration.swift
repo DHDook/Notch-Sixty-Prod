@@ -86,6 +86,7 @@ struct UnifiedGraphStereoStages: Equatable, Sendable {
     var expander: [Float]?
     var ambient: [Float]?
     var crossfeedAmount: Float?
+    /// E35 S2 (graph ABI v58): the CROSSTALK list from `CrosstalkCancellerDesign.parameters`; nil until E35 S3 wires the page.
     var crosstalk: [Float]?
     var pauseGate: [Float]?
     /// E6 S12a: DC offset, infrasonic, mains notch and hum detector (the CLEANUP stage's 26 parameters); nil when all are off.

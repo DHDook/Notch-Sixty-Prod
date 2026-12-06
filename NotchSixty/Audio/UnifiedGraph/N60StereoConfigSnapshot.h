@@ -71,7 +71,6 @@ typedef struct {
     float balanceGainLeftLinear;
     float balanceGainRightLinear;
     N60SpeakerCrossfeedSnapshot speakerCrossfeed;
-    N60CrosstalkCancellationSnapshot crosstalkCancellation;
     bool meteringEnabled;
     bool bypassed;
     N60AuditionMode auditionMode;
@@ -109,12 +108,6 @@ void N60DSPGraphSnapshotClearEQ(N60DSPGraphSnapshot * _Nonnull snapshot);
 bool N60DSPGraphSnapshotSetSpeakerCrossfeed(
     N60DSPGraphSnapshot * _Nonnull snapshot,
     double amount,
-    bool enabled
-);
-bool N60DSPGraphSnapshotSetCrosstalkCancellation(
-    N60DSPGraphSnapshot * _Nonnull snapshot,
-    double amount,
-    double headShadowFrequencyHz,
     bool enabled
 );
 bool N60DSPGraphSnapshotSetInterChannelDelay(

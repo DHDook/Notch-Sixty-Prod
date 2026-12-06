@@ -181,7 +181,7 @@ void fullChain(Built &b, double rate, uint32_t mains, uint32_t subs, uint32_t ro
     b.add(N60_STAGE_CORE_DYNAMICS, 14, {-30, 4, 6, 5, 80, 2, 0, 1, 100, 1});
     if (extras != kExtrasNone) {
         b.add(N60_STAGE_CROSSFEED, 24, {0.3f}, 0, 0, 1, shed);
-        b.add(N60_STAGE_CROSSTALK, 25, {200, 0.7f}, 0, 0, 1, shed);
+        b.add(N60_STAGE_CROSSTALK, 25, {8, 2, 0.7f, 6, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0}, 0, 0, 1, shed);
     }
     b.add(N60_STAGE_OUTPUT_GAIN, 15, {0.9f});
     b.add(N60_STAGE_PROTECTION, 16, {1, -1, 1, 50, 5, 1, 2});

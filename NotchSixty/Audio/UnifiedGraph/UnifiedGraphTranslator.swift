@@ -375,10 +375,6 @@ enum UnifiedGraphTranslator {
             if pointer.pointee.speakerCrossfeed.enabled {
                 stages.crossfeedAmount = pointer.pointee.speakerCrossfeed.amount
             }
-            if pointer.pointee.crosstalkCancellation.enabled {
-                let c = pointer.pointee.crosstalkCancellation
-                stages.crosstalk = [Float(c.headShadowFrequencyHz), c.amount]
-            }
             if pointer.pointee.interChannelDelay.enabled {
                 var frames: (UInt32, UInt32) = (0, 0)
                 let read = withUnsafeMutablePointer(to: &frames) { tuple in

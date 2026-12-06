@@ -196,8 +196,8 @@ static void testPairs(double rate) {
         n60_graph_retire(g);
     }
     {
-        const float ct[2] = {800, 0.0f};
-        n60_stage_desc st[1] = {stgPair(N60_STAGE_CROSSTALK, 1, 0, 1, ct, 2)};
+        const float ct[36] = {8, 2, 0.0f, 6, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0};
+        n60_stage_desc st[1] = {stgPair(N60_STAGE_CROSSTALK, 1, 0, 1, ct, 36)};
         n60_graph *g = NULL;
         build(rate, 2, st, 1, &g);
         uint64_t pos = 0;
@@ -503,7 +503,7 @@ static void testChain(double rate) {
     taps[0] = 0.8f;
     const float amb[10] = {2.0f, 100, 0, 1, 1000, 1, 1, 8000, 0, 1};
     const float comp[10] = {-24, 3, 6, 5, 100, 0, 0, 0, 0, 1};
-    const float cf[1] = {0.1f}, ct[2] = {900, 0.2f};
+    const float cf[1] = {0.1f}, ct[36] = {8, 2, 0.2f, 6, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0};
     const float og[1] = {0.95f};
     float hp[11] = {-1, 0.3f, 45, 0.09f, 700, 0, 0, 0, 0, 0, 0};
     const float gate[5] = {-90, 6, 10, 5, 5};
@@ -526,7 +526,7 @@ static void testChain(double rate) {
         stg(N60_STAGE_AMBIENT, 9, N60_LANE_ALL, amb, 10),
         stgMask(N60_STAGE_CORE_DYNAMICS, 10, 0x3, comp, 10),
         stgPair(N60_STAGE_CROSSFEED, 12, 0, 1, cf, 1),
-        stgPair(N60_STAGE_CROSSTALK, 13, 0, 1, ct, 2),
+        stgPair(N60_STAGE_CROSSTALK, 13, 0, 1, ct, 36),
         stg(N60_STAGE_OUTPUT_GAIN, 14, 0, og, 1),
         stgPair(N60_STAGE_HEADPHONE, 15, 0, 1, hp, 11),
         stgMask(N60_STAGE_PAUSE_GATE, 16, 0x7, gate, 5),

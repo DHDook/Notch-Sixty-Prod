@@ -121,6 +121,7 @@
 		E29A3000000000000000A004 /* locate.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E29A3000000000000000A003 /* locate.cpp */; };
 		E14A1000000000000000A002 /* upmix.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E14A1000000000000000A001 /* upmix.cpp */; };
 		E35A1000000000000000A002 /* design.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E35A1000000000000000A001 /* design.cpp */; };
+		E35A2000000000000000A002 /* stage.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E35A2000000000000000A001 /* stage.cpp */; };
 		E37A1000000000000000A002 /* estimator.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E37A1000000000000000A001 /* estimator.cpp */; };
 		E37A1000000000000000B002 /* resampler.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E37A1000000000000000B001 /* resampler.cpp */; };
 		E37A1000000000000000C002 /* satellite.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E37A1000000000000000C001 /* satellite.cpp */; };
@@ -295,6 +296,7 @@
 		E29A3000000000000000A003 /* locate.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = roommodel/locate.cpp; sourceTree = "<group>"; };
 		E14A1000000000000000A001 /* upmix.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = upmix/upmix.cpp; sourceTree = "<group>"; };
 		E35A1000000000000000A001 /* design.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = xtc/design.cpp; sourceTree = "<group>"; };
+		E35A2000000000000000A001 /* stage.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = xtc/stage.cpp; sourceTree = "<group>"; };
 		E37A1000000000000000A001 /* estimator.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = clock/estimator.cpp; sourceTree = "<group>"; };
 		E37A1000000000000000B001 /* resampler.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = clock/resampler.cpp; sourceTree = "<group>"; };
 		E37A1000000000000000C001 /* satellite.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = clock/satellite.cpp; sourceTree = "<group>"; };
@@ -401,6 +403,7 @@
 				E29A3000000000000000A003 /* locate.cpp */,
 				E14A1000000000000000A001 /* upmix.cpp */,
 				E35A1000000000000000A001 /* design.cpp */,
+				E35A2000000000000000A001 /* stage.cpp */,
 				E37A1000000000000000A001 /* estimator.cpp */,
 				E37A1000000000000000B001 /* resampler.cpp */,
 				E37A1000000000000000C001 /* satellite.cpp */,
@@ -653,6 +656,7 @@
 				E29A3000000000000000A004 /* locate.cpp in Sources */,
 				E14A1000000000000000A002 /* upmix.cpp in Sources */,
 				E35A1000000000000000A002 /* design.cpp in Sources */,
+				E35A2000000000000000A002 /* stage.cpp in Sources */,
 				E37A1000000000000000A002 /* estimator.cpp in Sources */,
 				E37A1000000000000000B002 /* resampler.cpp in Sources */,
 				E37A1000000000000000C002 /* satellite.cpp in Sources */,

@@ -552,14 +552,18 @@ final class ContentABComparisonController: ObservableObject {
 /// E23 S9 (G104, owner ruling 4 Dec 2026): listening symmetry is retired. Profiles and backups saved before it
 /// still carry `symmetryBalanceEnabled` and `symmetryBalancePosition`. They are kept only as opaque pass-through
 /// values so a re-encoded old backup hashes the same and passes its integrity check; nothing reads them, new state
-/// never writes them, and equality ignores them.
+/// never writes them, and equality ignores them. E35 S2 retires the one-knob crosstalk canceller the same way: the
+/// three `crosstalk*` keys are pass-through only (the E35 canceller keeps its own state from S3).
 struct PlaybackSystemControlState: Codable, Equatable, Sendable {
     var balance: Double
     var speakerCrossfeedEnabled: Bool
     var speakerCrossfeedAmount: Double
-    var crosstalkCancellationEnabled: Bool
-    var crosstalkCancellationAmount: Double
-    var crosstalkHeadShadowFrequencyHz: Double
+    /// Retired (E35 S2). Pass-through only; never read. Kept in its old place so the encoded key order is unchanged.
+    private(set) var crosstalkCancellationEnabled: Bool?
+    /// Retired (E35 S2). Pass-through only; never read.
+    private(set) var crosstalkCancellationAmount: Double?
+    /// Retired (E35 S2). Pass-through only; never read.
+    private(set) var crosstalkHeadShadowFrequencyHz: Double?
     var interChannelDelayMs: Double
     /// Retired (G104). Pass-through only; never read.
     private(set) var symmetryBalanceEnabled: Bool?
@@ -570,9 +574,6 @@ struct PlaybackSystemControlState: Codable, Equatable, Sendable {
         lhs.balance == rhs.balance
             && lhs.speakerCrossfeedEnabled == rhs.speakerCrossfeedEnabled
             && lhs.speakerCrossfeedAmount == rhs.speakerCrossfeedAmount
-            && lhs.crosstalkCancellationEnabled == rhs.crosstalkCancellationEnabled
-            && lhs.crosstalkCancellationAmount == rhs.crosstalkCancellationAmount
-            && lhs.crosstalkHeadShadowFrequencyHz == rhs.crosstalkHeadShadowFrequencyHz
             && lhs.interChannelDelayMs == rhs.interChannelDelayMs
     }
 
@@ -580,9 +581,6 @@ struct PlaybackSystemControlState: Codable, Equatable, Sendable {
         balance = playback.balance
         speakerCrossfeedEnabled = playback.speakerCrossfeedEnabled
         speakerCrossfeedAmount = playback.speakerCrossfeedAmount
-        crosstalkCancellationEnabled = playback.crosstalkCancellationEnabled
-        crosstalkCancellationAmount = playback.crosstalkCancellationAmount
-        crosstalkHeadShadowFrequencyHz = playback.crosstalkHeadShadowFrequencyHz
         interChannelDelayMs = playback.interChannelDelayMs
     }
 
@@ -591,9 +589,6 @@ struct PlaybackSystemControlState: Codable, Equatable, Sendable {
         result.balance = balance
         result.speakerCrossfeedEnabled = speakerCrossfeedEnabled
         result.speakerCrossfeedAmount = speakerCrossfeedAmount
-        result.crosstalkCancellationEnabled = crosstalkCancellationEnabled
-        result.crosstalkCancellationAmount = crosstalkCancellationAmount
-        result.crosstalkHeadShadowFrequencyHz = crosstalkHeadShadowFrequencyHz
         result.interChannelDelayMs = interChannelDelayMs
         return result
     }

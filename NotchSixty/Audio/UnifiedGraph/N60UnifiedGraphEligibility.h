@@ -759,13 +759,6 @@ static inline N60UnifiedGraphUnsupportedReason N60UnifiedGraphSnapshotUnsupporte
             && !(s->speakerCrossfeed.amount >= 0.0f && s->speakerCrossfeed.amount <= 0.5f)) {
         return N60UnifiedGraphUnsupportedSpatial;
     }
-    if (s->crosstalkCancellation.enabled
-            && !(s->crosstalkCancellation.amount >= 0.0f && s->crosstalkCancellation.amount <= 1.0f
-                 && s->crosstalkCancellation.headShadowFrequencyHz >= 200.0
-                 && s->crosstalkCancellation.headShadowFrequencyHz <= 2000.0
-                 && s->crosstalkCancellation.headShadowFrequencyHz < s->sampleRate * 0.5)) {
-        return N60UnifiedGraphUnsupportedSpatial;
-    }
     if (s->interChannelDelay.enabled) {
         uint32_t delayFrames[2];
         double fractional[2];
