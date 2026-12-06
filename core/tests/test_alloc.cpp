@@ -3,6 +3,7 @@
 // (including the block that adopts a new snapshot, drains the mailbox and hands the
 // old snapshot to the retire queue), and requires both counts to stay zero.
 // Control-thread calls (build, publish, post, collect) are allowed to allocate.
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -16,6 +17,7 @@
 #include "n60/head_tracked_binaural_runtime.h"
 #include "n60/headphone_dsp.h"
 #include "n60/loudness_capture.h"
+#include "n60/measure.h"
 #include "n60/speaker_driver_processing.h"
 #include "upmix/upmix.hpp"
 
@@ -1411,6 +1413,76 @@ int main() {
         N60LoudnessCaptureDestroy(lc);
         N60HeadTrackedBinauralRuntimeDestroy(bt);
         N60HeadphoneDSPRuntimeDestroy(hr);
+    }
+    // E38 S2 (G5): the band-limited table generators (types 6 and 7) render without allocating, and the moving-mic
+    // averager's push, snapshot and finish (called per block from the monitor's drain) allocate nothing either.
+    for (double rate : rates) {
+        constexpr uint32_t N = 512;
+        const uint32_t period = n60_measure_movavg_period(rate);
+        for (uint32_t type : {N60_GENERATOR_PERIODIC_BAND_PINK, N60_GENERATOR_BAND_WHITE}) {
+            const float high = static_cast<float>(std::fmin(20000.0, 0.45 * rate));
+            const float gp[11] = {static_cast<float>(type), -20, -6, 1000, 20, high, static_cast<float>(period), 1, 1, 1, 60};
+            n60_stage_desc s = stage(N60_STAGE_GENERATOR, 1, N60_LANE_ALL, gp, 11);
+            n60_graph_desc d{};
+            d.structSize = sizeof d;
+            d.abiVersion = N60_GRAPH_ABI_VERSION;
+            d.sampleRate = rate;
+            d.maxBlockFrames = N;
+            d.inputChannels = d.outputChannels = 2;
+            d.stages = &s;
+            d.stageCount = 1;
+            n60_graph *g = nullptr;
+            CHECK(n60_graph_build(&d, &g) == N60_STATUS_OK, "generator type %u build at %.0f", type, rate);
+            if (g == nullptr) continue;
+            float l[N] = {}, r[N] = {}, ol[N], orr[N];
+            const float *in[2] = {l, r};
+            float *out[2] = {ol, orr};
+            n60_graph_process(g, in, out, N);  // first block adopts the snapshot
+            allocs = 0;
+            frees = 0;
+            armed = true;
+            n60_status st = N60_STATUS_OK;
+            for (int k = 0; k < 64; k++) st = static_cast<n60_status>(st | n60_graph_process(g, in, out, k % 3 ? N : 37));
+            armed = false;
+            CHECK(st == N60_STATUS_OK, "generator type %u process at %.0f", type, rate);
+            CHECK(allocs == 0 && frees == 0, "generator type %u rate %.0f: allocated %ld / freed %ld", type, rate,
+                  allocs.load(), frees.load());
+            float peak = 0;
+            for (uint32_t i = 0; i < N; i++) peak = std::fmax(peak, std::fabs(ol[i]));
+            CHECK(peak > 0.0f, "generator type %u plays at %.0f", type, rate);
+            n60_graph_retire(g);
+        }
+
+        n60_measure_movavg_params p;
+        n60_measure_movavg_defaults(rate, &p);
+        n60_measure_movavg *avg = nullptr;
+        CHECK(n60_measure_movavg_create(&p, &avg) == 0, "movavg create at %.0f", rate);
+        if (avg == nullptr) continue;
+        std::vector<float> excitation(period), block(period);
+        CHECK(n60_measure_movavg_excitation(&p, 1, excitation.data(), period) == 0, "movavg excitation at %.0f", rate);
+        std::vector<double> hz(p.grid_points), db(p.grid_points), snr(p.grid_points);
+        n60_measure_movavg_status status{};
+        uint32_t lcg = 1;
+        allocs = 0;
+        frees = 0;
+        armed = true;
+        for (int frame = 0; frame < 2; frame++) {
+            for (uint32_t i = 0; i < period; i++) { lcg = lcg * 1664525u + 1013904223u; block[i] = 1e-4f * ((lcg >> 9) / 8388608.0f - 0.5f); }
+            n60_measure_movavg_push(avg, block.data(), period, N60_MEASURE_MOVAVG_NOISE, 0);
+        }
+        for (int frame = 0; frame < 10; frame++) {
+            for (uint32_t off = 0; off < period; off += N)
+                n60_measure_movavg_push(avg, excitation.data() + off, std::min<uint64_t>(N, period - off), N60_MEASURE_MOVAVG_SIGNAL,
+                                        frame == 4 ? N60_MEASURE_MOVAVG_DROPOUT : 0);
+            n60_measure_movavg_snapshot(avg, hz.data(), db.data(), p.grid_points, &status);
+        }
+        const int32_t finished = n60_measure_movavg_finish(avg, hz.data(), db.data(), snr.data(), p.grid_points, &status);
+        armed = false;
+        CHECK(finished == 0, "movavg finish at %.0f (%d)", rate, finished);
+        CHECK(status.accepted_frames == 9 && status.rejected_dropout == 1, "movavg frames at %.0f: %u accepted, %u dropout",
+              rate, status.accepted_frames, status.rejected_dropout);
+        CHECK(allocs == 0 && frees == 0, "movavg rate %.0f: allocated %ld / freed %ld", rate, allocs.load(), frees.load());
+        n60_measure_movavg_destroy(avg);
     }
     if (failures) {
         std::fprintf(stderr, "%d failure(s)\n", failures);

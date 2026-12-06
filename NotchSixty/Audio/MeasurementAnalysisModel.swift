@@ -64,6 +64,7 @@ extension MeasurementAnalysisSource {
 
     /// A library record. Throws when it has no impulse response or a file is unreadable.
     static func library(_ record: MeasurementRecord, from library: MeasurementLibrary) throws -> MeasurementAnalysisSource {
+        try record.requireImpulseResponse()
         guard record.hasImpulseResponse else {
             throw MeasurementLibraryError.incompatible("\(record.name) is a curve only, with no impulse response to analyse.")
         }

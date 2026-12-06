@@ -124,6 +124,13 @@ final class MeasurementDropoutWatcher: ObservableObject {
         return Self.lateBlocks(from: watch.baseline, to: lateBlocks?.measurementLateBlocks()) &+ overloads
     }
 
+    /// E38 S2: the dropouts counted since `begin` so far, leaving the watch running (a moving-mic take checks between
+    /// frames). 0 once the watch finished.
+    func count(_ watch: MeasurementTakeWatch) -> UInt64 {
+        guard !watch.finished else { return 0 }
+        return Self.lateBlocks(from: watch.baseline, to: lateBlocks?.measurementLateBlocks()) &+ watch.overloads.count
+    }
+
     /// The decision for a finished take, with the notice it implies.
     func decide(attempt: Int, dropouts: UInt64) -> MeasurementTakeDecision {
         let decision = MeasurementTakePolicy.decide(attempt: attempt, dropouts: dropouts)

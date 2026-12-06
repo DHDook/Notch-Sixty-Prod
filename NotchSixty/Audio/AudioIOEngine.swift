@@ -1104,7 +1104,7 @@ final class AudioIOEngine {
     /// leaves the playing state as it was when the running session cannot take the edit (kernel render, binaural,
     /// flag off), the selection matches no lane, or the settings cannot form a stage at the output rate.
     func setLiveGenerator(_ settings: SignalGeneratorSettings?, selection: SignalGeneratorLaneSelection = .allProgram(includeLFE: false)) throws {
-        if probeStimulusInstalled { throw MIMOProbeFeedError.generatorBusy }  // E19 S12c: the probe owns the stage
+        try refuseGeneratorEditWhileOwned()  // E19 S12c probe, E38 S2 moving-mic take: each owns the stage while it runs
         if let session = nChannelTransportSession, liveGraphEditsAvailable {
             var wanted: LiveGenerator?
             if let settings {

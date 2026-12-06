@@ -35,6 +35,10 @@ final class EngineLevelSessionEnvironment: LevelSessionEnvironment {
         return engine.generatorLaneChoices
     }
 
+    /// E38 S2: true when the selected output plays an active-crossover (routed) layout, which the level session cannot
+    /// play; throws as `makeRequest` does when there is no output or route.
+    func isRoutedLayout() throws -> Bool { try routePlan().isRouted }
+
     private func routePlan() throws -> LiveNChannelOutputRoutePlan {
         guard let output = engine.selectedOutputDevice, let uid = engine.routeConfiguration.selectedOutputUID else {
             throw MeasurementLevelSessionError.outputRequired

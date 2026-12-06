@@ -30,6 +30,60 @@ struct MeasurementRecord: Codable, Identifiable, Equatable, Sendable {
     var responseIsImpedance: Bool?
     var hasImpulseResponse: Bool = true
     var hasRawCapture: Bool = false
+    /// E38 S2 (design note 9): how the record was measured. nil (every record before E38) is worked out from
+    /// `hasImpulseResponse`: a sweep when it has one, an imported curve when not.
+    var method: MeasurementMethod?
+    /// E38 S2: `.magnitudeOnly` records carry no impulse response and no phase. nil is `.complex` for a record with an
+    /// impulse response and `.magnitudeOnly` for one without.
+    var responseKind: MeasurementResponseKind?
+    /// E38 S2: what a moving-mic take measured; nil for every other record.
+    var movingMic: MovingMicCaptureSummary?
+
+    /// The method, with nil worked out from the stored waveforms.
+    var resolvedMethod: MeasurementMethod { method ?? (hasImpulseResponse ? .sweep : .importedCurve) }
+
+    /// True for a moving-mic average: magnitude only, with no phase or timing to analyse, align or correct with.
+    var isMagnitudeOnly: Bool { responseKind == .magnitudeOnly || resolvedMethod == .movingMicrophone }
+
+    /// The one refusal every impulse-response consumer gives for a moving-mic average (design note 9).
+    static let magnitudeOnlyRefusal =
+        "This moving-mic average has magnitude only: no phase or timing. Use sweeps for alignment, mixed-phase correction and decay views."
+}
+
+/// E38 S2: how a library record was measured.
+enum MeasurementMethod: String, Codable, Sendable {
+    case sweep
+    case movingMicrophone
+    case importedCurve
+}
+
+/// E38 S2: whether a record has phase and timing (`.complex`) or magnitude only.
+enum MeasurementResponseKind: String, Codable, Sendable {
+    case complex
+    case magnitudeOnly
+}
+
+/// E38 S2 (design note 9): what one moving-mic take measured, stored with its record.
+struct MovingMicCaptureSummary: Codable, Equatable, Sendable {
+    /// The excitation period, in frames at the record's rate.
+    var periodFrames: Int
+    var acceptedFrames: Int
+    var rejectedFrames: Int
+    /// Seconds of averaged signal (accepted frames times the period).
+    var durationSeconds: Double
+    /// Excitation RMS level, dBFS.
+    var levelDBFS: Double
+    var bandLowHz: Double
+    var bandHighHz: Double
+    /// The contiguous band around 1 kHz with a cell SNR of at least 10 dB.
+    var usableLowHz: Double
+    var usableHighHz: Double
+    /// Spread of the accepted frames' in-band levels, dB.
+    var frameSpreadDB: Double
+    /// The user's name for the area the microphone moved through ("Sofa"); may be empty.
+    var areaLabel: String
+    /// Shared by the left and right takes of one pair; nil for a single-lane take.
+    var pairID: UUID?
 }
 
 enum MeasurementLibraryError: Error, Equatable, LocalizedError {
@@ -149,6 +203,10 @@ struct MeasurementLibrary: Sendable {
     func save(_ record: MeasurementRecord, impulseResponse: [Float]?, rawCapture: [Float]? = nil) throws -> MeasurementRecord {
         let name = record.name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw MeasurementLibraryError.invalidName }
+        if record.isMagnitudeOnly, impulseResponse != nil || rawCapture != nil || record.response?.phaseRadians != nil {
+            throw MeasurementLibraryError.incompatible(
+                "A magnitude-only measurement cannot be saved with an impulse response, raw capture or phase.")
+        }
         var stored = record
         stored.name = name
         stored.schemaVersion = MeasurementRecord.currentSchemaVersion
@@ -368,6 +426,7 @@ extension MeasurementLibrary {
             throw MeasurementLibraryError.incompatible("The two measurements were taken at different sample rates.")
         }
         func channel(_ record: MeasurementRecord) throws -> RoomCorrectionChannelMeasurement {
+            try record.requireImpulseResponse()
             guard record.hasImpulseResponse, let response = record.response else {
                 throw MeasurementLibraryError.incompatible("\(record.name) has no impulse response to copy.")
             }
@@ -377,5 +436,12 @@ extension MeasurementLibrary {
                 transferFunction: response, quality: record.quality)
         }
         return RoomCorrectionMeasurementAnalysis(sampleRate: left.sampleRate, left: try channel(left), right: try channel(right))
+    }
+}
+
+extension MeasurementRecord {
+    /// E38 S2: throws the magnitude-only refusal for a moving-mic average; every impulse-response consumer calls it first.
+    func requireImpulseResponse() throws {
+        if isMagnitudeOnly { throw MeasurementLibraryError.incompatible(Self.magnitudeOnlyRefusal) }
     }
 }

@@ -314,7 +314,8 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
         return MeasurementAnalysisTab(
             liveSources: sources, latestCapture: lab.session?.captures.last, projects: roomCorrectionProjects,
             equalizerBands: engine.stereoEQConfiguration.editableBands,
-            outputSampleRate: engine.selectedOutputDevice?.nominalSampleRate ?? 48_000)
+            outputSampleRate: engine.selectedOutputDevice?.nominalSampleRate ?? 48_000,
+            movingMic: MovingMicCaptureLauncher(engine: engine, profiles: profiles, calibration: microphone))
     }
 
     private var advancedNote: some View {

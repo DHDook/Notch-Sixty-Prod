@@ -261,6 +261,7 @@ extension MeasurementLibrary {
 
     func exportImpulseWAV(id: UUID) throws -> Data {
         let record = try loadRecord(id: id)
+        try record.requireImpulseResponse()
         return MeasurementFormats.encodeWAV(try loadImpulseResponse(id: id), sampleRate: record.sampleRate)
     }
 
