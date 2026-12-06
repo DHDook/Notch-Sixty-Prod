@@ -22,6 +22,11 @@ final class CoreAudioTransportSession {
     /// the standard session, which taps the selected output itself.
     let programSource: AudioOutputDevice?
     let programFoldPlan: ProgramFoldDownPlan?
+    /// E35 S3 part 5 (G6): the virtual-speaker render that replaces the fold matrix, or nil (matrix fold, or none). The
+    /// bridge's capture callback processes it, so it is released only after the bridge is destroyed (`stop`).
+    private(set) var surroundRenderer: VirtualSpeakerSurroundRenderer?
+    /// Why a requested surround render fell back to the matrix fold inside this session (nil: it did not).
+    private(set) var surroundFallbackReason: String?
     private(set) var tapFormat = AudioStreamFormatDescription(AudioStreamBasicDescription())
     private(set) var outputFormat = AudioStreamFormatDescription(AudioStreamBasicDescription())
     private(set) var startupGateTargetFrames: UInt32 = 0
@@ -153,7 +158,8 @@ final class CoreAudioTransportSession {
         speakerDriverProcessingSnapshot: N60SpeakerDriverProcessingSnapshot? = nil,
         audioUnitRack: AudioUnitLiveRackSwitchboard? = nil,
         programSource: AudioOutputDevice? = nil,
-        programFoldPlan: ProgramFoldDownPlan? = nil
+        programFoldPlan: ProgramFoldDownPlan? = nil,
+        surroundDesign: VirtualSpeakerSurroundDesign? = nil
     ) throws {
         precondition(sameDeviceOutputPlan == nil || aggregateDeviceOutputPlan == nil)
         precondition((programSource == nil) == (programFoldPlan == nil))
@@ -233,6 +239,16 @@ final class CoreAudioTransportSession {
                     throw CoreAudioTransportError.programFoldFailed(.sourceChannelLayoutUnresolved)
                 }
                 foldGains = gains
+                if let surroundDesign {
+                    if abs(surroundDesign.sampleRate - outputFormat.sampleRate) < 0.5, let map = VirtualSpeakerSurroundDesign.sourceChannels(
+                        layout: surroundDesign.layout, streamRoles: streamRoles.compactMap { $0 }),
+                       let renderer = VirtualSpeakerSurroundRenderer(design: surroundDesign, sourceChannels: map) {
+                        surroundRenderer = renderer
+                    } else {
+                        surroundFallbackReason = ProgramSurroundStatus.profileUnusableReason(
+                            surroundDesign.profileName, sampleRate: outputFormat.sampleRate)
+                    }
+                }
             } else {
                 guard tapFormat.isSupportedStereoTransportFormat else {
                     throw CoreAudioTransportError.unsupportedFormat(role: "tap", format: tapFormat)
@@ -401,7 +417,13 @@ final class CoreAudioTransportSession {
                 startupGateActivationFrames = gatePolicy.activationBufferedFrames
             }
 
-            if let foldGains {
+            if let surroundRenderer, let foldGains {
+                // Before IO starts: the capture callback reads the renderer without a lock.
+                guard N60RealtimeAudioBridgeConfigureProgramFoldVirtual(
+                    newBridge, surroundRenderer.pointer, UInt32(foldGains.left.count)) else {
+                    throw CoreAudioTransportError.programFoldFailed(.sourceChannelLayoutUnresolved)
+                }
+            } else if let foldGains {
                 // Before IO starts: the capture callback reads the matrix without a lock.
                 var left = foldGains.left
                 var right = foldGains.right
@@ -1293,6 +1315,8 @@ final class CoreAudioTransportSession {
             N60RealtimeAudioBridgeDestroy(bridge)
             self.bridge = nil
         }
+        // E35 S3 part 5: the surround render outlives the bridge whose capture callback ran it.
+        surroundRenderer = nil
         // The host outlives the bridge that rendered it; release it only after destroy.
         unifiedGraphHost?.release()
         unifiedGraphHost = nil

@@ -11,23 +11,66 @@ protocol ProgramFoldDownEngine: AnyObject {
     var programSourceCandidates: [AudioOutputDevice] { get }
     var programSourceSelectedOutput: AudioOutputDevice? { get }
     func applyProgramFoldDown(_ plan: ProgramFoldDownPlan?) throws
+    /// E35 S3 part 5: what the running session does with a chosen surround render.
+    var programSurroundStatus: ProgramSurroundStatus { get }
+    /// E35 S3 part 5: the stored spatial profiles the surround render may use (never the generic head model).
+    func loadProgramSurroundProfiles() -> [BinauralProfileReference]
+}
+
+extension ProgramFoldDownEngine {
+    var programSurroundStatus: ProgramSurroundStatus { .fold }
+    func loadProgramSurroundProfiles() -> [BinauralProfileReference] { [] }
 }
 
 extension AudioIOEngine: ProgramFoldDownEngine {
     var programSourceCandidates: [AudioOutputDevice] { outputDevices }
     var programSourceSelectedOutput: AudioOutputDevice? { selectedOutputDevice }
+
+    func loadProgramSurroundProfiles() -> [BinauralProfileReference] {
+        let store = binauralProfileAssetStore
+        let ids = (try? store.existingAssetIDs()) ?? []
+        return ids.compactMap { try? store.load(id: $0).reference }.filter { !GenericHRTF.isGeneric($0) }
+    }
 }
 
 @MainActor
 final class ProgramSourceController: ObservableObject {
     @Published private(set) var lastError: String?
 
+    /// E35 S3 part 5: the stored spatial profiles, loaded by `refreshSurroundProfiles` (not on every redraw).
+    @Published private(set) var surroundProfiles: [BinauralProfileReference] = []
+
     private let engine: any ProgramFoldDownEngine
     private let profiles: ProductProfileController
+    private let flags: FeatureFlags
 
-    init(engine: any ProgramFoldDownEngine, profiles: ProductProfileController) {
+    init(engine: any ProgramFoldDownEngine, profiles: ProductProfileController, flags: FeatureFlags = FeatureFlags()) {
         self.engine = engine
         self.profiles = profiles
+        self.flags = flags
+    }
+
+    /// E35 S3 part 5: "Surround from two speakers" is offered beside the fold while `e35.speaker-3d` is on.
+    var surroundOffered: Bool { flags.isEnabled(.speaker3D) }
+
+    var surround: ProgramSurroundRender { foldDown.surround ?? .fold }
+
+    var surroundStatusText: String {
+        guard surround == .virtualSpeakers else { return ProgramSurroundStatus.fold.text }
+        if let reason = ProgramSurroundDecision.refusal(
+            foldDown: foldDown, layout: arrangement?.layout ?? .stereo, cancellerActive: true),
+           reason != ProgramSurroundStatus.cancellerOffReason {
+            return ProgramSurroundStatus.folding(reason).text
+        }
+        if case .fold = engine.programSurroundStatus {
+            return "Surround from two speakers starts with the next playback (it needs 3D sound from two speakers on)."
+        }
+        return engine.programSurroundStatus.text
+    }
+
+    func refreshSurroundProfiles() {
+        guard surroundOffered else { return }
+        surroundProfiles = engine.loadProgramSurroundProfiles()
     }
 
     var arrangement: SystemArrangement? { profiles.selectedSystemProfile?.state.systemArrangement }
@@ -97,6 +140,19 @@ final class ProgramSourceController: ObservableObject {
     func setSource(uid: String?) { edit { $0.programSourceDeviceUID = uid } }
     func setLFE(_ mode: FoldDownLFEMode) { edit { $0.lfe = mode } }
     func setHeadroom(_ headroom: FoldDownHeadroom) { edit { $0.headroom = headroom } }
+    func setSurround(_ render: ProgramSurroundRender) {
+        guard surroundOffered else { return }
+        edit { $0.surround = render == .fold ? nil : render }
+    }
+    func setSurroundProfile(_ reference: BinauralProfileReference?) {
+        guard surroundOffered else { return }
+        if let reference, GenericHRTF.isGeneric(reference) {
+            lastError = ProgramSurroundStatus.genericProfileReason
+            objectWillChange.send()
+            return
+        }
+        edit { $0.virtualSpeakerProfile = reference }
+    }
 
     private func edit(_ change: (inout ProgramFoldDown) -> Void) {
         guard isVisible, foldApplies, var arrangement else { return }

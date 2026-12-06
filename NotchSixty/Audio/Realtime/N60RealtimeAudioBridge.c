@@ -7,6 +7,7 @@
 #include "n60/graph.h"
 #include "n60/host.h"
 #include "n60/output_gate.h"
+#include "n60/xtc_surround.h"
 #include "../UnifiedGraph/N60GraphAudioUnitRack.h"
 #include "../CoreAudio/N60HostTime.h"
 
@@ -113,6 +114,9 @@ struct N60RealtimeAudioBridge {
     // N60RealtimeAudioBridgeConfigureProgramFold before IO starts and immutable until IO has stopped.
     n60_fold_matrix foldMatrix;
     bool foldConfigured;
+    // E35 S3 part 5 (G6): with a renderer, the fold is the virtual-speaker render instead of the matrix (foldMatrix
+    // then carries only the channel count). Owned by the Swift session, which frees it after the bridge is destroyed.
+    n60_xtc_surround *foldVirtual;
     float *adaptiveCaptureScratch;
     float *adaptiveOutputScratch;
     N60AudioUnitLiveRackProcessor audioUnitRack;
@@ -1596,8 +1600,38 @@ bool N60RealtimeAudioBridgeConfigureProgramFold(
     return true;
 }
 
+bool N60RealtimeAudioBridgeConfigureProgramFoldVirtual(
+    N60RealtimeAudioBridge *bridge,
+    struct n60_xtc_surround *renderer,
+    uint32_t channelCount
+) {
+    if (bridge == NULL || renderer == NULL || bridge->adaptiveSRC != NULL || bridge->clockSync != NULL
+        || bridge->foldConfigured || channelCount < 3u || channelCount > N60_FOLD_MAX_CHANNELS) return false;
+    memset(&bridge->foldMatrix, 0, sizeof bridge->foldMatrix);
+    bridge->foldMatrix.channel_count = channelCount;
+    bridge->foldVirtual = renderer;
+    bridge->foldConfigured = true;
+    return true;
+}
+
+bool N60RealtimeAudioBridgeProgramFoldVirtual(const N60RealtimeAudioBridge *bridge) {
+    return bridge != NULL && bridge->foldConfigured && bridge->foldVirtual != NULL;
+}
+
 bool N60RealtimeAudioBridgeProgramFoldConfigured(const N60RealtimeAudioBridge *bridge) {
     return bridge != NULL && bridge->foldConfigured;
+}
+
+// E25 S8a / E35 S3 part 5: one run of the capture fold into the stereo ring, through the matrix or the virtual-speaker
+// render (both write interleaved L,R pairs and neither allocates nor blocks).
+static N60_RT_NONBLOCKING_C void fold_capture_run(
+    N60RealtimeAudioBridge *bridge, const float *const *channels, const uint32_t *strides, uint32_t frames, float *out
+) {
+    if (bridge->foldVirtual != NULL) {
+        n60_xtc_surround_process(bridge->foldVirtual, channels, strides, frames, out);
+    } else {
+        n60_fold_down_process(&bridge->foldMatrix, channels, strides, frames, out);
+    }
 }
 
 N60_RT_NONBLOCKING_C OSStatus N60CaptureIOProc(
@@ -1631,15 +1665,13 @@ N60_RT_NONBLOCKING_C OSStatus N60CaptureIOProc(
         uint32_t ringIndex = (uint32_t)(foldWrite % bridge->capacityFrames);
         UInt32 firstRun = bridge->capacityFrames - ringIndex;
         if (firstRun > foldToWrite) firstRun = foldToWrite;
-        n60_fold_down_process(
-            &bridge->foldMatrix, foldView.channel, foldView.stride, firstRun, (float *)&bridge->frames[ringIndex]);
+        fold_capture_run(bridge, foldView.channel, foldView.stride, firstRun, (float *)&bridge->frames[ringIndex]);
         if (foldToWrite > firstRun) {
             const float *shifted[N60_FOLD_MAX_CHANNELS];
             for (uint32_t c = 0; c < bridge->foldMatrix.channel_count; ++c) {
                 shifted[c] = foldView.channel[c] + (size_t)firstRun * foldView.stride[c];
             }
-            n60_fold_down_process(
-                &bridge->foldMatrix, shifted, foldView.stride, foldToWrite - firstRun, (float *)&bridge->frames[0]);
+            fold_capture_run(bridge, shifted, foldView.stride, foldToWrite - firstRun, (float *)&bridge->frames[0]);
         }
         atomic_store_explicit(&bridge->writeIndex, foldWrite + foldToWrite, memory_order_release);
         atomic_fetch_add_explicit(&bridge->capturedFrames, foldToWrite, memory_order_relaxed);

@@ -32,6 +32,11 @@ struct ProgramFoldDown: Codable, Equatable, Sendable {
     var programSourceDeviceUID: String?
     var lfe: FoldDownLFEMode = .drop
     var headroom: FoldDownHeadroom = .none
+    /// E35 S3 part 5 (G6): what the wider programme becomes (nil reads as the fold; older files decode without it).
+    var surround: ProgramSurroundRender?
+    /// The spatial profile of the virtual-speaker render (an imported SOFA set or an in-ear capture; never the generic
+    /// head model). Kept when the fold is chosen, so switching back does not lose it.
+    var virtualSpeakerProfile: BinauralProfileReference?
 
     static let surroundGain = 0.5.squareRoot()      // 1/sqrt(2), -3 dB
     static let lfeFoldGain = pow(10.0, 10.0 / 20.0) // +10 dB
