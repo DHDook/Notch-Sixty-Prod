@@ -234,12 +234,57 @@ static void testReset() {
     CHECK(std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0, "reset: differs from a fresh engine");
 }
 
+// E35 S3 (G14): phase() starts a cleared lane part-way through its tick cycle and block, so the lanes of one stage
+// do their FFT work in different callbacks. The output must be the same convolution with the same 256-frame latency.
+static void testPhase() {
+    const uint32_t ticks[] = {0, 1, 7, 15, 16, 21};
+    const uint32_t frames[] = {0, 1, 64, 128, 255, 256, 300};
+    const std::vector<float> h = makeTaps(32769, 1);
+    std::vector<float> x(45000);
+    for (auto &v : x) v = float(rnd() * 0.5);
+    const std::vector<double> ref = convRef(x, h);
+    for (uint32_t t : ticks) {
+        for (uint32_t f : frames) {
+            const size_t total = ref.size() + 512;
+            std::vector<float> y(total, 0.0f);
+            std::copy(x.begin(), x.end(), y.begin());
+            Engine e(h);
+            phase(e.sh, e.lane, t, f);
+            e.run(y.data(), total, 97);
+            // The block that straddles the phase offset carries only FFT rounding before frame 256 (no signal is early).
+            float early = 0.0f;
+            for (size_t i = 0; i < 256; ++i) early = std::max(early, std::fabs(y[i]));
+            double es = 0.0, ys = 0.0;
+            for (size_t i = 0; i < ref.size(); ++i) {
+                const double d = double(y[i + 256]) - ref[i];
+                es += d * d;
+                ys += ref[i] * ref[i];
+            }
+            const double db = 10.0 * std::log10(es / std::max(ys, 1e-300) + 1e-300);
+            CHECK(early < 1e-5f, "phase %u/%u: output %g before frame 256 (rounding only allowed)", t, f, double(early));
+            CHECK(db < -110.0, "phase %u/%u: error %.1f dB (limit -110)", t, f, db);
+        }
+    }
+    // Delay mode (a unit impulse) ignores the phase: the output is the plain delayed input.
+    std::vector<float> one(3, 0.0f);
+    one[2] = 1.0f;
+    Engine d(one), plain(one);
+    phase(d.sh, d.lane, 5, 77);
+    std::vector<float> a(4000), b;
+    for (auto &v : a) v = float(rnd());
+    b = a;
+    d.run(a.data(), a.size(), 64);
+    plain.run(b.data(), b.size(), 64);
+    CHECK(std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0, "phase changed a delay-mode lane");
+}
+
 int main() {
     testAccuracyAndLatency();
     testBlockSizes();
     testOperationCounter();
     testDelayMode();
     testReset();
+    testPhase();
     if (failures != 0) {
         std::fprintf(stderr, "%d failure(s)\n", failures);
         return 1;

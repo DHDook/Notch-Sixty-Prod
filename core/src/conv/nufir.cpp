@@ -411,6 +411,18 @@ bool resetStep(const void *shared, void *lane, uint32_t epoch, uint64_t *budget)
 
 void resetLane(const void *shared, void *lane, uint32_t epoch) { resetStep(shared, lane, epoch, nullptr); }
 
+void phase(const void *shared, void *lane, uint32_t ticks, uint32_t frames) N60_RT_NONBLOCKING {
+    const Shared &S = *static_cast<const Shared *>(shared);
+    if (S.mode == 1) return;
+    LaneHdr &h = *static_cast<LaneHdr *>(lane);
+    // A cleared lane at tick t and fill f is the lane that ran 256 t + f frames of silence: every spectrum, accumulator,
+    // output block and ring slot is zero either way (cnt stays 0, so no empty history spectrum is multiplied), and the
+    // input and output share one position, so the latency is unchanged.
+    h.tick = ticks & 15u;
+    h.fill = frames % kBlock;
+    h.wp = h.fill;
+}
+
 // ---- lazy carry ----------------------------------------------------------------------
 
 void carryHeader(const void *shared, const void *src, void *dst, uint32_t epoch) N60_RT_NONBLOCKING {

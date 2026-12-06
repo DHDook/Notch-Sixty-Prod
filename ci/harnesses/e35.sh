@@ -100,3 +100,15 @@ if selected e35_xtc_surround_reference; then
     fi
     echo "::endgroup::"
 fi
+
+# E35 S3 (G17): the surround render through the bridge's capture callback: a block that crosses the end of the stereo
+# ring is rendered in two calls and still equals the direct render; an overrun renders only the stored frames and counts
+# the rest; a capture buffer of another channel count is refused; no allocation in the callbacks. Eight rates,
+# interleaved and planar capture buffers.
+if selected e35_surround_capture; then
+    build_core_objs
+    # shellcheck disable=SC2086
+    harness e35_surround_capture "${STRICT[@]}" -O2 -include stddef.h -I"$RT" -Icore/include -Ici \
+        ci/harness_e35_surround_capture.c $ALL_RT ${CORE_OBJS[@]+"${CORE_OBJS[@]}"} -lc++ -framework Accelerate \
+        -framework CoreAudio
+fi

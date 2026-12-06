@@ -272,6 +272,9 @@ struct ProductionSignalPathView: View {
         if let input = totals.inputText {
             labelled(totals.virtualDriverInput ? "Driver input buffer" : "Capture input buffer", input, id: "signalpath.input")
         }
+        if let render = totals.surroundRenderText {
+            labelled("Surround render", render, id: "signalpath.surroundRender")
+        }
         if totals.rackFrames > 0 {
             labelled("Audio Unit rack", SignalPathTotals.milliseconds(Double(totals.rackFrames) / max(totals.sampleRate, 1)),
                      id: "signalpath.rack")

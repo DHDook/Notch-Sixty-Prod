@@ -325,6 +325,9 @@ with the head.
 - [ ] Camera rules are E4 S26b's: the camera light is on only while head following is on; it stops on disable, sleep
       and background
 - [ ] Tests at the eight rates: blend continuity through a simulated head sweep; E22 checks sweet-spot width
+- [ ] The BINAURAL stage spreads its partition work over callbacks only with one orientation (E35 G14); with several
+      orientations the completing callback still does the whole partition, so spread that path too, or keep the
+      small-buffer fallback, before head following ships (E35 G19)
 - Patent risk (our own research, not legal advice): Amazon US 9,277,343 (to about 2033), Apple US 10,652,687, and the
   revivable Jawbone US 11,140,502 and US 11,395,086. Owner review of the claims before planning.
 

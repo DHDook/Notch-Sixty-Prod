@@ -46,6 +46,10 @@ enum ProgramSurroundStatus: Equatable, Sendable {
     static func profileUnusableReason(_ name: String, sampleRate: Double) -> String {
         "The spatial profile \(name) cannot be used at \(Int(sampleRate.rounded())) Hz."
     }
+    static func bufferTooSmallReason(bufferFrames: UInt32, sampleRate: Double) -> String {
+        "Surround from two speakers needs an output buffer of at least \(ProgramSurroundDecision.minimumBufferFramesAbove192k) "
+            + "frames at \(Int(sampleRate.rounded())) Hz (this output uses \(bufferFrames))."
+    }
 }
 
 enum ProgramSurroundDecision {
@@ -58,6 +62,19 @@ enum ProgramSurroundDecision {
         if GenericHRTF.isGeneric(profile) { return ProgramSurroundStatus.genericProfileReason }
         if layout.roles.count > Int(N60_XTC_SURROUND_MAX_CHANNELS) { return ProgramSurroundStatus.tooManyChannelsReason }
         return nil
+    }
+
+    /// E35 S3 (G14): the smallest output buffer the render runs at above 192 kHz. With the partition work spread, a
+    /// 16-frame callback at 384 kHz reads a p99.9 of about 59% of its period on an M4 (R18 tiny row, docs/PERFORMANCE.md),
+    /// which would exceed the 80% budget on the M1 the budgets assume; at 32 frames and up, and at 192 kHz and below at
+    /// any buffer, it fits.
+    static let minimumBufferFramesAbove192k: UInt32 = 32
+
+    /// The small-buffer fallback: why the render folds instead at this output buffer and rate (nil: it runs). Checked
+    /// when the session is built; the bridge chunks any buffer, so this guards CPU time only.
+    static func bufferRefusal(bufferFrames: UInt32, sampleRate: Double) -> String? {
+        guard sampleRate > 192_000.5, bufferFrames < minimumBufferFramesAbove192k else { return nil }
+        return ProgramSurroundStatus.bufferTooSmallReason(bufferFrames: bufferFrames, sampleRate: sampleRate)
     }
 }
 

@@ -51,6 +51,19 @@
 //  - sample rate: any rate in [8 kHz, 768 kHz]; f = smallest of 1, 2, 4, 8 with rate / f <= 96 kHz.
 //  - channels: as the early path. Chunks of at most 128 frames; the output does not depend on the host block size.
 //  - reset: with the stage (new snapshot).
+//
+// Spreading (E35 S3, G14; the CROSSTALK stage's G7 scheme). A 16-frame callback at 384 kHz has about 42 us, and the callback
+// that completed a block used to do every partition's work of every source and ear at once.
+//  - Early path, one response set (a fixed head: orientations 1): the terms q >= 1 use history spectra that exist before
+//    the block completes, so they are summed into the two accumulators during the block, a share in each callback, in a
+//    fixed order (q ascending, then source); all by frame kSpreadEnd. The completing callback does the forward transforms,
+//    the q = 0 terms and the two inverse transforms. Each bin is the same sum in the same order whatever the block sizes, so
+//    the output does not depend on the callback size; against the unspread order only the rounding of the sum changes. With
+//    several sets (head following) the blend weights are known only when the block completes, so that path is unchanged.
+//  - Late tail: the convolver of source k and ear e (lane index i = 2k + e of N = 2 x sources) starts its schedule i mod 16
+//    ticks and (i x 256 / N) mod 256 frames in (conv::phase), as if it had run that long on silence. Its latency is still
+//    exactly 256 internal frames, so the tail is unchanged up to rounding, but the lanes no longer complete a tick, nor do
+//    their 4,096-frame partition transforms, in the same callback.
 #include "stages_matrix.hpp"
 
 #include <algorithm>
@@ -106,6 +119,8 @@ struct MxShared {
     uint32_t histEpoch;    // the history epoch the early histories belong to
     uint32_t dlyBase;      // index in the parameters of the first delay
     float pitchStart, pitchStep;
+    uint32_t spread;       // 1: one response set (a fixed head), so the older partitions' products are summed during the partition
+    uint32_t spreadDone;   // spread terms (q >= 1, then source) already summed into the accumulators for the coming block
 };
 
 // ---- late tail ------------------------------------------------------------------------------------
@@ -127,6 +142,7 @@ struct TailShared {
     uint32_t f, stages, lead, r, n;
     uint32_t epoch; // history epoch the rings were last cleared for
     uint32_t cnt;   // frames processed (mod 2^32; f divides it): the decimation phase
+    uint32_t phased; // E35 G14: the fresh (zeroed) convolver lanes have been staggered (realtime thread, once)
     uint32_t dlyPos[2];
     uint32_t fifoHead[2], fifoCount[2];
     float hodd[kHbOdd];
@@ -369,6 +385,58 @@ void updateDelays(const float *prm, MxShared &S, const DlyState &D) {
     }
 }
 
+// ---- partition spread (E35 S3, G14) --------------------------------------------------------------------
+
+constexpr uint32_t kSpreadEnd = kPart - 32;  // every q >= 1 term is summed by this fill (two 16-frame callbacks spare)
+
+// The q >= 1 terms of the coming block: P - 1 partitions of every source.
+inline uint32_t spreadTotal(const MxShared &S) N60_RT_NONBLOCKING { return (S.parts - 1) * S.srcs; }
+
+// The share due at the current fill: none at fill 0, all of them from kSpreadEnd on.
+inline uint32_t spreadDue(const MxShared &S) N60_RT_NONBLOCKING {
+    const uint32_t total = spreadTotal(S);
+    if (S.fill >= kSpreadEnd) return total;
+    return static_cast<uint32_t>((uint64_t(total) * S.fill + kSpreadEnd - 1) / kSpreadEnd);
+}
+
+// The accumulators of the coming block (set 0 only): the first two work spectra.
+inline Complex *spreadAcc(uint8_t *sh, const MxLayout &L, uint32_t ear) N60_RT_NONBLOCKING {
+    const size_t accStride = up(sizeof(Complex) * kFft) / sizeof(Complex);
+    return reinterpret_cast<Complex *>(sh + L.acc) + ear * accStride;
+}
+
+// Adds source k's partition-q products (both ears, set 0) to the accumulators; the history spectrum is q blocks older than the
+// one the coming block writes at S.head, so the coming block never overwrites it.
+inline void spreadTerm(SnapHeader *h, StageRec &r, const MxShared &S, uint8_t *sh, const MxLayout &L, uint32_t q,
+                       uint32_t k) N60_RT_NONBLOCKING {
+    const uint32_t P = S.parts;
+    const size_t blk = earBlockBytes(P);
+    const uint8_t *lb = laneState(h, r, k);
+    const Complex *fdl0 = reinterpret_cast<const Complex *>(lb + sizeof(float) * kPart);
+    const Complex *fdl1 = S.dm != 0 ? reinterpret_cast<const Complex *>(lb + blk + sizeof(float) * kPart) : fdl0;
+    const Complex *kernels = reinterpret_cast<const Complex *>(sh + L.kernels);
+    const Complex *kl = kernels + ((size_t(k) * 2 + 0) * P + q) * kBins;
+    const Complex *kr = kernels + ((size_t(k) * 2 + 1) * P + q) * kBins;
+    const uint32_t slot = S.head >= q ? S.head - q : S.head + P - q;
+    float *al = reinterpret_cast<float *>(spreadAcc(sh, L, 0));
+    float *ar = reinterpret_cast<float *>(spreadAcc(sh, L, 1));
+    simd::cmacSpan(al, al, reinterpret_cast<const float *>(kl), reinterpret_cast<const float *>(fdl0 + size_t(slot) * kBins), kBins);
+    simd::cmacSpan(ar, ar, reinterpret_cast<const float *>(kr), reinterpret_cast<const float *>(fdl1 + size_t(slot) * kBins), kBins);
+}
+
+// Sums the q >= 1 terms up to `due` in the fixed order (q ascending, then source).
+void spreadAdvance(SnapHeader *h, StageRec &r, MxShared &S, uint8_t *sh, const MxLayout &L, uint32_t due) N60_RT_NONBLOCKING {
+    for (uint32_t u = S.spreadDone; u < due; ++u) spreadTerm(h, r, S, sh, L, 1 + u / S.srcs, u % S.srcs);
+    if (due > S.spreadDone) S.spreadDone = due;
+}
+
+// Clears the accumulators and the count (after a block, and on a history reset).
+inline void spreadClear(MxShared &S, uint8_t *sh, const MxLayout &L) N60_RT_NONBLOCKING {
+    std::memset(spreadAcc(sh, L, 0), 0, sizeof(Complex) * kBins);
+    std::memset(spreadAcc(sh, L, 1), 0, sizeof(Complex) * kBins);
+    S.spreadDone = 0;
+}
+
 void runBlock(SnapHeader *h, StageRec &r, MxShared &S, uint8_t *sh, const MxLayout &L) {
     const void *plan = sh + L.plan;
     Complex *work = reinterpret_cast<Complex *>(sh + L.work);
@@ -473,11 +541,24 @@ void runBlock(SnapHeader *h, StageRec &r, MxShared &S, uint8_t *sh, const MxLayo
             fft::inverseReal(plan, reinterpret_cast<float *>(x));
         }
     };
-    blendTime(S.cell, S.cellE, nL, nR);
-    // While the head moves, the block fades linearly from the previous position's output to the new
-    // one, so a change of orientation weights never steps at a block boundary.
-    const bool moving = S.cell != prevCell || S.cellE != prevCellE;
-    if (moving) blendTime(prevCell, prevCellE, pL, pR);
+    bool moving = false;
+    if (S.spread != 0) {
+        // E35 G14: the q >= 1 terms are summed already (the rest of them here after a large callback); add q = 0.
+        spreadAdvance(h, r, S, sh, L, spreadTotal(S));
+        for (uint32_t k = 0; k < S.srcs; ++k) spreadTerm(h, r, S, sh, L, 0, k);
+        Complex *ears[2] = {nL, nR};
+        for (uint32_t e = 0; e < 2; ++e) {
+            ears[e][0].im = 0.0f;
+            ears[e][kPart].im = 0.0f;
+            fft::inverseReal(plan, reinterpret_cast<float *>(ears[e]));
+        }
+    } else {
+        blendTime(S.cell, S.cellE, nL, nR);
+        // While the head moves, the block fades linearly from the previous position's output to the new
+        // one, so a change of orientation weights never steps at a block boundary.
+        moving = S.cell != prevCell || S.cellE != prevCellE;
+        if (moving) blendTime(prevCell, prevCellE, pL, pR);
+    }
     const float *newer[2] = {reinterpret_cast<const float *>(nL), reinterpret_cast<const float *>(nR)};
     const float *older[2] = {reinterpret_cast<const float *>(pL), reinterpret_cast<const float *>(pR)};
     for (uint32_t e = 0; e < 2; ++e) {
@@ -493,6 +574,7 @@ void runBlock(SnapHeader *h, StageRec &r, MxShared &S, uint8_t *sh, const MxLayo
             ov[j] = newer[e][kPart + j];
         }
     }
+    if (S.spread != 0) spreadClear(S, sh, L);
     S.head = head + 1 == P ? 0 : head + 1;
     if (dm) updateDelays(prm, S, dlyOf(sh, L, S.srcs));  // the next block's input is delayed to this position
 }
@@ -570,6 +652,7 @@ bool tailInit(const SnapHeader *h, uint8_t *sh, const MxLayout &L, MxShared &S, 
     S.tailShStride = static_cast<uint32_t>(up(conv::sharedBytes(&kProbe, G.n)));
     TailShared &T = *reinterpret_cast<TailShared *>(sh + S.tailShOff);
     T.epoch = h->historyEpoch;
+    T.phased = 0;
     T.f = G.f;
     T.stages = G.stages;
     T.lead = G.lead;
@@ -677,6 +760,10 @@ bool matrixInit(SnapHeader *h, const StageRec &r) {
         }
     }
     std::memset(work, 0, sizeof(Complex) * kFft);
+    // E35 G14: one response set (a fixed head) spreads its older partitions' products; accumulators start empty.
+    S.spread = S.orient == 1 ? 1u : 0u;
+    S.spreadDone = 0;
+    std::memset(sh + L.acc, 0, 6 * up(sizeof(Complex) * kFft));
     if (S.dm != 0) {
         const size_t tailCount = size_t(S.srcs) * 2 * static_cast<size_t>(p[10]);
         const float *ext = tailIr + tailCount;
@@ -743,12 +830,24 @@ void tailChunk(SnapHeader *h, StageRec &r, const MxShared &S, uint8_t *sh, float
             uint8_t *nl = lb + S.tailNufOff + size_t(ear) * S.tailNufStride;
             uint8_t *nsh = shBase + (size_t(k) * 2 + ear) * S.tailShStride;
             // The convolver resets itself over several blocks; the rings were cleared above on the same epoch change.
-            if (conv::laneEpoch(nl) != h->historyEpoch && !conv::resetStep(nsh, nl, h->historyEpoch, h->rtBudget)) continue;
+            // E35 G14: a lane starts staggered (fresh and zeroed, or just reset) so the lanes' ticks fall in different
+            // callbacks. After a history reset each lane is phased when its own stepped reset completes, so the lanes'
+            // relative offsets then also depend on the reset budget: the audio is the same up to rounding, only the
+            // spread of their FFT work across callbacks can be less even until the next snapshot.
+            const uint32_t i = k * 2 + ear, n = S.srcs * 2;
+            const uint32_t at = static_cast<uint32_t>((uint64_t(i) * conv::kBlock) / n);
+            if (conv::laneEpoch(nl) != h->historyEpoch) {
+                if (!conv::resetStep(nsh, nl, h->historyEpoch, h->rtBudget)) continue;
+                conv::phase(nsh, nl, i, at);
+            } else if (T.phased == 0) {
+                conv::phase(nsh, nl, i, at);
+            }
             std::memcpy(T.dbuf, T.dsrc, sizeof(float) * md);
             conv::process(nsh, nl, T.dbuf, md, nullptr);
             for (uint32_t j = 0; j < md; ++j) T.acc[ear][j] += T.dbuf[j];
         }
     }
+    if (md != 0) T.phased = 1;
     for (uint32_t ear = 0; ear < 2; ++ear) {
         for (uint32_t j = 0; j < md; ++j) interpPush(T, ear, static_cast<int>(T.stages) - 1, T.acc[ear][j]);
         for (uint32_t j = 0; j < m; ++j) {
@@ -786,6 +885,7 @@ void runMatrix(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames)
         const size_t laneLen = earlyLaneBytes(S.parts, S.ring);
         for (uint32_t k = 0; k < S.srcs; ++k) std::memset(laneBase + k * stride, 0, laneLen);
         if (dm) std::memcpy(D.dPrev, D.dCur, sizeof(float) * S.srcs * 2);
+        if (S.spread != 0) spreadClear(S, sh, L);  // partial sums of the dropped history
     }
     uint32_t i = 0;
     while (i < frames) {
@@ -835,6 +935,8 @@ void runMatrix(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames)
             }
         }
     }
+    // E35 G14: the share of the coming block's older-partition products due at this fill.
+    if (S.spread != 0) spreadAdvance(h, r, S, sh, L, spreadDue(S));
     for (uint32_t k = 0; k < S.srcs; ++k) {
         const uint32_t lane = laneOf(r, k);
         if (lane != S.outA && lane != S.outB) std::memset(lanes[lane], 0, sizeof(float) * frames);

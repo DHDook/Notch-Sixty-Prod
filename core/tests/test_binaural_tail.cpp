@@ -1,7 +1,8 @@
 /* E13 S4: the shared late tail of a long BRIR. A 1.0 s (and a 0.5 s) response, split 20 ms after the onset into
  * the per-orientation early part and the multirate tail, renders within -60 dB (band-limited to 20 kHz) of an
- * offline FFT convolution of the whole response at the eight standard rates; the host block size does not change
- * the output; the stage latency stays at 128 frames. */
+ * offline FFT convolution of the whole response at the eight standard rates; the host block size (512, 97 and 16
+ * frames, which exercises the E35 S3 partition spread and tail-lane stagger) does not change the output; the stage
+ * latency stays at 128 frames. */
 #include <cmath>
 #include <complex>
 #include <cstdint>
@@ -137,6 +138,13 @@ static void one(double rate, double seconds) {
     for (int e = 0; e < 2; e++)
         for (size_t i = 0; i < M; i++) blk = std::fmax(blk, std::fabs(r.out[e][i] - r2.out[e][i]));
     CHECK(r2.ok && blk < 2e-5, "rate %.0f block-size difference %g", rate, blk);
+    // E35 S3 (G14): a 16-frame host buffer, where the early partition products are spread over the partition and
+    // the tail lanes start staggered, renders the same audio.
+    Render r3 = render(rate, E, T, early, tail, in0, in1, 16);
+    double tiny = 0;
+    for (int e = 0; e < 2; e++)
+        for (size_t i = 0; i < M; i++) tiny = std::fmax(tiny, std::fabs(r.out[e][i] - r3.out[e][i]));
+    CHECK(r3.ok && tiny < 2e-5, "rate %.0f 16-frame block difference %g", rate, tiny);
 
     size_t S = 1;
     while (S < M + L + 128) S <<= 1;
@@ -223,6 +231,36 @@ static void epochReset() {
     if (!(peak < 1.0e-4f)) {
         printf("epoch test: stale audio after a history reset, peak %g\n", peak);
         failures++;
+    }
+    // E35 S3 (G14): after the reset each tail lane is re-phased once its stepped reset completes. Programme sent after
+    // that renders like a fresh graph (which phases its lanes on first use), at 16-frame host blocks.
+    n60_graph *fresh = nullptr;
+    if (n60_graph_build(n60_layout_graph_desc(lg), &fresh) != N60_STATUS_OK) {
+        puts("epoch test: second build failed");
+        failures++;
+    } else {
+        std::vector<float> z(16, 0.0f), x0(16), x1(16), r0(16), r1(16), f0(16), f1(16);
+        for (int i = 0; i < 400 * 16; i++) {  // the fresh graph sees the same silence the reset one just rendered
+            const float *ip[2] = {z.data(), z.data()};
+            float *op[2] = {f0.data(), f1.data()};
+            n60_graph_process(fresh, ip, op, 16);
+        }
+        double diff = 0.0, ref = 0.0;
+        for (int blk = 0; blk < 3000; blk++) {
+            for (int j = 0; j < 16; j++) { x0[j] = 0.5f * frand(); x1[j] = 0.5f * frand(); }
+            const float *ip[2] = {x0.data(), x1.data()};
+            float *op[2] = {r0.data(), r1.data()};
+            float *fp[2] = {f0.data(), f1.data()};
+            n60_graph_process(g, ip, op, 16);
+            n60_graph_process(fresh, ip, fp, 16);
+            for (int j = 0; j < 16; j++) {
+                diff = std::fmax(diff, std::fmax(std::fabs(r0[j] - f0[j]), std::fabs(r1[j] - f1[j])));
+                ref = std::fmax(ref, std::fmax(std::fabs(f0[j]), std::fabs(f1[j])));
+            }
+        }
+        CHECK(diff < 2e-5 * (1.0 + ref), "epoch test: after a reset the render differs from a fresh graph by %g (peak %g)",
+              diff, ref);
+        n60_graph_retire(fresh);
     }
     n60_graph_retire(g);
     n60_layout_graph_free(lg);

@@ -269,14 +269,22 @@ so this is the worst case). Local M4, load % of the block period, best of 3:
 
 | Block | 48 kHz mean | 48 kHz p99.9 | 96 kHz mean | 192 kHz mean | 384 kHz mean | 384 kHz p99.9 |
 |---|---|---|---|---|---|---|
-| Reference | 1.5 | 5.2 | 4.4 | 7.7 | 18.5 | 24.6 |
-| Stress | 1.5 | 20 | 4.5 | 7.6 | 18.6 | 52 |
-| Tiny (16 frames) | 1.6 | 40 | 4.5 | 8.4 | 19.7 | 652 |
+| Reference | 1.5 | 1.8 | 4.2 | 7.8 | 18.8 | 19.6 |
+| Stress | 1.5 | 3.2 | 4.3 | 7.9 | 18.6 | 23.7 |
+| Tiny (16 frames) | 1.5 | 4.1 | 4.5 | 8.3 | 19.7 | 59 |
 
-The combined path fits the callback at 384 kHz at the reference block. At a 16-frame block the callback that completes a
-BINAURAL partition does the whole partition's work (the canceller's own work is spread since G7), so it overruns at 96 kHz
-and above; gap G14 owns spreading it. Budget: the ref row with the R2 mean limit (at most 50%) and p99.9 at most 80%;
-the tiny row is reported, not judged. No baseline rows yet; the first nightly provides them (G15).
+Tiny-row p99.9 by rate (E35 G14): 44.1 kHz 4.4, 48 kHz 4.1, 88.2 kHz 11.6, 96 kHz 15.7, 176.4 kHz 26.2, 192 kHz 30.5,
+352.8 kHz 50.1, 384 kHz 58.9. Before G14 the 384 kHz tiny p99.9 was 621 to 652%: the callback that completed a BINAURAL
+partition did the whole partition, and the sixteen late-tail convolvers (8 sources, 2 ears) ticked in the same callback.
+Now the stage spreads its early partition products over the partition's callbacks (the scheme the CROSSTALK stage uses
+since G7, all done by 32 frames before the partition ends; the early path is bit-identical for any block size and the tail matches within rounding), and each tail convolver
+starts at its own point in its schedule (`conv::phase`: lane i of N starts i ticks and 256 i / N frames in), so their FFTs
+fall in different callbacks. The latency is unchanged.
+
+Budget: the ref row with the R2 mean limit (at most 50%) and p99.9 at most 80%; the tiny row with the same limits up to
+192 kHz. Above 192 kHz the product folds the programme instead of rendering at an output buffer under 32 frames
+(`ProgramSurroundDecision.minimumBufferFramesAbove192k`: the M4's 50 to 59% would exceed 80% on an M1), so those tiny rows
+are reported only. No baseline rows yet; the first nightly provides them (G15).
 
 ## Release optimisation
 
