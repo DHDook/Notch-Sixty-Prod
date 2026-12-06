@@ -12,7 +12,7 @@ import Foundation
 
 /// What can be heard as A or B.
 struct ComparisonCandidate: Identifiable, Equatable, Sendable {
-    enum Kind: Equatable, Sendable { case current, processingOff, preset(UUID), everythingOff, system(UUID), rackOn, rackBypassed }
+    enum Kind: Equatable, Sendable { case current, processingOff, preset(UUID), everythingOff, system(UUID), rackOn, rackBypassed, snapshot(UUID) }
 
     var kind: Kind
     var name: String
@@ -25,7 +25,7 @@ struct ComparisonCandidate: Identifiable, Equatable, Sendable {
 
     var isSystemSide: Bool {
         switch kind {
-        case .everythingOff, .system: return true
+        case .everythingOff, .system, .snapshot: return true
         case .current, .processingOff, .preset, .rackOn, .rackBypassed: return false
         }
     }
@@ -41,12 +41,13 @@ struct ComparisonCandidate: Identifiable, Equatable, Sendable {
         case .system(let id): return "system-\(id.uuidString)"
         case .rackOn: return ComparisonCandidates.rackOnID
         case .rackBypassed: return ComparisonCandidates.rackBypassedID
+        case .snapshot(let id): return "snapshot-\(id.uuidString)"
         }
     }
 }
 
 enum ComparisonCandidates {
-    /// Current settings, processing off, then every saved content preset. E31 snapshots join when E31 builds them.
+    /// Current settings, processing off, then every saved content preset. E31 snapshots are `snapshots(_:...)` (system sides).
     static func list(current: ContentABAuditionState, presets: [ContentPreset]) -> [ComparisonCandidate] {
         var off = ContentABAuditionState(
             stereoEQ: StereoEQConfiguration(), inputPreampDB: 0, headroomAttenuationDB: 0, dynamics: DynamicsConfiguration())

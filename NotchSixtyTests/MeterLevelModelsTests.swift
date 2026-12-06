@@ -127,6 +127,31 @@ final class MeterLevelModelsTests: XCTestCase {
         hub.unsubscribe(b)
     }
 
+    /// E31 S7 (G14): the latest context is fresh only while the hub keeps polling; once the window hides it ages out.
+    @MainActor
+    func testFreshContextAgesOutWhenThePollStops() {
+        let visibility = FakeVisibility()
+        var clock: TimeInterval = 100
+        var reads = 0
+        let hub = MeterReadbackHub<Int>(
+            visibility: visibility, isProcessing: { true }, now: { clock },
+            source: { reads += 1; return MeterFrame(channels: [:], context: reads) })
+        XCTAssertNil(hub.freshContext(maxAge: 1), "nothing read yet")
+        let token = hub.subscribe(hertz: 1)
+        XCTAssertTrue(hub.pollOnce())
+        clock += 0.5
+        XCTAssertEqual(hub.freshContext(maxAge: 1), 1)
+        visibility.metersAreVisible = false
+        XCTAssertFalse(hub.pollOnce())
+        clock += 1
+        XCTAssertNil(hub.freshContext(maxAge: 1), "a context from 1.5 s ago is not live state")
+        XCTAssertEqual(hub.latestContext, 1, "the raw latest value is kept for readers that only need the last known")
+        visibility.metersAreVisible = true
+        XCTAssertTrue(hub.pollOnce())
+        XCTAssertEqual(hub.freshContext(maxAge: 1), 2)
+        hub.unsubscribe(token)
+    }
+
     @MainActor
     func testPollingStopsWhenHiddenOrProcessingStopsOrNoSubscribers() {
         let visibility = FakeVisibility()
