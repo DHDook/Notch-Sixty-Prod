@@ -101,6 +101,8 @@ final class ProductController: ObservableObject {
     let feedForwardArming: FeedForwardLiveArmingController?
     let hardwareAcceptance: HardwareAcceptanceController
     let backup: NotchSixtyBackupService
+    /// E31 S6: named configuration snapshots (Signal path page, backup bundle).
+    let snapshots: ConfigurationSnapshotService
     let recovery: ProductRecoveryController
     let headroomAssistant: HeadroomAssistantController
     let reference: ProductionReferenceNavigator
@@ -252,8 +254,10 @@ final class ProductController: ObservableObject {
         self.backup = NotchSixtyBackupService(
             profiles: profiles,
             roomStore: roomProjects.store,
-            blindHistory: .shared
+            blindHistory: .shared,
+            snapshotStore: .shared
         )
+        self.snapshots = ConfigurationSnapshotService(engine: audioEngine, profiles: profiles, store: .shared)
         self.recovery = ProductRecoveryController(
             store: .forCurrentProcess()
         )
@@ -406,8 +410,10 @@ final class ProductController: ObservableObject {
         self.backup = NotchSixtyBackupService(
             profiles: profiles,
             roomStore: roomProjects.store,
-            blindHistory: .shared
+            blindHistory: .shared,
+            snapshotStore: .shared
         )
+        self.snapshots = ConfigurationSnapshotService(engine: audioEngine, profiles: profiles, store: .shared)
         self.recovery = ProductRecoveryController(
             store: recoveryStore
         )
