@@ -285,41 +285,51 @@ final class Speaker3DWiringTests: XCTestCase {
         let engine = AudioIOEngine()
         let profiles = ProductProfileController(engine: engine, storageURL: root.appendingPathComponent("profiles.json"))
         try profiles.replaceSelectedSystemArrangement(stereoArrangement())
-        return (engine, profiles, HostedPage(ProductionSpeakersView(engine: engine, profiles: profiles), size: size))
+        return (engine, profiles, HostedPage(ProductionSpeaker3DView(engine: engine, profiles: profiles), size: size))
     }
 
-    func testCardIsOnTheSpeakersPageOnlyWithTheFlagAndItsSwitchReachesTheEngine() throws {
-        flags.setEnabled(false, for: .speaker3D)
-        let offToggles = try makePage(size: CGSize(width: 1_280, height: 2_400)).2.controls(of: .toggle).count
+    /// G8: the card lives on its own Playback page, with a sidebar row only while `e35.speaker-3d` is on, and the Speakers
+    /// page no longer carries it.
+    func testOwnPlaybackPageHasASidebarRowOnlyWithTheFlagAndSpeakersPageDropsTheCard() throws {
+        let rows = { (flag: Bool) in ProductionSection.sidebarGroups(speaker3D: flag).first { $0.title == "Playback" }?.sections ?? [] }
+        XCTAssertFalse(rows(false).contains(.speaker3D))
+        XCTAssertEqual(rows(true), ProductionSection.playback + [.speaker3D])
+        XCTAssertEqual(ProductionSection.sidebarGroups(signalPath: true, speaker3D: true).first?.sections.suffix(2), [.speaker3D, .signalPath])
+        XCTAssertTrue(InterfaceMode.simple.shows(.speaker3D), "a setting, not an expert tool")
+        for flag in [false, true] {
+            flags.setEnabled(flag, for: .speaker3D)
+            let engine = AudioIOEngine()
+            let profiles = ProductProfileController(engine: engine, storageURL: root.appendingPathComponent("p-\(flag).json"))
+            try profiles.replaceSelectedSystemArrangement(stereoArrangement())
+            let page = HostedPage(ProductionSpeakersView(engine: engine, profiles: profiles), size: CGSize(width: 1_280, height: 2_400))
+            flags.setEnabled(!flag, for: .speaker3D)
+            let other = HostedPage(ProductionSpeakersView(engine: engine, profiles: profiles), size: CGSize(width: 1_280, height: 2_400))
+            XCTAssertEqual(page.controls(of: .toggle).count, other.controls(of: .toggle).count, "the flag no longer changes the Speakers page")
+        }
+    }
 
-        flags.setEnabled(true, for: .speaker3D)
-        let (engine, profiles, page) = try makePage(size: CGSize(width: 1_280, height: 2_400))
-        XCTAssertEqual(page.controls(of: .toggle).count, offToggles + 1, "the card adds its switch only with the flag: \(page.outline)")
-        // The card's switch: the one switch whose flip turns the canceller on (others flipped on the way go back).
+    func testPageSwitchReachesTheEngineAndTheProfile() throws {
+        let (engine, profiles, page) = try makePage(size: CGSize(width: 1_280, height: 1_200))
         var found = false
         for index in page.controls(of: .toggle).indices {
             guard page.flip(page.controls(of: .toggle)[index]) else { continue }
             if engine.speaker3DSettings.enabled { found = true; break }
             page.flip(page.controls(of: .toggle)[index])
         }
-        XCTAssertTrue(found, "a switch on the Speakers page turns 3D sound on: \(page.outline)")
+        XCTAssertTrue(found, "the page's switch turns 3D sound on: \(page.outline)")
         XCTAssertEqual(profiles.selectedSystemProfile?.state.systemArrangement?.speaker3D?.enabled, true)
         XCTAssertNotNil(engine.speaker3DStereoParameters(sampleRate: 96_000), "the next stereo session builds with it")
     }
 
-    func testSpeakersPageFitsWithTheCardAtBothReferenceSizes() throws {
-        flags.setEnabled(true, for: .speaker3D)
-        for systemPages in [true, false] {
-            flags.setEnabled(systemPages, for: .systemPages)
-            for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {
-                let (_, _, page) = try makePage(size: size)
-                let what = "system pages \(systemPages ? "on" : "off") at \(size.width)"
-                XCTAssertLessThanOrEqual(page.hosting.fittingSize.width, size.width + 0.5, "\(what): laid-out width")
-                for control in page.controls where [.popup, .segmented, .toggle, .slider, .textField, .button].contains(control.kind) {
-                    let frame = control.view.convert(control.view.bounds, to: page.hosting)
-                    XCTAssertGreaterThanOrEqual(frame.minX, -0.5, "\(control.label) starts left of the page (\(what))")
-                    XCTAssertLessThanOrEqual(frame.maxX, size.width + 0.5, "\(control.label) ends past the page (\(what))")
-                }
+    func testPageFitsAtBothReferenceSizes() throws {
+        for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {
+            let (_, _, page) = try makePage(size: size)
+            XCTAssertLessThanOrEqual(page.hosting.fittingSize.width, size.width + 0.5, "laid-out width at \(size.width)")
+            XCTAssertFalse(page.controls.isEmpty)
+            for control in page.controls where [.popup, .segmented, .toggle, .slider, .textField, .button].contains(control.kind) {
+                let frame = control.view.convert(control.view.bounds, to: page.hosting)
+                XCTAssertGreaterThanOrEqual(frame.minX, -0.5, "\(control.label) starts left of the page at \(size.width)")
+                XCTAssertLessThanOrEqual(frame.maxX, size.width + 0.5, "\(control.label) ends past the page at \(size.width)")
             }
         }
     }

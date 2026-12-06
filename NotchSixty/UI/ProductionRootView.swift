@@ -8,6 +8,7 @@ enum ProductionSection: String, CaseIterable, Identifiable, Hashable {
     case dynamics
     case meters
     case signalPath
+    case speaker3D
     case system
     case speakers
     case headphones
@@ -44,10 +45,14 @@ enum ProductionSection: String, CaseIterable, Identifiable, Hashable {
     static func sidebarGroups(
         selection: ProductionSection? = nil,
         designLanguage: Bool = false,
-        signalPath: Bool = false
+        signalPath: Bool = false,
+        speaker3D: Bool = false
     ) -> [ProductionSidebarGroup] {
         // E31 S2 (Q2): the Signal path row follows Meters in the Playback group, behind `e31.signal-path`.
-        let playback = signalPath ? Self.playback + [.signalPath] : Self.playback
+        var playback = Self.playback
+        // E35 S3 (G8): the 3D sound page follows Meters, behind `e35.speaker-3d`; Signal path stays last.
+        if speaker3D { playback.append(.speaker3D) }
+        if signalPath { playback.append(.signalPath) }
         var groups = designLanguage ? designLanguageGroups(playback: playback) : [
             ProductionSidebarGroup(title: "Playback", sections: playback),
             ProductionSidebarGroup(title: "System", sections: systemAreaSections),
@@ -88,6 +93,7 @@ enum ProductionSection: String, CaseIterable, Identifiable, Hashable {
         case .dynamics: return "Dynamics"
         case .meters: return "Meters"
         case .signalPath: return "Signal path"
+        case .speaker3D: return "3D sound"
         case .system: return "System"
         case .speakers: return "Speakers"
         case .headphones: return "Headphones"
@@ -110,6 +116,7 @@ enum ProductionSection: String, CaseIterable, Identifiable, Hashable {
         case .dynamics: return "waveform.path.ecg"
         case .meters: return "chart.xyaxis.line"
         case .signalPath: return "point.topleft.down.to.point.bottomright.curvepath"
+        case .speaker3D: return "person.wave.2"
         case .system: return "slider.horizontal.below.square.and.square.filled"
         case .speakers: return "hifispeaker.2.fill"
         case .headphones: return "headphones"
@@ -400,7 +407,8 @@ struct ProductionRootView: View {
                 ForEach(interfaceMode.filtered(ProductionSection.sidebarGroups(
                     selection: selection,
                     designLanguage: FeatureFlags().isEnabled(.designLanguage),
-                    signalPath: FeatureFlags().isEnabled(.signalPath)
+                    signalPath: FeatureFlags().isEnabled(.signalPath),
+                    speaker3D: FeatureFlags().isEnabled(.speaker3D)
                 ))) { group in
                     Section(group.title) {
                         ForEach(group.sections) { section in
@@ -623,6 +631,8 @@ struct ProductionRootView: View {
             )
         case .signalPath:
             ProductionSignalPathView(engine: engine)
+        case .speaker3D:
+            ProductionSpeaker3DView(engine: engine, profiles: product.profiles)
         case .speakers:
             ProductionSpeakersView(engine: engine, profiles: product.profiles)
         case .headphones:

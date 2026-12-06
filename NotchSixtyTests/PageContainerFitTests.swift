@@ -34,6 +34,7 @@ final class PageContainerFitTests: XCTestCase {
             ("Hardware acceptance", AnyView(ProductionHardwareAcceptanceWorkspace(
                 engine: engine, profiles: product.profiles, acceptance: product.hardwareAcceptance))),
             ("Signal path", AnyView(ProductionSignalPathView(engine: engine))),
+            ("3D sound", AnyView(ProductionSpeaker3DView(engine: engine, profiles: product.profiles))),
             ("Plug-ins", AnyView(ProductionPluginWorkspace(product: product))),
             ("Speakers", AnyView(ProductionSpeakersView(engine: engine, profiles: product.profiles))),
             ("System overview", AnyView(ProductionSystemOverviewView(
