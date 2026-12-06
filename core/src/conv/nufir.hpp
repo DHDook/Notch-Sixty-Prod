@@ -97,6 +97,14 @@ void resetLane(const void *shared, void *lane, uint32_t epoch);
 // this call cleared. Returns true when the lane is reset and on `epoch`.
 bool resetStep(const void *shared, void *lane, uint32_t epoch, uint64_t *budget) N60_RT_NONBLOCKING;
 
+// Realtime (E35 S3, G14). On a cleared lane before its next process call (right after resetStep returned true, or a
+// freshly zeroed lane that has not processed since): starts
+// the lane `ticks` ticks (taken mod 16) and `frames` (taken mod kBlock) frames into its schedule, as if it had run that long
+// on silence. The latency stays exactly kBlock frames and the output is unchanged up to rounding (the partitions group the
+// input differently); lanes that run side by side with different phases complete their ticks, and their large-partition
+// transforms, in different callbacks. A delay-mode lane ignores it.
+void phase(const void *shared, void *lane, uint32_t ticks, uint32_t frames) N60_RT_NONBLOCKING;
+
 // Realtime. Lazy lane carry between two lanes of the same tap schedule (same Shared parts and mode).
 // carryHeader copies the fixed part now and puts `dst` on `epoch`. carryBytes is the size of the rest;
 // carryCopy copies up to `maxBytes` of it from byte `offset` and returns the bytes copied (0 at the end).
