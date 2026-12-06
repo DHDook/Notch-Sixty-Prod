@@ -638,6 +638,10 @@ add_executable(n60core_satellite_program_test tests/test_satellite_program.cpp)
 target_link_libraries(n60core_satellite_program_test PRIVATE n60core)
 target_include_directories(n60core_satellite_program_test PRIVATE tests)
 add_test(NAME n60core_satellite_program COMMAND n60core_satellite_program_test)
+# E31 S7 part 2 (G21, G22): the lip-sync input side against the bridges' rate converters and the anchored satellite lead.
+add_executable(n60core_lipsync_input_delay_test tests/test_lipsync_input_delay.cpp)
+target_link_libraries(n60core_lipsync_input_delay_test PRIVATE n60core)
+add_test(NAME n60core_lipsync_input_delay COMMAND n60core_lipsync_input_delay_test)
 # E37 S4a: offset probe, offset estimate and the anchored satellite delay against simulated devices and a loopback input.
 add_executable(n60core_clock_offset_test tests/test_clock_offset.cpp)
 target_link_libraries(n60core_clock_offset_test PRIVATE n60core)

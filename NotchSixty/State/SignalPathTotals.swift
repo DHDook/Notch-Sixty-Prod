@@ -16,23 +16,38 @@ struct SignalPathInputBuffering: Equatable, Sendable {
     var path: Path
     /// Tap path: the aggregate's input buffer plus its input latency and safety offset. Driver path: the ring prime.
     var captureSeconds: Double
-    /// The bridge's steady-state target fill.
+    /// The bridge's steady-state target fill, less the part of the capture block it already holds when it converts the
+    /// rate (G21): the two callbacks then run at different periods, not phase-locked, so on average a sample waits for
+    /// half the shorter of the two periods after its block arrives, not for the whole block. The legacy adaptive SRC
+    /// settles to this fill within about five minutes of a start (G29); the total reports the settled value.
     var queueSeconds: Double
 
     var seconds: Double { captureSeconds + queueSeconds }
 
-    /// From a session's capture side. `aggregateReading` is the aggregate's input-scope Core Audio reading (tap path only).
-    static func make(_ buffering: TransportCaptureBuffering, aggregateReading: AudioDeviceLatencyReader.Reading?) -> SignalPathInputBuffering? {
+    /// From a session's capture side. `aggregateReading` is the aggregate's input-scope Core Audio reading (tap path only);
+    /// `outputBufferSeconds` the output's I/O buffer (the output callback's period), nil when unknown.
+    static func make(
+        _ buffering: TransportCaptureBuffering, aggregateReading: AudioDeviceLatencyReader.Reading?,
+        outputBufferSeconds: Double? = nil
+    ) -> SignalPathInputBuffering? {
         let rate = buffering.inputRate
         guard rate.isFinite, rate > 0 else { return nil }
-        let queue = Double(buffering.bridgeTargetFrames) / rate
+        let target = Double(buffering.bridgeTargetFrames) / rate
         if let prime = buffering.ringPrimeFrames {
-            return SignalPathInputBuffering(path: .virtualDriver, captureSeconds: Double(prime) / rate, queueSeconds: queue)
+            return SignalPathInputBuffering(path: .virtualDriver, captureSeconds: Double(prime) / rate, queueSeconds: target)
         }
         // Tap path without an aggregate reading (no aggregate yet): not reported, rather than a 0 ms capture side.
         guard let aggregateReading else { return nil }
         let capture = aggregateReading.bufferSeconds + aggregateReading.latencySeconds
-        return SignalPathInputBuffering(path: .processTap, captureSeconds: capture, queueSeconds: queue)
+        // G21: the capture side above counts the whole capture block (the aggregate's buffer, one capture period). With a
+        // rate-converting bridge (clock core or legacy SRC) a sample's mean wait from its block's arrival to the output
+        // callback that reads it is half the shorter period, and the queue behind it is the target; so the queue line is
+        // the target less (block - shorter / 2). Downsampling or near-equal rates: half the block. Neither resampler's
+        // kernel adds anything beyond the fill (`n60core_lipsync_input_delay`).
+        let block = aggregateReading.bufferSeconds
+        let shorter = min(block, outputBufferSeconds.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? block)
+        let held = buffering.rateConverting ? min(block - shorter / 2, target) : 0
+        return SignalPathInputBuffering(path: .processTap, captureSeconds: capture, queueSeconds: target - held)
     }
 }
 
@@ -50,7 +65,9 @@ struct SignalPathTotals: Equatable, Sendable {
     /// (`alignedDeviceSeconds`): the compiler delays every other output to land with the slowest one, so the lane with the
     /// largest graph delay is the fastest device's.
     var deviceSeconds: Double?
-    /// Frames of the graph total that are the AU rack's declared latency (a part of `graphFrames`, shown on its own line).
+    /// The AU rack's declared latency, shown on its own line. It is not added to `graphFrames`: the graph total holds the
+    /// rack only where it raises the lane maximum (`SignalPathModel.graphLatencyFrames`, G23), so this can exceed the part
+    /// of `graphFrames` the rack accounts for.
     var rackFrames: Int = 0
     /// E31 S3 (G12): the input side; nil when the session could not report it.
     var input: SignalPathInputBuffering?

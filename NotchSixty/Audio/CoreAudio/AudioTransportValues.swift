@@ -207,6 +207,11 @@ struct TransportCaptureBuffering: Equatable, Sendable {
     var bridgeTargetFrames: UInt32
     /// The clock the two frame counts above run on: the tap's rate, or the DAC's on the driver path.
     var inputRate: Double
+    /// E31 S7 part 2 (G21): the bridge converts the rate (the clock core with e37.clock-sync, or the legacy adaptive SRC).
+    /// Its capture and output callbacks then run at two periods that are not phase-locked, so the target already holds
+    /// part of the block just captured (`SignalPathInputBuffering.make`); false for the same-rate queue, whose target
+    /// waits behind the whole block. Measured by `n60core_lipsync_input_delay`.
+    var rateConverting = false
 }
 
 struct AudioStartupGatePolicy: Equatable, Sendable {

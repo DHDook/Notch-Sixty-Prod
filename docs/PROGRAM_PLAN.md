@@ -875,6 +875,7 @@ section 11); this phase removes the flags after the E22 bench, as small per-epic
 - [ ] Per-epic removal PRs, in order: E26, E28, E9, E13, E4, E19, E7, E15, E17, E30, E31, E20, E21, E29, E37 (`e6.legacy-kernel` goes with E23)
 - [ ] E37 flag-off bit-identity evidence (`docs/epics/E37.md` G14): before the legacy deletion, compare a golden hash of the legacy bridge output with the clock-sync flag off against the pre-S2b build
 - [ ] E37 legacy SRC deletion (E37 Q9, G1; no flag, one deletion-only needs-owner PR, never split): delete `N60AdaptiveSampleRate` (`core/src/program/adaptive_sample_rate.cpp`, `core/include/n60/adaptive_sample_rate.h`, the legacy `NotchSixty/Audio/Realtime` copy and its configure functions and flag-off branches in both bridges) and its CI and Xcode entries, after E22 has run the E37 bench
+  - [ ] With it, drop the legacy branch of the lip-sync input rule and the legacy cases of `n60core_lipsync_input_delay` (E31 G29)
 - [ ] Never remove a flag with an open E22 bench item against its feature; live ANC and MIMO keep `LiveTreatmentArm`
 
 ### E18 Launch readiness

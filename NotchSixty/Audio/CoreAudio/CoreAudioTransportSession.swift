@@ -25,6 +25,8 @@ final class CoreAudioTransportSession {
     private(set) var tapFormat = AudioStreamFormatDescription(AudioStreamBasicDescription())
     private(set) var outputFormat = AudioStreamFormatDescription(AudioStreamBasicDescription())
     private(set) var startupGateTargetFrames: UInt32 = 0
+    /// E31 S7 part 2 (G21): see `TransportCaptureBuffering.rateConverting`.
+    private(set) var startupGateRateConverting = false
     private(set) var startupGateActivationFrames: UInt32 = 0
 
     var startupGateOpened: Bool {
@@ -38,7 +40,8 @@ final class CoreAudioTransportSession {
         TransportCaptureBuffering(
             aggregateDeviceID: driverAttachment == nil ? aggregateDeviceID : nil, ringPrimeFrames: driverAttachment?.primeFrames,
             bridgeTargetFrames: startupGateTargetFrames,
-            inputRate: driverAttachment == nil ? tapFormat.sampleRate : outputFormat.sampleRate)
+            inputRate: driverAttachment == nil ? tapFormat.sampleRate : outputFormat.sampleRate,
+            rateConverting: startupGateRateConverting)
     }
 
     /// E21 S12 part 2 (G35): the core host's block, fault and deadline counters for this session's graph.
@@ -339,6 +342,7 @@ final class CoreAudioTransportSession {
                 // around the PI target. Two quanta proved too shallow under
                 // independently scheduled HAL callbacks because controller
                 // settling could consume the FIR look-ahead margin.
+                // `legacyTarget` in core/tests/test_lipsync_input_delay.cpp mirrors this sizing (E31 G21); keep them in step.
                 let target64 = max(
                     UInt64(256),
                     UInt64(inputFramesPerOutputBuffer) * 3 + UInt64(lookahead) * 2
@@ -389,6 +393,7 @@ final class CoreAudioTransportSession {
                 }
                 }
                 startupGateTargetFrames = targetInputFrames
+                startupGateRateConverting = true  // both the clock core and the legacy SRC (G21)
                 startupGateActivationFrames = gateMinimumFrames
             } else {
                 guard gatePolicy.activationBufferedFrames <= Self.bridgeCapacityFrames else {
@@ -398,6 +403,7 @@ final class CoreAudioTransportSession {
                     )
                 }
                 startupGateTargetFrames = gatePolicy.steadyStateTargetFrames
+                startupGateRateConverting = false
                 startupGateActivationFrames = gatePolicy.activationBufferedFrames
             }
 

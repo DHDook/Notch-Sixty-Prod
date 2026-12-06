@@ -20,14 +20,15 @@ extension EnvironmentValues {
 @MainActor
 protocol SignalPathSource: AnyObject {
     var isRunning: Bool { get }
-    func snapshot() -> SignalPathSnapshot?
+    /// E31 S7 part 2 (G13): async so the production source makes its Core Audio reads off the main actor.
+    func snapshot() async -> SignalPathSnapshot?
     /// Starts and stops the demand that keeps the shared meter hub polling; called only while the page is visible.
     func beginLive()
     func endLive()
     func live() -> SignalPathLive?
 }
 
-/// The production source: `AudioIOEngine.signalPathSnapshot()` and the shared meter hub (the only reader of the
+/// The production source: `AudioIOEngine.signalPathSnapshotOffMain()` and the shared meter hub (the only reader of the
 /// read-and-reset meters), the same demand ledger the Dashboard uses.
 @MainActor
 final class EngineSignalPathSource: SignalPathSource {
@@ -38,7 +39,7 @@ final class EngineSignalPathSource: SignalPathSource {
     init(engine: AudioIOEngine) { self.engine = engine }
 
     var isRunning: Bool { engine.lifecycleState == .running }
-    func snapshot() -> SignalPathSnapshot? { engine.signalPathSnapshot() }
+    func snapshot() async -> SignalPathSnapshot? { await engine.signalPathSnapshotOffMain() }
 
     func beginLive() {
         guard subscription == nil else { return }
@@ -114,7 +115,7 @@ final class SignalPathPageModel: ObservableObject {
 
     /// Rebuilds from a fresh snapshot when anything the model reads changed. Cheap when nothing changed.
     func refresh() async {
-        guard source.isRunning, let snapshot = source.snapshot() else {
+        guard source.isRunning, let snapshot = await source.snapshot() else {
             if model != nil || message == nil { reset() }
             message = "Start processing to see the signal path."
             lastKey = nil

@@ -337,13 +337,17 @@ struct ProductionStatusDashboardView: View {
                 if let rate = context.diagnostics.outputSampleRate, rate > 0,
                    let uid = engine.routeConfiguration.selectedOutputUID,
                    let output = engine.outputDevices.first(where: { $0.uid == uid }) {
-                    let reading = AudioDeviceLatencyReader.read(deviceID: output.deviceID, input: false, fallbackRate: rate)
+                    // E31 S7 part 2 (G25): the Core Audio property reads run off the main actor.
+                    let deviceID = output.deviceID
+                    let reading = await Task.detached(priority: .utility) {
+                        AudioDeviceLatencyReader.read(deviceID: deviceID, input: false, fallbackRate: rate)
+                    }.value
                     next.deviceLatencyMilliseconds = reading.latencySeconds * 1_000
                     next.bufferMilliseconds = reading.bufferSeconds * 1_000
                 }
             }
             next.integratedLUFS = engine.productionAnalysisSnapshot().loudnessOutput?.integrated
-            if FeatureFlags().isEnabled(.signalPath) { next.lipSync = engine.lipSyncTotals() }
+            if FeatureFlags().isEnabled(.signalPath) { next.lipSync = await engine.lipSyncTotalsOffMain() }
             if next != telemetry { telemetry = next }
             try? await Task.sleep(nanoseconds: 500_000_000)
         }
