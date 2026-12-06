@@ -147,7 +147,7 @@ final class EQEngineValidationTests: XCTestCase {
                 switch try host.apply(spec(step), linearFade: true) {
                 case .posted: posts += 1
                 case .published: rebuilds += 1
-                case .unchanged, .superseded, .building: break
+                case .unchanged, .superseded, .building, .batched: break
                 }
                 try run(frames: Int(rate * 0.033))
             }
