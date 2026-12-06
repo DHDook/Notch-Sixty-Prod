@@ -70,12 +70,7 @@ struct SignalPathModel: Equatable, Sendable {
     static func build(
         spec published: UnifiedGraphSpec, lane: Int, outputFormat: OutputStreamFormat?, rack: SignalPathRack? = nil
     ) throws -> SignalPathModel {
-        var spec = published
-        if let rack, !spec.stages.contains(where: { $0.kind == N60_STAGE_EXTERNAL.rawValue }) {
-            spec = spec.insertingExternalRackStage(
-                latencyFrames: UInt32(clamping: max(rack.latencyFrames, 0)),
-                laneCount: min(max(rack.channelCount, 1), Int(spec.outputChannels)))
-        }
+        let spec = effectiveSpec(published: published, rack: rack)
         let laneCount = Int(spec.outputChannels)
         guard lane >= 0, lane < laneCount else { throw Failure.laneOutOfRange(lane) }
         let latency: UnifiedGraphLatency
@@ -118,6 +113,29 @@ struct SignalPathModel: Equatable, Sendable {
             cumulativeHeadroomDB: full.isComplete ? ceiling - full.peakGainDB : nil, incomplete: full.incomplete))
         return SignalPathModel(lane: lane, sampleRate: spec.sampleRate, rows: rows, laneLatencyFrames: laneTotal,
                                graphLatencyFrames: latency.maxFrames, ceilingDB: ceiling)
+    }
+
+    /// E31 S7 part 2 (G23): the one rack rule. While the engine holds a rack plan that the published spec does not carry
+    /// yet, the rack goes in on its own lanes (the first `channelCount` outputs), where the switchboard will put it.
+    static func effectiveSpec(published: UnifiedGraphSpec, rack: SignalPathRack?) -> UnifiedGraphSpec {
+        guard let rack, !published.stages.contains(where: { $0.kind == N60_STAGE_EXTERNAL.rawValue }) else { return published }
+        return published.insertingExternalRackStage(
+            latencyFrames: UInt32(clamping: max(rack.latencyFrames, 0)),
+            laneCount: min(max(rack.channelCount, 1), Int(published.outputChannels)))
+    }
+
+    /// The graph part of the lip-sync total under the same rule: the running host's lane maximum, plus, while the rack is
+    /// staged but not yet in the spec, what the rack on its own lanes adds to the lane maximum (the core's description of
+    /// `effectiveSpec` against the published spec, the same numbers the page shows). A rack on lanes that already wait
+    /// longer for something else adds nothing. Falls back to the whole rack (over-reports, never under-reports) only when
+    /// the core refuses a description. Allocates and calls the core: never the render thread.
+    static func graphLatencyFrames(published: UnifiedGraphSpec, hostLatencyFrames: Int, rack: SignalPathRack?) -> Int {
+        let spec = effectiveSpec(published: published, rack: rack)
+        guard spec != published, let rack else { return hostLatencyFrames }
+        guard let with = try? UnifiedGraphLatency.describe(spec), let without = try? UnifiedGraphLatency.describe(published) else {
+            return hostLatencyFrames + max(rack.latencyFrames, 0)
+        }
+        return hostLatencyFrames + max(with.maxFrames - without.maxFrames, 0)
     }
 
     /// Runs `build` on a detached utility task, so the main actor never waits on the core (design note 2: rebuilt on publish).

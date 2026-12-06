@@ -144,7 +144,9 @@ final class ProductController: ObservableObject {
         )
         audioInputPath = AudioInputPathModel.production(
             openURL: { NSWorkspace.shared.open($0) },
-            latencySource: LipSyncLatencySource.make(totals: { [weak audioEngine] in audioEngine?.lipSyncTotals() }))
+            latencySource: LipSyncLatencySource.make(
+                totals: { [weak audioEngine] in audioEngine?.lipSyncTotals() },
+                offMain: { [weak audioEngine] in await audioEngine?.lipSyncTotalsOffMain() }))
         // E4 S32: the live-output flags are decided in one place so a test drives the production configuration.
         let adaptiveTonalLive = QuietZoneFlagWiring.configureEngine(audioEngine, flags: FeatureFlags())
         let audioUnitHost = AudioUnitHostController()
@@ -304,7 +306,9 @@ final class ProductController: ObservableObject {
     ) {
         audioInputPath = AudioInputPathModel.production(
             openURL: { NSWorkspace.shared.open($0) },
-            latencySource: LipSyncLatencySource.make(totals: { [weak audioEngine] in audioEngine?.lipSyncTotals() }))
+            latencySource: LipSyncLatencySource.make(
+                totals: { [weak audioEngine] in audioEngine?.lipSyncTotals() },
+                offMain: { [weak audioEngine] in await audioEngine?.lipSyncTotalsOffMain() }))
         let audioUnitHost = AudioUnitHostController()
         audioUnitHost.rateAdaptEnabled = FeatureFlags().isEnabled(.rateAdapt)
         let profiles = ProductProfileController(
