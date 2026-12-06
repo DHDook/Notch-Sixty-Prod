@@ -14,12 +14,16 @@
 //  - synchronisation: none; the state is the realtime thread's once the snapshot is published.
 //  - latency: 256 + m frames (one partition of 256 frames plus the design's modelling delay), on both lanes.
 //  - work: whole-buffer, in runs that end at partition edges. Per 256 frames: two forward and two inverse real FFTs of 512
-//    points and 4 ceil(T / 256) spectrum multiply-accumulates of 257 bins (uniformly partitioned overlap-save).
+//    points and 4 ceil(T / 256) spectrum multiply-accumulates of 257 bins (uniformly partitioned overlap-save). The
+//    multiply-accumulates of the older partitions are spread over the partition's callbacks (E35 S3, G7): each callback
+//    does the share due at its fill, all done by frame 224, so the callback that completes a partition does only the four
+//    transforms and the newest partition's four products (fully so at callbacks of 32 frames or fewer; at larger callbacks
+//    it also does the share due by its last frame). The output is the same for any block sizes.
 //  - sample rate: any; T comes from the designer (40 ms rounded up to a power of two: 2048 at 44.1 / 48 kHz, 16384 at
 //    352.8 / 384 kHz). Nothing in the stage depends on the rate.
 //  - channels: exactly two lanes (laneA, laneB).
 //  - reset: a fresh snapshot starts with zero history and the strength at its target. n60_graph_invalidate_history drops the
-//    history in O(1) (counters plus 6 KiB of overlap buffers); stale spectra and dry samples are never read.
+//    history in O(1) (counters plus about 10 KiB of overlap buffers and accumulators); stale spectra and dry samples are never read.
 //  - bypass: strength 0 and a shed stage are both the input delayed by exactly 256 + m frames, bit for bit, so the latency
 //    never changes.
 //  - non-finite input: a NaN or infinity reaches both outputs and stays in the spectrum ring for up to T + 256 frames (the
