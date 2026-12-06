@@ -98,6 +98,8 @@ struct SystemArrangement: Codable, Equatable, Sendable {
     /// E26 S1: how a receiver or powered sub handles bass downstream of the two feeds. Meaningful for classes D and E
     /// only; `.undeclared` refuses live Quiet Zone through a downstream sub. Additive: older files decode as undeclared.
     var receiverBass: ReceiverBass = .undeclared
+    /// E35 S3: "3D sound from two speakers" (the crosstalk canceller). nil is off. Additive: older files decode as nil.
+    var speaker3D: Speaker3DSettings?
 
     init(
         outputs: SystemOutputs,
@@ -109,7 +111,8 @@ struct SystemArrangement: Codable, Equatable, Sendable {
         realisation: ArrangementRealisation = .profile,
         stereoAlignment: StereoBassAlignment? = nil,
         foldDown: ProgramFoldDown? = nil,
-        receiverBass: ReceiverBass = .undeclared
+        receiverBass: ReceiverBass = .undeclared,
+        speaker3D: Speaker3DSettings? = nil
     ) {
         self.outputs = outputs
         self.layout = layout
@@ -121,6 +124,7 @@ struct SystemArrangement: Codable, Equatable, Sendable {
         self.stereoAlignment = stereoAlignment
         self.foldDown = foldDown
         self.receiverBass = receiverBass
+        self.speaker3D = speaker3D
     }
 
     init(from decoder: Decoder) throws {
@@ -141,6 +145,7 @@ struct SystemArrangement: Codable, Equatable, Sendable {
         stereoAlignment = try c.decodeIfPresent(StereoBassAlignment.self, forKey: .stereoAlignment)
         foldDown = try c.decodeIfPresent(ProgramFoldDown.self, forKey: .foldDown)
         receiverBass = try c.decodeIfPresent(ReceiverBass.self, forKey: .receiverBass) ?? .undeclared
+        speaker3D = try c.decodeIfPresent(Speaker3DSettings.self, forKey: .speaker3D)
     }
 
     /// The five classes the capability matrix and the wizard speak in.

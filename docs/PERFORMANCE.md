@@ -21,6 +21,7 @@ budgets for the portable engine core (`libn60core`). Harness: `core/bench/n60_be
 | R12 / R12w | R1 chain with the idle policy on and exact-zero input (E23 S5a): R12 times idle blocks, R12w the first non-zero block after idle |
 | R13 / R13s | R2 chain plus denoiser, multiband (10 ms look-ahead), de-esser, image, crossfeed and crosstalk (E23 S7a): R13 with them running, R13s with steps 2 and 3 of the overload step-down built shed |
 | R14 / R15 / R16 | Rebuild in progress (E23 S6): the R1 chain, the R2 chain, and 8 lanes of distinct 262,144-tap FIRs; only the blocks from a publish until the rebuild ends (old and new snapshots rendering together through warm-up and fade) are timed, and `publish_ms` records the control-thread cost of `n60_graph_publish` |
+| R17 | E35 crosstalk canceller alone on a stereo pair, taps the power of two at or above 40 ms (2,048 at 48 kHz, 16,384 at 384 kHz); also run at a 16-frame "tiny" block |
 | R5 | Layout 9.1.6 binaural, 8192 taps |
 | R6 | 32 PEQ stages x 16 sections (512-slot cap) |
 | R8 | E19 MIMO treatment stage, armed, 8 sources, 4096 taps per filter (runs at fs/D inside the stage) |
@@ -227,6 +228,22 @@ only when warm-up ends, so a refusal comes after the cost is paid and drops the 
 by the FIR carry and its fixed 12,288-frame settle, which no cut can skip without wrong audio. Reusing unchanged stages
 across a publish is not needed on this evidence. The publish itself (stage design, FIR partitioning) is up to about
 10 ms on the control thread for R16, which `n60_graph_prepare` now moves off it (G11).
+
+## R17: crosstalk canceller (E35 S3)
+
+The CROSSTALK stage (graph ABI v58) alone on two lanes, with decaying filters, at the reference and stress blocks and a
+16-frame "tiny" block (R17 only). Local M4, load % of the block period:
+
+| Block | 48 kHz mean | 48 kHz p99.9 | 384 kHz mean | 384 kHz p99.9 | 384 kHz max |
+|---|---|---|---|---|---|
+| Reference | 0.11 | 0.47 | 2.6 | 3.1 | |
+| Stress (256 frames) | | | | 4.1 | |
+| Tiny (16 frames) | 0.13 | 1.51 | 2.75 | 52 to 53 | 70 to 89 |
+
+The tiny block at 384 kHz misses the R1 p99.9 limit of 50%: the partitioned convolution does a whole partition's FFT
+work in the callback that completes it. Spreading that work over the partition's callbacks is E35 gap G7 (slice S3c);
+the `e35.speaker-3d` flag does not graduate before it. R17 has no budget or baseline entry yet, like R15 and R16; it is
+reported in the results JSON.
 
 ## Release optimisation
 

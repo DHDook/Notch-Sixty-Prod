@@ -622,10 +622,10 @@ New epic from the roadmap review. Plan: `docs/epics/E31.md` (S1–S7, plan PR `e
 signal-path view reads what the engine already reports through the snapshot and telemetry paths;
 it adds no work to the audio callback.
 
-- [ ] Signal-path view: every stage in order with its sample rate, bit depth, latency, gain and remaining headroom (owns per-stage headroom beyond E33's four-point meter strip; E33 decision 7)
-- [ ] Lip sync (owner, 17 Nov 2026; end-state review): the view shows the total delay the app adds, with a hint to set the video player's audio offset to match; the total equals the measured delay at the eight rates; it also feeds the virtual driver's reported latency (`AudioInputPathModel.production` `latencySource`, E36 G13). In v2 the virtual device reports it to macOS (V2-1 D6)
-- [ ] Show the EQ linear-phase delay in the signal-path view (E33 G100)
-- [ ] A clear bit-exact indication: shown only when no stage changes the samples (uses the E17 output-integrity checks; includes the bypass bit-transparent indication on the meters, E33 decision 7)
+- [x] Signal-path view (S2, behind `e31.signal-path`; live-peak limits G11): every stage in order with its sample rate, bit depth, latency, gain and remaining headroom (owns per-stage headroom beyond E33's four-point meter strip; E33 decision 7)
+- [~] Lip sync (S2 shows added and to-the-speaker latency; hint text and the driver `latencySource` are S3, G12) (owner, 17 Nov 2026; end-state review): the view shows the total delay the app adds, with a hint to set the video player's audio offset to match; the total equals the measured delay at the eight rates; it also feeds the virtual driver's reported latency (`AudioInputPathModel.production` `latencySource`, E36 G13). In v2 the virtual device reports it to macOS (V2-1 D6)
+- [x] Show the EQ linear-phase delay in the signal-path view (E33 G100)
+- [x] A clear bit-exact indication: shown only when no stage changes the samples (uses the E17 output-integrity checks; includes the bypass bit-transparent indication on the meters, E33 decision 7)
 - [~] Undo and redo on every page: S4 `e31/undo-pages` built dark behind `e31.signal-path` for Headphones, Plug-ins, Room Correction and Speakers & Room (part 2); wiring: S5 protected pages, graduation in S7
   - [ ] S7: hosted-page Cmd-Z and routing-editor resync check for Speakers & Room undo (E31 G4, with G2)
 - [ ] Named snapshots of the whole configuration, with restore
@@ -698,7 +698,7 @@ the owner accepted our own patent research in place of an attorney's review (5 D
 
 - [x] S1 `e35/xtc-design` (needs-owner: engine core; G1 and G4 closed 5 Dec 2026, owner decision 6: own patent research accepted in place of an attorney's review): written design note with checked public sources and a comparison with the claims of US 9,167,344 and US 11,589,162, then C++ design maths in `core/` (two-by-two inverse with constant Kirkeby beta, from free-field two point sources or from measured speaker-to-ear responses; no regularisation calculated per frequency and no clamping to a flat level), flag added; built in the core, not reachable from the UI until S3 (wiring: S2 and S3)
 - [~] S2 `e35/xtc-stage` (needs-owner: realtime engine; owns G2): the graph's crosstalk stage becomes a two-in two-out FIR; the one-knob model and its engineering toggle go; the E13 virtual-speaker renderer may feed it for 5.1 and 7.1 sources; built dark (this PR): stage, headroom and retirement done, wired by S3; the virtual-speaker feed moved to S3 (G6)
-- [ ] S3 `e35/page-and-setup` (low-risk): production page with on/off, strength, speaker angle from E29 or typed in, measured mode through the E13 in-ear capture, "Surround from two speakers", and "Compare blind…" through E12 S26; feeds the E13 virtual-speaker renderer into the canceller for 5.1 and 7.1 (G6); bench row for the 384 kHz canceller (G7)
+- [~] S3 `e35/page-and-setup` (low-risk): production page with on/off, strength, speaker angle from E29 or typed in, measured mode through the E13 in-ear capture, "Surround from two speakers", and "Compare blind…" through E12 S26; feeds the E13 virtual-speaker renderer into the canceller for 5.1 and 7.1 (G6); bench row for the 384 kHz canceller (G7) (part 1: card on the Speakers page, settings and engine wiring, R17 bench; rest in S3)
 - [ ] S4 `e35/head-follow-ship`: moved to v2 as V2-28 (owner, 5 Dec 2026; `docs/V2_ROADMAP.md`); not part of E35 v1
 
 ### E36 Optional virtual audio driver add-on (owner, 21 Nov 2026; was V2-1)

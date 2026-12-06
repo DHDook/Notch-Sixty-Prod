@@ -19,6 +19,7 @@ struct ProductionClockDoctorCard: View {
     @State private var sheetModel: ClockOffsetSheetModel?
     @State private var showSheet = false
     @State private var autoRechecking = false
+    @Environment(\.openSignalPath) private var openSignalPath
 
     init(
         engine: AudioIOEngine, meter: ClockDriftMeter? = nil, model: ClockDoctorModel? = nil,
@@ -100,6 +101,10 @@ struct ProductionClockDoctorCard: View {
                         }
                         if let actionError {
                             Text(actionError).font(DesignType.caption.font).foregroundStyle(StatusLevel.problem.color)
+                        }
+                        if let openSignalPath {
+                            Button("Show the whole signal path…") { openSignalPath() }
+                                .buttonStyle(.link).accessibilityIdentifier("clockdoctor.signalpath")
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)

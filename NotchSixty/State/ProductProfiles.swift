@@ -2369,6 +2369,7 @@ final class ProductProfileController: ObservableObject {
             .systemArrangement else {
             try engine.applyStereoAlignment(nil)
             try engine.applyProgramFoldDown(nil)
+            try engine.applySpeaker3D(Speaker3DSettings())
             return
         }
         let compiled: CompiledArrangement
@@ -2379,6 +2380,8 @@ final class ProductProfileController: ObservableObject {
         try engine.applyStereoAlignment(compiled.stereoAlignment)
         let plan = arrangement.foldDown.flatMap { ProgramFoldDownPlan(layout: arrangement.layout, foldDown: $0) }
         try engine.applyProgramFoldDown(plan)
+        // E35 S3: the canceller follows the profile; with the flag off it stays off whatever the file says.
+        try engine.applySpeaker3D(FeatureFlags().isEnabled(.speaker3D) ? arrangement.speaker3D ?? Speaker3DSettings() : Speaker3DSettings())
     }
 
     /// E33 S15 (decision 14, v1 not shipped): a stored Cinema whose Dynamics are still the old factory ones gets the new ones, and

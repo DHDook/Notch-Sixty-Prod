@@ -564,6 +564,7 @@ extension AudioIOEngine {
             && outputDeviceProfileConfiguration?.enabled != true
             && multiOutputRoutingConfiguration?.enabled != true
         session.setInitialStereoAlignment(stereoAlignment)
+        session.setInitialCrosstalk(speaker3DStereoParameters(sampleRate: session.outputFormat.sampleRate))
         session.setDynamicsExtras(DynamicsGraphExtras.make(
             dynamicsConfiguration, sampleRate: session.outputFormat.sampleRate, flagOn: FeatureFlags().isEnabled(.dynamicsExtras)))
         session.setInitialAnalyserTaps(installed: analyserTapsInstalled)
