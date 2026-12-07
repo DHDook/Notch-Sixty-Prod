@@ -68,9 +68,9 @@ final class Speaker3DController: ObservableObject {
     /// Opens the Blind Listening page with 3D sound on and off as A and B. Returns false, asking nothing, when the
     /// canceller is not running.
     @discardableResult
-    func requestBlindComparison(_ request: BlindListeningRequest = .shared) -> Bool {
+    func requestBlindComparison(_ request: BlindListeningRequest? = nil) -> Bool {
         guard canCompareBlind else { return false }
-        request.requestSpeaker3D()
+        (request ?? .shared).requestSpeaker3D()
         return true
     }
 
