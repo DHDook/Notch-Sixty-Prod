@@ -314,6 +314,7 @@ extension MovingMicRoutedTakeTests {
                 storageURL: root.appendingPathComponent("profiles.json"))
             let projects = RoomCorrectionProjectController(
                 profiles: profiles, store: RoomCorrectionProjectStore(rootDirectory: root.appendingPathComponent("rc")))
+            projects.magnitudeSourceAvailable = { true }  // the source path, not the flag: runs under the flags-off matrix too
             let pair = try XCTUnwrap(RoomCorrectionMagnitudeSource.pairs(in: [left, right]).first)
             try projects.useMovingMicPair(left: pair.left, right: pair.right)
             try projects.setTarget(RoomCorrectionBuiltInTarget.flat.curve)

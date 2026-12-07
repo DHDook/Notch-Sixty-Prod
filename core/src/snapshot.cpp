@@ -1545,8 +1545,12 @@ inline void spinWait(uint32_t &spins) N60_RT_NONBLOCKING {
         return;
     }
     spins = 0;
-    N60_RT_TRUST_BEGIN  // yield (sched_yield on POSIX, SwitchToThread on Windows) does not block or allocate
+    // yield (sched_yield on POSIX, SwitchToThread on Windows) does not block or allocate. RealtimeSanitizer lists
+    // sched_yield as unsafe, so its check is paused for this one call only (an oversubscribed CI runner reaches it).
+    N60_RT_TRUST_BEGIN
+    N60_RT_SANITIZER_PAUSE();
     std::this_thread::yield();
+    N60_RT_SANITIZER_RESUME();
     N60_RT_TRUST_END
 }
 
