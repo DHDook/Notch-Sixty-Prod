@@ -16,6 +16,10 @@
 //  - reset: a fresh snapshot starts from silence, upmixing, with the engine's 0.3 s strength warm-up (covered by the rebuild's
 //    silent warm, historyFrames). n60_graph_invalidate_history restarts the engine and clears the delay rings (O(n) per lane,
 //    bounded at build); the pass-through state is kept.
+//  - idle render (E23 S5, E14 S4 G8): class Keep. The stage runs on the zero lanes while the graph idles, so its frame grid,
+//    statistics, strength ramp and pass-through counters advance exactly as in a graph that never idles; a skip would shift
+//    the STFT grid, and the mask is not shift-invariant. Its idle tail (idleTail) makes entry wait until its output is
+//    exact zero; an all-zero frame skips the transforms, so idling costs the delay rings, the detector and the decorrelators.
 //  - non-finite input: the engine reads it as 0; the delay rings pass it through unchanged (the graph's sanitiser follows).
 #ifndef N60_CORE_UPMIX_STAGE_HPP
 #define N60_CORE_UPMIX_STAGE_HPP
@@ -47,6 +51,10 @@ void run(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) N60_R
 uint32_t latency(double rate) N60_RT_NONBLOCKING;
 // Frames of input the output depends on, including the strength warm-up: the silent warm of a new or changed stage.
 uint32_t historyFrames(double rate) N60_RT_NONBLOCKING;
+// Frames after the stage's input becomes exact zero until every mask lane it writes is exact zero and stays so (the idle
+// render keeps this stage running, class Keep, so its zero output must not reach the skipped stages after it). From the
+// shared state set at init.
+uint32_t idleTail(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING;
 // Control thread. Fills the readback from the stage's shared state.
 void read(const SnapHeader *h, const StageRec &r, uint32_t &state, float &strength, float &passMix, uint32_t &latencyFrames,
           uint32_t &laneCount, uint64_t &engagements);

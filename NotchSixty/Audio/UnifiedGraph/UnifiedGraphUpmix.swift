@@ -3,7 +3,7 @@ import Foundation
 /// E14 S2 (`e14.upmixer`, graph ABI v60): the UPMIX stage the program DSP adds, and the one rule that decides whether it
 /// is added. The stage is the correlation-mask stereo upmix (`core/src/upmix/`) at core position 2.5 (after the input
 /// meter, before the input gain and the generator), on every program lane of a layout wider than the front pair, with
-/// the multichannel pass-through (any real signal on a non-front lane crossfades to the delayed input in 50 ms).
+/// the multichannel pass-through (any real signal on a non-front lane crossfades to the delayed input over one latency, so it is exact from the first multichannel sample heard).
 ///
 /// Parameters (`N60_STAGE_UPMIX` in `n60/graph.h`): [0] strength 0...1 (live, ramped in the core), [1] decorrelator seed
 /// (fixed, so a rebuild renders the same), [2 + k] the role code of mask lane k. Swift decides; the engine never reads

@@ -1876,7 +1876,7 @@ void runSnapshot(SnapHeader *h, float *const *lanes, uint32_t frames, std::atomi
 }
 
 // E23 S5a. The graph is idle: the lanes hold exact zeros, and only the keep-running stages (meters, input-over detector,
-// analyser taps, thermal limiter) see them. Every other stage is skipped.
+// analyser taps, thermal limiter, upmix) see them. Every other stage is skipped.
 void runSnapshotIdle(SnapHeader *h, float *const *lanes, uint32_t frames, std::atomic<uint64_t> &sanitisedSamples) N60_RT_NONBLOCKING {
     h->follower = 0;
     h->tailHost = nullptr;

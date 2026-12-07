@@ -12,7 +12,8 @@
 //       responses and an 80 ms late tail) followed by the R17 canceller, both on one thread as on the driver path; also tiny
 //   R19 the E14 UPMIX stage (correlation-mask upmix with the multichannel pass-through) on the 7.1.4 layout, front pair fed;
 //       the STFT frame runs in the callback that completes each hop, so p99.9 and max read the worst callback (E14 G5);
-//       also tiny (reported, not judged)
+//       also tiny (reported, not judged; E14 G7) and "reset": a ref-size block that starts with n60_graph_invalidate_history,
+//       so the stage clears its engine history and delay rings in that callback (about 0.75 MB at 384 kHz), judged like ref (E14 G11)
 //   R14 / R15 / R16 rebuild in progress on the R1 / R2 chain / R4b long FIR: blocks timed only while a publish warms and fades (E23 S6)
 //   R7 ANC lane feed maths, offline (built only with -DN60_BENCH_ANC; compute only, nothing reaches a device)
 // at the eight standard rates and two block sizes: "ref" is 2.67 ms (128 frames at 48 kHz, 1,024 at 384 kHz) and
@@ -23,7 +24,7 @@
 // Any cell over a budget or over 1.5x its baseline after the sweep gets those later passes too (E1 nightly health).
 //
 // Output is flat JSON ("R1/48000/ref/mean": 0.0123). --baseline compares every */mean key with a stored file:
-// fail above 1.5x, warn above 1.2x. --budgets checks the "ref" rows (and the "tiny" rows of R17, and of R18 up to 192 kHz) against budgets.json (E20 Q1); budget breaches
+// fail above 1.5x, warn above 1.2x. --budgets checks the "ref" rows (and the "tiny" rows of R17, and of R18 up to 192 kHz, and R19's "reset" row) against budgets.json (E20 Q1); budget breaches
 // are warnings until --enforce-budgets (turned on by E20 S10). --profile-only skips the load numbers (the hooks distort
 // them) and reports only the profile rows. With a build that defines N60_GRAPH_PROFILE for
 // libn60core (see n60/profile.h), --profile also reports per-stage-kind ns per lane-sample ("R1/48000/prof/17").
@@ -425,6 +426,41 @@ bool graphRun(n60_graph *g, uint32_t lanes, uint32_t frames, uint64_t blk, const
     const bool ok = n60_graph_process(g, ip, op, frames) == N60_STATUS_OK;
     n60_graph_collect(g);
     return ok;
+}
+
+// E14 S4 (G11): when non-zero, R19 times only blocks that start with a history reset, one in every gResetEvery blocks (the
+// blocks between run untimed so the STFT frames that follow a reset are part of the steady state, not the timed set).
+uint32_t gResetEvery = 0;
+
+// Times `cfg.seconds` worth of reset blocks (at least 32): n60_graph_invalidate_history then one block, inside the timing, as a
+// bridge does in the callback that resumes after a discontinuity.
+bool timeReset(n60_graph *g, uint32_t lanes, double rate, uint32_t frames, const Config &cfg, Cell &cell, bool &finite) {
+    static const Signal sig;
+    std::vector<float> outBuf(size_t(lanes) * 4096, 0.0f);
+    const double period = frames / rate;
+    const uint64_t blocks = std::max<uint64_t>(32, static_cast<uint64_t>(cfg.seconds * rate / frames));
+    uint64_t blk = 0;
+    for (int i = 0; i < 64; ++i) if (!graphRun(g, lanes, frames, blk++, sig, outBuf)) return false;  // warm-up
+    std::vector<double> times(blocks);
+    finite = true;
+    return bestOfRuns(cfg, [&](Rep &r) {
+        double sum = 0;
+        for (uint64_t i = 0; i < blocks; ++i) {
+            for (uint32_t k = 1; k < gResetEvery; ++k) if (!graphRun(g, lanes, frames, blk++, sig, outBuf)) return false;
+            const auto t0 = Clock::now();
+            n60_graph_invalidate_history(g);
+            const bool ok = graphRun(g, lanes, frames, blk++, sig, outBuf);
+            const auto t1 = Clock::now();
+            if (!ok) return false;
+            times[i] = std::chrono::duration<double>(t1 - t0).count() / period;
+            sum += times[i];
+        }
+        for (uint32_t l = 0; l < lanes; ++l) for (uint32_t i = 0; i < frames; ++i) if (!std::isfinite(outBuf[size_t(l) * 4096 + i])) finite = false;
+        std::vector<double> sorted(times);
+        std::sort(sorted.begin(), sorted.end());
+        r = {sum / blocks, sorted[std::min<size_t>(sorted.size() - 1, static_cast<size_t>(0.999 * sorted.size()))], sorted.back()};
+        return true;
+    }, cell);
 }
 
 // Runs `runs` passes of `blocks` blocks; fills the cell and (optionally) the per-kind profile. Returns false on error.
@@ -834,7 +870,8 @@ bool runCellPublish(const std::string &id, double rate, uint32_t frames, const C
     WorkerHost host;
     if (workers != 0) host.start(g, workers);
     gFedLanes = id == "R19" ? 2u : 64u;
-    const bool ok = timeGraph(g, b.lanes, rate, frames, cfg, cell, finite);
+    const bool ok = (id == "R19" && gResetEvery != 0) ? timeReset(g, b.lanes, rate, frames, cfg, cell, finite)
+                                                      : timeGraph(g, b.lanes, rate, frames, cfg, cell, finite);
     // The profile pass runs while the workers are still up when asked with workers: a parallel phase is timed whole on the
     // calling thread, so the rows are the critical path per stage kind.
     const bool profWithWorkers = workers != 0;
@@ -934,6 +971,9 @@ Gate compareBaseline(const Results &cur, const Results &base) {
 // minimumBufferFramesAbove192k), so its 352.8 and 384 kHz tiny rows are reported only.
 bool tinyJudgedFor(const std::string &scn, double rate) { return scn == "R17" || (scn == "R18" && rate <= 192000.5); }
 
+// E14 S4 (G11): the scenarios whose "reset" row (a ref-size block that starts with a history reset) is judged like "ref".
+bool resetJudgedFor(const std::string &scn) { return scn == "R19"; }
+
 // Budget gate on the "ref" rows: budgets.json holds "<scenario>/mean", "<scenario>/p999" and "<scenario>/fade2x" (twice the
 // mean must fit). R4a and R4b share R4's entry. Breaches are warnings unless enforce.
 Gate compareBudgets(const Results &cur, const Results &bud, bool enforce) {
@@ -948,7 +988,8 @@ Gate compareBudgets(const Results &cur, const Results &bud, bool enforce) {
         const char *judged = (scn == "R2" || scn == "R3") ? "refw" : "ref";
         const bool tinyJudged = kv.first.compare(b + 1, c - b - 1, "tiny") == 0 &&
                                 tinyJudgedFor(scn, std::atof(kv.first.substr(a + 1, b - a - 1).c_str()));
-        if (!tinyJudged && kv.first.compare(b + 1, c - b - 1, judged) != 0) continue;
+        const bool resetJudged = kv.first.compare(b + 1, c - b - 1, "reset") == 0 && resetJudgedFor(scn);
+        if (!tinyJudged && !resetJudged && kv.first.compare(b + 1, c - b - 1, judged) != 0) continue;
         const std::string metric = kv.first.substr(c + 1);
         if (scn == "R4a" || scn == "R4b") scn = "R4";
         double limit = 0, value = kv.second;
@@ -1066,6 +1107,13 @@ int selfTest() {
         Results high = {{"R18/384000/tiny/p999", 0.85}};
         SELF(compareBudgets(low, bud18, true).fails == 1, "R18 tiny p99.9 over 0.8 at 192 kHz must fail");
         SELF(compareBudgets(high, bud18, true).fails == 0, "R18 tiny row at 384 kHz is reported, not judged");
+    }
+    {  // E14 S4 (G7, G11): R19 is judged on its ref and reset rows; its tiny row is reported only.
+        Results bud19 = {{"R19/mean", 0.25}, {"R19/p999", 0.5}};
+        Results ok = {{"R19/384000/ref/p999", 0.3}, {"R19/384000/reset/p999", 0.3}, {"R19/384000/tiny/p999", 5.5}};
+        Results bad = {{"R19/384000/reset/p999", 0.6}, {"R19/384000/reset/mean", 0.3}};
+        SELF(compareBudgets(ok, bud19, true).fails == 0, "R19 ref and reset rows under budget pass; the tiny row is not judged");
+        SELF(compareBudgets(bad, bud19, true).fails == 2, "R19 reset row over the mean and p99.9 budgets must fail");
     }
     SELF(compareBudgets(r2, bud2, true).fails == 0, "R2 single-thread row is not the judged row");
     SELF(compareBudgets(r2bad, bud2, true).fails == 2, "R2 worker row over the mean and fade budgets fails");
@@ -1200,17 +1248,22 @@ int main(int argc, char **argv) {
             // R17 and R18 also run a 16-frame "tiny" block (E35 G7): the smallest buffer Core Audio offers at high rates.
             // R17's tiny row is judged, and R18's up to 192 kHz (tinyJudgedFor; the BINAURAL stage spreads its partition
             // work since G14).
-            const int blockKinds = cfg.profileOnly ? 1 : (id == "R17" || id == "R18" || id == "R19" ? 3 : 2);
+            // R19 has a fourth, "reset" row (E14 G11): ref-size blocks that each start with a history reset.
+            const int blockKinds = cfg.profileOnly ? 1 : (id == "R19" ? 4 : id == "R17" || id == "R18" ? 3 : 2);
             for (int blockKind = 0; blockKind < blockKinds; ++blockKind) {
-                const uint32_t frames = blockKind == 0 ? refFrames(rate) : blockKind == 1 ? refFrames(rate) / 4 : 16u;
-                const char *label = blockKind == 0 ? "ref" : blockKind == 1 ? "stress" : "tiny";
+                const uint32_t frames = blockKind == 0 || blockKind == 3 ? refFrames(rate) : blockKind == 1 ? refFrames(rate) / 4 : 16u;
+                const char *label = blockKind == 0 ? "ref" : blockKind == 1 ? "stress" : blockKind == 2 ? "tiny" : "reset";
                 Cell cell;
                 bool finite = true;
                 std::vector<n60_profile_entry> prof;
                 Config cc = cfg;
-                if ((blockKind == 0 && id != "R2" && id != "R3") || (blockKind == 2 && tinyJudgedFor(id, rate))) cellLimits(cc, budIn, id);
+                if ((blockKind == 0 && id != "R2" && id != "R3") || (blockKind == 2 && tinyJudgedFor(id, rate)) ||
+                    (blockKind == 3 && resetJudgedFor(id))) cellLimits(cc, budIn, id);
                 double publishMs = 0;
-                if (!runCellPublish(id, rate, frames, cc, cell, finite, (cfg.profile && blockKind == 0) ? &prof : nullptr, 0, publishMs)) {
+                gResetEvery = blockKind == 3 ? 16u : 0u;
+                const bool ran = runCellPublish(id, rate, frames, cc, cell, finite, (cfg.profile && blockKind == 0) ? &prof : nullptr, 0, publishMs);
+                gResetEvery = 0;
+                if (!ran) {
                     std::fprintf(stderr, "scenario %s rate %.0f %s block did not run\n", id.c_str(), rate, label);
                     ++errors;
                     continue;
@@ -1277,21 +1330,25 @@ int main(int argc, char **argv) {
             for (const std::string &id : cfg.scenarios) {
                 const bool w = (id == "R2" || id == "R3");
                 for (double rate : cfg.rates) {
-                    for (const char *label : {"ref", "stress", "refw", "tiny"}) {
+                    for (const char *label : {"ref", "stress", "refw", "tiny", "reset"}) {
                         const bool isW = std::strcmp(label, "refw") == 0, isStress = std::strcmp(label, "stress") == 0;
                         const bool isTiny = std::strcmp(label, "tiny") == 0;  // R17, R18 (E35 G7, G6) and R19 (E14 G5, reported only)
+                        const bool isReset = std::strcmp(label, "reset") == 0;  // R19 only (E14 G11), judged like ref
                         if (isW && (!w || cfg.workers == 0)) continue;
                         Config cc = cfg;
                         // Limits as in the sweep: budgets judge the ref row (the refw row for R2 and R3, and the tiny row
                         // too where tinyJudgedFor), never stress.
-                        if (!isStress && (isW || !w) && (!isTiny || tinyJudgedFor(id, rate))) cellLimits(cc, budIn, id);
+                        if (!isStress && (isW || !w) && (!isTiny || tinyJudgedFor(id, rate)) && (!isReset || resetJudgedFor(id))) cellLimits(cc, budIn, id);
                         const std::string km = key(id, rate, label, "mean"), kp = key(id, rate, label, "p999");
                         if (!res.count(kp) || !cellNeedsRetry(res, baseIn, cc, km, kp)) continue;
                         if (!any) { std::this_thread::sleep_for(std::chrono::seconds(3)); any = true; }
                         const uint32_t frames = isTiny ? 16u : isStress ? refFrames(rate) / 4 : refFrames(rate);
                         Cell cell;
                         bool finite = true;
-                        if (!runCell(id, rate, frames, cc, cell, finite, nullptr, isW ? cfg.workers : 0) || !finite) continue;
+                        gResetEvery = isReset ? 16u : 0u;
+                        const bool ran = runCell(id, rate, frames, cc, cell, finite, nullptr, isW ? cfg.workers : 0);
+                        gResetEvery = 0;
+                        if (!ran || !finite) continue;
                         std::printf("%-4s %7.0f Hz %-6s retry %d: mean %6.2f%% (was %6.2f%%)  p99.9 %6.2f%% (was %6.2f%%)\n", id.c_str(), rate, label, pass,
                                     100 * cell.mean, 100 * res[km], 100 * cell.p999, 100 * res[kp]);
                         res[km] = std::min(res[km], cell.mean);
