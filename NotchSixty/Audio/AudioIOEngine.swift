@@ -331,7 +331,7 @@ final class AudioIOEngine {
                 ambientTarget: target
             )
 
-        var graph = try renderStereoEQConfiguration.makeGraphSnapshot(
+        let graph = try renderStereoEQConfiguration.makeGraphSnapshotStorage(
             sampleRate: session.outputFormat.sampleRate,
             gainConfiguration: gainConfiguration,
             bassManagementConfiguration:
@@ -341,23 +341,23 @@ final class AudioIOEngine {
             masterGainLinear: currentMasterSoftwareGain
         )
         try attachActiveEQFIRProgramIfNeeded(
-            to: &graph,
+            to: &graph.value,
             stereoConfiguration: renderStereoEQConfiguration,
             playbackConfiguration: playbackControlConfiguration
         )
         try attachActiveRoomCorrectionProgramIfNeeded(
-            to: &graph,
+            to: &graph.value,
             playbackConfiguration: playbackControlConfiguration
         )
         try attachActiveSpeakerIRProgramIfNeeded(
-            to: &graph,
+            to: &graph.value,
             playbackConfiguration: playbackControlConfiguration
         )
-        try applyAudioUnitRackLatency(to: &graph)
-        try attachAmbientCompensation(target, to: &graph)
+        try applyAudioUnitRackLatency(to: &graph.value)
+        try attachAmbientCompensation(target, to: &graph.value)
         try attachActiveQuietZone(
             candidateQuietZone,
-            to: &graph
+            to: &graph.value
         )
         // E4 S30c: the cuts ride on the session's unified graph, not the kernel snapshot.
         // A failed publish restores the previous cuts, so a later republish never renders cuts the engine refused.
@@ -578,7 +578,7 @@ final class AudioIOEngine {
             return
         }
 
-        var graph = try renderStereoEQConfiguration.makeGraphSnapshot(
+        let graph = try renderStereoEQConfiguration.makeGraphSnapshotStorage(
             sampleRate: session.outputFormat.sampleRate,
             gainConfiguration: gainConfiguration,
             bassManagementConfiguration:
@@ -589,20 +589,20 @@ final class AudioIOEngine {
             masterGainLinear: currentMasterSoftwareGain
         )
         try attachActiveEQFIRProgramIfNeeded(
-            to: &graph,
+            to: &graph.value,
             stereoConfiguration: renderStereoEQConfiguration,
             playbackConfiguration: playbackControlConfiguration
         )
         try attachActiveRoomCorrectionProgramIfNeeded(
-            to: &graph,
+            to: &graph.value,
             playbackConfiguration: playbackControlConfiguration
         )
         try attachActiveSpeakerIRProgramIfNeeded(
-            to: &graph,
+            to: &graph.value,
             playbackConfiguration: playbackControlConfiguration
         )
-        try applyAudioUnitRackLatency(to: &graph)
-        try attachActiveQuietZone(target, to: &graph)
+        try applyAudioUnitRackLatency(to: &graph.value)
+        try attachActiveQuietZone(target, to: &graph.value)
         // The lease exists before any anti-noise is published.
         if target.active { syncActiveQuietZoneLease(active: true) }
         do {
@@ -622,11 +622,11 @@ final class AudioIOEngine {
     private func replaceProfileActiveQuietZoneTarget(
         _ target: ActiveQuietZoneRuntimeTarget, on profile: CoreAudioNChannelTransportSession
     ) throws {
-        var scratch = N60DSPGraphSnapshotMakeUnity(profile.outputFormat.sampleRate)
-        try attachActiveQuietZone(target, to: &scratch)
+        let scratch = DSPGraphSnapshotStorage(unityAt: profile.outputFormat.sampleRate)  // E23 G114: heap, not stack
+        try attachActiveQuietZone(target, to: &scratch.value)
         if target.active { syncActiveQuietZoneLease(active: true) }
         do {
-            try profile.setQuietZoneTonalSnapshot(scratch.activeQuietZone)
+            try profile.setQuietZoneTonalSnapshot(scratch.value.activeQuietZone)
             try profile.setQuietZoneInjectAuthorised(target.active)
         } catch {
             if !activeQuietZoneRuntimeTarget.active {

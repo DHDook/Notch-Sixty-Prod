@@ -272,4 +272,36 @@ final class MultichannelCalibrationDesignerTests: XCTestCase {
             )
         }
     }
+
+    /// E23 G114 (owner, 6 Dec 2026: fix now): the calibration design held its 334 KB matrices and the speaker
+    /// correction plan on the stack (about 938 KB in Debug) and would overflow a 512 KB worker. It now builds them in
+    /// heap storage, so the eight-Sub design runs on a 512 KB thread with half of it to spare, through both the core and
+    /// the Swift maths, and gives the same result as on the test thread.
+    func testEightSubDesignRunsOnA512KBStack() throws {
+        let measuredAt = Date(timeIntervalSince1970: 1_800_000_000)
+        for rate in [44_100.0, 384_000.0] {
+            for core in [true, false] {
+                let designer = {
+                    var designer = MultichannelCalibrationDesigner()
+                    designer.useCoreMaths = core
+                    return designer
+                }()
+                let profile = stereoWithSubProfile(subs: 8)
+                let inputs = measurements(sampleRate: rate, subs: 8)
+                let seats = self.seats
+                let run = {
+                    try designer.design(
+                        profile: profile, bassManagementEnabled: true, seats: seats, measurements: inputs,
+                        sampleRate: rate, measuredAt: measuredAt, deployedAt: measuredAt)
+                }
+                let reference = try run()
+                var small: Result<MultichannelCalibrationDesign, Error>?
+                let measurement = SmallStackThread.run(stackBytes: 512 * 1_024) { small = Result { try run() } }
+                print("MultichannelCalibrationDesignerTests: peak stack at \(rate) Hz (core maths \(core)): "
+                    + "\(measurement.peakBytes) bytes")
+                XCTAssertEqual(try XCTUnwrap(small).get(), reference, "\(rate) Hz core \(core)")
+                XCTAssertLessThan(measurement.peakBytes, 256 * 1_024, "\(rate) Hz core \(core)")
+            }
+        }
+    }
 }

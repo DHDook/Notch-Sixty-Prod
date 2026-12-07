@@ -86,6 +86,8 @@ typedef struct {
 } N60DynamicEQSnapshot;
 
 N60DynamicEQSnapshot N60DynamicEQSnapshotMakeBypassed(double sampleRate);
+/// As `N60DynamicEQSnapshotMakeBypassed`, written in place (E23 G114: no 24 KB value on the caller's stack). Control plane.
+void N60DynamicEQSnapshotInitBypassed(N60DynamicEQSnapshot *out, double sampleRate);
 bool N60DynamicEQSnapshotSetEnabled(N60DynamicEQSnapshot *snapshot, bool enabled);
 bool N60DynamicEQSnapshotSetDomain(N60DynamicEQSnapshot *snapshot, N60DynamicEQDomain domain);
 bool N60DynamicEQSnapshotSetBand(

@@ -99,7 +99,9 @@ typedef struct {
     N60ConvolutionGraphState speakerIR;
 } N60DSPGraphSnapshot;
 
+/// Tests and small tools; the app builds the snapshot in heap storage with `N60DSPGraphSnapshotInitUnity` (E23 G114).
 N60DSPGraphSnapshot N60DSPGraphSnapshotMakeUnity(double sampleRate);
+void N60DSPGraphSnapshotInitUnity(N60DSPGraphSnapshot * _Nonnull snapshot, double sampleRate);
 bool N60DSPGraphSnapshotSetMeteringEnabled(
     N60DSPGraphSnapshot * _Nonnull snapshot,
     bool enabled

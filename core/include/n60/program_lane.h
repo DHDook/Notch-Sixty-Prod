@@ -76,6 +76,14 @@ N60ProgramLaneGraphSnapshot N60ProgramLaneGraphSnapshotMakeUnity(
     N60ProgramChannelLayout layout
 );
 
+/// As `N60ProgramLaneGraphSnapshotMakeUnity`, written in place (E23 G114: no large value on the caller's stack).
+/// Control plane; no allocation.
+void N60ProgramLaneGraphSnapshotInitUnity(
+    N60ProgramLaneGraphSnapshot * _Nonnull graphOut,
+    double sampleRate,
+    N60ProgramChannelLayout layout
+);
+
 bool N60ProgramLaneGraphSetGain(
     N60ProgramLaneGraphSnapshot * _Nonnull graph,
     uint32_t channelIndex,

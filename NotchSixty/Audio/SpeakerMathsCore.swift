@@ -25,14 +25,15 @@ enum SpeakerMathsCore {
     // MARK: Speaker correction designer (multichannel calibration)
 
     /// The legacy `N60SpeakerCorrectionDesignPlan` result shape, so the designer's materialisation is unchanged.
-    /// `alignment` carries trim, delay and polarity per matrix source (from the core alignment). Nil on any failure.
+    /// `alignment` carries trim, delay and polarity per matrix source (from the core alignment). False on any failure,
+    /// with `plan` untouched. The plan is written in place (E23 G114: it is a large C struct; never a stack value).
     static func designCorrectionPlan(
         matrix: inout N60MultichannelCalibrationMatrix, alignment: N60SpeakerAlignmentPlan, targetDB: [Float],
-        settings: N60SpeakerCorrectionSettings
-    ) -> N60SpeakerCorrectionPlan? {
+        settings: N60SpeakerCorrectionSettings, into plan: inout N60SpeakerCorrectionPlan
+    ) -> Bool {
         let bins = Int(matrix.frequencyCount)
         let seats = Int(matrix.seatCount)
-        guard bins > 0, seats > 0, targetDB.count >= bins else { return nil }
+        guard bins > 0, seats > 0, targetDB.count >= bins else { return false }
         let total = Int(matrix.sourceCount)
         var speakerSources: [Int] = []
         var roles: [N60ProgramChannelRole] = []
@@ -44,7 +45,7 @@ enum SpeakerMathsCore {
                 }
             }
         }
-        guard !speakerSources.isEmpty, speakerSources.count <= Int(N60_MAX_PROGRAM_CHANNELS) else { return nil }
+        guard !speakerSources.isEmpty, speakerSources.count <= Int(N60_MAX_PROGRAM_CHANNELS) else { return false }
 
         let weights = (0..<seats).map { Float(max(0, MultichannelCalibrationDesigner.seatWeight(matrix: &matrix, index: $0))) }
         var magnitude: [Float] = []
@@ -122,9 +123,9 @@ enum SpeakerMathsCore {
         }
         _ = core
         core = n60_speaker_correction_settings()
-        guard status == 0 else { return nil }
+        guard status == 0 else { return false }
 
-        var plan = N60SpeakerCorrectionPlan()
+        memset(&plan, 0, MemoryLayout<N60SpeakerCorrectionPlan>.size)
         plan.sourceCount = UInt32(speakerSources.count)
         withUnsafeMutablePointer(to: &plan.sources) { tuple in
             tuple.withMemoryRebound(to: N60SpeakerCorrectionSourceDesign.self, capacity: Int(N60_MAX_PROGRAM_CHANNELS)) { out in
@@ -164,7 +165,7 @@ enum SpeakerMathsCore {
                 }
             }
         }
-        return plan
+        return true
     }
 
     // MARK: Speaker Optimizer candidates

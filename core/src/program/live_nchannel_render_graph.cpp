@@ -1,4 +1,5 @@
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 #include "n60/live_nchannel_render_graph.h"
 
@@ -287,18 +288,13 @@ bool N60LiveNChannelProgramFIRGraphStateIsValid(
     return true;
 }
 
-bool N60LiveNChannelRenderGraphSetProgramFIRInfo(
-    N60LiveNChannelRenderGraph * _Nonnull graph,
+// The candidate is edited in place; the caller commits it only on true.
+static bool setProgramFIRInfoInto(
+    N60LiveNChannelRenderGraph &candidate,
     N60ProgramFIRProgramInfo info,
     bool enabled
 ) {
-    if (graph == NULL
-        || !N60ProgramChannelLayoutIsValid(&graph->programLayout)) {
-        return false;
-    }
-
-    N60LiveNChannelRenderGraph candidate = *graph;
-    N60ProgramLaneGraphSnapshot lanes = candidate.laneGraph;
+    N60ProgramLaneGraphSnapshot &lanes = candidate.laneGraph;
 
     if (!enabled) {
         for (uint32_t channel = 0u;
@@ -312,11 +308,9 @@ bool N60LiveNChannelRenderGraphSetProgramFIRInfo(
         if (!N60ProgramLaneGraphFinalize(&lanes)) return false;
         candidate.programFIREnabled = false;
         candidate.programFIR = N60ProgramFIRProgramInfo{};
-        candidate.laneGraph = lanes;
         if (!N60LiveNChannelProgramFIRGraphStateIsValid(&candidate)) {
             return false;
         }
-        *graph = candidate;
         return true;
     }
 
@@ -353,12 +347,31 @@ bool N60LiveNChannelRenderGraphSetProgramFIRInfo(
 
     candidate.programFIREnabled = true;
     candidate.programFIR = info;
-    candidate.laneGraph = lanes;
     if (!N60LiveNChannelProgramFIRGraphStateIsValid(&candidate)) {
         return false;
     }
-    *graph = candidate;
     return true;
+}
+
+/// The candidate graph (about 73 KB) is a heap copy, never a stack value (E23 G114). Control plane only: allocates.
+/// Failure leaves `graph` unchanged.
+bool N60LiveNChannelRenderGraphSetProgramFIRInfo(
+    N60LiveNChannelRenderGraph * _Nonnull graph,
+    N60ProgramFIRProgramInfo info,
+    bool enabled
+) {
+    if (graph == NULL
+        || !N60ProgramChannelLayoutIsValid(&graph->programLayout)) {
+        return false;
+    }
+    N60LiveNChannelRenderGraph *candidate =
+        static_cast<N60LiveNChannelRenderGraph *>(malloc(sizeof(N60LiveNChannelRenderGraph)));
+    if (candidate == NULL) return false;
+    memcpy(candidate, graph, sizeof(N60LiveNChannelRenderGraph));
+    const bool ok = setProgramFIRInfoInto(*candidate, info, enabled);
+    if (ok) memcpy(graph, candidate, sizeof(N60LiveNChannelRenderGraph));
+    free(candidate);
+    return ok;
 }
 
 bool N60LiveNChannelRenderGraphIsValid(
@@ -417,6 +430,24 @@ uint64_t N60LiveNChannelRenderGraphLatencyFrames(
         }
     }
     return maximumProgramDelay + maximumSubwooferDelay;
+}
+
+bool N60LiveNChannelRenderGraphFinishInPlace(
+    N60LiveNChannelRenderGraph * _Nonnull graph,
+    double sampleRate,
+    N60ProgramChannelLayout programLayout,
+    bool bassManagementEnabled,
+    const N60LiveNChannelOutputMap * _Nonnull outputMap
+) {
+    if (graph == NULL || outputMap == NULL) return false;
+    graph->sampleRate = sampleRate;
+    graph->programLayout = programLayout;
+    graph->bassManagementEnabled = bassManagementEnabled;
+    if (!bassManagementEnabled) memset(&graph->bassManagement, 0, sizeof(graph->bassManagement));
+    graph->outputMap = *outputMap;
+    graph->programFIREnabled = false;
+    memset(&graph->programFIR, 0, sizeof(graph->programFIR));
+    return N60LiveNChannelRenderGraphIsValid(graph);
 }
 
 bool N60LiveNChannelRenderGraphMake(

@@ -267,6 +267,8 @@ static inline bool N60UnifiedGraphDenoiserParams(
 static inline bool N60UnifiedGraphCleanupParams(
     const N60DSPGraphSnapshot * _Nonnull s, float out[_Nonnull 26], bool * _Nonnull anyEnabled
 ) {
+    // E23 G114: one 27 KB scratch per function (Debug gives every block its own slot otherwise).
+    N60DynamicsSnapshot r;
     const N60DynamicsSnapshot *d = &s->dynamics;
     const double rate = s->sampleRate;
     for (int i = 0; i < 26; ++i) out[i] = 0.0f;
@@ -277,7 +279,7 @@ static inline bool N60UnifiedGraphCleanupParams(
     if (!*anyEnabled) return true;
     if (!(rate >= 8000.0 && rate <= 768000.0)) return false;
     if (d->dcOffsetFilter.enabled) {
-        N60DynamicsSnapshot r = N60DynamicsSnapshotMakeBypassed(rate);
+        N60DynamicsSnapshotInitBypassed(&r, rate);
         if (!N60DynamicsSnapshotSetDCOffsetFilter(&r, rate, true)
             || r.dcOffsetFilter.poleCoefficient != d->dcOffsetFilter.poleCoefficient) return false;
         out[0] = 1.0f;
@@ -287,7 +289,7 @@ static inline bool N60UnifiedGraphCleanupParams(
         if (!(f->cutoffHz >= 10.0 && f->cutoffHz <= 30.0 && f->cutoffHz < 0.45 * rate)
             || (int)f->slope < 0 || (int)f->slope > 2) return false;
         if ((double)(float)f->cutoffHz != f->cutoffHz) return false;
-        N60DynamicsSnapshot r = N60DynamicsSnapshotMakeBypassed(rate);
+        N60DynamicsSnapshotInitBypassed(&r, rate);
         if (!N60DynamicsSnapshotSetInfrasonicFilter(&r, rate, true, f->cutoffHz, f->slope)
             || r.infrasonicFilter.sectionCount != f->sectionCount
             || memcmp(r.infrasonicFilter.highPass, f->highPass, sizeof(N60BiquadCoefficients) * f->sectionCount) != 0) return false;
@@ -298,7 +300,7 @@ static inline bool N60UnifiedGraphCleanupParams(
         const float fund = (float)m->fundamentalHz;
         if (fabs((double)fund - m->fundamentalHz) > 4.0e-6 || m->harmonicCount < 1u
             || m->harmonicCount > N60_MAX_MAINS_HARMONICS) return false;
-        N60DynamicsSnapshot r = N60DynamicsSnapshotMakeBypassed(rate);
+        N60DynamicsSnapshotInitBypassed(&r, rate);
         if (!N60DynamicsSnapshotSetMainsNotch(&r, rate, true, (double)fund, m->harmonicCount, m->q,
                                               m->depthsDB, m->harmonicCount)) return false;
         for (uint32_t i = 0; i < m->harmonicCount; ++i) {
@@ -315,7 +317,7 @@ static inline bool N60UnifiedGraphCleanupParams(
     if (d->mainsHumDetector.enabled) {
         const double c = d->mainsHumDetector.searchCenterHz;
         if (!(c >= 47.0 && c <= 63.0) || (double)(float)c != c) return false;
-        N60DynamicsSnapshot r = N60DynamicsSnapshotMakeBypassed(rate);
+        N60DynamicsSnapshotInitBypassed(&r, rate);
         if (!N60DynamicsSnapshotSetMainsHumDetector(&r, rate, true, c)
             || r.mainsHumDetector.decimationFactor != d->mainsHumDetector.decimationFactor
             || r.mainsHumDetector.windowSamples != d->mainsHumDetector.windowSamples
@@ -336,6 +338,8 @@ static inline bool N60UnifiedGraphCleanupParams(
 static inline bool N60UnifiedGraphImageParams(
     const N60DSPGraphSnapshot * _Nonnull s, float out[_Nonnull 8], bool * _Nonnull needed
 ) {
+    // E23 G114: one 27 KB scratch per function (Debug gives every block its own slot otherwise).
+    N60DynamicsSnapshot r;
     const N60DynamicsSnapshot *d = &s->dynamics;
     const double rate = s->sampleRate;
     out[0] = 0.0f; out[1] = 0.0f; out[2] = 1.0f; out[3] = 200.0f; out[4] = 4000.0f;
@@ -349,7 +353,7 @@ static inline bool N60UnifiedGraphImageParams(
         const N60StereoWidenerSnapshot *w = &d->stereoWidener;
         if ((double)(float)w->lowMidFrequencyHz != w->lowMidFrequencyHz
             || (double)(float)w->midHighFrequencyHz != w->midHighFrequencyHz) return false;
-        N60DynamicsSnapshot r = N60DynamicsSnapshotMakeBypassed(rate);
+        N60DynamicsSnapshotInitBypassed(&r, rate);
         if (!N60DynamicsSnapshotSetStereoWidener(&r, rate, true, w->monoLowBand, w->lowMidFrequencyHz,
                                                  w->midHighFrequencyHz, w->lowWidth, w->midWidth, w->highWidth)
             || r.stereoWidener.sectionCount != w->sectionCount
@@ -368,6 +372,8 @@ static inline bool N60UnifiedGraphImageParams(
 static inline bool N60UnifiedGraphDeEssParams(
     const N60DSPGraphSnapshot * _Nonnull s, float out[_Nonnull 12], bool * _Nonnull needed
 ) {
+    // E23 G114: one 27 KB scratch per function (Debug gives every block its own slot otherwise).
+    N60DynamicsSnapshot r;
     const N60DynamicsSnapshot *d = &s->dynamics;
     const double rate = s->sampleRate;
     const float defaults[12] = {0.0f, 6000.0f, 0.0f, 0.0f, 6000.0f, -30.0f, 4.0f, -12.0f, 2.0f, 2.0f, 80.0f, 0.0f};
@@ -378,7 +384,7 @@ static inline bool N60UnifiedGraphDeEssParams(
     if (d->deHarsh.enabled) {
         const N60DeHarshSnapshot *h = &d->deHarsh;
         if ((double)(float)h->frequencyHz != h->frequencyHz) return false;
-        N60DynamicsSnapshot r = N60DynamicsSnapshotMakeBypassed(rate);
+        N60DynamicsSnapshotInitBypassed(&r, rate);
         if (!N60DynamicsSnapshotSetDeHarsh(&r, rate, true, h->amountDB, h->frequencyHz)
             || memcmp(&r.deHarsh.highShelf, &h->highShelf, sizeof(N60BiquadCoefficients)) != 0) return false;
         out[0] = 1.0f; out[1] = (float)h->frequencyHz; out[2] = h->amountDB;
@@ -390,7 +396,7 @@ static inline bool N60UnifiedGraphDeEssParams(
         if (!(a > 0.0 && a < 1.0 && rl > 0.0 && rl < 1.0)) return false;
         const float attackMs = (float)(-1000.0 / (rate * log(a)));
         const float releaseMs = (float)(-1000.0 / (rate * log(rl)));
-        N60DynamicsSnapshot r = N60DynamicsSnapshotMakeBypassed(rate);
+        N60DynamicsSnapshotInitBypassed(&r, rate);
         if (!N60DynamicsSnapshotSetDeEsserAdvanced(&r, rate, true, e->frequencyHz, e->thresholdDB, e->ratio,
                                                    e->rangeDB, e->detectionQ, attackMs, releaseMs, e->dynamicEQMode)
             || r.deEsser.attackCoefficient != e->attackCoefficient
@@ -417,6 +423,8 @@ static inline double N60UnifiedGraphSnapValue(double v, double grid) {
 static inline bool N60UnifiedGraphLoudnessParams(
     const N60DSPGraphSnapshot * _Nonnull s, float out[_Nonnull 32], bool * _Nonnull needed
 ) {
+    // E23 G114: one 27 KB scratch per function (Debug gives every block its own slot otherwise).
+    N60DynamicsSnapshot r;
     const N60DynamicsSnapshot *d = &s->dynamics;
     const double rate = s->sampleRate;
     const float defaults[32] = {
@@ -437,7 +445,7 @@ static inline bool N60UnifiedGraphLoudnessParams(
         for (int pass = 0; pass < 2 && !ok; ++pass) {
             const float attackS = (float)(pass == 0 ? N60UnifiedGraphSnapValue(rawAttack, 1.0e-3) : rawAttack);
             const float releaseS = (float)(pass == 0 ? N60UnifiedGraphSnapValue(rawRelease, 1.0e-3) : rawRelease);
-            N60DynamicsSnapshot r = N60DynamicsSnapshotMakeBypassed(rate);
+            N60DynamicsSnapshotInitBypassed(&r, rate);
             if (!N60DynamicsSnapshotSetLoudnessMatch(&r, rate, true, m->dialogueGateEnabled, m->targetLUFS,
                                                      m->maxCorrectionDB, attackS, releaseS)) continue;
             if (r.loudnessMatch.attackCoefficient != m->attackCoefficient
@@ -454,7 +462,7 @@ static inline bool N60UnifiedGraphLoudnessParams(
     if (d->loudnessContour.enabled) {
         const N60LoudnessContourSnapshot *c = &d->loudnessContour;
         if (!(s->masterGainLinear >= 0.0f && s->masterGainLinear <= 1.0f)) return false;
-        N60DynamicsSnapshot r = N60DynamicsSnapshotMakeBypassed(rate);
+        N60DynamicsSnapshotInitBypassed(&r, rate);
         bool built;
         if (c->perBandMode) {
             built = N60DynamicsSnapshotSetPerBandLoudness(&r, rate, true, c->strength, c->referencePhons,
@@ -495,7 +503,7 @@ static inline bool N60UnifiedGraphLoudnessParams(
             for (int i = 0; i < 7; ++i) v[i] = (float)(pass == 0 ? N60UnifiedGraphSnapValue(raw[i], 1.0e-3) : raw[i]);
             const float modLow = v[5], modHigh = v[6];
             const float center = 0.5f * (modLow + modHigh), bandwidth = modHigh - modLow;
-            N60DynamicsSnapshot r = N60DynamicsSnapshotMakeBypassed(rate);
+            N60DynamicsSnapshotInitBypassed(&r, rate);
             if (!N60DynamicsSnapshotSetDialogueLeveler(&r, rate, true, l->bandLowHz, l->bandHighHz, l->targetGapDB,
                     l->boostRatio, l->maxBoostDB, v[0], v[1], v[2], l->programGateThresholdDB, l->voiceGateEnabled,
                     center, bandwidth, v[3], v[4], l->confidenceFloorIndex, l->confidenceCeilingIndex,
@@ -530,6 +538,8 @@ static inline bool N60UnifiedGraphLoudnessParams(
 static inline bool N60UnifiedGraphMultibandParams(
     const N60DSPGraphSnapshot * _Nonnull s, float out[_Nonnull 29], bool * _Nonnull needed
 ) {
+    // E23 G114: one 27 KB scratch per function (Debug gives every block its own slot otherwise).
+    N60DynamicsSnapshot r;
     const N60MultibandCompressorSnapshot *m = &s->dynamics.multibandCompressor;
     const double rate = s->sampleRate;
     for (int i = 0; i < 29; ++i) out[i] = 0.0f;
@@ -565,7 +575,7 @@ static inline bool N60UnifiedGraphMultibandParams(
             rel[b] = pass == 0 ? (float)N60UnifiedGraphSnapValue(releaseRaw[b], 1.0e-2) : releaseRaw[b];
             hpf[b] = hpfRaw[b] == 0.0f ? 0.0f : (pass == 0 ? (float)N60UnifiedGraphSnapValue(hpfRaw[b], 1.0e-1) : hpfRaw[b]);
         }
-        N60DynamicsSnapshot r = N60DynamicsSnapshotMakeBypassed(rate);
+        N60DynamicsSnapshotInitBypassed(&r, rate);
         if (!N60DynamicsSnapshotSetMultibandCompressorAdvanced(&r, rate, true, m->lowMidFrequencyHz, m->midHighFrequencyHz,
                 m->lowTopology, m->highTopology, m->thresholdDB[0], m->thresholdDB[1], m->thresholdDB[2],
                 m->ratio[0], m->ratio[1], m->ratio[2], atk[0], atk[1], atk[2], rel[0], rel[1], rel[2],
