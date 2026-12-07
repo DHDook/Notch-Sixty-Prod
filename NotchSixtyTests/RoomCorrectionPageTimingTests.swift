@@ -314,6 +314,13 @@ final class RoomCorrectionPageTimingTests: XCTestCase {
         XCTAssertTrue(fixture.controller.designs.isEmpty, "nothing is stored on a refusal")
         XCTAssertNotNil(RoomCorrectionPageTiming.refusal(kind: .timingOnly, positions: fixture.controller.positions, hasLanes: true))
 
+        // G21: level and timing needs three positions too and falls back to level only with the reason.
+        XCTAssertNotNil(RoomCorrectionPageTiming.refusal(kind: .levelAndTiming, positions: fixture.controller.positions, hasLanes: true))
+        let two = try await fixture.controller.generateKindDesign(kind: .levelAndTiming, parameters: pageParameters)
+        XCTAssertNil(two.kind)
+        XCTAssertNil(two.laneInstall)
+        XCTAssertTrue(fixture.controller.laneDesignNotice?.contains("at least three") == true, fixture.controller.laneDesignNotice ?? "nil")
+
         let bare = try makeFixture()
         defer { try? FileManager.default.removeItem(at: bare.root) }
         try retainSeats(bare, rate: 48_000, count: 3, withInputs: false)

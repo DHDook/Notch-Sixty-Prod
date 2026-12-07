@@ -155,10 +155,8 @@ enum RoomCorrectionPageTiming {
         guard kind.isLaneKind else { return nil }
         if !hasLanes { return RoomCorrectionPageTimingError.needsRoomLanes.errorDescription }
         if let error = inputRefusal(positions) { return error.errorDescription }
-        if kind == .timingOnly {
-            return SystemSetupTimingOnly.seatRefusal(included: designPositions(positions).count)
-        }
-        return nil
+        // Q10 and the owner's G21 ruling (7 Dec 2026): both lane kinds need three included positions.
+        return SystemSetupTimingOnly.seatRefusal(included: designPositions(positions).count)
     }
 
     /// The seats of one speaker's pass, ready for the core.
@@ -238,8 +236,10 @@ extension RoomCorrectionProjectController {
         let positions = try gatedPositions(project.measurements)
         let seats = RoomCorrectionPageTiming.designPositions(positions)
         if let error = RoomCorrectionPageTiming.inputRefusal(positions) { return try refuse(error) }
-        if timingOnly, seats.count < RoomCorrectionPageTiming.minimumPositions {
-            throw RoomCorrectionTimingOnlyError.needsThreeSeats(included: seats.count)
+        if seats.count < RoomCorrectionPageTiming.minimumPositions {
+            let error = RoomCorrectionTimingOnlyError.needsThreeSeats(included: seats.count)
+            if timingOnly { throw error }
+            return try fallback(error.errorDescription ?? "")
         }
         guard let target = project.target else { throw RoomCorrectionProjectControllerError.targetUnavailable }
         guard let rate = seats.first?.sampleRate else { throw RoomCorrectionProjectControllerError.aggregateUnavailable }
