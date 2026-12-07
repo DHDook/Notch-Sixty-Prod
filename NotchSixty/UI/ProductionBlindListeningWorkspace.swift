@@ -64,7 +64,10 @@ struct ProductionBlindListeningWorkspace: View {
                         // E31 S7: snapshots join the sides while `e31.signal-path` is on (the store the Signal path page uses).
                         ProductionBlindLiveView(
                             profiles: profiles, history: history, rack: rack,
-                            snapshots: FeatureFlags().isEnabled(.signalPath) ? ConfigurationSnapshotStore.shared : nil)
+                            snapshots: FeatureFlags().isEnabled(.signalPath) ? ConfigurationSnapshotStore.shared : nil,
+                            // E35 S3: 3D sound on and off join the sides while `e35.speaker-3d` is on.
+                            speaker3D: FeatureFlags().isEnabled(.speaker3D)
+                                ? ProductSpeaker3DComparing(engine: engine, profiles: profiles) : nil)
                     } else { fileBody }
                     BlindHistoryView(history: history)
                 }
