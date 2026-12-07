@@ -192,7 +192,7 @@ final class Speaker3DRuntime {
         case measured(UUID)
     }
     @ObservationIgnored private var cache: [(key: Key, design: CrosstalkCancellerDesign)] = []
-    private static let cacheLimit = 2
+    private static let cacheLimit = 4
     /// The last measured design that failed (missing or unusable file), so a status read does not repeat the file read.
     private var measuredRefusal: (key: Key, reason: String)?
 

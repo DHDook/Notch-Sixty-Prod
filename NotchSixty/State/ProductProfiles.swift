@@ -1265,6 +1265,7 @@ final class ProductProfileController: ObservableObject {
             self?.objectWillChange.send()
         }
         loadArchive()
+        preloadStoredMeasuredSpeaker3D()
         migrateLoadedSpeakerRouting()
         loadWorkingContentState()
         loadEQComparisonState()
@@ -1608,6 +1609,26 @@ final class ProductProfileController: ObservableObject {
         }
         lastErrorDescription = nil
         persist()
+    }
+
+    /// E35 S3 part 8 (G20): the stored in-ear measurements of every System profile are read and designed off the main
+    /// actor at launch, so the graph build (and the 3D sound card's status read) that follows hits the design cache
+    /// instead of reading a 384 kHz file on the main actor. A measurement that cannot be used is remembered as a refusal.
+    /// With the flag off nothing is read. Tests await `measuredSpeaker3DPreload`.
+    private(set) var measuredSpeaker3DPreload: Task<Void, Never>?
+    private func preloadStoredMeasuredSpeaker3D() {
+        guard FeatureFlags().isEnabled(.speaker3D) else { return }
+        var seen = Set<UUID>()
+        let references = systemProfiles.compactMap { profile -> Speaker3DMeasurementReference? in
+            guard let settings = profile.state.systemArrangement?.speaker3D, settings.source == .measured,
+                  let reference = settings.measurement, seen.insert(reference.id).inserted else { return nil }
+            return reference
+        }
+        guard !references.isEmpty else { return }
+        let engine = engine
+        measuredSpeaker3DPreload = Task { @MainActor in
+            for reference in references { await engine.prepareMeasuredDesign(reference) }
+        }
     }
 
     func selectSystemProfile(_ id: UUID) {
