@@ -53,6 +53,11 @@ enum RoomCorrectionTimingOnlyError: Error, Equatable, LocalizedError {
     case notAllPass(sampleRate: Double)
     /// Another synthesis failure at this rate.
     case synthesis(sampleRate: Double, status: Int32)
+    /// E38 S5 (Q10): fewer than three included seats; one seat makes the coherence trivially 1.
+    case needsThreeSeats(included: Int)
+    /// E38 S5: no lane-plan path (no enabled speaker profile on the unified graph), so there are no room lanes to
+    /// carry the all-pass. Timing only never falls back to the stereo minimum-phase filter.
+    case needsRoomLanes
 
     var errorDescription: String? {
         switch self {
@@ -66,6 +71,11 @@ enum RoomCorrectionTimingOnlyError: Error, Equatable, LocalizedError {
             return "At \(Self.rateText(rate)) the timing correction would change the level by more than 0.25 dB."
         case .synthesis(let rate, let status):
             return "The timing correction failed at \(Self.rateText(rate)): \(String(cString: n60_correct_status_name(status)))."
+        case .needsThreeSeats(let included):
+            return "Timing-only correction needs at least three measured seats (\(included) measured). Measure more seats "
+                + "or choose Level and timing."
+        case .needsRoomLanes:
+            return "Timing-only correction needs an enabled speaker profile on this output. Choose Level and timing instead."
         }
     }
 

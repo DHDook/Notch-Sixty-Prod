@@ -194,6 +194,10 @@ struct SystemChecklistInputs: Equatable {
     var bassEnabled = false
     var bassSummary = ""
     var calibration: RoomCorrectionCalibrationSummary?
+    /// E38 S5: the installed lanes are a timing-only design (named so on the Correction row), and whether the Bass
+    /// step's lanes composed with them still change level.
+    var correctionTimingOnly = false
+    var correctionShapesBass = false
     var record: SystemCalibrationRecord?
     var current: SystemCalibrationStamp?
 }
@@ -210,6 +214,13 @@ enum SystemChecklistModel {
         guard !reasons.isEmpty else { return nil }
         let text = reasons.map(\.reason).joined(separator: ", ")
         return "Out of date: " + text + "."
+    }
+
+    /// The Correction row's line. E38 S5: a timing-only correction is named as such (it keeps the EQ's tone).
+    static func correctionSummary(_ c: RoomCorrectionCalibrationSummary, _ i: SystemChecklistInputs) -> String {
+        guard i.correctionTimingOnly else { return "\"\(c.targetName)\" from \(c.positionCount) position(s)." }
+        let bass = i.correctionShapesBass ? " The Bass step still shapes the bass." : ""
+        return "\(SystemSetupTimingOnly.activeName) from \(c.positionCount) position(s); your EQ keeps the tone.\(bass)"
     }
 
     static func rows(_ i: SystemChecklistInputs) -> [SystemChecklistRow] {
@@ -235,7 +246,7 @@ enum SystemChecklistModel {
             i.bassEnabled, summary: i.bassSummary, empty: "Bass management is off.", date: i.record?.stampDate)))
         list.append(.make(.correction, measured(
             i.calibration != nil,
-            summary: i.calibration.map { "\"\($0.targetName)\" from \($0.positionCount) position(s)." } ?? "",
+            summary: i.calibration.map { correctionSummary($0, i) } ?? "",
             empty: "No room correction.", date: i.calibration?.designDate)))
 
         let verification: SystemChecklistRow.Fields

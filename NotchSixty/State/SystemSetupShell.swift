@@ -87,7 +87,8 @@ struct SystemSetupSummary: Equatable, Sendable {
     static func make(
         profileName: String, outputName: String?, sampleRate: Double?, arrangementText: String?,
         alignmentApplied: Bool, bassApplied: Bool, correctionApplied: Bool, designKind: SystemSetupDesignKind,
-        seatCount: Int, notVerified: Bool, verificationHeadline: String?
+        seatCount: Int, notVerified: Bool, verificationHeadline: String?,
+        correctionKind: RoomCorrectionCorrectionKind = .levelAndTiming
     ) -> SystemSetupSummary {
         var lines: [String] = []
         if let outputName {
@@ -98,7 +99,10 @@ struct SystemSetupSummary: Equatable, Sendable {
         if seatCount > 0 { lines.append("Measured \(seatCount) \(seatCount == 1 ? "seat" : "seats")") }
         if alignmentApplied { lines.append("Speakers aligned in level, timing and polarity") }
         if bassApplied { lines.append("Bass blended") }
-        if correctionApplied {
+        if correctionApplied, correctionKind == .timingOnly {
+            // E38 S5 (note 6): the EQ keeps the tone; only the arrival times were corrected.
+            lines.append("Room correction on: timing only, your EQ keeps the tone")
+        } else if correctionApplied {
             lines.append(designKind == .mixedPhase ? "Room correction on (sharper, with a small delay)" : "Room correction on")
         }
         return SystemSetupSummary(

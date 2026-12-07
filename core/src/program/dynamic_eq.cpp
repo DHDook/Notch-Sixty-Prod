@@ -145,8 +145,10 @@ static bool design_filter(
     return true;
 }
 
-N60DynamicEQSnapshot N60DynamicEQSnapshotMakeBypassed(double sampleRate) {
-    N60DynamicEQSnapshot snapshot = {};
+void N60DynamicEQSnapshotInitBypassed(N60DynamicEQSnapshot *out, double sampleRate) {
+    if (out == NULL) return;
+    memset(out, 0, sizeof(N60DynamicEQSnapshot));
+    N60DynamicEQSnapshot &snapshot = *out;
     snapshot.enabled = false;
     snapshot.domain = N60DynamicEQDomainLinkedStereo;
     snapshot.sampleRate = sampleRate;
@@ -161,6 +163,11 @@ N60DynamicEQSnapshot N60DynamicEQSnapshotMakeBypassed(double sampleRate) {
         snapshot.secondaryBands[index].basisPrimary = identity_coefficients();
         snapshot.secondaryBands[index].basisSecondary = identity_coefficients();
     }
+}
+
+N60DynamicEQSnapshot N60DynamicEQSnapshotMakeBypassed(double sampleRate) {
+    N60DynamicEQSnapshot snapshot;
+    N60DynamicEQSnapshotInitBypassed(&snapshot, sampleRate);
     return snapshot;
 }
 

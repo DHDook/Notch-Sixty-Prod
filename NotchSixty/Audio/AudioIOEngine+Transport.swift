@@ -578,7 +578,7 @@ extension AudioIOEngine {
             headphoneSnapshot, profile: headphoneSnapshot == nil ? nil : headphoneDeviceProfileConfiguration)
         programs.resetForNewSession()
         eqFIRCache.removeAll()
-        var graph = try stereoTransportStartGraph(sampleRate: session.outputFormat.sampleRate)
+        let graph = try stereoTransportStartGraphStorage(sampleRate: session.outputFormat.sampleRate)
 
         if FIRUpdatePolicy.shouldPrepareEQFIR(
             stereoEQ: renderStereoEQConfiguration,
@@ -587,7 +587,7 @@ extension AudioIOEngine {
             let preparedProgram = try prepareEQFIRProgram(renderStereoEQConfiguration, for: session)
             programs.setActiveEQFIRProgram(preparedProgram)
             programs.setLinearPhaseDesignInfo(preparedProgram.designInfo)
-            try attachEQFIRProgram(preparedProgram, to: &graph)
+            try attachEQFIRProgram(preparedProgram, to: &graph.value)
         } else {
             programs.setLinearPhaseDesignInfo(nil)
         }
@@ -605,7 +605,7 @@ extension AudioIOEngine {
             ) {
                 let preparedProgram = try prepareRoomCorrectionProgram(filter, for: session)
                 programs.setActiveRoomCorrectionProgram(preparedProgram)
-                try attachRoomCorrectionProgram(preparedProgram, to: &graph)
+                try attachRoomCorrectionProgram(preparedProgram, to: &graph.value)
             }
         }
 
@@ -620,11 +620,11 @@ extension AudioIOEngine {
             ) {
                 let preparedProgram = try prepareSpeakerIRProgram(filter, for: session)
                 programs.setActiveSpeakerIRProgram(preparedProgram)
-                try attachSpeakerIRProgram(preparedProgram, to: &graph)
+                try attachSpeakerIRProgram(preparedProgram, to: &graph.value)
             }
         }
 
-        try applyAudioUnitRackLatency(to: &graph)
+        try applyAudioUnitRackLatency(to: &graph.value)
         try session.publishDSPGraph(graph)
         transport.setSession(session)
         speakerDrive.resetAnchorFanout()
@@ -635,8 +635,9 @@ extension AudioIOEngine {
     /// recovery, wake). It must carry the current software master gain and
     /// mute; the realtime kernel otherwise starts at unity until the next
     /// volume change republishes the graph.
-    func stereoTransportStartGraph(sampleRate: Double) throws -> N60DSPGraphSnapshot {
-        try renderStereoEQConfiguration.makeGraphSnapshot(
+    /// On the heap (E23 G114), so it is safe on a 512 KB worker stack.
+    func stereoTransportStartGraphStorage(sampleRate: Double) throws -> DSPGraphSnapshotStorage {
+        try renderStereoEQConfiguration.makeGraphSnapshotStorage(
             sampleRate: sampleRate,
             gainConfiguration: gainConfiguration,
             bassManagementConfiguration: renderBassManagementConfiguration(),
@@ -644,6 +645,11 @@ extension AudioIOEngine {
             playbackConfiguration: playbackControlConfiguration,
             masterGainLinear: currentMasterSoftwareGain
         )
+    }
+
+    /// Tests: `stereoTransportStartGraphStorage` as a value (about 137 KB; main thread only).
+    func stereoTransportStartGraph(sampleRate: Double) throws -> N60DSPGraphSnapshot {
+        try stereoTransportStartGraphStorage(sampleRate: sampleRate).value
     }
 
     func tearDownTransport(fadeOut: Bool, cause: TransportTeardownCause = .other) {

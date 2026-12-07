@@ -92,7 +92,9 @@ enum LiveNChannelRenderGraphCompiler {
         // E8 A3: 5 to 8 subs are graph-only. The fixed-map bass-management snapshot holds at most 4, so it is not built.
         if Int(routePlan.subwooferCount) > SubwooferLimit.fixedMapSlots { bassManagementConfiguration.enabled = false }
         let layout = routePlan.programLayout.realtimeLayout
-        var lanes = N60ProgramLaneGraphSnapshotMakeUnity(sampleRate, layout)
+        // E23 G114: the graph (about 73 KB) and its lane and bass snapshots are built in one heap block, in place.
+        let box = HeapCStruct<N60LiveNChannelRenderGraph>()
+        N60ProgramLaneGraphSnapshotInitUnity(&box.value.laneGraph, sampleRate, layout)
 
         let optimizerFIRHeadroomDB =
             routePlan.speakerOptimizerFIR?.requiredHeadroomDB ?? 0
@@ -124,14 +126,14 @@ enum LiveNChannelRenderGraphCompiler {
             let calibratedGain = combinedGain * DSPGainConfiguration.linearGain(
                 forDB: (calibration?.trimDB ?? 0) + lfeInBandGainDB
             )
-            guard N60ProgramLaneGraphSetGain(&lanes, channel, calibratedGain),
+            guard N60ProgramLaneGraphSetGain(&box.value.laneGraph, channel, calibratedGain),
                   N60ProgramLaneGraphSetPolarityInverted(
-                    &lanes,
+                    &box.value.laneGraph,
                     channel,
                     calibration?.polarityInverted ?? false
                   ),
                   N60ProgramLaneGraphSetDelayMs(
-                    &lanes,
+                    &box.value.laneGraph,
                     channel,
                     calibration?.delayMilliseconds ?? 0
                   ) else {
@@ -140,7 +142,7 @@ enum LiveNChannelRenderGraphCompiler {
             if let calibration {
                 for (bandIndex, band) in calibration.eqBands.enumerated() {
                     guard N60ProgramLaneGraphSetEQBand(
-                        &lanes,
+                        &box.value.laneGraph,
                         channel,
                         UInt32(bandIndex),
                         N60BiquadFilterTypePeaking,
@@ -162,7 +164,7 @@ enum LiveNChannelRenderGraphCompiler {
                 for (offset, band) in optimizerBands.enumerated() {
                     try band.validate(sampleRate: sampleRate)
                     guard N60ProgramLaneGraphSetEQBand(
-                        &lanes,
+                        &box.value.laneGraph,
                         channel,
                         UInt32(calibrationBandCount + offset),
                         N60BiquadFilterTypePeaking,
@@ -176,25 +178,25 @@ enum LiveNChannelRenderGraphCompiler {
                 }
             }
         }
-        guard N60ProgramLaneGraphFinalize(&lanes) else {
+        guard N60ProgramLaneGraphFinalize(&box.value.laneGraph) else {
             throw LiveNChannelTransportError.renderGraphInvalid
         }
 
         let outputMap = try routePlan.makeRealtimeOutputMap()
-        var bass = N60MultichannelBassManagementSnapshot()
         if bassManagementConfiguration.enabled {
-            bass = N60MultichannelBassManagementSnapshotMake(
+            N60MultichannelBassManagementSnapshotInit(
+                &box.value.bassManagement,
                 sampleRate,
                 layout,
                 routePlan.subwooferCount
             )
             let routeGain = 1.0 / Float(max(routePlan.subwooferCount, 1))
             guard N60MultichannelBassManagementSetLFEGain(
-                    &bass,
+                    &box.value.bassManagement,
                     DSPGainConfiguration.linearGain(forDB: Self.lfeInBandGainDB)
                   ),
                   N60MultichannelBassManagementSetLFELowPass(
-                    &bass,
+                    &box.value.bassManagement,
                     Self.lfeLowPassHz,
                     bassManagementConfiguration.topology.cType,
                     true
@@ -206,7 +208,7 @@ enum LiveNChannelRenderGraphCompiler {
                     continue
                 }
                 guard N60MultichannelBassManagementSetSourceCrossover(
-                    &bass,
+                    &box.value.bassManagement,
                     channel,
                     bassManagementConfiguration.frequencyHz,
                     bassManagementConfiguration.topology.cType,
@@ -216,7 +218,7 @@ enum LiveNChannelRenderGraphCompiler {
                 }
                 for sub in 0..<routePlan.subwooferCount {
                     guard N60MultichannelBassManagementSetRedirectedBassRoute(
-                        &bass,
+                        &box.value.bassManagement,
                         channel,
                         sub,
                         routeGain
@@ -231,19 +233,19 @@ enum LiveNChannelRenderGraphCompiler {
                     + (calibration?.gainDB ?? 0)
                 let calibratedPolarity = bassManagementConfiguration.subPolarityInverted
                     != (calibration?.polarityInverted ?? false)
-                guard N60MultichannelBassManagementSetLFERoute(&bass, sub, routeGain),
+                guard N60MultichannelBassManagementSetLFERoute(&box.value.bassManagement, sub, routeGain),
                       N60SubwooferOutputSetGain(
-                        &bass,
+                        &box.value.bassManagement,
                         sub,
                         DSPGainConfiguration.linearGain(forDB: calibratedGainDB)
                       ),
                       N60SubwooferOutputSetPolarityInverted(
-                        &bass,
+                        &box.value.bassManagement,
                         sub,
                         calibratedPolarity
                       ),
                       N60SubwooferOutputSetDelayMs(
-                        &bass,
+                        &box.value.bassManagement,
                         sub,
                         calibration?.delayMilliseconds ?? 0
                       ) else {
@@ -252,7 +254,7 @@ enum LiveNChannelRenderGraphCompiler {
                 if let calibration {
                     for (bandIndex, band) in calibration.eqBands.enumerated() {
                         guard N60SubwooferOutputSetUserEQBand(
-                            &bass,
+                            &box.value.bassManagement,
                             sub,
                             UInt32(bandIndex),
                             N60BiquadFilterTypePeaking,
@@ -266,24 +268,19 @@ enum LiveNChannelRenderGraphCompiler {
                     }
                 }
             }
-            guard N60MultichannelBassManagementSnapshotIsValid(&bass) else {
+            guard N60MultichannelBassManagementSnapshotIsValid(&box.value.bassManagement) else {
                 throw LiveNChannelTransportError.renderGraphInvalid
             }
         }
 
-        var graph = N60LiveNChannelRenderGraph()
-        guard N60LiveNChannelRenderGraphMake(
-            sampleRate,
-            layout,
-            lanes,
-            bassManagementConfiguration.enabled,
-            bass,
-            outputMap,
-            &graph
-        ) else {
+        let finished = withUnsafePointer(to: outputMap) { map in
+            N60LiveNChannelRenderGraphFinishInPlace(
+                box.pointer, sampleRate, layout, bassManagementConfiguration.enabled, map)
+        }
+        guard finished else {
             throw LiveNChannelTransportError.renderGraphInvalid
         }
-        return graph
+        return box.value
     }
 }
 

@@ -97,6 +97,9 @@ struct RoomCorrectionABXMatch: Equatable, Sendable {
 struct RoomCorrectionABXLog: Codable, Equatable, Sendable {
     static let minimumPhaseName = "Minimum phase"
     static let mixedPhaseName = "Mixed phase"
+    /// E38 S5 (note 6): the timing-only pair, timing only against correction off. These logs never count for gate G3.
+    static let correctionOffName = "Correction off"
+    static let timingOnlyName = "Timing only"
 
     var schemaVersion = 2
     var date: Date

@@ -26,7 +26,8 @@ bool N60CalibrationSourceDescriptorIsValid(
 /// Control-plane campaign model. Native LFE is not a physical acoustic source;
 /// all non-LFE semantic speaker roles are measured individually, followed by
 /// each physical subwoofer destination.
-N60MultichannelCalibrationMatrix N60MultichannelCalibrationMatrixMake(
+bool N60MultichannelCalibrationMatrixInit(
+    N60MultichannelCalibrationMatrix * N60_NONNULL matrixOut,
     double sampleRate,
     N60ProgramChannelLayout programLayout,
     uint32_t subwooferCount,
@@ -34,7 +35,9 @@ N60MultichannelCalibrationMatrix N60MultichannelCalibrationMatrixMake(
     const float * N60_NULLABLE frequenciesHz,
     uint32_t frequencyCount
 ) {
-    N60MultichannelCalibrationMatrix matrix = {};
+    if (matrixOut == NULL) return false;
+    N60MultichannelCalibrationMatrix &matrix = *matrixOut;
+    memset(matrixOut, 0, sizeof(N60MultichannelCalibrationMatrix));
     if (!isfinite(sampleRate)
         || sampleRate <= 0.0
         || !N60ProgramChannelLayoutIsValid(&programLayout)
@@ -44,7 +47,7 @@ N60MultichannelCalibrationMatrix N60MultichannelCalibrationMatrixMake(
         || frequencyCount == 0u
         || frequencyCount > N60_CALIBRATION_MAX_FREQUENCY_BINS
         || frequenciesHz == NULL) {
-        return matrix;
+        return false;
     }
 
     float previousFrequency = 0.0f;
@@ -53,7 +56,7 @@ N60MultichannelCalibrationMatrix N60MultichannelCalibrationMatrixMake(
         if (!isfinite(value)
             || value <= previousFrequency
             || value >= (float)(sampleRate * 0.5)) {
-            return N60MultichannelCalibrationMatrix{};
+            { memset(matrixOut, 0, sizeof(N60MultichannelCalibrationMatrix)); return false; }
         }
         matrix.frequenciesHz[frequency] = value;
         previousFrequency = value;
@@ -71,7 +74,7 @@ N60MultichannelCalibrationMatrix N60MultichannelCalibrationMatrixMake(
     for (uint32_t channel = 0; channel < programLayout.channelCount; ++channel) {
         const N60ProgramChannelRole role = programLayout.channels[channel];
         if (role == N60ProgramChannelRoleLowFrequencyEffects) continue;
-        if (sourceCount >= N60_CALIBRATION_MAX_SOURCES) return N60MultichannelCalibrationMatrix{};
+        if (sourceCount >= N60_CALIBRATION_MAX_SOURCES) { memset(matrixOut, 0, sizeof(N60MultichannelCalibrationMatrix)); return false; }
         matrix.sources[sourceCount++] = (N60CalibrationSourceDescriptor){
             .kind = N60CalibrationSourceKindProgramSpeaker,
             .role = role,
@@ -79,7 +82,7 @@ N60MultichannelCalibrationMatrix N60MultichannelCalibrationMatrixMake(
         };
     }
     for (uint32_t sub = 0; sub < subwooferCount; ++sub) {
-        if (sourceCount >= N60_CALIBRATION_MAX_SOURCES) return N60MultichannelCalibrationMatrix{};
+        if (sourceCount >= N60_CALIBRATION_MAX_SOURCES) { memset(matrixOut, 0, sizeof(N60MultichannelCalibrationMatrix)); return false; }
         matrix.sources[sourceCount++] = (N60CalibrationSourceDescriptor){
             .kind = N60CalibrationSourceKindSubwoofer,
             .role = N60ProgramChannelRoleUnused,
@@ -87,6 +90,20 @@ N60MultichannelCalibrationMatrix N60MultichannelCalibrationMatrixMake(
         };
     }
     matrix.sourceCount = sourceCount;
+    return true;
+}
+
+N60MultichannelCalibrationMatrix N60MultichannelCalibrationMatrixMake(
+    double sampleRate,
+    N60ProgramChannelLayout programLayout,
+    uint32_t subwooferCount,
+    uint32_t seatCount,
+    const float * N60_NULLABLE frequenciesHz,
+    uint32_t frequencyCount
+) {
+    N60MultichannelCalibrationMatrix matrix;
+    (void)N60MultichannelCalibrationMatrixInit(
+        &matrix, sampleRate, programLayout, subwooferCount, seatCount, frequenciesHz, frequencyCount);
     return matrix;
 }
 

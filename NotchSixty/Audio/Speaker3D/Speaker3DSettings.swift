@@ -198,6 +198,40 @@ final class Speaker3DRuntime {
 
     func commit(_ settings: Speaker3DSettings, after _: PublishReceipt) { self.settings = settings }
 
+    private func remember(_ key: Key, _ design: CrosstalkCancellerDesign) {
+        designCount += 1
+        cache.removeAll { $0.key == key }
+        cache.insert((key, design), at: 0)
+        if cache.count > Self.cacheLimit { cache.removeLast() }
+    }
+
+    /// E35 S3 part 7 (G13): reads and designs a saved measurement off the main actor (a 384 kHz file is about 300 KB of
+    /// JSON and the design is heavy) and puts the result in the cache, so the graph build that follows hits it. A file
+    /// that cannot be used is remembered as a refusal, as `stage` does. Control plane only; never called from a callback.
+    @MainActor
+    func prepareMeasured(_ reference: Speaker3DMeasurementReference) async {
+        let key = Key.measured(reference.id)
+        if cache.contains(where: { $0.key == key }) { return }
+        let store = measurementStore
+        let outcome = await Task.detached(priority: .userInitiated) { () -> Result<CrosstalkCancellerDesign, Error> in
+            Result { try store.load(reference).design() }
+        }.value
+        switch outcome {
+        case .success(let design):
+            measuredRefusal = nil
+            remember(key, design)
+        case .failure(let error):
+            let reason = (error as? CrosstalkCancellerDesign.Refusal)?.reason ?? error.localizedDescription
+            measuredRefusal = (key, reason)
+        }
+    }
+
+    /// Forgets a deleted measurement's design and refusal.
+    func forgetMeasured(_ id: UUID) {
+        cache.removeAll { $0.key == .measured(id) }
+        if measuredRefusal?.key == .measured(id) { measuredRefusal = nil }
+    }
+
     /// The CROSSTALK list for `settings` at `sampleRate` in `placement`, and the status that goes with it. nil list: the
     /// canceller is off or refused (the status says why). The design runs at strength 1 and the stage's live strength
     /// (parameter 2) is set from the settings, so a strength edit is a posted parameter.
@@ -249,9 +283,7 @@ final class Speaker3DRuntime {
                 if measured != nil { measuredRefusal = (key, reason) }
                 return (nil, .refused(reason))
             }
-            designCount += 1
-            cache.insert((key, design), at: 0)
-            if cache.count > Self.cacheLimit { cache.removeLast() }
+            remember(key, design)
         }
         var parameters = design.parameters
         parameters[2] = Float(settings.strength)

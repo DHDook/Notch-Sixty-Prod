@@ -1,8 +1,9 @@
 import Combine
 import SwiftUI
 
-// E24 S9: the blind A/B/X sheet opened from the setup flow's Save step. A is minimum phase and B is mixed phase;
-// nothing here says which one X is until the run and the preference answer are complete.
+// E24 S9: the blind A/B/X sheet opened from the setup flow's Save step. A is minimum phase and B is mixed phase
+// (E38 S5: with a timing-only correction, A is correction off and B is timing only); nothing here says which one X is
+// until the run and the preference answer are complete.
 
 struct RoomCorrectionABXCard: View {
     @ObservedObject var model: SystemSetupFlowModel
@@ -11,7 +12,7 @@ struct RoomCorrectionABXCard: View {
         GroupBox {
             VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
                 Label("Compare by ear (blind ABX)", systemImage: "ear").font(DesignType.sectionTitle.font)
-                Text("Listen to your own music through the minimum-phase and mixed-phase designs, level and delay matched, and see whether you can tell them apart.")
+                Text(RoomCorrectionABXText.cardDetail(timingOnly: model.appliedCorrectionIsTimingOnly))
                     .font(DesignType.label.font).foregroundStyle(.secondary)
                 HStack {
                     Button("Compare by ear") { Task { await model.openABX() } }
@@ -112,25 +113,28 @@ struct RoomCorrectionABXSheet: View {
                     .font(DesignType.sectionTitle.font)
                 Text("A was \(names.a). B was \(names.b).")
                 Text(result.preferredDesignName.map { "You preferred \($0)." } ?? "You stated no preference.")
-                Text(controller.g3Passed
-                     ? "Gate G3: met (3 or more seats at p < 0.05 preferring mixed phase)."
-                     : "Gate G3: \(controller.seatsWithPassingLog) of 3 seats so far.")
-                    .font(DesignType.caption.font).foregroundStyle(.secondary)
+                if !model.abxIsTimingOnly {
+                    Text(controller.g3Passed
+                         ? "Gate G3: met (3 or more seats at p < 0.05 preferring mixed phase)."
+                         : "Gate G3: \(controller.seatsWithPassingLog) of 3 seats so far.")
+                        .font(DesignType.caption.font).foregroundStyle(.secondary)
+                }
                 Text("Log saved to \(result.logURL.lastPathComponent) in the ABX folder.")
                     .font(DesignType.caption.font).foregroundStyle(.secondary)
                 Divider()
                 Text("Which design should be saved?").font(DesignType.label.font)
                 let preferA = result.preferredDesignName == names.a
                 let preferB = result.preferredDesignName == names.b
+                let titles = RoomCorrectionABXText.keepTitles(timingOnly: model.abxIsTimingOnly)
                 HStack {
-                    keepButton("Keep A (minimum phase)", kind: .minimumPhase, prominent: preferA)
-                    keepButton("Keep B (mixed phase)", kind: .mixedPhase, prominent: preferB)
+                    keepButton(titles.a, kind: .minimumPhase, prominent: preferA)
+                    keepButton(titles.b, kind: .mixedPhase, prominent: preferB)
                         .disabled(model.keepMixedPhaseUnavailableReason != nil)
                 }
                 if let reason = model.keepMixedPhaseUnavailableReason {
                     Text(reason).font(DesignType.caption.font).foregroundStyle(.secondary)
                 }
-                Text("Keeping the design that is not applied needs a new verification before you can save.")
+                Text(RoomCorrectionABXText.keepNote(timingOnly: model.abxIsTimingOnly))
                     .font(DesignType.caption.font).foregroundStyle(.secondary)
             }
         }
@@ -142,5 +146,24 @@ struct RoomCorrectionABXSheet: View {
         } else {
             Button(title) { model.keepABXCandidate(kind) }
         }
+    }
+}
+
+/// E38 S5: the sheet's words for the two pairs it compares.
+enum RoomCorrectionABXText {
+    static func cardDetail(timingOnly: Bool) -> String {
+        timingOnly
+            ? "Listen to your own music with the timing correction on and off, level and delay matched, and see whether you can tell them apart."
+            : "Listen to your own music through the minimum-phase and mixed-phase designs, level and delay matched, and see whether you can tell them apart."
+    }
+
+    static func keepTitles(timingOnly: Bool) -> (a: String, b: String) {
+        timingOnly ? ("Keep A (correction off)", "Keep B (timing only)") : ("Keep A (minimum phase)", "Keep B (mixed phase)")
+    }
+
+    static func keepNote(timingOnly: Bool) -> String {
+        timingOnly
+            ? "Keeping correction off reverts the timing correction; the Bass step stays in force."
+            : "Keeping the design that is not applied needs a new verification before you can save."
     }
 }

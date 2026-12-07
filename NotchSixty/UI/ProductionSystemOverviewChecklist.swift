@@ -28,6 +28,9 @@ extension SystemChecklistInputs {
         i.bassEnabled = bass.enabled
         i.bassSummary = String(format: "Crossover at %.0f Hz, %@.", bass.frequencyHz, bass.topology.displayName)
         i.calibration = state?.roomCorrectionCalibration
+        let timing = SystemSetupTimingOnly.describe(state?.roomCorrection.lanes)
+        i.correctionTimingOnly = timing.timingOnly
+        i.correctionShapesBass = timing.shapesBass
         i.record = state?.calibrationRecord
         i.current = profiles.currentCalibrationStamp()
         return i

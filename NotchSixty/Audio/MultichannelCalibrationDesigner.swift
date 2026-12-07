@@ -113,8 +113,11 @@ struct MultichannelCalibrationDesigner: Sendable {
             maximumHz: min(Self.nominalMaximumFrequencyHz, sampleRate * 0.48),
             count: Self.frequencyBinCount
         )
-        var matrix = frequencies.withUnsafeBufferPointer { buffer in
-            N60MultichannelCalibrationMatrixMake(
+        // E23 G114: the matrix (about 334 KB) lives on the heap, never on this thread's stack.
+        let matrix = HeapCStruct<N60MultichannelCalibrationMatrix>()
+        _ = frequencies.withUnsafeBufferPointer { buffer in
+            N60MultichannelCalibrationMatrixInit(
+                matrix.pointer,
                 sampleRate,
                 profile.programLayout.realtimeLayout,
                 UInt32(profile.subwooferAssignments.count),
@@ -123,13 +126,13 @@ struct MultichannelCalibrationDesigner: Sendable {
                 UInt32(buffer.count)
             )
         }
-        guard matrix.sourceCount > 0 else {
+        guard matrix.value.sourceCount > 0 else {
             throw OutputDeviceCalibrationError.designFailed("calibration matrix could not be created")
         }
 
         for (seatIndex, seat) in includedSeats.enumerated() {
             guard N60MultichannelCalibrationSetSeat(
-                &matrix,
+                &matrix.value,
                 UInt32(seatIndex),
                 true,
                 Float(seat.weight)
@@ -147,7 +150,7 @@ struct MultichannelCalibrationDesigner: Sendable {
                     expectedSampleRate: sampleRate
                 )
                 let sourceIndex = N60MultichannelCalibrationSourceIndexForRole(
-                    &matrix,
+                    &matrix.value,
                     role.realtimeCType
                 )
                 guard sourceIndex >= 0 else {
@@ -158,7 +161,7 @@ struct MultichannelCalibrationDesigner: Sendable {
                     frequencies: frequencies,
                     sourceIndex: UInt32(sourceIndex),
                     seatIndex: UInt32(seatIndex),
-                    into: &matrix
+                    into: &matrix.value
                 )
             }
             for sub in profile.subwooferAssignments.sorted(by: { $0.index < $1.index }) {
@@ -168,7 +171,7 @@ struct MultichannelCalibrationDesigner: Sendable {
                     measurements: measurements,
                     expectedSampleRate: sampleRate
                 )
-                let sourceIndex = N60MultichannelCalibrationSourceIndexForSubwoofer(&matrix, sub.index)
+                let sourceIndex = N60MultichannelCalibrationSourceIndexForSubwoofer(&matrix.value, sub.index)
                 guard sourceIndex >= 0 else {
                     throw OutputDeviceCalibrationError.designFailed("missing matrix source for Sub \(sub.index + 1)")
                 }
@@ -177,20 +180,20 @@ struct MultichannelCalibrationDesigner: Sendable {
                     frequencies: frequencies,
                     sourceIndex: UInt32(sourceIndex),
                     seatIndex: UInt32(seatIndex),
-                    into: &matrix
+                    into: &matrix.value
                 )
             }
         }
 
         guard N60MultichannelCalibrationMatrixIsValid(
-            &matrix,
+            &matrix.value,
             UInt32(profile.subwooferAssignments.count)
         ) else {
             throw OutputDeviceCalibrationError.designFailed("measurement matrix is incomplete")
         }
 
         var alignment = N60SpeakerAlignmentPlan()
-        guard makeAlignmentPlan(&matrix, &alignment) else {
+        guard makeAlignmentPlan(&matrix.value, &alignment) else {
             throw OutputDeviceCalibrationError.designFailed("speaker time/level alignment failed")
         }
 
@@ -205,23 +208,20 @@ struct MultichannelCalibrationDesigner: Sendable {
             UInt32(N60_SPEAKER_CORRECTION_MAX_BANDS)
         )
 
-        var speakerPlan = N60SpeakerCorrectionPlan()
+        // E23 G114: the plan is a large C struct; keep it on the heap.
+        let speakerPlan = HeapCStruct<N60SpeakerCorrectionPlan>()
         let speakerDesigned: Bool
         if useCoreMaths {
-            if let corePlan = SpeakerMathsCore.designCorrectionPlan(
-                matrix: &matrix, alignment: alignment, targetDB: targetMagnitude, settings: correctionSettings) {
-                speakerPlan = corePlan
-                speakerDesigned = true
-            } else {
-                speakerDesigned = false
-            }
+            speakerDesigned = SpeakerMathsCore.designCorrectionPlan(
+                matrix: &matrix.value, alignment: alignment, targetDB: targetMagnitude, settings: correctionSettings,
+                into: &speakerPlan.value)
         } else {
             speakerDesigned = targetMagnitude.withUnsafeBufferPointer { targetBuffer in
             N60SpeakerCorrectionDesignPlan(
-                &matrix,
+                &matrix.value,
                 targetBuffer.baseAddress!,
                 correctionSettings,
-                &speakerPlan
+                &speakerPlan.value
             )
             }
         }
@@ -240,8 +240,11 @@ struct MultichannelCalibrationDesigner: Sendable {
                 ),
                 count: Self.frequencyBinCount
             )
-            var subMatrix = subFrequencies.withUnsafeBufferPointer { buffer in
-                N60MultichannelCalibrationMatrixMake(
+            // E23 G114: the matrix (about 334 KB) lives on the heap, never on this thread's stack.
+            let subMatrix = HeapCStruct<N60MultichannelCalibrationMatrix>()
+            _ = subFrequencies.withUnsafeBufferPointer { buffer in
+                N60MultichannelCalibrationMatrixInit(
+                    subMatrix.pointer,
                     sampleRate,
                     profile.programLayout.realtimeLayout,
                     UInt32(profile.subwooferAssignments.count),
@@ -250,12 +253,12 @@ struct MultichannelCalibrationDesigner: Sendable {
                     UInt32(buffer.count)
                 )
             }
-            guard subMatrix.sourceCount > 0 else {
+            guard subMatrix.value.sourceCount > 0 else {
                 throw OutputDeviceCalibrationError.designFailed("low-frequency calibration matrix could not be created")
             }
             for (seatIndex, seat) in includedSeats.enumerated() {
                 guard N60MultichannelCalibrationSetSeat(
-                    &subMatrix,
+                    &subMatrix.value,
                     UInt32(seatIndex),
                     true,
                     Float(seat.weight)
@@ -270,7 +273,7 @@ struct MultichannelCalibrationDesigner: Sendable {
                         expectedSampleRate: sampleRate
                     )
                     let sourceIndex = N60MultichannelCalibrationSourceIndexForRole(
-                        &subMatrix,
+                        &subMatrix.value,
                         role.realtimeCType
                     )
                     guard sourceIndex >= 0 else {
@@ -281,7 +284,7 @@ struct MultichannelCalibrationDesigner: Sendable {
                         frequencies: subFrequencies,
                         sourceIndex: UInt32(sourceIndex),
                         seatIndex: UInt32(seatIndex),
-                        into: &subMatrix
+                        into: &subMatrix.value
                     )
                 }
                 for sub in profile.subwooferAssignments.sorted(by: { $0.index < $1.index }) {
@@ -292,7 +295,7 @@ struct MultichannelCalibrationDesigner: Sendable {
                         expectedSampleRate: sampleRate
                     )
                     let sourceIndex = N60MultichannelCalibrationSourceIndexForSubwoofer(
-                        &subMatrix,
+                        &subMatrix.value,
                         sub.index
                     )
                     guard sourceIndex >= 0 else {
@@ -303,12 +306,12 @@ struct MultichannelCalibrationDesigner: Sendable {
                         frequencies: subFrequencies,
                         sourceIndex: UInt32(sourceIndex),
                         seatIndex: UInt32(seatIndex),
-                        into: &subMatrix
+                        into: &subMatrix.value
                     )
                 }
             }
             guard N60MultichannelCalibrationMatrixIsValid(
-                &subMatrix,
+                &subMatrix.value,
                 UInt32(profile.subwooferAssignments.count)
             ) else {
                 throw OutputDeviceCalibrationError.designFailed("low-frequency measurement matrix is incomplete")
@@ -326,7 +329,7 @@ struct MultichannelCalibrationDesigner: Sendable {
             if useCoreMaths {
                 // E21 S7b: the core optimiser (`n60_correct_multisub_optimise`); the legacy C below stays the flag-off path.
                 if let core = MultichannelCalibrationCore.optimiseSubs(
-                    matrix: &subMatrix, subCount: profile.subwooferAssignments.count,
+                    matrix: &subMatrix.value, subCount: profile.subwooferAssignments.count,
                     targetDB: subTargetMagnitude, settings: settings
                 ) {
                     result = core
@@ -337,7 +340,7 @@ struct MultichannelCalibrationDesigner: Sendable {
             } else {
                 optimized = subTargetMagnitude.withUnsafeBufferPointer { targetBuffer in
                     N60MultiSubOptimize(
-                        &subMatrix,
+                        &subMatrix.value,
                         UInt32(profile.subwooferAssignments.count),
                         targetBuffer.baseAddress!,
                         settings,
@@ -353,20 +356,20 @@ struct MultichannelCalibrationDesigner: Sendable {
         }
 
         let timing = try makeTimingOffsets(
-            matrix: &matrix,
+            matrix: &matrix.value,
             alignment: alignment,
             subResult: subResult,
             subwooferCount: profile.subwooferAssignments.count,
             sampleRate: sampleRate
         )
         let speakers = try materializeSpeakerDesigns(
-            plan: &speakerPlan,
+            plan: &speakerPlan.value,
             sampleRate: sampleRate,
             commonDelayMilliseconds: timing.speakerCommonDelayMilliseconds
         )
         let subwoofers = try materializeSubwooferDesigns(
             result: subResult,
-            matrix: &matrix,
+            matrix: &matrix.value,
             frequencies: subOptimizationFrequencies,
             count: profile.subwooferAssignments.count,
             commonDelayMilliseconds: timing.subwooferCommonDelayMilliseconds,

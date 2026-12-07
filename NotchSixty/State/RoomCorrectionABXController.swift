@@ -25,9 +25,10 @@ final class RoomCorrectionABXController: ObservableObject {
         var logURL: URL
     }
 
-    /// Candidate A is minimum phase, B is mixed phase. Names are revealed by `revealedNames` once finished.
-    private let nameA = RoomCorrectionABXLog.minimumPhaseName
-    private let nameB = RoomCorrectionABXLog.mixedPhaseName
+    /// Candidate A is minimum phase, B is mixed phase (E38 S5: or correction off and timing only). Names are revealed by
+    /// `revealedNames` once finished.
+    private let nameA: String
+    private let nameB: String
 
     private let service: BlindComparisonService
     private let match: RoomCorrectionABXMatch
@@ -68,8 +69,11 @@ final class RoomCorrectionABXController: ObservableObject {
         match: RoomCorrectionABXMatch, seatCount: Int, seatNames: [String], logDirectory: URL,
         trialCount: Int = 16, initialAssignment: Bool = Bool.random(),
         nextAssignment: @escaping () -> Bool = { Bool.random() }, now: @escaping () -> Date = { Date() },
-        switchHold: TimeInterval = ComparisonSwitchTiming.fixedSeconds
+        switchHold: TimeInterval = ComparisonSwitchTiming.fixedSeconds,
+        names: (a: String, b: String) = (RoomCorrectionABXLog.minimumPhaseName, RoomCorrectionABXLog.mixedPhaseName)
     ) throws {
+        nameA = names.a
+        nameB = names.b
         let overrideA = match.override(for: a, isA: true)
         let overrideB = match.override(for: b, isA: false)
         self.match = match
@@ -82,8 +86,8 @@ final class RoomCorrectionABXController: ObservableObject {
             remainingDifferenceDB: match.maxLaneResidualDB, isApproximate: false)
         service = try BlindComparisonService(
             engine: player,
-            a: ComparisonSide(name: RoomCorrectionABXLog.minimumPhaseName) { try player.play(overrideA) },
-            b: ComparisonSide(name: RoomCorrectionABXLog.mixedPhaseName) { try player.play(overrideB) },
+            a: ComparisonSide(name: names.a) { try player.play(overrideA) },
+            b: ComparisonSide(name: names.b) { try player.play(overrideB) },
             match: level, trialCount: trialCount, initialAssignment: initialAssignment,
             nextAssignment: nextAssignment, switchHold: switchHold)
         forwarding = service.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }

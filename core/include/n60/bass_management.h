@@ -80,6 +80,14 @@ N60MultichannelBassManagementSnapshot N60MultichannelBassManagementSnapshotMake(
     uint32_t subwooferCount
 );
 
+/// As `N60MultichannelBassManagementSnapshotMake`, written in place (E23 G114). Control plane; no allocation.
+void N60MultichannelBassManagementSnapshotInit(
+    N60MultichannelBassManagementSnapshot * N60_NONNULL snapshotOut,
+    double sampleRate,
+    N60ProgramChannelLayout programLayout,
+    uint32_t subwooferCount
+);
+
 bool N60MultichannelBassManagementSetSourceCrossover(
     N60MultichannelBassManagementSnapshot * N60_NONNULL snapshot,
     uint32_t channelIndex,

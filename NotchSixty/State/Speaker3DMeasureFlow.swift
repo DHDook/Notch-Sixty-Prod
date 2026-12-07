@@ -143,7 +143,7 @@ final class Speaker3DMeasureFlow: ObservableObject {
             passes.append(outcome.pass)
             guard currentSpeaker == nil else { return }
             releaseSession()
-            finish()
+            await finish()
         } catch is CancellationError {
             // `cancel()` already released the session and dropped the passes.
         } catch {
@@ -151,11 +151,16 @@ final class Speaker3DMeasureFlow: ObservableObject {
         }
     }
 
-    private func finish() {
+    /// The design runs off the main actor (G13): at 384 kHz it would stall the sheet.
+    private func finish() async {
         do {
             let measurement = try Speaker3DMeasurementAssembler.combine(left: passes[0], right: passes[1], sampleRate: sampleRate)
-            result = (measurement, try measurement.design())
+            let design = try await Task.detached(priority: .userInitiated) { try measurement.design() }.value
+            try Task.checkCancellation()
+            result = (measurement, design)
             step = .review
+        } catch is CancellationError {
+            // `cancel()` already dropped the passes.
         } catch let refusal as CrosstalkCancellerDesign.Refusal {
             restart(refusal.reason)
         } catch {
@@ -205,6 +210,19 @@ final class Speaker3DMeasureFlow: ObservableObject {
             problem = error.localizedDescription
             return nil
         }
+    }
+}
+
+/// The "Measure at my ears…" button's action as a testable function (G12: the hosted-page harness cannot see a plain
+/// SwiftUI button). nil when no output device with a rate is selected, which also disables the button.
+@MainActor
+enum Speaker3DMeasureLauncher {
+    static func makeFlow(calibration: MultichannelCalibrationController) -> Speaker3DMeasureFlow? {
+        guard let rate = calibration.engine.selectedOutputDevice?.nominalSampleRate, rate > 0 else { return nil }
+        return Speaker3DMeasureFlow(
+            environment: Speaker3DLiveMeasureEnvironment(
+                calibration: calibration, store: calibration.engine.speaker3DRuntime.measurementStore),
+            sampleRate: rate)
     }
 }
 

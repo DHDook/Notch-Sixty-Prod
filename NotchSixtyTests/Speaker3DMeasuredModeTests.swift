@@ -309,7 +309,11 @@ final class Speaker3DMeasuredModeTests: XCTestCase {
     private final class FakeEngine: Speaker3DEngine {
         var speaker3DSettings = Speaker3DSettings()
         var speaker3DStatus: Speaker3DStatus = .off
+        var prepared: [UUID] = []
+        var discarded: [UUID] = []
         func applySpeaker3D(_ settings: Speaker3DSettings) throws { speaker3DSettings = settings }
+        func prepareMeasuredDesign(_ reference: Speaker3DMeasurementReference) async { prepared.append(reference.id) }
+        func discardMeasurement(_ reference: Speaker3DMeasurementReference) throws { discarded.append(reference.id) }
     }
 
     private func stereoArrangement() -> SystemArrangement {
@@ -321,7 +325,7 @@ final class Speaker3DMeasuredModeTests: XCTestCase {
                        ArrangedSpeaker(role: .frontRight, feed: .direct(PhysicalOutputEndpoint(deviceUID: uid, channelIndex: 1)))])
     }
 
-    func testControllerSwitchesSourceOnlyWithAMeasurementAndUsesANewOne() throws {
+    func testControllerSwitchesSourceOnlyWithAMeasurementAndUsesANewOne() async throws {
         let profiles = ProductProfileController(engine: AudioIOEngine(), storageURL: root.appendingPathComponent("profiles.json"))
         try profiles.replaceSelectedSystemArrangement(stereoArrangement())
         let engine = FakeEngine()
@@ -332,7 +336,7 @@ final class Speaker3DMeasuredModeTests: XCTestCase {
         XCTAssertNil(controller.measurementNote)
 
         let reference = try measurement().reference
-        controller.useMeasurement(reference)
+        await controller.useMeasurement(reference)
         XCTAssertEqual(engine.speaker3DSettings.source, .measured)
         XCTAssertEqual(engine.speaker3DSettings.measurement, reference)
         XCTAssertTrue(engine.speaker3DSettings.enabled)
@@ -344,6 +348,68 @@ final class Speaker3DMeasuredModeTests: XCTestCase {
         XCTAssertEqual(engine.speaker3DSettings.measurement, reference, "switching back keeps the measurement")
         controller.setSource(.measured)
         XCTAssertEqual(engine.speaker3DSettings.source, .measured)
+    }
+
+    /// G11: the delete reaches the engine only when no System profile refers to the measurement; the replaced one goes too.
+    func testControllerDeletesAMeasurementOnceNoProfileUsesIt() async throws {
+        let profiles = ProductProfileController(engine: AudioIOEngine(), storageURL: root.appendingPathComponent("profiles.json"))
+        try profiles.replaceSelectedSystemArrangement(stereoArrangement())
+        let engine = FakeEngine()
+        let controller = Speaker3DController(engine: engine, profiles: profiles, roomGeometry: { nil })
+        let first = try measurement().reference
+        let second = try measurement().reference
+        await controller.useMeasurement(first)
+        XCTAssertEqual(engine.prepared, [first.id], "designed off the main actor before the settings publish")
+        await controller.useMeasurement(second)
+        XCTAssertEqual(engine.discarded, [first.id], "the replaced measurement's file goes")
+        controller.deleteMeasurement()
+        XCTAssertNil(engine.speaker3DSettings.measurement)
+        XCTAssertEqual(engine.speaker3DSettings.source, .model)
+        XCTAssertNil(controller.measurementNote)
+        XCTAssertEqual(engine.discarded, [first.id, second.id])
+        controller.deleteMeasurement()
+        XCTAssertEqual(engine.discarded.count, 2, "nothing left to delete")
+    }
+
+    // MARK: Store delete and prepare
+
+    func testStoreDeletesAndPrunesUnreferencedFiles() throws {
+        let store = Speaker3DMeasurementStore(rootURL: root)
+        let a = try store.save(try measurement()), b = try store.save(try measurement()), c = try store.save(try measurement())
+        XCTAssertEqual(Set(store.savedIDs()), [a.id, b.id, c.id])
+        try store.delete(a)
+        XCTAssertThrowsError(try store.load(a))
+        XCTAssertNoThrow(try store.delete(a), "a missing file is not an error")
+        XCTAssertEqual(store.prune(keeping: [b.id]), 1)
+        XCTAssertEqual(store.savedIDs(), [b.id])
+        XCTAssertNoThrow(try store.load(b))
+    }
+
+    /// G13: the design is made before the graph build, so the build reads no file.
+    @MainActor
+    func testPrepareMeasuredFillsTheCacheOffTheMainActorAndRemembersARefusal() async throws {
+        let store = Speaker3DMeasurementStore(rootURL: root)
+        let reference = try store.save(try measurement(rate: 96_000))
+        let runtime = Speaker3DRuntime()
+        runtime.measurementStore = store
+        await runtime.prepareMeasured(reference)
+        XCTAssertEqual(runtime.designCount, 1)
+        await runtime.prepareMeasured(reference)
+        XCTAssertEqual(runtime.designCount, 1, "already cached")
+        try FileManager.default.removeItem(at: root)
+        let settings = Speaker3DSettings(enabled: true, source: .measured, measurement: reference)
+        XCTAssertNotNil(runtime.stage(settings, sampleRate: 96_000, placement: .stereo(headphones: false)).parameters)
+        XCTAssertEqual(runtime.designCount, 1, "the stage hit the prepared design")
+
+        let missing = Speaker3DMeasurementReference(id: UUID(), sampleRate: 96_000, createdAt: Date())
+        await runtime.prepareMeasured(missing)
+        var gone = settings
+        gone.measurement = missing
+        XCTAssertEqual(runtime.stage(gone, sampleRate: 96_000, placement: .stereo(headphones: false)).status,
+                       .refused(Speaker3DMeasurementError.notFound.errorDescription ?? ""))
+        runtime.forgetMeasured(reference.id)
+        XCTAssertNil(runtime.stage(settings, sampleRate: 96_000, placement: .stereo(headphones: false)).parameters,
+                     "a forgotten design is read again, and the file is gone")
     }
 
     // MARK: Flow
@@ -467,6 +533,15 @@ final class Speaker3DMeasuredModeTests: XCTestCase {
     }
 
     // MARK: Card
+
+    /// G12: the "Measure at my ears…" action, called directly (the hosted-page harness cannot see the button).
+    func testMeasureLauncherBuildsAFlowAtTheOutputRate() throws {
+        let rig = try OfflineSetupRig(rate: 96_000)
+        defer { rig.tearDown() }
+        let flow = try XCTUnwrap(Speaker3DMeasureLauncher.makeFlow(calibration: rig.calibration))
+        XCTAssertEqual(flow.sampleRate, 96_000)
+        XCTAssertEqual(flow.step, .microphones)
+    }
 
     func testCardWithMeasureButtonFitsAtBothReferenceSizes() throws {
         flags.setEnabled(true, for: .speaker3D)

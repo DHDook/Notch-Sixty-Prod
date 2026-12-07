@@ -131,8 +131,10 @@ static bool design_mains_notch(
 }
 
 
-N60DynamicsSnapshot N60DynamicsSnapshotMakeBypassed(double sampleRate) {
-    N60DynamicsSnapshot snapshot = {};
+void N60DynamicsSnapshotInitBypassed(N60DynamicsSnapshot *out, double sampleRate) {
+    if (out == NULL) return;
+    memset(out, 0, sizeof(N60DynamicsSnapshot));
+    N60DynamicsSnapshot &snapshot = *out;
 
     snapshot.stereoMode.mode = N60StereoModeStereo;
     snapshot.stereoWidener.enabled = false;
@@ -227,7 +229,7 @@ N60DynamicsSnapshot N60DynamicsSnapshotMakeBypassed(double sampleRate) {
     snapshot.dialogueLeveler.bandHighPass = N60BiquadCoefficientsMakeIdentity();
     snapshot.dialogueLeveler.bandLowPass = N60BiquadCoefficientsMakeIdentity();
 
-    snapshot.dynamicEQ = N60DynamicEQSnapshotMakeBypassed(sampleRate);
+    N60DynamicEQSnapshotInitBypassed(&snapshot.dynamicEQ, sampleRate);
 
     snapshot.deHarsh.enabled = false;
     snapshot.deHarsh.frequencyHz = 3500.0;
@@ -291,6 +293,11 @@ N60DynamicsSnapshot N60DynamicsSnapshotMakeBypassed(double sampleRate) {
     snapshot.pauseGate.detectorAttackCoefficient = coefficient_for_time_ms(sampleRate, 1.0f);
     snapshot.pauseGate.detectorReleaseCoefficient = coefficient_for_time_ms(sampleRate, 10.0f);
     snapshot.bypassTransitionCoefficient = coefficient_for_time_ms(sampleRate, 5.0f);
+}
+
+N60DynamicsSnapshot N60DynamicsSnapshotMakeBypassed(double sampleRate) {
+    N60DynamicsSnapshot snapshot;
+    N60DynamicsSnapshotInitBypassed(&snapshot, sampleRate);
     return snapshot;
 }
 

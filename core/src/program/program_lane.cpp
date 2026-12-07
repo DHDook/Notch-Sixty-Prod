@@ -15,19 +15,30 @@ bool N60ProgramChannelLayoutsEqual(
     return true;
 }
 
-N60ProgramLaneGraphSnapshot N60ProgramLaneGraphSnapshotMakeUnity(
+void N60ProgramLaneGraphSnapshotInitUnity(
+    N60ProgramLaneGraphSnapshot * _Nonnull graphOut,
     double sampleRate,
     N60ProgramChannelLayout layout
 ) {
-    N60ProgramLaneGraphSnapshot graph = {};
+    if (graphOut == NULL) return;
+    memset(graphOut, 0, sizeof(N60ProgramLaneGraphSnapshot));
+    N60ProgramLaneGraphSnapshot &graph = *graphOut;
     if (!isfinite(sampleRate) || sampleRate <= 0.0 || !N60ProgramChannelLayoutIsValid(&layout)) {
-        return graph;
+        return;
     }
     graph.sampleRate = sampleRate;
     graph.layout = layout;
     for (uint32_t channel = 0; channel < layout.channelCount; ++channel) {
         graph.lanes[channel].gainLinear = 1.0f;
     }
+}
+
+N60ProgramLaneGraphSnapshot N60ProgramLaneGraphSnapshotMakeUnity(
+    double sampleRate,
+    N60ProgramChannelLayout layout
+) {
+    N60ProgramLaneGraphSnapshot graph;
+    N60ProgramLaneGraphSnapshotInitUnity(&graph, sampleRate, layout);
     return graph;
 }
 

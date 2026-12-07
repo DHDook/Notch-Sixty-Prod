@@ -242,7 +242,7 @@ extension AudioIOEngine {
                     state.dynamics, sampleRate: session.outputFormat.sampleRate, flagOn: FeatureFlags().isEnabled(.dynamicsExtras)))
                 var extrasAdopted = false
                 defer { if !extrasAdopted { session.setDynamicsExtras(previousExtras) } }
-                var graph = try state.stereoEQ.makeGraphSnapshot(
+                let graph = try state.stereoEQ.makeGraphSnapshotStorage(
                     sampleRate: session.outputFormat.sampleRate,
                     gainConfiguration: targetGain,
                     bassManagementConfiguration:
@@ -258,26 +258,26 @@ extension AudioIOEngine {
                    !state.stereoEQ.bypassed {
                     let prepared =
                         try prepareEQFIRProgram(state.stereoEQ, for: session)
-                    try attachEQFIRProgram(prepared, to: &graph)
+                    try attachEQFIRProgram(prepared, to: &graph.value)
                     preparedEQFIRProgram = prepared
                 }
 
                 try attachActiveRoomCorrectionProgramIfNeeded(
-                    to: &graph,
+                    to: &graph.value,
                     playbackConfiguration: playbackControlConfiguration
                 )
                 try attachActiveSpeakerIRProgramIfNeeded(
-                    to: &graph,
+                    to: &graph.value,
                     playbackConfiguration: playbackControlConfiguration
                 )
-                try applyAudioUnitRackLatency(to: &graph)
+                try applyAudioUnitRackLatency(to: &graph.value)
                 try attachAmbientCompensation(
                     clampedAmbientTarget,
-                    to: &graph
+                    to: &graph.value
                 )
                 try attachActiveQuietZone(
                     candidateQuietZone,
-                    to: &graph
+                    to: &graph.value
                 )
 
                 // Always use the sample-domain structural transition for A/B.
@@ -292,7 +292,7 @@ extension AudioIOEngine {
                 // is no transport to publish it to yet.
                 let validationRate =
                     selectedOutputDevice?.nominalSampleRate ?? 48_000
-                _ = try state.stereoEQ.makeGraphSnapshot(
+                _ = try state.stereoEQ.makeGraphSnapshotStorage(
                     sampleRate: validationRate,
                     gainConfiguration: targetGain,
                     bassManagementConfiguration:
@@ -362,8 +362,8 @@ extension AudioIOEngine {
                     try republishLiveGraph(inputs)
                 }
             } else if let session = transportSession {
-                var graph = try renderStereoEQConfiguration
-                    .makeGraphSnapshot(
+                let graph = try renderStereoEQConfiguration
+                    .makeGraphSnapshotStorage(
                         sampleRate:
                             session.outputFormat.sampleRate,
                         gainConfiguration: updated,
@@ -377,30 +377,30 @@ extension AudioIOEngine {
                             currentMasterSoftwareGain
                     )
                 try attachActiveEQFIRProgramIfNeeded(
-                    to: &graph,
+                    to: &graph.value,
                     stereoConfiguration:
                         renderStereoEQConfiguration,
                     playbackConfiguration:
                         playbackControlConfiguration
                 )
                 try attachActiveRoomCorrectionProgramIfNeeded(
-                    to: &graph,
+                    to: &graph.value,
                     playbackConfiguration:
                         playbackControlConfiguration
                 )
                 try attachActiveSpeakerIRProgramIfNeeded(
-                    to: &graph,
+                    to: &graph.value,
                     playbackConfiguration:
                         playbackControlConfiguration
                 )
-                try applyAudioUnitRackLatency(to: &graph)
+                try applyAudioUnitRackLatency(to: &graph.value)
                 try attachAmbientCompensation(
                     clampedAmbientTarget,
-                    to: &graph
+                    to: &graph.value
                 )
                 try attachActiveQuietZone(
                     candidateQuietZone,
-                    to: &graph
+                    to: &graph.value
                 )
                 try session.transitionDSPGraph(graph)
             }

@@ -87,6 +87,8 @@ struct SystemSetupChoices: Codable, Equatable, Sendable {
     /// E12 S29: the Correction step's mode and sound at close, so the re-applied correction is the one that was tried.
     var correctionModeID: String?
     var correctionTargetID: String?
+    /// E38 S5: the Correct choice (nil is level and timing; sessions saved before it decode as nil).
+    var correctionKind: RoomCorrectionCorrectionKind?
     /// E12 S29: the Speakers step's crossover, so a resumed session applies the same arrangement.
     /// E12 S29: the measurements were kept aside when the setup was closed, and are put back on resume.
     var keptMeasurements: Bool?
