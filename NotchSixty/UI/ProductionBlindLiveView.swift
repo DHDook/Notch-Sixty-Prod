@@ -42,15 +42,18 @@ final class BlindLiveModel: ObservableObject {
     private let rack: RackComparing?
     /// E31 S7 (design note 8): the saved configuration snapshots, listed as system sides; nil with `e31.signal-path` off.
     private let snapshots: ConfigurationSnapshotStore?
+    /// E35 S3: 3D sound on and off as sides; nil with `e35.speaker-3d` off.
+    private let speaker3D: Speaker3DComparing?
 
     init(
         profiles: ProductProfileController, history: BlindTestHistoryStore, player: ContentAuditionPlaying? = nil,
-        rack: RackComparing? = nil, snapshots: ConfigurationSnapshotStore? = nil
+        rack: RackComparing? = nil, snapshots: ConfigurationSnapshotStore? = nil, speaker3D: Speaker3DComparing? = nil
     ) {
         self.profiles = profiles
         self.history = history
         self.rack = rack
         self.snapshots = snapshots
+        self.speaker3D = speaker3D
         self.player = player ?? ProfileContentAuditionPlayer(profiles: profiles)
         reload()
     }
@@ -71,6 +74,7 @@ final class BlindLiveModel: ObservableObject {
             }
         }
         if rack?.hasPlugins == true { list += ComparisonCandidates.rackSides(current: current) }
+        if let speaker3D { list += ComparisonCandidates.speaker3DSides(current: current, speaker3D: speaker3D) }
         candidates = list
     }
 
@@ -97,6 +101,11 @@ final class BlindLiveModel: ObservableObject {
             sideBID = ComparisonCandidates.rackBypassedID
             return
         }
+        if target == .speaker3D, candidates.contains(where: { $0.kind == .speaker3DOn }) {
+            sideAID = ComparisonCandidates.speaker3DOnID
+            sideBID = ComparisonCandidates.speaker3DOffID
+            return
+        }
         sideAID = "current"
         sideBID = "off"
     }
@@ -115,6 +124,26 @@ final class BlindLiveModel: ObservableObject {
         }
         if let reason = player.unavailableReason {
             error = reason
+            return
+        }
+        if a.isSpeaker3DSide || b.isSpeaker3DSide {
+            guard a.isSpeaker3DSide, b.isSpeaker3DSide, a.kind != b.kind else {
+                error = Speaker3DComparisonError.mixedSides.localizedDescription
+                return
+            }
+            guard let speaker3D else { error = Speaker3DComparisonError.notRunning(Speaker3DStatus.off.text).localizedDescription; return }
+            if let reason = a.unavailableReason {
+                error = Speaker3DComparisonError.notRunning(reason).localizedDescription
+                return
+            }
+            do {
+                // Side A of the service is "3D sound on" whichever order the pickers show.
+                adopt(try BlindLiveComparison.makeSpeaker3DService(
+                    speaker3D: speaker3D, player: player, kind: mode.kind, trialCount: trialCount, switchHold: switchHold),
+                      a: a.kind == .speaker3DOn ? a : b, b: a.kind == .speaker3DOn ? b : a)
+            } catch {
+                self.error = error.localizedDescription
+            }
             return
         }
         if a.isRackSide || b.isRackSide {
@@ -214,9 +243,10 @@ struct ProductionBlindLiveView: View {
 
     init(
         profiles: ProductProfileController, history: BlindTestHistoryStore, rack: RackComparing? = nil,
-        snapshots: ConfigurationSnapshotStore? = nil
+        snapshots: ConfigurationSnapshotStore? = nil, speaker3D: Speaker3DComparing? = nil
     ) {
-        _model = StateObject(wrappedValue: BlindLiveModel(profiles: profiles, history: history, rack: rack, snapshots: snapshots))
+        _model = StateObject(wrappedValue: BlindLiveModel(
+            profiles: profiles, history: history, rack: rack, snapshots: snapshots, speaker3D: speaker3D))
     }
 
     var body: some View {
