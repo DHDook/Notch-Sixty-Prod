@@ -35,7 +35,7 @@ extern "C" {
 #endif
 
 /* Bumped on any incompatible change to a struct or function below. */
-#define N60_GRAPH_ABI_VERSION 58u
+#define N60_GRAPH_ABI_VERSION 60u
 
 typedef struct n60_graph n60_graph; /* opaque */
 
@@ -137,8 +137,48 @@ typedef enum n60_stage_kind {
     /* ABI v51 (E19 S12c-sub). Probe feed: see "Probe feed" below. No fixed position: it takes the rank of the MIMO stage it precedes. */
     N60_STAGE_PROBE_FEED = 55,
     /* ABI v52 (E17 S4). Output dither: see "Output dither" below. */
-    N60_STAGE_DITHER = 56            /* position 30.5: after FINAL_SANITISE, before FINAL_METER. laneMask only. */
+    N60_STAGE_DITHER = 56,           /* position 30.5: after FINAL_SANITISE, before FINAL_METER. laneMask only. */
+    /* ABI v60 (E14 S2). Stereo upmix: see "Upmix" below. */
+    N60_STAGE_UPMIX = 57             /* position 2.5: after METER_IN, before GAIN and the generator. laneMask only. */
 } n60_stage_kind;
+
+/* Upmix (ABI v60, E14 S2; docs/epics/E14.md). N60_STAGE_UPMIX turns the stereo programme on the front pair into the lanes
+ * of a wider layout with the correlation-mask engine of n60/upmix.h: a centre from the front image, ambience to the
+ * surrounds, wides and heights through seeded decorrelators; the LFE lane is never written. Lanes: laneMask only (laneA =
+ * laneB = 0, capacityFrames 0), the layout's lanes. paramCount 2 + popcount(laneMask):
+ *   [0] strength 0..1 (live; the engine ramps it with a 50 ms time constant, taking effect at the next hop),
+ *   [1] decorrelator seed, an integer 0..16777215 (same seed, same output),
+ *   [2 + k] the n60_channel_role of the k-th mask lane (ascending lane order), an integer 0..32; exactly one FRONT_LEFT and
+ *   one FRONT_RIGHT, no role twice (UNUSED excepted). Lanes with UNUSED, LFE or a custom role output silence while upmixing.
+ * Latency: n60_upmix_latency_frames(rate) on every mask lane (one STFT frame: 1024 at 44.1 / 48 kHz to 8192 at 352.8 /
+ * 384 kHz, about 21 to 23 ms), whatever the state, and reported through n60_graph_latency_frames.
+ * Multichannel pass-through: a sample above -90 dBFS (|x| > 10^(-90/20)) on any mask lane other than the front pair starts
+ * a 50 ms linear crossfade to the input of every mask lane delayed by the latency; once complete the output is that delayed
+ * input bit for bit. After 2 s with no such sample, a 50 ms crossfade returns to the upmix. Detection is per sample, so the
+ * crossfade starts at the first such input sample whatever the callback size; that sample leaves the delay ring one latency
+ * (about 21 ms) into the 50 ms fade, so the first ~29 ms of real multichannel content is still blended with the upmix.
+ * The engine keeps running while passing through, so the return is seamless. Read the state with n60_graph_read_upmix.
+ * Realtime: no allocation (the engine, its plans, rings and decorrelators, the delay rings and the scratch are stage
+ * state in the snapshot arena), no locks; the frame's work runs in the callback that completes each hop. Not sheddable; never
+ * carried across a rebuild: a new or changed stage warms silently for one frame first. Any rate from 8 to 768 kHz. */
+#define N60_UPMIX_PASS_THRESHOLD 3.16227766e-5f /* -90 dBFS */
+#define N60_UPMIX_PASS_FADE_SECONDS 0.05
+#define N60_UPMIX_RETURN_SECONDS 2.0
+
+#define N60_UPMIX_STATE_UPMIXING 0u     /* the upmix is heard */
+#define N60_UPMIX_STATE_TO_PASS 1u      /* crossfading to pass-through */
+#define N60_UPMIX_STATE_PASSING 2u      /* every mask lane is its input delayed by the latency */
+#define N60_UPMIX_STATE_TO_UPMIX 3u     /* crossfading back to the upmix */
+
+typedef struct n60_upmix_readback {
+    uint32_t structSize;        /* sizeof(n60_upmix_readback) */
+    uint32_t state;             /* N60_UPMIX_STATE_* */
+    float strength;             /* strength the engine used in its last frame (ramp and warm-up included), 0..1 */
+    float passMix;              /* 0 = upmix, 1 = pass-through */
+    uint32_t latencyFrames;     /* the stage's latency */
+    uint32_t laneCount;         /* mask lanes */
+    uint64_t passEngagements;   /* times pass-through was engaged since the stage was built (a republish starts a new count, warm included) */
+} n60_upmix_readback;
 
 /* Thermal limit (ABI v49, E8 S13). A slow RMS limiter for one lane: the guard against a driver's voice coil heating up
  * over seconds, as opposed to PROTECTION's peak limiter. params: [0] level dBFS (-60..0, live): the RMS the lane may
@@ -1172,6 +1212,12 @@ n60_status n60_graph_set_deadline_fraction(n60_graph *graph, float fraction);
 n60_status n60_graph_read_shed(n60_graph *graph, uint32_t stageId, uint32_t *outState);
 /* 1 when stage kind `kind` may be shed (the table above), else 0. Pure. */
 uint32_t n60_graph_stage_sheddable(uint32_t kind);
+
+/* Control thread (ABI v60, E14 S2). The state of UPMIX stage `stageId` in the live graph (or the newest published one when
+ * the live graph has no such stage). out->structSize must be sizeof(n60_upmix_readback) (ABI_MISMATCH otherwise);
+ * BAD_ARGUMENT for a null pointer, an unknown id or another kind. Values are written by the realtime thread with relaxed
+ * atomics, so fields may come from adjacent callbacks. */
+n60_status n60_graph_read_upmix(n60_graph *graph, uint32_t stageId, n60_upmix_readback *out);
 
 /* E20 S5. Parallel render: worker threads owned by the host. The core creates none.
  *

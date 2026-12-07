@@ -226,5 +226,6 @@ enum SignalPathNames {
         N60_STAGE_THERMAL_LIMIT.rawValue: "Thermal limit",
         N60_STAGE_PROBE_FEED.rawValue: "Probe feed",
         N60_STAGE_DITHER.rawValue: "Dither",
+        N60_STAGE_UPMIX.rawValue: "Upmix",
     ]
 }

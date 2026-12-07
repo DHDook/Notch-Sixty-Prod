@@ -548,8 +548,8 @@ complete, speaker ANC qualified, and a full hardware regression passing at every
 
 Plan: `docs/epics/E14.md` (owner answered Q1–Q6, 25 Nov 2026; method revised 5 Dec 2026; flag `e14.upmixer`).
 
-- [ ] One stereo-to-layout upmix for 5.1, 7.1 and 7.1.4: centre extraction, ambience to surrounds and heights
-- [ ] A single strength control, and a bypass for content that is already multichannel
+- [~] One stereo-to-layout upmix for 5.1, 7.1 and 7.1.4: centre extraction, ambience to surrounds and heights (S2 built dark; S3 page, S4 graduation)
+- [~] A single strength control, and a bypass for content that is already multichannel (S2 built dark: stage, live strength and pass-through; S3 wires the page)
 - Owner decision, 11 Nov 2026: multiple upmix modes, per-layout presets and tuning controls are after v1 (`docs/V2_ROADMAP.md`, V2-9)
 - Owner decisions, 5 Dec 2026: the upmix uses the expired Avendano–Jot inter-channel correlation mask with level-only panning, never a principal-component split (S1b `e14/upmix-core-mask` replaces S1's); patent gap G2 closed on the owner's acceptance of our claim reading (not legal advice); an ML mask upmix is explored in v2 (V2-9)
 
