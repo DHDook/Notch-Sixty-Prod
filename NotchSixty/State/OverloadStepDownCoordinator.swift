@@ -5,6 +5,8 @@ import Foundation
 /// The live graph as the overload step-down sees it. `UnifiedGraphHost` is the production target; tests may wrap one to
 /// inject late-block counts (the core's render-cost hook is compiled out of app builds).
 protocol OverloadShedTarget: AnyObject {
+    /// E23 S9 (G82): the host's never-reused identity (a new host, even at a freed host's address, gets a new one).
+    var instanceID: GraphHostInstanceID { get }
     func renderLoad() -> UnifiedGraphRenderLoad?
     func setShedKinds(_ kinds: Set<UInt32>) throws
     /// Reposts the shed switch for stages whose read-back state disagrees with the shed set in this poll and the previous
@@ -89,9 +91,9 @@ final class OverloadStepDownCoordinator: ObservableObject {
     private let clock: () -> TimeInterval
     private var timer: Timer?
     private var disarmed: [String] = []
-    private var rebuildBaseline: (host: ObjectIdentifier, value: UInt64)?
+    private var rebuildBaseline: (host: GraphHostInstanceID, value: UInt64)?
     private var lateInRebuild: UInt64 = 0
-    private var shedMismatch: (host: ObjectIdentifier, stages: Set<UInt32>)?
+    private var shedMismatch: (host: GraphHostInstanceID, stages: Set<UInt32>)?
     private var announcedSteps = 0
     private var analysisPaused = false
 
@@ -138,11 +140,11 @@ final class OverloadStepDownCoordinator: ObservableObject {
         let target = environment.overloadTarget
         // G94: the listener follows the running session; no session (teardown) detaches it, and a restarted session on
         // the same device re-registers.
-        listener?.attach(target == nil ? nil : environment.overloadOutputDevice, session: target.map { ObjectIdentifier($0) })
+        listener?.attach(target == nil ? nil : environment.overloadOutputDevice, session: target?.instanceID)
         let load = target?.renderLoad()
         let kinds = target?.stageKinds ?? []
         let held = environment.measurementActive || !kinds.isDisjoint(with: OverloadStepDownPolicy.holdKinds)
-        let identity = target.map { ObjectIdentifier($0) }
+        let identity = target?.instanceID
         if let identity, let load {
             if let base = rebuildBaseline, base.host == identity {
                 lateInRebuild &+= load.lateBlocksInRebuild >= base.value ? load.lateBlocksInRebuild - base.value : load.lateBlocksInRebuild
@@ -205,7 +207,7 @@ final class OverloadStepDownCoordinator: ObservableObject {
             shedMismatch = nil
             return
         }
-        let identity = ObjectIdentifier(target)
+        let identity = target.instanceID
         let previous = shedMismatch?.host == identity ? shedMismatch?.stages ?? [] : []
         shedMismatch = (identity, target.repairShed(confirming: previous))
     }

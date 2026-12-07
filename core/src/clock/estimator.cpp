@@ -47,7 +47,7 @@ n60_clock_dll *n60_clock_dll_create(double nominalRate, double bandwidthHz) {
 
 void n60_clock_dll_destroy(n60_clock_dll *dll) { delete dll; }
 
-void n60_clock_dll_reset(n60_clock_dll *d) {
+N60_RT_NONBLOCKING_C void n60_clock_dll_reset(n60_clock_dll *d) {
     if (d == nullptr) return;
     d->origin = d->lastT = d->tPred = 0.0;
     d->per = 1.0 / d->nominal;
@@ -57,7 +57,7 @@ void n60_clock_dll_reset(n60_clock_dll *d) {
     d->updates.store(0, std::memory_order_relaxed);
 }
 
-void n60_clock_dll_update(n60_clock_dll *d, uint32_t frames, double hostSeconds) {
+N60_RT_NONBLOCKING_C void n60_clock_dll_update(n60_clock_dll *d, uint32_t frames, double hostSeconds) {
     if (d == nullptr || frames == 0 || !std::isfinite(hostSeconds)) return;
     if (d->count == 0) {
         d->origin = hostSeconds;
@@ -96,8 +96,8 @@ void n60_clock_dll_update(n60_clock_dll *d, uint32_t frames, double hostSeconds)
     d->updates.store(d->count, std::memory_order_relaxed);
 }
 
-double n60_clock_dll_rate(const n60_clock_dll *d) { return d ? d->rate.load(std::memory_order_relaxed) : 0.0; }
-uint64_t n60_clock_dll_updates(const n60_clock_dll *d) { return d ? d->updates.load(std::memory_order_relaxed) : 0; }
+N60_RT_NONBLOCKING_C double n60_clock_dll_rate(const n60_clock_dll *d) { return d ? d->rate.load(std::memory_order_relaxed) : 0.0; }
+N60_RT_NONBLOCKING_C uint64_t n60_clock_dll_updates(const n60_clock_dll *d) { return d ? d->updates.load(std::memory_order_relaxed) : 0; }
 
 }  // extern "C"
 
@@ -186,7 +186,7 @@ n60_clock_follower *n60_clock_follower_create(const n60_clock_follower_config *c
 
 void n60_clock_follower_destroy(n60_clock_follower *f) { delete f; }
 
-void n60_clock_follower_reset(n60_clock_follower *f) {
+N60_RT_NONBLOCKING_C void n60_clock_follower_reset(n60_clock_follower *f) {
     if (f == nullptr) return;
     f->st = n60_clock_follower_status{};
     f->st.state = N60_CLOCK_STATE_UNLOCKED;
@@ -197,7 +197,7 @@ void n60_clock_follower_reset(n60_clock_follower *f) {
     f->haveXruns = false;
 }
 
-uint32_t n60_clock_follower_update(n60_clock_follower *f, double masterRate, double satelliteRate, double fillFrames,
+N60_RT_NONBLOCKING_C uint32_t n60_clock_follower_update(n60_clock_follower *f, double masterRate, double satelliteRate, double fillFrames,
                                    uint64_t xruns, double dt) {
     if (f == nullptr) return N60_CLOCK_STATE_UNLOCKED;
     const n60_clock_follower_config &c = f->cfg;
@@ -338,7 +338,7 @@ uint32_t n60_clock_follower_update(n60_clock_follower *f, double masterRate, dou
     return s.state;
 }
 
-void n60_clock_follower_status_get(const n60_clock_follower *f, n60_clock_follower_status *out) {
+N60_RT_NONBLOCKING_C void n60_clock_follower_status_get(const n60_clock_follower *f, n60_clock_follower_status *out) {
     if (out == nullptr) return;
     if (f == nullptr) {
         *out = n60_clock_follower_status{};

@@ -474,12 +474,64 @@ void auditedKinds() {
             case N60_STAGE_ROOM_FIR: case N60_STAGE_SPEAKER_IR: case N60_STAGE_CORE_DYNAMICS: case N60_STAGE_OUTPUT_GAIN:
             case N60_STAGE_FINAL_SANITISE: case N60_STAGE_FINAL_METER: case N60_STAGE_DRIVER_FIR: case N60_STAGE_DRIVER_FIR_TWO_BAND:
             case N60_STAGE_LANE_DELAY: case N60_STAGE_PROBE_FEED: continue;
-            case 20u: case 50u: case 51u: continue;  // ABI v55 (E23 S9): SYMMETRY and the DELTA pair are retired
             default: break;
         }
+        // ABI v55 (E23 S9): SYMMETRY (20) and the DELTA pair (50, 51) are retired; G113: they are checked below, not skipped.
+        if (n60::isRetiredStageKind(k)) continue;
         check(n60::idleClassOf(k) != n60::IdleClass::Unaudited, "a real stage kind is audited", static_cast<double>(k));
     }
     check(n60::idleClassOf(0) == n60::IdleClass::Unaudited, "an unknown kind refuses idle", 0);
+    gCase = "";
+}
+
+// E23 S9 (G113): a retired kind number is never reused. Each one refuses idle, and a description naming it is refused by
+// validate and build at the current ABI (N60_GRAPH_ABI_VERSION) at every standard rate, whatever its parameters, so a new
+// kind put on one of these numbers fails here and cannot hide behind the audited-kinds skip above.
+void retiredKindsNeverReused() {
+    gCase = "retired kinds";
+    const uint32_t expected[] = {20u, 50u, 51u};
+    uint32_t listed = 0;
+    for (uint32_t k = 0; k <= N60_STAGE_DITHER + 8u; ++k) listed += n60::isRetiredStageKind(k) ? 1u : 0u;
+    check(listed == 3u, "exactly the three retired kinds are listed", listed);
+    for (uint32_t kind : expected) {
+        check(n60::isRetiredStageKind(kind), "listed as retired", kind);
+        check(n60::idleClassOf(kind) == n60::IdleClass::Unaudited, "a retired kind refuses idle", kind);
+        for (double rate : kRates) {
+            for (uint32_t paramCount : {0u, 1u, 4u}) {
+                float params[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+                n60_stage_desc st[2] = {};
+                st[0].structSize = sizeof(n60_stage_desc);
+                st[0].kind = kind;
+                st[0].stageId = 1;
+                st[0].laneA = N60_LANE_ALL;
+                st[0].paramCount = paramCount;
+                st[0].params = paramCount ? params : nullptr;
+                st[1].structSize = sizeof(n60_stage_desc);
+                st[1].kind = N60_STAGE_GAIN;
+                st[1].stageId = 2;
+                st[1].laneA = N60_LANE_ALL;
+                st[1].paramCount = 1;
+                st[1].params = params;
+                n60_graph_desc d{};
+                d.structSize = sizeof(n60_graph_desc);
+                d.abiVersion = N60_GRAPH_ABI_VERSION;
+                d.sampleRate = rate;
+                d.maxBlockFrames = 256;
+                d.inputChannels = 2;
+                d.outputChannels = 2;
+                d.stageCount = 2;
+                d.stages = st;
+                check(n60_graph_validate(&d) == N60_STATUS_BAD_ARGUMENT, "validate refuses a retired kind", kind);
+                n60_graph *g = nullptr;
+                check(n60_graph_build(&d, &g) == N60_STATUS_BAD_ARGUMENT && g == nullptr, "build refuses a retired kind", kind);
+                if (g) n60_graph_retire(g);
+                // The same description without the retired stage builds, so the refusal is the kind's alone.
+                d.stages = &st[1];
+                d.stageCount = 1;
+                check(n60_graph_validate(&d) == N60_STATUS_OK, "the description is otherwise valid", rate);
+            }
+        }
+    }
     gCase = "";
 }
 
@@ -783,6 +835,7 @@ int main() {
         return 0;
     }
     auditedKinds();
+    retiredKindsNeverReused();
     for (double rate : kRates) {
         fullChainAt(rate);
         wakeAt(rate);

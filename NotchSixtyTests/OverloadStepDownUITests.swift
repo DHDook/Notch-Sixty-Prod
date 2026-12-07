@@ -11,6 +11,7 @@ final class OverloadStepDownUITests: XCTestCase {
     // MARK: Fakes
 
     private final class FakeTarget: OverloadShedTarget {
+        let instanceID = GraphHostInstanceID.next()
         var lateBlocks: UInt64 = 0
         var kinds: Set<UInt32> = OverloadStepDownPolicy.shedKinds(level: 3)
         var shed: Set<UInt32> = []
@@ -322,7 +323,7 @@ final class OverloadStepDownUITests: XCTestCase {
         var accept = false
         let listener = ProcessorOverloadListener(registration: .init(
             add: { d, _, _ in attempts.append(d); return accept }, remove: { _, _, _ in }))
-        let session = ObjectIdentifier(FakeTarget.self)
+        let session = GraphHostInstanceID.next()
         listener.attach(5, session: session)
         listener.attach(5, session: session)
         listener.attach(5, session: session)
