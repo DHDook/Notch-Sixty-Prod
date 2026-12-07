@@ -118,6 +118,26 @@ struct RoomCorrectionPageLaneEnvironment: Sendable {
     }
 
     var laneCount: Int { programLaneCount + subwooferCount }
+
+    /// The production environment: the enabled speaker profile on the selected output, its unified-graph lane shape
+    /// and the output's rates, planning through the engine's rate cache. Nil on the filter path (legacy kernel, no
+    /// enabled profile, no front lane), so the page designs level only and says why. E38 S7 (G20).
+    @MainActor
+    static func current(profiles: ProductProfileController, engine: AudioIOEngine) -> RoomCorrectionPageLaneEnvironment? {
+        guard let profile = profiles.selectedSystemOutputDeviceProfile, profile.enabled,
+              let output = engine.selectedOutputDevice,
+              let routePlan = try? profile.makeLivePlan(
+                availableDevices: engine.outputDevices, sampleRate: output.nominalSampleRate,
+                selectedOutputUID: output.uid, bassManagementEnabled: engine.bassManagementConfiguration.enabled),
+              let shape = UnifiedGraphLayoutShape(roles: routePlan.programLayout.roles),
+              shape.frontLeft != nil || shape.frontRight != nil else { return nil }
+        let cache = engine.roomCorrectionRateCache
+        let rates = output.correctionSampleRates
+        return RoomCorrectionPageLaneEnvironment(
+            shape: shape, subwooferCount: Int(routePlan.subwooferCount),
+            sampleRates: rates.isEmpty ? [output.nominalSampleRate] : rates,
+            plan: { design, rate in try cache.plan(for: design, sampleRate: rate) })
+    }
 }
 
 /// The pure rules of the page's lane kinds.
@@ -336,5 +356,47 @@ extension RoomCorrectionProjectController {
             RoomCorrectionConfiguration(enabled: true, lanes: install), calibrationSummary: summary)
         selectedDesignVerification = nil
         lastErrorDescription = nil
+    }
+}
+
+/// What the page's "Correct" card shows for a design kind (note 4): the reason a kind is unavailable, the latency and
+/// the group-delay curve. Pure functions so the card and its tests share them.
+enum RoomCorrectionPageTimingPresentation {
+    /// Every kind with the reason it is not available, or nil.
+    static func availability(
+        positions: [RoomCorrectionMeasurementPosition], hasLanes: Bool
+    ) -> [(kind: RoomCorrectionDesignKind, reason: String?)] {
+        RoomCorrectionDesignKind.allCases.map {
+            ($0, RoomCorrectionPageTiming.refusal(kind: $0, positions: positions, hasLanes: hasLanes))
+        }
+    }
+
+    /// Added latency of a lane design in milliseconds (its mode's budget, Music 50 ms); nil for level only.
+    static func latencyMilliseconds(_ design: RoomCorrectionDesign) -> Double? {
+        guard let install = design.laneInstall, design.effectiveKind.isLaneKind else { return nil }
+        return install.design.latencyMode.budgetSeconds * 1_000
+    }
+
+    /// The mean group delay (ms, 20 Hz to the timing graph's top) of the lanes' phase correction. Nil without lanes.
+    static func groupDelay(_ design: RoomCorrectionDesign) -> RoomCorrectionDiagnosticSeries? {
+        guard let install = design.laneInstall, design.effectiveKind.isLaneKind,
+              let frequencies = try? RoomCorrectionCore.gridFrequencies() else { return nil }
+        let curves = install.design.lanes
+            .map { SystemSetupTimingOnly.groupDelayMilliseconds(
+                frequenciesHz: frequencies, phaseRadians: $0.grid.correctionPhaseRadians) }
+            .filter { $0.count == frequencies.count }
+        guard !curves.isEmpty else { return nil }
+        let mean = frequencies.indices.map { k in curves.reduce(0) { $0 + $1[k] } / Double(curves.count) }
+        let band = frequencies.indices.filter { frequencies[$0] <= SystemSetupGraphBuilder.timingHighHz }
+        return RoomCorrectionDiagnosticSeries(x: band.map { frequencies[$0] }, y: band.map { mean[$0] })
+    }
+
+    /// One line naming the installed correction's kind for the Overview, or nil for today's filter.
+    static func installedKindLine(_ configuration: RoomCorrectionConfiguration) -> String? {
+        guard let kind = configuration.lanes?.design.correctionKind else { return nil }
+        switch kind {
+        case .levelAndTiming: return "Corrects level and timing."
+        case .timingOnly: return "Corrects timing only; your EQ is kept."
+        }
     }
 }

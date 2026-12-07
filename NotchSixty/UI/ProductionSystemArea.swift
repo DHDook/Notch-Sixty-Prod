@@ -219,6 +219,13 @@ struct ProductionSystemOverviewView: View {
                             Text(status.detail)
                                 .font(DesignType.label.font)
                                 .foregroundStyle(.secondary)
+                            if let line = profiles.selectedSystemProfile.flatMap({
+                                RoomCorrectionPageTimingPresentation.installedKindLine($0.state.roomCorrection)
+                            }) {
+                                Text(line)
+                                    .font(DesignType.caption.font)
+                                    .foregroundStyle(.secondary)
+                            }
                             Text(outputLine)
                                 .font(DesignType.caption.font)
                                 .foregroundStyle(.secondary)
