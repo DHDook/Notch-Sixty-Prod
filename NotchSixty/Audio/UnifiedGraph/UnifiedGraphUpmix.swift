@@ -54,3 +54,19 @@ struct UnifiedGraphUpmix: Equatable, Sendable {
         roleCodes.indices.reduce(UInt64(0)) { $0 | (UInt64(1) << UInt64($1)) }
     }
 }
+
+/// E14 S3: what the running graph says about its UPMIX stage (`n60_graph_read_upmix`), control plane only.
+struct UnifiedGraphUpmixReading: Equatable, Sendable {
+    enum State: UInt32, Sendable {
+        case upmixing = 0, toPassThrough = 1, passingThrough = 2, toUpmix = 3
+    }
+
+    var state: State
+    /// The strength the engine used in its last frame (ramp and warm-up included), 0...1.
+    var strength: Float
+    /// 0 = upmix, 1 = pass-through.
+    var passMix: Float
+    var latencyFrames: UInt32
+    var laneCount: UInt32
+    var passEngagements: UInt64
+}

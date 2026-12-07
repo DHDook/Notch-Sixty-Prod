@@ -104,6 +104,10 @@ extension AudioIOEngine {
               PlaybackControlConfiguration.interChannelDelayRange.contains(configuration.interChannelDelayMs) else {
             throw PlaybackControlConfigurationError.invalidInterChannelDelay(configuration.interChannelDelayMs)
         }
+        guard configuration.upmixStrength.isFinite,
+              PlaybackControlConfiguration.upmixStrengthRange.contains(configuration.upmixStrength) else {
+            throw PlaybackControlConfigurationError.invalidUpmixStrength(configuration.upmixStrength)
+        }
         let receipt = try publishing {
             if immutableSemanticTransportActive, configuration != playbackControlConfiguration {
                 try requireLiveGraphEdits()

@@ -1039,6 +1039,7 @@ enum PlaybackControlConfigurationError: Error, LocalizedError, Equatable {
     case invalidBalance(Double)
     case invalidSpeakerCrossfeed(Double)
     case invalidInterChannelDelay(Double)
+    case invalidUpmixStrength(Double)
 
     var errorDescription: String? {
         switch self {
@@ -1048,6 +1049,8 @@ enum PlaybackControlConfigurationError: Error, LocalizedError, Equatable {
             return "Speaker crossfeed \(value) is outside the supported 0...0.5 range."
         case .invalidInterChannelDelay(let value):
             return "Inter-channel delay \(value) ms is outside the supported -20...+20 ms range."
+        case .invalidUpmixStrength(let value):
+            return "Upmix strength \(value) is outside the supported 0...1 range."
         }
     }
 }

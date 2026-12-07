@@ -47,7 +47,7 @@ enum InterfaceMode: String, CaseIterable, Identifiable, Sendable {
     func showsCorrectionLimitControl(flagEnabled: Bool) -> Bool { flagEnabled && self == .expert }
 
     /// Pages the sidebar lists in simple mode (the Dashboard is its own row). Expert mode lists them all.
-    static let simpleSections: Set<ProductionSection> = [.dashboard, .system, .headphones, .speaker3D]
+    static let simpleSections: Set<ProductionSection> = [.dashboard, .system, .headphones, .speaker3D, .upmixer]
 
     func shows(_ section: ProductionSection) -> Bool {
         self == .expert || Self.simpleSections.contains(section)
