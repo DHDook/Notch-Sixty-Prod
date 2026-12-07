@@ -173,7 +173,7 @@ void n60_satellite_destroy(n60_satellite *s) {
     delete s;
 }
 
-uint32_t n60_satellite_push(n60_satellite *s, const float *in, uint32_t frames, double host) {
+N60_RT_NONBLOCKING_C uint32_t n60_satellite_push(n60_satellite *s, const float *in, uint32_t frames, double host) {
     if (s == nullptr) return 0;
     if (!(std::isfinite(host) && host > 0.0)) s->masterInvalid.fetch_add(1, std::memory_order_relaxed);
     n60_clock_dll_update(s->masterDll, frames, host);
@@ -189,7 +189,7 @@ uint32_t n60_satellite_push(n60_satellite *s, const float *in, uint32_t frames, 
     return n60_clock_resampler_push(s->resampler, in, frames);
 }
 
-uint32_t n60_satellite_render(n60_satellite *s, float *out, uint32_t frames, double host) {
+N60_RT_NONBLOCKING_C uint32_t n60_satellite_render(n60_satellite *s, float *out, uint32_t frames, double host) {
     if (s == nullptr || out == nullptr || frames == 0) return 0;
     if (s->relockRequest.exchange(false, std::memory_order_relaxed)) {
         n60_clock_follower_reset(s->follower);

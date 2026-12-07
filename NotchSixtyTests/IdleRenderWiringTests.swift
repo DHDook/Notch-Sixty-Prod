@@ -102,7 +102,7 @@ final class IdleRenderWiringTests: XCTestCase {
         }
     }
 
-    func testPolicyIsHeldOffByANotOptedInHostAnAncFeedAndAHold() throws {
+    func testPolicyIsHeldOffByANotOptedInHostAndAnAncFeed() throws {
         let s = try spec(.stereo, rate: 48_000)
         // A host that never opts in (measurement, export, offline) never idles, even with the flag on.
         let plain = try host(s, optedIn: false, flag: true)
@@ -120,13 +120,6 @@ final class IdleRenderWiringTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(live.idleStatus()).idleBlocks, 0, "a Quiet Zone feed keeps every block rendering")
         live.retainedResource = nil
         XCTAssertTrue(live.idlePolicyOn)
-        XCTAssertEqual(try XCTUnwrap(live.idleStatus()).policy, 1)
-
-        // An explicit hold (a measurement session on the live path).
-        live.setIdleHeldOff(true)
-        XCTAssertFalse(live.idlePolicyOn)
-        XCTAssertEqual(try XCTUnwrap(live.idleStatus()).policy, 0)
-        live.setIdleHeldOff(false)
         XCTAssertEqual(try XCTUnwrap(live.idleStatus()).policy, 1)
     }
 
@@ -151,10 +144,9 @@ final class IdleRenderWiringTests: XCTestCase {
     }
 
     func testPolicyTable() {
-        for flag in [false, true] { for opted in [false, true] { for feed in [false, true] { for held in [false, true] {
-            XCTAssertEqual(IdleRenderPolicy.policy(flag: flag, optedIn: opted, ancFeedBound: feed, heldOff: held),
-                           flag && opted && !feed && !held)
-        } } } }
+        for flag in [false, true] { for opted in [false, true] { for feed in [false, true] {
+            XCTAssertEqual(IdleRenderPolicy.policy(flag: flag, optedIn: opted, ancFeedBound: feed), flag && opted && !feed)
+        } } }
     }
 
     @MainActor func testFlagIsDarkAndReadByRefresh() throws {

@@ -18,6 +18,7 @@ final class OverloadStepDownWiringTests: XCTestCase {
         var lateBlocks: UInt64 = 0
         var lateBlocksInRebuild: UInt64 = 0
         init(host: UnifiedGraphHost) { self.host = host }
+        var instanceID: GraphHostInstanceID { host.instanceID }
         func renderLoad() -> UnifiedGraphRenderLoad? {
             let real = host.renderLoad()
             return UnifiedGraphRenderLoad(
@@ -407,6 +408,40 @@ final class OverloadStepDownWiringTests: XCTestCase {
         XCTAssertEqual(product.activeQuietZone.arm.lastDisarmReason, .processingOverload)
         XCTAssertFalse(disarmer.anyTreatmentArmed)
         XCTAssertEqual(disarmer.disarmAllForOverload(), [], "disarm only: nothing armed, nothing done")
+    }
+
+    /// G82: every host gets a new instance ID, even one built right after the last was freed (where `ObjectIdentifier`
+    /// could repeat the address), so the coordinator and the listener always see a restarted session as new.
+    func testAHostBuiltAfterAFreedOneHasANewInstanceID() throws {
+        let spec = try stereoSpec(rate: 48_000)
+        var seen: [GraphHostInstanceID] = []
+        for _ in 0..<8 {
+            try autoreleasepool {
+                let host = try UnifiedGraphHost(spec: spec)
+                seen.append(host.instanceID)
+                host.release()
+            }
+        }
+        XCTAssertEqual(Set(seen).count, seen.count, "no instance ID is reused")
+        XCTAssertEqual(seen, seen.sorted { $0.raw < $1.raw }, "IDs only grow")
+
+        var added: [AudioObjectID] = []
+        let listener = ProcessorOverloadListener(registration: .init(
+            add: { d, _, _ in added.append(d); return true }, remove: { _, _, _ in }))
+        let environment = FakeEnvironment()
+        environment.overloadOutputDevice = 41
+        environment.overloadContext = OverloadContextKey(outputDeviceUID: "o", sampleRate: 48_000, layout: "stereo")
+        let coordinator = OverloadStepDownCoordinator(enabled: true, environment: environment, treatments: nil, listener: listener)
+        for _ in 0..<3 {
+            try autoreleasepool {
+                let host = try UnifiedGraphHost(spec: spec)
+                environment.overloadTarget = host
+                coordinator.poll()
+                environment.overloadTarget = nil
+                host.release()
+            }
+        }
+        XCTAssertEqual(added, [41, 41, 41], "each new host re-registers the listener, whatever its address")
     }
 
     func testFlagIsRegisteredAndOffByDefault() {

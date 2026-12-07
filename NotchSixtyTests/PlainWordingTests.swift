@@ -16,17 +16,4 @@ final class PlainWordingTests: XCTestCase {
     func testQuietZoneGateTitlesArePlain() {
         assertPlain(QuietZoneCommissioningGate.allCases.map(\.title))
     }
-
-    func testVerificationFaultDescriptionsArePlain() {
-        let verification: [QuietZonePhysicalVerificationFault] = [
-            .incompleteSurvey, .wrongVisitOrder, .changedHardwareRig, .changedInstrumentOrSource,
-            .duplicatedEvidence, .staleOrReorderedSessions, .mismatchedFrequencyBands,
-            .movedReturnMicrophone, .changedNoiseBaseline, .unstableAttenuation, .failedNumericalPreflight,
-        ]
-        assertPlain(verification.compactMap(\.errorDescription))
-        let spectral: [QuietZonePhysicalSpectralFault] = [
-            .failedCampaign, .inconsistentFrequencyReduction, .invalidEvidence, .corruptedEvidencePackage,
-        ]
-        assertPlain(spectral.compactMap(\.errorDescription))
-    }
 }

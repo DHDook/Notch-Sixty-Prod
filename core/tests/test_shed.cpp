@@ -16,19 +16,18 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
-#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <functional>
-#include <mutex>
 #include <new>
 #include <thread>
 #include <vector>
 
 #include "graph_debug.hpp"
+#include "platform/fpenv.hpp"
 #include "n60/graph.h"
 
 static std::atomic<bool> armed{false};
@@ -171,34 +170,29 @@ void fullChain(Built &b, uint32_t mains, uint32_t subs, uint32_t roomTaps) {
 }
 
 // ---- workers (the E20 S5 host protocol: the wake only signals) -------------------------------------------------------------
+// E23 S9 (G69): a lock-free spin host, like test_idle's two-worker cases, so the render thread stays nonblocking under
+// RealtimeSanitizer (the nightly core-rtsan job runs this test): the wake only bumps an atomic, the workers poll it.
 
 struct Workers {
     n60_graph *g = nullptr;
-    std::mutex m;
-    std::condition_variable cv;
     std::atomic<uint64_t> epoch{0};
     std::atomic<bool> quit{false};
     std::vector<std::thread> threads;
-    static void wake(void *ctx, uint32_t) {
-        Workers *w = static_cast<Workers *>(ctx);
-        { std::lock_guard<std::mutex> lk(w->m); w->epoch.fetch_add(1); }
-        w->cv.notify_all();
-    }
+    static void wake(void *ctx, uint32_t) { static_cast<Workers *>(ctx)->epoch.fetch_add(1, std::memory_order_release); }
     void start(n60_graph *graph, uint32_t count) {
         if (count == 0) return;
         g = graph;
+        quit.store(false, std::memory_order_release);
         n60_graph_set_wake(g, &Workers::wake, this);
         n60_graph_set_workers(g, count);
         for (uint32_t w = 1; w <= count; ++w) {
             threads.emplace_back([this, w] {
+                n60::ScopedFlushToZero ftz;  // host duty (graph.h): workers run with flush-to-zero, as the render thread does
                 uint64_t seen = 0;
-                for (;;) {
-                    {
-                        std::unique_lock<std::mutex> lk(m);
-                        cv.wait(lk, [&] { return quit.load() || epoch.load() != seen; });
-                        if (quit.load()) return;
-                        seen = epoch.load();
-                    }
+                while (!quit.load(std::memory_order_acquire)) {
+                    const uint64_t now = epoch.load(std::memory_order_acquire);
+                    if (now == seen) { std::this_thread::yield(); continue; }
+                    seen = now;
                     n60_graph_worker_run(g, w);
                 }
             });
@@ -207,8 +201,7 @@ struct Workers {
     void stop() {
         if (g == nullptr) return;
         n60_graph_set_workers(g, 0);
-        { std::lock_guard<std::mutex> lk(m); quit = true; }
-        cv.notify_all();
+        quit.store(true, std::memory_order_release);
         for (auto &t : threads) t.join();
         threads.clear();
         n60_graph_set_wake(g, nullptr, nullptr);

@@ -599,23 +599,14 @@ bool N60RealtimeAudioBridgeUnifiedGraphRunning(const N60RealtimeAudioBridge *bri
     return attachment != NULL && atomic_load_explicit(&attachment->publishedRunning, memory_order_relaxed);
 }
 
-// E23 (E20 G44): the only calls in the two callbacks not declared nonblocking, each with its reason (the satellite
-// entries could be declared in n60/clock.h, E23 G110).
-// Every other callee is declared or inferred nonblocking; ci/harness_e23_bridge_fpenv.c builds this file with
-// -Werror=function-effects. No legacy declaration is trusted any more.
+// E23 (E20 G44): the only call in the two callbacks not declared nonblocking, with its reason. The satellite entries
+// (n60_satellite_push and n60_satellite_render) are declared nonblocking in n60/clock.h with their clock callees, so the
+// compiler checks them (E23 S9, G110). Every other callee is declared or inferred nonblocking;
+// ci/harness_e23_bridge_fpenv.c builds this file with -Werror=function-effects. No legacy declaration is trusted any more.
 N60_RT_TRUST_BEGIN_C
 // The monotonic clock read (commpage time base): no lock, no allocation.
 static inline N60_RT_NONBLOCKING_C uint64_t bridge_uptime_ns(void) {
     return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-}
-// E37 clock core realtime entries (n60/clock.h: master and satellite threads, no allocation, no lock).
-static inline N60_RT_NONBLOCKING_C uint32_t bridge_satellite_push(
-    n60_satellite *s, const float *interleaved, uint32_t frames, double hostSeconds) {
-    return n60_satellite_push(s, interleaved, frames, hostSeconds);
-}
-static inline N60_RT_NONBLOCKING_C uint32_t bridge_satellite_render(
-    n60_satellite *s, float *interleaved, uint32_t frames, double hostSeconds) {
-    return n60_satellite_render(s, interleaved, frames, hostSeconds);
 }
 N60_RT_TRUST_END_C
 
@@ -1701,7 +1692,7 @@ N60_RT_NONBLOCKING_C OSStatus N60CaptureIOProc(
             inputRight += inputView.rightStride;
         }
         UInt32 accepted = bridge->clockSync != NULL
-            ? bridge_satellite_push(
+            ? n60_satellite_push(
                 bridge->clockSync,
                 bridge->adaptiveCaptureScratch,
                 framesToStage,
@@ -1871,7 +1862,7 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
         // first block made entirely from real input (a one-block minimum; the core already fades in on priming).
         // A buffer above the scratch capacity is never rendered (it stays gated and silent).
         if (frameCount <= bridge->capacityFrames) {
-            clockMade = bridge_satellite_render(
+            clockMade = n60_satellite_render(
                 bridge->clockSync,
                 bridge->adaptiveOutputScratch,
                 frameCount,
