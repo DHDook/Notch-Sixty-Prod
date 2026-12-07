@@ -113,6 +113,7 @@ static void testSeatDesign() {
     n60_anc_seat_band b[3] = {band(40), band(65), band(100)};
     const n60_anc_seat_options o = seatOptions();
     long k = 0;
+    int reported = 0;
     for (; k < kMaxSweep; ++k) {
         n60_anc_seat_band_result res[3];
         arm(k);
@@ -122,9 +123,13 @@ static void testSeatDesign() {
             CHECK(e == 0, "design without a failure: %d", e);
             break;
         }
-        CHECK(e == N60_ANC_DESIGN_ERR_ALLOC, "design with allocation %ld failing returned %d", k, e);
+        // libstdc++'s std::stable_sort takes its scratch buffer through nothrow new and falls back to an in-place
+        // sort when it fails, so an injected failure there is absorbed and the design still succeeds.
+        CHECK(e == N60_ANC_DESIGN_ERR_ALLOC || e == 0, "design with allocation %ld failing returned %d", k, e);
+        if (e == N60_ANC_DESIGN_ERR_ALLOC) ++reported;
     }
     CHECK(k < kMaxSweep, "design sweep did not end");
+    CHECK(reported > 0, "no injected failure was reported by the design");
 }
 
 static void testFirCompile() {
@@ -134,6 +139,7 @@ static void testFirCompile() {
     CHECK(n60_anc_virtual_seat_design(b, 3, &o, res, nullptr, nullptr) == 0, "design for fir");
     for (double rate : {48000.0, 384000.0}) {
         long k = 0;
+        int reported = 0;
         for (; k < kMaxSweep; ++k) {
             n60_anc_fir_options fo{};
             fo.structSize = sizeof fo;
@@ -149,9 +155,13 @@ static void testFirCompile() {
                 CHECK(e == 0, "fir compile at %g without a failure: %d", rate, e);
                 break;
             }
-            CHECK(e == N60_ANC_DESIGN_ERR_ALLOC, "fir compile at %g with allocation %ld failing returned %d", rate, k, e);
+            // An injected failure in std::stable_sort's scratch buffer is absorbed (see testSeatDesign).
+            CHECK(e == N60_ANC_DESIGN_ERR_ALLOC || e == 0, "fir compile at %g with allocation %ld failing returned %d", rate,
+                  k, e);
+            if (e == N60_ANC_DESIGN_ERR_ALLOC) ++reported;
         }
         CHECK(k < kMaxSweep, "fir sweep at %g did not end", rate);
+        CHECK(reported > 0, "no injected failure was reported by the fir compile at %g", rate);
     }
 }
 
