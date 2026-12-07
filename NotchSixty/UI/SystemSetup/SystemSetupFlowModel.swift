@@ -21,6 +21,16 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     @Published private(set) var monoBass: SystemSetupMonoBassDesign?
     private var bassManagementBeforeMono: BassManagementConfiguration?
     @Published var correctionMode = SystemSetupCorrectionMode.default
+    /// E38 S5 (I2, Q9): the "Correct" choice, level and timing or timing only. Read through `effectiveCorrectionKind`.
+    @Published private(set) var correctionKind = RoomCorrectionCorrectionKind.levelAndTiming
+    /// E38 S5: set from `e38.timing-only-correction`; tests switch it directly. Off hides the choice.
+    var timingOnlyEnabled = FeatureFlags().isEnabled(.timingOnlyCorrection)
+    /// E38 S5: plans the timing-only install at every output rate, off the main actor (the all-pass check refuses a
+    /// plan that changes level). Tests inject a refusal.
+    var timingOnlyPlans: @Sendable (RoomCorrectionLaneInstall, [Double], RoomCorrectionRateCache) throws -> Void = {
+        install, rates, cache in
+        _ = try RoomCorrectionTimingOnlyPlanner.plans(for: install.design, sampleRates: rates, cache: cache)
+    }
     @Published var correctionTarget = SystemSetupCorrectionTarget.default
     /// Built-in sounds plus the target library's saved and imported room targets (E13 S1).
     @Published private(set) var correctionTargetChoices = SystemSetupCorrectionTarget.all
@@ -62,7 +72,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     /// E24 S3c: what Bass Apply replaced (the room configuration and its summary), the room-only lane design that
     /// Correction produced, and the bass design's grids; the installed `lanes` is always their composition.
     private var roomBeforeBass: (configuration: RoomCorrectionConfiguration, summary: RoomCorrectionCalibrationSummary?)?
-    private var roomOnlyInstall: RoomCorrectionLaneInstall?
+    private(set) var roomOnlyInstall: RoomCorrectionLaneInstall?
     /// E38 S3: why the last lane design did not use the moving-mic source as asked (stale, or mixed-phase refused).
     private(set) var laneSourceNotice: String?
     private var bassLanePlan: RoomCorrectionBassApplyPlan?
@@ -75,6 +85,8 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     private let abxSwitchHold: TimeInterval
     /// The two room-only designs the open ABX compares (minimum and mixed phase); Keep applies one of them.
     private var abxRooms: (minimum: RoomCorrectionLaneInstall, mixed: RoomCorrectionLaneInstall)?
+    /// E38 S5: true while the open ABX compares correction off (A) against timing only (B).
+    @Published private(set) var abxIsTimingOnly = false
     /// The running measure task, so Stop can cancel the seat measurer's pass.
     private var measureTask: Task<Void, Never>?
     static let verificationTimeoutSeconds = 60.0
@@ -232,6 +244,8 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
 
     private func restoreCorrectionChoices(_ choices: SystemSetupChoices) {
         if let id = choices.correctionModeID, let mode = SystemSetupCorrectionMode(rawValue: id) { correctionMode = mode }
+        correctionKind = choices.correctionKind ?? .levelAndTiming
+        if effectiveCorrectionKind == .timingOnly { correctionMode = .music }
         refreshCorrectionTargets()
         if let id = choices.correctionTargetID, let target = correctionTargetChoices.first(where: { $0.id == id }) {
             correctionTarget = target
@@ -1018,6 +1032,36 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
 
     // MARK: Correction
 
+    /// The kind Apply designs: timing only only while the flag is on.
+    var effectiveCorrectionKind: RoomCorrectionCorrectionKind { timingOnlyEnabled ? correctionKind : .levelAndTiming }
+
+    /// The included seats, for the timing-only three-seat rule.
+    var includedSeatCount: Int { calibration.seats.filter { $0.included && $0.weight > 0 }.count }
+
+    /// Why timing only cannot be applied with the seats measured, or nil (Q10).
+    var timingOnlySeatRefusal: String? {
+        effectiveCorrectionKind == .timingOnly ? SystemSetupTimingOnly.seatRefusal(included: includedSeatCount) : nil
+    }
+
+    /// Note 6: the user's EQ has its own phase choice; shown with the timing-only choice.
+    var timingOnlyEQNote: String? {
+        effectiveCorrectionKind == .timingOnly ? SystemSetupTimingOnly.eqNote(engine.stereoEQConfiguration) : nil
+    }
+
+    /// G10 (b): shown with the timing-only choice when the Bass step's lanes are applied with it.
+    var timingOnlyBassNote: String? {
+        effectiveCorrectionKind == .timingOnly && bassLanePlan != nil ? SystemSetupTimingOnly.bassNote : nil
+    }
+
+    /// The Correct choice (Q9). Timing only forces the Music latency. An applied correction is reverted first.
+    func chooseCorrectionKind(_ kind: RoomCorrectionCorrectionKind) {
+        guard timingOnlyEnabled, !flow.choices.correctionApplied else { return }
+        correctionKind = kind
+        flow.choices.correctionKind = kind == .timingOnly ? .timingOnly : nil
+        if kind == .timingOnly { correctionMode = .music }
+        persistSession()
+    }
+
     /// Builds the flow's Room Correction project from the seat records (no second measurement),
     /// then designs with the Room Correction workspace's own path.
     func prepareCorrection() {
@@ -1053,6 +1097,12 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         do {
             if !correctionIsPrepared { prepareCorrection() }
             guard correctionIsPrepared else { return }
+            if effectiveCorrectionKind == .timingOnly {
+                try await applyTimingOnlyCorrection()
+                flow.choices.correctionApplied = true
+                message = nil
+                return
+            }
             try roomProjects.setTarget(correctionTarget.curve)
             if let roomInstall = try await makeLaneInstall() {
                 let install = try composeInstall(room: roomInstall, bass: bassLanePlan)
@@ -1101,8 +1151,42 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         }
     }
 
+    /// E38 S5 (I2, note 6): timing only. Zero-dB grids with the seats' shared excess phase on the front lanes, composed
+    /// with the Bass step's grids, planned at every output rate; only then is the profile changed. No video fallback:
+    /// a plan that does not fit is refused with the reason and the previous correction stays.
+    private func applyTimingOnlyCorrection() async throws {
+        let included = includedSeatCount
+        guard included >= SystemSetupTimingOnly.minimumSeats else {
+            throw RoomCorrectionTimingOnlyError.needsThreeSeats(included: included)
+        }
+        guard let roomInstall = try await makeLaneInstall(kind: .timingOnly) else {
+            throw RoomCorrectionTimingOnlyError.needsRoomLanes
+        }
+        let install = try composeInstall(room: roomInstall, bass: bassLanePlan)
+        let rates = engine.selectedOutputDevice?.correctionSampleRates ?? [flow.choices.sampleRate ?? 48_000]
+        let cache = engine.roomCorrectionRateCache
+        let plans = timingOnlyPlans
+        try await Task.detached(priority: .userInitiated) { try plans(install, rates, cache) }.value
+        roomOnlyInstall = roomInstall
+        abxRooms = nil
+        try profiles.replaceSelectedSystemRoomCorrection(
+            RoomCorrectionConfiguration(enabled: true, lanes: install), calibrationSummary: nil)
+        // Mixed phase, so verification gates Save as it does for any mixed-phase design.
+        flow.choices.designKind = .mixedPhase
+        seatPredictions = []
+        if let frequencies = try? RoomCorrectionCore.gridFrequencies() {
+            correctionPrediction = .timing(
+                frequenciesHz: frequencies, phaseRadians: roomInstall.design.lanes.map(\.grid.correctionPhaseRadians))
+        }
+    }
+
     /// The lane-plan form of the correction, or nil when the filter path applies (legacy kernel, no enabled profile).
-    private func makeLaneInstall(forceMode: RoomCorrectionLatencyMode? = nil) async throws -> RoomCorrectionLaneInstall? {
+    /// E38 S5: `kind` timing only designs zero-dB mixed-phase grids at the Music latency from the seats alone (the
+    /// moving-mic source and the correction limit do not apply to a correction that does not change level).
+    private func makeLaneInstall(
+        forceMode: RoomCorrectionLatencyMode? = nil, kind: RoomCorrectionCorrectionKind = .levelAndTiming
+    ) async throws -> RoomCorrectionLaneInstall? {
+        let timingOnly = kind == .timingOnly
         guard let rate = flow.choices.sampleRate,
               let profile = profiles.selectedSystemOutputDeviceProfile, profile.enabled,
               let output = engine.selectedOutputDevice else { return nil }
@@ -1112,17 +1196,18 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         guard let shape = UnifiedGraphLayoutShape(roles: routePlan.programLayout.roles) else { return nil }
         let included = calibration.seats.filter { $0.included && $0.weight > 0 }
         guard !included.isEmpty else { return nil }
-        var mode = forceMode ?? correctionMode.latencyMode
+        var mode = timingOnly ? RoomCorrectionLatencyMode.defaultMusic : (forceMode ?? correctionMode.latencyMode)
         // E38 S3 (note 10, Q2): with the moving-mic source the lanes take their magnitude from it above the split and
         // their excess phase from the seats; mixed-phase needs three seats, else minimum-phase with the reason.
-        let laneSource = roomProjects.laneDesignSource()
+        // E38 S5 (note 6): timing only takes no magnitude, so it ignores the moving-mic source.
+        let laneSource = timingOnly ? (use: nil, notice: nil) : roomProjects.laneDesignSource()
         laneSourceNotice = laneSource.notice
         if let use = laneSource.use, mode.isMixedPhase,
            let reason = RoomCorrectionSourcePolicy.refusal(.mixedPhase, sweepPositions: included.count, split: use.split) {
             mode = .video
             laneSourceNotice = reason
         }
-        let limitHz = correctionLimitHz
+        let limitHz = timingOnly ? nil : correctionLimitHz
         let gridFrequencies = limitHz == nil ? [] : try RoomCorrectionCore.gridFrequencies()
         var lanes: [RoomCorrectionLaneDesign] = []
         for (source, lane) in [(MultichannelCalibrationSource.speaker(.frontLeft), shape.frontLeft),
@@ -1145,16 +1230,18 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
                     return try RoomCorrectionLaneSourceDesign.designGrid(
                         seats: seats, sampleRate: rate, mode: laneMode, pair: pair, split: split).design
                 }
-                return try RoomCorrectionCore.designGrid(seats: seats, sampleRate: rate, mainSeat: 0, mode: laneMode)
+                return try RoomCorrectionCore.designGrid(seats: seats, sampleRate: rate, mainSeat: 0, mode: laneMode, kind: kind)
             }.value
             if let limitHz { SystemSetupCorrectionLimit.apply(to: &grid, frequenciesHz: gridFrequencies, limitHz: limitHz) }
             lanes.append(RoomCorrectionLaneDesign(lane: lane, grid: grid))
         }
         guard !lanes.isEmpty else { return nil }
         let design = RoomCorrectionMultiLaneDesign(
-            latencyMode: mode, laneCount: shape.laneCount + Int(routePlan.subwooferCount), lanes: lanes)
+            latencyMode: mode, laneCount: shape.laneCount + Int(routePlan.subwooferCount), lanes: lanes,
+            correctionKind: kind)
         return RoomCorrectionLaneInstall(
-            name: "Guided Setup \(correctionTarget.title)", design: design, programLaneCount: shape.laneCount,
+            name: timingOnly ? "Guided Setup \(SystemSetupTimingOnly.activeName)" : "Guided Setup \(correctionTarget.title)",
+            design: design, programLaneCount: shape.laneCount,
             subwooferCount: Int(routePlan.subwooferCount))
     }
 
@@ -1171,6 +1258,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             }
             roomOnlyInstall = nil
             abxRooms = nil
+            abxIsTimingOnly = false
             flow.choices.correctionApplied = false
             seatPredictions = []
             correctionPrediction = nil
@@ -1223,10 +1311,20 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
                 roomImpulse: impulse, roomArrivalFrames: Double(peak), stage: stage,
                 declaredLatencyFrames: plan.declaredLatencyFrames, sampleRate: rate, criteria: criteria)
         }
+        var predictionCheck = RoomCorrectionPredictionCheck(passed: true, rmsErrorDB: predictedMainSeatErrorDB, reasons: [])
+        // E38 S5 (note 7): a measured lane that is timing only is first checked as an all-pass of the installed stage.
+        if let installed = profiles.selectedSystemProfile?.state.roomCorrection.lanes,
+           installed.design.correctionKind == .timingOnly,
+           let lane = installed.design.lanes.first(where: { $0.lane == measuredLane }),
+           installed.design.correctionKind.synthesisKind(for: lane.grid) == .timingOnly {
+            predictionCheck = try RoomCorrectionPredictionCheck.check(
+                stage: stage, grid: lane.grid, sampleRate: rate, declaredLatencyFrames: plan.declaredLatencyFrames,
+                latencyMode: installed.design.latencyMode, criteria: criteria, kind: .timingOnly)
+        }
         return RoomCorrectionDeployCandidate(
             designID: plan.designID.uuidString, kind: kind, sampleRate: rate, lanePlan: plan,
             latencyMode: correctionMode.latencyMode, measuredLane: measuredLane,
-            predictionCheck: RoomCorrectionPredictionCheck(passed: true, rmsErrorDB: predictedMainSeatErrorDB, reasons: []),
+            predictionCheck: predictionCheck,
             predicted: predicted, sweepFrames: Int(2 * rate))
     }
 
@@ -1351,6 +1449,10 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         if let reason = abxUnavailableReason { message = reason; return }
         abxPreparing = true
         defer { abxPreparing = false }
+        if SystemSetupTimingOnly.describe(applied).timingOnly {
+            await openTimingOnlyABX(applied)
+            return
+        }
         do {
             let appliedIsMixed = flow.choices.designKind == .mixedPhase
             let minimum: RoomCorrectionLaneInstall
@@ -1384,6 +1486,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             let match = try RoomCorrectionABXMatch.make(a: planA, b: planB, programLanes: common)
             let listening = calibration.seats.filter { $0.included && $0.weight > 0 }
             abxRooms = (minimum, mixed)
+            abxIsTimingOnly = false
             abx = try RoomCorrectionABXController(
                 player: abxPlayer, a: installA, b: installB, match: match, seatCount: listening.count,
                 seatNames: listening.map(\.name), logDirectory: abxDirectory, switchHold: abxSwitchHold)
@@ -1393,10 +1496,50 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         }
     }
 
+    /// E38 S5 (note 6): the timing-only blind ABX. A is correction off (the same lanes as pure delays, so level and
+    /// latency match by construction), B is the applied timing-only design; both are composed with the Bass step's grids.
+    /// These runs are logged under their own names and never count for gate G3.
+    private func openTimingOnlyABX(_ applied: RoomCorrectionLaneInstall) async {
+        do {
+            var off = applied
+            off.design = SystemSetupTimingOnly.offDesign(of: applied.design)
+            let installA = try composeInstall(room: off, bass: bassLanePlan)
+            let installB = try composeInstall(room: applied, bass: bassLanePlan)
+            try await engine.precomputeRoomCorrectionPlans(for: installA)
+            try await engine.precomputeRoomCorrectionPlans(for: installB)
+            let rate = engine.selectedOutputDevice?.nominalSampleRate ?? flow.choices.sampleRate ?? 48_000
+            let planA = try engine.roomCorrectionRateCache.plan(for: installA.design, sampleRate: rate)
+            let planB = try engine.roomCorrectionRateCache.plan(for: installB.design, sampleRate: rate)
+            let lanes = applied.design.lanes.map(\.lane).filter { $0 < applied.programLaneCount }.sorted()
+            let match = try RoomCorrectionABXMatch.make(a: planA, b: planB, programLanes: lanes)
+            let listening = calibration.seats.filter { $0.included && $0.weight > 0 }
+            abxMixedFitsEveryRate = true
+            abxIsTimingOnly = true
+            abx = try RoomCorrectionABXController(
+                player: abxPlayer, a: installA, b: installB, match: match, seatCount: listening.count,
+                seatNames: listening.map(\.name), logDirectory: abxDirectory, switchHold: abxSwitchHold,
+                names: (RoomCorrectionABXLog.correctionOffName, RoomCorrectionABXLog.timingOnlyName))
+            message = nil
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    /// Whether the applied correction is timing only (the ABX card's words and pair follow it).
+    var appliedCorrectionIsTimingOnly: Bool { SystemSetupTimingOnly.describe(roomOnlyInstall).timingOnly }
+
+    /// The ABX sheet's names for A and B, in the order they are compared.
+    var abxCandidateNames: (a: String, b: String) {
+        abxIsTimingOnly
+            ? (RoomCorrectionABXLog.correctionOffName, RoomCorrectionABXLog.timingOnlyName)
+            : (RoomCorrectionABXLog.minimumPhaseName, RoomCorrectionABXLog.mixedPhaseName)
+    }
+
     /// Closing without Keep returns to the applied design.
     func closeABX() {
         abx?.close()
         abx = nil
+        abxIsTimingOnly = false
     }
 
     /// Why "Keep B" (mixed phase) is not offered, or nil.
@@ -1408,6 +1551,10 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     /// Keeping the applied design changes nothing. Keeping the other one writes its install as Apply does, clears the
     /// verification and returns to Verify, because that design has not been verified.
     func keepABXCandidate(_ kind: SystemSetupDesignKind) {
+        if abxIsTimingOnly {
+            keepTimingOnlyABXCandidate(keepTimingOnly: kind == .mixedPhase)
+            return
+        }
         guard let controller = abx, controller.phase == .finished, let rooms = abxRooms else { return }
         if kind == .mixedPhase, let reason = keepMixedPhaseUnavailableReason { message = reason; return }
         controller.close()
@@ -1427,6 +1574,18 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         } catch {
             message = "Keeping that design failed: \(error.localizedDescription)"
         }
+    }
+
+    /// E38 S5: after a finished timing-only run, Keep B (timing only) changes nothing; Keep A (correction off) reverts
+    /// the correction as Revert does, leaving the Bass step's grids in force.
+    private func keepTimingOnlyABXCandidate(keepTimingOnly: Bool) {
+        guard let controller = abx, controller.phase == .finished else { return }
+        controller.close()
+        abx = nil
+        abxIsTimingOnly = false
+        guard !keepTimingOnly else { return }
+        revertCorrection()
+        persistSession()
     }
 
     // MARK: Save (design notes 7 and 9)
@@ -1471,7 +1630,8 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             alignmentApplied: flow.choices.alignmentApplied, bassApplied: flow.choices.bassApplied,
             correctionApplied: flow.choices.correctionApplied, designKind: flow.choices.designKind,
             seatCount: flow.choices.seatNames.count, notVerified: flow.savesAsNotVerified,
-            verificationHeadline: verificationSummary?.headline)
+            verificationHeadline: verificationSummary?.headline,
+            correctionKind: SystemSetupTimingOnly.describe(roomOnlyInstall).timingOnly ? .timingOnly : .levelAndTiming)
     }
 
     /// The summary's "Compare before and after": the same audition switch as the toolbar and the Playback menu.

@@ -235,12 +235,17 @@ enum SystemSetupGraphBuilder {
         case grids(frequenciesHz: [Double], correctionDB: [[Double]])
         /// The stereo filter's own predicted and measured aggregate responses.
         case responses(predicted: RoomCorrectionFrequencyResponse, measured: RoomCorrectionFrequencyResponse)
+        /// E38 S5: a timing-only design's phase correction (one array per front lane); the graph shows its group delay.
+        case timing(frequenciesHz: [Double], phaseRadians: [[Double]])
     }
 
     static func correction(
         seats: [MultichannelCalibrationSeat], measurements: [MultichannelCalibrationMeasurement],
         target: RoomCorrectionTargetCurve?, prediction: CorrectionPrediction?, sampleRate: Double, detail: SystemSetupGraphDetail
     ) -> SystemSetupGraph? {
+        if case .timing(let frequencies, let phases)? = prediction {
+            return timing(frequenciesHz: frequencies, phaseRadians: phases, sampleRate: sampleRate)
+        }
         let centres = centres(sampleRate: sampleRate)
         let responses = seatResponses(seats: seats, measurements: measurements, centres: centres)
         var measured: [Double]
@@ -253,7 +258,7 @@ enum SystemSetupGraphBuilder {
             measured = average(responses.map(\.bandsDB))
             let applied = average(corrections.map { bands(frequenciesHz: frequencies, magnitudeDB: $0, centres: centres) })
             predicted = applied.count == measured.count ? zip(measured, applied).map { $0 + ($1.isFinite ? $1 : 0) } : nil
-        case nil:
+        case nil, .timing?:
             measured = average(responses.map(\.bandsDB))
         }
         guard measured.contains(where: \.isFinite) else { return nil }
