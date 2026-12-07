@@ -371,6 +371,35 @@ final class Speaker3DMeasuredModeTests: XCTestCase {
         XCTAssertEqual(engine.discarded.count, 2, "nothing left to delete")
     }
 
+    /// G20: a stored measured source is read and designed off the main actor when the profiles load, so the first graph
+    /// build hits the cache; with the flag off nothing is read.
+    func testLaunchPreloadsTheStoredMeasuredDesignOffTheMainActor() async throws {
+        let store = Speaker3DMeasurementStore(rootURL: root)
+        let reference = try store.save(try measurement())
+        var arrangement = stereoArrangement()
+        arrangement.speaker3D = Speaker3DSettings(enabled: true, source: .measured, measurement: reference)
+        let url = root.appendingPathComponent("profiles.json")
+        let first = ProductProfileController(engine: AudioIOEngine(), storageURL: url)
+        try first.replaceSelectedSystemArrangement(arrangement)
+
+        let offEngine = AudioIOEngine()
+        offEngine.speaker3DRuntime.measurementStore = store
+        let off = ProductProfileController(engine: offEngine, storageURL: url)
+        XCTAssertNil(off.measuredSpeaker3DPreload, "flag off: nothing is read")
+        XCTAssertEqual(offEngine.speaker3DRuntime.designCount, 0)
+
+        flags.setEnabled(true, for: .speaker3D)
+        let engine = AudioIOEngine()
+        engine.speaker3DRuntime.measurementStore = store
+        let launched = ProductProfileController(engine: engine, storageURL: url)
+        await launched.measuredSpeaker3DPreload?.value
+        XCTAssertEqual(engine.speaker3DRuntime.designCount, 1)
+        try FileManager.default.removeItem(at: root)
+        let settings = Speaker3DSettings(enabled: true, source: .measured, measurement: reference)
+        XCTAssertNotNil(engine.speaker3DRuntime.stage(settings, sampleRate: 48_000, placement: .stereo(headphones: false)).parameters)
+        XCTAssertEqual(engine.speaker3DRuntime.designCount, 1, "graph build reads no file")
+    }
+
     // MARK: Store delete and prepare
 
     func testStoreDeletesAndPrunesUnreferencedFiles() throws {
