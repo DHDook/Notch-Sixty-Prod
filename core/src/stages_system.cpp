@@ -13,7 +13,10 @@
 //    BASS_MGMT in a phase mode (graph ABI v59, E38 S8) adds 256 + L frames on every output lane: its FIRs run on the
 //    uniform-partition engine (conv/nufir.hpp, 256 frames for any length) and the LFE input and every lane it does not
 //    filter pass through an in-stage ring of 256 + L frames (a copy, no arithmetic), so all lanes leave aligned.
-//    Mode 0 (or no trailer) adds 0 and is the ABI v58 stage bit for bit.
+//    Mode 0 (or no trailer) adds 0 and is the ABI v58 stage bit for bit. In modes 1 and 2 the bass sum passes the FIR in
+//    float (the mains are float lanes already), so the sub path is float precision there; mode 0 stays double. The FIR
+//    work is per callback and serial on the audio thread (no tail host or parallel path yet; the host keeps L within its
+//    latency budget, gap G25).
 //  - sample rate: any rate in [8 kHz, 768 kHz]. Times are converted to frames from the
 //    snapshot rate. Filters and one-pole detectors are double precision.
 //  - channels: 1..64 lanes. Pair stages need two distinct lanes. Protection and the pause
