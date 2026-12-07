@@ -19,13 +19,27 @@ extension AudioIOEngine {
     /// `e37.clock-sync` off, without satellites, or while every locked satellite resamples by less than 200 ppm.
     var clockDriftAlarm: String? {
         guard FeatureFlags().isEnabled(.clockSync) else { return nil }
-        return ClockHealth.driftAlarm(reports: clockDoctorReports(), devices: outputDevices)
+        return ClockHealth.driftAlarm(reports: clockDoctorReports(), devices: outputDevices, meterPPM: satelliteClockReadings())
+    }
+
+    /// E37 G32: Core Audio's clock reading of each running satellite against the master, settled and smoothed, so the
+    /// alarm also covers a satellite that never locks. Empty without a satellite route or a readable master clock.
+    func satelliteClockReadings() -> [String: Double] {
+        guard nChannelTransportSession != nil, let master = selectedOutputDevice else { return [:] }
+        let devices = outputDevices
+        let satellites = clockDoctorReports().filter { $0.state == .running && $0.uid != master.uid }.compactMap { report in
+            devices.first { $0.uid == report.uid }.map { ClockDriftDevice(uid: $0.uid, deviceID: $0.deviceID, name: $0.name) }
+        }
+        guard !satellites.isEmpty else { return [:] }
+        return SatelliteDriftWatch.shared.poll(
+            master: ClockDriftDevice(uid: master.uid, deviceID: master.deviceID, name: master.name), satellites: satellites)
     }
 
     /// E37 G28: the Transport page's clock sync card; nil with the flag off or without satellites.
     var clockSyncTransportSummary: (value: String, detail: String)? {
         guard FeatureFlags().isEnabled(.clockSync) else { return nil }
-        return ClockHealth.transportSummary(reports: clockDoctorReports(), devices: outputDevices)
+        return ClockHealth.transportSummary(
+            reports: clockDoctorReports(), devices: outputDevices, meterPPM: satelliteClockReadings())
     }
 
     /// The device that runs the graph's clock: the selected output (a multi-device route requires it to be the reference).
