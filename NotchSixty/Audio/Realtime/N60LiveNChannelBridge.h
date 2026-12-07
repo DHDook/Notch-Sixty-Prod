@@ -197,17 +197,17 @@ static inline bool N60LiveNChannelInputMapMatchesGraph(
 
 /// Control-plane creation. The returned bridge is an opt-in live N-channel
 /// callback engine; PR61 does not replace the shipping stereo bridge by default.
-static inline N60LiveNChannelBridge * _Nullable N60LiveNChannelBridgeCreate(
+static inline N60LiveNChannelBridge * _Nullable N60LiveNChannelBridgeCreateFromGraph(
     uint32_t transportCapacityFrames,
     N60ProgramInputMap inputMap,
-    N60LiveNChannelRenderGraph graph,
+    const N60LiveNChannelRenderGraph * _Nonnull graph,
     uint32_t outputGateMinimumBufferedFrames,
     uint32_t startupFadeFrames
 ) {
     if (transportCapacityFrames == 0u
         || outputGateMinimumBufferedFrames > transportCapacityFrames
-        || !N60LiveNChannelRenderGraphIsValid(&graph)
-        || !N60LiveNChannelInputMapMatchesGraph(&inputMap, &graph)) {
+        || !N60LiveNChannelRenderGraphIsValid(graph)
+        || !N60LiveNChannelInputMapMatchesGraph(&inputMap, graph)) {
         return NULL;
     }
 
@@ -217,7 +217,7 @@ static inline N60LiveNChannelBridge * _Nullable N60LiveNChannelBridgeCreate(
 
     bridge->transport = N60ProgramTransportCreate(
         transportCapacityFrames,
-        graph.programLayout
+        graph->programLayout
     );
     if (bridge->transport == NULL) {
         free(bridge);
@@ -225,41 +225,41 @@ static inline N60LiveNChannelBridge * _Nullable N60LiveNChannelBridgeCreate(
     }
 
     bridge->inputMap = inputMap;
-    bridge->graph = graph;
+    bridge->graph = *graph;
     // Output loudness needs each program role mapped to physical channels. A routed session has lanes: it measures the
     // roles whose speaker lanes the plan names (E28 S9) and has no Output when none do and it has no sub lane.
     // E9 S10: driven subwoofer feeds (legacy kernel subs, or 5 to 8 graph subs) follow the program roles. A routed
     // session's sub-sourced lanes are its sub feeds (E9 S10b). A routed plan with only sub lanes still has an Output plane
     // (silent roles plus the feeds), and a lane shared by a program and a sub speaker counts as both (E9 S8, G31).
     bridge->loudnessSubFeedCount = 0u;
-    for (uint32_t lane = 0; lane < graph.outputMap.routedLaneCount
+    for (uint32_t lane = 0; lane < graph->outputMap.routedLaneCount
          && bridge->loudnessSubFeedCount < N60_LOUDNESS_CAPTURE_MAX_SUB_FEEDS; ++lane) {
-        if (graph.outputMap.routedLaneIsSub[lane] == 0u) continue;
-        if (graph.outputMap.physicalChannelForRoutedLane[lane] == N60_LIVE_PHYSICAL_CHANNEL_UNMAPPED) continue;
-        bridge->loudnessSubFeedPhysical[bridge->loudnessSubFeedCount++] = graph.outputMap.physicalChannelForRoutedLane[lane];
+        if (graph->outputMap.routedLaneIsSub[lane] == 0u) continue;
+        if (graph->outputMap.physicalChannelForRoutedLane[lane] == N60_LIVE_PHYSICAL_CHANNEL_UNMAPPED) continue;
+        bridge->loudnessSubFeedPhysical[bridge->loudnessSubFeedCount++] = graph->outputMap.physicalChannelForRoutedLane[lane];
     }
-    if (graph.outputMap.routedLaneCount == 0u) {
-        const uint32_t legacySubs = graph.outputMap.bassManagementEnabled ? graph.outputMap.subwooferCount : 0u;
+    if (graph->outputMap.routedLaneCount == 0u) {
+        const uint32_t legacySubs = graph->outputMap.bassManagementEnabled ? graph->outputMap.subwooferCount : 0u;
         for (uint32_t sub = 0; sub < legacySubs && sub < N60_MAX_SUBWOOFER_OUTPUTS
              && bridge->loudnessSubFeedCount < N60_LOUDNESS_CAPTURE_MAX_SUB_FEEDS; ++sub) {
-            const uint32_t target = graph.outputMap.physicalChannelForSubwoofer[sub];
+            const uint32_t target = graph->outputMap.physicalChannelForSubwoofer[sub];
             if (target == N60_LIVE_PHYSICAL_CHANNEL_UNMAPPED) continue;
             bridge->loudnessSubFeedPhysical[bridge->loudnessSubFeedCount++] = target;
         }
-        for (uint32_t sub = 0; sub < graph.outputMap.graphSubLaneCount && sub < N60_LIVE_MAX_GRAPH_SUBWOOFERS
+        for (uint32_t sub = 0; sub < graph->outputMap.graphSubLaneCount && sub < N60_LIVE_MAX_GRAPH_SUBWOOFERS
              && bridge->loudnessSubFeedCount < N60_LOUDNESS_CAPTURE_MAX_SUB_FEEDS; ++sub) {
-            const uint32_t target = graph.outputMap.physicalChannelForGraphSub[sub];
+            const uint32_t target = graph->outputMap.physicalChannelForGraphSub[sub];
             if (target == N60_LIVE_PHYSICAL_CHANNEL_UNMAPPED) continue;
             bridge->loudnessSubFeedPhysical[bridge->loudnessSubFeedCount++] = target;
         }
     }
     bridge->loudnessCapture = N60LoudnessCaptureCreate(
-        graph.programLayout.channelCount,
-        (graph.outputMap.routedLaneCount == 0u
-            || N60LiveNChannelOutputMapRoutedHasProgramLane(&graph.outputMap)
+        graph->programLayout.channelCount,
+        (graph->outputMap.routedLaneCount == 0u
+            || N60LiveNChannelOutputMapRoutedHasProgramLane(&graph->outputMap)
             || bridge->loudnessSubFeedCount > 0u)
-            ? graph.programLayout.channelCount + bridge->loudnessSubFeedCount : 0u,
-        graph.sampleRate
+            ? graph->programLayout.channelCount + bridge->loudnessSubFeedCount : 0u,
+        graph->sampleRate
     );
     bridge->outputGateMinimumBufferedFrames = outputGateMinimumBufferedFrames;
     bridge->startupFadeFrames = startupFadeFrames;
@@ -268,7 +268,7 @@ static inline N60LiveNChannelBridge * _Nullable N60LiveNChannelBridgeCreate(
         bridge->safetyLimiterGain[physical] = 1.0f;
     }
     bridge->safetyLimiterReleaseAlpha = (float)(
-        1.0 - exp(-1.0 / (N60_LIVE_SAFETY_LIMITER_RELEASE_SECONDS * graph.sampleRate))
+        1.0 - exp(-1.0 / (N60_LIVE_SAFETY_LIMITER_RELEASE_SECONDS * graph->sampleRate))
     );
     atomic_store_explicit(
         &bridge->outputGateOpen,
@@ -281,6 +281,19 @@ static inline N60LiveNChannelBridge * _Nullable N60LiveNChannelBridgeCreate(
         memory_order_relaxed
     );
     return bridge;
+}
+
+/// By-value form kept for C harnesses and tests that already hold the graph (about 73 KB) on their stack. Production
+/// callers use `N60LiveNChannelBridgeCreateFromGraph` with a heap-held graph (E23 G115).
+static inline N60LiveNChannelBridge * _Nullable N60LiveNChannelBridgeCreate(
+    uint32_t transportCapacityFrames,
+    N60ProgramInputMap inputMap,
+    N60LiveNChannelRenderGraph graph,
+    uint32_t outputGateMinimumBufferedFrames,
+    uint32_t startupFadeFrames
+) {
+    return N60LiveNChannelBridgeCreateFromGraph(
+        transportCapacityFrames, inputMap, &graph, outputGateMinimumBufferedFrames, startupFadeFrames);
 }
 
 /// Control-plane only; callbacks must not be running.

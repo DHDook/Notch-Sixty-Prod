@@ -559,6 +559,44 @@ final class CoreAudioTransportSession {
         stop(fadeOut: false)
     }
 
+    #if DEBUG
+    /// Test seam (E23 G112): a hardware-free stereo session. It owns a real bridge and builds its graph through the real
+    /// refresh path, but opens no tap, aggregate or IO procs. Never used by the app.
+    init(testingSelectedOutput selectedOutput: AudioOutputDevice, sampleRate: Double) throws {
+        self.programSource = nil
+        self.programFoldPlan = nil
+        self.selectedOutput = selectedOutput
+        self.sameDeviceOutputPlan = nil
+        self.aggregateDeviceOutputPlan = nil
+        self.audioUnitRack = nil
+        guard let newBridge = N60RealtimeAudioBridgeCreate(Self.bridgeCapacityFrames) else {
+            throw CoreAudioTransportError.realtimeBridgeAllocationFailed
+        }
+        bridge = newBridge
+        let asbd = AudioStreamBasicDescription(
+            mSampleRate: sampleRate, mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked, mBytesPerPacket: 8, mFramesPerPacket: 1,
+            mBytesPerFrame: 8, mChannelsPerFrame: 2, mBitsPerChannel: 32, mReserved: 0)
+        tapFormat = AudioStreamFormatDescription(asbd)
+        outputFormat = AudioStreamFormatDescription(asbd)
+    }
+
+    /// Tests: `publishDSPGraph` without starting IO (there is none). Returns whether the graph accepted it.
+    @discardableResult
+    func publishForTesting(_ snapshot: DSPGraphSnapshotStorage) -> Bool {
+        refreshUnifiedGraph(for: DSPGraphSnapshotStorage(copying: snapshot), countingPublication: true)
+    }
+
+    /// Tests: the publication tally, readable after `stop` (which empties `counters()`).
+    var publicationTallyForTesting: GraphPublicationTally {
+        graphRefreshLock.lock(); defer { graphRefreshLock.unlock() }
+        return publicationTally
+    }
+
+    /// Tests: the live host, even after the session stopped being active.
+    var unifiedGraphHostForTesting: UnifiedGraphHost? { unifiedGraphHost }
+    #endif
+
     /// Returns a PASSIVE witness only for this exact running physical output.
     /// An aggregate/multi-device route or stopped session cannot produce
     /// trusted PR97 clock acquisition evidence through the stereo path.
@@ -972,7 +1010,10 @@ final class CoreAudioTransportSession {
     /// Control thread. Builds or updates the core graph for `snapshot` and attaches it. A refusal never falls back:
     /// it leaves a running graph as it was and is recorded in `lastGraphRefusal`. With `countingPublication` (only
     /// `publishDSPGraph`), the outcome joins the publication tally under the same lock hold: refused or applied in step
-    /// now, a build off the caller when it ends (E23 S9 part 3, G109).
+    /// now, a build off the caller when it ends (E23 S9 part 3, G109). A refresh that starts a build and then refuses (an
+    /// attach check after the build began) counts one failure and its later swap counts nothing (E23 G112, decided: the
+    /// caller was told the publish failed; the swap lands the snapshot `lastGraphSnapshot` already holds, so the session
+    /// and the graph agree afterwards).
     @discardableResult
     private func refreshUnifiedGraph(
         for snapshot: DSPGraphSnapshotStorage, headphone candidate: HeadphoneDeviceProfileConfiguration? = nil,

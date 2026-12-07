@@ -474,71 +474,11 @@ struct ProductionMetersView: View {
             Text("Live transport state, published latency, buffer health, and selected-device recovery policy.")
                 .foregroundStyle(.secondary)
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: DesignSpacing.m.pt)], spacing: DesignSpacing.m.pt) {
-                metricCard(
-                    title: "Active Path",
-                    value: current?.kind.displayName ?? "Stereo",
-                    detail: current?.displayName ?? "Legacy stereo render graph"
-                )
-                metricCard(
-                    title: "Published Latency",
-                    value: "\(current?.latencyFrames ?? UInt64(diagnostics?.renderKernelDiagnostics?.latencyFrames ?? 0)) frames",
-                    detail: diagnostics?.outputSampleRate.map { String(format: "%.2f ms at %.1f kHz", Double(current?.latencyFrames ?? UInt64(diagnostics?.renderKernelDiagnostics?.latencyFrames ?? 0)) * 1_000.0 / $0, $0 / 1_000.0) }
-                )
-                metricCard(
-                    title: "Buffered",
-                    value: "\(diagnostics?.sessionTransportCounters.bufferedFrames ?? 0) frames",
-                    detail: "Startup gate: \(diagnostics?.startupGateOpened == true ? "open" : "closed")"
-                )
-                metricCard(
-                    title: "Underruns",
-                    value: "\(diagnostics?.sessionTransportCounters.underrunFrames ?? 0)",
-                    detail: "Overruns \(diagnostics?.sessionTransportCounters.overrunFrames ?? 0) frames"
-                )
-                if diagnostics?.sessionTransportCounters.adaptiveSampleRateEnabled == true {
-                    let transport = diagnostics?.sessionTransportCounters ?? AudioTransportCounters()
-                    metricCard(
-                        title: "Adaptive SRC",
-                        value: String(
-                            format: "%.1f → %.1f kHz",
-                            transport.adaptiveInputSampleRate / 1_000.0,
-                            transport.adaptiveOutputSampleRate / 1_000.0
-                        ),
-                        detail: (transport.clockLockStateName.map { "\($0) · " } ?? "") + String(
-                            format: "%+.1f ppm · target %u frames · %llu dropped · %llu starved",
-                            transport.adaptiveCorrectionPPM,
-                            transport.adaptiveTargetBufferedFrames,
-                            transport.adaptiveDroppedInputFrames,
-                            transport.adaptiveStarvedOutputFrames
-                        )
-                    )
-                }
-                metricCard(
-                    title: "Recovery",
-                    value: "\(diagnostics?.recoverySuccesses ?? 0) recovered",
-                    detail: "\(diagnostics?.recoveryAttempts ?? 0) attempts · \(diagnostics?.recoveryFailures ?? 0) failures"
-                )
-                metricCard(
-                    title: "Selected Output",
-                    value: diagnostics?.selectedOutputPresent == true ? "Present" : "Unavailable",
-                    detail: diagnostics?.selectedOutputName ?? diagnostics?.selectedOutputUID ?? "No output selected"
-                )
-            }
+            transportMetricCards(diagnostics: diagnostics, current: current)
 
             if let overload, overload.enabled { ProductionOverloadCard(coordinator: overload) }
 
-            // E37 G28: the multi-DAC clock sync line, with the implausible-drift alarm when a satellite needs it.
-            if let clock = engine.clockSyncTransportSummary {
-                let alarm = engine.clockDriftAlarm
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: DesignSpacing.m.pt)], spacing: DesignSpacing.m.pt) {
-                    metricCard(title: "Clock Sync", value: clock.value, detail: alarm == nil ? clock.detail : nil)
-                }
-                if let alarm {
-                    Label(alarm, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(StatusLevel.problem.color)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
+            transportClockSync
 
             if let error = diagnostics?.lastErrorDescription {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -553,6 +493,80 @@ struct ProductionMetersView: View {
                 .font(DesignType.caption.font)
                 .foregroundStyle(.secondary)
         }
+    }
+
+    /// The Transport page's metric cards. Split out of `transportPage` so no one view-builder frame grows large (E23 G118:
+    /// the single builder was a 68 KB frame in Debug on the main thread).
+    private func transportMetricCards(
+        diagnostics: AudioDiagnosticsSnapshot?, current: ProductionTransportMeterSnapshot?
+    ) -> some View {
+    LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: DesignSpacing.m.pt)], spacing: DesignSpacing.m.pt) {
+        metricCard(
+            title: "Active Path",
+            value: current?.kind.displayName ?? "Stereo",
+            detail: current?.displayName ?? "Legacy stereo render graph"
+        )
+        metricCard(
+            title: "Published Latency",
+            value: "\(current?.latencyFrames ?? UInt64(diagnostics?.renderKernelDiagnostics?.latencyFrames ?? 0)) frames",
+            detail: diagnostics?.outputSampleRate.map { String(format: "%.2f ms at %.1f kHz", Double(current?.latencyFrames ?? UInt64(diagnostics?.renderKernelDiagnostics?.latencyFrames ?? 0)) * 1_000.0 / $0, $0 / 1_000.0) }
+        )
+        metricCard(
+            title: "Buffered",
+            value: "\(diagnostics?.sessionTransportCounters.bufferedFrames ?? 0) frames",
+            detail: "Startup gate: \(diagnostics?.startupGateOpened == true ? "open" : "closed")"
+        )
+        metricCard(
+            title: "Underruns",
+            value: "\(diagnostics?.sessionTransportCounters.underrunFrames ?? 0)",
+            detail: "Overruns \(diagnostics?.sessionTransportCounters.overrunFrames ?? 0) frames"
+        )
+        if diagnostics?.sessionTransportCounters.adaptiveSampleRateEnabled == true {
+            let transport = diagnostics?.sessionTransportCounters ?? AudioTransportCounters()
+            metricCard(
+                title: "Adaptive SRC",
+                value: String(
+                    format: "%.1f → %.1f kHz",
+                    transport.adaptiveInputSampleRate / 1_000.0,
+                    transport.adaptiveOutputSampleRate / 1_000.0
+                ),
+                detail: (transport.clockLockStateName.map { "\($0) · " } ?? "") + String(
+                    format: "%+.1f ppm · target %u frames · %llu dropped · %llu starved",
+                    transport.adaptiveCorrectionPPM,
+                    transport.adaptiveTargetBufferedFrames,
+                    transport.adaptiveDroppedInputFrames,
+                    transport.adaptiveStarvedOutputFrames
+                )
+            )
+        }
+        metricCard(
+            title: "Recovery",
+            value: "\(diagnostics?.recoverySuccesses ?? 0) recovered",
+            detail: "\(diagnostics?.recoveryAttempts ?? 0) attempts · \(diagnostics?.recoveryFailures ?? 0) failures"
+        )
+        metricCard(
+            title: "Selected Output",
+            value: diagnostics?.selectedOutputPresent == true ? "Present" : "Unavailable",
+            detail: diagnostics?.selectedOutputName ?? diagnostics?.selectedOutputUID ?? "No output selected"
+        )
+    }
+    }
+
+    /// The multi-DAC clock sync line and its drift alarm (E23 G118).
+    @ViewBuilder
+    private var transportClockSync: some View {
+    // E37 G28: the multi-DAC clock sync line, with the implausible-drift alarm when a satellite needs it.
+    if let clock = engine.clockSyncTransportSummary {
+        let alarm = engine.clockDriftAlarm
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: DesignSpacing.m.pt)], spacing: DesignSpacing.m.pt) {
+            metricCard(title: "Clock Sync", value: clock.value, detail: alarm == nil ? clock.detail : nil)
+        }
+        if let alarm {
+            Label(alarm, systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(StatusLevel.problem.color)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
     }
 
     private var dynamicsPage: some View {

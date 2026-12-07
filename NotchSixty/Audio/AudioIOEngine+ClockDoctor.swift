@@ -4,7 +4,7 @@ import Foundation
 struct RoutedSessionRequest {
     let output: AudioOutputDevice
     let routePlan: LiveNChannelOutputRoutePlan
-    let renderGraph: N60LiveNChannelRenderGraph
+    let renderGraph: HeapCStruct<N60LiveNChannelRenderGraph>
     let outputGain: Float
     let audioUnitRack: AudioUnitLiveRackSwitchboard?
     let configuration: UnifiedGraphConfiguration
