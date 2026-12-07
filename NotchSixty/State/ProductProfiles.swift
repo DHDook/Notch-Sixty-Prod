@@ -3016,6 +3016,10 @@ struct RoomCorrectionDesign: Identifiable, Codable, Equatable, Sendable {
     var predictedRightResponse: RoomCorrectionFrequencyResponse?
     var recommendedHeadroomDB: Double
     var algorithmVersion: String
+    /// E38 S6 (I3): what the design corrects. Nil is level only, the design every project had before; the stereo
+    /// `filter` then carries it. A lane kind carries its lanes in `laneInstall` and a one-tap placeholder `filter`.
+    var kind: RoomCorrectionDesignKind? = nil
+    var laneInstall: RoomCorrectionLaneInstall? = nil
 }
 
 struct RoomCorrectionProject: Identifiable, Codable, Equatable, Sendable {
@@ -3203,6 +3207,13 @@ struct RoomCorrectionProject: Identifiable, Codable, Equatable, Sendable {
             throw RoomCorrectionProjectError.invalidProject("Correction design metadata is invalid.")
         }
         if let target = design.target { try validateTarget(target) }
+        switch (design.effectiveKind.isLaneKind, design.laneInstall) {
+        case (false, nil): break
+        case (true, let install?):
+            do { try install.validate() } catch { throw RoomCorrectionProjectError.invalidProject("Lane correction design is invalid.") }
+        default:
+            throw RoomCorrectionProjectError.invalidProject("Correction design kind and lanes do not match.")
+        }
         if let sourcePositions = design.sourcePositions {
             guard !sourcePositions.isEmpty,
                   Set(sourcePositions.map(\.id)).count == sourcePositions.count,

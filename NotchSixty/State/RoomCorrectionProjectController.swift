@@ -256,11 +256,18 @@ final class RoomCorrectionProjectController: ObservableObject {
     var sourceSplit: () -> RoomCorrectionSourceSplit = { RoomCorrectionSourceSplit(frequencyHz: 200, hasSubwoofer: false) }
     /// The moving-mic entries' own gate (`MovingMicCaptureLauncher.isAvailable`); off keeps every design on sweeps.
     var magnitudeSourceAvailable: () -> Bool = { MovingMicCaptureLauncher.isAvailable }
-    @Published private(set) var selectedDesignVerification:
+    @Published internal(set) var selectedDesignVerification:
         RoomCorrectionDesignVerificationReport?
     @Published private(set) var lastGeneratedTargetReport:
         IntelligentTargetGenerationReport?
-    @Published private(set) var lastErrorDescription: String?
+    @Published internal(set) var lastErrorDescription: String?
+    /// E38 S6 (I3): the lane layout, output rates and plan source the page's lane kinds design and install against.
+    /// Nil: no enabled speaker profile on the unified graph, so no lane kind. S7 sets it from the engine and profile.
+    var laneEnvironment: () -> RoomCorrectionPageLaneEnvironment? = { nil }
+    /// E38 S6: set from `e38.page-timing-correction`; tests switch it directly. Off designs level only, as before.
+    var pageTimingEnabled = FeatureFlags().isEnabled(.pageTimingCorrection)
+    /// E38 S6 (Q22): why the last design is level only although a lane kind was asked for, or nil.
+    @Published var laneDesignNotice: String?
 
     init(
         profiles: ProductProfileController,
@@ -405,7 +412,7 @@ final class RoomCorrectionProjectController: ObservableObject {
     /// paths and impulse responses into `RoomModelStore`. Failure never blocks the retain.
     var roomModelRecorder: ((RoomCorrectionMeasurementPosition, UUID, UUID) throws -> Void)?
 
-    private func gatedPositions(_ positions: [RoomCorrectionMeasurementPosition]) throws -> [RoomCorrectionMeasurementPosition] {
+    func gatedPositions(_ positions: [RoomCorrectionMeasurementPosition]) throws -> [RoomCorrectionMeasurementPosition] {
         try roomModelGate?(.roomCorrectionDesign, positions) ?? positions
     }
 
@@ -652,6 +659,7 @@ final class RoomCorrectionProjectController: ObservableObject {
     func verification(
         for design: RoomCorrectionDesign
     ) throws -> RoomCorrectionDesignVerificationReport {
+        if design.effectiveKind.isLaneKind { throw RoomCorrectionPageTimingError.checkedAtDeploy }
         let current = try requiredProject()
         guard current.designs.contains(where: { $0.id == design.id }) else {
             throw RoomCorrectionProjectControllerError.designNotFound(
@@ -680,6 +688,10 @@ final class RoomCorrectionProjectController: ObservableObject {
            design.sourcePositions?.contains(where: { $0.id == source.source.id }) == true,
            let reason = source.source.staleReason(current: captureStamp?()) {
             throw RoomCorrectionProjectControllerError.magnitudeSourceUnusable(reason)
+        }
+        if design.effectiveKind.isLaneKind {
+            try deployLaneDesign(design)
+            return
         }
         let report = try verification(for: design)
         selectedDesignVerification = report
@@ -828,7 +840,7 @@ final class RoomCorrectionProjectController: ObservableObject {
         }
     }
 
-    private func requiredProject() throws -> RoomCorrectionProject {
+    func requiredProject() throws -> RoomCorrectionProject {
         guard let systemID = selectedPlaybackSystemID else {
             throw RoomCorrectionProjectControllerError.noSelectedPlaybackSystem
         }
@@ -1026,7 +1038,7 @@ final class RoomCorrectionProjectController: ObservableObject {
     /// The split the page shows next to the picker.
     var magnitudeSourceSplit: RoomCorrectionSourceSplit { sourceSplit() }
 
-    private func persistAndPublish(_ updated: RoomCorrectionProject) throws {
+    func persistAndPublish(_ updated: RoomCorrectionProject) throws {
         try store.save(updated)
         project = updated
         refreshSelectedDesignVerification(in: updated)
@@ -1040,6 +1052,10 @@ final class RoomCorrectionProjectController: ObservableObject {
               let design = project.designs.first(where: {
                   $0.id == selectedID
               }) else {
+            selectedDesignVerification = nil
+            return
+        }
+        guard !design.effectiveKind.isLaneKind else {
             selectedDesignVerification = nil
             return
         }
