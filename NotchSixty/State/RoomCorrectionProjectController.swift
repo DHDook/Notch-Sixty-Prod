@@ -256,11 +256,11 @@ final class RoomCorrectionProjectController: ObservableObject {
     var sourceSplit: () -> RoomCorrectionSourceSplit = { RoomCorrectionSourceSplit(frequencyHz: 200, hasSubwoofer: false) }
     /// The moving-mic entries' own gate (`MovingMicCaptureLauncher.isAvailable`); off keeps every design on sweeps.
     var magnitudeSourceAvailable: () -> Bool = { MovingMicCaptureLauncher.isAvailable }
-    @Published internal(set) var selectedDesignVerification:
+    @Published var selectedDesignVerification:
         RoomCorrectionDesignVerificationReport?
     @Published private(set) var lastGeneratedTargetReport:
         IntelligentTargetGenerationReport?
-    @Published internal(set) var lastErrorDescription: String?
+    @Published var lastErrorDescription: String?
     /// E38 S6 (I3): the lane layout, output rates and plan source the page's lane kinds design and install against.
     /// Nil: no enabled speaker profile on the unified graph, so no lane kind. S7 sets it from the engine and profile.
     var laneEnvironment: () -> RoomCorrectionPageLaneEnvironment? = { nil }
