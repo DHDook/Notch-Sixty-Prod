@@ -254,6 +254,46 @@ final class ClockSyncEndToEndTests: XCTestCase {
         }
     }
 
+    // MARK: G32
+
+    /// The engine alarm also reads Core Audio's clock for each satellite (`SatelliteDriftWatch`): a 37 ppm satellite
+    /// that resamples calmly but whose device clock reads 240 ppm off raises the alarm once the reading has settled,
+    /// through the Dashboard and Transport accessors; a reading that agrees raises none.
+    func testEngineAlarmUsesTheCoreAudioClockReadingThroughProductionWiring() throws {
+        final class Clock: DeviceClockSource {
+            var satellitePPM = 0.0
+            func reading(for device: ClockDriftDevice) -> DeviceClockReading {
+                device.uid == "main" ? .rateScalar(1) : .rateScalar(1 / (1 + satellitePPM * 1e-6))
+            }
+        }
+        let clock = Clock()
+        SatelliteDriftWatch.shared.source = clock
+        defer {
+            SatelliteDriftWatch.shared.source = CoreAudioDeviceClockSource()
+            SatelliteDriftWatch.shared.reset()
+        }
+        for (ppm, alarmed) in [(240.0, true), (20.0, false)] {
+            SatelliteDriftWatch.shared.reset()
+            clock.satellitePPM = ppm
+            let run = try start(rate: 48_000)
+            defer { run.engine.removeTestingNChannelSession() }
+            let rig = try XCTUnwrap(SatelliteRig(
+                session: run.session, output: run.output, rate: 48_000, masterBuffer: 512, satelliteBuffer: 480,
+                satelliteOffsetFrames: 1_000, satellitePpm: 37, masterAirFrames: 0, satelliteAirFrames: 0))
+            XCTAssertNotNil(rig.run(until: 6) { $0.followerState == N60_CLOCK_STATE_LOCKED }, "\(ppm) ppm")
+            for _ in 1..<SatelliteDriftWatch.settleReadings {
+                XCTAssertNil(run.engine.clockDriftAlarm, "\(ppm): the first readings are still settling")
+            }
+            if alarmed {
+                let alarm = try XCTUnwrap(run.engine.clockDriftAlarm)
+                XCTAssertTrue(alarm.hasPrefix("sat runs +240 ppm from the master"), alarm)
+                XCTAssertEqual(try XCTUnwrap(run.engine.clockSyncTransportSummary).detail, alarm)
+            } else {
+                XCTAssertNil(run.engine.clockDriftAlarm)
+            }
+        }
+    }
+
     // MARK: G31
 
     /// The routed start itself (`buildTransport`, then `buildRoutedTransport`) wires the satellite callback: its session
