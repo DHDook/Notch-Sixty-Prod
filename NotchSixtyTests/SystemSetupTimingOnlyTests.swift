@@ -500,7 +500,10 @@ final class SystemSetupTimingOnlyTests: XCTestCase {
             let corrected = try spec(eq: eq, rate: rate, plan: plan)
             let kinds = corrected.stages.map(\.kind)
             let peq = try XCTUnwrap(kinds.firstIndex(of: N60_STAGE_PEQ.rawValue), "\(label): the EQ is in the graph")
-            let fir = try XCTUnwrap(kinds.firstIndex(of: N60_STAGE_ROOM_FIR.rawValue), "\(label): the room lanes are in the graph")
+            // Single band with `e9.long-fir` (graduated); with it off (the nightly flags-off matrix) the higher rates carry
+            // the lanes on the two-band stage.
+            let roomKinds = [N60_STAGE_ROOM_FIR.rawValue, N60_STAGE_ROOM_FIR_TWO_BAND.rawValue]
+            let fir = try XCTUnwrap(kinds.firstIndex { roomKinds.contains($0) }, "\(label): the room lanes are in the graph")
             XCTAssertLessThan(peq, fir, "\(label): PEQ ahead of ROOM_FIR")
 
             let frames = Int(0.4 * rate)
