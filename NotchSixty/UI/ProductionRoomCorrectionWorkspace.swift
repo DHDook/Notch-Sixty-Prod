@@ -30,6 +30,7 @@ struct ProductionRoomCorrectionWorkspace: View {
     @State private var history = EditHistory<RoomCorrectionPageEditState>()
     @Environment(\.undoManager) private var undoManager
     @State private var designName = ""
+    @State private var designKind: RoomCorrectionDesignKind = .levelOnly
     @State private var designPreview: RoomCorrectionCorrectionPreview?
     @State private var intelligentTargetPreference:
         IntelligentTargetPreference = .neutral
@@ -854,6 +855,14 @@ struct ProductionRoomCorrectionWorkspace: View {
                 }
             }
 
+            if FeatureFlags().isEnabled(.pageTimingCorrection) {
+                RoomCorrectionCorrectKindPicker(
+                    kind: $designKind,
+                    availability: RoomCorrectionPageTimingPresentation.availability(
+                        positions: projects.positions, hasLanes: projects.laneEnvironment() != nil),
+                    notice: projects.laneDesignNotice)
+            }
+
             HStack(spacing: DesignSpacing.m.pt) {
                 Button {
                     previewCurrentDesign()
@@ -869,7 +878,7 @@ struct ProductionRoomCorrectionWorkspace: View {
                 Button {
                     generateCurrentDesign()
                 } label: {
-                    Label("Generate FIR", systemImage: "wand.and.stars")
+                    Label(designKind.isLaneKind ? "Generate correction" : "Generate FIR", systemImage: "wand.and.stars")
                 }
                 .buttonStyle(.glassProminent)
                 .disabled(projects.target == nil || projects.aggregate == nil)
@@ -904,7 +913,9 @@ struct ProductionRoomCorrectionWorkspace: View {
                         HStack(spacing: DesignSpacing.m.pt) {
                             VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
                                 Text(design.name).font(DesignType.label.font.weight(.medium))
-                                Text("\(design.parameters.requestedTapCount.formatted()) taps · \(formattedRate(design.sampleRate)) · headroom \(design.recommendedHeadroomDB, specifier: "%.1f") dB")
+                                Text(design.effectiveKind.isLaneKind
+                                    ? "\(design.effectiveKind.title) · \(formattedRate(design.sampleRate))"
+                                    : "\(design.parameters.requestedTapCount.formatted()) taps · \(formattedRate(design.sampleRate)) · headroom \(design.recommendedHeadroomDB, specifier: "%.1f") dB")
                                     .font(DesignType.caption.font)
                                     .foregroundStyle(.secondary)
                             }
@@ -936,6 +947,9 @@ struct ProductionRoomCorrectionWorkspace: View {
 
             if let selected = projects.selectedDesign {
                 Divider()
+                if selected.effectiveKind.isLaneKind {
+                    RoomCorrectionLaneDesignSummary(design: selected)
+                }
                 if let verification = projects.selectedDesignVerification {
                     HStack(spacing: DesignSpacing.m.pt) {
                         Label(
@@ -1080,7 +1094,7 @@ struct ProductionRoomCorrectionWorkspace: View {
                     .disabled(
                         selectedDesignIsDeployed
                             || profiles.selectedSystemProfile == nil
-                            || projects.selectedDesignVerification?.accepted != true
+                            || (!selected.effectiveKind.isLaneKind && projects.selectedDesignVerification?.accepted != true)
                     )
                 }
                 Text("Deployment embeds the design's recommended safety attenuation in the room-owned FIR. Content Preset preamp/headroom remain unchanged, and the deployed filter remains available even if the room-project sidecar is later unavailable.")
@@ -1238,15 +1252,29 @@ struct ProductionRoomCorrectionWorkspace: View {
         actionError = nil
         let trimmed = designName.trimmingCharacters(in: .whitespacesAndNewlines)
         let fallback = projects.target.map { "\($0.name) Correction" } ?? "Room Correction"
-        do {
-            _ = try projects.generateDesign(
-                parameters: currentDesignParameters,
-                name: trimmed.isEmpty ? fallback : trimmed
-            )
-            designName = ""
-            designPreview = try? projects.previewDesign(parameters: currentDesignParameters)
-        } catch {
-            actionError = error.localizedDescription
+        let name = trimmed.isEmpty ? fallback : trimmed
+        let parameters = currentDesignParameters
+        guard FeatureFlags().isEnabled(.pageTimingCorrection), designKind.isLaneKind else {
+            projects.laneDesignNotice = nil
+            do {
+                _ = try projects.generateDesign(parameters: parameters, name: name)
+                designName = ""
+                designPreview = try? projects.previewDesign(parameters: parameters)
+            } catch {
+                actionError = error.localizedDescription
+            }
+            return
+        }
+        // E38 S7: the lane kinds design off the main actor; level and timing falls back with a notice (Q22).
+        let kind = designKind
+        Task { @MainActor in
+            do {
+                _ = try await projects.generateKindDesign(kind: kind, parameters: parameters, name: name)
+                designName = ""
+                designPreview = try? projects.previewDesign(parameters: parameters)
+            } catch {
+                actionError = error.localizedDescription
+            }
         }
     }
 
@@ -1699,7 +1727,7 @@ private struct RoomCorrectionAcousticDiagnosticsPanel: View {
     }
 }
 
-private struct RoomCorrectionDiagnosticLineChart: View {
+struct RoomCorrectionDiagnosticLineChart: View {
     enum XAxis: Equatable {
         case time
         case logFrequency

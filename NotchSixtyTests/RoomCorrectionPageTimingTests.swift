@@ -412,9 +412,89 @@ final class RoomCorrectionPageTimingTests: XCTestCase {
         XCTAssertThrowsError(try fixture.controller.verification(for: design))
     }
 
-    func testFlagIsListedAndOff() {
+    func testFlagIsListedAndGraduated() {
         XCTAssertTrue(FeatureFlag.all.contains(.pageTimingCorrection))
-        XCTAssertFalse(FeatureFlag.pageTimingCorrection.graduated)
+        XCTAssertTrue(FeatureFlag.pageTimingCorrection.graduated)
         XCTAssertEqual(FeatureFlag.pageTimingCorrection.id, "e38.page-timing-correction")
+        XCTAssertTrue(FeatureFlags().isEnabled(.pageTimingCorrection))
+    }
+
+    // MARK: E38 S7: the page's picker, reasons and end-to-end designs (G20, G21, G22)
+
+    func testEveryKindDesignsAndDeploysAtEveryRate() async throws {
+        for rate in Self.rates {
+            for kind in RoomCorrectionDesignKind.allCases {
+                let fixture = try makeFixture(rates: [rate])
+                defer { try? FileManager.default.removeItem(at: fixture.root) }
+                try retainSeats(fixture, rate: rate)
+                let label = "\(kind.rawValue) at \(rate) Hz"
+                let design = try await fixture.controller.generateKindDesign(kind: kind, parameters: pageParameters)
+                XCTAssertEqual(design.effectiveKind, kind, "\(label): \(fixture.controller.laneDesignNotice ?? "")")
+                guard kind.isLaneKind else { continue }  // level only deploys through the verifier (existing tests)
+                try fixture.controller.deploySelectedDesign()
+                let installed = fixture.profiles.selectedSystemProfile?.state.roomCorrection
+                if kind.isLaneKind {
+                    XCTAssertEqual(installed?.lanes, design.laneInstall, label)
+                    XCTAssertEqual(installed?.lanes?.design.correctionKind, kind.correctionKind, label)
+                    XCTAssertNotNil(RoomCorrectionPageTimingPresentation.installedKindLine(try XCTUnwrap(installed)), label)
+                } else {
+                    XCTAssertNil(installed?.lanes, label)
+                    XCTAssertNotNil(installed?.filter, label)
+                    XCTAssertNil(RoomCorrectionPageTimingPresentation.installedKindLine(try XCTUnwrap(installed)), label)
+                }
+            }
+        }
+    }
+
+    func testTimingOnlyLeavesLevelAloneAndShowsItsGroupDelay() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        try retainSeats(fixture, rate: 48_000)
+        let design = try await fixture.controller.generateKindDesign(kind: .timingOnly, parameters: pageParameters)
+        for lane in try XCTUnwrap(design.laneInstall).design.lanes {
+            XCTAssertEqual(lane.grid.correctionDB.map { abs($0) }.max() ?? 1, 0, accuracy: 1.0e-9, "timing only is 0 dB")
+        }
+        let latency = try XCTUnwrap(RoomCorrectionPageTimingPresentation.latencyMilliseconds(design))
+        XCTAssertEqual(latency, RoomCorrectionLatencyMode.defaultMusic.budgetSeconds * 1_000, accuracy: 1.0e-9)
+        let series = try XCTUnwrap(RoomCorrectionPageTimingPresentation.groupDelay(design))
+        XCTAssertEqual(series.x.count, series.y.count)
+        XCTAssertGreaterThan(series.x.count, 8)
+        XCTAssertTrue(series.y.allSatisfy(\.isFinite))
+        XCTAssertLessThanOrEqual(series.x.max() ?? .infinity, SystemSetupGraphBuilder.timingHighHz)
+        XCTAssertGreaterThan(series.y.map { abs($0) }.max() ?? 0, 0, "the excess-phase seats leave a group-delay curve")
+
+        let levelOnly = try await fixture.controller.generateKindDesign(kind: .levelOnly, parameters: pageParameters)
+        XCTAssertNil(RoomCorrectionPageTimingPresentation.latencyMilliseconds(levelOnly))
+        XCTAssertNil(RoomCorrectionPageTimingPresentation.groupDelay(levelOnly))
+    }
+
+    func testAvailabilityGivesTheReasonForEachKind() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        try retainSeats(fixture, rate: 48_000, count: 3)
+        var rows = RoomCorrectionPageTimingPresentation.availability(positions: fixture.controller.positions, hasLanes: true)
+        XCTAssertEqual(rows.map(\.kind), RoomCorrectionDesignKind.allCases)
+        XCTAssertTrue(rows.allSatisfy { $0.reason == nil }, "three positions with inputs allow every kind")
+
+        // G21: two positions allow level only, with the reason on both lane kinds.
+        let two = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: two.root) }
+        try retainSeats(two, rate: 48_000, count: 2)
+        rows = RoomCorrectionPageTimingPresentation.availability(positions: two.controller.positions, hasLanes: true)
+        XCTAssertNil(rows.first { $0.kind == .levelOnly }?.reason)
+        XCTAssertTrue(rows.first { $0.kind == .levelAndTiming }?.reason?.contains("three") == true)
+        XCTAssertTrue(rows.first { $0.kind == .timingOnly }?.reason?.contains("three") == true)
+
+        // No enabled speaker profile: the lane kinds say so.
+        rows = RoomCorrectionPageTimingPresentation.availability(positions: fixture.controller.positions, hasLanes: false)
+        XCTAssertNil(rows.first { $0.kind == .levelOnly }?.reason)
+        XCTAssertEqual(rows.first { $0.kind == .timingOnly }?.reason, RoomCorrectionPageTimingError.needsRoomLanes.errorDescription)
+    }
+
+    func testProductionEnvironmentIsNilWithoutAnEnabledProfileOnTheSelectedOutput() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let engine = AudioIOEngine(deviceCatalog: OutputCatalogFixture())
+        XCTAssertNil(RoomCorrectionPageLaneEnvironment.current(profiles: fixture.profiles, engine: engine))
     }
 }

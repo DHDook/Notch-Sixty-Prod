@@ -760,7 +760,7 @@ graduated in its last slice, and is added to this section by its first slice PR.
   - [x] S5 `e38/timing-only-ship` — PR pending (e38/timing-only-ship): "Timing only (keep my EQ)" on the guided "Correct the room" step (Music only, three seats, target and source skipped, EQ note, group-delay graph, ABX against off), end-to-end test, E22 bench item, `e38.timing-only-correction` graduated
 - [ ] I3 timing correction on the Room Correction page (admitted 6 Dec 2026; flag `e38.page-timing-correction`; plan approved by the owner 6 Dec 2026, #902)
   - [~] S6 `e38/page-seat-irs`: positions keep IRs and arrivals, design kind (level only, level and timing, timing only) from the seats, lane install for the page (built dark; S7 wires the UI, G20) — PR pending (e38/page-seat-irs)
-  - [ ] S7 `e38/page-timing-ship`: "Correct" picker on the design card, status, end-to-end test, E22 bench item, flag graduated
+  - [x] S7 `e38/page-timing-ship`: "Correct" picker on the design card, status, end-to-end test, E22 bench item, flag graduated
 - [ ] I4 crossover phase modes (admitted 6 Dec 2026; flag `e38.crossover-phase-modes`; plan approved 6 Dec 2026)
   - [ ] S8 `e38/xover-phase-core` (needs-owner: realtime `BASS_MGMT`, graph and xover ABI): linear and phase-compensated bass-management paths, shared all-pass correction design, reference-lab case at the eight rates
   - [ ] S9 `e38/xover-phase-bass` (needs-owner): bass-management mode, picker with latency, budget, Video mode, ANC fingerprint
