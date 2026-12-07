@@ -158,6 +158,23 @@ now lists no third-party component. Post-PR42 SOFA/AES69 work had added a delibe
 This superseded the older PR42 statement; after G66b the PR42 statement holds again: no bundled third-party production component
 requires a redistribution notice.
 
+### E14 S1b: stereo upmixer decomposition (correlation mask, clean room)
+
+`core/src/upmix/upmix.cpp` (`Engine::runFrame`) splits primary from ambience with an inter-channel correlation mask and pans
+the primary by a level-only index. Owner decisions of 5 and 6 Dec 2026 (`docs/epics/E14.md`, Q7): the S1 principal-component
+split, its eigenvector pan angle, the projection onto a primary vector and the phase-weighted centre share were deleted
+outright; nothing remains behind a switch or as a test reference. Git history (#719) is the only record.
+
+- Sources of truth: Avendano and Jot, "Ambience extraction and synthesis from stereo signals for multi-channel audio
+  up-mix" (ICASSP 2002) and "A frequency-domain approach to multichannel upmix" (JAES 52(7/8), 2004); the expired
+  US 7,567,845, US 7,412,380, US 7,257,231 and US 8,280,077; Pulkki, JAES 45(6), 1997 (pairwise constant-power panning);
+  Kendall, Computer Music Journal 19(4), 1995 (all-pass decorrelation). Independently written from those public
+  descriptions; no third-party source code was read or copied. Citation details are re-checked against the AES, IEEE and
+  USPTO records in E14 S2 (gap G1).
+- The patent reading behind the change (the split likely inside US 9,088,855 B2 and US 8,204,237 B2) is the project's own
+  and not legal advice; the owner accepted it (E14 G2).
+- No dependency added; no Apple framework in the core path.
+
 ### E21 G66a: core SOFA decode (in-house, clean room)
 
 `core/src/sofa/inflate.cpp`, `core/src/sofa/hdf5_reader.cpp` and `core/src/sofa/sofa_file.cpp` decode AES69 (SOFA) files for
