@@ -211,7 +211,7 @@ enum Speaker3DMeasurementCapture {
 }
 
 /// The saved measurements, one file each under Application Support (inside the sandbox container).
-final class Speaker3DMeasurementStore {
+final class Speaker3DMeasurementStore: Sendable {
     private let rootURL: URL
 
     init(rootURL: URL? = nil) {
@@ -233,6 +233,27 @@ final class Speaker3DMeasurementStore {
         try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
         try JSONEncoder().encode(StoredMeasurement(measurement)).write(to: url(for: measurement.id), options: .atomic)
         return measurement.reference
+    }
+
+    /// Removes one saved measurement (a missing file is not an error).
+    func delete(_ reference: Speaker3DMeasurementReference) throws {
+        do { try FileManager.default.removeItem(at: url(for: reference.id)) } catch CocoaError.fileNoSuchFile {}
+    }
+
+    /// The ids of the saved measurement files.
+    func savedIDs() -> [UUID] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: rootURL.path)) ?? []
+        return names.compactMap { $0.hasSuffix(".json") ? UUID(uuidString: String($0.dropLast(5))) : nil }
+    }
+
+    /// Deletes every saved measurement not in `keeping` (a file no profile refers to any more). Returns how many went.
+    @discardableResult
+    func prune(keeping: Set<UUID>) -> Int {
+        var removed = 0
+        for id in savedIDs() where !keeping.contains(id) {
+            if (try? FileManager.default.removeItem(at: url(for: id))) != nil { removed += 1 }
+        }
+        return removed
     }
 
     func load(_ reference: Speaker3DMeasurementReference) throws -> Speaker3DMeasurement {

@@ -78,7 +78,7 @@ struct Speaker3DCard: View {
             if let measureFlow, let calibration {
                 Speaker3DMeasureSheet(
                     flow: measureFlow, microphone: calibration.microphone,
-                    onSaved: { controller.useMeasurement($0) }, onClose: { self.measureFlow = nil })
+                    onSaved: { reference in Task { await controller.useMeasurement(reference) } }, onClose: { self.measureFlow = nil })
             }
         }
         .background(.regularMaterial, in: .rect(cornerRadius: 22))
@@ -114,8 +114,13 @@ struct Speaker3DCard: View {
                 VStack(alignment: .leading, spacing: 6) { Text("Design from"); picker; measureButton }
             }
             if let note = controller.measurementNote {
-                Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("speaker3d-measurement-note")
+                HStack(spacing: 12) {
+                    Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("speaker3d-measurement-note")
+                    Button("Delete measurement", role: .destructive) { controller.deleteMeasurement() }
+                        .controlSize(.small)
+                        .accessibilityIdentifier("speaker3d-delete-measurement")
+                }
             }
         }
     }
@@ -124,13 +129,9 @@ struct Speaker3DCard: View {
     private var measureButton: some View {
         if let calibration {
             Button("Measure at my ears…") {
-                guard let rate = calibration.engine.selectedOutputDevice?.nominalSampleRate, rate > 0 else { return }
-                measureFlow = Speaker3DMeasureFlow(
-                    environment: Speaker3DLiveMeasureEnvironment(
-                        calibration: calibration, store: calibration.engine.speaker3DRuntime.measurementStore),
-                    sampleRate: rate)
+                measureFlow = Speaker3DMeasureLauncher.makeFlow(calibration: calibration)
             }
-            .disabled(calibration.engine.selectedOutputDevice == nil)
+            .disabled(calibration.engine.selectedOutputDevice?.nominalSampleRate ?? 0 <= 0)
             .accessibilityIdentifier("speaker3d-measure")
         }
     }
