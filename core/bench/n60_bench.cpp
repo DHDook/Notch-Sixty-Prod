@@ -9,7 +9,8 @@
 //   R17 the E35 crosstalk canceller alone on two lanes at the design length (40 ms of taps: 2,048 at 48 kHz, 16,384 at
 //       384 kHz), also at a 16-frame "tiny" block, where one callback in sixteen completes a 256-frame partition (E35 G7)
 //   R18 surround from two speakers (E35 G6): the 7.1 capture-side virtual-speaker render (n60/xtc_surround.h, 20 ms early
-//       responses and an 80 ms late tail) followed by the R17 canceller, both on one thread as on the driver path; also tiny
+//       responses and an 80 ms late tail) followed by the R17 canceller, both on one thread as on the driver path; also tiny,
+//       and above 192 kHz a 32-frame "small" block, the smallest buffer the product renders it at there (E35 G19)
 //   R19 the E14 UPMIX stage (correlation-mask upmix with the multichannel pass-through) on the 7.1.4 layout, front pair fed;
 //       the STFT frame runs in the callback that completes each hop, so p99.9 and max read the worst callback (E14 G5);
 //       also tiny (reported, not judged)
@@ -934,6 +935,12 @@ Gate compareBaseline(const Results &cur, const Results &base) {
 // minimumBufferFramesAbove192k), so its 352.8 and 384 kHz tiny rows are reported only.
 bool tinyJudgedFor(const std::string &scn, double rate) { return scn == "R17" || (scn == "R18" && rate <= 192000.5); }
 
+// E35 G19: above 192 kHz R18 also runs a 32-frame "small" block, the smallest output buffer at which the product renders
+// surround from two speakers there (ProgramSurroundDecision.minimumBufferFramesAbove192k, 32). The row is judged with the
+// R18 budget, so the nightly enforces that threshold instead of inferring it from the 16-frame rows.
+constexpr uint32_t kR18SmallFrames = 32;
+bool smallRowFor(const std::string &scn, double rate) { return scn == "R18" && rate > 192000.5; }
+
 // Budget gate on the "ref" rows: budgets.json holds "<scenario>/mean", "<scenario>/p999" and "<scenario>/fade2x" (twice the
 // mean must fit). R4a and R4b share R4's entry. Breaches are warnings unless enforce.
 Gate compareBudgets(const Results &cur, const Results &bud, bool enforce) {
@@ -946,9 +953,10 @@ Gate compareBudgets(const Results &cur, const Results &bud, bool enforce) {
         // E35 S3 (G7, G14): R17, and R18 up to 192 kHz, are judged on the "tiny" 16-frame row as well, where the
         // partition-completing callback is a large share of the block (tinyJudgedFor).
         const char *judged = (scn == "R2" || scn == "R3") ? "refw" : "ref";
-        const bool tinyJudged = kv.first.compare(b + 1, c - b - 1, "tiny") == 0 &&
-                                tinyJudgedFor(scn, std::atof(kv.first.substr(a + 1, b - a - 1).c_str()));
-        if (!tinyJudged && kv.first.compare(b + 1, c - b - 1, judged) != 0) continue;
+        const double rowRate = std::atof(kv.first.substr(a + 1, b - a - 1).c_str());
+        const bool tinyJudged = kv.first.compare(b + 1, c - b - 1, "tiny") == 0 && tinyJudgedFor(scn, rowRate);
+        const bool smallJudged = kv.first.compare(b + 1, c - b - 1, "small") == 0 && smallRowFor(scn, rowRate);  // E35 G19
+        if (!tinyJudged && !smallJudged && kv.first.compare(b + 1, c - b - 1, judged) != 0) continue;
         const std::string metric = kv.first.substr(c + 1);
         if (scn == "R4a" || scn == "R4b") scn = "R4";
         double limit = 0, value = kv.second;
@@ -1066,6 +1074,12 @@ int selfTest() {
         Results high = {{"R18/384000/tiny/p999", 0.85}};
         SELF(compareBudgets(low, bud18, true).fails == 1, "R18 tiny p99.9 over 0.8 at 192 kHz must fail");
         SELF(compareBudgets(high, bud18, true).fails == 0, "R18 tiny row at 384 kHz is reported, not judged");
+        // E35 G19: the 32-frame small row above 192 kHz is judged with the same budget.
+        Results smallBad = {{"R18/384000/small/p999", 0.85}};
+        Results smallOk = {{"R18/352800/small/p999", 0.7}, {"R18/352800/small/mean", 0.4}};
+        SELF(compareBudgets(smallBad, bud18, true).fails == 1, "R18 small p99.9 over 0.8 at 384 kHz must fail");
+        SELF(compareBudgets(smallOk, bud18, true).fails == 0, "R18 small row under its budget passes");
+        SELF(smallRowFor("R18", 352800) && !smallRowFor("R18", 192000) && !smallRowFor("R17", 384000), "small row only for R18 above 192 kHz");
     }
     SELF(compareBudgets(r2, bud2, true).fails == 0, "R2 single-thread row is not the judged row");
     SELF(compareBudgets(r2bad, bud2, true).fails == 2, "R2 worker row over the mean and fade budgets fails");
@@ -1200,15 +1214,16 @@ int main(int argc, char **argv) {
             // R17 and R18 also run a 16-frame "tiny" block (E35 G7): the smallest buffer Core Audio offers at high rates.
             // R17's tiny row is judged, and R18's up to 192 kHz (tinyJudgedFor; the BINAURAL stage spreads its partition
             // work since G14).
-            const int blockKinds = cfg.profileOnly ? 1 : (id == "R17" || id == "R18" || id == "R19" ? 3 : 2);
+            // E35 G19: R18 above 192 kHz adds the judged 32-frame "small" block (smallRowFor).
+            const int blockKinds = cfg.profileOnly ? 1 : smallRowFor(id, rate) ? 4 : (id == "R17" || id == "R18" || id == "R19" ? 3 : 2);
             for (int blockKind = 0; blockKind < blockKinds; ++blockKind) {
-                const uint32_t frames = blockKind == 0 ? refFrames(rate) : blockKind == 1 ? refFrames(rate) / 4 : 16u;
-                const char *label = blockKind == 0 ? "ref" : blockKind == 1 ? "stress" : "tiny";
+                const uint32_t frames = blockKind == 0 ? refFrames(rate) : blockKind == 1 ? refFrames(rate) / 4 : blockKind == 2 ? 16u : kR18SmallFrames;
+                const char *label = blockKind == 0 ? "ref" : blockKind == 1 ? "stress" : blockKind == 2 ? "tiny" : "small";
                 Cell cell;
                 bool finite = true;
                 std::vector<n60_profile_entry> prof;
                 Config cc = cfg;
-                if ((blockKind == 0 && id != "R2" && id != "R3") || (blockKind == 2 && tinyJudgedFor(id, rate))) cellLimits(cc, budIn, id);
+                if ((blockKind == 0 && id != "R2" && id != "R3") || (blockKind == 2 && tinyJudgedFor(id, rate)) || blockKind == 3) cellLimits(cc, budIn, id);
                 double publishMs = 0;
                 if (!runCellPublish(id, rate, frames, cc, cell, finite, (cfg.profile && blockKind == 0) ? &prof : nullptr, 0, publishMs)) {
                     std::fprintf(stderr, "scenario %s rate %.0f %s block did not run\n", id.c_str(), rate, label);
@@ -1277,7 +1292,7 @@ int main(int argc, char **argv) {
             for (const std::string &id : cfg.scenarios) {
                 const bool w = (id == "R2" || id == "R3");
                 for (double rate : cfg.rates) {
-                    for (const char *label : {"ref", "stress", "refw", "tiny"}) {
+                    for (const char *label : {"ref", "stress", "refw", "tiny", "small"}) {
                         const bool isW = std::strcmp(label, "refw") == 0, isStress = std::strcmp(label, "stress") == 0;
                         const bool isTiny = std::strcmp(label, "tiny") == 0;  // R17, R18 (E35 G7, G6) and R19 (E14 G5, reported only)
                         if (isW && (!w || cfg.workers == 0)) continue;
@@ -1288,7 +1303,7 @@ int main(int argc, char **argv) {
                         const std::string km = key(id, rate, label, "mean"), kp = key(id, rate, label, "p999");
                         if (!res.count(kp) || !cellNeedsRetry(res, baseIn, cc, km, kp)) continue;
                         if (!any) { std::this_thread::sleep_for(std::chrono::seconds(3)); any = true; }
-                        const uint32_t frames = isTiny ? 16u : isStress ? refFrames(rate) / 4 : refFrames(rate);
+                        const uint32_t frames = isTiny ? 16u : std::strcmp(label, "small") == 0 ? kR18SmallFrames : isStress ? refFrames(rate) / 4 : refFrames(rate);
                         Cell cell;
                         bool finite = true;
                         if (!runCell(id, rate, frames, cc, cell, finite, nullptr, isW ? cfg.workers : 0) || !finite) continue;
