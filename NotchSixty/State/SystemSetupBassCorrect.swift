@@ -64,6 +64,7 @@ struct SystemSetupBassDesign: Sendable {
         sampleRate: Double,
         crossoverHz: Double,
         timingTier: BassTimingTier = .acoustic,
+        crossover: (family: UInt32, order: UInt32) = (0, 0),
         jointBassAllowed: Bool
     ) throws -> SystemSetupBassDesign {
         let included = seats.filter { $0.included && $0.weight > 0 }
@@ -77,24 +78,15 @@ struct SystemSetupBassDesign: Sendable {
                 report: nil, seatMeanBeforeDB: [], seatMeanAfterDB: [], optimisation: nil)
         }
         let ordered = mains + subs
-        let irs = try ordered.map { source in
-            try included.map { seat -> RoomCorrectionCore.SeatImpulseResponse in
-                guard let measurement = measurements.last(where: { $0.seatID == seat.id && $0.source == source }) else {
-                    throw SystemSetupBassError.missingMeasurement(seat: seat.name, source: source.displayName)
-                }
-                guard let arrival = measurement.channel.quality.directArrivalSeconds, arrival.isFinite, arrival >= 0 else {
-                    throw SystemSetupBassError.missingArrival(source: source.displayName)
-                }
-                return .init(
-                    samples: measurement.channel.impulseResponse, arrivalFrames: arrival * sampleRate,
-                    weight: seat.weight)
-            }
-        }
+        let irs = try seatImpulseResponses(ordered: ordered, seats: included, measurements: measurements, sampleRate: sampleRate)
         let specs = mains.map { _ in BassChannelSpec.defaults(.main) } + subs.map { _ in BassChannelSpec.defaults(.sub) }
         var settings = BassOptimiserSettings(timingTier: timingTier)
         settings.crossoverHz = crossoverHz
         settings.fitLowHz = fitLowHz
         settings.fitHighHz = fitHighHz
+        // E38 S12 (I5 note 2): the system's real split family and order; (0, 0) is the v10 LR4.
+        settings.crossoverFamily = crossover.family
+        settings.crossoverOrder = crossover.order
         let result = try RoomCorrectionCore.optimiseBass(
             irs: irs, channels: specs, sampleRate: sampleRate, settings: settings)
         let rows = zip(ordered, result.report.channels).map {
@@ -108,6 +100,29 @@ struct SystemSetupBassDesign: Sendable {
             seatMeanBeforeDB: Self.seatMeans(result.beforeDB, seatCount: included.count),
             seatMeanAfterDB: Self.seatMeans(result.afterDB, seatCount: included.count),
             optimisation: result, channelSources: ordered, channelSpecs: specs)
+    }
+
+    /// The seat impulse responses of `ordered` (channel-major, `irs[channel][seat]`) at the included `seats`, as the joint
+    /// optimiser and the crossover suggestion (E38 S12) take them. The newest measurement of each pair wins.
+    static func seatImpulseResponses(
+        ordered: [MultichannelCalibrationSource],
+        seats: [MultichannelCalibrationSeat],
+        measurements: [MultichannelCalibrationMeasurement],
+        sampleRate: Double
+    ) throws -> [[RoomCorrectionCore.SeatImpulseResponse]] {
+        try ordered.map { source in
+            try seats.map { seat -> RoomCorrectionCore.SeatImpulseResponse in
+                guard let measurement = measurements.last(where: { $0.seatID == seat.id && $0.source == source }) else {
+                    throw SystemSetupBassError.missingMeasurement(seat: seat.name, source: source.displayName)
+                }
+                guard let arrival = measurement.channel.quality.directArrivalSeconds, arrival.isFinite, arrival >= 0 else {
+                    throw SystemSetupBassError.missingArrival(source: source.displayName)
+                }
+                return .init(
+                    samples: measurement.channel.impulseResponse, arrivalFrames: arrival * sampleRate,
+                    weight: seat.weight)
+            }
+        }
     }
 
     private static func seatMeans(_ values: [Double], seatCount: Int) -> [Double] {
