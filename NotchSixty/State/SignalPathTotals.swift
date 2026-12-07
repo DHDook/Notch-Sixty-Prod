@@ -21,8 +21,14 @@ struct SignalPathInputBuffering: Equatable, Sendable {
     /// half the shorter of the two periods after its block arrives, not for the whole block. The legacy adaptive SRC
     /// settles to this fill within about five minutes of a start (G29); the total reports the settled value.
     var queueSeconds: Double
+    /// E35 S3 (G16): the surround-from-two-speakers render on the capture side (`n60_xtc_surround_latency_frames`), which
+    /// delays the programme before it reaches the bridge queue; 0 when the matrix fold (or no fold) runs.
+    var renderSeconds: Double = 0
 
-    var seconds: Double { captureSeconds + queueSeconds }
+    /// The capture buffer and the bridge queue (the "Capture input buffer" line).
+    var bufferSeconds: Double { captureSeconds + queueSeconds }
+    /// Everything in front of the graph, for the lip-sync total.
+    var seconds: Double { bufferSeconds + renderSeconds }
 
     /// From a session's capture side. `aggregateReading` is the aggregate's input-scope Core Audio reading (tap path only);
     /// `outputBufferSeconds` the output's I/O buffer (the output callback's period), nil when unknown.
@@ -33,8 +39,10 @@ struct SignalPathInputBuffering: Equatable, Sendable {
         let rate = buffering.inputRate
         guard rate.isFinite, rate > 0 else { return nil }
         let target = Double(buffering.bridgeTargetFrames) / rate
+        let render = Double(buffering.captureRenderFrames) / rate
         if let prime = buffering.ringPrimeFrames {
-            return SignalPathInputBuffering(path: .virtualDriver, captureSeconds: Double(prime) / rate, queueSeconds: target)
+            return SignalPathInputBuffering(
+                path: .virtualDriver, captureSeconds: Double(prime) / rate, queueSeconds: target, renderSeconds: render)
         }
         // Tap path without an aggregate reading (no aggregate yet): not reported, rather than a 0 ms capture side.
         guard let aggregateReading else { return nil }
@@ -47,7 +55,8 @@ struct SignalPathInputBuffering: Equatable, Sendable {
         let block = aggregateReading.bufferSeconds
         let shorter = min(block, outputBufferSeconds.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? block)
         let held = buffering.rateConverting ? min(block - shorter / 2, target) : 0
-        return SignalPathInputBuffering(path: .processTap, captureSeconds: capture, queueSeconds: target - held)
+        return SignalPathInputBuffering(
+            path: .processTap, captureSeconds: capture, queueSeconds: target - held, renderSeconds: render)
     }
 }
 
@@ -81,7 +90,12 @@ struct SignalPathTotals: Equatable, Sendable {
 
     var addedText: String { Self.milliseconds(addedSeconds) }
     var toSpeakerText: String { toSpeakerSeconds.map(Self.milliseconds) ?? "Not reported by the device" }
-    var inputText: String? { input.map { Self.milliseconds($0.seconds) } }
+    var inputText: String? { input.map { Self.milliseconds($0.bufferSeconds) } }
+    /// E35 S3 (G16): the surround render's delay, when it runs.
+    var surroundRenderText: String? {
+        guard let render = input?.renderSeconds, render > 0 else { return nil }
+        return Self.milliseconds(render)
+    }
 
     /// The lip-sync hint (design note 4). With the virtual driver as the input, macOS already receives "to the speaker"
     /// from the driver (E36 G13), so the player needs no offset for the app's own delay.

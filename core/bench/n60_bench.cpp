@@ -20,7 +20,7 @@
 // Any cell over a budget or over 1.5x its baseline after the sweep gets those later passes too (E1 nightly health).
 //
 // Output is flat JSON ("R1/48000/ref/mean": 0.0123). --baseline compares every */mean key with a stored file:
-// fail above 1.5x, warn above 1.2x. --budgets checks the "ref" rows (and R17's "tiny" rows) against budgets.json (E20 Q1); budget breaches
+// fail above 1.5x, warn above 1.2x. --budgets checks the "ref" rows (and the "tiny" rows of R17, and of R18 up to 192 kHz) against budgets.json (E20 Q1); budget breaches
 // are warnings until --enforce-budgets (turned on by E20 S10). --profile-only skips the load numbers (the hooks distort
 // them) and reports only the profile rows. With a build that defines N60_GRAPH_PROFILE for
 // libn60core (see n60/profile.h), --profile also reports per-stage-kind ns per lane-sample ("R1/48000/prof/17").
@@ -906,6 +906,11 @@ Gate compareBaseline(const Results &cur, const Results &base) {
     return g;
 }
 
+// E35 S3 (G7, G14): the scenarios whose 16-frame "tiny" row is judged as well. R17 at every rate; R18 up to 192 kHz,
+// since above it the product folds instead of rendering at a buffer under 32 frames (ProgramSurroundDecision,
+// minimumBufferFramesAbove192k), so its 352.8 and 384 kHz tiny rows are reported only.
+bool tinyJudgedFor(const std::string &scn, double rate) { return scn == "R17" || (scn == "R18" && rate <= 192000.5); }
+
 // Budget gate on the "ref" rows: budgets.json holds "<scenario>/mean", "<scenario>/p999" and "<scenario>/fade2x" (twice the
 // mean must fit). R4a and R4b share R4's entry. Breaches are warnings unless enforce.
 Gate compareBudgets(const Results &cur, const Results &bud, bool enforce) {
@@ -915,10 +920,11 @@ Gate compareBudgets(const Results &cur, const Results &bud, bool enforce) {
         if (c == std::string::npos) continue;
         std::string scn = kv.first.substr(0, a);
         // R2 and R3 are judged on the critical path with workers ("refw", E20 S10); the others on the single-thread "ref" row.
-        // E35 S3 (G7): R17 is judged on the "tiny" 16-frame row as well, where the partition-completing callback is a large
-        // share of the block.
+        // E35 S3 (G7, G14): R17, and R18 up to 192 kHz, are judged on the "tiny" 16-frame row as well, where the
+        // partition-completing callback is a large share of the block (tinyJudgedFor).
         const char *judged = (scn == "R2" || scn == "R3") ? "refw" : "ref";
-        const bool tinyJudged = scn == "R17" && kv.first.compare(b + 1, c - b - 1, "tiny") == 0;
+        const bool tinyJudged = kv.first.compare(b + 1, c - b - 1, "tiny") == 0 &&
+                                tinyJudgedFor(scn, std::atof(kv.first.substr(a + 1, b - a - 1).c_str()));
         if (!tinyJudged && kv.first.compare(b + 1, c - b - 1, judged) != 0) continue;
         const std::string metric = kv.first.substr(c + 1);
         if (scn == "R4a" || scn == "R4b") scn = "R4";
@@ -1030,6 +1036,13 @@ int selfTest() {
         Results tinyBad = {{"R17/384000/ref/p999", 0.05}, {"R17/384000/tiny/p999", 0.53}};
         SELF(compareBudgets(tinyOk, bud17, true).fails == 0, "R17 tiny p99.9 under 0.5 passes; the stress row is not judged");
         SELF(compareBudgets(tinyBad, bud17, true).fails == 1, "R17 tiny p99.9 over 0.5 must fail");
+    }
+    {  // E35 S3 (G14): R18's tiny row is judged up to 192 kHz; above it the product folds below 32 frames.
+        Results bud18 = {{"R18/mean", 0.5}, {"R18/p999", 0.8}};
+        Results low = {{"R18/192000/tiny/p999", 0.85}};
+        Results high = {{"R18/384000/tiny/p999", 0.85}};
+        SELF(compareBudgets(low, bud18, true).fails == 1, "R18 tiny p99.9 over 0.8 at 192 kHz must fail");
+        SELF(compareBudgets(high, bud18, true).fails == 0, "R18 tiny row at 384 kHz is reported, not judged");
     }
     SELF(compareBudgets(r2, bud2, true).fails == 0, "R2 single-thread row is not the judged row");
     SELF(compareBudgets(r2bad, bud2, true).fails == 2, "R2 worker row over the mean and fade budgets fails");
@@ -1162,7 +1175,8 @@ int main(int argc, char **argv) {
 #endif
         for (double rate : cfg.rates) {
             // R17 and R18 also run a 16-frame "tiny" block (E35 G7): the smallest buffer Core Audio offers at high rates.
-            // Only R17's tiny row is judged; R18's is reported (the BINAURAL stage does not spread its partition work, G14).
+            // R17's tiny row is judged, and R18's up to 192 kHz (tinyJudgedFor; the BINAURAL stage spreads its partition
+            // work since G14).
             const int blockKinds = cfg.profileOnly ? 1 : (id == "R17" || id == "R18" ? 3 : 2);
             for (int blockKind = 0; blockKind < blockKinds; ++blockKind) {
                 const uint32_t frames = blockKind == 0 ? refFrames(rate) : blockKind == 1 ? refFrames(rate) / 4 : 16u;
@@ -1171,7 +1185,7 @@ int main(int argc, char **argv) {
                 bool finite = true;
                 std::vector<n60_profile_entry> prof;
                 Config cc = cfg;
-                if ((blockKind == 0 && id != "R2" && id != "R3") || (blockKind == 2 && id == "R17")) cellLimits(cc, budIn, id);  // tiny judged: R17 only
+                if ((blockKind == 0 && id != "R2" && id != "R3") || (blockKind == 2 && tinyJudgedFor(id, rate))) cellLimits(cc, budIn, id);
                 double publishMs = 0;
                 if (!runCellPublish(id, rate, frames, cc, cell, finite, (cfg.profile && blockKind == 0) ? &prof : nullptr, 0, publishMs)) {
                     std::fprintf(stderr, "scenario %s rate %.0f %s block did not run\n", id.c_str(), rate, label);
@@ -1246,8 +1260,8 @@ int main(int argc, char **argv) {
                         if (isW && (!w || cfg.workers == 0)) continue;
                         Config cc = cfg;
                         // Limits as in the sweep: budgets judge the ref row (the refw row for R2 and R3, and the tiny row
-                        // too for R17), never stress.
-                        if (!isStress && (isW || !w) && (!isTiny || id == "R17")) cellLimits(cc, budIn, id);
+                        // too where tinyJudgedFor), never stress.
+                        if (!isStress && (isW || !w) && (!isTiny || tinyJudgedFor(id, rate))) cellLimits(cc, budIn, id);
                         const std::string km = key(id, rate, label, "mean"), kp = key(id, rate, label, "p999");
                         if (!res.count(kp) || !cellNeedsRetry(res, baseIn, cc, km, kp)) continue;
                         if (!any) { std::this_thread::sleep_for(std::chrono::seconds(3)); any = true; }

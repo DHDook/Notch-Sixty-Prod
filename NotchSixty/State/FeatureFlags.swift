@@ -41,7 +41,7 @@ extension FeatureFlag {
         .activeCommissioning, .settingsPage, .automation, .localAPI, .overloadStepDown,
         .filterExport, .autoDither,
         .simpleExpertModes, .driftMeter, .clockSync, .idleRender, .signalPath,
-        .movingMicAverage
+        .movingMicAverage, .timingOnlyCorrection
     ]
 
     /// E4 S14: the control plane renews a dead-man lease on the live anti-noise; the render path
@@ -704,5 +704,17 @@ extension FeatureFlag {
         title: "Moving-mic average",
         epic: "E38",
         graduated: true
+    )
+}
+
+extension FeatureFlag {
+    /// E38 I2: timing-only room correction. S4 adds the core mode (`N60_CORRECT_MODE_EXCESS_PHASE_ONLY`, correct ABI 10),
+    /// the stored design kind, the all-pass lane plans in Music 50 ms (never video) and the post-apply check, built dark;
+    /// S5 adds the "Correct" choice on the guided "Correct the room" step and graduates the flag. Swift only; the engine
+    /// never reads it. Off: no timing-only choice and today's flow is unchanged. Removed in the flag-cleanup phase.
+    static let timingOnlyCorrection = FeatureFlag(
+        id: "e38.timing-only-correction",
+        title: "Timing-only room correction",
+        epic: "E38"
     )
 }

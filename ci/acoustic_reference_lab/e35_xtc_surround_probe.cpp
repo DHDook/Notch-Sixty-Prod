@@ -5,6 +5,9 @@
 //   RATE fs latency gain
 //   MIX frames          then frames lines of the ten capture channels followed by the two ear outputs
 //   IMPULSE c frames    (for three layout channels) then frames lines of the two ear outputs for an impulse on c
+//   TAIL c early tail pulse frames   (E35 S3, G18) a second renderer whose responses carry a late tail (4 ms early,
+//                       20 ms tail, closed form `full`); frames lines of the two ear outputs for the band-limited
+//                       pulse (closed form `pulse`, pulse taps long) on layout channel c
 #include "n60/graph.h"
 #include "n60/xtc_surround.h"
 
@@ -27,6 +30,32 @@ static double response(uint32_t c, uint32_t e, uint32_t t) {
 }
 
 static uint32_t sourceFor(uint32_t c) { return (3u * c) % kCapture; }
+
+// G18: the full response (early then late tail) of channel c at ear e, sample t at rate fs (mirrored in the oracle).
+static double full(uint32_t c, uint32_t e, uint32_t t, double fs) {
+    const uint32_t d = 4u + (c + 3u * e) % 5u;
+    if (t < d) return 0.0;
+    const double x = double(t) / fs, pi2 = 2.0 * M_PI;
+    const double shape = std::cos(pi2 * 500.0 * x + double(c) + double(e)) + 0.6 * std::cos(pi2 * 3000.0 * x + 2.0 * c)
+                         + 0.3 * std::cos(pi2 * 9000.0 * x + double(e));
+    return 0.3 * std::exp(-(double(t - d) / fs) / 0.006) * shape;
+}
+
+// G18: a Blackman-windowed sinc low-pass at 16 kHz, 2 * round(fs / 4000) + 1 taps, unity DC gain (mirrored).
+static std::vector<double> pulse(double fs) {
+    const int half = static_cast<int>(std::lround(fs / 4000.0)), n = 2 * half + 1;
+    std::vector<double> p(static_cast<size_t>(n));
+    double sum = 0.0;
+    for (int i = 0; i < n; ++i) {
+        const double k = double(i - half), wc = 2.0 * M_PI * 16000.0 / fs;
+        const double sinc = k == 0.0 ? wc / M_PI : std::sin(wc * k) / (M_PI * k);
+        const double w = 0.42 - 0.5 * std::cos(2.0 * M_PI * i / (n - 1)) + 0.08 * std::cos(4.0 * M_PI * i / (n - 1));
+        p[static_cast<size_t>(i)] = sinc * w;
+        sum += sinc * w;
+    }
+    for (double &v : p) v /= sum;
+    return p;
+}
 
 int main() {
     const double rates[] = {44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000};
@@ -107,6 +136,35 @@ int main() {
             std::printf("IMPULSE %u %u\n", c, kImpulse);
             for (uint32_t n = 0; n < kImpulse; ++n) std::printf("%.9g %.9g\n", out[2u * n], out[2u * n + 1u]);
         }
+
+        // G18: the late tail. The decimated tail path (internal rate at most 96 kHz) is band-limited, so the input is.
+        const uint32_t earlyTaps = static_cast<uint32_t>(std::lround(0.004 * fs));
+        const uint32_t tailTaps = static_cast<uint32_t>(std::lround(0.02 * fs));
+        std::vector<float> tEarly(static_cast<size_t>(channels) * 2u * earlyTaps), tTail(static_cast<size_t>(channels) * 2u * tailTaps);
+        for (uint32_t c = 0; c < channels; ++c) {
+            for (uint32_t e = 0; e < 2u; ++e) {
+                for (uint32_t t = 0; t < earlyTaps; ++t) tEarly[(c * 2u + e) * earlyTaps + t] = static_cast<float>(full(c, e, t, fs));
+                for (uint32_t t = 0; t < tailTaps; ++t) {
+                    tTail[(c * 2u + e) * tailTaps + t] = static_cast<float>(full(c, e, earlyTaps + t, fs));
+                }
+            }
+        }
+        p.taps = earlyTaps;
+        p.responses = tEarly.data();
+        p.tailTaps = tailTaps;
+        p.tailResponses = tTail.data();
+        const std::vector<double> pl = pulse(fs);
+        const uint32_t tc = 2u;
+        const uint32_t frames = 128u + static_cast<uint32_t>(pl.size()) + earlyTaps + tailTaps + 64u;
+        std::vector<float> excite(static_cast<size_t>(frames) * kCapture, 0.0f);
+        for (size_t i = 0; i < pl.size(); ++i) excite[i * kCapture + sourceFor(tc)] = static_cast<float>(pl[i]);
+        if (!render(excite, frames, out)) return 5;
+        std::printf("TAIL %u %u %u %zu %u\n", tc, earlyTaps, tailTaps, pl.size(), frames);
+        for (uint32_t n = 0; n < frames; ++n) std::printf("%.9g %.9g\n", out[2u * n], out[2u * n + 1u]);
+        p.taps = kTaps;
+        p.responses = early.data();
+        p.tailTaps = 0;
+        p.tailResponses = nullptr;
     }
     return 0;
 }

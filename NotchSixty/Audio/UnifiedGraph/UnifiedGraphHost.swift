@@ -22,6 +22,9 @@ enum UnifiedGraphApplyResult: Equatable {
     /// E23 S6b (G96): `applyOffCaller` validated the spec and is building its snapshot on a detached task; the completion
     /// reports how it ended. The recorded `spec` changes only when the build swaps in.
     case building
+    /// E31 S7 part 2b (G28): a publish batch is open, so the spec was validated and held; `endPublishBatch` publishes the
+    /// last one held, once, as a crossfade.
+    case batched
 }
 
 /// E23 S6 (G11): a graph snapshot built with `n60_graph_prepare` off the control thread, waiting for
@@ -306,9 +309,18 @@ final class UnifiedGraphHost: @unchecked Sendable {
     /// audition switch does (E27 S3b): an equal-power fade of two copies of one signal at different
     /// gains swells past both by up to 3 percent in the middle. A PEQ filter-type change with `linearFade` is
     /// always a faded rebuild, never a live coefficient post (E27 G22).
+    ///
+    /// `bypassingBatch` (E31 S7 part 2b): publish now even while a publish batch is open, for a session whose publish must be
+    /// in step (a MIMO stage or the hosted Quiet Zone feed: arming follows the publish). The batch then holds nothing older.
     @discardableResult
-    func apply(_ newSpec: UnifiedGraphSpec, linearFade: Bool = false) throws -> UnifiedGraphApplyResult {
+    func apply(
+        _ newSpec: UnifiedGraphSpec, linearFade: Bool = false, bypassingBatch: Bool = false
+    ) throws -> UnifiedGraphApplyResult {
         lock.lock(); defer { lock.unlock() }
+        if batchDepth > 0 {
+            guard bypassingBatch else { return try holdInBatchLocked(newSpec) }
+            batchedSpec = nil
+        }
         let result = try applyLocked(newSpec, linearFade: linearFade)
         // Supersedes a build in flight (E23 S6). Only on success (E23 S6b): a refused edit leaves the graph as it was, so a
         // build of the last accepted edit still swaps in.
@@ -423,10 +435,20 @@ final class UnifiedGraphHost: @unchecked Sendable {
         _ newSpec: UnifiedGraphSpec, linearFade: Bool = false,
         completion: (@Sendable (Result<UnifiedGraphApplyResult, Error>) -> Void)? = nil
     ) throws -> UnifiedGraphApplyResult {
+        if let held = try holdInBatch(newSpec) { return held }
         guard newSpec.parameterFloatCount >= offCallerBuildFloats,
               let plan = try planPreparedPublish(newSpec, linearFade: linearFade) else {
             return try apply(newSpec, linearFade: linearFade)
         }
+        buildOffCaller(plan, completion: completion)
+        return .building
+    }
+
+    /// Builds `plan` on `deferredBuildQueue` and swaps it in (`applyOffCaller`, and a heavy batch end).
+    private func buildOffCaller(
+        _ plan: UnifiedGraphPreparedPublish.Plan,
+        completion: (@Sendable (Result<UnifiedGraphApplyResult, Error>) -> Void)?
+    ) {
         deferredBuildStarted()
         // E23 S9 part 2 (G101): the build, the swap and its synchronous fallback (`applyLocked` under the host lock) run
         // on a GCD queue of their own, never on Swift's cooperative pool, so a wait on the host lock or the publish queue
@@ -451,7 +473,6 @@ final class UnifiedGraphHost: @unchecked Sendable {
             completion?(outcome)
             deferredBuildFinished()
         }
-        return .building
     }
 
     /// The queue `applyOffCaller` builds and swaps on (concurrent: builds for different hosts run side by side; one host's
@@ -521,6 +542,8 @@ final class UnifiedGraphHost: @unchecked Sendable {
     func applyPostOnly(_ newSpec: UnifiedGraphSpec) throws -> UnifiedGraphApplyResult {
         lock.lock(); defer { lock.unlock() }
         guard let graph else { throw UnifiedGraphError.invalidConfiguration("graph released") }
+        // E31 S7 part 2b: a batch publishes its held spec at the end, which would override a post made under it.
+        guard batchDepth == 0 else { throw UnifiedGraphError.requiresRebuild }
         var wanted = withShedFlagsLocked(withDitherLocked(newSpec))
         if let index = inputOversIndexLocked(in: wanted) {
             wanted.stages[index].params = [inputOverDetect ? 1 : 0, inputOverGeneration]
@@ -543,7 +566,107 @@ final class UnifiedGraphHost: @unchecked Sendable {
         }
         preparedGeneration &+= 1
         spec = wanted
+        graphChanges &+= 1
         return .posted(count: records.count)
+    }
+
+    // MARK: Publish batch (E31 S7 part 2b, G28)
+
+    /// Open batches; only the outermost `endPublishBatch` publishes.
+    private var batchDepth = 0
+    /// The last spec an `apply` or `applyOffCaller` handed in while a batch was open (validated, not yet published).
+    private var batchedSpec: UnifiedGraphSpec?
+    /// Spec applies that reached the render side (a spec parameter post, a publish, a prepared swap), under the lock. Live
+    /// posts outside a spec apply (head pose, listen, solo, shed, input overs) are not counted.
+    private var graphChanges: UInt64 = 0
+
+    /// Spec applies made since the host was built: one per spec parameter post, publish or prepared swap. Control plane;
+    /// tests and diagnostics read it to count the publishes an action made.
+    var graphChangeCount: UInt64 { lock.lock(); defer { lock.unlock() }; return graphChanges }
+
+    /// True while a publish batch is open.
+    var publishBatchOpen: Bool { lock.lock(); defer { lock.unlock() }; return batchDepth > 0 }
+
+    /// E31 S7 part 2b (G28): opens a publish batch. Until the matching `endPublishBatch`, `apply` and `applyOffCaller`
+    /// validate their spec against the core (and throw on refusal, as they do outside a batch) but publish nothing: the
+    /// running graph keeps rendering its spec, so no state between the first and last edit is ever heard. Batches nest.
+    /// Refused (false, nothing opened) for a host that carries an EXTERNAL resource (the hosted Quiet Zone feed): its
+    /// session arms the feed right after each publish, so its publishes stay in step. Control thread.
+    func beginPublishBatch() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard graph != nil, retained == nil else { return false }
+        if batchDepth == 0 { batchedSpec = nil }
+        batchDepth += 1
+        return true
+    }
+
+    /// Closes a batch. The outermost close publishes the last spec held, once, as a faded rebuild with the linear law
+    /// (old * (1 - t) + new * t over the core's 20 ms rebuild fade: both graphs carry the same programme, so the linear law
+    /// neither swells nor steps). It is a rebuild even when only parameters changed, so no parameter ramps through the states
+    /// between the old and new configuration. A batch that held nothing, or whose last spec is the running one, publishes
+    /// nothing. A light spec publishes on the calling thread; a heavy one (`offCallerBuildFloats`, as `applyOffCaller`)
+    /// builds off it and returns `.building`; `completion` (any thread, never synchronously) then gets the outcome and the
+    /// plan (its `requested` is the held spec), so a failure can be published again in step. Throws, leaving the old graph rendering, when the core refuses.
+    @discardableResult
+    func endPublishBatch(
+        completion: (@Sendable (Result<UnifiedGraphApplyResult, Error>, UnifiedGraphPreparedPublish.Plan) -> Void)? = nil
+    ) throws -> UnifiedGraphApplyResult {
+        lock.lock()
+        guard batchDepth > 0 else { lock.unlock(); return .unchanged }
+        batchDepth -= 1
+        guard batchDepth == 0, let held = batchedSpec else { lock.unlock(); return batchDepth > 0 ? .batched : .unchanged }
+        batchedSpec = nil
+        guard let graph else { lock.unlock(); return .unchanged }  // released while the batch was open: nothing renders
+        preparedGeneration &+= 1  // supersedes a build in flight from before the batch
+        let newSpec = adjustedLocked(held)
+        if newSpec == spec { lock.unlock(); return .unchanged }
+        if newSpec.parameterFloatCount >= offCallerBuildFloatsValue {
+            let plan = UnifiedGraphPreparedPublish.Plan(
+                requested: held, adjusted: newSpec, linearFade: true, generation: preparedGeneration)
+            lock.unlock()
+            buildOffCaller(plan) { outcome in completion?(outcome, plan) }
+            return .building
+        }
+        defer { lock.unlock() }
+        // The live head pose (posted while the batch was open) wins over the pose the spec was made with.
+        let livePose = binauralPoseLocked(spec)
+        setFadeLaw(linear: true)
+        var status = newSpec.withDescription { n60_graph_publish(graph, $0) }
+        if status == N60_STATUS_QUEUE_FULL {
+            // Retired snapshots (a swap just before the batch) not yet collected: collect once and publish again.
+            n60_graph_collect(graph)
+            status = newSpec.withDescription { n60_graph_publish(graph, $0) }
+        }
+        guard status == N60_STATUS_OK else { throw UnifiedGraphError.coreStatus(status.rawValue) }
+        let result = didPublishLocked(newSpec)
+        if let livePose { carryBinauralPoseLocked(livePose, graph: graph) }
+        retuneParallelRenderLocked()
+        return result
+    }
+
+    /// `applyOffCaller`'s batch check: nil when no batch is open.
+    private func holdInBatch(_ requested: UnifiedGraphSpec) throws -> UnifiedGraphApplyResult? {
+        lock.lock(); defer { lock.unlock() }
+        guard batchDepth > 0 else { return nil }
+        return try holdInBatchLocked(requested)
+    }
+
+    /// Validates `requested` as the graph would carry it and holds it for the batch's publish. A refusal throws and keeps
+    /// the spec held before it. Supersedes a build in flight, as an apply does. Under the lock.
+    private func holdInBatchLocked(_ requested: UnifiedGraphSpec) throws -> UnifiedGraphApplyResult {
+        guard graph != nil else { throw UnifiedGraphError.invalidConfiguration("graph released") }
+        // `n60_graph_validate` checks the spec on its own; one that cannot replace this graph is refused here, by the setter
+        // that sent it, not at the batch's publish.
+        guard requested.inputChannels == spec.inputChannels, requested.outputChannels == spec.outputChannels,
+              requested.sampleRate == spec.sampleRate, requested.maxBlockFrames == spec.maxBlockFrames else {
+            throw UnifiedGraphError.coreStatus(N60_STATUS_BAD_ARGUMENT.rawValue)
+        }
+        let adjusted = adjustedLocked(requested)
+        let status = adjusted.withDescription { n60_graph_validate($0) }
+        guard status == N60_STATUS_OK else { throw UnifiedGraphError.coreStatus(status.rawValue) }
+        batchedSpec = requested
+        preparedGeneration &+= 1
+        return .batched
     }
 
     // MARK: Parallel render workers (E20 S6)
@@ -813,6 +936,17 @@ final class UnifiedGraphHost: @unchecked Sendable {
         guard groups != ditherGroups else { return }
         let previous = ditherGroups
         ditherGroups = groups
+        if batchDepth > 0 {
+            // E31 S7 part 2b: the batch's one publish carries the new dither (folded in by `adjustedLocked`).
+            let base = batchedSpec ?? spec
+            let status = adjustedLocked(base).withDescription { n60_graph_validate($0) }
+            guard status == N60_STATUS_OK else {
+                ditherGroups = previous
+                throw UnifiedGraphError.coreStatus(status.rawValue)
+            }
+            batchedSpec = base
+            return
+        }
         do { _ = try applyLocked(spec) } catch {
             ditherGroups = previous
             throw error
@@ -893,6 +1027,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
             }
             if status == N60_STATUS_OK {
                 spec = newSpec
+                graphChanges &+= 1
                 return .posted(count: records.count)
             }
             if status != N60_STATUS_UNSUPPORTED && status != N60_STATUS_QUEUE_FULL {
@@ -909,6 +1044,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
     /// Bookkeeping after a snapshot of `newSpec` was queued. Under the lock.
     private func didPublishLocked(_ newSpec: UnifiedGraphSpec) -> UnifiedGraphApplyResult {
         spec = newSpec
+        graphChanges &+= 1
         // E28 S7b: a new snapshot starts with listen off; the session's listener is posted again.
         postedListen.removeAll()
         do { _ = try postListenLocked(force: true) } catch { listenRepostFailed = true }  // surfaced by `takeListenRepostFailure` (G37)

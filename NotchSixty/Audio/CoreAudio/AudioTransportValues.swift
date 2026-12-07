@@ -212,6 +212,9 @@ struct TransportCaptureBuffering: Equatable, Sendable {
     /// part of the block just captured (`SignalPathInputBuffering.make`); false for the same-rate queue, whose target
     /// waits behind the whole block. Measured by `n60core_lipsync_input_delay`.
     var rateConverting = false
+    /// E35 S3 (G16): the surround-from-two-speakers render's latency in frames at `inputRate` (it runs on the capture
+    /// side only when the tap and output rates are equal); 0 without it.
+    var captureRenderFrames: UInt32 = 0
 }
 
 struct AudioStartupGatePolicy: Equatable, Sendable {

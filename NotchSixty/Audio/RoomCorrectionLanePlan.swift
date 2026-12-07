@@ -26,12 +26,41 @@ struct RoomCorrectionMultiLaneDesign: Equatable, Codable, Sendable {
     var latencyMode: RoomCorrectionLatencyMode
     var laneCount: Int
     var lanes: [RoomCorrectionLaneDesign]
+    /// E38 S4: what the design corrects. Records stored before it decode as `.levelAndTiming`, and a level-and-timing
+    /// design encodes without the key, so its stored JSON is unchanged.
+    var correctionKind: RoomCorrectionCorrectionKind
 
-    init(id: UUID = UUID(), latencyMode: RoomCorrectionLatencyMode, laneCount: Int, lanes: [RoomCorrectionLaneDesign]) {
+    init(
+        id: UUID = UUID(), latencyMode: RoomCorrectionLatencyMode, laneCount: Int, lanes: [RoomCorrectionLaneDesign],
+        correctionKind: RoomCorrectionCorrectionKind = .levelAndTiming
+    ) {
         self.id = id
         self.latencyMode = latencyMode
         self.laneCount = laneCount
         self.lanes = lanes
+        self.correctionKind = correctionKind
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, latencyMode, laneCount, lanes, correctionKind
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        latencyMode = try container.decode(RoomCorrectionLatencyMode.self, forKey: .latencyMode)
+        laneCount = try container.decode(Int.self, forKey: .laneCount)
+        lanes = try container.decode([RoomCorrectionLaneDesign].self, forKey: .lanes)
+        correctionKind = try container.decodeIfPresent(RoomCorrectionCorrectionKind.self, forKey: .correctionKind) ?? .levelAndTiming
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(latencyMode, forKey: .latencyMode)
+        try container.encode(laneCount, forKey: .laneCount)
+        try container.encode(lanes, forKey: .lanes)
+        if correctionKind != .levelAndTiming { try container.encode(correctionKind, forKey: .correctionKind) }
     }
 }
 
@@ -107,6 +136,7 @@ final class RoomCorrectionRateCache: @unchecked Sendable {
     private struct Key: Hashable {
         var id: UUID
         var mode: RoomCorrectionLatencyMode
+        var kind: RoomCorrectionCorrectionKind
         var rate: Int
         var scheme: UInt32
     }
@@ -132,7 +162,8 @@ final class RoomCorrectionRateCache: @unchecked Sendable {
             }
             guard seen.insert(item.lane).inserted else { throw RoomCorrectionLanePlanError.duplicateLane(item.lane) }
         }
-        let key = Key(id: design.id, mode: design.latencyMode, rate: Self.rateKey(sampleRate), scheme: firScheme)
+        let key = Key(
+            id: design.id, mode: design.latencyMode, kind: design.correctionKind, rate: Self.rateKey(sampleRate), scheme: firScheme)
         lock.lock()
         let cached = plans[key]
         lock.unlock()
@@ -157,16 +188,21 @@ final class RoomCorrectionRateCache: @unchecked Sendable {
         var latency: UInt32?
         for group in groups {
             let mask = group.lanes.reduce(UInt64(0)) { $0 | (UInt64(1) << UInt64($1)) }
+            // E38 S4: a timing-only design resynthesises its zero-dB lanes as all-passes at every rate; lanes composed
+            // with the Bass step's magnitude stay level-and-timing lanes.
+            let kind = design.correctionKind.synthesisKind(for: group.grid)
             do {
                 if twoBand {
-                    let result = try RoomCorrectionCore.synthesizeTwoBand(group.grid, sampleRate: sampleRate, mode: design.latencyMode)
+                    let result = try RoomCorrectionCore.synthesizeTwoBand(
+                        group.grid, sampleRate: sampleRate, mode: design.latencyMode, kind: kind)
                     latency = latency ?? result.declaredLatencyFrames
                     stages.append(RoomCorrectionLaneStage(
                         laneMask: mask, taps: result.fullTaps,
                         twoBand: RoomCorrectionTwoBandPart(
                             decimation: result.decimation, extraDelayFrames: result.extraDelayFrames, lowTaps: result.lowTaps)))
                 } else {
-                    let result = try RoomCorrectionCore.synthesize(group.grid, sampleRate: sampleRate, mode: design.latencyMode)
+                    let result = try RoomCorrectionCore.synthesize(
+                        group.grid, sampleRate: sampleRate, mode: design.latencyMode, kind: kind)
                     // The latency is a function of the mode and rate, so it is equal across groups.
                     latency = latency ?? result.declaredLatencyFrames
                     stages.append(RoomCorrectionLaneStage(laneMask: mask, taps: result.taps))

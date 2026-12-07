@@ -23,7 +23,10 @@ bool isFiniteValue(double v) { return std::isfinite(v); }
 
 bool validDesignParams(const n60_correct_design_params *p) {
     if (p == nullptr) return false;
-    if (p->mode != N60_CORRECT_MODE_MIN_PHASE && p->mode != N60_CORRECT_MODE_MIXED_PHASE) return false;
+    if (p->mode != N60_CORRECT_MODE_MIN_PHASE && p->mode != N60_CORRECT_MODE_MIXED_PHASE &&
+        p->mode != N60_CORRECT_MODE_EXCESS_PHASE_ONLY) {
+        return false;
+    }
     if (!isFiniteValue(p->correction_low_hz) || !isFiniteValue(p->correction_high_hz) || !(p->correction_low_hz >= 1.0) ||
         !(p->correction_high_hz > p->correction_low_hz)) {
         return false;
@@ -253,7 +256,9 @@ int32_t n60_correct_design_channel(const n60_correct_problem *problem, uint32_t 
         return N60_CORRECT_ERR_ARGUMENT;
     }
     const double fs = problem->sample_rate;
-    const bool mixed = params->mode == N60_CORRECT_MODE_MIXED_PHASE;
+    // ABI v10 (E38 S4): excess-phase-only runs the mixed-phase path unchanged and writes a 0 dB magnitude correction.
+    const bool phaseOnly = params->mode == N60_CORRECT_MODE_EXCESS_PHASE_ONLY;
+    const bool mixed = params->mode == N60_CORRECT_MODE_MIXED_PHASE || phaseOnly;
     double weightSum = 0.0;
     for (uint32_t s = 0; s < problem->seat_count; ++s) weightSum += seatOf(problem, channel, s).weight;
     if (!(weightSum > 0.0)) return N60_CORRECT_ERR_ARGUMENT;
@@ -329,7 +334,7 @@ int32_t n60_correct_design_channel(const n60_correct_problem *problem, uint32_t 
         const double edge = edgeWindow(f, params->correction_low_hz, std::min(params->correction_high_hz, 0.45 * fs));
         c *= edge;
         if (!isFiniteValue(c)) return N60_CORRECT_ERR_NONFINITE;
-        grid->correction_db[g] = c;
+        grid->correction_db[g] = phaseOnly ? 0.0 : c;
         if (grid->measured_db != nullptr) grid->measured_db[g] = measured[g];
         if (grid->seat_spread_db != nullptr) grid->seat_spread_db[g] = spread[g];
         if (grid->boost_limit_db != nullptr) grid->boost_limit_db[g] = boostLimit;

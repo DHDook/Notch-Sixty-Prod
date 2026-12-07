@@ -46,7 +46,8 @@ final class CoreAudioTransportSession {
             aggregateDeviceID: driverAttachment == nil ? aggregateDeviceID : nil, ringPrimeFrames: driverAttachment?.primeFrames,
             bridgeTargetFrames: startupGateTargetFrames,
             inputRate: driverAttachment == nil ? tapFormat.sampleRate : outputFormat.sampleRate,
-            rateConverting: startupGateRateConverting)
+            rateConverting: startupGateRateConverting,
+            captureRenderFrames: surroundRenderer?.latencyFrames ?? 0)
     }
 
     /// E21 S12 part 2 (G35): the core host's block, fault and deadline counters for this session's graph.
@@ -424,6 +425,12 @@ final class CoreAudioTransportSession {
                 startupGateActivationFrames = gatePolicy.activationBufferedFrames
             }
 
+            if surroundRenderer != nil, let reason = ProgramSurroundDecision.bufferRefusal(
+                bufferFrames: outputBufferFrames, sampleRate: outputFormat.sampleRate) {
+                // E35 S3 (G14): too small a buffer at a high rate for the render's CPU time; the matrix fold runs.
+                surroundRenderer = nil
+                surroundFallbackReason = reason
+            }
             if let surroundRenderer, let foldGains {
                 // Before IO starts: the capture callback reads the renderer without a lock.
                 guard N60RealtimeAudioBridgeConfigureProgramFoldVirtual(
@@ -1241,6 +1248,13 @@ final class CoreAudioTransportSession {
             publicationTally.deferredBuildEnded(republished ? .failedThenRepublished : .failedAndRefused, counted: counted)
             graphRefreshLock.unlock()
         }
+    }
+
+    /// E31 S7 part 2b (G28), control thread: publishes the session's committed graph (the last snapshot and stage state) in
+    /// step, after a batch publish built off the caller failed. False when no graph is attached or the graph refuses it.
+    func republishCommittedGraphInStep() -> Bool {
+        guard let snapshot = lastGraphSnapshot else { return false }
+        return refreshUnifiedGraph(for: snapshot, synchronous: true)
     }
 
     /// Control thread. Builds or updates the graph for `original` and, on the first publish of a session, starts IO.

@@ -16,6 +16,11 @@ form itself (no core code) and checks:
   from 300 Hz to 12 kHz is at least 12 dB and within 0.5 dB of the same figure for the ideal render. (The closed-form
   responses are defined in samples, so their spectra, and the fidelity, differ between rates by design.) The CROSSTALK
   stage's own match to C is the S2 lab (e35_xtc_stage_reference.py).
+- the late tail (E35 S3, G18): a second renderer whose responses are 4 ms early plus a 20 ms late tail (one closed-form
+  response, split there), fed a 16 kHz band-limited pulse on one channel. The ears equal the direct convolution of the
+  pulse with the whole response, delayed by 128 frames, within -90 dB (error energy over signal energy; the tail runs
+  through half-band decimation above 96 kHz, so the input is band-limited, as in core/tests/test_binaural_tail.cpp),
+  and the early part alone is clearly worse than that (the tail is rendered, and aligned with the early part).
 """
 import cmath
 import math
@@ -50,6 +55,68 @@ def response(c, e, t):
 
 def source_for(c):
     return (3 * c) % CAPTURE
+
+
+def full(c, e, t, fs):
+    """G18: the whole response (early then late tail), as in the probe."""
+    d = 4 + (c + 3 * e) % 5
+    if t < d:
+        return 0.0
+    x = t / fs
+    pi2 = 2.0 * math.pi
+    shape = (math.cos(pi2 * 500.0 * x + c + e) + 0.6 * math.cos(pi2 * 3000.0 * x + 2.0 * c)
+             + 0.3 * math.cos(pi2 * 9000.0 * x + e))
+    return 0.3 * math.exp(-((t - d) / fs) / 0.006) * shape
+
+
+def pulse(fs):
+    """G18: Blackman-windowed sinc low-pass at 16 kHz, unity DC gain."""
+    half = int(round(fs / 4000.0))
+    n = 2 * half + 1
+    wc = 2.0 * math.pi * 16000.0 / fs
+    p = []
+    for i in range(n):
+        k = i - half
+        sinc = wc / math.pi if k == 0 else math.sin(wc * k) / (math.pi * k)
+        w = 0.42 - 0.5 * math.cos(2.0 * math.pi * i / (n - 1)) + 0.08 * math.cos(4.0 * math.pi * i / (n - 1))
+        p.append(sinc * w)
+    total = sum(p)
+    return [v / total for v in p]
+
+
+def conv(a, b):
+    out = [0.0] * (len(a) + len(b) - 1)
+    for i, av in enumerate(a):
+        if av == 0.0:
+            continue
+        for j, bv in enumerate(b):
+            out[i + j] += av * bv
+    return out
+
+
+def check_tail(b, fs):
+    """G18: the late tail against the direct convolution with the whole response. Returns (err dB, early-only dB)."""
+    c, early, tail, plen, frames, ears = b["tail"]
+    p = pulse(fs)
+    require(len(p) == plen, "%.0f Hz: pulse length %d, probe %d" % (fs, len(p), plen))
+    worst = -1e9
+    early_only = 1e9
+    for e in range(2):
+        h = [full(c, e, t, fs) for t in range(early + tail)]
+        want = conv(p, h)
+        want_early = conv(p, h[:early])
+        got = ears[e][PART:]
+        n = min(len(got), len(want))
+        sig = sum(v * v for v in want[:n])
+        err = sum((got[i] - want[i]) ** 2 for i in range(n))
+        err_early = sum((want_early[i] - want[i]) ** 2 if i < len(want_early) else want[i] ** 2 for i in range(n))
+        require(sig > 0.0, "%.0f Hz: silent tail case" % fs)
+        worst = max(worst, 10.0 * math.log10(err / sig + 1e-30))
+        early_only = min(early_only, 10.0 * math.log10(err_early / sig + 1e-30))
+        require(all(abs(v) < 1e-6 for v in ears[e][:PART]), "%.0f Hz: output before the 128-frame latency" % fs)
+    require(worst < -90.0, "%.0f Hz: late-tail render error %.1f dB (limit -90 dB)" % (fs, worst))
+    require(early_only > -30.0, "%.0f Hz: the tail does not matter in this case (%.1f dB)" % (fs, early_only))
+    return worst, early_only
 
 
 def build_and_run():
@@ -88,6 +155,12 @@ def parse(lines):
             c, frames = int(f[1]), int(f[2])
             rows = [[float(x) for x in line.split()] for line in lines[i + 1:i + 1 + frames]]
             block["impulses"][c] = ([r[0] for r in rows], [r[1] for r in rows])
+            i += 1 + frames
+        if i < len(lines) and lines[i].startswith("TAIL"):
+            f = lines[i].split()
+            c, early, tail, plen, frames = (int(v) for v in f[1:6])
+            rows = [[float(x) for x in line.split()] for line in lines[i + 1:i + 1 + frames]]
+            block["tail"] = (c, early, tail, plen, frames, ([r[0] for r in rows], [r[1] for r in rows]))
             i += 1 + frames
         rates.append(block)
     return rates
@@ -152,8 +225,10 @@ def main():
             per_channel.append(f_real)
         fid = min(per_channel)
         fids.append(fid)
-        print("e35 xtc surround %6.0f Hz: latency %d, render error %.2g, virtual-speaker fidelity at the ears %.2f dB" %
-              (fs, b["latency"], worst, fid))
+        require("tail" in b, "%.0f Hz: no late-tail case" % fs)
+        tail_err, early_only = check_tail(b, fs)
+        print("e35 xtc surround %6.0f Hz: latency %d, render error %.2g, virtual-speaker fidelity at the ears %.2f dB, "
+              "late tail %.1f dB (early part alone %.1f dB)" % (fs, b["latency"], worst, fid, tail_err, early_only))
     print("e35 xtc surround reference ok")
 
 
