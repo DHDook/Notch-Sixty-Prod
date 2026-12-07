@@ -730,6 +730,7 @@ extension FeatureFlag {
     static let pageTimingCorrection = FeatureFlag(
         id: "e38.page-timing-correction",
         title: "Timing correction on the Room Correction page",
-        epic: "E38"
+        epic: "E38",
+        graduated: true
     )
 }

@@ -843,6 +843,12 @@ final class ProductController: ObservableObject {
     }
 
     private func observeAudioEngine() {
+        // E38 S7 (G20): the Room Correction page's timing kinds design against the selected output's lane layout.
+        let pageProfiles = profiles
+        let pageEngine = audioEngine
+        roomCorrectionProjects.laneEnvironment = {
+            RoomCorrectionPageLaneEnvironment.current(profiles: pageProfiles, engine: pageEngine)
+        }
         audioEngine.roomCorrectionFilterAdapter = { [weak self] filter, sampleRate in
             self?.roomCorrectionProjects.rateAdaptedDeploymentFilter(
                 matching: filter,
