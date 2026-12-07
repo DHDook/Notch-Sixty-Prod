@@ -1006,9 +1006,14 @@ final class CoreAudioTransportSession {
         // `LiveTreatmentArm`), and nothing else.
         let hosting = hostsQuietZoneFeedRequested && !headphoneDSPConfigured
             && (unifiedGraphHost == nil || unifiedGraphHost?.retainedResource is ProfileAncFeed)
-        let wantAuthorised = hosting && snapshot.value.activeQuietZone.enabled
-        if hosting, !wantAuthorised { silenceHostedQuietZoneFeed() }
+        // Every read of the caller's snapshot happens here, from one working copy: reading `snapshot.value` again near
+        // the end of this function made the Release optimiser crash (Swift 6.4.2 CopyPropagation, "leaked owned value"
+        // on the parameter; E1 nightly fix).
         let mutable = DSPGraphSnapshotStorage(copying: snapshot)
+        let wantAuthorised = hosting && mutable.value.activeQuietZone.enabled
+        let programmeScale = max(0, mutable.value.outputGainLinear * mutable.value.masterGainLinear)
+        var tonal = mutable.value.activeQuietZone
+        if hosting, !wantAuthorised { silenceHostedQuietZoneFeed() }
         if hosting { mutable.value.activeQuietZone = N60ActiveQuietZoneSnapshotMakeBypassed() }
         var configuration: UnifiedGraphConfiguration
         switch UnifiedGraphTranslator.stereoEligibility(
@@ -1118,9 +1123,7 @@ final class CoreAudioTransportSession {
                 }
             }
             if hosting, let feed = host.retainedResource as? ProfileAncFeed {
-                N60AncLaneFeedSetProgrammeScale(
-                    feed.pointer, max(0, snapshot.value.outputGainLinear * snapshot.value.masterGainLinear))
-                var tonal = snapshot.value.activeQuietZone
+                N60AncLaneFeedSetProgrammeScale(feed.pointer, programmeScale)
                 if !N60AncLaneFeedSetTonalSnapshot(feed.pointer, &tonal) {
                     return refuse(.specRejected)
                 }

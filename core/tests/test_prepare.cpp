@@ -21,15 +21,28 @@
 
 #include "n60/graph.h"
 
+// Under ThreadSanitizer the runtime already defines operator new/delete (replacing them is a link error with the static
+// Linux runtime), so the allocation counter is compiled out there and the "allocates nothing" checks pass vacuously: the
+// plain harness (ctest) covers them, and the thread-safety checks all still run (E1, nightly core-tsan).
+#if defined(__SANITIZE_THREAD__)
+#define N60_TEST_TSAN 1
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define N60_TEST_TSAN 1
+#endif
+#endif
+
 // Counts allocations while `counting` is set (validate must allocate nothing).
 static std::atomic<bool> counting{false};
 static std::atomic<long> allocations{0};
+#ifndef N60_TEST_TSAN
 void *operator new(std::size_t n) { if (counting.load()) allocations.fetch_add(1); return std::malloc(n ? n : 1); }
 void *operator new[](std::size_t n) { if (counting.load()) allocations.fetch_add(1); return std::malloc(n ? n : 1); }
 void operator delete(void *p) noexcept { std::free(p); }
 void operator delete[](void *p) noexcept { std::free(p); }
 void operator delete(void *p, std::size_t) noexcept { std::free(p); }
 void operator delete[](void *p, std::size_t) noexcept { std::free(p); }
+#endif
 
 namespace {
 int failures = 0;

@@ -29,14 +29,27 @@
 #include "idle.hpp"
 #include "n60/graph.h"
 
+// Under ThreadSanitizer the runtime already defines operator new/delete (replacing them is a link error with the static
+// Linux runtime), so the allocation counter is compiled out there and the allocation checks pass vacuously: the plain
+// harness (ctest) and core-rtsan cover them, and the two-worker thread-safety checks still run (E1, nightly core-tsan).
+#if defined(__SANITIZE_THREAD__)
+#define N60_TEST_TSAN 1
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define N60_TEST_TSAN 1
+#endif
+#endif
+
 static std::atomic<bool> armed{false};
 static std::atomic<long> allocs{0};
+#ifndef N60_TEST_TSAN
 void *operator new(std::size_t n) { if (armed.load()) allocs.fetch_add(1); return std::malloc(n ? n : 1); }
 void *operator new[](std::size_t n) { if (armed.load()) allocs.fetch_add(1); return std::malloc(n ? n : 1); }
 void operator delete(void *p) noexcept { if (p != nullptr && armed.load()) allocs.fetch_add(1); std::free(p); }
 void operator delete[](void *p) noexcept { if (p != nullptr && armed.load()) allocs.fetch_add(1); std::free(p); }
 void operator delete(void *p, std::size_t) noexcept { if (p != nullptr && armed.load()) allocs.fetch_add(1); std::free(p); }
 void operator delete[](void *p, std::size_t) noexcept { if (p != nullptr && armed.load()) allocs.fetch_add(1); std::free(p); }
+#endif
 
 namespace {
 int failures = 0;
@@ -351,6 +364,13 @@ void blockersAt(double rate) {
 //
 // A stage kind is audited when a graph with it, idling, matches a never-idle twin through a burst, a silence long enough to
 // idle and a second burst, enters idle no sooner than the twin's last output above 2^-24, and holds exact zeros while idle.
+//
+// Frame-grid stages (fftSize > 0, the denoiser): idle blocks skip the stage, so its frame grid (hop position, input and
+// overlap ring indices) does not advance, and after resume the burst falls on frames shifted by (skipped frames mod hop)
+// against the twin. The state is exact zeros on both sides, so the difference is only the rounding of a radix-2 FFT round trip
+// on differently framed data: no more than log2(fftSize) roundings of 2^-24 relative to the signal, so the bound adds
+// twinPeak * log2(fftSize) * 2^-24 to kResume. It is 0 when the skip is a whole number of hops (96 kHz here). A state
+// residue (gain smoothing, held profile) would show as a difference of the order of the signal, far above this term.
 
 struct TwinResult {
     bool idled = false;
@@ -358,7 +378,8 @@ struct TwinResult {
     uint32_t hold = 0;
 };
 
-TwinResult twinCase(const char *name, double rate, const std::function<void(Built &)> &make, double silenceSeconds = 0.5, double burstSeconds = 0.3) {
+TwinResult twinCase(const char *name, double rate, const std::function<void(Built &)> &make, double silenceSeconds = 0.5, double burstSeconds = 0.3,
+                    uint32_t fftSize = 0) {
     gCase = name;
     TwinResult res;
     Built ba, bb;
@@ -380,6 +401,7 @@ TwinResult twinCase(const char *name, double rate, const std::function<void(Buil
     const uint32_t total = burstBlocks + silenceBlocks + resumeBlocks + 40;
     int64_t lastLoud = -1, firstIdle = -1;
     bool wasIdle = false;
+    float twinPeak = 0;
     for (uint32_t k = 1; k < total; ++k) {
         const bool loud = k < burstBlocks || (k >= burstBlocks + silenceBlocks && k < burstBlocks + silenceBlocks + resumeBlocks);
         const float gain = loud ? 0.5f : 0.0f;
@@ -388,6 +410,7 @@ TwinResult twinCase(const char *name, double rate, const std::function<void(Buil
         for (uint32_t c = 0; c < 2; ++c) {
             for (uint32_t i = 0; i < kBlock; ++i) {
                 res.worst = std::max(res.worst, std::fabs(a.out[c][i] - b.out[c][i]));
+                twinPeak = std::max(twinPeak, std::fabs(b.out[c][i]));
                 if (k >= burstBlocks && k < burstBlocks + silenceBlocks && std::fabs(b.out[c][i]) > kBound) lastLoud = k;
             }
         }
@@ -399,7 +422,8 @@ TwinResult twinCase(const char *name, double rate, const std::function<void(Buil
     check(res.idled, "the graph entered idle", rate, static_cast<double>(firstIdle));
     check(firstIdle > lastLoud, "entry no earlier than the twin's last output above 2^-24", rate, static_cast<double>(firstIdle), static_cast<double>(lastLoud));
     check(st.refusedTail == 0, "refusedTail is 0", rate, static_cast<double>(st.refusedTail));
-    check(res.worst <= kResume, "output matches the never-idle twin within the resume bound", rate, res.worst, kResume);
+    const float bound = kResume + (fftSize > 0 ? twinPeak * std::log2(static_cast<float>(fftSize)) * kBound : 0.0f);
+    check(res.worst <= bound, "output matches the never-idle twin within the resume bound", rate, res.worst, bound);
     std::fprintf(stderr, "  %-22s %.0f: hold %.2f s, entry block %lld, worst diff %g\n", name, rate, res.hold / rate, static_cast<long long>(firstIdle), res.worst);
     gCase = "";
     return res;
@@ -438,7 +462,8 @@ void kindsAt(double rate) {
     });
     twinCase("image", rate, [&](Built &b) { b.add(N60_STAGE_IMAGE, 20, {0, 1, 1, 80, 3000, 0.5f, 1.5f, 1.5f}, 0, 0, 1); });
     twinCase("deess", rate, [&](Built &b) { b.add(N60_STAGE_DEESS, 20, {1, 1500, -3, 1, 2000, -40, 4, -12, 0.5f, 1, 1000, 0}, 0, 0, 1); });
-    twinCase("denoiser", rate, [&](Built &b) { b.add(N60_STAGE_DENOISER, 20, {1, 2, 0, -60, 0, 0, 0, 0, 0}, both); });
+    // Quality 2 is a 4096-point frame (denoiseFft); see the frame-grid note above twinCase.
+    twinCase("denoiser", rate, [&](Built &b) { b.add(N60_STAGE_DENOISER, 20, {1, 2, 0, -60, 0, 0, 0, 0, 0}, both); }, 0.5, 0.3, 4096);
     twinCase("two band fir", rate, [&](Built &b) {
         std::vector<float> p = {4, 64, 32, 10};
         const std::vector<float> full = decaying(64, 3, 0.05f), low = decaying(32, 4, 0.05f);

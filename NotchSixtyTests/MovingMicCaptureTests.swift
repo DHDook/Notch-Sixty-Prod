@@ -711,6 +711,9 @@ final class MovingMicCaptureTests: XCTestCase {
         XCTAssertFalse(MovingMicCaptureLauncher.isAvailable)
         XCTAssertFalse(withEntry.showsMovingMicEntry, "flag off hides it")
 
+        // The nightly flags-off matrix forces every graduated flag off, so the flag-on half cannot run there.
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "the flags-off matrix forces graduated flags off")
         flags.setEnabled(true, for: .movingMicAverage)
         XCTAssertTrue(MovingMicCaptureLauncher.isAvailable)
         XCTAssertTrue(withEntry.showsMovingMicEntry, "flag on shows it")
