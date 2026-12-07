@@ -758,7 +758,16 @@ graduated in its last slice, and is added to this section by its first slice PR.
 - [ ] I2 timing-only correction (admitted 4 Dec 2026; flag `e38.timing-only-correction`; plan approved by the owner 6 Dec 2026)
   - [~] S4 `e38/timing-only-core` (needs-owner: engine core, correct ABI 10): excess-phase-only design mode (0 dB magnitude, mixed-phase excess phase), all-pass deviation in the synth report and a refusal above 0.25 dB, lane-design correction kind with no video fallback, timing-only post-apply check, flag added off, reference-lab case at the eight rates (built dark; wired by S5) — #897
   - [x] S5 `e38/timing-only-ship` — PR pending (e38/timing-only-ship): "Timing only (keep my EQ)" on the guided "Correct the room" step (Music only, three seats, target and source skipped, EQ note, group-delay graph, ABX against off), end-to-end test, E22 bench item, `e38.timing-only-correction` graduated
-- [ ] I3 timing correction on the Room Correction page (admitted 6 Dec 2026; flag `e38.page-timing-correction`; after I2; slice plan written when it comes up): the page keeps each seat's impulse response and arrival and offers level only, mixed phase and timing only, as the guided step does (about two slices, S6 and S7)
+- [ ] I3 timing correction on the Room Correction page (admitted 6 Dec 2026; flag `e38.page-timing-correction`; plan in PR `e38/plan-i3-i4-i5`, awaiting approval)
+  - [ ] S6 `e38/page-seat-irs`: positions keep IRs and arrivals, design kind (level only, level and timing, timing only) from the seats, lane install for the page (built dark)
+  - [ ] S7 `e38/page-timing-ship`: "Correct" picker on the design card, status, end-to-end test, E22 bench item, flag graduated
+- [ ] I4 crossover phase modes (admitted 6 Dec 2026; flag `e38.crossover-phase-modes`; plan awaiting approval)
+  - [ ] S8 `e38/xover-phase-core` (needs-owner: realtime `BASS_MGMT`, graph and xover ABI): linear and phase-compensated bass-management paths, shared all-pass correction design, reference-lab case at the eight rates
+  - [ ] S9 `e38/xover-phase-bass` (needs-owner): bass-management mode, picker with latency, budget, Video mode, ANC fingerprint
+  - [ ] S10 `e38/xover-phase-routed-ship` (needs-owner): phase-compensated routed ways, lip-sync total, E22 bench item, flag graduated
+- [ ] I5 suggested crossover frequency (admitted 6 Dec 2026; flag `e38.crossover-suggest`; plan awaiting approval)
+  - [ ] S11 `e38/xover-suggest-core` (needs-owner: core, correct and xover ABI): mains/sub scan through the joint optimiser (family and order modelled), multi-way usable bands, distortion penalty
+  - [ ] S12 `e38/xover-suggest-ship`: suggestion lines on the Bass step, Speakers page and routing editor, E22 bench item, flag graduated
 
 ### E23 Legacy engine removal
 
