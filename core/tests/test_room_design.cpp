@@ -3,6 +3,7 @@
 // raised-cosine kernel on a constant response); nothing is shared with the implementation. FIR cases run at the eight
 // standard device rates.
 #include <algorithm>
+#include <clocale>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -67,6 +68,55 @@ static void testParser() {
     CHECK(n60_correct_target_parse(three, sizeof three - 1, sf, sg, 2, &n, &el) == N60_CORRECT_ERR_CAPACITY, "cap");
     // Exponent and sign forms.
     CHECK(parse("1e2 +1.5\n2e3 -0.5e1\n", f, g, line) == 0 && f[0] == 100 && g[0] == 1.5 && g[1] == -5, "numeric forms");
+}
+
+// E21 S14 (G9): the same line breaks, field separators and number forms as the Swift parser (Foundation's
+// CharacterSet.newlines and .whitespaces, Double(String)), with no dependence on the process locale.
+static void testParserUnicodeAndForms() {
+    std::vector<double> f, g;
+    uint32_t line;
+    // VT and FF break lines (U+000B, U+000C are in CharacterSet.newlines).
+    CHECK(parse("100 1\v200 x", f, g, line) == N60_CORRECT_ERR_PARSE_LINE && line == 2, "vt break %u", line);
+    CHECK(parse("100 1\f200 x", f, g, line) == N60_CORRECT_ERR_PARSE_LINE && line == 2, "ff break %u", line);
+    // NEL (U+0085), LINE SEPARATOR (U+2028) and PARAGRAPH SEPARATOR (U+2029), UTF-8 encoded.
+    CHECK(parse("100 1\xC2\x85" "200 x", f, g, line) == N60_CORRECT_ERR_PARSE_LINE && line == 2, "nel %u", line);
+    CHECK(parse("100 1\xE2\x80\xA8" "200 x", f, g, line) == N60_CORRECT_ERR_PARSE_LINE && line == 2, "ls %u", line);
+    CHECK(parse("100 1\xE2\x80\xA9" "200 2\xE2\x80\xA9" "300 x", f, g, line) == N60_CORRECT_ERR_PARSE_LINE && line == 3,
+          "ps %u", line);
+    CHECK(parse("100 1\xE2\x80\xA8" "200 2", f, g, line) == 0 && f.size() == 2 && g[1] == 2, "ls parse");
+    // Unicode space separators split fields and are trimmed: NBSP, OGHAM SPACE MARK, EN QUAD, HAIR SPACE, NNBSP, MMSP,
+    // IDEOGRAPHIC SPACE.
+    CHECK(parse("\xC2\xA0" "100\xC2\xA0" "1\xC2\xA0\n200\xE1\x9A\x80" "2\n300\xE2\x80\x80" "3\n400\xE2\x80\x8A" "4\n"
+                "500\xE2\x80\xAF" "5\n600\xE2\x81\x9F" "6\n700\xE3\x80\x80" "7\xE3\x80\x80",
+                f, g, line) == 0 && f.size() == 7 && f[6] == 700 && g[6] == 7 && g[0] == 1,
+          "unicode spaces (%u points)", static_cast<unsigned>(f.size()));
+    // A zero-width space is not white space (not in Zs), so the field is malformed.
+    CHECK(parse("100\xE2\x80\x8B" "1\n200 2\n", f, g, line) == N60_CORRECT_ERR_PARSE_LINE && line == 1, "zwsp");
+    // Hex floats, a leading plus, upper-case exponent, infinity spelled out.
+    CHECK(parse("0x1.9p6 0x1p1\n+2E3 -0X1P-1\n", f, g, line) == 0 && f[0] == 100 && g[0] == 2 && f[1] == 2000 &&
+              g[1] == -0.5, "hex forms");
+    CHECK(parse("100 1\nInfinity 2\n", f, g, line) == N60_CORRECT_ERR_PARSE_FREQUENCY && line == 2, "infinity");
+    CHECK(parse("100 -inf\n", f, g, line) == N60_CORRECT_ERR_PARSE_GAIN, "minus inf gain");
+    // Out of range: too large is infinity, too small is zero (strtod's values), so the range checks match Swift.
+    CHECK(parse("1e999 1\n", f, g, line) == N60_CORRECT_ERR_PARSE_FREQUENCY, "overflow Hz");
+    CHECK(parse("1e-999 1\n", f, g, line) == N60_CORRECT_ERR_PARSE_FREQUENCY, "underflow Hz is zero");
+    CHECK(parse("100 1e999\n", f, g, line) == N60_CORRECT_ERR_PARSE_GAIN, "overflow gain");
+    CHECK(parse("100 1e-999\n200 0.0000001e-400\n", f, g, line) == 0 && g[0] == 0 && g[1] == 0, "underflow gain");
+    CHECK(parse("100 0x1p99999\n", f, g, line) == N60_CORRECT_ERR_PARSE_GAIN, "hex overflow");
+    // Malformed forms Double(String) rejects.
+    const char *const bad[] = {"1e", "--1", "+-1", "0x", "1.5f", "1,5.0.0", "0x1g", "+", ".", "0x-1", "-0x-1", "0x+1", "0xinf", "0xnan"};
+    for (const char *b : bad) {
+        CHECK(parse(std::string(b) + " 1\n10 1\n", f, g, line) == N60_CORRECT_ERR_PARSE_LINE, "bad form '%s'", b);
+    }
+    // A decimal-comma locale changes nothing (strtod would stop at the '.' under it). Skipped where no such locale exists.
+    const char *const commaLocales[] = {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "German_Germany.1252"};
+    for (const char *name : commaLocales) {
+        if (std::setlocale(LC_NUMERIC, name) == nullptr) continue;
+        CHECK(parse("100.5 1.25\n2000.75 -3.5\n", f, g, line) == 0 && f[0] == 100.5 && g[0] == 1.25 && g[1] == -3.5,
+              "locale %s", name);
+        std::setlocale(LC_NUMERIC, "C");
+        break;
+    }
 }
 
 static void testInterpolate() {
@@ -284,6 +334,7 @@ static void testFirResponse() {
 int main() {
     testBuiltIns();
     testParser();
+    testParserUnicodeAndForms();
     testInterpolate();
     testSmooth();
     testPreview();

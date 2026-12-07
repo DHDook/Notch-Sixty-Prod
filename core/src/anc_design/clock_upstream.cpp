@@ -115,23 +115,23 @@ constexpr double kTargetRate = 4000.0;
 constexpr double kCutoffHz = 400.0;
 constexpr double kMaximumLagSeconds = 0.3;
 
-// A growing float stream whose growth reports failure instead of throwing.
+// A growing float stream whose growth reports failure instead of throwing. reserveOne() makes room for one more sample
+// (it may allocate); push() then never allocates, so the two streams of the estimator grow or fail together.
 struct Stream {
     n60::NothrowArray<float> data;
     size_t count{0};
     size_t capacity{0};
-    bool push(float v) {
-        if (count == capacity) {
-            const size_t next = capacity == 0 ? 8192 : capacity * 2;
-            n60::NothrowArray<float> grown;
-            if (!grown.allocate(next)) return false;
-            for (size_t i = 0; i < count; ++i) grown[i] = data[i];
-            data = std::move(grown);
-            capacity = next;
-        }
-        data[count++] = v;
+    bool reserveOne() {
+        if (count < capacity) return true;
+        const size_t next = capacity == 0 ? 8192 : capacity * 2;
+        n60::NothrowArray<float> grown;
+        if (!grown.allocate(next)) return false;
+        for (size_t i = 0; i < count; ++i) grown[i] = data[i];
+        data = std::move(grown);
+        capacity = next;
         return true;
     }
+    void push(float v) { data[count++] = v; }
 };
 
 }  // namespace
@@ -144,6 +144,9 @@ struct n60_anc_upstream_lead_estimator {
     uint32_t ringPosition{0};
     uint32_t sinceOutput{0};
     Stream reference, error;
+    // Set when a stream could not grow (E21 S14, G31). The handle then fails closed: every later ingest returns
+    // N60_ANC_DESIGN_ERR_ALLOC and estimate returns 0, while the streams keep the samples stored before the failure.
+    bool failed{false};
 };
 
 extern "C" {
@@ -191,6 +194,7 @@ void n60_anc_upstream_lead_mark_discontinuity(n60_anc_upstream_lead_estimator *e
 int32_t n60_anc_upstream_lead_ingest(n60_anc_upstream_lead_estimator *e, const float *reference, const float *error,
                                      uint32_t frames) {
     if (e == nullptr || (frames > 0 && (reference == nullptr || error == nullptr))) return N60_ANC_DESIGN_ERR_ARGUMENT;
+    if (e->failed) return N60_ANC_DESIGN_ERR_ALLOC;
     const uint32_t length = e->length;
     for (uint32_t i = 0; i < frames; ++i) {
         e->referenceRing[e->ringPosition] = reference[i];
@@ -208,7 +212,13 @@ int32_t n60_anc_upstream_lead_ingest(n60_anc_upstream_lead_estimator *e, const f
                 p += 1;
                 if (p == length) p = 0;
             }
-            if (!e->reference.push(r) || !e->error.push(x)) return N60_ANC_DESIGN_ERR_ALLOC;
+            // Grow both streams before writing either, so they always hold the same count.
+            if (!e->reference.reserveOne() || !e->error.reserveOne()) {
+                e->failed = true;
+                return N60_ANC_DESIGN_ERR_ALLOC;
+            }
+            e->reference.push(r);
+            e->error.push(x);
         }
     }
     return N60_ANC_DESIGN_OK;
@@ -232,7 +242,7 @@ uint32_t n60_anc_upstream_lead_decimated(const n60_anc_upstream_lead_estimator *
 }
 
 int32_t n60_anc_upstream_lead_estimate(const n60_anc_upstream_lead_estimator *e, n60_anc_upstream_estimate *outEstimate) {
-    if (e == nullptr || outEstimate == nullptr) return 0;
+    if (e == nullptr || outEstimate == nullptr || e->failed) return 0;
     const size_t n = e->reference.count;
     const double fs = e->sampleRate / static_cast<double>(e->decimation);
     if (n < static_cast<size_t>(2 * fs)) return 0;

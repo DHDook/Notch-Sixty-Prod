@@ -7,6 +7,9 @@
  *
  * Offline only: control or worker thread, allocates (never throws across this boundary), deterministic (fixed order, no
  * threads). Never called from an audio callback. No Apple framework.
+ * Out of memory (E21 G18): the designers use std::vector in a -fno-exceptions build, so a failed allocation ends the
+ * process (as a failed Swift array allocation does on the flag-off path); N60_SPEAKER_ERR_ALLOC reports only a failed FFT
+ * work buffer.
  */
 #ifndef N60_SPEAKER_H
 #define N60_SPEAKER_H

@@ -616,6 +616,10 @@ add_test(NAME n60core_speaker_s9b COMMAND n60core_speaker_s9b_test)
 add_executable(n60core_anc_design_test tests/test_anc_design.cpp)
 target_link_libraries(n60core_anc_design_test PRIVATE n60core)
 add_test(NAME n60core_anc_design COMMAND n60core_anc_design_test)
+# E21 S14 (G31): ANC design maths under injected nothrow-allocation failure (errors reported, estimator fails closed).
+add_executable(n60core_anc_design_alloc_test tests/test_anc_design_alloc.cpp)
+target_link_libraries(n60core_anc_design_alloc_test PRIVATE n60core)
+add_test(NAME n60core_anc_design_alloc COMMAND n60core_anc_design_alloc_test)
 
 # E36 S3: virtual driver programme ring and clock steering (n60/vd_ring.h).
 add_executable(n60core_vd_ring_test tests/test_vd_ring.cpp)

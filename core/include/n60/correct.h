@@ -654,8 +654,12 @@ int32_t n60_correct_builtin_target(uint32_t index, double *frequency_hz, double 
                                    uint32_t *count);
 
 /* Parses "frequency gain" text (comma or whitespace separated, one pair per line; lines starting with #, ;, * or // are
- * comments; duplicate frequencies are averaged; the result is sorted). Lines break at LF and CR separately (a CRLF pair
- * counts two line numbers). ASCII whitespace only. text is not NUL terminated; length is in bytes. */
+ * comments; duplicate frequencies are averaged; the result is sorted). text is UTF-8, not NUL terminated; length is in
+ * bytes. Lines break at U+000A to U+000D, U+0085, U+2028 and U+2029 (Foundation's CharacterSet.newlines; a CRLF pair
+ * counts two line numbers); fields split at tab and the Unicode space separators (CharacterSet.whitespaces). Numbers take
+ * Swift's Double(String) forms (sign, decimal, exponent, 0x hex, inf, infinity, nan) and never depend on the process
+ * locale (std::from_chars). Off-thread: allocates; under -fno-exceptions an allocation failure ends the process, as the
+ * Swift parser's would (E21 G9). */
 int32_t n60_correct_target_parse(const char *text, uint64_t length, double *frequency_hz, double *gain_db,
                                  uint32_t capacity, uint32_t *count, uint32_t *error_line);
 
