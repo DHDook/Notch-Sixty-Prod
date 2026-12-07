@@ -282,6 +282,11 @@ target_include_directories(n60core_correct_bass_test PRIVATE src)
 target_link_libraries(n60core_correct_bass_test PRIVATE n60core)
 add_test(NAME n60core_correct_bass COMMAND n60core_correct_bass_test)
 
+# E38 S11: suggested crossover frequency and the optimiser's family and order (n60/correct.h section 10, ABI v11).
+add_executable(n60core_correct_suggest_test tests/test_correct_suggest.cpp)
+target_link_libraries(n60core_correct_suggest_test PRIVATE n60core)
+add_test(NAME n60core_correct_suggest COMMAND n60core_correct_suggest_test)
+
 # E8 S1: crossover filter library (n60/xover.h): Butterworth, Bessel, Linkwitz-Riley, Linkwitz transform.
 add_executable(n60core_xover_test tests/test_xover.cpp)
 target_link_libraries(n60core_xover_test PRIVATE n60core)
