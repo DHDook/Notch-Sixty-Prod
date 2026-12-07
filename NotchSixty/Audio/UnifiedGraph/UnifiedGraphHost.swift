@@ -1198,6 +1198,20 @@ final class UnifiedGraphHost: @unchecked Sendable {
         return out
     }
 
+    /// E14 S3: the UPMIX stage's readback (state, strength in use, latency); nil when the live graph has no such stage.
+    /// Control plane.
+    func upmixReading() -> UnifiedGraphUpmixReading? {
+        lock.lock(); defer { lock.unlock() }
+        guard let graph else { return nil }
+        var out = n60_upmix_readback()
+        out.structSize = UInt32(MemoryLayout<n60_upmix_readback>.size)
+        guard n60_graph_read_upmix(graph, UnifiedGraphUpmix.stageId, &out) == N60_STATUS_OK,
+              let state = UnifiedGraphUpmixReading.State(rawValue: out.state) else { return nil }
+        return UnifiedGraphUpmixReading(
+            state: state, strength: out.strength, passMix: out.passMix, latencyFrames: out.latencyFrames,
+            laneCount: out.laneCount, passEngagements: out.passEngagements)
+    }
+
     /// E20 S10 part 6 (G12): the render load over the last completed one-second window
     /// (`n60_graph_read_load`); nil when no graph renders. Control plane. E23 S7b: with the late-block counts.
     func renderLoad() -> UnifiedGraphRenderLoad? {
