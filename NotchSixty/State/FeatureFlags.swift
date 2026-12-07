@@ -41,7 +41,7 @@ extension FeatureFlag {
         .activeCommissioning, .settingsPage, .automation, .localAPI, .overloadStepDown,
         .filterExport, .autoDither,
         .simpleExpertModes, .driftMeter, .clockSync, .idleRender, .signalPath,
-        .movingMicAverage, .timingOnlyCorrection,
+        .movingMicAverage, .timingOnlyCorrection, .pageTimingCorrection,
         .silenceWhenOff
     ]
 
@@ -719,5 +719,17 @@ extension FeatureFlag {
         title: "Timing-only room correction",
         epic: "E38",
         graduated: true
+    )
+}
+
+extension FeatureFlag {
+    /// E38 I3: timing correction on the Room Correction page. S6 keeps each position's impulse responses and arrivals,
+    /// adds the design kind (level only, level and timing, timing only) and installs the lane kinds through the
+    /// existing `lanes` path, built dark; S7 adds the "Correct" picker and graduates the flag. Swift only; the engine
+    /// never reads it. Off: the page designs level only, as before.
+    static let pageTimingCorrection = FeatureFlag(
+        id: "e38.page-timing-correction",
+        title: "Timing correction on the Room Correction page",
+        epic: "E38"
     )
 }

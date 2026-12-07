@@ -29,14 +29,27 @@
 #include "idle.hpp"
 #include "n60/graph.h"
 
+// Under ThreadSanitizer the runtime already defines operator new/delete (replacing them is a link error with the static
+// Linux runtime), so the allocation counter is compiled out there and the allocation checks pass vacuously: the plain
+// harness (ctest) and core-rtsan cover them, and the two-worker thread-safety checks still run (E1, nightly core-tsan).
+#if defined(__SANITIZE_THREAD__)
+#define N60_TEST_TSAN 1
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define N60_TEST_TSAN 1
+#endif
+#endif
+
 static std::atomic<bool> armed{false};
 static std::atomic<long> allocs{0};
+#ifndef N60_TEST_TSAN
 void *operator new(std::size_t n) { if (armed.load()) allocs.fetch_add(1); return std::malloc(n ? n : 1); }
 void *operator new[](std::size_t n) { if (armed.load()) allocs.fetch_add(1); return std::malloc(n ? n : 1); }
 void operator delete(void *p) noexcept { if (p != nullptr && armed.load()) allocs.fetch_add(1); std::free(p); }
 void operator delete[](void *p) noexcept { if (p != nullptr && armed.load()) allocs.fetch_add(1); std::free(p); }
 void operator delete(void *p, std::size_t) noexcept { if (p != nullptr && armed.load()) allocs.fetch_add(1); std::free(p); }
 void operator delete[](void *p, std::size_t) noexcept { if (p != nullptr && armed.load()) allocs.fetch_add(1); std::free(p); }
+#endif
 
 namespace {
 int failures = 0;
@@ -351,6 +364,13 @@ void blockersAt(double rate) {
 //
 // A stage kind is audited when a graph with it, idling, matches a never-idle twin through a burst, a silence long enough to
 // idle and a second burst, enters idle no sooner than the twin's last output above 2^-24, and holds exact zeros while idle.
+//
+// Frame-grid stages (fftSize > 0, the denoiser): idle blocks skip the stage, so its frame grid (hop position, input and
+// overlap ring indices) does not advance, and after resume the burst falls on frames shifted by (skipped frames mod hop)
+// against the twin. The state is exact zeros on both sides, so the difference is only the rounding of a radix-2 FFT round trip
+// on differently framed data: no more than log2(fftSize) roundings of 2^-24 relative to the signal, so the bound adds
+// twinPeak * log2(fftSize) * 2^-24 to kResume. It is 0 when the skip is a whole number of hops (96 kHz here). A state
+// residue (gain smoothing, held profile) would show as a difference of the order of the signal, far above this term.
 
 struct TwinResult {
     bool idled = false;
@@ -358,7 +378,8 @@ struct TwinResult {
     uint32_t hold = 0;
 };
 
-TwinResult twinCase(const char *name, double rate, const std::function<void(Built &)> &make, double silenceSeconds = 0.5, double burstSeconds = 0.3) {
+TwinResult twinCase(const char *name, double rate, const std::function<void(Built &)> &make, double silenceSeconds = 0.5, double burstSeconds = 0.3,
+                    uint32_t fftSize = 0) {
     gCase = name;
     TwinResult res;
     Built ba, bb;
@@ -380,6 +401,7 @@ TwinResult twinCase(const char *name, double rate, const std::function<void(Buil
     const uint32_t total = burstBlocks + silenceBlocks + resumeBlocks + 40;
     int64_t lastLoud = -1, firstIdle = -1;
     bool wasIdle = false;
+    float twinPeak = 0;
     for (uint32_t k = 1; k < total; ++k) {
         const bool loud = k < burstBlocks || (k >= burstBlocks + silenceBlocks && k < burstBlocks + silenceBlocks + resumeBlocks);
         const float gain = loud ? 0.5f : 0.0f;
@@ -388,6 +410,7 @@ TwinResult twinCase(const char *name, double rate, const std::function<void(Buil
         for (uint32_t c = 0; c < 2; ++c) {
             for (uint32_t i = 0; i < kBlock; ++i) {
                 res.worst = std::max(res.worst, std::fabs(a.out[c][i] - b.out[c][i]));
+                twinPeak = std::max(twinPeak, std::fabs(b.out[c][i]));
                 if (k >= burstBlocks && k < burstBlocks + silenceBlocks && std::fabs(b.out[c][i]) > kBound) lastLoud = k;
             }
         }
@@ -399,7 +422,8 @@ TwinResult twinCase(const char *name, double rate, const std::function<void(Buil
     check(res.idled, "the graph entered idle", rate, static_cast<double>(firstIdle));
     check(firstIdle > lastLoud, "entry no earlier than the twin's last output above 2^-24", rate, static_cast<double>(firstIdle), static_cast<double>(lastLoud));
     check(st.refusedTail == 0, "refusedTail is 0", rate, static_cast<double>(st.refusedTail));
-    check(res.worst <= kResume, "output matches the never-idle twin within the resume bound", rate, res.worst, kResume);
+    const float bound = kResume + (fftSize > 0 ? twinPeak * std::log2(static_cast<float>(fftSize)) * kBound : 0.0f);
+    check(res.worst <= bound, "output matches the never-idle twin within the resume bound", rate, res.worst, bound);
     std::fprintf(stderr, "  %-22s %.0f: hold %.2f s, entry block %lld, worst diff %g\n", name, rate, res.hold / rate, static_cast<long long>(firstIdle), res.worst);
     gCase = "";
     return res;
@@ -438,7 +462,8 @@ void kindsAt(double rate) {
     });
     twinCase("image", rate, [&](Built &b) { b.add(N60_STAGE_IMAGE, 20, {0, 1, 1, 80, 3000, 0.5f, 1.5f, 1.5f}, 0, 0, 1); });
     twinCase("deess", rate, [&](Built &b) { b.add(N60_STAGE_DEESS, 20, {1, 1500, -3, 1, 2000, -40, 4, -12, 0.5f, 1, 1000, 0}, 0, 0, 1); });
-    twinCase("denoiser", rate, [&](Built &b) { b.add(N60_STAGE_DENOISER, 20, {1, 2, 0, -60, 0, 0, 0, 0, 0}, both); });
+    // Quality 2 is a 4096-point frame (denoiseFft); see the frame-grid note above twinCase.
+    twinCase("denoiser", rate, [&](Built &b) { b.add(N60_STAGE_DENOISER, 20, {1, 2, 0, -60, 0, 0, 0, 0, 0}, both); }, 0.5, 0.3, 4096);
     twinCase("two band fir", rate, [&](Built &b) {
         std::vector<float> p = {4, 64, 32, 10};
         const std::vector<float> full = decaying(64, 3, 0.05f), low = decaying(32, 4, 0.05f);
@@ -474,12 +499,64 @@ void auditedKinds() {
             case N60_STAGE_ROOM_FIR: case N60_STAGE_SPEAKER_IR: case N60_STAGE_CORE_DYNAMICS: case N60_STAGE_OUTPUT_GAIN:
             case N60_STAGE_FINAL_SANITISE: case N60_STAGE_FINAL_METER: case N60_STAGE_DRIVER_FIR: case N60_STAGE_DRIVER_FIR_TWO_BAND:
             case N60_STAGE_LANE_DELAY: case N60_STAGE_PROBE_FEED: continue;
-            case 20u: case 50u: case 51u: continue;  // ABI v55 (E23 S9): SYMMETRY and the DELTA pair are retired
             default: break;
         }
+        // ABI v55 (E23 S9): SYMMETRY (20) and the DELTA pair (50, 51) are retired; G113: they are checked below, not skipped.
+        if (n60::isRetiredStageKind(k)) continue;
         check(n60::idleClassOf(k) != n60::IdleClass::Unaudited, "a real stage kind is audited", static_cast<double>(k));
     }
     check(n60::idleClassOf(0) == n60::IdleClass::Unaudited, "an unknown kind refuses idle", 0);
+    gCase = "";
+}
+
+// E23 S9 (G113): a retired kind number is never reused. Each one refuses idle, and a description naming it is refused by
+// validate and build at the current ABI (N60_GRAPH_ABI_VERSION) at every standard rate, whatever its parameters, so a new
+// kind put on one of these numbers fails here and cannot hide behind the audited-kinds skip above.
+void retiredKindsNeverReused() {
+    gCase = "retired kinds";
+    const uint32_t expected[] = {20u, 50u, 51u};
+    uint32_t listed = 0;
+    for (uint32_t k = 0; k <= N60_STAGE_DITHER + 8u; ++k) listed += n60::isRetiredStageKind(k) ? 1u : 0u;
+    check(listed == 3u, "exactly the three retired kinds are listed", listed);
+    for (uint32_t kind : expected) {
+        check(n60::isRetiredStageKind(kind), "listed as retired", kind);
+        check(n60::idleClassOf(kind) == n60::IdleClass::Unaudited, "a retired kind refuses idle", kind);
+        for (double rate : kRates) {
+            for (uint32_t paramCount : {0u, 1u, 4u}) {
+                float params[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+                n60_stage_desc st[2] = {};
+                st[0].structSize = sizeof(n60_stage_desc);
+                st[0].kind = kind;
+                st[0].stageId = 1;
+                st[0].laneA = N60_LANE_ALL;
+                st[0].paramCount = paramCount;
+                st[0].params = paramCount ? params : nullptr;
+                st[1].structSize = sizeof(n60_stage_desc);
+                st[1].kind = N60_STAGE_GAIN;
+                st[1].stageId = 2;
+                st[1].laneA = N60_LANE_ALL;
+                st[1].paramCount = 1;
+                st[1].params = params;
+                n60_graph_desc d{};
+                d.structSize = sizeof(n60_graph_desc);
+                d.abiVersion = N60_GRAPH_ABI_VERSION;
+                d.sampleRate = rate;
+                d.maxBlockFrames = 256;
+                d.inputChannels = 2;
+                d.outputChannels = 2;
+                d.stageCount = 2;
+                d.stages = st;
+                check(n60_graph_validate(&d) == N60_STATUS_BAD_ARGUMENT, "validate refuses a retired kind", kind);
+                n60_graph *g = nullptr;
+                check(n60_graph_build(&d, &g) == N60_STATUS_BAD_ARGUMENT && g == nullptr, "build refuses a retired kind", kind);
+                if (g) n60_graph_retire(g);
+                // The same description without the retired stage builds, so the refusal is the kind's alone.
+                d.stages = &st[1];
+                d.stageCount = 1;
+                check(n60_graph_validate(&d) == N60_STATUS_OK, "the description is otherwise valid", rate);
+            }
+        }
+    }
     gCase = "";
 }
 
@@ -783,6 +860,7 @@ int main() {
         return 0;
     }
     auditedKinds();
+    retiredKindsNeverReused();
     for (double rate : kRates) {
         fullChainAt(rate);
         wakeAt(rate);

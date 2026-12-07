@@ -304,6 +304,7 @@ constexpr double kFracDelayFrames = 8192.0 + 4096.0;
 }  // namespace
 
 IdleClass idleClassOf(uint32_t kind) N60_RT_NONBLOCKING {
+    if (isRetiredStageKind(kind)) return IdleClass::Unaudited;  // E23 S9 (G113): never a real kind again
     switch (kind) {
         case N60_STAGE_METER_IN:
         case N60_STAGE_METER_OUT:  // FINAL_METER runs as METER_OUT

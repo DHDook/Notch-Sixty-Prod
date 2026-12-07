@@ -287,6 +287,7 @@ uint32_t rankBase(uint32_t kind) {
 // Ranks are scaled by ten so a stage can sit between two older kinds (BINAURAL, 17.5: after
 // CORE_DYNAMICS and before CROSSFEED).
 uint32_t rankOf(uint32_t kind) {
+    if (isRetiredStageKind(kind)) return 0;             // E23 S9 (G113): a retired number is refused, whatever claims it
     if (kind == N60_STAGE_BINAURAL) return 175;
     if (kind == N60_STAGE_EXTERNAL) return 125;
     if (kind == N60_STAGE_LANE_DELAY) return 126;       // ABI v28: after EXTERNAL, before BASS_MGMT (130); runs as DELAY
@@ -1545,8 +1546,12 @@ inline void spinWait(uint32_t &spins) N60_RT_NONBLOCKING {
         return;
     }
     spins = 0;
-    N60_RT_TRUST_BEGIN  // yield (sched_yield on POSIX, SwitchToThread on Windows) does not block or allocate
+    // yield (sched_yield on POSIX, SwitchToThread on Windows) does not block or allocate. RealtimeSanitizer lists
+    // sched_yield as unsafe, so its check is paused for this one call only (an oversubscribed CI runner reaches it).
+    N60_RT_TRUST_BEGIN
+    N60_RT_SANITIZER_PAUSE();
     std::this_thread::yield();
+    N60_RT_SANITIZER_RESUME();
     N60_RT_TRUST_END
 }
 

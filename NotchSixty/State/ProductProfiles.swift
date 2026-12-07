@@ -1265,6 +1265,7 @@ final class ProductProfileController: ObservableObject {
             self?.objectWillChange.send()
         }
         loadArchive()
+        preloadStoredMeasuredSpeaker3D()
         migrateLoadedSpeakerRouting()
         loadWorkingContentState()
         loadEQComparisonState()
@@ -1608,6 +1609,26 @@ final class ProductProfileController: ObservableObject {
         }
         lastErrorDescription = nil
         persist()
+    }
+
+    /// E35 S3 part 8 (G20): the stored in-ear measurements of every System profile are read and designed off the main
+    /// actor at launch, so the graph build (and the 3D sound card's status read) that follows hits the design cache
+    /// instead of reading a 384 kHz file on the main actor. A measurement that cannot be used is remembered as a refusal.
+    /// With the flag off nothing is read. Tests await `measuredSpeaker3DPreload`.
+    private(set) var measuredSpeaker3DPreload: Task<Void, Never>?
+    private func preloadStoredMeasuredSpeaker3D() {
+        guard FeatureFlags().isEnabled(.speaker3D) else { return }
+        var seen = Set<UUID>()
+        let references = systemProfiles.compactMap { profile -> Speaker3DMeasurementReference? in
+            guard let settings = profile.state.systemArrangement?.speaker3D, settings.source == .measured,
+                  let reference = settings.measurement, seen.insert(reference.id).inserted else { return nil }
+            return reference
+        }
+        guard !references.isEmpty else { return }
+        let engine = engine
+        measuredSpeaker3DPreload = Task { @MainActor in
+            for reference in references { await engine.prepareMeasuredDesign(reference) }
+        }
     }
 
     func selectSystemProfile(_ id: UUID) {
@@ -3016,6 +3037,10 @@ struct RoomCorrectionDesign: Identifiable, Codable, Equatable, Sendable {
     var predictedRightResponse: RoomCorrectionFrequencyResponse?
     var recommendedHeadroomDB: Double
     var algorithmVersion: String
+    /// E38 S6 (I3): what the design corrects. Nil is level only, the design every project had before; the stereo
+    /// `filter` then carries it. A lane kind carries its lanes in `laneInstall` and a one-tap placeholder `filter`.
+    var kind: RoomCorrectionDesignKind? = nil
+    var laneInstall: RoomCorrectionLaneInstall? = nil
 }
 
 struct RoomCorrectionProject: Identifiable, Codable, Equatable, Sendable {
@@ -3203,6 +3228,13 @@ struct RoomCorrectionProject: Identifiable, Codable, Equatable, Sendable {
             throw RoomCorrectionProjectError.invalidProject("Correction design metadata is invalid.")
         }
         if let target = design.target { try validateTarget(target) }
+        switch (design.effectiveKind.isLaneKind, design.laneInstall) {
+        case (false, nil): break
+        case (true, let install?):
+            do { try install.validate() } catch { throw RoomCorrectionProjectError.invalidProject("Lane correction design is invalid.") }
+        default:
+            throw RoomCorrectionProjectError.invalidProject("Correction design kind and lanes do not match.")
+        }
         if let sourcePositions = design.sourcePositions {
             guard !sourcePositions.isEmpty,
                   Set(sourcePositions.map(\.id)).count == sourcePositions.count,

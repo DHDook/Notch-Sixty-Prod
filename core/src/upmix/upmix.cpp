@@ -1,12 +1,17 @@
-// E14 S1: stereo upmix engine. Design note: docs/epics/E14.md (S1 design note).
+// E14 S1, method revised in S1b: stereo upmix engine. Design note: docs/epics/E14.md (S1b design note).
 //
-// Per STFT bin the smoothed 2 x 2 covariance C = E[X X^H] of (L, R) has eigenvalues l1 >= l2. The principal eigenvector
-// v = (cos t, sin t e^{-j phi}) (t the pan angle, phi the phase of E[L R*]) gives the primary component S = v^H X; the
-// part of X orthogonal to v is ambience. The primary is re-panned over L, C, R (pairwise constant power, Pulkki 1997); the
-// ambience goes to the surrounds and heights through per-speaker seeded decorrelators. Principal-component
-// primary/ambient decomposition: Goodwin and Jot, "Primary-ambient signal decomposition and vector-based localization for
-// spatial audio coding and enhancement", ICASSP 2007; frequency-domain upmix: Avendano and Jot, JAES 52(7/8), 2004;
-// correlation-based ambience: Merimaa, Goodwin and Jot, AES 123rd Convention, 2007.
+// Per STFT bin up to 20 kHz the engine keeps recursive (0.25 s) estimates of P_LL = E|X_L|^2, P_RR = E|X_R|^2 and
+// Q = Re E[X_L X_R*]. The inter-channel correlation coefficient r = Q / sqrt(P_LL P_RR) gives a real primary mask
+// m = smoothstep(r; 0.5, 0.9), the same for both channels (a one-sided bin takes m = 1). The primary is P = m X and the
+// ambience the plain residual A = X - P, per channel. The pan index is level only, theta = atan2(sqrt(P_RR), sqrt(P_LL));
+// the phase of the cross-spectrum is never read. The primary is re-panned over L, C, R with pairwise constant-power gains
+// through real per-bin gains (L' scales P_L, R' scales P_R, only C' is a sum); the ambience goes to the surrounds and
+// heights through per-speaker seeded decorrelators.
+//
+// Sources (independently written from the public descriptions; docs/PROVENANCE.md, E14 S1b): the inter-channel
+// correlation mask and frequency-domain upmix of Avendano and Jot, ICASSP 2002 and JAES 52(7/8), 2004, and the expired
+// US 7,567,845, US 7,412,380, US 7,257,231 and US 8,280,077; pairwise constant-power panning, Pulkki, JAES 45(6), 1997;
+// all-pass decorrelation, Kendall, Computer Music Journal 19(4), 1995. Citation details are re-checked in E14 S2 (G1).
 #include "upmix.hpp"
 
 #include <cmath>
@@ -23,9 +28,18 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr double kSmoothSeconds = 0.25;   // statistics time constant
 constexpr double kRampSeconds = 0.05;     // strength ramp time constant
 constexpr double kWarmSeconds = 0.3;      // strength fades in over this much programme after a reset
-constexpr float kRhoLow = 0.5f;          // coherence below this: no primary is extracted
-constexpr float kRhoHigh = 0.9f;         // coherence above this: the whole principal component is primary
+constexpr float kCorrLow = 0.5f;          // correlation coefficient at or below this: the bin is all ambience
+constexpr float kCorrHigh = 0.9f;         // correlation coefficient at or above this: the bin is all primary
+constexpr float kOneSided = 1e-6f;        // weaker channel power below -60 dB of the stronger: the bin is all primary
+constexpr float kMaxGain = 2.0f;          // bound on each real re-panning gain
 constexpr float kSilenceFrame = 1e-10f;   // mean frame power (about -100 dBFS) below which warm-up does not advance
+
+// num / den clamped to kMaxGain, and 0 where den is below 1e-6 (the lane carries none of that channel).
+float gainOver(float num, float den) {
+    if (den < 1e-6f) return 0.0f;
+    const float q = num / den;
+    return q > kMaxGain ? kMaxGain : (q < -kMaxGain ? -kMaxGain : q);
+}
 
 uint32_t roundUp4(uint32_t v) { return (v + 3u) & ~3u; }
 
@@ -109,7 +123,7 @@ bool Engine::init(const n60_upmix_config &cfg) {
     const uint32_t planFloats = roundUp4(static_cast<uint32_t>((fft::realPlanBytes(n) + 3) / 4));
     const uint32_t total = planFloats + 2 * roundUp4(n) + 2 * roundUp4(n) /* windows, rings */ +
                            2 * roundUp4(n + 2) + 5 * roundUp4(n + 2) + 5 * roundUp4(n) + 5 * roundUp4(n) +
-                           4 * roundUp4(bins) + decorFloats + 64;
+                           3 * roundUp4(bins) + decorFloats + 64;
     if (!arena_.allocate(total)) return false;
     uint32_t off = 0;
     auto take = [&](uint32_t count) {
@@ -130,8 +144,7 @@ bool Engine::init(const n60_upmix_config &cfg) {
     for (int j = 0; j < 5; ++j) fifo_[j] = take(n);
     pll_ = take(bins);
     prr_ = take(bins);
-    plrRe_ = take(bins);
-    plrIm_ = take(bins);
+    plr_ = take(bins);
     for (uint32_t i = 0; i < leftCount_; ++i)
         for (uint32_t s = 0; s < kDecorStages; ++s) left_[i].buf[s] = take(left_[i].delay[s]);
     for (uint32_t i = 0; i < rightCount_; ++i)
@@ -172,7 +185,7 @@ void Engine::reset() N60_RT_NONBLOCKING {
             fifo_[j][i] = 0.0f;
         }
     }
-    for (uint32_t k = 0; k < bins_; ++k) pll_[k] = prr_[k] = plrRe_[k] = plrIm_[k] = 0.0f;
+    for (uint32_t k = 0; k < bins_; ++k) pll_[k] = prr_[k] = plr_[k] = 0.0f;
     auto clearDecor = [](Decor &d) {
         for (uint32_t s = 0; s < kDecorStages; ++s) {
             d.pos[s] = 0;
@@ -275,30 +288,28 @@ void Engine::runFrame() N60_RT_NONBLOCKING {
         if (k <= kMax_) {
             pll_[k] = a * pll_[k] + b * (xlr * xlr + xli * xli);
             prr_[k] = a * prr_[k] + b * (xrr * xrr + xri * xri);
-            plrRe_[k] = a * plrRe_[k] + b * (xlr * xrr + xli * xri);   // L R*
-            plrIm_[k] = a * plrIm_[k] + b * (xli * xrr - xlr * xri);
-            const float tot = pll_[k] + prr_[k];
+            plr_[k] = a * plr_[k] + b * (xlr * xrr + xli * xri);  // Re(L R*): the imaginary part is never kept
+            const float pll = pll_[k], prr = prr_[k];
+            const float tot = pll + prr;
             if (tot > 1e-20f) {
-                const float dd = pll_[k] - prr_[k];
-                const float mag = std::sqrt(plrRe_[k] * plrRe_[k] + plrIm_[k] * plrIm_[k]);
-                const float dist = std::sqrt(dd * dd + 4.0f * mag * mag);
-                const float rho = dist / tot;
-                float t = (rho - kRhoLow) / (kRhoHigh - kRhoLow);
-                t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
-                const float am = t * t * (3.0f - 2.0f * t);  // primary mask (amplitude), smoothstep of coherence
-                const float c2 = dist > 1e-30f ? dd / dist : 1.0f;
-                const float cosT = std::sqrt(std::fmax(0.0f, (1.0f + c2) * 0.5f));
-                const float sinT = std::sqrt(std::fmax(0.0f, (1.0f - c2) * 0.5f));
-                const float er = mag > 1e-30f ? plrRe_[k] / mag : 1.0f;
-                const float ei = mag > 1e-30f ? plrIm_[k] / mag : 0.0f;
-                // S = cos t * XL + sin t * e^{j phi} * XR
-                const float sr = cosT * xlr + sinT * (er * xrr - ei * xri);
-                const float si = cosT * xli + sinT * (er * xri + ei * xrr);
-                // conj(e) * S, the phase the right lane carries
-                const float pr = er * sr + ei * si, pi = er * si - ei * sr;
+                // Primary mask: smoothstep of the inter-channel correlation coefficient, one real gain for both channels.
+                // A one-sided bin is wholly primary, so a source on one channel stays on it.
+                const float lo = pll < prr ? pll : prr, hi = pll < prr ? prr : pll;
+                float m = 1.0f;
+                const float den = std::sqrt(pll) * std::sqrt(prr);  // separate roots: no underflow of pll * prr
+                if (lo >= kOneSided * hi && den > 0.0f) {
+                    float r = plr_[k] / den;
+                    r = r < -1.0f ? -1.0f : (r > 1.0f ? 1.0f : r);
+                    float t = (r - kCorrLow) / (kCorrHigh - kCorrLow);
+                    t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+                    m = t * t * (3.0f - 2.0f * t);
+                }
+                // Primary P = m X and ambience A = X - P, per channel.
+                const float pLr = m * xlr, pLi = m * xli, pRr = m * xrr, pRi = m * xri;
+                const float aLr = xlr - pLr, aLi = xli - pLi, aRr = xrr - pRr, aRi = xri - pRi;
+                // Pan index from the channel levels only.
+                const float cosT = std::sqrt(pll / tot), sinT = std::sqrt(prr / tot);
                 const float theta = std::atan2(sinT, cosT);
-                const float cphi = er > 0.0f ? er : 0.0f;
-                const float sp = s * am * cphi;  // share of the primary moved toward the centre speaker
                 float g0[3] = {cosT, 0.0f, sinT}, g1[3] = {cosT, 0.0f, sinT};
                 if (hasC) {
                     if (theta < quarterPi) {
@@ -310,21 +321,17 @@ void Engine::runFrame() N60_RT_NONBLOCKING {
                     }
                 }
                 float g[3];
-                for (int j = 0; j < 3; ++j) g[j] = (1.0f - sp) * g0[j] + sp * g1[j];
+                for (int j = 0; j < 3; ++j) g[j] = (1.0f - s) * g0[j] + s * g1[j];
                 const float gn = std::sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
                 if (gn > 1e-12f) { g[0] /= gn; g[1] /= gn; g[2] /= gn; }
-                // Primary lanes, and ambience = input minus the extracted primary a * v * S.
-                const float pLr = am * g[0] * sr, pLi = am * g[0] * si;
-                const float pCr = am * g[1] * sr, pCi = am * g[1] * si;
-                const float pRr = am * g[2] * pr, pRi = am * g[2] * pi;
-                const float aLr = xlr - am * cosT * sr, aLi = xli - am * cosT * si;
-                const float aRr = xrr - am * sinT * pr, aRi = xri - am * sinT * pi;
-                oL[0] = keepL * aLr + pLr; oL[1] = keepL * aLi + pLi;
-                oC[0] = pCr; oC[1] = pCi;
-                oR[0] = keepR * aRr + pRr; oR[1] = keepR * aRi + pRi;
+                // Real per-bin gains; L' and R' scale their own channel, only the centre is a sum.
+                const float wL = gainOver(g[0], cosT), wR = gainOver(g[2], sinT), wC = gainOver(g[1], cosT + sinT);
+                oL[0] = keepL * aLr + wL * pLr; oL[1] = keepL * aLi + wL * pLi;
+                oC[0] = wC * (pLr + pRr); oC[1] = wC * (pLi + pRi);
+                oR[0] = keepR * aRr + wR * pRr; oR[1] = keepR * aRi + wR * pRi;
                 mL[0] = moveGainL * aLr; mL[1] = moveGainL * aLi;
                 mR[0] = moveGainR * aRr; mR[1] = moveGainR * aRi;
-                // Per-bin power equals input power (the cross terms lost where the mask is partial are restored).
+                // Per-bin output power equals input power (clamped rescale).
                 const float inP = xlr * xlr + xli * xli + xrr * xrr + xri * xri;
                 const float outP = oL[0] * oL[0] + oL[1] * oL[1] + oC[0] * oC[0] + oC[1] * oC[1] + oR[0] * oR[0] +
                                    oR[1] * oR[1] + mL[0] * mL[0] + mL[1] * mL[1] + mR[0] * mR[0] + mR[1] * mR[1];

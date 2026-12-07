@@ -24,3 +24,19 @@
 #define N60_RT_TRUST_BEGIN
 #define N60_RT_TRUST_END
 #endif
+
+// Under RealtimeSanitizer (-fsanitize=realtime, the nightly core-rtsan job) a nonblocking function is a realtime context
+// at run time, and the sanitizer stops on any intercepted call it lists as unsafe. N60_RT_SANITIZER_PAUSE / _RESUME
+// bracket one such call that the design trusts (inside N60_RT_TRUST_BEGIN / _END, naming its reason) so the checks
+// resume straight after it. They expand to nothing in every other build, the app included.
+#if defined(__has_feature)
+#if __has_feature(realtime_sanitizer)
+#include <sanitizer/rtsan_interface.h>
+#define N60_RT_SANITIZER_PAUSE() __rtsan_disable()
+#define N60_RT_SANITIZER_RESUME() __rtsan_enable()
+#endif
+#endif
+#ifndef N60_RT_SANITIZER_PAUSE
+#define N60_RT_SANITIZER_PAUSE() ((void)0)
+#define N60_RT_SANITIZER_RESUME() ((void)0)
+#endif

@@ -32,6 +32,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "n60/rt_attributes.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -74,14 +76,14 @@ typedef struct n60_clock_dll n60_clock_dll;
 n60_clock_dll *n60_clock_dll_create(double nominalRate, double bandwidthHz);
 void n60_clock_dll_destroy(n60_clock_dll *dll);
 /* Owner thread only. The next update starts a fresh measurement at the nominal rate. */
-void n60_clock_dll_reset(n60_clock_dll *dll);
+N60_RT_NONBLOCKING_C void n60_clock_dll_reset(n60_clock_dll *dll);
 /* Realtime, owner thread. `frames` is the length of the block that begins at `hostSeconds` (seconds on any steady
  * clock; the first call sets the origin). Ignores non-finite times, zero frames and times that do not advance. */
-void n60_clock_dll_update(n60_clock_dll *dll, uint32_t frames, double hostSeconds);
+N60_RT_NONBLOCKING_C void n60_clock_dll_update(n60_clock_dll *dll, uint32_t frames, double hostSeconds);
 /* Any thread. Measured frames per second of the host clock; the nominal rate until two updates have been seen. */
-double n60_clock_dll_rate(const n60_clock_dll *dll);
+N60_RT_NONBLOCKING_C double n60_clock_dll_rate(const n60_clock_dll *dll);
 /* Any thread. Number of updates accepted since the last reset. */
-uint64_t n60_clock_dll_updates(const n60_clock_dll *dll);
+N60_RT_NONBLOCKING_C uint64_t n60_clock_dll_updates(const n60_clock_dll *dll);
 
 /* ---- 2. Follower policy ---------------------------------------------------------------------------------------- */
 
@@ -135,14 +137,14 @@ typedef struct n60_clock_follower n60_clock_follower;
 n60_clock_follower *n60_clock_follower_create(const n60_clock_follower_config *cfg);
 void n60_clock_follower_destroy(n60_clock_follower *f);
 /* Back to UNLOCKED, the trim and the bypass timer cleared. */
-void n60_clock_follower_reset(n60_clock_follower *f);
+N60_RT_NONBLOCKING_C void n60_clock_follower_reset(n60_clock_follower *f);
 /* Realtime, satellite thread. Once per satellite callback. `masterRate` and `satelliteRate` are the DLL measurements
  * (n60_clock_dll_rate), `fillFrames` the ring fill, `xruns` the running total of overruns plus underruns (any increase
  * loses lock), `elapsedSeconds` the time since the previous call. Returns the new state. */
-uint32_t n60_clock_follower_update(n60_clock_follower *f, double masterRate, double satelliteRate, double fillFrames,
+N60_RT_NONBLOCKING_C uint32_t n60_clock_follower_update(n60_clock_follower *f, double masterRate, double satelliteRate, double fillFrames,
                                    uint64_t xruns, double elapsedSeconds);
 /* Same thread as update (a plain copy, not atomic); the control plane reads a copy the satellite thread publishes. */
-void n60_clock_follower_status_get(const n60_clock_follower *f, n60_clock_follower_status *out);
+N60_RT_NONBLOCKING_C void n60_clock_follower_status_get(const n60_clock_follower *f, n60_clock_follower_status *out);
 
 /* ---- 3. Resampler ---------------------------------------------------------------------------------------------- */
 
@@ -197,20 +199,20 @@ void n60_clock_resampler_config_default(n60_clock_resampler_config *cfg, double 
 
 /* Realtime, master thread. Interleaved input at inputRate. Returns the lane frames accepted (the rest are dropped and
  * counted). */
-uint32_t n60_clock_resampler_push(n60_clock_resampler *r, const float *interleaved, uint32_t frames);
+N60_RT_NONBLOCKING_C uint32_t n60_clock_resampler_push(n60_clock_resampler *r, const float *interleaved, uint32_t frames);
 /* Realtime, satellite thread. Writes exactly `frames` interleaved output frames at outputRate; frames with no input
  * behind them are silent (counted, and the next call re-primes behind a fade-in). Returns the frames made from real
  * input. `ctl` may be null (ratio 0, no bypass, no mute). */
-uint32_t n60_clock_resampler_pull(n60_clock_resampler *r, float *interleaved, uint32_t frames,
+N60_RT_NONBLOCKING_C uint32_t n60_clock_resampler_pull(n60_clock_resampler *r, float *interleaved, uint32_t frames,
                                   const n60_clock_control *ctl);
 /* Realtime, satellite thread. Drops back to priming: the next pull waits for targetFillFrames and fades in. Use after
  * the follower reports a lost lock. */
-void n60_clock_resampler_recentre(n60_clock_resampler *r);
+N60_RT_NONBLOCKING_C void n60_clock_resampler_recentre(n60_clock_resampler *r);
 /* Any thread, request honoured at the next pull. Like recentre but without the fade-out: the output goes silent at once
  * and the next lock fades in. For a device that was stopped (nothing was playing, so there is nothing to fade). */
-void n60_clock_resampler_restart(n60_clock_resampler *r);
+N60_RT_NONBLOCKING_C void n60_clock_resampler_restart(n60_clock_resampler *r);
 /* Any thread (relaxed reads). */
-void n60_clock_resampler_status_get(const n60_clock_resampler *r, n60_clock_resampler_status *out);
+N60_RT_NONBLOCKING_C void n60_clock_resampler_status_get(const n60_clock_resampler *r, n60_clock_resampler_status *out);
 /* Total latency in input frames (kernel half-width, plus the half-band stages of the low-frequency lane). */
 double n60_clock_resampler_latency_frames(const n60_clock_resampler *r);
 
@@ -274,11 +276,11 @@ n60_satellite *n60_satellite_create(const n60_satellite_config *cfg);
 void n60_satellite_destroy(n60_satellite *s);
 /* Master thread, once per master callback: interleaved frames at masterRate, and the block's host time in seconds
  * (any steady clock, the same for every call). Returns the frames accepted. */
-uint32_t n60_satellite_push(n60_satellite *s, const float *interleaved, uint32_t frames, double masterHostSeconds);
+N60_RT_NONBLOCKING_C uint32_t n60_satellite_push(n60_satellite *s, const float *interleaved, uint32_t frames, double masterHostSeconds);
 /* Satellite thread, once per satellite callback: writes exactly `frames` interleaved frames at satelliteRate (silence
  * while unlocked or muted, fades on every start, stop and re-lock). `hostSeconds` is the block's host time. Returns the
  * frames made from real input. */
-uint32_t n60_satellite_render(n60_satellite *s, float *interleaved, uint32_t frames, double satelliteHostSeconds);
+N60_RT_NONBLOCKING_C uint32_t n60_satellite_render(n60_satellite *s, float *interleaved, uint32_t frames, double satelliteHostSeconds);
 /* Any thread: asks the satellite thread to restart at its next callback: silent output, a fresh measurement, then a fade-in
  * when it locks (after the device was stopped, replugged, slept or changed rate; nothing was playing, so no fade-out). Never touches the master side.
  * Ring drops before the satellite's next render are start-up fill again and are not counted as overruns (E37 G30). */

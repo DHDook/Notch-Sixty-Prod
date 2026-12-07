@@ -18,6 +18,12 @@ final class MovingMicSourceTests: XCTestCase {
 
     // MARK: Fixtures
 
+    /// Flag-on checks skip under the nightly flags-off matrix, which forces every graduated flag off.
+    private func skipUnderFlagsOffMatrix() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "the flags-off matrix forces graduated flags off")
+    }
+
     private static let grid: [Double] = (0..<96).map { 20 * pow(1_000, Double($0) / 95) }  // 20 Hz to 20 kHz
 
     private func pair(
@@ -64,6 +70,9 @@ final class MovingMicSourceTests: XCTestCase {
             storageURL: root.appendingPathComponent("profiles.json"))
         let projects = RoomCorrectionProjectController(
             profiles: profiles, store: RoomCorrectionProjectStore(rootDirectory: root.appendingPathComponent("rc")))
+        // The source path is under test, not the flag: inject availability so the nightly flags-off matrix
+        // (NOTCHSIXTY_GRADUATED_FLAGS_OFF) still runs these cases. The flag's own gating is covered below.
+        projects.magnitudeSourceAvailable = { true }
         return Fixture(root: root, profiles: profiles, projects: projects)
     }
 
@@ -342,13 +351,15 @@ final class MovingMicSourceTests: XCTestCase {
 
         flags.setEnabled(false, for: .movingMicAverage)
         XCTAssertFalse(RoomCorrectionMagnitudeSourceCard.shows(projects: f.projects, pairCount: 3), "no card with the flag off")
+        try skipUnderFlagsOffMatrix()
         flags.setEnabled(true, for: .movingMicAverage)
         XCTAssertTrue(RoomCorrectionMagnitudeSourceCard.shows(projects: f.projects, pairCount: 0))
     }
 
-    func testGraduatedFlagDefaultsOn() {
+    func testGraduatedFlagDefaultsOn() throws {
         XCTAssertTrue(FeatureFlag.movingMicAverage.graduated)
         XCTAssertTrue(FeatureFlag.all.contains(.movingMicAverage), "graduation keeps the flag in the list")
+        try skipUnderFlagsOffMatrix()
         flags.resetOverrides()
         XCTAssertTrue(MovingMicCaptureLauncher.isAvailable, "graduated: on by default")
     }

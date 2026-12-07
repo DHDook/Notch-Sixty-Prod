@@ -23,6 +23,19 @@
 
 namespace n60 {
 
+// E23 S9 (G113): stage kinds retired from the graph ABI. A retired number is never given to a new kind: the description
+// checks refuse it before any per-kind rule (rankOf returns 0), so a stage added on one of these numbers would fail its own
+// first build, and test_idle and test_system check the refusal at the current N60_GRAPH_ABI_VERSION.
+//   20  SYMMETRY (listening symmetry), retired in ABI v55 (G104)
+//   50  DELTA_CAPTURE, 51 DELTA_SUBTRACT (whole-chain delta audition), retired in ABI v55 (G17)
+inline constexpr uint32_t kRetiredStageKinds[] = {20u, 50u, 51u};
+constexpr bool isRetiredStageKind(uint32_t kind) {
+    for (uint32_t k : kRetiredStageKinds) {
+        if (k == kind) return true;
+    }
+    return false;
+}
+
 struct StageRec {
     uint64_t laneMask;   // ABI v3 lane set (0 = laneA / laneFirst + laneCount)
     uint32_t kind;

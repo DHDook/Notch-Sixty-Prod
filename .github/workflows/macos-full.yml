@@ -308,3 +308,16 @@ jobs:
               "${LIB[@]}" "${EXTRA[@]}" -pthread -o "$RUNNER_TEMP/rtsan_$t"
             "$RUNNER_TEMP/rtsan_$t"
           done
+          # E23 S9 (G69): test_shed (late blocks and the overload shed) needs graph.cpp built with -DN60_GRAPH_PROFILE for the
+          # render-cost hook (graph_debug.hpp). That copy replaces the library's graph object on the link line, so every
+          # n60_graph_* symbol is defined once. Its worker host is lock-free, so the render thread stays nonblocking.
+          $CXX -std=c++20 -O1 -g -Wall -Wextra -Werror -Werror=function-effects $SAN -fno-exceptions -fno-rtti -DN60_GRAPH_PROFILE \
+            -Icore/include -Icore/src -c core/src/graph.cpp -o "$RUNNER_TEMP/rtsan_graph_profile.o"
+          SHED_LIB=("$RUNNER_TEMP/rtsan_graph_profile.o")
+          for o in "${LIB[@]}"; do
+            [ "$o" = "$RUNNER_TEMP/rtsan_graph.o" ] || SHED_LIB+=("$o")
+          done
+          [ "${#SHED_LIB[@]}" -eq "${#LIB[@]}" ] || { echo "the library's graph object was not found in LIB"; exit 1; }
+          $CXX -std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-unknown-warning-option $SAN -DN60_GRAPH_PROFILE \
+            -Icore/include -Icore/src core/tests/test_shed.cpp "${SHED_LIB[@]}" -pthread -o "$RUNNER_TEMP/rtsan_test_shed"
+          "$RUNNER_TEMP/rtsan_test_shed"

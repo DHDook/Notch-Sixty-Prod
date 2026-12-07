@@ -82,6 +82,8 @@ final class UnifiedGraphPreparedPublish: @unchecked Sendable {
 /// - channels: the spec decides; the stereo bridge hook requires two in and two out.
 /// - reset: a rebuild fades from the old graph; the host never resets state in place.
 final class UnifiedGraphHost: @unchecked Sendable {
+    /// E23 S9 (G82): never reused in this process (`GraphHostInstanceID`); the overload step-down keys its baselines on it.
+    let instanceID = GraphHostInstanceID.next()
     private let lock = NSLock()
     private var graph: OpaquePointer?
     private(set) var spec: UnifiedGraphSpec
@@ -138,7 +140,6 @@ final class UnifiedGraphHost: @unchecked Sendable {
     // MARK: Idle render policy (E23 S5b)
 
     private var idleOptedIn = false
-    private var idleHeldOff = false
 
     /// A live transport (stereo, N-channel or binaural) opts its host in to the idle render path. Control thread, before IO
     /// starts. Measurement, export and offline hosts never call it. The switch still needs the `e23.idle-render` flag.
@@ -148,24 +149,16 @@ final class UnifiedGraphHost: @unchecked Sendable {
         refreshIdlePolicyLocked()
     }
 
-    /// Holds the idle switch off (or releases it) while something outside the graph needs every block, for example a
-    /// measurement session capturing through the live path. Control thread.
-    func setIdleHeldOff(_ held: Bool) {
-        lock.lock(); defer { lock.unlock() }
-        idleHeldOff = held
-        refreshIdlePolicyLocked()
-    }
-
     /// Posts the switch again from the current flag value (a flag change, or a test).
     func refreshIdlePolicy() {
         lock.lock(); defer { lock.unlock() }
         refreshIdlePolicyLocked()
     }
 
-    /// The value last posted to the core: flag on, opted in, no ANC lane feed bound, not held off.
+    /// The value last posted to the core: flag on, opted in, no ANC lane feed bound.
     var idlePolicyOn: Bool {
         lock.lock(); defer { lock.unlock() }
-        return IdleRenderPolicy.policy(flag: IdleRenderPolicy.isEnabled, optedIn: idleOptedIn, ancFeedBound: retained != nil, heldOff: idleHeldOff)
+        return IdleRenderPolicy.policy(flag: IdleRenderPolicy.isEnabled, optedIn: idleOptedIn, ancFeedBound: retained != nil)
     }
 
     /// The core's idle counters (control thread, any time). Nil when the graph is released.
@@ -180,7 +173,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
 
     private func refreshIdlePolicyLocked() {
         guard let graph else { return }
-        let on = IdleRenderPolicy.policy(flag: IdleRenderPolicy.isEnabled, optedIn: idleOptedIn, ancFeedBound: retained != nil, heldOff: idleHeldOff)
+        let on = IdleRenderPolicy.policy(flag: IdleRenderPolicy.isEnabled, optedIn: idleOptedIn, ancFeedBound: retained != nil)
         n60_graph_set_idle_policy(graph, on ? 1 : 0)
     }
 
@@ -424,6 +417,13 @@ final class UnifiedGraphHost: @unchecked Sendable {
         set { lock.lock(); deferredSwapGate = newValue; lock.unlock() }
     }
     private var deferredSwapGate: DispatchSemaphore?
+    /// Tests (E23 G112): when set, a deferred build ends in this failure after the gate instead of swapping in, so a
+    /// session test can fail a build without an out-of-memory or a full publish queue.
+    var deferredBuildFailureForTesting: Error? {
+        get { lock.lock(); defer { lock.unlock() }; return deferredBuildFailure }
+        set { lock.lock(); deferredBuildFailure = newValue; lock.unlock() }
+    }
+    private var deferredBuildFailure: Error?
 
     /// The production publish (stereo, N-channel and binaural transports, the measurement session). Validates `newSpec`
     /// against the core synchronously and throws on refusal, before the caller commits anything. A parameter post, an
@@ -464,6 +464,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
                 }
                 let prepared = try UnifiedGraphPreparedPublish(plan)
                 holdAtTestingGate()
+                if let injected = deferredBuildFailureForTesting { throw injected }
                 outcome = .success(try Self.swapRetryingQueueFullBlocking(prepared, into: self))
             } catch UnifiedGraphError.invalidConfiguration("graph released") {
                 outcome = .success(.superseded)  // the session tore the graph down while it built

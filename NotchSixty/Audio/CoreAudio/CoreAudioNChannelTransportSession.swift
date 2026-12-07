@@ -79,12 +79,27 @@ enum LiveNChannelRenderGraphCompiler {
     /// management owns the subwoofer feed.
     static let lfeLowPassHz = 120.0
 
+    /// Test-only by name: returns the graph (about 73 KB) by value, so the caller's frame holds a copy. Production
+    /// calls `makeGraphStorage` (E23 G115).
     static func makeGraph(
         routePlan: LiveNChannelOutputRoutePlan,
         sampleRate: Double,
         gainConfiguration: DSPGainConfiguration,
         bassManagementConfiguration: BassManagementConfiguration
     ) throws -> N60LiveNChannelRenderGraph {
+        try makeGraphStorage(
+            routePlan: routePlan, sampleRate: sampleRate, gainConfiguration: gainConfiguration,
+            bassManagementConfiguration: bassManagementConfiguration).value
+    }
+
+    /// The render graph in one heap block (E23 G115): the engine, the transport session init and the bridge create
+    /// pass it by pointer, so no control-thread frame holds a 73 KB copy.
+    static func makeGraphStorage(
+        routePlan: LiveNChannelOutputRoutePlan,
+        sampleRate: Double,
+        gainConfiguration: DSPGainConfiguration,
+        bassManagementConfiguration: BassManagementConfiguration
+    ) throws -> HeapCStruct<N60LiveNChannelRenderGraph> {
         // E8 S4: a routed plan renders through the graph only; there is no other renderer. Its bass management
         // is the graph's, so the snapshot is never built for it.
         var bassManagementConfiguration = bassManagementConfiguration
@@ -280,7 +295,7 @@ enum LiveNChannelRenderGraphCompiler {
         guard finished else {
             throw LiveNChannelTransportError.renderGraphInvalid
         }
-        return box.value
+        return box
     }
 }
 
@@ -382,7 +397,7 @@ final class CoreAudioNChannelTransportSession {
     init(
         selectedOutput: AudioOutputDevice,
         routePlan: LiveNChannelOutputRoutePlan,
-        renderGraph: N60LiveNChannelRenderGraph,
+        renderGraph graphBox: HeapCStruct<N60LiveNChannelRenderGraph>,
         outputGain: Float,
         audioUnitRack: AudioUnitLiveRackSwitchboard? = nil,
         unifiedGraphConfiguration: UnifiedGraphConfiguration,
@@ -417,8 +432,8 @@ final class CoreAudioNChannelTransportSession {
             // The driver layout the ring carries for this program; nil on the tap path.
             let driverLayout: VirtualDeviceLayout?
             if driverRequest != nil {
-                guard let layout = VirtualDeviceLayout.layout(channelCount: Int(renderGraph.programLayout.channelCount)) else {
-                    throw DriverCaptureError.unsupportedChannelCount(Int(renderGraph.programLayout.channelCount))
+                guard let layout = VirtualDeviceLayout.layout(channelCount: Int(graphBox.value.programLayout.channelCount)) else {
+                    throw DriverCaptureError.unsupportedChannelCount(Int(graphBox.value.programLayout.channelCount))
                 }
                 driverLayout = layout
             } else {
@@ -454,7 +469,7 @@ final class CoreAudioNChannelTransportSession {
             guard outputFormat.isSupportedFloat32TransportFormat else {
                 throw CoreAudioTransportError.unsupportedFormat(role: "N-channel output reference", format: outputFormat)
             }
-            let expectedChannels = renderGraph.programLayout.channelCount
+            let expectedChannels = graphBox.value.programLayout.channelCount
             guard tapFormat.channelCount == expectedChannels else {
                 throw LiveNChannelTransportError.incompatibleProgramChannelCount(
                     tap: tapFormat.channelCount,
@@ -483,7 +498,7 @@ final class CoreAudioNChannelTransportSession {
                 N60ProgramInputMapCompile(
                     buffer.baseAddress!,
                     UInt32(buffer.count),
-                    renderGraph.programLayout,
+                    graphBox.value.programLayout,
                     &inputMap
                 )
             }
@@ -559,10 +574,10 @@ final class CoreAudioNChannelTransportSession {
                 startupGateActivationFrames = gatePolicy.activationBufferedFrames
             }
 
-            guard let newBridge = N60LiveNChannelBridgeCreate(
+            guard let newBridge = N60LiveNChannelBridgeCreateFromGraph(
                 Self.bridgeCapacityFrames,
                 inputMap,
-                renderGraph,
+                graphBox.pointer,
                 gateMinimumFrames,
                 gatePolicy.fadeInFrames
             ) else {
@@ -636,7 +651,7 @@ final class CoreAudioNChannelTransportSession {
             if let audioUnitRack {
                 guard abs(audioUnitRack.format.sampleRate - outputFormat.sampleRate) < 0.5,
                       audioUnitRack.format.channelCount
-                        == Int(renderGraph.programLayout.channelCount),
+                        == Int(graphBox.value.programLayout.channelCount),
                       outputBufferFrames
                         <= UInt32(audioUnitRack.format.maximumFramesPerSlice),
                       N60LiveNChannelBridgeConfigureAudioUnitRack(
@@ -653,7 +668,7 @@ final class CoreAudioNChannelTransportSession {
                 configuration: configuration,
                 bridge: newBridge,
                 sampleRate: outputFormat.sampleRate,
-                laneCount: Int(renderGraph.programLayout.channelCount),
+                laneCount: Int(graphBox.value.programLayout.channelCount),
                 outputBufferFrames: outputBufferFrames,
                 ancFeedSplitter: ancFeedSplitter
             ) {

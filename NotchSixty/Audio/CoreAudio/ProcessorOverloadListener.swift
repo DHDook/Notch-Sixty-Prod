@@ -11,13 +11,14 @@ import os
 /// to another device (or none); `stop` removes it.
 final class ProcessorOverloadListener {
     private(set) var deviceID: AudioObjectID?
-    /// Identity of the transport session the listener belongs to. A restarted session can get the same `AudioObjectID`, so
-    /// the pair (device, session) decides whether to re-register (E23 S9 part 2, G94).
-    private(set) var session: ObjectIdentifier?
+    /// Identity of the transport session the listener belongs to (its graph host's never-reused ID, G82). A restarted
+    /// session can get the same `AudioObjectID`, so the pair (device, session) decides whether to re-register (E23 S9 part 2,
+    /// G94).
+    private(set) var session: GraphHostInstanceID?
     private(set) var count: UInt64 = 0
     /// The (device, session) pair whose registration Core Audio refused. It is not retried every poll; a new device or
     /// session clears it (G94).
-    private var refused: (device: AudioObjectID, session: ObjectIdentifier?)?
+    private var refused: (device: AudioObjectID, session: GraphHostInstanceID?)?
     private static let log = Logger(subsystem: "com.notchsixty.app", category: "overload")
     private var block: AudioObjectPropertyListenerBlock?
     private let queue = DispatchQueue.main
@@ -54,7 +55,7 @@ final class ProcessorOverloadListener {
     /// Listens on `deviceID` for the transport session `session` (nil device stops, as on session teardown). The same device
     /// in a new session re-registers. A refused registration logs one line and is not retried until the device or session
     /// changes. The count is kept across devices: it is a session diagnostic.
-    func attach(_ deviceID: AudioObjectID?, session: ObjectIdentifier? = nil) {
+    func attach(_ deviceID: AudioObjectID?, session: GraphHostInstanceID? = nil) {
         if deviceID == self.deviceID, session == self.session, block != nil { return }
         guard let deviceID, deviceID != kAudioObjectUnknown else {
             stop()

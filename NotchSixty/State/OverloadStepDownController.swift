@@ -13,7 +13,7 @@ struct OverloadContextKey: Equatable, Sendable {
 struct OverloadPollInput: Equatable, Sendable {
     var now: TimeInterval
     /// Identity of the live graph host; nil while no graph renders (stopped). A new identity resets the counter baseline.
-    var hostIdentity: ObjectIdentifier?
+    var hostIdentity: GraphHostInstanceID?
     var context: OverloadContextKey?
     /// `n60_graph_load.lateBlocks` (monotonic since the graph was built).
     var lateBlocks: UInt64 = 0
@@ -67,7 +67,7 @@ struct OverloadStepDownController: Equatable, Sendable {
     private(set) var contextClears = 0
 
     private var settleRemaining = 0
-    private var baselineHost: ObjectIdentifier?
+    private var baselineHost: GraphHostInstanceID?
     private var baselineLate: UInt64 = 0
     private var context: OverloadContextKey?
     private var restoredAt: TimeInterval?

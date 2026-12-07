@@ -360,7 +360,7 @@ void n60_clock_resampler_reset(n60_clock_resampler *r) {
     if (r != nullptr) resetState(r);
 }
 
-uint32_t n60_clock_resampler_push(n60_clock_resampler *r, const float *input, uint32_t frames) {
+N60_RT_NONBLOCKING_C uint32_t n60_clock_resampler_push(n60_clock_resampler *r, const float *input, uint32_t frames) {
     if (r == nullptr || input == nullptr || frames == 0) return 0;
     const uint32_t ch = r->channels;
     const uint32_t cap = r->mask + 1;
@@ -403,7 +403,7 @@ uint32_t n60_clock_resampler_push(n60_clock_resampler *r, const float *input, ui
     return acceptedTotal;
 }
 
-uint32_t n60_clock_resampler_pull(n60_clock_resampler *r, float *out, uint32_t frames, const n60_clock_control *ctl) {
+N60_RT_NONBLOCKING_C uint32_t n60_clock_resampler_pull(n60_clock_resampler *r, float *out, uint32_t frames, const n60_clock_control *ctl) {
     if (r == nullptr || out == nullptr || frames == 0) return 0;
     if (r->pulledFlag.load(std::memory_order_relaxed) == 0u) r->pulledFlag.store(1, std::memory_order_relaxed);
     const uint32_t ch = r->channels;
@@ -531,15 +531,15 @@ uint32_t n60_clock_resampler_pull(n60_clock_resampler *r, float *out, uint32_t f
     return made;
 }
 
-void n60_clock_resampler_recentre(n60_clock_resampler *r) {
+N60_RT_NONBLOCKING_C void n60_clock_resampler_recentre(n60_clock_resampler *r) {
     if (r != nullptr) r->recentreRequest.store(true, std::memory_order_relaxed);
 }
 
-void n60_clock_resampler_restart(n60_clock_resampler *r) {
+N60_RT_NONBLOCKING_C void n60_clock_resampler_restart(n60_clock_resampler *r) {
     if (r != nullptr) r->restartRequest.store(true, std::memory_order_relaxed);
 }
 
-void n60_clock_resampler_status_get(const n60_clock_resampler *r, n60_clock_resampler_status *o) {
+N60_RT_NONBLOCKING_C void n60_clock_resampler_status_get(const n60_clock_resampler *r, n60_clock_resampler_status *o) {
     if (o == nullptr) return;
     *o = n60_clock_resampler_status{};
     if (r == nullptr) return;
@@ -568,25 +568,25 @@ double n60_clock_resampler_latency_frames(const n60_clock_resampler *r) {
 
 namespace n60::clockinternal {
 
-uint64_t resamplerWriteIndex(const n60_clock_resampler *r) { return r ? r->write.load(std::memory_order_relaxed) : 0u; }
+uint64_t resamplerWriteIndex(const n60_clock_resampler *r) N60_RT_NONBLOCKING { return r ? r->write.load(std::memory_order_relaxed) : 0u; }
 
 void resamplerSetAnchoredMode(n60_clock_resampler *r, bool anchored) {
     if (r != nullptr) r->anchoredMode = anchored;
 }
 
-void resamplerSetAnchor(n60_clock_resampler *r, double lanePosition, bool allowFallback) {
+void resamplerSetAnchor(n60_clock_resampler *r, double lanePosition, bool allowFallback) N60_RT_NONBLOCKING {
     if (r == nullptr) return;
     r->anchor = lanePosition;
     r->anchorFallback = allowFallback;
 }
 
-bool resamplerPrimed(const n60_clock_resampler *r) { return r != nullptr && r->primed; }
+bool resamplerPrimed(const n60_clock_resampler *r) N60_RT_NONBLOCKING { return r != nullptr && r->primed; }
 
 void resamplerRearmStartupGate(n60_clock_resampler *r) {
     if (r != nullptr) r->pulledFlag.store(0, std::memory_order_relaxed);
 }
 
-double resamplerReadPosition(const n60_clock_resampler *r) {
+double resamplerReadPosition(const n60_clock_resampler *r) N60_RT_NONBLOCKING {
     if (r == nullptr) return 0.0;
     return r->mix >= 1.0 ? static_cast<double>(r->posB) : r->pos;
 }

@@ -4,8 +4,9 @@
  * strength control. This header is the offline entry point (tests, design tools); the realtime stage (E14 S2) uses the
  * engine in core/src/upmix/upmix.hpp. Pure C: no platform header, no Apple framework.
  *
- * Method (docs/epics/E14.md design note): per STFT bin the smoothed 2 x 2 covariance of L and R gives a principal
- * (primary) component with a pan angle and a residual (ambience); the primary is re-panned over the front speakers, the
+ * Method (docs/epics/E14.md S1b design note; revised in S1b, domain version unchanged): per STFT bin the smoothed
+ * inter-channel correlation coefficient of L and R gives a real primary mask (Avendano and Jot); the primary is the masked
+ * input and the ambience the residual. The primary is re-panned over the front speakers by a level-only pan index, the
  * ambience is decorrelated per speaker and sent to the surrounds and heights. Never writes the LFE lane.
  *
  * Allocation: the offline call allocates and frees its working memory (control or worker thread only; the engine

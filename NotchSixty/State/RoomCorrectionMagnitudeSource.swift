@@ -323,7 +323,8 @@ enum RoomCorrectionLaneSourceDesign {
     /// seats alone, so a mixed-phase design keeps the sweep-only design's phase. Off-thread design maths.
     static func designGrid(
         seats: [RoomCorrectionCore.SeatImpulseResponse], sampleRate: Double, mode: RoomCorrectionLatencyMode,
-        pair: RoomCorrectionFrequencyResponse, split: RoomCorrectionSourceSplit
+        pair: RoomCorrectionFrequencyResponse, split: RoomCorrectionSourceSplit,
+        pageOptions: RoomCorrectionCore.PageDesignOptions? = nil
     ) throws -> (design: RoomCorrectionGridDesign, overrideDB: [Double]) {
         let seatMeasured = try RoomCorrectionCore.designGridMeasuring(
             seats: seats, sampleRate: sampleRate, mainSeat: 0, mode: mode, smoothingOctaves: 0).measuredDB
@@ -331,7 +332,8 @@ enum RoomCorrectionLaneSourceDesign {
             pair: pair, seatMeasuredDB: seatMeasured, gridFrequenciesHz: try RoomCorrectionCore.gridFrequencies(),
             split: split)
         let design = try RoomCorrectionCore.designGrid(
-            seats: seats, sampleRate: sampleRate, mainSeat: 0, mode: mode, measuredOverrideDB: overrideDB)
+            seats: seats, sampleRate: sampleRate, mainSeat: 0, mode: mode, measuredOverrideDB: overrideDB,
+            pageOptions: pageOptions)
         return (design, overrideDB)
     }
 }

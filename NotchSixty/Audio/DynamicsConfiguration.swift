@@ -1346,13 +1346,6 @@ struct DynamicsConfiguration: Equatable, Codable, Sendable {
     /// an old saved configuration without the key). Only used with `e9.output-protection`; it never reaches the DSP snapshot.
     var outputProtection: OutputProtectionSettings?
 
-    /// The dynamics snapshot as a value (about 27 KB), for tests, validation and the main thread.
-    func makeSnapshot(sampleRate: Double) throws -> N60DynamicsSnapshot {
-        var snapshot = N60DynamicsSnapshot()
-        try makeSnapshot(sampleRate: sampleRate, into: &snapshot)
-        return snapshot
-    }
-
     /// Builds the dynamics snapshot in place (E23 G114: the graph publish fills the heap snapshot's field directly, so
     /// no copy of this struct sits on a worker stack). On a throw `snapshot` is partly written; discard it.
     func makeSnapshot(sampleRate: Double, into snapshot: inout N60DynamicsSnapshot) throws {

@@ -6,9 +6,8 @@ import XCTest
 final class OverloadStepDownControllerTests: XCTestCase {
     private let all: Set<OverloadStep> = Set(OverloadStep.allCases)
     private let key = OverloadContextKey(outputDeviceUID: "out", sampleRate: 48_000, layout: "stereo")
-    private final class HostToken {}
-    private let hostA = HostToken()
-    private let hostB = HostToken()
+    private let hostA = GraphHostInstanceID.next()
+    private let hostB = GraphHostInstanceID.next()
 
     /// Drives a controller with a running late counter: each `late` call adds that many late blocks before the poll.
     private struct Driver {
@@ -16,7 +15,7 @@ final class OverloadStepDownControllerTests: XCTestCase {
         var counter: UInt64 = 0
         var rebuildCounter: UInt64 = 0
         var now: TimeInterval = 0
-        var host: ObjectIdentifier?
+        var host: GraphHostInstanceID?
         var context: OverloadContextKey?
         var held = false
         var armed = false
@@ -34,7 +33,7 @@ final class OverloadStepDownControllerTests: XCTestCase {
     }
 
     private func driver(enabled: Bool = true, active: Set<OverloadStep>? = nil) -> Driver {
-        var d = Driver(controller: OverloadStepDownController(enabled: enabled), host: ObjectIdentifier(hostA), context: key,
+        var d = Driver(controller: OverloadStepDownController(enabled: enabled), host: hostA, context: key,
                        active: active ?? all)
         d.poll()  // first sight of the host sets the baseline
         return d
@@ -144,7 +143,7 @@ final class OverloadStepDownControllerTests: XCTestCase {
             d.poll(late: 1); d.poll(late: 1)
             XCTAssertEqual(d.controller.level, 1)
             d.context = change
-            d.host = ObjectIdentifier(hostB)
+            d.host = hostB
             XCTAssertEqual(d.poll(), [.applyLevel(0)], "\(change)")
             XCTAssertEqual(d.controller.level, 0)
             XCTAssertEqual(d.controller.contextClears, 1)
@@ -161,7 +160,7 @@ final class OverloadStepDownControllerTests: XCTestCase {
         XCTAssertEqual(d.poll(), [])
         XCTAssertEqual(d.controller.level, 1)
         // Started again on a new host with the same device, rate and layout; its counter restarts from a lower value.
-        d.host = ObjectIdentifier(hostB)
+        d.host = hostB
         d.context = key
         d.counter = 3
         XCTAssertEqual(d.poll(), [.applyLevel(1)])
