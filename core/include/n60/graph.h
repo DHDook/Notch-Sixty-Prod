@@ -35,7 +35,7 @@ extern "C" {
 #endif
 
 /* Bumped on any incompatible change to a struct or function below. */
-#define N60_GRAPH_ABI_VERSION 58u
+#define N60_GRAPH_ABI_VERSION 59u
 
 typedef struct n60_graph n60_graph; /* opaque */
 
@@ -377,6 +377,27 @@ typedef enum n60_stage_kind {
  * _BESSEL, _LINKWITZ_RILEY; orders as for XOVER, no OFF). Both corners are the live crossover Hz [0]. Absent
  * trailer: exactly the v16 LR4 arithmetic, bit-identical. Family and order are topology (UNSUPPORTED live). */
 
+/* BASS_MGMT phase modes (ABI v59, E38 S8, E38 design note I4 2). After the filter-spec trailer (which it needs) an
+ * optional phase-mode trailer: [t] mode (N60_BASS_PHASE_*), [t+1] L frames (the FIRs' centre, 0..
+ * N60_BASS_PHASE_MAX_LATENCY_FRAMES), [t+2] Nh main taps, [t+3] Nb bass taps (each 1..N60_FIR_MAX_TAPS_LONG), then Nh
+ * finite taps and Nb finite taps. Mode NONE needs L = Nh = Nb = 0 and no taps, and is bit-identical to no trailer.
+ *  - LINEAR: the IIR split is not run. Each main lane is convolved with the Nh taps (a linear-phase high-pass) and the
+ *    bass sum of the main lanes with the Nb taps (the matching low-pass); n60_xover_fir_synthesize makes both.
+ *  - COMPENSATED: the IIR split as in mode NONE, then each main lane and the bass sum are convolved with the shared
+ *    all-pass correction C (n60_xover_phase_comp_synthesize; Nh and Nb taps, normally the same filter).
+ * The FIRs run in the long FIR engine (exactly 256 frames of latency, any tap count) before the redirect and the LFE are
+ * added. The LFE input (before its low-pass) and every lane below outputChannels that the stage does not filter or
+ * replace are delayed in the stage by 256 + L frames, so every lane leaves aligned and the LFE's tone is unchanged. The
+ * stage adds 256 + L frames of latency to every output lane (n60_graph_latency_frames, n60_graph_describe_latency). Mode,
+ * L, counts and taps are topology; in modes LINEAR and COMPENSATED the crossover [0] is too (a live post is UNSUPPORTED:
+ * a crossover change is a new snapshot with the rebuild fade). The redirect, LFE and per-sub parameters stay live.
+ * Realtime: no allocation (the FIR state and the delay rings are in the snapshot arena), no locks; after
+ * n60_graph_invalidate_history the FIR lanes reset within the reset budget (silence until done) and the rings in O(1). */
+#define N60_BASS_PHASE_NONE 0u
+#define N60_BASS_PHASE_LINEAR 1u
+#define N60_BASS_PHASE_COMPENSATED 2u
+#define N60_BASS_PHASE_MAX_LATENCY_FRAMES 131071u
+
 /* External processor (ABI v13). The graph calls back into the host for work the core cannot do itself and must
  * not know about (the macOS app's Audio Unit rack). The stage sits between the playback half and the system half
  * of the chain, as the rack does in the stereo kernel. desc: laneA / laneMask select the lanes it covers
@@ -537,7 +558,8 @@ typedef int (*n60_external_process_fn)(void *context, const float *const *in, fl
  *  ABI v17: after the last sub block an optional 4-value filter-spec trailer (see "BASS_MGMT filter spec" above)
  *  sets the split family and order; it needs the extension word w (use 0 for a plain one-sub list), and
  *  paramCount is then longer by 4.
- *  No added latency.
+ *  ABI v59: an optional phase-mode trailer after the filter-spec trailer (see "BASS_MGMT phase modes" above).
+ *  No added latency without it (or in mode NONE); 256 + L frames on every output lane in the other modes.
  * AMBIENT. params: [0] level dB (live, -60..24), then low-shelf, peaking and high-shelf bands (Hz, dB, Q). paramCount 10.
  *  ABI v32 (E4 S30a): an optional trailer [10] n (0..17, topology; the Swift host sends 0 or 17), then 3 per section
  *  (Hz 20..0.45 fs, dB -8..0, Q 0.3..20), peaking, cuts only: paramCount 11 + 3 n. The three bands and every

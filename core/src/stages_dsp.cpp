@@ -34,6 +34,7 @@
 #include "fft.hpp"
 #include "halfband.hpp"
 #include "simd/simd.hpp"
+#include "stages_system.hpp"
 #include "xtc/stage.hpp"
 
 namespace n60 {
@@ -2062,6 +2063,10 @@ uint32_t dspFirCarry(SnapHeader *from, SnapHeader *to, bool lazy, bool *pending,
             warm = std::max(warm, xtc::historyFrames(paramsOf(to, b)));
             continue;
         }
+        if (b.kind == N60_STAGE_BASS_MGMT) {  // E38 S8: phase-mode FIRs and delays are never carried; they warm
+            warm = std::max(warm, systemHistoryFrames(to, b));
+            continue;
+        }
         if (b.kind != N60_STAGE_FIR) continue;
         bool carried = false, staleSource = false;
         StageRec *src = stages(from);
@@ -2229,6 +2234,7 @@ uint32_t dspFirHistoryFrames(const SnapHeader *h) N60_RT_NONBLOCKING {
     for (uint32_t i = 0; i < h->stageCount; ++i) {
         if (s[i].kind == N60_STAGE_FIR) frames = std::max(frames, s[i].paramCount + kPart);
         if (s[i].kind == N60_STAGE_CROSSTALK) frames = std::max(frames, xtc::historyFrames(paramsOf(h, s[i])));
+        if (s[i].kind == N60_STAGE_BASS_MGMT) frames = std::max(frames, systemHistoryFrames(h, s[i]));
         if (s[i].kind == N60_STAGE_ROOM_FIR_TWO_BAND) {
             frames = std::max(frames, rfWarmFrames(*reinterpret_cast<const RfShared *>(bytes(h) + s[i].sharedOff)));
         }

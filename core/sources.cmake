@@ -8,7 +8,7 @@ set(N60_CORE_SOURCES
     src/measure/timing.cpp src/measure/offset.cpp src/measure/excitation.cpp src/measure/moving_average.cpp src/measure/distortion.cpp src/measure/decay.cpp src/measure/waterfall.cpp
     src/measure/monitor_ring.cpp src/measure/spl.cpp src/measure/rta.cpp src/measure/predict.cpp src/measure/room_analysis.cpp src/mimo/design.cpp
     src/correct/minphase.cpp src/correct/design.cpp src/correct/synth.cpp src/correct/bass.cpp src/correct/room_design.cpp src/correct/calibration_align.cpp
-    src/correct/multisub_search.cpp src/correct/multisub_optimize.cpp src/abi.cpp src/xover/xover.cpp src/xover/align.cpp src/headroom/headroom.cpp src/eqfit/eqfit.cpp src/eqmatched.cpp src/eq_linear_phase.cpp src/export.cpp
+    src/correct/multisub_search.cpp src/correct/multisub_optimize.cpp src/abi.cpp src/xover/xover.cpp src/xover/align.cpp src/xover/phase_comp.cpp src/headroom/headroom.cpp src/eqfit/eqfit.cpp src/eqmatched.cpp src/eq_linear_phase.cpp src/export.cpp
     src/speaker/correction.cpp src/speaker/candidates.cpp src/speaker/crossover.cpp src/speaker/characterise.cpp
     src/anc_design/seat_design.cpp src/anc_design/fir_compile.cpp src/anc_design/clock_upstream.cpp src/anc_design/ambient.cpp
     src/vd_ring.cpp src/hrtf.cpp src/xtc/design.cpp src/xtc/stage.cpp src/xtc/surround.cpp src/roommodel/interpolate.cpp src/roommodel/locate.cpp src/upmix/upmix.cpp
