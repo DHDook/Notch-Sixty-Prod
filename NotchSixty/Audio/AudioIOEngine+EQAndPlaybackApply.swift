@@ -40,7 +40,7 @@ extension AudioIOEngine {
             }
 
             if let session = transportSession {
-                var graph = try rendered.makeGraphSnapshot(
+                let graph = try rendered.makeGraphSnapshotStorage(
                     sampleRate: session.outputFormat.sampleRate,
                     gainConfiguration: gainConfiguration,
                     bassManagementConfiguration: renderBassManagementConfiguration(),
@@ -52,7 +52,7 @@ extension AudioIOEngine {
                 if processingIsBypassed(playbackControlConfiguration) {
                     // The raw path is already active. Update state without rotating FIR
                     // programs or fading an audibly identical raw graph.
-                    try applyAudioUnitRackLatency(to: &graph)
+                    try applyAudioUnitRackLatency(to: &graph.value)
                 try session.publishDSPGraph(graph)
                     programs.setActiveEQFIRProgram(nil)
                     programs.setLinearPhaseDesignInfo(nil)
@@ -62,13 +62,13 @@ extension AudioIOEngine {
                         let prepared = try prepareEQFIRProgram(rendered, for: session)
                         preparedEQFIRProgram = prepared
                         programs.setLinearPhaseDesignInfo(prepared.designInfo)
-                        try attachEQFIRProgram(prepared, to: &graph)
+                        try attachEQFIRProgram(prepared, to: &graph.value)
                     } else {
                         programs.setLinearPhaseDesignInfo(nil)
                     }
 
                     try attachActiveRoomCorrectionProgramIfNeeded(
-                        to: &graph,
+                        to: &graph.value,
                         playbackConfiguration: playbackControlConfiguration
                     )
 
@@ -76,10 +76,10 @@ extension AudioIOEngine {
                         && (!rendered.requiresEQFIRProgram || rendered.bypassed)
                     let enteringOrReplacingEQFIR = preparedEQFIRProgram != nil
                     if leavingEQFIR || enteringOrReplacingEQFIR {
-                        try applyAudioUnitRackLatency(to: &graph)
+                        try applyAudioUnitRackLatency(to: &graph.value)
                     try session.transitionDSPGraph(graph)
                     } else {
-                        try applyAudioUnitRackLatency(to: &graph)
+                        try applyAudioUnitRackLatency(to: &graph.value)
                 try session.publishDSPGraph(graph)
                     }
                     programs.setActiveEQFIRProgram(preparedEQFIRProgram)
@@ -113,7 +113,7 @@ extension AudioIOEngine {
             }
 
             if let session = transportSession {
-                var graph = try renderStereoEQConfiguration.makeGraphSnapshot(
+                let graph = try renderStereoEQConfiguration.makeGraphSnapshotStorage(
                     sampleRate: session.outputFormat.sampleRate,
                     gainConfiguration: gainConfiguration,
                     bassManagementConfiguration: renderBassManagementConfiguration(),
@@ -136,7 +136,7 @@ extension AudioIOEngine {
                             programs.setLinearPhaseDesignInfo(prepared.designInfo)
                         }
                         try attachActiveEQFIRProgramIfNeeded(
-                            to: &graph,
+                            to: &graph.value,
                             stereoConfiguration: renderStereoEQConfiguration,
                             playbackConfiguration: configuration
                         )
@@ -150,7 +150,7 @@ extension AudioIOEngine {
                             programs.setActiveRoomCorrectionProgram(try prepareRoomCorrectionProgram(filter, for: session))
                         }
                         try attachActiveRoomCorrectionProgramIfNeeded(
-                            to: &graph,
+                            to: &graph.value,
                             playbackConfiguration: configuration
                         )
                     }
@@ -163,7 +163,7 @@ extension AudioIOEngine {
                             programs.setActiveSpeakerIRProgram(try prepareSpeakerIRProgram(filter, for: session))
                         }
                         try attachActiveSpeakerIRProgramIfNeeded(
-                            to: &graph,
+                            to: &graph.value,
                             playbackConfiguration: configuration
                         )
                     }
@@ -171,10 +171,10 @@ extension AudioIOEngine {
 
                 let auditionModeChanged = playbackControlConfiguration.auditionMode != configuration.auditionMode
                 if wasBypassed != willBeBypassed || auditionModeChanged {
-                    try applyAudioUnitRackLatency(to: &graph)
+                    try applyAudioUnitRackLatency(to: &graph.value)
                     try session.transitionDSPGraph(graph)
                 } else {
-                    try applyAudioUnitRackLatency(to: &graph)
+                    try applyAudioUnitRackLatency(to: &graph.value)
                 try session.publishDSPGraph(graph)
                 }
             }

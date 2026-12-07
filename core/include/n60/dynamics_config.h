@@ -256,6 +256,8 @@ typedef struct {
 // The processing half no longer exists: the unified graph (core stages) is the only render path.
 
 N60DynamicsSnapshot N60DynamicsSnapshotMakeBypassed(double sampleRate);
+/// As `N60DynamicsSnapshotMakeBypassed`, written in place (E23 G114: no 27 KB value on the caller's stack). Control plane.
+void N60DynamicsSnapshotInitBypassed(N60DynamicsSnapshot * _Nonnull out, double sampleRate);
 
 bool N60DynamicsSnapshotSetStereoMode(
     N60DynamicsSnapshot * _Nonnull snapshot,

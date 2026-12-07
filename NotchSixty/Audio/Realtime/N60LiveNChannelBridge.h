@@ -330,15 +330,8 @@ static inline bool N60LiveNChannelBridgeConfigureProgramFIR(
     if (!N60ProgramFIRProgramInfoIsValid(info)) return false;
 
     // E23 K3: the unified graph renders the program FIR; the bridge keeps only the graph state (declared latency and
-    // lane compensation) that the control plane reads.
-    N60LiveNChannelRenderGraph candidateGraph = bridge->graph;
-    if (!N60LiveNChannelRenderGraphSetProgramFIRInfo(
-            &candidateGraph, info, true)) {
-        return false;
-    }
-
-    bridge->graph = candidateGraph;
-    return true;
+    // lane compensation) that the control plane reads. The setter commits only on success (E23 G114: no 73 KB stack copy).
+    return N60LiveNChannelRenderGraphSetProgramFIRInfo(&bridge->graph, info, true);
 }
 
 /// Control plane only, IO stopped. Routes the session's lane and bass-management render through

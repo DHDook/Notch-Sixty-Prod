@@ -81,8 +81,22 @@ bool N60CalibrationSourceDescriptorIsValid(
 
 /// Control-plane campaign model. Native LFE is not a physical acoustic source;
 /// all non-LFE semantic speaker roles are measured individually, followed by
-/// each physical subwoofer destination.
+/// each physical subwoofer destination. Returns the matrix by value (about 334 KB): tests and the 8 MB main thread
+/// only; anything that may run on a 512 KB worker uses `N60MultichannelCalibrationMatrixInit` (E23 G114).
 N60MultichannelCalibrationMatrix N60MultichannelCalibrationMatrixMake(
+    double sampleRate,
+    N60ProgramChannelLayout programLayout,
+    uint32_t subwooferCount,
+    uint32_t seatCount,
+    const float * N60_NULLABLE frequenciesHz,
+    uint32_t frequencyCount
+);
+
+/// As `N60MultichannelCalibrationMatrixMake`, written in place into caller storage (heap or preallocated) so no
+/// 334 KB value lands on a thread stack (E23 G114). On invalid input `matrixOut` is left zeroed and false is returned.
+/// Control plane only; no allocation.
+bool N60MultichannelCalibrationMatrixInit(
+    N60MultichannelCalibrationMatrix * N60_NONNULL matrixOut,
     double sampleRate,
     N60ProgramChannelLayout programLayout,
     uint32_t subwooferCount,

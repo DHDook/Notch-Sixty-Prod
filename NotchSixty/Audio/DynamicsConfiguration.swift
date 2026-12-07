@@ -1346,7 +1346,16 @@ struct DynamicsConfiguration: Equatable, Codable, Sendable {
     /// an old saved configuration without the key). Only used with `e9.output-protection`; it never reaches the DSP snapshot.
     var outputProtection: OutputProtectionSettings?
 
+    /// The dynamics snapshot as a value (about 27 KB), for tests, validation and the main thread.
     func makeSnapshot(sampleRate: Double) throws -> N60DynamicsSnapshot {
+        var snapshot = N60DynamicsSnapshot()
+        try makeSnapshot(sampleRate: sampleRate, into: &snapshot)
+        return snapshot
+    }
+
+    /// Builds the dynamics snapshot in place (E23 G114: the graph publish fills the heap snapshot's field directly, so
+    /// no copy of this struct sits on a worker stack). On a throw `snapshot` is partly written; discard it.
+    func makeSnapshot(sampleRate: Double, into snapshot: inout N60DynamicsSnapshot) throws {
         try stereoWidener.validate()
         try infrasonicFilter.validate()
         try mainsNotch.validate()
@@ -1362,7 +1371,7 @@ struct DynamicsConfiguration: Equatable, Codable, Sendable {
         try expander.validate()
         try pauseGate.validate()
 
-        var snapshot = N60DynamicsSnapshotMakeBypassed(sampleRate)
+        N60DynamicsSnapshotInitBypassed(&snapshot, sampleRate)
         guard N60DynamicsSnapshotSetStereoMode(&snapshot, stereoMode.cType) else { throw DynamicsConfigurationError.invalidStereoWidener }
         guard N60DynamicsSnapshotSetStereoWidener(
             &snapshot,
@@ -1544,7 +1553,6 @@ struct DynamicsConfiguration: Equatable, Codable, Sendable {
             Float(pauseGate.releaseMs),
             Float(pauseGate.hysteresisDB)
         ) else { throw DynamicsConfigurationError.invalidPauseGate }
-        return snapshot
     }
 
     func makeProtectionSnapshot(sampleRate: Double) throws -> N60ProtectionSnapshot {

@@ -121,7 +121,8 @@ final class CoreAudioTransportSession {
     private var headphoneDSPConfigured = false
     /// E6 S9d: the profile the HEADPHONE stage renders (nil without a stereo headphone profile).
     private var headphoneProfile: HeadphoneDeviceProfileConfiguration?
-    private var lastGraphSnapshot: N60DSPGraphSnapshot?
+    /// The newest published snapshot, on the heap (E23 G114: never a value on a control-thread stack). Never mutated.
+    private var lastGraphSnapshot: DSPGraphSnapshotStorage?
     /// E25 S2: the mono-bass filter and speaker feed calibration compiled into the stereo graph. nil is the standard
     /// session.
     private(set) var stereoAlignment: StereoBassAlignment?
@@ -967,7 +968,7 @@ final class CoreAudioTransportSession {
     /// now, a build off the caller when it ends (E23 S9 part 3, G109).
     @discardableResult
     private func refreshUnifiedGraph(
-        for snapshot: N60DSPGraphSnapshot, headphone candidate: HeadphoneDeviceProfileConfiguration? = nil,
+        for snapshot: DSPGraphSnapshotStorage, headphone candidate: HeadphoneDeviceProfileConfiguration? = nil,
         synchronous: Bool = false, countingPublication: Bool = false
     ) -> Bool {
         graphRefreshLock.lock(); defer { graphRefreshLock.unlock() }
@@ -998,13 +999,13 @@ final class CoreAudioTransportSession {
         // `LiveTreatmentArm`), and nothing else.
         let hosting = hostsQuietZoneFeedRequested && !headphoneDSPConfigured
             && (unifiedGraphHost == nil || unifiedGraphHost?.retainedResource is ProfileAncFeed)
-        let wantAuthorised = hosting && snapshot.activeQuietZone.enabled
+        let wantAuthorised = hosting && snapshot.value.activeQuietZone.enabled
         if hosting, !wantAuthorised { silenceHostedQuietZoneFeed() }
-        var mutable = snapshot
-        if hosting { mutable.activeQuietZone = N60ActiveQuietZoneSnapshotMakeBypassed() }
+        let mutable = DSPGraphSnapshotStorage(copying: snapshot)
+        if hosting { mutable.value.activeQuietZone = N60ActiveQuietZoneSnapshotMakeBypassed() }
         var configuration: UnifiedGraphConfiguration
         switch UnifiedGraphTranslator.stereoEligibility(
-            snapshot: &mutable, sampleRate: outputFormat.sampleRate,
+            snapshot: &mutable.value, sampleRate: outputFormat.sampleRate,
             programs: { [self] kind, generation in retainedProgram(kind, generation: generation) },
             alignment: stereoAlignment,
             compressorExtras: dynamicsExtras?.compressor,
@@ -1021,7 +1022,7 @@ final class CoreAudioTransportSession {
             configuration.stereoStages.ambient = params
         }
         if let crosstalkParameters, !headphoneDSPConfigured,
-           !(mutable.bypassed || mutable.auditionMode == N60AuditionModeReference) {
+           !(mutable.value.bypassed || mutable.value.auditionMode == N60AuditionModeReference) {
             configuration.stereoStages.crosstalk = crosstalkParameters
         }
         if let liveGenerator {
@@ -1111,8 +1112,8 @@ final class CoreAudioTransportSession {
             }
             if hosting, let feed = host.retainedResource as? ProfileAncFeed {
                 N60AncLaneFeedSetProgrammeScale(
-                    feed.pointer, max(0, snapshot.outputGainLinear * snapshot.masterGainLinear))
-                var tonal = snapshot.activeQuietZone
+                    feed.pointer, max(0, snapshot.value.outputGainLinear * snapshot.value.masterGainLinear))
+                var tonal = snapshot.value.activeQuietZone
                 if !N60AncLaneFeedSetTonalSnapshot(feed.pointer, &tonal) {
                     return refuse(.specRejected)
                 }
@@ -1244,11 +1245,12 @@ final class CoreAudioTransportSession {
 
     /// Control thread. Builds or updates the graph for `original` and, on the first publish of a session, starts IO.
     /// A refusal throws its named reason; with no graph attached no audio flows (design note 2).
-    func publishDSPGraph(_ original: N60DSPGraphSnapshot) throws {
+    /// The session keeps its own copy of `original` (E23 G114: heap storage, never a stack value).
+    func publishDSPGraph(_ original: DSPGraphSnapshotStorage) throws {
         let signpost = AppSignposts.signposter.beginInterval("publishDSPGraph")
         defer { AppSignposts.signposter.endInterval("publishDSPGraph", signpost) }
         guard bridge != nil else { throw CoreAudioTransportError.dspGraphPublicationFailed }
-        let accepted = refreshUnifiedGraph(for: original, countingPublication: true)
+        let accepted = refreshUnifiedGraph(for: DSPGraphSnapshotStorage(copying: original), countingPublication: true)
         guard accepted else {
             throw LiveNChannelTransportError.unifiedGraphRejected(lastGraphRefusal ?? .specRejected)
         }
@@ -1258,7 +1260,7 @@ final class CoreAudioTransportSession {
     }
 
     /// As `publishDSPGraph`. A running graph applies a structural change with its own crossfade (`UnifiedGraphHost.apply`).
-    func transitionDSPGraph(_ original: N60DSPGraphSnapshot) throws {
+    func transitionDSPGraph(_ original: DSPGraphSnapshotStorage) throws {
         try publishDSPGraph(original)
     }
 

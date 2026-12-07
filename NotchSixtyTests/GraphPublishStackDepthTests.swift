@@ -11,18 +11,14 @@ import XCTest
 /// 261,121 taps at 384 kHz, with the dynamics, crossover and protection stages on):
 /// - every step that runs off the main actor in production (the linear-phase FIR design, the graph build, the
 ///   synchronous and the prepared publish, a render block) runs on a 512 KB thread and must use under half of it;
-/// - the steps that run on the main actor (the stereo snapshot and its translation to a graph spec) handle the 137 KB
-///   `N60DSPGraphSnapshot` by value, so they are measured on a thread the size of the main thread's stack and must stay
-///   under a fixed budget (about 1 MB in Debug; E23 G114: they must never move to a 512 KB worker as they are).
+/// - the steps that run on the main actor (the stereo snapshot and its translation to a graph spec) build the 137 KB
+///   `N60DSPGraphSnapshot` in heap storage (`DSPGraphSnapshotStorage`, E23 G114, owner 6 Dec 2026: fix now), so they
+///   also run on a 512 KB thread and must use under half of it.
 /// A frame that outgrows its stack hits the guard page and crashes the test run, as the owner's build did.
 final class GraphPublishStackDepthTests: XCTestCase {
     private static let workerStack = 512 * 1_024
     /// Half the worker stack: the headroom left for callers above the publish (the GCD and Swift runtime frames).
     private static let workerBudget = workerStack / 2
-    /// The main thread's stack on macOS.
-    private static let mainStack = 8 * 1_024 * 1_024
-    /// Budget for the main-actor snapshot steps: a quarter of the main stack.
-    private static let mainBudget = mainStack / 4
     private static let block = 512
 
     override func setUp() {
@@ -92,7 +88,7 @@ final class GraphPublishStackDepthTests: XCTestCase {
         let designed = try XCTUnwrap(programs, failure ?? "no FIR designed at \(rate)")
         XCTAssertEqual(designed.a.left.count, EQLinearPhaseLength.ms340.tapCount(sampleRate: rate))
 
-        let snapshots = SmallStackThread.run(stackBytes: Self.mainStack) {
+        let snapshots = SmallStackThread.run(stackBytes: Self.workerStack) {
             do {
                 specs = Specs(
                     minimum: try self.spec(presetA, program: nil, rate: rate),
@@ -116,10 +112,10 @@ final class GraphPublishStackDepthTests: XCTestCase {
         XCTAssertEqual(publishes, 5, "every publish swapped in at \(rate)")
 
         print("GraphPublishStackDepthTests: peak stack at \(rate) Hz: FIR design \(design.peakBytes), "
-            + "snapshot and spec \(snapshots.peakBytes) (main-sized stack), publish and render \(publish.peakBytes) bytes")
+            + "snapshot and spec \(snapshots.peakBytes), publish and render \(publish.peakBytes) bytes")
         XCTAssertLessThan(design.peakBytes, Self.workerBudget, "FIR design stack at \(rate) Hz")
         XCTAssertLessThan(publish.peakBytes, Self.workerBudget, "graph build, publish and render stack at \(rate) Hz")
-        XCTAssertLessThan(snapshots.peakBytes, Self.mainBudget, "snapshot and spec stack at \(rate) Hz")
+        XCTAssertLessThan(snapshots.peakBytes, Self.workerBudget, "snapshot and spec stack at \(rate) Hz")
     }
 
     private struct Specs {
@@ -184,21 +180,21 @@ final class GraphPublishStackDepthTests: XCTestCase {
 
     /// The main-actor steps: the stereo snapshot, the program attach, the translation and the spec.
     private func spec(_ preset: Preset, program: UnifiedGraphFIRProgram?, rate: Double) throws -> UnifiedGraphSpec {
-        var snapshot = try preset.eq.makeGraphSnapshot(
+        let snapshot = try preset.eq.makeGraphSnapshotStorage(
             sampleRate: rate, gainConfiguration: DSPGainConfiguration(),
             bassManagementConfiguration: BassManagementConfiguration(),
             playbackConfiguration: PlaybackControlConfiguration(), dynamicsExtrasEnabled: false)
-        preset.extraStages(&snapshot, rate)
+        preset.extraStages(&snapshot.value, rate)
         if let program {
             let taps = UInt32(program.left.count)
             let info = N60ConvolutionProgramInfo(
                 prepared: true, generation: program.generation, tapCount: taps,
                 partitionCount: N60ConvolutionPartitionCountForTapCount(taps),
                 engineLatencyFrames: N60_CONVOLUTION_PARTITION_FRAMES, declaredLatencyFrames: program.declaredLatencyFrames)
-            XCTAssertTrue(N60DSPGraphSnapshotSetConvolutionProgram(&snapshot, 0, info, true))
+            XCTAssertTrue(N60DSPGraphSnapshotSetConvolutionProgram(&snapshot.value, 0, info, true))
         }
         let configuration = try UnifiedGraphTranslator.stereoEligibility(
-            snapshot: &snapshot, sampleRate: rate,
+            snapshot: &snapshot.value, sampleRate: rate,
             programs: { kind, generation in kind == .convolution && generation == program?.generation ? program : nil },
             firScheme: UnifiedGraphFIRScheme.nonUniform
         ).mapError { StackTestError.refused("\($0)") }.get()

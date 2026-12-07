@@ -123,6 +123,8 @@ bool N60LiveNChannelProgramFIRGraphStateIsValid(
     const N60LiveNChannelRenderGraph * _Nullable graph
 );
 
+/// Control plane only (never from an audio callback): allocates one candidate graph on the heap (E23 G114) and frees it
+/// before returning. On failure `graph` is left unchanged.
 bool N60LiveNChannelRenderGraphSetProgramFIRInfo(
     N60LiveNChannelRenderGraph * _Nonnull graph,
     N60ProgramFIRProgramInfo info,
@@ -145,6 +147,18 @@ bool N60LiveNChannelRenderGraphMake(
     N60MultichannelBassManagementSnapshot bassManagement,
     N60LiveNChannelOutputMap outputMap,
     N60LiveNChannelRenderGraph * _Nonnull graphOut
+);
+
+/// As `N60LiveNChannelRenderGraphMake` for a graph whose `laneGraph` and (when enabled) `bassManagement` the caller has
+/// already filled in place (E23 G114: these snapshots are large; no copy on the caller's stack). Sets the remaining
+/// fields, clears the program FIR state and validates. On false the graph is invalid and must be discarded.
+/// Control plane; no allocation.
+bool N60LiveNChannelRenderGraphFinishInPlace(
+    N60LiveNChannelRenderGraph * _Nonnull graph,
+    double sampleRate,
+    N60ProgramChannelLayout programLayout,
+    bool bassManagementEnabled,
+    const N60LiveNChannelOutputMap * _Nonnull outputMap
 );
 
 #ifdef __cplusplus

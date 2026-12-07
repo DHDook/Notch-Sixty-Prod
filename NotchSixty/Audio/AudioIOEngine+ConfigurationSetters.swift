@@ -76,7 +76,7 @@ extension AudioIOEngine {
                 try republishLiveGraph(inputs)
             }
             if let session = transportSession {
-                var graph = try renderStereoEQConfiguration.makeGraphSnapshot(
+                let graph = try renderStereoEQConfiguration.makeGraphSnapshotStorage(
                     sampleRate: session.outputFormat.sampleRate,
                     gainConfiguration: gainConfiguration,
                     bassManagementConfiguration: renderBassManagementConfiguration(configuration),
@@ -85,19 +85,19 @@ extension AudioIOEngine {
                     masterGainLinear: currentMasterSoftwareGain
                 )
                 try attachActiveEQFIRProgramIfNeeded(
-                    to: &graph,
+                    to: &graph.value,
                     stereoConfiguration: renderStereoEQConfiguration,
                     playbackConfiguration: playbackControlConfiguration
                 )
                 try attachActiveRoomCorrectionProgramIfNeeded(
-                    to: &graph,
+                    to: &graph.value,
                     playbackConfiguration: playbackControlConfiguration
                 )
                 try attachActiveSpeakerIRProgramIfNeeded(
-                    to: &graph,
+                    to: &graph.value,
                     playbackConfiguration: playbackControlConfiguration
                 )
-                try applyAudioUnitRackLatency(to: &graph)
+                try applyAudioUnitRackLatency(to: &graph.value)
                 try session.publishDSPGraph(graph)
             }
         }
@@ -241,7 +241,7 @@ extension AudioIOEngine {
             ?? nChannelTransportSession?.outputFormat.sampleRate
             ?? binauralHeadphoneTransportSession?.outputFormat.sampleRate
             ?? 48_000
-        _ = try configuration.makeSnapshot(sampleRate: validationRate)
+        try configuration.makeSnapshot(sampleRate: validationRate, into: &HeapCStruct<N60DynamicsSnapshot>().value)  // E23 G114
         let newProtection = try configuration.mergingFoldProtection(foldMatrixInUse).makeProtectionSnapshot(sampleRate: validationRate)
         // E9 S5b: the graph builders read the output-protection policy from here, so it is set before they run and put back if
         // the edit is refused (the running graph and the stored configuration then stay as they were).
@@ -283,7 +283,7 @@ extension AudioIOEngine {
                 session.setDynamicsExtras(DynamicsGraphExtras.make(
                     configuration, sampleRate: session.outputFormat.sampleRate, flagOn: FeatureFlags().isEnabled(.dynamicsExtras)))
                 let oldProtection = try renderDynamicsConfiguration().makeProtectionSnapshot(sampleRate: session.outputFormat.sampleRate)
-                var graph = try renderStereoEQConfiguration.makeGraphSnapshot(
+                let graph = try renderStereoEQConfiguration.makeGraphSnapshotStorage(
                     sampleRate: session.outputFormat.sampleRate,
                     gainConfiguration: gainConfiguration,
                     bassManagementConfiguration: renderBassManagementConfiguration(),
@@ -292,16 +292,16 @@ extension AudioIOEngine {
                     masterGainLinear: currentMasterSoftwareGain
                 )
                 try attachActiveEQFIRProgramIfNeeded(
-                    to: &graph,
+                    to: &graph.value,
                     stereoConfiguration: renderStereoEQConfiguration,
                     playbackConfiguration: playbackControlConfiguration
                 )
                 try attachActiveRoomCorrectionProgramIfNeeded(
-                    to: &graph,
+                    to: &graph.value,
                     playbackConfiguration: playbackControlConfiguration
                 )
                 try attachActiveSpeakerIRProgramIfNeeded(
-                    to: &graph,
+                    to: &graph.value,
                     playbackConfiguration: playbackControlConfiguration
                 )
                 let protectionStructureChanged = oldProtection.latencyFrames != newProtection.latencyFrames
@@ -313,10 +313,10 @@ extension AudioIOEngine {
                     || (configuration.spectralDenoiser.enabled
                         && dynamicsConfiguration.spectralDenoiser.quality != configuration.spectralDenoiser.quality)
                 if protectionStructureChanged || denoiserStructureChanged {
-                    try applyAudioUnitRackLatency(to: &graph)
+                    try applyAudioUnitRackLatency(to: &graph.value)
                     try session.transitionDSPGraph(graph)
                 } else {
-                    try applyAudioUnitRackLatency(to: &graph)
+                    try applyAudioUnitRackLatency(to: &graph.value)
                     try session.publishDSPGraph(graph)
                 }
             }

@@ -100,6 +100,8 @@ bool N60MIMOSolveComplexSystem(
 /// caller defines the physical target policy; this layer does not invent a room-
 /// correction target matrix. Regularization is mandatory and matrix columns are
 /// uniformly safety-scaled instead of independently coefficient-clipped.
+/// Offline only, never on an audio thread: allocates the 1.09 MB candidate design on the heap (E23 G114) and frees it
+/// before returning. `designOut` is written only on success.
 bool N60MIMODesignRegularizedCorrection(
     const N60MIMOTransferSet * N60_NONNULL transfer,
     const N60MIMOComplex * N60_NONNULL desired,

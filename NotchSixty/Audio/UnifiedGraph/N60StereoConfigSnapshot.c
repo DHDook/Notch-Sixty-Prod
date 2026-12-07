@@ -89,46 +89,53 @@ static bool set_convolution_graph_state(
     return true;
 }
 
-N60DSPGraphSnapshot N60DSPGraphSnapshotMakeUnity(double sampleRate) {
-    N60DSPGraphSnapshot snapshot = {0};
-    snapshot.sampleRate = sampleRate;
-    snapshot.channelCount = 2;
-    snapshot.inputGainLinear = 1.0f;
-    snapshot.headroomGainLinear = 1.0f;
-    snapshot.outputGainLinear = 1.0f;
-    snapshot.masterGainLinear = 1.0f;
-    snapshot.balanceGainLeftLinear = 1.0f;
-    snapshot.balanceGainRightLinear = 1.0f;
-    snapshot.speakerCrossfeed.enabled = false;
-    snapshot.speakerCrossfeed.amount = 0.0f;
-    snapshot.meteringEnabled = false;
-    snapshot.bypassed = false;
-    snapshot.auditionMode = N60AuditionModeProcessed;
-    snapshot.interChannelDelay = N60InterChannelDelaySnapshotMakeBypassed();
-    snapshot.latencyFrames = 0;
-    snapshot.generation = 0;
-    snapshot.gainTransitionFrames = gain_transition_frames_for_sample_rate(sampleRate);
-    snapshot.eqBypassed = false;
-    snapshot.mixedPhaseEnabled = false;
-    snapshot.mixedPhaseCorrectionSectionCount = 0;
-    snapshot.eqBandCount = 0;
-    snapshot.eqTransitionFrames = eq_transition_frames_for_sample_rate(sampleRate);
-    snapshot.crossoverTransitionFrames = crossover_transition_frames_for_sample_rate(sampleRate);
-    snapshot.crossover = N60CrossoverSnapshotMakeBypassed();
-    snapshot.dynamics = N60DynamicsSnapshotMakeBypassed(sampleRate);
-    snapshot.protection = N60ProtectionSnapshotMakeBypassed(sampleRate);
-    snapshot.ambientCompensation.enabled = false;
-    snapshot.ambientCompensation.levelGainLinear = 1.0f;
-    snapshot.ambientCompensation.transitionFrames =
+// E23 G114: fills the caller's storage in place (the snapshot is about 137 KB; the Swift builders keep it on the heap).
+void N60DSPGraphSnapshotInitUnity(N60DSPGraphSnapshot *snapshot, double sampleRate) {
+    if (snapshot == NULL) return;
+    memset(snapshot, 0, sizeof(*snapshot));
+    snapshot->sampleRate = sampleRate;
+    snapshot->channelCount = 2;
+    snapshot->inputGainLinear = 1.0f;
+    snapshot->headroomGainLinear = 1.0f;
+    snapshot->outputGainLinear = 1.0f;
+    snapshot->masterGainLinear = 1.0f;
+    snapshot->balanceGainLeftLinear = 1.0f;
+    snapshot->balanceGainRightLinear = 1.0f;
+    snapshot->speakerCrossfeed.enabled = false;
+    snapshot->speakerCrossfeed.amount = 0.0f;
+    snapshot->meteringEnabled = false;
+    snapshot->bypassed = false;
+    snapshot->auditionMode = N60AuditionModeProcessed;
+    snapshot->interChannelDelay = N60InterChannelDelaySnapshotMakeBypassed();
+    snapshot->latencyFrames = 0;
+    snapshot->generation = 0;
+    snapshot->gainTransitionFrames = gain_transition_frames_for_sample_rate(sampleRate);
+    snapshot->eqBypassed = false;
+    snapshot->mixedPhaseEnabled = false;
+    snapshot->mixedPhaseCorrectionSectionCount = 0;
+    snapshot->eqBandCount = 0;
+    snapshot->eqTransitionFrames = eq_transition_frames_for_sample_rate(sampleRate);
+    snapshot->crossoverTransitionFrames = crossover_transition_frames_for_sample_rate(sampleRate);
+    snapshot->crossover = N60CrossoverSnapshotMakeBypassed();
+    snapshot->dynamics = N60DynamicsSnapshotMakeBypassed(sampleRate);
+    snapshot->protection = N60ProtectionSnapshotMakeBypassed(sampleRate);
+    snapshot->ambientCompensation.enabled = false;
+    snapshot->ambientCompensation.levelGainLinear = 1.0f;
+    snapshot->ambientCompensation.transitionFrames =
         gain_transition_frames_for_sample_rate(sampleRate);
-    snapshot.activeQuietZone =
+    snapshot->activeQuietZone =
         N60ActiveQuietZoneSnapshotMakeBypassed();
-    snapshot.convolution.enabled = false;
-    snapshot.convolution.programSlot = N60_CONVOLUTION_NO_PROGRAM;
-    snapshot.roomCorrection.enabled = false;
-    snapshot.roomCorrection.programSlot = N60_CONVOLUTION_NO_PROGRAM;
-    snapshot.speakerIR.enabled = false;
-    snapshot.speakerIR.programSlot = N60_CONVOLUTION_NO_PROGRAM;
+    snapshot->convolution.enabled = false;
+    snapshot->convolution.programSlot = N60_CONVOLUTION_NO_PROGRAM;
+    snapshot->roomCorrection.enabled = false;
+    snapshot->roomCorrection.programSlot = N60_CONVOLUTION_NO_PROGRAM;
+    snapshot->speakerIR.enabled = false;
+    snapshot->speakerIR.programSlot = N60_CONVOLUTION_NO_PROGRAM;
+}
+
+N60DSPGraphSnapshot N60DSPGraphSnapshotMakeUnity(double sampleRate) {
+    N60DSPGraphSnapshot snapshot;
+    N60DSPGraphSnapshotInitUnity(&snapshot, sampleRate);
     return snapshot;
 }
 

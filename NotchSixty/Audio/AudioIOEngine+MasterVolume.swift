@@ -31,7 +31,7 @@ extension AudioIOEngine {
         let oldSoftwareGain = currentMasterSoftwareGain
         let newSoftwareGain = configuration.softwareGain(for: masterVolumeCapabilities)
         if let session = transportSession, abs(oldSoftwareGain - newSoftwareGain) > 0.000_001 {
-            var graph = try renderStereoEQConfiguration.makeGraphSnapshot(
+            let graph = try renderStereoEQConfiguration.makeGraphSnapshotStorage(
                 sampleRate: session.outputFormat.sampleRate,
                 gainConfiguration: gainConfiguration,
                 bassManagementConfiguration: renderBassManagementConfiguration(),
@@ -39,10 +39,10 @@ extension AudioIOEngine {
                 playbackConfiguration: playbackControlConfiguration,
                 masterGainLinear: newSoftwareGain
             )
-            try attachActiveEQFIRProgramIfNeeded(to: &graph, stereoConfiguration: renderStereoEQConfiguration, playbackConfiguration: playbackControlConfiguration)
-            try attachActiveRoomCorrectionProgramIfNeeded(to: &graph, playbackConfiguration: playbackControlConfiguration)
-            try attachActiveSpeakerIRProgramIfNeeded(to: &graph, playbackConfiguration: playbackControlConfiguration)
-            try applyAudioUnitRackLatency(to: &graph)
+            try attachActiveEQFIRProgramIfNeeded(to: &graph.value, stereoConfiguration: renderStereoEQConfiguration, playbackConfiguration: playbackControlConfiguration)
+            try attachActiveRoomCorrectionProgramIfNeeded(to: &graph.value, playbackConfiguration: playbackControlConfiguration)
+            try attachActiveSpeakerIRProgramIfNeeded(to: &graph.value, playbackConfiguration: playbackControlConfiguration)
+            try applyAudioUnitRackLatency(to: &graph.value)
             try session.publishDSPGraph(graph)
         }
         if let session = nChannelTransportSession, abs(oldSoftwareGain - newSoftwareGain) > 0.000_001 {
@@ -102,7 +102,7 @@ extension AudioIOEngine {
         let oldGain = masterVolumeConfiguration.softwareGain(for: previousCapabilities)
         let newGain = updated.softwareGain(for: snapshot.capabilities)
         if let session = transportSession, abs(oldGain - newGain) > 0.000_001 {
-            var graph = try renderStereoEQConfiguration.makeGraphSnapshot(
+            let graph = try renderStereoEQConfiguration.makeGraphSnapshotStorage(
                 sampleRate: session.outputFormat.sampleRate,
                 gainConfiguration: gainConfiguration,
                 bassManagementConfiguration: renderBassManagementConfiguration(),
@@ -110,10 +110,10 @@ extension AudioIOEngine {
                 playbackConfiguration: playbackControlConfiguration,
                 masterGainLinear: newGain
             )
-            try attachActiveEQFIRProgramIfNeeded(to: &graph, stereoConfiguration: renderStereoEQConfiguration, playbackConfiguration: playbackControlConfiguration)
-            try attachActiveRoomCorrectionProgramIfNeeded(to: &graph, playbackConfiguration: playbackControlConfiguration)
-            try attachActiveSpeakerIRProgramIfNeeded(to: &graph, playbackConfiguration: playbackControlConfiguration)
-            try applyAudioUnitRackLatency(to: &graph)
+            try attachActiveEQFIRProgramIfNeeded(to: &graph.value, stereoConfiguration: renderStereoEQConfiguration, playbackConfiguration: playbackControlConfiguration)
+            try attachActiveRoomCorrectionProgramIfNeeded(to: &graph.value, playbackConfiguration: playbackControlConfiguration)
+            try attachActiveSpeakerIRProgramIfNeeded(to: &graph.value, playbackConfiguration: playbackControlConfiguration)
+            try applyAudioUnitRackLatency(to: &graph.value)
             try session.publishDSPGraph(graph)
         }
         if let session = nChannelTransportSession, abs(oldGain - newGain) > 0.000_001 {

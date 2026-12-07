@@ -28,7 +28,7 @@ extension AudioIOEngine {
             }
 
             if let session = transportSession {
-                var graph = try renderStereoEQConfiguration.makeGraphSnapshot(
+                let graph = try renderStereoEQConfiguration.makeGraphSnapshotStorage(
                     sampleRate: session.outputFormat.sampleRate,
                     gainConfiguration: configuration,
                     bassManagementConfiguration: renderBassManagementConfiguration(),
@@ -37,26 +37,26 @@ extension AudioIOEngine {
                     masterGainLinear: currentMasterSoftwareGain
                 )
                 try attachActiveEQFIRProgramIfNeeded(
-                    to: &graph,
+                    to: &graph.value,
                     stereoConfiguration: renderStereoEQConfiguration,
                     playbackConfiguration: playbackControlConfiguration
                 )
                 try attachActiveRoomCorrectionProgramIfNeeded(
-                    to: &graph,
+                    to: &graph.value,
                     playbackConfiguration: playbackControlConfiguration
                 )
                 try attachActiveSpeakerIRProgramIfNeeded(
-                    to: &graph,
+                    to: &graph.value,
                     playbackConfiguration: playbackControlConfiguration
                 )
-                try applyAudioUnitRackLatency(to: &graph)
+                try applyAudioUnitRackLatency(to: &graph.value)
                 try attachAmbientCompensation(
                     clampedAmbientTarget,
-                    to: &graph
+                    to: &graph.value
                 )
                 try attachActiveQuietZone(
                     candidateQuietZone,
-                    to: &graph
+                    to: &graph.value
                 )
                 try session.publishDSPGraph(graph)
             }
@@ -85,7 +85,7 @@ extension AudioIOEngine {
             }
 
             if let session = transportSession {
-                var graph = try renderStereoEQConfiguration.makeGraphSnapshot(
+                let graph = try renderStereoEQConfiguration.makeGraphSnapshotStorage(
                     sampleRate: session.outputFormat.sampleRate,
                     gainConfiguration: gainConfiguration,
                     bassManagementConfiguration: renderBassManagementConfiguration(),
@@ -94,12 +94,12 @@ extension AudioIOEngine {
                     masterGainLinear: currentMasterSoftwareGain
                 )
                 try attachActiveEQFIRProgramIfNeeded(
-                    to: &graph,
+                    to: &graph.value,
                     stereoConfiguration: renderStereoEQConfiguration,
                     playbackConfiguration: playbackControlConfiguration
                 )
                 try attachActiveSpeakerIRProgramIfNeeded(
-                    to: &graph,
+                    to: &graph.value,
                     playbackConfiguration: playbackControlConfiguration
                 )
 
@@ -112,7 +112,7 @@ extension AudioIOEngine {
                     }
                     // Stay on the untreated path without rotating a stale FIR slot or
                     // invoking a fade-through-silence transition.
-                    try applyAudioUnitRackLatency(to: &graph)
+                    try applyAudioUnitRackLatency(to: &graph.value)
                 try session.publishDSPGraph(graph)
                     programs.setActiveRoomCorrectionProgram(nil)
                 } else if configuration.isActiveOnStereoKernel {
@@ -120,16 +120,16 @@ extension AudioIOEngine {
                         throw RoomCorrectionConfigurationError.filterRequired
                     }
                     let preparedProgram = try prepareRoomCorrectionProgram(filter, for: session)
-                    try attachRoomCorrectionProgram(preparedProgram, to: &graph)
-                    try applyAudioUnitRackLatency(to: &graph)
+                    try attachRoomCorrectionProgram(preparedProgram, to: &graph.value)
+                    try applyAudioUnitRackLatency(to: &graph.value)
                     try session.transitionDSPGraph(graph)
                     programs.setActiveRoomCorrectionProgram(preparedProgram)
                 } else {
                     if activeRoomCorrectionProgram != nil {
-                        try applyAudioUnitRackLatency(to: &graph)
+                        try applyAudioUnitRackLatency(to: &graph.value)
                     try session.transitionDSPGraph(graph)
                     } else {
-                        try applyAudioUnitRackLatency(to: &graph)
+                        try applyAudioUnitRackLatency(to: &graph.value)
                 try session.publishDSPGraph(graph)
                     }
                     programs.setActiveRoomCorrectionProgram(nil)
@@ -182,7 +182,7 @@ extension AudioIOEngine {
             }
 
             if let session = transportSession {
-                var graph = try renderStereoEQConfiguration.makeGraphSnapshot(
+                let graph = try renderStereoEQConfiguration.makeGraphSnapshotStorage(
                     sampleRate: session.outputFormat.sampleRate,
                     gainConfiguration: gainConfiguration,
                     bassManagementConfiguration: renderBassManagementConfiguration(),
@@ -191,12 +191,12 @@ extension AudioIOEngine {
                     masterGainLinear: currentMasterSoftwareGain
                 )
                 try attachActiveEQFIRProgramIfNeeded(
-                    to: &graph,
+                    to: &graph.value,
                     stereoConfiguration: renderStereoEQConfiguration,
                     playbackConfiguration: playbackControlConfiguration
                 )
                 try attachActiveRoomCorrectionProgramIfNeeded(
-                    to: &graph,
+                    to: &graph.value,
                     playbackConfiguration: playbackControlConfiguration
                 )
 
@@ -207,7 +207,7 @@ extension AudioIOEngine {
                             outputSampleRate: session.outputFormat.sampleRate
                         )
                     }
-                    try applyAudioUnitRackLatency(to: &graph)
+                    try applyAudioUnitRackLatency(to: &graph.value)
                 try session.publishDSPGraph(graph)
                     programs.setActiveSpeakerIRProgram(nil)
                 } else if configuration.enabled {
@@ -215,16 +215,16 @@ extension AudioIOEngine {
                         throw SpeakerIRConfigurationError.filterRequired
                     }
                     let preparedProgram = try prepareSpeakerIRProgram(filter, for: session)
-                    try attachSpeakerIRProgram(preparedProgram, to: &graph)
-                    try applyAudioUnitRackLatency(to: &graph)
+                    try attachSpeakerIRProgram(preparedProgram, to: &graph.value)
+                    try applyAudioUnitRackLatency(to: &graph.value)
                     try session.transitionDSPGraph(graph)
                     programs.setActiveSpeakerIRProgram(preparedProgram)
                 } else {
                     if activeSpeakerIRProgram != nil {
-                        try applyAudioUnitRackLatency(to: &graph)
+                        try applyAudioUnitRackLatency(to: &graph.value)
                     try session.transitionDSPGraph(graph)
                     } else {
-                        try applyAudioUnitRackLatency(to: &graph)
+                        try applyAudioUnitRackLatency(to: &graph.value)
                 try session.publishDSPGraph(graph)
                     }
                     programs.setActiveSpeakerIRProgram(nil)
@@ -417,7 +417,7 @@ extension AudioIOEngine {
         let fold = foldStereoCrossover && !virtualSpeakers && subLaneTotal > 0 && shape.laneCount == 2
             && shape.lfeLane == nil && renderBassManagementConfiguration(inputs.bass).enabled
         let foldedBassSettings = fold ? renderBassManagementConfiguration(inputs.bass) : BassManagementConfiguration()
-        var snapshot = try inputs.stereoEQ.makeGraphSnapshot(
+        let snapshot = try inputs.stereoEQ.makeGraphSnapshotStorage(
             sampleRate: sampleRate,
             gainConfiguration: DSPGainConfiguration(),
             bassManagementConfiguration: foldedBassSettings,
@@ -429,7 +429,7 @@ extension AudioIOEngine {
         // runs it on speakers, so Virtual Speakers keeps it off.
         if !virtualSpeakers {
             try attachAmbientCompensation(
-                ambientTargetClampedToHeadroom(inputs.ambient, gainConfiguration: inputs.gain), to: &snapshot)
+                ambientTargetClampedToHeadroom(inputs.ambient, gainConfiguration: inputs.gain), to: &snapshot.value)
         }
         // The graph never reads the kernel's convolver slots; it takes the taps by generation. Generations here are
         // local to this one translation (1 EQ FIR, 2 room correction, 3 Speaker IR).
@@ -449,7 +449,7 @@ extension AudioIOEngine {
             retained[1] = UnifiedGraphFIRProgram(
                 generation: 1, left: taps.left, right: taps.right, declaredLatencyFrames: taps.declaredLatencyFrames)
             guard N60DSPGraphSnapshotSetConvolutionProgram(
-                &snapshot, 0, info(1, taps.left, taps.declaredLatencyFrames), true) else {
+                &snapshot.value, 0, info(1, taps.left, taps.declaredLatencyFrames), true) else {
                 throw EQConfigurationError.convolutionProgramUnavailable
             }
         }
@@ -493,7 +493,7 @@ extension AudioIOEngine {
                 generation: 2, left: adapted.leftTaps, right: adapted.rightTaps,
                 declaredLatencyFrames: adapted.declaredLatencyFrames)
             guard N60DSPGraphSnapshotSetRoomCorrectionProgram(
-                &snapshot, 1, info(2, adapted.leftTaps, adapted.declaredLatencyFrames), true) else {
+                &snapshot.value, 1, info(2, adapted.leftTaps, adapted.declaredLatencyFrames), true) else {
                 throw RoomCorrectionConfigurationError.graphAttachmentFailed
             }
         }
@@ -506,7 +506,7 @@ extension AudioIOEngine {
                 generation: 3, left: filter.leftTaps, right: filter.rightTaps,
                 declaredLatencyFrames: filter.declaredLatencyFrames)
             guard N60DSPGraphSnapshotSetSpeakerIRProgram(
-                &snapshot, 2, info(3, filter.leftTaps, filter.declaredLatencyFrames), true) else {
+                &snapshot.value, 2, info(3, filter.leftTaps, filter.declaredLatencyFrames), true) else {
                 throw SpeakerIRConfigurationError.graphAttachmentFailed
             }
         }
@@ -515,7 +515,7 @@ extension AudioIOEngine {
         // Neutral placeholders: the fold adds the crossover's sub gain, polarity and all-pass; the route plan's
         // calibrations are added by `nChannelEligibility`.
         switch UnifiedGraphTranslator.stereoEligibility(
-            snapshot: &snapshot, sampleRate: sampleRate,
+            snapshot: &snapshot.value, sampleRate: sampleRate,
             subwoofers: fold ? Array(repeating: UnifiedGraphSubwoofer(), count: subLaneTotal) : [],
             crossoverHz: foldedBassSettings.frequencyHz,
             programs: { _, generation in programs[generation] },

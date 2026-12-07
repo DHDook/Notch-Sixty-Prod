@@ -12,18 +12,21 @@ N60SubwooferOutputSnapshot N60SubwooferOutputSnapshotMakeUnity(void) {
     return sub;
 }
 
-N60MultichannelBassManagementSnapshot N60MultichannelBassManagementSnapshotMake(
+void N60MultichannelBassManagementSnapshotInit(
+    N60MultichannelBassManagementSnapshot * _Nonnull snapshotOut,
     double sampleRate,
     N60ProgramChannelLayout programLayout,
     uint32_t subwooferCount
 ) {
-    N60MultichannelBassManagementSnapshot snapshot = {};
+    if (snapshotOut == NULL) return;
+    memset(snapshotOut, 0, sizeof(N60MultichannelBassManagementSnapshot));
+    N60MultichannelBassManagementSnapshot &snapshot = *snapshotOut;
     if (!isfinite(sampleRate)
         || sampleRate <= 0.0
         || !N60ProgramChannelLayoutIsValid(&programLayout)
         || subwooferCount == 0u
         || subwooferCount > N60_MAX_SUBWOOFER_OUTPUTS) {
-        return snapshot;
+        return;
     }
 
     snapshot.sampleRate = sampleRate;
@@ -38,6 +41,15 @@ N60MultichannelBassManagementSnapshot N60MultichannelBassManagementSnapshotMake(
     for (uint32_t sub = 0; sub < subwooferCount; ++sub) {
         snapshot.subwoofers[sub] = N60SubwooferOutputSnapshotMakeUnity();
     }
+}
+
+N60MultichannelBassManagementSnapshot N60MultichannelBassManagementSnapshotMake(
+    double sampleRate,
+    N60ProgramChannelLayout programLayout,
+    uint32_t subwooferCount
+) {
+    N60MultichannelBassManagementSnapshot snapshot;
+    N60MultichannelBassManagementSnapshotInit(&snapshot, sampleRate, programLayout, subwooferCount);
     return snapshot;
 }
 

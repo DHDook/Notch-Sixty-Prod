@@ -303,8 +303,9 @@ struct StereoEQConfiguration: Equatable, Codable, Sendable {
         return min(dynamics.automaticHeadroom.maxAttenuationDB, staticBoost + dynamicBoost + groupStaticBoostDB(roleCodes: groupRoleCodes))
     }
 
-    private func makeDomainDynamicEQSnapshot(sampleRate: Double) throws -> N60DynamicEQSnapshot {
-        var snapshot = N60DynamicEQSnapshotMakeBypassed(sampleRate)
+    /// Built in place in the heap graph snapshot (E23 G114: no 24 KB copy on the caller's stack).
+    private func makeDomainDynamicEQSnapshot(sampleRate: Double, into snapshot: inout N60DynamicEQSnapshot) throws {
+        N60DynamicEQSnapshotInitBypassed(&snapshot, sampleRate)
         let domain: N60DynamicEQDomain
         switch channelMode {
         case .linked: domain = N60DynamicEQDomainLinkedStereo
@@ -355,7 +356,6 @@ struct StereoEQConfiguration: Equatable, Codable, Sendable {
         guard N60DynamicEQSnapshotSetEnabled(&snapshot, !bypassed && count > 0) else {
             throw DynamicsConfigurationError.invalidDynamicEQ
         }
-        return snapshot
     }
 
     private func publishMinimumPhaseBand(
@@ -470,6 +470,8 @@ struct StereoEQConfiguration: Equatable, Codable, Sendable {
         }
     }
 
+    /// The stereo graph snapshot as a value, for tests and checks on the main thread. A value this size (about 137 KB)
+    /// must not sit on a worker thread's stack: the app publishes `makeGraphSnapshotStorage` (E23 G114).
     func makeGraphSnapshot(
         sampleRate: Double,
         gainConfiguration: DSPGainConfiguration,
@@ -480,6 +482,25 @@ struct StereoEQConfiguration: Equatable, Codable, Sendable {
         dynamicsExtrasEnabled: Bool = FeatureFlags.isEnabledProcessWide(.dynamicsExtras),
         groupRoleCodes: [UInt32] = []
     ) throws -> N60DSPGraphSnapshot {
+        try makeGraphSnapshotStorage(
+            sampleRate: sampleRate, gainConfiguration: gainConfiguration,
+            bassManagementConfiguration: bassManagementConfiguration, dynamicsConfiguration: dynamicsConfiguration,
+            playbackConfiguration: playbackConfiguration, masterGainLinear: masterGainLinear,
+            dynamicsExtrasEnabled: dynamicsExtrasEnabled, groupRoleCodes: groupRoleCodes
+        ).value
+    }
+
+    /// Builds the stereo graph snapshot in heap storage (E23 G114: never as a value on the caller's stack).
+    func makeGraphSnapshotStorage(
+        sampleRate: Double,
+        gainConfiguration: DSPGainConfiguration,
+        bassManagementConfiguration: BassManagementConfiguration,
+        dynamicsConfiguration: DynamicsConfiguration = DynamicsConfiguration(),
+        playbackConfiguration: PlaybackControlConfiguration,
+        masterGainLinear: Float = 1.0,
+        dynamicsExtrasEnabled: Bool = FeatureFlags.isEnabledProcessWide(.dynamicsExtras),
+        groupRoleCodes: [UInt32] = []
+    ) throws -> DSPGraphSnapshotStorage {
         guard bassManagementConfiguration.frequencyHz.isFinite,
               BassManagementConfiguration.frequencyRange.contains(bassManagementConfiguration.frequencyHz) else {
             throw BassManagementConfigurationError.invalidFrequency(bassManagementConfiguration.frequencyHz)
@@ -507,155 +528,159 @@ struct StereoEQConfiguration: Equatable, Codable, Sendable {
         // accidentally create a second shared layer.
         compiledDynamics.dynamicEQ = DynamicEQConfiguration()
 
-        var graph = N60DSPGraphSnapshotMakeUnity(sampleRate)
-        graph.inputGainLinear = DSPGainConfiguration.linearGain(forDB: gainConfiguration.inputPreampDB)
-        let automaticHeadroomDB = playbackConfiguration.globalBypassed
-            ? 0.0 : conservativeAutomaticHeadroomDB(dynamics: dynamicsConfiguration, groupRoleCodes: groupRoleCodes)
-        graph.headroomGainLinear = DSPGainConfiguration.linearGain(
-            forDB: gainConfiguration.headroomAttenuationDB - automaticHeadroomDB)
-        graph.outputGainLinear = DSPGainConfiguration.linearGain(forDB: gainConfiguration.outputGainDB)
-        graph.masterGainLinear = masterGainLinear
-        let balance = playbackConfiguration.balanceLinearGains
-        graph.balanceGainLeftLinear = balance.left
-        graph.balanceGainRightLinear = balance.right
-        guard N60DSPGraphSnapshotSetSpeakerCrossfeed(
-            &graph,
-            playbackConfiguration.speakerCrossfeedAmount,
-            playbackConfiguration.speakerCrossfeedEnabled
-        ) else {
-            throw PlaybackControlConfigurationError.invalidSpeakerCrossfeed(
-                playbackConfiguration.speakerCrossfeedAmount
-            )
-        }
-        graph.bypassed = playbackConfiguration.globalBypassed
-        graph.auditionMode = playbackConfiguration.auditionMode.cType
-        guard N60DSPGraphSnapshotSetInterChannelDelay(&graph, playbackConfiguration.interChannelDelayMs) else {
-            throw PlaybackControlConfigurationError.invalidInterChannelDelay(playbackConfiguration.interChannelDelayMs)
-        }
-        graph.eqBypassed = bypassed
-        graph.eqMidSideMode = channelMode == .midSide
-        N60DSPGraphSnapshotClearEQ(&graph)
+        // The snapshot is filled in place through its heap address (E23 G114).
+        func fill(_ graph: inout N60DSPGraphSnapshot) throws {
+            graph.inputGainLinear = DSPGainConfiguration.linearGain(forDB: gainConfiguration.inputPreampDB)
+            let automaticHeadroomDB = playbackConfiguration.globalBypassed
+                ? 0.0 : conservativeAutomaticHeadroomDB(dynamics: dynamicsConfiguration, groupRoleCodes: groupRoleCodes)
+            graph.headroomGainLinear = DSPGainConfiguration.linearGain(
+                forDB: gainConfiguration.headroomAttenuationDB - automaticHeadroomDB)
+            graph.outputGainLinear = DSPGainConfiguration.linearGain(forDB: gainConfiguration.outputGainDB)
+            graph.masterGainLinear = masterGainLinear
+            let balance = playbackConfiguration.balanceLinearGains
+            graph.balanceGainLeftLinear = balance.left
+            graph.balanceGainRightLinear = balance.right
+            guard N60DSPGraphSnapshotSetSpeakerCrossfeed(
+                &graph,
+                playbackConfiguration.speakerCrossfeedAmount,
+                playbackConfiguration.speakerCrossfeedEnabled
+            ) else {
+                throw PlaybackControlConfigurationError.invalidSpeakerCrossfeed(
+                    playbackConfiguration.speakerCrossfeedAmount
+                )
+            }
+            graph.bypassed = playbackConfiguration.globalBypassed
+            graph.auditionMode = playbackConfiguration.auditionMode.cType
+            guard N60DSPGraphSnapshotSetInterChannelDelay(&graph, playbackConfiguration.interChannelDelayMs) else {
+                throw PlaybackControlConfigurationError.invalidInterChannelDelay(playbackConfiguration.interChannelDelayMs)
+            }
+            graph.eqBypassed = bypassed
+            graph.eqMidSideMode = channelMode == .midSide
+            N60DSPGraphSnapshotClearEQ(&graph)
 
-        if phaseMode != .linearPhase && !bypassed && !graph.bypassed {
-            var renderIndex: UInt32 = 0
-            switch channelMode {
-            case .linked:
-                for band in try validatedEnabledBands(linkedBands, sampleRate: sampleRate) {
-                    if phaseMode == .mixedPhase && band.type == .allPass {
-                        throw EQConfigurationError.allPassRequiresMinimumPhase
+            if phaseMode != .linearPhase && !bypassed && !graph.bypassed {
+                var renderIndex: UInt32 = 0
+                switch channelMode {
+                case .linked:
+                    for band in try validatedEnabledBands(linkedBands, sampleRate: sampleRate) {
+                        if phaseMode == .mixedPhase && band.type == .allPass {
+                            throw EQConfigurationError.allPassRequiresMinimumPhase
+                        }
+                        try publishMinimumPhaseBand(band, into: &graph, renderIndex: &renderIndex)
                     }
-                    try publishMinimumPhaseBand(band, into: &graph, renderIndex: &renderIndex)
-                }
-                if phaseMode == .mixedPhase {
-                    graph.mixedPhaseEnabled = true
-                    try appendMixedPhaseCorrection(
-                        for: linkedBands, sampleRate: sampleRate,
-                        into: &graph, renderIndex: &renderIndex
-                    )
-                }
-            case .independent:
-                for band in try validatedEnabledBands(leftBands, sampleRate: sampleRate) {
-                    if phaseMode == .mixedPhase && band.type == .allPass {
-                        throw EQConfigurationError.allPassRequiresMinimumPhase
+                    if phaseMode == .mixedPhase {
+                        graph.mixedPhaseEnabled = true
+                        try appendMixedPhaseCorrection(
+                            for: linkedBands, sampleRate: sampleRate,
+                            into: &graph, renderIndex: &renderIndex
+                        )
                     }
-                    try publishMinimumPhaseBand(
-                        band, into: &graph, renderIndex: &renderIndex,
-                        channelMask: UInt8(N60_EQ_CHANNEL_LEFT)
-                    )
-                }
-                for band in try validatedEnabledBands(rightBands, sampleRate: sampleRate) {
-                    if phaseMode == .mixedPhase && band.type == .allPass {
-                        throw EQConfigurationError.allPassRequiresMinimumPhase
+                case .independent:
+                    for band in try validatedEnabledBands(leftBands, sampleRate: sampleRate) {
+                        if phaseMode == .mixedPhase && band.type == .allPass {
+                            throw EQConfigurationError.allPassRequiresMinimumPhase
+                        }
+                        try publishMinimumPhaseBand(
+                            band, into: &graph, renderIndex: &renderIndex,
+                            channelMask: UInt8(N60_EQ_CHANNEL_LEFT)
+                        )
                     }
-                    try publishMinimumPhaseBand(
-                        band, into: &graph, renderIndex: &renderIndex,
-                        channelMask: UInt8(N60_EQ_CHANNEL_RIGHT)
-                    )
-                }
-                if phaseMode == .mixedPhase {
-                    graph.mixedPhaseEnabled = true
-                    try appendMixedPhaseCorrection(
-                        for: leftBands, sampleRate: sampleRate,
-                        into: &graph, renderIndex: &renderIndex,
-                        channelMask: UInt8(N60_EQ_CHANNEL_LEFT)
-                    )
-                    try appendMixedPhaseCorrection(
-                        for: rightBands, sampleRate: sampleRate,
-                        into: &graph, renderIndex: &renderIndex,
-                        channelMask: UInt8(N60_EQ_CHANNEL_RIGHT)
-                    )
-                }
-            case .midSide:
-                for band in try validatedEnabledBands(midBands, sampleRate: sampleRate) {
-                    if phaseMode == .mixedPhase && band.type == .allPass {
-                        throw EQConfigurationError.allPassRequiresMinimumPhase
+                    for band in try validatedEnabledBands(rightBands, sampleRate: sampleRate) {
+                        if phaseMode == .mixedPhase && band.type == .allPass {
+                            throw EQConfigurationError.allPassRequiresMinimumPhase
+                        }
+                        try publishMinimumPhaseBand(
+                            band, into: &graph, renderIndex: &renderIndex,
+                            channelMask: UInt8(N60_EQ_CHANNEL_RIGHT)
+                        )
                     }
-                    try publishMinimumPhaseBand(
-                        band, into: &graph, renderIndex: &renderIndex,
-                        channelMask: UInt8(N60_EQ_CHANNEL_LEFT)
-                    )
-                }
-                for band in try validatedEnabledBands(sideBands, sampleRate: sampleRate) {
-                    if phaseMode == .mixedPhase && band.type == .allPass {
-                        throw EQConfigurationError.allPassRequiresMinimumPhase
+                    if phaseMode == .mixedPhase {
+                        graph.mixedPhaseEnabled = true
+                        try appendMixedPhaseCorrection(
+                            for: leftBands, sampleRate: sampleRate,
+                            into: &graph, renderIndex: &renderIndex,
+                            channelMask: UInt8(N60_EQ_CHANNEL_LEFT)
+                        )
+                        try appendMixedPhaseCorrection(
+                            for: rightBands, sampleRate: sampleRate,
+                            into: &graph, renderIndex: &renderIndex,
+                            channelMask: UInt8(N60_EQ_CHANNEL_RIGHT)
+                        )
                     }
-                    try publishMinimumPhaseBand(
-                        band, into: &graph, renderIndex: &renderIndex,
-                        channelMask: UInt8(N60_EQ_CHANNEL_RIGHT)
-                    )
-                }
-                if phaseMode == .mixedPhase {
-                    graph.mixedPhaseEnabled = true
-                    try appendMixedPhaseCorrection(
-                        for: midBands, sampleRate: sampleRate,
-                        into: &graph, renderIndex: &renderIndex,
-                        channelMask: UInt8(N60_EQ_CHANNEL_LEFT)
-                    )
-                    try appendMixedPhaseCorrection(
-                        for: sideBands, sampleRate: sampleRate,
-                        into: &graph, renderIndex: &renderIndex,
-                        channelMask: UInt8(N60_EQ_CHANNEL_RIGHT)
-                    )
+                case .midSide:
+                    for band in try validatedEnabledBands(midBands, sampleRate: sampleRate) {
+                        if phaseMode == .mixedPhase && band.type == .allPass {
+                            throw EQConfigurationError.allPassRequiresMinimumPhase
+                        }
+                        try publishMinimumPhaseBand(
+                            band, into: &graph, renderIndex: &renderIndex,
+                            channelMask: UInt8(N60_EQ_CHANNEL_LEFT)
+                        )
+                    }
+                    for band in try validatedEnabledBands(sideBands, sampleRate: sampleRate) {
+                        if phaseMode == .mixedPhase && band.type == .allPass {
+                            throw EQConfigurationError.allPassRequiresMinimumPhase
+                        }
+                        try publishMinimumPhaseBand(
+                            band, into: &graph, renderIndex: &renderIndex,
+                            channelMask: UInt8(N60_EQ_CHANNEL_RIGHT)
+                        )
+                    }
+                    if phaseMode == .mixedPhase {
+                        graph.mixedPhaseEnabled = true
+                        try appendMixedPhaseCorrection(
+                            for: midBands, sampleRate: sampleRate,
+                            into: &graph, renderIndex: &renderIndex,
+                            channelMask: UInt8(N60_EQ_CHANNEL_LEFT)
+                        )
+                        try appendMixedPhaseCorrection(
+                            for: sideBands, sampleRate: sampleRate,
+                            into: &graph, renderIndex: &renderIndex,
+                            channelMask: UInt8(N60_EQ_CHANNEL_RIGHT)
+                        )
+                    }
                 }
             }
-        }
 
-        guard N60DSPGraphSnapshotSetCrossover(
-            &graph,
-            bassManagementConfiguration.frequencyHz,
-            bassManagementConfiguration.topology.cType,
-            bassManagementConfiguration.monitorMode.cType,
-            DSPGainConfiguration.linearGain(forDB: bassManagementConfiguration.subGainDB),
-            bassManagementConfiguration.subPolarityInverted,
-            bassManagementConfiguration.enabled
-        ) else {
-            throw BassManagementConfigurationError.graphDesignFailed
+            guard N60DSPGraphSnapshotSetCrossover(
+                &graph,
+                bassManagementConfiguration.frequencyHz,
+                bassManagementConfiguration.topology.cType,
+                bassManagementConfiguration.monitorMode.cType,
+                DSPGainConfiguration.linearGain(forDB: bassManagementConfiguration.subGainDB),
+                bassManagementConfiguration.subPolarityInverted,
+                bassManagementConfiguration.enabled
+            ) else {
+                throw BassManagementConfigurationError.graphDesignFailed
+            }
+            guard N60DSPGraphSnapshotSetSubPhaseAlignment(
+                &graph,
+                bassManagementConfiguration.subPhaseAlignmentFrequencyHz,
+                bassManagementConfiguration.subPhaseAlignmentQ,
+                bassManagementConfiguration.subPhaseAlignmentEnabled
+            ) else {
+                throw BassManagementConfigurationError.graphDesignFailed
+            }
+            try compiledDynamics.makeSnapshot(sampleRate: sampleRate, into: &graph.dynamics)
+            try makeDomainDynamicEQSnapshot(sampleRate: sampleRate, into: &graph.dynamics.dynamicEQ)
+            graph.protection = try compiledDynamics.makeProtectionSnapshot(sampleRate: sampleRate)
+            let denoiserLatency = graph.dynamics.spectralDenoiser.enabled
+                ? UInt64(graph.dynamics.spectralDenoiser.latencyFrames)
+                : 0
+            let protectionLatency = UInt64(DynamicsSoundFixes.protectionLatencyFrames(graph.protection, sampleRate: sampleRate))
+            // E28 S7d (G33): the compressor and multiband lookahead are program-path latency the core reports; counting them here
+            // keeps the hand-over alignment and the processing-off pad equal to the graph's own figure.
+            let dynamicsLookahead = UInt64(DynamicsLatency.programFrames(
+                compiledDynamics, sampleRate: sampleRate, flagOn: dynamicsExtrasEnabled))
+            let totalLatency = UInt64(graph.latencyFrames) + denoiserLatency + protectionLatency + dynamicsLookahead
+            guard totalLatency < UInt64(N60_MAX_AUDITION_DELAY_FRAMES) else {
+                throw DynamicsConfigurationError.invalidOversampling
+            }
+            graph.latencyFrames = UInt32(totalLatency)
         }
-        guard N60DSPGraphSnapshotSetSubPhaseAlignment(
-            &graph,
-            bassManagementConfiguration.subPhaseAlignmentFrequencyHz,
-            bassManagementConfiguration.subPhaseAlignmentQ,
-            bassManagementConfiguration.subPhaseAlignmentEnabled
-        ) else {
-            throw BassManagementConfigurationError.graphDesignFailed
-        }
-        graph.dynamics = try compiledDynamics.makeSnapshot(sampleRate: sampleRate)
-        graph.dynamics.dynamicEQ = try makeDomainDynamicEQSnapshot(sampleRate: sampleRate)
-        graph.protection = try compiledDynamics.makeProtectionSnapshot(sampleRate: sampleRate)
-        let denoiserLatency = graph.dynamics.spectralDenoiser.enabled
-            ? UInt64(graph.dynamics.spectralDenoiser.latencyFrames)
-            : 0
-        let protectionLatency = UInt64(DynamicsSoundFixes.protectionLatencyFrames(graph.protection, sampleRate: sampleRate))
-        // E28 S7d (G33): the compressor and multiband lookahead are program-path latency the core reports; counting them here
-        // keeps the hand-over alignment and the processing-off pad equal to the graph's own figure.
-        let dynamicsLookahead = UInt64(DynamicsLatency.programFrames(
-            compiledDynamics, sampleRate: sampleRate, flagOn: dynamicsExtrasEnabled))
-        let totalLatency = UInt64(graph.latencyFrames) + denoiserLatency + protectionLatency + dynamicsLookahead
-        guard totalLatency < UInt64(N60_MAX_AUDITION_DELAY_FRAMES) else {
-            throw DynamicsConfigurationError.invalidOversampling
-        }
-        graph.latencyFrames = UInt32(totalLatency)
-        return graph
+        let storage = DSPGraphSnapshotStorage(unityAt: sampleRate)
+        try fill(&storage.value)
+        return storage
     }
 
     func linearPhaseBands(for channel: EQEditChannel, sampleRate: Double) throws -> [EQLinearPhaseBand] {

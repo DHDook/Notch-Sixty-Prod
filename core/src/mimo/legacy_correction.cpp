@@ -172,6 +172,16 @@ bool N60MIMOSolveComplexSystem(
 /// caller defines the physical target policy; this layer does not invent a room-
 /// correction target matrix. Regularization is mandatory and matrix columns are
 /// uniformly safety-scaled instead of independently coefficient-clipped.
+///
+/// The design (about 1 MB) is built in a heap block, never on the caller's stack (E23 G114: this runs on 512 KB GCD and
+/// Swift cooperative-pool threads). `designOut` is written only on success. Allocates; never called on an audio thread.
+static bool designRegularizedCorrectionInto(
+    const N60MIMOTransferSet * N60_NONNULL transfer,
+    const N60MIMOComplex * N60_NONNULL desired,
+    N60MIMODesignSettings settings,
+    N60MIMOCorrectionDesign &design
+);
+
 bool N60MIMODesignRegularizedCorrection(
     const N60MIMOTransferSet * N60_NONNULL transfer,
     const N60MIMOComplex * N60_NONNULL desired,
@@ -185,11 +195,25 @@ bool N60MIMODesignRegularizedCorrection(
         || !N60MIMODesignSettingsIsValid(settings)) {
         return false;
     }
+    // calloc gives the zero state `= {}` gave; free on every path, so no exception or leak can cross the C boundary.
+    N60MIMOCorrectionDesign *design = static_cast<N60MIMOCorrectionDesign *>(calloc(1, sizeof(N60MIMOCorrectionDesign)));
+    if (design == NULL) return false;
+    const bool ok = designRegularizedCorrectionInto(transfer, desired, settings, *design);
+    if (ok) memcpy(designOut, design, sizeof(N60MIMOCorrectionDesign));
+    free(design);
+    return ok;
+}
+
+static bool designRegularizedCorrectionInto(
+    const N60MIMOTransferSet * N60_NONNULL transfer,
+    const N60MIMOComplex * N60_NONNULL desired,
+    N60MIMODesignSettings settings,
+    N60MIMOCorrectionDesign &design
+) {
     const uint32_t n = transfer->sourceCount;
     const uint32_t m = transfer->measurementCount;
     const uint32_t targetCount = n;
     const double maximumCoefficient = pow(10.0, settings.maximumCoefficientGainDB / 20.0);
-    N60MIMOCorrectionDesign design = {};
     design.sourceCount = n;
     design.targetCount = targetCount;
     design.frequencyCount = transfer->frequencyCount;
@@ -295,7 +319,6 @@ bool N60MIMODesignRegularizedCorrection(
         if (!isfinite(design.weightedResidualPower[frequency])) return false;
     }
 
-    *designOut = design;
     return true;
 }
 
