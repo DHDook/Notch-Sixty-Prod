@@ -28,7 +28,7 @@ constraints follow from that, and most of v2 is what becomes possible when one i
 | macOS only | V2-4 (iPhone and iPad companion for the Mac app); other platforms are v3 (V3-1 to V3-3) |
 | No licensed decoders or data | V2-6, V2-7, V2-8 |
 
-The other epics (V2-9 to V2-11, V2-13, V2-15 to V2-25 and V2-29) are features left out of v1 for priority or scope; the last column of the table below says which need an owner decision first.
+The other epics (V2-9 to V2-11, V2-13, V2-15 to V2-25 and V2-29 to V2-31) are features left out of v1 for priority or scope; the last column of the table below says which need an owner decision first.
 
 ## Epics at a glance
 
@@ -62,6 +62,8 @@ The other epics (V2-9 to V2-11, V2-13, V2-15 to V2-25 and V2-29) are features le
 | V2-27 | Adaptive resampler for multi-DAC drift | Medium | E8 drift meter, E37 | Yes: an explicit DSP decision under `AGENTS.md` section 3 |
 | V2-28 | E35 head following | Medium | E35, E4 S26b | Yes: patent risk (see the section) |
 | V2-29 | ML core | Medium | E21 | Yes: any third-party runtime; per user, the training-data licence and patent search |
+| V2-30 | Music-only larger crossover latency budget | Small | E38 I4 | No |
+| V2-31 | Guided driver distortion capture | Medium | E38 I5, E11 S3 | No |
 
 Sizes are rough: small is one or two slices, medium three to six, large more than six.
 
@@ -344,6 +346,24 @@ A small in-house C++ inference engine in `core/`, shared by every learned featur
 - [ ] Possible later: advisory noise-type detection for Quiet Zone, never inside the live ANC loop; content awareness
 - [ ] Not for correction or filter design maths, or for photo-based HRTFs
 - [ ] Each user needs training data we are licensed to use and, where relevant, its own patent search, recorded in `docs/PROVENANCE.md` and `THIRD_PARTY_NOTICES.md`
+
+### V2-30 Music-only larger crossover latency budget (owner, 6 Dec 2026; follows E38 I4, Q16)
+
+E38 I4 caps each crossover's added latency at 100 ms. Only linear-phase crossovers well below 80 Hz with steep slopes
+need more, and those are for music only.
+
+- [ ] An optional "music only" budget (for example up to 250 ms) offered only while Video mode is off; switching Video
+      mode on plays the crossover minimum phase as in v1
+- [ ] Latency shown beside the choice and in the lip-sync total; tests at the eight rates
+
+### V2-31 Guided driver distortion capture (owner, 6 Dec 2026; follows E38 I5, Q20)
+
+E38 I5 uses harmonic distortion only when a near-field capture kept its synchronised sweep.
+
+- [ ] A guided stepped or swept harmonic-distortion measurement of each driver at rising levels (E11 S3 ESS harmonics)
+- [ ] Sets each driver's lowest safe crossover from the measured distortion (feeding the E8 S12 lowest safe frequency
+      and the E38 I5 suggestion), with the user confirming
+- [ ] Level ramp and limits that protect the driver; tests at the eight rates; E22-style bench checks on real drivers
 
 ## v3: other platforms (owner, 17 Nov 2026)
 
