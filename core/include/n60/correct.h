@@ -37,7 +37,7 @@
 extern "C" {
 #endif
 
-#define N60_CORRECT_ABI_VERSION 10 /* 10 (E38 S4): N60_CORRECT_MODE_EXCESS_PHASE_ONLY, N60_CORRECT_ERR_NOT_ALLPASS, allpass_deviation_db appended to both synth reports, correction band appended to n60_correct_synth_params; 9 (E38 S1): measured_db_override appended to n60_correct_design_params; 8 (E23 S9 part 2): n60_correct_fdw_response removed (no caller) */
+#define N60_CORRECT_ABI_VERSION 11 /* 11 (E38 S11): crossover_family/crossover_order appended to n60_correct_bass_params (order 0 is the v10 LR4, bit-identical), section 10 crossover suggestions (n60_correct_bass_suggest, n60_correct_way_suggest); 10 (E38 S4): N60_CORRECT_MODE_EXCESS_PHASE_ONLY, N60_CORRECT_ERR_NOT_ALLPASS, allpass_deviation_db appended to both synth reports, correction band appended to n60_correct_synth_params; 9 (E38 S1): measured_db_override appended to n60_correct_design_params; 8 (E23 S9 part 2): n60_correct_fdw_response removed (no caller) */
 
 #define N60_CORRECT_OK 0
 #define N60_CORRECT_ERR_ARGUMENT (-1)
@@ -461,6 +461,12 @@ typedef struct n60_correct_bass_params {
     const double *target_frequencies_hz; /* shared target (dB, log-frequency interpolation); NULL: flat */
     const double *target_gain_db;
     uint32_t target_points;
+    /* ABI v11 (E38 S11, design note I5.2): the BASS_MGMT split family and order the system really uses (mains
+     * high-pass and sub low-pass alike, analogue prototype of n60/xover.h at s = j f / crossover_hz). Order 0 (the
+     * default, or a struct_size that ends before these fields) and Linkwitz-Riley 4 both use the v10 LR4 arithmetic,
+     * bit-identical. Family N60_XOVER_FAMILY_* (0 Butterworth, 1 Bessel, 2 Linkwitz-Riley); orders as n60/xover.h. */
+    uint32_t crossover_family;
+    uint32_t crossover_order;
 } n60_correct_bass_params;
 
 void n60_correct_bass_defaults(const n60_correct_bass_channel *channels, n60_correct_bass_params *params);
@@ -853,6 +859,146 @@ typedef struct n60_correct_multisub_opt_result {
  * N60_CORRECT_ERR_ALLOC; or any error of the section 6 searches. */
 int32_t n60_correct_multisub_optimise(const n60_correct_multisub_opt_problem *problem,
                                       n60_correct_multisub_opt_result *result);
+
+/* ---- 10. Crossover frequency suggestions (E38 S11, design note I5) ----
+ *
+ * Offline, deterministic design maths (control or worker thread; allocates; never from an audio callback). A
+ * suggestion is advice only: nothing here changes a system, and the caller applies it only when the user asks.
+ *
+ * Candidates lie on the 1/12-octave lattice of the correction grid that passes through 80 Hz (grid points whose
+ * index is a multiple of 4: 20 Hz * 2^(i/12)). When a range holds no lattice point, its geometric centre is the
+ * only candidate.
+ */
+#define N60_CORRECT_SUGGEST_MAX_CANDIDATES 121u
+#define N60_CORRECT_SUGGEST_CAP_HZ 120.0       /* Q19: a mains/sub suggestion is never above this */
+#define N60_CORRECT_SUGGEST_FLOOR_HZ 40.0      /* and never below this */
+#define N60_CORRECT_SUGGEST_FIT_LOW_HZ 20.0    /* every mains/sub candidate is scored over this fixed fit band */
+#define N60_CORRECT_SUGGEST_FIT_HIGH_HZ 180.0
+#define N60_CORRECT_SUGGEST_TIE_DB 0.1         /* scores this close are a tie */
+#define N60_CORRECT_SUGGEST_DISTORTION_LIMIT_DB (-40.0) /* Q20: 1 per cent */
+
+/* Why a suggestion has no range (a suggestion with candidates has N60_CORRECT_SUGGEST_OK). */
+#define N60_CORRECT_SUGGEST_OK 0u
+#define N60_CORRECT_SUGGEST_MAINS_HIGH 1u    /* the mains roll off so high that f_m * sqrt 2 is above 120 Hz */
+#define N60_CORRECT_SUGGEST_SUB_LOW 2u       /* the subwoofers roll off so low that f_s / sqrt 2 is below 40 Hz */
+#define N60_CORRECT_SUGGEST_NO_OVERLAP 3u    /* the limits do not leave a range between the two */
+#define N60_CORRECT_SUGGEST_NO_BAND 4u       /* a way has no usable band (too few points, or none within 6 dB) */
+#define N60_CORRECT_SUGGEST_SAFE_FLOOR 5u    /* the upper way's lowest safe frequency is above the lower way's limit */
+
+typedef struct n60_correct_suggest_candidate {
+    double crossover_hz;
+    double score_db;              /* lower is better */
+    double flatness_db;           /* mains/sub: target_rms_after_db; multi-way: RMS ripple of the power sum */
+    double spread_db;             /* mains/sub: seat_std_after_db; multi-way: the distortion penalty */
+} n60_correct_suggest_candidate;
+
+/*
+ * Mains and subwoofers (design note I5.1). The problem and params are those of n60_correct_bass_optimise (every
+ * main and sub at every seat, full-band captures in one time reference; channels give the roles; params carry the
+ * timing tier, family and order). From the uncorrected captures: f_m is the highest grid frequency at or below
+ * 200 Hz where the seat-power-averaged (seat weights), third-octave power-smoothed mains level has stayed more than
+ * 6 dB under its 200 Hz .. 1 kHz median for a third of an octave going down (0: no roll-off found); f_s is the lowest
+ * grid frequency at or above 40 Hz where the sub level has stayed more than 6 dB under its 30 .. 80 Hz median for a
+ * third of an octave going up (0: none found). The range is max(f_m * sqrt 2, 40 Hz) .. min(120 Hz, f_s / sqrt 2).
+ * Each candidate runs the joint optimiser at that crossover with fit_low_hz = 20, fit_high_hz = 180 and fir_high_hz =
+ * max(2 * crossover, 180) (other params as given); score = target_rms_after_db + seat_std_after_db. The best score
+ * wins; scores within 0.1 dB of it tie, and the tie goes to the candidate nearest 80 Hz (in octaves; then the lower).
+ * The current crossover (params->crossover_hz) is scored the same way for the "now" figure when it is within
+ * 20 .. 500 Hz (current_scored = 1). The problem and params are checked once up front with the optimiser's own
+ * checks, so an empty range never hides a bad argument.
+ * Returns OK (an empty range is OK with a reason and no candidates), or the optimiser's error
+ * (ERR_TIMING, ERR_ARGUMENT, ERR_NONFINITE); ERR_ARGUMENT also when there is no main or no sub. Like the rest of this
+ * domain, a failed allocation ends the process (the core builds without exceptions); ERR_ALLOC only reports an FFT
+ * size the backend refuses.
+ */
+typedef struct n60_correct_bass_suggestion {
+    uint32_t reason;              /* N60_CORRECT_SUGGEST_* */
+    uint32_t candidate_count;
+    uint32_t best_index;          /* into candidates; meaningful when candidate_count > 0 */
+    uint32_t current_scored;      /* 1 when current_score_db is valid */
+    double mains_limit_hz;        /* f_m; 0 when none was found */
+    double sub_limit_hz;          /* f_s; 0 when none was found */
+    double range_low_hz;
+    double range_high_hz;
+    double suggested_hz;          /* 0 when there is no candidate */
+    double suggested_score_db;
+    double current_hz;
+    double current_score_db;
+    n60_correct_suggest_candidate candidates[N60_CORRECT_SUGGEST_MAX_CANDIDATES];
+} n60_correct_bass_suggestion;
+
+int32_t n60_correct_bass_suggest(const n60_correct_problem *problem, const n60_correct_bass_params *params,
+                                 n60_correct_bass_suggestion *suggestion);
+
+/*
+ * Multi-way speakers (design notes I5.3, I5.4). Ways are ordered low to high. Each way's level is its near-field
+ * response (dB on any ascending frequency list, log-frequency interpolated onto the correction grid, no data outside
+ * the list), replaced above merge_hz by its far-field response (offset to meet the near field at merge_hz) when one
+ * is given. The usable band is the longest contiguous run of grid points whose third-octave power-smoothed level is
+ * within 6 dB of the passband median (the median of the points within 20 dB of the smoothed maximum); ties go to the
+ * lower run. Between ways L and U (U above) with the boundary's family and order, candidates run from
+ * max(U usable low * margin, U lowest_safe_hz) to L usable high / margin, margin 2 octaves for 1st order, 1.5 octaves
+ * for 2nd and 3rd, one octave for 4th and steeper. A candidate's flatness is the RMS deviation (dB) from its mean of
+ * the predicted power sum |LP|^2 L + |HP|^2 U (each way normalised to its passband median, analogue prototypes)
+ * over the grid points from fc / 2 to 2 fc where both ways have data. Distortion (Q20): when U carries harmonic
+ * curves (H2..H5 in dB relative to the fundamental, N60_MEASURE_NO_DATA_DB where absent) the penalty is the mean,
+ * over grid points from fc / sqrt 2 to 2 fc with data, of max(0, THD dB + 40); with none it is 0 and
+ * distortion_data is 0 ("no distortion data"). Score = flatness + penalty; ties within 0.1 dB go to the higher
+ * frequency (more margin for the upper driver).
+ */
+#define N60_CORRECT_MAX_WAYS 4u
+
+/* Passed as an array element, so it has no struct_size and is frozen: a later field goes in a new struct pointed to
+ * from n60_correct_way_params (appended there, gated by offsetof). */
+typedef struct n60_correct_way_response {
+    const double *frequencies_hz;      /* near field; ascending */
+    const double *level_db;
+    uint32_t points;                   /* >= 2 */
+    uint32_t harmonic_points;          /* 0: no distortion data */
+    const double *far_frequencies_hz;  /* optional far field (NULL or 0 points: none) */
+    const double *far_level_db;
+    uint32_t far_points;
+    uint32_t reserved;
+    double merge_hz;                   /* far field is used above this; 0: near field only */
+    double lowest_safe_hz;             /* Q21: the way's lowest safe crossover (spec sheet); 0: none */
+    const double *harmonic_frequencies_hz; /* optional (Q20): fundamental frequencies of the harmonic curves */
+    const double *harmonic_db[4];      /* H2, H3, H4, H5 relative to the fundamental; NULL entries skipped */
+} n60_correct_way_response;
+
+typedef struct n60_correct_way_params {
+    uint32_t struct_size;
+    uint32_t way_count;                                /* 2 .. N60_CORRECT_MAX_WAYS */
+    const n60_correct_way_response *ways;              /* way_count entries, low to high */
+    uint32_t family[N60_CORRECT_MAX_WAYS - 1];         /* per boundary (between way i and i + 1) */
+    uint32_t order[N60_CORRECT_MAX_WAYS - 1];
+} n60_correct_way_params;
+
+typedef struct n60_correct_way_boundary {
+    uint32_t reason;              /* N60_CORRECT_SUGGEST_* */
+    uint32_t candidate_count;
+    uint32_t best_index;
+    uint32_t distortion_data;     /* 1 when the upper way had harmonic data at the suggestion */
+    double range_low_hz;
+    double range_high_hz;
+    double suggested_hz;          /* 0 when there is no candidate */
+    double suggested_score_db;
+    n60_correct_suggest_candidate candidates[N60_CORRECT_SUGGEST_MAX_CANDIDATES];
+} n60_correct_way_boundary;
+
+typedef struct n60_correct_way_suggestion {
+    uint32_t way_count;
+    uint32_t reserved;
+    double usable_low_hz[N60_CORRECT_MAX_WAYS];   /* 0 when the way has no usable band */
+    double usable_high_hz[N60_CORRECT_MAX_WAYS];
+    double passband_db[N60_CORRECT_MAX_WAYS];     /* the passband median */
+    n60_correct_way_boundary boundaries[N60_CORRECT_MAX_WAYS - 1];
+} n60_correct_way_suggestion;
+
+/* Fills struct_size, way_count, ways and Linkwitz-Riley 4 on every boundary. */
+void n60_correct_way_defaults(const n60_correct_way_response *ways, uint32_t way_count, n60_correct_way_params *params);
+
+/* OK, or ERR_ARGUMENT (null pointers, counts, a bad family/order, non-ascending or non-finite input) or ERR_ALLOC. */
+int32_t n60_correct_way_suggest(const n60_correct_way_params *params, n60_correct_way_suggestion *suggestion);
 
 #ifdef __cplusplus
 }
