@@ -2,24 +2,27 @@
 // primary from ambience, level-only role-based panning, seeded decorrelators. The realtime stage (E14 S2) wraps this class.
 //
 // Realtime documentation (docs/REALTIME_RULES.md):
-//  - allocation: init allocates one arena (the only allocation); process, setStrength and reset allocate nothing.
+//  - allocation: none. init lays the engine out in caller-owned memory (arenaFloats floats): the UPMIX graph stage gives it
+//    the snapshot arena (E14 S2, G3), the offline API one heap block. process, setStrength and reset allocate nothing.
 //  - synchronisation: none. One audio thread calls process; setStrength stores a float the same thread reads (the stage
 //    publishes it through the snapshot path).
 //  - latency: one STFT frame (frameLength() samples), the same on every lane, at every strength.
 //  - sample rate: 8 kHz..768 kHz, frame length 1024 * 2^round(log2(rate / 48 kHz)) (fixed in time, about 21 to 23 ms).
 //  - channels: two input lanes; output lanes follow the configured roles. The LFE lane is never written (zero).
-//  - denormals: the engine does not set FTZ/DAZ; the S2 stage runs under the core floating-point guard (platform/fpenv.hpp).
-//  - cost: one whole frame (2 forward, 5 inverse transforms) runs in the callback that completes each hop; S2 measures the worst
-//    callback and splits the work across the hop if it is over budget. setStrength takes effect at the next hop. init is called once.
+//  - denormals: the engine does not set FTZ/DAZ; the UPMIX stage runs inside n60_graph_process, under the core floating-point
+//    guard (platform/fpenv.hpp).
+//  - cost: one whole frame (2 forward, 5 inverse transforms) runs in the callback that completes each hop (measured in E14 S2,
+//    G5: docs/epics/E14.md). The decorrelators run block-wise, one all-pass section over a run of samples at a time.
+//    setStrength takes effect at the next hop. init is called once per memory block.
 //  - input: samples beyond +-1e6 or non-finite read as 0.
 //  - reset: STFT history, smoothed statistics, decorrelator state and the strength ramp restart from silence.
 #ifndef N60_CORE_UPMIX_HPP
 #define N60_CORE_UPMIX_HPP
 
+#include <cstddef>
 #include <cstdint>
 
 #include "n60/upmix.h"
-#include "n60/nothrow_array.hpp"
 #include "../platform/rt.hpp"
 
 namespace n60::upmix {
@@ -29,8 +32,11 @@ constexpr uint32_t kDecorStages = 4;
 
 class Engine {
 public:
-    // Control thread. Builds the arena and plans; false for a bad configuration or out of memory.
-    bool init(const n60_upmix_config &config);
+    // Floats of memory init needs for this configuration (0 for a bad configuration). Control thread.
+    static size_t arenaFloats(const n60_upmix_config &config);
+    // Control thread. Lays the engine out in `arena` (at least arenaFloats(config) floats, 16-byte aligned, owned by the
+    // caller and outliving the engine) and plans; false for a bad configuration or too little memory.
+    bool init(const n60_upmix_config &config, float *arena, size_t floats);
     // Restarts from silence; the strength ramp snaps to the target.
     void reset() N60_RT_NONBLOCKING;
     // Live, ramped (about 50 ms) to the target; clamps to 0..1, non-finite reads as 0.
@@ -41,8 +47,12 @@ public:
     uint32_t frameLength() const { return n_; }
     uint32_t latencyFrames() const { return n_; }
     uint32_t channelCount() const { return channels_; }
+    // Strength the last frame used (the ramped target times the warm-up fade), for readback.
+    float effectiveStrength() const { return effective_; }
 
-    static uint32_t frameLengthFor(double sampleRate);
+    static uint32_t frameLengthFor(double sampleRate) N60_RT_NONBLOCKING;
+    // Frames of programme a fresh engine needs to reach its full strength: one frame plus the warm-up in whole hops.
+    static uint32_t settleFramesFor(double sampleRate) N60_RT_NONBLOCKING;
 
 private:
     struct Decor {
@@ -53,13 +63,16 @@ private:
         float *buf[kDecorStages] = {};
     };
 
+    // Lays out the decorrelators and returns the floats they need (sets delays and gains). Control thread.
+    static uint32_t planDecorrelators(const n60_upmix_config &config, Decor *left, uint32_t &leftCount, Decor *right,
+                                      uint32_t &rightCount, int32_t &laneFl, int32_t &laneFr, int32_t &laneC, bool &ok);
     void runFrame() N60_RT_NONBLOCKING;
-    float decorrelate(Decor &d, float x) N60_RT_NONBLOCKING;
+    // Runs the all-pass cascade of d over buf[0..n) in place, one section at a time (bit-identical to the per-sample form).
+    static void decorrelateBlock(Decor &d, float *buf, uint32_t n) N60_RT_NONBLOCKING;
 
-    NothrowArray<float> arena_;
     uint32_t n_ = 0, hop_ = 0, bins_ = 0, kMax_ = 0, channels_ = 0;
     double fs_ = 0;
-    float smoothA_ = 0, strengthA_ = 0, target_ = 0, current_ = 0;
+    float smoothA_ = 0, strengthA_ = 0, target_ = 0, current_ = 0, effective_ = 0;
     uint32_t warmFrames_ = 0, warmNeeded_ = 0, hopCount_ = 0, inPos_ = 0, fifoW_ = 0, fifoR_ = 0;
     int32_t laneFl_ = -1, laneFr_ = -1, laneC_ = -1;
     uint32_t leftCount_ = 0, rightCount_ = 0;

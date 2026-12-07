@@ -665,6 +665,9 @@ add_test(NAME n60core_roommodel COMMAND n60core_roommodel_test)
 add_executable(n60core_upmix_test tests/test_upmix.cpp)
 target_link_libraries(n60core_upmix_test PRIVATE n60core)
 add_test(NAME n60core_upmix COMMAND n60core_upmix_test)
+add_executable(n60core_upmix_stage_test tests/test_upmix_stage.cpp)
+target_link_libraries(n60core_upmix_stage_test PRIVATE n60core)
+add_test(NAME n60core_upmix_stage COMMAND n60core_upmix_stage_test)
 
 # E35 S1: crosstalk cancellation design (n60/xtc.h).
 add_executable(n60core_xtc_test tests/test_xtc.cpp)

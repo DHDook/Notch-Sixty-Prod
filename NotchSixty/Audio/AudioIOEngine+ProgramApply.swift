@@ -566,6 +566,10 @@ extension AudioIOEngine {
             program.subLaneCount = subwooferCount ?? 0
         }
         if installedLanes != nil || !padDelays.isEmpty { program.laneDelayFrames = padDelays }
+        // E14 S2: the upmix rule (flag, setting, class A wide layout, not binaural, not measuring or calibrating).
+        program.upmix = UnifiedGraphUpmix.plan(
+            flagEnabled: FeatureFlags().isEnabled(.upmixer), playback: playback, shape: shape,
+            virtualSpeakers: virtualSpeakers, measuring: measurementTakeActive || inputs.generator != nil)
         self.programs.setRoomCorrectionInactiveReason(inactive)
         return program.isNeutral && program.foldedBass == nil ? nil : program
     }

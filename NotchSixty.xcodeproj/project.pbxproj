@@ -120,6 +120,7 @@
 		E29A3000000000000000A002 /* interpolate.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E29A3000000000000000A001 /* interpolate.cpp */; };
 		E29A3000000000000000A004 /* locate.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E29A3000000000000000A003 /* locate.cpp */; };
 		E14A1000000000000000A002 /* upmix.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E14A1000000000000000A001 /* upmix.cpp */; };
+		E14A1000000000000000A004 /* stage.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E14A1000000000000000A003 /* stage.cpp */; };
 		E35A1000000000000000A002 /* design.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E35A1000000000000000A001 /* design.cpp */; };
 		E35A2000000000000000A002 /* stage.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E35A2000000000000000A001 /* stage.cpp */; };
 		E35A3000000000000000A002 /* surround.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E35A3000000000000000A001 /* surround.cpp */; };
@@ -296,6 +297,7 @@
 		E29A3000000000000000A001 /* interpolate.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = roommodel/interpolate.cpp; sourceTree = "<group>"; };
 		E29A3000000000000000A003 /* locate.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = roommodel/locate.cpp; sourceTree = "<group>"; };
 		E14A1000000000000000A001 /* upmix.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = upmix/upmix.cpp; sourceTree = "<group>"; };
+		E14A1000000000000000A003 /* stage.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = upmix/stage.cpp; sourceTree = "<group>"; };
 		E35A1000000000000000A001 /* design.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = xtc/design.cpp; sourceTree = "<group>"; };
 		E35A2000000000000000A001 /* stage.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = xtc/stage.cpp; sourceTree = "<group>"; };
 		E35A3000000000000000A001 /* surround.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = xtc/surround.cpp; sourceTree = "<group>"; };
@@ -404,6 +406,7 @@
 				E29A3000000000000000A001 /* interpolate.cpp */,
 				E29A3000000000000000A003 /* locate.cpp */,
 				E14A1000000000000000A001 /* upmix.cpp */,
+				E14A1000000000000000A003 /* stage.cpp */,
 				E35A1000000000000000A001 /* design.cpp */,
 				E35A2000000000000000A001 /* stage.cpp */,
 				E35A3000000000000000A001 /* surround.cpp */,
@@ -658,6 +661,7 @@
 				E29A3000000000000000A002 /* interpolate.cpp in Sources */,
 				E29A3000000000000000A004 /* locate.cpp in Sources */,
 				E14A1000000000000000A002 /* upmix.cpp in Sources */,
+				E14A1000000000000000A004 /* stage.cpp in Sources */,
 				E35A1000000000000000A002 /* design.cpp in Sources */,
 				E35A2000000000000000A002 /* stage.cpp in Sources */,
 				E35A3000000000000000A002 /* surround.cpp in Sources */,

@@ -124,6 +124,8 @@ struct UnifiedGraphProgramDSP: Equatable, Sendable {
     var foldedBass: UnifiedGraphFoldedBass?
     /// E33 S20 (G39): per-group EQ curves, one entry per group lane (`StereoEQConfiguration.groupCurves`). Empty on stereo.
     var groupEQ: [UnifiedGraphGroupEQ] = []
+    /// E14 S2 (`e14.upmixer`): the UPMIX stage on every program lane, decided by `UnifiedGraphUpmix.plan`. nil: none.
+    var upmix: UnifiedGraphUpmix?
 
     init(
         stereo: UnifiedGraphConfiguration,
@@ -153,7 +155,7 @@ struct UnifiedGraphProgramDSP: Equatable, Sendable {
             guard lane.delayMilliseconds == 0, lane.delayFrames == 0 else { return false }
             return lane.fractionalDelayFrames == nil
         }
-        guard rest.isEmpty, groupEQ.isEmpty, roomLanes == nil, laneDelayFrames.isEmpty, plain(left), plain(right), inputGain == 1 else { return false }
+        guard rest.isEmpty, groupEQ.isEmpty, upmix == nil, roomLanes == nil, laneDelayFrames.isEmpty, plain(left), plain(right), inputGain == 1 else { return false }
         return protection == nil
     }
 
@@ -244,6 +246,11 @@ struct UnifiedGraphProgramDSP: Equatable, Sendable {
             added.append(UnifiedGraphStageSpec(
                 kind: kind.rawValue, stageId: id, laneA: lane, laneB: laneB, laneMask: mask,
                 capacityFrames: capacity, params: params))
+        }
+        if let upmix {
+            // E14 S2: one UPMIX stage over the program lanes, merged at position 2.5 below.
+            guard !virtualSpeakers, upmix.roleCodes.count == count else { throw UnifiedGraphFallbackReason.specRejected }
+            add(N60_STAGE_UPMIX, UnifiedGraphUpmix.stageId, mask: upmix.laneMask, params: upmix.params)
         }
         func addFIR(_ kind: n60_stage_kind, _ program: UnifiedGraphFIRProgram, base: UInt32,
                     sharedMask: UInt64, leftLanes: [Int], rightLanes: [Int]) throws {
@@ -565,7 +572,7 @@ struct UnifiedGraphProgramDSP: Equatable, Sendable {
     }
 
     private static let positions: [UInt32: Double] = [
-        N60_STAGE_SANITISE.rawValue: 1, N60_STAGE_METER_IN.rawValue: 2, N60_STAGE_GAIN.rawValue: 3,
+        N60_STAGE_SANITISE.rawValue: 1, N60_STAGE_METER_IN.rawValue: 2, N60_STAGE_UPMIX.rawValue: 2.5, N60_STAGE_GAIN.rawValue: 3,
         N60_STAGE_DENOISER.rawValue: 4, N60_STAGE_MS_ENCODE.rawValue: 5, N60_STAGE_PEQ.rawValue: 6,
         N60_STAGE_DYN_EQ.rawValue: 7, N60_STAGE_MS_DECODE.rawValue: 8, N60_STAGE_FIR.rawValue: 9,
         N60_STAGE_ANALYSER_TAP_EQ.rawValue: 9.5, N60_STAGE_ANALYSER_TAP_DYN.rawValue: 11.5,
