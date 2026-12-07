@@ -11,9 +11,27 @@ protocol Speaker3DEngine: AnyObject {
     var speaker3DSettings: Speaker3DSettings { get }
     var speaker3DStatus: Speaker3DStatus { get }
     func applySpeaker3D(_ settings: Speaker3DSettings) throws
+    /// Reads and designs a saved measurement off the main actor so the graph build that follows hits the cache (G13).
+    func prepareMeasuredDesign(_ reference: Speaker3DMeasurementReference) async
+    /// Deletes a saved measurement's file and its cached design (G11).
+    func discardMeasurement(_ reference: Speaker3DMeasurementReference) throws
 }
 
-extension AudioIOEngine: Speaker3DEngine {}
+extension Speaker3DEngine {
+    func prepareMeasuredDesign(_ reference: Speaker3DMeasurementReference) async {}
+    func discardMeasurement(_ reference: Speaker3DMeasurementReference) throws {}
+}
+
+extension AudioIOEngine: Speaker3DEngine {
+    func prepareMeasuredDesign(_ reference: Speaker3DMeasurementReference) async {
+        await speaker3DRuntime.prepareMeasured(reference)
+    }
+
+    func discardMeasurement(_ reference: Speaker3DMeasurementReference) throws {
+        speaker3DRuntime.forgetMeasured(reference.id)
+        try speaker3DRuntime.measurementStore.delete(reference)
+    }
+}
 
 @MainActor
 final class Speaker3DController: ObservableObject {
@@ -65,12 +83,35 @@ final class Speaker3DController: ObservableObject {
     }
 
     /// A finished in-ear measurement becomes the design source (and turns the canceller on: the user measured for it).
-    func useMeasurement(_ reference: Speaker3DMeasurementReference) {
+    /// The design is made off the main actor first (G13), so the publish that follows does not stall on the file. The
+    /// measurement it replaces is deleted when no System profile refers to it any more (G11).
+    func useMeasurement(_ reference: Speaker3DMeasurementReference) async {
+        let replaced = (arrangement?.speaker3D ?? settings).measurement
+        await engine.prepareMeasuredDesign(reference)
         edit {
             $0.measurement = reference
             $0.source = .measured
             $0.enabled = true
         }
+        if let replaced, replaced.id != reference.id { discardIfUnreferenced(replaced) }
+    }
+
+    /// G11: removes the saved in-ear measurement from this profile's settings (the design goes back to the speaker
+    /// angle) and deletes its file unless another System profile still uses it.
+    func deleteMeasurement() {
+        guard let reference = (arrangement?.speaker3D ?? settings).measurement else { return }
+        edit {
+            $0.measurement = nil
+            $0.source = .model
+        }
+        guard settings.measurement == nil else { return }
+        discardIfUnreferenced(reference)
+    }
+
+    private func discardIfUnreferenced(_ reference: Speaker3DMeasurementReference) {
+        let used = profiles.systemProfiles.contains { $0.state.systemArrangement?.speaker3D?.measurement?.id == reference.id }
+        guard !used else { return }
+        do { try engine.discardMeasurement(reference) } catch { lastError = error.localizedDescription }
     }
 
     /// What the card says about the stored measurement, or nil.
