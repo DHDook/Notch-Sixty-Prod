@@ -55,6 +55,16 @@ enum RoomCorrectionCore {
     // MARK: - Multi-seat design and latency modes (E10 S2)
 
     /// One channel at one seat: an E11 impulse response and its direct arrival.
+    /// E38 S6: the Room Correction page's own design settings; each nil keeps the core default.
+    struct PageDesignOptions: Equatable, Sendable {
+        var correctionLowHz: Double?
+        var correctionHighHz: Double?
+        var smoothingOctaves: Double?
+        var maximumBoostDB: Double?
+        var maximumCutDB: Double?
+        var target: [RoomCorrectionTargetPoint]?
+    }
+
     struct SeatImpulseResponse: Equatable, Sendable {
         var samples: [Float]
         var arrivalFrames: Double
@@ -85,11 +95,13 @@ enum RoomCorrectionCore {
         phaseLimitHz: Double = 500,
         maximumBoostDB: Double = 6,
         measuredOverrideDB: [Double]? = nil,
-        kind: RoomCorrectionCorrectionKind = .levelAndTiming
+        kind: RoomCorrectionCorrectionKind = .levelAndTiming,
+        pageOptions: PageDesignOptions? = nil
     ) throws -> RoomCorrectionGridDesign {
         try designGridMeasuring(
             seats: seats, sampleRate: sampleRate, mainSeat: mainSeat, mode: mode, phaseLimitHz: phaseLimitHz,
-            maximumBoostDB: maximumBoostDB, measuredOverrideDB: measuredOverrideDB, kind: kind).design
+            maximumBoostDB: maximumBoostDB, measuredOverrideDB: measuredOverrideDB, kind: kind,
+            pageOptions: pageOptions).design
     }
 
     /// `designGrid` that also returns the measured magnitude the design used (`measured_db`, after the core's
@@ -106,7 +118,8 @@ enum RoomCorrectionCore {
         maximumBoostDB: Double = 6,
         measuredOverrideDB: [Double]? = nil,
         smoothingOctaves: Double? = nil,
-        kind: RoomCorrectionCorrectionKind = .levelAndTiming
+        kind: RoomCorrectionCorrectionKind = .levelAndTiming,
+        pageOptions: PageDesignOptions? = nil
     ) throws -> (design: RoomCorrectionGridDesign, measuredDB: [Double]) {
         let designMode = try kind.coreMode(for: mode)
         let count = Int(n60_correct_grid_size())
@@ -131,12 +144,25 @@ enum RoomCorrectionCore {
         params.phase_limit_hz = phaseLimitHz
         params.max_boost_db = maximumBoostDB
         if let smoothingOctaves { params.smoothing_octaves = smoothingOctaves }
+        // E38 S6: the Room Correction page's own limits, smoothing and target (nil keeps the core defaults).
+        let targetFrequencies = pageOptions?.target?.map(\.frequencyHz) ?? []
+        let targetGains = pageOptions?.target?.map(\.gainDB) ?? []
+        if let options = pageOptions {
+            if let low = options.correctionLowHz { params.correction_low_hz = low }
+            if let high = options.correctionHighHz { params.correction_high_hz = high }
+            if let cut = options.maximumCutDB { params.max_cut_db = cut }
+            if let boost = options.maximumBoostDB { params.max_boost_db = boost }
+            if let smoothing = options.smoothingOctaves, smoothingOctaves == nil { params.smoothing_octaves = smoothing }
+            params.target_points = UInt32(targetFrequencies.count)
+        }
         var measured = [Double](repeating: 0, count: count)
         var design = RoomCorrectionGridDesign(
             correctionDB: [Double](repeating: 0, count: count), correctionPhaseRadians: [Double](repeating: 0, count: count),
             coherence: [Double](repeating: 0, count: count), seatContribution: [])
         var contribution = [Double](repeating: 0, count: seats.count)
-        let status: Int32 = irs.withUnsafeMutableBufferPointer { irPointer in
+        let status: Int32 = targetFrequencies.withUnsafeBufferPointer { targetF in targetGains.withUnsafeBufferPointer { targetG in
+          if !targetF.isEmpty { params.target_frequencies_hz = targetF.baseAddress; params.target_gain_db = targetG.baseAddress }
+          return irs.withUnsafeMutableBufferPointer { irPointer in
             var problem = n60_correct_problem(
                 struct_size: UInt32(MemoryLayout<n60_correct_problem>.size), sample_rate: sampleRate,
                 channel_count: 1, seat_count: UInt32(seats.count), main_seat: UInt32(max(mainSeat, 0)),
@@ -165,7 +191,8 @@ enum RoomCorrectionCore {
             return contribution.withUnsafeMutableBufferPointer {
                 n60_correct_seat_coherence_contribution(&problem, 0, &params, $0.baseAddress, UInt32($0.count))
             }
-        }
+          }
+        } }
         guard status == 0 else { throw CoreError.status(status) }
         design.seatContribution = contribution
         return (design, measured)
