@@ -279,10 +279,10 @@ final class ClockSyncEndToEndTests: XCTestCase {
                 }
                 var inputMap = N60ProgramInputMap()
                 _ = descriptions.withUnsafeBufferPointer {
-                    N60ProgramInputMapCompile($0.baseAddress!, UInt32($0.count), request.renderGraph.programLayout, &inputMap)
+                    N60ProgramInputMapCompile($0.baseAddress!, UInt32($0.count), request.renderGraph.value.programLayout, &inputMap)
                 }
                 return try CoreAudioNChannelTransportSession(
-                    testingSelectedOutput: request.output, routePlan: request.routePlan, renderGraph: request.renderGraph,
+                    testingSelectedOutput: request.output, routePlan: request.routePlan, renderGraph: request.renderGraph.value,
                     inputMap: inputMap, sampleRate: request.output.nominalSampleRate,
                     unifiedGraphConfiguration: request.configuration, satelliteDriver: driver)
             }

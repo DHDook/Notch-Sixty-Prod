@@ -67,6 +67,40 @@ final class GraphPublishStackDepthTests: XCTestCase {
         XCTAssertEqual(host.latencyFrames, twin.latencyFrames)
     }
 
+    /// E23 G117: the render thread's depth. `n60::runDsp` inlines the compressor, expander and dynamic EQ, so its frame is
+    /// about 71 KB at -O2 as well as in Debug; the IO thread has the same 512 KB. A render block through the
+    /// heaviest dynamics (compressor and expander, then the dynamic EQ) must use under a quarter of that stack (4x
+    /// headroom), at the highest rate (the longest blocks and sections).
+    func testRenderBlockUsesUnderAQuarterOfA512KBStackAt384kHz() throws {
+        try assertRenderFits(rate: 384_000)
+    }
+
+    func testRenderBlockUsesUnderAQuarterOfA512KBStackAt44100Hz() throws {
+        try assertRenderFits(rate: 44_100)
+    }
+
+    private func assertRenderFits(rate: Double) throws {
+        var dynamicEQ = Self.presetB()
+        dynamicEQ.eq.phaseMode = .minimumPhase
+        for preset in [Self.presetA(phase: .minimumPhase), dynamicEQ] {
+            let built = try spec(preset, program: nil, rate: rate)
+            let host = try UnifiedGraphHost(spec: built)
+            defer { host.release() }
+            _ = try host.processOffline(input: Self.noise(), frames: Self.block)  // allocations and warm-up off the measured thread
+            var failure: String?
+            let measured = SmallStackThread.run(stackBytes: Self.workerStack) {
+                do {
+                    for _ in 0..<4 { try self.render(host) }
+                } catch {
+                    failure = "render: \(error)"
+                }
+            }
+            XCTAssertNil(failure, "at \(rate)")
+            print("GraphPublishStackDepthTests: render peak stack at \(rate) Hz: \(measured.peakBytes) bytes")
+            XCTAssertLessThan(measured.peakBytes, Self.workerStack / 4, "render block stack at \(rate) Hz")
+        }
+    }
+
     // MARK: The sequence
 
     private func assertSequenceFits(rate: Double) throws {

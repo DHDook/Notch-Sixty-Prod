@@ -190,7 +190,7 @@ extension AudioIOEngine {
             selectedOutputUID: output.uid,
             bassManagementEnabled: routing.subwooferSourceCount > 0
         )
-        let renderGraph = try LiveNChannelRenderGraphCompiler.makeGraph(
+        let renderGraph = try LiveNChannelRenderGraphCompiler.makeGraphStorage(
             routePlan: routePlan,
             sampleRate: output.nominalSampleRate,
             gainConfiguration: gainConfiguration,
@@ -256,7 +256,7 @@ extension AudioIOEngine {
         let foldsCrossover = foldsStereoCrossover(
             routePlan: routePlan, bass: renderBassManagementConfiguration(), requiresRackFree: true)
         if !foldsCrossover { try requireNoCrossoverAudition(bassManagementConfiguration) }
-        let graph = try LiveNChannelRenderGraphCompiler.makeGraph(
+        let graph = try LiveNChannelRenderGraphCompiler.makeGraphStorage(
             routePlan: routePlan,
             sampleRate: output.nominalSampleRate,
             gainConfiguration: gainConfiguration,
@@ -644,11 +644,6 @@ extension AudioIOEngine {
             playbackConfiguration: playbackControlConfiguration,
             masterGainLinear: currentMasterSoftwareGain
         )
-    }
-
-    /// Tests: `stereoTransportStartGraphStorage` as a value (about 137 KB; main thread only).
-    func stereoTransportStartGraph(sampleRate: Double) throws -> N60DSPGraphSnapshot {
-        try stereoTransportStartGraphStorage(sampleRate: sampleRate).value
     }
 
     func tearDownTransport(fadeOut: Bool, cause: TransportTeardownCause = .other) {

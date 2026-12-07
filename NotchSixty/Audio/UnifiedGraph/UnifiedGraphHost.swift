@@ -417,6 +417,13 @@ final class UnifiedGraphHost: @unchecked Sendable {
         set { lock.lock(); deferredSwapGate = newValue; lock.unlock() }
     }
     private var deferredSwapGate: DispatchSemaphore?
+    /// Tests (E23 G112): when set, a deferred build ends in this failure after the gate instead of swapping in, so a
+    /// session test can fail a build without an out-of-memory or a full publish queue.
+    var deferredBuildFailureForTesting: Error? {
+        get { lock.lock(); defer { lock.unlock() }; return deferredBuildFailure }
+        set { lock.lock(); deferredBuildFailure = newValue; lock.unlock() }
+    }
+    private var deferredBuildFailure: Error?
 
     /// The production publish (stereo, N-channel and binaural transports, the measurement session). Validates `newSpec`
     /// against the core synchronously and throws on refusal, before the caller commits anything. A parameter post, an
@@ -457,6 +464,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
                 }
                 let prepared = try UnifiedGraphPreparedPublish(plan)
                 holdAtTestingGate()
+                if let injected = deferredBuildFailureForTesting { throw injected }
                 outcome = .success(try Self.swapRetryingQueueFullBlocking(prepared, into: self))
             } catch UnifiedGraphError.invalidConfiguration("graph released") {
                 outcome = .success(.superseded)  // the session tore the graph down while it built

@@ -470,26 +470,6 @@ struct StereoEQConfiguration: Equatable, Codable, Sendable {
         }
     }
 
-    /// The stereo graph snapshot as a value, for tests and checks on the main thread. A value this size (about 137 KB)
-    /// must not sit on a worker thread's stack: the app publishes `makeGraphSnapshotStorage` (E23 G114).
-    func makeGraphSnapshot(
-        sampleRate: Double,
-        gainConfiguration: DSPGainConfiguration,
-        bassManagementConfiguration: BassManagementConfiguration,
-        dynamicsConfiguration: DynamicsConfiguration = DynamicsConfiguration(),
-        playbackConfiguration: PlaybackControlConfiguration,
-        masterGainLinear: Float = 1.0,
-        dynamicsExtrasEnabled: Bool = FeatureFlags.isEnabledProcessWide(.dynamicsExtras),
-        groupRoleCodes: [UInt32] = []
-    ) throws -> N60DSPGraphSnapshot {
-        try makeGraphSnapshotStorage(
-            sampleRate: sampleRate, gainConfiguration: gainConfiguration,
-            bassManagementConfiguration: bassManagementConfiguration, dynamicsConfiguration: dynamicsConfiguration,
-            playbackConfiguration: playbackConfiguration, masterGainLinear: masterGainLinear,
-            dynamicsExtrasEnabled: dynamicsExtrasEnabled, groupRoleCodes: groupRoleCodes
-        ).value
-    }
-
     /// Builds the stereo graph snapshot in heap storage (E23 G114: never as a value on the caller's stack).
     func makeGraphSnapshotStorage(
         sampleRate: Double,
