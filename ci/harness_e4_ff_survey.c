@@ -8,7 +8,6 @@
  * Expected per band: H = g exp(-j 2 pi f d / fs) and, since x and n are white
  * through the same decimator, coherence g2 = g^2 sx^2 / (g^2 sx^2 + sn^2).
  */
-#include <complex.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -16,6 +15,7 @@
 #include <stdlib.h>
 
 #include "n60/fxlms.h"
+#include "n60_test_complex.h"
 
 static const double kRates[] = {
     44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000
@@ -104,8 +104,8 @@ static void sim_free(Sim *s) {
     free(s->line);
 }
 
-static double complex expected_transfer(const Sim *s, double fs, double hz) {
-    return s->gain * cexp(-I * 2.0 * acos(-1.0) * hz * s->delay / fs);
+static n60cx expected_transfer(const Sim *s, double fs, double hz) {
+    return cx_scale(cx_expi(-2.0 * acos(-1.0) * hz * s->delay / fs), s->gain);
 }
 
 /* Noiseless: the transfer is exact and the coherence is 1. */
@@ -116,10 +116,10 @@ static void test_transfer(double fs) {
     const N60FeedForwardSurveyConfig c = survey_config(fs);
     double worstDB = 0, worstDeg = 0, lowest = 1;
     for (uint32_t k = 0; k < BANDS; ++k) {
-        const double complex h = r.transfer[k].re + I * r.transfer[k].im;
-        const double complex want = expected_transfer(&s, fs, c.bandHz[k]);
-        worstDB = fmax(worstDB, fabs(20.0 * log10(cabs(h) / cabs(want))));
-        worstDeg = fmax(worstDeg, fabs(carg(h / want)) * 180.0 / acos(-1.0));
+        const n60cx h = cx(r.transfer[k].re, r.transfer[k].im);
+        const n60cx want = expected_transfer(&s, fs, c.bandHz[k]);
+        worstDB = fmax(worstDB, fabs(20.0 * log10(cx_abs(h) / cx_abs(want))));
+        worstDeg = fmax(worstDeg, fabs(cx_arg(cx_div(h, want))) * 180.0 / acos(-1.0));
         lowest = fmin(lowest, r.coherence[k]);
     }
     CHECK(worstDB < 0.06 && worstDeg < 0.5 && lowest > 0.999 && r.gaps == 0,
@@ -156,9 +156,9 @@ static void test_coherence(double fs) {
         double worstCoherence = 0, worstMagnitude = 0, mean = 0;
         for (uint32_t k = 0; k < BANDS; ++k) {
             worstCoherence = fmax(worstCoherence, fabs(r.coherence[k] - want) / coherenceTolerance);
-            const double complex h = r.transfer[k].re + I * r.transfer[k].im;
-            const double complex expected = expected_transfer(&s, fs, c.bandHz[k]);
-            worstMagnitude = fmax(worstMagnitude, cabs(h - expected) / cabs(expected) / magnitudeTolerance);
+            const n60cx h = cx(r.transfer[k].re, r.transfer[k].im);
+            const n60cx expected = expected_transfer(&s, fs, c.bandHz[k]);
+            worstMagnitude = fmax(worstMagnitude, cx_abs(cx_sub(h, expected)) / cx_abs(expected) / magnitudeTolerance);
             mean += r.coherence[k] / BANDS;
         }
         CHECK(worstCoherence < 1.0 && worstMagnitude < 1.0
@@ -184,10 +184,10 @@ static void test_gap_and_reset(double fs) {
     sim_run(&s, fs, 5.0);
     N60FeedForwardSurveyResult r = N60FeedForwardSurveyRead(s.survey);
     const N60FeedForwardSurveyConfig c = survey_config(fs);
-    const double complex h = r.transfer[4].re + I * r.transfer[4].im;
-    CHECK(r.gaps == 1 && cabs(h - expected_transfer(&s, fs, c.bandHz[4])) < 0.01,
+    const n60cx h = cx(r.transfer[4].re, r.transfer[4].im);
+    CHECK(r.gaps == 1 && cx_abs(cx_sub(h, expected_transfer(&s, fs, c.bandHz[4]))) < 0.01,
           "%.0f Hz: gaps %llu, transfer %.4f%+.4fi", fs, (unsigned long long)r.gaps,
-          creal(h), cimag(h));
+          h.re, h.im);
     N60FeedForwardSurveyReset(s.survey);
     r = N60FeedForwardSurveyRead(s.survey);
     CHECK(r.segments == 0 && r.gaps == 0 && r.transfer[4].re == 0 && r.coherence[4] == 0,

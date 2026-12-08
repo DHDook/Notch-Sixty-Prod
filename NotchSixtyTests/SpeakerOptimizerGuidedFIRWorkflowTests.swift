@@ -2,7 +2,7 @@ import XCTest
 @testable import NotchSixty
 
 @MainActor
-final class SpeakerOptimizerGuidedFIRWorkflowTests:
+class SpeakerOptimizerGuidedFIRWorkflowTests:
     XCTestCase {
     func testAudioOnlyReviewDisclosesLatencyHeadroomAndCanApply() throws {
         let fixture = makeFixture()

@@ -1,4 +1,3 @@
-import Accelerate
 import Foundation
 
 // E33 S8 (design note 18): off-callback analysis meters. Every type here is plain Swift that runs on the
@@ -577,15 +576,15 @@ final class ThirdOctaveRTA {
     private var lowCount = 0
     private var highCount = 0
 
-    private let lowSetup: FFTSetup
-    private let highSetup: FFTSetup
+    /// libn60core power-spectrum plans (E21 S14 part 2, G78); allocated here, never per frame.
+    private let lowPlan: CoreSpectrumPlan
+    private let highPlan: CoreSpectrumPlan
     private let lowWindow: [Float]
     private let highWindow: [Float]
     private let lowWindowPower: Double
     private let highWindowPower: Double
     private var work: [Float]
-    private var real: [Float]
-    private var imag: [Float]
+    private var scratch: [Double]
     private var lowPower: [Double]
     private var highPower: [Double]
     private var lowBands: [Double]
@@ -622,21 +621,16 @@ final class ThirdOctaveRTA {
         highWindow = hann(size)
         lowWindowPower = lowWindow.reduce(0.0) { $0 + Double($1) * Double($1) }
         highWindowPower = highWindow.reduce(0.0) { $0 + Double($1) * Double($1) }
-        lowSetup = vDSP_create_fftsetup(vDSP_Length(log2(Double(Self.lowSize))), FFTRadix(kFFTRadix2))!
-        highSetup = vDSP_create_fftsetup(vDSP_Length(log2(Double(size))), FFTRadix(kFFTRadix2))!
+        lowPlan = CoreSpectrumPlan(size: Self.lowSize)!
+        highPlan = CoreSpectrumPlan(size: size)!
         work = [Float](repeating: 0, count: Self.lowSize)
-        real = [Float](repeating: 0, count: Self.lowSize / 2)
-        imag = [Float](repeating: 0, count: Self.lowSize / 2)
+        scratch = [Double](repeating: 0, count: max(Self.lowSize, size) / 2 + 1)
         lowPower = [Double](repeating: 0, count: Self.lowSize / 2 + 1)
         highPower = [Double](repeating: 0, count: size / 2 + 1)
         lowBands = [Double](repeating: 0, count: lowMap.weights.count)
         highBands = [Double](repeating: 0, count: highMap.weights.count)
     }
 
-    deinit {
-        vDSP_destroy_fftsetup(lowSetup)
-        vDSP_destroy_fftsetup(highSetup)
-    }
 
     func reset() {
         for c in 0..<2 {
@@ -686,9 +680,9 @@ final class ThirdOctaveRTA {
     func bandLevelsDB() -> [Float]? {
         guard lowCount == Self.lowSize, highCount == highSize else { return nil }
         accumulate(rings: lowRings, write: lowWrite, size: Self.lowSize, window: lowWindow,
-                   windowPower: lowWindowPower, setup: lowSetup, into: &lowPower)
+                   windowPower: lowWindowPower, plan: lowPlan, into: &lowPower)
         accumulate(rings: highRings, write: highWrite, size: highSize, window: highWindow,
-                   windowPower: highWindowPower, setup: highSetup, into: &highPower)
+                   windowPower: highWindowPower, plan: highPlan, into: &highPower)
         lowPower.withUnsafeBufferPointer { lowMap.integrate($0, into: &lowBands) }
         highPower.withUnsafeBufferPointer { highMap.integrate($0, into: &highBands) }
         return Self.levelsDB(low: lowBands, high: highBands)
@@ -702,7 +696,7 @@ final class ThirdOctaveRTA {
 
     private func accumulate(
         rings: [[Float]], write: Int, size: Int, window: [Float], windowPower: Double,
-        setup: FFTSetup, into power: inout [Double]
+        plan: CoreSpectrumPlan, into power: inout [Double]
     ) {
         for k in power.indices { power[k] = 0 }
         let scale = 2.0 / (Double(size) * windowPower) / 2.0   // one-sided, then the mean of two channels
@@ -710,21 +704,10 @@ final class ThirdOctaveRTA {
         for c in 0..<2 {
             for i in 0..<size { work[i] = rings[c][(write + i) % size] * window[i] }
             work.withUnsafeBufferPointer { src in
-                real.withUnsafeMutableBufferPointer { re in
-                    imag.withUnsafeMutableBufferPointer { im in
-                        var split = DSPSplitComplex(realp: re.baseAddress!, imagp: im.baseAddress!)
-                        src.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: half) {
-                            vDSP_ctoz($0, 2, &split, 1, vDSP_Length(half))
-                        }
-                        vDSP_fft_zrip(setup, &split, 1, vDSP_Length(log2(Double(size))), FFTDirection(kFFTDirection_Forward))
-                    }
-                }
+                scratch.withUnsafeMutableBufferPointer { plan.power(of: src.baseAddress!, into: $0.baseAddress!) }
             }
-            // vDSP's packed real transform is scaled by 2: |X|^2 = (re^2 + im^2) / 4.
-            for k in 1..<half {
-                let re = Double(real[k]), im = Double(imag[k])
-                power[k] += (re * re + im * im) / 4 * scale
-            }
+            // The core transform is unnormalised: scratch[k] = |X[k]|^2.
+            for k in 1..<half { power[k] += scratch[k] * scale }
         }
     }
 }
