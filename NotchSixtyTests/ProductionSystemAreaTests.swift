@@ -31,7 +31,7 @@ final class ProductionSystemAreaTests: XCTestCase {
     }
 
     func testEverySectionIsReachable() {
-        let sidebar = Set(ProductionSection.sidebarGroups(signalPath: true, speaker3D: true).flatMap(\.sections))
+        let sidebar = Set(ProductionSection.sidebarGroups(signalPath: true, speaker3D: true, upmixer: true).flatMap(\.sections))
         for section in ProductionSection.allCases where section != .dashboard {
             if ProductionSection.developerTools.contains(section) { continue }
             let reachable = sidebar.contains(section.systemAreaDestination.section)

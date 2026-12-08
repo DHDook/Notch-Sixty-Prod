@@ -65,6 +65,13 @@ struct Speaker3DCard: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("speaker3d-status")
+            if FeatureFlags().isEnabled(.blindListening) {
+                Button("Compare blind…") { controller.requestBlindComparison() }
+                    .controlSize(.small)
+                    .disabled(!controller.canCompareBlind)
+                    .help("Listen to your own music with 3D sound on and off, without knowing which is which. Level is matched; playback must be running.")
+                    .accessibilityIdentifier("speaker3d-compare-blind")
+            }
             if let error = controller.lastError {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)

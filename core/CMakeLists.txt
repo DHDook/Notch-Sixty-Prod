@@ -282,6 +282,11 @@ target_include_directories(n60core_correct_bass_test PRIVATE src)
 target_link_libraries(n60core_correct_bass_test PRIVATE n60core)
 add_test(NAME n60core_correct_bass COMMAND n60core_correct_bass_test)
 
+# E38 S11: suggested crossover frequency and the optimiser's family and order (n60/correct.h section 10, ABI v11).
+add_executable(n60core_correct_suggest_test tests/test_correct_suggest.cpp)
+target_link_libraries(n60core_correct_suggest_test PRIVATE n60core)
+add_test(NAME n60core_correct_suggest COMMAND n60core_correct_suggest_test)
+
 # E8 S1: crossover filter library (n60/xover.h): Butterworth, Bessel, Linkwitz-Riley, Linkwitz transform.
 add_executable(n60core_xover_test tests/test_xover.cpp)
 target_link_libraries(n60core_xover_test PRIVATE n60core)
@@ -670,6 +675,9 @@ add_test(NAME n60core_roommodel COMMAND n60core_roommodel_test)
 add_executable(n60core_upmix_test tests/test_upmix.cpp)
 target_link_libraries(n60core_upmix_test PRIVATE n60core)
 add_test(NAME n60core_upmix COMMAND n60core_upmix_test)
+add_executable(n60core_upmix_stage_test tests/test_upmix_stage.cpp)
+target_link_libraries(n60core_upmix_stage_test PRIVATE n60core)
+add_test(NAME n60core_upmix_stage COMMAND n60core_upmix_stage_test)
 
 # E35 S1: crosstalk cancellation design (n60/xtc.h).
 add_executable(n60core_xtc_test tests/test_xtc.cpp)

@@ -292,6 +292,7 @@ uint32_t rankOf(uint32_t kind) {
     if (kind == N60_STAGE_EXTERNAL) return 125;
     if (kind == N60_STAGE_LANE_DELAY) return 126;       // ABI v28: after EXTERNAL, before BASS_MGMT (130); runs as DELAY
     if (kind == N60_STAGE_GENERATOR) return 35;
+    if (kind == N60_STAGE_UPMIX) return 25;             // ABI v60 (E14 S2): after METER_IN (20), before GAIN (30)
     if (kind == N60_STAGE_CLEANUP) return 37;           // ABI v22: after the generator, before the denoiser (rank 40)
     if (kind == N60_STAGE_IMAGE) return 96;             // ABI v23: after the EQ tap, before the de-esser and the compressor
     if (kind == N60_STAGE_LOUDNESS) return 97;          // ABI v24: after IMAGE, before the de-esser
@@ -883,7 +884,7 @@ void applyStageLatency(const SnapHeader *snap, const StageRec &r, uint32_t *perL
         return;
     }
     if (frames == 0) return;
-    if (systemLatencyAllLanes(snap, r)) {  // ABI v59: BASS_MGMT phase modes delay every output lane
+    if (systemLatencyAllLanes(snap, r)) {  // ABI v61: BASS_MGMT phase modes delay every output lane
         for (uint32_t l = 0; l < snap->outputChannels; ++l) perLane[l] += frames;
         return;
     }
@@ -1350,6 +1351,7 @@ UpstreamKind upstreamKindOf(uint32_t kind) {
         // every kind below at the eight standard rates. Any new stateful kind must be added here deliberately.
         case N60_STAGE_CROSSFEED:
         case N60_STAGE_CROSSTALK:
+        case N60_STAGE_UPMIX:  // E14 S2: STFT, decorrelator and pass-through state; warms for a frame plus the warm-up
         case N60_STAGE_HEADPHONE:
         case N60_STAGE_PAUSE_GATE:
         case N60_STAGE_FRAC_DELAY:

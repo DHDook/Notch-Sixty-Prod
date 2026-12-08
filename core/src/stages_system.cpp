@@ -10,10 +10,10 @@
 //  - latency: every stage adds 0 frames except CROSSTALK (256 + its modelling delay, xtc/stage.hpp) and PROTECTION, whose latency is the half-band
 //    oversampling delay (32 frames at 2x, 48 at 4x) plus ceil(look-ahead high samples / factor). It applies whenever the
 //    factor is above 1, also with the limiter and the clipper off (E6 S12f); only factor 1 with both off is a bypass.
-//    BASS_MGMT in a phase mode (graph ABI v59, E38 S8) adds 256 + L frames on every output lane: its FIRs run on the
+//    BASS_MGMT in a phase mode (graph ABI v61, E38 S8) adds 256 + L frames on every output lane: its FIRs run on the
 //    uniform-partition engine (conv/nufir.hpp, 256 frames for any length) and the LFE input and every lane it does not
 //    filter pass through an in-stage ring of 256 + L frames (a copy, no arithmetic), so all lanes leave aligned.
-//    Mode 0 (or no trailer) adds 0 and is the ABI v58 stage bit for bit. In modes 1 and 2 the bass sum passes the FIR in
+//    Mode 0 (or no trailer) adds 0 and is the ABI v60 stage bit for bit. In modes 1 and 2 the bass sum passes the FIR in
 //    float (the mains are float lanes already), so the sub path is float precision there; mode 0 stays double. The FIR
 //    work is per callback and serial on the audio thread (no tail host or parallel path yet; the host keeps L within its
 //    latency budget, gap G25).
@@ -44,6 +44,7 @@
 #include "conv/nufir.hpp"
 #include "simd/simd.hpp"
 #include "xtc/stage.hpp"
+#include "upmix/stage.hpp"
 
 namespace n60 {
 namespace {
@@ -53,7 +54,7 @@ constexpr uint32_t kMaxLanes = N60_GRAPH_MAX_CHANNELS;
 constexpr uint32_t kBassFixed = 9;     // BASS_MGMT: globals plus subwoofer 0 (its lane, gain, polarity, section count)
 constexpr uint32_t kBassMaxSubs = 8;
 constexpr uint32_t kBassMaxEq = 8;
-constexpr uint32_t kBassPhaseHead = 4;  // ABI v59 phase-mode trailer: mode, L, Nh, Nb (then Nh + Nb taps)
+constexpr uint32_t kBassPhaseHead = 4;  // ABI v61 phase-mode trailer: mode, L, Nh, Nb (then Nh + Nb taps)
 constexpr uint32_t kBassPhaseBlock = 256;  // the long FIR engine's latency (conv::kBlock)
 
 size_t up(size_t v) { return (v + 15) & ~size_t(15); }
@@ -133,6 +134,7 @@ Lanes ruleOf(uint32_t kind) {
         case N60_STAGE_ANALYSER_TAP_EQ:
         case N60_STAGE_ANALYSER_TAP_DYN:
         case N60_STAGE_DITHER:  // ABI v52
+        case N60_STAGE_UPMIX:   // ABI v60 (E14 S2)
         case N60_STAGE_ANC_CAPTURE: return Lanes::MaskOnly;
         case N60_STAGE_CROSSFEED:
         case N60_STAGE_CROSSTALK:
@@ -179,7 +181,7 @@ struct BassSubIdx {
 struct BassLayout {
     uint32_t subs, end, ext;  // ext: index of the extension word, 0 when absent
     uint32_t spec;            // ABI v17: index of the 4-value filter-spec trailer, 0 when absent
-    uint32_t phase;           // ABI v59 (E38 S8): index of the phase-mode trailer (mode, L, Nh, Nb, taps), 0 when absent
+    uint32_t phase;           // ABI v61 (E38 S8): index of the phase-mode trailer (mode, L, Nh, Nb, taps), 0 when absent
     bool weighted;
     BassSubIdx s[kBassMaxSubs];
 };
@@ -210,7 +212,7 @@ bool parseBass(const float *p, uint32_t have, BassLayout &L) {
         if (have >= pos + 4) {  // ABI v17: filter-spec trailer (needs the extension word)
             L.spec = pos;
             pos += 4;
-            if (have > pos) {  // ABI v59: phase-mode trailer (needs the filter-spec trailer)
+            if (have > pos) {  // ABI v61: phase-mode trailer (needs the filter-spec trailer)
                 if (have < pos + kBassPhaseHead) return false;
                 const float mode = p[pos], lat = p[pos + 1], nh = p[pos + 2], nb = p[pos + 3];
                 if (!isInt(mode) || !isInt(lat) || !isInt(nh) || !isInt(nb) || mode < 0.0f || mode > 2.0f || lat < 0.0f ||
@@ -246,6 +248,7 @@ uint32_t expectedParamCount(uint32_t kind, const float *p, uint32_t have) {
                        : 0u;
         case N60_STAGE_CROSSFEED: return 1;
         case N60_STAGE_CROSSTALK: return xtc::paramCount(p, have);  // ABI v58 (E35 S2): 4 + 4 T
+        case N60_STAGE_UPMIX: return have >= 4 ? have : 0u;  // ABI v60: 2 + mask lanes, checked with the mask below
         case N60_STAGE_HEADPHONE:
             return have >= kHpFixed && isInt(p[9]) && isInt(p[10]) && p[9] >= 0.0f && p[9] <= 16.0f && p[10] >= 0.0f &&
                            p[10] <= 16.0f
@@ -416,7 +419,7 @@ struct BassShared {
     Bq lfe1, lfe2;
     double hpN[kBassSplitSec][5], lpN[kBassSplitSec][5], lfeN[5];  // incoming coefficients during a crossfade
     n60_xover_prototype hpProto, lpProto;  // ABI v17 filter spec (general == 1)
-    uint32_t nHp, nLp, general, phaseMode;  // phaseMode: ABI v59 N60_BASS_PHASE_* (0 when there is no trailer)
+    uint32_t nHp, nLp, general, phaseMode;  // phaseMode: ABI v61 N60_BASS_PHASE_* (0 when there is no trailer)
     Bq lfe1n, lfe2n;
     uint32_t xfX, xfLfe;             // frames left in the crossover and LFE low-pass crossfades
     Ramp redirect, lfeG;
@@ -426,7 +429,7 @@ struct BassShared {
     int32_t lfeLane;
     BassSub sub[kBassMaxSubs];
 };
-// ABI v59 (E38 S8): phase-mode state, after BassShared in the stage-shared block when the mode is LINEAR or COMPENSATED.
+// ABI v61 (E38 S8): phase-mode state, after BassShared in the stage-shared block when the mode is LINEAR or COMPENSATED.
 // The shared block is then [BassShared][BassPhase][conv shared H][conv shared B][conv lane B][rings], each 16-aligned;
 // the per-lane block is [BassLane][conv lane H]. Every ring is `delay` floats and they share one position and fill count.
 struct BassPhase {
@@ -437,7 +440,7 @@ struct BassPhase {
     uint64_t offH, offB, offBLane, offRings, laneOff;  // byte offsets in the shared block; laneOff in the per-lane block
     uint8_t ringLane[kMaxLanes];       // lane of each ring
 };
-// ABI v59 (E38 S8): the phase-mode trailer of a validated parameter list, and the lanes the stage delays (the LFE input
+// ABI v61 (E38 S8): the phase-mode trailer of a validated parameter list, and the lanes the stage delays (the LFE input
 // first, when there is an LFE lane, then every lane below outCh outside the mask that is neither a sub nor the LFE).
 struct BassPhaseSpec {
     uint32_t mode, latency, nH, nB;
@@ -672,6 +675,7 @@ bool isSystemKind(uint32_t kind) N60_RT_NONBLOCKING {
         case N60_STAGE_AMBIENT:
         case N60_STAGE_CROSSFEED:
         case N60_STAGE_CROSSTALK:
+        case N60_STAGE_UPMIX:
         case N60_STAGE_HEADPHONE:
         case N60_STAGE_PAUSE_GATE:
         case N60_STAGE_ANC_GUARD:
@@ -724,6 +728,7 @@ bool paramOk(uint32_t kind, uint32_t i, float v, const float *p, double rate, ui
         }
         case N60_STAGE_CROSSFEED: return inR(v, 0.0, 0.5);
         case N60_STAGE_CROSSTALK: return xtc::paramOk(i, v, p);
+        case N60_STAGE_UPMIX: return upmixstage::paramOk(i, v);
         case N60_STAGE_HEADPHONE:
             switch (i) {
                 case 0: return inR(v, -30.0, 0.0);
@@ -835,6 +840,9 @@ n60_status validateSystemStage(const n60_stage_desc &s, double rate, uint32_t ou
         if (!paramOk(s.kind, i, p[i], p, rate, outCh, s.paramCount)) return N60_STATUS_BAD_ARGUMENT;
     }
     switch (s.kind) {
+        case N60_STAGE_UPMIX:  // ABI v60 (E14 S2): one role per mask lane, a valid engine layout at this rate
+            if (s.paramCount != upmixstage::paramCount(s.laneMask) || !upmixstage::stageOk(p, s.laneMask, rate)) return N60_STATUS_BAD_ARGUMENT;
+            break;
         case N60_STAGE_STEREO_CROSSOVER:
             if (s.paramCount == 12) {  // ABI v19 filter-spec trailer: HP family, order, LP family, order
                 for (uint32_t k = 8; k < 12; k += 2) {
@@ -878,7 +886,7 @@ n60_status validateSystemStage(const n60_stage_desc &s, double rate, uint32_t ou
                     }
                 }
             }
-            if (L.phase != 0) {  // ABI v59: phase-mode taps are finite (counts and ranges: parseBass)
+            if (L.phase != 0) {  // ABI v61: phase-mode taps are finite (counts and ranges: parseBass)
                 const BassPhaseSpec ps = bassPhaseSpec(p, L);
                 for (uint32_t k = 0; k < ps.nH + ps.nB; ++k) {
                     if (!std::isfinite(ps.tapsH[k])) return N60_STATUS_BAD_ARGUMENT;
@@ -927,6 +935,7 @@ void systemSizes(const n60_stage_desc &s, double rate, uint32_t outCh, size_t &p
         case N60_STAGE_AMBIENT: perLane = up(sizeof(AmbLane)); shared = up(sizeof(AmbShared)); break;
         case N60_STAGE_CROSSFEED: shared = up(sizeof(CfShared)); break;
         case N60_STAGE_CROSSTALK: shared = up(xtc::sharedBytes(s.params)); break;
+        case N60_STAGE_UPMIX: shared = up(upmixstage::sharedBytes(s.params, s.laneMask, rate)); break;
         case N60_STAGE_HEADPHONE: shared = up(sizeof(HpShared)); break;
         case N60_STAGE_PAUSE_GATE: shared = up(sizeof(GateShared)); break;
         case N60_STAGE_BASS_MGMT: {
@@ -1069,6 +1078,7 @@ void systemInit(SnapHeader *h, const StageRec &r) {
             break;
         }
         case N60_STAGE_CROSSTALK: xtc::init(h, r); break;
+        case N60_STAGE_UPMIX: upmixstage::init(h, r); break;
         case N60_STAGE_HEADPHONE: {
             HpShared *s = reinterpret_cast<HpShared *>(sh);
             rampInit(s->hr, static_cast<float>(db2lin(p[0])));
@@ -1157,7 +1167,7 @@ void systemInit(SnapHeader *h, const StageRec &r) {
             s->seenLfeG = p[5];
             s->lfeLane = static_cast<int32_t>(p[3]);
             const BassPhaseSpec ps = bassPhaseSpec(p, L);
-            if (ps.mode != 0) {  // ABI v59 (E38 S8): FIR engines and delay rings (arena zeroed: rings silent, fill 0)
+            if (ps.mode != 0) {  // ABI v61 (E38 S8): FIR engines and delay rings (arena zeroed: rings silent, fill 0)
                 BassPhase *ph = reinterpret_cast<BassPhase *>(sh + up(sizeof(BassShared)));
                 s->phaseMode = ps.mode;
                 ph->latency = ps.latency;
@@ -1304,7 +1314,7 @@ n60_status validateSystemParam(const SnapHeader *h, const StageRec &r, uint32_t 
         case N60_STAGE_BASS_MGMT: {
             // Live: crossover, redirect, LFE low-pass and gain, and per sub the gain, polarity and each section's
             // Hz / dB / Q (a section's type is fixed). Sub lanes and counts need a new snapshot (a rebuild).
-            if (idx == 0) {  // ABI v59: in a phase mode the FIRs are designed for the crossover, so it is topology
+            if (idx == 0) {  // ABI v61: in a phase mode the FIRs are designed for the crossover, so it is topology
                 const BassShared &bs = *reinterpret_cast<const BassShared *>(bytes(h) + r.sharedOff);
                 if (bs.phaseMode != 0) {
                     return paramOk(r.kind, idx, value, paramsOf(h, r), h->sampleRate, h->outputChannels, r.paramCount)
@@ -1345,6 +1355,7 @@ n60_status validateSystemParam(const SnapHeader *h, const StageRec &r, uint32_t 
         case N60_STAGE_AMBIENT: live = idx != 10; break;  // ABI v32: bands and trailer sections are live; the count is topology
         case N60_STAGE_CROSSFEED: live = true; break;
         case N60_STAGE_CROSSTALK: live = idx == 2; break;  // strength; taps, delay and headroom need a new snapshot
+        case N60_STAGE_UPMIX: live = idx == 0; break;  // strength; seed and roles need a new snapshot
         case N60_STAGE_HEADPHONE: {
             if (idx >= kHpFixed) {  // section type / Hz / dB / Q (E13 S3); counts and polarity stay topology
                 const float *hp = paramsOf(h, r);
@@ -1389,10 +1400,11 @@ uint32_t systemHistoryFrames(const SnapHeader *h, const StageRec &r) N60_RT_NONB
 }
 
 uint32_t systemLatency(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING {
-    if (const BassPhase *ph = bassPhaseOf(h, r)) return ph->delay;  // ABI v59: 256 + L on every output lane
+    if (const BassPhase *ph = bassPhaseOf(h, r)) return ph->delay;  // ABI v61: 256 + L on every output lane
     if (r.kind == N60_STAGE_FRAC_DELAY) return static_cast<uint32_t>(paramsOf(h, r)[0]);
     if (r.kind == N60_STAGE_EXTERNAL) return r.capacity;
     if (r.kind == N60_STAGE_CROSSTALK) return xtc::latency(paramsOf(h, r));
+    if (r.kind == N60_STAGE_UPMIX) return upmixstage::latency(h->sampleRate);
     if (r.kind != N60_STAGE_PROTECTION) return 0;
     return protCfg(paramsOf(h, r), h->sampleRate, r.paramCount).latency;
 }
@@ -1665,7 +1677,7 @@ void runGate(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) {
     s.gain = std::isfinite(gain) ? gain : 1.0;
 }
 
-// ABI v59 (E38 S8): x := ring delayed by len frames, in place (a copy, no arithmetic). Frames whose ring slot has not been
+// ABI v61 (E38 S8): x := ring delayed by len frames, in place (a copy, no arithmetic). Frames whose ring slot has not been
 // written since the last reset (fill < len) read as silence, so a reset costs O(1).
 void bassRingDelay(float *ring, uint32_t len, uint32_t pos, uint32_t fill, float *x, uint32_t n) N60_RT_NONBLOCKING {
     for (uint32_t i = 0; i < n;) {
@@ -1678,7 +1690,7 @@ void bassRingDelay(float *ring, uint32_t len, uint32_t pos, uint32_t fill, float
     if (fill < len) std::fill(x, x + std::min(n, len - fill), 0.0f);
 }
 
-// ABI v59: the start of a phase-mode block. Brings the FIR lanes onto the history epoch (in budgeted steps; the stage's
+// ABI v61: the start of a phase-mode block. Brings the FIR lanes onto the history epoch (in budgeted steps; the stage's
 // lanes are silent until every one is ready) and delays the LFE input and the unfiltered lanes by 256 + L. False: silent.
 bool bassPhaseBegin(SnapHeader *h, const StageRec &r, BassShared &s, BassPhase &ph, float *const *lanes, uint32_t frames) N60_RT_NONBLOCKING {
     uint8_t *sh = sharedState(h, r);
@@ -1719,7 +1731,7 @@ void runBass(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) {
         ptr[l] = lanes[laneOf(r, l)];
         st[l] = reinterpret_cast<BassLane *>(laneState(h, r, l));
     }
-    // ABI v59 (E38 S8): phase modes. Mode 0 never enters these branches, so its arithmetic is the v58 stage's bit for bit.
+    // ABI v61 (E38 S8): phase modes. Mode 0 never enters these branches, so its arithmetic is the v58 stage's bit for bit.
     BassPhase *ph = s.phaseMode != 0 ? reinterpret_cast<BassPhase *>(sharedState(h, r) + up(sizeof(BassShared))) : nullptr;
     if (ph != nullptr && !bassPhaseBegin(h, r, s, *ph, lanes, frames)) return;
     const bool linear = s.phaseMode == N60_BASS_PHASE_LINEAR;
@@ -1790,7 +1802,7 @@ void runBass(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) {
                   "stack scratch");
     simd::f64x2 xs[kBassChunk], hpv[kBassChunk], lpv[kBassChunk], hnv[kBassChunk], lnv[kBassChunk];
     double accv[kBassChunk], tv[kBassChunk];
-    float bt[kBassChunk];  // ABI v59: the bass sum through its FIR
+    float bt[kBassChunk];  // ABI v61: the bass sum through its FIR
     for (uint32_t done = 0; done < frames;) {
         uint32_t n = std::min(kBassChunk, frames - done);
         const bool xf = s.xfX != 0;
@@ -1805,7 +1817,7 @@ void runBass(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) {
             BassLane *lb = two ? st[l + 1] : nullptr;
             float *bufA = ptr[l] + done;
             float *bufB = two ? ptr[l + 1] + done : bufA;
-            if (linear) {  // ABI v59 linear phase: no IIR split; the FIRs below make both branches
+            if (linear) {  // ABI v61 linear phase: no IIR split; the FIRs below make both branches
                 for (uint32_t i = 0; i < n; ++i) accv[i] += static_cast<double>(bufA[i]);
                 if (two) {
                     for (uint32_t i = 0; i < n; ++i) accv[i] += static_cast<double>(bufB[i]);
@@ -1847,7 +1859,7 @@ void runBass(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) {
                 std::memcpy(st[l]->lp, st[l]->nlp, sizeof st[l]->lp);
             }
         }
-        if (ph != nullptr) {  // ABI v59: the bass sum through its FIR (low-pass or C) before the redirect and the LFE
+        if (ph != nullptr) {  // ABI v61: the bass sum through its FIR (low-pass or C) before the redirect and the LFE
             uint8_t *sh = sharedState(h, r);
             for (uint32_t i = 0; i < n; ++i) bt[i] = static_cast<float>(accv[i]);
             conv::process(sh + ph->offB, sh + ph->offBLane, bt, n, nullptr);
@@ -1895,7 +1907,7 @@ void runBass(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) {
         }
         done += n;
     }
-    if (ph != nullptr) {  // ABI v59: each main lane through its FIR (linear-phase high-pass, or C after the IIR high-pass)
+    if (ph != nullptr) {  // ABI v61: each main lane through its FIR (linear-phase high-pass, or C after the IIR high-pass)
         uint8_t *sh = sharedState(h, r);
         for (uint32_t l = 0; l < r.laneCount; ++l) conv::process(sh + ph->offH, laneState(h, r, l) + ph->laneOff, ptr[l], frames, nullptr);
     }
@@ -2943,6 +2955,7 @@ void runSystem(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames)
         case N60_STAGE_AMBIENT: runAmbient(h, r, lanes, frames); break;
         case N60_STAGE_CROSSFEED: runCrossfeed(h, r, lanes, frames); break;
         case N60_STAGE_CROSSTALK: xtc::run(h, r, lanes[r.laneA], lanes[r.laneB], frames); break;
+        case N60_STAGE_UPMIX: upmixstage::run(h, r, lanes, frames); break;
         case N60_STAGE_HEADPHONE: runHeadphone(h, r, lanes, frames); break;
         case N60_STAGE_PAUSE_GATE: runGate(h, r, lanes, frames); break;
         case N60_STAGE_BASS_MGMT: runBass(h, r, lanes, frames); break;

@@ -36,6 +36,7 @@
 #include "simd/simd.hpp"
 #include "stages_system.hpp"
 #include "xtc/stage.hpp"
+#include "upmix/stage.hpp"
 
 namespace n60 {
 namespace {
@@ -2067,6 +2068,10 @@ uint32_t dspFirCarry(SnapHeader *from, SnapHeader *to, bool lazy, bool *pending,
             warm = std::max(warm, systemHistoryFrames(to, b));
             continue;
         }
+        if (b.kind == N60_STAGE_UPMIX) {  // E14 S2: never carried; warms for a frame and the strength warm-up
+            warm = std::max(warm, upmixstage::historyFrames(to->sampleRate));
+            continue;
+        }
         if (b.kind != N60_STAGE_FIR) continue;
         bool carried = false, staleSource = false;
         StageRec *src = stages(from);
@@ -2235,6 +2240,7 @@ uint32_t dspFirHistoryFrames(const SnapHeader *h) N60_RT_NONBLOCKING {
         if (s[i].kind == N60_STAGE_FIR) frames = std::max(frames, s[i].paramCount + kPart);
         if (s[i].kind == N60_STAGE_CROSSTALK) frames = std::max(frames, xtc::historyFrames(paramsOf(h, s[i])));
         if (s[i].kind == N60_STAGE_BASS_MGMT) frames = std::max(frames, systemHistoryFrames(h, s[i]));
+        if (s[i].kind == N60_STAGE_UPMIX) frames = std::max(frames, upmixstage::historyFrames(h->sampleRate));
         if (s[i].kind == N60_STAGE_ROOM_FIR_TWO_BAND) {
             frames = std::max(frames, rfWarmFrames(*reinterpret_cast<const RfShared *>(bytes(h) + s[i].sharedOff)));
         }

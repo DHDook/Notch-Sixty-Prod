@@ -1326,7 +1326,9 @@ int main() {
         cfg.strength = 0.5f;
         cfg.seed = 1;
         n60::upmix::Engine engine;
-        CHECK(engine.init(cfg), "upmix init at %.0f", rate);
+        std::vector<float> arena(n60::upmix::Engine::arenaFloats(cfg) + 4);
+        float *aligned = arena.data() + ((16 - reinterpret_cast<uintptr_t>(arena.data()) % 16) % 16) / sizeof(float);
+        CHECK(engine.init(cfg, aligned, arena.size() - 4), "upmix init at %.0f", rate);
         const uint32_t blk = 777;
         std::vector<float> l(blk), r(blk);
         std::vector<std::vector<float>> lanes(cfg.channelCount, std::vector<float>(blk));
@@ -1484,7 +1486,7 @@ int main() {
         CHECK(allocs == 0 && frees == 0, "movavg rate %.0f: allocated %ld / freed %ld", rate, allocs.load(), frees.load());
         n60_measure_movavg_destroy(avg);
     }
-    // E38 S8: BASS_MGMT phase modes (graph ABI 59). Linear and compensated trailers (FIR lanes, the LFE and unfiltered-lane
+    // E38 S8: BASS_MGMT phase modes (graph ABI 61). Linear and compensated trailers (FIR lanes, the LFE and unfiltered-lane
     // rings) render, publish between modes and reset without allocating at every rate.
     for (double rate : {44100.0, 48000.0, 88200.0, 96000.0, 176400.0, 192000.0, 352800.0, 384000.0}) {
         constexpr uint32_t N = 512, C = 5;
@@ -1548,6 +1550,63 @@ int main() {
             armed = false;
             CHECK(s1 == N60_STATUS_OK, "process phase-mode bass");
             CHECK(allocs == 0 && frees == 0, "phase-mode bass rate %.0f round %d: allocated %ld / freed %ld", rate, round,
+                  allocs.load(), frees.load());
+            n60_graph_collect(g);
+        }
+        n60_graph_retire(g);
+    }
+    // E14 S2: UPMIX (ABI v60) on a 5.1 layout at the eight standard rates: the engine's frames (FFTs, mask, decorrelators), the
+    // pass-through detector and crossfade (a burst on the centre lane), a live strength post, the history reset and a
+    // republish, with callbacks that cross hop edges at odd sizes.
+    for (double rate : rates) {
+        constexpr uint32_t CH = 6, N = 1024;
+        const float up[8] = {0.5f, 7, N60_ROLE_FRONT_LEFT, N60_ROLE_FRONT_RIGHT, N60_ROLE_FRONT_CENTER, N60_ROLE_LFE,
+                             N60_ROLE_SIDE_LEFT, N60_ROLE_SIDE_RIGHT};
+        const float gain[1] = {0.9f};
+        n60_stage_desc st[2] = {stage(N60_STAGE_UPMIX, 1, 0, up, 8), stage(N60_STAGE_GAIN, 2, N60_LANE_ALL, gain, 1)};
+        st[0].laneMask = 0x3F;
+        n60_graph_desc d{};
+        d.structSize = sizeof d;
+        d.abiVersion = N60_GRAPH_ABI_VERSION;
+        d.sampleRate = rate;
+        d.maxBlockFrames = N;
+        d.inputChannels = d.outputChannels = CH;
+        d.stages = st;
+        d.stageCount = 2;
+        n60_graph *g = nullptr;
+        CHECK(n60_graph_build(&d, &g) == N60_STATUS_OK, "build UPMIX graph at %.0f", rate);
+        if (g == nullptr) continue;
+        { n60_rebuild_options instant{sizeof instant, 0.0f, 0.0f, 0}; n60_graph_set_rebuild_options(g, &instant); }
+        static float ub[CH][N], uo[CH][N];
+        const float *in[CH];
+        float *out[CH];
+        for (uint32_t c = 0; c < CH; c++) { in[c] = ub[c]; out[c] = uo[c]; }
+        uint32_t seed = 5;
+        const uint32_t frames = static_cast<uint32_t>(rate * 0.25);
+        for (int round = 0; round < 6; round++) {
+            if (round == 3) CHECK(n60_graph_publish(g, &d) == N60_STATUS_OK, "republish UPMIX");
+            n60_param_record rec = {1, 0, 0.2f * static_cast<float>(round % 5), 0};
+            CHECK(n60_graph_post_params(g, &rec, 1) == N60_STATUS_OK, "post UPMIX strength");
+            allocs = 0;
+            frees = 0;
+            armed = true;
+            n60_status rs = N60_STATUS_OK;
+            if (round == 4) n60_graph_invalidate_history(g);
+            for (uint32_t done = 0, k = 0; done < frames; k++) {
+                const uint32_t n = std::min<uint32_t>(frames - done, 1 + (k * 397u) % N);
+                for (uint32_t c = 0; c < CH; c++) {
+                    for (uint32_t i = 0; i < n; i++) {
+                        seed = seed * 1664525u + 1013904223u;
+                        const float v = 0.3f * (static_cast<float>((seed >> 8) & 0xFFFF) / 65536.0f - 0.5f);
+                        ub[c][i] = c < 2 ? v : ((round == 1 || round == 5) && c == 2 ? v : 0.0f);
+                    }
+                }
+                rs = static_cast<n60_status>(rs | n60_graph_process(g, in, out, n));
+                done += n;
+            }
+            armed = false;
+            CHECK(rs == N60_STATUS_OK, "process UPMIX");
+            CHECK(allocs == 0 && frees == 0, "UPMIX rate %.0f round %d: realtime call allocated %ld / freed %ld", rate, round,
                   allocs.load(), frees.load());
             n60_graph_collect(g);
         }

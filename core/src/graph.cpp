@@ -50,6 +50,7 @@
 #include "stages_mimo.hpp"
 #include "stages_dsp.hpp"
 #include "stages_system.hpp"
+#include "upmix/stage.hpp"
 #include "platform/fpenv.hpp"
 #include "platform/rt.hpp"
 #include "platform/rt_clock.hpp"
@@ -1022,6 +1023,23 @@ n60_status n60_graph_read_shed(n60_graph *g, uint32_t stageId, uint32_t *outStat
 }
 
 uint32_t n60_graph_stage_sheddable(uint32_t kind) { return n60::shedKindSheddable(kind) ? 1u : 0u; }
+
+n60_status n60_graph_read_upmix(n60_graph *g, uint32_t stageId, n60_upmix_readback *out) {
+    if (g == nullptr || out == nullptr) return N60_STATUS_BAD_ARGUMENT;
+    if (out->structSize != sizeof(n60_upmix_readback)) return N60_STATUS_ABI_MISMATCH;
+    syncLatest(g);
+    // The live snapshot holds the state the listener hears (control thread: it is retired only by collect on this thread).
+    const n60::SnapHeader *snap = g->liveSnap.load(std::memory_order_acquire);
+    const n60::StageRec *r = snap != nullptr ? n60::findStage(snap, stageId) : nullptr;
+    if (r == nullptr || r->kind != N60_STAGE_UPMIX) {
+        snap = g->latest;
+        r = snap != nullptr ? n60::findStage(snap, stageId) : nullptr;
+    }
+    if (r == nullptr || r->kind != N60_STAGE_UPMIX) return N60_STATUS_BAD_ARGUMENT;
+    n60::upmixstage::read(snap, *r, out->state, out->strength, out->passMix, out->latencyFrames, out->laneCount,
+                          out->passEngagements);
+    return N60_STATUS_OK;
+}
 
 #ifdef N60_GRAPH_PROFILE
 // E23 S7a test hook (graph_debug.hpp): compiled only with -DN60_GRAPH_PROFILE, like the profile hooks; absent from product builds.

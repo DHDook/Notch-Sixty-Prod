@@ -313,6 +313,33 @@ final class ClockHealthTests: XCTestCase {
 
     // MARK: G29: the full card, hosted
 
+    /// G32: a satellite that never locks (no trusted resampler ratio) still raises the alarm from Core Audio's reading.
+    func testNeverLockedSatelliteAlarmsFromTheClockReading() {
+        let devices = [device("devA"), device("devB")]
+        let unlocked = report(state: N60_CLOCK_STATE_LOCKING, ppm: 0)
+        XCTAssertNil(ClockHealth.driftAlarm(reports: [unlocked], devices: devices), "no reading, no alarm")
+        XCTAssertNil(ClockHealth.driftAlarm(reports: [unlocked], devices: devices, meterPPM: ["devB": 30]), "ordinary drift")
+        let alarm = ClockHealth.driftAlarm(reports: [unlocked], devices: devices, meterPPM: ["devB": -320])
+        XCTAssertTrue(alarm?.hasPrefix("Name of devB runs -320 ppm from the master") == true, alarm ?? "nil")
+        XCTAssertEqual(
+            ClockHealth.transportSummary(reports: [unlocked], devices: devices, meterPPM: ["devB": -320])?.detail, alarm)
+    }
+
+    /// G32: the watch smooths and settles like the drift meter and drops a satellite it cannot read.
+    func testSatelliteDriftWatchSettlesAndForgets() throws {
+        let source = FakeClock()
+        source.readings = ["devA": .rateScalar(1), "devB": .rateScalar(1 / (1 + 250e-6))]
+        let watch = SatelliteDriftWatch()
+        watch.source = source
+        let a = ClockDriftDevice(uid: "devA", deviceID: 1, name: "A"), b = ClockDriftDevice(uid: "devB", deviceID: 2, name: "B")
+        for _ in 1..<SatelliteDriftWatch.settleReadings { XCTAssertTrue(watch.poll(master: a, satellites: [b]).isEmpty) }
+        XCTAssertEqual(try XCTUnwrap(watch.poll(master: a, satellites: [b])["devB"]), 250, accuracy: 0.01)
+        source.readings["devB"] = .notRunning
+        XCTAssertTrue(watch.poll(master: a, satellites: [b]).isEmpty)
+        source.readings["devB"] = .rateScalar(1 / (1 + 250e-6))
+        XCTAssertTrue(watch.poll(master: a, satellites: [b]).isEmpty, "history restarted")
+    }
+
     private final class FakeClock: DeviceClockSource {
         var readings: [String: DeviceClockReading] = [:]
         func reading(for device: ClockDriftDevice) -> DeviceClockReading { readings[device.uid] ?? .unavailable }

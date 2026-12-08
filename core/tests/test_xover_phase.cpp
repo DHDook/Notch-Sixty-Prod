@@ -1,5 +1,5 @@
 /* E38 S8 (I4, design note I4 2 and 4): crossover phase modes in BASS_MGMT and the shared all-pass design
- * n60_xover_phase_comp_plan / _synthesize (xover ABI 7, graph ABI 59).
+ * n60_xover_phase_comp_plan / _synthesize (xover ABI 7, graph ABI 61).
  *
  * Graph: five lanes, L and R mains (mask 0x3), sub lane 2, LFE lane 3 (cleared after use) and lane 4 that the stage does
  * not touch. For each case the taps are built as the host will build them (linear: n60_xover_fir_synthesize high-pass

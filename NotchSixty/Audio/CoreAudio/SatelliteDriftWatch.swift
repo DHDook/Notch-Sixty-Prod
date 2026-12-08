@@ -1,0 +1,48 @@
+import Foundation
+
+// E37 S6 (G32): the engine's own reading of how far each satellite's device clock runs from the master's, for the
+// implausible-drift alarm. The clock doctor card gets this from the UI's `ClockDriftMeter`, which polls only while the
+// card is on screen; the Dashboard attention item and the Transport card need it without that card. A satellite that
+// never locks (its clock is far off) reports no resampler ratio, so the ratio alone cannot raise the alarm for it.
+// Control plane only: read from the main actor when the Dashboard or Transport page refreshes, never from an audio thread.
+
+/// Smoothed Core Audio clock readings per satellite against the master, same maths as `ClockDriftMeter`
+/// (`ppm = (master / device - 1) * 1e6`, exponential smoothing, a value only after a few readings).
+@MainActor
+final class SatelliteDriftWatch {
+    static let smoothing = 0.1
+    static let settleReadings = 3
+
+    /// The engine reads this one watch (there is one engine); a test swaps `source` and calls `reset()`.
+    static let shared = SatelliteDriftWatch()
+
+    /// Production reads Core Audio; a test injects a fake clock source.
+    var source: DeviceClockSource = CoreAudioDeviceClockSource()
+    private var averages: [String: (ppm: Double, count: Int)] = [:]
+
+    func reset() { averages = [:] }
+
+    /// One poll: the settled smoothed ppm of each satellite whose clock and the master's could be read. A satellite
+    /// that cannot be read (not running, gone, or no master reading) loses its history.
+    func poll(master: ClockDriftDevice, satellites: [ClockDriftDevice]) -> [String: Double] {
+        averages = averages.filter { entry in satellites.contains { $0.uid == entry.key } }
+        guard case .rateScalar(let masterScalar) = source.reading(for: master) else {
+            averages = [:]
+            return [:]
+        }
+        var settled: [String: Double] = [:]
+        for device in satellites {
+            guard case .rateScalar(let scalar) = source.reading(for: device) else {
+                averages[device.uid] = nil
+                continue
+            }
+            let ppm = (masterScalar / scalar - 1) * 1e6
+            let previous = averages[device.uid]
+            let smoothed = previous.map { $0.ppm + Self.smoothing * (ppm - $0.ppm) } ?? ppm
+            let count = (previous?.count ?? 0) + 1
+            averages[device.uid] = (smoothed, count)
+            if count >= Self.settleReadings { settled[device.uid] = smoothed }
+        }
+        return settled
+    }
+}

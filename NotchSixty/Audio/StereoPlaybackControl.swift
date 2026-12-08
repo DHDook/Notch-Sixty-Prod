@@ -982,6 +982,9 @@ struct PlaybackControlConfiguration: Equatable, Sendable {
     static let balanceRange = -1.0...1.0
     static let speakerCrossfeedRange = 0.0...0.5
     static let interChannelDelayRange = -20.0...20.0
+    /// E14 S2: upmix strength, 0 (the input, delayed) to 1 (full spread). Default 0.5.
+    static let upmixStrengthRange = 0.0...1.0
+    static let defaultUpmixStrength = 0.5
 
     var balance: Double
     var speakerCrossfeedEnabled: Bool
@@ -989,6 +992,10 @@ struct PlaybackControlConfiguration: Equatable, Sendable {
     var interChannelDelayMs: Double
     var globalBypassed: Bool
     var auditionMode: AuditionMode
+    /// E14 S2 (`e14.upmixer`): the system upmix. The builder adds the UPMIX stage only when every condition of
+    /// `UnifiedGraphUpmix.plan` holds; on is a topology rebuild, strength is live.
+    var upmixEnabled: Bool
+    var upmixStrength: Double
 
     init(
         balance: Double = 0,
@@ -997,7 +1004,9 @@ struct PlaybackControlConfiguration: Equatable, Sendable {
         interChannelDelayMs: Double = 0,
         globalBypassed: Bool = false,
         flatAuditionEnabled: Bool = false,
-        auditionMode: AuditionMode? = nil
+        auditionMode: AuditionMode? = nil,
+        upmixEnabled: Bool = false,
+        upmixStrength: Double = PlaybackControlConfiguration.defaultUpmixStrength
     ) {
         self.balance = balance
         self.speakerCrossfeedEnabled = speakerCrossfeedEnabled
@@ -1005,6 +1014,8 @@ struct PlaybackControlConfiguration: Equatable, Sendable {
         self.interChannelDelayMs = interChannelDelayMs
         self.globalBypassed = globalBypassed
         self.auditionMode = auditionMode ?? (flatAuditionEnabled ? .reference : .processed)
+        self.upmixEnabled = upmixEnabled
+        self.upmixStrength = upmixStrength
     }
 
     var flatAuditionEnabled: Bool {
@@ -1028,6 +1039,7 @@ enum PlaybackControlConfigurationError: Error, LocalizedError, Equatable {
     case invalidBalance(Double)
     case invalidSpeakerCrossfeed(Double)
     case invalidInterChannelDelay(Double)
+    case invalidUpmixStrength(Double)
 
     var errorDescription: String? {
         switch self {
@@ -1037,6 +1049,8 @@ enum PlaybackControlConfigurationError: Error, LocalizedError, Equatable {
             return "Speaker crossfeed \(value) is outside the supported 0...0.5 range."
         case .invalidInterChannelDelay(let value):
             return "Inter-channel delay \(value) ms is outside the supported -20...+20 ms range."
+        case .invalidUpmixStrength(let value):
+            return "Upmix strength \(value) is outside the supported 0...1 range."
         }
     }
 }

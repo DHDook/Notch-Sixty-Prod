@@ -9,11 +9,14 @@ struct SystemCapabilityNoteCard: View {
     var deviceChannelCount: Int = 0
     /// Adds the arrangement sentence and receiver advice (room advisor, profile summary).
     var includeArrangement = false
+    @Environment(\.openUpmixer) private var openUpmixer
 
     private var rows: [SystemCapabilityText.Row] {
         SystemCapabilityText.rows(
             features, profile: profiles.selectedSystemProfile,
-            deviceChannelCount: deviceChannelCount, subAwareQuietZone: FeatureFlags().isEnabled(.subAwareAnc))
+            deviceChannelCount: deviceChannelCount, subAwareQuietZone: FeatureFlags().isEnabled(.subAwareAnc),
+            // E14 S3: the live setting (the page writes it through the engine), or "not in this build" with the flag off.
+            upmixer: !FeatureFlags().isEnabled(.upmixer) ? .unreleased : (profiles.engine.playbackControlConfiguration.upmixEnabled ? .on : .off))
     }
 
     var body: some View {
@@ -37,6 +40,12 @@ struct SystemCapabilityNoteCard: View {
                             Text(row.availability.text).font(DesignType.caption.font).foregroundStyle(.secondary)
                             if case .unavailable(_, let fix?) = row.availability {
                                 Text(fix).font(DesignType.caption.font).foregroundStyle(.secondary)
+                            }
+                            // E14 S3: the Speakers-tab upmixer row links to the page.
+                            if row.feature == .upmixer, row.availability.isUsable, let openUpmixer {
+                                Button("Open Upmixer") { openUpmixer() }
+                                    .controlSize(.small)
+                                    .accessibilityIdentifier("upmixer-open")
                             }
                         }
                     }

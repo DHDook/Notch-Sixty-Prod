@@ -569,12 +569,28 @@ struct PlaybackSystemControlState: Codable, Equatable, Sendable {
     private(set) var symmetryBalanceEnabled: Bool?
     /// Retired (G104). Pass-through only; never read.
     private(set) var symmetryBalancePosition: Double?
+    /// E14 S2: the system upmix. Optional so profiles saved before S2 decode (nil reads as off, strength 0.5).
+    private var upmixEnabledStored: Bool?
+    private var upmixStrengthStored: Double?
+
+    var upmixEnabled: Bool { upmixEnabledStored ?? false }
+    var upmixStrength: Double { upmixStrengthStored ?? PlaybackControlConfiguration.defaultUpmixStrength }
+
+    private enum CodingKeys: String, CodingKey {
+        case balance, speakerCrossfeedEnabled, speakerCrossfeedAmount, crosstalkCancellationEnabled,
+             crosstalkCancellationAmount, crosstalkHeadShadowFrequencyHz, interChannelDelayMs, symmetryBalanceEnabled,
+             symmetryBalancePosition
+        case upmixEnabledStored = "upmixEnabled"
+        case upmixStrengthStored = "upmixStrength"
+    }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.balance == rhs.balance
             && lhs.speakerCrossfeedEnabled == rhs.speakerCrossfeedEnabled
             && lhs.speakerCrossfeedAmount == rhs.speakerCrossfeedAmount
             && lhs.interChannelDelayMs == rhs.interChannelDelayMs
+            && lhs.upmixEnabled == rhs.upmixEnabled
+            && lhs.upmixStrength == rhs.upmixStrength
     }
 
     init(_ playback: PlaybackControlConfiguration = PlaybackControlConfiguration()) {
@@ -582,6 +598,8 @@ struct PlaybackSystemControlState: Codable, Equatable, Sendable {
         speakerCrossfeedEnabled = playback.speakerCrossfeedEnabled
         speakerCrossfeedAmount = playback.speakerCrossfeedAmount
         interChannelDelayMs = playback.interChannelDelayMs
+        upmixEnabledStored = playback.upmixEnabled
+        upmixStrengthStored = playback.upmixStrength
     }
 
     func applying(to base: PlaybackControlConfiguration) -> PlaybackControlConfiguration {
@@ -590,6 +608,8 @@ struct PlaybackSystemControlState: Codable, Equatable, Sendable {
         result.speakerCrossfeedEnabled = speakerCrossfeedEnabled
         result.speakerCrossfeedAmount = speakerCrossfeedAmount
         result.interChannelDelayMs = interChannelDelayMs
+        result.upmixEnabled = upmixEnabled
+        result.upmixStrength = upmixStrength
         return result
     }
 }

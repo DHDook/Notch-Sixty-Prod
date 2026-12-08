@@ -521,7 +521,79 @@ static void testLeftOnlyNoiseStaysLeft() {
     }
 }
 
+// Noise low-passed by four one-pole sections at 6 kHz: inside the band the engine steers (to 20 kHz) at every rate.
+static Buf bandNoise(uint32_t seed, double rate, uint32_t n, double rms) {
+    Buf x = noise(seed, n, 1.0);
+    const double a = 1.0 - std::exp(-2.0 * kPi * 6000.0 / rate);
+    double z[4] = {};
+    for (uint32_t i = 0; i < n; ++i) {
+        double v = x[i];
+        for (double &s : z) v = s += a * (v - s);
+        x[i] = static_cast<float>(v);
+    }
+    const double p = power(x, 0, n);
+    for (float &v : x) v = static_cast<float>(v * rms / std::sqrt(p + 1e-30));
+    return x;
+}
+
+// E14 S2 (G6): the one-sided rule is a taper, not a switch. Left noise with independent right noise swept from -50 to -70 dB:
+// above -55 dB the pair is uncorrelated (ambience to the surrounds), below -65 dB it is one-sided (all primary, nothing in the
+// surrounds), and in between the surround power falls steadily. A switch would drop the whole ambience share in one 2.5 dB
+// step; the taper (ambience amplitude linear in dB over the 10 dB band) moves at most about 0.44 of it per step.
+static void testOneSidedTaper() {
+    for (double rate : kRates) {
+        const uint32_t n = static_cast<uint32_t>(rate * 1.5), from = static_cast<uint32_t>(rate * 1.0);
+        const Buf l = bandNoise(71, rate, n, 0.1);
+        const Buf r0 = bandNoise(72, rate, n, 0.1);
+        const double pl = power(l, from, n);
+        double sur[9];
+        for (int k = 0; k <= 8; ++k) {
+            const double rel = -50.0 - 2.5 * k;
+            const float g = static_cast<float>(std::pow(10.0, rel / 20.0));
+            Buf r(n);
+            for (uint32_t i = 0; i < n; ++i) r[i] = g * r0[i];
+            const n60_upmix_config cfg = makeConfig(N60_LAYOUT_5_1, rate, 1.0f);
+            const std::vector<Buf> out = run(cfg, l, r);
+            sur[k] = (power(out[laneOf(cfg, N60_ROLE_SIDE_LEFT)], from, n) + power(out[laneOf(cfg, N60_ROLE_SIDE_RIGHT)], from, n)) / pl;
+            if (k > 0) {
+                CHECKF(sur[k] <= sur[k - 1] * 1.05 + 1e-9, "taper at %.0f: surrounds rise from %.3f to %.3f at %.1f dB", rate,
+                       sur[k - 1], sur[k], rel);
+                CHECKF(sur[k - 1] - sur[k] < 0.6 * sur[0], "taper at %.0f: a step of %.3f of %.3f at %.1f dB", rate,
+                       sur[k - 1] - sur[k], sur[0], rel);
+            }
+        }
+        CHECKF(db(sur[0]) > -4.0, "taper at %.0f: uncorrelated at -50 dB goes to the surrounds (%.1f dB)", rate, db(sur[0]));
+        CHECKF(sur[4] < 0.7 * sur[0] && sur[4] > 0.05 * sur[0], "taper at %.0f: -60 dB is part way (%.3f of %.3f)", rate, sur[4],
+               sur[0]);
+        CHECKF(db(sur[8]) < -30.0, "taper at %.0f: one-sided at -70 dB stays on the front (%.1f dB)", rate, db(sur[8]));
+    }
+}
+
+// E14 S2 (G6): power is preserved for a partially correlated pair (r about 0.7, inside the mask's 0.5..0.9 transition).
+static void testPartiallyCorrelatedPower() {
+    for (double rate : kRates) {
+        const uint32_t n = static_cast<uint32_t>(rate * 3.0), from = static_cast<uint32_t>(rate * 2.0);
+        const Buf c = noise(81, n, 0.1), a = noise(82, n, 0.065), b = noise(83, n, 0.065);
+        Buf l(n), r(n);
+        for (uint32_t i = 0; i < n; ++i) {
+            l[i] = c[i] + a[i];
+            r[i] = c[i] + b[i];
+        }
+        const double pin = power(l, from, n) + power(r, from, n);
+        for (float s : {0.0f, 0.5f, 1.0f}) {
+            const n60_upmix_config cfg = makeConfig(N60_LAYOUT_7_1_4, rate, s);
+            const std::vector<Buf> out = run(cfg, l, r);
+            double pout = 0.0;
+            for (uint32_t k = 0; k < cfg.channelCount; ++k) pout += power(out[k], from, n);
+            CHECKF(std::fabs(db(pout) - db(pin)) < 0.5, "partial correlation s=%.1f at %.0f: %.2f dB vs %.2f", s, rate, db(pout),
+                   db(pin));
+        }
+    }
+}
+
 int main() {
+    testOneSidedTaper();
+    testPartiallyCorrelatedPower();
     testAbiAndRates();
     testBadArguments();
     testStrengthZeroIsDelayedInput();

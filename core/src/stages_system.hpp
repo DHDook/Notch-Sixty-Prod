@@ -17,7 +17,7 @@ bool isSystemKind(uint32_t kind) N60_RT_NONBLOCKING;
 n60_status validateSystemStage(const n60_stage_desc &s, double sampleRate, uint32_t outputChannels);
 
 // Control thread. Bytes of per-lane state and of stage-shared state (rate dependent). `outputChannels` sizes the BASS_MGMT
-// phase-mode delay rings (ABI v59); the per-lane size never depends on it.
+// phase-mode delay rings (ABI v61); the per-lane size never depends on it.
 void systemSizes(const n60_stage_desc &s, double sampleRate, uint32_t outputChannels, size_t &perLane, size_t &shared);
 
 // Control thread, while the snapshot is being built (arena zeroed, StageRec filled).
@@ -47,10 +47,10 @@ n60_status validateSystemParam(const SnapHeader *h, const StageRec &r, uint32_t 
 
 // Frames of latency one lane of this stage adds.
 uint32_t systemLatency(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING;
-// ABI v59 (E38 S8): true when the stage's latency applies to every output lane, not only its mask (BASS_MGMT in a phase
+// ABI v61 (E38 S8): true when the stage's latency applies to every output lane, not only its mask (BASS_MGMT in a phase
 // mode delays the lanes it does not filter so they stay aligned).
 bool systemLatencyAllLanes(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING;
-// ABI v59: frames of input history a BASS_MGMT phase-mode stage's output depends on (256 + the longer FIR), 0 otherwise.
+// ABI v61: frames of input history a BASS_MGMT phase-mode stage's output depends on (256 + the longer FIR), 0 otherwise.
 // The silent warm of a new snapshot and the idle tail use it.
 uint32_t systemHistoryFrames(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING;
 

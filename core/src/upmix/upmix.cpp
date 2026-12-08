@@ -2,8 +2,8 @@
 //
 // Per STFT bin up to 20 kHz the engine keeps recursive (0.25 s) estimates of P_LL = E|X_L|^2, P_RR = E|X_R|^2 and
 // Q = Re E[X_L X_R*]. The inter-channel correlation coefficient r = Q / sqrt(P_LL P_RR) gives a real primary mask
-// m = smoothstep(r; 0.5, 0.9), the same for both channels (a one-sided bin takes m = 1). The primary is P = m X and the
-// ambience the plain residual A = X - P, per channel. The pan index is level only, theta = atan2(sqrt(P_RR), sqrt(P_LL));
+// m = smoothstep(r; 0.5, 0.9), the same for both channels (a one-sided bin takes m = 1, tapered over -65..-55 dB, E14 G6).
+// The primary is P = m X and the ambience the plain residual A = X - P, per channel. The pan index is level only, theta = atan2(sqrt(P_RR), sqrt(P_LL));
 // the phase of the cross-spectrum is never read. The primary is re-panned over L, C, R with pairwise constant-power gains
 // through real per-bin gains (L' scales P_L, R' scales P_R, only C' is a sum); the ambience goes to the surrounds and
 // heights through per-speaker seeded decorrelators.
@@ -19,6 +19,7 @@
 #include <new>
 
 #include "../fft.hpp"
+#include "n60/nothrow_array.hpp"
 
 namespace n60::upmix {
 
@@ -30,7 +31,8 @@ constexpr double kRampSeconds = 0.05;     // strength ramp time constant
 constexpr double kWarmSeconds = 0.3;      // strength fades in over this much programme after a reset
 constexpr float kCorrLow = 0.5f;          // correlation coefficient at or below this: the bin is all ambience
 constexpr float kCorrHigh = 0.9f;         // correlation coefficient at or above this: the bin is all primary
-constexpr float kOneSided = 1e-6f;        // weaker channel power below -60 dB of the stronger: the bin is all primary
+constexpr float kOneSidedLo = 3.16227766e-7f;  // weaker channel power below -65 dB of the stronger: the bin is all primary
+constexpr float kOneSidedHi = 3.16227766e-6f;  // above -55 dB the correlation mask applies in full; between, a taper (G6)
 constexpr float kMaxGain = 2.0f;          // bound on each real re-panning gain
 constexpr float kSilenceFrame = 1e-10f;   // mean frame power (about -100 dBFS) below which warm-up does not advance
 
@@ -61,42 +63,57 @@ bool isRightAmbient(uint32_t r) {
 
 }  // namespace
 
-uint32_t Engine::frameLengthFor(double sampleRate) {
+uint32_t Engine::frameLengthFor(double sampleRate) N60_RT_NONBLOCKING {
     if (!(sampleRate >= 8000.0 && sampleRate <= 768000.0)) return 0;
-    const int e = static_cast<int>(std::lround(std::log2(sampleRate / 48000.0)));
-    const int clamped = e < -3 ? -3 : (e > 4 ? 4 : e);
-    return clamped >= 0 ? (1024u << clamped) : (1024u >> -clamped);
+    // 1024 * 2^round(log2(rate / 48 kHz)), clamped to 128..16384: the octave whose geometric centre band holds the rate.
+    // Plain arithmetic (no libm) so the latency query is realtime-safe.
+    const double ratio = sampleRate / 48000.0;
+    uint32_t n = 128;
+    double edge = 0.125 * 1.4142135623730951;  // upper edge of the 128 band
+    while (n < 16384 && ratio >= edge) {
+        n <<= 1;
+        edge *= 2.0;
+    }
+    return n;
 }
 
-bool Engine::init(const n60_upmix_config &cfg) {
-    n_ = 0;
-    if (cfg.structSize != sizeof(n60_upmix_config) || cfg.channelCount < 2 || cfg.channelCount > N60_LAYOUT_MAX_CHANNELS) return false;
-    const uint32_t n = frameLengthFor(cfg.sampleRate);
-    if (n == 0) return false;
-    laneFl_ = laneFr_ = laneC_ = -1;
-    leftCount_ = rightCount_ = 0;
-    uint32_t seen = 0;
+uint32_t Engine::settleFramesFor(double sampleRate) N60_RT_NONBLOCKING {
+    const uint32_t n = frameLengthFor(sampleRate);
+    if (n == 0) return 0;
+    const uint32_t hop = n / 4;
+    const double hops = kWarmSeconds * sampleRate / hop;
+    uint32_t whole = static_cast<uint32_t>(hops);
+    if (static_cast<double>(whole) < hops) ++whole;  // ceil
+    return n + whole * hop;
+}
+
+uint32_t Engine::planDecorrelators(const n60_upmix_config &cfg, Decor *left, uint32_t &leftCount, Decor *right,
+                                   uint32_t &rightCount, int32_t &laneFl, int32_t &laneFr, int32_t &laneC, bool &ok) {
+    ok = false;
+    laneFl = laneFr = laneC = -1;
+    leftCount = rightCount = 0;
+    if (cfg.structSize != sizeof(n60_upmix_config) || cfg.channelCount < 2 || cfg.channelCount > N60_LAYOUT_MAX_CHANNELS) return 0;
+    if (frameLengthFor(cfg.sampleRate) == 0) return 0;
+    uint64_t seen = 0;
     for (uint32_t c = 0; c < cfg.channelCount; ++c) {
         const uint32_t r = cfg.roles[c];
-        if (r == N60_ROLE_UNUSED || r >= 32u) continue;
-        if (seen & (1u << r)) return false;  // duplicate role
-        seen |= 1u << r;
-        if (r == N60_ROLE_FRONT_LEFT) laneFl_ = static_cast<int32_t>(c);
-        else if (r == N60_ROLE_FRONT_RIGHT) laneFr_ = static_cast<int32_t>(c);
-        else if (r == N60_ROLE_FRONT_CENTER) laneC_ = static_cast<int32_t>(c);
+        if (r == N60_ROLE_UNUSED) continue;
+        if (r >= 64u || (seen & (uint64_t{1} << r))) return 0;  // out of range or a duplicate role
+        seen |= uint64_t{1} << r;
+        if (r == N60_ROLE_FRONT_LEFT) laneFl = static_cast<int32_t>(c);
+        else if (r == N60_ROLE_FRONT_RIGHT) laneFr = static_cast<int32_t>(c);
+        else if (r == N60_ROLE_FRONT_CENTER) laneC = static_cast<int32_t>(c);
         else if (isLeftAmbient(r)) {
-            if (leftCount_ >= kMaxAmbientPerSide) return false;
-            left_[leftCount_].lane = c;
-            ++leftCount_;
+            if (leftCount >= kMaxAmbientPerSide) return 0;
+            left[leftCount++].lane = c;
         } else if (isRightAmbient(r)) {
-            if (rightCount_ >= kMaxAmbientPerSide) return false;
-            right_[rightCount_].lane = c;
-            ++rightCount_;
+            if (rightCount >= kMaxAmbientPerSide) return 0;
+            right[rightCount++].lane = c;
         }
     }
-    if (laneFl_ < 0 || laneFr_ < 0) return false;
+    if (laneFl < 0 || laneFr < 0) return 0;
 
-    // Decorrelator delays (seeded) and total arena size.
+    // Decorrelator delays and gains (seeded), in lane order per side.
     static const double kLo[kDecorStages] = {1.3, 3.1, 5.3, 8.2};
     static const double kHi[kDecorStages] = {3.0, 5.2, 8.0, 12.0};
     uint32_t decorFloats = 0;
@@ -109,25 +126,52 @@ bool Engine::init(const n60_upmix_config &cfg) {
             const double ms = kLo[i] + (kHi[i] - kLo[i]) * u1;
             uint32_t dl = static_cast<uint32_t>(std::lround(cfg.sampleRate * ms / 1000.0));
             d.delay[i] = dl < 2 ? 2 : dl;
+            d.pos[i] = 0;
+            d.buf[i] = nullptr;
             d.g[i] = static_cast<float>((i & 1u ? -1.0 : 1.0) * (0.45 + 0.15 * u2));
             decorFloats += roundUp4(d.delay[i]);
         }
     };
     uint32_t li = 0, ri = 0;
     for (uint32_t c = 0; c < cfg.channelCount; ++c) {
-        if (isLeftAmbient(cfg.roles[c])) planDecor(left_[li++], cfg.roles[c]);
-        else if (isRightAmbient(cfg.roles[c])) planDecor(right_[ri++], cfg.roles[c]);
+        if (isLeftAmbient(cfg.roles[c])) planDecor(left[li++], cfg.roles[c]);
+        else if (isRightAmbient(cfg.roles[c])) planDecor(right[ri++], cfg.roles[c]);
     }
+    ok = true;
+    return decorFloats;
+}
 
+namespace {
+uint32_t coreFloats(uint32_t n) {
     const uint32_t bins = n / 2 + 1;
     const uint32_t planFloats = roundUp4(static_cast<uint32_t>((fft::realPlanBytes(n) + 3) / 4));
-    const uint32_t total = planFloats + 2 * roundUp4(n) + 2 * roundUp4(n) /* windows, rings */ +
-                           2 * roundUp4(n + 2) + 5 * roundUp4(n + 2) + 5 * roundUp4(n) + 5 * roundUp4(n) +
-                           3 * roundUp4(bins) + decorFloats + 64;
-    if (!arena_.allocate(total)) return false;
+    return planFloats + 2 * roundUp4(n) + 2 * roundUp4(n) /* windows, rings */ + 2 * roundUp4(n + 2) + 5 * roundUp4(n + 2) +
+           5 * roundUp4(n) + 5 * roundUp4(n) + 3 * roundUp4(bins) + 64;
+}
+}  // namespace
+
+size_t Engine::arenaFloats(const n60_upmix_config &cfg) {
+    Decor l[kMaxAmbientPerSide], r[kMaxAmbientPerSide];
+    uint32_t lc = 0, rc = 0;
+    int32_t fl = -1, fr = -1, c = -1;
+    bool ok = false;
+    const uint32_t decor = planDecorrelators(cfg, l, lc, r, rc, fl, fr, c, ok);
+    if (!ok) return 0;
+    return static_cast<size_t>(coreFloats(frameLengthFor(cfg.sampleRate))) + decor;
+}
+
+bool Engine::init(const n60_upmix_config &cfg, float *arena, size_t floats) {
+    n_ = 0;
+    bool ok = false;
+    const uint32_t decorFloats = planDecorrelators(cfg, left_, leftCount_, right_, rightCount_, laneFl_, laneFr_, laneC_, ok);
+    if (!ok || arena == nullptr) return false;
+    const uint32_t n = frameLengthFor(cfg.sampleRate);
+    const uint32_t bins = n / 2 + 1;
+    const uint32_t planFloats = roundUp4(static_cast<uint32_t>((fft::realPlanBytes(n) + 3) / 4));
+    if (floats < static_cast<size_t>(coreFloats(n)) + decorFloats) return false;
     uint32_t off = 0;
     auto take = [&](uint32_t count) {
-        float *p = &arena_[off];
+        float *p = arena + off;
         off += roundUp4(count);
         return p;
     };
@@ -206,17 +250,24 @@ void Engine::setStrength(float strength) N60_RT_NONBLOCKING {
     target_ = (strength >= 0.0f && strength <= 1.0f) ? strength : (strength > 1.0f ? 1.0f : 0.0f);
 }
 
-float Engine::decorrelate(Decor &d, float x) N60_RT_NONBLOCKING {
+void Engine::decorrelateBlock(Decor &d, float *buf, uint32_t n) N60_RT_NONBLOCKING {
     // Schroeder all-pass cascade, lattice form: w = x + g w[n-d]; y = -g w + w[n-d]. Unit magnitude at every frequency.
+    // One section runs over the whole run before the next: each section's sample i depends only on the previous section's
+    // sample i and its own ring, so the result is bit-identical to running the cascade sample by sample (E14 S2, G5).
     for (uint32_t s = 0; s < kDecorStages; ++s) {
         float *b = d.buf[s];
-        const float wd = b[d.pos[s]];
-        const float w = x + d.g[s] * wd;
-        x = wd - d.g[s] * w;
-        b[d.pos[s]] = w;
-        if (++d.pos[s] == d.delay[s]) d.pos[s] = 0;
+        const float g = d.g[s];
+        const uint32_t len = d.delay[s];
+        uint32_t pos = d.pos[s];
+        for (uint32_t i = 0; i < n; ++i) {
+            const float wd = b[pos];
+            const float w = buf[i] + g * wd;
+            buf[i] = wd - g * w;
+            b[pos] = w;
+            if (++pos == len) pos = 0;
+        }
+        d.pos[s] = pos;
     }
-    return x;
 }
 
 void Engine::process(const float *left, const float *right, float *const *out, uint32_t frames) N60_RT_NONBLOCKING {
@@ -239,16 +290,25 @@ void Engine::process(const float *left, const float *right, float *const *out, u
         }
         for (uint32_t c = 0; c < channels_; ++c)
             for (uint32_t i = 0; i < chunk; ++i) out[c][done + i] = 0.0f;
+        const uint32_t start = fifoR_;
         for (uint32_t i = 0; i < chunk; ++i) {
-            const uint32_t at = fifoR_ & mask;
-            ++fifoR_;
+            const uint32_t at = (start + i) & mask;
             out[laneFl_][done + i] = fifo_[0][at];
             out[laneFr_][done + i] = fifo_[2][at];
             if (laneC_ >= 0) out[laneC_][done + i] = fifo_[1][at];
-            const float aL = fifo_[3][at], aR = fifo_[4][at];
-            for (uint32_t s = 0; s < leftCount_; ++s) out[left_[s].lane][done + i] = leftGain_ * decorrelate(left_[s], aL);
-            for (uint32_t s = 0; s < rightCount_; ++s) out[right_[s].lane][done + i] = rightGain_ * decorrelate(right_[s], aR);
         }
+        // Ambient speakers: the side's ambience into the lane, the speaker's all-pass cascade in place, then the share gain.
+        for (uint32_t s = 0; s < leftCount_ + rightCount_; ++s) {
+            const bool isLeft = s < leftCount_;
+            Decor &d = isLeft ? left_[s] : right_[s - leftCount_];
+            const float *src = fifo_[isLeft ? 3 : 4];
+            const float gain = isLeft ? leftGain_ : rightGain_;
+            float *dst = out[d.lane] + done;
+            for (uint32_t i = 0; i < chunk; ++i) dst[i] = src[(start + i) & mask];
+            decorrelateBlock(d, dst, chunk);
+            for (uint32_t i = 0; i < chunk; ++i) dst[i] = gain * dst[i];
+        }
+        fifoR_ = start + chunk;
         done += chunk;
     }
 }
@@ -271,6 +331,7 @@ void Engine::runFrame() N60_RT_NONBLOCKING {
     if (energy / static_cast<float>(n) > kSilenceFrame && warmFrames_ < warmNeeded_) ++warmFrames_;
     const float warm = static_cast<float>(warmFrames_) / static_cast<float>(warmNeeded_);
     const float s = current_ * warm;
+    effective_ = s;
 
     const float kA = static_cast<float>(N60_UPMIX_AMBIENCE_FRACTION);
     const float movedL = leftCount_ ? s * kA : 0.0f;
@@ -297,12 +358,19 @@ void Engine::runFrame() N60_RT_NONBLOCKING {
                 const float lo = pll < prr ? pll : prr, hi = pll < prr ? prr : pll;
                 float m = 1.0f;
                 const float den = std::sqrt(pll) * std::sqrt(prr);  // separate roots: no underflow of pll * prr
-                if (lo >= kOneSided * hi && den > 0.0f) {
+                if (lo >= kOneSidedLo * hi && den > 0.0f) {
                     float r = plr_[k] / den;
                     r = r < -1.0f ? -1.0f : (r > 1.0f ? 1.0f : r);
                     float t = (r - kCorrLow) / (kCorrHigh - kCorrLow);
                     t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
                     m = t * t * (3.0f - 2.0f * t);
+                    // E14 S2 (G6): between -65 and -55 dB of level difference the mask tapers to 1, linear in dB, so
+                    // content near the one-sided limit does not flip between primary and ambience.
+                    if (lo < kOneSidedHi * hi) {
+                        const float u = 0.1f * (10.0f * std::log10(lo / hi) + 65.0f);  // 0 at -65 dB, 1 at -55 dB
+                        const float w = u < 0.0f ? 0.0f : (u > 1.0f ? 1.0f : u);
+                        m = 1.0f - w * (1.0f - m);
+                    }
                 }
                 // Primary P = m X and ambience A = X - P, per channel.
                 const float pLr = m * xlr, pLi = m * xli, pRr = m * xrr, pRi = m * xri;
@@ -381,9 +449,12 @@ int32_t n60_upmix_process_offline(const n60_upmix_config *config, const float *l
         return N60_UPMIX_ERR_ARGUMENT;
     for (uint32_t c = 0; c < config->channelCount; ++c)
         if (out[c] == nullptr) return N60_UPMIX_ERR_ARGUMENT;
+    const size_t floats = n60::upmix::Engine::arenaFloats(*config);
+    if (floats == 0) return N60_UPMIX_ERR_ARGUMENT;
     n60::upmix::Engine *engine = new (std::nothrow) n60::upmix::Engine();
     if (engine == nullptr) return N60_UPMIX_ERR_ARGUMENT;
-    if (!engine->init(*config)) {
+    n60::NothrowArray<float> arena;
+    if (!arena.allocate(floats) || !engine->init(*config, &arena[0], floats)) {
         delete engine;
         return N60_UPMIX_ERR_ARGUMENT;
     }
