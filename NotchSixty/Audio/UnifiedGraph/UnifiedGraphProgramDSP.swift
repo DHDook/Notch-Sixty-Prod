@@ -126,6 +126,11 @@ struct UnifiedGraphProgramDSP: Equatable, Sendable {
     var groupEQ: [UnifiedGraphGroupEQ] = []
     /// E14 S2 (`e14.upmixer`): the UPMIX stage on every program lane, decided by `UnifiedGraphUpmix.plan`. nil: none.
     var upmix: UnifiedGraphUpmix?
+    /// E14 S4 (G7): the UPMIX stage the N-channel session held back at its buffer floor (`upmix` is then nil). Set only by
+    /// `UnifiedGraphUpmix.applyingBufferFloor`, so a republish built from the stored configuration (Quiet Zone, MIMO,
+    /// probe) keeps the refusal and its reason; a configuration the engine builds never carries it. A caller editing a
+    /// stored configuration must not clear `upmix` itself (a held-back stage would return once the floor is met).
+    var upmixHeldBack: UnifiedGraphUpmix?
 
     init(
         stereo: UnifiedGraphConfiguration,

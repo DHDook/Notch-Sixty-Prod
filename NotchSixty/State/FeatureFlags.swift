@@ -736,11 +736,13 @@ extension FeatureFlag {
 
     /// E14 S2: the stereo-to-surround upmixer. With the flag on and the system upmix setting on, the builder adds the
     /// UPMIX stage (correlation-mask upmix with the multichannel pass-through) on a class A layout wider than the front
-    /// pair, never while measuring, in Virtual Speakers or on headphones. The Upmixer page (S3) reaches it; S4 graduates the flag.
+    /// pair, never while measuring, in Virtual Speakers or on headphones. The Upmixer page (S3) reaches it; S4 graduated the
+    /// flag (7 Dec 2026): the page and stage are available, the per-system upmix setting stays off until the user turns it on.
     /// Swift only; the engine never reads it. Off: no UPMIX stage, the graph is as before.
     static let upmixer = FeatureFlag(
         id: "e14.upmixer",
         title: "Stereo-to-surround upmixer",
-        epic: "E14"
+        epic: "E14",
+        graduated: true
     )
 }
