@@ -10,6 +10,9 @@
 //       384 kHz), also at a 16-frame "tiny" block, where one callback in sixteen completes a 256-frame partition (E35 G7)
 //   R18 surround from two speakers (E35 G6): the 7.1 capture-side virtual-speaker render (n60/xtc_surround.h, 20 ms early
 //       responses and an 80 ms late tail) followed by the R17 canceller, both on one thread as on the driver path; also tiny
+//   R19 the E14 UPMIX stage (correlation-mask upmix with the multichannel pass-through) on the 7.1.4 layout, front pair fed;
+//       the STFT frame runs in the callback that completes each hop, so p99.9 and max read the worst callback (E14 G5);
+//       also tiny (reported, not judged)
 //   R14 / R15 / R16 rebuild in progress on the R1 / R2 chain / R4b long FIR: blocks timed only while a publish warms and fades (E23 S6)
 //   R7 ANC lane feed maths, offline (built only with -DN60_BENCH_ANC; compute only, nothing reaches a device)
 // at the eight standard rates and two block sizes: "ref" is 2.67 ms (128 frames at 48 kHz, 1,024 at 384 kHz) and
@@ -259,7 +262,7 @@ void multiband5(Built &b, double rate) {
 }
 
 // Scenario ids. R4 splits into 2 and 8 lanes.
-const char *const kScenarioIds[] = {"R1", "R2", "R3", "R4a", "R4b", "R4c", "R4d", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R12w", "R13", "R13s", "R14", "R15", "R16", "R17", "R18"};
+const char *const kScenarioIds[] = {"R1", "R2", "R3", "R4a", "R4b", "R4c", "R4d", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R12w", "R13", "R13s", "R14", "R15", "R16", "R17", "R18", "R19"};
 
 bool buildScenario(const std::string &id, double rate, uint32_t block, Built &b) {
     if (id == "R1") { b.begin(rate, block, 4); fullChain(b, rate, 2, 2, 8192); return true; }
@@ -307,6 +310,20 @@ bool buildScenario(const std::string &id, double rate, uint32_t block, Built &b)
         }
         b.begin(rate, block, 2);
         b.add(N60_STAGE_CROSSTALK, 1, std::move(p), 0, 0, 1);
+        return true;
+    }
+    // R19 (E14 S2, G5): SANITISE, UPMIX at strength 1 on every lane of the 7.1.4 layout (roles as n60_layout_standard),
+    // FINAL_METER. The harness feeds noise on every lane, which holds the stage in pass-through; R19 feeds the front pair
+    // only (gFedLanes = 2, set around the timing in runCellPublish), so the engine output is what is timed.
+    if (id == "R19") {
+        n60_layout lay;
+        n60_layout_standard(N60_LAYOUT_7_1_4, &lay);
+        std::vector<float> p{1.0f, 1.0f};
+        for (uint32_t c = 0; c < lay.channelCount; ++c) p.push_back(float(lay.roles[c]));
+        b.begin(rate, block, lay.channelCount);
+        b.add(N60_STAGE_SANITISE, 1, {});
+        b.add(N60_STAGE_UPMIX, 2, std::move(p), maskOf(0, lay.channelCount));
+        b.add(N60_STAGE_FINAL_METER, 3, {});
         return true;
     }
     if (id == "R6") { b.begin(rate, block, 2); widePeq(b, rate); return true; }
@@ -397,10 +414,14 @@ bool bestOfRuns(const Config &cfg, F one, Cell &cell) {
     return true;
 }
 
+// Lanes at or above this index are fed exact zeros (R19 feeds the front pair only; every other scenario feeds all lanes).
+uint32_t gFedLanes = 64;
+
 bool graphRun(n60_graph *g, uint32_t lanes, uint32_t frames, uint64_t blk, const Signal &sig, std::vector<float> &outBuf) {
+    static const std::vector<float> zeros(4096, 0.0f);
     const float *ip[kMaxLanes];
     float *op[kMaxLanes];
-    for (uint32_t l = 0; l < lanes; ++l) { ip[l] = sig.at(blk, l, frames); op[l] = outBuf.data() + size_t(l) * 4096; }
+    for (uint32_t l = 0; l < lanes; ++l) { ip[l] = l < gFedLanes ? sig.at(blk, l, frames) : zeros.data(); op[l] = outBuf.data() + size_t(l) * 4096; }
     const bool ok = n60_graph_process(g, ip, op, frames) == N60_STATUS_OK;
     n60_graph_collect(g);
     return ok;
@@ -812,6 +833,7 @@ bool runCellPublish(const std::string &id, double rate, uint32_t frames, const C
     }
     WorkerHost host;
     if (workers != 0) host.start(g, workers);
+    gFedLanes = id == "R19" ? 2u : 64u;
     const bool ok = timeGraph(g, b.lanes, rate, frames, cfg, cell, finite);
     // The profile pass runs while the workers are still up when asked with workers: a parallel phase is timed whole on the
     // calling thread, so the rows are the critical path per stage kind.
@@ -829,6 +851,7 @@ bool runCellPublish(const std::string &id, double rate, uint32_t frames, const C
         prof->assign(e, e + n);
     }
     if (profWithWorkers && prof != nullptr) host.stop();
+    gFedLanes = 64;
     n60_graph_retire(g);
     return ok;
 }
@@ -1177,7 +1200,7 @@ int main(int argc, char **argv) {
             // R17 and R18 also run a 16-frame "tiny" block (E35 G7): the smallest buffer Core Audio offers at high rates.
             // R17's tiny row is judged, and R18's up to 192 kHz (tinyJudgedFor; the BINAURAL stage spreads its partition
             // work since G14).
-            const int blockKinds = cfg.profileOnly ? 1 : (id == "R17" || id == "R18" ? 3 : 2);
+            const int blockKinds = cfg.profileOnly ? 1 : (id == "R17" || id == "R18" || id == "R19" ? 3 : 2);
             for (int blockKind = 0; blockKind < blockKinds; ++blockKind) {
                 const uint32_t frames = blockKind == 0 ? refFrames(rate) : blockKind == 1 ? refFrames(rate) / 4 : 16u;
                 const char *label = blockKind == 0 ? "ref" : blockKind == 1 ? "stress" : "tiny";
@@ -1256,7 +1279,7 @@ int main(int argc, char **argv) {
                 for (double rate : cfg.rates) {
                     for (const char *label : {"ref", "stress", "refw", "tiny"}) {
                         const bool isW = std::strcmp(label, "refw") == 0, isStress = std::strcmp(label, "stress") == 0;
-                        const bool isTiny = std::strcmp(label, "tiny") == 0;  // R17 and R18 (E35 G7, G6)
+                        const bool isTiny = std::strcmp(label, "tiny") == 0;  // R17, R18 (E35 G7, G6) and R19 (E14 G5, reported only)
                         if (isW && (!w || cfg.workers == 0)) continue;
                         Config cc = cfg;
                         // Limits as in the sweep: budgets judge the ref row (the refw row for R2 and R3, and the tiny row

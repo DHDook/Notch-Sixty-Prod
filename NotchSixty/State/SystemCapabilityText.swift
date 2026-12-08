@@ -23,13 +23,13 @@ enum SystemCapabilityText {
 
     static func rows(
         _ features: [SystemFeature], profile: PlaybackSystemProfile?, deviceChannelCount: Int = 0,
-        subAwareQuietZone: Bool = false
+        subAwareQuietZone: Bool = false, upmixer: UpmixerSetting = .off
     ) -> [Row] {
         guard let a = arrangement(for: profile, deviceChannelCount: deviceChannelCount) else { return [] }
         return features.map {
             ($0, SystemCapabilityMatrix.evaluate(
                 $0, arrangement: a, deviceChannelCount: deviceChannelCount,
-                subAwareQuietZone: subAwareQuietZone))
+                subAwareQuietZone: subAwareQuietZone, upmixer: upmixer))
         }
     }
 

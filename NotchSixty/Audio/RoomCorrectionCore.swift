@@ -352,6 +352,9 @@ struct BassOptimiserSettings: Equatable, Sendable {
     var maximumDelaySeconds: Double = 0.02
     var maximumBoostDB: Double = 6
     var regularisation: Double = 0.01
+    /// The system's crossover (n60/xover.h family and order); order 0 is LR4.
+    var crossoverFamily: UInt32 = 0
+    var crossoverOrder: UInt32 = 0
     /// Shared target as (frequency Hz, gain dB) points; empty is flat.
     var target: [(hz: Double, gainDB: Double)] = []
 
@@ -359,7 +362,8 @@ struct BassOptimiserSettings: Equatable, Sendable {
         lhs.timingTier == rhs.timingTier && lhs.crossoverHz == rhs.crossoverHz && lhs.fitLowHz == rhs.fitLowHz
             && lhs.fitHighHz == rhs.fitHighHz && lhs.filterHighHz == rhs.filterHighHz
             && lhs.maximumDelaySeconds == rhs.maximumDelaySeconds && lhs.maximumBoostDB == rhs.maximumBoostDB
-            && lhs.regularisation == rhs.regularisation && lhs.target.count == rhs.target.count
+            && lhs.regularisation == rhs.regularisation && lhs.crossoverFamily == rhs.crossoverFamily
+            && lhs.crossoverOrder == rhs.crossoverOrder && lhs.target.count == rhs.target.count
             && zip(lhs.target, rhs.target).allSatisfy { $0.hz == $1.hz && $0.gainDB == $1.gainDB }
     }
 }
@@ -408,27 +412,7 @@ extension RoomCorrectionCore {
         settings: BassOptimiserSettings
     ) throws -> BassOptimisation {
         let channelCount = irs.count
-        guard channelCount > 0, channels.count == channelCount, let seatCount = irs.first?.count, seatCount > 0,
-              irs.allSatisfy({ $0.count == seatCount }) else { throw CoreError.status(N60_CORRECT_ERR_ARGUMENT) }
-        let flat = irs.flatMap { $0 }
-        let buffers = flat.map { seat -> UnsafeMutablePointer<Float> in
-            let pointer = UnsafeMutablePointer<Float>.allocate(capacity: max(seat.samples.count, 1))
-            pointer.initialize(from: seat.samples, count: seat.samples.count)
-            return pointer
-        }
-        defer { buffers.forEach { $0.deallocate() } }
-        var seatIRs = zip(flat, buffers).map { seat, buffer in
-            n60_correct_seat_ir(
-                ir: UnsafePointer(buffer), frames: UInt64(seat.samples.count),
-                arrival_frames: seat.arrivalFrames, weight: seat.weight)
-        }
-        var channelParams = channels.map { spec -> n60_correct_bass_channel in
-            n60_correct_bass_channel(
-                role: spec.role.rawValue, free_delay: spec.freeDelay ? 1 : 0, free_gain: spec.freeGain ? 1 : 0,
-                free_polarity: spec.freePolarity ? 1 : 0, min_gain_db: spec.minimumGainDB, max_gain_db: spec.maximumGainDB)
-        }
-        let targetHz = settings.target.map(\.hz)
-        let targetDB = settings.target.map(\.gainDB)
+        let seatCount = irs.first?.count ?? 0
         let gridCount = Int(n60_correct_grid_size())
         let dbBuffers = (0..<channelCount).map { _ -> UnsafeMutablePointer<Double> in
             let pointer = UnsafeMutablePointer<Double>.allocate(capacity: gridCount)
@@ -454,36 +438,12 @@ extension RoomCorrectionCore {
         var after = before
         var report = n60_correct_bass_report()
 
-        let status: Int32 = seatIRs.withUnsafeMutableBufferPointer { irPointer in
-            channelParams.withUnsafeMutableBufferPointer { channelPointer in
-                targetHz.withUnsafeBufferPointer { hz in
-                    targetDB.withUnsafeBufferPointer { gain in
-                        grids.withUnsafeMutableBufferPointer { gridPointer in
-                            before.withUnsafeMutableBufferPointer { beforePointer in
-                                after.withUnsafeMutableBufferPointer { afterPointer in
-                                    var params = n60_correct_bass_params()
-                                    n60_correct_bass_defaults(channelPointer.baseAddress, &params)
-                                    params.timing_tier = settings.timingTier.rawValue
-                                    params.crossover_hz = settings.crossoverHz
-                                    params.fit_low_hz = settings.fitLowHz
-                                    params.fit_high_hz = settings.fitHighHz
-                                    params.fir_high_hz = settings.filterHighHz
-                                    params.max_delay_seconds = settings.maximumDelaySeconds
-                                    params.max_boost_db = settings.maximumBoostDB
-                                    params.regularisation = settings.regularisation
-                                    params.target_frequencies_hz = hz.baseAddress
-                                    params.target_gain_db = gain.baseAddress
-                                    params.target_points = UInt32(hz.count)
-                                    var problem = n60_correct_problem(
-                                        struct_size: UInt32(MemoryLayout<n60_correct_problem>.size), sample_rate: sampleRate,
-                                        channel_count: UInt32(channelCount), seat_count: UInt32(seatCount), main_seat: 0,
-                                        irs: UnsafePointer(irPointer.baseAddress))
-                                    return n60_correct_bass_optimise(
-                                        &problem, &params, gridPointer.baseAddress, &report,
-                                        beforePointer.baseAddress, afterPointer.baseAddress)
-                                }
-                            }
-                        }
+        let status = try withBassProblem(irs: irs, channels: channels, sampleRate: sampleRate, settings: settings) { problem, params in
+            grids.withUnsafeMutableBufferPointer { gridPointer in
+                before.withUnsafeMutableBufferPointer { beforePointer in
+                    after.withUnsafeMutableBufferPointer { afterPointer in
+                        n60_correct_bass_optimise(
+                            problem, params, gridPointer.baseAddress, &report, beforePointer.baseAddress, afterPointer.baseAddress)
                     }
                 }
             }
@@ -514,6 +474,69 @@ extension RoomCorrectionCore {
                 targetRMSAfterDB: report.target_rms_after_db, referenceLevelDB: report.reference_level_db,
                 headroomDB: report.headroom_db, boostLimitedBins: Int(report.boost_limited_bins), channels: results),
             beforeDB: before, afterDB: after)
+    }
+}
+
+extension RoomCorrectionCore {
+    /// Builds the C problem and bass parameters of `irs` (channel-major, `irs[channel][seat]`) and `settings`, and
+    /// returns `body`'s status. The pointers are valid only inside `body`. Throws on a malformed problem.
+    static func withBassProblem(
+        irs: [[SeatImpulseResponse]],
+        channels: [BassChannelSpec],
+        sampleRate: Double,
+        settings: BassOptimiserSettings,
+        _ body: (UnsafeMutablePointer<n60_correct_problem>, UnsafeMutablePointer<n60_correct_bass_params>) -> Int32
+    ) throws -> Int32 {
+        let channelCount = irs.count
+        guard channelCount > 0, channels.count == channelCount, let seatCount = irs.first?.count, seatCount > 0,
+              irs.allSatisfy({ $0.count == seatCount }) else { throw CoreError.status(N60_CORRECT_ERR_ARGUMENT) }
+        let flat = irs.flatMap { $0 }
+        let buffers = flat.map { seat -> UnsafeMutablePointer<Float> in
+            let pointer = UnsafeMutablePointer<Float>.allocate(capacity: max(seat.samples.count, 1))
+            pointer.initialize(from: seat.samples, count: seat.samples.count)
+            return pointer
+        }
+        defer { buffers.forEach { $0.deallocate() } }
+        var seatIRs = zip(flat, buffers).map { seat, buffer in
+            n60_correct_seat_ir(
+                ir: UnsafePointer(buffer), frames: UInt64(seat.samples.count),
+                arrival_frames: seat.arrivalFrames, weight: seat.weight)
+        }
+        var channelParams = channels.map { spec -> n60_correct_bass_channel in
+            n60_correct_bass_channel(
+                role: spec.role.rawValue, free_delay: spec.freeDelay ? 1 : 0, free_gain: spec.freeGain ? 1 : 0,
+                free_polarity: spec.freePolarity ? 1 : 0, min_gain_db: spec.minimumGainDB, max_gain_db: spec.maximumGainDB)
+        }
+        let targetHz = settings.target.map(\.hz)
+        let targetDB = settings.target.map(\.gainDB)
+        return seatIRs.withUnsafeMutableBufferPointer { irPointer in
+            channelParams.withUnsafeMutableBufferPointer { channelPointer in
+                targetHz.withUnsafeBufferPointer { hz in
+                    targetDB.withUnsafeBufferPointer { gain in
+                        var params = n60_correct_bass_params()
+                        n60_correct_bass_defaults(channelPointer.baseAddress, &params)
+                        params.timing_tier = settings.timingTier.rawValue
+                        params.crossover_hz = settings.crossoverHz
+                        params.fit_low_hz = settings.fitLowHz
+                        params.fit_high_hz = settings.fitHighHz
+                        params.fir_high_hz = settings.filterHighHz
+                        params.max_delay_seconds = settings.maximumDelaySeconds
+                        params.max_boost_db = settings.maximumBoostDB
+                        params.regularisation = settings.regularisation
+                        params.crossover_family = settings.crossoverFamily
+                        params.crossover_order = settings.crossoverOrder
+                        params.target_frequencies_hz = hz.baseAddress
+                        params.target_gain_db = gain.baseAddress
+                        params.target_points = UInt32(hz.count)
+                        var problem = n60_correct_problem(
+                            struct_size: UInt32(MemoryLayout<n60_correct_problem>.size), sample_rate: sampleRate,
+                            channel_count: UInt32(channelCount), seat_count: UInt32(seatCount), main_seat: 0,
+                            irs: UnsafePointer(irPointer.baseAddress))
+                        return body(&problem, &params)
+                    }
+                }
+            }
+        }
     }
 }
 

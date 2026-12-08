@@ -77,6 +77,11 @@ enum CapabilityAvailability: Equatable, Sendable {
     }
 }
 
+/// E14 S3: what the upmixer row says besides the arrangement: not in this build (`e14.upmixer` off), off, or on.
+enum UpmixerSetting: Equatable, Sendable {
+    case unreleased, off, on
+}
+
 enum SystemCapabilityMatrix {
     static let receiverSetsBass = "Your receiver sets the subwoofer's level, delay and crossover."
     static let receiverAdvice = "Turn off the receiver's own room EQ to avoid double correction, and note that Pure Direct may bypass its bass management."
@@ -86,7 +91,8 @@ enum SystemCapabilityMatrix {
         _ feature: SystemFeature,
         arrangement: SystemArrangement,
         deviceChannelCount: Int = 0,
-        subAwareQuietZone: Bool = false
+        subAwareQuietZone: Bool = false,
+        upmixer: UpmixerSetting = .off
     ) -> CapabilityAvailability {
         let c = arrangement.arrangementClass
         let twoChannels = c != .a
@@ -148,9 +154,16 @@ enum SystemCapabilityMatrix {
             case .b, .c, .d: return .limited(note: "Only the left and right feeds exist, so centre and surround are not used.")
             }
         case .upmixer:
-            if c == .a { return arrangement.layout == .stereo
-                ? .unavailable(reason: "A stereo layout has no other speakers to upmix to.", fix: "Choose a wider speaker layout.")
-                : .available(note: "Stereo is upmixed to the speakers you have.") }
+            if c == .a {
+                if arrangement.layout == .stereo {
+                    return .unavailable(reason: "A stereo layout has no other speakers to upmix to.", fix: "Choose a wider speaker layout.")
+                }
+                switch upmixer {
+                case .unreleased: return .unavailable(reason: "The upmixer is not switched on in this build.", fix: nil)
+                case .off: return .available(note: "Available and off. Turn it on under Playback, Upmixer to spread stereo over \(arrangement.layout.displayName).")
+                case .on: return .available(note: "On: stereo is spread over \(arrangement.layout.displayName). A multichannel source passes through unchanged.")
+                }
+            }
             return .unavailable(reason: "The upmixer needs one output per speaker.", fix: downstream ? "Use the receiver's own upmixer." : "Use a device with more outputs." )
         case .speakerRoutingEditor:
             return c == .a

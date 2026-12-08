@@ -11,7 +11,10 @@
  *    hash of the lane-block energies (0.05 dB steps) is stored below. A mismatch means the render
  *    changed: regenerate only by an explicit, reviewed change (run with N60_PARITY_PRINT=1 and paste);
  *  - acoustic reference-lab case: the steady-state gain of a 1 kHz tone through a +6 dB peaking filter
- *    at 1 kHz is 6 dB at every rate, and the stereo graph is transparent with every stage off.
+ *    at 1 kHz is 6 dB at every rate, and the stereo graph is transparent with every stage off;
+ *  - upmix reference-lab case (E14 S2, every run at all eight rates): a 1 kHz tone level-panned across the front pair,
+ *    through the UPMIX stage on the standard 5.1 layout at strength 1, lands on front left, centre and front right at the
+ *    pairwise constant-power target within 1 dB, with the surrounds and LFE below -40 dB.
  *
  * N60_PARITY_FULL=1 runs the full corpus at all eight rates and prints render timings (macos-full);
  * otherwise the short corpus runs at 48, 192 and 384 kHz (pr.yml). Apple-only: the binaural stage uses
@@ -378,11 +381,83 @@ static void testReferenceLab(double rate) {
     n60_layout_graph_free(lgP);
 }
 
+/* E14 S2: UPMIX on the standard 5.1 layout. Pan 0 = left, 90 = right; the primary is panned pairwise over L, C, R, so the
+ * target power share of L, C, R at angle theta is cos^2 / sin^2 of the angle within its half (0..45 L-C, 45..90 C-R). */
+static void testReferenceLabUpmix(double rate) {
+    n60_layout lay;
+    memset(&lay, 0, sizeof lay);
+    n60_layout_standard(N60_LAYOUT_5_1, &lay);
+    float p[2 + MAXC];
+    p[0] = 1.0f;
+    p[1] = 1.0f;
+    for (uint32_t c = 0; c < lay.channelCount; c++) p[2 + c] = (float)lay.roles[c];
+    n60_stage_desc st;
+    memset(&st, 0, sizeof st);
+    st.structSize = sizeof st;
+    st.kind = N60_STAGE_UPMIX;
+    st.stageId = 1;
+    st.laneMask = (1ull << lay.channelCount) - 1u;
+    st.params = p;
+    st.paramCount = 2 + lay.channelCount;
+    n60_graph_desc d;
+    memset(&d, 0, sizeof d);
+    d.structSize = sizeof d;
+    d.abiVersion = N60_GRAPH_ABI_VERSION;
+    d.sampleRate = rate;
+    d.maxBlockFrames = BLOCK;
+    d.inputChannels = d.outputChannels = lay.channelCount;
+    d.stages = &st;
+    d.stageCount = 1;
+    const double q = kPi / 4.0;
+    for (int deg = 0; deg <= 90; deg += 15) {
+        n60_graph *g = NULL;
+        CHECK(n60_graph_build(&d, &g) == N60_STATUS_OK, "rate %.0f: UPMIX 5.1 builds", rate);
+        if (!g) return;
+        const double th = deg * kPi / 180.0;
+        const double gl = cos(th), gr = sin(th);
+        double target[3];
+        if (th < q) { const double a = th / q * (kPi / 2.0); target[0] = cos(a); target[1] = sin(a); target[2] = 0.0; }
+        else { const double a = (th - q) / q * (kPi / 2.0); target[0] = 0.0; target[1] = cos(a); target[2] = sin(a); }
+        IO io;
+        memset(&io, 0, sizeof io);
+        io.ch = lay.channelCount;
+        double e[MAXC] = {0}, ein = 0;
+        uint64_t pos = 0;
+        const uint32_t blocks = (uint32_t)(rate * 1.5 / BLOCK);
+        for (uint32_t b = 0; b < blocks; b++) {
+            for (uint32_t i = 0; i < BLOCK; i++, pos++) {
+                const double v = 0.2 * sin(2.0 * kPi * 1000.0 * (double)pos / rate);
+                io.in[0][i] = (float)(gl * v);
+                io.in[1][i] = (float)(gr * v);
+            }
+            run(g, &io, BLOCK);
+            if (b < blocks * 2 / 3) continue;
+            for (uint32_t i = 0; i < BLOCK; i++) {
+                ein += (double)io.in[0][i] * io.in[0][i] + (double)io.in[1][i] * io.in[1][i];
+                for (uint32_t c = 0; c < io.ch; c++) e[c] += (double)io.out[c][i] * io.out[c][i];
+            }
+        }
+        for (uint32_t c = 0; c < io.ch; c++) {
+            const uint32_t role = lay.roles[c];
+            const int j = role == N60_ROLE_FRONT_LEFT ? 0 : role == N60_ROLE_FRONT_CENTER ? 1 : role == N60_ROLE_FRONT_RIGHT ? 2 : -1;
+            const double rel = 10.0 * log10(e[c] / ein + 1e-30);
+            if (j >= 0 && target[j] * target[j] > 1e-3) {
+                const double want = 10.0 * log10(target[j] * target[j]);
+                CHECK(fabs(rel - want) < 1.0, "rate %.0f: UPMIX pan %d deg role %u %.2f dB, target %.2f dB", rate, deg, role, rel, want);
+            } else {
+                CHECK(rel < -40.0, "rate %.0f: UPMIX pan %d deg role %u %.1f dB, want below -40 dB", rate, deg, role, rel);
+            }
+        }
+        n60_graph_retire(g);
+    }
+}
+
 int main(void) {
     const char *full = getenv("N60_PARITY_FULL");
     gFull = full && full[0] == '1';
     const char *print = getenv("N60_PARITY_PRINT");
     if (print && print[0] == '1') { testGoldens(1); return 0; }
+    for (size_t r = 0; r < 8; r++) testReferenceLabUpmix(kRates[r]);
     for (size_t r = 0; r < 8; r++) {
         const double rate = kRates[r];
         const int shortSet = rate == 48000 || rate == 192000 || rate == 384000;

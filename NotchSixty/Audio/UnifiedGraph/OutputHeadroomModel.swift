@@ -33,7 +33,8 @@ enum HeadroomStageKind: Equatable, Sendable {
              N60_STAGE_LANE_DELAY, N60_STAGE_AMBIENT, N60_STAGE_BASS_MGMT, N60_STAGE_ROUTE, N60_STAGE_XOVER,
              N60_STAGE_ROOM_FIR_TWO_BAND, N60_STAGE_DRIVER_FIR_TWO_BAND, N60_STAGE_BINAURAL], .modelled)
         set([N60_STAGE_CROSSTALK, N60_STAGE_HEADPHONE, N60_STAGE_IMAGE, N60_STAGE_LOUDNESS,
-             N60_STAGE_MULTIBAND, N60_STAGE_STEREO_CROSSOVER, N60_STAGE_ANC_INJECT, N60_STAGE_MIMO, N60_STAGE_MIMO_ROUTED], .bounded)
+             N60_STAGE_MULTIBAND, N60_STAGE_STEREO_CROSSOVER, N60_STAGE_ANC_INJECT, N60_STAGE_MIMO, N60_STAGE_MIMO_ROUTED,
+             N60_STAGE_UPMIX], .bounded)
         set([N60_STAGE_EXTERNAL], .unmodelled)
         return t
     }()
@@ -358,6 +359,15 @@ struct HeadroomModel {
             // the realised row gain max_i (|C_i0| + |C_i1|), so a full-scale signal on both inputs at once is covered. A mix
             // (1 - s) I + s C never exceeds max(1, that gain), so the strength-1 figure bounds every strength.
             if p.count > 3 { add(pow(10, Double(max(0, p[3])) / 20), to: selected) }
+        case N60_STAGE_UPMIX.rawValue:
+            // E14 S2: per bin the upmix keeps the input power, so one output lane carries at most the power of both front
+            // lanes: +3 dB over a full-scale lane (a centred tone moved wholly to the centre, or anti-phase ambience on one
+            // surround). The pass-through is unity. The LFE lane (role in params[2 + k]) is never written.
+            let ordered = selected.sorted()
+            let lanesUp = ordered.enumerated().filter { k, _ in
+                2 + k >= p.count || UInt32(p[2 + k]) != N60_ROLE_LFE.rawValue
+            }.map(\.element)
+            add(2.0.squareRoot(), to: lanesUp)
         case N60_STAGE_IMAGE.rawValue:
             // A widener scales the side signal by up to the widest band width, so a fully out-of-phase input gains that much.
             if p.count >= 8, p[1] == 1 { add(max(1, Double(max(p[5], p[6], p[7]))), to: selected) }

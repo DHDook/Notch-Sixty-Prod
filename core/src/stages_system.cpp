@@ -35,6 +35,7 @@
 #include "n60/xover.h"
 #include "simd/simd.hpp"
 #include "xtc/stage.hpp"
+#include "upmix/stage.hpp"
 
 namespace n60 {
 namespace {
@@ -122,6 +123,7 @@ Lanes ruleOf(uint32_t kind) {
         case N60_STAGE_ANALYSER_TAP_EQ:
         case N60_STAGE_ANALYSER_TAP_DYN:
         case N60_STAGE_DITHER:  // ABI v52
+        case N60_STAGE_UPMIX:   // ABI v60 (E14 S2)
         case N60_STAGE_ANC_CAPTURE: return Lanes::MaskOnly;
         case N60_STAGE_CROSSFEED:
         case N60_STAGE_CROSSTALK:
@@ -216,6 +218,7 @@ uint32_t expectedParamCount(uint32_t kind, const float *p, uint32_t have) {
                        : 0u;
         case N60_STAGE_CROSSFEED: return 1;
         case N60_STAGE_CROSSTALK: return xtc::paramCount(p, have);  // ABI v58 (E35 S2): 4 + 4 T
+        case N60_STAGE_UPMIX: return have >= 4 ? have : 0u;  // ABI v60: 2 + mask lanes, checked with the mask below
         case N60_STAGE_HEADPHONE:
             return have >= kHpFixed && isInt(p[9]) && isInt(p[10]) && p[9] >= 0.0f && p[9] <= 16.0f && p[10] >= 0.0f &&
                            p[10] <= 16.0f
@@ -573,6 +576,7 @@ bool isSystemKind(uint32_t kind) N60_RT_NONBLOCKING {
         case N60_STAGE_AMBIENT:
         case N60_STAGE_CROSSFEED:
         case N60_STAGE_CROSSTALK:
+        case N60_STAGE_UPMIX:
         case N60_STAGE_HEADPHONE:
         case N60_STAGE_PAUSE_GATE:
         case N60_STAGE_ANC_GUARD:
@@ -625,6 +629,7 @@ bool paramOk(uint32_t kind, uint32_t i, float v, const float *p, double rate, ui
         }
         case N60_STAGE_CROSSFEED: return inR(v, 0.0, 0.5);
         case N60_STAGE_CROSSTALK: return xtc::paramOk(i, v, p);
+        case N60_STAGE_UPMIX: return upmixstage::paramOk(i, v);
         case N60_STAGE_HEADPHONE:
             switch (i) {
                 case 0: return inR(v, -30.0, 0.0);
@@ -736,6 +741,9 @@ n60_status validateSystemStage(const n60_stage_desc &s, double rate, uint32_t ou
         if (!paramOk(s.kind, i, p[i], p, rate, outCh, s.paramCount)) return N60_STATUS_BAD_ARGUMENT;
     }
     switch (s.kind) {
+        case N60_STAGE_UPMIX:  // ABI v60 (E14 S2): one role per mask lane, a valid engine layout at this rate
+            if (s.paramCount != upmixstage::paramCount(s.laneMask) || !upmixstage::stageOk(p, s.laneMask, rate)) return N60_STATUS_BAD_ARGUMENT;
+            break;
         case N60_STAGE_STEREO_CROSSOVER:
             if (s.paramCount == 12) {  // ABI v19 filter-spec trailer: HP family, order, LP family, order
                 for (uint32_t k = 8; k < 12; k += 2) {
@@ -822,6 +830,7 @@ void systemSizes(const n60_stage_desc &s, double rate, size_t &perLane, size_t &
         case N60_STAGE_AMBIENT: perLane = up(sizeof(AmbLane)); shared = up(sizeof(AmbShared)); break;
         case N60_STAGE_CROSSFEED: shared = up(sizeof(CfShared)); break;
         case N60_STAGE_CROSSTALK: shared = up(xtc::sharedBytes(s.params)); break;
+        case N60_STAGE_UPMIX: shared = up(upmixstage::sharedBytes(s.params, s.laneMask, rate)); break;
         case N60_STAGE_HEADPHONE: shared = up(sizeof(HpShared)); break;
         case N60_STAGE_PAUSE_GATE: shared = up(sizeof(GateShared)); break;
         case N60_STAGE_BASS_MGMT: perLane = up(sizeof(BassLane)); shared = up(sizeof(BassShared)); break;
@@ -950,6 +959,7 @@ void systemInit(SnapHeader *h, const StageRec &r) {
             break;
         }
         case N60_STAGE_CROSSTALK: xtc::init(h, r); break;
+        case N60_STAGE_UPMIX: upmixstage::init(h, r); break;
         case N60_STAGE_HEADPHONE: {
             HpShared *s = reinterpret_cast<HpShared *>(sh);
             rampInit(s->hr, static_cast<float>(db2lin(p[0])));
@@ -1202,6 +1212,7 @@ n60_status validateSystemParam(const SnapHeader *h, const StageRec &r, uint32_t 
         case N60_STAGE_AMBIENT: live = idx != 10; break;  // ABI v32: bands and trailer sections are live; the count is topology
         case N60_STAGE_CROSSFEED: live = true; break;
         case N60_STAGE_CROSSTALK: live = idx == 2; break;  // strength; taps, delay and headroom need a new snapshot
+        case N60_STAGE_UPMIX: live = idx == 0; break;  // strength; seed and roles need a new snapshot
         case N60_STAGE_HEADPHONE: {
             if (idx >= kHpFixed) {  // section type / Hz / dB / Q (E13 S3); counts and polarity stay topology
                 const float *hp = paramsOf(h, r);
@@ -1233,6 +1244,7 @@ uint32_t systemLatency(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKIN
     if (r.kind == N60_STAGE_FRAC_DELAY) return static_cast<uint32_t>(paramsOf(h, r)[0]);
     if (r.kind == N60_STAGE_EXTERNAL) return r.capacity;
     if (r.kind == N60_STAGE_CROSSTALK) return xtc::latency(paramsOf(h, r));
+    if (r.kind == N60_STAGE_UPMIX) return upmixstage::latency(h->sampleRate);
     if (r.kind != N60_STAGE_PROTECTION) return 0;
     return protCfg(paramsOf(h, r), h->sampleRate, r.paramCount).latency;
 }
@@ -2717,6 +2729,7 @@ void runSystem(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames)
         case N60_STAGE_AMBIENT: runAmbient(h, r, lanes, frames); break;
         case N60_STAGE_CROSSFEED: runCrossfeed(h, r, lanes, frames); break;
         case N60_STAGE_CROSSTALK: xtc::run(h, r, lanes[r.laneA], lanes[r.laneB], frames); break;
+        case N60_STAGE_UPMIX: upmixstage::run(h, r, lanes, frames); break;
         case N60_STAGE_HEADPHONE: runHeadphone(h, r, lanes, frames); break;
         case N60_STAGE_PAUSE_GATE: runGate(h, r, lanes, frames); break;
         case N60_STAGE_BASS_MGMT: runBass(h, r, lanes, frames); break;

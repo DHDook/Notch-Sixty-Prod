@@ -6,6 +6,7 @@ enum ProductionSection: String, CaseIterable, Identifiable, Hashable {
     case dashboard
     case equalizer
     case dynamics
+    case upmixer
     case meters
     case signalPath
     case speaker3D
@@ -46,10 +47,13 @@ enum ProductionSection: String, CaseIterable, Identifiable, Hashable {
         selection: ProductionSection? = nil,
         designLanguage: Bool = false,
         signalPath: Bool = false,
-        speaker3D: Bool = false
+        speaker3D: Bool = false,
+        upmixer: Bool = false
     ) -> [ProductionSidebarGroup] {
         // E31 S2 (Q2): the Signal path row follows Meters in the Playback group, behind `e31.signal-path`.
         var playback = Self.playback
+        // E14 S3 (E34 decision 11): the Upmixer row sits between Dynamics and Meters, behind `e14.upmixer`.
+        if upmixer, let meters = playback.firstIndex(of: .meters) { playback.insert(.upmixer, at: meters) }
         // E35 S3 (G8): the 3D sound page follows Meters, behind `e35.speaker-3d`; Signal path stays last.
         if speaker3D { playback.append(.speaker3D) }
         if signalPath { playback.append(.signalPath) }
@@ -91,6 +95,7 @@ enum ProductionSection: String, CaseIterable, Identifiable, Hashable {
         case .dashboard: return "Dashboard"
         case .equalizer: return "Equalizer"
         case .dynamics: return "Dynamics"
+        case .upmixer: return "Upmixer"
         case .meters: return "Meters"
         case .signalPath: return "Signal path"
         case .speaker3D: return "3D sound"
@@ -114,6 +119,7 @@ enum ProductionSection: String, CaseIterable, Identifiable, Hashable {
         case .dashboard: return "gauge.with.dots.needle.50percent"
         case .equalizer: return "slider.horizontal.3"
         case .dynamics: return "waveform.path.ecg"
+        case .upmixer: return "speaker.wave.3"
         case .meters: return "chart.xyaxis.line"
         case .signalPath: return "point.topleft.down.to.point.bottomright.curvepath"
         case .speaker3D: return "person.wave.2"
@@ -389,6 +395,13 @@ struct ProductionRootView: View {
         return "\(output.name) · \(String(format: "%.1f", output.nominalSampleRate / 1_000)) kHz"
     }
 
+    /// E14 S3: the Speakers-page upmixer row links here while `e14.upmixer` is on.
+    private var openUpmixerAction: (@MainActor () -> Void)? {
+        guard FeatureFlags().isEnabled(.upmixer), interfaceMode.shows(.upmixer) else { return nil }
+        let navigation = navigation
+        return { navigation.navigate(to: .upmixer) }
+    }
+
     private var openSignalPathAction: (@MainActor () -> Void)? {
         guard FeatureFlags().isEnabled(.signalPath), interfaceMode.shows(.signalPath) else { return nil }
         let navigation = navigation
@@ -408,7 +421,8 @@ struct ProductionRootView: View {
                     selection: selection,
                     designLanguage: FeatureFlags().isEnabled(.designLanguage),
                     signalPath: FeatureFlags().isEnabled(.signalPath),
-                    speaker3D: FeatureFlags().isEnabled(.speaker3D)
+                    speaker3D: FeatureFlags().isEnabled(.speaker3D),
+                    upmixer: FeatureFlags().isEnabled(.upmixer)
                 ))) { group in
                     Section(group.title) {
                         ForEach(group.sections) { section in
@@ -430,6 +444,7 @@ struct ProductionRootView: View {
         .frame(minWidth: minimumWindowWidth, minHeight: 680)
         .environment(\.interfaceMode, interfaceMode)
         .environment(\.openSignalPath, openSignalPathAction)
+        .environment(\.openUpmixer, openUpmixerAction)
         .environment(\.deviceOffsetStore, { [profiles = product.profiles] table in profiles.storeDeviceOffsets(table) })
         .environment(\.speaker3DCalibration, product.multichannelCalibration)
         .onChange(of: interfaceMode, initial: true) { _, mode in
@@ -623,6 +638,8 @@ struct ProductionRootView: View {
             )
         case .dynamics:
             ProductionDynamicsView(engine: engine, reference: product.reference, profiles: product.profiles, openEqualizer: { navigation.navigate(to: .equalizer) })
+        case .upmixer:
+            ProductionUpmixerView(engine: engine, profiles: product.profiles)
         case .meters:
             ProductionMetersView(
                 engine: engine,

@@ -42,7 +42,7 @@ extension FeatureFlag {
         .filterExport, .autoDither,
         .simpleExpertModes, .driftMeter, .clockSync, .idleRender, .signalPath,
         .movingMicAverage, .timingOnlyCorrection, .pageTimingCorrection,
-        .silenceWhenOff
+        .upmixer, .silenceWhenOff
     ]
 
     /// E4 S14: the control plane renews a dead-man lease on the live anti-noise; the render path
@@ -732,5 +732,15 @@ extension FeatureFlag {
         title: "Timing correction on the Room Correction page",
         epic: "E38",
         graduated: true
+    )
+
+    /// E14 S2: the stereo-to-surround upmixer. With the flag on and the system upmix setting on, the builder adds the
+    /// UPMIX stage (correlation-mask upmix with the multichannel pass-through) on a class A layout wider than the front
+    /// pair, never while measuring, in Virtual Speakers or on headphones. The Upmixer page (S3) reaches it; S4 graduates the flag.
+    /// Swift only; the engine never reads it. Off: no UPMIX stage, the graph is as before.
+    static let upmixer = FeatureFlag(
+        id: "e14.upmixer",
+        title: "Stereo-to-surround upmixer",
+        epic: "E14"
     )
 }

@@ -12,7 +12,7 @@ import Foundation
 
 /// What can be heard as A or B.
 struct ComparisonCandidate: Identifiable, Equatable, Sendable {
-    enum Kind: Equatable, Sendable { case current, processingOff, preset(UUID), everythingOff, system(UUID), rackOn, rackBypassed, snapshot(UUID) }
+    enum Kind: Equatable, Sendable { case current, processingOff, preset(UUID), everythingOff, system(UUID), rackOn, rackBypassed, snapshot(UUID), speaker3DOn, speaker3DOff }
 
     var kind: Kind
     var name: String
@@ -26,11 +26,13 @@ struct ComparisonCandidate: Identifiable, Equatable, Sendable {
     var isSystemSide: Bool {
         switch kind {
         case .everythingOff, .system, .snapshot: return true
-        case .current, .processingOff, .preset, .rackOn, .rackBypassed: return false
+        case .current, .processingOff, .preset, .rackOn, .rackBypassed, .speaker3DOn, .speaker3DOff: return false
         }
     }
 
     var isRackSide: Bool { kind == .rackOn || kind == .rackBypassed }
+    /// E35 S3: 3D sound on or off (`BlindSpeaker3DComparison.swift`).
+    var isSpeaker3DSide: Bool { kind == .speaker3DOn || kind == .speaker3DOff }
 
     var id: String {
         switch kind {
@@ -42,6 +44,8 @@ struct ComparisonCandidate: Identifiable, Equatable, Sendable {
         case .rackOn: return ComparisonCandidates.rackOnID
         case .rackBypassed: return ComparisonCandidates.rackBypassedID
         case .snapshot(let id): return "snapshot-\(id.uuidString)"
+        case .speaker3DOn: return ComparisonCandidates.speaker3DOnID
+        case .speaker3DOff: return ComparisonCandidates.speaker3DOffID
         }
     }
 }

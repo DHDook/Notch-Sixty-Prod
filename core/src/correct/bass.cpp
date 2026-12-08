@@ -14,9 +14,12 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <cstddef>
 #include <vector>
 
+#include "bass_internal.hpp"
 #include "common.hpp"
+#include "n60/xover.h"
 #include "../measure/offline_fft.hpp"
 
 namespace {
@@ -35,6 +38,8 @@ bool isFiniteValue(double v) { return std::isfinite(v); }
 struct Resolved {
     double crossover = 80, fit_low = 20, fit_high = 120, fir_high = 160, max_delay = 0.02, max_boost = 6, reg = 0.01;
     double ir_seconds = 0;
+    bool lr4 = true;                // ABI v11: order 0 or LR4 keeps the v10 arithmetic, bit-identical
+    n60_xover_prototype proto{};    // the split's analogue prototype otherwise
 };
 
 bool resolveParams(const n60_correct_problem *problem, const n60_correct_bass_params *p, Resolved &r) {
@@ -62,6 +67,10 @@ bool resolveParams(const n60_correct_problem *problem, const n60_correct_bass_pa
     if (!isFiniteValue(r.max_boost) || r.max_boost < 0.0 || r.max_boost > 12.0) return false;
     if (!isFiniteValue(r.reg) || r.reg < 1e-6 || r.reg > 10.0) return false;
     if (!isFiniteValue(r.ir_seconds) || r.ir_seconds < 0.0) return false;
+    if (p->struct_size >= offsetof(n60_correct_bass_params, crossover_order) + sizeof(uint32_t) && p->crossover_order != 0) {
+        if (n60_xover_prototype_design(p->crossover_family, p->crossover_order, &r.proto) != N60_XOVER_OK) return false;
+        r.lr4 = p->crossover_family == N60_XOVER_FAMILY_LINKWITZ_RILEY && p->crossover_order == 4;
+    }
     for (uint32_t n = 0; n < problem->channel_count; ++n) {
         const n60_correct_bass_channel &c = p->channels[n];
         if (c.role > N60_CORRECT_BASS_ROLE_SUB) return false;
@@ -99,6 +108,13 @@ Complex crossoverResponse(bool highPass, double hz, double fc) {
     const Complex denominator = s * s + std::sqrt(2.0) * s + 1.0;
     const Complex section = (highPass ? s * s : Complex(1.0, 0.0)) / denominator;
     return section * section;
+}
+
+// ABI v11: the split of any family and order from its analogue prototype (n60/xover.h); the high-pass is the
+// s -> 1/s image of the low-pass. LR4 (and order 0) stays on crossoverResponse above, bit-identical to v10.
+Complex branchResponse(const Resolved &r, bool highPass, double hz) {
+    if (r.lr4) return crossoverResponse(highPass, hz, r.crossover);
+    return n60::correct::prototypeResponse(r.proto, highPass, hz, r.crossover);
 }
 
 struct Model {
@@ -555,9 +571,46 @@ void n60_correct_bass_defaults(const n60_correct_bass_channel *channels, n60_cor
     params->regularisation = 0.01;
 }
 
-int32_t n60_correct_bass_optimise(const n60_correct_problem *problem, const n60_correct_bass_params *params,
-                                  n60_correct_design_grid *grids, n60_correct_bass_report *report, double *before_db,
-                                  double *after_db) {
+}  // extern "C"
+
+namespace n60::correct {
+
+int32_t bassValidate(const n60_correct_problem *problem, const n60_correct_bass_params *params) {
+    if (params != nullptr && params->timing_tier == N60_CORRECT_TIMING_NONE) return N60_CORRECT_ERR_TIMING;
+    if (params != nullptr && params->timing_tier != N60_CORRECT_TIMING_LOOPBACK && params->timing_tier != N60_CORRECT_TIMING_ACOUSTIC) {
+        return N60_CORRECT_ERR_ARGUMENT;
+    }
+    Resolved rp;
+    return resolveParams(problem, params, rp) ? N60_CORRECT_OK : N60_CORRECT_ERR_ARGUMENT;
+}
+
+std::complex<double> prototypeResponse(const n60_xover_prototype &proto, bool highPass, double hz, double fc) {
+    using C = std::complex<double>;
+    const C s0(0.0, hz / fc);
+    const C s = highPass ? C(1.0, 0.0) / s0 : s0;
+    C out(1.0, 0.0);
+    for (uint32_t copy = 0; copy < proto.copies; ++copy) {
+        for (uint32_t i = 0; i < proto.count; ++i) {
+            const n60_xover_proto_section &q = proto.sections[i];
+            out *= q.second ? q.c / (s * s + q.b * s + q.c) : q.c / (s + q.c);
+        }
+    }
+    return out;
+}
+
+bool bassSpectra(const n60_correct_problem *problem, double irSeconds, std::vector<std::vector<std::complex<double>>> &out) {
+    const size_t count = static_cast<size_t>(problem->channel_count) * problem->seat_count;
+    out.assign(count, {});
+    for (size_t i = 0; i < count; ++i) {
+        if (!irOnGrid(problem->irs[i], problem->sample_rate, irSeconds, out[i])) return false;
+    }
+    return true;
+}
+
+int32_t bassOptimise(const n60_correct_problem *problem, const n60_correct_bass_params *params,
+                     const std::vector<std::vector<std::complex<double>>> *spectra, n60_correct_design_grid *grids,
+                     n60_correct_bass_report *report, double *before_db, double *after_db) {
+
     if (params != nullptr && params->timing_tier == N60_CORRECT_TIMING_NONE) return N60_CORRECT_ERR_TIMING;
     if (params != nullptr && params->timing_tier != N60_CORRECT_TIMING_LOOPBACK && params->timing_tier != N60_CORRECT_TIMING_ACOUSTIC) {
         return N60_CORRECT_ERR_ARGUMENT;
@@ -605,8 +658,14 @@ int32_t n60_correct_bass_optimise(const n60_correct_problem *problem, const n60_
     for (uint32_t n = 0; n < N; ++n) {
         const bool highPass = params->channels[n].role == N60_CORRECT_BASS_ROLE_MAIN;
         for (uint32_t k = 0; k < K; ++k) {
-            if (!irOnGrid(problem->irs[static_cast<size_t>(n) * K + k], fs, rp.ir_seconds, spectrum)) return N60_CORRECT_ERR_ALLOC;
-            for (uint32_t g = 0; g < kGrid; ++g) m.b(g, k, n) = crossoverResponse(highPass, m.freq[g], rp.crossover) * spectrum[g];
+            const std::vector<Complex> *source = &spectrum;
+            if (spectra != nullptr) {
+                source = &(*spectra)[static_cast<size_t>(n) * K + k];
+                if (source->size() != kGrid) return N60_CORRECT_ERR_ARGUMENT;
+            } else if (!irOnGrid(problem->irs[static_cast<size_t>(n) * K + k], fs, rp.ir_seconds, spectrum)) {
+                return N60_CORRECT_ERR_ALLOC;
+            }
+            for (uint32_t g = 0; g < kGrid; ++g) m.b(g, k, n) = branchResponse(rp, highPass, m.freq[g]) * (*source)[g];
         }
     }
     for (const Complex &v : m.B) if (!isFiniteValue(v.real()) || !isFiniteValue(v.imag())) return N60_CORRECT_ERR_NONFINITE;
@@ -827,6 +886,16 @@ int32_t n60_correct_bass_optimise(const n60_correct_problem *problem, const n60_
     }
     *report = out;
     return N60_CORRECT_OK;
+}
+
+}  // namespace n60::correct
+
+extern "C" {
+
+int32_t n60_correct_bass_optimise(const n60_correct_problem *problem, const n60_correct_bass_params *params,
+                                  n60_correct_design_grid *grids, n60_correct_bass_report *report, double *before_db,
+                                  double *after_db) {
+    return n60::correct::bassOptimise(problem, params, nullptr, grids, report, before_db, after_db);
 }
 
 }  // extern "C"

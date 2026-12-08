@@ -59,6 +59,21 @@ final class Speaker3DController: ObservableObject {
     /// Edits need a speaker setup to save into.
     var canEdit: Bool { arrangement != nil }
 
+    /// "Compare blind…" (E35 S3, needs `e12.blind-listening`): only while the canceller runs at a strength above 0.
+    var canCompareBlind: Bool {
+        guard case .active = status else { return false }
+        return settings.enabled && settings.strength > 0
+    }
+
+    /// Opens the Blind Listening page with 3D sound on and off as A and B. Returns false, asking nothing, when the
+    /// canceller is not running.
+    @discardableResult
+    func requestBlindComparison(_ request: BlindListeningRequest? = nil) -> Bool {
+        guard canCompareBlind else { return false }
+        (request ?? .shared).requestSpeaker3D()
+        return true
+    }
+
     static let explanation = "Cancels the sound of each speaker at the opposite ear, so a stereo recording can place sounds around you. It works for one listener sitting centred between the speakers; moving off centre or turning your head weakens it."
 
     func setEnabled(_ enabled: Bool) { edit { $0.enabled = enabled } }

@@ -171,6 +171,7 @@ struct FilterExportPlan: Equatable, Sendable {
         case s(N60_STAGE_AMBIENT): return ("Ambient compensation", .excluded(reason: "It follows the room noise at run time."))
         case s(N60_STAGE_IMAGE): return ("Stereo image", .excluded(reason: "It depends on the signal (stereo mode and widener), so no fixed filter represents it."))
         case s(N60_STAGE_CROSSTALK): return ("Crosstalk cancellation", .excluded(reason: "It is built for a measured listening position and is not exported."))
+        case s(N60_STAGE_UPMIX): return ("Upmix", .excluded(reason: "It steers each sound by its level between the speakers as it plays, so no fixed filter represents it."))
         case s(N60_STAGE_PAUSE_GATE): return ("Pause gate", .excluded(reason: "It gates on silence, which a fixed filter cannot do."))
         case s(N60_STAGE_EXTERNAL): return ("Audio Unit rack", .excluded(reason: "A third-party Audio Unit has no filter description."))
         case s(N60_STAGE_PROTECTION): return ("Output protection", .excluded(reason: "A limiter changes with the level, so no fixed filter represents it."))

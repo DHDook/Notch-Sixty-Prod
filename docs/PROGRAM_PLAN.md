@@ -548,8 +548,8 @@ complete, speaker ANC qualified, and a full hardware regression passing at every
 
 Plan: `docs/epics/E14.md` (owner answered Q1–Q6, 25 Nov 2026; method revised 5 Dec 2026; flag `e14.upmixer`).
 
-- [ ] One stereo-to-layout upmix for 5.1, 7.1 and 7.1.4: centre extraction, ambience to surrounds and heights
-- [ ] A single strength control, and a bypass for content that is already multichannel
+- [~] One stereo-to-layout upmix for 5.1, 7.1 and 7.1.4: centre extraction, ambience to surrounds and heights (S2 built dark; S3 page, S4 graduation)
+- [x] A single strength control, and a bypass for content that is already multichannel (S2 built dark: stage, live strength and pass-through; S3 wires the page)
 - Owner decision, 11 Nov 2026: multiple upmix modes, per-layout presets and tuning controls are after v1 (`docs/V2_ROADMAP.md`, V2-9)
 - Owner decisions, 5 Dec 2026: the upmix uses the expired Avendano–Jot inter-channel correlation mask with level-only panning, never a principal-component split (S1b `e14/upmix-core-mask` replaces S1's); patent gap G2 closed on the owner's acceptance of our claim reading (not legal advice); an ML mask upmix is explored in v2 (V2-9)
 
@@ -768,7 +768,7 @@ graduated in its last slice, and is added to this section by its first slice PR.
   - [ ] I4 also includes the music-only larger crossover budget, up to about 250 ms with Video mode off (V2-30 moved from v2 to v1, owner 6 Dec 2026; built in S9, no new slice)
   - [ ] S10 `e38/xover-phase-routed-ship` (needs-owner): phase-compensated routed ways, lip-sync total, E22 bench item, flag graduated
 - [ ] I5 suggested crossover frequency (admitted 6 Dec 2026; flag `e38.crossover-suggest`; plan approved 6 Dec 2026)
-  - [ ] S11 `e38/xover-suggest-core` (needs-owner: core, correct and xover ABI): mains/sub scan through the joint optimiser (family and order modelled), multi-way usable bands, distortion penalty
+  - [~] S11 `e38/xover-suggest-core` (needs-owner: core, correct ABI 11): mains/sub scan through the joint optimiser (family and order modelled), multi-way usable bands, distortion penalty (built dark; wired by S12)
   - [ ] S12 `e38/xover-suggest-ship`: suggestion lines on the Bass step, Speakers page and routing editor, E22 bench item, flag graduated
 - [ ] I6 silence the Mac when processing is off (admitted 6 Dec 2026; flag `e38.silence-when-off`)
   - [~] S8 `e38/silence-when-off` (needs-owner: Core Audio process tap, lifecycle hook): one path-independent processing-off policy, muted device-scoped silence tap on the output the session taps, Settings switch (on by default), processing-off status on Dashboard, menu bar panel, tray icon and Settings, volume greyed while off, flag added off — PR pending (built dark; wired by S9)

@@ -74,6 +74,17 @@ if selected e13_generic_hrtf_reference; then
     echo "::endgroup::"
 fi
 
+# E38 S11: suggested crossover frequency (multiroom mains/sub against a brute-force scan; two-way usable bands against analytic edges) at the eight rates.
+if selected e38_xoversuggest_reference; then
+    echo "::group::e38_xoversuggest_reference"
+    if python3 -I ci/acoustic_reference_lab/e38_xoversuggest_reference.py; then
+        passed+=(e38_xoversuggest_reference)
+    else
+        failed+=(e38_xoversuggest_reference)
+    fi
+    echo "::endgroup::"
+fi
+
 # E38 S1: moving-microphone spatial average (still and moving mic, multiroom) against the seats' power mean at the eight rates.
 if selected e38_movingmic_reference; then
     echo "::group::e38_movingmic_reference"
