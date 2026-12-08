@@ -1,4 +1,3 @@
-import Accelerate
 import Foundation
 
 /// E22 S0b (`e22.bench-kit`): offline analysis of a loopback capture (a cable from an output to an input). Pure,
@@ -57,8 +56,11 @@ enum LoopbackProbe {
         guard captured.count >= needed else { return nil }
         let segment = Array(reference[referenceStart..<(referenceStart + m)])
         let window = Array(captured[base..<needed])
-        var corr = [Float](repeating: 0, count: lagCount)
-        vDSP_conv(window, 1, segment, 1, &corr, 1, vDSP_Length(lagCount), vDSP_Length(m))
+        // Cross-correlation corr[k] = sum_j window[k + j] segment[j], as the full convolution with the reversed
+        // segment read from index m - 1 (libn60core, E21 S14 part 2 G78).
+        let full = MeasurementCore.convolve(window, Array(segment.reversed()))
+        guard full.count >= m - 1 + lagCount else { return nil }
+        let corr = Array(full[(m - 1)..<(m - 1 + lagCount)])
 
         var segmentEnergy = 0.0
         for s in segment { segmentEnergy += Double(s) * Double(s) }
@@ -87,7 +89,7 @@ enum LoopbackProbe {
 
     static func samplePeakDBFS(_ x: [Float]) -> Double {
         var peak: Float = 0
-        vDSP_maxmgv(x, 1, &peak, vDSP_Length(x.count))
+        for v in x { peak = max(peak, abs(v)) }
         return toDB(Double(peak))
     }
 

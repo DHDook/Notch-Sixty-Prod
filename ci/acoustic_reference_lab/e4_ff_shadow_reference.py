@@ -52,7 +52,7 @@ def build_and_run():
             [cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror",
              "-I" + str(RT), "-I" + str(ROOT / "core/include"), "-c", str(ROOT / "core/src/anc/ff_shadow.cpp"), "-o", str(objects[1])],
             [cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
-             "-I" + str(RT), "-I" + str(ROOT / "core/include"), str(PROBE), *map(str, objects),
+             "-I" + str(RT), "-I" + str(ROOT / "core/include"), "-I" + str(ROOT / "ci"), str(PROBE), *map(str, objects),
              "-lc++", "-lm", "-o", str(binary)],
         ]
         for step in steps:

@@ -10,6 +10,9 @@
  *  - golden hashes: N-channel and binaural renders have no kernel reference, so a per-layout, per-rate
  *    hash of the lane-block energies (0.05 dB steps) is stored below. A mismatch means the render
  *    changed: regenerate only by an explicit, reviewed change (run with N60_PARITY_PRINT=1 and paste);
+ *    each golden also stores an energy fingerprint (E21 S14 part 2, G32): the mean lane-block level in dB and a
+ *    lane-weighted mean, compared within 0.02 dB. N60_PARITY_GOLDEN_MODE=energy checks only the fingerprint, for
+ *    toolchains whose libm or FFT rounds a block across a 0.05 dB hash step (clang-cl on Windows, the vDSP build);
  *  - acoustic reference-lab case: the steady-state gain of a 1 kHz tone through a +6 dB peaking filter
  *    at 1 kHz is 6 dB at every rate, and the stereo graph is transparent with every stage off;
  *  - upmix reference-lab case (E14 S2, every run at all eight rates): a 1 kHz tone level-panned across the front pair,
@@ -18,7 +21,7 @@
  *
  * N60_PARITY_FULL=1 runs the full corpus at all eight rates and prints render timings (macos-full);
  * otherwise the short corpus runs at 48, 192 and 384 kHz (pr.yml). Apple-only: the binaural stage uses
- * the platform FFT, so the goldens are pinned to the macOS arm64 toolchain. N60_PARITY_NO_GOLDENS=1 skips them (RTSan on Linux). */
+ * the platform FFT, so the hashes are pinned to the macOS arm64 toolchain. N60_PARITY_NO_GOLDENS=1 skips them (RTSan on Linux). */
 #define _POSIX_C_SOURCE 200809L
 #include <math.h>
 #include <stdint.h>
@@ -238,7 +241,12 @@ static uint64_t fnv(uint64_t h, int64_t v) {
     return h;
 }
 
-static uint64_t renderHash(double rate, uint32_t layoutId, int binaural, double *msPerSec) {
+/* Energy fingerprint of a render (G32): the mean of every lane-block level in dB, and the same mean weighted by lane
+ * number (1-based), so a swapped or silent lane moves it. Rounding near a hash step moves either by far less than 0.02 dB. */
+typedef struct { double meanDB; double laneDB; } Energy;
+enum { ENERGY_FLOOR_DB = -120 };
+
+static uint64_t renderHash(double rate, uint32_t layoutId, int binaural, double *msPerSec, Energy *energy) {
     n60_layout lay;
     n60_layout_standard(layoutId, &lay);
     float peq[8];
@@ -276,6 +284,7 @@ static uint64_t renderHash(double rate, uint32_t layoutId, int binaural, double 
     rngState = 31;
     uint32_t sweep = 0;
     uint64_t h = 1469598103934665603ull;
+    double sumDB = 0, sumLaneDB = 0, laneWeight = 0;
     struct timespec t0, t1;
     double busy = 0;
     for (int blk = 0; blk < NBLOCKS; blk++) {
@@ -289,18 +298,25 @@ static uint64_t renderHash(double rate, uint32_t layoutId, int binaural, double 
             for (uint32_t i = 0; i < BLOCK; i++) { CHECK(isfinite(io.out[c][i]), "non-finite output"); e += (double)io.out[c][i] * io.out[c][i]; }
             double db = 10.0 * log10(e / BLOCK + 1e-14);
             h = fnv(h, (int64_t)floor(db / 0.05 + 0.5));
+            /* Levels below the floor are numerical residue, whose rounding differs between libms: clamp them. */
+            const double level = db < ENERGY_FLOOR_DB ? ENERGY_FLOOR_DB : db;
+            sumDB += level;
+            sumLaneDB += (double)(c + 1) * level;
+            laneWeight += (double)(c + 1);
         }
     }
     *msPerSec = 1000.0 * busy / ((double)NBLOCKS * BLOCK / rate);
+    energy->meanDB = sumDB / ((double)NBLOCKS * lay.channelCount);
+    energy->laneDB = sumLaneDB / laneWeight;
     n60_graph_retire(g);
     n60_layout_graph_free(lg);
     return h;
 }
 
-typedef struct { uint32_t layout; int binaural; double rate; uint64_t hash; } Golden;
+typedef struct { uint32_t layout; int binaural; double rate; uint64_t hash; double meanDB; double laneDB; } Golden;
 #include "test_parity_suite_goldens.inc"
 
-static void testGoldens(int print) {
+static void testGoldens(int print, int energyOnly) {
     size_t seen = 0;
     static const uint32_t layouts[] = {N60_LAYOUT_STEREO, N60_LAYOUT_5_1, N60_LAYOUT_7_1, N60_LAYOUT_5_1_2,
                                        N60_LAYOUT_5_1_4, N60_LAYOUT_7_1_4, N60_LAYOUT_9_1_6};
@@ -312,16 +328,25 @@ static void testGoldens(int print) {
                 const int shortSet = rate == 48000 || rate == 192000 || rate == 384000;
                 if (!gFull && !shortSet && !print) continue;
                 double ms = 0;
-                const uint64_t h = renderHash(rate, layouts[l], bin, &ms);
-                if (print) { printf("    {%u, %d, %.0f, 0x%016llxull},\n", layouts[l], bin, rate, (unsigned long long)h); continue; }
+                Energy en;
+                const uint64_t h = renderHash(rate, layouts[l], bin, &ms, &en);
+                if (print) {
+                    printf("    {%u, %d, %.0f, 0x%016llxull, %.6f, %.6f},\n", layouts[l], bin, rate, (unsigned long long)h, en.meanDB,
+                           en.laneDB);
+                    continue;
+                }
                 if (gFull) printf("timing layout %u%s rate %.0f: %.2f ms per second of audio\n", layouts[l], bin ? " binaural" : "", rate, ms);
                 int found = 0;
                 for (size_t k = 0; k < sizeof kGoldens / sizeof kGoldens[0]; k++) {
                     if (kGoldens[k].layout == layouts[l] && kGoldens[k].binaural == bin && kGoldens[k].rate == rate) {
                         found = 1;
                         seen++;
-                        CHECK(kGoldens[k].hash == h, "golden mismatch layout %u%s rate %.0f: got 0x%016llx want 0x%016llx",
-                              layouts[l], bin ? " binaural" : "", rate, (unsigned long long)h, (unsigned long long)kGoldens[k].hash);
+                        CHECK(energyOnly || kGoldens[k].hash == h,
+                              "golden mismatch layout %u%s rate %.0f: got 0x%016llx want 0x%016llx", layouts[l], bin ? " binaural" : "",
+                              rate, (unsigned long long)h, (unsigned long long)kGoldens[k].hash);
+                        CHECK(fabs(en.meanDB - kGoldens[k].meanDB) < 0.02 && fabs(en.laneDB - kGoldens[k].laneDB) < 0.02,
+                              "energy golden mismatch layout %u%s rate %.0f: got %.6f / %.6f dB want %.6f / %.6f dB", layouts[l],
+                              bin ? " binaural" : "", rate, en.meanDB, en.laneDB, kGoldens[k].meanDB, kGoldens[k].laneDB);
                     }
                 }
                 CHECK(found, "no golden for layout %u%s rate %.0f", layouts[l], bin ? " binaural" : "", rate);
@@ -456,7 +481,7 @@ int main(void) {
     const char *full = getenv("N60_PARITY_FULL");
     gFull = full && full[0] == '1';
     const char *print = getenv("N60_PARITY_PRINT");
-    if (print && print[0] == '1') { testGoldens(1); return 0; }
+    if (print && print[0] == '1') { testGoldens(1, 0); return 0; }
     for (size_t r = 0; r < 8; r++) testReferenceLabUpmix(kRates[r]);
     for (size_t r = 0; r < 8; r++) {
         const double rate = kRates[r];
@@ -473,7 +498,8 @@ int main(void) {
     /* E20 G11: N60_PARITY_NO_GOLDENS=1 skips only the platform-pinned hashes, so the front-pair, live-edit and reference-lab
      * checks (every stage, every rate) run portably under RealtimeSanitizer on Linux (macos-full core-rtsan). */
     const char *noGold = getenv("N60_PARITY_NO_GOLDENS");
-    if (!(noGold && noGold[0] == '1')) testGoldens(0);
+    const char *mode = getenv("N60_PARITY_GOLDEN_MODE");
+    if (!(noGold && noGold[0] == '1')) testGoldens(0, mode && strcmp(mode, "energy") == 0);
     if (failures) {
         fprintf(stderr, "%d failure(s)\n", failures);
         return 1;
