@@ -605,12 +605,14 @@ extension FeatureFlag {
 
     /// E37: multi-DAC clock following. A master device's IOProc runs the graph; each satellite device reads an SPSC ring through
     /// an adaptive resampler steered by a delay-locked loop on per-device time stamps, with a bit-exact bypass when two devices
-    /// share a clock. S1 adds only the core (`n60/clock.h`); no Swift reads the flag yet (S2 starts the session). Off: today's
-    /// single-device output and the aggregate path. Removed in the flag-cleanup phase.
+    /// share a clock. Swift reads it in `CoreAudioNChannelTransportSession` (satellite outputs for a multi-device route) and
+    /// the bridges. Graduated in S6 (7 Dec 2026): available by default; `-NotchSixtyFeatures -e37.clock-sync` switches it off,
+    /// and off keeps today's single-device output and the aggregate path. Removed in the flag-cleanup phase.
     static let clockSync = FeatureFlag(
         id: "e37.clock-sync",
         title: "Multi-DAC clock sync",
-        epic: "E37"
+        epic: "E37",
+        graduated: true
     )
 
     /// E23 S5: the engine skips whole blocks of exact digital silence once every tail has decayed (core `n60_graph_set_idle_policy`).
