@@ -24,6 +24,7 @@ enum SystemArrangementApplier {
                 max(topologyPreset.crossoverHz, SystemSetupTopologyPreset.crossoverRangeHz.lowerBound),
                 SystemSetupTopologyPreset.crossoverRangeHz.upperBound)
             target.bassManagement.topology = topologyPreset.slope
+            topologyPreset.phase.write(to: &target.bassManagement)
         }
         target = compiled.apply(to: target)
         // Clearing the profile first keeps each validation true whichever way the bass switch moves.

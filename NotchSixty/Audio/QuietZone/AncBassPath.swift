@@ -144,11 +144,11 @@ struct AncBassPathState: Equatable, Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         var data = Data(path.tag.utf8)
-        if case .appSplitter(let bass) = path, let json = try? encoder.encode(bass) { data.append(json) }
+        if case .appSplitter(let bass) = path, let json = try? encoder.encode(bass.ancFingerprintFields) { data.append(json) }
         if let arrangement, let json = try? encoder.encode(arrangement) { data.append(json) }
         if case .subOutput = path {
             data.append(Data("|subOutput-v2".utf8))
-            if let splitter, let json = try? encoder.encode(splitter) { data.append(json) }
+            if let splitter, let json = try? encoder.encode(splitter.ancFingerprintFields) { data.append(json) }
         }
         let digest = SHA256.hash(data: data)
         return AncBassPathFingerprint(value: digest.map { String(format: "%02x", $0) }.joined())
@@ -253,5 +253,22 @@ struct CombinedAncPathRecord: Codable, Equatable, Sendable {
             throw DecodingError.dataCorruptedError(
                 forKey: .schemaVersion, in: c, debugDescription: "invalid combined ANC path record")
         }
+    }
+}
+
+extension BassManagementConfiguration {
+    /// E38 S9: the fields the ANC bass-path fingerprint hashes. The crossover phase mode and its compensation are in it
+    /// (a new mode makes positions stale, as a new frequency does); Video mode and the latency budget only decide whether
+    /// the mode plays, and Quiet Zone refuses any chosen mode but minimum phase (`SubAwareAncReadiness`), so they are left
+    /// out. With `e38.crossover-phase-modes` off a stored mode is left out too (nothing plays it).
+    var ancFingerprintFields: BassManagementConfiguration {
+        var fields = self
+        fields.videoMode = nil
+        fields.phaseLatencyBudget = nil
+        if CrossoverPhaseResolver.effectiveMode(self, flagEnabled: CrossoverPhaseResolver.flagEnabled) == .minimum {
+            fields.phaseMode = nil
+        }
+        if fields.phaseMode != .compensated { fields.phaseCompensation = nil }
+        return fields
     }
 }

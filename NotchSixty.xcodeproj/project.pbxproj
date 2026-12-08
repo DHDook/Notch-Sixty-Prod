@@ -99,6 +99,7 @@
 		E21C00000000000000000002 /* correction.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21C00000000000000000001 /* correction.cpp */; };
 		E8A000000000000000000021 /* xover.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E8A000000000000000000011 /* xover.cpp */; };
 		E8A150000000000000000002 /* align.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E8A150000000000000000001 /* align.cpp */; };
+		E38A90000000000000000002 /* phase_comp.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E38A90000000000000000001 /* phase_comp.cpp */; };
 		E9B600000000000000000001 /* headroom.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E9B600000000000000000002 /* headroom.cpp */; };
 		E33A21000000000000000001 /* eqfit.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E33A21000000000000000002 /* eqfit.cpp */; };
 		E33A26000000000000000001 /* eqmatched.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E33A26000000000000000002 /* eqmatched.cpp */; };
@@ -269,6 +270,7 @@
 		E19A00000000000000000011 /* design.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = mimo/design.cpp; sourceTree = "<group>"; };
 		E8A000000000000000000011 /* xover.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = xover/xover.cpp; sourceTree = "<group>"; };
 		E8A150000000000000000001 /* align.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = xover/align.cpp; sourceTree = "<group>"; };
+		E38A90000000000000000001 /* phase_comp.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = xover/phase_comp.cpp; sourceTree = "<group>"; };
 		E9B600000000000000000002 /* headroom.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = headroom/headroom.cpp; sourceTree = "<group>"; };
 		E33A21000000000000000002 /* eqfit.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = eqfit/eqfit.cpp; sourceTree = "<group>"; };
 		E33A26000000000000000002 /* eqmatched.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = eqmatched.cpp; sourceTree = "<group>"; };
@@ -457,6 +459,7 @@
 				E21C00000000000000000001 /* correction.cpp */,
 				E8A000000000000000000011 /* xover.cpp */,
 				E8A150000000000000000001 /* align.cpp */,
+				E38A90000000000000000001 /* phase_comp.cpp */,
 				E9B600000000000000000002 /* headroom.cpp */,
 				E33A21000000000000000002 /* eqfit.cpp */,
 				E33A26000000000000000002 /* eqmatched.cpp */,
@@ -715,6 +718,7 @@
 				E21C00000000000000000002 /* correction.cpp in Sources */,
 				E8A000000000000000000021 /* xover.cpp in Sources */,
 				E8A150000000000000000002 /* align.cpp in Sources */,
+				E38A90000000000000000002 /* phase_comp.cpp in Sources */,
 				E9B600000000000000000001 /* headroom.cpp in Sources */,
 				E33A21000000000000000001 /* eqfit.cpp in Sources */,
 				E33A26000000000000000001 /* eqmatched.cpp in Sources */,
