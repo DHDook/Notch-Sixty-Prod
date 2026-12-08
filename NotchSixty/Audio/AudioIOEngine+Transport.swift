@@ -49,6 +49,7 @@ extension AudioIOEngine {
         mirrorLifecycleState()
         // E23 S8 (G73): every exit from the hold puts back the device mute or volume the hold set.
         if leavingHold { exclusiveHoldEnded(next: nextState) }
+        transport.lifecycleObserver?(nextState)  // E38 I6: the processing-off silence tap follows the lifecycle
     }
 
     func buildTransport(output: AudioOutputDevice) throws {

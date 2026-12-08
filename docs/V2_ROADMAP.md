@@ -28,7 +28,7 @@ constraints follow from that, and most of v2 is what becomes possible when one i
 | macOS only | V2-4 (iPhone and iPad companion for the Mac app); other platforms are v3 (V3-1 to V3-3) |
 | No licensed decoders or data | V2-6, V2-7, V2-8 |
 
-The other epics (V2-9 to V2-11, V2-13, V2-15 to V2-25, V2-29 and V2-31; V2-30 moved to v1) are features left out of v1 for priority or scope; the last column of the table below says which need an owner decision first.
+The other epics (V2-9 to V2-11, V2-13, V2-15 to V2-25, V2-29, V2-31 and V2-32; V2-30 moved to v1) are features left out of v1 for priority or scope; the last column of the table below says which need an owner decision first.
 
 ## Epics at a glance
 
@@ -64,6 +64,7 @@ The other epics (V2-9 to V2-11, V2-13, V2-15 to V2-25, V2-29 and V2-31; V2-30 mo
 | V2-29 | ML core | Medium | E21 | Yes: any third-party runtime; per user, the training-data licence and patent search |
 | V2-30 | Music-only larger crossover latency budget (moved to v1, E38 I4, 6 Dec 2026) | Small | E38 I4 | No |
 | V2-31 | Guided driver distortion capture | Medium | E38 I5, E11 S3 | No |
+| V2-32 | Smoother "Above f" crossover phase weighting | Small | E38 I4 | No |
 
 Sizes are rough: small is one or two slices, medium three to six, large more than six.
 
@@ -377,6 +378,15 @@ behind its own platform backend and UI shell.
 | V3-1 | Windows edition (was V2-14) | Very large | E21, V3-2 | Yes: driver, installer, UI shell, price |
 | V3-2 | Headless endpoint and Linux (was V2-5) | Large | E21 | Yes: UI shell, distribution, price |
 | V3-3 | Mobile editions (exploration first) | Medium to large | E21, V2-4 | Yes: which platforms and options, after the investigation |
+
+### V2-32 Smoother "Above f" crossover phase weighting (owner, 7 Dec 2026; follows E38 I4, G23)
+
+E38's "Above f" weighting corrects phase only above the crossover, but its half-cosine weighting steps make a narrow
+group-delay spike at the transition and it needs more latency than Full (about 80 ms against 20 ms for LR24 at 80 Hz),
+so v1's Speakers picker offers only linear and Full; the core weighting stays for E38 S10's routed ways.
+
+- [ ] A smoother weighting (or a group-delay-aware design) that needs less latency than Full for the same passband
+- [ ] Offer it in the Speakers picker when it is cheaper than Full; tests at the eight rates
 
 ### V3-1 Windows edition (was V2-14)
 

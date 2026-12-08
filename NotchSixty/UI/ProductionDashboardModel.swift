@@ -54,6 +54,10 @@ struct DashboardInputs: Equatable {
     /// E23 S7c (E12 G69): what the overload step-down paused and why (`OverloadStepDownStatus.notice`); nil when nothing is.
     var overloadNotice: String?
 
+    /// E38 I6: "Processing off: output silenced" or "Processing off: audio plays unprocessed"; nil while processing
+    /// runs or with `e38.silence-when-off` off.
+    var processingOff: String?
+
     /// E37 G28: a satellite DAC resamples by 200 ppm or more (`AudioIOEngine.clockDriftAlarm`); nil otherwise.
     var clockDriftAlarm: String?
 
@@ -149,6 +153,8 @@ struct DashboardNowPlaying: Equatable {
     var output: String
     var sampleRate: String
     var volume: String
+    /// E38 I6: the processing-off status line; nil when there is none.
+    var processingOff: String? = nil
 }
 
 struct DashboardState: Equatable {
@@ -176,7 +182,7 @@ enum DashboardModel {
         DashboardNowPlaying(
             title: i.presetName, unsavedMark: i.presetDirty, reason: i.switchReason,
             output: i.outputName ?? "No output chosen", sampleRate: sampleRateText(i.sampleRate),
-            volume: i.muted ? "Muted" : i.volumeReadout)
+            volume: i.muted ? "Muted" : i.volumeReadout, processingOff: i.processingOff)
     }
 
     static func sampleRateText(_ rate: Double?) -> String {

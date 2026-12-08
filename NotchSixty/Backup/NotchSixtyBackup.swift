@@ -25,6 +25,8 @@ struct NotchSixtyBackupPreferences: Codable, Equatable, Sendable {
     var localAPILANEnabled: Bool? = nil
     /// E12 S31b (G108): "simple" or "expert". Optional so older backups decode; missing leaves the setting alone.
     var interfaceMode: String? = nil
+    /// E38 I6: "Silence the Mac when processing is off". Optional so older backups decode; missing leaves it alone.
+    var silenceWhenProcessingOff: Bool? = nil
 
     func validate() throws {
         guard schemaVersion == Self.currentSchemaVersion,
