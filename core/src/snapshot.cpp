@@ -340,7 +340,7 @@ size_t stateStrideFor(const n60_stage_desc &s, double rate, uint32_t firScheme) 
         default: {
             size_t lane = 0, shared = 0;
             if (isDspKind(s.kind)) dspSizes(s, firScheme, lane, shared);
-            else if (isSystemKind(s.kind)) systemSizes(s, rate, lane, shared);
+            else if (isSystemKind(s.kind)) systemSizes(s, rate, 0, lane, shared);
             else if (isMatrixKind(s.kind)) matrixSizes(s, rate, lane, shared);
             else if (isGeneratorKind(s.kind)) generatorSizes(s, rate, lane, shared);
             else if (isCleanupKind(s.kind)) cleanupSizes(s, rate, lane, shared);
@@ -354,10 +354,10 @@ size_t stateStrideFor(const n60_stage_desc &s, double rate, uint32_t firScheme) 
     }
 }
 
-size_t sharedBytesFor(const n60_stage_desc &s, double rate, uint32_t firScheme) {
+size_t sharedBytesFor(const n60_stage_desc &s, double rate, uint32_t firScheme, uint32_t outCh) {
     size_t lane = 0, shared = 0;
     if (isDspKind(s.kind)) dspSizes(s, firScheme, lane, shared);
-    else if (isSystemKind(s.kind)) systemSizes(s, rate, lane, shared);
+    else if (isSystemKind(s.kind)) systemSizes(s, rate, outCh, lane, shared);
     else if (isMatrixKind(s.kind)) matrixSizes(s, rate, lane, shared);
     else if (isGeneratorKind(s.kind)) generatorSizes(s, rate, lane, shared);
     else if (isCleanupKind(s.kind)) cleanupSizes(s, rate, lane, shared);
@@ -426,21 +426,21 @@ n60_status validateDesc(const n60_graph_desc &d) {
         if (isSystemKind(s.kind)) {
             const n60_status v = validateSystemStage(s, d.sampleRate, d.outputChannels);
             if (v != N60_STATUS_OK) return v;
-            total += (stateStrideFor(s, d.sampleRate, d.firScheme) * laneCountFor(s, d.outputChannels)) + sharedBytesFor(s, d.sampleRate, d.firScheme);
+            total += (stateStrideFor(s, d.sampleRate, d.firScheme) * laneCountFor(s, d.outputChannels)) + sharedBytesFor(s, d.sampleRate, d.firScheme, d.outputChannels);
             if (total > kMaxArenaBytes) return N60_STATUS_OUT_OF_MEMORY;
             continue;
         }
         if (isDspKind(s.kind)) {
             const n60_status v = validateDspStage(s, d.sampleRate, d.outputChannels, d.firScheme);
             if (v != N60_STATUS_OK) return v;
-            total += (stateStrideFor(s, d.sampleRate, d.firScheme) * laneCountFor(s, d.outputChannels)) + sharedBytesFor(s, d.sampleRate, d.firScheme);
+            total += (stateStrideFor(s, d.sampleRate, d.firScheme) * laneCountFor(s, d.outputChannels)) + sharedBytesFor(s, d.sampleRate, d.firScheme, d.outputChannels);
             if (total > kMaxArenaBytes) return N60_STATUS_OUT_OF_MEMORY;
             continue;
         }
         if (isMatrixKind(s.kind)) {
             const n60_status v = validateMatrixStage(s, d.sampleRate, d.outputChannels);
             if (v != N60_STATUS_OK) return v;
-            total += (stateStrideFor(s, d.sampleRate, d.firScheme) * laneCountFor(s, d.outputChannels)) + sharedBytesFor(s, d.sampleRate, d.firScheme) +
+            total += (stateStrideFor(s, d.sampleRate, d.firScheme) * laneCountFor(s, d.outputChannels)) + sharedBytesFor(s, d.sampleRate, d.firScheme, d.outputChannels) +
                      size_t(s.paramCount) * sizeof(float);
             if (total > kMaxArenaBytes) return N60_STATUS_OUT_OF_MEMORY;
             continue;
@@ -449,14 +449,14 @@ n60_status validateDesc(const n60_graph_desc &d) {
             const n60_status v = feed ? validateProbeFeed(s, d.stages[i + 1], d.sampleRate, d.outputChannels)
                                       : validateGeneratorStage(s, d.sampleRate, d.outputChannels);
             if (v != N60_STATUS_OK) return v;
-            total += (stateStrideFor(s, d.sampleRate, d.firScheme) * laneCountFor(s, d.outputChannels)) + sharedBytesFor(s, d.sampleRate, d.firScheme);
+            total += (stateStrideFor(s, d.sampleRate, d.firScheme) * laneCountFor(s, d.outputChannels)) + sharedBytesFor(s, d.sampleRate, d.firScheme, d.outputChannels);
             if (total > kMaxArenaBytes) return N60_STATUS_OUT_OF_MEMORY;
             continue;
         }
         if (isCleanupKind(s.kind)) {
             const n60_status v = validateCleanupStage(s, d.sampleRate, d.outputChannels);
             if (v != N60_STATUS_OK) return v;
-            total += (stateStrideFor(s, d.sampleRate, d.firScheme) * laneCountFor(s, d.outputChannels)) + sharedBytesFor(s, d.sampleRate, d.firScheme) +
+            total += (stateStrideFor(s, d.sampleRate, d.firScheme) * laneCountFor(s, d.outputChannels)) + sharedBytesFor(s, d.sampleRate, d.firScheme, d.outputChannels) +
                      size_t(s.paramCount) * sizeof(float);
             if (total > kMaxArenaBytes) return N60_STATUS_OUT_OF_MEMORY;
             continue;
@@ -464,7 +464,7 @@ n60_status validateDesc(const n60_graph_desc &d) {
         if (isImageKind(s.kind)) {
             const n60_status v = validateImageStage(s, d.sampleRate, d.outputChannels);
             if (v != N60_STATUS_OK) return v;
-            total += (stateStrideFor(s, d.sampleRate, d.firScheme) * laneCountFor(s, d.outputChannels)) + sharedBytesFor(s, d.sampleRate, d.firScheme) +
+            total += (stateStrideFor(s, d.sampleRate, d.firScheme) * laneCountFor(s, d.outputChannels)) + sharedBytesFor(s, d.sampleRate, d.firScheme, d.outputChannels) +
                      size_t(s.paramCount) * sizeof(float);
             if (total > kMaxArenaBytes) return N60_STATUS_OUT_OF_MEMORY;
             continue;
@@ -472,7 +472,7 @@ n60_status validateDesc(const n60_graph_desc &d) {
         if (isLoudnessKind(s.kind)) {
             const n60_status v = validateLoudnessStage(s, d.sampleRate, d.outputChannels);
             if (v != N60_STATUS_OK) return v;
-            total += (stateStrideFor(s, d.sampleRate, d.firScheme) * laneCountFor(s, d.outputChannels)) + sharedBytesFor(s, d.sampleRate, d.firScheme) +
+            total += (stateStrideFor(s, d.sampleRate, d.firScheme) * laneCountFor(s, d.outputChannels)) + sharedBytesFor(s, d.sampleRate, d.firScheme, d.outputChannels) +
                      size_t(s.paramCount) * sizeof(float);
             if (total > kMaxArenaBytes) return N60_STATUS_OUT_OF_MEMORY;
             continue;
@@ -480,7 +480,7 @@ n60_status validateDesc(const n60_graph_desc &d) {
         if (isMultibandKind(s.kind)) {
             const n60_status v = validateMultibandStage(s, d.sampleRate, d.outputChannels);
             if (v != N60_STATUS_OK) return v;
-            total += (stateStrideFor(s, d.sampleRate, d.firScheme) * laneCountFor(s, d.outputChannels)) + sharedBytesFor(s, d.sampleRate, d.firScheme) +
+            total += (stateStrideFor(s, d.sampleRate, d.firScheme) * laneCountFor(s, d.outputChannels)) + sharedBytesFor(s, d.sampleRate, d.firScheme, d.outputChannels) +
                      size_t(s.paramCount) * sizeof(float);
             if (total > kMaxArenaBytes) return N60_STATUS_OUT_OF_MEMORY;
             continue;
@@ -488,7 +488,7 @@ n60_status validateDesc(const n60_graph_desc &d) {
         if (isMimoKind(s.kind)) {
             const n60_status v = validateMimoStage(s, d.sampleRate, d.outputChannels);
             if (v != N60_STATUS_OK) return v;
-            total += (stateStrideFor(s, d.sampleRate, d.firScheme) * laneCountFor(s, d.outputChannels)) + sharedBytesFor(s, d.sampleRate, d.firScheme) +
+            total += (stateStrideFor(s, d.sampleRate, d.firScheme) * laneCountFor(s, d.outputChannels)) + sharedBytesFor(s, d.sampleRate, d.firScheme, d.outputChannels) +
                      size_t(s.paramCount) * sizeof(float);
             if (total > kMaxArenaBytes) return N60_STATUS_OUT_OF_MEMORY;
             continue;
@@ -496,7 +496,7 @@ n60_status validateDesc(const n60_graph_desc &d) {
         if (isRouteKind(s.kind)) {
             const n60_status v = validateRouteStage(s, d.sampleRate, d.outputChannels);
             if (v != N60_STATUS_OK) return v;
-            total += (stateStrideFor(s, d.sampleRate, d.firScheme) * laneCountFor(s, d.outputChannels)) + sharedBytesFor(s, d.sampleRate, d.firScheme) +
+            total += (stateStrideFor(s, d.sampleRate, d.firScheme) * laneCountFor(s, d.outputChannels)) + sharedBytesFor(s, d.sampleRate, d.firScheme, d.outputChannels) +
                      size_t(s.paramCount) * sizeof(float);
             if (total > kMaxArenaBytes) return N60_STATUS_OUT_OF_MEMORY;
             continue;
@@ -595,7 +595,7 @@ n60_status layoutArena(const n60_graph_desc &d, ArenaPlan &a) {
         plan[i].coef = off;
         if (s.kind == N60_STAGE_PEQ) off += alignUp(sizeof(PeqSec) * (s.paramCount / kPeqParamsPerSection));
         plan[i].shared = off;
-        off += alignUp(sharedBytesFor(s, d.sampleRate, d.firScheme));
+        off += alignUp(sharedBytesFor(s, d.sampleRate, d.firScheme, d.outputChannels));
         plan[i].end = off;
         if (off > kMaxArenaBytes) return N60_STATUS_OUT_OF_MEMORY;
     }
@@ -884,6 +884,10 @@ void applyStageLatency(const SnapHeader *snap, const StageRec &r, uint32_t *perL
         return;
     }
     if (frames == 0) return;
+    if (systemLatencyAllLanes(snap, r)) {  // ABI v61: BASS_MGMT phase modes delay every output lane
+        for (uint32_t l = 0; l < snap->outputChannels; ++l) perLane[l] += frames;
+        return;
+    }
     for (uint32_t l = 0; l < r.laneCount; ++l) perLane[laneOf(r, l)] += frames;
 }
 }  // namespace
@@ -919,6 +923,8 @@ void describeSnapshotLatency(const SnapHeader *snap, const uint32_t *kinds, n60_
             uint64_t mask = 0;
             if (isMatrixKind(r.kind)) {
                 mask = (uint64_t{1} << r.laneA) | (uint64_t{1} << r.laneB);
+            } else if (systemLatencyAllLanes(snap, r)) {
+                for (uint32_t l = 0; l < outCh; ++l) mask |= uint64_t{1} << l;
             } else {
                 for (uint32_t l = 0; l < r.laneCount; ++l) mask |= uint64_t{1} << laneOf(r, l);
             }

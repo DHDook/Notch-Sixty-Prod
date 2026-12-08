@@ -297,6 +297,11 @@ add_executable(n60core_xover_highrate_engine_test tests/test_xover_highrate_engi
 target_link_libraries(n60core_xover_highrate_engine_test PRIVATE n60core)
 add_test(NAME n60core_xover_highrate_engine COMMAND n60core_xover_highrate_engine_test)
 
+# E38 S8: crossover phase modes (BASS_MGMT linear and compensated, n60_xover_phase_comp_*) at the eight rates.
+add_executable(n60core_xover_phase_test tests/test_xover_phase.cpp)
+target_link_libraries(n60core_xover_phase_test PRIVATE n60core)
+add_test(NAME n60core_xover_phase COMMAND n60core_xover_phase_test)
+
 # E8 S2: ROUTE and XOVER graph stages (ABI v17).
 add_executable(n60core_route_test tests/test_route.cpp)
 target_include_directories(n60core_route_test PRIVATE src)

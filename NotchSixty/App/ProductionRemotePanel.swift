@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 
 /// E12 S13 (behind `e12.dashboard-remote`): the remote-control panel. One component, hosted by the menu bar item or, when
-/// that is off in Settings, by a toolbar popover. Everything the user changes while listening lives here and not on the
-/// Dashboard. Slots for later controls are listed in `RemoteSlot`; an unfilled slot draws nothing.
+/// that is off in Settings, by a toolbar popover. Header, Processing, Volume, Output, Preset, Open and Quit only
+/// (owner, 7 Dec 2026); everything else lives in the main window.
 struct ProductionRemotePanel: View {
     let product: ProductController
     @ObservedObject private var profiles: ProductProfileController
@@ -13,18 +13,12 @@ struct ProductionRemotePanel: View {
     private var storedVolumeStepResolution = ApplicationVolumeStepResolution.standard.rawValue
     @State private var commandError: String?
     @State private var switchingOutput = false
-    @StateObject private var beforeAfter: BeforeAfterModel
     private let flags: FeatureFlags
-    private let control: ControlService
 
     @MainActor init(product: ProductController, flags: FeatureFlags? = nil) {
         let flags = flags ?? FeatureFlags()
         self.product = product
         self.flags = flags
-        control = product.makeControlService(flags: { flags })
-        _beforeAfter = StateObject(wrappedValue: BeforeAfterModel(
-            player: ProfileContentAuditionPlayer(profiles: product.profiles),
-            headphone: ProfileHeadphoneCompare(profiles: product.profiles)))
         _profiles = ObservedObject(wrappedValue: product.profiles)
         engine = product.audioEngine
     }
@@ -190,26 +184,33 @@ struct ProductionRemotePanel: View {
             volumeRow
                 .disabled(!volumeControlsLive)
                 .help(volumeControlsLive ? "" : "The volume control works only while processing is on.")
-            balanceRow
             outputRow
             presetRow
-            if !MenuBarRemoteModel.automationControls(automationOn: flags.isEnabled(.automation)).isEmpty {
-                automationRows
-            }
-            if RemoteSlot.beforeAfter.isFilled, FeatureFlags().isEnabled(.blindListening) {
-                BeforeAfterRow(model: beforeAfter, openBlind: openBlindListening)
-            }
 
             Divider()
 
-            Button {
-                openWindow(id: "main")
-                NSApplication.shared.activate(ignoringOtherApps: true)
-            } label: {
-                Label("Open Notch Sixty", systemImage: "macwindow").frame(maxWidth: .infinity)
+            HStack(spacing: 8) {
+                Button {
+                    openWindow(id: "main")
+                    NSApplication.shared.activate(ignoringOtherApps: true)
+                } label: {
+                    Label("Open Notch Sixty", systemImage: "macwindow").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent)
+                .accessibilityLabel("Open Notch Sixty")
+
+                // Normal quit path: fade and stop audio first, then terminate (willTerminate runs the same shutdown again).
+                Button(role: .destructive) {
+                    product.shutdownForTermination()
+                    NSApplication.shared.terminate(nil)
+                } label: {
+                    Image(systemName: "power").frame(width: 18, height: 18)
+                }
+                .buttonStyle(.glass)
+                .foregroundStyle(.red)
+                .help("Quit Notch Sixty")
+                .accessibilityLabel("Quit Notch Sixty")
             }
-            .buttonStyle(.glassProminent)
-            .accessibilityLabel("Open Notch Sixty")
         }
         .padding(14)
         .frame(width: 300)
@@ -239,25 +240,6 @@ struct ProductionRemotePanel: View {
         }
     }
 
-    private var balanceRow: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text("Balance").font(.subheadline.weight(.semibold))
-                Spacer()
-                Text(MenuBarRemoteModel.balanceReadout(engine.playbackControlConfiguration.balance))
-                    .monospacedDigit().foregroundStyle(.secondary)
-            }
-            ProductionBalanceBar(
-                balance: Binding(
-                    get: { engine.playbackControlConfiguration.balance },
-                    set: { value in perform { try engine.setChannelBalance(value) } }
-                )
-            )
-            .accessibilityLabel("Left right balance")
-            .accessibilityValue(MenuBarRemoteModel.balanceReadout(engine.playbackControlConfiguration.balance))
-        }
-    }
-
     private var outputRow: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Output").font(.subheadline.weight(.semibold))
@@ -279,49 +261,6 @@ struct ProductionRemotePanel: View {
                 Text("Switching output…").font(.caption).foregroundStyle(.secondary)
             }
         }
-    }
-
-    /// E16 S1: Playback System, Bypass and room correction, all through `ControlService` so the same rules apply as for
-    /// an intent. A refusal shows in the panel's message.
-    private func runControl(_ command: ControlCommand) {
-        Task { @MainActor in
-            commandError = await control.perform(command).refusalReason
-        }
-    }
-
-    private var automationRows: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Playback System").font(.subheadline.weight(.semibold))
-                Picker("Playback System", selection: Binding(
-                    get: { profiles.selectedSystemProfileID },
-                    set: { id in if let id { runControl(.selectSystem(id)) } }
-                )) {
-                    ForEach(profiles.systemProfiles) { system in
-                        Text(system.name).tag(Optional(system.id))
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .frame(maxWidth: .infinity)
-                .accessibilityLabel("Playback System")
-            }
-            Toggle("Bypass", isOn: Binding(
-                get: { engine.playbackControlConfiguration.globalBypassed },
-                set: { runControl(.setBypass($0)) }))
-                .toggleStyle(.switch)
-            Toggle("Room correction", isOn: Binding(
-                get: { engine.roomCorrectionConfiguration.enabled },
-                set: { runControl(.setRoomCorrection($0)) }))
-                .toggleStyle(.switch)
-        }
-    }
-
-    private func openBlindListening() {
-        beforeAfter.done()
-        BlindListeningRequest.shared.request()
-        openWindow(id: "main")
-        NSApplication.shared.activate(ignoringOtherApps: true)
     }
 
     private var presetRow: some View {
@@ -359,37 +298,5 @@ struct ProductionRemoteToolbarButton: View {
         .popover(isPresented: $shown, arrowEdge: .bottom) {
             ProductionRemotePanel(product: product).productionToggleStyle()
         }
-    }
-}
-
-/// E12 S27 (G9): level-matched before/after. "Before" is processing off, "After" is the current settings.
-private struct BeforeAfterRow: View {
-    @ObservedObject var model: BeforeAfterModel
-    let openBlind: () -> Void
-    private let tick = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
-
-    @ViewBuilder private func sideButton(_ title: String, _ side: BeforeAfterModel.Side, key: KeyEquivalent) -> some View {
-        if model.side == side {
-            Button(title) { model.show(side) }.buttonStyle(.glassProminent).keyboardShortcut(key, modifiers: [.command, .option])
-        } else {
-            Button(title) { model.show(side) }.buttonStyle(.glass).keyboardShortcut(key, modifiers: [.command, .option])
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Before and after").font(.subheadline.weight(.semibold))
-            HStack(spacing: 8) {
-                sideButton("Before", .before, key: "b")
-                sideButton("After", .after, key: "a")
-                if model.isComparing { Button("Done") { model.done() }.buttonStyle(.glass) }
-            }
-            .disabled(model.isSwitching)
-            if let summary = model.levelSummary { Text(summary).font(.caption).foregroundStyle(.secondary) }
-            if let message = model.message { Text(message).font(.caption).foregroundStyle(.orange) }
-            Button("Compare blind…", action: openBlind).buttonStyle(.link).font(.caption)
-        }
-        .onReceive(tick) { _ in model.refresh() }
-        .onDisappear { model.done() }
     }
 }

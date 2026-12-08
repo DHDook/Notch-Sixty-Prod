@@ -46,6 +46,15 @@ expected_entitlements = {
     "com.apple.security.device.camera": True,
     "com.apple.security.device.audio-input": True,
     "com.apple.security.files.user-selected.read-write": True,
+    # App groups: E36 S3b virtual-driver ring (group.n60vd, #680) and E16 S3 widgets/Control Centre (group.notchsixty.shared, #750).
+    "com.apple.security.application-groups": [
+        "$(TeamIdentifierPrefix)group.n60vd",
+        "$(TeamIdentifierPrefix)group.notchsixty.shared",
+    ],
+    # E12 S17 calibration summary print and PDF (#684).
+    "com.apple.security.print": True,
+    # E16 S4 Local API, loopback listener only, off unless the user turns it on (#762).
+    "com.apple.security.network.server": True,
 }
 require(
     entitlements == expected_entitlements,
