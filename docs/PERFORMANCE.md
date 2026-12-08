@@ -257,8 +257,16 @@ session, 16-frame block, load % of the block period:
 
 Budget: R17 is judged with the R1 limits (mean at most 25%, p99.9 at most 50%) on its reference row and on its tiny row
 (`budgets.json`, `compareBudgets`); the stress row is not judged. Baseline rows for R17 are in
-`core/bench/baseline-macos-arm64.json`; they are provisional (the local M4 run scaled per rate by the committed R1 reference
-mean over the same run's R1 reference mean, 1.7x to 2.1x) until the first nightly replaces them (E35 G10).
+`core/bench/baseline-macos-arm64.json`, taken from the hosted runner (manual `macos-full` bench run 47899572491 on `main`,
+7 Dec 2026; they replaced the provisional M4-scaled rows, E35 G10). On the runner the budget holds on every judged row:
+
+| Block | 48 kHz mean | 48 kHz p99.9 | 384 kHz mean | 384 kHz p99.9 | 384 kHz max |
+|---|---|---|---|---|---|
+| Reference | 0.13 | 0.23 | 4.0 | 5.7 | 5.7 |
+| Tiny (16 frames) | 0.18 | 1.5 | 4.5 | 33 | 104 |
+
+The highest tiny p99.9 at any rate is 33% (384 kHz), under the 50% limit; the worst single tiny block at 384 kHz (104%) is
+one block in the run and is not judged (the budget is the p99.9).
 
 ## R18: surround from two speakers (E35 S3 part 5)
 
@@ -284,7 +292,22 @@ fall in different callbacks. The latency is unchanged.
 Budget: the ref row with the R2 mean limit (at most 50%) and p99.9 at most 80%; the tiny row with the same limits up to
 192 kHz. Above 192 kHz the product folds the programme instead of rendering at an output buffer under 32 frames
 (`ProgramSurroundDecision.minimumBufferFramesAbove192k`: the M4's 50 to 59% would exceed 80% on an M1), so those tiny rows
-are reported only. No baseline rows yet; the first nightly provides them (G15).
+are reported only. Above 192 kHz R18 also runs a 32-frame "small" block, the smallest buffer the product renders at there,
+judged with the same limits, so the nightly enforces the threshold (E35 G19).
+
+Hosted runner (manual `macos-full` bench run 47899572491 on `main`, 7 Dec 2026), load % of the block period; the baseline
+rows in `core/bench/baseline-macos-arm64.json` come from this run (G15):
+
+| Block | 48 kHz mean | 48 kHz p99.9 | 192 kHz mean | 192 kHz p99.9 | 384 kHz mean | 384 kHz p99.9 |
+|---|---|---|---|---|---|---|
+| Reference | 2.7 | 9.9 | 17.9 | 46.8 | 33.9 | 64.7 |
+| Tiny (16 frames) | 2.8 | 20.9 | 13.8 | 46.1 | 33.5 | 108 |
+
+Every judged row is inside the budget: the highest ref p99.9 is 64.7% (384 kHz) and the highest judged tiny p99.9 is 51.7%
+(176.4 kHz), both under 80%; means at most 33.9%. The 352.8 and 384 kHz tiny rows (99% and 108%) confirm that a 16-frame
+buffer there must fold. The 32-frame small row was added after that run; the runner-over-M4 ratio of the tiny rows at
+those rates (1.8x to 2.0x) applied to the M4 small rows (36% and 41%) gives about 71% and 73%, under 80%. If a nightly
+breaches it, `minimumBufferFramesAbove192k` goes to 64.
 
 ## Release optimisation
 

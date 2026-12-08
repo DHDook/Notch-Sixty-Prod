@@ -87,6 +87,13 @@ struct SystemSetupBassStep: View {
             }
             SystemSetupTermNotes(step: .bass)
         }
+        // E38 S12: the suggested crossover; Use re-runs this design from the same measurements.
+        if let line = model.crossoverSuggestion {
+            CrossoverSuggestionLineView(
+                line: line,
+                useDisabledReason: model.choices.bassApplied ? "Revert the applied bass design first." : nil
+            ) { Task { await model.useCrossoverSuggestion() } }
+        }
         HStack {
             Button("Apply") { Task { await model.applyBass() } }.disabled(model.choices.bassApplied)
             Button("Revert") { model.revertBass() }.disabled(!model.choices.bassApplied)

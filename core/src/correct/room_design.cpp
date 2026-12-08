@@ -5,9 +5,10 @@
 // Offline only: control or worker thread, allocates freely, never called from an audio callback. Double precision,
 // fixed summation order, no threads. Portable: no Apple framework.
 #include <algorithm>
+#include <charconv>
 #include <cmath>
-#include <cstdlib>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include "common.hpp"
@@ -111,14 +112,111 @@ bool gridsMatch(const double *a, const double *b, uint32_t n) {
     return true;
 }
 
-bool isSpace(char c) { return c == ' ' || c == '\t' || c == '\v' || c == '\f'; }
+// Text scanning for n60_correct_target_parse (E21 S14, G9). UTF-8 input; the sets follow Swift's Foundation, which the
+// flag-off parser uses: lines break at CharacterSet.newlines (U+000A to U+000D, U+0085, U+2028, U+2029; a CRLF pair is
+// two breaks), and fields split at CharacterSet.whitespaces (tab and the Zs space separators). Anything else, including
+// invalid UTF-8, is an ordinary byte of a field.
+uint64_t byteAt(const char *t, uint64_t i) { return static_cast<unsigned char>(t[i]); }
 
-// Whole-field double parse (Swift Double(String) accepts the same decimal, hex, inf and nan forms strtod does).
+// Bytes of the line break starting at t[i], or 0.
+uint64_t breakLength(const char *t, uint64_t i, uint64_t n) {
+    const uint64_t c = byteAt(t, i);
+    if (c >= 0x0A && c <= 0x0D) return 1;
+    if (c == 0xC2 && i + 1 < n && byteAt(t, i + 1) == 0x85) return 2;
+    if (c == 0xE2 && i + 2 < n && byteAt(t, i + 1) == 0x80 && (byteAt(t, i + 2) == 0xA8 || byteAt(t, i + 2) == 0xA9)) {
+        return 3;
+    }
+    return 0;
+}
+
+// Bytes of the white-space scalar starting at t[i] (within [i, n)), or 0: space, tab, U+00A0, U+1680, U+2000 to U+200A,
+// U+202F, U+205F, U+3000.
+uint64_t spaceLength(const char *t, uint64_t i, uint64_t n) {
+    const uint64_t c = byteAt(t, i);
+    if (c == ' ' || c == '\t') return 1;
+    if (c == 0xC2 && i + 1 < n && byteAt(t, i + 1) == 0xA0) return 2;
+    if (i + 2 >= n) return 0;
+    const uint64_t c1 = byteAt(t, i + 1);
+    const uint64_t c2 = byteAt(t, i + 2);
+    if (c == 0xE1 && c1 == 0x9A && c2 == 0x80) return 3;                                  // U+1680
+    if (c == 0xE2 && c1 == 0x80 && ((c2 >= 0x80 && c2 <= 0x8A) || c2 == 0xAF)) return 3;  // U+2000-200A, U+202F
+    if (c == 0xE2 && c1 == 0x81 && c2 == 0x9F) return 3;                                  // U+205F
+    if (c == 0xE3 && c1 == 0x80 && c2 == 0x80) return 3;                                  // U+3000
+    return 0;
+}
+
+// Bytes of the white-space scalar that ends at t[e - 1] (within [b, e)), or 0.
+uint64_t trailingSpaceLength(const char *t, uint64_t b, uint64_t e) {
+    for (uint64_t len = 1; len <= 3 && len <= e - b; ++len) {
+        if (spaceLength(t, e - len, e) == len) return len;
+    }
+    return 0;
+}
+
+// Whether an out-of-range field is too large (true) or too small (false): the order of magnitude of its digits plus its
+// exponent (binary for hex). Used only when std::from_chars reports result_out_of_range, where the standard leaves the
+// value unset.
+bool overflowsUp(const char *p, const char *end, bool hex) {
+    long order = 0;
+    long leading = 0;
+    bool seenPoint = false;
+    bool seenNonZero = false;
+    const char mark = hex ? 'p' : 'e';
+    const char markUpper = hex ? 'P' : 'E';
+    while (p < end && *p != mark && *p != markUpper) {
+        if (*p == '.') {
+            seenPoint = true;
+        } else if (!seenNonZero && *p == '0') {
+            if (seenPoint) ++leading;
+        } else {
+            seenNonZero = true;
+            if (!seenPoint) ++order;
+        }
+        ++p;
+    }
+    long exponent = 0;
+    if (p < end) {
+        ++p;
+        bool negative = false;
+        if (p < end && (*p == '+' || *p == '-')) negative = *p++ == '-';
+        while (p < end && exponent < 100000) exponent = exponent * 10 + (*p++ - '0');
+        if (negative) exponent = -exponent;
+    }
+    const long scale = hex ? 4 : 1;
+    const long magnitude = (order > 0 ? order * scale : -(leading + 1) * scale) + exponent;
+    return magnitude > 0;
+}
+
+// Whole-field double parse with the forms Swift's Double(String) accepts: optional sign, decimal with optional exponent,
+// hexadecimal (0x...p...), inf, infinity and nan. Locale-independent: std::from_chars, never strtod (G9). A value too
+// large for a double is infinity and one too small is zero, as strtod returns, so the caller's range checks see the
+// same values as the Swift path.
 bool parseDouble(const std::string &field, double &value) {
-    if (field.empty()) return false;
-    char *end = nullptr;
-    value = std::strtod(field.c_str(), &end);
-    return end == field.c_str() + field.size();
+    const char *p = field.data();
+    const char *end = p + field.size();
+    bool negative = false;
+    if (p < end && (*p == '+' || *p == '-')) negative = *p++ == '-';
+    if (p == end || *p == '+' || *p == '-') return false;
+    bool hex = false;
+    if (end - p > 2 && p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+        hex = true;
+        p += 2;
+        // from_chars would take a sign, inf or nan after the prefix; Swift's Double(String) takes only hex digits there.
+        const char c = *p;
+        const bool hexStart = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == '.';
+        if (!hexStart) return false;
+    }
+    double parsed = 0.0;
+    const std::from_chars_result r =
+        std::from_chars(p, end, parsed, hex ? std::chars_format::hex : std::chars_format::general);
+    if (r.ptr != end) return false;
+    if (r.ec == std::errc::result_out_of_range) {
+        parsed = overflowsUp(p, end, hex) ? HUGE_VAL : 0.0;
+    } else if (r.ec != std::errc()) {
+        return false;
+    }
+    value = negative ? -parsed : parsed;
+    return true;
 }
 
 }  // namespace
@@ -163,15 +261,15 @@ int32_t n60_correct_target_parse(const char *text, uint64_t length, double *freq
     uint32_t lineNumber = 0;
     uint64_t pos = 0;
     while (pos <= length) {
-        // One line: up to the next LF or CR (each breaks a line, so a CRLF pair counts twice).
+        // One line: up to the next line break (CharacterSet.newlines; a CRLF pair is two breaks).
         uint64_t end = pos;
-        while (end < length && text[end] != '\n' && text[end] != '\r') ++end;
+        while (end < length && breakLength(text, end, length) == 0) ++end;
         ++lineNumber;
         uint64_t b = pos;
         uint64_t e = end;
-        while (b < e && isSpace(text[b])) ++b;
-        while (e > b && isSpace(text[e - 1])) --e;
-        pos = end + 1;
+        for (uint64_t len = 0; b < e && (len = spaceLength(text, b, e)) != 0;) b += len;
+        for (uint64_t len = 0; e > b && (len = trailingSpaceLength(text, b, e)) != 0;) e -= len;
+        pos = end + (end < length ? breakLength(text, end, length) : 1);
         if (b == e) continue;
         const char first = text[b];
         const bool slashes = e - b >= 2 && text[b] == '/' && text[b + 1] == '/';
@@ -180,17 +278,19 @@ int32_t n60_correct_target_parse(const char *text, uint64_t length, double *freq
         std::string fields[3];
         uint32_t fieldCount = 0;
         bool inField = false;
-        for (uint64_t i = b; i < e; ++i) {
-            const char c = text[i] == ',' ? ' ' : text[i];
-            if (isSpace(c)) {
+        for (uint64_t i = b; i < e;) {
+            const uint64_t space = text[i] == ',' ? 1 : spaceLength(text, i, e);
+            if (space != 0) {
                 inField = false;
+                i += space;
                 continue;
             }
             if (!inField) {
                 inField = true;
                 ++fieldCount;
             }
-            if (fieldCount <= 3) fields[fieldCount - 1].push_back(c);
+            if (fieldCount <= 3) fields[fieldCount - 1].push_back(text[i]);
+            ++i;
         }
         double frequency = 0.0;
         double gain = 0.0;

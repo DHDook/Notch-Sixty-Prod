@@ -243,6 +243,7 @@ struct ProductionRoutingEditorView: View {
                 }
                 RoutingResponsePlot(model: model, speaker: speaker)
                     .frame(height: 140)
+                RoutingCrossoverSuggestionRows(model: model, speaker: speaker)
                 ForEach(speaker.ways) { way in
                     wayRow(speaker: speaker, way: way)
                     Divider()
@@ -484,6 +485,8 @@ struct ProductionRoutingEditorView: View {
                         pendingSafe = PendingSafeChange(speaker: speaker.id, way: way.id, hz: hz, message: message)
                     }
                 }
+                // E38 S12 (Q21): the suggested crossover never goes below this.
+                .help("The lowest frequency from the driver's spec sheet. The suggested crossover never goes below it.")
             }
             if way.roleInferred == true {
                 Text("Suggested from this way's position.").font(.caption).foregroundStyle(.secondary)

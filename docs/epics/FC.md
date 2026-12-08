@@ -29,6 +29,7 @@ PRs rather than one giant epic. Flags are removed only when the bench has no ope
   `e6.legacy-kernel` is removed by E23, not here.
 - Never remove a flag that still has an open E22 bench item against its feature.
 - Live ANC and MIMO: removing a flag never removes `LiveTreatmentArm` or the written authorisation path.
+- [ ] E21 removal PR (E21 S14 part 1): delete the flag-off Swift and legacy C design paths kept as parity references (E21 G7, G10, G12, G14, G15, G28, G30); before deleting each reference, re-derive or record its parity tolerance in the core test (G17); then move the core lead-estimator low-pass to double accumulation (G30 second entry)
 
 ## Gaps
 

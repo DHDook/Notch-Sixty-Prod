@@ -382,6 +382,7 @@ final class Speaker3DMeasuredModeTests: XCTestCase {
         let first = ProductProfileController(engine: AudioIOEngine(), storageURL: url)
         try first.replaceSelectedSystemArrangement(arrangement)
 
+        flags.setEnabled(false, for: .speaker3D)  // graduated (default on): the off path needs the override
         let offEngine = AudioIOEngine()
         offEngine.speaker3DRuntime.measurementStore = store
         let off = ProductProfileController(engine: offEngine, storageURL: url)
