@@ -262,8 +262,22 @@ void multiband5(Built &b, double rate) {
     b.add(N60_STAGE_FINAL_METER, 3, {});
 }
 
+// E38 S13: the dynamics-restore stage (three-band split, detectors, 1 ms look-ahead ceiling) at Amount 100% and the default
+// character on every lane, linked: R20 on 2 lanes, R20b on 8.
+void dynRestore(Built &b, double rate, uint32_t lanes) {
+    n60_restore_settings s{};
+    s.structSize = sizeof s;
+    n60_restore_default_settings(&s);
+    s.amount = 1.0f;
+    std::vector<float> p(N60_RESTORE_PARAM_COUNT);
+    n60_restore_build_params(&s, rate, p.data(), N60_RESTORE_PARAM_COUNT, nullptr);
+    b.add(N60_STAGE_SANITISE, 1, {});
+    b.add(N60_STAGE_DYN_RESTORE, 2, p, maskOf(0, lanes));
+    b.add(N60_STAGE_FINAL_METER, 3, {});
+}
+
 // Scenario ids. R4 splits into 2 and 8 lanes.
-const char *const kScenarioIds[] = {"R1", "R2", "R3", "R4a", "R4b", "R4c", "R4d", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R12w", "R13", "R13s", "R14", "R15", "R16", "R17", "R18", "R19"};
+const char *const kScenarioIds[] = {"R1", "R2", "R3", "R4a", "R4b", "R4c", "R4d", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R12w", "R13", "R13s", "R14", "R15", "R16", "R17", "R18", "R19", "R20", "R20b"};
 
 bool buildScenario(const std::string &id, double rate, uint32_t block, Built &b) {
     if (id == "R1") { b.begin(rate, block, 4); fullChain(b, rate, 2, 2, 8192); return true; }
@@ -280,6 +294,8 @@ bool buildScenario(const std::string &id, double rate, uint32_t block, Built &b)
     // R10 is the R1 full chain; runCell adds the ANC lane feed to every block (the combined cost; R7 is the feed alone).
     if (id == "R10") { b.begin(rate, block, 4); fullChain(b, rate, 2, 2, 8192); return true; }
     if (id == "R11") { b.begin(rate, block, 2); multiband5(b, rate); return true; }
+    if (id == "R20") { b.begin(rate, block, 2); dynRestore(b, rate, 2); return true; }
+    if (id == "R20b") { b.begin(rate, block, 8); dynRestore(b, rate, 8); return true; }
     // R12 and R12w (E23 S5a): the R1 chain with the idle policy on and exact-zero input. R12 times blocks while idle; R12w
     // times the first non-zero block after idle (the wake block). runCell drives them.
     if (id == "R12" || id == "R12w") { b.begin(rate, block, 4); fullChain(b, rate, 2, 2, 8192); return true; }

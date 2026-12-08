@@ -601,8 +601,23 @@ std::vector<float> binauralParams(uint32_t taps, uint32_t tailTaps, bool elevati
     return p;
 }
 
+// E38 S13: the dynamics-restore block from the core's own builder (defaults, or Amount 100% at a given character).
+std::vector<float> restoreParams(double rate, float amount, float character) {
+    n60_restore_settings s{};
+    s.structSize = sizeof s;
+    n60_restore_default_settings(&s);
+    s.amount = amount;
+    s.character = character;
+    std::vector<float> p(N60_RESTORE_PARAM_COUNT);
+    n60_restore_build_params(&s, rate, p.data(), N60_RESTORE_PARAM_COUNT, nullptr);
+    return p;
+}
+
 void lastKindsAt(double rate) {
     const uint64_t both = maskOf(0, 2);
+    twinCase("dynamics restore", rate, [&](Built &b) { b.add(N60_STAGE_DYN_RESTORE, 20, restoreParams(rate, 0.5f, 0.5f), both); });
+    twinCase("dynamics restore punch", rate, [&](Built &b) { b.add(N60_STAGE_DYN_RESTORE, 20, restoreParams(rate, 1.0f, 1.0f), both); });
+    twinCase("dynamics restore contrast", rate, [&](Built &b) { b.add(N60_STAGE_DYN_RESTORE, 20, restoreParams(rate, 1.0f, 0.0f), both); });
     twinCase("stereo crossover LR24", rate, [&](Built &b) { b.add(N60_STAGE_STEREO_CROSSOVER, 20, {900, 0, 0, 1, 0, 1, 80, 0.7f}, 0, 0, 1); });
     twinCase("stereo crossover 12 values", rate, [&](Built &b) {
         b.add(N60_STAGE_STEREO_CROSSOVER, 20, {70, 0, 0, 0.8f, 1, 0, 80, 0.7f, N60_GRAPH_FILTER_LINKWITZ_RILEY, 8, N60_GRAPH_FILTER_BUTTERWORTH, 6}, 0, 0, 1);

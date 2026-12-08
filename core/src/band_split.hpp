@@ -12,7 +12,9 @@
 // magnitude (Lipshitz and Vanderkooy, JAES 1986, all-pass compensation of a cascaded split).
 //
 // Realtime: header-only, no allocation, no locks. splitChunk runs on the audio thread over at most kChunk frames with two
-// kChunk-sized double scratch arrays on the stack (4 KB). Coefficients and state are double.
+// kChunk-sized double scratch arrays on the stack (4 KB). Coefficients and state are double. The functions are static (one
+// copy per translation unit): a test or tool built with other floating-point contraction cannot replace the engine's copy
+// through the linker's inline-function merging and change its rounding.
 #ifndef N60_CORE_BAND_SPLIT_HPP
 #define N60_CORE_BAND_SPLIT_HPP
 
@@ -42,9 +44,9 @@ struct BqState {
 };
 static_assert(sizeof(Bq) == 5 * sizeof(double), "cascadePair reads the five coefficients as an array");
 
-inline Bq identityBq() { return Bq{1.0, 0.0, 0.0, 0.0, 0.0}; }
+static inline Bq identityBq() { return Bq{1.0, 0.0, 0.0, 0.0, 0.0}; }
 
-inline double runBqD(const Bq &c, BqState &s, double in) N60_RT_NONBLOCKING {
+static inline double runBqD(const Bq &c, BqState &s, double in) N60_RT_NONBLOCKING {
     const double out = c.b0 * in + s.z1;
     s.z1 = c.b1 * in - c.a1 * out + s.z2;
     s.z2 = c.b2 * in - c.a2 * out;
@@ -52,7 +54,7 @@ inline double runBqD(const Bq &c, BqState &s, double in) N60_RT_NONBLOCKING {
 }
 
 // RBJ low-pass and high-pass, normalised in double (the kernel's N60BiquadDesign). False leaves `out` untouched.
-inline bool designBq(bool highPass, double rate, double f, double q, Bq &out) N60_RT_NONBLOCKING {
+static inline bool designBq(bool highPass, double rate, double f, double q, Bq &out) N60_RT_NONBLOCKING {
     if (!std::isfinite(f) || f <= 0.0 || f >= rate * 0.5 || !std::isfinite(q) || q <= 0.0) return false;
     const double omega = 2.0 * kPi * f / rate;
     const double cosO = std::cos(omega);
@@ -73,7 +75,7 @@ inline bool designBq(bool highPass, double rate, double f, double q, Bq &out) N6
 }
 
 // RBJ all-pass (same denominator as the low-pass at the same Q).
-inline bool designAllPass(double rate, double f, double q, Bq &out) N60_RT_NONBLOCKING {
+static inline bool designAllPass(double rate, double f, double q, Bq &out) N60_RT_NONBLOCKING {
     if (!std::isfinite(f) || f <= 0.0 || f >= rate * 0.5 || !std::isfinite(q) || q <= 0.0) return false;
     const double omega = 2.0 * kPi * f / rate;
     const double cosO = std::cos(omega);
@@ -87,7 +89,7 @@ inline bool designAllPass(double rate, double f, double q, Bq &out) N60_RT_NONBL
 }
 
 // The kernel's N60CrossoverTopologyQValues.
-inline uint32_t sectionQs(bool lr8, double q[kMaxSections]) N60_RT_NONBLOCKING {
+static inline uint32_t sectionQs(bool lr8, double q[kMaxSections]) N60_RT_NONBLOCKING {
     if (!lr8) {
         q[0] = q[1] = kQ;
         return 2;
@@ -108,11 +110,11 @@ struct LaneState {
     BqState lp[kMaxCorners][kMaxSections], hp[kMaxCorners][kMaxSections];
     BqState ap[kApPairs][2];
 };
-inline uint32_t apPair(uint32_t band, uint32_t corner) { return (band - 1) * (band - 2) / 2 + corner; }  // band >= 2, corner <= band - 2
+static inline uint32_t apPair(uint32_t band, uint32_t corner) { return (band - 1) * (band - 2) / 2 + corner; }  // band >= 2, corner <= band - 2
 
 // Designs corner c of `k` at `hz`: section count `sec` (2 LR4, 4 LR8) and all-pass section count `apN`. A design the rate
 // cannot hold leaves identity sections. Bounded libm, no allocation (also called at a live corner edit).
-inline void designCorner(XCoef &k, uint32_t &sec, uint32_t &apN, bool lr8, double rate, uint32_t c, float hz) N60_RT_NONBLOCKING {
+static inline void designCorner(XCoef &k, uint32_t &sec, uint32_t &apN, bool lr8, double rate, uint32_t c, float hz) N60_RT_NONBLOCKING {
     double q[kMaxSections] = {};
     const uint32_t n = sectionQs(lr8, q);
     for (uint32_t i = 0; i < kMaxSections; ++i) {
@@ -131,13 +133,13 @@ inline void designCorner(XCoef &k, uint32_t &sec, uint32_t &apN, bool lr8, doubl
 
 // E20 S10 part 4 (G14): `n` cascaded sections for two lanes at once over `cn` samples (x element 0 is the first lane, 1 the
 // second), the same per-section arithmetic as runBqD with fused multiply-adds (simd::biquadPair).
-inline void cascadePair(const Bq *c, BqState *sl, BqState *sr, uint32_t n, simd::f64x2 *x, uint32_t cn) N60_RT_NONBLOCKING {
+static inline void cascadePair(const Bq *c, BqState *sl, BqState *sr, uint32_t n, simd::f64x2 *x, uint32_t cn) N60_RT_NONBLOCKING {
     for (uint32_t i = 0; i < n; ++i) simd::biquadPair(&c[i].b0, sl[i].z1, sl[i].z2, &sr[i].z1, &sr[i].z2, x, cn);
 }
-inline void roundToFloat(simd::f64x2 *x, uint32_t cn) N60_RT_NONBLOCKING {
+static inline void roundToFloat(simd::f64x2 *x, uint32_t cn) N60_RT_NONBLOCKING {
     for (uint32_t i = 0; i < cn; ++i) x[i] = simd::pair(static_cast<double>(static_cast<float>(simd::lane(x[i], 0))), static_cast<double>(static_cast<float>(simd::lane(x[i], 1))));
 }
-inline void storePair(const simd::f64x2 *x, float *l, float *r, uint32_t cn) N60_RT_NONBLOCKING {
+static inline void storePair(const simd::f64x2 *x, float *l, float *r, uint32_t cn) N60_RT_NONBLOCKING {
     for (uint32_t i = 0; i < cn; ++i) {
         l[i] = static_cast<float>(simd::lane(x[i], 0));
         r[i] = static_cast<float>(simd::lane(x[i], 1));
@@ -147,7 +149,7 @@ inline void storePair(const simd::f64x2 *x, float *l, float *r, uint32_t cn) N60
 // One crossover split of a chunk (cn <= kChunk) of two lanes through the set k with states (sl, sr) into `n` bands (output
 // pointers per band). `tree` false is the multiband's residual three-band mode: band 1 is left to the caller (dry - low -
 // high). Otherwise the band-pass tree of the header derivation.
-inline void splitChunk(const XCoef &k, LaneState &sl, LaneState &sr, const uint32_t *sec, const uint32_t *apN, uint32_t n, bool tree,
+static inline void splitChunk(const XCoef &k, LaneState &sl, LaneState &sr, const uint32_t *sec, const uint32_t *apN, uint32_t n, bool tree,
                        const simd::f64x2 *xin, uint32_t cn, float *const *bl, float *const *br) N60_RT_NONBLOCKING {
     simd::f64x2 y[kChunk], t[kChunk];
     if (!tree) {

@@ -152,14 +152,16 @@ typedef enum n60_stage_kind {
  *  band's detector, [7] link % 0..100, [8]..[10] band amounts % 0..150 (low, mid, high), [11], [12] corners Hz (40..16000,
  *  ascending by at least half an octave, below 0.45 x rate), [13] detector-excluded lane + 1 (0 none; topology: the lane,
  *  usually an LFE, is left out of the detector and takes the group's gain; it must be a lane of the mask and the mask
- *  needs another lane). Live: [0]..[12]; [13] is UNSUPPORTED live. n60_restore_build_params fills the block.
+ *  needs another lane). Live: [0]..[12]; [13] is UNSUPPORTED live. A live corner is checked against the other
+ *  stored corner, so move both corners in an order that keeps them ascending (raise [12] first when moving both up); a
+ *  record that is out of order when applied is dropped (paramsDropped). n60_restore_build_params fills the block.
  * Gain law, per band b and lane: punch dT = E_fast - E_slow (dB; two held peak envelopes with release [4] and attacks of
- *  0.5 ms and [3]); contrast dB = max(0, L_s - L_ref) (dB; 50 ms and [5] mean squares); lift G = min([2], knee(a a_b (2w dT +
- *  (1 - w) dB))) >= 0 with a 2 dB quadratic soft knee at 0, eased to 0 below -70 dBFS band level, smoothed in dB (0.3 ms
- *  rise, 40 ms fall). Bands: the multiband's LR4 band-pass tree (band_split.hpp), so the band sum r is an all-pass of the
+ *  0.25 ms and [3], the slow one following the fast one); contrast dB = max(0, L_s - L_ref) (dB; 50 ms and [5] mean squares); lift G = min([2], knee(a a_b (2w dT +
+ *  (1 - w) dB))) >= 0 with a 3 dB quadratic soft knee at 0, eased to 0 below -70 dBFS band level, smoothed in dB (0.15 ms
+ *  rise, 20 ms fall). Bands: the multiband's LR4 band-pass tree (band_split.hpp), so the band sum r is an all-pass of the
  *  input; y = sum 10^(G/20) x_b. Safety ceiling: the output is r + c (y - r), both delayed by L = round(1 ms x rate)
- *  frames, with one c in [0, 1] for the whole group, so no sample exceeds max(-1 dBFS, |r|) and the output is never
- *  below the input's own level. Amount 0 is r delayed by L (an all-pass).
+ *  frames, with one c in [0, 1] for the whole group, so no sample exceeds max(-1 dBFS, |r|); c only removes lift, so
+ *  the output's 1 ms RMS never falls more than 0.1 dB below r's. Amount 0 is r delayed by L (an all-pass).
  * Realtime: no allocation (state, the two L-frame rings per lane and the band scratch are in the snapshot arena, sized at
  *  build), no locks; the readback is relaxed atomics. Latency: L frames, reported by n60_stage_latency and the graph
  *  latency. Sample rate: any graph rate (tested 44.1 to 384 kHz); the detectors run at rate / round(rate / 48 kHz) with
@@ -1147,7 +1149,7 @@ n60_status n60_graph_read_multiband(n60_graph *graph, uint32_t stageId, n60_mult
  * ceiling's reduction of the lift in the last block and ceilingMaxDb its peak since the previous read (dB, positive = the
  * lift was cut; 0 = untouched). averageLiftDb is a 3 s power-weighted mean of the output against the all-pass input
  * (10 log10 of the mean-square ratio over the group, 0 in silence), for the content A/B loudness match. latencyFrames is L.
- * Control thread, live graph (or the newest published one when the live graph has no such stage); relaxed reads.
+ * Control thread, newest published snapshot; relaxed reads.
  * BAD_ARGUMENT for a null pointer, an unknown id or another kind; ABI_MISMATCH on structSize. */
 typedef struct n60_restore_readback {
     uint32_t structSize;            /* sizeof(n60_restore_readback) as seen by the caller */

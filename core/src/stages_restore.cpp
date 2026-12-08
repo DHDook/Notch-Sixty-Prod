@@ -8,22 +8,24 @@
 //    Vanderkooy, JAES 1986): band 0 = LP0(LP1 x), band 1 = HP0(LP1 x), band 2 = AP0(HP1 x). The dry reference r = sum of the
 //    bands is the product of the two corner all-passes, flat in magnitude. y = sum g_b x_b with g_b = 10^(G_b / 20).
 //  - Detector per band and lane: the largest |x_b| over each control step (and the mean square), held over two buckets of
-//    at least one period of the band's lowest frequency (25 ms for the low band, 1 / corner for the others) so a steady
+//    at least one period of the band's lowest frequency (25 ms for the low band, max(5 ms, 1 / corner) for the others) so a steady
 //    tone gives a steady level; the low band's detector has an optional 2nd-order Butterworth high-pass (RBJ cookbook). Link
 //    as the compressor's: p' = (1 - l) p + l max over the group; a detector-excluded lane takes the group's values.
 //  - Gain law (design note point 1; Giannoulis, Massberg and Reiss, JAES 60(6), 2012, for the branching one-pole detectors
 //    and the soft knee; Zolzer (ed.), DAFX 2nd ed., ch. 4, for envelope followers and expanders):
-//      punch    dT = 20 log10(E_fast / E_slow), two peak envelopes with release [4] and attacks 0.5 ms and [3];
+//      punch    dT = 20 log10(E_fast / E_slow), two peak envelopes with release [4] and attacks 0.25 ms and [3]; the slow
+//               envelope follows the fast one (a cascade), so dT returns to 0 during a decay;
 //      contrast dB = max(0, 10 log10(L_s / L_ref)), L_s a 50 ms and L_ref a [5] mean square;
-//      G = min(range, knee(a a_b (2 w dT + (1 - w) dB))), knee(x) = 0 (x <= 0), x^2 / (2 W) (x < W), x - W / 2, W = 2 dB;
+//      G = min(range, knee(a a_b (2 w dT + (1 - w) dB))), knee(x) = 0 (x <= 0), x^2 / (2 W) (x < W), x - W / 2, W = 3 dB;
 //      G eases to 0 below -70 dBFS band level (smoothstep over -70..-60 dB of the linked L_s), then is smoothed in dB with
-//      0.3 ms rise and 40 ms fall.
+//      0.15 ms rise and 20 ms fall (the constants tuned in S13 within the plan's +/-50%; E38 Log).
 //  - Safety ceiling (design note point 3): d = y - r; r and d are delayed by L = round(1 ms x rate). Per frame the largest c
 //    in [0, 1] with |r + c d| <= T = max(C, |r|) on every lane, C = -1 dBFS, is quantised down to q = floor(c 2^24). The
 //    applied c(t) <= A(t) = floor(mean over the last L + 1 frames of m), m = min of q over the last L + 1 frames. Every
 //    window of A that reaches the output sample of frame s (applied at s + L) covers frame s, so A(s + L) <= q(s): the
 //    ceiling holds exactly (a final clamp to +/-T absorbs float rounding of r + c d). c falls at once to A and rises toward
-//    it over 5 ms. c >= 0 so the output is never below the input's own level.
+//    it over 5 ms. c >= 0, so the ceiling only removes lift: the output's 1 ms RMS stays within 0.1 dB of r's or above
+//    (per sample the lifted bands can sum below |r|).
 //
 // Realtime documentation (docs/REALTIME_RULES.md), for runRestore:
 //  - allocation: none. One shared arena record holds the per-lane state, the two L-frame rings per lane, the ceiling's
@@ -35,6 +37,8 @@
 //    rate / D, D = max(1, round(rate / 48 kHz)); the band gains are interpolated linearly to the audio rate. Coefficients
 //    and envelope states are double, designed at build and redesigned at a live edit at block start (bounded libm).
 //  - channels: the 1..64 lanes of the mask, linked; split two at a time (an odd last lane pairs with a silent dummy).
+//  - stack: splitPair plus splitChunk use about 10.5 KB of audio-thread stack during a corner crossfade (the double
+//    input, the dummy lane and the old bands), about 6 KB otherwise; no recursion.
 //  - reset: a new snapshot starts at rest (envelopes at the floor, no lift, c = 1). Once every lane's band level is below
 //    -90 dBFS the detectors return to that rest state at the next 128-frame chunk, and once the lift has been exactly 0 for
 //    L + 1 frames the ceiling does too, so a stage that idled resumes like one that ran silence (test_idle twin).
@@ -84,14 +88,15 @@ enum RsParam : uint32_t {
 };
 
 // Fixed constants of the gain law (design note point 1; S13 may tune them within +/-50%, final values in the E38 Log).
-constexpr double kFastAttackMs = 0.5;
+constexpr double kFastAttackMs = 0.25;
 constexpr double kShortMs = 50.0;
-constexpr double kRiseMs = 0.3;
-constexpr double kFallMs = 40.0;
-constexpr double kKneeDb = 2.0;
+constexpr double kRiseMs = 0.15;
+constexpr double kFallMs = 20.0;
+constexpr double kKneeDb = 3.0;
 constexpr double kFloorDb = -70.0;
 constexpr double kEaseDb = 10.0;
 constexpr double kLowHoldMs = 25.0;
+constexpr double kMinHoldMs = 5.0;  // shortest hold bucket (mid and high bands), so noise peaks do not read as onsets
 constexpr double kSlewMs = 30.0;
 constexpr double kXfadeMs = 5.0;
 constexpr double kCeilReleaseMs = 5.0;
@@ -208,8 +213,8 @@ uint32_t holdSteps(double fc, double seconds) { return std::max<uint32_t>(1u, st
 
 void designHolds(RsShared &S, float c0, float c1) {
     S.k.holdLen[0] = holdSteps(S.fc, kLowHoldMs * 1e-3);
-    S.k.holdLen[1] = holdSteps(S.fc, 1.0 / std::max(double(c0), 1.0));
-    S.k.holdLen[2] = holdSteps(S.fc, 1.0 / std::max(double(c1), 1.0));
+    S.k.holdLen[1] = holdSteps(S.fc, std::max(kMinHoldMs * 1e-3, 1.0 / std::max(double(c0), 1.0)));
+    S.k.holdLen[2] = holdSteps(S.fc, std::max(kMinHoldMs * 1e-3, 1.0 / std::max(double(c1), 1.0)));
 }
 
 void designHighPass(RsShared &S, float hz) {
@@ -325,7 +330,9 @@ void controlStep(RsShared &S, double link) N60_RT_NONBLOCKING {
             const double pk = k == S.excl ? maxP[b] : lin * l.pLink[b] + link * maxP[b];
             const double ms = k == S.excl ? maxM[b] : lin * l.mLink[b] + link * maxM[b];
             l.fast[b] = std::max(kPeakFloor, pk + (pk > l.fast[b] ? aF : rel) * (l.fast[b] - pk));
-            l.slow[b] = std::max(kPeakFloor, pk + (pk > l.slow[b] ? aS : rel) * (l.slow[b] - pk));
+            // The slow envelope follows the fast one (cascaded), so in a decay both converge and dT returns to 0.
+            const double fk = l.fast[b];
+            l.slow[b] = std::max(kPeakFloor, fk + (fk > l.slow[b] ? aS : rel) * (l.slow[b] - fk));
             l.msS[b] = std::max(kMsFloor, ms + cS * (l.msS[b] - ms));
             l.msR[b] = std::max(kMsFloor, ms + cR * (l.msR[b] - ms));
             const double dT = ratioDb(l.fast[b], l.slow[b]);
@@ -358,15 +365,22 @@ void applyEdits(RsShared &S, const float *p) N60_RT_NONBLOCKING {
     if (p[kAttack] != seen[kAttack]) S.k.aSlow = poleAt(S.fc, p[kAttack]);
     if (p[kRelease] != seen[kRelease]) S.k.rel = poleAt(S.fc, p[kRelease]);
     if (p[kWindow] != seen[kWindow]) S.k.cRef = poleAt(S.fc, double(p[kWindow]) * 1000.0);
-    if (p[kHighPass] != seen[kHighPass]) designHighPass(S, p[kHighPass]);
-    if (p[kCorner0] != S.run.seenCorner[0] || p[kCorner1] != S.run.seenCorner[1]) {
-        if (S.run.xActive == 0) {
-            std::memcpy(&S.run.oCoef, &S.k.coef, sizeof S.run.oCoef);
+    if (p[kHighPass] != seen[kHighPass]) {
+        const float a = seen[kHighPass], b = p[kHighPass];
+        designHighPass(S, b);
+        // Switched on or off, or moved by more than an octave: the old filter state would ring through the new one.
+        if (a == 0.0f || b == 0.0f || b > 2.0f * a || a > 2.0f * b) {
             RsLane *ln = lanesOf(S);
-            for (uint32_t k = 0; k < S.W; ++k) std::memcpy(&ln[k].old, &ln[k].cur, sizeof(LaneState));
-            S.run.xw = 0.0;
-            S.run.xActive = 1;
+            for (uint32_t k = 0; k < S.W; ++k) ln[k].dhp = BqState{0, 0};
         }
+    }
+    // A corner edit that arrives during a running crossfade waits until it ends, then gets its own 5 ms crossfade.
+    if (S.run.xActive == 0 && (p[kCorner0] != S.run.seenCorner[0] || p[kCorner1] != S.run.seenCorner[1])) {
+        std::memcpy(&S.run.oCoef, &S.k.coef, sizeof S.run.oCoef);
+        RsLane *ln = lanesOf(S);
+        for (uint32_t k = 0; k < S.W; ++k) std::memcpy(&ln[k].old, &ln[k].cur, sizeof(LaneState));
+        S.run.xw = 0.0;
+        S.run.xActive = 1;
         for (uint32_t c = 0; c < 2; ++c) {
             if (p[kCorner0 + c] != S.run.seenCorner[c]) bsplit::designCorner(S.k.coef, S.k.sec[c], S.k.apN[c], false, S.rate, c, p[kCorner0 + c]);
             S.run.seenCorner[c] = p[kCorner0 + c];
@@ -563,6 +577,7 @@ uint64_t restoreCarry(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING {
             bytes += sizeof(RsRun) + sizeof(RsLane) * b.W + 2 * sizeof(float) * b.W * b.L + 3 * sizeof(uint32_t) * (b.L + 1);
             for (uint32_t k = 0; k < kBands; ++k) b.liftNow[k].store(a.liftNow[k].load(std::memory_order_relaxed), std::memory_order_relaxed);
             b.avgLift.store(a.avgLift.load(std::memory_order_relaxed), std::memory_order_relaxed);
+            b.ceilNow.store(a.ceilNow.load(std::memory_order_relaxed), std::memory_order_relaxed);
             break;
         }
     }
@@ -585,6 +600,8 @@ void runRestore(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames
     RsRun &u = S.run;
     for (uint32_t off = 0; off < frames; off += kChunk) {
         const uint32_t cn = std::min(kChunk, frames - off);
+        // Rest is tested at each chunk start, so after a rest the control-step grid starts at a block's chunk boundary:
+        // a stage resumed from the graph's idle skip then matches one that ran the silence (test_idle twin).
         if (atRest(S)) {
             restDetectors(S);
             snapSlews(S, p);
@@ -681,6 +698,13 @@ void runRestore(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames
 
 n60_status validateRestoreParam(const SnapHeader *h, const StageRec &r, uint32_t idx, float value) N60_RT_NONBLOCKING {
     if (idx >= r.paramCount || !restoreParamOk(idx, value, h->sampleRate)) return N60_STATUS_BAD_ARGUMENT;
+    if (idx == kCorner0 || idx == kCorner1) {
+        // The corners stay ascending by half an octave, as at build.
+        const float *p = paramsOf(h, r);
+        const double c0 = idx == kCorner0 ? double(value) : double(p[kCorner0]);
+        const double c1 = idx == kCorner1 ? double(value) : double(p[kCorner1]);
+        if (!(c1 >= c0 * kMinCornerRatio * (1.0 - 1.0e-6))) return N60_STATUS_BAD_ARGUMENT;
+    }
     return idx == kExcluded ? N60_STATUS_UNSUPPORTED : N60_STATUS_OK;
 }
 

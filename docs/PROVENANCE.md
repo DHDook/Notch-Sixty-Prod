@@ -175,6 +175,25 @@ outright; nothing remains behind a switch or as a test reference. Git history (#
   and not legal advice; the owner accepted it (E14 G2).
 - No dependency added; no Apple framework in the core path.
 
+### E38 S13: dynamics restore stage (clean room)
+
+`core/src/stages_restore.cpp` (`N60_STAGE_DYN_RESTORE`) and `core/src/band_split.hpp` (the multiband compressor's own
+LR4 band-pass tree, moved out of `core/src/stages_multiband.cpp` unchanged so the multiband stays bit-identical) are new
+project code written from the design note in `docs/epics/E38.md` (I7) and the public sources below.
+
+- Sources of truth: the differential-envelope transient shaper (a fast and a slow peak envelope, the lift following their
+  difference) and upward expansion above a running level as in Zolzer (ed.), *DAFX*, 2nd ed., Wiley 2011, ch. 4;
+  log-domain branching one-pole detectors and the quadratic soft knee of Giannoulis, Massberg and Reiss, "Digital
+  dynamic range compressor design: a tutorial and analysis", JAES 60(6), 2012; Linkwitz-Riley crossovers (Linkwitz,
+  JAES 24(1), 1976) and their all-pass band sum (Lipshitz and Vanderkooy, JAES 34(3), 1986); the bilinear-transform
+  high-pass of the RBJ Audio EQ Cookbook; the look-ahead ceiling is a crossfade of the lifted and unlifted signals by
+  one gain per group, derived in the design note (point 3). No third-party source code was read or copied.
+- The reference lab (`ci/acoustic_reference_lab/e38_dynrestore_probe.cpp`) measures loudness with ITU-R BS.1770-4
+  (K-weighting from the recommendation's analogue prototype at each rate, 400 ms gated blocks) and true peak by 4x
+  oversampling with the core's own half-band (`core/src/halfband.hpp`), written from the recommendation.
+- No patent search was run for the shaper in S13; S15 runs it and records it here (E38 G39).
+- No dependency added; no Apple framework in the core path.
+
 ### E21 G66a: core SOFA decode (in-house, clean room)
 
 `core/src/sofa/inflate.cpp`, `core/src/sofa/hdf5_reader.cpp` and `core/src/sofa/sofa_file.cpp` decode AES69 (SOFA) files for
