@@ -109,6 +109,15 @@ expected_entitlements = {
     "com.apple.security.device.camera": True,
     "com.apple.security.device.audio-input": True,
     "com.apple.security.files.user-selected.read-write": True,
+    # App groups: E36 S3b virtual-driver ring (group.n60vd, #680) and E16 S3 widgets/Control Centre (group.notchsixty.shared, #750).
+    "com.apple.security.application-groups": [
+        "$(TeamIdentifierPrefix)group.n60vd",
+        "$(TeamIdentifierPrefix)group.notchsixty.shared",
+    ],
+    # E12 S17 calibration summary print and PDF (#684).
+    "com.apple.security.print": True,
+    # E16 S4 Local API, loopback listener only, off unless the user turns it on (#762).
+    "com.apple.security.network.server": True,
 }
 require(
     entitlements == expected_entitlements,
@@ -116,7 +125,6 @@ require(
 )
 for forbidden_entitlement in (
     "com.apple.security.network.client",
-    "com.apple.security.network.server",
     "com.apple.security.personal-information.location",
     "com.apple.security.personal-information.addressbook",
     "com.apple.security.personal-information.calendars",
@@ -146,12 +154,16 @@ require(
     "microphone purpose string does not match finished measurement surface",
 )
 
+# E12 S23 (#699) moved this copy into the Settings tabs and the user guide.
 for token in (
-    'Text("Requested only when you start a microphone-based measurement or calibration workflow.")',
+    'Text("macOS asks for this only when you start a measurement that uses a microphone.")',
     'Text("Measurement Microphone")',
-    "does not include captured audio or room-measurement samples",
 ):
     require(token in app, f"in-app privacy/support copy missing {token!r}")
+require(
+    "It intentionally excludes captured audio and room-measurement samples." in guide,
+    "diagnostics privacy copy must say captured audio and measurement samples are excluded",
+)
 
 for token in (
     "Measurement Microphone access is separate and is not required for ordinary listening.",
@@ -167,6 +179,15 @@ require(
     "provisioning profile must remain external",
 )
 
+# E16 S4 (#762): the opt-in Local API listens on loopback only (127.0.0.1 and ::1,
+# required interface .loopback) under the network.server entitlement. Network.framework
+# is allowed in these two files only; outbound clients (URLSession, network.client)
+# stay forbidden everywhere.
+LOOPBACK_LISTENER_FILES = {
+    "NotchSixty/Automation/LocalAPIServer.swift": ("import Network", "NWConnection"),
+    "NotchSixty/Automation/LocalAPICertificate.swift": ("import Network",),
+}
+
 # Scan the actual PR114 checkout rather than GitHub's default-branch code search.
 violations: list[str] = []
 for path in SOURCE_ROOT.rglob("*"):
@@ -174,6 +195,8 @@ for path in SOURCE_ROOT.rglob("*"):
         continue
     text = path.read_text(encoding="utf-8", errors="ignore")
     for token in FORBIDDEN_PRIVILEGED + FORBIDDEN_APP_OWNED_PRIVACY_TOKENS:
+        if token in LOOPBACK_LISTENER_FILES.get(str(path.relative_to(ROOT)), ()):
+            continue
         if token in text:
             violations.append(f"{path.relative_to(ROOT)}: {token}")
 require(

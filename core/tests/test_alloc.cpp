@@ -1486,6 +1486,75 @@ int main() {
         CHECK(allocs == 0 && frees == 0, "movavg rate %.0f: allocated %ld / freed %ld", rate, allocs.load(), frees.load());
         n60_measure_movavg_destroy(avg);
     }
+    // E38 S8: BASS_MGMT phase modes (graph ABI 61). Linear and compensated trailers (FIR lanes, the LFE and unfiltered-lane
+    // rings) render, publish between modes and reset without allocating at every rate.
+    for (double rate : {44100.0, 48000.0, 88200.0, 96000.0, 176400.0, 192000.0, 352800.0, 384000.0}) {
+        constexpr uint32_t N = 512, C = 5;
+        const uint32_t L = static_cast<uint32_t>(rate / 40.0);  // 25 ms
+        const uint32_t taps = 2 * L + 1;
+        std::vector<std::vector<float>> trailers;
+        for (uint32_t mode : {N60_BASS_PHASE_NONE, N60_BASS_PHASE_LINEAR, N60_BASS_PHASE_COMPENSATED}) {
+            std::vector<float> p = {80, 0, 2, 3, 120, 0, 0, 0, 0, 0, 1, 4, 1, 4};
+            if (mode != N60_BASS_PHASE_NONE) {
+                p.insert(p.end(), {static_cast<float>(mode), static_cast<float>(L), static_cast<float>(taps), static_cast<float>(taps)});
+                for (int band = 0; band < 2; band++) {
+                    for (uint32_t i = 0; i < taps; i++) {
+                        const double x = static_cast<double>(i) - L;
+                        p.push_back(i == L ? 0.5f : static_cast<float>((band ? 1e-3 : -1e-3) * std::sin(0.01 * x) / (1.0 + std::fabs(x))));
+                    }
+                }
+            }
+            trailers.push_back(std::move(p));
+        }
+        std::vector<n60_stage_desc> st;
+        std::vector<n60_graph_desc> ds;
+        for (const auto &p : trailers) st.push_back(stage(N60_STAGE_BASS_MGMT, 1, 0, p.data(), static_cast<uint32_t>(p.size())));
+        for (auto &s0 : st) s0.laneMask = 0x3;
+        for (size_t k = 0; k < st.size(); k++) {
+            n60_graph_desc d{};
+            d.structSize = sizeof d;
+            d.abiVersion = N60_GRAPH_ABI_VERSION;
+            d.sampleRate = rate;
+            d.maxBlockFrames = N;
+            d.inputChannels = d.outputChannels = C;
+            d.stages = &st[k];
+            d.stageCount = 1;
+            ds.push_back(d);
+        }
+        n60_graph *g = nullptr;
+        CHECK(n60_graph_build(&ds[1], &g) == N60_STATUS_OK, "build phase-mode bass at %.0f", rate);
+        if (g == nullptr) continue;
+        { n60_rebuild_options instant{sizeof instant, 0.0f, 0.0f, 0}; n60_graph_set_rebuild_options(g, &instant); }
+        CHECK(n60_graph_latency_frames(g) == 256 + L, "phase-mode latency at %.0f: %u", rate, n60_graph_latency_frames(g));
+        static float buf[C][N], obuf[C][N];
+        const float *in[C];
+        float *out[C];
+        for (uint32_t c = 0; c < C; c++) { in[c] = buf[c]; out[c] = obuf[c]; }
+        uint32_t seed = 29;
+        for (int round = 0; round < 12; round++) {
+            if (round % 4 == 3) {
+                CHECK(n60_graph_publish(g, &ds[static_cast<size_t>(round / 4) % ds.size()]) == N60_STATUS_OK, "publish phase-mode bass");
+            }
+            if (round == 6) n60_graph_invalidate_history(g);
+            for (uint32_t c = 0; c < C; c++) {
+                for (uint32_t i = 0; i < N; i++) {
+                    seed = seed * 1664525u + 1013904223u;
+                    buf[c][i] = 0.3f * (static_cast<float>((seed >> 8) & 0xFFFF) / 65536.0f - 0.5f);
+                }
+            }
+            allocs = 0;
+            frees = 0;
+            armed = true;
+            n60_status s1 = N60_STATUS_OK;
+            for (int k = 0; k < 8; k++) s1 = static_cast<n60_status>(s1 | n60_graph_process(g, in, out, k == 3 ? 1 : N));
+            armed = false;
+            CHECK(s1 == N60_STATUS_OK, "process phase-mode bass");
+            CHECK(allocs == 0 && frees == 0, "phase-mode bass rate %.0f round %d: allocated %ld / freed %ld", rate, round,
+                  allocs.load(), frees.load());
+            n60_graph_collect(g);
+        }
+        n60_graph_retire(g);
+    }
     // E14 S2: UPMIX (ABI v60) on a 5.1 layout at the eight standard rates: the engine's frames (FFTs, mask, decorrelators), the
     // pass-through detector and crossfade (a burst on the centre lane), a live strength post, the history reset and a
     // republish, with callbacks that cross hop edges at odd sizes.

@@ -23,34 +23,7 @@ enum RemoteHost: Equatable, Sendable {
 
 /// Everyday controls that live in the remote and nowhere else (surface rule, owner 16 Nov 2026).
 enum RemoteControl: String, CaseIterable, Sendable {
-    case processing, volume, mute, balance, output, preset, openApp
-}
-
-/// E16 S1 (behind `e16.automation`): controls the remote gains, each going through `ControlService`.
-enum RemoteAutomationControl: String, CaseIterable, Sendable {
-    case bypass, roomCorrection, playbackSystem
-}
-
-/// Named slots later slices fill, so they do not redesign the panel.
-enum RemoteSlot: String, CaseIterable, Sendable {
-    case quickControls
-    case correctionStrength
-    case seatPresets
-    case ratePicker
-    case beforeAfter
-
-    var owner: String {
-        switch self {
-        case .quickControls, .ratePicker: return "E30"
-        case .correctionStrength: return "E30"
-        case .seatPresets: return "E10 S11"
-        case .beforeAfter: return "E12 S27"
-        }
-    }
-
-    /// Each owner slice sets its slot true when it wires its control. An empty slot draws nothing. The before/after
-    /// button (E12 S27) is drawn when `e12.blind-listening` is on.
-    var isFilled: Bool { self == .beforeAfter }
+    case processing, volume, mute, output, preset, openApp, quit
 }
 
 enum MenuBarRemoteModel {
@@ -62,19 +35,8 @@ enum MenuBarRemoteModel {
         }
     }
 
-    /// The extra controls, empty while `e16.automation` is off (today's remote).
-    static func automationControls(automationOn: Bool) -> [RemoteAutomationControl] {
-        automationOn ? RemoteAutomationControl.allCases : []
-    }
-
     /// The toolbar button is shown only when the flag is on and the menu bar item is off.
     static func showsToolbarButton(flagOn: Bool, trayInserted: Bool) -> Bool {
         RemoteHost.resolve(flagOn: flagOn, trayInserted: trayInserted) == .toolbarPopover
-    }
-
-    static func balanceReadout(_ balance: Double) -> String {
-        let percent = Int((abs(balance) * 100).rounded())
-        if percent == 0 { return "Centre" }
-        return balance < 0 ? "L \(percent)" : "R \(percent)"
     }
 }

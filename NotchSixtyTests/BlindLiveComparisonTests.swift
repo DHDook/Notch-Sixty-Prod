@@ -287,8 +287,7 @@ final class BlindLiveComparisonTests: XCTestCase {
         XCTAssertEqual(flat.message, BlindLiveComparisonError.identicalSides.errorDescription)
     }
 
-    func testRemoteSlotAndRequestFlow() {
-        XCTAssertTrue(RemoteSlot.beforeAfter.isFilled)
+    func testBlindListeningRequestFlow() {
         let request = BlindListeningRequest()
         request.request()
         XCTAssertTrue(request.pending)
