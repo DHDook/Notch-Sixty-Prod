@@ -773,9 +773,10 @@ graduated in its last slice, and is added to this section by its first slice PR.
 - [ ] I6 silence the Mac when processing is off (admitted 6 Dec 2026; flag `e38.silence-when-off`)
   - [~] S8 `e38/silence-when-off` (needs-owner: Core Audio process tap, lifecycle hook): one path-independent processing-off policy, muted device-scoped silence tap on the output the session taps, Settings switch (on by default), processing-off status on Dashboard, menu bar panel, tray icon and Settings, volume greyed while off, flag added off — PR pending (built dark; wired by S9)
   - [ ] S9 `e38/silence-when-off-ship`: volume keys, hotkeys and Local API lock (G11), legacy dashboard line (G12), refusal retry, recovery and exclusive-owner watch (G15–G18), E22 item "E38 I6 bench checks", end-to-end test, flag graduated (after E36 S8)
-- [ ] I7 dynamics restore (admitted 7 Dec 2026; flag `e38.dynamics-restore`; plan awaits owner approval)
-  - [ ] S13 `e38/dynamics-restore-core` (needs-owner: new realtime stage, graph ABI): two-term restore (transient and running-level upward expansion), peak-neutral output, Compare, readback, reference-lab case at the eight rates
-  - [ ] S14 `e38/dynamics-restore-ship` (needs-owner): settings, translator, Dynamics page module before Limiter, end-to-end test, E22 bench item, flag graduated (splits into S14 and S15 if over about 1,500 lines)
+- [ ] I7 dynamics restore (admitted 7 Dec 2026; flag `e38.dynamics-restore`; plan approved by the owner 7 Dec 2026, #923)
+  - [ ] S13 `e38/dynamics-restore-core` (needs-owner: new realtime stage, multiband split refactor, graph ABI): three-band Punch and Contrast lift on the multiband's LR4 split (shared, multiband bit-identical), 1 ms look-ahead safety ceiling that removes only the lift, readback with average lift, reference-lab case at the eight rates
+  - [ ] S14 `e38/dynamics-restore-page` (needs-owner): settings, translator, Dynamics page module before Limiter (Amount, Character, Advanced toggle), flag added off
+  - [ ] S15 `e38/dynamics-restore-ship`: content A/B loudness match adds the average lift, end-to-end test, E22 bench item, flag graduated
 
 ### E23 Legacy engine removal
 

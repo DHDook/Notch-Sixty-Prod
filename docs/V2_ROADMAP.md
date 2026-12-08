@@ -374,7 +374,7 @@ peaks or transient shapes that limiting, compression or clipping removed.
 
 - [ ] A learned model on the V2-29 ML core that estimates the signal before limiting, compression and clipping, so
       flattened onsets and clipped peaks are rebuilt rather than only made louder
-- [ ] Sits behind the I7 module's Amount control and keeps its peak handling and Compare; possibly multiband (E38 Q28)
+- [ ] Sits behind the I7 module's Amount control and keeps its three bands, safety ceiling and loudness-matched compare
 - [ ] Fixed weights and deterministic output; tests at the eight rates; latency shown and in the lip-sync total
 - [ ] Training data we are licensed to use (for example unmastered and mastered pairs), recorded in `docs/PROVENANCE.md`,
       with its own patent search
