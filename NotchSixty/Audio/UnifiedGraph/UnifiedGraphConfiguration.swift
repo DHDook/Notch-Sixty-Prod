@@ -463,6 +463,8 @@ struct UnifiedGraphConfiguration: Equatable, Sendable {
             for index in 0..<programLanes where index != lfe { mainMask |= UInt64(1) << UInt64(index) }
             add(N60_STAGE_BASS_MGMT, Self.bassStageId, mask: mainMask,
                 params: try Self.bassParameters(bass, firstSubLane: programLanes))
+            // E38 S10 (G44): the phase trailer, and the crossover [0] with it, are topology (graph.h, ABI 61).
+            stages[stages.count - 1].topologyTailCount = bass.phase?.trailer.count ?? 0
         }
         if probeFeedParams != nil, mimo == nil { throw UnifiedGraphError.invalidConfiguration("probe feed without a MIMO stage") }
         let mimoSpecs = { (mimo: UnifiedGraphMIMOStage) throws -> [UnifiedGraphStageSpec] in

@@ -9,20 +9,29 @@ import Foundation
 // published snapshot.
 extension AudioIOEngine {
     /// Adds the phase trailer to `configuration`'s bass management, or asks for its design.
+    ///
+    /// `requestDesigns` false (E38 S10, G44: a comparison side being analysed, not played) uses only cached designs: it
+    /// neither records, pins nor queues anything, so analysing sides cannot flood the design queue or evict the live
+    /// design.
     func applyCrossoverPhase(
-        to configuration: inout UnifiedGraphConfiguration, bass: BassManagementConfiguration, sampleRate: Double
+        to configuration: inout UnifiedGraphConfiguration, bass: BassManagementConfiguration, sampleRate: Double,
+        requestDesigns: Bool = true
     ) {
+        if requestDesigns {
+            CrossoverPhaseLiveSplit.record(bass: bass, graphBass: configuration.bassManagement, sampleRate: sampleRate)
+        }
         let resolution = CrossoverPhaseResolver.resolve(
             graphBass: configuration.bassManagement, bass: bass, sampleRate: sampleRate,
             lowLatency: lowLatencyOutputProfileActive, flagEnabled: CrossoverPhaseResolver.flagEnabled, cache: .shared)
         switch resolution {
         case .designed(let phase):
             configuration.bassManagement?.phase = phase
-            if let graphBass = configuration.bassManagement {
+            if requestDesigns, let graphBass = configuration.bassManagement {
                 BassPhaseDesignCache.shared.pin(
                     CrossoverPhaseResolver.key(graphBass: graphBass, bass: bass, sampleRate: sampleRate))
             }
         case .pending(let key):
+            guard requestDesigns else { break }
             BassPhaseDesignCache.shared.pin(key)
             prepareCrossoverPhaseDesigns(for: key)
         case .minimum, .overBudget:
@@ -52,8 +61,9 @@ extension AudioIOEngine {
         try? republishLiveGraph(currentLiveGraphInputs)
     }
 
-    /// E38 S9: whether the running session cannot play a phase mode (routed ways wait for S10; the two-channel stereo
-    /// transport has no phase trailer), so the picker says minimum plays.
+    /// E38 S9: whether the running session cannot play a phase mode, so the picker says minimum plays. Routed sessions
+    /// wait for S10 part 2 (G48). The two-channel stereo transport has no subwoofer lanes and no `BASS_MGMT` stage, so
+    /// the trailer has nothing to act on there: it keeps this line (E38 S10, G42 decision).
     var crossoverPhaseUnsupportedPath: Bool {
         if let session = nChannelTransportSession { return session.routePlan.isRouted }
         return transportSession != nil

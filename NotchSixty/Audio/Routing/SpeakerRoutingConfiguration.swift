@@ -50,6 +50,9 @@ struct RoutingPowerLimit: Codable, Equatable, Sendable {
 enum RoutingRealisation: String, Codable, Sendable {
     case iir
     case fir
+    /// E38 S10 (I4): IIR crossovers plus the speaker's shared all-pass compensation C in each filtered way's DRIVER_FIR
+    /// (`RoutedPhaseCompensation.swift`). Applies only when every filtered way of the speaker has it.
+    case phaseCompensated
 }
 
 /// E8 B1: a way's measured near-field response (and an optional gated far-field capture above `mergeHz`), from which the
@@ -157,6 +160,8 @@ struct RoutedSpeaker: Identifiable, Codable, Equatable, Sendable {
     var name: String = ""
     var source: RoutingSource
     var ways: [RoutedWay]
+    /// E38 S10 (I4): the compensation weighting for phase-compensated ways (Q15). nil is Full. Additive, no schema bump.
+    var phaseCompensation: CrossoverPhaseCompensation?
 }
 
 /// A raw matrix entry added on top of the ways, for sums and splits: `gain` x `source` goes to `output`. An output that

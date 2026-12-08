@@ -124,6 +124,10 @@ enum SpeakerRoutingPipeline {
                 if context.lowLatency, let way = plan.way, way.realisation == .fir, way.highPass != nil || way.lowPass != nil {
                     notes.append("Linear-phase crossover is rendered as IIR because low-latency mode is on.")
                 }
+                if context.lowLatency, let way = plan.way, way.realisation == .phaseCompensated,
+                   way.highPass != nil || way.lowPass != nil {
+                    notes.append("Phase compensation is left out because low-latency mode is on; the crossover plays minimum phase.")
+                }
             }
             return SpeakerRoutingPipelineRow(
                 output: plan.endpoint, title: plan.way?.name.isEmpty == false ? plan.way!.name : "Output \(plan.endpoint.channelIndex + 1)",

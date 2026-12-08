@@ -13,11 +13,23 @@ final class CrossoverPhaseFigures: ObservableObject {
         var crossoverHz: Double
         var slope: CrossoverTopology
         var sampleRate: Double
+        /// E38 S10 (G43): the split the graph plays for this setting (`CrossoverPhaseLiveSplit`), so a folded or clamped
+        /// crossover shows the figure of the design the graph plays.
+        var highPass: CrossoverCore.FilterSpec
+        var lowPass: CrossoverCore.FilterSpec
+
+        @MainActor
+        init(crossoverHz: Double, slope: CrossoverTopology, sampleRate: Double) {
+            self.crossoverHz = crossoverHz
+            self.slope = slope
+            self.sampleRate = sampleRate
+            let split = CrossoverPhaseLiveSplit.split(crossoverHz: crossoverHz, slope: slope, sampleRate: sampleRate)
+            highPass = split.highPass
+            lowPass = split.lowPass
+        }
 
         func key(_ mode: CrossoverPhaseMode) -> BassPhaseDesignKey {
-            let split = BassPhaseDesignKey.split(crossoverHz: crossoverHz, slope: slope)
-            return BassPhaseDesignKey(mode: mode, compensation: .full, highPass: split.highPass, lowPass: split.lowPass,
-                                      sampleRate: sampleRate)
+            BassPhaseDesignKey(mode: mode, compensation: .full, highPass: highPass, lowPass: lowPass, sampleRate: sampleRate)
         }
     }
 
@@ -105,6 +117,10 @@ struct CrossoverPhasePicker: View {
     var unsupportedPath = false
     @StateObject private var figures = CrossoverPhaseFigures()
 
+    private var inputs: CrossoverPhaseFigures.Inputs {
+        .init(crossoverHz: crossoverHz, slope: slope, sampleRate: sampleRate)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
             Picker("Crossover phase", selection: $choice.mode) {
@@ -135,9 +151,7 @@ struct CrossoverPhasePicker: View {
                     .accessibilityIdentifier("speakers-crossover-phase-notice")
             }
         }
-        .task(id: CrossoverPhaseFigures.Inputs(crossoverHz: crossoverHz, slope: slope, sampleRate: sampleRate)) {
-            await figures.refresh(.init(crossoverHz: crossoverHz, slope: slope, sampleRate: sampleRate))
-        }
+        .task(id: inputs) { await figures.refresh(inputs) }
     }
 }
 

@@ -767,7 +767,7 @@ graduated in its last slice, and is added to this section by its first slice PR.
   - [~] S8 `e38/xover-phase-core` (needs-owner: realtime `BASS_MGMT`, graph and xover ABI): linear and phase-compensated bass-management paths, shared all-pass correction design, reference-lab case at the eight rates — PR pending (built dark; wired by S9)
   - [~] S9 `e38/xover-phase-bass` (needs-owner): bass-management mode, picker with latency, budget, Video mode, ANC fingerprint
   - [ ] I4 also includes the music-only larger crossover budget, up to about 250 ms with Video mode off (V2-30 moved from v2 to v1, owner 6 Dec 2026; built in S9, no new slice)
-  - [ ] S10 `e38/xover-phase-routed-ship` (needs-owner): phase-compensated routed ways, lip-sync total, E22 bench item, flag graduated
+  - [~] S10 `e38/xover-phase-routed-ship` (needs-owner): phase-compensated routed ways, lip-sync total, E22 bench item, flag graduated — part 1 built dark; part 2 wires routed sessions and graduates
 - [x] I5 suggested crossover frequency (admitted 6 Dec 2026; flag `e38.crossover-suggest`; plan approved 6 Dec 2026)
   - [x] S11 `e38/xover-suggest-core` (needs-owner: core, correct ABI 11): mains/sub scan through the joint optimiser (family and order modelled), multi-way usable bands, distortion penalty (wired by S12) — #915
   - [x] S12 `e38/xover-suggest-ship`: suggestion lines on the Bass step, Speakers page and routing editor, E22 bench item, flag graduated (PR pending)

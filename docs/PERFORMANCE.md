@@ -23,6 +23,7 @@ budgets for the portable engine core (`libn60core`). Harness: `core/bench/n60_be
 | R14 / R15 / R16 | Rebuild in progress (E23 S6): the R1 chain, the R2 chain, and 8 lanes of distinct 262,144-tap FIRs; only the blocks from a publish until the rebuild ends (old and new snapshots rendering together through warm-up and fade) are timed, and `publish_ms` records the control-thread cost of `n60_graph_publish` |
 | R17 | E35 crosstalk canceller alone on a stereo pair, taps the power of two at or above 40 ms (2,048 at 48 kHz, 16,384 at 384 kHz); also run at a 16-frame "tiny" block |
 | R18 | E35 surround from two speakers: 7.1 virtual-speaker render (20 ms early responses, 80 ms tail) into the R17 canceller on one thread; also run at the 16-frame "tiny" block |
+| R21 | E38 crossover phase: the R1 chain on stereo plus one sub with the longest linear-phase BASS_MGMT trailer (L = 250 ms less the 256-frame partition, 2L + 1 taps on the mains and on the bass sum) |
 | R5 | Layout 9.1.6 binaural, 8192 taps |
 | R6 | 32 PEQ stages x 16 sections (512-slot cap) |
 | R8 | E19 MIMO treatment stage, armed, 8 sources, 4096 taps per filter (runs at fs/D inside the stage) |
@@ -324,3 +325,21 @@ steps 2 and 3 built shed (`N60_STAGE_FLAG_SHED`), so those stages cost only thei
 absolute figures are set from the first nightly run. One local run on a shared Linux cloud core (not the M-series reference,
 0.5 s, 2 runs, mean load): 48 kHz R2 0.087, R13 0.098, R13s 0.078; 384 kHz R2 0.659, R13 0.801, R13s 0.653.
 
+## R21: linear-phase bass management at the Music-only budget (E38 S9, S10)
+
+The R1 chain on two mains and one sub with the longest `BASS_MGMT` phase trailer the product builds: linear phase, L = 250 ms
+(the Music-only budget, Q16) less the 256-frame FIR partition, so 2L + 1 taps on each main lane and on the bass sum (about
+191,000 taps at 384 kHz, the long scheme). The render cost depends only on the tap counts, so the phase-compensated trailer
+(shorter, at most the same L) is covered by it. Local M4, load % of the reference block period, best of 5:
+
+| Rate (kHz) | 44.1 | 48 | 88.2 | 96 | 176.4 | 192 | 352.8 | 384 |
+|---|---|---|---|---|---|---|---|---|
+| R21 mean | 1.4 | 1.5 | 2.8 | 3.0 | 5.9 | 6.2 | 11.6 | 13.1 |
+| R21 p99.9 | 3.5 | 3.8 | 4.4 | 4.8 | 8.2 | 8.7 | 15.3 | 16.9 |
+| R1 mean (same run) | 1.4 | 1.4 | 2.5 | 2.8 | 5.1 | 5.5 | 10.1 | 10.9 |
+
+The trailer adds about 2 points of mean load at 384 kHz over R1. Budget: the R1 limits (mean at most 25%, p99.9 at most
+50%), in `budgets.json`. The baseline rows are provisional (E38 G46): this run scaled per rate by the committed R1 ref mean
+over the same run's R1 ref mean (1.8x to 2.1x), which reads 23.5% mean and 30% p99.9 at 384 kHz; the first nightly
+`macos-full` bench run replaces them. If the hosted mean breaches 25% at 384 kHz, the Music-only budget's L is capped
+lower at that rate.

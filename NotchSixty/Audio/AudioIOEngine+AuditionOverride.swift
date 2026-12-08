@@ -83,8 +83,11 @@ extension AudioIOEngine {
 
     /// Builds the graph configuration for `inputs` on the running N-channel session without publishing it. The live
     /// republish and the audition analysis both call this, so what a side is measured on is what it would play.
+    /// `requestDesigns` false (a side analysed, not played; E38 S10, G44) uses only cached crossover phase designs: a
+    /// side whose design is not cached yet is analysed as minimum phase (what the graph plays until the design is ready).
     func makeLiveGraphConfiguration(
-        session: CoreAudioNChannelTransportSession, inputs: LiveGraphInputs, routing: SpeakerRoutingConfiguration?
+        session: CoreAudioNChannelTransportSession, inputs: LiveGraphInputs, routing: SpeakerRoutingConfiguration?,
+        requestDesigns: Bool = true
     ) throws -> UnifiedGraphConfiguration {
         var inputs = inputs
         if auditionOverride?.bypassUserEQ == true { inputs.stereoEQ.bypassed = true }  // E38 S2: the take's EQ bypass
@@ -114,7 +117,9 @@ extension AudioIOEngine {
             case .success(let built): configuration = built
             case .failure(let reason): throw LiveNChannelTransportError.unifiedGraphRejected(reason)
             }
-            applyCrossoverPhase(to: &configuration, bass: renderBassManagementConfiguration(inputs.bass), sampleRate: rate)
+            applyCrossoverPhase(
+                to: &configuration, bass: renderBassManagementConfiguration(inputs.bass), sampleRate: rate,
+                requestDesigns: requestDesigns)
         }
         if let generator = inputs.generator, generator.probe != nil {
             // E19 S12c-sub: the probe's sweep enters at the MIMO stage input (graph ABI v51), not at the generator's rank.
@@ -149,7 +154,8 @@ extension AudioIOEngine {
             inputs.gain.inputPreampDB = content.inputPreampDB
             inputs.gain.headroomAttenuationDB = content.headroomAttenuationDB
         }
-        return try makeLiveGraphConfiguration(session: session, inputs: inputs, routing: nil).makeSpec()
+        return try makeLiveGraphConfiguration(session: session, inputs: inputs, routing: nil, requestDesigns: false)
+            .makeSpec()
     }
 
     /// Moves the running graph to a side in one faded republish: its content settings (with `attenuationDB` taken off the

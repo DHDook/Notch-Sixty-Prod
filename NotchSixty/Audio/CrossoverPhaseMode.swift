@@ -114,12 +114,49 @@ struct BassPhaseDesignKey: Hashable, Sendable {
                 CrossoverCore.FilterSpec(family: lpFamily, order: Int(spec[3]), cornerHz: bass.crossoverHz))
     }
 
-    /// The split a crossover setting plays with the default (unfolded) filters, for the picker's figures.
+    /// The split a crossover setting plays with the default (unfolded) filters: the graph's own rule (`split(of:)`) on
+    /// the bass management the translator builds for it (E38 S10, G43: one builder for the picker and the graph).
     static func split(crossoverHz: Double, slope: CrossoverTopology) -> (highPass: CrossoverCore.FilterSpec, lowPass: CrossoverCore.FilterSpec) {
-        let order = slope == .linkwitzRiley48 ? 8 : 4
-        let spec = CrossoverCore.FilterSpec(family: .linkwitzRiley, order: order, cornerHz: crossoverHz)
-        return (spec, spec)
+        let unfolded = UnifiedGraphBassManagement(
+            crossoverHz: crossoverHz, steepSplit: slope == .linkwitzRiley48, subwoofers: [UnifiedGraphSubwoofer()])
+        // `split(of:)` only fails for a filter spec, which the unfolded graph never sets.
+        let lr4 = CrossoverCore.FilterSpec(family: .linkwitzRiley, order: 4, cornerHz: crossoverHz)
+        return split(of: unfolded) ?? (lr4, lr4)
     }
+}
+
+/// E38 S10 (G43): the split the running graph's `BASS_MGMT` plays for the stored crossover setting. A folded stereo
+/// crossover (its own family and corner) or a clamped corner differ from the setting's default split, so the engine
+/// records the graph's split at every build and the picker builds its key from it while the setting is the one playing.
+/// Main actor; the engine writes it in `applyCrossoverPhase`, the picker reads it.
+@MainActor
+enum CrossoverPhaseLiveSplit {
+    struct Setting: Hashable, Sendable {
+        var crossoverHz: Double
+        var slope: CrossoverTopology
+        var sampleRate: Double
+    }
+
+    private(set) static var recorded: (setting: Setting, highPass: CrossoverCore.FilterSpec, lowPass: CrossoverCore.FilterSpec)?
+
+    /// Records the split of the graph built for `bass` at `sampleRate`; a graph without bass management forgets it.
+    static func record(bass: BassManagementConfiguration, graphBass: UnifiedGraphBassManagement?, sampleRate: Double) {
+        guard let graphBass, let split = BassPhaseDesignKey.split(of: graphBass) else { recorded = nil; return }
+        recorded = (Setting(crossoverHz: bass.frequencyHz, slope: bass.topology, sampleRate: sampleRate),
+                    split.highPass, split.lowPass)
+    }
+
+    /// The split the graph plays (or would play) for a setting: the recorded one when it is the setting playing, else
+    /// the default unfolded split.
+    static func split(crossoverHz: Double, slope: CrossoverTopology, sampleRate: Double)
+        -> (highPass: CrossoverCore.FilterSpec, lowPass: CrossoverCore.FilterSpec) {
+        if let recorded, recorded.setting == Setting(crossoverHz: crossoverHz, slope: slope, sampleRate: sampleRate) {
+            return (recorded.highPass, recorded.lowPass)
+        }
+        return BassPhaseDesignKey.split(crossoverHz: crossoverHz, slope: slope)
+    }
+
+    static func forget() { recorded = nil }
 }
 
 /// The result of designing one key.
@@ -201,32 +238,31 @@ enum BassPhaseDesigner {
 /// completion republishes. Designs run one at a time on one background worker, newest request first; a queue longer than
 /// `queueLimit` drops its oldest requests (a crossover drag leaves only the latest values queued). Entries are kept least
 /// recently used, and the key the live graph plays (`pin`) is never evicted. Thread safety: one lock around the
-/// collections; designs and callbacks run outside it. Never reached from the render path.
-final class BassPhaseDesignCache: @unchecked Sendable {
-    static let shared = BassPhaseDesignCache()
-
+/// collections; designs and callbacks run outside it. Never reached from the render path. E38 S10: generic so the routed
+/// ways' shared C (`RoutedPhaseDesignCache`) uses the same queue rules; each key type has its own shared instance.
+final class PhaseDesignCache<Key: Hashable & Sendable, Outcome: Sendable>: @unchecked Sendable {
     /// Designs kept before the least recently used is dropped. A Music-only linear design at 384 kHz holds two FIRs of up
-    /// to about 191,000 taps (about 1.5 MB), so the worst case is about 36 MB.
-    static let capacity = 24
+    /// to about 191,000 taps (about 1.5 MB), so the worst case is about 36 MB per cache.
+    static var capacity: Int { 24 }
     /// Requests waiting to be designed before the oldest is dropped (three crossovers' worth of eight rates).
-    static let queueLimit = 24
+    static var queueLimit: Int { 24 }
 
     private let lock = NSLock()
-    private var entries: [BassPhaseDesignKey: BassPhaseDesignOutcome] = [:]
-    private var order: [BassPhaseDesignKey] = []
-    private var queue: [BassPhaseDesignKey] = []
-    private var current: BassPhaseDesignKey?
+    private var entries: [Key: Outcome] = [:]
+    private var order: [Key] = []
+    private var queue: [Key] = []
+    private var current: Key?
     private var working = false
-    private var pinned: BassPhaseDesignKey?
-    private var waiters: [BassPhaseDesignKey: [@Sendable (BassPhaseDesignKey) -> Void]] = [:]
-    private let designer: @Sendable (BassPhaseDesignKey) -> BassPhaseDesignOutcome
+    private var pinned: Key?
+    private var waiters: [Key: [@Sendable (Key) -> Void]] = [:]
+    private let designer: @Sendable (Key) -> Outcome
 
-    init(designer: @escaping @Sendable (BassPhaseDesignKey) -> BassPhaseDesignOutcome = BassPhaseDesigner.design) {
+    init(designer: @escaping @Sendable (Key) -> Outcome) {
         self.designer = designer
     }
 
     /// The cached outcome, which becomes the most recently used.
-    func cached(_ key: BassPhaseDesignKey) -> BassPhaseDesignOutcome? {
+    func cached(_ key: Key) -> Outcome? {
         lock.lock(); defer { lock.unlock() }
         guard let hit = entries[key] else { return nil }
         if let index = order.firstIndex(of: key) { order.append(order.remove(at: index)) }
@@ -234,7 +270,7 @@ final class BassPhaseDesignCache: @unchecked Sendable {
     }
 
     /// Keeps `key` (the live graph's design) through eviction; nil releases it.
-    func pin(_ key: BassPhaseDesignKey?) {
+    func pin(_ key: Key?) {
         lock.lock(); defer { lock.unlock() }
         pinned = key
     }
@@ -242,7 +278,7 @@ final class BassPhaseDesignCache: @unchecked Sendable {
     /// Designs `key` on the calling thread and keeps the result. Tests and tools only: the product designs through
     /// `prepare`.
     @discardableResult
-    func design(_ key: BassPhaseDesignKey) -> BassPhaseDesignOutcome {
+    func design(_ key: Key) -> Outcome {
         if let hit = cached(key) { return hit }
         let outcome = designer(key)
         store(outcome, for: key)
@@ -254,12 +290,12 @@ final class BassPhaseDesignCache: @unchecked Sendable {
     /// for it first, so a key the picker started still republishes the engine). A key dropped from a full queue is never
     /// called back (a newer request replaced it). Returns the keys newly queued.
     @discardableResult
-    func prepare(_ keys: [BassPhaseDesignKey], done: @escaping @Sendable (BassPhaseDesignKey) -> Void = { _ in }) -> [BassPhaseDesignKey] {
+    func prepare(_ keys: [Key], done: @escaping @Sendable (Key) -> Void = { _ in }) -> [Key] {
         lock.lock()
-        var seen = Set<BassPhaseDesignKey>()
-        var ready: [BassPhaseDesignKey] = []
-        var started: [BassPhaseDesignKey] = []
-        var requested: [BassPhaseDesignKey] = []
+        var seen = Set<Key>()
+        var ready: [Key] = []
+        var started: [Key] = []
+        var requested: [Key] = []
         for key in keys where seen.insert(key).inserted {
             if entries[key] != nil { ready.append(key); continue }
             waiters[key, default: []].append(done)
@@ -280,7 +316,7 @@ final class BassPhaseDesignCache: @unchecked Sendable {
     }
 
     /// Whether `key` is queued or being designed.
-    func isPending(_ key: BassPhaseDesignKey) -> Bool {
+    func isPending(_ key: Key) -> Bool {
         lock.lock(); defer { lock.unlock() }
         return current == key || queue.contains(key)
     }
@@ -300,7 +336,7 @@ final class BassPhaseDesignCache: @unchecked Sendable {
         }
     }
 
-    private func store(_ outcome: BassPhaseDesignOutcome, for key: BassPhaseDesignKey) {
+    private func store(_ outcome: Outcome, for key: Key) {
         lock.lock()
         if current == key { current = nil }
         if entries.updateValue(outcome, forKey: key) == nil { order.append(key) }
@@ -311,6 +347,17 @@ final class BassPhaseDesignCache: @unchecked Sendable {
         lock.unlock()
         notify.forEach { $0(key) }
     }
+}
+
+typealias BassPhaseDesignCache = PhaseDesignCache<BassPhaseDesignKey, BassPhaseDesignOutcome>
+
+private let sharedBassPhaseDesignCache = BassPhaseDesignCache(designer: BassPhaseDesigner.design)
+
+extension PhaseDesignCache where Key == BassPhaseDesignKey, Outcome == BassPhaseDesignOutcome {
+    /// The bass-management designs (picker and engine share it).
+    static var shared: BassPhaseDesignCache { sharedBassPhaseDesignCache }
+
+    convenience init() { self.init(designer: BassPhaseDesigner.design) }
 }
 
 enum CrossoverPhaseResolver {
@@ -403,7 +450,7 @@ enum CrossoverPhaseNotice {
 
 /// E38 S9: what the phase picker edits. Written onto bass management with nil for every default, so a profile that
 /// never chose a mode encodes (and fingerprints) exactly as before.
-struct CrossoverPhaseChoice: Equatable, Sendable {
+struct CrossoverPhaseChoice: Codable, Equatable, Sendable {
     var mode: CrossoverPhaseMode = .minimum
     var budget: CrossoverLatencyBudget = .standard
     var videoMode = false

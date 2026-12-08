@@ -147,6 +147,36 @@ final class SystemSetupShellTests: XCTestCase {
         }
     }
 
+    /// E38 S10 (G45): the guided step's crossover phase survives Close and continue later.
+    func testResumeRestoresTheCrossoverPhaseChoice() throws {
+        let rig = try OfflineSetupRig(rate: 48_000)
+        defer { rig.tearDown() }
+        rig.chooseTwoPointOneThroughWizard()
+        let chosen = CrossoverPhaseChoice(mode: .linear, budget: .musicOnly, videoMode: false)
+        rig.model.topologyPreset.phase = chosen
+        rig.model.closeForLater()
+        let resumed = secondModel(rig)
+        resumed.begin()
+        XCTAssertTrue(resumed.isRunning)
+        XCTAssertEqual(resumed.topologyPreset.phase, chosen)
+        XCTAssertNil(resumed.crossoverPhaseNotice, "no timing room correction, no notice")
+    }
+
+    /// E38 S10 (G45, Q18): the guided step shows the timing notice when its phase differs from the one playing.
+    func testTheGuidedStepShowsTheTimingNotice() async throws {
+        let rig = try OfflineSetupRig(rate: 48_000)
+        defer { rig.tearDown() }
+        try await Self.driveToCorrectionApplied(rig, label: "48 kHz")
+        let model = rig.model
+        XCTAssertTrue(CrossoverPhaseNotice.applies(to: rig.engine.roomCorrectionConfiguration), "the trial corrects timing")
+        model.topologyPreset.phase.mode = CrossoverPhaseResolver.requestedMode(rig.engine.bassManagementConfiguration)
+        XCTAssertNil(model.crossoverPhaseNotice, "the phase playing: no notice")
+        model.topologyPreset.phase.mode = .linear
+        XCTAssertEqual(model.crossoverPhaseNotice, CrossoverPhaseNotice.message)
+        model.crossoverPhaseEnabled = true
+        XCTAssertEqual(model.crossoverPhaseContext?.notice, CrossoverPhaseNotice.message)
+    }
+
     func testCloseAfterNothingWasAppliedKeepsTheSessionAndRestoresNothingNew() async throws {
         let rig = try OfflineSetupRig(rate: 48_000)
         defer { rig.tearDown() }
