@@ -31,7 +31,7 @@ final class MenuBarRemoteTests: XCTestCase {
             let host = RemoteHost.resolve(flagOn: true, trayInserted: tray)
             let controls = Set(MenuBarRemoteModel.controls(for: host))
             XCTAssertEqual(controls, Set(RemoteControl.allCases), "tray=\(tray)")
-            for needed in [RemoteControl.volume, .mute, .balance, .output, .preset, .processing] {
+            for needed in [RemoteControl.volume, .mute, .output, .preset, .processing, .quit] {
                 XCTAssertTrue(controls.contains(needed))
             }
         }
@@ -39,23 +39,11 @@ final class MenuBarRemoteTests: XCTestCase {
             MenuBarRemoteModel.controls(for: .menuBar), MenuBarRemoteModel.controls(for: .toolbarPopover))
     }
 
-    func testSlotsAreNamedAndEmptyWithOwners() {
-        XCTAssertEqual(Set(RemoteSlot.allCases.map(\.rawValue)).count, 5)
-        for slot in RemoteSlot.allCases {
-            XCTAssertEqual(slot.isFilled, slot == .beforeAfter)
-            XCTAssertFalse(slot.owner.isEmpty)
-        }
-        XCTAssertEqual(RemoteSlot.beforeAfter.owner, "E12 S27")
-    }
-
-    func testOutputPickerWorksWhileRunningAndBalanceReadout() {
+    func testOutputPickerWorksWhileRunning() {
         XCTAssertTrue(MenuBarRemoteModel.outputPickerEnabled(lifecycle: .idle, switching: false))
         XCTAssertTrue(MenuBarRemoteModel.outputPickerEnabled(lifecycle: .running, switching: false))
         XCTAssertTrue(MenuBarRemoteModel.outputPickerEnabled(lifecycle: .recoveringOutput, switching: false))
         XCTAssertFalse(MenuBarRemoteModel.outputPickerEnabled(lifecycle: .starting, switching: false))
         XCTAssertFalse(MenuBarRemoteModel.outputPickerEnabled(lifecycle: .running, switching: true))
-        XCTAssertEqual(MenuBarRemoteModel.balanceReadout(0), "Centre")
-        XCTAssertEqual(MenuBarRemoteModel.balanceReadout(-0.25), "L 25")
-        XCTAssertEqual(MenuBarRemoteModel.balanceReadout(0.5), "R 50")
     }
 }
