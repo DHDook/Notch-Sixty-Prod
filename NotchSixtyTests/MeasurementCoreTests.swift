@@ -38,9 +38,9 @@ final class MeasurementCoreTests: XCTestCase {
 
     func testABIVersionAndFlagRegistration() {
         XCTAssertEqual(MeasurementCore.abiVersion, UInt32(N60_MEASURE_ABI_VERSION))
-        // E11 S12 (#926) added `e11.distortion-vs-level`, so the old "no E11 flag" check is gone; only the measurement
-        // flag that this suite once replaced must stay removed.
-        XCTAssertFalse(FeatureFlag.all.contains { $0.epic == "E11" && $0.id != "e11.distortion-vs-level" }, "old E11 flag is removed")
+        // E11 S10 removed e11.measurement-suite; E11 S12 added e11.distortion-vs-level (#926).
+        XCTAssertFalse(FeatureFlag.all.contains { $0.id == "e11.measurement-suite" }, "e11.measurement-suite is removed")
+        XCTAssertTrue(FeatureFlag.all.contains { $0.id == "e11.distortion-vs-level" })
     }
 
     func testSynchronisedSweepHasIntegerCyclesAtStartFrequency() throws {
