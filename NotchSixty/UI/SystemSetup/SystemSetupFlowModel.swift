@@ -9,6 +9,12 @@ import UniformTypeIdentifiers
 final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     @Published private(set) var flow = SystemSetupFlow()
     @Published var topologyPreset = SystemSetupTopologyPreset(topology: .stereo)
+    /// E38 S9: set from `e38.crossover-phase-modes`; tests switch it directly. The wizard writes the choice with the
+    /// rest of the topology when the Speakers step is left.
+    var crossoverPhaseEnabled = FeatureFlags().isEnabled(.crossoverPhaseModes)
+    var crossoverPhaseContext: CrossoverPhaseContext? {
+        crossoverPhaseEnabled ? .current(engine: engine, notice: nil) : nil
+    }
     /// E25 S3: the Speakers step's choices (layout, subs, bass handling); the arrangement is rebuilt from them.
     @Published private(set) var speakerChoices = SystemSetupSpeakerChoices()
     @Published private(set) var level = SystemSetupLevelPlan()

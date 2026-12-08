@@ -287,6 +287,7 @@ extension AudioIOEngine {
         case .failure(let reason): throw LiveNChannelTransportError.unifiedGraphRejected(reason)
         }
         attachStagedMIMOTreatment(to: &graphConfiguration)
+        applyCrossoverPhase(to: &graphConfiguration, bass: bassManagementConfiguration, sampleRate: output.nominalSampleRate)
         let session = try CoreAudioNChannelTransportSession(
             selectedOutput: output,
             routePlan: routePlan,

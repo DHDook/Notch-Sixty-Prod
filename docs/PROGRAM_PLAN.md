@@ -352,7 +352,8 @@ minimum-phase in blind ABX at three or more seats, and measurement results match
   - [x] S9a processing: one record per seat from K simultaneous captures (shared-clock and separate-USB modes); K-input transport and seat picker in S9b
 - [x] Measurement management: overlays, groups, notes, A/B against a reference
 - [x] Quasi-anechoic (gated) speaker response view in the Measurement Lab's Advanced tab, using the existing analyser (`SpeakerMeasurementLabQuasiAnechoic.swift`; from E5)
-- [ ] S12 `e11/distortion-vs-level` (strategic review, owner approved 15 Nov 2026); needs-owner (plays test signals at rising level): distortion and compression against level per speaker from stepped-level sweeps and a multitone test, with a hard level cap and stop rule; reports each speaker's clean-level limit and offers it to headroom and protection. H2–H5 at one level already exists (S3)
+- [~] S12 `e11/distortion-vs-level` (strategic review, owner approved 15 Nov 2026); needs-owner (plays test signals at rising level): distortion and compression against level per speaker from stepped-level sweeps and a multitone test, with a hard level cap and stop rule; reports each speaker's clean-level limit and offers it to headroom and protection. H2–H5 at one level already exists (S3). Built dark behind `e11.distortion-vs-level`; wiring slice: S12b (E11 G4–G6 open)
+- [ ] S12b `e11/distortion-vs-level-ship`: graduate `e11.distortion-vs-level` with an end-to-end test; multitone on shared-clock captures; clear a protection stop (E11 G4–G6)
 - Moved to E17 S7 (owner, 11 Nov 2026): import and export of REW text, FRD and ZMA. The cross-check against REW on shared captures is an E22 item (no REW is available)
 - Verification with music (compare what plays with what a room microphone hears during normal listening) is after v1: `docs/V2_ROADMAP.md`, V2-16 (owner, 11 Nov 2026)
 
@@ -744,7 +745,7 @@ are V2-26.
   - [x] S4b `e37/offset-guidance`: "Measure offset" sheet, stale marking, clock doctor rows (wires the S4a measurement; G20)
   - [x] S4c `e37/aggregate-offset`: the aggregate's offset for cross-device captures (G16, G19) (PR pending)
 - [x] S5 `e37/routing-guidance-and-health`: fix offered by the E8 S16 clock warning; live drift, lock and crossover phase error; drift alarm
-- [ ] S6 `e37/ship`: end-to-end test at the eight rates; `e37.clock-sync` graduated
+- [x] S6 `e37/ship`: end-to-end test at the eight rates; `e37.clock-sync` graduated (S6 part 4, 8 Dec 2026; G12, G13, G24 are E22 bench items above; G1, G14 are FC items)
 
 ### E38 v1 follow-ups (owner, 4 Dec 2026)
 
@@ -764,7 +765,7 @@ graduated in its last slice, and is added to this section by its first slice PR.
   - [x] S7 `e38/page-timing-ship`: "Correct" picker on the design card, status, end-to-end test, E22 bench item, flag graduated
 - [ ] I4 crossover phase modes (admitted 6 Dec 2026; flag `e38.crossover-phase-modes`; plan approved 6 Dec 2026)
   - [~] S8 `e38/xover-phase-core` (needs-owner: realtime `BASS_MGMT`, graph and xover ABI): linear and phase-compensated bass-management paths, shared all-pass correction design, reference-lab case at the eight rates — PR pending (built dark; wired by S9)
-  - [ ] S9 `e38/xover-phase-bass` (needs-owner): bass-management mode, picker with latency, budget, Video mode, ANC fingerprint
+  - [~] S9 `e38/xover-phase-bass` (needs-owner): bass-management mode, picker with latency, budget, Video mode, ANC fingerprint
   - [ ] I4 also includes the music-only larger crossover budget, up to about 250 ms with Video mode off (V2-30 moved from v2 to v1, owner 6 Dec 2026; built in S9, no new slice)
   - [ ] S10 `e38/xover-phase-routed-ship` (needs-owner): phase-compensated routed ways, lip-sync total, E22 bench item, flag graduated
 - [x] I5 suggested crossover frequency (admitted 6 Dec 2026; flag `e38.crossover-suggest`; plan approved 6 Dec 2026)
@@ -838,7 +839,7 @@ Owner decision, 17 Nov 2026 (pass-or-fail rule; whole-app review): every check h
 - [ ] Run E4 S11 (owner, 1 Nov 2026: moved here from the E4 execution order): repeat S8 on the unified E6 graph, then fill the placeholder reduction table in `docs/ANC_QUALIFICATION.md` §4.1 from the S31 reviewer-kit noise files
 - [ ] E4 S26a: ear-microphone check of the virtual-microphone design with a real head at the eight rates (E4 S26a wiring), including the adaptive worker holding the ear reduction as the noise drifts and the other-seat limit (G18)
 - [ ] E36 bench B1 to B10 and interop test with both repositories (E36 X2-G2, X2-G4, X2-G5, X3-G4, G7, G11, G18, G19, G23, G25): with a signed driver install on the owner's Mac, run the list in `docs/epics/E36.md` Bench checks (no capture indicator, install and removal, all rates, clock, sleep and unplug, force-quit, lip sync, sandboxed build, tap unchanged, App Review)
-- [ ] E37 bench (owner, 30 Nov 2026; includes the sign of the Core Audio ppm reading on the clock doctor, G29): run the list in `docs/epics/E37.md` Bench checks: 2-hour soak on two independently clocked DACs at the eight rates, one speaker split over two DACs with and without a shared clock and with E37 on and off, subwoofers on the satellite, bit-exact bypass on a shared clock, satellite unplug, sleep and rate change, offset by mic against loopback, CPU at 384 kHz with two satellites
+- [ ] E37 bench (owner, 30 Nov 2026; includes the sign of the Core Audio ppm reading on the clock doctor, G29): run the list in `docs/epics/E37.md` Bench checks: 2-hour soak on two independently clocked DACs at the eight rates, one speaker split over two DACs with and without a shared clock and with E37 on and off, subwoofers on the satellite, bit-exact bypass on a shared clock, satellite unplug, sleep and rate change, offset by mic against loopback, the aggregate offset repeating within one sample over 10 aggregate rebuilds and with an extra device (G24), CPU at 384 kHz with two satellites
 - [ ] E31 bench (G20, G24; S7, 6 Dec 2026): run the list in `docs/epics/E31.md` Bench checks: the Signal path page against a real two-DAC setup and a real clock change; the lip-sync clapper video in QuickTime and one other player with the hinted offset at 48 and 384 kHz on the tap (capture and output callback phase, G20) and on the virtual driver (ring fill, G24); snapshot restore and snapshot A/B switch with no click and no timing clue at 48 and 384 kHz; a loopback null test on a 24-bit DAC with the bit-exact badge on
 - [ ] E37 program-mode fill-loop tune (`docs/epics/E37.md` G13): during the S2b bench below, check whether the lightly damped ratio settling (about 2 minutes) matters; if it does, re-tune the program-mode fill loop gains (the legacy gains stay until then)
 - [ ] E37 S2b program-mode clock bench (`docs/epics/E37.md` G12): two real DACs at 48 to 96 kHz with `e37.clock-sync` on, program audio plays with no mute and no click at start, after an underrun or across lock (loopback capture)

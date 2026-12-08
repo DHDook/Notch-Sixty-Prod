@@ -14,6 +14,9 @@
 //   R19 the E14 UPMIX stage (correlation-mask upmix with the multichannel pass-through) on the 7.1.4 layout, front pair fed;
 //       the STFT frame runs in the callback that completes each hop, so p99.9 and max read the worst callback (E14 G5);
 //       also tiny (reported, not judged)
+//   R21 the R1 chain on stereo plus one sub with the E38 S9 linear-phase BASS_MGMT trailer at the longest the product
+//       builds: L = 250 ms (the Music-only budget) less the 256-frame FIR partition, 2L + 1 taps per FIR (E38 G25); budget
+//       as R1 (budgets.json: mean 25%, p99.9 50%)
 //   R14 / R15 / R16 rebuild in progress on the R1 / R2 chain / R4b long FIR: blocks timed only while a publish warms and fades (E23 S6)
 //   R7 ANC lane feed maths, offline (built only with -DN60_BENCH_ANC; compute only, nothing reaches a device)
 // at the eight standard rates and two block sizes: "ref" is 2.67 ms (128 frames at 48 kHz, 1,024 at 384 kHz) and
@@ -154,7 +157,9 @@ uint64_t maskOf(uint32_t first, uint32_t count) {
 enum Extras { kExtrasNone = 0, kExtrasOn = 1, kExtrasShed = 2 };
 
 // Every stage of the production chain on `mains` main lanes (0..mains-1) and `subs` sub lanes after them.
-void fullChain(Built &b, double rate, uint32_t mains, uint32_t subs, uint32_t roomTaps, int extras = kExtrasNone) {
+// `bassPhase`: an optional BASS_MGMT phase trailer (E38 S9, R21); it adds the extension word and the LR4 filter spec it needs.
+void fullChain(Built &b, double rate, uint32_t mains, uint32_t subs, uint32_t roomTaps, int extras = kExtrasNone,
+               const std::vector<float> *bassPhase = nullptr) {
     const uint32_t shed = extras == kExtrasShed ? N60_STAGE_FLAG_SHED : 0u;
     const uint32_t lanes = mains + subs;
     const uint64_t mainMask = maskOf(0, mains);
@@ -183,6 +188,12 @@ void fullChain(Built &b, double rate, uint32_t mains, uint32_t subs, uint32_t ro
     if (subs > 1) {
         bm.push_back(static_cast<float>(subs - 1));  // extension word: extra subs
         for (uint32_t s = 1; s < subs; ++s) { bm.push_back(static_cast<float>(mains + s)); bm.push_back(0); bm.push_back(0); bm.push_back(0); }
+    } else if (bassPhase != nullptr) {
+        bm.push_back(0);  // extension word: no extra subs (the filter spec and phase trailers need it)
+    }
+    if (bassPhase != nullptr) {
+        bm.insert(bm.end(), {static_cast<float>(N60_GRAPH_FILTER_LINKWITZ_RILEY), 4, static_cast<float>(N60_GRAPH_FILTER_LINKWITZ_RILEY), 4});
+        bm.insert(bm.end(), bassPhase->begin(), bassPhase->end());
     }
     b.add(N60_STAGE_BASS_MGMT, 11, bm, mainMask);
     b.add(N60_STAGE_ROOM_FIR, 12, decaying(roomTaps, 6, 0.02f), mainMask);
@@ -263,10 +274,24 @@ void multiband5(Built &b, double rate) {
 }
 
 // Scenario ids. R4 splits into 2 and 8 lanes.
-const char *const kScenarioIds[] = {"R1", "R2", "R3", "R4a", "R4b", "R4c", "R4d", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R12w", "R13", "R13s", "R14", "R15", "R16", "R17", "R18", "R19"};
+const char *const kScenarioIds[] = {"R1", "R2", "R3", "R4a", "R4b", "R4c", "R4d", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R12w", "R13", "R13s", "R14", "R15", "R16", "R17", "R18", "R19", "R21"};
 
 bool buildScenario(const std::string &id, double rate, uint32_t block, Built &b) {
     if (id == "R1") { b.begin(rate, block, 4); fullChain(b, rate, 2, 2, 8192); return true; }
+    // R21 (E38 S9, G25): the R1 chain on stereo plus one sub with the longest linear-phase bass trailer the product builds
+    // (the Music-only 250 ms budget less the FIR partition; the render cost depends only on the tap counts).
+    if (id == "R21") {
+        const uint32_t L = std::min(static_cast<uint32_t>(rate * 0.25) - N60_FIR_PARTITION_FRAMES, N60_BASS_PHASE_MAX_LATENCY_FRAMES);
+        const uint32_t taps = std::min(2 * L + 1, N60_FIR_MAX_TAPS_LONG);
+        std::vector<float> phase = {static_cast<float>(N60_BASS_PHASE_LINEAR), static_cast<float>(L), static_cast<float>(taps),
+                                    static_cast<float>(taps)};
+        const std::vector<float> high = decaying(taps, 21, 0.01f), low = decaying(taps, 22, 0.01f);
+        phase.insert(phase.end(), high.begin(), high.end());
+        phase.insert(phase.end(), low.begin(), low.end());
+        b.begin(rate, block, 3);
+        fullChain(b, rate, 2, 1, 8192, kExtrasNone, &phase);
+        return true;
+    }
     if (id == "R2") { b.begin(rate, block, 8); fullChain(b, rate, 6, 2, 4096); return true; }
     if (id == "R3") { b.begin(rate, block, 16); fullChain(b, rate, 12, 4, 4096); return true; }
     if (id == "R4a") { b.begin(rate, block, 2); longFir(b, 2); return true; }

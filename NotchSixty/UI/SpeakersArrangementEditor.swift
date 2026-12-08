@@ -20,6 +20,8 @@ protocol SpeakerArrangementEditing: ObservableObject {
     var speakersCrossoverSuggestion: CrossoverSuggestionLine? { get }
     /// E38 S12: Use on that line.
     func useSpeakersCrossoverSuggestion()
+    /// E38 S9: what the crossover phase picker needs; nil hides it (`e38.crossover-phase-modes` off).
+    var crossoverPhaseContext: CrossoverPhaseContext? { get }
 }
 
 extension SpeakerArrangementEditing {
@@ -34,7 +36,12 @@ final class SpeakersArrangementEditorModel: ObservableObject, SpeakerArrangement
     private let profiles: ProductProfileController
     @Published var topologyPreset = SystemSetupTopologyPreset(topology: .stereo) {
         didSet {
-            if topologyPreset != oldValue, !isLoading { crossoverChanged() }
+            if topologyPreset != oldValue, !isLoading {
+                // E38 S9: a phase-only edit (mode, budget, Video mode) leaves the arrangement and the calibration alone.
+                var others = topologyPreset
+                others.phase = oldValue.phase
+                if others == oldValue { applyPhaseChoice(previous: oldValue.phase) } else { crossoverChanged() }
+            }
             if topologyPreset.crossoverHz != oldValue.crossoverHz || topologyPreset.slope != oldValue.slope {
                 refreshCrossoverSuggestion()
             }
@@ -53,6 +60,14 @@ final class SpeakersArrangementEditorModel: ObservableObject, SpeakerArrangement
     @Published private(set) var arrangement: SystemArrangement?
     @Published var message: String?
     private var isLoading = false
+    /// E38 S9: set from `e38.crossover-phase-modes`; tests switch it directly.
+    var crossoverPhaseEnabled = FeatureFlags().isEnabled(.crossoverPhaseModes)
+    /// E38 S9 (Q18): shown after a phase change while a timing room correction is installed; cleared by the next change.
+    @Published private(set) var crossoverPhaseNotice: String?
+
+    var crossoverPhaseContext: CrossoverPhaseContext? {
+        crossoverPhaseEnabled ? .current(engine: engine, notice: crossoverPhaseNotice) : nil
+    }
 
     init(engine: AudioIOEngine, profiles: ProductProfileController) {
         self.engine = engine
@@ -149,6 +164,26 @@ final class SpeakersArrangementEditorModel: ObservableObject, SpeakerArrangement
         else { return }
         topologyPreset.crossoverHz = min(max(hz, SystemSetupTopologyPreset.crossoverRangeHz.lowerBound),
                                          SystemSetupTopologyPreset.crossoverRangeHz.upperBound)
+    }
+
+    /// E38 S9: writes the phase choice onto the stored bass settings (the engine republishes the graph). A refusal puts
+    /// the choice back and says why. A timing room correction measured with the earlier phase gets a notice (Q18), not a
+    /// refusal.
+    private func applyPhaseChoice(previous: CrossoverPhaseChoice) {
+        var bass = profiles.captureSystemState().bassManagement
+        topologyPreset.phase.write(to: &bass)
+        do {
+            try profiles.replaceSelectedSystemBassManagement(bass)
+            message = nil
+            let modeChanged = topologyPreset.phase.mode != previous.mode
+            crossoverPhaseNotice = modeChanged && CrossoverPhaseNotice.applies(to: engine.roomCorrectionConfiguration)
+                ? CrossoverPhaseNotice.message : nil
+        } catch {
+            message = error.localizedDescription
+            isLoading = true
+            topologyPreset.phase = previous
+            isLoading = false
+        }
     }
 
     private func crossoverChanged() {

@@ -224,6 +224,26 @@ final class ClockSyncEndToEndTests: XCTestCase {
         }
     }
 
+    // MARK: Graduation
+
+    /// With no override at all the flag is on (graduated), and a routed start builds the satellite path; switching the
+    /// flag off still gives the aggregate path (`-NotchSixtyFeatures -e37.clock-sync`).
+    func testGraduatedFlagDefaultsOnAndTheRoutedStartUsesSatellitesWithoutAnyOverride() throws {
+        flags.resetOverrides()
+        XCTAssertTrue(FeatureFlag.all.contains(.clockSync))
+        XCTAssertTrue(FeatureFlag.clockSync.graduated)
+        guard flags.isEnabled(.clockSync) else { throw XCTSkip("graduated flags are switched off in this run") }
+        let run = try start(rate: 48_000)
+        defer { run.engine.removeTestingNChannelSession() }
+        let rig = try XCTUnwrap(SatelliteRig(
+            session: run.session, output: run.output, rate: 48_000, masterBuffer: 512, satelliteBuffer: 480,
+            satelliteOffsetFrames: 1_000, satellitePpm: 37, masterAirFrames: 0, satelliteAirFrames: 0))
+        XCTAssertNotNil(rig.run(until: 6) { $0.followerState == N60_CLOCK_STATE_LOCKED })
+        XCTAssertEqual(try XCTUnwrap(run.engine.clockSyncTransportSummary).value, "1 of 1 locked")
+        flags.setEnabled(false, for: .clockSync)
+        XCTAssertFalse(flags.isEnabled(.clockSync), "an explicit off still wins")
+    }
+
     // MARK: G28
 
     /// A satellite 250 ppm off the master locks (the follower takes it) and the engine raises the implausible-drift alarm
