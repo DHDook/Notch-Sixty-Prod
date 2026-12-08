@@ -20,6 +20,9 @@
  *  - Hooks (chunkBegin, chunkTap) run on the realtime thread and must obey the same rules.
  *  - Arithmetic: gain and meter sums are the float and double operations the stereo bridge ran before this entry
  *    existed, in the same order, so moving the bridge onto it is bit-identical.
+ *  - Cross-platform output (E21 G37): the same graph and input give the same output for any block size on one machine
+ *    and toolchain, and the offline n60_render path equals the realtime path there. Bit identity across platforms or
+ *    toolchains is not a goal (libm and FP contraction differ); cross-platform tests compare within a tolerance.
  */
 #ifndef N60_HOST_H
 #define N60_HOST_H
