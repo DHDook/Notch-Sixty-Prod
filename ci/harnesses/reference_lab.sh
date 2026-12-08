@@ -107,6 +107,17 @@ if selected e38_timingonly_reference; then
     echo "::endgroup::"
 fi
 
+# E38 S8: crossover phase modes (stereo plus sub, LR24 80 Hz): flat sum, latency and peak, phase removed, at the eight rates.
+if selected e38_xoverphase_reference; then
+    echo "::group::e38_xoverphase_reference"
+    if python3 -I ci/acoustic_reference_lab/e38_xoverphase_reference.py; then
+        passed+=(e38_xoverphase_reference)
+    else
+        failed+=(e38_xoverphase_reference)
+    fi
+    echo "::endgroup::"
+fi
+
 # E33 S27 (G52): linear-phase EQ lengths (21, 85, 170, 340 ms) against an RBJ model at the eight rates.
 if selected e33_eq_linear_length_reference; then
     echo "::group::e33_eq_linear_length_reference"
