@@ -422,30 +422,5 @@ final class ControlServiceTests: XCTestCase {
             XCTAssertTrue(flag.resolvedDefault)
             XCTAssertEqual(flag.epic, "E16")
         }
-        XCTAssertEqual(MenuBarRemoteModel.automationControls(automationOn: false), [])
-        XCTAssertEqual(
-            Set(MenuBarRemoteModel.automationControls(automationOn: true)), Set(RemoteAutomationControl.allCases))
-    }
-
-    func testRemotePanelFitsAt300PointsWithTheNewControlsAndShowsNoneWhileOff() throws {
-        let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: []))
-        let product = ProductController(audioEngine: engine)
-        func hosted(on: Bool) -> HostedPage {
-            let flags = FeatureFlags(
-                policy: .launchArgumentOnly,
-                arguments: ["-NotchSixtyFeatures", on ? FeatureFlag.automation.id : "-\(FeatureFlag.automation.id)"],
-                environment: [:])
-            return HostedPage(ProductionRemotePanel(product: product, flags: flags), size: CGSize(width: 300, height: 1_000))
-        }
-        let off = hosted(on: false)
-        XCTAssertNil(off.controls.first { $0.searchText.contains("Playback System") })
-
-        let page = hosted(on: true)
-        XCTAssertGreaterThan(page.controls(of: .toggle).count, off.controls(of: .toggle).count)
-        for control in page.controls {
-            let frame = control.view.convert(control.view.bounds, to: page.hosting)
-            XCTAssertGreaterThanOrEqual(frame.minX, -0.5, control.searchText)
-            XCTAssertLessThanOrEqual(frame.maxX, 300.5, control.searchText)
-        }
     }
 }

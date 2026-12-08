@@ -92,6 +92,13 @@ final class DashboardRemoteGraduationTests: XCTestCase {
         }
         let panel = HostedPage(ProductionRemotePanel(product: product), size: CGSize(width: 300, height: 700))
         XCTAssertLessThanOrEqual(panel.hosting.fittingSize.width, 300.5)
+        // SwiftUI-drawn buttons are invisible to the hosted harness, so Quit is asserted through the control model.
+        XCTAssertEqual(
+            Set(MenuBarRemoteModel.controls(for: .menuBar)),
+            [.processing, .volume, .mute, .output, .preset, .openApp, .quit])
+        for removed in ["Left right balance", "Playback System", "Bypass", "Room correction", "Before and after", "Compare blind"] {
+            XCTAssertFalse(panel.has(removed), "\(removed) left the panel")
+        }
         for control in panel.controls {
             let frame = control.view.convert(control.view.bounds, to: panel.hosting)
             XCTAssertLessThanOrEqual(frame.maxX, 300.5, "\(control.label) extends past the remote panel")

@@ -255,32 +255,6 @@ final class E16ShipTests: XCTestCase {
         }
     }
 
-    // MARK: Playback System picker at 300 pt (G3)
-
-    /// The harness cannot see a SwiftUI menu picker (it is not an AppKit pop-up in the hosted tree), so the picker's own
-    /// frame is unreadable. Checked instead: with two systems saved, one very long, the panel's natural width stays at or
-    /// under 300 pt (a picker that forced its row wider would raise it) and no control crosses the edge. The picker's
-    /// look is a bench item in E22.
-    func testALongPlaybackSystemNameDoesNotWidenTheRemotePanelPast300Points() throws {
-        let (product, _, _) = try realProduct()
-        _ = product.profiles.saveCurrentSystemProfile(named: "Desk")
-        _ = product.profiles.saveCurrentSystemProfile(
-            named: "A rather long Playback System name that would not fit in a narrow panel at all")
-        XCTAssertGreaterThanOrEqual(product.profiles.systemProfiles.count, 2)
-        let panel = ProductionRemotePanel(product: product, flags: flags())
-        let host = NSHostingView(rootView: panel.frame(width: 300))
-        host.frame = NSRect(x: 0, y: 0, width: 300, height: 1_000)
-        host.layoutSubtreeIfNeeded()
-        XCTAssertLessThanOrEqual(host.fittingSize.width, 300.5)
-        let page = HostedPage(panel, size: CGSize(width: 300, height: 1_000))
-        XCTAssertGreaterThanOrEqual(page.controls(of: .toggle).count, 2, "Bypass and Room correction show")
-        for control in page.controls {
-            let frame = control.view.convert(control.view.bounds, to: page.hosting)
-            XCTAssertGreaterThanOrEqual(frame.minX, -0.5, control.searchText)
-            XCTAssertLessThanOrEqual(frame.maxX, 300.5, control.searchText)
-        }
-    }
-
     // MARK: Idle cost (G11, G8)
 
     private final class NoReloader: WidgetReloading { func reload() {} }
