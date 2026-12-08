@@ -54,6 +54,7 @@ extension DashboardInputs {
         resumeNote: String? = nil,
         overloadNotice: String? = nil,
         acousticsStatus: [AcousticsStatusLine] = [],
+        processingOff: ProcessingOffSilenceStatus? = nil,
         usesDecibels: Bool,
         now: Date = Date()
     ) -> DashboardInputs {
@@ -65,6 +66,7 @@ extension DashboardInputs {
             level: engine.masterVolumeConfiguration.level,
             softwareControl: engine.masterVolumeCapabilities.controlMode == .softwareDSP, usesDecibels: usesDecibels)
         i.muted = engine.masterVolumeConfiguration.muted
+        i.processingOff = processingOff.flatMap(ProcessingOffPresentation.headline)
         i.presetName = profiles.selectedContentPresetName
         i.presetDirty = profiles.selectedContentPresetIsDirty
 
@@ -138,6 +140,8 @@ struct ProductionStatusDashboardView: View {
     @ObservedObject var acoustics = AcousticsStatusSource()
     /// E23 S7c: the overload step-down; its notice becomes an attention item. Nil in tests that do not need it.
     var overload: OverloadStepDownCoordinator?
+    /// E38 I6: the processing-off status line under Now playing. Nil in tests that do not need it.
+    var processingOff: ProcessingOffSilenceCoordinator?
     var entryCard = AnyView(EmptyView())
     @State private var overloadNotice: String?
     @Environment(\.openSignalPath) private var openSignalPath
@@ -153,6 +157,7 @@ struct ProductionStatusDashboardView: View {
             resumeNote: resume.skippedReason?.message,
             overloadNotice: overloadNotice ?? overload?.status.notice,
             acousticsStatus: acoustics.lines(),
+            processingOff: FeatureFlags().isEnabled(.silenceWhenOff) ? processingOff?.status : nil,
             usesDecibels: ApplicationVolumeStepResolution(storedValue: storedVolumeStepResolution)?.usesDecibels == true))
     }
 
@@ -231,6 +236,11 @@ struct ProductionStatusDashboardView: View {
             }
             Text("\(n.output) · \(n.sampleRate) · Volume \(n.volume)")
                 .font(DesignType.body.font).foregroundStyle(.secondary)
+            if let off = n.processingOff {
+                Label(off, systemImage: "speaker.slash")
+                    .font(DesignType.caption.font).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("dashboard.processingOff")
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)

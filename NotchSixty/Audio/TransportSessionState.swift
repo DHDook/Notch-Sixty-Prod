@@ -28,6 +28,10 @@ final class TransportSessionState {
     private(set) var renderedBinauralProfile: BinauralProfileReference?
     /// Arm token for live treatment targets; advances on every teardown and every disarm.
     @ObservationIgnored private(set) var liveTreatmentGeneration: UInt64 = 0
+    /// E38 I6: told of every lifecycle state the engine enters, synchronously and before the transport is torn down
+    /// (`stopping`), so the processing-off silence tap can be in place before the session's own tap goes away.
+    /// Main actor; never called from an audio callback. Nil unless `ProcessingOffSilenceCoordinator` attached one.
+    @ObservationIgnored var lifecycleObserver: (@MainActor (AudioLifecycleState) -> Void)?
     #if DEBUG
     /// E23 G77: tests run this before the Core Audio build, so a fake device can refuse a build (for example with
     /// '!hog') through `start()` and the recovery attempt. Debug builds only; nil unless a test sets it.

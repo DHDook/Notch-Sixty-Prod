@@ -194,6 +194,7 @@ struct ProductionSettingsView: View {
                     followOutputCard
                     schedulesCard
                     startupCard
+                    processingOffCard
                     automationCards
                     permissionsCard
                     backupCard
@@ -241,6 +242,7 @@ struct ProductionSettingsView: View {
                         appearanceCard
                         presenceCard
                         startupCard
+                        processingOffCard
                         presetsCard
                         followOutputCard
                     schedulesCard
@@ -500,6 +502,29 @@ struct ProductionSettingsView: View {
                 Text("Opening Notch Sixty at login does not start audio. You press Start yourself.")
                     .font(DesignType.caption.font)
                     .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// E38 I6 (behind `e38.silence-when-off`): silence other apps on the selected output while processing is off.
+    @ViewBuilder
+    private var processingOffCard: some View {
+        if featureFlags.isEnabled(.silenceWhenOff), let silence = product.processingOffSilence {
+            settingsCard(title: "When Processing Is Off", systemImage: "speaker.slash") {
+                Toggle(
+                    "Silence the Mac when processing is off",
+                    isOn: Binding(get: { silence.settingOn }, set: { silence.setSettingOn($0) })
+                )
+                .accessibilityIdentifier("settings.silenceWhenProcessingOff")
+                Text(ProcessingOffSilenceHelp.text)
+                    .font(DesignType.caption.font)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let headline = ProcessingOffPresentation.headline(silence.status) {
+                    LabeledContent("Status") {
+                        Text(headline).foregroundStyle(.secondary)
+                    }
+                }
             }
         }
     }

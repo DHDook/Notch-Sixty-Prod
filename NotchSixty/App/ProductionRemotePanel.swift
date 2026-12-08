@@ -124,6 +124,19 @@ struct ProductionRemotePanel: View {
         }
     }
 
+    /// E38 I6: the processing-off status line; nil with `e38.silence-when-off` off or while processing runs.
+    private var processingOffHeadline: String? {
+        guard flags.isEnabled(.silenceWhenOff), ProcessingOffPresentation.isProcessingOff(engine.lifecycleState),
+              let silence = product.processingOffSilence else { return nil }
+        return ProcessingOffPresentation.headline(silence.status)
+    }
+
+    /// E38 I6: the volume and mute controls are greyed while processing is off (they act only on processed audio).
+    private var volumeControlsLive: Bool {
+        ProcessingOffPresentation.volumeControlsLive(
+            flagEnabled: flags.isEnabled(.silenceWhenOff), lifecycle: engine.lifecycleState)
+    }
+
     private var usesDecibelScale: Bool {
         engine.masterVolumeCapabilities.controlMode == .softwareDSP
             && ApplicationVolumeStepResolution(storedValue: storedVolumeStepResolution)?.usesDecibels == true
@@ -160,6 +173,12 @@ struct ProductionRemotePanel: View {
                 Label(statusLabel, systemImage: processingActive ? "waveform.circle.fill" : "stop.circle")
                     .font(.caption)
                     .foregroundStyle(engine.lifecycleState == .failed ? .red : .secondary)
+                if let headline = processingOffHeadline {
+                    Label(headline, systemImage: "speaker.slash")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("remote.processingOff")
+                }
             }
 
             Divider()
@@ -169,6 +188,8 @@ struct ProductionRemotePanel: View {
                 .disabled(!canToggleProcessing)
 
             volumeRow
+                .disabled(!volumeControlsLive)
+                .help(volumeControlsLive ? "" : "The volume control works only while processing is on.")
             balanceRow
             outputRow
             presetRow

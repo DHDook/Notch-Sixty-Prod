@@ -60,6 +60,8 @@ struct PlaybackMenuActions {
     /// The same start path as the Processing switch (`ProductController.startProcessing`).
     let startProcessing: () async throws -> Void
     var safeLaunchActive: () -> Bool = { false }
+    /// E38 I6: false while processing is off with `e38.silence-when-off` on (`ProcessingOffPresentation`).
+    var volumeControlsLive: () -> Bool = { true }
 
     private var isActive: Bool {
         switch engine.lifecycleState {
@@ -78,7 +80,7 @@ struct PlaybackMenuActions {
         case .toggleBypass, .toggleBeforeAfter:
             return engine.lifecycleState == .running
         case .volumeUp, .volumeDown, .toggleMute:
-            return true
+            return volumeControlsLive()
         }
     }
 
@@ -193,7 +195,11 @@ private struct PlaybackMenuItems: View {
         PlaybackMenuActions(
             engine: product.audioEngine,
             startProcessing: { try await product.startProcessing() },
-            safeLaunchActive: { product.recovery.safeLaunchActive })
+            safeLaunchActive: { product.recovery.safeLaunchActive },
+            volumeControlsLive: {
+                ProcessingOffPresentation.volumeControlsLive(
+                    flagEnabled: FeatureFlags().isEnabled(.silenceWhenOff), lifecycle: product.audioEngine.lifecycleState)
+            })
     }
 
     var body: some View {

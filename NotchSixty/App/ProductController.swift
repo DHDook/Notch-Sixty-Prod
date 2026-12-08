@@ -129,6 +129,8 @@ final class ProductController: ObservableObject {
     private var sourceRateProbeSubscription: ObservationSubscription?
     /// E23 S7b: the overload step-down (flag `e23.overload-step-down`; off, it only counts late blocks for diagnostics).
     private(set) var overloadStepDown: OverloadStepDownCoordinator?
+    /// E38 I6: the processing-off silence tap and its status (flag `e38.silence-when-off`; off, nothing is hooked).
+    private(set) var processingOffSilence: ProcessingOffSilenceCoordinator?
     static let selectedOutputDefaultsKey = "audio.selectedOutputUID"
 
     init() {
@@ -283,6 +285,7 @@ final class ProductController: ObservableObject {
         installOverloadStepDown()
         installSourceRateProbe()
         ActiveAcousticsEventWiring.attach(quietZone: activeQuietZone, treatment: mimoTreatment, flags: FeatureFlags())
+        installProcessingOffSilence(tap: .system())
         observeAudioEngine()
         observeTermination()
         // The explicitly selected output is authoritative across launches,
@@ -299,10 +302,13 @@ final class ProductController: ObservableObject {
         )
     }
 
+    /// `processingOffSilenceTap`: E38 I6; nil (tests) builds no silence coordinator, a fake tap gets the production wiring.
     init(
         audioEngine: AudioIOEngine,
         recoveryStore: ProductRecoveryStore =
-            ProductRecoveryStore(storageURL: nil)
+            ProductRecoveryStore(storageURL: nil),
+        processingOffSilenceTap: ProcessingOffSilenceTap? = nil,
+        processingOffSilenceDefaults: UserDefaults = .standard
     ) {
         audioInputPath = AudioInputPathModel.production(
             openURL: { NSWorkspace.shared.open($0) },
@@ -443,6 +449,9 @@ final class ProductController: ObservableObject {
         installScheduler()
         installOverloadStepDown()
         ActiveAcousticsEventWiring.attach(quietZone: activeQuietZone, treatment: mimoTreatment, flags: FeatureFlags())
+        if let processingOffSilenceTap {
+            installProcessingOffSilence(tap: processingOffSilenceTap, defaults: processingOffSilenceDefaults)
+        }
         observeAudioEngine()
     }
 
@@ -481,6 +490,14 @@ final class ProductController: ObservableObject {
             engine: audioEngine, flags: FeatureFlags(), recovery: recovery, calibration: calibration,
             multichannel: multichannelCalibration, hardwareAcceptance: hardwareAcceptance, quietZone: activeQuietZone,
             feedForward: feedForwardArming, mimo: mimoTreatment, programAnalyser: profiles.eqProgramAnalyser)
+    }
+
+    /// E38 I6: the processing-off silence coordinator. With `e38.silence-when-off` off it is built but hooks nothing.
+    private func installProcessingOffSilence(tap: ProcessingOffSilenceTap, defaults: UserDefaults = .standard) {
+        let coordinator = ProcessingOffSilenceCoordinator(
+            flagEnabled: FeatureFlags().isEnabled(.silenceWhenOff), defaults: defaults, tap: tap)
+        coordinator.attach(to: audioEngine)
+        processingOffSilence = coordinator
     }
 
     /// E15 S7: builds the schedule (flag off builds nothing). Content presets only, through `selectContentPreset`.
@@ -737,6 +754,8 @@ final class ProductController: ObservableObject {
     func shutdownForTermination() {
         guard !didShutdownForTermination else { return }
         didShutdownForTermination = true
+        // E38 I6: release the silence tap first, so the engine's fade-out and teardown do not engage it again.
+        processingOffSilence?.shutdownForTermination()
         activeQuietZone.stop()
         overloadStepDown?.stop()
         ambientCompensation.stopMonitoring()
