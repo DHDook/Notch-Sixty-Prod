@@ -55,9 +55,9 @@ struct SubAwareAncReadiness: Equatable, Sendable {
     ///
     /// E38 S9: a linear-phase or phase-compensated split differs from the measured IIR split too, so it is refused. It
     /// is refused even while Video mode plays it minimum phase: switching Video mode off must not change the split under
-    /// a running Quiet Zone.
+    /// a running Quiet Zone. With the flag off a stored mode does not count (nothing plays it).
     static func bassFilterSupportedByGraph(_ bass: BassManagementConfiguration) -> Bool {
-        !bass.enabled || (bass.topology == .linkwitzRiley24 && CrossoverPhaseResolver.requestedMode(bass) == .minimum)
+        !bass.enabled || (bass.topology == .linkwitzRiley24 && CrossoverPhaseResolver.effectiveMode(bass, flagEnabled: CrossoverPhaseResolver.flagEnabled) == .minimum)
     }
 
     static let noFeedForwardBandMessage = "No frequency band has enough lead for feed-forward. Tonal Quiet Zone can still run."

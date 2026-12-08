@@ -198,29 +198,49 @@ enum BassPhaseDesigner {
 
 /// Process-wide memo of phase designs, filled off the main actor. A compensated design takes up to about two seconds at
 /// 384 kHz, so the engine never designs inline: a miss publishes minimum phase and asks for the design here, and the
-/// completion republishes. Thread safety: one lock around the dictionaries; designs run outside it.
+/// completion republishes. Designs run one at a time on one background worker, newest request first; a queue longer than
+/// `queueLimit` drops its oldest requests (a crossover drag leaves only the latest values queued). Entries are kept least
+/// recently used, and the key the live graph plays (`pin`) is never evicted. Thread safety: one lock around the
+/// collections; designs and callbacks run outside it. Never reached from the render path.
 final class BassPhaseDesignCache: @unchecked Sendable {
     static let shared = BassPhaseDesignCache()
 
-    /// Designs kept before the oldest is dropped (a 384 kHz linear design is about 400 KB).
-    static let capacity = 48
+    /// Designs kept before the least recently used is dropped. A Music-only linear design at 384 kHz holds two FIRs of up
+    /// to about 191,000 taps (about 1.5 MB), so the worst case is about 36 MB.
+    static let capacity = 24
+    /// Requests waiting to be designed before the oldest is dropped (three crossovers' worth of eight rates).
+    static let queueLimit = 24
 
     private let lock = NSLock()
     private var entries: [BassPhaseDesignKey: BassPhaseDesignOutcome] = [:]
     private var order: [BassPhaseDesignKey] = []
-    private var inFlight: Set<BassPhaseDesignKey> = []
+    private var queue: [BassPhaseDesignKey] = []
+    private var current: BassPhaseDesignKey?
+    private var working = false
+    private var pinned: BassPhaseDesignKey?
+    private var waiters: [BassPhaseDesignKey: [@Sendable (BassPhaseDesignKey) -> Void]] = [:]
     private let designer: @Sendable (BassPhaseDesignKey) -> BassPhaseDesignOutcome
 
     init(designer: @escaping @Sendable (BassPhaseDesignKey) -> BassPhaseDesignOutcome = BassPhaseDesigner.design) {
         self.designer = designer
     }
 
+    /// The cached outcome, which becomes the most recently used.
     func cached(_ key: BassPhaseDesignKey) -> BassPhaseDesignOutcome? {
         lock.lock(); defer { lock.unlock() }
-        return entries[key]
+        guard let hit = entries[key] else { return nil }
+        if let index = order.firstIndex(of: key) { order.append(order.remove(at: index)) }
+        return hit
     }
 
-    /// Designs `key` on the calling thread (never the main actor) and keeps the result.
+    /// Keeps `key` (the live graph's design) through eviction; nil releases it.
+    func pin(_ key: BassPhaseDesignKey?) {
+        lock.lock(); defer { lock.unlock() }
+        pinned = key
+    }
+
+    /// Designs `key` on the calling thread and keeps the result. Tests and tools only: the product designs through
+    /// `prepare`.
     @discardableResult
     func design(_ key: BassPhaseDesignKey) -> BassPhaseDesignOutcome {
         if let hit = cached(key) { return hit }
@@ -229,41 +249,70 @@ final class BassPhaseDesignCache: @unchecked Sendable {
         return outcome
     }
 
-    /// Designs every key not cached or already being designed, in order, on one background task, calling `done` after
-    /// each. Returns the keys it started.
+    /// Queues every key not cached, ahead of older requests, in the order given. `done` is called for every key once its
+    /// outcome is cached: at once for a key already cached, after the design otherwise (also when an earlier caller asked
+    /// for it first, so a key the picker started still republishes the engine). A key dropped from a full queue is never
+    /// called back (a newer request replaced it). Returns the keys newly queued.
     @discardableResult
     func prepare(_ keys: [BassPhaseDesignKey], done: @escaping @Sendable (BassPhaseDesignKey) -> Void = { _ in }) -> [BassPhaseDesignKey] {
         lock.lock()
         var seen = Set<BassPhaseDesignKey>()
-        let started = keys.filter { entries[$0] == nil && !inFlight.contains($0) && seen.insert($0).inserted }
-        inFlight.formUnion(started)
-        lock.unlock()
-        guard !started.isEmpty else { return [] }
-        Task.detached(priority: .utility) { [self] in
-            for key in started {
-                let outcome = designer(key)
-                store(outcome, for: key)
-                done(key)
-            }
+        var ready: [BassPhaseDesignKey] = []
+        var started: [BassPhaseDesignKey] = []
+        var requested: [BassPhaseDesignKey] = []
+        for key in keys where seen.insert(key).inserted {
+            if entries[key] != nil { ready.append(key); continue }
+            waiters[key, default: []].append(done)
+            guard key != current else { continue }
+            if !queue.contains(key) { started.append(key) }
+            requested.append(key)
         }
-        return started
+        queue.removeAll { seen.contains($0) }
+        queue.insert(contentsOf: requested, at: 0)
+        while queue.count > Self.queueLimit { waiters[queue.removeLast()] = nil }
+        let start = !working && !queue.isEmpty
+        if start { working = true }
+        let queued = started.filter { queue.contains($0) }
+        lock.unlock()
+        ready.forEach(done)
+        if start { Task.detached(priority: .utility) { [self] in drain() } }
+        return queued
     }
 
-    /// Whether `key` is being designed.
+    /// Whether `key` is queued or being designed.
     func isPending(_ key: BassPhaseDesignKey) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        return inFlight.contains(key)
+        return current == key || queue.contains(key)
+    }
+
+    private func drain() {
+        while true {
+            lock.lock()
+            guard !queue.isEmpty else {
+                working = false
+                lock.unlock()
+                return
+            }
+            let key = queue.removeFirst()
+            current = key
+            lock.unlock()
+            store(designer(key), for: key)
+        }
     }
 
     private func store(_ outcome: BassPhaseDesignOutcome, for key: BassPhaseDesignKey) {
-        lock.lock(); defer { lock.unlock() }
-        inFlight.remove(key)
+        lock.lock()
+        if current == key { current = nil }
         if entries.updateValue(outcome, forKey: key) == nil { order.append(key) }
-        while order.count > Self.capacity { entries[order.removeFirst()] = nil }
+        while order.count > Self.capacity, let index = order.firstIndex(where: { $0 != pinned }) {
+            entries[order.remove(at: index)] = nil
+        }
+        let notify = waiters.removeValue(forKey: key) ?? []
+        lock.unlock()
+        notify.forEach { $0(key) }
     }
 }
 
-/// Decides what the graph publishes for the stored choice (pure; the engine supplies the flag and profile state).
 enum CrossoverPhaseResolver {
     enum MinimumReason: Equatable, Sendable {
         case flagOff
@@ -287,6 +336,14 @@ enum CrossoverPhaseResolver {
 
     /// The mode the user chose (nil is minimum).
     static func requestedMode(_ bass: BassManagementConfiguration) -> CrossoverPhaseMode { bass.phaseMode ?? .minimum }
+
+    /// The stored mode while `e38.crossover-phase-modes` is on, else minimum: with the flag off a stored choice changes
+    /// nothing (graph, Quiet Zone readiness, ANC fingerprint).
+    static func effectiveMode(_ bass: BassManagementConfiguration, flagEnabled: Bool) -> CrossoverPhaseMode {
+        flagEnabled ? requestedMode(bass) : .minimum
+    }
+
+    static var flagEnabled: Bool { FeatureFlags.isEnabledProcessWide(.crossoverPhaseModes) }
 
     /// The budget in force: Music only applies only while Video mode is off (Q16).
     static func budget(_ bass: BassManagementConfiguration) -> CrossoverLatencyBudget {

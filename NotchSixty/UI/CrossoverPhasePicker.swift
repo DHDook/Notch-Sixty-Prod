@@ -72,10 +72,12 @@ final class CrossoverPhaseFigures: ObservableObject {
 
     /// The line under the picker: what plays and why.
     static func status(
-        choice: CrossoverPhaseChoice, outcome: BassPhaseDesignOutcome?, sampleRate: Double, lowLatency: Bool
+        choice: CrossoverPhaseChoice, outcome: BassPhaseDesignOutcome?, sampleRate: Double, lowLatency: Bool,
+        unsupportedPath: Bool = false
     ) -> String {
         let name = choice.mode.displayName
         if choice.mode == .minimum { return "Minimum phase adds no delay." }
+        if unsupportedPath { return "This output plays minimum phase: \(name.lowercased()) needs subwoofer outputs on the main graph." }
         if choice.videoMode { return "Video mode plays minimum phase. \(name) returns when Video mode is off." }
         if lowLatency { return "The low-latency profile plays minimum phase. \(name) returns when it is off." }
         let budget = choice.budget
@@ -100,6 +102,7 @@ struct CrossoverPhasePicker: View {
     let sampleRate: Double
     let lowLatency: Bool
     let notice: String?
+    var unsupportedPath = false
     @StateObject private var figures = CrossoverPhaseFigures()
 
     var body: some View {
@@ -120,7 +123,8 @@ struct CrossoverPhasePicker: View {
                 .accessibilityIdentifier("speakers-latency-budget")
             }
             Text(CrossoverPhaseFigures.status(
-                choice: choice, outcome: figures.outcomes[choice.mode], sampleRate: sampleRate, lowLatency: lowLatency))
+                choice: choice, outcome: figures.outcomes[choice.mode], sampleRate: sampleRate, lowLatency: lowLatency,
+                unsupportedPath: unsupportedPath))
                 .font(DesignType.caption.font).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("speakers-crossover-phase-status")
@@ -142,11 +146,14 @@ struct CrossoverPhaseContext: Equatable {
     var sampleRate: Double
     var lowLatency: Bool
     var notice: String?
+    /// The running output cannot play a phase mode yet (routed ways, the two-channel stereo transport).
+    var unsupportedPath = false
 
     @MainActor
     static func current(engine: AudioIOEngine, notice: String?) -> CrossoverPhaseContext {
         CrossoverPhaseContext(
             sampleRate: engine.selectedOutputDevice?.nominalSampleRate ?? 48_000,
-            lowLatency: engine.lowLatencyOutputProfileActive, notice: notice)
+            lowLatency: engine.lowLatencyOutputProfileActive, notice: notice,
+            unsupportedPath: engine.crossoverPhaseUnsupportedPath)
     }
 }

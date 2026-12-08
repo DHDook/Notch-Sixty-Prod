@@ -50,7 +50,7 @@ struct SystemSetupSpeakersStep<Model: SpeakerArrangementEditing>: View {
                     CrossoverPhasePicker(
                         choice: $model.topologyPreset.phase, crossoverHz: model.topologyPreset.crossoverHz,
                         slope: model.topologyPreset.slope, sampleRate: phase.sampleRate, lowLatency: phase.lowLatency,
-                        notice: phase.notice)
+                        notice: phase.notice, unsupportedPath: phase.unsupportedPath)
                 }
             }
             if choices.bass == .downstreamReceiver {

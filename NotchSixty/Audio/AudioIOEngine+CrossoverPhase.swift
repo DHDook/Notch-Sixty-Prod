@@ -14,12 +14,16 @@ extension AudioIOEngine {
     ) {
         let resolution = CrossoverPhaseResolver.resolve(
             graphBass: configuration.bassManagement, bass: bass, sampleRate: sampleRate,
-            lowLatency: lowLatencyOutputProfileActive,
-            flagEnabled: FeatureFlags().isEnabled(.crossoverPhaseModes), cache: .shared)
+            lowLatency: lowLatencyOutputProfileActive, flagEnabled: CrossoverPhaseResolver.flagEnabled, cache: .shared)
         switch resolution {
         case .designed(let phase):
             configuration.bassManagement?.phase = phase
+            if let graphBass = configuration.bassManagement {
+                BassPhaseDesignCache.shared.pin(
+                    CrossoverPhaseResolver.key(graphBass: graphBass, bass: bass, sampleRate: sampleRate))
+            }
         case .pending(let key):
+            BassPhaseDesignCache.shared.pin(key)
             prepareCrossoverPhaseDesigns(for: key)
         case .minimum, .overBudget:
             break
@@ -28,7 +32,9 @@ extension AudioIOEngine {
 
     /// The device's rates, the current one first, so a later rate change finds its design ready.
     private func prepareCrossoverPhaseDesigns(for key: BassPhaseDesignKey) {
-        let rates = selectedOutputDevice?.correctionSampleRates ?? []
+        // The running session's device (the one rendering), else the selected one.
+        let device = nChannelTransportSession?.selectedOutput ?? selectedOutputDevice
+        let rates = device?.correctionSampleRates ?? []
         let keys = [key] + rates.filter { $0 != key.sampleRate }.map { key.at(sampleRate: $0) }
         BassPhaseDesignCache.shared.prepare(keys) { [weak self] done in
             guard done == key else { return }
@@ -36,13 +42,20 @@ extension AudioIOEngine {
         }
     }
 
-    /// Republishes the running N-channel graph once the design it asked for is ready, if it still wants it.
+    /// Republishes the running N-channel graph once the design it asked for is ready, if it still wants it (same mode
+    /// and rate). A refused republish leaves minimum phase playing and is not reported as the user's error: nothing the
+    /// user did failed, and the next edit or session start tries again.
     private func crossoverPhaseDesignReady(_ key: BassPhaseDesignKey) {
-        guard lifecycle.state == .running, nChannelTransportSession != nil else { return }
-        do {
-            try republishLiveGraph(currentLiveGraphInputs)
-        } catch {
-            setLastError(error.localizedDescription)
-        }
+        guard lifecycle.state == .running, let session = nChannelTransportSession, liveGraphEditsAvailable,
+              abs(session.outputFormat.sampleRate - key.sampleRate) < 0.5,
+              CrossoverPhaseResolver.requestedMode(bassManagementConfiguration) == key.mode else { return }
+        try? republishLiveGraph(currentLiveGraphInputs)
+    }
+
+    /// E38 S9: whether the running session cannot play a phase mode (routed ways wait for S10; the two-channel stereo
+    /// transport has no phase trailer), so the picker says minimum plays.
+    var crossoverPhaseUnsupportedPath: Bool {
+        if let session = nChannelTransportSession { return session.routePlan.isRouted }
+        return transportSession != nil
     }
 }

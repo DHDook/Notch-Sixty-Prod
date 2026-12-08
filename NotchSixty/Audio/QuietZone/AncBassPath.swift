@@ -260,12 +260,14 @@ extension BassManagementConfiguration {
     /// E38 S9: the fields the ANC bass-path fingerprint hashes. The crossover phase mode and its compensation are in it
     /// (a new mode makes positions stale, as a new frequency does); Video mode and the latency budget only decide whether
     /// the mode plays, and Quiet Zone refuses any chosen mode but minimum phase (`SubAwareAncReadiness`), so they are left
-    /// out.
+    /// out. With `e38.crossover-phase-modes` off a stored mode is left out too (nothing plays it).
     var ancFingerprintFields: BassManagementConfiguration {
         var fields = self
         fields.videoMode = nil
         fields.phaseLatencyBudget = nil
-        if fields.phaseMode == .minimum { fields.phaseMode = nil }
+        if CrossoverPhaseResolver.effectiveMode(self, flagEnabled: CrossoverPhaseResolver.flagEnabled) == .minimum {
+            fields.phaseMode = nil
+        }
         if fields.phaseMode != .compensated { fields.phaseCompensation = nil }
         return fields
     }
