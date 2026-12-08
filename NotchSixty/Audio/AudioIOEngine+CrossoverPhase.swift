@@ -62,7 +62,7 @@ extension AudioIOEngine {
     }
 
     /// E38 S9: whether the running session cannot play a phase mode, so the picker says minimum plays. Routed sessions
-    /// wait for S10 part 2 (G48). The two-channel stereo transport has no subwoofer lanes and no `BASS_MGMT` stage, so
+    /// wait for S10 part 2 (G52). The two-channel stereo transport has no subwoofer lanes and no `BASS_MGMT` stage, so
     /// the trailer has nothing to act on there: it keeps this line (E38 S10, G42 decision).
     var crossoverPhaseUnsupportedPath: Bool {
         if let session = nChannelTransportSession { return session.routePlan.isRouted }
