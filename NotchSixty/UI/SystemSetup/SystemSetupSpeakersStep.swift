@@ -45,6 +45,13 @@ struct SystemSetupSpeakersStep<Model: SpeakerArrangementEditing>: View {
                     ForEach(CrossoverTopology.allCases) { Text($0.displayName).tag($0) }
                 }
                 .accessibilityIdentifier("speakers-crossover-slope")
+                // E38 S9: the crossover phase, on the N-channel graph's subwoofer outputs.
+                if choices.bass == .dspToSubOutputs, let phase = model.crossoverPhaseContext {
+                    CrossoverPhasePicker(
+                        choice: $model.topologyPreset.phase, crossoverHz: model.topologyPreset.crossoverHz,
+                        slope: model.topologyPreset.slope, sampleRate: phase.sampleRate, lowLatency: phase.lowLatency,
+                        notice: phase.notice, unsupportedPath: phase.unsupportedPath)
+                }
             }
             if choices.bass == .downstreamReceiver {
                 Text(SystemCapabilityMatrix.receiverAdvice).font(DesignType.caption.font).foregroundStyle(.secondary)

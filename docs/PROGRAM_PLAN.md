@@ -765,7 +765,7 @@ graduated in its last slice, and is added to this section by its first slice PR.
   - [x] S7 `e38/page-timing-ship`: "Correct" picker on the design card, status, end-to-end test, E22 bench item, flag graduated
 - [ ] I4 crossover phase modes (admitted 6 Dec 2026; flag `e38.crossover-phase-modes`; plan approved 6 Dec 2026)
   - [~] S8 `e38/xover-phase-core` (needs-owner: realtime `BASS_MGMT`, graph and xover ABI): linear and phase-compensated bass-management paths, shared all-pass correction design, reference-lab case at the eight rates — PR pending (built dark; wired by S9)
-  - [ ] S9 `e38/xover-phase-bass` (needs-owner): bass-management mode, picker with latency, budget, Video mode, ANC fingerprint
+  - [~] S9 `e38/xover-phase-bass` (needs-owner): bass-management mode, picker with latency, budget, Video mode, ANC fingerprint
   - [ ] I4 also includes the music-only larger crossover budget, up to about 250 ms with Video mode off (V2-30 moved from v2 to v1, owner 6 Dec 2026; built in S9, no new slice)
   - [ ] S10 `e38/xover-phase-routed-ship` (needs-owner): phase-compensated routed ways, lip-sync total, E22 bench item, flag graduated
 - [x] I5 suggested crossover frequency (admitted 6 Dec 2026; flag `e38.crossover-suggest`; plan approved 6 Dec 2026)
@@ -776,7 +776,7 @@ graduated in its last slice, and is added to this section by its first slice PR.
   - [ ] S9 `e38/silence-when-off-ship`: volume keys, hotkeys and Local API lock (G11), legacy dashboard line (G12), refusal retry, recovery and exclusive-owner watch (G15–G18), E22 item "E38 I6 bench checks", end-to-end test, flag graduated (after E36 S8)
 - [ ] I7 dynamics restore (admitted 7 Dec 2026; flag `e38.dynamics-restore`; plan approved by the owner 7 Dec 2026, #923)
   - [~] S13 `e38/dynamics-restore-core` (needs-owner: new realtime stage, multiband split refactor, graph ABI): three-band Punch and Contrast lift on the multiband's LR4 split (shared, multiband bit-identical), 1 ms look-ahead safety ceiling that removes only the lift, readback with average lift, reference-lab case at the eight rates (built dark, #927; G36/G37 decided and built; wired in S14)
-  - [ ] S13b `e38/dynamics-restore-tune` (needs-owner): G40 runRestore cost (lane-by-lane chunk, linear-domain ease); G42-G45 margins, low-band dead zone, lab ceiling at 25%, contrast edge check
+  - [ ] S13b `e38/dynamics-restore-tune` (needs-owner): G40 runRestore cost (lane-by-lane chunk, linear-domain ease); G48-G51 margins, low-band dead zone, lab ceiling at 25%, contrast edge check
   - [ ] S14 `e38/dynamics-restore-page` (needs-owner): settings, translator, Dynamics page module before Limiter (Amount, Character, Advanced toggle), flag added off
   - [ ] S15 `e38/dynamics-restore-ship`: content A/B loudness match adds the average lift, end-to-end test, E22 bench item, flag graduated
 
