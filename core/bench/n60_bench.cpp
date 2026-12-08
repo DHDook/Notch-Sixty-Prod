@@ -262,8 +262,8 @@ void multiband5(Built &b, double rate) {
     b.add(N60_STAGE_FINAL_METER, 3, {});
 }
 
-// E38 S13: the dynamics-restore stage (three-band split, detectors, 1 ms look-ahead ceiling) at Amount 100% and the default
-// character on every lane, linked: R20 on 2 lanes, R20b on 8.
+// E38 S13: the dynamics-restore stage (three lifted bands and a unity top band, detectors, the 1 ms lift lead and
+// look-ahead ceiling) at Amount 100% and the default character on every lane, linked: R20 on 2 lanes, R20b on 8.
 void dynRestore(Built &b, double rate, uint32_t lanes) {
     n60_restore_settings s{};
     s.structSize = sizeof s;

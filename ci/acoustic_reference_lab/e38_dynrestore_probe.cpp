@@ -12,12 +12,13 @@
 //   - the loudness change: gated BS.1770 loudness of y minus that of r over the last 3 s, against the stage's readback
 //     averageLiftDb read at the end of the render;
 //   - ultrasonic: Welch power spectra (Hann, 50% overlap) of y and r over the last 6 s summed into 1/3-octave bands
-//     centred on 20 kHz x 2^(k/3) whose upper edge is below fs / 2; the largest band excess of y over r in dB (0 bands at
-//     44.1 kHz, where the first band's upper edge is above fs / 2).
+//     from 20 kHz x 2^(k/3) to 20 kHz x 2^((k + 1)/3), wholly above 20 kHz, whose upper edge is below fs / 2; the largest
+//     band excess of y over r in dB (0 bands at 44.1 and 48 kHz, where the first band's upper edge is above fs / 2).
 // One line per rate and Amount:
 //   - punch: the onset-to-sustain ratio of lane 0 (the first 5 ms of each hit against 50 to 150 ms after it, mean in dB
 //     over the hits from 1 s on) of y minus that of r;
-//   - the top octave: the Welch power of y over r from 8.9 to 17.8 kHz (dB), the lift of the content above 20 kHz's source.
+//   - the top octave: the Welch power of y over r from 8.9 to 17.8 kHz (dB), for the record (the stage's unity band above
+//     10 kHz keeps it near 0).
 //   case <rate> <amount%> <plr_db> <true_peak_dbtp> <lufs> <ceiling_over> <readback_avg_db> <loud_change_db> <hf_excess_db>
 //        <hf_bands> <top_octave_db> <onset_rise_db>
 // and, for the same master normalised to a sample peak of -0.2 dBFS (so the ceiling engages), one line per Amount 25, 50
@@ -342,10 +343,10 @@ void runRate(double rate) {
         const std::vector<double> py = welch(y, tail6, n, seg);
         double excess = -200.0;
         int bands = 0;
-        // The lift of the audible top octave (8.9 to 17.8 kHz), the band that feeds the content above 20 kHz.
+        // The lift of the audible top octave (8.9 to 17.8 kHz), for the record.
         const double top = 10.0 * std::log10(std::max(bandPower(py, 8909.0, 17818.0), 1e-300) / std::max(bandPower(pr, 8909.0, 17818.0), 1e-300));
         for (int k = 0;; ++k) {
-            const double fc = 20000.0 * std::pow(2.0, k / 3.0), lo = fc / std::pow(2.0, 1.0 / 6.0), hi = fc * std::pow(2.0, 1.0 / 6.0);
+            const double lo = 20000.0 * std::pow(2.0, k / 3.0), hi = lo * std::pow(2.0, 1.0 / 3.0);
             if (hi >= 0.5 * rate) break;
             const double ey = bandPower(py, lo, hi), er = bandPower(pr, lo, hi);
             excess = std::max(excess, 10.0 * std::log10(std::max(ey, 1e-300) / std::max(er, 1e-300)));

@@ -378,6 +378,13 @@ void testCeiling(double rate) {
 }
 
 // Onset (first 5 ms) against sustain (50..150 ms) of each hit after the first second, in dB, averaged.
+// The stage's fixed unity top band (E38 G37): corner 2 at 10 kHz when it is below 0.45 fs; returns the split's band count.
+uint32_t topCorner(n60::bsplit::XCoef &k, uint32_t *sec, uint32_t *apN, double rate) {
+    if (!(10000.0 < 0.45 * rate)) return 3;
+    n60::bsplit::designCorner(k, sec[2], apN[2], false, rate, 2, 10000.0f);
+    return 4;
+}
+
 // Band b of x through the stage's own split (band_split.hpp), so a band's level is read on that band alone.
 Vec bandOf(double rate, const float *p, const Vec &x, uint32_t band) {
     using namespace n60::bsplit;
@@ -385,17 +392,18 @@ Vec bandOf(double rate, const float *p, const Vec &x, uint32_t band) {
     uint32_t sec[kMaxCorners] = {}, apN[kMaxCorners] = {};
     designCorner(k, sec[0], apN[0], false, rate, 0, p[11]);
     designCorner(k, sec[1], apN[1], false, rate, 1, p[12]);
+    const uint32_t nS = topCorner(k, sec, apN, rate);
     LaneState sl, sr;
     std::memset(&sl, 0, sizeof sl);
     std::memset(&sr, 0, sizeof sr);
     Vec y(x.size());
-    float bl[3][kChunk], br[3][kChunk];
-    float *pl[3] = {bl[0], bl[1], bl[2]}, *pr[3] = {br[0], br[1], br[2]};
+    float bl[4][kChunk], br[4][kChunk];
+    float *pl[4] = {bl[0], bl[1], bl[2], bl[3]}, *pr[4] = {br[0], br[1], br[2], br[3]};
     for (size_t off = 0; off < x.size(); off += kChunk) {
         const uint32_t cn = (uint32_t)std::min<size_t>(kChunk, x.size() - off);
         n60::simd::f64x2 in[kChunk];
         for (uint32_t i = 0; i < cn; ++i) in[i] = n60::simd::toDouble(x[off + i], x[off + i]);
-        splitChunk(k, sl, sr, sec, apN, 3, true, in, cn, pl, pr);
+        splitChunk(k, sl, sr, sec, apN, nS, true, in, cn, pl, pr);
         for (uint32_t i = 0; i < cn; ++i) y[off + i] = bl[band][i];
     }
     return y;
@@ -467,9 +475,11 @@ void testPunch(double rate) {
     check(worst <= 0.1, "band amount 0 leaves its band within 0.1 dB", rate, worst);
 }
 
-// A double model of the contrast path (character 0): the same LR4 split (band_split.hpp), the low band's detector
-// high-pass, per-step mean squares into 50 ms and window one-poles, the knee, range and floor ease, and the 0.3 / 40 ms
-// smoothing; gains interpolated linearly over each control step. Returns y = sum g_b x_b (undelayed).
+// A double model of the contrast path (character 0): the same LR4 split with the unity top band (band_split.hpp), the low
+// band's detector high-pass, per-step mean squares into 50 ms and window one-poles, the dead zone (low band 2 dB, others 1
+// dB), the contrast weight 2 (1 - w)^2, knee, range, Amount
+// and floor ease, and the 0.15 / 20 ms smoothing; gains interpolated linearly over each control step. Returns
+// y = sum g_b x_b + x_top (undelayed).
 Vec contrastModel(double rate, const float *p, const Vec &x) {
     using namespace n60::bsplit;
     const uint32_t D = std::max<uint32_t>(1, (uint32_t)std::lround(rate / 48000.0));
@@ -479,6 +489,7 @@ Vec contrastModel(double rate, const float *p, const Vec &x) {
     uint32_t sec[kMaxCorners] = {}, apN[kMaxCorners] = {};
     designCorner(k, sec[0], apN[0], false, rate, 0, p[11]);
     designCorner(k, sec[1], apN[1], false, rate, 1, p[12]);
+    const uint32_t nS = topCorner(k, sec, apN, rate);
     Bq hp = identityBq();
     const bool hpOn = p[6] > 0.0f && designBq(true, rate, double(p[6]), kQ, hp);
     BqState hs{0, 0};
@@ -490,17 +501,17 @@ Vec contrastModel(double rate, const float *p, const Vec &x) {
     double gCur[3] = {1, 1, 1}, gInc[3] = {0, 0, 0};
     uint32_t count = 0, ramp = D;
     Vec y(x.size());
-    float bl[3][kChunk], br[3][kChunk];
-    float *pl[3] = {bl[0], bl[1], bl[2]}, *pr[3] = {br[0], br[1], br[2]};
+    float bl[4][kChunk] = {}, br[4][kChunk];
+    float *pl[4] = {bl[0], bl[1], bl[2], bl[3]}, *pr[4] = {br[0], br[1], br[2], br[3]};
     for (size_t off = 0; off < x.size(); off += kChunk) {
         const uint32_t cn = (uint32_t)std::min<size_t>(kChunk, x.size() - off);
         n60::simd::f64x2 in[kChunk];
         for (uint32_t i = 0; i < cn; ++i) in[i] = n60::simd::toDouble(x[off + i], x[off + i]);
-        splitChunk(k, sl, sr, sec, apN, 3, true, in, cn, pl, pr);
+        splitChunk(k, sl, sr, sec, apN, nS, true, in, cn, pl, pr);
         for (uint32_t i = 0; i < cn; ++i) {
             const bool ramping = ramp < D;
             if (ramping) ++ramp;
-            double out = 0.0;
+            double out = nS == 4 ? double(bl[3][i]) : 0.0;  // the unity top band
             for (int b = 0; b < 3; ++b) {
                 if (ramping) gCur[b] += gInc[b];
                 out += gCur[b] * double(bl[b][i]);
@@ -516,10 +527,10 @@ Vec contrastModel(double rate, const float *p, const Vec &x) {
                     acc[b] = 0.0;
                     msS[b] = std::max(1e-12, ms + cS * (msS[b] - ms));
                     msR[b] = std::max(1e-12, ms + cR * (msR[b] - ms));
-                    const double dB = std::max(0.0, 10.0 * std::log10(msS[b] / msR[b]));
-                    const double xk = double(p[0]) * double(p[8 + b]) * 0.01 * dB;
+                    const double dB = std::max(0.0, 10.0 * std::log10(msS[b] / msR[b]) - (b == 0 ? 2.0 : 1.0));  // dead zone
+                    const double xk = double(p[8 + b]) * 0.01 * 2.0 * (1.0 - double(p[1])) * (1.0 - double(p[1])) * dB;
                     double g = xk <= 0 ? 0.0 : xk < 3.0 ? xk * xk / 6.0 : xk - 1.5;
-                    g = std::min(g, double(p[2]));
+                    g = double(p[0]) * std::min(g, double(p[2]));  // Amount scales the output
                     const double t = std::min(1.0, std::max(0.0, (10.0 * std::log10(msS[b]) + 70.0) / 10.0));
                     g *= t * t * (3.0 - 2.0 * t);
                     G[b] = g + (g > G[b] ? rise : fall) * (G[b] - g);
@@ -535,7 +546,9 @@ Vec contrastModel(double rate, const float *p, const Vec &x) {
 // Contrast: pink noise stepping between -20 and -14 dBFS RMS every 700 ms.
 void testContrast(double rate) {
     const uint32_t L = latencyOf(rate);
-    const size_t n = size_t(rate * 4.2), step = size_t(rate * 0.7);
+    // 7.7 s: the upward edges at 3.5, 4.9 and 6.3 s are measured, once the 1.5 s contrast reference has settled on the
+    // alternation (the edges before it measure the reference's start from silence, not the law).
+    const size_t n = size_t(rate * 7.7), step = size_t(rate * 0.7), settle = size_t(rate * 2.8);
     Vec x = pink(rate, n, 11);
     for (size_t i = 0; i < n; ++i) x[i] *= float(((i / step) % 2) ? 0.1995 : 0.1);
     P zero(rate, 0.0f);
@@ -547,6 +560,7 @@ void testContrast(double rate) {
         for (size_t e = 2 * step; e + step <= n; e += 2 * step) {
             const size_t s = e - step + L;  // the start of a loud segment (odd index)
             if (((s - L) / step) % 2 == 0) continue;
+            if (s < settle) continue;
             const double after = db(rmsOf(y, s + size_t(0.1 * rate), s + size_t(0.3 * rate)) / rmsOf(r[0], s + size_t(0.1 * rate), s + size_t(0.3 * rate)));
             const double before = db(rmsOf(y, s - size_t(0.3 * rate), s) / rmsOf(r[0], s - size_t(0.3 * rate), s));
             sum += after - before;
@@ -555,9 +569,7 @@ void testContrast(double rate) {
         return c ? sum / c : 0.0;
     };
     const float amounts[2] = {0.5f, 1.0f};
-    // The plan asks 0.4 and 0.8 dB. The law also lifts the noise's own fluctuations (E38 G36, open question): over three
-    // edges the step at 100% measures 0.70 to 1.55 dB across the rates, so 100% is held at 0.6 dB until G36 is decided.
-    const double need[2] = {0.4, 0.6};
+    const double need[2] = {0.4, 0.8};
     for (int a = 0; a < 2; ++a) {
         P p(rate, amounts[a], 0.0f);
         const Lanes y = render(rate, Rig{}, p.p, {x, x});
@@ -584,8 +596,7 @@ void testContrast(double rate) {
     P punchOnly(rate, 1.0f, 1.0f);
     const Lanes yp = render(rate, Rig{}, punchOnly.p, {x, x});
     const double gp = stepGrowth(yp[0]);
-    // The plan asks 0.3 dB; punch reacts to the noise's fluctuations (G36): -0.17 to +0.32 dB across the rates.
-    check(std::fabs(gp) <= 0.4, "punch only leaves the contrast step within 0.4 dB (G36)", rate, gp);
+    check(std::fabs(gp) <= 0.3, "punch only leaves the contrast step within 0.3 dB", rate, gp);
 }
 
 // Least-squares residual of y against a sine of known frequency (with DC), in dB relative to the fit.
@@ -623,11 +634,9 @@ void testSteady(double rate) {
             lo = std::min(lo, l);
             hi = std::max(hi, l);
         }
-        // The tone meets the plan (0 +/- 0.1 dB, ripple 0.05 dB; measured 0.000). Stationary pink noise does not: the law
-        // lifts its random fluctuations by up to 0.24 dB (100 ms windows, G36, open question), so pink is held at 0.3 dB.
-        const double tol = f > 0 ? 0.1 : 0.3, rip = f > 0 ? 0.05 : 0.3;
-        check(lo >= -tol && hi <= tol, "steady lift 0 +/- 0.1 dB (pink 0.3 dB, G36)", rate, lo, hi);
-        check(hi - lo <= rip, "steady ripple at most 0.05 dB (pink 0.3 dB, G36; f 0 = pink)", rate, f, hi - lo);
+        // The 1 dB dead zone keeps stationary pink noise's own level fluctuations below the knee (G36).
+        check(lo >= -0.1 && hi <= 0.1, "steady lift 0 +/- 0.1 dB", rate, lo, hi);
+        check(hi - lo <= 0.05, "steady ripple at most 0.05 dB (f 0 = pink)", rate, f, hi - lo);
         if (f == 0) continue;
         const double thd = residualDb(y[0], rate, f, from, n);
         check(thd <= -80.0, "steady tone THD+N below -80 dB", rate, f, thd);
@@ -653,6 +662,23 @@ void testFloorLinkLfe(double rate) {
         n60_graph_read_restore(g, kId, &rb);
         const float m = std::max(rb.liftMaxDb[0], std::max(rb.liftMaxDb[1], rb.liftMaxDb[2]));
         check(m <= 0.05f, "no lift below the -70 dBFS floor", rate, m);
+        n60_graph_retire(g);
+    }
+    // Quiet hits after silence (peaks about -54 dBFS, band levels inside the -70..-60 dB ease) leave rest and are lifted:
+    // the rest test waits for the 50 ms level to build after a wake (hysteresis), so they do not fall back to rest.
+    {
+        const size_t sil = size_t(rate * 0.5);
+        const Vec h = hits(rate, 2.0, 0.002);
+        Vec x(sil + h.size(), 0.0f);
+        std::copy(h.begin(), h.end(), x.begin() + long(sil));
+        n60_graph *g = build(rate, Rig{}, p.p);
+        run(g, {x, x});
+        n60_restore_readback rb;
+        std::memset(&rb, 0, sizeof rb);
+        rb.structSize = sizeof rb;
+        n60_graph_read_restore(g, kId, &rb);
+        const float m = std::max(rb.liftMaxDb[0], std::max(rb.liftMaxDb[1], rb.liftMaxDb[2]));
+        check(m >= 0.1f, "quiet hits after silence leave rest and are lifted", rate, m);
         n60_graph_retire(g);
     }
     // Link: hits on lane 0, a steady tone on lane 1.
@@ -916,6 +942,9 @@ void testValidation() {
     n60_restore_default_settings(&s);
     s.structSize = sizeof s;
     check(n60_restore_build_params(&s, rate, p, 13, nullptr) == N60_STATUS_BAD_ARGUMENT, "capacity", rate);
+    s.cornerHz[1] = 7500.0f;
+    check(n60_restore_build_params(&s, rate, p, N60_RESTORE_PARAM_COUNT, nullptr) == N60_STATUS_BAD_ARGUMENT, "upper corner at most 7 kHz (below the unity top band)", rate);
+    n60_restore_default_settings(&s);
     s.rangeDb = 13.0f;
     check(n60_restore_build_params(&s, rate, p, N60_RESTORE_PARAM_COUNT, nullptr) == N60_STATUS_BAD_ARGUMENT, "range limit", rate);
     // Live edit of the excluded lane is refused; a band amount edit is accepted.

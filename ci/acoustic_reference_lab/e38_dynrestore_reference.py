@@ -5,14 +5,13 @@ Builds the production core (C++20) with e38_dynrestore_probe.cpp: the slice's sy
 hits over a steady bed, through the core COMPRESSOR at 6:1 and PROTECTION at -1 dB) through one DYN_RESTORE stage at
 default settings, Limiter absent, at Amount 0 (the all-pass reference r) and 25, 50 and 100%. The E38 design-note I7
 acceptances, measured independently in double precision (ITU-R BS.1770-4 loudness, 4x true peak):
-  - the peak-to-loudness ratio (true peak minus integrated loudness) at every Amount is above Amount 0's (G37: it is
-    not monotonic in Amount: the onsets reach Range at 25% while the loudness keeps rising);
-  - the onsets rise against the sustain by at least 2 dB at Amount 50% and 100%, never more than Range;
-  - no output sample above max(C, |r|), C = -1 dBFS, both as mastered and normalised to -0.2 dBFS where the ceiling
-    engages (the readback's ceiling peak above 0);
+  - the peak-to-loudness ratio (true peak minus integrated loudness) rises with Amount (0 < 25 < 50 < 100%);
+  - the onsets rise against the sustain by at least 2 dB at Amount 50% and 100%, never more than Range (the core
+    harness's punch acceptance, repeated on this master);
+  - no output sample above max(C, |r|), C = -1 dBFS, both as mastered and normalised to -0.2 dBFS, where the ceiling
+    engages at Amount 50% and 100% (the readback's ceiling peak above 0; at 25% the lift may stay inside it);
   - the readback's average lift within 0.5 dB of the measured loudness change over the last 3 s;
-  - the 1/3-octave bands above 20 kHz no higher than the input + 0.5 dB beyond the lift of the audible top octave
-    (8.9 to 17.8 kHz) that feeds them (G37: the plan's bound without the top-octave term would forbid the lift itself).
+  - the output in every 1/3-octave band wholly above 20 kHz (below fs / 2) no higher than the input + 0.5 dB.
 """
 from pathlib import Path
 import re
@@ -64,7 +63,7 @@ def main():
     loud = [line.split() for line in lines if line.startswith("loud ")]
     require(len(rows) == len(RATES) * len(AMOUNTS), "expected %d case rows, got %d" % (len(RATES) * len(AMOUNTS), len(rows)))
     require(len(loud) == len(RATES) * 3, "expected %d loud rows, got %d" % (len(RATES) * 3, len(loud)))
-    plr0 = {}
+    plr_prev = {}
     seen = set()
     for row in rows:
         rate, amount = float(row[1]), int(row[2])
@@ -76,13 +75,14 @@ def main():
               "above 20 kHz %+.2f dB over %d bands (top octave %+.2f) onset rise %.2f dB" % (
                   tag, plr, tp, lufs, -over, avg, change, hf, bands, top, onset))
         require(over <= CEILING_SLACK, "%s: a sample %.6f above max(C, |r|)" % (tag, over))
+        if amount > 0:
+            require(plr > plr_prev[rate], "%s: PLR %.3f not above the previous Amount's %.3f" % (tag, plr, plr_prev[rate]))
+        plr_prev[rate] = plr
         if amount == 0:
-            plr0[rate] = plr
             continue
-        require(plr > plr0[rate], "%s: PLR %.3f not above Amount 0's %.3f" % (tag, plr, plr0[rate]))
         require(abs(avg - change) <= AVERAGE_LIMIT_DB, "%s: average lift %.3f vs loudness change %.3f" % (tag, avg, change))
         if bands:
-            require(hf <= top + HF_LIMIT_DB, "%s: above 20 kHz %+.3f dB, top octave %+.3f dB" % (tag, hf, top))
+            require(hf <= HF_LIMIT_DB, "%s: above 20 kHz %+.3f dB over the input" % (tag, hf))
         require(onset <= RANGE_DB + 0.05, "%s: onset rise %.3f above Range" % (tag, onset))
         if amount >= 50:
             require(onset >= ONSET_MIN_DB, "%s: onset rise %.3f below %.1f dB" % (tag, onset, ONSET_MIN_DB))
@@ -92,7 +92,8 @@ def main():
         tag = "%.0f Hz %d%% at -0.2 dBFS" % (rate, amount)
         print("%s: ceiling margin %.6f, ceiling peak %.2f dB" % (tag, -over, ceiling))
         require(over <= CEILING_SLACK, "%s: a sample %.6f above max(C, |r|)" % (tag, over))
-        require(ceiling > 0.0, "%s: the ceiling never engaged" % tag)
+        if amount >= 50:
+            require(ceiling > 0.0, "%s: the ceiling never engaged" % tag)
     print("E38 dynamics restore reference ok: %d rates x %d Amounts" % (len(RATES), len(AMOUNTS)))
 
 

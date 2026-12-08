@@ -1,12 +1,15 @@
 // libn60core ABI v62 dynamics restore stage (E38 S13; docs/epics/E38.md design note I7). N60_STAGE_DYN_RESTORE at rank 112
 // (after the compressor and expander, before ANALYSER_TAP_DYN and METER_OUT): one linked stage on a lane mask that lifts the
 // onsets (punch) and the slower contrast that limiting and fast compression removed, three bands, with a look-ahead safety
-// ceiling that removes only its own lift.
+// ceiling that removes only its own lift. A fourth, fixed band above 10 kHz is never lifted (E38 G37).
 //
 // Derivations (public specifications; docs/PROVENANCE.md):
 //  - Bands: the multiband compressor's LR4 band-pass tree (band_split.hpp; Linkwitz and Riley, JAES 1976; Lipshitz and
-//    Vanderkooy, JAES 1986): band 0 = LP0(LP1 x), band 1 = HP0(LP1 x), band 2 = AP0(HP1 x). The dry reference r = sum of the
-//    bands is the product of the two corner all-passes, flat in magnitude. y = sum g_b x_b with g_b = 10^(G_b / 20).
+//    Vanderkooy, JAES 1986) with a fixed third corner at kTopHz = 10 kHz: band 0 = LP0(LP1(LP2 x)), band 1 = HP0(LP1(LP2 x)),
+//    band 2 = AP0(HP1(LP2 x)), top = AP0(AP1(HP2 x)). The dry reference r = sum of the bands is the product of the corner
+//    all-passes, flat in magnitude. y = sum g_b x_b + top with g_b = 10^(G_b / 20): the top band is never lifted, so at
+//    Range 6 dB the content at 20 kHz rises at most 20 log10(1 + (2 - 1) / (1 + 2^4)) = 0.49 dB (LR4 low-pass branch
+//    magnitude 1 / (1 + (f / fc)^4)). Below 22.2 kHz rate the third corner is left out (three bands, nothing above it).
 //  - Detector per band and lane: the largest |x_b| over each control step (and the mean square), held over two buckets of
 //    at least one period of the band's lowest frequency (25 ms for the low band, max(5 ms, 1 / corner) for the others) so a steady
 //    tone gives a steady level; the low band's detector has an optional 2nd-order Butterworth high-pass (RBJ cookbook). Link
@@ -16,20 +19,28 @@
 //      punch    dT = 20 log10(E_fast / E_slow), two peak envelopes with release [4] and attacks 0.25 ms and [3]; the slow
 //               envelope follows the fast one (a cascade), so dT returns to 0 during a decay;
 //      contrast dB = max(0, 10 log10(L_s / L_ref)), L_s a 50 ms and L_ref a [5] mean square;
-//      G = min(range, knee(a a_b (2 w dT + (1 - w) dB))), knee(x) = 0 (x <= 0), x^2 / (2 W) (x < W), x - W / 2, W = 3 dB;
+//      both less a noise dead zone (owner, E38 G36): 1 dB, the low band 3 dB on dT and 2 dB on dB;
+//      G = a min(range, knee(a_b (2 w dT + 2 (1 - w)^2 dB))), knee(x) = 0 (x <= 0), x^2 / (2 W) (x < W), x - W / 2,
+//      W = 3 dB; Amount a scales the output so every lift, the punch rise and the peak-to-loudness ratio grow with it
+//      (owner, E38 G37); the contrast weight is the approved 1 - w at w = 0.5 and 2 at Contrast only;
 //      G eases to 0 below -70 dBFS band level (smoothstep over -70..-60 dB of the linked L_s), then is smoothed in dB with
-//      0.15 ms rise and 20 ms fall (the constants tuned in S13 within the plan's +/-50%; E38 Log).
-//  - Safety ceiling (design note point 3): d = y - r; r and d are delayed by L = round(1 ms x rate). Per frame the largest c
+//      0.15 ms rise and 20 ms fall (the constants tuned in S13 within the plan's +/-50%; E38 Log); the linear gain,
+//      interpolated from the control rate, then passes a 0.03 ms audio-rate one-pole, which keeps the images of the
+//      interpolation at multiples of the control rate out of the content above 20 kHz (E38 G37).
+//  - Look-ahead (design note point 3): the latency L = round(1 ms x rate) is split as M = floor(L / 8) frames by which the
+//    lift leads the audio (the detectors read the bands now, the gains apply to the bands M frames ago, so an onset's
+//    first peak already gets its lift; E38 G37) and Lc = L - M frames of look-ahead for the ceiling.
+//  - Safety ceiling (design note point 3): d = y - r; r and d are delayed by Lc. Per frame the largest c
 //    in [0, 1] with |r + c d| <= T = max(C, |r|) on every lane, C = -1 dBFS, is quantised down to q = floor(c 2^24). The
-//    applied c(t) <= A(t) = floor(mean over the last L + 1 frames of m), m = min of q over the last L + 1 frames. Every
-//    window of A that reaches the output sample of frame s (applied at s + L) covers frame s, so A(s + L) <= q(s): the
+//    applied c(t) <= A(t) = floor(mean over the last Lc + 1 frames of m), m = min of q over the last Lc + 1 frames. Every
+//    window of A that reaches the output sample of frame s (applied at s + Lc) covers frame s, so A(s + Lc) <= q(s): the
 //    ceiling holds exactly (a final clamp to +/-T absorbs float rounding of r + c d). c falls at once to A and rises toward
 //    it over 5 ms. c >= 0, so the ceiling only removes lift: the output's 1 ms RMS stays within 0.1 dB of r's or above
 //    (per sample the lifted bands can sum below |r|).
 //
 // Realtime documentation (docs/REALTIME_RULES.md), for runRestore:
-//  - allocation: none. One shared arena record holds the per-lane state, the two L-frame rings per lane, the ceiling's
-//    (L + 1)-frame min queue and boxcar, and the band scratch, sized at build.
+//  - allocation: none. One shared arena record holds the per-lane state, the M-frame band ring and the two Lc-frame
+//    rings per lane, the ceiling's (Lc + 1)-frame min queue and boxcar, and the band scratch, sized at build.
 //  - synchronisation: none. The realtime thread owns the state; parameters are live plain floats written by the mailbox at
 //    block start. The readback is relaxed atomics.
 //  - latency: L = round(1 ms x rate) frames on every lane of the mask.
@@ -37,11 +48,13 @@
 //    rate / D, D = max(1, round(rate / 48 kHz)); the band gains are interpolated linearly to the audio rate. Coefficients
 //    and envelope states are double, designed at build and redesigned at a live edit at block start (bounded libm).
 //  - channels: the 1..64 lanes of the mask, linked; split two at a time (an odd last lane pairs with a silent dummy).
-//  - stack: splitPair plus splitChunk use about 10.5 KB of audio-thread stack during a corner crossfade (the double
-//    input, the dummy lane and the old bands), about 6 KB otherwise; no recursion.
+//  - stack: splitPair plus splitChunk use about 12.5 KB of audio-thread stack during a corner crossfade (the double
+//    input, the dummy lane and the old four bands), about 8 KB otherwise; no recursion.
 //  - reset: a new snapshot starts at rest (envelopes at the floor, no lift, c = 1). Once every lane's band level is below
-//    -90 dBFS the detectors return to that rest state at the next 128-frame chunk, and once the lift has been exactly 0 for
-//    L + 1 frames the ceiling does too, so a stage that idled resumes like one that ran silence (test_idle twin).
+//    -90 dBFS at a control step (once some band has reached -90 dBFS since the last wake, or 100 ms after it) the
+//    detectors return to that rest state and wait, without accumulating, for the first detector sample above -84 dBFS,
+//    which starts the control grid; once the lift has been exactly 0 for Lc + 1 frames the ceiling rests too. So the
+//    output does not depend on the block size, and a stage that idled resumes like one that ran silence (test_idle twin).
 //    Edits of amount, character, range and band amounts slew over 30 ms; a corner edit crossfades old and new bands over
 //    5 ms.
 #include "stages_restore.hpp"
@@ -67,7 +80,8 @@ using bsplit::LaneState;
 using bsplit::XCoef;
 
 constexpr size_t kAlign = 16;
-constexpr uint32_t kBands = 3;
+constexpr uint32_t kBands = 3;   // lifted bands
+constexpr uint32_t kSplit = 4;   // split bands: the three lifted ones and the fixed unity band above kTopHz
 constexpr uint32_t kChunk = bsplit::kChunk;
 constexpr uint32_t kMaxLanes = 64;
 
@@ -93,11 +107,20 @@ constexpr double kShortMs = 50.0;
 constexpr double kRiseMs = 0.15;
 constexpr double kFallMs = 20.0;
 constexpr double kKneeDb = 3.0;
+// Noise dead zone on dT and dB ahead of the knee (E38 G36, owner 8 Dec 2026): 1 dB on the mid and high bands; the low
+// band's detector band is narrow (by default a 100 Hz high-pass under a 120 Hz corner), so its own level fluctuates more
+// and its dead zone is 3 dB on dT and 2 dB on dB.
+constexpr double kDeadDb = 1.0;
+constexpr double kDeadLowPunchDb = 3.0;
+constexpr double kDeadLowContrastDb = 2.0;
+constexpr double kTopHz = 10000.0;  // fixed corner of the unity top band (E38 G37, owner 8 Dec 2026)
 constexpr double kFloorDb = -70.0;
 constexpr double kEaseDb = 10.0;
 constexpr double kLowHoldMs = 25.0;
 constexpr double kMinHoldMs = 5.0;  // shortest hold bucket (mid and high bands), so noise peaks do not read as onsets
 constexpr double kSlewMs = 30.0;
+constexpr double kGainSmoothMs = 0.03;    // audio-rate one-pole on the applied gain (removes control-rate images; G37)
+constexpr double kGainSnap = 1.0e-9;      // the smoothed gain within this of gCur is gCur (so a rest is exactly unity)
 constexpr double kXfadeMs = 5.0;
 constexpr double kCeilReleaseMs = 5.0;
 constexpr double kAverageS = 3.0;
@@ -107,11 +130,14 @@ constexpr float kCeiling = 0.891250938f;  // -1 dBFS
 constexpr double kPeakFloor = 1.0e-6;
 constexpr double kMsFloor = 1.0e-12;
 constexpr double kRestMs = 1.0e-9;         // -90 dBFS: below it on every lane and band the detectors return to rest
+constexpr double kWakeSq = 4.0e-9;         // a resting stage wakes on the first detector sample above -84 dBFS
+constexpr double kArmS = 0.1;              // after a wake the rest test waits for a band level above -90 dBFS, or 100 ms
 constexpr double kSnapDb = 1.0e-6;         // a falling lift below this with a zero target is exactly 0
 constexpr uint32_t kOne = 1u << 24;        // c = 1 in the ceiling's fixed point
 constexpr double kQuant = 16777216.0;      // 2^24
 constexpr double kInvQuant = 1.0 / 16777216.0;
 constexpr double kMinCornerRatio = 1.4142135623730951;  // half an octave
+constexpr double kMaxCornerHz = 7000.0;  // half an octave below kTopHz
 constexpr double kDbToLog2 = 3.3219280948873623 / 20.0;   // log2(10) / 20
 constexpr double kLog2ToDb = 6.020599913279623903511259237;  // 20 log10(2)
 constexpr uint32_t kNone = 0xffffffffu;
@@ -130,6 +156,7 @@ struct RsLane {
     double pLink[kBands], mLink[kBands];
     double gDb[kBands];
     double gCur[kBands], gTgt[kBands], gInc[kBands];
+    double gS[kBands];         // the applied gain: gCur through the audio-rate smoother
 };
 
 // Design: rebuilt from the parameters at build and at a live edit. Never carried.
@@ -138,6 +165,7 @@ struct RsDesign {
     uint32_t sec[bsplit::kMaxCorners], apN[bsplit::kMaxCorners];
     Bq hp;
     uint32_t hpOn;
+    uint32_t nSplit;  // 4 with the unity top band, 3 when kTopHz is not below 0.45 fs
     double aFast, aSlow, rel, cShort, cRef, rise, fall;
     uint32_t holdLen[kBands];
     float seen[kParams];
@@ -157,14 +185,20 @@ struct RsRun {
     uint64_t boxSum;
     uint32_t ringPos;
     uint32_t zeroRun;          // frames with d exactly 0 on every lane
+    uint32_t xPos;             // band ring position (the lift's lead)
+    uint32_t resting;          // detectors at rest: no accumulation and no control steps until a sample wakes them
+    uint32_t restArm;          // a band level has reached -90 dBFS since the wake (the rest test is armed)
+    uint32_t awakeSteps;       // control steps since the wake (saturating at armSteps)
     double py, pr;             // 3 s output and reference power, for the average lift
     float seenCorner[2];       // the corners the running filters were designed for
 };
 
 struct RsShared {
     uint32_t W, L, D, excl;
-    uint32_t lanesOff, rRingOff, dRingOff, boxOff, dqValOff, dqIdxOff, scratchOff, tmpOff;
-    double rate, fc, xStep, slewStep, ceilRel, avgCoef;
+    uint32_t M, Lc;            // L = M + Lc: the lift leads the bands by M frames, the ceiling looks Lc frames ahead
+    uint32_t lanesOff, xRingOff, rRingOff, dRingOff, boxOff, dqValOff, dqIdxOff, scratchOff, tmpOff;
+    double rate, fc, xStep, slewStep, ceilRel, avgCoef, gSmooth;
+    uint32_t armSteps;         // kArmS in control steps
     RsDesign k;
     RsRun run;
     LaneState dummyCur, dummyOld;  // the silent partner of an odd last lane
@@ -174,6 +208,7 @@ static_assert(std::atomic<uint32_t>::is_always_lock_free, "telemetry atomics mus
 
 uint8_t *base(RsShared &S) { return reinterpret_cast<uint8_t *>(&S); }
 RsLane *lanesOf(RsShared &S) { return reinterpret_cast<RsLane *>(base(S) + S.lanesOff); }
+float *xRing(RsShared &S) { return reinterpret_cast<float *>(base(S) + S.xRingOff); }
 float *rRing(RsShared &S) { return reinterpret_cast<float *>(base(S) + S.rRingOff); }
 float *dRing(RsShared &S) { return reinterpret_cast<float *>(base(S) + S.dRingOff); }
 uint32_t *boxOf(RsShared &S) { return reinterpret_cast<uint32_t *>(base(S) + S.boxOff); }
@@ -184,22 +219,26 @@ double *tmpOf(RsShared &S) { return reinterpret_cast<double *>(base(S) + S.tmpOf
 
 uint32_t latencyFor(double rate) { return std::max<uint32_t>(1u, static_cast<uint32_t>(std::lround(kLatencyMs * 1e-3 * rate))); }
 uint32_t decimationFor(double rate) { return std::max<uint32_t>(1u, static_cast<uint32_t>(std::lround(rate / kControlRate))); }
+// The lift's lead: L / 8 (0.125 ms) puts an onset's first peak inside its lift (the peak-to-loudness ratio rises with
+// Amount; E38 G37) while a Contrast-only lift, slower, still leaves the onset ratio within 0.5 dB.
+uint32_t leadFor(uint32_t L) { return L / 8; }
 
 // Byte layout of the shared block for W lanes at `rate`: fixed record, lanes, rings, ceiling arrays, scratch, per-lane temps.
 struct Layout {
-    size_t lanes, rRing, dRing, box, dqV, dqI, scratch, tmp, total;
+    size_t lanes, xRing, rRing, dRing, box, dqV, dqI, scratch, tmp, total;
 };
 Layout layoutFor(uint32_t W, double rate) {
-    const size_t L = latencyFor(rate);
+    const size_t L = latencyFor(rate), M = leadFor(uint32_t(L)), Lc = L - M;
     Layout o{};
     size_t at = up(sizeof(RsShared));
     o.lanes = at; at += up(sizeof(RsLane) * W);
-    o.rRing = at; at += up(sizeof(float) * W * L);
-    o.dRing = at; at += up(sizeof(float) * W * L);
-    o.box = at; at += up(sizeof(uint32_t) * (L + 1));
-    o.dqV = at; at += up(sizeof(uint32_t) * (L + 1));
-    o.dqI = at; at += up(sizeof(uint32_t) * (L + 1));
-    o.scratch = at; at += up(sizeof(float) * W * kBands * kChunk);
+    o.xRing = at; at += up(sizeof(float) * W * kSplit * M);
+    o.rRing = at; at += up(sizeof(float) * W * Lc);
+    o.dRing = at; at += up(sizeof(float) * W * Lc);
+    o.box = at; at += up(sizeof(uint32_t) * (Lc + 1));
+    o.dqV = at; at += up(sizeof(uint32_t) * (Lc + 1));
+    o.dqI = at; at += up(sizeof(uint32_t) * (Lc + 1));
+    o.scratch = at; at += up(sizeof(float) * W * kSplit * kChunk);
     o.tmp = at; at += up(sizeof(double) * W * 2);
     o.total = at;
     return o;
@@ -227,6 +266,8 @@ void designHighPass(RsShared &S, float hz) {
 // new snapshot's own).
 void designAll(RsShared &S, const float *p) {
     for (uint32_t c = 0; c < 2; ++c) bsplit::designCorner(S.k.coef, S.k.sec[c], S.k.apN[c], false, S.rate, c, p[kCorner0 + c]);
+    S.k.nSplit = kTopHz < 0.45 * S.rate ? kSplit : kBands;
+    if (S.k.nSplit == kSplit) bsplit::designCorner(S.k.coef, S.k.sec[2], S.k.apN[2], false, S.rate, 2, float(kTopHz));
     designHolds(S, p[kCorner0], p[kCorner1]);
     designHighPass(S, p[kHighPass]);
     S.k.aFast = poleAt(S.fc, kFastAttackMs);
@@ -250,11 +291,14 @@ void restDetectors(RsShared &S) {
             l.held[b] = l.heldPrev[b] = 0.0;
             l.pAcc[b] = l.mAcc[b] = 0.0;
             l.gDb[b] = 0.0;
-            l.gCur[b] = l.gTgt[b] = 1.0;
+            l.gCur[b] = l.gTgt[b] = l.gS[b] = 1.0;
             l.gInc[b] = 0.0;
         }
     }
     S.run.count = 0;
+    S.run.resting = 1;
+    S.run.restArm = 0;
+    S.run.awakeSteps = 0;
     S.run.rampPos = S.D;
     for (uint32_t b = 0; b < kBands; ++b) S.run.holdCount[b] = 0;
     S.run.py = S.run.pr = 0.0;
@@ -263,8 +307,8 @@ void restDetectors(RsShared &S) {
 // The ceiling's rest state: c = 1, an empty min queue (absent entries count as 2^24, the largest value) and a full boxcar.
 void restCeiling(RsShared &S) {
     uint32_t *box = boxOf(S);
-    for (uint32_t i = 0; i <= S.L; ++i) box[i] = kOne;
-    S.run.boxSum = uint64_t(S.L + 1) * kOne;
+    for (uint32_t i = 0; i <= S.Lc; ++i) box[i] = kOne;
+    S.run.boxSum = uint64_t(S.Lc + 1) * kOne;
     S.run.boxPos = 0;
     S.run.dqHead = S.run.dqCount = 0;
     S.run.c = 1.0;
@@ -307,7 +351,9 @@ void controlStep(RsShared &S, double link) N60_RT_NONBLOCKING {
     u.character = slewTo(u.character, p[kCharacter], slew);
     u.range = slewTo(u.range, p[kRange], 9.0 * slew);
     for (uint32_t b = 0; b < kBands; ++b) u.band[b] = slewTo(u.band[b], double(p[kBandAmount + b]) * 0.01, 1.5 * slew);
-    const double kt = 2.0 * u.character, kb = 1.0 - u.character;
+    // Character weights: punch 2w, contrast 2(1 - w)^2 (the approved 2w and 1 - w at the default w = 0.5, with Contrast only
+    // at weight 2 so a level step outgrows the dead zone; E38 G37).
+    const double kt = 2.0 * u.character, kb = 2.0 * (1.0 - u.character) * (1.0 - u.character);
     double maxP[kBands] = {0.0, 0.0, 0.0}, maxM[kBands] = {0.0, 0.0, 0.0};
     for (uint32_t k = 0; k < W; ++k) {
         RsLane &l = ln[k];
@@ -335,9 +381,11 @@ void controlStep(RsShared &S, double link) N60_RT_NONBLOCKING {
             l.slow[b] = std::max(kPeakFloor, fk + (fk > l.slow[b] ? aS : rel) * (l.slow[b] - fk));
             l.msS[b] = std::max(kMsFloor, ms + cS * (l.msS[b] - ms));
             l.msR[b] = std::max(kMsFloor, ms + cR * (l.msR[b] - ms));
-            const double dT = ratioDb(l.fast[b], l.slow[b]);
-            const double dB = std::max(0.0, 0.5 * ratioDb(l.msS[b], l.msR[b]));
-            double g = std::min(u.range, knee(u.amount * u.band[b] * (kt * dT + kb * dB)));
+            // The dead zone keeps a steady signal's own level fluctuations below the knee; Amount scales the output, so
+            // every lift (and the punch rise) grows in proportion to it.
+            const double dT = std::max(0.0, ratioDb(l.fast[b], l.slow[b]) - (b == 0 ? kDeadLowPunchDb : kDeadDb));
+            const double dB = std::max(0.0, 0.5 * ratioDb(l.msS[b], l.msR[b]) - (b == 0 ? kDeadLowContrastDb : kDeadDb));
+            double g = u.amount * std::min(u.range, knee(u.band[b] * (kt * dT + kb * dB)));
             g *= ease(l.msS[b]);
             double G = l.gDb[b];
             G = g + (g > G ? S.k.rise : S.k.fall) * (G - g);
@@ -390,7 +438,7 @@ void applyEdits(RsShared &S, const float *p) N60_RT_NONBLOCKING {
     std::memcpy(seen, p, sizeof S.k.seen);
 }
 
-float *bandPtr(RsShared &S, uint32_t k, uint32_t b) { return scratchOf(S) + (size_t(k) * kBands + b) * kChunk; }
+float *bandPtr(RsShared &S, uint32_t k, uint32_t b) { return scratchOf(S) + (size_t(k) * kSplit + b) * kChunk; }
 
 // The band split of lanes (k, k + 1) of one chunk into the scratch, with the corner crossfade when one is running.
 void splitPair(RsShared &S, float *const *lanes, const uint32_t *laneIdx, uint32_t k, uint32_t off, uint32_t cn) N60_RT_NONBLOCKING {
@@ -400,42 +448,43 @@ void splitPair(RsShared &S, float *const *lanes, const uint32_t *laneIdx, uint32
     const float *x1 = pair ? lanes[laneIdx[k + 1]] + off : nullptr;
     simd::f64x2 xin[kChunk];
     for (uint32_t i = 0; i < cn; ++i) xin[i] = simd::toDouble(x0[i], pair ? x1[i] : 0.0f);
-    float dummy[kBands][kChunk];
-    float *bl[kBands], *br[kBands];
-    for (uint32_t b = 0; b < kBands; ++b) {
+    const uint32_t n = S.k.nSplit;
+    float dummy[kSplit][kChunk];
+    float *bl[kSplit], *br[kSplit];
+    for (uint32_t b = 0; b < n; ++b) {
         bl[b] = bandPtr(S, k, b);
         br[b] = pair ? bandPtr(S, k + 1, b) : dummy[b];
     }
     LaneState &curB = pair ? ln[k + 1].cur : S.dummyCur;
-    bsplit::splitChunk(S.k.coef, ln[k].cur, curB, S.k.sec, S.k.apN, kBands, true, xin, cn, bl, br);
+    bsplit::splitChunk(S.k.coef, ln[k].cur, curB, S.k.sec, S.k.apN, n, true, xin, cn, bl, br);
     if (S.run.xActive == 0) return;
-    float oL[kBands][kChunk], oR[kBands][kChunk];
-    float *ol[kBands], *orr[kBands];
-    for (uint32_t b = 0; b < kBands; ++b) { ol[b] = oL[b]; orr[b] = oR[b]; }
+    float oL[kSplit][kChunk], oR[kSplit][kChunk];
+    float *ol[kSplit], *orr[kSplit];
+    for (uint32_t b = 0; b < n; ++b) { ol[b] = oL[b]; orr[b] = oR[b]; }
     LaneState &oldB = pair ? ln[k + 1].old : S.dummyOld;
-    bsplit::splitChunk(S.run.oCoef, ln[k].old, oldB, S.k.sec, S.k.apN, kBands, true, xin, cn, ol, orr);
+    bsplit::splitChunk(S.run.oCoef, ln[k].old, oldB, S.k.sec, S.k.apN, n, true, xin, cn, ol, orr);
     double w = S.run.xw;
     for (uint32_t i = 0; i < cn; ++i) {
         w = std::min(1.0, w + S.xStep);
         const float wf = static_cast<float>(w);
-        for (uint32_t b = 0; b < kBands; ++b) {
+        for (uint32_t b = 0; b < n; ++b) {
             bl[b][i] = oL[b][i] + wf * (bl[b][i] - oL[b][i]);
             if (pair) br[b][i] = oR[b][i] + wf * (br[b][i] - oR[b][i]);
         }
     }
 }
 
-// Pushes q (frame `frame`) into the sliding minimum over L + 1 frames and the boxcar; returns A in 2^-24 units.
+// Pushes q (frame `frame`) into the sliding minimum over Lc + 1 frames and the boxcar; returns A in 2^-24 units.
 uint32_t ceilingPush(RsShared &S, uint32_t q) N60_RT_NONBLOCKING {
     RsRun &u = S.run;
-    const uint32_t cap = S.L + 1;
+    const uint32_t cap = S.Lc + 1;
     uint32_t *val = dqVal(S), *idx = dqIdx(S);
     while (u.dqCount != 0 && val[(u.dqHead + u.dqCount - 1) % cap] >= q) --u.dqCount;
     const uint32_t at = (u.dqHead + u.dqCount) % cap;
     val[at] = q;
     idx[at] = u.frame;
     ++u.dqCount;
-    while (u.frame - idx[u.dqHead] > S.L) {
+    while (u.frame - idx[u.dqHead] > S.Lc) {
         u.dqHead = (u.dqHead + 1) % cap;
         --u.dqCount;
     }
@@ -487,7 +536,7 @@ bool restoreParamOk(uint32_t idx, float v, double rate) {
         case kBandAmount + 1:
         case kBandAmount + 2: return inR(v, 0.0, 150.0);
         case kCorner0:
-        case kCorner1: return inR(v, 40.0, 16000.0) && double(v) < rate * 0.45;
+        case kCorner1: return inR(v, 40.0, kMaxCornerHz) && double(v) < rate * 0.45;
         case kExcluded: return inR(v, 0.0, double(kMaxLanes)) && v == std::floor(v);
         default: return false;
     }
@@ -524,10 +573,13 @@ void restoreInit(SnapHeader *h, const StageRec &r) {
     RsShared &S = *new (sharedState(h, r)) RsShared{};
     S.W = r.laneCount;
     S.L = latencyFor(rate);
+    S.M = leadFor(S.L);
+    S.Lc = S.L - S.M;
     S.D = decimationFor(rate);
     S.excl = excludedIndex(r.laneMask, p[kExcluded]);
     const Layout o = layoutFor(S.W, rate);
     S.lanesOff = static_cast<uint32_t>(o.lanes);
+    S.xRingOff = static_cast<uint32_t>(o.xRing);
     S.rRingOff = static_cast<uint32_t>(o.rRing);
     S.dRingOff = static_cast<uint32_t>(o.dRing);
     S.boxOff = static_cast<uint32_t>(o.box);
@@ -541,8 +593,13 @@ void restoreInit(SnapHeader *h, const StageRec &r) {
     S.slewStep = 1.0 / (kSlewMs * 1e-3 * S.fc);
     S.ceilRel = std::exp(-1.0 / (kCeilReleaseMs * 1e-3 * rate));
     S.avgCoef = std::exp(-1.0 / (kAverageS * rate));
+    S.gSmooth = std::exp(-1.0 / (kGainSmoothMs * 1e-3 * rate));
+    S.armSteps = std::max<uint32_t>(1u, static_cast<uint32_t>(std::lround(kArmS * S.fc)));
     RsLane *ln = lanesOf(S);
     for (uint32_t k = 0; k < S.W; ++k) new (&ln[k]) RsLane{};
+    std::memset(xRing(S), 0, sizeof(float) * S.W * kSplit * S.M);
+    std::memset(rRing(S), 0, sizeof(float) * S.W * S.Lc);
+    std::memset(dRing(S), 0, sizeof(float) * S.W * S.Lc);
     designAll(S, p);
     S.run.seenCorner[0] = p[kCorner0];
     S.run.seenCorner[1] = p[kCorner1];
@@ -569,12 +626,14 @@ uint64_t restoreCarry(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING {
             // crossover), and the slewed controls move on toward the new targets.
             b.run = a.run;
             std::memcpy(lanesOf(b), lanesOf(a), sizeof(RsLane) * b.W);
-            std::memcpy(rRing(b), rRing(a), sizeof(float) * b.W * b.L);
-            std::memcpy(dRing(b), dRing(a), sizeof(float) * b.W * b.L);
-            std::memcpy(boxOf(b), boxOf(a), sizeof(uint32_t) * (b.L + 1));
-            std::memcpy(dqVal(b), dqVal(a), sizeof(uint32_t) * (b.L + 1));
-            std::memcpy(dqIdx(b), dqIdx(a), sizeof(uint32_t) * (b.L + 1));
-            bytes += sizeof(RsRun) + sizeof(RsLane) * b.W + 2 * sizeof(float) * b.W * b.L + 3 * sizeof(uint32_t) * (b.L + 1);
+            std::memcpy(xRing(b), xRing(a), sizeof(float) * b.W * kSplit * b.M);
+            std::memcpy(rRing(b), rRing(a), sizeof(float) * b.W * b.Lc);
+            std::memcpy(dRing(b), dRing(a), sizeof(float) * b.W * b.Lc);
+            std::memcpy(boxOf(b), boxOf(a), sizeof(uint32_t) * (b.Lc + 1));
+            std::memcpy(dqVal(b), dqVal(a), sizeof(uint32_t) * (b.Lc + 1));
+            std::memcpy(dqIdx(b), dqIdx(a), sizeof(uint32_t) * (b.Lc + 1));
+            bytes += sizeof(RsRun) + sizeof(RsLane) * b.W + sizeof(float) * b.W * (kSplit * b.M + 2 * b.Lc) +
+                     3 * sizeof(uint32_t) * (b.Lc + 1);
             for (uint32_t k = 0; k < kBands; ++k) b.liftNow[k].store(a.liftNow[k].load(std::memory_order_relaxed), std::memory_order_relaxed);
             b.avgLift.store(a.avgLift.load(std::memory_order_relaxed), std::memory_order_relaxed);
             b.ceilNow.store(a.ceilNow.load(std::memory_order_relaxed), std::memory_order_relaxed);
@@ -588,25 +647,20 @@ void runRestore(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames
     const float *p = paramsOf(h, r);
     RsShared &S = *reinterpret_cast<RsShared *>(sharedState(h, r));
     applyEdits(S, p);
-    const uint32_t W = S.W, L = S.L, D = S.D;
+    const uint32_t W = S.W, Lc = S.Lc, M = S.M, D = S.D;
     uint32_t laneIdx[kMaxLanes];
     for (uint32_t k = 0; k < W; ++k) laneIdx[k] = laneOf(r, k);
     RsLane *ln = lanesOf(S);
-    float *rr = rRing(S), *dr = dRing(S);
+    float *rr = rRing(S), *dr = dRing(S), *xr = xRing(S);
     double *rNow = tmpOf(S), *dNow = rNow + W;
     const double link = double(p[kLink]) * 0.01;
     const double C = double(kCeiling);
+    const double gSm = S.gSmooth;
+    const bool top3 = S.k.nSplit == kSplit;
     double cMin = 1.0;
     RsRun &u = S.run;
     for (uint32_t off = 0; off < frames; off += kChunk) {
         const uint32_t cn = std::min(kChunk, frames - off);
-        // Rest is tested at each chunk start, so after a rest the control-step grid starts at a block's chunk boundary:
-        // a stage resumed from the graph's idle skip then matches one that ran the silence (test_idle twin).
-        if (atRest(S)) {
-            restDetectors(S);
-            snapSlews(S, p);
-        }
-        if (u.zeroRun > L) restCeiling(S);
         for (uint32_t k = 0; k < W; k += 2) splitPair(S, lanes, laneIdx, k, off, cn);
         if (u.xActive != 0) {
             u.xw = std::min(1.0, u.xw + double(cn) * S.xStep);
@@ -618,16 +672,34 @@ void runRestore(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames
             if (ramping) ++u.rampPos;
             const bool last = u.rampPos == D;
             uint32_t q = kOne;
-            bool zero = true;
+            bool zero = true, wake = false;
+            const uint32_t xp = u.xPos;
             for (uint32_t k = 0; k < W; ++k) {
                 RsLane &l = ln[k];
+                // The bands now (for the detectors) and M frames ago (lifted): the lift leads the audio by M frames.
+                float xn[kSplit];
+                for (uint32_t b = 0; b < kBands; ++b) xn[b] = bandPtr(S, k, b)[i];
+                xn[3] = top3 ? bandPtr(S, k, 3)[i] : 0.0f;  // the unity band above kTopHz
+                float xd[kSplit];
+                if (M != 0) {
+                    float *slot = xr + (size_t(k) * M + xp) * kSplit;
+                    for (uint32_t b = 0; b < kSplit; ++b) {
+                        xd[b] = slot[b];
+                        slot[b] = xn[b];
+                    }
+                } else {
+                    for (uint32_t b = 0; b < kSplit; ++b) xd[b] = xn[b];
+                }
                 double x[kBands];
                 for (uint32_t b = 0; b < kBands; ++b) {
-                    x[b] = static_cast<double>(bandPtr(S, k, b)[i]);
+                    x[b] = static_cast<double>(xd[b]);
                     if (ramping) l.gCur[b] = last ? l.gTgt[b] : l.gCur[b] + l.gInc[b];
+                    const double gs = l.gCur[b] + gSm * (l.gS[b] - l.gCur[b]);
+                    l.gS[b] = std::fabs(gs - l.gCur[b]) < kGainSnap ? l.gCur[b] : gs;
                 }
-                const double ref = x[0] + x[1] + x[2];
-                const double y = l.gCur[0] * x[0] + l.gCur[1] * x[1] + l.gCur[2] * x[2];
+                const double top = static_cast<double>(xd[3]);
+                const double ref = x[0] + x[1] + x[2] + top;
+                const double y = l.gS[0] * x[0] + l.gS[1] * x[1] + l.gS[2] * x[2] + top;
                 const float rf = static_cast<float>(ref);
                 const float df = static_cast<float>(y - ref);
                 rNow[k] = rf;
@@ -640,20 +712,44 @@ void runRestore(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames
                     const uint32_t ql = cl >= 1.0 ? kOne : static_cast<uint32_t>(std::max(0.0, cl) * kQuant);
                     q = std::min(q, ql);
                 }
-                // Detectors.
-                double v0 = x[0];
+                // Detectors, on the bands now.
+                double v0 = static_cast<double>(xn[0]);
                 if (S.k.hpOn != 0) v0 = bsplit::runBqD(S.k.hp, l.dhp, v0);
-                const double v[kBands] = {v0, x[1], x[2]};
+                const double v[kBands] = {v0, static_cast<double>(xn[1]), static_cast<double>(xn[2])};
                 for (uint32_t b = 0; b < kBands; ++b) {
+                    const double v2 = v[b] * v[b];
+                    wake = wake || v2 > kWakeSq;
                     l.pAcc[b] = std::max(l.pAcc[b], std::fabs(v[b]));
-                    l.mAcc[b] += v[b] * v[b];
+                    l.mAcc[b] += v2;
                 }
             }
-            if (++u.count == D) {
-                u.count = 0;
-                controlStep(S, link);
+            if (M != 0) u.xPos = xp + 1 == M ? 0u : xp + 1;
+            // At rest the control grid waits for the first sample above -84 dBFS, so where it starts depends only on the
+            // signal (not on the block size, nor on how long the graph's idle skip held the stage).
+            if (u.resting != 0 && !wake) {
+                for (uint32_t k = 0; k < W; ++k) {
+                    for (uint32_t b = 0; b < kBands; ++b) ln[k].pAcc[b] = ln[k].mAcc[b] = 0.0;
+                }
+            } else {
+                if (u.resting != 0) {
+                    u.resting = 0;
+                    snapSlews(S, p);  // an edit made at rest applies at once
+                }
+                if (++u.count == D) {
+                    u.count = 0;
+                    controlStep(S, link);
+                    // Hysteresis: the 50 ms level starts from the floor at a wake, so the rest test waits until some band
+                    // has reached -90 dBFS (or 100 ms have passed: material that never does gets no lift either way).
+                    if (u.awakeSteps < S.armSteps) ++u.awakeSteps;
+                    if (!atRest(S)) {
+                        u.restArm = 1;
+                    } else if (u.restArm != 0 || u.awakeSteps >= S.armSteps) {
+                        restDetectors(S);
+                        snapSlews(S, p);
+                    }
+                }
             }
-            // Ceiling: A <= the c every lane allowed L frames ago; c falls to A at once and rises toward it over 5 ms.
+            // Ceiling: A <= the c every lane allowed Lc frames ago; c falls to A at once and rises toward it over 5 ms.
             const uint32_t A = ceilingPush(S, q);
             const double Ad = double(A) * kInvQuant;
             if (Ad < u.c) u.c = Ad;
@@ -663,7 +759,7 @@ void runRestore(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames
             double sy = 0.0, sr = 0.0;
             const uint32_t pos = u.ringPos;
             for (uint32_t k = 0; k < W; ++k) {
-                float *rk = rr + size_t(k) * L, *dk = dr + size_t(k) * L;
+                float *rk = rr + size_t(k) * Lc, *dk = dr + size_t(k) * Lc;
                 const double rD = rk[pos], dD = dk[pos];
                 rk[pos] = static_cast<float>(rNow[k]);
                 dk[pos] = static_cast<float>(dNow[k]);
@@ -673,8 +769,11 @@ void runRestore(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames
                 sy += yo * yo;
                 sr += rD * rD;
             }
-            u.ringPos = pos + 1 == L ? 0u : pos + 1;
-            u.zeroRun = zero ? (u.zeroRun > L ? u.zeroRun : u.zeroRun + 1) : 0u;
+            u.ringPos = pos + 1 == Lc ? 0u : pos + 1;
+            // The frame the lift has been exactly 0 for Lc + 1 frames the ceiling rests (once; zeroRun saturates there).
+            const bool toRest = zero && u.zeroRun == Lc;
+            u.zeroRun = zero ? (u.zeroRun > Lc ? u.zeroRun : u.zeroRun + 1) : 0u;
+            if (toRest) restCeiling(S);
             u.py = sy + S.avgCoef * (u.py - sy);
             u.pr = sr + S.avgCoef * (u.pr - sr);
         }
