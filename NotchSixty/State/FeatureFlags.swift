@@ -42,7 +42,7 @@ extension FeatureFlag {
         .filterExport, .autoDither,
         .simpleExpertModes, .driftMeter, .clockSync, .idleRender, .signalPath,
         .movingMicAverage, .timingOnlyCorrection, .pageTimingCorrection,
-        .upmixer, .silenceWhenOff, .crossoverSuggest
+        .upmixer, .silenceWhenOff, .crossoverSuggest, .crossoverPhaseModes
     ]
 
     /// E4 S14: the control plane renews a dead-man lease on the live anti-noise; the render path
@@ -758,5 +758,15 @@ extension FeatureFlag {
         title: "Suggested crossover frequency",
         epic: "E38",
         graduated: true
+    )
+
+    /// E38 S9 (I4): crossover phase modes. The Speakers page and the guided Speakers step get a phase picker (minimum,
+    /// linear, phase-compensated Full) with its latency, a latency budget (100 ms, or Music only up to 250 ms) and a
+    /// per-system Video mode; the translator adds the `BASS_MGMT` phase trailer with taps designed off the main actor per
+    /// rate. Swift only; the engine never reads it. Off: no picker and the graph is today's, bit for bit. Graduated in S10.
+    static let crossoverPhaseModes = FeatureFlag(
+        id: "e38.crossover-phase-modes",
+        title: "Crossover phase modes",
+        epic: "E38"
     )
 }

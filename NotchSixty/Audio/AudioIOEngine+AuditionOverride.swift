@@ -114,6 +114,7 @@ extension AudioIOEngine {
             case .success(let built): configuration = built
             case .failure(let reason): throw LiveNChannelTransportError.unifiedGraphRejected(reason)
             }
+            applyCrossoverPhase(to: &configuration, bass: renderBassManagementConfiguration(inputs.bass), sampleRate: rate)
         }
         if let generator = inputs.generator, generator.probe != nil {
             // E19 S12c-sub: the probe's sweep enters at the MIMO stage input (graph ABI v51), not at the generator's rank.

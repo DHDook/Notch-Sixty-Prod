@@ -392,3 +392,71 @@ extension CrossoverCore {
         }
     }
 }
+
+// MARK: - E38 S9 shared crossover phase correction
+
+extension CrossoverCore {
+    /// One branch of a crossover for `phaseCompensation`: its high-pass and low-pass (either may be nil, not both).
+    struct PhaseBranch: Equatable, Sendable {
+        var highPass: FilterSpec?
+        var lowPass: FilterSpec?
+        var gainDB = 0.0
+        var inverted = false
+    }
+
+    /// The shared all-pass correction C of `n60_xover_phase_comp_synthesize`, with its latency and checks.
+    struct PhaseCompensation: Equatable, Sendable {
+        var latencyFrames: Int
+        var taps: [Float]
+        var allpassDeviationDB: Double
+        var groupDelayErrorMS: Double
+    }
+
+    /// Designs C for `branches` with the automatic latency (the shortest whole millisecond meeting the core's limits),
+    /// capped at `maxLatencyFrames`. Throws `CoreError.status(N60_XOVER_ERR_PHASE_BUDGET)` when no latency within the cap
+    /// meets them. Synthesises once with room for the cap (the core plans inside synthesis). Offline: allocates and takes
+    /// up to a few seconds at 384 kHz; never on the main actor or an audio thread.
+    static func phaseCompensation(
+        branches: [PhaseBranch], sampleRate: Double, aboveHz: Double? = nil, maxLatencyFrames: Int
+    ) throws -> PhaseCompensation {
+        guard !branches.isEmpty, branches.count <= Int(N60_XOVER_PHASE_MAX_BRANCHES), maxLatencyFrames > 0 else {
+            throw CoreError.status(N60_XOVER_ERR_ARGUMENT)
+        }
+        // Each branch's specs need a stable address for the call; keep them in one buffer.
+        var specs = [n60_xover_spec](repeating: n60_xover_spec(), count: 2 * branches.count)
+        for (index, branch) in branches.enumerated() {
+            if let hp = branch.highPass { specs[2 * index] = hp.raw }
+            if let lp = branch.lowPass { specs[2 * index + 1] = lp.raw }
+        }
+        let cap = min(maxLatencyFrames, Int(N60_XOVER_PHASE_MAX_LATENCY_FRAMES))
+        var taps = [Float](repeating: 0, count: 2 * cap + 1)
+        var report = n60_xover_phase_report()
+        let status: Int32 = specs.withUnsafeBufferPointer { specBuffer in
+            var raw = branches.enumerated().map { index, branch in
+                n60_xover_phase_branch(
+                    highpass: branch.highPass != nil ? specBuffer.baseAddress! + 2 * index : nil,
+                    lowpass: branch.lowPass != nil ? specBuffer.baseAddress! + 2 * index + 1 : nil,
+                    gain_db: branch.gainDB, invert: branch.inverted ? 1 : 0)
+            }
+            return raw.withUnsafeMutableBufferPointer { branchBuffer in
+                var params = n60_xover_phase_params()
+                params.struct_size = UInt32(MemoryLayout<n60_xover_phase_params>.size)
+                params.sample_rate = sampleRate
+                params.branches = UnsafePointer(branchBuffer.baseAddress)
+                params.branch_count = UInt32(branches.count)
+                params.weighting = aboveHz == nil ? N60_XOVER_PHASE_WEIGHT_FULL : N60_XOVER_PHASE_WEIGHT_ABOVE
+                params.above_hz = aboveHz ?? 0
+                params.latency_frames = 0
+                params.max_latency_frames = UInt32(cap)
+                let capacity = UInt64(taps.count)
+                return taps.withUnsafeMutableBufferPointer {
+                    n60_xover_phase_comp_synthesize(&params, $0.baseAddress, capacity, &report)
+                }
+            }
+        }
+        guard status == N60_XOVER_OK else { throw CoreError.status(status) }
+        return PhaseCompensation(
+            latencyFrames: Int(report.latency_frames), taps: Array(taps.prefix(Int(report.tap_count))),
+            allpassDeviationDB: report.allpass_deviation_db, groupDelayErrorMS: report.group_delay_error_ms)
+    }
+}

@@ -52,8 +52,12 @@ struct SubAwareAncReadiness: Equatable, Sendable {
     /// The Quiet Zone feed-forward model is measured through the Linkwitz-Riley 4 split. The graph now also runs the
     /// 48 dB per octave topology (E6 S12g), but feed-forward needs the graph split to equal the measured one, so it
     /// still refuses it on class A. A splitter that is off has nothing to disagree.
+    ///
+    /// E38 S9: a linear-phase or phase-compensated split differs from the measured IIR split too, so it is refused. It
+    /// is refused even while Video mode plays it minimum phase: switching Video mode off must not change the split under
+    /// a running Quiet Zone.
     static func bassFilterSupportedByGraph(_ bass: BassManagementConfiguration) -> Bool {
-        !bass.enabled || bass.topology == .linkwitzRiley24
+        !bass.enabled || (bass.topology == .linkwitzRiley24 && CrossoverPhaseResolver.requestedMode(bass) == .minimum)
     }
 
     static let noFeedForwardBandMessage = "No frequency band has enough lead for feed-forward. Tonal Quiet Zone can still run."

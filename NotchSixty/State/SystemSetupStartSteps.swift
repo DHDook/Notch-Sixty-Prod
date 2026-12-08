@@ -17,6 +17,8 @@ struct SystemSetupTopologyPreset: Equatable, Sendable {
     var topology: SystemSetupTopology
     var crossoverHz = SystemSetupTopologyPreset.defaultCrossoverHz
     var slope: CrossoverTopology = SystemSetupTopologyPreset.defaultSlope
+    /// E38 S9: the crossover phase choice, its latency budget and Video mode (stored on bass management).
+    var phase = CrossoverPhaseChoice()
 
     var title: String {
         switch topology {
@@ -35,6 +37,7 @@ struct SystemSetupTopologyPreset: Equatable, Sendable {
             bass.enabled = true
             bass.frequencyHz = min(max(crossoverHz, Self.crossoverRangeHz.lowerBound), Self.crossoverRangeHz.upperBound)
             bass.topology = slope
+            phase.write(to: &bass)
         } else {
             bass.enabled = false
         }
@@ -46,7 +49,8 @@ struct SystemSetupTopologyPreset: Equatable, Sendable {
     static func current(from state: PlaybackSystemState) -> SystemSetupTopologyPreset {
         let bass = state.bassManagement
         guard bass.enabled else { return SystemSetupTopologyPreset(topology: .stereo) }
-        return SystemSetupTopologyPreset(topology: .twoPointOne, crossoverHz: bass.frequencyHz, slope: bass.topology)
+        return SystemSetupTopologyPreset(
+            topology: .twoPointOne, crossoverHz: bass.frequencyHz, slope: bass.topology, phase: CrossoverPhaseChoice(bass))
     }
 }
 
