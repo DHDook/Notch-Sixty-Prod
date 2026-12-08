@@ -254,6 +254,12 @@ target_include_directories(n60core_moving_average_test PRIVATE src tests)
 target_link_libraries(n60core_moving_average_test PRIVATE n60core)
 add_test(NAME n60core_moving_average COMMAND n60core_moving_average_test)
 
+# E11 S12: distortion and compression against level, multitone distortion (measure ABI v8).
+add_executable(n60core_measure_level_test tests/test_measure_level.cpp)
+target_include_directories(n60core_measure_level_test PRIVATE src tests)
+target_link_libraries(n60core_measure_level_test PRIVATE n60core)
+add_test(NAME n60core_measure_level COMMAND n60core_measure_level_test)
+
 # E19 S12c-sub: probe feed stage (ABI v51).
 add_executable(n60core_probe_feed_test tests/test_probe_feed.cpp)
 target_include_directories(n60core_probe_feed_test PRIVATE src)

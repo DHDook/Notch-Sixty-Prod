@@ -1,0 +1,217 @@
+import SwiftUI
+
+/// E11 S12 (`e11.distortion-vs-level`): strings for the distortion-vs-level series, kept here so tests read the same text.
+enum SpeakerLabLevelSeriesText {
+    static func planSummary(_ rules: MeasurementCore.LevelSeriesRules) -> String {
+        "\(dbfs(rules.startDBFS)) to \(dbfs(rules.capDBFS)) in \(Int(rules.stepDB.rounded())) dB steps; "
+            + "stops at \(Int(rules.thdStopPercent.rounded())) % THD or \(Int(rules.compressionStopDB.rounded())) dB compression"
+    }
+
+    static func dbfs(_ value: Double) -> String { "\(Int(value.rounded())) dBFS" }
+
+    static func outcome(_ report: SpeakerMeasurementLabLevelSeriesReport) -> String {
+        guard report.finished else { return "In progress" }
+        if let stop = report.stop {
+            return "Stopped at \(dbfs(stop.levelDBFS)): \(stop.reason.displayText)"
+        }
+        return report.verdict?.reachedCap == true ? "Reached the \(dbfs(MeasurementCore.LevelSeriesRules.hardCapDBFS)) cap cleanly" : "Finished"
+    }
+
+    static func cleanLevel(_ report: SpeakerMeasurementLabLevelSeriesReport) -> String {
+        guard report.finished else { return "Pending" }
+        return report.cleanLevelDBFS.map(dbfs) ?? "None (the lowest step did not pass)"
+    }
+
+    static func offerMessage(_ offer: SpeakerMeasurementLabLevelSeriesProtection.Offer) -> String {
+        var text = "Sets the \(offer.laneLabel) output's protection ceiling to \(dbfs(offer.ceilingDB))."
+        if offer.turnsOnIndependent { text += " This turns on Independent per output." }
+        if offer.needsLimiter { text += " The ceiling acts only while the program limiter is on; it stays off until you turn it on." }
+        return text + " You can change it on the Dynamics page at any time."
+    }
+}
+
+/// The card in the Speaker Lab for every series in the session. The offer is applied only through the confirmation.
+struct ProductionSpeakerLabLevelSeriesCard: View {
+    var engine: AudioIOEngine
+    var session: SpeakerMeasurementLabSession
+    @State private var message: String?
+
+    var body: some View {
+        let reports = SpeakerMeasurementLabLevelSeriesEvaluator().reports(for: session)
+        let lanes = engine.outputProtectionLanes
+        GroupBox("Distortion vs level") {
+            VStack(alignment: .leading, spacing: DesignSpacing.l.pt) {
+                ForEach(reports, id: \.seriesID) { report in
+                    SpeakerLabLevelSeriesReportView(
+                        report: report,
+                        offer: SpeakerMeasurementLabLevelSeriesProtection.offer(
+                            for: report, dynamics: engine.dynamicsConfiguration, lanes: lanes),
+                        accept: accept)
+                }
+                if let message {
+                    Text(message)
+                        .font(DesignType.caption.font)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(DesignSpacing.s.pt)
+        }
+    }
+
+    private func accept(_ offer: SpeakerMeasurementLabLevelSeriesProtection.Offer) {
+        do {
+            try engine.replaceDynamicsConfiguration(offer.applied(to: engine.dynamicsConfiguration))
+            message = "\(offer.laneLabel) protection ceiling set to \(SpeakerLabLevelSeriesText.dbfs(offer.ceilingDB))."
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+}
+
+/// One series: summary, per-step table, THD and multitone plots, and the offer button. Pure view of its inputs.
+struct SpeakerLabLevelSeriesReportView: View {
+    var report: SpeakerMeasurementLabLevelSeriesReport
+    var offer: SpeakerMeasurementLabLevelSeriesProtection.Offer?
+    var accept: (SpeakerMeasurementLabLevelSeriesProtection.Offer) -> Void
+    @State private var confirming = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: DesignSpacing.xl.pt) { summaryItems }
+                VStack(alignment: .leading, spacing: DesignSpacing.s.pt) { summaryItems }
+            }
+            stepTable
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: DesignSpacing.l.pt) { plots }
+                VStack(alignment: .leading, spacing: DesignSpacing.l.pt) { plots }
+            }
+            if let offer {
+                Button("Use \(SpeakerLabLevelSeriesText.dbfs(offer.ceilingDB)) as the \(offer.laneLabel) protection ceiling…") {
+                    confirming = true
+                }
+                .confirmationDialog(
+                    "Set the \(offer.laneLabel) protection ceiling?", isPresented: $confirming, titleVisibility: .visible
+                ) {
+                    Button("Set ceiling to \(SpeakerLabLevelSeriesText.dbfs(offer.ceilingDB))") { accept(offer) }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text(SpeakerLabLevelSeriesText.offerMessage(offer))
+                }
+            }
+            Text("Measurement only: nothing here changes playback unless you accept the ceiling.")
+                .font(DesignType.caption.font)
+                .foregroundStyle(.secondary)
+        }
+        .padding(DesignSpacing.m.pt)
+        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: DesignRadius.small.pt))
+    }
+
+    @ViewBuilder private var summaryItems: some View {
+        item("Speaker", report.source.displayName)
+        item("Result", SpeakerLabLevelSeriesText.outcome(report))
+        item("Clean level", SpeakerLabLevelSeriesText.cleanLevel(report))
+    }
+
+    private var stepTable: some View {
+        Grid(alignment: .leading, horizontalSpacing: DesignSpacing.l.pt, verticalSpacing: DesignSpacing.xs.pt) {
+            GridRow {
+                ForEach(["Level", "Captures", "Max THD", "Max compression", "Multitone D+N"], id: \.self) {
+                    Text($0).font(DesignType.caption.font).foregroundStyle(.secondary)
+                }
+            }
+            ForEach(report.steps, id: \.protocolID) { step in
+                GridRow {
+                    Text(SpeakerLabLevelSeriesText.dbfs(step.levelDBFS)).monospacedDigit()
+                    Text(step.closed && step.captureCount == 0 ? "not played" : "\(step.captureCount) / \(step.repeatCount)")
+                        .monospacedDigit()
+                    Text(step.assessment.map { String(format: "%.2f %% at %.0f Hz", $0.maxTHDPercent, $0.maxTHDFrequencyHz) } ?? "–")
+                        .monospacedDigit()
+                    Text(compressionText(step)).monospacedDigit()
+                    Text(step.multitone?.multitoneTotalDistortionAndNoisePercent.map { String(format: "%.2f %%", $0) } ?? "–")
+                        .monospacedDigit()
+                }
+                .font(DesignType.label.font)
+            }
+        }
+    }
+
+    @ViewBuilder private var plots: some View {
+        SpeakerLabLevelCurvesPlot(
+            title: "THD against frequency, per level",
+            curves: report.steps.compactMap { step in
+                step.thdFrequencyHz.isEmpty ? nil
+                    : (step.levelDBFS, step.thdFrequencyHz, step.thdPercent.map { 20 * log10(max($0, 1e-6) / 100) })
+            })
+        SpeakerLabLevelCurvesPlot(
+            title: "Multitone distortion and noise, per level",
+            curves: report.steps.compactMap { step in
+                guard let multitone = step.multitone, let frequency = multitone.multitoneFrequencyHz,
+                      let level = multitone.multitoneDistortionAndNoiseDB else { return nil }
+                return (step.levelDBFS, frequency, level)
+            })
+    }
+
+    private func compressionText(_ step: SpeakerMeasurementLabLevelSeriesStepResult) -> String {
+        guard let assessment = step.assessment, step.levelDBFS > (report.steps.first?.levelDBFS ?? 0),
+              assessment.bandCompressionDB.contains(where: { $0 != nil }) else { return "–" }
+        return String(format: "%.2f dB at %.0f Hz", assessment.maxCompressionDB, assessment.maxCompressionFrequencyHz)
+    }
+
+    private func item(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
+            Text(label).font(DesignType.caption.font).foregroundStyle(.secondary)
+            Text(value).font(DesignType.label.font.bold()).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// A log-frequency plot of one dB curve per level (dB re the fundamental or the tones), 20 Hz to 20 kHz, 0 to -100 dB.
+struct SpeakerLabLevelCurvesPlot: View {
+    var title: String
+    var curves: [(level: Double, frequencyHz: [Double], db: [Double])]
+
+    private static let topDB = 0.0
+    private static let bottomDB = -100.0
+    private static let palette: [Color] = [.blue, .teal, .green, .orange, .red, .purple, .pink, .brown]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
+            Text(title).font(DesignType.caption.font).foregroundStyle(.secondary)
+            Canvas { context, size in
+                for db in stride(from: Self.topDB, through: Self.bottomDB, by: -20) {
+                    let y = Self.y(db, size.height)
+                    context.stroke(Path { $0.move(to: CGPoint(x: 0, y: y)); $0.addLine(to: CGPoint(x: size.width, y: y)) },
+                                   with: .color(.secondary.opacity(0.2)))
+                }
+                for (index, curve) in curves.enumerated() {
+                    var path = Path()
+                    for (frequency, db) in zip(curve.frequencyHz, curve.db) where frequency >= 20 && frequency <= 20_000 {
+                        let point = CGPoint(x: Self.x(frequency, size.width), y: Self.y(db, size.height))
+                        if path.isEmpty { path.move(to: point) } else { path.addLine(to: point) }
+                    }
+                    context.stroke(path, with: .color(Self.palette[index % Self.palette.count]), lineWidth: 1.5)
+                }
+            }
+            .frame(minWidth: 280, maxWidth: 560, minHeight: 160, maxHeight: 160)
+            .background(.background.opacity(0.4), in: RoundedRectangle(cornerRadius: DesignRadius.small.pt))
+            HStack(spacing: DesignSpacing.m.pt) {
+                ForEach(Array(curves.enumerated()), id: \.offset) { index, curve in
+                    Label(SpeakerLabLevelSeriesText.dbfs(curve.level), systemImage: "circle.fill")
+                        .foregroundStyle(Self.palette[index % Self.palette.count])
+                        .font(DesignType.caption.font)
+                }
+            }
+        }
+    }
+
+    private static func x(_ frequency: Double, _ width: CGFloat) -> CGFloat {
+        CGFloat(log10(frequency / 20) / 3) * width
+    }
+
+    private static func y(_ db: Double, _ height: CGFloat) -> CGFloat {
+        let clamped = min(max(db, bottomDB), topDB)
+        return CGFloat((topDB - clamped) / (topDB - bottomDB)) * height
+    }
+}
