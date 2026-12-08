@@ -106,6 +106,10 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
                     if labToolsVisible { protocolComposerCard }
                     sessionCard
                     reportCard
+                    if FeatureFlags().isEnabled(.distortionVsLevel), let session = lab.session,
+                       !session.levelSeriesIDs.isEmpty {
+                        ProductionSpeakerLabLevelSeriesCard(engine: engine, session: session)
+                    }
                     if tab == .advanced {
                         if labToolsVisible { protectedDriverCommissioningCard }
                     } else {
@@ -697,6 +701,16 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
             draft.mode == .protectedDriverNearField
             || draft.mode == .driverNearField
             || draft.mode == .coherentMainsSubTiming
+        if FeatureFlags().isEnabled(.distortionVsLevel), draft.mode == .wholeSpeakerOnAxis {
+            GridRow {
+                Text("Distortion vs level")
+                ViewThatFits(in: .horizontal) {
+                    HStack { distortionVsLevelToggle; distortionVsLevelNote }
+                    VStack(alignment: .leading) { distortionVsLevelToggle; distortionVsLevelNote }
+                }
+            }
+        }
+        if !(FeatureFlags().isEnabled(.distortionVsLevel) && draft.measuresDistortionVsLevel) {
         GridRow {
             Text("Excitation")
             HStack {
@@ -732,6 +746,20 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
                 }
             }
         }
+        }
+    }
+
+    /// E11 S12: one protocol per planned level, played lowest first, stopping at the owner's limits.
+    private var distortionVsLevelToggle: some View {
+        Toggle("Step the level", isOn: $draft.measuresDistortionVsLevel)
+            .toggleStyle(.switch)
+    }
+
+    private var distortionVsLevelNote: some View {
+        Text(SpeakerLabLevelSeriesText.planSummary(.standard))
+            .font(DesignType.caption.font)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private var sessionCard: some View {

@@ -42,7 +42,8 @@ extension FeatureFlag {
         .filterExport, .autoDither,
         .simpleExpertModes, .driftMeter, .clockSync, .idleRender, .signalPath,
         .movingMicAverage, .timingOnlyCorrection, .pageTimingCorrection,
-        .upmixer, .silenceWhenOff, .crossoverSuggest
+        .upmixer, .silenceWhenOff, .crossoverSuggest,
+        .distortionVsLevel
     ]
 
     /// E4 S14: the control plane renews a dead-man lease on the live anti-noise; the render path
@@ -758,5 +759,15 @@ extension FeatureFlag {
         title: "Suggested crossover frequency",
         epic: "E38",
         graduated: true
+    )
+
+    /// E11 S12: distortion and compression against level in the Speaker Lab: a "Distortion vs level" series (stepped
+    /// sweeps from -30 dBFS in 6 dB steps, never above -6 dBFS, stopping at 3 % THD or 1 dB compression, refused above
+    /// the output protection ceiling), its results card and the user-accepted protection offer. Swift only; the engine never
+    /// reads it. Off: no series option and no card; stored series sessions still load.
+    static let distortionVsLevel = FeatureFlag(
+        id: "e11.distortion-vs-level",
+        title: "Distortion vs level",
+        epic: "E11"
     )
 }
