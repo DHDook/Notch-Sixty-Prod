@@ -344,7 +344,7 @@ A small in-house C++ inference engine in `core/`, shared by every learned featur
 
 - [ ] Fixed weights and deterministic output, so results can be tested bit for bit; no Apple framework; no third-party runtime unless the owner approves one (`AGENTS.md` section 7)
 - [ ] First users: the ML upmix mask (V2-9) and dialogue separation (V2-22), which share the frequency-domain mask path; third, offline checks of measurement captures for noise, door slams, a moved microphone, clipping and wrong channels
-- [ ] Possible later: advisory noise-type detection for Quiet Zone, never inside the live ANC loop; content awareness
+- [ ] Possible later: advisory noise-type detection for Quiet Zone, never inside the live ANC loop; content awareness; learned de-limiting and de-compression (V2-32)
 - [ ] Not for correction or filter design maths, or for photo-based HRTFs
 - [ ] Each user needs training data we are licensed to use and, where relevant, its own patent search, recorded in `docs/PROVENANCE.md` and `THIRD_PARTY_NOTICES.md`
 
@@ -367,6 +367,18 @@ E38 I5 uses harmonic distortion only when a near-field capture kept its synchron
 - [ ] Sets each driver's lowest safe crossover from the measured distortion (feeding the E8 S12 lowest safe frequency
       and the E38 I5 suggestion), with the user confirming
 - [ ] Level ramp and limits that protect the driver; tests at the eight rates; E22-style bench checks on real drivers
+
+### V2-32 Learned de-limiting and de-compression (owner, 7 Dec 2026; follows E38 I7, under V2-29)
+
+E38 I7 restores dynamics with a gain-only stage: it enlarges the level changes a master still has and cannot rebuild
+peaks or transient shapes that limiting, compression or clipping removed.
+
+- [ ] A learned model on the V2-29 ML core that estimates the signal before limiting, compression and clipping, so
+      flattened onsets and clipped peaks are rebuilt rather than only made louder
+- [ ] Sits behind the I7 module's Amount control and keeps its three bands, safety ceiling and loudness-matched compare
+- [ ] Fixed weights and deterministic output; tests at the eight rates; latency shown and in the lip-sync total
+- [ ] Training data we are licensed to use (for example unmastered and mastered pairs), recorded in `docs/PROVENANCE.md`,
+      with its own patent search
 
 ## v3: other platforms (owner, 17 Nov 2026)
 
