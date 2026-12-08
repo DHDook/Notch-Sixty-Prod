@@ -85,6 +85,9 @@ final class SpeakerMeasurementLabController: ObservableObject {
     private var activeStep: SpeakerMeasurementLabSessionStep?
     private var activeRoutedWayProvenance:
         SpeakerMeasurementLabRoutedWayCaptureProvenance?
+    /// E11 S12: what a distortion-vs-level step plays after the sweep and how its capture splits.
+    private var activeLevelSeriesExcitation: SpeakerMeasurementLabLevelSeriesExcitation?
+    private let levelSeriesEvaluator = SpeakerMeasurementLabLevelSeriesEvaluator()
     private var analysisGeneration: UInt64 = 0
 
     @Published private(set) var state:
@@ -319,6 +322,7 @@ final class SpeakerMeasurementLabController: ObservableObject {
             throw SpeakerMeasurementLabControllerError.sessionRequired
         }
         try validateCurrentEnvironment(for: session)
+        try refuseLevelSeriesStepAboveProtection(step, in: session)
 
         let routePlan = try profile.makeLivePlan(
             availableDevices: engine.outputDevices,
@@ -395,6 +399,12 @@ final class SpeakerMeasurementLabController: ObservableObject {
         let program = try sweepGenerator.makeProgram(
             settings: settings
         )
+        // E11 S12: a series step adds the multitone after the sweep (repeat 0, ordinary path only).
+        let levelSeriesExcitation = try step.labProtocol.levelSeriesID.map { _ in
+            try SpeakerMeasurementLabLevelSeriesExcitation.make(
+                program: program,
+                repeatIndex: session.sharedClockReferenceConfiguration == nil ? step.repeatIndex : -1)
+        }
 
         let transport: any MultichannelCalibrationTransporting
         let analysisProgram: RoomCorrectionSweepProgram
@@ -466,6 +476,16 @@ final class SpeakerMeasurementLabController: ObservableObject {
                     program: program,
                     physicalOutputChannelIndex: physicalOutput
                 )
+            } else if let levelSeriesExcitation {
+                transport = try protectedTransportFactory(
+                    routePlan,
+                    engine.outputDevices,
+                    input,
+                    microphone.selectedInputChannelIndex,
+                    program,
+                    physicalOutput,
+                    levelSeriesExcitation.outputSamples
+                )
             } else {
                 transport = try transportFactory(
                     routePlan,
@@ -482,6 +502,7 @@ final class SpeakerMeasurementLabController: ObservableObject {
         activeTransport = transport
         activeProgram = analysisProgram
         activeRoutedWayProvenance = routedProvenance
+        activeLevelSeriesExcitation = levelSeriesExcitation
         activeStep = step
         do {
             try transport.start()
@@ -525,12 +546,15 @@ final class SpeakerMeasurementLabController: ObservableObject {
             throw error
         }
         activeProgram = nil
+        let levelSeriesExcitation = activeLevelSeriesExcitation
+        activeLevelSeriesExcitation = nil
+        let analysisCapture = levelSeriesExcitation?.sweepCapture(materialized) ?? materialized
         state = .analyzing
         let generation = analysisGeneration
 
         do {
             let analyzed = try await analysisOperation(
-                materialized,
+                analysisCapture,
                 program,
                 microphone.microphoneCalibration
             )
@@ -541,7 +565,7 @@ final class SpeakerMeasurementLabController: ObservableObject {
 
             var referenceEvidence:
                 SpeakerMeasurementLabSharedClockReferenceEvidence? = nil
-            if let referenceSamples = materialized.referenceSamples,
+            if let referenceSamples = analysisCapture.referenceSamples,
                let referenceConfiguration =
                     session.sharedClockReferenceConfiguration {
                 let referenceAnalyzed =
@@ -564,7 +588,7 @@ final class SpeakerMeasurementLabController: ObservableObject {
                     .sharedClockReferenceUnqualified
             }
 
-            let capture = try captureBuilder.build(
+            var capture = try captureBuilder.build(
                 analyzed: analyzed,
                 session: session,
                 step: step,
@@ -572,11 +596,24 @@ final class SpeakerMeasurementLabController: ObservableObject {
                 routedWayProvenance: activeRoutedWayProvenance,
                 sharedClockReference: referenceEvidence
             )
+            if let levelSeriesExcitation {
+                // E11 S12: THD and multitone at capture time (the raw capture is not kept). A failure leaves nil, which
+                // the stop rule treats as "not known to be safe".
+                let samples = materialized.samples
+                capture.levelDistortion = try? await Task.detached(priority: .userInitiated) {
+                    try levelSeriesExcitation.analyze(rawCapture: samples, program: program)
+                }.value
+                guard generation == analysisGeneration, state == .analyzing else { return false }
+            }
             session = try orchestrator.appending(
                 capture,
                 to: session,
                 for: step
             )
+            if let stop = levelSeriesEvaluator.stop(afterCaptureOf: step.labProtocol.id, in: session) {
+                session.levelSeriesStops = (session.levelSeriesStops ?? []) + [stop]
+                try session.validateStructure()
+            }
             self.session = session
             try store.save(session)
             activeStep = nil
@@ -682,7 +719,28 @@ final class SpeakerMeasurementLabController: ObservableObject {
         }
     }
 
+    /// E11 S12: Lab captures bypass the graph, so a series step above the output's protection ceiling is never played:
+    /// the series stops there (saved), and the refusal is reported before playback stops.
+    private func refuseLevelSeriesStepAboveProtection(
+        _ step: SpeakerMeasurementLabSessionStep, in session: SpeakerMeasurementLabSession
+    ) throws {
+        guard let refusal = SpeakerMeasurementLabLevelSeriesProtection.refusal(
+            for: step.labProtocol, dynamics: engine.dynamicsConfiguration, lanes: engine.outputProtectionLanes) else { return }
+        var stopped = session
+        stopped.levelSeriesStops = (stopped.levelSeriesStops ?? []) + [refusal]
+        stopped.modifiedAt = Date()
+        try stopped.validateStructure()
+        try store.save(stopped)
+        self.session = stopped
+        state = try orchestrator.progress(for: stopped).complete ? .reviewing : .ready
+        let error = SpeakerMeasurementLabControllerError.transportBlocked(
+            "the \(Int(refusal.levelDBFS.rounded())) dBFS step is above this output's protection ceiling, so the series stops below it.")
+        lastErrorDescription = error.localizedDescription
+        throw error
+    }
+
     private func clearActiveMeasurement() {
+        activeLevelSeriesExcitation = nil
         activeTransport = nil
         activeProgram = nil
         activeStep = nil

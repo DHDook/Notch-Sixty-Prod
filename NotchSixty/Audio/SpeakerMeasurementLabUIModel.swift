@@ -17,11 +17,14 @@ struct SpeakerMeasurementLabProtocolDraft: Equatable, Sendable {
     var nearFieldComponentKind:
         SpeakerMeasurementLabNearFieldComponentKind = .radiator
     var nearFieldComponentLabel = ""
+    /// E11 S12 (`e11.distortion-vs-level`): an on-axis draft adds one protocol per planned level as one series.
+    var measuresDistortionVsLevel = false
 
     mutating func applyModeDefaults(
         _ newMode: SpeakerMeasurementLabMode
     ) {
         mode = newMode
+        if newMode != .wholeSpeakerOnAxis { measuresDistortionVsLevel = false }
         switch newMode {
         case .wholeSpeakerOnAxis:
             name = "On-Axis"
@@ -83,6 +86,18 @@ struct SpeakerMeasurementLabProtocolDraft: Equatable, Sendable {
 
         let protocols: [SpeakerMeasurementLabProtocol]
         switch mode {
+        case .wholeSpeakerOnAxis where measuresDistortionVsLevel:
+            protocols = try SpeakerMeasurementLabLevelSeriesPolicy.makeProtocols(
+                name: name,
+                request: SpeakerMeasurementLabRequest(
+                    mode: mode,
+                    target: .acousticSource(.speaker(speakerRole)),
+                    geometry: geometry,
+                    repeatCount: repeatCount
+                ),
+                idFactory: idFactory
+            )
+
         case .wholeSpeakerOnAxis, .wholeSpeakerOffAxis:
             protocols = [
                 SpeakerMeasurementLabProtocol(
