@@ -53,12 +53,15 @@ struct ProcessTapSpec: Equatable {
     var name: String
     /// True keeps every source channel (no mixdown, not mono).
     var keepsAllChannels: Bool
+    /// E38 I6: true mutes the tapped processes on the device whether or not anything reads the tap (`.muted`), for the
+    /// processing-off silence tap. False (every transport session) mutes only while the tap is read.
+    var mutesWithoutReader = false
 
     func makeDescription() -> CATapDescription {
         let description = CATapDescription(excludingProcesses: [excludedProcess], deviceUID: deviceUID, stream: 0)
         description.name = name
         description.isPrivate = true
-        description.muteBehavior = .mutedWhenTapped
+        description.muteBehavior = mutesWithoutReader ? .muted : .mutedWhenTapped
         if keepsAllChannels {
             description.isMixdown = false
             description.isMono = false

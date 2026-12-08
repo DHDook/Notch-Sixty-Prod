@@ -473,6 +473,10 @@ struct VolumeFeedbackHUDView: View {
 struct MenuBarVolumeLabel: View {
     var engine: AudioIOEngine
     @ObservedObject var preferences: ApplicationPreferences
+    /// E38 I6: nil with `e38.silence-when-off` off (the icon is as before).
+    var processingOff: ProcessingOffSilenceCoordinator? = nil
+
+    private var icon: MenuBarProcessingIcon { .state(for: processingOff?.action) }
 
     private var readout: String {
         VolumeFeedbackPresentation.readout(
@@ -500,7 +504,11 @@ struct MenuBarVolumeLabel: View {
         let label = HStack(spacing: 5) {
             Image("TrayIcon")
                 .renderingMode(.template)
-            if preferences.showVolumeInMenuBar {
+            if icon == .processingOff {
+                // Replaces the volume readout while processing is off; shown even with the readout hidden.
+                Image(systemName: MenuBarProcessingIcon.offSymbol)
+                    .font(.system(size: 12, weight: .medium))
+            } else if preferences.showVolumeInMenuBar {
                 ZStack(alignment: .leading) {
                     ForEach(widthTemplates, id: \.self) { Text($0).hidden() }
                 }
@@ -533,7 +541,7 @@ struct MenuBarVolumeLabel: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
-            "Notch Sixty" + (
+            icon == .processingOff ? "Notch Sixty, " + MenuBarProcessingIcon.offAccessibilityLabel : "Notch Sixty" + (
                 preferences.showVolumeInMenuBar
                 ? ", volume " + readout : ""
             )
@@ -737,7 +745,8 @@ final class ApplicationPreferences: ObservableObject {
             },
             localAPIEnabled: defaults.bool(forKey: PreferenceKeys.Automation.localAPIEnabled),
             localAPILANEnabled: defaults.bool(forKey: PreferenceKeys.Automation.localAPILANEnabled),
-            interfaceMode: defaults.string(forKey: PreferenceKeys.Application.interfaceMode)
+            interfaceMode: defaults.string(forKey: PreferenceKeys.Application.interfaceMode),
+            silenceWhenProcessingOff: defaults.object(forKey: PreferenceKeys.Application.silenceWhenProcessingOff) as? Bool
         )
     }
 
@@ -792,6 +801,9 @@ final class ApplicationPreferences: ObservableObject {
         }
         if let api = snapshot.localAPIEnabled { defaults.set(api, forKey: PreferenceKeys.Automation.localAPIEnabled) }
         if let lan = snapshot.localAPILANEnabled { defaults.set(lan, forKey: PreferenceKeys.Automation.localAPILANEnabled) }
+        if let silence = snapshot.silenceWhenProcessingOff {
+            defaults.set(silence, forKey: PreferenceKeys.Application.silenceWhenProcessingOff)
+        }
         if let mode = snapshot.interfaceMode, InterfaceMode(rawValue: mode) != nil {
             defaults.set(mode, forKey: PreferenceKeys.Application.interfaceMode)
         }
