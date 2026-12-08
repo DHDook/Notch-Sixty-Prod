@@ -119,7 +119,7 @@ final class DashboardRemoteGraduationTests: XCTestCase {
             let frame = control.view.convert(control.view.bounds, to: panel.hosting)
             XCTAssertLessThanOrEqual(frame.maxX, 300.5, "\(control.label) extends past the panel")
         }
-        // The real Processing NSSwitch is measured: it is the left-most item of the bottom row. The slider, Preset menu, Open and Quit are SwiftUI-drawn (invisible to this harness); the bottom-row order is the model's (G48).
+        // The real Processing NSSwitch is measured: it is the left-most item of the bottom row. The slider, Preset menu, Open and Quit are SwiftUI-drawn (invisible to this harness); the bottom-row order is the model's (G56).
         XCTAssertEqual(PanelBottomRow.order, [.processing, .openApp, .quit])
         let toggle = try XCTUnwrap(panel.controls(of: .toggle).first)
         let toggleFrame = toggle.view.convert(toggle.view.bounds, to: panel.hosting)
