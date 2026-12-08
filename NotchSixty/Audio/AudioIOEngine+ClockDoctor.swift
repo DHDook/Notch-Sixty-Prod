@@ -8,6 +8,8 @@ struct RoutedSessionRequest {
     let outputGain: Float
     let audioUnitRack: AudioUnitLiveRackSwitchboard?
     let configuration: UnifiedGraphConfiguration
+    /// E38 I6 fix: start silent (processing off, session kept running).
+    var outputSilenced = false
 }
 
 // E37 S3: the engine's read side for the clock doctor and the master choice. Kept out of `AudioIOEngine.swift`.
@@ -55,6 +57,7 @@ extension AudioIOEngine {
     /// The user override: make `uid` the clock master. Changes the selected output and the profile's reference device
     /// together, only while stopped (the same rule as every routing change).
     func useAsClockMaster(uid: String) throws {
+        if processingOffHoldBuilt { return try rebuildingProcessingOffHold { try useAsClockMaster(uid: uid) } }
         guard lifecycleState == .idle else { throw MultiOutputRoutingError.routingChangeRequiresIdle }
         if var profile = outputDeviceProfileConfiguration, profile.enabled, profile.referenceDeviceUID != uid {
             profile.referenceDeviceUID = uid
@@ -102,7 +105,7 @@ extension AudioIOEngine {
         return try CoreAudioNChannelTransportSession(
             selectedOutput: request.output, routePlan: request.routePlan, renderGraph: request.renderGraph,
             outputGain: request.outputGain, audioUnitRack: request.audioUnitRack,
-            unifiedGraphConfiguration: request.configuration)
+            unifiedGraphConfiguration: request.configuration, outputSilenced: request.outputSilenced)
     }
 
     /// Called when satellites come up or go and after a measurement: rebuilds the running graph through the normal live

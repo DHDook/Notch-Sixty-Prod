@@ -46,6 +46,7 @@ extension AudioIOEngine {
     func setLifecycle(_ nextState: AudioLifecycleState) throws {
         let leavingHold = lifecycle.state == .outputHeldByAnotherApp && nextState != .outputHeldByAnotherApp
         try lifecycle.transition(to: nextState)
+        if nextState == .failed { transport.setProcessingOffHold(false) }  // E38 I6 fix: a failure shows as such
         mirrorLifecycleState()
         // E23 S8 (G73): every exit from the hold puts back the device mute or volume the hold set.
         if leavingHold { exclusiveHoldEnded(next: nextState) }
@@ -202,7 +203,7 @@ extension AudioIOEngine {
             inputs: currentLiveGraphInputs)
         let request = RoutedSessionRequest(
             output: output, routePlan: routePlan, renderGraph: renderGraph, outputGain: currentMasterSoftwareGain,
-            audioUnitRack: stagedAudioUnitRack, configuration: configuration)
+            audioUnitRack: stagedAudioUnitRack, configuration: configuration, outputSilenced: transport.processingOffHold)
         let session = try makeRoutedSession(request)
         observeSatelliteChanges(of: session)
         programs.clearAll()
@@ -293,7 +294,8 @@ extension AudioIOEngine {
             outputGain: currentMasterSoftwareGain,
             audioUnitRack: stagedAudioUnitRack,
             unifiedGraphConfiguration: graphConfiguration,
-            ancFeedSplitter: ancSplitter
+            ancFeedSplitter: ancSplitter,
+            outputSilenced: transport.processingOffHold
         )
         programs.clearAll()
         nChannelTransportSession = session
@@ -424,7 +426,8 @@ extension AudioIOEngine {
             outputGain: currentMasterSoftwareGain,
             audioUnitRack: stagedAudioUnitRack,
             unifiedGraphSpec: graphSpec,
-            unifiedGraphBaseSpec: graphBaseSpec
+            unifiedGraphBaseSpec: graphBaseSpec,
+            outputSilenced: transport.processingOffHold
         )
         programs.clearAll()
         transport.setBinauralHeadphoneSession(session)
@@ -625,6 +628,7 @@ extension AudioIOEngine {
         }
 
         try applyAudioUnitRackLatency(to: &graph.value)
+        if transport.processingOffHold { session.setOutputSilenced(true) }  // E38 I6 fix: before IO starts
         try session.publishDSPGraph(graph)
         transport.setSession(session)
         speakerDrive.resetAnchorFanout()

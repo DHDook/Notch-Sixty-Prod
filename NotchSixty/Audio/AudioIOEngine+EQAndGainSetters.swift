@@ -442,6 +442,9 @@ extension AudioIOEngine {
         if configuration?.enabled == true, headphoneDeviceProfileConfiguration?.enabled == true {
             throw HeadphoneDeviceProfileError.legacyPhysicalRoutingConflict
         }
+        if processingOffHoldBuilt, configuration != multiOutputRoutingConfiguration {  // E38 I6 fix
+            return try rebuildingProcessingOffHold { try replaceMultiOutputRoutingConfiguration(configuration) }
+        }
         guard lifecycle.state == .idle || configuration == multiOutputRoutingConfiguration else {
             throw MultiOutputRoutingError.routingChangeRequiresIdle
         }
@@ -462,6 +465,9 @@ extension AudioIOEngine {
             if headphoneDeviceProfileConfiguration?.enabled == true {
                 throw HeadphoneDeviceProfileError.speakerProfileConflict
             }
+        }
+        if processingOffHoldBuilt, configuration != outputDeviceProfileConfiguration {  // E38 I6 fix
+            return try rebuildingProcessingOffHold { try replaceOutputDeviceProfileConfiguration(configuration) }
         }
         guard lifecycle.state == .idle || configuration == outputDeviceProfileConfiguration else {
             throw LiveNChannelTransportError.configurationChangeRequiresRestart

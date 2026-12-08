@@ -360,6 +360,7 @@ final class SpeakerOptimizerCharacterizationController: ObservableObject {
             throw SpeakerOptimizerCharacterizationControllerError
                 .measurementAlreadyActive
         }
+        engine.endProcessingOffHold()  // E38 I6: the measurement needs the device; a silent session ends first
         guard engine.lifecycleState == .idle else {
             throw SpeakerOptimizerCharacterizationControllerError
                 .playbackMustBeIdle(engine.lifecycleState)
