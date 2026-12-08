@@ -9,9 +9,14 @@
 //            output channels.
 //
 // Realtime contract (docs/REALTIME_RULES.md):
-//   Allocation:       none on the audio thread. Both planes are allocated by N60LoudnessCaptureCreate off the callback.
+//   Allocation:       none on the audio thread. N60LoudnessCaptureCreate allocates only the header; both planes, sized
+//                     to this ring's own input and output channel counts, are allocated by the first
+//                     N60LoudnessCaptureSetDemand(true) on the consumer thread and kept until Destroy (never freed
+//                     while the producer may run). A session no view asks for holds no planes (E21 S14 part 3, E28 G32).
 //   Synchronisation:  the callback is the only writer of the write index and the consumer the only writer of the read
-//                     index (acquire/release); the demand word is a relaxed-to-acquire atomic. No locks.
+//                     index (acquire/release); the demand word is a release store and an acquire load, and it also
+//                     publishes the planes: the producer touches them only after BeginBlock sees demand. No locks.
+//                     SetDemand, Discard, Read and ReservedBytes belong to one consumer thread.
 //   Latency:          0. The ring only copies; it adds nothing to the render path.
 //   Sample rate:      capacity is sized at creation to a quarter of a second at the session rate, so any of the eight
 //                     standard rates (44.1 to 384 kHz) survives a worker that drains every 50 ms.
@@ -69,14 +74,20 @@ typedef struct {
 
 uint32_t N60LoudnessCaptureCapacityForRate(double sampleRate);
 
-/// Control plane only. Returns NULL on a bad channel count or allocation failure.
+/// Control plane only. Returns NULL on a bad channel count or allocation failure. Allocates the header only.
 N60LoudnessCapture * _Nullable N60LoudnessCaptureCreate(
     uint32_t inputChannels, uint32_t outputChannels, double sampleRate
 );
 
 void N60LoudnessCaptureDestroy(N60LoudnessCapture * _Nullable capture);
 
+/// Consumer side. `true` allocates the planes on first use (off the callback); if that allocation fails, demand stays off
+/// and nothing is captured (`N60LoudnessCaptureDemand` reads false). `false` keeps the planes for the next demand.
 void N60LoudnessCaptureSetDemand(N60LoudnessCapture * _Nullable capture, bool enabled);
+
+/// Consumer side only. Bytes held by the two planes: 0 until the first demand, then capacity x (input + output
+/// channels) x sizeof(float).
+uint64_t N60LoudnessCaptureReservedBytes(const N60LoudnessCapture * _Nullable capture);
 
 bool N60LoudnessCaptureDemand(const N60LoudnessCapture * _Nullable capture);
 

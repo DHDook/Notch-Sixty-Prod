@@ -1,8 +1,10 @@
 // E21 S14 part 2 (G6, G78): n60_measure_power_spectrum, the spectrum plan and n60_measure_convolve against direct
 // DFT and direct convolution references, at the eight standard rates (a windowed tone's peak bin and level).
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <utility>
 #include <vector>
 
 #include "n60/measure.h"
@@ -132,12 +134,57 @@ static void testToneAtEveryRate() {
     }
 }
 
+// E21 S14 part 3 (realtime review note 6 of #932): worker-thread cost of the double-precision spectrum plan at 384 kHz.
+// The busiest analysis load there is the 10 s spectrogram (480 columns, hop 8,000 samples: 48 columns a second at 32,768
+// points) plus the RTA on every 50 ms worker tick (a 32,768-point low band and an 8,192-point high band, 20 times a
+// second). These constants mirror Swift: SpectrogramRing.columns (480) and SpectrogramWindow.tenSeconds in
+// NotchSixty/Diagnostics/SpectrogramBitActivity.swift, AnalysisRTA.lowSize (32,768) and the sampleRate / 50 high size in
+// AnalysisMeters.swift, and the 50 ms timer of the workers in ProductionAnalysisWorker.swift; update them together.
+// Each plan call is timed as the median of several runs. An optimised build must stay under a quarter of one core; a
+// Debug build (shared CI runners, no optimisation; about 6% on an M4) only under one full core. The workers run at user-initiated
+// QoS, never on the time-constraint render threads, so this bounds analysis CPU, not render latency.
+static double medianPlanSeconds(uint64_t size, int runs) {
+    n60_measure_spectrum_plan *plan = nullptr;
+    if (n60_measure_spectrum_plan_create(size, &plan) != N60_MEASURE_OK) return 1.0;
+    const auto x = noise(size, 11);
+    std::vector<double> power(size / 2 + 1);
+    std::vector<double> times;
+    n60_measure_spectrum_plan_power(plan, x.data(), power.data());  // warm caches
+    for (int r = 0; r < runs; ++r) {
+        const auto t0 = std::chrono::steady_clock::now();
+        n60_measure_spectrum_plan_power(plan, x.data(), power.data());
+        times.push_back(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    }
+    n60_measure_spectrum_plan_destroy(plan);
+    for (size_t i = 1; i < times.size(); ++i) {
+        for (size_t j = i; j > 0 && times[j] < times[j - 1]; --j) std::swap(times[j], times[j - 1]);
+    }
+    return times[times.size() / 2];
+}
+
+static void testWorkerCostAt384k() {
+    const double spectrogramColumnsPerSecond = 480.0 / 10.0;  // SpectrogramRing.columns over the 10 s window
+    const double rtaPerSecond = 1.0 / 0.05;  // one RTA band set per 50 ms worker tick
+    const double t32k = medianPlanSeconds(32768, 15);
+    const double t8k = medianPlanSeconds(8192, 15);
+    const double perSecond = spectrogramColumnsPerSecond * t32k + rtaPerSecond * (t32k + t8k);
+    std::printf("spectrum plan at 384 kHz: 32768 points %.1f us, 8192 points %.1f us, analysis load %.2f%% of one core\n",
+                t32k * 1e6, t8k * 1e6, perSecond * 100.0);
+#ifdef NDEBUG
+    const double limit = 0.25;
+#else
+    const double limit = 1.0;
+#endif
+    CHECK(perSecond < limit, "spectrum plan analysis load %.3f s per second at 384 kHz (limit %.2f)", perSecond, limit);
+}
+
 int main() {
     CHECK(n60_measure_abi_version() == N60_MEASURE_ABI_VERSION, "abi");
     testPowerMatchesDirectDFT();
     testArguments();
     testConvolveMatchesDirect();
     testToneAtEveryRate();
+    testWorkerCostAt384k();
     if (failures) {
         std::fprintf(stderr, "%d failure(s)\n", failures);
         return 1;
