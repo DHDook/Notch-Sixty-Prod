@@ -95,7 +95,7 @@ final class DashboardRemoteGraduationTests: XCTestCase {
         // SwiftUI-drawn buttons are invisible to the hosted harness, so Quit is asserted through the control model.
         XCTAssertEqual(
             Set(MenuBarRemoteModel.controls(for: .menuBar)),
-            [.processing, .volume, .mute, .output, .preset, .openApp, .quit])
+            [.processing, .volume, .mute, .preset, .openApp, .quit])
         for removed in ["Left right balance", "Playback System", "Bypass", "Room correction", "Before and after", "Compare blind"] {
             XCTAssertFalse(panel.has(removed), "\(removed) left the panel")
         }
@@ -103,5 +103,26 @@ final class DashboardRemoteGraduationTests: XCTestCase {
             let frame = control.view.convert(control.view.bounds, to: panel.hosting)
             XCTAssertLessThanOrEqual(frame.maxX, 300.5, "\(control.label) extends past the remote panel")
         }
+    }
+
+    /// E38 I8 (owner, 8 Dec 2026): the panel is Header, one Volume row, an inline Preset row, then the bottom row
+    /// Processing switch, Open, Quit. No Output picker, no separate Processing row, nothing past the panel width.
+    func testPanelLayoutBottomRowOrderAndNoOutputPicker() throws {
+        let engine = try engine()
+        let product = ProductController(audioEngine: engine)
+        let panel = HostedPage(ProductionRemotePanel(product: product), size: CGSize(width: 300, height: 700))
+        XCTAssertFalse(panel.has("Output device"), "the Output picker left the panel")
+        XCTAssertEqual(panel.controls(of: .toggle).count, 1, "one Processing switch, no separate row")
+        XCTAssertFalse(MenuBarRemoteModel.controls(for: .menuBar).contains { $0.rawValue == "output" })
+        XCTAssertLessThanOrEqual(panel.hosting.fittingSize.width, 300.5)
+        for control in panel.controls {
+            let frame = control.view.convert(control.view.bounds, to: panel.hosting)
+            XCTAssertLessThanOrEqual(frame.maxX, 300.5, "\(control.label) extends past the panel")
+        }
+        // The real Processing NSSwitch is measured: it is the left-most item of the bottom row. The slider, Preset menu, Open and Quit are SwiftUI-drawn (invisible to this harness); the bottom-row order is the model's (G48).
+        XCTAssertEqual(PanelBottomRow.order, [.processing, .openApp, .quit])
+        let toggle = try XCTUnwrap(panel.controls(of: .toggle).first)
+        let toggleFrame = toggle.view.convert(toggle.view.bounds, to: panel.hosting)
+        XCTAssertLessThan(toggleFrame.minX, 40, "the switch is the left-most item")
     }
 }

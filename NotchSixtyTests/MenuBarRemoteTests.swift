@@ -31,7 +31,7 @@ final class MenuBarRemoteTests: XCTestCase {
             let host = RemoteHost.resolve(flagOn: true, trayInserted: tray)
             let controls = Set(MenuBarRemoteModel.controls(for: host))
             XCTAssertEqual(controls, Set(RemoteControl.allCases), "tray=\(tray)")
-            for needed in [RemoteControl.volume, .mute, .output, .preset, .processing, .quit] {
+            for needed in [RemoteControl.volume, .mute, .preset, .processing, .quit] {
                 XCTAssertTrue(controls.contains(needed))
             }
         }
