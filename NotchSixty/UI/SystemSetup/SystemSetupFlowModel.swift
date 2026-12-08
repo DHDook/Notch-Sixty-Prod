@@ -25,6 +25,14 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     @Published private(set) var correctionKind = RoomCorrectionCorrectionKind.levelAndTiming
     /// E38 S5: set from `e38.timing-only-correction`; tests switch it directly. Off hides the choice.
     var timingOnlyEnabled = FeatureFlags().isEnabled(.timingOnlyCorrection)
+    /// E38 S12 (I5): set from `e38.crossover-suggest`; tests switch it directly. Off: no suggestion line, and the bass
+    /// design keeps the optimiser's default split.
+    var crossoverSuggestEnabled = FeatureFlags().isEnabled(.crossoverSuggest)
+    /// E38 S12: the Bass step's "Suggested: 90 Hz (2.1 dB; now 3.4 dB)" line; nil hides it.
+    @Published private(set) var crossoverSuggestion: CrossoverSuggestionLine?
+    /// E38 S12: the running suggestion scan (tests await it); a newer scan supersedes an older one.
+    private(set) var crossoverSuggestionTask: Task<Void, Never>?
+    private var crossoverSuggestionGeneration = 0
     /// E38 S5: plans the timing-only install at every output rate, off the main actor (the all-pass check refuses a
     /// plan that changes level). Tests inject a refusal.
     var timingOnlyPlans: @Sendable (RoomCorrectionLaneInstall, [Double], RoomCorrectionRateCache) throws -> Void = {
@@ -888,16 +896,62 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             }
             return
         }
+        let bassManagement = engine.bassManagementConfiguration
         do {
             bass = try SystemSetupBassDesign.make(
                 sources: calibration.sources, seats: calibration.seats, measurements: calibration.measurements,
-                sampleRate: rate, crossoverHz: engine.bassManagementConfiguration.frequencyHz,
+                sampleRate: rate, crossoverHz: bassManagement.frequencyHz,
+                crossover: crossoverSuggestEnabled ? CrossoverSuggestionPlanner.familyAndOrder(of: bassManagement.topology) : (0, 0),
                 jointBassAllowed: true)
             message = nil
         } catch {
             bass = nil
             message = error.localizedDescription
         }
+        refreshCrossoverSuggestion()
+    }
+
+    /// E38 S12: works out the suggestion line off the main actor from the seat captures and the crossover in use. The
+    /// scan runs the joint optimiser once per candidate, so it can take a few seconds at high rates.
+    func refreshCrossoverSuggestion() {
+        crossoverSuggestionGeneration += 1
+        let generation = crossoverSuggestionGeneration
+        crossoverSuggestionTask?.cancel()
+        guard crossoverSuggestEnabled, bassStepMode != .monoBass, hasSubwoofer else {
+            crossoverSuggestion = nil
+            crossoverSuggestionTask = nil
+            return
+        }
+        let sources = calibration.sources, seats = calibration.seats, measurements = calibration.measurements
+        let rate = flow.choices.sampleRate, bassManagement = engine.bassManagementConfiguration
+        crossoverSuggestionTask = Task { [weak self] in
+            let line = await Task.detached(priority: .userInitiated) {
+                CrossoverSuggestionPlanner.bassLine(
+                    sources: sources, seats: seats, measurements: measurements, sampleRate: rate, bass: bassManagement)
+            }.value
+            guard let self, !Task.isCancelled, generation == self.crossoverSuggestionGeneration else { return }
+            self.crossoverSuggestion = line
+        }
+    }
+
+    /// E38 S12: Use moves the bass-management crossover to the suggestion and re-runs the bass design from the same
+    /// captures (no new measurement). Not while a bass design is applied: Revert first.
+    func useCrossoverSuggestion() async {
+        guard crossoverSuggestEnabled, !flow.choices.bassApplied,
+              let line = crossoverSuggestion, line.canUse, let hz = line.suggestedHz else { return }
+        var target = profiles.selectedSystemProfile?.state.bassManagement ?? engine.bassManagementConfiguration
+        target.frequencyHz = min(max(hz, SystemSetupTopologyPreset.crossoverRangeHz.lowerBound),
+                                 SystemSetupTopologyPreset.crossoverRangeHz.upperBound)
+        do {
+            try profiles.replaceSelectedSystemBassManagement(target)
+        } catch {
+            message = error.localizedDescription
+            return
+        }
+        topologyPreset.crossoverHz = target.frequencyHz
+        flow.choices.crossoverHz = target.frequencyHz
+        computeBass()
+        await crossoverSuggestionTask?.value
     }
 
     /// Installs the bass step. The sub gain, delay and polarity go to the profile as before; with the unified graph and an

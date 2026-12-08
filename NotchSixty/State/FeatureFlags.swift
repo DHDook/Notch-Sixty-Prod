@@ -42,7 +42,7 @@ extension FeatureFlag {
         .filterExport, .autoDither,
         .simpleExpertModes, .driftMeter, .clockSync, .idleRender, .signalPath,
         .movingMicAverage, .timingOnlyCorrection, .pageTimingCorrection,
-        .upmixer, .silenceWhenOff
+        .upmixer, .silenceWhenOff, .crossoverSuggest
     ]
 
     /// E4 S14: the control plane renews a dead-man lease on the live anti-noise; the render path
@@ -742,5 +742,16 @@ extension FeatureFlag {
         id: "e14.upmixer",
         title: "Stereo-to-surround upmixer",
         epic: "E14"
+    )
+
+    /// E38 S12 (I5): the suggested crossover lines. The guided Bass step, the Speakers page and the routing editor show
+    /// "Suggested: 90 Hz (2.1 dB; now 3.4 dB). Use" from the S11 core, and the Bass step passes the real crossover
+    /// family and order to the optimiser. Graduated in S12. Swift only; the engine never reads it. Off: no lines and the
+    /// optimiser keeps its default Linkwitz-Riley 24 dB/oct split.
+    static let crossoverSuggest = FeatureFlag(
+        id: "e38.crossover-suggest",
+        title: "Suggested crossover frequency",
+        epic: "E38",
+        graduated: true
     )
 }

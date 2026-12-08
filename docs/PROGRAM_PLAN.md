@@ -767,9 +767,9 @@ graduated in its last slice, and is added to this section by its first slice PR.
   - [ ] S9 `e38/xover-phase-bass` (needs-owner): bass-management mode, picker with latency, budget, Video mode, ANC fingerprint
   - [ ] I4 also includes the music-only larger crossover budget, up to about 250 ms with Video mode off (V2-30 moved from v2 to v1, owner 6 Dec 2026; built in S9, no new slice)
   - [ ] S10 `e38/xover-phase-routed-ship` (needs-owner): phase-compensated routed ways, lip-sync total, E22 bench item, flag graduated
-- [ ] I5 suggested crossover frequency (admitted 6 Dec 2026; flag `e38.crossover-suggest`; plan approved 6 Dec 2026)
-  - [~] S11 `e38/xover-suggest-core` (needs-owner: core, correct ABI 11): mains/sub scan through the joint optimiser (family and order modelled), multi-way usable bands, distortion penalty (built dark; wired by S12)
-  - [ ] S12 `e38/xover-suggest-ship`: suggestion lines on the Bass step, Speakers page and routing editor, E22 bench item, flag graduated
+- [x] I5 suggested crossover frequency (admitted 6 Dec 2026; flag `e38.crossover-suggest`; plan approved 6 Dec 2026)
+  - [x] S11 `e38/xover-suggest-core` (needs-owner: core, correct ABI 11): mains/sub scan through the joint optimiser (family and order modelled), multi-way usable bands, distortion penalty (wired by S12) — #915
+  - [x] S12 `e38/xover-suggest-ship`: suggestion lines on the Bass step, Speakers page and routing editor, E22 bench item, flag graduated (PR pending)
 - [ ] I6 silence the Mac when processing is off (admitted 6 Dec 2026; flag `e38.silence-when-off`)
   - [~] S8 `e38/silence-when-off` (needs-owner: Core Audio process tap, lifecycle hook): one path-independent processing-off policy, muted device-scoped silence tap on the output the session taps, Settings switch (on by default), processing-off status on Dashboard, menu bar panel, tray icon and Settings, volume greyed while off, flag added off — PR pending (built dark; wired by S9)
   - [ ] S9 `e38/silence-when-off-ship`: volume keys, hotkeys and Local API lock (G11), legacy dashboard line (G12), refusal retry, recovery and exclusive-owner watch (G15–G18), E22 item "E38 I6 bench checks", end-to-end test, flag graduated (after E36 S8)

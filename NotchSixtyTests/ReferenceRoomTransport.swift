@@ -50,11 +50,20 @@ final class ReferenceRoomTransport: MultichannelCalibrationTransporting {
     /// Clock drift per seat in pass order, in ppm: a sample is dropped every 1e6/ppm frames, as an uncompensated
     /// device would slip against the output clock.
     var seatDriftPPM: [Double] = []
+    /// E38 S12 (G28): what the bridge wrote to the speaker on the last pass, the output channel it targets, and the
+    /// samples it was given to play, so a test can check the measurement sweep reaches the speaker full band.
+    private(set) var lastFeed: [Float] = []
+    let outputChannel: UInt32
+    let playedSweep: [Float]
+    let leadInFrames: Int
 
     init(program: RoomCorrectionSweepProgram, inputChannel: Int, outputChannel: UInt32,
          room: ReferenceRoom, blockFrames: Int = 512,
          outputSweepSamples: [Float]? = nil, referenceProgram: MultichannelReferenceProgram? = nil) throws {
         self.referenceProgram = referenceProgram
+        self.outputChannel = outputChannel
+        self.playedSweep = outputSweepSamples ?? program.sweepSamples
+        self.leadInFrames = program.leadInFrames
         guard let bridge = (outputSweepSamples ?? program.sweepSamples).withUnsafeBufferPointer({
             N60TargetedRoomMeasurementBridgeCreate(
                 $0.baseAddress!, UInt32($0.count), UInt32(program.leadInFrames), UInt32(program.tailFrames),
@@ -99,6 +108,7 @@ final class ReferenceRoomTransport: MultichannelCalibrationTransporting {
             for i in 0..<Int(consumed) { feed[done + i] = block[i]; referenceFeed[done + i] = referenceBlock[i] }
             done += n
         }
+        lastFeed = feed
         func hear(_ room: ReferenceRoom, seed: UInt32, offset: Int, seat: Int) -> [Float] {
             var heard = room.render(feed, rate: rate)
             if referenceProgram != nil, seat < referenceRooms.count {
@@ -244,9 +254,11 @@ final class ReferenceRoomTransportFactory {
 
     func make(program: RoomCorrectionSweepProgram, inputChannel: Int, outputChannel: UInt32) throws -> any MultichannelCalibrationTransporting {
         defer { made += 1 }
-        return try ReferenceRoomTransport(
+        let transport = try ReferenceRoomTransport(
             program: program, inputChannel: inputChannel, outputChannel: outputChannel,
             room: layout.room(measurement: made, outputChannel: outputChannel))
+        configure?(transport)
+        return transport
     }
 }
 
