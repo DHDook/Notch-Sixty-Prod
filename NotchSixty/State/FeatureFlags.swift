@@ -684,13 +684,16 @@ extension FeatureFlag {
 }
 
 extension FeatureFlag {
-    /// E35: 3D sound from two speakers (crosstalk cancellation). S1 adds only the design core (`n60/xtc.h`); no Swift reads
-    /// the flag yet (S2 builds the stage, S3 the page). Off: the app is as before. Dark until S3 graduates it; removed in the
-    /// flag-cleanup phase.
+    /// E35: 3D sound from two speakers (crosstalk cancellation): the 3D sound Playback page, its stored settings and the
+    /// CROSSTALK stage, measured mode, "Surround from two speakers" on the Program source card and "Compare blind…".
+    /// Swift only; the engine never reads it. Graduated in S3 (7 Dec 2026): default on, available; no microphone is in the
+    /// loop while playing, so nothing is armed. Off (`-NotchSixtyFeatures -e35.speaker-3d`): the app is as before. Removed
+    /// in the flag-cleanup phase.
     static let speaker3D = FeatureFlag(
         id: "e35.speaker-3d",
         title: "3D sound from two speakers",
-        epic: "E35"
+        epic: "E35",
+        graduated: true
     )
 }
 
