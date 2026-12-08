@@ -180,7 +180,8 @@ struct NotchSixtyApp: App {
                     preferences.apply(to: product.audioEngine)
                 }
         } label: {
-            MenuBarVolumeLabel(engine: product.audioEngine, preferences: preferences)
+            MenuBarVolumeLabel(
+                engine: product.audioEngine, preferences: preferences, processingOff: product.processingOffSilence)
         }
         .menuBarExtraStyle(.window)
 

@@ -42,7 +42,7 @@ extension FeatureFlag {
         .filterExport, .autoDither,
         .simpleExpertModes, .driftMeter, .clockSync, .idleRender, .signalPath,
         .movingMicAverage, .timingOnlyCorrection, .pageTimingCorrection,
-        .upmixer
+        .upmixer, .silenceWhenOff
     ]
 
     /// E4 S14: the control plane renews a dead-man lease on the live anti-noise; the render path
