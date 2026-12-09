@@ -41,6 +41,9 @@ struct ProductionAnalysisSnapshot: Equatable, Sendable {
     /// E33 S11 (G72): the role name of each bit-activity channel on a wide or binaural session; empty on a stereo bridge or
     /// when the session has no roles, so the card falls back to the transport's labels.
     var bitChannelNames: [String] = []
+    /// E21 S14 part 4 (G85): the capture ring could not allocate its planes at the first demand, so nothing is captured and
+    /// every readout stays empty. The views say so instead of showing a ring that never fills.
+    var captureUnavailable = false
 
     static let empty = ProductionAnalysisSnapshot()
 }
@@ -805,7 +808,16 @@ final class ProductionWideLoudnessWorker {
             if resetMeters { self.analysis.resetMeters() }
             if resetBits { self.analysis.resetBitActivity() }
             N60LoudnessCaptureSetDemand(self.capture, any)
-            if any {
+            if any, !N60LoudnessCaptureDemand(self.capture) {
+                // G85: the planes could not be allocated; stay parked and say so rather than start a timer on an empty ring.
+                self.demand = 0
+                self.cancelTimer()
+                var unavailable = ProductionAnalysisSnapshot()
+                unavailable.demandMask = wanted
+                unavailable.sampleRate = self.sampleRate
+                unavailable.captureUnavailable = true
+                self.publish(unavailable)
+            } else if any {
                 self.startTimerIfNeeded()
             } else {
                 self.cancelTimer()

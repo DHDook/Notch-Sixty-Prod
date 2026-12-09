@@ -67,6 +67,26 @@ harness e28_route_meter "${STRICT[@]}" -O2 -include stddef.h -I"$RT" -Icore/incl
 harness e28_loudness_capture "${STRICT[@]}" -O2 -include stddef.h -I"$RT" -Icore/include ci/harness_e28_loudness_capture.c $ALL_RT \
     -Icore/include ${CORE_OBJS[@]+"${CORE_OBJS[@]}"} -lc++ -framework Accelerate -framework CoreAudio
 
+# E21 S14 part 4 (G86): the same harness under ThreadSanitizer, so the release/acquire publication of the late-allocated
+# loudness planes (SetDemand on the consumer thread, BeginBlock on the callback thread) is checked by the sanitizer and not
+# only by review. The core's loudness_capture object is rebuilt with -fsanitize=thread (its stores are the ones to see);
+# the rest of the core objects stay uninstrumented. Nightly and PR runs both reach this through run_harnesses.sh.
+if selected e28_loudness_capture_tsan && [ "$CORE_OK" = 1 ]; then
+    tsan_obj="$OUT/n60_program_loudness_capture_tsan.o"
+    tsan_objs=()
+    for obj in ${CORE_OBJS[@]+"${CORE_OBJS[@]}"}; do
+        [ "$obj" = "$OUT/n60_program_loudness_capture.o" ] || tsan_objs+=("$obj")
+    done
+    if clang++ -std=c++20 -O1 -g -fsanitize=thread -Wno-unknown-warning-option -fno-exceptions -fno-rtti -Icore/include -Icore/src \
+        -c core/src/program/loudness_capture.cpp -o "$tsan_obj"; then
+        # shellcheck disable=SC2086
+        harness e28_loudness_capture_tsan "${STRICT[@]}" -O1 -g -fsanitize=thread -include stddef.h -I"$RT" -Icore/include \
+            ci/harness_e28_loudness_capture.c $ALL_RT "$tsan_obj" ${tsan_objs[@]+"${tsan_objs[@]}"} -lc++ -framework Accelerate -framework CoreAudio
+    else
+        failed+=(e28_loudness_capture_tsan)
+    fi
+fi
+
 # Adaptive-rate transport (PR69-71).
 harness pr69_adaptive_src "${STRICT[@]}" -O2 -I"$RT" -Icore/include ci/validate_pr69_adaptive_src.c -lm
 harness pr70_stereo_transport_sim "${STRICT[@]}" -O2 -I"$RT" -Icore/include ci/validate_pr70_stereo_transport_sim.c -lm

@@ -318,7 +318,9 @@ struct ProductionSpectrumView: View {
 
     private var analysisCaptureStatus: some View {
         Group {
-            if snapshot.droppedFrames > 0 {
+            if snapshot.captureUnavailable {
+                Text("Analyzer unavailable: not enough memory for the capture ring")
+            } else if snapshot.droppedFrames > 0 {
                 Text("Captured \(snapshot.capturedFrames) · Dropped \(snapshot.droppedFrames)")
             } else if snapshot.capturedFrames > 0 {
                 Text("Captured \(snapshot.capturedFrames) · No drops")
@@ -503,7 +505,9 @@ struct ProductionStereoAnalysisView: View {
 
     private var captureStatus: some View {
         Group {
-            if snapshot.droppedFrames > 0 {
+            if snapshot.captureUnavailable {
+                Text("Analyzer unavailable: not enough memory for the capture ring")
+            } else if snapshot.droppedFrames > 0 {
                 Text("Captured \(snapshot.capturedFrames) · Dropped \(snapshot.droppedFrames)")
             } else if snapshot.capturedFrames > 0 {
                 Text("Captured \(snapshot.capturedFrames) · No drops")
