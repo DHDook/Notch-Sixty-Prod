@@ -147,5 +147,5 @@ Only needed if a verbatim reading shows overlap. Each would change the gain law 
   and missing pre-delay first gain), but the verbatim text was not read, so both stay **unclear** in the strict sense.
 - Several new in-force hits have claims that were not read (Creative 8,750,538, Lofelt 10,854,051, Huawei 12,482,478, B&O 12,143,081,
   Fraunhofer WO2025171880).
-- G64 therefore stays an `open-question`: the owner or counsel reads the verbatim independent claims of the ten patents listed above
+- G64 therefore stays an `open-question`: the owner or counsel reads the verbatim independent claims of the patents marked unclear above (US 8,879,750, US 8,488,811, US 8,750,538, US 10,854,051, US 12,482,478, US 12,143,081, WO2025171880)
   (about an hour from the USPTO PDFs) against this chart before `e38.dynamics-restore` graduates.
