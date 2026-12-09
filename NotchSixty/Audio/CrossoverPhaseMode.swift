@@ -141,10 +141,21 @@ enum CrossoverPhaseLiveSplit {
 
     /// Records the split of the graph built for `bass` at `sampleRate`; a graph without bass management forgets it.
     static func record(bass: BassManagementConfiguration, graphBass: UnifiedGraphBassManagement?, sampleRate: Double) {
-        guard let graphBass, let split = BassPhaseDesignKey.split(of: graphBass) else { recorded = nil; return }
-        recorded = (Setting(crossoverHz: bass.frequencyHz, slope: bass.topology, sampleRate: sampleRate),
-                    split.highPass, split.lowPass)
+        let before = recorded
+        if let graphBass, let split = BassPhaseDesignKey.split(of: graphBass) {
+            recorded = (Setting(crossoverHz: bass.frequencyHz, slope: bass.topology, sampleRate: sampleRate),
+                        split.highPass, split.lowPass)
+        } else {
+            recorded = nil
+        }
+        // E38 S10 part 2 (G55): the picker refreshes its figure when the split the graph plays changes.
+        if before?.setting != recorded?.setting || before?.highPass != recorded?.highPass || before?.lowPass != recorded?.lowPass {
+            NotificationCenter.default.post(name: changed, object: nil)
+        }
     }
+
+    /// Posted on the main actor when the recorded split changes.
+    nonisolated static let changed = Notification.Name("n60.crossoverPhaseLiveSplitChanged")
 
     /// The split the graph plays (or would play) for a setting: the recorded one when it is the setting playing, else
     /// the default unfolded split.
@@ -156,7 +167,11 @@ enum CrossoverPhaseLiveSplit {
         return BassPhaseDesignKey.split(crossoverHz: crossoverHz, slope: slope)
     }
 
-    static func forget() { recorded = nil }
+    static func forget() {
+        guard recorded != nil else { return }
+        recorded = nil
+        NotificationCenter.default.post(name: changed, object: nil)
+    }
 }
 
 /// The result of designing one key.

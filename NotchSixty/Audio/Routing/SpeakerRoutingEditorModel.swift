@@ -867,19 +867,22 @@ extension SpeakerRoutingEditorModel {
         mutateSpeaker(id) { $0.phaseCompensation = compensation == .full ? nil : compensation }
     }
 
-    /// E38 S10: the design of a phase-compensated speaker's C at the current rate, from the compiler's key builder and
-    /// the shared routed cache; nil when the speaker is not compensated or the design is still being made (it is then
-    /// queued, and `phaseDesignRevision` changes when it is done so the view reads it again).
+    /// E38 S10: the design of a phase-compensated speaker's C at the current rate, read from the shared routed cache; nil
+    /// when the speaker is not compensated or the design is not ready. A pure read: `requestPhaseCompensationDesign`
+    /// queues it (from the view's `.task`, G55), and `phaseDesignRevision` changes when it is done.
     func phaseCompensationDesign(_ speaker: RoutedSpeaker) -> RoutedPhaseDesignOutcome? {
         guard let key = RoutedPhaseDesignKey.make(speaker, sampleRate: context.sampleRate) else { return nil }
+        return RoutedPhaseDesignCache.shared.cached(key)
+    }
+
+    /// Queues the design of a compensated speaker's C off the main actor unless it is cached or already queued.
+    func requestPhaseCompensationDesign(_ speaker: RoutedSpeaker) {
+        guard let key = RoutedPhaseDesignKey.make(speaker, sampleRate: context.sampleRate) else { return }
         let cache = RoutedPhaseDesignCache.shared
-        if let outcome = cache.cached(key) { return outcome }
-        if !cache.isPending(key) {
-            cache.prepare([key]) { [weak self] _ in
-                Task { @MainActor in self?.phaseDesignRevision &+= 1 }
-            }
+        guard cache.cached(key) == nil, !cache.isPending(key) else { return }
+        cache.prepare([key]) { [weak self] _ in
+            Task { @MainActor in self?.phaseDesignRevision &+= 1 }
         }
-        return nil
     }
 
     /// Sets the realisation on all of a speaker's filtered ways, so their sum stays coherent.

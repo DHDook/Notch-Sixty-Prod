@@ -108,7 +108,8 @@ extension AudioIOEngine {
             }
             configuration = try makeRoutedGraphConfiguration(
                 routing: activeRouting, routePlan: session.routePlan, sampleRate: rate, inputs: inputs,
-                deviceLatencySeconds: deviceLatencyCompensation(session: session))
+                deviceLatencySeconds: deviceLatencyCompensation(session: session),
+                requestPhaseDesigns: requestDesigns)
         } else {
             switch UnifiedGraphTranslator.nChannelEligibility(
                 routePlan: session.routePlan, sampleRate: rate, gainConfiguration: inputs.gain,
