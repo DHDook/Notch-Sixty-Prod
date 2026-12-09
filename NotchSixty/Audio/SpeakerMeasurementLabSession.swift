@@ -736,6 +736,22 @@ struct SpeakerMeasurementLabSessionOrchestrator: Sendable {
     }
 }
 
+extension SpeakerMeasurementLabSessionOrchestrator {
+    /// E11 S12b (G6): reopens a series that stopped at the output protection ceiling, without discarding any capture. The
+    /// controller still refuses any step above the ceiling when it is about to play.
+    func clearingProtectionStop(
+        in session: SpeakerMeasurementLabSession, seriesID: UUID, modifiedAt: Date = Date()
+    ) throws -> SpeakerMeasurementLabSession {
+        try session.validateStructure()
+        var updated = session
+        updated.levelSeriesStops?.removeAll { $0.seriesID == seriesID && $0.reason == .protectionCeiling }
+        if updated.levelSeriesStops?.isEmpty == true { updated.levelSeriesStops = nil }
+        updated.modifiedAt = modifiedAt
+        try updated.validateStructure()
+        return updated
+    }
+}
+
 struct SpeakerMeasurementLabCaptureBuilder: Sendable {
     func build(
         analyzed: RoomCorrectionChannelMeasurement,

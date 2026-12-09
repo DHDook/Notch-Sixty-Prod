@@ -259,6 +259,8 @@ struct SpeakerMeasurementLabLevelSeriesStepResult: Equatable, Sendable {
     var thdPercent: [Double]
     var multitone: SpeakerMeasurementLabLevelDistortion?
     var closed: Bool
+    /// E11 S12b (G5): a capture of this step used the shared-clock reference path, which plays no multitone.
+    var sharedClockReference: Bool = false
 }
 
 struct SpeakerMeasurementLabLevelSeriesReport: Equatable, Sendable {
@@ -344,7 +346,8 @@ struct SpeakerMeasurementLabLevelSeriesEvaluator: Sendable {
                 multitone: captures.first(where: { $0.repeatIndex == 0 })?.levelDistortion.flatMap {
                     $0.multitoneFrequencyHz == nil ? nil : $0
                 },
-                closed: session.isClosedByLevelSeriesStop(member)))
+                closed: session.isClosedByLevelSeriesStop(member),
+                sharedClockReference: captures.contains { $0.sharedClockReference != nil }))
         }
         var verdict = assessed.isEmpty ? nil : try? MeasurementCore.levelVerdict(assessed)
         if stop?.reason == .protectionCeiling, var refused = verdict {
@@ -439,6 +442,17 @@ enum SpeakerMeasurementLabLevelSeriesProtection {
         guard level > ceilingDBFS(for: source, dynamics: dynamics, lanes: lanes) + 1e-9 else { return nil }
         return SpeakerMeasurementLabLevelSeriesStop(
             seriesID: seriesID, protocolID: step.id, levelDBFS: level, reason: .protectionCeiling)
+    }
+
+    /// E11 S12b (G6): whether `report`'s stop is a protection-ceiling stop the current protection settings no longer
+    /// refuse, so the series can continue from that step. A THD or compression stop is a measured result and never clears.
+    static func canClearStop(
+        _ report: SpeakerMeasurementLabLevelSeriesReport, in session: SpeakerMeasurementLabSession,
+        dynamics: DynamicsConfiguration, lanes: [AudioIOEngine.OutputProtectionLane]
+    ) -> Bool {
+        guard let stop = report.stop, stop.reason == .protectionCeiling,
+              let step = session.protocols.first(where: { $0.id == stop.protocolID }) else { return false }
+        return refusal(for: step, dynamics: dynamics, lanes: lanes) == nil
     }
 
     struct Offer: Equatable, Sendable {

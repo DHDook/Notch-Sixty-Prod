@@ -766,11 +766,14 @@ extension FeatureFlag {
     /// E11 S12: distortion and compression against level in the Speaker Lab: a "Distortion vs level" series (stepped
     /// sweeps from -30 dBFS in 6 dB steps, never above -6 dBFS, stopping at 3 % THD or 1 dB compression, refused above
     /// the output protection ceiling), its results card and the user-accepted protection offer. Swift only; the engine never
-    /// reads it. Off: no series option and no card; stored series sessions still load.
+    /// reads it. Graduated in S12b (8 Dec 2026): available by default; a series only runs when the user turns on "Step the
+    /// level" and nothing is applied without the user accepting the offer. Off: no series option and no card; stored series
+    /// sessions still load.
     static let distortionVsLevel = FeatureFlag(
         id: "e11.distortion-vs-level",
         title: "Distortion vs level",
-        epic: "E11"
+        epic: "E11",
+        graduated: true
     )
 
     /// E38 S9 (I4): crossover phase modes. The Speakers page and the guided Speakers step get a phase picker (minimum,
