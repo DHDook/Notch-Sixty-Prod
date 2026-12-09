@@ -7,6 +7,28 @@
  * Offline only: control or worker thread, allocates (never throws across this boundary), deterministic (fixed order, no
  * threads). Never called from an audio callback. Nothing here arms, enables or changes a live ANC path: every output is a
  * preview or a diagnostic, exactly as the Swift maths it replaces. No Apple framework.
+ *
+ * Per stage (E21 S14, G31). None of these runs on an audio thread, so none adds output latency; "latency" below is the
+ * signal delay a stage's own result carries.
+ *   Virtual seat designer, causal FIR compiler: stateless functions (no reset). Rate: band frequencies are in Hz; the
+ *     FIR compiler designs at options.sampleRate (any finite positive rate; tested at 48 kHz and five rates up to
+ *     384 kHz). Channels: two secondary sources (L, R), one listener and one reference point. Allocation: per call,
+ *     through NothrowArray; failure returns N60_ANC_DESIGN_ERR_ALLOC. Latency: the compiled taps are causal from tap 0
+ *     (at most N60_ANC_DESIGN_MAX_TAPS) and the fit budgets options.reserveSeconds of the acoustic lead.
+ *   HAL clock analysis: stateless (no reset). Rate: nominal rate argument, any finite positive value. Allocation: none.
+ *   Upstream lead estimator: a handle. Rate: 1 kHz to 768 kHz at create; it low-passes at 400 Hz and decimates by
+ *     round(rate / 4 kHz) with a linear-phase FIR of 8 x decimation + 1 taps (group delay 4 decimated samples, applied
+ *     equally to both streams so the measured lead is unaffected). Channels: one reference and one error stream. Reset:
+ *     mark_discontinuity clears the filter history only; the decimated streams are kept. Allocation: create and ingest
+ *     grow the streams through nothrow allocation; an ingest that cannot grow returns N60_ANC_DESIGN_ERR_ALLOC and the
+ *     handle fails closed (every later ingest returns the error and estimate returns 0; the samples stored before the
+ *     failure stay readable).
+ *   Upstream assessment: stateless; no allocation.
+ *   Ambient field analysis: stateless per call (no reset). Rate: the sampleRate argument (the eight standard rates are
+ *     tested). Channels: one microphone and `sourceCount` modelled playback sources. Allocation: per call; the FFT work
+ *     buffers report failure as N60_ANC_DESIGN_ERR_ALLOC, the remaining std::vector scratch ends the process on
+ *     out-of-memory under -fno-exceptions (as the Swift analyser's arrays would). Latency: none added; the playback
+ *     alignment lag it finds is reported in the result.
  */
 #ifndef N60_ANC_DESIGN_H
 #define N60_ANC_DESIGN_H
@@ -184,7 +206,7 @@ n60_anc_upstream_lead_estimator *n60_anc_upstream_lead_create(double sampleRate)
 void n60_anc_upstream_lead_destroy(n60_anc_upstream_lead_estimator *);
 /* A lost callback: forget the filter history so no output spans the gap. */
 void n60_anc_upstream_lead_mark_discontinuity(n60_anc_upstream_lead_estimator *);
-/* Returns 0, or N60_ANC_DESIGN_ERR_ALLOC. */
+/* Returns 0, or N60_ANC_DESIGN_ERR_ALLOC when a stream cannot grow (the handle then fails closed; see the top note). */
 int32_t n60_anc_upstream_lead_ingest(n60_anc_upstream_lead_estimator *, const float *reference, const float *error,
                                      uint32_t frames);
 uint32_t n60_anc_upstream_lead_decimation(const n60_anc_upstream_lead_estimator *);

@@ -9,13 +9,13 @@
  *                                    paths 0.5 z^-8, disturbance 0.5 x delayed
  *                                    by 20 decimated samples, zero seed
  */
-#include <complex.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 
 #include "n60/fxlms.h"
+#include "n60_test_complex.h"
 
 #define BUFFER 512u
 #define TAPS 64u
@@ -99,9 +99,9 @@ static void fixed(double fs) {
     for (uint32_t ch = 0; ch < 2; ++ch) {
         float w[TAPS];
         N60FeedForwardShadowCopyWeights(s, ch, w, TAPS);
-        double complex r = 0;
-        for (uint32_t k = 0; k < TAPS; ++k) r += w[k] * cexp(-I * 2.0 * acos(-1.0) * 60.0 * k / fd);
-        printf("FIXED %.0f %u %.9f %.9f\n", fs, ch, creal(r), cimag(r));
+        n60cx r = cx(0, 0);
+        for (uint32_t k = 0; k < TAPS; ++k) r = cx_add(r, cx_scale(cx_expi(-2.0 * acos(-1.0) * 60.0 * k / fd), w[k]));
+        printf("FIXED %.0f %u %.9f %.9f\n", fs, ch, r.re, r.im);
     }
     free(line);
     N60FeedForwardShadowDestroy(s);

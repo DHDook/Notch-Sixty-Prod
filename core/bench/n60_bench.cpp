@@ -9,11 +9,15 @@
 //   R17 the E35 crosstalk canceller alone on two lanes at the design length (40 ms of taps: 2,048 at 48 kHz, 16,384 at
 //       384 kHz), also at a 16-frame "tiny" block, where one callback in sixteen completes a 256-frame partition (E35 G7)
 //   R18 surround from two speakers (E35 G6): the 7.1 capture-side virtual-speaker render (n60/xtc_surround.h, 20 ms early
-//       responses and an 80 ms late tail) followed by the R17 canceller, both on one thread as on the driver path; also tiny
+//       responses and an 80 ms late tail) followed by the R17 canceller, both on one thread as on the driver path; also tiny,
+//       and above 192 kHz a 32-frame "small" block, the smallest buffer the product renders it at there (E35 G19)
 //   R19 the E14 UPMIX stage (correlation-mask upmix with the multichannel pass-through) on the 7.1.4 layout, front pair fed;
 //       the STFT frame runs in the callback that completes each hop, so p99.9 and max read the worst callback (E14 G5);
 //       also tiny (reported, not judged; E14 G7) and "reset": a ref-size block that starts with n60_graph_invalidate_history,
 //       so the stage clears its engine history and delay rings in that callback (about 0.75 MB at 384 kHz), judged like ref (E14 G11)
+//   R21 the R1 chain on stereo plus one sub with the E38 S9 linear-phase BASS_MGMT trailer at the longest the product
+//       builds: L = 250 ms (the Music-only budget) less the 256-frame FIR partition, 2L + 1 taps per FIR (E38 G25); budget
+//       as R1 (budgets.json: mean 25%, p99.9 50%)
 //   R14 / R15 / R16 rebuild in progress on the R1 / R2 chain / R4b long FIR: blocks timed only while a publish warms and fades (E23 S6)
 //   R7 ANC lane feed maths, offline (built only with -DN60_BENCH_ANC; compute only, nothing reaches a device)
 // at the eight standard rates and two block sizes: "ref" is 2.67 ms (128 frames at 48 kHz, 1,024 at 384 kHz) and
@@ -154,7 +158,9 @@ uint64_t maskOf(uint32_t first, uint32_t count) {
 enum Extras { kExtrasNone = 0, kExtrasOn = 1, kExtrasShed = 2 };
 
 // Every stage of the production chain on `mains` main lanes (0..mains-1) and `subs` sub lanes after them.
-void fullChain(Built &b, double rate, uint32_t mains, uint32_t subs, uint32_t roomTaps, int extras = kExtrasNone) {
+// `bassPhase`: an optional BASS_MGMT phase trailer (E38 S9, R21); it adds the extension word and the LR4 filter spec it needs.
+void fullChain(Built &b, double rate, uint32_t mains, uint32_t subs, uint32_t roomTaps, int extras = kExtrasNone,
+               const std::vector<float> *bassPhase = nullptr) {
     const uint32_t shed = extras == kExtrasShed ? N60_STAGE_FLAG_SHED : 0u;
     const uint32_t lanes = mains + subs;
     const uint64_t mainMask = maskOf(0, mains);
@@ -183,6 +189,12 @@ void fullChain(Built &b, double rate, uint32_t mains, uint32_t subs, uint32_t ro
     if (subs > 1) {
         bm.push_back(static_cast<float>(subs - 1));  // extension word: extra subs
         for (uint32_t s = 1; s < subs; ++s) { bm.push_back(static_cast<float>(mains + s)); bm.push_back(0); bm.push_back(0); bm.push_back(0); }
+    } else if (bassPhase != nullptr) {
+        bm.push_back(0);  // extension word: no extra subs (the filter spec and phase trailers need it)
+    }
+    if (bassPhase != nullptr) {
+        bm.insert(bm.end(), {static_cast<float>(N60_GRAPH_FILTER_LINKWITZ_RILEY), 4, static_cast<float>(N60_GRAPH_FILTER_LINKWITZ_RILEY), 4});
+        bm.insert(bm.end(), bassPhase->begin(), bassPhase->end());
     }
     b.add(N60_STAGE_BASS_MGMT, 11, bm, mainMask);
     b.add(N60_STAGE_ROOM_FIR, 12, decaying(roomTaps, 6, 0.02f), mainMask);
@@ -263,10 +275,24 @@ void multiband5(Built &b, double rate) {
 }
 
 // Scenario ids. R4 splits into 2 and 8 lanes.
-const char *const kScenarioIds[] = {"R1", "R2", "R3", "R4a", "R4b", "R4c", "R4d", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R12w", "R13", "R13s", "R14", "R15", "R16", "R17", "R18", "R19"};
+const char *const kScenarioIds[] = {"R1", "R2", "R3", "R4a", "R4b", "R4c", "R4d", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R12w", "R13", "R13s", "R14", "R15", "R16", "R17", "R18", "R19", "R21"};
 
 bool buildScenario(const std::string &id, double rate, uint32_t block, Built &b) {
     if (id == "R1") { b.begin(rate, block, 4); fullChain(b, rate, 2, 2, 8192); return true; }
+    // R21 (E38 S9, G25): the R1 chain on stereo plus one sub with the longest linear-phase bass trailer the product builds
+    // (the Music-only 250 ms budget less the FIR partition; the render cost depends only on the tap counts).
+    if (id == "R21") {
+        const uint32_t L = std::min(static_cast<uint32_t>(rate * 0.25) - N60_FIR_PARTITION_FRAMES, N60_BASS_PHASE_MAX_LATENCY_FRAMES);
+        const uint32_t taps = std::min(2 * L + 1, N60_FIR_MAX_TAPS_LONG);
+        std::vector<float> phase = {static_cast<float>(N60_BASS_PHASE_LINEAR), static_cast<float>(L), static_cast<float>(taps),
+                                    static_cast<float>(taps)};
+        const std::vector<float> high = decaying(taps, 21, 0.01f), low = decaying(taps, 22, 0.01f);
+        phase.insert(phase.end(), high.begin(), high.end());
+        phase.insert(phase.end(), low.begin(), low.end());
+        b.begin(rate, block, 3);
+        fullChain(b, rate, 2, 1, 8192, kExtrasNone, &phase);
+        return true;
+    }
     if (id == "R2") { b.begin(rate, block, 8); fullChain(b, rate, 6, 2, 4096); return true; }
     if (id == "R3") { b.begin(rate, block, 16); fullChain(b, rate, 12, 4, 4096); return true; }
     if (id == "R4a") { b.begin(rate, block, 2); longFir(b, 2); return true; }
@@ -973,6 +999,11 @@ bool tinyJudgedFor(const std::string &scn, double rate) { return scn == "R17" ||
 
 // E14 S4 (G11): the scenarios whose "reset" row (a ref-size block that starts with a history reset) is judged like "ref".
 bool resetJudgedFor(const std::string &scn) { return scn == "R19"; }
+// E35 G19: above 192 kHz R18 also runs a 32-frame "small" block, the smallest output buffer at which the product renders
+// surround from two speakers there (ProgramSurroundDecision.minimumBufferFramesAbove192k, 32). The row is judged with the
+// R18 budget, so the nightly enforces that threshold instead of inferring it from the 16-frame rows.
+constexpr uint32_t kR18SmallFrames = 32;
+bool smallRowFor(const std::string &scn, double rate) { return scn == "R18" && rate > 192000.5; }
 
 // Budget gate on the "ref" rows: budgets.json holds "<scenario>/mean", "<scenario>/p999" and "<scenario>/fade2x" (twice the
 // mean must fit). R4a and R4b share R4's entry. Breaches are warnings unless enforce.
@@ -986,10 +1017,11 @@ Gate compareBudgets(const Results &cur, const Results &bud, bool enforce) {
         // E35 S3 (G7, G14): R17, and R18 up to 192 kHz, are judged on the "tiny" 16-frame row as well, where the
         // partition-completing callback is a large share of the block (tinyJudgedFor).
         const char *judged = (scn == "R2" || scn == "R3") ? "refw" : "ref";
-        const bool tinyJudged = kv.first.compare(b + 1, c - b - 1, "tiny") == 0 &&
-                                tinyJudgedFor(scn, std::atof(kv.first.substr(a + 1, b - a - 1).c_str()));
+        const double rowRate = std::atof(kv.first.substr(a + 1, b - a - 1).c_str());
+        const bool tinyJudged = kv.first.compare(b + 1, c - b - 1, "tiny") == 0 && tinyJudgedFor(scn, rowRate);
+        const bool smallJudged = kv.first.compare(b + 1, c - b - 1, "small") == 0 && smallRowFor(scn, rowRate);  // E35 G19
         const bool resetJudged = kv.first.compare(b + 1, c - b - 1, "reset") == 0 && resetJudgedFor(scn);
-        if (!tinyJudged && !resetJudged && kv.first.compare(b + 1, c - b - 1, judged) != 0) continue;
+        if (!tinyJudged && !smallJudged && !resetJudged && kv.first.compare(b + 1, c - b - 1, judged) != 0) continue;
         const std::string metric = kv.first.substr(c + 1);
         if (scn == "R4a" || scn == "R4b") scn = "R4";
         double limit = 0, value = kv.second;
@@ -1107,6 +1139,12 @@ int selfTest() {
         Results high = {{"R18/384000/tiny/p999", 0.85}};
         SELF(compareBudgets(low, bud18, true).fails == 1, "R18 tiny p99.9 over 0.8 at 192 kHz must fail");
         SELF(compareBudgets(high, bud18, true).fails == 0, "R18 tiny row at 384 kHz is reported, not judged");
+        // E35 G19: the 32-frame small row above 192 kHz is judged with the same budget.
+        Results smallBad = {{"R18/384000/small/p999", 0.85}};
+        Results smallOk = {{"R18/352800/small/p999", 0.7}, {"R18/352800/small/mean", 0.4}};
+        SELF(compareBudgets(smallBad, bud18, true).fails == 1, "R18 small p99.9 over 0.8 at 384 kHz must fail");
+        SELF(compareBudgets(smallOk, bud18, true).fails == 0, "R18 small row under its budget passes");
+        SELF(smallRowFor("R18", 352800) && !smallRowFor("R18", 192000) && !smallRowFor("R17", 384000), "small row only for R18 above 192 kHz");
     }
     {  // E14 S4 (G7, G11): R19 is judged on its ref and reset rows; its tiny row is reported only.
         Results bud19 = {{"R19/mean", 0.25}, {"R19/p999", 0.5}};
@@ -1248,19 +1286,20 @@ int main(int argc, char **argv) {
             // R17 and R18 also run a 16-frame "tiny" block (E35 G7): the smallest buffer Core Audio offers at high rates.
             // R17's tiny row is judged, and R18's up to 192 kHz (tinyJudgedFor; the BINAURAL stage spreads its partition
             // work since G14).
+            // E35 G19: R18 above 192 kHz adds the judged 32-frame "small" block (smallRowFor).
             // R19 has a fourth, "reset" row (E14 G11): ref-size blocks that each start with a history reset.
-            const int blockKinds = cfg.profileOnly ? 1 : (id == "R19" ? 4 : id == "R17" || id == "R18" ? 3 : 2);
+            const int blockKinds = cfg.profileOnly ? 1 : (id == "R19" || smallRowFor(id, rate)) ? 4 : (id == "R17" || id == "R18" ? 3 : 2);
             for (int blockKind = 0; blockKind < blockKinds; ++blockKind) {
-                const uint32_t frames = blockKind == 0 || blockKind == 3 ? refFrames(rate) : blockKind == 1 ? refFrames(rate) / 4 : 16u;
-                const char *label = blockKind == 0 ? "ref" : blockKind == 1 ? "stress" : blockKind == 2 ? "tiny" : "reset";
+                const uint32_t frames = blockKind == 0 || (blockKind == 3 && id == "R19") ? refFrames(rate) : blockKind == 1 ? refFrames(rate) / 4 : blockKind == 2 ? 16u : kR18SmallFrames;
+                const char *label = blockKind == 0 ? "ref" : blockKind == 1 ? "stress" : blockKind == 2 ? "tiny" : id == "R19" ? "reset" : "small";
                 Cell cell;
                 bool finite = true;
                 std::vector<n60_profile_entry> prof;
                 Config cc = cfg;
                 if ((blockKind == 0 && id != "R2" && id != "R3") || (blockKind == 2 && tinyJudgedFor(id, rate)) ||
-                    (blockKind == 3 && resetJudgedFor(id))) cellLimits(cc, budIn, id);
+                    (blockKind == 3 && (resetJudgedFor(id) || smallRowFor(id, rate)))) cellLimits(cc, budIn, id);
                 double publishMs = 0;
-                gResetEvery = blockKind == 3 ? 16u : 0u;
+                gResetEvery = (blockKind == 3 && id == "R19") ? 16u : 0u;
                 const bool ran = runCellPublish(id, rate, frames, cc, cell, finite, (cfg.profile && blockKind == 0) ? &prof : nullptr, 0, publishMs);
                 gResetEvery = 0;
                 if (!ran) {
@@ -1330,7 +1369,7 @@ int main(int argc, char **argv) {
             for (const std::string &id : cfg.scenarios) {
                 const bool w = (id == "R2" || id == "R3");
                 for (double rate : cfg.rates) {
-                    for (const char *label : {"ref", "stress", "refw", "tiny", "reset"}) {
+                    for (const char *label : {"ref", "stress", "refw", "tiny", "small", "reset"}) {
                         const bool isW = std::strcmp(label, "refw") == 0, isStress = std::strcmp(label, "stress") == 0;
                         const bool isTiny = std::strcmp(label, "tiny") == 0;  // R17, R18 (E35 G7, G6) and R19 (E14 G5, reported only)
                         const bool isReset = std::strcmp(label, "reset") == 0;  // R19 only (E14 G11), judged like ref
@@ -1342,7 +1381,7 @@ int main(int argc, char **argv) {
                         const std::string km = key(id, rate, label, "mean"), kp = key(id, rate, label, "p999");
                         if (!res.count(kp) || !cellNeedsRetry(res, baseIn, cc, km, kp)) continue;
                         if (!any) { std::this_thread::sleep_for(std::chrono::seconds(3)); any = true; }
-                        const uint32_t frames = isTiny ? 16u : isStress ? refFrames(rate) / 4 : refFrames(rate);
+                        const uint32_t frames = isTiny ? 16u : std::strcmp(label, "small") == 0 ? kR18SmallFrames : isStress ? refFrames(rate) / 4 : refFrames(rate);
                         Cell cell;
                         bool finite = true;
                         gResetEvery = isReset ? 16u : 0u;

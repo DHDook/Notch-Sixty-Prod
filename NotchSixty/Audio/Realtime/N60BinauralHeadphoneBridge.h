@@ -17,6 +17,7 @@
 #include "n60/loudness_capture.h"
 #include "n60/protection.h"
 #include "n60/graph.h"
+#include "n60/host.h"
 #include "../UnifiedGraph/N60GraphAudioUnitRack.h"
 
 #ifdef __cplusplus
@@ -83,11 +84,17 @@ typedef struct N60BinauralHeadphoneBridge {
     // latches it at the next block, ramps the output gain linearly to zero and raises the complete flag.
     uint32_t shutdownFadeTotal;
     uint32_t shutdownFadeRemaining;
+    // E38 I6 fix: callback-owned processing-off hold, a reversible linear ramp to 0 (processing off, session kept
+    // running) or back to 1, latched once per block from `processingOffHoldWanted`. Multiplies the per-frame gain.
+    n60_host_ramp processingOffHoldRamp;
+    bool processingOffHoldApplied;
 
     _Atomic bool outputGateOpen;
     _Atomic uint32_t outputGainBits;
     _Atomic uint32_t shutdownFadeRequestFrames;
     _Atomic bool shutdownFadeComplete;
+    _Atomic bool processingOffHoldWanted;
+    _Atomic uint32_t processingOffHoldFadeFrames;
     _Atomic bool meteringDemand;
     _Atomic uint32_t meterPeakLeftBits;
     _Atomic uint32_t meterPeakRightBits;
@@ -233,6 +240,7 @@ static inline N60BinauralHeadphoneBridge * _Nullable N60BinauralHeadphoneBridgeC
         N60BinauralHeadphoneFloatToBits(1.0f),
         memory_order_relaxed
     );
+    bridge->processingOffHoldRamp = (n60_host_ramp){ .currentGain = 1.0f, .startGain = 1.0f, .targetGain = 1.0f };
     return bridge;
 }
 
@@ -315,6 +323,12 @@ static inline bool N60BinauralHeadphoneBridgeReset(
     bridge->shutdownFadeRemaining = 0u;
     atomic_store_explicit(&bridge->shutdownFadeRequestFrames, 0u, memory_order_relaxed);
     atomic_store_explicit(&bridge->shutdownFadeComplete, false, memory_order_relaxed);
+    // E38 I6 fix: the hold survives a reset at its wanted gain, with no ramp in progress.
+    bridge->processingOffHoldApplied = atomic_load_explicit(&bridge->processingOffHoldWanted, memory_order_acquire);
+    {
+        const float held = bridge->processingOffHoldApplied ? 0.0f : 1.0f;
+        bridge->processingOffHoldRamp = (n60_host_ramp){ .currentGain = held, .startGain = held, .targetGain = held };
+    }
     atomic_store_explicit(
         &bridge->outputGateOpen,
         bridge->outputGateMinimumBufferedFrames == 0u,
@@ -514,6 +528,8 @@ static inline float N60BinauralHeadphoneNextOutputGain(
     float masterGain
 ) {
     if (bridge == NULL) return masterGain;
+    // E38 I6 fix: the processing-off hold multiplies the master, startup and shutdown gains.
+    masterGain *= n60_host_ramp_next(&bridge->processingOffHoldRamp);
     float shutdown = 1.0f;
     if (bridge->shutdownFadeTotal != 0u) {
         shutdown = (float)bridge->shutdownFadeRemaining / (float)bridge->shutdownFadeTotal;
@@ -551,6 +567,43 @@ static inline void N60BinauralHeadphoneBridgeRequestShutdownFade(N60BinauralHead
 
 static inline bool N60BinauralHeadphoneBridgeShutdownFadeComplete(const N60BinauralHeadphoneBridge * _Nullable bridge) {
     return bridge != NULL && atomic_load_explicit(&bridge->shutdownFadeComplete, memory_order_acquire);
+}
+
+/// Callback only, once per block (E38 I6 fix): starts a hold ramp when the wanted state changed. A change during a
+/// ramp starts from the gain reached, so the output never steps.
+static inline void N60BinauralHeadphoneBridgeLatchProcessingOffHold(N60BinauralHeadphoneBridge * _Nonnull bridge) {
+    const bool wanted = atomic_load_explicit(&bridge->processingOffHoldWanted, memory_order_acquire);
+    if (wanted == bridge->processingOffHoldApplied) return;
+    bridge->processingOffHoldApplied = wanted;
+    n60_host_ramp * const ramp = &bridge->processingOffHoldRamp;
+    const uint32_t frames = atomic_load_explicit(&bridge->processingOffHoldFadeFrames, memory_order_relaxed);
+    ramp->startGain = ramp->currentGain;
+    ramp->targetGain = wanted ? 0.0f : 1.0f;
+    ramp->totalFrames = frames;
+    ramp->remainingFrames = frames;
+    if (frames == 0u) ramp->currentGain = ramp->targetGain;
+}
+
+/// Control plane (E38 I6 fix): processing off with the session kept running. `silenced` ramps the output to 0 over
+/// `fadeFrames` (0: at the next block); false ramps back to 1. Allocation: none. Synchronisation: a relaxed store of
+/// the length, then a release store of the wanted state; the callback latches both at its next block. Latency: one
+/// block plus the fade. Any sample rate. Reset keeps the wanted state, with no ramp.
+static inline void N60BinauralHeadphoneBridgeSetProcessingOffHold(
+    N60BinauralHeadphoneBridge * _Nullable bridge, bool silenced, uint32_t fadeFrames
+) {
+    if (bridge == NULL) return;
+    atomic_store_explicit(&bridge->processingOffHoldFadeFrames, fadeFrames, memory_order_relaxed);
+    atomic_store_explicit(&bridge->processingOffHoldWanted, silenced, memory_order_release);
+}
+
+/// Control plane, ONLY before IO starts (the session initialiser): sets the hold at once, so a silent start renders no
+/// block at full level. It writes callback-owned fields; `AudioDeviceStart` orders them before the first callback.
+static inline void N60BinauralHeadphoneBridgeSetProcessingOffHoldImmediate(N60BinauralHeadphoneBridge * _Nonnull bridge, bool silenced) {
+    atomic_store_explicit(&bridge->processingOffHoldFadeFrames, 0u, memory_order_relaxed);
+    atomic_store_explicit(&bridge->processingOffHoldWanted, silenced, memory_order_release);
+    bridge->processingOffHoldApplied = silenced;
+    const float held = silenced ? 0.0f : 1.0f;
+    bridge->processingOffHoldRamp = (n60_host_ramp){ .currentGain = held, .startGain = held, .targetGain = held };
 }
 
 static inline OSStatus N60BinauralHeadphoneCaptureIOProc(
@@ -641,6 +694,7 @@ static inline OSStatus N60BinauralHeadphoneOutputIOProc(
         atomic_load_explicit(&bridge->outputGainBits, memory_order_acquire)
     );
     N60BinauralHeadphoneBridgeLatchShutdownFade(bridge);
+    N60BinauralHeadphoneBridgeLatchProcessingOffHold(bridge);
     const bool meterDemand = atomic_load_explicit(
         &bridge->meteringDemand, memory_order_acquire
     );

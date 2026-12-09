@@ -332,6 +332,8 @@ final class CoreAudioNChannelTransportSession {
     }
 
     private var bridge: UnsafeMutablePointer<N60LiveNChannelBridge>?
+    /// E38 I6 fix: true while processing is off and the session renders silence (`setOutputSilenced`).
+    private(set) var outputSilenced = false
     /// E6 S8b2b: the libn60core graph rendering this session (the only renderer, so a setup the
     /// core refuses fails the start). Created before IO starts and released only after
     /// the bridge is destroyed (see `stop`), so the callback never sees it freed.
@@ -408,7 +410,8 @@ final class CoreAudioNChannelTransportSession {
         unifiedGraphConfiguration: UnifiedGraphConfiguration,
         ancFeedSplitter: N60SpeakerBusSplitterSnapshot? = nil,
         satelliteDriver: SatelliteDeviceDriving? = nil,
-        satelliteFlagEnabled: Bool? = nil
+        satelliteFlagEnabled: Bool? = nil,
+        outputSilenced: Bool = false
     ) throws {
         self.selectedOutput = selectedOutput
         self.routePlan = routePlan
@@ -702,6 +705,9 @@ final class CoreAudioNChannelTransportSession {
             // With a host-fed Quiet Zone the user's volume sits in the graph (OUTPUT_GAIN), so the anti-noise ignores it;
             // the bridge gain stays at unity and only carries the start and stop fades.
             N60LiveNChannelBridgeSetOutputGain(newBridge, hostedAnc == nil ? outputGain : 1)
+            // E38 I6 fix: a silent start (processing off) renders no block at full level; IO has not started yet.
+            N60LiveNChannelBridgeSetProcessingOffHoldImmediate(newBridge, outputSilenced)
+            self.outputSilenced = outputSilenced
 
             if driverLayout == nil {
                 var aggregateSpec = TapAggregateSpec(
@@ -968,6 +974,17 @@ final class CoreAudioNChannelTransportSession {
         }
     }
 #endif
+
+    /// E38 I6 fix: processing off with the session kept running. Silenced, the bridge ramps every output lane to 0 over
+    /// `CoreAudioTransportSession.processingOffFadeMilliseconds` and keeps rendering zeros, so the session's own
+    /// `.mutedWhenTapped` tap keeps other apps off the output; false ramps back. Control thread; two atomic stores, the
+    /// callback latches them at its next block. Any sample rate and channel count.
+    func setOutputSilenced(_ silenced: Bool) {
+        guard let bridge, !stopped else { return }
+        outputSilenced = silenced
+        let frames = max(outputFormat.sampleRate, 1) * CoreAudioTransportSession.processingOffFadeMilliseconds / 1_000
+        N60LiveNChannelBridgeSetProcessingOffHold(bridge, silenced, UInt32(min(max(frames.rounded(), 1), Double(UInt32.max))))
+    }
 
     func setOutputGain(_ gain: Float) {
         ancLock.lock()

@@ -3,7 +3,7 @@ import XCTest
 @testable import NotchSixty
 
 @MainActor
-final class RoomCorrectionCalibrationControllerTests: XCTestCase {
+class RoomCorrectionCalibrationControllerTests: XCTestCase {
     private struct OutputCatalogFixture: OutputDeviceCataloging {
         let devices: [AudioOutputDevice]
         func outputDevices() throws -> [AudioOutputDevice] { devices }

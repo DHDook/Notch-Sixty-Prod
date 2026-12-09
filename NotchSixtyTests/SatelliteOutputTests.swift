@@ -342,7 +342,7 @@ final class SatelliteOutputTests: XCTestCase {
         XCTAssertFalse(SatelliteOutputController.isEligible(routePlan: multi, selectedOutputUID: "sub", flagEnabled: true))
         let single = Self.plan(uids: ["main"], reference: "main")
         XCTAssertFalse(SatelliteOutputController.isEligible(routePlan: single, selectedOutputUID: "main", flagEnabled: true))
-        XCTAssertFalse(FeatureFlags.isEnabledProcessWide(.clockSync) && !FeatureFlag.clockSync.graduated, "the flag stays dark in S2")
+        XCTAssertTrue(FeatureFlag.clockSync.graduated, "graduated in E37 S6")
     }
 
     func testLayoutFlattensDevicesInRouteOrderAndNeedsEveryDevice() {

@@ -32,11 +32,26 @@ struct SystemSetupSpeakersStep<Model: SpeakerArrangementEditing>: View {
                     "Crossover \(Int(model.topologyPreset.crossoverHz)) Hz",
                     value: $model.topologyPreset.crossoverHz,
                     in: SystemSetupTopologyPreset.crossoverRangeHz, step: 5)
+                // E38 S12: the suggestion from the guided seat captures (Speakers page only).
+                if let line = model.speakersCrossoverSuggestion {
+                    CrossoverSuggestionLineView(line: line) { model.useSpeakersCrossoverSuggestion() }
+                    if line.canUse {
+                        Text("After Use, the guided setup's Bass step redesigns the subwoofer blend from the same measurements.")
+                            .font(DesignType.caption.font).foregroundStyle(.secondary)
+                    }
+                }
                 // E12 S16b: the slope the retired Crossover Design card used to set.
                 Picker("Crossover slope", selection: $model.topologyPreset.slope) {
                     ForEach(CrossoverTopology.allCases) { Text($0.displayName).tag($0) }
                 }
                 .accessibilityIdentifier("speakers-crossover-slope")
+                // E38 S9: the crossover phase, on the N-channel graph's subwoofer outputs.
+                if choices.bass == .dspToSubOutputs, let phase = model.crossoverPhaseContext {
+                    CrossoverPhasePicker(
+                        choice: $model.topologyPreset.phase, crossoverHz: model.topologyPreset.crossoverHz,
+                        slope: model.topologyPreset.slope, sampleRate: phase.sampleRate, lowLatency: phase.lowLatency,
+                        notice: phase.notice, unsupportedPath: phase.unsupportedPath)
+                }
             }
             if choices.bass == .downstreamReceiver {
                 Text(SystemCapabilityMatrix.receiverAdvice).font(DesignType.caption.font).foregroundStyle(.secondary)

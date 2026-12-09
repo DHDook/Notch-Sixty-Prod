@@ -230,6 +230,30 @@ by the FIR carry and its fixed 12,288-frame settle, which no cut can skip withou
 across a publish is not needed on this evidence. The publish itself (stage design, FIR partitioning) is up to about
 10 ms on the control thread for R16, which `n60_graph_prepare` now moves off it (G11).
 
+### Nightly figures (E23 S9 part 6, G99)
+
+First green `macos-full` run on `main` after S6b and S9 part 4: run 47899572491 (7 Dec 2026, commit `ab4ed35`),
+hosted macOS arm64 runner, `n60_bench --workers 2`, reference block, mean / p99.9 load % of the block period, and the
+control-thread publish time:
+
+| Row | 48 kHz | 192 kHz | 352.8 kHz | 384 kHz | publish (48 / 384 kHz) |
+|---|---|---|---|---|---|
+| R1 (steady) | 2.57 / 5.82 | 9.71 / 13.20 | 19.51 / 41.99 | 20.52 / 27.17 | |
+| R2 (steady, single thread) | 4.47 / 11.77 | 22.22 / 53.64 | 37.25 / 86.25 | 37.05 / 92.95 | |
+| R12 (idle) | 0.02 / 0.03 | 0.09 / 0.10 | 0.16 / 0.16 | 0.17 / 0.22 | |
+| R12w (wake block) | 2.31 / 2.31 | 8.32 / 8.32 | 15.50 / 15.50 | 18.72 / 18.72 | |
+| R14 (rebuild, R1 chain) | 5.16 / 8.53 | 22.47 / 60.69 | 37.24 / 58.27 | 39.60 / 54.04 | 0.24 / 0.22 ms |
+| R15 (rebuild, R2 chain) | 8.54 / 13.80 | 36.21 / 54.65 | 63.91 / 72.09 | 68.12 / 75.05 | 0.15 / 0.15 ms |
+| R16 (rebuild, 8 long FIRs) | 4.10 / 15.81 | 21.86 / 82.20 | 41.38 / 130.27 | 41.19 / 104.05 | 16.2 / 16.7 ms |
+
+R12 stays under 1% of R1 at every rate (limit 10%) and R12w's single wake block is under R1's p99.9 at every rate, so
+the S5a limits hold on the runner. R14's mean is at most 39.6% (limit 80%). The runner is about twice as slow as the
+local M4 (R1 384 kHz 20.5% against 11.1%), as recorded for G33. R15 and R16 now have baseline entries
+(`baseline-macos-arm64.json`, ref and stress rows of this run), so the 1.5x regression gate covers their means; they
+still have no budget. R16's p99.9 at 352.8 and 384 kHz is over the block period on the runner (one rebuild of eight
+distinct 262,144-tap FIRs, rendered beside the old snapshot); the same run reads R2's steady p99.9 at 86 to 93%, so the
+tail is runner noise as much as cost. The check on the reference Mac is an E22 S11 bench item.
+
 ## R17: crosstalk canceller (E35 S3)
 
 The CROSSTALK stage (graph ABI v58) alone on two lanes, with decaying filters, at the reference and stress blocks and a
@@ -257,8 +281,16 @@ session, 16-frame block, load % of the block period:
 
 Budget: R17 is judged with the R1 limits (mean at most 25%, p99.9 at most 50%) on its reference row and on its tiny row
 (`budgets.json`, `compareBudgets`); the stress row is not judged. Baseline rows for R17 are in
-`core/bench/baseline-macos-arm64.json`; they are provisional (the local M4 run scaled per rate by the committed R1 reference
-mean over the same run's R1 reference mean, 1.7x to 2.1x) until the first nightly replaces them (E35 G10).
+`core/bench/baseline-macos-arm64.json`, taken from the hosted runner (manual `macos-full` bench run 47899572491 on `main`,
+7 Dec 2026; they replaced the provisional M4-scaled rows, E35 G10). On the runner the budget holds on every judged row:
+
+| Block | 48 kHz mean | 48 kHz p99.9 | 384 kHz mean | 384 kHz p99.9 | 384 kHz max |
+|---|---|---|---|---|---|
+| Reference | 0.13 | 0.23 | 4.0 | 5.7 | 5.7 |
+| Tiny (16 frames) | 0.18 | 1.5 | 4.5 | 33 | 104 |
+
+The highest tiny p99.9 at any rate is 33% (384 kHz), under the 50% limit; the worst single tiny block at 384 kHz (104%) is
+one block in the run and is not judged (the budget is the p99.9).
 
 ## R18: surround from two speakers (E35 S3 part 5)
 
@@ -284,7 +316,22 @@ fall in different callbacks. The latency is unchanged.
 Budget: the ref row with the R2 mean limit (at most 50%) and p99.9 at most 80%; the tiny row with the same limits up to
 192 kHz. Above 192 kHz the product folds the programme instead of rendering at an output buffer under 32 frames
 (`ProgramSurroundDecision.minimumBufferFramesAbove192k`: the M4's 50 to 59% would exceed 80% on an M1), so those tiny rows
-are reported only. No baseline rows yet; the first nightly provides them (G15).
+are reported only. Above 192 kHz R18 also runs a 32-frame "small" block, the smallest buffer the product renders at there,
+judged with the same limits, so the nightly enforces the threshold (E35 G19).
+
+Hosted runner (manual `macos-full` bench run 47899572491 on `main`, 7 Dec 2026), load % of the block period; the baseline
+rows in `core/bench/baseline-macos-arm64.json` come from this run (G15):
+
+| Block | 48 kHz mean | 48 kHz p99.9 | 192 kHz mean | 192 kHz p99.9 | 384 kHz mean | 384 kHz p99.9 |
+|---|---|---|---|---|---|---|
+| Reference | 2.7 | 9.9 | 17.9 | 46.8 | 33.9 | 64.7 |
+| Tiny (16 frames) | 2.8 | 20.9 | 13.8 | 46.1 | 33.5 | 108 |
+
+Every judged row is inside the budget: the highest ref p99.9 is 64.7% (384 kHz) and the highest judged tiny p99.9 is 51.7%
+(176.4 kHz), both under 80%; means at most 33.9%. The 352.8 and 384 kHz tiny rows (99% and 108%) confirm that a 16-frame
+buffer there must fold. The 32-frame small row was added after that run; the runner-over-M4 ratio of the tiny rows at
+those rates (1.8x to 2.0x) applied to the M4 small rows (36% and 41%) gives about 71% and 73%, under 80%. If a nightly
+breaches it, `minimumBufferFramesAbove192k` goes to 64.
 
 ## Release optimisation
 

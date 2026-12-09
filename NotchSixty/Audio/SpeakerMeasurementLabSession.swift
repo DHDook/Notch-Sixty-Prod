@@ -25,6 +25,9 @@ struct SpeakerMeasurementLabProtocol:
     var coherentLeg: SpeakerMeasurementLabCoherentLeg? = nil
     /// E8 B2: the parent speaker source of a `driverNearField` protocol (capture identity). Optional and additive.
     var driverCaptureSource: MultichannelCalibrationSource? = nil
+    /// E11 S12: the steps of one distortion-vs-level series share this ID (one protocol per planned level). Optional and
+    /// additive: older archives decode it as nil.
+    var levelSeriesID: UUID? = nil
 
     var routedWayID: UUID? {
         guard case .routedWay(let id) = request.target else { return nil }
@@ -91,7 +94,14 @@ struct SpeakerMeasurementLabProtocol:
         else {
             throw SpeakerMeasurementLabSessionError.invalidProtocol
         }
-        if let excitationLevelDBFS {
+        if levelSeriesID != nil {
+            // E11 S12: a series step is an on-axis protocol at one planned level, never above the core's cap.
+            guard request.mode == .wholeSpeakerOnAxis,
+                  let excitationLevelDBFS,
+                  SpeakerMeasurementLabLevelSeriesPolicy.isPlannedLevel(excitationLevelDBFS) else {
+                throw SpeakerMeasurementLabSessionError.invalidProtocol
+            }
+        } else if let excitationLevelDBFS {
             guard excitationLevelDBFS.isFinite,
                   (-48.0 ... -12.0).contains(excitationLevelDBFS) else {
                 throw SpeakerMeasurementLabSessionError.invalidProtocol
@@ -259,6 +269,9 @@ struct SpeakerMeasurementLabCapture:
     var impulseResponse: [Float]
     var transferFunction: RoomCorrectionFrequencyResponse
     var quality: RoomCorrectionMeasurementQuality
+    /// E11 S12: THD and multitone results of a distortion-vs-level step, computed at capture time (the raw capture is
+    /// not kept). Optional and additive.
+    var levelDistortion: SpeakerMeasurementLabLevelDistortion? = nil
 }
 
 struct SpeakerMeasurementLabSession:
@@ -282,6 +295,9 @@ struct SpeakerMeasurementLabSession:
     var captures: [SpeakerMeasurementLabCapture]
     var createdAt: Date = Date()
     var modifiedAt: Date = Date()
+    /// E11 S12: where each distortion-vs-level series stopped. The series' steps above the stop are closed: they are
+    /// never played and count as done. Optional and additive.
+    var levelSeriesStops: [SpeakerMeasurementLabLevelSeriesStop]? = nil
 
     func validateStructure() throws {
         guard schemaVersion == Self.currentSchemaVersion,
@@ -332,11 +348,16 @@ struct SpeakerMeasurementLabSession:
             }
         }
 
+        try validateLevelSeriesStops()
+
         for capture in captures {
             let captureLevelValid: Bool
             if let level = capture.excitationLevelDBFS {
+                // E11 S12: series steps go up to the level cap; every other capture keeps the -12 dBFS ceiling.
+                let ceiling = protocols.first(where: { $0.id == capture.protocolID })?.levelSeriesID != nil
+                    ? MeasurementCore.LevelSeriesRules.hardCapDBFS : -12.0
                 captureLevelValid =
-                    level.isFinite && level >= -48.0 && level <= -12.0
+                    level.isFinite && level >= -48.0 && level <= ceiling
             } else {
                 captureLevelValid = true
             }
@@ -619,7 +640,10 @@ struct SpeakerMeasurementLabSessionOrchestrator: Sendable {
             }.count
             let bounded = min(count, labProtocol.request.repeatCount)
             completed += bounded
-            if bounded >= labProtocol.request.repeatCount {
+            if session.isClosedByLevelSeriesStop(labProtocol) {
+                // E11 S12: a step above a stop is never played; it counts as done with what it has.
+                completedProtocols += 1
+            } else if bounded >= labProtocol.request.repeatCount {
                 completedProtocols += 1
             } else if next == nil {
                 next = SpeakerMeasurementLabSessionStep(
@@ -631,8 +655,10 @@ struct SpeakerMeasurementLabSessionOrchestrator: Sendable {
 
         return SpeakerMeasurementLabSessionProgress(
             completedCaptureCount: completed,
-            requiredCaptureCount: session.protocols.reduce(0) {
-                $0 + $1.request.repeatCount
+            requiredCaptureCount: session.protocols.reduce(0) { total, labProtocol in
+                total + (session.isClosedByLevelSeriesStop(labProtocol)
+                    ? min(session.captures.filter { $0.protocolID == labProtocol.id }.count, labProtocol.request.repeatCount)
+                    : labProtocol.request.repeatCount)
             },
             completedProtocolCount: completedProtocols,
             requiredProtocolCount: session.protocols.count,
@@ -658,7 +684,8 @@ struct SpeakerMeasurementLabSessionOrchestrator: Sendable {
               step.labProtocol.captureSource == capture.source,
               session.protocols.contains(
                   where: { $0.id == step.labProtocol.id }
-              ) else {
+              ),
+              !session.isClosedByLevelSeriesStop(step.labProtocol) else {
             throw SpeakerMeasurementLabSessionError
                 .captureDoesNotMatchStep
         }
@@ -700,6 +727,9 @@ struct SpeakerMeasurementLabSessionOrchestrator: Sendable {
 
         var updated = session
         updated.captures.remove(at: latest.offset)
+        // E11 S12: retrying the step a series stopped at reopens it (and the steps above), so the rule runs again.
+        updated.levelSeriesStops?.removeAll { $0.protocolID == protocolID }
+        if updated.levelSeriesStops?.isEmpty == true { updated.levelSeriesStops = nil }
         updated.modifiedAt = modifiedAt
         try updated.validateStructure()
         return updated

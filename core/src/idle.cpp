@@ -11,6 +11,7 @@
 #include "stages_matrix.hpp"
 #include "stages_mimo.hpp"
 #include "stages_multiband.hpp"
+#include "stages_system.hpp"
 #include "shed.hpp"
 #include "upmix/stage.hpp"
 #include "xtc/stage.hpp"
@@ -95,7 +96,8 @@ uint32_t bassMgmtTail(const SnapHeader *h, const StageRec &r) {
             i += 4 * n;
         }
     }
-    return clampFrames(2.0 * (split + eq) + 64.0 + kRampFrames, rate);
+    // E38 S8: a phase mode adds its FIRs and alignment delays (whole lengths, as the FIR stage's tail).
+    return clampFrames(2.0 * (split + eq) + 64.0 + kRampFrames + static_cast<double>(systemHistoryFrames(h, r)), rate);
 }
 
 // CLEANUP: the parts run in series and each is on or off through a 5 ms mix, so the tail is the sum of the parts that are on.

@@ -18,7 +18,7 @@
 extern "C" {
 #endif
 
-#define N60_MEASURE_ABI_VERSION 7 /* v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
+#define N60_MEASURE_ABI_VERSION 9 /* v9 (E21 S14 part 2): power spectrum, spectrum plan and linear convolution (n60_measure_power_spectrum, n60_measure_spectrum_plan_*, n60_measure_convolve); v8 (E11 S12): distortion and compression against level (n60_measure_level_*, n60_measure_multitone_*); v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
 
 #define N60_MEASURE_OK 0
 #define N60_MEASURE_ERR_ARGUMENT (-1)
@@ -36,6 +36,7 @@ extern "C" {
 #define N60_MEASURE_ERR_MOVAVG_TOO_FEW (-13)     /* v7: fewer accepted moving-mic frames than min_frames */
 #define N60_MEASURE_ERR_MOVAVG_REJECTED (-14)    /* v7: more than max_reject_fraction of the frames were rejected */
 #define N60_MEASURE_ERR_MOVAVG_NO_SIGNAL (-15)   /* v7: the cell SNR at snr_centre_hz is under snr_db */
+#define N60_MEASURE_ERR_LEVEL_CAP (-16)          /* v8: a level plan or step above N60_MEASURE_LEVEL_CAP_DBFS */
 
 /* Largest offline transform: 2^24 points (a 30 s sweep plus tail at 384 kHz). */
 #define N60_MEASURE_MAX_TRANSFORM 16777216u
@@ -706,6 +707,154 @@ int32_t n60_measure_movavg_snapshot(const n60_measure_movavg *avg, double *frequ
  * ERR_MOVAVG_NO_SIGNAL when the take fails; the arrays and status are still written. */
 int32_t n60_measure_movavg_finish(const n60_measure_movavg *avg, double *frequency_hz, double *magnitude_db,
                                   double *snr_db_out, uint64_t capacity, n60_measure_movavg_status *status);
+
+/* ---- Distortion and compression against level (E11 S12, measure v8) ----
+ * Stepped-level sweeps per speaker (owner, 7 Dec 2026, E11 G3): start at -30 dBFS, step up 6 dB, never above the cap;
+ * stop when THD reaches 3 % or compression reaches 1 dB. Levels are the sweep's peak level (a sweep's RMS is 3 dB lower),
+ * so the top step's RMS stays under the generator's -6 dBFS RMS ceiling. Offline only, like the rest of this header:
+ * allocates, never throws, deterministic.
+ */
+#define N60_MEASURE_LEVEL_CAP_DBFS (-6.0)     /* no plan or step may exceed this (owner, E11 G3) */
+#define N60_MEASURE_LEVEL_MAX_STEPS 16u
+#define N60_MEASURE_LEVEL_BANDS 10u           /* octave bands centred 1 kHz x 2^k, k = -5 .. 4 (31.25 Hz .. 16 kHz) */
+
+#define N60_MEASURE_LEVEL_STOP_THD 1u         /* THD reached thd_stop_percent somewhere in the evaluation band */
+#define N60_MEASURE_LEVEL_STOP_COMPRESSION 2u /* an octave band compressed by compression_stop_db or more */
+
+typedef struct n60_measure_level_params {
+    uint32_t struct_size;
+    double start_dbfs;            /* first step: -30 */
+    double step_db;               /* rise per step: 6 (1 .. 12) */
+    double cap_dbfs;              /* last allowed step: -6; must be <= N60_MEASURE_LEVEL_CAP_DBFS */
+    double thd_stop_percent;      /* 3 */
+    double compression_stop_db;   /* 1 */
+    double low_hz;                /* evaluation band for THD and compression: 20 .. 20000 */
+    double high_hz;
+    uint32_t min_band_points;     /* an octave band with fewer transfer points reports no compression: 3 */
+} n60_measure_level_params;
+
+void n60_measure_level_defaults(n60_measure_level_params *params);
+
+/* The ascending step levels start, start + step, ... up to cap (inclusive within 1e-9 dB), at most MAX_STEPS.
+ * ERR_LEVEL_CAP when cap_dbfs or start_dbfs is above N60_MEASURE_LEVEL_CAP_DBFS. */
+int32_t n60_measure_level_plan(const n60_measure_level_params *params, double *levels_dbfs, uint32_t capacity,
+                               uint32_t *count_out);
+
+/* Centre of octave band `band` (0 .. N60_MEASURE_LEVEL_BANDS - 1); 0 for a bad index. */
+double n60_measure_level_band_centre_hz(uint32_t band);
+
+typedef struct n60_measure_level_step {
+    double level_dbfs;
+    double max_thd_percent;       /* largest THD over the evaluation band (0 when no point is in band) */
+    double max_thd_hz;            /* the fundamental where it occurs (0 when none) */
+    uint32_t thd_points;          /* THD points inside the band */
+    double max_compression_db;    /* largest octave-band compression (0 with no transfer delta) */
+    double max_compression_hz;    /* that band's centre (0 when none) */
+    uint32_t stop_flags;          /* N60_MEASURE_LEVEL_STOP_* */
+} n60_measure_level_step;
+
+/*
+ * One step. thd_db is the distortion analysis's THD curve (dB re the fundamental, N60_MEASURE_NO_DATA_DB where no
+ * harmonic is in band) against thd_frequency_hz. transfer_delta_db is this step's level-normalised transfer function
+ * minus the reference (lowest) step's, against delta_frequency_hz; pass NULL and 0 for the reference step. Compression
+ * in an octave band is minus the mean delta of its points (positive when the output rose less than the input).
+ * band_compression_db (N60_MEASURE_LEVEL_BANDS values, may be NULL) gets each band's compression or
+ * N60_MEASURE_NO_DATA_DB. ERR_LEVEL_CAP when level_dbfs is above the cap.
+ */
+int32_t n60_measure_level_assess_step(const n60_measure_level_params *params, double level_dbfs,
+                                      const double *thd_frequency_hz, const double *thd_db, uint32_t thd_count,
+                                      const double *delta_frequency_hz, const double *transfer_delta_db,
+                                      uint32_t delta_count, double *band_compression_db, n60_measure_level_step *out);
+
+typedef struct n60_measure_level_verdict {
+    uint32_t steps_run;           /* steps up to and including the first stop */
+    int32_t stop_index;           /* first step with a stop flag, or -1 */
+    uint32_t stop_flags;          /* that step's flags */
+    double clean_level_dbfs;      /* the highest step below the stop; N60_MEASURE_NO_DATA_DB when the first step stopped */
+    uint32_t reached_cap;         /* 1 when no step stopped and the last step is the plan's last level */
+} n60_measure_level_verdict;
+
+/* Steps must ascend (ERR_ARGUMENT otherwise). Steps after the first stop are ignored (the runner never plays them). */
+int32_t n60_measure_level_verdict_of(const n60_measure_level_params *params, const n60_measure_level_step *steps,
+                                     uint32_t count, n60_measure_level_verdict *out);
+
+/* ---- Multitone distortion (E11 S12, measure v8) ----
+ * A periodic multitone: equal-amplitude tones on odd FFT bins of one period (so second-order products land between
+ * tones), log spaced at tones_per_octave, seeded phases, scaled so the period's peak is peak_dbfs. Analysis averages
+ * the power spectra of whole periods under a 4-term Blackman-Harris window (robust to a separate-clock microphone's
+ * drift); a tone owns its bin +- guard_bins, and everything in the bins between two tones is distortion and noise.
+ */
+#define N60_MEASURE_MULTITONE_MAX_TONES 512u
+
+typedef struct n60_measure_multitone_params {
+    uint32_t struct_size;
+    double sample_rate;           /* 8 kHz .. 768 kHz */
+    uint32_t period_frames;       /* power of two, 4096 .. 2^21: n60_measure_multitone_period(sample_rate) */
+    double low_hz;                /* 20 */
+    double high_hz;               /* min(20000, 0.45 fs) */
+    uint32_t tones_per_octave;    /* 1 .. 24: 3 */
+    uint32_t guard_bins;          /* 2 .. 16: 4 (the window's main lobe) */
+    double peak_dbfs;             /* the step level; <= 0 */
+    uint32_t seed;                /* phases: 1 */
+} n60_measure_multitone_params;
+
+/* Smallest power of two >= sample_rate (one second or more), at least 4096; 0 for a bad rate. */
+uint32_t n60_measure_multitone_period(double sample_rate);
+void n60_measure_multitone_defaults(double sample_rate, double peak_dbfs, n60_measure_multitone_params *params);
+
+/* The tone bins (ascending, odd). A candidate closer than 2 guard_bins + 3 bins to the previous tone is skipped. */
+int32_t n60_measure_multitone_tones(const n60_measure_multitone_params *params, uint32_t *bins, uint32_t capacity,
+                                    uint32_t *count_out);
+
+/* One period (period_frames floats). Its largest |sample| is 10^(peak_dbfs / 20); rms_dbfs_out may be NULL. */
+int32_t n60_measure_multitone_generate(const n60_measure_multitone_params *params, float *out, uint64_t capacity,
+                                       double *rms_dbfs_out);
+
+typedef struct n60_measure_multitone_info {
+    uint32_t tone_count;
+    uint32_t gap_count;           /* points written: tone_count - 1 */
+    uint32_t periods_used;
+    double total_dn_db;           /* all gap power over all tone power */
+    double total_dn_percent;      /* 100 sqrt(that ratio) */
+} n60_measure_multitone_info;
+
+/*
+ * `periods` whole periods of `capture` from start_frame (start past the playback latency and the room's settling).
+ * Per gap between tones k and k + 1: frequency_hz the geometric mean of the two tones, tone_db their mean power (dB re
+ * a full-scale sine), dn_db the gap's power re that mean (distortion and noise). Arrays hold `capacity` points.
+ */
+int32_t n60_measure_multitone_analyze(const n60_measure_multitone_params *params, const float *capture, uint64_t count,
+                                      uint64_t start_frame, uint32_t periods, double *frequency_hz, double *tone_db,
+                                      double *dn_db, uint32_t capacity, n60_measure_multitone_info *info_out);
+
+/* ---- Spectrum and convolution helpers (v9, E21 S14 part 2) ----
+ * Shell analysis maths that used Accelerate (BRIR capture compensation, MIMO row-gain bounds, the unrouted plant model,
+ * the spectrogram and meters, the loopback probe) call these instead, so the maths are portable. Double precision. */
+
+/* |X[k]|^2 for k = 0 .. size/2 (size/2 + 1 values) of the first `count` samples of x zero padded (or cut) to `size`
+ * points, a power of two in [4, N60_MEASURE_MAX_TRANSFORM]. Unnormalised: X[k] = sum x[j] exp(-2 pi i jk / size).
+ * Allocates; for many frames of one size use a spectrum plan. */
+int32_t n60_measure_power_spectrum(const float *x, uint64_t count, uint64_t size, double *power_out,
+                                   uint64_t capacity);
+
+/* A reusable plan for many frames of one size (a worker thread's spectrogram or meter). Create allocates everything;
+ * n60_measure_spectrum_plan_power allocates nothing, so a worker may call it per frame. Not for the audio callback
+ * (double-precision offline transform, about 2 size log2(size) flops). One plan belongs to one thread at a time. */
+typedef struct n60_measure_spectrum_plan n60_measure_spectrum_plan;
+
+/* size a power of two in [4, N60_MEASURE_MAX_TRANSFORM]. Returns ERR_ARGUMENT, ERR_SIZE or ERR_ALLOC on failure. */
+int32_t n60_measure_spectrum_plan_create(uint64_t size, n60_measure_spectrum_plan **plan_out);
+void n60_measure_spectrum_plan_destroy(n60_measure_spectrum_plan *plan);
+uint64_t n60_measure_spectrum_plan_size(const n60_measure_spectrum_plan *plan);
+
+/* x holds `size` samples (window them first); power_out receives size/2 + 1 values, as n60_measure_power_spectrum. */
+int32_t n60_measure_spectrum_plan_power(n60_measure_spectrum_plan *plan, const float *x, double *power_out);
+
+/* Full linear convolution of a (a_count) and b (b_count): out_count = a_count + b_count - 1, which must fit
+ * out_capacity. Direct summation (double) when the shorter input has at most 32 samples, otherwise by FFT on the
+ * smallest power of two that holds the result (up to N60_MEASURE_MAX_TRANSFORM, else ERR_SIZE). */
+int32_t n60_measure_convolve(const float *a, uint64_t a_count, const float *b, uint64_t b_count, float *out,
+                             uint64_t out_capacity, uint64_t *out_count);
 
 #ifdef __cplusplus
 }

@@ -8,7 +8,6 @@
  * Nothing is played (shadow), so the two speakers enter only through the path
  * estimates given to the shadow, at fd.
  */
-#include <complex.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -17,6 +16,7 @@
 #include <string.h>
 
 #include "n60/fxlms.h"
+#include "n60_test_complex.h"
 
 /* Seeded xorshift Gaussian, as in ci/e4_fxlms_plant.h. */
 static uint64_t next_random(uint64_t *s) {
@@ -118,9 +118,9 @@ static void sim_run(Sim *s, double fs, double seconds) {
     }
 }
 
-static double complex response(const float *w, uint32_t taps, double hz, double fd) {
-    double complex acc = 0;
-    for (uint32_t k = 0; k < taps; ++k) acc += w[k] * cexp(-I * 2.0 * acos(-1.0) * hz * k / fd);
+static n60cx response(const float *w, uint32_t taps, double hz, double fd) {
+    n60cx acc = cx(0, 0);
+    for (uint32_t k = 0; k < taps; ++k) acc = cx_add(acc, cx_scale(cx_expi(-2.0 * acos(-1.0) * hz * k / fd), w[k]));
     return acc;
 }
 
@@ -211,7 +211,7 @@ static void test_fixed_point(double fs) {
         N60FeedForwardShadowCopyWeights(s.shadow, ch, w, TAPS);
         const double hz[] = {40.0, 60.0, 100.0};
         for (int i = 0; i < 3; ++i) {
-            const double err = cabs(response(w, TAPS, hz[i], fd) - response(seed, TAPS, hz[i], fd));
+            const double err = cx_abs(cx_sub(response(w, TAPS, hz[i], fd), response(seed, TAPS, hz[i], fd)));
             if (err > worst) worst = err;
         }
     }

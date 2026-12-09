@@ -133,6 +133,8 @@ struct UnifiedGraphBassManagement: Equatable, Sendable {
     /// when the crossover feeds the sub lanes). Takes the place of `steepSplit` when set.
     var filterSpec: [Float]?
     var subwoofers: [UnifiedGraphSubwoofer]
+    /// E38 S9: the phase-mode trailer (graph ABI 61); nil is minimum phase and leaves the parameters as before.
+    var phase: UnifiedGraphBassPhase?
 }
 
 struct UnifiedGraphProtection: Equatable, Sendable {
@@ -785,14 +787,25 @@ struct UnifiedGraphConfiguration: Equatable, Sendable {
                       subs[index].polarityInverted ? 1 : 0, Float(subs[index].eq.count)]
                 p += try peqParameters(subs[index].eq)
             }
-        } else if bass.steepSplit || bass.filterSpec != nil {
+        } else if bass.steepSplit || bass.filterSpec != nil || bass.phase != nil {
             p.append(0) // the filter-spec trailer needs the extension word (plain one-sub list)
         }
+        let family = Float(N60_GRAPH_FILTER_LINKWITZ_RILEY)
         if let spec = bass.filterSpec, spec.count == 4 {
             p += spec
         } else if bass.steepSplit {
-            let family = Float(N60_GRAPH_FILTER_LINKWITZ_RILEY)
             p += [family, 8, family, 8]
+        } else if bass.phase != nil {
+            p += [family, 4, family, 4] // the phase trailer needs the filter-spec trailer; this is the default split
+        }
+        // E38 S9: the phase trailer after the filter spec (G25: the resolver only sets it within the latency budget).
+        if let phase = bass.phase {
+            guard phase.mode != .minimum, (0...Int(N60_BASS_PHASE_MAX_LATENCY_FRAMES)).contains(phase.latencyFrames),
+                  (1...Int(N60_FIR_MAX_TAPS_LONG)).contains(phase.mainTaps.count),
+                  (1...Int(N60_FIR_MAX_TAPS_LONG)).contains(phase.bassTaps.count) else {
+                throw UnifiedGraphError.unsupportedConfiguration("crossover phase taps")
+            }
+            p += phase.trailer
         }
         return p
     }

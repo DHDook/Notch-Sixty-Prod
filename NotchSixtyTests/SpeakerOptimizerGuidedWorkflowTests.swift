@@ -2,7 +2,7 @@ import XCTest
 @testable import NotchSixty
 
 @MainActor
-final class SpeakerOptimizerGuidedWorkflowTests: XCTestCase {
+class SpeakerOptimizerGuidedWorkflowTests: XCTestCase {
     func testGuidedReviewExplicitApplyMeasuredAcceptanceAndRollback() throws {
         let fixture = try makeGuidedFixture()
         let store = GuidedFakeProfileStore(profile: fixture.profile)

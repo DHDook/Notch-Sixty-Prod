@@ -61,7 +61,7 @@ final class N60CoreABITests: XCTestCase {
             "n60_graph_abi_version", "n60_export_peq_biquad", "n60_fold_matrix_make", "n60_host_init", "n60_layout_describe", "n60_resample_output_count",
             "n60_measure_ess_describe", "n60_measure_deconvolve", "n60_measure_room_defaults",
             "n60_measure_chirp_defaults", "n60_measure_distortion_defaults", "n60_measure_decay_analyze",
-            "n60_measure_waterfall_defaults", "n60_monitor_ring_create", "n60_spl_create", "n60_rta_default_fft_size",
+            "n60_measure_waterfall_defaults", "n60_measure_level_defaults", "n60_measure_multitone_defaults", "n60_monitor_ring_create", "n60_spl_create", "n60_rta_default_fft_size",
             "n60_measure_predict_treated_length", "n60_mimo_abi_version", "n60_correct_abi_version",
             "n60_correct_design_defaults", "n60_correct_synth_defaults", "n60_correct_bass_channel_defaults",
             "n60_correct_multisub_search", "n60_correct_way_defaults", "n60_eq_linear_phase_design", "n60_xover_abi_version", "n60_headroom_abi_version", "n60_headroom_weighted_level", "n60_core_abi",

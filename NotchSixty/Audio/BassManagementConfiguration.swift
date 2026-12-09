@@ -105,6 +105,15 @@ struct BassManagementConfiguration: Equatable, Codable, Sendable {
     var physicalOutputMode: SpeakerCrossoverMode? = nil
     var upperFrequencyHz: Double? = nil
     var upperTopology: CrossoverTopology? = nil
+    /// E38 S9 (I4): the bass-management crossover's phase mode; nil reads as minimum phase (older profiles). Optional so
+    /// nil fields stay out of the encoded JSON and an older profile's fingerprint is unchanged.
+    var phaseMode: CrossoverPhaseMode? = nil
+    /// E38 S9: the phase-compensated weighting (S9 offers Full only, G23); nil reads as Full.
+    var phaseCompensation: CrossoverPhaseCompensation? = nil
+    /// E38 S9 (Q16): the latency budget for a phase mode; nil reads as Standard (100 ms).
+    var phaseLatencyBudget: CrossoverLatencyBudget? = nil
+    /// E38 S9 (Q17): the per-system Video mode. On, every crossover plays minimum phase and the choice is kept.
+    var videoMode: Bool? = nil
 
     var lowerFrequencyRange: ClosedRange<Double> {
         switch physicalOutputMode {

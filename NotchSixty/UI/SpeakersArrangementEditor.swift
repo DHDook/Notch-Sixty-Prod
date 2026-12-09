@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 // E12 S16 (G17): the speaker arrangement editor on the Speakers tab. The views are the wizard's Speakers step (they
@@ -15,6 +16,18 @@ protocol SpeakerArrangementEditing: ObservableObject {
     func chooseBass(_ bass: BassHandling)
     func chooseReceiverBass(_ receiverBass: ReceiverBass)
     func chooseSubwooferCount(_ count: Int)
+    /// E38 S12: the suggested crossover under the Crossover control; nil hides it.
+    var speakersCrossoverSuggestion: CrossoverSuggestionLine? { get }
+    /// E38 S12: Use on that line.
+    func useSpeakersCrossoverSuggestion()
+    /// E38 S9: what the crossover phase picker needs; nil hides it (`e38.crossover-phase-modes` off).
+    var crossoverPhaseContext: CrossoverPhaseContext? { get }
+}
+
+extension SpeakerArrangementEditing {
+    /// The wizard's Speakers step comes before any measurement, so it shows no suggestion (the Bass step does).
+    var speakersCrossoverSuggestion: CrossoverSuggestionLine? { nil }
+    func useSpeakersCrossoverSuggestion() {}
 }
 
 @MainActor
@@ -22,12 +35,39 @@ final class SpeakersArrangementEditorModel: ObservableObject, SpeakerArrangement
     private let engine: AudioIOEngine
     private let profiles: ProductProfileController
     @Published var topologyPreset = SystemSetupTopologyPreset(topology: .stereo) {
-        didSet { if topologyPreset != oldValue, !isLoading { crossoverChanged() } }
+        didSet {
+            if topologyPreset != oldValue, !isLoading {
+                // E38 S9: a phase-only edit (mode, budget, Video mode) leaves the arrangement and the calibration alone.
+                var others = topologyPreset
+                others.phase = oldValue.phase
+                if others == oldValue { applyPhaseChoice(previous: oldValue.phase) } else { crossoverChanged() }
+            }
+            if topologyPreset.crossoverHz != oldValue.crossoverHz || topologyPreset.slope != oldValue.slope {
+                refreshCrossoverSuggestion()
+            }
+        }
     }
+    /// E38 S12: set from `e38.crossover-suggest`; tests switch it directly.
+    var crossoverSuggestEnabled = FeatureFlags().isEnabled(.crossoverSuggest)
+    /// E38 S12: the suggestion from the guided seat captures, nil when there are none (or no subwoofer).
+    @Published private(set) var speakersCrossoverSuggestion: CrossoverSuggestionLine?
+    /// E38 S12: the running suggestion scan (tests await it).
+    private(set) var crossoverSuggestionTask: Task<Void, Never>?
+    private var crossoverSuggestionGeneration = 0
+    private weak var calibration: MultichannelCalibrationController?
+    private var calibrationWatch: AnyCancellable?
     @Published private(set) var speakerChoices = SystemSetupSpeakerChoices()
     @Published private(set) var arrangement: SystemArrangement?
     @Published var message: String?
     private var isLoading = false
+    /// E38 S9: set from `e38.crossover-phase-modes`; tests switch it directly.
+    var crossoverPhaseEnabled = FeatureFlags().isEnabled(.crossoverPhaseModes)
+    /// E38 S9 (Q18): shown after a phase change while a timing room correction is installed; cleared by the next change.
+    @Published private(set) var crossoverPhaseNotice: String?
+
+    var crossoverPhaseContext: CrossoverPhaseContext? {
+        crossoverPhaseEnabled ? .current(engine: engine, notice: crossoverPhaseNotice) : nil
+    }
 
     init(engine: AudioIOEngine, profiles: ProductProfileController) {
         self.engine = engine
@@ -78,6 +118,74 @@ final class SpeakersArrangementEditorModel: ObservableObject, SpeakerArrangement
         rebuildAndApply()
     }
 
+    // MARK: E38 S12 suggested crossover
+
+    /// Reads the guided seat captures from `calibration` (the Speakers page's environment controller) and works out the
+    /// suggestion again whenever they change.
+    func attach(calibration: MultichannelCalibrationController?) {
+        guard calibration !== self.calibration || calibrationWatch == nil else { return }
+        self.calibration = calibration
+        calibrationWatch = calibration.map { controller in
+            // dropFirst: the current captures are read by the refresh below; only later changes re-run the scan.
+            controller.$measurements.combineLatest(controller.$seats).dropFirst()
+                .debounce(for: .milliseconds(200), scheduler: RunLoop.main)
+                .sink { [weak self] _, _ in self?.refreshCrossoverSuggestion() }
+        }
+        refreshCrossoverSuggestion()
+    }
+
+    /// Works out the suggestion off the main actor for the crossover in use; hidden unless bass goes to subwoofer outputs.
+    func refreshCrossoverSuggestion() {
+        crossoverSuggestionGeneration += 1
+        let generation = crossoverSuggestionGeneration
+        crossoverSuggestionTask?.cancel()
+        guard crossoverSuggestEnabled, speakerChoices.bass == .dspToSubOutputs, let calibration,
+              !calibration.measurements.isEmpty else {
+            speakersCrossoverSuggestion = nil
+            crossoverSuggestionTask = nil
+            return
+        }
+        let sources = calibration.sources, seats = calibration.seats, measurements = calibration.measurements
+        let bass = profiles.captureSystemState().bassManagement
+        crossoverSuggestionTask = Task { [weak self] in
+            let line = await Task.detached(priority: .userInitiated) {
+                CrossoverSuggestionPlanner.bassLine(
+                    sources: sources, seats: seats, measurements: measurements, sampleRate: nil, bass: bass)
+            }.value
+            guard let self, !Task.isCancelled, generation == self.crossoverSuggestionGeneration else { return }
+            self.speakersCrossoverSuggestion = line
+        }
+    }
+
+    /// Use sets the crossover to the suggestion through the same path as the Crossover control (the calibration is then
+    /// out of date; the Bass step redesigns from the same captures without measuring again).
+    func useSpeakersCrossoverSuggestion() {
+        guard crossoverSuggestEnabled, let line = speakersCrossoverSuggestion, line.canUse, let hz = line.suggestedHz
+        else { return }
+        topologyPreset.crossoverHz = min(max(hz, SystemSetupTopologyPreset.crossoverRangeHz.lowerBound),
+                                         SystemSetupTopologyPreset.crossoverRangeHz.upperBound)
+    }
+
+    /// E38 S9: writes the phase choice onto the stored bass settings (the engine republishes the graph). A refusal puts
+    /// the choice back and says why. A timing room correction measured with the earlier phase gets a notice (Q18), not a
+    /// refusal.
+    private func applyPhaseChoice(previous: CrossoverPhaseChoice) {
+        var bass = profiles.captureSystemState().bassManagement
+        topologyPreset.phase.write(to: &bass)
+        do {
+            try profiles.replaceSelectedSystemBassManagement(bass)
+            message = nil
+            let modeChanged = topologyPreset.phase.mode != previous.mode
+            crossoverPhaseNotice = modeChanged && CrossoverPhaseNotice.applies(to: engine.roomCorrectionConfiguration)
+                ? CrossoverPhaseNotice.message : nil
+        } catch {
+            message = error.localizedDescription
+            isLoading = true
+            topologyPreset.phase = previous
+            isLoading = false
+        }
+    }
+
     private func crossoverChanged() {
         guard arrangement != nil else { return }
         rebuildAndApply()
@@ -113,6 +221,7 @@ final class SpeakersArrangementEditorModel: ObservableObject, SpeakerArrangement
             arrangement = previousArrangement
             speakerChoices = previousChoices
         }
+        refreshCrossoverSuggestion()
     }
 
     /// Puts the stored bass settings and arrangement back after a refused edit.
@@ -128,6 +237,8 @@ final class SpeakersArrangementEditorModel: ObservableObject, SpeakerArrangement
 struct SpeakersArrangementEditorCard: View {
     @StateObject private var model: SpeakersArrangementEditorModel
     @ObservedObject var profiles: ProductProfileController
+    /// E38 S12: the guided seat captures the suggested crossover reads.
+    @Environment(\.speaker3DCalibration) private var calibration
 
     init(engine: AudioIOEngine, profiles: ProductProfileController) {
         self.profiles = profiles
@@ -149,6 +260,7 @@ struct SpeakersArrangementEditorCard: View {
         .padding(DesignSpacing.l.pt)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.regularMaterial, in: .rect(cornerRadius: DesignRadius.medium.pt))
-        .onChange(of: profiles.selectedSystemProfileID) { _, _ in model.reload() }
+        .onChange(of: profiles.selectedSystemProfileID) { _, _ in model.reload(); model.refreshCrossoverSuggestion() }
+        .onAppear { model.attach(calibration: calibration) }
     }
 }

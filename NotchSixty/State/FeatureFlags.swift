@@ -42,7 +42,8 @@ extension FeatureFlag {
         .filterExport, .autoDither,
         .simpleExpertModes, .driftMeter, .clockSync, .idleRender, .signalPath,
         .movingMicAverage, .timingOnlyCorrection, .pageTimingCorrection,
-        .upmixer, .silenceWhenOff
+        .upmixer, .silenceWhenOff, .crossoverSuggest,
+        .distortionVsLevel, .crossoverPhaseModes
     ]
 
     /// E4 S14: the control plane renews a dead-man lease on the live anti-noise; the render path
@@ -605,12 +606,14 @@ extension FeatureFlag {
 
     /// E37: multi-DAC clock following. A master device's IOProc runs the graph; each satellite device reads an SPSC ring through
     /// an adaptive resampler steered by a delay-locked loop on per-device time stamps, with a bit-exact bypass when two devices
-    /// share a clock. S1 adds only the core (`n60/clock.h`); no Swift reads the flag yet (S2 starts the session). Off: today's
-    /// single-device output and the aggregate path. Removed in the flag-cleanup phase.
+    /// share a clock. Swift reads it in `CoreAudioNChannelTransportSession` (satellite outputs for a multi-device route) and
+    /// the bridges. Graduated in S6 (7 Dec 2026): available by default; `-NotchSixtyFeatures -e37.clock-sync` switches it off,
+    /// and off keeps today's single-device output and the aggregate path. Removed in the flag-cleanup phase.
     static let clockSync = FeatureFlag(
         id: "e37.clock-sync",
         title: "Multi-DAC clock sync",
-        epic: "E37"
+        epic: "E37",
+        graduated: true
     )
 
     /// E23 S5: the engine skips whole blocks of exact digital silence once every tail has decayed (core `n60_graph_set_idle_policy`).
@@ -684,13 +687,16 @@ extension FeatureFlag {
 }
 
 extension FeatureFlag {
-    /// E35: 3D sound from two speakers (crosstalk cancellation). S1 adds only the design core (`n60/xtc.h`); no Swift reads
-    /// the flag yet (S2 builds the stage, S3 the page). Off: the app is as before. Dark until S3 graduates it; removed in the
-    /// flag-cleanup phase.
+    /// E35: 3D sound from two speakers (crosstalk cancellation): the 3D sound Playback page, its stored settings and the
+    /// CROSSTALK stage, measured mode, "Surround from two speakers" on the Program source card and "Compare blind…".
+    /// Swift only; the engine never reads it. Graduated in S3 (7 Dec 2026): default on, available; no microphone is in the
+    /// loop while playing, so nothing is armed. Off (`-NotchSixtyFeatures -e35.speaker-3d`): the app is as before. Removed
+    /// in the flag-cleanup phase.
     static let speaker3D = FeatureFlag(
         id: "e35.speaker-3d",
         title: "3D sound from two speakers",
-        epic: "E35"
+        epic: "E35",
+        graduated: true
     )
 }
 
@@ -744,5 +750,36 @@ extension FeatureFlag {
         title: "Stereo-to-surround upmixer",
         epic: "E14",
         graduated: true
+    )
+
+    /// E38 S12 (I5): the suggested crossover lines. The guided Bass step, the Speakers page and the routing editor show
+    /// "Suggested: 90 Hz (2.1 dB; now 3.4 dB). Use" from the S11 core, and the Bass step passes the real crossover
+    /// family and order to the optimiser. Graduated in S12. Swift only; the engine never reads it. Off: no lines and the
+    /// optimiser keeps its default Linkwitz-Riley 24 dB/oct split.
+    static let crossoverSuggest = FeatureFlag(
+        id: "e38.crossover-suggest",
+        title: "Suggested crossover frequency",
+        epic: "E38",
+        graduated: true
+    )
+
+    /// E11 S12: distortion and compression against level in the Speaker Lab: a "Distortion vs level" series (stepped
+    /// sweeps from -30 dBFS in 6 dB steps, never above -6 dBFS, stopping at 3 % THD or 1 dB compression, refused above
+    /// the output protection ceiling), its results card and the user-accepted protection offer. Swift only; the engine never
+    /// reads it. Off: no series option and no card; stored series sessions still load.
+    static let distortionVsLevel = FeatureFlag(
+        id: "e11.distortion-vs-level",
+        title: "Distortion vs level",
+        epic: "E11"
+    )
+
+    /// E38 S9 (I4): crossover phase modes. The Speakers page and the guided Speakers step get a phase picker (minimum,
+    /// linear, phase-compensated Full) with its latency, a latency budget (100 ms, or Music only up to 250 ms) and a
+    /// per-system Video mode; the translator adds the `BASS_MGMT` phase trailer with taps designed off the main actor per
+    /// rate. Swift only; the engine never reads it. Off: no picker and the graph is today's, bit for bit. Graduated in S10.
+    static let crossoverPhaseModes = FeatureFlag(
+        id: "e38.crossover-phase-modes",
+        title: "Crossover phase modes",
+        epic: "E38"
     )
 }

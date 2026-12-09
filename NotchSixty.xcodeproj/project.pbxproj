@@ -77,6 +77,7 @@
 		E11C00000000000000000038 /* waterfall.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E11C00000000000000000018 /* waterfall.cpp */; };
 		E19S7A000000000000000008 /* predict.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E19S7A000000000000000007 /* predict.cpp */; };
 		E21S5A000000000000000002 /* room_analysis.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S5A000000000000000001 /* room_analysis.cpp */; };
+		E21S14B00000000000000002 /* spectrum.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S14B00000000000000001 /* spectrum.cpp */; };
 		E11C00000000000000000031 /* offline_fft.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E11C00000000000000000011 /* offline_fft.cpp */; };
 		E11C00000000000000000032 /* ess.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E11C00000000000000000012 /* ess.cpp */; };
 		E11C00000000000000000033 /* deconvolve.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E11C00000000000000000013 /* deconvolve.cpp */; };
@@ -99,6 +100,7 @@
 		E21C00000000000000000002 /* correction.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21C00000000000000000001 /* correction.cpp */; };
 		E8A000000000000000000021 /* xover.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E8A000000000000000000011 /* xover.cpp */; };
 		E8A150000000000000000002 /* align.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E8A150000000000000000001 /* align.cpp */; };
+		E38A90000000000000000002 /* phase_comp.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E38A90000000000000000001 /* phase_comp.cpp */; };
 		E9B600000000000000000001 /* headroom.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E9B600000000000000000002 /* headroom.cpp */; };
 		E33A21000000000000000001 /* eqfit.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E33A21000000000000000002 /* eqfit.cpp */; };
 		E33A26000000000000000001 /* eqmatched.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E33A26000000000000000002 /* eqmatched.cpp */; };
@@ -131,6 +133,8 @@
 		E37A1000000000000000C006 /* offset.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E37A1000000000000000C005 /* offset.cpp */; };
 		E38A1000000000000000C002 /* excitation.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E38A1000000000000000C001 /* excitation.cpp */; };
 		E38A1000000000000000C004 /* moving_average.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E38A1000000000000000C003 /* moving_average.cpp */; };
+		E11C12000000000000000A02 /* level_series.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E11C12000000000000000A01 /* level_series.cpp */; };
+		E11C12000000000000000A04 /* multitone.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E11C12000000000000000A03 /* multitone.cpp */; };
 		E38A1000000000000000C006 /* suggest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E38A1000000000000000C005 /* suggest.cpp */; };
 		E36A3000000000000000A002 /* vd_ring.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E36A3000000000000000A001 /* vd_ring.cpp */; };
 		E25F0000000000000000F002 /* fold.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E25F0000000000000000F001 /* fold.cpp */; };
@@ -247,6 +251,7 @@
 		E11C00000000000000000018 /* waterfall.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/waterfall.cpp; sourceTree = "<group>"; };
 		E19S7A000000000000000007 /* predict.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/predict.cpp; sourceTree = "<group>"; };
 		E21S5A000000000000000001 /* room_analysis.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/room_analysis.cpp; sourceTree = "<group>"; };
+		E21S14B00000000000000001 /* spectrum.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/spectrum.cpp; sourceTree = "<group>"; };
 		E11C00000000000000000020 /* offline_fft.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = measure/offline_fft.hpp; sourceTree = "<group>"; };
 		E10A00000000000000000011 /* minphase.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = correct/minphase.cpp; sourceTree = "<group>"; };
 		E10A00000000000000000012 /* design.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = correct/design.cpp; sourceTree = "<group>"; };
@@ -267,6 +272,7 @@
 		E19A00000000000000000011 /* design.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = mimo/design.cpp; sourceTree = "<group>"; };
 		E8A000000000000000000011 /* xover.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = xover/xover.cpp; sourceTree = "<group>"; };
 		E8A150000000000000000001 /* align.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = xover/align.cpp; sourceTree = "<group>"; };
+		E38A90000000000000000001 /* phase_comp.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = xover/phase_comp.cpp; sourceTree = "<group>"; };
 		E9B600000000000000000002 /* headroom.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = headroom/headroom.cpp; sourceTree = "<group>"; };
 		E33A21000000000000000002 /* eqfit.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = eqfit/eqfit.cpp; sourceTree = "<group>"; };
 		E33A26000000000000000002 /* eqmatched.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = eqmatched.cpp; sourceTree = "<group>"; };
@@ -309,6 +315,8 @@
 		E37A1000000000000000C005 /* offset.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/offset.cpp; sourceTree = "<group>"; };
 		E38A1000000000000000C001 /* excitation.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/excitation.cpp; sourceTree = "<group>"; };
 		E38A1000000000000000C003 /* moving_average.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/moving_average.cpp; sourceTree = "<group>"; };
+		E11C12000000000000000A01 /* level_series.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/level_series.cpp; sourceTree = "<group>"; };
+		E11C12000000000000000A03 /* multitone.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/multitone.cpp; sourceTree = "<group>"; };
 		E38A1000000000000000C005 /* suggest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = correct/suggest.cpp; sourceTree = "<group>"; };
 		E36A3000000000000000A001 /* vd_ring.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = vd_ring.cpp; sourceTree = "<group>"; };
 		E25F0000000000000000F001 /* fold.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = fold.cpp; sourceTree = "<group>"; };
@@ -419,6 +427,8 @@
 				E37A1000000000000000C005 /* offset.cpp */,
 				E38A1000000000000000C001 /* excitation.cpp */,
 				E38A1000000000000000C003 /* moving_average.cpp */,
+				E11C12000000000000000A01 /* level_series.cpp */,
+				E11C12000000000000000A03 /* multitone.cpp */,
 				E38A1000000000000000C005 /* suggest.cpp */,
 				E7A20000000000000000A001 /* resample.cpp */,
 				E6C000000000000000000016 /* layout.cpp */,
@@ -432,6 +442,7 @@
 				E11C00000000000000000018 /* waterfall.cpp */,
 				E19S7A000000000000000007 /* predict.cpp */,
 				E21S5A000000000000000001 /* room_analysis.cpp */,
+				E21S14B00000000000000001 /* spectrum.cpp */,
 				E11C0000000000000000001D /* rta.cpp */,
 				E10A00000000000000000011 /* minphase.cpp */,
 				E10A00000000000000000012 /* design.cpp */,
@@ -451,6 +462,7 @@
 				E21C00000000000000000001 /* correction.cpp */,
 				E8A000000000000000000011 /* xover.cpp */,
 				E8A150000000000000000001 /* align.cpp */,
+				E38A90000000000000000001 /* phase_comp.cpp */,
 				E9B600000000000000000002 /* headroom.cpp */,
 				E33A21000000000000000002 /* eqfit.cpp */,
 				E33A26000000000000000002 /* eqmatched.cpp */,
@@ -675,6 +687,8 @@
 				E37A1000000000000000C006 /* offset.cpp in Sources */,
 				E38A1000000000000000C002 /* excitation.cpp in Sources */,
 				E38A1000000000000000C004 /* moving_average.cpp in Sources */,
+				E11C12000000000000000A02 /* level_series.cpp in Sources */,
+				E11C12000000000000000A04 /* multitone.cpp in Sources */,
 				E38A1000000000000000C006 /* suggest.cpp in Sources */,
 				E7A20000000000000000A002 /* resample.cpp in Sources */,
 				E6C000000000000000000036 /* layout.cpp in Sources */,
@@ -688,6 +702,7 @@
 				E11C00000000000000000038 /* waterfall.cpp in Sources */,
 				E19S7A000000000000000008 /* predict.cpp in Sources */,
 				E21S5A000000000000000002 /* room_analysis.cpp in Sources */,
+				E21S14B00000000000000002 /* spectrum.cpp in Sources */,
 				E11C0000000000000000003C /* rta.cpp in Sources */,
 				E10A00000000000000000021 /* minphase.cpp in Sources */,
 				E10A00000000000000000022 /* design.cpp in Sources */,
@@ -707,6 +722,7 @@
 				E21C00000000000000000002 /* correction.cpp in Sources */,
 				E8A000000000000000000021 /* xover.cpp in Sources */,
 				E8A150000000000000000002 /* align.cpp in Sources */,
+				E38A90000000000000000002 /* phase_comp.cpp in Sources */,
 				E9B600000000000000000001 /* headroom.cpp in Sources */,
 				E33A21000000000000000001 /* eqfit.cpp in Sources */,
 				E33A26000000000000000001 /* eqmatched.cpp in Sources */,

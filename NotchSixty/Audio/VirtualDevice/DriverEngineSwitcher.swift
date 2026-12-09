@@ -16,12 +16,22 @@ protocol InputSwitchEngine: AnyObject {
 
 @MainActor
 extension AudioIOEngine: InputSwitchEngine {
-    var isRunningForInputSwitch: Bool { lifecycleState != .idle }
-    func stopForInputSwitch() { stop() }
+    // E38 I6 fix: a silent processing-off session (published `idle`) also restarts on the new input, silent again.
+    var isRunningForInputSwitch: Bool { transportActive }
+    func stopForInputSwitch() {
+        // E38 I6 fix: remember that processing was off, so every restart of this switch (and each retry after a refused
+        // one, which clears the hold) starts silent and never turns processing on by itself.
+        transport.inputSwitchRestartsSilent = transport.processingOffHold
+        stop()
+    }
     var isFailedForInputSwitch: Bool { lifecycleState == .failed }
     func startForInputSwitch() throws {
         // `start` does nothing from the failed state, so a retry after a failed start clears it first.
         if lifecycleState == .failed { stop() }
+        if transport.inputSwitchRestartsSilent {  // E38 I6 fix: processing stays off, silent
+            _ = try startSilentWhileOff()
+            return
+        }
         try start()
     }
 }

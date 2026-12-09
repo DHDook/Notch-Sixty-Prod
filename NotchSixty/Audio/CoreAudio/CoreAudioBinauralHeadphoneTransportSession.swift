@@ -79,6 +79,8 @@ final class CoreAudioBinauralHeadphoneTransportSession {
     }
 
     private var bridge: UnsafeMutablePointer<N60BinauralHeadphoneBridge>?
+    /// E38 I6 fix: true while processing is off and the session renders silence (`setOutputSilenced`).
+    private(set) var outputSilenced = false
     /// E6 S8b2d: the libn60core graph rendering the program (binaural, headphone DSP and
     /// protection); the only renderer, so a setup the core refuses fails the start. Created
     /// before IO starts and released only after the bridge is destroyed (see `stop`).
@@ -114,7 +116,8 @@ final class CoreAudioBinauralHeadphoneTransportSession {
         outputGain: Float,
         audioUnitRack: AudioUnitLiveRackSwitchboard? = nil,
         unifiedGraphSpec: UnifiedGraphSpec? = nil,
-        unifiedGraphBaseSpec baseSpec: UnifiedGraphSpec? = nil
+        unifiedGraphBaseSpec baseSpec: UnifiedGraphSpec? = nil,
+        outputSilenced: Bool = false
     ) throws {
         self.selectedOutput = selectedOutput
         self.programSource = programSource
@@ -322,6 +325,9 @@ final class CoreAudioBinauralHeadphoneTransportSession {
             bridge = newBridge
             installLoudnessWorker(newBridge, sampleRate: outputFormat.sampleRate)
             N60BinauralHeadphoneBridgeSetOutputGain(newBridge, outputGain)
+            // E38 I6 fix: a silent start (processing off) renders no block at full level; IO has not started yet.
+            N60BinauralHeadphoneBridgeSetProcessingOffHoldImmediate(newBridge, outputSilenced)
+            self.outputSilenced = outputSilenced
 
             if driverLayout == nil {
                 let aggregateSpec = TapAggregateSpec(
@@ -413,6 +419,17 @@ final class CoreAudioBinauralHeadphoneTransportSession {
     }
 
     deinit { stop(fadeOut: false) }
+
+    /// E38 I6 fix: processing off with the session kept running. Silenced, the bridge ramps every output lane to 0 over
+    /// `CoreAudioTransportSession.processingOffFadeMilliseconds` and keeps rendering zeros, so the session's own
+    /// `.mutedWhenTapped` tap keeps other apps off the output; false ramps back. Control thread; two atomic stores, the
+    /// callback latches them at its next block. Any sample rate and channel count.
+    func setOutputSilenced(_ silenced: Bool) {
+        guard let bridge, !stopped else { return }
+        outputSilenced = silenced
+        let frames = max(outputFormat.sampleRate, 1) * CoreAudioTransportSession.processingOffFadeMilliseconds / 1_000
+        N60BinauralHeadphoneBridgeSetProcessingOffHold(bridge, silenced, UInt32(min(max(frames.rounded(), 1), Double(UInt32.max))))
+    }
 
     func setOutputGain(_ gain: Float) {
         N60BinauralHeadphoneBridgeSetOutputGain(bridge, gain)

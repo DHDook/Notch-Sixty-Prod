@@ -263,6 +263,8 @@ struct SpeakerMeasurementLabReportBuilder: Sendable {
                 $0.request.mode == .wholeSpeakerOnAxis
                     && $0.acousticSource == source
                     && $0.excitationLevelDBFS != nil
+                    // E11 S12: a distortion-vs-level series has its own result card and stop rule.
+                    && $0.levelSeriesID == nil
             }.sorted {
                 ($0.excitationLevelDBFS ?? 0)
                     < ($1.excitationLevelDBFS ?? 0)

@@ -3,7 +3,7 @@ import XCTest
 
 /// E24 S5b1: the K-microphone pass and the production seat measurer, against the synthetic 2.1 reference room.
 @MainActor
-final class SeatMeasurerTests: XCTestCase {
+class SeatMeasurerTests: XCTestCase {
     static var rates: [Double] { SystemSetupEndToEndTests.rates }
 
     // MARK: Helpers
