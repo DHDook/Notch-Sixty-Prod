@@ -137,13 +137,16 @@ bool resetStep(SnapHeader *h, const StageRec &r, ShedState &S, uint64_t allowanc
     return true;
 }
 
-// The whole copy at once (adopt: the stage is heard from the swap). Returns the bytes copied.
-uint64_t resetStage(SnapHeader *h, const StageRec &r, ShedState &S) N60_RT_NONBLOCKING {
-    if (S.pristineOff == 0) return 0;
-    resetBegin(h, r, S);
-    uint64_t copied = 0;
-    resetStep(h, r, S, S.resetLeft, &copied);
-    return copied;
+// A denoiser whose restore copy has started (it may have overwritten part of the live profile) gets its held profile back,
+// and its live state counts as whole again (resetLeft = stateBytes: a later restore copies from the start). The hold stays
+// valid, as the live profile equals it, so the next restore needs no new export. At most one import per copy step, so a
+// flood of shed/restore records costs one export and one import per stage per callback (G68). Returns the bytes copied.
+uint64_t putHeldBack(SnapHeader *h, const StageRec &r, ShedState &S) N60_RT_NONBLOCKING {
+    n60_denoiser_state *hold = holdOf(h, S);
+    if (hold == nullptr || S.holdValid == 0 || S.resetLeft >= S.stateBytes) return 0;
+    dspDenoiserImportStage(h, r, hold);
+    S.resetLeft = S.stateBytes;
+    return sizeof(n60_denoiser_state);
 }
 
 }  // namespace
@@ -210,7 +213,8 @@ bool shedInit(SnapHeader *h, StageRec &r, uint32_t off, uint32_t descKind, uint3
         next += static_cast<uint32_t>(up(stateBytes));
         if (descKind == N60_STAGE_DENOISER) S.holdOff = next;
     }
-    setPhase(S, (flags & N60_STAGE_FLAG_SHED) != 0 ? kShedShed : kShedRunning, 0);
+    S.target = (flags & N60_STAGE_FLAG_SHED) != 0 ? 1u : 0u;
+    setPhase(S, S.target != 0 ? kShedShed : kShedRunning, 0);
     return true;
 }
 
@@ -221,6 +225,7 @@ n60_status shedValidate(const StageRec &r, float value) N60_RT_NONBLOCKING {
 void shedApply(SnapHeader *h, StageRec &r, bool shed) N60_RT_NONBLOCKING {
     if (r.shedOff == 0) return;
     ShedState &S = *shedOf(h, r);
+    S.target = shed ? 1u : 0u;
     if (S.passive != 0) {  // observers: on or off, nothing to fade
         setPhase(S, shed ? kShedShed : kShedRunning, 0);
         return;
@@ -242,8 +247,11 @@ void shedApply(SnapHeader *h, StageRec &r, bool shed) N60_RT_NONBLOCKING {
                 setPhase(S, kShedRestoreWarm, 0);
             }
             break;
-        case kShedRestoreWarm:  // still heard as shed (an unfinished copy restarts at the next restore; the profile stays held)
-            if (shed) setPhase(S, kShedShed, 0);
+        case kShedRestoreWarm:  // still heard as shed; an unfinished copy restarts from the start at the next restore
+            if (shed) {
+                charge(h, putHeldBack(h, r, S));  // the frozen state keeps the learned profile (a republish or park reads it)
+                setPhase(S, kShedShed, 0);
+            }
             break;
         case kShedRestoreFade:
             if (shed) setPhase(S, kShedFade, mirrorPos);
@@ -273,6 +281,7 @@ void shedAfter(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames)
     if (S.passive != 0) return;
     if (S.phase == kShedShed) {
         delayAll(h, S, lanes, false, frames);
+        S.holdValid = 0;  // a frozen stage's live profile equals the hold; the next restore exports again (once per callback)
         return;
     }
     delayAll(h, S, lanes, true, frames);  // the saved input becomes the delayed input; the ring is fed
@@ -300,11 +309,11 @@ void shedAfter(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames)
             for (uint32_t k = 0; k < S.laneCount; ++k) {
                 float *y = lanes[S.lane[k]];
                 const float *d = scratchOf(h, k);
+                const float *a = down ? y : d;  // from (each a[i] and b[i] is read before y[i] is written)
+                const float *b = down ? d : y;  // to
                 for (uint32_t i = 0; i < active; ++i) {
                     const double t = static_cast<double>(pos + i) * inv;
-                    const double from = down ? y[i] : d[i];
-                    const double to = down ? d[i] : y[i];
-                    y[i] = static_cast<float>(from * (1.0 - t) + to * t);
+                    y[i] = static_cast<float>(static_cast<double>(a[i]) * (1.0 - t) + static_cast<double>(b[i]) * t);
                 }
                 if (down && active < frames) std::memcpy(y + active, d + active, sizeof(float) * (frames - active));
             }
@@ -316,34 +325,77 @@ void shedAfter(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames)
     }
 }
 
+void shedSettleHeld(SnapHeader *h) N60_RT_NONBLOCKING {
+    StageRec *table = stages(h);
+    for (uint32_t i = 0; i < h->stageCount; ++i) {
+        if (table[i].shedOff == 0 || table[i].kind != N60_STAGE_DENOISER) continue;
+        ShedState &S = *shedOf(h, table[i]);
+        if (S.phase == kShedRestoreWarm) charge(h, putHeldBack(h, table[i], S));
+    }
+}
+
+namespace {
+
+// `Y` (of `to`) takes its twin `X`'s shed state, then its target (the build flag, or the last record applied to it) as a
+// record would be. It may run twice on one snapshot (a deferred fade-less swap carries again), so it reads the target from
+// Y.target, never from the phase.
+uint64_t inheritShed(SnapHeader *from, const ShedState &X, SnapHeader *to, StageRec &y, ShedState &Y) N60_RT_NONBLOCKING {
+    const bool shed = Y.target != 0;
+    const bool ringOk = X.ringLen == Y.ringLen && X.laneCount == Y.laneCount && std::memcmp(X.lane, Y.lane, Y.laneCount) == 0;
+    uint64_t copied = putHeldBack(to, y, Y);  // a second carry: Y's own profile is whole before its phase is replaced (a fresh Y has holdValid 0: no-op)
+    Y.holdValid = 0;
+    Y.resetLeft = 0;
+    // The ring is heard once the twin is fading, shed or restoring. A warming twin's ring is not heard yet: Y restarts the
+    // warm and fills its own (no copy). Without a usable ring a shed or fading twin is heard from Y's ring (silent when new:
+    // the bound in shed.hpp).
+    const bool heard = X.phase != kShedRunning && X.phase != kShedWarm;
+    if (ringOk && Y.ringLen != 0 && heard) {
+        const size_t n = sizeof(float) * static_cast<size_t>(Y.laneCount) * Y.ringLen;
+        std::memcpy(ringOf(to, Y, 0), ringOf(from, X, 0), n);
+        Y.ringPos = X.ringPos;
+        copied += n;
+    }
+    const uint32_t pos = X.phase == kShedWarm ? 0u : X.pos;
+    Y.ran = 0;
+    setPhase(Y, X.phase, pos);
+    if (X.phase == kShedRestoreWarm && !shed) {
+        // The other carries copied the twin's half-reset (or warming) state: start the copy and the warm again. With a shed
+        // target the record below goes straight back to shed instead (putting a held profile back).
+        resetBegin(to, y, Y);
+        Y.pos = 0;
+    }
+    shedApply(to, y, shed);
+    return copied;
+}
+
+}  // namespace
+
 uint64_t shedCarry(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING {
     uint64_t copied = 0;
     StageRec *table = stages(to);
+    StageRec *src = stages(from);
+    const uint32_t srcCount = from->stageCount;
+    // Each search starts after the last match: linear in the stage count when a republish keeps the stage order (the usual
+    // case); a reordered table falls back to a full scan per stage (quadratic id compares over a bounded table, no copies).
+    uint32_t cursor = 0;
     for (uint32_t i = 0; i < to->stageCount; ++i) {
         StageRec &y = table[i];
         if (y.shedOff == 0) continue;
         ShedState &Y = *shedOf(to, y);
         if (Y.passive != 0) continue;
         StageRec *x = nullptr;
-        StageRec *src = stages(from);
-        for (uint32_t j = 0; j < from->stageCount; ++j) {
-            if (src[j].id == y.id) { x = &src[j]; break; }
+        for (uint32_t n = 0; n < srcCount; ++n) {
+            const uint32_t j = cursor + n < srcCount ? cursor + n : cursor + n - srcCount;
+            if (src[j].id == y.id) {
+                x = &src[j];
+                cursor = j + 1 < srcCount ? j + 1 : 0u;
+                break;
+            }
         }
         if (x == nullptr || x->shedOff == 0 || x->kind != y.kind) continue;
-        ShedState &X = *shedOf(from, *x);
+        const ShedState &X = *shedOf(from, *x);
         if (X.passive != 0) continue;
-        if (Y.phase == kShedShed) {
-            // Stays shed: take the ring when it is live on the outgoing side (it has been fed for at least its length).
-            const bool live = X.phase == kShedFade || X.phase == kShedShed || X.phase == kShedRestoreWarm || X.phase == kShedRestoreFade;
-            if (!live || X.ringLen != Y.ringLen || X.laneCount != Y.laneCount || Y.ringLen == 0) continue;
-            if (std::memcmp(X.lane, Y.lane, Y.laneCount) != 0) continue;
-            const size_t n = sizeof(float) * static_cast<size_t>(Y.laneCount) * Y.ringLen;
-            std::memcpy(ringOf(to, Y, 0), ringOf(from, X, 0), n);
-            Y.ringPos = X.ringPos;
-            copied += n;
-        } else if (Y.phase == kShedRunning && X.phase == kShedShed) {
-            copied += resetStage(to, y, Y);  // the other carries copied a frozen state: start from the state at build instead
-        }
+        copied += inheritShed(from, X, to, y, Y);
     }
     return copied;
 }

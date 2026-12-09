@@ -15,9 +15,24 @@
 //  - reset: a restore copies the stage's state at build back over its state (held state, the denoiser profile, is kept).
 //    The copy is bulk memory (up to about 770 KB for an 8-lane denoiser at FFT 4096), so it is spread over callbacks within
 //    the graph's per-callback bulk allowance (graph.cpp rtBudgetFor: 1 KiB per frame, 4 KiB to 256 KiB, at least 4 KiB of
-//    progress per callback); the stage does not run, and the delayed input stays heard, until it is done. A running stage of
-//    a new snapshot whose outgoing twin was shed is reset at adopt in one copy (charged to the same allowance). Nothing else
-//    resets.
+//    progress per callback); the stage does not run, and the delayed input stays heard, until it is done. A shed again before
+//    the copy is done puts the held profile back at once, so a frozen stage always holds its learned profile; the hold stays
+//    valid until the next shed block, so a flood of shed/restore records costs at most one profile export and one import
+//    per stage per callback.
+//  - republish (G68): a stage of the new snapshot takes its outgoing twin's shed state (phase, fade position, ring) and then
+//    its build flag as if it were a record. So a twin that was shed and is published without the flag restores through the
+//    same spread copy (never one large copy at adopt), a twin caught mid-restore restarts its copy from the start (the other
+//    carries leave it half reset), and a running twin published with the flag sheds through the warm and fade (no silence).
+//    The target (build flag, then each record) is kept in ShedState::target, so a second carry of the same snapshot (the
+//    deferred fade-less swap) applies it again rather than reading it from a phase the first carry changed.
+//    Bulk copies at adopt: each stage whose twin is heard through its ring (fading, shed or restoring) copies that ring
+//    (lanes x latency floats: 128 KiB for 8 denoiser lanes at FFT 4096 or a 2-lane multiband at the 16384-frame maximum
+//    look-ahead), and each denoiser caught mid-restore puts its held profile back (about 24 KiB). This is per stage: the
+//    rings are not spread over callbacks (the twin is retired at the swap), so an adopt with several such stages can exceed
+//    the per-callback allowance by their sum (docs/epics/E23.md, G121). A warming twin's ring is never copied.
+//    Silence bound: a ring carries only when the stage's latency and lanes are unchanged; otherwise (and for a stage new in
+//    the publish that is built shed) the delayed input is silent for at most the new latency, which is a latency change the
+//    host publishes with a rebuild fade anyway.
 #ifndef N60_CORE_SHED_HPP
 #define N60_CORE_SHED_HPP
 
@@ -58,8 +73,10 @@ struct ShedState {
     uint32_t resetLeft;            // bytes of the restore copy still to do (kShedRestoreWarm waits for 0 before the stage runs)
     uint32_t holdValid;            // the hold buffer has the denoiser profile, to be put back when the copy completes
     uint32_t ran;                  // the stage ran in the current block (shedBefore -> shedAfter)
+    uint32_t target;               // 1: shed is the target (the build flag, then the last record); read by a republish
     uint8_t lane[N60_GRAPH_MAX_CHANNELS];
 };
+static_assert(std::atomic<uint32_t>::is_always_lock_free, "the shed mirror is read by the control thread without locks");
 
 // The public table: kinds that may be shed (the description's kind, before canonicalisation, so FINAL_METER is not).
 bool shedKindSheddable(uint32_t kind) N60_RT_NONBLOCKING;
@@ -95,9 +112,15 @@ void shedApply(SnapHeader *h, StageRec &r, bool shed) N60_RT_NONBLOCKING;
 bool shedBefore(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) N60_RT_NONBLOCKING;
 void shedAfter(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) N60_RT_NONBLOCKING;
 
-// Realtime thread, at adopt (with the other small carries; `from` and `to` are at the same tick). A stage that stays shed
-// takes the outgoing stage's ring, so it stays shed with no fade-in; a running stage of `to` whose outgoing twin is shed
-// (frozen) returns to its state at build rather than keep the frozen state the other carries copied. Returns bytes copied.
+// Realtime thread, at adopt, before the denoiser carry: a denoiser caught mid-restore has had part of its learned profile
+// overwritten by the copy; put the held profile back into its live state so the carry and the park read it (the copy goes on
+// and puts the profile back again when it finishes). Charged to the bulk allowance.
+void shedSettleHeld(SnapHeader *h) N60_RT_NONBLOCKING;
+
+// Realtime thread, at adopt (with the other small carries; `from` and `to` are at the same tick). Each audio stage of `to`
+// with a twin in `from` (same id and kind) takes the twin's shed phase, fade position and (when the latency and lanes match)
+// ring, then its own build flag is applied as a shed or restore record would be (see "republish" above). Returns the ring
+// bytes copied; the profile export of a restore that starts here is charged directly.
 uint64_t shedCarry(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING;
 
 // Idle tail of a sheddable stage given its plain tail: running -> plain; shed -> its ring length; in transition -> plain +
