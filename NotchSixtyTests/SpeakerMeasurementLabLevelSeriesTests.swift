@@ -60,11 +60,11 @@ final class SpeakerMeasurementLabLevelSeriesTests: XCTestCase {
         XCTAssertThrowsError(try ordinary.validateForAcquisition())
     }
 
-    func testFlagIsRegisteredAndOffByDefault() {
+    func testFlagIsRegisteredAndGraduated() {
         XCTAssertTrue(FeatureFlag.all.contains(.distortionVsLevel))
         XCTAssertEqual(FeatureFlag.distortionVsLevel.id, "e11.distortion-vs-level")
         XCTAssertEqual(FeatureFlag.distortionVsLevel.epic, "E11")
-        XCTAssertFalse(FeatureFlag.distortionVsLevel.resolvedDefault)
+        XCTAssertTrue(FeatureFlag.distortionVsLevel.graduated)
     }
 
     // MARK: Acquisition at the eight rates (reference-lab case: a tanh speaker)
