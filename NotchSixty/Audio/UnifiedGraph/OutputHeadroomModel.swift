@@ -8,7 +8,8 @@ import Foundation
 /// explicit worst-case gain computed from their parameters, *passive* kinds cannot add level, and *unmodelled* kinds make the
 /// affected outputs report an incomplete estimate (the assistant then refuses to Apply to them).
 enum HeadroomStageKind: Equatable, Sendable {
-    /// Cannot raise the level of a lane (meters, taps, gates, limiters, reductions only, all-passes, source replacement).
+    /// Cannot raise the level of a lane (meters, taps, gates, limiters, reductions only, all-passes, source replacement). E38 S14: the
+    /// Transients & Contrast stage is here: its ceiling keeps every sample at or below max(-1 dBFS, |r|), r being an all-pass of the input.
     case passive
     /// Described to the core as a gain, PEQ, biquad, delay, FIR, dynamic EQ or compressor stage, or summed as a path.
     case modelled
@@ -26,7 +27,7 @@ enum HeadroomStageKind: Equatable, Sendable {
         set([N60_STAGE_SANITISE, N60_STAGE_METER_IN, N60_STAGE_METER_OUT, N60_STAGE_FINAL_SANITISE, N60_STAGE_FINAL_METER,
              N60_STAGE_ANALYSER_TAP_EQ, N60_STAGE_ANALYSER_TAP_DYN, N60_STAGE_ANC_CAPTURE,
              N60_STAGE_DENOISER, N60_STAGE_EXPANDER, N60_STAGE_DEESS, N60_STAGE_CLEANUP, N60_STAGE_PAUSE_GATE,
-             N60_STAGE_MUTE, N60_STAGE_THERMAL_LIMIT, N60_STAGE_PROTECTION, N60_STAGE_ANC_GUARD, N60_STAGE_GENERATOR, N60_STAGE_PROBE_FEED, N60_STAGE_DITHER, N60_STAGE_FRAC_DELAY,
+             N60_STAGE_DYN_RESTORE, N60_STAGE_MUTE, N60_STAGE_THERMAL_LIMIT, N60_STAGE_PROTECTION, N60_STAGE_ANC_GUARD, N60_STAGE_GENERATOR, N60_STAGE_PROBE_FEED, N60_STAGE_DITHER, N60_STAGE_FRAC_DELAY,
              N60_STAGE_CROSSFEED, N60_STAGE_MS_ENCODE, N60_STAGE_MS_DECODE], .passive)
         set([N60_STAGE_GAIN, N60_STAGE_OUTPUT_GAIN, N60_STAGE_PEQ, N60_STAGE_DYN_EQ, N60_STAGE_FIR, N60_STAGE_ROOM_FIR,
              N60_STAGE_SPEAKER_IR, N60_STAGE_DRIVER_FIR, N60_STAGE_COMPRESSOR, N60_STAGE_CORE_DYNAMICS, N60_STAGE_DELAY,

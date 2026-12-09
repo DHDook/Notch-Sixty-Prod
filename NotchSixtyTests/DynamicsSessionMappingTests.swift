@@ -126,7 +126,7 @@ final class DynamicsSessionMappingTests: XCTestCase {
                 let mapping = DynamicsSessionMapping.mapping(for: module, shape: current, virtualSpeakers: virtual)
                 let text = DynamicsSessionMapping.actsOnText(for: module, shape: current, virtualSpeakers: virtual)
                 XCTAssertFalse(text.isEmpty)
-                XCTAssertEqual(text.contains("LFE included"), mapping.scope == .everyLane && current.lfeLane != nil && !(current.laneCount == 2),
+                XCTAssertEqual(text.contains("LFE included"), mapping.scope == .everyLane && current.lfeLane != nil && !(current.laneCount == 2) && module != .transientsContrast,
                                "\(module) \(text)")
                 XCTAssertEqual(text.contains("linked"), mapping.linked, "\(module) \(text)")
                 XCTAssertEqual(text.hasPrefix("Front pair"), mapping.scope == .frontPair && current.laneCount > 2, "\(module) \(text)")

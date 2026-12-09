@@ -7,6 +7,8 @@ struct ProductionDynamicsView: View {
     /// E33 S15: read for the "Start from" unsaved-edits check; nil hides nothing, it only skips the ask.
     var profiles: ProductProfileController? = nil
     @State private var selectedModule: ProductionDynamicsModule
+    /// E38 S14: the Transients & Contrast Advanced toggle (shared settings, once).
+    @State private var restoreAdvancedOpen: Bool
     @State private var grAttachment: UUID?
     @State private var expandedMoreGroups: Set<String> = []
     @State private var mainsDetectInFlight = false
@@ -21,12 +23,14 @@ struct ProductionDynamicsView: View {
 
     /// `initialModule` is the processor the page opens on (the compressor by default); the page harness opens the others.
     init(engine: AudioIOEngine, reference: ProductionReferenceNavigator? = nil, profiles: ProductProfileController? = nil,
-         openEqualizer: (() -> Void)? = nil, initialModule: ProductionDynamicsModule = .compressor) {
+         openEqualizer: (() -> Void)? = nil, initialModule: ProductionDynamicsModule = .compressor,
+         restoreAdvancedOpen: Bool = false) {
         self.engine = engine
         self.reference = reference
         self.profiles = profiles
         self.openEqualizer = openEqualizer
         _selectedModule = State(initialValue: initialModule)
+        _restoreAdvancedOpen = State(initialValue: restoreAdvancedOpen)
     }
 
     private func perform(_ action: () throws -> Void) {
@@ -271,6 +275,7 @@ struct ProductionDynamicsView: View {
         case .multiband: multibandEditor
         case .expander: expanderEditor
         case .pauseGate: pauseGateEditor
+        case .transientsContrast: transientsContrastEditor
         case .gainRider: gainRiderEditor
         case .denoiser: denoiserEditor
         case .deEsser: deEsserEditor
@@ -959,6 +964,42 @@ struct ProductionDynamicsView: View {
         }
     }
 
+    /// E38 S14 (I7; owner decisions of 8 Dec 2026): one card. The main view is Attacks (Soften to Punch) and Contrast with the lift
+    /// meter and the average-lift line; Advanced holds the settings both share.
+    private var transientsContrastEditor: some View {
+        moduleCard(
+            module: .transientsContrast,
+            enabled: boolBinding({ $0.dynamicsRestore.enabled }, { $0.dynamicsRestore.enabled = $1 }),
+            reset: { preserveEnabledReset(\.dynamicsRestore, defaultValue: DynamicsRestoreConfiguration(enabled: configuration.dynamicsRestore.enabled)) }
+        ) {
+            VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
+                row(.restoreAttacks)
+                    .help(TransientsContrastText.attacksHelp)
+                Text("Soften turns the start of notes down, Punch raises it. 0 leaves them alone.")
+                    .font(DesignType.caption.font).foregroundStyle(.secondary)
+                row(.restoreContrast)
+                    .help(TransientsContrastText.contrastHelp)
+                ForEach(TransientsContrastText.notices(for: configuration), id: \.self) { notice in
+                    Label(notice, systemImage: "info.circle")
+                        .font(DesignType.caption.font).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("dynamics.transientsContrast.notice")
+                }
+                Text(TransientsContrastText.limits)
+                    .font(DesignType.caption.font).foregroundStyle(.secondary)
+            }
+            VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
+                ProductionTransientsContrastMeter(engine: engine, isOn: configuration.dynamicsRestore.enabled)
+                DisclosureGroup("Advanced", isExpanded: $restoreAdvancedOpen) {
+                    VStack(spacing: DesignSpacing.m.pt) {
+                        ForEach(DynamicsParameterSpec.restoreAdvanced) { spec in row(spec) }
+                    }
+                    .padding(.top, DesignSpacing.s.pt)
+                }
+                .accessibilityIdentifier("dynamics.transientsContrast.advanced")
+            }
+        }
+    }
+
     private var dcOffsetEditor: some View {
         moduleCard(module: .dcOffset, enabled: boolBinding({ $0.dcOffsetFilter.enabled }, { $0.dcOffsetFilter.enabled = $1 }), reset: { preserveEnabledReset(\.dcOffsetFilter, defaultValue: DCOffsetFilterConfiguration()) }) {
             Text("Removes DC bias with the production 0.5 Hz high-pass stage. There are intentionally no tone-shaping controls because this is a utility filter.")
@@ -1177,6 +1218,7 @@ enum ProductionDynamicsModule: String, CaseIterable, Identifiable, Hashable {
     case multiband
     case expander
     case pauseGate
+    case transientsContrast
     case gainRider
     case denoiser
     case deEsser
@@ -1202,6 +1244,7 @@ enum ProductionDynamicsModule: String, CaseIterable, Identifiable, Hashable {
         case .multiband: return "Multiband Compressor"
         case .expander: return "Expander"
         case .pauseGate: return "Pause Gate"
+        case .transientsContrast: return "Transients & Contrast"
         case .gainRider: return "Dynamic Gain Rider"
         case .denoiser: return "Spectral Denoiser"
         case .deEsser: return "De-Esser"
@@ -1227,6 +1270,7 @@ enum ProductionDynamicsModule: String, CaseIterable, Identifiable, Hashable {
         case .multiband: return "Three-band dynamics"
         case .expander: return "Downward expansion"
         case .pauseGate: return "Silence / amplifier-hiss gate"
+        case .transientsContrast: return "Soften or punch up note onsets; restore contrast"
         case .gainRider: return "Limiter-aware slow gain control"
         case .denoiser: return "Spectral noise reduction"
         case .deEsser: return "Sibilance control"
@@ -1252,6 +1296,7 @@ enum ProductionDynamicsModule: String, CaseIterable, Identifiable, Hashable {
         case .multiband: return "Independent Low, Mid, and High dynamics with production-accessible crossover slopes and per-band timing."
         case .expander: return "Downward expander for increasing low-level contrast without using a hard gate."
         case .pauseGate: return "Silences near-zero program material with explicit hold and click-free close/open fades."
+        case .transientsContrast: return "A transient shaper: Attacks raises (Punch) or turns down (Soften) the start of each note, and Contrast brings back the swell between loud and quiet passages. Punch and Contrast restore over-compressed masters. About 1 ms of latency while on."
         case .gainRider: return "Slowly manages sustained limiter activity before the final protection stages."
         case .denoiser: return "FFT-domain noise reduction with named tuning, profile capture, protected frequency ranges, and expert smoothing overrides."
         case .deEsser: return "Frequency-selective dynamics for sibilance and high-frequency harshness."
@@ -1277,6 +1322,7 @@ enum ProductionDynamicsModule: String, CaseIterable, Identifiable, Hashable {
         case .multiband: return "waveform.path"
         case .expander: return "arrow.up.left.and.arrow.down.right"
         case .pauseGate: return "pause.circle"
+        case .transientsContrast: return "waveform.path.badge.plus"
         case .gainRider: return "dial.medium"
         case .denoiser: return "waveform.badge.minus"
         case .deEsser: return "mouth"
@@ -1338,7 +1384,20 @@ enum ProductionDynamicsLayout {
         }
     }
 
-    static let groups: [Group] = [
+    /// The groups the page lists. Transients & Contrast (just before the Limiter) shows only while `e38.dynamics-restore` is on.
+    static var groups: [Group] { groups(restoreOn: DynamicsRestoreConfiguration.flagIsOn) }
+
+    static func groups(restoreOn: Bool) -> [Group] {
+        guard restoreOn else { return baseGroups }
+        return baseGroups.map { group in
+            guard let index = group.modules.firstIndex(of: .limiter) else { return group }
+            var modules = group.modules
+            modules.insert(.transientsContrast, at: index)
+            return Group(id: group.id, title: group.title, note: group.note, modules: modules, folded: group.folded, runsAfterEQ: group.runsAfterEQ)
+        }
+    }
+
+    private static let baseGroups: [Group] = [
         Group(
             id: "input",
             title: "Input & Clean-up",

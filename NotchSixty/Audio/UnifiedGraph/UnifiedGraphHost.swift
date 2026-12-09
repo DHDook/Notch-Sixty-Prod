@@ -1212,6 +1212,20 @@ final class UnifiedGraphHost: @unchecked Sendable {
             laneCount: out.laneCount, passEngagements: out.passEngagements)
     }
 
+    /// E38 S14: the Transients & Contrast stage's readback (`n60_graph_read_restore`); nil when no graph renders or the graph has no such stage.
+    /// Control plane; it reads the stage's relaxed atomics and resets the per-read maxima.
+    func restoreReading() -> UnifiedGraphRestoreReading? {
+        lock.lock(); defer { lock.unlock() }
+        guard let graph else { return nil }
+        var out = n60_restore_readback()
+        out.structSize = UInt32(MemoryLayout<n60_restore_readback>.size)
+        guard n60_graph_read_restore(graph, UnifiedGraphConfiguration.restoreStageId, &out) == N60_STATUS_OK else { return nil }
+        return UnifiedGraphRestoreReading(
+            liftNowDB: [out.liftNowDb.0, out.liftNowDb.1, out.liftNowDb.2],
+            liftMaxDB: [out.liftMaxDb.0, out.liftMaxDb.1, out.liftMaxDb.2],
+            ceilingNowDB: out.ceilingNowDb, averageLiftDB: out.averageLiftDb, latencyFrames: out.latencyFrames)
+    }
+
     /// E20 S10 part 6 (G12): the render load over the last completed one-second window
     /// (`n60_graph_read_load`); nil when no graph renders. Control plane. E23 S7b: with the late-block counts.
     func renderLoad() -> UnifiedGraphRenderLoad? {

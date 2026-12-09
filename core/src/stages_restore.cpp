@@ -1,4 +1,4 @@
-// libn60core ABI v62 dynamics restore stage (E38 S13; docs/epics/E38.md design note I7). N60_STAGE_DYN_RESTORE at rank 112
+// libn60core ABI v63 dynamics restore stage (E38 S13; docs/epics/E38.md design note I7). N60_STAGE_DYN_RESTORE at rank 112
 // (after the compressor and expander, before ANALYSER_TAP_DYN and METER_OUT): one linked stage on a lane mask that lifts the
 // onsets (punch) and the slower contrast that limiting and fast compression removed, three bands, with a look-ahead safety
 // ceiling that removes only its own lift. A fourth, fixed band above 10 kHz is never lifted (E38 G37).
@@ -20,10 +20,13 @@
 //               envelope follows the fast one (a cascade), so dT returns to 0 during a decay;
 //      contrast dB = max(0, 10 log10(L_s / L_ref)), L_s a 50 ms and L_ref a [5] mean square;
 //      both less a noise dead zone (owner, E38 G36): 1 dB, the low band 3 dB on dT and 2 dB on dB;
-//      G = a min(range, knee(a_b (2 w dT + 2 (1 - w)^2 dB))), knee(x) = 0 (x <= 0), x^2 / (2 W) (x < W), x - W / 2,
-//      W = 3 dB; Amount a scales the output so every lift, the punch rise and the peak-to-loudness ratio grow with it
-//      (owner, E38 G37); the contrast weight is the approved 1 - w at w = 0.5 and 2 at Contrast only;
-//      G eases to 0 below -70 dBFS band level (smoothstep over -70..-60 dB of the linked L_s), then is smoothed in dB with
+//      knee(x) = 0 (x <= 0), x^2 / (2 W) (x < W), x - W / 2, W = 3 dB; tP = min(range, knee(2 a_b dT)), tC = min(range, knee(2 a_b dB));
+//      lift G = min(range, max(0, A) tP + C tC) >= 0 and soften S = -max(0, -A) tP <= 0, with Attacks A in -1..1 (Punch
+//      above 0, Soften below 0: the same onsets turned down, owner 8 Dec 2026) and Contrast C in 0..1; each control scales
+//      its own term so every lift, the punch rise and the peak-to-loudness ratio grow in proportion (owner, E38 G37);
+//      the applied gain is G + S, each part smoothed in dB on its own (lift: 0.15 ms rise, 20 ms fall; soften: 0.15 ms
+//      attack down, 20 ms recovery) because Soften can coexist with a Contrast lift;
+//      G and S ease to 0 below -70 dBFS band level (smoothstep over -70..-60 dB of the linked L_s), then is smoothed in dB with
 //      0.15 ms rise and 20 ms fall (the constants tuned in S13 within the plan's +/-50%; E38 Log); the linear gain,
 //      interpolated from the control rate, then passes a 0.03 ms audio-rate one-pole, which keeps the images of the
 //      interpolation at multiples of the control rate out of the content above 20 kHz (E38 G37).
@@ -35,7 +38,7 @@
 //    applied c(t) <= A(t) = floor(mean over the last Lc + 1 frames of m), m = min of q over the last Lc + 1 frames. Every
 //    window of A that reaches the output sample of frame s (applied at s + Lc) covers frame s, so A(s + Lc) <= q(s): the
 //    ceiling holds exactly (a final clamp to +/-T absorbs float rounding of r + c d). c falls at once to A and rises toward
-//    it over 5 ms. c >= 0, so the ceiling only removes lift: the output's 1 ms RMS stays within 0.1 dB of r's or above
+//    it over 5 ms. c >= 0, so the ceiling scales the stage's whole change (lift, and any Soften beside it): the output's 1 ms RMS stays within 0.1 dB of r's or above
 //    (per sample the lifted bands can sum below |r|).
 //
 // Realtime documentation (docs/REALTIME_RULES.md), for runRestore:
@@ -55,7 +58,7 @@
 //    detectors return to that rest state and wait, without accumulating, for the first detector sample above -84 dBFS,
 //    which starts the control grid; once the lift has been exactly 0 for Lc + 1 frames the ceiling rests too. So the
 //    output does not depend on the block size, and a stage that idled resumes like one that ran silence (test_idle twin).
-//    Edits of amount, character, range and band amounts slew over 30 ms; a corner edit crossfades old and new bands over
+//    Edits of attacks, contrast, range and band amounts slew over 30 ms; a corner edit crossfades old and new bands over
 //    5 ms.
 #include "stages_restore.hpp"
 
@@ -86,8 +89,8 @@ constexpr uint32_t kChunk = bsplit::kChunk;
 constexpr uint32_t kMaxLanes = 64;
 
 enum RsParam : uint32_t {
-    kAmount = 0,
-    kCharacter = 1,
+    kAttacks = 0,   // -1 (soften onsets) .. +1 (punch)
+    kContrast = 1,  // 0..1
     kRange = 2,
     kAttack = 3,
     kRelease = 4,
@@ -154,7 +157,8 @@ struct RsLane {
     double held[kBands], heldPrev[kBands];
     double pAcc[kBands], mAcc[kBands];
     double pLink[kBands], mLink[kBands];
-    double gDb[kBands];
+    double gDb[kBands];        // the lift (>= 0), dB
+    double sDb[kBands];        // the soften (<= 0), dB (negative Attacks turns onsets down)
     double gCur[kBands], gTgt[kBands], gInc[kBands];
     double gS[kBands];         // the applied gain: gCur through the audio-rate smoother
 };
@@ -179,7 +183,7 @@ struct RsRun {
     uint32_t count;            // samples accumulated toward the next control step
     uint32_t rampPos;          // samples into the gain interpolation (D = done)
     uint32_t holdCount[kBands];
-    double amount, character, range, band[kBands];  // slewed
+    double attacks, contrast, range, band[kBands];  // slewed
     double c;                  // ceiling gain
     uint32_t dqHead, dqCount, boxPos, frame;
     uint64_t boxSum;
@@ -220,7 +224,7 @@ double *tmpOf(RsShared &S) { return reinterpret_cast<double *>(base(S) + S.tmpOf
 uint32_t latencyFor(double rate) { return std::max<uint32_t>(1u, static_cast<uint32_t>(std::lround(kLatencyMs * 1e-3 * rate))); }
 uint32_t decimationFor(double rate) { return std::max<uint32_t>(1u, static_cast<uint32_t>(std::lround(rate / kControlRate))); }
 // The lift's lead: L / 8 (0.125 ms) puts an onset's first peak inside its lift (the peak-to-loudness ratio rises with
-// Amount; E38 G37) while a Contrast-only lift, slower, still leaves the onset ratio within 0.5 dB.
+// Attacks; E38 G37) while a Contrast-only lift, slower, still leaves the onset ratio within 0.5 dB.
 uint32_t leadFor(uint32_t L) { return L / 8; }
 
 // Byte layout of the shared block for W lanes at `rate`: fixed record, lanes, rings, ceiling arrays, scratch, per-lane temps.
@@ -291,6 +295,7 @@ void restDetectors(RsShared &S) {
             l.held[b] = l.heldPrev[b] = 0.0;
             l.pAcc[b] = l.mAcc[b] = 0.0;
             l.gDb[b] = 0.0;
+            l.sDb[b] = 0.0;
             l.gCur[b] = l.gTgt[b] = l.gS[b] = 1.0;
             l.gInc[b] = 0.0;
         }
@@ -315,8 +320,8 @@ void restCeiling(RsShared &S) {
 }
 
 void snapSlews(RsShared &S, const float *p) {
-    S.run.amount = p[kAmount];
-    S.run.character = p[kCharacter];
+    S.run.attacks = p[kAttacks];
+    S.run.contrast = p[kContrast];
     S.run.range = p[kRange];
     for (uint32_t b = 0; b < kBands; ++b) S.run.band[b] = double(p[kBandAmount + b]) * 0.01;
 }
@@ -345,15 +350,12 @@ void controlStep(RsShared &S, double link) N60_RT_NONBLOCKING {
     const double invD = 1.0 / double(S.D);
     RsRun &u = S.run;
     const double slew = S.slewStep;
-    // Parameter slews (spans: amount and character 1, range 9 dB, band amounts 1.5).
+    // Parameter slews (spans: attacks 2, contrast 1, range 9 dB, band amounts 1.5).
     const float *p = S.k.seen;
-    u.amount = slewTo(u.amount, p[kAmount], slew);
-    u.character = slewTo(u.character, p[kCharacter], slew);
+    u.attacks = slewTo(u.attacks, p[kAttacks], 2.0 * slew);
+    u.contrast = slewTo(u.contrast, p[kContrast], slew);
     u.range = slewTo(u.range, p[kRange], 9.0 * slew);
     for (uint32_t b = 0; b < kBands; ++b) u.band[b] = slewTo(u.band[b], double(p[kBandAmount + b]) * 0.01, 1.5 * slew);
-    // Character weights: punch 2w, contrast 2(1 - w)^2 (the approved 2w and 1 - w at the default w = 0.5, with Contrast only
-    // at weight 2 so a level step outgrows the dead zone; E38 G37).
-    const double kt = 2.0 * u.character, kb = 2.0 * (1.0 - u.character) * (1.0 - u.character);
     double maxP[kBands] = {0.0, 0.0, 0.0}, maxM[kBands] = {0.0, 0.0, 0.0};
     for (uint32_t k = 0; k < W; ++k) {
         RsLane &l = ln[k];
@@ -381,17 +383,28 @@ void controlStep(RsShared &S, double link) N60_RT_NONBLOCKING {
             l.slow[b] = std::max(kPeakFloor, fk + (fk > l.slow[b] ? aS : rel) * (l.slow[b] - fk));
             l.msS[b] = std::max(kMsFloor, ms + cS * (l.msS[b] - ms));
             l.msR[b] = std::max(kMsFloor, ms + cR * (l.msR[b] - ms));
-            // The dead zone keeps a steady signal's own level fluctuations below the knee; Amount scales the output, so
+            // The dead zone keeps a steady signal's own level fluctuations below the knee; Attacks and Contrast scale the output, so
             // every lift (and the punch rise) grows in proportion to it.
             const double dT = std::max(0.0, ratioDb(l.fast[b], l.slow[b]) - (b == 0 ? kDeadLowPunchDb : kDeadDb));
             const double dB = std::max(0.0, 0.5 * ratioDb(l.msS[b], l.msR[b]) - (b == 0 ? kDeadLowContrastDb : kDeadDb));
-            double g = u.amount * std::min(u.range, knee(u.band[b] * (kt * dT + kb * dB)));
-            g *= ease(l.msS[b]);
+            // Attacks > 0 lifts onsets (punch), Attacks < 0 turns them down (soften, owner 8 Dec 2026: the same dT, a negative
+            // gain); Contrast lifts the level above the running level. Each term scales its own output, so every one grows
+            // in proportion to its control. The lift is capped at Range together; the soften has its own smoothing state
+            // (fast attack down, slow recovery) because it can coexist with a Contrast lift.
+            const double e = ease(l.msS[b]);
+            const double tP = std::min(u.range, knee(2.0 * u.band[b] * dT));
+            const double tC = std::min(u.range, knee(2.0 * u.band[b] * dB));
+            const double g = e * std::min(u.range, std::max(0.0, u.attacks) * tP + u.contrast * tC);
+            const double sg = -e * std::max(0.0, -u.attacks) * tP;
             double G = l.gDb[b];
             G = g + (g > G ? S.k.rise : S.k.fall) * (G - g);
             if (g == 0.0 && G < kSnapDb) G = 0.0;
             l.gDb[b] = G;
-            l.gTgt[b] = dbToLinear(G);
+            double Sg = l.sDb[b];
+            Sg = sg + (sg < Sg ? S.k.rise : S.k.fall) * (Sg - sg);
+            if (sg == 0.0 && Sg > -kSnapDb) Sg = 0.0;
+            l.sDb[b] = Sg;
+            l.gTgt[b] = dbToLinear(G + Sg);
             l.gInc[b] = (l.gTgt[b] - l.gCur[b]) * invD;
         }
     }
@@ -524,8 +537,8 @@ bool isRestoreKind(uint32_t kind) N60_RT_NONBLOCKING { return kind == N60_STAGE_
 
 bool restoreParamOk(uint32_t idx, float v, double rate) {
     switch (idx) {
-        case kAmount:
-        case kCharacter: return inR(v, 0.0, 1.0);
+        case kAttacks: return inR(v, -1.0, 1.0);
+        case kContrast: return inR(v, 0.0, 1.0);
         case kRange: return inR(v, 3.0, 12.0);
         case kAttack: return inR(v, 5.0, 50.0);
         case kRelease: return inR(v, 20.0, 200.0);
@@ -781,10 +794,14 @@ void runRestore(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames
     // Telemetry (relaxed): the largest lift per band over the lanes, the ceiling's cut of it, and the average lift.
     float maxLift = 0.0f;
     for (uint32_t b = 0; b < kBands; ++b) {
+        // The lane's total (lift + soften) of the largest magnitude; liftMax follows the largest rise only.
         double g = 0.0;
-        for (uint32_t k = 0; k < W; ++k) g = std::max(g, ln[k].gDb[b]);
+        for (uint32_t k = 0; k < W; ++k) {
+            const double t = ln[k].gDb[b] + ln[k].sDb[b];
+            if (std::fabs(t) > std::fabs(g)) g = t;
+        }
         const float gf = static_cast<float>(g);
-        maxLift = std::max(maxLift, gf);
+        maxLift = std::max(maxLift, std::max(0.0f, gf));
         S.liftNow[b].store(floatToBits(gf), std::memory_order_relaxed);
         atomicMaxFloat(S.liftMax[b], gf);
     }
@@ -835,8 +852,8 @@ void n60_restore_default_settings(n60_restore_settings *out) {
     if (out == nullptr) return;
     *out = n60_restore_settings{};
     out->structSize = sizeof(n60_restore_settings);
-    out->amount = 0.5f;
-    out->character = 0.5f;
+    out->attacks = 0.25f;
+    out->contrast = 0.25f;
     out->rangeDb = 6.0f;
     out->punchAttackMs = 25.0f;
     out->punchReleaseMs = 60.0f;
@@ -854,7 +871,7 @@ n60_status n60_restore_build_params(const n60_restore_settings *s, double rate, 
     if (s->structSize < sizeof(n60_restore_settings)) return N60_STATUS_ABI_MISMATCH;
     if (!(rate >= 8000.0 && rate <= 768000.0) || capacity < N60_RESTORE_PARAM_COUNT) return N60_STATUS_BAD_ARGUMENT;
     if (s->excludedLanePlusOne > 64) return N60_STATUS_BAD_ARGUMENT;
-    const float v[N60_RESTORE_PARAM_COUNT] = {s->amount, s->character, s->rangeDb, s->punchAttackMs, s->punchReleaseMs, s->contrastWindowS,
+    const float v[N60_RESTORE_PARAM_COUNT] = {s->attacks, s->contrast, s->rangeDb, s->punchAttackMs, s->punchReleaseMs, s->contrastWindowS,
                                               s->detectorHighPassHz, s->linkPercent, s->bandAmountPercent[0], s->bandAmountPercent[1],
                                               s->bandAmountPercent[2], s->cornerHz[0], s->cornerHz[1], float(s->excludedLanePlusOne)};
     for (uint32_t i = 0; i < N60_RESTORE_PARAM_COUNT; ++i) {

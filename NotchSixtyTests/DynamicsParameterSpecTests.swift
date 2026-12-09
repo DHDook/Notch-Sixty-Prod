@@ -22,6 +22,8 @@ final class DynamicsParameterSpecTests: XCTestCase {
         case "multibandCompressorLowMidFrequencyHz", "multibandCompressorMidHighFrequencyHz",
              "multibandCompressorCorner2Hz", "multibandCompressorCorner3Hz":
             c.multibandCompressor.bandCount = 2
+        case "restoreLowCornerHz": c.dynamicsRestore.highCornerHz = 7_000
+        case "restoreHighCornerHz": c.dynamicsRestore.lowCornerHz = 40
         default: break
         }
     }

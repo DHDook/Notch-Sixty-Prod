@@ -777,7 +777,7 @@ graduated in its last slice, and is added to this section by its first slice PR.
 - [ ] I7 dynamics restore (admitted 7 Dec 2026; flag `e38.dynamics-restore`; plan approved by the owner 7 Dec 2026, #923)
   - [~] S13 `e38/dynamics-restore-core` (needs-owner: new realtime stage, multiband split refactor, graph ABI): three-band Punch and Contrast lift on the multiband's LR4 split (shared, multiband bit-identical), 1 ms look-ahead safety ceiling that removes only the lift, readback with average lift, reference-lab case at the eight rates (built dark, #927; G36/G37 decided and built; wired in S14)
   - [ ] S13b `e38/dynamics-restore-tune` (needs-owner): G40 runRestore cost (lane-by-lane chunk, linear-domain ease); G48-G51 margins, low-band dead zone, lab ceiling at 25%, contrast edge check
-  - [ ] S14 `e38/dynamics-restore-page` (needs-owner): settings, translator, Dynamics page module before Limiter (Amount, Character, Advanced toggle), flag added off
+  - [~] S14 `e38/dynamics-restore-page` (needs-owner): settings, translator, Dynamics page module before Limiter (Amount, Character, Advanced toggle), flag added off (built dark; wired in S15)
   - [ ] S15 `e38/dynamics-restore-ship`: content A/B loudness match adds the average lift, end-to-end test, E22 bench item, flag graduated
 
 ### E23 Legacy engine removal

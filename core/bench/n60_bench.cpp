@@ -280,7 +280,8 @@ void dynRestore(Built &b, double rate, uint32_t lanes) {
     n60_restore_settings s{};
     s.structSize = sizeof s;
     n60_restore_default_settings(&s);
-    s.amount = 1.0f;
+    s.attacks = 1.0f;
+    s.contrast = 1.0f;
     std::vector<float> p(N60_RESTORE_PARAM_COUNT);
     n60_restore_build_params(&s, rate, p.data(), N60_RESTORE_PARAM_COUNT, nullptr);
     b.add(N60_STAGE_SANITISE, 1, {});

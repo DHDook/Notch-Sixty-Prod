@@ -43,7 +43,7 @@ extension FeatureFlag {
         .simpleExpertModes, .driftMeter, .clockSync, .idleRender, .signalPath,
         .movingMicAverage, .timingOnlyCorrection, .pageTimingCorrection,
         .upmixer, .silenceWhenOff, .crossoverSuggest,
-        .distortionVsLevel, .crossoverPhaseModes
+        .distortionVsLevel, .crossoverPhaseModes, .dynamicsRestore
     ]
 
     /// E4 S14: the control plane renews a dead-man lease on the live anti-noise; the render path
@@ -780,6 +780,15 @@ extension FeatureFlag {
     static let crossoverPhaseModes = FeatureFlag(
         id: "e38.crossover-phase-modes",
         title: "Crossover phase modes",
+        epic: "E38"
+    )
+
+    /// E38 S14 (I7): the Transients & Contrast module on the Dynamics page (Attacks and Contrast, with the core's DYN_RESTORE stage and
+    /// its look-ahead safety ceiling, about 1 ms of latency while on). Swift only; the engine never reads it. Off: no module on the
+    /// page, the translator emits no stage and the published graph is today's, bit for bit. Graduated in S15.
+    static let dynamicsRestore = FeatureFlag(
+        id: "e38.dynamics-restore",
+        title: "Transients & Contrast",
         epic: "E38"
     )
 }

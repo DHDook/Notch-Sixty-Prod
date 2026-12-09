@@ -16,6 +16,7 @@ enum DynamicsConfigurationError: Error, LocalizedError, Equatable {
     case invalidMultibandCompressor
     case invalidCompressor
     case invalidExpander
+    case invalidRestore
     case invalidPauseGate
     case invalidSoftClipper
     case invalidLimiter
@@ -55,6 +56,8 @@ enum DynamicsConfigurationError: Error, LocalizedError, Equatable {
             return "Compressor parameters are outside the supported production range."
         case .invalidExpander:
             return "Expander parameters are outside the supported production range."
+        case .invalidRestore:
+            return "Transients & Contrast parameters are outside the supported production range."
         case .invalidPauseGate:
             return "Pause Gate parameters are outside the supported production range."
         case .invalidSoftClipper:
@@ -1317,6 +1320,7 @@ extension DynamicsConfiguration {
             || gainRider.enabled
             || automaticHeadroom.enabled
             || pauseGate.enabled
+            || DynamicsRestoreConfiguration.isWanted(self)
     }
 }
 
@@ -1345,6 +1349,9 @@ struct DynamicsConfiguration: Equatable, Codable, Sendable {
     /// E9 S5b: the "Independent per output" switch and the per-output ceiling and on/off overrides. nil is the defaults (and
     /// an old saved configuration without the key). Only used with `e9.output-protection`; it never reaches the DSP snapshot.
     var outputProtection: OutputProtectionSettings?
+    /// E38 S14: Transients & Contrast (`e38.dynamics-restore`). nil is the defaults, off (and an old saved configuration without
+    /// the key); use `dynamicsRestore`. Swift only: it never reaches the DSP snapshot, the translator adds its stage.
+    var dynamicsRestoreStored: DynamicsRestoreConfiguration?
 
     /// Builds the dynamics snapshot in place (E23 G114: the graph publish fills the heap snapshot's field directly, so
     /// no copy of this struct sits on a worker stack). On a throw `snapshot` is partly written; discard it.
@@ -1363,6 +1370,7 @@ struct DynamicsConfiguration: Equatable, Codable, Sendable {
         try compressor.validate()
         try expander.validate()
         try pauseGate.validate()
+        try dynamicsRestoreStored?.validate(sampleRate: sampleRate)
 
         N60DynamicsSnapshotInitBypassed(&snapshot, sampleRate)
         guard N60DynamicsSnapshotSetStereoMode(&snapshot, stereoMode.cType) else { throw DynamicsConfigurationError.invalidStereoWidener }

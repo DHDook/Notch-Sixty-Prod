@@ -524,7 +524,8 @@ extension AudioIOEngine {
             expanderExtras: FeatureFlags().isEnabled(.dynamicsExtras)
                 ? inputs.dynamics.expander.coreExtras(sampleRate: sampleRate, lookahead: FeatureFlags.isEnabledProcessWide(.eqPageEnhancements), swapTiming: FeatureFlags.isEnabledProcessWide(.dynamicsSound)) : nil,
             multibandExtras: FeatureFlags().isEnabled(.dynamicsExtras)
-                ? inputs.dynamics.multibandCompressor.translatorBlock(sampleRate: sampleRate, bands: FeatureFlags.isEnabledProcessWide(.eqPageEnhancements)) : nil
+                ? inputs.dynamics.multibandCompressor.translatorBlock(sampleRate: sampleRate, bands: FeatureFlags.isEnabledProcessWide(.eqPageEnhancements)) : nil,
+            restoreParams: DynamicsRestoreConfiguration.stageParameters(inputs.dynamics, sampleRate: sampleRate)
         ) {
         case .success(let configuration): stereo = configuration
         case .failure(let reason): throw LiveNChannelTransportError.unifiedGraphRejected(reason)

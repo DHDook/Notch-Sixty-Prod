@@ -98,6 +98,8 @@ struct UnifiedGraphStereoStages: Equatable, Sendable {
     var loudness: [Float]?
     /// E6 S12d: the three-band multiband compressor (MULTIBAND, 29 parameters; 43 with the E28 S7c extras); nil when off.
     var multiband: [Float]?
+    /// E38 S14 (graph ABI v63): Transients & Contrast (`N60_STAGE_DYN_RESTORE`, 14 parameters); nil when off.
+    var restore: [Float]?
     /// Program convolution (kernel: after the EQ, before the compressor).
     var programFIR: UnifiedGraphFIRProgram?
     /// Room correction and speaker IR (kernel: after bass management's slot, before ambient and the core dynamics).
@@ -434,6 +436,10 @@ struct UnifiedGraphConfiguration: Equatable, Sendable {
         if let params = stereo.expander {
             add(N60_STAGE_EXPANDER, Self.expanderStageId, mask: programMask, params: params)
         }
+        if let params = stereo.restore {
+            guard params.count == Int(N60_RESTORE_PARAM_COUNT) else { throw UnifiedGraphError.invalidConfiguration("restore") }
+            add(N60_STAGE_DYN_RESTORE, Self.restoreStageId, mask: programMask, params: params)
+        }
         // Kernel-parity order only: the compressor then runs after the room and speaker convolvers (CORE_DYNAMICS),
         // past this point, so a tap here would not hold it. No tap is added; readers see it unavailable.
         if let taps = analyserTaps, compressorBeforeAmbient || stereo.compressor == nil {
@@ -654,6 +660,8 @@ struct UnifiedGraphConfiguration: Equatable, Sendable {
     static let deessStageId: UInt32 = 624
     static let loudnessStageId: UInt32 = 625
     static let multibandStageId: UInt32 = 626
+    /// E38 S14: the Transients & Contrast stage.
+    static let restoreStageId: UInt32 = 642
     /// E33 S5b: the multiband block with 2 to 5 bands (graph ABI 42).
     static let multibandBandsParamCount = 73
     static let monitorMuteStageId: UInt32 = 629
