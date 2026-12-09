@@ -4,11 +4,13 @@ extension FeatureFlag {
     /// E23 S7: when the engine misses its render deadline, Swift sheds optional stages in a fixed order
     /// (`OverloadStepDownPolicy`) through the core's live shed switch, and disarms an armed live treatment first (disarm
     /// only, never arm). Off: the core still counts late blocks (readback only), and nothing is shed or disarmed for
-    /// overload. Graduated by S9 with `e23.idle-render`; removed in the flag-cleanup phase.
+    /// overload. Graduated in E23 S9 part 7 (available; it only disarms, never arms), with `e23.idle-render`; removed in the
+    /// flag-cleanup phase.
     static let overloadStepDown = FeatureFlag(
         id: "e23.overload-step-down",
         title: "Overload step-down",
-        epic: "E23"
+        epic: "E23",
+        graduated: true
     )
 }
 

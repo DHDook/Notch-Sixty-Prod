@@ -149,16 +149,18 @@ final class IdleRenderWiringTests: XCTestCase {
         } } }
     }
 
-    @MainActor func testFlagIsDarkAndReadByRefresh() throws {
+    @MainActor func testFlagIsGraduatedAndReadByRefresh() throws {
         XCTAssertTrue(FeatureFlag.all.contains(.idleRender))
-        XCTAssertFalse(FeatureFlag.idleRender.resolvedDefault)
+        XCTAssertTrue(FeatureFlag.idleRender.graduated)
+        XCTAssertTrue(FeatureFlag.idleRender.resolvedDefault)
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "IdleRenderWiring-\(UUID().uuidString)"))
         let on = FeatureFlags(defaults: defaults, policy: .launchArgumentOnly,
-                              arguments: ["App", "-NotchSixtyFeatures", "e23.idle-render"], environment: [:])
+                              arguments: ["App"], environment: [:])
         IdleRenderPolicy.refresh(on)
-        XCTAssertTrue(IdleRenderPolicy.isEnabled)
-        let none = FeatureFlags(defaults: defaults, policy: .launchArgumentOnly, arguments: ["App"], environment: [:])
-        IdleRenderPolicy.refresh(none)
-        XCTAssertFalse(IdleRenderPolicy.isEnabled)
+        XCTAssertTrue(IdleRenderPolicy.isEnabled, "graduated: on with no argument")
+        let off = FeatureFlags(defaults: defaults, policy: .launchArgumentOnly,
+                               arguments: ["App", "-NotchSixtyFeatures", "-e23.idle-render"], environment: [:])
+        IdleRenderPolicy.refresh(off)
+        XCTAssertFalse(IdleRenderPolicy.isEnabled, "a release user can switch it off")
     }
 }
