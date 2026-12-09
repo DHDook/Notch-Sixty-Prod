@@ -194,7 +194,29 @@ project code written from the design note in `docs/epics/E38.md` (I7) and the pu
 - The reference lab (`ci/acoustic_reference_lab/e38_dynrestore_probe.cpp`) measures loudness with ITU-R BS.1770-4
   (K-weighting from the recommendation's analogue prototype at each rate, 400 ms gated blocks) and true peak by 4x
   oversampling with the core's own half-band (`core/src/halfband.hpp`), written from the recommendation.
-- No patent search was run for the shaper in S13; S15 runs it and records it here (E38 G39).
+- Patent search (E38 G39, S15, 9 Dec 2026; project reading, not legal advice, no attorney). Databases reached: Google Patents
+  page fetches and web search indexing Google Patents and USPTO PDFs; Espacenet returned HTTP 403 and no USPTO query interface was
+  used, so the search is not exhaustive. Queries (all generic, shaper): "transient shaper differential envelope fast slow envelope
+  follower gain audio dynamics"; "audio transient enhancement attack sustain difference between fast and slow peak detector gain
+  control"; "multiband transient modification linkwitz-riley crossover envelope attack gain"; "look-ahead limiter gain reduction only
+  applied to added gain ceiling audio transient boost"; "transient shaping audio signal envelope ratio dB attack release time
+  constants boost cut"; "level detector difference between fast attack envelope and slow envelope used as transient gain";
+  "audio transient detector envelope detection gain attack emphasis sustain de-emphasis". Upward expander and Contrast: "upward
+  expansion audio level below threshold raise gain compressed music dynamic range restoration"; "dynamic range expansion of
+  compressed audio restore dynamics short-term level relative to running average"; "multiband dynamics expander gain based on ratio
+  of short term loudness to long term average loudness"; "audio signal enhancement dynamic range restoration over-compressed
+  recording crest factor frequency subband gain"; "expander gain curve below level relative to moving average envelope".
+- Findings. Expired or old art: US 5,463,695 (Aphex peak accelerated compressor, term to 2014), US 4,467,287 and US 4,220,929 (dbx
+  expanders), US 4,412,100 (Orban multiband). Looked in force per Google's estimates (maintenance not verified) and plausibly
+  relevant: US 10,484,808 B2 (Huawei, filed 2018, est. to 2036; full-band transient modifier whose attack gain is the fast minus the
+  slow envelope, capped; claims not read); US 8,488,811 B2 (Dolby, est. 2030; two-stage slow and fast peak limiting, relevant to the
+  look-ahead ceiling; claims not read); US 8,879,750 B2 (DTS, family WO2011044521 and EP2486654, est. 2032; subband gain from short-
+  and long-term dynamics against a crest-factor target to restore compressed recordings; claim 1 read: subbands, frame-based short-
+  and long-term measures and a target); US 8,849,433 B2 (Dolby, est. 2028; smoothing reset, low relevance). Not checked: US 7,532,730,
+  US 11,641,183, US 11,011,180, CA 2,900,724, US 10,355,657. The brief's number US 5,525,948 resolved to an unrelated safety switch;
+  the classic envelope-difference shaper patent was not located.
+- Conclusion: not cleared. Two in-force families overlap the technique's description and their independent claims have not been read
+  against the stage, so this is flagged to the owner as an open question (E38 G64) and `e38.dynamics-restore` is not graduated.
 - No dependency added; no Apple framework in the core path.
 
 ### E21 G66a: core SOFA decode (in-house, clean room)
