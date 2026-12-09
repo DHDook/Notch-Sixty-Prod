@@ -164,6 +164,8 @@ struct n60_graph {
     std::atomic<uint32_t> loadWindowBlocks{0};
     std::atomic<uint32_t> carryAbandoned{0};  // lazy carries given up for an upstream parameter post (S2b)
     bool carryActive = false;  // a lazy FIR carry from current to incoming still has bytes to copy
+    bool shedCarryActive = false;  // G121: shed rings of the outgoing snapshot still to copy into the incoming one
+    bool reCarried = false;  // the deferred swap has carried the small state a second time
     uint64_t smallCarryBytes = 0;  // bytes the small stage-state carries copy (G38), for the deferred swap's re-carry
     n60::FirCarryCursor carry;
 
@@ -305,10 +307,14 @@ void adopt(n60_graph *g) {
     g->rtBudget -= std::min(g->rtBudget, smallCarryBytes);
     bool carryPending = false;
     const uint32_t firWarm = n60::dspFirCarry(g->current, next, next->fadeFrames != 0, &carryPending, &g->rtBudget);
+    // G121: the heard shed rings are copied within what is left of this callback's allowance; the rest runs over the next
+    // callbacks with the outgoing snapshot kept live (a fade-less publish becomes a deferred swap).
+    bool shedPending = false;
+    g->rtBudget -= std::min(g->rtBudget, n60::shedRingStep(g->current, next, g->rtBudget, &shedPending));
     // A fade-less snapshot replaces the live one at once, unless a FIR lane is too large to copy within this
     // callback's budget (E9 S2b): then it runs next to the live one in lockstep, is swapped in without a fade
     // when the copy and settle are done, and is never refused for CPU.
-    const bool deferred = next->fadeFrames == 0 && carryPending;
+    const bool deferred = next->fadeFrames == 0 && (carryPending || shedPending);
     // MIMO treatment goes silent in whichever instance is replaced and stays so until the host disarms and re-arms it.
     n60::mimoRebuildMute(next, true);
     if (next->fadeFrames == 0 && !deferred) {
@@ -326,6 +332,8 @@ void adopt(n60_graph *g) {
     g->warmLeft = deferred ? firWarm : std::max({next->rampFrames, std::min(latency, cap), firWarm});
     g->carry = n60::FirCarryCursor{0, 0, 0, g->current->historyEpoch, next->historyEpoch};
     g->carryActive = carryPending;
+    g->shedCarryActive = shedPending;
+    g->reCarried = false;
     g->fadePos = 0;
     g->warmSeconds = 0.0;
     g->warmCost = 0.0;
@@ -356,6 +364,7 @@ void finishRebuild(n60_graph *g, uint32_t result) {
     }
     g->incoming = nullptr;
     g->carryActive = false;
+    g->shedCarryActive = false;
     g->phase = 0;
     g->mimoStages = 0;
     g->ancStages = 0;  // rbAnc keeps the count from the last rebuild
@@ -461,6 +470,12 @@ void rebuildBlock(n60_graph *g, float *const *out, uint32_t frames) {
         g->rtBudget -= n60::dspFirCarryStep(g->current, g->incoming, g->carry, left, &done);
         if (done) g->carryActive = false;
     }
+    if (g->shedCarryActive) {  // G121: at least a chunk per callback, so the copy always finishes
+        bool pending = false;
+        const uint64_t room = std::max<uint64_t>(g->rtBudget, n60::kShedMinChunk);
+        g->rtBudget -= std::min(g->rtBudget, n60::shedRingStep(g->current, g->incoming, room, &pending));
+        g->shedCarryActive = pending;
+    }
 
     if (g->phase == 1) {
         if (timed) {
@@ -468,7 +483,7 @@ void rebuildBlock(n60_graph *g, float *const *out, uint32_t frames) {
             g->warmSeconds += static_cast<double>(frames) / g->sampleRate;
         }
         if (!g->carryActive) g->warmLeft -= std::min(g->warmLeft, frames);
-        if (g->warmLeft == 0 && !g->carryActive) {
+        if (g->warmLeft == 0 && !g->carryActive && !g->shedCarryActive) {
             if (budget > 0.0f) {
                 const double load = g->warmSeconds > 0.0 ? 100.0 * g->warmCost / g->warmSeconds : 0.0;
                 storeFloat(g->rbCpuBits, static_cast<float>(load));
@@ -490,8 +505,17 @@ void rebuildBlock(n60_graph *g, float *const *out, uint32_t frames) {
         // running state drifted from the live one's. Both instances have just rendered the same block (same tick):
         // carry the small stage state again, then hear the live instance for this block and the incoming from the next.
         // It waits for a callback whose allowance covers the copy (a block too small for it swaps regardless).
-        if (g->rtBudget < g->smallCarryBytes && g->rtBudgetStart >= g->smallCarryBytes) return;
-        g->rtBudget -= std::min(g->rtBudget, carrySmallState(g->current, g->incoming));
+        if (!g->reCarried) {
+            if (g->rtBudget < g->smallCarryBytes && g->rtBudgetStart >= g->smallCarryBytes) return;
+            g->rtBudget -= std::min(g->rtBudget, carrySmallState(g->current, g->incoming));
+            g->reCarried = true;
+            // G121: the carry plans the heard shed rings again (a stage downstream of the lazy FIR wrote its ring from the
+            // not-yet-warm output); the swap waits for that copy, spread like the first.
+            bool pending = false;
+            g->rtBudget -= std::min(g->rtBudget, n60::shedRingStep(g->current, g->incoming, g->rtBudget, &pending));
+            g->shedCarryActive = pending;
+        }
+        if (g->shedCarryActive) return;
         finishRebuild(g, 1);
         return;
     }
