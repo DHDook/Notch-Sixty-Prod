@@ -380,6 +380,11 @@ final class CoreAudioNChannelTransportSession {
     private var mimoStage: UnifiedGraphMIMOStage?
     private var mimoReadbackHold: n60_mimo_readback?
     private var lastGraphConfiguration: UnifiedGraphConfiguration?
+    /// E14 S4 (G7): the output buffer the graph renders at (fixed while the session runs) and why the UPMIX stage stepped
+    /// aside at it (nil: it did not, or the configuration had none). Written in `init` before the session is shared, then
+    /// only under `ancLock`; read under it.
+    private var graphBufferFrames: UInt32 = 0
+    private var upmixBufferRefusal: String?
     private var ancManualTrips: UInt64 = 0
     /// A revoke disarmed the feed but its graph publish failed, so the record still says authorised (under `ancLock`).
     /// The next authorisation must then arm the feed itself instead of returning early (G27).
@@ -666,7 +671,11 @@ final class CoreAudioNChannelTransportSession {
                 }
             }
             // The graph is the only render path (E23 K1): a session the core cannot take fails the start by name.
-            let configuration = unifiedGraphConfiguration
+            // E14 S4 (G7): below the upmix buffer floor the UPMIX stage steps aside and the page says why.
+            let (configuration, upmixRefusal) = UnifiedGraphUpmix.applyingBufferFloor(
+                unifiedGraphConfiguration, bufferFrames: outputBufferFrames, sampleRate: outputFormat.sampleRate)
+            graphBufferFrames = outputBufferFrames
+            upmixBufferRefusal = upmixRefusal
             switch Self.makeUnifiedGraph(
                 configuration: configuration,
                 bridge: newBridge,
@@ -853,7 +862,10 @@ final class CoreAudioNChannelTransportSession {
             throw LiveNChannelTransportError.realtimeBridgeAllocationFailed
         }
         do {
-            let configuration = unifiedGraphConfiguration
+            let (configuration, upmixRefusal) = UnifiedGraphUpmix.applyingBufferFloor(
+                unifiedGraphConfiguration, bufferFrames: outputBufferFrames, sampleRate: sampleRate)
+            graphBufferFrames = outputBufferFrames
+            upmixBufferRefusal = upmixRefusal
             switch Self.makeUnifiedGraph(
                 configuration: configuration, bridge: newBridge, sampleRate: sampleRate,
                 laneCount: Int(renderGraph.programLayout.channelCount), outputBufferFrames: outputBufferFrames,
@@ -1071,6 +1083,10 @@ final class CoreAudioNChannelTransportSession {
         guard abs(configuration.sampleRate - outputFormat.sampleRate) < 0.5 else {
             throw LiveNChannelTransportError.unifiedGraphRejected(.sampleRateMismatch)
         }
+        let floored = UnifiedGraphUpmix.applyingBufferFloor(
+            configuration, bufferFrames: graphBufferFrames, sampleRate: outputFormat.sampleRate)
+        configuration = floored.configuration
+        let upmixRefusal = floored.refusal
         configuration.maxBlockFrames = Self.graphMaxBlockFrames
         let spec: UnifiedGraphSpec
         do { spec = try configuration.makeSpec() } catch let reason as UnifiedGraphFallbackReason {
@@ -1098,11 +1114,18 @@ final class CoreAudioNChannelTransportSession {
             ancLock.lock()
             if hostedAnc != nil { hostedConfiguration = configuration }
             lastGraphConfiguration = configuration
+            upmixBufferRefusal = upmixRefusal
             ancLock.unlock()
             return result
         } catch {
             throw LiveNChannelTransportError.graphRepublishRefused(String(describing: error))
         }
+    }
+
+    /// E14 S4 (G7): why the running graph has no UPMIX stage although the configuration asked for one (the buffer floor).
+    var upmixRefusalReason: String? {
+        ancLock.lock(); defer { ancLock.unlock() }
+        return upmixBufferRefusal
     }
 
     /// E19 S12c: the configuration last published to the graph (with the stored MIMO stage and Quiet Zone actuators), the base

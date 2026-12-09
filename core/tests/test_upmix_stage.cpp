@@ -3,7 +3,9 @@
 // independence (random callbacks of 1..4096 frames bit-identical to a fixed block, through a pass-through cycle), the
 // pass-through (engages within one hop of a sample on a non-front lane, is then the delayed input bit for bit, returns after
 // 2 s), the strength ramp bound, that the upmix moves a centred source to the centre and diffuse sound to the surrounds,
-// the history reset and the readback, at the eight standard rates. Everything is deterministic (seeded xorshift).
+// the history reset and the readback, at the eight standard rates. E14 S4 adds the fade model (G9), a non-contiguous lane
+// mask, a republish while passing through and non-finite input in every pass-through state (G10). Everything is
+// deterministic (seeded xorshift).
 #include "n60/graph.h"
 #include "n60/upmix.h"
 
@@ -285,7 +287,7 @@ static void testPassThrough() {
         G.make(rate, params(1.0f, 5, kRoles51, kCh));
         const uint32_t L = n60_upmix_latency_frames(rate);
         const uint32_t hop = L / 4;
-        const uint32_t fade = static_cast<uint32_t>(std::lround(N60_UPMIX_PASS_FADE_SECONDS * rate));
+        const uint32_t fade = L;  // G9: the fade lasts one latency
         const uint32_t back = static_cast<uint32_t>(std::lround(N60_UPMIX_RETURN_SECONDS * rate));
         const size_t t0 = static_cast<size_t>(rate * 0.5);       // multichannel source starts
         const size_t t1 = t0 + static_cast<size_t>(rate * 0.3);  // and stops
@@ -329,9 +331,10 @@ static void testPassThrough() {
                rb.state);
         CHECKF(rb.passEngagements == 1, "rate %.0f one engagement (%llu)", rate,
                static_cast<unsigned long long>(rb.passEngagements));
-        // Fully passing (crossfade done, within one 256-frame run of the source): the delayed input, bit for bit, on every lane.
+        // Fully passing from the moment the first multichannel sample leaves the delay ring (G9): the delayed input, bit for
+        // bit, on every lane.
         bool exact = true;
-        const size_t from = t0 + fade + 256, to = t1 + back - 256;
+        const size_t from = t0 + L, to = t1 + back - 256;
         for (uint32_t c = 0; c < kCh && exact; ++c)
             for (size_t i = from; i < to && exact; ++i) exact = out[c][i] == in[c][i - L];
         CHECKF(exact, "rate %.0f pass-through is the delayed input bit for bit", rate);
@@ -491,6 +494,240 @@ static void testHeadroomBound() {
     }
 }
 
+// A reference model of the pass-through state, sample by sample, from the input alone: x[i] is the fade position at output
+// sample i (0 = upmix, 1 = the delayed input), per the contract in n60/graph.h (G9: one latency long, starting at the
+// detected input sample).
+static std::vector<double> fadeModel(const std::vector<Buf> &in, const uint8_t *watch, uint32_t ch, uint32_t L, uint32_t back) {
+    const size_t N = in[0].size();
+    std::vector<double> x(N, 0.0);
+    uint32_t pos = 0, silence = 0, target = 0;
+    for (size_t i = 0; i < N; ++i) {
+        bool hit = false;
+        for (uint32_t c = 0; c < ch; ++c) hit = hit || (watch[c] && std::fabs(in[c][i]) > N60_UPMIX_PASS_THRESHOLD);
+        if (hit) {
+            silence = 0;
+            target = 1;
+        } else if (silence < back && ++silence == back) {
+            target = 0;
+        }
+        if (target) pos = std::min(pos + 1, L);
+        else if (pos > 0) --pos;
+        x[i] = static_cast<double>(pos) / L;
+    }
+    return x;
+}
+
+// G9: the crossfade to and from the pass-through follows the model exactly. Against a twin graph that never passes through
+// (the same front pair, silence elsewhere, so the same upmix), every output sample is, on the front pair, the linear mix
+// u + x (d - u) and, on the other lanes, the constant-power mix cos(pi x / 2) u + sin(pi x / 2) d, where u is the twin's
+// output and d the input delayed by the latency. The fade is complete before the first multichannel sample is heard, so
+// no multichannel content is blended with the upmix, and the fade position moves at most 1 / L per sample both ways.
+static void testFadeCurves() {
+    const double kPiD = 3.14159265358979323846;
+    const uint8_t watch[kCh] = {0, 0, 1, 1, 1, 1};
+    for (double rate : kRates) {
+        const uint32_t L = n60_upmix_latency_frames(rate);
+        const uint32_t back = static_cast<uint32_t>(std::lround(N60_UPMIX_RETURN_SECONDS * rate));
+        const size_t t0 = static_cast<size_t>(rate * 0.4), t1 = t0 + static_cast<size_t>(rate * 0.1);
+        const size_t N = t1 + back + 2 * L + 1024;
+        rngState = 41;
+        std::vector<Buf> in = programme(N), twinIn = in;
+        for (size_t i = t0; i < t1; ++i) {
+            in[2][i] = 0.2f * noise();
+            in[5][i] = 0.1f * noise();
+        }
+        std::vector<Buf> out, u;
+        {
+            Graph G;
+            G.make(rate, params(0.8f, 12, kRoles51, kCh));
+            G.run(in, out, 0, 313);
+        }
+        {
+            Graph G;
+            G.make(rate, params(0.8f, 12, kRoles51, kCh));
+            G.run(twinIn, u, 0, 571);
+        }
+        const std::vector<double> x = fadeModel(in, watch, kCh, L, back);
+        double worst = 0.0, maxStep = 0.0;
+        size_t firstPass = 0;
+        bool blended = false;
+        for (size_t i = 0; i < N; ++i) {
+            if (i > 0) maxStep = std::max(maxStep, std::fabs(x[i] - x[i - 1]));
+            if (firstPass == 0 && x[i] == 1.0) firstPass = i;
+            for (uint32_t c = 0; c < kCh; ++c) {
+                const double d = i >= L ? in[c][i - L] : 0.0;
+                const double up = u[c][i];
+                double want;
+                if (x[i] >= 1.0) want = d;
+                else if (x[i] <= 0.0) want = up;
+                else if (watch[c]) want = std::cos(0.5 * kPiD * x[i]) * up + std::sin(0.5 * kPiD * x[i]) * d;
+                else want = up + x[i] * (d - up);
+                worst = std::max(worst, std::fabs(want - out[c][i]));
+                // Real multichannel content (a non-front lane's delayed input) is never heard blended with the upmix.
+                if (watch[c] && d != 0.0 && x[i] < 1.0) blended = true;
+            }
+        }
+        CHECKF(worst < 2e-6, "rate %.0f output differs from the fade model by %.3g", rate, worst);
+        CHECKF(firstPass > t0 && firstPass < t0 + L, "rate %.0f fade completes at %zu (source at %zu, latency %u)", rate,
+               firstPass, t0, L);
+        CHECKF(!blended, "rate %.0f multichannel content blended with the upmix", rate);
+        CHECKF(maxStep <= 1.0 / L + 1e-12, "rate %.0f fade step %.3g above 1/L", rate, maxStep);
+        CHECKF(x[N - 1] == 0.0, "rate %.0f returned to the upmix", rate);
+    }
+}
+
+// G10: a non-contiguous lane mask. The six 5.1 roles on lanes {0, 2, 3, 5, 6, 7} of an 8-lane graph give, on those lanes,
+// bit for bit what a contiguous 5.1 graph gives on lanes 0..5; the two lanes outside the mask pass untouched with no delay.
+static void testSparseMask() {
+    const uint32_t map[kCh] = {0, 2, 3, 5, 6, 7};
+    const uint64_t mask = (1ull << 0) | (1ull << 2) | (1ull << 3) | (1ull << 5) | (1ull << 6) | (1ull << 7);
+    for (double rate : {44100.0, 96000.0, 384000.0}) {
+        const size_t N = static_cast<size_t>(rate * 0.6);
+        rngState = 43;
+        std::vector<Buf> dense = programme(N);
+        for (size_t i = static_cast<size_t>(rate * 0.3); i < static_cast<size_t>(rate * 0.35); ++i) dense[4][i] = 0.1f * noise();
+        std::vector<Buf> sparse(8, Buf(N, 0.0f));
+        for (uint32_t k = 0; k < kCh; ++k) sparse[map[k]] = dense[k];
+        for (size_t i = 0; i < N; ++i) {
+            sparse[1][i] = 0.25f * noise();
+            sparse[4][i] = 0.25f * noise();
+        }
+        std::vector<Buf> a, b;
+        {
+            Graph G;
+            CHECKF(G.make(rate, params(0.9f, 14, kRoles51, kCh)) == N60_STATUS_OK, "dense build");
+            G.run(dense, a, 480);
+        }
+        {
+            Graph G;
+            CHECKF(G.make(rate, params(0.9f, 14, kRoles51, kCh), mask, 8) == N60_STATUS_OK, "sparse build at %.0f", rate);
+            CHECKF(G.read().laneCount == kCh, "sparse lane count");
+            G.run(sparse, b, 0, 4111);
+            CHECKF(G.read().passEngagements == 1, "rate %.0f sparse pass-through engaged once", rate);
+        }
+        bool same = true;
+        for (uint32_t k = 0; k < kCh && same; ++k) same = std::memcmp(a[k].data(), b[map[k]].data(), sizeof(float) * N) == 0;
+        CHECKF(same, "rate %.0f sparse-mask lanes differ from the dense layout", rate);
+        const bool untouched = std::memcmp(b[1].data(), sparse[1].data(), sizeof(float) * N) == 0
+                               && std::memcmp(b[4].data(), sparse[4].data(), sizeof(float) * N) == 0;
+        CHECKF(untouched, "rate %.0f lanes outside the mask changed", rate);
+    }
+}
+
+// G10: a republish while passing through. The new snapshot warms on the live input, so it takes over already passing
+// through: once the rebuild is done the output is again the delayed input bit for bit, and the readback says PASSING.
+static void testRepublishWhilePassing() {
+    for (double rate : {48000.0, 192000.0, 384000.0}) {
+        Graph G;
+        G.make(rate, params(0.6f, 16, kRoles51, kCh));
+        const uint32_t L = n60_upmix_latency_frames(rate);
+        const size_t N = static_cast<size_t>(rate * 1.8);
+        rngState = 47;
+        std::vector<Buf> in = programme(N);
+        for (size_t i = 0; i < N; ++i) in[4][i] = 0.1f * noise();  // multichannel throughout
+        std::vector<Buf> out(kCh, Buf(N, 0.0f));
+        std::vector<const float *> ip(kCh);
+        std::vector<float *> op(kCh);
+        const size_t publishAt = static_cast<size_t>(rate * 0.3) / 512 * 512;
+        Buf p2 = params(0.3f, 16, kRoles51, kCh);
+        size_t pos = 0;
+        while (pos < N) {
+            const uint32_t n = static_cast<uint32_t>(std::min<size_t>(512, N - pos));
+            if (pos == publishAt) {
+                CHECKF(G.read().state == N60_UPMIX_STATE_PASSING, "rate %.0f passing before the publish", rate);
+                G.st[0].params = p2.data();
+                CHECKF(n60_graph_publish(G.g, &G.d) == N60_STATUS_OK, "rate %.0f publish", rate);
+            }
+            for (uint32_t c = 0; c < kCh; ++c) {
+                ip[c] = in[c].data() + pos;
+                op[c] = out[c].data() + pos;
+            }
+            n60_graph_process(G.g, ip.data(), op.data(), n);
+            n60_graph_collect(G.g);
+            pos += n;
+        }
+        const n60_upmix_readback rb = G.read();
+        CHECKF(rb.state == N60_UPMIX_STATE_PASSING && rb.passMix == 1.0f && rb.strength < 0.31f,
+               "rate %.0f new snapshot passing (state %u strength %.3f)", rate, rb.state, rb.strength);
+        bool exact = true;
+        for (uint32_t c = 0; c < kCh && exact; ++c)
+            for (size_t i = static_cast<size_t>(rate * 1.4); i < N && exact; ++i) exact = out[c][i] == in[c][i - L];
+        CHECKF(exact, "rate %.0f pass-through exact after the republish", rate);
+    }
+}
+
+// G10: NaN and Inf on a front lane (0) and a non-front lane (4) in each of the four pass-through states. The engine reads a
+// non-finite input as 0 and the detector reads NaN as quiet and +Inf as loud, so the output must equal, bit for bit, a twin
+// fed 0 (NaN, or Inf on the front pair) or 1.0 (Inf on a non-front lane) at that sample, except the poisoned lane at the
+// sample the delay ring hands it back (one latency later), where the delayed value itself may be heard.
+static void testNonFinite() {
+    const float kInf = INFINITY, kNaN = NAN;
+    for (double rate : {48000.0, 384000.0}) {
+        const uint32_t L = n60_upmix_latency_frames(rate);
+        const uint32_t back = static_cast<uint32_t>(std::lround(N60_UPMIX_RETURN_SECONDS * rate));
+        const size_t t0 = static_cast<size_t>(rate * 0.35), t1 = t0 + static_cast<size_t>(rate * 0.05);
+        // The poison sample for each state (the source on lane 2 from t0 to t1; the return starts 2 s after it stops).
+        const size_t at[4] = {t0 / 2, t0 + L / 2, t0 + 2 * L, t1 + back + L / 2};
+        const uint32_t expect[4] = {N60_UPMIX_STATE_UPMIXING, N60_UPMIX_STATE_TO_PASS, N60_UPMIX_STATE_PASSING,
+                                    N60_UPMIX_STATE_TO_UPMIX};
+        rngState = 53;
+        std::vector<Buf> base = programme(t1 + back + 2 * L);
+        for (size_t i = t0; i < t1; ++i) base[2][i] = 0.2f + 0.1f * noise();  // above the threshold throughout
+        const size_t N = base[0].size();
+        for (int state = 0; state < 4; ++state) {
+            std::vector<Buf> b;
+            for (uint32_t lane : {0u, 4u}) {
+                for (int inf = 0; inf < 2; ++inf) {
+                    std::vector<Buf> in = base, twin = base;
+                    in[lane][at[state]] = inf ? kInf : kNaN;
+                    twin[lane][at[state]] = (inf && lane == 4) ? 1.0f : 0.0f;
+                    std::vector<Buf> a(kCh, Buf(N, 0.0f));
+                    {
+                        Graph G;
+                        G.make(rate, params(0.7f, 18, kRoles51, kCh));
+                        // Run up to the poison, read the state there, then the rest.
+                        std::vector<const float *> ip(kCh);
+                        std::vector<float *> op(kCh);
+                        size_t pos = 0;
+                        while (pos < N) {
+                            const size_t stop = pos < at[state] ? at[state] : N;
+                            const uint32_t n = static_cast<uint32_t>(std::min<size_t>(kMaxBlock, stop - pos));
+                            for (uint32_t c = 0; c < kCh; ++c) {
+                                ip[c] = in[c].data() + pos;
+                                op[c] = a[c].data() + pos;
+                            }
+                            n60_graph_process(G.g, ip.data(), op.data(), n);
+                            pos += n;
+                            if (pos == at[state])
+                                CHECKF(G.read().state == expect[state], "rate %.0f state %u before the poison, want %u", rate,
+                                       G.read().state, expect[state]);
+                        }
+                    }
+                    {
+                        Graph G;
+                        G.make(rate, params(0.7f, 18, kRoles51, kCh));
+                        G.run(twin, b, kMaxBlock);
+                    }
+                    bool same = true;
+                    size_t where = 0;
+                    uint32_t lc = 0;
+                    for (uint32_t c = 0; c < kCh && same; ++c)
+                        for (size_t i = 0; i < N && same; ++i) {
+                            if (c == lane && i == at[state] + L) continue;
+                            if (std::memcmp(&a[c][i], &b[c][i], sizeof(float)) != 0) {
+                                same = false;
+                                where = i;
+                                lc = c;
+                            }
+                        }
+                    CHECKF(same, "rate %.0f state %d lane %u %s: differs from the twin at lane %u sample %zu (poison at %zu)",
+                           rate, state, lane, inf ? "Inf" : "NaN", lc, where, at[state]);
+                }
+            }
+        }
+    }
+}
+
 int main() {
     testHeadroomBound();
     testRefusals();
@@ -501,6 +738,10 @@ int main() {
     testSteering();
     testHistoryReset();
     testWideLayout();
+    testFadeCurves();
+    testSparseMask();
+    testRepublishWhilePassing();
+    testNonFinite();
     if (failures) {
         std::fprintf(stderr, "%d failure(s)\n", failures);
         return 1;

@@ -24,8 +24,9 @@ struct Shared {
     upmix::Engine engine;
     uint32_t lanes = 0;            // mask lanes
     uint32_t n = 0, mask = 0;      // delay ring length (the latency) and its mask
-    uint32_t fadeFrames = 1;       // 50 ms
+    uint32_t fadeFrames = 1;       // the latency (G9: the fade ends as the first detected sample leaves the delay ring)
     uint32_t returnFrames = 1;     // 2 s
+    uint32_t idleTail = 0;         // frames of exact-zero input until every mask lane is exact zero (E14 S4, G8)
     uint32_t ringPos = 0;
     uint32_t silence = 0;          // frames since the last sample above the threshold on a non-front lane (capped)
     uint32_t mixPos = 0;           // 0 = upmix .. fadeFrames = pass-through
@@ -68,7 +69,7 @@ Layout layoutOf(uint32_t lanes, uint32_t n, size_t engineFloats) {
     L.engine = up(sizeof(Shared));
     L.ring = L.engine + up(engineFloats * sizeof(float));
     L.scratch = L.ring + up(sizeof(float) * size_t(lanes) * n);
-    L.total = L.scratch + up(sizeof(float) * size_t(lanes + 1) * kRunFrames);
+    L.total = L.scratch + up(sizeof(float) * size_t(lanes + 3) * kRunFrames);  // lanes, mix, two constant-power gains
     return L;
 }
 
@@ -111,7 +112,7 @@ void init(SnapHeader *h, const StageRec &r) {
     S.lanes = cfg.channelCount;
     S.n = upmix::Engine::frameLengthFor(h->sampleRate);
     S.mask = S.n - 1;
-    S.fadeFrames = std::max<uint32_t>(1u, static_cast<uint32_t>(std::lround(N60_UPMIX_PASS_FADE_SECONDS * h->sampleRate)));
+    S.fadeFrames = S.n;
     S.returnFrames = std::max<uint32_t>(1u, static_cast<uint32_t>(std::lround(N60_UPMIX_RETURN_SECONDS * h->sampleRate)));
     S.epoch = h->historyEpoch;
     S.seen = p[0];
@@ -129,6 +130,8 @@ void init(SnapHeader *h, const StageRec &r) {
         ++k;
     }
     S.engine.init(cfg, reinterpret_cast<float *>(base + L.engine), floats);
+    // The delay ring is exact zero after n frames, well inside the engine's own quiet tail; the fades mix zeros.
+    S.idleTail = std::max(S.n, S.engine.quietTailFrames());
     S.rbStrength.store(S.engine.effectiveStrength(), std::memory_order_relaxed);
 }
 
@@ -177,7 +180,8 @@ void run(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) N60_R
         S.ringPos = (S.ringPos + c) & S.mask;
         // The engine always runs (reads the front pair, writes every mask lane), so a return to the upmix is seamless.
         S.engine.process(io[S.frontL], io[S.frontR], io, c);
-        // Pass-through state and crossfade, per sample: mix[i] is 0 for the upmix, 1 for the delayed input.
+        // Pass-through state and crossfade, per sample: mix[i] is 0 for the upmix, 1 for the delayed input. The fade lasts
+        // the latency and starts at the detected input sample, so it is complete when that sample leaves the delay ring.
         const float inv = 1.0f / static_cast<float>(S.fadeFrames);
         bool allUpmix = true, allPass = true;
         for (uint32_t i = 0; i < c; ++i) {
@@ -204,12 +208,29 @@ void run(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) N60_R
         if (allPass) {
             for (uint32_t k = 0; k < S.lanes; ++k) std::memcpy(io[k], scratch + size_t(k) * kRunFrames, sizeof(float) * c);
         } else if (!allUpmix) {
+            // The front pair's upmix is its own input, so it crossfades linearly; on the other lanes the upmix (ambience
+            // and decorrelated feeds) and the real content are uncorrelated, so they take a constant-power curve.
+            float *gUp = mix + kRunFrames;
+            float *gPass = gUp + kRunFrames;
+            constexpr float kHalfPi = 1.57079632679489662f;
+            for (uint32_t i = 0; i < c; ++i) {
+                const float x = mix[i];
+                gUp[i] = x >= 1.0f ? 0.0f : (x <= 0.0f ? 1.0f : std::cos(kHalfPi * x));
+                gPass[i] = x >= 1.0f ? 1.0f : (x <= 0.0f ? 0.0f : std::sin(kHalfPi * x));
+            }
             for (uint32_t k = 0; k < S.lanes; ++k) {
                 float *y = io[k];
                 const float *d = scratch + size_t(k) * kRunFrames;
-                for (uint32_t i = 0; i < c; ++i) {
-                    const float x = mix[i];
-                    y[i] = x >= 1.0f ? d[i] : (x <= 0.0f ? y[i] : y[i] + x * (d[i] - y[i]));
+                if (S.watch[k] != 0) {
+                    for (uint32_t i = 0; i < c; ++i) {
+                        const float x = mix[i];
+                        y[i] = x >= 1.0f ? d[i] : (x <= 0.0f ? y[i] : gUp[i] * y[i] + gPass[i] * d[i]);
+                    }
+                } else {
+                    for (uint32_t i = 0; i < c; ++i) {
+                        const float x = mix[i];
+                        y[i] = x >= 1.0f ? d[i] : (x <= 0.0f ? y[i] : y[i] + x * (d[i] - y[i]));
+                    }
                 }
             }
         }
@@ -223,6 +244,10 @@ void run(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) N60_R
 uint32_t latency(double rate) N60_RT_NONBLOCKING { return upmix::Engine::frameLengthFor(rate); }
 
 uint32_t historyFrames(double rate) N60_RT_NONBLOCKING { return upmix::Engine::settleFramesFor(rate); }
+
+uint32_t idleTail(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING {
+    return reinterpret_cast<const Shared *>(bytes(h) + r.sharedOff)->idleTail;
+}
 
 void read(const SnapHeader *h, const StageRec &r, uint32_t &state, float &strength, float &passMix, uint32_t &latencyFrames,
           uint32_t &laneCount, uint64_t &engagements) {

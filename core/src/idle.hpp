@@ -27,7 +27,7 @@ constexpr double kIdleMinHoldSeconds = 0.1;
 
 enum class IdleClass : uint8_t {
     Safe,       // audited: zero in gives zero out, and a settled stage skipped for any time resumes within the tail bound
-    Keep,       // runs on the zero lanes during idle (meters, input-over detector, analyser taps, thermal limiter)
+    Keep,       // runs on the zero lanes during idle (meters, input-over detector, analyser taps, thermal limiter, upmix)
     Blocker,    // may produce a signal or hold state a skip would break; see idleBlockers
     Unaudited,  // not yet reviewed: refuses idle (a safe failure)
 };

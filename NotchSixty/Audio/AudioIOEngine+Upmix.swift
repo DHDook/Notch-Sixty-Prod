@@ -24,4 +24,7 @@ extension AudioIOEngine {
 
     /// The live UPMIX stage's readback; nil when no graph runs or the graph has no UPMIX stage.
     func upmixReading() -> UnifiedGraphUpmixReading? { overloadLiveGraphHost?.upmixReading() }
+
+    /// E14 S4 (G7): why the running N-channel graph left the UPMIX stage out at its output buffer (nil: it did not).
+    var upmixRefusalReason: String? { nChannelTransportSession?.upmixRefusalReason }
 }
