@@ -1436,6 +1436,7 @@ final class SpeakerOptimizerMeasurementController: ObservableObject {
             throw SpeakerOptimizerMeasurementControllerError
                 .measurementAlreadyActive
         }
+        engine.endProcessingOffHold()  // E38 I6: the measurement needs the device; a silent session ends first
         guard engine.lifecycleState == .idle else {
             throw SpeakerOptimizerMeasurementControllerError
                 .playbackMustBeIdle(engine.lifecycleState)

@@ -2,40 +2,14 @@ import CoreAudio
 import XCTest
 @testable import NotchSixty
 
-/// E38 I6: "Silence the Mac when processing is off". The silence tap follows the engine's lifecycle through the
-/// production hook (`TransportSessionState.lifecycleObserver`), on a fake HAL and a fake device catalogue, at the
-/// eight standard rates. What these cannot show is what a real DAC plays; that is the bench list in `docs/epics/E38.md`.
+/// E38 I6: "Silence the Mac when processing is off", as fixed after the owner's bench of 7 Dec 2026. Processing off
+/// keeps the session running and silent (no second tap); Start resumes it. Driven through the production engine
+/// (`switchProcessingOff`, `start`, the hold), the coordinator and `ProductController`, on a hardware-free stereo
+/// session whose bridge IO procs are called by hand, at the eight standard rates. What these cannot show is what a
+/// real DAC plays; that is the bench list in `docs/epics/E38.md`.
 @MainActor
 final class ProcessingOffSilenceTests: XCTestCase {
     private static let rates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]
-    private static let ownProcess: AudioObjectID = 7
-
-    final class FakeHAL: HALPropertyStore {
-        var log: [String] = []
-        var refuse: OSStatus = noErr
-        var nextID: AudioObjectID = 100
-        private(set) var live: [AudioObjectID: CATapDescription] = [:]
-
-        func createProcessTap(_ description: CATapDescription) -> (status: OSStatus, tapID: AudioObjectID) {
-            guard refuse == noErr else {
-                log.append("refused \(description.deviceUID ?? "-")")
-                return (refuse, AudioObjectID(kAudioObjectUnknown))
-            }
-            nextID += 1
-            live[nextID] = description
-            log.append("create \(nextID) \(description.deviceUID ?? "-")")
-            return (noErr, nextID)
-        }
-        func destroyProcessTap(_ tapID: AudioObjectID) {
-            live[tapID] = nil
-            log.append("destroy \(tapID)")
-        }
-        func createAggregateDevice(_ description: [String: Any]) -> (status: OSStatus, deviceID: AudioDeviceID) {
-            log.append("aggregate")
-            return (noErr, 900)
-        }
-        func destroyAggregateDevice(_ deviceID: AudioDeviceID) { log.append("destroyAggregate") }
-    }
 
     private final class Catalog: OutputDeviceCataloging {
         var devices: [AudioOutputDevice]
@@ -77,25 +51,71 @@ final class ProcessingOffSilenceTests: XCTestCase {
 
     private static func device(uid: String = "dac", rate: Double = 48_000) -> AudioOutputDevice {
         AudioOutputDevice(
-            deviceID: 41, uid: uid, name: "DAC \(uid)", nominalSampleRate: rate,
+            deviceID: uid == "dac" ? 41 : 43, uid: uid, name: "DAC \(uid)", nominalSampleRate: rate,
             availableSampleRateRanges: [AudioSampleRateRange(minimum: 8_000, maximum: 384_000)], outputChannelCount: 2)
     }
 
     private func makeEngine(rate: Double = 48_000, monitor: FakeMonitor = FakeMonitor()) throws -> AudioIOEngine {
-        let engine = AudioIOEngine(deviceCatalog: Catalog([Self.device(rate: rate)]), eventMonitor: monitor)
+        let engine = AudioIOEngine(
+            deviceCatalog: Catalog([Self.device(rate: rate), Self.device(uid: "dac2", rate: rate)]), eventMonitor: monitor)
         _ = try engine.refreshOutputDevices()
         try engine.selectOutput(uid: "dac")
         return engine
     }
 
-    private func makeSilence(
-        _ engine: AudioIOEngine, flag: Bool = true, hal: FakeHAL
-    ) -> ProcessingOffSilenceCoordinator {
-        let tap = ProcessingOffSilenceTap(store: hal, processObject: { Self.ownProcess })
-        let coordinator = ProcessingOffSilenceCoordinator(flagEnabled: flag, defaults: defaults, tap: tap)
+    private func makeSilence(_ engine: AudioIOEngine, flag: Bool = true) -> ProcessingOffSilenceCoordinator {
+        let coordinator = ProcessingOffSilenceCoordinator(flagEnabled: flag, defaults: defaults)
         coordinator.attach(to: engine)
         return coordinator
     }
+
+    /// A hardware-free stereo session with a unity graph, its bridge ready to be driven by hand.
+    private func makeSession(rate: Double, uid: String = "dac") throws -> CoreAudioTransportSession {
+        let session = try CoreAudioTransportSession(testingSelectedOutput: Self.device(uid: uid, rate: rate), sampleRate: rate)
+        XCTAssertTrue(session.publishForTesting(DSPGraphSnapshotStorage(unityAt: rate)), "graph at \(rate)")
+        let bridge = try XCTUnwrap(session.bridgeForTesting)
+        N60RealtimeAudioBridgeSetOutputGain(bridge, 1)
+        N60RealtimeAudioBridgeConfigureOutputGate(bridge, 0, 0)
+        return session
+    }
+
+    /// Runs `blocks` capture and output callbacks of a 0.4 1 kHz tone through the session's bridge; returns the largest
+    /// absolute left output sample of the last `measure` blocks.
+    private func render(_ session: CoreAudioTransportSession, rate: Double, blocks: Int, measure: Int = 4) throws -> Float {
+        let bridge = try XCTUnwrap(session.bridgeForTesting)
+        let frames = 256
+        var input = [Float](repeating: 0, count: frames * 2)
+        var output = [Float](repeating: 0, count: frames * 2)
+        var peak: Float = 0
+        for block in 0..<blocks {
+            for i in 0..<frames {
+                let v = Float(0.4 * sin(2.0 * .pi * 1_000.0 * Double(position + i) / rate))
+                input[i * 2] = v
+                input[i * 2 + 1] = v
+            }
+            position += frames
+            input.withUnsafeMutableBytes { inBytes in
+                output.withUnsafeMutableBytes { outBytes in
+                    var inList = AudioBufferList(
+                        mNumberBuffers: 1,
+                        mBuffers: AudioBuffer(mNumberChannels: 2, mDataByteSize: UInt32(inBytes.count), mData: inBytes.baseAddress))
+                    var outList = AudioBufferList(
+                        mNumberBuffers: 1,
+                        mBuffers: AudioBuffer(mNumberChannels: 2, mDataByteSize: UInt32(outBytes.count), mData: outBytes.baseAddress))
+                    var stamp = AudioTimeStamp()
+                    _ = N60CaptureIOProc(0, &stamp, &inList, &stamp, &outList, &stamp, UnsafeMutableRawPointer(bridge))
+                    _ = N60OutputIOProc(0, &stamp, &inList, &stamp, &outList, &stamp, UnsafeMutableRawPointer(bridge))
+                }
+            }
+            if block >= blocks - measure { peak = max(peak, output.map(abs).max() ?? 0) }
+        }
+        return peak
+    }
+
+    private var position = 0
+
+    /// Blocks enough for the graph's attach ramp to settle at `rate` (about 0.2 s).
+    private static func settle(_ rate: Double) -> Int { Int(rate * 0.2 / 256) + 8 }
 
     /// The normal start path's lifecycle (`start(resetProcessingSessionCounters:)`), without Core Audio.
     private func runStartStates(_ engine: AudioIOEngine, through last: AudioLifecycleState = .running,
@@ -108,149 +128,260 @@ final class ProcessingOffSilenceTests: XCTestCase {
         }
     }
 
-    // MARK: Off with the setting on stays silenced
+    // MARK: Processing off keeps the session running, silent; Start resumes it
 
-    func testProcessingOffWithTheSettingOnHoldsOneMutedDeviceScopedTap() throws {
-        let hal = FakeHAL()
-        let silence = makeSilence(try makeEngine(), hal: hal)
-        XCTAssertTrue(silence.settingOn, "on by default")
-        XCTAssertEqual(silence.status, .silenced(outputName: "DAC dac"))
-        XCTAssertEqual(hal.live.count, 1)
-        let description = try XCTUnwrap(hal.live.values.first)
-        XCTAssertEqual(description.muteBehavior, .muted, "muted without a reader: nothing renders to the output")
-        XCTAssertEqual(description.deviceUID, "dac")
-        XCTAssertTrue(description.isPrivate)
-        XCTAssertEqual(description.processes, [Self.ownProcess], "the app's own sounds are never muted")
-        XCTAssertFalse(hal.log.contains("aggregate"), "no aggregate device and no IOProc")
-        XCTAssertEqual(ProcessingOffPresentation.headline(silence.status), "Processing off: output silenced")
-    }
-
-    func testSilenceTapIsTheSameAtEveryStandardRate() throws {
-        var descriptions: [String] = []
+    func testProcessingOffKeepsTheSessionAndRendersSilenceThenStartResumesItAtEveryRate() throws {
         for rate in Self.rates {
-            let hal = FakeHAL()
-            let silence = makeSilence(try makeEngine(rate: rate), hal: hal)
-            XCTAssertEqual(silence.status, .silenced(outputName: "DAC dac"), "\(rate) Hz")
-            let d = try XCTUnwrap(hal.live.values.first)
-            descriptions.append("\(d.muteBehavior.rawValue) \(d.deviceUID ?? "") \(d.processes) \(d.isPrivate)")
-            silence.shutdownForTermination()
-            XCTAssertTrue(hal.live.isEmpty, "\(rate) Hz")
+            position = 0
+            let engine = try makeEngine(rate: rate)
+            let silence = makeSilence(engine)
+            let session = try makeSession(rate: rate)
+            try engine.installTestingStereoSession(session)
+            XCTAssertEqual(engine.lifecycleState, .running)
+            XCTAssertEqual(try render(session, rate: rate, blocks: Self.settle(rate)), 0.4, accuracy: 0.02, "on at \(rate)")
+
+            engine.switchProcessingOff()
+            XCTAssertEqual(engine.lifecycleState, .idle, "processing reads off at \(rate)")
+            XCTAssertTrue(engine.transportSession === session, "the session (and its muting tap) stays at \(rate)")
+            XCTAssertTrue(silence.isSilencing)
+            XCTAssertEqual(silence.status, .silenced(outputName: "DAC dac"))
+            XCTAssertEqual(try render(session, rate: rate, blocks: 8), 0, "off renders silence at \(rate)")
+
+            try engine.start()
+            XCTAssertEqual(engine.lifecycleState, .running, "resumed at \(rate)")
+            XCTAssertTrue(engine.transportSession === session, "no rebuild at \(rate)")
+            XCTAssertFalse(silence.isSilencing)
+            XCTAssertEqual(silence.status, .inactive)
+            XCTAssertEqual(try render(session, rate: rate, blocks: 8), 0.4, accuracy: 0.02, "on again, first time, at \(rate)")
+            engine.stop()
         }
-        XCTAssertEqual(Set(descriptions).count, 1, "the tap carries no rate")
     }
 
-    func testRepeatedIdleReportsDoNotMakeASecondTap() throws {
-        let hal = FakeHAL()
+    func testARepeatedOffIsHarmlessAndAFailureAlwaysShows() throws {
         let engine = try makeEngine()
-        let silence = makeSilence(engine, hal: hal)
-        silence.lifecycleDidChange(.idle)
-        silence.lifecycleDidChange(.idle)
-        XCTAssertEqual(hal.log.filter { $0.hasPrefix("create") }.count, 1)
-    }
-
-    // MARK: Turning processing on: silence held until running, then released (the session's fade-in plays)
-
-    func testTurningProcessingOnKeepsSilenceThroughStartAndReleasesItOnRunning() throws {
-        let hal = FakeHAL()
-        let engine = try makeEngine()
-        defaults.removeObject(forKey: PreferenceKeys.Application.systemAudioHasRun)
-        let silence = makeSilence(engine, hal: hal)
-        XCTAssertEqual(silence.status, .notYetRun, "no tap before processing has run once (no permission prompt)")
-        XCTAssertTrue(hal.live.isEmpty)
-
-        defaults.set(true, forKey: PreferenceKeys.Application.systemAudioHasRun)
-        silence.lifecycleDidChange(.idle)
-        XCTAssertEqual(hal.live.count, 1)
-        try runStartStates(engine) { state in
-            if state != .running {
-                XCTAssertEqual(hal.live.count, 1, "still silenced in \(state): no gap at full level before the tap reads")
-            }
-        }
-        XCTAssertTrue(hal.live.isEmpty, "released once the session runs and fades in")
-        XCTAssertEqual(silence.status, .inactive)
-        XCTAssertTrue(ProcessingOffPresentation.volumeControlsLive(flagEnabled: true, lifecycle: engine.lifecycleState))
-    }
-
-    func testReachingRunningRecordsThatProcessingHasRun() throws {
-        let engine = try makeEngine()
-        defaults.removeObject(forKey: PreferenceKeys.Application.systemAudioHasRun)
-        let silence = makeSilence(engine, hal: FakeHAL())  // the engine holds the coordinator weakly
-        try runStartStates(engine)
-        XCTAssertEqual(silence.lifecycle, .running)
-        XCTAssertTrue(defaults.bool(forKey: PreferenceKeys.Application.systemAudioHasRun))
-    }
-
-    func testAFailedStartStaysSilencedWithNoNewFailureMode() throws {
-        let hal = FakeHAL()
-        let engine = try makeEngine()
-        let silence = makeSilence(engine, hal: hal)
-        try runStartStates(engine, through: .creatingTap)
+        let silence = makeSilence(engine)
+        let session = try makeSession(rate: 48_000)
+        try engine.installTestingStereoSession(session)
+        engine.switchProcessingOff()
+        engine.switchProcessingOff()
+        XCTAssertTrue(engine.transportSession === session)
+        XCTAssertTrue(silence.isSilencing)
         try engine.setLifecycle(.failed)
-        XCTAssertEqual(hal.live.count, 1)
-        XCTAssertEqual(silence.status, .silenced(outputName: "DAC dac"))
+        XCTAssertEqual(engine.lifecycleState, .failed, "a failure is never hidden by the hold")
+        XCTAssertFalse(engine.transport.processingOffHold)
         engine.stop()
-        XCTAssertEqual(engine.lifecycleState, .idle)
-        XCTAssertEqual(hal.live.count, 1)
     }
 
-    // MARK: Turning processing off: silence is in place before the teardown
+    // MARK: Flag off, switch off, permission not known: Stop tears down exactly as before
 
-    func testStoppingEngagesSilenceBeforeTheSessionIsTornDown() throws {
-        let hal = FakeHAL()
+    func testFlagOffStopTearsTheSessionDownAsBefore() throws {
         let engine = try makeEngine()
-        let silence = makeSilence(engine, hal: hal)
-        try runStartStates(engine)
-        XCTAssertTrue(hal.live.isEmpty)
-
-        try engine.setLifecycle(.stopping)
-        XCTAssertEqual(hal.live.count, 1, "engaged on stopping, before tearDownTransport removes the session's tap")
-        try engine.setLifecycle(.idle)
-        XCTAssertEqual(silence.status, .silenced(outputName: "DAC dac"))
-
-        try runStartStates(engine)
-        engine.stop()
+        let silence = makeSilence(engine, flag: false)
+        XCTAssertNil(engine.transport.lifecycleObserver)
+        XCTAssertNil(engine.transport.processingOffRestart)
+        try engine.installTestingStereoSession(try makeSession(rate: 48_000))
+        engine.switchProcessingOff()
+        XCTAssertNil(engine.transportSession)
         XCTAssertEqual(engine.lifecycleState, .idle)
-        XCTAssertEqual(hal.live.count, 1)
-        XCTAssertFalse(ProcessingOffPresentation.volumeControlsLive(flagEnabled: true, lifecycle: engine.lifecycleState))
+        XCTAssertFalse(engine.transport.processingOffHold)
+        silence.setSettingOn(true)
+        silence.startSilentIfOff()
+        XCTAssertEqual(silence.status, .inactive)
+        XCTAssertNil(ProcessingOffPresentation.headline(silence.status))
+        XCTAssertTrue(ProcessingOffPresentation.volumeControlsLive(flagEnabled: false, lifecycle: .idle))
     }
 
-    // MARK: The setting toggled while processing is off
-
-    func testTurningTheSettingOffWhileOffRestoresPassThroughAndOnSilencesAgain() throws {
-        let hal = FakeHAL()
+    func testTheSwitchOffStopsAsBeforeAndTurningItOffWhileHeldEndsTheSession() throws {
         let engine = try makeEngine()
-        let silence = makeSilence(engine, hal: hal)
-        let silencedHeadline = ProcessingOffPresentation.headline(silence.status)
-
+        let silence = makeSilence(engine)
         silence.setSettingOn(false)
-        XCTAssertTrue(hal.live.isEmpty, "today's pass-through")
+        try engine.installTestingStereoSession(try makeSession(rate: 48_000))
+        engine.switchProcessingOff()
+        XCTAssertNil(engine.transportSession, "switch off: Stop tears down")
         XCTAssertEqual(silence.status, .passThrough)
-        XCTAssertEqual(defaults.object(forKey: PreferenceKeys.Application.silenceWhenProcessingOff) as? Bool, false)
-        let passHeadline = ProcessingOffPresentation.headline(silence.status)
-        XCTAssertNotEqual(passHeadline, silencedHeadline, "the wording differs between the two cases")
-        XCTAssertFalse(ProcessingOffPresentation.volumeControlsLive(flagEnabled: true, lifecycle: .idle),
-                       "greyed whether or not the switch is on")
-
-        // Stop and start with the switch off never makes a tap.
-        try runStartStates(engine)
-        engine.stop()
-        XCTAssertTrue(hal.live.isEmpty)
 
         silence.setSettingOn(true)
-        XCTAssertEqual(hal.live.count, 1)
-        XCTAssertEqual(silence.status, .silenced(outputName: "DAC dac"))
+        try engine.installTestingStereoSession(try makeSession(rate: 48_000))
+        engine.switchProcessingOff()
+        XCTAssertTrue(silence.isSilencing)
+        silence.setSettingOn(false)
+        XCTAssertNil(engine.transportSession, "macOS plays other apps directly again")
+        XCTAssertFalse(engine.transport.processingOffHold)
+        XCTAssertEqual(silence.status, .passThrough)
     }
 
-    func testTheSettingChangedWhileRunningOnlyTakesEffectAtTheNextStop() throws {
-        let hal = FakeHAL()
+    func testBeforeProcessingHasEverRunNoSilentSessionStarts() {
+        defaults.set(false, forKey: PreferenceKeys.Application.systemAudioHasRun)
+        let engine = AudioIOEngine(deviceCatalog: Catalog([Self.device()]), eventMonitor: FakeMonitor())
+        _ = try? engine.refreshOutputDevices()
+        try? engine.selectOutput(uid: "dac")
+        let silence = makeSilence(engine)
+        var starts = 0
+        silence.startSilent = { starts += 1 }
+        silence.startSilentIfOff()
+        XCTAssertEqual(starts, 0, "it would ask for permission before the user pressed Start")
+        XCTAssertFalse(silence.holdAllowed)
+        XCTAssertEqual(silence.status, .notYetRun)
+    }
+
+    // MARK: Launch while off, refusals
+
+    func testOffAtLaunchStartsTheSessionSilentAndTheFirstStartIsHeard() async throws {
         let engine = try makeEngine()
-        let silence = makeSilence(engine, hal: hal)
-        silence.setSettingOn(false)
-        try runStartStates(engine)
-        silence.setSettingOn(true)
-        XCTAssertTrue(hal.live.isEmpty, "nothing is muted while processing runs")
+        let silence = makeSilence(engine)
+        let session = try makeSession(rate: 48_000)
+        var starts = 0
+        // What `ProductController.startProcessing(silentWhileOff:)` ends in, minus Core Audio.
+        silence.startSilent = { [unowned engine] in
+            starts += 1
+            engine.transport.setProcessingOffHold(true)
+            try engine.installTestingStereoSession(session)
+        }
+        silence.startSilentIfOff()
+        XCTAssertEqual(silence.status, .starting(outputName: "DAC dac"))
+        silence.startSilentIfOff()
+        await silence.silentStartTask?.value
+        XCTAssertEqual(starts, 1, "one silent start")
+        XCTAssertEqual(engine.lifecycleState, .idle, "processing still reads off")
+        XCTAssertEqual(silence.status, .silenced(outputName: "DAC dac"))
+        XCTAssertEqual(try render(session, rate: 48_000, blocks: Self.settle(48_000)), 0, "silent from the first block")
+        silence.startSilentIfOff()
+        XCTAssertNil(silence.silentStartTask, "already running: nothing to start")
+
+        try engine.start()
+        XCTAssertEqual(engine.lifecycleState, .running)
+        XCTAssertEqual(try render(session, rate: 48_000, blocks: 8), 0.4, accuracy: 0.02)
         engine.stop()
-        XCTAssertEqual(hal.live.count, 1)
+    }
+
+    func testARefusedSilentStartOnlyReportsAndLeavesTheEngineIdle() async throws {
+        struct Refused: LocalizedError { var errorDescription: String? { "the output is busy." } }
+        let engine = try makeEngine()
+        let silence = makeSilence(engine)
+        silence.startSilent = { throw Refused() }
+        silence.startSilentIfOff()
+        await silence.silentStartTask?.value
+        XCTAssertEqual(silence.status, .unavailable("the output is busy."))
+        XCTAssertEqual(engine.lifecycleState, .idle)
+        XCTAssertEqual(ProcessingOffPresentation.headline(silence.status), "Processing off: audio plays unprocessed")
+    }
+
+    func testASilentStartIsRefusedByTheEngineWhenTheHoldIsNotAllowed() throws {
+        let engine = try makeEngine()
+        _ = makeSilence(engine)
+        engine.transport.processingOffHoldAllowed = false
+        try engine.startSilentWhileOff()
+        XCTAssertEqual(engine.lifecycleState, .idle)
+        XCTAssertFalse(engine.transport.processingOffHold)
+    }
+
+    // MARK: Output change while off, measurement
+
+    func testAnOutputChangeWhileOffRebuildsAndStartsSilentAgain() async throws {
+        let engine = try makeEngine()
+        let silence = makeSilence(engine)
+        let first = try makeSession(rate: 48_000)
+        let second = try makeSession(rate: 48_000, uid: "dac2")
+        var starts = 0
+        silence.startSilent = { [unowned engine] in
+            starts += 1
+            try engine.installTestingStereoSession(second)  // the hold is still set: it starts silent
+        }
+        try engine.installTestingStereoSession(first)
+        engine.switchProcessingOff()
+        var published: [AudioLifecycleState] = []
+        let previous = engine.transport.lifecycleObserver
+        engine.transport.lifecycleObserver = { [unowned engine] state in
+            previous?(state)
+            published.append(engine.lifecycleState)
+        }
+
+        try engine.selectOutput(uid: "dac2")
+        XCTAssertNil(engine.transportSession, "the old session is torn down")
+        XCTAssertTrue(engine.transport.processingOffHold, "processing stays off")
+        await silence.silentStartTask?.value
+        XCTAssertEqual(starts, 1)
+        XCTAssertTrue(engine.transportSession === second)
+        XCTAssertEqual(silence.status, .silenced(outputName: "DAC dac2"))
+        XCTAssertTrue(published.allSatisfy { $0 == .idle }, "processing never reads on: \(published)")
+        XCTAssertEqual(try render(second, rate: 48_000, blocks: Self.settle(48_000)), 0)
+        engine.stop()
+    }
+
+    func testAMeasurementEndsTheSilentSessionAndTheStatusSaysSo() throws {
+        let engine = try makeEngine()
+        let silence = makeSilence(engine)
+        try engine.installTestingStereoSession(try makeSession(rate: 48_000))
+        engine.switchProcessingOff()
+        XCTAssertTrue(engine.transportActive)
+        engine.endProcessingOffHold()
+        XCTAssertFalse(engine.transportActive, "the measurement gets the device")
+        XCTAssertNil(engine.transportSession)
+        guard case .unavailable = silence.status else { return XCTFail("\(silence.status)") }
+    }
+
+    func testARoomCorrectionTrialEndsBackInTheSilentSession() throws {
+        let engine = try makeEngine()
+        let silence = makeSilence(engine)
+        let session = try makeSession(rate: 48_000)
+        try engine.installTestingStereoSession(session)
+        engine.switchProcessingOff()
+        let trial = EngineTrialPlaybackControl(engine: engine)
+        XCTAssertTrue(trial.isIdle, "processing reads off, so the trial may start it")
+        try trial.start()
+        XCTAssertEqual(engine.lifecycleState, .running)
+        trial.stop()
+        XCTAssertTrue(engine.transportSession === session, "back to processing off, still silent")
+        XCTAssertTrue(silence.isSilencing)
+        engine.stop()
+    }
+
+    func testAnInputSwitchWhileOffNeverTurnsProcessingOnEvenAfterARefusal() throws {
+        let engine = try makeEngine()
+        _ = makeSilence(engine)
+        try engine.installTestingStereoSession(try makeSession(rate: 48_000))
+        engine.switchProcessingOff()
+        XCTAssertTrue(engine.isRunningForInputSwitch, "the silent session restarts on the new input")
+        engine.stopForInputSwitch()
+        XCTAssertNil(engine.transportSession)
+        // A refused silent restart clears the hold; the retry must still not start audibly. With the hold no longer
+        // allowed, the silent start refuses before Core Audio, and the engine stays idle (a plain start would not).
+        engine.transport.setProcessingOffHold(false)
+        engine.transport.processingOffHoldAllowed = false
+        try engine.startForInputSwitch()
+        XCTAssertEqual(engine.lifecycleState, .idle)
+        XCTAssertNil(engine.transportSession)
+    }
+
+    // MARK: Quit while off
+
+    func testQuitWhileOffTearsTheSessionDownSoMacAudioPlaysAgain() throws {
+        let engine = try makeEngine()
+        let silence = makeSilence(engine)
+        try engine.installTestingStereoSession(try makeSession(rate: 48_000))
+        engine.switchProcessingOff()
+        silence.shutdownForTermination()
+        engine.shutdownForTermination()
+        XCTAssertNil(engine.transportSession, "the session's muting tap is gone")
+        XCTAssertFalse(engine.transport.processingOffHold)
+        XCTAssertEqual(engine.lifecycleState, .idle)
+        XCTAssertEqual(silence.status, .inactive)
+        silence.requestSilentStart()
+        XCTAssertNil(silence.silentStartTask, "nothing restarts while quitting")
+    }
+
+    func testQuitWhileOffThroughTheProductController() throws {
+        FeatureFlags().setEnabled(true, for: .silenceWhenOff)
+        let engine = try makeEngine()
+        let product = ProductController(audioEngine: engine, processingOffSilenceDefaults: defaults)
+        let silence = try XCTUnwrap(product.processingOffSilence)
+        XCTAssertNotNil(silence.startSilent, "production wiring starts silent through the product")
+        try engine.installTestingStereoSession(try makeSession(rate: 48_000))
+        engine.switchProcessingOff()
+        XCTAssertEqual(silence.status, .silenced(outputName: "DAC dac"))
+        product.shutdownForTermination()
+        XCTAssertNil(engine.transportSession)
+        XCTAssertEqual(engine.lifecycleState, .idle)
     }
 
     func testTheStoredSettingIsReadBackAndRestoreDefaultsTurnsItOn() {
@@ -259,82 +390,6 @@ final class ProcessingOffSilenceTests: XCTestCase {
         XCTAssertTrue(SettingsPreferenceKeys.keys.contains(PreferenceKeys.Application.silenceWhenProcessingOff))
         for key in SettingsPreferenceKeys.keys { defaults.removeObject(forKey: key) }
         XCTAssertTrue(ProcessingOffSilenceCoordinator.storedSetting(defaults), "first-launch value is on")
-    }
-
-    // MARK: Output changes and refusals
-
-    func testANewOutputGetsItsTapBeforeTheOldOneGoes() throws {
-        let hal = FakeHAL()
-        let silence = makeSilence(try makeEngine(), hal: hal)
-        silence.outputDidChange(.init(uid: "dac2", name: "Second"))
-        XCTAssertEqual(Array(hal.log.suffix(2)), ["create 102 dac2", "destroy 101"])
-        XCTAssertEqual(silence.status, .silenced(outputName: "Second"))
-        silence.outputDidChange(nil)
-        XCTAssertTrue(hal.live.isEmpty)
-        XCTAssertEqual(silence.status, .noOutput)
-    }
-
-    func testARefusedTapOnlyReportsAndLeavesTheLifecycleAlone() throws {
-        let hal = FakeHAL()
-        hal.refuse = -50
-        let engine = try makeEngine()
-        let silence = makeSilence(engine, hal: hal)
-        guard case .unavailable = silence.status else { return XCTFail("\(silence.status)") }
-        XCTAssertEqual(engine.lifecycleState, .idle)
-        XCTAssertTrue(hal.live.isEmpty)
-        XCTAssertEqual(ProcessingOffPresentation.headline(silence.status), "Processing off: audio plays unprocessed")
-    }
-
-    // MARK: Quit and flags off
-
-    func testNormalQuitTearsTheTapDownAndTheEngineStopDoesNotRemakeIt() throws {
-        let hal = FakeHAL()
-        let engine = try makeEngine()
-        let silence = makeSilence(engine, hal: hal)
-        try runStartStates(engine)
-        silence.shutdownForTermination()
-        engine.shutdownForTermination()
-        XCTAssertTrue(hal.live.isEmpty)
-        XCTAssertFalse(hal.log.contains { $0.hasPrefix("create") && $0 != "create 101 dac" })
-
-        let idleHAL = FakeHAL()
-        let idleEngine = try makeEngine()
-        let idleSilence = makeSilence(idleEngine, hal: idleHAL)
-        XCTAssertEqual(idleHAL.live.count, 1)
-        idleSilence.shutdownForTermination()
-        idleEngine.shutdownForTermination()
-        XCTAssertTrue(idleHAL.live.isEmpty, "audio passes through again after Quit")
-        XCTAssertEqual(idleSilence.status, .inactive)
-    }
-
-    func testQuitThroughTheProductControllerReleasesTheTap() throws {
-        FeatureFlags().setEnabled(true, for: .silenceWhenOff)
-        let hal = FakeHAL()
-        let engine = try makeEngine()
-        let product = ProductController(
-            audioEngine: engine,
-            processingOffSilenceTap: ProcessingOffSilenceTap(store: hal, processObject: { Self.ownProcess }),
-            processingOffSilenceDefaults: defaults)
-        let silence = try XCTUnwrap(product.processingOffSilence)
-        XCTAssertEqual(silence.status, .silenced(outputName: "DAC dac"))
-        XCTAssertEqual(hal.live.count, 1)
-        product.shutdownForTermination()
-        XCTAssertTrue(hal.live.isEmpty)
-        XCTAssertEqual(engine.lifecycleState, .idle)
-    }
-
-    func testFlagOffHooksNothingAndKeepsTodaysBehaviour() throws {
-        let hal = FakeHAL()
-        let engine = try makeEngine()
-        let silence = makeSilence(engine, flag: false, hal: hal)
-        XCTAssertNil(engine.transport.lifecycleObserver)
-        try runStartStates(engine)
-        engine.stop()
-        silence.setSettingOn(true)
-        XCTAssertTrue(hal.log.isEmpty)
-        XCTAssertEqual(silence.status, .inactive)
-        XCTAssertNil(ProcessingOffPresentation.headline(silence.status))
-        XCTAssertTrue(ProcessingOffPresentation.volumeControlsLive(flagEnabled: false, lifecycle: .idle))
     }
 
     // MARK: Volume controls
@@ -363,35 +418,27 @@ final class ProcessingOffSilenceTests: XCTestCase {
         var inputs = DashboardInputs()
         inputs.processingOff = ProcessingOffPresentation.headline(.silenced(outputName: "DAC"))
         XCTAssertEqual(DashboardModel.make(inputs).nowPlaying.processingOff, "Processing off: output silenced")
+        inputs.processingOff = ProcessingOffPresentation.headline(.starting(outputName: "DAC"))
+        XCTAssertEqual(DashboardModel.make(inputs).nowPlaying.processingOff, "Processing off: silencing the output")
         inputs.processingOff = nil
         XCTAssertNil(DashboardModel.make(inputs).nowPlaying.processingOff)
     }
 
     // MARK: Exclusive (hog) hold: never silence an output another app owns
 
-    func testAnOutputHeldExclusivelyIsNeverSilencedAndTheHoldReleasesTheTap() throws {
-        let hal = FakeHAL()
+    func testAnOutputHeldExclusivelyIsNeverReportedSilenced() throws {
         let monitor = FakeMonitor()
         let engine = try makeEngine(monitor: monitor)
-        let silence = makeSilence(engine, hal: hal)
-        XCTAssertEqual(hal.live.count, 1)
-
-        // Start while another app holds the output: idle -> outputHeldByAnotherApp releases the tap.
+        let silence = makeSilence(engine)
         monitor.hogOwner = getppid()
         try engine.setLifecycle(.outputHeldByAnotherApp)
-        XCTAssertTrue(hal.live.isEmpty, "the app the hold waits for is not muted")
         guard case .heldByAnotherApp = silence.status else { return XCTFail("\(silence.status)") }
-
-        // Stop during the hold: stopping and idle do not engage on a held device.
         try engine.setLifecycle(.stopping)
         try engine.setLifecycle(.idle)
-        XCTAssertEqual(hal.log.filter { $0.hasPrefix("create") }.count, 1, "no second tap on the held device")
         guard case .heldByAnotherApp = silence.status else { return XCTFail("\(silence.status)") }
-
-        // The other app lets go: the next report silences again.
         monitor.hogOwner = -1
         silence.lifecycleDidChange(.idle)
-        XCTAssertEqual(hal.live.count, 1)
+        XCTAssertNotEqual(silence.status, .heldByAnotherApp("Another app"))
     }
 
     // MARK: The device the session taps
@@ -444,9 +491,8 @@ final class ProcessingOffSilenceTests: XCTestCase {
     }
 
     func testADriverStyleInputPathFollowsTheSameDecisionAtTheAppVolume() throws {
-        let hal = FakeHAL()
         let engine = try makeEngine()
-        let silence = makeSilence(engine, hal: hal)
+        let silence = makeSilence(engine)
         var gain = 0.5
         silence.appVolumeGain = { gain }
         let driver = FakeInputPath()
@@ -478,7 +524,7 @@ final class ProcessingOffSilenceTests: XCTestCase {
         XCTAssertNotEqual(MenuBarProcessingIcon.offSymbol, "speaker.slash.fill", "not the mute glyph")
 
         let engine = try makeEngine()
-        let silence = makeSilence(engine, hal: FakeHAL())
+        let silence = makeSilence(engine)
         XCTAssertEqual(MenuBarProcessingIcon.state(for: silence.action), .processingOff)
         try runStartStates(engine, through: .starting)
         XCTAssertEqual(MenuBarProcessingIcon.state(for: silence.action), .processingOff, "until running")
@@ -487,7 +533,7 @@ final class ProcessingOffSilenceTests: XCTestCase {
         silence.setSettingOn(false)
         engine.stop()
         XCTAssertEqual(MenuBarProcessingIcon.state(for: silence.action), .processingOff)
-        let flagOff = makeSilence(try makeEngine(), flag: false, hal: FakeHAL())
+        let flagOff = makeSilence(try makeEngine(), flag: false)
         XCTAssertEqual(MenuBarProcessingIcon.state(for: flagOff.action), .normal)
     }
 }

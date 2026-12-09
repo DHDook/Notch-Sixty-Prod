@@ -42,7 +42,7 @@ final class ProductControlHost: ControlHost {
     var roomTreatmentStatus: String { product.mimoTreatment.isArmed ? "On" : "Off" }
 
     func startProcessing() async throws { try await product.startProcessing() }
-    func stopProcessing() { engine.stop() }
+    func stopProcessing() { engine.switchProcessingOff() }  // E38 I6: the user's Stop
     func setVolume(_ level: Double) throws { try engine.setMasterVolumeLevel(level) }
     func setMuted(_ muted: Bool) throws { try engine.setMasterMuted(muted) }
     func setBypassed(_ bypassed: Bool) throws { try engine.setGlobalDSPBypassed(bypassed) }

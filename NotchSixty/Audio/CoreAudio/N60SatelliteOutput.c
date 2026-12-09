@@ -169,7 +169,8 @@ OSStatus N60SatelliteMasterIOProc(
     atomic_store(&tee->masterBusy, 1u);  // sequentially consistent, then read the probe and each slot's active flag
     // E37 S4a: the offset probe writes its two channels of the flattened block, before the split.
     n60_clock_probe *probe = atomic_load(&tee->probe);
-    if (probe != NULL) n60_clock_probe_render(probe, tee->scratch, phys, frames);
+    // E38 I6 fix: never while processing is off (the hold is callback-owned and latched by the IO proc above).
+    if (probe != NULL && !tee->bridge->processingOffHoldApplied) n60_clock_probe_render(probe, tee->scratch, phys, frames);
     N60SatelliteScatter(outOutputData, tee->scratch, phys, tee->masterFirst, tee->masterCount, frames);
 
     const double host = N60HostSecondsFromStamps(inOutputTime, inNow);

@@ -161,6 +161,8 @@ struct NotchSixtyApp: App {
                         product.settingsData.backUpAutomaticallyIfDue(preferences: preferences)
                     }
                     await product.resumeProcessingIfNeeded()
+                    // E38 I6: processing stayed off, so start the silent session (no-op with the flag off).
+                    product.processingOffSilence?.startSilentIfOff()
                 }
         }
         .defaultSize(width: 1180, height: 780)

@@ -50,6 +50,7 @@ extension AudioIOEngine {
 
     /// Stages a designed stage for the next start (idle only, like the legacy staging). Never arms.
     func stageMIMOTreatment(_ stage: UnifiedGraphMIMOStage?) throws {
+        if processingOffHoldBuilt { return try rebuildingProcessingOffHold { try stageMIMOTreatment(stage) } }  // E38 I6 fix
         guard lifecycle.state == .idle else { throw LiveNChannelTransportError.configurationChangeRequiresRestart }
         mimoGraphTreatment.stage(stage)
     }

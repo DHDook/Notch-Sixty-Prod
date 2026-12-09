@@ -15,6 +15,8 @@ protocol PlaybackMenuEngine: AnyObject {
     var masterVolumeConfiguration: MasterVolumeConfiguration { get }
     var softwareVolumeKeyStep: MasterVolumeKeyStep { get }
     func stop()
+    /// The user's Stop (E38 I6): may keep the session running silent instead of tearing it down.
+    func switchProcessingOff()
     func setGlobalDSPBypassed(_ bypassed: Bool) throws
     func setAuditionMode(_ mode: AuditionMode) throws
     func setMasterVolumeLevel(_ level: Double) throws
@@ -22,6 +24,10 @@ protocol PlaybackMenuEngine: AnyObject {
 }
 
 extension AudioIOEngine: PlaybackMenuEngine {}
+
+extension PlaybackMenuEngine {
+    func switchProcessingOff() { stop() }
+}
 
 enum PlaybackMenuCommand: String, CaseIterable, Identifiable {
     case start, stop, toggleBypass, toggleBeforeAfter, volumeUp, volumeDown, toggleMute
@@ -93,7 +99,7 @@ struct PlaybackMenuActions {
             guard engine.lifecycleState == .idle else { return }
             try await startProcessing()
         case .stop:
-            engine.stop()
+            engine.switchProcessingOff()
         case .toggleBypass:
             try engine.setGlobalDSPBypassed(!engine.playbackControlConfiguration.globalBypassed)
         case .toggleBeforeAfter:
