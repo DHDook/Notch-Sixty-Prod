@@ -40,9 +40,10 @@ final class UpmixerPageTests: XCTestCase {
     func testStatusForEveryState() {
         let usable = CapabilityAvailability.available(note: "ok")
         func make(_ availability: CapabilityAvailability? = usable, enabled: Bool = true, rendering: Bool = true,
-                  reading: UnifiedGraphUpmixReading? = nil) -> UpmixPageStatus {
+                  reading: UnifiedGraphUpmixReading? = nil, refusal: String? = nil) -> UpmixPageStatus {
             UpmixPageStatus.make(
-                availability: availability, enabled: enabled, layout: "5.1", rendering: rendering, reading: reading)
+                availability: availability, enabled: enabled, layout: "5.1", rendering: rendering, reading: reading,
+                refusal: refusal)
         }
         XCTAssertEqual(make(nil), .noSystem)
         XCTAssertEqual(
@@ -56,8 +57,11 @@ final class UpmixerPageTests: XCTestCase {
         XCTAssertEqual(make(reading: reading(.passingThrough, passMix: 1)), .passingThrough)
         XCTAssertEqual(make(reading: reading(.toUpmix, passMix: 0.8)), .passingThrough)
         XCTAssertEqual(make(reading: reading(.toUpmix, passMix: 0.2)), .upmixing(layout: "5.1"))
+        XCTAssertEqual(make(reading: nil, refusal: "Too small."), .bufferTooSmall(reason: "Too small."))
+        XCTAssertEqual(make(enabled: false, rendering: false, refusal: "Too small."), .off(layout: "5.1"))
         for status in [UpmixPageStatus.noSystem, .off(layout: "5.1"), .waitingForPlayback(layout: "5.1"),
-                       .notInGraph(layout: "5.1"), .upmixing(layout: "5.1"), .passingThrough] {
+                       .notInGraph(layout: "5.1"), .bufferTooSmall(reason: "Too small."), .upmixing(layout: "5.1"),
+                       .passingThrough] {
             XCTAssertFalse(status.text.isEmpty)
             XCTAssertFalse(status.symbol.isEmpty)
         }
@@ -206,6 +210,7 @@ final class UpmixerPageTests: XCTestCase {
         var upmixGraphIsRendering = true
         var outputChannelCount = 6
         var reading: UnifiedGraphUpmixReading?
+        var upmixRefusalReason: String?
         var failing = false
         func setUpmixEnabled(_ enabled: Bool) throws {
             if failing { throw LiveNChannelTransportError.configurationChangeRequiresRestart }
@@ -228,6 +233,11 @@ final class UpmixerPageTests: XCTestCase {
         XCTAssertEqual(controller.status, .upmixing(layout: "5.1"))
         fake.reading = reading(.passingThrough, passMix: 1)
         XCTAssertEqual(controller.status, .passingThrough)
+        fake.reading = nil
+        let reason = try XCTUnwrap(UnifiedGraphUpmix.bufferRefusal(bufferFrames: 64, sampleRate: 384_000))
+        fake.upmixRefusalReason = reason
+        XCTAssertEqual(controller.status, .bufferTooSmall(reason: reason), "G7: the page names the buffer floor")
+        XCTAssertEqual(controller.status.text, reason)
         fake.upmixGraphIsRendering = false
         XCTAssertEqual(controller.status, .waitingForPlayback(layout: "5.1"))
         fake.failing = true

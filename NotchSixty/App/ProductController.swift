@@ -285,7 +285,7 @@ final class ProductController: ObservableObject {
         installOverloadStepDown()
         installSourceRateProbe()
         ActiveAcousticsEventWiring.attach(quietZone: activeQuietZone, treatment: mimoTreatment, flags: FeatureFlags())
-        installProcessingOffSilence(tap: .system())
+        installProcessingOffSilence()
         observeAudioEngine()
         observeTermination()
         // The explicitly selected output is authoritative across launches,
@@ -302,13 +302,12 @@ final class ProductController: ObservableObject {
         )
     }
 
-    /// `processingOffSilenceTap`: E38 I6; nil (tests) builds no silence coordinator, a fake tap gets the production wiring.
+    /// `processingOffSilenceDefaults`: E38 I6; nil (tests) builds no silence coordinator, a store gets the production wiring.
     init(
         audioEngine: AudioIOEngine,
         recoveryStore: ProductRecoveryStore =
             ProductRecoveryStore(storageURL: nil),
-        processingOffSilenceTap: ProcessingOffSilenceTap? = nil,
-        processingOffSilenceDefaults: UserDefaults = .standard
+        processingOffSilenceDefaults: UserDefaults? = nil
     ) {
         audioInputPath = AudioInputPathModel.production(
             openURL: { NSWorkspace.shared.open($0) },
@@ -449,8 +448,8 @@ final class ProductController: ObservableObject {
         installScheduler()
         installOverloadStepDown()
         ActiveAcousticsEventWiring.attach(quietZone: activeQuietZone, treatment: mimoTreatment, flags: FeatureFlags())
-        if let processingOffSilenceTap {
-            installProcessingOffSilence(tap: processingOffSilenceTap, defaults: processingOffSilenceDefaults)
+        if let processingOffSilenceDefaults {
+            installProcessingOffSilence(defaults: processingOffSilenceDefaults)
         }
         observeAudioEngine()
     }
@@ -493,9 +492,11 @@ final class ProductController: ObservableObject {
     }
 
     /// E38 I6: the processing-off silence coordinator. With `e38.silence-when-off` off it is built but hooks nothing.
-    private func installProcessingOffSilence(tap: ProcessingOffSilenceTap, defaults: UserDefaults = .standard) {
+    private func installProcessingOffSilence(defaults: UserDefaults = .standard) {
         let coordinator = ProcessingOffSilenceCoordinator(
-            flagEnabled: FeatureFlags().isEnabled(.silenceWhenOff), defaults: defaults, tap: tap)
+            flagEnabled: FeatureFlags().isEnabled(.silenceWhenOff), defaults: defaults)
+        // A silent start stages the plug-in rack exactly as Start does, so Start later resumes with no rebuild.
+        coordinator.startSilent = { [weak self] in try await self?.startProcessing(silentWhileOff: true) }
         coordinator.attach(to: audioEngine)
         processingOffSilence = coordinator
     }
@@ -583,10 +584,20 @@ final class ProductController: ObservableObject {
         }
     }
 
-    func startProcessing() async throws {
+    func startProcessing() async throws { try await startProcessing(silentWhileOff: false) }
+
+    /// `silentWhileOff` (E38 I6 fix): start the session silent while processing stays off (the coordinator only). A
+    /// plain Start while the silent session runs resumes it with a fade and no rebuild.
+    func startProcessing(silentWhileOff: Bool) async throws {
         guard !recovery.safeLaunchActive else {
             throw ProductRecoveryError.safeLaunchDecisionRequired
         }
+        if audioEngine.processingOffHoldBuilt {
+            guard !silentWhileOff else { return }
+            try audioEngine.start()
+            return
+        }
+        if silentWhileOff, audioEngine.lifecycleState != .idle { return }
 
         if audioEngine.lifecycleState == .failed {
             audioEngine.stop()
@@ -605,8 +616,9 @@ final class ProductController: ObservableObject {
 
         if recovery.plugInsBypassedForThisLaunch {
             do {
+                if try resumedOrStartedSilently(silentWhileOff) { return }
                 try audioEngine.stageAudioUnitRackForNextStart(nil)
-                try audioEngine.start()
+                guard try startForUser(silentWhileOff) else { return }
                 recovery.recordSuccessfulStart(
                     profiles: profiles.makeBackupSnapshot(),
                     plugInChainHealthy: false
@@ -638,8 +650,9 @@ final class ProductController: ObservableObject {
         }
 
         do {
+            if try resumedOrStartedSilently(silentWhileOff) { return }
             try audioEngine.stageAudioUnitRackForNextStart(liveRack)
-            try audioEngine.start()
+            guard try startForUser(silentWhileOff) else { return }
             recovery.recordSuccessfulStart(
                 profiles: profiles.makeBackupSnapshot(),
                 plugInChainHealthy:
@@ -657,11 +670,29 @@ final class ProductController: ObservableObject {
         }
     }
 
+    /// E38 I6 fix: starts the engine, silent while processing is off. False when a silent start did not start a session
+    /// (not allowed any more, or the engine is busy), so no successful start is recorded.
+    private func startForUser(_ silentWhileOff: Bool) throws -> Bool {
+        if silentWhileOff { return try audioEngine.startSilentWhileOff() }
+        try audioEngine.start()
+        return true
+    }
+
+    /// E38 I6 fix: after the rack awaits, another start may have won. A silent session that came up meanwhile is resumed
+    /// by a plain Start; any other non-idle engine is left alone. True when there is nothing more to do.
+    private func resumedOrStartedSilently(_ silentWhileOff: Bool) throws -> Bool {
+        if audioEngine.processingOffHoldBuilt {
+            if !silentWhileOff { try audioEngine.start() }
+            return true
+        }
+        return audioEngine.transportActive
+    }
+
     /// Re-instantiates the plug-in rack after a nominal-rate change or output
     /// recovery brought the transport back dry because the previous rack was
     /// bound to another format.
     func rebuildAudioUnitRackAfterFormatChange() async {
-        guard audioEngine.lifecycleState == .running,
+        guard audioEngine.transportRunning,  // E38 I6 fix: also while the session runs silent
               !recovery.plugInsBypassedForThisLaunch else { return }
         do {
             let format =
@@ -669,7 +700,7 @@ final class ProductController: ObservableObject {
             await audioUnitHost.prepareActiveSlotsForLive(format: format)
             guard let runtime =
                     try await audioUnitHost.makeLiveRackRuntime(format: format),
-                  audioEngine.lifecycleState == .running else { return }
+                  audioEngine.transportRunning else { return }
             try audioEngine.restoreAudioUnitRackAfterFormatChange(runtime)
         } catch {
             recovery.recordStartFailure(
@@ -754,8 +785,6 @@ final class ProductController: ObservableObject {
     func shutdownForTermination() {
         guard !didShutdownForTermination else { return }
         didShutdownForTermination = true
-        // E38 I6: release the silence tap first, so the engine's fade-out and teardown do not engage it again.
-        processingOffSilence?.shutdownForTermination()
         activeQuietZone.stop()
         overloadStepDown?.stop()
         ambientCompensation.stopMonitoring()
@@ -763,6 +792,9 @@ final class ProductController: ObservableObject {
         calibration.cancelMeasurement()
         resume.noteProcessingRan(target: self)
         resume.recordCleanQuit(target: self)
+        // E38 I6: after the Quit record (which reads processing off while held), forget the processing-off hold so the
+        // engine's normal teardown removes the session's tap.
+        processingOffSilence?.shutdownForTermination()
         audioEngine.shutdownForTermination()
         audioInputPath.coordinator?.shutdownForTermination()
         audioInputPath.stopMonitoring()

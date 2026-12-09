@@ -23,7 +23,7 @@ enum RemoteHost: Equatable, Sendable {
 
 /// Everyday controls that live in the remote and nowhere else (surface rule, owner 16 Nov 2026).
 enum RemoteControl: String, CaseIterable, Sendable {
-    case processing, volume, mute, output, preset, openApp, quit
+    case processing, volume, mute, preset, openApp, quit
 }
 
 enum MenuBarRemoteModel {
@@ -39,4 +39,9 @@ enum MenuBarRemoteModel {
     static func showsToolbarButton(flagOn: Bool, trayInserted: Bool) -> Bool {
         RemoteHost.resolve(flagOn: flagOn, trayInserted: trayInserted) == .toolbarPopover
     }
+}
+
+/// E38 I8: the panel's bottom row, left to right (owner, 8 Dec 2026). `ProductionRemotePanel` lays its row out in this order.
+enum PanelBottomRow {
+    static let order: [RemoteControl] = [.processing, .openApp, .quit]
 }

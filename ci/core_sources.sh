@@ -9,8 +9,8 @@
 # once and link them into every binary (PROGRAM_OBJS). src/anc/* and the C sources stay out of CORE_SOURCES because the
 # sanitizer jobs in macos-full.yml link CORE_SOURCES alone; run_harnesses.sh and build_benchmarks.sh add ANC_SOURCES and
 # CORE_C_SOURCES to their core objects, so neither keeps its own list of ANC objects (the render kernel that needed
-# them beside the core objects was deleted in E23). The standalone E4 and E26 harness scripts in ci/harnesses/ still
-# compile their own ANC objects and do not link the core objects (E21 G81).
+# them beside the core objects was deleted in E23). The E4 and E26 harness scripts in ci/harnesses/ link CORE_OBJS as
+# well (E21 S14 part 2, G81).
 _n60_sources_cmake="$(dirname "${BASH_SOURCE[0]}")/../core/sources.cmake"
 _n60_core_list="$(sed -n '/^set(N60_CORE_SOURCES/,/)/p' "$_n60_sources_cmake" | grep -o 'src/[A-Za-z0-9_/]*\.cpp' | sed 's|^src/||; s|\.cpp$||')"
 CORE_SOURCES=()

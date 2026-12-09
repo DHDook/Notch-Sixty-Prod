@@ -153,16 +153,17 @@ typedef enum n60_stage_kind {
  * Latency: n60_upmix_latency_frames(rate) on every mask lane (one STFT frame: 1024 at 44.1 / 48 kHz to 8192 at 352.8 /
  * 384 kHz, about 21 to 23 ms), whatever the state, and reported through n60_graph_latency_frames.
  * Multichannel pass-through: a sample above -90 dBFS (|x| > 10^(-90/20)) on any mask lane other than the front pair starts
- * a 50 ms linear crossfade to the input of every mask lane delayed by the latency; once complete the output is that delayed
- * input bit for bit. After 2 s with no such sample, a 50 ms crossfade returns to the upmix. Detection is per sample, so the
- * crossfade starts at the first such input sample whatever the callback size; that sample leaves the delay ring one latency
- * (about 21 ms) into the 50 ms fade, so the first ~29 ms of real multichannel content is still blended with the upmix.
- * The engine keeps running while passing through, so the return is seamless. Read the state with n60_graph_read_upmix.
+ * a crossfade, one latency long, to the input of every mask lane delayed by the latency. Detection is per sample, so the
+ * fade starts at that input sample whatever the callback size and is complete when the sample leaves the delay ring: from
+ * then on the output is the delayed input bit for bit, and no multichannel content is blended with the upmix (E14 G9).
+ * After 2 s with no such sample, a crossfade of the same length returns to the upmix. The front pair fades linearly (its
+ * upmix is its own input); the other lanes take a constant-power curve (cos / sin of pi/2 times the fade position), since
+ * the upmix and the real content there are uncorrelated. The engine keeps running while passing through, so the return
+ * is seamless. Read the state with n60_graph_read_upmix.
  * Realtime: no allocation (the engine, its plans, rings and decorrelators, the delay rings and the scratch are stage
  * state in the snapshot arena), no locks; the frame's work runs in the callback that completes each hop. Not sheddable; never
  * carried across a rebuild: a new or changed stage warms silently for one frame first. Any rate from 8 to 768 kHz. */
 #define N60_UPMIX_PASS_THRESHOLD 3.16227766e-5f /* -90 dBFS */
-#define N60_UPMIX_PASS_FADE_SECONDS 0.05
 #define N60_UPMIX_RETURN_SECONDS 2.0
 
 #define N60_UPMIX_STATE_UPMIXING 0u     /* the upmix is heard */
@@ -1474,7 +1475,8 @@ void n60_layout_graph_free(n60_layout_graph *graph); /* NULL allowed */
  * input has been exact digital zero (every sample +0 or -0; NaN and Inf are not silent) for max(graph tail, 100 ms)
  * with no blocker, and the last rendered block peaked at or below 2^-24 (or the dither step when a DITHER stage is
  * present; the dither noise floor is therefore absent while idle: idle output is exact zero, a deliberate choice). Idle blocks write zeros to the output lanes and run only the keep-running stages (meters, input-over
- * detector, analyser taps and the thermal limiter). The first block with a non-zero input sample renders in full in that same call. Any applied
+ * detector, analyser taps, the thermal limiter and, since E14 S4, the upmix, whose tail holds entry until its output is
+ * exact zero, so it keeps its frame grid in step). The first block with a non-zero input sample renders in full in that same call. Any applied
  * parameter record, adopted snapshot or rebuild restarts the silence count. A graph that is not idle behaves exactly as before. The
  * policy defaults to off and is never read by the graph for anything else.
  * Blockers (idle is refused while any holds): an active generator or probe feed, an authorised ANC injection or capture,

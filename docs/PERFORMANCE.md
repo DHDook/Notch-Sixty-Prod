@@ -231,6 +231,30 @@ by the FIR carry and its fixed 12,288-frame settle, which no cut can skip withou
 across a publish is not needed on this evidence. The publish itself (stage design, FIR partitioning) is up to about
 10 ms on the control thread for R16, which `n60_graph_prepare` now moves off it (G11).
 
+### Nightly figures (E23 S9 part 6, G99)
+
+First green `macos-full` run on `main` after S6b and S9 part 4: run 47899572491 (7 Dec 2026, commit `ab4ed35`),
+hosted macOS arm64 runner, `n60_bench --workers 2`, reference block, mean / p99.9 load % of the block period, and the
+control-thread publish time:
+
+| Row | 48 kHz | 192 kHz | 352.8 kHz | 384 kHz | publish (48 / 384 kHz) |
+|---|---|---|---|---|---|
+| R1 (steady) | 2.57 / 5.82 | 9.71 / 13.20 | 19.51 / 41.99 | 20.52 / 27.17 | |
+| R2 (steady, single thread) | 4.47 / 11.77 | 22.22 / 53.64 | 37.25 / 86.25 | 37.05 / 92.95 | |
+| R12 (idle) | 0.02 / 0.03 | 0.09 / 0.10 | 0.16 / 0.16 | 0.17 / 0.22 | |
+| R12w (wake block) | 2.31 / 2.31 | 8.32 / 8.32 | 15.50 / 15.50 | 18.72 / 18.72 | |
+| R14 (rebuild, R1 chain) | 5.16 / 8.53 | 22.47 / 60.69 | 37.24 / 58.27 | 39.60 / 54.04 | 0.24 / 0.22 ms |
+| R15 (rebuild, R2 chain) | 8.54 / 13.80 | 36.21 / 54.65 | 63.91 / 72.09 | 68.12 / 75.05 | 0.15 / 0.15 ms |
+| R16 (rebuild, 8 long FIRs) | 4.10 / 15.81 | 21.86 / 82.20 | 41.38 / 130.27 | 41.19 / 104.05 | 16.2 / 16.7 ms |
+
+R12 stays under 1% of R1 at every rate (limit 10%) and R12w's single wake block is under R1's p99.9 at every rate, so
+the S5a limits hold on the runner. R14's mean is at most 39.6% (limit 80%). The runner is about twice as slow as the
+local M4 (R1 384 kHz 20.5% against 11.1%), as recorded for G33. R15 and R16 now have baseline entries
+(`baseline-macos-arm64.json`, ref and stress rows of this run), so the 1.5x regression gate covers their means; they
+still have no budget. R16's p99.9 at 352.8 and 384 kHz is over the block period on the runner (one rebuild of eight
+distinct 262,144-tap FIRs, rendered beside the old snapshot); the same run reads R2's steady p99.9 at 86 to 93%, so the
+tail is runner noise as much as cost. The check on the reference Mac is an E22 S11 bench item.
+
 ## R17: crosstalk canceller (E35 S3)
 
 The CROSSTALK stage (graph ABI v58) alone on two lanes, with decaying filters, at the reference and stress blocks and a

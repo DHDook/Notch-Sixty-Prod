@@ -17,6 +17,9 @@ extension AudioIOEngine {
         _ configuration: SpeakerDriverProcessingConfiguration
     ) throws {
         try configuration.validateStructure()
+        if processingOffHoldBuilt, configuration != speakerDriverProcessingConfiguration {  // E38 I6 fix
+            return try rebuildingProcessingOffHold { try replaceSpeakerDriverProcessingConfiguration(configuration) }
+        }
         guard lifecycle.state == .idle || configuration == speakerDriverProcessingConfiguration else {
             throw SpeakerDriverProcessingError.changesRequireIdle
         }

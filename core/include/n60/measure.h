@@ -18,7 +18,7 @@
 extern "C" {
 #endif
 
-#define N60_MEASURE_ABI_VERSION 8 /* v8 (E11 S12): distortion and compression against level (n60_measure_level_*, n60_measure_multitone_*); v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
+#define N60_MEASURE_ABI_VERSION 9 /* v9 (E21 S14 part 2): power spectrum, spectrum plan and linear convolution (n60_measure_power_spectrum, n60_measure_spectrum_plan_*, n60_measure_convolve); v8 (E11 S12): distortion and compression against level (n60_measure_level_*, n60_measure_multitone_*); v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
 
 #define N60_MEASURE_OK 0
 #define N60_MEASURE_ERR_ARGUMENT (-1)
@@ -826,6 +826,35 @@ typedef struct n60_measure_multitone_info {
 int32_t n60_measure_multitone_analyze(const n60_measure_multitone_params *params, const float *capture, uint64_t count,
                                       uint64_t start_frame, uint32_t periods, double *frequency_hz, double *tone_db,
                                       double *dn_db, uint32_t capacity, n60_measure_multitone_info *info_out);
+
+/* ---- Spectrum and convolution helpers (v9, E21 S14 part 2) ----
+ * Shell analysis maths that used Accelerate (BRIR capture compensation, MIMO row-gain bounds, the unrouted plant model,
+ * the spectrogram and meters, the loopback probe) call these instead, so the maths are portable. Double precision. */
+
+/* |X[k]|^2 for k = 0 .. size/2 (size/2 + 1 values) of the first `count` samples of x zero padded (or cut) to `size`
+ * points, a power of two in [4, N60_MEASURE_MAX_TRANSFORM]. Unnormalised: X[k] = sum x[j] exp(-2 pi i jk / size).
+ * Allocates; for many frames of one size use a spectrum plan. */
+int32_t n60_measure_power_spectrum(const float *x, uint64_t count, uint64_t size, double *power_out,
+                                   uint64_t capacity);
+
+/* A reusable plan for many frames of one size (a worker thread's spectrogram or meter). Create allocates everything;
+ * n60_measure_spectrum_plan_power allocates nothing, so a worker may call it per frame. Not for the audio callback
+ * (double-precision offline transform, about 2 size log2(size) flops). One plan belongs to one thread at a time. */
+typedef struct n60_measure_spectrum_plan n60_measure_spectrum_plan;
+
+/* size a power of two in [4, N60_MEASURE_MAX_TRANSFORM]. Returns ERR_ARGUMENT, ERR_SIZE or ERR_ALLOC on failure. */
+int32_t n60_measure_spectrum_plan_create(uint64_t size, n60_measure_spectrum_plan **plan_out);
+void n60_measure_spectrum_plan_destroy(n60_measure_spectrum_plan *plan);
+uint64_t n60_measure_spectrum_plan_size(const n60_measure_spectrum_plan *plan);
+
+/* x holds `size` samples (window them first); power_out receives size/2 + 1 values, as n60_measure_power_spectrum. */
+int32_t n60_measure_spectrum_plan_power(n60_measure_spectrum_plan *plan, const float *x, double *power_out);
+
+/* Full linear convolution of a (a_count) and b (b_count): out_count = a_count + b_count - 1, which must fit
+ * out_capacity. Direct summation (double) when the shorter input has at most 32 samples, otherwise by FFT on the
+ * smallest power of two that holds the result (up to N60_MEASURE_MAX_TRANSFORM, else ERR_SIZE). */
+int32_t n60_measure_convolve(const float *a, uint64_t a_count, const float *b, uint64_t b_count, float *out,
+                             uint64_t out_capacity, uint64_t *out_count);
 
 #ifdef __cplusplus
 }

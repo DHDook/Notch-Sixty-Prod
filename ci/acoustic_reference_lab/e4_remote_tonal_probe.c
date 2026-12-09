@@ -9,7 +9,7 @@
  *                                 D = 0.01 exp(j 0.7), S = 0.8 exp(-j 0.4),
  *                                 tone 60 Hz, left share 1)
  */
-#include <complex.h>
+#include "n60_test_complex.h"
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -26,14 +26,14 @@ static const uint64_t kBase = 1000000000000ull;
 #define HZ 60.0
 
 static void run(double rate, double leak) {
-    const double complex D = 0.01 * cexp(I * 0.7);
-    const double complex S = 0.8 * cexp(-I * 0.4);
+    const n60cx D = cx_scale(cx_expi(0.7), 0.01);
+    const n60cx S = cx_scale(cx_expi(-0.4), 0.8);
     N60RemoteTonalConfig cfg = N60RemoteTonalConfigDefault(rate, kTicks);
     cfg.toneCount = 1;
     cfg.toneHz[0] = (float)HZ;
     cfg.leftShare[0] = (N60AncComplex){1.0f, 0.0f};
     cfg.rightShare[0] = (N60AncComplex){0.0f, 0.0f};
-    cfg.pathSeed[0] = (N60AncComplex){(float)creal(S), (float)cimag(S)};
+    cfg.pathSeed[0] = (N60AncComplex){(float)S.re, (float)S.im};
     cfg.weightSeed[0] = (N60AncComplex){0.0f, 0.0f};
     cfg.convergenceSeconds = 0.5;
     cfg.leakagePerSecond = leak;
@@ -49,7 +49,7 @@ static void run(double rate, double leak) {
     const uint64_t block = (uint64_t)(0.25 * rate);
     const uint64_t tele = (uint64_t)(0.005 * rate);
     float *samples = malloc(block * sizeof(float));
-    double complex gain = 0.0;
+    n60cx gain = cx(0.0, 0.0);
     uint64_t frame = 0;
     for (int b = 0; b < 240; ++b) {
         const uint64_t first = frame;
@@ -64,18 +64,18 @@ static void run(double rate, double leak) {
                 r.frequencyHz[0] = HZ;
                 r.phasorCosine[0] = cos(ph);
                 r.phasorSine[0] = sin(ph);
-                r.gain[0][0] = (float)creal(gain);
-                r.gain[0][1] = (float)cimag(gain);
+                r.gain[0][0] = (float)gain.re;
+                r.gain[0][1] = (float)gain.im;
                 N60RemoteTonalPushTelemetry(core, &r);
             }
             const double ph = 2.0 * M_PI * fmod((double)frame * HZ, rate) / rate;
-            samples[i] = (float)creal((D + S * gain) * cexp(I * ph));
+            samples[i] = (float)cx_mul(cx_add(D, cx_mul(S, gain)), cx_expi(ph)).re;
         }
         N60RemoteTonalProcessMic(core, samples, (uint32_t)block,
                                  kBase + (uint64_t)((double)first / rate * kTicks));
         N60ActiveQuietZoneGainRecord rec;
         if (N60RemoteTonalNextRecord(core, 1, 0.0f, &rec)) {
-            gain = (double)rec.gain[0][0] + I * (double)rec.gain[0][1];
+            gain = cx((double)rec.gain[0][0], (double)rec.gain[0][1]);
         }
     }
     const N60RemoteTonalStatus st = N60RemoteTonalReadStatus(core);

@@ -197,15 +197,19 @@ final class UpmixBuilderTests: XCTestCase {
 
     // MARK: Flag
 
-    @MainActor func testFlagIsRegisteredDarkAndSwitchesOnByLaunchArgument() throws {
+    /// E14 S4: graduated (available in release builds), still in `FeatureFlag.all`, and switched off by launch argument.
+    @MainActor func testFlagIsGraduatedAndSwitchesOffByLaunchArgument() throws {
         XCTAssertTrue(FeatureFlag.all.contains(.upmixer))
-        XCTAssertFalse(FeatureFlag.upmixer.graduated)
+        XCTAssertTrue(FeatureFlag.upmixer.graduated)
+        XCTAssertTrue(FeatureFlag.upmixer.resolvedDefault)
         XCTAssertEqual(FeatureFlag.upmixer.id, "e14.upmixer")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "UPMIX-flag-\(UUID().uuidString)"))
         let plain = FeatureFlags(defaults: defaults, policy: .launchArgumentOnly, arguments: ["App"], environment: [:])
-        XCTAssertFalse(plain.isEnabled(.upmixer))
-        let on = FeatureFlags(defaults: defaults, policy: .launchArgumentOnly,
-                              arguments: ["App", "-NotchSixtyFeatures", "e14.upmixer"], environment: [:])
-        XCTAssertTrue(on.isEnabled(.upmixer))
+        XCTAssertTrue(plain.isEnabled(.upmixer))
+        let off = FeatureFlags(defaults: defaults, policy: .launchArgumentOnly,
+                               arguments: ["App", "-NotchSixtyFeatures", "-e14.upmixer"], environment: [:])
+        XCTAssertFalse(off.isEnabled(.upmixer))
+        // Graduated means available, never armed: the per-system upmix setting still defaults off (Q1).
+        XCTAssertFalse(PlaybackControlConfiguration().upmixEnabled)
     }
 }

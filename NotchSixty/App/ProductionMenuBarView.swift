@@ -72,7 +72,7 @@ struct ProductionMenuBarView: View {
                             commandError = error.localizedDescription
                         }
                     } else {
-                        engine.stop()
+                        engine.switchProcessingOff()  // E38 I6: the user's Stop
                         commandError = nil
                     }
                 }
