@@ -21,6 +21,7 @@
 #include "stages_image.hpp"
 #include "stages_loudness.hpp"
 #include "stages_multiband.hpp"
+#include "stages_restore.hpp"
 #include "stages_generator.hpp"
 #include "stages_route.hpp"
 #include "stages_mimo.hpp"
@@ -296,6 +297,7 @@ uint32_t rankOf(uint32_t kind) {
     if (kind == N60_STAGE_CLEANUP) return 37;           // ABI v22: after the generator, before the denoiser (rank 40)
     if (kind == N60_STAGE_IMAGE) return 96;             // ABI v23: after the EQ tap, before the de-esser and the compressor
     if (kind == N60_STAGE_LOUDNESS) return 97;          // ABI v24: after IMAGE, before the de-esser
+    if (kind == N60_STAGE_DYN_RESTORE) return 112;      // ABI v62 (E38 S13): after the expander (110), before ANALYSER_TAP_DYN (115)
     if (kind == N60_STAGE_MULTIBAND) return 99;         // ABI v25: after the de-esser, before the compressor (100)
     if (kind == N60_STAGE_DEESS) return 98;             // ABI v23: after IMAGE (and the S12c loudness slot at 97), before the compressor (100)
     if (kind == N60_STAGE_ANALYSER_TAP_EQ) return 95;   // ABI v21: after FIR, before the compressor
@@ -347,6 +349,7 @@ size_t stateStrideFor(const n60_stage_desc &s, double rate, uint32_t firScheme) 
             else if (isImageKind(s.kind)) imageSizes(s, rate, lane, shared);
             else if (isLoudnessKind(s.kind)) loudnessSizes(s, rate, lane, shared);
             else if (isMultibandKind(s.kind)) multibandSizes(s, rate, lane, shared);
+            else if (isRestoreKind(s.kind)) restoreSizes(s, rate, lane, shared);
             else if (isRouteKind(s.kind)) routeSizes(s, lane, shared);
             else if (isMimoKind(s.kind)) mimoSizes(s, lane, shared);
             return lane;
@@ -364,6 +367,7 @@ size_t sharedBytesFor(const n60_stage_desc &s, double rate, uint32_t firScheme, 
     else if (isImageKind(s.kind)) imageSizes(s, rate, lane, shared);
     else if (isLoudnessKind(s.kind)) loudnessSizes(s, rate, lane, shared);
     else if (isMultibandKind(s.kind)) multibandSizes(s, rate, lane, shared);
+    else if (isRestoreKind(s.kind)) restoreSizes(s, rate, lane, shared);
     else if (isRouteKind(s.kind)) routeSizes(s, lane, shared);
     else if (isMimoKind(s.kind)) mimoSizes(s, lane, shared);
     return shared;
@@ -482,6 +486,13 @@ n60_status validateDesc(const n60_graph_desc &d) {
             if (v != N60_STATUS_OK) return v;
             total += (stateStrideFor(s, d.sampleRate, d.firScheme) * laneCountFor(s, d.outputChannels)) + sharedBytesFor(s, d.sampleRate, d.firScheme, d.outputChannels) +
                      size_t(s.paramCount) * sizeof(float);
+            if (total > kMaxArenaBytes) return N60_STATUS_OUT_OF_MEMORY;
+            continue;
+        }
+        if (isRestoreKind(s.kind)) {
+            const n60_status v = validateRestoreStage(s, d.sampleRate, d.outputChannels);
+            if (v != N60_STATUS_OK) return v;
+            total += sharedBytesFor(s, d.sampleRate, d.firScheme, d.outputChannels) + size_t(s.paramCount) * sizeof(float);
             if (total > kMaxArenaBytes) return N60_STATUS_OUT_OF_MEMORY;
             continue;
         }
@@ -724,6 +735,7 @@ n60_status buildSnapshot(const n60_graph_desc &d, uint32_t epoch, SnapHeader **o
         if (isImageKind(s.kind)) imageInit(h, r);
         if (isLoudnessKind(s.kind)) loudnessInit(h, r);
         if (isMultibandKind(s.kind)) multibandInit(h, r);
+        if (isRestoreKind(s.kind)) restoreInit(h, r);
         if (isRouteKind(s.kind)) routeInit(h, r);
         if (isMimoKind(s.kind)) mimoInit(h, r);
         if (s.kind == N60_STAGE_PEQ) {
@@ -831,6 +843,7 @@ n60_status validateParam(const SnapHeader *snap, const StageRec &r, uint32_t par
             if (isImageKind(r.kind)) return validateImageParam(snap, r, paramIndex, value);
             if (isLoudnessKind(r.kind)) return validateLoudnessParam(snap, r, paramIndex, value);
             if (isMultibandKind(r.kind)) return validateMultibandParam(snap, r, paramIndex, value);
+            if (isRestoreKind(r.kind)) return validateRestoreParam(snap, r, paramIndex, value);
             if (isRouteKind(r.kind)) return validateRouteParam(snap, r, paramIndex, value);
             if (isMimoKind(r.kind)) return validateMimoParam(snap, r, paramIndex, value);
             return isDspKind(r.kind) ? validateDspParam(snap, r, paramIndex, value) : N60_STATUS_UNSUPPORTED;
@@ -865,6 +878,7 @@ uint32_t stageAddedLatency(const SnapHeader *snap, const StageRec &r) N60_RT_NON
     if (r.kind == N60_STAGE_DELAY) return static_cast<uint32_t>(reinterpret_cast<const float *>(bytes(snap) + r.paramsOff)[0]);
     if (isDspKind(r.kind)) return dspLatency(snap, r);
     if (isMultibandKind(r.kind)) return multibandLatency(snap, r);
+    if (isRestoreKind(r.kind)) return restoreLatency(snap, r);
     if (isSystemKind(r.kind)) return systemLatency(snap, r);
     if (isMimoKind(r.kind)) return mimoLatency(snap, r);
     if (isMatrixKind(r.kind)) return matrixLatency(snap, r);
@@ -1363,6 +1377,7 @@ UpstreamKind upstreamKindOf(uint32_t kind) {
         case N60_STAGE_LOUDNESS:
         case N60_STAGE_DEESS:
         case N60_STAGE_MULTIBAND:
+        case N60_STAGE_DYN_RESTORE:  // E38 S13: band split, detectors, rings and the ceiling queue
         case N60_STAGE_MIMO:
         case N60_STAGE_MIMO_ROUTED:
         default: return UpstreamKind::Refuse;
@@ -1489,6 +1504,8 @@ void runStageKind(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fram
                 runLoudness(h, r, lanes, frames);
             } else if (isMultibandKind(r.kind)) {
                 runMultiband(h, r, lanes, frames);
+            } else if (isRestoreKind(r.kind)) {
+                runRestore(h, r, lanes, frames);
             } else if (isRouteKind(r.kind)) {
                 runRoute(h, r, lanes, frames);
             } else if (isMimoKind(r.kind)) {
