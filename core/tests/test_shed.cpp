@@ -1624,15 +1624,15 @@ void ringFirUpstreamAt(double rate, uint32_t block) {
 }
 
 // G125: a stage that becomes heard during a copy-only deferral. Stage 31 (look 16384, shed) has a heard ring that takes several
-// callbacks to copy; stage 33 (look 4096) is running when the republish is adopted (the republish builds it shed, so the
-// incoming one starts shedding at once). A shed record posted while the copy is pending makes the outgoing one heard before
-// the swap, so the swap's second carry takes the heard state of a stage that was not heard at the first (ringSrcOff is still
-// 0, so it plans the ring then). The delayed input is heard bit for bit once it is shed. (Mutation check, 9 Dec 2026: leaving
-// that plan out changes no output here, because a shedding stage refills its ring from its own input, which is the same
-// input; so this case pins the output and that the swap neither stalls nor splices, not the plan itself.)
+// callbacks to copy; stage 33 (look 512) is warming for a shed when the republish is adopted (a warming ring is not heard, so
+// the first carry plans nothing) and its warm ends during the wait, so the swap's second carry finds it fading: heard, with
+// ringSrcOff still 0, which is when the second carry plans its ring. The reference rig is never republished and gets the same
+// record at the same callback. From the swap on the republished graph must match it bit for bit; that needs the ring copy,
+// because the incoming stage has written only the callbacks since the adopt (checked: without the plan it differs by up to
+// 0.66 at 44.1 kHz).
 void ringHeardMidCopyAt(double rate) {
     gCase = "ring carry (stage heard mid-copy)";
-    const uint32_t block = 64, bigLook = 16384, smallLook = 4096;
+    const uint32_t block = 16, bigLook = 16384, smallLook = 512;
     auto chain = [&](Built &b) {
         b.begin(rate, 2, block);
         b.add(N60_STAGE_SANITISE, 1, {});
@@ -1640,51 +1640,56 @@ void ringHeardMidCopyAt(double rate) {
         b.add(N60_STAGE_MULTIBAND, 33, multibandParams(smallLook), 0, 0, 1, 0, N60_STAGE_FLAG_SHED);
         b.add(N60_STAGE_FINAL_METER, 18, {});
     };
-    Built b0, b1;
+    Built b0, b1, r0;
     chain(b0);
     chain(b1);
-    Rig g;
+    chain(r0);
+    Rig g, ref;
     check(g.build(b0.finish()), "build", rate);
-    if (g.g == nullptr) return;
+    check(ref.build(r0.finish()), "build reference", rate);
+    if (g.g == nullptr || ref.g == nullptr) return;
     const uint32_t L = n60_graph_latency_frames(g.g);
     check(L == bigLook + smallLook, "latency is the two look-aheads", rate, L);
-    for (uint32_t i = 0; i < L / block + 40; ++i) g.step(block);
+    auto both = [&]() {
+        g.step(block);
+        ref.step(block);
+    };
+    for (uint32_t i = 0; i < L / block + 40; ++i) both();
     // Both are built shed; restore the small one so it is running (not heard) at the adopt.
-    check(post(g.g, 33, 0.0f) == N60_STATUS_OK, "restore record accepted", rate);
+    check(post(g.g, 33, 0.0f) == N60_STATUS_OK && post(ref.g, 33, 0.0f) == N60_STATUS_OK, "restore record accepted", rate);
     uint32_t guard = 0;
-    while (g.shed(33) != N60_SHED_RUNNING && guard++ < 4000) g.step(block);
+    while ((g.shed(33) != N60_SHED_RUNNING || ref.shed(33) != N60_SHED_RUNNING) && guard++ < 4000) both();
     check(g.shed(33) == N60_SHED_RUNNING && g.shed(31) == N60_SHED_SHED, "stage 33 running, stage 31 shed", rate);
+    check(g.frame == ref.frame, "rigs aligned", rate);
     n60_rebuild_options o{};
     o.structSize = sizeof o;
     o.fadeMs = 0.0f;
     n60_graph_set_rebuild_options(g.g, &o);
+    check(post(g.g, 33, 1.0f) == N60_STATUS_OK && post(ref.g, 33, 1.0f) == N60_STATUS_OK, "shed record accepted", rate);
+    for (uint32_t i = 0; i < smallLook / block - 6; ++i) both();  // warming, with the warm ending during the copy
+    check(g.shed(33) == N60_SHED_SHEDDING, "stage 33 is warming at the adopt", rate);
     check(n60_graph_publish(g.g, b1.finish()) == N60_STATUS_OK, "publish", rate);
-    g.step(block);
+    both();
     auto live = [&]() {
         n60_graph_stats st{};
         n60_graph_get_stats(g.g, &st);
         return st.liveEpoch == st.publishedEpoch;
     };
     check(!live(), "mid-copy: the outgoing snapshot is still live", rate);
-    check(post(g.g, 33, 1.0f) == N60_STATUS_OK, "shed record accepted mid-copy", rate);
     uint32_t blocks = 0;
     while (!live() && blocks < 800) {
-        g.step(block);
+        both();
         ++blocks;
     }
     check(live() && blocks >= 1, "the republish goes live after the copy", rate, blocks);
-    guard = 0;
-    while (g.shed(33) != N60_SHED_SHED && guard++ < 4000) g.step(block);
+    const uint64_t liveAt = g.frame;
+    for (uint32_t i = 0; i < L / block + 80; ++i) both();
     check(g.shed(33) == N60_SHED_SHED && g.shed(31) == N60_SHED_SHED, "both stages reach shed", rate);
-    const uint64_t from = g.frame;
-    for (uint32_t i = 0; i < L / block + 40; ++i) g.step(block);
     n60_graph_collect(g.g);
-    bool exact = true;
-    for (uint32_t c = 0; c < 2; ++c) {
-        const std::vector<float> d = delayedLane(g, c, L);
-        for (uint64_t n = from; n < g.frame; ++n) exact = exact && std::memcmp(&g.out[c][n], &d[n], sizeof(float)) == 0;
-    }
-    check(exact, "the delayed input is heard bit for bit once the late-heard stage is shed", rate, L);
+    double worst = 0.0;
+    for (uint32_t c = 0; c < 2; ++c)
+        for (uint64_t n = liveAt; n < g.frame; ++n) worst = std::max(worst, static_cast<double>(std::fabs(g.out[c][n] - ref.out[c][n])));
+    check(worst == 0.0, "the republished graph matches the never-republished one from the swap on", rate, worst);
 }
 
 }  // namespace
