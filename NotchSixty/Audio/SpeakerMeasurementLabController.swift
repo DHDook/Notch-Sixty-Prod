@@ -658,6 +658,21 @@ final class SpeakerMeasurementLabController: ObservableObject {
         lastErrorDescription = nil
     }
 
+    /// E11 S12b (G6): continue a series that stopped at the protection ceiling after the user lowered protection or raised
+    /// the ceiling. Only a stop the current settings no longer refuse is cleared.
+    func clearProtectionStop(seriesID: UUID) throws {
+        guard activeTransport == nil, let session,
+              let report = levelSeriesEvaluator.report(seriesID: seriesID, in: session),
+              SpeakerMeasurementLabLevelSeriesProtection.canClearStop(
+                report, in: session, dynamics: engine.dynamicsConfiguration, lanes: engine.outputProtectionLanes)
+        else { throw SpeakerMeasurementLabControllerError.sessionRequired }
+        let updated = try orchestrator.clearingProtectionStop(in: session, seriesID: seriesID)
+        self.session = updated
+        try store.save(updated)
+        state = .ready
+        lastErrorDescription = nil
+    }
+
     private func validateCurrentEnvironment(
         for session: SpeakerMeasurementLabSession
     ) throws {

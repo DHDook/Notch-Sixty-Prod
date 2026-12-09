@@ -18,6 +18,8 @@
 //   R21 the R1 chain on stereo plus one sub with the E38 S9 linear-phase BASS_MGMT trailer at the longest the product
 //       builds: L = 250 ms (the Music-only budget) less the 256-frame FIR partition, 2L + 1 taps per FIR (E38 G25); budget
 //       as R1 (budgets.json: mean 25%, p99.9 50%)
+//   R22 two stereo two-way routed speakers, phase compensated (E38 S10 part 2, G53): four way lanes, each with a DRIVER_FIR
+//       of the longest C the product builds (L = 250 ms less the partition, 2L + 1 taps, the long scheme); budget as R1
 //   R14 / R15 / R16 rebuild in progress on the R1 / R2 chain / R4b long FIR: blocks timed only while a publish warms and fades (E23 S6)
 //   R7 ANC lane feed maths, offline (built only with -DN60_BENCH_ANC; compute only, nothing reaches a device)
 // at the eight standard rates and two block sizes: "ref" is 2.67 ms (128 frames at 48 kHz, 1,024 at 384 kHz) and
@@ -290,7 +292,7 @@ void dynRestore(Built &b, double rate, uint32_t lanes) {
 }
 
 // Scenario ids. R4 splits into 2 and 8 lanes.
-const char *const kScenarioIds[] = {"R1", "R2", "R3", "R4a", "R4b", "R4c", "R4d", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R12w", "R13", "R13s", "R14", "R15", "R16", "R17", "R18", "R19", "R20", "R20b", "R21"};
+const char *const kScenarioIds[] = {"R1", "R2", "R3", "R4a", "R4b", "R4c", "R4d", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R12w", "R13", "R13s", "R14", "R15", "R16", "R17", "R18", "R19", "R20", "R20b", "R21", "R22"};
 
 bool buildScenario(const std::string &id, double rate, uint32_t block, Built &b) {
     if (id == "R1") { b.begin(rate, block, 4); fullChain(b, rate, 2, 2, 8192); return true; }
@@ -306,6 +308,18 @@ bool buildScenario(const std::string &id, double rate, uint32_t block, Built &b)
         phase.insert(phase.end(), low.begin(), low.end());
         b.begin(rate, block, 3);
         fullChain(b, rate, 2, 1, 8192, kExtrasNone, &phase);
+        return true;
+    }
+    // R22 (E38 S10 part 2, G53): the routed C. Four way lanes (two stereo two-way speakers), each with its DRIVER_FIR at the
+    // longest the product builds (the Music-only budget's L; a C merged with a linearisation is capped by the FIR scheme).
+    // The scenario declares no group delay (render cost is the same); the product declares C's latency in the graph spec.
+    if (id == "R22") {
+        const uint32_t L = std::min(static_cast<uint32_t>(rate * 0.25) - N60_FIR_PARTITION_FRAMES, N60_BASS_PHASE_MAX_LATENCY_FRAMES);
+        const uint32_t taps = std::min(2 * L + 1, N60_FIR_MAX_TAPS_LONG);
+        b.begin(rate, block, 4);
+        b.add(N60_STAGE_SANITISE, 1, {});
+        for (uint32_t l = 0; l < 4; ++l) b.add(N60_STAGE_DRIVER_FIR, 10 + l, decaying(taps, 60 + l, 0.01f), 1ull << l);
+        b.add(N60_STAGE_FINAL_METER, 3, {});
         return true;
     }
     if (id == "R2") { b.begin(rate, block, 8); fullChain(b, rate, 6, 2, 4096); return true; }

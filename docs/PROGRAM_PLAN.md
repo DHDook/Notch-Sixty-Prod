@@ -352,8 +352,8 @@ minimum-phase in blind ABX at three or more seats, and measurement results match
   - [x] S9a processing: one record per seat from K simultaneous captures (shared-clock and separate-USB modes); K-input transport and seat picker in S9b
 - [x] Measurement management: overlays, groups, notes, A/B against a reference
 - [x] Quasi-anechoic (gated) speaker response view in the Measurement Lab's Advanced tab, using the existing analyser (`SpeakerMeasurementLabQuasiAnechoic.swift`; from E5)
-- [~] S12 `e11/distortion-vs-level` (strategic review, owner approved 15 Nov 2026); needs-owner (plays test signals at rising level): distortion and compression against level per speaker from stepped-level sweeps and a multitone test, with a hard level cap and stop rule; reports each speaker's clean-level limit and offers it to headroom and protection. H2–H5 at one level already exists (S3). Built dark behind `e11.distortion-vs-level`; wiring slice: S12b (E11 G4–G6 open)
-- [ ] S12b `e11/distortion-vs-level-ship`: graduate `e11.distortion-vs-level` with an end-to-end test; multitone on shared-clock captures; clear a protection stop (E11 G4–G6)
+- [x] S12 `e11/distortion-vs-level` (strategic review, owner approved 15 Nov 2026); needs-owner (plays test signals at rising level): distortion and compression against level per speaker from stepped-level sweeps and a multitone test, with a hard level cap and stop rule; reports each speaker's clean-level limit and offers it to headroom and protection. H2–H5 at one level already exists (S3). Graduated in S12b (E11 G4–G6 closed)
+- [x] S12b `e11/distortion-vs-level-ship`: graduate `e11.distortion-vs-level` with an end-to-end test; multitone on shared-clock captures; clear a protection stop (E11 G4–G6)
 - Moved to E17 S7 (owner, 11 Nov 2026): import and export of REW text, FRD and ZMA. The cross-check against REW on shared captures is an E22 item (no REW is available)
 - Verification with music (compare what plays with what a room microphone hears during normal listening) is after v1: `docs/V2_ROADMAP.md`, V2-16 (owner, 11 Nov 2026)
 
@@ -767,7 +767,7 @@ graduated in its last slice, and is added to this section by its first slice PR.
   - [~] S8 `e38/xover-phase-core` (needs-owner: realtime `BASS_MGMT`, graph and xover ABI): linear and phase-compensated bass-management paths, shared all-pass correction design, reference-lab case at the eight rates — PR pending (built dark; wired by S9)
   - [~] S9 `e38/xover-phase-bass` (needs-owner): bass-management mode, picker with latency, budget, Video mode, ANC fingerprint
   - [ ] I4 also includes the music-only larger crossover budget, up to about 250 ms with Video mode off (V2-30 moved from v2 to v1, owner 6 Dec 2026; built in S9, no new slice)
-  - [~] S10 `e38/xover-phase-routed-ship` (needs-owner): phase-compensated routed ways, lip-sync total, E22 bench item, flag graduated — part 1 built dark; part 2 wires routed sessions and graduates
+  - [x] S10 `e38/xover-phase-routed-ship` (needs-owner): phase-compensated routed ways, lip-sync total, E22 bench item, flag graduated — parts 1 (#931) and 2 (`e38/xover-phase-routed-wire`: routed wiring, G42/G45/G52-G55 closed, bench R22, flag graduated)
 - [x] I5 suggested crossover frequency (admitted 6 Dec 2026; flag `e38.crossover-suggest`; plan approved 6 Dec 2026)
   - [x] S11 `e38/xover-suggest-core` (needs-owner: core, correct ABI 11): mains/sub scan through the joint optimiser (family and order modelled), multi-way usable bands, distortion penalty (wired by S12) — #915
   - [x] S12 `e38/xover-suggest-ship`: suggestion lines on the Bass step, Speakers page and routing editor, E22 bench item, flag graduated (PR pending)

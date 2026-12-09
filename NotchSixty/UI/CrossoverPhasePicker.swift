@@ -116,9 +116,12 @@ struct CrossoverPhasePicker: View {
     let notice: String?
     var unsupportedPath = false
     @StateObject private var figures = CrossoverPhaseFigures()
+    /// E38 S10 part 2 (G55): bumped when the engine records a new live split, so the figure is read again.
+    @State private var liveSplitRevision = 0
 
     private var inputs: CrossoverPhaseFigures.Inputs {
-        .init(crossoverHz: crossoverHz, slope: slope, sampleRate: sampleRate)
+        _ = liveSplitRevision
+        return .init(crossoverHz: crossoverHz, slope: slope, sampleRate: sampleRate)
     }
 
     var body: some View {
@@ -151,6 +154,7 @@ struct CrossoverPhasePicker: View {
                     .accessibilityIdentifier("speakers-crossover-phase-notice")
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: CrossoverPhaseLiveSplit.changed)) { _ in liveSplitRevision &+= 1 }
         .task(id: inputs) { await figures.refresh(inputs) }
     }
 }

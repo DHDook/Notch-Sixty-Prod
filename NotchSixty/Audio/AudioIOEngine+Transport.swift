@@ -91,7 +91,8 @@ extension AudioIOEngine {
         routePlan: LiveNChannelOutputRoutePlan,
         sampleRate: Double,
         inputs: LiveGraphInputs,
-        deviceLatencySeconds: [String: Double] = [:]
+        deviceLatencySeconds: [String: Double] = [:],
+        requestPhaseDesigns: Bool = true
     ) throws -> UnifiedGraphConfiguration {
         guard let shape = UnifiedGraphLayoutShape(roles: routePlan.programLayout.roles) else {
             throw LiveNChannelTransportError.unifiedGraphRejected(.laneCountMismatch)
@@ -116,7 +117,9 @@ extension AudioIOEngine {
             guard routing.outputEndpoints.count == routePlan.routedOutputPhysicalChannels.count else {
                 throw LiveNChannelTransportError.routingRefused("the routing outputs do not match the output plan.")
             }
-            return try compileRoutedAttachingTreatment(routing, onto: base, deviceLatencySeconds: deviceLatencySeconds)
+            return try compileRoutedAttachingTreatment(
+                routing, onto: base, deviceLatencySeconds: deviceLatencySeconds, phaseBass: inputs.bass,
+                requestPhaseDesigns: requestPhaseDesigns)
         case .failure(let reason): throw LiveNChannelTransportError.unifiedGraphRejected(reason)
         }
     }

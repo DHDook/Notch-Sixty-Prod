@@ -108,7 +108,9 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
                     reportCard
                     if FeatureFlags().isEnabled(.distortionVsLevel), let session = lab.session,
                        !session.levelSeriesIDs.isEmpty {
-                        ProductionSpeakerLabLevelSeriesCard(engine: engine, session: session)
+                        ProductionSpeakerLabLevelSeriesCard(
+                            engine: engine, session: session,
+                            clearProtectionStop: { try lab.clearProtectionStop(seriesID: $0) })
                     }
                     if tab == .advanced {
                         if labToolsVisible { protectedDriverCommissioningCard }

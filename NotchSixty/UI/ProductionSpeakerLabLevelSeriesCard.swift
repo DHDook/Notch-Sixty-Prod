@@ -22,6 +22,8 @@ enum SpeakerLabLevelSeriesText {
         return report.cleanLevelDBFS.map(dbfs) ?? "None (the lowest step did not pass)"
     }
 
+    static let sharedClockNote = "n/a: a shared-clock reference capture uses its own transport, which plays no multitone, so those steps report THD and compression only."
+
     static func offerMessage(_ offer: SpeakerMeasurementLabLevelSeriesProtection.Offer) -> String {
         var text = "Sets the \(offer.laneLabel) output's protection ceiling to \(dbfs(offer.ceilingDB))."
         if offer.turnsOnIndependent { text += " This turns on Independent per output." }
@@ -34,6 +36,8 @@ enum SpeakerLabLevelSeriesText {
 struct ProductionSpeakerLabLevelSeriesCard: View {
     var engine: AudioIOEngine
     var session: SpeakerMeasurementLabSession
+    /// E11 S12b (G6): continues a series that stopped at the protection ceiling (nil: no control).
+    var clearProtectionStop: ((UUID) throws -> Void)?
     @State private var message: String?
 
     var body: some View {
@@ -46,7 +50,10 @@ struct ProductionSpeakerLabLevelSeriesCard: View {
                         report: report,
                         offer: SpeakerMeasurementLabLevelSeriesProtection.offer(
                             for: report, dynamics: engine.dynamicsConfiguration, lanes: lanes),
-                        accept: accept)
+                        accept: accept,
+                        canClearStop: clearProtectionStop != nil && SpeakerMeasurementLabLevelSeriesProtection.canClearStop(
+                            report, in: session, dynamics: engine.dynamicsConfiguration, lanes: lanes),
+                        clearStop: { clear(report.seriesID) })
                 }
                 if let message {
                     Text(message)
@@ -56,6 +63,15 @@ struct ProductionSpeakerLabLevelSeriesCard: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(DesignSpacing.s.pt)
+        }
+    }
+
+    private func clear(_ seriesID: UUID) {
+        do {
+            try clearProtectionStop?(seriesID)
+            message = "The series is open again from the step that was above the ceiling."
+        } catch {
+            message = error.localizedDescription
         }
     }
 
@@ -74,6 +90,8 @@ struct SpeakerLabLevelSeriesReportView: View {
     var report: SpeakerMeasurementLabLevelSeriesReport
     var offer: SpeakerMeasurementLabLevelSeriesProtection.Offer?
     var accept: (SpeakerMeasurementLabLevelSeriesProtection.Offer) -> Void
+    var canClearStop = false
+    var clearStop: () -> Void = {}
     @State private var confirming = false
 
     var body: some View {
@@ -99,6 +117,14 @@ struct SpeakerLabLevelSeriesReportView: View {
                 } message: {
                     Text(SpeakerLabLevelSeriesText.offerMessage(offer))
                 }
+            }
+            if canClearStop {
+                Button("Continue the series (the protection ceiling no longer stops it)", action: clearStop)
+            }
+            if report.steps.contains(where: \.sharedClockReference) {
+                Text(SpeakerLabLevelSeriesText.sharedClockNote)
+                    .font(DesignType.caption.font)
+                    .foregroundStyle(.secondary)
             }
             Text("Measurement only: nothing here changes playback unless you accept the ceiling.")
                 .font(DesignType.caption.font)
@@ -129,7 +155,8 @@ struct SpeakerLabLevelSeriesReportView: View {
                     Text(step.assessment.map { String(format: "%.2f %% at %.0f Hz", $0.maxTHDPercent, $0.maxTHDFrequencyHz) } ?? "–")
                         .monospacedDigit()
                     Text(compressionText(step)).monospacedDigit()
-                    Text(step.multitone?.multitoneTotalDistortionAndNoisePercent.map { String(format: "%.2f %%", $0) } ?? "–")
+                    Text(step.multitone?.multitoneTotalDistortionAndNoisePercent.map { String(format: "%.2f %%", $0) }
+                         ?? (step.sharedClockReference ? "n/a" : "–"))
                         .monospacedDigit()
                 }
                 .font(DesignType.label.font)

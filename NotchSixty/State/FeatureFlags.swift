@@ -766,21 +766,25 @@ extension FeatureFlag {
     /// E11 S12: distortion and compression against level in the Speaker Lab: a "Distortion vs level" series (stepped
     /// sweeps from -30 dBFS in 6 dB steps, never above -6 dBFS, stopping at 3 % THD or 1 dB compression, refused above
     /// the output protection ceiling), its results card and the user-accepted protection offer. Swift only; the engine never
-    /// reads it. Off: no series option and no card; stored series sessions still load.
+    /// reads it. Graduated in S12b (8 Dec 2026): available by default; a series only runs when the user turns on "Step the
+    /// level" and nothing is applied without the user accepting the offer. Off: no series option and no card; stored series
+    /// sessions still load.
     static let distortionVsLevel = FeatureFlag(
         id: "e11.distortion-vs-level",
         title: "Distortion vs level",
-        epic: "E11"
+        epic: "E11",
+        graduated: true
     )
 
     /// E38 S9 (I4): crossover phase modes. The Speakers page and the guided Speakers step get a phase picker (minimum,
     /// linear, phase-compensated Full) with its latency, a latency budget (100 ms, or Music only up to 250 ms) and a
     /// per-system Video mode; the translator adds the `BASS_MGMT` phase trailer with taps designed off the main actor per
-    /// rate. Swift only; the engine never reads it. Off: no picker and the graph is today's, bit for bit. Graduated in S10.
+    /// rate. Swift only; the engine never reads it. Off: no picker and the graph is today's, bit for bit. Graduated in S10 part 2 (8 Dec 2026): available, on by default.
     static let crossoverPhaseModes = FeatureFlag(
         id: "e38.crossover-phase-modes",
         title: "Crossover phase modes",
-        epic: "E38"
+        epic: "E38",
+        graduated: true
     )
 
     /// E38 S14 (I7): the Transients & Contrast module on the Dynamics page (Attacks and Contrast, with the core's DYN_RESTORE stage and

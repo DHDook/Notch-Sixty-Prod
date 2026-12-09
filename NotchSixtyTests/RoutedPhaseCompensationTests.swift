@@ -252,7 +252,8 @@ final class RoutedPhaseCompensationTests: XCTestCase {
         m.setPhaseCompensation(.aboveCrossover, speaker: id)
         XCTAssertEqual(m.configuration.speakers[0].phaseCompensation, .aboveCrossover)
         let revision = m.phaseDesignRevision
-        _ = m.phaseCompensationDesign(m.configuration.speakers[0])
+        XCTAssertNil(m.phaseCompensationDesign(m.configuration.speakers[0]), "reading never queues a design (G55)")
+        m.requestPhaseCompensationDesign(m.configuration.speakers[0])
         let deadline = Date().addingTimeInterval(60)
         while m.phaseDesignRevision == revision, Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
         let outcome = try XCTUnwrap(m.phaseCompensationDesign(m.configuration.speakers[0]))

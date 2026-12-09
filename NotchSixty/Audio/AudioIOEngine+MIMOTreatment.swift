@@ -117,7 +117,9 @@ extension AudioIOEngine {
     /// `deviceLatencySeconds` (E37 S4a): each output device's path latency for the alignment (empty with the flag off).
     func compileRoutedAttachingTreatment(
         _ routing: SpeakerRoutingConfiguration, onto base: UnifiedGraphConfiguration,
-        deviceLatencySeconds: [String: Double] = [:]
+        deviceLatencySeconds: [String: Double] = [:],
+        phaseBass: BassManagementConfiguration? = nil,
+        requestPhaseDesigns: Bool = true
     ) throws -> UnifiedGraphConfiguration {
         // E8 S14: mute, solo, Identify and the held first start are an overlay on the compiled copy; the stored routing is untouched.
         let routing = commissioningOverlay(of: routing)
@@ -128,7 +130,18 @@ extension AudioIOEngine {
             let commissioning = FeatureFlags().isEnabled(.activeCommissioning)
             var configuration = try SpeakerRoutingCompiler.compile(
                 routing, onto: base, preferLowLatency: commissioning && lowLatencyOutputProfileActive,
-                enforceDriverRoles: commissioning, deviceLatencySeconds: deviceLatencySeconds)
+                enforceDriverRoles: commissioning, deviceLatencySeconds: deviceLatencySeconds,
+                phase: routedPhasePolicy(bass: phaseBass ?? bassManagementConfiguration))
+            // E38 S10 part 2 (G52): designs the compile found missing are made off the main actor and the running graph is
+            // republished when they are ready (minimum phase plays until then).
+            if requestPhaseDesigns { requestRoutedPhaseDesigns(configuration.routing?.pendingPhaseDesigns ?? []) }
+            // A staged MIMO treatment is planned against the routing's own latencies; with a speaker's all-pass C in the
+            // graph those no longer match, so it stays detached and the arm gate "stage attached" stays closed.
+            if routedPhaseCompensationPlays(routing, sampleRate: base.sampleRate, bass: phaseBass ?? bassManagementConfiguration) {
+                mimoGraphTreatment.graphRebuilt()
+                mimoGraphTreatment.chainDigest = ""
+                return configuration
+            }
             attachStagedMIMOTreatment(to: &configuration)
             return configuration
         } catch UnifiedGraphFallbackReason.latencyAlignment {
