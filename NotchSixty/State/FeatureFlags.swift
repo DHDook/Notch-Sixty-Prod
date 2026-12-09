@@ -619,12 +619,13 @@ extension FeatureFlag {
     /// E23 S5: the engine skips whole blocks of exact digital silence once every tail has decayed (core `n60_graph_set_idle_policy`).
     /// Swift posts the switch from `IdleRenderPolicy`, read once at launch, for the live stereo, N-channel and binaural
     /// transports only, and holds it off while an ANC lane feed is bound. The core vetoes on its own for the generator, ANC,
-    /// MIMO, probe feed, AU rack and a rebuild. Off: every block renders, as before. Stays dark until the epic's last slice
-    /// graduates it; removed in the flag-cleanup phase.
+    /// MIMO, probe feed, AU rack and a rebuild. Off: every block renders, as before. Graduated in E23 S9 part 7 (available:
+    /// it changes no sound beyond 2^-24); removed in the flag-cleanup phase.
     static let idleRender = FeatureFlag(
         id: "e23.idle-render",
         title: "Idle render path",
-        epic: "E23"
+        epic: "E23",
+        graduated: true
     )
 }
 

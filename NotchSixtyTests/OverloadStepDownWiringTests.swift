@@ -444,9 +444,9 @@ final class OverloadStepDownWiringTests: XCTestCase {
         XCTAssertEqual(added, [41, 41, 41], "each new host re-registers the listener, whatever its address")
     }
 
-    func testFlagIsRegisteredAndOffByDefault() {
+    func testFlagIsRegisteredAndGraduated() {
         XCTAssertTrue(FeatureFlag.all.contains(.overloadStepDown))
-        XCTAssertFalse(FeatureFlag.overloadStepDown.resolvedDefault)
-        XCTAssertFalse(FeatureFlag.overloadStepDown.graduated)
+        XCTAssertTrue(FeatureFlag.overloadStepDown.resolvedDefault)
+        XCTAssertTrue(FeatureFlag.overloadStepDown.graduated)
     }
 }

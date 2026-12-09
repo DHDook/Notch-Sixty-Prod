@@ -1474,9 +1474,9 @@ void ringSpreadFirAt(double rate, uint32_t block) {
 // the multiband, published the same way, hears the new gain at once; the shed graph must output that, delayed by the look-ahead,
 // bit for bit, from the publish to the end of the window (a spliced slot would carry the old gain). The uncapped copy counter
 // pins the progress bound: no callback copies more than its allowance plus one 4 KiB chunk.
-void ringUpstreamAt(double rate) {
-    gCase = "ring carry (upstream change)";
-    const uint32_t block = 64, look = 16384;
+void ringUpstreamAt(double rate, bool wrapped = false) {  // wrapped: block 16, so a lane (64 KiB) takes four callbacks to copy
+    gCase = wrapped ? "ring carry (upstream change, wrapped arc)" : "ring carry (upstream change)";
+    const uint32_t block = wrapped ? 16 : 64, look = 16384;
     auto chain = [&](Built &b, float gain, bool shedStage) {
         b.begin(rate, 2, block);
         b.add(N60_STAGE_SANITISE, 1, {});
@@ -1495,7 +1495,11 @@ void ringUpstreamAt(double rate) {
     check(2ull * look * sizeof(float) > n60_graph_debug_rt_budget(block), "the ring exceeds one callback's allowance", rate);
     const uint32_t L = n60_graph_latency_frames(g.g);
     check(L == look, "latency is the look-ahead", rate, L);
-    for (uint32_t i = 0; i < L / block + 8; ++i) {
+    // G125: wrapped, the publish lands one block before the ring position wraps, so the slots the incoming stage writes during
+    // the copy (the "written arc") run past the end of the ring and wrap to its start, before lane 1's low slots are copied. (The arc cannot saturate: the copy
+    // spends at least 1 KiB per frame of the allowance, so it ends within about len/32 frames of a ring of len frames.)
+    const uint32_t lead = wrapped ? 2 * look / block - 1 : L / block + 8;
+    for (uint32_t i = 0; i < lead; ++i) {
         g.step(block);
         plain.step(block);
     }
@@ -1541,6 +1545,148 @@ void ringUpstreamAt(double rate) {
           static_cast<double>(peak), static_cast<double>(n60_graph_debug_rt_budget(block)));
 }
 
+// G124 (accepted limit, pinned): a shed multiband downstream of a stereo-image stage and a lazily carried 65536-tap FIR. The fade-less
+// publish changes the image mode (stereo to true mono: a static change of what the stage hears), so the swap's second carry (planned again because the FIR was not warm) copies the outgoing rings over the
+// incoming ones while the two instances see different inputs upstream. The documented limit (shed.hpp): the heard delayed input
+// carries the old input until at most the stage's latency after the swap and the new one from then on; every heard sample is
+// exactly the old or the new input (never garbage).
+void ringFirUpstreamAt(double rate, uint32_t block) {
+    gCase = "ring carry (lazy FIR + upstream change)";
+    const uint32_t look = 4096;
+    auto chain = [&](Built &b, float mode, bool shedStage) {
+        b.begin(rate, 2, block);
+        b.add(N60_STAGE_SANITISE, 1, {});
+        b.add(N60_STAGE_FIR, 7, decaying(65536, 5, 0.02f), maskOf(0, 2));
+        std::vector<float> image = imageParams();
+        image[0] = mode;
+        image[1] = 0;  // widener and mono low band off: the mode is a static matrix, with no filter memory to blur the changeover
+        image[2] = 0;
+        b.add(N60_STAGE_IMAGE, 8, image, 0, 0, 1);
+        if (shedStage) b.add(N60_STAGE_MULTIBAND, 21, multibandParams(look), 0, 0, 1, 0, N60_STAGE_FLAG_SHED);
+        b.add(N60_STAGE_FINAL_METER, 18, {});
+    };
+    Built s0, s1, p0, p1;
+    chain(s0, 0.0f, true);
+    chain(s1, 2.0f, true);
+    chain(p0, 0.0f, false);
+    chain(p1, 2.0f, false);
+    Rig g, old, fresh;  // old: stereo throughout; fresh: true mono throughout (same FIR and input)
+    check(g.build(s0.finish()), "build", rate);
+    check(old.build(p0.finish()), "build old", rate);
+    check(fresh.build(p1.finish()), "build fresh", rate);
+    if (g.g == nullptr || old.g == nullptr || fresh.g == nullptr) return;
+    const uint32_t L = n60_graph_latency_frames(g.g) - n60_graph_latency_frames(old.g);
+    check(L == look, "the shed stage adds its look-ahead", rate, L);
+    for (uint32_t i = 0; i < 3 * look / block + 8; ++i) {
+        g.step(block);
+        old.step(block);
+        fresh.step(block);
+    }
+    n60_rebuild_options o{};
+    o.structSize = sizeof o;
+    o.fadeMs = 0.0f;
+    n60_graph_set_rebuild_options(g.g, &o);
+    check(n60_graph_publish(g.g, s1.finish()) == N60_STATUS_OK, "publish", rate);
+    const uint32_t maxBlocks = static_cast<uint32_t>(2.0 * rate / block) + 64;
+    uint64_t swapped = 0;
+    for (uint32_t i = 0; i < maxBlocks && swapped == 0; ++i) {
+        g.step(block);
+        old.step(block);
+        fresh.step(block);
+        n60_graph_stats st{};
+        n60_graph_get_stats(g.g, &st);
+        if (st.liveEpoch == st.publishedEpoch) swapped = g.frame;
+    }
+    check(swapped != 0, "the deferred republish goes live", rate);
+    const uint64_t until = swapped + static_cast<uint64_t>(0.3 * rate);
+    while (g.frame < until) {
+        g.step(block);
+        old.step(block);
+        fresh.step(block);
+    }
+    n60_graph_collect(g.g);
+    // The shed output at n is the plain chain's output at n - L. The ring heard at the swap holds the L frames the live instance
+    // heard before it, which carry the old input: so for L frames after the swap (less the swap block, which the live instance
+    // still renders, and one more) the output is the old input, exactly, because the second carry copies the outgoing ring over
+    // the incoming one. The slots the incoming stage wrote after that plan keep the new input: that is the limit, a changeover
+    // spread over at most the stage latency. Not pinned sample by sample after it: the stereo-image stage smooths its matrix, so
+    // the plain references settle over tens of milliseconds. A quarter second after the swap the output is the new input only.
+    const double tol = 1e-4;
+    double oldDiff = 0, newDiff = 0;
+    for (uint32_t c = 0; c < 2; ++c) {
+        for (uint64_t n = swapped; n + 2 * block < swapped + L; ++n)
+            oldDiff = std::max(oldDiff, std::fabs(static_cast<double>(g.out[c][n]) - old.out[c][n - L]));
+        for (uint64_t n = swapped + static_cast<uint64_t>(0.25 * rate); n < until; ++n)
+            newDiff = std::max(newDiff, std::fabs(static_cast<double>(g.out[c][n]) - fresh.out[c][n - L]));
+    }
+    check(oldDiff <= tol, "for the latency after the swap the heard input is the old one (the outgoing ring)", rate, oldDiff);
+    check(newDiff <= tol, "a quarter second after the swap the heard input is the new one only (no persistent splice)", rate, newDiff);
+}
+
+// G125: a stage that becomes heard during a copy-only deferral. Stage 31 (look 16384, shed) has a heard ring that takes several
+// callbacks to copy; stage 33 (look 4096) is running when the republish is adopted (the republish builds it shed, so the
+// incoming one starts shedding at once). A shed record posted while the copy is pending makes the outgoing one heard before
+// the swap, so the swap's second carry takes the heard state of a stage that was not heard at the first (ringSrcOff is still
+// 0, so it plans the ring then). The delayed input is heard bit for bit once it is shed. (Mutation check, 9 Dec 2026: leaving
+// that plan out changes no output here, because a shedding stage refills its ring from its own input, which is the same
+// input; so this case pins the output and that the swap neither stalls nor splices, not the plan itself.)
+void ringHeardMidCopyAt(double rate) {
+    gCase = "ring carry (stage heard mid-copy)";
+    const uint32_t block = 64, bigLook = 16384, smallLook = 4096;
+    auto chain = [&](Built &b) {
+        b.begin(rate, 2, block);
+        b.add(N60_STAGE_SANITISE, 1, {});
+        b.add(N60_STAGE_MULTIBAND, 31, multibandParams(bigLook), 0, 0, 1, 0, N60_STAGE_FLAG_SHED);
+        b.add(N60_STAGE_MULTIBAND, 33, multibandParams(smallLook), 0, 0, 1, 0, N60_STAGE_FLAG_SHED);
+        b.add(N60_STAGE_FINAL_METER, 18, {});
+    };
+    Built b0, b1;
+    chain(b0);
+    chain(b1);
+    Rig g;
+    check(g.build(b0.finish()), "build", rate);
+    if (g.g == nullptr) return;
+    const uint32_t L = n60_graph_latency_frames(g.g);
+    check(L == bigLook + smallLook, "latency is the two look-aheads", rate, L);
+    for (uint32_t i = 0; i < L / block + 40; ++i) g.step(block);
+    // Both are built shed; restore the small one so it is running (not heard) at the adopt.
+    check(post(g.g, 33, 0.0f) == N60_STATUS_OK, "restore record accepted", rate);
+    uint32_t guard = 0;
+    while (g.shed(33) != N60_SHED_RUNNING && guard++ < 4000) g.step(block);
+    check(g.shed(33) == N60_SHED_RUNNING && g.shed(31) == N60_SHED_SHED, "stage 33 running, stage 31 shed", rate);
+    n60_rebuild_options o{};
+    o.structSize = sizeof o;
+    o.fadeMs = 0.0f;
+    n60_graph_set_rebuild_options(g.g, &o);
+    check(n60_graph_publish(g.g, b1.finish()) == N60_STATUS_OK, "publish", rate);
+    g.step(block);
+    auto live = [&]() {
+        n60_graph_stats st{};
+        n60_graph_get_stats(g.g, &st);
+        return st.liveEpoch == st.publishedEpoch;
+    };
+    check(!live(), "mid-copy: the outgoing snapshot is still live", rate);
+    check(post(g.g, 33, 1.0f) == N60_STATUS_OK, "shed record accepted mid-copy", rate);
+    uint32_t blocks = 0;
+    while (!live() && blocks < 800) {
+        g.step(block);
+        ++blocks;
+    }
+    check(live() && blocks >= 1, "the republish goes live after the copy", rate, blocks);
+    guard = 0;
+    while (g.shed(33) != N60_SHED_SHED && guard++ < 4000) g.step(block);
+    check(g.shed(33) == N60_SHED_SHED && g.shed(31) == N60_SHED_SHED, "both stages reach shed", rate);
+    const uint64_t from = g.frame;
+    for (uint32_t i = 0; i < L / block + 40; ++i) g.step(block);
+    n60_graph_collect(g.g);
+    bool exact = true;
+    for (uint32_t c = 0; c < 2; ++c) {
+        const std::vector<float> d = delayedLane(g, c, L);
+        for (uint64_t n = from; n < g.frame; ++n) exact = exact && std::memcmp(&g.out[c][n], &d[n], sizeof(float)) == 0;
+    }
+    check(exact, "the delayed input is heard bit for bit once the late-heard stage is shed", rate, L);
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -1573,7 +1719,10 @@ int main(int argc, char **argv) {
         if (heavy) republishDeferredAt(rate, ref);
         ringSpreadAt(rate);
         ringUpstreamAt(rate);
+        ringUpstreamAt(rate, true);
+        ringHeardMidCopyAt(rate);
         if (heavy) ringSpreadFirAt(rate, ref);
+        if (heavy) ringFirUpstreamAt(rate, ref);
         for (uint32_t workers : {0u, 2u}) {
             labAt(rate, "lab: every-stage stereo", 2, 2, 8192, ref, workers);
             labAt(rate, "lab: R2 5.1 + 2 subs", 6, 2, 4096, ref, workers);
