@@ -47,6 +47,7 @@
 #include "stages_image.hpp"
 #include "stages_loudness.hpp"
 #include "stages_multiband.hpp"
+#include "stages_restore.hpp"
 #include "stages_mimo.hpp"
 #include "stages_dsp.hpp"
 #include "stages_system.hpp"
@@ -278,6 +279,7 @@ uint64_t carrySmallState(n60::SnapHeader *from, n60::SnapHeader *to) {
     bytes += n60::imageCarry(from, to);
     bytes += n60::loudnessCarry(from, to);             // E6 S12h: loudness and multiband running state (G16, G21)
     bytes += n60::multibandCarry(from, to);
+    bytes += n60::restoreCarry(from, to);
     bytes += n60::expanderCarry(from, to);             // ABI v41: the expander lookahead rings
     bytes += n60::carryInputOvers(from, to);           // ABI v44: input-over totals
     bytes += n60::shedCarry(from, to);                 // ABI v54: shed rings (last: it may reset a stage the others carried)
@@ -955,6 +957,13 @@ n60_status n60_graph_read_multiband(n60_graph *g, uint32_t stageId, n60_multiban
     if (out->structSize != sizeof(n60_multiband_readback)) return N60_STATUS_ABI_MISMATCH;
     syncLatest(g);
     return n60::readMultiband(g->latest, stageId, out) ? N60_STATUS_OK : N60_STATUS_BAD_ARGUMENT;
+}
+
+n60_status n60_graph_read_restore(n60_graph *g, uint32_t stageId, n60_restore_readback *out) {
+    if (g == nullptr || out == nullptr) return N60_STATUS_BAD_ARGUMENT;
+    if (out->structSize != sizeof(n60_restore_readback)) return N60_STATUS_ABI_MISMATCH;
+    syncLatest(g);
+    return n60::readRestore(g->latest, stageId, out) ? N60_STATUS_OK : N60_STATUS_BAD_ARGUMENT;
 }
 
 n60_status n60_graph_read_loudness(n60_graph *g, uint32_t stageId, n60_loudness_readback *out) {

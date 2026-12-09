@@ -118,6 +118,17 @@ if selected e38_xoverphase_reference; then
     echo "::endgroup::"
 fi
 
+# E38 S13: dynamics restore on a synthetic master at Amount 0/25/50/100%: PLR, onset rise, ceiling, average lift, above 20 kHz.
+if selected e38_dynrestore_reference; then
+    echo "::group::e38_dynrestore_reference"
+    if python3 -I ci/acoustic_reference_lab/e38_dynrestore_reference.py; then
+        passed+=(e38_dynrestore_reference)
+    else
+        failed+=(e38_dynrestore_reference)
+    fi
+    echo "::endgroup::"
+fi
+
 # E33 S27 (G52): linear-phase EQ lengths (21, 85, 170, 340 ms) against an RBJ model at the eight rates.
 if selected e33_eq_linear_length_reference; then
     echo "::group::e33_eq_linear_length_reference"

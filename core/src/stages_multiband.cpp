@@ -39,6 +39,7 @@
 //  - channels: a stereo pair (laneA, laneB), as the kernel.
 //  - reset: a new snapshot starts parked and neutral; enabling from parked clears the state, as the kernel does. State is
 //    not carried across a rebuild (ledger).
+#include "band_split.hpp"
 #include "simd/simd.hpp"
 #include "stages_multiband.hpp"
 
@@ -51,15 +52,11 @@
 namespace n60 {
 namespace {
 
-constexpr double kPi = 3.14159265358979323846264338327950288;
 constexpr size_t kAlign = 16;
 constexpr double kParkEps = 1.0e-5;  // dB, the same snap as the double reference
 constexpr float kEpsilon = 1.0e-12f;  // the kernel's N60_DYNAMICS_EPSILON
-constexpr double kQ = 0.7071067811865476;
 constexpr uint32_t kBands = 5;       // E33 S5b: at most five bands
 constexpr uint32_t kCorners = kBands - 1;
-constexpr uint32_t kMaxSections = 4;
-constexpr uint32_t kApPairs = 6;     // (band, lower corner) all-pass pairs: bands 2..4 hold 1 + 2 + 3
 constexpr uint32_t kKinds = 12;      // per-band parameter kinds, in the legacy order below
 
 enum MbParam : uint32_t {
@@ -93,71 +90,21 @@ bool inR(double v, double lo, double hi) { return std::isfinite(v) && v >= lo &&
 bool isFlag(float v) { return v == 0.0f || v == 1.0f; }
 
 // E23 S1b: coefficients and state are double (E6 G25: float state at the 38 Hz-class corners loses about 50 dB at
-// 384 kHz); input and output stay float.
-struct Bq {
-    double b0, b1, b2, a1, a2;
-};
-struct BqState {
-    double z1, z2;
-};
+// 384 kHz); input and output stay float. The biquads and the band split are shared with the restore stage (band_split.hpp).
+using bsplit::Bq;
+using bsplit::BqState;
+using bsplit::XCoef;
+using bsplit::identityBq;
+using bsplit::runBqD;
+using bsplit::designBq;
+using bsplit::kQ;
+static_assert(kBands == bsplit::kMaxBands, "the multiband's band count is the shared split's");
 
 double smoothToward(double current, double target, double coef) { return target + coef * (current - target); }
 bool nearZero(double v) { return std::fabs(v) <= kParkEps; }
-Bq identityBq() { return Bq{1.0, 0.0, 0.0, 0.0, 0.0}; }
 
-double runBqD(const Bq &c, BqState &s, double in) {
-    const double out = c.b0 * in + s.z1;
-    s.z1 = c.b1 * in - c.a1 * out + s.z2;
-    s.z2 = c.b2 * in - c.a2 * out;
-    return out;
-}
 float runBq(const Bq &c, BqState &s, float in) { return static_cast<float>(runBqD(c, s, static_cast<double>(in))); }
 
-// RBJ low-pass and high-pass, normalised in double and stored as float (the kernel's N60BiquadDesign).
-bool designBq(bool highPass, double rate, double f, double q, Bq &out) {
-    if (!std::isfinite(f) || f <= 0.0 || f >= rate * 0.5 || !std::isfinite(q) || q <= 0.0) return false;
-    const double omega = 2.0 * kPi * f / rate;
-    const double cosO = std::cos(omega);
-    const double sinO = std::sin(omega);
-    const double alpha = sinO / (2.0 * q);
-    double b0, b1, b2;
-    if (!highPass) {
-        b0 = (1.0 - cosO) * 0.5; b1 = 1.0 - cosO; b2 = (1.0 - cosO) * 0.5;
-    } else {
-        b0 = (1.0 + cosO) * 0.5; b1 = -(1.0 + cosO); b2 = (1.0 + cosO) * 0.5;
-    }
-    const double a0 = 1.0 + alpha, a1 = -2.0 * cosO, a2 = 1.0 - alpha;
-    if (!std::isfinite(a0) || std::fabs(a0) < 1.0e-20) return false;
-    const Bq c{b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0};
-    if (!std::isfinite(c.b0) || !std::isfinite(c.b1) || !std::isfinite(c.b2) || !std::isfinite(c.a1) || !std::isfinite(c.a2)) return false;
-    out = c;
-    return true;
-}
-
-// RBJ all-pass (same denominator as the low-pass at the same Q).
-bool designAllPass(double rate, double f, double q, Bq &out) {
-    if (!std::isfinite(f) || f <= 0.0 || f >= rate * 0.5 || !std::isfinite(q) || q <= 0.0) return false;
-    const double omega = 2.0 * kPi * f / rate;
-    const double cosO = std::cos(omega);
-    const double alpha = std::sin(omega) / (2.0 * q);
-    const double a0 = 1.0 + alpha;
-    if (!std::isfinite(a0) || std::fabs(a0) < 1.0e-20) return false;
-    const Bq c{(1.0 - alpha) / a0, -2.0 * cosO / a0, 1.0, -2.0 * cosO / a0, (1.0 - alpha) / a0};
-    if (!std::isfinite(c.b0) || !std::isfinite(c.b1) || !std::isfinite(c.a1) || !std::isfinite(c.a2)) return false;
-    out = c;
-    return true;
-}
-
-// The kernel's N60CrossoverTopologyQValues.
-uint32_t sectionQs(bool lr8, double q[kMaxSections]) {
-    if (!lr8) {
-        q[0] = q[1] = kQ;
-        return 2;
-    }
-    q[0] = q[2] = 0.5411961001461970;
-    q[1] = q[3] = 1.3065629648763766;
-    return 4;
-}
 
 // The kernel's coefficient_for_time_ms (clamped to 0.05 .. 5000 ms).
 double poleForMs(double rate, float ms) {
@@ -193,17 +140,10 @@ double bandTarget(double detectorDb, double thr, double ratio, double knee) {
     return comp;
 }
 
-// One crossover set: per corner c the low-pass LP_c and high-pass HP_c (2 or 4 sections) and the all-pass AP_c (1 or 2 sections,
-// the phase of LP_c + HP_c). The band-pass tree (see the header derivation) runs each all-pass once per band above its corner,
-// so the all-pass states are per (band, corner) pair. Coefficients and states are split so a crossfade copies both cheaply.
-struct XCoef {
-    Bq lp[kCorners][kMaxSections], hp[kCorners][kMaxSections], ap[kCorners][2];
-};
+// One crossover set's per-lane filter state (the left lane, then the right). E38 S13 moved the split to band_split.hpp.
 struct XState {
-    BqState lpL[kCorners][kMaxSections], lpR[kCorners][kMaxSections], hpL[kCorners][kMaxSections], hpR[kCorners][kMaxSections];
-    BqState apL[kApPairs][2], apR[kApPairs][2];
+    bsplit::LaneState l, r;
 };
-uint32_t apPair(uint32_t band, uint32_t corner) { return (band - 1) * (band - 2) / 2 + corner; }  // band >= 2, corner <= band - 2
 
 struct MbShared {
     double bypassCoef;  // double: a float 5 ms pole shifts the park instant by samples at 384 kHz (E23 G50)
@@ -279,23 +219,7 @@ uint32_t bandsOf(const n60_stage_desc &s) {
 float *ringsOf(MbShared &S) { return reinterpret_cast<float *>(reinterpret_cast<uint8_t *>(&S) + up(sizeof(MbShared))); }
 
 void designCorner(MbShared &S, double rate, uint32_t c, float hz) {
-    double q[kMaxSections] = {};
-    const bool lr8 = S.lr8[c] != 0;
-    const uint32_t n = sectionQs(lr8, q);
-    for (uint32_t i = 0; i < kMaxSections; ++i) {
-        S.coef.lp[c][i] = identityBq();
-        if (i < n && !designBq(false, rate, double(hz), q[i], S.coef.lp[c][i])) S.coef.lp[c][i] = identityBq();
-        S.coef.hp[c][i] = identityBq();
-        if (i < n && !designBq(true, rate, double(hz), q[i], S.coef.hp[c][i])) S.coef.hp[c][i] = identityBq();
-    }
-    // AP has half the sections: LR4 is one Q = 1/sqrt(2) section, LR8 the two Butterworth-4 sections (LP + HP of an LRn is the
-    // all-pass of Butterworth n/2).
-    S.apN[c] = lr8 ? 2u : 1u;
-    for (uint32_t i = 0; i < 2; ++i) {
-        S.coef.ap[c][i] = identityBq();
-        if (i < S.apN[c] && !designAllPass(rate, double(hz), lr8 ? (i == 0 ? q[0] : q[1]) : kQ, S.coef.ap[c][i])) S.coef.ap[c][i] = identityBq();
-    }
-    S.sec[c] = n;
+    bsplit::designCorner(S.coef, S.sec[c], S.apN[c], S.lr8[c] != 0, rate, c, hz);
     S.seenCorner[c] = hz;
 }
 
@@ -319,22 +243,6 @@ void clearState(MbShared &S) {
     S.ringPos = 0;
 }
 
-// E20 S10 part 4 (G14): `n` cascaded sections for the left and right lane at once over `cn` samples (x element 0 is left, 1 is
-// right), the same per-section arithmetic as runBqD with fused multiply-adds (simd::biquadPair). Double in and out; the callers
-// round to float where the scalar cascade() did, so every lane's result is the single-lane result.
-static_assert(sizeof(Bq) == 5 * sizeof(double), "cascadePair reads the five coefficients as an array");
-void cascadePair(const Bq *c, BqState *sl, BqState *sr, uint32_t n, simd::f64x2 *x, uint32_t cn) {
-    for (uint32_t i = 0; i < n; ++i) simd::biquadPair(&c[i].b0, sl[i].z1, sl[i].z2, &sr[i].z1, &sr[i].z2, x, cn);
-}
-void roundToFloat(simd::f64x2 *x, uint32_t cn) {
-    for (uint32_t i = 0; i < cn; ++i) x[i] = simd::pair(static_cast<double>(static_cast<float>(simd::lane(x[i], 0))), static_cast<double>(static_cast<float>(simd::lane(x[i], 1))));
-}
-void storePair(const simd::f64x2 *x, float *l, float *r, uint32_t cn) {
-    for (uint32_t i = 0; i < cn; ++i) {
-        l[i] = static_cast<float>(simd::lane(x[i], 0));
-        r[i] = static_cast<float>(simd::lane(x[i], 1));
-    }
-}
 
 // E28 S7d, G35: one lookahead delay as block passes. Reads the oldest `n` samples into `out` and writes `in` (non-finite values
 // stored as zero, so they are never replayed `len` frames later), in contiguous runs; returns the new position.
@@ -352,7 +260,7 @@ uint32_t ringExchange(float *ring, uint32_t len, uint32_t pos, const float *in, 
     return pos;
 }
 
-constexpr uint32_t kChunk = 128;
+constexpr uint32_t kChunk = bsplit::kChunk;
 
 }  // namespace
 
@@ -460,10 +368,10 @@ uint64_t multibandCarry(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING {
                 if (b.split != 0) b.splitMix = a.splitMix;
             } else {
                 // The split mode is topology: only the residual mode's own filters (low-pass 0, high-pass 1) carry across it.
-                std::memcpy(b.st.lpL[0], a.st.lpL[0], sizeof b.st.lpL[0]);
-                std::memcpy(b.st.lpR[0], a.st.lpR[0], sizeof b.st.lpR[0]);
-                std::memcpy(b.st.hpL[1], a.st.hpL[1], sizeof b.st.hpL[1]);
-                std::memcpy(b.st.hpR[1], a.st.hpR[1], sizeof b.st.hpR[1]);
+                std::memcpy(b.st.l.lp[0], a.st.l.lp[0], sizeof b.st.l.lp[0]);
+                std::memcpy(b.st.r.lp[0], a.st.r.lp[0], sizeof b.st.r.lp[0]);
+                std::memcpy(b.st.l.hp[1], a.st.l.hp[1], sizeof b.st.l.hp[1]);
+                std::memcpy(b.st.r.hp[1], a.st.r.hp[1], sizeof b.st.r.hp[1]);
             }
             std::memcpy(b.hpL, a.hpL, sizeof b.hpL);
             std::memcpy(b.hpR, a.hpR, sizeof b.hpR);
@@ -504,41 +412,6 @@ uint64_t multibandCarry(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING {
 // E20 S3: denormals are flushed in hardware (platform/fpenv.hpp, the guard in n60_graph_process), so no per-block flush.
 static_assert(std::atomic<uint32_t>::is_always_lock_free, "telemetry atomics must be lock free");
 
-namespace {
-// One crossover split of a chunk through the set (c, s) into `n` bands (output pointers per band; in the residual mode
-// band 1 is left to the caller, which forms dry - low - high). Band-pass tree (E28 G42, generalised to N bands in E33 S5b): from the
-// top corner down, band c+1 = AP_0..AP_{c-1}(HP_c(y_{c+1})) and y_c = LP_c(y_{c+1}), with y_{n-1} = x; the lowest corner then
-// gives the two bottom bands LP_0(y_1) and HP_0(y_1). Each band holds only its own range and the sum is AP_0.AP_1... (flat).
-void splitChunk(const XCoef &k, XState &s, const uint32_t *sec, const uint32_t *apN, uint32_t n, bool tree, const simd::f64x2 *xin, uint32_t cn,
-                float *const *bl, float *const *br) N60_RT_NONBLOCKING {
-    simd::f64x2 y[kChunk], t[kChunk];
-    if (!tree) {
-        // Residual three-band mode: low = LP_0 x, high = HP_1 x.
-        std::memcpy(y, xin, sizeof(simd::f64x2) * cn);
-        cascadePair(k.lp[0], s.lpL[0], s.lpR[0], sec[0], y, cn);
-        storePair(y, bl[0], br[0], cn);
-        std::memcpy(t, xin, sizeof(simd::f64x2) * cn);
-        cascadePair(k.hp[1], s.hpL[1], s.hpR[1], sec[1], t, cn);
-        storePair(t, bl[2], br[2], cn);
-        return;
-    }
-    std::memcpy(y, xin, sizeof(simd::f64x2) * cn);
-    for (uint32_t c = n - 2; c >= 1; --c) {
-        std::memcpy(t, y, sizeof(simd::f64x2) * cn);
-        cascadePair(k.hp[c], s.hpL[c], s.hpR[c], sec[c], t, cn);
-        roundToFloat(t, cn);
-        for (uint32_t a = 0; a < c; ++a) cascadePair(k.ap[a], s.apL[apPair(c + 1, a)], s.apR[apPair(c + 1, a)], apN[a], t, cn);
-        storePair(t, bl[c + 1], br[c + 1], cn);
-        cascadePair(k.lp[c], s.lpL[c], s.lpR[c], sec[c], y, cn);
-        roundToFloat(y, cn);
-    }
-    std::memcpy(t, y, sizeof(simd::f64x2) * cn);
-    cascadePair(k.lp[0], s.lpL[0], s.lpR[0], sec[0], t, cn);
-    storePair(t, bl[0], br[0], cn);
-    cascadePair(k.hp[0], s.hpL[0], s.hpR[0], sec[0], y, cn);
-    storePair(y, bl[1], br[1], cn);
-}
-}  // namespace
 
 void runMultiband(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) N60_RT_NONBLOCKING {
     const float *p = paramsOf(h, r);
@@ -634,13 +507,13 @@ void runMultiband(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fram
             dryRa[c] = R[base + c];
             xin[c] = simd::toDouble(dryLa[c], dryRa[c]);
         }
-        splitChunk(S.coef, S.st, S.sec, S.apN, N, split, xin, cn, bl, br);
+        bsplit::splitChunk(S.coef, S.st.l, S.st.r, S.sec, S.apN, N, split, xin, cn, bl, br);
         if (S.xActive != 0) {
             // E32 S4 (R10): the previous crossover keeps running; the bands blend to the new one over 5 ms (linear, exact end).
             float oLa[kBands][kChunk], oRa[kBands][kChunk];
             float *ol[kBands], *orr[kBands];
             for (uint32_t b = 0; b < kBands; ++b) { ol[b] = oLa[b]; orr[b] = oRa[b]; }
-            splitChunk(S.oCoef, S.oSt, S.sec, S.apN, N, split, xin, cn, ol, orr);
+            bsplit::splitChunk(S.oCoef, S.oSt.l, S.oSt.r, S.sec, S.apN, N, split, xin, cn, ol, orr);
             const double step = 1.0 / (rate * 0.005);
             double w = S.xw;
             for (uint32_t c = 0; c < cn; ++c) {

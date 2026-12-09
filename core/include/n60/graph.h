@@ -35,7 +35,7 @@ extern "C" {
 #endif
 
 /* Bumped on any incompatible change to a struct or function below. */
-#define N60_GRAPH_ABI_VERSION 61u
+#define N60_GRAPH_ABI_VERSION 62u
 
 typedef struct n60_graph n60_graph; /* opaque */
 
@@ -139,8 +139,71 @@ typedef enum n60_stage_kind {
     /* ABI v52 (E17 S4). Output dither: see "Output dither" below. */
     N60_STAGE_DITHER = 56,           /* position 30.5: after FINAL_SANITISE, before FINAL_METER. laneMask only. */
     /* ABI v60 (E14 S2). Stereo upmix: see "Upmix" below. */
-    N60_STAGE_UPMIX = 57             /* position 2.5: after METER_IN, before GAIN and the generator. laneMask only. */
+    N60_STAGE_UPMIX = 57,            /* position 2.5: after METER_IN, before GAIN and the generator. laneMask only. */
+    /* ABI v62 (E38 S13). Dynamics restore: see "Dynamics restore" below. */
+    N60_STAGE_DYN_RESTORE = 58       /* position 11.2: after the EXPANDER, before ANALYSER_TAP_DYN and METER_OUT. laneMask only. */
 } n60_stage_kind;
+
+/* Dynamics restore (ABI v62, E38 S13; docs/epics/E38.md design note I7). N60_STAGE_DYN_RESTORE lifts the short level rises
+ * (punch) and the slower contrast that limiting and fast compression took out of a master. One linked stage on a lane mask
+ * (laneMask non-zero, laneA = laneB = 0, capacityFrames 0; 1..64 lanes). paramCount N60_RESTORE_PARAM_COUNT (14):
+ *  [0] amount 0..1, [1] character 0..1 (0 contrast only, 1 punch only), [2] range dB 3..12, [3] punch attack ms 5..50,
+ *  [4] punch release ms 20..200, [5] contrast window s 0.5..5, [6] detector high-pass Hz (0 off, or 20..300) on the low
+ *  band's detector, [7] link % 0..100, [8]..[10] band amounts % 0..150 (low, mid, high), [11], [12] corners Hz (40..7000,
+ *  ascending by at least half an octave, below 0.45 x rate), [13] detector-excluded lane + 1 (0 none; topology: the lane,
+ *  usually an LFE, is left out of the detector and takes the group's gain; it must be a lane of the mask and the mask
+ *  needs another lane). Live: [0]..[12]; [13] is UNSUPPORTED live. A live corner is checked against the other
+ *  stored corner, so move both corners in an order that keeps them ascending (raise [12] first when moving both up); a
+ *  record that is out of order when applied is dropped (paramsDropped). n60_restore_build_params fills the block.
+ * Gain law, per band b and lane: punch dT = E_fast - E_slow (dB; two held peak envelopes with release [4] and attacks of
+ *  0.25 ms and [3], the slow one following the fast one); contrast dB = max(0, L_s - L_ref) (dB; 50 ms and [5] mean
+ *  squares); each less a noise dead zone Z (1 dB; the low band 3 dB on dT and 2 dB on dB); lift
+ *  G = a min([2], knee(a_b (2w dT + 2 (1 - w)^2 dB))) >= 0 with a 3 dB quadratic soft knee at 0, so every lift grows in
+ *  proportion to the amount a; eased to 0 below -70 dBFS band level, smoothed in dB (0.15 ms rise, 20 ms fall), then a
+ *  0.03 ms audio-rate one-pole on the linear gain. Bands: the multiband's LR4 band-pass tree (band_split.hpp) with a
+ *  third, fixed corner at 10 kHz (when below 0.45 x rate) whose top band is never lifted, so the band sum r is an all-pass
+ *  of the input and content above 20 kHz is not raised; y = sum 10^(G/20) x_b + x_top. The latency L = round(1 ms x rate)
+ *  frames is split: the lift leads the audio by M = floor(L / 8) frames (the detectors read the bands M frames before the
+ *  gains apply, so an onset's first peak gets its lift) and the ceiling looks Lc = L - M frames ahead. Safety ceiling:
+ *  the output is r + c (y - r), both delayed by Lc, with one c in [0, 1] for the whole group, so no sample exceeds
+ *  max(-1 dBFS, |r|); c only removes lift, so the output's 1 ms RMS never falls more than 0.1 dB below r's. Amount 0 is
+ *  r delayed by L (an all-pass).
+ * Realtime: no allocation (state, the M-frame band ring and the two Lc-frame rings per lane and the band scratch are in
+ *  the snapshot arena, sized at build), no locks; the readback is relaxed atomics. Latency: L frames, reported by
+ *  n60_stage_latency and the graph latency. Sample rate: any graph rate (tested 44.1 to 384 kHz); the detectors run at
+ *  rate / round(rate / 48 kHz) with double coefficients designed per rate (off the audio thread at build, and at a live
+ *  edit, bounded libm). Channels: 1..64 lanes, linked. Reset: a new snapshot starts with envelopes at the floor, no lift
+ *  and c = 1; a same-rate rebuild with the same id, mask and corners carries the running state (filters, envelopes,
+ *  rings); after about a second of silence the stage returns to that rest state and its control grid waits for the next
+ *  sample above -84 dBFS, so the output does not depend on the block size. Edits of [0]..[2] and [8]..[10] ramp over
+ *  30 ms; a corner edit crossfades the old and new bands over 5 ms. Read with n60_graph_read_restore. */
+#define N60_RESTORE_PARAM_COUNT 14u
+#define N60_RESTORE_BANDS 3u
+
+/* Swift-facing settings for n60_restore_build_params (append-only; structSize = sizeof as seen by the caller). */
+typedef struct n60_restore_settings {
+    uint32_t structSize;
+    float amount;                 /* 0..1 */
+    float character;              /* 0..1 */
+    float rangeDb;                /* 3..12 */
+    float punchAttackMs;          /* 5..50 */
+    float punchReleaseMs;         /* 20..200 */
+    float contrastWindowS;        /* 0.5..5 */
+    float detectorHighPassHz;     /* 0 (off) or 20..300 */
+    float linkPercent;            /* 0..100 */
+    float bandAmountPercent[3];   /* 0..150, low first */
+    float cornerHz[2];            /* 40..7000, ascending */
+    uint32_t excludedLanePlusOne; /* 0 none, else 1 + the output lane left out of the detector */
+} n60_restore_settings;
+
+/* Pure. The defaults: amount 0.5, character 0.5, range 6 dB, punch attack 25 ms, release 60 ms, contrast window 1.5 s,
+ * detector high-pass 100 Hz, link 100%, band amounts 100%, corners 120 Hz and 3.5 kHz, no excluded lane. */
+void n60_restore_default_settings(n60_restore_settings *out);
+/* Pure. Writes the N60_RESTORE_PARAM_COUNT-value parameter block of `settings` for a graph at `sampleRate` into
+ * params[0..capacity). OK; BAD_ARGUMENT for a null pointer, a value out of range, corners out of order or a capacity below
+ * N60_RESTORE_PARAM_COUNT; ABI_MISMATCH when settings->structSize is smaller than the first version. *outCount (optional)
+ * receives the count. The lane mask and the excluded lane's membership are checked by n60_graph_build. */
+n60_status n60_restore_build_params(const n60_restore_settings *settings, double sampleRate, float *params, uint32_t capacity, uint32_t *outCount);
 
 /* Upmix (ABI v60, E14 S2; docs/epics/E14.md). N60_STAGE_UPMIX turns the stereo programme on the front pair into the lanes
  * of a wider layout with the correlation-mask engine of n60/upmix.h: a centre from the front image, ambience to the
@@ -1088,6 +1151,24 @@ typedef struct n60_multiband_readback {
     uint32_t bandCount;             /* ABI v42: the stage's band count, 3 for the older blocks */
 } n60_multiband_readback;
 n60_status n60_graph_read_multiband(n60_graph *graph, uint32_t stageId, n60_multiband_readback *out);
+
+/* ABI v62 (E38 S13): the state of a DYN_RESTORE stage. liftNowDb is each band's lift at the end of the last block (the
+ * largest over the lanes), liftMaxDb the peak since the previous read (reset by the read). ceilingNowDb is the safety
+ * ceiling's reduction of the lift in the last block and ceilingMaxDb its peak since the previous read (dB, positive = the
+ * lift was cut; 0 = untouched). averageLiftDb is a 3 s power-weighted mean of the output against the all-pass input
+ * (10 log10 of the mean-square ratio over the group, 0 in silence), for the content A/B loudness match. latencyFrames is L.
+ * Control thread, newest published snapshot; relaxed reads.
+ * BAD_ARGUMENT for a null pointer, an unknown id or another kind; ABI_MISMATCH on structSize. */
+typedef struct n60_restore_readback {
+    uint32_t structSize;            /* sizeof(n60_restore_readback) as seen by the caller */
+    float liftNowDb[3];
+    float liftMaxDb[3];
+    float ceilingNowDb;
+    float ceilingMaxDb;
+    float averageLiftDb;
+    uint32_t latencyFrames;
+} n60_restore_readback;
+n60_status n60_graph_read_restore(n60_graph *graph, uint32_t stageId, n60_restore_readback *out);
 
 /* MIMO treatment (ABI v33, E19 S4; design maths in n60/mimo.h). One stage on a lane mask of S = 1..8 source lanes (laneMask
  * non-zero, laneA = laneB = 0, capacityFrames 0); the k-th lane of the mask is source k of the design. Delta form:
