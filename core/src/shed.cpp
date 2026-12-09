@@ -97,7 +97,7 @@ void delayAll(SnapHeader *h, ShedState &S, float *const *lanes, bool scratch, ui
     S.ringPos = static_cast<uint32_t>((static_cast<uint64_t>(S.ringPos) + frames) % S.ringLen);
 }
 
-constexpr uint64_t kMinResetChunk = 4096;  // bytes of restore copy per callback even when the allowance is spent (progress)
+constexpr uint64_t kMinResetChunk = kShedMinChunk;  // bytes of restore copy per callback even when the allowance is spent (progress)
 
 n60_denoiser_state *holdOf(SnapHeader *h, const ShedState &S) N60_RT_NONBLOCKING {
     return S.holdOff != 0 ? reinterpret_cast<n60_denoiser_state *>(bytes(h) + S.holdOff) : nullptr;
@@ -339,7 +339,7 @@ namespace {
 // `Y` (of `to`) takes its twin `X`'s shed state, then its target (the build flag, or the last record applied to it) as a
 // record would be. It may run twice on one snapshot (a deferred fade-less swap carries again), so it reads the target from
 // Y.target, never from the phase.
-uint64_t inheritShed(SnapHeader *from, const ShedState &X, SnapHeader *to, StageRec &y, ShedState &Y) N60_RT_NONBLOCKING {
+uint64_t inheritShed(const ShedState &X, SnapHeader *to, StageRec &y, ShedState &Y) N60_RT_NONBLOCKING {
     const bool shed = Y.target != 0;
     const bool ringOk = X.ringLen == Y.ringLen && X.laneCount == Y.laneCount && std::memcmp(X.lane, Y.lane, Y.laneCount) == 0;
     uint64_t copied = putHeldBack(to, y, Y);  // a second carry: Y's own profile is whole before its phase is replaced (a fresh Y has holdValid 0: no-op)
@@ -349,11 +349,13 @@ uint64_t inheritShed(SnapHeader *from, const ShedState &X, SnapHeader *to, Stage
     // warm and fills its own (no copy). Without a usable ring a shed or fading twin is heard from Y's ring (silent when new:
     // the bound in shed.hpp).
     const bool heard = X.phase != kShedRunning && X.phase != kShedWarm;
+    // Planned again by a second carry (the deferred swap): a shed stage downstream of a lazily carried FIR wrote its ring from
+    // the not-yet-warm FIR output meanwhile, and the swap waits for this copy too (graph.cpp).
+    Y.ringCarryLeft = 0;
     if (ringOk && Y.ringLen != 0 && heard) {
-        const size_t n = sizeof(float) * static_cast<size_t>(Y.laneCount) * Y.ringLen;
-        std::memcpy(ringOf(to, Y, 0), ringOf(from, X, 0), n);
+        Y.ringSrcOff = X.ringOff;
+        Y.ringCarryLeft = static_cast<uint32_t>(sizeof(float) * static_cast<size_t>(Y.laneCount) * Y.ringLen);
         Y.ringPos = X.ringPos;
-        copied += n;
     }
     const uint32_t pos = X.phase == kShedWarm ? 0u : X.pos;
     Y.ran = 0;
@@ -395,7 +397,29 @@ uint64_t shedCarry(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING {
         if (x == nullptr || x->shedOff == 0 || x->kind != y.kind) continue;
         const ShedState &X = *shedOf(from, *x);
         if (X.passive != 0) continue;
-        copied += inheritShed(from, X, to, y, Y);
+        copied += inheritShed(X, to, y, Y);
+    }
+    return copied;
+}
+
+uint64_t shedRingStep(SnapHeader *from, SnapHeader *to, uint64_t allowance, bool *pending) N60_RT_NONBLOCKING {
+    uint64_t copied = 0;
+    *pending = false;
+    StageRec *table = stages(to);
+    for (uint32_t i = 0; i < to->stageCount; ++i) {
+        if (table[i].shedOff == 0) continue;
+        ShedState &Y = *shedOf(to, table[i]);
+        if (Y.ringCarryLeft == 0) continue;
+        const uint64_t room = allowance - copied;
+        const uint32_t total = static_cast<uint32_t>(sizeof(float) * static_cast<size_t>(Y.laneCount) * Y.ringLen);
+        const uint32_t n = static_cast<uint32_t>(std::min<uint64_t>(Y.ringCarryLeft, room));
+        if (n != 0) {
+            const uint32_t at = total - Y.ringCarryLeft;
+            std::memcpy(bytes(to) + Y.ringOff + at, bytes(from) + Y.ringSrcOff + at, n);
+            Y.ringCarryLeft -= n;
+            copied += n;
+        }
+        if (Y.ringCarryLeft != 0) *pending = true;
     }
     return copied;
 }

@@ -1096,10 +1096,12 @@ void republishAt(double rate, uint32_t block, const Shape &s) {
     gCase = s.name;
     const uint32_t fade = static_cast<uint32_t>(std::lround(0.010 * rate));
     const uint64_t allowance = n60_graph_debug_rt_budget(block);
-    const uint32_t count = static_cast<uint32_t>((1u << 20) / allowance) + 4;  // copy blocks for up to 1 MiB of state
-    const uint32_t maxBlocks = 20000;
     const bool profile = s.id == 20;
     const bool big = s.lanes == 8;
+    // G121: the heard ring (lanes x latency floats, 128 KiB here) is copied over callbacks too, at most the allowance each.
+    const uint32_t ringSpread = big ? static_cast<uint32_t>((8ull * 4096 * sizeof(float) + 4095) / 4096) * 2 + 6 : 0u;  // worst case: the restore copy takes the allowance, the ring gets the 4 KiB minimum
+    const uint32_t count = static_cast<uint32_t>((1u << 20) / allowance) + 4 + ringSpread;  // copy blocks for up to 1 MiB of state
+    const uint32_t maxBlocks = 20000;
     Built b;
     shapeBuild(b, rate, block, s, 0);
     Rig g;
@@ -1136,6 +1138,11 @@ void republishAt(double rate, uint32_t block, const Shape &s) {
         f.step(g.frame);
         g.step(block);
         n60_graph_collect(g.g);
+        // The ring copy may defer the swap (G121): the live snapshot reads shed until it is done, then restoring.
+        for (uint32_t i = 0; i < ringSpread && g.shed(s.id) == N60_SHED_SHED; ++i) {
+            f.step(g.frame);
+            g.step(block);
+        }
         check(g.shed(s.id) == N60_SHED_RESTORING, "(A) published without the flag: restoring, not reset at adopt", rate, g.shed(s.id));
         // The adopt copied only the ring (and, for a denoiser, nothing else: its restore export is charged separately).
         const uint64_t adoptBytes = n60_graph_debug_small_carry_bytes(g.g);
@@ -1334,6 +1341,132 @@ void republishDeferredAt(double rate, uint32_t block) {
     }
 }
 
+// G121: an adopt with several shed stages copies their rings over callbacks. Three shed multibands (64 KiB of ring per stage at
+// an 8192-frame look-ahead) in series: 192 KiB of ring against a 64 KiB allowance at block 64. The adopt itself stays within
+// the allowance (the ring copy is not in it), the swap waits for the copy (the outgoing snapshot stays live), the delayed
+// input is heard bit for bit across it (no silence from a half-copied ring), and a republish during the copy waits for it and
+// carries from the finished snapshot.
+void ringSpreadAt(double rate) {
+    gCase = "ring carry spread";
+    const uint32_t block = 64;
+    const uint32_t look = 8192;
+    const uint64_t allowance = n60_graph_debug_rt_budget(block);
+    auto chain = [&](Built &b, uint32_t flags) {
+        b.begin(rate, 2, block);
+        b.add(N60_STAGE_SANITISE, 1, {});
+        for (uint32_t i = 0; i < 3; ++i) b.add(N60_STAGE_MULTIBAND, 31 + i, multibandParams(look), 0, 0, 1, 0, flags);
+        b.add(N60_STAGE_FINAL_METER, 18, {});
+    };
+    auto publish = [&](Rig &g, uint32_t flags) {
+        n60_rebuild_options o{};
+        o.structSize = sizeof o;
+        o.fadeMs = 0.0f;
+        n60_graph_set_rebuild_options(g.g, &o);
+        Built b;
+        chain(b, flags);
+        return n60_graph_publish(g.g, b.finish()) == N60_STATUS_OK;
+    };
+    auto live = [&](Rig &g) {
+        n60_graph_stats st{};
+        n60_graph_get_stats(g.g, &st);
+        return st.liveEpoch == st.publishedEpoch;
+    };
+    Built b;
+    chain(b, N60_STAGE_FLAG_SHED);
+    Rig g;
+    check(g.build(b.finish()), "build", rate);
+    if (g.g == nullptr) return;
+    const uint32_t L = n60_graph_latency_frames(g.g);
+    check(L == 3 * look, "latency is the three look-aheads", rate, L);
+    check(3ull * 2 * look * sizeof(float) > allowance, "the rings exceed one callback's allowance", rate);
+    const uint32_t lead = L / block + 40;
+    for (uint32_t i = 0; i < lead; ++i) g.step(block);
+    const uint64_t from = g.frame;  // the output is the delayed input from here on
+    check(g.shed(31) == N60_SHED_SHED && g.shed(33) == N60_SHED_SHED, "built shed", rate);
+
+    // 1. A plain republish: the swap needs several callbacks, the ring copy is not done at adopt.
+    check(publish(g, N60_STAGE_FLAG_SHED), "publish", rate);
+    uint32_t blocks = 0;
+    do {
+        g.step(block);
+        ++blocks;
+    } while (!live(g) && blocks < 400);
+    n60_graph_collect(g.g);
+    check(live(g), "the republish goes live", rate);
+    check(blocks >= 3, "the swap waited for the ring copy over several callbacks", rate, blocks);
+
+    // 2. A republish during the copy: the second waits, then carries from the finished first.
+    check(publish(g, N60_STAGE_FLAG_SHED), "publish (first of two)", rate);
+    g.step(block);
+    check(!live(g), "mid-carry: the outgoing snapshot is still live", rate);
+    check(publish(g, N60_STAGE_FLAG_SHED), "publish (second, mid-carry)", rate);
+    blocks = 0;
+    while (!live(g) && blocks < 800) {
+        g.step(block);
+        ++blocks;
+    }
+    for (uint32_t i = 0; i < 40; ++i) g.step(block);
+    n60_graph_collect(g.g);
+    check(live(g), "the second republish goes live", rate);
+
+    bool exact = true;
+    for (uint32_t c = 0; c < 2; ++c) {
+        const std::vector<float> d = delayedLane(g, c, L);
+        for (uint64_t n = from; n < g.frame; ++n) exact = exact && std::memcmp(&g.out[c][n], &d[n], sizeof(float)) == 0;
+    }
+    check(exact, "the delayed input is heard bit for bit through both swaps", rate, L);
+    check(g.shed(31) == N60_SHED_SHED && g.shed(32) == N60_SHED_SHED && g.shed(33) == N60_SHED_SHED, "still shed", rate);
+}
+
+// G121 (review): a shed multiband downstream of a 65536-tap FIR that is carried lazily. The fade-less republish defers its
+// swap; the shed stage's ring, written meanwhile from the not-yet-warm FIR output, is copied again at the swap, so after it
+// the output equals a graph that was never republished.
+void ringSpreadFirAt(double rate, uint32_t block) {
+    gCase = "ring carry spread (FIR upstream)";
+    auto chain = [&](Built &b) {
+        b.begin(rate, 2, block);
+        b.add(N60_STAGE_SANITISE, 1, {});
+        b.add(N60_STAGE_FIR, 7, decaying(65536, 5, 0.02f), maskOf(0, 2));
+        b.add(N60_STAGE_MULTIBAND, 21, multibandParams(4096), 0, 0, 1, 0, N60_STAGE_FLAG_SHED);
+        b.add(N60_STAGE_FINAL_METER, 18, {});
+    };
+    Built ba, bb;
+    chain(ba);
+    chain(bb);
+    Rig ref, g;
+    check(ref.build(ba.finish()) && g.build(bb.finish()), "build", rate);
+    if (ref.g == nullptr || g.g == nullptr) return;
+    const uint32_t lead = 3 * 4096 / block + 8;
+    for (uint32_t i = 0; i < lead; ++i) {
+        ref.step(block);
+        g.step(block);
+    }
+    n60_rebuild_options o{};
+    o.structSize = sizeof o;
+    o.fadeMs = 0.0f;
+    n60_graph_set_rebuild_options(g.g, &o);
+    check(n60_graph_publish(g.g, bb.finish()) == N60_STATUS_OK, "publish", rate);
+    const uint32_t maxBlocks = static_cast<uint32_t>(2.0 * rate / block) + 64;
+    uint64_t swapped = 0;
+    for (uint32_t i = 0; i < maxBlocks && swapped == 0; ++i) {
+        ref.step(block);
+        g.step(block);
+        n60_graph_stats st{};
+        n60_graph_get_stats(g.g, &st);
+        if (st.liveEpoch == st.publishedEpoch) swapped = g.frame;
+    }
+    check(swapped != 0, "the deferred republish goes live", rate);
+    for (uint32_t i = 0; i < 4096 / block + 16; ++i) {
+        ref.step(block);
+        g.step(block);
+    }
+    n60_graph_collect(g.g);
+    double diff = 0;
+    for (uint32_t c = 0; c < 2; ++c)
+        for (uint64_t n = swapped; n < g.frame; ++n) diff = std::max(diff, std::fabs(static_cast<double>(g.out[c][n]) - ref.out[c][n]));
+    check(diff <= 1e-5, "after the swap the output equals a graph never republished (the ring was copied again)", rate, diff);
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -1364,6 +1497,8 @@ int main(int argc, char **argv) {
             if (!quick && s.lanes == 8 && rate == 384000.0) republishAt(rate, ref, s);
         }
         if (heavy) republishDeferredAt(rate, ref);
+        ringSpreadAt(rate);
+        if (heavy) ringSpreadFirAt(rate, ref);
         for (uint32_t workers : {0u, 2u}) {
             labAt(rate, "lab: every-stage stereo", 2, 2, 8192, ref, workers);
             labAt(rate, "lab: R2 5.1 + 2 subs", 6, 2, 4096, ref, workers);

@@ -25,11 +25,19 @@
 //    carries leave it half reset), and a running twin published with the flag sheds through the warm and fade (no silence).
 //    The target (build flag, then each record) is kept in ShedState::target, so a second carry of the same snapshot (the
 //    deferred fade-less swap) applies it again rather than reading it from a phase the first carry changed.
-//    Bulk copies at adopt: each stage whose twin is heard through its ring (fading, shed or restoring) copies that ring
-//    (lanes x latency floats: 128 KiB for 8 denoiser lanes at FFT 4096 or a 2-lane multiband at the 16384-frame maximum
-//    look-ahead), and each denoiser caught mid-restore puts its held profile back (about 24 KiB). This is per stage: the
-//    rings are not spread over callbacks (the twin is retired at the swap), so an adopt with several such stages can exceed
-//    the per-callback allowance by their sum (docs/epics/E23.md, G121). A warming twin's ring is never copied.
+//    Bulk copies at adopt: each denoiser caught mid-restore puts its held profile back (about 24 KiB), charged at adopt.
+//    The ring of each stage whose twin is heard through it (fading, shed or restoring: lanes x latency floats, 128 KiB for
+//    8 denoiser lanes at FFT 4096 or a 2-lane multiband at the 16384-frame maximum look-ahead) is not copied at adopt (G121):
+//    shedCarry only plans it (ringSrcOff, ringCarryLeft) and shedRingStep copies it over the next callbacks within the
+//    bulk allowance, in lockstep with the outgoing snapshot, which the graph keeps live until the copy is done (a fade-less
+//    publish that cannot finish it at adopt becomes a deferred swap; a publish during that waits as for any rebuild, so a
+//    republish mid-carry carries from the finished snapshot). A ring slot is the same at the same ring position in both
+//    instances (equal input, equal position), so copying late is exact; the incoming stage's own writes meanwhile agree
+//    with it when the input is the same. A warming twin's ring is never copied. The deferred swap plans the copy again (a stage
+//    to kShedMinChunk (4 KiB) per callback beyond the allowance, in the render step (adopt and the re-carry keep to it).
+//    to kShedMinChunk (4 KiB) per callback beyond the allowance (once at adopt or the re-carry, once in the render step).
+//    Bound: a post to a stage upstream of a shed stage, or a faded publish that changes one, during the copy leaves that
+//    ring a mix of each instance's input at byte offsets: a splice in the delayed input of at most the stage's latency.
 //    Silence bound: a ring carries only when the stage's latency and lanes are unchanged; otherwise (and for a stage new in
 //    the publish that is built shed) the delayed input is silent for at most the new latency, which is a latency change the
 //    host publishes with a rebuild fade anyway.
@@ -45,6 +53,8 @@
 #include "platform/rt.hpp"
 
 namespace n60 {
+
+constexpr uint64_t kShedMinChunk = 4096;  // bytes of restore or ring copy per callback even when the allowance is spent (progress)
 
 enum ShedPhase : uint32_t {
     kShedRunning = 0,
@@ -74,6 +84,8 @@ struct ShedState {
     uint32_t holdValid;            // the hold buffer has the denoiser profile, to be put back when the copy completes
     uint32_t ran;                  // the stage ran in the current block (shedBefore -> shedAfter)
     uint32_t target;               // 1: shed is the target (the build flag, then the last record); read by a republish
+    uint32_t ringSrcOff;           // republish (G121): arena offset of the outgoing twin's ring, in the outgoing snapshot
+    uint32_t ringCarryLeft;        // bytes of the twin's ring still to copy (spread over callbacks by shedRingStep)
     uint8_t lane[N60_GRAPH_MAX_CHANNELS];
 };
 static_assert(std::atomic<uint32_t>::is_always_lock_free, "the shed mirror is read by the control thread without locks");
@@ -122,6 +134,10 @@ void shedSettleHeld(SnapHeader *h) N60_RT_NONBLOCKING;
 // ring, then its own build flag is applied as a shed or restore record would be (see "republish" above). Returns the ring
 // bytes copied; the profile export of a restore that starts here is charged directly.
 uint64_t shedCarry(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING;
+
+// Realtime thread (G121): copies up to `allowance` bytes of the rings shedCarry planned from `from` into `to`, stage by stage.
+// Returns the bytes copied; *pending is true while any ring bytes are still to copy. Not charged: the caller charges it.
+uint64_t shedRingStep(SnapHeader *from, SnapHeader *to, uint64_t allowance, bool *pending) N60_RT_NONBLOCKING;
 
 // Idle tail of a sheddable stage given its plain tail: running -> plain; shed -> its ring length; in transition -> plain +
 // ring + fade.
