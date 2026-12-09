@@ -153,6 +153,8 @@ struct n60_graph {
     uint64_t rtBudget = 0;
     uint64_t rtBudgetStart = 0;  // this callback's allowance, for the peak
     std::atomic<uint64_t> budgetPeak{0};
+    uint64_t ringCopyNow = 0;  // G123: shed-ring bytes copied in this callback (uncapped by the allowance), realtime thread only
+    std::atomic<uint64_t> ringCopyPeak{0};  // the most any callback has copied, for the tests (graph_debug.hpp)
     // E20 S2. Render load window. The accumulators belong to the realtime thread; the published values are atomics
     // the control thread reads (bits of a float, and the block count that makes them valid).
     double loadBusy = 0.0;      // seconds spent rendering in the open window
@@ -165,6 +167,7 @@ struct n60_graph {
     std::atomic<uint32_t> carryAbandoned{0};  // lazy carries given up for an upstream parameter post (S2b)
     bool carryActive = false;  // a lazy FIR carry from current to incoming still has bytes to copy
     bool shedCarryActive = false;  // G121: shed rings of the outgoing snapshot still to copy into the incoming one
+    bool firDeferred = false;  // G123: the deferred swap waits for a lazy FIR carry (its second carry plans the shed rings again)
     bool reCarried = false;  // the deferred swap has carried the small state a second time
     uint64_t smallCarryBytes = 0;  // bytes the small stage-state carries copy (G38), for the deferred swap's re-carry
     n60::FirCarryCursor carry;
@@ -276,7 +279,7 @@ void settleDenoiser(n60_graph *g, n60::SnapHeader *old, n60::SnapHeader *next) {
 
 // Realtime thread: the running state of the small stages (rider, cleanup, image, de-ess, loudness, multiband) of `to`
 // starts from `from`'s, which must be at the same tick. Bounded copies, no allocation; returns the bytes copied.
-uint64_t carrySmallState(n60::SnapHeader *from, n60::SnapHeader *to) {
+uint64_t carrySmallState(n60::SnapHeader *from, n60::SnapHeader *to, bool planShedRings = true) {
     uint64_t bytes = n60::systemRiderCarry(from, to);  // ABI v12
     bytes += n60::cleanupCarry(from, to);              // E6 S12f2: cleanup, image and de-ess state
     bytes += n60::imageCarry(from, to);
@@ -285,7 +288,7 @@ uint64_t carrySmallState(n60::SnapHeader *from, n60::SnapHeader *to) {
     bytes += n60::restoreCarry(from, to);
     bytes += n60::expanderCarry(from, to);             // ABI v41: the expander lookahead rings
     bytes += n60::carryInputOvers(from, to);           // ABI v44: input-over totals
-    bytes += n60::shedCarry(from, to);                 // ABI v54: shed rings (last: it may reset a stage the others carried)
+    bytes += n60::shedCarry(from, to, planShedRings);                 // ABI v54: shed rings (last: it may reset a stage the others carried)
     return bytes;
 }
 
@@ -310,7 +313,11 @@ void adopt(n60_graph *g) {
     // G121: the heard shed rings are copied within what is left of this callback's allowance; the rest runs over the next
     // callbacks with the outgoing snapshot kept live (a fade-less publish becomes a deferred swap).
     bool shedPending = false;
-    g->rtBudget -= std::min(g->rtBudget, n60::shedRingStep(g->current, next, g->rtBudget, &shedPending));
+    {
+        const uint64_t copied = n60::shedRingStep(g->current, next, g->rtBudget, &shedPending);
+        g->ringCopyNow += copied;
+        g->rtBudget -= std::min(g->rtBudget, copied);
+    }
     // A fade-less snapshot replaces the live one at once, unless a FIR lane is too large to copy within this
     // callback's budget (E9 S2b): then it runs next to the live one in lockstep, is swapped in without a fade
     // when the copy and settle are done, and is never refused for CPU.
@@ -333,6 +340,7 @@ void adopt(n60_graph *g) {
     g->carry = n60::FirCarryCursor{0, 0, 0, g->current->historyEpoch, next->historyEpoch};
     g->carryActive = carryPending;
     g->shedCarryActive = shedPending;
+    g->firDeferred = carryPending;
     g->reCarried = false;
     g->fadePos = 0;
     g->warmSeconds = 0.0;
@@ -473,7 +481,9 @@ void rebuildBlock(n60_graph *g, float *const *out, uint32_t frames) {
     if (g->shedCarryActive) {  // G121: at least a chunk per callback, so the copy always finishes
         bool pending = false;
         const uint64_t room = std::max<uint64_t>(g->rtBudget, n60::kShedMinChunk);
-        g->rtBudget -= std::min(g->rtBudget, n60::shedRingStep(g->current, g->incoming, room, &pending));
+        const uint64_t copied = n60::shedRingStep(g->current, g->incoming, room, &pending);
+        g->ringCopyNow += copied;
+        g->rtBudget -= std::min(g->rtBudget, copied);
         g->shedCarryActive = pending;
     }
 
@@ -507,12 +517,14 @@ void rebuildBlock(n60_graph *g, float *const *out, uint32_t frames) {
         // It waits for a callback whose allowance covers the copy (a block too small for it swaps regardless).
         if (!g->reCarried) {
             if (g->rtBudget < g->smallCarryBytes && g->rtBudgetStart >= g->smallCarryBytes) return;
-            g->rtBudget -= std::min(g->rtBudget, carrySmallState(g->current, g->incoming));
+            g->rtBudget -= std::min(g->rtBudget, carrySmallState(g->current, g->incoming, g->firDeferred));
             g->reCarried = true;
             // G121: the carry plans the heard shed rings again (a stage downstream of the lazy FIR wrote its ring from the
             // not-yet-warm output); the swap waits for that copy, spread like the first.
             bool pending = false;
-            g->rtBudget -= std::min(g->rtBudget, n60::shedRingStep(g->current, g->incoming, g->rtBudget, &pending));
+            const uint64_t copied = n60::shedRingStep(g->current, g->incoming, g->rtBudget, &pending);
+            g->ringCopyNow += copied;
+            g->rtBudget -= std::min(g->rtBudget, copied);
             g->shedCarryActive = pending;
         }
         if (g->shedCarryActive) return;
@@ -845,6 +857,7 @@ n60_status n60_graph_process(n60_graph *g, const float *const *in, float *const 
     } jobsGuard{g->jobs};
     const auto loadStart = n60::rtNow();
     g->rtBudgetStart = g->rtBudget = rtBudgetFor(frames);
+    g->ringCopyNow = 0;
     // E23 S5a: the silence test reads the input before the copy below (in and out may alias).
     const bool idlePolicy = g->idlePolicy.load(std::memory_order_relaxed) != 0;
     const bool silentInput = idlePolicy && n60::idleInputSilent(in, std::min(inCount, outCount), frames);
@@ -882,6 +895,7 @@ n60_status n60_graph_process(n60_graph *g, const float *const *in, float *const 
     }
     g->budgetPeak.store(std::max(g->budgetPeak.load(std::memory_order_relaxed), g->rtBudgetStart - g->rtBudget),
                         std::memory_order_relaxed);
+    g->ringCopyPeak.store(std::max(g->ringCopyPeak.load(std::memory_order_relaxed), g->ringCopyNow), std::memory_order_relaxed);
     {
         double busy = std::chrono::duration<double>(n60::rtNow() - loadStart).count();
         const double period = static_cast<double>(frames) / g->sampleRate;
@@ -1098,6 +1112,7 @@ void n60_graph_get_stats(const n60_graph *g, n60_graph_stats *s) {
 
 uint64_t n60_graph_debug_rt_budget(uint32_t frames) { return rtBudgetFor(frames); }
 uint32_t n60_graph_debug_carry_abandoned(const n60_graph *g) { return g == nullptr ? 0 : g->carryAbandoned.load(std::memory_order_relaxed); }
+uint64_t n60_graph_debug_peak_ring_copy_bytes(const n60_graph *g) { return g == nullptr ? 0 : g->ringCopyPeak.load(std::memory_order_relaxed); }
 uint64_t n60_graph_debug_peak_rt_bytes(const n60_graph *g) { return g == nullptr ? 0 : g->budgetPeak.load(std::memory_order_relaxed); }
 uint64_t n60_graph_debug_small_carry_bytes(const n60_graph *g) { return g == nullptr ? 0 : g->smallCarryBytes; }
 

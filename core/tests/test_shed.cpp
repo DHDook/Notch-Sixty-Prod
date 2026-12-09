@@ -61,6 +61,7 @@ void check(bool ok, const char *what, double rate, double a = 0, double b = 0) {
 constexpr double kRates[] = {44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000};
 constexpr float kBound = 5.9604645e-8f;  // 2^-24
 constexpr uint32_t kTapRing = 16384;
+constexpr uint64_t kShedMinChunkBytes = 4096;  // shed.hpp kShedMinChunk (the progress minimum of the ring copy)
 
 uint64_t mix(uint64_t x) {
     x += 0x9E3779B97F4A7C15ull;
@@ -1467,6 +1468,79 @@ void ringSpreadFirAt(double rate, uint32_t block) {
     check(diff <= 1e-5, "after the swap the output equals a graph never republished (the ring was copied again)", rate, diff);
 }
 
+// G123: the ring copy never splices the two instances' inputs. A shed multiband (a 16384-frame look-ahead: a 128 KiB heard ring
+// against a 64 KiB allowance at block 64) sits after a gain; a fade-less publish changes the gain, so the incoming stage's ring
+// is written from a different input than the outgoing one's while the copy is still running. Reference: the same chain without
+// the multiband, published the same way, hears the new gain at once; the shed graph must output that, delayed by the look-ahead,
+// bit for bit, from the publish to the end of the window (a spliced slot would carry the old gain). The uncapped copy counter
+// pins the progress bound: no callback copies more than its allowance plus one 4 KiB chunk.
+void ringUpstreamAt(double rate) {
+    gCase = "ring carry (upstream change)";
+    const uint32_t block = 64, look = 16384;
+    auto chain = [&](Built &b, float gain, bool shedStage) {
+        b.begin(rate, 2, block);
+        b.add(N60_STAGE_SANITISE, 1, {});
+        b.add(N60_STAGE_GAIN, 5, {gain});
+        if (shedStage) b.add(N60_STAGE_MULTIBAND, 31, multibandParams(look), 0, 0, 1, 0, N60_STAGE_FLAG_SHED);
+        b.add(N60_STAGE_FINAL_METER, 18, {});
+    };
+    Built a0, a1, p0, p1;
+    chain(a0, 1.0f, true);
+    chain(a1, 0.5f, true);
+    chain(p0, 1.0f, false);
+    chain(p1, 0.5f, false);
+    Rig g, plain;
+    check(g.build(a0.finish()) && plain.build(p0.finish()), "build", rate);
+    if (g.g == nullptr || plain.g == nullptr) return;
+    check(2ull * look * sizeof(float) > n60_graph_debug_rt_budget(block), "the ring exceeds one callback's allowance", rate);
+    const uint32_t L = n60_graph_latency_frames(g.g);
+    check(L == look, "latency is the look-ahead", rate, L);
+    for (uint32_t i = 0; i < L / block + 8; ++i) {
+        g.step(block);
+        plain.step(block);
+    }
+    const uint64_t publishAt = g.frame;
+    n60_rebuild_options o{};
+    o.structSize = sizeof o;
+    o.fadeMs = 0.0f;
+    n60_graph_set_rebuild_options(g.g, &o);
+    n60_graph_set_rebuild_options(plain.g, &o);
+    check(n60_graph_publish(g.g, a1.finish()) == N60_STATUS_OK && n60_graph_publish(plain.g, p1.finish()) == N60_STATUS_OK, "publish", rate);
+    auto live = [&](Rig &r) {
+        n60_graph_stats st{};
+        n60_graph_get_stats(r.g, &st);
+        return st.liveEpoch == st.publishedEpoch;
+    };
+    uint32_t blocks = 0;
+    do {
+        g.step(block);
+        plain.step(block);
+        ++blocks;
+    } while (!live(g) && blocks < 400);
+    check(live(g) && blocks >= 2, "the swap waited for the ring copy", rate, blocks);
+    const uint64_t until = publishAt + L + 4096;
+    while (g.frame < until) {
+        g.step(block);
+        plain.step(block);
+    }
+    n60_graph_collect(g.g);
+    n60_graph_collect(plain.g);
+    // The reference really changed: its output over the last frames is about half its output just before the publish.
+    double before = 0, after = 0;
+    for (uint64_t n = publishAt - 2048; n < publishAt; ++n) before += std::fabs(plain.out[0][n]);
+    for (uint64_t n = publishAt + 2048; n < publishAt + 4096; ++n) after += std::fabs(plain.out[0][n]);
+    check(before > 0.0 && after < 0.9 * before, "the publish changed the upstream level", rate, before, after);
+    double diff = 0;
+    for (uint32_t c = 0; c < 2; ++c)
+        for (uint64_t n = publishAt + L - 8 * block; n < until; ++n)
+            diff = std::max(diff, std::fabs(static_cast<double>(g.out[c][n]) - plain.out[c][n - L]));
+    check(diff <= 1e-6, "the delayed post-publish input is not spliced by the ring copy", rate, diff);
+    const uint64_t peak = n60_graph_debug_peak_ring_copy_bytes(g.g);
+    check(peak > n60_graph_debug_rt_budget(block) / 2, "the ring copy ran in the render step", rate, static_cast<double>(peak));
+    check(peak <= n60_graph_debug_rt_budget(block) + kShedMinChunkBytes, "the ring copy stays within allowance plus one chunk", rate,
+          static_cast<double>(peak), static_cast<double>(n60_graph_debug_rt_budget(block)));
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -1498,6 +1572,7 @@ int main(int argc, char **argv) {
         }
         if (heavy) republishDeferredAt(rate, ref);
         ringSpreadAt(rate);
+        ringUpstreamAt(rate);
         if (heavy) ringSpreadFirAt(rate, ref);
         for (uint32_t workers : {0u, 2u}) {
             labAt(rate, "lab: every-stage stereo", 2, 2, 8192, ref, workers);
