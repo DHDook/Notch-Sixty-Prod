@@ -1184,7 +1184,8 @@ typedef struct n60_graph_load {
     float peakLoad;
     /* ABI v54 (E23 S7a). Late blocks, monotonic since build: n60_graph_process calls whose measured render time exceeded
      * deadlineFraction x the block period (frames / sampleRate). A block rendered while a rebuild warms or fades (two graphs
-     * render) counts in lateBlocksInRebuild instead of lateBlocks: that cost belongs to the rebuild, not to overload. */
+     * render), and the block that adopts a fade-less snapshot (its carries), counts in lateBlocksInRebuild instead of
+     * lateBlocks: that cost belongs to the rebuild, not to overload. */
     float deadlineFraction;      /* the fraction in force (n60_graph_set_deadline_fraction) */
     uint32_t reserved;           /* 0 */
     uint64_t lateBlocks;
@@ -1218,8 +1219,11 @@ n60_status n60_graph_set_deadline_fraction(n60_graph *graph, float fraction);
  * and start at once (no fade: their audio is untouched). Live
  * parameters edited since the build reach their targets through the stage's own live-edit ramp. A record that reverses a
  * fade in progress reverses it from the same mix point. A stage built shed starts shed with no fade; a rebuild that keeps
- * it shed carries its ring, so it stays shed with no fade-in. The record is an applied parameter record, so it wakes an
- * idle graph (S5); a shed stage's idle tail is its ring length.
+ * it shed carries its ring, so it stays shed with no fade-in. A republish carries each stage's shed state (same id and
+ * kind) and then applies its build flag as a record: published without the flag, a shed stage restores as above (the copy
+ * spread over callbacks); published with it, a running stage sheds through the ring fill and fade. The ring carries only
+ * when the stage's latency and lanes are unchanged; otherwise the delayed input is silent for at most the new latency. The
+ * record is an applied parameter record, so it wakes an idle graph (S5); a shed stage's idle tail is its ring length.
  * Realtime: no allocation (rings, the state copy and one block of input per lane are in the snapshot arena), mailbox
  * records only, any rate, the stage's own lanes; the restore copy is bounded per callback (1 KiB per frame, at least 4 KiB). */
 #define N60_PARAM_SHED 0xFFFF0001u

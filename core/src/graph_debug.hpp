@@ -11,6 +11,8 @@ extern "C" uint64_t n60_graph_debug_peak_rt_bytes(const n60_graph *graph);
 
 // The bulk byte allowance of one callback of `frames` frames (S2b: 1 KiB per frame, 4 KiB to 256 KiB).
 extern "C" uint64_t n60_graph_debug_rt_budget(uint32_t frames);
+// G68: bytes the small stage-state carries (shed rings included) copied at the last adopt. Read between process calls only.
+extern "C" uint64_t n60_graph_debug_small_carry_bytes(const n60_graph *graph);
 // Lazy FIR carries given up because a parameter upstream of the filter was posted during the copy window.
 extern "C" uint32_t n60_graph_debug_carry_abandoned(const n60_graph *graph);
 

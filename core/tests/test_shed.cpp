@@ -3,7 +3,7 @@
 // (graph_debug.hpp); everything else is the product library.
 //   1. Late blocks: the count is exact at injected render costs of 0.5, 0.89, 0.91 and 1.2 of the block period against the
 //      default fraction 0.9, follows a changed fraction, refuses fractions outside 0.5..1.0, and counts blocks rendered while a
-//      rebuild warms or fades separately.
+//      rebuild warms or fades separately, with the block that adopts a fade-less snapshot (G68).
 //   2. Each sheddable kind (and a fade reversed midway): after the shed record and its fade the output is the input delayed by the stage latency, bit for
 //      bit, and n60_graph_latency_frames never changes; no output step exceeds the linear 10 ms crossfade bound on shed or
 //      restore; after restore the output matches a freshly built stage fed from the restore frame within 2^-24 (the denoiser
@@ -13,6 +13,11 @@
 //   5. A shed or restore record wakes an idle graph; nothing allocates in n60_graph_process on the shed paths.
 //   6. Reference lab: the every-stage stereo chain and an R2-style 5.1 + 2 sub chain with steps 1-3 built shed match the same
 //      chains built without those stages, fed the input delayed by the shed latency, within 2^-24.
+//   7. Republish (G68): each stage takes its outgoing twin's shed state. A shed stage republished without the flag restores
+//      with the delayed input heard (no silence) and its copy spread over callbacks (an 8-lane FFT 4096 denoiser restarts
+//      at least one block after the swap); restore, shed again mid-copy, republish keeps the denoiser profile; a republish
+//      mid-copy or mid-warm restarts the restore; each matches a freshly built stage within 2^-24 with no step beyond the
+//      crossfade bound. A running stage republished with the flag sheds through its warm and fade. Nothing allocates.
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -330,6 +335,28 @@ void lateBlocksAt(double rate, uint32_t block, uint32_t workers) {
     check(inRebuild > 0, "the rebuild ran", rate);
     check(ld.lateBlocksInRebuild == inRebuild, "rebuild blocks counted apart", rate, static_cast<double>(ld.lateBlocksInRebuild), static_cast<double>(inRebuild));
     check(ld.lateBlocks == expect + outside, "other blocks counted as late", rate, static_cast<double>(ld.lateBlocks), static_cast<double>(expect + outside));
+
+    // G68: the block that adopts a fade-less snapshot ran the adopt and its carries, so it counts with the rebuild too.
+    n60_rebuild_options o{};
+    o.structSize = sizeof o;
+    o.fadeMs = 0.0f;
+    n60_graph_set_rebuild_options(r.g, &o);
+    for (uint32_t i = 0; i < 2; ++i) {
+        Built b3;
+        b3.begin(rate, 2, block);
+        b3.add(N60_STAGE_GAIN, 3, {i == 0 ? 0.6f : 0.5f});
+        b3.add(N60_STAGE_PEQ, 5, {0, 1500, 2, 1});
+        const n60_graph_load l0 = readLoad(r.g);
+        check(n60_graph_publish(r.g, b3.finish()) == N60_STATUS_OK, "publish (fade-less)", rate);
+        r.step(block);
+        const n60_graph_load l1 = readLoad(r.g);
+        check(l1.lateBlocksInRebuild == l0.lateBlocksInRebuild + 1 && l1.lateBlocks == l0.lateBlocks, "a fade-less adopt counts with the rebuild",
+              rate, static_cast<double>(l1.lateBlocksInRebuild - l0.lateBlocksInRebuild), static_cast<double>(l1.lateBlocks - l0.lateBlocks));
+        r.step(block);
+        const n60_graph_load l2 = readLoad(r.g);
+        check(l2.lateBlocks == l1.lateBlocks + 1 && l2.lateBlocksInRebuild == l1.lateBlocksInRebuild, "the block after it counts as late", rate);
+        n60_graph_collect(r.g);
+    }
     n60_graph_debug_set_render_cost(r.g, 0.0);
 }
 
@@ -719,17 +746,20 @@ void idleWakeAt(double rate) {
 void allocationAt(double rate) {
     gCase = "allocation";
     const uint32_t block = refFrames(rate);
+    auto chain = [&](Built &b, uint32_t f) {
+        b.begin(rate, 2, block);
+        b.add(N60_STAGE_SANITISE, 1, {});
+        b.add(N60_STAGE_DENOISER, 20, denoiserParams(), maskOf(0, 2), 0, 0, 0, f);
+        b.add(N60_STAGE_IMAGE, 23, imageParams(), 0, 0, 1, 0, f);
+        b.add(N60_STAGE_DEESS, 22, deessParams(), 0, 0, 1, 0, f);
+        b.add(N60_STAGE_MULTIBAND, 21, multibandParams(256), 0, 0, 1, 0, f);
+        b.add(N60_STAGE_METER_OUT, 32, {}, 0, N60_LANE_ALL, 0, 0, f);
+        b.add(N60_STAGE_CROSSFEED, 24, {0.3f}, 0, 0, 1, 0, f);
+        b.add(N60_STAGE_CROSSTALK, 25, {8, 2, 0.7f, 6, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0}, 0, 0, 1, 0, f);
+        b.add(N60_STAGE_FINAL_METER, 18, {});
+    };
     Built b;
-    b.begin(rate, 2, block);
-    b.add(N60_STAGE_SANITISE, 1, {});
-    b.add(N60_STAGE_DENOISER, 20, denoiserParams(), maskOf(0, 2));
-    b.add(N60_STAGE_IMAGE, 23, imageParams(), 0, 0, 1);
-    b.add(N60_STAGE_DEESS, 22, deessParams(), 0, 0, 1);
-    b.add(N60_STAGE_MULTIBAND, 21, multibandParams(256), 0, 0, 1);
-    b.add(N60_STAGE_METER_OUT, 32, {});
-    b.add(N60_STAGE_CROSSFEED, 24, {0.3f}, 0, 0, 1);
-    b.add(N60_STAGE_CROSSTALK, 25, {8, 2, 0.7f, 6, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 0, -0.3f, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0}, 0, 0, 1);
-    b.add(N60_STAGE_FINAL_METER, 18, {});
+    chain(b, 0);
     Rig g;
     check(g.build(b.finish()), "build", rate);
     if (g.g == nullptr) return;
@@ -761,6 +791,31 @@ void allocationAt(double rate) {
         }
     }
     check(seen == 0, "process allocates nothing while shedding, shed, restoring and reversing", rate, static_cast<double>(seen));
+    // G68: fade-less republishes with and without the build flag, caught shed, mid-copy, mid-warm and mid-fade.
+    n60_rebuild_options o{};
+    o.structSize = sizeof o;
+    o.fadeMs = 0.0f;
+    n60_graph_set_rebuild_options(g.g, &o);
+    seen = 0;
+    const uint32_t flagSeq[] = {N60_STAGE_FLAG_SHED, 0u, N60_STAGE_FLAG_SHED, 0u, 0u, N60_STAGE_FLAG_SHED};
+    for (uint32_t round = 0; round < 6; ++round) {
+        Built bp;
+        chain(bp, flagSeq[round]);
+        check(n60_graph_publish(g.g, bp.finish()) == N60_STATUS_OK, "publish", rate);
+        const uint32_t blocks = 1u + round * 2u;  // land the next publish at different points of the transitions
+        for (uint32_t s = 0; s < blocks; ++s) {
+            for (uint32_t c = 0; c < 2; ++c) for (uint32_t i = 0; i < block; ++i) x[c * block + i] = program(frame + i, c, rate);
+            allocs = 0;
+            armed = true;
+            n60_graph_process(g.g, ip, op, block);
+            armed = false;
+            seen += allocs.load();
+            frame += block;
+            if (s == 0 && round == 4) for (uint32_t id : ids) post(g.g, id, 1.0f);
+        }
+        n60_graph_collect(g.g);
+    }
+    check(seen == 0, "process allocates nothing on fade-less republishes of shed and restoring stages", rate, static_cast<double>(seen));
     g.out.clear();
     g.lanes = 0;
 }
@@ -886,6 +941,398 @@ void labAt(double rate, const char *name, uint32_t mains, uint32_t subs, uint32_
     check(diff <= kBound, "steps 1-3 shed match the chain without them plus an equal delay", rate, diff);
 }
 
+
+// ---- 7. republish (G68) ---------------------------------------------------------------------------------------------------
+
+// The stages of the republish cases: every audio kind of audioKinds() on a pair, and the largest denoiser (8 lanes, FFT 4096:
+// about 770 KB of state, more than any callback's bulk allowance, so its restore copy must spread over callbacks).
+struct Shape {
+    const char *name;
+    uint32_t lanes;
+    uint32_t id;
+    std::function<void(Built &, uint32_t flags)> add;
+    bool streamCarried;  // a republish carries the running stream (multiband, de-ess, image); the others start fresh
+};
+
+const std::vector<Shape> &republishShapes() {
+    static const std::vector<Shape> s = [] {
+        std::vector<Shape> v;
+        for (const KindCase &k : audioKinds()) {
+            const bool carried = k.id == 21 || k.id == 22 || k.id == 23;
+            v.push_back({k.name, 2, k.id, k.add, carried});
+        }
+        v.push_back({"denoiser 8 lanes FFT 4096", 8, 20, [](Built &b, uint32_t f) {
+                         b.add(N60_STAGE_DENOISER, 20, {1, 2, 0, -60, 0, 0, 0, 0, 0}, maskOf(0, 8), 0, 0, 0, f);
+                     }, false});
+        return v;
+    }();
+    return s;
+}
+
+void shapeBuild(Built &b, double rate, uint32_t block, const Shape &s, uint32_t flags) {
+    b.begin(rate, s.lanes, block);
+    b.add(N60_STAGE_SANITISE, 1, {});
+    s.add(b, flags);
+    b.add(N60_STAGE_FINAL_METER, 18, {});
+}
+
+// A fade-less republish of the same stage, with or without the build flag (what the S7b host does on every publish).
+bool republish(Rig &g, const Shape &s, uint32_t block, uint32_t flags) {
+    n60_rebuild_options o{};
+    o.structSize = sizeof o;
+    o.fadeMs = 0.0f;
+    n60_graph_set_rebuild_options(g.g, &o);
+    Built b;
+    shapeBuild(b, g.rate, block, s, flags);
+    return n60_graph_publish(g.g, b.finish()) == N60_STATUS_OK;
+}
+
+// Freshly built twins of the stage, twin c fed from frame r + c blocks with the given denoiser profile: a restored stage
+// restarts from its state at build in the block its copy finishes, so its output matches one of them.
+struct Fresh {
+    std::deque<Built> b;
+    std::deque<Rig> rig;
+    uint64_t r = 0;
+    uint32_t block = 0;
+    void start(const Shape &s, double rate, uint32_t blk, uint64_t from, uint32_t count, const n60_denoiser_state *profile) {
+        r = from;
+        block = blk;
+        b.resize(count);
+        rig.resize(count);
+        for (uint32_t c = 0; c < count; ++c) {
+            shapeBuild(b[c], rate, blk, s, 0);
+            check(rig[c].build(b[c].finish()), "build fresh", rate);
+            rig[c].offset = from + static_cast<uint64_t>(c) * blk;
+            if (profile != nullptr && rig[c].g != nullptr) n60_graph_denoiser_import(rig[c].g, profile);
+        }
+    }
+    void step(uint64_t frame) {
+        for (uint32_t c = 0; c < rig.size(); ++c) {
+            if (rig[c].g != nullptr && frame >= r + static_cast<uint64_t>(c) * block) rig[c].step(block);
+        }
+    }
+};
+
+std::vector<float> delayedLane(const Rig &g, uint32_t c, uint32_t L) {
+    std::vector<float> d(g.in[c].size(), 0.0f);
+    for (size_t n = L; n < d.size(); ++n) d[n] = g.in[c][n - L];
+    return d;
+}
+
+// Steps the graph (and the fresh twins) until the stage reads `state`; the frame, or 0 after `maxBlocks`.
+uint64_t runUntil(Rig &g, Fresh *f, uint32_t id, uint32_t state, uint32_t block, uint32_t maxBlocks, uint32_t L) {
+    for (uint32_t i = 0; i < maxBlocks; ++i) {
+        if (f != nullptr) f->step(g.frame);
+        g.step(block);
+        check(n60_graph_latency_frames(g.g) == L, "latency never moves", g.rate, n60_graph_latency_frames(g.g));
+        if (g.shed(id) == state) return g.frame;
+    }
+    return 0;
+}
+
+void stepBoth(Rig &g, Fresh *f, uint32_t block, uint32_t blocks) {
+    for (uint32_t i = 0; i < blocks; ++i) {
+        if (f != nullptr) f->step(g.frame);
+        g.step(block);
+    }
+}
+
+struct Match {
+    uint32_t cand = 0;
+    double diff = 1e30;
+    double worst = 1e30;
+};
+
+// The fresh twin the output matches from `e2` (running again) on, and its restore step beyond the linear crossfade bound.
+// Before that twin is heard (its start + L) the output must be the delayed input, bit for bit: checked from `r`.
+Match matchFresh(const Rig &g, const Fresh &f, uint32_t L, uint32_t fade, uint64_t e2, const char *what) {
+    Match m;
+    for (uint32_t cand = 0; cand < f.rig.size(); ++cand) {
+        const uint64_t start = f.r + static_cast<uint64_t>(cand) * f.block;
+        if (start >= e2) break;
+        double w = 0, dd = 0;
+        for (uint32_t c = 0; c < g.lanes; ++c) {
+            std::vector<float> y(g.out[c].size(), 0.0f);
+            for (uint64_t n = 0; n < f.rig[cand].frame && start + n < y.size(); ++n) y[start + n] = f.rig[cand].out[c][n];
+            w = std::max(w, stepExcess(g.out[c], delayedLane(g, c, L), y, start, e2, fade));
+            for (uint64_t n = e2; n < g.frame; ++n) dd = std::max(dd, std::fabs(static_cast<double>(g.out[c][n]) - y[n]));
+        }
+        if (dd < m.diff) {
+            m = Match{cand, dd, w};
+        }
+    }
+    check(m.diff <= kBound, what, g.rate, m.diff, m.cand);
+    check(m.worst <= 0, "restore step within the linear crossfade bound", g.rate, m.worst, m.cand);
+    bool exact = true;
+    const uint64_t heard = std::min<uint64_t>(f.r + static_cast<uint64_t>(m.cand) * f.block + L, e2);
+    for (uint32_t c = 0; c < g.lanes; ++c) {
+        const std::vector<float> d = delayedLane(g, c, L);
+        for (uint64_t n = f.r; n < heard; ++n) exact = exact && std::memcmp(&g.out[c][n], &d[n], sizeof(float)) == 0;
+    }
+    check(exact, "the delayed input is heard, bit for bit, until the restarted stage fades in (no silence)", g.rate, L);
+    return m;
+}
+
+// `frozen`: the stage has not run since `held` was taken, so the whole profile matches; once it runs again only the learned
+// noise profile is compared (the adaptive minimum tracking moves on, as in kindAt).
+bool sameProfile(n60_graph *g, const n60_denoiser_state &held, bool frozen) {
+    n60_denoiser_state *now = new n60_denoiser_state;
+    const size_t bins = held.fftSize / 2 + 1;
+    const bool ok = n60_graph_denoiser_export(g, now) != 0 && now->fftSize == held.fftSize && now->flags == held.flags &&
+                    std::memcmp(now->noise, held.noise, sizeof(float) * bins) == 0 &&
+                    (!frozen || (std::memcmp(now->adaptiveMin, held.adaptiveMin, sizeof(float) * bins) == 0 &&
+                                 std::memcmp(now->captureSum, held.captureSum, sizeof(float) * bins) == 0 &&
+                                 now->adaptiveFrames == held.adaptiveFrames && now->adaptiveBlocks == held.adaptiveBlocks));
+    delete now;
+    return ok;
+}
+
+// G68 items 1, 2 and 4: a republish carries the shed state. (A) a shed stage republished without the flag restores through
+// the spread copy (no reset at adopt) with the delayed input heard meanwhile; (B) the sequence restore, shed again before
+// the copy is done, republish keeps the denoiser profile; (C) a republish mid-copy and (D) mid-warm restart the restore
+// from the state at build; (E) a running stage republished with the flag sheds through its warm and fade (no silence).
+void republishAt(double rate, uint32_t block, const Shape &s) {
+    gCase = s.name;
+    const uint32_t fade = static_cast<uint32_t>(std::lround(0.010 * rate));
+    const uint64_t allowance = n60_graph_debug_rt_budget(block);
+    const uint32_t count = static_cast<uint32_t>((1u << 20) / allowance) + 4;  // copy blocks for up to 1 MiB of state
+    const uint32_t maxBlocks = 20000;
+    const bool profile = s.id == 20;
+    const bool big = s.lanes == 8;
+    Built b;
+    shapeBuild(b, rate, block, s, 0);
+    Rig g;
+    check(g.build(b.finish()), "build", rate);
+    if (g.g == nullptr) return;
+    const uint32_t L = n60_graph_latency_frames(g.g);
+    const uint32_t lead = static_cast<uint32_t>(0.05 * rate / block) + 1;
+    const uint32_t hold = static_cast<uint32_t>(0.02 * rate / block) + 1;
+    n60_denoiser_state *held = new n60_denoiser_state;
+    auto shedFully = [&] {
+        check(post(g.g, s.id, 1.0f) == N60_STATUS_OK, "shed record", rate);
+        check(runUntil(g, nullptr, s.id, N60_SHED_SHED, block, maxBlocks, L) != 0, "shed", rate);
+        stepBoth(g, nullptr, block, hold);
+        if (profile) check(n60_graph_denoiser_export(g.g, held) != 0, "export", rate);
+    };
+    auto settle = [&](Fresh &f, const char *what) -> Match {
+        const uint64_t e2 = runUntil(g, &f, s.id, N60_SHED_RUNNING, block, maxBlocks, L);
+        check(e2 != 0 && e2 - f.r <= static_cast<uint64_t>(L) + fade + (count + 4ull) * block, "running again within latency + 10 ms + the copy",
+              rate, static_cast<double>(e2 - f.r));
+        if (e2 == 0) return Match{};
+        if (profile) check(sameProfile(g.g, *held, false), "the denoiser profile is held", rate);
+        stepBoth(g, &f, block, hold);
+        return matchFresh(g, f, L, fade, e2, what);
+    };
+    stepBoth(g, nullptr, block, lead);
+
+    // (A) Shed, then republish without the flag: the new stage restores; the copy never runs at once at adopt.
+    shedFully();
+    uint32_t copyBlocks = 0;
+    {
+        Fresh f;
+        f.start(s, rate, block, g.frame, count, profile ? held : nullptr);
+        check(republish(g, s, block, 0), "publish without the flag", rate);
+        f.step(g.frame);
+        g.step(block);
+        n60_graph_collect(g.g);
+        check(g.shed(s.id) == N60_SHED_RESTORING, "(A) published without the flag: restoring, not reset at adopt", rate, g.shed(s.id));
+        // The adopt copied only the ring (and, for a denoiser, nothing else: its restore export is charged separately).
+        const uint64_t adoptBytes = n60_graph_debug_small_carry_bytes(g.g);
+        const uint64_t ringOnly = static_cast<uint64_t>(L) * s.lanes * sizeof(float);
+        if (!s.streamCarried) check(adoptBytes <= ringOnly, "(A) the adopt copies the ring, not the stage state", rate, static_cast<double>(adoptBytes),
+                                    static_cast<double>(ringOnly));
+        const Match m = settle(f, "(A) after the republish the output matches a freshly built stage");
+        copyBlocks = m.cand;
+        if (big) check(m.cand >= 1, "(A) the large restore copy is spread over callbacks", rate, m.cand);
+    }
+    if (std::getenv("SHED_VERBOSE")) std::printf("%s %.0f block %u L=%u copy blocks %u\n", s.name, rate, block, L, copyBlocks);
+
+    // Blocks of a record's restore that leave its copy unfinished: the adopt's copy took copyBlocks with the ring copy charged
+    // first; a record's copy has that much more room.
+    const uint64_t ringBytes = static_cast<uint64_t>(L) * s.lanes * sizeof(float);
+    const uint32_t ringBlocks = static_cast<uint32_t>((ringBytes + allowance - 1) / allowance);
+    const uint32_t midCopy = copyBlocks > ringBlocks + 1 ? copyBlocks - 1 - ringBlocks : 1u;
+    if (copyBlocks >= 2) {
+        // (B) Restore, shed again before the copy is done, republish with the flag: the profile is kept throughout, and the
+        // later restore starts from the state at build with that profile.
+        shedFully();
+        check(post(g.g, s.id, 0.0f) == N60_STATUS_OK, "restore record", rate);
+        stepBoth(g, nullptr, block, copyBlocks - 1);
+        check(g.shed(s.id) == N60_SHED_RESTORING, "(B) mid-copy", rate, g.shed(s.id));
+        check(post(g.g, s.id, 1.0f) == N60_STATUS_OK, "shed record", rate);
+        stepBoth(g, nullptr, block, 1);
+        check(g.shed(s.id) == N60_SHED_SHED, "(B) shed again", rate, g.shed(s.id));
+        if (profile) check(sameProfile(g.g, *held, true), "(B) shed again mid-copy: the profile is kept", rate);
+        check(republish(g, s, block, N60_STAGE_FLAG_SHED), "publish with the flag", rate);
+        stepBoth(g, nullptr, block, hold);
+        n60_graph_collect(g.g);
+        check(g.shed(s.id) == N60_SHED_SHED, "(B) republished with the flag: still shed", rate, g.shed(s.id));
+        if (profile) check(sameProfile(g.g, *held, true), "(B) ... and the republish keeps the profile", rate);
+        Fresh f;
+        f.start(s, rate, block, g.frame, count, profile ? held : nullptr);
+        check(post(g.g, s.id, 0.0f) == N60_STATUS_OK, "restore record", rate);
+        settle(f, "(B) restore after the republish matches a freshly built stage");
+
+        // (C) Republish without the flag mid-copy: the new stage restarts the copy (never runs half reset).
+        shedFully();
+        check(post(g.g, s.id, 0.0f) == N60_STATUS_OK, "restore record", rate);
+        stepBoth(g, nullptr, block, copyBlocks - 1);
+        check(g.shed(s.id) == N60_SHED_RESTORING, "(C) mid-copy", rate, g.shed(s.id));
+        Fresh f2;
+        f2.start(s, rate, block, g.frame, count, profile ? held : nullptr);
+        check(republish(g, s, block, 0), "publish without the flag", rate);
+        const Match m = settle(f2, "(C) a republish mid-copy restarts the copy: the output matches a freshly built stage");
+        check(m.cand >= 1, "(C) the restarted copy is spread over callbacks", rate, m.cand);
+        n60_graph_collect(g.g);
+
+        // (F) A flood of alternating restore and shed records mid-copy (one block's mailbox) ends shed with the profile kept,
+        // and the next restore still matches a freshly built stage (the hold is exported once and imported once, G68).
+        shedFully();
+        check(post(g.g, s.id, 0.0f) == N60_STATUS_OK, "restore record", rate);
+        stepBoth(g, nullptr, block, midCopy);
+        check(g.shed(s.id) == N60_SHED_RESTORING, "(F) mid-copy", rate, g.shed(s.id));
+        bool posted = true;
+        for (uint32_t i = 0; i < 100; ++i) posted = posted && post(g.g, s.id, (i & 1u) != 0 ? 0.0f : 1.0f) == N60_STATUS_OK;
+        posted = posted && post(g.g, s.id, 1.0f) == N60_STATUS_OK;
+        check(posted, "(F) records", rate);
+        stepBoth(g, nullptr, block, hold);
+        check(g.shed(s.id) == N60_SHED_SHED, "(F) shed after the flood", rate, g.shed(s.id));
+        if (profile) check(sameProfile(g.g, *held, true), "(F) the flood keeps the profile", rate);
+        Fresh f3;
+        f3.start(s, rate, block, g.frame, count, profile ? held : nullptr);
+        check(post(g.g, s.id, 0.0f) == N60_STATUS_OK, "restore record", rate);
+        settle(f3, "(F) restore after the flood matches a freshly built stage");
+    }
+
+    if (L > (copyBlocks + 2u) * block) {
+        // (D) Republish without the flag while the restored stage warms silently: the warm restarts from the state at build.
+        shedFully();
+        check(post(g.g, s.id, 0.0f) == N60_STATUS_OK, "restore record", rate);
+        stepBoth(g, nullptr, block, copyBlocks + 1);
+        check(g.shed(s.id) == N60_SHED_RESTORING, "(D) warming", rate, g.shed(s.id));
+        Fresh f;
+        f.start(s, rate, block, g.frame, count, profile ? held : nullptr);
+        check(republish(g, s, block, 0), "publish without the flag", rate);
+        settle(f, "(D) a republish mid-warm restarts the warm: the output matches a freshly built stage");
+        n60_graph_collect(g.g);
+    }
+    delete held;
+
+    // (E) A running stage republished with the flag sheds through its warm and fade: never silent, then the delayed input.
+    {
+        Rig h;
+        Built bh;
+        shapeBuild(bh, rate, block, s, 0);
+        check(h.build(bh.finish()), "build", rate);
+        if (h.g == nullptr) return;
+        stepBoth(h, nullptr, block, lead);
+        const uint64_t a = h.frame;
+        check(republish(h, s, block, N60_STAGE_FLAG_SHED), "publish with the flag", rate);
+        h.step(block);
+        n60_graph_collect(h.g);
+        const uint32_t first = h.shed(s.id);
+        check(first == N60_SHED_SHEDDING || (L == 0 && first == N60_SHED_SHED), "(E) published with the flag: shedding, not shed at once", rate, first);
+        const uint64_t e = first == N60_SHED_SHED ? h.frame : runUntil(h, nullptr, s.id, N60_SHED_SHED, block, maxBlocks, L);
+        check(e != 0 && e - a <= static_cast<uint64_t>(L) + fade + 2u * block, "(E) shed within latency + 10 ms", rate, static_cast<double>(e - a));
+        stepBoth(h, nullptr, block, hold);
+        double level = 0;
+        bool exact = true;
+        for (uint32_t c = 0; c < h.lanes; ++c) {
+            const std::vector<float> d = delayedLane(h, c, L);
+            for (uint64_t n = a; n < a + L && n < h.frame; ++n) level = std::max(level, std::fabs(static_cast<double>(h.out[c][n])));
+            for (uint64_t n = e; n < h.frame; ++n) exact = exact && std::memcmp(&h.out[c][n], &d[n], sizeof(float)) == 0;
+        }
+        // A stage whose stream a republish does not carry starts fresh, as any fade-less republish of it would; the others
+        // are heard through the warm.
+        if (L != 0 && s.streamCarried) check(level > 0.01, "(E) not silent for the latency after the republish", rate, level);
+        check(exact, "(E) then the input delayed by the latency, bit for bit", rate, L);
+    }
+}
+
+// G68 (review round 2): the republish target survives a second carry. With a 65536-tap program FIR the fade-less swap is
+// deferred (the FIR copies over callbacks) and the shed state is carried again at the swap, while a multiband with the
+// 16384-frame maximum look-ahead is still warming, so the target must not be read from its phase. A republish with a fade
+// carries it once and both instances render. In each case the stage ends at the published target, or the last record's.
+void republishDeferredAt(double rate, uint32_t block) {
+    gCase = "deferred and faded republish";
+    auto chain = [&](Built &b, uint32_t f) {
+        b.begin(rate, 2, block);
+        b.add(N60_STAGE_SANITISE, 1, {});
+        b.add(N60_STAGE_FIR, 7, decaying(65536, 5, 0.02f), maskOf(0, 2));
+        b.add(N60_STAGE_MULTIBAND, 21, multibandParams(16384), 0, 0, 1, 0, f);
+        b.add(N60_STAGE_FINAL_METER, 18, {});
+    };
+    const uint32_t maxBlocks = static_cast<uint32_t>(2.0 * rate / block) + 64;  // the 65536-tap carry plus warm and fade
+    auto publishAs = [&](Rig &g, uint32_t flags, float fadeMs) {
+        n60_rebuild_options o{};
+        o.structSize = sizeof o;
+        o.fadeMs = fadeMs;
+        n60_graph_set_rebuild_options(g.g, &o);
+        Built b;
+        chain(b, flags);
+        return n60_graph_publish(g.g, b.finish()) == N60_STATUS_OK;
+    };
+    auto settled = [&](Rig &g) {  // steps until the published snapshot is live; false if it never is
+        for (uint32_t i = 0; i < maxBlocks; ++i) {
+            n60_graph_stats st{};
+            n60_graph_get_stats(g.g, &st);
+            if (st.liveEpoch == st.publishedEpoch) {
+                n60_graph_collect(g.g);
+                return true;
+            }
+            g.step(block);
+        }
+        return false;
+    };
+    struct Case {
+        const char *what;
+        bool shedFirst;   // shed by a record before the republish
+        uint32_t flags;   // the republish's build flag
+        int record;       // a record posted while the swap is deferred (-1: none)
+        float fadeMs;
+        uint32_t expect;  // the final state
+    };
+    const Case cases[] = {
+        {"running, republished with the flag (deferred): ends shed", false, N60_STAGE_FLAG_SHED, -1, 0.0f, N60_SHED_SHED},
+        {"shed, republished without the flag (deferred): ends running", true, 0, -1, 0.0f, N60_SHED_RUNNING},
+        {"shed, republished with the flag, restore record while deferred: ends running", true, N60_STAGE_FLAG_SHED, 0, 0.0f, N60_SHED_RUNNING},
+        {"running, republished without the flag, shed record while deferred: ends shed", false, 0, 1, 0.0f, N60_SHED_SHED},
+        {"running, republished with the flag (20 ms fade): ends shed", false, N60_STAGE_FLAG_SHED, -1, 20.0f, N60_SHED_SHED},
+        {"shed, republished without the flag (20 ms fade): ends running", true, 0, -1, 20.0f, N60_SHED_RUNNING},
+    };
+    for (const Case &c : cases) {
+        Built b;
+        chain(b, 0);
+        Rig g;
+        check(g.build(b.finish()), "build", rate);
+        if (g.g == nullptr) return;
+        stepBoth(g, nullptr, block, 8);
+        if (c.shedFirst) {
+            check(post(g.g, 21, 1.0f) == N60_STATUS_OK, "shed record", rate);
+            check(runUntil(g, nullptr, 21, N60_SHED_SHED, block, maxBlocks, n60_graph_latency_frames(g.g)) != 0, c.what, rate);
+        }
+        check(publishAs(g, c.flags, c.fadeMs), "publish", rate);
+        g.step(block);
+        n60_graph_stats st{};
+        n60_graph_get_stats(g.g, &st);
+        check(st.liveEpoch != st.publishedEpoch, "the swap is deferred or fading", rate);
+        if (c.record >= 0) {
+            g.step(block);
+            check(post(g.g, 21, static_cast<float>(c.record)) == N60_STATUS_OK, "record while deferred", rate);
+            g.step(block);
+        }
+        check(settled(g), "the republish goes live", rate);
+        uint32_t state = g.shed(21);
+        for (uint32_t i = 0; i < maxBlocks && state != c.expect; ++i) {
+            g.step(block);
+            state = g.shed(21);
+        }
+        check(state == c.expect, c.what, rate, state);
+        stepBoth(g, nullptr, block, 16);
+        check(g.shed(21) == c.expect, c.what, rate, g.shed(21));
+    }
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -906,6 +1353,11 @@ int main(int argc, char **argv) {
         if (!quick) builtShedAt(rate, stress);
         idleWakeAt(rate);
         allocationAt(rate);
+        for (const Shape &s : republishShapes()) {
+            republishAt(rate, s.lanes == 8 ? stress : ref, s);  // the large denoiser at the smallest allowance
+            if (!quick && s.lanes == 8) republishAt(rate, ref, s);
+        }
+        republishDeferredAt(rate, ref);
         for (uint32_t workers : {0u, 2u}) {
             labAt(rate, "lab: every-stage stereo", 2, 2, 8192, ref, workers);
             labAt(rate, "lab: R2 5.1 + 2 subs", 6, 2, 4096, ref, workers);
