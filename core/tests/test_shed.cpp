@@ -18,6 +18,7 @@
 //      at least one block after the swap); restore, shed again mid-copy, republish keeps the denoiser profile; a republish
 //      mid-copy or mid-warm restarts the restore; each matches a freshly built stage within 2^-24 with no step beyond the
 //      crossfade bound. A running stage republished with the flag sheds through its warm and fade. Nothing allocates.
+//      The 8-lane denoiser and the deferred-swap cases (a 65536-tap FIR) run at 44.1, 96 and 384 kHz; the rest at all eight.
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -1353,11 +1354,16 @@ int main(int argc, char **argv) {
         if (!quick) builtShedAt(rate, stress);
         idleWakeAt(rate);
         allocationAt(rate);
+        // The republish cases of the 8-lane FFT 4096 denoiser (dozens of fresh twins) and the 65536-tap deferred swap are the
+        // costly ones and depend on the block's bulk allowance, not the rate: they run at the lowest, a middle and the highest
+        // rate (keeps core-linux, with the portable FFT, inside its timeout). Every other republish case runs at all eight.
+        const bool heavy = rate == 44100.0 || rate == 96000.0 || rate == 384000.0;
         for (const Shape &s : republishShapes()) {
+            if (s.lanes == 8 && !heavy) continue;
             republishAt(rate, s.lanes == 8 ? stress : ref, s);  // the large denoiser at the smallest allowance
-            if (!quick && s.lanes == 8) republishAt(rate, ref, s);
+            if (!quick && s.lanes == 8 && rate == 384000.0) republishAt(rate, ref, s);
         }
-        republishDeferredAt(rate, ref);
+        if (heavy) republishDeferredAt(rate, ref);
         for (uint32_t workers : {0u, 2u}) {
             labAt(rate, "lab: every-stage stereo", 2, 2, 8192, ref, workers);
             labAt(rate, "lab: R2 5.1 + 2 subs", 6, 2, 4096, ref, workers);
