@@ -144,7 +144,7 @@ enum SpeakerRoutingCompiler {
         // Outputs that took a speaker's C, with the FIR they have without it, so a speaker whose C does not fit one of
         // its ways drops C from all of them (a partial C would break the sum).
         var compensatedOutputs: [(output: Int, speaker: Int, withoutC: UnifiedGraphDriverFIR?)] = []
-        var failedSpeakers: Set<Int> = []
+        var failedSpeakers: [Int: PhaseCompensationSkipReason] = [:]
         for (position, endpoint) in endpoints.enumerated() {
             var entries: [UnifiedGraphRouteEntry] = []
             var owner: RoutedWay?
@@ -200,10 +200,16 @@ enum SpeakerRoutingCompiler {
                 if way.realisation == .phaseCompensated, way.highPass != nil || way.lowPass != nil,
                    let c = compensations[ownerSpeaker] {
                     if let merged = Self.compensatedDriverFIR(c, linearisation: driverFIR, firScheme: base.firScheme) {
-                        compensatedOutputs.append((position, ownerSpeaker, driverFIR))
-                        driverFIR = merged
+                        // G54: the budget covers C and the way's linearisation together (the group delays add).
+                        if let policy = phase, Int(merged.latencyFrames) > policy.budget.frames(sampleRate: base.sampleRate) {
+                            let ms = Double(merged.latencyFrames) / base.sampleRate * 1_000
+                            failedSpeakers[ownerSpeaker] = .overBudget(milliseconds: ms)
+                        } else {
+                            compensatedOutputs.append((position, ownerSpeaker, driverFIR))
+                            driverFIR = merged
+                        }
                     } else {
-                        failedSpeakers.insert(ownerSpeaker)
+                        failedSpeakers[ownerSpeaker] = .tooLong
                     }
                 }
                 crossover = UnifiedGraphCrossover(
@@ -223,14 +229,14 @@ enum SpeakerRoutingCompiler {
                 driverFIR: driverFIR, thermalLimit: thermalLimit))
             latencies.append((protection?.latencyFrames(sampleRate: base.sampleRate) ?? 0) + (driverFIR?.latencyFrames ?? 0))
         }
-        for (output, speaker, withoutC) in compensatedOutputs where failedSpeakers.contains(speaker) {
+        for (output, speaker, withoutC) in compensatedOutputs where failedSpeakers[speaker] != nil {
             outputs[output].driverFIR = withoutC
             latencies[output] = (outputs[output].protection?.latencyFrames(sampleRate: base.sampleRate) ?? 0)
                 + (withoutC?.latencyFrames ?? 0)
         }
-        for speaker in failedSpeakers.sorted() {
+        for (speaker, reason) in failedSpeakers.sorted(by: { $0.key < $1.key }) {
             let s = routing.speakers[speaker]
-            notes.append(.phaseCompensationSkipped(speaker: s.name.isEmpty ? s.id.uuidString : s.name, reason: .tooLong))
+            notes.append(.phaseCompensationSkipped(speaker: s.name.isEmpty ? s.id.uuidString : s.name, reason: reason))
         }
         // Alignment: every physical output ends up with the same total latency (the largest limiter latency, plus, E37 S4a,
         // the latest device's path latency). With no device latencies this is the integer alignment it always was.

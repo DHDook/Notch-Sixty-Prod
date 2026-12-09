@@ -776,10 +776,11 @@ extension FeatureFlag {
     /// E38 S9 (I4): crossover phase modes. The Speakers page and the guided Speakers step get a phase picker (minimum,
     /// linear, phase-compensated Full) with its latency, a latency budget (100 ms, or Music only up to 250 ms) and a
     /// per-system Video mode; the translator adds the `BASS_MGMT` phase trailer with taps designed off the main actor per
-    /// rate. Swift only; the engine never reads it. Off: no picker and the graph is today's, bit for bit. Graduated in S10.
+    /// rate. Swift only; the engine never reads it. Off: no picker and the graph is today's, bit for bit. Graduated in S10 part 2 (8 Dec 2026): available, on by default.
     static let crossoverPhaseModes = FeatureFlag(
         id: "e38.crossover-phase-modes",
         title: "Crossover phase modes",
-        epic: "E38"
+        epic: "E38",
+        graduated: true
     )
 }

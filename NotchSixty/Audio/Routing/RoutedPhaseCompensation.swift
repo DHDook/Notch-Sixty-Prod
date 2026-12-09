@@ -143,7 +143,7 @@ extension SpeakerRoutingCompiler {
                 continue
             }
             guard let outcome = policy.lookup(key) else {
-                pending.append(key)
+                if !pending.contains(key) { pending.append(key) }
                 notes.append(.phaseCompensationSkipped(speaker: name, reason: .designing))
                 continue
             }
@@ -182,5 +182,49 @@ extension SpeakerRoutingCompiler {
         return UnifiedGraphDriverFIR(
             kind: N60_STAGE_DRIVER_FIR.rawValue, groupDelayFrames: delay, latencyFrames: lin.latencyFrames + UInt32(c.latencyFrames),
             params: taps)
+    }
+}
+
+/// G54: C convolved with a way's linearisation, kept by content so a republish that changes nothing about the speaker does
+/// not repeat the convolution (up to about 191k taps by the linearisation's length). Main actor in practice (the compile
+/// runs there); locked so tests off it are safe. Control plane only.
+final class MergedFIRCache: @unchecked Sendable {
+    static let shared = MergedFIRCache()
+    static var capacity: Int { 8 }
+
+    private struct Key: Hashable {
+        var cCount: Int
+        var linCount: Int
+        var digest: Int
+    }
+
+    private let lock = NSLock()
+    private var entries: [Key: [Float]] = [:]
+    private var order: [Key] = []
+    private var hitCount = 0
+
+    /// Merges served from the cache (tests).
+    var hits: Int { lock.lock(); defer { lock.unlock() }; return hitCount }
+
+    func merged(_ c: [Float], _ lin: [Float]) -> [Float] {
+        var hasher = Hasher()
+        for tap in c { hasher.combine(tap.bitPattern) }
+        hasher.combine(-1)
+        for tap in lin { hasher.combine(tap.bitPattern) }
+        let key = Key(cCount: c.count, linCount: lin.count, digest: hasher.finalize())
+        lock.lock()
+        if let hit = entries[key] {
+            hitCount += 1
+            if let index = order.firstIndex(of: key) { order.append(order.remove(at: index)) }
+            lock.unlock()
+            return hit
+        }
+        lock.unlock()
+        let product = MIMOUnroutedPlantModel.convolve(c, lin)
+        lock.lock()
+        if entries.updateValue(product, forKey: key) == nil { order.append(key) }
+        while order.count > Self.capacity { entries[order.removeFirst()] = nil }
+        lock.unlock()
+        return product
     }
 }

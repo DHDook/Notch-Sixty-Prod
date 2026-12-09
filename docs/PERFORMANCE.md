@@ -23,6 +23,7 @@ budgets for the portable engine core (`libn60core`). Harness: `core/bench/n60_be
 | R14 / R15 / R16 | Rebuild in progress (E23 S6): the R1 chain, the R2 chain, and 8 lanes of distinct 262,144-tap FIRs; only the blocks from a publish until the rebuild ends (old and new snapshots rendering together through warm-up and fade) are timed, and `publish_ms` records the control-thread cost of `n60_graph_publish` |
 | R17 | E35 crosstalk canceller alone on a stereo pair, taps the power of two at or above 40 ms (2,048 at 48 kHz, 16,384 at 384 kHz); also run at a 16-frame "tiny" block |
 | R18 | E35 surround from two speakers: 7.1 virtual-speaker render (20 ms early responses, 80 ms tail) into the R17 canceller on one thread; also run at the 16-frame "tiny" block |
+| R22 | E38 routed phase compensation: four way lanes (two stereo two-way speakers), each with a DRIVER_FIR of the longest C the product builds (L = 250 ms less the 256-frame partition, 2L + 1 taps) |
 | R21 | E38 crossover phase: the R1 chain on stereo plus one sub with the longest linear-phase BASS_MGMT trailer (L = 250 ms less the 256-frame partition, 2L + 1 taps on the mains and on the bass sum) |
 | R5 | Layout 9.1.6 binaural, 8192 taps |
 | R6 | 32 PEQ stages x 16 sections (512-slot cap) |
@@ -367,3 +368,20 @@ The trailer adds about 2 points of mean load at 384 kHz over R1. Budget: the R1 
 over the same run's R1 ref mean (1.8x to 2.1x), which reads 23.5% mean and 30% p99.9 at 384 kHz; the first nightly
 `macos-full` bench run replaces them. If the hosted mean breaches 25% at 384 kHz, the Music-only budget's L is capped
 lower at that rate.
+
+## R22: routed phase compensation at the Music-only budget (E38 S10 part 2, G53)
+
+Four way lanes (two stereo two-way speakers), each with the DRIVER_FIR a phase-compensated speaker carries: the shared C at
+its longest, 2L + 1 taps with L = 250 ms (the Music-only budget, Q16) less the 256-frame partition, so about 191,000 taps per
+way at 384 kHz on the long scheme. A way that also has a linearisation merges C with it and is capped by the same scheme
+(the compiler plays minimum phase with a note beyond it, or beyond the budget). Local M4, load % of the reference block
+period, best of 5:
+
+| Rate (kHz) | 44.1 | 48 | 88.2 | 96 | 176.4 | 192 | 352.8 | 384 |
+|---|---|---|---|---|---|---|---|---|
+| R22 mean | 0.4 | 0.4 | 0.8 | 0.9 | 1.7 | 1.8 | 4.0 | 4.2 |
+| R22 p99.9 | 2.0 | 2.2 | 2.2 | 2.3 | 3.5 | 3.8 | 6.3 | 7.0 |
+
+Budget: the R1 limits (mean at most 25%, p99.9 at most 50%), in `budgets.json`; the worst case reads about 4% mean and 7%
+p99.9 at 384 kHz, so the routed C needs no lower cap. The baseline rows are provisional: this run scaled per rate by the
+committed R1 ref mean over the same run's R1 ref mean (1.75x to 2.1x); the first nightly `macos-full` bench run replaces them.

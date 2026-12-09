@@ -303,7 +303,8 @@ struct ProductionRoutingEditorView: View {
             Text(Self.compensationFigure(model.phaseCompensationDesign(speaker), sampleRate: model.context.sampleRate))
                 .font(DesignType.caption.font).monospacedDigit().foregroundStyle(.secondary)
         }
-        Text("Routed speakers play minimum phase until the session realises compensation (E38 S10 part 2).")
+        .task(id: model.configuration) { model.requestPhaseCompensationDesign(speaker) }
+        Text("Low-latency output and Video mode play minimum phase; the choice is kept.")
             .font(DesignType.caption.font).foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
     }
