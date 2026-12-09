@@ -21,7 +21,7 @@
 //     10 kHz keeps it near 0).
 //   case <rate> <amount%> <plr_db> <true_peak_dbtp> <lufs> <ceiling_over> <readback_avg_db> <loud_change_db> <hf_excess_db>
 //        <hf_bands> <top_octave_db> <onset_rise_db>
-// and, for the same master normalised to a sample peak of -0.2 dBFS (so the ceiling engages), one line per Amount 25, 50
+// and, for the same master normalised to a sample peak of -0.009 dBFS (so the ceiling engages), one line per Amount 25, 50
 // and 100%:
 //   loud <rate> <amount%> <ceiling_over> <readback_ceiling_max_db>
 // The Python driver holds the limits.
@@ -289,20 +289,22 @@ void runRate(double rate) {
     size_t lm = 0, lr = 0;
     const std::vector<Vec> m = render(rate, mastering, 2, x, nullptr, &lm);
 
-    auto restore = [&](float amount, n60_restore_readback *back, const std::vector<Vec> &in) {
+    // Attacks and Contrast as the v63 fields (Attacks -1..1, negative = Soften; Contrast 0..1).
+    auto restoreAC = [&](float attacks, float contrast, n60_restore_readback *back, const std::vector<Vec> &in) {
         n60_restore_settings s;
         std::memset(&s, 0, sizeof s);
         s.structSize = sizeof s;
         n60_restore_default_settings(&s);
-        // The retired Amount at Character 0.5 in the v63 fields: Attacks = amount, Contrast = amount / 10 (a Punch-led setting, as the PLR acceptance needs).
-        s.attacks = amount;
-        s.contrast = amount * 0.1f;
+        s.attacks = attacks;
+        s.contrast = contrast;
         float p[N60_RESTORE_PARAM_COUNT];
         if (n60_restore_build_params(&s, rate, p, N60_RESTORE_PARAM_COUNT, nullptr) != N60_STATUS_OK)
             std::fprintf(stderr, "params failed at %.0f\n", rate);
         const n60_stage_desc st[1] = {stage(N60_STAGE_DYN_RESTORE, kId, p, N60_RESTORE_PARAM_COUNT, 0x3)};
         return render(rate, st, 1, in, back, &lr);
     };
+    // The retired Amount at Character 0.5 in the v63 fields: Attacks = amount, Contrast = amount / 10 (a Punch-led setting, as the PLR acceptance needs).
+    auto restore = [&](float amount, n60_restore_readback *back, const std::vector<Vec> &in) { return restoreAC(amount, amount * 0.1f, back, in); };
     const std::vector<Vec> r = restore(0.0f, nullptr, m);
     const size_t tail3 = n - size_t(3.0 * rate), tail6 = n - size_t(6.0 * rate);
     const double lufsR3 = loudness(rate, r, tail3, n);
@@ -358,12 +360,28 @@ void runRate(double rate) {
                     double(back.averageLiftDb), change, bands ? excess : 0.0, bands, top, onset(y[0]) - onsetR);
         std::fflush(stdout);
     }
-    // The same master normalised to a sample peak of -0.2 dBFS (above C), so the lifted onsets run into the ceiling.
+    // Soften (Attacks -100%) and a Contrast-led setting (Contrast 100%, Attacks 10%), E38 G61: the same measurements.
+    struct Mode { const char *name; float attacks, contrast; };
+    const Mode modes[2] = {{"soften", -1.0f, 0.0f}, {"contrast", 0.1f, 1.0f}};
+    for (const Mode &md : modes) {
+        n60_restore_readback back;
+        const std::vector<Vec> y = restoreAC(md.attacks, md.contrast, &back, m);
+        double over = -1.0;
+        for (size_t c = 0; c < 2; ++c)
+            for (size_t i = 0; i < n; ++i)
+                over = std::max(over, double(std::fabs(y[c][i])) - std::max(kC, double(std::fabs(r[c][i]))));
+        const double tp = truePeakDb(y), lufs = loudness(rate, y, 0, n);
+        const double change = loudness(rate, y, tail3, n) - lufsR3;
+        std::printf("mode %s %.0f %.6f %.4f %.4f %.4f %.4f %.4f\n", md.name, rate, over, double(back.averageLiftDb), change, onset(y[0]) - onsetR,
+                    tp - lufs, double(back.liftMaxDb[0] + back.liftMaxDb[1] + back.liftMaxDb[2]));
+        std::fflush(stdout);
+    }
+    // The same master normalised to a sample peak of -0.009 dBFS (above C), so the lifted onsets run into the ceiling.
     double peak = 0.0;
     for (const Vec &lane : m)
         for (float v : lane) peak = std::max(peak, double(std::fabs(v)));
     std::vector<Vec> loud = m;
-    const double g = 0.977237221 / std::max(peak, 1e-30);
+    const double g = 0.999 / std::max(peak, 1e-30);
     for (Vec &lane : loud)
         for (float &v : lane) v = float(double(v) * g);
     const std::vector<Vec> rl = restore(0.0f, nullptr, loud);

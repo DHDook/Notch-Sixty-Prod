@@ -106,10 +106,12 @@ enum RsParam : uint32_t {
 
 // Fixed constants of the gain law (design note point 1; S13 may tune them within +/-50%, final values in the E38 Log).
 constexpr double kFastAttackMs = 0.25;
-constexpr double kShortMs = 50.0;
+constexpr double kShortMs = 70.0;  // E38 G48: 70 ms (was 50) for the contrast step margin
 constexpr double kRiseMs = 0.15;
 constexpr double kFallMs = 20.0;
 constexpr double kKneeDb = 3.0;
+constexpr double kPunchWeight = 2.0;     // dT and dB enter the knee weighted (E38 G48: contrast weight raised from 2 to 2.8 for the contrast-step margin; the punch weight stays 2)
+constexpr double kContrastWeight = 2.8;
 // Noise dead zone on dT and dB ahead of the knee (E38 G36, owner 8 Dec 2026): 1 dB on the mid and high bands; the low
 // band's detector band is narrow (by default a 100 Hz high-pass under a 120 Hz corner), so its own level fluctuates more
 // and its dead zone is 3 dB on dT and 2 dB on dB.
@@ -172,6 +174,7 @@ struct RsDesign {
     uint32_t nSplit;  // 4 with the unity top band, 3 when kTopHz is not below 0.45 fs
     double aFast, aSlow, rel, cShort, cRef, rise, fall;
     uint32_t holdLen[kBands];
+    double deadP[kBands], deadC[kBands];  // the dead zones as linear ratios: peak (20 log10) and mean-square (10 log10)
     float seen[kParams];
 };
 
@@ -200,7 +203,7 @@ struct RsRun {
 struct RsShared {
     uint32_t W, L, D, excl;
     uint32_t M, Lc;            // L = M + Lc: the lift leads the bands by M frames, the ceiling looks Lc frames ahead
-    uint32_t lanesOff, xRingOff, rRingOff, dRingOff, boxOff, dqValOff, dqIdxOff, scratchOff, tmpOff;
+    uint32_t lanesOff, xRingOff, rRingOff, dRingOff, boxOff, dqValOff, dqIdxOff, scratchOff, tmpOff, segOff;
     double rate, fc, xStep, slewStep, ceilRel, avgCoef, gSmooth;
     uint32_t armSteps;         // kArmS in control steps
     RsDesign k;
@@ -220,6 +223,7 @@ uint32_t *dqVal(RsShared &S) { return reinterpret_cast<uint32_t *>(base(S) + S.d
 uint32_t *dqIdx(RsShared &S) { return reinterpret_cast<uint32_t *>(base(S) + S.dqIdxOff); }
 float *scratchOf(RsShared &S) { return reinterpret_cast<float *>(base(S) + S.scratchOff); }
 double *tmpOf(RsShared &S) { return reinterpret_cast<double *>(base(S) + S.tmpOff); }
+float *segOf(RsShared &S) { return reinterpret_cast<float *>(base(S) + S.segOff); }
 
 uint32_t latencyFor(double rate) { return std::max<uint32_t>(1u, static_cast<uint32_t>(std::lround(kLatencyMs * 1e-3 * rate))); }
 uint32_t decimationFor(double rate) { return std::max<uint32_t>(1u, static_cast<uint32_t>(std::lround(rate / kControlRate))); }
@@ -229,7 +233,7 @@ uint32_t leadFor(uint32_t L) { return L / 8; }
 
 // Byte layout of the shared block for W lanes at `rate`: fixed record, lanes, rings, ceiling arrays, scratch, per-lane temps.
 struct Layout {
-    size_t lanes, xRing, rRing, dRing, box, dqV, dqI, scratch, tmp, total;
+    size_t lanes, xRing, rRing, dRing, box, dqV, dqI, scratch, tmp, seg, total;
 };
 Layout layoutFor(uint32_t W, double rate) {
     const size_t L = latencyFor(rate), M = leadFor(uint32_t(L)), Lc = L - M;
@@ -244,6 +248,7 @@ Layout layoutFor(uint32_t W, double rate) {
     o.dqI = at; at += up(sizeof(uint32_t) * (Lc + 1));
     o.scratch = at; at += up(sizeof(float) * W * kSplit * kChunk);
     o.tmp = at; at += up(sizeof(double) * W * 2);
+    o.seg = at; at += up(sizeof(float) * W * 2 * kChunk);
     o.total = at;
     return o;
 }
@@ -279,6 +284,10 @@ void designAll(RsShared &S, const float *p) {
     S.k.rel = poleAt(S.fc, p[kRelease]);
     S.k.cShort = poleAt(S.fc, kShortMs);
     S.k.cRef = poleAt(S.fc, double(p[kWindow]) * 1000.0);
+    for (uint32_t b = 0; b < kBands; ++b) {
+        S.k.deadP[b] = std::pow(10.0, (b == 0 ? kDeadLowPunchDb : kDeadDb) / 20.0);
+        S.k.deadC[b] = std::pow(10.0, (b == 0 ? kDeadLowContrastDb : kDeadDb) / 10.0);
+    }
     S.k.rise = poleAt(S.fc, kRiseMs);
     S.k.fall = poleAt(S.fc, kFallMs);
     std::memcpy(S.k.seen, p, sizeof S.k.seen);
@@ -338,7 +347,14 @@ double knee(double x) {
     return x - 0.5 * kKneeDb;
 }
 
+// The -70 to -60 dBFS ease of the gain law, in the linear domain: the mean-square level is outside the window (so the ease is
+// 0 or 1) in nearly every control step, and log10 runs only inside it (E38 G40).
 double ease(double msLinked) {
+    constexpr double kLo = 1.0e-7;  // -70 dBFS mean square (kFloorDb)
+    constexpr double kHi = 1.0e-6;  // kFloorDb + kEaseDb
+    static_assert(kFloorDb == -70.0 && kEaseDb == 10.0, "ease() window bounds follow kFloorDb and kEaseDb");
+    if (msLinked <= kLo) return 0.0;
+    if (msLinked >= kHi) return 1.0;
     const double t = std::min(1.0, std::max(0.0, (10.0 * std::log10(msLinked) - kFloorDb) / kEaseDb));
     return t * t * (3.0 - 2.0 * t);
 }
@@ -385,15 +401,20 @@ void controlStep(RsShared &S, double link) N60_RT_NONBLOCKING {
             l.msR[b] = std::max(kMsFloor, ms + cR * (l.msR[b] - ms));
             // The dead zone keeps a steady signal's own level fluctuations below the knee; Attacks and Contrast scale the output, so
             // every lift (and the punch rise) grows in proportion to it.
-            const double dT = std::max(0.0, ratioDb(l.fast[b], l.slow[b]) - (b == 0 ? kDeadLowPunchDb : kDeadDb));
-            const double dB = std::max(0.0, 0.5 * ratioDb(l.msS[b], l.msR[b]) - (b == 0 ? kDeadLowContrastDb : kDeadDb));
             // Attacks > 0 lifts onsets (punch), Attacks < 0 turns them down (soften, owner 8 Dec 2026: the same dT, a negative
             // gain); Contrast lifts the level above the running level. Each term scales its own output, so every one grows
             // in proportion to its control. The lift is capped at Range together; the soften has its own smoothing state
             // (fast attack down, slow recovery) because it can coexist with a Contrast lift.
+            // The dead zones compare in the linear domain, so the logs run only for a band outside them; with the ease at 0
+            // (below -70 dBFS) the lift and soften are exactly 0 whatever the ratios.
             const double e = ease(l.msS[b]);
-            const double tP = std::min(u.range, knee(2.0 * u.band[b] * dT));
-            const double tC = std::min(u.range, knee(2.0 * u.band[b] * dB));
+            double tP = 0.0, tC = 0.0;
+            if (e != 0.0) {
+                const double dT = l.fast[b] > l.slow[b] * S.k.deadP[b] ? std::max(0.0, ratioDb(l.fast[b], l.slow[b]) - (b == 0 ? kDeadLowPunchDb : kDeadDb)) : 0.0;
+                const double dB = l.msS[b] > l.msR[b] * S.k.deadC[b] ? std::max(0.0, 0.5 * ratioDb(l.msS[b], l.msR[b]) - (b == 0 ? kDeadLowContrastDb : kDeadDb)) : 0.0;
+                tP = std::min(u.range, knee(kPunchWeight * u.band[b] * dT));
+                tC = std::min(u.range, knee(kContrastWeight * u.band[b] * dB));
+            }
             const double g = e * std::min(u.range, std::max(0.0, u.attacks) * tP + u.contrast * tC);
             const double sg = -e * std::max(0.0, -u.attacks) * tP;
             double G = l.gDb[b];
@@ -600,6 +621,7 @@ void restoreInit(SnapHeader *h, const StageRec &r) {
     S.dqIdxOff = static_cast<uint32_t>(o.dqI);
     S.scratchOff = static_cast<uint32_t>(o.scratch);
     S.tmpOff = static_cast<uint32_t>(o.tmp);
+    S.segOff = static_cast<uint32_t>(o.seg);
     S.rate = rate;
     S.fc = rate / double(S.D);
     S.xStep = 1.0 / (kXfadeMs * 1e-3 * rate);
@@ -656,6 +678,146 @@ uint64_t restoreCarry(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING {
     return bytes;
 }
 
+// A run of n frames (n <= D - count, so the next control step can only fall on its last frame) of a stage that is not at
+// rest, processed lane by lane (E38 G40): a lane's detectors, gains and band sums touch only its own state, so each lane
+// runs the whole run before the next. Frame-level work (the control step, the ceiling's min queue and boxcar, the
+// average) is a light pass over the run's per-frame results. The arithmetic and its order per lane, per frame and in
+// the lane sums are those of the one-frame path below, so the output is the same.
+void runSegment(RsShared &S, float *const *lanes, const uint32_t *laneIdx, const float *p, double link, uint32_t off, uint32_t i0,
+                uint32_t n, double &cMin) N60_RT_NONBLOCKING {
+    const uint32_t W = S.W, Lc = S.Lc, M = S.M, D = S.D;
+    RsLane *ln = lanesOf(S);
+    float *rr = rRing(S), *dr = dRing(S), *xr = xRing(S), *seg = segOf(S);
+    RsRun &u = S.run;
+    const double C = double(kCeiling);
+    const double gSm = S.gSmooth;
+    const bool top3 = S.k.nSplit == kSplit;
+    const uint32_t rp0 = u.rampPos;
+    const uint32_t nRamp = rp0 < D ? std::min(n, D - rp0) : 0u;
+    const bool endsRamp = nRamp != 0 && rp0 + nRamp == D;
+    const uint32_t xp0 = u.xPos;
+    uint32_t qa[kChunk];
+    bool za[kChunk];
+    for (uint32_t j = 0; j < n; ++j) {
+        qa[j] = kOne;
+        za[j] = true;
+    }
+    for (uint32_t k = 0; k < W; ++k) {
+        RsLane &l = ln[k];
+        float *rS = seg + size_t(k) * 2 * kChunk, *dS = rS + kChunk;
+        const float *bnd[kSplit];
+        for (uint32_t b = 0; b < kSplit; ++b) bnd[b] = bandPtr(S, k, b) + i0;
+        uint32_t xp = xp0;
+        for (uint32_t j = 0; j < n; ++j) {
+            const bool ramping = j < nRamp;
+            const bool last = ramping && endsRamp && j + 1 == nRamp;
+            // The bands now (for the detectors) and M frames ago (lifted): the lift leads the audio by M frames.
+            float xn[kSplit];
+            for (uint32_t b = 0; b < kBands; ++b) xn[b] = bnd[b][j];
+            xn[3] = top3 ? bnd[3][j] : 0.0f;  // the unity band above kTopHz
+            float xd[kSplit];
+            if (M != 0) {
+                float *slot = xr + (size_t(k) * M + xp) * kSplit;
+                for (uint32_t b = 0; b < kSplit; ++b) {
+                    xd[b] = slot[b];
+                    slot[b] = xn[b];
+                }
+                xp = xp + 1 == M ? 0u : xp + 1;
+            } else {
+                for (uint32_t b = 0; b < kSplit; ++b) xd[b] = xn[b];
+            }
+            double x[kBands];
+            for (uint32_t b = 0; b < kBands; ++b) {
+                x[b] = static_cast<double>(xd[b]);
+                if (ramping) l.gCur[b] = last ? l.gTgt[b] : l.gCur[b] + l.gInc[b];
+                const double gs = l.gCur[b] + gSm * (l.gS[b] - l.gCur[b]);
+                l.gS[b] = std::fabs(gs - l.gCur[b]) < kGainSnap ? l.gCur[b] : gs;
+            }
+            const double top = static_cast<double>(xd[3]);
+            const double ref = x[0] + x[1] + x[2] + top;
+            const double y = l.gS[0] * x[0] + l.gS[1] * x[1] + l.gS[2] * x[2] + top;
+            const float rf = static_cast<float>(ref);
+            const float df = static_cast<float>(y - ref);
+            rS[j] = rf;
+            dS[j] = df;
+            if (df != 0.0f) {
+                za[j] = false;
+                const double T = std::max(C, std::fabs(double(rf)));
+                const double ad = std::fabs(double(df));
+                const double cl = std::min(1.0, (T - (df > 0.0f ? double(rf) : -double(rf))) / ad);
+                const uint32_t ql = cl >= 1.0 ? kOne : static_cast<uint32_t>(std::max(0.0, cl) * kQuant);
+                qa[j] = std::min(qa[j], ql);
+            }
+            // Detectors, on the bands now.
+            double v0 = static_cast<double>(xn[0]);
+            if (S.k.hpOn != 0) v0 = bsplit::runBqD(S.k.hp, l.dhp, v0);
+            const double v[kBands] = {v0, static_cast<double>(xn[1]), static_cast<double>(xn[2])};
+            for (uint32_t b = 0; b < kBands; ++b) {
+                const double v2 = v[b] * v[b];
+                l.pAcc[b] = std::max(l.pAcc[b], std::fabs(v[b]));
+                l.mAcc[b] += v2;
+            }
+        }
+    }
+    if (M != 0) u.xPos = (xp0 + n) % M;
+    u.rampPos = rp0 + nRamp;
+    u.count += n;
+    if (u.count == D) {
+        u.count = 0;
+        controlStep(S, link);
+        // Hysteresis: the short (70 ms) level starts from the floor at a wake, so the rest test waits until some band has
+        // reached -90 dBFS (or 100 ms have passed: material that never does gets no lift either way).
+        if (u.awakeSteps < S.armSteps) ++u.awakeSteps;
+        if (!atRest(S)) {
+            u.restArm = 1;
+        } else if (u.restArm != 0 || u.awakeSteps >= S.armSteps) {
+            restDetectors(S);
+            snapSlews(S, p);
+        }
+    }
+    // Ceiling and the frame-level state, one frame at a time: A <= the c every lane allowed Lc frames ago; c falls to A
+    // at once and rises toward it over 5 ms.
+    double ca[kChunk];
+    for (uint32_t j = 0; j < n; ++j) {
+        const uint32_t A = ceilingPush(S, qa[j]);
+        const double Ad = double(A) * kInvQuant;
+        if (Ad < u.c) u.c = Ad;
+        else u.c = A == kOne && u.c > 1.0 - 1.0e-9 ? 1.0 : Ad + S.ceilRel * (u.c - Ad);
+        ca[j] = u.c;
+        cMin = std::min(cMin, u.c);
+        // The frame the lift has been exactly 0 for Lc + 1 frames the ceiling rests (once; zeroRun saturates there).
+        const bool toRest = za[j] && u.zeroRun == Lc;
+        u.zeroRun = za[j] ? (u.zeroRun > Lc ? u.zeroRun : u.zeroRun + 1) : 0u;
+        if (toRest) restCeiling(S);
+    }
+    // The output, lane by lane: the r and d rings, delayed by Lc, with the lane sums for the average.
+    double sy[kChunk], sr[kChunk];
+    for (uint32_t j = 0; j < n; ++j) sy[j] = sr[j] = 0.0;
+    const uint32_t pos0 = u.ringPos;
+    for (uint32_t k = 0; k < W; ++k) {
+        float *rk = rr + size_t(k) * Lc, *dk = dr + size_t(k) * Lc;
+        const float *rS = seg + size_t(k) * 2 * kChunk, *dS = rS + kChunk;
+        float *out = lanes[laneIdx[k]] + off + i0;
+        uint32_t pos = pos0;
+        for (uint32_t j = 0; j < n; ++j) {
+            const double rD = rk[pos], dD = dk[pos];
+            rk[pos] = rS[j];
+            dk[pos] = dS[j];
+            pos = pos + 1 == Lc ? 0u : pos + 1;
+            const double T = std::max(C, std::fabs(rD));
+            const double yo = dD == 0.0 ? rD : std::min(T, std::max(-T, rD + ca[j] * dD));
+            out[j] = static_cast<float>(yo);
+            sy[j] += yo * yo;
+            sr[j] += rD * rD;
+        }
+    }
+    u.ringPos = static_cast<uint32_t>((uint64_t(pos0) + n) % Lc);
+    for (uint32_t j = 0; j < n; ++j) {
+        u.py = sy[j] + S.avgCoef * (u.py - sy[j]);
+        u.pr = sr[j] + S.avgCoef * (u.pr - sr[j]);
+    }
+}
+
 void runRestore(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) N60_RT_NONBLOCKING {
     const float *p = paramsOf(h, r);
     RsShared &S = *reinterpret_cast<RsShared *>(sharedState(h, r));
@@ -680,6 +842,13 @@ void runRestore(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames
             if (u.xw >= 1.0) u.xActive = 0;
         }
         for (uint32_t i = 0; i < cn; ++i) {
+            if (u.resting == 0) {
+                // Awake: lane by lane up to the next control step (or the chunk's end).
+                const uint32_t n = std::min(cn - i, D - u.count);
+                runSegment(S, lanes, laneIdx, p, link, off, i, n, cMin);
+                i += n - 1;
+                continue;
+            }
             // Gains for this sample: the interpolation toward the last control step's targets (exact at its end).
             const bool ramping = u.rampPos < D;
             if (ramping) ++u.rampPos;
@@ -751,7 +920,7 @@ void runRestore(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames
                 if (++u.count == D) {
                     u.count = 0;
                     controlStep(S, link);
-                    // Hysteresis: the 50 ms level starts from the floor at a wake, so the rest test waits until some band
+                    // Hysteresis: the short (70 ms) level starts from the floor at a wake, so the rest test waits until some band
                     // has reached -90 dBFS (or 100 ms have passed: material that never does gets no lift either way).
                     if (u.awakeSteps < S.armSteps) ++u.awakeSteps;
                     if (!atRest(S)) {
@@ -794,16 +963,18 @@ void runRestore(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames
     // Telemetry (relaxed): the largest lift per band over the lanes, the ceiling's cut of it, and the average lift.
     float maxLift = 0.0f;
     for (uint32_t b = 0; b < kBands; ++b) {
-        // The lane's total (lift + soften) of the largest magnitude; liftMax follows the largest rise only.
-        double g = 0.0;
+        // liftNow: the lane's total (lift + soften) of the largest magnitude; liftMax: the largest lift alone (G59), so a
+        // lane that is softening never lowers or raises it.
+        double g = 0.0, lift = 0.0;
         for (uint32_t k = 0; k < W; ++k) {
             const double t = ln[k].gDb[b] + ln[k].sDb[b];
             if (std::fabs(t) > std::fabs(g)) g = t;
+            lift = std::max(lift, ln[k].gDb[b]);
         }
         const float gf = static_cast<float>(g);
         maxLift = std::max(maxLift, std::max(0.0f, gf));
         S.liftNow[b].store(floatToBits(gf), std::memory_order_relaxed);
-        atomicMaxFloat(S.liftMax[b], gf);
+        atomicMaxFloat(S.liftMax[b], static_cast<float>(lift));
     }
     const float cut = static_cast<float>((1.0 - cMin) * double(maxLift));
     S.ceilNow.store(floatToBits(cut), std::memory_order_relaxed);
