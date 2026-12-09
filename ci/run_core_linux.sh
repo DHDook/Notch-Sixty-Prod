@@ -5,6 +5,8 @@
 # Debug is built -O1 -g (no NDEBUG): unoptimised, the heaviest design tests run for more than ten minutes each.
 # Usage: ci/run_core_linux.sh [Release] [Debug] (default: both).
 set -euo pipefail
+# E38 G62: the nightly runs the idle test's restore twins at all eight rates; PR CI runs four.
+if [ "${GITHUB_WORKFLOW:-}" = "macOS full" ]; then export N60_IDLE_FULL=1; fi
 cd "$(dirname "$0")/.."
 TMP="${RUNNER_TEMP:-$(mktemp -d)}"
 clang++ --version

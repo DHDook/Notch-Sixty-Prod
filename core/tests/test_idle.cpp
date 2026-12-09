@@ -957,7 +957,13 @@ int main() {
     }
     auditedKinds();
     retiredKindsNeverReused();
+    // E38 G62 (owner, 9 Dec 2026): PR CI runs the per-rate cases at four rates (44.1, 96, 192 and 384 kHz); the nightly
+    // (ci/run_core_linux.sh sets N60_IDLE_FULL under "macOS full") runs all eight. The ThreadSanitizer two-worker step
+    // above and the file-level checks are unchanged. Run time is dominated by the high-rate holds, not by one case.
+    const char *fullEnv = std::getenv("N60_IDLE_FULL");
+    const bool allRates = fullEnv != nullptr && fullEnv[0] == '1';
     for (double rate : kRates) {
+        if (!allRates && rate != 44100 && rate != 96000 && rate != 192000 && rate != 384000) continue;
         fullChainAt(rate);
         wakeAt(rate);
         blockersAt(rate);
