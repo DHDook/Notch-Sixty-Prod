@@ -8,9 +8,13 @@ acceptances, measured independently in double precision (ITU-R BS.1770-4 loudnes
   - the peak-to-loudness ratio (true peak minus integrated loudness) rises with Amount (0 < 25 < 50 < 100%);
   - the onsets rise against the sustain by at least 2 dB at Amount 50% and 100%, never more than Range (the core
     harness's punch acceptance, repeated on this master);
-  - no output sample above max(C, |r|), C = -1 dBFS, both as mastered and normalised to -0.2 dBFS, where the ceiling
-    engages at Amount 50% and 100% (the readback's ceiling peak above 0; at 25% the lift may stay inside it);
+  - no output sample above max(C, |r|), C = -1 dBFS, both as mastered and normalised to -0.009 dBFS, where the ceiling
+    engages at every Amount and rate (the readback's ceiling peak above 0; E38 G50);
   - the readback's average lift within 0.5 dB of the measured loudness change over the last 3 s;
+  - Soften (Attacks -100%) turns the onsets down by 2 dB or more and never past Range, never lifts (the readback's largest
+    lift is 0), the readback's average lift is negative and within 0.5 dB of the measured loudness change; a Contrast-led
+    setting (Contrast 100%, Attacks 10%) raises the loudness (by 2 dB or more) with no more than 0.5 dB rise of the onsets
+    against the sustain (E38 G61);
   - the output in every 1/3-octave band wholly above 20 kHz (below fs / 2) no higher than the input + 0.5 dB.
 """
 from pathlib import Path
@@ -27,6 +31,9 @@ ONSET_MIN_DB = 2.0
 CEILING_SLACK = 1e-6
 AVERAGE_LIMIT_DB = 0.5
 HF_LIMIT_DB = 0.5
+SOFTEN_MIN_DB = 2.0
+CONTRAST_ONSET_MAX_DB = 0.5
+CONTRAST_MIN_DB = 2.0
 
 
 def require(ok, detail):
@@ -89,11 +96,26 @@ def main():
     require(seen == {(float(r), a) for r in RATES for a in AMOUNTS}, "every rate and Amount")
     for row in loud:
         rate, amount, over, ceiling = float(row[1]), int(row[2]), float(row[3]), float(row[4])
-        tag = "%.0f Hz %d%% at -0.2 dBFS" % (rate, amount)
+        tag = "%.0f Hz %d%% at -0.009 dBFS" % (rate, amount)
         print("%s: ceiling margin %.6f, ceiling peak %.2f dB" % (tag, -over, ceiling))
         require(over <= CEILING_SLACK, "%s: a sample %.6f above max(C, |r|)" % (tag, over))
-        if amount >= 50:
-            require(ceiling > 0.0, "%s: the ceiling never engaged" % tag)
+        require(ceiling > 0.0, "%s: the ceiling never engaged" % tag)
+    modes = [line.split() for line in lines if line.startswith("mode ")]
+    require(len(modes) == len(RATES) * 2, "expected %d mode rows, got %d" % (len(RATES) * 2, len(modes)))
+    for row in modes:
+        name, rate = row[1], float(row[2])
+        over, avg, change, onset, plr, lift_max = (float(v) for v in row[3:9])
+        tag = "%.0f Hz %s" % (rate, name)
+        print("%s: ceiling margin %.4f avg lift %.2f vs loudness %.2f dB onset rise %.2f dB PLR %.2f lift max %.2f" % (
+            tag, -over, avg, change, onset, plr, lift_max))
+        require(over <= CEILING_SLACK, "%s: a sample %.6f above max(C, |r|)" % (tag, over))
+        require(abs(avg - change) <= AVERAGE_LIMIT_DB, "%s: average lift %.3f vs loudness change %.3f" % (tag, avg, change))
+        if name == "soften":
+            require(onset <= -SOFTEN_MIN_DB and onset >= -(RANGE_DB + 0.05), "%s: onset change %.3f outside -%.1f..-Range" % (tag, onset, SOFTEN_MIN_DB))
+            require(avg < 0.0 and lift_max <= 0.05, "%s: softening reported average %.3f, largest lift %.3f" % (tag, avg, lift_max))
+        else:
+            require(onset <= CONTRAST_ONSET_MAX_DB, "%s: onset rise %.3f above %.1f dB" % (tag, onset, CONTRAST_ONSET_MAX_DB))
+            require(change >= CONTRAST_MIN_DB, "%s: loudness change %.3f below %.1f dB" % (tag, change, CONTRAST_MIN_DB))
     print("E38 dynamics restore reference ok: %d rates x %d Amounts" % (len(RATES), len(AMOUNTS)))
 
 

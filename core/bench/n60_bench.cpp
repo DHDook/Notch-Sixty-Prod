@@ -76,7 +76,7 @@ static uint32_t profRead(n60_profile_entry *, uint32_t) { return 0; }
 namespace {
 
 constexpr double kRates[] = {44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000};
-constexpr uint32_t kMaxLanes = 32;
+constexpr uint32_t kMaxLanes = 64;  // N60_GRAPH_MAX_CHANNELS (R20c runs 64 lanes)
 
 uint64_t mix(uint64_t x) {
     x += 0x9E3779B97F4A7C15ull;
@@ -277,7 +277,7 @@ void multiband5(Built &b, double rate) {
 }
 
 // E38 S13: the dynamics-restore stage (three lifted bands and a unity top band, detectors, the 1 ms lift lead and
-// look-ahead ceiling) at Amount 100% and the default character on every lane, linked: R20 on 2 lanes, R20b on 8.
+// look-ahead ceiling) at Amount 100% and the default character on every lane, linked: R20 on 2 lanes, R20b on 8, R20c on 64.
 void dynRestore(Built &b, double rate, uint32_t lanes) {
     n60_restore_settings s{};
     s.structSize = sizeof s;
@@ -292,7 +292,7 @@ void dynRestore(Built &b, double rate, uint32_t lanes) {
 }
 
 // Scenario ids. R4 splits into 2 and 8 lanes.
-const char *const kScenarioIds[] = {"R1", "R2", "R3", "R4a", "R4b", "R4c", "R4d", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R12w", "R13", "R13s", "R14", "R15", "R16", "R17", "R18", "R19", "R20", "R20b", "R21", "R22"};
+const char *const kScenarioIds[] = {"R1", "R2", "R3", "R4a", "R4b", "R4c", "R4d", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R12w", "R13", "R13s", "R14", "R15", "R16", "R17", "R18", "R19", "R20", "R20b", "R20c", "R21", "R22"};
 
 bool buildScenario(const std::string &id, double rate, uint32_t block, Built &b) {
     if (id == "R1") { b.begin(rate, block, 4); fullChain(b, rate, 2, 2, 8192); return true; }
@@ -337,6 +337,10 @@ bool buildScenario(const std::string &id, double rate, uint32_t block, Built &b)
     if (id == "R11") { b.begin(rate, block, 2); multiband5(b, rate); return true; }
     if (id == "R20") { b.begin(rate, block, 2); dynRestore(b, rate, 2); return true; }
     if (id == "R20b") { b.begin(rate, block, 8); dynRestore(b, rate, 8); return true; }
+    // E38 S13b (G40): the same stage on the 64-lane maximum.
+    if (id == "R20c") { b.begin(rate, block, 64); dynRestore(b, rate, 64); return true; }
+    // E38 S13b (G40): the same stage on the 64-lane maximum.
+    if (id == "R20c") { b.begin(rate, block, 64); dynRestore(b, rate, 64); return true; }
     // R12 and R12w (E23 S5a): the R1 chain with the idle policy on and exact-zero input. R12 times blocks while idle; R12w
     // times the first non-zero block after idle (the wake block). runCell drives them.
     if (id == "R12" || id == "R12w") { b.begin(rate, block, 4); fullChain(b, rate, 2, 2, 8192); return true; }

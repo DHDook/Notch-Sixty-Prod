@@ -479,7 +479,7 @@ void testPunch(double rate) {
 
 // A double model of the contrast path (character 0): the same LR4 split with the unity top band (band_split.hpp), the low
 // band's detector high-pass, per-step mean squares into 50 ms and window one-poles, the dead zone (low band 2 dB, others 1
-// dB), the contrast weight 2 (1 - w)^2, knee, range, Amount
+// dB), the contrast weight 3, knee, range, Amount
 // and floor ease, and the 0.15 / 20 ms smoothing; gains interpolated linearly over each control step. Returns
 // y = sum g_b x_b + x_top (undelayed).
 Vec contrastModel(double rate, const float *p, const Vec &x) {
@@ -498,7 +498,7 @@ Vec contrastModel(double rate, const float *p, const Vec &x) {
     LaneState sl, sr;
     std::memset(&sl, 0, sizeof sl);
     std::memset(&sr, 0, sizeof sr);
-    const double cS = pole(50.0), cR = pole(double(p[5]) * 1000.0), rise = pole(0.15), fall = pole(20.0);
+    const double cS = pole(70), cR = pole(double(p[5]) * 1000.0), rise = pole(0.15), fall = pole(20.0);
     double msS[3] = {1e-12, 1e-12, 1e-12}, msR[3] = {1e-12, 1e-12, 1e-12}, G[3] = {0, 0, 0}, acc[3] = {0, 0, 0};
     double gCur[3] = {1, 1, 1}, gInc[3] = {0, 0, 0};
     uint32_t count = 0, ramp = D;
@@ -530,7 +530,7 @@ Vec contrastModel(double rate, const float *p, const Vec &x) {
                     msS[b] = std::max(1e-12, ms + cS * (msS[b] - ms));
                     msR[b] = std::max(1e-12, ms + cR * (msR[b] - ms));
                     const double dB = std::max(0.0, 10.0 * std::log10(msS[b] / msR[b]) - (b == 0 ? 2.0 : 1.0));  // dead zone
-                    const double xk = double(p[8 + b]) * 0.01 * 2.0 * dB;
+                    const double xk = double(p[8 + b]) * 0.01 * 2.8 * dB;
                     double g = xk <= 0 ? 0.0 : xk < 3.0 ? xk * xk / 6.0 : xk - 1.5;
                     g = double(p[1]) * std::min(g, double(p[2]));  // Contrast scales the output
                     const double t = std::min(1.0, std::max(0.0, (10.0 * std::log10(msS[b]) + 70.0) / 10.0));
@@ -597,6 +597,24 @@ void testSoften(double rate) {
     for (size_t i = size_t(rate); i + size_t(0.01 * rate) <= x.size(); i += size_t(0.01 * rate))
         worst = std::max(worst, db(rmsOf(ym[0], i, i + size_t(0.01 * rate)) / rmsOf(r[0], i, i + size_t(0.01 * rate))));
     check(worst <= double(m.p[2]) + 0.5, "soften with contrast stays within the range", rate, worst);
+    // E38 G59: a mixed lift-plus-soften setting on a hot master: the ceiling holds on the total, and liftMaxDb reports the lift alone.
+    const Vec h = hits(rate, 2.0, 1.0);
+    P mx(rate, 0.0f);
+    mx.p[0] = -0.5f;
+    mx.p[1] = 1.0f;
+    const Lanes ymx = render(rate, Rig{}, mx.p, {h, h});
+    const Lanes rmx = render(rate, Rig{}, zero.p, {h, h});
+    double over = -1.0;
+    for (size_t i = 0; i < h.size(); ++i) over = std::max(over, std::fabs(double(ymx[0][i])) - std::max(kC, std::fabs(double(rmx[0][i]))));
+    check(over <= 0.0, "lift plus soften keeps no sample above max(C, |r|)", rate, over);
+    n60_graph *gm = build(rate, Rig{}, mx.p);
+    run(gm, {h, h});
+    n60_restore_readback rm;
+    std::memset(&rm, 0, sizeof rm);
+    rm.structSize = sizeof rm;
+    n60_graph_read_restore(gm, kId, &rm);
+    check(rm.liftMaxDb[0] + rm.liftMaxDb[1] + rm.liftMaxDb[2] > 0.5f, "lift plus soften reports the lift alone in liftMaxDb", rate, rm.liftMaxDb[0]);
+    n60_graph_retire(gm);
 }
 
 // Contrast: pink noise stepping between -20 and -14 dBFS RMS every 700 ms.
@@ -625,12 +643,28 @@ void testContrast(double rate) {
         return c ? sum / c : 0.0;
     };
     const float amounts[2] = {0.5f, 1.0f};
-    const double need[2] = {0.4, 0.8};
+    const double need[2] = {0.5, 1.0};  // E38 G48: widened from 0.4 / 0.8 (measured 0.55 / 1.14 at the worst rate)
     for (int a = 0; a < 2; ++a) {
         P p(rate, amounts[a], 0.0f);
         const Lanes y = render(rate, Rig{}, p.p, {x, x});
         const double gr = stepGrowth(y[0]);
         check(gr >= need[a], "contrast step grows", rate, amounts[a], gr);
+        // E38 G51: the same growth measured from the edge itself (the transients included) stays within Range of the
+        // settled growth: no overshoot past the range at the step.
+        {
+            double worstEdge = -1e9;
+            for (size_t e = step; e + step <= n; e += 2 * step) {
+                const size_t s = e + L;
+                if (s < settle) continue;
+                const size_t w = size_t(0.01 * rate);
+                for (size_t i = s; i + w <= s + size_t(0.3 * rate); i += w) {
+                    const double after = db(rmsOf(y[0], i, i + w) / rmsOf(r[0], i, i + w));
+                    const double before = db(rmsOf(y[0], s - size_t(0.3 * rate), s) / rmsOf(r[0], s - size_t(0.3 * rate), s));
+                    worstEdge = std::max(worstEdge, after - before);
+                }
+            }
+            check(worstEdge <= double(p.p[2]) + 0.5, "contrast step including the edge stays within the range", rate, amounts[a], worstEdge);
+        }
         // The double model: 5 ms levels on a 1 ms grid within 0.2 dB.
         // The gain law has no threshold, so it is compared 20 dB lower (-40 / -34 dBFS), where the safety ceiling cannot
         // act (at -14 dBFS RMS pink peaks reach the -1 dBFS ceiling and the ceiling, not the law, is measured).
