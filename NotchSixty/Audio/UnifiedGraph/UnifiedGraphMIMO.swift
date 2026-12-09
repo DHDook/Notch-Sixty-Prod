@@ -1,4 +1,3 @@
-import Accelerate
 import Foundation
 
 /// E19 S6: the graph-side description of `N60_STAGE_MIMO` (ABI v33, `n60/graph.h`). It is a staged, designed filter
@@ -177,34 +176,22 @@ struct UnifiedGraphMIMOStage: Equatable, Sendable {
         let log2n = 13
         let n = 1 << log2n
         guard taps >= 1, taps <= n, filters.taps.count == sources * sources * taps,
-              let setup = vDSP_create_fftsetup(vDSP_Length(log2n), FFTRadix(kFFTRadix2)) else {
+              let plan = CoreSpectrumPlan(size: n) else {
             return [Float](repeating: 1_000, count: sources)
         }
-        defer { vDSP_destroy_fftsetup(setup) }
+        // The transform is libn60core's (E21 S14 part 2, G78): |E_st(f)|^2 for every bin from DC to Nyquist.
         var real = [Float](repeating: 0, count: n)
-        var realp = [Float](repeating: 0, count: n / 2)
-        var imagp = [Float](repeating: 0, count: n / 2)
+        var power = [Double](repeating: 0, count: n / 2 + 1)
         var bounds = [Float](repeating: 0, count: sources)
         for s in 0..<sources {
             var sumSquares: Float = 0
             for t in 0..<sources {
                 let base = (s * sources + t) * taps
                 for i in 0..<n { real[i] = i < taps ? filters.taps[base + i] : 0 }
-                var peak: Float = 0
-                realp.withUnsafeMutableBufferPointer { rp in
-                    imagp.withUnsafeMutableBufferPointer { ip in
-                        var split = DSPSplitComplex(realp: rp.baseAddress!, imagp: ip.baseAddress!)
-                        real.withUnsafeBufferPointer { raw in
-                            raw.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: n / 2) {
-                                vDSP_ctoz($0, 2, &split, 1, vDSP_Length(n / 2))
-                            }
-                        }
-                        vDSP_fft_zrip(setup, &split, 1, vDSP_Length(log2n), FFTDirection(FFT_FORWARD))
-                        // zrip packs DC in realp[0] and Nyquist in imagp[0], both scaled by 2.
-                        peak = max(abs(rp[0]), abs(ip[0])) / 2
-                        for k in 1..<(n / 2) { peak = max(peak, hypotf(rp[k], ip[k]) / 2) }
-                    }
+                real.withUnsafeBufferPointer { x in
+                    power.withUnsafeMutableBufferPointer { plan.power(of: x.baseAddress!, into: $0.baseAddress!) }
                 }
+                let peak = Float(power.max() ?? 0).squareRoot()
                 sumSquares += peak * peak
             }
             bounds[s] = max(1e-4, sumSquares.squareRoot())

@@ -1,4 +1,3 @@
-import Accelerate
 import Foundation
 
 // E33 S9 (design note 18, D2 and D3): the spectrogram and the bit-activity meter. Plain Swift on the analysis
@@ -93,8 +92,8 @@ final class SpectrogramRing {
 
     private let rowLow: [Int]
     private let rowHigh: [Int]
-    private let log2Size: vDSP_Length
-    private let setup: FFTSetup
+    /// libn60core power-spectrum plan (E21 S14 part 2, G78); allocated here, never per column.
+    private let plan: CoreSpectrumPlan
     private let hann: [Float]
     private let invWindowSum: Float
     private var samples: [Float]
@@ -102,9 +101,7 @@ final class SpectrogramRing {
     private var total = 0
     private var sinceColumn = 0
     private var work: [Float]
-    private var real: [Float]
-    private var imag: [Float]
-    private var power: [Float]
+    private var power: [Double]
     private var image: [UInt8]
     private(set) var totalColumns = 0
 
@@ -133,19 +130,14 @@ final class SpectrogramRing {
         }
         rowLow = lows
         rowHigh = highs
-        log2Size = vDSP_Length(log2(Double(fftSize)))
-        setup = vDSP_create_fftsetup(log2Size, FFTRadix(kFFTRadix2))!
+        plan = CoreSpectrumPlan(size: size)!
         hann = (0..<size).map { Float(0.5 - 0.5 * cos(2 * Double.pi * Double($0) / Double(size))) }
         invWindowSum = 1 / hann.reduce(0, +)
         samples = [Float](repeating: 0, count: fftSize)
         work = [Float](repeating: 0, count: fftSize)
-        real = [Float](repeating: 0, count: fftSize / 2)
-        imag = [Float](repeating: 0, count: fftSize / 2)
-        power = [Float](repeating: 0, count: fftSize / 2)
+        power = [Double](repeating: 0, count: fftSize / 2 + 1)
         image = [UInt8](repeating: 0, count: Self.rows * Self.columns)
     }
-
-    deinit { vDSP_destroy_fftsetup(setup) }
 
     var binHz: Double { sampleRate / Double(fftSize) }
 
@@ -183,36 +175,19 @@ final class SpectrogramRing {
     private func writeColumn() {
         // Newest fftSize samples in time order, windowed.
         let tail = fftSize - write
-        samples.withUnsafeBufferPointer { s in
-            work.withUnsafeMutableBufferPointer { w in
-                hann.withUnsafeBufferPointer { h in
-                    vDSP_vmul(s.baseAddress! + write, 1, h.baseAddress!, 1, w.baseAddress!, 1, vDSP_Length(tail))
-                    if write > 0 {
-                        vDSP_vmul(s.baseAddress!, 1, h.baseAddress! + tail, 1, w.baseAddress! + tail, 1, vDSP_Length(write))
-                    }
-                }
-            }
-        }
-        let half = fftSize / 2
+        for i in 0..<tail { work[i] = samples[write + i] * hann[i] }
+        for i in 0..<write { work[tail + i] = samples[i] * hann[tail + i] }
         work.withUnsafeBufferPointer { src in
-            real.withUnsafeMutableBufferPointer { re in
-                imag.withUnsafeMutableBufferPointer { im in
-                    var split = DSPSplitComplex(realp: re.baseAddress!, imagp: im.baseAddress!)
-                    src.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: half) {
-                        vDSP_ctoz($0, 2, &split, 1, vDSP_Length(half))
-                    }
-                    vDSP_fft_zrip(setup, &split, 1, log2Size, FFTDirection(kFFTDirection_Forward))
-                    // The packed real transform is scaled by 2, so |packed| / sum(window) is the sine amplitude.
-                    vDSP_zvmags(&split, 1, &power, 1, vDSP_Length(half))
-                }
-            }
+            power.withUnsafeMutableBufferPointer { plan.power(of: src.baseAddress!, into: $0.baseAddress!) }
         }
-        let scale = invWindowSum * invWindowSum
+        // |X| / sum(window) is half the sine amplitude, so the power carries a factor 4 (the scale the packed vDSP
+        // transform used to supply).
+        let scale = 4 * Double(invWindowSum) * Double(invWindowSum)
         let column = (totalColumns % Self.columns) * Self.rows
         for r in 0..<Self.rows {
-            var peak: Float = 0
+            var peak = 0.0
             for k in rowLow[r]...rowHigh[r] where power[k] > peak { peak = power[k] }
-            let db = peak > 0 ? 10 * log10(peak * scale) : Self.floorDB
+            let db = peak > 0 ? Float(10 * log10(peak * scale)) : Self.floorDB
             let level = min(max((db - Self.floorDB) / -Self.floorDB, 0), 1)
             image[column + r] = UInt8((level * 255).rounded())
         }

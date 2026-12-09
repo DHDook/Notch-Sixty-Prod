@@ -2,7 +2,7 @@ import Foundation
 import XCTest
 @testable import NotchSixty
 
-final class AmbientCompensationTests: XCTestCase {
+class AmbientCompensationTests: XCTestCase {
     func testDisabledConfigurationAlwaysReturnsUnity() throws {
         var configuration = configured()
         configuration.enabled = false

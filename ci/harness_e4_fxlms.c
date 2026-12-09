@@ -5,7 +5,7 @@
  * The microphone hears each output buffer one buffer later, as on real
  * hardware, so the secondary path the core must learn includes that delay.
  */
-#include <complex.h>
+#include "n60_test_complex.h"
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -48,7 +48,7 @@ typedef struct {
     uint64_t count;
     int demodTones;
     double demodHz[4];
-    double complex demod[4];
+    n60cx demod[4];
     float peak;
     bool capsHeld;
     double toneCap, aggregateCap;
@@ -88,7 +88,7 @@ static void sim_measure(Sim *s, int tones, const double *hz) {
     s->demodTones = tones;
     for (int k = 0; k < tones; ++k) {
         s->demodHz[k] = hz[k];
-        s->demod[k] = 0;
+        s->demod[k] = cx(0, 0);
     }
 }
 
@@ -116,7 +116,7 @@ static void sim_run(Sim *s, double seconds) {
                 for (int k = 0; k < s->demodTones; ++k) {
                     const double ph = 2.0 * acos(-1.0)
                                       * fmod(s->demodHz[k] * (double)frame / s->plant.fs, 1.0);
-                    s->demod[k] += e * cexp(-I * ph);
+                    s->demod[k] = cx_add(s->demod[k], cx_scale(cx_expi(-ph), e));
                 }
                 s->count++;
             }
@@ -139,21 +139,21 @@ static void sim_run(Sim *s, double seconds) {
 
 /* Amplitude of tone k in the error over the measurement window. */
 static double sim_tone_amplitude(const Sim *s, int k) {
-    return 2.0 * cabs(s->demod[k]) / (double)s->count;
+    return 2.0 * cx_abs(s->demod[k]) / (double)s->count;
 }
 
-static double complex path_eff(const Plant *p, double hz, uint32_t buffer) {
+static n60cx path_eff(const Plant *p, double hz, uint32_t buffer) {
     double re, im;
     plant_response(p, hz, buffer, &re, &im);
-    return re + I * im;
+    return cx(re, im);
 }
 
-static double complex weight(const N60AdaptiveTonalStatus *st, int k) {
-    return st->weight[k].re + I * st->weight[k].im;
+static n60cx weight(const N60AdaptiveTonalStatus *st, int k) {
+    return cx(st->weight[k].re, st->weight[k].im);
 }
 
-static double complex path_estimate(const N60AdaptiveTonalStatus *st, int k) {
-    return st->path[k].re + I * st->path[k].im;
+static n60cx path_estimate(const N60AdaptiveTonalStatus *st, int k) {
+    return cx(st->path[k].re, st->path[k].im);
 }
 
 /* The standard test plant: 1 ms delay, 800 Hz low-pass, gain 0.5. */
@@ -182,21 +182,21 @@ static void test_decimator(double fs) {
         const uint32_t m = N60AncDecimatorProcess(dec, in, frames, out, frames / d + 1);
         CHECK(m == frames / d, "%.0f Hz: %u outputs", fs, m);
         /* Project the settled half onto the expected delayed tone. */
-        double complex acc = 0;
+        n60cx acc = cx(0, 0);
         double power = 0;
         uint32_t used = 0;
         for (uint32_t i = m / 2; i < m; ++i) {
             const double n = (double)((i + 1) * d - 1) - g;
-            acc += out[i] * cexp(-I * plant_tau() * probes[t] * n / fs);
+            acc = cx_add(acc, cx_scale(cx_expi(-plant_tau() * probes[t] * n / fs), out[i]));
             power += (double)out[i] * out[i];
             used++;
         }
         if (t == 0) {
-            CHECK(fabs(creal(acc) / used - 1.0) < 1e-6, "%.0f Hz: DC gain %.9f", fs, creal(acc) / used);
+            CHECK(fabs(acc.re / used - 1.0) < 1e-6, "%.0f Hz: DC gain %.9f", fs, acc.re / used);
         } else if (t == 1) {
-            const double gain = 2.0 * cabs(acc) / used;
+            const double gain = 2.0 * cx_abs(acc) / used;
             CHECK(fabs(db(gain * gain)) < 0.01, "%.0f Hz: 150 Hz gain %.4f dB", fs, db(gain * gain));
-            CHECK(fabs(carg(acc)) < 1e-3, "%.0f Hz: 150 Hz phase %.2e rad after delay", fs, carg(acc));
+            CHECK(fabs(cx_arg(acc)) < 1e-3, "%.0f Hz: 150 Hz phase %.2e rad after delay", fs, cx_arg(acc));
         } else {
             CHECK(db(2.0 * power / used) < -70.0, "%.0f Hz: alias at 0.6 fd only %.1f dB down", fs,
                   db(2.0 * power / used));
@@ -219,9 +219,9 @@ static N60AdaptiveTonalConfig tonal_config(double fs, int tones, const double *h
 static void seed_exact(N60AdaptiveTonalConfig *c, const Plant *p, uint32_t buffer,
                        double scale, double rotateRad) {
     for (uint32_t k = 0; k < c->toneCount; ++k) {
-        const double complex s = path_eff(p, c->toneHz[k], buffer) * scale * cexp(I * rotateRad);
-        c->toneSeed[k].re = (float)creal(s);
-        c->toneSeed[k].im = (float)cimag(s);
+        const n60cx s = cx_mul(cx_scale(path_eff(p, c->toneHz[k], buffer), scale), cx_expi(rotateRad));
+        c->toneSeed[k].re = (float)s.re;
+        c->toneSeed[k].im = (float)s.im;
     }
 }
 
@@ -244,15 +244,15 @@ static void test_wiener(double fs) {
     const N60AdaptiveTonalStatus st = N60AdaptiveTonalReadStatus(s.core);
     const double lt = c.leakagePerSecond * c.convergenceSeconds;
     for (int k = 0; k < 2; ++k) {
-        const double complex dk = s.plant.dRe[k] + I * s.plant.dIm[k];
-        const double complex wiener = -dk / path_eff(&s.plant, hz[k], buffer);
-        const double complex fixed = wiener / (1.0 + lt);
-        const double complex w = weight(&st, k);
-        CHECK(fabs(db(cabs(w) * cabs(w) / (cabs(wiener) * cabs(wiener)))) < 1.0,
+        const n60cx dk = cx(s.plant.dRe[k], s.plant.dIm[k]);
+        const n60cx wiener = cx_div(cx_neg(dk), path_eff(&s.plant, hz[k], buffer));
+        const n60cx fixed = cx_scale(wiener, 1.0 / (1.0 + lt));
+        const n60cx w = weight(&st, k);
+        CHECK(fabs(db(cx_abs(w) * cx_abs(w) / (cx_abs(wiener) * cx_abs(wiener)))) < 1.0,
               "%.0f Hz tone %d: weight %.2f dB from Wiener", fs, k,
-              db(cabs(w) * cabs(w) / (cabs(wiener) * cabs(wiener))));
-        CHECK(cabs(w - fixed) / cabs(fixed) < 0.01, "%.0f Hz tone %d: %.4f from fixed point", fs,
-              k, cabs(w - fixed) / cabs(fixed));
+              db(cx_abs(w) * cx_abs(w) / (cx_abs(wiener) * cx_abs(wiener))));
+        CHECK(cx_abs(cx_sub(w, fixed)) / cx_abs(fixed) < 0.01, "%.0f Hz tone %d: %.4f from fixed point", fs,
+              k, cx_abs(cx_sub(w, fixed)) / cx_abs(fixed));
         CHECK(st.adapting[k], "%.0f Hz tone %d not adapting", fs, k);
     }
     printf("  wiener %6.0f Hz: residual +%.2f dB over noise, tones -%.1f/-%.1f dB\n", fs, excess,
@@ -265,7 +265,7 @@ static void test_wiener(double fs) {
  * every rate: adaptation runs in seconds, not samples. */
 static void test_rate_identity(void) {
     const double hz[] = {60.0, 120.0};
-    double complex at[RATE_COUNT][2][2];
+    n60cx at[RATE_COUNT][2][2];
     for (size_t r = 0; r < RATE_COUNT; ++r) {
         const double fs = kRates[r];
         const uint32_t buffer = (uint32_t)lround(0.004 * fs);
@@ -277,25 +277,25 @@ static void test_rate_identity(void) {
         Sim s = sim_make(fs, buffer, &c, p);
         /* Normalised by this rate's own Wiener weight, so whole-frame rounding
          * of the plant and buffer delays does not count against the core. */
-        double complex wiener[2];
+        n60cx wiener[2];
         for (int k = 0; k < 2; ++k) {
-            wiener[k] = -(s.plant.dRe[k] + I * s.plant.dIm[k]) / path_eff(&s.plant, hz[k], buffer);
+            wiener[k] = cx_div(cx(-s.plant.dRe[k], -s.plant.dIm[k]), path_eff(&s.plant, hz[k], buffer));
         }
         sim_run(&s, 0.3);
         N60AdaptiveTonalStatus st = N60AdaptiveTonalReadStatus(s.core);
-        for (int k = 0; k < 2; ++k) at[r][0][k] = weight(&st, k) / wiener[k];
+        for (int k = 0; k < 2; ++k) at[r][0][k] = cx_div(weight(&st, k), wiener[k]);
         sim_run(&s, 1.2);
         st = N60AdaptiveTonalReadStatus(s.core);
-        for (int k = 0; k < 2; ++k) at[r][1][k] = weight(&st, k) / wiener[k];
+        for (int k = 0; k < 2; ++k) at[r][1][k] = cx_div(weight(&st, k), wiener[k]);
         sim_free(&s);
     }
     double worstDB = 0, worstDeg = 0;
     for (size_t r = 0; r < RATE_COUNT; ++r) {
         for (int t = 0; t < 2; ++t) {
             for (int k = 0; k < 2; ++k) {
-                const double complex ref = at[1][t][k];
-                const double ddb = fabs(20.0 * log10(cabs(at[r][t][k]) / cabs(ref)));
-                const double dph = fabs(deg(carg(at[r][t][k] / ref)));
+                const n60cx ref = at[1][t][k];
+                const double ddb = fabs(20.0 * log10(cx_abs(at[r][t][k]) / cx_abs(ref)));
+                const double dph = fabs(deg(cx_arg(cx_div(at[r][t][k], ref))));
                 if (ddb > worstDB) worstDB = ddb;
                 if (dph > worstDeg) worstDeg = dph;
                 CHECK(ddb < 0.1 && dph < 0.5, "%.0f Hz t%d tone %d: %.3f dB, %.2f deg from 48 kHz",
@@ -324,22 +324,22 @@ static void test_path_tracking(double fs) {
     sim_run(&s, 3.0 - 0.9 * 3.0 * c.pathConvergenceSeconds);
     st = N60AdaptiveTonalReadStatus(s.core);
     CHECK(st.adapting[0] && s.capsHeld && st.modelResets == 0, "%.0f Hz: cold start", fs);
-    double complex truth = path_eff(&s.plant, hz[0], buffer);
-    double complex est = path_estimate(&st, 0);
-    CHECK(fabs(20 * log10(cabs(est) / cabs(truth))) < 0.5 && fabs(deg(carg(est / truth))) < 3.0,
-          "%.0f Hz: initial path %.2f dB %.2f deg", fs, 20 * log10(cabs(est) / cabs(truth)),
-          deg(carg(est / truth)));
+    n60cx truth = path_eff(&s.plant, hz[0], buffer);
+    n60cx est = path_estimate(&st, 0);
+    CHECK(fabs(20 * log10(cx_abs(est) / cx_abs(truth))) < 0.5 && fabs(deg(cx_arg(cx_div(est, truth)))) < 3.0,
+          "%.0f Hz: initial path %.2f dB %.2f deg", fs, 20 * log10(cx_abs(est) / cx_abs(truth)),
+          deg(cx_arg(cx_div(est, truth))));
 
-    const double before = carg(truth);
+    const double before = cx_arg(truth);
     plant_set_delay(&s.plant, 0.001 + 30.0 / 360.0 / hz[0]);
     truth = path_eff(&s.plant, hz[0], buffer);
-    const double stepDeg = fabs(deg(wrap(carg(truth) - before)));
+    const double stepDeg = fabs(deg(wrap(cx_arg(truth) - before)));
     CHECK(fabs(stepDeg - 30.0) < 0.5, "%.0f Hz: plant step %.2f deg", fs, stepDeg);
     sim_run(&s, 2.0);
     st = N60AdaptiveTonalReadStatus(s.core);
     est = path_estimate(&st, 0);
-    const double errDB = 20 * log10(cabs(est) / cabs(truth));
-    const double errDeg = deg(carg(est / truth));
+    const double errDB = 20 * log10(cx_abs(est) / cx_abs(truth));
+    const double errDeg = deg(cx_arg(cx_div(est, truth)));
     CHECK(fabs(errDB) < 0.5 && fabs(errDeg) < 3.0, "%.0f Hz: 2 s after step path %.2f dB %.2f deg",
           fs, errDB, errDeg);
     sim_measure(&s, 1, hz);
@@ -393,11 +393,11 @@ static void test_shadow(double fs) {
     const double lt = c.leakagePerSecond * c.convergenceSeconds;
     const double amps[] = {0.02, 0.015};
     for (int k = 0; k < 2; ++k) {
-        const double complex dk = s.plant.dRe[k] + I * s.plant.dIm[k];
-        const double complex fixed = -dk / path_eff(&s.plant, hz[k], buffer) / (1.0 + lt);
-        const double complex w = weight(&st, k);
-        CHECK(cabs(w - fixed) / cabs(fixed) < 0.01, "%.0f Hz shadow tone %d: %.4f from fixed point",
-              fs, k, cabs(w - fixed) / cabs(fixed));
+        const n60cx dk = cx(s.plant.dRe[k], s.plant.dIm[k]);
+        const n60cx fixed = cx_scale(cx_div(cx_neg(dk), path_eff(&s.plant, hz[k], buffer)), 1.0 / (1.0 + lt));
+        const n60cx w = weight(&st, k);
+        CHECK(cx_abs(cx_sub(w, fixed)) / cx_abs(fixed) < 0.01, "%.0f Hz shadow tone %d: %.4f from fixed point",
+              fs, k, cx_abs(cx_sub(w, fixed)) / cx_abs(fixed));
         const double measured = hypot(st.measuredTone[k].re, st.measuredTone[k].im);
         const double predicted = hypot(st.predictedTone[k].re, st.predictedTone[k].im);
         CHECK(fabs(20 * log10(measured / amps[k])) < 0.5, "%.0f Hz shadow tone %d: measured %.2f dB",
@@ -421,7 +421,7 @@ static void test_caps(double fs) {
     sim_run(&s, 2.0);
     const N60AdaptiveTonalStatus st = N60AdaptiveTonalReadStatus(s.core);
     double sum = 0;
-    for (int k = 0; k < 4; ++k) sum += cabs(weight(&st, k));
+    for (int k = 0; k < 4; ++k) sum += cx_abs(weight(&st, k));
     CHECK(s.capsHeld, "%.0f Hz: caps broken", fs);
     CHECK(sum > 0.99 * s.aggregateCap, "%.0f Hz: aggregate %.4f not at the cap", fs, sum);
     CHECK(s.peak <= s.aggregateCap * (1 + 1e-5), "%.0f Hz: output peak %.5f over %.5f", fs,

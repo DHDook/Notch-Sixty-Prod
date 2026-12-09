@@ -216,6 +216,10 @@ add_executable(n60core_measure_test tests/test_measure.cpp)
 target_include_directories(n60core_measure_test PRIVATE src)
 target_link_libraries(n60core_measure_test PRIVATE n60core)
 add_test(NAME n60core_measure COMMAND n60core_measure_test)
+# E21 S14 part 2 (G6, G78): power spectrum, spectrum plan and linear convolution (measure v9).
+add_executable(n60core_measure_spectrum_test tests/test_measure_spectrum.cpp)
+target_link_libraries(n60core_measure_spectrum_test PRIVATE n60core)
+add_test(NAME n60core_measure_spectrum COMMAND n60core_measure_spectrum_test)
 
 # E11 S2: timing reference and repeat averaging.
 add_executable(n60core_measure_timing_test tests/test_measure_timing.cpp)
@@ -604,14 +608,12 @@ target_link_libraries(n60core_mimo_n32_test PRIVATE n60core)
 add_test(NAME n60core_mimo_n32 COMMAND n60core_mimo_n32_test)
 
 # E21 S0: the E4 ANC harnesses that exercise the moved sources (they live in ci/ with their shared plant helpers).
-# The harness uses C99 _Complex (double complex), which MSVC-style C does not provide: not built on clang-cl (E21 gap G3).
-if(NOT MSVC)
+# The harness uses ci/n60_test_complex.h, not C99 _Complex, so it builds on clang-cl too (E21 S14 part 2, G77).
 add_executable(n60core_e4_fxlms_test ../ci/harness_e4_fxlms.c)
 set_target_properties(n60core_e4_fxlms_test PROPERTIES C_STANDARD 11 LINKER_LANGUAGE CXX)
 target_include_directories(n60core_e4_fxlms_test PRIVATE ../ci)
 target_link_libraries(n60core_e4_fxlms_test PRIVATE n60core ${N60_M})
 add_test(NAME n60core_e4_fxlms COMMAND n60core_e4_fxlms_test)
-endif()
 
 add_executable(n60core_e4_remote_tonal_test ../ci/harness_e4_remote_tonal.cpp)
 target_include_directories(n60core_e4_remote_tonal_test PRIVATE ../ci)
@@ -713,9 +715,9 @@ add_executable(n60core_parity_suite_test tests/test_parity_suite.c)
 set_target_properties(n60core_parity_suite_test PROPERTIES C_STANDARD 11 LINKER_LANGUAGE CXX)
 target_link_libraries(n60core_parity_suite_test PRIVATE n60core ${N60_M})
 if(N60_FFT_VDSP)
-  # Goldens are pinned to the in-house FFT; the vdsp build still runs the equivalence and acoustic cases.
+  # The golden hashes are pinned to the in-house FFT; the vdsp build compares the energy fingerprints (0.02 dB, E21 G32).
   add_test(NAME n60core_parity_suite COMMAND n60core_parity_suite_test)
-  set_tests_properties(n60core_parity_suite PROPERTIES ENVIRONMENT "N60_PARITY_NO_GOLDENS=1")
+  set_tests_properties(n60core_parity_suite PROPERTIES ENVIRONMENT "N60_PARITY_GOLDEN_MODE=energy")
   add_executable(n60core_parity_suite_portable_test tests/test_parity_suite.c)
   set_target_properties(n60core_parity_suite_portable_test PROPERTIES C_STANDARD 11 LINKER_LANGUAGE CXX)
   target_link_libraries(n60core_parity_suite_portable_test PRIVATE n60core_portable ${N60_M})
@@ -751,8 +753,8 @@ else()
   add_test(NAME n60core_parity_suite COMMAND n60core_parity_suite_test)
   if(WIN32)
     # clang-cl (MSVC UCRT libm) rounds one binaural golden (layout 2, 48 kHz) across a 0.05 dB hash step that Linux and
-    # macOS agree on (nightly 23 Nov 2026). The equivalence, live-edit and acoustic cases still run; goldens on Windows are E21 G32.
-    set_tests_properties(n60core_parity_suite PROPERTIES ENVIRONMENT "N60_PARITY_NO_GOLDENS=1")
+    # macOS agree on (nightly 23 Nov 2026), so Windows compares the energy fingerprints within 0.02 dB instead (E21 G32).
+    set_tests_properties(n60core_parity_suite PROPERTIES ENVIRONMENT "N60_PARITY_GOLDEN_MODE=energy")
   endif()
 endif()
 
@@ -772,28 +774,28 @@ target_include_directories(n60core_e4_acoustic_twin_test PRIVATE ../ci)
 target_link_libraries(n60core_e4_acoustic_twin_test PRIVATE n60core)
 add_test(NAME n60core_e4_acoustic_twin COMMAND n60core_e4_acoustic_twin_test)
 
-if(NOT MSVC)
-  foreach(h anc_guard ff_shadow ff_echo ff_live ff_live_echo ff_survey)
-    add_executable(n60core_e4_${h}_test ../ci/harness_e4_${h}.c)
-    set_target_properties(n60core_e4_${h}_test PROPERTIES C_STANDARD 11 LINKER_LANGUAGE CXX)
-    target_include_directories(n60core_e4_${h}_test PRIVATE ../ci)
-    target_link_libraries(n60core_e4_${h}_test PRIVATE n60core ${N60_M})
-    add_test(NAME n60core_e4_${h} COMMAND n60core_e4_${h}_test)
-  endforeach()
+# E21 S14 part 2 (G77): the E4 C harnesses and probes use ci/n60_test_complex.h instead of C99 <complex.h>, so
+# they build on clang-cl too (no MSVC guard).
+foreach(h anc_guard ff_shadow ff_echo ff_live ff_live_echo ff_survey)
+  add_executable(n60core_e4_${h}_test ../ci/harness_e4_${h}.c)
+  set_target_properties(n60core_e4_${h}_test PROPERTIES C_STANDARD 11 LINKER_LANGUAGE CXX)
+  target_include_directories(n60core_e4_${h}_test PRIVATE ../ci)
+  target_link_libraries(n60core_e4_${h}_test PRIVATE n60core ${N60_M})
+  add_test(NAME n60core_e4_${h} COMMAND n60core_e4_${h}_test)
+endforeach()
 
-  # The reference-lab cases: the C probe is built here, the Python reference (stdlib only) checks its numbers.
-  find_package(Python3 COMPONENTS Interpreter)
-  if(Python3_Interpreter_FOUND)
-    foreach(p anc_guard ff_shadow ff_survey fxlms remote_tonal)
-      add_executable(n60core_e4_${p}_probe ../ci/acoustic_reference_lab/e4_${p}_probe.c)
-      set_target_properties(n60core_e4_${p}_probe PROPERTIES C_STANDARD 11 LINKER_LANGUAGE CXX)
-      target_include_directories(n60core_e4_${p}_probe PRIVATE ../ci)
-      target_link_libraries(n60core_e4_${p}_probe PRIVATE n60core ${N60_M})
-      add_test(NAME n60core_e4_${p}_reference
-               COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/../ci/acoustic_reference_lab/e4_${p}_reference.py)
-      set_tests_properties(n60core_e4_${p}_reference PROPERTIES ENVIRONMENT "N60_E4_PROBE=$<TARGET_FILE:n60core_e4_${p}_probe>")
-    endforeach()
-  endif()
+# The reference-lab cases: the C probe is built here, the Python reference (stdlib only) checks its numbers.
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+  foreach(p anc_guard ff_shadow ff_survey fxlms remote_tonal)
+    add_executable(n60core_e4_${p}_probe ../ci/acoustic_reference_lab/e4_${p}_probe.c)
+    set_target_properties(n60core_e4_${p}_probe PROPERTIES C_STANDARD 11 LINKER_LANGUAGE CXX)
+    target_include_directories(n60core_e4_${p}_probe PRIVATE ../ci)
+    target_link_libraries(n60core_e4_${p}_probe PRIVATE n60core ${N60_M})
+    add_test(NAME n60core_e4_${p}_reference
+             COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/../ci/acoustic_reference_lab/e4_${p}_reference.py)
+    set_tests_properties(n60core_e4_${p}_reference PROPERTIES ENVIRONMENT "N60_E4_PROBE=$<TARGET_FILE:n60core_e4_${p}_probe>")
+  endforeach()
 endif()
 # E29 S5: room-model acoustic locate (n60/roommodel.h).
 add_executable(n60core_roommodel_locate_test tests/test_roommodel_locate.cpp)

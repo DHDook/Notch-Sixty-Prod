@@ -1,4 +1,3 @@
-import Accelerate
 import Foundation
 
 // E13 S6 (design note 11): personal BRIR capture, control plane only.
@@ -255,41 +254,20 @@ struct BRIRHeadphoneCompensation: Equatable, Sendable {
         }
     }
 
+    /// |X[k]|^2 for k < n/2 from libn60core (E21 S14 part 2, G6). Unnormalised; the caller uses levels relative to the
+    /// 200 Hz to 2 kHz reference, so the scale does not matter.
     private static func powerSpectrum(_ x: [Float], size n: Int) throws -> [Double] {
-        let log2n = vDSP_Length(log2(Double(n)))
-        guard let setup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2)) else {
-            throw BRIRCaptureError.compensationFailed
-        }
-        defer { vDSP_destroy_fftsetup(setup) }
-        var padded = [Float](repeating: 0, count: n)
-        for i in 0..<min(n, x.count) { padded[i] = x[i] }
-        var real = [Float](repeating: 0, count: n / 2)
-        var imag = [Float](repeating: 0, count: n / 2)
-        real.withUnsafeMutableBufferPointer { r in
-            imag.withUnsafeMutableBufferPointer { im in
-                var split = DSPSplitComplex(realp: r.baseAddress!, imagp: im.baseAddress!)
-                padded.withUnsafeBufferPointer { p in
-                    p.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: n / 2) {
-                        vDSP_ctoz($0, 2, &split, 1, vDSP_Length(n / 2))
-                    }
-                }
-                vDSP_fft_zrip(setup, &split, 1, log2n, FFTDirection(kFFTDirection_Forward))
-            }
-        }
-        return (0..<(n / 2)).map { Double(real[$0]) * Double(real[$0]) + Double(imag[$0]) * Double(imag[$0]) }
+        guard let power = MeasurementCore.powerSpectrum(x, size: n) else { throw BRIRCaptureError.compensationFailed }
+        return Array(power.prefix(n / 2))
     }
 
-    /// First `count` samples of `signal` convolved with `filter`.
+    /// First `count` samples of `signal` convolved with `filter` (libn60core linear convolution, E21 S14 part 2, G6).
     static func convolve(_ signal: [Float], with filter: [Float], count: Int) -> [Float] {
         guard !filter.isEmpty, count > 0 else { return Array(signal.prefix(count)) }
-        var padded = [Float](repeating: 0, count: filter.count - 1)
-        padded.append(contentsOf: signal.prefix(count))
-        if padded.count < count + filter.count - 1 {
-            padded.append(contentsOf: [Float](repeating: 0, count: count + filter.count - 1 - padded.count))
-        }
-        let reversed = Array(filter.reversed())
-        var result = [Float](repeating: 0, count: count)
-        vDSP_conv(padded, 1, reversed, 1, &result, 1, vDSP_Length(count), vDSP_Length(filter.count))
+        let input = Array(signal.prefix(count))
+        guard !input.isEmpty else { return [Float](repeating: 0, count: count) }
+        var result = Array(MeasurementCore.convolve(input, filter).prefix(count))
+        if result.count < count { result.append(contentsOf: [Float](repeating: 0, count: count - result.count)) }
         return result
     }
 }

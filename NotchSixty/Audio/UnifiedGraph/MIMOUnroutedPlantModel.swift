@@ -1,4 +1,3 @@
-import Accelerate
 import Foundation
 
 // E19 S8 remainder (G33, G34): the unrouted treatment's plant model, built from the published graph configuration.
@@ -61,7 +60,7 @@ enum MIMOUnroutedPlantModel {
         return taps
     }
 
-    /// Full linear convolution, by FFT when the product is large.
+    /// Full linear convolution, by FFT (libn60core) when the product is large.
     static func convolve(_ a: [Float], _ b: [Float]) -> [Float] {
         guard !a.isEmpty, !b.isEmpty else { return [] }
         let count = a.count + b.count - 1
@@ -73,53 +72,8 @@ enum MIMOUnroutedPlantModel {
             }
             return out
         }
-        var size = 1
-        while size < count { size <<= 1 }
-        let log2n = vDSP_Length(size.trailingZeroBitCount)
-        guard let setup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2)) else { return [] }
-        defer { vDSP_destroy_fftsetup(setup) }
-        func spectrum(_ input: [Float]) -> ([Float], [Float]) {
-            var padded = input + [Float](repeating: 0, count: size - input.count)
-            var re = [Float](repeating: 0, count: size / 2), im = [Float](repeating: 0, count: size / 2)
-            re.withUnsafeMutableBufferPointer { r in
-                im.withUnsafeMutableBufferPointer { i in
-                    var split = DSPSplitComplex(realp: r.baseAddress!, imagp: i.baseAddress!)
-                    padded.withUnsafeMutableBufferPointer {
-                        $0.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: size / 2) {
-                            vDSP_ctoz($0, 2, &split, 1, vDSP_Length(size / 2))
-                        }
-                    }
-                    vDSP_fft_zrip(setup, &split, 1, log2n, FFTDirection(FFT_FORWARD))
-                }
-            }
-            return (re, im)
-        }
-        var (ar, ai) = spectrum(a)
-        let (br, bi) = spectrum(b)
-        // The packed real transform keeps DC in realp[0] and Nyquist in imagp[0]; both multiply as real numbers.
-        let dc = ar[0] * br[0], nyquist = ai[0] * bi[0]
-        for k in 0..<(size / 2) {
-            let re = ar[k] * br[k] - ai[k] * bi[k]
-            let im = ar[k] * bi[k] + ai[k] * br[k]
-            ar[k] = re; ai[k] = im
-        }
-        ar[0] = dc; ai[0] = nyquist
-        var out = [Float](repeating: 0, count: size)
-        ar.withUnsafeMutableBufferPointer { r in
-            ai.withUnsafeMutableBufferPointer { i in
-                var split = DSPSplitComplex(realp: r.baseAddress!, imagp: i.baseAddress!)
-                vDSP_fft_zrip(setup, &split, 1, log2n, FFTDirection(FFT_INVERSE))
-                out.withUnsafeMutableBufferPointer {
-                    $0.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: size / 2) {
-                        vDSP_ztoc(&split, 1, $0, 2, vDSP_Length(size / 2))
-                    }
-                }
-            }
-        }
-        // Each forward real transform carries a factor 2 and the inverse a factor size.
-        var scale = 1 / Float(size * 4)
-        vDSP_vsmul(out, 1, &scale, &out, 1, vDSP_Length(size))
-        return Array(out.prefix(count))
+        // Long products by FFT in libn60core (E21 S14 part 2, G78).
+        return MeasurementCore.convolve(a, b)
     }
 
     // MARK: Upstream feeds
