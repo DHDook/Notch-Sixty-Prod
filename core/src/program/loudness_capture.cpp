@@ -30,16 +30,8 @@ N60LoudnessCapture * _Nullable N60LoudnessCaptureCreate(
     capture->outputChannels = outputChannels;
     capture->capacityFrames = N60LoudnessCaptureCapacityForRate(sampleRate);
     capture->mask = capture->capacityFrames - 1u;
-    capture->input = (float *)calloc((size_t)capture->capacityFrames * inputChannels, sizeof(float));
-    if (outputChannels > 0u) {
-        capture->output = (float *)calloc((size_t)capture->capacityFrames * outputChannels, sizeof(float));
-    }
-    if (capture->input == NULL || (outputChannels > 0u && capture->output == NULL)) {
-        free(capture->input);
-        free(capture->output);
-        free(capture);
-        return NULL;
-    }
+    // E21 S14 part 3 (E28 G32): the planes are allocated by the first N60LoudnessCaptureSetDemand(true), not here, so a
+    // session that never shows loudness or analysis holds no ring (about 36 MB at 384 kHz with 32 roles and 8 sub feeds).
     n60a_init(&capture->demand, 0u);
     n60a_init(&capture->writeIndex, 0u);
     n60a_init(&capture->readIndex, 0u);
@@ -55,9 +47,37 @@ void N60LoudnessCaptureDestroy(N60LoudnessCapture * _Nullable capture) {
     free(capture);
 }
 
+static bool reservePlanes(N60LoudnessCapture *capture) {
+    if (capture->input != NULL) return true;
+    float *input = (float *)calloc((size_t)capture->capacityFrames * capture->inputChannels, sizeof(float));
+    float *output = NULL;
+    if (capture->outputChannels > 0u) {
+        output = (float *)calloc((size_t)capture->capacityFrames * capture->outputChannels, sizeof(float));
+    }
+    if (input == NULL || (capture->outputChannels > 0u && output == NULL)) {
+        free(input);
+        free(output);
+        return false;
+    }
+    // Plain stores: the release store of `demand` in SetDemand publishes them to the producer, which reads the planes
+    // only after an acquire load of `demand` sees 1 (BeginBlock).
+    capture->output = output;
+    capture->input = input;
+    return true;
+}
+
 void N60LoudnessCaptureSetDemand(N60LoudnessCapture * _Nullable capture, bool enabled) {
     if (capture == NULL) return;
+    if (enabled && !reservePlanes(capture)) {
+        n60a_store_explicit(&capture->demand, 0u, n60a::memory_order_release);
+        return;
+    }
     n60a_store_explicit(&capture->demand, enabled ? 1u : 0u, n60a::memory_order_release);
+}
+
+uint64_t N60LoudnessCaptureReservedBytes(const N60LoudnessCapture * _Nullable capture) {
+    if (capture == NULL || capture->input == NULL) return 0u;
+    return (uint64_t)capture->capacityFrames * (capture->inputChannels + capture->outputChannels) * sizeof(float);
 }
 
 bool N60LoudnessCaptureDemand(const N60LoudnessCapture * _Nullable capture) {
@@ -112,6 +132,7 @@ void N60LoudnessCaptureCommit(N60LoudnessCapture * _Nonnull capture, N60Loudness
 uint32_t N60LoudnessCaptureRead(
     N60LoudnessCapture * _Nonnull capture, float * _Nonnull input, float * _Nullable output, uint32_t capacityFrames
 ) {
+    if (capture->input == NULL) return 0u;  // never demanded: nothing was ever written
     const uint64_t read = n60a_load_explicit(&capture->readIndex, n60a::memory_order_relaxed);
     const uint64_t write = n60a_load_explicit(&capture->writeIndex, n60a::memory_order_acquire);
     uint64_t available = write >= read ? write - read : 0u;
