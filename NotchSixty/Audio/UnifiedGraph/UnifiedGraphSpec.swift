@@ -15,6 +15,10 @@ struct UnifiedGraphStageSpec: Equatable {
     /// E23 S7b (graph ABI v54): `N60_STAGE_FLAG_*` bits, today only `N60_STAGE_FLAG_SHED`. Only `UnifiedGraphHost` sets it,
     /// from its overload shed set; a live shed is a parameter record, so the bit is not part of the topology.
     var flags: UInt32 = 0
+    /// E38 S10 (G44): Swift only, never passed to the core. The last `topologyTailCount` parameters are topology (the
+    /// `BASS_MGMT` phase trailer: mode, L, counts and taps), and so is the first ([0], the crossover, in the phase modes).
+    /// A change there is a rebuild with the core's fade, never a live post of thousands of tap records.
+    var topologyTailCount = 0
 }
 
 /// E6 S8d (ABI v9): what the kernel's denoiser sees while it is off, so a graph without the stage keeps
@@ -191,10 +195,17 @@ struct UnifiedGraphSpec: Equatable {
             if a.kind != b.kind || a.stageId != b.stageId || a.laneA != b.laneA
                 || a.laneB != b.laneB || a.laneMask != b.laneMask
                 || a.capacityFrames != b.capacityFrames
-                || a.params.count != b.params.count { return false }
+                || a.params.count != b.params.count || a.topologyTailCount != b.topologyTailCount { return false }
+            if a.topologyTailCount > 0, a.params != b.params,
+               a.params.first != b.params.first || a.params.suffix(a.topologyTailCount) != b.params.suffix(b.topologyTailCount) {
+                return false
+            }
             // FIR taps are not live parameters: new taps are a rebuild (the core carries unchanged filters across it).
+            // DRIVER_FIR and its two-band form follow the Program FIR rules (graph.h), so they rebuild too (E38 S10:
+            // a routed speaker's C changes taps without changing length on a trim or polarity edit).
             if a.kind == N60_STAGE_FIR.rawValue || a.kind == N60_STAGE_ROOM_FIR.rawValue || a.kind == N60_STAGE_ROOM_FIR_TWO_BAND.rawValue
-                || a.kind == N60_STAGE_SPEAKER_IR.rawValue, a.params != b.params { return false }
+                || a.kind == N60_STAGE_SPEAKER_IR.rawValue || a.kind == N60_STAGE_DRIVER_FIR.rawValue
+                || a.kind == N60_STAGE_DRIVER_FIR_TWO_BAND.rawValue, a.params != b.params { return false }
         }
         return true
     }

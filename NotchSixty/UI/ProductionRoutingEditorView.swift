@@ -257,22 +257,65 @@ struct ProductionRoutingEditorView: View {
     @ViewBuilder
     private func phaseRow(_ speaker: RoutedSpeaker) -> some View {
         if let choice = model.realisationChoice(speaker) {
-            HStack(spacing: DesignSpacing.m.pt) {
-                Picker("Crossover phase", selection: Binding<RoutingRealisation?>(
-                    get: { choice == .mixed ? nil : (choice == .fir ? .fir : .iir) },
-                    set: { if let r = $0 { model.setRealisation(r, speaker: speaker.id) } })) {
-                    if choice == .mixed { Text("Mixed").tag(RoutingRealisation?.none) }
-                    Text("Minimum phase (IIR)").tag(Optional(RoutingRealisation.iir))
-                    Text("Linear phase (FIR)").tag(Optional(RoutingRealisation.fir))
+            VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
+                HStack(spacing: DesignSpacing.m.pt) {
+                    Picker("Crossover phase", selection: Binding<RoutingRealisation?>(
+                        get: {
+                            switch choice {
+                            case .mixed: return nil
+                            case .fir: return .fir
+                            case .compensated: return .phaseCompensated
+                            case .iir: return .iir
+                            }
+                        },
+                        set: { if let r = $0 { model.setRealisation(r, speaker: speaker.id) } })) {
+                        if choice == .mixed { Text("Mixed").tag(RoutingRealisation?.none) }
+                        ForEach(SpeakerRoutingEditorModel.realisationOptions(
+                            choice, flagOn: CrossoverPhaseResolver.flagEnabled), id: \.self) { option in
+                            Text(SpeakerRoutingEditorModel.realisationTitle(option)).tag(Optional(option))
+                        }
+                    }
+                    .frame(width: 330)
+                    if let latency = model.linearPhaseLatency(speaker) {
+                        Text(String(format: "Adds %.1f ms", Double(latency.frames) / model.context.sampleRate * 1000)
+                             + (latency.twoBand ? " (two-band)" : ""))
+                            .font(DesignType.caption.font).monospacedDigit().foregroundStyle(.secondary)
+                        Text("Plays as minimum phase in low-latency mode").font(DesignType.caption.font).foregroundStyle(.secondary)
+                    }
                 }
-                .frame(width: 330)
-                if let latency = model.linearPhaseLatency(speaker) {
-                    Text(String(format: "Adds %.1f ms", Double(latency.frames) / model.context.sampleRate * 1000)
-                         + (latency.twoBand ? " (two-band)" : ""))
-                        .font(DesignType.caption.font).monospacedDigit().foregroundStyle(.secondary)
-                    Text("Plays as minimum phase in low-latency mode").font(DesignType.caption.font).foregroundStyle(.secondary)
-                }
+                if choice == .compensated { compensationRow(speaker) }
             }
+        }
+    }
+
+    /// E38 S10: the weighting and the design's added latency for a phase-compensated speaker.
+    @ViewBuilder
+    private func compensationRow(_ speaker: RoutedSpeaker) -> some View {
+        let _ = model.phaseDesignRevision
+        HStack(spacing: DesignSpacing.m.pt) {
+            Picker("Compensate", selection: Binding<CrossoverPhaseCompensation>(
+                get: { speaker.phaseCompensation ?? .full },
+                set: { model.setPhaseCompensation($0, speaker: speaker.id) })) {
+                Text("Full").tag(CrossoverPhaseCompensation.full)
+                Text("Above the crossover").tag(CrossoverPhaseCompensation.aboveCrossover)
+            }
+            .frame(width: 280)
+            Text(Self.compensationFigure(model.phaseCompensationDesign(speaker), sampleRate: model.context.sampleRate))
+                .font(DesignType.caption.font).monospacedDigit().foregroundStyle(.secondary)
+        }
+        Text("Routed speakers play minimum phase until the session realises compensation (E38 S10 part 2).")
+            .font(DesignType.caption.font).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    static func compensationFigure(_ outcome: RoutedPhaseDesignOutcome?, sampleRate: Double) -> String {
+        guard let outcome else { return "Designing..." }
+        switch outcome {
+        case .designed:
+            let ms = (outcome.addedSeconds(sampleRate: sampleRate) ?? 0) * 1_000
+            return String(format: "Adds %.1f ms", ms)
+        case .exceedsLargestBudget: return "Needs more latency than any budget allows"
+        case .failed: return "Cannot be designed for these crossovers"
         }
     }
 

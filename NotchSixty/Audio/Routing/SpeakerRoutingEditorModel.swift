@@ -33,6 +33,9 @@ final class SpeakerRoutingEditorModel: ObservableObject {
     /// E8 S12: why the last edit was refused by the driver-role rule, nil when it was not. Nothing was published.
     @Published private(set) var roleRefusal: String?
 
+    /// E38 S10: bumped when a phase-compensation design the editor asked for is ready.
+    @Published private(set) var phaseDesignRevision = 0
+
     /// True when the edit would leave a way with a role breaking its high-pass rule that was not already broken.
     private func roleBlocks(_ next: SpeakerRoutingConfiguration) -> Bool {
         guard context.enforceDriverRoles else { roleRefusal = nil; return false }
@@ -446,7 +449,7 @@ final class SpeakerRoutingEditorModel: ObservableObject {
         case .invalidLinkwitz(let way): return "\(way): the Linkwitz transform needs frequencies from 1 Hz to 0.49 of the sample rate and Q from 0.1 to 20."
         case .invalidImportedFIR(let way, let reason): return "\(way): the imported FIR is not usable: \(reason)."
         case .importedFIRConflict(let way):
-            return "\(way): an imported FIR cannot be used with a linear-phase crossover or a driver linearisation; clear one of them."
+            return "\(way): an imported FIR cannot be used with a linear-phase or phase-compensated crossover or a driver linearisation; clear one of them."
         case .importedFIRLatency(let way, let ms):
             return "\(way): the imported FIR would add \(Int(ms.rounded())) ms of latency to every output; the limit is \(Int(RoutingImportedFIR.maxLatencyMilliseconds)) ms."
         }
@@ -476,6 +479,24 @@ final class SpeakerRoutingEditorModel: ObservableObject {
             return "\(way): the imported FIR is off in low-latency mode."
         case .boostHigh(let way, let db, let hz):
             return "\(way): trim and EQ add \(Int(db.rounded())) dB at \(Int(hz)) Hz; above +\(Int(RoutingBoostGuard.errorDB)) dB is refused."
+        case .phaseCompensationSkipped(let speaker, let reason):
+            return "\(speaker): " + describe(reason)
+        }
+    }
+
+    /// E38 S10: why a phase-compensated speaker plays minimum phase.
+    static func describe(_ reason: PhaseCompensationSkipReason) -> String {
+        switch reason {
+        case .unavailable: return "phase compensation is not available in this session yet; the crossover plays minimum phase."
+        case .lowLatency: return "phase compensation is off in low-latency or Video mode; the crossover plays minimum phase."
+        case .designing: return "the phase compensation is being designed; minimum phase plays until it is ready."
+        case .overBudget(let ms?):
+            return String(format: "phase compensation needs %.0f ms, more than the latency budget; the crossover plays minimum phase.", ms)
+        case .overBudget(nil):
+            return "phase compensation needs more latency than the largest budget allows; the crossover plays minimum phase."
+        case .tooLong:
+            return "the phase compensation with the driver linearisation is longer than the FIR engine takes; the crossover plays minimum phase."
+        case .designFailed: return "phase compensation could not be designed for these crossovers; the crossover plays minimum phase."
         }
     }
 
@@ -647,7 +668,7 @@ extension SpeakerRoutingEditorModel {
         case unchanged
     }
 
-    enum RealisationChoice: Equatable { case iir, fir, mixed }
+    enum RealisationChoice: Equatable { case iir, fir, compensated, mixed }
 
     // MARK: Free outputs
 
@@ -819,7 +840,46 @@ extension SpeakerRoutingEditorModel {
     func realisationChoice(_ speaker: RoutedSpeaker) -> RealisationChoice? {
         let filtered = speaker.ways.filter { $0.highPass != nil || $0.lowPass != nil }
         guard let first = filtered.first else { return nil }
-        return filtered.allSatisfy { $0.realisation == first.realisation } ? (first.realisation == .fir ? .fir : .iir) : .mixed
+        guard filtered.allSatisfy({ $0.realisation == first.realisation }) else { return .mixed }
+        switch first.realisation {
+        case .iir: return .iir
+        case .fir: return .fir
+        case .phaseCompensated: return .compensated
+        }
+    }
+
+    /// The crossover phase picker's choices. Phase compensated (E38 S10, I4) is built dark behind
+    /// `e38.crossover-phase-modes`; a speaker that already has it still shows it with the flag off.
+    static func realisationOptions(_ choice: RealisationChoice, flagOn: Bool) -> [RoutingRealisation] {
+        flagOn || choice == .compensated ? [.iir, .fir, .phaseCompensated] : [.iir, .fir]
+    }
+
+    static func realisationTitle(_ realisation: RoutingRealisation) -> String {
+        switch realisation {
+        case .iir: return "Minimum phase (IIR)"
+        case .fir: return "Linear phase (FIR)"
+        case .phaseCompensated: return "Phase compensated (IIR + all-pass)"
+        }
+    }
+
+    /// E38 S10: sets a speaker's compensation weighting (nil is Full).
+    func setPhaseCompensation(_ compensation: CrossoverPhaseCompensation?, speaker id: UUID) {
+        mutateSpeaker(id) { $0.phaseCompensation = compensation == .full ? nil : compensation }
+    }
+
+    /// E38 S10: the design of a phase-compensated speaker's C at the current rate, from the compiler's key builder and
+    /// the shared routed cache; nil when the speaker is not compensated or the design is still being made (it is then
+    /// queued, and `phaseDesignRevision` changes when it is done so the view reads it again).
+    func phaseCompensationDesign(_ speaker: RoutedSpeaker) -> RoutedPhaseDesignOutcome? {
+        guard let key = RoutedPhaseDesignKey.make(speaker, sampleRate: context.sampleRate) else { return nil }
+        let cache = RoutedPhaseDesignCache.shared
+        if let outcome = cache.cached(key) { return outcome }
+        if !cache.isPending(key) {
+            cache.prepare([key]) { [weak self] _ in
+                Task { @MainActor in self?.phaseDesignRevision &+= 1 }
+            }
+        }
+        return nil
     }
 
     /// Sets the realisation on all of a speaker's filtered ways, so their sum stays coherent.
@@ -962,8 +1022,8 @@ extension SpeakerRoutingEditorModel {
         guard let target = configuration.speakers.first(where: { $0.id == speaker })?.ways.first(where: { $0.id == way }) else {
             return "That driver no longer exists."
         }
-        if target.linearisation != nil || (target.realisation == .fir && (target.highPass != nil || target.lowPass != nil)) {
-            return "This driver already has a linear-phase crossover or a linearisation; clear it first (one FIR per driver)."
+        if target.linearisation != nil || (target.realisation != .iir && (target.highPass != nil || target.lowPass != nil)) {
+            return "This driver already has a linear-phase or phase-compensated crossover or a linearisation; clear it first (one FIR per driver)."
         }
         let fir: RoutingImportedFIR
         do { fir = try RoutingFIRImport.parse(data, fileName: fileName, sessionRate: context.sampleRate) } catch {

@@ -94,6 +94,8 @@ struct SystemSetupChoices: Codable, Equatable, Sendable {
     var keptMeasurements: Bool?
     var crossoverHz: Double?
     var crossoverSlope: CrossoverTopology?
+    /// E38 S10 (G45): the Speakers step's crossover phase choice, so a resumed setup offers it again (nil before S10).
+    var crossoverPhase: CrossoverPhaseChoice?
 }
 
 // MARK: - Refusals
