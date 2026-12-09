@@ -28,7 +28,7 @@
  *   6  a lag shorter than the block plus the chain cannot lock;
  *   7  with no echo model set the output is bit-identical to the filter never told about an echo.
  */
-#include <complex.h>
+#include "n60_test_complex.h"
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -88,9 +88,12 @@ typedef struct {
     double c1[2][MODES], c2[2][MODES], b1[2][MODES], y1[2][MODES], y2[2][MODES], u1[2];
 } Plant;
 
-static double complex mode_response(const Mode *m, double fs, double omega) {
+static n60cx mode_response(const Mode *m, double fs, double omega) {
     const double r = exp(-1.0 / (m->tau * fs)), w = TWO_PI * m->f / fs;
-    return m->w * (1.0 / (1.0 - r * cexp(I * (w - omega))) - 1.0 / (1.0 - r * cexp(-I * (w + omega)))) / (2.0 * I);
+    const n60cx one = cx(1.0, 0.0);
+    const n60cx a = cx_div(one, cx_sub(one, cx_scale(cx_expi(w - omega), r)));
+    const n60cx b = cx_div(one, cx_sub(one, cx_scale(cx_expi(-(w + omega)), r)));
+    return cx_div(cx_scale(cx_sub(a, b), m->w), cx(0.0, 2.0));
 }
 
 static void plant_init(Plant *p, double fs, uint32_t bulk0, uint32_t bulk1, uint32_t lag_extra, double peak) {
@@ -99,13 +102,13 @@ static void plant_init(Plant *p, double fs, uint32_t bulk0, uint32_t bulk1, uint
     double best = 0;
     for (double f = 20; f <= 160; f += 0.25) {
         const double omega = TWO_PI * f / fs;
-        double complex total = 0;
+        n60cx total = cx(0, 0);
         for (int c = 0; c < 2; ++c) {
-            double complex h = 0;
-            for (int i = 0; i < MODES; ++i) h += mode_response(&kModes[c][i], fs, omega);
-            total += cexp(-I * omega * ((double)p->bulk[c] * p->D + lag_extra)) * h;
+            n60cx h = cx(0, 0);
+            for (int i = 0; i < MODES; ++i) h = cx_add(h, mode_response(&kModes[c][i], fs, omega));
+            total = cx_add(total, cx_mul(cx_expi(-omega * ((double)p->bulk[c] * p->D + lag_extra)), h));
         }
-        if (cabs(total) > best) best = cabs(total);
+        if (cx_abs(total) > best) best = cx_abs(total);
     }
     p->scale = peak / best;
     for (int c = 0; c < 2; ++c)

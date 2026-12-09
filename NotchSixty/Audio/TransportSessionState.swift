@@ -28,10 +28,19 @@ final class TransportSessionState {
     private(set) var renderedBinauralProfile: BinauralProfileReference?
     /// Arm token for live treatment targets; advances on every teardown and every disarm.
     @ObservationIgnored private(set) var liveTreatmentGeneration: UInt64 = 0
-    /// E38 I6: told of every lifecycle state the engine enters, synchronously and before the transport is torn down
-    /// (`stopping`), so the processing-off silence tap can be in place before the session's own tap goes away.
+    /// E38 I6: told of every lifecycle state the engine enters (the raw state, before the processing-off mapping).
     /// Main actor; never called from an audio callback. Nil unless `ProcessingOffSilenceCoordinator` attached one.
     @ObservationIgnored var lifecycleObserver: (@MainActor (AudioLifecycleState) -> Void)?
+    /// E38 I6 fix: processing is off for the user but the session keeps running and renders silence, so its own
+    /// `.mutedWhenTapped` tap keeps other apps off the output. Survives sleep, recovery and internal rebuilds; ends on
+    /// Start, `failed`, `endProcessingOffHold` and Quit.
+    private(set) var processingOffHold = false
+    /// Set by the coordinator: flag on, switch on, permission known and not quitting. Off: Stop tears down as before.
+    @ObservationIgnored var processingOffHoldAllowed = false
+    /// E38 I6 fix: the input switch stopped a silent processing-off session; its restarts (and retries) start silent.
+    @ObservationIgnored var inputSwitchRestartsSilent = false
+    /// Set by the coordinator: starts the session silent again (with its plug-in rack) after a rebuild while held.
+    @ObservationIgnored var processingOffRestart: (@MainActor () -> Void)?
     #if DEBUG
     /// E23 G77: tests run this before the Core Audio build, so a fake device can refuse a build (for example with
     /// '!hog') through `start()` and the recovery attempt. Debug builds only; nil unless a test sets it.
@@ -52,6 +61,7 @@ final class TransportSessionState {
     func setCommissioningConfirmations(_ value: SpeakerCommissioningConfirmations) { commissioningConfirmations = value }
     func setRenderedBinauralProfile(_ value: BinauralProfileReference?) { renderedBinauralProfile = value }
     func advanceLiveTreatmentGeneration() { liveTreatmentGeneration &+= 1 }
+    func setProcessingOffHold(_ value: Bool) { if processingOffHold != value { processingOffHold = value } }
 
     /// Adds a finished session's counters to both archives; the buffered-frame gauge does not carry over.
     func archive(_ counters: AudioTransportCounters) {

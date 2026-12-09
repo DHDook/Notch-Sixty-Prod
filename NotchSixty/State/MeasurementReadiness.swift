@@ -148,7 +148,9 @@ struct MeasurementPlaybackControl {
     @MainActor
     static func engine(_ engine: AudioIOEngine) -> MeasurementPlaybackControl {
         MeasurementPlaybackControl(
-            isRunning: { engine.lifecycleState != .idle },
+            // E38 I6: a measurement needs the device, so it first ends a silent processing-off session (G-gap: it does
+            // not come back by itself afterwards).
+            isRunning: { engine.endProcessingOffHold(); return engine.lifecycleState != .idle },
             stop: { engine.stop() })
     }
 }
@@ -167,7 +169,8 @@ enum MeasurementPlaybackPolicy {
     /// any armed Quiet Zone feed-forward session via the transport's own disarm path.
     @MainActor
     static func stopPlaybackIfRunning(_ engine: AudioIOEngine) -> String? {
-        stopPlaybackIfRunning(isRunning: engine.lifecycleState != .idle) { engine.stop() }
+        engine.endProcessingOffHold()  // E38 I6: as `MeasurementPlaybackControl.engine`
+        return stopPlaybackIfRunning(isRunning: engine.lifecycleState != .idle) { engine.stop() }
     }
 
     /// The policy itself, separated from the engine so it can be tested without hardware.

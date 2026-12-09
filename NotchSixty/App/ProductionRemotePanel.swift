@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 
 /// E12 S13 (behind `e12.dashboard-remote`): the remote-control panel. One component, hosted by the menu bar item or, when
-/// that is off in Settings, by a toolbar popover. Header, Processing, Volume, Output, Preset, Open and Quit only
-/// (owner, 7 Dec 2026); everything else lives in the main window.
+/// that is off in Settings, by a toolbar popover. Header, Volume, Preset and a bottom row of the Processing switch, Open and
+/// Quit only (owner, 7 and 8 Dec 2026); Input and Output switching and everything else live in the main window.
 struct ProductionRemotePanel: View {
     let product: ProductController
     @ObservedObject private var profiles: ProductProfileController
@@ -12,7 +12,6 @@ struct ProductionRemotePanel: View {
     @AppStorage(PreferenceKeys.Application.volumeStepResolution)
     private var storedVolumeStepResolution = ApplicationVolumeStepResolution.standard.rawValue
     @State private var commandError: String?
-    @State private var switchingOutput = false
     private let flags: FeatureFlags
 
     @MainActor init(product: ProductController, flags: FeatureFlags? = nil) {
@@ -21,19 +20,6 @@ struct ProductionRemotePanel: View {
         self.flags = flags
         _profiles = ObservedObject(wrappedValue: product.profiles)
         engine = product.audioEngine
-    }
-
-    /// E12 S14 (G10): fade out, stop, select and start again; a failed switch returns to the previous device.
-    private func switchOutput(to uid: String?) {
-        guard !switchingOutput else { return }
-        switchingOutput = true
-        let switcher = LiveOutputSwitch(transport: OutputSwitchEngineTransport(
-            engine: engine, start: { try await product.startProcessing() }))
-        Task { @MainActor in
-            let outcome = await switcher.switchOutput(to: uid)
-            commandError = outcome.errorMessage
-            switchingOutput = false
-        }
     }
 
     private func perform(_ action: () throws -> Void) {
@@ -76,7 +62,7 @@ struct ProductionRemotePanel: View {
                             commandError = error.localizedDescription
                         }
                     } else {
-                        engine.stop()
+                        engine.switchProcessingOff()  // E38 I6: the user's Stop
                         commandError = nil
                     }
                 }
@@ -177,19 +163,20 @@ struct ProductionRemotePanel: View {
 
             Divider()
 
-            Toggle("Processing", isOn: processingBinding)
-                .toggleStyle(.switch)
-                .disabled(!canToggleProcessing)
-
             volumeRow
                 .disabled(!volumeControlsLive)
                 .help(volumeControlsLive ? "" : "The volume control works only while processing is on.")
-            outputRow
             presetRow
 
             Divider()
 
             HStack(spacing: 8) {
+                // E38 I8: the switch sits left of Open; no text label, the header status line explains it.
+                Toggle("Processing", isOn: processingBinding)
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                    .disabled(!canToggleProcessing)
+                    .accessibilityLabel("Processing")
                 Button {
                     openWindow(id: "main")
                     NSApplication.shared.activate(ignoringOtherApps: true)
@@ -218,63 +205,37 @@ struct ProductionRemotePanel: View {
     }
 
     private var volumeRow: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text("Volume").font(.subheadline.weight(.semibold))
-                Spacer()
-                Text(volumeReadout).monospacedDigit().foregroundStyle(.secondary)
+        HStack(spacing: 8) {
+            Button {
+                perform { try engine.setMasterMuted(!engine.masterVolumeConfiguration.muted) }
+            } label: {
+                Image(systemName: engine.masterVolumeConfiguration.muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    .frame(width: 20, height: 20)
             }
-            HStack(spacing: 8) {
-                Button {
-                    perform { try engine.setMasterMuted(!engine.masterVolumeConfiguration.muted) }
-                } label: {
-                    Image(systemName: engine.masterVolumeConfiguration.muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                        .frame(width: 20, height: 20)
-                }
-                .buttonStyle(.glass)
-                .accessibilityLabel(engine.masterVolumeConfiguration.muted ? "Unmute" : "Mute")
-                Slider(value: volumePosition, in: MasterVolumeConfiguration.levelRange)
-                    .accessibilityLabel("Master volume")
-                    .accessibilityValue(volumeReadout)
-            }
-        }
-    }
-
-    private var outputRow: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Output").font(.subheadline.weight(.semibold))
-            Picker("Output device", selection: Binding(
-                get: { engine.routeConfiguration.selectedOutputUID },
-                set: { uid in switchOutput(to: uid) }
-            )) {
-                Text("No Output").tag(String?.none)
-                ForEach(engine.outputDevices) { device in
-                    Text(device.name).tag(Optional(device.uid))
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
-            .frame(maxWidth: .infinity)
-            .disabled(!MenuBarRemoteModel.outputPickerEnabled(lifecycle: engine.lifecycleState, switching: switchingOutput))
-            .accessibilityLabel("Output device")
-            if switchingOutput {
-                Text("Switching output…").font(.caption).foregroundStyle(.secondary)
-            }
+            .buttonStyle(.glass)
+            .accessibilityLabel(engine.masterVolumeConfiguration.muted ? "Unmute" : "Mute")
+            Slider(value: volumePosition, in: MasterVolumeConfiguration.levelRange)
+                .accessibilityLabel("Master volume")
+                .accessibilityValue(volumeReadout)
+            Text(volumeReadout).monospacedDigit().foregroundStyle(.secondary)
+                .frame(minWidth: 52, alignment: .trailing)
         }
     }
 
     private var presetRow: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Preset").font(.subheadline.weight(.semibold))
-            Picker("Preset", selection: presetSelection) {
-                ForEach(profiles.contentPresets) { preset in
-                    Text(preset.name).tag(Optional(preset.id))
+            HStack(spacing: 8) {
+                Text("Preset").font(.subheadline.weight(.semibold)).fixedSize()
+                Picker("Preset", selection: presetSelection) {
+                    ForEach(profiles.contentPresets) { preset in
+                        Text(preset.name).tag(Optional(preset.id))
+                    }
                 }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(maxWidth: .infinity)
+                .accessibilityLabel("Preset")
             }
-            .labelsHidden()
-            .pickerStyle(.menu)
-            .frame(maxWidth: .infinity)
-            .accessibilityLabel("Preset")
             if profiles.selectedContentPresetIsDirty {
                 Text("Current preset has unsaved changes.").font(.caption).foregroundStyle(.secondary)
             }
@@ -294,7 +255,7 @@ struct ProductionRemoteToolbarButton: View {
             Label("Remote", systemImage: "slider.horizontal.3")
         }
         .buttonStyle(.glass)
-        .help("Volume, output and preset")
+        .help("Volume and preset")
         .popover(isPresented: $shown, arrowEdge: .bottom) {
             ProductionRemotePanel(product: product).productionToggleStyle()
         }

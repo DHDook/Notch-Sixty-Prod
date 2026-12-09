@@ -793,7 +793,7 @@ struct ProductionRootView: View {
                                 await Task.yield()
                                 if !on {
                                     guard engine.lifecycleState == .running else { return }
-                                    engine.stop()
+                                    engine.switchProcessingOff()  // E38 I6: the user's Stop
                                     commandError = nil
                                     return
                                 }
