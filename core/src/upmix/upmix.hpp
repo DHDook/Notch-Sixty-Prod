@@ -12,7 +12,7 @@
 //  - denormals: the engine does not set FTZ/DAZ; the UPMIX stage runs inside n60_graph_process, under the core floating-point
 //    guard (platform/fpenv.hpp).
 //  - cost: one whole frame (2 forward, 5 inverse transforms) runs in the callback that completes each hop (measured in E14 S2,
-//    G5: docs/epics/E14.md). The decorrelators run block-wise, one all-pass section over a run of samples at a time.
+//    G5: docs/epics/E14.md). A frame of exact-zero input skips the transforms and the bin loop (same values, E14 S4 G8). The decorrelators run block-wise, one all-pass section over a run of samples at a time.
 //    setStrength takes effect at the next hop. init is called once per memory block.
 //  - input: samples beyond +-1e6 or non-finite read as 0.
 //  - reset: STFT history, smoothed statistics, decorrelator state and the strength ramp restart from silence.
@@ -51,6 +51,9 @@ public:
     float effectiveStrength() const { return effective_; }
 
     static uint32_t frameLengthFor(double sampleRate) N60_RT_NONBLOCKING;
+    // Frames after the input becomes exact zero until every output lane is exact zero (under flush-to-zero) and stays so:
+    // the STFT flush and the decorrelators' decay (E14 S4, G8). Control thread, after init; 0 before.
+    uint32_t quietTailFrames() const;
     // Frames of programme a fresh engine needs to reach its full strength: one frame plus the warm-up in whole hops.
     static uint32_t settleFramesFor(double sampleRate) N60_RT_NONBLOCKING;
 

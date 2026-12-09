@@ -23,6 +23,7 @@ budgets for the portable engine core (`libn60core`). Harness: `core/bench/n60_be
 | R14 / R15 / R16 | Rebuild in progress (E23 S6): the R1 chain, the R2 chain, and 8 lanes of distinct 262,144-tap FIRs; only the blocks from a publish until the rebuild ends (old and new snapshots rendering together through warm-up and fade) are timed, and `publish_ms` records the control-thread cost of `n60_graph_publish` |
 | R17 | E35 crosstalk canceller alone on a stereo pair, taps the power of two at or above 40 ms (2,048 at 48 kHz, 16,384 at 384 kHz); also run at a 16-frame "tiny" block |
 | R18 | E35 surround from two speakers: 7.1 virtual-speaker render (20 ms early responses, 80 ms tail) into the R17 canceller on one thread; also run at the 16-frame "tiny" block |
+| R21 | E38 crossover phase: the R1 chain on stereo plus one sub with the longest linear-phase BASS_MGMT trailer (L = 250 ms less the 256-frame partition, 2L + 1 taps on the mains and on the bass sum) |
 | R5 | Layout 9.1.6 binaural, 8192 taps |
 | R6 | 32 PEQ stages x 16 sections (512-slot cap) |
 | R8 | E19 MIMO treatment stage, armed, 8 sources, 4096 taps per filter (runs at fs/D inside the stage) |
@@ -230,6 +231,30 @@ by the FIR carry and its fixed 12,288-frame settle, which no cut can skip withou
 across a publish is not needed on this evidence. The publish itself (stage design, FIR partitioning) is up to about
 10 ms on the control thread for R16, which `n60_graph_prepare` now moves off it (G11).
 
+### Nightly figures (E23 S9 part 6, G99)
+
+First green `macos-full` run on `main` after S6b and S9 part 4: run 47899572491 (7 Dec 2026, commit `ab4ed35`),
+hosted macOS arm64 runner, `n60_bench --workers 2`, reference block, mean / p99.9 load % of the block period, and the
+control-thread publish time:
+
+| Row | 48 kHz | 192 kHz | 352.8 kHz | 384 kHz | publish (48 / 384 kHz) |
+|---|---|---|---|---|---|
+| R1 (steady) | 2.57 / 5.82 | 9.71 / 13.20 | 19.51 / 41.99 | 20.52 / 27.17 | |
+| R2 (steady, single thread) | 4.47 / 11.77 | 22.22 / 53.64 | 37.25 / 86.25 | 37.05 / 92.95 | |
+| R12 (idle) | 0.02 / 0.03 | 0.09 / 0.10 | 0.16 / 0.16 | 0.17 / 0.22 | |
+| R12w (wake block) | 2.31 / 2.31 | 8.32 / 8.32 | 15.50 / 15.50 | 18.72 / 18.72 | |
+| R14 (rebuild, R1 chain) | 5.16 / 8.53 | 22.47 / 60.69 | 37.24 / 58.27 | 39.60 / 54.04 | 0.24 / 0.22 ms |
+| R15 (rebuild, R2 chain) | 8.54 / 13.80 | 36.21 / 54.65 | 63.91 / 72.09 | 68.12 / 75.05 | 0.15 / 0.15 ms |
+| R16 (rebuild, 8 long FIRs) | 4.10 / 15.81 | 21.86 / 82.20 | 41.38 / 130.27 | 41.19 / 104.05 | 16.2 / 16.7 ms |
+
+R12 stays under 1% of R1 at every rate (limit 10%) and R12w's single wake block is under R1's p99.9 at every rate, so
+the S5a limits hold on the runner. R14's mean is at most 39.6% (limit 80%). The runner is about twice as slow as the
+local M4 (R1 384 kHz 20.5% against 11.1%), as recorded for G33. R15 and R16 now have baseline entries
+(`baseline-macos-arm64.json`, ref and stress rows of this run), so the 1.5x regression gate covers their means; they
+still have no budget. R16's p99.9 at 352.8 and 384 kHz is over the block period on the runner (one rebuild of eight
+distinct 262,144-tap FIRs, rendered beside the old snapshot); the same run reads R2's steady p99.9 at 86 to 93%, so the
+tail is runner noise as much as cost. The check on the reference Mac is an E22 S11 bench item.
+
 ## R17: crosstalk canceller (E35 S3)
 
 The CROSSTALK stage (graph ABI v58) alone on two lanes, with decaying filters, at the reference and stress blocks and a
@@ -324,3 +349,21 @@ steps 2 and 3 built shed (`N60_STAGE_FLAG_SHED`), so those stages cost only thei
 absolute figures are set from the first nightly run. One local run on a shared Linux cloud core (not the M-series reference,
 0.5 s, 2 runs, mean load): 48 kHz R2 0.087, R13 0.098, R13s 0.078; 384 kHz R2 0.659, R13 0.801, R13s 0.653.
 
+## R21: linear-phase bass management at the Music-only budget (E38 S9, S10)
+
+The R1 chain on two mains and one sub with the longest `BASS_MGMT` phase trailer the product builds: linear phase, L = 250 ms
+(the Music-only budget, Q16) less the 256-frame FIR partition, so 2L + 1 taps on each main lane and on the bass sum (about
+191,000 taps at 384 kHz, the long scheme). The render cost depends only on the tap counts, so the phase-compensated trailer
+(shorter, at most the same L) is covered by it. Local M4, load % of the reference block period, best of 5:
+
+| Rate (kHz) | 44.1 | 48 | 88.2 | 96 | 176.4 | 192 | 352.8 | 384 |
+|---|---|---|---|---|---|---|---|---|
+| R21 mean | 1.4 | 1.5 | 2.8 | 3.0 | 5.9 | 6.2 | 11.6 | 13.1 |
+| R21 p99.9 | 3.5 | 3.8 | 4.4 | 4.8 | 8.2 | 8.7 | 15.3 | 16.9 |
+| R1 mean (same run) | 1.4 | 1.4 | 2.5 | 2.8 | 5.1 | 5.5 | 10.1 | 10.9 |
+
+The trailer adds about 2 points of mean load at 384 kHz over R1. Budget: the R1 limits (mean at most 25%, p99.9 at most
+50%), in `budgets.json`. The baseline rows are provisional (E38 G46): this run scaled per rate by the committed R1 ref mean
+over the same run's R1 ref mean (1.8x to 2.1x), which reads 23.5% mean and 30% p99.9 at 384 kHz; the first nightly
+`macos-full` bench run replaces them. If the hosted mean breaches 25% at 384 kHz, the Music-only budget's L is capped
+lower at that rate.

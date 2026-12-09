@@ -1,4 +1,3 @@
-import Accelerate
 import Foundation
 
 // E33 S17: analysis on every session type. The View selector, the pair picker and the wide-session feed.
@@ -532,11 +531,11 @@ final class WideAnalysisFeed {
             // Channel by channel in index order, so each sample's sum has the same order as before.
             for c in indices where c >= 0 && c < planes.count && planes[c].count >= frames {
                 planes[c].withUnsafeBufferPointer { p in
-                    vDSP_vadd(o.baseAddress!, 1, p.baseAddress!, 1, o.baseAddress!, 1, vDSP_Length(frames))
+                    for n in 0..<frames { o[n] += p[n] }
                 }
             }
-            var scale = 1 / Float(validCount).squareRoot()
-            vDSP_vsmul(o.baseAddress!, 1, &scale, o.baseAddress!, 1, vDSP_Length(frames))
+            let scale = 1 / Float(validCount).squareRoot()
+            for n in 0..<frames { o[n] *= scale }
         }
     }
 

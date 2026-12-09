@@ -50,6 +50,8 @@ struct UnifiedGraphRouting: Equatable, Sendable {
     var outputs: [UnifiedGraphOutputLane]
     /// Compile-time notes (for example a linearisation left out); the validation warnings come from `validate`.
     var warnings: [SpeakerRoutingWarning] = []
+    /// E38 S10: phase-compensation designs the compile wanted but the policy had not cached yet (minimum phase plays).
+    var pendingPhaseDesigns: [RoutedPhaseDesignKey] = []
     var outputLaneCount: Int { outputs.count }
 }
 
@@ -85,12 +87,17 @@ enum SpeakerRoutingCompiler {
     /// satellite path and the measured residual). Added to every output of that device before the latency alignment, so
     /// the earlier device's outputs are delayed to match the later one. Empty (the default, and always with
     /// `e37.clock-sync` off) leaves the output bit-identical. Throws `latencyAlignment` over the graph's delay limit.
+    ///
+    /// `phase` (E38 S10, I4) realises phase-compensated speakers from cached designs: each filtered way's DRIVER_FIR
+    /// carries the speaker's C (merged with its minimum-phase linearisation). nil (the default, and with
+    /// `e38.crossover-phase-modes` off) compiles them minimum phase with a note, so the output is what `.iir` gives.
     static func compile(
         _ stored: SpeakerRoutingConfiguration,
         onto base: UnifiedGraphConfiguration,
         preferLowLatency: Bool = false,
         enforceDriverRoles: Bool = false,
-        deviceLatencySeconds: [String: Double] = [:]
+        deviceLatencySeconds: [String: Double] = [:],
+        phase: RoutedPhasePolicy? = nil
     ) throws -> UnifiedGraphConfiguration {
         let routing = enforceDriverRoles ? stored.applyingProtectionDefaults() : stored
         let context = SpeakerRoutingContext(
@@ -130,14 +137,24 @@ enum SpeakerRoutingCompiler {
         var outputs: [UnifiedGraphOutputLane] = []
         var latencies: [UInt32] = []
         var notes: [SpeakerRoutingWarning] = []
+        var pendingPhase: [RoutedPhaseDesignKey] = []
+        let compensations = Self.phaseCompensations(
+            routing, sampleRate: base.sampleRate, preferLowLatency: preferLowLatency, policy: phase, notes: &notes,
+            pending: &pendingPhase)
+        // Outputs that took a speaker's C, with the FIR they have without it, so a speaker whose C does not fit one of
+        // its ways drops C from all of them (a partial C would break the sum).
+        var compensatedOutputs: [(output: Int, speaker: Int, withoutC: UnifiedGraphDriverFIR?)] = []
+        var failedSpeakers: Set<Int> = []
         for (position, endpoint) in endpoints.enumerated() {
             var entries: [UnifiedGraphRouteEntry] = []
             var owner: RoutedWay?
+            var ownerSpeaker = -1
             var ownerDelay = 0
             for (speakerIndex, speaker) in routing.speakers.enumerated() {
                 for way in speaker.ways where way.endpoint == endpoint {
                     entries.append(UnifiedGraphRouteEntry(source: lane(speaker.source), gain: 1))
                     owner = way
+                    ownerSpeaker = speakerIndex
                     ownerDelay = speakerDelay[speakerIndex] ?? 0
                 }
             }
@@ -180,6 +197,15 @@ enum SpeakerRoutingCompiler {
                     highPass = nil
                     lowPass = nil
                 }
+                if way.realisation == .phaseCompensated, way.highPass != nil || way.lowPass != nil,
+                   let c = compensations[ownerSpeaker] {
+                    if let merged = Self.compensatedDriverFIR(c, linearisation: driverFIR, firScheme: base.firScheme) {
+                        compensatedOutputs.append((position, ownerSpeaker, driverFIR))
+                        driverFIR = merged
+                    } else {
+                        failedSpeakers.insert(ownerSpeaker)
+                    }
+                }
                 crossover = UnifiedGraphCrossover(
                     highPass: highPass, lowPass: lowPass, trimDB: way.trimDB,
                     polarityInverted: way.polarityInverted,
@@ -196,6 +222,15 @@ enum SpeakerRoutingCompiler {
                 delayFrames: userDelayMilliseconds * 0.001 * base.sampleRate, protection: protection,
                 driverFIR: driverFIR, thermalLimit: thermalLimit))
             latencies.append((protection?.latencyFrames(sampleRate: base.sampleRate) ?? 0) + (driverFIR?.latencyFrames ?? 0))
+        }
+        for (output, speaker, withoutC) in compensatedOutputs where failedSpeakers.contains(speaker) {
+            outputs[output].driverFIR = withoutC
+            latencies[output] = (outputs[output].protection?.latencyFrames(sampleRate: base.sampleRate) ?? 0)
+                + (withoutC?.latencyFrames ?? 0)
+        }
+        for speaker in failedSpeakers.sorted() {
+            let s = routing.speakers[speaker]
+            notes.append(.phaseCompensationSkipped(speaker: s.name.isEmpty ? s.id.uuidString : s.name, reason: .tooLong))
         }
         // Alignment: every physical output ends up with the same total latency (the largest limiter latency, plus, E37 S4a,
         // the latest device's path latency). With no device latencies this is the integer alignment it always was.
@@ -218,7 +253,7 @@ enum SpeakerRoutingCompiler {
 
         var config = base
         config.protection = nil          // replaced by the per-output protection above
-        config.routing = UnifiedGraphRouting(outputs: outputs, warnings: notes)
+        config.routing = UnifiedGraphRouting(outputs: outputs, warnings: notes, pendingPhaseDesigns: pendingPhase)
         return config
     }
 

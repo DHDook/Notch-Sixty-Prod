@@ -13,7 +13,15 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     /// rest of the topology when the Speakers step is left.
     var crossoverPhaseEnabled = FeatureFlags().isEnabled(.crossoverPhaseModes)
     var crossoverPhaseContext: CrossoverPhaseContext? {
-        crossoverPhaseEnabled ? .current(engine: engine, notice: nil) : nil
+        crossoverPhaseEnabled ? .current(engine: engine, notice: crossoverPhaseNotice) : nil
+    }
+    /// E38 S10 (G45, Q18): the guided step's notice: the phase picked here differs from the one playing and the stored
+    /// room correction corrects timing. A notice, never a refusal.
+    var crossoverPhaseNotice: String? {
+        let playing = CrossoverPhaseResolver.requestedMode(engine.bassManagementConfiguration)
+        guard topologyPreset.phase.mode != playing,
+              CrossoverPhaseNotice.applies(to: engine.roomCorrectionConfiguration) else { return nil }
+        return CrossoverPhaseNotice.message
     }
     /// E25 S3: the Speakers step's choices (layout, subs, bass handling); the arrangement is rebuilt from them.
     @Published private(set) var speakerChoices = SystemSetupSpeakerChoices()
@@ -211,6 +219,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         if let topology = saved.choices.topology { topologyPreset.topology = topology }
         if let hz = saved.choices.crossoverHz { topologyPreset.crossoverHz = hz }
         if let slope = saved.choices.crossoverSlope { topologyPreset.slope = slope }
+        if let phase = saved.choices.crossoverPhase { topologyPreset.phase = phase }
         resumeArrangement(&saved)
         flow = saved
         restoreKeptMeasurements()
@@ -1823,6 +1832,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         flow.choices.correctionTargetID = correctionTarget.id
         flow.choices.crossoverHz = topologyPreset.crossoverHz
         flow.choices.crossoverSlope = topologyPreset.slope
+        flow.choices.crossoverPhase = topologyPreset.phase
         if let archive = calibration.campaignArchiveForKeeping() {
             do { try keptCampaigns.save(archive); flow.choices.keptMeasurements = true } catch {
                 flow.choices.keptMeasurements = nil

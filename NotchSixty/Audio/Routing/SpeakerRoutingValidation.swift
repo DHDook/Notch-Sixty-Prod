@@ -70,6 +70,8 @@ enum SpeakerRoutingWarning: Equatable, Sendable {
     case speakerAcrossDevices(speaker: String, devices: [String])
     /// E8 S16: low-latency mode leaves the way's imported FIR out of the compiled graph.
     case importedFIRSkipped(way: String)
+    /// E38 S10 (I4): the speaker's phase-compensated ways play minimum phase (its crossovers stay IIR, without C).
+    case phaseCompensationSkipped(speaker: String, reason: PhaseCompensationSkipReason)
 }
 
 enum LinearisationSkipReason: Equatable, Sendable {
@@ -152,7 +154,8 @@ extension SpeakerRoutingConfiguration {
                 if let fir = way.importedFIR {
                     if let reason = fir.problem(graphRate: context.sampleRate) {
                         v.errors.append(.invalidImportedFIR(way: name, reason: reason))
-                    } else if way.linearisation != nil || (way.realisation == .fir && (way.highPass != nil || way.lowPass != nil)) {
+                    } else if way.linearisation != nil
+                                || (way.realisation != .iir && (way.highPass != nil || way.lowPass != nil)) {
                         v.errors.append(.importedFIRConflict(way: name))
                     } else if fir.latencyMilliseconds > RoutingImportedFIR.maxLatencyMilliseconds {
                         v.errors.append(.importedFIRLatency(way: name, milliseconds: fir.latencyMilliseconds))

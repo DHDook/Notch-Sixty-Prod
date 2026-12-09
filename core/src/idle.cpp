@@ -14,6 +14,7 @@
 #include "stages_restore.hpp"
 #include "stages_system.hpp"
 #include "shed.hpp"
+#include "upmix/stage.hpp"
 #include "xtc/stage.hpp"
 
 namespace n60 {
@@ -325,7 +326,11 @@ IdleClass idleClassOf(uint32_t kind) N60_RT_NONBLOCKING {
         case N60_STAGE_METER_OUT:  // FINAL_METER runs as METER_OUT
         case N60_STAGE_ANALYSER_TAP_EQ:
         case N60_STAGE_ANALYSER_TAP_DYN:
-        case N60_STAGE_THERMAL_LIMIT: return IdleClass::Keep;
+        case N60_STAGE_THERMAL_LIMIT:
+        // E14 S4 (G8): the upmix keeps its STFT frame grid, statistics and pass-through state in step with a graph that never
+        // idles (the mask is not shift-invariant, so a skip could not resume like a twin); its tail holds entry until its
+        // output is exact zero, so only zeros reach the skipped stages after it.
+        case N60_STAGE_UPMIX: return IdleClass::Keep;
         case N60_STAGE_GENERATOR:  // PROBE_FEED runs as the generator
         case N60_STAGE_ANC_INJECT:
         case N60_STAGE_ANC_CAPTURE:
@@ -410,6 +415,7 @@ uint32_t plainStageTail(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKI
         case N60_STAGE_MULTIBAND: return multibandTail(h, r);
         case N60_STAGE_DYN_RESTORE: return restoreTail(h, r);
         case N60_STAGE_BINAURAL: return matrixIdleTail(h, r);
+        case N60_STAGE_UPMIX: return upmixstage::idleTail(h, r);
         default: return 0;  // memoryless (gain, M/S, mute, dither, sanitise) and the keep-running and blocker classes
     }
 }
@@ -430,9 +436,17 @@ bool isStructural(uint32_t kind) {
         case N60_STAGE_DELAY:
         case N60_STAGE_FRAC_DELAY:
         case N60_STAGE_BINAURAL:
+        case N60_STAGE_UPMIX:  // a frame and the overlap-add flush in series; its decorrelator decay is counted in its own tail
         case N60_STAGE_ROOM_FIR_TWO_BAND: return true;
         default: return false;
     }
+}
+
+// Safe stages, and the keep-running upmix (E14 S4, G8), whose output must be exact zero before the stages after it are
+// skipped. The other keep-running stages (meters, analyser taps, thermal limiter) write no signal of their own.
+bool hasIdleTail(uint32_t kind) N60_RT_NONBLOCKING {
+    const IdleClass c = idleClassOf(kind);
+    return c == IdleClass::Safe || kind == N60_STAGE_UPMIX;
 }
 
 void aggregate(SnapHeader *h) {
@@ -464,7 +478,7 @@ void idleComputeTails(SnapHeader *h) N60_RT_NONBLOCKING {
     StageRec *table = stages(h);
     for (uint32_t i = 0; i < h->stageCount; ++i) {
         StageRec &r = table[i];
-        r.tailFrames = idleClassOf(r.kind) == IdleClass::Safe ? idleStageTail(h, r) : 0u;
+        r.tailFrames = hasIdleTail(r.kind) ? idleStageTail(h, r) : 0u;
         r.tailDirty = 0;
     }
     aggregate(h);
@@ -477,7 +491,7 @@ bool idleRefreshTails(SnapHeader *h) N60_RT_NONBLOCKING {
         StageRec &r = table[i];
         if (r.tailDirty == 0) continue;
         r.tailDirty = 0;
-        r.tailFrames = idleClassOf(r.kind) == IdleClass::Safe ? idleStageTail(h, r) : 0u;
+        r.tailFrames = hasIdleTail(r.kind) ? idleStageTail(h, r) : 0u;
         any = true;
     }
     if (any) aggregate(h);

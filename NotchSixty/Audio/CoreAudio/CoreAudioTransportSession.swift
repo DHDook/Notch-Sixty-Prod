@@ -57,6 +57,9 @@ final class CoreAudioTransportSession {
     }
 
     private var bridge: OpaquePointer?
+    /// E38 I6 fix: true while processing is off and the session renders silence (`setOutputSilenced`).
+    private(set) var outputSilenced = false
+    static let processingOffFadeMilliseconds = 50.0
     /// E4 S30c: the conversation-unmasking cuts (17 positive dB values, `AmbientUnmaskOverlay`) that ride on this
     /// session's AMBIENT stage as the section trailer (graph ABI v32). Set by the engine before it publishes; read
     /// under `graphRefreshLock` when the graph is built. nil leaves the plain stage. A new session starts with nil,
@@ -595,6 +598,9 @@ final class CoreAudioTransportSession {
 
     /// Tests: the live host, even after the session stopped being active.
     var unifiedGraphHostForTesting: UnifiedGraphHost? { unifiedGraphHost }
+
+    /// Tests (E38 I6 fix): the session's bridge, to drive its IO procs by hand.
+    var bridgeForTesting: OpaquePointer? { bridge }
     #endif
 
     /// Returns a PASSIVE witness only for this exact running physical output.
@@ -1389,6 +1395,27 @@ final class CoreAudioTransportSession {
         graphRefreshLock.unlock()
         rackBoundGraph = nil
         audioUnitRack = nil
+    }
+
+    /// E38 I6 fix: processing off with the session kept running. Silenced, the output callback multiplies the graph by
+    /// the bridge's reversible transition gain at 0, so the session's own `.mutedWhenTapped` tap keeps other apps off the
+    /// output while nothing is heard. Before IO starts the gain is set at once (a silent start never plays a block);
+    /// afterwards it ramps over `processingOffFadeMilliseconds` in the sample domain. Control thread; two atomic stores,
+    /// no allocation or lock on the audio thread. Any sample rate; every output lane.
+    func setOutputSilenced(_ silenced: Bool) {
+        guard let bridge, !stopped else { return }
+        outputSilenced = silenced
+        let target: Float = silenced ? 0 : 1
+        if isOutputStarted {
+            N60RealtimeAudioBridgeRampTransitionGain(bridge, target, fadeFrames(milliseconds: Self.processingOffFadeMilliseconds))
+        } else {
+            N60RealtimeAudioBridgeSetTransitionGainImmediate(bridge, target)
+        }
+    }
+
+    private func fadeFrames(milliseconds: Double) -> UInt32 {
+        let frames = max(outputFormat.sampleRate, 1) * milliseconds / 1_000.0
+        return UInt32(min(max(frames.rounded(), 1), Double(UInt32.max)))
     }
 
     private func graphTransitionFadeFrames() -> UInt32 {

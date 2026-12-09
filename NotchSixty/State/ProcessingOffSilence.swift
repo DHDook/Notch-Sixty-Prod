@@ -3,15 +3,14 @@ import Observation
 
 // E38 I6 (behind `e38.silence-when-off`; design note I6): "Silence the Mac when processing is off".
 //
-// While the app runs and processing is off (engine `idle` or `failed`), a muted, device-scoped process tap on the
-// selected output keeps other apps' audio from reaching it, so a DAC left at full level plays silence instead of
-// unprocessed audio at full level. The device's macOS volume and mute are never touched. The engine reads no flag and
-// no setting: it only reports lifecycle states through `TransportSessionState.lifecycleObserver`.
+// While the app runs and processing is off, the session keeps running and renders silence (the engine's processing-off
+// hold, `AudioIOEngine+ProcessingOffHold.swift`), so its own `.mutedWhenTapped` process tap keeps other apps' audio off
+// the selected output and a DAC left at full level plays nothing instead of unprocessed audio at full level. The
+// device's macOS volume and mute are never touched. The engine reads no flag and no setting: this coordinator tells it
+// whether the hold is allowed and starts the silent session at launch and when the switch is turned on.
 //
-// Lifecycle fit (AGENTS.md section 5): no new engine state and no new failure mode. Silence is a property of `idle`
-// and `failed`. It is engaged on entering `stopping` (before the session's own tap is torn down, so there is no gap),
-// held through the start states, and released on entering `running` (after the session's tap is reading and its
-// normal fade-in has begun). A refused silence tap only sets `status`; the lifecycle never changes because of it.
+// (E38 S8 used a second, separate muted tap. macOS does not apply a tap's mute without a reader, so it played audio
+// at full level and interfered with the session's own tap; the owner's bench of 7 Dec 2026 found it. Removed.)
 
 extension FeatureFlag {
     /// E38 I6: the processing-off silence tap, its Settings switch and the processing-off status and volume lock. Swift
@@ -74,16 +73,18 @@ protocol ProcessingOffHonouring: AnyObject {
 enum ProcessingOffSilenceStatus: Equatable, Sendable {
     /// Flag off, processing on, or quitting.
     case inactive
-    /// The silence tap holds the selected output.
+    /// The session runs silent on the output, so other apps are muted there.
     case silenced(outputName: String)
+    /// The silent session is starting on the output; until it runs other apps may still play.
+    case starting(outputName: String)
     /// The switch is off: macOS plays other apps' audio directly, as before I6.
     case passThrough
-    /// Processing has never run on this Mac, so system-audio permission is not known; no tap is made (it would ask
-    /// for permission before the user pressed Start).
+    /// Processing has never run on this Mac, so system-audio permission is not known; no silent session is started
+    /// (it would ask for permission before the user pressed Start).
     case notYetRun
     /// No output is selected.
     case noOutput
-    /// macOS refused the tap; audio passes through. The reason is plain text.
+    /// No silent session runs (refused, stopped for a measurement, or reconnecting); audio passes through. Plain text.
     case unavailable(String)
     /// Another app holds the output exclusively (hog mode); it is never silenced. The holder's name.
     case heldByAnotherApp(String)
@@ -106,6 +107,7 @@ enum ProcessingOffPresentation {
         switch status {
         case .inactive: return nil
         case .silenced: return "Processing off: output silenced"
+        case .starting: return "Processing off: silencing the output"
         case .passThrough, .notYetRun, .noOutput, .unavailable, .heldByAnotherApp:
             return "Processing off: audio plays unprocessed"
         }
@@ -117,6 +119,8 @@ enum ProcessingOffPresentation {
         case .inactive: return nil
         case .silenced(let name):
             return "Other apps are muted on \(name) until you turn processing on. The volume control works only while processing is on."
+        case .starting(let name):
+            return "Notch Sixty is starting a silent session on \(name). Until it runs, other apps may play directly to the output."
         case .passThrough:
             return "Other apps play directly to the output at the device's own level. The volume control works only while processing is on."
         case .notYetRun:
@@ -124,7 +128,7 @@ enum ProcessingOffPresentation {
         case .noOutput:
             return "Choose an output to silence it while processing is off."
         case .unavailable(let reason):
-            return "The output could not be silenced: \(reason) Other apps play directly to the output."
+            return "The output is not silenced: \(reason) Other apps play directly to the output."
         case .heldByAnotherApp(let holder):
             return "\(holder) is using the output on its own, so Notch Sixty leaves it alone."
         }
@@ -152,10 +156,11 @@ enum MenuBarProcessingIcon: Equatable, Sendable {
 
 /// The Settings help text (also the user guide line for the switch).
 enum ProcessingOffSilenceHelp {
-    static let text = "While processing is off, other apps play no sound on the selected output, so a DAC or Mac left at full level stays quiet instead of playing unprocessed audio at full level. The device's own volume is not changed. Turn processing on to hear audio again, with the normal fade-in. Turn this off to let macOS play audio directly while processing is off. macOS keeps showing the purple recording indicator while the output is silenced; that is expected. After a normal Quit, audio plays directly again. After a crash or force-quit Notch Sixty cannot tidy up; macOS normally plays audio directly again once the app has gone."
+    static let text = "While processing is off, other apps play no sound on the selected output, so a DAC or Mac left at full level stays quiet instead of playing unprocessed audio at full level. The device's own volume is not changed. Notch Sixty keeps its audio session running silently, so turning processing on again is instant, with the normal fade-in. Turn this off to let macOS play audio directly while processing is off. macOS keeps showing the purple recording indicator while the output is silenced; that is expected. A measurement or test signal ends the silent session; turn processing on and off again to silence the output afterwards. After a normal Quit, audio plays directly again. After a crash or force-quit Notch Sixty cannot tidy up; macOS normally plays audio directly again once the app has gone."
 }
 
-/// Owns the processing-off silence tap and its status. Main actor only; nothing here runs on an audio callback.
+/// Decides whether processing off keeps a silent session, starts that session when needed, and reports what is
+/// happening. Main actor only; nothing here runs on an audio callback.
 @MainActor
 @Observable
 final class ProcessingOffSilenceCoordinator {
@@ -168,28 +173,34 @@ final class ProcessingOffSilenceCoordinator {
     /// The Settings switch.
     private(set) var settingOn: Bool
     private(set) var status = ProcessingOffSilenceStatus.inactive
-    /// The last lifecycle state the engine reported.
+    /// The last (raw) lifecycle state the engine reported.
     private(set) var lifecycle = AudioLifecycleState.idle
+    /// The last action the policy chose, sent to every path.
+    private(set) var action = ProcessingOffOutputAction.asBefore
 
     @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private let tap: ProcessingOffSilenceTap
+    @ObservationIgnored private weak var engine: AudioIOEngine?
     @ObservationIgnored private var output: Output?
     /// The app holding a device exclusively, by UID; nil when free. Set by `attach`; tests may set it.
     @ObservationIgnored var exclusiveHolder: (String) -> String? = { _ in nil }
     /// The app's volume as a linear gain (0 when muted), for a path that forwards audio itself. Set by `attach`.
     @ObservationIgnored var appVolumeGain: () -> Double = { 1 }
-    /// Input paths other than the tap that honour the same policy (the E36 driver path when it lands; tests).
+    /// Starts the session silent: `ProductController.startProcessing(silentWhileOff: true)`, which stages the plug-in
+    /// rack first so a later Start resumes with no rebuild. Nil: no silent start (processing off tears down as before).
+    @ObservationIgnored var startSilent: (@MainActor () async throws -> Void)?
+    /// The silent start in flight, if any (tests await it).
+    @ObservationIgnored private(set) var silentStartTask: Task<Void, Never>?
+    /// Why the last silent start failed; cleared by the next attempt.
+    @ObservationIgnored private var silentStartRefusal: String?
+    /// Input paths other than the process tap that honour the same policy (the E36 driver path when it lands; tests).
     @ObservationIgnored private var otherPaths: [any ProcessingOffHonouring] = []
-    /// The last action the policy chose, sent to every path.
-    private(set) var action = ProcessingOffOutputAction.asBefore
     @ObservationIgnored private var terminating = false
     @ObservationIgnored private var outputSubscription: ObservationSubscription?
     @ObservationIgnored nonisolated(unsafe) private var defaultsObserver: NSObjectProtocol?
 
-    init(flagEnabled: Bool, defaults: UserDefaults = .standard, tap: ProcessingOffSilenceTap) {
+    init(flagEnabled: Bool, defaults: UserDefaults = .standard) {
         self.flagEnabled = flagEnabled
         self.defaults = defaults
-        self.tap = tap
         self.settingOn = Self.storedSetting(defaults)
     }
 
@@ -201,13 +212,19 @@ final class ProcessingOffSilenceCoordinator {
         defaults.object(forKey: PreferenceKeys.Application.silenceWhenProcessingOff) as? Bool ?? true
     }
 
-    /// True while the tap holds an output.
-    var isSilencing: Bool { tap.isHeld }
+    /// True while the session runs silent on the output.
+    var isSilencing: Bool { engine?.isRunningSilentWhileOff ?? false }
+
+    /// Processing off keeps a silent session: flag on, switch on, permission known (processing has run), not quitting.
+    var holdAllowed: Bool {
+        flagEnabled && settingOn && !terminating && defaults.bool(forKey: PreferenceKeys.Application.systemAudioHasRun)
+    }
 
     /// Hooks the engine's lifecycle and output selection. With the flag off nothing is hooked, so the engine and the
-    /// app behave exactly as before I6.
+    /// app behave exactly as before I6 (Stop tears the session down).
     func attach(to engine: AudioIOEngine) {
         guard flagEnabled else { return }
+        self.engine = engine
         lifecycle = engine.lifecycleState
         output = engine.processingOffSilenceTarget
         exclusiveHolder = { [weak engine] uid in engine?.processingOffSilenceHolder(ofUID: uid) }
@@ -216,6 +233,7 @@ final class ProcessingOffSilenceCoordinator {
             return Double(MasterVolumeConfiguration.softwareTaperGain(forLevel: configuration.level))
         }
         engine.transport.lifecycleObserver = { [weak self] state in self?.lifecycleDidChange(state) }
+        engine.transport.processingOffRestart = { [weak self] in self?.requestSilentStart() }
         // The device the session taps: the selected output, or a fold or Virtual Speakers program source.
         outputSubscription = ObservationSubscription(
             value: { [weak engine] in engine?.processingOffSilenceTarget },
@@ -225,6 +243,7 @@ final class ProcessingOffSilenceCoordinator {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.storedSettingMayHaveChanged() }
         }
+        syncHoldAllowed()
         reconcile()
     }
 
@@ -234,74 +253,107 @@ final class ProcessingOffSilenceCoordinator {
         path.applyProcessingOff(action)
     }
 
-    /// The Settings switch. Off releases the tap at once (pass-through, as before I6); on silences again if processing
-    /// is off.
-    func setSettingOn(_ on: Bool) {
-        // `defaults.set` posts `didChangeNotification` (queued to main), which runs `storedSettingMayHaveChanged`;
-        // harmless, since `reconcile` is idempotent and never touches the engine.
-        defaults.set(on, forKey: PreferenceKeys.Application.silenceWhenProcessingOff)
-        settingOn = on
-        reconcile()
+    /// Launch, once Resume Processing has decided: processing is off, so start the silent session.
+    func startSilentIfOff() {
+        guard let engine, holdAllowed, !engine.transportActive else { return }
+        requestSilentStart()
     }
 
-    /// Called synchronously by the engine for every lifecycle state it enters.
+    /// The Settings switch. Off ends the silent session at once (macOS plays other apps directly, as before I6); on
+    /// starts it if processing is off.
+    func setSettingOn(_ on: Bool) {
+        // `defaults.set` posts `didChangeNotification` (queued to main), which runs `storedSettingMayHaveChanged`;
+        // harmless, since nothing changes a second time.
+        defaults.set(on, forKey: PreferenceKeys.Application.silenceWhenProcessingOff)
+        settingChanged(to: on)
+    }
+
+    /// Called synchronously by the engine for every lifecycle state it enters, and when the hold starts or ends.
     func lifecycleDidChange(_ state: AudioLifecycleState) {
         lifecycle = state
         // Reaching `running` proves system-audio permission (the same sign `ResumeProcessing` records at Quit).
         if state == .running, flagEnabled {
             defaults.set(true, forKey: PreferenceKeys.Application.systemAudioHasRun)
         }
+        syncHoldAllowed()
         reconcile()
     }
 
-    /// A different output (or the same one renamed, or gone) while the app runs.
+    /// A different output (or the same one renamed, or gone) while the app runs. Selecting an output while the silent
+    /// session runs rebuilds it in the engine (`rebuildingProcessingOffHold`); this only updates the status.
     func outputDidChange(_ output: Output?) {
         self.output = output
         reconcile()
     }
 
-    /// Normal Quit: release the tap before the engine stops, so the engine's `stopping` does not engage it again and
-    /// macOS plays other apps' audio directly once the app is gone, as before I6.
+    /// Normal Quit: forget the hold before the engine stops, so its teardown removes the session's tap and macOS plays
+    /// other apps directly once the app is gone, as before I6.
     func shutdownForTermination() {
         terminating = true
+        silentStartTask?.cancel()
+        engine?.clearProcessingOffHoldForTermination()
+        reconcile()
+    }
+
+    /// Starts the silent session through `startSilent` unless one is already starting. Also the engine's restart after
+    /// a rebuild while held.
+    func requestSilentStart() {
+        guard holdAllowed, silentStartTask == nil, let startSilent else { return }
+        silentStartRefusal = nil
+        silentStartTask = Task { @MainActor [weak self] in
+            do { try await startSilent() } catch { self?.silentStartRefusal = error.localizedDescription }
+            self?.silentStartTask = nil
+            self?.reconcile()
+        }
         reconcile()
     }
 
     private func storedSettingMayHaveChanged() {
         let stored = Self.storedSetting(defaults)
-        guard stored != settingOn || status == .notYetRun else { return }
-        settingOn = stored
+        if stored != settingOn { return settingChanged(to: stored) }
+        if status == .notYetRun { syncHoldAllowed(); reconcile() }
+    }
+
+    private func settingChanged(to on: Bool) {
+        settingOn = on
+        syncHoldAllowed()
+        if on { startSilentIfOff() } else { engine?.endProcessingOffHold() }
         reconcile()
     }
 
+    private func syncHoldAllowed() {
+        engine?.transport.processingOffHoldAllowed = holdAllowed
+    }
+
     private func reconcile() {
-        guard flagEnabled, !terminating else {
+        guard flagEnabled, !terminating, let engine else {
             publish(.asBefore)
-            return release(.inactive)
+            return set(.inactive)
         }
-        // Starting or recovering: keep whatever is in place until `running`, so there is no gap at full level.
+        // The published state reads `idle` while the silent session runs. Starting or recovering for the user: keep
+        // the last status until `running`.
         guard let decided = ProcessingOffPolicy.decide(
-            flagEnabled: flagEnabled, lifecycle: lifecycle, settingOn: settingOn, appVolumeGain: appVolumeGain())
+            flagEnabled: flagEnabled, lifecycle: engine.lifecycleState, settingOn: settingOn, appVolumeGain: appVolumeGain())
         else { return }
         publish(decided)
         if lifecycle == .outputHeldByAnotherApp {
             // The E23 S8 hold waits for another app that owns the output; muting it would be wrong.
-            return release(.heldByAnotherApp(output.flatMap { exclusiveHolder($0.uid) } ?? "Another app"))
+            return set(.heldByAnotherApp(output.flatMap { exclusiveHolder($0.uid) } ?? "Another app"))
         }
         switch decided {
-        case .asBefore: return release(.inactive)
-        case .forward: return release(.passThrough)
+        case .asBefore: return set(.inactive)
+        case .forward: return set(.passThrough)
         case .silence: break
         }
-        guard defaults.bool(forKey: PreferenceKeys.Application.systemAudioHasRun) else { return release(.notYetRun) }
-        guard let output else { return release(.noOutput) }
-        if let holder = exclusiveHolder(output.uid) { return release(.heldByAnotherApp(holder)) }
-        if let error = tap.engage(deviceUID: output.uid) {
-            tap.release()
-            status = .unavailable(error.localizedDescription)
-        } else {
-            status = .silenced(outputName: output.name)
-        }
+        guard defaults.bool(forKey: PreferenceKeys.Application.systemAudioHasRun) else { return set(.notYetRun) }
+        guard let output else { return set(.noOutput) }
+        if let holder = exclusiveHolder(output.uid) { return set(.heldByAnotherApp(holder)) }
+        if engine.isRunningSilentWhileOff { return set(.silenced(outputName: output.name)) }
+        if engine.processingOffHoldBuilt { return set(.unavailable("Notch Sixty is reconnecting to the output.")) }
+        if silentStartTask != nil { return set(.starting(outputName: output.name)) }
+        if let silentStartRefusal { return set(.unavailable(silentStartRefusal)) }
+        if engine.lifecycleState == .failed { return set(.unavailable("processing stopped with an error.")) }
+        set(.unavailable("no silent session is running. Turn processing on and off again to silence the output."))
     }
 
     private func publish(_ next: ProcessingOffOutputAction) {
@@ -309,8 +361,7 @@ final class ProcessingOffSilenceCoordinator {
         for path in otherPaths { path.applyProcessingOff(next) }
     }
 
-    private func release(_ next: ProcessingOffSilenceStatus) {
-        tap.release()
+    private func set(_ next: ProcessingOffSilenceStatus) {
         if status != next { status = next }
     }
 }

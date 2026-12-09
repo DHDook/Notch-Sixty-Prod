@@ -7,6 +7,8 @@
 //   2. A light chain: a parameter record and a published rebuild each wake the graph in the same call, and it idles again.
 //   3. Each blocker keeps the graph rendering: active generator, authorised ANC injection. Every stage kind is audited
 //      (E23 S5d): the class table has no Unaudited entry for a real kind.
+//   3b. E14 S4 (G8): UPMIX keeps running while idle (class Keep), with its frame grid, statistics and pass-through state in
+//      step with the twin, a downstream PEQ skipped, and idle blocks exact zeros; stereo-only and multichannel input.
 //   4. NaN is not silence (SANITISE still counts it); the policy off never idles; process allocates nothing while idle.
 //   5. E23 S6b (G64): the R1 chain with two worker threads (lane-parallel FIR phases) idles and resumes as the
 //      single-threaded never-idle twin renders, within the resume bound; idle blocks wake no worker and are exact zeros;
@@ -168,6 +170,7 @@ struct Rig {
     n60_graph *g = nullptr;
     uint32_t lanes = 0;
     uint64_t frame = 0;
+    uint64_t loudLanes = ~0ull;  // lanes that carry the noise of a loud block (E14 S4: stereo on the front pair of a wider layout)
     std::vector<std::vector<float>> in, out;
     bool build(const n60_graph_desc *d, bool policy) {
         lanes = d->outputChannels;
@@ -183,7 +186,8 @@ struct Rig {
         const float *ip[N60_GRAPH_MAX_CHANNELS];
         float *op[N60_GRAPH_MAX_CHANNELS];
         for (uint32_t c = 0; c < lanes; ++c) {
-            for (uint32_t i = 0; i < kBlock; ++i) in[c][i] = gain != 0.0f ? gain * noise(frame + i, c + 1) * 4.0f : 0.0f;
+            const bool on = gain != 0.0f && ((loudLanes >> c) & 1u) != 0;
+            for (uint32_t i = 0; i < kBlock; ++i) in[c][i] = on ? gain * noise(frame + i, c + 1) * 4.0f : 0.0f;
             if (spike) in[c][0] = 1.5f;
             if (firstSample != 0.0f) in[c][0] = firstSample;
             ip[c] = in[c].data();
@@ -494,7 +498,7 @@ void kindsAt(double rate) {
 // so the table is asked only about the kinds a StageRec keeps.
 void auditedKinds() {
     gCase = "kind table";
-    for (uint32_t k = 1; k <= N60_STAGE_DITHER; ++k) {
+    for (uint32_t k = 1; k <= N60_STAGE_UPMIX; ++k) {  // E14 S4: the last kind (was DITHER, which left UPMIX out)
         switch (k) {
             case N60_STAGE_ROOM_FIR: case N60_STAGE_SPEAKER_IR: case N60_STAGE_CORE_DYNAMICS: case N60_STAGE_OUTPUT_GAIN:
             case N60_STAGE_FINAL_SANITISE: case N60_STAGE_FINAL_METER: case N60_STAGE_DRIVER_FIR: case N60_STAGE_DRIVER_FIR_TWO_BAND:
@@ -862,6 +866,83 @@ void nanAndAllocAt(double rate) {
 
 }  // namespace
 
+// ---- E14 S4 (G8): the upmix keeps running while idle ----------------------------------------------------------
+//
+// UPMIX is class Keep: on the idle path it runs on the zero lanes, so its STFT frame grid, smoothed statistics, strength
+// ramp and pass-through counters advance exactly as in the never-idle twin, while the PEQ after it is skipped. Its tail
+// (STFT flush and decorrelator decay) holds entry until its output is exact zero. Checked with stereo on the front pair
+// (upmixing) and with noise on every lane (passing through, which returns to the upmix during the silence): idle blocks are
+// exact zeros, the output matches the twin within the resume bound, and the upmix readback equals the twin's at the end.
+void upmixIdleAt(double rate) {
+    const float roles[6] = {N60_ROLE_FRONT_LEFT, N60_ROLE_FRONT_RIGHT, N60_ROLE_FRONT_CENTER,
+                            N60_ROLE_LFE,        N60_ROLE_SIDE_LEFT,   N60_ROLE_SIDE_RIGHT};
+    for (int multichannel = 0; multichannel < 2; ++multichannel) {
+        gCase = multichannel ? "upmix passing through" : "upmix stereo";
+        Built ba, bb;
+        for (Built *b : {&ba, &bb}) {
+            b->begin(rate, 6);
+            b->add(N60_STAGE_SANITISE, 1, {});
+            b->add(N60_STAGE_METER_IN, 2, {1, 0});
+            std::vector<float> p = {1.0f, 7.0f};
+            p.insert(p.end(), roles, roles + 6);
+            b->add(N60_STAGE_UPMIX, 20, p, maskOf(0, 6));
+            b->add(N60_STAGE_PEQ, 21, {0, 120, 6, 1.5f});
+            b->add(N60_STAGE_FINAL_METER, 99, {});
+        }
+        Rig a, b;
+        check(a.build(ba.finish(), true) && b.build(bb.finish(), false), "build", rate);
+        if (a.g == nullptr || b.g == nullptr) { gCase = ""; return; }
+        a.loudLanes = b.loudLanes = multichannel ? ~0ull : 0x3ull;
+        const uint32_t burstBlocks = static_cast<uint32_t>(0.6 * rate / kBlock) + 1;
+        n60_idle_status st = a.step(0.5f);
+        b.step(0.5f);
+        const uint32_t hold = st.holdFrames;
+        const uint32_t silenceBlocks = hold / kBlock + static_cast<uint32_t>(0.5 * rate / kBlock) + 4;
+        const uint32_t resumeBlocks = static_cast<uint32_t>(0.4 * rate / kBlock) + 1;
+        const uint32_t total = burstBlocks + silenceBlocks + resumeBlocks + 40;
+        int64_t lastLoud = -1, firstIdle = -1;
+        bool wasIdle = false;
+        float worst = 0;
+        double surround = 0;
+        for (uint32_t k = 1; k < total; ++k) {
+            const bool loud = k < burstBlocks || (k >= burstBlocks + silenceBlocks && k < burstBlocks + silenceBlocks + resumeBlocks);
+            st = a.step(loud ? 0.5f : 0.0f);
+            b.step(loud ? 0.5f : 0.0f);
+            for (uint32_t c = 0; c < 6; ++c) {
+                for (uint32_t i = 0; i < kBlock; ++i) {
+                    worst = std::max(worst, std::fabs(a.out[c][i] - b.out[c][i]));
+                    if (k >= burstBlocks && k < burstBlocks + silenceBlocks && std::fabs(b.out[c][i]) > kBound) lastLoud = k;
+                    if (c == 4 && k + 40 >= total) surround += static_cast<double>(a.out[c][i]) * a.out[c][i];
+                }
+            }
+            if (st.idle != 0 && firstIdle < 0) firstIdle = k;
+            // The tail's claim: from entry to the end of the silence the never-idle twin's output is already exact zero.
+            if (firstIdle >= 0 && k < burstBlocks + silenceBlocks) {
+                float twin = 0;
+                for (uint32_t c = 0; c < 6; ++c) for (uint32_t i = 0; i < kBlock; ++i) twin = std::max(twin, std::fabs(b.out[c][i]));
+                check(twin == 0.0f, "the never-idle twin is exact zero once the graph is idle", rate, twin);
+            }
+            if (st.idle != 0 && wasIdle) check(a.peak() == 0.0f, "idle blocks are exact zeros", rate, a.peak());
+            wasIdle = st.idle != 0;
+        }
+        check(firstIdle > 0, "the graph entered idle", rate, static_cast<double>(firstIdle));
+        check(firstIdle > lastLoud, "entry no earlier than the twin's last output above 2^-24", rate, static_cast<double>(firstIdle),
+              static_cast<double>(lastLoud));
+        check(st.refusedTail == 0 && st.entries == 1, "one entry, nothing refused", rate, static_cast<double>(st.entries));
+        check(worst <= kResume, "output matches the never-idle twin within the resume bound", rate, worst, kResume);
+        check(surround > 0.0, "the side lane carries signal after the resume", rate);
+        n60_upmix_readback ra{}, rb{};
+        ra.structSize = rb.structSize = sizeof ra;
+        check(n60_graph_read_upmix(a.g, 20, &ra) == N60_STATUS_OK && n60_graph_read_upmix(b.g, 20, &rb) == N60_STATUS_OK, "read upmix", rate);
+        check(ra.state == rb.state && ra.passMix == rb.passMix && ra.strength == rb.strength && ra.passEngagements == rb.passEngagements,
+              "upmix readback equals the twin's", rate, ra.state, rb.state);
+        check(ra.passEngagements == (multichannel ? 2u : 0u), "pass-through engagements", rate, static_cast<double>(ra.passEngagements));
+        std::fprintf(stderr, "  %-22s %.0f: hold %.2f s, entry block %lld, worst diff %g\n", gCase, rate, hold / rate,
+                     static_cast<long long>(firstIdle), worst);
+        gCase = "";
+    }
+}
+
 int main() {
     // E23 G102: N60_IDLE_TWO_WORKERS_ONLY=1 runs only the two-worker cases (the macos-full ThreadSanitizer step).
     const char *twoOnly = std::getenv("N60_IDLE_TWO_WORKERS_ONLY");
@@ -887,6 +968,7 @@ int main() {
         longResumeAt(rate, 60.0);
         incrementalAt(rate);
         lastKindsAt(rate);
+        upmixIdleAt(rate);
         loudnessHoldAt(rate);
         twoWorkersAt(rate);
         if (rate == 44100 || rate == 384000) loudnessAt(rate);

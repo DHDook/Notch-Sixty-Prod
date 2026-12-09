@@ -150,10 +150,27 @@ void loudness(double rate) {
     if (!c) return;
     CHECK(N60LoudnessCaptureCapacityForRate(rate) >= N60_LOUDNESS_CAPTURE_MIN_CAPACITY_FRAMES);
     CHECK(N60LoudnessCaptureCapacityForRate(rate) >= (uint32_t)(rate * 0.25));
-    // No demand: nothing is captured.
+    // No demand: nothing is captured, and (E21 S14 part 3, E28 G32) no planes are held.
     CHECK(N60LoudnessCaptureBeginBlock(c, 100u).frames == 0u);
+    CHECK(N60LoudnessCaptureReservedBytes(c) == 0u && c->input == nullptr && c->output == nullptr);
     N60LoudnessCaptureSetDemand(c, true);
     CHECK(N60LoudnessCaptureDemand(c));
+    CHECK(N60LoudnessCaptureReservedBytes(c) == (uint64_t)c->capacityFrames * 5u * sizeof(float));
+    {
+        // The largest ring a bridge can ask for (every program role plus eight sub feeds) holds nothing until demanded,
+        // then exactly its own channel counts.
+        N60LoudnessCapture *big = N60LoudnessCaptureCreate(
+            N60_MAX_PROGRAM_CHANNELS, N60_LOUDNESS_CAPTURE_MAX_OUTPUT_CHANNELS, rate);
+        CHECK(big != nullptr);
+        if (big) {
+            CHECK(N60LoudnessCaptureReservedBytes(big) == 0u);
+            N60LoudnessCaptureSetDemand(big, true);
+            CHECK(N60LoudnessCaptureReservedBytes(big)
+                  == (uint64_t)big->capacityFrames
+                         * (N60_MAX_PROGRAM_CHANNELS + N60_LOUDNESS_CAPTURE_MAX_OUTPUT_CHANNELS) * sizeof(float));
+            N60LoudnessCaptureDestroy(big);
+        }
+    }
     N60LoudnessCaptureBlock b = N60LoudnessCaptureBeginBlock(c, 50u);
     CHECK(b.frames == 50u);
     for (uint32_t f = 0; f < b.frames; ++f) {

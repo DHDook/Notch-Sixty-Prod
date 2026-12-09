@@ -76,7 +76,8 @@ final class EngineTrialPlaybackControl: TrialPlaybackControlling {
     var liveGraphAvailable: Bool { engine.liveGraphEditsAvailable }
     var isIdle: Bool { engine.lifecycleState == .idle }
     func start() throws { try engine.start() }
-    func stop() { engine.stop() }
+    /// E38 I6 fix: back to processing off as the user had it (silent again when the hold is allowed).
+    func stop() { engine.switchProcessingOff() }
 }
 
 /// Verification needs the graph renderer (Q4): with playback idle it starts playback on the selected output (the sweep

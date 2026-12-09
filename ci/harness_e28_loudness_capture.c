@@ -8,7 +8,10 @@
  *    caps at the ring's output ceiling;
  *  - routed N-channel bridge (S9): lanes that name a program role sum into that role's Output channel (two ways of one
  *    speaker add), and a routed map with no such lane has no Output ring;
- *  - stereo bridge: an over-range on L only counts on the left, R only on the right, and the total is their sum. */
+ *  - stereo bridge: an over-range on L only counts on the left, R only on the right, and the total is their sum;
+ *  - planes (E21 S14 part 3, E28 G32): Create and a bridge's Create hold no planes; the first demand allocates exactly
+ *    capacity x (input + output channels) floats, demand off keeps them, and the next demand reuses the same planes; a
+ *    producer thread already running when the first demand allocates them sees a contiguous stream. */
 #include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -39,12 +42,30 @@ static void ringBasics(double rate) {
     CHECK(N60LoudnessCaptureCreate(0u, 0u, rate) == NULL && N60LoudnessCaptureCreate(N60_MAX_PROGRAM_CHANNELS + 1u, 0u, rate) == NULL,
           "bad channel counts accepted");
 
+    /* E21 S14 part 3 (E28 G32): no planes until the first demand; Read and demand-off are harmless without them */
+    CHECK(c->input == NULL && c->output == NULL && N60LoudnessCaptureReservedBytes(c) == 0u, "planes allocated at Create");
+    N60LoudnessCaptureSetDemand(c, false);
+    CHECK(N60LoudnessCaptureReservedBytes(c) == 0u, "demand off allocated planes");
+    {
+        float none[3 * 4];
+        CHECK(N60LoudnessCaptureRead(c, none, NULL, 4u) == 0u, "read from a ring that was never demanded");
+    }
+
     /* demand off: nothing is captured and nothing counts as dropped */
     N60LoudnessCaptureBlock off = N60LoudnessCaptureBeginBlock(c, 64u);
     CHECK(off.frames == 0u, "block granted with demand off");
     CHECK(N60LoudnessCaptureGetSnapshot(c).droppedFrames == 0u, "drops counted with demand off");
 
     N60LoudnessCaptureSetDemand(c, true);
+    CHECK(N60LoudnessCaptureDemand(c), "demand on");
+    CHECK(N60LoudnessCaptureReservedBytes(c) == (uint64_t)c->capacityFrames * 5u * sizeof(float),
+          "planes %llu bytes at %.0f", (unsigned long long)N60LoudnessCaptureReservedBytes(c), rate);
+    {
+        const float *planeIn = c->input, *planeOut = c->output;
+        N60LoudnessCaptureSetDemand(c, false);
+        N60LoudnessCaptureSetDemand(c, true);
+        CHECK(c->input == planeIn && c->output == planeOut, "a second demand reallocated the planes");
+    }
     N60LoudnessCaptureBlock block = N60LoudnessCaptureBeginBlock(c, 100u);
     CHECK(block.frames == 100u, "block frames");
     for (uint32_t n = 0; n < block.frames; ++n) {
@@ -121,6 +142,60 @@ static void *producer(void *raw) {
         sent += b.frames; /* frames refused are simply retried: this test wants a lossless stream */
     }
     return NULL;
+}
+
+/* E21 S14 part 3: the producer is already calling BeginBlock and Commit when the consumer's first demand allocates the
+ * planes, so the planes reach the producer only through the release store and acquire load of `demand`. */
+typedef struct { N60LoudnessCapture *capture; atomic_int stop; } LateDemandArgs;
+
+static void *lateDemandProducer(void *raw) {
+    LateDemandArgs *a = (LateDemandArgs *)raw;
+    float v[2];
+    uint32_t value = 0;
+    while (!atomic_load(&a->stop)) {
+        N60LoudnessCaptureBlock b = N60LoudnessCaptureBeginBlock(a->capture, 64u);
+        for (uint32_t n = 0; n < b.frames; ++n) {
+            v[0] = (float)(value + n);
+            v[1] = -v[0];
+            N60LoudnessCaptureWriteInput(a->capture, b, n, v);
+        }
+        if (b.frames != 0u) N60LoudnessCaptureCommit(a->capture, b);
+        value += b.frames;
+    }
+    return NULL;
+}
+
+static void lateDemand(void) {
+    N60LoudnessCapture *c = N60LoudnessCaptureCreate(2u, 0u, 48000.0);
+    CHECK(c != NULL, "late-demand create");
+    if (c == NULL) return;
+    LateDemandArgs args;
+    args.capture = c;
+    atomic_init(&args.stop, 0);
+    pthread_t thread;
+    pthread_create(&thread, NULL, lateDemandProducer, &args);
+    float buffer[2 * 1024];
+    for (int spin = 0; spin < 1000; ++spin) {
+        CHECK(N60LoudnessCaptureRead(c, buffer, NULL, 1024u) == 0u, "read before any demand");
+    }
+    N60LoudnessCaptureSetDemand(c, true);
+    uint32_t expected = 0, reads = 0;
+    while (expected < 200000u && reads < 50000000u) {
+        uint32_t n = N60LoudnessCaptureRead(c, buffer, NULL, 1024u);
+        ++reads;
+        for (uint32_t i = 0; i < n; ++i) {
+            if (buffer[2u * i] != (float)(expected + i) || buffer[2u * i + 1u] != -(float)(expected + i)) {
+                CHECK(0, "late-demand stream broke at %u", expected + i);
+                expected = 200000u;
+                break;
+            }
+        }
+        if (expected < 200000u) expected += n;
+    }
+    atomic_store(&args.stop, 1);
+    pthread_join(thread, NULL);
+    CHECK(expected >= 200000u, "late-demand stream stalled at %u", expected);
+    N60LoudnessCaptureDestroy(c);
 }
 
 static void spscStress(void) {
@@ -218,7 +293,11 @@ static void bridgeCase(double rate) {
     uint32_t pos = 0;
     for (int i = 0; i < 8; ++i) runBlock(b, MAXB, &pos, rate, 0.4f);
     CHECK(N60LoudnessCaptureGetSnapshot(b->loudnessCapture).capturedFrames == 0u, "captured with demand off at %.0f", rate);
+    CHECK(N60LoudnessCaptureReservedBytes(b->loudnessCapture) == 0u, "bridge holds ring planes without demand at %.0f", rate);
     N60LoudnessCaptureSetDemand(b->loudnessCapture, true);
+    CHECK(N60LoudnessCaptureReservedBytes(b->loudnessCapture)
+              == (uint64_t)b->loudnessCapture->capacityFrames * 4u * sizeof(float),
+          "bridge ring planes sized to 2 + 2 channels at %.0f", rate);
     for (int i = 0; i < 16; ++i) runBlock(b, MAXB, &pos, rate, 0.4f);
     float inBuf[2 * MAXB * 16], outBuf[2 * MAXB * 16];
     uint32_t got = N60LoudnessCaptureRead(b->loudnessCapture, inBuf, outBuf, MAXB * 16u);
@@ -586,6 +665,7 @@ static void stereoOverRange(double rate) {
 
 int main(void) {
     spscStress();
+    lateDemand();
     for (size_t r = 0; r < sizeof kRates / sizeof kRates[0]; ++r) {
         ringBasics(kRates[r]);
         bridgeCase(kRates[r]);

@@ -19,6 +19,7 @@ struct OutputFormatPicker: View {
                     Menu {
                         ForEach(options) { option in
                             Button {
+                                engine.endProcessingOffHold()  // E38 I6: the device must not be in use
                                 failed = !control.apply(option, rate: device.nominalSampleRate)
                                 _ = try? engine.refreshOutputDevices()
                             } label: {

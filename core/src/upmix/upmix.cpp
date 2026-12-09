@@ -11,7 +11,8 @@
 // Sources (independently written from the public descriptions; docs/PROVENANCE.md, E14 S1b): the inter-channel
 // correlation mask and frequency-domain upmix of Avendano and Jot, ICASSP 2002 and JAES 52(7/8), 2004, and the expired
 // US 7,567,845, US 7,412,380, US 7,257,231 and US 8,280,077; pairwise constant-power panning, Pulkki, JAES 45(6), 1997;
-// all-pass decorrelation, Kendall, Computer Music Journal 19(4), 1995. Citation details are re-checked in E14 S2 (G1).
+// all-pass decorrelation, Kendall, Computer Music Journal 19(4), 1995. E14 S4 (G1) checked the ICASSP 2002, CMJ 1995 and patent
+// records; the two AES journal records are not yet checked (docs/epics/E14.md, G1).
 #include "upmix.hpp"
 
 #include <cmath>
@@ -85,6 +86,32 @@ uint32_t Engine::settleFramesFor(double sampleRate) N60_RT_NONBLOCKING {
     uint32_t whole = static_cast<uint32_t>(hops);
     if (static_cast<double>(whole) < hops) ++whole;  // ceil
     return n + whole * hop;
+}
+
+uint32_t Engine::quietTailFrames() const {
+    if (n_ == 0) return 0;
+    // The STFT: the input frame flushes in n, the overlap-add in another n, plus the hop queued ahead.
+    uint64_t frames = 2ull * n_ + hop_;
+    // The decorrelators: after their input is zero, each lattice section's ring decays by |g| per pass of its delay until
+    // flush-to-zero clears it. kDecorDecayLn bounds ln(peak / FLT_MIN) for any input the engine accepts (|x| < 1e6, per-bin
+    // gains below 3, a 16384-point overlap-add of four frames, all-pass build-up below 4 per section: under 2^48 / 2^-126),
+    // and the factor 2 covers the cascade's t^k |g|^t shape. The slowest ambient lane bounds the stage.
+    constexpr double kDecorDecayLn = 174.0 * 0.6931471805599453;
+    uint64_t worst = 0;
+    for (uint32_t i = 0; i < leftCount_ + rightCount_; ++i) {
+        const Decor &d = i < leftCount_ ? left_[i] : right_[i - leftCount_];
+        uint64_t lane = 0;
+        for (uint32_t s = 0; s < kDecorStages; ++s) {
+            double g = d.g[s] < 0.0f ? -static_cast<double>(d.g[s]) : static_cast<double>(d.g[s]);
+            // planDecorrelators builds |g| in [0.45, 0.6]; the clamp keeps the bound finite if that ever changes.
+            g = g < 1e-6 ? 1e-6 : (g > 0.99 ? 0.99 : g);
+            const double passes = kDecorDecayLn / -std::log(g) + 1.0;
+            lane += static_cast<uint64_t>(passes) * d.delay[s] + d.delay[s];
+        }
+        worst = lane > worst ? lane : worst;
+    }
+    frames += 2ull * worst;
+    return frames > 0xffffffffull ? 0xffffffffu : static_cast<uint32_t>(frames);
 }
 
 uint32_t Engine::planDecorrelators(const n60_upmix_config &cfg, Decor *left, uint32_t &leftCount, Decor *right,
@@ -316,15 +343,15 @@ void Engine::process(const float *left, const float *right, float *const *out, u
 void Engine::runFrame() N60_RT_NONBLOCKING {
     const uint32_t n = n_, mask = n_ - 1;
     float energy = 0.0f;
+    bool quiet = true;
     for (uint32_t i = 0; i < n; ++i) {
         const uint32_t at = (inPos_ + i) & mask;
         const float l = inL_[at], r = inR_[at];
         energy += l * l + r * r;
+        quiet = quiet && l == 0.0f && r == 0.0f;
         specL_[i] = l * wnd_[i];
         specR_[i] = r * wnd_[i];
     }
-    fft::forwardReal(plan_, specL_);
-    fft::forwardReal(plan_, specR_);
 
     current_ += (target_ - current_) * strengthA_;
     if (std::fabs(target_ - current_) < 1e-5f) current_ = target_;
@@ -332,6 +359,28 @@ void Engine::runFrame() N60_RT_NONBLOCKING {
     const float warm = static_cast<float>(warmFrames_) / static_cast<float>(warmNeeded_);
     const float s = current_ * warm;
     effective_ = s;
+    const float a = smoothA_, b = 1.0f - smoothA_;
+
+    if (quiet) {
+        // E14 S4 (G8): an all-zero frame has an all-zero spectrum, so every per-bin output is zero and each statistic only
+        // decays (a P + b 0 = a P). The same values as the full path below, without the transforms or the bin loop: the
+        // idle render keeps this stage running on its zero lanes (idle class Keep), and this is what it then costs.
+        for (uint32_t k = 0; k <= kMax_; ++k) {
+            pll_[k] = a * pll_[k];
+            prr_[k] = a * prr_[k];
+            plr_[k] = a * plr_[k];
+        }
+        for (int j = 0; j < 5; ++j) {
+            float *ola = ola_[j];
+            for (uint32_t i = 0; i < hop_; ++i) fifo_[j][(fifoW_ + i) & mask] = ola[i];
+            for (uint32_t i = 0; i + hop_ < n; ++i) ola[i] = ola[i + hop_];
+            for (uint32_t i = n - hop_; i < n; ++i) ola[i] = 0.0f;
+        }
+        fifoW_ += hop_;
+        return;
+    }
+    fft::forwardReal(plan_, specL_);
+    fft::forwardReal(plan_, specR_);
 
     const float kA = static_cast<float>(N60_UPMIX_AMBIENCE_FRACTION);
     const float movedL = leftCount_ ? s * kA : 0.0f;
@@ -339,7 +388,6 @@ void Engine::runFrame() N60_RT_NONBLOCKING {
     const float keepL = std::sqrt(1.0f - movedL), keepR = std::sqrt(1.0f - movedR);
     const float moveGainL = std::sqrt(movedL), moveGainR = std::sqrt(movedR);
     const bool hasC = laneC_ >= 0;
-    const float a = smoothA_, b = 1.0f - smoothA_;
     const float quarterPi = static_cast<float>(kPi / 4.0), halfPi = static_cast<float>(kPi / 2.0);
 
     for (uint32_t k = 0; k < bins_; ++k) {

@@ -179,7 +179,7 @@ final class AudioIOEngine {
     func commitProgramFoldPlan(_ v: ProgramFoldDownPlan?, after _: PublishReceipt) { programFoldPlan = v }
     func advanceHeadphoneAssetGeneration() { headphoneAssetGeneration &+= 1 }
     func setLastError(_ description: String?) { lastErrorDescription = description }
-    func mirrorLifecycleState() { lifecycleState = lifecycle.state }
+    func mirrorLifecycleState() { lifecycleState = Self.publishedLifecycle(lifecycle.state, processingOffHold: transport.processingOffHold) }
 
     init(
         deviceCatalog: any OutputDeviceCataloging = CoreAudioOutputDeviceCatalog(),
@@ -1010,6 +1010,7 @@ final class AudioIOEngine {
     }
 
     func selectOutput(uid: String?) throws {
+        if processingOffHoldBuilt { return try rebuildingProcessingOffHold { try selectOutput(uid: uid) } }  // E38 I6 fix
         guard lifecycle.state == .idle else { return }
         guard let uid else {
             routeConfiguration.selectedOutputUID = nil
@@ -1030,7 +1031,7 @@ final class AudioIOEngine {
     }
 
     func start() throws {
-        try start(resetProcessingSessionCounters: true)
+        if !resumeFromProcessingOffHold() { try start(resetProcessingSessionCounters: true) }  // E38 I6 fix
     }
 
     func stop(cause: TransportTeardownCause) {
@@ -1166,7 +1167,6 @@ final class AudioIOEngine {
         if let session = binauralHeadphoneTransportSession { return session.unifiedGraphActive }
         return false
     }
-
     /// E6 decision 8: independent (left/right) stereo EQ applies no EQ to a layout's unpaired lanes (centre, centre
     /// surround, ...). Non-nil text for the equaliser view when the running N-channel layout has such lanes.
     var unpairedEQLaneNote: String? {

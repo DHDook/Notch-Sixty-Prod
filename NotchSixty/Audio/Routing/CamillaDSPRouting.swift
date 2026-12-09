@@ -370,6 +370,9 @@ enum CamillaDSPRouting {
                 }
                 if way.limiter != nil { warnings.append("\(way.name): CamillaDSP has no equivalent of the per-way limiter; it was left out.") }
                 if way.realisation == .fir { warnings.append("\(way.name): linear-phase ways are exported as their minimum-phase equivalent.") }
+                if way.realisation == .phaseCompensated {
+                    warnings.append("\(way.name): the phase compensation is left out; the crossover is exported minimum phase.")
+                }
             }
         }
         for entry in routing.matrix where included(entry.output) {

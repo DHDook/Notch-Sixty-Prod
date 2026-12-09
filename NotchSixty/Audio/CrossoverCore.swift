@@ -397,7 +397,7 @@ extension CrossoverCore {
 
 extension CrossoverCore {
     /// One branch of a crossover for `phaseCompensation`: its high-pass and low-pass (either may be nil, not both).
-    struct PhaseBranch: Equatable, Sendable {
+    struct PhaseBranch: Hashable, Sendable {
         var highPass: FilterSpec?
         var lowPass: FilterSpec?
         var gainDB = 0.0

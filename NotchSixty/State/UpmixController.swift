@@ -15,6 +15,8 @@ protocol UpmixEngine: AnyObject {
     func setUpmixEnabled(_ enabled: Bool) throws
     func setUpmixStrength(_ value: Double) throws
     func upmixReading() -> UnifiedGraphUpmixReading?
+    /// E14 S4 (G7): the buffer-floor reason the running graph left the stage out (nil: it did not).
+    var upmixRefusalReason: String? { get }
 }
 
 extension AudioIOEngine: UpmixEngine {
@@ -35,6 +37,8 @@ enum UpmixPageStatus: Equatable {
     case waitingForPlayback(layout: String)
     /// On, graph running, but the stage is not in it (it steps aside while measuring or in Virtual Speakers, or the layout rule fails).
     case notInGraph(layout: String)
+    /// E14 S4 (G7): on, graph running, but the output buffer is below the upmix floor at this rate; the reason names both.
+    case bufferTooSmall(reason: String)
     case upmixing(layout: String)
     /// A real multichannel source: the stage passes it through unchanged (its fade in or out included).
     case passingThrough
@@ -51,6 +55,8 @@ enum UpmixPageStatus: Equatable {
             return "On. It starts with playback and spreads stereo over your \(layout) speakers."
         case .notInGraph(let layout):
             return "On, but not in the signal path right now. It steps aside while you measure and in Virtual Speakers, and \(layout) needs one output per speaker."
+        case .bufferTooSmall(let reason):
+            return reason
         case .upmixing(let layout):
             return "Upmixing stereo to \(layout)."
         case .passingThrough:
@@ -65,18 +71,20 @@ enum UpmixPageStatus: Equatable {
         case .passingThrough: return "arrow.right.circle"
         case .off, .waitingForPlayback: return "circle"
         case .noSystem, .unavailable, .notInGraph: return "info.circle"
+        case .bufferTooSmall: return "exclamationmark.triangle"
         }
     }
 
     /// The single decision: matrix answer, setting and readback to one status.
     static func make(
         availability: CapabilityAvailability?, enabled: Bool, layout: String, rendering: Bool,
-        reading: UnifiedGraphUpmixReading?
+        reading: UnifiedGraphUpmixReading?, refusal: String? = nil
     ) -> UpmixPageStatus {
         guard let availability else { return .noSystem }
         if case .unavailable(let reason, let fix) = availability { return .unavailable(reason: reason, fix: fix) }
         guard enabled else { return .off(layout: layout) }
         guard rendering else { return .waitingForPlayback(layout: layout) }
+        if reading == nil, let refusal { return .bufferTooSmall(reason: refusal) }
         guard let reading else { return .notInGraph(layout: layout) }
         switch reading.state {
         case .upmixing: return .upmixing(layout: layout)
@@ -185,7 +193,7 @@ final class UpmixController: ObservableObject {
     var status: UpmixPageStatus {
         UpmixPageStatus.make(
             availability: availability, enabled: enabled, layout: layout?.displayName ?? "", rendering: engine.upmixGraphIsRendering,
-            reading: engine.upmixReading())
+            reading: engine.upmixReading(), refusal: engine.upmixRefusalReason)
     }
 
     /// The speakers of the selected layout, for the drawing; empty without an arrangement.

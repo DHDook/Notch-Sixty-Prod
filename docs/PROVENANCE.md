@@ -169,8 +169,11 @@ outright; nothing remains behind a switch or as a test reference. Git history (#
   up-mix" (ICASSP 2002) and "A frequency-domain approach to multichannel upmix" (JAES 52(7/8), 2004); the expired
   US 7,567,845, US 7,412,380, US 7,257,231 and US 8,280,077; Pulkki, JAES 45(6), 1997 (pairwise constant-power panning);
   Kendall, Computer Music Journal 19(4), 1995 (all-pass decorrelation). Independently written from those public
-  descriptions; no third-party source code was read or copied. Citation details are re-checked against the AES, IEEE and
-  USPTO records in E14 S2 (gap G1).
+  descriptions; no third-party source code was read or copied.
+- Citation check (E14 S4, gap G1, 7 Dec 2026): verified against public records: ICASSP 2002 pp. II-1957 to II-1960,
+  DOI 10.1109/ICASSP.2002.5745013; Kendall, CMJ 19(4):71, DOI 10.2307/3680992; the four patents (all Creative) expired,
+  US 7,567,845 on 22 Aug 2025, US 7,412,380 on 28 Nov 2025, US 7,257,231 on 15 Aug 2024, US 8,280,077 on 24 Aug 2024.
+  Not verifiable without AES library access: JAES 52(7/8) 2004 and Pulkki JAES 45(6) 1997; the owner accepted both as background, unverified, on 7 Dec 2026 (E14 G1 closed). The method rests on the ICASSP paper and the expired patents.
 - The patent reading behind the change (the split likely inside US 9,088,855 B2 and US 8,204,237 B2) is the project's own
   and not legal advice; the owner accepted it (E14 G2).
 - No dependency added; no Apple framework in the core path.

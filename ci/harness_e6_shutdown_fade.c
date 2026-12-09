@@ -2,13 +2,18 @@
  * a stereo N-channel bridge in steady state is asked for a 20 ms shutdown fade. The output must
  * ramp to exact silence with no step larger than a few times the per-frame slope (no click),
  * stay silent afterwards, and report completion to the control plane only once silent. A bridge
- * that was never asked to fade must be unaffected. */
+ * that was never asked to fade must be unaffected.
+ *
+ * E38 I6 fix: the processing-off hold (session kept running, output silent) ramps every lane to exact silence over
+ * 50 ms with no step, stays silent, ramps back to the program level when released, and a shutdown fade latched while
+ * held never rises. The binaural bridge's per-frame gain follows the same hold. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "N60LiveNChannelBridge.h"
+#include "N60BinauralHeadphoneBridge.h"
 
 #define MAXB 128u
 static int failures = 0;
@@ -53,7 +58,161 @@ static void block(N60LiveNChannelBridge *b, uint32_t frames, float *dst) {
     for (uint32_t i = 0; i < frames; ++i) dst[i] = out[i * 2u];
 }
 
+/* Runs blocks until `frames` frames have passed; checks the left output moves monotonically towards `target` with no
+ * step above 4x the per-frame slope, and returns the frame at which it first reached `target` within 1e-6 (0: never). */
+static uint32_t rampTo(N60LiveNChannelBridge *b, float from, float target, uint32_t fadeFrames, uint32_t frames,
+                       double rate, const char *what) {
+    float buf[MAXB];
+    const float slope = fabsf(from - target) / (float)fadeFrames;
+    float prev = from, maxStep = 0.0f;
+    uint32_t reachedAt = 0, total = 0;
+    bool wrongWay = false;
+    while (total < frames) {
+        block(b, MAXB, buf);
+        for (uint32_t i = 0; i < MAXB; ++i) {
+            const float step = buf[i] - prev;
+            if (target < from ? step > 1e-4f : step < -1e-4f) wrongWay = true;
+            if (fabsf(step) > maxStep) maxStep = fabsf(step);
+            if (fabsf(buf[i] - target) < 1e-6f && reachedAt == 0u) reachedAt = total + i + 1u;
+            prev = buf[i];
+        }
+        total += MAXB;
+    }
+    CHECK(!wrongWay, "%s: output moved away from the target at %.0f", what, rate);
+    CHECK(maxStep < 4.0f * slope + 1e-4f, "%s: step %.6f vs slope %.6f at %.0f", what, maxStep, slope, rate);
+    CHECK(fabsf(prev - target) < 1e-6f, "%s: ended at %.6f, want %.6f at %.0f", what, prev, target, rate);
+    return reachedAt;
+}
+
+static void processingOffHoldCase(N60LiveNChannelBridge *b, double rate, float level) {
+    const uint32_t fadeFrames = (uint32_t)(rate * 0.050);
+    const uint32_t budget = fadeFrames + 4u * MAXB;
+    float gain = -1.0f;
+    CHECK(!N60LiveNChannelBridgeProcessingOffHoldGain(b, &gain) && gain == 1.0f, "unheld gain %.3f at %.0f", gain, rate);
+
+    N60LiveNChannelBridgeSetProcessingOffHold(b, true, fadeFrames);
+    uint32_t at = rampTo(b, level, 0.0f, fadeFrames, budget, rate, "hold");
+    CHECK(at != 0u && at <= fadeFrames + MAXB, "silent at %u of %u at %.0f", at, fadeFrames, rate);
+    at = rampTo(b, 0.0f, 0.0f, fadeFrames, 50u * MAXB, rate, "held");
+    CHECK(at == 1u, "the held session stays silent at %.0f", rate);
+    CHECK(N60LiveNChannelBridgeProcessingOffHoldGain(b, &gain) && gain == 0.0f, "held gain %.3f at %.0f", gain, rate);
+    CHECK(!N60LiveNChannelBridgeShutdownFadeComplete(b), "a hold is not a shutdown at %.0f", rate);
+
+    N60LiveNChannelBridgeSetProcessingOffHold(b, false, fadeFrames);
+    float buf[MAXB];
+    float prev = 0.0f, maxStep = 0.0f;
+    bool fell = false;
+    for (uint32_t total = 0; total < budget; total += MAXB) {
+        block(b, MAXB, buf);
+        for (uint32_t i = 0; i < MAXB; ++i) {
+            if (buf[i] < prev - 1e-4f) fell = true;
+            if (fabsf(buf[i] - prev) > maxStep) maxStep = fabsf(buf[i] - prev);
+            prev = buf[i];
+        }
+    }
+    CHECK(!fell, "resume fell at %.0f", rate);
+    CHECK(maxStep < 4.0f * level / (float)fadeFrames + 1e-4f, "resume step %.6f at %.0f", maxStep, rate);
+    CHECK(fabsf(prev - level) < 1e-4f, "resumed to %.4f, want %.4f at %.0f", prev, level, rate);
+
+    /* A reset keeps the wanted state, with no ramp. */
+    N60LiveNChannelBridgeSetProcessingOffHold(b, true, fadeFrames);
+    block(b, MAXB, buf);
+    CHECK(N60LiveNChannelBridgeReset(b), "reset at %.0f", rate);
+    CHECK(N60LiveNChannelBridgeProcessingOffHoldGain(b, &gain) && gain == 0.0f, "reset held gain %.3f at %.0f", gain, rate);
+    N60LiveNChannelBridgeSetProcessingOffHold(b, false, 0u);
+    block(b, MAXB, buf);
+    CHECK(!N60LiveNChannelBridgeProcessingOffHoldGain(b, &gain) && gain == 1.0f, "released gain %.3f at %.0f", gain, rate);
+
+    /* Held again, then a shutdown fade (Quit while processing is off): nothing rises. */
+    N60LiveNChannelBridgeSetProcessingOffHold(b, true, 0u);
+    block(b, MAXB, buf);
+    CHECK(buf[MAXB - 1u] == 0.0f && buf[0] == 0.0f, "immediate hold at %.0f", rate);
+    N60LiveNChannelBridgeRequestShutdownFade(b, (uint32_t)(rate * 0.020));
+    at = rampTo(b, 0.0f, 0.0f, fadeFrames, (uint32_t)(rate * 0.020) + 4u * MAXB, rate, "held shutdown");
+    CHECK(at == 1u, "held shutdown stays silent at %.0f", rate);
+    CHECK(N60LiveNChannelBridgeShutdownFadeComplete(b), "held shutdown completes at %.0f", rate);
+}
+
+/* The binaural bridge's per-frame gain: the callback-owned part only, on a zeroed bridge (no IO, no runtimes). */
+static void binauralHoldCase(double rate) {
+    N60BinauralHeadphoneBridge *b = calloc(1, sizeof *b);
+    CHECK(b != NULL, "binaural alloc");
+    if (!b) return;
+    b->processingOffHoldRamp.currentGain = b->processingOffHoldRamp.startGain = b->processingOffHoldRamp.targetGain = 1.0f;
+    const uint32_t fadeFrames = (uint32_t)(rate * 0.050);
+    N60BinauralHeadphoneBridgeLatchProcessingOffHold(b);
+    CHECK(N60BinauralHeadphoneNextOutputGain(b, 0.5f) == 0.5f, "unheld binaural gain at %.0f", rate);
+
+    N60BinauralHeadphoneBridgeSetProcessingOffHold(b, true, fadeFrames);
+    N60BinauralHeadphoneBridgeLatchProcessingOffHold(b);
+    float prev = 0.5f, maxStep = 0.0f;
+    bool rose = false;
+    for (uint32_t i = 0; i < fadeFrames; ++i) {
+        const float g = N60BinauralHeadphoneNextOutputGain(b, 0.5f);
+        if (g > prev + 1e-6f) rose = true;
+        if (fabsf(g - prev) > maxStep) maxStep = fabsf(g - prev);
+        prev = g;
+    }
+    CHECK(!rose && prev == 0.0f, "binaural hold ends at %.6f at %.0f", prev, rate);
+    CHECK(maxStep < 2.0f * 0.5f / (float)fadeFrames + 1e-6f, "binaural step %.6f at %.0f", maxStep, rate);
+    for (int i = 0; i < 1000; ++i) CHECK(N60BinauralHeadphoneNextOutputGain(b, 0.5f) == 0.0f, "held binaural at %.0f", rate);
+
+    /* A release half-way through a new hold ramp starts from the gain reached: no step. */
+    N60BinauralHeadphoneBridgeSetProcessingOffHold(b, false, fadeFrames);
+    N60BinauralHeadphoneBridgeLatchProcessingOffHold(b);
+    for (uint32_t i = 0; i < fadeFrames / 2u; ++i) prev = N60BinauralHeadphoneNextOutputGain(b, 0.5f);
+    N60BinauralHeadphoneBridgeSetProcessingOffHold(b, true, fadeFrames);
+    N60BinauralHeadphoneBridgeLatchProcessingOffHold(b);
+    const float next = N60BinauralHeadphoneNextOutputGain(b, 0.5f);
+    CHECK(fabsf(next - prev) < 2.0f * 0.5f / (float)fadeFrames + 1e-6f, "reversal step %.6f at %.0f", next - prev, rate);
+
+    /* Reset keeps the wanted state with no ramp; the immediate form (before IO) jumps. */
+    N60BinauralHeadphoneBridgeSetProcessingOffHoldImmediate(b, false);
+    CHECK(N60BinauralHeadphoneNextOutputGain(b, 0.5f) == 0.5f, "immediate release at %.0f", rate);
+    N60BinauralHeadphoneBridgeSetProcessingOffHoldImmediate(b, true);
+    CHECK(N60BinauralHeadphoneNextOutputGain(b, 0.5f) == 0.0f, "immediate hold at %.0f", rate);
+    free(b);
+}
+
+static N60LiveNChannelBridge *makeBridge(double rate, n60_graph **graphOut) {
+    *graphOut = NULL;
+    N60LiveNChannelRenderGraph g = makeGraph(rate);
+    AudioChannelDescription desc[2] = {{kAudioChannelLabel_Left, 0, {0, 0, 0}},
+                                        {kAudioChannelLabel_Right, 0, {0, 0, 0}}};
+    N60ProgramInputMap map = {0};
+    CHECK(N60ProgramInputMapCompile(desc, 2u, g.programLayout, &map), "input map at %.0f", rate);
+    N60LiveNChannelBridge *b = N60LiveNChannelBridgeCreate(16384u, map, g, 0u, 1u);
+    CHECK(b != NULL, "bridge at %.0f", rate);
+    if (!b) return NULL;
+    n60_graph_desc gd;
+    memset(&gd, 0, sizeof gd);
+    gd.structSize = sizeof gd;
+    gd.abiVersion = N60_GRAPH_ABI_VERSION;
+    gd.sampleRate = rate;
+    gd.maxBlockFrames = MAXB;
+    gd.inputChannels = gd.outputChannels = 2;
+    CHECK(n60_graph_build(&gd, graphOut) == N60_STATUS_OK && *graphOut, "graph build");
+    if (!*graphOut) { N60LiveNChannelBridgeDestroy(b); return NULL; }
+    CHECK(N60LiveNChannelBridgeAttachGraph(b, *graphOut, 2u, MAXB), "attach");
+    return b;
+}
+
 int main(void) {
+    for (size_t r = 0; r < sizeof kRates / sizeof kRates[0]; ++r) {
+        const double rate = kRates[r];
+        n60_graph *graph = NULL;
+        N60LiveNChannelBridge *b = makeBridge(rate, &graph);
+        if (!b) continue;
+        float buf[MAXB];
+        float level = 0.0f;
+        for (int i = 0; i < 400; ++i) { block(b, MAXB, buf); level = buf[MAXB - 1u]; }
+        CHECK(level > 0.2f, "steady level %.3f at %.0f", level, rate);
+        processingOffHoldCase(b, rate, level);
+        N60LiveNChannelBridgeDestroy(b);
+        n60_graph_retire(graph);
+        binauralHoldCase(rate);
+    }
+
     for (size_t r = 0; r < sizeof kRates / sizeof kRates[0]; ++r) {
         const double rate = kRates[r];
         N60LiveNChannelRenderGraph g = makeGraph(rate);

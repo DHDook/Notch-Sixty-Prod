@@ -1,6 +1,6 @@
 import Foundation
 
-// E38 I6 (behind `e38.silence-when-off`): what the processing-off silence tap needs from the engine. Main actor, control
+// E38 I6 (behind `e38.silence-when-off`): what the processing-off coordinator needs from the engine for its status. Main actor, control
 // plane only; nothing here runs on an audio callback.
 
 /// The device other apps play to, which the session taps: a fold source or a Virtual Speakers program source when one
@@ -17,7 +17,7 @@ enum ProcessingOffSilenceTarget {
 }
 
 extension AudioIOEngine {
-    /// The device the silence tap must hold, by the same source rule as the sessions' own tap.
+    /// The device the silent session holds through its own tap, by the sessions' source rule.
     var processingOffSilenceTarget: ProcessingOffSilenceCoordinator.Output? {
         var foldSource: String?
         if let plan = programFoldPlan, !plan.foldDown.usesDriverSource, !plan.sourceUID.isEmpty {
@@ -34,7 +34,7 @@ extension AudioIOEngine {
     }
 
     /// The app holding `uid` exclusively (hog mode), or nil when the device is free, unknown or unreadable. A held
-    /// device is never silenced: the tap would mute the very app the E23 S8 hold waits for.
+    /// device is never reported silenced: muting it would silence the very app the E23 S8 hold waits for.
     func processingOffSilenceHolder(ofUID uid: String) -> String? {
         guard let device = outputDevices.first(where: { $0.uid == uid }),
               let holder = exclusiveHolder(of: device) else { return nil }

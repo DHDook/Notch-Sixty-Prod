@@ -6,7 +6,7 @@ import XCTest
 /// channel rules, the survey store, the band assembly into the designer, and
 /// the noise survey driven by a simulated two-channel capture, at the eight
 /// standard rates.
-final class QuietZoneFeedForwardSurveyFlowTests: XCTestCase {
+class QuietZoneFeedForwardSurveyFlowTests: XCTestCase {
     private let rates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]
 
     // MARK: Rules

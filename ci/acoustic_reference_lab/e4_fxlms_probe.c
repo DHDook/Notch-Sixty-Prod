@@ -9,7 +9,7 @@
  * PROBE <rate> <rms>               probe RMS over 2 s
  * SHADOW <rate> <k> <re> <im>      shadow weight (output never played), seed 0.8x at +30 deg
  */
-#include <complex.h>
+#include "n60_test_complex.h"
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -50,14 +50,14 @@ static void decimator(double fs) {
             m = N60AncDecimatorProcess(dec, in, frames, q == 0 ? re : im, frames / d);
             N60AncDecimatorDestroy(dec);
         }
-        double complex acc = 0;
+        n60cx acc = cx(0, 0);
         uint32_t used = 0;
         for (uint32_t i = m / 2; i < m; ++i, ++used) {
             const double n = (double)((i + 1) * d - 1) - g;
-            acc += (re[i] + I * im[i]) * cexp(-I * plant_tau() * tones[t] * n / fs);
+            acc = cx_add(acc, cx_mul(cx(re[i], im[i]), cx_expi(-plant_tau() * tones[t] * n / fs)));
         }
-        acc /= used;
-        printf("DEC %.0f %.0f %.9f %.9f\n", fs, tones[t], creal(acc), cimag(acc));
+        acc = cx_scale(acc, 1.0 / used);
+        printf("DEC %.0f %.0f %.9f %.9f\n", fs, tones[t], acc.re, acc.im);
     }
     free(in);
     free(re);
@@ -90,9 +90,9 @@ static void fixed_point(double fs, bool shadow) {
     for (int k = 0; k < 2; ++k) {
         double re, im;
         plant_response(&p, c.toneHz[k], BUFFER, &re, &im);
-        const double complex seed = (re + I * im) * 0.8 * cexp(I * acos(-1.0) / 6.0);
-        c.toneSeed[k].re = (float)creal(seed);
-        c.toneSeed[k].im = (float)cimag(seed);
+        const n60cx seed = cx_mul(cx_scale(cx(re, im), 0.8), cx_expi(acos(-1.0) / 6.0));
+        c.toneSeed[k].re = (float)seed.re;
+        c.toneSeed[k].im = (float)seed.im;
     }
     N60AdaptiveTonal *core = N60AdaptiveTonalCreate(&c);
     if (!core) fail("core");
