@@ -215,6 +215,22 @@ project code written from the design note in `docs/epics/E38.md` (I7) and the pu
   and long-term measures and a target); US 8,849,433 B2 (Dolby, est. 2028; smoothing reset, low relevance). Not checked: US 7,532,730,
   US 11,641,183, US 11,011,180, CA 2,900,724, US 10,355,657. The brief's number US 5,525,948 resolved to an unrelated safety switch;
   the classic envelope-difference shaper patent was not located.
+- Claim reading (9 Dec 2026, owner decision on G64): `docs/patents/E38_I7_claim_reading.md` charts the independent claims of US 8,879,750,
+  US 10,484,808 and US 8,488,811 against `core/src/stages_restore.cpp`, checks families and status, lists the widened-search queries'
+  new hits and proposes design-arounds (not built). Result: US 10,484,808 does not read on (its claims are a bandwidth extension of a
+  direct/diffuse decomposition; the earlier "fast minus slow envelope" note was description, not claim). US 8,879,750 (missing the
+  crest-factor target comparison) and US 8,488,811 (missing a rate-limited first gain before the delay) do not read on the paraphrased
+  claims. Verbatim claim text could not be obtained with the tools available (summaries only; scripted fetches blocked), so those two
+  and several new hits (US 8,750,538, US 10,854,051, US 12,482,478, US 12,143,081, WO2025171880) stay unclear.
+  Widened queries (all generic): "transient designer differential envelope attack sustain patent"; "patent transient shaper fast
+  envelope minus slow envelope gain attack sustain control"; "differential envelope transient designer detector patent"; "patent
+  upward expansion restore dynamic range over-compressed music"; "upward compression patent audio dynamics restoration"; "de-limiting
+  patent restore dynamics after limiter crest factor restoration"; "declipping audio patent restore clipped peaks"; "peak-to-loudness
+  ratio restoration patent"; "multiband upward expansion long-term average level reference patent"; "patent gain relative to running
+  mean short-term loudness expander"; "look-ahead limiter patent crossfade processed and unprocessed signal remove only added gain";
+  "limiter dry wet blend true peak ceiling look-ahead patent"; "multiband transient enhancement stereo linked detection patent";
+  "transient enhancer per band attack detection linked stereo channels"; and topic-plus-assignee queries for Dolby, DTS/Xperi, Sony,
+  Waves, iZotope, Fraunhofer, Samsung, Huawei, Apple, SPL, Sonnox, Bang and Olufsen, Harman and Yamaha (32 queries in all).
 - Conclusion: not cleared. Two in-force families overlap the technique's description and their independent claims have not been read
   against the stage, so this is flagged to the owner as an open question (E38 G64) and `e38.dynamics-restore` is not graduated.
 - No dependency added; no Apple framework in the core path.
