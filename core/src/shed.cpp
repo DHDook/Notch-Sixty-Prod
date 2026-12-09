@@ -94,6 +94,7 @@ void delayAll(SnapHeader *h, ShedState &S, float *const *lanes, bool scratch, ui
         float *x = scratch ? scratchOf(h, k) : lanes[S.lane[k]];
         delayLane(ringOf(h, S, k), S.ringLen, S.ringPos, x, frames);
     }
+    if (S.ringCarryLeft != 0) S.ringWrote = static_cast<uint32_t>(std::min<uint64_t>(S.ringLen, static_cast<uint64_t>(S.ringWrote) + frames));
     S.ringPos = static_cast<uint32_t>((static_cast<uint64_t>(S.ringPos) + frames) % S.ringLen);
 }
 
@@ -339,7 +340,7 @@ namespace {
 // `Y` (of `to`) takes its twin `X`'s shed state, then its target (the build flag, or the last record applied to it) as a
 // record would be. It may run twice on one snapshot (a deferred fade-less swap carries again), so it reads the target from
 // Y.target, never from the phase.
-uint64_t inheritShed(const ShedState &X, SnapHeader *to, StageRec &y, ShedState &Y) N60_RT_NONBLOCKING {
+uint64_t inheritShed(const ShedState &X, SnapHeader *to, StageRec &y, ShedState &Y, bool planRing) N60_RT_NONBLOCKING {
     const bool shed = Y.target != 0;
     const bool ringOk = X.ringLen == Y.ringLen && X.laneCount == Y.laneCount && std::memcmp(X.lane, Y.lane, Y.laneCount) == 0;
     uint64_t copied = putHeldBack(to, y, Y);  // a second carry: Y's own profile is whole before its phase is replaced (a fresh Y has holdValid 0: no-op)
@@ -351,11 +352,18 @@ uint64_t inheritShed(const ShedState &X, SnapHeader *to, StageRec &y, ShedState 
     const bool heard = X.phase != kShedRunning && X.phase != kShedWarm;
     // Planned again by a second carry (the deferred swap): a shed stage downstream of a lazily carried FIR wrote its ring from
     // the not-yet-warm FIR output meanwhile, and the swap waits for this copy too (graph.cpp).
-    Y.ringCarryLeft = 0;
-    if (ringOk && Y.ringLen != 0 && heard) {
+    // G123: a second carry plans it only when the caller says the incoming rings are not trustworthy (a lazily carried FIR was
+    // not warm); otherwise the ring is the incoming's own plus what the first plan still has to copy, and what the incoming
+    // wrote since the adopt (from an input that may differ upstream) is kept.
+    // A stage that became heard since the first carry (a record posted meanwhile) and was never planned is planned now.
+    const bool plan = planRing || Y.ringSrcOff == 0;
+    if (plan) Y.ringCarryLeft = 0;
+    if (plan && ringOk && Y.ringLen != 0 && heard) {
         Y.ringSrcOff = X.ringOff;
         Y.ringCarryLeft = static_cast<uint32_t>(sizeof(float) * static_cast<size_t>(Y.laneCount) * Y.ringLen);
         Y.ringPos = X.ringPos;
+        Y.ringPlanPos = X.ringPos;
+        Y.ringWrote = 0;
     }
     const uint32_t pos = X.phase == kShedWarm ? 0u : X.pos;
     Y.ran = 0;
@@ -372,7 +380,7 @@ uint64_t inheritShed(const ShedState &X, SnapHeader *to, StageRec &y, ShedState 
 
 }  // namespace
 
-uint64_t shedCarry(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING {
+uint64_t shedCarry(SnapHeader *from, SnapHeader *to, bool planRings) N60_RT_NONBLOCKING {
     uint64_t copied = 0;
     StageRec *table = stages(to);
     StageRec *src = stages(from);
@@ -397,10 +405,62 @@ uint64_t shedCarry(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING {
         if (x == nullptr || x->shedOff == 0 || x->kind != y.kind) continue;
         const ShedState &X = *shedOf(from, *x);
         if (X.passive != 0) continue;
-        copied += inheritShed(X, to, y, Y);
+        copied += inheritShed(X, to, y, Y, planRings);
     }
     return copied;
 }
+
+namespace {
+// G123: copies bytes [at, at + n) of the planned ring (lane-major) from the outgoing snapshot, leaving the slots the incoming
+// stage has written since the plan (an arc of `wrote` slots from ringPlanPos) as they are.
+void copyUnwritten(SnapHeader *from, SnapHeader *to, const ShedState &Y, uint32_t at, uint32_t n) N60_RT_NONBLOCKING {
+    const uint32_t len = Y.ringLen;
+    const uint32_t first = at / sizeof(float);
+    const uint32_t last = first + n / sizeof(float);
+    // The written arc as up to two linear intervals of slots.
+    const uint64_t end = static_cast<uint64_t>(Y.ringPlanPos) + Y.ringWrote;
+    const uint32_t w[2][2] = {{Y.ringPlanPos, static_cast<uint32_t>(std::min<uint64_t>(len, end))},
+                              {0, end > len ? static_cast<uint32_t>(end - len) : 0u}};
+    for (uint32_t lane = first / len; lane * static_cast<uint64_t>(len) < last; ++lane) {
+        const uint32_t base = lane * len;
+        const uint32_t a = std::max(first, base) - base;
+        const uint32_t b = std::min<uint64_t>(last, static_cast<uint64_t>(base) + len) - base;
+        // Subtract the (at most two) written intervals from [a, b).
+        uint32_t piece[4][2] = {{a, b}, {0, 0}, {0, 0}};
+        uint32_t count = 1;
+        for (const auto &iv : w) {
+            if (iv[0] >= iv[1]) continue;
+            uint32_t next[4][2];
+            uint32_t m = 0;
+            for (uint32_t i = 0; i < count; ++i) {
+                const uint32_t lo = piece[i][0], hi = piece[i][1];
+                if (iv[1] <= lo || iv[0] >= hi) {
+                    next[m][0] = lo;
+                    next[m++][1] = hi;
+                    continue;
+                }
+                if (iv[0] > lo) {
+                    next[m][0] = lo;
+                    next[m++][1] = iv[0];
+                }
+                if (iv[1] < hi) {
+                    next[m][0] = iv[1];
+                    next[m++][1] = hi;
+                }
+            }
+            for (uint32_t i = 0; i < m; ++i) {
+                piece[i][0] = next[i][0];
+                piece[i][1] = next[i][1];
+            }
+            count = m;
+        }
+        for (uint32_t i = 0; i < count; ++i) {
+            const size_t off = (static_cast<size_t>(base) + piece[i][0]) * sizeof(float);
+            std::memcpy(bytes(to) + Y.ringOff + off, bytes(from) + Y.ringSrcOff + off, (piece[i][1] - piece[i][0]) * sizeof(float));
+        }
+    }
+}
+}  // namespace
 
 uint64_t shedRingStep(SnapHeader *from, SnapHeader *to, uint64_t allowance, bool *pending) N60_RT_NONBLOCKING {
     uint64_t copied = 0;
@@ -412,10 +472,10 @@ uint64_t shedRingStep(SnapHeader *from, SnapHeader *to, uint64_t allowance, bool
         if (Y.ringCarryLeft == 0) continue;
         const uint64_t room = allowance - copied;
         const uint32_t total = static_cast<uint32_t>(sizeof(float) * static_cast<size_t>(Y.laneCount) * Y.ringLen);
-        const uint32_t n = static_cast<uint32_t>(std::min<uint64_t>(Y.ringCarryLeft, room));
+        // Whole floats only; the cursor runs lane by lane (a lane is ringLen floats).
+        const uint32_t n = static_cast<uint32_t>(std::min<uint64_t>(Y.ringCarryLeft, room) & ~uint64_t{3});
         if (n != 0) {
-            const uint32_t at = total - Y.ringCarryLeft;
-            std::memcpy(bytes(to) + Y.ringOff + at, bytes(from) + Y.ringSrcOff + at, n);
+            copyUnwritten(from, to, Y, total - Y.ringCarryLeft, n);
             Y.ringCarryLeft -= n;
             copied += n;
         }

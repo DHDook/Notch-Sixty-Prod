@@ -34,10 +34,19 @@
 //    republish mid-carry carries from the finished snapshot). A ring slot is the same at the same ring position in both
 //    instances (equal input, equal position), so copying late is exact; the incoming stage's own writes meanwhile agree
 //    with it when the input is the same. A warming twin's ring is never copied. The deferred swap plans the copy again (a stage
-//    to kShedMinChunk (4 KiB) per callback beyond the allowance, in the render step (adopt and the re-carry keep to it).
-//    to kShedMinChunk (4 KiB) per callback beyond the allowance (once at adopt or the re-carry, once in the render step).
-//    Bound: a post to a stage upstream of a shed stage, or a faded publish that changes one, during the copy leaves that
-//    ring a mix of each instance's input at byte offsets: a splice in the delayed input of at most the stage's latency.
+//    downstream of a lazily carried FIR wrote its ring from the not-yet-warm output); a deferral for the ring copy alone does
+//    not plan it again (it would overwrite what the incoming wrote since the adopt).
+//    G123: the copy skips every slot the incoming stage has written since the plan (ringPlanPos, ringWrote: delayAll counts
+//    them while a copy is pending). Those slots hold the incoming snapshot's own input, which is what its twin will hear;
+//    copying the outgoing one over them would splice the two when a post to the outgoing epoch or a publish that changes a
+//    stage upstream lands during the copy. The slots not yet written still hold the shared history from before the adopt,
+//    so the heard delayed input is exact whatever happens upstream. Limit: the second carry of a deferral that waited for a lazy
+//    FIR plans the rings again (the FIR was not warm), so an upstream change in that same publish can still splice at most the
+//    stage's latency; a stage heard only since the first carry (a record posted meanwhile) is planned at the second carry.
+//    Copy bound: shedRingStep copies at most the allowance it is given, except that the render step gives it at least
+//    kShedMinChunk (4 KiB) so the copy always progresses (as the restore copy does): a callback whose allowance another
+//    carry spent may copy up to 4 KiB over it. This is the accepted design (a stage never waits forever behind a spent
+//    allowance); n60_graph_debug_peak_ring_copy_bytes reports the uncapped per-callback ring copy so a test pins it.
 //    Silence bound: a ring carries only when the stage's latency and lanes are unchanged; otherwise (and for a stage new in
 //    the publish that is built shed) the delayed input is silent for at most the new latency, which is a latency change the
 //    host publishes with a rebuild fade anyway.
@@ -86,6 +95,8 @@ struct ShedState {
     uint32_t target;               // 1: shed is the target (the build flag, then the last record); read by a republish
     uint32_t ringSrcOff;           // republish (G121): arena offset of the outgoing twin's ring, in the outgoing snapshot
     uint32_t ringCarryLeft;        // bytes of the twin's ring still to copy (spread over callbacks by shedRingStep)
+    uint32_t ringPlanPos;          // G123: ringPos when the copy was planned
+    uint32_t ringWrote;            // G123: frames this ring has written since the plan (saturates at ringLen); those slots are not copied
     uint8_t lane[N60_GRAPH_MAX_CHANNELS];
 };
 static_assert(std::atomic<uint32_t>::is_always_lock_free, "the shed mirror is read by the control thread without locks");
@@ -133,7 +144,9 @@ void shedSettleHeld(SnapHeader *h) N60_RT_NONBLOCKING;
 // with a twin in `from` (same id and kind) takes the twin's shed phase, fade position and (when the latency and lanes match)
 // ring, then its own build flag is applied as a shed or restore record would be (see "republish" above). Returns the ring
 // bytes copied; the profile export of a restore that starts here is charged directly.
-uint64_t shedCarry(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING;
+// planRings false (the deferred swap's second carry when no lazily carried FIR was waiting, G123) leaves the ring plan and the
+// slots the incoming wrote since the adopt alone.
+uint64_t shedCarry(SnapHeader *from, SnapHeader *to, bool planRings = true) N60_RT_NONBLOCKING;
 
 // Realtime thread (G121): copies up to `allowance` bytes of the rings shedCarry planned from `from` into `to`, stage by stage.
 // Returns the bytes copied; *pending is true while any ring bytes are still to copy. Not charged: the caller charges it.

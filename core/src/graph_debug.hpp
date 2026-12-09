@@ -9,6 +9,10 @@
 // Most bytes of bulk clearing and carry copying any one n60_graph_process call has done since build.
 extern "C" uint64_t n60_graph_debug_peak_rt_bytes(const n60_graph *graph);
 
+// G123: most shed-ring bytes any one callback has copied (adopt and render step), NOT capped by the allowance, so the up-to-4 KiB
+// progress minimum of the render step is visible (n60_graph_debug_peak_rt_bytes is capped by it).
+extern "C" uint64_t n60_graph_debug_peak_ring_copy_bytes(const n60_graph *graph);
+
 // The bulk byte allowance of one callback of `frames` frames (S2b: 1 KiB per frame, 4 KiB to 256 KiB).
 extern "C" uint64_t n60_graph_debug_rt_budget(uint32_t frames);
 // G68: bytes the small stage-state carries (shed rings included) copied at the last adopt. Read between process calls only.
