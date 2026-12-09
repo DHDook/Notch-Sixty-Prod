@@ -35,7 +35,7 @@ extern "C" {
 #endif
 
 /* Bumped on any incompatible change to a struct or function below. */
-#define N60_GRAPH_ABI_VERSION 62u
+#define N60_GRAPH_ABI_VERSION 63u
 
 typedef struct n60_graph n60_graph; /* opaque */
 
@@ -140,14 +140,14 @@ typedef enum n60_stage_kind {
     N60_STAGE_DITHER = 56,           /* position 30.5: after FINAL_SANITISE, before FINAL_METER. laneMask only. */
     /* ABI v60 (E14 S2). Stereo upmix: see "Upmix" below. */
     N60_STAGE_UPMIX = 57,            /* position 2.5: after METER_IN, before GAIN and the generator. laneMask only. */
-    /* ABI v62 (E38 S13). Dynamics restore: see "Dynamics restore" below. */
+    /* ABI v62 (E38 S13), v63 (E38 S14: Attacks and Contrast replace Amount and Character). Dynamics restore: see below. */
     N60_STAGE_DYN_RESTORE = 58       /* position 11.2: after the EXPANDER, before ANALYSER_TAP_DYN and METER_OUT. laneMask only. */
 } n60_stage_kind;
 
-/* Dynamics restore (ABI v62, E38 S13; docs/epics/E38.md design note I7). N60_STAGE_DYN_RESTORE lifts the short level rises
+/* Dynamics restore (ABI v62, E38 S13; v63, E38 S14; docs/epics/E38.md design note I7). N60_STAGE_DYN_RESTORE lifts the short level rises
  * (punch) and the slower contrast that limiting and fast compression took out of a master. One linked stage on a lane mask
  * (laneMask non-zero, laneA = laneB = 0, capacityFrames 0; 1..64 lanes). paramCount N60_RESTORE_PARAM_COUNT (14):
- *  [0] amount 0..1, [1] character 0..1 (0 contrast only, 1 punch only), [2] range dB 3..12, [3] punch attack ms 5..50,
+ *  [0] attacks -1..1 (above 0 Punch lifts onsets, below 0 Soften turns them down), [1] contrast 0..1, [2] range dB 3..12, [3] punch attack ms 5..50,
  *  [4] punch release ms 20..200, [5] contrast window s 0.5..5, [6] detector high-pass Hz (0 off, or 20..300) on the low
  *  band's detector, [7] link % 0..100, [8]..[10] band amounts % 0..150 (low, mid, high), [11], [12] corners Hz (40..7000,
  *  ascending by at least half an octave, below 0.45 x rate), [13] detector-excluded lane + 1 (0 none; topology: the lane,
@@ -158,15 +158,17 @@ typedef enum n60_stage_kind {
  * Gain law, per band b and lane: punch dT = E_fast - E_slow (dB; two held peak envelopes with release [4] and attacks of
  *  0.25 ms and [3], the slow one following the fast one); contrast dB = max(0, L_s - L_ref) (dB; 50 ms and [5] mean
  *  squares); each less a noise dead zone Z (1 dB; the low band 3 dB on dT and 2 dB on dB); lift
- *  G = a min([2], knee(a_b (2w dT + 2 (1 - w)^2 dB))) >= 0 with a 3 dB quadratic soft knee at 0, so every lift grows in
- *  proportion to the amount a; eased to 0 below -70 dBFS band level, smoothed in dB (0.15 ms rise, 20 ms fall), then a
+ *  tP = min([2], knee(2 a_b dT)), tC = min([2], knee(2 a_b dB)) with a 3 dB quadratic soft knee at 0; lift G = min([2],
+ *  max(0, [0]) tP + [1] tC) >= 0 and soften S = -max(0, -[0]) tP <= 0 (the applied gain is G + S, each smoothed on its own
+ *  in dB: soften attacks at the lift's rise time and recovers at its fall time), so every term grows in proportion to its
+ *  control; the Q24 floor (never below the input) holds for the lift only, soften turns onsets down by up to Range; eased to 0 below -70 dBFS band level, smoothed in dB (0.15 ms rise, 20 ms fall), then a
  *  0.03 ms audio-rate one-pole on the linear gain. Bands: the multiband's LR4 band-pass tree (band_split.hpp) with a
  *  third, fixed corner at 10 kHz (when below 0.45 x rate) whose top band is never lifted, so the band sum r is an all-pass
  *  of the input and content above 20 kHz is not raised; y = sum 10^(G/20) x_b + x_top. The latency L = round(1 ms x rate)
  *  frames is split: the lift leads the audio by M = floor(L / 8) frames (the detectors read the bands M frames before the
  *  gains apply, so an onset's first peak gets its lift) and the ceiling looks Lc = L - M frames ahead. Safety ceiling:
  *  the output is r + c (y - r), both delayed by Lc, with one c in [0, 1] for the whole group, so no sample exceeds
- *  max(-1 dBFS, |r|); c only removes lift, so the output's 1 ms RMS never falls more than 0.1 dB below r's. Amount 0 is
+ *  max(-1 dBFS, |r|); c scales the whole change (a Soften-only state never engages it), so the output's 1 ms RMS never falls more than 0.1 dB below r's. Amount 0 is
  *  r delayed by L (an all-pass).
  * Realtime: no allocation (state, the M-frame band ring and the two Lc-frame rings per lane and the band scratch are in
  *  the snapshot arena, sized at build), no locks; the readback is relaxed atomics. Latency: L frames, reported by
@@ -183,8 +185,8 @@ typedef enum n60_stage_kind {
 /* Swift-facing settings for n60_restore_build_params (append-only; structSize = sizeof as seen by the caller). */
 typedef struct n60_restore_settings {
     uint32_t structSize;
-    float amount;                 /* 0..1 */
-    float character;              /* 0..1 */
+    float attacks;                /* -1..1: Soften below 0, Punch above */
+    float contrast;               /* 0..1 */
     float rangeDb;                /* 3..12 */
     float punchAttackMs;          /* 5..50 */
     float punchReleaseMs;         /* 20..200 */
@@ -196,7 +198,7 @@ typedef struct n60_restore_settings {
     uint32_t excludedLanePlusOne; /* 0 none, else 1 + the output lane left out of the detector */
 } n60_restore_settings;
 
-/* Pure. The defaults: amount 0.5, character 0.5, range 6 dB, punch attack 25 ms, release 60 ms, contrast window 1.5 s,
+/* Pure. The defaults: attacks 0.25, contrast 0.25, range 6 dB, punch attack 25 ms, release 60 ms, contrast window 1.5 s,
  * detector high-pass 100 Hz, link 100%, band amounts 100%, corners 120 Hz and 3.5 kHz, no excluded lane. */
 void n60_restore_default_settings(n60_restore_settings *out);
 /* Pure. Writes the N60_RESTORE_PARAM_COUNT-value parameter block of `settings` for a graph at `sampleRate` into
@@ -1152,8 +1154,9 @@ typedef struct n60_multiband_readback {
 } n60_multiband_readback;
 n60_status n60_graph_read_multiband(n60_graph *graph, uint32_t stageId, n60_multiband_readback *out);
 
-/* ABI v62 (E38 S13): the state of a DYN_RESTORE stage. liftNowDb is each band's lift at the end of the last block (the
- * largest over the lanes), liftMaxDb the peak since the previous read (reset by the read). ceilingNowDb is the safety
+/* ABI v62 (E38 S13): the state of a DYN_RESTORE stage. liftNowDb is each band's gain change at the end of the last block (lift plus
+ * soften, dB, negative while Soften turns onsets down; the lane of the largest size), liftMaxDb the largest lift since the
+ * previous read (reset by the read; 0 while only softening). ceilingNowDb is the safety
  * ceiling's reduction of the lift in the last block and ceilingMaxDb its peak since the previous read (dB, positive = the
  * lift was cut; 0 = untouched). averageLiftDb is a 3 s power-weighted mean of the output against the all-pass input
  * (10 log10 of the mean-square ratio over the group, 0 in silence), for the content A/B loudness match. latencyFrames is L.

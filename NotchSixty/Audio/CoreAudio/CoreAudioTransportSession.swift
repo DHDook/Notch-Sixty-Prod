@@ -1069,7 +1069,8 @@ final class CoreAudioTransportSession {
             alignment: stereoAlignment,
             compressorExtras: dynamicsExtras?.compressor,
             expanderExtras: dynamicsExtras?.expander,
-            multibandExtras: dynamicsExtras?.multiband
+            multibandExtras: dynamicsExtras?.multiband,
+            restoreParams: dynamicsExtras?.restore
         ) {
         case .success(let accepted): configuration = accepted
         case .failure(let reason):

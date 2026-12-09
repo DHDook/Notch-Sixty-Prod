@@ -610,8 +610,8 @@ std::vector<float> restoreParams(double rate, float amount, float character) {
     n60_restore_settings s{};
     s.structSize = sizeof s;
     n60_restore_default_settings(&s);
-    s.amount = amount;
-    s.character = character;
+    s.attacks = amount * std::min(1.0f, 2.0f * character);
+    s.contrast = amount * (1.0f - character) * (1.0f - character);
     std::vector<float> p(N60_RESTORE_PARAM_COUNT);
     n60_restore_build_params(&s, rate, p.data(), N60_RESTORE_PARAM_COUNT, nullptr);
     return p;

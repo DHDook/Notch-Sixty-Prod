@@ -36,6 +36,7 @@ extension DashboardInputs {
         if d.multibandCompressor.enabled { names.append("Multiband") }
         if d.compressor.enabled { names.append("Compressor") }
         if d.expander.enabled { names.append("Expander") }
+        if DynamicsRestoreConfiguration.isWanted(d) { names.append("Transients & Contrast") }
         if d.gainRider.enabled { names.append("Gain Rider") }
         if d.automaticHeadroom.enabled { names.append("Auto Headroom") }
         if d.softClipper.enabled { names.append("Soft Clipper") }

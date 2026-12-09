@@ -294,7 +294,9 @@ void runRate(double rate) {
         std::memset(&s, 0, sizeof s);
         s.structSize = sizeof s;
         n60_restore_default_settings(&s);
-        s.amount = amount;
+        // The retired Amount at Character 0.5 in the v63 fields: Attacks = amount, Contrast = amount / 10 (a Punch-led setting, as the PLR acceptance needs).
+        s.attacks = amount;
+        s.contrast = amount * 0.1f;
         float p[N60_RESTORE_PARAM_COUNT];
         if (n60_restore_build_params(&s, rate, p, N60_RESTORE_PARAM_COUNT, nullptr) != N60_STATUS_OK)
             std::fprintf(stderr, "params failed at %.0f\n", rate);

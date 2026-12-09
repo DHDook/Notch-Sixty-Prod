@@ -24,6 +24,10 @@ struct DynamicsParameterSpec: Identifiable {
         case bandLowBelowHigh
         /// Dialogue Leveler Band High stays at least 1 Hz above Band Low.
         case bandHighAboveLow
+        /// Transients & Contrast: the low corner stays half an octave below the high corner (E38 S14).
+        case restoreLowBelowHigh
+        /// Transients & Contrast: the high corner stays half an octave above the low corner.
+        case restoreHighAboveLow
     }
 
     let id: String
@@ -78,7 +82,7 @@ struct DynamicsParameterSpec: Identifiable {
         case .decibels, .dbfs, .lufs:
             scale = .linear
             stepKind = .decibels
-        case .seconds, .phon, .multiplier, .plain:
+        case .seconds, .phon, .multiplier, .percent, .plain:
             scale = .linear
             stepKind = .linear(step: step)
         }
@@ -133,6 +137,10 @@ struct DynamicsParameterSpec: Identifiable {
             configuration[keyPath: keyPath] = min(v, configuration.dialogueRelativeLeveler.bandHighHz - 1)
         case .bandHighAboveLow:
             configuration[keyPath: keyPath] = max(v, configuration.dialogueRelativeLeveler.bandLowHz + 1)
+        case .restoreLowBelowHigh:
+            configuration[keyPath: keyPath] = min(v, configuration.dynamicsRestore.highCornerHz / DynamicsRestoreConfiguration.minCornerRatio * (1 - 1e-6))
+        case .restoreHighAboveLow:
+            configuration[keyPath: keyPath] = max(v, configuration.dynamicsRestore.lowCornerHz * DynamicsRestoreConfiguration.minCornerRatio * (1 + 1e-6))
         case .floorBelowCeiling:
             let ceiling = configuration.dialogueRelativeLeveler.voiceGate.confidenceCeilingIndex
             configuration[keyPath: keyPath] = min(v, ceiling - 0.01)
@@ -200,6 +208,25 @@ extension DynamicsParameterSpec {
     static let loudnessContourReferencePhons = DynamicsParameterSpec("loudnessContourReferencePhons", stage: "Loudness Contour", "Reference Level", .phon, \.loudnessContour.referencePhons, config: LoudnessContourConfiguration.referencePhonsRange, slider: 60.0...95.0, step: 1, digits: 0)
     static let loudnessContourMaxBoostDB = DynamicsParameterSpec("loudnessContourMaxBoostDB", stage: "Loudness Contour", "Maximum Boost", .decibels, \.loudnessContour.maxBoostDB, config: LoudnessContourConfiguration.maxBoostRange, slider: 6.0...20.0, step: 0.5, digits: 1)
     static let loudnessContourMaxCutDB = DynamicsParameterSpec("loudnessContourMaxCutDB", stage: "Loudness Contour", "Maximum Cut", .decibels, \.loudnessContour.maxCutDB, config: LoudnessContourConfiguration.maxCutRange, slider: 0.0...6.0, step: 0.5, digits: 1)
+    // E38 S14: Transients & Contrast (Attacks and Contrast on the main view; the rest under Advanced).
+    static let restoreAttacks = DynamicsParameterSpec("restoreAttacks", stage: "Transients & Contrast", "Attacks", .percent, \.dynamicsRestore.attacksPercent, config: DynamicsRestoreConfiguration.attacksRange, slider: -100.0...100.0, step: 5, digits: 0)
+    static let restoreContrast = DynamicsParameterSpec("restoreContrast", stage: "Transients & Contrast", "Contrast", .percent, \.dynamicsRestore.contrastPercent, config: DynamicsRestoreConfiguration.contrastRange, slider: 0.0...100.0, step: 5, digits: 0)
+    static let restoreRangeDB = DynamicsParameterSpec("restoreRangeDB", stage: "Transients & Contrast", "Range", .decibels, \.dynamicsRestore.rangeDB, config: DynamicsRestoreConfiguration.rangeRange, slider: 3.0...12.0, step: 0.5, digits: 1)
+    static let restorePunchAttackMs = DynamicsParameterSpec("restorePunchAttackMs", stage: "Transients & Contrast", "Punch Attack", .milliseconds, \.dynamicsRestore.punchAttackMs, config: DynamicsRestoreConfiguration.punchAttackRange, slider: 5.0...50.0, step: 1, digits: 0)
+    static let restorePunchReleaseMs = DynamicsParameterSpec("restorePunchReleaseMs", stage: "Transients & Contrast", "Punch Release", .milliseconds, \.dynamicsRestore.punchReleaseMs, config: DynamicsRestoreConfiguration.punchReleaseRange, slider: 20.0...200.0, step: 5, digits: 0)
+    static let restoreContrastWindowS = DynamicsParameterSpec("restoreContrastWindowS", stage: "Transients & Contrast", "Contrast Window", .seconds, \.dynamicsRestore.contrastWindowS, config: DynamicsRestoreConfiguration.contrastWindowRange, slider: 0.5...5.0, step: 0.1, digits: 1)
+    static let restoreDetectorHighPassHz = DynamicsParameterSpec("restoreDetectorHighPassHz", stage: "Transients & Contrast", "Detector High-Pass", .hertz, \.dynamicsRestore.detectorHighPassHz, config: 20.0...300.0, slider: 20.0...300.0, step: 5, digits: 0)
+    static let restoreLinkPercent = DynamicsParameterSpec("restoreLinkPercent", stage: "Transients & Contrast", "Stereo Link", .percent, \.dynamicsRestore.linkPercent, config: DynamicsRestoreConfiguration.linkRange, slider: 0.0...100.0, step: 5, digits: 0)
+    static let restoreLowBandPercent = DynamicsParameterSpec("restoreLowBandPercent", stage: "Transients & Contrast", "Low Band Amount", .percent, \.dynamicsRestore.lowBandPercent, config: DynamicsRestoreConfiguration.bandAmountRange, slider: 0.0...150.0, step: 5, digits: 0)
+    static let restoreMidBandPercent = DynamicsParameterSpec("restoreMidBandPercent", stage: "Transients & Contrast", "Mid Band Amount", .percent, \.dynamicsRestore.midBandPercent, config: DynamicsRestoreConfiguration.bandAmountRange, slider: 0.0...150.0, step: 5, digits: 0)
+    static let restoreHighBandPercent = DynamicsParameterSpec("restoreHighBandPercent", stage: "Transients & Contrast", "High Band Amount", .percent, \.dynamicsRestore.highBandPercent, config: DynamicsRestoreConfiguration.bandAmountRange, slider: 0.0...150.0, step: 5, digits: 0)
+    static let restoreLowCornerHz = DynamicsParameterSpec("restoreLowCornerHz", stage: "Transients & Contrast", "Low Crossover", .hertz, \.dynamicsRestore.lowCornerHz, config: DynamicsRestoreConfiguration.cornerRange, slider: 40.0...1_000.0, step: 10, digits: 0, coupling: .restoreLowBelowHigh)
+    static let restoreHighCornerHz = DynamicsParameterSpec("restoreHighCornerHz", stage: "Transients & Contrast", "High Crossover", .hertz, \.dynamicsRestore.highCornerHz, config: DynamicsRestoreConfiguration.cornerRange, slider: 1_000.0...7_000.0, step: 50, digits: 0, coupling: .restoreHighAboveLow)
+    /// The rows under the Advanced toggle, in page order.
+    static let restoreAdvanced: [DynamicsParameterSpec] = [
+        restoreRangeDB, restorePunchAttackMs, restorePunchReleaseMs, restoreContrastWindowS, restoreDetectorHighPassHz,
+        restoreLinkPercent, restoreLowBandPercent, restoreMidBandPercent, restoreHighBandPercent, restoreLowCornerHz, restoreHighCornerHz,
+    ]
     static let dialogueRelativeLevelerBandLowHz = DynamicsParameterSpec("dialogueRelativeLevelerBandLowHz", stage: "Dialogue Leveler", "Band Low", .hertz, \.dialogueRelativeLeveler.bandLowHz, config: DialogueRelativeLevelerConfiguration.bandRange, slider: 100.0...8000.0, step: 50, digits: 0, coupling: .bandLowBelowHigh)
     static let dialogueRelativeLevelerBandHighHz = DynamicsParameterSpec("dialogueRelativeLevelerBandHighHz", stage: "Dialogue Leveler", "Band High", .hertz, \.dialogueRelativeLeveler.bandHighHz, config: DialogueRelativeLevelerConfiguration.bandRange, slider: 100.0...8000.0, step: 50, digits: 0, coupling: .bandHighAboveLow)
     static let dialogueRelativeLevelerTargetGapDB = DynamicsParameterSpec("dialogueRelativeLevelerTargetGapDB", stage: "Dialogue Leveler", "Target Gap", .decibels, \.dialogueRelativeLeveler.targetGapDB, config: DialogueRelativeLevelerConfiguration.targetGapRange, slider: 3.0...20.0, step: 0.5, digits: 1)
@@ -322,7 +349,7 @@ extension DynamicsParameterSpec {
     }
 
     /// Every fixed row of the page (harmonic depths are built per index).
-    static let all: [DynamicsParameterSpec] = extras + [
+    static let all: [DynamicsParameterSpec] = extras + [restoreAttacks, restoreContrast] + restoreAdvanced + [
         expanderLookaheadMs,  // E33 S5a: behind `e33.page-enhancements`, so not an S7 extra
         compressorThresholdDB,
         compressorRatio,

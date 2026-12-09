@@ -445,7 +445,7 @@ final class ProductionInformationArchitectureTests: XCTestCase {
     }
 
     func testDynamicsNavigatorListsEveryProcessorOnce() {
-        let modules = ProductionDynamicsLayout.groups.flatMap(\.modules)
+        let modules = ProductionDynamicsLayout.groups(restoreOn: true).flatMap(\.modules)
         XCTAssertEqual(modules.count, ProductionDynamicsModule.allCases.count)
         XCTAssertEqual(Set(modules), Set(ProductionDynamicsModule.allCases))
     }

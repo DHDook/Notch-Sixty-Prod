@@ -73,6 +73,9 @@ enum DynamicsSessionMapping {
         case .compressor, .expander:
             // E33 S13: the LFE keeps the group's gain but leaves the detector.
             return Mapping(scope: .everyLane, lanes: all, linked: true, detectorLanes: surroundDetector ? nonLFE : all, refusal: nil)
+        case .transientsContrast:
+            // E38 S14: one linked group over every lane; an LFE keeps the group's gain but never feeds the detector.
+            return Mapping(scope: .everyLane, lanes: all, linked: true, detectorLanes: nonLFE, refusal: nil)
         case .pauseGate:
             if virtualSpeakers { return Mapping(scope: .ears, lanes: [0, 1], linked: true, detectorLanes: [0, 1], refusal: nil) }
             return Mapping(scope: .everyLane, lanes: all, linked: true, detectorLanes: all, refusal: nil)
@@ -102,6 +105,9 @@ enum DynamicsSessionMapping {
         }
         switch mapping.scope {
         case .everyLane:
+            if shape.lfeLane != nil, module == .transientsContrast {
+                return "All speakers" + linkedSuffix + " (LFE follows the gain, not the detector)"
+            }
             if surroundDetector, shape.lfeLane != nil, module == .compressor || module == .expander {
                 return "All speakers" + linkedSuffix + " (LFE follows the gain, not the detector)"
             }

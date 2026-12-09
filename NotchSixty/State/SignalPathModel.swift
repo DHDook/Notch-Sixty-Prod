@@ -184,6 +184,7 @@ enum SignalPathNames {
         N60_STAGE_FIR.rawValue: "FIR filter",
         N60_STAGE_COMPRESSOR.rawValue: "Compressor",
         N60_STAGE_EXPANDER.rawValue: "Expander",
+        N60_STAGE_DYN_RESTORE.rawValue: "Transients & Contrast",
         N60_STAGE_METER_OUT.rawValue: "Post-EQ meter",
         N60_STAGE_BASS_MGMT.rawValue: "Bass management",
         N60_STAGE_ROOM_FIR.rawValue: "Room correction",

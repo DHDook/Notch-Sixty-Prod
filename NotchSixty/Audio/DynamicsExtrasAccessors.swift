@@ -153,13 +153,19 @@ struct DynamicsGraphExtras: Equatable {
     var compressor: [Float]
     var expander: [Float]
     var multiband: [Float]
+    /// E38 S14: the Transients & Contrast stage's parameters; nil while the module or its flag is off.
+    var restore: [Float]?
 
-    /// nil when the flag is off (the translator then keeps today's 10, 6 and 29 value blocks).
+    /// nil when both flags are off (the translator then keeps today's 10, 6 and 29 value blocks and adds no stage). With only
+    /// the Transients & Contrast flag on the three dynamics blocks are empty, which the translator ignores.
     static func make(_ dynamics: DynamicsConfiguration, sampleRate: Double, flagOn: Bool) -> DynamicsGraphExtras? {
-        guard flagOn else { return nil }
+        let restore = DynamicsRestoreConfiguration.stageParameters(dynamics, sampleRate: sampleRate)
+        guard flagOn || restore != nil else { return nil }
+        guard flagOn else { return DynamicsGraphExtras(compressor: [], expander: [], multiband: [], restore: restore) }
         return DynamicsGraphExtras(
             compressor: dynamics.compressor.coreExtras(sampleRate: sampleRate),
             expander: dynamics.expander.coreExtras(sampleRate: sampleRate, lookahead: FeatureFlags.isEnabledProcessWide(.eqPageEnhancements), swapTiming: FeatureFlags.isEnabledProcessWide(.dynamicsSound)),
-            multiband: dynamics.multibandCompressor.translatorBlock(sampleRate: sampleRate, bands: FeatureFlags.isEnabledProcessWide(.eqPageEnhancements)))
+            multiband: dynamics.multibandCompressor.translatorBlock(sampleRate: sampleRate, bands: FeatureFlags.isEnabledProcessWide(.eqPageEnhancements)),
+            restore: restore)
     }
 }

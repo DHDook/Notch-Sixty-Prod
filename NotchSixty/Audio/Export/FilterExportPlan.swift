@@ -161,6 +161,7 @@ struct FilterExportPlan: Equatable, Sendable {
         case s(N60_STAGE_DYN_EQ): return ("Dynamic EQ", .excluded(reason: dynamicsReason))
         case s(N60_STAGE_COMPRESSOR): return ("Compressor", .excluded(reason: dynamicsReason))
         case s(N60_STAGE_EXPANDER): return ("Expander", .excluded(reason: dynamicsReason))
+        case s(N60_STAGE_DYN_RESTORE): return ("Transients & Contrast", .excluded(reason: dynamicsReason))
         case s(N60_STAGE_CORE_DYNAMICS): return ("Core dynamics", .excluded(reason: dynamicsReason))
         case s(N60_STAGE_MULTIBAND): return ("Multiband compressor", .excluded(reason: dynamicsReason))
         case s(N60_STAGE_DEESS): return ("De-esser", .excluded(reason: dynamicsReason))

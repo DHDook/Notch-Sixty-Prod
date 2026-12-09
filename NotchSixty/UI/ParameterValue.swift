@@ -7,7 +7,7 @@ import Foundation
 
 /// The unit a parameter is shown and typed in.
 enum ParameterUnit: Equatable, Sendable {
-    case hertz, decibels, dbfs, lufs, milliseconds, seconds, ratio, phon, multiplier, plain
+    case hertz, decibels, dbfs, lufs, milliseconds, seconds, ratio, phon, multiplier, percent, plain
 
     /// The text shown after the field.
     var suffix: String {
@@ -21,6 +21,7 @@ enum ParameterUnit: Equatable, Sendable {
         case .ratio: return ":1"
         case .phon: return "phon"
         case .multiplier: return "×"
+        case .percent: return "%"
         case .plain: return ""
         }
     }
@@ -37,6 +38,7 @@ enum ParameterUnit: Equatable, Sendable {
         case .ratio: return "to one"
         case .phon: return "phons"
         case .multiplier: return "times"
+        case .percent: return "percent"
         case .plain: return ""
         }
     }
@@ -143,6 +145,8 @@ enum ValueParser {
             return suffix == "" || suffix == "phon" || suffix == "phons" ? number : nil
         case .multiplier:
             return suffix == "" || suffix == "x" || suffix == "\u{00D7}" ? number : nil
+        case .percent:
+            return suffix == "" || suffix == "%" || suffix == "percent" ? number : nil
         case .plain:
             return suffix == "" ? number : nil
         }

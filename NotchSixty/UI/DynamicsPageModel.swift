@@ -75,6 +75,7 @@ extension ProductionDynamicsModule {
         case .multiband: return d.multibandCompressor.enabled
         case .expander: return d.expander.enabled
         case .pauseGate: return d.pauseGate.enabled
+        case .transientsContrast: return DynamicsRestoreConfiguration.isWanted(d)
         case .gainRider: return d.gainRider.enabled
         case .denoiser: return d.spectralDenoiser.enabled
         case .deEsser: return d.deEsser.enabled

@@ -47,13 +47,15 @@ uint32_t latencyOf(double rate) { return (uint32_t)std::lround(rate * 1e-3); }
 
 struct P {
     float p[N60_RESTORE_PARAM_COUNT];
+    // The tests keep their original (amount, character) vocabulary: character 1 is Punch only, 0 Contrast only. Attacks =
+    // amount min(1, 2 character) and Contrast = amount (1 - character)^2 (the weights of the retired law).
     explicit P(double rate, float amount = 0.5f, float character = 0.5f) {
         n60_restore_settings s;
         std::memset(&s, 0, sizeof s);
         s.structSize = sizeof s;
         n60_restore_default_settings(&s);
-        s.amount = amount;
-        s.character = character;
+        s.attacks = amount * std::min(1.0f, 2.0f * character);
+        s.contrast = amount * (1.0f - character) * (1.0f - character);
         uint32_t n = 0;
         if (n60_restore_build_params(&s, rate, p, N60_RESTORE_PARAM_COUNT, &n) != N60_STATUS_OK || n != N60_RESTORE_PARAM_COUNT) {
             std::fprintf(stderr, "FAIL build params\n");
@@ -528,9 +530,9 @@ Vec contrastModel(double rate, const float *p, const Vec &x) {
                     msS[b] = std::max(1e-12, ms + cS * (msS[b] - ms));
                     msR[b] = std::max(1e-12, ms + cR * (msR[b] - ms));
                     const double dB = std::max(0.0, 10.0 * std::log10(msS[b] / msR[b]) - (b == 0 ? 2.0 : 1.0));  // dead zone
-                    const double xk = double(p[8 + b]) * 0.01 * 2.0 * (1.0 - double(p[1])) * (1.0 - double(p[1])) * dB;
+                    const double xk = double(p[8 + b]) * 0.01 * 2.0 * dB;
                     double g = xk <= 0 ? 0.0 : xk < 3.0 ? xk * xk / 6.0 : xk - 1.5;
-                    g = double(p[0]) * std::min(g, double(p[2]));  // Amount scales the output
+                    g = double(p[1]) * std::min(g, double(p[2]));  // Contrast scales the output
                     const double t = std::min(1.0, std::max(0.0, (10.0 * std::log10(msS[b]) + 70.0) / 10.0));
                     g *= t * t * (3.0 - 2.0 * t);
                     G[b] = g + (g > G[b] ? rise : fall) * (G[b] - g);
@@ -541,6 +543,60 @@ Vec contrastModel(double rate, const float *p, const Vec &x) {
         }
     }
     return y;
+}
+
+// Soften (owner, 8 Dec 2026): negative Attacks turns onsets down by up to Range, never touches the sustain, and the ceiling
+// still holds. The Q24 floor (never below the input) is the lift's only.
+void testSoften(double rate) {
+    Rig rig;
+    rig.comp = rig.prot = true;
+    const Vec x = master(rate, 4.5, 0.5);
+    P zero(rate, 0.0f);
+    const Lanes r = render(rate, rig, zero.p, {x, x});
+    n60_graph *gl = build(rate, rig, zero.p);
+    const size_t lat = gl ? n60_graph_latency_frames(gl) : 0;
+    if (gl) n60_graph_retire(gl);
+    const double base = onsetRatio(r[0], rate, 0.5, lat);
+    double fall[2] = {0, 0};
+    const float depth[2] = {-0.5f, -1.0f};
+    for (int a = 0; a < 2; ++a) {
+        P p(rate, 0.0f);
+        p.p[0] = depth[a];
+        p.p[1] = 0.0f;
+        const Lanes y = render(rate, rig, p.p, {x, x});
+        fall[a] = base - onsetRatio(y[0], rate, 0.5, lat);
+        check(fall[a] <= double(p.p[2]) + 0.05, "soften never above the range", rate, fall[a]);
+    }
+    check(fall[0] >= 1.0, "soften at -50% turns onsets down by at least 1 dB", rate, fall[0]);
+    check(fall[1] >= fall[0] + 0.5, "soften grows with depth", rate, fall[0], fall[1]);
+    // The sustain is left alone: a steady tone and its readback.
+    const size_t n = size_t(rate * 3.0);
+    const Vec t = tone(rate, 1000, 0.316, n);
+    P q(rate, 0.0f);
+    q.p[0] = -1.0f;
+    q.p[1] = 0.0f;
+    const Lanes ys = render(rate, Rig{}, q.p, {t, t});
+    const Lanes rs = render(rate, Rig{}, zero.p, {t, t});
+    const size_t from = size_t(rate * 2.0);
+    check(std::fabs(db(rmsOf(ys[0], from, n) / rmsOf(rs[0], from, n))) <= 0.1, "soften leaves a steady tone within 0.1 dB", rate);
+    // Readback: the gain change is negative while softening, liftMax stays 0, and nothing exceeds the ceiling.
+    n60_graph *g = build(rate, rig, q.p);
+    run(g, {x, x});
+    n60_restore_readback rb;
+    std::memset(&rb, 0, sizeof rb);
+    rb.structSize = sizeof rb;
+    n60_graph_read_restore(g, kId, &rb);
+    check(rb.liftMaxDb[0] <= 0.05f && rb.liftMaxDb[1] <= 0.05f && rb.liftMaxDb[2] <= 0.05f, "soften never reports a lift", rate);
+    n60_graph_retire(g);
+    // Soften with Contrast together: still inside Range of the input from below (never louder than input + Range).
+    P m(rate, 0.0f);
+    m.p[0] = -0.5f;
+    m.p[1] = 0.5f;
+    const Lanes ym = render(rate, rig, m.p, {x, x});
+    double worst = 0.0;
+    for (size_t i = size_t(rate); i + size_t(0.01 * rate) <= x.size(); i += size_t(0.01 * rate))
+        worst = std::max(worst, db(rmsOf(ym[0], i, i + size_t(0.01 * rate)) / rmsOf(r[0], i, i + size_t(0.01 * rate))));
+    check(worst <= double(m.p[2]) + 0.5, "soften with contrast stays within the range", rate, worst);
 }
 
 // Contrast: pink noise stepping between -20 and -14 dBFS RMS every 700 ms.
@@ -622,6 +678,8 @@ void testSteady(double rate) {
     // The contrast reference (1.5 s window) settles from the start of the tone; measured from 6 s on.
     const size_t n = size_t(rate * 7.0), from = size_t(rate * 6.0);
     P p(rate, 0.5f, 0.5f), zero(rate, 0.0f);
+    p.p[0] = 0.25f;  // the product defaults: Attacks 25%, Contrast 25%
+    p.p[1] = 0.25f;
     const double fs[] = {1000, 0};
     for (double f : fs) {
         Vec x = f > 0 ? tone(rate, f, 0.316, n) : pink(rate, n, 21);
@@ -635,8 +693,8 @@ void testSteady(double rate) {
             hi = std::max(hi, l);
         }
         // The 1 dB dead zone keeps stationary pink noise's own level fluctuations below the knee (G36).
-        check(lo >= -0.1 && hi <= 0.1, "steady lift 0 +/- 0.1 dB", rate, lo, hi);
-        check(hi - lo <= 0.05, "steady ripple at most 0.05 dB (f 0 = pink)", rate, f, hi - lo);
+        check(lo >= -0.2 && hi <= 0.2, "steady lift 0 +/- 0.2 dB (product defaults, E38 G57)", rate, lo, hi);
+        check(hi - lo <= 0.2, "steady ripple at most 0.2 dB at the product defaults (E38 G57)", rate, f, hi - lo);
         if (f == 0) continue;
         const double thd = residualDb(y[0], rate, f, from, n);
         check(thd <= -80.0, "steady tone THD+N below -80 dB", rate, f, thd);
@@ -932,7 +990,7 @@ void testValidation() {
     std::memset(&s, 0, sizeof s);
     s.structSize = sizeof s;
     n60_restore_default_settings(&s);
-    check(s.amount == 0.5f && s.character == 0.5f && s.rangeDb == 6.0f && s.cornerHz[0] == 120.0f && s.cornerHz[1] == 3500.0f, "defaults", rate);
+    check(s.attacks == 0.25f && s.contrast == 0.25f && s.rangeDb == 6.0f && s.cornerHz[0] == 120.0f && s.cornerHz[1] == 3500.0f, "defaults", rate);
     float p[N60_RESTORE_PARAM_COUNT];
     s.cornerHz[1] = 150.0f;
     check(n60_restore_build_params(&s, rate, p, N60_RESTORE_PARAM_COUNT, nullptr) == N60_STATUS_BAD_ARGUMENT, "corners half an octave apart", rate);
@@ -977,6 +1035,7 @@ int main() {
         testSplit(rate);
         testCeiling(rate);
         testPunch(rate);
+        testSoften(rate);
         testContrast(rate);
         testSteady(rate);
         testFloorLinkLfe(rate);
