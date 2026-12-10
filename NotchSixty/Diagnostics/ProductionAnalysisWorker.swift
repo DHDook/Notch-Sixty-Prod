@@ -78,39 +78,21 @@ enum ProductionAnalysisMath {
     static let spectrumFloorDB: Float = -80
     static let spectrumCeilingDB: Float = 0
 
-    static func fftSize(sampleRate: Double) -> Int {
-        if sampleRate > 288_000 { return 32_768 }
-        if sampleRate > 144_000 { return 16_384 }
-        if sampleRate > 72_000 { return 8_192 }
-        return 4_096
-    }
+    /// All maths below runs in `libn60core` (`n60/measure.h`, E21 S15).
+    static func fftSize(sampleRate: Double) -> Int { MeasurementCore.analyserFFTSize(sampleRate: sampleRate) }
 
     static func phaseCorrelation(left: [Float], right: [Float], count: Int) -> Float? {
-        let usable = min(count, min(left.count, right.count))
-        guard usable > 0 else { return nil }
-
-        var cross = 0.0
-        var leftEnergy = 0.0
-        var rightEnergy = 0.0
-        for index in 0..<usable {
-            let l = Double(left[index])
-            let r = Double(right[index])
-            cross += l * r
-            leftEnergy += l * l
-            rightEnergy += r * r
-        }
-
-        let denominator = sqrt(leftEnergy * rightEnergy)
-        guard denominator > 1.0e-12 else { return nil }
-        return Float(min(max(cross / denominator, -1), 1))
+        MeasurementCore.analyserPhaseCorrelation(left: left, right: right, count: count)
     }
 
     static func goniometerPoint(left: Float, right: Float) -> ProductionGoniometerPoint {
-        let rotation = Float(0.7071067811865476)
-        return ProductionGoniometerPoint(
-            x: (left - right) * rotation,
-            y: (left + right) * rotation
-        )
+        let p = MeasurementCore.analyserGoniometer(left: [left], right: [right])
+        return ProductionGoniometerPoint(x: p.x[0], y: p.y[0])
+    }
+
+    static func goniometerPoints(left: [Float], right: [Float]) -> [ProductionGoniometerPoint] {
+        let p = MeasurementCore.analyserGoniometer(left: left, right: right)
+        return zip(p.x, p.y).map { ProductionGoniometerPoint(x: $0, y: $1) }
     }
 }
 
@@ -125,33 +107,10 @@ final class ProductionSpectrumAnalyzer {
     private static let peakHoldUpdates = 20       // ~1 s at the worker's 20 Hz cadence.
     private static let peakDecayDBPerUpdate: Float = 0.75
 
-    /// E21 S5: band amplitudes from libn60core (`n60_measure_stereo_band_amplitude`) instead of vDSP.
-    var useCoreMaths = FeatureFlags.isEnabledProcessWide(.coreDesigners)
-
-    private var plan: CoreDFTPlan?
-    private var configuredSize = 0
-    private var window: [Float] = []
-    private var windowSum: Float = 1
-    private var zeroImaginary: [Float] = []
-
-    private var inputLeftWindowed: [Float] = []
-    private var inputRightWindowed: [Float] = []
-    private var outputLeftWindowed: [Float] = []
-    private var outputRightWindowed: [Float] = []
-
-    private var inputLeftReal: [Float] = []
-    private var inputLeftImaginary: [Float] = []
-    private var inputRightReal: [Float] = []
-    private var inputRightImaginary: [Float] = []
-    private var outputLeftReal: [Float] = []
-    private var outputLeftImaginary: [Float] = []
-    private var outputRightReal: [Float] = []
-    private var outputRightImaginary: [Float] = []
-
     private var inputPeakHold: [Float] = []
     private var outputPeakHold: [Float] = []
-    private var inputPeakAge: [Int] = []
-    private var outputPeakAge: [Int] = []
+    private var inputPeakAge: [UInt32] = []
+    private var outputPeakAge: [UInt32] = []
     private var resetPeakHoldRequested = true
 
     func requestPeakHoldReset() {
@@ -173,244 +132,38 @@ final class ProductionSpectrumAnalyzer {
               outputLeft.count >= transformSize,
               outputRight.count >= transformSize,
               sampleRate.isFinite,
-              sampleRate > 0,
-              configureIfNeeded(size: transformSize) else {
+              sampleRate > 0 else {
             return []
         }
-        if useCoreMaths, let bands = analyzeWithCore(
-            inputLeft: inputLeft, inputRight: inputRight, outputLeft: outputLeft, outputRight: outputRight,
-            count: count, transformSize: transformSize, sampleRate: sampleRate) {
-            return bands
-        }
-
-        let sourceOffset = count - transformSize
-        for index in 0..<transformSize {
-            let sourceIndex = sourceOffset + index
-            let windowValue = window[index]
-            inputLeftWindowed[index] = inputLeft[sourceIndex] * windowValue
-            inputRightWindowed[index] = inputRight[sourceIndex] * windowValue
-            outputLeftWindowed[index] = outputLeft[sourceIndex] * windowValue
-            outputRightWindowed[index] = outputRight[sourceIndex] * windowValue
-        }
-
-        execute(inputLeftWindowed, outputReal: &inputLeftReal, outputImaginary: &inputLeftImaginary)
-        execute(inputRightWindowed, outputReal: &inputRightReal, outputImaginary: &inputRightImaginary)
-        execute(outputLeftWindowed, outputReal: &outputLeftReal, outputImaginary: &outputLeftImaginary)
-        execute(outputRightWindowed, outputReal: &outputRightReal, outputImaginary: &outputRightImaginary)
-
-        let nyquist = sampleRate * 0.5
-        let maximumFrequency = min(20_000.0, nyquist * 0.98)
-        guard maximumFrequency > 20 else { return [] }
-        let ratio = maximumFrequency / 20.0
-        let amplitudeScale = 2.0 / max(Double(windowSum), Double.leastNonzeroMagnitude)
-
-        var currentInput = [Float](repeating: ProductionAnalysisMath.spectrumFloorDB, count: Self.bandCount)
-        var currentOutput = currentInput
-        var frequencies = [Double](repeating: 20, count: Self.bandCount)
-
-        for band in 0..<Self.bandCount {
-            let lowerFraction = Double(band) / Double(Self.bandCount)
-            let upperFraction = Double(band + 1) / Double(Self.bandCount)
-            let lowerHz = 20.0 * pow(ratio, lowerFraction)
-            let upperHz = 20.0 * pow(ratio, upperFraction)
-            frequencies[band] = sqrt(lowerHz * upperHz)
-
-            var firstBin = max(1, Int(floor(lowerHz * Double(transformSize) / sampleRate)))
-            var lastBin = min(transformSize / 2, Int(ceil(upperHz * Double(transformSize) / sampleRate)))
-            if lastBin < firstBin {
-                let nearest = min(
-                    transformSize / 2,
-                    max(1, Int(round(frequencies[band] * Double(transformSize) / sampleRate)))
-                )
-                firstBin = nearest
-                lastBin = nearest
-            }
-
-            var inputMagnitude = 0.0
-            var outputMagnitude = 0.0
-            if firstBin <= lastBin {
-                for bin in firstBin...lastBin {
-                    let inputLeftMagnitude = hypot(
-                        Double(inputLeftReal[bin]),
-                        Double(inputLeftImaginary[bin])
-                    )
-                    let inputRightMagnitude = hypot(
-                        Double(inputRightReal[bin]),
-                        Double(inputRightImaginary[bin])
-                    )
-                    let outputLeftMagnitude = hypot(
-                        Double(outputLeftReal[bin]),
-                        Double(outputLeftImaginary[bin])
-                    )
-                    let outputRightMagnitude = hypot(
-                        Double(outputRightReal[bin]),
-                        Double(outputRightImaginary[bin])
-                    )
-
-                    let inputStereoMagnitude = sqrt(
-                        0.5 * (
-                            inputLeftMagnitude * inputLeftMagnitude
-                            + inputRightMagnitude * inputRightMagnitude
-                        )
-                    )
-                    let outputStereoMagnitude = sqrt(
-                        0.5 * (
-                            outputLeftMagnitude * outputLeftMagnitude
-                            + outputRightMagnitude * outputRightMagnitude
-                        )
-                    )
-                    inputMagnitude = max(inputMagnitude, inputStereoMagnitude)
-                    outputMagnitude = max(outputMagnitude, outputStereoMagnitude)
-                }
-            }
-
-            currentInput[band] = decibels(amplitude: inputMagnitude * amplitudeScale)
-            currentOutput[band] = decibels(amplitude: outputMagnitude * amplitudeScale)
-        }
-
-        return finishBands(frequencies: frequencies, currentInput: currentInput, currentOutput: currentOutput)
-    }
-
-    private func analyzeWithCore(
-        inputLeft: [Float], inputRight: [Float], outputLeft: [Float], outputRight: [Float],
-        count: Int, transformSize: Int, sampleRate: Double
-    ) -> [ProductionSpectrumBand]? {
         let maximumFrequency = min(20_000.0, sampleRate * 0.5 * 0.98)
         guard maximumFrequency > 20 else { return [] }
-        let offset = count - transformSize
-        let range = offset..<count
+        let range = (count - transformSize)..<count
         guard let input = MeasurementCore.stereoBandAmplitudes(
                 left: inputLeft[range], right: inputRight[range], sampleRate: sampleRate,
                 bandCount: Self.bandCount, minHz: 20, maxHz: maximumFrequency),
               let output = MeasurementCore.stereoBandAmplitudes(
                 left: outputLeft[range], right: outputRight[range], sampleRate: sampleRate,
                 bandCount: Self.bandCount, minHz: 20, maxHz: maximumFrequency) else {
-            return nil
+            return []
         }
-        return finishBands(
-            frequencies: input.frequenciesHz,
-            currentInput: input.amplitude.map { decibels(amplitude: $0) },
-            currentOutput: output.amplitude.map { decibels(amplitude: $0) })
-    }
-
-    private func finishBands(
-        frequencies: [Double], currentInput: [Float], currentOutput: [Float]
-    ) -> [ProductionSpectrumBand] {
-        updatePeakHold(current: currentInput, hold: &inputPeakHold, age: &inputPeakAge)
-        updatePeakHold(current: currentOutput, hold: &outputPeakHold, age: &outputPeakAge)
+        let currentInput = MeasurementCore.analyserDecibels(amplitudes: input.amplitude)
+        let currentOutput = MeasurementCore.analyserDecibels(amplitudes: output.amplitude)
+        MeasurementCore.analyserPeakHold(
+            current: currentInput, hold: &inputPeakHold, age: &inputPeakAge, reset: resetPeakHoldRequested,
+            holdUpdates: Self.peakHoldUpdates, decayDB: Self.peakDecayDBPerUpdate)
+        MeasurementCore.analyserPeakHold(
+            current: currentOutput, hold: &outputPeakHold, age: &outputPeakAge, reset: resetPeakHoldRequested,
+            holdUpdates: Self.peakHoldUpdates, decayDB: Self.peakDecayDBPerUpdate)
         resetPeakHoldRequested = false
 
         return (0..<Self.bandCount).map { index in
             ProductionSpectrumBand(
-                frequencyHz: frequencies[index],
+                frequencyHz: input.frequenciesHz[index],
                 inputDB: currentInput[index],
                 outputDB: currentOutput[index],
                 inputPeakHoldDB: inputPeakHold[index],
                 outputPeakHoldDB: outputPeakHold[index]
             )
-        }
-    }
-
-    private func configureIfNeeded(size: Int) -> Bool {
-        if configuredSize == size, plan != nil { return true }
-
-        plan = nil
-        guard let newPlan = CoreDFTPlan(size: size) else {
-            configuredSize = 0
-            return false
-        }
-
-        plan = newPlan
-        configuredSize = size
-        window = [Float](repeating: 0, count: size)
-        zeroImaginary = [Float](repeating: 0, count: size)
-
-        inputLeftWindowed = [Float](repeating: 0, count: size)
-        inputRightWindowed = [Float](repeating: 0, count: size)
-        outputLeftWindowed = [Float](repeating: 0, count: size)
-        outputRightWindowed = [Float](repeating: 0, count: size)
-
-        inputLeftReal = [Float](repeating: 0, count: size)
-        inputLeftImaginary = [Float](repeating: 0, count: size)
-        inputRightReal = [Float](repeating: 0, count: size)
-        inputRightImaginary = [Float](repeating: 0, count: size)
-        outputLeftReal = [Float](repeating: 0, count: size)
-        outputLeftImaginary = [Float](repeating: 0, count: size)
-        outputRightReal = [Float](repeating: 0, count: size)
-        outputRightImaginary = [Float](repeating: 0, count: size)
-
-        if size == 1 {
-            window[0] = 1
-        } else {
-            let denominator = Float(size - 1)
-            for index in 0..<size {
-                window[index] = 0.5 - 0.5 * cos(2 * .pi * Float(index) / denominator)
-            }
-        }
-        windowSum = window.reduce(0, +)
-
-        inputPeakHold = [Float](repeating: ProductionAnalysisMath.spectrumFloorDB, count: Self.bandCount)
-        outputPeakHold = inputPeakHold
-        inputPeakAge = [Int](repeating: 0, count: Self.bandCount)
-        outputPeakAge = inputPeakAge
-        resetPeakHoldRequested = true
-        return true
-    }
-
-    private func execute(
-        _ source: [Float],
-        outputReal: inout [Float],
-        outputImaginary: inout [Float]
-    ) {
-        guard let plan else { return }
-        source.withUnsafeBufferPointer { sourceBuffer in
-            zeroImaginary.withUnsafeBufferPointer { imaginaryBuffer in
-                outputReal.withUnsafeMutableBufferPointer { realBuffer in
-                    outputImaginary.withUnsafeMutableBufferPointer { outputImaginaryBuffer in
-                        plan.forward(
-                            sourceBuffer.baseAddress!,
-                            imaginaryBuffer.baseAddress!,
-                            realBuffer.baseAddress!,
-                            outputImaginaryBuffer.baseAddress!
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    private func decibels(amplitude: Double) -> Float {
-        guard amplitude.isFinite, amplitude > 0 else {
-            return ProductionAnalysisMath.spectrumFloorDB
-        }
-        let db = Float(20.0 * log10(amplitude))
-        return min(
-            ProductionAnalysisMath.spectrumCeilingDB,
-            max(ProductionAnalysisMath.spectrumFloorDB, db)
-        )
-    }
-
-    private func updatePeakHold(current: [Float], hold: inout [Float], age: inout [Int]) {
-        guard hold.count == current.count, age.count == current.count else {
-            hold = current
-            age = [Int](repeating: 0, count: current.count)
-            return
-        }
-        if resetPeakHoldRequested {
-            hold = current
-            age = [Int](repeating: 0, count: current.count)
-            return
-        }
-
-        for index in current.indices {
-            if current[index] >= hold[index] {
-                hold[index] = current[index]
-                age[index] = 0
-            } else if age[index] < Self.peakHoldUpdates {
-                age[index] += 1
-            } else {
-                hold[index] = max(current[index], hold[index] - Self.peakDecayDBPerUpdate)
-            }
         }
     }
 }
@@ -700,18 +453,18 @@ final class ProductionAnalysisWorker: @unchecked Sendable {
         let stride = max(usable / pointCount, 1)
         let start = (historyWriteIndex - usable + Self.historyCapacity) % Self.historyCapacity
 
-        var points: [ProductionGoniometerPoint] = []
-        points.reserveCapacity(pointCount)
+        var left: [Float] = []
+        var right: [Float] = []
+        left.reserveCapacity(pointCount)
+        right.reserveCapacity(pointCount)
         var offset = 0
-        while offset < usable, points.count < pointCount {
+        while offset < usable, left.count < pointCount {
             let sourceIndex = (start + offset) % Self.historyCapacity
-            points.append(ProductionAnalysisMath.goniometerPoint(
-                left: outputLeftHistory[sourceIndex],
-                right: outputRightHistory[sourceIndex]
-            ))
+            left.append(outputLeftHistory[sourceIndex])
+            right.append(outputRightHistory[sourceIndex])
             offset += stride
         }
-        return points
+        return ProductionAnalysisMath.goniometerPoints(left: left, right: right)
     }
 
     private func publish(_ snapshot: ProductionAnalysisSnapshot) {

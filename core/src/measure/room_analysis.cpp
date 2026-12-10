@@ -192,4 +192,66 @@ int32_t n60_measure_stereo_band_amplitude(const n60_measure_stereo_bands_params 
     return N60_MEASURE_OK;
 }
 
+uint32_t n60_measure_analyser_fft_size(double sample_rate) {
+    if (sample_rate > 288000.0) return 32768;
+    if (sample_rate > 144000.0) return 16384;
+    if (sample_rate > 72000.0) return 8192;
+    return 4096;
+}
+
+int32_t n60_measure_analyser_phase_correlation(const float *left, const float *right, uint64_t count, float *out) {
+    if (left == nullptr || right == nullptr || out == nullptr || count == 0) return 0;
+    double cross = 0, le = 0, re = 0;
+    for (uint64_t i = 0; i < count; ++i) {
+        const double l = left[i], r = right[i];
+        cross += l * r;
+        le += l * l;
+        re += r * r;
+    }
+    const double denominator = std::sqrt(le * re);
+    if (!(denominator > 1.0e-12)) return 0;
+    *out = static_cast<float>(std::min(std::max(cross / denominator, -1.0), 1.0));
+    return 1;
+}
+
+void n60_measure_analyser_goniometer(const float *left, const float *right, uint64_t count, float *x, float *y) {
+    if (left == nullptr || right == nullptr || x == nullptr || y == nullptr) return;
+    const float rotation = 0.7071067811865476f;
+    for (uint64_t i = 0; i < count; ++i) {
+        x[i] = (left[i] - right[i]) * rotation;
+        y[i] = (left[i] + right[i]) * rotation;
+    }
+}
+
+void n60_measure_analyser_amplitude_to_db(const double *amplitude, uint64_t count, float *db) {
+    if (amplitude == nullptr || db == nullptr) return;
+    for (uint64_t i = 0; i < count; ++i) {
+        const double a = amplitude[i];
+        if (!std::isfinite(a) || !(a > 0)) {
+            db[i] = N60_MEASURE_ANALYSER_FLOOR_DB;
+            continue;
+        }
+        const float v = static_cast<float>(20.0 * std::log10(a));
+        db[i] = std::min(N60_MEASURE_ANALYSER_CEILING_DB, std::max(N60_MEASURE_ANALYSER_FLOOR_DB, v));
+    }
+}
+
+void n60_measure_analyser_peak_hold(const float *current, float *hold, uint32_t *age, uint64_t count, int32_t reset,
+                                    uint32_t hold_updates, float decay_db) {
+    if (current == nullptr || hold == nullptr || age == nullptr) return;
+    for (uint64_t i = 0; i < count; ++i) {
+        if (reset != 0) {
+            hold[i] = current[i];
+            age[i] = 0;
+        } else if (current[i] >= hold[i]) {
+            hold[i] = current[i];
+            age[i] = 0;
+        } else if (age[i] < hold_updates) {
+            age[i] += 1;
+        } else {
+            hold[i] = std::max(current[i], hold[i] - decay_db);
+        }
+    }
+}
+
 }  // extern "C"

@@ -135,10 +135,10 @@ final class QuietZoneDesignCoreParityTests: XCTestCase {
         }
     }
 
-    func testUpstreamLeadEstimatorAndAssessmentMatchSwiftReference() {
-        for rate in [48_000.0, 192_000.0] {
-            let lead = QuietZoneUpstreamLeadEstimator(sampleRate: rate, useCoreMaths: false)
-            let core = QuietZoneUpstreamLeadEstimator(sampleRate: rate, useCoreMaths: true)
+    /// The Swift reference is gone (E21 S15); the core estimator must recover a known 4 ms lead at every standard rate.
+    func testUpstreamLeadEstimatorRecoversKnownLeadAtStandardRates() {
+        for rate in [44_100.0, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000] {
+            guard let lead = QuietZoneUpstreamLeadEstimator(sampleRate: rate) else { return XCTFail("no estimator at \(rate)") }
             var state: UInt64 = 0x1234
             func noise() -> Float {
                 state = state &* 6364136223846793005 &+ 1442695040888963407
@@ -148,31 +148,16 @@ final class QuietZoneDesignCoreParityTests: XCTestCase {
             var history = [Float](repeating: 0, count: delay + 1)
             var ref: [Float] = []
             var err: [Float] = []
-            for i in 0..<Int(10 * rate) {
+            for i in 0..<Int(6 * rate) {
                 let x = noise()
                 history[i % history.count] = x
                 ref.append(x)
                 err.append(history[(i + 1) % history.count] * 0.8 + 0.05 * noise())
             }
             lead.ingest(reference: ref, error: err)
-            core.ingest(reference: ref, error: err)
-            XCTAssertEqual(lead.decimatedCount, core.decimatedCount)
-            guard let a = lead.estimate(), let b = core.estimate() else { return XCTFail("no estimate at \(rate)") }
-            XCTAssertEqual(a.leadSeconds, b.leadSeconds, accuracy: 1e-6)
-            XCTAssertEqual(a.peakCorrelation, b.peakCorrelation, accuracy: 1e-4)
-
-            let survey = [30.0, 60, 90, 120].map {
-                QuietZoneFeedForwardSurveyBand(frequencyHz: $0, referenceToSeat: z(0.8), coherence: 0.95)
-            }
-            let x = QuietZoneUpstreamAssessment.assess(
-                estimate: a, bands: survey, latencySeconds: 0.005, flightSeconds: 0.003, clockOffsetErrorSeconds: 0,
-                useCoreMaths: false)
-            let y = QuietZoneUpstreamAssessment.assess(
-                estimate: a, bands: survey, latencySeconds: 0.005, flightSeconds: 0.003, clockOffsetErrorSeconds: 0,
-                useCoreMaths: true)
-            XCTAssertEqual(x.verdict, y.verdict)
-            XCTAssertEqual(x.meanCoherence, y.meanCoherence, accuracy: 1e-9)
-            XCTAssertEqual(x.predictedReductionDB ?? -1, y.predictedReductionDB ?? -1, accuracy: 1e-6)
+            guard let a = lead.estimate() else { return XCTFail("no estimate at \(rate)") }
+            XCTAssertEqual(a.leadSeconds, 0.004, accuracy: 0.5 / lead.decimatedRate + 1e-4, "rate \(rate)")
+            XCTAssertGreaterThan(a.peakCorrelation, 0.5)
         }
     }
 }

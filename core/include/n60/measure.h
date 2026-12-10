@@ -18,7 +18,7 @@
 extern "C" {
 #endif
 
-#define N60_MEASURE_ABI_VERSION 10 /* v10 (E21 S14 part 5): complex DFT plan (n60_measure_dft_plan_*); v9 (E21 S14 part 2): power spectrum, spectrum plan and linear convolution (n60_measure_power_spectrum, n60_measure_spectrum_plan_*, n60_measure_convolve); v8 (E11 S12): distortion and compression against level (n60_measure_level_*, n60_measure_multitone_*); v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
+#define N60_MEASURE_ABI_VERSION 11 /* v11 (E21 S15): program-analyser maths (n60_measure_analyser_*: FFT size, phase correlation, goniometer rotation, dB clamp, peak hold); v10 (E21 S14 part 5): complex DFT plan (n60_measure_dft_plan_*); v9 (E21 S14 part 2): power spectrum, spectrum plan and linear convolution (n60_measure_power_spectrum, n60_measure_spectrum_plan_*, n60_measure_convolve); v8 (E11 S12): distortion and compression against level (n60_measure_level_*, n60_measure_multitone_*); v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
 
 #define N60_MEASURE_OK 0
 #define N60_MEASURE_ERR_ARGUMENT (-1)
@@ -605,6 +605,33 @@ typedef struct n60_measure_stereo_bands_params {
  */
 int32_t n60_measure_stereo_band_amplitude(const n60_measure_stereo_bands_params *params, const float *left,
                                           const float *right, double *frequency_hz, double *amplitude);
+
+/* ---- Program-analyser display maths (ABI v11, E21 S15) ----
+ *
+ * The maths the shell's analyser used to hold: window size, phase correlation, goniometer rotation, the dB clamp and the
+ * peak hold. Swift gathers samples and shows the result. Offline or control thread; no allocation, no state.
+ */
+#define N60_MEASURE_ANALYSER_FLOOR_DB (-80.0f)
+#define N60_MEASURE_ANALYSER_CEILING_DB 0.0f
+
+/* Transform size of the analyser at a device rate: 4096 up to 72 kHz, 8192 to 144 kHz, 16384 to 288 kHz, else 32768. */
+uint32_t n60_measure_analyser_fft_size(double sample_rate);
+
+/* Normalised correlation sum(l r) / sqrt(sum l^2 sum r^2) over the first `count` frames (double sums), in [-1, 1].
+ * Returns 1 and writes `*out` when valid; 0 (and leaves `*out`) when `count` is 0 or either channel is silent. */
+int32_t n60_measure_analyser_phase_correlation(const float *left, const float *right, uint64_t count, float *out);
+
+/* Goniometer rotation by 45 degrees: x = (l - r) / sqrt 2, y = (l + r) / sqrt 2. */
+void n60_measure_analyser_goniometer(const float *left, const float *right, uint64_t count, float *x, float *y);
+
+/* 20 log10(amplitude) clamped to the floor and ceiling; the floor for a non-finite or non-positive amplitude. */
+void n60_measure_analyser_amplitude_to_db(const double *amplitude, uint64_t count, float *db);
+
+/* One peak-hold step per band. `reset` copies current into hold and zeroes the ages. Otherwise a band at or above its hold
+ * takes the new level and age 0; a lower one ages for `hold_updates` steps, then the hold falls by `decay_db` per step but
+ * never below the current level. */
+void n60_measure_analyser_peak_hold(const float *current, float *hold, uint32_t *age, uint64_t count, int32_t reset,
+                                    uint32_t hold_updates, float decay_db);
 
 /* ---- Moving-microphone spatial average (ABI v7, E38 S1) ----
  *

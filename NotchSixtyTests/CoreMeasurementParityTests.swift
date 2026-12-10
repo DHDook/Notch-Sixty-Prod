@@ -93,7 +93,7 @@ final class CoreMeasurementParityTests: XCTestCase {
         XCTAssertThrowsError(try corePath.analyzeSingleChannel(rawCapture: raw, program: plan.program))
     }
 
-    func testProgramSpectrumBandsMatchTheVDSPPathAtEveryStandardRate() {
+    func testProgramSpectrumBandsHaveTheKnownToneLevelAtEveryStandardRate() {
         for rate in Self.rates {
             let size = ProductionAnalysisMath.fftSize(sampleRate: rate)
             var inL = [Float](repeating: 0, count: size), inR = inL, outL = inL, outR = inL
@@ -107,21 +107,15 @@ final class CoreMeasurementParityTests: XCTestCase {
                 outL[i] = inL[i] * 0.5
                 outR[i] = inR[i] * 0.25
             }
-            let swiftPath = ProductionSpectrumAnalyzer()
-            swiftPath.useCoreMaths = false
-            let corePath = ProductionSpectrumAnalyzer()
-            corePath.useCoreMaths = true
-            let expected = swiftPath.analyze(inputLeft: inL, inputRight: inR, outputLeft: outL, outputRight: outR,
-                                             count: size, sampleRate: rate)
-            let actual = corePath.analyze(inputLeft: inL, inputRight: inR, outputLeft: outL, outputRight: outR,
-                                          count: size, sampleRate: rate)
+            let actual = ProductionSpectrumAnalyzer().analyze(
+                inputLeft: inL, inputRight: inR, outputLeft: outL, outputRight: outR, count: size, sampleRate: rate)
             XCTAssertEqual(actual.count, 288)
-            XCTAssertEqual(actual.count, expected.count)
-            for index in expected.indices {
-                XCTAssertEqual(actual[index].frequencyHz, expected[index].frequencyHz, accuracy: 1e-6)
-                XCTAssertEqual(actual[index].inputDB, expected[index].inputDB, accuracy: 0.02, "rate \(rate) band \(index)")
-                XCTAssertEqual(actual[index].outputDB, expected[index].outputDB, accuracy: 0.02, "rate \(rate) band \(index)")
-            }
+            // Input peak: stereo energy mean of a 0.4 and a 0.2 tone in different bands; the 0.4 tone band reads
+            // 20 log10(0.4 / sqrt 2) = -10.97 dB (the other channel is silent there), within window scalloping.
+            let peak = actual.map(\.inputDB).max() ?? -80
+            XCTAssertEqual(peak, -10.97, accuracy: 1.5, "rate \(rate)")
+            let outPeak = actual.map(\.outputDB).max() ?? -80
+            XCTAssertEqual(outPeak, -10.97 - 6.02, accuracy: 1.5, "rate \(rate)")
         }
     }
 

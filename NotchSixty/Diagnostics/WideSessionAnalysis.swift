@@ -495,14 +495,18 @@ final class WideAnalysisFeed {
         let pointCount = min(usable, Self.goniometerPointLimit)
         let stride = max(usable / max(pointCount, 1), 1)
         let gStart = (pairWrite - usable + Self.correlationCapacity) % Self.correlationCapacity
-        var points: [ProductionGoniometerPoint] = []
-        points.reserveCapacity(pointCount)
+        var gLeft: [Float] = []
+        var gRight: [Float] = []
+        gLeft.reserveCapacity(pointCount)
+        gRight.reserveCapacity(pointCount)
         var offset = 0
-        while offset < usable, points.count < pointCount {
+        while offset < usable, gLeft.count < pointCount {
             let s = (gStart + offset) % Self.correlationCapacity
-            points.append(ProductionAnalysisMath.goniometerPoint(left: pairLeftRing[s], right: pairRightRing[s]))
+            gLeft.append(pairLeftRing[s])
+            gRight.append(pairRightRing[s])
             offset += stride
         }
+        let points = ProductionAnalysisMath.goniometerPoints(left: gLeft, right: gRight)
         return (correlation, points)
     }
 
