@@ -99,7 +99,7 @@ struct KState {
     bsplit::BqState hp, sh;
 };
 
-// Plain running state (copied bit for bit at a rebuild carry).
+// Plain running state (not carried at a rebuild, see hprCarry).
 struct HpRun {
     rc::State ceil;
     uint32_t ringPos, blockCount, subIdx, subFilled, gateHead, gateCount, refValid, pad;
