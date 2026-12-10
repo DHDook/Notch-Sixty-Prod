@@ -178,6 +178,19 @@ outright; nothing remains behind a switch or as a test reference. Git history (#
   and not legal advice; the owner accepted it (E14 G2).
 - No dependency added; no Apple framework in the core path.
 
+### E38 S18: HPR dynamics restore stage (clean room)
+
+`core/src/restore_hpr/stage.cpp` (`N60_STAGE_DYN_RESTORE_HPR`), `core/src/restore_hpr/contrast_law.hpp` and
+`core/src/restore_ceiling.hpp` (the S13 ceiling queue, moved out of `stages_restore.cpp` unchanged in behaviour) are new project
+code written from the design note in `docs/epics/E38.md` (I7, S17 and S18) on top of the S17 separator.
+
+- Sources of truth: harmonic/percussive separation by median filtering, Fitzgerald, "Harmonic/percussive separation using
+  median filtering", DAFx-10, 2010; the two-stage (long then short window) residual split of Driedger, Muller and Disch,
+  "Extending harmonic-percussive separation of audio signals", ISMIR 2014; gated loudness for the Contrast reference, ITU-R
+  BS.1770-4. The Contrast law g = r tanh(R / r) with R(x) = c k x (1 - exp(-x^2 / 2 s^2)) is the project's own smooth odd
+  S-curve (owner decision G68, 9 Dec 2026), chosen without a threshold or knee. No third-party source code was read or copied.
+- The reference lab (`ci/acoustic_reference_lab/e38_restore_hpr_probe.cpp`) uses seeded synthetic signals only.
+
 ### E38 S13: dynamics restore stage (clean room)
 
 `core/src/stages_restore.cpp` (`N60_STAGE_DYN_RESTORE`) and `core/src/band_split.hpp` (the multiband compressor's own

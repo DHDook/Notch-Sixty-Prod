@@ -47,6 +47,13 @@ inline float softMask(float a, float b, float beta) N60_RT_NONBLOCKING {
     return den > 0.0f ? num / den : 0.0f;
 }
 
+// Modelled cost of one real FFT of n points (floating-point operations).
+uint64_t fftCost(uint32_t n) {
+    uint32_t lg = 0;
+    while ((1u << lg) < n) ++lg;
+    return static_cast<uint64_t>(5) * n * lg / 2;
+}
+
 uint32_t widthFor(double sampleRate, uint32_t n, double spanHz) {
     const double binHz = sampleRate / n;
     uint32_t half = static_cast<uint32_t>(std::floor(0.5 * spanHz / binHz + 0.5));
@@ -117,12 +124,14 @@ bool sizesFor(const Config &cfg, Sizes &z) {
     f += 2 * roundUp4(z.binsA) + 2 * roundUp4(z.binsB);               // group max and vertical median scratch
     f += roundUp4(2 * halfA + 1) + roundUp4(2 * halfB + 1);           // sorted windows
     f += 4 * roundUp4(z.hop2);                                        // chunk scratch
+    f += 2 * roundUp4(z.binsB);                                       // remix gain and percussive power
     size_t perActive = 0;
     perActive += roundUp4(z.ringA) + roundUp4(z.n1 + 2) + 2 * roundUp4(z.n1);
     perActive += roundUp4(kHistoryA * z.binsA) + roundUp4(z.binsA);
     perActive += 3 * roundUp4(z.delayD);
     perActive += 3 * roundUp4(z.n2 + 2) + roundUp4(z.n2 + 2) + 2 * roundUp4(z.n2);
     perActive += roundUp4(kHistoryB * z.binsB) + roundUp4(z.binsB);
+    perActive += roundUp4(z.n2 + 2) + 2 * roundUp4(z.n2);             // remix spectrum, accumulator and queue
     f += perActive * z.active;
     if (z.excluded != 0) f += roundUp4(z.latency);
     z.total = f + 64;
@@ -164,6 +173,10 @@ bool Separator::init(const Config &cfg, float *arena, size_t floats) {
     s2_ = take(z.hop2);
     s3_ = take(z.hop2);
     s4_ = take(z.hop2);
+    const size_t stateStart = off;
+    stateBase_ = arena + off;
+    gm1_ = take(z.binsB);
+    percPow_ = take(z.binsB);
     activeCount_ = 0;
     for (uint32_t c = 0; c < cfg.lanes; ++c) {
         Lane &l = lane_[c];
@@ -189,7 +202,11 @@ bool Separator::init(const Config &cfg, float *arena, size_t floats) {
         l.fifoB = take(z.n2);
         l.histB = take(kHistoryB * z.binsB);
         l.hmedB = take(z.binsB);
+        l.outE = take(z.n2 + 2);
+        l.olaE = take(z.n2);
+        l.fifoE = take(z.n2);
     }
+    stateFloats_ = off - stateStart;
     n1_ = z.n1;
     n2_ = z.n2;
     hop1_ = z.hop1;
@@ -214,6 +231,11 @@ void Separator::reset() N60_RT_NONBLOCKING {
     auto zero = [](float *p, size_t n) {
         for (size_t i = 0; i < n; ++i) p[i] = 0.0f;
     };
+    zero(gm1_, binsB_);
+    zero(percPow_, binsB_);
+    holdE_ = 0;
+    workLast_ = workCall_ = 0;
+    energy_[0] = energy_[1] = energy_[2] = 0.0;
     for (uint32_t c = 0; c < lanes_; ++c) {
         Lane &l = lane_[c];
         if (!l.active) {
@@ -235,6 +257,9 @@ void Separator::reset() N60_RT_NONBLOCKING {
         zero(l.fifoB, n2_);
         zero(l.histB, static_cast<size_t>(kHistoryB) * binsB_);
         zero(l.hmedB, binsB_);
+        zero(l.outE, n2_ + 2);
+        zero(l.olaE, n2_);
+        zero(l.fifoE, n2_);
     }
     slotPos_ = slot_ = posR_ = posD_ = posEx_ = 0;
     readA_ = 0;
@@ -280,6 +305,7 @@ void Separator::runJob(uint32_t job) N60_RT_NONBLOCKING {
         Lane &l = lane_[active_[job]];
         stft::analyse(l.inRing, ringA_, frameStartA_, wnd1_, n1_, l.spec);
         fft::forwardReal(planA_, l.spec);
+        workCall_ += fftCost(n1_) + 2ull * n1_;
     } else if (job < g + kMagSlices) {
         magSlice(job - g);
     } else if (job < g + kMagSlices + kMaskSlices) {
@@ -290,6 +316,7 @@ void Separator::runJob(uint32_t job) N60_RT_NONBLOCKING {
         l.spec[2 * (binsA_ - 1) + 1] = 0.0f;
         fft::inverseReal(planA_, l.spec);
         stft::overlapAdd(l.ola, l.spec, syn1_, n1_);
+        workCall_ += fftCost(n1_) + 2ull * n1_;
     }
 }
 
@@ -315,6 +342,7 @@ void Separator::magSlice(uint32_t slice) N60_RT_NONBLOCKING {
         for (uint32_t k = k0; k < k1; ++k) m[k] = linkA_ * gmaxA_[k] + keep * m[k];
     }
     const uint32_t lanesToDo = sharedA_ ? 1u : activeCount_;
+    workCall_ += static_cast<uint64_t>(k1 - k0) * (10ull * activeCount_ + 30ull * lanesToDo);
     for (uint32_t a = 0; a < lanesToDo; ++a) {
         Lane &l = lane_[active_[a]];
         for (uint32_t k = k0; k < k1; ++k) {
@@ -330,6 +358,7 @@ void Separator::maskSlice(uint32_t slice) N60_RT_NONBLOCKING {
     const uint32_t k0 = static_cast<uint32_t>(static_cast<uint64_t>(binsA_) * slice / kMaskSlices);
     const uint32_t k1 = static_cast<uint32_t>(static_cast<uint64_t>(binsA_) * (slice + 1) / kMaskSlices);
     const uint32_t lanesToDo = sharedA_ ? 1u : activeCount_;
+    workCall_ += static_cast<uint64_t>(k1 - k0) * (60ull * lanesToDo + 6ull * activeCount_);
     for (uint32_t a = 0; a < lanesToDo; ++a) {
         Lane &src = lane_[active_[a]];
         slidingMedian(src.hist + static_cast<size_t>(curA_) * binsA_, binsA_, halfA_, k0, k1, pA_, winA_);
@@ -361,6 +390,7 @@ void Separator::stepB() N60_RT_NONBLOCKING {
     const uint32_t centre3 = (curB3_ + 1) % 3;
     const uint32_t stride = n2_ + 2;
     for (uint32_t k = 0; k < binsB_; ++k) gmaxB_[k] = 0.0f;
+    workCall_ += activeCount_ * (fftCost(n2_) + 8ull * binsB_);
     for (uint32_t a = 0; a < activeCount_; ++a) {
         Lane &l = lane_[active_[a]];
         float *spec = l.specB + static_cast<size_t>(curB3_) * stride;
@@ -381,6 +411,7 @@ void Separator::stepB() N60_RT_NONBLOCKING {
         for (uint32_t k = 0; k < binsB_; ++k) m[k] = link * gmaxB_[k] + keep * m[k];
     }
     const uint32_t lanesToDo = shared ? 1u : activeCount_;
+    workCall_ += static_cast<uint64_t>(lanesToDo) * binsB_ * 90ull + static_cast<uint64_t>(activeCount_) * binsB_ * 6ull;
     for (uint32_t a = 0; a < lanesToDo; ++a) {
         Lane &src = lane_[active_[a]];
         for (uint32_t k = 0; k < binsB_; ++k) {
@@ -399,10 +430,33 @@ void Separator::stepB() N60_RT_NONBLOCKING {
             }
         }
     }
+    // Remix (E38 S18): e = ISTFT(gm1 . M_P R), skipped while gm1 is all zero (and its accumulator has flushed).
+    bool anyRemix = false;
+    for (uint32_t k = 0; k < binsB_; ++k) anyRemix = anyRemix || gm1_[k] != 0.0f;
+    if (anyRemix) holdE_ = 4;
+    const bool runE = anyRemix || holdE_ > 0;
+    if (!anyRemix && holdE_ > 0) --holdE_;
+    for (uint32_t k = 0; k < binsB_; ++k) percPow_[k] = 0.0f;
+    const float invLanes = 1.0f / static_cast<float>(activeCount_);
+    workCall_ += activeCount_ * ((runE ? 2 : 1) * fftCost(n2_) + 8ull * binsB_);
     for (uint32_t a = 0; a < activeCount_; ++a) {
         Lane &l = lane_[active_[a]];
         l.outB[1] = 0.0f;
         l.outB[2 * (binsB_ - 1) + 1] = 0.0f;
+        for (uint32_t k = 0; k < binsB_; ++k) percPow_[k] += (l.outB[2 * k] * l.outB[2 * k] + l.outB[2 * k + 1] * l.outB[2 * k + 1]) * invLanes;
+        if (runE) {
+            for (uint32_t k = 0; k < binsB_; ++k) {
+                l.outE[2 * k] = gm1_[k] * l.outB[2 * k];
+                l.outE[2 * k + 1] = gm1_[k] * l.outB[2 * k + 1];
+            }
+            l.outE[1] = 0.0f;
+            l.outE[2 * (binsB_ - 1) + 1] = 0.0f;
+            fft::inverseReal(planB_, l.outE);
+            stft::overlapAdd(l.olaE, l.outE, syn2_, n2_);
+            stft::popHop(l.olaE, n2_, hop2_, l.fifoE, mask, writeB_);
+        } else {
+            for (uint32_t i = 0; i < hop2_; ++i) l.fifoE[(writeB_ + i) & mask] = 0.0f;
+        }
         fft::inverseReal(planB_, l.outB);
         stft::overlapAdd(l.olaB, l.outB, syn2_, n2_);
         stft::popHop(l.olaB, n2_, hop2_, l.fifoB, mask, writeB_);
@@ -413,11 +467,12 @@ void Separator::stepB() N60_RT_NONBLOCKING {
 // ---------------------------------------------------------------------------------------------------------------------
 
 void Separator::process(const float *const *in, float *const *xd, float *const *h, float *const *p, float *const *r,
-                        uint32_t frames) N60_RT_NONBLOCKING {
+                        uint32_t frames, float *const *e) N60_RT_NONBLOCKING {
     if (n1_ == 0) return;
     const uint32_t maskA = n1_ - 1, maskB = n2_ - 1;
     uint32_t done = 0;
     jobsLast_ = 0;
+    workCall_ = 0;
     while (done < frames) {
         uint32_t chunk = frames - done;
         if (chunk > hop2_ - slotPos_) chunk = hop2_ - slotPos_;
@@ -429,6 +484,7 @@ void Separator::process(const float *const *in, float *const *xd, float *const *
             float *hOut = h != nullptr && h[c] != nullptr ? h[c] + done : nullptr;
             float *pOut = p != nullptr && p[c] != nullptr ? p[c] + done : nullptr;
             float *rOut = r != nullptr && r[c] != nullptr ? r[c] + done : nullptr;
+            float *eOut = e != nullptr && e[c] != nullptr ? e[c] + done : nullptr;
             for (uint32_t i = 0; i < chunk; ++i) s1_[i] = sane(in[c][done + i]);
             if (!l.active) {
                 // Excluded lane: the input delayed by the full latency; no split.
@@ -437,6 +493,7 @@ void Separator::process(const float *const *in, float *const *xd, float *const *
                     if (hOut) hOut[i] = 0.0f;
                     if (pOut) pOut[i] = 0.0f;
                     if (rOut) rOut[i] = 0.0f;
+                    if (eOut) eOut[i] = 0.0f;
                 }
                 continue;
             }
@@ -451,6 +508,20 @@ void Separator::process(const float *const *in, float *const *xd, float *const *
                 for (uint32_t i = 0; i < chunk; ++i) pOut[i] = s1_[i];
             if (rOut != nullptr)
                 for (uint32_t i = 0; i < chunk; ++i) rOut[i] = s4_[i] - s1_[i];
+            if (eOut != nullptr)
+                for (uint32_t i = 0; i < chunk; ++i) eOut[i] = l.fifoE[(readB_ + i) & maskB];
+            {
+                double eh = 0.0, ep = 0.0, er = 0.0;
+                for (uint32_t i = 0; i < chunk; ++i) {
+                    const double hv = s3_[i], pv = s1_[i], rv = s4_[i] - s1_[i];
+                    eh += hv * hv;
+                    ep += pv * pv;
+                    er += rv * rv;
+                }
+                energy_[0] += eh;
+                energy_[1] += ep;
+                energy_[2] += er;
+            }
         }
         posR_ = nextR;
         posD_ = nextD;
@@ -473,6 +544,36 @@ void Separator::process(const float *const *in, float *const *xd, float *const *
             }
         }
     }
+    workLast_ = workCall_ + static_cast<uint64_t>(frames) * lanes_ * 8ull;
+}
+
+bool Separator::copyStateFrom(const Separator &o) N60_RT_NONBLOCKING {
+    if (n1_ == 0 || o.n1_ != n1_ || o.lanes_ != lanes_ || o.activeCount_ != activeCount_ || o.stateFloats_ != stateFloats_ ||
+        o.latency_ != latency_)
+        return false;
+    for (size_t i = 0; i < stateFloats_; ++i) stateBase_[i] = o.stateBase_[i];
+    slotPos_ = o.slotPos_;
+    slot_ = o.slot_;
+    posR_ = o.posR_;
+    posD_ = o.posD_;
+    posEx_ = o.posEx_;
+    readA_ = o.readA_;
+    writeA_ = o.writeA_;
+    readB_ = o.readB_;
+    writeB_ = o.writeB_;
+    frameStartA_ = o.frameStartA_;
+    nextJob_ = o.nextJob_;
+    jobsLast_ = o.jobsLast_;
+    curA_ = o.curA_;
+    curB5_ = o.curB5_;
+    curB3_ = o.curB3_;
+    holdE_ = o.holdE_;
+    frameActive_ = o.frameActive_;
+    linkA_ = o.linkA_;
+    sharedA_ = o.sharedA_;
+    for (int i = 0; i < 3; ++i) energy_[i] = o.energy_[i];
+    link_.store(o.link_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    return true;
 }
 
 }  // namespace n60::restore_hpr

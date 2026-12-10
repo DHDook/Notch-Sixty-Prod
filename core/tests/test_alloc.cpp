@@ -1673,6 +1673,72 @@ int main() {
         }
         n60_graph_retire(g);
     }
+    // E38 S18: DYN_RESTORE_HPR (ABI v64) on stereo and on three lanes with an excluded LFE at the eight standard rates: the
+    // separator cascade, loudness, Contrast and ceiling at odd callback sizes, live edits, the readback, a reset and a republish.
+    for (double rate : rates) {
+        constexpr uint32_t N = 1024;
+        for (int lfe = 0; lfe < 2; ++lfe) {
+            n60_restore_hpr_settings hs{};
+            hs.structSize = sizeof hs;
+            n60_restore_hpr_default_settings(&hs);
+            hs.excludedLanePlusOne = lfe ? 3 : 0;
+            float hp[N60_RESTORE_HPR_PARAM_COUNT];
+            CHECK(n60_restore_hpr_build_params(&hs, rate, hp, N60_RESTORE_HPR_PARAM_COUNT, nullptr) == N60_STATUS_OK, "restore hpr params");
+            n60_stage_desc st[1] = {stage(N60_STAGE_DYN_RESTORE_HPR, 1, 0, hp, N60_RESTORE_HPR_PARAM_COUNT)};
+            st[0].laneMask = lfe ? 0x7 : 0x3;
+            const uint32_t ch = lfe ? 3 : 2;
+            n60_graph_desc d{};
+            d.structSize = sizeof d;
+            d.abiVersion = N60_GRAPH_ABI_VERSION;
+            d.sampleRate = rate;
+            d.maxBlockFrames = N;
+            d.inputChannels = d.outputChannels = ch;
+            d.stages = st;
+            d.stageCount = 1;
+            n60_graph *g = nullptr;
+            CHECK(n60_graph_build(&d, &g) == N60_STATUS_OK, "build DYN_RESTORE_HPR graph at %.0f", rate);
+            if (g == nullptr) continue;
+            static float rb[3][N], ro[3][N];
+            const float *in[3] = {rb[0], rb[1], rb[2]};
+            float *out[3] = {ro[0], ro[1], ro[2]};
+            uint32_t seed = 11;
+            const uint32_t frames = static_cast<uint32_t>(rate * 0.25);
+            for (int round = 0; round < 6; round++) {
+                if (round == 3) CHECK(n60_graph_publish(g, &d) == N60_STATUS_OK, "republish DYN_RESTORE_HPR");
+                n60_param_record rec[3] = {{1, 0, 0.25f * static_cast<float>(round % 5) - 0.25f, 0},
+                                           {1, 1, 0.2f * static_cast<float>(round % 5), 0},
+                                           {1, 8, 120.0f + 20.0f * static_cast<float>(round % 3), 0}};
+                CHECK(n60_graph_post_params(g, rec, 3) == N60_STATUS_OK, "post DYN_RESTORE_HPR edits");
+                allocs = 0;
+                frees = 0;
+                armed = true;
+                n60_status ps = N60_STATUS_OK;
+                if (round == 4) n60_graph_invalidate_history(g);
+                for (uint32_t done = 0, k = 0; done < frames; k++) {
+                    const uint32_t n = std::min<uint32_t>(frames - done, 1 + (k * 397u) % N);
+                    for (uint32_t i = 0; i < n; i++) {
+                        seed = seed * 1664525u + 1013904223u;
+                        const float burst = ((done + i) / 4096) % 3 == 0 ? 0.9f : 0.05f;
+                        const float v = burst * (static_cast<float>((seed >> 8) & 0xFFFF) / 32768.0f - 1.0f);
+                        rb[0][i] = v;
+                        rb[1][i] = -0.7f * v;
+                        rb[2][i] = 0.3f * v;
+                    }
+                    ps = static_cast<n60_status>(ps | n60_graph_process(g, in, out, n));
+                    done += n;
+                }
+                n60_restore_readback back{};
+                back.structSize = sizeof back;
+                const n60_status rr = n60_graph_read_restore(g, 1, &back);
+                armed = false;
+                CHECK(ps == N60_STATUS_OK && rr == N60_STATUS_OK, "process and read DYN_RESTORE_HPR");
+                CHECK(allocs == 0 && frees == 0, "DYN_RESTORE_HPR rate %.0f lfe %d round %d: allocated %ld / freed %ld", rate, lfe, round,
+                      allocs.load(), frees.load());
+                n60_graph_collect(g);
+            }
+            n60_graph_retire(g);
+        }
+    }
     if (failures) {
         std::fprintf(stderr, "%d failure(s)\n", failures);
         return 1;

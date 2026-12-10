@@ -48,6 +48,20 @@ RestoreIdle restoreIdle(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKI
 // Control thread. Lift and ceiling telemetry (the maxima are reset by the read).
 bool readRestore(const SnapHeader *h, uint32_t stageId, n60_restore_readback *out);
 
+// E38 S18: the HPR engine (N60_STAGE_DYN_RESTORE_HPR, restore_hpr/stage.cpp). stages_restore.cpp dispatches every function
+// above on the stage kind, so snapshot.cpp, graph.cpp and idle.cpp see one restore family; these are the HPR halves.
+bool hprParamOk(uint32_t idx, float value, double sampleRate);
+n60_status hprValidateStage(const n60_stage_desc &s, double sampleRate, uint32_t outputChannels);
+size_t hprSharedBytes(const n60_stage_desc &s, double sampleRate);
+void hprInit(SnapHeader *h, const StageRec &r);
+uint32_t hprLatency(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING;
+uint64_t hprCarry(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING;
+void hprRun(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) N60_RT_NONBLOCKING;
+n60_status hprValidateParam(const SnapHeader *h, const StageRec &r, uint32_t idx, float value) N60_RT_NONBLOCKING;
+// Frames of exact-zero input until the stage's output is exact zero (the idle tail of a keep-running stage).
+uint32_t hprIdleFrames(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING;
+bool hprRead(const SnapHeader *h, const StageRec &r, n60_restore_readback *out);
+
 }  // namespace n60
 
 #endif
