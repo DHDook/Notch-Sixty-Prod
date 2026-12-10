@@ -58,6 +58,8 @@ struct Config {
     uint32_t excludedLane = 0;   // 0 = none, else the excluded lane + 1
 };
 
+static_assert(std::atomic<float>::is_always_lock_free, "link_ must be lock-free on the audio thread");
+
 class Separator {
 public:
     // Stage-A frame length N1 (0 for a rate outside 8 kHz..768 kHz) and stage-B frame length N1 / 16.

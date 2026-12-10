@@ -209,6 +209,7 @@ bool Separator::init(const Config &cfg, float *arena, size_t floats) {
 }
 
 void Separator::reset() N60_RT_NONBLOCKING {
+    link_.store(1.0f, std::memory_order_relaxed);
     if (n1_ == 0) return;
     auto zero = [](float *p, size_t n) {
         for (size_t i = 0; i < n; ++i) p[i] = 0.0f;

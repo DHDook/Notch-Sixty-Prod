@@ -1,5 +1,5 @@
 // E38 S17: allocation-free medians for the I7b separator (docs/epics/E38.md design note I7b, point 1).
-//  - medianFixed<N>: the median of a small odd number of values (the horizontal median over 5 or 7 frames).
+//  - medianFixed<N>: the median of a small odd number of values (the horizontal median over 7 or 9 frames).
 //  - slidingMedian: the vertical median over a window of 2h + 1 bins, for any slice of the output, with edge replication
 //    (the window reads in[clamp(k + j)]). One sorted window in caller memory; each step removes one value and inserts one.
 // Values must be finite (NaN has no order); the separator feeds it magnitudes of sanitised input.
