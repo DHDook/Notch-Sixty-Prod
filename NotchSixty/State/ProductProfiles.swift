@@ -328,8 +328,15 @@ final class ContentABComparisonController: ObservableObject {
     @Published var levelMatchingEnabled = false
     @Published private(set) var lastErrorDescription: String?
 
+    /// The live restore stage's average lift in dB, nil when the module is off or no graph renders. Tests inject a fake.
+    var restoreAverageLiftDB: () -> Double?
+
     init(profiles: ProductProfileController) {
         self.profiles = profiles
+        self.restoreAverageLiftDB = { [weak profiles] in
+            guard let reading = profiles?.engine.restoreReading() else { return nil }
+            return Double(reading.averageLiftDB)
+        }
         // E27 S3b: EQ A/B and content A/B are mutually exclusive.
         profiles.eqComparison.contentABActive = { [weak self] in
             guard let self else { return false }
@@ -545,7 +552,16 @@ final class ContentABComparisonController: ObservableObject {
         guard value.isFinite, value > -60, value < 6 else {
             return nil
         }
-        return value
+        return Self.loudnessReference(
+            shortTermLUFS: value, restoreAverageLiftDB: restoreAverageLiftDB()
+        )
+    }
+
+    /// E38 S15 (I7 point 7): the loudness readback sits upstream of the Transients & Contrast stage, so a side with that
+    /// module on is louder than the readback says by the stage's average lift. nil (module off, no stage) adds nothing.
+    nonisolated static func loudnessReference(shortTermLUFS: Double, restoreAverageLiftDB: Double?) -> Double {
+        guard let lift = restoreAverageLiftDB, lift.isFinite else { return shortTermLUFS }
+        return shortTermLUFS + lift
     }
 }
 
