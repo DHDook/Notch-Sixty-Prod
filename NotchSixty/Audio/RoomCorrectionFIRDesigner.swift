@@ -59,8 +59,8 @@ struct RoomCorrectionFIRDesigner: Sendable {
     /// and the headroom come from the core (`n60/correct.h` section 7); off: the Swift maths below, unchanged.
     var useCoreMaths = FeatureFlags.isEnabledProcessWide(.coreDesigners)
 
-    /// Read once per process for `deploymentFilter()`, which has no designer instance.
-    fileprivate static let useCoreScaling = FeatureFlags.isEnabledProcessWide(.coreDesigners)
+    /// Read live for `deploymentFilter()`, which has no designer instance (E21 G83: not cached, so a flag change applies).
+    fileprivate static var useCoreScaling: Bool { FeatureFlags.isEnabledProcessWide(.coreDesigners) }
 
     private var previewDesigner: RoomCorrectionCorrectionPreviewDesigner {
         var designer = RoomCorrectionCorrectionPreviewDesigner()

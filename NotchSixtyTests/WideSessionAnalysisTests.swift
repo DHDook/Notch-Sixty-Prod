@@ -373,6 +373,29 @@ final class WideSessionAnalysisTests: XCTestCase {
         }
     }
 
+    /// E21 S14 part 4 (G85): a ring whose planes cannot be allocated at the first demand is reported, not left to look empty.
+    func testWorkerReportsACaptureRingThatCannotAllocateItsPlanes() throws {
+        let rate = 48_000.0
+        let capture = try XCTUnwrap(N60LoudnessCaptureCreate(6, 6, rate))
+        defer { N60LoudnessCaptureDestroy(capture) }
+        let positions = LoudnessChannelPosition.positions(for: Self.fiveOne)
+        let worker = try XCTUnwrap(ProductionWideLoudnessWorker(
+            capture: capture, sampleRate: rate, inputPositions: positions, outputPositions: positions, roles: Self.fiveOne))
+        defer { worker.stop() }
+        // After the worker's own channel check: a plane size that overflows size_t, so calloc must return NULL on first demand.
+        capture.pointee.capacityFrames = UInt32.max
+        capture.pointee.inputChannels = 1 << 31
+        worker.setDemand(ProductionAnalysisDemand.loudness)
+        let deadline = Date().addingTimeInterval(2)
+        while !worker.snapshot().captureUnavailable && Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+        XCTAssertTrue(worker.snapshot().captureUnavailable)
+        XCTAssertFalse(N60LoudnessCaptureDemand(capture), "nothing is captured without planes")
+        worker.setDemand(0)
+        let cleared = Date().addingTimeInterval(2)
+        while worker.snapshot() != .empty && Date() < cleared { Thread.sleep(forTimeInterval: 0.02) }
+        XCTAssertEqual(worker.snapshot(), .empty, "the report clears when the demand goes")
+    }
+
     func testWorkerCarriesMetersAndBitsForEveryChannelAndTheSelectedPair() throws {
         let rate = 48_000.0
         let capture = try XCTUnwrap(N60LoudnessCaptureCreate(6, 6, rate))

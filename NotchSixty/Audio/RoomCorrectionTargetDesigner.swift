@@ -60,8 +60,8 @@ enum RoomCorrectionBuiltInTarget: String, CaseIterable, Identifiable, Sendable {
 
     var id: String { rawValue }
 
-    /// Read once per process: `e21.core-designers` takes the built-in points from the core (`n60/correct.h` section 7).
-    private static let useCoreMaths = FeatureFlags.isEnabledProcessWide(.coreDesigners)
+    /// Read live (E21 G83): `e21.core-designers` takes the built-in points from the core (`n60/correct.h` section 7).
+    private static var useCoreMaths: Bool { FeatureFlags.isEnabledProcessWide(.coreDesigners) }
 
     var curve: RoomCorrectionTargetCurve {
         if Self.useCoreMaths {
