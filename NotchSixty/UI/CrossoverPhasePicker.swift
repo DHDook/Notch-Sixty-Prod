@@ -53,6 +53,9 @@ final class CrossoverPhaseFigures: ObservableObject {
                 if let outcome = cache.cached(key) { outcomes[key.mode] = outcome }
             }
             if missing.allSatisfy({ outcomes[$0.mode] != nil }) { return }
+            // A key dropped from a full queue is never designed and never called back: ask again rather than wait forever.
+            let lost = missing.filter { outcomes[$0.mode] == nil && cache.cached($0) == nil && !cache.isPending($0) }
+            if !lost.isEmpty { cache.prepare(lost) }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
     }

@@ -11,8 +11,14 @@ import XCTest
 final class CrossoverPhaseBassTests: XCTestCase {
     static let standardRates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]
 
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
+        try await super.setUp()
+        // The flags-off run (FC1) forces graduated flags off and off wins over `setEnabled(true)`, so the flag-on behaviour
+        // cannot be exercised there; only the flag-off test applies (E1 red nightly, 9 Dec 2026).
+        if ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+           !name.contains("testFlagOffIsTodaysGraphBitForBit") {
+            throw XCTSkip("needs e38.crossover-phase-modes on, which the flags-off run forces off")
+        }
         FeatureFlags().setEnabled(true, for: .crossoverPhaseModes)
     }
 

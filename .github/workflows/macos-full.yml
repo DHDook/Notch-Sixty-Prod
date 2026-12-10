@@ -34,6 +34,7 @@ jobs:
           xcodebuild -version
 
       - name: Build and test (Debug)
+        timeout-minutes: 200
         if: ${{ !inputs.bench_only }}
         run: |
           set -o pipefail
@@ -52,6 +53,9 @@ jobs:
       # flag off (FeatureFlags.graduatedOffEnvironmentKey); xcodebuild forwards TEST_RUNNER_-prefixed variables.
       - name: Test with graduated flags off (Debug)
         if: ${{ !inputs.bench_only }}
+        # A hang here once ran 2h15m (9 Dec 2026 nightly). A healthy full run takes about 2.5 h, so cap at 200 min
+        # (the job had no limit before) to fail instead of waiting for the 6 h runner kill.
+        timeout-minutes: 200
         env:
           TEST_RUNNER_NOTCHSIXTY_GRADUATED_FLAGS_OFF: "1"
         run: |
