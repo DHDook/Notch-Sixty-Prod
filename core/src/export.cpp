@@ -15,11 +15,15 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 
+// Callers pass n at most 2^62 (spans are clamped first), so the doubling never wraps.
 uint64_t nextPowerOfTwo(uint64_t n) {
     uint64_t p = 1;
     while (p < n) p <<= 1;
     return p;
 }
+
+// Longest span a length plan looks at: anything longer is cut to the maximum either way.
+constexpr uint64_t kSpanCap = static_cast<uint64_t>(N60_EXPORT_IMPULSE_MAX_FRAMES) * 4u;
 
 }  // namespace
 
@@ -42,7 +46,7 @@ extern "C" int32_t n60_export_render_finished(uint64_t rendered, uint64_t horizo
     if (rendered < horizon) return 0;
     if (path_peak == 0.0f) return rendered >= std::max<uint64_t>(longest, N60_EXPORT_IMPULSE_MIN_FRAMES) ? 1 : 0;
     const float reference = std::max(path_peak, global_peak);
-    return (block_peak <= reference * N60_EXPORT_TAIL_FRACTION && rendered >= 2 * block) ? 1 : 0;
+    return (block_peak <= reference * N60_EXPORT_TAIL_FRACTION && rendered / 2 >= block) ? 1 : 0;
 }
 
 extern "C" int32_t n60_export_path_extent_of(const float *h, uint64_t count, float global_peak, n60_export_path_extent *out) {
@@ -70,11 +74,26 @@ extern "C" int32_t n60_export_path_extent_of(const float *h, uint64_t count, flo
     return 1;
 }
 
+extern "C" int32_t n60_export_set_extent_add(n60_export_set_extent *set, const float *h, uint64_t count, float global_peak,
+                                             n60_export_path_extent *path) {
+    if (set == nullptr) return 0;
+    n60_export_path_extent local{};
+    if (n60_export_path_extent_of(h, count, global_peak, &local) != 1) return 0;
+    if (path != nullptr) *path = local;
+    if (local.silent != 0) return 1;
+    set->audiblePaths += 1;
+    if (local.hasLead != 0 && (set->hasLead == 0 || local.lead < set->lead)) {
+        set->hasLead = 1;
+        set->lead = local.lead;
+    }
+    set->end = std::max(set->end, local.end);
+    return 1;
+}
+
 extern "C" int32_t n60_export_plan_length(uint64_t lead, uint64_t end, int32_t has_fixed, int64_t fixed_frames,
                                           n60_export_length *out) {
     if (out == nullptr) return 0;
-    const uint64_t span = end > lead ? end - lead : 1;
-    // Spans are bounded by the render cap, far below 2^63, so the doubling cannot overflow.
+    const uint64_t span = end > lead ? std::min(end - lead, kSpanCap) : 1;
     const uint64_t needed = std::max<uint64_t>(N60_EXPORT_IMPULSE_MIN_FRAMES, nextPowerOfTwo(span));
     *out = n60_export_length{};
     out->needed = needed;

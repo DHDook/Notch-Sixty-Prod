@@ -41,6 +41,10 @@ static void stimulusIsDeterministicAndBounded() {
     CHECK(n60_measure_loopback_stimulus_frames(44100, 1e-5) == 0, "0.441 frames rounds to 0");
     CHECK(n60_measure_loopback_stimulus_frames(44100, -1) == 0, "negative");
     CHECK(n60_measure_loopback_stimulus_frames(NAN, 1) == 0, "nan");
+    CHECK(n60_measure_loopback_stimulus_frames(1e300, 1e300) == 0, "huge rate refused, no overflow");
+    CHECK(n60_measure_loopback_stimulus_frames(48000, 1e9) == 0, "huge length refused");
+    float one = 1;
+    CHECK(n60_measure_loopback_stimulus(1e300, 1, &one, 1) == N60_MEASURE_ERR_ARGUMENT, "huge rate stimulus");
     CHECK(n60_measure_loopback_stimulus(48000, 1, nullptr, 4) == N60_MEASURE_ERR_ARGUMENT, "null out");
     CHECK(n60_measure_loopback_stimulus(0, 1, nullptr, 0) == N60_MEASURE_OK, "empty is fine");
     for (double rate : kRates) {
@@ -112,6 +116,12 @@ static void delayRefusals() {
     n60_measure_loopback_report rep{};
     CHECK(n60_measure_loopback_analyse(ref.data(), ref.size(), cap.data(), cap.size(), 48000, 0.25, 0, nullptr) == N60_MEASURE_ERR_ARGUMENT, "null report");
     CHECK(n60_measure_loopback_analyse(ref.data(), ref.size(), cap.data(), cap.size(), -1, 0.25, 0, &rep) == N60_MEASURE_ERR_ARGUMENT, "bad rate");
+    CHECK(n60_measure_loopback_analyse(ref.data(), ref.size(), cap.data(), cap.size(), 1e300, 0.25, 0, &rep) == N60_MEASURE_ERR_ARGUMENT, "huge rate");
+    CHECK(n60_measure_loopback_analyse(ref.data(), ref.size(), cap.data(), cap.size(), 48000, 1e300, 0, &rep) == N60_MEASURE_ERR_ARGUMENT, "huge search");
+    double ppm = 0;
+    CHECK(n60_measure_loopback_drift_ppm(ref.data(), ref.size(), cap.data(), cap.size(), 48000, 1024, 1e300, &ppm) == 0, "huge drift search");
+    uint64_t ev = 0;
+    CHECK(n60_measure_loopback_step_events(ref.data(), ref.size(), cap.data(), cap.size(), 100, NAN, &ev, 1) == 0, "nan threshold");
 }
 
 static void samplePeakAndTruePeak() {

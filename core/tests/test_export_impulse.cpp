@@ -3,6 +3,7 @@
 // follow their written rules.
 #include <cmath>
 #include <cstdint>
+#include <algorithm>
 #include <cstdio>
 #include <vector>
 
@@ -88,6 +89,20 @@ static void extentsLengthAndTrim() {
         CHECK(n60_export_plan_length(0, 100, 1, 3, &len) == 1 && len.frames == N60_EXPORT_IMPULSE_MIN_FIXED_FRAMES, "rate %g: fixed floor", rate);
         CHECK(n60_export_plan_length(0, 100, 1, 1LL << 40, &len) == 1 && len.frames == N60_EXPORT_IMPULSE_MAX_FRAMES, "rate %g: fixed cap", rate);
 
+        // The set extent folds paths: the earliest lead and latest end over the audible ones; silent paths are skipped.
+        n60_export_set_extent set{};
+        n60_export_path_extent one{};
+        std::vector<float> later(path.size() + 100, 0.0f);
+        for (size_t i = 0; i < h.size(); ++i) later[d + 100 + i] = h[i];
+        CHECK(n60_export_set_extent_add(&set, later.data(), later.size(), global, &one) == 1 && one.lead == d + 100, "later");
+        CHECK(n60_export_set_extent_add(&set, faint.data(), faint.size(), global, nullptr) == 1, "faint");
+        CHECK(n60_export_set_extent_add(&set, path.data(), path.size(), global, nullptr) == 1, "path");
+        n60_export_path_extent pe{};
+        n60_export_path_extent_of(path.data(), path.size(), global, &pe);
+        CHECK(set.audiblePaths == 2 && set.hasLead == 1 && set.lead == d && set.end == std::max<uint64_t>(pe.end, one.end),
+              "rate %g: set extent", rate);
+        CHECK(n60_export_set_extent_add(nullptr, path.data(), path.size(), global, nullptr) == 0, "null set");
+
         // Trim: the response moves to index 0; without a fade it is copied exactly and zero filled.
         std::vector<float> out(8192);
         CHECK(n60_export_trim_path(path.data(), path.size(), d, 0, out.data(), out.size()) == 1, "trim");
@@ -146,6 +161,19 @@ static void headroomAtEightRates() {
     CHECK(std::isinf(none.peakDb) && none.peakDb < 0 && none.gainDb == 0 && none.gainLinear == 1, "silent set");
     n60_export_headroom_scan scan{};
     CHECK(n60_export_headroom_begin(48000, 5000, &scan) == 1 && scan.size == 8192, "padded size");
+    for (double rate : kRates) {
+        // A length that is not a power of two is zero padded: the level and frequency still read back.
+        const auto peq = biquadImpulse(0, rate, 1000, 6, 1.3, 5000);
+        const auto r = headroomOf({peq}, rate, 5000);
+        const double padBinHz = rate / 8192.0;
+        CHECK(std::fabs(r.peakDb - 6.0) < 0.2 && std::fabs(r.peakHz - 1000) <= padBinHz, "rate %g: 5000 frames %g dB at %g Hz",
+              rate, r.peakDb, r.peakHz);
+    }
+    // Spans beyond any render are clamped, never looped on.
+    n60_export_length huge{};
+    CHECK(n60_export_plan_length(0, UINT64_MAX, 0, 0, &huge) == 1 && huge.frames == N60_EXPORT_IMPULSE_MAX_FRAMES &&
+          huge.reason == 2, "huge span");
+    CHECK(n60_export_render_finished(UINT64_MAX, 0, UINT64_MAX, 0, 1.0f, 0.0f, 1.0f) == 0, "huge block does not wrap");
     CHECK(n60_export_headroom_begin(0, 5000, &scan) == 0 && n60_export_headroom_begin(48000, 0, &scan) == 0 &&
           n60_export_headroom_begin(48000, N60_EXPORT_IMPULSE_MAX_FRAMES + 1, &scan) == 0, "begin refusals");
     const float unit[] = {1.0f, 0, 0, 0};

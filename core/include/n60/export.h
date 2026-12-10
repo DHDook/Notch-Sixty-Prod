@@ -29,7 +29,8 @@ int32_t n60_export_peq_biquad(uint32_t type, double sampleRate, double hz, doubl
 
 /* ---- Impulse-set maths (v2, E21 S15 part 3a, G97) ----
  * The shell renders the chain's impulse matrix by playing a unit impulse into each input of a private graph in turn and
- * recording every output (ExportImpulseRenderer). It drives the graph; every judgement on the samples is made here. */
+ * recording every output (ExportImpulseRenderer). It drives the graph and keeps the running maximum of the block
+ * peaks these entries return; every judgement on the samples is made here. */
 
 #define N60_EXPORT_IMPULSE_MIN_FRAMES 4096u
 #define N60_EXPORT_IMPULSE_MAX_FRAMES 1048576u
@@ -58,6 +59,18 @@ typedef struct n60_export_path_extent {
 
 /* Extent of one recorded path against the peak of the whole set. Returns 1, or 0 for a null pointer. */
 int32_t n60_export_path_extent_of(const float *h, uint64_t count, float global_peak, n60_export_path_extent *out);
+
+typedef struct n60_export_set_extent {
+    uint32_t audiblePaths; /* paths that were not silent */
+    uint32_t hasLead;
+    uint64_t lead;         /* the earliest lead over the audible paths: the common latency every path loses */
+    uint64_t end;          /* one past the latest end over the audible paths */
+} n60_export_set_extent;
+
+/* Folds one path into a zero-initialised set extent (and writes its own extent to `path` when not null). The export
+ * trims the common lead (0 when hasLead is 0) and sizes from end - lead. Returns 1, or 0 for a null pointer. */
+int32_t n60_export_set_extent_add(n60_export_set_extent *set, const float *h, uint64_t count, float global_peak,
+                                  n60_export_path_extent *path);
 
 typedef struct n60_export_length {
     uint64_t frames;   /* the exported length */
@@ -101,8 +114,9 @@ typedef struct n60_export_headroom {
 
 /* Returns 1, or 0 for a null pointer, a non-positive rate or frames outside 1 .. N60_EXPORT_IMPULSE_MAX_FRAMES. */
 int32_t n60_export_headroom_begin(double sample_rate, uint64_t frames, n60_export_headroom_scan *scan);
-/* `h` holds `count` samples (cut to the scan's frames). Allocates its transform buffer. Returns 1, or 0 for a null
- * pointer or an allocation failure. */
+/* `h` holds `count` samples (cut to the scan's frames). Allocates its transform buffer (the core builds without
+ * exceptions, so an allocation failure terminates rather than returning). Returns 1, or 0 for a null pointer or an
+ * unbegun scan. */
 int32_t n60_export_headroom_add(n60_export_headroom_scan *scan, const float *h, uint64_t count);
 int32_t n60_export_headroom_finish(const n60_export_headroom_scan *scan, n60_export_headroom *out);
 

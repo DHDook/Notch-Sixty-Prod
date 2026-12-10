@@ -91,25 +91,22 @@ enum ExportImpulseRenderer {
 
         // Silent paths, the common leading latency and the end of the response, all against the global peak.
         var silent = Set<ExportImpulseSet.PathKey>()
-        var lead = Int.max
-        var end = 0
+        var setExtent = n60_export_set_extent()
         for i in 0..<inputs {
             for o in 0..<outputs {
                 var extent = n60_export_path_extent()
                 _ = raw[i][o].withUnsafeBufferPointer {
-                    n60_export_path_extent_of($0.baseAddress, UInt64($0.count), globalPeak, &extent)
+                    n60_export_set_extent_add(&setExtent, $0.baseAddress, UInt64($0.count), globalPeak, &extent)
                 }
-                if extent.silent != 0 { silent.insert(.init(input: i, output: o)); continue }
-                if extent.hasLead != 0 { lead = min(lead, Int(extent.lead)) }
-                end = max(end, Int(extent.end))
+                if extent.silent != 0 { silent.insert(.init(input: i, output: o)) }
             }
         }
-        if lead == Int.max { lead = 0 }
+        let lead = setExtent.hasLead != 0 ? Int(setExtent.lead) : 0
 
         var warnings: [String] = []
         var length = n60_export_length()
         _ = n60_export_plan_length(
-            UInt64(lead), UInt64(end), options.fixedFrames == nil ? 0 : 1, Int64(options.fixedFrames ?? 0), &length)
+            UInt64(lead), setExtent.end, options.fixedFrames == nil ? 0 : 1, Int64(options.fixedFrames ?? 0), &length)
         let frames = Int(length.frames), needed = Int(length.needed)
         let fade = length.fade != 0
         switch length.reason {

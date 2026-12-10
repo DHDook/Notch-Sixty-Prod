@@ -29,6 +29,12 @@ double toDb(double linear) {
     return linear > 0 ? std::max(N60_MEASURE_LOOPBACK_DB_FLOOR, 20.0 * std::log10(linear)) : N60_MEASURE_LOOPBACK_DB_FLOOR;
 }
 
+bool fitsInt64(uint64_t v) { return v <= static_cast<uint64_t>(INT64_MAX / 4); }
+
+// Every double-to-integer cast below is of rate x seconds with both bounded here, so it is in range.
+bool validRate(double rate) { return rate > 0 && rate <= N60_MEASURE_LOOPBACK_MAX_RATE; }
+bool validSeconds(double s) { return s >= 0 && s <= N60_MEASURE_LOOPBACK_MAX_SECONDS; }
+
 // Least-squares gain of the aligned capture onto the reference over n samples.
 double fittedGain(const float *reference, const float *captured, uint64_t delay, uint64_t n) {
     double cross = 0.0;
@@ -47,7 +53,7 @@ bool findDelay(const float *reference, int64_t referenceCount, int64_t reference
                const float *captured, int64_t capturedCount, int64_t lagLo, int64_t lagHi, double sampleRate,
                n60_measure_loopback_delay *out) {
     if (reference == nullptr || captured == nullptr || out == nullptr) return false;
-    if (!(sampleRate > 0) || !std::isfinite(sampleRate) || lagLo < 0 || lagHi < lagLo || referenceStart < 0 ||
+    if (!validRate(sampleRate) || lagLo < 0 || lagHi < lagLo || referenceStart < 0 ||
         referenceStart >= referenceCount || length <= 0) {
         return false;
     }
@@ -56,7 +62,7 @@ bool findDelay(const float *reference, int64_t referenceCount, int64_t reference
     const int64_t lagCount = lagHi - lagLo + 1;
     const int64_t base = referenceStart + lagLo;
     const int64_t needed = referenceStart + lagHi + m;
-    if (capturedCount < needed) return false;
+    if (capturedCount < needed) return false;  // also bounds the buffers below by the caller's own capture
     const float *segment = reference + referenceStart;
     const float *window = captured + base;
     const int64_t windowCount = needed - base;
@@ -109,21 +115,18 @@ bool findDelay(const float *reference, int64_t referenceCount, int64_t reference
     return true;
 }
 
-bool fitsInt64(uint64_t v) { return v <= static_cast<uint64_t>(INT64_MAX / 4); }
-
 }  // namespace
 
 extern "C" {
 
 uint64_t n60_measure_loopback_stimulus_frames(double sample_rate, double seconds) {
-    const double product = std::round(sample_rate * seconds);
-    if (!std::isfinite(product) || product <= 0) return 0;
-    return static_cast<uint64_t>(product);
+    if (!validRate(sample_rate) || !validSeconds(seconds)) return 0;
+    return static_cast<uint64_t>(std::round(sample_rate * seconds));
 }
 
 int32_t n60_measure_loopback_stimulus(double sample_rate, uint64_t seed, float *out, uint64_t count) {
     if (count == 0) return N60_MEASURE_OK;
-    if (out == nullptr || !(sample_rate > 0) || !std::isfinite(sample_rate)) return N60_MEASURE_ERR_ARGUMENT;
+    if (out == nullptr || !validRate(sample_rate)) return N60_MEASURE_ERR_ARGUMENT;
     const uint64_t fade = std::max<uint64_t>(1, static_cast<uint64_t>(sample_rate * 0.005));
     uint64_t state = seed;
     for (uint64_t i = 0; i < count; ++i) {
@@ -243,8 +246,8 @@ int32_t n60_measure_loopback_drift_ppm(const float *reference, uint64_t referenc
                                        uint64_t captured_count, double sample_rate, uint64_t window,
                                        double search_seconds, double *ppm) {
     if (reference == nullptr || captured == nullptr || ppm == nullptr || window == 0 || !fitsInt64(window) ||
-        !fitsInt64(reference_count) || !fitsInt64(captured_count) || !(sample_rate > 0) || !std::isfinite(sample_rate) ||
-        !std::isfinite(search_seconds) || search_seconds < 0) {
+        !fitsInt64(reference_count) || !fitsInt64(captured_count) || !validRate(sample_rate) ||
+        !validSeconds(search_seconds)) {
         return 0;
     }
     const int64_t w = static_cast<int64_t>(window);
@@ -271,8 +274,8 @@ int32_t n60_measure_loopback_drift_ppm(const float *reference, uint64_t referenc
 int32_t n60_measure_loopback_analyse(const float *reference, uint64_t reference_count, const float *captured,
                                      uint64_t captured_count, double sample_rate, double search_seconds,
                                      int32_t fit_gain, n60_measure_loopback_report *report) {
-    if (report == nullptr || (captured == nullptr && captured_count != 0) || !(sample_rate > 0) ||
-        !std::isfinite(sample_rate) || !std::isfinite(search_seconds) || !fitsInt64(reference_count) ||
+    if (report == nullptr || (captured == nullptr && captured_count != 0) || !validRate(sample_rate) ||
+        !validSeconds(search_seconds) || !fitsInt64(reference_count) ||
         !fitsInt64(captured_count)) {
         return N60_MEASURE_ERR_ARGUMENT;
     }

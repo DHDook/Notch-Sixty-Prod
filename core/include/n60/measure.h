@@ -332,8 +332,12 @@ int32_t n60_measure_offset_check_cable(const n60_measure_offset_params *params, 
  * jumps of the aligned, gain-fitted residual above a dBFS threshold between neighbouring samples; clock drift as the
  * change of delay between a window near the start and one near the end of the run. Every level is floored at
  * N60_MEASURE_LOOPBACK_DB_FLOOR so identical signals report a finite number. Valid at every rate to 384 kHz; mono.
- * Offline: allocates, deterministic (fixed summation order), never called from an audio callback. */
+ * Offline: allocates (an allocation failure terminates: the core builds without exceptions), deterministic (fixed
+ * summation order), never called from an audio callback. Rates above N60_MEASURE_LOOPBACK_MAX_RATE and search or
+ * stimulus lengths above N60_MEASURE_LOOPBACK_MAX_SECONDS are refused. */
 
+#define N60_MEASURE_LOOPBACK_MAX_RATE 1.0e7
+#define N60_MEASURE_LOOPBACK_MAX_SECONDS 3600.0
 #define N60_MEASURE_LOOPBACK_DEFAULT_SEED 0x9E3779B97F4A7C15ull
 #define N60_MEASURE_LOOPBACK_DB_FLOOR (-200.0)
 #define N60_MEASURE_LOOPBACK_MIN_CORRELATION 0.3   /* weaker peaks report no delay */
@@ -342,8 +346,8 @@ int32_t n60_measure_offset_check_cable(const n60_measure_offset_params *params, 
 #define N60_MEASURE_LOOPBACK_DEFAULT_SEARCH_SECONDS 0.25
 #define N60_MEASURE_LOOPBACK_DEFAULT_STEP_DBFS (-60.0)
 
-/* Frames of a stimulus of `seconds` at `sample_rate`: round(sample_rate x seconds), 0 for a non-finite or negative
- * product. */
+/* Frames of a stimulus of `seconds` at `sample_rate`: round(sample_rate x seconds); 0 for a rate outside
+ * (0, N60_MEASURE_LOOPBACK_MAX_RATE] or seconds outside (0, N60_MEASURE_LOOPBACK_MAX_SECONDS]. */
 uint64_t n60_measure_loopback_stimulus_frames(double sample_rate, double seconds);
 
 /* Deterministic white-noise probe at -12 dBFS peak with 5 ms linear fades (SplitMix64 from `seed`, so streams from
@@ -379,7 +383,8 @@ int32_t n60_measure_loopback_null_depth_db(const float *reference, uint64_t refe
 
 /* Indices (into the reference) where the aligned, gain-fitted residual jumps by more than threshold_dbfs between
  * neighbouring samples (a click or a step from an edit, a switch or an arm). Adjacent indices collapse into one event.
- * Writes at most `capacity` events in order (events may be null when capacity is 0) and returns the total found. */
+ * Writes at most `capacity` events in order (events may be null when capacity is 0) and returns the total found;
+ * 0 for a non-finite threshold. */
 uint64_t n60_measure_loopback_step_events(const float *reference, uint64_t reference_count, const float *captured,
                                           uint64_t captured_count, uint64_t delay, double threshold_dbfs,
                                           uint64_t *events, uint64_t capacity);
