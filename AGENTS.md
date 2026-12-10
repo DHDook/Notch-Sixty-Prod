@@ -107,7 +107,7 @@ Any new realtime component must document:
 
 See `docs/REALTIME_RULES.md`.
 
-## 4a. Portable core (owner decisions 17 Oct and 11 Nov 2026)
+## 4a. Portable core (owner decisions 17 Oct, 11 Nov and 9 Dec 2026)
 
 The engine core is `libn60core`, in `core/`. New engine code (realtime and design maths) is C++ and goes in `core/`, never in `NotchSixty/Audio/Realtime`. Existing C migrates file by file as E6 rewrites each stage.
 
@@ -115,6 +115,7 @@ The engine core is `libn60core`, in `core/`. New engine code (realtime and desig
 - **No platform dependence.** The core must not depend on any Apple framework or platform audio API (no Accelerate, Core Audio, Foundation, Dispatch, `os_*`). Platform facilities come in through core-defined interfaces with a backend per OS.
 - **Language.** C++20 baseline. C++23 features only once every CI toolchain accepts them. C stays legal for tests and the macOS backend.
 - **C++ realtime subset.** On any path reachable from `process`: no allocation, locks, exceptions, RTTI, `dynamic_cast`, `std::function` or other allocating type-erased wrappers, iostreams, `thread_local` with dynamic initialisation, or function-local statics with non-trivial constructors. Off-thread design maths may allocate but never throws across the C boundary and is deterministic (fixed summation order, no threads, seeded noise). Enforcement: compile flags, `test_alloc`, realtime-reviewer, and RealtimeSanitizer when available.
+- **Maths lives in the core (owner, 9 Dec 2026).** All audio and design maths (DSP, analysis, filter and FIR design, measurement maths) lives in the C++ core. Swift only gathers inputs, calls the core and shows results. Loops over samples, filter coefficients, FFT or spectral maths and statistics on measurements do not belong in Swift. The only exception is the flag-off Swift paths kept as parity references until the flag-removal (FC) PRs delete them. The realtime-reviewer enforces this on every Swift diff; there is no source-text validator (section 8 is unchanged).
 - **FFT and linear algebra.** One FFT contract (`core/src/fft.hpp`); vDSP is a backend on Apple, the in-house radix-2 elsewhere. Engine code never picks an implementation by flag. Dense linear algebra is in-house (`core/src/linalg/`) unless the owner approves a library after licence review.
 - **One versioned C interface.** `n60/n60.h` includes every domain header and `n60_core_abi` reports each domain version and struct size. Domains keep their own versions; changing one domain does not bump another.
 - **Licences.** No GPL or AGPL code in the core (no FFTW); BSD, MIT or similar only, recorded per section 7.

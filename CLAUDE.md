@@ -32,6 +32,7 @@ behavioural-test, three-workflow and portable-core rules (E1 S6, E21 S2):
   in C++, and in `core/`, never in `NotchSixty/Audio/Realtime` (owner, 11 Nov 2026); existing C
   migrates file by file as E6 rewrites each stage. Swift stays for the macOS
   app shell, Core Audio control and UI.
+- All audio and design maths (DSP, analysis, filter and FIR design, measurement maths) lives in the C++ core; Swift only gathers inputs, calls the core and shows results (owner, 9 Dec 2026; AGENTS.md section 4a).
 - Nothing in the engine core may depend on an Apple framework; use the FFT abstraction (vDSP on
   Apple, a BSD-licensed FFT elsewhere). No GPL dependencies.
 - Performance architecture: whole-buffer processing, multirate low-frequency paths, multiple

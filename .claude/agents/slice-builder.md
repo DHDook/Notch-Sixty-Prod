@@ -31,6 +31,9 @@ so everything you need is in the task message, `CLAUDE.md`, the epic's section o
    about 1,500–3,000 changed lines instead, split above about 3,500, and fold in the next slice
    of the same epic whenever it depends on this one and has the same risk class (each PR costs
    a CI run of up to 90 minutes). The risk-class split rule is unchanged.
+   Where code goes (owner, 9 Dec 2026): all audio and design maths (DSP, analysis, filter and FIR
+   design, measurement maths) goes in the C++ core; Swift only gathers inputs, calls the core and
+   shows results. Do not write sample loops, coefficient maths, FFT or measurement statistics in Swift.
    Create branch `<epic-lowercase>/<slice-name>` from an up-to-date `main`. Use the code-scout
    agent to find files instead of reading large files. Never read `AudioIOEngine.swift`,
    `N60RealtimeAudioBridge.c` or `ProductProfiles.swift` whole; read line ranges.

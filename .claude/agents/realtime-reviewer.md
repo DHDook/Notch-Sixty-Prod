@@ -20,6 +20,7 @@ Flag, with `path:line` and a one-line reason:
 - buffer capacities sized in frames without a 384 kHz worst case;
 - any Apple framework dependency inside the portable engine core;
 - new engine C or C++ files outside `core/` (for example in `NotchSixty/Audio/Realtime`);
+- audio or design maths in any Swift diff (loops over samples, filter coefficients, FFT or spectral maths, statistics on measurements): block it and ask for a core function in `core/` instead (owner, 9 Dec 2026; AGENTS.md section 4a). Flag-off Swift parity paths kept until the FC flag removal are the only exception;
 - missing latency, reset, sample-rate or channel-count documentation for a new stage;
 - missing deterministic tests or reference-lab cases.
 
