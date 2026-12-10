@@ -424,6 +424,11 @@ add_executable(n60core_dynamics_restore_test tests/test_dynamics_restore.cpp)
 target_link_libraries(n60core_dynamics_restore_test PRIVATE n60core)
 target_include_directories(n60core_dynamics_restore_test PRIVATE tests src)
 add_test(NAME n60core_dynamics_restore COMMAND n60core_dynamics_restore_test)
+# E38 S17: the HPR separator (core/src/restore_hpr).
+add_executable(n60core_restore_hpr_split_test tests/test_restore_hpr_split.cpp)
+target_link_libraries(n60core_restore_hpr_split_test PRIVATE n60core)
+target_include_directories(n60core_restore_hpr_split_test PRIVATE src)
+add_test(NAME n60core_restore_hpr_split COMMAND n60core_restore_hpr_split_test)
 
 # E28 G42: multiband band-pass tree (split mode, parameter 43).
 add_executable(n60core_mb_split_test tests/test_mb_split.cpp)
@@ -696,6 +701,10 @@ add_test(NAME n60core_upmix COMMAND n60core_upmix_test)
 add_executable(n60core_upmix_stage_test tests/test_upmix_stage.cpp)
 target_link_libraries(n60core_upmix_stage_test PRIVATE n60core)
 add_test(NAME n60core_upmix_stage COMMAND n60core_upmix_stage_test)
+add_executable(n60core_upmix_stft_identity_test tests/test_upmix_stft_identity.cpp)
+target_link_libraries(n60core_upmix_stft_identity_test PRIVATE n60core)
+target_include_directories(n60core_upmix_stft_identity_test PRIVATE tests)
+add_test(NAME n60core_upmix_stft_identity COMMAND n60core_upmix_stft_identity_test)
 
 # E35 S1: crosstalk cancellation design (n60/xtc.h).
 add_executable(n60core_xtc_test tests/test_xtc.cpp)
