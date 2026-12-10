@@ -1,4 +1,3 @@
-import Accelerate
 import Foundation
 
 struct RoomCorrectionMeasurementAnalysis: Equatable, Sendable {
@@ -32,7 +31,7 @@ enum RoomCorrectionMeasurementAnalysisError: Error, Equatable, LocalizedError {
         case .transformTooLarge(let required):
             return "Room measurement analysis requires an unsupported FFT size for \(required) frames."
         case .transformSetupFailed(let size):
-            return "Room measurement analysis could not create an Accelerate transform of \(size) frames."
+            return "Room measurement analysis could not create a transform of \(size) frames."
         case .unusableExcitation:
             return "Room measurement excitation does not contain enough spectral energy for deconvolution."
         case .directArrivalNotFound(let pass):
@@ -733,32 +732,21 @@ private struct RoomCorrectionSpectrum {
     var imaginary: [Float]
 }
 
-/// Small retained wrapper around Accelerate's out-of-place complex DFT. It is
+/// Small retained wrapper around the core out-of-place complex DFT plan. It is
 /// intentionally local to the offline analyzer; realtime DSP never owns or
 /// touches these large transform buffers.
 private final class RoomCorrectionDFT {
     let size: Int
-    private let forwardSetup: vDSP_DFT_Setup
-    private let inverseSetup: vDSP_DFT_Setup
+    private let plan: CoreDFTPlan
     private let zeroImaginary: [Float]
 
     init(size: Int) throws {
-        guard let forward = vDSP_DFT_zop_CreateSetup(nil, vDSP_Length(size), .FORWARD) else {
-            throw RoomCorrectionMeasurementAnalysisError.transformSetupFailed(size)
-        }
-        guard let inverse = vDSP_DFT_zop_CreateSetup(nil, vDSP_Length(size), .INVERSE) else {
-            vDSP_DFT_DestroySetup(forward)
+        guard let plan = CoreDFTPlan(size: size) else {
             throw RoomCorrectionMeasurementAnalysisError.transformSetupFailed(size)
         }
         self.size = size
-        forwardSetup = forward
-        inverseSetup = inverse
+        self.plan = plan
         zeroImaginary = [Float](repeating: 0, count: size)
-    }
-
-    deinit {
-        vDSP_DFT_DestroySetup(forwardSetup)
-        vDSP_DFT_DestroySetup(inverseSetup)
     }
 
     func forward(_ source: [Float]) -> RoomCorrectionSpectrum {
@@ -774,8 +762,7 @@ private final class RoomCorrectionDFT {
             zeroImaginary.withUnsafeBufferPointer { inputImaginary in
                 real.withUnsafeMutableBufferPointer { outputReal in
                     imaginary.withUnsafeMutableBufferPointer { outputImaginary in
-                        vDSP_DFT_Execute(
-                            forwardSetup,
+                        plan.forward(
                             inputReal.baseAddress!,
                             inputImaginary.baseAddress!,
                             outputReal.baseAddress!,
@@ -797,8 +784,7 @@ private final class RoomCorrectionDFT {
             imaginary.withUnsafeBufferPointer { inputImaginary in
                 outputReal.withUnsafeMutableBufferPointer { resultReal in
                     outputImaginary.withUnsafeMutableBufferPointer { resultImaginary in
-                        vDSP_DFT_Execute(
-                            inverseSetup,
+                        plan.inverse(
                             inputReal.baseAddress!,
                             inputImaginary.baseAddress!,
                             resultReal.baseAddress!,

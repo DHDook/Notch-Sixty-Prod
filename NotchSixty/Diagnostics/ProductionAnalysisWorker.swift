@@ -1,4 +1,3 @@
-import Accelerate
 import Foundation
 
 struct ProductionSpectrumBand: Identifiable, Equatable, Sendable {
@@ -129,7 +128,7 @@ final class ProductionSpectrumAnalyzer {
     /// E21 S5: band amplitudes from libn60core (`n60_measure_stereo_band_amplitude`) instead of vDSP.
     var useCoreMaths = FeatureFlags.isEnabledProcessWide(.coreDesigners)
 
-    private var setup: vDSP_DFT_Setup?
+    private var plan: CoreDFTPlan?
     private var configuredSize = 0
     private var window: [Float] = []
     private var windowSum: Float = 1
@@ -154,12 +153,6 @@ final class ProductionSpectrumAnalyzer {
     private var inputPeakAge: [Int] = []
     private var outputPeakAge: [Int] = []
     private var resetPeakHoldRequested = true
-
-    deinit {
-        if let setup {
-            vDSP_DFT_DestroySetup(setup)
-        }
-    }
 
     func requestPeakHoldReset() {
         resetPeakHoldRequested = true
@@ -319,18 +312,15 @@ final class ProductionSpectrumAnalyzer {
     }
 
     private func configureIfNeeded(size: Int) -> Bool {
-        if configuredSize == size, setup != nil { return true }
+        if configuredSize == size, plan != nil { return true }
 
-        if let setup {
-            vDSP_DFT_DestroySetup(setup)
-            self.setup = nil
-        }
-        guard let newSetup = vDSP_DFT_zop_CreateSetup(nil, vDSP_Length(size), .FORWARD) else {
+        plan = nil
+        guard let newPlan = CoreDFTPlan(size: size) else {
             configuredSize = 0
             return false
         }
 
-        setup = newSetup
+        plan = newPlan
         configuredSize = size
         window = [Float](repeating: 0, count: size)
         zeroImaginary = [Float](repeating: 0, count: size)
@@ -372,13 +362,12 @@ final class ProductionSpectrumAnalyzer {
         outputReal: inout [Float],
         outputImaginary: inout [Float]
     ) {
-        guard let setup else { return }
+        guard let plan else { return }
         source.withUnsafeBufferPointer { sourceBuffer in
             zeroImaginary.withUnsafeBufferPointer { imaginaryBuffer in
                 outputReal.withUnsafeMutableBufferPointer { realBuffer in
                     outputImaginary.withUnsafeMutableBufferPointer { outputImaginaryBuffer in
-                        vDSP_DFT_Execute(
-                            setup,
+                        plan.forward(
                             sourceBuffer.baseAddress!,
                             imaginaryBuffer.baseAddress!,
                             realBuffer.baseAddress!,

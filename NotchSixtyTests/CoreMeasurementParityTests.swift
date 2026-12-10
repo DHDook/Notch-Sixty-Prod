@@ -125,8 +125,8 @@ final class CoreMeasurementParityTests: XCTestCase {
         }
     }
 
-    func testFlagIsOffByDefaultAndKnown() {
+    func testFlagIsOnByDefaultAndKnown() {
         XCTAssertTrue(FeatureFlag.all.contains(.coreDesigners))
-        XCTAssertFalse(FeatureFlag.coreDesigners.resolvedDefault)
+        XCTAssertTrue(FeatureFlag.coreDesigners.resolvedDefault) // graduated, E21 S14 part 5
     }
 }

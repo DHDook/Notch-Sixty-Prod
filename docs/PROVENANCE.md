@@ -235,6 +235,27 @@ project code written from the design note in `docs/epics/E38.md` (I7) and the pu
   against the stage, so this is flagged to the owner as an open question (E38 G64) and `e38.dynamics-restore` is not graduated.
 - No dependency added; no Apple framework in the core path.
 
+### E38 I7b: harmonic/percussive/residual restore engine (S16 patent search, 9 Dec 2026)
+
+The I7b engine (`core/src/restore_hpr/`, built from S17) is new project code written from the design note in `docs/epics/E38.md` (I7b)
+and the public sources below. Nothing is built by S16; this entry records the sources and the patent search that gate S17.
+
+- Sources of truth: D. Fitzgerald, "Harmonic/percussive separation using median filtering", DAFx-10, 2010 (median-filter masks across
+  time and frequency); J. Driedger, M. Mueller and S. Disch, "Extending harmonic-percussive separation of audio signals", ISMIR 2014
+  (harmonic, percussive and residual parts with a separation factor); ITU-R BS.1770-4 (K-weighting, 400 ms momentary and gated
+  integrated loudness) for the Contrast reference. No third-party source code was read or copied.
+- Patent search (S16, 9 Dec 2026; project reading, not legal advice, no attorney): `docs/patents/E38_I7b_search.md`. Database: Google
+  Patents in a browser; Espacenet, Lens and USPTO status data not used, so not exhaustive. Thirteen query families (HPSS and HPR
+  with transient, percussive gain, expansion and loudness terms; assignee queries for iZotope, Sony and Native Instruments). Close
+  hits read: US 10,373,623, US 11,373,666, US 2019/0012999, US 9,230,557, US 9,230,558, US 9,236,062, US 12,531,042, US 11,064,293,
+  US 10,657,973 and US 12,170,090; none read on (each lacks an element, listed in the file). Re-charted on verbatim claims: Huawei
+  US 12,482,478 (no transient determination or envelope modulation), Creative US 8,750,538 (no flux-threshold boost), Dolby
+  US 8,488,811, DTS US 8,879,750, Lofelt US 10,854,051, Bang and Olufsen US 12,143,081 and WO 2025/171880 (no stage width or ambience).
+  Watch items: WO 2025/171880 (G65), US 9,230,557 (to about 2032) and US 11,373,666.
+- Conclusion: no in-force claim found whose every element the design meets. G64 stays open until S20 (the gain engine is still reachable
+  until then). A later change to the design points needs the chart redone.
+- No dependency added; no Apple framework in the core path.
+
 ### E21 G66a: core SOFA decode (in-house, clean room)
 
 `core/src/sofa/inflate.cpp`, `core/src/sofa/hdf5_reader.cpp` and `core/src/sofa/sofa_file.cpp` decode AES69 (SOFA) files for

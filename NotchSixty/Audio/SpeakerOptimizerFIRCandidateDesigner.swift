@@ -1,4 +1,3 @@
-import Accelerate
 import Foundation
 
 enum SpeakerOptimizerFIRCandidateError: Error, Equatable {
@@ -482,20 +481,16 @@ private struct SpeakerOptimizerFIRSpectrum {
 
 private final class SpeakerOptimizerFIRTransform {
     let size: Int
-    private let forwardSetup: vDSP_DFT_Setup
+    private let plan: CoreDFTPlan
     private let zeros: [Float]
 
     init(size: Int) throws {
-        guard let forward = vDSP_DFT_zop_CreateSetup(nil, vDSP_Length(size), .FORWARD) else {
+        guard let plan = CoreDFTPlan(size: size) else {
             throw SpeakerOptimizerFIRCandidateError.transformUnavailable
         }
         self.size = size
-        self.forwardSetup = forward
+        self.plan = plan
         self.zeros = Array(repeating: 0, count: size)
-    }
-
-    deinit {
-        vDSP_DFT_DestroySetup(forwardSetup)
     }
 
     func forward(_ taps: [Float]) -> SpeakerOptimizerFIRSpectrum {
@@ -508,8 +503,8 @@ private final class SpeakerOptimizerFIRTransform {
             zeros.withUnsafeBufferPointer { zero in
                 real.withUnsafeMutableBufferPointer { outReal in
                     imaginary.withUnsafeMutableBufferPointer { outImag in
-                        vDSP_DFT_Execute(
-                            forwardSetup, input.baseAddress!, zero.baseAddress!,
+                        plan.forward(
+                            input.baseAddress!, zero.baseAddress!,
                             outReal.baseAddress!, outImag.baseAddress!
                         )
                     }

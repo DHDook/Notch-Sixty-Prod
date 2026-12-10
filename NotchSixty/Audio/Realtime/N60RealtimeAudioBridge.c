@@ -1,6 +1,7 @@
 #include "N60RealtimeAudioBridge.h"
 #include "n60/speaker_bus_splitter.h"
 #include "n60/anc_lane_feed.h"
+#include "n60/block_meter.h"
 #include "n60/rt_attributes.h"
 
 #include "n60/fold.h"
@@ -416,8 +417,8 @@ static void publish_output_vu_meter(
     uint32_t frameCount
 ) {
     if (bridge == NULL || frameCount == 0) return;
-    float rmsLeft = (float)sqrt(squareSumLeft / (double)frameCount);
-    float rmsRight = (float)sqrt(squareSumRight / (double)frameCount);
+    float rmsLeft = n60_block_meter_rms(squareSumLeft, frameCount);
+    float rmsRight = n60_block_meter_rms(squareSumRight, frameCount);
     atomic_store_explicit(&bridge->outputVUPeakLeftBits, float_to_bits(peakLeft), memory_order_relaxed);
     atomic_store_explicit(&bridge->outputVUPeakRightBits, float_to_bits(peakRight), memory_order_relaxed);
     atomic_store_explicit(&bridge->outputVURMSLeftBits, float_to_bits(rmsLeft), memory_order_relaxed);
@@ -766,7 +767,7 @@ bool N60RealtimeAudioBridgeConfigureAdaptiveSampleRate(
         || !isfinite(outputSampleRate) || outputSampleRate <= 0.0) {
         return false;
     }
-    if (fabs(inputSampleRate - outputSampleRate) < 0.5) {
+    if (n60_rates_match(inputSampleRate, outputSampleRate)) {
         return true;
     }
 
@@ -808,7 +809,7 @@ bool N60RealtimeAudioBridgeConfigureClockSync(
         || !isfinite(outputSampleRate) || outputSampleRate <= 0.0) {
         return false;
     }
-    if (fabs(inputSampleRate - outputSampleRate) < 0.5) {
+    if (n60_rates_match(inputSampleRate, outputSampleRate)) {
         return true;
     }
     n60_satellite_config configuration = {0};
@@ -972,11 +973,9 @@ void N60RouteMeterAccumulate(
     if (accumulator == NULL || map == NULL || frame == NULL || !map->valid) return;
     for (uint32_t route = 0; route < map->routeCount && route < N60_SPEAKER_OUTPUT_MAX_ROUTES; ++route) {
         const float value = N60SpeakerBusFrameGet(frame, map->routes[route].bus);
-        const float magnitude = fabsf(value);
-        if (!(magnitude == magnitude)) continue; // NaN: not metered
-        if (magnitude > accumulator->peak[route]) accumulator->peak[route] = magnitude;
-        accumulator->squareSum[route] += (double)value * (double)value;
-        if (magnitude > 1.0f) accumulator->overRange[route] += 1u;
+        if (!(value == value)) continue; // NaN: not metered
+        n60_block_meter_add(
+            &accumulator->peak[route], &accumulator->squareSum[route], &accumulator->overRange[route], value);
     }
 }
 
@@ -997,7 +996,7 @@ void N60RealtimeAudioBridgePublishRouteMeter(
     if (bridge == NULL || accumulator == NULL || frameCount == 0) return;
     if (routeCount > N60_SPEAKER_OUTPUT_MAX_ROUTES) routeCount = N60_SPEAKER_OUTPUT_MAX_ROUTES;
     for (uint32_t route = 0; route < routeCount; ++route) {
-        const float rms = (float)sqrt(accumulator->squareSum[route] / (double)frameCount);
+        const float rms = n60_block_meter_rms(accumulator->squareSum[route], frameCount);
         route_meter_merge_max(&bridge->routePeakBits[route], float_to_bits(accumulator->peak[route]));
         route_meter_merge_max(&bridge->routeRMSBits[route], float_to_bits(rms));
         if (accumulator->overRange[route] != 0u) {

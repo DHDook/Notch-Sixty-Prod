@@ -258,11 +258,13 @@ extension FeatureFlag {
     /// E21 S5: the measurement and program-analyser maths (direct arrival, analysis window, log-grid response, stereo band
     /// spectrum) runs in libn60core (`n60/measure.h`) instead of Swift and vDSP. Later E21 slices put the designers
     /// behind the same flag. Off: the Swift path, unchanged. Read where the analysis starts (off the main thread, through
-    /// `FeatureFlags.isEnabledProcessWide`); the engine never reads it. Removed in the flag-cleanup phase.
+    /// `FeatureFlags.isEnabledProcessWide`); the engine never reads it. Graduated by E21 S14 part 5 (default on; the
+    /// Swift path stays as the flag-off escape hatch). Removed in the flag-cleanup phase.
     static let coreDesigners = FeatureFlag(
         id: "e21.core-designers",
         title: "Portable core designers and analysis",
-        epic: "E21"
+        epic: "E21",
+        graduated: true
     )
     /// E22: the bench kit in the Hardware Acceptance workspace (S0a): the catalogue of bench checks, result recording and
     /// campaign export. Swift only; the engine never reads it. Off: the H01-H08 workspace, unchanged. S13 graduates it

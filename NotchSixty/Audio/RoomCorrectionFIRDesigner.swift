@@ -1,4 +1,3 @@
-import Accelerate
 import Foundation
 
 enum RoomCorrectionFIRDesignError: Error, Equatable, LocalizedError {
@@ -417,27 +416,16 @@ private struct RoomCorrectionFIRSpectrum {
 
 private final class RoomCorrectionFIRDFT {
     let size: Int
-    private let forwardSetup: vDSP_DFT_Setup
-    private let inverseSetup: vDSP_DFT_Setup
+    private let plan: CoreDFTPlan
     private let zeroImaginary: [Float]
 
     init(size: Int) throws {
-        guard let forward = vDSP_DFT_zop_CreateSetup(nil, vDSP_Length(size), .FORWARD) else {
-            throw RoomCorrectionFIRDesignError.transformSetupFailed(size)
-        }
-        guard let inverse = vDSP_DFT_zop_CreateSetup(nil, vDSP_Length(size), .INVERSE) else {
-            vDSP_DFT_DestroySetup(forward)
+        guard let plan = CoreDFTPlan(size: size) else {
             throw RoomCorrectionFIRDesignError.transformSetupFailed(size)
         }
         self.size = size
-        forwardSetup = forward
-        inverseSetup = inverse
+        self.plan = plan
         zeroImaginary = [Float](repeating: 0, count: size)
-    }
-
-    deinit {
-        vDSP_DFT_DestroySetup(forwardSetup)
-        vDSP_DFT_DestroySetup(inverseSetup)
     }
 
     func forward(_ source: [Float]) -> RoomCorrectionFIRSpectrum {
@@ -450,8 +438,7 @@ private final class RoomCorrectionFIRDFT {
             zeroImaginary.withUnsafeBufferPointer { inputImaginary in
                 real.withUnsafeMutableBufferPointer { outputReal in
                     imaginary.withUnsafeMutableBufferPointer { outputImaginary in
-                        vDSP_DFT_Execute(
-                            forwardSetup,
+                        plan.forward(
                             inputReal.baseAddress!,
                             inputImaginary.baseAddress!,
                             outputReal.baseAddress!,

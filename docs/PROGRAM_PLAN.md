@@ -326,7 +326,7 @@ Audio types in four bridges. The bigger gap is the DSP maths inside the Swift de
 - [x] Choose a linear-algebra library after licence review (Q2, 22 Nov 2026: in-house, no Eigen; built in S8 `e21/mimo-design`)
 - [ ] Replace `AudioBufferList` in the bridges with plain non-interleaved float buffers; keep Core Audio in the macOS backend
 - [ ] Move the DSP maths out of Swift into the core in order of value: measurement analysis, room-correction FIR and target design, multi-sub and MIMO design, speaker optimiser, ANC design
-- [ ] S14 graduates `e21.core-designers` (default on); deletion of the Swift implementations and the flag is the FC phase
+- [x] S14 graduates `e21.core-designers` (default on); deletion of the Swift implementations and the flag is the FC phase
 - [x] Shared JSON schemas for profiles and projects (S13 `e21/json-schemas`: `schemas/` plus fixtures and tests; documents only, no runtime path)
 - [ ] CMake build, with Linux and Windows CI running the core tests and the acoustic reference lab
 - [x] Update `AGENTS.md`: the core may not depend on Apple frameworks, plus the C++ realtime rules
@@ -779,7 +779,7 @@ graduated in its last slice, and is added to this section by its first slice PR.
   - [ ] S13b `e38/dynamics-restore-tune` (needs-owner): G40 runRestore cost (lane-by-lane chunk, linear-domain ease); G48-G51 margins, low-band dead zone, lab ceiling at 25%, contrast edge check
   - [~] S14 `e38/dynamics-restore-page` (needs-owner): settings, translator, Dynamics page module before Limiter (Amount, Character, Advanced toggle), flag added off (built dark; wired in S15)
   - [ ] S15 `e38/dynamics-restore-ship`: content A/B loudness match adds the average lift, end-to-end test, E22 bench item, flag graduated
-  - [ ] I7b HPR redesign (plan approved by the owner 9 Dec 2026, Q29–Q35 decided; `docs/epics/E38.md` I7b; G64): S16 patent search (gate), S17 STFT/median/separator core, S18 `N60_STAGE_DYN_RESTORE_HPR` stage (graph ABI), S19 wiring behind `e38.restore-separation` (music only, about 120–130 ms), S20 engine swap and graduation of both flags (takes over S15's graduation and G63)
+  - [ ] I7b HPR redesign (plan approved by the owner 9 Dec 2026, Q29–Q35 decided; `docs/epics/E38.md` I7b; G64): S16 patent search (gate, done 9 Dec 2026), S17 STFT/median/separator core, S18 `N60_STAGE_DYN_RESTORE_HPR` stage (graph ABI), S19 wiring behind `e38.restore-separation` (music only, about 120–130 ms), S20 engine swap and graduation of both flags (takes over S15's graduation and G63)
 
 ### E23 Legacy engine removal
 
@@ -913,6 +913,7 @@ Runs after the FC flag cleanup (owner, 11 Nov 2026).
 - [ ] Developer ID and App Store signing, notarisation and App Review
 - [ ] E36 driver identity (owner decision, 24 Nov 2026: moved here from E36; 28 Nov 2026: S7 ships a placeholder download link to the driver repository's releases page, `AudioInputPathPresentation.driverDownloadPage`, to be replaced by the official one; also E36 Q6 App Review answer and X3-G1 first signed release run): supply the team id, the Developer ID certificate, the notary profile and the public download location for the driver installer (E36 G2), then recheck the app group `<TeamID>.group.n60vd` (E36 G16, bench B8)
 - [ ] Legal and provenance review against `docs/PROVENANCE.md` and the SBOM
+- [ ] Recheck the patent watch list in `docs/patents/E38_I7b_search.md` section 4 before launch: Fraunhofer WO 2025/171880 (US national entry, KR grant; E38 G65, also E14 upmixer and crossfeed), US 9,230,557 and US 11,373,666
 - Owner decision, 17 Nov 2026 (end-state review): v1 ships in English only. The string-catalogue pass and translations are after v1 (`docs/V2_ROADMAP.md`, V2-24). The VoiceOver and keyboard accessibility pass moved to E34 S5 and S6 (owner, 17 Nov 2026)
 - [ ] Competitive blind comparison against Dirac Live Processor and Clearroom on the same system, run in the Blind Listening two-files mode on recordings made at the seat (E12 S28)
 - Owner decision, 17 Nov 2026 (price and distribution): $150 regular price and $120 at launch, both round (no prices ending in 9); confirm both are App Store price points in App Store Connect before announcing them. Sold through the Mac App Store as a free download with one in-app purchase that unlocks the app, and a free trial. v2 is a free update for v1 owners; only v3 platform editions are sold separately (owner, 17 Nov 2026). Direct sales from the website stay an option for editions sold outside the App Store
