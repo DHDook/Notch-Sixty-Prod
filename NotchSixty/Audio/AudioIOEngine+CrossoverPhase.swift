@@ -22,7 +22,9 @@ extension AudioIOEngine {
         }
         let resolution = CrossoverPhaseResolver.resolve(
             graphBass: configuration.bassManagement, bass: bass, sampleRate: sampleRate,
-            lowLatency: lowLatencyOutputProfileActive, flagEnabled: CrossoverPhaseResolver.flagEnabled, cache: .shared)
+            lowLatency: lowLatencyOutputProfileActive, flagEnabled: CrossoverPhaseResolver.flagEnabled, cache: .shared,
+            restoreFrames: restoreBudgetFrames(
+                dynamics: dynamicsConfiguration, bass: bass, sampleRate: sampleRate, laneCount: restoreLaneCount))
         switch resolution {
         case .designed(let phase):
             configuration.bassManagement?.phase = phase

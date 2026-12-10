@@ -5,6 +5,18 @@ import SwiftUI
 enum TransientsContrastText {
     static let attacksHelp = "A transient shaper. Above 0 (Punch) the start of each note is raised, by as much as Range; below 0 (Soften) it is turned down. Punch and Contrast restore over-compressed masters; Soften tames sharp, clicky attacks."
     static let contrastHelp = "Brings back the swell between loud and quiet passages that heavy compression flattened. It raises a passage only when it is louder than the running level around it."
+    /// E38 S19: the separation engine (Q31) adds about 120 ms of delay and is music only.
+    static let separationLimits = "Punch and Contrast never make the sound quieter than the input; a safety ceiling removes lift instead of clipping. Soften can turn onsets down by up to Range. About 120 ms of latency while on, included in the lip-sync delay; music only, so it is off in Video mode and with the low-latency profile."
+
+    static func limits(separation: Bool) -> String { separation ? separationLimits : limits }
+
+    /// G66: the low band's Attacks amount cannot act below about a stage-B bin and a third, whatever the low crossover says.
+    static func effectiveCornerLine(_ configuration: DynamicsRestoreConfiguration, sampleRate: Double) -> String {
+        let effective = configuration.effectiveLowCornerHz(sampleRate: sampleRate)
+        guard effective > configuration.lowCornerHz + 0.5 else { return "The low band acts from the low crossover." }
+        return String(format: "At this sample rate the low band acts below about %.0f Hz, not at %.0f Hz.", effective, configuration.lowCornerHz)
+    }
+
     static let limits = "Punch and Contrast never make the sound quieter than the input; a safety ceiling removes lift instead of clipping. Soften can turn onsets down by up to Range. About 1 ms of latency while on."
 
     /// The notice for the modules that are on and level the dynamics this one restores; empty when none is on.
@@ -21,6 +33,9 @@ enum TransientsContrastText {
     static func averageLiftLine(_ reading: UnifiedGraphRestoreReading?, isOn: Bool, isRunning: Bool) -> String {
         guard isOn else { return "Off." }
         guard isRunning, let reading else { return "Start processing to see the average lift." }
+        if reading.engineKind == 1 {
+            return String(format: "Average lift %+.1f dB, Contrast gain %+.1f dB", Double(reading.averageLiftDB), Double(reading.contrastGainDB))
+        }
         return String(format: "Average lift %+.1f dB", Double(reading.averageLiftDB))
     }
 }

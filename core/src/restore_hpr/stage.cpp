@@ -669,4 +669,22 @@ n60_status n60_restore_hpr_build_params(const n60_restore_hpr_settings *s, doubl
     return N60_STATUS_OK;
 }
 
+uint32_t n60_restore_hpr_latency_frames(double rate) {
+    if (!(rate >= 8000.0 && rate <= 768000.0)) return 0;
+    return n60::restore_hpr::Separator::latencyFor(rate) + n60::lookAhead(rate);
+}
+
+double n60_restore_hpr_effective_low_corner_hz(double rate, double cornerHz) {
+    if (!(rate >= 8000.0 && rate <= 768000.0) || !(cornerHz > 0.0)) return cornerHz;
+    // Stage B resolves frequency in bins of rate / N2 (188 Hz at 48 kHz); the low band's amount acts over the first bin pair, about 4/3 of a
+    // bin (250 Hz at 48 kHz, Q30 and G66), so a corner below that is not resolved.
+    const double binHz = rate / static_cast<double>(n60::restore_hpr::Separator::frameLengthB(rate));
+    return std::max(cornerHz, binHz * (4.0 / 3.0));
+}
+
+uint32_t n60_restore_hpr_lanes_fit(uint32_t lanes, double rate) {
+    if (lanes == 0 || lanes > 64 || !(rate >= 8000.0 && rate <= 768000.0)) return 0;
+    return static_cast<double>(lanes) * rate <= N60_RESTORE_HPR_MAX_LANE_RATE * (1.0 + 1.0e-9) ? 1u : 0u;
+}
+
 }  // extern "C"

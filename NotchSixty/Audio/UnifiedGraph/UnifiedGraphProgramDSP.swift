@@ -406,13 +406,14 @@ struct UnifiedGraphProgramDSP: Equatable, Sendable {
             add(N60_STAGE_EXPANDER, UnifiedGraphConfiguration.expanderStageId, mask: mapped(.expander).laneMask,
                 params: SurroundDetectorParams.expander(params, excluding: excludedLFE))
         }
-        if var params = st.restore, params.count == Int(N60_RESTORE_PARAM_COUNT) {
-            // E38 S14: the LFE takes the group's gain without entering the detector (parameter 13 is the lane + 1).
+        if var params = st.restore, let restoreKind = UnifiedGraphRestoreEngine.kind(paramCount: params.count) {
+            // E38 S14: the LFE takes the group's gain without entering the detector (parameter 13 is the lane + 1; E38 S19, Q35: the
+            // HPR engine's parameter 10, where the LFE is delayed and takes the mains' Contrast gain).
             let target = mapped(.transientsContrast)
             if let lfe = shape.lfeLane, target.laneMask.nonzeroBitCount > 1, target.laneMask & (1 << UInt64(lfe)) != 0 {
-                params[13] = Float(lfe + 1)
+                params[UnifiedGraphRestoreEngine.excludedLaneIndex(kind: restoreKind)] = Float(lfe + 1)
             }
-            add(N60_STAGE_DYN_RESTORE, UnifiedGraphConfiguration.restoreStageId, mask: target.laneMask, params: params)
+            add(restoreKind, UnifiedGraphConfiguration.restoreStageId, mask: target.laneMask, params: params)
         }
         var postLatency: UInt32 = 0
         var lanePlanCovered: UInt64 = 0
@@ -600,7 +601,7 @@ struct UnifiedGraphProgramDSP: Equatable, Sendable {
         N60_STAGE_THERMAL_LIMIT.rawValue: 26.5, N60_STAGE_MUTE.rawValue: 28, N60_STAGE_ANC_CAPTURE.rawValue: 29, N60_STAGE_FINAL_SANITISE.rawValue: 30,
         N60_STAGE_FINAL_METER.rawValue: 31, N60_STAGE_DITHER.rawValue: 30.5,
         N60_STAGE_CLEANUP.rawValue: 3.7, N60_STAGE_IMAGE.rawValue: 9.6, N60_STAGE_LOUDNESS.rawValue: 9.7,
-        N60_STAGE_DEESS.rawValue: 9.8, N60_STAGE_MULTIBAND.rawValue: 9.9, N60_STAGE_DYN_RESTORE.rawValue: 11.2,
+        N60_STAGE_DEESS.rawValue: 9.8, N60_STAGE_MULTIBAND.rawValue: 9.9, N60_STAGE_DYN_RESTORE.rawValue: 11.2, N60_STAGE_DYN_RESTORE_HPR.rawValue: 11.2,
         N60_STAGE_MIMO.rawValue: 13.5, N60_STAGE_MIMO_ROUTED.rawValue: 23.55,
         N60_STAGE_ROUTE.rawValue: 23.5, N60_STAGE_XOVER.rawValue: 23.6,
         N60_STAGE_DRIVER_FIR.rawValue: 23.7, N60_STAGE_DRIVER_FIR_TWO_BAND.rawValue: 23.7,

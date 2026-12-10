@@ -43,7 +43,7 @@ extension FeatureFlag {
         .simpleExpertModes, .driftMeter, .clockSync, .idleRender, .signalPath,
         .movingMicAverage, .timingOnlyCorrection, .pageTimingCorrection,
         .upmixer, .silenceWhenOff, .crossoverSuggest,
-        .distortionVsLevel, .crossoverPhaseModes, .dynamicsRestore
+        .distortionVsLevel, .crossoverPhaseModes, .dynamicsRestore, .restoreSeparation
     ]
 
     /// E4 S14: the control plane renews a dead-man lease on the live anti-noise; the render path
@@ -796,6 +796,15 @@ extension FeatureFlag {
     static let dynamicsRestore = FeatureFlag(
         id: "e38.dynamics-restore",
         title: "Transients & Contrast",
+        epic: "E38"
+    )
+
+    /// E38 S19 (I7b): selects the harmonic/percussive/residual separation engine (`N60_STAGE_DYN_RESTORE_HPR`, about 120 ms of latency,
+    /// music only) for the Transients & Contrast module while `e38.dynamics-restore` is on. Swift only; the engine never reads it. Off:
+    /// the gain engine plays, as before. Graduated in S20 (which makes HPR the only engine).
+    static let restoreSeparation = FeatureFlag(
+        id: "e38.restore-separation",
+        title: "Transients & Contrast separation engine",
         epic: "E38"
     )
 }
