@@ -90,7 +90,7 @@ final class QuietZoneUpstreamSurveyTests: XCTestCase {
     }
 
     func testTooLittleCaptureGivesNoEstimate() {
-        let estimator = QuietZoneUpstreamLeadEstimator(sampleRate: 48_000)
+        let estimator = QuietZoneUpstreamLeadEstimator(sampleRate: 48_000)!
         estimator.ingest(reference: [Float](repeating: 0.1, count: 48_000), error: [Float](repeating: 0.1, count: 48_000))
         XCTAssertNil(estimator.estimate())
         let result = QuietZoneUpstreamAssessment.assess(

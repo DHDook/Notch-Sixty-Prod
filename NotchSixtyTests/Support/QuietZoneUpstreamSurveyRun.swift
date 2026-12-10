@@ -14,9 +14,10 @@ final class QuietZoneUpstreamSurveyRun {
 
     init?(sampleRate: Double) {
         guard let survey = QuietZoneFeedForwardNoiseSurvey(sampleRate: sampleRate) else { return nil }
+        guard let lead = QuietZoneUpstreamLeadEstimator(sampleRate: sampleRate) else { return nil }
         self.sampleRate = sampleRate
         self.survey = survey
-        lead = QuietZoneUpstreamLeadEstimator(sampleRate: sampleRate)
+        self.lead = lead
     }
 
     var capturedFrames: Int { survey.capturedFrames }

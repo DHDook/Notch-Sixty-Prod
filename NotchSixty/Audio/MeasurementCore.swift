@@ -528,4 +528,40 @@ extension MeasurementCore {
         }
         return status == N60_MEASURE_OK ? (frequencies, amplitude) : nil
     }
+
+    // MARK: Program-analyser display maths (ABI v11, E21 S15)
+
+    static func analyserFFTSize(sampleRate: Double) -> Int { Int(n60_measure_analyser_fft_size(sampleRate)) }
+
+    /// nil when either channel is silent or there are no frames.
+    static func analyserPhaseCorrelation(left: [Float], right: [Float], count: Int) -> Float? {
+        let usable = min(count, min(left.count, right.count))
+        var out: Float = 0
+        return n60_measure_analyser_phase_correlation(left, right, UInt64(max(usable, 0)), &out) == 1 ? out : nil
+    }
+
+    static func analyserGoniometer(left: [Float], right: [Float]) -> (x: [Float], y: [Float]) {
+        let count = min(left.count, right.count)
+        var x = [Float](repeating: 0, count: count)
+        var y = [Float](repeating: 0, count: count)
+        n60_measure_analyser_goniometer(left, right, UInt64(count), &x, &y)
+        return (x, y)
+    }
+
+    static func analyserDecibels(amplitudes: [Double]) -> [Float] {
+        var db = [Float](repeating: 0, count: amplitudes.count)
+        n60_measure_analyser_amplitude_to_db(amplitudes, UInt64(amplitudes.count), &db)
+        return db
+    }
+
+    static func analyserPeakHold(
+        current: [Float], hold: inout [Float], age: inout [UInt32], reset: Bool, holdUpdates: Int, decayDB: Float
+    ) {
+        if hold.count != current.count || age.count != current.count {
+            hold = current
+            age = [UInt32](repeating: 0, count: current.count)
+            return
+        }
+        n60_measure_analyser_peak_hold(current, &hold, &age, UInt64(current.count), reset ? 1 : 0, UInt32(holdUpdates), decayDB)
+    }
 }

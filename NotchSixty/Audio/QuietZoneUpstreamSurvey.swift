@@ -30,76 +30,29 @@ final class QuietZoneUpstreamLeadEstimator {
     let sampleRate: Double
     let decimation: Int
     var decimatedRate: Double { sampleRate / Double(decimation) }
-    private let taps: [Float]
-    private var referenceRing: [Float]
-    private var errorRing: [Float]
-    private var ringPosition = 0
-    private var sinceOutput = 0
-    private var swiftReference: [Float] = []
-    private var swiftError: [Float] = []
-    /// E21 S10a: the filter, decimation and correlation run in `libn60core` (`n60/anc_design.h`) when `e21.core-designers` is
-    /// on (nil: the Swift maths below, unchanged; also nil for a rate the core refuses).
-    private let core: QuietZoneDesignCore.LeadHandle?
-    var reference: [Float] { core?.decimated().reference ?? swiftReference }
-    var error: [Float] { core?.decimated().error ?? swiftError }
+    /// The filter, decimation and correlation all run in `libn60core` (`n60/anc_design.h`); Swift only feeds samples and reads
+    /// results (owner rule 9 Dec 2026, E21 S15).
+    private let core: QuietZoneDesignCore.LeadHandle
+    var reference: [Float] { core.decimated().reference }
+    var error: [Float] { core.decimated().error }
 
-    init(sampleRate: Double, useCoreMaths: Bool = FeatureFlags.isEnabledProcessWide(.coreDesigners)) {
+    /// nil for a rate the core refuses.
+    init?(sampleRate: Double) {
+        guard let core = QuietZoneDesignCore.LeadHandle(sampleRate: sampleRate) else { return nil }
         self.sampleRate = sampleRate
-        core = useCoreMaths ? QuietZoneDesignCore.LeadHandle(sampleRate: sampleRate) : nil
-        decimation = max(1, Int((sampleRate / Self.targetRate).rounded()))
-        // Hann-windowed sinc, eight output periods long, unity DC gain.
-        let length = 8 * decimation + 1
-        let edge = Self.cutoffHz / sampleRate
-        var h = [Double](repeating: 0, count: length)
-        let centre = Double(length - 1) / 2
-        for n in 0..<length {
-            let t = Double(n) - centre
-            let sinc = t == 0 ? 2 * edge : sin(2 * Double.pi * edge * t) / (Double.pi * t)
-            let window = 0.5 - 0.5 * cos(2 * Double.pi * Double(n) / Double(length - 1))
-            h[n] = sinc * window
-        }
-        let sum = h.reduce(0, +)
-        taps = h.map { Float($0 / sum) }
-        referenceRing = [Float](repeating: 0, count: length)
-        errorRing = [Float](repeating: 0, count: length)
+        self.core = core
+        decimation = core.decimation
     }
 
-    var decimatedCount: Int { core?.decimatedCount ?? swiftReference.count }
+    var decimatedCount: Int { core.decimatedCount }
     var decimatedSeconds: Double { Double(decimatedCount) / decimatedRate }
 
     /// A lost callback: forget the filter history so no output spans the gap.
-    func markDiscontinuity() {
-        if let core { core.markDiscontinuity(); return }
-        for k in referenceRing.indices { referenceRing[k] = 0; errorRing[k] = 0 }
-        ringPosition = 0
-        sinceOutput = 0
-    }
+    func markDiscontinuity() { core.markDiscontinuity() }
 
     func ingest(reference samples: [Float], error seat: [Float]) {
         precondition(samples.count == seat.count)
-        if let core { core.ingest(reference: samples, error: seat); return }
-        let length = taps.count
-        for i in 0..<samples.count {
-            referenceRing[ringPosition] = samples[i]
-            errorRing[ringPosition] = seat[i]
-            ringPosition = (ringPosition + 1) % length
-            sinceOutput += 1
-            if sinceOutput == decimation {
-                sinceOutput = 0
-                // ringPosition is the oldest sample; the taps are symmetric, so order does not matter.
-                var r: Float = 0
-                var e: Float = 0
-                var p = ringPosition
-                for k in 0..<length {
-                    r += taps[k] * referenceRing[p]
-                    e += taps[k] * errorRing[p]
-                    p += 1
-                    if p == length { p = 0 }
-                }
-                swiftReference.append(r)
-                swiftError.append(e)
-            }
-        }
+        core.ingest(reference: samples, error: seat)
     }
 
     struct Estimate: Equatable, Sendable {
@@ -112,49 +65,7 @@ final class QuietZoneUpstreamLeadEstimator {
     }
 
     /// nil when there is too little signal (under 2 s) or no energy.
-    func estimate() -> Estimate? {
-        if let core { return core.estimate() }
-        let n = swiftReference.count
-        let fs = decimatedRate
-        guard n >= Int(2 * fs) else { return nil }
-        let maxLag = min(Int(Self.maximumLagSeconds * fs), n / 4)
-        var x = swiftReference
-        var d = swiftError
-        // Plain double loops (offline, flag-off path): remove the mean, then the signal energies.
-        var meanX = 0.0, meanD = 0.0
-        for i in 0..<n { meanX += Double(x[i]); meanD += Double(d[i]) }
-        meanX /= Double(n); meanD /= Double(n)
-        var xx = 0.0, dd = 0.0
-        for i in 0..<n {
-            let a = Double(x[i]) - meanX, b = Double(d[i]) - meanD
-            x[i] = Float(a); d[i] = Float(b)
-            xx += a * a; dd += b * b
-        }
-        guard xx > 0, dd > 0 else { return nil }
-        let norm = (xx * dd).squareRoot()
-        // r[k] = sum x[i] d[i + k]: d lags x by k.
-        var r = [Double](repeating: 0, count: 2 * maxLag + 1)
-        for k in -maxLag...maxLag {
-            let overlap = n - abs(k)
-            let xStart = max(0, -k), dStart = max(0, k)
-            var dot = 0.0
-            for i in 0..<overlap { dot += Double(x[xStart + i]) * Double(d[dStart + i]) }
-            // Unbiased in the overlap, so a long lag is not penalised.
-            r[k + maxLag] = dot / norm * Double(n) / Double(overlap)
-        }
-        guard let peak = r.indices.max(by: { r[$0] < r[$1] }) else { return nil }
-        var offset = 0.0
-        if peak > 0, peak < r.count - 1 {
-            let a = r[peak - 1], b = r[peak], c = r[peak + 1]
-            let denominator = a - 2 * b + c
-            if denominator < 0 { offset = min(max(0.5 * (a - c) / denominator, -0.5), 0.5) }
-        }
-        return Estimate(
-            leadSeconds: (Double(peak - maxLag) + offset) / fs,
-            peakCorrelation: min(max(r[peak], 0), 1),
-            resolutionSeconds: 0.5 / fs
-        )
-    }
+    func estimate() -> Estimate? { core.estimate() }
 }
 
 enum QuietZoneUpstreamVerdict: String, Codable, Equatable, Sendable {
@@ -207,9 +118,7 @@ struct QuietZoneUpstreamAssessment: Equatable, Sendable {
     /// The coherence bound on feed-forward cancellation: -10 log10(1 - gamma^2) (Nelson and Elliott,
     /// Active Control of Sound, ch. 7), capped.
     static func reductionBoundDB(coherence: Double) -> Double {
-        let g = min(max(coherence, 0), 1)
-        guard g < 1 else { return maximumPredictedReductionDB }
-        return min(-10 * log10(1 - g), maximumPredictedReductionDB)
+        n60_anc_upstream_reduction_bound_db(coherence)
     }
 
     /// - Parameters:
@@ -222,39 +131,10 @@ struct QuietZoneUpstreamAssessment: Equatable, Sendable {
         latencySeconds: Double,
         flightSeconds: Double,
         clockOffsetErrorSeconds: Double = 0,
-        referenceKind: QuietZoneReferenceInputKind = .microphone,
-        useCoreMaths: Bool = FeatureFlags.isEnabledProcessWide(.coreDesigners)
+        referenceKind: QuietZoneReferenceInputKind = .microphone
     ) -> QuietZoneUpstreamAssessment {
-        if useCoreMaths {
-            return QuietZoneDesignCore.assess(
-                estimate: estimate, bands: survey, latencySeconds: latencySeconds, flightSeconds: flightSeconds,
-                clockOffsetErrorSeconds: clockOffsetErrorSeconds, referenceKind: referenceKind)
-        }
-        let inBand = survey.filter { $0.frequencyHz >= lowestBandHz && $0.frequencyHz <= highestBandHz }
-        let rows = inBand.map {
-            Band(frequencyHz: $0.frequencyHz, coherence: $0.coherence,
-                 predictedReductionDB: reductionBoundDB(coherence: $0.coherence))
-        }
-        let meanCoherence = rows.isEmpty ? 0 : rows.map(\.coherence).reduce(0, +) / Double(rows.count)
-        let budget = latencySeconds + flightSeconds + marginSeconds
-        let lead = estimate?.leadSeconds ?? 0
-        let uncertainty = hypot(estimate?.resolutionSeconds ?? 0, clockOffsetErrorSeconds)
-
-        var verdict = QuietZoneUpstreamVerdict.suitable
-        if let estimate, estimate.peakCorrelation >= minimumPeakCorrelation {
-            if lead - uncertainty <= budget {
-                verdict = .moveFurtherOut
-            } else if meanCoherence < minimumCoherence {
-                verdict = .lowCoherence
-            }
-        } else {
-            verdict = .noCommonNoise
-        }
-        let predicted = verdict == .suitable && !rows.isEmpty
-            ? rows.map(\.predictedReductionDB).reduce(0, +) / Double(rows.count) : nil
-        return QuietZoneUpstreamAssessment(
-            verdict: verdict, leadSeconds: lead, leadUncertaintySeconds: uncertainty,
-            budgetSeconds: budget, meanCoherence: meanCoherence, bands: rows,
-            predictedReductionDB: predicted, referenceKind: referenceKind)
+        QuietZoneDesignCore.assess(
+            estimate: estimate, bands: survey, latencySeconds: latencySeconds, flightSeconds: flightSeconds,
+            clockOffsetErrorSeconds: clockOffsetErrorSeconds, referenceKind: referenceKind)
     }
 }

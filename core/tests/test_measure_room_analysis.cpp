@@ -73,9 +73,61 @@ static void testBands(double fs) {
     CHECK(std::fabs(a2[top] - a[top]) < 1e-9, "anti-phase equal");
 }
 
+// E21 S15: analyser display maths at the eight standard rates.
+static void testAnalyser(double fs) {
+    const uint32_t size = n60_measure_analyser_fft_size(fs);
+    const uint32_t want = fs > 288000 ? 32768 : fs > 144000 ? 16384 : fs > 72000 ? 8192 : 4096;
+    CHECK(size == want, "fft size at %.0f", fs);
+
+    const uint64_t n = 4800;
+    std::vector<float> l(n), r(n), neg(n), x(n), y(n);
+    for (uint64_t i = 0; i < n; ++i) {
+        l[i] = static_cast<float>(0.5 * std::sin(2.0 * M_PI * 1000.0 * static_cast<double>(i) / fs));
+        r[i] = 0.5f * l[i];
+        neg[i] = -l[i];
+    }
+    float c = 0;
+    CHECK(n60_measure_analyser_phase_correlation(l.data(), r.data(), n, &c) == 1 && std::fabs(c - 1.0f) < 1e-6f, "in phase");
+    CHECK(n60_measure_analyser_phase_correlation(l.data(), neg.data(), n, &c) == 1 && std::fabs(c + 1.0f) < 1e-6f, "anti phase");
+    std::vector<float> zero(n, 0.0f);
+    c = 7;
+    CHECK(n60_measure_analyser_phase_correlation(l.data(), zero.data(), n, &c) == 0 && c == 7, "silent channel invalid");
+    CHECK(n60_measure_analyser_phase_correlation(l.data(), r.data(), 0, &c) == 0, "empty invalid");
+
+    n60_measure_analyser_goniometer(l.data(), l.data(), n, x.data(), y.data());
+    CHECK(std::fabs(x[10]) < 1e-7f && std::fabs(y[10] - l[10] * 1.4142135f) < 1e-5f, "mono is vertical");
+    n60_measure_analyser_goniometer(l.data(), neg.data(), n, x.data(), y.data());
+    CHECK(std::fabs(y[10]) < 1e-7f && std::fabs(x[10] - l[10] * 1.4142135f) < 1e-5f, "anti-phase is horizontal");
+}
+
+static void testAnalyserDbAndHold() {
+    const double amp[] = {1.0, 0.1, 1e-9, 0.0, 4.0, std::nan(""), -1.0};
+    float db[7];
+    n60_measure_analyser_amplitude_to_db(amp, 7, db);
+    CHECK(db[0] == 0.0f && std::fabs(db[1] + 20.0f) < 1e-4f, "db values");
+    CHECK(db[2] == N60_MEASURE_ANALYSER_FLOOR_DB && db[3] == N60_MEASURE_ANALYSER_FLOOR_DB, "floor");
+    CHECK(db[4] == N60_MEASURE_ANALYSER_CEILING_DB, "ceiling clamp");
+    CHECK(db[5] == N60_MEASURE_ANALYSER_FLOOR_DB && db[6] == N60_MEASURE_ANALYSER_FLOOR_DB, "non-finite and negative");
+
+    float hold[2] = {-80.0f, -80.0f};
+    uint32_t age[2] = {9, 9};
+    float cur[2] = {-10.0f, -20.0f};
+    n60_measure_analyser_peak_hold(cur, hold, age, 2, 1, 3, 0.75f);
+    CHECK(hold[0] == -10.0f && age[0] == 0, "reset copies");
+    cur[0] = -30.0f; cur[1] = -5.0f;
+    for (int step = 0; step < 3; ++step) n60_measure_analyser_peak_hold(cur, hold, age, 2, 0, 3, 0.75f);
+    CHECK(hold[0] == -10.0f && age[0] == 3, "held for hold_updates steps");
+    CHECK(hold[1] == -5.0f && age[1] == 0, "a rise takes over");
+    n60_measure_analyser_peak_hold(cur, hold, age, 2, 0, 3, 0.75f);
+    CHECK(std::fabs(hold[0] + 10.75f) < 1e-6f, "decays after hold");
+    for (int step = 0; step < 100; ++step) n60_measure_analyser_peak_hold(cur, hold, age, 2, 0, 3, 0.75f);
+    CHECK(hold[0] == -30.0f, "never below current");
+}
+
 int main() {
     CHECK(n60_measure_abi_version() == N60_MEASURE_ABI_VERSION, "abi");
-    for (double fs : kRates) { testRoom(fs); testBands(fs); }
+    for (double fs : kRates) { testRoom(fs); testBands(fs); testAnalyser(fs); }
+    testAnalyserDbAndHold();
 
     // Errors and edge cases.
     std::vector<float> silent(8192, 0.0f);
