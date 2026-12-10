@@ -12,6 +12,7 @@
 
 #include "N60ProgramTransport.h"
 #include "N60AudioUnitLiveRackBridge.h"
+#include "n60/block_meter.h"
 #include "n60/head_tracked_binaural_runtime.h"
 #include "n60/headphone_dsp.h"
 #include "n60/loudness_capture.h"
@@ -184,9 +185,9 @@ static inline N60BinauralHeadphoneBridge * _Nullable N60BinauralHeadphoneBridgeC
             &inputMap, &binauralDescriptor
         )
         || !N60HeadphoneDSPSnapshotIsValid(&headphoneSnapshot)
-        || fabs(headphoneSnapshot.sampleRate - binauralDescriptor.sampleRate) >= 0.5
+        || !n60_rates_match(headphoneSnapshot.sampleRate, binauralDescriptor.sampleRate)
         || !N60ProtectionSnapshotIsValid(&protectionSnapshot)
-        || fabs(protectionSnapshot.sampleRate - binauralDescriptor.sampleRate) >= 0.5
+        || !n60_rates_match(protectionSnapshot.sampleRate, binauralDescriptor.sampleRate)
         || !isfinite(programGainLinear) || programGainLinear < 0.0f || programGainLinear > 16.0f) {
         return NULL;
     }
@@ -792,14 +793,8 @@ static inline OSStatus N60BinauralHeadphoneOutputIOProc(
                 N60LoudnessCaptureWriteOutput(loudness, loudnessBlock, frameIndex, ears);
             }
             if (meterDemand) {
-                const float leftMagnitude = fabsf(left);
-                const float rightMagnitude = fabsf(right);
-                if (leftMagnitude > meterPeakLeft) meterPeakLeft = leftMagnitude;
-                if (rightMagnitude > meterPeakRight) meterPeakRight = rightMagnitude;
-                meterSquareLeft += (double)left * (double)left;
-                meterSquareRight += (double)right * (double)right;
-                if (leftMagnitude > 1.0f) meterOverLeft += 1u;
-                if (rightMagnitude > 1.0f) meterOverRight += 1u;
+                n60_block_meter_add(&meterPeakLeft, &meterSquareLeft, &meterOverLeft, left);
+                n60_block_meter_add(&meterPeakRight, &meterSquareRight, &meterOverRight, right);
             }
             if (!N60BinauralHeadphoneWriteStereoFrame(outOutputData, frameIndex, left, right)) {
                 N60BinauralHeadphoneZeroOutput(outOutputData);
@@ -872,14 +867,8 @@ static inline OSStatus N60BinauralHeadphoneOutputIOProc(
             N60LoudnessCaptureWriteOutput(loudness, loudnessBlock, frameIndex, ears);
         }
         if (meterDemand) {
-            const float leftMagnitude = fabsf(left);
-            const float rightMagnitude = fabsf(right);
-            if (leftMagnitude > meterPeakLeft) meterPeakLeft = leftMagnitude;
-            if (rightMagnitude > meterPeakRight) meterPeakRight = rightMagnitude;
-            meterSquareLeft += (double)left * (double)left;
-            meterSquareRight += (double)right * (double)right;
-            if (leftMagnitude > 1.0f) meterOverLeft += 1u;
-            if (rightMagnitude > 1.0f) meterOverRight += 1u;
+            n60_block_meter_add(&meterPeakLeft, &meterSquareLeft, &meterOverLeft, left);
+            n60_block_meter_add(&meterPeakRight, &meterSquareRight, &meterOverRight, right);
         }
 
         if (!N60BinauralHeadphoneWriteStereoFrame(
@@ -896,8 +885,8 @@ static inline OSStatus N60BinauralHeadphoneOutputIOProc(
     if (meterDemand && frameCount > 0u) {
         atomic_store_explicit(&bridge->meterPeakLeftBits, N60BinauralHeadphoneFloatToBits(meterPeakLeft), memory_order_relaxed);
         atomic_store_explicit(&bridge->meterPeakRightBits, N60BinauralHeadphoneFloatToBits(meterPeakRight), memory_order_relaxed);
-        atomic_store_explicit(&bridge->meterRMSLeftBits, N60BinauralHeadphoneFloatToBits((float)sqrt(meterSquareLeft / (double)frameCount)), memory_order_relaxed);
-        atomic_store_explicit(&bridge->meterRMSRightBits, N60BinauralHeadphoneFloatToBits((float)sqrt(meterSquareRight / (double)frameCount)), memory_order_relaxed);
+        atomic_store_explicit(&bridge->meterRMSLeftBits, N60BinauralHeadphoneFloatToBits(n60_block_meter_rms(meterSquareLeft, frameCount)), memory_order_relaxed);
+        atomic_store_explicit(&bridge->meterRMSRightBits, N60BinauralHeadphoneFloatToBits(n60_block_meter_rms(meterSquareRight, frameCount)), memory_order_relaxed);
         atomic_fetch_add_explicit(&bridge->meterOverRangeLeft, meterOverLeft, memory_order_relaxed);
         atomic_fetch_add_explicit(&bridge->meterOverRangeRight, meterOverRight, memory_order_relaxed);
     }

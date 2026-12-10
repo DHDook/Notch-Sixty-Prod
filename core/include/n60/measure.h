@@ -18,7 +18,7 @@
 extern "C" {
 #endif
 
-#define N60_MEASURE_ABI_VERSION 9 /* v9 (E21 S14 part 2): power spectrum, spectrum plan and linear convolution (n60_measure_power_spectrum, n60_measure_spectrum_plan_*, n60_measure_convolve); v8 (E11 S12): distortion and compression against level (n60_measure_level_*, n60_measure_multitone_*); v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
+#define N60_MEASURE_ABI_VERSION 10 /* v10 (E21 S14 part 5): complex DFT plan (n60_measure_dft_plan_*); v9 (E21 S14 part 2): power spectrum, spectrum plan and linear convolution (n60_measure_power_spectrum, n60_measure_spectrum_plan_*, n60_measure_convolve); v8 (E11 S12): distortion and compression against level (n60_measure_level_*, n60_measure_multitone_*); v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
 
 #define N60_MEASURE_OK 0
 #define N60_MEASURE_ERR_ARGUMENT (-1)
@@ -849,6 +849,18 @@ uint64_t n60_measure_spectrum_plan_size(const n60_measure_spectrum_plan *plan);
 
 /* x holds `size` samples (window them first); power_out receives size/2 + 1 values, as n60_measure_power_spectrum. */
 int32_t n60_measure_spectrum_plan_power(n60_measure_spectrum_plan *plan, const float *x, double *power_out);
+
+/* A reusable complex DFT plan (E21 S14 part 5, G90: replaces the shell's vDSP_DFT users). Out of place, float in and
+ * out, double inside, unnormalised in both directions: forward is exp(-i), inverse exp(+i), and the caller scales the
+ * inverse by 1/size. Create allocates everything; execute allocates nothing. Not for the audio callback. One plan
+ * belongs to one thread at a time. size a power of two in [2, N60_MEASURE_MAX_TRANSFORM]. */
+typedef struct n60_measure_dft_plan n60_measure_dft_plan;
+int32_t n60_measure_dft_plan_create(uint64_t size, n60_measure_dft_plan **plan_out);
+void n60_measure_dft_plan_destroy(n60_measure_dft_plan *plan);
+uint64_t n60_measure_dft_plan_size(const n60_measure_dft_plan *plan);
+/* Every array holds `size` floats; the output may alias the input. inverse != 0 selects the inverse. */
+int32_t n60_measure_dft_plan_execute(n60_measure_dft_plan *plan, int32_t inverse, const float *in_re,
+                                     const float *in_im, float *out_re, float *out_im);
 
 /* Full linear convolution of a (a_count) and b (b_count): out_count = a_count + b_count - 1, which must fit
  * out_capacity. Direct summation (double) when the shorter input has at most 32 samples, otherwise by FFT on the

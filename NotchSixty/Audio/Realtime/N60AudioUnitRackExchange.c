@@ -1,4 +1,5 @@
 #include "N60AudioUnitRackExchange.h"
+#include "n60/block_meter.h"
 
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -718,12 +719,9 @@ bool N60AudioUnitRackExchangeProcess(
                     &exchange->transitionPosition,
                     memory_order_relaxed
                 );
-            const uint64_t absolute =
-                (uint64_t)transitionPosition + frame + 1u;
-            float alpha =
-                absolute >= transitionFrames
-                    ? 1.0f
-                    : (float)absolute / (float)transitionFrames;
+            const float alpha = n60_linear_crossfade_alpha(
+                transitionPosition, frame, transitionFrames
+            );
             const float oldGain = 1.0f - alpha;
             const size_t base = (size_t)frame * channelCount;
             for (uint32_t channel = 0u;
