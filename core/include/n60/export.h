@@ -1,9 +1,11 @@
 /*
- * libn60core export domain (E17 S3). Offline design entries for filter exports (miniDSP biquad files). Pure C, no
- * platform header. Control plane only; nothing here runs on a realtime thread.
+ * libn60core export domain (E17 S3). Offline design entries for filter exports (miniDSP biquad files) and, from v2
+ * (E21 S15 part 3a, G97), the impulse-set maths of the export renderer (stop rule, path extents, length plan, trim
+ * and fade, headroom). Pure C, no platform header. Control plane only; nothing here runs on a realtime thread.
  *
- * Realtime documentation (docs/REALTIME_RULES.md): not reachable from process. No allocation, no locks, no state;
- * deterministic; valid at every sample rate to 384 kHz; mono (one section per call).
+ * Realtime documentation (docs/REALTIME_RULES.md): not reachable from process. No locks and no hidden state (the
+ * headroom scan is a caller-owned plain struct); only n60_export_headroom_add allocates (its transform buffer).
+ * Deterministic (fixed summation order); valid at every sample rate to 384 kHz; mono (one path per call).
  */
 #ifndef N60_EXPORT_H
 #define N60_EXPORT_H
@@ -14,7 +16,7 @@
 extern "C" {
 #endif
 
-#define N60_EXPORT_ABI_VERSION 1u
+#define N60_EXPORT_ABI_VERSION 2u /* v2 (E21 S15 part 3a): impulse-set maths (n60_export_peak .. n60_export_scale); v1 (E17 S3): n60_export_peq_biquad */
 
 uint32_t n60_export_abi_version(void);
 
@@ -24,6 +26,94 @@ uint32_t n60_export_abi_version(void);
  * for an argument the stage refuses (coefficients5 is then untouched). A target that wants the opposite sign of a1
  * and a2 flips them itself; this entry never does. */
 int32_t n60_export_peq_biquad(uint32_t type, double sampleRate, double hz, double gainDb, double q, double *coefficients5);
+
+/* ---- Impulse-set maths (v2, E21 S15 part 3a, G97) ----
+ * The shell renders the chain's impulse matrix by playing a unit impulse into each input of a private graph in turn and
+ * recording every output (ExportImpulseRenderer). It drives the graph; every judgement on the samples is made here. */
+
+#define N60_EXPORT_IMPULSE_MIN_FRAMES 4096u
+#define N60_EXPORT_IMPULSE_MAX_FRAMES 1048576u
+#define N60_EXPORT_IMPULSE_MIN_FIXED_FRAMES 64u
+#define N60_EXPORT_TAIL_FRACTION 1e-7f /* -140 dB of the peak: the response has ended */
+#define N60_EXPORT_LEAD_FRACTION 1e-5f /* -100 dB of the peak: the leading silence has ended */
+#define N60_EXPORT_HEADROOM_TARGET_DB (-0.5)
+
+/* Largest |x| over `count` samples (0 for none or a null pointer). */
+float n60_export_peak(const float *x, uint64_t count);
+
+/* The render's stop rule after a block. Nothing is judged finished before `horizon` frames (every delay and FIR in the
+ * chain has had time to speak). After that, a path that is still silent (path_peak 0) stops once it has rendered as
+ * long as the longest earlier input (and at least N60_EXPORT_IMPULSE_MIN_FRAMES); a path that spoke stops when the
+ * last block's peak is at or below N60_EXPORT_TAIL_FRACTION of max(path_peak, global_peak) and at least two blocks
+ * have run. Returns 1 to stop, 0 to render another block. */
+int32_t n60_export_render_finished(uint64_t rendered, uint64_t horizon, uint64_t block, uint64_t longest,
+                                   float path_peak, float block_peak, float global_peak);
+
+typedef struct n60_export_path_extent {
+    uint32_t silent;   /* the path's peak is at or below N60_EXPORT_TAIL_FRACTION of global_peak */
+    uint32_t hasLead;  /* a sample above N60_EXPORT_LEAD_FRACTION of global_peak exists */
+    uint64_t lead;     /* index of the first such sample */
+    uint64_t end;      /* one past the last sample above N60_EXPORT_TAIL_FRACTION of global_peak (0 when silent) */
+} n60_export_path_extent;
+
+/* Extent of one recorded path against the peak of the whole set. Returns 1, or 0 for a null pointer. */
+int32_t n60_export_path_extent_of(const float *h, uint64_t count, float global_peak, n60_export_path_extent *out);
+
+typedef struct n60_export_length {
+    uint64_t frames;   /* the exported length */
+    uint64_t needed;   /* the power of two (at least N60_EXPORT_IMPULSE_MIN_FRAMES) that holds end - lead */
+    uint32_t fade;     /* 1: the response is cut, so the tail gets a fade */
+    uint32_t reason;   /* 0 not cut, 1 cut to the fixed length, 2 cut to N60_EXPORT_IMPULSE_MAX_FRAMES */
+} n60_export_length;
+
+/* Length of the exported impulses for responses spanning lead .. end. With has_fixed the user's length, clamped to
+ * N60_EXPORT_IMPULSE_MIN_FIXED_FRAMES .. N60_EXPORT_IMPULSE_MAX_FRAMES, is used and cut with a fade when shorter than
+ * `needed`; without, `needed` up to the maximum. Returns 1, or 0 for a null pointer. */
+int32_t n60_export_plan_length(uint64_t lead, uint64_t end, int32_t has_fixed, int64_t fixed_frames,
+                               n60_export_length *out);
+
+/* One exported path: source[lead ..] copied into `frames` samples (zero filled past the source), then with `fade` a
+ * half-Hann fade over the last max(8, frames / 100) frames (none when frames is not longer than that). Returns 1, or 0
+ * for a null pointer. */
+int32_t n60_export_trim_path(const float *source, uint64_t source_count, uint64_t lead, uint32_t fade, float *out,
+                             uint64_t frames);
+
+/* Headroom (E17 S1 design note 5): one common gain brings the highest |H(f)| over every path, 20 Hz to
+ * min(20 kHz, 0.45 fs), to N60_EXPORT_HEADROOM_TARGET_DB; a quieter chain is not boosted. The scan is a plain struct
+ * the caller owns: begin, add each audible path, finish. Each path is transformed at the next power of two at or above
+ * `frames` (zero padded), so bins are spaced fs / that size. */
+typedef struct n60_export_headroom_scan {
+    double sampleRate;
+    uint64_t frames;
+    uint64_t size;      /* transform size */
+    double bestPower;   /* |H|^2 of the best bin so far */
+    uint64_t bestBin;
+    uint64_t lowBin;
+    uint64_t highBin;
+} n60_export_headroom_scan;
+
+typedef struct n60_export_headroom {
+    double peakDb;      /* -infinity when every path was silent */
+    double peakHz;
+    double gainDb;      /* never positive */
+    double gainLinear;
+} n60_export_headroom;
+
+/* Returns 1, or 0 for a null pointer, a non-positive rate or frames outside 1 .. N60_EXPORT_IMPULSE_MAX_FRAMES. */
+int32_t n60_export_headroom_begin(double sample_rate, uint64_t frames, n60_export_headroom_scan *scan);
+/* `h` holds `count` samples (cut to the scan's frames). Allocates its transform buffer. Returns 1, or 0 for a null
+ * pointer or an allocation failure. */
+int32_t n60_export_headroom_add(n60_export_headroom_scan *scan, const float *h, uint64_t count);
+int32_t n60_export_headroom_finish(const n60_export_headroom_scan *scan, n60_export_headroom *out);
+
+/* 10^(db / 20). */
+double n60_export_db_to_gain(double db);
+
+/* |H(hz)| of an impulse in dB, by direct evaluation of its DTFT (small checks and tests), floored at -3000 dB. */
+double n60_export_magnitude_db(const float *h, uint64_t count, double sample_rate, double hz);
+
+/* out[i] = in[i] x (float) gain_linear; in place when out == in. Returns 1, or 0 for a null pointer. */
+int32_t n60_export_scale(const float *in, uint64_t count, double gain_linear, float *out);
 
 #ifdef __cplusplus
 }
