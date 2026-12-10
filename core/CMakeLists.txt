@@ -705,6 +705,14 @@ add_executable(n60core_upmix_stft_identity_test tests/test_upmix_stft_identity.c
 target_link_libraries(n60core_upmix_stft_identity_test PRIVATE n60core)
 target_include_directories(n60core_upmix_stft_identity_test PRIVATE tests)
 add_test(NAME n60core_upmix_stft_identity COMMAND n60core_upmix_stft_identity_test)
+# On Apple the in-house radix-2 copy is checked bit-exact too (the test picks its hash by N60_FFT_VDSP); other platforms check the
+# tolerance fingerprint only, since libm and compiler rounding make their hashes differ from the macOS references.
+if(N60_FFT_VDSP)
+  add_executable(n60core_upmix_stft_identity_portable_test tests/test_upmix_stft_identity.cpp)
+  target_link_libraries(n60core_upmix_stft_identity_portable_test PRIVATE n60core_portable)
+  target_include_directories(n60core_upmix_stft_identity_portable_test PRIVATE tests)
+  add_test(NAME n60core_upmix_stft_identity_portable COMMAND n60core_upmix_stft_identity_portable_test)
+endif()
 
 # E35 S1: crosstalk cancellation design (n60/xtc.h).
 add_executable(n60core_xtc_test tests/test_xtc.cpp)
