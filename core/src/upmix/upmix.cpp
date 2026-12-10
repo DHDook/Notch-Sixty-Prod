@@ -20,6 +20,7 @@
 #include <new>
 
 #include "../fft.hpp"
+#include "../stft/stft.hpp"
 #include "n60/nothrow_array.hpp"
 
 namespace n60::upmix {
@@ -234,11 +235,7 @@ bool Engine::init(const n60_upmix_config &cfg, float *arena, size_t floats) {
     leftGain_ = leftCount_ ? static_cast<float>(1.0 / std::sqrt(static_cast<double>(leftCount_))) : 0.0f;
     rightGain_ = rightCount_ ? static_cast<float>(1.0 / std::sqrt(static_cast<double>(rightCount_))) : 0.0f;
     // sqrt(Hann) analysis and synthesis; periodic Hann at hop n/4 sums to 2, folded into the synthesis window.
-    for (uint32_t i = 0; i < n; ++i) {
-        const double h = 0.5 * (1.0 - std::cos(2.0 * kPi * i / n));
-        wnd_[i] = static_cast<float>(std::sqrt(h));
-        synth_[i] = static_cast<float>(0.5 * std::sqrt(h));
-    }
+    stft::windows(n, wnd_, synth_);
     float s = cfg.strength;
     target_ = (s >= 0.0f && s <= 1.0f) ? s : (s > 1.0f ? 1.0f : 0.0f);
     reset();
@@ -344,13 +341,13 @@ void Engine::runFrame() N60_RT_NONBLOCKING {
     const uint32_t n = n_, mask = n_ - 1;
     float energy = 0.0f;
     bool quiet = true;
+    stft::analyse(inL_, n, inPos_, wnd_, n, specL_);
+    stft::analyse(inR_, n, inPos_, wnd_, n, specR_);
     for (uint32_t i = 0; i < n; ++i) {
         const uint32_t at = (inPos_ + i) & mask;
         const float l = inL_[at], r = inR_[at];
         energy += l * l + r * r;
         quiet = quiet && l == 0.0f && r == 0.0f;
-        specL_[i] = l * wnd_[i];
-        specR_[i] = r * wnd_[i];
     }
 
     current_ += (target_ - current_) * strengthA_;
@@ -371,10 +368,7 @@ void Engine::runFrame() N60_RT_NONBLOCKING {
             plr_[k] = a * plr_[k];
         }
         for (int j = 0; j < 5; ++j) {
-            float *ola = ola_[j];
-            for (uint32_t i = 0; i < hop_; ++i) fifo_[j][(fifoW_ + i) & mask] = ola[i];
-            for (uint32_t i = 0; i + hop_ < n; ++i) ola[i] = ola[i + hop_];
-            for (uint32_t i = n - hop_; i < n; ++i) ola[i] = 0.0f;
+            stft::popHop(ola_[j], n, hop_, fifo_[j], mask, fifoW_);
         }
         fifoW_ += hop_;
         return;
@@ -468,12 +462,9 @@ void Engine::runFrame() N60_RT_NONBLOCKING {
         out_[j][1] = 0.0f;                  // DC and Nyquist are real
         out_[j][2 * (bins_ - 1) + 1] = 0.0f;
         fft::inverseReal(plan_, out_[j]);
-        float *ola = ola_[j];
-        for (uint32_t i = 0; i < n; ++i) ola[i] += out_[j][i] * synth_[i];
+        stft::overlapAdd(ola_[j], out_[j], synth_, n);
         // The first hop of the accumulator is final: queue it, then slide the accumulator down one hop.
-        for (uint32_t i = 0; i < hop_; ++i) fifo_[j][(fifoW_ + i) & mask] = ola[i];
-        for (uint32_t i = 0; i + hop_ < n; ++i) ola[i] = ola[i + hop_];
-        for (uint32_t i = n - hop_; i < n; ++i) ola[i] = 0.0f;
+        stft::popHop(ola_[j], n, hop_, fifo_[j], mask, fifoW_);
     }
     fifoW_ += hop_;
 }
