@@ -1,4 +1,5 @@
-// Power spectrum, spectrum plan and linear convolution (E21 S14 part 2, gaps G6 and G78).
+// Power spectrum, spectrum plan and linear convolution (E21 S14 part 2, gaps G6 and G78); complex DFT plan (E21 S14
+// part 5, G90: the shell's last Accelerate DFT users call it).
 //
 // Shell analysis maths that used Accelerate call these instead. Offline: control or worker threads only. Create and
 // the one-shot functions allocate; n60_measure_spectrum_plan_power allocates nothing. Deterministic per FFT backend
@@ -20,6 +21,15 @@ struct n60_measure_spectrum_plan {
     n60::fft::offline::RealPlan real;
     std::vector<double> input;
     std::vector<Cplx> spectrum;
+};
+
+// Complex out-of-place DFT of one power-of-two size, in double precision: iterative radix-2, twiddles and work buffer
+// allocated once at create, so execute allocates nothing. Unnormalised in both directions (as vDSP_DFT_Execute): the
+// forward sign is exp(-i), the inverse exp(+i), and the caller scales the inverse by 1/size. Fixed summation order.
+struct n60_measure_dft_plan {
+    uint64_t n = 0;
+    std::vector<Cplx> twiddles;  // exp(-2 pi i k / n), k < n/2
+    std::vector<Cplx> work;
 };
 
 namespace {
@@ -45,9 +55,78 @@ void powerFrom(n60_measure_spectrum_plan &plan, double *power_out) {
     }
 }
 
+bool validDftSize(uint64_t size) {
+    return size >= 2 && size <= N60_MEASURE_MAX_TRANSFORM && (size & (size - 1)) == 0;
+}
+
 }  // namespace
 
 extern "C" {
+
+int32_t n60_measure_dft_plan_create(uint64_t size, n60_measure_dft_plan **plan_out) {
+    if (plan_out == nullptr) return N60_MEASURE_ERR_ARGUMENT;
+    *plan_out = nullptr;
+    if (!validDftSize(size)) return size > N60_MEASURE_MAX_TRANSFORM ? N60_MEASURE_ERR_SIZE : N60_MEASURE_ERR_ARGUMENT;
+    auto *plan = new (std::nothrow) n60_measure_dft_plan;
+    if (plan == nullptr) return N60_MEASURE_ERR_ALLOC;
+    plan->n = size;
+    plan->twiddles.assign(size / 2, Cplx{1.0, 0.0});
+    plan->work.assign(size, Cplx{0.0, 0.0});
+    if (plan->twiddles.size() != size / 2 || plan->work.size() != size) {
+        delete plan;
+        return N60_MEASURE_ERR_ALLOC;
+    }
+    const double step = -2.0 * 3.14159265358979323846 / static_cast<double>(size);
+    for (uint64_t k = 0; k < size / 2; ++k) {
+        plan->twiddles[k] = Cplx{std::cos(step * static_cast<double>(k)), std::sin(step * static_cast<double>(k))};
+    }
+    *plan_out = plan;
+    return N60_MEASURE_OK;
+}
+
+void n60_measure_dft_plan_destroy(n60_measure_dft_plan *plan) { delete plan; }
+
+uint64_t n60_measure_dft_plan_size(const n60_measure_dft_plan *plan) { return plan == nullptr ? 0 : plan->n; }
+
+int32_t n60_measure_dft_plan_execute(n60_measure_dft_plan *plan, int32_t inverse, const float *in_re,
+                                     const float *in_im, float *out_re, float *out_im) {
+    if (plan == nullptr || in_re == nullptr || in_im == nullptr || out_re == nullptr || out_im == nullptr) {
+        return N60_MEASURE_ERR_ARGUMENT;
+    }
+    const uint64_t n = plan->n;
+    Cplx *w = plan->work.data();
+    // Bit-reversed load (the inputs are read fully before any output is written, so aliasing is safe).
+    uint64_t bits = 0;
+    while ((1ull << bits) < n) ++bits;
+    for (uint64_t i = 0; i < n; ++i) {
+        uint64_t r = 0;
+        for (uint64_t b = 0; b < bits; ++b) r |= ((i >> b) & 1ull) << (bits - 1 - b);
+        w[r] = Cplx{static_cast<double>(in_re[i]), static_cast<double>(in_im[i])};
+    }
+    const double sign = inverse != 0 ? -1.0 : 1.0;  // the stored twiddles are the forward ones
+    for (uint64_t len = 2; len <= n; len <<= 1) {
+        const uint64_t half = len / 2;
+        const uint64_t stride = n / len;
+        for (uint64_t base = 0; base < n; base += len) {
+            for (uint64_t k = 0; k < half; ++k) {
+                const Cplx t = plan->twiddles[k * stride];
+                const double wr = t.re;
+                const double wi = sign * t.im;
+                const Cplx a = w[base + k];
+                const Cplx b = w[base + k + half];
+                const double br = b.re * wr - b.im * wi;
+                const double bi = b.re * wi + b.im * wr;
+                w[base + k] = Cplx{a.re + br, a.im + bi};
+                w[base + k + half] = Cplx{a.re - br, a.im - bi};
+            }
+        }
+    }
+    for (uint64_t i = 0; i < n; ++i) {
+        out_re[i] = static_cast<float>(w[i].re);
+        out_im[i] = static_cast<float>(w[i].im);
+    }
+    return N60_MEASURE_OK;
+}
 
 int32_t n60_measure_spectrum_plan_create(uint64_t size, n60_measure_spectrum_plan **plan_out) {
     if (plan_out == nullptr) return N60_MEASURE_ERR_ARGUMENT;

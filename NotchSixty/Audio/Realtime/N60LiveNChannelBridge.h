@@ -14,6 +14,7 @@
 #include "n60/host.h"
 
 #include "n60/adaptive_sample_rate.h"
+#include "n60/block_meter.h"
 #include "n60/clock.h"
 #include "../CoreAudio/N60HostTime.h"
 #include "N60AudioUnitLiveRackBridge.h"
@@ -276,8 +277,8 @@ static inline N60LiveNChannelBridge * _Nullable N60LiveNChannelBridgeCreateFromG
     for (uint32_t physical = 0; physical < N60_LIVE_MAX_PHYSICAL_CHANNELS; ++physical) {
         bridge->safetyLimiterGain[physical] = 1.0f;
     }
-    bridge->safetyLimiterReleaseAlpha = (float)(
-        1.0 - exp(-1.0 / (N60_LIVE_SAFETY_LIMITER_RELEASE_SECONDS * graph->sampleRate))
+    bridge->safetyLimiterReleaseAlpha = n60_release_alpha(
+        N60_LIVE_SAFETY_LIMITER_RELEASE_SECONDS, graph->sampleRate
     );
     atomic_store_explicit(
         &bridge->outputGateOpen,
@@ -483,7 +484,7 @@ static inline bool N60LiveNChannelBridgeConfigureAdaptiveSampleRate(
         || bridge->graph.programLayout.channelCount > N60_ADAPTIVE_SRC_MAX_CHANNELS) {
         return false;
     }
-    if (fabs(inputSampleRate - outputSampleRate) < 0.5) return true;
+    if (n60_rates_match(inputSampleRate, outputSampleRate)) return true;
 
     const uint32_t channels = bridge->graph.programLayout.channelCount;
     N60AdaptiveSRCConfiguration configuration = N60AdaptiveSRCConfigurationMakeDefault(
@@ -532,7 +533,7 @@ static inline bool N60LiveNChannelBridgeConfigureClockSync(
         || bridge->graph.programLayout.channelCount > N60_CLOCK_MAX_CHANNELS) {
         return false;
     }
-    if (fabs(inputSampleRate - outputSampleRate) < 0.5) return true;
+    if (n60_rates_match(inputSampleRate, outputSampleRate)) return true;
 
     const uint32_t channels = bridge->graph.programLayout.channelCount;
     uint32_t ringCapacity = 0u, target = 0u;
@@ -803,17 +804,12 @@ static inline uint32_t N60LiveNChannelApplySafetyLimiter(
         ? frame->physicalChannelCount
         : N60_LIVE_MAX_PHYSICAL_CHANNELS;
     for (uint32_t physical = 0; physical < count; ++physical) {
-        float value = frame->values[physical] * gain;
-        if (!isfinite(value)) value = 0.0f;
-        float limiterGain = bridge->safetyLimiterGain[physical];
-        limiterGain += (1.0f - limiterGain) * bridge->safetyLimiterReleaseAlpha;
-        const float magnitude = fabsf(value);
-        if (magnitude * limiterGain > N60_LIVE_SAFETY_LIMITER_CEILING) {
-            limiterGain = N60_LIVE_SAFETY_LIMITER_CEILING / magnitude;
-            engaged += 1u;
-        }
-        bridge->safetyLimiterGain[physical] = limiterGain;
-        frame->values[physical] = value * limiterGain;
+        bool clamped = false;
+        frame->values[physical] = n60_safety_limiter_step(
+            &bridge->safetyLimiterGain[physical], bridge->safetyLimiterReleaseAlpha,
+            N60_LIVE_SAFETY_LIMITER_CEILING, frame->values[physical] * gain, &clamped
+        );
+        if (clamped) engaged += 1u;
     }
     return engaged;
 }
@@ -1445,10 +1441,10 @@ static inline OSStatus N60LiveNChannelOutputIOProc(
         if (meterDemand) {
             for (uint32_t physicalIndex = 0; physicalIndex < physical.physicalChannelCount; ++physicalIndex) {
                 const float value = physical.values[physicalIndex] * gain;
-                const float magnitude = fabsf(value);
-                if (magnitude > physicalPeak[physicalIndex]) physicalPeak[physicalIndex] = magnitude;
-                physicalSquareSum[physicalIndex] += (double)value * (double)value;
-                if (magnitude > 1.0f) physicalOverRange[physicalIndex] += 1u;
+                n60_block_meter_add(
+                    &physicalPeak[physicalIndex], &physicalSquareSum[physicalIndex],
+                    &physicalOverRange[physicalIndex], value
+                );
             }
             physicalMeterFrames += 1u;
         }
@@ -1486,8 +1482,8 @@ static inline OSStatus N60LiveNChannelOutputIOProc(
             for (uint32_t physicalIndex = 0;
                  physicalIndex < bridge->graph.outputMap.physicalChannelCount;
                  ++physicalIndex) {
-                const float rms = (float)sqrt(
-                    physicalSquareSum[physicalIndex] / (double)physicalMeterFrames
+                const float rms = n60_block_meter_rms(
+                    physicalSquareSum[physicalIndex], physicalMeterFrames
                 );
                 atomic_store_explicit(
                     &bridge->meterPhysicalPeakBits[physicalIndex],

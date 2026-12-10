@@ -1,4 +1,3 @@
-import Accelerate
 import Foundation
 
 /// What the upstream (reference) input channel is. Any input channel with a type label works; there is
@@ -121,28 +120,27 @@ final class QuietZoneUpstreamLeadEstimator {
         let maxLag = min(Int(Self.maximumLagSeconds * fs), n / 4)
         var x = swiftReference
         var d = swiftError
-        var mean: Float = 0
-        vDSP_meanv(x, 1, &mean, vDSP_Length(n)); var negative = -mean
-        vDSP_vsadd(x, 1, &negative, &x, 1, vDSP_Length(n))
-        vDSP_meanv(d, 1, &mean, vDSP_Length(n)); negative = -mean
-        vDSP_vsadd(d, 1, &negative, &d, 1, vDSP_Length(n))
-        var xx: Float = 0, dd: Float = 0
-        vDSP_svesq(x, 1, &xx, vDSP_Length(n))
-        vDSP_svesq(d, 1, &dd, vDSP_Length(n))
+        // Plain double loops (offline, flag-off path): remove the mean, then the signal energies.
+        var meanX = 0.0, meanD = 0.0
+        for i in 0..<n { meanX += Double(x[i]); meanD += Double(d[i]) }
+        meanX /= Double(n); meanD /= Double(n)
+        var xx = 0.0, dd = 0.0
+        for i in 0..<n {
+            let a = Double(x[i]) - meanX, b = Double(d[i]) - meanD
+            x[i] = Float(a); d[i] = Float(b)
+            xx += a * a; dd += b * b
+        }
         guard xx > 0, dd > 0 else { return nil }
-        let norm = Double(xx * dd).squareRoot()
+        let norm = (xx * dd).squareRoot()
         // r[k] = sum x[i] d[i + k]: d lags x by k.
         var r = [Double](repeating: 0, count: 2 * maxLag + 1)
         for k in -maxLag...maxLag {
             let overlap = n - abs(k)
-            var dot: Float = 0
-            x.withUnsafeBufferPointer { xp in
-                d.withUnsafeBufferPointer { dp in
-                    vDSP_dotpr(xp.baseAddress! + max(0, -k), 1, dp.baseAddress! + max(0, k), 1, &dot, vDSP_Length(overlap))
-                }
-            }
+            let xStart = max(0, -k), dStart = max(0, k)
+            var dot = 0.0
+            for i in 0..<overlap { dot += Double(x[xStart + i]) * Double(d[dStart + i]) }
             // Unbiased in the overlap, so a long lag is not penalised.
-            r[k + maxLag] = Double(dot) / norm * Double(n) / Double(overlap)
+            r[k + maxLag] = dot / norm * Double(n) / Double(overlap)
         }
         guard let peak = r.indices.max(by: { r[$0] < r[$1] }) else { return nil }
         var offset = 0.0

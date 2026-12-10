@@ -59,3 +59,38 @@ final class CoreSpectrumPlan {
         _ = n60_measure_spectrum_plan_power(plan, samples, power)
     }
 }
+
+/// A reusable core complex DFT plan of one power-of-two size (`n60_measure_dft_plan_*`, measure v10, G90). It replaces
+/// `vDSP_DFT_zop`: out of place, unnormalised in both directions (the inverse is not scaled by 1/size). `init` allocates
+/// everything; `forward` and `inverse` allocate nothing. Worker threads only; one plan belongs to one thread at a time.
+final class CoreDFTPlan {
+    let size: Int
+    private let plan: OpaquePointer
+
+    /// Nil unless `size` is a power of two of at least 2 (and at most the measurement transform limit).
+    init?(size: Int) {
+        guard size >= 2 else { return nil }
+        var handle: OpaquePointer?
+        guard n60_measure_dft_plan_create(UInt64(size), &handle) == N60_MEASURE_OK, let handle else { return nil }
+        self.size = size
+        plan = handle
+    }
+
+    deinit { n60_measure_dft_plan_destroy(plan) }
+
+    /// Every array holds `size` floats. exp(-i) kernel.
+    func forward(
+        _ inReal: UnsafePointer<Float>, _ inImaginary: UnsafePointer<Float>,
+        _ outReal: UnsafeMutablePointer<Float>, _ outImaginary: UnsafeMutablePointer<Float>
+    ) {
+        _ = n60_measure_dft_plan_execute(plan, 0, inReal, inImaginary, outReal, outImaginary)
+    }
+
+    /// exp(+i) kernel, unscaled: the caller multiplies by 1/size.
+    func inverse(
+        _ inReal: UnsafePointer<Float>, _ inImaginary: UnsafePointer<Float>,
+        _ outReal: UnsafeMutablePointer<Float>, _ outImaginary: UnsafeMutablePointer<Float>
+    ) {
+        _ = n60_measure_dft_plan_execute(plan, 1, inReal, inImaginary, outReal, outImaginary)
+    }
+}

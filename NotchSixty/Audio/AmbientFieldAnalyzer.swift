@@ -1,4 +1,3 @@
-import Accelerate
 import Foundation
 
 enum AmbientSeparationMode: String, Codable, Equatable, Sendable {
@@ -163,7 +162,7 @@ enum AmbientAnalysisError: Error, Equatable, LocalizedError {
         case .transformTooLarge(let size):
             return "Ambient analysis requires an unsupported transform size of \(size) samples."
         case .transformSetupFailed(let size):
-            return "Ambient analysis could not create an Accelerate transform of \(size) samples."
+            return "Ambient analysis could not create a transform of \(size) samples."
         }
     }
 }
@@ -1135,35 +1134,16 @@ private struct AmbientSpectralFrame {
 
 private final class AmbientDFT {
     private let size: Int
-    private let forwardSetup: vDSP_DFT_Setup
-    private let inverseSetup: vDSP_DFT_Setup
+    private let plan: CoreDFTPlan
     private let zeroImaginary: [Float]
 
     init(size: Int) throws {
-        guard let forwardSetup = vDSP_DFT_zop_CreateSetup(
-            nil,
-            vDSP_Length(size),
-            .FORWARD
-        ) else {
-            throw AmbientAnalysisError.transformSetupFailed(size)
-        }
-        guard let inverseSetup = vDSP_DFT_zop_CreateSetup(
-            nil,
-            vDSP_Length(size),
-            .INVERSE
-        ) else {
-            vDSP_DFT_DestroySetup(forwardSetup)
+        guard let plan = CoreDFTPlan(size: size) else {
             throw AmbientAnalysisError.transformSetupFailed(size)
         }
         self.size = size
-        self.forwardSetup = forwardSetup
-        self.inverseSetup = inverseSetup
+        self.plan = plan
         zeroImaginary = [Float](repeating: 0, count: size)
-    }
-
-    deinit {
-        vDSP_DFT_DestroySetup(forwardSetup)
-        vDSP_DFT_DestroySetup(inverseSetup)
     }
 
     func forward(_ source: [Float]) -> AmbientSpectrum {
@@ -1178,8 +1158,7 @@ private final class AmbientDFT {
             zeroImaginary.withUnsafeBufferPointer { inputImaginary in
                 real.withUnsafeMutableBufferPointer { outputReal in
                     imaginary.withUnsafeMutableBufferPointer { outputImaginary in
-                        vDSP_DFT_Execute(
-                            forwardSetup,
+                        plan.forward(
                             inputReal.baseAddress!,
                             inputImaginary.baseAddress!,
                             outputReal.baseAddress!,
@@ -1200,8 +1179,7 @@ private final class AmbientDFT {
             imaginary.withUnsafeBufferPointer { inputImaginary in
                 outputReal.withUnsafeMutableBufferPointer { realResult in
                     outputImaginary.withUnsafeMutableBufferPointer { imaginaryResult in
-                        vDSP_DFT_Execute(
-                            inverseSetup,
+                        plan.inverse(
                             inputReal.baseAddress!,
                             inputImaginary.baseAddress!,
                             realResult.baseAddress!,

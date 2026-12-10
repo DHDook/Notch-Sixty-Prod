@@ -548,6 +548,11 @@ add_executable(n60core_rate_capacity_test tests/test_rate_capacity.cpp)
 target_link_libraries(n60core_rate_capacity_test PRIVATE n60core)
 add_test(NAME n60core_rate_capacity COMMAND n60core_rate_capacity_test)
 
+# E21 S14 part 5 (G87): block meter, rate match and safety limiter kernels moved out of the bridges, eight rates.
+add_executable(n60core_block_meter_test tests/test_block_meter.cpp)
+target_link_libraries(n60core_block_meter_test PRIVATE n60core)
+add_test(NAME n60core_block_meter COMMAND n60core_block_meter_test)
+
 # E7 S2: control-plane asset resampler at all 64 pairs of the eight standard rates.
 add_executable(n60core_resample_test tests/test_resample.cpp)
 target_link_libraries(n60core_resample_test PRIVATE n60core)
