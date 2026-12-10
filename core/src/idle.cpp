@@ -330,6 +330,9 @@ IdleClass idleClassOf(uint32_t kind) N60_RT_NONBLOCKING {
         // E14 S4 (G8): the upmix keeps its STFT frame grid, statistics and pass-through state in step with a graph that never
         // idles (the mask is not shift-invariant, so a skip could not resume like a twin); its tail holds entry until its
         // output is exact zero, so only zeros reach the skipped stages after it.
+        // E38 S18: the HPR dynamics restore is the same: its STFT grids are not shift-invariant, so it keeps running, and its tail
+        // (latency, look-ahead and two stage-A frames) holds entry until its output is exact zero.
+        case N60_STAGE_DYN_RESTORE_HPR:
         case N60_STAGE_UPMIX: return IdleClass::Keep;
         case N60_STAGE_GENERATOR:  // PROBE_FEED runs as the generator
         case N60_STAGE_ANC_INJECT:
@@ -414,6 +417,7 @@ uint32_t plainStageTail(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKI
         case N60_STAGE_LOUDNESS: return loudnessTail(h, r);
         case N60_STAGE_MULTIBAND: return multibandTail(h, r);
         case N60_STAGE_DYN_RESTORE: return restoreTail(h, r);
+        case N60_STAGE_DYN_RESTORE_HPR: return clampFrames(hprIdleFrames(h, r), h->sampleRate);
         case N60_STAGE_BINAURAL: return matrixIdleTail(h, r);
         case N60_STAGE_UPMIX: return upmixstage::idleTail(h, r);
         default: return 0;  // memoryless (gain, M/S, mute, dither, sanitise) and the keep-running and blocker classes
@@ -436,6 +440,7 @@ bool isStructural(uint32_t kind) {
         case N60_STAGE_DELAY:
         case N60_STAGE_FRAC_DELAY:
         case N60_STAGE_BINAURAL:
+        case N60_STAGE_DYN_RESTORE_HPR:
         case N60_STAGE_UPMIX:  // a frame and the overlap-add flush in series; its decorrelator decay is counted in its own tail
         case N60_STAGE_ROOM_FIR_TWO_BAND: return true;
         default: return false;
@@ -446,7 +451,7 @@ bool isStructural(uint32_t kind) {
 // skipped. The other keep-running stages (meters, analyser taps, thermal limiter) write no signal of their own.
 bool hasIdleTail(uint32_t kind) N60_RT_NONBLOCKING {
     const IdleClass c = idleClassOf(kind);
-    return c == IdleClass::Safe || kind == N60_STAGE_UPMIX;
+    return c == IdleClass::Safe || kind == N60_STAGE_UPMIX || kind == N60_STAGE_DYN_RESTORE_HPR;
 }
 
 void aggregate(SnapHeader *h) {

@@ -297,6 +297,7 @@ uint32_t rankOf(uint32_t kind) {
     if (kind == N60_STAGE_CLEANUP) return 37;           // ABI v22: after the generator, before the denoiser (rank 40)
     if (kind == N60_STAGE_IMAGE) return 96;             // ABI v23: after the EQ tap, before the de-esser and the compressor
     if (kind == N60_STAGE_LOUDNESS) return 97;          // ABI v24: after IMAGE, before the de-esser
+    if (kind == N60_STAGE_DYN_RESTORE_HPR) return 112;  // ABI v64 (E38 S18): the same rank as the gain engine
     if (kind == N60_STAGE_DYN_RESTORE) return 112;      // ABI v62 (E38 S13): after the expander (110), before ANALYSER_TAP_DYN (115)
     if (kind == N60_STAGE_MULTIBAND) return 99;         // ABI v25: after the de-esser, before the compressor (100)
     if (kind == N60_STAGE_DEESS) return 98;             // ABI v23: after IMAGE (and the S12c loudness slot at 97), before the compressor (100)
@@ -1377,6 +1378,7 @@ UpstreamKind upstreamKindOf(uint32_t kind) {
         case N60_STAGE_LOUDNESS:
         case N60_STAGE_DEESS:
         case N60_STAGE_MULTIBAND:
+        case N60_STAGE_DYN_RESTORE_HPR:  // E38 S18: separator arena, rings and the ceiling queue
         case N60_STAGE_DYN_RESTORE:  // E38 S13: band split, detectors, rings and the ceiling queue
         case N60_STAGE_MIMO:
         case N60_STAGE_MIMO_ROUTED:

@@ -129,6 +129,17 @@ if selected e38_dynrestore_reference; then
     echo "::endgroup::"
 fi
 
+# E38 S18: HPR dynamics restore (Attacks, Contrast S-curve, ceiling) at the eight standard rates.
+if selected e38_restore_hpr_reference; then
+    echo "::group::e38_restore_hpr_reference"
+    if python3 -I ci/acoustic_reference_lab/e38_restore_hpr_reference.py; then
+        passed+=(e38_restore_hpr_reference)
+    else
+        failed+=(e38_restore_hpr_reference)
+    fi
+    echo "::endgroup::"
+fi
+
 # E33 S27 (G52): linear-phase EQ lengths (21, 85, 170, 340 ms) against an RBJ model at the eight rates.
 if selected e33_eq_linear_length_reference; then
     echo "::group::e33_eq_linear_length_reference"

@@ -877,3 +877,8 @@ add_test(NAME n60core_shed COMMAND n60core_shed_test)
 add_executable(n60core_stage_latency_test tests/test_stage_latency.cpp)
 target_link_libraries(n60core_stage_latency_test PRIVATE n60core)
 add_test(NAME n60core_stage_latency COMMAND n60core_stage_latency_test)
+# E38 S18: the HPR dynamics restore stage (ABI v64).
+add_executable(n60core_restore_hpr_test tests/test_restore_hpr.cpp)
+target_link_libraries(n60core_restore_hpr_test PRIVATE n60core)
+target_include_directories(n60core_restore_hpr_test PRIVATE tests src)
+add_test(NAME n60core_restore_hpr COMMAND n60core_restore_hpr_test)

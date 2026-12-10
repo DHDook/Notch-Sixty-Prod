@@ -7,8 +7,10 @@
 //    with the pre-extraction values within a tight relative tolerance. The two FFT backends (vDSP, in-house radix-2) and the
 //    compilers differ only in rounding, which this tolerance absorbs; any real change to the analysis, masks or overlap-add
 //    moves the projection far outside it.
-//  - bit-exact hash (Apple builds only, where the references were recorded): one FNV-1a hash over every output sample, per FFT
-//    backend (n60core links vDSP and defines N60_FFT_VDSP; n60core_portable is the in-house radix-2 copy).
+//  - bit-exact hash (Apple Release builds only, NDEBUG): one FNV-1a hash over every output sample, per FFT backend (n60core
+//    links vDSP and defines N60_FFT_VDSP; n60core_portable is the in-house radix-2 copy). The references were recorded in
+//    Release; a Debug build (no optimisation, different floating-point contraction) rounds differently, so Debug runs only
+//    the fingerprint check (E38 S18, G71).
 // Run with "print" to emit the reference block (used once, on the pre-extraction engine).
 #include <cmath>
 #include <cstdint>
@@ -37,7 +39,7 @@ constexpr int kChannels = 12;  // 7.1.4
 const double kRates[kRateCount] = {44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000};
 const double kEnergy[kRateCount][kChannels] = UPMIX_STFT_ENERGY;
 const double kProjection[kRateCount][kChannels] = UPMIX_STFT_PROJECTION;
-#if defined(__APPLE__)
+#if defined(__APPLE__) && defined(NDEBUG)
 #if defined(N60_FFT_VDSP)
 const uint64_t kHash[kRateCount] = UPMIX_STFT_HASH_VDSP;
 #else
@@ -118,7 +120,7 @@ int main(int argc, char **argv) {
             }
         }
         hashes[r] = h;
-#if defined(__APPLE__)
+#if defined(__APPLE__) && defined(NDEBUG)
         if (!print && h != kHash[r]) {
             std::fprintf(stderr, "FAIL upmix output not bit-identical at %.0f: 0x%016llxull\n", rate, static_cast<unsigned long long>(h));
             ++failures;

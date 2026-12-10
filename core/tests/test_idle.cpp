@@ -943,6 +943,69 @@ void upmixIdleAt(double rate) {
     }
 }
 
+// ---- E38 S18: the HPR dynamics restore keeps running while idle -----------------------------------------------------
+//
+// DYN_RESTORE_HPR is class Keep (its STFT grids are not shift-invariant): on the idle path it runs on the zero lanes so its
+// grids, loudness history and ceiling advance exactly as in the never-idle twin, while the stage after it (a PEQ) is
+// skipped. Its tail (latency, look-ahead and two stage-A frames) holds entry until the twin's output is exact zero.
+void restoreHprIdleAt(double rate) {
+    gCase = "dynamics restore hpr";
+    n60_restore_hpr_settings hs{};
+    hs.structSize = sizeof hs;
+    n60_restore_hpr_default_settings(&hs);
+    hs.attacks = 1.0f;
+    hs.contrast = 1.0f;
+    std::vector<float> hp(N60_RESTORE_HPR_PARAM_COUNT);
+    n60_restore_hpr_build_params(&hs, rate, hp.data(), N60_RESTORE_HPR_PARAM_COUNT, nullptr);
+    Built ba, bb;
+    for (Built *b : {&ba, &bb}) {
+        b->begin(rate, 2);
+        b->add(N60_STAGE_SANITISE, 1, {});
+        b->add(N60_STAGE_DYN_RESTORE_HPR, 20, hp, maskOf(0, 2));  // alone: a biquad's unflushed tail would not reach exact zero in 0.6 s
+        b->add(N60_STAGE_FINAL_METER, 99, {});
+    }
+    Rig a, b;
+    check(a.build(ba.finish(), true) && b.build(bb.finish(), false), "build", rate);
+    if (a.g == nullptr || b.g == nullptr) { gCase = ""; return; }
+    const uint32_t burstBlocks = static_cast<uint32_t>(0.6 * rate / kBlock) + 1;
+    n60_idle_status st = a.step(0.5f);
+    b.step(0.5f);
+    const uint32_t hold = st.holdFrames;
+    const uint32_t silenceBlocks = hold / kBlock + static_cast<uint32_t>(0.5 * rate / kBlock) + 4;
+    const uint32_t resumeBlocks = static_cast<uint32_t>(0.4 * rate / kBlock) + 1;
+    const uint32_t total = burstBlocks + silenceBlocks + resumeBlocks;  // ends loud: a second silence would re-enter idle
+    int64_t lastLoud = -1, firstIdle = -1;
+    bool wasIdle = false;
+    float worst = 0;
+    for (uint32_t k = 1; k < total; ++k) {
+        const bool loud = k < burstBlocks || (k >= burstBlocks + silenceBlocks && k < burstBlocks + silenceBlocks + resumeBlocks);
+        st = a.step(loud ? 0.5f : 0.0f);
+        b.step(loud ? 0.5f : 0.0f);
+        for (uint32_t c = 0; c < 2; ++c) {
+            for (uint32_t i = 0; i < kBlock; ++i) {
+                worst = std::max(worst, std::fabs(a.out[c][i] - b.out[c][i]));
+                if (k >= burstBlocks && k < burstBlocks + silenceBlocks && std::fabs(b.out[c][i]) > kBound) lastLoud = k;
+            }
+        }
+        if (st.idle != 0 && firstIdle < 0) firstIdle = k;
+        if (firstIdle >= 0 && k < burstBlocks + silenceBlocks) {
+            float twin = 0;
+            for (uint32_t c = 0; c < 2; ++c) for (uint32_t i = 0; i < kBlock; ++i) twin = std::max(twin, std::fabs(b.out[c][i]));
+            check(twin == 0.0f, "the never-idle twin is exact zero once the graph is idle", rate, twin);
+        }
+        if (st.idle != 0 && wasIdle) check(a.peak() == 0.0f, "idle blocks are exact zeros", rate, a.peak());
+        wasIdle = st.idle != 0;
+    }
+    check(firstIdle > 0, "the graph entered idle", rate, static_cast<double>(firstIdle));
+    check(firstIdle > lastLoud, "entry no earlier than the twin's last output above 2^-24", rate, static_cast<double>(firstIdle),
+          static_cast<double>(lastLoud));
+    check(st.refusedTail == 0 && st.entries == 1, "one entry, nothing refused", rate, static_cast<double>(st.entries));
+    check(worst <= kResume, "output matches the never-idle twin within the resume bound", rate, worst, kResume);
+    std::fprintf(stderr, "  %-22s %.0f: hold %.2f s, entry block %lld, worst diff %g\n", gCase, rate, hold / rate,
+                 static_cast<long long>(firstIdle), worst);
+    gCase = "";
+}
+
 int main() {
     // E23 G102: N60_IDLE_TWO_WORKERS_ONLY=1 runs only the two-worker cases (the macos-full ThreadSanitizer step).
     const char *twoOnly = std::getenv("N60_IDLE_TWO_WORKERS_ONLY");
@@ -975,6 +1038,7 @@ int main() {
         incrementalAt(rate);
         lastKindsAt(rate);
         upmixIdleAt(rate);
+        restoreHprIdleAt(rate);
         loudnessHoldAt(rate);
         twoWorkersAt(rate);
         if (rate == 44100 || rate == 384000) loudnessAt(rate);
