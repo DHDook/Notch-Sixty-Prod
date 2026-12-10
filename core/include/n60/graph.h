@@ -35,7 +35,7 @@ extern "C" {
 #endif
 
 /* Bumped on any incompatible change to a struct or function below. */
-#define N60_GRAPH_ABI_VERSION 63u
+#define N60_GRAPH_ABI_VERSION 64u
 
 typedef struct n60_graph n60_graph; /* opaque */
 
@@ -141,7 +141,9 @@ typedef enum n60_stage_kind {
     /* ABI v60 (E14 S2). Stereo upmix: see "Upmix" below. */
     N60_STAGE_UPMIX = 57,            /* position 2.5: after METER_IN, before GAIN and the generator. laneMask only. */
     /* ABI v62 (E38 S13), v63 (E38 S14: Attacks and Contrast replace Amount and Character). Dynamics restore: see below. */
-    N60_STAGE_DYN_RESTORE = 58       /* position 11.2: after the EXPANDER, before ANALYSER_TAP_DYN and METER_OUT. laneMask only. */
+    N60_STAGE_DYN_RESTORE = 58,      /* position 11.2: after the EXPANDER, before ANALYSER_TAP_DYN and METER_OUT. laneMask only. */
+    /* ABI v64 (E38 S18). The HPR engine of the dynamics restore: see "Dynamics restore, HPR engine" below. */
+    N60_STAGE_DYN_RESTORE_HPR = 59   /* position 11.2 (the same as N60_STAGE_DYN_RESTORE). laneMask only. */
 } n60_stage_kind;
 
 /* Dynamics restore (ABI v62, E38 S13; v63, E38 S14; docs/epics/E38.md design note I7). N60_STAGE_DYN_RESTORE lifts the short level rises
@@ -206,6 +208,57 @@ void n60_restore_default_settings(n60_restore_settings *out);
  * N60_RESTORE_PARAM_COUNT; ABI_MISMATCH when settings->structSize is smaller than the first version. *outCount (optional)
  * receives the count. The lane mask and the excluded lane's membership are checked by n60_graph_build. */
 n60_status n60_restore_build_params(const n60_restore_settings *settings, double sampleRate, float *params, uint32_t capacity, uint32_t *outCount);
+
+/* Dynamics restore, HPR engine (ABI v64, E38 S18; docs/epics/E38.md design note I7b). N60_STAGE_DYN_RESTORE_HPR restores what
+ * limiting took out of a master by separating it first: a cascade of two median-filter separations (core/src/restore_hpr;
+ * Fitzgerald, DAFx 2010; Driedger, Mueller and Disch, ISMIR 2014) splits each lane into harmonic h, percussive p and
+ * residual r, and the output is
+ *     y = x_d + (g_C - 1) h_d + ISTFT_B( M_P (g_P(k) - 1) R ),
+ * x_d the input delayed by the latency, g_C the Contrast gain and g_P(k) the Attacks gain of bin k. With Attacks 0 and
+ * Contrast 0 the output is x_d bit for bit (a pure delay). Music only: the Attacks gain depends on the settings and never on the
+ * signal, and Contrast on the 400 ms momentary loudness of h against its gated integrated loudness. Lanes: laneMask only
+ * (laneA = laneB = 0, capacityFrames 0), 1..64 lanes with lanes x rate <= N60_RESTORE_HPR_MAX_LANE_RATE (8 lanes at 384 kHz,
+ * 64 lanes at 48 kHz; BAD_ARGUMENT above). paramCount N60_RESTORE_HPR_PARAM_COUNT (11):
+ *  [0] attacks -1..1 (above 0 Punch lifts the percussive part, below 0 Soften turns it down, by attacks x w(k) x Range dB),
+ *  [1] contrast 0..1, [2] range dB 3..12 (the largest change of either control), [3] reference window s 5..30, [4] link % 0..100
+ *  (the separator's linked masks), [5]..[7] band amounts % 0..150 (low, mid, high; w(k) is their log-frequency interpolation
+ *  with one-octave raised-cosine transitions at the corners), [8], [9] corners Hz (40..7000, ascending by half an octave,
+ *  below 0.45 x rate), [10] excluded lane + 1 (0 none; topology: the lane, usually the LFE, is not separated: it is delayed by the
+ *  latency and multiplied by the mains' Contrast gain, with no Attacks gain). Live: [0]..[9]; [10] is UNSUPPORTED live.
+ * Contrast: L_h is the K-weighted (ITU-R BS.1770-4) 400 ms momentary loudness of h over the mains lanes, updated every 100 ms;
+ *  L_ref the gated integrated loudness over the last [3] s (-70 LUFS absolute gate, -10 LU relative gate). With x = L_h - L_ref
+ *  (LU) the target is R(x) = contrast k x (1 - exp(-x^2 / (2 s^2))) for x > 0 (a smooth S: flat at 0, no knee) and
+ *  g_C dB = Range tanh(R / Range); it eases to 0 while L_ref is below -70 LUFS, and is smoothed in dB (200 ms rise, 400 ms
+ *  fall). Safety ceiling: y' = r + c d with r = x_d, d = y - x_d, c in [0, 1] one value for the group, T = max(-1 dBFS, |r|),
+ *  5 ms look-ahead and 50 ms release, so no sample exceeds max(-1 dBFS, |x_d|).
+ * Latency: N60_STAGE latency = separator latency (N1 + N1/4 + N2 + 2 N2/4: 5504 at 48 kHz) + the ceiling's look-ahead (5 ms),
+ *  119.7 ms at 48 kHz; reported by n60_stage_latency. Realtime: no allocation (the separator, the rings and the ceiling queue are in
+ *  the snapshot arena, sized at build), no locks; the work is spread over the hops (stage A one hop apart per stage-B hop), the
+ *  output does not depend on the block size. A same-rate rebuild with the same id, mask and excluded lane carries the running
+ *  state (a bounded copy of the arena, charged to the callback budget). Sample rate: 8 kHz to 768 kHz (tested 44.1 to 384 kHz).
+ *  Reset: a new snapshot starts from silence. Read with n60_graph_read_restore (the readback's appended fields). */
+#define N60_RESTORE_HPR_PARAM_COUNT 11u
+#define N60_RESTORE_HPR_MAX_LANE_RATE 3072000.0 /* lanes x sample rate: 8 x 384 kHz */
+
+typedef struct n60_restore_hpr_settings {
+    uint32_t structSize;
+    float attacks;                /* -1..1: Soften below 0, Punch above */
+    float contrast;               /* 0..1 */
+    float rangeDb;                /* 3..12 */
+    float referenceWindowS;       /* 5..30 */
+    float linkPercent;            /* 0..100 */
+    float bandAmountPercent[3];   /* 0..150, low first */
+    float cornerHz[2];            /* 40..7000, ascending */
+    uint32_t excludedLanePlusOne; /* 0 none, else 1 + the output lane that is not separated */
+} n60_restore_hpr_settings;
+
+/* Pure. The defaults: attacks 0.25, contrast 0.25, range 6 dB, reference window 10 s, link 100%, band amounts 100%,
+ * corners 120 Hz and 3.5 kHz, no excluded lane. */
+void n60_restore_hpr_default_settings(n60_restore_hpr_settings *out);
+/* Pure. Like n60_restore_build_params for the HPR engine: writes N60_RESTORE_HPR_PARAM_COUNT values. OK; BAD_ARGUMENT for a
+ * null pointer, a value out of range, corners out of order or a small capacity; ABI_MISMATCH for a small structSize. */
+n60_status n60_restore_hpr_build_params(const n60_restore_hpr_settings *settings, double sampleRate, float *params, uint32_t capacity,
+                                        uint32_t *outCount);
 
 /* Upmix (ABI v60, E14 S2; docs/epics/E14.md). N60_STAGE_UPMIX turns the stereo programme on the front pair into the lanes
  * of a wider layout with the correlation-mask engine of n60/upmix.h: a centre from the front image, ambience to the
@@ -1170,6 +1223,16 @@ typedef struct n60_restore_readback {
     float ceilingMaxDb;
     float averageLiftDb;
     uint32_t latencyFrames;
+    /* ABI v64 (E38 S18), appended. The gain engine reports engineKind 0 and zeros; the HPR engine engineKind 1: contrastGainDb
+     * is its Contrast gain at the end of the last block, and the shares are the harmonic, percussive and residual power over
+     * 3 s as dB of their sum (each <= 0; the three powers add to 1). For the HPR engine liftNowDb is the Attacks gain
+     * (percussive-energy weighted over the bins of each band) plus the Contrast gain, liftMaxDb the largest of that since the
+     * previous read. */
+    uint32_t engineKind;
+    float contrastGainDb;
+    float shareHarmonicDb;
+    float sharePercussiveDb;
+    float shareResidualDb;
 } n60_restore_readback;
 n60_status n60_graph_read_restore(n60_graph *graph, uint32_t stageId, n60_restore_readback *out);
 

@@ -63,6 +63,7 @@
 #include "stages_restore.hpp"
 
 #include "band_split.hpp"
+#include "restore_ceiling.hpp"
 #include "simd/simd.hpp"
 
 #include <algorithm>
@@ -509,26 +510,17 @@ void splitPair(RsShared &S, float *const *lanes, const uint32_t *laneIdx, uint32
 }
 
 // Pushes q (frame `frame`) into the sliding minimum over Lc + 1 frames and the boxcar; returns A in 2^-24 units.
+// The queue itself is shared with the HPR engine (restore_ceiling.hpp); the state fields stay in RsRun.
 uint32_t ceilingPush(RsShared &S, uint32_t q) N60_RT_NONBLOCKING {
     RsRun &u = S.run;
-    const uint32_t cap = S.Lc + 1;
-    uint32_t *val = dqVal(S), *idx = dqIdx(S);
-    while (u.dqCount != 0 && val[(u.dqHead + u.dqCount - 1) % cap] >= q) --u.dqCount;
-    const uint32_t at = (u.dqHead + u.dqCount) % cap;
-    val[at] = q;
-    idx[at] = u.frame;
-    ++u.dqCount;
-    while (u.frame - idx[u.dqHead] > S.Lc) {
-        u.dqHead = (u.dqHead + 1) % cap;
-        --u.dqCount;
-    }
-    const uint32_t m = val[u.dqHead];
-    uint32_t *box = boxOf(S);
-    u.boxSum = u.boxSum - box[u.boxPos] + m;
-    box[u.boxPos] = m;
-    u.boxPos = u.boxPos + 1 == cap ? 0u : u.boxPos + 1;
-    ++u.frame;
-    return static_cast<uint32_t>(u.boxSum / cap);
+    restore_ceiling::State st{u.dqHead, u.dqCount, u.boxPos, u.frame, u.boxSum};
+    const uint32_t a = restore_ceiling::push(st, dqVal(S), dqIdx(S), boxOf(S), S.Lc, q);
+    u.dqHead = st.dqHead;
+    u.dqCount = st.dqCount;
+    u.boxPos = st.boxPos;
+    u.frame = st.frame;
+    u.boxSum = st.boxSum;
+    return a;
 }
 
 bool atRest(RsShared &S) {
@@ -549,12 +541,12 @@ uint32_t excludedIndex(uint64_t mask, float plusOne) {
 
 const StageRec *findRestore(const SnapHeader *h, uint32_t id) {
     const StageRec *r = findStage(h, id);
-    return r != nullptr && r->kind == N60_STAGE_DYN_RESTORE ? r : nullptr;
+    return r != nullptr && (r->kind == N60_STAGE_DYN_RESTORE || r->kind == N60_STAGE_DYN_RESTORE_HPR) ? r : nullptr;
 }
 
 }  // namespace
 
-bool isRestoreKind(uint32_t kind) N60_RT_NONBLOCKING { return kind == N60_STAGE_DYN_RESTORE; }
+bool isRestoreKind(uint32_t kind) N60_RT_NONBLOCKING { return kind == N60_STAGE_DYN_RESTORE || kind == N60_STAGE_DYN_RESTORE_HPR; }
 
 bool restoreParamOk(uint32_t idx, float v, double rate) {
     switch (idx) {
@@ -577,6 +569,7 @@ bool restoreParamOk(uint32_t idx, float v, double rate) {
 }
 
 n60_status validateRestoreStage(const n60_stage_desc &s, double rate, uint32_t outCh) {
+    if (s.kind == N60_STAGE_DYN_RESTORE_HPR) return hprValidateStage(s, rate, outCh);
     if (!(rate >= 8000.0 && rate <= 768000.0) || !isRestoreKind(s.kind) || s.capacityFrames != 0) return N60_STATUS_BAD_ARGUMENT;
     if (s.laneMask == 0 || s.laneA != 0 || s.laneB != 0) return N60_STATUS_BAD_ARGUMENT;
     if (outCh < 64 && (s.laneMask >> outCh) != 0) return N60_STATUS_BAD_ARGUMENT;
@@ -594,14 +587,23 @@ n60_status validateRestoreStage(const n60_stage_desc &s, double rate, uint32_t o
 
 void restoreSizes(const n60_stage_desc &s, double rate, size_t &perLane, size_t &shared) {
     perLane = 0;
+    if (s.kind == N60_STAGE_DYN_RESTORE_HPR) {
+        shared = hprSharedBytes(s, rate);
+        return;
+    }
     shared = layoutFor(static_cast<uint32_t>(std::popcount(s.laneMask)), rate).total;
 }
 
-uint32_t restoreLatency(const SnapHeader *h, const StageRec &) N60_RT_NONBLOCKING {
+uint32_t restoreLatency(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKING {
+    if (r.kind == N60_STAGE_DYN_RESTORE_HPR) return hprLatency(h, r);
     return std::max<uint32_t>(1u, static_cast<uint32_t>(kLatencyMs * 1e-3 * h->sampleRate + 0.5));
 }
 
 void restoreInit(SnapHeader *h, const StageRec &r) {
+    if (r.kind == N60_STAGE_DYN_RESTORE_HPR) {
+        hprInit(h, r);
+        return;
+    }
     const float *p = paramsOf(h, r);
     const double rate = h->sampleRate;
     RsShared &S = *new (sharedState(h, r)) RsShared{};
@@ -647,6 +649,7 @@ void restoreInit(SnapHeader *h, const StageRec &r) {
 uint64_t restoreCarry(SnapHeader *from, SnapHeader *to) N60_RT_NONBLOCKING {
     uint64_t bytes = 0;
     if (from == nullptr || to == nullptr || from->sampleRate != to->sampleRate) return bytes;
+    bytes += hprCarry(from, to);
     const StageRec *src = stages(from);
     StageRec *dst = stages(to);
     for (uint32_t i = 0; i < to->stageCount; ++i) {
@@ -819,6 +822,10 @@ void runSegment(RsShared &S, float *const *lanes, const uint32_t *laneIdx, const
 }
 
 void runRestore(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames) N60_RT_NONBLOCKING {
+    if (r.kind == N60_STAGE_DYN_RESTORE_HPR) {
+        hprRun(h, r, lanes, frames);
+        return;
+    }
     const float *p = paramsOf(h, r);
     RsShared &S = *reinterpret_cast<RsShared *>(sharedState(h, r));
     applyEdits(S, p);
@@ -984,6 +991,7 @@ void runRestore(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frames
 }
 
 n60_status validateRestoreParam(const SnapHeader *h, const StageRec &r, uint32_t idx, float value) N60_RT_NONBLOCKING {
+    if (r.kind == N60_STAGE_DYN_RESTORE_HPR) return hprValidateParam(h, r, idx, value);
     if (idx >= r.paramCount || !restoreParamOk(idx, value, h->sampleRate)) return N60_STATUS_BAD_ARGUMENT;
     if (idx == kCorner0 || idx == kCorner1) {
         // The corners stay ascending by half an octave, as at build.
@@ -1003,6 +1011,9 @@ RestoreIdle restoreIdle(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKI
 bool readRestore(const SnapHeader *h, uint32_t stageId, n60_restore_readback *out) {
     const StageRec *r = findRestore(h, stageId);
     if (r == nullptr) return false;
+    if (r->kind == N60_STAGE_DYN_RESTORE_HPR) return hprRead(h, *r, out);
+    out->engineKind = 0;
+    out->contrastGainDb = out->shareHarmonicDb = out->sharePercussiveDb = out->shareResidualDb = 0.0f;
     RsShared &S = *reinterpret_cast<RsShared *>(sharedState(const_cast<SnapHeader *>(h), *r));
     for (uint32_t b = 0; b < kBands; ++b) {
         out->liftNowDb[b] = bitsToFloat(S.liftNow[b].load(std::memory_order_relaxed));

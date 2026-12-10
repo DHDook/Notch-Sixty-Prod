@@ -83,8 +83,35 @@ public:
     void setLink(float link) N60_RT_NONBLOCKING;
     // `frames` samples per lane. in[c] must be non-null for every lane (including the excluded one) and is read; per-callback peak work scales with lanes and N1 (stage B and one stage-A job can land in the same callback; S18 caps lanes or splits per lane); xd[c], h[c], p[c] and r[c] (each array and each pointer may be null to skip)
     // receive the delayed input and its three parts. Output arrays must not alias the input.
-    void process(const float *const *in, float *const *xd, float *const *h, float *const *p, float *const *r, uint32_t frames)
-        N60_RT_NONBLOCKING;
+    // `e` (optional, E38 S18) receives the remix: ISTFT_B(M_P . gm1 . R), the percussive part with the per-bin gain minus one
+    // that remixGain() holds, aligned with xd, h, p and r (0 for the excluded lane). While every gm1 value is 0 (and for four hops
+    // after) the second inverse transform is skipped and e is exactly 0.
+    void process(const float *const *in, float *const *xd, float *const *h, float *const *p, float *const *r, uint32_t frames,
+                 float *const *e = nullptr) N60_RT_NONBLOCKING;
+
+    // E38 S18. Per stage-B bin (binsB() values) gain minus one applied to the percussive part by `e`; the caller writes it
+    // between process calls (the next stage-B hop reads it).
+    float *remixGain() { return gm1_; }
+    uint32_t binsB() const { return binsB_; }
+    // Mean over the separated lanes of the percussive bin power |M_P R|^2 at the last stage-B hop (binsB() values).
+    const float *percussivePower() const { return percPow_; }
+    // Input samples until the next stage-B hop (1..hop). A process call of at most this many frames never straddles one.
+    uint32_t slotRemaining() const { return hop2_ - slotPos_; }
+    uint32_t slotPosition() const { return slotPos_; }
+    uint32_t hopB() const { return hop2_; }
+    size_t stateFloats() const { return stateFloats_; }
+    // Sums of h^2, p^2 and r^2 over the separated lanes and samples since the last call, then cleared.
+    void takeEnergy(double out[3]) N60_RT_NONBLOCKING {
+        for (int i = 0; i < 3; ++i) {
+            out[i] = energy_[i];
+            energy_[i] = 0.0;
+        }
+    }
+    // Modelled work (floating-point operation estimates, not time) of the last process call, for the per-callback bound.
+    uint64_t workLastCall() const { return workLast_; }
+    // Control or realtime thread at a rebuild: continue from `from`'s running state when both were initialised with the same
+    // configuration. Copies the mutable arena (about 1 MB per lane at 384 kHz) and the counters; false when they differ.
+    bool copyStateFrom(const Separator &from) N60_RT_NONBLOCKING;
 
     uint32_t latencyFrames() const { return latency_; }
     uint32_t frameLengthA() const { return n1_; }
@@ -111,6 +138,8 @@ private:
         float *histB = nullptr;                  // kHistoryB * binsB
         float *hmedB = nullptr;                  // binsB
         float *exRing = nullptr;                 // excluded lane: latency_ floats
+        float *outE = nullptr;                   // N2 + 2 (the remix spectrum)
+        float *olaE = nullptr, *fifoE = nullptr; // N2 each
     };
 
     void startFrameA() N60_RT_NONBLOCKING;
@@ -129,7 +158,11 @@ private:
     // Position counters (all lanes advance in lockstep).
     uint32_t slotPos_ = 0, slot_ = 0, posR_ = 0, posD_ = 0, posEx_ = 0;
     uint32_t readA_ = 0, writeA_ = 0, readB_ = 0, writeB_ = 0, frameStartA_ = 0, nextJob_ = 0, jobsLast_ = 0;
-    uint32_t curA_ = 0, curB5_ = 0, curB3_ = 0;
+    uint32_t curA_ = 0, curB5_ = 0, curB3_ = 0, holdE_ = 0;
+    uint64_t workLast_ = 0, workCall_ = 0;
+    double energy_[3] = {0.0, 0.0, 0.0};
+    float *stateBase_ = nullptr, *gm1_ = nullptr, *percPow_ = nullptr;
+    size_t stateFloats_ = 0;
     Lane lane_[kMaxLanes];
 
     float *wnd1_ = nullptr, *syn1_ = nullptr, *wnd2_ = nullptr, *syn2_ = nullptr;
