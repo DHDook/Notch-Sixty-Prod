@@ -123,14 +123,48 @@ enum ProductionAnalysisSelection {
 
 /// Left, Right, Mid and Side of a stereo pair. The same value goes on both sides so a one-signal view feeds the
 /// two-sided analysers unchanged. Mid and Side are the half sum and half difference, so a mono signal has no Side.
+/// The per-sample maths is the core's `n60_measure_stereo_view` (measure v12, E21 S15 part 2).
 enum StereoViewTransform {
-    static func apply(_ view: AnalysisView, left: Float, right: Float) -> (Float, Float) {
+    static func code(_ view: AnalysisView) -> UInt32 {
         switch view {
-        case .left: return (left, left)
-        case .right: return (right, right)
-        case .mid: let m = 0.5 * (left + right); return (m, m)
-        case .side: let s = 0.5 * (left - right); return (s, s)
-        default: return (left, right)
+        case .left: return N60_MEASURE_VIEW_LEFT
+        case .right: return N60_MEASURE_VIEW_RIGHT
+        case .mid: return N60_MEASURE_VIEW_MID
+        case .side: return N60_MEASURE_VIEW_SIDE
+        default: return N60_MEASURE_VIEW_STEREO
+        }
+    }
+
+    /// Applies `view` to the first `frames` samples of `left` and `right` into `outLeft` and `outRight` (grown when
+    /// shorter; never shrunk).
+    static func apply(
+        _ view: AnalysisView, left: [Float], right: [Float], frames: Int, outLeft: inout [Float], outRight: inout [Float]
+    ) {
+        let count = min(frames, left.count, right.count)
+        if outLeft.count < count { outLeft = [Float](repeating: 0, count: count) }
+        if outRight.count < count { outRight = [Float](repeating: 0, count: count) }
+        guard count > 0 else { return }
+        left.withUnsafeBufferPointer { l in
+            right.withUnsafeBufferPointer { r in
+                outLeft.withUnsafeMutableBufferPointer { ol in
+                    outRight.withUnsafeMutableBufferPointer { or in
+                        _ = n60_measure_stereo_view(
+                            code(view), l.baseAddress, r.baseAddress, UInt64(count), ol.baseAddress, or.baseAddress)
+                    }
+                }
+            }
+        }
+    }
+
+    /// In place on both buffers.
+    static func applyInPlace(_ view: AnalysisView, left: inout [Float], right: inout [Float], frames: Int) {
+        let count = min(frames, left.count, right.count)
+        guard count > 0, code(view) != N60_MEASURE_VIEW_STEREO else { return }
+        left.withUnsafeMutableBufferPointer { l in
+            right.withUnsafeMutableBufferPointer { r in
+                _ = n60_measure_stereo_view(
+                    code(view), l.baseAddress, r.baseAddress, UInt64(count), l.baseAddress, r.baseAddress)
+            }
         }
     }
 }
@@ -324,7 +358,7 @@ final class WideAnalysisFeed {
         if meters {
             if peakCrest.isEmpty {
                 let planes = max(plan.hasOutput ? plan.outputChannels : plan.inputChannels, 1)
-                peakCrest = Array(repeating: PeakCrestMeter(sampleRate: sampleRate), count: (planes + 1) / 2)
+                peakCrest = (0..<((planes + 1) / 2)).map { _ in PeakCrestMeter(sampleRate: sampleRate) }
                 balance = BalanceMeter(sampleRate: sampleRate)
                 correlation = BandCorrelationMeter(sampleRate: sampleRate)
             }
@@ -380,9 +414,12 @@ final class WideAnalysisFeed {
         if wantsMeters { ingestMeters(heard: heard, frames: frames) }
         if wantsRTA || wantsSpectrogram || wantsSpectrum {
             let source = plan.source(for: view)
-            let outPlanes = source.outputFromInput ? inputPlanar : heard
-            Self.mix(inputPlanar, indices: source.input, frames: frames, into: &viewInput)
-            Self.mix(outPlanes, indices: source.output, frames: frames, into: &viewOutput)
+            let outFromInput = source.outputFromInput || !outputPresent
+            Self.mix(interleaved: input, stride: plan.inputChannels, indices: source.input, frames: frames, into: &viewInput)
+            Self.mix(
+                interleaved: outFromInput ? input : (output ?? input),
+                stride: outFromInput ? plan.inputChannels : plan.outputChannels,
+                indices: source.output, frames: frames, into: &viewOutput)
             viewOutput.withUnsafeBufferPointer { out in
                 let v = UnsafeBufferPointer(rebasing: out[0..<frames])
                 if wantsRTA { rta?.ingest(left: v, right: v) }
@@ -523,23 +560,18 @@ final class WideAnalysisFeed {
         }
     }
 
-    /// Sum of the chosen channels, scaled by 1/sqrt(n) so uncorrelated channels keep their power and one channel is
-    /// unchanged. Indices outside the planes are skipped.
-    static func mix(_ planes: [[Float]], indices: [Int], frames: Int, into out: inout [Float]) {
+    /// Sum of the chosen channels of an interleaved block (`stride` channels a frame), scaled by 1/sqrt(n) so
+    /// uncorrelated channels keep their power and one channel is unchanged (the core's `n60_measure_mix_channels`).
+    /// Indices outside the stride are skipped.
+    static func mix(interleaved: UnsafePointer<Float>, stride: Int, indices: [Int], frames: Int, into out: inout [Float]) {
         if out.count < frames { out = [Float](repeating: 0, count: frames) }
-        var validCount = 0
-        for c in indices where c >= 0 && c < planes.count && planes[c].count >= frames { validCount += 1 }
-        out.withUnsafeMutableBufferPointer { o in
-            for n in 0..<frames { o[n] = 0 }
-            guard validCount > 0 else { return }
-            // Channel by channel in index order, so each sample's sum has the same order as before.
-            for c in indices where c >= 0 && c < planes.count && planes[c].count >= frames {
-                planes[c].withUnsafeBufferPointer { p in
-                    for n in 0..<frames { o[n] += p[n] }
-                }
+        guard frames > 0 else { return }
+        let channels = indices.map { UInt32(clamping: $0 < 0 ? Int(UInt32.max) : $0) }
+        channels.withUnsafeBufferPointer { c in
+            out.withUnsafeMutableBufferPointer { o in
+                n60_measure_mix_channels(
+                    interleaved, UInt32(clamping: stride), c.baseAddress, UInt32(c.count), UInt64(frames), o.baseAddress)
             }
-            let scale = 1 / Float(validCount).squareRoot()
-            for n in 0..<frames { o[n] *= scale }
         }
     }
 
