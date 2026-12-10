@@ -380,6 +380,10 @@ peaks or transient shapes that limiting, compression or clipping removed.
 - [ ] Training data we are licensed to use (for example unmastered and mastered pairs), recorded in `docs/PROVENANCE.md`,
       with its own patent search
 
+- [ ] A learned drum or percussion separator on the V2-29 ML core that replaces the E38 I7b median split (the harmonic/percussive/residual
+      masks), keeping the I7b output law, Attacks and Contrast controls and ceiling; own patent search and training-data licence first
+      (added by E38 S16, 9 Dec 2026)
+
 ## v3: other platforms (owner, 17 Nov 2026)
 
 Status: not started; after v2. Each edition is sold separately and runs the E21 portable core
