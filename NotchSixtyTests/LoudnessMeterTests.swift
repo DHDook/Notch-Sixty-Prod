@@ -94,7 +94,7 @@ final class LoudnessMeterTests: XCTestCase {
         var meter = Self.stereoMeter(48_000)
         meter.historyLimit = 100
         var tone = ToneFeeder()
-        tone.feed(&meter, levels: [-23, -23], seconds: 140)  // past the trim (1,100 blocks = 110 s)
+        tone.feed(&meter, levels: [-23, -23], seconds: 140)  // the 100-block ring has turned over many times (E21 S15 part 3c)
         let before = meter.readout().integrated ?? .nan
         tone.feed(&meter, levels: [-13, -13], seconds: 30)
         let after = meter.readout().integrated ?? .nan

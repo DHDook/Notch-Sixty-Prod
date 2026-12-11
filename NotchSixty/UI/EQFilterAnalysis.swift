@@ -270,11 +270,13 @@ struct EQFilterAnalysis: Sendable {
 
     // MARK: Series
 
-    /// Log-spaced frequencies from `lower` to `upper`.
+    /// Log-spaced frequencies from `lower` to `upper` (`n60_eq_display_log_grid`, E21 S15 part 3c); `[lower]` for a
+    /// count under 2 or an empty range.
     static func frequencyGrid(lower: Double, upper: Double, count: Int) -> [Double] {
-        guard count > 1, lower > 0, upper > lower else { return [lower] }
-        let ratio = log(upper / lower)
-        return (0..<count).map { lower * exp(ratio * Double($0) / Double(count - 1)) }
+        let wanted = max(1, min(count, Int(UInt32.max)))
+        var grid = [Double](repeating: lower, count: wanted)
+        let written = n60_eq_display_log_grid(lower, upper, UInt32(wanted), &grid)
+        return Array(grid.prefix(max(1, Int(written))))
     }
 
     /// The curve for `view`. Magnitude uses the frequency grid; phase and group delay too;
@@ -304,19 +306,13 @@ struct EQFilterAnalysis: Sendable {
         case .impulse, .step:
             let length = max(2, Int((timeWindowSeconds * sampleRate).rounded()))
             let samples = view == .impulse ? impulse(length: length) : step(length: length)
+            // E21 S15 part 3c (G102): the peak-keeping decimation runs in the core.
             let points = min(max(timePoints, 2), length)
-            var xs: [Double] = []
-            var ys: [Double] = []
-            xs.reserveCapacity(points)
-            ys.reserveCapacity(points)
-            for point in 0..<points {
-                let lower = point * length / points
-                let upper = max(lower + 1, (point + 1) * length / points)
-                var best = samples[lower]
-                for index in lower..<min(upper, length) where abs(samples[index]) > abs(best) { best = samples[index] }
-                xs.append(Double(lower) / sampleRate * 1_000)
-                ys.append(best)
-            }
+            var ys = [Double](repeating: 0, count: points)
+            var first = [UInt64](repeating: 0, count: points)
+            let written = Int(n60_eq_display_peak_decimate(samples, UInt64(samples.count), UInt32(points), &ys, &first))
+            ys.removeLast(points - written)
+            let xs = first.prefix(written).map { Double($0) / sampleRate * 1_000 }
             return EQAnalysisSeries(view: view, xs: xs, ys: ys, unit: "", note: fallbackNote)
         }
     }

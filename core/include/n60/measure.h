@@ -1238,17 +1238,23 @@ double n60_measure_power_mean_from_db(const double *db, uint64_t count);
  * Audio is K-weighted per channel (the two-stage filter designed per rate by bilinear transform, the design rate held
  * at 8 kHz or more), squared, weighted and summed over channels, and cut into 100 ms sub-blocks (rate x 0.1 rounded,
  * at least 1 frame); the momentary value is the mean of the last four, the short-term value of the last thirty. Each
- * momentary block and short-term window enters a history (the most recent `history limit` entries, trimmed 1,000 at a
- * time; 24 h by default) and a 0.01 dB histogram from -70 to +30 LUFS. A normal read refreshes integrated and range
- * from the histograms at most every N60_MEASURE_LOUDNESS_REFRESH_BLOCKS blocks (within one bin, 0.01 dB, of the exact
- * value); an exact read sorts the histories. Readings are LUFS (LU for the range); NaN means no reading.
+ * momentary block and short-term window enters a history (a fixed ring of the most recent `history limit` entries;
+ * 24 h by default) and a 0.01 dB histogram from -70 to +30 LUFS whose sums are rebuilt from the ring once per turnover
+ * and at a lowered limit. A normal read refreshes integrated and range from the histograms at most every
+ * N60_MEASURE_LOUDNESS_REFRESH_BLOCKS blocks (within one bin, 0.01 dB, of the exact value); an exact read applies the
+ * gates to the histories themselves. Readings are LUFS (LU for the range); NaN means no reading. Part 3c (G103): the
+ * harness checks EBU Tech 3341 cases 1 to 6 and Tech 3342 cases 1 to 4 at the eight standard rates.
  *
- * Threading and memory: worker thread only, never the audio callback. create allocates the filters and histograms
- * (about 480 KB); process grows the histories by std::vector (about 14 MB each at the 24 h limit) and an exact read
- * copies one to sort it. One meter belongs to one thread at a time. Rate: any finite rate up to 768 kHz (tested at
- * the eight standard rates). Channels: 0 to N60_MEASURE_LOUDNESS_MAX_CHANNELS, each with a weight >= 0 (0 skips the
- * channel, as the LFE). Reset clears everything; a discontinuity restarts the momentary and short-term windows and
- * the filters but keeps the integrated history. Input: finite samples; a NaN or infinite sample poisons the filter
+ * Threading and memory: worker thread only, never the audio callback. create allocates everything (nothrow): the
+ * histograms (about 480 KB) and two rings of N60_MEASURE_LOUDNESS_MAX_HISTORY doubles (about 6.9 MB each, untouched
+ * until written). process, append and set_history_limit never allocate; process works in runs up to the next 100 ms
+ * sub-block edge. Each history's histogram is rebuilt from its ring once per ring turnover (linear in the history
+ * limit, about 10 ms at the 24 h limit, once a day; the two rings are staggered by about half a ring), and
+ * set_history_limit rebuilds both when it trims. The first exact read allocates a scratch ring (ERR_ALLOC if it
+ * cannot). One meter belongs to one thread at a time. Rate: any finite rate up to 768 kHz (tested at the eight standard
+ * rates). Channels: 0 to N60_MEASURE_LOUDNESS_MAX_CHANNELS, each with a weight >= 0 (0 skips the channel, as the LFE).
+ * Reset clears everything; a discontinuity restarts the momentary and short-term windows and the filters but keeps the
+ * integrated history. Input: finite samples; a NaN or infinite sample poisons the filter
  * state and the current windows until the next discontinuity or reset. */
 #define N60_MEASURE_LOUDNESS_OFFSET_LU (-0.691)
 #define N60_MEASURE_LOUDNESS_ABSOLUTE_GATE_LUFS (-70.0)
@@ -1283,13 +1289,13 @@ double n60_measure_loudness_to_power(double lufs);
 int32_t n60_measure_kweighting_design(double sample_rate, double *shelf5, double *high_pass5);
 
 /* ERR_ARGUMENT for a null out pointer, a rate that is not finite, positive and at most 768 kHz, too many channels or
- * a weight that is negative or not finite; ERR_ALLOC when the meter object cannot be allocated (its histograms and
- * vectors, like the rest of the core built without exceptions, terminate the process when memory runs out). */
+ * a weight that is negative or not finite; ERR_ALLOC when the meter, its histograms or its rings cannot be allocated. */
 int32_t n60_measure_loudness_create(double sample_rate, const double *weights, uint32_t channel_count,
                                     n60_measure_loudness_meter **meter_out);
 void n60_measure_loudness_destroy(n60_measure_loudness_meter *meter);
 uint32_t n60_measure_loudness_sub_block_frames(const n60_measure_loudness_meter *meter);
-/* Entries kept per history (tests lower it to reach a trim quickly). */
+/* Entries kept per history, clamped to 1..N60_MEASURE_LOUDNESS_MAX_HISTORY (tests lower it to reach a trim quickly).
+ * A lower limit drops the oldest entries at once and rebuilds the histograms; the next read refreshes. */
 void n60_measure_loudness_set_history_limit(n60_measure_loudness_meter *meter, uint32_t limit);
 uint32_t n60_measure_loudness_history_limit(const n60_measure_loudness_meter *meter);
 /* `frames` samples of each channel, one plane per configured channel (channel_count must match). */
@@ -1302,14 +1308,16 @@ int32_t n60_measure_loudness_process_interleaved(n60_measure_loudness_meter *met
 /* The input stopped being contiguous; frames_lost != 0 marks the integrated value gapped. */
 void n60_measure_loudness_mark_discontinuity(n60_measure_loudness_meter *meter, int32_t frames_lost);
 void n60_measure_loudness_reset(n60_measure_loudness_meter *meter);
-/* exact != 0 recomputes integrated and range by sorting the histories (tests); otherwise from the histograms at most
- * every N60_MEASURE_LOUDNESS_REFRESH_BLOCKS blocks. ERR_ARGUMENT for a null pointer or a short structSize. */
+/* exact != 0 recomputes integrated and range from the histories themselves (tests); otherwise from the histograms at
+ * most every N60_MEASURE_LOUDNESS_REFRESH_BLOCKS blocks. ERR_ARGUMENT for a null pointer or a short structSize;
+ * ERR_ALLOC when the first exact read cannot allocate its scratch. */
 int32_t n60_measure_loudness_read(n60_measure_loudness_meter *meter, int32_t exact, n60_measure_loudness_readout *readout);
 /* Adds one momentary block power and one short-term window power without audio (tests reach the trim this way). */
 int32_t n60_measure_loudness_append_synthetic(n60_measure_loudness_meter *meter, double block_power,
                                               double short_term_power);
 /* The exact gates over plain arrays of mean-square powers: Tech 3341 integrated loudness of 400 ms block powers and
- * Tech 3342 loudness range of short-term powers; NaN when nothing passes the gates (range 0 with one window). */
+ * Tech 3342 loudness range of short-term powers; NaN when nothing passes the gates (range 0 with one window). The
+ * range allocates a scratch copy of the kept values (nothrow; NaN if it cannot). */
 double n60_measure_loudness_integrated(const double *block_powers, uint64_t count);
 double n60_measure_loudness_range(const double *short_term_powers, uint64_t count);
 

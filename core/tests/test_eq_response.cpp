@@ -1,5 +1,6 @@
 // E21 S15 part 3b (G95): the Equalizer page's response and headroom maths in the core, at the eight standard rates.
 // Each function is checked against an independent std::complex evaluation of the same rational H(z).
+#include <algorithm>
 #include <cmath>
 #include <complex>
 #include <cstdint>
@@ -7,6 +8,7 @@
 #include <vector>
 
 #include "n60/graph.h"
+#include "n60/measure.h"
 
 static int failures = 0;
 #define CHECK(cond, ...)                                              \
@@ -242,6 +244,129 @@ static void testArguments() {
     CHECK(n60_eq_headroom_predict(nullptr, nullptr) == 0, "null problem");
 }
 
+// ---- E21 S15 part 3c (G102): loudness match, group peak, display helpers ----
+
+// Independent reference: the K-weighting from n60_measure_kweighting_design (the loudness meter's filter) and the EQ
+// lanes evaluated with std::complex over the 1/24-octave pink grid.
+static double referenceMatchPower(const std::vector<std::vector<double>> &lanes, double rate) {
+    double shelf[5], hp[5];
+    n60_measure_kweighting_design(rate, shelf, hp);
+    const std::vector<double> k = {shelf[0], shelf[1], shelf[2], shelf[3], shelf[4], hp[0], hp[1], hp[2], hp[3], hp[4]};
+    const double upper = std::fmin(20000, rate * 0.49);
+    const int steps = int(std::ceil(std::log2(upper / 20) * 24));
+    double total = 0;
+    for (int i = 0; i <= steps; ++i) {
+        const double f = std::fmin(upper, 20 * std::pow(2.0, i / 24.0));
+        double eq = 0;
+        for (const auto &l : lanes) eq += std::norm(reference(l, rate, f));
+        total += std::norm(reference(k, rate, f)) * eq / double(lanes.size());
+    }
+    return total;
+}
+
+static void testLoudnessMatch() {
+    for (double rate : kRates) {
+        const std::vector<double> peak = design(rate, {1000, 6, 1, 120, -4, 0.7});
+        const std::vector<double> gain2 = {2, 0, 0, 0, 0};  // a flat x2: +6.02 dB of loudness
+        const n60_eq_headroom_lane flat{nullptr, 0, 0};
+        const n60_eq_headroom_lane linked{peak.data(), uint32_t(peak.size() / 5), 0};
+        const n60_eq_headroom_lane two[2] = {linked, {gain2.data(), 1, 0}};
+        const double pFlat = n60_eq_loudness_match_power(&flat, 1, rate);
+        const double pPeak = n60_eq_loudness_match_power(&linked, 1, rate);
+        const double pTwo = n60_eq_loudness_match_power(two, 2, rate);
+        const double rFlat = referenceMatchPower({{}}, rate), rPeak = referenceMatchPower({peak}, rate),
+                     rTwo = referenceMatchPower({peak, gain2}, rate);
+        CHECK(std::fabs(pFlat / rFlat - 1) < 1e-10 && std::fabs(pPeak / rPeak - 1) < 1e-10 && std::fabs(pTwo / rTwo - 1) < 1e-10,
+              "%g: match power parity %.15g/%.15g %.15g/%.15g %.15g/%.15g", rate, pFlat, rFlat, pPeak, rPeak, pTwo, rTwo);
+        const n60_eq_headroom_lane doubled{gain2.data(), 1, 0};
+        const double d = n60_eq_loudness_match_difference_db(n60_eq_loudness_match_power(&doubled, 1, rate), pFlat);
+        CHECK(std::fabs(d - 20 * std::log10(2.0)) < 1e-9, "%g: x2 reads %g dB", rate, d);
+        CHECK(std::fabs(n60_eq_loudness_match_difference_db(pFlat, pPeak) + n60_eq_loudness_match_difference_db(pPeak, pFlat)) < 1e-12,
+              "%g: antisymmetric", rate);
+        // The K-weighting itself: about +0.69 dB at 997 Hz (the BS.1770 offset it cancels; the high-rate redesign lands
+        // within 0.05 dB) and a deep cut at 10 Hz.
+        const double k1k = 10 * std::log10(n60_eq_kweighting_power(rate, 997));
+        CHECK(std::fabs(k1k - 0.691) < 0.05, "%g: K at 997 Hz %g dB", rate, k1k);
+        CHECK(10 * std::log10(n60_eq_kweighting_power(rate, 10)) < -10, "%g: K at 10 Hz", rate);
+    }
+    const n60_eq_headroom_lane flat{nullptr, 0, 0};
+    CHECK(n60_eq_loudness_match_power(&flat, 1, 0) == 0, "rate 0");
+    CHECK(n60_eq_loudness_match_power(&flat, 1, 40) == 0, "upper edge under 20 Hz");
+    CHECK(n60_eq_loudness_match_power(nullptr, 1, 48000) == 0 && n60_eq_loudness_match_power(&flat, 0, 48000) == 0, "no lanes");
+    const n60_eq_headroom_lane broken{nullptr, 2, 0};
+    CHECK(n60_eq_loudness_match_power(&broken, 1, 48000) == 0, "null sections");
+    CHECK(n60_eq_loudness_match_difference_db(0, 1) == 0 && n60_eq_loudness_match_difference_db(1, NAN) == 0, "invalid powers");
+    CHECK(n60_eq_kweighting_power(NAN, 1000) == 0, "K invalid rate");
+}
+
+static void testGroupPeakThroughHeadroom() {
+    // The Equalizer group readout asks n60_eq_headroom_predict (LINKED, one lane) for the peak: a +9 dB bell at 2 kHz
+    // reads +9 dB at 2 kHz (its centre is on the grid), a cut-only list reads below 0.
+    for (double rate : kRates) {
+        const std::vector<double> bell = design(rate, {2000, 9, 2});
+        const double centre = 2000;
+        n60_eq_headroom_problem p{};
+        p.structSize = sizeof p;
+        p.channelMode = N60_EQ_HEADROOM_LINKED;
+        p.sampleRate = rate;
+        p.lanes[0] = {bell.data(), 1, 0};
+        p.bandCentres = &centre;
+        p.bandCentreCount = 1;
+        n60_eq_headroom_result r{};
+        r.structSize = sizeof r;
+        CHECK(n60_eq_headroom_predict(&p, &r) == 1 && std::fabs(r.peakGainDb - 9) < 1e-9 && r.frequencyHz == 2000,
+              "%g: group peak %g at %g", rate, r.peakGainDb, r.frequencyHz);
+        const std::vector<double> cut = design(rate, {2000, -9, 2});
+        p.lanes[0] = {cut.data(), 1, 0};
+        CHECK(n60_eq_headroom_predict(&p, &r) == 1 && r.peakGainDb <= 0, "%g: cut-only peak %g", rate, r.peakGainDb);
+    }
+}
+
+static void testDisplayHelpers() {
+    double grid[5];
+    CHECK(n60_eq_display_log_grid(20, 20000, 5, grid) == 5, "grid count");
+    const double expected[5] = {20, 20 * std::pow(1000.0, 0.25), 20 * std::pow(1000.0, 0.5), 20 * std::pow(1000.0, 0.75), 20000};
+    for (int i = 0; i < 5; ++i) CHECK(std::fabs(grid[i] / expected[i] - 1) < 1e-12, "grid[%d] %g", i, grid[i]);
+    CHECK(n60_eq_display_log_grid(20, 10, 5, grid) == 1 && grid[0] == 20, "inverted range: lower alone");
+    CHECK(n60_eq_display_log_grid(20, 20000, 1, grid) == 1 && grid[0] == 20, "one point");
+    CHECK(n60_eq_display_log_grid(20, 20000, 0, grid) == 0 && n60_eq_display_log_grid(20, 20000, 3, nullptr) == 0, "nothing");
+
+    // Peak decimation: 10 samples to 4 points, groups [0,2) [2,5) [5,7) [7,10); keeps the first largest |x| (sign kept).
+    const double x[10] = {0.1, -0.5, 0.2, 0.3, -0.3, 0.0, 0.0, 1.0, -1.0, 0.4};
+    double v[4];
+    uint64_t at[4];
+    CHECK(n60_eq_display_peak_decimate(x, 10, 4, v, at) == 4, "decimate count");
+    const double ev[4] = {-0.5, 0.3, 0.0, 1.0};
+    const uint64_t ea[4] = {0, 2, 5, 7};
+    for (int i = 0; i < 4; ++i) CHECK(v[i] == ev[i] && at[i] == ea[i], "point %d: %g at %llu", i, v[i], (unsigned long long)at[i]);
+    // Fewer samples than points: one point a sample; points under 2 become 2.
+    double w[3];
+    CHECK(n60_eq_display_peak_decimate(x, 3, 400, w, nullptr) == 3 && w[0] == 0.1 && w[1] == -0.5 && w[2] == 0.2, "short");
+    CHECK(n60_eq_display_peak_decimate(x, 10, 0, v, at) == 2 && at[1] == 5 && v[1] == 1.0, "points clamp to 2");
+    CHECK(n60_eq_display_peak_decimate(nullptr, 10, 4, v, at) == 0 && n60_eq_display_peak_decimate(x, 0, 4, v, at) == 0,
+          "null or empty");
+    // The overflow-safe edge rule (p*q + p*r/count) matches the naive p*length/count edges over many lengths.
+    for (uint64_t length = 1; length < 3000; length += 7) {
+        std::vector<double> y(length);
+        for (uint64_t n = 0; n < length; ++n) y[n] = double((n * 2654435761u) % 1000) - 500;
+        const uint32_t points = 37;
+        std::vector<double> out(points);
+        std::vector<uint64_t> first(points);
+        const uint32_t got = n60_eq_display_peak_decimate(y.data(), length, points, out.data(), first.data());
+        const uint64_t count = std::min<uint64_t>(points, length);
+        CHECK(got == count, "length %llu count", (unsigned long long)length);
+        for (uint64_t p = 0; p < count; ++p) {
+            const uint64_t lo = p * length / count;
+            uint64_t hi = std::max(lo + 1, (p + 1) * length / count);
+            hi = std::min(hi, length);
+            double best = y[lo];
+            for (uint64_t n = lo; n < hi; ++n)
+                if (std::fabs(y[n]) > std::fabs(best)) best = y[n];
+            CHECK(first[p] == lo && out[p] == best, "length %llu point %llu", (unsigned long long)length, (unsigned long long)p);
+        }
+    }
+}
+
 int main() {
     testArguments();
     testMagnitudeAndComplex();
@@ -249,6 +374,9 @@ int main() {
     testTimeDomain();
     testFIR();
     testHeadroom();
+    testLoudnessMatch();
+    testGroupPeakThroughHeadroom();
+    testDisplayHelpers();
     if (failures) {
         std::fprintf(stderr, "%d failure(s)\n", failures);
         return 1;
