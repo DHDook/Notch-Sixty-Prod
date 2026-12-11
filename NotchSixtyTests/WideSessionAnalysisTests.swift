@@ -78,16 +78,26 @@ final class WideSessionAnalysisTests: XCTestCase {
     }
 
     func testMidAndSideNullForMonoAndInvertedPairs() {
-        let mono = StereoViewTransform.apply(.side, left: 0.4, right: 0.4)
+        func view(_ v: AnalysisView, _ l: Float, _ r: Float) -> (Float, Float) {
+            var outL: [Float] = [], outR: [Float] = []
+            StereoViewTransform.apply(v, left: [l], right: [r], frames: 1, outLeft: &outL, outRight: &outR)
+            return (outL[0], outR[0])
+        }
+        let mono = view(.side, 0.4, 0.4)
         XCTAssertEqual(mono.0, 0); XCTAssertEqual(mono.1, 0)
-        let inverted = StereoViewTransform.apply(.mid, left: 0.4, right: -0.4)
+        let inverted = view(.mid, 0.4, -0.4)
         XCTAssertEqual(inverted.0, 0); XCTAssertEqual(inverted.1, 0)
-        let left = StereoViewTransform.apply(.left, left: 0.3, right: 0.9)
+        let left = view(.left, 0.3, 0.9)
         XCTAssertEqual(left.0, 0.3); XCTAssertEqual(left.1, 0.3)
-        let right = StereoViewTransform.apply(.right, left: 0.3, right: 0.9)
+        let right = view(.right, 0.3, 0.9)
         XCTAssertEqual(right.0, 0.9)
-        let both = StereoViewTransform.apply(.standard, left: 0.3, right: 0.9)
+        let both = view(.standard, 0.3, 0.9)
         XCTAssertEqual(both.0, 0.3); XCTAssertEqual(both.1, 0.9)
+        var inPlaceL: [Float] = [0.2, 0.6], inPlaceR: [Float] = [0.4, 0.2]
+        StereoViewTransform.applyInPlace(.mid, left: &inPlaceL, right: &inPlaceR, frames: 2)
+        XCTAssertEqual(inPlaceL[0], 0.3, accuracy: 1e-7)
+        XCTAssertEqual(inPlaceL[1], 0.4, accuracy: 1e-7)
+        XCTAssertEqual(inPlaceR, inPlaceL)
     }
 
     func testPlanResolvesGroupsSpeakersAndPairsOnWideSessions() {
@@ -516,12 +526,17 @@ final class WideSessionAnalysisTests: XCTestCase {
     }
 
     func testMixKeepsPowerAndIgnoresMissingChannelsWithLongerPlanes() {
-        let planes: [[Float]] = [[1, 2, 3, 99], [3, 2, 1, 99], [5, 5, 5, 99]]
+        // Three channels interleaved (planes 1 2 3, 3 2 1, 5 5 5) and a fourth frame the mix must not read.
+        let interleaved: [Float] = [1, 3, 5, 2, 2, 5, 3, 1, 5, 99, 99, 99]
         var out: [Float] = []
-        WideAnalysisFeed.mix(planes, indices: [0, 1, 7], frames: 3, into: &out)
+        interleaved.withUnsafeBufferPointer {
+            WideAnalysisFeed.mix(interleaved: $0.baseAddress!, stride: 3, indices: [0, 1, 7, -1], frames: 3, into: &out)
+        }
         let scale = 1 / Float(2).squareRoot()
         XCTAssertEqual(Array(out[0..<3]), [4 * scale, 4 * scale, 4 * scale])
-        WideAnalysisFeed.mix(planes, indices: [], frames: 3, into: &out)
+        interleaved.withUnsafeBufferPointer {
+            WideAnalysisFeed.mix(interleaved: $0.baseAddress!, stride: 3, indices: [], frames: 3, into: &out)
+        }
         XCTAssertEqual(Array(out[0..<3]), [0, 0, 0])
     }
 

@@ -1,91 +1,49 @@
 import Foundation
 
-// E33 S8 (design note 18): off-callback analysis meters. Every type here is plain Swift that runs on the
-// analysis worker's queue, allocates only at construction and on a sample-rate change, and has no engine
-// or flag dependency. The worker feeds them only while their card is visible.
+// E33 S8 (design note 18): off-callback analysis meters. They run on the analysis worker's queue, allocate only at
+// construction and on a sample-rate change, and have no engine or flag dependency. The worker feeds them only while their
+// card is visible. E21 S15 part 2 (G92): the meter maths lives in libn60core (`n60/measure.h` v12); these types gather
+// samples, call the core and hand its readings to the views.
 
-// MARK: - Biquad design
+// MARK: - Core meter handle
 
-extension LoudnessBiquad {
-    /// Second-order Butterworth-family low-pass (RBJ bilinear form).
-    static func lowPass(frequency: Double, q: Double, sampleRate: Double) -> LoudnessBiquad {
-        let w0 = 2 * Double.pi * min(frequency, sampleRate * 0.49) / sampleRate
-        let alpha = sin(w0) / (2 * q)
-        let c = cos(w0)
-        let a0 = 1 + alpha
-        return LoudnessBiquad(
-            b0: (1 - c) / 2 / a0, b1: (1 - c) / a0, b2: (1 - c) / 2 / a0,
-            a1: -2 * c / a0, a2: (1 - alpha) / a0)
+/// One libn60core analysis meter (`n60_measure_meter_*`, measure v12, E21 S15 part 2, G92): the maths lives in the core;
+/// this class only passes buffers in and readings out. Worker thread only; `init` allocates, the rest does not. A meter
+/// whose create failed (out of memory) reads nothing.
+final class CoreAnalysisMeter {
+    let kind: UInt32
+    private let handle: OpaquePointer?
+    private var values: [Double]
+
+    init(kind: UInt32, sampleRate: Double) {
+        self.kind = kind
+        var meter: OpaquePointer?
+        handle = n60_measure_meter_create(kind, sampleRate, &meter) == N60_MEASURE_OK ? meter : nil
+        values = [Double](repeating: .nan, count: Int(n60_measure_meter_value_count(kind)))
     }
 
-    static func highPass(frequency: Double, q: Double, sampleRate: Double) -> LoudnessBiquad {
-        let w0 = 2 * Double.pi * min(frequency, sampleRate * 0.49) / sampleRate
-        let alpha = sin(w0) / (2 * q)
-        let c = cos(w0)
-        let a0 = 1 + alpha
-        return LoudnessBiquad(
-            b0: (1 + c) / 2 / a0, b1: -(1 + c) / a0, b2: (1 + c) / 2 / a0,
-            a1: -2 * c / a0, a2: (1 - alpha) / a0)
-    }
-}
+    deinit { n60_measure_meter_destroy(handle) }
 
-// MARK: - True peak
+    func reset() { n60_measure_meter_reset(handle) }
 
-/// 4x polyphase true-peak interpolator: a 48-tap Kaiser-windowed sinc split into four 12-tap phases, the
-/// structure of ITU-R BS.1770-4 Annex 2 (which publishes its own coefficients; these are independently
-/// designed). `process` returns the largest magnitude among the input sample and the three interpolated
-/// points between it and the previous sample.
-struct TruePeakInterpolator {
-    static let factor = 4
-    static let phaseLength = 12
-    private static let beta = 5.0
-
-    /// `phases[p][k]` multiplies `x[m - k]` to give the output at offset `p / 4` sample.
-    private static let phases: [[Double]] = {
-        let taps = factor * phaseLength
-        func i0(_ x: Double) -> Double {
-            var sum = 1.0, term = 1.0
-            for k in 1..<40 {
-                term *= (x / (2 * Double(k))) * (x / (2 * Double(k)))
-                sum += term
-            }
-            return sum
-        }
-        let centre = Double(taps - 1) / 2
-        var h = (0..<taps).map { n -> Double in
-            let t = (Double(n) - centre) / Double(factor)
-            let sinc = abs(t) < 1e-12 ? 1.0 : sin(Double.pi * t) / (Double.pi * t)
-            let r = (Double(n) - centre) / centre
-            return sinc * i0(beta * (1 - r * r).squareRoot()) / i0(beta)
-        }
-        let total = h.reduce(0, +)
-        h = h.map { $0 * Double(factor) / total }
-        return (0..<factor).map { p in (0..<phaseLength).map { h[factor * $0 + p] } }
-    }()
-
-    private var history = [Double](repeating: 0, count: TruePeakInterpolator.phaseLength)
-    private var position = 0
-
-    mutating func reset() {
-        for i in history.indices { history[i] = 0 }
-        position = 0
+    func process(left: UnsafeBufferPointer<Float>, right: UnsafeBufferPointer<Float>) {
+        let frames = min(left.count, right.count)
+        guard frames > 0, let l = left.baseAddress, let r = right.baseAddress else { return }
+        _ = n60_measure_meter_process(handle, l, r, UInt64(frames))
     }
 
-    @inline(__always)
-    mutating func process(_ x: Double) -> Double {
-        let n = Self.phaseLength
-        position = (position + 1) % n
-        history[position] = x
-        var peak = abs(x)
-        for p in 0..<Self.factor {
-            var acc = 0.0
-            let kernel = Self.phases[p]
-            for k in 0..<n {
-                acc += kernel[k] * history[(position - k + n) % n]
-            }
-            peak = max(peak, abs(acc))
+    func process(left: [Float], right: [Float]) {
+        left.withUnsafeBufferPointer { l in
+            right.withUnsafeBufferPointer { r in process(left: l, right: r) }
         }
-        return peak
+    }
+
+    /// The kind's readings; nil entries are "no reading".
+    func read() -> [Double?] {
+        let count = values.count
+        let status = values.withUnsafeMutableBufferPointer { n60_measure_meter_read(handle, $0.baseAddress, UInt32(count)) }
+        guard status == N60_MEASURE_OK else { return [Double?](repeating: nil, count: count) }
+        return values.map { $0.isNaN ? nil : $0 }
     }
 }
 
@@ -100,100 +58,24 @@ struct PeakCrestReadout: Equatable, Sendable {
     var crestDB: Double?
 }
 
-/// Tracks true peak (maximum and last 3 s) and the 300 ms crest factor of a stereo pair in 100 ms blocks.
-struct PeakCrestMeter {
-    static let blockSeconds = 0.1
-    static let recentBlocks = 30
-    static let crestBlocks = 3
-
+/// True peak (maximum and last 3 s) and the 300 ms crest factor of a stereo pair, from the core
+/// (`N60_MEASURE_METER_PEAK_CREST`: 4x polyphase interpolator, 100 ms blocks).
+final class PeakCrestMeter {
     let sampleRate: Double
-    let blockFrames: Int
-    private var interpolators = [TruePeakInterpolator(), TruePeakInterpolator()]
-    private var fill = 0
-    private var blockTruePeak = 0.0
-    private var blockPeak = [0.0, 0.0]
-    private var blockSumSquares = [0.0, 0.0]
-    private var recentTruePeaks = [Double](repeating: 0, count: PeakCrestMeter.recentBlocks)
-    private var crestPeaks = [[Double]](repeating: [0, 0, 0], count: 2)
-    private var crestSums = [[Double]](repeating: [0, 0, 0], count: 2)
-    private var completed = 0
-    private var maxTruePeak = 0.0
+    private let meter: CoreAnalysisMeter
 
     init(sampleRate: Double) {
         self.sampleRate = sampleRate
-        self.blockFrames = max(Int((sampleRate * Self.blockSeconds).rounded()), 1)
+        meter = CoreAnalysisMeter(kind: N60_MEASURE_METER_PEAK_CREST, sampleRate: sampleRate)
     }
 
-    mutating func reset() {
-        interpolators = [TruePeakInterpolator(), TruePeakInterpolator()]
-        fill = 0
-        blockTruePeak = 0
-        blockPeak = [0, 0]
-        blockSumSquares = [0, 0]
-        for i in recentTruePeaks.indices { recentTruePeaks[i] = 0 }
-        for c in 0..<2 { for i in 0..<Self.crestBlocks { crestPeaks[c][i] = 0; crestSums[c][i] = 0 } }
-        completed = 0
-        maxTruePeak = 0
-    }
-
-    mutating func process(left: UnsafeBufferPointer<Float>, right: UnsafeBufferPointer<Float>) {
-        let frames = min(left.count, right.count)
-        for i in 0..<frames {
-            let l = Double(left[i]), r = Double(right[i])
-            blockTruePeak = max(blockTruePeak, interpolators[0].process(l), interpolators[1].process(r))
-            blockPeak[0] = max(blockPeak[0], abs(l))
-            blockPeak[1] = max(blockPeak[1], abs(r))
-            blockSumSquares[0] += l * l
-            blockSumSquares[1] += r * r
-            fill += 1
-            if fill == blockFrames { completeBlock() }
-        }
-    }
-
-    mutating func process(left: [Float], right: [Float]) {
-        left.withUnsafeBufferPointer { l in
-            right.withUnsafeBufferPointer { r in process(left: l, right: r) }
-        }
-    }
-
-    private mutating func completeBlock() {
-        let slot = completed % Self.recentBlocks
-        recentTruePeaks[slot] = blockTruePeak
-        maxTruePeak = max(maxTruePeak, blockTruePeak)
-        let crestSlot = completed % Self.crestBlocks
-        for c in 0..<2 {
-            crestPeaks[c][crestSlot] = blockPeak[c]
-            crestSums[c][crestSlot] = blockSumSquares[c]
-        }
-        completed += 1
-        fill = 0
-        blockTruePeak = 0
-        blockPeak = [0, 0]
-        blockSumSquares = [0, 0]
-    }
+    func reset() { meter.reset() }
+    func process(left: UnsafeBufferPointer<Float>, right: UnsafeBufferPointer<Float>) { meter.process(left: left, right: right) }
+    func process(left: [Float], right: [Float]) { meter.process(left: left, right: right) }
 
     func readout() -> PeakCrestReadout {
-        guard completed > 0 else { return PeakCrestReadout() }
-        func dbtp(_ linear: Double) -> Double? { linear > 1e-9 ? 20 * log10(linear) : nil }
-        let recentCount = min(completed, Self.recentBlocks)
-        var recent = 0.0
-        for i in 0..<recentCount { recent = max(recent, recentTruePeaks[i]) }
-
-        var crest: Double?
-        if completed >= Self.crestBlocks {
-            let frames = Double(Self.crestBlocks * blockFrames)
-            for c in 0..<2 {
-                let peak = crestPeaks[c].max() ?? 0
-                let rms = (crestSums[c].reduce(0, +) / frames).squareRoot()
-                guard rms > 1e-9, peak > 0 else { continue }
-                let value = 20 * log10(peak / rms)
-                crest = max(crest ?? -.infinity, value)
-            }
-        }
-        return PeakCrestReadout(
-            truePeakMaxDBTP: dbtp(maxTruePeak),
-            truePeakRecentDBTP: dbtp(recent),
-            crestDB: crest)
+        let v = meter.read()
+        return PeakCrestReadout(truePeakMaxDBTP: v[0], truePeakRecentDBTP: v[1], crestDB: v[2])
     }
 
     /// PLR = true-peak maximum minus integrated loudness; PSR = true peak (last 3 s) minus short-term loudness.
@@ -205,172 +87,46 @@ struct PeakCrestMeter {
 
 // MARK: - Balance (D5)
 
-/// K-weighted short-term (3 s) level difference, left minus right, in dB.
-struct BalanceMeter {
-    static let subBlocks = 30
-    static let minimumBlocks = 10
-    static let clampDB = 30.0
+/// K-weighted short-term (3 s) level difference, left minus right, in dB, from the core (`N60_MEASURE_METER_BALANCE`).
+final class BalanceMeter {
+    static let clampDB = N60_MEASURE_BALANCE_CLAMP_DB
 
     let sampleRate: Double
-    let blockFrames: Int
-    private var filters: [KWeightingFilter]
-    private var fill = 0
-    private var sums = [0.0, 0.0]
-    private var ring = [[Double]](repeating: [Double](repeating: 0, count: BalanceMeter.subBlocks), count: 2)
-    private var completed = 0
+    private let meter: CoreAnalysisMeter
 
     init(sampleRate: Double) {
         self.sampleRate = sampleRate
-        self.blockFrames = max(Int((sampleRate * 0.1).rounded()), 1)
-        self.filters = [KWeightingFilter(sampleRate: sampleRate), KWeightingFilter(sampleRate: sampleRate)]
+        meter = CoreAnalysisMeter(kind: N60_MEASURE_METER_BALANCE, sampleRate: sampleRate)
     }
 
-    mutating func reset() {
-        for i in filters.indices { filters[i].reset() }
-        fill = 0
-        sums = [0, 0]
-        completed = 0
-        for c in 0..<2 { for i in 0..<Self.subBlocks { ring[c][i] = 0 } }
-    }
-
-    mutating func process(left: UnsafeBufferPointer<Float>, right: UnsafeBufferPointer<Float>) {
-        let frames = min(left.count, right.count)
-        for i in 0..<frames {
-            let l = filters[0].process(Double(left[i]))
-            let r = filters[1].process(Double(right[i]))
-            sums[0] += l * l
-            sums[1] += r * r
-            fill += 1
-            if fill == blockFrames {
-                let slot = completed % Self.subBlocks
-                ring[0][slot] = sums[0] / Double(blockFrames)
-                ring[1][slot] = sums[1] / Double(blockFrames)
-                completed += 1
-                fill = 0
-                sums = [0, 0]
-            }
-        }
-    }
-
-    mutating func process(left: [Float], right: [Float]) {
-        left.withUnsafeBufferPointer { l in
-            right.withUnsafeBufferPointer { r in process(left: l, right: r) }
-        }
-    }
+    func reset() { meter.reset() }
+    func process(left: UnsafeBufferPointer<Float>, right: UnsafeBufferPointer<Float>) { meter.process(left: left, right: right) }
+    func process(left: [Float], right: [Float]) { meter.process(left: left, right: right) }
 
     /// nil until one second is measured or while both sides are silent. One silent side clamps to +/-30 dB.
-    func balanceDB() -> Double? {
-        guard completed >= Self.minimumBlocks else { return nil }
-        let count = min(completed, Self.subBlocks)
-        var left = 0.0, right = 0.0
-        for i in 0..<count { left += ring[0][i]; right += ring[1][i] }
-        left /= Double(count); right /= Double(count)
-        guard max(left, right) > 1e-12 else { return nil }
-        let floor = max(max(left, right) * 1e-9, 1e-15)
-        let value = 10 * log10(max(left, floor) / max(right, floor))
-        return min(max(value, -Self.clampDB), Self.clampDB)
-    }
+    func balanceDB() -> Double? { meter.read()[0] }
 }
 
 // MARK: - Per-band correlation (D6)
 
-/// L/R correlation in three bands split at 200 Hz and 2 kHz with 4th-order Linkwitz-Riley crossovers, over
-/// a 300 ms window (six 50 ms blocks). Each band reads -1...+1; nil while a band is silent or filling.
-struct BandCorrelationMeter {
-    static let splitFrequencies = [200.0, 2_000.0]
-    static let blockSeconds = 0.05
-    static let blocks = 6
+/// L/R correlation in three bands split at 200 Hz and 2 kHz over 300 ms, from the core
+/// (`N60_MEASURE_METER_BAND_CORRELATION`). Each band reads -1...+1; nil while a band is silent or filling.
+final class BandCorrelationMeter {
     static let bandCount = 3
 
-    private struct Crossover {
-        var low: [LoudnessBiquad]
-        var high: [LoudnessBiquad]
-
-        init(frequency: Double, sampleRate: Double) {
-            let q = 0.5.squareRoot()
-            low = [LoudnessBiquad.lowPass(frequency: frequency, q: q, sampleRate: sampleRate),
-                   LoudnessBiquad.lowPass(frequency: frequency, q: q, sampleRate: sampleRate)]
-            high = [LoudnessBiquad.highPass(frequency: frequency, q: q, sampleRate: sampleRate),
-                    LoudnessBiquad.highPass(frequency: frequency, q: q, sampleRate: sampleRate)]
-        }
-
-        mutating func split(_ x: Double) -> (low: Double, high: Double) {
-            (low[1].process(low[0].process(x)), high[1].process(high[0].process(x)))
-        }
-    }
-
     let sampleRate: Double
-    let blockFrames: Int
-    /// Crossovers per channel: index 0 splits at 200 Hz, index 1 splits the upper part at 2 kHz.
-    private var lower: [Crossover]
-    private var upper: [Crossover]
-    private var fill = 0
-    private var cross = [Double](repeating: 0, count: bandCount)
-    private var leftEnergy = [Double](repeating: 0, count: bandCount)
-    private var rightEnergy = [Double](repeating: 0, count: bandCount)
-    private var ring = [[Double]](repeating: [Double](repeating: 0, count: BandCorrelationMeter.blocks * 3),
-                                  count: BandCorrelationMeter.bandCount)
-    private var completed = 0
+    private let meter: CoreAnalysisMeter
 
     init(sampleRate: Double) {
         self.sampleRate = sampleRate
-        self.blockFrames = max(Int((sampleRate * Self.blockSeconds).rounded()), 1)
-        let low = Self.splitFrequencies[0], high = Self.splitFrequencies[1]
-        lower = [Crossover(frequency: low, sampleRate: sampleRate), Crossover(frequency: low, sampleRate: sampleRate)]
-        upper = [Crossover(frequency: high, sampleRate: sampleRate), Crossover(frequency: high, sampleRate: sampleRate)]
+        meter = CoreAnalysisMeter(kind: N60_MEASURE_METER_BAND_CORRELATION, sampleRate: sampleRate)
     }
 
-    mutating func reset() {
-        self = BandCorrelationMeter(sampleRate: sampleRate)
-    }
+    func reset() { meter.reset() }
+    func process(left: UnsafeBufferPointer<Float>, right: UnsafeBufferPointer<Float>) { meter.process(left: left, right: right) }
+    func process(left: [Float], right: [Float]) { meter.process(left: left, right: right) }
 
-    private mutating func bands(channel: Int, _ x: Double) -> (Double, Double, Double) {
-        let first = lower[channel].split(x)
-        let second = upper[channel].split(first.high)
-        return (first.low, second.low, second.high)
-    }
-
-    mutating func process(left: UnsafeBufferPointer<Float>, right: UnsafeBufferPointer<Float>) {
-        let frames = min(left.count, right.count)
-        for i in 0..<frames {
-            let l = bands(channel: 0, Double(left[i]))
-            let r = bands(channel: 1, Double(right[i]))
-            cross[0] += l.0 * r.0; leftEnergy[0] += l.0 * l.0; rightEnergy[0] += r.0 * r.0
-            cross[1] += l.1 * r.1; leftEnergy[1] += l.1 * l.1; rightEnergy[1] += r.1 * r.1
-            cross[2] += l.2 * r.2; leftEnergy[2] += l.2 * l.2; rightEnergy[2] += r.2 * r.2
-            fill += 1
-            if fill == blockFrames {
-                let slot = completed % Self.blocks
-                for b in 0..<Self.bandCount {
-                    ring[b][slot * 3] = cross[b]
-                    ring[b][slot * 3 + 1] = leftEnergy[b]
-                    ring[b][slot * 3 + 2] = rightEnergy[b]
-                    cross[b] = 0; leftEnergy[b] = 0; rightEnergy[b] = 0
-                }
-                completed += 1
-                fill = 0
-            }
-        }
-    }
-
-    mutating func process(left: [Float], right: [Float]) {
-        left.withUnsafeBufferPointer { l in
-            right.withUnsafeBufferPointer { r in process(left: l, right: r) }
-        }
-    }
-
-    func correlations() -> [Double?] {
-        guard completed >= Self.blocks else { return [Double?](repeating: nil, count: Self.bandCount) }
-        return (0..<Self.bandCount).map { b in
-            var c = 0.0, l = 0.0, r = 0.0
-            for slot in 0..<Self.blocks {
-                c += ring[b][slot * 3]; l += ring[b][slot * 3 + 1]; r += ring[b][slot * 3 + 2]
-            }
-            let denominator = (l * r).squareRoot()
-            guard denominator > 1e-12 else { return nil }
-            return min(max(c / denominator, -1), 1)
-        }
-    }
+    func correlations() -> [Double?] { meter.read() }
 }
 
 // MARK: - Headroom strip (D7)
@@ -412,10 +168,9 @@ struct HeadroomStripModel: Equatable, Sendable {
     /// Linear peak of the newest tap window (both lanes), or nil when the window is empty.
     static func peak(of window: (left: [Float], right: [Float])) -> Float? {
         guard !window.left.isEmpty || !window.right.isEmpty else { return nil }
-        var peak: Float = 0
-        for v in window.left { peak = max(peak, abs(v)) }
-        for v in window.right { peak = max(peak, abs(v)) }
-        return peak
+        let left = window.left.withUnsafeBufferPointer { n60_measure_peak_abs($0.baseAddress, UInt64($0.count)) }
+        let right = window.right.withUnsafeBufferPointer { n60_measure_peak_abs($0.baseAddress, UInt64($0.count)) }
+        return max(left, right)
     }
 
     private static var widePoints: [HeadroomPoint] {
@@ -499,216 +254,47 @@ struct DropoutCounter: Equatable, Sendable {
 
 // MARK: - Third-octave RTA (D8)
 
-/// Fractional-bin integration of one-sided FFT bin power into IEC 61260 third-octave bands.
-struct RTABandMap {
-    let startBin: [Int]
-    let weights: [[Double]]
-
+/// The 31 IEC 61260 third-octave bands the RTA reads (20 Hz to 20 kHz): display labels here, centres from the core.
+enum RTABandMap {
     /// Index `n` -> centre `1000 * 10^(n/10)`, n = -17...13 (20 Hz...19.95 kHz).
     static let bandIndices = Array(-17...13)
-    static let bandCount = 31
-    static func centre(_ n: Int) -> Double { 1_000 * pow(10, Double(n) / 10) }
+    static let bandCount = Int(N60_MEASURE_THIRD_OCTAVE_BANDS)
+    static func centre(_ n: Int) -> Double { n60_measure_third_octave_centre(UInt32(clamping: n + 17)) }
     static let nominal: [Double] = [
         20, 25, 31.5, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800,
         1_000, 1_250, 1_600, 2_000, 2_500, 3_150, 4_000, 5_000, 6_300, 8_000, 10_000, 12_500, 16_000, 20_000,
     ]
-
-    /// `indices` selects bands; bins are `fft / sampleRate` apart for a transform of `size` samples.
-    init(indices: [Int], size: Int, sampleRate: Double) {
-        let df = sampleRate / Double(size)
-        let top = size / 2
-        var starts: [Int] = []
-        var all: [[Double]] = []
-        let edge = pow(10, 0.05)
-        for n in indices {
-            let fc = Self.centre(n)
-            let lo = fc / edge / df, hi = fc * edge / df
-            let first = max(Int((lo + 0.5).rounded(.down)), 1)
-            let last = min(Int((hi + 0.5).rounded(.down)), top - 1)
-            var w: [Double] = []
-            if first <= last {
-                for k in first...last {
-                    let overlap = min(hi, Double(k) + 0.5) - max(lo, Double(k) - 0.5)
-                    w.append(max(overlap, 0))
-                }
-            }
-            starts.append(first)
-            all.append(w)
-        }
-        startBin = starts
-        weights = all
-    }
-
-    /// `spectrum[k]` is the power of bin k in sine-power units (a sine of amplitude A sums to A^2/2).
-    func integrate(_ spectrum: UnsafeBufferPointer<Double>, into out: inout [Double]) {
-        for b in 0..<weights.count {
-            var sum = 0.0
-            let start = startBin[b]
-            for (i, w) in weights[b].enumerated() where start + i < spectrum.count {
-                sum += w * spectrum[start + i]
-            }
-            out[b] = sum
-        }
-    }
 }
 
-/// 31 third-octave bars, 20 Hz to 20 kHz. Bands from 1 kHz up come from an FFT of the full-rate signal
-/// (about 50 Hz bins); the 17 bands below 1 kHz come from a second 32,768-point FFT of the signal decimated
-/// to at most 50 kHz, so a 20 Hz band spans at least three bins at every device rate.
+/// 31 third-octave bars, 20 Hz to 20 kHz, from the core (`N60_MEASURE_METER_THIRD_OCTAVE`): bands from 1 kHz up from an
+/// FFT of the full-rate signal, the 17 below from a 32,768-point FFT of the signal decimated to at most 50 kHz.
 final class ThirdOctaveRTA {
-    static let lowSize = 32_768
-    static let lowBandCount = 17
-    static let floorDB: Float = -120
+    static let lowSize = Int(N60_MEASURE_THIRD_OCTAVE_LOW_SIZE)
+    static let lowBandCount = Int(N60_MEASURE_THIRD_OCTAVE_LOW_BANDS)
+    static let floorDB = Float(N60_MEASURE_THIRD_OCTAVE_FLOOR_DB)
 
     let sampleRate: Double
     let decimation: Int
     let highSize: Int
-
-    private let lowRate: Double
-    private let lowMap: RTABandMap
-    private let highMap: RTABandMap
-    private var lowFilters: [[LoudnessBiquad]]
-    private var decimationPhase = 0
-    private var lowRings: [[Float]]
-    private var highRings: [[Float]]
-    private var lowWrite = 0
-    private var highWrite = 0
-    private var lowCount = 0
-    private var highCount = 0
-
-    /// libn60core power-spectrum plans (E21 S14 part 2, G78); allocated here, never per frame.
-    private let lowPlan: CoreSpectrumPlan
-    private let highPlan: CoreSpectrumPlan
-    private let lowWindow: [Float]
-    private let highWindow: [Float]
-    private let lowWindowPower: Double
-    private let highWindowPower: Double
-    private var work: [Float]
-    private var scratch: [Double]
-    private var lowPower: [Double]
-    private var highPower: [Double]
-    private var lowBands: [Double]
-    private var highBands: [Double]
+    private let meter: CoreAnalysisMeter
 
     init(sampleRate: Double) {
         self.sampleRate = sampleRate
-        var d = 1
-        while sampleRate / Double(d) > 50_000 { d *= 2 }
-        decimation = d
-        lowRate = sampleRate / Double(d)
-        var size = 256
-        while Double(size) < sampleRate / 50 { size *= 2 }
-        highSize = size
-
-        let lowIndices = Array(RTABandMap.bandIndices.prefix(Self.lowBandCount))
-        let highIndices = Array(RTABandMap.bandIndices.dropFirst(Self.lowBandCount))
-        lowMap = RTABandMap(indices: lowIndices, size: Self.lowSize, sampleRate: lowRate)
-        highMap = RTABandMap(indices: highIndices, size: size, sampleRate: sampleRate)
-
-        // 8th-order Butterworth anti-alias filter at a quarter of the decimated rate (none when d == 1).
-        let qs = [0.5098, 0.6013, 0.9000, 2.5629]
-        let cutoff = lowRate * 0.25
-        lowFilters = (0..<2).map { _ in
-            d == 1 ? [] : qs.map { LoudnessBiquad.lowPass(frequency: cutoff, q: $0, sampleRate: sampleRate) }
-        }
-        lowRings = [[Float]](repeating: [Float](repeating: 0, count: Self.lowSize), count: 2)
-        highRings = [[Float]](repeating: [Float](repeating: 0, count: size), count: 2)
-
-        func hann(_ n: Int) -> [Float] {
-            (0..<n).map { Float(0.5 - 0.5 * cos(2 * Double.pi * Double($0) / Double(n))) }
-        }
-        lowWindow = hann(Self.lowSize)
-        highWindow = hann(size)
-        lowWindowPower = lowWindow.reduce(0.0) { $0 + Double($1) * Double($1) }
-        highWindowPower = highWindow.reduce(0.0) { $0 + Double($1) * Double($1) }
-        lowPlan = CoreSpectrumPlan(size: Self.lowSize)!
-        highPlan = CoreSpectrumPlan(size: size)!
-        work = [Float](repeating: 0, count: Self.lowSize)
-        scratch = [Double](repeating: 0, count: max(Self.lowSize, size) / 2 + 1)
-        lowPower = [Double](repeating: 0, count: Self.lowSize / 2 + 1)
-        highPower = [Double](repeating: 0, count: size / 2 + 1)
-        lowBands = [Double](repeating: 0, count: lowMap.weights.count)
-        highBands = [Double](repeating: 0, count: highMap.weights.count)
+        decimation = Int(n60_measure_third_octave_decimation(sampleRate))
+        highSize = Int(n60_measure_third_octave_high_size(sampleRate))
+        meter = CoreAnalysisMeter(kind: N60_MEASURE_METER_THIRD_OCTAVE, sampleRate: sampleRate)
     }
 
+    func reset() { meter.reset() }
+    func ingest(left: [Float], right: [Float]) { meter.process(left: left, right: right) }
+    func ingest(left: UnsafeBufferPointer<Float>, right: UnsafeBufferPointer<Float>) { meter.process(left: left, right: right) }
 
-    func reset() {
-        for c in 0..<2 {
-            for i in lowRings[c].indices { lowRings[c][i] = 0 }
-            for i in highRings[c].indices { highRings[c][i] = 0 }
-            for f in lowFilters[c].indices { lowFilters[c][f].reset() }
-        }
-        lowWrite = 0; highWrite = 0; lowCount = 0; highCount = 0; decimationPhase = 0
-    }
-
-    func ingest(left: [Float], right: [Float]) {
-        left.withUnsafeBufferPointer { l in
-            right.withUnsafeBufferPointer { r in ingest(left: l, right: r) }
-        }
-    }
-
-    func ingest(left: UnsafeBufferPointer<Float>, right: UnsafeBufferPointer<Float>) {
-        let frames = min(left.count, right.count)
-        for i in 0..<frames {
-            highRings[0][highWrite] = left[i]
-            highRings[1][highWrite] = right[i]
-            highWrite += 1
-            if highWrite == highSize { highWrite = 0 }
-            if highCount < highSize { highCount += 1 }
-
-            var l = Double(left[i]), r = Double(right[i])
-            if decimation > 1 {
-                for f in 0..<lowFilters[0].count {
-                    l = lowFilters[0][f].process(l)
-                    r = lowFilters[1][f].process(r)
-                }
-            }
-            decimationPhase += 1
-            if decimationPhase >= decimation {
-                decimationPhase = 0
-                lowRings[0][lowWrite] = Float(l)
-                lowRings[1][lowWrite] = Float(r)
-                lowWrite += 1
-                if lowWrite == Self.lowSize { lowWrite = 0 }
-                if lowCount < Self.lowSize { lowCount += 1 }
-            }
-        }
-    }
-
-    /// Band levels in dBFS (a full-scale sine reads 0 dB in its band), 31 values, or nil until both rings fill.
+    /// Band levels in dBFS (a full-scale sine reads 0 dB in its band), 31 values, or nil until both windows fill.
     /// Left and right are combined by averaging power.
     func bandLevelsDB() -> [Float]? {
-        guard lowCount == Self.lowSize, highCount == highSize else { return nil }
-        accumulate(rings: lowRings, write: lowWrite, size: Self.lowSize, window: lowWindow,
-                   windowPower: lowWindowPower, plan: lowPlan, into: &lowPower)
-        accumulate(rings: highRings, write: highWrite, size: highSize, window: highWindow,
-                   windowPower: highWindowPower, plan: highPlan, into: &highPower)
-        lowPower.withUnsafeBufferPointer { lowMap.integrate($0, into: &lowBands) }
-        highPower.withUnsafeBufferPointer { highMap.integrate($0, into: &highBands) }
-        return Self.levelsDB(low: lowBands, high: highBands)
-    }
-
-    static func levelsDB(low: [Double], high: [Double]) -> [Float] {
-        (low + high).map { power in
-            power > 1e-18 ? max(Float(10 * log10(power * 2)), floorDB) : floorDB
-        }
-    }
-
-    private func accumulate(
-        rings: [[Float]], write: Int, size: Int, window: [Float], windowPower: Double,
-        plan: CoreSpectrumPlan, into power: inout [Double]
-    ) {
-        for k in power.indices { power[k] = 0 }
-        let scale = 2.0 / (Double(size) * windowPower) / 2.0   // one-sided, then the mean of two channels
-        let half = size / 2
-        for c in 0..<2 {
-            for i in 0..<size { work[i] = rings[c][(write + i) % size] * window[i] }
-            work.withUnsafeBufferPointer { src in
-                scratch.withUnsafeMutableBufferPointer { plan.power(of: src.baseAddress!, into: $0.baseAddress!) }
-            }
-            // The core transform is unnormalised: scratch[k] = |X[k]|^2.
-            for k in 1..<half { power[k] += scratch[k] * scale }
-        }
+        let levels = meter.read()
+        guard levels.allSatisfy({ $0 != nil }) else { return nil }
+        return levels.map { Float($0 ?? N60_MEASURE_THIRD_OCTAVE_FLOOR_DB) }
     }
 }
 
@@ -794,15 +380,7 @@ final class ProductionAnalysisMeterFeed {
         }
         let viewed = rtaActive && rtaView != nil && rtaView != .standard
         if viewed, let rtaView {
-            if viewLeft.count < count {
-                viewLeft = [Float](repeating: 0, count: count)
-                viewRight = [Float](repeating: 0, count: count)
-            }
-            for i in 0..<count {
-                let v = StereoViewTransform.apply(rtaView, left: left[i], right: right[i])
-                viewLeft[i] = v.0
-                viewRight[i] = v.1
-            }
+            StereoViewTransform.apply(rtaView, left: left, right: right, frames: count, outLeft: &viewLeft, outRight: &viewRight)
         }
         left.withUnsafeBufferPointer { l in
             right.withUnsafeBufferPointer { r in

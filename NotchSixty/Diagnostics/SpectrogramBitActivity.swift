@@ -456,10 +456,10 @@ final class ProductionSpectrogramFeed {
                     viewScratchR = viewScratchL
                 }
                 for i in 0..<frames.count {
-                    let v = StereoViewTransform.apply(view, left: frames[i].outputLeft, right: frames[i].outputRight)
-                    viewScratchL[i] = v.0
-                    viewScratchR[i] = v.1
+                    viewScratchL[i] = frames[i].outputLeft
+                    viewScratchR[i] = frames[i].outputRight
                 }
+                StereoViewTransform.applyInPlace(view, left: &viewScratchL, right: &viewScratchR, frames: frames.count)
                 viewScratchL.withUnsafeBufferPointer { l in
                     viewScratchR.withUnsafeBufferPointer { r in
                         ring.ingest(left: UnsafeBufferPointer(rebasing: l[0..<frames.count]),
