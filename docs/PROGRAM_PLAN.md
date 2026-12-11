@@ -784,7 +784,7 @@ graduated in its last slice, and is added to this section by its first slice PR.
   - [x] S19 `e38/restore-hpr-wiring` (needs-owner: translator stage, about 125 ms latency): HPR stage wired through the translator and Transients & Contrast UI behind `e38.restore-separation` (off), Advanced shows the effective low corner (G66 closed); built (#956); wiring: S20 (flag graduation)
   - [x] S20 `e38/restore-hpr-ship` (needs-owner: engine swap, gain engine retired, graph ABI 65): HPR the only engine, G63/G64/G67/G68/G75–G80 closed, both flags graduated; bench in E22 S4 'E38 I7b bench checks'
 - [ ] I9 move heavy design work off the main thread (owner approved 8 Dec 2026; no flag: no user-visible change; `docs/epics/E38.md` I9)
-  - [x] S21 `e38/room-design-off-main` (low-risk): Room Correction preview, level-only design and its verification, intelligent target, and Speaker Calibration's target off the main actor; main-thread stall probe test at the eight rates (built on the existing production buttons, no flag; not ticked: the task does not state production wiring)
+  - [x] S21 `e38/room-design-off-main` (low-risk): Room Correction preview, level-only design and its verification, intelligent target, and Speaker Calibration's target off the main actor; main-thread stall probe test at the eight rates (reachable from the existing production buttons, no flag)
   - [ ] S22 `e38/design-off-main-2`: Guided Setup design, verification on load/select/deploy, EQ FIR and crossover design callers, G84–G88
 
 ### E23 Legacy engine removal
