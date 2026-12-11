@@ -90,7 +90,7 @@ struct SpeakerRoutingProtectedExcitationCompiler: Sendable {
         guard !monoSamples.isEmpty, monoSamples.allSatisfy(\.isFinite) else {
             throw SpeakerRoutingProtectedExcitationError.invalidExcitation
         }
-        let peak = monoSamples.reduce(Float(0)) { max($0, abs($1)) }
+        let peak = monoSamples.withUnsafeBufferPointer { n60_measure_peak_abs($0.baseAddress, UInt64($0.count)) }
         guard peak > 1.0e-8 else { throw SpeakerRoutingProtectedExcitationError.invalidExcitation }
         let peakDBFS = 20 * log10(Double(peak))
         guard peakDBFS <= options.maximumInputPeakDBFS + 1.0e-6 else {
@@ -132,7 +132,7 @@ struct SpeakerRoutingProtectedExcitationCompiler: Sendable {
             throw SpeakerRoutingProtectedExcitationError.renderFailed
         }
         guard rendered.allSatisfy(\.isFinite) else { throw SpeakerRoutingProtectedExcitationError.renderFailed }
-        let renderedPeak = rendered.reduce(Float(0)) { max($0, abs($1)) }
+        let renderedPeak = rendered.withUnsafeBufferPointer { n60_measure_peak_abs($0.baseAddress, UInt64($0.count)) }
         guard renderedPeak > 1.0e-9 else { throw SpeakerRoutingProtectedExcitationError.silentProtectedOutput }
         return SpeakerRoutingProtectedExcitation(
             wayID: wayID, sampleRate: sampleRate, sourceFrameCount: monoSamples.count, renderedSamples: rendered,

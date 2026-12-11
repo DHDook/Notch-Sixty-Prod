@@ -624,75 +624,34 @@ struct SOFABinauralAssetAdapter: Sendable {
             throw SOFAImportError.invalidDelay(delaySamples)
         }
 
-        var output = [Double](
-            repeating: 0,
-            count: outputCount
-        )
-        let rounded = delaySamples.rounded()
-        if abs(delaySamples - rounded) <= Self.integerTolerance {
-            let shift = Int(rounded) + commonLead
-            guard shift >= 0,
-                  shift + input.count <= output.count else {
-                throw SOFAImportError.normalizedTapCountTooLarge(
-                    outputCount
+        guard outputCount >= 0, commonLead >= 0, radius >= 0 else {
+            throw SOFAImportError.normalizedTapCountTooLarge(outputCount)
+        }
+        // E21 S15 part 3d (G98): the shift and Lanczos fractional-delay bake run in the core.
+        var output = [Float](repeating: 0, count: outputCount)
+        let status = input.withUnsafeBufferPointer { source in
+            output.withUnsafeMutableBufferPointer { destination in
+                N60SOFABakeDelay(
+                    source.baseAddress,
+                    UInt64(source.count),
+                    delaySamples,
+                    UInt32(radius),
+                    UInt32(commonLead),
+                    Self.integerTolerance,
+                    destination.baseAddress,
+                    UInt64(destination.count)
                 )
-            }
-            for index in input.indices {
-                output[shift + index] = Double(input[index])
-            }
-        } else {
-            let integer = Int(floor(delaySamples))
-            let fraction = delaySamples - Double(integer)
-            let tapOffsets = Array((-(radius - 1))...radius)
-            var weights = tapOffsets.map {
-                Self.lanczos(
-                    Double($0) - fraction,
-                    radius: radius
-                )
-            }
-            let sum = weights.reduce(0, +)
-            guard sum.isFinite, abs(sum) > 1.0e-12 else {
-                throw SOFAImportError.invalidDelay(delaySamples)
-            }
-            for index in weights.indices {
-                weights[index] /= sum
-            }
-
-            for inputIndex in input.indices {
-                let sample = Double(input[inputIndex])
-                for (weightIndex, offset) in tapOffsets.enumerated() {
-                    let outputIndex =
-                        inputIndex + integer + offset + commonLead
-                    guard outputIndex >= 0,
-                          outputIndex < output.count else {
-                        continue
-                    }
-                    output[outputIndex] +=
-                        sample * weights[weightIndex]
-                }
             }
         }
-
-        guard output.allSatisfy(\.isFinite) else {
+        switch status {
+        case N60_SOFA_BAKE_OK:
+            return output
+        case N60_SOFA_BAKE_TOO_LONG:
+            throw SOFAImportError.normalizedTapCountTooLarge(outputCount)
+        case N60_SOFA_BAKE_NON_FINITE:
             throw SOFAImportError.invalidDataset
+        default:
+            throw SOFAImportError.invalidDelay(delaySamples)
         }
-        return output.map(Float.init)
-    }
-
-    private static func lanczos(
-        _ x: Double,
-        radius: Int
-    ) -> Double {
-        let a = Double(radius)
-        let magnitude = abs(x)
-        if magnitude < 1.0e-12 { return 1 }
-        if magnitude >= a { return 0 }
-        return sinc(x) * sinc(x / a)
-    }
-
-    private static func sinc(_ x: Double) -> Double {
-        if abs(x) < 1.0e-12 { return 1 }
-        let angle = Double.pi * x
-        return sin(angle) / angle
     }
 }

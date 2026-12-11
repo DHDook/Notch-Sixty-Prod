@@ -18,7 +18,7 @@
 extern "C" {
 #endif
 
-#define N60_MEASURE_ABI_VERSION 13 /* v13 (E21 S15 part 3a): loopback probe analysis (n60_measure_loopback_*: stimulus, delay search, sample and true peak, null depth, step events, drift, whole report); v12 (E21 S15 part 2): analysis meters (n60_measure_meter_*: true peak and crest, K-weighted balance, per-band correlation, third-octave RTA) and the analysis view helpers (n60_measure_stereo_view, n60_measure_mix_channels, n60_measure_peak_abs); v11 (E21 S15): program-analyser maths (n60_measure_analyser_*: FFT size, phase correlation, goniometer rotation, dB clamp, peak hold); v10 (E21 S14 part 5): complex DFT plan (n60_measure_dft_plan_*); v9 (E21 S14 part 2): power spectrum, spectrum plan and linear convolution (n60_measure_power_spectrum, n60_measure_spectrum_plan_*, n60_measure_convolve); v8 (E11 S12): distortion and compression against level (n60_measure_level_*, n60_measure_multitone_*); v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
+#define N60_MEASURE_ABI_VERSION 15 /* v15 (E21 S15 part 3d): live spectrogram ring, colour map, bit activity and the analysis sample-ring helpers (n60_measure_live_spectrogram_*, n60_measure_bit_activity_*, n60_measure_ring_*, n60_measure_deinterleave), listening-test and capture statistics (n60_measure_binomial_tail_p, n60_measure_impulse_snr_db, n60_measure_octave_grid, n60_measure_fir_band_level_db, n60_measure_power_mean_from_db); v14 is E21 S15 part 3b (#958, programme loudness and spectrum display); v13 (E21 S15 part 3a): loopback probe analysis (n60_measure_loopback_*: stimulus, delay search, sample and true peak, null depth, step events, drift, whole report); v12 (E21 S15 part 2): analysis meters (n60_measure_meter_*: true peak and crest, K-weighted balance, per-band correlation, third-octave RTA) and the analysis view helpers (n60_measure_stereo_view, n60_measure_mix_channels, n60_measure_peak_abs); v11 (E21 S15): program-analyser maths (n60_measure_analyser_*: FFT size, phase correlation, goniometer rotation, dB clamp, peak hold); v10 (E21 S14 part 5): complex DFT plan (n60_measure_dft_plan_*); v9 (E21 S14 part 2): power spectrum, spectrum plan and linear convolution (n60_measure_power_spectrum, n60_measure_spectrum_plan_*, n60_measure_convolve); v8 (E11 S12): distortion and compression against level (n60_measure_level_*, n60_measure_multitone_*); v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
 
 #define N60_MEASURE_OK 0
 #define N60_MEASURE_ERR_ARGUMENT (-1)
@@ -1083,6 +1083,148 @@ void n60_measure_mix_channels(const float *interleaved, uint32_t stride, const u
                               uint64_t frames, float *out);
 /* Largest |x| of `count` samples; 0 for none. */
 float n60_measure_peak_abs(const float *x, uint64_t count);
+
+/* ---- Spectrogram, bit activity and sample rings (ABI v15, E21 S15 part 3d, G94) ----
+ *
+ * LIVE SPECTROGRAM: what the shell's SpectrogramRing used to compute (E33 S9 design note 18, D2). A mono stream (the
+ * caller's mean of two channels, see push_stereo) fills a ring of the newest fft_size samples, fft_size =
+ * n60_measure_analyser_fft_size(rate). Every `hop` samples once fft_size have arrived, hop = max(round(window_seconds
+ * rate / N60_MEASURE_LIVE_SPECTROGRAM_COLUMNS), 1), the newest fft_size samples in time order are Hann windowed (periodic:
+ * 0.5 - 0.5 cos(2 pi n / N)), transformed (n60_measure_spectrum_plan_power) and scaled by 4 / (sum of window)^2, so a
+ * full-scale sine reads 0 dBFS. Rows are log spaced from 20 Hz to max_hz = min(20 kHz, 0.45 rate): row r has centre
+ * 20 ratio^r, ratio = (max_hz / 20)^(1 / (rows - 1)), and covers bins floor(centre / sqrt(ratio) / bin_hz) to
+ * ceil(centre sqrt(ratio) / bin_hz), both held to [1, fft_size / 2 - 1] and high >= low. Each row reads the largest
+ * bin power in its range in dB (floor N60_MEASURE_LIVE_SPECTROGRAM_FLOOR_DB for none), stored as the byte
+ * round(255 clamp((dB - floor) / -floor, 0, 1)). The image is column-major, `rows` bytes per column, row 0 the
+ * lowest frequency; column total % columns holds the newest once the ring has wrapped.
+ *
+ * BIT ACTIVITY (D3): each sample becomes q = round(x 2^23) clamped to [-2^23, 2^23 - 1]; per channel the meter keeps
+ * the bits of the 24-bit two's-complement word seen as 1 and as 0, the sample count and the newest
+ * N60_MEASURE_BIT_ACTIVITY_WINDOW words. A channel's depth is 24 minus the lowest bit ever set (at least 1). When bit 0
+ * is ever set the meter looks for a coarser lattice: the non-zero |differences| of consecutive words in the window
+ * (more than 256 of them from more than 512 words), sorted; the candidate step is the smallest neighbour gap above 6
+ * LSB, kept when at least 8; it is refined by least squares on multiples up to 4, 16, 64, 256 and then all, and
+ * accepted when every difference sits within 3 LSB of a multiple. A lattice reads as "scaled", about
+ * round(24 - log2(step)) bits (at least 1).
+ *
+ * Threading and memory: worker thread only, never the audio callback. create allocates everything (a spectrum plan,
+ * the window, ring and image; per channel a window of words and a sort buffer); push, readout, copy and reset
+ * allocate nothing and never block. Deterministic. Rates: any finite positive rate up to 768 kHz (tested at the eight
+ * standard rates to 384 kHz). Reset clears the ring, the image and every counter. */
+#define N60_MEASURE_LIVE_SPECTROGRAM_ROWS 192u
+#define N60_MEASURE_LIVE_SPECTROGRAM_COLUMNS 480u
+#define N60_MEASURE_LIVE_SPECTROGRAM_FLOOR_DB (-100.0)
+#define N60_MEASURE_LIVE_SPECTROGRAM_MIN_HZ 20.0
+#define N60_MEASURE_BIT_ACTIVITY_WINDOW 8192u
+#define N60_MEASURE_BIT_ACTIVITY_MAX_CHANNELS 64u
+#define N60_MEASURE_BIT_VERDICT_SILENT 0
+#define N60_MEASURE_BIT_VERDICT_EXACT 1
+#define N60_MEASURE_BIT_VERDICT_SCALED 2
+
+typedef struct n60_measure_live_spectrogram n60_measure_live_spectrogram;
+
+typedef struct n60_measure_live_spectrogram_info {
+    uint32_t struct_size; /* sizeof, set by the caller */
+    uint32_t rows;
+    uint32_t columns;
+    uint32_t reserved;
+    uint64_t fft_size;
+    uint64_t hop; /* samples between columns */
+    double min_hz;
+    double max_hz;
+    double bin_hz;
+} n60_measure_live_spectrogram_info;
+
+/* ERR_ARGUMENT for a null out pointer, a rate that is not finite, positive and at most 768 kHz or a window that is
+ * not finite and positive; ERR_ALLOC when the plan cannot be allocated. */
+int32_t n60_measure_live_spectrogram_create(double sample_rate, double window_seconds, n60_measure_live_spectrogram **out);
+void n60_measure_live_spectrogram_destroy(n60_measure_live_spectrogram *spectrogram);
+void n60_measure_live_spectrogram_reset(n60_measure_live_spectrogram *spectrogram);
+int32_t n60_measure_live_spectrogram_get_info(const n60_measure_live_spectrogram *spectrogram, n60_measure_live_spectrogram_info *info);
+/* `frames` samples of each side, each read with its own stride in floats (1 for a plain buffer; an interleaved frame
+ * struct passes its float stride). The ring takes 0.5 (left + right) per frame; left and right may be the same. */
+int32_t n60_measure_live_spectrogram_push_stereo(n60_measure_live_spectrogram *spectrogram, const float *left, uint64_t left_stride,
+                                            const float *right, uint64_t right_stride, uint64_t frames);
+uint64_t n60_measure_live_spectrogram_total_columns(const n60_measure_live_spectrogram *spectrogram);
+/* The image storage (rows x columns bytes); valid until destroy. It never moves. */
+const uint8_t *n60_measure_live_spectrogram_image(const n60_measure_live_spectrogram *spectrogram);
+/* Sample count at which column `index` (from 0) is complete: (ceil(fft_size / hop) + index) hop. */
+uint64_t n60_measure_live_spectrogram_column_end_sample(uint64_t index, uint64_t fft_size, uint64_t hop);
+/* Centre of row `row` of `rows` log-spaced rows from min_hz to max_hz. */
+double n60_measure_live_spectrogram_row_centre_hz(double min_hz, double max_hz, uint32_t rows, uint32_t row);
+/* The row whose band holds `hz` (nearest centre on the log axis), or -1 outside [min_hz, max_hz] or with rows < 2. */
+int32_t n60_measure_live_spectrogram_row_for_hz(double min_hz, double max_hz, uint32_t rows, double hz);
+/* The 256-entry RGB colour map (768 bytes): a perceptually uniform dark-to-bright ramp, linear between nine anchor
+ * colours of the published viridis map, rounded to bytes. */
+void n60_measure_live_spectrogram_colour_map(uint8_t *rgb_out);
+/* RGBA pixels of an image ring, `columns` wide and `rows` high, oldest column left, lowest frequency at the bottom;
+ * columns not yet written draw level 0. rgba_out holds rows x columns x 4 bytes. ERR_ARGUMENT for null pointers or an
+ * empty size. */
+int32_t n60_measure_live_spectrogram_rgba(const uint8_t *image, uint32_t rows, uint32_t columns, uint64_t total_columns,
+                                     uint8_t *rgba_out);
+
+typedef struct n60_measure_bit_activity n60_measure_bit_activity;
+
+typedef struct n60_measure_bit_activity_channel {
+    uint32_t struct_size;   /* sizeof, set by the caller */
+    uint32_t toggled_mask;  /* bit i set when bit i has been both 0 and 1 since reset */
+    int32_t depth_bits;     /* 0 until a non-zero word */
+    int32_t verdict;        /* N60_MEASURE_BIT_VERDICT_* */
+    int32_t verdict_bits;   /* exact depth, or the approximate depth of a scaled word; 0 when silent */
+    int32_t has_scaled_step;
+    double scaled_step_lsb; /* the lattice step in 24-bit LSBs when has_scaled_step */
+    uint64_t samples;
+} n60_measure_bit_activity_channel;
+
+/* channels 1 .. N60_MEASURE_BIT_ACTIVITY_MAX_CHANNELS, else ERR_ARGUMENT. */
+int32_t n60_measure_bit_activity_create(uint32_t channels, n60_measure_bit_activity **out);
+void n60_measure_bit_activity_destroy(n60_measure_bit_activity *meter);
+void n60_measure_bit_activity_reset(n60_measure_bit_activity *meter);
+uint32_t n60_measure_bit_activity_channels(const n60_measure_bit_activity *meter);
+/* `count` samples of one channel, read `stride` floats apart. ERR_ARGUMENT for a channel out of range. */
+int32_t n60_measure_bit_activity_push(n60_measure_bit_activity *meter, uint32_t channel, const float *x, uint64_t stride,
+                                      uint64_t count);
+/* Not const: the lattice search sorts in the meter's own buffer. */
+int32_t n60_measure_bit_activity_readout(n60_measure_bit_activity *meter, uint32_t channel,
+                                         n60_measure_bit_activity_channel *out);
+/* round(x 2^23) clamped to the 24-bit range. */
+int32_t n60_measure_bit_fixed_point(float x);
+
+/* Sample rings of the wide analysis feed. Plain copies, no allocation, no state; any thread but the audio callback. */
+/* Appends `frames` samples to a ring of `capacity` at `write`; a block longer than the ring keeps its newest `capacity`
+ * samples. Returns the new write index, (write + frames) % capacity (0 for an empty ring). */
+uint64_t n60_measure_ring_append(float *ring, uint64_t capacity, uint64_t write, const float *source, uint64_t frames);
+/* Copies `count` (at most capacity) samples from ring index `start` (wrapping) to the front of out. */
+void n60_measure_ring_copy(const float *ring, uint64_t capacity, uint64_t start, uint64_t count, float *out);
+/* Ring index of the oldest of the newest `count` samples before `write`. */
+uint64_t n60_measure_ring_latest_start(uint64_t capacity, uint64_t write, uint64_t count);
+/* Decimates the newest min(filled, history) samples of two rings to at most `limit` points: every
+ * max(usable / min(usable, limit), 1)-th sample from the oldest. Returns the number of points written to out_a/out_b. */
+uint64_t n60_measure_ring_decimate_pair(const float *ring_a, const float *ring_b, uint64_t capacity, uint64_t write,
+                                        uint64_t filled, uint64_t history, uint64_t limit, float *out_a, float *out_b);
+/* Channel `channel` of an interleaved block of `stride` channels into a plain buffer of `frames`. */
+void n60_measure_deinterleave(const float *interleaved, uint32_t stride, uint32_t channel, uint64_t frames, float *out);
+
+/* ---- Listening-test and capture statistics (ABI v15, E21 S15 part 3d, G98) ----
+ * Small offline maths the shell's routing files used to hold. Any thread but the audio callback; no allocation. */
+
+/* Exact one-sided binomial tail P(X >= correct) for `total` fair guesses (p = 1/2): sum over k >= correct of
+ * C(total, k) 2^-total, built by the term recurrence t(k+1) = t(k) (total - k) / (k + 1) from 2^-total, clamped to
+ * [0, 1]. NaN unless 1 <= total <= 128 and correct <= total. */
+double n60_measure_binomial_tail_p(uint32_t correct, uint32_t total);
+/* Peak-to-noise ratio of a circular impulse response, dB: the peak |x| of the first half against the RMS of the last
+ * quarter of the first half (positive time; the tail long after any decay worth keeping). 0 when the half holds fewer
+ * than 64 samples, the peak is not finite and positive or the tail is not finite; +infinity for a silent tail. */
+double n60_measure_impulse_snr_db(const float *response, uint64_t count);
+/* Log-spaced grid: low_hz, low_hz 2^(1/per_octave), ... while <= high_hz (1e-7 relative slack). Writes at most
+ * `capacity` values and returns how many the grid holds (call with capacity 0 to size it). 0 for a bad range. */
+uint64_t n60_measure_octave_grid(double low_hz, double high_hz, double per_octave, double *out, uint64_t capacity);
+/* Mean power of the FIR `taps` over that grid, by direct DFT in double precision, 10 log10(mean |H(f)|^2). -infinity
+ * when the grid is empty or the power is zero. */
+double n60_measure_fir_band_level_db(const float *taps, uint64_t count, double sample_rate, double low_hz, double high_hz,
+                                     double per_octave);
+/* Mean linear power of dB values: (1 / n) sum 10^(db / 10). 0 for none. */
+double n60_measure_power_mean_from_db(const double *db, uint64_t count);
 
 #ifdef __cplusplus
 }
