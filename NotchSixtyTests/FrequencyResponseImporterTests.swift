@@ -85,6 +85,30 @@ final class FrequencyResponseImporterTests: XCTestCase {
         XCTAssertEqual(s.frequenciesHz, [20, 30])
     }
 
+    /// E21 S15 part 3i (G113): the grid, interpolation and reduction come from the core; the Swift wrappers keep the
+    /// importer's shapes (479-point reference grid, clamped ends, flat for an empty response).
+    func testCoreBackedGridAndInterpolation() {
+        let grid = FrequencyResponseImporter.referenceGrid
+        XCTAssertEqual(grid.count, 479)
+        XCTAssertEqual(grid.first, 20)
+        XCTAssertEqual(grid[48], 40, accuracy: 1e-12)
+        let f = [100.0, 1_000, 10_000], v = [0.0, 10, -10]
+        let at = [50.0, 100, (100.0 * 1_000).squareRoot(), 3_000, 20_000]
+        let many = FrequencyResponseImporter.interpolate(f, v, at: at)
+        XCTAssertEqual(many[0], 0)
+        XCTAssertEqual(many[2], 5, accuracy: 1e-12)
+        XCTAssertEqual(many[4], -10)
+        XCTAssertEqual(at.map { FrequencyResponseImporter.interpolate(f, v, at: $0) }.map(\.bitPattern), many.map(\.bitPattern))
+        XCTAssertEqual(FrequencyResponseImporter.interpolate([], [], at: [1_000]), [0])
+        XCTAssertEqual(FrequencyResponseImporter.normalisedToZeroAt1kHz(frequenciesHz: f, db: v), [-10, 0, -20])
+        // Every reduced point of a dense ramp sits within half a grid step's slope of the ramp.
+        let dense = (1 ..< 4_000).map { 48_000 * Double($0) / 8_000 }
+        let ramp = dense.map { 6 * log2($0 / 1_000) }
+        let r = FrequencyResponseImporter.reduced(frequenciesHz: dense, db: ramp)
+        XCTAssertGreaterThan(r.frequenciesHz.count, 2)
+        for (hz, db) in zip(r.frequenciesHz, r.db) { XCTAssertEqual(db, 6 * log2(hz / 1_000), accuracy: 6.0 / 96 + 1e-9) }
+    }
+
     func testTargetNormalisedAtOneKilohertzWithProvenance() throws {
         let c = try FrequencyResponseImporter.parse("20 5\n1000 3\n20000 1\n", sourceName: "t")
         let r = try FrequencyResponseImporter.targetRecord(from: c, category: .headphone,

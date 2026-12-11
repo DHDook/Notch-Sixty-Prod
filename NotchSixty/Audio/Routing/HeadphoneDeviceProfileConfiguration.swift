@@ -432,7 +432,7 @@ struct HeadphoneDeviceProfileConfiguration: Codable, Equatable, Sendable {
         sampleRate: Double,
         snapshot: inout N60HeadphoneDSPSnapshot
     ) -> Bool {
-        let gain = Float(pow(10.0, correction.gainDB / 20.0))
+        let gain = Float(n60_measure_db_to_gain(correction.gainDB))  // E21 S15 part 3i (G113)
         guard N60HeadphoneDSPSetChannelGain(&snapshot, index, gain),
               N60HeadphoneDSPSetChannelPolarityInverted(
                 &snapshot,

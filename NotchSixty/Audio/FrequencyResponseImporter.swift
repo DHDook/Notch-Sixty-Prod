@@ -136,46 +136,51 @@ enum FrequencyResponseImporter {
 
     // MARK: Grid and level
 
+    // E21 S15 part 3i (G113): the grid, reduction, interpolation and normalisation maths are the core's
+    // (`n60_measure_log_grid`, `n60_measure_reduce_to_grid`, `n60_measure_log_interp_clamped`,
+    // `n60_measure_normalise_at`); Swift keeps the policy (threshold, grid span, 1 kHz) and the types.
+
     /// The 1/48-octave log grid, 20 Hz to 20 kHz.
     static let referenceGrid: [Double] = {
-        let count = Int((log2(gridHighHz / gridLowHz) * gridPointsPerOctave).rounded()) + 1
-        return (0 ..< count).map { gridLowHz * pow(2, Double($0) / gridPointsPerOctave) }
+        let count = Int(n60_measure_log_grid(gridLowHz, gridHighHz, gridPointsPerOctave, nil, 0))
+        var grid = [Double](repeating: 0, count: count)
+        _ = n60_measure_log_grid(gridLowHz, gridHighHz, gridPointsPerOctave, &grid, UInt64(count))
+        return grid
     }()
 
     /// Reduces a dense curve by a log-frequency box average on the reference grid. Each grid point
     /// averages the source points within half a grid step either side; an empty box takes the
     /// log-linear interpolation. Deterministic.
     static func reduced(frequenciesHz: [Double], db: [Double]) -> (frequenciesHz: [Double], db: [Double]) {
-        guard frequenciesHz.count > reductionThreshold else { return (frequenciesHz, db) }
-        let half = pow(2, 0.5 / gridPointsPerOctave)
-        var outF: [Double] = [], outV: [Double] = []
-        var lo = 0
-        for g in referenceGrid {
-            let low = g / half, high = g * half
-            if g < frequenciesHz[0] / half || g > frequenciesHz[frequenciesHz.count - 1] * half { continue }
-            while lo < frequenciesHz.count, frequenciesHz[lo] < low { lo += 1 }
-            var j = lo, sum = 0.0, n = 0
-            while j < frequenciesHz.count, frequenciesHz[j] <= high { sum += db[j]; n += 1; j += 1 }
-            outF.append(g)
-            outV.append(n > 0 ? sum / Double(n) : interpolate(frequenciesHz, db, at: g))
-        }
-        return outF.count >= 2 ? (outF, outV) : (frequenciesHz, db)
+        guard frequenciesHz.count > reductionThreshold, db.count == frequenciesHz.count else { return (frequenciesHz, db) }
+        let grid = referenceGrid
+        var outF = [Double](repeating: 0, count: grid.count), outV = [Double](repeating: 0, count: grid.count)
+        let n = Int(n60_measure_reduce_to_grid(frequenciesHz, db, UInt64(frequenciesHz.count), grid, UInt64(grid.count),
+                                               gridPointsPerOctave, &outF, &outV))
+        return n >= 2 ? (Array(outF.prefix(n)), Array(outV.prefix(n))) : (frequenciesHz, db)
     }
 
     /// Log-frequency linear interpolation, clamped at the ends.
     static func interpolate(_ f: [Double], _ v: [Double], at hz: Double) -> Double {
-        if hz <= f[0] { return v[0] }
-        if hz >= f[f.count - 1] { return v[v.count - 1] }
-        var lo = 0, hi = f.count - 1
-        while hi - lo > 1 { let mid = (lo + hi) / 2; if f[mid] <= hz { lo = mid } else { hi = mid } }
-        let t = log(hz / f[lo]) / log(f[hi] / f[lo])
-        return v[lo] + t * (v[hi] - v[lo])
+        interpolate(f, v, at: [hz])[0]
+    }
+
+    /// Log-frequency linear interpolation at each frequency, clamped at the ends. A flat 0 dB for an empty response.
+    static func interpolate(_ f: [Double], _ v: [Double], at frequencies: [Double]) -> [Double] {
+        var out = [Double](repeating: 0, count: frequencies.count)
+        let count = min(f.count, v.count)
+        guard count > 0 else { return out }
+        _ = n60_measure_log_interp_clamped(f, v, UInt64(count), frequencies, UInt64(frequencies.count), &out)
+        return out
     }
 
     /// Target curves are normalised to 0 dB at 1 kHz.
     static func normalisedToZeroAt1kHz(frequenciesHz: [Double], db: [Double]) -> [Double] {
-        let offset = interpolate(frequenciesHz, db, at: normalisationHz)
-        return db.map { $0 - offset }
+        let count = min(frequenciesHz.count, db.count)
+        guard count > 0 else { return db }
+        var out = [Double](repeating: 0, count: count)
+        _ = n60_measure_normalise_at(frequenciesHz, db, UInt64(count), normalisationHz, &out)
+        return out
     }
 
     // MARK: Targets
