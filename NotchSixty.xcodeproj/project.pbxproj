@@ -79,9 +79,9 @@
 		E21S5A000000000000000002 /* room_analysis.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S5A000000000000000001 /* room_analysis.cpp */; };
 		E21S14B00000000000000002 /* spectrum.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S14B00000000000000001 /* spectrum.cpp */; };
 		E21S15B00000000000000002 /* analysis_meters.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S15B00000000000000001 /* analysis_meters.cpp */; };
-		E21S15C00000000000000002 /* eq_response.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S15C00000000000000001 /* eq_response.cpp */; };
-		E21S15C00000000000000004 /* loudness_meter.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S15C00000000000000003 /* loudness_meter.cpp */; };
-		E21S15C00000000000000006 /* spectrum_display.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S15C00000000000000005 /* spectrum_display.cpp */; };
+		E21S3B000000000000000002 /* eq_response.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S3B000000000000000001 /* eq_response.cpp */; };
+		E21S3B000000000000000004 /* loudness_meter.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S3B000000000000000003 /* loudness_meter.cpp */; };
+		E21S3B000000000000000006 /* spectrum_display.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S3B000000000000000005 /* spectrum_display.cpp */; };
 		E11C00000000000000000031 /* offline_fft.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E11C00000000000000000011 /* offline_fft.cpp */; };
 		E11C00000000000000000032 /* ess.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E11C00000000000000000012 /* ess.cpp */; };
 		E11C00000000000000000033 /* deconvolve.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E11C00000000000000000013 /* deconvolve.cpp */; };
@@ -261,9 +261,9 @@
 		E21S5A000000000000000001 /* room_analysis.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/room_analysis.cpp; sourceTree = "<group>"; };
 		E21S14B00000000000000001 /* spectrum.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/spectrum.cpp; sourceTree = "<group>"; };
 		E21S15B00000000000000001 /* analysis_meters.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/analysis_meters.cpp; sourceTree = "<group>"; };
-		E21S15C00000000000000001 /* eq_response.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = eq_response.cpp; sourceTree = "<group>"; };
-		E21S15C00000000000000003 /* loudness_meter.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/loudness_meter.cpp; sourceTree = "<group>"; };
-		E21S15C00000000000000005 /* spectrum_display.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/spectrum_display.cpp; sourceTree = "<group>"; };
+		E21S3B000000000000000001 /* eq_response.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = eq_response.cpp; sourceTree = "<group>"; };
+		E21S3B000000000000000003 /* loudness_meter.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/loudness_meter.cpp; sourceTree = "<group>"; };
+		E21S3B000000000000000005 /* spectrum_display.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/spectrum_display.cpp; sourceTree = "<group>"; };
 		E11C00000000000000000020 /* offline_fft.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = measure/offline_fft.hpp; sourceTree = "<group>"; };
 		E10A00000000000000000011 /* minphase.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = correct/minphase.cpp; sourceTree = "<group>"; };
 		E10A00000000000000000012 /* design.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = correct/design.cpp; sourceTree = "<group>"; };
@@ -466,9 +466,9 @@
 				E21S5A000000000000000001 /* room_analysis.cpp */,
 				E21S14B00000000000000001 /* spectrum.cpp */,
 				E21S15B00000000000000001 /* analysis_meters.cpp */,
-				E21S15C00000000000000001 /* eq_response.cpp */,
-				E21S15C00000000000000003 /* loudness_meter.cpp */,
-				E21S15C00000000000000005 /* spectrum_display.cpp */,
+				E21S3B000000000000000001 /* eq_response.cpp */,
+				E21S3B000000000000000003 /* loudness_meter.cpp */,
+				E21S3B000000000000000005 /* spectrum_display.cpp */,
 				E11C0000000000000000001D /* rta.cpp */,
 				E10A00000000000000000011 /* minphase.cpp */,
 				E10A00000000000000000012 /* design.cpp */,
@@ -736,9 +736,9 @@
 				E21S5A000000000000000002 /* room_analysis.cpp in Sources */,
 				E21S14B00000000000000002 /* spectrum.cpp in Sources */,
 				E21S15B00000000000000002 /* analysis_meters.cpp in Sources */,
-				E21S15C00000000000000002 /* eq_response.cpp in Sources */,
-				E21S15C00000000000000004 /* loudness_meter.cpp in Sources */,
-				E21S15C00000000000000006 /* spectrum_display.cpp in Sources */,
+				E21S3B000000000000000002 /* eq_response.cpp in Sources */,
+				E21S3B000000000000000004 /* loudness_meter.cpp in Sources */,
+				E21S3B000000000000000006 /* spectrum_display.cpp in Sources */,
 				E11C0000000000000000003C /* rta.cpp in Sources */,
 				E10A00000000000000000021 /* minphase.cpp in Sources */,
 				E10A00000000000000000022 /* design.cpp in Sources */,
