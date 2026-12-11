@@ -79,7 +79,7 @@ typedef struct n60_core_abi_info {
     uint32_t upmixConfigSize;       /* sizeof(n60_upmix_config) */
     uint32_t hostVersion;           /* E21 S11, appended */
     uint32_t hostBlockSize;         /* sizeof(n60_host_block) */
-    uint32_t exportVersion;         /* E17 S3, appended; the export domain has no principal struct */
+    uint32_t exportVersion;         /* E17 S3, appended; the export domain has no principal struct (its v2 structs are plain result records) */
     uint32_t clockVersion;          /* E37 S1, appended */
     uint32_t clockResamplerConfigSize; /* sizeof(n60_clock_resampler_config) */
     uint32_t xtcVersion;            /* E35 S1, appended */
