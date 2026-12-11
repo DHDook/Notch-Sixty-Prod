@@ -1236,13 +1236,15 @@ double n60_measure_power_mean_db(const double *db, uint64_t count);
  * squig.link, FRD), used by the headphone fitting and target shaping. Any thread but the audio callback; no
  * allocation, no state, deterministic. */
 
-/* Fixed log grid: round(log2(high_hz / low_hz) per_octave) + 1 points, out[i] = low_hz 2^(i / per_octave), so the last
+/* Fixed log grid (kept beside n60_measure_octave_grid, which multiplies step by step with slack at the top, because
+ * this one reproduces the importer's reference grid bit for bit): round(log2(high_hz / low_hz) per_octave) + 1 points, out[i] = low_hz 2^(i / per_octave), so the last
  * point lands on high_hz to rounding. Writes at most `capacity` values and returns how many the grid holds (call with
  * capacity 0 to size it). 0 for a range or per_octave that is not finite and positive, or high_hz < low_hz. */
 uint64_t n60_measure_log_grid(double low_hz, double high_hz, double per_octave, double *out, uint64_t capacity);
 /* Log-frequency linear interpolation of a response (ascending frequencies, count >= 1) at each of `at_count`
- * frequencies, clamped to the end values outside the response; a repeated frequency takes the lower point; a NaN
- * frequency reads NaN. ERR_ARGUMENT for a null pointer or an empty response (nothing written). OK for at_count 0. */
+ * frequencies, clamped to the end values outside the response; a query at a repeated frequency reads its last copy; a
+ * one-point response reads its value everywhere; otherwise a NaN frequency reads NaN. Unlike n60_measure_log_interp_db
+ * (which refuses points outside the response) this clamps, as the importer always has. ERR_ARGUMENT for a null pointer or an empty response (nothing written). OK for at_count 0. */
 int32_t n60_measure_log_interp_clamped(const double *frequencies, const double *db, uint64_t count, const double *at,
                                        uint64_t at_count, double *out);
 /* Reduces a dense response (ascending frequencies) onto `grid` (from n60_measure_log_grid at per_octave): each grid

@@ -218,7 +218,7 @@ static void testImportedResponseGrids() {
     double out[8];
     CHECK(n60_measure_log_interp_clamped(f.data(), v.data(), 4, at, 8, out) == N60_MEASURE_OK, "interp ok");
     CHECK(out[0] == 0 && out[1] == 0 && std::fabs(out[2] - 5) < 1e-12, "low clamp and log midpoint %g", out[2]);
-    CHECK(std::isfinite(out[3]) && out[5] == -8 && out[6] == -8 && std::isnan(out[7]), "repeat, high clamp, NaN");
+    CHECK(out[3] == 12 && out[5] == -8 && out[6] == -8 && std::isnan(out[7]), "repeat reads last copy, high clamp, NaN");
     CHECK(std::fabs(out[4] - (12 + std::log(3.0) / std::log(10.0) * -20)) < 1e-12, "upper segment %g", out[4]);
     const double one = 4;
     double o1 = 0;
@@ -271,6 +271,33 @@ static void testImportedResponseGrids() {
         // a grid step (1/96 octave, 6/96 dB on this ramp) from its centre, so its mean is that close to the ramp.
         for (uint64_t i = 0; i < mr; ++i)
             CHECK(std::fabs(rampV[i] - 6 * std::log2(rampF[i] / 1000)) <= 6.0 / 96 + 1e-9, "ramp %llu @%g: %g", (unsigned long long)i, rate, rampV[i]);
+    }
+    // A narrow response (100 Hz to 5 kHz, 2000 points) skips the grid points outside it: the first reduced point is
+    // the first grid point within half a step of 100 Hz and the last the last within half a step of 5 kHz.
+    {
+        std::vector<double> nf, nv;
+        for (int k = 0; k < 2000; ++k) {
+            nf.push_back(100 * std::pow(50.0, double(k) / 1999));
+            nv.push_back(std::sin(0.01 * k));
+        }
+        std::vector<double> of(n), ov(n);
+        const uint64_t m = n60_measure_reduce_to_grid(nf.data(), nv.data(), nf.size(), grid.data(), n, 48, of.data(), ov.data());
+        const double half = std::pow(2.0, 0.5 / 48);
+        std::vector<double> wf, wv;
+        for (double g : grid) {
+            if (g < nf[0] / half || g > nf.back() * half) continue;
+            double sum = 0;
+            int c = 0;
+            for (size_t j = 0; j < nf.size(); ++j)
+                if (nf[j] >= g / half && nf[j] <= g * half) { sum += nv[j]; ++c; }
+            wf.push_back(g);
+            wv.push_back(c > 0 ? sum / c : refInterp(nf, nv, g));
+        }
+        CHECK(m == wf.size() && m > 2 && m < n, "narrow count %llu vs %zu", (unsigned long long)m, wf.size());
+        CHECK(m > 0 && of[0] >= 100 / half && of[0] / std::pow(2.0, 1.0 / 48) < 100 / half, "narrow first %g", of[0]);
+        CHECK(m > 0 && of[m - 1] <= 5000 * half && of[m - 1] * std::pow(2.0, 1.0 / 48) > 5000 * half, "narrow last");
+        for (size_t i = 0; i < wf.size() && i < m; ++i)
+            CHECK(of[i] == wf[i] && std::fabs(ov[i] - wv[i]) < 1e-12, "narrow point %zu", i);
     }
     std::vector<double> of(n), ov(n);
     CHECK(n60_measure_reduce_to_grid(nullptr, nullptr, 0, grid.data(), n, 48, of.data(), ov.data()) == 0, "empty reduce");

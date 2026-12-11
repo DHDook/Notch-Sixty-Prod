@@ -91,8 +91,8 @@ double n60_measure_power_mean_from_db(const double *db, uint64_t count) {
 }
 
 namespace {
-// Clamped log-frequency interpolation; frequencies ascending, count >= 1. A non-positive or non-finite span between
-// the bracketing points (a repeated frequency) takes the lower point.
+// Clamped log-frequency interpolation; frequencies ascending, count >= 1. The span guard only fires for a one-point
+// response (lo == hi) or input that does not rise, and then takes the lower point.
 double clampedLogInterp(const double *f, const double *v, uint64_t count, double hz) {
     if (hz <= f[0]) return v[0];
     if (hz >= f[count - 1]) return v[count - 1];  // a NaN hz falls through and reads NaN
