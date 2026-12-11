@@ -404,10 +404,10 @@ int32_t n60_aqz_phase_basis(n60_anc_complex observed, n60_anc_complex scheduled,
  * result. */
 int32_t n60_aqz_runtime_coefficient(n60_anc_complex phasor, n60_anc_complex basis, n60_anc_complex *out);
 /* 1 when every |left[i]| and |right[i]| is within the per-tone peak and each channel's sum of magnitudes within the
- * aggregate peak (dBFS limits, 1e-9 tolerance); else 0. */
+ * aggregate peak (dBFS limits, 1e-9 tolerance); else 0. A null pointer with count > 0 returns 0. */
 int32_t n60_aqz_tones_within_limits(const n60_anc_complex *left, const n60_anc_complex *right, uint32_t count,
                                     double perTonePeakDBFS, double aggregatePeakDBFS);
-/* max(sum |left[i]|, sum |right[i]|). */
+/* max(sum |left[i]|, sum |right[i]|); a null channel sums to 0. */
 double n60_aqz_maximum_source_magnitude(const n60_anc_complex *left, const n60_anc_complex *right, uint32_t count);
 /* min(max(1 - 10^(min(headroom + recovery, 0) / 20), 0), 10^(aggregate / 20)). */
 double n60_aqz_available_injection_peak(double headroomAttenuationDB, double ambientLevelRecoveryDB,
@@ -509,15 +509,23 @@ double n60_aqz_bark(double frequencyHz);                 /* Zwicker and Terhardt
 double n60_aqz_threshold_in_quiet_db(double frequencyHz); /* Terhardt, f clamped to at least 20 Hz */
 double n60_aqz_bark_to_hz(double bark);                  /* 40-step bisection on 20 Hz to 20 kHz */
 /* Stationary Zwicker-style loudness in sone of third-octave levels (dB SPL); bands with f <= 0 or a non-finite level
- * are skipped. Calibrated so a 1 kHz band at 40 dB reads about 1 sone. */
+ * are skipped. Calibrated so a 1 kHz band at 40 dB reads about 1 sone. A null pointer with count > 0 returns 0. */
 double n60_aqz_loudness_sone(const double *centerHz, const double *levelDB, uint32_t count);
-/* Power sum of the bands in dB(A) or dB(C) (weighting 0 = A, 1 = C); -200 when the power is not positive. */
+/* Power sum of the bands in dB(A) or dB(C) (weighting 0 = A, 1 = C); -200 when the power is not positive or a pointer
+ * is null with count > 0. */
 double n60_aqz_weighted_level_db(const double *centerHz, const double *levelDB, uint32_t count, int32_t weighting);
 
 #define N60_AQZ_NOISE_CANCELLABLE_TONAL 0
 #define N60_AQZ_NOISE_NEEDS_REFERENCE 1
 #define N60_AQZ_NOISE_ABOVE_ENVELOPE 2
 #define N60_AQZ_NOISE_NEGLIGIBLE 3
+/* The noise survey envelope (docs/ANC_QUALIFICATION.md section 1; E21 S15 part 3j, G114): one source for the core
+ * classifier and the Swift card. */
+#define N60_AQZ_NOISE_LOWEST_HZ 20.0
+#define N60_AQZ_NOISE_HIGHEST_HZ 150.0
+#define N60_AQZ_NOISE_MIN_EXCESS_DB 6.0
+#define N60_AQZ_NOISE_MAX_STEADY_SPREAD_DB 2.0
+#define N60_AQZ_NOISE_MAX_TONAL_REDUCTION_DB 25.0
 typedef struct n60_aqz_noise_band_result {
     int32_t noiseClass;          /* N60_AQZ_NOISE_* */
     double predictedReductionDB; /* >= 0 */
@@ -526,7 +534,7 @@ typedef struct n60_aqz_noise_band_result {
 /* Classifies one survey band (20-150 Hz envelope, 6 dB excess, 2 dB steadiness) and predicts its reduction (tonal:
  * the excess capped at 25 dB; reference: the coherence bound capped at the excess when hasCoherence). */
 void n60_aqz_noise_band(double centerHz, double levelDB, double spreadDB, double floorDB, int32_t hasCoherence,
-                        double coherence, n60_aqz_noise_band_result *out);
+                        double coherence, n60_aqz_noise_band_result *out); /* null out: no-op */
 
 #ifdef __cplusplus
 }

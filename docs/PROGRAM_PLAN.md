@@ -777,6 +777,9 @@ graduated in its last slice, and is added to this section by its first slice PR.
   - [x] I7b HPR redesign (plan approved by the owner 9 Dec 2026, Q29–Q35 decided; `docs/epics/E38.md` I7b; G64): S16 patent search (gate, done 9 Dec 2026), S17 STFT/median/separator core, S18 `N60_STAGE_DYN_RESTORE_HPR` stage (graph ABI), S19 wiring behind `e38.restore-separation` (music only, about 120–130 ms), S20 engine swap and graduation of both flags (takes over S15's graduation and G63)
   - [x] S19 `e38/restore-hpr-wiring` (needs-owner: translator stage, about 125 ms latency): HPR stage wired through the translator and Transients & Contrast UI behind `e38.restore-separation` (off), Advanced shows the effective low corner (G66 closed); built (#956); wiring: S20 (flag graduation)
   - [x] S20 `e38/restore-hpr-ship` (needs-owner: engine swap, gain engine retired, graph ABI 65): HPR the only engine, G63/G64/G67/G68/G75–G80 closed, both flags graduated; bench in E22 S4 'E38 I7b bench checks'
+- [ ] I9 move heavy design work off the main thread (owner approved 8 Dec 2026; no flag: no user-visible change; `docs/epics/E38.md` I9)
+  - [x] S22 `e38/room-design-off-main` (low-risk): Room Correction preview, level-only design and its verification, intelligent target, and Speaker Calibration's target off the main actor; main-thread stall probe test at the eight rates (reachable from the existing production buttons, no flag)
+  - [ ] S23 `e38/design-off-main-2`: Guided Setup design, verification on load/select/deploy, EQ FIR and crossover design callers, G85–G89
   - I11 Remove simple mode (owner decision, 11 Dec 2026; `docs/epics/E38.md` I11)
     - [x] S21 `e38/remove-simple-mode` (needs-owner: removes a user-visible feature): the Simple/Expert choice is gone, everyone gets the full app; old stored or backed-up "simple" loads cleanly; `e12.simple-expert-modes` unread until FC
 

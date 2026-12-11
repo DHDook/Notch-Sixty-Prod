@@ -635,4 +635,43 @@ final class QuietZoneMathsCoreParityTests: XCTestCase {
             }
         }
     }
+
+    /// E21 S15 part 3j (G114): the scalars reach the realtime snapshot through the production builder
+    /// (`SpeakerDriverProcessingConfiguration.makeRealtimeSnapshot`) unchanged at every standard rate.
+    func testSpeakerDriverSnapshotCarriesOldSwiftScalarsAtStandardRates() throws {
+        let settings: [(SpeakerOutputBus, Double, Double, Double)] = [
+            (.leftFullRange, 2.5, -6.0, -3.0), (.rightHigh, 12.345, 3.5, -0.1), (.subMono, 49.9, -20.0, -12.0),
+        ]
+        let configuration = SpeakerDriverProcessingConfiguration(buses: settings.map { bus, delay, trim, threshold in
+            SpeakerDriverBusProcessingConfiguration(
+                bus: bus, trimDB: trim, delayMilliseconds: delay, limiterEnabled: true, limiterThresholdDBFS: threshold)
+        })
+        for rate in Self.rates {
+            let snapshot = try configuration.makeRealtimeSnapshot(sampleRate: rate)
+            XCTAssertTrue(snapshot.valid, "\(rate)")
+            withUnsafeBytes(of: snapshot.buses) { raw in
+                let buses = raw.bindMemory(to: N60SpeakerDriverBusSnapshot.self)
+                for (bus, delay, trim, threshold) in settings {
+                    let state = buses[Int(bus.realtimeDriverIndex)]
+                    let exact = delay * rate / 1_000.0
+                    let integer = floor(exact)
+                    XCTAssertEqual(state.integerDelayFrames, UInt32(integer), "\(bus) \(rate)")
+                    XCTAssertEqual(state.fractionalDelay, Float(exact - integer), "\(bus) \(rate)")
+                    XCTAssertEqual(state.trimLinear, Float(pow(10.0, trim / 20.0)), "\(bus) \(rate)")
+                    XCTAssertEqual(state.limiterThresholdLinear, Float(pow(10.0, threshold / 20.0)), "\(bus) \(rate)")
+                    XCTAssertEqual(state.limiterReleaseCoefficient, Float(exp(-1.0 / (0.050 * rate))), "\(bus) \(rate)")
+                }
+            }
+        }
+    }
+
+    /// E21 S15 part 3j (G114): the noise-survey envelope has one source (anc_design.h) with the old Swift values.
+    func testNoiseSurveyEnvelopeMacrosKeepTheOldValues() {
+        XCTAssertEqual(N60_AQZ_NOISE_LOWEST_HZ, 20.0)
+        XCTAssertEqual(N60_AQZ_NOISE_HIGHEST_HZ, 150.0)
+        XCTAssertEqual(N60_AQZ_NOISE_MIN_EXCESS_DB, 6.0)
+        XCTAssertEqual(N60_AQZ_NOISE_MAX_STEADY_SPREAD_DB, 2.0)
+        XCTAssertEqual(N60_AQZ_NOISE_MAX_TONAL_REDUCTION_DB, 25.0)
+        XCTAssertEqual(QuietZoneNoiseSurvey.maximumTonalReductionDB, N60_AQZ_NOISE_MAX_TONAL_REDUCTION_DB)
+    }
 }

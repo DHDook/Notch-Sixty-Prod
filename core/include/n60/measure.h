@@ -18,7 +18,7 @@
 extern "C" {
 #endif
 
-#define N60_MEASURE_ABI_VERSION 21 /* v21 (E30 S1): guided quiet-baseline steadiness check (n60_measure_baseline_steadiness, N60_MEASURE_BASELINE_*); v20 is E21 S15 part 3j (#970); v19 (E21 S15 part 3i, G113): imported response grids (n60_measure_log_grid, n60_measure_log_interp_clamped, n60_measure_reduce_to_grid, n60_measure_normalise_at) and n60_measure_db_to_gain; v18 (E21 S15 part 3h, G111, G112): protected-driver PEQ cuts (n60_measure_protected_peq_cuts), music at the seat (n60_measure_music_at_seat), headphone target shaping (n60_measure_target_shaping_db) and the small dB helpers (n60_measure_gain_to_db, n60_measure_band_mean_db, n60_measure_sum_db); v17 (E21 S15 part 3g, G108): routing and capture shaping (n60_measure_edge_fade, n60_measure_band_inverse_db, n60_measure_l2_norm), level matching (n60_measure_level_match_lanes, n60_measure_trim_pair, n60_measure_trimmed_difference_db, n60_measure_power_mean_db) and delayed trimmed taps (n60_measure_gain_delay_taps); v16 (E21 S15 part 3f): ambient and conversation-unmasking maths (n60_measure_sii_*, n60_measure_speech_*, n60_measure_unmask_*, n60_measure_band_energy_fraction, n60_measure_ambient_smooth, n60_measure_log_spaced), room, subwoofer and lab maths (n60_measure_band_decay_t20, n60_measure_early_reflection, n60_measure_log_interp_db, n60_measure_median, n60_measure_local_contrast_db, n60_measure_room_*, n60_measure_interseat_rms_db, n60_measure_sub_*, n60_measure_phase_*, n60_measure_circular_*, n60_measure_reference_*, n60_measure_pair_coherence_deficit_db); v15 (E21 S15 part 3d): live spectrogram ring, colour map, bit activity and the analysis sample-ring helpers (n60_measure_live_spectrogram_*, n60_measure_bit_activity_*, n60_measure_ring_*, n60_measure_deinterleave), listening-test and capture statistics (n60_measure_binomial_tail_p, n60_measure_impulse_snr_db, n60_measure_octave_grid, n60_measure_fir_band_level_db, n60_measure_power_mean_from_db); v14 (E21 S15 part 3b, #958): programme loudness meter (n60_measure_loudness_*, n60_measure_kweighting_design) and spectrum display shaping (n60_measure_display_*); v13 is E21 S15 part 3a (#957, loopback probe); v12 (E21 S15 part 2): analysis meters (n60_measure_meter_*: true peak and crest, K-weighted balance, per-band correlation, third-octave RTA) and the analysis view helpers (n60_measure_stereo_view, n60_measure_mix_channels, n60_measure_peak_abs); v11 (E21 S15): program-analyser maths (n60_measure_analyser_*: FFT size, phase correlation, goniometer rotation, dB clamp, peak hold); v10 (E21 S14 part 5): complex DFT plan (n60_measure_dft_plan_*); v9 (E21 S14 part 2): power spectrum, spectrum plan and linear convolution (n60_measure_power_spectrum, n60_measure_spectrum_plan_*, n60_measure_convolve); v8 (E11 S12): distortion and compression against level (n60_measure_level_*, n60_measure_multitone_*); v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
+#define N60_MEASURE_ABI_VERSION 21 /* v21 (E30 S1): guided quiet-baseline steadiness check (n60_measure_baseline_steadiness, N60_MEASURE_BASELINE_*); v20 (E21 S15 part 3j, G115): room correction post-apply verifier (n60_measure_postapply_*, n60_measure_excess_group_delay, n60_measure_abs_argmax, n60_measure_rms_difference); v19 (E21 S15 part 3i, G113): imported response grids (n60_measure_log_grid, n60_measure_log_interp_clamped, n60_measure_reduce_to_grid, n60_measure_normalise_at) and n60_measure_db_to_gain; v18 (E21 S15 part 3h, G111, G112): protected-driver PEQ cuts (n60_measure_protected_peq_cuts), music at the seat (n60_measure_music_at_seat), headphone target shaping (n60_measure_target_shaping_db) and the small dB helpers (n60_measure_gain_to_db, n60_measure_band_mean_db, n60_measure_sum_db); v17 (E21 S15 part 3g, G108): routing and capture shaping (n60_measure_edge_fade, n60_measure_band_inverse_db, n60_measure_l2_norm), level matching (n60_measure_level_match_lanes, n60_measure_trim_pair, n60_measure_trimmed_difference_db, n60_measure_power_mean_db) and delayed trimmed taps (n60_measure_gain_delay_taps); v16 (E21 S15 part 3f): ambient and conversation-unmasking maths (n60_measure_sii_*, n60_measure_speech_*, n60_measure_unmask_*, n60_measure_band_energy_fraction, n60_measure_ambient_smooth, n60_measure_log_spaced), room, subwoofer and lab maths (n60_measure_band_decay_t20, n60_measure_early_reflection, n60_measure_log_interp_db, n60_measure_median, n60_measure_local_contrast_db, n60_measure_room_*, n60_measure_interseat_rms_db, n60_measure_sub_*, n60_measure_phase_*, n60_measure_circular_*, n60_measure_reference_*, n60_measure_pair_coherence_deficit_db); v15 (E21 S15 part 3d): live spectrogram ring, colour map, bit activity and the analysis sample-ring helpers (n60_measure_live_spectrogram_*, n60_measure_bit_activity_*, n60_measure_ring_*, n60_measure_deinterleave), listening-test and capture statistics (n60_measure_binomial_tail_p, n60_measure_impulse_snr_db, n60_measure_octave_grid, n60_measure_fir_band_level_db, n60_measure_power_mean_from_db); v14 (E21 S15 part 3b, #958): programme loudness meter (n60_measure_loudness_*, n60_measure_kweighting_design) and spectrum display shaping (n60_measure_display_*); v13 is E21 S15 part 3a (#957, loopback probe); v12 (E21 S15 part 2): analysis meters (n60_measure_meter_*: true peak and crest, K-weighted balance, per-band correlation, third-octave RTA) and the analysis view helpers (n60_measure_stereo_view, n60_measure_mix_channels, n60_measure_peak_abs); v11 (E21 S15): program-analyser maths (n60_measure_analyser_*: FFT size, phase correlation, goniometer rotation, dB clamp, peak hold); v10 (E21 S14 part 5): complex DFT plan (n60_measure_dft_plan_*); v9 (E21 S14 part 2): power spectrum, spectrum plan and linear convolution (n60_measure_power_spectrum, n60_measure_spectrum_plan_*, n60_measure_convolve); v8 (E11 S12): distortion and compression against level (n60_measure_level_*, n60_measure_multitone_*); v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
 
 #define N60_MEASURE_OK 0
 #define N60_MEASURE_ERR_ARGUMENT (-1)
@@ -1728,6 +1728,75 @@ double n60_measure_band_mean_db(const double *frequencies, const double *a, cons
 /* out[i] = a[i] + b[i] + (add_db - subtract_db) (b may be NULL: 0). Returns 1 when every output is finite, else 0. */
 int32_t n60_measure_sum_db(const double *a, const double *b, double add_db, double subtract_db, uint64_t count, double *out);
 
+/* ---- Room correction post-apply verifier (ABI v20, E21 S15 part 3j, G115) ----
+ * The banded response, joint-path prediction and acceptance statistics that RoomCorrectionPostApply and
+ * RoomCorrectionPostApplyMulti held in Swift (E24 design notes 8 and 9). Each band is the power average of
+ * N60_MEASURE_POSTAPPLY_SUBS direct-DFT points spread evenly in log frequency over the band
+ * (f_j = c / h * (h^2)^((j + 0.5) / SUBS), h = 2^(1 / (2 bands_per_octave))). The DFT runs a unit phasor by complex
+ * multiplication from exp(-i w t0), w = 2 pi f / rate, in double precision. Group delay of one impulse is
+ * Re{DFT[t h] / DFT[h]} about the origin (no unwrapping); of a summed prediction it is -arg(conj(H(f-)) H(f+)) /
+ * (2 pi (f+ - f-)) with f+- = f (1 +- N60_MEASURE_POSTAPPLY_EPS). Off-thread, no allocation, deterministic. */
+#define N60_MEASURE_POSTAPPLY_SUBS 4
+#define N60_MEASURE_POSTAPPLY_EPS 0.002
+/* 1/bands_per_octave-octave centres on the 1 kHz base from low_hz up to min(high_hz, 0.4 sample_rate):
+ * 1000 2^(k / bands_per_octave) for k from ceil(log2(low_hz / 1000) bands_per_octave). Writes at most `capacity` and
+ * returns how many there are (call with capacity 0 to size it; at most 65536); 0 for a non-finite or non-positive
+ * input or bands_per_octave 0. */
+uint64_t n60_measure_postapply_centres(double low_hz, double high_hz, uint32_t bands_per_octave, double sample_rate,
+                                       double *out, uint64_t capacity);
+/* The banded magnitude (dB, power floor 1e-30) and group delay (seconds) of `impulse` about origin_frame (sub-sample
+ * direct arrival). The window starts pre_frames before floor(origin_frame) (at least 0) and ends at
+ * trunc(origin_frame) + trunc(analysis_seconds sample_rate) (at most count). ERR_ARGUMENT for a null pointer, a
+ * non-positive or non-finite rate or bands_per_octave 0; ERR_UNUSABLE_EXCITATION when the window holds 16 frames or
+ * fewer, the impulse has a non-finite sample, or the origin or window length is beyond 2^52 frames (nothing
+ * written). */
+int32_t n60_measure_postapply_banded(const float *impulse, uint64_t count, double origin_frame, int64_t pre_frames,
+                                     double analysis_seconds, double sample_rate, uint32_t bands_per_octave,
+                                     const double *centres, uint64_t centre_count, double *magnitude_db,
+                                     double *group_delay_seconds);
+/* Single-path prediction: out_db[i] = room_db[i] + filter_db[i]; out_gd[i] = room_gd[i] - wrap(phase[2n + i] -
+ * phase[n + i]) / (2 pi (centres[i] (1 + EPS) - centres[i] (1 - EPS))), where `filter_phase` holds the filter's phase
+ * at the n centres, then at centres (1 - EPS), then at centres (1 + EPS) (3n values) and wrap is atan2(sin, cos).
+ * ERR_ARGUMENT for a null pointer. */
+int32_t n60_measure_postapply_combine(const double *room_db, const double *room_gd, const double *filter_db,
+                                      const double *filter_phase, const double *centres, uint64_t n, double *out_db,
+                                      double *out_gd);
+/* The evaluation frequencies of a summed prediction: per centre, per sub-point f_j, the triple f_j, f_j (1 - EPS),
+ * f_j (1 + EPS). `out` holds 3 SUBS centre_count values. ERR_ARGUMENT for a null pointer or bands_per_octave 0. */
+int32_t n60_measure_postapply_frequencies(const double *centres, uint64_t centre_count, uint32_t bands_per_octave,
+                                          double *out);
+/* Adds one path's complex response at `frequencies` into total_re / total_im: the DFT of impulse over
+ * [max(0, floor(arrival_frames) - 64), trunc(arrival_frames) + trunc(analysis_seconds rate)) with time measured from
+ * origin_frame, times gain 10^(gain_db / 20) (negated when polarity_inverted), the extra delay exp(-i w delay_seconds
+ * rate) and, when stage_db and stage_phase are both given, the stage's 10^(stage_db / 20) exp(i stage_phase).
+ * ERR_ARGUMENT for a null required pointer or a non-positive or non-finite rate; ERR_UNUSABLE_EXCITATION for a window of
+ * 16 frames or fewer, a non-finite sample, or an arrival, origin or window length beyond 2^52 frames (totals
+ * untouched). */
+int32_t n60_measure_postapply_add_path(const float *impulse, uint64_t count, double arrival_frames, double origin_frame,
+                                       double analysis_seconds, double sample_rate, const double *frequencies,
+                                       uint64_t frequency_count, const double *stage_db, const double *stage_phase,
+                                       double gain_db, int32_t polarity_inverted, double delay_seconds,
+                                       double *total_re, double *total_im);
+/* Reduces summed totals (laid out as n60_measure_postapply_frequencies) to the banded magnitude (power average of the
+ * SUBS points, dB, floor 1e-30) and group delay (mean of the SUBS phase-difference delays) per centre. ERR_ARGUMENT for
+ * a null pointer. */
+int32_t n60_measure_postapply_reduce(const double *total_re, const double *total_im, const double *frequencies,
+                                     uint64_t centre_count, double *magnitude_db, double *group_delay_seconds);
+/* Largest |gd[i] - median| with the median taken as the upper middle of the sorted values (index count / 2); 0 for
+ * count 0 or a null pointer; NaN when any value is non-finite. Allocation-free (an O(n^2) rank selection; the
+ * verifier passes about 60 bands). */
+double n60_measure_excess_group_delay(const double *gd, uint64_t count);
+/* Top of the post-apply band range: min(high_hz, 0.4 sample_rate). The centres and the design-grid selection of the
+ * prediction check both use it. */
+double n60_measure_postapply_top_hz(double high_hz, double sample_rate);
+/* Shape error of measured against predicted: offset = mean(measured - predicted), worst = max |measured - predicted -
+ * offset|. ERR_ARGUMENT for a null pointer or count 0. */
+int32_t n60_measure_postapply_shape_error(const double *predicted_db, const double *measured_db, uint64_t count,
+                                          double *offset_db, double *worst_db);
+/* sqrt(sum (a[i] - b[i])^2 / max(count, 1)); 0 for a null pointer. */
+double n60_measure_rms_difference(const double *a, const double *b, uint64_t count);
+/* Index of the first largest |x[i]| over [0, count); 0 for a null pointer or count 0. */
+uint64_t n60_measure_abs_argmax(const float *x, uint64_t count);
 
 /* ---- Guided quiet baseline (ABI v21, E30 S1) ----
  * Decides whether a run of ambient analysis windows is a steady, quiet room that can serve as Playback Adaptation's

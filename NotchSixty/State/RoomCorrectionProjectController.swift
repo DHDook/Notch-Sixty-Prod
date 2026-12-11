@@ -193,6 +193,8 @@ enum RoomCorrectionProjectControllerError: Error, Equatable, LocalizedError {
     case jointBassInstalled
     /// E38 S3: the moving-mic source cannot be used as it stands (stale, or refused by the source policy).
     case magnitudeSourceUnusable(String)
+    /// E38 S22 (I9): the project changed while a design ran off the main actor, so its result was not stored.
+    case designInputsChanged
 
     var errorDescription: String? {
         switch self {
@@ -228,6 +230,8 @@ enum RoomCorrectionProjectControllerError: Error, Equatable, LocalizedError {
             return "Verify the selected room-correction design before deployment."
         case .magnitudeSourceUnusable(let reason):
             return reason
+        case .designInputsChanged:
+            return "The room-correction project changed while the design was being made, so it was not kept. Make the design again."
         case .jointBassInstalled:
             return "Guided Setup installed joint bass grids on the subwoofers. Deploying this stereo filter would remove them. Use Revert in the Guided Setup bass step first, or run Guided Setup again."
         case .designVerificationRejected(let reasons):
@@ -246,12 +250,21 @@ final class RoomCorrectionProjectController: ObservableObject {
 
     @Published private(set) var project: RoomCorrectionProject? {
         didSet {
+            designInputsRevision &+= 1
             guard project?.id != oldValue?.id else { return }
             magnitudeSource = project.flatMap { try? store.loadMagnitudeSource(projectID: $0.id) }
         }
     }
     /// E38 S3 (note 10): the project's moving-mic pair, stored beside it; nil for "Sweep positions" only.
-    @Published private(set) var magnitudeSource: RoomCorrectionMagnitudeSource?
+    @Published private(set) var magnitudeSource: RoomCorrectionMagnitudeSource? {
+        didSet { designInputsRevision &+= 1 }
+    }
+    /// E38 S22 (I9): bumped on every project or moving-mic source change, so a design made off the main actor is
+    /// committed only when the inputs it read are still the current ones.
+    private(set) var designInputsRevision = 0
+    /// E38 S22 (I9): designs and previews running off the main actor; the page disables its design buttons while > 0.
+    @Published private(set) var designsInFlight = 0
+    var isDesigning: Bool { designsInFlight > 0 }
     /// The subwoofer split for the selected Playback System (bass management, or the routed sub way).
     var sourceSplit: () -> RoomCorrectionSourceSplit = { RoomCorrectionSourceSplit(frequencyHz: 200, hasSubwoofer: false) }
     /// The moving-mic entries' own gate (`MovingMicCaptureLauncher.isAvailable`); off keeps every design on sweeps.
@@ -534,37 +547,110 @@ final class RoomCorrectionProjectController: ObservableObject {
         try persistAndPublish(updated)
     }
 
+    /// E38 S22 (I9): what the intelligent target reads from the project, gathered on the main actor.
+    struct IntelligentTargetInputs: Sendable {
+        let revision: Int
+        let aggregate: RoomCorrectionAggregateResponse
+        let positions: [RoomCorrectionMeasurementPosition]
+        let parameters: RoomCorrectionDesignParameters
+        let preference: IntelligentTargetPreference
+        let generator: IntelligentRoomTargetGenerator
+    }
+
+    /// E38 S22 (I9): what a level-only preview or design reads from the project, gathered on the main actor.
+    /// `parameters` are already source-smoothed; `sampleRate` is nil for a preview.
+    struct LevelDesignInputs: Sendable {
+        let revision: Int
+        let aggregate: RoomCorrectionAggregateResponse
+        let target: RoomCorrectionTargetCurve
+        let parameters: RoomCorrectionDesignParameters
+        let sampleRate: Double?
+        let usableLowHz: Double
+        let usableHighHz: Double
+        let sourcePositions: [RoomCorrectionDesignSourcePosition]
+        /// The positions the stored design's verification reads (the sweep positions, plus the combined response
+        /// when the design uses the moving-mic source), so verification runs off the main actor with the design.
+        let verificationPositions: [RoomCorrectionMeasurementPosition]
+        let previewDesigner: RoomCorrectionCorrectionPreviewDesigner
+        let designer: RoomCorrectionFIRDesigner
+        let verifier: RoomCorrectionDesignPredictionVerifier
+    }
+
+    /// E38 S22 (I9): a level-only design and its verification, both made off the main actor.
+    struct VerifiedLevelDesign: Sendable {
+        let design: RoomCorrectionDesign
+        let verification: RoomCorrectionDesignVerificationReport?
+    }
+
+    func intelligentTargetInputs(
+        preference: IntelligentTargetPreference,
+        parameters: RoomCorrectionDesignParameters
+    ) throws -> IntelligentTargetInputs {
+        let current = try requiredProject()
+        let source = try usableCombinedSource(in: current)
+        guard let aggregate = source?.combined.aggregate ?? current.aggregate else {
+            throw RoomCorrectionProjectControllerError.aggregateUnavailable
+        }
+        _ = try usableDesignRange(in: current, source: source)
+        // E38 S3: with the moving-mic source its combined response is evidence too (the only evidence with no positions).
+        return IntelligentTargetInputs(
+            revision: designInputsRevision,
+            aggregate: aggregate,
+            positions: try gatedPositions(current.measurements)
+                + (source.map { [$0.combined.verificationPosition(for: $0.source)] } ?? []),
+            parameters: parameters,
+            preference: preference,
+            generator: IntelligentRoomTargetGenerator()
+        )
+    }
+
+    nonisolated static func intelligentTarget(_ inputs: IntelligentTargetInputs) throws -> IntelligentTargetGenerationReport {
+        try inputs.generator.generate(
+            aggregate: inputs.aggregate, positions: inputs.positions,
+            parameters: inputs.parameters, preference: inputs.preference)
+    }
+
+    private func commitIntelligentTarget(
+        _ report: IntelligentTargetGenerationReport, revision: Int, modifiedAt: Date
+    ) throws {
+        guard revision == designInputsRevision else { throw RoomCorrectionProjectControllerError.designInputsChanged }
+        var updated = try requiredProject()
+        updated.target = report.target
+        updated.selectedDesignID = nil
+        updated.modifiedAt = modifiedAt
+        try persistAndPublish(updated)
+        lastGeneratedTargetReport = report
+    }
+
     @discardableResult
     func generateIntelligentTarget(
         preference: IntelligentTargetPreference,
         parameters: RoomCorrectionDesignParameters,
         modifiedAt: Date = Date()
     ) throws -> IntelligentTargetGenerationReport {
-        var updated = try requiredProject()
-        let source = try usableCombinedSource(in: updated)
-        guard let aggregate = source?.combined.aggregate ?? updated.aggregate else {
-            throw RoomCorrectionProjectControllerError.aggregateUnavailable
-        }
-        _ = try usableDesignRange(in: updated, source: source)
-        // E38 S3: with the moving-mic source its combined response is evidence too (the only evidence with no positions).
-        let report = try IntelligentRoomTargetGenerator().generate(
-            aggregate: aggregate,
-            positions: try gatedPositions(updated.measurements)
-                + (source.map { [$0.combined.verificationPosition(for: $0.source)] } ?? []),
-            parameters: parameters,
-            preference: preference
-        )
-        updated.target = report.target
-        updated.selectedDesignID = nil
-        updated.modifiedAt = modifiedAt
-        try persistAndPublish(updated)
-        lastGeneratedTargetReport = report
+        let inputs = try intelligentTargetInputs(preference: preference, parameters: parameters)
+        let report = try Self.intelligentTarget(inputs)
+        try commitIntelligentTarget(report, revision: inputs.revision, modifiedAt: modifiedAt)
         return report
     }
 
-    func previewDesign(
-        parameters: RoomCorrectionDesignParameters
-    ) throws -> RoomCorrectionCorrectionPreview {
+    /// E38 S22 (I9): `generateIntelligentTarget` with the generator off the main actor. Inputs are read and the
+    /// result stored on the main actor; a project change in between throws `designInputsChanged` and stores nothing.
+    @discardableResult
+    func generateIntelligentTargetOffMain(
+        preference: IntelligentTargetPreference,
+        parameters: RoomCorrectionDesignParameters,
+        modifiedAt: Date = Date()
+    ) async throws -> IntelligentTargetGenerationReport {
+        let inputs = try intelligentTargetInputs(preference: preference, parameters: parameters)
+        let report = try await offMain { try Self.intelligentTarget(inputs) }
+        try commitIntelligentTarget(report, revision: inputs.revision, modifiedAt: modifiedAt)
+        return report
+    }
+
+    func levelDesignInputs(
+        parameters: RoomCorrectionDesignParameters, forDesign: Bool
+    ) throws -> LevelDesignInputs {
         let current = try requiredProject()
         let source = try usableCombinedSource(in: current)
         guard let aggregate = source?.combined.aggregate ?? current.aggregate else {
@@ -573,14 +659,99 @@ final class RoomCorrectionProjectController: ObservableObject {
         guard let target = current.target else {
             throw RoomCorrectionProjectControllerError.targetUnavailable
         }
+        var sampleRate: Double?
+        if forDesign {
+            guard let rate = current.sweep?.sampleRate ?? source?.source.sampleRate else {
+                throw RoomCorrectionProjectControllerError.aggregateUnavailable
+            }
+            sampleRate = rate
+        }
         let usable = try usableDesignRange(in: current, source: source)
-        return try RoomCorrectionCorrectionPreviewDesigner().preview(
+        // E38 S3: a design from the moving-mic source records the source's ID beside the sweep positions, so
+        // verification checks it against the combined response and a replaced or removed pair makes it stale.
+        let sourcePositions = forDesign
+            ? try gatedPositions(current.measurements)
+                .filter { $0.included && $0.weight > 0 }
+                .map { RoomCorrectionDesignSourcePosition(id: $0.id, weight: $0.weight) }
+                + (source.map { [RoomCorrectionDesignSourcePosition(id: $0.source.id, weight: 1)] } ?? [])
+            : []
+        return LevelDesignInputs(
+            revision: designInputsRevision,
             aggregate: aggregate,
             target: target,
             parameters: Self.sourceSmoothed(parameters, usesSource: source != nil),
+            sampleRate: sampleRate,
             usableLowHz: usable.low,
-            usableHighHz: usable.high
+            usableHighHz: usable.high,
+            sourcePositions: sourcePositions,
+            verificationPositions: forDesign
+                ? current.measurements + (source.map { [$0.combined.verificationPosition(for: $0.source)] } ?? [])
+                : [],
+            previewDesigner: RoomCorrectionCorrectionPreviewDesigner(),
+            designer: RoomCorrectionFIRDesigner(),
+            verifier: designVerifier
         )
+    }
+
+    nonisolated static func levelPreview(_ inputs: LevelDesignInputs) throws -> RoomCorrectionCorrectionPreview {
+        try inputs.previewDesigner.preview(
+            aggregate: inputs.aggregate,
+            target: inputs.target,
+            parameters: inputs.parameters,
+            usableLowHz: inputs.usableLowHz,
+            usableHighHz: inputs.usableHighHz
+        )
+    }
+
+    nonisolated static func levelDesign(
+        _ inputs: LevelDesignInputs, name: String, createdAt: Date
+    ) throws -> VerifiedLevelDesign {
+        guard let sampleRate = inputs.sampleRate else {
+            throw RoomCorrectionProjectControllerError.aggregateUnavailable
+        }
+        let design = try inputs.designer.design(
+            aggregate: inputs.aggregate,
+            target: inputs.target,
+            parameters: inputs.parameters,
+            sampleRate: sampleRate,
+            usableLowHz: inputs.usableLowHz,
+            usableHighHz: inputs.usableHighHz,
+            sourcePositions: inputs.sourcePositions,
+            name: name,
+            createdAt: createdAt
+        ).design
+        return VerifiedLevelDesign(
+            design: design,
+            verification: try? inputs.verifier.verify(design: design, positions: inputs.verificationPositions))
+    }
+
+    private func commitLevelDesign(_ made: VerifiedLevelDesign, revision: Int) throws -> RoomCorrectionDesign {
+        guard revision == designInputsRevision else { throw RoomCorrectionProjectControllerError.designInputsChanged }
+        var updated = try requiredProject()
+        updated.designs.append(made.design)
+        updated.selectedDesignID = made.design.id
+        updated.modifiedAt = made.design.createdAt
+        try persistAndPublish(updated, selectedVerification: (made.design.id, made.verification))
+        return made.design
+    }
+
+    func previewDesign(
+        parameters: RoomCorrectionDesignParameters
+    ) throws -> RoomCorrectionCorrectionPreview {
+        try Self.levelPreview(levelDesignInputs(parameters: parameters, forDesign: false))
+    }
+
+    /// E38 S22 (I9): `previewDesign` with the preview maths off the main actor. A project change while it runs
+    /// throws `designInputsChanged`, so the page never shows a preview of inputs that are gone.
+    func previewDesignOffMain(
+        parameters: RoomCorrectionDesignParameters
+    ) async throws -> RoomCorrectionCorrectionPreview {
+        let inputs = try levelDesignInputs(parameters: parameters, forDesign: false)
+        let preview = try await offMain { try Self.levelPreview(inputs) }
+        guard inputs.revision == designInputsRevision else {
+            throw RoomCorrectionProjectControllerError.designInputsChanged
+        }
+        return preview
     }
 
     @discardableResult
@@ -589,40 +760,29 @@ final class RoomCorrectionProjectController: ObservableObject {
         name proposedName: String = "Room Correction",
         createdAt: Date = Date()
     ) throws -> RoomCorrectionDesign {
-        var updated = try requiredProject()
-        let source = try usableCombinedSource(in: updated)
-        guard let aggregate = source?.combined.aggregate ?? updated.aggregate else {
-            throw RoomCorrectionProjectControllerError.aggregateUnavailable
-        }
-        guard let target = updated.target else {
-            throw RoomCorrectionProjectControllerError.targetUnavailable
-        }
-        guard let sampleRate = updated.sweep?.sampleRate ?? source?.source.sampleRate else {
-            throw RoomCorrectionProjectControllerError.aggregateUnavailable
-        }
-        let usable = try usableDesignRange(in: updated, source: source)
-        let designPositions = try gatedPositions(updated.measurements)
-        // E38 S3: a design from the moving-mic source records the source's ID beside the sweep positions, so
-        // verification checks it against the combined response and a replaced or removed pair makes it stale.
-        let result = try RoomCorrectionFIRDesigner().design(
-            aggregate: aggregate,
-            target: target,
-            parameters: Self.sourceSmoothed(parameters, usesSource: source != nil),
-            sampleRate: sampleRate,
-            usableLowHz: usable.low,
-            usableHighHz: usable.high,
-            sourcePositions: designPositions
-                .filter { $0.included && $0.weight > 0 }
-                .map { RoomCorrectionDesignSourcePosition(id: $0.id, weight: $0.weight) }
-                + (source.map { [RoomCorrectionDesignSourcePosition(id: $0.source.id, weight: 1)] } ?? []),
-            name: proposedName,
-            createdAt: createdAt
-        )
-        updated.designs.append(result.design)
-        updated.selectedDesignID = result.design.id
-        updated.modifiedAt = createdAt
-        try persistAndPublish(updated)
-        return result.design
+        let inputs = try levelDesignInputs(parameters: parameters, forDesign: true)
+        let made = try Self.levelDesign(inputs, name: proposedName, createdAt: createdAt)
+        return try commitLevelDesign(made, revision: inputs.revision)
+    }
+
+    /// E38 S22 (I9): `generateDesign` with the FIR design off the main actor. Inputs are read and the design stored
+    /// on the main actor; a project change in between throws `designInputsChanged` and stores nothing.
+    @discardableResult
+    func generateDesignOffMain(
+        parameters: RoomCorrectionDesignParameters,
+        name proposedName: String = "Room Correction",
+        createdAt: Date = Date()
+    ) async throws -> RoomCorrectionDesign {
+        let inputs = try levelDesignInputs(parameters: parameters, forDesign: true)
+        let made = try await offMain { try Self.levelDesign(inputs, name: proposedName, createdAt: createdAt) }
+        return try commitLevelDesign(made, revision: inputs.revision)
+    }
+
+    /// E38 S22 (I9): runs `work` on a detached user-initiated task and counts it in `designsInFlight`.
+    func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        designsInFlight += 1
+        defer { designsInFlight -= 1 }
+        return try await Task.detached(priority: .userInitiated, operation: work).value
     }
 
     func deploymentSummary(for design: RoomCorrectionDesign) throws -> RoomCorrectionCalibrationSummary {
@@ -1039,9 +1199,22 @@ final class RoomCorrectionProjectController: ObservableObject {
     var magnitudeSourceSplit: RoomCorrectionSourceSplit { sourceSplit() }
 
     func persistAndPublish(_ updated: RoomCorrectionProject) throws {
+        try persistAndPublish(updated, selectedVerification: nil)
+    }
+
+    /// `selectedVerification`: the selected design's verification already made off the main actor (E38 S22), so the
+    /// main actor does not verify it again.
+    private func persistAndPublish(
+        _ updated: RoomCorrectionProject,
+        selectedVerification: (designID: UUID, report: RoomCorrectionDesignVerificationReport?)?
+    ) throws {
         try store.save(updated)
         project = updated
-        refreshSelectedDesignVerification(in: updated)
+        if let selectedVerification, selectedVerification.designID == updated.selectedDesignID {
+            selectedDesignVerification = selectedVerification.report
+        } else {
+            refreshSelectedDesignVerification(in: updated)
+        }
         lastErrorDescription = nil
     }
 

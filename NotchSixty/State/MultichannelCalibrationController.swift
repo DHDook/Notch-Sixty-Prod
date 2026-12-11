@@ -870,6 +870,39 @@ final class MultichannelCalibrationController: ObservableObject {
     func generateIntelligentTarget(
         preference: IntelligentTargetPreference
     ) throws -> IntelligentTargetGenerationReport {
+        let request = try intelligentTargetRequest()
+        let report = try IntelligentRoomTargetGenerator().generate(
+            samples: request.samples, parameters: request.parameters, preference: preference)
+        publishIntelligentTarget(report)
+        return report
+    }
+
+    /// E38 S22 (I9): `generateIntelligentTarget` with the generator off the main actor; the campaign evidence is
+    /// gathered and the report published on the main actor.
+    @discardableResult
+    func generateIntelligentTargetOffMain(
+        preference: IntelligentTargetPreference
+    ) async throws -> IntelligentTargetGenerationReport {
+        let request = try intelligentTargetRequest()
+        let generator = IntelligentRoomTargetGenerator()
+        let report = try await Task.detached(priority: .userInitiated) {
+            try generator.generate(samples: request.samples, parameters: request.parameters, preference: preference)
+        }.value
+        publishIntelligentTarget(report)
+        return report
+    }
+
+    private func publishIntelligentTarget(_ report: IntelligentTargetGenerationReport) {
+        intelligentTargetReport = report
+        latestDesign = nil
+        latestPrediction = nil
+        lastErrorDescription = nil
+    }
+
+    /// The speaker evidence and design parameters the intelligent target reads, gathered on the main actor.
+    private func intelligentTargetRequest() throws -> (
+        samples: [IntelligentTargetEvidenceSample], parameters: RoomCorrectionDesignParameters
+    ) {
         try synchronizeCampaign()
         guard campaignComplete else {
             throw MultichannelCalibrationCampaignError
@@ -927,16 +960,7 @@ final class MultichannelCalibrationController: ObservableObject {
             maximumCutDB: 8.0,
             requestedTapCount: 4_096
         )
-        let report = try IntelligentRoomTargetGenerator().generate(
-            samples: evidence,
-            parameters: parameters,
-            preference: preference
-        )
-        intelligentTargetReport = report
-        latestDesign = nil
-        latestPrediction = nil
-        lastErrorDescription = nil
-        return report
+        return (evidence, parameters)
     }
 
     func clearIntelligentTarget() {

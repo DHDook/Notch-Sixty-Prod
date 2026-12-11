@@ -9,6 +9,13 @@
 // log-frequency interpolation, the box-average reduction and the 1 kHz normalisation that FrequencyResponseImporter
 // held in Swift for imported frequency responses and target curves. Linear interpolation in ln(f) between the
 // bracketing points; a box average of the points within half a grid step either side of each grid point.
+//
+// Room correction post-apply verifier (E21 S15 part 3j, gap G115; measure ABI v20): the banded response, the joint-path
+// prediction and the acceptance statistics of E24 design notes 8 and 9, moved from RoomCorrectionPostApply(Multi).swift
+// with the same loops in the same order. Direct DFT H(f) = sum h[n] exp(-i 2 pi f t_n / rate) by a recursively rotated
+// unit phasor; group delay Re{DFT[t h] / DFT[h]} (the derivative of the phase, -d arg H / d w, without unwrapping) or a
+// finite phase difference over f (1 +- 0.002).
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -165,5 +172,257 @@ int32_t n60_measure_normalise_at(const double *frequencies, const double *db, ui
 }
 
 double n60_measure_db_to_gain(double db) { return std::pow(10.0, db / 20.0); }
+
+
+// ---- Room correction post-apply verifier (ABI v20, E21 S15 part 3j, G115) ----
+
+double n60_measure_postapply_top_hz(double high_hz, double sample_rate) {
+    return std::fmin(high_hz, 0.4 * sample_rate);
+}
+
+static constexpr uint64_t kMaxPostApplyCentres = 65536;
+
+uint64_t n60_measure_postapply_centres(double low_hz, double high_hz, uint32_t bands_per_octave, double sample_rate,
+                                       double *out, uint64_t capacity) {
+    if (!(low_hz > 0) || !std::isfinite(low_hz) || !std::isfinite(high_hz) || !(sample_rate > 0) ||
+        !std::isfinite(sample_rate) || bands_per_octave == 0)
+        return 0;
+    const double top = n60_measure_postapply_top_hz(high_hz, sample_rate);
+    const double per = static_cast<double>(bands_per_octave);
+    int64_t k = static_cast<int64_t>(std::ceil(std::log2(low_hz / 1000.0) * per));
+    uint64_t n = 0;
+    while (n < kMaxPostApplyCentres) {
+        const double f = 1000.0 * std::pow(2.0, static_cast<double>(k) / per);
+        if (f > top) break;
+        if (out != nullptr && n < capacity) out[n] = f;
+        ++n;
+        ++k;
+    }
+    return n;
+}
+
+namespace {
+
+// [start, end) of the analysis window: start floor(origin) - pre (at least 0), end trunc(origin) + trunc(seconds rate).
+bool postApplyWindow(const float *impulse, uint64_t count, double origin, int64_t pre, double seconds, double rate,
+                     int64_t *start, int64_t *end) {
+    for (uint64_t i = 0; i < count; ++i)
+        if (!std::isfinite(impulse[i])) return false;
+    // Bound the frame arithmetic before the integer casts (2^52: exact in double, far inside int64).
+    constexpr double kLimit = 4503599627370496.0;
+    const double span = seconds * rate;
+    if (!std::isfinite(origin) || !std::isfinite(span) || std::fabs(origin) >= kLimit || std::fabs(span) >= kLimit)
+        return false;
+    *start = std::max<int64_t>(0, static_cast<int64_t>(std::floor(origin)) - pre);
+    *end = std::min<int64_t>(static_cast<int64_t>(count),
+                             static_cast<int64_t>(origin) + static_cast<int64_t>(seconds * rate));
+    return *end - *start > 16;
+}
+
+double postApplySub(double centre, double half_band, uint32_t j) {
+    return centre / half_band *
+           std::pow(half_band * half_band, (static_cast<double>(j) + 0.5) / static_cast<double>(N60_MEASURE_POSTAPPLY_SUBS));
+}
+
+}  // namespace
+
+int32_t n60_measure_postapply_banded(const float *impulse, uint64_t count, double origin_frame, int64_t pre_frames,
+                                     double analysis_seconds, double sample_rate, uint32_t bands_per_octave,
+                                     const double *centres, uint64_t centre_count, double *magnitude_db,
+                                     double *group_delay_seconds) {
+    if (impulse == nullptr || (centre_count > 0 && (centres == nullptr || magnitude_db == nullptr ||
+                                                    group_delay_seconds == nullptr)) ||
+        !(sample_rate > 0) || !std::isfinite(sample_rate) || bands_per_octave == 0)
+        return N60_MEASURE_ERR_ARGUMENT;
+    int64_t start = 0, end = 0;
+    if (!postApplyWindow(impulse, count, origin_frame, pre_frames, analysis_seconds, sample_rate, &start, &end))
+        return N60_MEASURE_ERR_UNUSABLE_EXCITATION;
+    const double halfBand = std::pow(2.0, 1.0 / static_cast<double>(2 * bands_per_octave));
+    const int64_t n = end - start;
+    const double t0 = static_cast<double>(start) - origin_frame;
+    for (uint64_t c = 0; c < centre_count; ++c) {
+        double power = 0.0;
+        double gd = 0.0;
+        for (uint32_t j = 0; j < N60_MEASURE_POSTAPPLY_SUBS; ++j) {
+            const double f = postApplySub(centres[c], halfBand, j);
+            const double w = 2 * kPi * f / sample_rate;
+            const double stepRe = std::cos(w), stepIm = -std::sin(w);
+            double re = 0.0, im = 0.0, nRe = 0.0, nIm = 0.0;
+            double phRe = std::cos(w * t0), phIm = -std::sin(w * t0);
+            for (int64_t i = 0; i < n; ++i) {
+                const double v = static_cast<double>(impulse[start + i]);
+                const double t = static_cast<double>(start + i) - origin_frame;
+                re += v * phRe;
+                im += v * phIm;
+                nRe += v * t * phRe;
+                nIm += v * t * phIm;
+                const double r = phRe * stepRe - phIm * stepIm;
+                phIm = phRe * stepIm + phIm * stepRe;
+                phRe = r;
+            }
+            const double p = re * re + im * im;
+            power += p;
+            if (p > 0) gd += (nRe * re + nIm * im) / p;
+        }
+        magnitude_db[c] = 10 * std::log10(std::fmax(power / static_cast<double>(N60_MEASURE_POSTAPPLY_SUBS), 1e-30));
+        group_delay_seconds[c] = gd / static_cast<double>(N60_MEASURE_POSTAPPLY_SUBS) / sample_rate;
+    }
+    return N60_MEASURE_OK;
+}
+
+int32_t n60_measure_postapply_combine(const double *room_db, const double *room_gd, const double *filter_db,
+                                      const double *filter_phase, const double *centres, uint64_t n, double *out_db,
+                                      double *out_gd) {
+    if (n > 0 && (room_db == nullptr || room_gd == nullptr || filter_db == nullptr || filter_phase == nullptr ||
+                  centres == nullptr || out_db == nullptr || out_gd == nullptr))
+        return N60_MEASURE_ERR_ARGUMENT;
+    const double eps = N60_MEASURE_POSTAPPLY_EPS;
+    for (uint64_t i = 0; i < n; ++i) {
+        const double lower = centres[i] * (1 - eps), upper = centres[i] * (1 + eps);
+        double dphi = filter_phase[2 * n + i] - filter_phase[n + i];
+        dphi = std::atan2(std::sin(dphi), std::cos(dphi));
+        const double filterDelay = -dphi / (2 * kPi * (upper - lower));
+        out_db[i] = room_db[i] + filter_db[i];
+        out_gd[i] = room_gd[i] + filterDelay;
+    }
+    return N60_MEASURE_OK;
+}
+
+int32_t n60_measure_postapply_frequencies(const double *centres, uint64_t centre_count, uint32_t bands_per_octave,
+                                          double *out) {
+    if (bands_per_octave == 0 || (centre_count > 0 && (centres == nullptr || out == nullptr)))
+        return N60_MEASURE_ERR_ARGUMENT;
+    const double eps = N60_MEASURE_POSTAPPLY_EPS;
+    const double halfBand = std::pow(2.0, 1.0 / static_cast<double>(2 * bands_per_octave));
+    uint64_t k = 0;
+    for (uint64_t c = 0; c < centre_count; ++c)
+        for (uint32_t j = 0; j < N60_MEASURE_POSTAPPLY_SUBS; ++j) {
+            const double f = postApplySub(centres[c], halfBand, j);
+            out[k++] = f;
+            out[k++] = f * (1 - eps);
+            out[k++] = f * (1 + eps);
+        }
+    return N60_MEASURE_OK;
+}
+
+int32_t n60_measure_postapply_add_path(const float *impulse, uint64_t count, double arrival_frames, double origin_frame,
+                                       double analysis_seconds, double sample_rate, const double *frequencies,
+                                       uint64_t frequency_count, const double *stage_db, const double *stage_phase,
+                                       double gain_db, int32_t polarity_inverted, double delay_seconds,
+                                       double *total_re, double *total_im) {
+    if (impulse == nullptr || !(sample_rate > 0) || !std::isfinite(sample_rate) ||
+        (frequency_count > 0 && (frequencies == nullptr || total_re == nullptr || total_im == nullptr)))
+        return N60_MEASURE_ERR_ARGUMENT;
+    int64_t start = 0, end = 0;
+    if (!postApplyWindow(impulse, count, arrival_frames, 64, analysis_seconds, sample_rate, &start, &end))
+        return N60_MEASURE_ERR_UNUSABLE_EXCITATION;
+    const bool hasStage = stage_db != nullptr && stage_phase != nullptr;
+    const double gain = std::pow(10.0, gain_db / 20) * (polarity_inverted ? -1 : 1);
+    const int64_t n = end - start;
+    const double t0 = static_cast<double>(start) - origin_frame;
+    for (uint64_t index = 0; index < frequency_count; ++index) {
+        const double w = 2 * kPi * frequencies[index] / sample_rate;
+        const double stepRe = std::cos(w), stepIm = -std::sin(w);
+        double re = 0.0, im = 0.0;
+        double phRe = std::cos(w * t0), phIm = -std::sin(w * t0);
+        for (int64_t i = 0; i < n; ++i) {
+            const double v = static_cast<double>(impulse[start + i]);
+            re += v * phRe;
+            im += v * phIm;
+            const double r = phRe * stepRe - phIm * stepIm;
+            phIm = phRe * stepIm + phIm * stepRe;
+            phRe = r;
+        }
+        double magnitude = gain;
+        double phase = -w * delay_seconds * sample_rate;
+        if (hasStage) {
+            magnitude *= std::pow(10.0, stage_db[index] / 20);
+            phase += stage_phase[index];
+        }
+        const double cr = std::cos(phase) * magnitude, ci = std::sin(phase) * magnitude;
+        total_re[index] += re * cr - im * ci;
+        total_im[index] += re * ci + im * cr;
+    }
+    return N60_MEASURE_OK;
+}
+
+int32_t n60_measure_postapply_reduce(const double *total_re, const double *total_im, const double *frequencies,
+                                     uint64_t centre_count, double *magnitude_db, double *group_delay_seconds) {
+    if (centre_count > 0 && (total_re == nullptr || total_im == nullptr || frequencies == nullptr ||
+                             magnitude_db == nullptr || group_delay_seconds == nullptr))
+        return N60_MEASURE_ERR_ARGUMENT;
+    const uint64_t subs = N60_MEASURE_POSTAPPLY_SUBS;
+    for (uint64_t c = 0; c < centre_count; ++c) {
+        double power = 0.0, gd = 0.0;
+        for (uint64_t j = 0; j < subs; ++j) {
+            const uint64_t base = (c * subs + j) * 3;
+            const double re = total_re[base], im = total_im[base];
+            power += re * re + im * im;
+            const uint64_t lo = base + 1, hi = base + 2;
+            const double pr = total_re[lo] * total_re[hi] + total_im[lo] * total_im[hi];
+            const double pi = total_re[lo] * total_im[hi] - total_im[lo] * total_re[hi];
+            const double dphi = std::atan2(pi, pr);
+            gd += -dphi / (2 * kPi * (frequencies[hi] - frequencies[lo]));
+        }
+        magnitude_db[c] = 10 * std::log10(std::fmax(power / static_cast<double>(subs), 1e-30));
+        group_delay_seconds[c] = gd / static_cast<double>(subs);
+    }
+    return N60_MEASURE_OK;
+}
+
+double n60_measure_excess_group_delay(const double *gd, uint64_t count) {
+    if (gd == nullptr || count == 0) return 0;
+    for (uint64_t i = 0; i < count; ++i)
+        if (!std::isfinite(gd[i])) return std::numeric_limits<double>::quiet_NaN();
+    // The upper-middle order statistic (sorted[count / 2]) by rank: value v sits at sorted indices [less, less + equal).
+    const uint64_t k = count / 2;
+    double median = gd[0];
+    for (uint64_t i = 0; i < count; ++i) {
+        uint64_t less = 0, equal = 0;
+        for (uint64_t j = 0; j < count; ++j) {
+            if (gd[j] < gd[i]) ++less;
+            else if (gd[j] == gd[i]) ++equal;
+        }
+        if (less <= k && k < less + equal) {
+            median = gd[i];
+            break;
+        }
+    }
+    double worst = 0;
+    for (uint64_t i = 0; i < count; ++i) worst = std::fmax(worst, std::fabs(gd[i] - median));
+    return worst;
+}
+
+int32_t n60_measure_postapply_shape_error(const double *predicted_db, const double *measured_db, uint64_t count,
+                                          double *offset_db, double *worst_db) {
+    if (predicted_db == nullptr || measured_db == nullptr || offset_db == nullptr || worst_db == nullptr || count == 0)
+        return N60_MEASURE_ERR_ARGUMENT;
+    double sum = 0;
+    for (uint64_t i = 0; i < count; ++i) sum += measured_db[i] - predicted_db[i];
+    const double offset = sum / static_cast<double>(count);
+    double worst = 0;
+    for (uint64_t i = 0; i < count; ++i) worst = std::fmax(worst, std::fabs(measured_db[i] - predicted_db[i] - offset));
+    *offset_db = offset;
+    *worst_db = worst;
+    return N60_MEASURE_OK;
+}
+
+double n60_measure_rms_difference(const double *a, const double *b, uint64_t count) {
+    if (a == nullptr || b == nullptr) return 0;
+    double sum = 0;
+    for (uint64_t i = 0; i < count; ++i) {
+        const double e = a[i] - b[i];
+        sum += e * e;
+    }
+    return std::sqrt(sum / static_cast<double>(std::max<uint64_t>(count, 1)));
+}
+
+uint64_t n60_measure_abs_argmax(const float *x, uint64_t count) {
+    if (x == nullptr || count == 0) return 0;
+    uint64_t best = 0;
+    for (uint64_t i = 1; i < count; ++i)
+        if (std::fabs(x[i]) > std::fabs(x[best])) best = i;
+    return best;
+}
 
 }  // extern "C"
