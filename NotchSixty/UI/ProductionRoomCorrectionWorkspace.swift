@@ -646,7 +646,7 @@ struct ProductionRoomCorrectionWorkspace: View {
                             )
                         }
                         .buttonStyle(.glassProminent)
-                        .disabled(projects.aggregate == nil)
+                        .disabled(projects.aggregate == nil || projects.isDesigning)
                     }
 
                     Text(
@@ -870,7 +870,7 @@ struct ProductionRoomCorrectionWorkspace: View {
                     Label("Preview Correction", systemImage: "waveform.path.ecg")
                 }
                 .buttonStyle(.glass)
-                .disabled(projects.target == nil || projects.aggregate == nil)
+                .disabled(projects.target == nil || projects.aggregate == nil || projects.isDesigning)
 
                 TextField("Design name", text: $designName)
                     .frame(maxWidth: 260)
@@ -881,7 +881,7 @@ struct ProductionRoomCorrectionWorkspace: View {
                     Label(designKind.isLaneKind ? "Generate correction" : "Generate FIR", systemImage: "wand.and.stars")
                 }
                 .buttonStyle(.glassProminent)
-                .disabled(projects.target == nil || projects.aggregate == nil)
+                .disabled(projects.target == nil || projects.aggregate == nil || projects.isDesigning)
             }
 
             if let preview = designPreview {
@@ -1188,22 +1188,23 @@ struct ProductionRoomCorrectionWorkspace: View {
         )
     }
 
+    /// E38 S21 (I9): the target, preview and design run off the main actor; the page only gathers and shows.
     private func generateIntelligentTarget() {
         actionError = nil
-        do {
-            let report = try projects.generateIntelligentTarget(
-                preference: intelligentTargetPreference,
-                parameters: currentDesignParameters
-            )
-            targetEditorText = serializedTarget(report.target)
-            designPreview = nil
-            if designName.trimmingCharacters(
-                in: .whitespacesAndNewlines
-            ).isEmpty {
-                designName = "\(report.target.name) Correction"
+        let preference = intelligentTargetPreference
+        let parameters = currentDesignParameters
+        Task { @MainActor in
+            do {
+                let report = try await projects.generateIntelligentTargetOffMain(
+                    preference: preference, parameters: parameters)
+                targetEditorText = serializedTarget(report.target)
+                designPreview = nil
+                if designName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    designName = "\(report.target.name) Correction"
+                }
+            } catch {
+                actionError = error.localizedDescription
             }
-        } catch {
-            actionError = error.localizedDescription
         }
     }
 
@@ -1240,11 +1241,14 @@ struct ProductionRoomCorrectionWorkspace: View {
 
     private func previewCurrentDesign() {
         actionError = nil
-        do {
-            designPreview = try projects.previewDesign(parameters: currentDesignParameters)
-        } catch {
-            designPreview = nil
-            actionError = error.localizedDescription
+        let parameters = currentDesignParameters
+        Task { @MainActor in
+            do {
+                designPreview = try await projects.previewDesignOffMain(parameters: parameters)
+            } catch {
+                designPreview = nil
+                actionError = error.localizedDescription
+            }
         }
     }
 
@@ -1254,24 +1258,20 @@ struct ProductionRoomCorrectionWorkspace: View {
         let fallback = projects.target.map { "\($0.name) Correction" } ?? "Room Correction"
         let name = trimmed.isEmpty ? fallback : trimmed
         let parameters = currentDesignParameters
-        guard FeatureFlags().isEnabled(.pageTimingCorrection), designKind.isLaneKind else {
-            projects.laneDesignNotice = nil
-            do {
-                _ = try projects.generateDesign(parameters: parameters, name: name)
-                designName = ""
-                designPreview = try? projects.previewDesign(parameters: parameters)
-            } catch {
-                actionError = error.localizedDescription
-            }
-            return
-        }
         // E38 S7: the lane kinds design off the main actor; level and timing falls back with a notice (Q22).
+        // E38 S21 (I9): level only designs off the main actor too.
+        let laneKind = FeatureFlags().isEnabled(.pageTimingCorrection) && designKind.isLaneKind
+        if !laneKind { projects.laneDesignNotice = nil }
         let kind = designKind
         Task { @MainActor in
             do {
-                _ = try await projects.generateKindDesign(kind: kind, parameters: parameters, name: name)
+                if laneKind {
+                    _ = try await projects.generateKindDesign(kind: kind, parameters: parameters, name: name)
+                } else {
+                    _ = try await projects.generateDesignOffMain(parameters: parameters, name: name)
+                }
                 designName = ""
-                designPreview = try? projects.previewDesign(parameters: parameters)
+                designPreview = try? await projects.previewDesignOffMain(parameters: parameters)
             } catch {
                 actionError = error.localizedDescription
             }

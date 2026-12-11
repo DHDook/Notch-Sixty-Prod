@@ -1325,14 +1325,15 @@ struct ProductionMultichannelCalibrationWorkspace: View {
 
                             Button {
                                 actionError = nil
-                                do {
-                                    _ = try calibration
-                                        .generateIntelligentTarget(
-                                            preference:
-                                                intelligentTargetPreference
-                                        )
-                                } catch {
-                                    actionError = error.localizedDescription
+                                let preference = intelligentTargetPreference
+                                // E38 S21 (I9): the generator runs off the main actor.
+                                Task { @MainActor in
+                                    do {
+                                        _ = try await calibration
+                                            .generateIntelligentTargetOffMain(preference: preference)
+                                    } catch {
+                                        actionError = error.localizedDescription
+                                    }
                                 }
                             } label: {
                                 Label(
