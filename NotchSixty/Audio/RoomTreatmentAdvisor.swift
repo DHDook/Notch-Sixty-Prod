@@ -803,8 +803,13 @@ struct RoomTreatmentAdvisorAnalyzer: Sendable {
         frequencyHz: Double,
         centerDB: Double
     ) -> Double? {
+        // Only the half-octave window is interpolated (the core applies the same window); others read NaN.
+        let lower = frequencyHz / 2.0.squareRoot()
+        let upper = frequencyHz * 2.0.squareRoot()
         let values = frequencies.map {
-            stereoMagnitude(position: position, frequencyHz: $0) ?? .nan
+            $0 >= lower && $0 <= upper
+                ? stereoMagnitude(position: position, frequencyHz: $0) ?? .nan
+                : .nan
         }
         var scratch = [Double](repeating: 0, count: values.count)
         var contrast = 0.0
@@ -965,9 +970,7 @@ struct RoomTreatmentAdvisorAnalyzer: Sendable {
               ) else {
             return nil
         }
-        return [leftDB, rightDB].withUnsafeBufferPointer {
-            n60_measure_mean($0.baseAddress, 2)
-        }
+        return (leftDB + rightDB) * 0.5
     }
 
     private func interpolatedMagnitude(

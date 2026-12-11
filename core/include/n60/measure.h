@@ -1491,12 +1491,13 @@ double n60_measure_room_modal_coupling(const n60_measure_room_mode *mode, const 
 double n60_measure_frequency_proximity(double predicted_hz, double measured_hz, double tolerance_fraction);
 /* Seat spread: per point, the seat means (mean of each seat's captures) and their population variance; result
  * sqrt(mean variance over the points). magnitudes is captures x stride row-major, point_indices picks the points,
- * seat_of_capture maps each capture to 0..seats-1. NaN when a seat has no capture or nothing is finite. */
+ * seat_of_capture maps each capture to 0..seats-1. NaN when a seat has no capture or nothing is finite. The caller owns
+ * the bounds: every point index must be below stride and every seat below seats. */
 double n60_measure_interseat_rms_db(const double *magnitudes, uint32_t captures, uint32_t stride,
                                     const uint32_t *seat_of_capture, uint32_t seats, const uint32_t *point_indices,
                                     uint32_t points);
 /* Mean |lower + ratio (upper - lower)| over the indices, ratio = (angle - lower_angle) / (upper_angle - lower_angle)
- * (0 for an empty gap). NaN for no index. */
+ * (0 for an empty gap). NaN for no index. The caller owns the bounds: every index must be inside both arrays. */
 double n60_measure_angle_interp_mean_abs_db(const double *lower_db, const double *upper_db, const uint32_t *indices,
                                             uint32_t count, double lower_angle, double upper_angle, double angle);
 
@@ -1547,7 +1548,8 @@ double n60_measure_circular_consistency(const double *radians, uint64_t count);
 /* Per column, the length of the mean unit vector of the rows; their mean. rows x columns row-major. NaN for an empty
  * matrix or any value that is not finite. */
 double n60_measure_mean_circular_consistency(const double *radians, uint32_t rows, uint32_t columns);
-/* RMS of every value's distance from its column mean; +inf for an empty matrix or any value that is not finite. */
+/* RMS of every value's distance from its column mean; +inf for an empty matrix or any value that is not finite. Squares
+ * are summed column by column, so a row-by-row caller may differ in the last bit. */
 double n60_measure_rms_deviation_from_mean(const double *values, uint32_t rows, uint32_t columns);
 /* Arithmetic mean; NaN for none. */
 double n60_measure_mean(const double *values, uint64_t count);

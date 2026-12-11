@@ -214,7 +214,8 @@ int32_t n60_measure_local_contrast_db(const double *frequencies, const double *v
 uint32_t n60_measure_room_modes(double width, double length, double height, double speed_of_sound, double max_hz,
                                 uint32_t max_order, n60_measure_room_mode *out, uint32_t capacity) {
     if (!(width > 0) || !(length > 0) || !(height > 0) || !(speed_of_sound > 0) || !std::isfinite(width) ||
-        !std::isfinite(length) || !std::isfinite(height) || max_order > 64) {
+        !std::isfinite(length) || !std::isfinite(height) || !std::isfinite(speed_of_sound) || !std::isfinite(max_hz) ||
+        max_order > 64) {
         return 0;
     }
     uint32_t found = 0;

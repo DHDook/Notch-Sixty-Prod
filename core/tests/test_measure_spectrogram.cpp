@@ -300,9 +300,20 @@ static void testNonFiniteAndBlocks() {
         CHECK(std::equal(n60_measure_live_spectrogram_image(b), n60_measure_live_spectrogram_image(b) + cells,
                          n60_measure_live_spectrogram_image(c)),
               "chunked block push matches at %g", rate);
+        // Pin the block path against the old per-sample push: one frame per call.
+        n60_measure_live_spectrogram *d = nullptr;
+        CHECK(n60_measure_live_spectrogram_create(rate, 10, &d) == N60_MEASURE_OK, "create d at %g", rate);
+        for (size_t i = 0; i < clean.size(); ++i) {
+            n60_measure_live_spectrogram_push_stereo(d, &clean[i], 1, &clean[i], 1, 1);
+        }
+        CHECK(n60_measure_live_spectrogram_total_columns(d) == n60_measure_live_spectrogram_total_columns(b) &&
+                  std::equal(n60_measure_live_spectrogram_image(b), n60_measure_live_spectrogram_image(b) + cells,
+                             n60_measure_live_spectrogram_image(d)),
+              "single-frame push matches the block push at %g", rate);
         n60_measure_live_spectrogram_destroy(a);
         n60_measure_live_spectrogram_destroy(b);
         n60_measure_live_spectrogram_destroy(c);
+        n60_measure_live_spectrogram_destroy(d);
     }
 }
 

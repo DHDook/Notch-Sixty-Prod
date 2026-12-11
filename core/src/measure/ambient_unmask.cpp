@@ -142,7 +142,7 @@ uint64_t n60_measure_speech_envelope(const float *samples, uint64_t count, doubl
                                      double *out, uint64_t capacity) {
     if (!(sample_rate > 0) || !(envelope_rate_hz > 0) || samples == nullptr) return 0;
     const double ratio = sample_rate / envelope_rate_hz;
-    if (!std::isfinite(ratio)) return 0;
+    if (!std::isfinite(ratio) || ratio > 1.0e15) return 0; /* bounded before the integer cast */
     const uint64_t block = ratio >= 1 ? static_cast<uint64_t>(ratio) : 1;
     const uint64_t blocks = count / block;
     if (out == nullptr) return blocks;
@@ -157,7 +157,7 @@ uint64_t n60_measure_speech_envelope(const float *samples, uint64_t count, doubl
 }
 
 double n60_measure_speech_confidence(const double *envelope, uint64_t count, double envelope_rate_hz) {
-    if (envelope == nullptr || !(envelope_rate_hz >= 64) || !std::isfinite(envelope_rate_hz)) return 0;
+    if (envelope == nullptr || !(envelope_rate_hz >= 64) || !(envelope_rate_hz <= 1.0e15)) return 0;
     if (count < static_cast<uint64_t>(2 * envelope_rate_hz)) return 0;
     double sum = 0;
     for (uint64_t n = 0; n < count; ++n) {
