@@ -158,8 +158,10 @@ struct DynamicsGraphExtras: Equatable {
 
     /// nil when both flags are off (the translator then keeps today's 10, 6 and 29 value blocks and adds no stage). With only
     /// the Transients & Contrast flag on the three dynamics blocks are empty, which the translator ignores.
-    static func make(_ dynamics: DynamicsConfiguration, sampleRate: Double, flagOn: Bool) -> DynamicsGraphExtras? {
-        let restore = DynamicsRestoreConfiguration.stageParameters(dynamics, sampleRate: sampleRate)
+    static func make(
+        _ dynamics: DynamicsConfiguration, sampleRate: Double, flagOn: Bool, restoreContext: RestoreEngineContext = RestoreEngineContext()
+    ) -> DynamicsGraphExtras? {
+        let restore = DynamicsRestoreConfiguration.stageParameters(dynamics, sampleRate: sampleRate, context: restoreContext)
         guard flagOn || restore != nil else { return nil }
         guard flagOn else { return DynamicsGraphExtras(compressor: [], expander: [], multiband: [], restore: restore) }
         return DynamicsGraphExtras(

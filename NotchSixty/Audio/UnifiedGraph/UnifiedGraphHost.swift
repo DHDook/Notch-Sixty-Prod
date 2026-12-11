@@ -754,11 +754,14 @@ final class UnifiedGraphHost: @unchecked Sendable {
 
     /// Control thread, under the lock. Sets the fade law stamped into the next published snapshot.
     /// Nothing else sets rebuild options; `fadeMs` repeats the core default (20 ms) so keep them equal.
+    /// G76 (E38 S19): every production publish crossfades (never 0, a fade-less swap starts the HPR restore stage cold).
+    static let rebuildFadeMs: Float = 20
+
     private func setFadeLaw(linear: Bool) {
         guard let graph, linear != fadeLawLinear else { return }
         var options = n60_rebuild_options(
             structSize: UInt32(MemoryLayout<n60_rebuild_options>.size),
-            fadeMs: 20,
+            fadeMs: Self.rebuildFadeMs,
             cpuBudgetPercent: 0,
             reserved: linear ? 1 : 0
         )
@@ -1223,7 +1226,9 @@ final class UnifiedGraphHost: @unchecked Sendable {
         return UnifiedGraphRestoreReading(
             liftNowDB: [out.liftNowDb.0, out.liftNowDb.1, out.liftNowDb.2],
             liftMaxDB: [out.liftMaxDb.0, out.liftMaxDb.1, out.liftMaxDb.2],
-            ceilingNowDB: out.ceilingNowDb, averageLiftDB: out.averageLiftDb, latencyFrames: out.latencyFrames)
+            ceilingNowDB: out.ceilingNowDb, averageLiftDB: out.averageLiftDb, latencyFrames: out.latencyFrames,
+            engineKind: out.engineKind, contrastGainDB: out.contrastGainDb,
+            shareDB: [out.shareHarmonicDb, out.sharePercussiveDb, out.shareResidualDb])
     }
 
     /// E20 S10 part 6 (G12): the render load over the last completed one-second window

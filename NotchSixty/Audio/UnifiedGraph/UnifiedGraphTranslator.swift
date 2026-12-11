@@ -101,7 +101,7 @@ enum UnifiedGraphTranslator {
             }
             stages = built
             // E38 S14: Transients & Contrast (Swift-only; nil with the flag or module off, so the graph is today's).
-            if let restoreParams, restoreParams.count == Int(N60_RESTORE_PARAM_COUNT) { stages.restore = restoreParams }
+            if let restoreParams, UnifiedGraphRestoreEngine.kind(paramCount: restoreParams.count) != nil { stages.restore = restoreParams }
             // E28 S7: the snapshot carries no extras; the caller passes the six values (ending in the
             // listen slot) when `e28.dynamics-extras` is on, and the 10-value block becomes the 16-value one.
             if let extras = compressorExtras, extras.count == 6, let base = stages.compressor, base.count == 10 {

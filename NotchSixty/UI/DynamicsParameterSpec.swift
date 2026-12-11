@@ -222,6 +222,14 @@ extension DynamicsParameterSpec {
     static let restoreHighBandPercent = DynamicsParameterSpec("restoreHighBandPercent", stage: "Transients & Contrast", "High Band Amount", .percent, \.dynamicsRestore.highBandPercent, config: DynamicsRestoreConfiguration.bandAmountRange, slider: 0.0...150.0, step: 5, digits: 0)
     static let restoreLowCornerHz = DynamicsParameterSpec("restoreLowCornerHz", stage: "Transients & Contrast", "Low Crossover", .hertz, \.dynamicsRestore.lowCornerHz, config: DynamicsRestoreConfiguration.cornerRange, slider: 40.0...1_000.0, step: 10, digits: 0, coupling: .restoreLowBelowHigh)
     static let restoreHighCornerHz = DynamicsParameterSpec("restoreHighCornerHz", stage: "Transients & Contrast", "High Crossover", .hertz, \.dynamicsRestore.highCornerHz, config: DynamicsRestoreConfiguration.cornerRange, slider: 1_000.0...7_000.0, step: 50, digits: 0, coupling: .restoreHighAboveLow)
+    /// E38 S19 (Q29): the separation engine's Contrast reference, the harmonic part's integrated loudness over this many seconds.
+    static let restoreContrastReferenceS = DynamicsParameterSpec("restoreContrastReferenceS", stage: "Transients & Contrast", "Contrast Reference", .seconds, \.dynamicsRestore.contrastReferenceSeconds, config: DynamicsRestoreConfiguration.contrastReferenceRange, slider: 5.0...30.0, step: 1, digits: 0)
+    /// E38 S19 (Q34): the rows under Advanced while the separation engine plays: Range, Stereo link, the band amounts, the corners and the
+    /// Contrast reference. The gain engine's detector rows stay stored but hidden.
+    static let restoreAdvancedSeparation: [DynamicsParameterSpec] = [
+        restoreRangeDB, restoreContrastReferenceS, restoreLinkPercent,
+        restoreLowBandPercent, restoreMidBandPercent, restoreHighBandPercent, restoreLowCornerHz, restoreHighCornerHz,
+    ]
     /// The rows under the Advanced toggle, in page order.
     static let restoreAdvanced: [DynamicsParameterSpec] = [
         restoreRangeDB, restorePunchAttackMs, restorePunchReleaseMs, restoreContrastWindowS, restoreDetectorHighPassHz,
@@ -349,7 +357,7 @@ extension DynamicsParameterSpec {
     }
 
     /// Every fixed row of the page (harmonic depths are built per index).
-    static let all: [DynamicsParameterSpec] = extras + [restoreAttacks, restoreContrast] + restoreAdvanced + [
+    static let all: [DynamicsParameterSpec] = extras + [restoreAttacks, restoreContrast, restoreContrastReferenceS] + restoreAdvanced + [
         expanderLookaheadMs,  // E33 S5a: behind `e33.page-enhancements`, so not an S7 extra
         compressorThresholdDB,
         compressorRatio,

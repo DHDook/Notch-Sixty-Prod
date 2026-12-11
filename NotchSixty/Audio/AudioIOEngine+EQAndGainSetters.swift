@@ -239,7 +239,8 @@ extension AudioIOEngine {
                 // E28 S8: a profile switch changes the dynamics, so the stereo session's extras follow it (put back if refused).
                 let previousExtras = session.dynamicsExtras
                 session.setDynamicsExtras(DynamicsGraphExtras.make(
-                    state.dynamics, sampleRate: session.outputFormat.sampleRate, flagOn: FeatureFlags().isEnabled(.dynamicsExtras)))
+                    state.dynamics, sampleRate: session.outputFormat.sampleRate, flagOn: FeatureFlags().isEnabled(.dynamicsExtras),
+                    restoreContext: restoreEngineContext(bass: bassManagementConfiguration, laneCount: 2)))
                 var extrasAdopted = false
                 defer { if !extrasAdopted { session.setDynamicsExtras(previousExtras) } }
                 let graph = try state.stereoEQ.makeGraphSnapshotStorage(

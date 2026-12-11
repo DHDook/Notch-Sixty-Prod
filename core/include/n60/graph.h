@@ -259,6 +259,14 @@ void n60_restore_hpr_default_settings(n60_restore_hpr_settings *out);
  * null pointer, a value out of range, corners out of order or a small capacity; ABI_MISMATCH for a small structSize. */
 n60_status n60_restore_hpr_build_params(const n60_restore_hpr_settings *settings, double sampleRate, float *params, uint32_t capacity,
                                         uint32_t *outCount);
+/* Pure. The HPR stage's latency in frames at `sampleRate` (what n60_stage_latency reports for it; 0 outside 8 to 768 kHz), so the
+ * host can charge it against the crossover's latency budget before it publishes. */
+uint32_t n60_restore_hpr_latency_frames(double sampleRate);
+/* Pure. The lowest frequency (Hz) at which the low band's Attacks amount can be resolved at `sampleRate`: the larger of `cornerHz` and
+ * 4/3 of a stage-B bin (250 Hz at 48 kHz; docs/epics/E38.md Q30, G66). The page shows it beside the low crossover. */
+double n60_restore_hpr_effective_low_corner_hz(double sampleRate, double cornerHz);
+/* Pure. 1 when `lanes` (1..64) at `sampleRate` is within N60_RESTORE_HPR_MAX_LANE_RATE, else 0 (n60_graph_build refuses it). */
+uint32_t n60_restore_hpr_lanes_fit(uint32_t lanes, double sampleRate);
 
 /* Upmix (ABI v60, E14 S2; docs/epics/E14.md). N60_STAGE_UPMIX turns the stereo programme on the front pair into the lanes
  * of a wider layout with the correlation-mask engine of n60/upmix.h: a centre from the front image, ambience to the
