@@ -216,11 +216,9 @@ struct CoherentSubwooferAlignmentPlanner: Sendable {
         }
 
         let halfOctaves = options.crossoverBandOctaves / 2
-        let low = crossoverFrequencyHz / pow(2, halfOctaves)
-        let high = crossoverFrequencyHz * pow(2, halfOctaves)
-        let indices = referenceGrid.indices.filter {
-            referenceGrid[$0] >= low && referenceGrid[$0] <= high
-        }
+        let indices = Self.crossoverBandIndices(
+            referenceGrid, crossoverFrequencyHz: crossoverFrequencyHz,
+            octaves: options.crossoverBandOctaves)
         guard indices.count >= options.minimumPointCount else {
             throw CoherentSubwooferAlignmentError
                 .insufficientCrossoverEvidence
@@ -336,47 +334,31 @@ struct CoherentSubwooferAlignmentPlanner: Sendable {
         togglePolarity: Bool,
         halfBandOctaves: Double
     ) -> Double {
-        var weightedEnergy = 0.0
-        var totalWeight = 0.0
-        let delaySeconds =
-            signedAdjustmentMilliseconds / 1_000
-
+        // E21 S15 part 3f (G106): the weighted two-source coherence runs in the core over every report's band
+        // points, in report order.
+        var frequencies: [Double] = []
+        var relative: [Double] = []
+        var phase: [Double] = []
         for report in reports {
             for index in indices {
-                let frequency = report.frequenciesHz[index]
-                let magnitudeRatio = pow(
-                    10,
-                    report.relativeMagnitudeDB[index] / 20
-                )
-                let phase =
-                    report.wrappedRelativePhaseRadians[index]
-                    - 2 * Double.pi * frequency * delaySeconds
-                    + (togglePolarity ? Double.pi : 0)
-                let combinedPower =
-                    1 + magnitudeRatio * magnitudeRatio
-                    + 2 * magnitudeRatio * cos(phase)
-                let idealPower =
-                    (1 + magnitudeRatio)
-                    * (1 + magnitudeRatio)
-                let normalized = max(
-                    1.0e-12,
-                    combinedPower / max(idealPower, 1.0e-12)
-                )
-                let octaveDistance = abs(
-                    log2(frequency / crossoverFrequencyHz)
-                )
-                let weight = max(
-                    0.05,
-                    1 - octaveDistance / max(0.125, halfBandOctaves)
-                )
-                weightedEnergy += weight * normalized
-                totalWeight += weight
+                frequencies.append(report.frequenciesHz[index])
+                relative.append(report.relativeMagnitudeDB[index])
+                phase.append(report.wrappedRelativePhaseRadians[index])
             }
         }
-        guard totalWeight > 0 else { return -.infinity }
-        return 10 * log10(
-            max(1.0e-12, weightedEnergy / totalWeight)
-        )
+        return n60_measure_sub_coherence_score_db(
+            frequencies, relative, phase, UInt64(frequencies.count), crossoverFrequencyHz,
+            signedAdjustmentMilliseconds / 1_000, togglePolarity ? 1 : 0, halfBandOctaves)
+    }
+
+    /// Indices of `grid` inside the crossover band (`octaves` wide, centred on the crossover), from the core.
+    static func crossoverBandIndices(_ grid: [Double], crossoverFrequencyHz: Double, octaves: Double) -> [Int] {
+        let count = n60_measure_sub_band_indices(grid, UInt32(grid.count), crossoverFrequencyHz, octaves, nil)
+        var out = [UInt32](repeating: 0, count: Int(count))
+        _ = out.withUnsafeMutableBufferPointer {
+            n60_measure_sub_band_indices(grid, UInt32(grid.count), crossoverFrequencyHz, octaves, $0.baseAddress)
+        }
+        return out.map { Int($0) }
     }
 
     private func better(

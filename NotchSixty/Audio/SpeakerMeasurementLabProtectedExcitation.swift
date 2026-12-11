@@ -538,10 +538,11 @@ struct ProtectedDriverTimingRecommendationAnalyzer: Sendable {
         // correctedPhase() has already removed each acoustic arrival
         // against its simultaneous electrical reference. Compare only the
         // remaining residual phase; do not subtract the timing slope twice.
-        let relativePhases = zip(secondPhase, firstPhase).map {
-            wrap($0.0 - $0.1)
+        var relativePhases = [Double](repeating: 0, count: min(secondPhase.count, firstPhase.count))
+        relativePhases.withUnsafeMutableBufferPointer {
+            n60_measure_phase_difference(secondPhase, firstPhase, UInt64($0.count), $0.baseAddress)
         }
-        let relativePhase = circularMean(relativePhases)
+        let relativePhase = n60_measure_circular_mean(relativePhases, UInt64(relativePhases.count))
 
         let delayMagnitude = abs(relativeArrival)
         let delayWayID: UUID?
@@ -556,8 +557,8 @@ struct ProtectedDriverTimingRecommendationAnalyzer: Sendable {
             additionalDelay = nil
         }
 
-        let currentDistance = abs(wrap(relativePhase))
-        let invertedDistance = abs(wrap(relativePhase + .pi))
+        let currentDistance = abs(n60_measure_phase_wrap(relativePhase))
+        let invertedDistance = abs(n60_measure_phase_wrap(relativePhase + .pi))
         let polarity: ProtectedDriverTimingPolarityHypothesis
         if invertedDistance + Self.polarityDecisionMarginRadians
             < currentDistance {
@@ -620,7 +621,7 @@ struct ProtectedDriverTimingRecommendationAnalyzer: Sendable {
             }
             return acoustic - reference
         }
-        let mean = values.reduce(0, +) / Double(values.count)
+        let mean = n60_measure_mean(values, UInt64(values.count))
         guard mean.isFinite else {
             throw ProtectedDriverTimingRecommendationError
                 .sharedReferenceRequired
@@ -646,19 +647,18 @@ struct ProtectedDriverTimingRecommendationAnalyzer: Sendable {
                 throw ProtectedDriverTimingRecommendationError
                     .sharedReferenceRequired
             }
-            for (out, index) in indices.enumerated() {
-                let frequency = grid[index]
-                let acousticAbsolute = acousticPhase[index]
-                    - 2 * .pi * frequency * acousticArrival
-                let referenceAbsolute = referencePhase[index]
-                    - 2 * .pi * frequency
-                        * reference.directArrivalSeconds
-                let corrected = acousticAbsolute - referenceAbsolute
-                real[out] += cos(corrected) / Double(captures.count)
-                imag[out] += sin(corrected) / Double(captures.count)
-            }
+            // E21 S15 part 3f (G106): the reference-corrected phase is accumulated in the core.
+            n60_measure_reference_corrected_accumulate(
+                indices.map { grid[$0] }, indices.map { acousticPhase[$0] },
+                indices.map { referencePhase[$0] }, nil, nil, UInt64(indices.count),
+                acousticArrival, reference.directArrivalSeconds, Double(captures.count),
+                nil, &real, &imag)
         }
-        return zip(real, imag).map { atan2($0.1, $0.0) }
+        var phases = [Double](repeating: 0, count: indices.count)
+        phases.withUnsafeMutableBufferPointer {
+            n60_measure_complex_angle(real, imag, UInt64(indices.count), $0.baseAddress)
+        }
+        return phases
     }
 
     private func rmsDeviationFromMean(
@@ -669,40 +669,15 @@ struct ProtectedDriverTimingRecommendationAnalyzer: Sendable {
               rows.allSatisfy({ $0.count == count }) else {
             return .infinity
         }
-        var squared = 0.0
-        var samples = 0
-        for index in 0..<count {
-            let values = rows.map { $0[index] }
-            let mean = values.reduce(0, +) / Double(values.count)
-            for value in values {
-                squared += pow(value - mean, 2)
-                samples += 1
-            }
-        }
-        return samples > 0 ? sqrt(squared / Double(samples)) : .infinity
+        return n60_measure_rms_deviation_from_mean(
+            rows.flatMap { $0 }, UInt32(rows.count), UInt32(count))
     }
 
     private func circularConsistency(
         _ rows: [[Double]]
     ) -> Double {
         let values = rows.flatMap { $0 }
-        guard !values.isEmpty, values.allSatisfy(\.isFinite) else {
-            return 0
-        }
-        let real = values.map(cos).reduce(0, +) / Double(values.count)
-        let imag = values.map(sin).reduce(0, +) / Double(values.count)
-        return hypot(real, imag)
-    }
-
-    private func circularMean(_ values: [Double]) -> Double {
-        guard !values.isEmpty else { return .nan }
-        let real = values.map(cos).reduce(0, +) / Double(values.count)
-        let imag = values.map(sin).reduce(0, +) / Double(values.count)
-        return atan2(imag, real)
-    }
-
-    private func wrap(_ value: Double) -> Double {
-        atan2(sin(value), cos(value))
+        return n60_measure_circular_consistency(values, UInt64(values.count))
     }
 }
 
@@ -822,14 +797,16 @@ struct ProtectedDriverCrossoverSumModelAnalyzer: Sendable {
         let secondMean = try referenceAlignedMean(
             second, indices: indices
         )
-        guard firstMean.count == secondMean.count,
-              firstMean.count == indices.count else {
+        guard firstMean.real.count == secondMean.real.count,
+              firstMean.real.count == indices.count else {
             throw ProtectedDriverCrossoverSumModelError
                 .incompatibleComplexResponse
         }
 
-        let current = meanCoherenceDeficit(
-            firstMean, secondMean
+        let current = modeledDeficit(
+            firstMean, secondMean, indices: indices, grid: grid,
+            delayMilliseconds: nil, delayWayID: nil,
+            firstWayID: timing.firstWayID, invertSecond: false
         )
         var candidates: [(
             ProtectedDriverCrossoverSumHypothesis,
@@ -842,7 +819,7 @@ struct ProtectedDriverCrossoverSumModelAnalyzer: Sendable {
 
         if let delay = timing.additionalDelayMilliseconds,
            let delayWayID = timing.delayWayID {
-            let delayed = modeledPair(
+            let delayed = modeledDeficit(
                 firstMean,
                 secondMean,
                 indices: indices,
@@ -854,14 +831,14 @@ struct ProtectedDriverCrossoverSumModelAnalyzer: Sendable {
             )
             candidates.append((
                 .addBoundedDelay,
-                meanCoherenceDeficit(delayed.0, delayed.1),
+                delayed,
                 delay,
                 false
             ))
         }
 
         if timing.polarityHypothesis == .invertComparedDriver {
-            let inverted = modeledPair(
+            let inverted = modeledDeficit(
                 firstMean,
                 secondMean,
                 indices: indices,
@@ -873,13 +850,13 @@ struct ProtectedDriverCrossoverSumModelAnalyzer: Sendable {
             )
             candidates.append((
                 .invertComparedDriver,
-                meanCoherenceDeficit(inverted.0, inverted.1),
+                inverted,
                 nil,
                 true
             ))
             if let delay = timing.additionalDelayMilliseconds,
                let delayWayID = timing.delayWayID {
-                let combined = modeledPair(
+                let combined = modeledDeficit(
                     firstMean,
                     secondMean,
                     indices: indices,
@@ -891,7 +868,7 @@ struct ProtectedDriverCrossoverSumModelAnalyzer: Sendable {
                 )
                 candidates.append((
                     .addDelayAndInvertComparedDriver,
-                    meanCoherenceDeficit(combined.0, combined.1),
+                    combined,
                     delay,
                     true
                 ))
@@ -933,17 +910,16 @@ struct ProtectedDriverCrossoverSumModelAnalyzer: Sendable {
         )
     }
 
-    private struct ComplexSample: Equatable {
-        var real: Double
-        var imag: Double
-
-        var magnitude: Double { hypot(real, imag) }
+    /// Reference-aligned mean complex response over the crossover band, as parallel real and imaginary parts.
+    private struct ComplexTrace {
+        var real: [Double]
+        var imag: [Double]
     }
 
     private func referenceAlignedMean(
         _ captures: [SpeakerMeasurementLabCapture],
         indices: [Int]
-    ) throws -> [ComplexSample] {
+    ) throws -> ComplexTrace {
         guard !captures.isEmpty else {
             throw ProtectedDriverCrossoverSumModelError
                 .incompatibleComplexResponse
@@ -958,92 +934,41 @@ struct ProtectedDriverCrossoverSumModelAnalyzer: Sendable {
                 throw ProtectedDriverCrossoverSumModelError
                     .incompatibleComplexResponse
             }
-            for (out, index) in indices.enumerated() {
-                let relativeDB =
-                    capture.transferFunction.magnitudeDB[index]
-                    - reference.transferFunction.magnitudeDB[index]
-                let magnitude = pow(10.0, relativeDB / 20.0)
-                let relativePhase = atan2(
-                    sin(phase[index] - referencePhase[index]),
-                    cos(phase[index] - referencePhase[index])
-                )
-                real[out] += magnitude * cos(relativePhase)
-                    / Double(captures.count)
-                imag[out] += magnitude * sin(relativePhase)
-                    / Double(captures.count)
-            }
+            // E21 S15 part 3f (G106): the reference-relative complex mean is accumulated in the core.
+            n60_measure_reference_aligned_accumulate(
+                indices.map { capture.transferFunction.magnitudeDB[$0] },
+                indices.map { reference.transferFunction.magnitudeDB[$0] },
+                indices.map { phase[$0] }, indices.map { referencePhase[$0] },
+                UInt64(indices.count), Double(captures.count), &real, &imag)
         }
-        let result = zip(real, imag).map {
-            ComplexSample(real: $0.0, imag: $0.1)
-        }
-        guard result.allSatisfy({
-            $0.real.isFinite && $0.imag.isFinite
-                && $0.magnitude.isFinite
-        }) else {
+        guard real.allSatisfy(\.isFinite), imag.allSatisfy(\.isFinite) else {
             throw ProtectedDriverCrossoverSumModelError
                 .incompatibleComplexResponse
         }
-        return result
+        return ComplexTrace(real: real, imag: imag)
     }
 
-    private func modeledPair(
-        _ first: [ComplexSample],
-        _ second: [ComplexSample],
+    /// Mean coherence deficit of the modelled pair (core): an optional bounded delay on one way and an optional
+    /// polarity inversion of the second way.
+    private func modeledDeficit(
+        _ first: ComplexTrace,
+        _ second: ComplexTrace,
         indices: [Int],
         grid: [Double],
         delayMilliseconds: Double?,
         delayWayID: UUID?,
         firstWayID: UUID,
         invertSecond: Bool
-    ) -> ([ComplexSample], [ComplexSample]) {
-        var lhs = first
-        var rhs = second
-        if let delayMilliseconds, let delayWayID {
-            let seconds = delayMilliseconds / 1_000
-            for offset in lhs.indices {
-                let frequency = grid[indices[offset]]
-                let phase = 2 * Double.pi * frequency * seconds
-                if delayWayID == firstWayID {
-                    lhs[offset] = rotated(lhs[offset], phase)
-                } else {
-                    rhs[offset] = rotated(rhs[offset], phase)
-                }
-            }
-        }
-        if invertSecond {
-            for offset in rhs.indices {
-                rhs[offset].real *= -1
-                rhs[offset].imag *= -1
-            }
-        }
-        return (lhs, rhs)
-    }
-
-    private func rotated(
-        _ sample: ComplexSample,
-        _ radians: Double
-    ) -> ComplexSample {
-        ComplexSample(
-            real: sample.real * cos(radians)
-                - sample.imag * sin(radians),
-            imag: sample.real * sin(radians)
-                + sample.imag * cos(radians)
-        )
-    }
-
-    private func meanCoherenceDeficit(
-        _ first: [ComplexSample],
-        _ second: [ComplexSample]
     ) -> Double {
-        let values = zip(first, second).map { lhs, rhs -> Double in
-            let ideal = max(lhs.magnitude + rhs.magnitude, 1.0e-12)
-            let summed = max(
-                hypot(lhs.real + rhs.real, lhs.imag + rhs.imag),
-                1.0e-12
-            )
-            return max(0, 20 * log10(ideal / summed))
+        var delayOn: Int32 = 0
+        var seconds = 0.0
+        if let delayMilliseconds, let delayWayID {
+            seconds = delayMilliseconds / 1_000
+            delayOn = delayWayID == firstWayID ? 1 : 2
         }
-        return values.reduce(0, +) / Double(values.count)
+        return n60_measure_pair_coherence_deficit_db(
+            first.real, first.imag, second.real, second.imag, indices.map { grid[$0] },
+            UInt64(min(first.real.count, second.real.count)), seconds, delayOn, invertSecond ? 1 : 0)
     }
 }
 

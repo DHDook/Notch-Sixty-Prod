@@ -261,30 +261,29 @@ enum AmbientCompensationResponseModel {
         let lowHz = 20.0
         let highHz = min(20_000.0, sampleRate * 0.48)
         guard highHz > lowHz else { return [] }
-        let ratio = highHz / lowHz
-
-        return (0..<pointCount).map { index in
-            let fraction = pointCount == 1
-                ? 0
-                : Double(index) / Double(pointCount - 1)
-            let frequency = lowHz * pow(ratio, fraction)
-            let spectralGain =
-                magnitudeDB(
-                    low,
-                    frequencyHz: frequency,
-                    sampleRate: sampleRate
-                )
-                + magnitudeDB(
-                    presence,
-                    frequencyHz: frequency,
-                    sampleRate: sampleRate
-                )
-                + magnitudeDB(
-                    detail,
-                    frequencyHz: frequency,
-                    sampleRate: sampleRate
-                )
-            return AmbientCompensationResponsePoint(
+        // E21 S15 part 3f (G105): the grid and the summed section response come from the core.
+        var frequencies = [Double](repeating: 0, count: pointCount)
+        frequencies.withUnsafeMutableBufferPointer {
+            n60_measure_log_spaced(lowHz, highHz, UInt32(pointCount), $0.baseAddress)
+        }
+        var sections: [Double] = []
+        for section in [low, presence, detail] {
+            let b: [Double] = [Double(section.b0), Double(section.b1), Double(section.b2)]
+            let a: [Double] = [Double(section.a1), Double(section.a2)]
+            sections.append(contentsOf: b)
+            sections.append(contentsOf: a)
+        }
+        var gains = [Double](repeating: 0, count: pointCount)
+        sections.withUnsafeBufferPointer { c in
+            frequencies.withUnsafeBufferPointer { f in
+                gains.withUnsafeMutableBufferPointer {
+                    _ = n60_eq_response_magnitude_db(
+                        c.baseAddress, 3, sampleRate, f.baseAddress, UInt32(pointCount), $0.baseAddress)
+                }
+            }
+        }
+        return zip(frequencies, gains).map { frequency, spectralGain in
+            AmbientCompensationResponsePoint(
                 frequencyHz: frequency,
                 gainDB: target.levelDB + spectralGain
             )
@@ -341,48 +340,6 @@ enum AmbientCompensationResponseModel {
             return nil
         }
         return result
-    }
-
-    private static func magnitudeDB(
-        _ coefficients: N60BiquadCoefficients,
-        frequencyHz: Double,
-        sampleRate: Double
-    ) -> Double {
-        let omega = 2.0 * Double.pi * frequencyHz / sampleRate
-        let cosine = cos(omega)
-        let sine = sin(omega)
-        let cosine2 = cos(2.0 * omega)
-        let sine2 = sin(2.0 * omega)
-
-        let numeratorReal =
-            Double(coefficients.b0)
-            + Double(coefficients.b1) * cosine
-            + Double(coefficients.b2) * cosine2
-        let numeratorImaginary =
-            -Double(coefficients.b1) * sine
-            - Double(coefficients.b2) * sine2
-        let denominatorReal =
-            1.0
-            + Double(coefficients.a1) * cosine
-            + Double(coefficients.a2) * cosine2
-        let denominatorImaginary =
-            -Double(coefficients.a1) * sine
-            - Double(coefficients.a2) * sine2
-
-        let numeratorPower =
-            numeratorReal * numeratorReal
-            + numeratorImaginary * numeratorImaginary
-        let denominatorPower =
-            denominatorReal * denominatorReal
-            + denominatorImaginary * denominatorImaginary
-        guard numeratorPower.isFinite,
-              denominatorPower.isFinite,
-              denominatorPower > 1.0e-30 else {
-            return 0
-        }
-        return 10.0 * log10(
-            max(numeratorPower / denominatorPower, 1.0e-30)
-        )
     }
 }
 
@@ -851,24 +808,14 @@ struct ConversationPreservationPlanner: Sendable {
         denominatorLowHz: Double,
         denominatorHighHz: Double
     ) -> Double {
-        var numerator = 0.0
-        var denominator = 0.0
-        for band in spectrum {
-            guard band.centerFrequencyHz.isFinite,
-                  band.levelDBFS.isFinite else { continue }
-            let power = pow(10.0, band.levelDBFS / 10.0)
-            guard power.isFinite else { continue }
-            if band.centerFrequencyHz >= denominatorLowHz,
-               band.centerFrequencyHz <= denominatorHighHz {
-                denominator += power
-            }
-            if band.centerFrequencyHz >= lowHz,
-               band.centerFrequencyHz <= highHz {
-                numerator += power
+        let centres = spectrum.map(\.centerFrequencyHz)
+        let levels = spectrum.map(\.levelDBFS)
+        return centres.withUnsafeBufferPointer { c in
+            levels.withUnsafeBufferPointer {
+                n60_measure_band_energy_fraction(
+                    c.baseAddress, $0.baseAddress, UInt64(c.count), lowHz, highHz, denominatorLowHz, denominatorHighHz)
             }
         }
-        guard denominator > 1.0e-30 else { return 0 }
-        return clamp01(numerator / denominator)
     }
 
     private func clamp01(_ value: Double) -> Double {
@@ -984,11 +931,6 @@ struct AmbientCompensationEnvelope: Equatable, Sendable {
         rise: Double,
         fall: Double
     ) -> Double {
-        guard elapsed > 0 else { return current }
-        let increasingMagnitude =
-            abs(target) > abs(current) + 0.000_001
-        let timeConstant = increasingMagnitude ? rise : fall
-        let alpha = 1 - exp(-elapsed / max(timeConstant, 0.001))
-        return current + (target - current) * alpha
+        n60_measure_ambient_smooth(current, target, elapsed, rise, fall)
     }
 }

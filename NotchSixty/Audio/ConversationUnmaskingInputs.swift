@@ -13,34 +13,28 @@ enum ThirdOctaveBandAggregator {
         var outsideLevelDB: Double
     }
 
-    /// Nil when the spectrum does not cover every SII band, for example at a rate whose analysis stops early.
+    /// Nil when the spectrum does not cover every SII band, for example at a rate whose analysis stops early. The
+    /// re-binning runs in the core (`n60_measure_sii_aggregate`, E21 S15 part 3f).
     static func aggregate(_ bands: [AmbientSpectrumBand]) -> Result? {
-        guard !bands.isEmpty,
-              bands.allSatisfy({ $0.levelDBFS.isFinite && $0.lowerFrequencyHz > 0
-                  && $0.upperFrequencyHz > $0.lowerFrequencyHz }) else { return nil }
-        let half = pow(2.0, 1.0 / 6.0)
-        var inBands = [Double](repeating: 0, count: SpeechIntelligibilityBands.centersHz.count)
-        var coverage = inBands
-        var total = 0.0
-        for band in bands {
-            let power = pow(10, band.levelDBFS / 10)
-            total += power
-            let width = log(band.upperFrequencyHz / band.lowerFrequencyHz)
-            for (j, center) in SpeechIntelligibilityBands.centersHz.enumerated() {
-                let low = max(band.lowerFrequencyHz, center / half)
-                let high = min(band.upperFrequencyHz, center * half)
-                guard high > low else { continue }
-                inBands[j] += power * log(high / low) / width
-                coverage[j] += log(high / low)
+        guard !bands.isEmpty else { return nil }
+        let lower = bands.map(\.lowerFrequencyHz)
+        let upper = bands.map(\.upperFrequencyHz)
+        let level = bands.map(\.levelDBFS)
+        var out = [Double](repeating: 0, count: Int(N60_MEASURE_SII_BANDS))
+        var outside = 0.0
+        let status = lower.withUnsafeBufferPointer { l in
+            upper.withUnsafeBufferPointer { u in
+                level.withUnsafeBufferPointer { v in
+                    out.withUnsafeMutableBufferPointer {
+                        n60_measure_sii_aggregate(
+                            l.baseAddress, u.baseAddress, v.baseAddress, UInt64(bands.count), $0.baseAddress, &outside)
+                    }
+                }
             }
         }
-        let bandWidth = log(half * half)
-        guard coverage.allSatisfy({ $0 >= 0.98 * bandWidth }) else { return nil }
-        let outside = max(total - inBands.reduce(0, +), 0)
-        return Result(bandLevelsDB: inBands.map { dB($0) }, outsideLevelDB: dB(outside))
+        guard status == N60_MEASURE_OK else { return nil }
+        return Result(bandLevelsDB: out, outsideLevelDB: outside)
     }
-
-    static func dB(_ power: Double) -> Double { 10 * log10(max(power, 1e-20)) }
 }
 
 enum ConversationUnmaskingInputBuilder {
@@ -80,12 +74,13 @@ enum ConversationUnmaskingInputBuilder {
               let noise = ThirdOctaveBandAggregator.aggregate(baseline) else {
             return .failure(.incompleteSpectrum)
         }
-        let floor = pow(10, -speechFloorBelowBaselineDB / 10)
-        var speech: [Double] = []
-        for i in 0..<n {
-            let baselinePower = pow(10, noise.bandLevelsDB[i] / 10)
-            let residualPower = pow(10, res.bandLevelsDB[i] / 10)
-            speech.append(ThirdOctaveBandAggregator.dB(max(residualPower - baselinePower, baselinePower * floor)))
+        var speech = [Double](repeating: 0, count: n)
+        res.bandLevelsDB.withUnsafeBufferPointer { r in
+            noise.bandLevelsDB.withUnsafeBufferPointer { z in
+                speech.withUnsafeMutableBufferPointer {
+                    n60_measure_unmask_speech_levels(r.baseAddress, z.baseAddress, speechFloorBelowBaselineDB, $0.baseAddress)
+                }
+            }
         }
         return .success(ConversationUnmaskingInput(
             speechBandLevelsDB: speech,

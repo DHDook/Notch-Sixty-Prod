@@ -262,8 +262,64 @@ static void testRings() {
     CHECK(d[0] == 3 && d[1] == 6, "deinterleave");
 }
 
+// G110 (part 3d review): a non-finite sample reads as silence in the spectrogram ring and the bit meter, and the block
+// push gives the same image for every chunking at every standard rate.
+static void testNonFiniteAndBlocks() {
+    CHECK(n60_measure_bit_fixed_point(NAN) == 0, "NaN reads 0");
+    CHECK(n60_measure_bit_fixed_point(INFINITY) == 8388607, "+inf clamps");
+    CHECK(n60_measure_bit_fixed_point(-INFINITY) == -8388608, "-inf clamps");
+    for (double rate : kRates) {
+        n60_measure_live_spectrogram *a = nullptr, *b = nullptr, *c = nullptr;
+        CHECK(n60_measure_live_spectrogram_create(rate, 10, &a) == N60_MEASURE_OK, "create a at %g", rate);
+        CHECK(n60_measure_live_spectrogram_create(rate, 10, &b) == N60_MEASURE_OK, "create b at %g", rate);
+        CHECK(n60_measure_live_spectrogram_create(rate, 10, &c) == N60_MEASURE_OK, "create c at %g", rate);
+        auto x = sine(997, 0.5, rate, static_cast<size_t>(rate * 0.25));
+        auto dirty = x;
+        auto clean = x;
+        for (size_t i = 100; i < dirty.size(); i += 977) {
+            dirty[i] = (i / 977) % 2 ? NAN : INFINITY;
+            clean[i] = 0;
+        }
+        // Left carries the non-finite samples, right is `clean`: their mean is not finite and must store 0, as `clean`.
+        n60_measure_live_spectrogram_push_stereo(a, dirty.data(), 1, clean.data(), 1, dirty.size());
+        n60_measure_live_spectrogram_push_stereo(b, clean.data(), 1, clean.data(), 1, clean.size());
+        size_t at = 0, step = 1;
+        while (at < clean.size()) {
+            const size_t n = std::min(step, clean.size() - at);
+            n60_measure_live_spectrogram_push_stereo(c, &clean[at], 1, &clean[at], 1, n);
+            at += n;
+            step = step * 5 % 4099 + 1;
+        }
+        const size_t cells = static_cast<size_t>(N60_MEASURE_LIVE_SPECTROGRAM_ROWS) * N60_MEASURE_LIVE_SPECTROGRAM_COLUMNS;
+        CHECK(n60_measure_live_spectrogram_total_columns(a) == n60_measure_live_spectrogram_total_columns(b) &&
+                  n60_measure_live_spectrogram_total_columns(b) == n60_measure_live_spectrogram_total_columns(c),
+              "same columns at %g", rate);
+        CHECK(std::equal(n60_measure_live_spectrogram_image(a), n60_measure_live_spectrogram_image(a) + cells,
+                         n60_measure_live_spectrogram_image(b)),
+              "non-finite reads as silence at %g", rate);
+        CHECK(std::equal(n60_measure_live_spectrogram_image(b), n60_measure_live_spectrogram_image(b) + cells,
+                         n60_measure_live_spectrogram_image(c)),
+              "chunked block push matches at %g", rate);
+        // Pin the block path against the old per-sample push: one frame per call.
+        n60_measure_live_spectrogram *d = nullptr;
+        CHECK(n60_measure_live_spectrogram_create(rate, 10, &d) == N60_MEASURE_OK, "create d at %g", rate);
+        for (size_t i = 0; i < clean.size(); ++i) {
+            n60_measure_live_spectrogram_push_stereo(d, &clean[i], 1, &clean[i], 1, 1);
+        }
+        CHECK(n60_measure_live_spectrogram_total_columns(d) == n60_measure_live_spectrogram_total_columns(b) &&
+                  std::equal(n60_measure_live_spectrogram_image(b), n60_measure_live_spectrogram_image(b) + cells,
+                             n60_measure_live_spectrogram_image(d)),
+              "single-frame push matches the block push at %g", rate);
+        n60_measure_live_spectrogram_destroy(a);
+        n60_measure_live_spectrogram_destroy(b);
+        n60_measure_live_spectrogram_destroy(c);
+        n60_measure_live_spectrogram_destroy(d);
+    }
+}
+
 int main() {
     testArguments();
+    testNonFiniteAndBlocks();
     testTonesLandOnTheirRows();
     testChunkingAndStride();
     testWindowHopAndSilence();

@@ -264,11 +264,11 @@ struct SpeakerMeasurementLabCoherentTimingAnalyzer: Sendable {
             subResponse.magnitudeDB,
             mainResponse.magnitudeDB
         ).map(-)
-        let relativePhase = zip(
-            subResponse.phaseRadians,
-            mainResponse.phaseRadians
-        ).map {
-            atan2(sin($0.0 - $0.1), cos($0.0 - $0.1))
+        var relativePhase = [Double](repeating: 0, count: subResponse.phaseRadians.count)
+        relativePhase.withUnsafeMutableBufferPointer {
+            n60_measure_phase_difference(
+                subResponse.phaseRadians, mainResponse.phaseRadians,
+                UInt64(min(subResponse.phaseRadians.count, mainResponse.phaseRadians.count)), $0.baseAddress)
         }
 
         let relativeArrivalMs =
@@ -338,37 +338,25 @@ struct SpeakerMeasurementLabCoherentTimingAnalyzer: Sendable {
             correctedArrivals.append(
                 acousticArrival - reference.directArrivalSeconds
             )
-            for (outputIndex, gridIndex) in indices.enumerated() {
-                let f = frequencies[outputIndex]
-                magnitude[outputIndex] += (
-                    capture.transferFunction.magnitudeDB[gridIndex]
-                        - reference.transferFunction
-                            .magnitudeDB[gridIndex]
-                ) / Double(captures.count)
-
-                let acousticAbsolute =
-                    acousticPhase[gridIndex]
-                    - 2 * Double.pi * f * acousticArrival
-                let referenceAbsolute =
-                    referencePhase[gridIndex]
-                    - 2 * Double.pi * f
-                        * reference.directArrivalSeconds
-                let corrected = acousticAbsolute - referenceAbsolute
-                real[outputIndex] += cos(corrected)
-                    / Double(captures.count)
-                imag[outputIndex] += sin(corrected)
-                    / Double(captures.count)
-            }
+            // E21 S15 part 3f (G106): the reference-corrected running means are accumulated in the core.
+            let acousticDB = indices.map { capture.transferFunction.magnitudeDB[$0] }
+            let referenceDB = indices.map { reference.transferFunction.magnitudeDB[$0] }
+            let acoustic = indices.map { acousticPhase[$0] }
+            let referenced = indices.map { referencePhase[$0] }
+            n60_measure_reference_corrected_accumulate(
+                frequencies, acoustic, referenced, acousticDB, referenceDB, UInt64(indices.count),
+                acousticArrival, reference.directArrivalSeconds, Double(captures.count),
+                &magnitude, &real, &imag)
         }
         guard correctedArrivals.allSatisfy(\.isFinite) else {
             throw SpeakerMeasurementLabCoherentTimingError
                 .unqualifiedReferenceEvidence
         }
-        let phases = zip(real, imag).map {
-            atan2($0.1, $0.0)
+        var phases = [Double](repeating: 0, count: real.count)
+        phases.withUnsafeMutableBufferPointer {
+            n60_measure_complex_angle(real, imag, UInt64(real.count), $0.baseAddress)
         }
-        let arrival = correctedArrivals.reduce(0, +)
-            / Double(correctedArrivals.count)
+        let arrival = n60_measure_mean(correctedArrivals, UInt64(correctedArrivals.count))
         return CorrectedMean(
             magnitudeDB: magnitude,
             phaseRadians: phases,
@@ -458,25 +446,9 @@ struct SpeakerMeasurementLabCoherentTimingAnalyzer: Sendable {
     ) -> Double {
         guard let first = traces.first,
               !first.isEmpty,
-              traces.allSatisfy({
-                  $0.count == first.count
-                    && $0.allSatisfy(\.isFinite)
-              }) else { return .infinity }
-        let mean = first.indices.map { index in
-            traces.reduce(0.0) {
-                $0 + $1[index]
-            } / Double(traces.count)
-        }
-        var sum = 0.0
-        var count = 0
-        for trace in traces {
-            for index in trace.indices {
-                let delta = trace[index] - mean[index]
-                sum += delta * delta
-                count += 1
-            }
-        }
-        return count > 0 ? sqrt(sum / Double(count)) : .infinity
+              traces.allSatisfy({ $0.count == first.count }) else { return .infinity }
+        return n60_measure_rms_deviation_from_mean(
+            traces.flatMap { $0 }, UInt32(traces.count), UInt32(first.count))
     }
 
     private func meanCircularConsistency(
@@ -484,23 +456,16 @@ struct SpeakerMeasurementLabCoherentTimingAnalyzer: Sendable {
     ) throws -> Double {
         guard let first = traces.first,
               !first.isEmpty,
-              traces.allSatisfy({
-                  $0.count == first.count
-                    && $0.allSatisfy(\.isFinite)
-              }) else {
+              traces.allSatisfy({ $0.count == first.count }) else {
             throw SpeakerMeasurementLabCoherentTimingError
                 .unqualifiedReferenceEvidence
         }
-        var values: [Double] = []
-        for index in first.indices {
-            let real = traces.reduce(0.0) {
-                $0 + cos($1[index])
-            } / Double(traces.count)
-            let imag = traces.reduce(0.0) {
-                $0 + sin($1[index])
-            } / Double(traces.count)
-            values.append(hypot(real, imag))
+        let value = n60_measure_mean_circular_consistency(
+            traces.flatMap { $0 }, UInt32(traces.count), UInt32(first.count))
+        guard value.isFinite else {
+            throw SpeakerMeasurementLabCoherentTimingError
+                .unqualifiedReferenceEvidence
         }
-        return values.reduce(0, +) / Double(values.count)
+        return value
     }
 }
