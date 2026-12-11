@@ -425,15 +425,13 @@ final class ProductionAnalysisWorker: @unchecked Sendable {
         let start = (historyWriteIndex - usable + Self.historyCapacity) % Self.historyCapacity
         for index in 0..<usable {
             let sourceIndex = (start + index) % Self.historyCapacity
-            let input = StereoViewTransform.apply(
-                analysisView, left: inputLeftHistory[sourceIndex], right: inputRightHistory[sourceIndex])
-            let output = StereoViewTransform.apply(
-                analysisView, left: outputLeftHistory[sourceIndex], right: outputRightHistory[sourceIndex])
-            latestInputLeft[index] = input.0
-            latestInputRight[index] = input.1
-            latestOutputLeft[index] = output.0
-            latestOutputRight[index] = output.1
+            latestInputLeft[index] = inputLeftHistory[sourceIndex]
+            latestInputRight[index] = inputRightHistory[sourceIndex]
+            latestOutputLeft[index] = outputLeftHistory[sourceIndex]
+            latestOutputRight[index] = outputRightHistory[sourceIndex]
         }
+        StereoViewTransform.applyInPlace(analysisView, left: &latestInputLeft, right: &latestInputRight, frames: usable)
+        StereoViewTransform.applyInPlace(analysisView, left: &latestOutputLeft, right: &latestOutputRight, frames: usable)
     }
 
     private func copyLatestStereo(count: Int) {

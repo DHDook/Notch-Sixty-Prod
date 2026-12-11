@@ -29,7 +29,7 @@ final class AnalysisMetersTests: XCTestCase {
             let tone = sine(frequency: 997, amplitude: 0.5, rate: rate, seconds: 3.6)
             let silence = [Float](repeating: 0, count: tone.count)
             var loudness = LoudnessMeter(sampleRate: rate)
-            var peaks = PeakCrestMeter(sampleRate: rate)
+            let peaks = PeakCrestMeter(sampleRate: rate)
             var i = 0
             while i < tone.count {
                 let j = min(i + 4_800, tone.count)
@@ -52,14 +52,14 @@ final class AnalysisMetersTests: XCTestCase {
         // Samples sit at +/-0.707 while the waveform peaks at 0 dBTP: the interpolator must find it (BS.1770-4 Annex 2).
         for rate in Self.rates {
             let tone = sine(frequency: rate / 4, amplitude: 1, rate: rate, seconds: 0.5, phase: Double.pi / 4)
-            var meter = PeakCrestMeter(sampleRate: rate)
+            let meter = PeakCrestMeter(sampleRate: rate)
             meter.process(left: tone, right: tone)
             XCTAssertEqual(meter.readout().truePeakMaxDBTP ?? .nan, 0, accuracy: 0.3, "at \(rate)")
         }
     }
 
     func testPeakCrestResetClearsMaximum() {
-        var meter = PeakCrestMeter(sampleRate: 48_000)
+        let meter = PeakCrestMeter(sampleRate: 48_000)
         let tone = sine(frequency: 1_000, amplitude: 0.9, rate: 48_000, seconds: 1)
         meter.process(left: tone, right: tone)
         XCTAssertNotNil(meter.readout().truePeakMaxDBTP)
@@ -73,14 +73,14 @@ final class AnalysisMetersTests: XCTestCase {
         for rate in Self.rates {
             let l = sine(frequency: 1_000, amplitude: 0.5, rate: rate, seconds: 1.5)
             let r = sine(frequency: 1_000, amplitude: 0.25, rate: rate, seconds: 1.5)
-            var meter = BalanceMeter(sampleRate: rate)
+            let meter = BalanceMeter(sampleRate: rate)
             meter.process(left: l, right: r)
             XCTAssertEqual(meter.balanceDB() ?? .nan, 6.02, accuracy: 0.1, "at \(rate)")
         }
     }
 
     func testBalanceIsNilForSilenceAndClampsOneSidedProgram() {
-        var meter = BalanceMeter(sampleRate: 48_000)
+        let meter = BalanceMeter(sampleRate: 48_000)
         let silence = [Float](repeating: 0, count: 96_000)
         meter.process(left: silence, right: silence)
         XCTAssertNil(meter.balanceDB())
@@ -98,17 +98,17 @@ final class AnalysisMetersTests: XCTestCase {
             let a = noise(count: n, seed: 0x9E3779B97F4A7C15)
             let b = noise(count: n, seed: 0xD1B54A32D192ED03)
 
-            var same = BandCorrelationMeter(sampleRate: rate)
+            let same = BandCorrelationMeter(sampleRate: rate)
             same.process(left: a, right: a)
             for (band, value) in same.correlations().enumerated() {
                 XCTAssertEqual(value ?? .nan, 1, accuracy: 0.001, "in-phase band \(band) at \(rate)")
             }
-            var inverted = BandCorrelationMeter(sampleRate: rate)
+            let inverted = BandCorrelationMeter(sampleRate: rate)
             inverted.process(left: a, right: a.map { -$0 })
             for (band, value) in inverted.correlations().enumerated() {
                 XCTAssertEqual(value ?? .nan, -1, accuracy: 0.001, "inverted band \(band) at \(rate)")
             }
-            var independent = BandCorrelationMeter(sampleRate: rate)
+            let independent = BandCorrelationMeter(sampleRate: rate)
             independent.process(left: a, right: b)
             for (band, value) in independent.correlations().enumerated() {
                 XCTAssertEqual(value ?? .nan, 0, accuracy: 0.35, "independent band \(band) at \(rate)")
@@ -123,7 +123,7 @@ final class AnalysisMetersTests: XCTestCase {
         let high = sine(frequency: 5_000, amplitude: 0.3, rate: rate, seconds: 1)
         let left = zip(low, high).map { $0 + $1 }
         let right = zip(low, high).map { $0 - $1 }
-        var meter = BandCorrelationMeter(sampleRate: rate)
+        let meter = BandCorrelationMeter(sampleRate: rate)
         meter.process(left: left, right: right)
         let c = meter.correlations()
         XCTAssertEqual(c[0] ?? .nan, 1, accuracy: 0.05)
@@ -185,38 +185,14 @@ final class AnalysisMetersTests: XCTestCase {
         }
     }
 
-    func testPinkSpectrumIntegratesFlatPerBandAtEveryRate() {
+    /// The decimation and FFT sizes the core reports match the design (E21 S15 part 2: the band-map maths moved to
+    /// the core, where `test_measure_meters` checks a tone at every band centre).
+    func testCoreReportsDecimationAndSizesAtEveryRate() {
         for rate in Self.rates {
-            let lowRate = rate / Double(decimation(for: rate))
             let rta = ThirdOctaveRTA(sampleRate: rate)
-            let lowIndices = Array(RTABandMap.bandIndices.prefix(ThirdOctaveRTA.lowBandCount))
-            let highIndices = Array(RTABandMap.bandIndices.dropFirst(ThirdOctaveRTA.lowBandCount))
-            let lowMap = RTABandMap(indices: lowIndices, size: ThirdOctaveRTA.lowSize, sampleRate: lowRate)
-            let highMap = RTABandMap(indices: highIndices, size: rta.highSize, sampleRate: rate)
-            // Power per bin of a 1/f density is density times bin width: 1/k, independent of the transform.
-            func pink(size: Int, rate: Double) -> [Double] {
-                (0...(size / 2)).map { $0 == 0 ? 0 : 1 / Double($0) }
-            }
-            var low = [Double](repeating: 0, count: lowIndices.count)
-            var high = [Double](repeating: 0, count: highIndices.count)
-            pink(size: ThirdOctaveRTA.lowSize, rate: lowRate).withUnsafeBufferPointer { lowMap.integrate($0, into: &low) }
-            pink(size: rta.highSize, rate: rate).withUnsafeBufferPointer { highMap.integrate($0, into: &high) }
-            let levels = (low + high).map { 10 * log10($0) }
-            let bandsBelowNyquist = zip(RTABandMap.bandIndices, levels).filter {
-                RTABandMap.centre($0.0) * pow(10, 0.05) < rate / 2
-            }.map { $0.1 }
-            let spread = (bandsBelowNyquist.max() ?? 0) - (bandsBelowNyquist.min() ?? 0)
-            XCTAssertLessThan(spread, 1.0, "pink spread \(spread) dB at \(rate)")
-            let mean = bandsBelowNyquist.reduce(0, +) / Double(bandsBelowNyquist.count)
-            for level in bandsBelowNyquist { XCTAssertEqual(level, mean, accuracy: 0.5, "at \(rate)") }
-        }
-    }
-
-    func testLowestBandSpansAtLeastThreeBinsAtEveryRate() {
-        for rate in Self.rates {
-            let lowRate = rate / Double(decimation(for: rate))
-            let map = RTABandMap(indices: [-17], size: ThirdOctaveRTA.lowSize, sampleRate: lowRate)
-            XCTAssertGreaterThanOrEqual(map.weights[0].filter { $0 > 0 }.count, 3, "at \(rate)")
+            XCTAssertEqual(rta.decimation, decimation(for: rate), "at \(rate)")
+            XCTAssertGreaterThanOrEqual(Double(rta.highSize), rate / 50, "at \(rate)")
+            XCTAssertEqual(rta.highSize & (rta.highSize - 1), 0, "power of two at \(rate)")
         }
     }
 

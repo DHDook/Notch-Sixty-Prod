@@ -18,7 +18,7 @@
 extern "C" {
 #endif
 
-#define N60_MEASURE_ABI_VERSION 13 /* v13 (E21 S15 part 3a): loopback probe analysis (n60_measure_loopback_*: stimulus, delay search, sample and true peak, null depth, step events, drift, whole report); v12 is claimed by E21 S15 part 2; v11 (E21 S15): program-analyser maths (n60_measure_analyser_*: FFT size, phase correlation, goniometer rotation, dB clamp, peak hold); v10 (E21 S14 part 5): complex DFT plan (n60_measure_dft_plan_*); v9 (E21 S14 part 2): power spectrum, spectrum plan and linear convolution (n60_measure_power_spectrum, n60_measure_spectrum_plan_*, n60_measure_convolve); v8 (E11 S12): distortion and compression against level (n60_measure_level_*, n60_measure_multitone_*); v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
+#define N60_MEASURE_ABI_VERSION 13 /* v13 (E21 S15 part 3a): loopback probe analysis (n60_measure_loopback_*: stimulus, delay search, sample and true peak, null depth, step events, drift, whole report); v12 (E21 S15 part 2): analysis meters (n60_measure_meter_*: true peak and crest, K-weighted balance, per-band correlation, third-octave RTA) and the analysis view helpers (n60_measure_stereo_view, n60_measure_mix_channels, n60_measure_peak_abs); v11 (E21 S15): program-analyser maths (n60_measure_analyser_*: FFT size, phase correlation, goniometer rotation, dB clamp, peak hold); v10 (E21 S14 part 5): complex DFT plan (n60_measure_dft_plan_*); v9 (E21 S14 part 2): power spectrum, spectrum plan and linear convolution (n60_measure_power_spectrum, n60_measure_spectrum_plan_*, n60_measure_convolve); v8 (E11 S12): distortion and compression against level (n60_measure_level_*, n60_measure_multitone_*); v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
 
 #define N60_MEASURE_OK 0
 #define N60_MEASURE_ERR_ARGUMENT (-1)
@@ -1000,6 +1000,89 @@ int32_t n60_measure_dft_plan_execute(n60_measure_dft_plan *plan, int32_t inverse
  * smallest power of two that holds the result (up to N60_MEASURE_MAX_TRANSFORM, else ERR_SIZE). */
 int32_t n60_measure_convolve(const float *a, uint64_t a_count, const float *b, uint64_t b_count, float *out,
                              uint64_t out_capacity, uint64_t *out_count);
+
+/* ---- Analysis meters (ABI v12, E21 S15 part 2, G92) ----
+ *
+ * The program meters of the Levels and Analysis pages: what the shell's AnalysisMeters.swift used to compute. Swift
+ * gathers the output pair, calls these and shows the result.
+ *
+ *  PEAK_CREST (3 values): [0] true peak since the last reset, dBTP; [1] true peak over the last 3 s (thirty 100 ms
+ *    blocks), dBTP; [2] crest factor over 300 ms, sample peak minus RMS per channel, the larger of the two, dB. True peak is a 4x
+ *    polyphase interpolator (a 48-tap Kaiser-windowed sinc, beta 5, unity DC gain per phase, in four 12-tap phases: the
+ *    structure of ITU-R BS.1770-4 Annex 2 with independently designed coefficients); each sample reads the largest of
+ *    |x| and the four phase outputs. A linear peak of 1e-9 or less reads as no reading.
+ *  BALANCE (1 value): K-weighted (BS.1770-4 shelf and RLB high-pass, designed per rate by bilinear transform) mean
+ *    square of each side over the last thirty 100 ms blocks, 10 log10(left / right), clamped to
+ *    +/-N60_MEASURE_BALANCE_CLAMP_DB. No reading until ten blocks or while both sides are silent (mean square <= 1e-12).
+ *  BAND_CORRELATION (3 values): L/R correlation below 200 Hz, 200 Hz to 2 kHz and above 2 kHz (4th-order
+ *    Linkwitz-Riley splits: two cascaded RBJ Butterworth sections, Q 1/sqrt 2) over six 50 ms blocks, sum(lr) /
+ *    sqrt(sum l^2 sum r^2) clamped to [-1, 1]. No reading while filling or for a silent band (denominator <= 1e-12).
+ *  THIRD_OCTAVE (31 values): IEC 61260 base-10 third-octave bands n = -17 .. 13 (centre 1000 10^(n/10), 20 Hz to
+ *    20 kHz), dBFS (a full-scale sine reads 0 dB in its band, floor N60_MEASURE_THIRD_OCTAVE_FLOOR_DB). The 14 bands
+ *    from 1 kHz come from a Hann-windowed FFT of the full-rate signal (the smallest power of two from 256 with bins of
+ *    50 Hz or less); the 17 below come from a 32,768-point FFT of the signal decimated by a power of two to at most
+ *    50 kHz (8th-order Butterworth anti-alias low-pass at a quarter of the decimated rate, none when not decimated).
+ *    Each band integrates one-sided bin power over its exact edges (fractional bins); left and right are averaged in
+ *    power. No reading until both windows have filled.
+ *
+ * Every reading is double; NaN means "no reading". Threading and memory: worker thread only, never the audio
+ * callback. create allocates everything (the RTA's rings and two spectrum plans, about 300 KB); process, read and
+ * reset allocate nothing and never block. Rate: any rate up to 768 kHz (tested at the eight standard rates to
+ * 384 kHz); block lengths are rounded to whole frames per rate; the K-weighting design rate is held at 8 kHz or more.
+ * Channels: one stereo pair per meter. Reset clears every accumulator and filter state. Input: finite samples; a NaN or
+ * infinite sample enters the balance, correlation and RTA filter state and leaves those readings NaN until reset (true
+ * peak ignores it). The RTA keeps its windows in float and transforms in double. */
+#define N60_MEASURE_METER_PEAK_CREST 1u
+#define N60_MEASURE_METER_BALANCE 2u
+#define N60_MEASURE_METER_BAND_CORRELATION 3u
+#define N60_MEASURE_METER_THIRD_OCTAVE 4u
+#define N60_MEASURE_BALANCE_CLAMP_DB 30.0
+#define N60_MEASURE_THIRD_OCTAVE_BANDS 31u
+#define N60_MEASURE_THIRD_OCTAVE_LOW_BANDS 17u
+#define N60_MEASURE_THIRD_OCTAVE_LOW_SIZE 32768u
+#define N60_MEASURE_THIRD_OCTAVE_FLOOR_DB (-120.0)
+
+typedef struct n60_measure_meter n60_measure_meter;
+
+/* Number of values a kind reads (3, 1, 3 or 31); 0 for an unknown kind. */
+uint32_t n60_measure_meter_value_count(uint32_t kind);
+/* ERR_ARGUMENT for an unknown kind, a null out pointer or a rate that is not finite, positive and at most 768 kHz;
+ * ERR_ALLOC when the meter or a spectrum plan cannot be allocated (the RTA's vectors, like the rest of the core built
+ * without exceptions, end the process when the heap is exhausted). */
+int32_t n60_measure_meter_create(uint32_t kind, double sample_rate, n60_measure_meter **meter_out);
+void n60_measure_meter_destroy(n60_measure_meter *meter);
+void n60_measure_meter_reset(n60_measure_meter *meter);
+/* `frames` samples of each side; left and right may be the same pointer (a mono view). */
+int32_t n60_measure_meter_process(n60_measure_meter *meter, const float *left, const float *right, uint64_t frames);
+/* Writes the kind's values (NaN for no reading); ERR_CAPACITY when `capacity` is short. The RTA runs its two transforms
+ * here, so read once per display tick. */
+int32_t n60_measure_meter_read(n60_measure_meter *meter, double *values, uint32_t capacity);
+
+/* Third-octave layout at a rate: the low branch's decimation factor and the high branch's transform size. */
+uint32_t n60_measure_third_octave_decimation(double sample_rate);
+uint32_t n60_measure_third_octave_high_size(double sample_rate);
+/* Exact centre of band `band` (0 .. 30, 20 Hz upwards): 1000 10^((band - 17) / 10); 0 for a band out of range. */
+double n60_measure_third_octave_centre(uint32_t band);
+
+/* ---- Analysis view helpers (ABI v12, E21 S15 part 2, G92 and G94) ----
+ * Plain buffer kernels the analysis feeds use per block. No allocation, no state; any thread except the audio
+ * callback is fine (they would be realtime-safe, but nothing calls them there). */
+#define N60_MEASURE_VIEW_STEREO 0u /* left and right unchanged */
+#define N60_MEASURE_VIEW_LEFT 1u   /* left on both sides */
+#define N60_MEASURE_VIEW_RIGHT 2u  /* right on both sides */
+#define N60_MEASURE_VIEW_MID 3u    /* (l + r) / 2 on both sides */
+#define N60_MEASURE_VIEW_SIDE 4u   /* (l - r) / 2 on both sides */
+
+/* Applies a view to `frames` samples. The outputs may alias the inputs. ERR_ARGUMENT for an unknown view. */
+int32_t n60_measure_stereo_view(uint32_t view, const float *left, const float *right, uint64_t frames, float *out_left,
+                                float *out_right);
+/* Mix of chosen channels of an interleaved block (`stride` channels per frame): for each frame, the float sum of
+ * channels[0 .. channel_count) in that order, skipping any index at or above `stride`, scaled by 1/sqrt(n) for the n
+ * channels used, so uncorrelated channels keep their power and one channel passes unchanged. Zeros when none is used. */
+void n60_measure_mix_channels(const float *interleaved, uint32_t stride, const uint32_t *channels, uint32_t channel_count,
+                              uint64_t frames, float *out);
+/* Largest |x| of `count` samples; 0 for none. */
+float n60_measure_peak_abs(const float *x, uint64_t count);
 
 #ifdef __cplusplus
 }

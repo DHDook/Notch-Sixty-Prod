@@ -246,6 +246,11 @@ add_executable(n60core_measure_room_analysis_test tests/test_measure_room_analys
 target_link_libraries(n60core_measure_room_analysis_test PRIVATE n60core)
 add_test(NAME n60core_measure_room_analysis COMMAND n60core_measure_room_analysis_test)
 
+# E21 S15 part 2: analysis meters, stereo view, channel mix and peak (measure v12).
+add_executable(n60core_measure_meters_test tests/test_measure_meters.cpp)
+target_link_libraries(n60core_measure_meters_test PRIVATE n60core)
+add_test(NAME n60core_measure_meters COMMAND n60core_measure_meters_test)
+
 # E11 S7: generator stage (ABI v14).
 add_executable(n60core_generator_test tests/test_generator.cpp)
 target_include_directories(n60core_generator_test PRIVATE src)
