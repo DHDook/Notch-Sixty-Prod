@@ -21,6 +21,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <string>
 #include <vector>
 
 #include "n60/adaptive_sample_rate.h"
@@ -42,6 +44,9 @@ const double kRates[] = {44100, 48000, 88200, 96000, 176400, 192000, 352800, 384
 constexpr uint32_t kBlock = 512;            // both IOProcs' buffer size (the aggregate runs them at the output's)
 constexpr double kClockImpulseAt = 10.0;    // seconds; the clock core holds its target from the first primed block
 constexpr double kLegacyImpulseAt = 400.0;  // seconds; after the legacy SRC's start-up settling (G29)
+// Seconds rendered after the impulse. Every delay measured is under 0.1 s (the target plus a block at 44.1 kHz is
+// about 35 ms), so a quarter second holds the peak with room to spare (E21 S15 part 3h: it was one second).
+constexpr double kTailSeconds = 0.25;
 
 // The legacy target and gate. Keep in step with `target64` / `activation64` in CoreAudioTransportSession and
 // CoreAudioNChannelTransportSession (the bridge sizing the published `startupGateTargetFrames` comes from).
@@ -90,7 +95,7 @@ double measure(double in, double out, bool clock, double phaseFraction, double p
     for (;;) {
         const double tc = (k + 1) * capturePeriod;          // capture block k is sampled over [k, k+1) periods
         const double to = (j + 1) * outputPeriod + phase;   // output callback j
-        if (tc > impulseAt + 1 && to > impulseAt + 1) break;
+        if (tc > impulseAt + kTailSeconds && to > impulseAt + kTailSeconds) break;
         if (tc <= to) {
             for (uint32_t i = 0; i < ob; ++i) capture[i] = (k * static_cast<int64_t>(ob) + i == impulseFrame) ? 1.0f : 0.0f;
             if (clock)
@@ -196,20 +201,53 @@ void checkAnchorLead(double masterRate, double satRate, uint32_t satBuf) {
     CHECK(withLead / satRate >= satBuf / satRate, "anchored %.0f->%.0f: latency %.4f s below the satellite buffer",
           masterRate, satRate, withLead / satRate);
 }
-}  // namespace
 
-int main() {
-    for (double in : kRates) checkClock(in, in == 48000 ? 44100 : 48000);
-    checkClock(48000, 96000);
-    checkClock(384000, 44100);
-    checkClock(44100, 384000);
-    checkClock(48000, 192000);
-    checkLegacy(44100, 48000);
-    checkLegacy(384000, 48000);
-    checkLegacy(48000, 96000);
+// The pairs, split so ctest can run them as parallel entries (core/CMakeLists.txt). No argument runs every group;
+// otherwise each argument pair names a group: `clock 0..2` (four clock pairs each), `legacy 0..2` (one legacy pair
+// each), and `anchor`.
+struct Pair {
+    double in, out;
+};
+const Pair kClockPairs[12] = {{44100, 48000},  {48000, 44100},  {88200, 48000},  {96000, 48000},
+                              {176400, 48000}, {192000, 48000}, {352800, 48000}, {384000, 48000},
+                              {48000, 96000},  {384000, 44100}, {44100, 384000}, {48000, 192000}};
+const Pair kLegacyPairs[3] = {{44100, 48000}, {384000, 48000}, {48000, 96000}};
+
+void runClock(int group) {
+    for (int i = group * 4; i < group * 4 + 4; ++i) checkClock(kClockPairs[i].in, kClockPairs[i].out);
+}
+
+void runAnchor() {
     for (double m : kRates)
         for (uint32_t buf : {128u, 480u, 2048u}) checkAnchorLead(m, m == 48000 ? 44100 : 48000, buf);
     checkAnchorLead(48000, 384000, 4096);
+}
+
+}  // namespace
+
+int main(int argc, char **argv) {
+    if (argc <= 1) {
+        for (int g = 0; g < 3; ++g) runClock(g);
+        for (const Pair &p : kLegacyPairs) checkLegacy(p.in, p.out);
+        runAnchor();
+    }
+    for (int a = 1; a < argc; ++a) {
+        const std::string name = argv[a];
+        if (name == "anchor") {
+            runAnchor();
+            continue;
+        }
+        const int group = a + 1 < argc ? std::atoi(argv[a + 1]) : -1;
+        ++a;
+        if (name == "clock" && group >= 0 && group < 3) {
+            runClock(group);
+        } else if (name == "legacy" && group >= 0 && group < 3) {
+            checkLegacy(kLegacyPairs[group].in, kLegacyPairs[group].out);
+        } else {
+            std::fprintf(stderr, "unknown group %s %d\n", name.c_str(), group);
+            return 2;
+        }
+    }
     if (failures == 0) std::printf("lipsync input delay ok\n");
     return failures == 0 ? 0 : 1;
 }

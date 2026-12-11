@@ -18,7 +18,7 @@
 extern "C" {
 #endif
 
-#define N60_MEASURE_ABI_VERSION 17 /* v17 (E21 S15 part 3g, G108): routing and capture shaping (n60_measure_edge_fade, n60_measure_band_inverse_db, n60_measure_l2_norm), level matching (n60_measure_level_match_lanes, n60_measure_trim_pair, n60_measure_trimmed_difference_db, n60_measure_power_mean_db) and delayed trimmed taps (n60_measure_gain_delay_taps); v16 (E21 S15 part 3f): ambient and conversation-unmasking maths (n60_measure_sii_*, n60_measure_speech_*, n60_measure_unmask_*, n60_measure_band_energy_fraction, n60_measure_ambient_smooth, n60_measure_log_spaced), room, subwoofer and lab maths (n60_measure_band_decay_t20, n60_measure_early_reflection, n60_measure_log_interp_db, n60_measure_median, n60_measure_local_contrast_db, n60_measure_room_*, n60_measure_interseat_rms_db, n60_measure_sub_*, n60_measure_phase_*, n60_measure_circular_*, n60_measure_reference_*, n60_measure_pair_coherence_deficit_db); v15 (E21 S15 part 3d): live spectrogram ring, colour map, bit activity and the analysis sample-ring helpers (n60_measure_live_spectrogram_*, n60_measure_bit_activity_*, n60_measure_ring_*, n60_measure_deinterleave), listening-test and capture statistics (n60_measure_binomial_tail_p, n60_measure_impulse_snr_db, n60_measure_octave_grid, n60_measure_fir_band_level_db, n60_measure_power_mean_from_db); v14 (E21 S15 part 3b, #958): programme loudness meter (n60_measure_loudness_*, n60_measure_kweighting_design) and spectrum display shaping (n60_measure_display_*); v13 is E21 S15 part 3a (#957, loopback probe); v12 (E21 S15 part 2): analysis meters (n60_measure_meter_*: true peak and crest, K-weighted balance, per-band correlation, third-octave RTA) and the analysis view helpers (n60_measure_stereo_view, n60_measure_mix_channels, n60_measure_peak_abs); v11 (E21 S15): program-analyser maths (n60_measure_analyser_*: FFT size, phase correlation, goniometer rotation, dB clamp, peak hold); v10 (E21 S14 part 5): complex DFT plan (n60_measure_dft_plan_*); v9 (E21 S14 part 2): power spectrum, spectrum plan and linear convolution (n60_measure_power_spectrum, n60_measure_spectrum_plan_*, n60_measure_convolve); v8 (E11 S12): distortion and compression against level (n60_measure_level_*, n60_measure_multitone_*); v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
+#define N60_MEASURE_ABI_VERSION 18 /* v18 (E21 S15 part 3h, G111, G112): protected-driver PEQ cuts (n60_measure_protected_peq_cuts), music at the seat (n60_measure_music_at_seat), headphone target shaping (n60_measure_target_shaping_db) and the small dB helpers (n60_measure_gain_to_db, n60_measure_band_mean_db, n60_measure_sum_db); v17 (E21 S15 part 3g, G108): routing and capture shaping (n60_measure_edge_fade, n60_measure_band_inverse_db, n60_measure_l2_norm), level matching (n60_measure_level_match_lanes, n60_measure_trim_pair, n60_measure_trimmed_difference_db, n60_measure_power_mean_db) and delayed trimmed taps (n60_measure_gain_delay_taps); v16 (E21 S15 part 3f): ambient and conversation-unmasking maths (n60_measure_sii_*, n60_measure_speech_*, n60_measure_unmask_*, n60_measure_band_energy_fraction, n60_measure_ambient_smooth, n60_measure_log_spaced), room, subwoofer and lab maths (n60_measure_band_decay_t20, n60_measure_early_reflection, n60_measure_log_interp_db, n60_measure_median, n60_measure_local_contrast_db, n60_measure_room_*, n60_measure_interseat_rms_db, n60_measure_sub_*, n60_measure_phase_*, n60_measure_circular_*, n60_measure_reference_*, n60_measure_pair_coherence_deficit_db); v15 (E21 S15 part 3d): live spectrogram ring, colour map, bit activity and the analysis sample-ring helpers (n60_measure_live_spectrogram_*, n60_measure_bit_activity_*, n60_measure_ring_*, n60_measure_deinterleave), listening-test and capture statistics (n60_measure_binomial_tail_p, n60_measure_impulse_snr_db, n60_measure_octave_grid, n60_measure_fir_band_level_db, n60_measure_power_mean_from_db); v14 (E21 S15 part 3b, #958): programme loudness meter (n60_measure_loudness_*, n60_measure_kweighting_design) and spectrum display shaping (n60_measure_display_*); v13 is E21 S15 part 3a (#957, loopback probe); v12 (E21 S15 part 2): analysis meters (n60_measure_meter_*: true peak and crest, K-weighted balance, per-band correlation, third-octave RTA) and the analysis view helpers (n60_measure_stereo_view, n60_measure_mix_channels, n60_measure_peak_abs); v11 (E21 S15): program-analyser maths (n60_measure_analyser_*: FFT size, phase correlation, goniometer rotation, dB clamp, peak hold); v10 (E21 S14 part 5): complex DFT plan (n60_measure_dft_plan_*); v9 (E21 S14 part 2): power spectrum, spectrum plan and linear convolution (n60_measure_power_spectrum, n60_measure_spectrum_plan_*, n60_measure_convolve); v8 (E11 S12): distortion and compression against level (n60_measure_level_*, n60_measure_multitone_*); v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
 
 #define N60_MEASURE_OK 0
 #define N60_MEASURE_ERR_ARGUMENT (-1)
@@ -37,6 +37,8 @@ extern "C" {
 #define N60_MEASURE_ERR_MOVAVG_REJECTED (-14)    /* v7: more than max_reject_fraction of the frames were rejected */
 #define N60_MEASURE_ERR_MOVAVG_NO_SIGNAL (-15)   /* v7: the cell SNR at snr_centre_hz is under snr_db */
 #define N60_MEASURE_ERR_LEVEL_CAP (-16)          /* v8: a level plan or step above N60_MEASURE_LEVEL_CAP_DBFS */
+#define N60_MEASURE_ERR_NO_PASSBAND (-17)        /* v18: too narrow or too sparse a usable passband */
+#define N60_MEASURE_ERR_UNSTABLE (-18)           /* v18: too few repeat-stable points */
 
 /* Largest offline transform: 2^24 points (a 30 s sweep plus tail at 384 kHz). */
 #define N60_MEASURE_MAX_TRANSFORM 16777216u
@@ -1624,6 +1626,79 @@ void n60_measure_complex_angle(const double *real, const double *imag, uint64_t 
 double n60_measure_pair_coherence_deficit_db(const double *a_real, const double *a_imag, const double *b_real,
                                              const double *b_imag, const double *frequencies, uint64_t count,
                                              double delay_seconds, int32_t delay_on, int32_t invert_b);
+
+/* ---- Protected-driver PEQ cuts, music at the seat, headphone target shaping (ABI v18, E21 S15 part 3h, G111, G112) ----
+ *
+ * Offline statistics the shell's lab and headphone files used to compute in Swift (SpeakerMeasurementLabProtectedExcitation,
+ * MusicAtSeat, HeadphoneResponseFitting, HeadphonePageSupport, HeadphoneDeviceProfileConfiguration and
+ * BlindComparisonService). Control plane only: deterministic, never called from an audio callback. The protected PEQ cut
+ * search allocates its working arrays (off-thread design maths). */
+
+/* The fixed rules of the protected-driver cut search: the passband is usable only above this ratio and point count, the
+ * repeat-stable points must be this fraction of it, neighbours lie this many octaves from the centre and number at least
+ * this many, the cut is this fraction of the bump, and accepted cuts sit at least this many octaves apart. */
+#define N60_MEASURE_PEQ_CUTS_MIN_RATIO 1.7
+#define N60_MEASURE_PEQ_CUTS_MIN_POINTS 24u
+#define N60_MEASURE_PEQ_CUTS_MIN_STABLE_FRACTION 0.90
+#define N60_MEASURE_PEQ_CUTS_NEIGHBOUR_MIN_OCT 0.22
+#define N60_MEASURE_PEQ_CUTS_NEIGHBOUR_MAX_OCT 0.80
+#define N60_MEASURE_PEQ_CUTS_MIN_NEIGHBOURS 12u
+#define N60_MEASURE_PEQ_CUTS_CUT_FRACTION 0.55
+#define N60_MEASURE_PEQ_CUTS_MIN_SEPARATION_OCT 0.55
+
+typedef struct n60_measure_peq_cut_rules {
+    double max_repeat_spread_db;  /* a point is repeat-stable when max - min over the captures is at most this */
+    double min_peak_deviation_db; /* a bump below this over its surround is not a candidate */
+    double max_cut_db;            /* the deepest cut (positive dB) */
+    uint32_t max_bands;           /* at most this many cuts */
+    uint32_t reserved;
+} n60_measure_peq_cut_rules;
+
+typedef struct n60_measure_peq_cut {
+    double frequency_hz;
+    double gain_db;      /* -min(max_cut_db, deviation_db * N60_MEASURE_PEQ_CUTS_CUT_FRACTION) */
+    double deviation_db; /* the bump over the mean of its surround */
+} n60_measure_peq_cut;
+
+/* Cut-only peak hypotheses from repeated near-field captures ([capture][count] dB on one ascending grid) inside
+ * [low_hz, high_hz]. A point is repeat-stable when its spread over the captures is at most max_repeat_spread_db; a
+ * stable point with stable neighbours on both sides, at least N60_MEASURE_PEQ_CUTS_MIN_NEIGHBOURS stable points between
+ * NEIGHBOUR_MIN_OCT and NEIGHBOUR_MAX_OCT away, a capture mean at least both side neighbours' and at least
+ * min_peak_deviation_db over the mean of those neighbours is a candidate. Candidates sort by deviation (largest first,
+ * then lower frequency) and are taken while they sit MIN_SEPARATION_OCT from every taken cut, up to max_bands and
+ * `capacity`. N60_MEASURE_ERR_NO_PASSBAND when the bounds are not finite, high_hz is not above MIN_RATIO low_hz or
+ * fewer than MIN_POINTS grid points lie inside; N60_MEASURE_ERR_UNSTABLE when fewer than MIN_POINTS (or under
+ * MIN_STABLE_FRACTION) of those are repeat-stable; N60_MEASURE_ERR_ARGUMENT for a null pointer, no capture, a grid
+ * that is not finite, positive and strictly ascending, or a non-finite magnitude (checked after the bounds). */
+int32_t n60_measure_protected_peq_cuts(const double *grid_hz, uint32_t count, const double *magnitude_db, uint32_t captures,
+                                       double low_hz, double high_hz, const n60_measure_peq_cut_rules *rules,
+                                       n60_measure_peq_cut *cuts, uint32_t capacity, uint32_t *cut_count);
+
+/* Music level at a seat per speech-intelligibility band (the 17 n60_measure_sii_centres bands): programme + (seat -
+ * reference) + (reference_gain_db - seat_gain_db), the gain term 0 unless both stamps are finite. The confidence of a
+ * band is min(seat, reference); mean_confidence is its band-importance-weighted mean (n60_measure_sii_importance) and
+ * minimum_confidence the smallest (at most 1). N60_MEASURE_ERR_ARGUMENT for a null pointer or a non-finite programme,
+ * seat or reference level. */
+int32_t n60_measure_music_at_seat(const double *programme_db17, const double *seat_db17, const double *reference_db17,
+                                  const double *seat_confidence17, const double *reference_confidence17,
+                                  double seat_gain_db, double reference_gain_db, double *levels_out17,
+                                  double *mean_confidence, double *minimum_confidence);
+
+/* The headphone target shaping (E13 S9): a bass shelf of shelf_db / (1 + (f / SHELF_HZ)^2) plus a treble tilt rising
+ * linearly in log frequency from 0 at TILT_PIVOT_HZ to tilt_db at TILT_END_HZ and held beyond (f floored at 1 Hz). */
+#define N60_MEASURE_SHAPING_SHELF_HZ 105.0
+#define N60_MEASURE_SHAPING_TILT_PIVOT_HZ 1000.0
+#define N60_MEASURE_SHAPING_TILT_END_HZ 10000.0
+void n60_measure_target_shaping_db(double shelf_db, double tilt_db, const double *frequencies, uint64_t count, double *out);
+
+/* 20 log10(gain): -inf for 0, NaN for a negative or NaN gain. */
+double n60_measure_gain_to_db(double gain);
+/* The mean of a[i] and b[i] (b may be NULL: a alone) over the points whose frequency lies in [low_hz, high_hz]; 0 when
+ * none does. */
+double n60_measure_band_mean_db(const double *frequencies, const double *a, const double *b, uint64_t count, double low_hz,
+                                double high_hz);
+/* out[i] = a[i] + b[i] + (add_db - subtract_db) (b may be NULL: 0). Returns 1 when every output is finite, else 0. */
+int32_t n60_measure_sum_db(const double *a, const double *b, double add_db, double subtract_db, uint64_t count, double *out);
 
 #ifdef __cplusplus
 }

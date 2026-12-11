@@ -6,10 +6,10 @@ set(N60_CORE_SOURCES
     src/stages_multiband.cpp src/stages_restore.cpp src/stages_route.cpp src/stages_mimo.cpp src/fold.cpp src/host.cpp src/layout.cpp src/resample.cpp
     src/measure/offline_fft.cpp src/measure/ess.cpp src/measure/deconvolve.cpp src/measure/reference_room.cpp
     src/measure/timing.cpp src/measure/offset.cpp src/measure/loopback.cpp src/measure/excitation.cpp src/measure/moving_average.cpp src/measure/level_series.cpp src/measure/multitone.cpp src/measure/distortion.cpp src/measure/decay.cpp src/measure/waterfall.cpp
-    src/measure/monitor_ring.cpp src/measure/spl.cpp src/measure/rta.cpp src/measure/predict.cpp src/measure/room_analysis.cpp src/measure/spectrum.cpp src/measure/analysis_meters.cpp src/measure/spectrogram.cpp src/measure/shell_stats.cpp src/measure/ambient_unmask.cpp src/measure/room_lab.cpp src/measure/capture_shaping.cpp src/mimo/design.cpp src/correct/suggest.cpp
+    src/measure/monitor_ring.cpp src/measure/spl.cpp src/measure/rta.cpp src/measure/predict.cpp src/measure/room_analysis.cpp src/measure/spectrum.cpp src/measure/analysis_meters.cpp src/measure/spectrogram.cpp src/measure/shell_stats.cpp src/measure/ambient_unmask.cpp src/measure/room_lab.cpp src/measure/capture_shaping.cpp src/measure/lab_recommend.cpp src/mimo/design.cpp src/correct/suggest.cpp
     src/correct/minphase.cpp src/correct/design.cpp src/correct/synth.cpp src/correct/bass.cpp src/correct/room_design.cpp src/correct/calibration_align.cpp
     src/correct/multisub_search.cpp src/correct/multisub_optimize.cpp src/abi.cpp src/xover/xover.cpp src/xover/align.cpp src/xover/phase_comp.cpp src/headroom/headroom.cpp src/eqfit/eqfit.cpp src/eqmatched.cpp src/eq_linear_phase.cpp src/export.cpp
-    src/speaker/correction.cpp src/speaker/candidates.cpp src/speaker/crossover.cpp src/speaker/characterise.cpp
+    src/speaker/correction.cpp src/speaker/candidates.cpp src/speaker/crossover.cpp src/speaker/characterise.cpp src/speaker/verify.cpp
     src/anc_design/seat_design.cpp src/anc_design/fir_compile.cpp src/anc_design/clock_upstream.cpp src/anc_design/ambient.cpp
     src/vd_ring.cpp src/hrtf.cpp src/xtc/design.cpp src/xtc/stage.cpp src/xtc/surround.cpp src/roommodel/interpolate.cpp src/roommodel/locate.cpp src/upmix/upmix.cpp src/upmix/stage.cpp src/restore_hpr/separator.cpp src/restore_hpr/stage.cpp
     src/anc/fxlms.cpp src/anc/remote_tonal.cpp src/anc/anc_guard.cpp src/anc/ff_live.cpp src/anc/ff_echo.cpp

@@ -571,9 +571,10 @@ enum HeadphoneEQResponsePreview {
               let cascade = RoutingResponseCore.bandsDB(
                 correction.eqBands.map { RoutingResponseCore.band($0) }, sampleRate: sampleRate, frequencies: frequencies,
                 options: N60_EQ_BANDS_FLOAT | N60_EQ_BANDS_STRICT) else { return nil }
-        let offset = correction.gainDB - headroomAttenuationDB
-        let out = cascade.map { $0 + offset }
-        return out.allSatisfy(\.isFinite) ? out : nil
+        // E21 S15 part 3h (G112): the cascade plus (gain - headroom), with the finiteness check, in the core.
+        var out = [Double](repeating: 0, count: cascade.count)
+        return n60_measure_sum_db(cascade, nil, correction.gainDB, headroomAttenuationDB, UInt64(cascade.count), &out) == 1
+            ? out : nil
     }
 
     static func curve(

@@ -58,28 +58,28 @@ enum MusicAtSeatPredictor {
         guard let seat = input.seat else { return .failure(.noSeatResponse) }
         guard let reference = input.reference, !reference.isDerived else { return .failure(.noReference) }
         guard !input.seatPathStale, !input.referencePathStale else { return .failure(.stalePath) }
-        // A louder measurement of the seat than of the reference would overstate the seat; take the difference out.
-        var gain = 0.0
-        if let seatGain = input.measuredOutputGainDB, let referenceGain = input.referenceMeasuredOutputGainDB,
-           seatGain.isFinite, referenceGain.isFinite {
-            gain = referenceGain - seatGain
-        }
-        var levels: [Double] = []
-        var weighted = 0.0
-        var weights = 0.0
-        var minimum = 1.0
-        for (i, centre) in centres.enumerated() {
+        // Band selection stays here; the levels, the gain difference and the importance-weighted confidence are the
+        // core's (E21 S15 part 3h, G111).
+        var seatLevels: [Double] = [], referenceLevels: [Double] = []
+        var seatConfidence: [Double] = [], referenceConfidence: [Double] = []
+        for centre in centres {
             guard let k = seat.bandIndex(nearest: centre), seat.available[k], seat.levelsDB[k].isFinite,
                   let r = reference.bandIndex(nearest: centre), reference.available[r], reference.levelsDB[r].isFinite
             else { return .failure(.bandUnavailable) }
-            levels.append(input.programmeBandLevelsDB[i] + (seat.levelsDB[k] - reference.levelsDB[r]) + gain)
-            let w = SpeechIntelligibilityBands.importance[i]
-            let c = min(seat.confidence[k], reference.confidence[r])
-            weighted += w * c
-            weights += w
-            minimum = min(minimum, c)
+            seatLevels.append(seat.levelsDB[k])
+            referenceLevels.append(reference.levelsDB[r])
+            seatConfidence.append(seat.confidence[k])
+            referenceConfidence.append(reference.confidence[r])
         }
-        let mean = weights > 0 ? weighted / weights : 0
+        var levels = [Double](repeating: 0, count: centres.count)
+        var mean = 0.0
+        var minimum = 0.0
+        guard centres.count == Int(N60_MEASURE_SII_BANDS),
+              n60_measure_music_at_seat(
+                input.programmeBandLevelsDB, seatLevels, referenceLevels, seatConfidence, referenceConfidence,
+                input.measuredOutputGainDB ?? .nan, input.referenceMeasuredOutputGainDB ?? .nan,
+                &levels, &mean, &minimum) == N60_MEASURE_OK
+        else { return .failure(.bandUnavailable) }
         guard mean >= minimumConfidence else { return .failure(.lowConfidence) }
         return .success(MusicAtSeatPrediction(
             bandLevelsDB: levels, meanConfidence: mean, minimumConfidence: minimum, derived: seat.isDerived))

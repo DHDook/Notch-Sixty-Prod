@@ -97,15 +97,7 @@ struct HeadphoneResponseRecord: Codable, Equatable, Sendable, Identifiable {
 
     /// The fitting grid for a rate: 1/24 octave from 20 Hz to min(20 kHz, 0.45 fs).
     static func fittingGrid(sampleRate: Double) -> [Double] {
-        let top = min(20_000.0, sampleRate * 0.45)
-        var grid: [Double] = []
-        var i = 0.0
-        while true {
-            let f = 20.0 * pow(2, i / gridPointsPerOctave)
-            if f > top * (1 + 1e-9) { break }
-            grid.append(f); i += 1
-        }
-        return grid
+        RoutingResponseCore.octaveGrid(sampleRate: sampleRate, perOctave: gridPointsPerOctave)
     }
 
     /// Resamples the response and a target (nil means flat) onto the fitting grid. The common level of both ears
@@ -118,16 +110,20 @@ struct HeadphoneResponseRecord: Codable, Equatable, Sendable, Identifiable {
             grid.map { FrequencyResponseImporter.interpolate(c.frequenciesHz, c.db, at: $0) }
         }
         let l = resample(left), r = resample(right)
-        let ref = grid.indices.filter { grid[$0] >= 250 && grid[$0] <= 2_500 }
-        let level = ref.isEmpty ? 0 : ref.reduce(0.0) { $0 + l[$1] + r[$1] } / Double(2 * ref.count)
+        // The level, the band mean of both ears, and its removal are the core's (E21 S15 part 3h, G112).
+        let level = n60_measure_band_mean_db(grid, l, r, UInt64(grid.count), 250, 2_500)
+        var levelledLeft = [Double](repeating: 0, count: grid.count)
+        var levelledRight = [Double](repeating: 0, count: grid.count)
+        _ = n60_measure_sum_db(l, nil, 0, level, UInt64(grid.count), &levelledLeft)
+        _ = n60_measure_sum_db(r, nil, 0, level, UInt64(grid.count), &levelledRight)
         var t = [Double](repeating: 0, count: grid.count)
         if let target, target.points.count >= 2 {
             let tf = target.points.map(\.frequencyHz), tv = target.points.map(\.gainDB)
             t = grid.map { FrequencyResponseImporter.interpolate(tf, tv, at: $0) }
         }
         let points = grid.indices.map {
-            HeadphoneModelFrequencyPoint(frequencyHz: grid[$0], leftMagnitudeDB: l[$0] - level,
-                                         rightMagnitudeDB: r[$0] - level, targetMagnitudeDB: t[$0])
+            HeadphoneModelFrequencyPoint(frequencyHz: grid[$0], leftMagnitudeDB: levelledLeft[$0],
+                                         rightMagnitudeDB: levelledRight[$0], targetMagnitudeDB: t[$0])
         }
         func nonBlank(_ s: String?, _ fallback: String) -> String {
             guard let s, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return fallback }

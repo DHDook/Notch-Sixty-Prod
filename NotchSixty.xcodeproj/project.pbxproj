@@ -81,6 +81,8 @@
 		E21S15B00000000000000002 /* analysis_meters.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S15B00000000000000001 /* analysis_meters.cpp */; };
 		E21S3B000000000000000002 /* eq_response.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S3B000000000000000001 /* eq_response.cpp */; };
 		E21S3G000000000000000006 /* capture_shaping.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S3G000000000000000005 /* capture_shaping.cpp */; };
+		E21S3H000000000000000002 /* lab_recommend.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S3H000000000000000001 /* lab_recommend.cpp */; };
+		E21S3H000000000000000004 /* verify.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S3H000000000000000003 /* verify.cpp */; };
 		E21S3G000000000000000004 /* eq_peq_fit.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S3G000000000000000003 /* eq_peq_fit.cpp */; };
 		E21S3G000000000000000002 /* eq_routing_response.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S3G000000000000000001 /* eq_routing_response.cpp */; };
 		E21S3B000000000000000004 /* loudness_meter.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S3B000000000000000003 /* loudness_meter.cpp */; };
@@ -270,6 +272,8 @@
 		E21S15B00000000000000001 /* analysis_meters.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/analysis_meters.cpp; sourceTree = "<group>"; };
 		E21S3B000000000000000001 /* eq_response.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = eq_response.cpp; sourceTree = "<group>"; };
 		E21S3G000000000000000005 /* capture_shaping.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/capture_shaping.cpp; sourceTree = "<group>"; };
+		E21S3H000000000000000001 /* lab_recommend.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/lab_recommend.cpp; sourceTree = "<group>"; };
+		E21S3H000000000000000003 /* verify.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = speaker/verify.cpp; sourceTree = "<group>"; };
 		E21S3G000000000000000003 /* eq_peq_fit.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = eq_peq_fit.cpp; sourceTree = "<group>"; };
 		E21S3G000000000000000001 /* eq_routing_response.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = eq_routing_response.cpp; sourceTree = "<group>"; };
 		E21S3B000000000000000003 /* loudness_meter.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/loudness_meter.cpp; sourceTree = "<group>"; };
@@ -486,6 +490,8 @@
 				E21S15B00000000000000001 /* analysis_meters.cpp */,
 				E21S3B000000000000000001 /* eq_response.cpp */,
 				E21S3G000000000000000005 /* capture_shaping.cpp */,
+				E21S3H000000000000000001 /* lab_recommend.cpp */,
+				E21S3H000000000000000003 /* verify.cpp */,
 				E21S3G000000000000000003 /* eq_peq_fit.cpp */,
 				E21S3G000000000000000001 /* eq_routing_response.cpp */,
 				E21S3B000000000000000003 /* loudness_meter.cpp */,
@@ -763,6 +769,8 @@
 				E21S15B00000000000000002 /* analysis_meters.cpp in Sources */,
 				E21S3B000000000000000002 /* eq_response.cpp in Sources */,
 				E21S3G000000000000000006 /* capture_shaping.cpp in Sources */,
+				E21S3H000000000000000002 /* lab_recommend.cpp in Sources */,
+				E21S3H000000000000000004 /* verify.cpp in Sources */,
 				E21S3G000000000000000004 /* eq_peq_fit.cpp in Sources */,
 				E21S3G000000000000000002 /* eq_routing_response.cpp in Sources */,
 				E21S3B000000000000000004 /* loudness_meter.cpp in Sources */,
