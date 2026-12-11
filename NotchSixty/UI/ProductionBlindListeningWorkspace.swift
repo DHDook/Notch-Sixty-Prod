@@ -375,9 +375,9 @@ struct ProductionBlindListeningWorkspace: View {
                           userInfo: [NSLocalizedDescriptionKey:
                             "Unable to allocate bounded offline PCM buffer."])
         }
-        var squares = 0.0
-        var peak = 0.0
-        var samples: Int64 = 0
+        // Running sum of squares and peak in the core (E21 S15 part 3k, G116); the order matches the old loop.
+        var level = n60_measure_signal_level()
+        n60_measure_signal_level_reset(&level)
         while true {
             try file.read(into: buffer, frameCount: 4096)
             if buffer.frameLength == 0 { break }
@@ -387,20 +387,15 @@ struct ProductionBlindListeningWorkspace: View {
                                 "PCM channel data is unavailable."])
             }
             for ch in 0..<2 {
-                for frame in 0..<Int(buffer.frameLength) {
-                    let value = Double(channels[ch][frame])
-                    guard value.isFinite else {
-                        throw NSError(domain: "BlindABX", code: 6,
-                                      userInfo: [NSLocalizedDescriptionKey:
-                                        "The source contains non-finite PCM."])
-                    }
-                    squares += value * value
-                    peak = max(peak, abs(value))
-                    samples += 1
+                guard n60_measure_signal_level_push(&level, channels[ch], UInt64(buffer.frameLength)) == N60_MEASURE_OK else {
+                    throw NSError(domain: "BlindABX", code: 6,
+                                  userInfo: [NSLocalizedDescriptionKey:
+                                    "The source contains non-finite PCM."])
                 }
             }
         }
-        guard samples == file.length * 2,
+        let squares = level.sum_squares, peak = level.peak
+        guard Int64(level.samples) == file.length * 2,
               squares > 0, peak > 0,
               squares.isFinite, peak.isFinite else {
             throw NSError(domain: "BlindABX", code: 7,
@@ -410,8 +405,8 @@ struct ProductionBlindListeningWorkspace: View {
         return BlindABXFileMetrics(
             sampleRate: format.sampleRate,
             channels: 2, frameCount: file.length,
-            rmsDBFS: 20 * log10(sqrt(squares / Double(samples))),
-            samplePeakDBFS: 20 * log10(peak)
+            rmsDBFS: n60_measure_gain_to_db(n60_measure_signal_level_rms(&level)),
+            samplePeakDBFS: n60_measure_gain_to_db(peak)
         )
     }
 

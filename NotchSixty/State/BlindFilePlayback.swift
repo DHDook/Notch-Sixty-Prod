@@ -14,13 +14,13 @@ struct BlindFileLoudnessMatch: Equatable, Sendable {
     /// The common length in seconds (the shorter file).
     var durationSeconds: Double
 
-    var gainADB: Double { 20 * log10(gainA) }
-    var gainBDB: Double { 20 * log10(gainB) }
+    var gainADB: Double { n60_measure_gain_to_db(gainA) }
+    var gainBDB: Double { n60_measure_gain_to_db(gainB) }
 
     static func make(a: BlindABXFileMetrics, b: BlindABXFileMetrics) -> BlindFileLoudnessMatch {
         let target = min(a.rmsDBFS, b.rmsDBFS)
         return BlindFileLoudnessMatch(
-            gainA: pow(10, (target - a.rmsDBFS) / 20), gainB: pow(10, (target - b.rmsDBFS) / 20),
+            gainA: n60_measure_db_to_gain(target - a.rmsDBFS), gainB: n60_measure_db_to_gain(target - b.rmsDBFS),
             durationSeconds: min(Double(a.frameCount) / a.sampleRate, Double(b.frameCount) / b.sampleRate))
     }
 

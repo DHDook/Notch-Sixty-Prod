@@ -177,6 +177,7 @@ double n60_measure_db_to_gain(double db) { return std::pow(10.0, db / 20.0); }
 // ---- Room correction post-apply verifier (ABI v20, E21 S15 part 3j, G115) ----
 
 double n60_measure_postapply_top_hz(double high_hz, double sample_rate) {
+    if (std::isnan(high_hz)) return NAN;  // G121: as the old Swift min; an empty range
     return std::fmin(high_hz, 0.4 * sample_rate);
 }
 
@@ -213,6 +214,8 @@ bool postApplyWindow(const float *impulse, uint64_t count, double origin, int64_
     const double span = seconds * rate;
     if (!std::isfinite(origin) || !std::isfinite(span) || std::fabs(origin) >= kLimit || std::fabs(span) >= kLimit)
         return false;
+    // G121: bound pre so floor(origin) - pre cannot overflow int64.
+    if (pre >= static_cast<int64_t>(kLimit) || pre <= -static_cast<int64_t>(kLimit)) return false;
     *start = std::max<int64_t>(0, static_cast<int64_t>(std::floor(origin)) - pre);
     *end = std::min<int64_t>(static_cast<int64_t>(count),
                              static_cast<int64_t>(origin) + static_cast<int64_t>(seconds * rate));
@@ -314,7 +317,7 @@ int32_t n60_measure_postapply_add_path(const float *impulse, uint64_t count, dou
         (frequency_count > 0 && (frequencies == nullptr || total_re == nullptr || total_im == nullptr)))
         return N60_MEASURE_ERR_ARGUMENT;
     int64_t start = 0, end = 0;
-    if (!postApplyWindow(impulse, count, arrival_frames, 64, analysis_seconds, sample_rate, &start, &end))
+    if (!postApplyWindow(impulse, count, arrival_frames, N60_MEASURE_POSTAPPLY_PRE_FRAMES, analysis_seconds, sample_rate, &start, &end))
         return N60_MEASURE_ERR_UNUSABLE_EXCITATION;
     const bool hasStage = stage_db != nullptr && stage_phase != nullptr;
     const double gain = std::pow(10.0, gain_db / 20) * (polarity_inverted ? -1 : 1);
@@ -397,6 +400,8 @@ int32_t n60_measure_postapply_shape_error(const double *predicted_db, const doub
                                           double *offset_db, double *worst_db) {
     if (predicted_db == nullptr || measured_db == nullptr || offset_db == nullptr || worst_db == nullptr || count == 0)
         return N60_MEASURE_ERR_ARGUMENT;
+    for (uint64_t i = 0; i < count; ++i)  // G121: a non-finite band fails the check
+        if (!std::isfinite(predicted_db[i]) || !std::isfinite(measured_db[i])) return N60_MEASURE_ERR_ARGUMENT;
     double sum = 0;
     for (uint64_t i = 0; i < count; ++i) sum += measured_db[i] - predicted_db[i];
     const double offset = sum / static_cast<double>(count);
@@ -405,6 +410,13 @@ int32_t n60_measure_postapply_shape_error(const double *predicted_db, const doub
     *offset_db = offset;
     *worst_db = worst;
     return N60_MEASURE_OK;
+}
+
+int32_t n60_measure_postapply_window_ok(const float *impulse, uint64_t count, double origin_frame, int64_t pre_frames,
+                                        double analysis_seconds, double sample_rate) {
+    if (impulse == nullptr || !(sample_rate > 0) || !std::isfinite(sample_rate)) return 0;
+    int64_t start = 0, end = 0;
+    return postApplyWindow(impulse, count, origin_frame, pre_frames, analysis_seconds, sample_rate, &start, &end) ? 1 : 0;
 }
 
 double n60_measure_rms_difference(const double *a, const double *b, uint64_t count) {

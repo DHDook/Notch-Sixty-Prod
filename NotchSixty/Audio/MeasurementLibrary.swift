@@ -377,18 +377,13 @@ enum MeasurementComparison {
     /// Fractional-octave smoothing of a magnitude curve, averaging power over a window centred in log frequency.
     static func smooth(_ response: RoomCorrectionFrequencyResponse, _ smoothing: MeasurementSmoothing) -> [Double] {
         guard let width = smoothing.widthOctaves, response.frequenciesHz.count > 1 else { return response.magnitudeDB }
-        let f = response.frequenciesHz
-        var prefix = [Double](repeating: 0, count: f.count + 1)
-        for index in f.indices { prefix[index + 1] = prefix[index] + pow(10, response.magnitudeDB[index] / 10) }
-        let half = pow(2, width / 2)
-        var out = [Double](repeating: 0, count: f.count)
-        var lo = 0, hi = 0
-        for index in f.indices {
-            let low = f[index] / half, high = f[index] * half
-            while lo < f.count, f[lo] < low { lo += 1 }
-            while hi < f.count, f[hi] <= high { hi += 1 }
-            let count = max(1, hi - lo)
-            out[index] = 10 * log10(max(1e-300, (prefix[max(hi, lo + 1)] - prefix[lo]) / Double(count)))
+        // E21 S15 part 3k (G116): the power-domain sliding window lives in the core.
+        let count = min(response.frequenciesHz.count, response.magnitudeDB.count)
+        var out = [Double](repeating: 0, count: count)
+        response.frequenciesHz.withUnsafeBufferPointer { f in
+            response.magnitudeDB.withUnsafeBufferPointer { db in
+                out.withUnsafeMutableBufferPointer { _ = n60_measure_band_power_smooth(f.baseAddress, db.baseAddress, UInt64(count), width, $0.baseAddress) }
+            }
         }
         return out
     }

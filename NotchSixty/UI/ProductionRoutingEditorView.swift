@@ -773,10 +773,10 @@ struct ProductionRoutingEditorView: View {
         HStack(spacing: DesignSpacing.xs.pt) {
             if cell.fedByWay { Image(systemName: "circle.fill").font(DesignType.caption.font) }
             TextField("", text: Binding(
-                get: { cell.rawGain.map { String(format: "%.1f", 20 * log10(max(1e-6, abs($0)))) } ?? "" },
+                get: { cell.rawGain.map { String(format: "%.1f", n60_measure_gain_to_db(max(1e-6, abs($0)))) } ?? "" },
                 set: { text in
                     if let db = Double(text) {
-                        model.setMatrixGain(source: cell.source, output: cell.output, gain: pow(10, db / 20))
+                        model.setMatrixGain(source: cell.source, output: cell.output, gain: n60_measure_db_to_gain(db))
                     } else if text.isEmpty {
                         model.removeMatrixEntry(source: cell.source, output: cell.output)
                     }
