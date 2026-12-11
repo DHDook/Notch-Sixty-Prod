@@ -18,7 +18,7 @@
 extern "C" {
 #endif
 
-#define N60_MEASURE_ABI_VERSION 12 /* v12 (E21 S15 part 2): analysis meters (n60_measure_meter_*: true peak and crest, K-weighted balance, per-band correlation, third-octave RTA) and the analysis view helpers (n60_measure_stereo_view, n60_measure_mix_channels, n60_measure_peak_abs); v11 (E21 S15): program-analyser maths (n60_measure_analyser_*: FFT size, phase correlation, goniometer rotation, dB clamp, peak hold); v10 (E21 S14 part 5): complex DFT plan (n60_measure_dft_plan_*); v9 (E21 S14 part 2): power spectrum, spectrum plan and linear convolution (n60_measure_power_spectrum, n60_measure_spectrum_plan_*, n60_measure_convolve); v8 (E11 S12): distortion and compression against level (n60_measure_level_*, n60_measure_multitone_*); v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
+#define N60_MEASURE_ABI_VERSION 13 /* v13 (E21 S15 part 3a): loopback probe analysis (n60_measure_loopback_*: stimulus, delay search, sample and true peak, null depth, step events, drift, whole report); v12 (E21 S15 part 2): analysis meters (n60_measure_meter_*: true peak and crest, K-weighted balance, per-band correlation, third-octave RTA) and the analysis view helpers (n60_measure_stereo_view, n60_measure_mix_channels, n60_measure_peak_abs); v11 (E21 S15): program-analyser maths (n60_measure_analyser_*: FFT size, phase correlation, goniometer rotation, dB clamp, peak hold); v10 (E21 S14 part 5): complex DFT plan (n60_measure_dft_plan_*); v9 (E21 S14 part 2): power spectrum, spectrum plan and linear convolution (n60_measure_power_spectrum, n60_measure_spectrum_plan_*, n60_measure_convolve); v8 (E11 S12): distortion and compression against level (n60_measure_level_*, n60_measure_multitone_*); v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
 
 #define N60_MEASURE_OK 0
 #define N60_MEASURE_ERR_ARGUMENT (-1)
@@ -321,6 +321,112 @@ typedef struct n60_measure_offset_cable {
 int32_t n60_measure_offset_check_cable(const n60_measure_offset_params *params, const float *tmpl, uint64_t tmpl_count,
                                        const float *input_a, const float *input_b, uint64_t frames,
                                        uint32_t expected_input, n60_measure_offset_cable *cable_out);
+
+/* ---- Loopback probe analysis (v13, E21 S15 part 3a; G93) ----
+ *
+ * Offline analysis of a loopback capture (a cable from an output to an input) for the bench kit (E22 S0b). The shell
+ * only records the capture and shows the report; every number is computed here. Method: delay by normalised
+ * cross-correlation of a reference segment against the capture (FFT, n60_measure_convolve) with a parabolic refinement
+ * of the raw correlation peak (sub-sample); sample and true peak (4x oversampling with a 32-tap Hann-windowed sinc per
+ * phase, as in ITU-R BS.1770-4 annex 2); null depth as the residual-to-reference energy ratio after alignment; steps as
+ * jumps of the aligned, gain-fitted residual above a dBFS threshold between neighbouring samples; clock drift as the
+ * change of delay between a window near the start and one near the end of the run. Every level is floored at
+ * N60_MEASURE_LOOPBACK_DB_FLOOR so identical signals report a finite number. Valid at every rate to 384 kHz; mono.
+ * Offline: allocates (an allocation failure terminates: the core builds without exceptions), deterministic (fixed
+ * summation order), never called from an audio callback. Rates above N60_MEASURE_LOOPBACK_MAX_RATE and search or
+ * stimulus lengths above N60_MEASURE_LOOPBACK_MAX_SECONDS are refused. */
+
+#define N60_MEASURE_LOOPBACK_MAX_RATE 1.0e7
+#define N60_MEASURE_LOOPBACK_MAX_SECONDS 3600.0
+#define N60_MEASURE_LOOPBACK_DEFAULT_SEED 0x9E3779B97F4A7C15ull
+#define N60_MEASURE_LOOPBACK_DB_FLOOR (-200.0)
+#define N60_MEASURE_LOOPBACK_MIN_CORRELATION 0.3   /* weaker peaks report no delay */
+#define N60_MEASURE_LOOPBACK_DEFAULT_LENGTH 16384u /* reference segment of a delay search */
+#define N60_MEASURE_LOOPBACK_DEFAULT_WINDOW 8192u  /* drift window */
+#define N60_MEASURE_LOOPBACK_DEFAULT_SEARCH_SECONDS 0.25
+#define N60_MEASURE_LOOPBACK_DEFAULT_STEP_DBFS (-60.0)
+
+/* Frames of a stimulus of `seconds` at `sample_rate`: round(sample_rate x seconds); 0 for a rate outside
+ * (0, N60_MEASURE_LOOPBACK_MAX_RATE] or seconds outside (0, N60_MEASURE_LOOPBACK_MAX_SECONDS]. */
+uint64_t n60_measure_loopback_stimulus_frames(double sample_rate, double seconds);
+
+/* Deterministic white-noise probe at -12 dBFS peak with 5 ms linear fades (SplitMix64 from `seed`, so streams from
+ * different seeds are uncorrelated). Writes `count` samples. ERR_ARGUMENT for a null output or a bad rate. */
+int32_t n60_measure_loopback_stimulus(double sample_rate, uint64_t seed, float *out, uint64_t count);
+
+typedef struct n60_measure_loopback_delay {
+    double samples;     /* lag of the capture behind the reference, in samples (fractional) */
+    double seconds;     /* samples / sample_rate */
+    double correlation; /* normalised correlation at the peak, 0..1 */
+} n60_measure_loopback_delay;
+
+/* Delay of `captured` behind `reference`, searched over lags lag_lo..lag_hi (inclusive). The reference segment
+ * reference_start .. reference_start + min(length, reference_count - reference_start) is slid over the capture.
+ * Returns 1 and fills `out`, or 0 when there is no usable delay: a bad argument, a segment under 16 samples, a capture
+ * too short for lag_hi, a searched capture window plus segment over N60_MEASURE_MAX_TRANSFORM samples, a silent
+ * segment, or a peak correlation under N60_MEASURE_LOOPBACK_MIN_CORRELATION. */
+int32_t n60_measure_loopback_find_delay(const float *reference, uint64_t reference_count, uint64_t reference_start,
+                                        uint64_t length, const float *captured, uint64_t captured_count,
+                                        uint64_t lag_lo, uint64_t lag_hi, double sample_rate,
+                                        n60_measure_loopback_delay *out);
+
+/* 20 log10 of the largest |x|, floored; the floor for no samples. */
+double n60_measure_loopback_sample_peak_dbfs(const float *x, uint64_t count);
+
+/* True peak by 4x oversampling, in dBFS, floored. Never below the sample peak. */
+double n60_measure_loopback_true_peak_dbfs(const float *x, uint64_t count);
+
+/* Residual energy over reference energy, in dB, after aligning `captured` `delay` samples behind `reference`. With
+ * fit_gain the capture is scaled by the least-squares gain first (a level offset is not a null failure). Returns 1 and
+ * writes the depth (floored), or 0 when nothing overlaps or the reference is silent. */
+int32_t n60_measure_loopback_null_depth_db(const float *reference, uint64_t reference_count, const float *captured,
+                                           uint64_t captured_count, uint64_t delay, int32_t fit_gain, double *depth_db);
+
+/* Indices (into the reference) where the aligned, gain-fitted residual jumps by more than threshold_dbfs between
+ * neighbouring samples (a click or a step from an edit, a switch or an arm). Adjacent indices collapse into one event.
+ * Writes at most `capacity` events in order (events may be null when capacity is 0) and returns the total found;
+ * 0 for a non-finite threshold. */
+uint64_t n60_measure_loopback_step_events(const float *reference, uint64_t reference_count, const float *captured,
+                                          uint64_t captured_count, uint64_t delay, double threshold_dbfs,
+                                          uint64_t *events, uint64_t capacity);
+
+/* Clock drift of the capture against the reference in parts per million: the change of delay between a window at the
+ * start (from `window`) and one at the end (from reference_count - 2 window) of the run, over the distance between
+ * them. Positive: the capture clock runs slow, so the delay grows. The first delay is searched over
+ * 0 .. sample_rate x search_seconds, the second within max(64, 10 ms) of it. Returns 1 and writes ppm, or 0 when
+ * either run is shorter than 4 windows or either delay is not found. */
+int32_t n60_measure_loopback_drift_ppm(const float *reference, uint64_t reference_count, const float *captured,
+                                       uint64_t captured_count, double sample_rate, uint64_t window,
+                                       double search_seconds, double *ppm);
+
+typedef struct n60_measure_loopback_report {
+    double sampleRate;
+    uint64_t frames;           /* captured frames */
+    uint64_t stepCount;
+    uint32_t hasLatency;       /* each has* flag says whether the matching value is meaningful */
+    uint32_t hasNullDepth;
+    uint32_t hasFirstStep;
+    uint32_t hasDrift;
+    double latencyMs;
+    double delaySamples;
+    double correlation;
+    double samplePeakDbfs;     /* of the capture */
+    double truePeakDbfs;
+    double nullDepthDb;
+    double firstStepSeconds;
+    double driftPpm;
+} n60_measure_loopback_report;
+
+/* One whole run: the delay is searched in 0 .. sample_rate x search_seconds from a reference segment that starts
+ * min(reference_count / 4, 10 ms) in (past any fade) and is at most N60_MEASURE_LOOPBACK_DEFAULT_LENGTH long; null
+ * depth, steps (at N60_MEASURE_LOOPBACK_DEFAULT_STEP_DBFS) and drift use that delay, rounded. Nothing is hidden: a
+ * missing correlation leaves the delay-based flags 0. The peaks are always filled. `reference` may be null with
+ * reference_count 0 (levels only). Returns N60_MEASURE_OK, or ERR_ARGUMENT for a null report, a null capture with a
+ * non-zero count, a rate outside 0 < rate <= N60_MEASURE_LOOPBACK_MAX_RATE, or search_seconds outside
+ * 0 .. N60_MEASURE_LOOPBACK_MAX_SECONDS. Drift always searches N60_MEASURE_LOOPBACK_DEFAULT_SEARCH_SECONDS. */
+int32_t n60_measure_loopback_analyse(const float *reference, uint64_t reference_count, const float *captured,
+                                     uint64_t captured_count, double sample_rate, double search_seconds,
+                                     int32_t fit_gain, n60_measure_loopback_report *report);
 
 /* ---- Harmonic distortion from a synchronised-ESS response (E11 S3, design note 9) ---- */
 
