@@ -327,7 +327,7 @@ Audio types in four bridges. The bigger gap is the DSP maths inside the Swift de
 - [ ] Replace `AudioBufferList` in the bridges with plain non-interleaved float buffers; keep Core Audio in the macOS backend
 - [ ] Move the DSP maths out of Swift into the core in order of value: measurement analysis, room-correction FIR and target design, multi-sub and MIMO design, speaker optimiser, ANC design
 - [x] S14 graduates `e21.core-designers` (default on); deletion of the Swift implementations and the flag is the FC phase
-- [ ] S15 `e21/swift-maths-sweep` (owner, 9 Dec 2026; G91): sweep every Swift file for audio and design maths and move it to the core with parity tests at the 8 standard rates; `QuietZoneUpstreamSurvey` and `ProductionAnalysisWorker` first (part 1 #953, part 2 `e21/swift-maths-sweep-2`; part 3 owns G93-G100)
+- [ ] S15 `e21/swift-maths-sweep` (owner, 9 Dec 2026; G91): sweep every Swift file for audio and design maths and move it to the core with parity tests at the 8 standard rates; `QuietZoneUpstreamSurvey` and `ProductionAnalysisWorker` first (part 1 #953, part 2 `e21/swift-maths-sweep-2`; part 3 owns G93-G100; part 3a #957: G93, G97 in the core; part 3b `e21/swift-maths-sweep-3b` closes G95, G96, G100; part 3c owns G101-G103)
 - [x] Shared JSON schemas for profiles and projects (S13 `e21/json-schemas`: `schemas/` plus fixtures and tests; documents only, no runtime path)
 - [ ] CMake build, with Linux and Windows CI running the core tests and the acoustic reference lab
 - [x] Update `AGENTS.md`: the core may not depend on Apple frameworks, plus the C++ realtime rules

@@ -247,7 +247,29 @@ static void testMixEdges() {
     n60_measure_mix_channels(inter, 2, chans, 1, 0, nullptr);
 }
 
+// G100: the documented NaN contract. A NaN sample leaves the true peak alone, poisons the balance (K-weighted filter
+// state) until reset, and a reset with clean input reads again.
+static void testNaNInput() {
+    for (double rate : kRates) {
+        auto l = sine(1000, 0.5, rate, 4);
+        auto r = sine(1000, 0.5, rate, 4);
+        l[l.size() / 2] = NAN;
+        Meter peak(N60_MEASURE_METER_PEAK_CREST, rate);
+        peak.process(l, r);
+        const double tp = peak.read()[0];
+        CHECK(near(tp, 20 * std::log10(0.5), 0.1), "%g: true peak ignores NaN (%g)", rate, tp);
+        Meter balance(N60_MEASURE_METER_BALANCE, rate);
+        balance.process(l, r);
+        CHECK(std::isnan(balance.read()[0]), "%g: balance poisoned", rate);
+        n60_measure_meter_reset(balance.m);
+        const auto clean = sine(1000, 0.5, rate, 4);
+        balance.process(clean, clean);
+        CHECK(near(balance.read()[0], 0, 0.01), "%g: balance reads after reset", rate);
+    }
+}
+
 int main() {
+    testNaNInput();
     testArguments();
     testDeterministicAcrossChunks();
     testMixEdges();

@@ -938,6 +938,87 @@ typedef struct n60_eq_linear_phase_report {
 int32_t n60_eq_linear_phase_design(double sampleRate, uint32_t groupDelayFrames, const float *sections, uint32_t sectionCount,
                                    float *taps, uint64_t tapCapacity, n60_eq_linear_phase_report *report);
 
+/* E21 S15 part 3b (G95): the Equalizer page's drawn response and headroom maths (no graph ABI bump: functions and two
+ * new structs, no existing layout change). `sections` is sectionCount x 5 doubles (b0, b1, b2, a1, a2 with a0 = 1),
+ * the cascade the page draws; it may be NULL when sectionCount is 0. Each returns 1, or 0 for a NULL pointer, a rate
+ * that is not finite and positive, or (predict) a short structSize. Control plane only (main or worker thread): no
+ * allocation, no locks, deterministic (fixed evaluation order). Sources: the response of a rational H(z) on the unit
+ * circle; group delay tau(w) = Re[sum k c_k e^-jwk / sum c_k e^-jwk] for the numerator minus the denominator
+ * (Oppenheim and Schafer, "Discrete-Time Signal Processing"). */
+#define N60_EQ_RESPONSE_CLAMP_DB 48.0
+/* Magnitude in dB at each frequency: the sum over sections of 10 log10(|N|^2 / |D|^2), where a section with |N|^2 or
+ * |D|^2 at or below 1e-20 (or not finite) adds 0; clamped to +/-N60_EQ_RESPONSE_CLAMP_DB. A frequency outside
+ * (0, fs / 2) or an invalid rate reads 0 dB (this one returns 1 with an invalid rate). */
+int32_t n60_eq_response_magnitude_db(const double *sections, uint32_t sectionCount, double sampleRate,
+                                     const double *frequencies, uint32_t count, double *outDb);
+/* Phase in radians: per section arg(N) - arg(D), unwrapped along `frequencies` (ascending) from the first point, then
+ * summed over sections. */
+int32_t n60_eq_response_phase(const double *sections, uint32_t sectionCount, double sampleRate,
+                              const double *frequencies, uint32_t count, double *outRadians);
+/* Group delay in samples (0 contribution where a polynomial's |value|^2 is at or below 1e-24). */
+int32_t n60_eq_response_group_delay(const double *sections, uint32_t sectionCount, double sampleRate,
+                                    const double *frequencies, uint32_t count, double *outSamples);
+/* The cascade's response to a unit impulse, `length` samples (double, transposed direct form II); cumulative != 0
+ * writes the running sum instead (the step response). */
+int32_t n60_eq_response_impulse(const double *sections, uint32_t sectionCount, uint32_t length, int32_t cumulative,
+                                double *out);
+/* Linear gain at DC: the product of (b0 + b1 + b2) / (1 + a1 + a2), skipping a section whose denominator is within
+ * 1e-30 of zero. */
+double n60_eq_response_dc_gain(const double *sections, uint32_t sectionCount);
+/* The complex response H(e^jw) of the cascade at each frequency. */
+int32_t n60_eq_response_complex(const double *sections, uint32_t sectionCount, double sampleRate,
+                                const double *frequencies, uint32_t count, double *outRe, double *outIm);
+/* A linear-phase FIR's residual phase: arg H(w) + w (N - 1) / 2, unwrapped along `frequencies` from the first point
+ * (the constant delay removed). Evaluated by rotating a unit phasor per tap. */
+int32_t n60_eq_fir_residual_phase(const float *taps, uint32_t tapCount, double sampleRate, const double *frequencies,
+                                  uint32_t count, double *outRadians);
+/* Sum of the taps (the FIR's DC gain); 0 for NULL. */
+double n60_eq_fir_dc_gain(const float *taps, uint32_t tapCount);
+/* The FIR's impulse response over `length` samples (the taps, zero-padded or cut), or with cumulative != 0 its running
+ * sum (the step response). */
+int32_t n60_eq_fir_response(const float *taps, uint32_t tapCount, uint32_t length, int32_t cumulative, double *out);
+
+/* Headroom prediction (E27 S3a rule): the largest steady-state sine gain of the EQ over a 1/48-octave grid from 20 Hz
+ * to 0.49 fs plus every band centre in that range, in that order (the first maximum wins).
+ *  LINKED: |H| of lane 0. INDEPENDENT: the larger of |H| of lanes 0 and 1.
+ *  MID_SIDE (lanes 0 = mid, 1 = side; M = (L + R) / 2, S = (L - R) / 2): each output is
+ *    (H_M + H_S) / 2 a + (H_M - H_S) / 2 b for unit sines a, b of any phase, so the worst case is
+ *    (|H_M + H_S| + |H_M - H_S|) / 2.
+ *  Each group lane multiplies the session gain: total = max(gain, gain |H_group|) over groups.
+ * A sine prediction, not an inter-sample-peak bound. result gets 20 log10 of the peak and its frequency, or 0 dB and
+ * 0 Hz when no grid point exists or the peak is not finite and positive. */
+#define N60_EQ_HEADROOM_LINKED 0u
+#define N60_EQ_HEADROOM_INDEPENDENT 1u
+#define N60_EQ_HEADROOM_MID_SIDE 2u
+#define N60_EQ_HEADROOM_POINTS_PER_OCTAVE 48.0
+#define N60_EQ_HEADROOM_LOWEST_HZ 20.0
+typedef struct n60_eq_headroom_lane {
+    const double *sections; /* sectionCount x 5 */
+    uint32_t sectionCount;
+    uint32_t reserved;
+} n60_eq_headroom_lane;
+typedef struct n60_eq_headroom_problem {
+    uint32_t structSize;  /* sizeof(n60_eq_headroom_problem) */
+    uint32_t channelMode; /* N60_EQ_HEADROOM_* */
+    double sampleRate;
+    n60_eq_headroom_lane lanes[2]; /* lane 1 unused when LINKED */
+    const n60_eq_headroom_lane *groups;
+    uint32_t groupCount;
+    uint32_t bandCentreCount;
+    const double *bandCentres;
+} n60_eq_headroom_problem;
+typedef struct n60_eq_headroom_result {
+    uint32_t structSize; /* sizeof(n60_eq_headroom_result) */
+    uint32_t reserved;
+    double peakGainDb;
+    double frequencyHz;
+} n60_eq_headroom_result;
+int32_t n60_eq_headroom_predict(const n60_eq_headroom_problem *problem, n60_eq_headroom_result *result);
+/* The prediction grid: writes min(capacity, total) frequencies to `out` (may be NULL to size) and returns the total;
+ * 0 for an invalid rate or a rate whose 0.49 fs is at or below 20 Hz. */
+uint32_t n60_eq_headroom_grid(double sampleRate, const double *bandCentres, uint32_t centreCount, double *out,
+                              uint32_t capacity);
+
 /* Control thread. Validates desc and allocates everything the graph will ever need.
  * On success *outGraph owns it; on failure *outGraph is NULL (when outGraph itself
  * is valid). The rate and channel counts are fixed for the life of the handle. */

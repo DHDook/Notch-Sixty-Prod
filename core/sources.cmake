@@ -5,7 +5,7 @@ set(N60_CORE_SOURCES
     src/stages_matrix.cpp src/stages_generator.cpp src/stages_cleanup.cpp src/stages_image.cpp src/stages_loudness.cpp
     src/stages_multiband.cpp src/stages_restore.cpp src/stages_route.cpp src/stages_mimo.cpp src/fold.cpp src/host.cpp src/layout.cpp src/resample.cpp
     src/measure/offline_fft.cpp src/measure/ess.cpp src/measure/deconvolve.cpp src/measure/reference_room.cpp
-    src/measure/timing.cpp src/measure/offset.cpp src/measure/excitation.cpp src/measure/moving_average.cpp src/measure/level_series.cpp src/measure/multitone.cpp src/measure/distortion.cpp src/measure/decay.cpp src/measure/waterfall.cpp
+    src/measure/timing.cpp src/measure/offset.cpp src/measure/loopback.cpp src/measure/excitation.cpp src/measure/moving_average.cpp src/measure/level_series.cpp src/measure/multitone.cpp src/measure/distortion.cpp src/measure/decay.cpp src/measure/waterfall.cpp
     src/measure/monitor_ring.cpp src/measure/spl.cpp src/measure/rta.cpp src/measure/predict.cpp src/measure/room_analysis.cpp src/measure/spectrum.cpp src/measure/analysis_meters.cpp src/mimo/design.cpp src/correct/suggest.cpp
     src/correct/minphase.cpp src/correct/design.cpp src/correct/synth.cpp src/correct/bass.cpp src/correct/room_design.cpp src/correct/calibration_align.cpp
     src/correct/multisub_search.cpp src/correct/multisub_optimize.cpp src/abi.cpp src/xover/xover.cpp src/xover/align.cpp src/xover/phase_comp.cpp src/headroom/headroom.cpp src/eqfit/eqfit.cpp src/eqmatched.cpp src/eq_linear_phase.cpp src/export.cpp
@@ -24,6 +24,7 @@ set(N60_CORE_SOURCES
     src/program/headphone_dsp.cpp src/program/binaural_profile.cpp src/program/binaural_renderer.cpp src/program/head_tracking.cpp
     src/program/head_tracked_binaural_runtime.cpp src/program/loudness_capture.cpp src/program/speaker_driver_processing.cpp
     src/program/subwoofer_tuning.cpp
+    src/eq_response.cpp src/measure/loudness_meter.cpp src/measure/spectrum_display.cpp
     src/sofa/sofa_document.cpp src/sofa/inflate.cpp src/sofa/hdf5_reader.cpp src/sofa/sofa_file.cpp
     src/clock/estimator.cpp src/clock/resampler.cpp src/clock/satellite.cpp src/clock/probe.cpp
     src/mimo/legacy_correction.cpp src/mimo/legacy_fir_runtime.cpp src/mimo/legacy_room_treatment.cpp

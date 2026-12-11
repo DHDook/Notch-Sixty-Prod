@@ -17,25 +17,15 @@
 #include <vector>
 
 #include "n60/measure.h"
+#include "kweighting.hpp"
 
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 
-// Transposed direct form II, double state (the Swift LoudnessBiquad's form, so results match it).
-struct Biquad {
-    double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
-    double z1 = 0, z2 = 0;
-
-    inline double process(double x) {
-        const double y = b0 * x + z1;
-        z1 = b1 * x - a1 * y + z2;
-        z2 = b2 * x - a2 * y;
-        return y;
-    }
-    void reset() { z1 = 0; z2 = 0; }
-};
+using n60::measure_detail::Biquad;
+using n60::measure_detail::KWeighting;
 
 // RBJ cookbook low-pass and high-pass; the corner is held below 0.49 of the rate.
 Biquad lowPass(double frequency, double q, double rate) {
@@ -59,34 +49,6 @@ Biquad highPass(double frequency, double q, double rate) {
     f.a1 = -2 * c / a0; f.a2 = (1 - alpha) / a0;
     return f;
 }
-
-// BS.1770-4 K-weighting: high shelf then RLB high-pass. The analogue prototype parameters reproduce the coefficients
-// the standard publishes for 48 kHz to better than 1e-9.
-struct KWeighting {
-    Biquad shelf, hp;
-
-    explicit KWeighting(double sampleRate) {
-        constexpr double shelfHz = 1681.974450955533, shelfDb = 3.999843853973347, shelfQ = 0.7071752369554196;
-        constexpr double hpHz = 38.13547087602444, hpQ = 0.5003270373238773;
-        const double rate = std::fmax(sampleRate, 8000.0);
-        double k = std::tan(kPi * shelfHz / rate);
-        const double vh = std::pow(10.0, shelfDb / 20);
-        const double vb = std::pow(vh, 0.4996667741545416);
-        double a0 = 1 + k / shelfQ + k * k;
-        shelf.b0 = (vh + vb * k / shelfQ + k * k) / a0;
-        shelf.b1 = 2 * (k * k - vh) / a0;
-        shelf.b2 = (vh - vb * k / shelfQ + k * k) / a0;
-        shelf.a1 = 2 * (k * k - 1) / a0;
-        shelf.a2 = (1 - k / shelfQ + k * k) / a0;
-        k = std::tan(kPi * hpHz / rate);
-        a0 = 1 + k / hpQ + k * k;
-        hp.b0 = 1; hp.b1 = -2; hp.b2 = 1;
-        hp.a1 = 2 * (k * k - 1) / a0;
-        hp.a2 = (1 - k / hpQ + k * k) / a0;
-    }
-    inline double process(double x) { return hp.process(shelf.process(x)); }
-    void reset() { shelf.reset(); hp.reset(); }
-};
 
 uint32_t framesFor(double rate, double seconds) {
     const double frames = std::round(rate * seconds);
@@ -130,7 +92,9 @@ struct TruePeakTable {
 };
 
 struct TruePeak {
-    double history[kTPPhase] = {};
+    // Doubled history (G100): each sample is written at `position` and `position + kTPPhase`, so the newest kTPPhase
+    // samples are contiguous, newest last, at history[position + 1 .. position + kTPPhase]: no modulo per tap.
+    double history[2 * kTPPhase] = {};
     int position = 0;
 
     void reset() {
@@ -138,12 +102,14 @@ struct TruePeak {
         position = 0;
     }
     inline double process(const TruePeakTable &table, double x) {
-        position = (position + 1) % kTPPhase;
+        if (++position == kTPPhase) position = 0;
         history[position] = x;
+        history[position + kTPPhase] = x;
+        const double *newest = history + position + kTPPhase;
         double peak = std::fabs(x);
         for (int p = 0; p < kTPFactor; ++p) {
             double acc = 0;
-            for (int k = 0; k < kTPPhase; ++k) acc += table.phases[p][k] * history[(position - k + kTPPhase) % kTPPhase];
+            for (int k = 0; k < kTPPhase; ++k) acc += table.phases[p][k] * newest[-k];
             peak = std::fmax(peak, std::fabs(acc));
         }
         return peak;
@@ -269,6 +235,7 @@ struct Balance {
         }
         left /= static_cast<double>(count);
         right /= static_cast<double>(count);
+        if (!std::isfinite(left) || !std::isfinite(right)) return;  // a NaN or infinite sample: no reading until reset
         const double louder = std::fmax(left, right);
         if (!(louder > 1e-12)) return;
         const double floor = std::fmax(louder * 1e-9, 1e-15);
@@ -505,23 +472,27 @@ struct ThirdOctave {
     }
 
     // One-sided power, the mean of the two channels; the core transform is unnormalised (|X[k]|^2).
-    void accumulate(const std::vector<float> *rings, uint32_t write, uint32_t size, const std::vector<float> &window,
+    // Returns false when a transform refuses (G100: sizes are fixed at create, so only a broken plan can); the read then
+    // reports no reading instead of a stale or partial spectrum.
+    bool accumulate(const std::vector<float> *rings, uint32_t write, uint32_t size, const std::vector<float> &window,
                     double windowPower, n60_measure_spectrum_plan *plan, std::vector<double> &power) {
         for (double &v : power) v = 0;
         const double scale = 2.0 / (static_cast<double>(size) * windowPower) / 2.0;
         const uint32_t half = size / 2;
         for (int c = 0; c < 2; ++c) {
-            for (uint32_t i = 0; i < size; ++i) work[i] = rings[c][(write + i) % size] * window[i];
-            n60_measure_spectrum_plan_power(plan, work.data(), scratch.data());
+            for (uint32_t i = 0; i < size; ++i) work[i] = rings[c][(write + i) & (size - 1)] * window[i]; // size is a power of two
+            if (n60_measure_spectrum_plan_power(plan, work.data(), scratch.data()) != N60_MEASURE_OK) return false;
             for (uint32_t k = 1; k < half; ++k) power[k] += scratch[k] * scale;
         }
+        return true;
     }
 
     void read(double *v) {
         for (int b = 0; b < kBands; ++b) v[b] = kNaN;
         if (lowCount != kLowSize || highCount != highSize) return;
-        accumulate(lowRing, lowWrite, kLowSize, lowWindow, lowWindowPower, lowPlan, lowPower);
-        accumulate(highRing, highWrite, highSize, highWindow, highWindowPower, highPlan, highPower);
+        if (!accumulate(lowRing, lowWrite, kLowSize, lowWindow, lowWindowPower, lowPlan, lowPower) ||
+            !accumulate(highRing, highWrite, highSize, highWindow, highWindowPower, highPlan, highPower))
+            return;
         double bands[kBands];
         lowMap.integrate(lowPower.data(), lowPower.size(), bands);
         highMap.integrate(highPower.data(), highPower.size(), bands + kLowBands);

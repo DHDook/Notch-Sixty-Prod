@@ -251,6 +251,14 @@ add_executable(n60core_measure_meters_test tests/test_measure_meters.cpp)
 target_link_libraries(n60core_measure_meters_test PRIVATE n60core)
 add_test(NAME n60core_measure_meters COMMAND n60core_measure_meters_test)
 
+# E21 S15 part 3b: EQ response and headroom maths (graph functions), programme loudness meter and spectrum display (measure v14).
+add_executable(n60core_eq_response_test tests/test_eq_response.cpp)
+target_link_libraries(n60core_eq_response_test PRIVATE n60core)
+add_test(NAME n60core_eq_response COMMAND n60core_eq_response_test)
+add_executable(n60core_measure_loudness_test tests/test_measure_loudness.cpp)
+target_link_libraries(n60core_measure_loudness_test PRIVATE n60core)
+add_test(NAME n60core_measure_loudness COMMAND n60core_measure_loudness_test)
+
 # E11 S7: generator stage (ABI v14).
 add_executable(n60core_generator_test tests/test_generator.cpp)
 target_include_directories(n60core_generator_test PRIVATE src)
@@ -848,6 +856,14 @@ add_test(NAME n60core_render_7_1_384k COMMAND n60_render --layout 7.1 --rate 384
 add_executable(n60core_export_test tests/test_export.cpp)
 target_link_libraries(n60core_export_test PRIVATE n60core)
 add_test(NAME n60core_export COMMAND n60core_export_test)
+# E21 S15 part 3a (G97): the export renderer's impulse-set maths (export v2) at the eight standard rates.
+add_executable(n60core_export_impulse_test tests/test_export_impulse.cpp)
+target_link_libraries(n60core_export_impulse_test PRIVATE n60core)
+add_test(NAME n60core_export_impulse COMMAND n60core_export_impulse_test)
+# E21 S15 part 3a (G93): loopback probe analysis (measure v13) at the eight standard rates.
+add_executable(n60core_measure_loopback_test tests/test_measure_loopback.cpp)
+target_link_libraries(n60core_measure_loopback_test PRIVATE n60core)
+add_test(NAME n60core_measure_loopback COMMAND n60core_measure_loopback_test)
 
 # E23 S7a: late blocks and the overload shed (ABI v54). The test needs graph.cpp built with -DN60_GRAPH_PROFILE for the
 # render-cost hook (graph_debug.hpp). E1 nightly fix (4 Dec 2026): that copy is its own static library, linked before n60core,

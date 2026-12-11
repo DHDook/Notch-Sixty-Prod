@@ -18,7 +18,7 @@
 extern "C" {
 #endif
 
-#define N60_MEASURE_ABI_VERSION 12 /* v12 (E21 S15 part 2): analysis meters (n60_measure_meter_*: true peak and crest, K-weighted balance, per-band correlation, third-octave RTA) and the analysis view helpers (n60_measure_stereo_view, n60_measure_mix_channels, n60_measure_peak_abs); v11 (E21 S15): program-analyser maths (n60_measure_analyser_*: FFT size, phase correlation, goniometer rotation, dB clamp, peak hold); v10 (E21 S14 part 5): complex DFT plan (n60_measure_dft_plan_*); v9 (E21 S14 part 2): power spectrum, spectrum plan and linear convolution (n60_measure_power_spectrum, n60_measure_spectrum_plan_*, n60_measure_convolve); v8 (E11 S12): distortion and compression against level (n60_measure_level_*, n60_measure_multitone_*); v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
+#define N60_MEASURE_ABI_VERSION 14 /* v14 (E21 S15 part 3b): programme loudness meter (n60_measure_loudness_*, n60_measure_kweighting_design) and spectrum display shaping (n60_measure_display_*); v13 is E21 S15 part 3a (#957, loopback probe); v12 (E21 S15 part 2): analysis meters (n60_measure_meter_*: true peak and crest, K-weighted balance, per-band correlation, third-octave RTA) and the analysis view helpers (n60_measure_stereo_view, n60_measure_mix_channels, n60_measure_peak_abs); v11 (E21 S15): program-analyser maths (n60_measure_analyser_*: FFT size, phase correlation, goniometer rotation, dB clamp, peak hold); v10 (E21 S14 part 5): complex DFT plan (n60_measure_dft_plan_*); v9 (E21 S14 part 2): power spectrum, spectrum plan and linear convolution (n60_measure_power_spectrum, n60_measure_spectrum_plan_*, n60_measure_convolve); v8 (E11 S12): distortion and compression against level (n60_measure_level_*, n60_measure_multitone_*); v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
 
 #define N60_MEASURE_OK 0
 #define N60_MEASURE_ERR_ARGUMENT (-1)
@@ -321,6 +321,112 @@ typedef struct n60_measure_offset_cable {
 int32_t n60_measure_offset_check_cable(const n60_measure_offset_params *params, const float *tmpl, uint64_t tmpl_count,
                                        const float *input_a, const float *input_b, uint64_t frames,
                                        uint32_t expected_input, n60_measure_offset_cable *cable_out);
+
+/* ---- Loopback probe analysis (v13, E21 S15 part 3a; G93) ----
+ *
+ * Offline analysis of a loopback capture (a cable from an output to an input) for the bench kit (E22 S0b). The shell
+ * only records the capture and shows the report; every number is computed here. Method: delay by normalised
+ * cross-correlation of a reference segment against the capture (FFT, n60_measure_convolve) with a parabolic refinement
+ * of the raw correlation peak (sub-sample); sample and true peak (4x oversampling with a 32-tap Hann-windowed sinc per
+ * phase, as in ITU-R BS.1770-4 annex 2); null depth as the residual-to-reference energy ratio after alignment; steps as
+ * jumps of the aligned, gain-fitted residual above a dBFS threshold between neighbouring samples; clock drift as the
+ * change of delay between a window near the start and one near the end of the run. Every level is floored at
+ * N60_MEASURE_LOOPBACK_DB_FLOOR so identical signals report a finite number. Valid at every rate to 384 kHz; mono.
+ * Offline: allocates (an allocation failure terminates: the core builds without exceptions), deterministic (fixed
+ * summation order), never called from an audio callback. Rates above N60_MEASURE_LOOPBACK_MAX_RATE and search or
+ * stimulus lengths above N60_MEASURE_LOOPBACK_MAX_SECONDS are refused. */
+
+#define N60_MEASURE_LOOPBACK_MAX_RATE 1.0e7
+#define N60_MEASURE_LOOPBACK_MAX_SECONDS 3600.0
+#define N60_MEASURE_LOOPBACK_DEFAULT_SEED 0x9E3779B97F4A7C15ull
+#define N60_MEASURE_LOOPBACK_DB_FLOOR (-200.0)
+#define N60_MEASURE_LOOPBACK_MIN_CORRELATION 0.3   /* weaker peaks report no delay */
+#define N60_MEASURE_LOOPBACK_DEFAULT_LENGTH 16384u /* reference segment of a delay search */
+#define N60_MEASURE_LOOPBACK_DEFAULT_WINDOW 8192u  /* drift window */
+#define N60_MEASURE_LOOPBACK_DEFAULT_SEARCH_SECONDS 0.25
+#define N60_MEASURE_LOOPBACK_DEFAULT_STEP_DBFS (-60.0)
+
+/* Frames of a stimulus of `seconds` at `sample_rate`: round(sample_rate x seconds); 0 for a rate outside
+ * (0, N60_MEASURE_LOOPBACK_MAX_RATE] or seconds outside (0, N60_MEASURE_LOOPBACK_MAX_SECONDS]. */
+uint64_t n60_measure_loopback_stimulus_frames(double sample_rate, double seconds);
+
+/* Deterministic white-noise probe at -12 dBFS peak with 5 ms linear fades (SplitMix64 from `seed`, so streams from
+ * different seeds are uncorrelated). Writes `count` samples. ERR_ARGUMENT for a null output or a bad rate. */
+int32_t n60_measure_loopback_stimulus(double sample_rate, uint64_t seed, float *out, uint64_t count);
+
+typedef struct n60_measure_loopback_delay {
+    double samples;     /* lag of the capture behind the reference, in samples (fractional) */
+    double seconds;     /* samples / sample_rate */
+    double correlation; /* normalised correlation at the peak, 0..1 */
+} n60_measure_loopback_delay;
+
+/* Delay of `captured` behind `reference`, searched over lags lag_lo..lag_hi (inclusive). The reference segment
+ * reference_start .. reference_start + min(length, reference_count - reference_start) is slid over the capture.
+ * Returns 1 and fills `out`, or 0 when there is no usable delay: a bad argument, a segment under 16 samples, a capture
+ * too short for lag_hi, a searched capture window plus segment over N60_MEASURE_MAX_TRANSFORM samples, a silent
+ * segment, or a peak correlation under N60_MEASURE_LOOPBACK_MIN_CORRELATION. */
+int32_t n60_measure_loopback_find_delay(const float *reference, uint64_t reference_count, uint64_t reference_start,
+                                        uint64_t length, const float *captured, uint64_t captured_count,
+                                        uint64_t lag_lo, uint64_t lag_hi, double sample_rate,
+                                        n60_measure_loopback_delay *out);
+
+/* 20 log10 of the largest |x|, floored; the floor for no samples. */
+double n60_measure_loopback_sample_peak_dbfs(const float *x, uint64_t count);
+
+/* True peak by 4x oversampling, in dBFS, floored. Never below the sample peak. */
+double n60_measure_loopback_true_peak_dbfs(const float *x, uint64_t count);
+
+/* Residual energy over reference energy, in dB, after aligning `captured` `delay` samples behind `reference`. With
+ * fit_gain the capture is scaled by the least-squares gain first (a level offset is not a null failure). Returns 1 and
+ * writes the depth (floored), or 0 when nothing overlaps or the reference is silent. */
+int32_t n60_measure_loopback_null_depth_db(const float *reference, uint64_t reference_count, const float *captured,
+                                           uint64_t captured_count, uint64_t delay, int32_t fit_gain, double *depth_db);
+
+/* Indices (into the reference) where the aligned, gain-fitted residual jumps by more than threshold_dbfs between
+ * neighbouring samples (a click or a step from an edit, a switch or an arm). Adjacent indices collapse into one event.
+ * Writes at most `capacity` events in order (events may be null when capacity is 0) and returns the total found;
+ * 0 for a non-finite threshold. */
+uint64_t n60_measure_loopback_step_events(const float *reference, uint64_t reference_count, const float *captured,
+                                          uint64_t captured_count, uint64_t delay, double threshold_dbfs,
+                                          uint64_t *events, uint64_t capacity);
+
+/* Clock drift of the capture against the reference in parts per million: the change of delay between a window at the
+ * start (from `window`) and one at the end (from reference_count - 2 window) of the run, over the distance between
+ * them. Positive: the capture clock runs slow, so the delay grows. The first delay is searched over
+ * 0 .. sample_rate x search_seconds, the second within max(64, 10 ms) of it. Returns 1 and writes ppm, or 0 when
+ * either run is shorter than 4 windows or either delay is not found. */
+int32_t n60_measure_loopback_drift_ppm(const float *reference, uint64_t reference_count, const float *captured,
+                                       uint64_t captured_count, double sample_rate, uint64_t window,
+                                       double search_seconds, double *ppm);
+
+typedef struct n60_measure_loopback_report {
+    double sampleRate;
+    uint64_t frames;           /* captured frames */
+    uint64_t stepCount;
+    uint32_t hasLatency;       /* each has* flag says whether the matching value is meaningful */
+    uint32_t hasNullDepth;
+    uint32_t hasFirstStep;
+    uint32_t hasDrift;
+    double latencyMs;
+    double delaySamples;
+    double correlation;
+    double samplePeakDbfs;     /* of the capture */
+    double truePeakDbfs;
+    double nullDepthDb;
+    double firstStepSeconds;
+    double driftPpm;
+} n60_measure_loopback_report;
+
+/* One whole run: the delay is searched in 0 .. sample_rate x search_seconds from a reference segment that starts
+ * min(reference_count / 4, 10 ms) in (past any fade) and is at most N60_MEASURE_LOOPBACK_DEFAULT_LENGTH long; null
+ * depth, steps (at N60_MEASURE_LOOPBACK_DEFAULT_STEP_DBFS) and drift use that delay, rounded. Nothing is hidden: a
+ * missing correlation leaves the delay-based flags 0. The peaks are always filled. `reference` may be null with
+ * reference_count 0 (levels only). Returns N60_MEASURE_OK, or ERR_ARGUMENT for a null report, a null capture with a
+ * non-zero count, a rate outside 0 < rate <= N60_MEASURE_LOOPBACK_MAX_RATE, or search_seconds outside
+ * 0 .. N60_MEASURE_LOOPBACK_MAX_SECONDS. Drift always searches N60_MEASURE_LOOPBACK_DEFAULT_SEARCH_SECONDS. */
+int32_t n60_measure_loopback_analyse(const float *reference, uint64_t reference_count, const float *captured,
+                                     uint64_t captured_count, double sample_rate, double search_seconds,
+                                     int32_t fit_gain, n60_measure_loopback_report *report);
 
 /* ---- Harmonic distortion from a synchronised-ESS response (E11 S3, design note 9) ---- */
 
@@ -977,6 +1083,111 @@ void n60_measure_mix_channels(const float *interleaved, uint32_t stride, const u
                               uint64_t frames, float *out);
 /* Largest |x| of `count` samples; 0 for none. */
 float n60_measure_peak_abs(const float *x, uint64_t count);
+
+/* ---- Programme loudness meter (ABI v14, E21 S15 part 3b, G96) ----
+ *
+ * The Meters page's BS.1770-4 / EBU R128 meter, moved from the shell's UI/LoudnessMeter.swift. Sources: ITU-R
+ * BS.1770-4 (K-weighting, Table 3 channel weights, gating), EBU Tech 3341 (momentary 400 ms, short-term 3 s,
+ * integrated with the -70 LUFS absolute and -10 LU relative gates) and EBU Tech 3342 (loudness range: short-term
+ * windows gated at -70 LUFS and 20 LU under their power mean, 95th minus 10th percentile).
+ *
+ * Audio is K-weighted per channel (the two-stage filter designed per rate by bilinear transform, the design rate held
+ * at 8 kHz or more), squared, weighted and summed over channels, and cut into 100 ms sub-blocks (rate x 0.1 rounded,
+ * at least 1 frame); the momentary value is the mean of the last four, the short-term value of the last thirty. Each
+ * momentary block and short-term window enters a history (the most recent `history limit` entries, trimmed 1,000 at a
+ * time; 24 h by default) and a 0.01 dB histogram from -70 to +30 LUFS. A normal read refreshes integrated and range
+ * from the histograms at most every N60_MEASURE_LOUDNESS_REFRESH_BLOCKS blocks (within one bin, 0.01 dB, of the exact
+ * value); an exact read sorts the histories. Readings are LUFS (LU for the range); NaN means no reading.
+ *
+ * Threading and memory: worker thread only, never the audio callback. create allocates the filters and histograms
+ * (about 480 KB); process grows the histories by std::vector (about 14 MB each at the 24 h limit) and an exact read
+ * copies one to sort it. One meter belongs to one thread at a time. Rate: any finite rate up to 768 kHz (tested at
+ * the eight standard rates). Channels: 0 to N60_MEASURE_LOUDNESS_MAX_CHANNELS, each with a weight >= 0 (0 skips the
+ * channel, as the LFE). Reset clears everything; a discontinuity restarts the momentary and short-term windows and
+ * the filters but keeps the integrated history. Input: finite samples; a NaN or infinite sample poisons the filter
+ * state and the current windows until the next discontinuity or reset. */
+#define N60_MEASURE_LOUDNESS_OFFSET_LU (-0.691)
+#define N60_MEASURE_LOUDNESS_ABSOLUTE_GATE_LUFS (-70.0)
+#define N60_MEASURE_LOUDNESS_INTEGRATED_GATE_LU (-10.0)
+#define N60_MEASURE_LOUDNESS_RANGE_GATE_LU (-20.0)
+#define N60_MEASURE_LOUDNESS_SURROUND_WEIGHT 1.41
+#define N60_MEASURE_LOUDNESS_MAX_HISTORY 864000u /* 24 h of 100 ms blocks */
+#define N60_MEASURE_LOUDNESS_MAX_CHANNELS 128u
+#define N60_MEASURE_LOUDNESS_REFRESH_BLOCKS 10
+
+typedef struct n60_measure_loudness_meter n60_measure_loudness_meter;
+
+typedef struct n60_measure_loudness_readout {
+    uint32_t structSize; /* sizeof(n60_measure_loudness_readout) */
+    uint32_t gapped;     /* 1 when frames were lost while integrating (the value may read low) */
+    double momentary;
+    double shortTerm;
+    double integrated;
+    double range;
+    double momentaryMax;
+    double shortTermMax;
+    double measuredSeconds; /* audio in the integrated history: (blocks + 3) x 0.1 s, 0 with no block */
+} n60_measure_loudness_readout;
+
+/* BS.1770-4 Table 3 weight of a channel: 0 for the LFE; 1 at 30 degrees elevation or more; otherwise
+ * N60_MEASURE_LOUDNESS_SURROUND_WEIGHT (+1.5 dB) beyond 60 degrees azimuth from the centre line, else 1. */
+double n60_measure_loudness_channel_weight(double azimuth_degrees, double elevation_degrees, int32_t is_lfe);
+/* -0.691 + 10 log10(power), and its inverse. */
+double n60_measure_loudness_from_power(double power);
+double n60_measure_loudness_to_power(double lufs);
+/* The K-weighting the meter runs at `sample_rate`: the shelf and the RLB high-pass as b0, b1, b2, a1, a2 (a0 = 1). */
+int32_t n60_measure_kweighting_design(double sample_rate, double *shelf5, double *high_pass5);
+
+/* ERR_ARGUMENT for a null out pointer, a rate that is not finite, positive and at most 768 kHz, too many channels or
+ * a weight that is negative or not finite; ERR_ALLOC when the meter object cannot be allocated (its histograms and
+ * vectors, like the rest of the core built without exceptions, terminate the process when memory runs out). */
+int32_t n60_measure_loudness_create(double sample_rate, const double *weights, uint32_t channel_count,
+                                    n60_measure_loudness_meter **meter_out);
+void n60_measure_loudness_destroy(n60_measure_loudness_meter *meter);
+uint32_t n60_measure_loudness_sub_block_frames(const n60_measure_loudness_meter *meter);
+/* Entries kept per history (tests lower it to reach a trim quickly). */
+void n60_measure_loudness_set_history_limit(n60_measure_loudness_meter *meter, uint32_t limit);
+uint32_t n60_measure_loudness_history_limit(const n60_measure_loudness_meter *meter);
+/* `frames` samples of each channel, one plane per configured channel (channel_count must match). */
+int32_t n60_measure_loudness_process_planar(n60_measure_loudness_meter *meter, const float *const *channels,
+                                            uint32_t channel_count, uint64_t frames);
+/* Interleaved frames: channel c of frame n at frames[n * frame_stride + c]; frame_stride >= the channel count (a
+ * wider stride skips the trailing values, so a struct of floats can be read in place). */
+int32_t n60_measure_loudness_process_interleaved(n60_measure_loudness_meter *meter, const float *frames,
+                                                 uint32_t frame_stride, uint64_t frame_count);
+/* The input stopped being contiguous; frames_lost != 0 marks the integrated value gapped. */
+void n60_measure_loudness_mark_discontinuity(n60_measure_loudness_meter *meter, int32_t frames_lost);
+void n60_measure_loudness_reset(n60_measure_loudness_meter *meter);
+/* exact != 0 recomputes integrated and range by sorting the histories (tests); otherwise from the histograms at most
+ * every N60_MEASURE_LOUDNESS_REFRESH_BLOCKS blocks. ERR_ARGUMENT for a null pointer or a short structSize. */
+int32_t n60_measure_loudness_read(n60_measure_loudness_meter *meter, int32_t exact, n60_measure_loudness_readout *readout);
+/* Adds one momentary block power and one short-term window power without audio (tests reach the trim this way). */
+int32_t n60_measure_loudness_append_synthetic(n60_measure_loudness_meter *meter, double block_power,
+                                              double short_term_power);
+/* The exact gates over plain arrays of mean-square powers: Tech 3341 integrated loudness of 400 ms block powers and
+ * Tech 3342 loudness range of short-term powers; NaN when nothing passes the gates (range 0 with one window). */
+double n60_measure_loudness_integrated(const double *block_powers, uint64_t count);
+double n60_measure_loudness_range(const double *short_term_powers, uint64_t count);
+
+/* ---- Spectrum display shaping (ABI v14, E21 S15 part 3b, G96) ----
+ * The Meters page's spectrum options over the analyser's log-spaced bands, moved from UI/SpectrumDisplayProcessor.swift.
+ * Main or worker thread, never the audio callback; no state, deterministic; only smoothing allocates (two band arrays). */
+/* Averaging weight for one new frame: 1 - exp(-max(dt, 0) / tau) for a finite positive time constant, otherwise the
+ * running mean 1 / frames_averaged (frames including the new one). */
+double n60_measure_display_average_weight(double delta_seconds, double time_constant_seconds, uint64_t frames_averaged);
+/* power[i] = 10^(levels_db[i] / 10) when restart != 0, else power[i] += (that - power[i]) x weight. */
+int32_t n60_measure_display_average(const float *levels_db, double *power, uint32_t count, double weight,
+                                    int32_t restart);
+/* 10 log10(power) per band; floor_db for a power that is not finite and positive. */
+int32_t n60_measure_display_decibels(const double *power, uint32_t count, float floor_db, float *out_db);
+/* The tilt's dB offset at a frequency: db_per_octave x log2(f / 1 kHz) (float), 0 for f <= 0. */
+float n60_measure_display_tilt_db(double frequency, double db_per_octave);
+/* Smoothing then tilt. smoothing_octaves <= 0 (or one band) is off: otherwise each band reads the power average over a
+ * window that wide in octaves about it, where bands inside count fully and a band at the edge fades linearly across one
+ * mean band spacing (positions log2(max(f, 1))), each row normalised; the result is 10 log10 (floor_db when not
+ * positive). A non-zero tilt then adds n60_measure_display_tilt_db. out_db may alias levels_db only with smoothing off. */
+int32_t n60_measure_display_shape(const double *frequencies, const float *levels_db, uint32_t count,
+                                  double smoothing_octaves, double tilt_db_per_octave, float floor_db, float *out_db);
 
 #ifdef __cplusplus
 }
