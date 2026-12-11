@@ -292,8 +292,13 @@ final class WideAnalysisFeed {
     let plan: WideAnalysisPlan
     let sampleRate: Double
 
-    private(set) var view = AnalysisView.standard
+    private(set) var view = AnalysisView.standard {
+        didSet { if view != oldValue { viewChannels = Self.channels(plan.source(for: view)) } }
+    }
     private(set) var pair = AnalysisPair.standard
+    /// The current view's channel lists in the core's form, built when the view changes rather than every block
+    /// (E21 G100).
+    private var viewChannels: (input: [UInt32], output: [UInt32], outputFromInput: Bool)
 
     private var wantsSpectrum = false
     private var wantsStereo = false
@@ -333,6 +338,16 @@ final class WideAnalysisFeed {
         self.sampleRate = sampleRate
         inputPlanar = Array(repeating: [], count: plan.inputChannels)
         outputPlanar = Array(repeating: [], count: plan.outputChannels)
+        viewChannels = Self.channels(plan.source(for: .standard))
+    }
+
+    private static func channels(_ source: WideAnalysisPlan.Source) -> (input: [UInt32], output: [UInt32], outputFromInput: Bool) {
+        (coreChannels(source.input), coreChannels(source.output), source.outputFromInput)
+    }
+
+    /// Channel indices as the core reads them; a negative index becomes one the core skips.
+    static func coreChannels(_ indices: [Int]) -> [UInt32] {
+        indices.map { UInt32(clamping: $0 < 0 ? Int(UInt32.max) : $0) }
     }
 
     var isActive: Bool { wantsSpectrum || wantsStereo || wantsMeters || wantsRTA || wantsSpectrogram || wantsBits }
@@ -413,13 +428,12 @@ final class WideAnalysisFeed {
         }
         if wantsMeters { ingestMeters(heard: heard, frames: frames) }
         if wantsRTA || wantsSpectrogram || wantsSpectrum {
-            let source = plan.source(for: view)
-            let outFromInput = source.outputFromInput || !outputPresent
-            Self.mix(interleaved: input, stride: plan.inputChannels, indices: source.input, frames: frames, into: &viewInput)
+            let outFromInput = viewChannels.outputFromInput || !outputPresent
+            Self.mix(interleaved: input, stride: plan.inputChannels, channels: viewChannels.input, frames: frames, into: &viewInput)
             Self.mix(
                 interleaved: outFromInput ? input : (output ?? input),
                 stride: outFromInput ? plan.inputChannels : plan.outputChannels,
-                indices: source.output, frames: frames, into: &viewOutput)
+                channels: viewChannels.output, frames: frames, into: &viewOutput)
             viewOutput.withUnsafeBufferPointer { out in
                 let v = UnsafeBufferPointer(rebasing: out[0..<frames])
                 if wantsRTA { rta?.ingest(left: v, right: v) }
@@ -561,9 +575,13 @@ final class WideAnalysisFeed {
     /// uncorrelated channels keep their power and one channel is unchanged (the core's `n60_measure_mix_channels`).
     /// Indices outside the stride are skipped.
     static func mix(interleaved: UnsafePointer<Float>, stride: Int, indices: [Int], frames: Int, into out: inout [Float]) {
+        mix(interleaved: interleaved, stride: stride, channels: coreChannels(indices), frames: frames, into: &out)
+    }
+
+    /// The same with the channels already in the core's form (the feed caches them per view).
+    static func mix(interleaved: UnsafePointer<Float>, stride: Int, channels: [UInt32], frames: Int, into out: inout [Float]) {
         if out.count < frames { out = [Float](repeating: 0, count: frames) }
         guard frames > 0 else { return }
-        let channels = indices.map { UInt32(clamping: $0 < 0 ? Int(UInt32.max) : $0) }
         channels.withUnsafeBufferPointer { c in
             out.withUnsafeMutableBufferPointer { o in
                 n60_measure_mix_channels(

@@ -2,7 +2,9 @@ import Foundation
 
 // E28 S3: display-side options for the Meters > Spectrum page. Everything here
 // runs on the main actor from the worker's published snapshot; nothing touches
-// the audio callback or the analysis worker's FFT.
+// the audio callback or the analysis worker's FFT. E21 S15 part 3b (G96): the
+// averaging, smoothing and tilt maths run in the core (n60_measure_display_*);
+// the axis and hover lookup here are display hit-testing.
 
 enum SpectrumSmoothing: String, CaseIterable, Identifiable, Sendable {
     case off
@@ -199,39 +201,41 @@ struct SpectrumDisplayProcessor: Sendable {
         let layout = bands.map(\.frequencyHz)
         let restart = layout != frequencies || averaging != averagingMode || averagedFrames == 0
         averagingMode = averaging
-        let inputNow = bands.map { Self.power(db: $0.inputDB) }
-        let outputNow = bands.map { Self.power(db: $0.outputDB) }
         inputPeak = bands.map(\.inputPeakHoldDB)
         outputPeak = bands.map(\.outputPeakHoldDB)
+        let inputDB = bands.map(\.inputDB)
+        let outputDB = bands.map(\.outputDB)
+        let count = UInt32(bands.count)
 
         if restart || averaging == .off {
             frequencies = layout
-            inputPower = inputNow
-            outputPower = outputNow
+            inputPower = [Double](repeating: 0, count: bands.count)
+            outputPower = [Double](repeating: 0, count: bands.count)
+            _ = n60_measure_display_average(inputDB, &inputPower, count, 1, 1)
+            _ = n60_measure_display_average(outputDB, &outputPower, count, 1, 1)
             averagedFrames = 1
             return
         }
         averagedFrames += 1
-        let weight: Double
-        if let tau = averaging.timeConstant, tau.isFinite {
-            weight = 1 - exp(-max(deltaSeconds, 0) / tau)
-        } else {
-            weight = 1 / Double(averagedFrames)
-        }
-        for index in bands.indices {
-            inputPower[index] += (inputNow[index] - inputPower[index]) * weight
-            outputPower[index] += (outputNow[index] - outputPower[index]) * weight
-        }
+        let weight = n60_measure_display_average_weight(
+            deltaSeconds, averaging.timeConstant ?? .infinity, UInt64(averagedFrames)
+        )
+        _ = n60_measure_display_average(inputDB, &inputPower, count, weight, 0)
+        _ = n60_measure_display_average(outputDB, &outputPower, count, weight, 0)
     }
 
     /// The bands to draw for the given options.
     func display(options: SpectrumDisplayOptions) -> [ProductionSpectrumBand] {
         guard !frequencies.isEmpty else { return [] }
-        let kernel = Self.kernel(frequencies: frequencies, octaves: options.smoothing.octaves)
-        let inputDB = shape(Self.decibels(power: inputPower), kernel: kernel, tilt: options.tilt)
-        let outputDB = shape(Self.decibels(power: outputPower), kernel: kernel, tilt: options.tilt)
-        let inputHold = shape(inputPeak, kernel: kernel, tilt: options.tilt)
-        let outputHold = shape(outputPeak, kernel: kernel, tilt: options.tilt)
+        let floor = ProductionAnalysisMath.spectrumFloorDB
+        var inputLevels = [Float](repeating: floor, count: frequencies.count)
+        var outputLevels = [Float](repeating: floor, count: frequencies.count)
+        _ = n60_measure_display_decibels(inputPower, UInt32(inputPower.count), floor, &inputLevels)
+        _ = n60_measure_display_decibels(outputPower, UInt32(outputPower.count), floor, &outputLevels)
+        let inputDB = shape(inputLevels, options: options)
+        let outputDB = shape(outputLevels, options: options)
+        let inputHold = shape(inputPeak, options: options)
+        let outputHold = shape(outputPeak, options: options)
         return frequencies.indices.map { index in
             ProductionSpectrumBand(
                 frequencyHz: frequencies[index],
@@ -247,8 +251,7 @@ struct SpectrumDisplayProcessor: Sendable {
 
     /// dB offset a tilt adds at `frequency`: tilt x log2(f / 1 kHz).
     static func tiltOffsetDB(frequency: Double, dbPerOctave: Float) -> Float {
-        guard frequency > 0 else { return 0 }
-        return dbPerOctave * Float(log2(frequency / 1_000))
+        n60_measure_display_tilt_db(frequency, Double(dbPerOctave))
     }
 
     /// Hover read-out for a plot fraction (0...1 across the log axis), nearest band.
@@ -289,67 +292,16 @@ struct SpectrumDisplayProcessor: Sendable {
         return best
     }
 
-    /// Row-normalised power-averaging weights. A band contributes fully inside
-    /// the window and fades linearly across one band spacing at its edge, so
-    /// windows narrower than the band spacing still smooth a little.
-    private struct Kernel {
-        var rows: [[(index: Int, weight: Double)]]
-    }
-
-    private static func kernel(frequencies: [Double], octaves: Double?) -> Kernel? {
-        guard let octaves, frequencies.count > 1 else { return nil }
-        let positions = frequencies.map { log2(max($0, 1)) }
-        let spacing = max((positions.last! - positions.first!) / Double(frequencies.count - 1), 1e-6)
-        let half = octaves / 2
-        var rows: [[(index: Int, weight: Double)]] = []
-        rows.reserveCapacity(frequencies.count)
-        for center in positions.indices {
-            var row: [(index: Int, weight: Double)] = []
-            var total = 0.0
-            for other in positions.indices {
-                let distance = abs(positions[other] - positions[center])
-                if distance > half + spacing { continue }
-                let weight = other == center
-                    ? 1
-                    : min(max((half - distance) / spacing + 0.5, 0), 1)
-                guard weight > 0 else { continue }
-                row.append((other, weight))
-                total += weight
-            }
-            rows.append(row.map { ($0.index, $0.weight / total) })
-        }
-        return Kernel(rows: rows)
-    }
-
-    private func shape(_ levels: [Float], kernel: Kernel?, tilt: SpectrumTilt) -> [Float] {
-        var result = levels
-        if let kernel {
-            let power = levels.map { Self.power(db: $0) }
-            result = kernel.rows.map { row in
-                var sum = 0.0
-                for entry in row { sum += power[entry.index] * entry.weight }
-                return Self.decibel(power: sum)
-            }
-        }
-        if tilt != .flat {
-            for index in result.indices {
-                result[index] += Self.tiltOffsetDB(frequency: frequencies[index], dbPerOctave: tilt.dbPerOctave)
-            }
-        }
-        return result
-    }
-
-    private static func power(db: Float) -> Double {
-        pow(10, Double(db) / 10)
-    }
-
-    private static func decibel(power: Double) -> Float {
-        guard power.isFinite, power > 0 else { return ProductionAnalysisMath.spectrumFloorDB }
-        return Float(10 * log10(power))
-    }
-
-    private static func decibels(power: [Double]) -> [Float] {
-        power.map(decibel(power:))
+    /// Smoothing (a power average over the window, row-normalised, a band at the edge fading across one band
+    /// spacing) then tilt, in the core (`n60_measure_display_shape`).
+    private func shape(_ levels: [Float], options: SpectrumDisplayOptions) -> [Float] {
+        guard levels.count == frequencies.count else { return levels }
+        var result = [Float](repeating: 0, count: levels.count)
+        let status = n60_measure_display_shape(
+            frequencies, levels, UInt32(levels.count), options.smoothing.octaves ?? 0,
+            Double(options.tilt.dbPerOctave), ProductionAnalysisMath.spectrumFloorDB, &result
+        )
+        return status == N60_MEASURE_OK ? result : levels
     }
 }
 

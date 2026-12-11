@@ -7,6 +7,7 @@ import Foundation
 // gates) and EBU Tech 3342 (loudness range, -70 LUFS and -20 LU gates, 10th to
 // 95th percentile). Everything here runs on the analysis worker, never on the
 // audio callback: it allocates freely and takes no part in the render path.
+// E21 S15 part 3b (G96): the maths runs in the core (n60/measure.h, measure ABI v14).
 
 // MARK: - Channel positions
 
@@ -23,12 +24,10 @@ struct LoudnessChannelPosition: Equatable, Sendable {
     /// channels beside and behind the listener below 30 degrees elevation; LFE
     /// is excluded.
     var weight: Double {
-        if isLFE { return 0 }
-        if abs(elevationDegrees) >= 30 { return 1 }
-        return abs(azimuthDegrees) > 60 ? Self.surroundWeight : 1
+        n60_measure_loudness_channel_weight(azimuthDegrees, elevationDegrees, isLFE ? 1 : 0)
     }
 
-    static let surroundWeight = 1.41
+    static let surroundWeight = N60_MEASURE_LOUDNESS_SURROUND_WEIGHT
 
     static let left = LoudnessChannelPosition(azimuthDegrees: 30, elevationDegrees: 0, isLFE: false)
     static let right = LoudnessChannelPosition(azimuthDegrees: 30, elevationDegrees: 0, isLFE: false)
@@ -57,78 +56,43 @@ struct LoudnessChannelPosition: Equatable, Sendable {
 
 // MARK: - K-weighting
 
+/// One K-weighting stage's coefficients (a0 = 1), as the core designs them. E21 S15 part 3b (G96): the filtering and
+/// the magnitude maths live in the core; this only carries the numbers for display and tests.
 struct LoudnessBiquad: Equatable, Sendable {
     var b0: Double, b1: Double, b2: Double
     var a1: Double, a2: Double
-    private var z1 = 0.0
-    private var z2 = 0.0
 
     init(b0: Double, b1: Double, b2: Double, a1: Double, a2: Double) {
         self.b0 = b0; self.b1 = b1; self.b2 = b2; self.a1 = a1; self.a2 = a2
     }
 
-    @inline(__always)
-    mutating func process(_ x: Double) -> Double {
-        let y = b0 * x + z1
-        z1 = b1 * x - a1 * y + z2
-        z2 = b2 * x - a2 * y
-        return y
-    }
+    init(_ c: [Double]) { self.init(b0: c[0], b1: c[1], b2: c[2], a1: c[3], a2: c[4]) }
 
-    mutating func reset() { z1 = 0; z2 = 0 }
+    var coefficients: [Double] { [b0, b1, b2, a1, a2] }
 
-    /// Magnitude of the transfer function at `frequency`.
+    /// Magnitude of the transfer function at `frequency` (the core's section magnitude).
     func magnitude(at frequency: Double, sampleRate: Double) -> Double {
-        let w = 2 * Double.pi * frequency / sampleRate
-        let c1 = cos(w), s1 = sin(w), c2 = cos(2 * w), s2 = sin(2 * w)
-        let nr = b0 + b1 * c1 + b2 * c2, ni = -(b1 * s1 + b2 * s2)
-        let dr = 1 + a1 * c1 + a2 * c2, di = -(a1 * s1 + a2 * s2)
-        return (nr * nr + ni * ni).squareRoot() / (dr * dr + di * di).squareRoot()
+        n60_eq_section_magnitude(coefficients, sampleRate, frequency)
     }
 }
 
-/// The two-stage K-weighting filter (high shelf, then RLB high-pass) designed
-/// for any sample rate by bilinear transform of the analogue prototypes. The
-/// prototype parameters reproduce the BS.1770-4 coefficients published for
-/// 48 kHz to better than 1e-9.
+/// The two-stage K-weighting filter (high shelf, then RLB high-pass) the core's loudness meter runs at a rate
+/// (`n60_measure_kweighting_design`: bilinear transform of the analogue prototypes, which reproduce the BS.1770-4
+/// coefficients published for 48 kHz to better than 1e-9).
 struct KWeightingFilter: Equatable, Sendable {
-    static let shelfFrequency = 1681.974450955533
-    static let shelfGainDB = 3.999843853973347
-    static let shelfQ = 0.7071752369554196
-    static let highPassFrequency = 38.13547087602444
-    static let highPassQ = 0.5003270373238773
-
-    private(set) var shelf: LoudnessBiquad
-    private(set) var highPass: LoudnessBiquad
+    let shelf: LoudnessBiquad
+    let highPass: LoudnessBiquad
 
     init(sampleRate: Double) {
-        let rate = max(sampleRate, 8_000)
-        var k = tan(Double.pi * Self.shelfFrequency / rate)
-        let vh = pow(10, Self.shelfGainDB / 20)
-        let vb = pow(vh, 0.4996667741545416)
-        var a0 = 1 + k / Self.shelfQ + k * k
-        shelf = LoudnessBiquad(
-            b0: (vh + vb * k / Self.shelfQ + k * k) / a0,
-            b1: 2 * (k * k - vh) / a0,
-            b2: (vh - vb * k / Self.shelfQ + k * k) / a0,
-            a1: 2 * (k * k - 1) / a0,
-            a2: (1 - k / Self.shelfQ + k * k) / a0
-        )
-        k = tan(Double.pi * Self.highPassFrequency / rate)
-        a0 = 1 + k / Self.highPassQ + k * k
-        highPass = LoudnessBiquad(
-            b0: 1, b1: -2, b2: 1,
-            a1: 2 * (k * k - 1) / a0,
-            a2: (1 - k / Self.highPassQ + k * k) / a0
-        )
+        var s = [Double](repeating: 0, count: 5)
+        var h = [Double](repeating: 0, count: 5)
+        if n60_measure_kweighting_design(sampleRate, &s, &h) != N60_MEASURE_OK {
+            s = [1, 0, 0, 0, 0]
+            h = [1, 0, 0, 0, 0]
+        }
+        shelf = LoudnessBiquad(s)
+        highPass = LoudnessBiquad(h)
     }
-
-    @inline(__always)
-    mutating func process(_ x: Double) -> Double {
-        highPass.process(shelf.process(x))
-    }
-
-    mutating func reset() { shelf.reset(); highPass.reset() }
 
     func magnitude(at frequency: Double, sampleRate: Double) -> Double {
         shelf.magnitude(at: frequency, sampleRate: sampleRate)
@@ -159,173 +123,62 @@ struct LoudnessReadout: Equatable, Sendable {
     )
 }
 
-// MARK: - Gating histogram
-
-/// E32 S3 (R18, design 8): the absolute-gated block loudness values in fixed 0.01 dB bins, so integrated loudness and
-/// loudness range cost O(bins) per readout instead of a sort over up to 864,000 entries. Each bin keeps its count, the
-/// sum of its powers (for the gated mean) and the sum of its loudness values (a percentile reads the bin mean, so it
-/// is within one bin width of the exact sort). Values enter and leave (the 24 h trim) symmetrically.
-struct LoudnessHistogram {
-    static let binWidthDB = 0.01
-    static let lowestLUFS = LoudnessMeter.absoluteGateLUFS
-    static let highestLUFS = 30.0
-    static let binCount = Int(((highestLUFS - lowestLUFS) / binWidthDB).rounded())
-
-    private var counts = [Int](repeating: 0, count: LoudnessHistogram.binCount)
-    private var powerSums = [Double](repeating: 0, count: LoudnessHistogram.binCount)
-    private var loudnessSums = [Double](repeating: 0, count: LoudnessHistogram.binCount)
-    private(set) var total = 0
-    private var totalPower = 0.0
-    private static let absoluteGatePower = LoudnessMeter.power(loudness: LoudnessMeter.absoluteGateLUFS)
-
-    private static func bin(ofLoudness l: Double) -> Int {
-        min(max(Int(((l - lowestLUFS) / binWidthDB).rounded(.down)), 0), binCount - 1)
-    }
-
-    mutating func add(power: Double) { update(power, by: 1) }
-    mutating func remove(power: Double) { update(power, by: -1) }
-
-    private mutating func update(_ power: Double, by sign: Int) {
-        guard power >= Self.absoluteGatePower else { return }
-        let l = LoudnessMeter.loudness(power: power)
-        let b = Self.bin(ofLoudness: l)
-        counts[b] += sign
-        powerSums[b] += Double(sign) * power
-        loudnessSums[b] += Double(sign) * l
-        total += sign
-        totalPower += Double(sign) * power
-        if counts[b] <= 0 { counts[b] = 0; powerSums[b] = 0; loudnessSums[b] = 0 }
-        if total <= 0 { total = 0; totalPower = 0 }
-    }
-
-    mutating func removeAll() { self = LoudnessHistogram() }
-
-    /// First bin that counts as above a gate at `gateLUFS`: the gate's own bin counts when its mean is above the gate.
-    private func firstKeptBin(aboveLUFS gate: Double) -> Int {
-        let g = Self.bin(ofLoudness: gate)
-        if counts[g] > 0, loudnessSums[g] / Double(counts[g]) > gate { return g }
-        return g + 1
-    }
-
-    /// Tech 3341 two-stage gate (absolute gate is applied on entry).
-    func integratedLoudness() -> Double? {
-        guard total > 0 else { return nil }
-        let gate = LoudnessMeter.loudness(power: totalPower / Double(total)) + LoudnessMeter.integratedRelativeGateLU
-        var count = 0
-        var power = 0.0
-        for b in firstKeptBin(aboveLUFS: gate)..<Self.binCount {
-            count += counts[b]
-            power += powerSums[b]
-        }
-        guard count > 0 else { return nil }
-        return LoudnessMeter.loudness(power: power / Double(count))
-    }
-
-    /// Tech 3342 range: 10th to 95th percentile of the windows above the -20 LU relative gate.
-    func loudnessRange() -> Double? {
-        guard total > 0 else { return nil }
-        let gate = LoudnessMeter.loudness(power: totalPower / Double(total)) + LoudnessMeter.rangeRelativeGateLU
-        let first = firstKeptBin(aboveLUFS: gate)
-        var kept = 0
-        for b in first..<Self.binCount { kept += counts[b] }
-        guard kept >= 2 else { return kept == 0 ? nil : 0 }
-        // Ranks 0...kept-1 in ascending loudness; the value at a rank is its bin's mean.
-        func value(atRank rank: Int) -> Double {
-            var seen = 0
-            for b in first..<Self.binCount where counts[b] > 0 {
-                seen += counts[b]
-                if rank < seen { return loudnessSums[b] / Double(counts[b]) }
-            }
-            return Self.lowestLUFS
-        }
-        func percentile(_ p: Double) -> Double {
-            let position = p * Double(kept - 1)
-            let lower = Int(position.rounded(.down))
-            let upper = min(lower + 1, kept - 1)
-            let low = value(atRank: lower)
-            return low + (value(atRank: upper) - low) * (position - Double(lower))
-        }
-        return percentile(0.95) - percentile(0.10)
-    }
-}
-
 // MARK: - Meter
 
-/// Multichannel BS.1770-4 loudness meter. Audio is cut into 100 ms sub-blocks;
-/// a 400 ms gating block (75 % overlap) is the mean of the last four and a 3 s
-/// short-term window the mean of the last thirty.
+/// Multichannel BS.1770-4 loudness meter. E21 S15 part 3b (G96): the K-weighting, the 100 ms sub-blocks (a 400 ms
+/// gating block is the mean of the last four, a 3 s short-term window of the last thirty), the 0.01 dB gating
+/// histograms (E32 S3) and the exact gates run in the core (`n60_measure_loudness_*`); this wraps one core meter.
+/// A copy shares the core meter, so keep one owner (each feed holds its own).
 struct LoudnessMeter {
-    static let offsetLU = -0.691
-    static let absoluteGateLUFS = -70.0
-    static let integratedRelativeGateLU = -10.0
-    static let rangeRelativeGateLU = -20.0
+    static let offsetLU = N60_MEASURE_LOUDNESS_OFFSET_LU
+    static let absoluteGateLUFS = N60_MEASURE_LOUDNESS_ABSOLUTE_GATE_LUFS
+    static let integratedRelativeGateLU = N60_MEASURE_LOUDNESS_INTEGRATED_GATE_LU
+    static let rangeRelativeGateLU = N60_MEASURE_LOUDNESS_RANGE_GATE_LU
     static let momentarySubBlocks = 4
     static let shortTermSubBlocks = 30
     /// The integrated and range histories keep the most recent 24 hours.
-    static let maxHistory = 24 * 3_600 * 10
+    static let maxHistory = Int(N60_MEASURE_LOUDNESS_MAX_HISTORY)
+
+    /// Owns the core meter; destroys it with the last copy.
+    private final class Handle {
+        let meter: OpaquePointer?
+        init(sampleRate: Double, weights: [Double]) {
+            var made: OpaquePointer?
+            if n60_measure_loudness_create(sampleRate, weights, UInt32(weights.count), &made) != N60_MEASURE_OK { made = nil }
+            meter = made
+        }
+        deinit { n60_measure_loudness_destroy(meter) }
+    }
 
     let sampleRate: Double
     let channels: [LoudnessChannelPosition]
     let subBlockFrames: Int
-
-    private var filters: [KWeightingFilter]
-    private let weights: [Double]
-    private var fill = 0
-    private var sum = 0.0
-    private var ring = [Double](repeating: 0, count: LoudnessMeter.shortTermSubBlocks)
-    private var ringIndex = 0
-    private var ringCount = 0
-    private var blockPowers: [Double] = []
-    private var shortTermPowers: [Double] = []
-    private var blockHistogram = LoudnessHistogram()
-    private var shortTermHistogram = LoudnessHistogram()
-    private var momentaryMaxPower = 0.0
-    private var shortTermMaxPower = 0.0
-    private var gapped = false
-    private var currentMomentaryPower: Double?
-    private var currentShortTermPower: Double?
-    private var cachedIntegrated: Double?
-    private var cachedRange: Double?
-    private var cachedAtCount = -1
-    /// E32 S1: blocks ever appended since the last reset. Unlike `blockPowers.count` it never drops when
-    /// the history is trimmed, so I and LRA keep refreshing after the 24 h trim.
-    private var blocksAppended = 0
-    /// Entries kept per history; tests lower it to reach a trim quickly.
-    var historyLimit = LoudnessMeter.maxHistory
+    private let handle: Handle
 
     init(sampleRate: Double, channels: [LoudnessChannelPosition] = LoudnessChannelPosition.stereo) {
         self.sampleRate = sampleRate
         self.channels = channels
-        self.subBlockFrames = max(Int((sampleRate * 0.1).rounded()), 1)
-        self.filters = channels.map { _ in KWeightingFilter(sampleRate: sampleRate) }
-        self.weights = channels.map(\.weight)
+        handle = Handle(sampleRate: sampleRate, weights: channels.map(\.weight))
+        subBlockFrames = max(Int(n60_measure_loudness_sub_block_frames(handle.meter)), 1)
     }
 
-    static func loudness(power: Double) -> Double {
-        offsetLU + 10 * log10(power)
+    /// Entries kept per history; tests lower it to reach a trim quickly.
+    var historyLimit: Int {
+        get { Int(n60_measure_loudness_history_limit(handle.meter)) }
+        set { n60_measure_loudness_set_history_limit(handle.meter, UInt32(clamping: newValue)) }
     }
 
-    static func power(loudness: Double) -> Double {
-        pow(10, (loudness - offsetLU) / 10)
-    }
+    static func loudness(power: Double) -> Double { n60_measure_loudness_from_power(power) }
 
-    /// Feeds equal-length planar channel buffers, one per configured channel.
+    static func power(loudness: Double) -> Double { n60_measure_loudness_to_power(loudness) }
+
+    /// Feeds equal-length planar channel buffers, one per configured channel (the shortest sets the length).
     mutating func process(_ buffers: [UnsafeBufferPointer<Float>]) {
         guard buffers.count == channels.count else { return }
         let frames = buffers.map(\.count).min() ?? 0
-        let channelCount = channels.count
-        var index = 0
-        while index < frames {
-            var acc = 0.0
-            for c in 0..<channelCount where weights[c] > 0 {
-                let y = filters[c].process(Double(buffers[c][index]))
-                acc += weights[c] * y * y
-            }
-            sum += acc
-            fill += 1
-            if fill == subBlockFrames { completeSubBlock() }
-            index += 1
-        }
+        guard frames > 0 else { return }
+        let planes: [UnsafePointer<Float>?] = buffers.map(\.baseAddress)
+        _ = n60_measure_loudness_process_planar(handle.meter, planes, UInt32(planes.count), UInt64(frames))
     }
 
     mutating func process(planar: [[Float]]) {
@@ -350,163 +203,67 @@ struct LoudnessMeter {
         }
     }
 
-    private mutating func completeSubBlock() {
-        let value = sum / Double(subBlockFrames)
-        sum = 0
-        fill = 0
-        ring[ringIndex] = value
-        ringIndex = (ringIndex + 1) % ring.count
-        ringCount = min(ringCount + 1, ring.count)
-
-        if ringCount >= Self.momentarySubBlocks {
-            let power = meanOfLatest(Self.momentarySubBlocks)
-            currentMomentaryPower = power
-            momentaryMaxPower = max(momentaryMaxPower, power)
-            append(&blockPowers, power, into: &blockHistogram)
-            blocksAppended += 1
-        }
-        if ringCount >= Self.shortTermSubBlocks {
-            let power = meanOfLatest(Self.shortTermSubBlocks)
-            currentShortTermPower = power
-            shortTermMaxPower = max(shortTermMaxPower, power)
-            append(&shortTermPowers, power, into: &shortTermHistogram)
-        }
-    }
-
-    private func meanOfLatest(_ count: Int) -> Double {
-        var total = 0.0
-        for offset in 1...count {
-            total += ring[(ringIndex - offset + ring.count) % ring.count]
-        }
-        return total / Double(count)
-    }
-
-    private func append(_ array: inout [Double], _ value: Double, into histogram: inout LoudnessHistogram) {
-        array.append(value)
-        histogram.add(power: value)
-        if array.count > historyLimit + 1_000 {
-            for old in array[0..<1_000] { histogram.remove(power: old) }
-            array.removeFirst(1_000)
-        }
+    /// Interleaved frames read in place: channel c of frame n at `frames[n * stride + c]`, `stride` at least the
+    /// channel count (a wider stride skips the trailing values).
+    mutating func process(interleaved frames: UnsafePointer<Float>, stride: Int, frameCount: Int) {
+        guard frameCount > 0, stride >= channels.count else { return }
+        _ = n60_measure_loudness_process_interleaved(handle.meter, frames, UInt32(stride), UInt64(frameCount))
     }
 
     /// Adds one block and one short-term window without audio (tests reach the 24 h trim this way).
     mutating func appendSyntheticForTesting(blockPower: Double, shortTermPower: Double) {
-        append(&blockPowers, blockPower, into: &blockHistogram)
-        append(&shortTermPowers, shortTermPower, into: &shortTermHistogram)
-        blocksAppended += 1
+        _ = n60_measure_loudness_append_synthetic(handle.meter, blockPower, shortTermPower)
     }
 
     /// The input stopped being contiguous (the window was hidden, or capture
     /// frames were dropped). Momentary and short-term windows restart; the
     /// integrated history is kept, and marked gapped when frames were lost.
     mutating func markDiscontinuity(gapped lost: Bool) {
-        for i in filters.indices { filters[i].reset() }
-        fill = 0
-        sum = 0
-        ringIndex = 0
-        ringCount = 0
-        currentMomentaryPower = nil
-        currentShortTermPower = nil
-        if lost { gapped = true }
+        n60_measure_loudness_mark_discontinuity(handle.meter, lost ? 1 : 0)
     }
 
     /// Clears every measurement, including integrated loudness, range, maxima
     /// and the gapped flag.
     mutating func reset() {
-        markDiscontinuity(gapped: false)
-        blockPowers.removeAll(keepingCapacity: true)
-        shortTermPowers.removeAll(keepingCapacity: true)
-        blockHistogram.removeAll()
-        shortTermHistogram.removeAll()
-        momentaryMaxPower = 0
-        shortTermMaxPower = 0
-        gapped = false
-        cachedIntegrated = nil
-        cachedRange = nil
-        cachedAtCount = -1
-        blocksAppended = 0
+        n60_measure_loudness_reset(handle.meter)
     }
 
     /// Readout for the display. The integrated and range values are recomputed
     /// at most once per second of new blocks; use `exactReadout()` in tests.
-    mutating func readout() -> LoudnessReadout {
-        if cachedAtCount < 0 || blocksAppended - cachedAtCount >= 10 {
-            cachedIntegrated = blockHistogram.integratedLoudness()
-            cachedRange = shortTermHistogram.loudnessRange()
-            cachedAtCount = blocksAppended
-        }
-        return makeReadout()
-    }
+    mutating func readout() -> LoudnessReadout { read(exact: false) }
 
-    mutating func exactReadout() -> LoudnessReadout {
-        refreshGatedValues()
-        return makeReadout()
-    }
+    mutating func exactReadout() -> LoudnessReadout { read(exact: true) }
 
-    private mutating func refreshGatedValues() {
-        cachedIntegrated = Self.integratedLoudness(blockPowers: blockPowers)
-        cachedRange = Self.loudnessRange(shortTermPowers: shortTermPowers)
-        cachedAtCount = blocksAppended
-    }
-
-    private func makeReadout() -> LoudnessReadout {
-        func lufs(_ power: Double?) -> Double? {
-            guard let power, power > 0 else { return nil }
-            return Self.loudness(power: power)
-        }
+    private func read(exact: Bool) -> LoudnessReadout {
+        var r = n60_measure_loudness_readout()
+        r.structSize = UInt32(MemoryLayout<n60_measure_loudness_readout>.size)
+        guard n60_measure_loudness_read(handle.meter, exact ? 1 : 0, &r) == N60_MEASURE_OK else { return .empty }
+        func value(_ v: Double) -> Double? { v.isNaN ? nil : v }
         return LoudnessReadout(
-            momentary: lufs(currentMomentaryPower),
-            shortTerm: lufs(currentShortTermPower),
-            integrated: cachedIntegrated,
-            range: cachedRange,
-            momentaryMax: lufs(momentaryMaxPower),
-            shortTermMax: lufs(shortTermMaxPower),
-            isGapped: gapped,
-            measuredSeconds: Double(blockPowers.count > 0 ? blockPowers.count + 3 : 0) * 0.1
+            momentary: value(r.momentary),
+            shortTerm: value(r.shortTerm),
+            integrated: value(r.integrated),
+            range: value(r.range),
+            momentaryMax: value(r.momentaryMax),
+            shortTermMax: value(r.shortTermMax),
+            isGapped: r.gapped != 0,
+            measuredSeconds: r.measuredSeconds
         )
     }
 
-    // MARK: Gating (pure, so the tests can call them directly)
+    // MARK: Gating (the core's exact gates, so the tests can call them directly)
 
     /// Tech 3341 / BS.1770-4 two-stage gate over 400 ms block powers.
     static func integratedLoudness(blockPowers: [Double]) -> Double? {
-        let absoluteGate = power(loudness: absoluteGateLUFS)
-        var total = 0.0
-        var count = 0
-        for p in blockPowers where p >= absoluteGate {
-            total += p
-            count += 1
-        }
-        guard count > 0 else { return nil }
-        let relativeGate = power(loudness: loudness(power: total / Double(count)) + integratedRelativeGateLU)
-        var gatedTotal = 0.0
-        var gatedCount = 0
-        for p in blockPowers where p >= absoluteGate && p > relativeGate {
-            gatedTotal += p
-            gatedCount += 1
-        }
-        guard gatedCount > 0 else { return nil }
-        return loudness(power: gatedTotal / Double(gatedCount))
+        let value = n60_measure_loudness_integrated(blockPowers, UInt64(blockPowers.count))
+        return value.isNaN ? nil : value
     }
 
     /// Tech 3342: gate short-term windows at -70 LUFS and 20 LU under their
     /// power mean, then the spread between the 10th and 95th percentiles.
     static func loudnessRange(shortTermPowers: [Double]) -> Double? {
-        let absoluteGate = power(loudness: absoluteGateLUFS)
-        let absolute = shortTermPowers.filter { $0 >= absoluteGate }
-        guard !absolute.isEmpty else { return nil }
-        let mean = absolute.reduce(0, +) / Double(absolute.count)
-        let relativeGate = power(loudness: loudness(power: mean) + rangeRelativeGateLU)
-        let kept = absolute.filter { $0 > relativeGate }.map { loudness(power: $0) }.sorted()
-        guard kept.count >= 2 else { return kept.isEmpty ? nil : 0 }
-        func percentile(_ p: Double) -> Double {
-            let position = p * Double(kept.count - 1)
-            let lower = Int(position.rounded(.down))
-            let upper = min(lower + 1, kept.count - 1)
-            return kept[lower] + (kept[upper] - kept[lower]) * (position - Double(lower))
-        }
-        return percentile(0.95) - percentile(0.10)
+        let value = n60_measure_loudness_range(shortTermPowers, UInt64(shortTermPowers.count))
+        return value.isNaN ? nil : value
     }
 }
 
@@ -535,7 +292,6 @@ final class ProductionLoudnessFeed {
     private(set) var output: LoudnessMeter?
     private var active = false
     private var lastDropped: UInt64 = 0
-    private var scratch: [[Float]] = Array(repeating: [], count: 4)
 
     var isActive: Bool { active }
 
@@ -568,20 +324,13 @@ final class ProductionLoudnessFeed {
     }
 
     func ingest(_ frames: UnsafeBufferPointer<N60AnalysisFrame>) {
-        guard active, !frames.isEmpty, input != nil, output != nil else { return }
-        let count = frames.count
-        for i in 0..<4 where scratch[i].count < count {
-            scratch[i] = [Float](repeating: 0, count: count)
+        guard active, let base = frames.baseAddress, !frames.isEmpty, input != nil, output != nil else { return }
+        // N60AnalysisFrame is four floats (input L, R, output L, R): the core reads each pair in place, stride 4.
+        let stride = MemoryLayout<N60AnalysisFrame>.stride / MemoryLayout<Float>.stride
+        base.withMemoryRebound(to: Float.self, capacity: frames.count * stride) { floats in
+            input?.process(interleaved: floats, stride: stride, frameCount: frames.count)
+            output?.process(interleaved: floats + 2, stride: stride, frameCount: frames.count)
         }
-        for n in 0..<count {
-            let f = frames[n]
-            scratch[0][n] = f.inputLeft
-            scratch[1][n] = f.inputRight
-            scratch[2][n] = f.outputLeft
-            scratch[3][n] = f.outputRight
-        }
-        input?.process(planar: [Array(scratch[0][0..<count]), Array(scratch[1][0..<count])])
-        output?.process(planar: [Array(scratch[2][0..<count]), Array(scratch[3][0..<count])])
     }
 
     /// Call after draining. A rising dropped-frame counter means the ring
@@ -635,8 +384,6 @@ final class WideLoudnessFeed {
     private(set) var output: LoudnessMeter?
     private var active = false
     private var lastDropped: UInt64 = 0
-    private var inputScratch: [[Float]]
-    private var outputScratch: [[Float]]
 
     var isActive: Bool { active }
 
@@ -645,8 +392,6 @@ final class WideLoudnessFeed {
         self.outputPositions = outputPositions
         input = LoudnessMeter(sampleRate: sampleRate, channels: inputPositions)
         output = outputPositions.map { LoudnessMeter(sampleRate: sampleRate, channels: $0) }
-        inputScratch = Array(repeating: [], count: inputPositions.count)
-        outputScratch = Array(repeating: [], count: outputPositions?.count ?? 0)
     }
 
     /// Resuming after a pause restarts the momentary and short-term windows but keeps the integrated history.
@@ -663,24 +408,12 @@ final class WideLoudnessFeed {
         output?.reset()
     }
 
-    /// `inputFrames` and `outputFrames` are interleaved with the position count as the stride.
+    /// `inputFrames` and `outputFrames` are interleaved with the position count as the stride (read in place).
     func ingest(input inputFrames: UnsafePointer<Float>, output outputFrames: UnsafePointer<Float>?, frames: Int) {
         guard active, frames > 0 else { return }
-        Self.deinterleave(inputFrames, frames: frames, into: &inputScratch)
-        input.process(planar: inputScratch)
-        if output != nil, let outputFrames {
-            Self.deinterleave(outputFrames, frames: frames, into: &outputScratch)
-            output?.process(planar: outputScratch)
-        }
-    }
-
-    private static func deinterleave(_ source: UnsafePointer<Float>, frames: Int, into planar: inout [[Float]]) {
-        let stride = planar.count
-        for c in 0..<stride {
-            if planar[c].count != frames { planar[c] = [Float](repeating: 0, count: frames) }
-            planar[c].withUnsafeMutableBufferPointer { buffer in
-                for n in 0..<frames { buffer[n] = source[n * stride + c] }
-            }
+        input.process(interleaved: inputFrames, stride: inputPositions.count, frameCount: frames)
+        if let outputPositions, output != nil, let outputFrames {
+            output?.process(interleaved: outputFrames, stride: outputPositions.count, frameCount: frames)
         }
     }
 

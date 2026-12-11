@@ -1919,43 +1919,50 @@ enum ProductionEQResponseMath {
         return program
     }
 
+    /// The drawn magnitude in dB at one frequency (E21 S15 part 3b, G95: `n60_eq_response_magnitude_db`): the sum of
+    /// each section's dB, clamped to +/-48 dB; 0 outside (0, fs / 2).
     static func responseDB(
         program: [EQResponseSection],
         sampleRate: Double,
         frequencyHz: Double
     ) -> Double {
-        guard sampleRate.isFinite, sampleRate > 0, frequencyHz > 0, frequencyHz < sampleRate * 0.5 else { return 0 }
-        let total = program.reduce(0.0) { partial, coefficients in
-            partial + sectionResponseDB(coefficients, sampleRate: sampleRate, frequencyHz: frequencyHz)
+        var frequency = frequencyHz
+        var db = 0.0
+        program.withCoreSections { sections, count in
+            _ = n60_eq_response_magnitude_db(sections, count, sampleRate, &frequency, 1, &db)
         }
-        return min(max(total, -48), 48)
+        return db
     }
 
-    private static func sectionResponseDB(
-        _ coefficients: EQResponseSection,
-        sampleRate: Double,
-        frequencyHz: Double
-    ) -> Double {
-        let omega = 2 * Double.pi * frequencyHz / sampleRate
-        let cos1 = cos(omega)
-        let sin1 = sin(omega)
-        let cos2 = cos(2 * omega)
-        let sin2 = sin(2 * omega)
+    /// The same at every frequency in one core call.
+    static func responseDB(program: [EQResponseSection], sampleRate: Double, frequencies: [Double]) -> [Double] {
+        var db = [Double](repeating: 0, count: frequencies.count)
+        program.withCoreSections { sections, count in
+            _ = n60_eq_response_magnitude_db(sections, count, sampleRate, frequencies, UInt32(frequencies.count), &db)
+        }
+        return db
+    }
+}
 
-        let b0 = coefficients.b0
-        let b1 = coefficients.b1
-        let b2 = coefficients.b2
-        let a1 = coefficients.a1
-        let a2 = coefficients.a2
-
-        let nr = b0 + b1 * cos1 + b2 * cos2
-        let ni = -b1 * sin1 - b2 * sin2
-        let dr = 1 + a1 * cos1 + a2 * cos2
-        let di = -a1 * sin1 - a2 * sin2
-        let numerator = nr * nr + ni * ni
-        let denominator = dr * dr + di * di
-        guard numerator.isFinite, denominator.isFinite, numerator > 1.0e-20, denominator > 1.0e-20 else { return 0 }
-        return 10 * log10(numerator / denominator)
+extension Array where Element == EQResponseSection {
+    /// Calls `body` with the sections as count x 5 doubles (b0, b1, b2, a1, a2), the layout the core's EQ response
+    /// functions read, without copying (`EQResponseSection` is five stored doubles in that order).
+    func withCoreSections<R>(_ body: (UnsafePointer<Double>?, UInt32) -> R) -> R {
+        precondition(
+            MemoryLayout<EQResponseSection>.stride == 5 * MemoryLayout<Double>.stride
+                && MemoryLayout<EQResponseSection>.offset(of: \.b0) == 0
+                && MemoryLayout<EQResponseSection>.offset(of: \.b1) == MemoryLayout<Double>.stride
+                && MemoryLayout<EQResponseSection>.offset(of: \.b2) == 2 * MemoryLayout<Double>.stride
+                && MemoryLayout<EQResponseSection>.offset(of: \.a1) == 3 * MemoryLayout<Double>.stride
+                && MemoryLayout<EQResponseSection>.offset(of: \.a2) == 4 * MemoryLayout<Double>.stride,
+            "EQResponseSection must be five packed doubles"
+        )
+        return withUnsafeBufferPointer { buffer in
+            guard let base = buffer.baseAddress else { return body(nil, 0) }
+            return base.withMemoryRebound(to: Double.self, capacity: buffer.count * 5) { doubles in
+                body(doubles, UInt32(buffer.count))
+            }
+        }
     }
 }
 
