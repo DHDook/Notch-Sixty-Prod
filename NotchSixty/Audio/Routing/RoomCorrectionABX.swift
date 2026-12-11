@@ -40,24 +40,11 @@ struct RoomCorrectionABXMatch: Equatable, Sendable {
     /// Mean magnitude in dB over the 500 Hz to 2 kHz band, evaluated on a 1/12-octave grid
     /// by direct DFT in double precision.
     static func bandLevelDB(taps: [Float], sampleRate: Double) -> Double {
-        var power = 0.0
-        var count = 0
-        var f = bandLowHz
-        let step = pow(2.0, 1.0 / 12.0)
-        while f <= bandHighHz * 1.0000001 {
-            let w = 2.0 * Double.pi * f / sampleRate
-            var re = 0.0, im = 0.0
-            for (n, t) in taps.enumerated() {
-                let a = w * Double(n)
-                re += Double(t) * cos(a)
-                im -= Double(t) * sin(a)
-            }
-            power += re * re + im * im
-            count += 1
-            f *= step
+        // E21 S15 part 3d (G98): the direct-DFT band level runs in the core.
+        taps.withUnsafeBufferPointer {
+            n60_measure_fir_band_level_db(
+                $0.baseAddress, UInt64($0.count), sampleRate, bandLowHz, bandHighHz, 12)
         }
-        guard count > 0, power > 0 else { return -.infinity }
-        return 10.0 * log10(power / Double(count))
     }
 
     static func make(

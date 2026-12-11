@@ -40,18 +40,18 @@ extension RoomCorrectionABXMatch {
     /// Per-lane 500 Hz to 2 kHz power (linear) of the stage that corrects `lane`; a lane with no stage is flat.
     static func lanePower(plan: RoomCorrectionLanePlan, lane: Int) throws -> Double {
         guard let stage = plan.stages.first(where: { $0.laneMask & (UInt64(1) << UInt64(lane)) != 0 }) else { return 1 }
-        var frequencies: [Double] = []
-        var f = bandLowHz
-        let step = pow(2.0, 1.0 / 12.0)
-        while f <= bandHighHz * 1.0000001 {
-            frequencies.append(f)
-            f *= step
+        // E21 S15 part 3d (G98): the 1/12-octave grid and the power mean run in the core.
+        let gridCount = Int(n60_measure_octave_grid(bandLowHz, bandHighHz, 12, nil, 0))
+        var frequencies = [Double](repeating: 0, count: gridCount)
+        frequencies.withUnsafeMutableBufferPointer {
+            _ = n60_measure_octave_grid(bandLowHz, bandHighHz, 12, $0.baseAddress, UInt64($0.count))
         }
         let response = try RoomCorrectionCore.filterResponse(
             sampleRate: plan.sampleRate, taps: stage.taps, twoBand: stage.twoBand,
             declaredLatencyFrames: plan.declaredLatencyFrames, frequencies: frequencies)
-        let power = response.magnitudeDB.reduce(0.0) { $0 + pow(10, $1 / 10) }
-        return power / Double(frequencies.count)
+        return response.magnitudeDB.withUnsafeBufferPointer {
+            n60_measure_power_mean_from_db($0.baseAddress, UInt64($0.count))
+        }
     }
 
     /// Matches two lane plans: one global trim (the candidate level is the power mean over `programLanes`), and the

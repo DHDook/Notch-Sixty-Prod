@@ -126,7 +126,7 @@ final class SpectrogramBitActivityTests: XCTestCase {
 
     func testSixteenBitContentInAWordOfTwentyFourReadsSixteen() {
         for rate in Self.rates {
-            var meter = BitActivityMeter()
+            let meter = BitActivityMeter()
             let x = quantised(16, gain: 1, count: Int(rate * 0.5), rate: rate)
             meter.process(left: x, right: x)
             for channel in meter.readout() {
@@ -141,7 +141,7 @@ final class SpectrogramBitActivityTests: XCTestCase {
     func testHalfDecibelScaledSignalReadsScaled() {
         let gain = pow(10, -0.5 / 20)
         for rate in Self.rates {
-            var meter = BitActivityMeter()
+            let meter = BitActivityMeter()
             let x = quantised(16, gain: gain, count: Int(rate * 0.5), rate: rate)
             meter.process(left: x, right: x)
             for channel in meter.readout() {
@@ -156,14 +156,14 @@ final class SpectrogramBitActivityTests: XCTestCase {
     }
 
     func testFullTwentyFourBitContentIsNotCalledScaled() {
-        var meter = BitActivityMeter()
+        let meter = BitActivityMeter()
         let x = quantised(24, gain: 1, count: 48_000)
         meter.process(left: x, right: x)
         XCTAssertEqual(meter.readout()[0].verdict, .exact(bits: 24))
     }
 
     func testSilenceAndReset() {
-        var meter = BitActivityMeter()
+        let meter = BitActivityMeter()
         meter.process(left: [Float](repeating: 0, count: 1_000), right: [Float](repeating: 0, count: 1_000))
         XCTAssertEqual(meter.readout()[0].verdict, .silent)
         let x = quantised(16, gain: 1, count: 5_000)

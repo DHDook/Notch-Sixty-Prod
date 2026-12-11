@@ -48,14 +48,8 @@ enum BRIRPassQualityAssessor {
     /// The circular result holds positive time in its first half. Its last quarter, long after any
     /// room decay worth keeping, is taken as the noise floor.
     static func snrDB(of response: [Float]) -> Double {
-        let half = response.count / 2
-        guard half >= 64 else { return 0 }
-        let tail = response[(half - half / 4)..<half]
-        let noise = sqrt(tail.reduce(0.0) { $0 + Double($1) * Double($1) } / Double(tail.count))
-        let peak = response[0..<half].reduce(0.0) { max($0, Double(abs($1))) }
-        guard peak > 0, peak.isFinite else { return 0 }
-        guard noise > 0 else { return .infinity }
-        return 20 * log10(peak / noise)
+        // E21 S15 part 3d (G98): peak over tail RMS runs in the core.
+        response.withUnsafeBufferPointer { n60_measure_impulse_snr_db($0.baseAddress, UInt64($0.count)) }
     }
 }
 
