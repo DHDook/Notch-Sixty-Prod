@@ -367,7 +367,7 @@ final class ProductionInformationArchitectureTests: XCTestCase {
         XCTAssertEqual(Set(grouped).count, grouped.count)
         XCTAssertEqual(
             Set(grouped.map { $0.systemAreaDestination.section }
-                + ProductionSection.developerTools + [.dashboard, .signalPath, .speaker3D, .upmixer])
+                + ProductionSection.developerTools + [.dashboard, .signalPath, .speaker3D, .upmixer, .playbackAdaptation])
                 .union(ProductionSection.allCases.filter { $0.systemAreaDestination.section == .system }),
             Set(ProductionSection.allCases),
             "every section is in the sidebar or the Developer menu (.system is the System area row)"
