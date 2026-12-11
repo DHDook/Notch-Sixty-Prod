@@ -131,14 +131,28 @@ enum EQHeadroomPredictor {
         return frequencies
     }
 
-    // MARK: Complex response
-
-    /// A complex response value (read by the comparison loudness match and the group editor).
-    struct Complex {
-        var re: Double
-        var im: Double
-        var magnitude: Double { hypot(re, im) }
-        var power: Double { re * re + im * im }
+    /// The peak of one cascade over the headroom grid, in dB (E21 S15 part 3c, G102): the core's linked-mode walk
+    /// (`n60_eq_headroom_predict`, one lane, no groups), so the group readout and the session badge share one grid rule.
+    /// 0 dB for an invalid rate (no session yet); a refused problem otherwise is a programming error (debug assert).
+    static func peakGainDB(_ sections: [EQResponseSection], sampleRate: Double, bandCentres: [Double]) -> Double {
+        guard sampleRate.isFinite, sampleRate > 0 else { return 0 }
+        var status: Int32 = 0
+        var result = n60_eq_headroom_result()
+        result.structSize = UInt32(MemoryLayout<n60_eq_headroom_result>.size)
+        sections.withCoreSections { pointer, count in
+            bandCentres.withUnsafeBufferPointer { centres in
+                var problem = n60_eq_headroom_problem()
+                problem.structSize = UInt32(MemoryLayout<n60_eq_headroom_problem>.size)
+                problem.channelMode = N60_EQ_HEADROOM_LINKED
+                problem.sampleRate = sampleRate
+                problem.lanes.0 = n60_eq_headroom_lane(sections: pointer, sectionCount: count, reserved: 0)
+                problem.bandCentreCount = UInt32(centres.count)
+                problem.bandCentres = centres.baseAddress
+                status = n60_eq_headroom_predict(&problem, &result)
+            }
+        }
+        assert(status == 1, "n60_eq_headroom_predict refused the group peak problem")
+        return result.peakGainDb
     }
 
     static func sections(
@@ -147,17 +161,6 @@ enum EQHeadroomPredictor {
     ) -> [EQResponseSection] {
         let limited = bands.map(upwardLimit(of:))
         return programFor?(limited, sampleRate) ?? ProductionEQResponseMath.compile(bands: limited, sampleRate: sampleRate)
-    }
-
-    /// H(e^jw) of the cascade at one frequency (`n60_eq_response_complex`).
-    static func response(_ sections: [EQResponseSection], sampleRate: Double, frequency: Double) -> Complex {
-        var frequency = frequency
-        var re = 1.0
-        var im = 0.0
-        sections.withCoreSections { pointer, count in
-            _ = n60_eq_response_complex(pointer, count, sampleRate, &frequency, 1, &re, &im)
-        }
-        return Complex(re: re, im: im)
     }
 }
 
@@ -178,7 +181,12 @@ struct EQClipMonitor: Equatable, Sendable {
         overRangeIsDelta: Bool,
         at time: Double
     ) {
-        let peakDB = peakLinear > 0 ? 20 * log10(Double(peakLinear)) : -Double.infinity
+        // E21 S15 part 3c (G102): the core's level conversion (clamped to -80...0 dB, the floor for silence or NaN),
+        // which keeps the -0.1 dBFS comparison exact.
+        var amplitude = Double(peakLinear)
+        var peakLevel: Float = 0
+        n60_measure_analyser_amplitude_to_db(&amplitude, 1, &peakLevel)
+        let peakDB = Double(peakLevel)
         let overRangeRose = overRangeIsDelta
             ? overRangeSamples > 0
             : overRangeSamples > (lastOverRange ?? overRangeSamples)
