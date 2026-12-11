@@ -1326,7 +1326,7 @@ struct ProductionMultichannelCalibrationWorkspace: View {
                             Button {
                                 actionError = nil
                                 let preference = intelligentTargetPreference
-                                // E38 S21 (I9): the generator runs off the main actor.
+                                // E38 S22 (I9): the generator runs off the main actor.
                                 Task { @MainActor in
                                     do {
                                         _ = try await calibration

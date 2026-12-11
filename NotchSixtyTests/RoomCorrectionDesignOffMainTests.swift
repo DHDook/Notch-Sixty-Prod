@@ -2,7 +2,7 @@ import Foundation
 import XCTest
 @testable import NotchSixty
 
-/// E38 S21 (I9): the room-correction target, preview and FIR design run off the main actor. A main-thread stall probe
+/// E38 S22 (I9): the room-correction target, preview and FIR design run off the main actor. A main-thread stall probe
 /// fails the test when the main thread is blocked longer than `MainThreadStallProbe.budget` while they run.
 @MainActor
 final class RoomCorrectionDesignOffMainTests: XCTestCase {
@@ -82,7 +82,7 @@ final class RoomCorrectionDesignOffMainTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(probe.stop(), 0.35)
     }
 
-    /// The FIR design and its verification at each standard rate keep the main thread responsive (before S21 the
+    /// The FIR design and its verification at each standard rate keep the main thread responsive (before S22 the
     /// verification alone blocked it about 3 s per design), store the same filter as the synchronous design, and
     /// clear the in-flight count.
     func testGenerateDesignOffMainKeepsMainThreadResponsiveAtStandardRates() async throws {

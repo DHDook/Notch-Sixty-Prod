@@ -877,7 +877,7 @@ final class MultichannelCalibrationController: ObservableObject {
         return report
     }
 
-    /// E38 S21 (I9): `generateIntelligentTarget` with the generator off the main actor; the campaign evidence is
+    /// E38 S22 (I9): `generateIntelligentTarget` with the generator off the main actor; the campaign evidence is
     /// gathered and the report published on the main actor.
     @discardableResult
     func generateIntelligentTargetOffMain(

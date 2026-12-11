@@ -193,7 +193,7 @@ enum RoomCorrectionProjectControllerError: Error, Equatable, LocalizedError {
     case jointBassInstalled
     /// E38 S3: the moving-mic source cannot be used as it stands (stale, or refused by the source policy).
     case magnitudeSourceUnusable(String)
-    /// E38 S21 (I9): the project changed while a design ran off the main actor, so its result was not stored.
+    /// E38 S22 (I9): the project changed while a design ran off the main actor, so its result was not stored.
     case designInputsChanged
 
     var errorDescription: String? {
@@ -259,10 +259,10 @@ final class RoomCorrectionProjectController: ObservableObject {
     @Published private(set) var magnitudeSource: RoomCorrectionMagnitudeSource? {
         didSet { designInputsRevision &+= 1 }
     }
-    /// E38 S21 (I9): bumped on every project or moving-mic source change, so a design made off the main actor is
+    /// E38 S22 (I9): bumped on every project or moving-mic source change, so a design made off the main actor is
     /// committed only when the inputs it read are still the current ones.
     private(set) var designInputsRevision = 0
-    /// E38 S21 (I9): designs and previews running off the main actor; the page disables its design buttons while > 0.
+    /// E38 S22 (I9): designs and previews running off the main actor; the page disables its design buttons while > 0.
     @Published private(set) var designsInFlight = 0
     var isDesigning: Bool { designsInFlight > 0 }
     /// The subwoofer split for the selected Playback System (bass management, or the routed sub way).
@@ -547,7 +547,7 @@ final class RoomCorrectionProjectController: ObservableObject {
         try persistAndPublish(updated)
     }
 
-    /// E38 S21 (I9): what the intelligent target reads from the project, gathered on the main actor.
+    /// E38 S22 (I9): what the intelligent target reads from the project, gathered on the main actor.
     struct IntelligentTargetInputs: Sendable {
         let revision: Int
         let aggregate: RoomCorrectionAggregateResponse
@@ -557,7 +557,7 @@ final class RoomCorrectionProjectController: ObservableObject {
         let generator: IntelligentRoomTargetGenerator
     }
 
-    /// E38 S21 (I9): what a level-only preview or design reads from the project, gathered on the main actor.
+    /// E38 S22 (I9): what a level-only preview or design reads from the project, gathered on the main actor.
     /// `parameters` are already source-smoothed; `sampleRate` is nil for a preview.
     struct LevelDesignInputs: Sendable {
         let revision: Int
@@ -576,7 +576,7 @@ final class RoomCorrectionProjectController: ObservableObject {
         let verifier: RoomCorrectionDesignPredictionVerifier
     }
 
-    /// E38 S21 (I9): a level-only design and its verification, both made off the main actor.
+    /// E38 S22 (I9): a level-only design and its verification, both made off the main actor.
     struct VerifiedLevelDesign: Sendable {
         let design: RoomCorrectionDesign
         let verification: RoomCorrectionDesignVerificationReport?
@@ -634,7 +634,7 @@ final class RoomCorrectionProjectController: ObservableObject {
         return report
     }
 
-    /// E38 S21 (I9): `generateIntelligentTarget` with the generator off the main actor. Inputs are read and the
+    /// E38 S22 (I9): `generateIntelligentTarget` with the generator off the main actor. Inputs are read and the
     /// result stored on the main actor; a project change in between throws `designInputsChanged` and stores nothing.
     @discardableResult
     func generateIntelligentTargetOffMain(
@@ -741,7 +741,7 @@ final class RoomCorrectionProjectController: ObservableObject {
         try Self.levelPreview(levelDesignInputs(parameters: parameters, forDesign: false))
     }
 
-    /// E38 S21 (I9): `previewDesign` with the preview maths off the main actor. A project change while it runs
+    /// E38 S22 (I9): `previewDesign` with the preview maths off the main actor. A project change while it runs
     /// throws `designInputsChanged`, so the page never shows a preview of inputs that are gone.
     func previewDesignOffMain(
         parameters: RoomCorrectionDesignParameters
@@ -765,7 +765,7 @@ final class RoomCorrectionProjectController: ObservableObject {
         return try commitLevelDesign(made, revision: inputs.revision)
     }
 
-    /// E38 S21 (I9): `generateDesign` with the FIR design off the main actor. Inputs are read and the design stored
+    /// E38 S22 (I9): `generateDesign` with the FIR design off the main actor. Inputs are read and the design stored
     /// on the main actor; a project change in between throws `designInputsChanged` and stores nothing.
     @discardableResult
     func generateDesignOffMain(
@@ -778,7 +778,7 @@ final class RoomCorrectionProjectController: ObservableObject {
         return try commitLevelDesign(made, revision: inputs.revision)
     }
 
-    /// E38 S21 (I9): runs `work` on a detached user-initiated task and counts it in `designsInFlight`.
+    /// E38 S22 (I9): runs `work` on a detached user-initiated task and counts it in `designsInFlight`.
     func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
         designsInFlight += 1
         defer { designsInFlight -= 1 }
@@ -1202,7 +1202,7 @@ final class RoomCorrectionProjectController: ObservableObject {
         try persistAndPublish(updated, selectedVerification: nil)
     }
 
-    /// `selectedVerification`: the selected design's verification already made off the main actor (E38 S21), so the
+    /// `selectedVerification`: the selected design's verification already made off the main actor (E38 S22), so the
     /// main actor does not verify it again.
     private func persistAndPublish(
         _ updated: RoomCorrectionProject,

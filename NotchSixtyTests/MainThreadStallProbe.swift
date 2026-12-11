@@ -1,6 +1,6 @@
 import Foundation
 
-/// E38 S21 (I9): a main-thread stall probe for tests. It schedules a heartbeat on the main queue every
+/// E38 S22 (I9): a main-thread stall probe for tests. It schedules a heartbeat on the main queue every
 /// `interval` and records the longest gap between beats; a gap longer than the budget means the main thread was
 /// blocked (a design ran on it) for about that long. The app has no main-thread watchdog; this is the test-side one.
 @MainActor

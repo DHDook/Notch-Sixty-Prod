@@ -1188,7 +1188,7 @@ struct ProductionRoomCorrectionWorkspace: View {
         )
     }
 
-    /// E38 S21 (I9): the target, preview and design run off the main actor; the page only gathers and shows.
+    /// E38 S22 (I9): the target, preview and design run off the main actor; the page only gathers and shows.
     private func generateIntelligentTarget() {
         actionError = nil
         let preference = intelligentTargetPreference
@@ -1259,7 +1259,7 @@ struct ProductionRoomCorrectionWorkspace: View {
         let name = trimmed.isEmpty ? fallback : trimmed
         let parameters = currentDesignParameters
         // E38 S7: the lane kinds design off the main actor; level and timing falls back with a notice (Q22).
-        // E38 S21 (I9): level only designs off the main actor too.
+        // E38 S22 (I9): level only designs off the main actor too.
         let laneKind = FeatureFlags().isEnabled(.pageTimingCorrection) && designKind.isLaneKind
         if !laneKind { projects.laneDesignNotice = nil }
         let kind = designKind
