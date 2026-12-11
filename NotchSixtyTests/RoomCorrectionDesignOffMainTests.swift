@@ -74,12 +74,27 @@ final class RoomCorrectionDesignOffMainTests: XCTestCase {
             maximumBoostDB: 4, maximumCutDB: 8, requestedTapCount: Self.tapCount)
     }
 
-    /// The probe itself: a main thread blocked for 400 ms is reported, so a pass below the budget means something.
+    /// The probe itself: a main thread blocked for 400 ms is reported as a gap, and 400 ms of computing on the main
+    /// thread as CPU time, so a pass below the budgets means something.
     func testProbeReportsABlockedMainThread() {
         let probe = MainThreadStallProbe()
         probe.start()
         Thread.sleep(forTimeInterval: 0.4)
-        XCTAssertGreaterThanOrEqual(probe.stop(), 0.35)
+        XCTAssertLessThan(probe.stop(), 0.1, "sleeping costs no CPU")
+        XCTAssertGreaterThanOrEqual(probe.longestGap, 0.35)
+    }
+
+    /// E38 S23 (G89): the CPU pass mark. Spinning until the main thread has used 400 ms of CPU is reported as at least
+    /// that, whatever the host load (a loaded host only makes the spin take longer).
+    func testProbeReportsComputingOnTheMainThread() {
+        let probe = MainThreadStallProbe()
+        probe.start()
+        let start = MainThreadStallProbe.threadCPUNanoseconds()
+        var x = 0.0
+        while MainThreadStallProbe.threadCPUNanoseconds() - start < 400_000_000 { x += sin(x + 1) }
+        XCTAssertGreaterThanOrEqual(probe.stop(), 0.4)
+        XCTAssertNotNil(probe.failure("spin"))
+        XCTAssertFalse(x.isNaN)
     }
 
     /// The FIR design and its verification at each standard rate keep the main thread responsive (before S22 the
@@ -93,16 +108,19 @@ final class RoomCorrectionDesignOffMainTests: XCTestCase {
             probe.start()
             let design = try await controller.generateDesignOffMain(
                 parameters: parameters(rate: rate), name: "Off main", createdAt: created)
-            let gap = probe.stop()
-            XCTAssertLessThan(gap, MainThreadStallProbe.budget, "main thread blocked \(gap) s at \(rate) Hz")
+            probe.stop()
+            XCTAssertNil(probe.failure("\(rate) Hz"))
             XCTAssertGreaterThan(probe.beats, 1, "\(rate) Hz")
             XCTAssertFalse(controller.isDesigning)
             XCTAssertEqual(design.filter.sampleRate, rate)
             XCTAssertEqual(design.filter.leftTaps.count, Self.tapCount)
             XCTAssertEqual(controller.selectedDesign?.id, design.id)
             XCTAssertEqual(try controller.store.load(XCTUnwrap(controller.project?.id)).designs, [design])
-            // The verification made off the main actor is the one the main actor would make.
-            XCTAssertEqual(controller.selectedDesignVerification, try controller.verification(for: design), "\(rate) Hz")
+            // The verification made off the main actor is the one a fresh verifier gives.
+            XCTAssertEqual(
+                controller.selectedDesignVerification,
+                try RoomCorrectionDesignPredictionVerifier().verify(
+                    design: design, positions: XCTUnwrap(controller.project).measurements), "\(rate) Hz")
 
             // Parity with the synchronous design at the lowest and highest rate (each costs a design on main).
             guard rate == Self.standardRates.first || rate == Self.standardRates.last else { continue }
@@ -122,8 +140,8 @@ final class RoomCorrectionDesignOffMainTests: XCTestCase {
             let preview = try await controller.previewDesignOffMain(parameters: parameters(rate: rate))
             let report = try await controller.generateIntelligentTargetOffMain(
                 preference: .neutral, parameters: parameters(rate: rate), modifiedAt: Date(timeIntervalSince1970: 50))
-            let gap = probe.stop()
-            XCTAssertLessThan(gap, MainThreadStallProbe.budget, "main thread blocked \(gap) s at \(rate) Hz")
+            probe.stop()
+            XCTAssertNil(probe.failure("\(rate) Hz"))
             XCTAssertFalse(controller.isDesigning)
             XCTAssertEqual(controller.target, report.target)
             XCTAssertEqual(controller.lastGeneratedTargetReport, report)

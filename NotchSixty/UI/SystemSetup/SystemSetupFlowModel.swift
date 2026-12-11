@@ -1194,10 +1194,12 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
                     correctionPrediction = .grids(frequenciesHz: frequencies, correctionDB: finalRoom.design.lanes.map(\.grid.correctionDB))
                 }
             } else {
-                let design = try roomProjects.generateDesign(
+                // E38 S23 (I9, G85): the design and its verification run off the main actor; the verification made with
+                // the design is remembered, so the report and the deploy check reuse it.
+                let design = try await roomProjects.generateDesignOffMain(
                     parameters: SystemSetupCorrectionPlan.parameters(limitHz: correctionLimitHz), name: "Guided Setup \(correctionTarget.title)")
-                let report = try roomProjects.verification(for: design)
-                try roomProjects.deploySelectedDesign()
+                let report = try await roomProjects.verificationOffMain(for: design)
+                try await roomProjects.deploySelectedDesignOffMain()
                 seatPredictions = SystemSetupSeatPrediction.make(from: report)
                 if let predicted = design.predictedLeftResponse, let measured = roomProjects.project?.aggregate?.leftResponse {
                     correctionPrediction = .responses(predicted: predicted, measured: measured)

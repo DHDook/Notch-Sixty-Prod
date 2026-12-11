@@ -68,6 +68,9 @@ enum MultichannelCalibrationCampaignError: Error, Equatable, LocalizedError {
     case predictionRequired
     case predictionRejected([String])
     case intelligentTargetRequiresCompleteCampaign
+    /// E38 S23 (I9, G88): the campaign (seats, measurements, routing, rate or target) changed while a target or design
+    /// ran off the main actor, so its result was not kept.
+    case campaignChangedDuringDesign
 
     var errorDescription: String? {
         switch self {
@@ -105,6 +108,8 @@ enum MultichannelCalibrationCampaignError: Error, Equatable, LocalizedError {
             return "Calibration prediction blocked deployment: " + reasons.joined(separator: " ")
         case .intelligentTargetRequiresCompleteCampaign:
             return "Complete all included speaker measurements before generating an adaptive calibration target."
+        case .campaignChangedDuringDesign:
+            return "The speaker calibration changed while the target or design was being made, so it was not kept. Make it again."
         }
     }
 }
@@ -252,20 +257,27 @@ final class MultichannelCalibrationController: ObservableObject {
     private var takeAttempt = 0
     private var retakeTransport: (() throws -> any MultichannelCalibrationTransporting)?
     private var keptTakeDropouts: UInt64 = 0
-    private var campaignSystemID: UUID?
-    private var campaignSignature = ""
-    private var campaignSampleRate = 0.0
+    private var campaignSystemID: UUID? { didSet { campaignRevision &+= 1 } }
+    private var campaignSignature = "" { didSet { campaignRevision &+= 1 } }
+    private var campaignSampleRate = 0.0 { didSet { campaignRevision &+= 1 } }
+    /// E38 S23 (I9, G88): bumped on every change a target or design reads (seats, measurements, way captures, the
+    /// campaign's system, routing and rate, and the target), so work made off the main actor is kept only when the
+    /// campaign it read is still the current one.
+    private(set) var campaignRevision = 0
+    /// E38 S23 (I9): targets and designs running off the main actor; the page disables its buttons while > 0.
+    @Published private(set) var designsInFlight = 0
+    var isDesigning: Bool { designsInFlight > 0 }
 
     @Published private(set) var state: MultichannelCalibrationCampaignState = .idle
-    @Published private(set) var seats: [MultichannelCalibrationSeat] = []
-    @Published private(set) var measurements: [MultichannelCalibrationMeasurement] = []
+    @Published private(set) var seats: [MultichannelCalibrationSeat] = [] { didSet { campaignRevision &+= 1 } }
+    @Published private(set) var measurements: [MultichannelCalibrationMeasurement] = [] { didSet { campaignRevision &+= 1 } }
     /// E19 S10b (G36): per-way captures at each seat (routed setups only); see `MultichannelWayCaptures.swift`.
-    @Published private(set) var wayCaptures: [MultichannelWayCapture] = []
+    @Published private(set) var wayCaptures: [MultichannelWayCapture] = [] { didSet { campaignRevision &+= 1 } }
     @Published private(set) var latestDesign: MultichannelCalibrationDesign?
     @Published private(set) var latestPrediction:
         CalibrationPredictionReport?
     @Published private(set) var intelligentTargetReport:
-        IntelligentTargetGenerationReport?
+        IntelligentTargetGenerationReport? { didSet { campaignRevision &+= 1 } }
     @Published private(set) var lastErrorDescription: String?
     /// Set when starting a measurement stopped normal playback (E24 S2).
     @Published private(set) var playbackNotice: String?
@@ -878,18 +890,28 @@ final class MultichannelCalibrationController: ObservableObject {
     }
 
     /// E38 S22 (I9): `generateIntelligentTarget` with the generator off the main actor; the campaign evidence is
-    /// gathered and the report published on the main actor.
+    /// gathered and the report published on the main actor. E38 S23 (G88): a campaign change in between throws
+    /// `campaignChangedDuringDesign` and publishes nothing.
     @discardableResult
     func generateIntelligentTargetOffMain(
         preference: IntelligentTargetPreference
     ) async throws -> IntelligentTargetGenerationReport {
         let request = try intelligentTargetRequest()
+        let revision = campaignRevision
         let generator = IntelligentRoomTargetGenerator()
-        let report = try await Task.detached(priority: .userInitiated) {
+        let report = try await offMain {
             try generator.generate(samples: request.samples, parameters: request.parameters, preference: preference)
-        }.value
+        }
+        guard revision == campaignRevision else { throw MultichannelCalibrationCampaignError.campaignChangedDuringDesign }
         publishIntelligentTarget(report)
         return report
+    }
+
+    /// E38 S23 (I9): runs `work` on a detached user-initiated task and counts it in `designsInFlight`.
+    private func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        designsInFlight += 1
+        defer { designsInFlight -= 1 }
+        return try await Task.detached(priority: .userInitiated, operation: work).value
     }
 
     private func publishIntelligentTarget(_ report: IntelligentTargetGenerationReport) {
@@ -981,6 +1003,9 @@ final class MultichannelCalibrationController: ObservableObject {
         let measurements = measurements
         let bassEnabled = planBassEnabled
         let measuredAt = measurements.compactMap { $0.channel.capturedAt }.max() ?? Date()
+        let revision = campaignRevision
+        designsInFlight += 1
+        defer { designsInFlight -= 1 }
         do {
             let result = try await Self.runOnLargeStack { [designer, predictionVerifier] in
                 let design = try designer.design(
@@ -1001,11 +1026,17 @@ final class MultichannelCalibrationController: ObservableObject {
                 )
                 return (design, prediction)
             }
+            // E38 S23 (G88): a design of a campaign that changed meanwhile is not kept.
+            guard revision == campaignRevision else { throw MultichannelCalibrationCampaignError.campaignChangedDuringDesign }
             latestDesign = result.0
             latestPrediction = result.1
             state = .reviewing
             lastErrorDescription = nil
             return result.0
+        } catch MultichannelCalibrationCampaignError.campaignChangedDuringDesign {
+            // Not a failure of the campaign (a measurement may be running now): say why and keep its state.
+            lastErrorDescription = MultichannelCalibrationCampaignError.campaignChangedDuringDesign.errorDescription
+            throw MultichannelCalibrationCampaignError.campaignChangedDuringDesign
         } catch {
             fail(error)
             throw error
