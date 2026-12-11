@@ -61,23 +61,23 @@ final class CrossoverPhaseFigures: ObservableObject {
     }
 
     /// Whether `mode` may be chosen under `budget` (minimum always; others once designed within it).
-    func allows(_ mode: CrossoverPhaseMode, budget: CrossoverLatencyBudget) -> Bool {
+    func allows(_ mode: CrossoverPhaseMode, budget: CrossoverLatencyBudget, restoreFrames: Int = 0) -> Bool {
         guard mode != .minimum else { return true }
         guard let inputs, let outcome = outcomes[mode] else { return false }
-        return outcome.fits(budget, sampleRate: inputs.sampleRate)
+        return outcome.fits(budget, sampleRate: inputs.sampleRate, restoreFrames: restoreFrames)
     }
 
-    func label(_ mode: CrossoverPhaseMode, budget: CrossoverLatencyBudget) -> String {
+    func label(_ mode: CrossoverPhaseMode, budget: CrossoverLatencyBudget, restoreFrames: Int = 0) -> String {
         guard mode != .minimum else { return "\(mode.displayName) (no added delay)" }
         guard let inputs, let outcome = outcomes[mode] else { return "\(mode.displayName) (working out the delay…)" }
-        return "\(mode.displayName) (\(Self.figure(outcome, budget: budget, sampleRate: inputs.sampleRate)))"
+        return "\(mode.displayName) (\(Self.figure(outcome, budget: budget, sampleRate: inputs.sampleRate, restoreFrames: restoreFrames)))"
     }
 
-    static func figure(_ outcome: BassPhaseDesignOutcome, budget: CrossoverLatencyBudget, sampleRate: Double) -> String {
+    static func figure(_ outcome: BassPhaseDesignOutcome, budget: CrossoverLatencyBudget, sampleRate: Double, restoreFrames: Int = 0) -> String {
         switch outcome {
         case .designed:
             let ms = Self.milliseconds(outcome.addedSeconds(sampleRate: sampleRate) ?? 0)
-            return outcome.fits(budget, sampleRate: sampleRate) ? "\(ms) ms" : "needs \(ms) ms"
+            return outcome.fits(budget, sampleRate: sampleRate, restoreFrames: restoreFrames) ? "\(ms) ms" : "needs \(ms) ms"
         case .exceedsLargestBudget: return "needs more than 250 ms"
         case .failed: return "not available at this rate"
         }
@@ -88,7 +88,7 @@ final class CrossoverPhaseFigures: ObservableObject {
     /// The line under the picker: what plays and why.
     static func status(
         choice: CrossoverPhaseChoice, outcome: BassPhaseDesignOutcome?, sampleRate: Double, lowLatency: Bool,
-        unsupportedPath: Bool = false
+        unsupportedPath: Bool = false, restoreFrames: Int = 0
     ) -> String {
         let name = choice.mode.displayName
         if choice.mode == .minimum { return "Minimum phase adds no delay." }
@@ -98,12 +98,12 @@ final class CrossoverPhaseFigures: ObservableObject {
         let budget = choice.budget
         guard let outcome else { return "Preparing the \(name.lowercased()) filters; minimum phase plays until they are ready." }
         switch outcome {
-        case .designed where outcome.fits(budget, sampleRate: sampleRate):
+        case .designed where outcome.fits(budget, sampleRate: sampleRate, restoreFrames: restoreFrames):
             let ms = milliseconds(outcome.addedSeconds(sampleRate: sampleRate) ?? 0)
             let khz = (sampleRate / 1_000).formatted(.number.precision(.fractionLength(0...1)))
             return "\(name) adds \(ms) ms at \(khz) kHz, included in the lip-sync delay."
         default:
-            return "\(name) \(figure(outcome, budget: budget, sampleRate: sampleRate)), more than the budget; "
+            return "\(name) \(figure(outcome, budget: budget, sampleRate: sampleRate, restoreFrames: restoreFrames)), more than the budget; "
                 + "minimum phase plays."
         }
     }
@@ -118,6 +118,8 @@ struct CrossoverPhasePicker: View {
     let lowLatency: Bool
     let notice: String?
     var unsupportedPath = false
+    /// E38 S19 (Q31): frames the Transients & Contrast separation engine takes from the Music-only budget.
+    var restoreFrames = 0
     @StateObject private var figures = CrossoverPhaseFigures()
     /// E38 S10 part 2 (G55): bumped when the engine records a new live split, so the figure is read again.
     @State private var liveSplitRevision = 0
@@ -131,8 +133,8 @@ struct CrossoverPhasePicker: View {
         VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
             Picker("Crossover phase", selection: $choice.mode) {
                 ForEach(CrossoverPhaseMode.allCases) { mode in
-                    Text(figures.label(mode, budget: choice.budget)).tag(mode)
-                        .selectionDisabled(!figures.allows(mode, budget: choice.budget))
+                    Text(figures.label(mode, budget: choice.budget, restoreFrames: restoreFrames)).tag(mode)
+                        .selectionDisabled(!figures.allows(mode, budget: choice.budget, restoreFrames: restoreFrames))
                 }
             }
             .accessibilityIdentifier("speakers-crossover-phase")
@@ -146,7 +148,7 @@ struct CrossoverPhasePicker: View {
             }
             Text(CrossoverPhaseFigures.status(
                 choice: choice, outcome: figures.outcomes[choice.mode], sampleRate: sampleRate, lowLatency: lowLatency,
-                unsupportedPath: unsupportedPath))
+                unsupportedPath: unsupportedPath, restoreFrames: restoreFrames))
                 .font(DesignType.caption.font).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("speakers-crossover-phase-status")
@@ -169,12 +171,18 @@ struct CrossoverPhaseContext: Equatable {
     var notice: String?
     /// The running output cannot play a phase mode yet (routed ways, the two-channel stereo transport).
     var unsupportedPath = false
+    /// E38 S19 (Q31): frames the Transients & Contrast separation engine takes from the Music-only budget (0 unless it plays).
+    var restoreFrames = 0
 
     @MainActor
     static func current(engine: AudioIOEngine, notice: String?) -> CrossoverPhaseContext {
-        CrossoverPhaseContext(
-            sampleRate: engine.selectedOutputDevice?.nominalSampleRate ?? 48_000,
+        let rate = engine.selectedOutputDevice?.nominalSampleRate ?? 48_000
+        return CrossoverPhaseContext(
+            sampleRate: rate,
             lowLatency: engine.lowLatencyOutputProfileActive, notice: notice,
-            unsupportedPath: engine.crossoverPhaseUnsupportedPath)
+            unsupportedPath: engine.crossoverPhaseUnsupportedPath,
+            restoreFrames: engine.restoreBudgetFrames(
+                dynamics: engine.dynamicsConfiguration, bass: engine.bassManagementConfiguration, sampleRate: rate,
+                laneCount: engine.restoreLaneCount))
     }
 }

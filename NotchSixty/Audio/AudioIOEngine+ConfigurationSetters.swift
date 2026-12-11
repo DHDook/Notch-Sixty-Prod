@@ -284,7 +284,8 @@ extension AudioIOEngine {
             if let session = transportSession {
                 // E28 S8: the stereo graph is built with the new configuration's extras (the stored one is replaced below).
                 session.setDynamicsExtras(DynamicsGraphExtras.make(
-                    configuration, sampleRate: session.outputFormat.sampleRate, flagOn: FeatureFlags().isEnabled(.dynamicsExtras)))
+                    configuration, sampleRate: session.outputFormat.sampleRate, flagOn: FeatureFlags().isEnabled(.dynamicsExtras),
+                    restoreContext: restoreEngineContext(bass: bassManagementConfiguration, laneCount: 2)))
                 let oldProtection = try renderDynamicsConfiguration().makeProtectionSnapshot(sampleRate: session.outputFormat.sampleRate)
                 let graph = try renderStereoEQConfiguration.makeGraphSnapshotStorage(
                     sampleRate: session.outputFormat.sampleRate,

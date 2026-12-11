@@ -201,7 +201,7 @@ enum SpeakerRoutingCompiler {
                    let c = compensations[ownerSpeaker] {
                     if let merged = Self.compensatedDriverFIR(c, linearisation: driverFIR, firScheme: base.firScheme) {
                         // G54: the budget covers C and the way's linearisation together (the group delays add).
-                        if let policy = phase, Int(merged.latencyFrames) > policy.budget.frames(sampleRate: base.sampleRate) {
+                        if let policy = phase, Int(merged.latencyFrames) > policy.budget.frames(sampleRate: base.sampleRate, restoreFrames: policy.restoreFrames) {
                             let ms = Double(merged.latencyFrames) / base.sampleRate * 1_000
                             failedSpeakers[ownerSpeaker] = .overBudget(milliseconds: ms)
                         } else {

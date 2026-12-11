@@ -1,8 +1,8 @@
 // E38 S18 (docs/epics/E38.md design note I7b): the N60_STAGE_DYN_RESTORE_HPR graph stage at the eight standard rates.
 // Transparency (Attacks 0 and Contrast 0 is a bit-exact delay, LFE lane too), latency, Attacks lift and soften on drum-like
 // hits, the smooth S-shaped Contrast law (properties, and its gain movement against the retired knee law), the Contrast
-// gain on a loud passage, LFE exclusion, the -1 dBFS ceiling, live edits, block-size independence, rest reset, rebuild
-// carry, validation (including the Q32 lane cap) and the per-call work bound of the separator (G69).
+// gain on a loud passage, LFE exclusion, the -1 dBFS ceiling, live edits, block-size independence, rest reset, no carry
+// across a rebuild (G76), validation (including the Q32 lane cap) and the per-call work bound of the separator (G69).
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -192,6 +192,17 @@ void testTransparent(double rate) {
     Rig rig;
     const size_t L = latencyOf(rate, rig, p);
     check(L > 0 && L == (size_t)n60::restore_hpr::Separator::latencyFor(rate) + std::max<size_t>(1, (size_t)(0.005 * rate + 0.5)), "latency is separator plus look-ahead", rate, double(L));
+    // S19: the host charges this against the crossover budget, so the pure helper must equal the graph's reported latency.
+    check(n60_restore_hpr_latency_frames(rate) == L, "n60_restore_hpr_latency_frames equals the graph latency", rate, double(n60_restore_hpr_latency_frames(rate)));
+    {
+        const double eff = n60_restore_hpr_effective_low_corner_hz(rate, 120.0);
+        const double bin = rate / n60::restore_hpr::Separator::frameLengthB(rate);
+        check(std::fabs(eff - bin * 4.0 / 3.0) < 1e-9 && eff > 120.0 && eff < 300.0, "effective low corner follows the stage-B bin", rate, eff);
+        check(n60_restore_hpr_effective_low_corner_hz(rate, 1000.0) == 1000.0, "a high corner is unchanged", rate);
+    }
+    check(n60_restore_hpr_lanes_fit(8, 384000.0) == 1 && n60_restore_hpr_lanes_fit(9, 384000.0) == 0 && n60_restore_hpr_lanes_fit(64, 48000.0) == 1
+              && n60_restore_hpr_lanes_fit(65, 48000.0) == 0 && n60_restore_hpr_lanes_fit(0, 48000.0) == 0, "lane cap helper", rate);
+    check(n60_restore_hpr_latency_frames(4000.0) == 0 && n60_restore_hpr_latency_frames(0.0) == 0, "latency outside 8..768 kHz is 0", rate);
     const Lanes y = render(rate, rig, p, {m, m}, {}, nullptr);
     size_t bad = 0;
     for (size_t i = 0; i < m.size(); ++i) {

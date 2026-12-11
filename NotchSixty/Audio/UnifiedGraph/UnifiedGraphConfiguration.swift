@@ -98,7 +98,8 @@ struct UnifiedGraphStereoStages: Equatable, Sendable {
     var loudness: [Float]?
     /// E6 S12d: the three-band multiband compressor (MULTIBAND, 29 parameters; 43 with the E28 S7c extras); nil when off.
     var multiband: [Float]?
-    /// E38 S14 (graph ABI v63): Transients & Contrast (`N60_STAGE_DYN_RESTORE`, 14 parameters); nil when off.
+    /// E38 S14 (graph ABI v63): Transients & Contrast (`N60_STAGE_DYN_RESTORE`, 14 parameters); nil when off. E38 S19 (graph ABI v64):
+    /// 11 parameters select the HPR engine (`N60_STAGE_DYN_RESTORE_HPR`); `UnifiedGraphRestoreEngine.kind(paramCount:)` maps the count.
     var restore: [Float]?
     /// Program convolution (kernel: after the EQ, before the compressor).
     var programFIR: UnifiedGraphFIRProgram?
@@ -437,8 +438,8 @@ struct UnifiedGraphConfiguration: Equatable, Sendable {
             add(N60_STAGE_EXPANDER, Self.expanderStageId, mask: programMask, params: params)
         }
         if let params = stereo.restore {
-            guard params.count == Int(N60_RESTORE_PARAM_COUNT) else { throw UnifiedGraphError.invalidConfiguration("restore") }
-            add(N60_STAGE_DYN_RESTORE, Self.restoreStageId, mask: programMask, params: params)
+            guard let kind = UnifiedGraphRestoreEngine.kind(paramCount: params.count) else { throw UnifiedGraphError.invalidConfiguration("restore") }
+            add(kind, Self.restoreStageId, mask: programMask, params: params)
         }
         // Kernel-parity order only: the compressor then runs after the room and speaker convolvers (CORE_DYNAMICS),
         // past this point, so a tap here would not hold it. No tap is added; readers see it unavailable.

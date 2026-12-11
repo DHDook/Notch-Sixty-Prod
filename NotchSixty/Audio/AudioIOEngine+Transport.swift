@@ -579,7 +579,8 @@ extension AudioIOEngine {
         session.setInitialStereoAlignment(stereoAlignment)
         session.setInitialCrosstalk(speaker3DStereoParameters(sampleRate: session.outputFormat.sampleRate))
         session.setDynamicsExtras(DynamicsGraphExtras.make(
-            dynamicsConfiguration, sampleRate: session.outputFormat.sampleRate, flagOn: FeatureFlags().isEnabled(.dynamicsExtras)))
+            dynamicsConfiguration, sampleRate: session.outputFormat.sampleRate, flagOn: FeatureFlags().isEnabled(.dynamicsExtras),
+            restoreContext: restoreEngineContext(bass: bassManagementConfiguration, laneCount: 2)))
         session.setInitialAnalyserTaps(installed: analyserTapsInstalled)
         try session.configureHeadphoneDSP(
             headphoneSnapshot, profile: headphoneSnapshot == nil ? nil : headphoneDeviceProfileConfiguration)

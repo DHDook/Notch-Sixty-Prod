@@ -16,9 +16,13 @@ extension AudioIOEngine {
     /// crossover minimum phase and keep the choice; the budget is the Speakers page's (Q16).
     func routedPhasePolicy(bass: BassManagementConfiguration) -> RoutedPhasePolicy? {
         guard CrossoverPhaseResolver.flagEnabled else { return nil }
+        // E38 S19 (Q31): the Music-only budget is 250 ms less the Transients & Contrast separation engine's latency while it plays.
+        let rate = overloadLiveGraphHost?.appliedSpec.sampleRate ?? 0
+        let restore = rate > 0
+            ? restoreBudgetFrames(dynamics: dynamicsConfiguration, bass: bass, sampleRate: rate, laneCount: restoreLaneCount) : 0
         return .cached(
             .shared, budget: CrossoverPhaseResolver.budget(bass),
-            videoMode: bass.videoMode == true || lowLatencyOutputProfileActive)
+            videoMode: bass.videoMode == true || lowLatencyOutputProfileActive, restoreFrames: restore)
     }
 
     /// Whether the routing would play at least one speaker's C right now (a design is cached, fits, and no low-latency rule
