@@ -164,4 +164,58 @@ final class RoomCorrectionAuditLeftoversTests: XCTestCase {
         XCTAssertEqual(control.stops, 1)
         XCTAssertTrue(control.isIdle)
     }
+
+    // MARK: Verifier wrappers over the core (E21 S15 part 3j, G115)
+
+    func testBandedResponseOfADelayReadsFlatAndTheDelayAtEveryRate() throws {
+        let criteria = RoomCorrectionPostApplyCriteria()
+        for rate in Self.rates {
+            var x = [Float](repeating: 0, count: Int(0.4 * rate))
+            let origin = Int(0.01 * rate)
+            x[origin + 5] = 1
+            let banded = try RoomCorrectionPostApplyVerifier.bandedResponse(
+                impulse: x, originFrame: Double(origin), preFrames: 64, sampleRate: rate, criteria: criteria)
+            XCTAssertEqual(banded.centres, criteria.centres(sampleRate: rate))
+            XCTAssertLessThanOrEqual(banded.centres.last ?? 0, min(criteria.highHz, 0.4 * rate), "\(rate)")
+            for (db, gd) in zip(banded.magnitudeDB, banded.groupDelaySeconds) {
+                XCTAssertEqual(db, 0, accuracy: 1e-9, "\(rate)")
+                XCTAssertEqual(gd, 5 / rate, accuracy: 1e-12, "\(rate)")
+            }
+            XCTAssertEqual(banded.excessGroupDelaySeconds, 0, accuracy: 1e-12)
+            var bad = x
+            bad[3] = .nan
+            XCTAssertThrowsError(try RoomCorrectionPostApplyVerifier.bandedResponse(
+                impulse: bad, originFrame: Double(origin), preFrames: 64, sampleRate: rate, criteria: criteria))
+            XCTAssertThrowsError(try RoomCorrectionPostApplyVerifier.bandedResponse(
+                impulse: Array(x.prefix(10)), originFrame: 0, preFrames: 0, sampleRate: rate, criteria: criteria))
+        }
+    }
+
+    func testEvaluateComparesShapesAndRefusesNonFiniteGroupDelay() {
+        let criteria = RoomCorrectionPostApplyCriteria()
+        let centres = [100.0, 200.0, 400.0, 800.0]
+        let predicted = RoomCorrectionBandedResponse(
+            centres: centres, magnitudeDB: [0, 1, 2, 3], groupDelaySeconds: [0.001, 0.001, 0.001, 0.001])
+        let shifted = RoomCorrectionBandedResponse(
+            centres: centres, magnitudeDB: [6, 7, 8, 9], groupDelaySeconds: [0.001, 0.001, 0.001, 0.001])
+        let pass = RoomCorrectionPostApplyVerifier.evaluate(
+            designID: "d", sampleRate: 48_000, predicted: predicted, measured: shifted, criteria: criteria)
+        XCTAssertEqual(pass.outcome, .passed)
+        XCTAssertEqual(pass.maxMagnitudeErrorDB, 0, accuracy: 1e-12)
+        let bent = RoomCorrectionBandedResponse(
+            centres: centres, magnitudeDB: [6, 7, 8, 12], groupDelaySeconds: [0.001, 0.001, 0.001, 0.001])
+        XCTAssertEqual(RoomCorrectionPostApplyVerifier.evaluate(
+            designID: "d", sampleRate: 48_000, predicted: predicted, measured: bent, criteria: criteria).outcome,
+            .magnitudeMismatch)
+        let late = RoomCorrectionBandedResponse(
+            centres: centres, magnitudeDB: [6, 7, 8, 9], groupDelaySeconds: [0.001, 0.001, 0.001, 0.009])
+        XCTAssertEqual(RoomCorrectionPostApplyVerifier.evaluate(
+            designID: "d", sampleRate: 48_000, predicted: predicted, measured: late, criteria: criteria).outcome,
+            .groupDelayMismatch)
+        let broken = RoomCorrectionBandedResponse(
+            centres: centres, magnitudeDB: [6, 7, 8, 9], groupDelaySeconds: [0.001, .nan, 0.001, 0.001])
+        XCTAssertEqual(RoomCorrectionPostApplyVerifier.evaluate(
+            designID: "d", sampleRate: 48_000, predicted: predicted, measured: broken, criteria: criteria).outcome,
+            .analysisFailed)
+    }
 }

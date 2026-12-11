@@ -15,17 +15,14 @@ struct RoomCorrectionPostApplyCriteria: Equatable, Codable, Sendable {
     /// Seconds of deconvolved impulse response analysed after the direct arrival.
     var analysisSeconds = 0.3
 
-    /// 1/6-octave centres on the 1 kHz base inside the range, limited to 0.4 of the sample rate.
+    /// 1/6-octave centres on the 1 kHz base inside the range, limited to 0.4 of the sample rate (the core's
+    /// `n60_measure_postapply_centres`, E21 S15 part 3j).
     func centres(sampleRate: Double) -> [Double] {
-        let top = min(highHz, 0.4 * sampleRate)
-        var result: [Double] = []
-        var k = Int((log2(lowHz / 1_000) * Double(bandsPerOctave)).rounded(.up))
-        while true {
-            let f = 1_000 * pow(2.0, Double(k) / Double(bandsPerOctave))
-            if f > top { break }
-            result.append(f)
-            k += 1
-        }
+        let per = UInt32(max(0, bandsPerOctave))
+        let count = n60_measure_postapply_centres(lowHz, highHz, per, sampleRate, nil, 0)
+        guard count > 0 else { return [] }
+        var result = [Double](repeating: 0, count: Int(count))
+        _ = n60_measure_postapply_centres(lowHz, highHz, per, sampleRate, &result, count)
         return result
     }
 }
@@ -36,12 +33,9 @@ struct RoomCorrectionBandedResponse: Equatable, Codable, Sendable {
     var magnitudeDB: [Double]
     var groupDelaySeconds: [Double]
 
-    /// Largest deviation of the group delay from its median over the range.
+    /// Largest deviation of the group delay from its median over the range (the core's `n60_measure_excess_group_delay`).
     var excessGroupDelaySeconds: Double {
-        guard !groupDelaySeconds.isEmpty else { return 0 }
-        let sorted = groupDelaySeconds.sorted()
-        let median = sorted[sorted.count / 2]
-        return groupDelaySeconds.map { abs($0 - median) }.max() ?? 0
+        n60_measure_excess_group_delay(groupDelaySeconds, UInt64(groupDelaySeconds.count))
     }
 }
 
@@ -81,42 +75,14 @@ enum RoomCorrectionPostApplyVerifier {
         impulse: [Float], originFrame: Double, preFrames: Int, sampleRate: Double,
         criteria: RoomCorrectionPostApplyCriteria
     ) throws -> RoomCorrectionBandedResponse {
-        let start = max(0, Int(originFrame.rounded(.down)) - preFrames)
-        let end = min(impulse.count, Int(originFrame) + Int(criteria.analysisSeconds * sampleRate))
-        guard end - start > 16, impulse.allSatisfy({ $0.isFinite }) else { throw RoomCorrectionPostApplyError.invalidImpulse }
+        // E21 S15 part 3j (G115): the banded DFT and group delay run in the core.
         let centres = criteria.centres(sampleRate: sampleRate)
-        let sub = 4
-        let halfBand = pow(2.0, 1.0 / Double(2 * criteria.bandsPerOctave))
-        var magnitude: [Double] = []
-        var delay: [Double] = []
-        let count = end - start
-        let times = (0..<count).map { Double(start + $0) - originFrame }
-        impulse.withUnsafeBufferPointer { x in
-            for centre in centres {
-                var power = 0.0
-                var gd = 0.0
-                for j in 0..<sub {
-                    let f = centre / halfBand * pow(halfBand * halfBand, (Double(j) + 0.5) / Double(sub))
-                    let w = 2 * Double.pi * f / sampleRate
-                    let stepRe = cos(w), stepIm = -sin(w)
-                    var re = 0.0, im = 0.0, nRe = 0.0, nIm = 0.0
-                    var phRe = cos(w * times[0]), phIm = -sin(w * times[0])
-                    for i in 0..<count {
-                        let v = Double(x[start + i])
-                        re += v * phRe; im += v * phIm
-                        nRe += v * times[i] * phRe; nIm += v * times[i] * phIm
-                        let r = phRe * stepRe - phIm * stepIm
-                        phIm = phRe * stepIm + phIm * stepRe
-                        phRe = r
-                    }
-                    let p = re * re + im * im
-                    power += p
-                    if p > 0 { gd += (nRe * re + nIm * im) / p }
-                }
-                magnitude.append(10 * log10(max(power / Double(sub), 1e-30)))
-                delay.append(gd / Double(sub) / sampleRate)
-            }
-        }
+        var magnitude = [Double](repeating: 0, count: centres.count)
+        var delay = [Double](repeating: 0, count: centres.count)
+        let status = n60_measure_postapply_banded(
+            impulse, UInt64(impulse.count), originFrame, Int64(preFrames), criteria.analysisSeconds, sampleRate,
+            UInt32(max(0, criteria.bandsPerOctave)), centres, UInt64(centres.count), &magnitude, &delay)
+        guard status == N60_MEASURE_OK else { throw RoomCorrectionPostApplyError.invalidImpulse }
         return RoomCorrectionBandedResponse(centres: centres, magnitudeDB: magnitude, groupDelaySeconds: delay)
     }
 
@@ -128,20 +94,18 @@ enum RoomCorrectionPostApplyVerifier {
         let room = try bandedResponse(
             impulse: roomImpulse, originFrame: roomArrivalFrames, preFrames: Int(0.005 * sampleRate), sampleRate: sampleRate, criteria: criteria)
         let centres = room.centres
-        let eps = 0.002
+        let eps = N60_MEASURE_POSTAPPLY_EPS
         let lower = centres.map { $0 * (1 - eps) }, upper = centres.map { $0 * (1 + eps) }
         let both = try RoomCorrectionCore.filterResponse(
             sampleRate: sampleRate, taps: stage.taps, twoBand: stage.twoBand, declaredLatencyFrames: declaredLatencyFrames,
             frequencies: centres + lower + upper)
         let n = centres.count
-        var magnitude: [Double] = [], delay: [Double] = []
-        for i in 0..<n {
-            magnitude.append(room.magnitudeDB[i] + both.magnitudeDB[i])
-            var dphi = both.phaseRadians[2 * n + i] - both.phaseRadians[n + i]
-            dphi = atan2(sin(dphi), cos(dphi))
-            let filterDelay = -dphi / (2 * Double.pi * (upper[i] - lower[i]))
-            delay.append(room.groupDelaySeconds[i] + filterDelay)
-        }
+        var magnitude = [Double](repeating: 0, count: n), delay = [Double](repeating: 0, count: n)
+        guard both.magnitudeDB.count >= n, both.phaseRadians.count >= 3 * n,
+              n60_measure_postapply_combine(
+                  room.magnitudeDB, room.groupDelaySeconds, both.magnitudeDB, both.phaseRadians, centres, UInt64(n),
+                  &magnitude, &delay) == N60_MEASURE_OK
+        else { throw RoomCorrectionPostApplyError.invalidImpulse }
         return RoomCorrectionBandedResponse(centres: centres, magnitudeDB: magnitude, groupDelaySeconds: delay)
     }
 
@@ -156,8 +120,7 @@ enum RoomCorrectionPostApplyVerifier {
         let ir = try MeasurementCore.deconvolve(excitation: sweep.samples, observed: capture, regularizationRatio: 1e-6)
         // The linear impulse is the largest peak in the first half; harmonic impulses sit at negative (circular) time.
         let half = max(2, ir.count / 2)
-        var best = 0
-        for i in 0..<half where abs(ir[i]) > abs(ir[best]) { best = i }
+        let best = Int(n60_measure_abs_argmax(ir, UInt64(min(half, ir.count))))
         let arrival = try MeasurementCore.peakPosition(in: ir, range: max(0, best - 4)..<min(ir.count, best + 5))
         return (ir, arrival)
     }
@@ -171,14 +134,19 @@ enum RoomCorrectionPostApplyVerifier {
             return failure(designID, sampleRate, .analysisFailed, "bands differ", criteria, date)
         }
         let n = predicted.centres.count
-        // The generator level is not known to the verifier: compare shapes about the mean level.
-        let offset = (0..<n).map { measured.magnitudeDB[$0] - predicted.magnitudeDB[$0] }.reduce(0, +) / Double(n)
-        let errors = (0..<n).map { measured.magnitudeDB[$0] - predicted.magnitudeDB[$0] - offset }
-        let worst = errors.map { abs($0) }.max() ?? 0
+        // The generator level is not known to the verifier: compare shapes about the mean level (in the core).
+        var offset = 0.0, worst = 0.0
+        guard predicted.magnitudeDB.count == n, measured.magnitudeDB.count == n,
+              n60_measure_postapply_shape_error(
+                  predicted.magnitudeDB, measured.magnitudeDB, UInt64(n), &offset, &worst) == N60_MEASURE_OK
+        else { return failure(designID, sampleRate, .analysisFailed, "bands differ", criteria, date) }
         let predictedExcess = predicted.excessGroupDelaySeconds
         let measuredExcess = measured.excessGroupDelaySeconds
         var outcome = RoomCorrectionPostApplyOutcome.passed
         var detail = "Worst 1/6-octave error \(String(format: "%.2f", worst)) dB."
+        guard predictedExcess.isFinite, measuredExcess.isFinite else {
+            return failure(designID, sampleRate, .analysisFailed, "group delay is not finite", criteria, date)
+        }
         if worst > criteria.magnitudeToleranceDB {
             outcome = .magnitudeMismatch
         } else if measuredExcess > predictedExcess + criteria.groupDelayMarginSeconds {
@@ -233,22 +201,18 @@ struct RoomCorrectionPredictionCheck: Equatable, Codable, Sendable {
         if Double(declaredLatencyFrames) > budgetFrames + 1 {
             reasons.append("The declared latency exceeds the \(latencyMode) budget.")
         }
-        if stage.twoBand == nil, let peak = stage.taps.indices.max(by: { abs(stage.taps[$0]) < abs(stage.taps[$1]) }),
-           Double(peak) > Double(declaredLatencyFrames) + 1 {
+        if stage.twoBand == nil, !stage.taps.isEmpty,
+           Double(n60_measure_abs_argmax(stage.taps, UInt64(stage.taps.count))) > Double(declaredLatencyFrames) + 1 {
             reasons.append("The main tap sits after the declared latency.")
         }
         let all = try RoomCorrectionCore.gridFrequencies()
-        let top = min(criteria.highHz, 0.4 * sampleRate)
+        let top = n60_measure_postapply_top_hz(criteria.highHz, sampleRate)
         let indices = all.indices.filter { all[$0] >= criteria.lowHz && all[$0] <= top }
         let measured = try RoomCorrectionCore.filterResponse(
             sampleRate: sampleRate, taps: stage.taps, twoBand: stage.twoBand, declaredLatencyFrames: declaredLatencyFrames,
             frequencies: indices.map { all[$0] })
-        var sum = 0.0
-        for (k, index) in indices.enumerated() {
-            let e = measured.magnitudeDB[k] - grid.correctionDB[index]
-            sum += e * e
-        }
-        let rms = (sum / Double(max(indices.count, 1))).squareRoot()
+        let designed = indices.map { grid.correctionDB[$0] }
+        let rms = n60_measure_rms_difference(measured.magnitudeDB, designed, UInt64(min(designed.count, measured.magnitudeDB.count)))
         if rms > maximumRMSErrorDB { reasons.append("The filter departs from the design by \(String(format: "%.2f", rms)) dB RMS.") }
         return RoomCorrectionPredictionCheck(passed: reasons.isEmpty, rmsErrorDB: rms, reasons: reasons)
     }

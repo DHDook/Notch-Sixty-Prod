@@ -92,11 +92,11 @@ double barkToHz(double z) {
     return (lo + hi) / 2.0;
 }
 
-constexpr double kLowestHz = 20.0;
-constexpr double kHighestHz = 150.0;
-constexpr double kMinimumExcessDB = 6.0;
-constexpr double kMaximumSteadySpreadDB = 2.0;
-constexpr double kMaximumTonalReductionDB = 25.0;
+constexpr double kLowestHz = N60_AQZ_NOISE_LOWEST_HZ;
+constexpr double kHighestHz = N60_AQZ_NOISE_HIGHEST_HZ;
+constexpr double kMinimumExcessDB = N60_AQZ_NOISE_MIN_EXCESS_DB;
+constexpr double kMaximumSteadySpreadDB = N60_AQZ_NOISE_MAX_STEADY_SPREAD_DB;
+constexpr double kMaximumTonalReductionDB = N60_AQZ_NOISE_MAX_TONAL_REDUCTION_DB;
 constexpr double kLoudnessCalibration = 1.73;
 constexpr int kLoudnessGrid = 96; // 0.25 to 24 Bark in 0.25 steps
 
