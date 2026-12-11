@@ -143,27 +143,14 @@ enum ExportImpulseRenderer {
         try await Task.detached(priority: .utility) { try render(plan: plan, options: options) }.value
     }
 
-    /// An upper bound on where the response can still be speaking: the core's latency for the chain (E31 S1,
-    /// `n60_graph_describe_latency`, the rule `n60_graph_latency_frames` uses, so the per-kind rules live only in the core)
-    /// plus how long each FIR can ring after it starts (its taps; a two-band FIR's low band at its decimated length).
+    /// An upper bound on where the response can still be speaking: the core's described latency plus how long each FIR
+    /// can ring after it starts (E21 S15 part 3c, G101, `n60_graph_impulse_extent_frames`). The core refuses NaN, huge
+    /// or inconsistent two-band header words instead of trapping, and sums in 64 bits.
     private static func latencyBound(of spec: UnifiedGraphSpec) throws -> Int {
-        let latency: UnifiedGraphLatency
-        do { latency = try UnifiedGraphLatency.describe(spec) } catch { throw ExportImpulseError.invalidSpec("latency: \(error)") }
-        var extent = 0
-        for stage in spec.stages {
-            switch stage.kind {
-            case N60_STAGE_FIR.rawValue, N60_STAGE_ROOM_FIR.rawValue, N60_STAGE_SPEAKER_IR.rawValue, N60_STAGE_DRIVER_FIR.rawValue:
-                extent += stage.params.count
-            case N60_STAGE_ROOM_FIR_TWO_BAND.rawValue, N60_STAGE_DRIVER_FIR_TWO_BAND.rawValue:
-                let p = stage.params
-                guard p.count >= 3 else { extent += p.count; break }
-                let factor = Int(p[0]), full = Int(p[1]), low = Int(p[2])
-                let pureDelay = p.count == 4 + full + low ? Int(p[3]) : 0
-                extent += full + pureDelay + low * max(1, factor)
-            default: break
-            }
-        }
-        return latency.maxFrames + extent
+        var frames: UInt64 = 0
+        let status = spec.withDescription { n60_graph_impulse_extent_frames($0, &frames) }
+        guard status == N60_STATUS_OK else { throw ExportImpulseError.invalidSpec("extent: status \(status.rawValue)") }
+        return Int(clamping: frames)
     }
 }
 

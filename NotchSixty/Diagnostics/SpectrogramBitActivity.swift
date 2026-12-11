@@ -1,8 +1,10 @@
 import Foundation
 
-// E33 S9 (design note 18, D2 and D3): the spectrogram and the bit-activity meter. Plain Swift on the analysis
-// worker's queue; allocates only at construction and on a sample-rate or window change, never per frame. The
-// worker feeds them only while their card is visible. No engine or flag dependency.
+// E33 S9 (design note 18, D2 and D3): the spectrogram and the bit-activity meter. The maths (window, transform, row
+// bands, dB scale, colour map, fixed-point words and the lattice fit) is libn60core's `n60_measure_live_spectrogram_*`
+// and `n60_measure_bit_activity_*` (measure ABI v15, E21 S15 part 3d, G94); these types gather samples, call the core
+// and hand the results to the views. They run on the analysis worker's queue, allocate only at construction and on a
+// sample-rate or window change, never per frame, and the worker feeds them only while their card is visible.
 
 // MARK: - D2 spectrogram
 
@@ -31,15 +33,10 @@ struct SpectrogramSnapshot: Equatable, Sendable {
     func rgbaPixels() -> [UInt8] {
         guard rows > 0, columns > 0, image.count == rows * columns else { return [] }
         var out = [UInt8](repeating: 0, count: rows * columns * 4)
-        let oldest = totalColumns >= columns ? totalColumns % columns : 0
-        let lut = SpectrogramColourMap.table
-        for x in 0..<columns {
-            let source = ((oldest + x) % columns) * rows
-            let written = totalColumns >= columns || x < totalColumns
-            for r in 0..<rows {
-                let level = written ? Int(image[source + r]) : 0
-                let o = ((rows - 1 - r) * columns + x) * 4
-                out[o] = lut[level * 3]; out[o + 1] = lut[level * 3 + 1]; out[o + 2] = lut[level * 3 + 2]; out[o + 3] = 255
+        image.withUnsafeBufferPointer { src in
+            out.withUnsafeMutableBufferPointer { dst in
+                _ = n60_measure_live_spectrogram_rgba(
+                    src.baseAddress, UInt32(rows), UInt32(columns), UInt64(max(totalColumns, 0)), dst.baseAddress)
             }
         }
         return out
@@ -47,163 +44,105 @@ struct SpectrogramSnapshot: Equatable, Sendable {
 
     /// The row whose band contains `hz`, or nil outside the displayed range.
     func row(forHz hz: Double) -> Int? {
-        guard hz >= minHz, hz <= maxHz, rows > 1 else { return nil }
-        let t = log(hz / minHz) / log(maxHz / minHz)
-        return min(max(Int((t * Double(rows - 1)).rounded()), 0), rows - 1)
+        let row = n60_measure_live_spectrogram_row_for_hz(minHz, maxHz, UInt32(clamping: rows), hz)
+        return row < 0 ? nil : Int(row)
     }
 }
 
-/// Viridis-style perceptually uniform map, 256 entries of RGB, from nine published anchor colours.
+/// Viridis-style perceptually uniform map, 256 entries of RGB (the core's `n60_measure_live_spectrogram_colour_map`).
 enum SpectrogramColourMap {
     static let table: [UInt8] = {
-        let anchors: [(Double, Double, Double)] = [
-            (68, 1, 84), (71, 44, 122), (59, 81, 139), (44, 113, 142), (33, 144, 141),
-            (39, 173, 129), (92, 200, 99), (170, 220, 50), (253, 231, 37),
-        ]
         var out = [UInt8](repeating: 0, count: 256 * 3)
-        for i in 0..<256 {
-            let position = Double(i) / 255 * Double(anchors.count - 1)
-            let k = min(Int(position), anchors.count - 2)
-            let f = position - Double(k)
-            let a = anchors[k], b = anchors[k + 1]
-            out[i * 3] = UInt8((a.0 + (b.0 - a.0) * f).rounded())
-            out[i * 3 + 1] = UInt8((a.1 + (b.1 - a.1) * f).rounded())
-            out[i * 3 + 2] = UInt8((a.2 + (b.2 - a.2) * f).rounded())
-        }
+        out.withUnsafeMutableBufferPointer { n60_measure_live_spectrogram_colour_map($0.baseAddress) }
         return out
     }()
 }
 
-/// Worker FFT frames into a ring image, log frequency 20 Hz to 20 kHz (or to 0.45 of the rate when lower).
-/// Levels are mono (mean of the two channels), Hann-windowed, one-sided: a full-scale sine reads 0 dBFS,
-/// stored as `(dBFS + 100) / 100` in 0...255.
+/// Worker FFT frames into a ring image, log frequency 20 Hz to 20 kHz (or to 0.45 of the rate when lower). Levels
+/// are mono (mean of the two channels), Hann-windowed, one-sided: a full-scale sine reads 0 dBFS, stored as
+/// `(dBFS + 100) / 100` in 0...255. A thin owner of the core's live spectrogram.
 final class SpectrogramRing {
-    static let rows = 192
-    static let columns = 480
-    static let floorDB: Float = -100
+    static let rows = Int(N60_MEASURE_LIVE_SPECTROGRAM_ROWS)
+    static let columns = Int(N60_MEASURE_LIVE_SPECTROGRAM_COLUMNS)
+    static let floorDB = Float(N60_MEASURE_LIVE_SPECTROGRAM_FLOOR_DB)
 
     let sampleRate: Double
     let window: SpectrogramWindow
     let fftSize: Int
     /// Samples between columns.
     let hop: Int
-    let minHz = 20.0
+    let minHz: Double
     let maxHz: Double
+    let binHz: Double
 
-    private let rowLow: [Int]
-    private let rowHigh: [Int]
-    /// libn60core power-spectrum plan (E21 S14 part 2, G78); allocated here, never per column.
-    private let plan: CoreSpectrumPlan
-    private let hann: [Float]
-    private let invWindowSum: Float
-    private var samples: [Float]
-    private var write = 0
-    private var total = 0
-    private var sinceColumn = 0
-    private var work: [Float]
-    private var power: [Double]
-    private var image: [UInt8]
-    private(set) var totalColumns = 0
+    private let core: OpaquePointer
 
     /// Sample count at which column `index` (counting from 0) is complete.
     static func columnEndSample(index: Int, fftSize: Int, hop: Int) -> Int {
-        ((fftSize + hop - 1) / hop + index) * hop
+        Int(n60_measure_live_spectrogram_column_end_sample(UInt64(index), UInt64(fftSize), UInt64(hop)))
     }
 
     init(sampleRate: Double, window: SpectrogramWindow) {
         self.sampleRate = sampleRate
         self.window = window
-        let size = ProductionAnalysisMath.fftSize(sampleRate: sampleRate)
-        fftSize = size
-        hop = max(Int((window.seconds * sampleRate / Double(Self.columns)).rounded()), 1)
-        maxHz = min(20_000, sampleRate * 0.45)
-        let binHz = sampleRate / Double(fftSize)
-        let ratio = pow(maxHz / minHz, 1 / Double(Self.rows - 1))
-        var lows = [Int](), highs = [Int]()
-        for r in 0..<Self.rows {
-            let centre = minHz * pow(ratio, Double(r))
-            let lo = Int((centre / sqrt(ratio) / binHz).rounded(.down))
-            let hi = Int((centre * sqrt(ratio) / binHz).rounded(.up))
-            let low = min(max(lo, 1), fftSize / 2 - 1)
-            lows.append(low)
-            highs.append(min(max(hi, low), fftSize / 2 - 1))
+        var handle: OpaquePointer?
+        // The rate comes from a running transport (finite, positive, at most 384 kHz); the core only fails on an
+        // invalid rate or an exhausted heap.
+        guard n60_measure_live_spectrogram_create(sampleRate, window.seconds, &handle) == N60_MEASURE_OK, let handle else {
+            fatalError("n60_measure_live_spectrogram_create failed at \(sampleRate) Hz")
         }
-        rowLow = lows
-        rowHigh = highs
-        plan = CoreSpectrumPlan(size: size)!
-        hann = (0..<size).map { Float(0.5 - 0.5 * cos(2 * Double.pi * Double($0) / Double(size))) }
-        invWindowSum = 1 / hann.reduce(0, +)
-        samples = [Float](repeating: 0, count: fftSize)
-        work = [Float](repeating: 0, count: fftSize)
-        power = [Double](repeating: 0, count: fftSize / 2 + 1)
-        image = [UInt8](repeating: 0, count: Self.rows * Self.columns)
+        core = handle
+        var info = n60_measure_live_spectrogram_info()
+        info.struct_size = UInt32(MemoryLayout<n60_measure_live_spectrogram_info>.size)
+        _ = n60_measure_live_spectrogram_get_info(handle, &info)
+        fftSize = Int(info.fft_size)
+        hop = Int(info.hop)
+        minHz = info.min_hz
+        maxHz = info.max_hz
+        binHz = info.bin_hz
     }
 
-    var binHz: Double { sampleRate / Double(fftSize) }
+    deinit { n60_measure_live_spectrogram_destroy(core) }
+
+    var totalColumns: Int { Int(n60_measure_live_spectrogram_total_columns(core)) }
 
     /// Address of the image storage; the tests compare it across ingests to show the ring never reallocates.
     var imageStorageAddress: UnsafeRawPointer? {
-        image.withUnsafeBytes { $0.baseAddress }
+        n60_measure_live_spectrogram_image(core).map { UnsafeRawPointer($0) }
     }
 
-    func reset() {
-        for i in samples.indices { samples[i] = 0 }
-        for i in image.indices { image[i] = 0 }
-        write = 0; total = 0; sinceColumn = 0; totalColumns = 0
-    }
+    func reset() { n60_measure_live_spectrogram_reset(core) }
 
     func ingest(left: UnsafeBufferPointer<Float>, right: UnsafeBufferPointer<Float>) {
-        for i in 0..<min(left.count, right.count) { push(0.5 * (left[i] + right[i])) }
+        let frames = min(left.count, right.count)
+        guard frames > 0 else { return }
+        _ = n60_measure_live_spectrogram_push_stereo(core, left.baseAddress, 1, right.baseAddress, 1, UInt64(frames))
     }
 
     func ingest(_ frames: UnsafeBufferPointer<N60AnalysisFrame>) {
-        for frame in frames { push(0.5 * (frame.outputLeft + frame.outputRight)) }
-    }
-
-    private func push(_ sample: Float) {
-        samples[write] = sample
-        write += 1
-        if write == fftSize { write = 0 }
-        total += 1
-        sinceColumn += 1
-        if sinceColumn >= hop && total >= fftSize {
-            sinceColumn = 0
-            writeColumn()
+        guard let base = frames.baseAddress, !frames.isEmpty else { return }
+        let stride = UInt64(MemoryLayout<N60AnalysisFrame>.stride / MemoryLayout<Float>.stride)
+        UnsafeRawPointer(base).withMemoryRebound(to: Float.self, capacity: frames.count * Int(stride)) { floats in
+            _ = n60_measure_live_spectrogram_push_stereo(
+                core, floats + Self.outputLeftOffset, stride, floats + Self.outputRightOffset, stride, UInt64(frames.count))
         }
     }
 
-    private func writeColumn() {
-        // Newest fftSize samples in time order, windowed.
-        let tail = fftSize - write
-        for i in 0..<tail { work[i] = samples[write + i] * hann[i] }
-        for i in 0..<write { work[tail + i] = samples[i] * hann[tail + i] }
-        work.withUnsafeBufferPointer { src in
-            power.withUnsafeMutableBufferPointer { plan.power(of: src.baseAddress!, into: $0.baseAddress!) }
-        }
-        // |X| / sum(window) is half the sine amplitude, so the power carries a factor 4 (the scale the packed vDSP
-        // transform used to supply).
-        let scale = 4 * Double(invWindowSum) * Double(invWindowSum)
-        let column = (totalColumns % Self.columns) * Self.rows
-        for r in 0..<Self.rows {
-            var peak = 0.0
-            for k in rowLow[r]...rowHigh[r] where power[k] > peak { peak = power[k] }
-            let db = peak > 0 ? Float(10 * log10(peak * scale)) : Self.floorDB
-            let level = min(max((db - Self.floorDB) / -Self.floorDB, 0), 1)
-            image[column + r] = UInt8((level * 255).rounded())
-        }
-        totalColumns += 1
-    }
+    private static let outputLeftOffset = MemoryLayout<N60AnalysisFrame>.offset(of: \.outputLeft)! / MemoryLayout<Float>.stride
+    private static let outputRightOffset = MemoryLayout<N60AnalysisFrame>.offset(of: \.outputRight)! / MemoryLayout<Float>.stride
 
     func snapshot() -> SpectrogramSnapshot {
-        SpectrogramSnapshot(
-            image: image, rows: Self.rows, columns: Self.columns, totalColumns: totalColumns,
-            window: window, minHz: minHz, maxHz: maxHz, binHz: binHz
+        let count = Self.rows * Self.columns
+        let image = n60_measure_live_spectrogram_image(core).map { Array(UnsafeBufferPointer(start: $0, count: count)) }
+        return SpectrogramSnapshot(
+            image: image ?? [UInt8](repeating: 0, count: count), rows: Self.rows, columns: Self.columns,
+            totalColumns: totalColumns, window: window, minHz: minHz, maxHz: maxHz, binHz: binHz
         )
     }
 
     /// Centre frequency of a row, Hz.
     func rowCentreHz(_ row: Int) -> Double {
-        minHz * pow(maxHz / minHz, Double(row) / Double(Self.rows - 1))
+        n60_measure_live_spectrogram_row_centre_hz(minHz, maxHz, UInt32(Self.rows), UInt32(clamping: row))
     }
 }
 
@@ -218,6 +157,7 @@ struct BitActivityChannel: Equatable, Sendable {
     /// True when every bit toggles but the sample values sit on a coarser lattice (a gain-scaled shorter word).
     var scaledStepLSB: Double?
     var samples: Int = 0
+    var verdict: Verdict = .silent
 
     static let bits = 24
 
@@ -229,14 +169,6 @@ struct BitActivityChannel: Equatable, Sendable {
         case scaled(approximateBits: Int)
     }
 
-    var verdict: Verdict {
-        guard let depthBits else { return .silent }
-        if let step = scaledStepLSB {
-            return .scaled(approximateBits: max(Int((24 - log2(max(step, 1))).rounded()), 1))
-        }
-        return .exact(bits: depthBits)
-    }
-
     var text: String {
         switch verdict {
         case .silent: return "No signal"
@@ -246,132 +178,71 @@ struct BitActivityChannel: Equatable, Sendable {
     }
 }
 
-/// Which of 24 fixed-point bits toggle per channel, and the effective word depth. Samples are the program
-/// input, converted as `round(x * 2^23)` clamped to the 24-bit range.
-struct BitActivityMeter {
-    static let latticeWindow = 8_192
+/// Which of 24 fixed-point bits toggle per channel, and the effective word depth (the core's
+/// `n60_measure_bit_activity_*`). Samples are the program input, converted as `round(x * 2^23)` clamped to the
+/// 24-bit range.
+final class BitActivityMeter {
+    static let latticeWindow = Int(N60_MEASURE_BIT_ACTIVITY_WINDOW)
 
     let channelCount: Int
-    private var seenOne: [UInt32]
-    private var seenZero: [UInt32]
-    private var counts: [Int]
-    private var recent: [[Int32]]
-    private var recentWrite: [Int]
-    private var recentCount: [Int]
+    private let core: OpaquePointer
 
     /// E33 S17: `channelCount` is 2 for a stereo bridge and the programme channel count on a wide session.
     init(channelCount: Int = 2) {
-        let n = max(channelCount, 1)
+        let n = min(max(channelCount, 1), Int(N60_MEASURE_BIT_ACTIVITY_MAX_CHANNELS))
         self.channelCount = n
-        seenOne = [UInt32](repeating: 0, count: n)
-        seenZero = [UInt32](repeating: 0, count: n)
-        counts = [Int](repeating: 0, count: n)
-        recentWrite = [Int](repeating: 0, count: n)
-        recentCount = [Int](repeating: 0, count: n)
-        recent = [[Int32]](repeating: [Int32](repeating: 0, count: Self.latticeWindow), count: n)
+        var handle: OpaquePointer?
+        guard n60_measure_bit_activity_create(UInt32(n), &handle) == N60_MEASURE_OK, let handle else {
+            fatalError("n60_measure_bit_activity_create failed for \(n) channels")
+        }
+        core = handle
     }
 
-    mutating func reset() {
-        let n = channelCount
-        seenOne = [UInt32](repeating: 0, count: n); seenZero = [UInt32](repeating: 0, count: n)
-        counts = [Int](repeating: 0, count: n); recentWrite = [Int](repeating: 0, count: n)
-        recentCount = [Int](repeating: 0, count: n)
+    deinit { n60_measure_bit_activity_destroy(core) }
+
+    func reset() { n60_measure_bit_activity_reset(core) }
+
+    static func fixedPoint(_ x: Float) -> Int32 { n60_measure_bit_fixed_point(x) }
+
+    func process(channel c: Int, samples: UnsafeBufferPointer<Float>) {
+        guard c >= 0, c < channelCount, let base = samples.baseAddress, !samples.isEmpty else { return }
+        _ = n60_measure_bit_activity_push(core, UInt32(c), base, 1, UInt64(samples.count))
     }
 
-    static func fixedPoint(_ x: Float) -> Int32 {
-        let scaled = (Double(x) * 8_388_608).rounded()
-        return Int32(min(max(scaled, -8_388_608), 8_388_607))
-    }
-
-    mutating func process(channel c: Int, samples: UnsafeBufferPointer<Float>) {
-        for x in samples { push(channel: c, Self.fixedPoint(x)) }
-    }
-
-    mutating func process(left: [Float], right: [Float]) {
+    func process(left: [Float], right: [Float]) {
         guard channelCount >= 2 else { return }
         left.withUnsafeBufferPointer { process(channel: 0, samples: $0) }
         right.withUnsafeBufferPointer { process(channel: 1, samples: $0) }
     }
 
-    mutating func process(_ frames: UnsafeBufferPointer<N60AnalysisFrame>) {
-        guard channelCount >= 2 else { return }
-        for frame in frames {
-            push(channel: 0, Self.fixedPoint(frame.inputLeft))
-            push(channel: 1, Self.fixedPoint(frame.inputRight))
+    func process(_ frames: UnsafeBufferPointer<N60AnalysisFrame>) {
+        guard channelCount >= 2, let base = frames.baseAddress, !frames.isEmpty else { return }
+        let stride = UInt64(MemoryLayout<N60AnalysisFrame>.stride / MemoryLayout<Float>.stride)
+        let left = MemoryLayout<N60AnalysisFrame>.offset(of: \.inputLeft)! / MemoryLayout<Float>.stride
+        let right = MemoryLayout<N60AnalysisFrame>.offset(of: \.inputRight)! / MemoryLayout<Float>.stride
+        UnsafeRawPointer(base).withMemoryRebound(to: Float.self, capacity: frames.count * Int(stride)) { floats in
+            _ = n60_measure_bit_activity_push(core, 0, floats + left, stride, UInt64(frames.count))
+            _ = n60_measure_bit_activity_push(core, 1, floats + right, stride, UInt64(frames.count))
         }
-    }
-
-    private mutating func push(channel c: Int, _ q: Int32) {
-        let v = UInt32(bitPattern: q) & 0xFF_FFFF
-        seenOne[c] |= v
-        seenZero[c] |= ~v & 0xFF_FFFF
-        counts[c] += 1
-        recent[c][recentWrite[c]] = q
-        recentWrite[c] += 1
-        if recentWrite[c] == Self.latticeWindow { recentWrite[c] = 0 }
-        if recentCount[c] < Self.latticeWindow { recentCount[c] += 1 }
     }
 
     func readout() -> [BitActivityChannel] {
         (0..<channelCount).map { c in
+            var r = n60_measure_bit_activity_channel()
+            r.struct_size = UInt32(MemoryLayout<n60_measure_bit_activity_channel>.size)
             var channel = BitActivityChannel()
-            channel.samples = counts[c]
-            channel.toggledMask = seenOne[c] & seenZero[c]
-            guard seenOne[c] != 0 else { return channel }
-            channel.depthBits = max(24 - seenOne[c].trailingZeroBitCount, 1)
-            // The least significant bit toggles, so the word is not simply shorter: test for a coarser lattice.
-            if seenOne[c] & 1 != 0 { channel.scaledStepLSB = latticeStep(channel: c) }
+            guard n60_measure_bit_activity_readout(core, UInt32(c), &r) == N60_MEASURE_OK else { return channel }
+            channel.samples = Int(r.samples)
+            channel.toggledMask = r.toggled_mask
+            channel.depthBits = r.depth_bits > 0 ? Int(r.depth_bits) : nil
+            channel.scaledStepLSB = r.has_scaled_step != 0 ? r.scaled_step_lsb : nil
+            switch r.verdict {
+            case N60_MEASURE_BIT_VERDICT_EXACT: channel.verdict = .exact(bits: Int(r.verdict_bits))
+            case N60_MEASURE_BIT_VERDICT_SCALED: channel.verdict = .scaled(approximateBits: Int(r.verdict_bits))
+            default: channel.verdict = .silent
+            }
             return channel
         }
-    }
-
-    /// The step, in 24-bit LSBs, of a lattice every consecutive-sample difference sits on, when one exists and is
-    /// at least 8 LSBs (a gain-scaled 20-bit or shorter word). Differences are fitted in ascending order so the
-    /// step estimate sharpens before it must predict the large ones.
-    private func latticeStep(channel c: Int) -> Double? {
-        let n = recentCount[c]
-        guard n > 512 else { return nil }
-        let start = n == Self.latticeWindow ? recentWrite[c] : 0
-        var diffs = [Int32]()
-        diffs.reserveCapacity(n)
-        var previous = recent[c][start]
-        for i in 1..<n {
-            let x = recent[c][(start + i) % Self.latticeWindow]
-            let d = abs(x - previous)
-            if d != 0 { diffs.append(d) }
-            previous = x
-        }
-        guard diffs.count > 256 else { return nil }
-        diffs.sort()
-        // Candidate step: the smallest gap between neighbouring differences that is more than rounding jitter.
-        var smallestGap = Int32.max
-        for i in 1..<diffs.count {
-            let gap = diffs[i] - diffs[i - 1]
-            if gap > 6 && gap < smallestGap { smallestGap = gap }
-        }
-        guard smallestGap != Int32.max else { return nil }
-        do {
-            var step = Double(smallestGap)
-            guard step >= 8 else { return nil }
-            // Refine the step on small multiples first, then widen, so the large differences are predicted well.
-            for cap in [4.0, 16.0, 64.0, 256.0, Double.infinity] {
-                var num = 0.0, den = 0.0
-                for d in diffs {
-                    let multiple = max((Double(d) / step).rounded(), 1)
-                    if multiple > cap { break }
-                    num += Double(d) * multiple
-                    den += multiple * multiple
-                }
-                if den > 0 { step = num / den }
-            }
-            var fits = true
-            for d in diffs {
-                let multiple = max((Double(d) / step).rounded(), 1)
-                if abs(Double(d) - multiple * step) > 3.0 { fits = false; break }
-            }
-            if fits { return step }
-        }
-        return nil
     }
 }
 
@@ -392,7 +263,8 @@ final class ProductionSpectrogramFeed {
     var isBitActivityActive: Bool { bits != nil }
 
     func setActive(spectrogram: Bool, window newWindow: SpectrogramWindow, bitActivity: Bool, sampleRate: Double) {
-        guard sampleRate > 0 else { return }
+        // The core ring accepts finite rates up to 768 kHz; anything else leaves the cards idle.
+        guard sampleRate > 0, sampleRate.isFinite, sampleRate <= 768_000 else { return }
         if rate != sampleRate {
             ring = nil; bits = nil; cached = nil
             rate = sampleRate
@@ -455,9 +327,13 @@ final class ProductionSpectrogramFeed {
                     viewScratchL = [Float](repeating: 0, count: frames.count)
                     viewScratchR = viewScratchL
                 }
-                for i in 0..<frames.count {
-                    viewScratchL[i] = frames[i].outputLeft
-                    viewScratchR[i] = frames[i].outputRight
+                // Gather the output pair out of the four-float frames (a plain copy in the core).
+                let stride = UInt32(MemoryLayout<N60AnalysisFrame>.stride / MemoryLayout<Float>.stride)
+                let left = UInt32(MemoryLayout<N60AnalysisFrame>.offset(of: \.outputLeft)! / MemoryLayout<Float>.stride)
+                let right = UInt32(MemoryLayout<N60AnalysisFrame>.offset(of: \.outputRight)! / MemoryLayout<Float>.stride)
+                UnsafeRawPointer(frames.baseAddress!).withMemoryRebound(to: Float.self, capacity: frames.count * Int(stride)) { f in
+                    n60_measure_deinterleave(f, stride, left, UInt64(frames.count), &viewScratchL)
+                    n60_measure_deinterleave(f, stride, right, UInt64(frames.count), &viewScratchR)
                 }
                 StereoViewTransform.applyInPlace(view, left: &viewScratchL, right: &viewScratchR, frames: frames.count)
                 viewScratchL.withUnsafeBufferPointer { l in

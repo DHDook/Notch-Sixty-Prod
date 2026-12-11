@@ -69,9 +69,7 @@ extension StereoEQConfiguration {
         let bands = groupBands(group, roleCodes: roleCodes).filter(\.enabled)
         guard !bands.isEmpty else { return 0 }
         let sections = ProductionEQResponseMath.compile(bands: bands, sampleRate: sampleRate)
-        let grid = EQHeadroomPredictor.grid(sampleRate: sampleRate, bandCentres: bands.map(\.frequencyHz))
-        let peak = grid.map { EQHeadroomPredictor.response(sections, sampleRate: sampleRate, frequency: $0).magnitude }.max() ?? 1
-        return max(0, 20 * log10(peak))
+        return max(0, EQHeadroomPredictor.peakGainDB(sections, sampleRate: sampleRate, bandCentres: bands.map(\.frequencyHz)))
     }
 }
 

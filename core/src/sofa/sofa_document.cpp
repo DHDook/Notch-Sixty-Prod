@@ -306,4 +306,68 @@ const char *N60SOFAStatusDescription(N60SOFAStatus status) {
     }
 }
 
+// E21 S15 part 3d (G98): the importer's delay bake, moved from NativeSOFAImporter.swift. Lanczos-windowed sinc
+// interpolation (public: Duchon 1979, "Lanczos filtering in one and two dimensions"), weights normalised to unit DC
+// gain. Written as a gather over the output so no scratch buffer is needed; each output sample adds its terms in the
+// same order the former scatter loop did (ascending input index, so descending tap offset), in double.
+namespace {
+double n60SOFASinc(double x) {
+    if (fabs(x) < 1.0e-12) return 1;
+    const double angle = 3.14159265358979323846 * x;
+    return sin(angle) / angle;
+}
+double n60SOFALanczos(double x, uint32_t radius) {
+    const double a = static_cast<double>(radius);
+    const double magnitude = fabs(x);
+    if (magnitude < 1.0e-12) return 1;
+    if (magnitude >= a) return 0;
+    return n60SOFASinc(x) * n60SOFASinc(x / a);
+}
+constexpr uint32_t kN60SOFAMaxBakeRadius = 64;
+}  // namespace
+
+int32_t N60SOFABakeDelay(const float *input, uint64_t input_count, double delay_samples, uint32_t radius,
+                         uint32_t common_lead, double integer_tolerance, float *output, uint64_t output_count) {
+    if (!isfinite(delay_samples) || delay_samples < 0) return N60_SOFA_BAKE_INVALID_DELAY;
+    if ((input == nullptr && input_count > 0) || (output == nullptr && output_count > 0)) return N60_SOFA_BAKE_INVALID_DELAY;
+    if (input_count > (uint64_t{1} << 40) || output_count > (uint64_t{1} << 40)) return N60_SOFA_BAKE_TOO_LONG;
+    for (uint64_t i = 0; i < output_count; ++i) output[i] = 0;
+    const double rounded = round(delay_samples);
+    if (fabs(delay_samples - rounded) <= integer_tolerance) {
+        if (rounded > 1.0e12) return N60_SOFA_BAKE_TOO_LONG;
+        const uint64_t shift = static_cast<uint64_t>(rounded) + common_lead;
+        if (shift + input_count > output_count) return N60_SOFA_BAKE_TOO_LONG;
+        for (uint64_t i = 0; i < input_count; ++i) {
+            if (!isfinite(input[i])) return N60_SOFA_BAKE_NON_FINITE;
+            output[shift + i] = input[i];
+        }
+        return N60_SOFA_BAKE_OK;
+    }
+    if (radius == 0 || radius > kN60SOFAMaxBakeRadius || delay_samples > 1.0e12) return N60_SOFA_BAKE_INVALID_DELAY;
+    const int64_t integer = static_cast<int64_t>(floor(delay_samples));
+    const double fraction = delay_samples - static_cast<double>(integer);
+    const int64_t first = -static_cast<int64_t>(radius) + 1;  // tap offsets first ... radius
+    const uint32_t taps = 2 * radius;
+    double weights[2 * kN60SOFAMaxBakeRadius];
+    double sum = 0;
+    for (uint32_t t = 0; t < taps; ++t) {
+        weights[t] = n60SOFALanczos(static_cast<double>(first + t) - fraction, radius);
+        sum += weights[t];
+    }
+    if (!isfinite(sum) || fabs(sum) <= 1.0e-12) return N60_SOFA_BAKE_INVALID_DELAY;
+    for (uint32_t t = 0; t < taps; ++t) weights[t] /= sum;
+    const int64_t base = integer + static_cast<int64_t>(common_lead);
+    for (uint64_t j = 0; j < output_count; ++j) {
+        double acc = 0;
+        for (int64_t t = static_cast<int64_t>(taps) - 1; t >= 0; --t) {
+            const int64_t source = static_cast<int64_t>(j) - base - (first + t);
+            if (source < 0 || static_cast<uint64_t>(source) >= input_count) continue;
+            acc += static_cast<double>(input[source]) * weights[t];
+        }
+        if (!isfinite(acc)) return N60_SOFA_BAKE_NON_FINITE;
+        output[j] = static_cast<float>(acc);
+    }
+    return N60_SOFA_BAKE_OK;
+}
+
 }  // extern "C"

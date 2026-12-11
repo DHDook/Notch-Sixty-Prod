@@ -1019,6 +1019,35 @@ int32_t n60_eq_headroom_predict(const n60_eq_headroom_problem *problem, n60_eq_h
 uint32_t n60_eq_headroom_grid(double sampleRate, const double *bandCentres, uint32_t centreCount, double *out,
                               uint32_t capacity);
 
+/* E21 S15 part 3c (G102): the A/B comparison's pink-noise loudness match and the analysis views' display helpers, moved
+ * from the shell's EQComparison.swift and EQFilterAnalysis.swift. Functions only (no graph ABI bump, no struct change);
+ * control plane, no allocation, deterministic.
+ *
+ * Loudness match: the K-weighted (ITU-R BS.1770-4, the shelf and RLB high-pass as the loudness meter designs them) power
+ * of pink noise through the EQ. The grid is log-spaced at N60_EQ_LOUDNESS_MATCH_POINTS_PER_OCTAVE from 20 Hz to the
+ * lower of 20 kHz and 0.49 fs (ceil(log2(upper / 20) x 24) + 1 points, each min(upper, 20 x 2^(i / 24))); the pink 1/f
+ * weight is flat in log frequency, so each point adds K(f) times the mean of |H_lane(f)|^2 over the lanes. A lane with
+ * no sections is flat (a bypassed EQ). Only ratios mean anything. Returns 0 for a rate that is not finite and positive,
+ * an upper edge at or below 20 Hz, no lanes, or a NULL pointer. */
+#define N60_EQ_LOUDNESS_MATCH_POINTS_PER_OCTAVE 24.0
+#define N60_EQ_LOUDNESS_MATCH_LOWEST_HZ 20.0
+#define N60_EQ_LOUDNESS_MATCH_HIGHEST_HZ 20000.0
+double n60_eq_loudness_match_power(const n60_eq_headroom_lane *lanes, uint32_t laneCount, double sampleRate);
+/* 10 log10(powerA / powerB), positive when A is louder; 0 when either power is not finite and positive. */
+double n60_eq_loudness_match_difference_db(double powerA, double powerB);
+/* The K-weighting power response |H_shelf H_hp|^2 at `hz` for `sampleRate` (0 for an invalid rate). */
+double n60_eq_kweighting_power(double sampleRate, double hz);
+/* `count` log-spaced frequencies from `lower` to `upper` inclusive: lower x exp(ln(upper / lower) i / (count - 1)).
+ * Writes `lower` alone and returns 1 when count < 2 or the range is not positive and increasing; returns 0 (writes
+ * nothing) for a NULL `out` or count 0; otherwise returns count. */
+uint32_t n60_eq_display_log_grid(double lower, double upper, uint32_t count, double *out);
+/* Decimates `length` samples to min(max(points, 2), length) display points (fewer when length < 2): point p covers
+ * [p L / P, max(lo + 1, (p + 1) L / P)) and keeps the first sample of largest magnitude in it. `outFirstIndex` (may be
+ * NULL) gets each point's first sample index. Returns the number of points written, 0 for a NULL pointer or length 0.
+ * `outValues` and `outFirstIndex` need room for min(max(points, 2), length) entries. */
+uint32_t n60_eq_display_peak_decimate(const double *samples, uint64_t length, uint32_t points, double *outValues,
+                                      uint64_t *outFirstIndex);
+
 /* Control thread. Validates desc and allocates everything the graph will ever need.
  * On success *outGraph owns it; on failure *outGraph is NULL (when outGraph itself
  * is valid). The rate and channel counts are fixed for the life of the handle. */
@@ -1740,6 +1769,17 @@ typedef struct n60_latency_report {
 
 n60_status n60_graph_describe_latency(const n60_graph_desc *desc, n60_stage_latency *stages, uint32_t stageCapacity,
                                       uint32_t *pathFrames, n60_latency_report *report);
+
+/* E21 S15 part 3c (G101). Off-thread, like n60_graph_describe_latency (which it calls): an upper bound, in frames, on
+ * where any path's impulse response can still be non-zero, for the filter export (ExportImpulseRenderer). It is the
+ * graph latency (the report's maxFrames) plus each FIR stage's ring extent summed along the chain: FIR, ROOM_FIR,
+ * SPEAKER_IR and DRIVER_FIR add paramCount (their taps); ROOM_FIR_TWO_BAND and DRIVER_FIR_TWO_BAND add
+ * N + E + M x max(1, D) from header words [0] D, [1] N, [2] M and, when paramCount is 4 + N + M, [3] E (E is 0 otherwise;
+ * with fewer than 3 words they add paramCount). Other kinds add 0. The two-band header is checked before the snapshot
+ * is built: N60_STATUS_BAD_ARGUMENT for a NULL pointer, NULL params with paramCount > 0, or a header word that is not
+ * a finite whole number in range (D 0..32, N + M at most paramCount - 3, E 0..N60_GRAPH_MAX_DELAY_FRAMES); otherwise
+ * the status of n60_graph_describe_latency. 64-bit sums: no overflow for any accepted description. */
+n60_status n60_graph_impulse_extent_frames(const n60_graph_desc *desc, uint64_t *frames);
 
 #ifdef __cplusplus
 }

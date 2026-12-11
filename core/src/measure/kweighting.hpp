@@ -31,6 +31,7 @@ struct KWeighting {
     static constexpr double kHighPassHz = 38.13547087602444, kHighPassQ = 0.5003270373238773;
     Biquad shelf, hp;
 
+    KWeighting() = default;  // pass-through until assigned a design (fixed arrays of filters)
     explicit KWeighting(double sampleRate) {
         const double rate = std::fmax(sampleRate, 8000.0);
         double k = std::tan(kPi * kShelfHz / rate);
