@@ -1231,6 +1231,32 @@ double n60_measure_power_mean_from_db(const double *db, uint64_t count);
  * -inf when the mean is 0 (null, empty or all-silent input). */
 double n60_measure_power_mean_db(const double *db, uint64_t count);
 
+/* ---- Imported response grids (ABI v19, E21 S15 part 3i, G113) ----
+ * The grid, interpolation, reduction and level maths of imported frequency responses and target curves (AutoEq, REW,
+ * squig.link, FRD), used by the headphone fitting and target shaping. Any thread but the audio callback; no
+ * allocation, no state, deterministic. */
+
+/* Fixed log grid: round(log2(high_hz / low_hz) per_octave) + 1 points, out[i] = low_hz 2^(i / per_octave), so the last
+ * point lands on high_hz to rounding. Writes at most `capacity` values and returns how many the grid holds (call with
+ * capacity 0 to size it). 0 for a range or per_octave that is not finite and positive, or high_hz < low_hz. */
+uint64_t n60_measure_log_grid(double low_hz, double high_hz, double per_octave, double *out, uint64_t capacity);
+/* Log-frequency linear interpolation of a response (ascending frequencies, count >= 1) at each of `at_count`
+ * frequencies, clamped to the end values outside the response; a repeated frequency takes the lower point; a NaN
+ * frequency reads NaN. ERR_ARGUMENT for a null pointer or an empty response (nothing written). OK for at_count 0. */
+int32_t n60_measure_log_interp_clamped(const double *frequencies, const double *db, uint64_t count, const double *at,
+                                       uint64_t at_count, double *out);
+/* Reduces a dense response (ascending frequencies) onto `grid` (from n60_measure_log_grid at per_octave): each grid
+ * point within half a grid step of the response's span takes the mean of the response points within half a grid step
+ * either side of it, or the clamped log interpolation when none lie there. out_frequencies and out_db hold grid_count
+ * values. Returns the number of points written; 0 for a null pointer, an empty response or a bad per_octave. */
+uint64_t n60_measure_reduce_to_grid(const double *frequencies, const double *db, uint64_t count, const double *grid,
+                                    uint64_t grid_count, double per_octave, double *out_frequencies, double *out_db);
+/* out[i] = db[i] minus the clamped log interpolation of the response at hz (out may alias db). ERR_ARGUMENT for a null
+ * pointer or an empty response. */
+int32_t n60_measure_normalise_at(const double *frequencies, const double *db, uint64_t count, double hz, double *out);
+/* 10^(db / 20): a dB gain as a linear factor. */
+double n60_measure_db_to_gain(double db);
+
 /* ---- Routing and capture shaping, level matching (ABI v17, E21 S15 part 3g, G108) ----
  *
  * Small offline maths the shell's routing files (BRIRCapture, RoomCorrectionABX, BlindComparisonService's
