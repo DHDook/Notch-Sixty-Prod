@@ -870,6 +870,14 @@ add_executable(n60core_measure_loopback_test tests/test_measure_loopback.cpp)
 target_link_libraries(n60core_measure_loopback_test PRIVATE n60core)
 add_test(NAME n60core_measure_loopback COMMAND n60core_measure_loopback_test)
 
+add_executable(n60core_measure_spectrogram_test tests/test_measure_spectrogram.cpp)
+target_link_libraries(n60core_measure_spectrogram_test PRIVATE n60core)
+add_test(NAME n60core_measure_spectrogram COMMAND n60core_measure_spectrogram_test)
+# E21 S15 part 3d (G98): listening-test and capture statistics, and the SOFA delay bake.
+add_executable(n60core_measure_shell_stats_test tests/test_measure_shell_stats.cpp)
+target_link_libraries(n60core_measure_shell_stats_test PRIVATE n60core)
+add_test(NAME n60core_measure_shell_stats COMMAND n60core_measure_shell_stats_test)
+
 # E23 S7a: late blocks and the overload shed (ABI v54). The test needs graph.cpp built with -DN60_GRAPH_PROFILE for the
 # render-cost hook (graph_debug.hpp). E1 nightly fix (4 Dec 2026): that copy is its own static library, linked before n60core,
 # so every linker resolves the graph symbols from it and never pulls n60core's graph object. Compiling graph.cpp into the

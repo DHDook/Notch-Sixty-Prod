@@ -106,6 +106,22 @@ bool N60SOFADocumentCopyImpulseResponse(
 
 const char * _Nonnull N60SOFAStatusDescription(N60SOFAStatus status);
 
+/// E21 S15 part 3d (G98): bakes a per-measurement delay into an impulse response for the importer. `output` (output_count
+/// samples, zeroed here) receives `input` delayed by `delay_samples` plus `common_lead`. A delay within
+/// `integer_tolerance` of an integer shifts the samples exactly; otherwise each sample is spread over the 2 radius taps
+/// offset -(radius - 1) .. radius from floor(delay) with Lanczos weights sinc(x) sinc(x / radius), x = offset - fraction,
+/// normalised to sum to 1 (accumulated in double), and taps outside the output are dropped. Returns
+/// N60_SOFA_BAKE_OK, N60_SOFA_BAKE_INVALID_DELAY (negative or non-finite delay, a radius of 0 or above 64 with a
+/// fractional delay, or weights that do not sum to a finite non-zero value), N60_SOFA_BAKE_TOO_LONG (an integer shift that does not fit)
+/// or N60_SOFA_BAKE_NON_FINITE (a non-finite result). On any status but OK the output is partly written and must be
+/// discarded. Control plane only; no allocation.
+#define N60_SOFA_BAKE_OK 0
+#define N60_SOFA_BAKE_INVALID_DELAY 1
+#define N60_SOFA_BAKE_TOO_LONG 2
+#define N60_SOFA_BAKE_NON_FINITE 3
+int32_t N60SOFABakeDelay(const float * _Nullable input, uint64_t input_count, double delay_samples, uint32_t radius,
+                         uint32_t common_lead, double integer_tolerance, float * _Nullable output, uint64_t output_count);
+
 #ifdef __cplusplus
 }
 #endif

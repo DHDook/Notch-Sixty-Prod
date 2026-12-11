@@ -78,15 +78,9 @@ struct BlindABXSession: Sendable {
         guard total >= 1, total <= 128, (0...total).contains(correct) else {
             return nil
         }
-        var term = pow(0.5, Double(total))
-        var tail = 0.0
-        for k in 0...total {
-            if k >= correct { tail += term }
-            if k < total {
-                term *= Double(total - k) / Double(k + 1)
-            }
-        }
-        return min(1.0, max(0.0, tail))
+        // E21 S15 part 3d (G98): the exact binomial tail runs in the core.
+        let tail = n60_measure_binomial_tail_p(UInt32(correct), UInt32(total))
+        return tail.isNaN ? nil : tail
     }
 
     func exportEvidence() throws -> BlindABXEvidence {

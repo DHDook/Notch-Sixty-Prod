@@ -516,7 +516,7 @@ final class WideAnalysisFeed {
         guard wantsSpectrum else { return [] }
         let size = ProductionAnalysisMath.fftSize(sampleRate: sampleRate)
         guard specCount >= size else { return [] }
-        let start = (specWrite - size + Self.spectrumCapacity) % Self.spectrumCapacity
+        let start = Self.latestStart(capacity: Self.spectrumCapacity, write: specWrite, count: size)
         if spectrumInScratch.count != size {
             spectrumInScratch = [Float](repeating: 0, count: size)
             spectrumOutScratch = spectrumInScratch
@@ -533,7 +533,7 @@ final class WideAnalysisFeed {
         guard wantsStereo, pairCount > 0 else { return (nil, []) }
         let want = Int(min(max(sampleRate * 0.1, 1_024), Double(Self.correlationCapacity)))
         let frames = min(pairCount, want)
-        let start = (pairWrite - frames + Self.correlationCapacity) % Self.correlationCapacity
+        let start = Self.latestStart(capacity: Self.correlationCapacity, write: pairWrite, count: frames)
         if pairLeftScratch.count < frames {
             pairLeftScratch = [Float](repeating: 0, count: frames)
             pairRightScratch = pairLeftScratch
@@ -542,21 +542,18 @@ final class WideAnalysisFeed {
         Self.ringCopy(pairRightRing, start: start, count: frames, into: &pairRightScratch)
         let correlation = ProductionAnalysisMath.phaseCorrelation(left: pairLeftScratch, right: pairRightScratch, count: frames)
 
-        let usable = min(pairCount, Self.goniometerHistoryFrames)
-        let pointCount = min(usable, Self.goniometerPointLimit)
-        let stride = max(usable / max(pointCount, 1), 1)
-        let gStart = (pairWrite - usable + Self.correlationCapacity) % Self.correlationCapacity
-        var gLeft: [Float] = []
-        var gRight: [Float] = []
-        gLeft.reserveCapacity(pointCount)
-        gRight.reserveCapacity(pointCount)
-        var offset = 0
-        while offset < usable, gLeft.count < pointCount {
-            let s = (gStart + offset) % Self.correlationCapacity
-            gLeft.append(pairLeftRing[s])
-            gRight.append(pairRightRing[s])
-            offset += stride
+        // The goniometer history: the newest frames of the pair decimated to the point limit (core).
+        var gLeft = [Float](repeating: 0, count: Self.goniometerPointLimit)
+        var gRight = gLeft
+        let written = pairLeftRing.withUnsafeBufferPointer { l in
+            pairRightRing.withUnsafeBufferPointer { r in
+                n60_measure_ring_decimate_pair(
+                    l.baseAddress, r.baseAddress, UInt64(Self.correlationCapacity), UInt64(pairWrite), UInt64(pairCount),
+                    UInt64(Self.goniometerHistoryFrames), UInt64(Self.goniometerPointLimit), &gLeft, &gRight)
+            }
         }
+        gLeft.removeSubrange(Int(written)...)
+        gRight.removeSubrange(Int(written)...)
         let points = ProductionAnalysisMath.goniometerPoints(left: gLeft, right: gRight)
         return (correlation, points)
     }
@@ -569,7 +566,7 @@ final class WideAnalysisFeed {
             // Grow only: a plane may be longer than `frames`; every reader takes the first `frames` samples.
             if planar[c].count < frames { planar[c] = [Float](repeating: 0, count: frames) }
             planar[c].withUnsafeMutableBufferPointer { buffer in
-                for n in 0..<frames { buffer[n] = source[n * stride + c] }
+                n60_measure_deinterleave(source, UInt32(stride), UInt32(c), UInt64(frames), buffer.baseAddress)
             }
         }
     }
@@ -594,33 +591,30 @@ final class WideAnalysisFeed {
     }
 
     /// Appends `frames` samples of `source` to a ring at `write` in at most two block copies; returns the new write index.
+    /// A block longer than the ring keeps only its newest `capacity` samples (`n60_measure_ring_append`).
     @discardableResult
     static func ringAppend(_ ring: inout [Float], write: Int, source: [Float], frames: Int) -> Int {
-        let capacity = ring.count
-        // A block longer than the ring keeps only its newest `capacity` samples.
-        let kept = min(frames, capacity)
-        let skip = frames - kept
-        let begin = (write + skip) % capacity
-        let first = min(kept, capacity - begin)
-        ring.withUnsafeMutableBufferPointer { r in
+        let frames = min(frames, source.count)
+        return ring.withUnsafeMutableBufferPointer { r in
             source.withUnsafeBufferPointer { s in
-                (r.baseAddress! + begin).update(from: s.baseAddress! + skip, count: first)
-                if first < kept { r.baseAddress!.update(from: s.baseAddress! + skip + first, count: kept - first) }
+                Int(n60_measure_ring_append(r.baseAddress, UInt64(r.count), UInt64(write), s.baseAddress, UInt64(frames)))
             }
         }
-        return (write + frames) % capacity
     }
 
     /// Copies `count` samples starting at ring index `start` (wrapping) into the front of `out`.
     static func ringCopy(_ ring: [Float], start: Int, count: Int, into out: inout [Float]) {
-        let capacity = ring.count
-        let first = min(count, capacity - start)
+        let count = min(count, out.count)
         ring.withUnsafeBufferPointer { r in
             out.withUnsafeMutableBufferPointer { o in
-                o.baseAddress!.update(from: r.baseAddress! + start, count: first)
-                if first < count { (o.baseAddress! + first).update(from: r.baseAddress!, count: count - first) }
+                n60_measure_ring_copy(r.baseAddress, UInt64(r.count), UInt64(start), UInt64(count), o.baseAddress)
             }
         }
+    }
+
+    /// Ring index of the oldest of the newest `count` samples before `write` (`n60_measure_ring_latest_start`).
+    static func latestStart(capacity: Int, write: Int, count: Int) -> Int {
+        Int(n60_measure_ring_latest_start(UInt64(capacity), UInt64(write), UInt64(count)))
     }
 }
 
