@@ -6,9 +6,11 @@
 // (G75, G79, G76, G80): an independent model of the Contrast gain, the LFE taking the mains' Contrast gain, equal percussive
 // gain on unequal hits, the hiss bed, the Contrast recovery after a faded rebuild, and the host helpers.
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 #include "n60/n60.h"
@@ -16,7 +18,7 @@
 #include "restore_hpr/separator.hpp"
 
 namespace {
-int failures = 0;
+std::atomic<int> failures{0};  // the eight rates run on their own threads
 void check(bool ok, const char *what, double rate, double a = 0, double b = 0) {
     if (!ok) { std::fprintf(stderr, "FAIL %s at %.0f (%g, %g)\n", what, rate, a, b); ++failures; }
 }
@@ -241,7 +243,7 @@ void testTransparent(double rate) {
 }
 
 void testAttacks(double rate) {
-    const Vec m = hits(rate, 3.0, 0.4);
+    const Vec m = hits(rate, 2.6, 0.4);  // the last measured hit (2.4 s) plus 20 ms and the latency
     Rig rig;
     auto lift = [&](float attacks, float range, n60_restore_readback *rb) {
         Set s;
@@ -252,7 +254,7 @@ void testAttacks(double rate) {
         s.build(rate, p);
         const size_t Lx = latencyOf(rate, rig, p);
         const Lanes y = render(rate, rig, p, {m, m}, {}, rb);
-        // Compare the output's hit peaks with the delayed input's, in the last two seconds.
+        // Compare the output's hit peaks with the delayed input's, from 1.2 s to 2.4 s.
         double ratio = 0.0;
         int cnt = 0;
         for (int hk = 4; hk <= 8; ++hk) {
@@ -278,8 +280,10 @@ void testAttacks(double rate) {
 }
 
 void testContrast(double rate) {
-    // Quiet music then +9 dB: the harmonic loudness rises above the reference, so Contrast lifts; Contrast 0 does not.
-    const Vec m = stepTones(rate, 9.0, 0.1, 6.0, 9.0);
+    // Quiet music then +9 dB: the harmonic loudness rises above the reference, so Contrast lifts; Contrast 0 does not. 3 s quiet
+    // 2 s quiet then 1 s loud: the 10 s window still holds the whole run, so the reference sees the same 2:1 quiet-to-loud share
+    // as a 6 s + 3 s run, at a third of the render time (CI time).
+    const Vec m = stepTones(rate, 3.0, 0.1, 2.0, 9.0);
     Rig rig;
     auto gain = [&](float contrast) {
         Set s;
@@ -298,7 +302,7 @@ void testContrast(double rate) {
     check(g1 > 0.5 && g1 <= 6.0 + 1e-3, "Contrast lifts a passage louder than its reference", rate, g1);
     check(gh > 0.0 && gh < g1, "Contrast scales with the control", rate, gh, g1);
     // Steady music: no gain.
-    const Vec st = stepTones(rate, 8.0, 0.1, 100.0, 0.0);
+    const Vec st = stepTones(rate, 3.0, 0.1, 100.0, 0.0);
     Set s;
     s.s.attacks = 0.0f;
     s.s.contrast = 1.0f;
@@ -353,7 +357,7 @@ void testBlockAndLifecycle(double rate) {
     s.s.contrast = 0.6f;
     float p[N60_RESTORE_HPR_PARAM_COUNT];
     s.build(rate, p);
-    const Vec m = hits(rate, 1.5, 0.4);
+    const Vec m = hits(rate, 1.0, 0.4);
     Rig rig;
     const Lanes a = render(rate, rig, p, {m, m});
     const Lanes b = render(rate, rig, p, {m, m});
@@ -517,9 +521,9 @@ void workBound(double rate, uint32_t lanes) {
 
 // ---- E38 S20 (G75, G79, G76): the Contrast model, the LFE gain, equal percussive gain, the hiss bed, rebuild recovery ----
 
-// Main lanes: a steady five-partial chord whose RMS alternates between -20 dBFS (quiet) and -14 dBFS (loud) every 4 s, starting
+// Main lanes: a steady five-partial chord whose RMS alternates between -20 dBFS (quiet) and -14 dBFS (loud) every 3 s, starting
 // quiet. LFE: a steady 50 Hz tone (outside the loudness sum).
-constexpr double kSegS = 4.0;
+constexpr double kSegS = 3.0;
 bool loudAt(double t) { return (int(t / kSegS) & 1) == 1; }
 Vec chord(double rate, double seconds) {
     const size_t n = size_t(rate * seconds);
@@ -643,15 +647,24 @@ ContrastRun contrastRun(double rate, const float *p, const Vec &mains, const Vec
     return out;
 }
 
+void testRebuildRecovery(double rate, const float *p, const Vec &m, const Vec &lfe, const ContrastRun &a, double windowS);
+
+// The Contrast model and the rebuild recovery share one 10 s chord and its Contrast 50% run per rate (CI time: the engine's
+// cost per second grows with the rate, so these long renders dominate at 352.8 and 384 kHz). The reference window is the 5 s
+// minimum, so 10 s holds a quiet, a loud and a quiet segment plus a full window refill after the rebuild; Contrast 100% runs
+// the first 5 s (quiet, then 2 s loud). The default 10 s window is covered by testContrast.
+constexpr double kModelWindowS = 5.0;
 void testContrastModel(double rate) {
-    const double seconds = 24.0;
-    const Vec m = chord(rate, seconds), lfe = tone(rate, 50.0, 0.3, m.size());
+    const Vec full = chord(rate, 10.0), fullLfe = tone(rate, 50.0, 0.3, full.size());
     const size_t hop = n60::restore_hpr::Separator::frameLengthB(rate) / 4;
     for (float contrast : {0.5f, 1.0f}) {
+        const size_t len = contrast == 0.5f ? full.size() : size_t(5.0 * rate);
+        const Vec m(full.begin(), full.begin() + long(len)), lfe(fullLfe.begin(), fullLfe.begin() + long(len));
         Set s;
         s.s.attacks = 1.0f;  // G79: the LFE never takes the Attacks gain, only the mains' Contrast gain
         s.s.contrast = contrast;
         s.s.excludedLanePlusOne = 3;
+        s.s.referenceWindowS = float(kModelWindowS);
         float p[N60_RESTORE_HPR_PARAM_COUNT];
         check(s.build(rate, p), "build params", rate);
         const ContrastRun r = contrastRun(rate, p, m, lfe);
@@ -673,29 +686,27 @@ void testContrastModel(double rate) {
         check(lfeN > r.hopDb.size() / 3, "LFE gain measured on a third of the hops or more", rate, double(lfeN));
         check(worstLfe <= 0.01, "the LFE takes the mains' Contrast gain at the same sample (0.01 dB)", rate, worstLfe);
         check(worstModel <= 0.3, "Contrast gain follows the double-precision model (0.3 dB)", rate, worstModel);
-        if (contrast == 0.5f) check(growth >= 0.8, "Contrast 50% grows the 6 dB step by at least 0.8 dB", rate, growth);
+        if (contrast == 0.5f) {
+            check(growth >= 0.8, "Contrast 50% grows the 6 dB step by at least 0.8 dB", rate, growth);
+            testRebuildRecovery(rate, p, m, lfe, r, kModelWindowS);
+        }
     }
 }
 
 // G76 in software: a same-id rebuild with the host's 20 ms fade restarts the Contrast reference. Record the dip and check that
-// the gain is back on the uninterrupted run's once the reference window has refilled.
-void testRebuildRecovery(double rate) {
-    const double seconds = 24.0;
-    const Vec m = chord(rate, seconds), lfe = tone(rate, 50.0, 0.3, m.size());
+// the gain is back on the uninterrupted run's once the reference window has refilled. `a` is the uninterrupted run of `p` over
+// `m` (the Contrast model's 50% run).
+void testRebuildRecovery(double rate, const float *p, const Vec &m, const Vec &lfe, const ContrastRun &a, double windowS) {
     const size_t hop = n60::restore_hpr::Separator::frameLengthB(rate) / 4;
-    Set s;
-    s.s.attacks = 0.0f;
-    s.s.contrast = 0.5f;
-    s.s.excludedLanePlusOne = 3;
-    float p[N60_RESTORE_HPR_PARAM_COUNT];
-    s.build(rate, p);
-    const size_t at = size_t(6.0 * rate) / hop * hop;  // in a loud passage
-    const ContrastRun a = contrastRun(rate, p, m, lfe), b = contrastRun(rate, p, m, lfe, at);
+    const double rebuildS = 3.4;  // in the loud passage (3..6 s)
+    const size_t at = size_t(rebuildS * rate) / hop * hop;
+    const ContrastRun b = contrastRun(rate, p, m, lfe, at);
     double dip = 0.0, late = 0.0;
-    const double settle = 6.0 + s.s.referenceWindowS + 0.5;
+    const double settle = rebuildS + windowS + 0.5;
+    check(settle <= double(m.size()) / rate - 1.0, "the run outlasts the window refill by a second", rate, settle);
     for (size_t k = 0; k < std::min(a.hopDb.size(), b.hopDb.size()); ++k) {
         const double t = double((k + 1) * hop) / rate;
-        if (t > 6.0 && t < 8.0) dip = std::max(dip, a.hopDb[k] - b.hopDb[k]);
+        if (t > rebuildS && t < rebuildS + 2.0) dip = std::max(dip, a.hopDb[k] - b.hopDb[k]);
         if (t > settle) late = std::max(late, std::fabs(a.hopDb[k] - b.hopDb[k]));
     }
     std::printf("rebuild recovery %.0f: Contrast dip after the rebuild %.2f dB, after %.1f s |diff| %.3f dB\n", rate, dip, settle, late);
@@ -795,22 +806,26 @@ void testHostHelpers(double rate) {
 int main() {
     testLaw();
     testValidation();
-    for (double rate : kRates) {
+    // Each rate builds its own graphs, so the eight rates run on their own threads (CI time: the core-linux job has a 20 minute
+    // budget and these renders are long). Each rate's checks are the same as a serial run; only the printed lines interleave.
+    auto oneRate = [](double rate) {
         testTransparent(rate);
         testAttacks(rate);
         testContrast(rate);
         testExcludedAndCeiling(rate);
         testBlockAndLifecycle(rate);
         testContrastModel(rate);
-        testRebuildRecovery(rate);
         testEqualPercussiveGain(rate);
         testHissBed(rate);
         testHostHelpers(rate);
-        std::printf("rate %.0f done (%d failures so far)\n", rate, failures);
-    }
+        std::printf("rate %.0f done (%d failures so far)\n", rate, failures.load());
+    };
+    std::vector<std::thread> threads;
+    for (double rate : kRates) threads.emplace_back(oneRate, rate);
+    for (std::thread &t : threads) t.join();
     workBound(384000, 8);
     workBound(48000, 64);
-    if (failures != 0) { std::fprintf(stderr, "%d failures\n", failures); return 1; }
+    if (failures != 0) { std::fprintf(stderr, "%d failures\n", failures.load()); return 1; }
     std::printf("restore hpr: all checks passed\n");
     return 0;
 }
