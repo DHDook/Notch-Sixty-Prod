@@ -60,8 +60,12 @@ enum CrossoverLatencyBudget: String, Codable, CaseIterable, Identifiable, Sendab
         }
     }
 
-    /// The whole frames of `seconds` at `sampleRate`.
-    func frames(sampleRate: Double) -> Int { Int((seconds * sampleRate).rounded(.down)) }
+    /// The whole frames of `seconds` at `sampleRate`. E38 S19 (Q31): the Music-only budget is shared with the Transients & Contrast
+    /// separation engine, so it gives up `restoreFrames` (250 ms less its latency); Standard (100 ms) is unchanged.
+    func frames(sampleRate: Double, restoreFrames: Int = 0) -> Int {
+        let whole = Int((seconds * sampleRate).rounded(.down))
+        return self == .musicOnly ? max(whole - max(restoreFrames, 0), 0) : whole
+    }
 }
 
 /// The BASS_MGMT phase trailer: mode, L, the main lanes' taps and the bass sum's taps (graph.h, ABI 61).
@@ -194,9 +198,9 @@ enum BassPhaseDesignOutcome: Equatable, Sendable {
     }
 
     /// Whether the design is published under `budget` (G25: the trailer's L is capped by the budget).
-    func fits(_ budget: CrossoverLatencyBudget, sampleRate: Double) -> Bool {
+    func fits(_ budget: CrossoverLatencyBudget, sampleRate: Double, restoreFrames: Int = 0) -> Bool {
         guard let phase else { return false }
-        return phase.addedFrames <= budget.frames(sampleRate: sampleRate)
+        return phase.addedFrames <= budget.frames(sampleRate: sampleRate, restoreFrames: restoreFrames)
             && phase.latencyFrames <= Int(N60_BASS_PHASE_MAX_LATENCY_FRAMES)
     }
 }
@@ -432,7 +436,7 @@ enum CrossoverPhaseResolver {
 
     static func resolve(
         graphBass: UnifiedGraphBassManagement?, bass: BassManagementConfiguration, sampleRate: Double,
-        lowLatency: Bool, flagEnabled: Bool, cache: BassPhaseDesignCache
+        lowLatency: Bool, flagEnabled: Bool, cache: BassPhaseDesignCache, restoreFrames: Int = 0
     ) -> Resolution {
         if let reason = minimumReason(bass, lowLatency: lowLatency, flagEnabled: flagEnabled) { return .minimum(reason) }
         guard let graphBass else { return .minimum(.noBassManagement) }
@@ -443,7 +447,7 @@ enum CrossoverPhaseResolver {
         let budget = budget(bass)
         switch outcome {
         case .designed(let phase):
-            return outcome.fits(budget, sampleRate: sampleRate)
+            return outcome.fits(budget, sampleRate: sampleRate, restoreFrames: restoreFrames)
                 ? .designed(phase) : .overBudget(neededSeconds: outcome.addedSeconds(sampleRate: sampleRate))
         case .exceedsLargestBudget: return .overBudget(neededSeconds: nil)
         case .failed: return .minimum(.unsupportedSplit)

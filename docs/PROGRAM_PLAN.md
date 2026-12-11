@@ -781,6 +781,7 @@ graduated in its last slice, and is added to this section by its first slice PR.
   - [~] S14 `e38/dynamics-restore-page` (needs-owner): settings, translator, Dynamics page module before Limiter (Amount, Character, Advanced toggle), flag added off (built dark; wired in S15)
   - [ ] S15 `e38/dynamics-restore-ship`: content A/B loudness match adds the average lift, end-to-end test, E22 bench item, flag graduated
   - [ ] I7b HPR redesign (plan approved by the owner 9 Dec 2026, Q29–Q35 decided; `docs/epics/E38.md` I7b; G64): S16 patent search (gate, done 9 Dec 2026), S17 STFT/median/separator core, S18 `N60_STAGE_DYN_RESTORE_HPR` stage (graph ABI), S19 wiring behind `e38.restore-separation` (music only, about 120–130 ms), S20 engine swap and graduation of both flags (takes over S15's graduation and G63)
+  - [~] S19 `e38/restore-hpr-wiring` (needs-owner: translator stage, about 125 ms latency): HPR stage wired through the translator and Transients & Contrast UI behind `e38.restore-separation` (off), Advanced shows the effective low corner (G66 closed); built, PR pending; wiring: S20 (flag graduation)
 
 ### E23 Legacy engine removal
 

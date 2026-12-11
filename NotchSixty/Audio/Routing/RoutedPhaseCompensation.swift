@@ -58,9 +58,9 @@ enum RoutedPhaseDesignOutcome: Equatable, Sendable {
     func addedSeconds(sampleRate: Double) -> Double? { addedFrames.map { Double($0) / sampleRate } }
 
     /// Whether C plays under `budget` (Q16) at `sampleRate`.
-    func fits(_ budget: CrossoverLatencyBudget, sampleRate: Double) -> Bool {
+    func fits(_ budget: CrossoverLatencyBudget, sampleRate: Double, restoreFrames: Int = 0) -> Bool {
         guard let frames = addedFrames else { return false }
-        return frames <= budget.frames(sampleRate: sampleRate)
+        return frames <= budget.frames(sampleRate: sampleRate, restoreFrames: restoreFrames)
     }
 }
 
@@ -96,6 +96,8 @@ extension PhaseDesignCache where Key == RoutedPhaseDesignKey, Outcome == RoutedP
 struct RoutedPhasePolicy {
     /// The budget in force (`CrossoverPhaseResolver.budget`: Music only applies only while Video mode is off).
     var budget: CrossoverLatencyBudget = .standard
+    /// E38 S19 (Q31): frames the Transients & Contrast separation engine takes from the Music-only budget (0 while it does not play).
+    var restoreFrames = 0
     /// Video mode (Q17): every crossover plays minimum phase and the choice is kept.
     var videoMode = false
     /// The cached design for a key, or nil while it is being designed. Must not design inline.
@@ -103,9 +105,10 @@ struct RoutedPhasePolicy {
 
     /// Reads `cache` only.
     static func cached(
-        _ cache: RoutedPhaseDesignCache = .shared, budget: CrossoverLatencyBudget = .standard, videoMode: Bool = false
+        _ cache: RoutedPhaseDesignCache = .shared, budget: CrossoverLatencyBudget = .standard, videoMode: Bool = false,
+        restoreFrames: Int = 0
     ) -> RoutedPhasePolicy {
-        RoutedPhasePolicy(budget: budget, videoMode: videoMode, lookup: { cache.cached($0) })
+        RoutedPhasePolicy(budget: budget, restoreFrames: restoreFrames, videoMode: videoMode, lookup: { cache.cached($0) })
     }
 }
 
@@ -148,7 +151,7 @@ extension SpeakerRoutingCompiler {
                 continue
             }
             switch outcome {
-            case .designed(let c) where outcome.fits(policy.budget, sampleRate: sampleRate):
+            case .designed(let c) where outcome.fits(policy.budget, sampleRate: sampleRate, restoreFrames: policy.restoreFrames):
                 result[index] = c
             case .designed:
                 notes.append(.phaseCompensationSkipped(
