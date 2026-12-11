@@ -60,12 +60,14 @@ struct RoomCorrectionABXMatch: Equatable, Sendable {
         let la = bandLevelDB(taps: a.taps, sampleRate: sampleRate)
         let lb = bandLevelDB(taps: b.taps, sampleRate: sampleRate)
         guard la.isFinite, lb.isFinite else { throw BlindABXError.invalidTrial }
-        let target = min(la, lb)
+        // E21 S15 part 3g (G108): the trims to the quieter level come from the core.
+        var gainA = 1.0, gainB = 1.0
+        guard n60_measure_trim_pair(la, lb, &gainA, &gainB) == 1 else { throw BlindABXError.invalidTrial }
         let latency = max(a.latencyFrames, b.latencyFrames)
         return RoomCorrectionABXMatch(
             sampleRate: sampleRate, levelADB: la, levelBDB: lb,
-            gainA: pow(10.0, (target - la) / 20.0),
-            gainB: pow(10.0, (target - lb) / 20.0),
+            gainA: gainA,
+            gainB: gainB,
             delayA: latency - a.latencyFrames,
             delayB: latency - b.latencyFrames)
     }
@@ -74,7 +76,11 @@ struct RoomCorrectionABXMatch: Equatable, Sendable {
     func matchedTaps(_ candidate: RoomCorrectionABXCandidate, isA: Bool) -> [Float] {
         let gain = isA ? gainA : gainB
         let delay = isA ? delayA : delayB
-        return [Float](repeating: 0, count: delay) + candidate.taps.map { Float(Double($0) * gain) }
+        // E21 S15 part 3g (G108): the delay and trim are applied by the core.
+        var out = [Float](repeating: 0, count: max(0, delay) + candidate.taps.count)
+        let written = n60_measure_gain_delay_taps(candidate.taps, UInt64(candidate.taps.count), gain, UInt64(max(0, delay)),
+                                                  &out, UInt64(out.count))
+        return written == UInt64(out.count) ? out : []
     }
 }
 
@@ -140,7 +146,7 @@ struct RoomCorrectionABXLog: Codable, Equatable, Sendable {
         self.designBName = designBName
         self.seatCount = seatCount
         sampleRate = match.sampleRate
-        levelMatchResidualDB = abs((match.levelADB + 20 * log10(match.gainA)) - (match.levelBDB + 20 * log10(match.gainB)))
+        levelMatchResidualDB = n60_measure_trimmed_difference_db(match.levelADB, match.gainA, match.levelBDB, match.gainB)
         latencyFramesMatched = max(match.delayA, match.delayB)
         trialCount = evidence.trialCount
         correctCount = evidence.correctCount

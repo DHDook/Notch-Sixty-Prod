@@ -548,40 +548,32 @@ extension HeadphoneDeviceProfileConfiguration {
 /// coefficient design. This is electrical DSP transfer, not measured SPL,
 /// headphone compensation target or physical frequency-response prediction.
 enum HeadphoneEQResponsePreview {
+    /// E21 S15 part 3g (G107): the float-rounded cascade from the core (`n60_eq_bands_response` with
+    /// `N60_EQ_BANDS_FLOAT | N60_EQ_BANDS_STRICT`); nil when a band cannot be designed or evaluated there.
     static func magnitudeDB(
         _ correction: HeadphoneChannelCorrection,
         frequencyHz: Double,
         sampleRate: Double,
         headroomAttenuationDB: Double
     ) -> Double? {
-        guard sampleRate.isFinite, (8_000...384_000).contains(sampleRate),
-              frequencyHz.isFinite, frequencyHz > 0,
-              frequencyHz < sampleRate / 2,
-              headroomAttenuationDB.isFinite else { return nil }
-        var db = correction.gainDB - headroomAttenuationDB
-        let w = 2 * Double.pi * frequencyHz / sampleRate
-        let c1 = cos(w), c2 = cos(2 * w)
-        let s1 = sin(w), s2 = sin(2 * w)
-        for band in correction.eqBands where band.enabled {
-            var c = N60BiquadCoefficientsMakeIdentity()
-            guard N60BiquadDesign(
-                band.type.realtimeCType, sampleRate, band.frequencyHz,
-                band.gainDB, band.q, &c
-            ) else { return nil }
-            let nr = Double(c.b0) + Double(c.b1) * c1
-                + Double(c.b2) * c2
-            let ni = -(Double(c.b1) * s1 + Double(c.b2) * s2)
-            let dr = 1 + Double(c.a1) * c1 + Double(c.a2) * c2
-            let di = -(Double(c.a1) * s1 + Double(c.a2) * s2)
-            let numerator = nr * nr + ni * ni
-            let denominator = dr * dr + di * di
-            guard numerator.isFinite, numerator > 1e-24,
-                  denominator.isFinite, denominator > 1e-24 else {
-                return nil
-            }
-            db += 10 * log10(numerator / denominator)
-        }
-        return db.isFinite ? db : nil
+        magnitudesDB(correction, frequencies: [frequencyHz], sampleRate: sampleRate,
+                     headroomAttenuationDB: headroomAttenuationDB)?.first
+    }
+
+    /// The preview at each of `frequencies` (all inside (0, fs / 2)); nil when any point fails.
+    static func magnitudesDB(
+        _ correction: HeadphoneChannelCorrection,
+        frequencies: [Double],
+        sampleRate: Double,
+        headroomAttenuationDB: Double
+    ) -> [Double]? {
+        guard sampleRate.isFinite, (8_000...384_000).contains(sampleRate), headroomAttenuationDB.isFinite,
+              let cascade = RoutingResponseCore.bandsDB(
+                correction.eqBands.map { RoutingResponseCore.band($0) }, sampleRate: sampleRate, frequencies: frequencies,
+                options: N60_EQ_BANDS_FLOAT | N60_EQ_BANDS_STRICT) else { return nil }
+        let offset = correction.gainDB - headroomAttenuationDB
+        let out = cascade.map { $0 + offset }
+        return out.allSatisfy(\.isFinite) ? out : nil
     }
 
     static func curve(
@@ -592,11 +584,8 @@ enum HeadphoneEQResponsePreview {
     ) -> [(hz: Double, db: Double)] {
         guard (2...512).contains(pointCount), sampleRate.isFinite,
               sampleRate >= 8_000, sampleRate <= 384_000 else { return [] }
-        let low = 20.0
-        let high = min(20_000.0, 0.45 * sampleRate)
-        return (0..<pointCount).compactMap { i in
-            let t = Double(i) / Double(pointCount - 1)
-            let hz = low * pow(high / low, t)
+        let grid = RoutingResponseCore.logGrid(sampleRate: sampleRate, points: pointCount)
+        return grid.compactMap { hz in
             guard let db = magnitudeDB(
                 correction, frequencyHz: hz, sampleRate: sampleRate,
                 headroomAttenuationDB: headroomAttenuationDB

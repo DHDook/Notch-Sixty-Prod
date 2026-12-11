@@ -133,11 +133,13 @@ final class SpeakerRoutingEditorTests: XCTestCase {
             let speaker = m.configuration.speakers[0]
             let lp = try CrossoverCore.design(speaker.ways[0].lowPass!, highPass: false, sampleRate: rate)
             let hp = try CrossoverCore.design(speaker.ways[1].highPass!, highPass: true, sampleRate: rate)
+            // E21 S15 part 3g: the editor now sums the sections in the shared core response, so deep stop-band values
+            // (about -160 dB) differ from the crossover's own evaluation by rounding only: relative 1e-8 tolerance.
+            func tol(_ db: Double) -> Double { max(1e-9, abs(db) * 1e-8) }
             for hz in m.plotFrequencies(points: 12) {
-                XCTAssertEqual(try XCTUnwrap(m.wayMagnitudeDB(speaker.ways[0], atHz: hz)),
-                               try lp.magnitudeDB(atHz: hz), accuracy: 1e-9)
-                XCTAssertEqual(try XCTUnwrap(m.wayMagnitudeDB(speaker.ways[1], atHz: hz)),
-                               try hp.magnitudeDB(atHz: hz), accuracy: 1e-9)
+                let lowDB = try lp.magnitudeDB(atHz: hz), highDB = try hp.magnitudeDB(atHz: hz)
+                XCTAssertEqual(try XCTUnwrap(m.wayMagnitudeDB(speaker.ways[0], atHz: hz)), lowDB, accuracy: tol(lowDB))
+                XCTAssertEqual(try XCTUnwrap(m.wayMagnitudeDB(speaker.ways[1], atHz: hz)), highDB, accuracy: tol(highDB))
             }
             // LR4 sums flat (all-pass) with no inversion: ripple under 0.1 dB across the plotted band.
             let sums = m.plotFrequencies(points: 40).compactMap { m.summedMagnitudeDB(speaker, atHz: $0) }

@@ -361,57 +361,49 @@ struct SpeakerRoutingAlignmentPlanner: Sendable {
             aggregateShiftsSeconds: corrected.shifts)
     }
 
-    /// 1/12-octave grid from 20 Hz to min(20 kHz, 0.45 fs).
+    /// 1/12-octave grid from 20 Hz to min(20 kHz, 0.45 fs) (the core's octave grid).
     static func predictionGrid(sampleRate: Double) -> [Double] {
-        let top = min(20_000, 0.45 * sampleRate)
-        var grid: [Double] = []
-        var f = 20.0
-        while f <= top { grid.append(f); f *= pow(2, 1.0 / 12.0) }
-        return grid
+        RoutingResponseCore.octaveGrid(sampleRate: sampleRate, perOctave: 12)
     }
 
     /// The installed filters of the two ways summed with the polarity the pair needs (inverted for Linkwitz-Riley
     /// orders 2 and 6), level-matched to the prediction over the octave around the corner (one scalar, so only shape
     /// is compared). Filters, driver EQ, Linkwitz transform and an imported FIR; a linearisation is a correction of the measured
     /// driver, which the measurement already carries, so it is not in the electrical target (its change makes a capture stale).
+    /// E21 S15 part 3g (G108): the sum, the dB and the level fit run in the core (`n60_eq_ways_response`,
+    /// `n60_eq_level_fit_curve`).
     static func electricalTarget(
         lower: RoutedWay, upper: RoutedWay, sampleRate: Double, grid: [Double], predictedDB: [Double], cornerHz: Double
     ) -> (curve: [Double], maxDeviation: Double) {
-        func response(_ way: RoutedWay, _ hz: Double) -> (Double, Double) {
-            var re = 1.0, im = 0.0
-            if let hp = way.highPass, let c = try? CrossoverCore.design(hp, highPass: true, sampleRate: sampleRate),
-               let r = try? c.response(atHz: hz) { (re, im) = (r.re * re - r.im * im, r.re * im + r.im * re) }
-            if let lp = way.lowPass, let c = try? CrossoverCore.design(lp, highPass: false, sampleRate: sampleRate),
-               let r = try? c.response(atHz: hz) { (re, im) = (r.re * re - r.im * im, r.re * im + r.im * re) }
+        func core(_ way: RoutedWay, inverted: Bool) -> RoutingResponseCore.Way {
+            var out = RoutingResponseCore.Way()
+            // A filter whose design fails counts as unity, as before.
+            for (spec, high) in [(way.highPass, true), (way.lowPass, false)] {
+                guard let spec, let sections = RoutingResponseCore.filterSections(
+                    highPass: high ? spec : nil, lowPass: high ? nil : spec, sampleRate: sampleRate) else { continue }
+                out.sections += sections
+            }
             // G23: the electrical target is what the way's electronics do, so driver EQ, the Linkwitz transform and an
             // imported FIR (delay removed) are part of it.
-            for section in way.eq {
-                let r = SpeakerRoutingEditorModel.eqSectionResponse(section, sampleRate: sampleRate, atHz: hz)
-                (re, im) = (re * r.re - im * r.im, re * r.im + im * r.re)
-            }
-            if let lt = way.linkwitz, let r = SpeakerRoutingEditorModel.linkwitzResponse(lt, sampleRate: sampleRate, atHz: hz) {
-                (re, im) = (re * r.re - im * r.im, re * r.im + im * r.re)
-            }
-            if let fir = way.importedFIR, fir.problem(graphRate: sampleRate) == nil {
-                let r = fir.response(atHz: hz)
-                (re, im) = (re * r.re - im * r.im, re * r.im + im * r.re)
-            }
-            return (re, im)
+            out.bands = way.eq.map { RoutingResponseCore.band($0, skip: !(0...8).contains($0.type)) }
+            if let lt = way.linkwitz, lt.isValid(sampleRate: sampleRate) { out.linkwitz = lt }
+            if let fir = way.importedFIR, fir.problem(graphRate: sampleRate) == nil { out.fir = fir.responses(atHz: grid) }
+            out.inverted = inverted
+            return out
         }
-        var sign = 1.0
+        var inverted = false
         if let hp = upper.highPass, hp.family == .linkwitzRiley, CrossoverCore.linkwitzRileyInvertsHighPass(order: hp.order) {
-            sign = -1
+            inverted = true
         }
-        let curve = grid.map { hz -> Double in
-            let a = response(lower, hz), b = response(upper, hz)
-            let re = a.0 + sign * b.0, im = a.1 + sign * b.1
-            return 20 * log10(max((re * re + im * im).squareRoot(), 1.0e-9))
-        }
-        let band = grid.indices.filter { grid[$0] >= cornerHz / 2.0.squareRoot() && grid[$0] <= cornerHz * 2.0.squareRoot() && predictedDB[$0] > -200 }
-        guard !band.isEmpty else { return (curve, 0) }
-        let offset = band.reduce(0.0) { $0 + predictedDB[$1] - curve[$1] } / Double(band.count)
-        let shifted = curve.map { $0 + offset }
-        return (shifted, band.map { abs(predictedDB[$0] - shifted[$0]) }.max() ?? 0)
+        guard grid.count == predictedDB.count,
+              let sum = RoutingResponseCore.ways([core(lower, inverted: false), core(upper, inverted: inverted)],
+                                                 sampleRate: sampleRate, frequencies: grid) else { return (grid.map { _ in -180 }, 0) }
+        let curve = RoutingResponseCore.magnitudeDB(re: sum.re, im: sum.im, floor: 1.0e-9)
+        var shifted = [Double](repeating: 0, count: curve.count)
+        var deviation = 0.0
+        _ = n60_eq_level_fit_curve(curve, predictedDB, grid, UInt32(curve.count), cornerHz / 2.0.squareRoot(),
+                                   cornerHz * 2.0.squareRoot(), -200, &shifted, &deviation)
+        return (shifted, deviation)
     }
 }
 

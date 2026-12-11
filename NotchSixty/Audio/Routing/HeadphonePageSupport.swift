@@ -127,18 +127,20 @@ struct HeadphoneFitPreview: Sendable {
                      draft: HeadphoneDeviceProfileConfiguration, sampleRate: Double) throws -> HeadphoneFitPreview {
         let measurement = try record.measurement(target: target, sampleRate: sampleRate)
         let points = measurement.points
-        func eq(_ bands: [HeadphoneCorrectionEQBand], _ hz: Double) -> Double {
-            bands.filter(\.enabled).reduce(0.0) {
-                $0 + (HeadphoneAutoFitter.bandMagnitudeDB($1, frequencyHz: hz, sampleRate: sampleRate) ?? 0)
-            }
+        // E21 S15 part 3g (G107): the draft's bands evaluated by the core, in double like the stage.
+        let frequencies = points.map(\.frequencyHz)
+        func eq(_ bands: [HeadphoneCorrectionEQBand]) -> [Double] {
+            RoutingResponseCore.bandsDB(bands.map { RoutingResponseCore.band($0) }, sampleRate: sampleRate,
+                                        frequencies: frequencies) ?? [Double](repeating: 0, count: frequencies.count)
         }
+        let left = eq(draft.left.eqBands), right = eq(draft.right.eqBands)
         return HeadphoneFitPreview(
-            frequenciesHz: points.map(\.frequencyHz),
+            frequenciesHz: frequencies,
             responseLeftDB: points.map(\.leftMagnitudeDB),
             responseRightDB: points.map(\.rightMagnitudeDB),
             targetDB: points.map(\.targetMagnitudeDB),
-            predictedLeftDB: points.map { $0.leftMagnitudeDB + eq(draft.left.eqBands, $0.frequencyHz) },
-            predictedRightDB: points.map { $0.rightMagnitudeDB + eq(draft.right.eqBands, $0.frequencyHz) })
+            predictedLeftDB: points.indices.map { points[$0].leftMagnitudeDB + left[$0] },
+            predictedRightDB: points.indices.map { points[$0].rightMagnitudeDB + right[$0] })
     }
 }
 

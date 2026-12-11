@@ -945,8 +945,8 @@ private struct RoutingResponsePlot: View {
 
     var body: some View {
         let freqs = model.plotFrequencies()
-        let ways = speaker.ways.map { way in freqs.map { model.wayMagnitudeDB(way, atHz: $0) ?? -60 } }
-        let sum = freqs.map { model.summedMagnitudeDB(speaker, atHz: $0) ?? -60 }
+        let ways = speaker.ways.map { model.wayMagnitudesDB($0, frequencies: freqs) ?? freqs.map { _ in -60 } }
+        let sum = model.summedMagnitudesDB(speaker, frequencies: freqs) ?? freqs.map { _ in -60 }
         Canvas { context, size in
             func path(_ values: [Double]) -> Path {
                 var p = Path()

@@ -41,58 +41,23 @@ enum RoutingBoostGuard {
         var hz: Double
     }
 
-    /// Magnitude (dB) of one driver EQ section at `hz`. Only the kinds that boost (peaking, low shelf, high shelf and
+    /// E21 S15 part 3g (G107): the driver EQ as core bands. Only the kinds that boost (peaking, low shelf, high shelf and
     /// the constant-Q peaking) carry gain; the filters and the notch only cut or pass, so they count as 0 dB here.
-    static func sectionDB(_ s: RoutingEQSection, atHz hz: Double, sampleRate: Double) -> Double {
-        guard [0, 1, 2, 8].contains(s.type), s.frequencyHz > 0, s.q > 0, s.gainDB != 0 else { return 0 }
-        let a = pow(10, s.gainDB / 40)
-        let w0 = 2 * Double.pi * s.frequencyHz / sampleRate
-        let cw = cos(w0), sw = sin(w0)
-        let alpha = sw / (2 * s.q)
-        var b0 = 1.0, b1 = 0.0, b2 = 0.0, a0 = 1.0, a1 = 0.0, a2 = 0.0
-        switch s.type {
-        case 1:
-            let t = 2 * a.squareRoot() * alpha
-            b0 = a * ((a + 1) - (a - 1) * cw + t); b1 = 2 * a * ((a - 1) - (a + 1) * cw); b2 = a * ((a + 1) - (a - 1) * cw - t)
-            a0 = (a + 1) + (a - 1) * cw + t; a1 = -2 * ((a - 1) + (a + 1) * cw); a2 = (a + 1) + (a - 1) * cw - t
-        case 2:
-            let t = 2 * a.squareRoot() * alpha
-            b0 = a * ((a + 1) + (a - 1) * cw + t); b1 = -2 * a * ((a - 1) + (a + 1) * cw); b2 = a * ((a + 1) + (a - 1) * cw - t)
-            a0 = (a + 1) - (a - 1) * cw + t; a1 = 2 * ((a - 1) - (a + 1) * cw); a2 = (a + 1) - (a - 1) * cw - t
-        default:
-            b0 = 1 + alpha * a; b1 = -2 * cw; b2 = 1 - alpha * a
-            a0 = 1 + alpha / a; a1 = -2 * cw; a2 = 1 - alpha / a
-        }
-        let w = 2 * Double.pi * hz / sampleRate
-        let c1 = cos(w), s1 = sin(w), c2 = cos(2 * w), s2 = sin(2 * w)
-        let nr = b0 + b1 * c1 + b2 * c2, ni = -(b1 * s1 + b2 * s2)
-        let dr = a0 + a1 * c1 + a2 * c2, di = -(a1 * s1 + a2 * s2)
-        let mag = ((nr * nr + ni * ni) / max(dr * dr + di * di, 1e-30)).squareRoot()
-        return 20 * log10(max(mag, 1e-12))
+    static func guardBands(_ eq: [RoutingEQSection]) -> [n60_eq_band_spec] {
+        eq.map { RoutingResponseCore.band($0, skip: ![0, 1, 2, 8].contains($0.type) || $0.gainDB == 0) }
     }
 
-    /// 1/24-octave grid from 20 Hz to the lower of 20 kHz and 0.45 of the rate.
+    /// 1/24-octave grid from 20 Hz to the lower of 20 kHz and 0.45 of the rate (the core's octave grid).
     static func grid(sampleRate: Double) -> [Double] {
-        let top = min(20_000, 0.45 * sampleRate)
-        var out: [Double] = []
-        var hz = 20.0
-        let step = pow(2, 1.0 / 24)
-        while hz <= top { out.append(hz); hz *= step }
-        return out
+        RoutingResponseCore.octaveGrid(sampleRate: sampleRate, perOctave: 24)
     }
 
-    /// Magnitude (dB) of a Linkwitz transform at `hz`: |(s^2 + (w0/Q0)s + w0^2) / (s^2 + (wp/Qp)s + wp^2)| at s = j*W with
-    /// the bilinear pre-warp W = 2 fs tan(pi f / fs) applied to f, f0 and fp (Linkwitz 1980; the same transform the core
-    /// designs in `N60BiquadDesignLinkwitzTransform`). Evaluated in the analog domain so it stays accurate at 384 kHz.
+    /// Magnitude (dB) of a Linkwitz transform at `hz`: the core's pre-warped analog evaluation (Linkwitz 1980; exactly
+    /// the response of the bilinear design `N60BiquadDesignLinkwitzTransform`). 0 for an invalid transform or a
+    /// frequency outside (0, fs / 2).
     static func linkwitzDB(_ lt: RoutingLinkwitz, atHz hz: Double, sampleRate: Double) -> Double {
-        guard lt.isValid(sampleRate: sampleRate), hz > 0, hz < sampleRate / 2 else { return 0 }
-        func warp(_ f: Double) -> Double { 2 * sampleRate * tan(Double.pi * f / sampleRate) }
-        let w = warp(hz), w0 = warp(lt.f0Hz), wp = warp(lt.fpHz)
-        func mag(_ wn: Double, _ q: Double) -> Double {
-            let re = wn * wn - w * w, im = (wn / q) * w
-            return (re * re + im * im).squareRoot()
-        }
-        return 20 * log10(max(mag(w0, lt.q0) / max(mag(wp, lt.qp), 1e-30), 1e-12))
+        guard lt.isValid(sampleRate: sampleRate) else { return 0 }
+        return RoutingResponseCore.linkwitz(lt, sampleRate: sampleRate, frequencies: [hz])?.db.first ?? 0
     }
 
     /// E8 S16 (G15): the most a linearised way's correction can add. The design caps boost at this figure
@@ -100,18 +65,24 @@ enum RoutingBoostGuard {
     /// is not run during validation.
     static let linearisationBoundDB = CrossoverCore.DriverLinearisation.maximumBoostDB
 
-    private static func eqDB(_ way: RoutedWay, atHz hz: Double, sampleRate: Double) -> Double {
-        way.eq.reduce(0) { $0 + sectionDB($1, atHz: hz, sampleRate: sampleRate) }
-            + (way.linkwitz.map { linkwitzDB($0, atHz: hz, sampleRate: sampleRate) } ?? 0)
+    /// Driver EQ plus Linkwitz transform (dB) at each of `frequencies`, from the core.
+    private static func eqDB(_ way: RoutedWay, frequencies: [Double], sampleRate: Double) -> [Double] {
+        let linkwitz = way.linkwitz.flatMap { $0.isValid(sampleRate: sampleRate) ? $0 : nil }
+        let core = RoutingResponseCore.Way(bands: guardBands(way.eq), linkwitz: linkwitz)
+        guard let sum = RoutingResponseCore.ways([core], sampleRate: sampleRate, frequencies: frequencies) else {
+            return [Double](repeating: 0, count: frequencies.count)
+        }
+        return RoutingResponseCore.magnitudeDB(re: sum.re, im: sum.im, floor: 1e-12)
     }
 
     private static func linearisationGainDB(_ way: RoutedWay) -> Double {
         way.linearisation != nil ? linearisationBoundDB : 0
     }
 
-    /// An imported FIR's response at grid point `index` (E8 S16 part 3, G9); 0 when the way has none.
-    private static func importedFIRDB(_ way: RoutedWay, index: Int, count: Int) -> Double {
-        way.importedFIR?.guardDB(index: index, count: count) ?? 0
+    /// An imported FIR's response on `grid` (E8 S16 part 3, G9); zeros when the way has none.
+    private static func importedFIRDB(_ way: RoutedWay, count: Int) -> [Double] {
+        guard let fir = way.importedFIR else { return [Double](repeating: 0, count: count) }
+        return (0..<count).map { fir.guardDB(index: $0, count: count) }
     }
 
     /// The highest trim-plus-EQ gain inside the way's passband (its high-pass corner to its low-pass corner) and where.
@@ -119,32 +90,29 @@ enum RoutingBoostGuard {
     static func passbandPeak(_ way: RoutedWay, sampleRate: Double) -> Peak {
         let low = way.highPass?.cornerHz ?? 0
         let high = way.lowPass?.cornerHz ?? .infinity
-        var best = Peak(gainDB: -.infinity, hz: 0)
+        let fixed = way.trimDB + linearisationGainDB(way)
         let points = grid(sampleRate: sampleRate)
-        for (index, hz) in points.enumerated() where hz >= low && hz <= high {
-            let db = way.trimDB + linearisationGainDB(way) + eqDB(way, atHz: hz, sampleRate: sampleRate)
-                + importedFIRDB(way, index: index, count: points.count)
-            if db > best.gainDB { best = Peak(gainDB: db, hz: hz) }
-        }
+        let eq = eqDB(way, frequencies: points, sampleRate: sampleRate)
+        let fir = importedFIRDB(way, count: points.count)
+        var peak = 0.0
+        let index = n60_eq_grid_peak(points, eq, fir, UInt32(points.count), low, high, 1, &peak)
+        if index >= 0 { return Peak(gainDB: fixed + peak, hz: points[Int(index)]) }
         // A passband narrower than the grid step falls back to its lower edge.
-        if best.gainDB == -.infinity {
-            let hz = min(max(low, 20), 20_000)
-            best = Peak(gainDB: way.trimDB + linearisationGainDB(way) + eqDB(way, atHz: hz, sampleRate: sampleRate)
-                        + (way.importedFIR?.peakGainDB ?? 0), hz: hz)
-        }
-        return best
+        let hz = min(max(low, 20), 20_000)
+        let atEdge = eqDB(way, frequencies: [hz], sampleRate: sampleRate)[0]
+        return Peak(gainDB: fixed + atEdge + (way.importedFIR?.peakGainDB ?? 0), hz: hz)
     }
 
     /// The largest EQ (and imported FIR) boost (trim excluded: it is not frequency selective) below `safeHz`, and where.
     /// nil when none.
     static func boostBelowSafe(_ way: RoutedWay, safeHz: Double, sampleRate: Double) -> Peak? {
-        var best: Peak?
         let points = grid(sampleRate: sampleRate)
-        for (index, hz) in points.enumerated() where hz < safeHz {
-            let db = eqDB(way, atHz: hz, sampleRate: sampleRate) + importedFIRDB(way, index: index, count: points.count)
-            if db > belowSafeToleranceDB, db > (best?.gainDB ?? 0) { best = Peak(gainDB: db, hz: hz) }
-        }
-        return best
+        let eq = eqDB(way, frequencies: points, sampleRate: sampleRate)
+        let fir = importedFIRDB(way, count: points.count)
+        var peak = 0.0
+        let index = n60_eq_grid_peak(points, eq, fir, UInt32(points.count), -.infinity, safeHz, 0, &peak)
+        guard index >= 0, peak > belowSafeToleranceDB else { return nil }
+        return Peak(gainDB: peak, hz: points[Int(index)])
     }
 }
 

@@ -44,44 +44,29 @@ struct ComparisonLevelMatch: Equatable, Sendable {
         return nil
     }
 
-    /// The 1/12-octave grid over 500 Hz to 2 kHz the callers evaluate responses on.
+    /// The 1/12-octave grid over 500 Hz to 2 kHz the callers evaluate responses on (the core's octave grid).
     static func gridFrequencies() -> [Double] {
-        var out: [Double] = []
-        var f = 500.0
-        let step = pow(2.0, 1.0 / 12.0)
-        while f <= 2_000.0 * 1.0000001 {
-            out.append(f)
-            f *= step
-        }
+        let count = Int(n60_measure_octave_grid(500, 2_000, 12, nil, 0))
+        var out = [Double](repeating: 0, count: count)
+        out.withUnsafeMutableBufferPointer { _ = n60_measure_octave_grid(500, 2_000, 12, $0.baseAddress, UInt64($0.count)) }
         return out
     }
 
-    /// Mean power (linear) of a magnitude response in dB.
-    static func meanPower(magnitudeDB: [Double]) -> Double {
-        guard !magnitudeDB.isEmpty else { return 0 }
-        return magnitudeDB.reduce(0.0) { $0 + pow(10, $1 / 10) } / Double(magnitudeDB.count)
-    }
-
     /// One global trim from the power mean over the lanes; per-lane powers are linear. Throws when a power is not
-    /// positive and finite, or the lane lists differ in length or are empty.
+    /// positive and finite, or the lane lists differ in length or are empty. E21 S15 part 3g (G108): the levels, trims
+    /// and remaining per-lane difference come from the core (`n60_measure_level_match_lanes`).
     static func make(
         lanePowersA: [Double], lanePowersB: [Double], hasActiveDynamicsA: Bool = false, hasActiveDynamicsB: Bool = false
     ) throws -> ComparisonLevelMatch {
-        guard !lanePowersA.isEmpty, lanePowersA.count == lanePowersB.count,
-              lanePowersA.allSatisfy({ $0 > 0 && $0.isFinite }), lanePowersB.allSatisfy({ $0 > 0 && $0.isFinite })
-        else { throw BlindABXError.invalidTrial }
-        func db(_ x: Double) -> Double { 10 * log10(x) }
-        let levelA = db(lanePowersA.reduce(0, +) / Double(lanePowersA.count))
-        let levelB = db(lanePowersB.reduce(0, +) / Double(lanePowersB.count))
-        let target = min(levelA, levelB)
-        let trimA = target - levelA, trimB = target - levelB
-        var residual = 0.0
-        for index in lanePowersA.indices {
-            residual = max(residual, abs((db(lanePowersA[index]) + trimA) - (db(lanePowersB[index]) + trimB)))
+        guard !lanePowersA.isEmpty, lanePowersA.count == lanePowersB.count else { throw BlindABXError.invalidTrial }
+        var match = n60_measure_level_match()
+        match.struct_size = UInt32(MemoryLayout<n60_measure_level_match>.size)
+        guard n60_measure_level_match_lanes(lanePowersA, lanePowersB, UInt64(lanePowersA.count), &match) == 1 else {
+            throw BlindABXError.invalidTrial
         }
         return ComparisonLevelMatch(
-            levelADB: levelA, levelBDB: levelB, gainA: pow(10, trimA / 20), gainB: pow(10, trimB / 20),
-            remainingDifferenceDB: residual, isApproximate: hasActiveDynamicsA || hasActiveDynamicsB)
+            levelADB: match.level_a_db, levelBDB: match.level_b_db, gainA: match.gain_a, gainB: match.gain_b,
+            remainingDifferenceDB: match.remaining_difference_db, isApproximate: hasActiveDynamicsA || hasActiveDynamicsB)
     }
 
     /// Sentence for the page: what was turned down and what difference remains.

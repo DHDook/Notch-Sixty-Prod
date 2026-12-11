@@ -81,73 +81,32 @@ struct HeadphoneModelCorrectionDesigner: Sendable {
             throw OptionalAcousticResearchError.invalidEvidence
         }
         let grid = measurement.points
-        func rmse(_ residual: [Double]) -> Double {
-            sqrt(residual.reduce(0) { $0 + $1 * $1 } / Double(residual.count))
+        let frequencies = grid.map(\.frequencyHz)
+        // E21 S15 part 3g (G107): the greedy fit runs in the core (`n60_eq_fit_peq`): peaking bands only, Q 0.5, 1 and
+        // 2 at the 12 worst points, gains held to -12 to +6 dB, every point weighted, no target alignment and no
+        // refinement, evaluated with the float coefficients the headphone PEQ plays.
+        var options = n60_eq_fit_options()
+        options.flags = N60_EQ_FIT_FLOAT
+        options.maxBands = UInt32(maximumBandsPerEar)
+        options.refinementSweeps = 0
+        options.fitUpperHz = .infinity
+        options.candidateTopHz = sampleRate / 2
+        options.improvementDb = 0.035
+        options.minGainDb = -12
+        options.maxBoostDb = 6
+        options.maxBoostHighDb = 6
+        options.highBoostAboveHz = .infinity
+        func fitEar(_ key: KeyPath<HeadphoneModelFrequencyPoint, Double>) throws
+            -> (bands: [HeadphoneCorrectionEQBand], before: Double, after: Double, worst: Double) {
+            guard let result = RoutingResponseCore.fitPEQ(
+                frequencies: frequencies, response: grid.map { $0[keyPath: key] },
+                target: grid.map(\.targetMagnitudeDB), sampleRate: sampleRate, options: options)
+            else { throw OptionalAcousticResearchError.invalidEvidence }
+            let bands = RoutingResponseCore.bands(of: result).map { RoutingResponseCore.headphoneBand($0, id: UUID()) }
+            return (bands, result.rmseBeforeDb, result.rmseAfterDb, result.worstRegressionDb)
         }
-        func fitEar(_ key: KeyPath<HeadphoneModelFrequencyPoint, Double>)
-            -> (bands: [HeadphoneCorrectionEQBand], before: Double,
-                after: Double, worst: Double) {
-            let desired = grid.map { $0.targetMagnitudeDB - $0[keyPath: key] }
-            var bands = [HeadphoneCorrectionEQBand]()
-            var residual = desired
-            var currentRMSE = rmse(residual)
-            let originalRMSE = currentRMSE
-            for _ in 0..<maximumBandsPerEar {
-                var best: (band: HeadphoneCorrectionEQBand,
-                           residual: [Double], rmse: Double)?
-                let sorted = grid.indices.sorted {
-                    abs(residual[$0]) > abs(residual[$1])
-                }
-                for candidateIndex in sorted.prefix(12) {
-                    let point = grid[candidateIndex]
-                    let requested = residual[candidateIndex]
-                    // No automatic band may exceed +6 dB boost or -12 dB cut.
-                    // A 0.5–2 Q search allows broad corrections without very
-                    // narrow resonant or overfit notches.
-                    for q in [0.5, 1.0, 2.0] {
-                        let band = HeadphoneCorrectionEQBand(
-                            enabled: true, type: .peaking,
-                            frequencyHz: point.frequencyHz,
-                            gainDB: min(6, max(-12, requested)),
-                            q: q
-                        )
-                        var proposed = bands
-                        proposed.append(band)
-                        let correction = HeadphoneChannelCorrection(
-                            eqBands: proposed
-                        )
-                        var next = [Double]()
-                        next.reserveCapacity(grid.count)
-                        var valid = true
-                        for (i, point) in grid.enumerated() {
-                            guard let magnitude = HeadphoneEQResponsePreview.magnitudeDB(
-                                correction, frequencyHz: point.frequencyHz,
-                                sampleRate: sampleRate,
-                                headroomAttenuationDB: 0
-                            ) else { valid = false; break }
-                            next.append(desired[i] - magnitude)
-                        }
-                        if valid {
-                            let error = rmse(next)
-                            if error + 0.035 < currentRMSE,
-                               error < (best?.rmse ?? Double.infinity) {
-                                best = (band, next, error)
-                            }
-                        }
-                    }
-                }
-                guard let best else { break }
-                bands.append(best.band)
-                residual = best.residual
-                currentRMSE = best.rmse
-            }
-            let maxRegression = zip(residual, desired).map {
-                abs($0.0) - abs($0.1)
-            }.max() ?? 0
-            return (bands, originalRMSE, currentRMSE, maxRegression)
-        }
-        let left = fitEar(\.leftMagnitudeDB)
-        let right = fitEar(\.rightMagnitudeDB)
+        let left = try fitEar(\.leftMagnitudeDB)
+        let right = try fitEar(\.rightMagnitudeDB)
         let proposal = HeadphoneCorrectionProposal(
             schemaVersion: 1,
             headphoneModel: measurement.headphoneModel,

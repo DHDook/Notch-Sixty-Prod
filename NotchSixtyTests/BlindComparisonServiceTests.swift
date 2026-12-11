@@ -74,8 +74,8 @@ final class BlindComparisonServiceTests: XCTestCase {
         let grid = ComparisonLevelMatch.gridFrequencies()
         XCTAssertEqual(grid.first ?? 0, 500, accuracy: 1e-9)
         XCTAssertEqual(grid.last ?? 0, 2_000, accuracy: 1e-6)
-        XCTAssertEqual(ComparisonLevelMatch.meanPower(magnitudeDB: [Double](repeating: 6, count: grid.count)),
-                       pow(10, 0.6), accuracy: 1e-9)
+        let flat = [Double](repeating: 6, count: grid.count)
+        XCTAssertEqual(n60_measure_power_mean_from_db(flat, UInt64(flat.count)), pow(10, 0.6), accuracy: 1e-9)
     }
 
     func testActiveDynamicsMarksTheMatchApproximate() throws {

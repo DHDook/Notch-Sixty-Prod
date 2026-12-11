@@ -873,6 +873,13 @@ add_test(NAME n60core_measure_spectrogram COMMAND n60core_measure_spectrogram_te
 add_executable(n60core_measure_shell_stats_test tests/test_measure_shell_stats.cpp)
 target_link_libraries(n60core_measure_shell_stats_test PRIVATE n60core)
 add_test(NAME n60core_measure_shell_stats COMMAND n60core_measure_shell_stats_test)
+# E21 S15 part 3g (G107, G108): routing and headphone responses, the headphone PEQ fit, and capture shaping and level match.
+add_executable(n60core_eq_routing_response_test tests/test_eq_routing_response.cpp)
+target_link_libraries(n60core_eq_routing_response_test PRIVATE n60core)
+add_test(NAME n60core_eq_routing_response COMMAND n60core_eq_routing_response_test)
+add_executable(n60core_measure_capture_shaping_test tests/test_measure_capture_shaping.cpp)
+target_link_libraries(n60core_measure_capture_shaping_test PRIVATE n60core)
+add_test(NAME n60core_measure_capture_shaping COMMAND n60core_measure_capture_shaping_test)
 
 # E21 S15 part 3f (G105, G106): ambient, conversation-unmasking, room, subwoofer and lab maths.
 add_executable(n60core_measure_ambient_unmask_test tests/test_measure_ambient_unmask.cpp)
