@@ -30,7 +30,6 @@ struct ProductionHardwareAcceptanceWorkspace: View {
     /// E12 S19: with `e12.active-acoustics-page` on, the feed-forward evidence rows live here, not on Active Acoustics.
     var quietZone: ActiveQuietZoneController?
     /// E12 S8 (G98): the feed-forward evidence rows show in expert mode only.
-    @Environment(\.interfaceMode) private var interfaceMode
 
     @State private var showingCampaignForm = false
 
@@ -122,7 +121,7 @@ struct ProductionHardwareAcceptanceWorkspace: View {
                 authorityBoundaryCard
                 ProductionClockDriftCard(engine: engine)
 
-                if let quietZone, FeatureFlags().isEnabled(.activeAcousticsPage), interfaceMode.isExpert {
+                if let quietZone, FeatureFlags().isEnabled(.activeAcousticsPage) {
                     ProductionFeedForwardReadinessCard(quietZone: quietZone)
                 }
 

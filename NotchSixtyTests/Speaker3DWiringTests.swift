@@ -295,7 +295,6 @@ final class Speaker3DWiringTests: XCTestCase {
         XCTAssertFalse(rows(false).contains(.speaker3D))
         XCTAssertEqual(rows(true), ProductionSection.playback + [.speaker3D])
         XCTAssertEqual(ProductionSection.sidebarGroups(signalPath: true, speaker3D: true).first?.sections.suffix(2), [.speaker3D, .signalPath])
-        XCTAssertTrue(InterfaceMode.simple.shows(.speaker3D), "a setting, not an expert tool")
         for flag in [false, true] {
             flags.setEnabled(flag, for: .speaker3D)
             let engine = AudioIOEngine()

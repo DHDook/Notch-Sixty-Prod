@@ -59,7 +59,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     @Published private(set) var seatPredictions: [SystemSetupSeatPrediction] = []
     /// E12 S30: what Apply predicted, for the Correction graph, and the graphs' detail (simple: one curve per line of the story).
     @Published private(set) var correctionPrediction: SystemSetupGraphBuilder.CorrectionPrediction?
-    @Published var graphDetail = SystemSetupGraphDetail.simple
+    @Published var graphDetail = SystemSetupGraphDetail.expert
     @Published private(set) var correctionIsPrepared = false
     @Published private(set) var verificationReport: SystemSetupVerificationReport?
     @Published private(set) var verificationSummary: SystemSetupVerificationSummary?
@@ -771,14 +771,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             overrideHz: flow.choices.correctionLimitOverrideHz)
     }
 
-    /// E12 S8 (G88): with the modes flag on, the graphs' detail follows the mode (simple: one curve per line of the
-    /// story; expert: per seat). With it off the setup flow's own switch is untouched.
-    func applyInterfaceMode(_ mode: InterfaceMode, modesEnabled: Bool) {
-        guard modesEnabled else { return }
-        graphDetail = mode.graphDetail
-    }
-
-    /// E12 S8 (G86): the expert control for the no-calibration-file limit. Values outside 60 to 1,000 Hz are clamped;
+    /// E12 S8 (G86): the control for the no-calibration-file limit (always shown since E38 I11). Values outside 60 to 1,000 Hz are clamped;
     /// nil goes back to the 300 Hz default.
     func setCorrectionLimitOverride(_ hz: Double?) {
         if let hz, hz.isFinite {

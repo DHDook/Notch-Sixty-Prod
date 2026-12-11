@@ -29,7 +29,6 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
     @ObservedObject var profiles: ProductProfileController
     var roomCorrectionProjects: RoomCorrectionProjectController?
     var multichannelCalibration: MultichannelCalibrationController?
-    @Environment(\.interfaceMode) private var interfaceMode
     @StateObject private var lab: SpeakerMeasurementLabController
     @StateObject private var alignment:
         CoherentSubwooferAlignmentGuidedController
@@ -103,7 +102,7 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
                     if tab == .measure {
                         levelAndNoiseSection
                     }
-                    if labToolsVisible { protocolComposerCard }
+                    protocolComposerCard
                     sessionCard
                     reportCard
                     if FeatureFlags().isEnabled(.distortionVsLevel), let session = lab.session,
@@ -113,7 +112,7 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
                             clearProtectionStop: { try lab.clearProtectionStop(seriesID: $0) })
                     }
                     if tab == .advanced {
-                        if labToolsVisible { protectedDriverCommissioningCard }
+                        protectedDriverCommissioningCard
                     } else {
                         coherentAlignmentCard
                     }
@@ -1073,12 +1072,6 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
                 .padding(DesignSpacing.s.pt)
             }
         }
-    }
-
-    /// E12 S18: the protocol composer and the per-driver commissioning preview are lab tools, shown in expert mode
-    /// only once `e12.system-pages` is on. With it off nothing is hidden.
-    private var labToolsVisible: Bool {
-        !FeatureFlags().isEnabled(.systemPages) || interfaceMode.isExpert
     }
 
     /// E12 S18: the seven export buttons as one menu (`e12.system-pages`). Same actions, same enabled rules.

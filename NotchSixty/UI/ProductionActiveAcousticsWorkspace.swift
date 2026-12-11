@@ -286,8 +286,6 @@ struct ProductionActiveAcousticsWorkspace: View {
     /// E31 S5: undo and redo of the adaptation tuning and Quiet Zone ceilings. Never covers the arm.
     @State private var history = EditHistory<ActiveAcousticsEditState>()
     @Environment(\.undoManager) private var undoManager
-    /// E12 S8 (G98): the Advanced disclosure shows in expert mode only.
-    @Environment(\.interfaceMode) private var interfaceMode
     /// E12 S20: results kept for the "Earlier results" list.
     @StateObject private var results = AcousticsResultsStore(store: AcousticsResultHistoryStore())
 
@@ -1466,7 +1464,6 @@ struct ProductionActiveAcousticsWorkspace: View {
 
             quietZoneResultSections
 
-            if interfaceMode.isExpert {
             DisclosureGroup("Advanced", isExpanded: $advancedExpanded) {
                 VStack(alignment: .leading, spacing: DesignSpacing.l.pt) {
                     if let noiseSurvey = quietZone.noiseSurvey {
@@ -1484,7 +1481,6 @@ struct ProductionActiveAcousticsWorkspace: View {
                 .padding(.top, DesignSpacing.m.pt)
             }
             .font(DesignType.sectionTitle.font)
-            }
 
             safetyNote(
                 "Active Quiet Zone is deliberately limited to stable low-frequency components. It does not cancel speech, claps or broadband room sound and makes no claim of whole-room silence. A low-level probe must measurably improve the physical error microphone before full cancellation is allowed."

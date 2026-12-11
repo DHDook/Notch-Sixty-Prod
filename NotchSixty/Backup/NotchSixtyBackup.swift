@@ -23,7 +23,8 @@ struct NotchSixtyBackupPreferences: Codable, Equatable, Sendable {
     var hotkeys: [String: HotkeyBinding]? = nil
     var localAPIEnabled: Bool? = nil
     var localAPILANEnabled: Bool? = nil
-    /// E12 S31b (G108): "simple" or "expert". Optional so older backups decode; missing leaves the setting alone.
+    /// E12 S31b (G108): "simple" or "expert". Retired in E38 I11 (simple mode withdrawn): never written, and ignored on
+    /// restore. Kept so backups that carry it still decode.
     var interfaceMode: String? = nil
     /// E38 I6: "Silence the Mac when processing is off". Optional so older backups decode; missing leaves it alone.
     var silenceWhenProcessingOff: Bool? = nil

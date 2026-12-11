@@ -745,7 +745,6 @@ final class ApplicationPreferences: ObservableObject {
             },
             localAPIEnabled: defaults.bool(forKey: PreferenceKeys.Automation.localAPIEnabled),
             localAPILANEnabled: defaults.bool(forKey: PreferenceKeys.Automation.localAPILANEnabled),
-            interfaceMode: defaults.string(forKey: PreferenceKeys.Application.interfaceMode),
             silenceWhenProcessingOff: defaults.object(forKey: PreferenceKeys.Application.silenceWhenProcessingOff) as? Bool
         )
     }
@@ -804,9 +803,9 @@ final class ApplicationPreferences: ObservableObject {
         if let silence = snapshot.silenceWhenProcessingOff {
             defaults.set(silence, forKey: PreferenceKeys.Application.silenceWhenProcessingOff)
         }
-        if let mode = snapshot.interfaceMode, InterfaceMode(rawValue: mode) != nil {
-            defaults.set(mode, forKey: PreferenceKeys.Application.interfaceMode)
-        }
+        // E38 I11: simple mode is withdrawn. A backup's old "simple" or "expert" is ignored, and a stale stored value
+        // from an earlier build is cleared, so the full app always shows.
+        defaults.removeObject(forKey: PreferenceKeys.Application.interfaceMode)
         NotificationCenter.default.post(name: .automationPreferencesDidChange, object: nil)
     }
 

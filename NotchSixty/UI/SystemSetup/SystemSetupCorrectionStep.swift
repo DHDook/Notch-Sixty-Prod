@@ -5,7 +5,6 @@ import UniformTypeIdentifiers
 
 struct SystemSetupCorrectionStep: View {
     @ObservedObject var model: SystemSetupFlowModel
-    @Environment(\.interfaceMode) private var interfaceMode
 
     private var timingOnly: Bool { model.effectiveCorrectionKind == .timingOnly }
 
@@ -22,7 +21,7 @@ struct SystemSetupCorrectionStep: View {
             if !timingOnly, let limit = model.correctionLimitHz {
                 Label(SystemSetupCorrectionLimit.note(limitHz: limit), systemImage: "exclamationmark.triangle").font(DesignType.label.font)
             }
-            if !timingOnly, let limit = model.correctionLimitHz, interfaceMode.showsCorrectionLimitControl(flagEnabled: FeatureFlags().isEnabled(.simpleExpertModes)) {
+            if !timingOnly, let limit = model.correctionLimitHz {
                 SystemSetupCorrectionLimitControl(model: model, limitHz: limit)
             }
             if let advice = model.receiverAdvice { Text(advice).font(DesignType.label.font).foregroundStyle(.secondary) }
