@@ -4,7 +4,8 @@ import XCTest
 
 /// E38 S14 (I7; owner decisions of 8 Dec 2026): the Transients & Contrast module behind `e38.dynamics-restore`. The configuration,
 /// the translator's stage at the eight rates, flag off and module off, live edits, the 5.1 detector exclusion, the latency, the page
-/// listing, the notice, the words and the screen fit. Reachable from the Dynamics page; built dark until S15 graduates the flag.
+/// listing, the notice, the words and the screen fit. Reachable from the Dynamics page. E38 S20: the separation engine is the only
+/// engine (the gain engine, kind 58, is retired in graph ABI v65), so these run with both flags on.
 @MainActor
 final class DynamicsRestorePageTests: XCTestCase {
     private let flags = FeatureFlags()
@@ -13,6 +14,7 @@ final class DynamicsRestorePageTests: XCTestCase {
     override func setUp() {
         super.setUp()
         flags.setEnabled(true, for: .dynamicsRestore)
+        flags.setEnabled(true, for: .restoreSeparation)
     }
 
     override func tearDown() {
@@ -43,7 +45,7 @@ final class DynamicsRestorePageTests: XCTestCase {
     }
 
     private func restoreStages(_ spec: UnifiedGraphSpec) -> [UnifiedGraphStageSpec] {
-        spec.stages.filter { $0.kind == N60_STAGE_DYN_RESTORE.rawValue }
+        spec.stages.filter { $0.kind == N60_STAGE_DYN_RESTORE_HPR.rawValue }
     }
 
     // MARK: Configuration
@@ -59,9 +61,6 @@ final class DynamicsRestorePageTests: XCTestCase {
         XCTAssertThrowsError(try bad.validate())
         bad = c
         bad.highCornerHz = bad.lowCornerHz * 1.2  // closer than half an octave
-        XCTAssertThrowsError(try bad.validate())
-        bad = c
-        bad.detectorHighPassHz = 10
         XCTAssertThrowsError(try bad.validate())
         var custom = c
         custom.enabled = true
@@ -118,12 +117,12 @@ final class DynamicsRestorePageTests: XCTestCase {
             d.dynamicsRestore.rangeDB = 9
             d.dynamicsRestore.lowBandPercent = 80
             try e.replaceDynamicsConfiguration(d)
-            let expected = try XCTUnwrap(d.dynamicsRestore.coreParams(sampleRate: rate))
-            XCTAssertEqual(expected.count, Int(N60_RESTORE_PARAM_COUNT))
+            let expected = try XCTUnwrap(d.dynamicsRestore.coreParamsHPR(sampleRate: rate))
+            XCTAssertEqual(expected.count, Int(N60_RESTORE_HPR_PARAM_COUNT))
             XCTAssertEqual(expected[0], -0.4, accuracy: 1e-6)
             XCTAssertEqual(expected[1], 0.6, accuracy: 1e-6)
             XCTAssertEqual(expected[2], 9, accuracy: 1e-6)
-            XCTAssertEqual(expected[8], 80, accuracy: 1e-6)
+            XCTAssertEqual(expected[5], 80, accuracy: 1e-6)
             let spec = try published(e, rate: rate).makeSpec()
             let stages = restoreStages(spec)
             XCTAssertEqual(stages.count, 1, "\(rate)")
@@ -156,7 +155,7 @@ final class DynamicsRestorePageTests: XCTestCase {
             d.dynamicsRestore.enabled = true
             try e.replaceDynamicsConfiguration(d)
             let on = try UnifiedGraphHost(spec: try published(e, rate: rate).makeSpec()).latencyFrames
-            XCTAssertEqual(Int(on) - Int(off), Int((rate * 0.001).rounded()), "\(rate)")
+            XCTAssertEqual(Int(on) - Int(off), Int(n60_restore_hpr_latency_frames(rate)), "\(rate)")
         }
     }
 
@@ -168,13 +167,14 @@ final class DynamicsRestorePageTests: XCTestCase {
             .detectorLanes.contains(lfe), "the LFE never feeds the detector, whatever the surround flag says")
         var snapshot = try engine(rate: 48_000).stereoTransportStartGraph(sampleRate: 48_000)
         var stereo = try XCTUnwrap(UnifiedGraphTranslator.stereoConfiguration(snapshot: &snapshot, sampleRate: 48_000))
-        stereo.stereoStages.restore = try XCTUnwrap(DynamicsRestoreConfiguration().coreParams(sampleRate: 48_000))
+        stereo.stereoStages.restore = try XCTUnwrap(DynamicsRestoreConfiguration().coreParamsHPR(sampleRate: 48_000))
         var configuration = UnifiedGraphTranslator.multichannelConfiguration(sampleRate: 48_000, programChannels: roles.count, subwoofers: [])
         configuration.orderPolicy = .canonical
         configuration.programDSP = UnifiedGraphProgramDSP(stereo: stereo, shape: shape, eqMode: .linked)
         let spec = try configuration.makeSpec()
         let stage = try XCTUnwrap(restoreStages(spec).first)
-        XCTAssertEqual(stage.params[13], Float(lfe + 1), "the LFE lane is the detector-excluded lane")
+        XCTAssertEqual(stage.params[UnifiedGraphRestoreEngine.excludedLaneIndex(kind: N60_STAGE_DYN_RESTORE_HPR)], Float(lfe + 1),
+                       "the LFE lane is the excluded lane")
         XCTAssertNotEqual(stage.laneMask & (1 << UInt64(lfe)), 0, "the LFE still takes the group's gain")
         XCTAssertNoThrow(try UnifiedGraphHost(spec: spec))
     }
@@ -226,7 +226,7 @@ final class DynamicsRestorePageTests: XCTestCase {
         XCTAssertEqual(TransientsContrastText.averageLiftLine(nil, isOn: false, isRunning: true), "Off.")
         XCTAssertTrue(TransientsContrastText.averageLiftLine(nil, isOn: true, isRunning: false).contains("Start processing"))
         let reading = UnifiedGraphRestoreReading(liftNowDB: [0, 1, 2], liftMaxDB: [0, 1, 2], ceilingNowDB: 0, averageLiftDB: 1.26, latencyFrames: 48)
-        XCTAssertEqual(TransientsContrastText.averageLiftLine(reading, isOn: true, isRunning: true), "Average lift +1.3 dB")
+        XCTAssertEqual(TransientsContrastText.averageLiftLine(reading, isOn: true, isRunning: true), "Average lift +1.3 dB, Contrast gain +0.0 dB")
     }
 
     func testEveryAdvancedRowReachesTheStoredConfiguration() throws {

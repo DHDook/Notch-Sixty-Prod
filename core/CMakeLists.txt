@@ -432,16 +432,12 @@ target_link_libraries(n60core_mb_nband_test PRIVATE n60core)
 target_include_directories(n60core_mb_nband_test PRIVATE tests)
 add_test(NAME n60core_mb_nband COMMAND n60core_mb_nband_test)
 
-# E38 S13: dynamics restore (ABI v62).
-add_executable(n60core_dynamics_restore_test tests/test_dynamics_restore.cpp)
-target_link_libraries(n60core_dynamics_restore_test PRIVATE n60core)
-target_include_directories(n60core_dynamics_restore_test PRIVATE tests src)
-add_test(NAME n60core_dynamics_restore COMMAND n60core_dynamics_restore_test)
 # E38 S17: the HPR separator (core/src/restore_hpr).
 add_executable(n60core_restore_hpr_split_test tests/test_restore_hpr_split.cpp)
 target_link_libraries(n60core_restore_hpr_split_test PRIVATE n60core)
 target_include_directories(n60core_restore_hpr_split_test PRIVATE src)
 add_test(NAME n60core_restore_hpr_split COMMAND n60core_restore_hpr_split_test)
+set_tests_properties(n60core_restore_hpr_split PROPERTIES COST 50)
 
 # E28 G42: multiband band-pass tree (split mode, parameter 43).
 add_executable(n60core_mb_split_test tests/test_mb_split.cpp)
@@ -917,6 +913,8 @@ target_link_libraries(n60core_stage_latency_test PRIVATE n60core)
 add_test(NAME n60core_stage_latency COMMAND n60core_stage_latency_test)
 # E38 S18: the HPR dynamics restore stage (ABI v64).
 add_executable(n60core_restore_hpr_test tests/test_restore_hpr.cpp)
-target_link_libraries(n60core_restore_hpr_test PRIVATE n60core)
+target_link_libraries(n60core_restore_hpr_test PRIVATE n60core Threads::Threads)
 target_include_directories(n60core_restore_hpr_test PRIVATE tests src)
 add_test(NAME n60core_restore_hpr COMMAND n60core_restore_hpr_test)
+# ctest --parallel starts higher-COST tests first: this one renders all eight rates, so it must not be left to the tail.
+set_tests_properties(n60core_restore_hpr PROPERTIES COST 100)

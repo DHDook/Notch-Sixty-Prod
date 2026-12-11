@@ -30,6 +30,8 @@ struct DynamicsRestoreConfiguration: Equatable, Codable, Sendable {
     var attacksPercent = 25.0
     var contrastPercent = 25.0
     var rangeDB = 6.0
+    /// E38 S20: the next four were the retired gain engine's (graph ABI v65). They stay stored so older profiles decode unchanged and
+    /// round-trip, but nothing reads them; the flag-cleanup phase (FC) may drop them.
     var punchAttackMs = 25.0
     var punchReleaseMs = 60.0
     var contrastWindowS = 1.5
@@ -93,27 +95,6 @@ struct DynamicsRestoreConfiguration: Equatable, Codable, Sendable {
         }
     }
 
-    /// The core's 14-value block (`n60_restore_build_params`). `excludedLane` is the output lane left out of the detector
-    /// (an LFE lane; it takes the group's gain), or nil. nil result when the core refuses the values.
-    func coreParams(sampleRate: Double, excludedLane: Int? = nil) -> [Float]? {
-        var settings = n60_restore_settings()
-        n60_restore_default_settings(&settings)
-        settings.attacks = Float(attacksPercent / 100)
-        settings.contrast = Float(contrastPercent / 100)
-        settings.rangeDb = Float(rangeDB)
-        settings.punchAttackMs = Float(punchAttackMs)
-        settings.punchReleaseMs = Float(punchReleaseMs)
-        settings.contrastWindowS = Float(contrastWindowS)
-        settings.detectorHighPassHz = Float(detectorHighPassHz)
-        settings.linkPercent = Float(linkPercent)
-        settings.bandAmountPercent = (Float(lowBandPercent), Float(midBandPercent), Float(highBandPercent))
-        settings.cornerHz = (Float(lowCornerHz), Float(highCornerHz))
-        settings.excludedLanePlusOne = excludedLane.map { UInt32($0 + 1) } ?? 0
-        var out = [Float](repeating: 0, count: Int(N60_RESTORE_PARAM_COUNT))
-        guard n60_restore_build_params(&settings, sampleRate, &out, N60_RESTORE_PARAM_COUNT, nil) == N60_STATUS_OK else { return nil }
-        return out
-    }
-
     /// The HPR engine's 11-value block (`n60_restore_hpr_build_params`). `excludedLane` is the output lane (an LFE) that is not separated
     /// and takes the mains' Contrast gain (Q35), or nil. nil result when the core refuses the values.
     func coreParamsHPR(sampleRate: Double, excludedLane: Int? = nil) -> [Float]? {
@@ -151,7 +132,8 @@ struct DynamicsRestoreConfiguration: Equatable, Codable, Sendable {
     }
 
     /// The stage's parameters for a graph at `sampleRate`, nil when the stage is not wanted (flag off or module off), the separation
-    /// engine cannot play in `context` (`unavailableReason`) or the values are refused. `excludedLane` as in `coreParams`.
+    /// engine is not selected (E38 S20: the gain engine is retired, so there is no fallback), it cannot play in `context`
+    /// (`unavailableReason`) or the values are refused. `excludedLane` as in `coreParamsHPR`.
     static func stageParameters(
         _ configuration: DynamicsConfiguration, sampleRate: Double, excludedLane: Int? = nil,
         flagOn: Bool = DynamicsRestoreConfiguration.flagIsOn,
@@ -159,10 +141,8 @@ struct DynamicsRestoreConfiguration: Equatable, Codable, Sendable {
         context: RestoreEngineContext = RestoreEngineContext()
     ) -> [Float]? {
         guard isWanted(configuration, flagOn: flagOn) else { return nil }
-        guard usesSeparation(flagOn: flagOn, separationOn: separationOn) else {
-            return configuration.dynamicsRestore.coreParams(sampleRate: sampleRate, excludedLane: excludedLane)
-        }
-        guard unavailableReason(context: context, sampleRate: sampleRate) == nil else { return nil }
+        guard usesSeparation(flagOn: flagOn, separationOn: separationOn),
+              unavailableReason(context: context, sampleRate: sampleRate) == nil else { return nil }
         return configuration.dynamicsRestore.coreParamsHPR(sampleRate: sampleRate, excludedLane: excludedLane)
     }
 
@@ -173,6 +153,10 @@ struct DynamicsRestoreConfiguration: Equatable, Codable, Sendable {
         if n60_restore_hpr_lanes_fit(UInt32(clamping: max(context.laneCount, 1)), sampleRate) == 0 { return .laneCap }
         return nil
     }
+
+    /// E38 S20 (G77): the graph lanes the restore stage runs on, the one count the translator, the crossover budget and the card's
+    /// reason all use: the program lanes plus the subwoofer lanes (2 for stereo with no subwoofer).
+    static func graphLaneCount(programLanes: Int, subwooferLanes: Int) -> Int { max(programLanes, 1) + max(subwooferLanes, 0) }
 
     /// The latency the separation engine adds at `sampleRate` (frames), what the crossover's Music-only budget gives up (Q31).
     static func separationLatencyFrames(sampleRate: Double) -> Int { Int(n60_restore_hpr_latency_frames(sampleRate)) }
@@ -192,6 +176,11 @@ struct DynamicsRestoreConfiguration: Equatable, Codable, Sendable {
     /// The lowest frequency the low band's Attacks amount resolves at `sampleRate` (G66): not below a stage-B bin and a third.
     func effectiveLowCornerHz(sampleRate: Double) -> Double {
         n60_restore_hpr_effective_low_corner_hz(sampleRate, lowCornerHz)
+    }
+
+    /// E38 S20 (G80): whether the core raises the low corner at `sampleRate` (the card then names the effective corner).
+    func lowCornerIsRaised(sampleRate: Double) -> Bool {
+        n60_restore_hpr_low_corner_raised(sampleRate, lowCornerHz) != 0
     }
 
     /// The other Dynamics modules whose action reduces what Transients & Contrast adds (the page notice).
@@ -226,26 +215,27 @@ enum RestoreUnavailableReason: Equatable, Sendable {
     case videoMode
     case lowLatency
     case laneCap
+    /// E38 S20 (G82): `e38.restore-separation` switched off at launch (the graduated flag's escape hatch); no engine is left.
+    case engineOff
 
     var message: String {
         switch self {
         case .videoMode: return "Video mode is on. Transients & Contrast adds about 120 ms of delay, so it is off until Video mode is off."
         case .lowLatency: return "The low-latency output profile is on. Transients & Contrast adds about 120 ms of delay, so it is off until that profile is off."
         case .laneCap: return "Too many output channels at this sample rate for Transients & Contrast. It is available up to 8 channels at 384 kHz (64 at 48 kHz)."
+        case .engineOff: return "Transients & Contrast is switched off for this launch (feature e38.restore-separation is off), so it does not play."
         }
     }
 }
 
-/// E38 S19: which graph stage kind a parameter block belongs to (the two engines differ in length).
+/// E38 S19: which graph stage kind a parameter block belongs to. E38 S20 (graph ABI v65): only the separation engine is left.
 enum UnifiedGraphRestoreEngine {
     static func kind(paramCount: Int) -> n60_stage_kind? {
-        if paramCount == Int(N60_RESTORE_PARAM_COUNT) { return N60_STAGE_DYN_RESTORE }
-        if paramCount == Int(N60_RESTORE_HPR_PARAM_COUNT) { return N60_STAGE_DYN_RESTORE_HPR }
-        return nil
+        paramCount == Int(N60_RESTORE_HPR_PARAM_COUNT) ? N60_STAGE_DYN_RESTORE_HPR : nil
     }
 
-    /// The index of the "excluded lane + 1" parameter (the LFE; Q35 for the separation engine).
-    static func excludedLaneIndex(kind: n60_stage_kind) -> Int { kind == N60_STAGE_DYN_RESTORE_HPR ? 10 : 13 }
+    /// The index of the "excluded lane + 1" parameter (the LFE; Q35).
+    static func excludedLaneIndex(kind: n60_stage_kind) -> Int { 10 }
 }
 
 /// E38 S14: the stage's readback for the page meter.
@@ -256,7 +246,7 @@ struct UnifiedGraphRestoreReading: Equatable, Sendable {
     var ceilingNowDB: Float
     var averageLiftDB: Float
     var latencyFrames: UInt32
-    /// E38 S19 (graph ABI v64): 1 for the separation engine, 0 for the gain engine.
+    /// E38 S19 (graph ABI v64): 1 for the separation engine (the only one since v65).
     var engineKind: UInt32 = 0
     /// The separation engine's Contrast gain now (dB) and the harmonic, percussive and residual shares over 3 s (dB of their sum).
     var contrastGainDB: Float = 0

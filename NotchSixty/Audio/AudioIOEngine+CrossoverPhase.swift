@@ -13,9 +13,12 @@ extension AudioIOEngine {
     /// `requestDesigns` false (E38 S10, G44: a comparison side being analysed, not played) uses only cached designs: it
     /// neither records, pins nor queues anything, so analysing sides cannot flood the design queue or evict the live
     /// design.
+    ///
+    /// E38 S20 (G77): `dynamics` and `restoreLanes` are the graph's own (an audition side's dynamics, or a first build's route plan
+    /// before the session exists), so the Music-only budget gives up exactly what the restore stage in this graph takes.
     func applyCrossoverPhase(
         to configuration: inout UnifiedGraphConfiguration, bass: BassManagementConfiguration, sampleRate: Double,
-        requestDesigns: Bool = true
+        requestDesigns: Bool = true, dynamics: DynamicsConfiguration? = nil, restoreLanes: Int? = nil
     ) {
         if requestDesigns {
             CrossoverPhaseLiveSplit.record(bass: bass, graphBass: configuration.bassManagement, sampleRate: sampleRate)
@@ -24,7 +27,8 @@ extension AudioIOEngine {
             graphBass: configuration.bassManagement, bass: bass, sampleRate: sampleRate,
             lowLatency: lowLatencyOutputProfileActive, flagEnabled: CrossoverPhaseResolver.flagEnabled, cache: .shared,
             restoreFrames: restoreBudgetFrames(
-                dynamics: dynamicsConfiguration, bass: bass, sampleRate: sampleRate, laneCount: restoreLaneCount))
+                dynamics: dynamics ?? dynamicsConfiguration, bass: bass, sampleRate: sampleRate,
+                laneCount: restoreLanes ?? restoreLaneCount))
         switch resolution {
         case .designed(let phase):
             configuration.bassManagement?.phase = phase

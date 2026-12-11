@@ -682,6 +682,19 @@ double n60_restore_hpr_effective_low_corner_hz(double rate, double cornerHz) {
     return std::max(cornerHz, binHz * (4.0 / 3.0));
 }
 
+uint32_t n60_restore_hpr_low_corner_raised(double rate, double cornerHz) {
+    if (!(cornerHz > 0.0)) return 0;
+    return n60_restore_hpr_effective_low_corner_hz(rate, cornerHz) > cornerHz + 0.5 ? 1u : 0u;
+}
+
+uint32_t n60_restore_hpr_crossover_budget_frames(double budgetSeconds, double rate, uint32_t sharedFrames) {
+    if (!(budgetSeconds > 0.0) || !(rate > 0.0) || !std::isfinite(budgetSeconds) || !std::isfinite(rate)) return 0;
+    const double whole = std::floor(budgetSeconds * rate);
+    if (!(whole < 4294967295.0)) return 0;
+    const uint32_t w = static_cast<uint32_t>(whole);
+    return w > sharedFrames ? w - sharedFrames : 0u;
+}
+
 uint32_t n60_restore_hpr_lanes_fit(uint32_t lanes, double rate) {
     if (lanes == 0 || lanes > 64 || !(rate >= 8000.0 && rate <= 768000.0)) return 0;
     return static_cast<double>(lanes) * rate <= N60_RESTORE_HPR_MAX_LANE_RATE * (1.0 + 1.0e-9) ? 1u : 0u;

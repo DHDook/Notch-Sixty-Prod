@@ -28,7 +28,8 @@ namespace n60 {
 // first build, and test_idle and test_system check the refusal at the current N60_GRAPH_ABI_VERSION.
 //   20  SYMMETRY (listening symmetry), retired in ABI v55 (G104)
 //   50  DELTA_CAPTURE, 51 DELTA_SUBTRACT (whole-chain delta audition), retired in ABI v55 (G17)
-inline constexpr uint32_t kRetiredStageKinds[] = {20u, 50u, 51u};
+//   58  DYN_RESTORE (the dynamics restore's gain engine), retired in ABI v65 (E38 S20, Q33; the HPR engine, 59, replaces it)
+inline constexpr uint32_t kRetiredStageKinds[] = {20u, 50u, 51u, 58u};
 constexpr bool isRetiredStageKind(uint32_t kind) {
     for (uint32_t k : kRetiredStageKinds) {
         if (k == kind) return true;

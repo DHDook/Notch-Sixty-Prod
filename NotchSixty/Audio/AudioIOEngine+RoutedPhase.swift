@@ -14,12 +14,18 @@ extension AudioIOEngine {
     /// What the compiler needs to realise compensated speakers, or nil with `e38.crossover-phase-modes` off (the speakers
     /// then compile as minimum phase with a note, as before). Video mode (Q17) and the low-latency output profile play every
     /// crossover minimum phase and keep the choice; the budget is the Speakers page's (Q16).
-    func routedPhasePolicy(bass: BassManagementConfiguration) -> RoutedPhasePolicy? {
+    /// E38 S20 (G77): a build passes the rate, dynamics and lane count of the graph it builds (the first routed build has no
+    /// applied graph or session yet, and an audition side has its own dynamics); without them the live graph's are used.
+    func routedPhasePolicy(
+        bass: BassManagementConfiguration, sampleRate: Double? = nil, dynamics: DynamicsConfiguration? = nil, restoreLanes: Int? = nil
+    ) -> RoutedPhasePolicy? {
         guard CrossoverPhaseResolver.flagEnabled else { return nil }
         // E38 S19 (Q31): the Music-only budget is 250 ms less the Transients & Contrast separation engine's latency while it plays.
-        let rate = overloadLiveGraphHost?.appliedSpec.sampleRate ?? 0
+        let rate = sampleRate ?? overloadLiveGraphHost?.appliedSpec.sampleRate ?? 0
         let restore = rate > 0
-            ? restoreBudgetFrames(dynamics: dynamicsConfiguration, bass: bass, sampleRate: rate, laneCount: restoreLaneCount) : 0
+            ? restoreBudgetFrames(
+                dynamics: dynamics ?? dynamicsConfiguration, bass: bass, sampleRate: rate, laneCount: restoreLanes ?? restoreLaneCount)
+            : 0
         return .cached(
             .shared, budget: CrossoverPhaseResolver.budget(bass),
             videoMode: bass.videoMode == true || lowLatencyOutputProfileActive, restoreFrames: restore)
@@ -27,8 +33,12 @@ extension AudioIOEngine {
 
     /// Whether the routing would play at least one speaker's C right now (a design is cached, fits, and no low-latency rule
     /// applies).
-    func routedPhaseCompensationPlays(_ routing: SpeakerRoutingConfiguration, sampleRate: Double, bass: BassManagementConfiguration) -> Bool {
-        guard let policy = routedPhasePolicy(bass: bass) else { return false }
+    func routedPhaseCompensationPlays(
+        _ routing: SpeakerRoutingConfiguration, sampleRate: Double, bass: BassManagementConfiguration,
+        dynamics: DynamicsConfiguration? = nil, restoreLanes: Int? = nil
+    ) -> Bool {
+        guard let policy = routedPhasePolicy(bass: bass, sampleRate: sampleRate, dynamics: dynamics, restoreLanes: restoreLanes)
+        else { return false }
         var notes: [SpeakerRoutingWarning] = []
         var pending: [RoutedPhaseDesignKey] = []
         return !SpeakerRoutingCompiler.phaseCompensations(

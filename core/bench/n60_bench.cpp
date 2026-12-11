@@ -76,7 +76,7 @@ static uint32_t profRead(n60_profile_entry *, uint32_t) { return 0; }
 namespace {
 
 constexpr double kRates[] = {44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000};
-constexpr uint32_t kMaxLanes = 64;  // N60_GRAPH_MAX_CHANNELS (R20c runs 64 lanes)
+constexpr uint32_t kMaxLanes = 64;  // N60_GRAPH_MAX_CHANNELS (R23c runs 64 lanes at 48 kHz)
 
 uint64_t mix(uint64_t x) {
     x += 0x9E3779B97F4A7C15ull;
@@ -276,21 +276,6 @@ void multiband5(Built &b, double rate) {
     b.add(N60_STAGE_FINAL_METER, 3, {});
 }
 
-// E38 S13: the dynamics-restore stage (three lifted bands and a unity top band, detectors, the 1 ms lift lead and
-// look-ahead ceiling) at Amount 100% and the default character on every lane, linked: R20 on 2 lanes, R20b on 8, R20c on 64.
-void dynRestore(Built &b, double rate, uint32_t lanes) {
-    n60_restore_settings s{};
-    s.structSize = sizeof s;
-    n60_restore_default_settings(&s);
-    s.attacks = 1.0f;
-    s.contrast = 1.0f;
-    std::vector<float> p(N60_RESTORE_PARAM_COUNT);
-    n60_restore_build_params(&s, rate, p.data(), N60_RESTORE_PARAM_COUNT, nullptr);
-    b.add(N60_STAGE_SANITISE, 1, {});
-    b.add(N60_STAGE_DYN_RESTORE, 2, p, maskOf(0, lanes));
-    b.add(N60_STAGE_FINAL_METER, 3, {});
-}
-
 // E38 S18: the HPR dynamics restore (two-stage separator cascade, loudness, Contrast, ceiling) at Attacks 1 and Contrast 1 on
 // every lane, linked: R23 on 2 lanes, R23b on 8 (the Q32 lane cap at 384 kHz), R23c on 64 (the cap at 48 kHz).
 // The stage refuses more than N60_RESTORE_HPR_MAX_LANE_RATE / rate lanes, so a row asks for min(requested, cap) lanes.
@@ -311,7 +296,7 @@ void dynRestoreHpr(Built &b, double rate, uint32_t lanes) {
 }
 
 // Scenario ids. R4 splits into 2 and 8 lanes.
-const char *const kScenarioIds[] = {"R1", "R2", "R3", "R4a", "R4b", "R4c", "R4d", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R12w", "R13", "R13s", "R14", "R15", "R16", "R17", "R18", "R19", "R20", "R20b", "R20c", "R21", "R22", "R23", "R23b", "R23c"};
+const char *const kScenarioIds[] = {"R1", "R2", "R3", "R4a", "R4b", "R4c", "R4d", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R12w", "R13", "R13s", "R14", "R15", "R16", "R17", "R18", "R19", "R21", "R22", "R23", "R23b", "R23c"};
 
 bool buildScenario(const std::string &id, double rate, uint32_t block, Built &b) {
     if (id == "R1") { b.begin(rate, block, 4); fullChain(b, rate, 2, 2, 8192); return true; }
@@ -354,12 +339,6 @@ bool buildScenario(const std::string &id, double rate, uint32_t block, Built &b)
     // R10 is the R1 full chain; runCell adds the ANC lane feed to every block (the combined cost; R7 is the feed alone).
     if (id == "R10") { b.begin(rate, block, 4); fullChain(b, rate, 2, 2, 8192); return true; }
     if (id == "R11") { b.begin(rate, block, 2); multiband5(b, rate); return true; }
-    if (id == "R20") { b.begin(rate, block, 2); dynRestore(b, rate, 2); return true; }
-    if (id == "R20b") { b.begin(rate, block, 8); dynRestore(b, rate, 8); return true; }
-    // E38 S13b (G40): the same stage on the 64-lane maximum.
-    if (id == "R20c") { b.begin(rate, block, 64); dynRestore(b, rate, 64); return true; }
-    // E38 S13b (G40): the same stage on the 64-lane maximum.
-    if (id == "R20c") { b.begin(rate, block, 64); dynRestore(b, rate, 64); return true; }
     if (id == "R23") { { const uint32_t n = hprLanes(rate, 2); b.begin(rate, block, n); dynRestoreHpr(b, rate, n); } return true; }
     if (id == "R23b") { { const uint32_t n = hprLanes(rate, 8); b.begin(rate, block, n); dynRestoreHpr(b, rate, n); } return true; }
     if (id == "R23c") { { const uint32_t n = hprLanes(rate, 64); b.begin(rate, block, n); dynRestoreHpr(b, rate, n); } return true; }

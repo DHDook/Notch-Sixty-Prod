@@ -240,7 +240,7 @@ extension AudioIOEngine {
                 let previousExtras = session.dynamicsExtras
                 session.setDynamicsExtras(DynamicsGraphExtras.make(
                     state.dynamics, sampleRate: session.outputFormat.sampleRate, flagOn: FeatureFlags().isEnabled(.dynamicsExtras),
-                    restoreContext: restoreEngineContext(bass: bassManagementConfiguration, laneCount: 2)))
+                    restoreContext: restoreEngineContext(bass: bassManagementConfiguration, laneCount: Self.stereoRestoreLaneCount)))
                 var extrasAdopted = false
                 defer { if !extrasAdopted { session.setDynamicsExtras(previousExtras) } }
                 let graph = try state.stereoEQ.makeGraphSnapshotStorage(

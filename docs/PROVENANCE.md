@@ -193,6 +193,10 @@ code written from the design note in `docs/epics/E38.md` (I7, S17 and S18) on to
 
 ### E38 S13: dynamics restore stage (clean room)
 
+Retired in graph ABI v65 (E38 S20, owner decision Q33): the gain engine (kind 58), its tests and its reference lab
+(`e38_dynrestore_probe.cpp`, `e38_dynrestore_reference.py`) were deleted; `core/src/stages_restore.cpp` now only forwards to the
+HPR engine, and `core/src/band_split.hpp` stays (the multiband uses it). The record below is kept for history.
+
 `core/src/stages_restore.cpp` (`N60_STAGE_DYN_RESTORE`) and `core/src/band_split.hpp` (the multiband compressor's own
 LR4 band-pass tree, moved out of `core/src/stages_multiband.cpp` unchanged so the multiband stays bit-identical) are new
 project code written from the design note in `docs/epics/E38.md` (I7) and the public sources below.
