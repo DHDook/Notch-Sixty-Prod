@@ -454,6 +454,9 @@ final class ProductionInformationArchitectureTests: XCTestCase {
     /// pre-EQ stages, then core dynamics after room correction, the pause
     /// gate, and protection (`docs/DSP_KERNEL.md`, `N60Dynamics.c`,
     /// `N60Protection.c`). Oversampling sets the protection stage's rate.
+    /// Transients & Contrast is the one recorded exception: the E38 design note (I7, point 8) lists it just before the
+    /// Limiter, a mastering-style placement, though the engine runs it at rank 11.2 after the expander. E38 S20 graduated
+    /// `e38.dynamics-restore`, so the default navigator carries it; both layouts are pinned here without reading the flag.
     func testDynamicsNavigatorFollowsTheEngineStageOrder() {
         let engineOrder: [ProductionDynamicsModule] = [
             .automaticHeadroom,
@@ -465,7 +468,10 @@ final class ProductionInformationArchitectureTests: XCTestCase {
             .pauseGate,
             .gainRider, .softClipper, .limiter, .oversampling,
         ]
-        XCTAssertEqual(ProductionDynamicsLayout.groups.flatMap(\.modules), engineOrder)
+        XCTAssertEqual(ProductionDynamicsLayout.groups(restoreOn: false).flatMap(\.modules), engineOrder)
+        var withRestore = engineOrder
+        withRestore.insert(.transientsContrast, at: engineOrder.firstIndex(of: .limiter)!)
+        XCTAssertEqual(ProductionDynamicsLayout.groups(restoreOn: true).flatMap(\.modules), withRestore)
     }
 
     func testDynamicsNavigatorFoldsOnlyNicheProcessorsAndNotesTheEQBoundary() {
