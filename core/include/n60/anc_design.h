@@ -2,7 +2,8 @@
  * ANC design maths (E21 S10a, domain version N60_ANC_DESIGN_ABI_VERSION). Numbers-to-numbers only: the Quiet Zone virtual
  * seat designer (per-band regularised stereo least squares with the rank-one bass conditioning), the causal FIR compiler
  * (Tikhonov real-tap fit with the common-mode tie), the HAL sample-clock analysis and the upstream survey (lead
- * estimator and assessment) and, from version 2, the passive ambient field analysis. Controllers, evidence capture, readiness and value types stay in Swift.
+ * estimator and assessment), from version 2 the passive ambient field analysis and, from version 3, the Quiet Zone tonal
+ * planner, spatial solve, spatial phase survey and noise survey maths (see the version 3 section). Controllers, evidence capture, readiness and value types stay in Swift.
  *
  * Offline only: control or worker thread, allocates (never throws across this boundary), deterministic (fixed order, no
  * threads). Never called from an audio callback. Nothing here arms, enables or changes a live ANC path: every output is a
@@ -40,7 +41,7 @@
 extern "C" {
 #endif
 
-#define N60_ANC_DESIGN_ABI_VERSION 2u /* 2: ambient field analysis (E21 S10b) */
+#define N60_ANC_DESIGN_ABI_VERSION 3u /* 2: ambient field analysis (E21 S10b); 3: Quiet Zone tonal maths (E21 S15 part 3e) */
 
 #define N60_ANC_DESIGN_MAX_BANDS 64u
 #define N60_ANC_DESIGN_MAX_TAPS 64u
@@ -353,6 +354,179 @@ int32_t n60_ambient_analyze(const n60_ambient_config *config, const float *micro
                             const n60_ambient_source *sources, uint32_t sourceCount, double sampleRate,
                             n60_ambient_result *result, n60_ambient_band *spectrumOut, n60_ambient_band *modeledSpectrumOut,
                             n60_ambient_tone *tonesOut, uint32_t toneCapacity, float *residualOut);
+
+/* ---- Quiet Zone tonal maths (E21 S15 part 3e, version 3) -----------------------------------------------------------
+ * The maths behind ActiveQuietZone.swift, ActiveQuietZoneSpatial.swift, ActiveQuietZoneSpatialSurvey.swift and
+ * QuietZoneNoiseSurvey.swift, moved unchanged (same operation order, no floating-point contraction; results match the
+ * Swift they replace to the last bit or within 1e-12 relative where the optimiser folds pow or sin/cos). Swift keeps
+ * the input checks, the error mapping and the value types.
+ * Control plane only: stateless, no allocation, no reset; never called from an audio callback, and nothing here arms,
+ * enables or authorises a live path (every output is a plan, a prediction or a survey figure). Rates: any finite positive
+ * sample rate (the eight standard rates are tested). Channels: two secondary sources (L, R), one or more error points. */
+
+/* Complex helpers of the Swift ActiveQuietZoneComplex value type. */
+double n60_anc_complex_abs(n60_anc_complex z);                     /* hypot(re, im) */
+double n60_anc_complex_arg(n60_anc_complex z);                     /* atan2(im, re) */
+double n60_anc_complex_db(n60_anc_complex z);                      /* 20 log10(max(|z|, 1e-15)) */
+n60_anc_complex n60_anc_complex_add(n60_anc_complex a, n60_anc_complex b);
+n60_anc_complex n60_anc_complex_sub(n60_anc_complex a, n60_anc_complex b);
+n60_anc_complex n60_anc_complex_mul(n60_anc_complex a, n60_anc_complex b);
+n60_anc_complex n60_anc_complex_scale(n60_anc_complex a, double s);
+n60_anc_complex n60_anc_complex_div_real(n60_anc_complex a, double s);
+/* a / b; NaN + jNaN when |b|^2 is not finite or not above 1e-24. */
+n60_anc_complex n60_anc_complex_div(n60_anc_complex a, n60_anc_complex b);
+/* z / |z|; returns 0 and leaves *out untouched when |z| is not finite or not above 1e-12. */
+int32_t n60_anc_complex_unit(n60_anc_complex z, n60_anc_complex *out);
+/* z scaled down to magnitude `maximum` when |z| exceeds it (finite, non-negative maximum); otherwise z. */
+n60_anc_complex n60_anc_complex_limit(n60_anc_complex z, double maximum);
+/* pow(10, dB / 20). */
+double n60_anc_db_to_linear(double db);
+
+/* Result codes of the tonal planner (Swift maps each to its ActiveQuietZoneError / ActiveQuietZoneSpatialError). */
+#define N60_AQZ_ERR_DISTURBANCE (-40) /* invalid or too small disturbance, or no unit phase */
+#define N60_AQZ_ERR_HEADROOM (-41)    /* no injection headroom */
+#define N60_AQZ_ERR_PATH (-42)        /* unusable secondary path (or spatial plant) */
+#define N60_AQZ_ERR_NONFINITE (-43)   /* non-finite solution */
+#define N60_AQZ_ERR_BENEFIT (-44)     /* spatial: no non-regressing scale meets the minimum benefit */
+#define N60_AQZ_ERR_SIGNAL (-45)      /* non-finite DFT result, tiny window sum or no interior power peak */
+
+/* H(e^jw) of a FIR at one frequency: sum h[n] e^{-jwn}, w = 2 pi f / rate. Returns N60_ANC_DESIGN_OK, or
+ * N60_AQZ_ERR_SIGNAL when the sum is not finite. The caller validates rate, frequency and taps. */
+int32_t n60_aqz_fir_bin(const float *impulse, uint32_t count, double frequencyHz, double sampleRate, n60_anc_complex *out);
+/* Hann-weighted exact-frequency peak phasor (a real A cos(wn + phi) returns about A e^{j phi}), scaled by 2 / sum(w).
+ * Returns OK or N60_AQZ_ERR_SIGNAL (window sum not above 1e-12 or non-finite result). */
+int32_t n60_aqz_tone_phasor(const float *samples, uint32_t count, double frequencyHz, double sampleRate,
+                            n60_anc_complex *out);
+/* Phase basis of the realtime oscillator: unit(observed / scheduled). N60_AQZ_ERR_DISTURBANCE when either input is
+ * non-finite or not above 1e-8, or the ratio has no unit phase. */
+int32_t n60_aqz_phase_basis(n60_anc_complex observed, n60_anc_complex scheduled, n60_anc_complex *out);
+/* phasor * conj(unit(basis)). N60_AQZ_ERR_DISTURBANCE without a unit basis, N60_AQZ_ERR_NONFINITE on a non-finite
+ * result. */
+int32_t n60_aqz_runtime_coefficient(n60_anc_complex phasor, n60_anc_complex basis, n60_anc_complex *out);
+/* 1 when every |left[i]| and |right[i]| is within the per-tone peak and each channel's sum of magnitudes within the
+ * aggregate peak (dBFS limits, 1e-9 tolerance); else 0. */
+int32_t n60_aqz_tones_within_limits(const n60_anc_complex *left, const n60_anc_complex *right, uint32_t count,
+                                    double perTonePeakDBFS, double aggregatePeakDBFS);
+/* max(sum |left[i]|, sum |right[i]|). */
+double n60_aqz_maximum_source_magnitude(const n60_anc_complex *left, const n60_anc_complex *right, uint32_t count);
+/* min(max(1 - 10^(min(headroom + recovery, 0) / 20), 0), 10^(aggregate / 20)). */
+double n60_aqz_available_injection_peak(double headroomAttenuationDB, double ambientLevelRecoveryDB,
+                                        double aggregatePeakDBFS);
+
+typedef struct n60_aqz_stereo_input {
+    n60_anc_complex disturbance;
+    n60_anc_complex leftPath;
+    n60_anc_complex rightPath;
+    double availableInjectionPeak;
+    double perTonePeakDBFS;
+    double aggregatePeakDBFS;
+    double regularization;
+    double targetReductionDB;
+    int32_t bassMode;   /* N60_ANC_BASS_* */
+    double lambdaScale; /* TIKHONOV: the Tikhonov scale (raised to at least 1) */
+} n60_aqz_stereo_input;
+
+typedef struct n60_aqz_stereo_result {
+    n60_anc_complex left;
+    n60_anc_complex right;
+    n60_anc_complex predictedResidual;
+    double safetyScale; /* headroom scale x target scale, in (0, 1] */
+    double predictedReductionDB;
+    double availableInjectionPeak; /* the aggregate maximum actually used */
+} n60_aqz_stereo_result;
+
+/* Single-error-point, two-source regularised least-energy inverse: minimise |d + H_L w_L + H_R w_R|^2 + lambda ||w||^2
+ * (COMMON: one weight into both), held to the per-tone and aggregate peaks, then scaled back (48-step bisection) to the
+ * smallest injection that reaches targetReductionDB. Returns OK or N60_AQZ_ERR_DISTURBANCE, _HEADROOM, _PATH, _NONFINITE
+ * (same order of checks as the Swift planner). */
+int32_t n60_aqz_solve_stereo(const n60_aqz_stereo_input *input, n60_aqz_stereo_result *out);
+
+typedef struct n60_aqz_spatial_seat {
+    double weight;
+    n60_anc_complex disturbance; /* live anchor x the seat's ratio to the anchor */
+    n60_anc_complex left;
+    n60_anc_complex right;
+} n60_aqz_spatial_seat;
+
+typedef struct n60_aqz_spatial_options {
+    double regularization;
+    int32_t bassMode;   /* N60_ANC_BASS_* */
+    double lambdaScale; /* TIKHONOV only */
+    double perTonePeakDBFS;
+    double aggregatePeakDBFS;
+    double availableInjectionPeak;
+    double maximumSeatRegressionDB;
+    double minimumWeightedReductionDB;
+    double targetReductionDB;
+} n60_aqz_spatial_options;
+
+typedef struct n60_aqz_spatial_result {
+    n60_anc_complex left;
+    n60_anc_complex right;
+    double weightedReductionDB;
+    double worstSeatReductionDB;
+    double appliedScale;
+} n60_aqz_spatial_result;
+
+/* Weighted two-source, N-error-point regularised complex least squares with the hard output limits and the per-seat
+ * regression gate (a 1/100-step scale search). seatReductionDB, seatBeforeMagnitude and seatAfterMagnitude (count rows
+ * each) receive the chosen per-seat predictions. Returns OK or N60_AQZ_ERR_PATH (unusable plant), _HEADROOM, _BENEFIT,
+ * N60_ANC_DESIGN_ERR_ARGUMENT (no seats or NULL pointers). */
+int32_t n60_aqz_spatial_solve(const n60_aqz_spatial_seat *seats, uint32_t count, const n60_aqz_spatial_options *options,
+                              n60_aqz_spatial_result *out, double *seatReductionDB, double *seatBeforeMagnitude,
+                              double *seatAfterMagnitude);
+
+/* Sub-bin refinement of a strong isolated tone near coarseHz: a 61-point Hann single-bin power scan over
+ * +-max(0.9, rate / count) Hz on every max(1, count / 4096)th sample, then a parabolic peak. N60_AQZ_ERR_SIGNAL when the
+ * peak is at an edge or its power is not finite or not above 1e-12. The caller validates the inputs. */
+int32_t n60_aqz_refine_tone_hz(const float *samples, uint32_t count, double sampleRate, double coarseHz, double *outHz);
+/* A window phasor moved to the shared microphone clock: local x e^{j fmod(-2 pi f (firstSample / rate), 2 pi)}. */
+n60_anc_complex n60_aqz_shared_clock_phasor(n60_anc_complex local, double frequencyHz, uint64_t firstSampleIndex,
+                                            double sampleRate);
+
+typedef struct n60_aqz_phasor_pair {
+    double angleRadians; /* |arg(unit(b) conj(unit(a)))| */
+    double variationDB;  /* |20 log10(|a| / |b|)| */
+    double coherence;    /* max(0, 1 - angle / 2) */
+    n60_anc_complex average; /* (a + b) / 2 */
+} n60_aqz_phasor_pair;
+/* Repeated-window statistics of one position. N60_AQZ_ERR_DISTURBANCE when either phasor has no unit phase. */
+int32_t n60_aqz_phasor_pair_stats(n60_anc_complex a, n60_anc_complex b, n60_aqz_phasor_pair *out);
+
+typedef struct n60_aqz_anchor_closure {
+    double closureRadians;   /* |arg(unit(return average) conj(unit(start0 + start1)))| */
+    double amplitudeDriftDB; /* |20 log10(|return average| / max(|start0 + start1| / 2, 1e-12))| */
+    double closureCoherence; /* 1 - closure / 2 */
+} n60_aqz_anchor_closure;
+/* Anchor-revisit closure. N60_AQZ_ERR_DISTURBANCE when the start sum or the return average has no unit phase. */
+int32_t n60_aqz_anchor_closure_stats(n60_anc_complex start0, n60_anc_complex start1, n60_anc_complex return0,
+                                     n60_anc_complex return1, n60_aqz_anchor_closure *out);
+
+/* Noise survey (E4 S28): estimates from public material only, never ISO 532 or DIN 45680 values. */
+double n60_aqz_a_weighting_db(double frequencyHz);       /* IEC 61672 analogue A response, -200 at f <= 0 */
+double n60_aqz_c_weighting_db(double frequencyHz);       /* IEC 61672 analogue C response, -200 at f <= 0 */
+double n60_aqz_bark(double frequencyHz);                 /* Zwicker and Terhardt critical-band rate */
+double n60_aqz_threshold_in_quiet_db(double frequencyHz); /* Terhardt, f clamped to at least 20 Hz */
+double n60_aqz_bark_to_hz(double bark);                  /* 40-step bisection on 20 Hz to 20 kHz */
+/* Stationary Zwicker-style loudness in sone of third-octave levels (dB SPL); bands with f <= 0 or a non-finite level
+ * are skipped. Calibrated so a 1 kHz band at 40 dB reads about 1 sone. */
+double n60_aqz_loudness_sone(const double *centerHz, const double *levelDB, uint32_t count);
+/* Power sum of the bands in dB(A) or dB(C) (weighting 0 = A, 1 = C); -200 when the power is not positive. */
+double n60_aqz_weighted_level_db(const double *centerHz, const double *levelDB, uint32_t count, int32_t weighting);
+
+#define N60_AQZ_NOISE_CANCELLABLE_TONAL 0
+#define N60_AQZ_NOISE_NEEDS_REFERENCE 1
+#define N60_AQZ_NOISE_ABOVE_ENVELOPE 2
+#define N60_AQZ_NOISE_NEGLIGIBLE 3
+typedef struct n60_aqz_noise_band_result {
+    int32_t noiseClass;          /* N60_AQZ_NOISE_* */
+    double predictedReductionDB; /* >= 0 */
+    int32_t suggestMasking;      /* above the envelope and 6 dB over the threshold in quiet */
+} n60_aqz_noise_band_result;
+/* Classifies one survey band (20-150 Hz envelope, 6 dB excess, 2 dB steadiness) and predicts its reduction (tonal:
+ * the excess capped at 25 dB; reference: the coherence bound capped at the excess when hasCoherence). */
+void n60_aqz_noise_band(double centerHz, double levelDB, double spreadDB, double floorDB, int32_t hasCoherence,
+                        double coherence, n60_aqz_noise_band_result *out);
 
 #ifdef __cplusplus
 }

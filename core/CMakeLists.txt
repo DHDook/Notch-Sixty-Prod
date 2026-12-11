@@ -25,6 +25,9 @@ set(N60_FFT_VDSP OFF)
 if(N60_FFT_BACKEND STREQUAL "vdsp")
   set(N60_FFT_VDSP ON)
 endif()
+# E21 S15 part 3e: the Quiet Zone maths keep the old Swift operation order unfused on every compiler (the file's clang
+# pragma covers Apple; this flag covers GCC, whose default fuses multiply-add).
+set_source_files_properties(src/anc_design/quiet_zone.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 add_library(n60core STATIC ${N60_CORE_SOURCES} ${N60_CORE_C_SOURCES})
 if(N60_FFT_VDSP)
   target_sources(n60core PRIVATE platform/apple/fft_vdsp.cpp)
@@ -761,6 +764,11 @@ add_test(NAME n60core_xtc_surround COMMAND n60core_xtc_surround_test)
 add_executable(n60core_ambient_field_test tests/test_ambient_field.cpp)
 target_link_libraries(n60core_ambient_field_test PRIVATE n60core)
 add_test(NAME n60core_ambient_field COMMAND n60core_ambient_field_test)
+
+# E21 S15 part 3e (G104, G109): Quiet Zone tonal maths (n60/anc_design.h v3) and the speaker driver bus scalars.
+add_executable(n60core_anc_quiet_zone_test tests/test_anc_quiet_zone.cpp)
+target_link_libraries(n60core_anc_quiet_zone_test PRIVATE n60core)
+add_test(NAME n60core_anc_quiet_zone COMMAND n60core_anc_quiet_zone_test)
 
 # E21 S3: FFT backends. test_fft_backend compares vDSP with the in-house transforms and checks vDSP allocates nothing in
 # forward and inverse; the portable-library copies keep the old FFT paths under test on Apple.

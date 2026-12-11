@@ -71,6 +71,27 @@ bool N60SpeakerDriverProcessingSnapshotSetBus(
     float limiterReleaseCoefficient
 );
 
+/* E21 S15 part 3e (G109): the per-bus scalars the Swift snapshot builder used to compute. Off-thread, no allocation.
+ * integerDelayFrames + fractionalDelay = delayMilliseconds x rate / 1000 (floor and remainder); trimLinear and
+ * limiterThresholdLinear = 10^(dB / 20) as float; limiterReleaseCoefficient = exp(-1 / (0.050 x rate)) as float (the
+ * 50 ms one-pole release the limiter applies as gain = c gain + (1 - c)). Returns false, leaving *out untouched, when
+ * the integer delay is negative, not finite or not below N60_SPEAKER_DRIVER_MAX_DELAY_FRAMES. */
+typedef struct {
+    uint32_t integerDelayFrames;
+    float fractionalDelay;
+    float trimLinear;
+    float limiterThresholdLinear;
+    float limiterReleaseCoefficient;
+} N60SpeakerDriverBusScalars;
+
+bool N60SpeakerDriverProcessingBusScalars(
+    double delayMilliseconds,
+    double trimDB,
+    double limiterThresholdDBFS,
+    double sampleRate,
+    N60SpeakerDriverBusScalars *out
+);
+
 bool N60SpeakerDriverProcessingRuntimeConfigure(
     N60SpeakerDriverProcessingRuntime *runtime,
     N60SpeakerDriverProcessingSnapshot snapshot
