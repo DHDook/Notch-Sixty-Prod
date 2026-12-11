@@ -154,6 +154,10 @@ final class AmbientCompensationController: ObservableObject {
     @Published private(set) var baselineCapture: QuietBaselineCaptureState = .idle
     private var baselineCollector: QuietBaselineCollector?
     private var baselineStopPending = false
+    /// E30 S1: consecutive polls with the app running and no playback reference frames. Such windows are skipped (the
+    /// first poll after monitoring starts often has none); too many in a row end the check.
+    private var baselineUnconfirmedWindows = 0
+    static let maximumUnconfirmedBaselineWindows = 8
     /// Positive dB cut per SII band that is currently in the playback reference. Nothing applies cuts until
     /// S30c, which sets this from the cuts it sends.
     private(set) var unmaskingAppliedCutsDB = [Double](
@@ -515,6 +519,7 @@ final class AmbientCompensationController: ObservableObject {
             throw AmbientCompensationControllerError.microphoneRequired
         }
         baselineStopPending = false
+        baselineUnconfirmedWindows = 0
         baselineCollector = QuietBaselineCollector(windowSeconds: Double(Self.pollIntervalNanoseconds) / 1_000_000_000)
         baselineCapture = .collecting(progress: 0)
         do {
@@ -539,6 +544,15 @@ final class AmbientCompensationController: ObservableObject {
 
     private func feedGuidedBaseline(_ analysis: AmbientAnalysisSnapshot, playbackPeakDBFS: Double) {
         guard var collector = baselineCollector else { return }
+        if playbackPeakDBFS.isNaN {
+            // Running with no reference this poll: skip the window rather than guess; give up after a run of them.
+            baselineUnconfirmedWindows += 1
+            if baselineUnconfirmedWindows > Self.maximumUnconfirmedBaselineWindows {
+                finishGuidedQuietBaseline(.refused(.playbackUnconfirmed))
+            }
+            return
+        }
+        baselineUnconfirmedWindows = 0
         let outcome = collector.add(
             levelDBFS: analysis.ambientLevelDBFS, spectrum: analysis.spectrum, playbackPeakDBFS: playbackPeakDBFS)
         baselineCollector = collector
@@ -748,7 +762,7 @@ final class AmbientCompensationController: ObservableObject {
             let referenceAvailable =
                 engine.ambientPlaybackReferenceAvailable
             // E30 S1: the guided baseline's evidence that playback is paused. Stopped app: silence. Running with no
-            // reference frames this poll: unknown (NaN), which the core refuses.
+            // reference frames this poll: unknown (NaN); the collector skips such windows and refuses after a run of them.
             var pollPlaybackPeakDBFS = engine.lifecycleState == .running ? Double.nan : -Double.infinity
             engine.setAmbientPlaybackReferenceDemand(
                 referenceAvailable

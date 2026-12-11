@@ -43,6 +43,9 @@ struct QuietBaselineRecord: Codable, Equatable, Sendable {
 /// Why the guided check refused a baseline. The wording is what the page shows.
 enum QuietBaselineRefusal: Equatable, Sendable {
     case playing
+    /// The app is running but no playback reference reached the check (for example on the N-channel path), so a pause
+    /// could not be confirmed.
+    case playbackUnconfirmed
     case levelUnsteady
     case spectrumUnsteady
     case microphoneRequired
@@ -53,6 +56,8 @@ enum QuietBaselineRefusal: Equatable, Sendable {
         switch self {
         case .playing:
             return "Sound was playing. Pause playback, or stop Notch Sixty, and try again."
+        case .playbackUnconfirmed:
+            return "Notch Sixty could not confirm that playback was paused. Stop Notch Sixty and try again."
         case .levelUnsteady:
             return "The room got louder or quieter during the check. Wait for a steady moment and try again."
         case .spectrumUnsteady:

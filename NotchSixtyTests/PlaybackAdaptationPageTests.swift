@@ -259,9 +259,20 @@ final class PlaybackAdaptationPageTests: XCTestCase {
         XCTAssertEqual(rig.ambient.baselineCapture, .refused(.playing), "music playing ends the check at once")
         XCTAssertNil(rig.ambient.storedQuietBaseline)
 
+        // A poll with no playback reference is skipped, not counted as quiet or as playing...
         try rig.ambient.beginGuidedQuietBaseline()
         rig.ambient.feedGuidedBaselineForTesting(quietWindow(), playbackPeakDBFS: .nan)
-        XCTAssertEqual(rig.ambient.baselineCapture, .refused(.playing), "playback that cannot be confirmed paused")
+        XCTAssertEqual(rig.ambient.baselineCapture, .collecting(progress: 0), "an unknown first poll is skipped")
+        for _ in 0..<12 { rig.ambient.feedGuidedBaselineForTesting(quietWindow(), playbackPeakDBFS: -.infinity) }
+        guard case .captured = rig.ambient.baselineCapture else { return XCTFail("\(rig.ambient.baselineCapture)") }
+        try rig.ambient.clearQuietBaseline()
+
+        // ...but a run of them means a pause cannot be confirmed.
+        try rig.ambient.beginGuidedQuietBaseline()
+        for _ in 0...AmbientCompensationController.maximumUnconfirmedBaselineWindows {
+            rig.ambient.feedGuidedBaselineForTesting(quietWindow(), playbackPeakDBFS: .nan)
+        }
+        XCTAssertEqual(rig.ambient.baselineCapture, .refused(.playbackUnconfirmed))
         XCTAssertNil(rig.ambient.configuration.baselineAmbientLevelDBFS)
     }
 
