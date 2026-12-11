@@ -1,5 +1,5 @@
 /*
- * Speaker optimiser maths (E21 S9a and S9b, domain version N60_SPEAKER_ABI_VERSION; v2 adds sections 4 to 7). Numbers-to-numbers only: the bounded speaker
+ * Speaker optimiser maths (E21 S9a and S9b, domain version N60_SPEAKER_ABI_VERSION; v2 adds sections 4 to 7; v3 adds section 8). Numbers-to-numbers only: the bounded speaker
  * correction PEQ designer of the multichannel calibration (the legacy N60SpeakerCorrectionDesigner.h), the response
  * interpolation onto the calibration grid, the Speaker Optimizer's PEQ and FIR candidate searches, the mains/sub crossover
  * feasibility search, the cross-domain deviation classifier, the early-window magnitude and the design-engine preview scoring. Evidence selection,
@@ -21,7 +21,7 @@
 extern "C" {
 #endif
 
-#define N60_SPEAKER_ABI_VERSION 2u
+#define N60_SPEAKER_ABI_VERSION 3u /* v3 (E21 S15 part 3h, G111): post-apply verification statistics (section 8) */
 
 #define N60_SPEAKER_OK 0
 #define N60_SPEAKER_ERR_ARGUMENT (-1)
@@ -407,6 +407,64 @@ typedef struct n60_speaker_preview_result {
 /* Median-referenced target with tilt, smoothed-shape correction bounded by the cut and boost limits, weighted RMSE before
  * and after, and the revert rule for an aggregate or per-seat regression. */
 int32_t n60_speaker_design_preview(const n60_speaker_preview_problem *problem, n60_speaker_preview_result *result);
+
+/* ---- 8. Post-apply verification statistics (ABI v3, E21 S15 part 3h, G111) ----
+ *
+ * The measured acceptance of a deployed Speaker Optimizer PEQ or FIR (SpeakerOptimizerPostApplyVerifier and
+ * SpeakerOptimizerFIRPostApplyVerifier): the deployed filter's modelled magnitude, the per-seat mean of repeated captures
+ * and the tracking, residual and regression statistics. The verdict thresholds, the wording and the evidence selection
+ * stay in Swift. Offline only, deterministic, never called from an audio callback. */
+
+/* Mean over captures of each capture's response at every at_hz, interpolated linearly in log frequency
+ * (m[lo] + ln(f / f[lo]) / ln(f[hi] / f[lo]) (m[hi] - m[lo]), the end values exactly at the ends). Capture c holds
+ * counts[c] points starting at offset sum(counts[0..c)) in both grid_hz and magnitude_db (ragged: each capture keeps its
+ * own grid). N60_SPEAKER_ERR_ARGUMENT for a null pointer, no capture, a capture with fewer than 2 points, a grid that is
+ * not finite, positive and strictly ascending, a non-finite magnitude, or an at_hz outside any capture's grid. */
+int32_t n60_speaker_mean_interpolated_ragged(const double *grid_hz, const double *magnitude_db, const uint32_t *counts,
+                                             uint32_t capture_count, const double *at_hz, uint32_t count, double *out);
+
+/* One deployed peaking band (RBJ cookbook peaking EQ, A = 10^(gain / 40), alpha = sin(w0) / (2 Q), in double). */
+typedef struct n60_speaker_peak_spec {
+    double frequency_hz;
+    double q;
+    double gain_db;
+} n60_speaker_peak_spec;
+
+/* The summed magnitude in dB of the peaking bands at each frequency: per band 10 log10(|N|^2 / |D|^2), NaN at a point
+ * where either is not finite and positive. N60_SPEAKER_ERR_ARGUMENT for a null pointer or a band that is not finite,
+ * has q <= 0, a centre at or below 0 or at or above 0.49 fs, or designs an unstable or non-finite section. */
+int32_t n60_speaker_peq_magnitude_db(const n60_speaker_peak_spec *bands, uint32_t band_count, double sample_rate,
+                                     const double *frequency_hz, uint32_t count, double *out);
+
+/* An FIR's magnitude in dB at each frequency by direct evaluation, 20 log10(max(|H|, 1e-12)), H = sum taps[n] e^(-j w n).
+ * N60_SPEAKER_ERR_ARGUMENT for a null pointer, no tap, a non-finite tap, a rate that is not finite and positive, or a
+ * frequency that is not finite or outside (0, fs / 2). */
+int32_t n60_speaker_fir_magnitude_db(const float *taps, uint32_t tap_count, double sample_rate, const double *frequency_hz,
+                                     uint32_t count, double *out);
+
+typedef struct n60_speaker_verify_stats {
+    double tracking_rms_db;             /* RMS of (observed delta - its median offset - expected), every seat and point */
+    double persistent_before_db;        /* RMS of the baseline local residual over the persistent points, every seat */
+    double persistent_after_db;
+    double improvement_db;              /* before - after */
+    double worst_seat_regression_db;    /* the largest per-seat (after - before) over the persistent points; +inf when
+                                           not finite */
+    double protected_before_db;         /* as persistent, over the other points; 0 when there are none */
+    double protected_after_db;
+    double protected_regression_db;     /* after - before */
+} n60_speaker_verify_stats;
+
+/* One source's statistics from the per-seat mean responses before and after ([seat][count]) and the deployed filter's
+ * expected delta (count). Per seat: the observed delta is after - before and its level offset is the median of
+ * (observed - expected); the residuals are each response minus its Gaussian log-frequency smoothing over
+ * smoothing_octaves (as n60_speaker_local_residual). An RMS over any non-finite value is +inf; over no value 0, except
+ * tracking_rms_db, which is +inf with no seat (so no seat never passes the tracking gate). persistent marks the
+ * speaker-persistent points (count, nonzero = persistent; at least one). N60_SPEAKER_ERR_ARGUMENT for a null pointer
+ * (before_db and after_db may be NULL only when seat_count is 0), count 0, no persistent point, or smoothing_octaves
+ * outside 0.15 .. 1. */
+int32_t n60_speaker_verify_source(const double *frequency_hz, uint32_t count, const double *expected_delta_db,
+                                  const double *before_db, const double *after_db, uint32_t seat_count,
+                                  const uint8_t *persistent, double smoothing_octaves, n60_speaker_verify_stats *out);
 
 #ifdef __cplusplus
 }

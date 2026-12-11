@@ -206,80 +206,44 @@ struct ProtectedDriverPEQRecommendationAnalyzer: Sendable {
         }.min() ?? 0
         low = max(low, measuredLow)
         high = min(high, measuredHigh)
-        guard low.isFinite, high.isFinite,
-              high > low * 1.7 else {
-            throw ProtectedDriverPEQRecommendationError
-                .noUsableCrossoverPassband
+        // The passband, repeat-stability and cut-only peak rules live in the core (E21 S15 part 3h, G111): only local,
+        // repeat-stable bumps against the surrounding frequencies, never broadband tilt or narrow noise bins.
+        var magnitudes: [Double] = []
+        magnitudes.reserveCapacity(grid.count * captures.count)
+        for capture in captures {
+            magnitudes.append(contentsOf: capture.transferFunction.magnitudeDB)
         }
-        let indices = grid.indices.filter {
-            grid[$0] >= low && grid[$0] <= high
-        }
-        guard indices.count >= 24 else {
-            throw ProtectedDriverPEQRecommendationError
-                .noUsableCrossoverPassband
-        }
-        let means = grid.indices.map { i in
-            captures.reduce(0.0) {
-                $0 + $1.transferFunction.magnitudeDB[i]
-            } / Double(captures.count)
-        }
-        let stable = indices.filter { i in
-            let readings = captures.map {
-                $0.transferFunction.magnitudeDB[i]
-            }
-            return (readings.max()! - readings.min()!)
-                <= Self.maximumRepeatSpreadDB
-        }
-        guard stable.count >= 24,
-              Double(stable.count) / Double(indices.count) >= 0.90 else {
+        var rules = n60_measure_peq_cut_rules(
+            max_repeat_spread_db: Self.maximumRepeatSpreadDB,
+            min_peak_deviation_db: Self.minimumPeakDeviationDB,
+            max_cut_db: Self.maximumCutDB,
+            max_bands: UInt32(Self.maximumSuggestedBands),
+            reserved: 0
+        )
+        var found = [n60_measure_peq_cut](
+            repeating: n60_measure_peq_cut(), count: Self.maximumSuggestedBands
+        )
+        var foundCount: UInt32 = 0
+        let status = n60_measure_protected_peq_cuts(
+            grid, UInt32(grid.count), magnitudes, UInt32(captures.count),
+            low, high, &rules, &found, UInt32(found.count), &foundCount
+        )
+        switch status {
+        case N60_MEASURE_OK:
+            break
+        case N60_MEASURE_ERR_UNSTABLE:
             throw ProtectedDriverPEQRecommendationError
                 .inadequateRepeatedEvidence
+        default:
+            throw ProtectedDriverPEQRecommendationError
+                .noUsableCrossoverPassband
         }
-
-        // Only detect local, repeat-stable bumps against surrounding
-        // frequencies; never correct broadband tilt or narrow noise bins.
-        var possible: [(frequency: Double, deviation: Double)] = []
-        for i in stable {
-            let center = grid[i]
-            let neighbors = stable.filter { j in
-                let distance = abs(log2(grid[j] / center))
-                return distance >= 0.22 && distance <= 0.80
-            }
-            guard neighbors.count >= 12,
-                  stable.contains(i - 1), stable.contains(i + 1) else {
-                continue
-            }
-            let surround = neighbors.map { means[$0] }
-                .reduce(0, +) / Double(neighbors.count)
-            let bump = means[i] - surround
-            guard bump >= Self.minimumPeakDeviationDB,
-                  means[i] >= means[i - 1],
-                  means[i] >= means[i + 1] else {
-                continue
-            }
-            possible.append((frequency: center, deviation: bump))
-        }
-        possible.sort {
-            if $0.deviation != $1.deviation {
-                return $0.deviation > $1.deviation
-            }
-            return $0.frequency < $1.frequency
-        }
-        var cuts: [ProtectedDriverPEQCut] = []
-        for candidate in possible {
-            guard cuts.count < Self.maximumSuggestedBands else { break }
-            let separated = cuts.allSatisfy {
-                abs(log2($0.frequencyHz / candidate.frequency)) >= 0.55
-            }
-            guard separated else { continue }
-            cuts.append(
-                ProtectedDriverPEQCut(
-                    frequencyHz: candidate.frequency,
-                    gainDB: -min(Self.maximumCutDB,
-                                 candidate.deviation * 0.55),
-                    q: Self.maximumBandQ,
-                    observedBroadPeakDB: candidate.deviation
-                )
+        let cuts = found.prefix(Int(foundCount)).map {
+            ProtectedDriverPEQCut(
+                frequencyHz: $0.frequency_hz,
+                gainDB: $0.gain_db,
+                q: Self.maximumBandQ,
+                observedBroadPeakDB: $0.deviation_db
             )
         }
         return ProtectedDriverPEQRecommendation(

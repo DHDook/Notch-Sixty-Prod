@@ -35,8 +35,8 @@ struct ComparisonLevelMatch: Equatable, Sendable {
 
     enum Side: Equatable, Sendable { case a, b }
 
-    var trimADB: Double { 20 * log10(gainA) }
-    var trimBDB: Double { 20 * log10(gainB) }
+    var trimADB: Double { n60_measure_gain_to_db(gainA) }
+    var trimBDB: Double { n60_measure_gain_to_db(gainB) }
     /// Which side was turned down, or nil when they already matched.
     var trimmedSide: Side? {
         if gainA < 1 { return .a }

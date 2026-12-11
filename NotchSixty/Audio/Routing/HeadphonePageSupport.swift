@@ -9,9 +9,9 @@ struct HeadphoneTargetShaping: Equatable, Codable, Sendable {
     static let shelfRangeDB = -6.0 ... 6.0
     static let tiltRangeDB = -6.0 ... 6.0
     /// The shelf corner and the tilt's pivot and end (the tilt is linear in log frequency between them).
-    static let shelfCornerHz = 105.0
-    static let tiltPivotHz = 1_000.0
-    static let tiltEndHz = 10_000.0
+    static let shelfCornerHz = N60_MEASURE_SHAPING_SHELF_HZ
+    static let tiltPivotHz = N60_MEASURE_SHAPING_TILT_PIVOT_HZ
+    static let tiltEndHz = N60_MEASURE_SHAPING_TILT_END_HZ
 
     /// Boost (positive) or cut of the bass below about 105 Hz, in dB at 20 Hz.
     var bassShelfDB = 0.0
@@ -22,12 +22,14 @@ struct HeadphoneTargetShaping: Equatable, Codable, Sendable {
 
     /// The shaping added to a target at one frequency, in dB. A first-order-style shelf: half its gain at the corner.
     func offsetDB(atHz hz: Double) -> Double {
-        let f = max(hz, 1)
-        let ratio = f / Self.shelfCornerHz
-        let shelf = bassShelfDB / (1 + ratio * ratio)
-        let span = log2(Self.tiltEndHz / Self.tiltPivotHz)
-        let position = min(1, max(0, log2(f / Self.tiltPivotHz) / span))
-        return shelf + trebleTiltDB * position
+        offsetsDB(atHz: [hz])[0]
+    }
+
+    /// The shaping at each frequency, from the core (E21 S15 part 3h, G112).
+    func offsetsDB(atHz frequencies: [Double]) -> [Double] {
+        var out = [Double](repeating: 0, count: frequencies.count)
+        n60_measure_target_shaping_db(bassShelfDB, trebleTiltDB, frequencies, UInt64(frequencies.count), &out)
+        return out
     }
 
     static let gridPointsPerOctave = 12.0
@@ -36,18 +38,17 @@ struct HeadphoneTargetShaping: Equatable, Codable, Sendable {
     /// when the shaping is neutral, and nil only when both the base is nil and the shaping is neutral.
     static func shaped(base: RoomCorrectionTargetCurve?, shaping: HeadphoneTargetShaping) -> RoomCorrectionTargetCurve? {
         if shaping.isNeutral { return base }
-        var points: [RoomCorrectionTargetPoint] = []
-        var i = 0.0
-        while true {
-            let f = 20.0 * pow(2, i / gridPointsPerOctave)
-            if f > 20_000 * (1 + 1e-9) { break }
-            var base0 = 0.0
-            if let base, base.points.count >= 2 {
-                base0 = FrequencyResponseImporter.interpolate(base.points.map(\.frequencyHz), base.points.map(\.gainDB), at: f)
-            }
-            points.append(RoomCorrectionTargetPoint(frequencyHz: f, gainDB: base0 + shaping.offsetDB(atHz: f)))
-            i += 1
+        let count = Int(n60_measure_octave_grid(20, 20_000, gridPointsPerOctave, nil, 0))
+        var grid = [Double](repeating: 0, count: count)
+        _ = n60_measure_octave_grid(20, 20_000, gridPointsPerOctave, &grid, UInt64(count))
+        var baseDB = [Double](repeating: 0, count: count)
+        if let base, base.points.count >= 2 {
+            let bf = base.points.map(\.frequencyHz), bg = base.points.map(\.gainDB)
+            baseDB = grid.map { FrequencyResponseImporter.interpolate(bf, bg, at: $0) }
         }
+        var gains = [Double](repeating: 0, count: count)
+        _ = n60_measure_sum_db(baseDB, shaping.offsetsDB(atHz: grid), 0, 0, UInt64(count), &gains)
+        let points = grid.indices.map { RoomCorrectionTargetPoint(frequencyHz: grid[$0], gainDB: gains[$0]) }
         let name = (base?.name ?? "Flat") + " (shaped)"
         return RoomCorrectionTargetCurve(id: base?.id ?? UUID(), name: name, points: points)
     }
@@ -139,8 +140,16 @@ struct HeadphoneFitPreview: Sendable {
             responseLeftDB: points.map(\.leftMagnitudeDB),
             responseRightDB: points.map(\.rightMagnitudeDB),
             targetDB: points.map(\.targetMagnitudeDB),
-            predictedLeftDB: points.indices.map { points[$0].leftMagnitudeDB + left[$0] },
-            predictedRightDB: points.indices.map { points[$0].rightMagnitudeDB + right[$0] })
+            predictedLeftDB: Self.sum(points.map(\.leftMagnitudeDB), left),
+            predictedRightDB: Self.sum(points.map(\.rightMagnitudeDB), right))
+    }
+
+    /// The response plus the correction, point by point, in the core (E21 S15 part 3h, G112).
+    private static func sum(_ response: [Double], _ correction: [Double]) -> [Double] {
+        var out = [Double](repeating: 0, count: response.count)
+        guard correction.count == response.count else { return response }
+        _ = n60_measure_sum_db(response, correction, 0, 0, UInt64(response.count), &out)
+        return out
     }
 }
 

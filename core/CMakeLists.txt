@@ -658,6 +658,12 @@ add_test(NAME n60core_speaker COMMAND n60core_speaker_test)
 add_executable(n60core_speaker_s9b_test tests/test_speaker_s9b.cpp)
 target_link_libraries(n60core_speaker_s9b_test PRIVATE n60core)
 add_test(NAME n60core_speaker_s9b COMMAND n60core_speaker_s9b_test)
+add_executable(n60core_speaker_verify_test tests/test_speaker_verify.cpp)
+target_link_libraries(n60core_speaker_verify_test PRIVATE n60core)
+add_test(NAME n60core_speaker_verify COMMAND n60core_speaker_verify_test)
+add_executable(n60core_measure_lab_recommend_test tests/test_measure_lab_recommend.cpp)
+target_link_libraries(n60core_measure_lab_recommend_test PRIVATE n60core)
+add_test(NAME n60core_measure_lab_recommend COMMAND n60core_measure_lab_recommend_test)
 
 # E21 S10a: ANC design maths (n60/anc_design.h): virtual seat designer, causal FIR compiler, HAL clock, upstream survey.
 add_executable(n60core_anc_design_test tests/test_anc_design.cpp)
@@ -692,7 +698,17 @@ add_test(NAME n60core_satellite_program COMMAND n60core_satellite_program_test)
 # E31 S7 part 2 (G21, G22): the lip-sync input side against the bridges' rate converters and the anchored satellite lead.
 add_executable(n60core_lipsync_input_delay_test tests/test_lipsync_input_delay.cpp)
 target_link_libraries(n60core_lipsync_input_delay_test PRIVATE n60core)
-add_test(NAME n60core_lipsync_input_delay COMMAND n60core_lipsync_input_delay_test)
+# E21 S15 part 3h: the long renders run as parallel entries, and COST starts them first under `ctest --parallel` (the
+# legacy pairs render 400 s of audio each). No argument still runs every group.
+add_test(NAME n60core_lipsync_input_delay COMMAND n60core_lipsync_input_delay_test clock 0 anchor)
+add_test(NAME n60core_lipsync_input_delay_clock_b COMMAND n60core_lipsync_input_delay_test clock 1)
+add_test(NAME n60core_lipsync_input_delay_clock_c COMMAND n60core_lipsync_input_delay_test clock 2)
+add_test(NAME n60core_lipsync_input_delay_legacy_44100_48000 COMMAND n60core_lipsync_input_delay_test legacy 0)
+add_test(NAME n60core_lipsync_input_delay_legacy_384000_48000 COMMAND n60core_lipsync_input_delay_test legacy 1)
+add_test(NAME n60core_lipsync_input_delay_legacy_48000_96000 COMMAND n60core_lipsync_input_delay_test legacy 2)
+set_tests_properties(n60core_lipsync_input_delay n60core_lipsync_input_delay_clock_b n60core_lipsync_input_delay_clock_c
+                     n60core_lipsync_input_delay_legacy_44100_48000 n60core_lipsync_input_delay_legacy_384000_48000
+                     n60core_lipsync_input_delay_legacy_48000_96000 PROPERTIES COST 1000)
 # E37 S4a: offset probe, offset estimate and the anchored satellite delay against simulated devices and a loopback input.
 add_executable(n60core_clock_offset_test tests/test_clock_offset.cpp)
 target_link_libraries(n60core_clock_offset_test PRIVATE n60core)
