@@ -44,7 +44,7 @@ struct HeadphoneTargetShaping: Equatable, Codable, Sendable {
         var baseDB = [Double](repeating: 0, count: count)
         if let base, base.points.count >= 2 {
             let bf = base.points.map(\.frequencyHz), bg = base.points.map(\.gainDB)
-            baseDB = grid.map { FrequencyResponseImporter.interpolate(bf, bg, at: $0) }
+            baseDB = FrequencyResponseImporter.interpolate(bf, bg, at: grid)
         }
         var gains = [Double](repeating: 0, count: count)
         _ = n60_measure_sum_db(baseDB, shaping.offsetsDB(atHz: grid), 0, 0, UInt64(count), &gains)

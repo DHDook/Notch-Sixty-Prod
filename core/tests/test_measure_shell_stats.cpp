@@ -182,11 +182,136 @@ static void testSOFABake() {
           "non-finite bake");
 }
 
+
+// Reference: FrequencyResponseImporter's Swift interpolation and box reduction before the move (E21 S15 part 3i,
+// G113), written out independently here.
+static double refInterp(const std::vector<double> &f, const std::vector<double> &v, double hz) {
+    if (hz <= f[0]) return v[0];
+    if (hz >= f.back()) return v.back();
+    size_t lo = 0, hi = f.size() - 1;
+    while (hi - lo > 1) {
+        const size_t mid = (lo + hi) / 2;
+        if (f[mid] <= hz) lo = mid; else hi = mid;
+    }
+    return v[lo] + std::log(hz / f[lo]) / std::log(f[hi] / f[lo]) * (v[hi] - v[lo]);
+}
+
+static void testImportedResponseGrids() {
+    // The 1/48-octave 20 Hz to 20 kHz reference grid: 479 points, ends within half a step of 20 kHz.
+    const uint64_t n = n60_measure_log_grid(20, 20000, 48, nullptr, 0);
+    CHECK(n == 479, "1/48 octave grid has 479 points, got %llu", (unsigned long long)n);
+    std::vector<double> grid(n);
+    CHECK(n60_measure_log_grid(20, 20000, 48, grid.data(), n) == n, "fill");
+    CHECK(grid[0] == 20 && std::fabs(std::log2(grid[n - 1] / 20000)) <= 0.5 / 48 && std::fabs(grid[48] - 40) < 1e-12, "grid ends");
+    for (uint64_t i = 0; i < n; ++i) CHECK(grid[i] == 20 * std::pow(2.0, double(i) / 48), "grid point %llu", (unsigned long long)i);
+    CHECK(n60_measure_log_grid(0, 20000, 48, nullptr, 0) == 0, "zero low");
+    CHECK(n60_measure_log_grid(20, 10, 48, nullptr, 0) == 0, "inverted range");
+    CHECK(n60_measure_log_grid(20, 20000, 0, nullptr, 0) == 0, "zero per octave");
+    CHECK(n60_measure_log_grid(20, NAN, 48, nullptr, 0) == 0, "NaN high");
+    CHECK(n60_measure_log_grid(100, 100, 12, nullptr, 0) == 1, "one point");
+    double two[2] = {0, 0};
+    CHECK(n60_measure_log_grid(20, 20000, 48, two, 2) == 479 && two[1] > two[0], "capacity limits writes");
+
+    // Clamped interpolation: ends, exact log-linear midpoint, repeated frequency, NaN, one point.
+    const std::vector<double> f = {100, 1000, 1000, 10000}, v = {0, 10, 12, -8};
+    const double at[] = {10, 100, std::sqrt(100.0 * 1000.0), 1000, 3000, 10000, 50000, NAN};
+    double out[8];
+    CHECK(n60_measure_log_interp_clamped(f.data(), v.data(), 4, at, 8, out) == N60_MEASURE_OK, "interp ok");
+    CHECK(out[0] == 0 && out[1] == 0 && std::fabs(out[2] - 5) < 1e-12, "low clamp and log midpoint %g", out[2]);
+    CHECK(out[3] == 12 && out[5] == -8 && out[6] == -8 && std::isnan(out[7]), "repeat reads last copy, high clamp, NaN");
+    CHECK(std::fabs(out[4] - (12 + std::log(3.0) / std::log(10.0) * -20)) < 1e-12, "upper segment %g", out[4]);
+    const double one = 4;
+    double o1 = 0;
+    CHECK(n60_measure_log_interp_clamped(f.data(), &one, 1, &at[3], 1, &o1) == N60_MEASURE_OK && o1 == 4, "one point");
+    CHECK(n60_measure_log_interp_clamped(nullptr, v.data(), 4, at, 1, out) == N60_MEASURE_ERR_ARGUMENT, "null");
+    CHECK(n60_measure_log_interp_clamped(f.data(), v.data(), 0, at, 1, out) == N60_MEASURE_ERR_ARGUMENT, "empty");
+    CHECK(n60_measure_log_interp_clamped(f.data(), v.data(), 4, nullptr, 0, nullptr) == N60_MEASURE_OK, "no points");
+
+    // Normalisation to 0 dB at 1 kHz, in place.
+    std::vector<double> nf = {20, 500, 2000, 20000}, nv = {6, 3, 1, -6};
+    std::vector<double> want(4);
+    const double off = refInterp(nf, nv, 1000);
+    for (int i = 0; i < 4; ++i) want[i] = nv[i] - off;
+    CHECK(n60_measure_normalise_at(nf.data(), nv.data(), 4, 1000, nv.data()) == N60_MEASURE_OK, "normalise");
+    for (int i = 0; i < 4; ++i) CHECK(std::fabs(nv[i] - want[i]) < 1e-12, "normalised %d", i);
+    CHECK(std::fabs(refInterp(nf, nv, 1000)) < 1e-12, "0 dB at 1 kHz");
+    CHECK(n60_measure_normalise_at(nf.data(), nullptr, 4, 1000, nv.data()) == N60_MEASURE_ERR_ARGUMENT, "null db");
+
+    // Reduction of an FFT-bin response at each standard rate matches the box-average reference exactly, and a
+    // log-linear ramp survives it to rounding.
+    for (double rate : kRates) {
+        const size_t bins = 16384;
+        std::vector<double> rf, rv, ramp;
+        for (size_t k = 1; k < bins; ++k) {
+            const double hz = rate * double(k) / double(2 * bins);
+            rf.push_back(hz);
+            rv.push_back(3 * std::sin(0.002 * double(k)) + 0.5 * std::cos(0.37 * double(k)));
+            ramp.push_back(6 * std::log2(hz / 1000));
+        }
+        std::vector<double> of(n), ov(n), rampF(n), rampV(n);
+        const uint64_t m = n60_measure_reduce_to_grid(rf.data(), rv.data(), rf.size(), grid.data(), n, 48, of.data(), ov.data());
+        const double half = std::pow(2.0, 0.5 / 48);
+        std::vector<double> wf, wv;
+        for (double g : grid) {
+            if (g < rf[0] / half || g > rf.back() * half) continue;
+            double sum = 0;
+            int c = 0;
+            for (size_t j = 0; j < rf.size(); ++j)
+                if (rf[j] >= g / half && rf[j] <= g * half) { sum += rv[j]; ++c; }
+            wf.push_back(g);
+            wv.push_back(c > 0 ? sum / c : refInterp(rf, rv, g));
+        }
+        CHECK(m == wf.size(), "reduced count @%g: %llu vs %zu", rate, (unsigned long long)m, wf.size());
+        for (size_t i = 0; i < wf.size() && i < m; ++i)
+            CHECK(of[i] == wf[i] && std::fabs(ov[i] - wv[i]) < 1e-12, "reduced point %zu @%g", i, rate);
+        const uint64_t mr = n60_measure_reduce_to_grid(rf.data(), ramp.data(), rf.size(), grid.data(), n, 48,
+                                                       rampF.data(), rampV.data());
+        CHECK(mr == m, "ramp count @%g", rate);
+        // Low grid points between sparse bins take the interpolation (exact on a ramp); a box holds points at most half
+        // a grid step (1/96 octave, 6/96 dB on this ramp) from its centre, so its mean is that close to the ramp.
+        for (uint64_t i = 0; i < mr; ++i)
+            CHECK(std::fabs(rampV[i] - 6 * std::log2(rampF[i] / 1000)) <= 6.0 / 96 + 1e-9, "ramp %llu @%g: %g", (unsigned long long)i, rate, rampV[i]);
+    }
+    // A narrow response (100 Hz to 5 kHz, 2000 points) skips the grid points outside it: the first reduced point is
+    // the first grid point within half a step of 100 Hz and the last the last within half a step of 5 kHz.
+    {
+        std::vector<double> nf, nv;
+        for (int k = 0; k < 2000; ++k) {
+            nf.push_back(100 * std::pow(50.0, double(k) / 1999));
+            nv.push_back(std::sin(0.01 * k));
+        }
+        std::vector<double> of(n), ov(n);
+        const uint64_t m = n60_measure_reduce_to_grid(nf.data(), nv.data(), nf.size(), grid.data(), n, 48, of.data(), ov.data());
+        const double half = std::pow(2.0, 0.5 / 48);
+        std::vector<double> wf, wv;
+        for (double g : grid) {
+            if (g < nf[0] / half || g > nf.back() * half) continue;
+            double sum = 0;
+            int c = 0;
+            for (size_t j = 0; j < nf.size(); ++j)
+                if (nf[j] >= g / half && nf[j] <= g * half) { sum += nv[j]; ++c; }
+            wf.push_back(g);
+            wv.push_back(c > 0 ? sum / c : refInterp(nf, nv, g));
+        }
+        CHECK(m == wf.size() && m > 2 && m < n, "narrow count %llu vs %zu", (unsigned long long)m, wf.size());
+        CHECK(m > 0 && of[0] >= 100 / half && of[0] / std::pow(2.0, 1.0 / 48) < 100 / half, "narrow first %g", of[0]);
+        CHECK(m > 0 && of[m - 1] <= 5000 * half && of[m - 1] * std::pow(2.0, 1.0 / 48) > 5000 * half, "narrow last");
+        for (size_t i = 0; i < wf.size() && i < m; ++i)
+            CHECK(of[i] == wf[i] && std::fabs(ov[i] - wv[i]) < 1e-12, "narrow point %zu", i);
+    }
+    std::vector<double> of(n), ov(n);
+    CHECK(n60_measure_reduce_to_grid(nullptr, nullptr, 0, grid.data(), n, 48, of.data(), ov.data()) == 0, "empty reduce");
+
+    CHECK(n60_measure_db_to_gain(0) == 1 && std::fabs(n60_measure_db_to_gain(-20) - 0.1) < 1e-15 &&
+          std::fabs(n60_measure_db_to_gain(6) - std::pow(10.0, 0.3)) < 1e-15, "dB to gain");
+}
+
 int main() {
     testBinomial();
     testImpulseSNR();
     testGridAndBandLevel();
     testSOFABake();
+    testImportedResponseGrids();
     if (failures != 0) {
         std::fprintf(stderr, "%d failure(s)\n", failures);
         return 1;
