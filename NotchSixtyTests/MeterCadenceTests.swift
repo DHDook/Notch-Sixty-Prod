@@ -136,7 +136,7 @@ final class MeterCadenceTests: XCTestCase {
         var meter = LoudnessMeter(sampleRate: 48_000)
         // The 24 h limit is lowered so the debug build stays quick; the trim path is the same code.
         meter.historyLimit = 150_000
-        let blocks = meter.historyLimit + 1_000 + 2_000   // past the first trim, then 200 s more
+        let blocks = meter.historyLimit + 1_000 + 2_000   // past the first ring turnover (E21 S15 part 3c), then 200 s more
         func powers(_ i: Int) -> (Double, Double) {
             let x = Double(i)
             let block = -23 + 7 * sin(x * 0.0007) + 3 * sin(x * 0.013) - (i % 5000 < 300 ? 18 : 0)

@@ -442,6 +442,101 @@ void contract() {
           "two-band divisor and frames", 48000);
 }
 
+// E21 S15 part 3c (G101): n60_graph_impulse_extent_frames, the export's horizon. It is the described latency plus each
+// FIR's ring extent (taps; two-band N + E + M x D), and every output sample of a real impulse past it is silent.
+std::vector<float> twoBandDelayed(uint32_t D, uint32_t at, uint32_t E) {
+    std::vector<float> p = twoBand(D, at);
+    p.insert(p.begin() + 3, static_cast<float>(E));
+    return p;
+}
+
+void impulseExtentAt(double rate) {
+    Chain c;
+    std::vector<float> taps(41);
+    for (size_t i = 0; i < taps.size(); ++i) taps[i] = 0.5f / static_cast<float>(i + 1);  // non-zero to the last tap
+    c.add(N60_STAGE_FIR, 1, taps, kBoth, 20);
+    c.add(N60_STAGE_ROOM_FIR_TWO_BAND, 2, twoBand(4, 100), kBoth, 100);
+    c.add(N60_STAGE_DRIVER_FIR_TWO_BAND, 3, twoBandDelayed(2, 30, 50), kBoth, 80);
+    const n60_graph_desc &d = c.make(rate);
+    n60_latency_report rep = emptyReport();
+    check(n60_graph_describe_latency(&d, nullptr, 0, nullptr, &rep) == N60_STATUS_OK, "extent: describe", rate);
+    uint64_t frames = 0;
+    check(n60_graph_impulse_extent_frames(&d, &frames) == N60_STATUS_OK, "extent: ok", rate);
+    const uint64_t expected = rep.maxFrames + 41u + (101u + 8u * 4u) + (31u + 50u + 8u * 2u);
+    char what[160];
+    std::snprintf(what, sizeof what, "extent %llu, expected %llu", static_cast<unsigned long long>(frames),
+                  static_cast<unsigned long long>(expected));
+    check(frames == expected, what, rate);
+    n60_graph *g = nullptr;
+    check(n60_graph_build(&d, &g) == N60_STATUS_OK, "extent: build", rate);
+    if (g == nullptr) return;
+    const Lanes out = impulseThrough(g, static_cast<size_t>(frames) + 4096u);
+    for (uint32_t lane = 0; lane < kChannels; ++lane) {
+        size_t last = 0;
+        for (size_t i = 0; i < out[lane].size(); ++i)
+            if (std::fabs(out[lane][i]) > 1e-9f) last = i;
+        std::snprintf(what, sizeof what, "extent: lane %u last sample %zu within %llu", lane, last,
+                      static_cast<unsigned long long>(frames));
+        check(last > 0 && last <= frames, what, rate);
+    }
+    n60_graph_retire(g);
+}
+
+void impulseExtentContract() {
+    const double rate = 48000;
+    uint64_t frames = 7;
+    check(n60_graph_impulse_extent_frames(nullptr, &frames) == N60_STATUS_BAD_ARGUMENT, "extent: null desc", rate);
+    Chain e;
+    const n60_graph_desc &ed = e.make(rate);
+    check(n60_graph_impulse_extent_frames(&ed, nullptr) == N60_STATUS_BAD_ARGUMENT, "extent: null out", rate);
+    check(n60_graph_impulse_extent_frames(&ed, &frames) == N60_STATUS_OK && frames == 0, "extent: empty chain", rate);
+    // Header words the Swift rule used to trap on (Int(NaN), a huge factor) are refused before any build.
+    const float nan = std::nanf("");
+    const struct {
+        const char *name;
+        size_t word;
+        float value;
+    } bad[] = {
+        {"NaN factor", 0, nan},       {"infinite factor", 0, INFINITY}, {"huge factor", 0, 1.0e30f},
+        {"factor 64", 0, 64},         {"negative factor", 0, -1},       {"fractional N", 1, 100.5f},
+        {"NaN N", 1, nan},            {"N past the taps", 1, 1.0e9f},   {"NaN M", 2, nan},
+        {"negative M", 2, -8},        {"NaN delay word", 3, nan},       {"delay past the maximum", 3, 1.0e9f},
+    };
+    for (const auto &b : bad) {
+        Chain c;
+        std::vector<float> p = twoBandDelayed(4, 100, 10);
+        p[b.word] = b.value;
+        c.add(N60_STAGE_ROOM_FIR_TWO_BAND, 1, p, kBoth, 100);
+        const n60_graph_desc &d = c.make(rate);
+        frames = 7;
+        char what[96];
+        std::snprintf(what, sizeof what, "extent: %s refused", b.name);
+        check(n60_graph_impulse_extent_frames(&d, &frames) == N60_STATUS_BAD_ARGUMENT && frames == 0, what, rate);
+    }
+    // NULL params with a count; a description the build refuses keeps the build's status.
+    Chain n;
+    n.add(N60_STAGE_FIR, 1, {1, 0, 0}, kBoth, 0);
+    n60_graph_desc nd = n.make(rate);
+    n.descs[0].params = nullptr;
+    check(n60_graph_impulse_extent_frames(&nd, &frames) == N60_STATUS_BAD_ARGUMENT, "extent: null params", rate);
+    n60_graph_desc old = ed;
+    old.abiVersion = N60_GRAPH_ABI_VERSION + 1000u;
+    check(n60_graph_impulse_extent_frames(&old, &frames) == N60_STATUS_ABI_MISMATCH, "extent: ABI mismatch", rate);
+    // Large two-band stages (D 32, N 1, M 32768, no delay word: paramCount 3 + N + M) sum exactly in 64 bits.
+    Chain big;
+    for (uint32_t i = 0; i < 4; ++i) {
+        std::vector<float> p = {32, 1, 32768, 1};
+        p.insert(p.end(), 32768, 0.0f);
+        big.add(N60_STAGE_ROOM_FIR_TWO_BAND, i + 1, p, kBoth, 0);
+    }
+    const n60_graph_desc &bd = big.make(rate);
+    n60_latency_report br = emptyReport();
+    check(n60_graph_describe_latency(&bd, nullptr, 0, nullptr, &br) == N60_STATUS_OK, "extent: large describe", rate);
+    check(n60_graph_impulse_extent_frames(&bd, &frames) == N60_STATUS_OK &&
+              frames == br.maxFrames + 4ull * (1ull + 32768ull * 32ull),
+          "extent: large two-band sum", rate);
+}
+
 }  // namespace
 
 int main() {
@@ -449,8 +544,10 @@ int main() {
         kindsAt(rate);
         chainAt(rate);
         binauralCollapseAt(rate);
+        impulseExtentAt(rate);
     }
     contract();
+    impulseExtentContract();
     if (failures != 0) {
         std::fprintf(stderr, "%d failure(s)\n", failures);
         return 1;

@@ -80,7 +80,7 @@ static void testWeightsAndConversions() {
 
 static void testToneAtEveryRate() {
     for (double rate : kRates) {
-        // EBU Tech 3341 case: a stereo 997 Hz sine at -23 dBFS reads -23 LUFS everywhere.
+        // EBU Tech 3341 case 1: a stereo 997 Hz sine at -23 dBFS for 20 s reads M, S and I of -23 LUFS (+-0.1).
         Meter meter(rate, {1, 1});
         CHECK(n60_measure_loudness_sub_block_frames(meter.m) == uint32_t(std::lround(rate * 0.1)), "%g: sub-block", rate);
         const auto x = tone(rate, 20, {amp(-23), amp(-23)}, 2);
@@ -185,9 +185,9 @@ static void testHistoryTrimDiscontinuityAndReset() {
     for (int i = 0; i < 1200; ++i)
         n60_measure_loudness_append_synthetic(meter.m, n60_measure_loudness_to_power(-13), n60_measure_loudness_to_power(-14));
     const auto after = meter.read();
-    // The history keeps at most limit + 1,000 entries, all -13 by now, and the readout kept refreshing past the trim.
+    // The ring keeps exactly the newest `limit` entries, all -13 by now, and the readout kept refreshing past the trim.
     CHECK(std::fabs(after.integrated + 13) < 0.01, "after the trim %g", after.integrated);
-    CHECK(after.measuredSeconds <= (100 + 1000 + 3) * 0.1 + 1e-9, "trimmed %g", after.measuredSeconds);
+    CHECK(std::fabs(after.measuredSeconds - (100 + 3) * 0.1) < 1e-9, "trimmed %g", after.measuredSeconds);
 
     const auto x = tone(48000, 2, {amp(-23), amp(-23)}, 2);
     n60_measure_loudness_process_interleaved(meter.m, x.data(), 2, x.size() / 2);
@@ -286,6 +286,191 @@ static void testDisplayShape() {
     }
 }
 
+// ---- E21 S15 part 3c (G103): rings, trim, drift, EBU conformance ----
+
+static void testLoweredLimitTrimsAtOnce() {
+    Meter meter(48000, {1, 1});
+    for (int i = 0; i < 5000; ++i)
+        n60_measure_loudness_append_synthetic(meter.m, n60_measure_loudness_to_power(-13), n60_measure_loudness_to_power(-14));
+    for (int i = 0; i < 200; ++i)
+        n60_measure_loudness_append_synthetic(meter.m, n60_measure_loudness_to_power(-33), n60_measure_loudness_to_power(-34));
+    auto r = meter.read();
+    CHECK(std::fabs(r.measuredSeconds - (5200 + 3) * 0.1) < 1e-9, "before %g", r.measuredSeconds);
+    // Lowering the limit drops the 5,000 loud entries at once; the very next (cached) read already shows it.
+    n60_measure_loudness_set_history_limit(meter.m, 150);
+    CHECK(n60_measure_loudness_history_limit(meter.m) == 150, "limit");
+    r = meter.read();
+    CHECK(std::fabs(r.measuredSeconds - (150 + 3) * 0.1) < 1e-9, "trimmed at once %g", r.measuredSeconds);
+    CHECK(std::fabs(r.integrated + 33) < 0.01, "histogram after the trim %g", r.integrated);
+    CHECK(std::fabs(r.range) < 0.02, "range after the trim %g", r.range);
+    const auto exact = meter.read(true);
+    CHECK(std::fabs(exact.integrated + 33) < 1e-9 && std::fabs(exact.range) < 1e-9, "exact after the trim");
+    // Clamped: 0 keeps one entry; a value above the 24 h maximum is the maximum.
+    n60_measure_loudness_set_history_limit(meter.m, 0);
+    CHECK(n60_measure_loudness_history_limit(meter.m) == 1 && std::fabs(meter.read().measuredSeconds - 0.4) < 1e-9, "zero");
+    n60_measure_loudness_set_history_limit(meter.m, 0xffffffffu);
+    CHECK(n60_measure_loudness_history_limit(meter.m) == N60_MEASURE_LOUDNESS_MAX_HISTORY, "clamped high");
+}
+
+static void testHistogramStaysExactOverManyTurnovers() {
+    // Values from -69 to +29 LUFS (powers 12 decades apart) through a 997-entry ring, 400 turnovers. The histogram
+    // readout must still agree with the exact gates (its sums are rebuilt per turnover, so no add/subtract residue).
+    Meter meter(48000, {1, 1});
+    n60_measure_loudness_set_history_limit(meter.m, 997);
+    uint64_t seed = 0x9E3779B97F4A7C15ull;
+    const auto next = [&seed]() {
+        seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+        return double(seed >> 11) / double(1ull << 53);
+    };
+    for (int i = 0; i < 997 * 400; ++i) {
+        const bool loud = (i / 3000) % 2 == 0;
+        const double b = loud ? 29 - 3 * next() : -69 + 40 * next();
+        const double st = loud ? 25 - 5 * next() : -60 + 30 * next();
+        n60_measure_loudness_append_synthetic(meter.m, n60_measure_loudness_to_power(b), n60_measure_loudness_to_power(st));
+    }
+    n60_measure_loudness_set_history_limit(meter.m, 997);  // unchanged: no trim, no refresh forced
+    const auto fast = meter.read();
+    const auto exact = meter.read(true);
+    CHECK(std::fabs(fast.integrated - exact.integrated) <= 0.01, "integrated %g vs %g", fast.integrated, exact.integrated);
+    CHECK(std::fabs(fast.range - exact.range) <= 0.02, "range %g vs %g", fast.range, exact.range);
+}
+
+// Feeds sine segments to a meter, planar, in 100 ms-or-shorter chunks, with a phase-continuous 1 kHz sine
+// (EBU Tech 3341/3342 use 1 kHz, case 1 above uses 997 Hz, under 0.001 dB apart; "x dBFS" is a sine of peak 10^(x / 20)). `onChunk` (may be empty) runs after each
+// chunk with the frames fed so far.
+struct Segment {
+    double seconds;
+    std::vector<double> dbfs;  // per channel; below -200 is silence
+};
+
+template <typename OnChunk>
+static void feed(n60_measure_loudness_meter *m, double rate, const std::vector<Segment> &segments, OnChunk onChunk) {
+    const size_t channels = segments.front().dbfs.size();
+    const size_t chunk = size_t(std::lround(rate * 0.1));
+    std::vector<std::vector<float>> planes(channels, std::vector<float>(chunk));
+    std::vector<const float *> pointers(channels);
+    for (size_t c = 0; c < channels; ++c) pointers[c] = planes[c].data();
+    // One second of 1 kHz is a whole number of periods at every standard rate, so a one-second table repeats exactly.
+    const uint64_t period = uint64_t(rate);
+    std::vector<double> table(period);
+    for (uint64_t n = 0; n < period; ++n) table[n] = std::sin(2 * kPi * 1000 * double(n) / rate);
+    uint64_t frame = 0;
+    for (const auto &seg : segments) {
+        uint64_t left = uint64_t(std::llround(seg.seconds * rate));
+        std::vector<double> a(channels);
+        for (size_t c = 0; c < channels; ++c) a[c] = seg.dbfs[c] < -200 ? 0 : amp(seg.dbfs[c]);
+        while (left > 0) {
+            const size_t n = size_t(std::min<uint64_t>(left, chunk));
+            for (size_t i = 0; i < n; ++i) {
+                const double s = table[(frame + i) % period];
+                for (size_t c = 0; c < channels; ++c) planes[c][i] = float(a[c] * s);
+            }
+            n60_measure_loudness_process_planar(m, pointers.data(), uint32_t(channels), n);
+            frame += n;
+            left -= n;
+            onChunk(frame);
+        }
+    }
+}
+
+static void feed(n60_measure_loudness_meter *m, double rate, const std::vector<Segment> &segments) {
+    feed(m, rate, segments, [](uint64_t) {});
+}
+
+static void testEbuTech3341() {
+    struct Case {
+        int number;
+        std::vector<double> weights;
+        std::vector<Segment> segments;
+    };
+    const std::vector<double> stereo = {1, 1};
+    const std::vector<Case> cases = {
+        {2, stereo, {{20, {-33, -33}}}},
+        {3, stereo, {{10, {-36, -36}}, {60, {-23, -23}}, {10, {-36, -36}}}},
+        {4, stereo, {{10, {-72, -72}}, {10, {-36, -36}}, {60, {-23, -23}}, {10, {-36, -36}}, {10, {-72, -72}}}},
+        {5, stereo, {{20, {-26, -26}}, {20.1, {-20, -20}}, {20, {-26, -26}}}},
+        // 5.0: L, R, C, Ls, Rs; the surrounds carry the BS.1770-4 1.41 weight.
+        {6, {1, 1, 1, N60_MEASURE_LOUDNESS_SURROUND_WEIGHT, N60_MEASURE_LOUDNESS_SURROUND_WEIGHT},
+         {{20, {-28, -28, -24, -30, -30}}}},
+    };
+    for (double rate : kRates) {
+        for (const auto &c : cases) {
+            Meter meter(rate, c.weights);
+            feed(meter.m, rate, c.segments);
+            const double expected = c.number == 2 ? -33 : -23;
+            const auto q = meter.read();  // first read: from the histograms
+            const auto exact = meter.read(true);
+            CHECK(std::fabs(exact.integrated - expected) <= 0.1, "%g: Tech 3341 case %d I %g", rate, c.number,
+                  exact.integrated);
+            CHECK(std::fabs(q.integrated - expected) <= 0.1, "%g: Tech 3341 case %d histogram I %g", rate, c.number,
+                  q.integrated);
+            if (c.number == 2 || c.number == 6) {
+                CHECK(std::fabs(exact.momentary - expected) <= 0.1 && std::fabs(exact.shortTerm - expected) <= 0.1,
+                      "%g: Tech 3341 case %d M %g S %g", rate, c.number, exact.momentary, exact.shortTerm);
+            }
+        }
+        // Constant momentary loudness: a 400 ms period, 0.18 s at -20 dBFS then 0.22 s at -30 dBFS, has the mean
+        // power of -22.97 LUFS in every 400 ms window, so M holds within 0.1 LU of -23 once the first window is full.
+        {
+            Meter meter(rate, stereo);
+            std::vector<Segment> segs;
+            for (int i = 0; i < 10; ++i) {
+                segs.push_back({0.18, {-20, -20}});
+                segs.push_back({0.22, {-30, -30}});
+            }
+            double worst = 0;
+            feed(meter.m, rate, segs, [&](uint64_t frames) {
+                if (double(frames) < 0.4 * rate) return;
+                const auto r = meter.read();
+                worst = std::fmax(worst, std::fabs(r.momentary + 23));
+            });
+            CHECK(worst <= 0.1, "%g: constant momentary off by %g LU", rate, worst);
+        }
+        // Constant short-term loudness: a 3 s period, 1.34 s at -20 dBFS then 1.66 s at -30 dBFS (-22.99 LUFS mean).
+        {
+            Meter meter(rate, stereo);
+            std::vector<Segment> segs;
+            for (int i = 0; i < 4; ++i) {
+                segs.push_back({1.34, {-20, -20}});
+                segs.push_back({1.66, {-30, -30}});
+            }
+            double worst = 0;
+            feed(meter.m, rate, segs, [&](uint64_t frames) {
+                if (double(frames) < 3.0 * rate) return;
+                const auto r = meter.read();
+                worst = std::fmax(worst, std::fabs(r.shortTerm + 23));
+            });
+            CHECK(worst <= 0.1, "%g: constant short-term off by %g LU", rate, worst);
+        }
+    }
+}
+
+static void testEbuTech3342() {
+    struct Case {
+        int number;
+        double expected;
+        std::vector<double> levels;  // 20 s each, stereo
+    };
+    const Case cases[] = {
+        {1, 10, {-20, -30}},
+        {2, 5, {-20, -15}},
+        {3, 20, {-40, -20}},
+        {4, 15, {-50, -35, -20, -35, -50}},
+    };
+    for (double rate : kRates) {
+        for (const auto &c : cases) {
+            std::vector<Segment> segs;
+            for (double level : c.levels) segs.push_back({20, {level, level}});
+            Meter meter(rate, {1, 1});
+            feed(meter.m, rate, segs);
+            const auto q = meter.read();
+            const auto exact = meter.read(true);
+            CHECK(std::fabs(exact.range - c.expected) <= 1, "%g: Tech 3342 case %d LRA %g", rate, c.number, exact.range);
+            CHECK(std::fabs(q.range - c.expected) <= 1, "%g: Tech 3342 case %d histogram LRA %g", rate, c.number, q.range);
+        }
+    }
+}
+
 int main() {
     testArguments();
     testKWeighting();
@@ -296,6 +481,10 @@ int main() {
     testGating();
     testHistoryTrimDiscontinuityAndReset();
     testNaNInput();
+    testLoweredLimitTrimsAtOnce();
+    testHistogramStaysExactOverManyTurnovers();
+    testEbuTech3341();
+    testEbuTech3342();
     testDisplayAveraging();
     testDisplayShape();
     if (failures) {

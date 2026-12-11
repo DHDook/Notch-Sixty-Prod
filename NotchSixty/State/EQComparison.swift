@@ -67,80 +67,46 @@ struct EQComparisonSlots: Equatable, Sendable {
 }
 
 /// Pink-noise loudness of an EQ: the K-weighted (ITU-R BS.1770-4) power of pink noise through
-/// the EQ, so two EQs compare by the 10 log10 of their power ratio.
+/// the EQ, so two EQs compare by the 10 log10 of their power ratio. E21 S15 part 3c (G102): the
+/// weighting, the 1/24-octave pink grid and the sum run in the core (`n60_eq_loudness_match_power`);
+/// Swift only compiles each lane's bands into sections.
 enum EQLoudnessMatch {
-    /// Integration: log-spaced, 1/24 octave, 20 Hz to the lower of 20 kHz and 0.49 fs. The pink
-    /// weight 1/f becomes a flat weight in log frequency.
-    static let pointsPerOctave = 24.0
-
-    /// BS.1770-4 K-weighting power response |H(f)|^2 at `rate` (stage 1 high shelf, stage 2 high-pass).
-    static func kWeightingPower(frequency: Double, rate: Double) -> Double {
-        biquadPower(shelf(rate: rate), frequency, rate) * biquadPower(highPass(rate: rate), frequency, rate)
-    }
-
-    private typealias Biquad = (b0: Double, b1: Double, b2: Double, a1: Double, a2: Double)
-
-    private static func shelf(rate: Double) -> Biquad {
-        let f0 = 1681.974450955533, g = 3.999843853973347, q = 0.7071752369554196
-        let k = tan(Double.pi * f0 / rate)
-        let vh = pow(10, g / 20), vb = pow(vh, 0.4996667741545416)
-        let a0 = 1 + k / q + k * k
-        return (
-            (vh + vb * k / q + k * k) / a0, 2 * (k * k - vh) / a0, (vh - vb * k / q + k * k) / a0,
-            2 * (k * k - 1) / a0, (1 - k / q + k * k) / a0
-        )
-    }
-
-    private static func highPass(rate: Double) -> Biquad {
-        let f0 = 38.13547087602444, q = 0.5003270373238773
-        let k = tan(Double.pi * f0 / rate)
-        let a0 = 1 + k / q + k * k
-        return (1, -2, 1, 2 * (k * k - 1) / a0, (1 - k / q + k * k) / a0)
-    }
-
-    private static func biquadPower(_ c: Biquad, _ frequency: Double, _ rate: Double) -> Double {
-        let w = 2 * Double.pi * frequency / rate
-        let c1 = cos(w), s1 = sin(w), c2 = cos(2 * w), s2 = sin(2 * w)
-        let numRe = c.b0 + c.b1 * c1 + c.b2 * c2, numIm = -(c.b1 * s1 + c.b2 * s2)
-        let denRe = 1 + c.a1 * c1 + c.a2 * c2, denIm = -(c.a1 * s1 + c.a2 * s2)
-        return (numRe * numRe + numIm * numIm) / (denRe * denRe + denIm * denIm)
-    }
-
     /// Relative K-weighted pink-noise power through `configuration` (an arbitrary but common
     /// scale, so only ratios mean anything). Bypassed counts as flat. Dynamic and FIR bands are
     /// taken at their static settings (FIR bands omitted).
     static func power(configuration: StereoEQConfiguration, rate: Double) -> Double {
         guard rate.isFinite, rate > 0 else { return 0 }
-        let upper = min(20_000, rate * 0.49)
-        guard upper > 20 else { return 0 }
         func lane(_ bands: [EQBand]) -> [EQResponseSection] {
             configuration.bypassed ? [] : ProductionEQResponseMath.compile(bands: bands, sampleRate: rate)
         }
-        let lanes: [[EQResponseSection]]
+        let lists: [[EQResponseSection]]
         switch configuration.channelMode {
-        case .linked: lanes = [lane(configuration.linkedBands)]
-        case .independent: lanes = [lane(configuration.leftBands), lane(configuration.rightBands)]
-        case .midSide: lanes = [lane(configuration.midBands), lane(configuration.sideBands)]
+        case .linked: lists = [lane(configuration.linkedBands)]
+        case .independent: lists = [lane(configuration.leftBands), lane(configuration.rightBands)]
+        case .midSide: lists = [lane(configuration.midBands), lane(configuration.sideBands)]
         }
-        let steps = Int((log2(upper / 20) * pointsPerOctave).rounded(.up))
-        var total = 0.0
-        for index in 0...steps {
-            let f = min(upper, 20 * pow(2, Double(index) / pointsPerOctave))
-            let weight = kWeightingPower(frequency: f, rate: rate)
-            let eq = lanes.reduce(0.0) { $0 + EQHeadroomPredictor.response($1, sampleRate: rate, frequency: f).power }
-                / Double(lanes.count)
-            total += weight * eq
+        var flat: [Double] = []
+        var offsets: [Int] = []
+        for list in lists {
+            offsets.append(flat.count)
+            for section in list { flat.append(contentsOf: [section.b0, section.b1, section.b2, section.a1, section.a2]) }
         }
-        return total
+        return flat.withUnsafeBufferPointer { sections in
+            let lanes = lists.indices.map { index in
+                n60_eq_headroom_lane(
+                    sections: lists[index].isEmpty ? nil : sections.baseAddress.map { $0 + offsets[index] },
+                    sectionCount: UInt32(lists[index].count), reserved: 0
+                )
+            }
+            return lanes.withUnsafeBufferPointer { n60_eq_loudness_match_power($0.baseAddress, UInt32($0.count), rate) }
+        }
     }
 
     /// 10 log10 of the power ratio a:b, in dB. Positive when `a` is louder.
     static func differenceDB(
         _ a: StereoEQConfiguration, _ b: StereoEQConfiguration, rate: Double
     ) -> Double {
-        let pa = power(configuration: a, rate: rate), pb = power(configuration: b, rate: rate)
-        guard pa > 0, pb > 0 else { return 0 }
-        return 10 * log10(pa / pb)
+        n60_eq_loudness_match_difference_db(power(configuration: a, rate: rate), power(configuration: b, rate: rate))
     }
 }
 

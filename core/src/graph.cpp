@@ -1242,4 +1242,73 @@ n60_status n60_graph_describe_latency(const n60_graph_desc *desc, n60_stage_late
     return N60_STATUS_OK;
 }
 
+namespace {
+
+// A two-band FIR header word as a whole number in [0, limit]; false for NaN, infinity, a fraction or out of range.
+bool headerWord(float value, double limit, uint64_t *out) {
+    const double v = static_cast<double>(value);
+    if (!std::isfinite(v) || v < 0 || v > limit || std::floor(v) != v) return false;
+    *out = static_cast<uint64_t>(v);
+    return true;
+}
+
+// The ring extent of one stage (n60_graph_impulse_extent_frames); false for an invalid two-band header.
+bool stageRingExtent(const n60_stage_desc &stage, uint64_t *extent) {
+    *extent = 0;
+    switch (stage.kind) {
+        case N60_STAGE_FIR:
+        case N60_STAGE_ROOM_FIR:
+        case N60_STAGE_SPEAKER_IR:
+        case N60_STAGE_DRIVER_FIR:
+            *extent = stage.paramCount;
+            return true;
+        case N60_STAGE_ROOM_FIR_TWO_BAND:
+        case N60_STAGE_DRIVER_FIR_TWO_BAND: {
+            const uint64_t count = stage.paramCount;
+            if (count < 3) {
+                *extent = count;
+                return true;
+            }
+            if (stage.params == nullptr) return false;
+            uint64_t factor = 0, full = 0, low = 0, pureDelay = 0;
+            const double words = static_cast<double>(count - 3);
+            if (!headerWord(stage.params[0], 32, &factor) || !headerWord(stage.params[1], words, &full) ||
+                !headerWord(stage.params[2], words, &low) || full + low > count - 3)
+                return false;
+            if (count == 4 + full + low &&
+                !headerWord(stage.params[3], static_cast<double>(N60_GRAPH_MAX_DELAY_FRAMES), &pureDelay))
+                return false;
+            *extent = full + pureDelay + low * (factor > 1 ? factor : 1);
+            return true;
+        }
+        default:
+            return true;
+    }
+}
+
+}  // namespace
+
+// E21 S15 part 3c (G101). Off-thread: checks the two-band headers, then describes the latency (a snapshot build).
+n60_status n60_graph_impulse_extent_frames(const n60_graph_desc *desc, uint64_t *frames) {
+    if (desc == nullptr || frames == nullptr) return N60_STATUS_BAD_ARGUMENT;
+    *frames = 0;
+    if (desc->abiVersion != N60_GRAPH_ABI_VERSION || desc->structSize != sizeof(n60_graph_desc)) return N60_STATUS_ABI_MISMATCH;
+    if (desc->stageCount > N60_GRAPH_MAX_STAGES || (desc->stageCount > 0 && desc->stages == nullptr))
+        return N60_STATUS_BAD_ARGUMENT;
+    uint64_t extent = 0;
+    for (uint32_t i = 0; i < desc->stageCount; ++i) {
+        const n60_stage_desc &stage = desc->stages[i];
+        if (stage.paramCount > 0 && stage.params == nullptr) return N60_STATUS_BAD_ARGUMENT;
+        uint64_t one = 0;
+        if (!stageRingExtent(stage, &one)) return N60_STATUS_BAD_ARGUMENT;
+        extent += one;
+    }
+    n60_latency_report report{};
+    report.structSize = sizeof(n60_latency_report);
+    const n60_status st = n60_graph_describe_latency(desc, nullptr, 0, nullptr, &report);
+    if (st != N60_STATUS_OK) return st;
+    *frames = static_cast<uint64_t>(report.maxFrames) + extent;
+    return N60_STATUS_OK;
+}
+
 }  // extern "C"

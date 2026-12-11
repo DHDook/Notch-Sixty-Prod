@@ -7,11 +7,16 @@
 // of a rational system); the impulse response by running the cascade in transposed direct form II. The headroom rule
 // is documented in n60/graph.h.
 //
+// Part 3c (G102) adds the A/B comparison's pink-noise loudness match (EQComparison.swift; K-weighting per ITU-R
+// BS.1770-4, pink noise as a flat weight per log-frequency point) and the analysis views' log grid and peak decimation
+// (EQFilterAnalysis.swift).
+//
 // Threading and memory: control plane (main or worker thread), never the audio callback. Nothing here allocates,
 // locks or throws. Deterministic: fixed evaluation order, no threads, no tables.
 #include <cmath>
 #include <cstdint>
 
+#include "measure/kweighting.hpp"
 #include "n60/graph.h"
 
 namespace {
@@ -89,6 +94,14 @@ Cx cascade(const double *sections, uint32_t count, double omega) {
 }
 
 bool sectionsOk(const double *sections, uint32_t count) { return count == 0 || sections != nullptr; }
+
+// |H(e^jw)|^2 of the K-weighting (shelf then RLB high-pass) as the loudness meter designs it at `rate`.
+double kWeightingPower(const n60::measure_detail::KWeighting &k, double omega) {
+    const double sections[10] = {k.shelf.b0, k.shelf.b1, k.shelf.b2, k.shelf.a1, k.shelf.a2,
+                                 k.hp.b0,    k.hp.b1,    k.hp.b2,    k.hp.a1,    k.hp.a2};
+    const Cx h = cascade(sections, 2, omega);
+    return h.re * h.re + h.im * h.im;
+}
 
 }  // namespace
 
@@ -325,6 +338,75 @@ int32_t n60_eq_fir_response(const float *taps, uint32_t tapCount, uint32_t lengt
         out[n] = cumulative != 0 ? sum : v;
     }
     return 1;
+}
+
+double n60_eq_kweighting_power(double sampleRate, double hz) {
+    if (!validRate(sampleRate) || !std::isfinite(hz)) return 0;
+    const n60::measure_detail::KWeighting k(sampleRate);
+    return kWeightingPower(k, 2 * kPi * hz / sampleRate);
+}
+
+double n60_eq_loudness_match_power(const n60_eq_headroom_lane *lanes, uint32_t laneCount, double sampleRate) {
+    if (!validRate(sampleRate) || laneCount == 0 || lanes == nullptr) return 0;
+    for (uint32_t l = 0; l < laneCount; ++l)
+        if (!sectionsOk(lanes[l].sections, lanes[l].sectionCount)) return 0;
+    const double lowest = N60_EQ_LOUDNESS_MATCH_LOWEST_HZ;
+    const double upper = std::fmin(N60_EQ_LOUDNESS_MATCH_HIGHEST_HZ, sampleRate * 0.49);
+    if (!(upper > lowest)) return 0;
+    const double perOctave = N60_EQ_LOUDNESS_MATCH_POINTS_PER_OCTAVE;
+    const uint32_t steps = static_cast<uint32_t>(std::ceil(std::log2(upper / lowest) * perOctave));
+    const n60::measure_detail::KWeighting k(sampleRate);
+    double total = 0;
+    for (uint32_t i = 0; i <= steps; ++i) {
+        const double f = std::fmin(upper, lowest * std::pow(2.0, i / perOctave));
+        const double omega = 2 * kPi * f / sampleRate;
+        double eq = 0;
+        for (uint32_t l = 0; l < laneCount; ++l) {
+            const Cx h = cascade(lanes[l].sections, lanes[l].sectionCount, omega);
+            eq += h.re * h.re + h.im * h.im;
+        }
+        total += kWeightingPower(k, omega) * (eq / laneCount);
+    }
+    return total;
+}
+
+double n60_eq_loudness_match_difference_db(double powerA, double powerB) {
+    if (!std::isfinite(powerA) || !std::isfinite(powerB) || !(powerA > 0) || !(powerB > 0)) return 0;
+    return 10 * std::log10(powerA / powerB);
+}
+
+uint32_t n60_eq_display_log_grid(double lower, double upper, uint32_t count, double *out) {
+    if (out == nullptr || count == 0) return 0;
+    if (count < 2 || !(lower > 0) || !(upper > lower) || !std::isfinite(upper)) {
+        out[0] = lower;
+        return 1;
+    }
+    const double ratio = std::log(upper / lower);
+    for (uint32_t i = 0; i < count; ++i) out[i] = lower * std::exp(ratio * i / static_cast<double>(count - 1));
+    return count;
+}
+
+uint32_t n60_eq_display_peak_decimate(const double *samples, uint64_t length, uint32_t points, double *outValues,
+                                      uint64_t *outFirstIndex) {
+    if (samples == nullptr || outValues == nullptr || length == 0) return 0;
+    const uint64_t wanted = points < 2 ? 2 : points;
+    const uint64_t count = wanted < length ? wanted : length;
+    // floor(p x length / count) without a 64-bit overflow: p q + floor(p r / count) with length = q count + r, where
+    // p r < count^2 <= 2^64.
+    const uint64_t q = length / count, r = length % count;
+    const auto edge = [&](uint64_t p) { return p * q + (p * r) / count; };
+    for (uint64_t p = 0; p < count; ++p) {
+        const uint64_t lo = edge(p);
+        uint64_t hi = edge(p + 1);
+        if (hi < lo + 1) hi = lo + 1;
+        if (hi > length) hi = length;
+        double best = samples[lo];
+        for (uint64_t n = lo; n < hi; ++n)
+            if (std::fabs(samples[n]) > std::fabs(best)) best = samples[n];
+        outValues[p] = best;
+        if (outFirstIndex != nullptr) outFirstIndex[p] = lo;
+    }
+    return static_cast<uint32_t>(count);
 }
 
 }  // extern "C"
