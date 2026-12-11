@@ -18,7 +18,7 @@
 extern "C" {
 #endif
 
-#define N60_MEASURE_ABI_VERSION 15 /* v15 (E21 S15 part 3d): live spectrogram ring, colour map, bit activity and the analysis sample-ring helpers (n60_measure_live_spectrogram_*, n60_measure_bit_activity_*, n60_measure_ring_*, n60_measure_deinterleave), listening-test and capture statistics (n60_measure_binomial_tail_p, n60_measure_impulse_snr_db, n60_measure_octave_grid, n60_measure_fir_band_level_db, n60_measure_power_mean_from_db); v14 (E21 S15 part 3b, #958): programme loudness meter (n60_measure_loudness_*, n60_measure_kweighting_design) and spectrum display shaping (n60_measure_display_*); v13 is E21 S15 part 3a (#957, loopback probe); v12 (E21 S15 part 2): analysis meters (n60_measure_meter_*: true peak and crest, K-weighted balance, per-band correlation, third-octave RTA) and the analysis view helpers (n60_measure_stereo_view, n60_measure_mix_channels, n60_measure_peak_abs); v11 (E21 S15): program-analyser maths (n60_measure_analyser_*: FFT size, phase correlation, goniometer rotation, dB clamp, peak hold); v10 (E21 S14 part 5): complex DFT plan (n60_measure_dft_plan_*); v9 (E21 S14 part 2): power spectrum, spectrum plan and linear convolution (n60_measure_power_spectrum, n60_measure_spectrum_plan_*, n60_measure_convolve); v8 (E11 S12): distortion and compression against level (n60_measure_level_*, n60_measure_multitone_*); v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
+#define N60_MEASURE_ABI_VERSION 16 /* v16 (E21 S15 part 3f): ambient and conversation-unmasking maths (n60_measure_sii_*, n60_measure_speech_*, n60_measure_unmask_*, n60_measure_band_energy_fraction, n60_measure_ambient_smooth, n60_measure_log_spaced), room, subwoofer and lab maths (n60_measure_band_decay_t20, n60_measure_early_reflection, n60_measure_log_interp_db, n60_measure_median, n60_measure_local_contrast_db, n60_measure_room_*, n60_measure_interseat_rms_db, n60_measure_sub_*, n60_measure_phase_*, n60_measure_circular_*, n60_measure_reference_*, n60_measure_pair_coherence_deficit_db); v15 (E21 S15 part 3d): live spectrogram ring, colour map, bit activity and the analysis sample-ring helpers (n60_measure_live_spectrogram_*, n60_measure_bit_activity_*, n60_measure_ring_*, n60_measure_deinterleave), listening-test and capture statistics (n60_measure_binomial_tail_p, n60_measure_impulse_snr_db, n60_measure_octave_grid, n60_measure_fir_band_level_db, n60_measure_power_mean_from_db); v14 (E21 S15 part 3b, #958): programme loudness meter (n60_measure_loudness_*, n60_measure_kweighting_design) and spectrum display shaping (n60_measure_display_*); v13 is E21 S15 part 3a (#957, loopback probe); v12 (E21 S15 part 2): analysis meters (n60_measure_meter_*: true peak and crest, K-weighted balance, per-band correlation, third-octave RTA) and the analysis view helpers (n60_measure_stereo_view, n60_measure_mix_channels, n60_measure_peak_abs); v11 (E21 S15): program-analyser maths (n60_measure_analyser_*: FFT size, phase correlation, goniometer rotation, dB clamp, peak hold); v10 (E21 S14 part 5): complex DFT plan (n60_measure_dft_plan_*); v9 (E21 S14 part 2): power spectrum, spectrum plan and linear convolution (n60_measure_power_spectrum, n60_measure_spectrum_plan_*, n60_measure_convolve); v8 (E11 S12): distortion and compression against level (n60_measure_level_*, n60_measure_multitone_*); v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
 
 #define N60_MEASURE_OK 0
 #define N60_MEASURE_ERR_ARGUMENT (-1)
@@ -1136,13 +1136,15 @@ typedef struct n60_measure_live_spectrogram_info {
 } n60_measure_live_spectrogram_info;
 
 /* ERR_ARGUMENT for a null out pointer, a rate that is not finite, positive and at most 768 kHz or a window that is
- * not finite and positive; ERR_ALLOC when the plan cannot be allocated. */
+ * not finite and positive; ERR_ALLOC when the object cannot be allocated; otherwise the spectrum plan's own status
+ * when it cannot be created (v16; it was always ERR_ALLOC). */
 int32_t n60_measure_live_spectrogram_create(double sample_rate, double window_seconds, n60_measure_live_spectrogram **out);
 void n60_measure_live_spectrogram_destroy(n60_measure_live_spectrogram *spectrogram);
 void n60_measure_live_spectrogram_reset(n60_measure_live_spectrogram *spectrogram);
 int32_t n60_measure_live_spectrogram_get_info(const n60_measure_live_spectrogram *spectrogram, n60_measure_live_spectrogram_info *info);
 /* `frames` samples of each side, each read with its own stride in floats (1 for a plain buffer; an interleaved frame
- * struct passes its float stride). The ring takes 0.5 (left + right) per frame; left and right may be the same. */
+ * struct passes its float stride). The ring takes 0.5 (left + right) per frame, or 0 when that is not finite (v16);
+ * left and right may be the same. */
 int32_t n60_measure_live_spectrogram_push_stereo(n60_measure_live_spectrogram *spectrogram, const float *left, uint64_t left_stride,
                                             const float *right, uint64_t right_stride, uint64_t frames);
 uint64_t n60_measure_live_spectrogram_total_columns(const n60_measure_live_spectrogram *spectrogram);
@@ -1187,7 +1189,7 @@ int32_t n60_measure_bit_activity_push(n60_measure_bit_activity *meter, uint32_t 
 /* Not const: the lattice search sorts in the meter's own buffer. */
 int32_t n60_measure_bit_activity_readout(n60_measure_bit_activity *meter, uint32_t channel,
                                          n60_measure_bit_activity_channel *out);
-/* round(x 2^23) clamped to the 24-bit range. */
+/* round(x 2^23) clamped to the 24-bit range; NaN reads 0 and an infinity the clamped full-scale word (v16). */
 int32_t n60_measure_bit_fixed_point(float x);
 
 /* Sample rings of the wide analysis feed. Plain copies, no allocation, no state; any thread but the audio callback. */
@@ -1338,6 +1340,240 @@ float n60_measure_display_tilt_db(double frequency, double db_per_octave);
  * positive). A non-zero tilt then adds n60_measure_display_tilt_db. out_db may alias levels_db only with smoothing off. */
 int32_t n60_measure_display_shape(const double *frequencies, const float *levels_db, uint32_t count,
                                   double smoothing_octaves, double tilt_db_per_octave, float floor_db, float *out_db);
+
+/* ---- Ambient and conversation-unmasking maths (ABI v16, E21 S15 part 3f, G105) ----
+ * Moved from the shell's AmbientCompensation.swift, AmbientUnmaskOverlay.swift, ConversationUnmasking.swift and
+ * ConversationUnmaskingInputs.swift (E4 S30). Control plane only (main or worker thread, never the audio callback): no
+ * allocation, no locks, no state, deterministic (fixed loop order). Rates: any finite positive rate (tested at the eight
+ * standard rates to 384 kHz).
+ *
+ * Sources: ANSI S3.5-1997 (Speech Intelligibility Index) one-third-octave band importance (normalised to sum 1; no
+ * licensed copy is held, so treat the weights as approximate) and the audibility ramp A = clamp((SNR + 15) / 30, 0, 1);
+ * syllable-rate envelope modulation of speech (Houtgast and Steeneken, 1985); the RBJ audio-EQ cookbook peaking filter
+ * (Bristow-Johnson) and its magnitude on the unit circle. */
+#define N60_MEASURE_SII_BANDS 17u
+#define N60_MEASURE_UNMASK_MAX_PLANNED_CUT_DB 6.0
+#define N60_MEASURE_UNMASK_MIN_SECTION_GAIN_DB (-8.0)
+#define N60_MEASURE_UNMASK_MAX_REALISED_CUT_DB 7.0
+#define N60_MEASURE_UNMASK_HIGHEST_SECTION_FRACTION 0.45
+#define N60_MEASURE_UNMASK_FIT_ITERATIONS 3u
+/* The 17 one-third-octave centres, 200 Hz to 8 kHz, and their normalised importance. */
+void n60_measure_sii_centres(double *out17);
+void n60_measure_sii_importance(double *out17);
+double n60_measure_sii_audibility(double snr_db);
+/* sum_i importance_i A(speech_i - masker_i), masker_i = music_i - cuts_i, power-summed with noise_i when noise is not
+ * NULL. Each array holds 17 values; 0 for a NULL speech, music or cuts. */
+double n60_measure_sii(const double *speech_db, const double *music_db, const double *cuts_db, const double *noise_db);
+/* Block-RMS envelope: block = max(trunc(rate / envelope_rate), 1) samples, one value per whole block. Returns the
+ * number of blocks (count / block); writes min(that, capacity) values when out is not NULL. 0 for a rate or envelope
+ * rate that is not positive. */
+uint64_t n60_measure_speech_envelope(const float *samples, uint64_t count, double sample_rate, double envelope_rate_hz,
+                                     double *out, uint64_t capacity);
+/* Speech likelihood 0..1 of an envelope: x = e / mean(e) - 1; modulation power |DFT|^2 / n^2 at 0.5, 1.0, .. 32 Hz;
+ * ratio = power at 2..8 Hz over the total; depth = rms(x); result clamp((ratio - 0.35) / 0.4) clamp((depth - 0.15) / 0.35).
+ * 0 when envelope_rate < 64, fewer than 2 s of envelope, any value not finite, mean <= 1e-9 or total <= 1e-12. */
+double n60_measure_speech_confidence(const double *envelope, uint64_t count, double envelope_rate_hz);
+
+typedef struct n60_measure_unmask_config {
+    uint32_t struct_size; /* sizeof, set by the caller */
+    uint32_t reserved;
+    double max_band_cut_db;        /* largest cut in one band (6) */
+    double max_overall_cut_db;     /* largest overall programme change (3) */
+    double untouched_below_hz;     /* bands below are never cut (150) */
+    double step_db;                /* greedy step (0.5) */
+    double min_speech_confidence;  /* below it nothing is cut (0.5) */
+    double min_music_masker_share; /* music share of music plus noise power needed to cut a band (0.5) */
+} n60_measure_unmask_config;
+
+typedef struct n60_measure_unmask_plan_result {
+    uint32_t struct_size; /* sizeof, set by the caller */
+    uint32_t reserved;
+    double cuts_db[17];
+    double sii_before;
+    double sii_after;
+    double overall_change_db;
+} n60_measure_unmask_plan_result;
+
+/* Greedy plan: while some band at or above untouched_below_hz can take one more step (cut + step <= max + 1e-9), its
+ * music share is at least min_music_masker_share (1 with no noise) and the overall change stays >= -max_overall, cut
+ * the band with the largest SII gain above 1e-9 (lowest index on a tie). Overall change = 10 log10 of the power sum of
+ * low_music and the cut bands over the uncut sum. ERR_ARGUMENT for a NULL pointer (noise may be NULL), a short
+ * struct_size or any value that is not finite. */
+int32_t n60_measure_unmask_plan(const n60_measure_unmask_config *config, const double *speech_db, const double *music_db,
+                                double low_music_db, double speech_confidence, const double *noise_db,
+                                n60_measure_unmask_plan_result *out);
+/* The overall programme change in dB for these cuts (17 values) against no cut; 0 for a NULL pointer. */
+double n60_measure_unmask_overall_db(const double *music_db, double low_music_db, const double *cuts_db);
+/* Moves previous toward target: up by at most attack_db, down by at most release_db, per element. */
+void n60_measure_unmask_rate_limit(const double *previous, const double *target, uint32_t count, double attack_db,
+                                   double release_db, double *out);
+/* Re-bins log-spaced analyser bands onto the 17 SII bands (+/- 1/6 octave about each centre), each band's power spread
+ * uniformly in log frequency, so power is conserved; outside_db is the level of the rest (10 log10 max(p, 1e-20)).
+ * ERR_ARGUMENT for no band, a NULL pointer, a level that is not finite or an edge pair that is not 0 < lower < upper;
+ * ERR_SIZE when any SII band is covered by less than 98 % of its width. */
+int32_t n60_measure_sii_aggregate(const double *lower_hz, const double *upper_hz, const double *level_db, uint64_t count,
+                                  double *band_db_out17, double *outside_db);
+/* Speech level per band: 10 log10 max(max(r - b, b 10^(-floor_below_db / 10)), 1e-20) with r and b the residual and
+ * baseline band powers. */
+void n60_measure_unmask_speech_levels(const double *residual_db, const double *baseline_db, double floor_below_db,
+                                      double *out17);
+/* RBJ peaking magnitude in dB at hz, Q one third octave (n60_measure_unmask_section_q), 0 for gain 0 or a centre at or
+ * above Nyquist. */
+double n60_measure_unmask_section_q(void);
+double n60_measure_unmask_peaking_db(double centre_hz, double gain_db, double hz, double sample_rate);
+/* Sum of the 17 sections (gains in dB, centres at the SII centres) at hz. */
+double n60_measure_unmask_response_db(const double *gains_db17, double hz, double sample_rate);
+/* Smallest response over 512 log-spaced points from 20 Hz to 0.45 fs (never above 0). */
+double n60_measure_unmask_minimum_response_db(const double *gains_db17, double sample_rate);
+/* Section gains realising 17 planned cuts (positive dB, each 0..6): a section above 0.45 fs stays 0 dB; others start
+ * at clamp(-cut, -8, 0) and take three Gauss-Newton steps of a ridge (1e-3) weighted least-squares fit of the summed
+ * response to the targets at the centres (weight 1) and geometric midpoints (weight 0.35, mean of the two cuts),
+ * clamped to -8..0; then the whole set scales down (up to 12 times, by 0.98 x limit / worst) until no frequency is cut
+ * by more than 7 dB. ERR_ARGUMENT for an invalid plan or rate. */
+int32_t n60_measure_unmask_section_gains(const double *planned_cuts_db17, double sample_rate, double *gains_db_out17);
+/* count frequencies log-spaced from low to high inclusive (low alone for count 1): low (high / low)^(i / (count - 1)). */
+void n60_measure_log_spaced(double low_hz, double high_hz, uint32_t count, double *out);
+/* Power share of the bands with centre in [low, high] over those in [denominator_low, denominator_high]; bands with a
+ * centre or level that is not finite are skipped; clamped to 0..1; 0 when the denominator power is at or below 1e-30. */
+double n60_measure_band_energy_fraction(const double *centre_hz, const double *level_db, uint64_t count, double low_hz,
+                                        double high_hz, double denominator_low_hz, double denominator_high_hz);
+/* One-pole step toward target over elapsed seconds: alpha = 1 - exp(-elapsed / max(tau, 0.001)), tau = rise when
+ * |target| > |current| + 1e-6, else fall; current unchanged for elapsed <= 0. */
+double n60_measure_ambient_smooth(double current, double target, double elapsed_seconds, double rise_seconds,
+                                  double fall_seconds);
+
+/* ---- Room, subwoofer and measurement-lab maths (ABI v16, E21 S15 part 3f, G106) ----
+ * Moved from RoomTreatmentAdvisor.swift, RoomGeometryPlacement.swift, CoherentSubwooferAlignment.swift and its two
+ * post-apply verifiers, SpeakerMeasurementLabProtectedExcitation.swift and SpeakerMeasurementLabCoherentTiming.swift.
+ * Control plane only, deterministic (fixed order). Only band_decay_t20 and interseat_rms_db allocate
+ * (std::vector scratch); local_contrast_db and median use caller memory; nothing locks. Sources: Schroeder backward integration and a T20
+ * least-squares decay fit (ISO 3382-2); the RBJ cookbook band-pass; rectangular-room modes f = c/2 sqrt((nx/W)^2 +
+ * (ny/L)^2 + (nz/H)^2) with cos(n pi x / W) pressure shapes (Kuttruff, "Room Acoustics"); two-source summation
+ * |1 + r e^(j phi)|^2 = 1 + r^2 + 2 r cos phi; circular statistics (Fisher, "Statistical Analysis of Circular Data"). */
+/* T20-derived RT60 in one band: the RBJ band-pass (constant 0 dB peak gain) at centre_hz with Q, Schroeder integration
+ * back to direct_index, a least-squares line through the -5..-25 dB points (at least 24 points over at least 25 ms),
+ * rt60 = -60 / slope. ERR_ARGUMENT for invalid input or fewer than 60 ms after the direct sound; ERR_SIZE when the fit
+ * is rejected (slope >= -1 dB/s, r2 < min_r2, rt60 outside 0.05..5 s, too few points). */
+int32_t n60_measure_band_decay_t20(const float *impulse, uint64_t count, double sample_rate, uint64_t direct_index,
+                                   double centre_hz, double q, double min_r2, double *rt60_seconds, double *r2);
+/* Strongest |x| 2 ms to 20 ms after direct_index against the direct peak within +/- 1 ms: delay_ms and level_db =
+ * 20 log10(reflection / direct). ERR_ARGUMENT for invalid input; ERR_SIZE when either peak is at or below 1e-12 or the
+ * window is empty. */
+int32_t n60_measure_early_reflection(const float *impulse, uint64_t count, double sample_rate, uint64_t direct_index,
+                                     double *delay_ms, double *level_db);
+/* Log-frequency linear interpolation of a response (ascending frequencies) at hz; ERR_ARGUMENT outside the grid, for
+ * fewer than 2 points or a span that is not positive. */
+int32_t n60_measure_log_interp_db(const double *frequencies, const double *db, uint64_t count, double hz, double *out);
+/* Median (mean of the middle two for an even count), sorting `values` in place; 0 for none. */
+double n60_measure_median(double *values, uint64_t count);
+/* centre_db minus the median of the finite values whose frequency lies in [hz / sqrt 2, hz sqrt 2] (half an octave
+ * each side). scratch holds count doubles. ERR_SIZE with fewer than min_neighbours such values. */
+int32_t n60_measure_local_contrast_db(const double *frequencies, const double *values, uint64_t count, double hz,
+                                      double centre_db, uint32_t min_neighbours, double *scratch, double *out);
+
+typedef struct n60_measure_room_mode {
+    int32_t nx;
+    int32_t ny;
+    int32_t nz;
+    int32_t nonzero; /* 1 axial, 2 tangential, 3 oblique */
+    double hz;
+} n60_measure_room_mode;
+/* Modes with every order 0..max_order (not all 0) at or below max_hz, in loop order (nx, then ny, then nz); returns
+ * how many there are and writes the first min(that, capacity). 0 for dimensions or speed that are not positive. */
+uint32_t n60_measure_room_modes(double width, double length, double height, double speed_of_sound, double max_hz,
+                                uint32_t max_order, n60_measure_room_mode *out, uint32_t capacity);
+/* cos(nx pi x / W) cos(ny pi y / L) cos(nz pi z / H); point and dims are (x, y, z) and (W, L, H). */
+double n60_measure_room_mode_shape(const n60_measure_room_mode *mode, const double *point3, const double *dims3);
+/* |shape at listener| x (|shape at left| + |shape at right|) / 2. */
+double n60_measure_room_modal_coupling(const n60_measure_room_mode *mode, const double *listener3, const double *left3,
+                                       const double *right3, const double *dims3);
+/* max(0, 1 - |ln(predicted / measured)| / ln(1 + tolerance)); 0 for a value that is not positive. */
+double n60_measure_frequency_proximity(double predicted_hz, double measured_hz, double tolerance_fraction);
+/* Seat spread: per point, the seat means (mean of each seat's captures) and their population variance; result
+ * sqrt(mean variance over the points). magnitudes is captures x stride row-major, point_indices picks the points,
+ * seat_of_capture maps each capture to 0..seats-1. NaN when a seat has no capture or nothing is finite. The caller owns
+ * the bounds: every point index must be below stride and every seat below seats. */
+double n60_measure_interseat_rms_db(const double *magnitudes, uint32_t captures, uint32_t stride,
+                                    const uint32_t *seat_of_capture, uint32_t seats, const uint32_t *point_indices,
+                                    uint32_t points);
+/* Mean |lower + ratio (upper - lower)| over the indices, ratio = (angle - lower_angle) / (upper_angle - lower_angle)
+ * (0 for an empty gap). NaN for no index. The caller owns the bounds: every index must be inside both arrays. */
+double n60_measure_angle_interp_mean_abs_db(const double *lower_db, const double *upper_db, const uint32_t *indices,
+                                            uint32_t count, double lower_angle, double upper_angle, double angle);
+
+/* Subwoofer crossover coherence. A point's coherence energy is |1 + r e^(j phi)|^2 / (1 + r)^2 (at least 1e-12) with
+ * r = 10^(relative_db / 20); its weight max(0.05, 1 - |log2(f / crossover)| / max(0.125, half_band_octaves)). */
+double n60_measure_sub_coherence_energy(double relative_db, double phase_radians);
+double n60_measure_sub_crossover_weight(double hz, double crossover_hz, double half_band_octaves);
+/* 10 log10(max(1e-12, energy / weight)); -inf for weight <= 0. */
+double n60_measure_energy_ratio_db(double energy, double weight);
+/* Indices of the frequencies in [crossover / 2^(octaves / 2), crossover 2^(octaves / 2)]; returns how many (out holds
+ * count values, may be NULL to count only). */
+uint32_t n60_measure_sub_band_indices(const double *frequencies, uint32_t count, double crossover_hz, double octaves,
+                                      uint32_t *out);
+/* Weighted coherence over points after a signed delay (phase - 2 pi f delay) and optional polarity flip (+pi), in dB
+ * (n60_measure_energy_ratio_db); -inf with no point. */
+double n60_measure_sub_coherence_score_db(const double *frequencies, const double *relative_db, const double *phase,
+                                          uint64_t count, double crossover_hz, double delay_seconds, int32_t toggle_polarity,
+                                          double half_band_octaves);
+
+typedef struct n60_measure_sub_pair_verification {
+    uint32_t struct_size; /* sizeof, set by the caller */
+    uint32_t point_count;
+    double phase_tracking_rms_radians; /* +inf when any error is not finite or no point */
+    double magnitude_tracking_rms_db;
+    double before_energy; /* weighted sums, for an overall figure across pairs */
+    double after_energy;
+    double weight;
+    double before_db;
+    double after_db;
+} n60_measure_sub_pair_verification;
+/* One main/sub pair before and after an applied delay (delay_ms, signed) and polarity toggle: over the band indices
+ * (octaves wide about crossover), the RMS of wrap(wrap(after - before phase) - wrap(-2 pi f delay + pi toggle)), the
+ * RMS of the magnitude change, and the weighted coherence energy before and after. ERR_ARGUMENT for NULL pointers or
+ * a short struct_size. */
+int32_t n60_measure_sub_pair_verify(const double *frequencies, const double *before_db, const double *before_phase,
+                                    const double *after_db, const double *after_phase, uint32_t count,
+                                    double crossover_hz, double octaves, double delay_ms, int32_t toggle_polarity,
+                                    n60_measure_sub_pair_verification *out);
+
+/* Circular helpers for measured phase (radians). wrap = atan2(sin x, cos x). */
+double n60_measure_phase_wrap(double radians);
+/* out[i] = wrap(a[i] - b[i]). */
+void n60_measure_phase_difference(const double *a, const double *b, uint64_t count, double *out);
+/* atan2 of the mean unit vector; NaN for none. */
+double n60_measure_circular_mean(const double *radians, uint64_t count);
+/* Length of the mean unit vector over all values; 0 for none or any value that is not finite. */
+double n60_measure_circular_consistency(const double *radians, uint64_t count);
+/* Per column, the length of the mean unit vector of the rows; their mean. rows x columns row-major. NaN for an empty
+ * matrix or any value that is not finite. */
+double n60_measure_mean_circular_consistency(const double *radians, uint32_t rows, uint32_t columns);
+/* RMS of every value's distance from its column mean; +inf for an empty matrix or any value that is not finite. Squares
+ * are summed column by column, so a row-by-row caller may differ in the last bit. */
+double n60_measure_rms_deviation_from_mean(const double *values, uint32_t rows, uint32_t columns);
+/* Arithmetic mean; NaN for none. */
+double n60_measure_mean(const double *values, uint64_t count);
+/* One capture's reference-corrected response added into running means, each term divided by `divisor` (the capture
+ * count, so the sums end as means): phase
+ * (acoustic - 2 pi f t_acoustic) - (reference - 2 pi f t_reference) as a unit vector into real and imag, and, when
+ * magnitude_sum is not NULL, acoustic_db - reference_db (reference_db may then not be NULL). */
+void n60_measure_reference_corrected_accumulate(const double *frequencies, const double *acoustic_phase,
+                                                const double *reference_phase, const double *acoustic_db,
+                                                const double *reference_db, uint64_t count, double acoustic_arrival_s,
+                                                double reference_arrival_s, double divisor, double *magnitude_sum,
+                                                double *real, double *imag);
+/* One capture's reference-relative complex response, divided by `divisor` (the capture count), added into real and
+ * imag: 10^((a - r) / 20) e^(j wrap(pa - pr)) / divisor. */
+void n60_measure_reference_aligned_accumulate(const double *acoustic_db, const double *reference_db,
+                                              const double *acoustic_phase, const double *reference_phase, uint64_t count,
+                                              double divisor, double *real, double *imag);
+/* out[i] = atan2(imag[i], real[i]). */
+void n60_measure_complex_angle(const double *real, const double *imag, uint64_t count, double *out);
+/* Mean over points of max(0, 20 log10((|a| + |b|) / |a + b|)) (each term at least 1e-12) after rotating `a` (delay_on
+ * 1) or `b` (delay_on 2) by +2 pi f delay_seconds and, when invert_b, negating b; NaN for no point. */
+double n60_measure_pair_coherence_deficit_db(const double *a_real, const double *a_imag, const double *b_real,
+                                             const double *b_imag, const double *frequencies, uint64_t count,
+                                             double delay_seconds, int32_t delay_on, int32_t invert_b);
 
 #ifdef __cplusplus
 }

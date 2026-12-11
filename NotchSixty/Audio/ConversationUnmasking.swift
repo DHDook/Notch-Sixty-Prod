@@ -9,22 +9,22 @@ import Foundation
 /// (normalised to sum 1; no licensed copy is held, so treat them as approximate until checked) and the
 /// audibility ramp A = clamp((SNR + 15) / 30, 0, 1). Speech detection uses the syllable-rate (about 4 Hz)
 /// envelope modulation of speech (Houtgast and Steeneken, 1985).
+///
+/// The maths runs in the core (`n60_measure_sii_*`, `n60_measure_speech_*`, `n60_measure_unmask_*`; E21 S15 part
+/// 3f, G105). These types gather the inputs, call it and keep the shell's names.
 enum SpeechIntelligibilityBands {
     /// One-third-octave centres 200 Hz to 8 kHz and their band importance.
-    static let centersHz: [Double] = [
-        200, 250, 315, 400, 500, 630, 800, 1_000, 1_250, 1_600, 2_000, 2_500, 3_150, 4_000, 5_000, 6_300, 8_000
-    ]
-    private static let rawImportance: [Double] = [
-        0.0095, 0.0150, 0.0289, 0.0440, 0.0578, 0.0653, 0.0711, 0.0818, 0.0844,
-        0.0882, 0.0898, 0.0868, 0.0844, 0.0771, 0.0527, 0.0364, 0.0185
-    ]
-    static let importance: [Double] = {
-        let sum = rawImportance.reduce(0, +)
-        return rawImportance.map { $0 / sum }
-    }()
+    static let centersHz: [Double] = bands(n60_measure_sii_centres)
+    static let importance: [Double] = bands(n60_measure_sii_importance)
 
     static func audibility(snrDB: Double) -> Double {
-        min(max((snrDB + 15) / 30, 0), 1)
+        n60_measure_sii_audibility(snrDB)
+    }
+
+    private static func bands(_ fill: (UnsafeMutablePointer<Double>?) -> Void) -> [Double] {
+        var out = [Double](repeating: 0, count: Int(N60_MEASURE_SII_BANDS))
+        out.withUnsafeMutableBufferPointer { fill($0.baseAddress) }
+        return out
     }
 }
 
@@ -32,54 +32,24 @@ enum SpeechIntelligibilityBands {
 enum SpeechModulationDetector {
     /// Block-RMS envelope of `samples` at `envelopeRateHz` (rectify then average).
     static func envelope(samples: [Float], sampleRate: Double, envelopeRateHz: Double = 100) -> [Double] {
-        guard sampleRate > 0, envelopeRateHz > 0 else { return [] }
-        let block = max(Int(sampleRate / envelopeRateHz), 1)
-        var out: [Double] = []
-        var i = 0
-        while i + block <= samples.count {
-            var acc = 0.0
-            for j in i..<(i + block) { acc += Double(samples[j]) * Double(samples[j]) }
-            out.append((acc / Double(block)).squareRoot())
-            i += block
+        samples.withUnsafeBufferPointer { x -> [Double] in
+            let count = n60_measure_speech_envelope(x.baseAddress, UInt64(x.count), sampleRate, envelopeRateHz, nil, 0)
+            guard count > 0 else { return [] }
+            var out = [Double](repeating: 0, count: Int(count))
+            out.withUnsafeMutableBufferPointer {
+                _ = n60_measure_speech_envelope(
+                    x.baseAddress, UInt64(x.count), sampleRate, envelopeRateHz, $0.baseAddress, count)
+            }
+            return out
         }
-        return out
     }
 
     /// Speech likelihood 0...1: modulation power at 2...8 Hz relative to 0.5...32 Hz (excluding DC), times a
     /// modulation-depth term. Needs at least 2 s of envelope.
     static func confidence(envelope: [Double], envelopeRateHz: Double = 100) -> Double {
-        guard envelopeRateHz >= 64, envelope.count >= Int(2 * envelopeRateHz),
-              envelope.allSatisfy(\.isFinite) else { return 0 }
-        let mean = envelope.reduce(0, +) / Double(envelope.count)
-        guard mean > 1e-9 else { return 0 }
-        let x = envelope.map { $0 / mean - 1 }
-        var speechPower = 0.0
-        var totalPower = 0.0
-        var f = 0.5
-        while f <= 32 {
-            let p = modulationPower(x, frequencyHz: f, rateHz: envelopeRateHz)
-            totalPower += p
-            if f >= 2 && f <= 8 { speechPower += p }
-            f += 0.5
+        envelope.withUnsafeBufferPointer {
+            n60_measure_speech_confidence($0.baseAddress, UInt64($0.count), envelopeRateHz)
         }
-        guard totalPower > 1e-12 else { return 0 }
-        let ratio = speechPower / totalPower
-        let depth = (x.reduce(0) { $0 + $1 * $1 } / Double(x.count)).squareRoot()
-        let ratioTerm = min(max((ratio - 0.35) / 0.4, 0), 1)
-        let depthTerm = min(max((depth - 0.15) / 0.35, 0), 1)
-        return ratioTerm * depthTerm
-    }
-
-    private static func modulationPower(_ x: [Double], frequencyHz: Double, rateHz: Double) -> Double {
-        let w = 2 * Double.pi * frequencyHz / rateHz
-        var re = 0.0
-        var im = 0.0
-        for (n, v) in x.enumerated() {
-            re += v * cos(w * Double(n))
-            im -= v * sin(w * Double(n))
-        }
-        let n = Double(x.count)
-        return (re * re + im * im) / (n * n)
     }
 }
 
@@ -125,84 +95,79 @@ struct ConversationUnmaskingPlan: Sendable, Equatable {
 struct ConversationUnmaskingPlanner: Sendable {
     var configuration = ConversationUnmaskingConfiguration()
 
+    private static let bandCount = Int(N60_MEASURE_SII_BANDS)
+
+    /// Importance-weighted audibility of the speech over the cut music (and the noise, when given); 0 unless every
+    /// list has 17 bands.
     func sii(speech: [Double], music: [Double], cuts: [Double], noise: [Double] = []) -> Double {
-        var total = 0.0
-        for i in 0..<SpeechIntelligibilityBands.centersHz.count {
-            var masker = music[i] - cuts[i]
-            if !noise.isEmpty { masker = 10 * log10(pow(10, masker / 10) + pow(10, noise[i] / 10)) }
-            total += SpeechIntelligibilityBands.importance[i]
-                * SpeechIntelligibilityBands.audibility(snrDB: speech[i] - masker)
+        let n = Self.bandCount
+        guard speech.count == n, music.count == n, cuts.count == n, noise.isEmpty || noise.count == n else { return 0 }
+        return speech.withUnsafeBufferPointer { s in
+            music.withUnsafeBufferPointer { m in
+                cuts.withUnsafeBufferPointer { c in
+                    noise.withUnsafeBufferPointer { z in
+                        n60_measure_sii(s.baseAddress, m.baseAddress, c.baseAddress, noise.isEmpty ? nil : z.baseAddress)
+                    }
+                }
+            }
         }
-        return total
     }
 
     /// Greedy: repeatedly cut the band with the most SII gained per dB, until the limits or no gain remain.
     func plan(_ input: ConversationUnmaskingInput) -> ConversationUnmaskingPlan? {
-        let n = SpeechIntelligibilityBands.centersHz.count
+        let n = Self.bandCount
         let noise = input.noiseBandLevelsDB
         guard input.speechBandLevelsDB.count == n, input.musicBandLevelsDB.count == n,
-              noise.isEmpty || noise.count == n,
-              (input.speechBandLevelsDB + input.musicBandLevelsDB + noise
-                + [input.lowMusicLevelDB, input.speechConfidence])
-                .allSatisfy(\.isFinite) else { return nil }
-        var cuts = [Double](repeating: 0, count: n)
-        let before = sii(speech: input.speechBandLevelsDB, music: input.musicBandLevelsDB, cuts: cuts, noise: noise)
-        guard input.speechConfidence >= configuration.minimumSpeechConfidence else {
-            return ConversationUnmaskingPlan(bandCutsDB: cuts, siiBefore: before, siiAfter: before, overallChangeDB: 0)
-        }
-        let basePower = power(input, cuts: cuts)
-        let step = configuration.stepDB
-        while true {
-            var best = -1
-            var bestGain = 1e-9
-            for i in 0..<n where SpeechIntelligibilityBands.centersHz[i] >= configuration.untouchedBelowHz
-                && cuts[i] + step <= configuration.maximumBandCutDB + 1e-9
-                && musicShare(input, band: i, cut: cuts[i]) >= configuration.minimumMusicMaskerShare {
-                var trial = cuts
-                trial[i] += step
-                if overall(input, cuts: trial, base: basePower) < -configuration.maximumOverallCutDB { continue }
-                let gain = sii(speech: input.speechBandLevelsDB, music: input.musicBandLevelsDB, cuts: trial, noise: noise)
-                    - sii(speech: input.speechBandLevelsDB, music: input.musicBandLevelsDB, cuts: cuts, noise: noise)
-                if gain > bestGain { bestGain = gain; best = i }
+              noise.isEmpty || noise.count == n else { return nil }
+        var config = n60_measure_unmask_config()
+        config.struct_size = UInt32(MemoryLayout<n60_measure_unmask_config>.size)
+        config.max_band_cut_db = configuration.maximumBandCutDB
+        config.max_overall_cut_db = configuration.maximumOverallCutDB
+        config.untouched_below_hz = configuration.untouchedBelowHz
+        config.step_db = configuration.stepDB
+        config.min_speech_confidence = configuration.minimumSpeechConfidence
+        config.min_music_masker_share = configuration.minimumMusicMaskerShare
+        var result = n60_measure_unmask_plan_result()
+        result.struct_size = UInt32(MemoryLayout<n60_measure_unmask_plan_result>.size)
+        let status = input.speechBandLevelsDB.withUnsafeBufferPointer { s in
+            input.musicBandLevelsDB.withUnsafeBufferPointer { m in
+                noise.withUnsafeBufferPointer { z in
+                    n60_measure_unmask_plan(
+                        &config, s.baseAddress, m.baseAddress, input.lowMusicLevelDB, input.speechConfidence,
+                        noise.isEmpty ? nil : z.baseAddress, &result)
+                }
             }
-            if best < 0 { break }
-            cuts[best] += step
         }
-        let after = sii(speech: input.speechBandLevelsDB, music: input.musicBandLevelsDB, cuts: cuts, noise: noise)
+        guard status == N60_MEASURE_OK else { return nil }
+        let cuts = withUnsafeBytes(of: result.cuts_db) { Array($0.bindMemory(to: Double.self).prefix(n)) }
         return ConversationUnmaskingPlan(
-            bandCutsDB: cuts, siiBefore: before, siiAfter: after,
-            overallChangeDB: overall(input, cuts: cuts, base: basePower)
+            bandCutsDB: cuts, siiBefore: result.sii_before, siiAfter: result.sii_after,
+            overallChangeDB: result.overall_change_db
         )
     }
 
     /// Moves the applied cuts toward the target with attack and release limits.
     func rateLimited(previous: [Double], target: [Double]) -> [Double] {
-        zip(previous, target).map { p, t in
-            t > p ? min(t, p + configuration.maximumAttackStepDB) : max(t, p - configuration.maximumReleaseStepDB)
+        let count = min(previous.count, target.count)
+        var out = [Double](repeating: 0, count: count)
+        previous.withUnsafeBufferPointer { p in
+            target.withUnsafeBufferPointer { t in
+                out.withUnsafeMutableBufferPointer {
+                    n60_measure_unmask_rate_limit(
+                        p.baseAddress, t.baseAddress, UInt32(count), configuration.maximumAttackStepDB,
+                        configuration.maximumReleaseStepDB, $0.baseAddress)
+                }
+            }
         }
+        return out
     }
 
     /// Overall programme change (dB, negative or zero) for these cuts against the same input; the governor uses it to
     /// keep the realised cuts, which move at their own rate limits, inside the overall limit.
     func overallChangeDB(_ input: ConversationUnmaskingInput, cuts: [Double]) -> Double {
-        guard cuts.count == input.musicBandLevelsDB.count else { return 0 }
-        return overall(input, cuts: cuts, base: power(input, cuts: [Double](repeating: 0, count: cuts.count)))
-    }
-
-    /// Music power as a share of music plus noise power in one band, 1 with no noise masker.
-    private func musicShare(_ input: ConversationUnmaskingInput, band: Int, cut: Double) -> Double {
-        guard !input.noiseBandLevelsDB.isEmpty else { return 1 }
-        let music = pow(10, (input.musicBandLevelsDB[band] - cut) / 10)
-        return music / (music + pow(10, input.noiseBandLevelsDB[band] / 10))
-    }
-
-    private func power(_ input: ConversationUnmaskingInput, cuts: [Double]) -> Double {
-        var p = pow(10, input.lowMusicLevelDB / 10)
-        for i in 0..<cuts.count { p += pow(10, (input.musicBandLevelsDB[i] - cuts[i]) / 10) }
-        return p
-    }
-
-    private func overall(_ input: ConversationUnmaskingInput, cuts: [Double], base: Double) -> Double {
-        10 * log10(power(input, cuts: cuts) / base)
+        guard cuts.count == input.musicBandLevelsDB.count, cuts.count == Self.bandCount else { return 0 }
+        return input.musicBandLevelsDB.withUnsafeBufferPointer { m in
+            cuts.withUnsafeBufferPointer { n60_measure_unmask_overall_db(m.baseAddress, input.lowMusicLevelDB, $0.baseAddress) }
+        }
     }
 }

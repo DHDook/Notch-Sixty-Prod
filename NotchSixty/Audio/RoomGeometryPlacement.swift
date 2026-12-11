@@ -365,59 +365,31 @@ struct RoomGeometryPlacementAnalyzer: Sendable {
     func roomModes(
         _ model: RoomGeometryModel
     ) -> [RoomModePrediction] {
+        // E21 S15 part 3f (G106): the mode frequencies come from the core; Swift names and orders them.
         let dimensions = model.dimensions
-        var result: [RoomModePrediction] = []
-
-        for nx in 0...6 {
-            for ny in 0...6 {
-                for nz in 0...6 {
-                    let nonzero =
-                        [nx, ny, nz]
-                        .filter { $0 != 0 }
-                        .count
-                    guard nonzero > 0 else { continue }
-                    let frequency =
-                        Self.speedOfSoundMetersPerSecond
-                        / 2
-                        * sqrt(
-                            pow(
-                                Double(nx)
-                                / dimensions.width,
-                                2
-                            )
-                            + pow(
-                                Double(ny)
-                                / dimensions.length,
-                                2
-                            )
-                            + pow(
-                                Double(nz)
-                                / dimensions.height,
-                                2
-                            )
-                        )
-                    guard frequency
-                            <= Self.maximumModeFrequencyHz
-                    else {
-                        continue
-                    }
-                    let type: RoomModeType
-                    switch nonzero {
-                    case 1: type = .axial
-                    case 2: type = .tangential
-                    default: type = .oblique
-                    }
-                    result.append(
-                        RoomModePrediction(
-                            nx: nx,
-                            ny: ny,
-                            nz: nz,
-                            frequencyHz: frequency,
-                            type: type
-                        )
-                    )
-                }
+        let count = n60_measure_room_modes(
+            dimensions.width, dimensions.length, dimensions.height,
+            Self.speedOfSoundMetersPerSecond, Self.maximumModeFrequencyHz, 6, nil, 0)
+        var modes = [n60_measure_room_mode](repeating: n60_measure_room_mode(), count: Int(count))
+        _ = modes.withUnsafeMutableBufferPointer {
+            n60_measure_room_modes(
+                dimensions.width, dimensions.length, dimensions.height,
+                Self.speedOfSoundMetersPerSecond, Self.maximumModeFrequencyHz, 6, $0.baseAddress, count)
+        }
+        let result = modes.map { mode -> RoomModePrediction in
+            let type: RoomModeType
+            switch mode.nonzero {
+            case 1: type = .axial
+            case 2: type = .tangential
+            default: type = .oblique
             }
+            return RoomModePrediction(
+                nx: Int(mode.nx),
+                ny: Int(mode.ny),
+                nz: Int(mode.nz),
+                frequencyHz: mode.hz,
+                type: type
+            )
         }
         return result.sorted {
             if $0.frequencyHz != $1.frequencyHz {
@@ -1072,49 +1044,14 @@ struct RoomGeometryPlacementAnalyzer: Sendable {
         mode: RoomModePrediction,
         model: RoomGeometryModel
     ) -> Double {
-        let listener =
-            modeShape(
-                mode,
-                at: model.listener,
-                dimensions: model.dimensions
-            )
-        let left =
-            modeShape(
-                mode,
-                at: model.leftSpeaker,
-                dimensions: model.dimensions
-            )
-        let right =
-            modeShape(
-                mode,
-                at: model.rightSpeaker,
-                dimensions: model.dimensions
-            )
-        let source =
-            (abs(left) + abs(right)) / 2
-        return abs(listener) * source
-    }
-
-    private func modeShape(
-        _ mode: RoomModePrediction,
-        at point: RoomGeometryPoint3D,
-        dimensions: RoomGeometryDimensions
-    ) -> Double {
-        cos(
-            Double(mode.nx)
-            * Double.pi
-            * point.x / dimensions.width
-        )
-        * cos(
-            Double(mode.ny)
-            * Double.pi
-            * point.y / dimensions.length
-        )
-        * cos(
-            Double(mode.nz)
-            * Double.pi
-            * point.z / dimensions.height
-        )
+        var coreMode = n60_measure_room_mode(
+            nx: Int32(mode.nx), ny: Int32(mode.ny), nz: Int32(mode.nz), nonzero: 0, hz: mode.frequencyHz)
+        let d = model.dimensions
+        let dims = [d.width, d.length, d.height]
+        let listener = [model.listener.x, model.listener.y, model.listener.z]
+        let left = [model.leftSpeaker.x, model.leftSpeaker.y, model.leftSpeaker.z]
+        let right = [model.rightSpeaker.x, model.rightSpeaker.y, model.rightSpeaker.z]
+        return n60_measure_room_modal_coupling(&coreMode, listener, left, right, dims)
     }
 
     private func placementRationale(
@@ -1143,15 +1080,7 @@ struct RoomGeometryPlacementAnalyzer: Sendable {
         _ measured: Double,
         toleranceFraction: Double
     ) -> Double {
-        guard predicted > 0,
-              measured > 0,
-              toleranceFraction > 0 else {
-            return 0
-        }
-        let difference =
-            abs(log(predicted / measured))
-        let limit = log(1 + toleranceFraction)
-        return max(0, 1 - difference / limit)
+        n60_measure_frequency_proximity(predicted, measured, toleranceFraction)
     }
 
     private func placementDirection(
@@ -1937,11 +1866,9 @@ struct RoomAdvancedToeInEvidenceAnalyzer: Sendable {
               gap >= 0, gap <= Self.maximumMeasuredAngularGapDegrees else {
             return nil
         }
-        let ratio = gap > 0 ? (angle - lower.0) / gap : 0
-        let meanAbs = indices.reduce(0.0) { sum, i in
-            let value = lower.1[i] + ratio * (upper.1[i] - lower.1[i])
-            return sum + abs(value)
-        } / Double(indices.count)
+        let points = indices.map { UInt32($0) }
+        let meanAbs = n60_measure_angle_interp_mean_abs_db(
+            lower.1, upper.1, points, UInt32(points.count), lower.0, upper.0, angle)
         return meanAbs.isFinite
             ? (meanAbs, min(lower.2, upper.2)) : nil
     }
@@ -2106,23 +2033,19 @@ struct RoomAdvancedSubPlacementComparisonAnalyzer: Sendable {
         }
 
         func interseatRMS(_ set: SpeakerOptimizerMeasurementSet) -> Double? {
-            let ordered = set.positions.map { position in
-                set.captures.filter { $0.positionID == position.id }
+            // Per-frequency variance across seats (the core's n60_measure_interseat_rms_db, E21 S15 part 3f);
+            // cancels common gain shifts, so it never pretends to measure absolute LF level.
+            var magnitudes: [Double] = []
+            var seatOfCapture: [UInt32] = []
+            for capture in set.captures {
+                guard let seat = set.positions.firstIndex(where: { $0.id == capture.positionID }) else { continue }
+                magnitudes.append(contentsOf: capture.response.magnitudeDB)
+                seatOfCapture.append(UInt32(seat))
             }
-            guard ordered.allSatisfy({ !$0.isEmpty }) else { return nil }
-            // Per-frequency variance across seats; cancels common gain
-            // shifts, so it never pretends to measure absolute LF level.
-            let spreads: [Double] = selected.map { frequencyIndex in
-                let seatMeans = ordered.map { captures in
-                    captures.map { $0.response.magnitudeDB[frequencyIndex] }
-                        .reduce(0, +) / Double(captures.count)
-                }
-                let center = seatMeans.reduce(0, +) / Double(seatMeans.count)
-                return seatMeans.reduce(0.0) {
-                    $0 + pow($1 - center, 2)
-                } / Double(seatMeans.count)
-            }
-            let value = sqrt(spreads.reduce(0, +) / Double(spreads.count))
+            let points = selected.map { UInt32($0) }
+            let value = n60_measure_interseat_rms_db(
+                magnitudes, UInt32(seatOfCapture.count), UInt32(grid.count), seatOfCapture,
+                UInt32(set.positions.count), points, UInt32(points.count))
             return value.isFinite ? value : nil
         }
         guard let prior = interseatRMS(baseline),

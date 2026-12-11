@@ -244,16 +244,6 @@ struct CoherentSubwooferAlignmentPostApplyVerifier: Sendable {
             candidate: candidate
         )
 
-        let expectedPhaseDelta: (Double) -> Double = {
-            frequency in
-            -2 * Double.pi * frequency
-                * candidate
-                    .signedRelativeDelayAdjustmentMilliseconds
-                / 1_000
-                + (candidate.toggleSubwooferPolarity
-                    ? Double.pi : 0)
-        }
-
         var sourceReports:
             [CoherentSubwooferAlignmentSourceVerification] = []
         var globalBlockers: [String] = []
@@ -288,76 +278,30 @@ struct CoherentSubwooferAlignmentPostApplyVerifier: Sendable {
                     .verificationIdentityMismatch
             }
 
-            let indices = crossoverIndices(
-                frequencies: before.frequenciesHz,
-                crossoverFrequencyHz:
-                    candidate.crossoverFrequencyHz,
-                octaves: options.crossoverBandOctaves
-            )
-            guard indices.count >= options.minimumPointCount else {
+            // E21 S15 part 3f (G106): phase and magnitude tracking and the weighted coherence run in the core.
+            var verification = n60_measure_sub_pair_verification()
+            verification.struct_size = UInt32(MemoryLayout<n60_measure_sub_pair_verification>.size)
+            let status = n60_measure_sub_pair_verify(
+                before.frequenciesHz, before.relativeMagnitudeDB, before.wrappedRelativePhaseRadians,
+                after.relativeMagnitudeDB, after.wrappedRelativePhaseRadians, UInt32(before.frequenciesHz.count),
+                candidate.crossoverFrequencyHz, options.crossoverBandOctaves,
+                candidate.signedRelativeDelayAdjustmentMilliseconds,
+                candidate.toggleSubwooferPolarity ? 1 : 0, &verification)
+            guard status == N60_MEASURE_OK,
+                  Int(verification.point_count) >= options.minimumPointCount else {
                 throw CoherentSubwooferAlignmentVerificationError
                     .insufficientCrossoverEvidence
             }
 
-            var phaseErrors: [Double] = []
-            var magnitudeErrors: [Double] = []
-            var beforeWeighted = 0.0
-            var afterWeighted = 0.0
-            var weights = 0.0
-
-            for index in indices {
-                let frequency = before.frequenciesHz[index]
-                let observedPhaseDelta = wrapped(
-                    after.wrappedRelativePhaseRadians[index]
-                        - before
-                            .wrappedRelativePhaseRadians[index]
-                )
-                let expected = wrapped(
-                    expectedPhaseDelta(frequency)
-                )
-                phaseErrors.append(
-                    wrapped(observedPhaseDelta - expected)
-                )
-                magnitudeErrors.append(
-                    after.relativeMagnitudeDB[index]
-                        - before.relativeMagnitudeDB[index]
-                )
-
-                let weight = crossoverWeight(
-                    frequency: frequency,
-                    crossoverFrequencyHz:
-                        candidate.crossoverFrequencyHz,
-                    halfBandOctaves:
-                        options.crossoverBandOctaves / 2
-                )
-                beforeWeighted += weight * coherenceEnergy(
-                    magnitudeDB:
-                        before.relativeMagnitudeDB[index],
-                    phaseRadians:
-                        before.wrappedRelativePhaseRadians[index]
-                )
-                afterWeighted += weight * coherenceEnergy(
-                    magnitudeDB:
-                        after.relativeMagnitudeDB[index],
-                    phaseRadians:
-                        after.wrappedRelativePhaseRadians[index]
-                )
-                weights += weight
-            }
-
-            let phaseTracking = rms(phaseErrors)
-            let magnitudeTracking = rms(magnitudeErrors)
-            let beforeDB = 10 * log10(
-                max(1.0e-12, beforeWeighted / weights)
-            )
-            let afterDB = 10 * log10(
-                max(1.0e-12, afterWeighted / weights)
-            )
+            let phaseTracking = verification.phase_tracking_rms_radians
+            let magnitudeTracking = verification.magnitude_tracking_rms_db
+            let beforeDB = verification.before_db
+            let afterDB = verification.after_db
             let improvement = afterDB - beforeDB
 
-            beforeEnergy += beforeWeighted
-            afterEnergy += afterWeighted
-            energyWeight += weights
+            beforeEnergy += verification.before_energy
+            afterEnergy += verification.after_energy
+            energyWeight += verification.weight
 
             var blockers: [String] = []
             if !phaseTracking.isFinite
@@ -391,7 +335,7 @@ struct CoherentSubwooferAlignmentPostApplyVerifier: Sendable {
             sourceReports.append(
                 CoherentSubwooferAlignmentSourceVerification(
                     mainRole: role,
-                    analyzedFrequencyCount: indices.count,
+                    analyzedFrequencyCount: Int(verification.point_count),
                     phaseTrackingRMSRadians: phaseTracking,
                     magnitudeTrackingRMSDB: magnitudeTracking,
                     coherenceBeforeDB: beforeDB,
@@ -407,12 +351,8 @@ struct CoherentSubwooferAlignmentPostApplyVerifier: Sendable {
             throw CoherentSubwooferAlignmentVerificationError
                 .insufficientCrossoverEvidence
         }
-        let overallBefore = 10 * log10(
-            max(1.0e-12, beforeEnergy / energyWeight)
-        )
-        let overallAfter = 10 * log10(
-            max(1.0e-12, afterEnergy / energyWeight)
-        )
+        let overallBefore = n60_measure_energy_ratio_db(beforeEnergy, energyWeight)
+        let overallAfter = n60_measure_energy_ratio_db(afterEnergy, energyWeight)
         let overallImprovement =
             overallAfter - overallBefore
 
@@ -536,49 +476,6 @@ struct CoherentSubwooferAlignmentPostApplyVerifier: Sendable {
         return result
     }
 
-    private func crossoverIndices(
-        frequencies: [Double],
-        crossoverFrequencyHz: Double,
-        octaves: Double
-    ) -> [Int] {
-        let half = octaves / 2
-        let low = crossoverFrequencyHz / pow(2, half)
-        let high = crossoverFrequencyHz * pow(2, half)
-        return frequencies.indices.filter {
-            frequencies[$0] >= low
-                && frequencies[$0] <= high
-        }
-    }
-
-    private func coherenceEnergy(
-        magnitudeDB: Double,
-        phaseRadians: Double
-    ) -> Double {
-        let ratio = pow(10, magnitudeDB / 20)
-        let combined =
-            1 + ratio * ratio
-                + 2 * ratio * cos(phaseRadians)
-        let ideal = (1 + ratio) * (1 + ratio)
-        return max(
-            1.0e-12,
-            combined / max(ideal, 1.0e-12)
-        )
-    }
-
-    private func crossoverWeight(
-        frequency: Double,
-        crossoverFrequencyHz: Double,
-        halfBandOctaves: Double
-    ) -> Double {
-        let distance = abs(
-            log2(frequency / crossoverFrequencyHz)
-        )
-        return max(
-            0.05,
-            1 - distance / max(0.125, halfBandOctaves)
-        )
-    }
-
     private func gridsMatch(
         _ lhs: [Double],
         _ rhs: [Double]
@@ -588,21 +485,6 @@ struct CoherentSubwooferAlignmentPostApplyVerifier: Sendable {
                 abs($0.0 - $0.1)
                     <= max(1.0e-6, abs($0.0) * 1.0e-9)
             }
-    }
-
-    private func wrapped(_ value: Double) -> Double {
-        atan2(sin(value), cos(value))
-    }
-
-    private func rms(_ values: [Double]) -> Double {
-        guard !values.isEmpty,
-              values.allSatisfy(\.isFinite) else {
-            return .infinity
-        }
-        return sqrt(
-            values.reduce(0.0) { $0 + $1 * $1 }
-                / Double(values.count)
-        )
     }
 
     private func format(_ value: Double) -> String {
