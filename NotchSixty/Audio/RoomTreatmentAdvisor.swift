@@ -593,23 +593,14 @@ struct RoomTreatmentAdvisorAnalyzer: Sendable {
                 ) else {
                     continue
                 }
-                let lower = frequency / sqrt(2)
-                let upper = frequency * sqrt(2)
-                let neighborhood = candidateFrequencies
-                    .filter {
-                        $0 >= lower && $0 <= upper
-                    }
-                    .compactMap {
-                        stereoMagnitude(
-                            position: position,
-                            frequencyHz: $0
-                        )
-                    }
-                guard neighborhood.count >= 6 else {
+                guard let depth = localContrast(
+                    position: position,
+                    frequencies: candidateFrequencies,
+                    frequencyHz: frequency,
+                    centerDB: value
+                ) else {
                     continue
                 }
-                let baseline = median(neighborhood)
-                let depth = value - baseline
                 if best == nil || depth < best!.depthDB {
                     best = (
                         frequency,
@@ -758,174 +749,16 @@ struct RoomTreatmentAdvisorAnalyzer: Sendable {
             return nil
         }
 
-        let filtered = bandpass(
-            impulse,
-            sampleRate: sampleRate,
-            centerFrequencyHz:
-                centerFrequencyHz,
-            q: 4.318
-        )
-        guard filtered.count == impulse.count else {
-            return nil
+        // E21 S15 part 3f (G106): band-pass, Schroeder integration and the T20 fit run in the core.
+        var rt60 = 0.0
+        var r2 = 0.0
+        let status = impulse.withUnsafeBufferPointer {
+            n60_measure_band_decay_t20(
+                $0.baseAddress, UInt64($0.count), sampleRate, UInt64(directIndex), centerFrequencyHz, 4.318,
+                Self.minimumDecayFitR2, &rt60, &r2)
         }
-
-        var integrated = [Double](
-            repeating: 0,
-            count: filtered.count
-        )
-        var running = 0.0
-        if directIndex < filtered.count {
-            for index in stride(
-                from: filtered.count - 1,
-                through: directIndex,
-                by: -1
-            ) {
-                let value = filtered[index]
-                running += value * value
-                integrated[index] = running
-            }
-        }
-
-        let reference = integrated[directIndex]
-        guard reference.isFinite,
-              reference > 1.0e-18 else {
-            return nil
-        }
-
-        var times: [Double] = []
-        var levels: [Double] = []
-        for index in directIndex..<integrated.count {
-            let ratio =
-                max(integrated[index] / reference, 1.0e-15)
-            let db = 10 * log10(ratio)
-            if db <= -5, db >= -25 {
-                times.append(
-                    Double(index - directIndex)
-                        / sampleRate
-                )
-                levels.append(db)
-            }
-        }
-
-        guard times.count >= 24,
-              let first = times.first,
-              let last = times.last,
-              last - first >= 0.025
-        else {
-            return nil
-        }
-
-        let fit = linearRegression(
-            x: times,
-            y: levels
-        )
-        guard fit.slope.isFinite,
-              fit.slope < -1,
-              fit.r2 >= Self.minimumDecayFitR2 else {
-            return nil
-        }
-
-        let rt60 = -60 / fit.slope
-        guard rt60.isFinite,
-              rt60 >= 0.05,
-              rt60 <= 5 else {
-            return nil
-        }
-        return (rt60, fit.r2)
-    }
-
-    private func bandpass(
-        _ samples: [Float],
-        sampleRate: Double,
-        centerFrequencyHz: Double,
-        q: Double
-    ) -> [Double] {
-        guard !samples.isEmpty,
-              sampleRate > 0,
-              centerFrequencyHz > 0,
-              centerFrequencyHz
-                < sampleRate * 0.5,
-              q > 0 else {
-            return []
-        }
-
-        let omega =
-            2 * Double.pi
-            * centerFrequencyHz / sampleRate
-        let alpha = sin(omega) / (2 * q)
-        let a0 = 1 + alpha
-        let b0 = alpha / a0
-        let b1 = 0.0
-        let b2 = -alpha / a0
-        let a1 = -2 * cos(omega) / a0
-        let a2 = (1 - alpha) / a0
-
-        var result = [Double](
-            repeating: 0,
-            count: samples.count
-        )
-        var x1 = 0.0
-        var x2 = 0.0
-        var y1 = 0.0
-        var y2 = 0.0
-        for index in samples.indices {
-            let x0 = Double(samples[index])
-            let y0 =
-                b0 * x0
-                + b1 * x1
-                + b2 * x2
-                - a1 * y1
-                - a2 * y2
-            result[index] = y0
-            x2 = x1
-            x1 = x0
-            y2 = y1
-            y1 = y0
-        }
-        return result
-    }
-
-    private func linearRegression(
-        x: [Double],
-        y: [Double]
-    ) -> (
-        slope: Double,
-        r2: Double
-    ) {
-        guard x.count == y.count,
-              x.count >= 2 else {
-            return (.nan, 0)
-        }
-        let count = Double(x.count)
-        let meanX = x.reduce(0, +) / count
-        let meanY = y.reduce(0, +) / count
-        var numerator = 0.0
-        var denominator = 0.0
-        var totalY = 0.0
-        for index in x.indices {
-            let dx = x[index] - meanX
-            let dy = y[index] - meanY
-            numerator += dx * dy
-            denominator += dx * dx
-            totalY += dy * dy
-        }
-        guard denominator > 1.0e-18,
-              totalY > 1.0e-18 else {
-            return (.nan, 0)
-        }
-        let slope = numerator / denominator
-        let intercept = meanY - slope * meanX
-        var residual = 0.0
-        for index in x.indices {
-            let predicted =
-                intercept + slope * x[index]
-            let error = y[index] - predicted
-            residual += error * error
-        }
-        return (
-            slope,
-            max(0, min(1, 1 - residual / totalY))
-        )
+        guard status == N60_MEASURE_OK else { return nil }
+        return (rt60, r2)
     }
 
     private func aggregateLocalResponseContrast(
@@ -954,24 +787,37 @@ struct RoomTreatmentAdvisorAnalyzer: Sendable {
         else {
             return nil
         }
-        let lower = frequencyHz / sqrt(2)
-        let upper = frequencyHz * sqrt(2)
-        let neighborhood =
-            response.frequenciesHz
-                .filter {
-                    $0 >= lower
-                        && $0 <= upper
-                }
-                .compactMap {
-                    stereoMagnitude(
-                        position: position,
-                        frequencyHz: $0
-                    )
-                }
-        guard neighborhood.count >= 6 else {
-            return nil
+        return localContrast(
+            position: position,
+            frequencies: response.frequenciesHz,
+            frequencyHz: frequencyHz,
+            centerDB: center
+        )
+    }
+
+    /// Centre level minus the median of the stereo levels within half an octave (at least six neighbours), from the
+    /// core (`n60_measure_local_contrast_db`).
+    private func localContrast(
+        position: RoomCorrectionMeasurementPosition,
+        frequencies: [Double],
+        frequencyHz: Double,
+        centerDB: Double
+    ) -> Double? {
+        let values = frequencies.map {
+            stereoMagnitude(position: position, frequencyHz: $0) ?? .nan
         }
-        return center - median(neighborhood)
+        var scratch = [Double](repeating: 0, count: values.count)
+        var contrast = 0.0
+        let status = frequencies.withUnsafeBufferPointer { f in
+            values.withUnsafeBufferPointer { v in
+                scratch.withUnsafeMutableBufferPointer {
+                    n60_measure_local_contrast_db(
+                        f.baseAddress, v.baseAddress, UInt64(f.count), frequencyHz, centerDB, 6,
+                        $0.baseAddress, &contrast)
+                }
+            }
+        }
+        return status == N60_MEASURE_OK ? contrast : nil
     }
 
     private func prioritizedActions(
@@ -1079,71 +925,15 @@ struct RoomTreatmentAdvisorAnalyzer: Sendable {
                     continue
                 }
 
-                let directRadius = max(
-                    1,
-                    Int((rate * 0.001).rounded())
-                )
-                let directStart = max(
-                    0,
-                    directIndex - directRadius
-                )
-                let directEnd = min(
-                    measurement.impulseResponse.count,
-                    directIndex + directRadius + 1
-                )
-                let directPeak =
-                    measurement.impulseResponse[
-                        directStart..<directEnd
-                    ]
-                    .map { abs(Double($0)) }
-                    .max()
-                    ?? 0
-                guard directPeak > 1.0e-12 else {
-                    continue
+                // E21 S15 part 3f (G106): the window search runs in the core.
+                var delayMilliseconds = 0.0
+                var relative = 0.0
+                let status = measurement.impulseResponse.withUnsafeBufferPointer {
+                    n60_measure_early_reflection(
+                        $0.baseAddress, UInt64($0.count), rate, UInt64(directIndex),
+                        &delayMilliseconds, &relative)
                 }
-
-                let reflectionStart = min(
-                    measurement.impulseResponse.count,
-                    directIndex
-                        + max(
-                            1,
-                            Int((rate * 0.002).rounded())
-                        )
-                )
-                let reflectionEnd = min(
-                    measurement.impulseResponse.count,
-                    directIndex
-                        + max(
-                            2,
-                            Int((rate * 0.020).rounded())
-                        )
-                )
-                guard reflectionStart < reflectionEnd else {
-                    continue
-                }
-
-                var reflectionPeak = 0.0
-                var reflectionIndex = reflectionStart
-                for index in reflectionStart..<reflectionEnd {
-                    let magnitude = abs(
-                        Double(
-                            measurement.impulseResponse[index]
-                        )
-                    )
-                    if magnitude > reflectionPeak {
-                        reflectionPeak = magnitude
-                        reflectionIndex = index
-                    }
-                }
-                guard reflectionPeak > 1.0e-12 else {
-                    continue
-                }
-
-                let relative =
-                    20 * log10(reflectionPeak / directPeak)
-                let delayMilliseconds =
-                    Double(reflectionIndex - directIndex)
-                    / rate * 1_000
+                guard status == N60_MEASURE_OK else { continue }
 
                 if best == nil
                     || relative > best!.relativeLevelDB {
@@ -1175,7 +965,9 @@ struct RoomTreatmentAdvisorAnalyzer: Sendable {
               ) else {
             return nil
         }
-        return (leftDB + rightDB) * 0.5
+        return [leftDB, rightDB].withUnsafeBufferPointer {
+            n60_measure_mean($0.baseAddress, 2)
+        }
     }
 
     private func interpolatedMagnitude(
@@ -1183,52 +975,22 @@ struct RoomTreatmentAdvisorAnalyzer: Sendable {
         frequencyHz: Double
     ) -> Double? {
         guard response.frequenciesHz.count
-                == response.magnitudeDB.count,
-              response.frequenciesHz.count >= 2,
-              let first = response.frequenciesHz.first,
-              let last = response.frequenciesHz.last,
-              frequencyHz >= first,
-              frequencyHz <= last else {
+                == response.magnitudeDB.count else {
             return nil
         }
-
-        if frequencyHz == first {
-            return response.magnitudeDB[0]
-        }
-        for upperIndex in 1..<response.frequenciesHz.count {
-            let upperFrequency =
-                response.frequenciesHz[upperIndex]
-            guard frequencyHz <= upperFrequency else {
-                continue
+        var value = 0.0
+        let status = response.frequenciesHz.withUnsafeBufferPointer { f in
+            response.magnitudeDB.withUnsafeBufferPointer {
+                n60_measure_log_interp_db(f.baseAddress, $0.baseAddress, UInt64(f.count), frequencyHz, &value)
             }
-            let lowerIndex = upperIndex - 1
-            let lowerFrequency =
-                response.frequenciesHz[lowerIndex]
-            let span =
-                log(upperFrequency / lowerFrequency)
-            guard span.isFinite, span > 0 else {
-                return nil
-            }
-            let fraction =
-                log(frequencyHz / lowerFrequency) / span
-            return response.magnitudeDB[lowerIndex]
-                + (
-                    response.magnitudeDB[upperIndex]
-                    - response.magnitudeDB[lowerIndex]
-                ) * fraction
         }
-        return response.magnitudeDB.last
+        return status == N60_MEASURE_OK ? value : nil
     }
 
     private func median(_ values: [Double]) -> Double {
-        guard !values.isEmpty else { return 0 }
-        let sorted = values.sorted()
-        let middle = sorted.count / 2
-        if sorted.count.isMultiple(of: 2) {
-            return (
-                sorted[middle - 1] + sorted[middle]
-            ) * 0.5
+        var copy = values
+        return copy.withUnsafeMutableBufferPointer {
+            n60_measure_median($0.baseAddress, UInt64($0.count))
         }
-        return sorted[middle]
     }
 }

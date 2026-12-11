@@ -7,8 +7,10 @@
 // fixed-point word with a least-squares lattice fit for gain-scaled shorter words.
 //
 // Threading and memory: worker thread only. create allocates everything (std::vector; under -fno-exceptions an
-// out-of-memory ends the process, as the other offline measurement maths) and the spectrum plan (ERR_ALLOC); push,
-// readout, copy and reset allocate nothing and never block. Deterministic: fixed order, no threads.
+// out-of-memory ends the process, as the other offline measurement maths) and the spectrum plan (its own status is
+// returned); push, readout, copy and reset allocate nothing and never block. Deterministic: fixed order, no threads.
+// Non-finite input (E21 S15 part 3f, G110): the spectrogram ring stores 0 for a NaN or infinite sample, so one bad
+// sample cannot poison fft_size columns; the bit meter reads NaN as 0 and an infinity as the clamped full-scale word.
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -69,14 +71,33 @@ struct n60_measure_live_spectrogram {
         ++totalColumns;
     }
 
-    void push(float sample) {
-        samples[write] = sample;
-        if (++write == fftSize) write = 0;
-        ++total;
-        ++sinceColumn;
-        if (sinceColumn >= hop && total >= fftSize) {
-            sinceColumn = 0;
-            writeColumn();
+    // Block push (G110): the frames up to the next column boundary (or the ring's end) are copied in one run, then
+    // the column is written; the same columns come out as a sample-by-sample push.
+    void pushStereo(const float *left, uint64_t leftStride, const float *right, uint64_t rightStride, uint64_t frames) {
+        uint64_t done = 0;
+        while (done < frames) {
+            // Samples until this push could complete a column: hop - sinceColumn once hop is due, and never fewer
+            // than needed to reach fftSize in total.
+            uint64_t untilHop = sinceColumn >= hop ? 1 : hop - sinceColumn;
+            if (total < fftSize) untilHop = std::max(untilHop, fftSize - total);
+            uint64_t run = std::min(frames - done, untilHop);
+            run = std::min(run, fftSize - write);
+            const float *l = left + done * leftStride;
+            const float *r = right + done * rightStride;
+            float *dst = samples.data() + write;
+            for (uint64_t i = 0; i < run; ++i) {
+                const float v = 0.5f * (l[i * leftStride] + r[i * rightStride]);
+                dst[i] = std::isfinite(v) ? v : 0.0f;
+            }
+            write += run;
+            if (write == fftSize) write = 0;
+            total += run;
+            sinceColumn += run;
+            done += run;
+            if (sinceColumn >= hop && total >= fftSize) {
+                sinceColumn = 0;
+                writeColumn();
+            }
         }
     }
 };
@@ -90,9 +111,10 @@ int32_t n60_measure_live_spectrogram_create(double sample_rate, double window_se
     auto *s = new (std::nothrow) n60_measure_live_spectrogram;
     if (s == nullptr) return N60_MEASURE_ERR_ALLOC;
     const uint64_t n = n60_measure_analyser_fft_size(sample_rate);
-    if (n60_measure_spectrum_plan_create(n, &s->plan) != N60_MEASURE_OK) {
+    const int32_t planStatus = n60_measure_spectrum_plan_create(n, &s->plan);
+    if (planStatus != N60_MEASURE_OK) {
         delete s;
-        return N60_MEASURE_ERR_ALLOC;
+        return planStatus;
     }
     s->sampleRate = sample_rate;
     s->fftSize = n;
@@ -115,12 +137,12 @@ int32_t n60_measure_live_spectrogram_create(double sample_rate, double window_se
         s->rowHigh[r] = static_cast<uint32_t>(std::min(std::max(hi, low), top));
     }
     s->hann.resize(n);
-    float windowSum = 0;
+    double windowSum = 0;  // G110: summed in double (the float sum drifted by about 1e-6 at 64k points)
     for (uint64_t i = 0; i < n; ++i) {
         s->hann[i] = static_cast<float>(0.5 - 0.5 * std::cos(2 * kPi * static_cast<double>(i) / static_cast<double>(n)));
-        windowSum += s->hann[i];
+        windowSum += static_cast<double>(s->hann[i]);
     }
-    const double inv = static_cast<double>(1.0f / windowSum);
+    const double inv = 1.0 / windowSum;
     s->scale = 4 * inv * inv;
     s->samples.assign(n, 0.0f);
     s->work.assign(n, 0.0f);
@@ -167,7 +189,7 @@ int32_t n60_measure_live_spectrogram_push_stereo(n60_measure_live_spectrogram *s
     if (s == nullptr || left == nullptr || right == nullptr || left_stride == 0 || right_stride == 0) {
         return N60_MEASURE_ERR_ARGUMENT;
     }
-    for (uint64_t i = 0; i < frames; ++i) s->push(0.5f * (left[i * left_stride] + right[i * right_stride]));
+    s->pushStereo(left, left_stride, right, right_stride, frames);
     return N60_MEASURE_OK;
 }
 
@@ -321,9 +343,8 @@ struct n60_measure_bit_activity {
 extern "C" {
 
 int32_t n60_measure_bit_fixed_point(float x) {
+    if (std::isnan(x)) return 0;  // G110: NaN reads as silence, not as the clamped negative full scale
     const double scaled = std::round(static_cast<double>(x) * 8388608.0);
-    // A NaN fails both comparisons and reads as 0.
-    if (!(scaled == scaled)) return 0;
     return static_cast<int32_t>(std::fmin(std::fmax(scaled, -8388608.0), 8388607.0));
 }
 
