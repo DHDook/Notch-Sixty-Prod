@@ -2,6 +2,7 @@
 // and SOFA files. Rate-dependent cases run at the eight standard rates.
 #include <cmath>
 #include <cstdint>
+#include <algorithm>
 #include <cstdio>
 #include <vector>
 
@@ -306,12 +307,267 @@ static void testImportedResponseGrids() {
           std::fabs(n60_measure_db_to_gain(6) - std::pow(10.0, 0.3)) < 1e-15, "dB to gain");
 }
 
+// ---- E21 S15 part 3j (G115): room correction post-apply verifier ----
+// Reference: the Swift loops of RoomCorrectionPostApply(Multi).swift before the move, transcribed line for line.
+static std::vector<double> refCentres(double low, double high, int per, double rate) {
+    const double top = std::fmin(high, 0.4 * rate);
+    std::vector<double> out;
+    int k = int(std::ceil(std::log2(low / 1000) * per));
+    while (true) {
+        const double f = 1000 * std::pow(2.0, double(k) / per);
+        if (f > top) break;
+        out.push_back(f);
+        ++k;
+    }
+    return out;
+}
+
+static bool refBanded(const std::vector<float> &x, double origin, int pre, double seconds, double rate, int per,
+                      const std::vector<double> &centres, std::vector<double> &mag, std::vector<double> &gdOut) {
+    const int start = std::max(0, int(std::floor(origin)) - pre);
+    const int end = std::min(int(x.size()), int(origin) + int(seconds * rate));
+    if (end - start <= 16) return false;
+    const int sub = 4;
+    const double halfBand = std::pow(2.0, 1.0 / double(2 * per));
+    const int count = end - start;
+    std::vector<double> times(count);
+    for (int i = 0; i < count; ++i) times[i] = double(start + i) - origin;
+    mag.clear();
+    gdOut.clear();
+    for (double centre : centres) {
+        double power = 0, gd = 0;
+        for (int j = 0; j < sub; ++j) {
+            const double f = centre / halfBand * std::pow(halfBand * halfBand, (double(j) + 0.5) / double(sub));
+            const double w = 2 * kPi * f / rate;
+            const double stepRe = std::cos(w), stepIm = -std::sin(w);
+            double re = 0, im = 0, nRe = 0, nIm = 0;
+            double phRe = std::cos(w * times[0]), phIm = -std::sin(w * times[0]);
+            for (int i = 0; i < count; ++i) {
+                const double v = double(x[start + i]);
+                re += v * phRe;
+                im += v * phIm;
+                nRe += v * times[i] * phRe;
+                nIm += v * times[i] * phIm;
+                const double r = phRe * stepRe - phIm * stepIm;
+                phIm = phRe * stepIm + phIm * stepRe;
+                phRe = r;
+            }
+            const double p = re * re + im * im;
+            power += p;
+            if (p > 0) gd += (nRe * re + nIm * im) / p;
+        }
+        mag.push_back(10 * std::log10(std::fmax(power / double(sub), 1e-30)));
+        gdOut.push_back(gd / double(sub) / rate);
+    }
+    return true;
+}
+
+// A decaying two-reflection impulse with its direct arrival at `arrival` frames (sub-sample by a linear split).
+static std::vector<float> roomImpulse(double rate, double arrival, double seconds) {
+    std::vector<float> h(size_t(seconds * rate), 0.0f);
+    const int a = int(arrival);
+    const double frac = arrival - a;
+    h[a] = float(1 - frac);
+    h[a + 1] += float(frac);
+    const int r1 = a + int(0.0031 * rate), r2 = a + int(0.0117 * rate);
+    if (r1 < int(h.size())) h[r1] += -0.45f;
+    if (r2 < int(h.size())) h[r2] += 0.3f;
+    uint32_t seed = 12345;
+    for (size_t i = size_t(a) + 2; i < h.size(); ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        const double noise = (double(seed >> 8) / double(1u << 24) - 0.5) * 0.02;
+        h[i] += float(noise * std::exp(-double(i - a) / (0.05 * rate)));
+    }
+    return h;
+}
+
+static void testPostApply() {
+    for (double rate : kRates) {
+        // Other band densities and the shared top.
+        for (int per : {1, 3, 12, 24}) {
+            const auto w = refCentres(25, 16000, per, rate);
+            std::vector<double> got(w.size());
+            CHECK(n60_measure_postapply_centres(25, 16000, uint32_t(per), rate, got.data(), got.size()) == w.size() &&
+                      got == w,
+                  "centres at %d per octave, %g", per, rate);
+        }
+        CHECK(n60_measure_postapply_top_hz(20000, rate) == std::fmin(20000, 0.4 * rate), "top at %g", rate);
+        // Centres.
+        const auto want = refCentres(20, 20000, 6, rate);
+        const uint64_t n = n60_measure_postapply_centres(20, 20000, 6, rate, nullptr, 0);
+        CHECK(n == want.size(), "centre count at %g: %llu vs %zu", rate, (unsigned long long)n, want.size());
+        std::vector<double> centres(n);
+        CHECK(n60_measure_postapply_centres(20, 20000, 6, rate, centres.data(), n) == n, "centres write");
+        bool same = true;
+        for (uint64_t i = 0; i < n && i < want.size(); ++i) same = same && centres[i] == want[i];
+        CHECK(same, "centres bit-exact at %g", rate);
+        CHECK(centres.back() <= 0.4 * rate + 1e-9, "top under 0.4 rate at %g", rate);
+
+        // Banded response: bit-exact against the old loop, and a pure delay of 3 frames reads 3 / rate.
+        const double origin = 0.01 * rate + 0.37;
+        const auto h = roomImpulse(rate, origin, 0.4);
+        std::vector<double> wantMag, wantGD;
+        CHECK(refBanded(h, origin, int(0.005 * rate), 0.3, rate, 6, centres, wantMag, wantGD), "reference ran");
+        std::vector<double> mag(n), gd(n);
+        CHECK(n60_measure_postapply_banded(h.data(), h.size(), origin, int64_t(0.005 * rate), 0.3, rate, 6, centres.data(),
+                                           n, mag.data(), gd.data()) == N60_MEASURE_OK,
+              "banded ok");
+        double worstMag = 0, worstGD = 0;
+        for (uint64_t i = 0; i < n; ++i) {
+            worstMag = std::fmax(worstMag, std::fabs(mag[i] - wantMag[i]));
+            worstGD = std::fmax(worstGD, std::fabs(gd[i] - wantGD[i]));
+        }
+        CHECK(worstMag <= 1e-12 && worstGD <= 1e-15, "banded parity at %g: %g dB %g s", rate, worstMag, worstGD);
+
+        std::vector<float> delta(size_t(0.4 * rate), 0.0f);
+        const int at = int(0.01 * rate);
+        delta[size_t(at + 3)] = 1.0f;
+        CHECK(n60_measure_postapply_banded(delta.data(), delta.size(), double(at), 64, 0.3, rate, 6, centres.data(), n,
+                                           mag.data(), gd.data()) == N60_MEASURE_OK,
+              "delta ok");
+        double magErr = 0, gdErr = 0;
+        for (uint64_t i = 0; i < n; ++i) {
+            magErr = std::fmax(magErr, std::fabs(mag[i]));
+            gdErr = std::fmax(gdErr, std::fabs(gd[i] - 3.0 / rate));
+        }
+        CHECK(magErr < 1e-9 && gdErr < 1e-12, "delta reads 0 dB and 3 frames at %g: %g %g", rate, magErr, gdErr);
+
+        // Too short a window and a non-finite sample are refused.
+        CHECK(n60_measure_postapply_banded(delta.data(), delta.size(), double(at), 0, 10.0 / rate, rate, 6,
+                                           centres.data(), n, mag.data(), gd.data()) ==
+                  N60_MEASURE_ERR_UNUSABLE_EXCITATION,
+              "short window");
+        auto bad = delta;
+        bad[5] = NAN;
+        CHECK(n60_measure_postapply_banded(bad.data(), bad.size(), double(at), 64, 0.3, rate, 6, centres.data(), n,
+                                           mag.data(), gd.data()) == N60_MEASURE_ERR_UNUSABLE_EXCITATION,
+              "non-finite");
+
+        // add_path refuses a short window (an arrival at frame 0 leaves no 64-frame lead-in) or a non-finite sample and leaves the totals untouched.
+        {
+            std::vector<double> fr(n * 12), tr(n * 12, 7.0), ti(n * 12, -7.0);
+            n60_measure_postapply_frequencies(centres.data(), n, 6, fr.data());
+            CHECK(n60_measure_postapply_add_path(delta.data(), delta.size(), 0.0, double(at), 10.0 / rate, rate,
+                                                 fr.data(), fr.size(), nullptr, nullptr, 0, 0, 0, tr.data(), ti.data()) ==
+                          N60_MEASURE_ERR_UNUSABLE_EXCITATION &&
+                      n60_measure_postapply_add_path(bad.data(), bad.size(), double(at), double(at), 0.3, rate, fr.data(),
+                                                     fr.size(), nullptr, nullptr, 0, 0, 0, tr.data(), ti.data()) ==
+                          N60_MEASURE_ERR_UNUSABLE_EXCITATION &&
+                      n60_measure_postapply_add_path(delta.data(), delta.size(), 1e300, 0, 0.3, rate, fr.data(),
+                                                     fr.size(), nullptr, nullptr, 0, 0, 0, tr.data(), ti.data()) ==
+                          N60_MEASURE_ERR_UNUSABLE_EXCITATION,
+                  "add_path refusals at %g", rate);
+            bool untouched = true;
+            for (size_t i = 0; i < tr.size(); ++i) untouched = untouched && tr[i] == 7.0 && ti[i] == -7.0;
+            CHECK(untouched, "totals untouched at %g", rate);
+        }
+
+        // Summed prediction: one unit path with no stage equals the banded single-path response (magnitude), a gain of
+        // -6 dB lowers it by 6 dB, and the same path inverted cancels.
+        std::vector<double> freqs(n * 12);
+        CHECK(n60_measure_postapply_frequencies(centres.data(), n, 6, freqs.data()) == N60_MEASURE_OK, "frequencies");
+        const double halfBand = std::pow(2.0, 1.0 / 12.0);
+        const double f0 = centres[0] / halfBand * std::pow(halfBand * halfBand, 0.5 / 4.0);
+        CHECK(freqs[0] == f0 && freqs[1] == f0 * (1 - 0.002) && freqs[2] == f0 * (1 + 0.002), "triple layout");
+        std::vector<double> re(freqs.size(), 0), im(freqs.size(), 0), m(n), g(n);
+        CHECK(n60_measure_postapply_add_path(delta.data(), delta.size(), double(at), double(at), 0.3, rate, freqs.data(),
+                                             freqs.size(), nullptr, nullptr, -6.0, 0, 0.0, re.data(), im.data()) ==
+                  N60_MEASURE_OK,
+              "add path");
+        CHECK(n60_measure_postapply_reduce(re.data(), im.data(), freqs.data(), n, m.data(), g.data()) == N60_MEASURE_OK,
+              "reduce");
+        double sixErr = 0, gdSum = 0;
+        for (uint64_t i = 0; i < n; ++i) {
+            sixErr = std::fmax(sixErr, std::fabs(m[i] - 20 * std::log10(std::pow(10.0, -6.0 / 20))));
+            gdSum = std::fmax(gdSum, std::fabs(g[i] - 3.0 / rate));
+        }
+        CHECK(sixErr < 1e-9, "-6 dB path at %g: %g", rate, sixErr);
+        CHECK(gdSum < 2e-9, "phase-difference delay at %g: %g", rate, gdSum);
+        // A 1 ms extra delay adds 1 ms of group delay.
+        std::fill(re.begin(), re.end(), 0);
+        std::fill(im.begin(), im.end(), 0);
+        n60_measure_postapply_add_path(delta.data(), delta.size(), double(at), double(at), 0.3, rate, freqs.data(),
+                                       freqs.size(), nullptr, nullptr, 0.0, 0, 0.001, re.data(), im.data());
+        n60_measure_postapply_reduce(re.data(), im.data(), freqs.data(), n, m.data(), g.data());
+        double delayErr = 0;
+        for (uint64_t i = 0; i < n; ++i)
+            if (centres[i] < 400) delayErr = std::fmax(delayErr, std::fabs(g[i] - (0.001 + 3.0 / rate)));
+        CHECK(delayErr < 1e-8, "extra delay at %g: %g", rate, delayErr);
+        // Stage response: a flat +3 dB stage with zero phase adds 3 dB.
+        std::vector<double> stageDB(freqs.size(), 3.0), stagePhase(freqs.size(), 0.0);
+        std::fill(re.begin(), re.end(), 0);
+        std::fill(im.begin(), im.end(), 0);
+        n60_measure_postapply_add_path(delta.data(), delta.size(), double(at), double(at), 0.3, rate, freqs.data(),
+                                       freqs.size(), stageDB.data(), stagePhase.data(), 0.0, 0, 0.0, re.data(), im.data());
+        n60_measure_postapply_reduce(re.data(), im.data(), freqs.data(), n, m.data(), g.data());
+        double stageErr = 0;
+        for (uint64_t i = 0; i < n; ++i) stageErr = std::fmax(stageErr, std::fabs(m[i] - 3.0));
+        CHECK(stageErr < 1e-9, "stage gain at %g: %g", rate, stageErr);
+        std::fill(re.begin(), re.end(), 0);
+        std::fill(im.begin(), im.end(), 0);
+        n60_measure_postapply_add_path(h.data(), h.size(), origin, origin, 0.3, rate, freqs.data(), freqs.size(), nullptr,
+                                       nullptr, 0.0, 0, 0.0, re.data(), im.data());
+        n60_measure_postapply_add_path(h.data(), h.size(), origin, origin, 0.3, rate, freqs.data(), freqs.size(), nullptr,
+                                       nullptr, 0.0, 1, 0.0, re.data(), im.data());
+        n60_measure_postapply_reduce(re.data(), im.data(), freqs.data(), n, m.data(), g.data());
+        double loudest = -400;
+        for (uint64_t i = 0; i < n; ++i) loudest = std::fmax(loudest, m[i]);
+        CHECK(loudest <= -299, "inverted copy cancels at %g: %g", rate, loudest);
+
+        // Combine: the filter's phase difference over f (1 +- eps) becomes its group delay (a 2 ms pure delay).
+        std::vector<double> roomDB(n, 1.0), roomGD(n, 0.004), filterDB(n, -2.0), phase(3 * n), outDB(n), outGD(n);
+        for (uint64_t i = 0; i < n; ++i) {
+            phase[i] = -2 * kPi * centres[i] * 0.002;
+            phase[n + i] = -2 * kPi * centres[i] * (1 - 0.002) * 0.002;
+            phase[2 * n + i] = -2 * kPi * centres[i] * (1 + 0.002) * 0.002;
+        }
+        CHECK(n60_measure_postapply_combine(roomDB.data(), roomGD.data(), filterDB.data(), phase.data(), centres.data(), n,
+                                            outDB.data(), outGD.data()) == N60_MEASURE_OK,
+              "combine");
+        double combineErr = 0;
+        // The wrapped difference is exact while 2 pi c (2 eps) (2 ms) < pi.
+        for (uint64_t i = 0; i < n; ++i)
+            if (2 * kPi * centres[i] * 0.004 * 0.002 < kPi) combineErr = std::fmax(combineErr, std::fabs(outGD[i] - 0.006));
+        CHECK(combineErr < 1e-9 && outDB[0] == -1.0, "combine at %g: %g", rate, combineErr);
+    }
+    CHECK(n60_measure_postapply_centres(0, 1000, 6, 48000, nullptr, 0) == 0, "zero low");
+    CHECK(n60_measure_postapply_centres(20, 1000, 0, 48000, nullptr, 0) == 0, "zero per octave");
+    CHECK(n60_measure_postapply_banded(nullptr, 0, 0, 0, 0.3, 48000, 6, nullptr, 0, nullptr, nullptr) ==
+              N60_MEASURE_ERR_ARGUMENT,
+          "null impulse");
+
+    // Statistics.
+    const double gd[] = {0.004, 0.001, 0.010, 0.002};
+    CHECK(n60_measure_excess_group_delay(gd, 4) == 0.006, "excess about upper middle (0.004)");
+    const double ties[] = {0.002, 0.001, 0.002, 0.002, 0.009};
+    CHECK(std::fabs(n60_measure_excess_group_delay(ties, 5) - 0.007) < 1e-15, "excess with ties");
+    const double withNaN[] = {0.001, NAN, 0.002};
+    CHECK(std::isnan(n60_measure_excess_group_delay(withNaN, 3)), "non-finite group delay reads NaN");
+    CHECK(n60_measure_postapply_banded(nullptr, 0, 0, 0, 0.3, INFINITY, 6, nullptr, 0, nullptr, nullptr) ==
+              N60_MEASURE_ERR_ARGUMENT,
+          "infinite rate");
+    CHECK(n60_measure_excess_group_delay(nullptr, 3) == 0 && n60_measure_excess_group_delay(gd, 0) == 0, "excess empty");
+    const double pred[] = {0, 1, 2, 3}, meas[] = {5, 6, 7.5, 8};
+    double offset = 0, worst = 0;
+    CHECK(n60_measure_postapply_shape_error(pred, meas, 4, &offset, &worst) == N60_MEASURE_OK, "shape");
+    CHECK(std::fabs(offset - 5.125) < 1e-15 && std::fabs(worst - 0.375) < 1e-15, "shape %g %g", offset, worst);
+    CHECK(n60_measure_postapply_shape_error(pred, meas, 0, &offset, &worst) == N60_MEASURE_ERR_ARGUMENT, "shape empty");
+    const double a[] = {1, 2, 3}, b[] = {1, 0, 7};
+    CHECK(std::fabs(n60_measure_rms_difference(a, b, 3) - std::sqrt(20.0 / 3)) < 1e-15, "rms difference");
+    CHECK(n60_measure_rms_difference(a, b, 0) == 0, "rms of nothing");
+    const float x[] = {0.1f, -0.9f, 0.9f, 0.3f};
+    CHECK(n60_measure_abs_argmax(x, 4) == 1 && n60_measure_abs_argmax(x, 0) == 0 && n60_measure_abs_argmax(nullptr, 4) == 0,
+          "first largest magnitude");
+    CHECK(N60_MEASURE_ABI_VERSION >= 20 && n60_measure_abi_version() == N60_MEASURE_ABI_VERSION, "measure ABI");
+}
+
 int main() {
     testBinomial();
     testImpulseSNR();
     testGridAndBandLevel();
     testSOFABake();
     testImportedResponseGrids();
+    testPostApply();
     if (failures != 0) {
         std::fprintf(stderr, "%d failure(s)\n", failures);
         return 1;

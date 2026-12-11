@@ -78,12 +78,9 @@ struct QuietZoneNoiseSurveyReport: Equatable, Sendable {
 }
 
 enum QuietZoneNoiseSurvey {
-    static let lowestHz = 20.0
-    static let highestHz = 150.0
-    static let minimumExcessDB = 6.0
-    static let maximumSteadySpreadDB = 2.0
-    /// Tonal prediction cap, dB (the offline solve plus real-room limits).
-    static let maximumTonalReductionDB = 25.0
+    /// Tonal prediction cap, dB (the offline solve plus real-room limits). The envelope limits live in the core
+    /// (`N60_AQZ_NOISE_*` in anc_design.h, E21 S15 part 3j G114); `n60_aqz_noise_band` applies them.
+    static let maximumTonalReductionDB = N60_AQZ_NOISE_MAX_TONAL_REDUCTION_DB
     static let lowFrequencyIndicatorThresholdDB = 10.0
     /// Plain text of docs/ANC_QUALIFICATION.md section 1.
     static let envelopeStatement =
