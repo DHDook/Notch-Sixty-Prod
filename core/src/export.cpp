@@ -135,7 +135,9 @@ extern "C" int32_t n60_export_trim_path(const float *source, uint64_t source_cou
 }
 
 extern "C" int32_t n60_export_headroom_begin(double sample_rate, uint64_t frames, n60_export_headroom_scan *scan) {
-    if (scan == nullptr || !(sample_rate > 0) || !std::isfinite(sample_rate) || frames == 0 ||
+    // The rate bound keeps every bin cast below in range (a tiny rate would overflow uint64_t).
+    if (scan == nullptr || !(sample_rate >= N60_EXPORT_HEADROOM_MIN_RATE) ||
+        !(sample_rate <= N60_EXPORT_HEADROOM_MAX_RATE) || frames == 0 ||
         frames > N60_EXPORT_IMPULSE_MAX_FRAMES) {
         return 0;
     }

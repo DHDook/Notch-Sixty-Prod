@@ -67,6 +67,9 @@ bool findDelay(const float *reference, int64_t referenceCount, int64_t reference
     const float *window = captured + base;
     const int64_t windowCount = needed - base;
 
+    // n60_measure_convolve refuses a result over N60_MEASURE_MAX_TRANSFORM; refuse it here, before allocating.
+    if (static_cast<uint64_t>(windowCount + m - 1) > N60_MEASURE_MAX_TRANSFORM) return false;
+
     double segmentEnergy = 0.0;
     for (int64_t j = 0; j < m; ++j) segmentEnergy += static_cast<double>(segment[j]) * static_cast<double>(segment[j]);
     if (!(segmentEnergy > 0)) return false;

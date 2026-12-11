@@ -79,7 +79,8 @@ enum ExportImpulseRenderer {
                 peak = max(peak, blockPeak)
                 // Nothing is judged finished before every delay and FIR in the chain has had time to speak (core rule).
                 if n60_export_render_finished(
-                    UInt64(rendered), UInt64(horizon), UInt64(block), UInt64(longest), peak, blockPeak, globalPeak) == 1 {
+                    UInt64(max(0, rendered)), UInt64(max(0, horizon)), UInt64(max(0, block)), UInt64(max(0, longest)),
+                    peak, blockPeak, globalPeak) == 1 {
                     break
                 }
             }

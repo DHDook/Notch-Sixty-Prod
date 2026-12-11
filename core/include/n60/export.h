@@ -38,6 +38,8 @@ int32_t n60_export_peq_biquad(uint32_t type, double sampleRate, double hz, doubl
 #define N60_EXPORT_TAIL_FRACTION 1e-7f /* -140 dB of the peak: the response has ended */
 #define N60_EXPORT_LEAD_FRACTION 1e-5f /* -100 dB of the peak: the leading silence has ended */
 #define N60_EXPORT_HEADROOM_TARGET_DB (-0.5)
+#define N60_EXPORT_HEADROOM_MIN_RATE 1000.0
+#define N60_EXPORT_HEADROOM_MAX_RATE 1.0e7
 
 /* Largest |x| over `count` samples (0 for none or a null pointer). */
 float n60_export_peak(const float *x, uint64_t count);
@@ -112,7 +114,8 @@ typedef struct n60_export_headroom {
     double gainLinear;
 } n60_export_headroom;
 
-/* Returns 1, or 0 for a null pointer, a non-positive rate or frames outside 1 .. N60_EXPORT_IMPULSE_MAX_FRAMES. */
+/* Returns 1, or 0 for a null pointer, a rate outside N60_EXPORT_HEADROOM_MIN_RATE .. MAX_RATE (or not finite)
+ * or frames outside 1 .. N60_EXPORT_IMPULSE_MAX_FRAMES. */
 int32_t n60_export_headroom_begin(double sample_rate, uint64_t frames, n60_export_headroom_scan *scan);
 /* `h` holds `count` samples (cut to the scan's frames). Allocates its transform buffer (the core builds without
  * exceptions, so an allocation failure terminates rather than returning). Returns 1, or 0 for a null pointer or an

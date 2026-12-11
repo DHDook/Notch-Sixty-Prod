@@ -363,7 +363,8 @@ typedef struct n60_measure_loopback_delay {
 /* Delay of `captured` behind `reference`, searched over lags lag_lo..lag_hi (inclusive). The reference segment
  * reference_start .. reference_start + min(length, reference_count - reference_start) is slid over the capture.
  * Returns 1 and fills `out`, or 0 when there is no usable delay: a bad argument, a segment under 16 samples, a capture
- * too short for lag_hi, a silent segment, or a peak correlation under N60_MEASURE_LOOPBACK_MIN_CORRELATION. */
+ * too short for lag_hi, a searched capture window plus segment over N60_MEASURE_MAX_TRANSFORM samples, a silent
+ * segment, or a peak correlation under N60_MEASURE_LOOPBACK_MIN_CORRELATION. */
 int32_t n60_measure_loopback_find_delay(const float *reference, uint64_t reference_count, uint64_t reference_start,
                                         uint64_t length, const float *captured, uint64_t captured_count,
                                         uint64_t lag_lo, uint64_t lag_hi, double sample_rate,
@@ -421,7 +422,8 @@ typedef struct n60_measure_loopback_report {
  * depth, steps (at N60_MEASURE_LOOPBACK_DEFAULT_STEP_DBFS) and drift use that delay, rounded. Nothing is hidden: a
  * missing correlation leaves the delay-based flags 0. The peaks are always filled. `reference` may be null with
  * reference_count 0 (levels only). Returns N60_MEASURE_OK, or ERR_ARGUMENT for a null report, a null capture with a
- * non-zero count, or a non-positive rate. */
+ * non-zero count, a rate outside 0 < rate <= N60_MEASURE_LOOPBACK_MAX_RATE, or search_seconds outside
+ * 0 .. N60_MEASURE_LOOPBACK_MAX_SECONDS. Drift always searches N60_MEASURE_LOOPBACK_DEFAULT_SEARCH_SECONDS. */
 int32_t n60_measure_loopback_analyse(const float *reference, uint64_t reference_count, const float *captured,
                                      uint64_t captured_count, double sample_rate, double search_seconds,
                                      int32_t fit_gain, n60_measure_loopback_report *report);

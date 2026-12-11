@@ -176,6 +176,8 @@ static void headroomAtEightRates() {
     CHECK(n60_export_render_finished(UINT64_MAX, 0, UINT64_MAX, 0, 1.0f, 0.0f, 1.0f) == 0, "huge block does not wrap");
     CHECK(n60_export_headroom_begin(0, 5000, &scan) == 0 && n60_export_headroom_begin(48000, 0, &scan) == 0 &&
           n60_export_headroom_begin(48000, N60_EXPORT_IMPULSE_MAX_FRAMES + 1, &scan) == 0, "begin refusals");
+    CHECK(n60_export_headroom_begin(1e-300, 5000, &scan) == 0 && n60_export_headroom_begin(1e300, 5000, &scan) == 0 &&
+          n60_export_headroom_begin(NAN, 5000, &scan) == 0, "rate bounds");
     const float unit[] = {1.0f, 0, 0, 0};
     CHECK(std::fabs(n60_export_magnitude_db(unit, 4, 48000, 1234)) < 1e-12, "unit impulse 0 dB");
     const float halfUnit[] = {0.5f};

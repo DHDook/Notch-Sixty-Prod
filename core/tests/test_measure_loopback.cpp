@@ -104,6 +104,18 @@ static void delayRefusals() {
     CHECK(n60_measure_loopback_find_delay(ref.data(), ref.size(), 0, 4096, cap.data(), cap.size(), 10, 5, 48000, &e) == 0, "lags");
     CHECK(n60_measure_loopback_find_delay(ref.data(), ref.size(), 0, 4096, cap.data(), 1000, 0, 10, 48000, &e) == 0, "short capture");
     CHECK(n60_measure_loopback_find_delay(ref.data(), ref.size(), 0, 4096, cap.data(), cap.size(), 0, 10, 0, &e) == 0, "rate");
+    {
+        // A lag window whose correlation would exceed the transform limit is refused (offline, about 68 MB).
+        std::vector<float> wide(static_cast<size_t>(N60_MEASURE_MAX_TRANSFORM) + 65536u, 0.0f);
+        for (size_t i = 0; i < ref.size(); ++i) wide[i + 100] = ref[i];  // the reference, 100 samples late
+        CHECK(n60_measure_loopback_find_delay(ref.data(), ref.size(), 0, 4096, wide.data(), wide.size(), 0,
+                                              N60_MEASURE_MAX_TRANSFORM, 48000, &e) == 0, "transform limit");
+        // Just inside the limit the same signal is found.
+        CHECK(n60_measure_loopback_find_delay(ref.data(), ref.size(), 0, 4096, wide.data(), wide.size(), 0,
+                                              N60_MEASURE_MAX_TRANSFORM - 2 * 4096, 48000, &e) == 1 &&
+                  std::fabs(e.samples - 100) < 0.01,
+              "inside limit");
+    }
     std::vector<float> silent(ref.size(), 0.0f);
     CHECK(n60_measure_loopback_find_delay(silent.data(), silent.size(), 0, 4096, cap.data(), cap.size(), 0, 200, 48000, &e) == 0, "silent");
     // Unrelated noise: no delay, so nothing delay-based is reported.
