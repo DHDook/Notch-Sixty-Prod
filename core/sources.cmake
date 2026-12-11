@@ -10,7 +10,7 @@ set(N60_CORE_SOURCES
     src/correct/minphase.cpp src/correct/design.cpp src/correct/synth.cpp src/correct/bass.cpp src/correct/room_design.cpp src/correct/calibration_align.cpp
     src/correct/multisub_search.cpp src/correct/multisub_optimize.cpp src/abi.cpp src/xover/xover.cpp src/xover/align.cpp src/xover/phase_comp.cpp src/headroom/headroom.cpp src/eqfit/eqfit.cpp src/eqmatched.cpp src/eq_linear_phase.cpp src/export.cpp
     src/speaker/correction.cpp src/speaker/candidates.cpp src/speaker/crossover.cpp src/speaker/characterise.cpp src/speaker/verify.cpp
-    src/anc_design/seat_design.cpp src/anc_design/fir_compile.cpp src/anc_design/clock_upstream.cpp src/anc_design/ambient.cpp
+    src/anc_design/seat_design.cpp src/anc_design/fir_compile.cpp src/anc_design/clock_upstream.cpp src/anc_design/ambient.cpp src/anc_design/quiet_zone.cpp
     src/vd_ring.cpp src/hrtf.cpp src/xtc/design.cpp src/xtc/stage.cpp src/xtc/surround.cpp src/roommodel/interpolate.cpp src/roommodel/locate.cpp src/upmix/upmix.cpp src/upmix/stage.cpp src/restore_hpr/separator.cpp src/restore_hpr/stage.cpp
     src/anc/fxlms.cpp src/anc/remote_tonal.cpp src/anc/anc_guard.cpp src/anc/ff_live.cpp src/anc/ff_echo.cpp
     src/anc/ff_shadow.cpp src/anc/ff_survey.cpp src/anc/anc_lane_feed.cpp

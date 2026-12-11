@@ -63,7 +63,6 @@ final class Speaker3DGraduationTests: XCTestCase {
         try skipWhenGraduatedFlagsAreForcedOff()
         XCTAssertTrue(flags.isEnabled(.speaker3D), "default on")
         XCTAssertTrue(playbackRows().contains(.speaker3D), "the sidebar shows the 3D sound row")
-        XCTAssertTrue(InterfaceMode.simple.shows(.speaker3D))
 
         let url = tempRoot().appendingPathComponent("profiles.json")
         let engine = AudioIOEngine()

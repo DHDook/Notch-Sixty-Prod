@@ -32,50 +32,13 @@ struct ActiveQuietZoneSpatialSurveyBuilder: Sendable {
               coarseFrequencyHz.isFinite,
               (20...150).contains(coarseFrequencyHz)
         else { throw ActiveQuietZoneSpatialError.inadequatePhaseReference }
-        let strideLength = max(1, samples.count / 4_096)
-        let radius = max(0.9, sampleRate / Double(samples.count))
-        let steps = 60
-        let spacing = 2 * radius / Double(steps)
-        var bestIndex = 0
-        var powers: [Double] = []
-
-        for step in 0...steps {
-            let frequency = coarseFrequencyHz - radius
-                + Double(step) * spacing
-            var re = 0.0
-            var im = 0.0
-            for frame in stride(
-                from: 0, to: samples.count, by: strideLength
-            ) {
-                let window = 0.5 - 0.5 * cos(
-                    2 * Double.pi * Double(frame)
-                        / Double(samples.count - 1)
-                )
-                let sample = Double(samples[frame]) * window
-                let angle = 2 * Double.pi * frequency
-                    * Double(frame) / sampleRate
-                re += sample * cos(angle)
-                im -= sample * sin(angle)
-            }
-            powers.append(re * re + im * im)
-            if powers[step] > powers[bestIndex] {
-                bestIndex = step
-            }
-        }
-        guard bestIndex > 0, bestIndex < steps,
-              powers[bestIndex].isFinite,
-              powers[bestIndex] > 1.0e-12
+        // E21 S15 part 3e (G104): the Hann single-bin scan and parabolic peak run in the core.
+        var refined = 0.0
+        guard n60_aqz_refine_tone_hz(
+            samples, UInt32(samples.count), sampleRate, coarseFrequencyHz, &refined
+        ) == N60_ANC_DESIGN_OK
         else { throw ActiveQuietZoneSpatialError.inadequatePhaseReference }
-        // Parabolic refinement within the already small 0.03–0.1 Hz grid.
-        let before = powers[bestIndex - 1]
-        let center = powers[bestIndex]
-        let after = powers[bestIndex + 1]
-        let denominator = before - 2 * center + after
-        let adjustment = abs(denominator) > 1.0e-12
-            ? max(-1, min(1, 0.5 * (before - after) / denominator))
-            : 0
-        return coarseFrequencyHz - radius
-            + (Double(bestIndex) + adjustment) * spacing
+        return refined
     }
 
     func capture(
@@ -108,14 +71,6 @@ struct ActiveQuietZoneSpatialSurveyBuilder: Sendable {
         guard local.magnitude >= 1.0e-7 else {
             throw ActiveQuietZoneSpatialError.inadequatePhaseReference
         }
-        let phaseOffset = (
-            -2 * Double.pi * frequencyHz
-                * (Double(firstSampleIndex) / sampleRate)
-        ).truncatingRemainder(dividingBy: 2 * Double.pi)
-        let correction = ActiveQuietZoneComplex(
-            real: cos(phaseOffset),
-            imaginary: sin(phaseOffset)
-        )
         return ActiveQuietZoneSpatialPhaseCapture(
             positionID: positionID, epoch: epoch,
             firstSampleIndex: firstSampleIndex,
@@ -124,7 +79,8 @@ struct ActiveQuietZoneSpatialSurveyBuilder: Sendable {
             frequencyHz: frequencyHz,
             detectedFrequencyHz: detectedFrequencyHz,
             stationaryScore: stationaryScore,
-            phasorInSharedMicClock: local * correction
+            phasorInSharedMicClock: ActiveQuietZoneComplex(n60_aqz_shared_clock_phasor(
+                local.core, frequencyHz, firstSampleIndex, sampleRate))
         )
     }
 
@@ -176,30 +132,23 @@ struct ActiveQuietZoneSpatialSurveyBuilder: Sendable {
             // Do not count overlapping windows as independent repeated
             // evidence. Each observation must begin after its predecessor.
             let minimumWindowAdvance = UInt64(a.frameCount)
+            var pair = n60_aqz_phasor_pair()
             guard b.firstSampleIndex > a.firstSampleIndex,
                   b.firstSampleIndex - a.firstSampleIndex
                     >= minimumWindowAdvance,
-                  let aPhase = a.phasorInSharedMicClock.unitPhase,
-                  let bPhase = b.phasorInSharedMicClock.unitPhase
+                  n60_aqz_phasor_pair_stats(
+                      a.phasorInSharedMicClock.core, b.phasorInSharedMicClock.core, &pair
+                  ) == N60_ANC_DESIGN_OK
             else { throw ActiveQuietZoneSpatialError.inadequatePhaseReference }
 
-            let angle = abs(
-                (bPhase * aPhase.conjugate).phaseRadians
-            )
-            let variation = abs(20 * log10(
-                a.phasorInSharedMicClock.magnitude
-                    / b.phasorInSharedMicClock.magnitude
-            ))
-            let coherence = max(0, 1 - angle / 2)
+            let angle = pair.angleRadians
+            let coherence = pair.coherence
             guard angle <= calibration.settings.maximumPhaseClosureRadians,
-                  variation <= 1.0,
+                  pair.variationDB <= 1.0,
                   coherence >= calibration.settings.minimumCoherence
             else { throw ActiveQuietZoneSpatialError.inadequatePhaseReference }
 
-            let average = (
-                a.phasorInSharedMicClock
-                + b.phasorInSharedMicClock
-            ) / 2
+            let average = ActiveQuietZoneComplex(pair.average)
             averages[id] = average
             pairCoherence[id] = min(pairCoherence[id] ?? 1, coherence)
             pairPhaseError[id] = max(pairPhaseError[id] ?? 0, angle)
@@ -210,30 +159,18 @@ struct ActiveQuietZoneSpatialSurveyBuilder: Sendable {
 
         // Validate that returning to the original physical microphone
         // location yields the same coherent source phasor.
-        let returnCapture0 = captures[captures.count - 2]
-        let returnCapture1 = captures[captures.count - 1]
-        let returnAnchor = (
-            returnCapture0.phasorInSharedMicClock
-                + returnCapture1.phasorInSharedMicClock
-        ) / 2
-        guard let startingAnchor = (
-            captures[0].phasorInSharedMicClock
-                + captures[1].phasorInSharedMicClock
-        ).unitPhase,
-              let endingAnchor = returnAnchor.unitPhase
+        var anchorClosure = n60_aqz_anchor_closure()
+        guard n60_aqz_anchor_closure_stats(
+            captures[0].phasorInSharedMicClock.core,
+            captures[1].phasorInSharedMicClock.core,
+            captures[captures.count - 2].phasorInSharedMicClock.core,
+            captures[captures.count - 1].phasorInSharedMicClock.core,
+            &anchorClosure
+        ) == N60_ANC_DESIGN_OK
         else { throw ActiveQuietZoneSpatialError.inadequatePhaseReference }
-        let closure = abs(
-            (endingAnchor * startingAnchor.conjugate)
-                .phaseRadians
-        )
-        let amplitudeDriftDB = abs(20 * log10(
-            returnAnchor.magnitude / max(
-                (captures[0].phasorInSharedMicClock
-                    + captures[1].phasorInSharedMicClock).magnitude / 2,
-                1.0e-12)
-        ))
+        let closure = anchorClosure.closureRadians
         guard closure <= calibration.settings.maximumPhaseClosureRadians,
-              amplitudeDriftDB <= 1.0,
+              anchorClosure.amplitudeDriftDB <= 1.0,
               let anchor = averages[calibration.anchorPositionID],
               anchor.magnitude > 1.0e-9
         else { throw ActiveQuietZoneSpatialError.inadequatePhaseReference }
@@ -249,7 +186,7 @@ struct ActiveQuietZoneSpatialSurveyBuilder: Sendable {
                 positionID: position.id,
                 ratioToAnchor: ratio,
                 coherence: min(pairCoherence[position.id] ?? 0,
-                               1 - closure / 2),
+                               anchorClosure.closureCoherence),
                 phaseClosureRadians: max(pairPhaseError[position.id] ?? 0,
                                           closure),
                 frequencyDriftHz: maximumDrift[position.id] ?? 0

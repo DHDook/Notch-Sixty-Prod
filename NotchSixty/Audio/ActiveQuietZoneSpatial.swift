@@ -253,137 +253,54 @@ struct ActiveQuietZoneSpatialPlanner: Sendable {
                         left: left, right: right)
         }
 
-        let totalWeight = seats.reduce(0.0) { $0 + $1.weight }
-        let pathPower = seats.reduce(0.0) {
-            $0 + $1.weight * (pow($1.left.magnitude, 2) + pow($1.right.magnitude, 2))
-        } / totalWeight
-        guard pathPower.isFinite, pathPower > 1.0e-12 else {
-            throw ActiveQuietZoneSpatialError.unusableSpatialPlant
+        // E21 S15 part 3e (G104): the weighted least squares, hard limits and seat-regression search run in the core.
+        var coreSeats = seats.map {
+            n60_aqz_spatial_seat(weight: $0.weight, disturbance: $0.d.core, left: $0.left.core, right: $0.right.core)
         }
-        var leftOutput: ActiveQuietZoneComplex
-        var rightOutput: ActiveQuietZoneComplex
-        if case .commonMode = bassConditioning {
-            // E26 S6c: one weight driven equally into L and R (the shared sub), the weighted least-squares optimum for
-            // the summed per-seat path. Mirrors the single-seat common-mode solve.
-            let summedPower = seats.reduce(0.0) {
-                $0 + $1.weight * pow(($1.left + $1.right).magnitude, 2)
-            } / totalWeight
-            guard summedPower.isFinite, summedPower > 1.0e-12 else {
-                throw ActiveQuietZoneSpatialError.unusableSpatialPlant
-            }
-            let lambda = max(summedPower * source.settings.regularization, 1.0e-12)
-            var denominator = ActiveQuietZoneComplex(real: lambda, imaginary: 0)
-            var numerator = ActiveQuietZoneComplex.zero
-            for seat in seats {
-                let w = seat.weight / totalWeight
-                let summed = seat.left + seat.right
-                denominator = denominator + summed.conjugate * summed * w
-                numerator = numerator - summed.conjugate * seat.d * w
-            }
-            guard denominator.magnitude.isFinite, denominator.magnitude > 1.0e-18 else {
-                throw ActiveQuietZoneSpatialError.unusableSpatialPlant
-            }
-            let weight = numerator / denominator
-            leftOutput = weight
-            rightOutput = weight
-        } else {
-            var lambdaScale = 1.0
-            if case .tikhonov(let scale) = bassConditioning { lambdaScale = max(scale, 1) }
-            let lambda = max(pathPower * source.settings.regularization * lambdaScale, 1.0e-12)
-            var a = ActiveQuietZoneComplex(real: lambda, imaginary: 0)
-            var b = ActiveQuietZoneComplex.zero
-            var d = ActiveQuietZoneComplex(real: lambda, imaginary: 0)
-            var y0 = ActiveQuietZoneComplex.zero
-            var y1 = ActiveQuietZoneComplex.zero
-            for seat in seats {
-                let w = seat.weight / totalWeight
-                a = a + seat.left.conjugate * seat.left * w
-                b = b + seat.left.conjugate * seat.right * w
-                d = d + seat.right.conjugate * seat.right * w
-                y0 = y0 - seat.left.conjugate * seat.d * w
-                y1 = y1 - seat.right.conjugate * seat.d * w
-            }
-            let det = a * d - b * b.conjugate
-            guard det.magnitude.isFinite, det.magnitude > 1.0e-18,
-                  a.magnitude.isFinite, d.magnitude.isFinite
-            else { throw ActiveQuietZoneSpatialError.unusableSpatialPlant }
-            leftOutput = (d * y0 - b * y1) / det
-            rightOutput = (a * y1 - b.conjugate * y0) / det
+        var bassMode = N60_ANC_BASS_FREE
+        var lambdaScale = 1.0
+        switch bassConditioning {
+        case .free: break
+        case .tikhonov(let scale):
+            bassMode = N60_ANC_BASS_TIKHONOV
+            lambdaScale = scale
+        case .commonMode: bassMode = N60_ANC_BASS_COMMON
         }
-        guard leftOutput.real.isFinite, leftOutput.imaginary.isFinite,
-              rightOutput.real.isFinite, rightOutput.imaginary.isFinite
-        else { throw ActiveQuietZoneSpatialError.unusableSpatialPlant }
-
-        let perSource = pow(10, aqz.maximumPerSourceTonePeakDBFS / 20)
-        let aggregate = pow(10, aqz.maximumAggregateSourcePeakDBFS / 20)
-        let maximum = min(perSource, aggregate, availableInjectionPeak)
-        guard maximum > 0 else { throw ActiveQuietZoneSpatialError.invalidHeadroom }
-        let fullMagnitude = max(leftOutput.magnitude, rightOutput.magnitude)
-        let hardScale = fullMagnitude > maximum ? maximum / fullMagnitude : 1.0
-        leftOutput = leftOutput * hardScale
-        rightOutput = rightOutput * hardScale
-
-        func metrics(scale: Double) -> (Double, Double, [ActiveQuietZoneSpatialSeatPrediction]) {
-            var weightedBefore = 0.0
-            var weightedAfter = 0.0
-            var worst = Double.infinity
-            var predictions: [ActiveQuietZoneSpatialSeatPrediction] = []
-            for seat in seats {
-                let after = seat.d
-                    + seat.left * leftOutput * scale
-                    + seat.right * rightOutput * scale
-                let beforePower = pow(seat.d.magnitude, 2)
-                let afterPower = pow(after.magnitude, 2)
-                weightedBefore += seat.weight * beforePower
-                weightedAfter += seat.weight * afterPower
-                let reduction = 10 * log10(max(beforePower, 1.0e-24)
-                    / max(afterPower, 1.0e-24))
-                worst = min(worst, reduction)
-                predictions.append(ActiveQuietZoneSpatialSeatPrediction(
-                    positionID: seat.id, predictedReductionDB: reduction,
-                    beforeMagnitude: seat.d.magnitude, afterMagnitude: after.magnitude))
-            }
-            return (10 * log10(max(weightedBefore, 1.0e-24) / max(weightedAfter, 1.0e-24)),
-                    worst, predictions)
+        var options = n60_aqz_spatial_options(
+            regularization: source.settings.regularization,
+            bassMode: bassMode,
+            lambdaScale: lambdaScale,
+            perTonePeakDBFS: aqz.maximumPerSourceTonePeakDBFS,
+            aggregatePeakDBFS: aqz.maximumAggregateSourcePeakDBFS,
+            availableInjectionPeak: availableInjectionPeak,
+            maximumSeatRegressionDB: source.settings.maximumPredictedSeatRegressionDB,
+            minimumWeightedReductionDB: source.settings.minimumWeightedReductionDB,
+            targetReductionDB: aqz.targetReductionDB)
+        var result = n60_aqz_spatial_result()
+        var reductions = [Double](repeating: 0, count: seats.count)
+        var before = [Double](repeating: 0, count: seats.count)
+        var after = [Double](repeating: 0, count: seats.count)
+        switch n60_aqz_spatial_solve(
+            &coreSeats, UInt32(coreSeats.count), &options, &result, &reductions, &before, &after
+        ) {
+        case N60_ANC_DESIGN_OK: break
+        case N60_AQZ_ERR_HEADROOM: throw ActiveQuietZoneSpatialError.invalidHeadroom
+        case N60_AQZ_ERR_BENEFIT: throw ActiveQuietZoneSpatialError.noSpatialBenefit
+        default: throw ActiveQuietZoneSpatialError.unusableSpatialPlant
         }
-
-        // The trust gate MUST include every position; no averaging away a
-        // potentially harmful seat. Search for a bounded non-regressing scale.
-        var accepted: (Double, Double, Double, [ActiveQuietZoneSpatialSeatPrediction])?
-        for index in stride(from: 100, through: 1, by: -1) {
-            let factor = Double(index) / 100
-            let (weighted, worst, predictions) = metrics(scale: factor)
-            if worst >= -source.settings.maximumPredictedSeatRegressionDB,
-               weighted >= source.settings.minimumWeightedReductionDB {
-                accepted = (factor, weighted, worst, predictions)
-                break
-            }
-        }
-        guard let accepted else {
-            throw ActiveQuietZoneSpatialError.noSpatialBenefit
-        }
-
-        // Reduce injection if a lower coefficient reaches the configured
-        // target while satisfying spatial non-regression and minimum benefit.
-        var chosen = accepted
-        for index in stride(from: Int((accepted.0 * 100).rounded()) - 1,
-                            through: 1, by: -1) {
-            let factor = Double(index) / 100
-            let (weighted, worst, predictions) = metrics(scale: factor)
-            if weighted >= min(aqz.targetReductionDB, accepted.1),
-               worst >= -source.settings.maximumPredictedSeatRegressionDB,
-               weighted >= source.settings.minimumWeightedReductionDB {
-                chosen = (factor, weighted, worst, predictions)
-            }
+        let predictions = seats.indices.map {
+            ActiveQuietZoneSpatialSeatPrediction(
+                positionID: seats[$0].id, predictedReductionDB: reductions[$0],
+                beforeMagnitude: before[$0], afterMagnitude: after[$0])
         }
         return ActiveQuietZoneSpatialSolution(
             frequencyHz: frequencyHz,
-            leftOutput: leftOutput * chosen.0,
-            rightOutput: rightOutput * chosen.0,
-            weightedReductionDB: chosen.1,
-            worstSeatReductionDB: chosen.2,
-            predictions: chosen.3,
-            appliedScale: hardScale * chosen.0
+            leftOutput: ActiveQuietZoneComplex(result.left),
+            rightOutput: ActiveQuietZoneComplex(result.right),
+            weightedReductionDB: result.weightedReductionDB,
+            worstSeatReductionDB: result.worstSeatReductionDB,
+            predictions: predictions,
+            appliedScale: result.appliedScale
         )
     }
 

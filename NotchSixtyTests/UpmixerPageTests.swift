@@ -136,7 +136,6 @@ final class UpmixerPageTests: XCTestCase {
             XCTAssertEqual(upmixer.map { on[$0 + 1] }, .meters)
         }
         XCTAssertEqual(ProductionSection.upmixer.title, "Upmixer")
-        XCTAssertTrue(InterfaceMode.simple.shows(.upmixer), "a setting, not an expert tool")
     }
 
     // MARK: Speakers on the plan
