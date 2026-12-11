@@ -18,7 +18,7 @@
 extern "C" {
 #endif
 
-#define N60_MEASURE_ABI_VERSION 12 /* v12 (E21 S15 part 2): analysis meters (n60_measure_meter_*: true peak and crest, K-weighted balance, per-band correlation, third-octave RTA) and the analysis view helpers (n60_measure_stereo_view, n60_measure_mix_channels, n60_measure_peak_abs); v11 (E21 S15): program-analyser maths (n60_measure_analyser_*: FFT size, phase correlation, goniometer rotation, dB clamp, peak hold); v10 (E21 S14 part 5): complex DFT plan (n60_measure_dft_plan_*); v9 (E21 S14 part 2): power spectrum, spectrum plan and linear convolution (n60_measure_power_spectrum, n60_measure_spectrum_plan_*, n60_measure_convolve); v8 (E11 S12): distortion and compression against level (n60_measure_level_*, n60_measure_multitone_*); v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
+#define N60_MEASURE_ABI_VERSION 14 /* v14 (E21 S15 part 3b): programme loudness meter (n60_measure_loudness_*, n60_measure_kweighting_design) and spectrum display shaping (n60_measure_display_*); v13 is E21 S15 part 3a (#957, loopback probe); v12 (E21 S15 part 2): analysis meters (n60_measure_meter_*: true peak and crest, K-weighted balance, per-band correlation, third-octave RTA) and the analysis view helpers (n60_measure_stereo_view, n60_measure_mix_channels, n60_measure_peak_abs); v11 (E21 S15): program-analyser maths (n60_measure_analyser_*: FFT size, phase correlation, goniometer rotation, dB clamp, peak hold); v10 (E21 S14 part 5): complex DFT plan (n60_measure_dft_plan_*); v9 (E21 S14 part 2): power spectrum, spectrum plan and linear convolution (n60_measure_power_spectrum, n60_measure_spectrum_plan_*, n60_measure_convolve); v8 (E11 S12): distortion and compression against level (n60_measure_level_*, n60_measure_multitone_*); v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
 
 #define N60_MEASURE_OK 0
 #define N60_MEASURE_ERR_ARGUMENT (-1)
@@ -977,6 +977,111 @@ void n60_measure_mix_channels(const float *interleaved, uint32_t stride, const u
                               uint64_t frames, float *out);
 /* Largest |x| of `count` samples; 0 for none. */
 float n60_measure_peak_abs(const float *x, uint64_t count);
+
+/* ---- Programme loudness meter (ABI v14, E21 S15 part 3b, G96) ----
+ *
+ * The Meters page's BS.1770-4 / EBU R128 meter, moved from the shell's UI/LoudnessMeter.swift. Sources: ITU-R
+ * BS.1770-4 (K-weighting, Table 3 channel weights, gating), EBU Tech 3341 (momentary 400 ms, short-term 3 s,
+ * integrated with the -70 LUFS absolute and -10 LU relative gates) and EBU Tech 3342 (loudness range: short-term
+ * windows gated at -70 LUFS and 20 LU under their power mean, 95th minus 10th percentile).
+ *
+ * Audio is K-weighted per channel (the two-stage filter designed per rate by bilinear transform, the design rate held
+ * at 8 kHz or more), squared, weighted and summed over channels, and cut into 100 ms sub-blocks (rate x 0.1 rounded,
+ * at least 1 frame); the momentary value is the mean of the last four, the short-term value of the last thirty. Each
+ * momentary block and short-term window enters a history (the most recent `history limit` entries, trimmed 1,000 at a
+ * time; 24 h by default) and a 0.01 dB histogram from -70 to +30 LUFS. A normal read refreshes integrated and range
+ * from the histograms at most every N60_MEASURE_LOUDNESS_REFRESH_BLOCKS blocks (within one bin, 0.01 dB, of the exact
+ * value); an exact read sorts the histories. Readings are LUFS (LU for the range); NaN means no reading.
+ *
+ * Threading and memory: worker thread only, never the audio callback. create allocates the filters and histograms
+ * (about 480 KB); process grows the histories by std::vector (about 14 MB each at the 24 h limit) and an exact read
+ * copies one to sort it. One meter belongs to one thread at a time. Rate: any finite rate up to 768 kHz (tested at
+ * the eight standard rates). Channels: 0 to N60_MEASURE_LOUDNESS_MAX_CHANNELS, each with a weight >= 0 (0 skips the
+ * channel, as the LFE). Reset clears everything; a discontinuity restarts the momentary and short-term windows and
+ * the filters but keeps the integrated history. Input: finite samples; a NaN or infinite sample poisons the filter
+ * state and the current windows until the next discontinuity or reset. */
+#define N60_MEASURE_LOUDNESS_OFFSET_LU (-0.691)
+#define N60_MEASURE_LOUDNESS_ABSOLUTE_GATE_LUFS (-70.0)
+#define N60_MEASURE_LOUDNESS_INTEGRATED_GATE_LU (-10.0)
+#define N60_MEASURE_LOUDNESS_RANGE_GATE_LU (-20.0)
+#define N60_MEASURE_LOUDNESS_SURROUND_WEIGHT 1.41
+#define N60_MEASURE_LOUDNESS_MAX_HISTORY 864000u /* 24 h of 100 ms blocks */
+#define N60_MEASURE_LOUDNESS_MAX_CHANNELS 128u
+#define N60_MEASURE_LOUDNESS_REFRESH_BLOCKS 10
+
+typedef struct n60_measure_loudness_meter n60_measure_loudness_meter;
+
+typedef struct n60_measure_loudness_readout {
+    uint32_t structSize; /* sizeof(n60_measure_loudness_readout) */
+    uint32_t gapped;     /* 1 when frames were lost while integrating (the value may read low) */
+    double momentary;
+    double shortTerm;
+    double integrated;
+    double range;
+    double momentaryMax;
+    double shortTermMax;
+    double measuredSeconds; /* audio in the integrated history: (blocks + 3) x 0.1 s, 0 with no block */
+} n60_measure_loudness_readout;
+
+/* BS.1770-4 Table 3 weight of a channel: 0 for the LFE; 1 at 30 degrees elevation or more; otherwise
+ * N60_MEASURE_LOUDNESS_SURROUND_WEIGHT (+1.5 dB) beyond 60 degrees azimuth from the centre line, else 1. */
+double n60_measure_loudness_channel_weight(double azimuth_degrees, double elevation_degrees, int32_t is_lfe);
+/* -0.691 + 10 log10(power), and its inverse. */
+double n60_measure_loudness_from_power(double power);
+double n60_measure_loudness_to_power(double lufs);
+/* The K-weighting the meter runs at `sample_rate`: the shelf and the RLB high-pass as b0, b1, b2, a1, a2 (a0 = 1). */
+int32_t n60_measure_kweighting_design(double sample_rate, double *shelf5, double *high_pass5);
+
+/* ERR_ARGUMENT for a null out pointer, a rate that is not finite, positive and at most 768 kHz, too many channels or
+ * a weight that is negative or not finite; ERR_ALLOC when the meter object cannot be allocated (its histograms and
+ * vectors, like the rest of the core built without exceptions, terminate the process when memory runs out). */
+int32_t n60_measure_loudness_create(double sample_rate, const double *weights, uint32_t channel_count,
+                                    n60_measure_loudness_meter **meter_out);
+void n60_measure_loudness_destroy(n60_measure_loudness_meter *meter);
+uint32_t n60_measure_loudness_sub_block_frames(const n60_measure_loudness_meter *meter);
+/* Entries kept per history (tests lower it to reach a trim quickly). */
+void n60_measure_loudness_set_history_limit(n60_measure_loudness_meter *meter, uint32_t limit);
+uint32_t n60_measure_loudness_history_limit(const n60_measure_loudness_meter *meter);
+/* `frames` samples of each channel, one plane per configured channel (channel_count must match). */
+int32_t n60_measure_loudness_process_planar(n60_measure_loudness_meter *meter, const float *const *channels,
+                                            uint32_t channel_count, uint64_t frames);
+/* Interleaved frames: channel c of frame n at frames[n * frame_stride + c]; frame_stride >= the channel count (a
+ * wider stride skips the trailing values, so a struct of floats can be read in place). */
+int32_t n60_measure_loudness_process_interleaved(n60_measure_loudness_meter *meter, const float *frames,
+                                                 uint32_t frame_stride, uint64_t frame_count);
+/* The input stopped being contiguous; frames_lost != 0 marks the integrated value gapped. */
+void n60_measure_loudness_mark_discontinuity(n60_measure_loudness_meter *meter, int32_t frames_lost);
+void n60_measure_loudness_reset(n60_measure_loudness_meter *meter);
+/* exact != 0 recomputes integrated and range by sorting the histories (tests); otherwise from the histograms at most
+ * every N60_MEASURE_LOUDNESS_REFRESH_BLOCKS blocks. ERR_ARGUMENT for a null pointer or a short structSize. */
+int32_t n60_measure_loudness_read(n60_measure_loudness_meter *meter, int32_t exact, n60_measure_loudness_readout *readout);
+/* Adds one momentary block power and one short-term window power without audio (tests reach the trim this way). */
+int32_t n60_measure_loudness_append_synthetic(n60_measure_loudness_meter *meter, double block_power,
+                                              double short_term_power);
+/* The exact gates over plain arrays of mean-square powers: Tech 3341 integrated loudness of 400 ms block powers and
+ * Tech 3342 loudness range of short-term powers; NaN when nothing passes the gates (range 0 with one window). */
+double n60_measure_loudness_integrated(const double *block_powers, uint64_t count);
+double n60_measure_loudness_range(const double *short_term_powers, uint64_t count);
+
+/* ---- Spectrum display shaping (ABI v14, E21 S15 part 3b, G96) ----
+ * The Meters page's spectrum options over the analyser's log-spaced bands, moved from UI/SpectrumDisplayProcessor.swift.
+ * Main or worker thread, never the audio callback; no state, deterministic; only smoothing allocates (two band arrays). */
+/* Averaging weight for one new frame: 1 - exp(-max(dt, 0) / tau) for a finite positive time constant, otherwise the
+ * running mean 1 / frames_averaged (frames including the new one). */
+double n60_measure_display_average_weight(double delta_seconds, double time_constant_seconds, uint64_t frames_averaged);
+/* power[i] = 10^(levels_db[i] / 10) when restart != 0, else power[i] += (that - power[i]) x weight. */
+int32_t n60_measure_display_average(const float *levels_db, double *power, uint32_t count, double weight,
+                                    int32_t restart);
+/* 10 log10(power) per band; floor_db for a power that is not finite and positive. */
+int32_t n60_measure_display_decibels(const double *power, uint32_t count, float floor_db, float *out_db);
+/* The tilt's dB offset at a frequency: db_per_octave x log2(f / 1 kHz) (float), 0 for f <= 0. */
+float n60_measure_display_tilt_db(double frequency, double db_per_octave);
+/* Smoothing then tilt. smoothing_octaves <= 0 (or one band) is off: otherwise each band reads the power average over a
+ * window that wide in octaves about it, where bands inside count fully and a band at the edge fades linearly across one
+ * mean band spacing (positions log2(max(f, 1))), each row normalised; the result is 10 log10 (floor_db when not
+ * positive). A non-zero tilt then adds n60_measure_display_tilt_db. out_db may alias levels_db only with smoothing off. */
+int32_t n60_measure_display_shape(const double *frequencies, const float *levels_db, uint32_t count,
+                                  double smoothing_octaves, double tilt_db_per_octave, float floor_db, float *out_db);
 
 #ifdef __cplusplus
 }

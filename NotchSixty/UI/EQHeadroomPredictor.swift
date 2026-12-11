@@ -21,8 +21,8 @@ struct EQHeadroomPrediction: Equatable, Sendable {
 
 enum EQHeadroomPredictor {
     /// Grid density: 1/48 octave, plus every enabled band centre.
-    static let pointsPerOctave = 48.0
-    static let lowestFrequency = 20.0
+    static let pointsPerOctave = N60_EQ_HEADROOM_POINTS_PER_OCTAVE
+    static let lowestFrequency = N60_EQ_HEADROOM_LOWEST_HZ
 
     /// Steady-state worst-case sine gain per output over a 1/48-octave grid plus band centres.
     ///
@@ -64,36 +64,50 @@ enum EQHeadroomPredictor {
         let centres = lanes.flatMap { $0.filter { $0.enabled && $0.type != .fir }.map(\.frequencyHz) }
             + groupLists.flatMap { $0.map(\.frequencyHz) }
 
-        var best = -Double.infinity
-        var bestFrequency = 0.0
-        for frequency in grid(sampleRate: sampleRate, bandCentres: centres) {
-            let gain: Double
-            switch configuration.channelMode {
-            case .linked:
-                gain = response(compiled[0], sampleRate: sampleRate, frequency: frequency).magnitude
-            case .independent:
-                gain = max(
-                    response(compiled[0], sampleRate: sampleRate, frequency: frequency).magnitude,
-                    response(compiled[1], sampleRate: sampleRate, frequency: frequency).magnitude
+        let mode: UInt32
+        switch configuration.channelMode {
+        case .linked: mode = N60_EQ_HEADROOM_LINKED
+        case .independent: mode = N60_EQ_HEADROOM_INDEPENDENT
+        case .midSide: mode = N60_EQ_HEADROOM_MID_SIDE
+        }
+        // E21 S15 part 3b (G95): the grid walk and the per-mode worst case run in the core. Every lane and group goes
+        // in one flat array of sections; each core lane points at its slice.
+        let lists = compiled + groupSections
+        var flat: [Double] = []
+        var offsets: [Int] = []
+        for list in lists {
+            offsets.append(flat.count)
+            for section in list { flat.append(contentsOf: [section.b0, section.b1, section.b2, section.a1, section.a2]) }
+        }
+        var result = n60_eq_headroom_result()
+        result.structSize = UInt32(MemoryLayout<n60_eq_headroom_result>.size)
+        flat.withUnsafeBufferPointer { sections in
+            func lane(_ index: Int) -> n60_eq_headroom_lane {
+                n60_eq_headroom_lane(
+                    sections: sections.baseAddress.map { $0 + offsets[index] },
+                    sectionCount: UInt32(lists[index].count), reserved: 0
                 )
-            case .midSide:
-                let mid = response(compiled[0], sampleRate: sampleRate, frequency: frequency)
-                let side = response(compiled[1], sampleRate: sampleRate, frequency: frequency)
-                gain = ((mid + side).magnitude + (mid - side).magnitude) / 2
             }
-            var total = gain
-            for group in groupSections {
-                total = max(total, gain * response(group, sampleRate: sampleRate, frequency: frequency).magnitude)
-            }
-            if total > best {
-                best = total
-                bestFrequency = frequency
+            let groups = (compiled.count..<lists.count).map(lane)
+            groups.withUnsafeBufferPointer { groupBuffer in
+                centres.withUnsafeBufferPointer { centreBuffer in
+                    var problem = n60_eq_headroom_problem()
+                    problem.structSize = UInt32(MemoryLayout<n60_eq_headroom_problem>.size)
+                    problem.channelMode = mode
+                    problem.sampleRate = sampleRate
+                    problem.lanes.0 = lane(0)
+                    problem.lanes.1 = compiled.count > 1 ? lane(1) : n60_eq_headroom_lane()
+                    problem.groups = groupBuffer.baseAddress
+                    problem.groupCount = UInt32(groupBuffer.count)
+                    problem.bandCentreCount = UInt32(centreBuffer.count)
+                    problem.bandCentres = centreBuffer.baseAddress
+                    _ = n60_eq_headroom_predict(&problem, &result)
+                }
             }
         }
-        guard best.isFinite, best > 0 else { return EQHeadroomPrediction(peakGainDB: 0, frequencyHz: 0, omitsFIRBands: omitsFIR) }
         return EQHeadroomPrediction(
-            peakGainDB: 20 * log10(best),
-            frequencyHz: bestFrequency,
+            peakGainDB: result.peakGainDb,
+            frequencyHz: result.frequencyHz,
             omitsFIRBands: omitsFIR
         )
     }
@@ -110,28 +124,19 @@ enum EQHeadroomPredictor {
     }
 
     static func grid(sampleRate: Double, bandCentres: [Double]) -> [Double] {
-        let upper = sampleRate * 0.49
-        guard upper > lowestFrequency else { return [] }
-        let steps = Int((log2(upper / lowestFrequency) * pointsPerOctave).rounded(.up))
-        var frequencies = (0...steps).map { min(upper, lowestFrequency * pow(2, Double($0) / pointsPerOctave)) }
-        frequencies.append(contentsOf: bandCentres.filter { $0 >= lowestFrequency && $0 <= upper })
+        let total = n60_eq_headroom_grid(sampleRate, bandCentres, UInt32(bandCentres.count), nil, 0)
+        guard total > 0 else { return [] }
+        var frequencies = [Double](repeating: 0, count: Int(total))
+        _ = n60_eq_headroom_grid(sampleRate, bandCentres, UInt32(bandCentres.count), &frequencies, total)
         return frequencies
     }
 
     // MARK: Complex response
 
+    /// A complex response value (read by the comparison loudness match and the group editor).
     struct Complex {
         var re: Double
         var im: Double
-        static func + (l: Complex, r: Complex) -> Complex { Complex(re: l.re + r.re, im: l.im + r.im) }
-        static func - (l: Complex, r: Complex) -> Complex { Complex(re: l.re - r.re, im: l.im - r.im) }
-        static func * (l: Complex, r: Complex) -> Complex {
-            Complex(re: l.re * r.re - l.im * r.im, im: l.re * r.im + l.im * r.re)
-        }
-        func divided(by d: Complex) -> Complex {
-            let n = d.re * d.re + d.im * d.im
-            return Complex(re: (re * d.re + im * d.im) / n, im: (im * d.re - re * d.im) / n)
-        }
         var magnitude: Double { hypot(re, im) }
         var power: Double { re * re + im * im }
     }
@@ -144,23 +149,15 @@ enum EQHeadroomPredictor {
         return programFor?(limited, sampleRate) ?? ProductionEQResponseMath.compile(bands: limited, sampleRate: sampleRate)
     }
 
+    /// H(e^jw) of the cascade at one frequency (`n60_eq_response_complex`).
     static func response(_ sections: [EQResponseSection], sampleRate: Double, frequency: Double) -> Complex {
-        let omega = 2 * Double.pi * frequency / sampleRate
-        let z1 = Complex(re: cos(omega), im: -sin(omega))
-        let z2 = z1 * z1
-        var total = Complex(re: 1, im: 0)
-        for section in sections {
-            let numerator = Complex(
-                re: Double(section.b0) + Double(section.b1) * z1.re + Double(section.b2) * z2.re,
-                im: Double(section.b1) * z1.im + Double(section.b2) * z2.im
-            )
-            let denominator = Complex(
-                re: 1 + Double(section.a1) * z1.re + Double(section.a2) * z2.re,
-                im: Double(section.a1) * z1.im + Double(section.a2) * z2.im
-            )
-            total = total * numerator.divided(by: denominator)
+        var frequency = frequency
+        var re = 1.0
+        var im = 0.0
+        sections.withCoreSections { pointer, count in
+            _ = n60_eq_response_complex(pointer, count, sampleRate, &frequency, 1, &re, &im)
         }
-        return total
+        return Complex(re: re, im: im)
     }
 }
 
