@@ -302,18 +302,6 @@ uint32_t multibandTail(const SnapHeader *h, const StageRec &r) {
     return clampFrames(frames, rate);
 }
 
-// DYN_RESTORE (E38 S13): the ceiling rings, the crossover tree (the lowest corner), the detector high-pass, then the 50 ms
-// short level falling to the -90 dBFS rest level (from up to +40 dBFS) and two look-ahead windows for the ceiling to reach
-// its rest state; two 128-frame chunks for the rest checks.
-uint32_t restoreTail(const SnapHeader *h, const StageRec &r) {
-    const double rate = h->sampleRate;
-    const RestoreIdle d = restoreIdle(h, r);
-    double frames = 3.0 * (d.latency + 1.0) + 4.0 * butterworthDecay(d.lowestCornerHz, rate) + 256.0 + 64.0;
-    if (d.detectorHighPassHz > 0.0f) frames += 2.0 * biquadDecay(d.detectorHighPassHz, 0.7071067812, rate);
-    frames += kDetectorTau * msFrames(50.0, rate);
-    return clampFrames(frames, rate);
-}
-
 // FRAC_DELAY: ring of 8192 frames and a Thiran all-pass of order at most 3.
 constexpr double kFracDelayFrames = 8192.0 + 4096.0;
 
@@ -374,7 +362,6 @@ IdleClass idleClassOf(uint32_t kind) N60_RT_NONBLOCKING {
         case N60_STAGE_LOUDNESS:
         case N60_STAGE_MULTIBAND:
         case N60_STAGE_BINAURAL:
-        case N60_STAGE_DYN_RESTORE:  // E38 S13: twin test in test_idle
             return IdleClass::Safe;
         default: return IdleClass::Unaudited;
     }
@@ -416,7 +403,6 @@ uint32_t plainStageTail(const SnapHeader *h, const StageRec &r) N60_RT_NONBLOCKI
         case N60_STAGE_STEREO_CROSSOVER: return stereoCrossoverTail(h, r);
         case N60_STAGE_LOUDNESS: return loudnessTail(h, r);
         case N60_STAGE_MULTIBAND: return multibandTail(h, r);
-        case N60_STAGE_DYN_RESTORE: return restoreTail(h, r);
         case N60_STAGE_DYN_RESTORE_HPR: return clampFrames(hprIdleFrames(h, r), h->sampleRate);
         case N60_STAGE_BINAURAL: return matrixIdleTail(h, r);
         case N60_STAGE_UPMIX: return upmixstage::idleTail(h, r);

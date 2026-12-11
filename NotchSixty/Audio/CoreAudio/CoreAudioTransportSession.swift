@@ -590,6 +590,14 @@ final class CoreAudioTransportSession {
         refreshUnifiedGraph(for: DSPGraphSnapshotStorage(copying: snapshot), countingPublication: true)
     }
 
+    /// Tests (E38 S20): treat the hardware-free session as running, so the engine's own `publishDSPGraph` path (which starts IO
+    /// on a session that has not started) can be driven end to end. There are no IO procs to stop; call `stop(fadeOut: false)`
+    /// in teardown, since a faded stop waits (up to its timeout) for a callback that never comes.
+    func markIOStartedForTesting() {
+        isOutputStarted = true
+        isCaptureStarted = true
+    }
+
     /// Tests: the publication tally, readable after `stop` (which empties `counters()`).
     var publicationTallyForTesting: GraphPublicationTally {
         graphRefreshLock.lock(); defer { graphRefreshLock.unlock() }

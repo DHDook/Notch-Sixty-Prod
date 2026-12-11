@@ -527,7 +527,9 @@ extension AudioIOEngine {
                 ? inputs.dynamics.multibandCompressor.translatorBlock(sampleRate: sampleRate, bands: FeatureFlags.isEnabledProcessWide(.eqPageEnhancements)) : nil,
             restoreParams: DynamicsRestoreConfiguration.stageParameters(
                 inputs.dynamics, sampleRate: sampleRate,
-                context: restoreEngineContext(bass: inputs.bass, laneCount: shape.laneCount + subLaneTotal))
+                context: restoreEngineContext(
+                    bass: inputs.bass,
+                    laneCount: DynamicsRestoreConfiguration.graphLaneCount(programLanes: shape.laneCount, subwooferLanes: subLaneTotal)))
         ) {
         case .success(let configuration): stereo = configuration
         case .failure(let reason): throw LiveNChannelTransportError.unifiedGraphRejected(reason)

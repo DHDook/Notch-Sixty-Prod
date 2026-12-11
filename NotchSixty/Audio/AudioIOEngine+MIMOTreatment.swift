@@ -119,6 +119,8 @@ extension AudioIOEngine {
         _ routing: SpeakerRoutingConfiguration, onto base: UnifiedGraphConfiguration,
         deviceLatencySeconds: [String: Double] = [:],
         phaseBass: BassManagementConfiguration? = nil,
+        phaseDynamics: DynamicsConfiguration? = nil,
+        restoreLanes: Int? = nil,
         requestPhaseDesigns: Bool = true
     ) throws -> UnifiedGraphConfiguration {
         // E8 S14: mute, solo, Identify and the held first start are an overlay on the compiled copy; the stored routing is untouched.
@@ -131,13 +133,17 @@ extension AudioIOEngine {
             var configuration = try SpeakerRoutingCompiler.compile(
                 routing, onto: base, preferLowLatency: commissioning && lowLatencyOutputProfileActive,
                 enforceDriverRoles: commissioning, deviceLatencySeconds: deviceLatencySeconds,
-                phase: routedPhasePolicy(bass: phaseBass ?? bassManagementConfiguration))
+                phase: routedPhasePolicy(
+                    bass: phaseBass ?? bassManagementConfiguration, sampleRate: base.sampleRate, dynamics: phaseDynamics,
+                    restoreLanes: restoreLanes))
             // E38 S10 part 2 (G52): designs the compile found missing are made off the main actor and the running graph is
             // republished when they are ready (minimum phase plays until then).
             if requestPhaseDesigns { requestRoutedPhaseDesigns(configuration.routing?.pendingPhaseDesigns ?? []) }
             // A staged MIMO treatment is planned against the routing's own latencies; with a speaker's all-pass C in the
             // graph those no longer match, so it stays detached and the arm gate "stage attached" stays closed.
-            if routedPhaseCompensationPlays(routing, sampleRate: base.sampleRate, bass: phaseBass ?? bassManagementConfiguration) {
+            if routedPhaseCompensationPlays(
+                routing, sampleRate: base.sampleRate, bass: phaseBass ?? bassManagementConfiguration, dynamics: phaseDynamics,
+                restoreLanes: restoreLanes) {
                 mimoGraphTreatment.graphRebuilt()
                 mimoGraphTreatment.chainDigest = ""
                 return configuration

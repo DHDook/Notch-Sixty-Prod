@@ -119,6 +119,7 @@ extension AudioIOEngine {
             }
             return try compileRoutedAttachingTreatment(
                 routing, onto: base, deviceLatencySeconds: deviceLatencySeconds, phaseBass: inputs.bass,
+                phaseDynamics: inputs.dynamics, restoreLanes: Self.restoreLaneCount(routePlan: routePlan),
                 requestPhaseDesigns: requestPhaseDesigns)
         case .failure(let reason): throw LiveNChannelTransportError.unifiedGraphRejected(reason)
         }
@@ -290,7 +291,9 @@ extension AudioIOEngine {
         case .failure(let reason): throw LiveNChannelTransportError.unifiedGraphRejected(reason)
         }
         attachStagedMIMOTreatment(to: &graphConfiguration)
-        applyCrossoverPhase(to: &graphConfiguration, bass: bassManagementConfiguration, sampleRate: output.nominalSampleRate)
+        applyCrossoverPhase(
+            to: &graphConfiguration, bass: bassManagementConfiguration, sampleRate: output.nominalSampleRate,
+            restoreLanes: Self.restoreLaneCount(routePlan: routePlan))
         let session = try CoreAudioNChannelTransportSession(
             selectedOutput: output,
             routePlan: routePlan,
@@ -580,7 +583,7 @@ extension AudioIOEngine {
         session.setInitialCrosstalk(speaker3DStereoParameters(sampleRate: session.outputFormat.sampleRate))
         session.setDynamicsExtras(DynamicsGraphExtras.make(
             dynamicsConfiguration, sampleRate: session.outputFormat.sampleRate, flagOn: FeatureFlags().isEnabled(.dynamicsExtras),
-            restoreContext: restoreEngineContext(bass: bassManagementConfiguration, laneCount: 2)))
+            restoreContext: restoreEngineContext(bass: bassManagementConfiguration, laneCount: Self.stereoRestoreLaneCount)))
         session.setInitialAnalyserTaps(installed: analyserTapsInstalled)
         try session.configureHeadphoneDSP(
             headphoneSnapshot, profile: headphoneSnapshot == nil ? nil : headphoneDeviceProfileConfiguration)

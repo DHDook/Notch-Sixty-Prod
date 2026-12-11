@@ -79,6 +79,15 @@ extension AudioIOEngine {
                 try republishLiveGraph(inputs)
             }
             if let session = transportSession {
+                // E38 S20 (G78): Video mode lives in the bass configuration and makes Transients & Contrast music only, so the
+                // stereo session's dynamics extras follow it (put back if the publish is refused).
+                let previousExtras = session.dynamicsExtras
+                session.setDynamicsExtras(DynamicsGraphExtras.make(
+                    dynamicsConfiguration, sampleRate: session.outputFormat.sampleRate,
+                    flagOn: FeatureFlags().isEnabled(.dynamicsExtras),
+                    restoreContext: restoreEngineContext(bass: configuration, laneCount: Self.stereoRestoreLaneCount)))
+                var extrasAdopted = false
+                defer { if !extrasAdopted { session.setDynamicsExtras(previousExtras) } }
                 let graph = try renderStereoEQConfiguration.makeGraphSnapshotStorage(
                     sampleRate: session.outputFormat.sampleRate,
                     gainConfiguration: gainConfiguration,
@@ -102,6 +111,7 @@ extension AudioIOEngine {
                 )
                 try applyAudioUnitRackLatency(to: &graph.value)
                 try session.publishDSPGraph(graph)
+                extrasAdopted = true
             }
         }
         commitBassManagementConfiguration(configuration, after: receipt)
@@ -285,7 +295,7 @@ extension AudioIOEngine {
                 // E28 S8: the stereo graph is built with the new configuration's extras (the stored one is replaced below).
                 session.setDynamicsExtras(DynamicsGraphExtras.make(
                     configuration, sampleRate: session.outputFormat.sampleRate, flagOn: FeatureFlags().isEnabled(.dynamicsExtras),
-                    restoreContext: restoreEngineContext(bass: bassManagementConfiguration, laneCount: 2)))
+                    restoreContext: restoreEngineContext(bass: bassManagementConfiguration, laneCount: Self.stereoRestoreLaneCount)))
                 let oldProtection = try renderDynamicsConfiguration().makeProtectionSnapshot(sampleRate: session.outputFormat.sampleRate)
                 let graph = try renderStereoEQConfiguration.makeGraphSnapshotStorage(
                     sampleRate: session.outputFormat.sampleRate,

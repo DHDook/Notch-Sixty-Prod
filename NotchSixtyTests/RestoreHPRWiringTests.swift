@@ -3,7 +3,8 @@ import XCTest
 
 /// E38 S19: the separation engine (`DYN_RESTORE_HPR`) behind `e38.dynamics-restore` and `e38.restore-separation`, through the
 /// production translator at the eight rates: the published kind and parameters, Video mode and the low-latency profile, the lip-sync
-/// total, the Music-only crossover budget, old profiles, the always-faded rebuild (G76) and the Advanced rows.
+/// total, the Music-only crossover budget, old profiles, the always-faded rebuild (G76) and the Advanced rows. E38 S20: one lane-count
+/// source (G77), the core's corner and budget arithmetic (G80), and the retired gain engine (graph ABI v65).
 @MainActor
 final class RestoreHPRWiringTests: XCTestCase {
     private let flags = FeatureFlags()
@@ -52,7 +53,6 @@ final class RestoreHPRWiringTests: XCTestCase {
         for rate in rates {
             let d = dynamicsOn()
             let spec = try graph(d, rate: rate)
-            XCTAssertTrue(stages(spec, kind: N60_STAGE_DYN_RESTORE).isEmpty, "\(rate)")
             let found = stages(spec, kind: N60_STAGE_DYN_RESTORE_HPR)
             XCTAssertEqual(found.count, 1, "\(rate)")
             XCTAssertEqual(found.first?.params.count, Int(N60_RESTORE_HPR_PARAM_COUNT))
@@ -63,13 +63,15 @@ final class RestoreHPRWiringTests: XCTestCase {
         }
     }
 
-    func testSeparationFlagOffKeepsTheGainEngine() throws {
+    func testSeparationFlagOffPublishesNoStageNowTheGainEngineIsRetired() throws {
         flags.setEnabled(false, for: .restoreSeparation)
         for rate in rates {
             let spec = try graph(dynamicsOn(), rate: rate)
-            XCTAssertEqual(stages(spec, kind: N60_STAGE_DYN_RESTORE).count, 1, "\(rate)")
             XCTAssertTrue(stages(spec, kind: N60_STAGE_DYN_RESTORE_HPR).isEmpty, "\(rate)")
+            XCTAssertEqual(spec, try graph(DynamicsConfiguration(), rate: rate), "the module-off graph at \(rate)")
         }
+        // A 14-value block (the retired gain engine's length) maps to no kind, so the configuration refuses it.
+        XCTAssertNil(UnifiedGraphRestoreEngine.kind(paramCount: 14))
     }
 
     func testVideoModeLowLatencyAndTheLaneCapPublishNoStageAndGiveAReason() throws {
@@ -83,7 +85,7 @@ final class RestoreHPRWiringTests: XCTestCase {
             for context in [video, low] {
                 let spec = try graph(dynamicsOn(), rate: rate, context: context)
                 XCTAssertTrue(stages(spec, kind: N60_STAGE_DYN_RESTORE_HPR).isEmpty, "\(rate)")
-                XCTAssertTrue(stages(spec, kind: N60_STAGE_DYN_RESTORE).isEmpty, "no silent fallback to the gain engine at \(rate)")
+                XCTAssertTrue(spec.stages.allSatisfy { $0.stageId != UnifiedGraphConfiguration.restoreStageId }, "no other restore stage at \(rate)")
             }
         }
         for reason in [RestoreUnavailableReason.videoMode, .lowLatency, .laneCap] { XCTAssertFalse(reason.message.isEmpty) }
@@ -154,10 +156,12 @@ final class RestoreHPRWiringTests: XCTestCase {
     func testEffectiveLowCornerRisesAtLowRatesAndAdvancedHidesTheDetectorRows() {
         let c = DynamicsRestoreConfiguration()
         for rate in rates { XCTAssertGreaterThanOrEqual(c.effectiveLowCornerHz(sampleRate: rate), c.lowCornerHz, "\(rate)") }
-        let ids = Set(DynamicsParameterSpec.restoreAdvancedSeparation.map(\.id))
-        for hidden in [DynamicsParameterSpec.restorePunchAttackMs, .restorePunchReleaseMs, .restoreContrastWindowS, .restoreDetectorHighPassHz] {
-            XCTAssertFalse(ids.contains(hidden.id), hidden.id)
+        let ids = Set(DynamicsParameterSpec.restoreAdvanced.map(\.id))
+        for retired in ["restorePunchAttackMs", "restorePunchReleaseMs", "restoreContrastWindowS", "restoreDetectorHighPassHz"] {
+            XCTAssertFalse(ids.contains(retired), retired)
+            XCTAssertFalse(DynamicsParameterSpec.all.contains { $0.id == retired }, retired)
         }
+        XCTAssertEqual(DynamicsParameterSpec.all.filter { $0.id == DynamicsParameterSpec.restoreContrastReferenceS.id }.count, 1)
         XCTAssertTrue(ids.contains(DynamicsParameterSpec.restoreContrastReferenceS.id))
         XCTAssertTrue(DynamicsParameterSpec.all.contains { $0.id == DynamicsParameterSpec.restoreContrastReferenceS.id })
     }
@@ -176,5 +180,88 @@ final class RestoreHPRWiringTests: XCTestCase {
                 XCTAssertLessThanOrEqual(frame.maxX, size.width + 0.5, "\(control.label) (\(size.width))")
             }
         }
+    }
+
+    // MARK: E38 S20
+
+    /// G77: the translator, the crossover budget and the card's reason count the same lanes (program lanes plus subwoofer lanes), so a
+    /// layout over the Q32 cap gets no stage, no budget share and the lane-cap reason together.
+    func testOneLaneCountSourceForTheTranslatorTheBudgetAndTheReasonG77() throws {
+        for layout in [OutputProgramLayout.stereo, .threeOne, .fiveOne, .sevenOne, .sevenOneFour, .nineOneSix] {
+            let shape = try XCTUnwrap(UnifiedGraphLayoutShape(roles: layout.roles))
+            for subs in 0...2 {
+                let lanes = AudioIOEngine.restoreLaneCount(roles: layout.roles, subwooferLanes: subs)
+                XCTAssertEqual(lanes, DynamicsRestoreConfiguration.graphLaneCount(programLanes: shape.laneCount, subwooferLanes: subs), "\(layout)")
+                for rate in rates {
+                    let context = RestoreEngineContext(laneCount: lanes)
+                    let fits = n60_restore_hpr_lanes_fit(UInt32(lanes), rate) != 0
+                    XCTAssertEqual(DynamicsRestoreConfiguration.unavailableReason(context: context, sampleRate: rate) == .laneCap, !fits)
+                    XCTAssertEqual(DynamicsRestoreConfiguration.stageParameters(dynamicsOn(), sampleRate: rate, context: context) == nil, !fits)
+                    XCTAssertEqual(DynamicsRestoreConfiguration.budgetFrames(dynamicsOn(), sampleRate: rate, context: context),
+                                   fits ? Int(n60_restore_hpr_latency_frames(rate)) : 0, "\(layout) + \(subs) at \(rate)")
+                }
+            }
+        }
+        XCTAssertEqual(AudioIOEngine.stereoRestoreLaneCount, 2)
+        XCTAssertEqual(AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: [])).restoreLaneCount, 2, "no session: the stereo lanes")
+        // 7.1.4 with a subwoofer is 13 lanes: over the cap at 384 kHz, inside it at 48 kHz.
+        let big = AudioIOEngine.restoreLaneCount(roles: OutputProgramLayout.sevenOneFour.roles, subwooferLanes: 1)
+        XCTAssertEqual(big, 13)
+        XCTAssertEqual(DynamicsRestoreConfiguration.unavailableReason(context: RestoreEngineContext(laneCount: big), sampleRate: 384_000), .laneCap)
+        XCTAssertNil(DynamicsRestoreConfiguration.unavailableReason(context: RestoreEngineContext(laneCount: big), sampleRate: 48_000))
+    }
+
+    /// G77 (routed): a routed build passes its own rate, dynamics and lane count to the phase policy, so the first build (no
+    /// applied graph, no session yet), a wide layout over the lane cap and an audition side with the module off all reserve the
+    /// right frames; without them the live engine's are used (no applied graph: nothing reserved).
+    func testTheRoutedPhasePolicyReservesTheBuiltGraphsRestoreFramesG77() throws {
+        flags.setEnabled(true, for: .crossoverPhaseModes)
+        let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: []))
+        try engine.replaceDynamicsConfiguration(dynamicsOn())
+        let bass = engine.bassManagementConfiguration
+        let wide = AudioIOEngine.restoreLaneCount(roles: OutputProgramLayout.sevenOneFour.roles, subwooferLanes: 1)
+        for rate in rates {
+            let policy = try XCTUnwrap(engine.routedPhasePolicy(bass: bass, sampleRate: rate, dynamics: dynamicsOn(), restoreLanes: 2))
+            XCTAssertEqual(policy.restoreFrames, Int(n60_restore_hpr_latency_frames(rate)), "the first build at \(rate)")
+            let fits = n60_restore_hpr_lanes_fit(UInt32(wide), rate) != 0
+            XCTAssertEqual(engine.routedPhasePolicy(bass: bass, sampleRate: rate, dynamics: dynamicsOn(), restoreLanes: wide)?.restoreFrames,
+                           fits ? Int(n60_restore_hpr_latency_frames(rate)) : 0, "7.1.4 + 1 at \(rate)")
+            XCTAssertEqual(engine.routedPhasePolicy(bass: bass, sampleRate: rate, dynamics: DynamicsConfiguration(), restoreLanes: 2)?.restoreFrames,
+                           0, "an audition side with the module off at \(rate)")
+        }
+        XCTAssertEqual(engine.routedPhasePolicy(bass: bass)?.restoreFrames, 0, "no applied graph and no rate given")
+    }
+
+    /// G82: with `e38.restore-separation` forced off (the escape hatch) a module switched on gives the card a reason, not a silent no-op.
+    func testTheSeparationFlagForcedOffGivesTheCardAReasonG82() throws {
+        let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: []))
+        try engine.replaceDynamicsConfiguration(dynamicsOn())
+        XCTAssertNil(engine.restoreUnavailableReason(sampleRate: 48_000))
+        flags.setEnabled(false, for: .restoreSeparation)
+        XCTAssertEqual(engine.restoreUnavailableReason(sampleRate: 48_000), .engineOff)
+        XCTAssertFalse(RestoreUnavailableReason.engineOff.message.isEmpty)
+        try engine.replaceDynamicsConfiguration(DynamicsConfiguration())
+        XCTAssertNil(engine.restoreUnavailableReason(sampleRate: 48_000), "a module that is off needs no reason")
+    }
+
+    /// G80: the crossover budget's frames and the "corner raised" test are the core's arithmetic.
+    func testTheBudgetFramesAndTheRaisedCornerComeFromTheCoreG80() {
+        for rate in rates {
+            for budget in CrossoverLatencyBudget.allCases {
+                let whole = Int((budget.seconds * rate).rounded(.down))
+                XCTAssertEqual(budget.frames(sampleRate: rate), whole, "\(budget) at \(rate)")
+                XCTAssertEqual(budget.frames(sampleRate: rate, restoreFrames: whole + 10), budget == .musicOnly ? 0 : whole, "never negative")
+            }
+            var c = DynamicsRestoreConfiguration()
+            for corner in [40.0, 120.0, 400.0, 1_000.0] {
+                c.lowCornerHz = corner
+                let effective = c.effectiveLowCornerHz(sampleRate: rate)
+                XCTAssertEqual(c.lowCornerIsRaised(sampleRate: rate), effective > corner + 0.5, "\(corner) at \(rate)")
+                let line = TransientsContrastText.effectiveCornerLine(c, sampleRate: rate)
+                XCTAssertEqual(line.hasPrefix("At this sample rate"), c.lowCornerIsRaised(sampleRate: rate), line)
+            }
+        }
+        XCTAssertEqual(n60_restore_hpr_crossover_budget_frames(0.25, .nan, 0), 0)
+        XCTAssertEqual(n60_restore_hpr_low_corner_raised(48_000, 1_000), 0)
     }
 }

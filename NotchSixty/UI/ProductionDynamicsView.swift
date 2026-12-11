@@ -964,8 +964,6 @@ struct ProductionDynamicsView: View {
         }
     }
 
-    /// E38 S19: whether the card drives the separation engine (both flags on).
-    private var separation: Bool { DynamicsRestoreConfiguration.usesSeparation() }
     private var restoreSampleRate: Double { engine.selectedOutputDevice?.nominalSampleRate ?? 48_000 }
     /// Why the separation engine is not playing (Video mode, the low-latency profile or the lane cap), or nil.
     private var restoreReason: RestoreUnavailableReason? { engine.restoreUnavailableReason(sampleRate: restoreSampleRate) }
@@ -990,7 +988,7 @@ struct ProductionDynamicsView: View {
                         .font(DesignType.caption.font).foregroundStyle(.secondary)
                         .accessibilityIdentifier("dynamics.transientsContrast.notice")
                 }
-                Text(TransientsContrastText.limits(separation: separation))
+                Text(TransientsContrastText.limits)
                     .font(DesignType.caption.font).foregroundStyle(.secondary)
                 if let reason = restoreReason {
                     Label(reason.message, systemImage: "exclamationmark.triangle")
@@ -1003,13 +1001,11 @@ struct ProductionDynamicsView: View {
                 ProductionTransientsContrastMeter(engine: engine, isOn: configuration.dynamicsRestore.enabled && restoreReason == nil)
                 DisclosureGroup("Advanced", isExpanded: $restoreAdvancedOpen) {
                     VStack(spacing: DesignSpacing.m.pt) {
-                        ForEach(separation ? DynamicsParameterSpec.restoreAdvancedSeparation : DynamicsParameterSpec.restoreAdvanced) { spec in row(spec) }
-                        if separation {
-                            Text(TransientsContrastText.effectiveCornerLine(configuration.dynamicsRestore, sampleRate: restoreSampleRate))
-                                .font(DesignType.caption.font).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .accessibilityIdentifier("dynamics.transientsContrast.effectiveCorner")
-                        }
+                        ForEach(DynamicsParameterSpec.restoreAdvanced) { spec in row(spec) }
+                        Text(TransientsContrastText.effectiveCornerLine(configuration.dynamicsRestore, sampleRate: restoreSampleRate))
+                            .font(DesignType.caption.font).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("dynamics.transientsContrast.effectiveCorner")
                     }
                     .padding(.top, DesignSpacing.s.pt)
                 }
@@ -1314,7 +1310,7 @@ enum ProductionDynamicsModule: String, CaseIterable, Identifiable, Hashable {
         case .multiband: return "Independent Low, Mid, and High dynamics with production-accessible crossover slopes and per-band timing."
         case .expander: return "Downward expander for increasing low-level contrast without using a hard gate."
         case .pauseGate: return "Silences near-zero program material with explicit hold and click-free close/open fades."
-        case .transientsContrast: return "A transient shaper: Attacks raises (Punch) or turns down (Soften) the start of each note, and Contrast brings back the swell between loud and quiet passages. Punch and Contrast restore over-compressed masters. About 1 ms of latency while on (about 120 ms with the separation engine, music only)."
+        case .transientsContrast: return "A transient shaper: Attacks raises (Punch) or turns down (Soften) the start of each note, and Contrast brings back the swell between loud and quiet passages. Punch and Contrast restore over-compressed masters. About 120 ms of latency while on, music only (off in Video mode and with the low-latency profile)."
         case .gainRider: return "Slowly manages sustained limiter activity before the final protection stages."
         case .denoiser: return "FFT-domain noise reduction with named tuning, profile capture, protected frequency ranges, and expert smoothing overrides."
         case .deEsser: return "Frequency-selective dynamics for sibilance and high-frequency harshness."
