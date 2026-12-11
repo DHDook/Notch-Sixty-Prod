@@ -236,30 +236,32 @@ extension RoomCorrectionProjectController {
     ) async throws -> RoomCorrectionDesign {
         laneDesignNotice = nil
         let kind = pageTimingEnabled ? requested : .levelOnly
-        guard kind.isLaneKind else { return try generateDesign(parameters: parameters, name: name, createdAt: createdAt) }
-
-        func fallback(_ reason: String) throws -> RoomCorrectionDesign {
-            laneDesignNotice = "Level and timing was not possible, so this design corrects level only. \(reason)"
-            return try generateDesign(parameters: parameters, name: name, createdAt: createdAt)
+        guard kind.isLaneKind else {
+            return try await generateDesignOffMain(parameters: parameters, name: name, createdAt: createdAt)
         }
-        func refuse(_ error: RoomCorrectionPageTimingError) throws -> RoomCorrectionDesign {
-            if kind == .levelAndTiming { return try fallback(error.errorDescription ?? "") }
+
+        func fallback(_ reason: String) async throws -> RoomCorrectionDesign {
+            laneDesignNotice = "Level and timing was not possible, so this design corrects level only. \(reason)"
+            return try await generateDesignOffMain(parameters: parameters, name: name, createdAt: createdAt)
+        }
+        func refuse(_ error: RoomCorrectionPageTimingError) async throws -> RoomCorrectionDesign {
+            if kind == .levelAndTiming { return try await fallback(error.errorDescription ?? "") }
             throw error
         }
 
         let timingOnly = kind == .timingOnly
         guard let environment = laneEnvironment(),
               environment.frontLeftLane != nil || environment.frontRightLane != nil else {
-            return try refuse(.needsRoomLanes)
+            return try await refuse(.needsRoomLanes)
         }
         let project = try requiredProject()
         let positions = try gatedPositions(project.measurements)
         let seats = RoomCorrectionPageTiming.designPositions(positions)
-        if let error = RoomCorrectionPageTiming.inputRefusal(positions) { return try refuse(error) }
+        if let error = RoomCorrectionPageTiming.inputRefusal(positions) { return try await refuse(error) }
         if seats.count < RoomCorrectionPageTiming.minimumPositions {
             let error = RoomCorrectionTimingOnlyError.needsThreeSeats(included: seats.count)
             if timingOnly { throw error }
-            return try fallback(error.errorDescription ?? "")
+            return try await fallback(error.errorDescription ?? "")
         }
         guard let target = project.target else { throw RoomCorrectionProjectControllerError.targetUnavailable }
         guard let rate = seats.first?.sampleRate else { throw RoomCorrectionProjectControllerError.aggregateUnavailable }
@@ -268,7 +270,7 @@ extension RoomCorrectionProjectController {
         let laneSource = timingOnly ? (use: nil, notice: nil) : laneDesignSource()
         if let use = laneSource.use,
            let reason = RoomCorrectionSourcePolicy.refusal(.mixedPhase, sweepPositions: seats.count, split: use.split) {
-            return try fallback(reason)
+            return try await fallback(reason)
         }
 
         let mode = RoomCorrectionLatencyMode.defaultMusic
@@ -283,17 +285,17 @@ extension RoomCorrectionProjectController {
             let laneSeats = RoomCorrectionPageTiming.seats(positions, pass: pass)
             let pair = laneSource.use.map { pass == .left ? $0.source.leftResponse : $0.source.rightResponse }
             let split = laneSource.use?.split
-            let grid = try await Task.detached(priority: .userInitiated) {
+            let grid = try await offMain {
                 if let pair, let split {
                     return try RoomCorrectionLaneSourceDesign.designGrid(
                         seats: laneSeats, sampleRate: rate, mode: mode, pair: pair, split: split, pageOptions: options).design
                 }
                 return try RoomCorrectionCore.designGrid(
                     seats: laneSeats, sampleRate: rate, mainSeat: 0, mode: mode, kind: correctionKind, pageOptions: options)
-            }.value
+            }
             lanes.append(RoomCorrectionLaneDesign(lane: lane, grid: grid))
         }
-        guard !lanes.isEmpty else { return try refuse(.needsRoomLanes) }
+        guard !lanes.isEmpty else { return try await refuse(.needsRoomLanes) }
         let laneDesign = RoomCorrectionMultiLaneDesign(
             latencyMode: mode, laneCount: environment.laneCount, lanes: lanes, correctionKind: correctionKind)
         let install = RoomCorrectionLaneInstall(
@@ -302,12 +304,12 @@ extension RoomCorrectionProjectController {
         try install.validate()
 
         do {
-            try await Task.detached(priority: .userInitiated) {
+            try await offMain {
                 try RoomCorrectionPageTiming.check(install, environment: environment)
-            }.value
+            }
         } catch {
             if timingOnly { throw error }
-            return try fallback(error.localizedDescription)
+            return try await fallback(error.localizedDescription)
         }
 
         var updated = try requiredProject()
