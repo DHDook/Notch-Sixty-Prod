@@ -107,7 +107,7 @@ struct HeadphoneResponseRecord: Codable, Equatable, Sendable, Identifiable {
         try validate()
         let grid = Self.fittingGrid(sampleRate: sampleRate)
         func resample(_ c: HeadphoneResponseCurve) -> [Double] {
-            grid.map { FrequencyResponseImporter.interpolate(c.frequenciesHz, c.db, at: $0) }
+            FrequencyResponseImporter.interpolate(c.frequenciesHz, c.db, at: grid)
         }
         let l = resample(left), r = resample(right)
         // The level, the band mean of both ears, and its removal are the core's (E21 S15 part 3h, G112).
@@ -119,7 +119,7 @@ struct HeadphoneResponseRecord: Codable, Equatable, Sendable, Identifiable {
         var t = [Double](repeating: 0, count: grid.count)
         if let target, target.points.count >= 2 {
             let tf = target.points.map(\.frequencyHz), tv = target.points.map(\.gainDB)
-            t = grid.map { FrequencyResponseImporter.interpolate(tf, tv, at: $0) }
+            t = FrequencyResponseImporter.interpolate(tf, tv, at: grid)
         }
         let points = grid.indices.map {
             HeadphoneModelFrequencyPoint(frequencyHz: grid[$0], leftMagnitudeDB: levelledLeft[$0],
