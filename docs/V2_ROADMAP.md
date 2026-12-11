@@ -28,7 +28,7 @@ constraints follow from that, and most of v2 is what becomes possible when one i
 | macOS only | V2-4 (iPhone and iPad companion for the Mac app); other platforms are v3 (V3-1 to V3-3) |
 | No licensed decoders or data | V2-6, V2-7, V2-8 |
 
-The other epics (V2-9 to V2-11, V2-13, V2-15 to V2-25, V2-29, V2-31 and V2-32; V2-30 moved to v1) are features left out of v1 for priority or scope; the last column of the table below says which need an owner decision first.
+The other epics (V2-9 to V2-11, V2-13, V2-15 to V2-25, V2-29, V2-31 to V2-39; V2-30 moved to v1) are features left out of v1 for priority or scope; the last column of the table below says which need an owner decision first.
 
 ## Epics at a glance
 
@@ -65,6 +65,13 @@ The other epics (V2-9 to V2-11, V2-13, V2-15 to V2-25, V2-29, V2-31 and V2-32; V
 | V2-30 | Music-only larger crossover latency budget (moved to v1, E38 I4, 6 Dec 2026) | Small | E38 I4 | No |
 | V2-31 | Guided driver distortion capture | Medium | E38 I5, E11 S3 | No |
 | V2-32 | Smoother "Above f" crossover phase weighting | Small | E38 I4 | No |
+| V2-33 | House-curve library (from E30, owner 11 Dec 2026) | Small | E30 | No |
+| V2-34 | Quick tone controls: bass, treble, tilt, balance, loudness (from E30) | Medium | E30 | No |
+| V2-35 | Night mode overlay (from E30; E33 S15 Late night recipe) | Small | V2-34, E33 | No |
+| V2-36 | Total tone on the Equalizer (from E30; E33 G36) | Small | V2-34 | No |
+| V2-37 | Per-app rules: exclude an app or give it its own profile (from E30) | Medium | E30 | No |
+| V2-38 | Per-app automatic low-latency mode (from E30) | Small | V2-37 | No |
+| V2-39 | Preference tuning by ear (from E30) | Small | V2-34, E12 S26 | No |
 
 Sizes are rough: small is one or two slices, medium three to six, large more than six.
 
@@ -403,6 +410,26 @@ so v1's Speakers picker offers only linear and Full; the core weighting stays fo
 
 - [ ] A smoother weighting (or a group-delay-aware design) that needs less latency than Full for the same passband
 - [ ] Offer it in the Speakers picker when it is cheaper than Full; tests at the eight rates
+
+### V2-33 to V2-39 Everyday listening controls parked from E30 (owner, 11 Dec 2026)
+
+With simple mode removed from v1 (E38 I11), the owner trimmed E30 to its core and parked these items here. Nothing
+goes in the menu bar remote. The E30 wording at the time of parking:
+
+- [ ] V2-33 House-curve library: named target tilts the user can pick without opening Room Correction
+- [ ] V2-34 Quick tone controls: bass, treble, tilt, balance and loudness compensation (where they live is decided
+  when planned; not the menu bar remote)
+- [ ] V2-35 Night mode: applies the E33 S15 Late night Dynamics recipe as an overlay at publish time on top of the
+  loaded preset, never changing or marking the stored preset; the Dynamics page shows a banner while it is on; E15 S7
+  schedules switch the same overlay
+- [ ] V2-36 Total tone on the Equalizer: the graph draws the tone controls as one ghost curve, and auto preamp and the
+  headroom badge count their boosts (E33 G36)
+- [ ] V2-37 Per-app rules: exclude an app from processing, or give it its own profile
+- [ ] V2-38 Per-app automatic low-latency mode: chosen apps (games, calls, video) switch the minimum-phase low-latency
+  mode on while they play
+- [ ] V2-39 Preference tuning by ear: a short series of level-matched A/B choices that adjusts tilt and bass level,
+  using the E12 S26 comparison service
+- Dropped, not parked: the loudness-match quick switch (LUFS Loudness Match already exists in Dynamics).
 
 ### V3-1 Windows edition (was V2-14)
 

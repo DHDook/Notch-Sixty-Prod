@@ -43,12 +43,6 @@ final class MeasureSurfaceTests: XCTestCase {
         }
     }
 
-    func testLabToolsAreExpertOnly() {
-        XCTAssertTrue(InterfaceMode.effective(stored: "expert", flagEnabled: true).isExpert)
-        XCTAssertFalse(InterfaceMode.effective(stored: nil, flagEnabled: true).isExpert)
-        XCTAssertTrue(InterfaceMode.effective(stored: nil, flagEnabled: false).isExpert, "flag off: nothing hidden")
-    }
-
     func testMeasureNowOpensTheMeasureTabOnTheMatchingCapture() {
         let nav = ProductionNavigation()
         nav.systemTab = .calibrate

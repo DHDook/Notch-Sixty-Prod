@@ -14,7 +14,8 @@ enum PreferenceKeys {
         /// E16 S2: our own level indicator when a media key changes the software volume (default on).
         static let showMediaKeyIndicator = "application.showMediaKeyIndicator"
         static let showDeveloperTools = "application.showDeveloperTools"
-        /// E12 S8: "simple" or "expert" (`InterfaceMode`).
+        /// Retired (E38 I11, owner 11 Dec 2026): held "simple" or "expert" before simple mode was withdrawn. Nothing reads
+        /// it; it stays listed so "Restore default settings" and a backup restore clear a value an earlier build stored.
         static let interfaceMode = "application.interfaceMode"
     }
 

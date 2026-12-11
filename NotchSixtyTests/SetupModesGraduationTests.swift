@@ -2,6 +2,8 @@ import XCTest
 @testable import NotchSixty
 
 /// E12 S31b: `e12.setup-flow` and `e12.simple-expert-modes` are graduated (default on, available, never armed).
+/// E38 I11 (owner, 11 Dec 2026): simple mode is withdrawn; `e12.simple-expert-modes` stays registered until FC but
+/// nothing reads it. `SimpleModeRemovalTests` covers the full app and the old stored values.
 /// Flag-on cases skip under the nightly flags-off matrix (`NOTCHSIXTY_GRADUATED_FLAGS_OFF`); the flags-off path is
 /// covered by `testFlagsOffPathStaysReachable` and the launch-argument case.
 @MainActor
@@ -45,10 +47,6 @@ final class SetupModesGraduationTests: XCTestCase {
                 XCTAssertTrue(overrides.isEnabled(flag), flag.id)
             }
         }
-        // Flag off: always expert, whatever is stored.
-        XCTAssertEqual(InterfaceMode.effective(stored: "simple", flagEnabled: false), .expert)
-        XCTAssertEqual(InterfaceMode.effective(stored: nil, flagEnabled: true), .simple)
-        XCTAssertEqual(InterfaceMode.effective(stored: "expert", flagEnabled: true), .expert)
     }
 
     /// Menu command to a saved, verified profile through the production model, at the eight standard rates, with the
@@ -83,40 +81,5 @@ final class SetupModesGraduationTests: XCTestCase {
             XCTAssertNotNil(model.summary, label)
             XCTAssertNotNil(rig.profiles.selectedSystemProfile, "\(label): the saved profile is the selected one")
         }
-    }
-
-    /// Simple mode is the fresh-install default and hides pages only; expert shows all.
-    func testSimpleModeIsTheFreshInstallDefaultAndHidesOnlyPages() throws {
-        try skipUnderFlagsOffMatrix()
-        XCTAssertEqual(InterfaceMode.effective(stored: nil, flagEnabled: FeatureFlags().isEnabled(.simpleExpertModes)), .simple)
-        let groups = ProductionSection.sidebarGroups()
-        let simple = InterfaceMode.simple.filtered(groups).flatMap(\.sections)
-        XCTAssertEqual(Set(simple), InterfaceMode.simpleSections.subtracting([.dashboard, .speaker3D, .upmixer]),
-                       "the Dashboard is its own sidebar row, outside the groups")
-        XCTAssertEqual(InterfaceMode.expert.filtered(groups).flatMap(\.sections), groups.flatMap(\.sections))
-    }
-
-    /// G108: the stored mode is a setting. It travels in the backup, and "Restore default settings" removes it.
-    func testInterfaceModeTravelsInBackupAndResetsToDefault() throws {
-        let suite = "s31b-prefs-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let preferences = ApplicationPreferences(defaults: defaults)
-        defaults.set(InterfaceMode.expert.rawValue, forKey: PreferenceKeys.Application.interfaceMode)
-        let snapshot = preferences.makeBackupSnapshot()
-        XCTAssertEqual(snapshot.interfaceMode, "expert")
-        XCTAssertTrue(SettingsPreferenceKeys.keys.contains(PreferenceKeys.Application.interfaceMode))
-
-        preferences.restoreDefaultSettings()
-        XCTAssertNil(defaults.string(forKey: PreferenceKeys.Application.interfaceMode))
-        try preferences.restoreBackupSnapshot(snapshot)
-        XCTAssertEqual(defaults.string(forKey: PreferenceKeys.Application.interfaceMode), "expert")
-
-        // An unknown value is ignored.
-        var bad = snapshot
-        bad.interfaceMode = "bogus"
-        defaults.set("simple", forKey: PreferenceKeys.Application.interfaceMode)
-        try preferences.restoreBackupSnapshot(bad)
-        XCTAssertEqual(defaults.string(forKey: PreferenceKeys.Application.interfaceMode), "simple")
     }
 }

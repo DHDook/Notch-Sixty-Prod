@@ -317,8 +317,6 @@ struct ProductionRootView: View {
     #if DEBUG
     @Environment(\.openWindow) private var openWindow
     #endif
-    /// E12 S8: simple or expert; always expert while `e12.simple-expert-modes` is off.
-    @AppStorage(PreferenceKeys.Application.interfaceMode) private var storedInterfaceMode = InterfaceMode.simple.rawValue
     @State private var commandError: String?
     /// E12 S18 part 4: the Speaker tuning controllers shared by Measure (capture) and Calibrate (apply).
     @StateObject private var tuningHolder = SpeakerTuningSessionHolder()
@@ -337,10 +335,6 @@ struct ProductionRootView: View {
     }
 
     private var selection: ProductionSection? { navigation.selection }
-
-    private var interfaceMode: InterfaceMode {
-        InterfaceMode.effective(stored: storedInterfaceMode, flagEnabled: FeatureFlags().isEnabled(.simpleExpertModes))
-    }
 
     private var sidebarSelection: Binding<ProductionSection?> {
         Binding(
@@ -397,13 +391,13 @@ struct ProductionRootView: View {
 
     /// E14 S3: the Speakers-page upmixer row links here while `e14.upmixer` is on.
     private var openUpmixerAction: (@MainActor () -> Void)? {
-        guard FeatureFlags().isEnabled(.upmixer), interfaceMode.shows(.upmixer) else { return nil }
+        guard FeatureFlags().isEnabled(.upmixer) else { return nil }
         let navigation = navigation
         return { navigation.navigate(to: .upmixer) }
     }
 
     private var openSignalPathAction: (@MainActor () -> Void)? {
-        guard FeatureFlags().isEnabled(.signalPath), interfaceMode.shows(.signalPath) else { return nil }
+        guard FeatureFlags().isEnabled(.signalPath) else { return nil }
         let navigation = navigation
         return { navigation.navigate(to: .signalPath) }
     }
@@ -417,13 +411,13 @@ struct ProductionRootView: View {
                 )
                 .tag(ProductionSection.dashboard)
 
-                ForEach(interfaceMode.filtered(ProductionSection.sidebarGroups(
+                ForEach(ProductionSection.sidebarGroups(
                     selection: selection,
                     designLanguage: FeatureFlags().isEnabled(.designLanguage),
                     signalPath: FeatureFlags().isEnabled(.signalPath),
                     speaker3D: FeatureFlags().isEnabled(.speaker3D),
                     upmixer: FeatureFlags().isEnabled(.upmixer)
-                ))) { group in
+                )) { group in
                     Section(group.title) {
                         ForEach(group.sections) { section in
                             Label(section.sidebarTitle(designLanguage: FeatureFlags().isEnabled(.designLanguage)), systemImage: section.systemImage)
@@ -442,18 +436,10 @@ struct ProductionRootView: View {
                 .toolbar { toolbar }
         }
         .frame(minWidth: minimumWindowWidth, minHeight: 680)
-        .environment(\.interfaceMode, interfaceMode)
         .environment(\.openSignalPath, openSignalPathAction)
         .environment(\.openUpmixer, openUpmixerAction)
         .environment(\.deviceOffsetStore, { [profiles = product.profiles] table in profiles.storeDeviceOffsets(table) })
         .environment(\.speaker3DCalibration, product.multichannelCalibration)
-        .onChange(of: interfaceMode, initial: true) { _, mode in
-            // A page the new mode hides gives way to the Dashboard. Developer tools are opened on purpose and stay.
-            if let current = navigation.selection, !ProductionSection.developerTools.contains(current),
-               let landing = mode.landing(for: current), landing != current {
-                navigation.navigate(to: landing)
-            }
-        }
         .task {
             // E9 S8 (G28): a Core Audio listener keeps the default output current; the read runs off the main thread.
             defaultOutput.start()
