@@ -13,7 +13,8 @@ import Foundation
 /// sum of each section's arg(num) - arg(den), unwrapped section by section along the grid, and
 /// group delay is tau(w) = -dphi/dw = Re[sum k c_k e^-jwk / sum c_k e^-jwk] for the numerator
 /// minus the same for the denominator (Oppenheim and Schafer, "Discrete-Time Signal
-/// Processing", group delay of a rational system).
+/// Processing", group delay of a rational system). E21 S15 part 3b (G95): the maths runs in the core
+/// (`n60_eq_response_*`, `n60_eq_fir_*` in n60/graph.h); this gathers the sections and draws.
 
 // MARK: Views
 
@@ -199,14 +200,13 @@ struct EQFilterAnalysis: Sendable {
         ProductionEQResponseMath.responseDB(program: responseSections, sampleRate: sampleRate, frequencyHz: frequencyHz)
     }
 
+    /// The float cascade the phase, delay and time views read, as the core's double sections.
+    private var cascadeSections: [EQResponseSection] { sections.map(EQResponseSection.init) }
+
     /// Gain at DC as a linear factor.
     var dcGain: Double {
-        if realisation == .linear { return linearTaps.reduce(0.0) { $0 + Double($1) } }
-        return sections.reduce(1.0) { partial, c in
-            let denominator = 1 + Double(c.a1) + Double(c.a2)
-            guard abs(denominator) > 1.0e-30 else { return partial }
-            return partial * (Double(c.b0) + Double(c.b1) + Double(c.b2)) / denominator
-        }
+        if realisation == .linear { return n60_eq_fir_dc_gain(linearTaps, UInt32(linearTaps.count)) }
+        return cascadeSections.withCoreSections { n60_eq_response_dc_gain($0, $1) }
     }
 
     // MARK: Phase
@@ -215,55 +215,12 @@ struct EQFilterAnalysis: Sendable {
     /// linear phase returns the residual after removing the constant delay.
     func phaseRadians(frequencies: [Double]) -> [Double] {
         guard !frequencies.isEmpty, sampleRate > 0 else { return [] }
-        if realisation == .linear { return linearResidualPhase(frequencies: frequencies) }
-        var total = [Double](repeating: 0, count: frequencies.count)
-        for coefficients in sections {
-            var previous = 0.0
-            var offset = 0.0
-            for (index, frequency) in frequencies.enumerated() {
-                let omega = 2 * Double.pi * frequency / sampleRate
-                let response = Self.sectionResponse(coefficients, omega: omega)
-                let raw = atan2(response.numerator.imaginary, response.numerator.real)
-                    - atan2(response.denominator.imaginary, response.denominator.real)
-                var value = raw + offset
-                if index > 0 {
-                    while value - previous > Double.pi { offset -= 2 * Double.pi; value -= 2 * Double.pi }
-                    while value - previous < -Double.pi { offset += 2 * Double.pi; value += 2 * Double.pi }
-                }
-                previous = value
-                total[index] += value
-            }
-        }
-        return total
-    }
-
-    private func linearResidualPhase(frequencies: [Double]) -> [Double] {
-        let delay = linearDelaySamples
-        var result: [Double] = []
-        result.reserveCapacity(frequencies.count)
-        var previous = 0.0
-        var offset = 0.0
-        for (index, frequency) in frequencies.enumerated() {
-            let omega = 2 * Double.pi * frequency / sampleRate
-            // H(w) = sum h[n] e^-jwn, evaluated by rotating a unit phasor (no trig per tap).
-            let step = (cos(omega), -sin(omega))
-            var phasor = (1.0, 0.0)
-            var real = 0.0
-            var imaginary = 0.0
-            for tap in linearTaps {
-                let value = Double(tap)
-                real += value * phasor.0
-                imaginary += value * phasor.1
-                phasor = (phasor.0 * step.0 - phasor.1 * step.1, phasor.0 * step.1 + phasor.1 * step.0)
-            }
-            let raw = atan2(imaginary, real) + omega * delay
-            var value = raw + offset
-            if index > 0 {
-                while value - previous > Double.pi { offset -= 2 * Double.pi; value -= 2 * Double.pi }
-                while value - previous < -Double.pi { offset += 2 * Double.pi; value += 2 * Double.pi }
-            }
-            previous = value
-            result.append(value)
+        var result = [Double](repeating: 0, count: frequencies.count)
+        let count = UInt32(frequencies.count)
+        if realisation == .linear {
+            _ = n60_eq_fir_residual_phase(linearTaps, UInt32(linearTaps.count), sampleRate, frequencies, count, &result)
+        } else {
+            cascadeSections.withCoreSections { _ = n60_eq_response_phase($0, $1, sampleRate, frequencies, count, &result) }
         }
         return result
     }
@@ -276,68 +233,32 @@ struct EQFilterAnalysis: Sendable {
         if realisation == .linear {
             return [Double](repeating: linearDelaySamples / sampleRate, count: frequencies.count)
         }
-        return frequencies.map { frequency in
-            let omega = 2 * Double.pi * frequency / sampleRate
-            var samples = 0.0
-            for coefficients in sections {
-                samples += Self.polynomialDelay([Double(coefficients.b0), Double(coefficients.b1), Double(coefficients.b2)], omega: omega)
-                    - Self.polynomialDelay([1, Double(coefficients.a1), Double(coefficients.a2)], omega: omega)
-            }
-            return samples / sampleRate
+        var samples = [Double](repeating: 0, count: frequencies.count)
+        cascadeSections.withCoreSections {
+            _ = n60_eq_response_group_delay($0, $1, sampleRate, frequencies, UInt32(frequencies.count), &samples)
         }
-    }
-
-    /// Re[sum k c_k e^-jwk / sum c_k e^-jwk]; zero where the polynomial vanishes.
-    private static func polynomialDelay(_ coefficients: [Double], omega: Double) -> Double {
-        var valueReal = 0.0
-        var valueImaginary = 0.0
-        var weightedReal = 0.0
-        var weightedImaginary = 0.0
-        for (k, c) in coefficients.enumerated() {
-            let re = c * cos(omega * Double(k))
-            let im = -c * sin(omega * Double(k))
-            valueReal += re
-            valueImaginary += im
-            weightedReal += Double(k) * re
-            weightedImaginary += Double(k) * im
-        }
-        let power = valueReal * valueReal + valueImaginary * valueImaginary
-        guard power > 1.0e-24 else { return 0 }
-        return (weightedReal * valueReal + weightedImaginary * valueImaginary) / power
+        return samples.map { $0 / sampleRate }
     }
 
     // MARK: Time domain
 
     /// The response to a unit impulse, `length` samples, in double precision (the cascade) or
     /// the FIR taps (linear phase).
-    func impulse(length: Int) -> [Double] {
-        guard length > 0 else { return [] }
-        if realisation == .linear {
-            var taps = linearTaps.prefix(length).map(Double.init)
-            if taps.count < length { taps += [Double](repeating: 0, count: length - taps.count) }
-            return taps
-        }
-        var signal = [Double](repeating: 0, count: length)
-        signal[0] = 1
-        for coefficients in sections {
-            let b0 = Double(coefficients.b0), b1 = Double(coefficients.b1), b2 = Double(coefficients.b2)
-            let a1 = Double(coefficients.a1), a2 = Double(coefficients.a2)
-            var z1 = 0.0, z2 = 0.0
-            for index in 0..<length {
-                let input = signal[index]
-                let output = b0 * input + z1
-                z1 = b1 * input - a1 * output + z2
-                z2 = b2 * input - a2 * output
-                signal[index] = output
-            }
-        }
-        return signal
-    }
+    func impulse(length: Int) -> [Double] { timeResponse(length: length, cumulative: false) }
 
     /// The running sum of the impulse response.
-    func step(length: Int) -> [Double] {
-        var sum = 0.0
-        return impulse(length: length).map { sum += $0; return sum }
+    func step(length: Int) -> [Double] { timeResponse(length: length, cumulative: true) }
+
+    private func timeResponse(length: Int, cumulative: Bool) -> [Double] {
+        guard length > 0 else { return [] }
+        var result = [Double](repeating: 0, count: length)
+        let flag: Int32 = cumulative ? 1 : 0
+        if realisation == .linear {
+            _ = n60_eq_fir_response(linearTaps, UInt32(linearTaps.count), UInt32(length), flag, &result)
+        } else {
+            cascadeSections.withCoreSections { _ = n60_eq_response_impulse($0, $1, UInt32(length), flag, &result) }
+        }
+        return result
     }
 
     /// How long the time views run: 100 ms for the cascade; the whole filter plus 10 percent
@@ -398,26 +319,5 @@ struct EQFilterAnalysis: Sendable {
             }
             return EQAnalysisSeries(view: view, xs: xs, ys: ys, unit: "", note: fallbackNote)
         }
-    }
-
-    // MARK: Section response
-
-    private struct Complex {
-        var real: Double
-        var imaginary: Double
-    }
-
-    private static func sectionResponse(
-        _ c: N60BiquadCoefficients,
-        omega: Double
-    ) -> (numerator: Complex, denominator: Complex) {
-        let cos1 = cos(omega), sin1 = sin(omega)
-        let cos2 = cos(2 * omega), sin2 = sin(2 * omega)
-        let b0 = Double(c.b0), b1 = Double(c.b1), b2 = Double(c.b2)
-        let a1 = Double(c.a1), a2 = Double(c.a2)
-        return (
-            Complex(real: b0 + b1 * cos1 + b2 * cos2, imaginary: -b1 * sin1 - b2 * sin2),
-            Complex(real: 1 + a1 * cos1 + a2 * cos2, imaginary: -a1 * sin1 - a2 * sin2)
-        )
     }
 }

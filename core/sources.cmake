@@ -24,6 +24,7 @@ set(N60_CORE_SOURCES
     src/program/headphone_dsp.cpp src/program/binaural_profile.cpp src/program/binaural_renderer.cpp src/program/head_tracking.cpp
     src/program/head_tracked_binaural_runtime.cpp src/program/loudness_capture.cpp src/program/speaker_driver_processing.cpp
     src/program/subwoofer_tuning.cpp
+    src/eq_response.cpp src/measure/loudness_meter.cpp src/measure/spectrum_display.cpp
     src/sofa/sofa_document.cpp src/sofa/inflate.cpp src/sofa/hdf5_reader.cpp src/sofa/sofa_file.cpp
     src/clock/estimator.cpp src/clock/resampler.cpp src/clock/satellite.cpp src/clock/probe.cpp
     src/mimo/legacy_correction.cpp src/mimo/legacy_fir_runtime.cpp src/mimo/legacy_room_treatment.cpp
