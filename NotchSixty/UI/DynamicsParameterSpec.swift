@@ -212,10 +212,6 @@ extension DynamicsParameterSpec {
     static let restoreAttacks = DynamicsParameterSpec("restoreAttacks", stage: "Transients & Contrast", "Attacks", .percent, \.dynamicsRestore.attacksPercent, config: DynamicsRestoreConfiguration.attacksRange, slider: -100.0...100.0, step: 5, digits: 0)
     static let restoreContrast = DynamicsParameterSpec("restoreContrast", stage: "Transients & Contrast", "Contrast", .percent, \.dynamicsRestore.contrastPercent, config: DynamicsRestoreConfiguration.contrastRange, slider: 0.0...100.0, step: 5, digits: 0)
     static let restoreRangeDB = DynamicsParameterSpec("restoreRangeDB", stage: "Transients & Contrast", "Range", .decibels, \.dynamicsRestore.rangeDB, config: DynamicsRestoreConfiguration.rangeRange, slider: 3.0...12.0, step: 0.5, digits: 1)
-    static let restorePunchAttackMs = DynamicsParameterSpec("restorePunchAttackMs", stage: "Transients & Contrast", "Punch Attack", .milliseconds, \.dynamicsRestore.punchAttackMs, config: DynamicsRestoreConfiguration.punchAttackRange, slider: 5.0...50.0, step: 1, digits: 0)
-    static let restorePunchReleaseMs = DynamicsParameterSpec("restorePunchReleaseMs", stage: "Transients & Contrast", "Punch Release", .milliseconds, \.dynamicsRestore.punchReleaseMs, config: DynamicsRestoreConfiguration.punchReleaseRange, slider: 20.0...200.0, step: 5, digits: 0)
-    static let restoreContrastWindowS = DynamicsParameterSpec("restoreContrastWindowS", stage: "Transients & Contrast", "Contrast Window", .seconds, \.dynamicsRestore.contrastWindowS, config: DynamicsRestoreConfiguration.contrastWindowRange, slider: 0.5...5.0, step: 0.1, digits: 1)
-    static let restoreDetectorHighPassHz = DynamicsParameterSpec("restoreDetectorHighPassHz", stage: "Transients & Contrast", "Detector High-Pass", .hertz, \.dynamicsRestore.detectorHighPassHz, config: 20.0...300.0, slider: 20.0...300.0, step: 5, digits: 0)
     static let restoreLinkPercent = DynamicsParameterSpec("restoreLinkPercent", stage: "Transients & Contrast", "Stereo Link", .percent, \.dynamicsRestore.linkPercent, config: DynamicsRestoreConfiguration.linkRange, slider: 0.0...100.0, step: 5, digits: 0)
     static let restoreLowBandPercent = DynamicsParameterSpec("restoreLowBandPercent", stage: "Transients & Contrast", "Low Band Amount", .percent, \.dynamicsRestore.lowBandPercent, config: DynamicsRestoreConfiguration.bandAmountRange, slider: 0.0...150.0, step: 5, digits: 0)
     static let restoreMidBandPercent = DynamicsParameterSpec("restoreMidBandPercent", stage: "Transients & Contrast", "Mid Band Amount", .percent, \.dynamicsRestore.midBandPercent, config: DynamicsRestoreConfiguration.bandAmountRange, slider: 0.0...150.0, step: 5, digits: 0)
@@ -224,16 +220,11 @@ extension DynamicsParameterSpec {
     static let restoreHighCornerHz = DynamicsParameterSpec("restoreHighCornerHz", stage: "Transients & Contrast", "High Crossover", .hertz, \.dynamicsRestore.highCornerHz, config: DynamicsRestoreConfiguration.cornerRange, slider: 1_000.0...7_000.0, step: 50, digits: 0, coupling: .restoreHighAboveLow)
     /// E38 S19 (Q29): the separation engine's Contrast reference, the harmonic part's integrated loudness over this many seconds.
     static let restoreContrastReferenceS = DynamicsParameterSpec("restoreContrastReferenceS", stage: "Transients & Contrast", "Contrast Reference", .seconds, \.dynamicsRestore.contrastReferenceSeconds, config: DynamicsRestoreConfiguration.contrastReferenceRange, slider: 5.0...30.0, step: 1, digits: 0)
-    /// E38 S19 (Q34): the rows under Advanced while the separation engine plays: Range, Stereo link, the band amounts, the corners and the
-    /// Contrast reference. The gain engine's detector rows stay stored but hidden.
-    static let restoreAdvancedSeparation: [DynamicsParameterSpec] = [
+    /// E38 S19 (Q34): the rows under the Advanced toggle, in page order: Range, the Contrast reference, Stereo link, the band amounts
+    /// and the corners. E38 S20: the retired gain engine's detector rows are gone (their values stay stored, unused).
+    static let restoreAdvanced: [DynamicsParameterSpec] = [
         restoreRangeDB, restoreContrastReferenceS, restoreLinkPercent,
         restoreLowBandPercent, restoreMidBandPercent, restoreHighBandPercent, restoreLowCornerHz, restoreHighCornerHz,
-    ]
-    /// The rows under the Advanced toggle, in page order.
-    static let restoreAdvanced: [DynamicsParameterSpec] = [
-        restoreRangeDB, restorePunchAttackMs, restorePunchReleaseMs, restoreContrastWindowS, restoreDetectorHighPassHz,
-        restoreLinkPercent, restoreLowBandPercent, restoreMidBandPercent, restoreHighBandPercent, restoreLowCornerHz, restoreHighCornerHz,
     ]
     static let dialogueRelativeLevelerBandLowHz = DynamicsParameterSpec("dialogueRelativeLevelerBandLowHz", stage: "Dialogue Leveler", "Band Low", .hertz, \.dialogueRelativeLeveler.bandLowHz, config: DialogueRelativeLevelerConfiguration.bandRange, slider: 100.0...8000.0, step: 50, digits: 0, coupling: .bandLowBelowHigh)
     static let dialogueRelativeLevelerBandHighHz = DynamicsParameterSpec("dialogueRelativeLevelerBandHighHz", stage: "Dialogue Leveler", "Band High", .hertz, \.dialogueRelativeLeveler.bandHighHz, config: DialogueRelativeLevelerConfiguration.bandRange, slider: 100.0...8000.0, step: 50, digits: 0, coupling: .bandHighAboveLow)
@@ -357,7 +348,7 @@ extension DynamicsParameterSpec {
     }
 
     /// Every fixed row of the page (harmonic depths are built per index).
-    static let all: [DynamicsParameterSpec] = extras + [restoreAttacks, restoreContrast, restoreContrastReferenceS] + restoreAdvanced + [
+    static let all: [DynamicsParameterSpec] = extras + [restoreAttacks, restoreContrast] + restoreAdvanced + [
         expanderLookaheadMs,  // E33 S5a: behind `e33.page-enhancements`, so not an S7 extra
         compressorThresholdDB,
         compressorRatio,

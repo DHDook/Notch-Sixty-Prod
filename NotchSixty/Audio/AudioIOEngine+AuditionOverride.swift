@@ -120,7 +120,8 @@ extension AudioIOEngine {
             }
             applyCrossoverPhase(
                 to: &configuration, bass: renderBassManagementConfiguration(inputs.bass), sampleRate: rate,
-                requestDesigns: requestDesigns)
+                requestDesigns: requestDesigns, dynamics: inputs.dynamics,
+                restoreLanes: Self.restoreLaneCount(routePlan: session.routePlan))
         }
         if let generator = inputs.generator, generator.probe != nil {
             // E19 S12c-sub: the probe's sweep enters at the MIMO stage input (graph ABI v51), not at the generator's rank.

@@ -790,21 +790,23 @@ extension FeatureFlag {
         graduated: true
     )
 
-    /// E38 S14 (I7): the Transients & Contrast module on the Dynamics page (Attacks and Contrast, with the core's DYN_RESTORE stage and
-    /// its look-ahead safety ceiling, about 1 ms of latency while on). Swift only; the engine never reads it. Off: no module on the
-    /// page, the translator emits no stage and the published graph is today's, bit for bit. Graduated in S15.
+    /// E38 S14 (I7): the Transients & Contrast module on the Dynamics page (Attacks and Contrast). Swift only; the engine never reads
+    /// it. Off: no module on the page, the translator emits no stage and the published graph is today's, bit for bit. Graduated in
+    /// S20 (default on; the module itself stays off until the user switches it on).
     static let dynamicsRestore = FeatureFlag(
         id: "e38.dynamics-restore",
         title: "Transients & Contrast",
-        epic: "E38"
+        epic: "E38",
+        graduated: true
     )
 
-    /// E38 S19 (I7b): selects the harmonic/percussive/residual separation engine (`N60_STAGE_DYN_RESTORE_HPR`, about 120 ms of latency,
-    /// music only) for the Transients & Contrast module while `e38.dynamics-restore` is on. Swift only; the engine never reads it. Off:
-    /// the gain engine plays, as before. Graduated in S20 (which makes HPR the only engine).
+    /// E38 S19 (I7b): the harmonic/percussive/residual separation engine (`N60_STAGE_DYN_RESTORE_HPR`, about 120 ms of latency, music
+    /// only) for the Transients & Contrast module while `e38.dynamics-restore` is on. Swift only; the engine never reads it. Off: the
+    /// module publishes no stage (E38 S20 retired the gain engine, graph ABI v65). Graduated in S20.
     static let restoreSeparation = FeatureFlag(
         id: "e38.restore-separation",
         title: "Transients & Contrast separation engine",
-        epic: "E38"
+        epic: "E38",
+        graduated: true
     )
 }

@@ -601,7 +601,7 @@ struct UnifiedGraphProgramDSP: Equatable, Sendable {
         N60_STAGE_THERMAL_LIMIT.rawValue: 26.5, N60_STAGE_MUTE.rawValue: 28, N60_STAGE_ANC_CAPTURE.rawValue: 29, N60_STAGE_FINAL_SANITISE.rawValue: 30,
         N60_STAGE_FINAL_METER.rawValue: 31, N60_STAGE_DITHER.rawValue: 30.5,
         N60_STAGE_CLEANUP.rawValue: 3.7, N60_STAGE_IMAGE.rawValue: 9.6, N60_STAGE_LOUDNESS.rawValue: 9.7,
-        N60_STAGE_DEESS.rawValue: 9.8, N60_STAGE_MULTIBAND.rawValue: 9.9, N60_STAGE_DYN_RESTORE.rawValue: 11.2, N60_STAGE_DYN_RESTORE_HPR.rawValue: 11.2,
+        N60_STAGE_DEESS.rawValue: 9.8, N60_STAGE_MULTIBAND.rawValue: 9.9, N60_STAGE_DYN_RESTORE_HPR.rawValue: 11.2,
         N60_STAGE_MIMO.rawValue: 13.5, N60_STAGE_MIMO_ROUTED.rawValue: 23.55,
         N60_STAGE_ROUTE.rawValue: 23.5, N60_STAGE_XOVER.rawValue: 23.6,
         N60_STAGE_DRIVER_FIR.rawValue: 23.7, N60_STAGE_DRIVER_FIR_TWO_BAND.rawValue: 23.7,

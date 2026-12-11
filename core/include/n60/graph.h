@@ -35,7 +35,7 @@ extern "C" {
 #endif
 
 /* Bumped on any incompatible change to a struct or function below. */
-#define N60_GRAPH_ABI_VERSION 64u
+#define N60_GRAPH_ABI_VERSION 65u
 
 typedef struct n60_graph n60_graph; /* opaque */
 
@@ -140,74 +140,15 @@ typedef enum n60_stage_kind {
     N60_STAGE_DITHER = 56,           /* position 30.5: after FINAL_SANITISE, before FINAL_METER. laneMask only. */
     /* ABI v60 (E14 S2). Stereo upmix: see "Upmix" below. */
     N60_STAGE_UPMIX = 57,            /* position 2.5: after METER_IN, before GAIN and the generator. laneMask only. */
-    /* ABI v62 (E38 S13), v63 (E38 S14: Attacks and Contrast replace Amount and Character). Dynamics restore: see below. */
-    N60_STAGE_DYN_RESTORE = 58,      /* position 11.2: after the EXPANDER, before ANALYSER_TAP_DYN and METER_OUT. laneMask only. */
+    /* 58 (DYN_RESTORE, the dynamics restore's gain engine, ABI v62 to v64) was retired in ABI v65 (E38 S20); a description
+     * naming it is refused. */
     /* ABI v64 (E38 S18). The HPR engine of the dynamics restore: see "Dynamics restore, HPR engine" below. */
-    N60_STAGE_DYN_RESTORE_HPR = 59   /* position 11.2 (the same as N60_STAGE_DYN_RESTORE). laneMask only. */
+    N60_STAGE_DYN_RESTORE_HPR = 59   /* position 11.2: after the EXPANDER, before ANALYSER_TAP_DYN and METER_OUT. laneMask only. */
 } n60_stage_kind;
 
-/* Dynamics restore (ABI v62, E38 S13; v63, E38 S14; docs/epics/E38.md design note I7). N60_STAGE_DYN_RESTORE lifts the short level rises
- * (punch) and the slower contrast that limiting and fast compression took out of a master. One linked stage on a lane mask
- * (laneMask non-zero, laneA = laneB = 0, capacityFrames 0; 1..64 lanes). paramCount N60_RESTORE_PARAM_COUNT (14):
- *  [0] attacks -1..1 (above 0 Punch lifts onsets, below 0 Soften turns them down), [1] contrast 0..1, [2] range dB 3..12, [3] punch attack ms 5..50,
- *  [4] punch release ms 20..200, [5] contrast window s 0.5..5, [6] detector high-pass Hz (0 off, or 20..300) on the low
- *  band's detector, [7] link % 0..100, [8]..[10] band amounts % 0..150 (low, mid, high), [11], [12] corners Hz (40..7000,
- *  ascending by at least half an octave, below 0.45 x rate), [13] detector-excluded lane + 1 (0 none; topology: the lane,
- *  usually an LFE, is left out of the detector and takes the group's gain; it must be a lane of the mask and the mask
- *  needs another lane). Live: [0]..[12]; [13] is UNSUPPORTED live. A live corner is checked against the other
- *  stored corner, so move both corners in an order that keeps them ascending (raise [12] first when moving both up); a
- *  record that is out of order when applied is dropped (paramsDropped). n60_restore_build_params fills the block.
- * Gain law, per band b and lane: punch dT = E_fast - E_slow (dB; two held peak envelopes with release [4] and attacks of
- *  0.25 ms and [3], the slow one following the fast one); contrast dB = max(0, L_s - L_ref) (dB; 50 ms and [5] mean
- *  squares); each less a noise dead zone Z (1 dB; the low band 3 dB on dT and 2 dB on dB); lift
- *  tP = min([2], knee(2 a_b dT)), tC = min([2], knee(2 a_b dB)) with a 3 dB quadratic soft knee at 0; lift G = min([2],
- *  max(0, [0]) tP + [1] tC) >= 0 and soften S = -max(0, -[0]) tP <= 0 (the applied gain is G + S, each smoothed on its own
- *  in dB: soften attacks at the lift's rise time and recovers at its fall time), so every term grows in proportion to its
- *  control; the Q24 floor (never below the input) holds for the lift only, soften turns onsets down by up to Range; eased to 0 below -70 dBFS band level, smoothed in dB (0.15 ms rise, 20 ms fall), then a
- *  0.03 ms audio-rate one-pole on the linear gain. Bands: the multiband's LR4 band-pass tree (band_split.hpp) with a
- *  third, fixed corner at 10 kHz (when below 0.45 x rate) whose top band is never lifted, so the band sum r is an all-pass
- *  of the input and content above 20 kHz is not raised; y = sum 10^(G/20) x_b + x_top. The latency L = round(1 ms x rate)
- *  frames is split: the lift leads the audio by M = floor(L / 8) frames (the detectors read the bands M frames before the
- *  gains apply, so an onset's first peak gets its lift) and the ceiling looks Lc = L - M frames ahead. Safety ceiling:
- *  the output is r + c (y - r), both delayed by Lc, with one c in [0, 1] for the whole group, so no sample exceeds
- *  max(-1 dBFS, |r|); c scales the whole change (a Soften-only state never engages it), so the output's 1 ms RMS never falls more than 0.1 dB below r's. Amount 0 is
- *  r delayed by L (an all-pass).
- * Realtime: no allocation (state, the M-frame band ring and the two Lc-frame rings per lane and the band scratch are in
- *  the snapshot arena, sized at build), no locks; the readback is relaxed atomics. Latency: L frames, reported by
- *  n60_stage_latency and the graph latency. Sample rate: any graph rate (tested 44.1 to 384 kHz); the detectors run at
- *  rate / round(rate / 48 kHz) with double coefficients designed per rate (off the audio thread at build, and at a live
- *  edit, bounded libm). Channels: 1..64 lanes, linked. Reset: a new snapshot starts with envelopes at the floor, no lift
- *  and c = 1; a same-rate rebuild with the same id, mask and corners carries the running state (filters, envelopes,
- *  rings); after about a second of silence the stage returns to that rest state and its control grid waits for the next
- *  sample above -84 dBFS, so the output does not depend on the block size. Edits of [0]..[2] and [8]..[10] ramp over
- *  30 ms; a corner edit crossfades the old and new bands over 5 ms. Read with n60_graph_read_restore. */
-#define N60_RESTORE_PARAM_COUNT 14u
+/* Dynamics restore (E38; docs/epics/E38.md design notes I7 and I7b). Since ABI v65 one engine, the HPR engine below; the
+ * gain engine (kind 58) is retired. N60_RESTORE_BANDS is the band count of n60_restore_readback. */
 #define N60_RESTORE_BANDS 3u
-
-/* Swift-facing settings for n60_restore_build_params (append-only; structSize = sizeof as seen by the caller). */
-typedef struct n60_restore_settings {
-    uint32_t structSize;
-    float attacks;                /* -1..1: Soften below 0, Punch above */
-    float contrast;               /* 0..1 */
-    float rangeDb;                /* 3..12 */
-    float punchAttackMs;          /* 5..50 */
-    float punchReleaseMs;         /* 20..200 */
-    float contrastWindowS;        /* 0.5..5 */
-    float detectorHighPassHz;     /* 0 (off) or 20..300 */
-    float linkPercent;            /* 0..100 */
-    float bandAmountPercent[3];   /* 0..150, low first */
-    float cornerHz[2];            /* 40..7000, ascending */
-    uint32_t excludedLanePlusOne; /* 0 none, else 1 + the output lane left out of the detector */
-} n60_restore_settings;
-
-/* Pure. The defaults: attacks 0.25, contrast 0.25, range 6 dB, punch attack 25 ms, release 60 ms, contrast window 1.5 s,
- * detector high-pass 100 Hz, link 100%, band amounts 100%, corners 120 Hz and 3.5 kHz, no excluded lane. */
-void n60_restore_default_settings(n60_restore_settings *out);
-/* Pure. Writes the N60_RESTORE_PARAM_COUNT-value parameter block of `settings` for a graph at `sampleRate` into
- * params[0..capacity). OK; BAD_ARGUMENT for a null pointer, a value out of range, corners out of order or a capacity below
- * N60_RESTORE_PARAM_COUNT; ABI_MISMATCH when settings->structSize is smaller than the first version. *outCount (optional)
- * receives the count. The lane mask and the excluded lane's membership are checked by n60_graph_build. */
-n60_status n60_restore_build_params(const n60_restore_settings *settings, double sampleRate, float *params, uint32_t capacity, uint32_t *outCount);
 
 /* Dynamics restore, HPR engine (ABI v64, E38 S18; docs/epics/E38.md design note I7b). N60_STAGE_DYN_RESTORE_HPR restores what
  * limiting took out of a master by separating it first: a cascade of two median-filter separations (core/src/restore_hpr;
@@ -255,7 +196,7 @@ typedef struct n60_restore_hpr_settings {
 /* Pure. The defaults: attacks 0.25, contrast 0.25, range 6 dB, reference window 10 s, link 100%, band amounts 100%,
  * corners 120 Hz and 3.5 kHz, no excluded lane. */
 void n60_restore_hpr_default_settings(n60_restore_hpr_settings *out);
-/* Pure. Like n60_restore_build_params for the HPR engine: writes N60_RESTORE_HPR_PARAM_COUNT values. OK; BAD_ARGUMENT for a
+/* Pure. Writes the N60_RESTORE_HPR_PARAM_COUNT-value parameter block of `settings` for a graph at `sampleRate`. OK; BAD_ARGUMENT for a
  * null pointer, a value out of range, corners out of order or a small capacity; ABI_MISMATCH for a small structSize. */
 n60_status n60_restore_hpr_build_params(const n60_restore_hpr_settings *settings, double sampleRate, float *params, uint32_t capacity,
                                         uint32_t *outCount);
@@ -267,6 +208,13 @@ uint32_t n60_restore_hpr_latency_frames(double sampleRate);
 double n60_restore_hpr_effective_low_corner_hz(double sampleRate, double cornerHz);
 /* Pure. 1 when `lanes` (1..64) at `sampleRate` is within N60_RESTORE_HPR_MAX_LANE_RATE, else 0 (n60_graph_build refuses it). */
 uint32_t n60_restore_hpr_lanes_fit(uint32_t lanes, double sampleRate);
+/* Pure (ABI v65, E38 S20, G80). 1 when the effective low corner at `sampleRate` is more than half a hertz above `cornerHz`
+ * (n60_restore_hpr_effective_low_corner_hz), so the page says the low band acts below the effective corner; else 0. */
+uint32_t n60_restore_hpr_low_corner_raised(double sampleRate, double cornerHz);
+/* Pure (ABI v65, E38 S20, G80; Q31). The whole frames a crossover phase mode may add: floor(budgetSeconds x sampleRate) less
+ * `sharedFrames` (the HPR stage's latency when it shares the Music-only budget, 0 otherwise), never below 0. 0 for a
+ * non-finite or non-positive rate or budget. */
+uint32_t n60_restore_hpr_crossover_budget_frames(double budgetSeconds, double sampleRate, uint32_t sharedFrames);
 
 /* Upmix (ABI v60, E14 S2; docs/epics/E14.md). N60_STAGE_UPMIX turns the stereo programme on the front pair into the lanes
  * of a wider layout with the correlation-mask engine of n60/upmix.h: a centre from the front image, ambience to the
@@ -318,6 +266,10 @@ typedef struct n60_upmix_readback {
 
 /* ABI v55 (E23 S9): stage kinds 20 (SYMMETRY) and 50, 51 (DELTA_CAPTURE, DELTA_SUBTRACT) are retired; n60_graph_prepare,
  * n60_graph_build and n60_graph_validate refuse them with BAD_ARGUMENT. No other stage or struct changes. */
+
+/* ABI v65 (E38 S20, Q33): stage kind 58 (DYN_RESTORE, the dynamics restore's gain engine) is retired and refused like the kinds
+ * above, with n60_restore_settings, n60_restore_default_settings and n60_restore_build_params; N60_STAGE_DYN_RESTORE_HPR is the
+ * dynamics restore. No other stage or struct changes. */
 
 /* Image and de-ess (ABI v23, E6 S12b). The stereo kernel's stereo mode, widener, de-harsh and de-esser, same arithmetic.
  * Both are pair stages (laneA, laneB distinct, laneMask 0, capacityFrames 0); an off part is parked and costs nothing.
@@ -1215,7 +1167,7 @@ typedef struct n60_multiband_readback {
 } n60_multiband_readback;
 n60_status n60_graph_read_multiband(n60_graph *graph, uint32_t stageId, n60_multiband_readback *out);
 
-/* ABI v62 (E38 S13): the state of a DYN_RESTORE stage. liftNowDb is each band's gain change at the end of the last block (lift plus
+/* ABI v62 (E38 S13; since v65 a DYN_RESTORE_HPR stage, the gain engine being retired): the state of a dynamics restore stage. liftNowDb is each band's gain change at the end of the last block (lift plus
  * soften, dB, negative while Soften turns onsets down; the lane of the largest size), liftMaxDb the largest lift since the
  * previous read (reset by the read; 0 while only softening). ceilingNowDb is the safety
  * ceiling's reduction of the lift in the last block and ceilingMaxDb its peak since the previous read (dB, positive = the
@@ -1231,7 +1183,7 @@ typedef struct n60_restore_readback {
     float ceilingMaxDb;
     float averageLiftDb;
     uint32_t latencyFrames;
-    /* ABI v64 (E38 S18), appended. The gain engine reports engineKind 0 and zeros; the HPR engine engineKind 1: contrastGainDb
+    /* ABI v64 (E38 S18), appended. engineKind is 1 (the HPR engine; 0 was the gain engine, retired in v65): contrastGainDb
      * is its Contrast gain at the end of the last block, and the shares are the harmonic, percussive and residual power over
      * 3 s as dB of their sum (each <= 0; the three powers add to 1). For the HPR engine liftNowDb is the Attacks gain
      * (percussive-energy weighted over the bins of each band) plus the Contrast gain, liftMaxDb the largest of that since the

@@ -340,7 +340,7 @@ extension UnifiedGraphSpec {
     private static let beforeRackKinds: Set<UInt32> = [
         N60_STAGE_SANITISE, N60_STAGE_METER_IN, N60_STAGE_GAIN, N60_STAGE_DENOISER, N60_STAGE_MS_ENCODE,
         N60_STAGE_PEQ, N60_STAGE_DYN_EQ, N60_STAGE_MS_DECODE, N60_STAGE_FIR, N60_STAGE_COMPRESSOR,
-        N60_STAGE_EXPANDER, N60_STAGE_DYN_RESTORE, N60_STAGE_DYN_RESTORE_HPR, N60_STAGE_METER_OUT,
+        N60_STAGE_EXPANDER, N60_STAGE_DYN_RESTORE_HPR, N60_STAGE_METER_OUT,
     ].reduce(into: Set<UInt32>()) { $0.insert($1.rawValue) }
 
     /// A copy with the AU rack's EXTERNAL stage on lanes 0..<laneCount (both stereo lanes by default; every program lane

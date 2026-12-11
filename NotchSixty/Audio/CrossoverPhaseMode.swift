@@ -62,9 +62,10 @@ enum CrossoverLatencyBudget: String, Codable, CaseIterable, Identifiable, Sendab
 
     /// The whole frames of `seconds` at `sampleRate`. E38 S19 (Q31): the Music-only budget is shared with the Transients & Contrast
     /// separation engine, so it gives up `restoreFrames` (250 ms less its latency); Standard (100 ms) is unchanged.
+    /// E38 S20 (G80): the arithmetic is the core's (`n60_restore_hpr_crossover_budget_frames`).
     func frames(sampleRate: Double, restoreFrames: Int = 0) -> Int {
-        let whole = Int((seconds * sampleRate).rounded(.down))
-        return self == .musicOnly ? max(whole - max(restoreFrames, 0), 0) : whole
+        let shared = self == .musicOnly ? UInt32(clamping: max(restoreFrames, 0)) : 0
+        return Int(n60_restore_hpr_crossover_budget_frames(seconds, sampleRate, shared))
     }
 }
 

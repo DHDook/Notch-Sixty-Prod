@@ -424,11 +424,6 @@ target_link_libraries(n60core_mb_nband_test PRIVATE n60core)
 target_include_directories(n60core_mb_nband_test PRIVATE tests)
 add_test(NAME n60core_mb_nband COMMAND n60core_mb_nband_test)
 
-# E38 S13: dynamics restore (ABI v62).
-add_executable(n60core_dynamics_restore_test tests/test_dynamics_restore.cpp)
-target_link_libraries(n60core_dynamics_restore_test PRIVATE n60core)
-target_include_directories(n60core_dynamics_restore_test PRIVATE tests src)
-add_test(NAME n60core_dynamics_restore COMMAND n60core_dynamics_restore_test)
 # E38 S17: the HPR separator (core/src/restore_hpr).
 add_executable(n60core_restore_hpr_split_test tests/test_restore_hpr_split.cpp)
 target_link_libraries(n60core_restore_hpr_split_test PRIVATE n60core)

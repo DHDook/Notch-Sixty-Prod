@@ -505,7 +505,8 @@ void auditedKinds() {
             case N60_STAGE_LANE_DELAY: case N60_STAGE_PROBE_FEED: continue;
             default: break;
         }
-        // ABI v55 (E23 S9): SYMMETRY (20) and the DELTA pair (50, 51) are retired; G113: they are checked below, not skipped.
+        // ABI v55 (E23 S9): SYMMETRY (20) and the DELTA pair (50, 51) are retired, and in v65 (E38 S20) DYN_RESTORE (58);
+        // G113: they are checked below, not skipped.
         if (n60::isRetiredStageKind(k)) continue;
         check(n60::idleClassOf(k) != n60::IdleClass::Unaudited, "a real stage kind is audited", static_cast<double>(k));
     }
@@ -518,16 +519,17 @@ void auditedKinds() {
 // kind put on one of these numbers fails here and cannot hide behind the audited-kinds skip above.
 void retiredKindsNeverReused() {
     gCase = "retired kinds";
-    const uint32_t expected[] = {20u, 50u, 51u};
+    const uint32_t expected[] = {20u, 50u, 51u, 58u};  // E38 S20 (ABI v65): 58, the dynamics restore's gain engine
     uint32_t listed = 0;
     for (uint32_t k = 0; k <= N60_STAGE_DITHER + 8u; ++k) listed += n60::isRetiredStageKind(k) ? 1u : 0u;
-    check(listed == 3u, "exactly the three retired kinds are listed", listed);
+    check(listed == 4u, "exactly the four retired kinds are listed", listed);
     for (uint32_t kind : expected) {
         check(n60::isRetiredStageKind(kind), "listed as retired", kind);
         check(n60::idleClassOf(kind) == n60::IdleClass::Unaudited, "a retired kind refuses idle", kind);
         for (double rate : kRates) {
-            for (uint32_t paramCount : {0u, 1u, 4u}) {
-                float params[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+            // 14: shaped like a real v64 DYN_RESTORE description (the gain engine's parameter count).
+            for (uint32_t paramCount : {0u, 1u, 4u, 14u}) {
+                float params[14] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
                 n60_stage_desc st[2] = {};
                 st[0].structSize = sizeof(n60_stage_desc);
                 st[0].kind = kind;
@@ -605,23 +607,8 @@ std::vector<float> binauralParams(uint32_t taps, uint32_t tailTaps, bool elevati
     return p;
 }
 
-// E38 S13: the dynamics-restore block from the core's own builder (defaults, or Amount 100% at a given character).
-std::vector<float> restoreParams(double rate, float amount, float character) {
-    n60_restore_settings s{};
-    s.structSize = sizeof s;
-    n60_restore_default_settings(&s);
-    s.attacks = amount * std::min(1.0f, 2.0f * character);
-    s.contrast = amount * (1.0f - character) * (1.0f - character);
-    std::vector<float> p(N60_RESTORE_PARAM_COUNT);
-    n60_restore_build_params(&s, rate, p.data(), N60_RESTORE_PARAM_COUNT, nullptr);
-    return p;
-}
-
 void lastKindsAt(double rate) {
     const uint64_t both = maskOf(0, 2);
-    twinCase("dynamics restore", rate, [&](Built &b) { b.add(N60_STAGE_DYN_RESTORE, 20, restoreParams(rate, 0.5f, 0.5f), both); });
-    twinCase("dynamics restore punch", rate, [&](Built &b) { b.add(N60_STAGE_DYN_RESTORE, 20, restoreParams(rate, 1.0f, 1.0f), both); });
-    twinCase("dynamics restore contrast", rate, [&](Built &b) { b.add(N60_STAGE_DYN_RESTORE, 20, restoreParams(rate, 1.0f, 0.0f), both); });
     twinCase("stereo crossover LR24", rate, [&](Built &b) { b.add(N60_STAGE_STEREO_CROSSOVER, 20, {900, 0, 0, 1, 0, 1, 80, 0.7f}, 0, 0, 1); });
     twinCase("stereo crossover 12 values", rate, [&](Built &b) {
         b.add(N60_STAGE_STEREO_CROSSOVER, 20, {70, 0, 0, 0.8f, 1, 0, 80, 0.7f, N60_GRAPH_FILTER_LINKWITZ_RILEY, 8, N60_GRAPH_FILTER_BUTTERWORTH, 6}, 0, 0, 1);
