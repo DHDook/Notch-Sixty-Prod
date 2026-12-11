@@ -76,6 +76,25 @@ bool N60SpeakerDriverProcessingSnapshotSetBus(
     return true;
 }
 
+bool N60SpeakerDriverProcessingBusScalars(
+    double delayMilliseconds,
+    double trimDB,
+    double limiterThresholdDBFS,
+    double sampleRate,
+    N60SpeakerDriverBusScalars *out
+) {
+    if (out == NULL) return false;
+    const double exactDelay = delayMilliseconds * sampleRate / 1000.0;
+    const double integerDelay = floor(exactDelay);
+    if (!(integerDelay >= 0.0) || !(integerDelay < (double)N60_SPEAKER_DRIVER_MAX_DELAY_FRAMES)) return false;
+    out->integerDelayFrames = (uint32_t)integerDelay;
+    out->fractionalDelay = (float)(exactDelay - integerDelay);
+    out->trimLinear = (float)pow(10.0, trimDB / 20.0);
+    out->limiterThresholdLinear = (float)pow(10.0, limiterThresholdDBFS / 20.0);
+    out->limiterReleaseCoefficient = (float)exp(-1.0 / (0.050 * sampleRate));
+    return true;
+}
+
 bool N60SpeakerDriverProcessingRuntimeConfigure(
     N60SpeakerDriverProcessingRuntime *runtime,
     N60SpeakerDriverProcessingSnapshot snapshot

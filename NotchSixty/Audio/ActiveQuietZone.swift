@@ -138,16 +138,30 @@ struct ActiveQuietZoneComplex:
         imaginary: 0
     )
 
+    // E21 S15 part 3e (G104): the complex maths runs in the core (n60/anc_design.h v3); this type only carries values.
+    init(real: Double, imaginary: Double) {
+        self.real = real
+        self.imaginary = imaginary
+    }
+
+    init(_ value: n60_anc_complex) {
+        self.init(real: value.re, imaginary: value.im)
+    }
+
+    var core: n60_anc_complex {
+        n60_anc_complex(re: real, im: imaginary)
+    }
+
     var magnitude: Double {
-        hypot(real, imaginary)
+        n60_anc_complex_abs(core)
     }
 
     var magnitudeDB: Double {
-        20 * log10(max(magnitude, 1.0e-15))
+        n60_anc_complex_db(core)
     }
 
     var phaseRadians: Double {
-        atan2(imaginary, real)
+        n60_anc_complex_arg(core)
     }
 
     var conjugate: ActiveQuietZoneComplex {
@@ -161,20 +175,14 @@ struct ActiveQuietZoneComplex:
         lhs: ActiveQuietZoneComplex,
         rhs: ActiveQuietZoneComplex
     ) -> ActiveQuietZoneComplex {
-        ActiveQuietZoneComplex(
-            real: lhs.real + rhs.real,
-            imaginary: lhs.imaginary + rhs.imaginary
-        )
+        ActiveQuietZoneComplex(n60_anc_complex_add(lhs.core, rhs.core))
     }
 
     static func - (
         lhs: ActiveQuietZoneComplex,
         rhs: ActiveQuietZoneComplex
     ) -> ActiveQuietZoneComplex {
-        ActiveQuietZoneComplex(
-            real: lhs.real - rhs.real,
-            imaginary: lhs.imaginary - rhs.imaginary
-        )
+        ActiveQuietZoneComplex(n60_anc_complex_sub(lhs.core, rhs.core))
     }
 
     static prefix func - (
@@ -190,82 +198,42 @@ struct ActiveQuietZoneComplex:
         lhs: ActiveQuietZoneComplex,
         rhs: ActiveQuietZoneComplex
     ) -> ActiveQuietZoneComplex {
-        ActiveQuietZoneComplex(
-            real:
-                lhs.real * rhs.real
-                - lhs.imaginary * rhs.imaginary,
-            imaginary:
-                lhs.real * rhs.imaginary
-                + lhs.imaginary * rhs.real
-        )
+        ActiveQuietZoneComplex(n60_anc_complex_mul(lhs.core, rhs.core))
     }
 
     static func * (
         lhs: ActiveQuietZoneComplex,
         rhs: Double
     ) -> ActiveQuietZoneComplex {
-        ActiveQuietZoneComplex(
-            real: lhs.real * rhs,
-            imaginary: lhs.imaginary * rhs
-        )
+        ActiveQuietZoneComplex(n60_anc_complex_scale(lhs.core, rhs))
     }
 
     static func / (
         lhs: ActiveQuietZoneComplex,
         rhs: Double
     ) -> ActiveQuietZoneComplex {
-        ActiveQuietZoneComplex(
-            real: lhs.real / rhs,
-            imaginary: lhs.imaginary / rhs
-        )
+        ActiveQuietZoneComplex(n60_anc_complex_div_real(lhs.core, rhs))
     }
 
     static func / (
         lhs: ActiveQuietZoneComplex,
         rhs: ActiveQuietZoneComplex
     ) -> ActiveQuietZoneComplex {
-        let denominator =
-            rhs.real * rhs.real
-            + rhs.imaginary * rhs.imaginary
-        guard denominator.isFinite,
-              denominator > 1.0e-24 else {
-            return ActiveQuietZoneComplex(
-                real: .nan,
-                imaginary: .nan
-            )
-        }
-        return ActiveQuietZoneComplex(
-            real:
-                (
-                    lhs.real * rhs.real
-                    + lhs.imaginary * rhs.imaginary
-                ) / denominator,
-            imaginary:
-                (
-                    lhs.imaginary * rhs.real
-                    - lhs.real * rhs.imaginary
-                ) / denominator
-        )
+        ActiveQuietZoneComplex(n60_anc_complex_div(lhs.core, rhs.core))
     }
 
     var unitPhase: ActiveQuietZoneComplex? {
-        let size = magnitude
-        guard size.isFinite, size > 1.0e-12 else {
+        var unit = n60_anc_complex()
+        guard n60_anc_complex_unit(core, &unit) != 0 else {
             return nil
         }
-        return self / size
+        return ActiveQuietZoneComplex(unit)
     }
 
     func scaled(toMaximumMagnitude maximum: Double)
         -> ActiveQuietZoneComplex
     {
-        guard maximum.isFinite,
-              maximum >= 0,
-              magnitude > maximum,
-              magnitude > 0 else {
-            return self
-        }
-        return self * (maximum / magnitude)
+        ActiveQuietZoneComplex(n60_anc_complex_limit(core, maximum))
     }
 }
 
@@ -307,18 +275,7 @@ struct ActiveQuietZoneRuntimeTarget: Equatable, Sendable {
             throw ActiveQuietZoneError.invalidConfiguration
         }
 
-        let maximumPerTone = pow(
-            10,
-            configuration.maximumPerSourceTonePeakDBFS / 20
-        )
-        let maximumAggregate = pow(
-            10,
-            configuration.maximumAggregateSourcePeakDBFS / 20
-        )
-        var leftAggregate = 0.0
-        var rightAggregate = 0.0
         var seen: [Double] = []
-
         for tone in tones {
             guard tone.frequencyHz.isFinite,
                   tone.frequencyHz >= configuration.minimumFrequencyHz,
@@ -327,34 +284,33 @@ struct ActiveQuietZoneRuntimeTarget: Equatable, Sendable {
                   tone.leftOutput.imaginary.isFinite,
                   tone.rightOutput.real.isFinite,
                   tone.rightOutput.imaginary.isFinite,
-                  tone.leftOutput.magnitude
-                    <= maximumPerTone + 1.0e-9,
-                  tone.rightOutput.magnitude
-                    <= maximumPerTone + 1.0e-9,
                   !seen.contains(where: {
                       abs($0 - tone.frequencyHz) < 0.001
                   }) else {
                 throw ActiveQuietZoneError.invalidConfiguration
             }
             seen.append(tone.frequencyHz)
-            leftAggregate += tone.leftOutput.magnitude
-            rightAggregate += tone.rightOutput.magnitude
         }
-        guard leftAggregate <= maximumAggregate + 1.0e-9,
-              rightAggregate <= maximumAggregate + 1.0e-9 else {
+        // The per-tone and aggregate peak limits are checked in the core.
+        let left = tones.map(\.leftOutput.core)
+        let right = tones.map(\.rightOutput.core)
+        guard n60_aqz_tones_within_limits(
+            left,
+            right,
+            UInt32(tones.count),
+            configuration.maximumPerSourceTonePeakDBFS,
+            configuration.maximumAggregateSourcePeakDBFS
+        ) != 0 else {
             throw ActiveQuietZoneError.invalidConfiguration
         }
         return self
     }
 
     var maximumSourceMagnitude: Double {
-        max(
-            tones.reduce(0.0) {
-                $0 + $1.leftOutput.magnitude
-            },
-            tones.reduce(0.0) {
-                $0 + $1.rightOutput.magnitude
-            }
+        n60_aqz_maximum_source_magnitude(
+            tones.map(\.leftOutput.core),
+            tones.map(\.rightOutput.core),
+            UInt32(tones.count)
         )
     }
 
@@ -473,19 +429,15 @@ struct ActiveQuietZonePlanner: Sendable {
         observedSourcePhasor: ActiveQuietZoneComplex,
         scheduledCoefficient: ActiveQuietZoneComplex
     ) throws -> ActiveQuietZoneComplex {
-        guard observedSourcePhasor.real.isFinite,
-              observedSourcePhasor.imaginary.isFinite,
-              scheduledCoefficient.real.isFinite,
-              scheduledCoefficient.imaginary.isFinite,
-              observedSourcePhasor.magnitude > 1.0e-8,
-              scheduledCoefficient.magnitude > 1.0e-8,
-              let phase = (
-                observedSourcePhasor
-                    / scheduledCoefficient
-              ).unitPhase else {
+        var phase = n60_anc_complex()
+        guard n60_aqz_phase_basis(
+            observedSourcePhasor.core,
+            scheduledCoefficient.core,
+            &phase
+        ) == N60_ANC_DESIGN_OK else {
             throw ActiveQuietZoneError.invalidDisturbance
         }
-        return phase
+        return ActiveQuietZoneComplex(phase)
     }
 
     func runtimeCoefficient(
@@ -494,17 +446,19 @@ struct ActiveQuietZonePlanner: Sendable {
         oscillatorPhaseBasis:
             ActiveQuietZoneComplex
     ) throws -> ActiveQuietZoneComplex {
-        guard let basis = oscillatorPhaseBasis.unitPhase else {
+        var result = n60_anc_complex()
+        switch n60_aqz_runtime_coefficient(
+            sourcePhasorInMicrophoneBasis.core,
+            oscillatorPhaseBasis.core,
+            &result
+        ) {
+        case N60_ANC_DESIGN_OK:
+            return ActiveQuietZoneComplex(result)
+        case N60_AQZ_ERR_NONFINITE:
+            throw ActiveQuietZoneError.nonFiniteSolution
+        default:
             throw ActiveQuietZoneError.invalidDisturbance
         }
-        let result =
-            sourcePhasorInMicrophoneBasis
-            * basis.conjugate
-        guard result.real.isFinite,
-              result.imaginary.isFinite else {
-            throw ActiveQuietZoneError.nonFiniteSolution
-        }
-        return result
     }
 
     func eligibleTones(
@@ -586,25 +540,17 @@ struct ActiveQuietZonePlanner: Sendable {
             throw ActiveQuietZoneError.invalidImpulseResponse
         }
 
-        let omega =
-            2 * Double.pi * frequencyHz / sampleRate
-        var real = 0.0
-        var imaginary = 0.0
-        for (index, value) in impulseResponse.enumerated() {
-            let phase = omega * Double(index)
-            let sample = Double(value)
-            real += sample * cos(phase)
-            imaginary -= sample * sin(phase)
-        }
-        let result = ActiveQuietZoneComplex(
-            real: real,
-            imaginary: imaginary
-        )
-        guard result.real.isFinite,
-              result.imaginary.isFinite else {
+        var result = n60_anc_complex()
+        guard n60_aqz_fir_bin(
+            impulseResponse,
+            UInt32(impulseResponse.count),
+            frequencyHz,
+            sampleRate,
+            &result
+        ) == N60_ANC_DESIGN_OK else {
             throw ActiveQuietZoneError.invalidImpulseResponse
         }
-        return result
+        return ActiveQuietZoneComplex(result)
     }
 
     /// Exact-frequency peak phasor using a Hann-weighted complex projection.
@@ -633,39 +579,17 @@ struct ActiveQuietZonePlanner: Sendable {
             throw ActiveQuietZoneError.invalidDisturbance
         }
 
-        let omega =
-            2 * Double.pi * frequencyHz / sampleRate
-        let denominator = Double(samples.count - 1)
-        var real = 0.0
-        var imaginary = 0.0
-        var windowSum = 0.0
-        for index in samples.indices {
-            let window =
-                0.5
-                - 0.5
-                    * cos(
-                        2 * Double.pi * Double(index)
-                            / denominator
-                    )
-            let sample = Double(samples[index]) * window
-            let phase = omega * Double(index)
-            real += sample * cos(phase)
-            imaginary -= sample * sin(phase)
-            windowSum += window
-        }
-        guard windowSum > 1.0e-12 else {
+        var result = n60_anc_complex()
+        guard n60_aqz_tone_phasor(
+            samples,
+            UInt32(samples.count),
+            frequencyHz,
+            sampleRate,
+            &result
+        ) == N60_ANC_DESIGN_OK else {
             throw ActiveQuietZoneError.invalidDisturbance
         }
-        let scale = 2.0 / windowSum
-        let result = ActiveQuietZoneComplex(
-            real: real * scale,
-            imaginary: imaginary * scale
-        )
-        guard result.real.isFinite,
-              result.imaginary.isFinite else {
-            throw ActiveQuietZoneError.invalidDisturbance
-        }
-        return result
+        return ActiveQuietZoneComplex(result)
     }
 
     /// Single-error-point, two-source regularized least-energy inverse.
@@ -690,154 +614,40 @@ struct ActiveQuietZonePlanner: Sendable {
                 frequencyHz
             )
         }
-        guard disturbance.real.isFinite,
-              disturbance.imaginary.isFinite,
-              disturbance.magnitude > 1.0e-12 else {
-            throw ActiveQuietZoneError.invalidDisturbance
-        }
-        guard availableInjectionPeak.isFinite,
-              availableInjectionPeak > 0 else {
-            throw ActiveQuietZoneError
-                .insufficientOutputHeadroom
-        }
-
-        let pathPower =
-            pow(leftSecondaryPath.magnitude, 2)
-            + pow(rightSecondaryPath.magnitude, 2)
-        guard pathPower.isFinite,
-              pathPower > 1.0e-12 else {
-            throw ActiveQuietZoneError.unusableSecondaryPath
-        }
-
-        var left: ActiveQuietZoneComplex
-        var right: ActiveQuietZoneComplex
+        var bassMode = N60_ANC_BASS_FREE
+        var lambdaScale = 1.0
         switch bassConditioning {
-        case .free, .tikhonov:
-            var lambdaScale = 1.0
-            if case .tikhonov(let scale) = bassConditioning {
-                lambdaScale = max(scale, 1)
-            }
-            let lambda =
-                max(
-                    pathPower * configuration.regularization
-                        * lambdaScale,
-                    1.0e-12
-                )
-            let denominator = pathPower + lambda
-            left =
-                -(leftSecondaryPath.conjugate * disturbance)
-                / denominator
-            right =
-                -(rightSecondaryPath.conjugate * disturbance)
-                / denominator
+        case .free:
+            break
+        case .tikhonov(let scale):
+            bassMode = N60_ANC_BASS_TIKHONOV
+            lambdaScale = scale
         case .commonMode:
-            // E26 S3: one weight driven equally into L and R. This is the single-actuator optimum for the summed
-            // path, so L and R cannot fight and the shared sub is driven no harder than one channel would.
-            let summed = leftSecondaryPath + rightSecondaryPath
-            let summedPower = pow(summed.magnitude, 2)
-            guard summedPower.isFinite,
-                  summedPower > 1.0e-12 else {
-                throw ActiveQuietZoneError.unusableSecondaryPath
-            }
-            let lambda = max(
-                summedPower * configuration.regularization,
-                1.0e-12
-            )
-            let weight =
-                -(summed.conjugate * disturbance)
-                / (summedPower + lambda)
-            left = weight
-            right = weight
+            bassMode = N60_ANC_BASS_COMMON
         }
-
-        let perToneMaximum = Self.linearPeak(
-            dbfs: configuration
-                .maximumPerSourceTonePeakDBFS
+        var input = n60_aqz_stereo_input(
+            disturbance: disturbance.core,
+            leftPath: leftSecondaryPath.core,
+            rightPath: rightSecondaryPath.core,
+            availableInjectionPeak: availableInjectionPeak,
+            perTonePeakDBFS: configuration.maximumPerSourceTonePeakDBFS,
+            aggregatePeakDBFS: configuration.maximumAggregateSourcePeakDBFS,
+            regularization: configuration.regularization,
+            targetReductionDB: configuration.targetReductionDB,
+            bassMode: bassMode,
+            lambdaScale: lambdaScale
         )
-        let aggregateMaximum = min(
-            Self.linearPeak(
-                dbfs: configuration
-                    .maximumAggregateSourcePeakDBFS
-            ),
-            availableInjectionPeak
-        )
-        guard aggregateMaximum > 0 else {
-            throw ActiveQuietZoneError
-                .insufficientOutputHeadroom
-        }
-
-        let candidateMaximum = max(
-            left.magnitude,
-            right.magnitude
-        )
-        let permittedMaximum = min(
-            perToneMaximum,
-            aggregateMaximum
-        )
-        let safetyScale = candidateMaximum > permittedMaximum
-            ? permittedMaximum / candidateMaximum
-            : 1.0
-        left = left * safetyScale
-        right = right * safetyScale
-
-        let cancellationContribution =
-            leftSecondaryPath * left
-            + rightSecondaryPath * right
-
-        // Do not chase theoretical silence. If the regularized/headroom-bounded
-        // solution can exceed the requested reduction, scale it back to the
-        // smallest injection that reaches the configured target. This preserves
-        // reserve for program peaks and reduces sensitivity to model error.
-        let targetMagnitude =
-            disturbance.magnitude
-            * pow(10, -configuration.targetReductionDB / 20)
-        var targetScale = 1.0
-        let fullResidual =
-            disturbance + cancellationContribution
-        if fullResidual.magnitude < targetMagnitude {
-            var low = 0.0
-            var high = 1.0
-            for _ in 0..<48 {
-                let middle = (low + high) * 0.5
-                let residual =
-                    disturbance
-                    + cancellationContribution * middle
-                if residual.magnitude <= targetMagnitude {
-                    high = middle
-                } else {
-                    low = middle
-                }
-            }
-            targetScale = high
-            left = left * targetScale
-            right = right * targetScale
-        }
-
-        let predictedResidual =
-            disturbance
-            + leftSecondaryPath * left
-            + rightSecondaryPath * right
-        let predictedReductionDB =
-            20
-            * log10(
-                max(disturbance.magnitude, 1.0e-15)
-                    / max(
-                        predictedResidual.magnitude,
-                        1.0e-15
-                    )
-            )
-        let combinedScale = safetyScale * targetScale
-
-        guard left.real.isFinite,
-              left.imaginary.isFinite,
-              right.real.isFinite,
-              right.imaginary.isFinite,
-              predictedResidual.real.isFinite,
-              predictedResidual.imaginary.isFinite,
-              predictedReductionDB.isFinite,
-              combinedScale.isFinite,
-              combinedScale > 0,
-              combinedScale <= 1 else {
+        var result = n60_aqz_stereo_result()
+        switch n60_aqz_solve_stereo(&input, &result) {
+        case N60_ANC_DESIGN_OK:
+            break
+        case N60_AQZ_ERR_DISTURBANCE:
+            throw ActiveQuietZoneError.invalidDisturbance
+        case N60_AQZ_ERR_HEADROOM:
+            throw ActiveQuietZoneError.insufficientOutputHeadroom
+        case N60_AQZ_ERR_PATH:
+            throw ActiveQuietZoneError.unusableSecondaryPath
+        default:
             throw ActiveQuietZoneError.nonFiniteSolution
         }
 
@@ -846,12 +656,12 @@ struct ActiveQuietZonePlanner: Sendable {
             disturbance: disturbance,
             leftSecondaryPath: leftSecondaryPath,
             rightSecondaryPath: rightSecondaryPath,
-            leftOutput: left,
-            rightOutput: right,
-            safetyScale: combinedScale,
-            predictedResidual: predictedResidual,
-            predictedReductionDB: predictedReductionDB,
-            availableInjectionPeak: aggregateMaximum
+            leftOutput: ActiveQuietZoneComplex(result.left),
+            rightOutput: ActiveQuietZoneComplex(result.right),
+            safetyScale: result.safetyScale,
+            predictedResidual: ActiveQuietZoneComplex(result.predictedResidual),
+            predictedReductionDB: result.predictedReductionDB,
+            availableInjectionPeak: result.availableInjectionPeak
         )
     }
 
@@ -869,19 +679,11 @@ struct ActiveQuietZonePlanner: Sendable {
             throw ActiveQuietZoneError.invalidConfiguration
         }
 
-        let effectiveProgramDB =
-            headroomAttenuationDB
-            + ambientLevelRecoveryDB
-        let programPeak = pow(
-            10,
-            min(effectiveProgramDB, 0) / 20
+        return n60_aqz_available_injection_peak(
+            headroomAttenuationDB,
+            ambientLevelRecoveryDB,
+            configuration.maximumAggregateSourcePeakDBFS
         )
-        let fullScaleMargin = max(1 - programPeak, 0)
-        let hardAggregate = Self.linearPeak(
-            dbfs: configuration
-                .maximumAggregateSourcePeakDBFS
-        )
-        return min(fullScaleMargin, hardAggregate)
     }
 
     func verify(
@@ -921,11 +723,5 @@ struct ActiveQuietZonePlanner: Sendable {
             afterLevelDBFS: afterLevelDBFS,
             measuredReductionDB: reduction
         )
-    }
-
-    private static func linearPeak(
-        dbfs: Double
-    ) -> Double {
-        pow(10, dbfs / 20)
     }
 }

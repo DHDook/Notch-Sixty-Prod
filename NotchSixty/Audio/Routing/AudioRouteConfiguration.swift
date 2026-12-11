@@ -712,19 +712,21 @@ extension SpeakerDriverProcessingConfiguration {
                 coefficients.append(sections[0].coefficients)
             }
 
-            let exactDelay = configuration.delayMilliseconds * sampleRate / 1_000.0
-            let integerDelay = floor(exactDelay)
-            guard integerDelay >= 0,
-                  integerDelay < Double(N60_SPEAKER_DRIVER_MAX_DELAY_FRAMES) else {
+            // E21 S15 part 3e (G109): the delay split, dB-to-linear trim and ceiling and the 50 ms release
+            // coefficient come from the core.
+            var scalars = N60SpeakerDriverBusScalars()
+            guard N60SpeakerDriverProcessingBusScalars(
+                configuration.delayMilliseconds,
+                configuration.trimDB,
+                configuration.limiterThresholdDBFS,
+                sampleRate,
+                &scalars
+            ) else {
                 throw SpeakerDriverProcessingError.invalidDelay(
                     bus: configuration.bus,
                     value: configuration.delayMilliseconds
                 )
             }
-            let fractionalDelay = Float(exactDelay - integerDelay)
-            let trim = Float(pow(10.0, configuration.trimDB / 20.0))
-            let threshold = Float(pow(10.0, configuration.limiterThresholdDBFS / 20.0))
-            let release = Float(exp(-1.0 / (0.050 * sampleRate)))
 
             let configured = coefficients.withUnsafeBufferPointer { buffer in
                 N60SpeakerDriverProcessingSnapshotSetBus(
@@ -733,13 +735,13 @@ extension SpeakerDriverProcessingConfiguration {
                     configuration.enabled,
                     buffer.baseAddress,
                     UInt32(buffer.count),
-                    trim,
+                    scalars.trimLinear,
                     configuration.polarityInverted,
-                    UInt32(integerDelay),
-                    fractionalDelay,
+                    scalars.integerDelayFrames,
+                    scalars.fractionalDelay,
                     configuration.limiterEnabled,
-                    threshold,
-                    release
+                    scalars.limiterThresholdLinear,
+                    scalars.limiterReleaseCoefficient
                 )
             }
             guard configured else {

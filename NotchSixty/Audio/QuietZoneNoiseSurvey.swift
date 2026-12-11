@@ -10,33 +10,19 @@ import Foundation
 ///   spreading slopes, core loudness N' = 0.08 (E_TQ/E0)^0.23 [(0.5 + 0.5 E/E_TQ)^0.23 - 1], with the
 ///   threshold in quiet from Terhardt's published approximation.
 enum QuietZoneNoiseWeighting {
+    // E21 S15 part 3e (G104): the weightings, Bark scale and threshold in quiet run in the core (n60/anc_design.h v3).
+
     /// A-weighting in dB (0 dB at 1 kHz).
-    static func aWeightingDB(_ f: Double) -> Double {
-        guard f > 0 else { return -200 }
-        let f2 = f * f
-        let ra = 12194.0 * 12194.0 * f2 * f2
-            / ((f2 + 20.6 * 20.6) * sqrt((f2 + 107.7 * 107.7) * (f2 + 737.9 * 737.9)) * (f2 + 12194.0 * 12194.0))
-        return 20 * log10(ra) + 2.0
-    }
+    static func aWeightingDB(_ f: Double) -> Double { n60_aqz_a_weighting_db(f) }
 
     /// C-weighting in dB (0 dB at 1 kHz).
-    static func cWeightingDB(_ f: Double) -> Double {
-        guard f > 0 else { return -200 }
-        let f2 = f * f
-        let rc = 12194.0 * 12194.0 * f2 / ((f2 + 20.6 * 20.6) * (f2 + 12194.0 * 12194.0))
-        return 20 * log10(rc) + 0.06
-    }
+    static func cWeightingDB(_ f: Double) -> Double { n60_aqz_c_weighting_db(f) }
 
     /// Bark (critical-band rate) of a frequency (Zwicker and Terhardt).
-    static func bark(_ f: Double) -> Double {
-        13 * atan(0.00076 * f) + 3.5 * atan(pow(f / 7500, 2))
-    }
+    static func bark(_ f: Double) -> Double { n60_aqz_bark(f) }
 
     /// Threshold in quiet, dB SPL (Terhardt).
-    static func thresholdInQuietDB(_ f: Double) -> Double {
-        let k = max(f, 20) / 1000
-        return 3.64 * pow(k, -0.8) - 6.5 * exp(-0.6 * pow(k - 3.3, 2)) + 0.001 * pow(k, 4)
-    }
+    static func thresholdInQuietDB(_ f: Double) -> Double { n60_aqz_threshold_in_quiet_db(f) }
 }
 
 /// One third-octave band of the survey: its level in dB SPL.
@@ -104,12 +90,26 @@ enum QuietZoneNoiseSurvey {
         "Quiet Zone cancels steady low-frequency noise (about 20-150 Hz) such as fans and hum. "
         + "It cannot cancel speech, random sounds or anything above about 150 Hz."
 
+    /// The core's class and predicted reduction for one band (E21 S15 part 3e).
+    private static func coreBand(_ band: QuietZoneSurveyBand, coherence: Double?) -> n60_aqz_noise_band_result {
+        var result = n60_aqz_noise_band_result()
+        n60_aqz_noise_band(
+            band.centerHz, band.levelDB, band.spreadDB, band.floorDB,
+            coherence == nil ? 0 : 1, coherence ?? 0, &result)
+        return result
+    }
+
+    private static func noiseClass(_ value: Int32) -> QuietZoneNoiseClass {
+        switch value {
+        case N60_AQZ_NOISE_CANCELLABLE_TONAL: return .cancellableTonal
+        case N60_AQZ_NOISE_NEEDS_REFERENCE: return .needsReference
+        case N60_AQZ_NOISE_ABOVE_ENVELOPE: return .aboveEnvelope
+        default: return .negligible
+        }
+    }
+
     static func classify(_ band: QuietZoneSurveyBand) -> QuietZoneNoiseClass {
-        if band.centerHz < lowestHz { return .negligible }
-        if band.centerHz > highestHz { return .aboveEnvelope }
-        let excess = band.levelDB - band.floorDB
-        if excess < minimumExcessDB { return .negligible }
-        return band.spreadDB <= maximumSteadySpreadDB ? .cancellableTonal : .needsReference
+        noiseClass(coreBand(band, coherence: nil).noiseClass)
     }
 
     /// `coherence` is the S24 broadband coherence in [0, 1], or nil when no reference was surveyed.
@@ -117,26 +117,13 @@ enum QuietZoneNoiseSurvey {
         var findings: [QuietZoneNoiseFinding] = []
         var masking: [Double] = []
         for band in bands.sorted(by: { $0.centerHz < $1.centerHz }) {
-            let cls = classify(band)
-            var reduction = 0.0
-            switch cls {
-            case .cancellableTonal:
-                reduction = min(band.levelDB - band.floorDB, maximumTonalReductionDB)
-            case .needsReference:
-                if let coherence {
-                    reduction = min(QuietZoneUpstreamAssessment.reductionBoundDB(coherence: coherence),
-                                    band.levelDB - band.floorDB)
-                }
-            case .aboveEnvelope:
-                if band.levelDB > QuietZoneNoiseWeighting.thresholdInQuietDB(band.centerHz) + minimumExcessDB {
-                    masking.append(band.centerHz)
-                }
-            case .negligible:
-                break
+            let result = coreBand(band, coherence: coherence)
+            if result.suggestMasking != 0 {
+                masking.append(band.centerHz)
             }
             findings.append(QuietZoneNoiseFinding(
-                centerHz: band.centerHz, noiseClass: cls, levelDB: band.levelDB,
-                predictedReductionDB: max(0, reduction)))
+                centerHz: band.centerHz, noiseClass: noiseClass(result.noiseClass), levelDB: band.levelDB,
+                predictedReductionDB: result.predictedReductionDB))
         }
         let before = annoyance(bands: bands.map { ($0.centerHz, $0.levelDB) })
         let reducedByHz = Dictionary(uniqueKeysWithValues: findings.map { ($0.centerHz, $0.predictedReductionDB) })
@@ -181,49 +168,19 @@ enum QuietZoneNoiseSurvey {
     // MARK: Annoyance
 
     static func annoyance(bands: [(Double, Double)]) -> QuietZoneAnnoyanceEstimate {
-        func sum(_ weight: (Double) -> Double) -> Double {
-            let power = bands.reduce(0.0) { $0 + pow(10, ($1.1 + weight($1.0)) / 10) }
-            return power > 0 ? 10 * log10(power) : -200
-        }
+        let centers = bands.map(\.0)
+        let levels = bands.map(\.1)
+        let count = UInt32(bands.count)
         return QuietZoneAnnoyanceEstimate(
-            loudnessSone: loudness(bands: bands),
-            dBA: sum(QuietZoneNoiseWeighting.aWeightingDB),
-            dBC: sum(QuietZoneNoiseWeighting.cWeightingDB))
+            loudnessSone: n60_aqz_loudness_sone(centers, levels, count),
+            dBA: n60_aqz_weighted_level_db(centers, levels, count, 0),
+            dBC: n60_aqz_weighted_level_db(centers, levels, count, 1))
     }
 
-    /// Stationary loudness estimate in sone from third-octave levels in dB SPL.
+    /// Stationary loudness estimate in sone from third-octave levels in dB SPL (core).
     static func loudness(bands: [(Double, Double)]) -> Double {
-        let step = 0.25
-        let grid = stride(from: step, through: 24.0, by: step).map { $0 }
-        var excitation = [Double](repeating: 0, count: grid.count)
-        for (f, level) in bands where f > 0 && level.isFinite {
-            let z0 = QuietZoneNoiseWeighting.bark(f)
-            let upper = 24 + 0.23 / (f / 1000) - 0.2 * level
-            for (i, z) in grid.enumerated() {
-                let slope = z < z0 ? 27 * (z0 - z) : max(upper, 3) * (z - z0)
-                excitation[i] += pow(10, (level - slope) / 10)
-            }
-        }
-        var total = 0.0
-        for (i, z) in grid.enumerated() where excitation[i] > 0 {
-            let f = barkToHz(z)
-            let eTQ = pow(10, QuietZoneNoiseWeighting.thresholdInQuietDB(f) / 10)
-            let n = 0.08 * pow(eTQ, 0.23) * (pow(0.5 + 0.5 * excitation[i] / eTQ, 0.23) - 1)
-            total += max(0, n) * step
-        }
-        return total * loudnessCalibration
+        n60_aqz_loudness_sone(bands.map(\.0), bands.map(\.1), UInt32(bands.count))
     }
 
-    /// Calibrated so a 1 kHz third-octave band at 40 dB SPL reads about 1 sone.
-    static let loudnessCalibration = 1.73
-
-    static func barkToHz(_ z: Double) -> Double {
-        // Invert by bisection; monotonic.
-        var lo = 20.0, hi = 20_000.0
-        for _ in 0..<40 {
-            let mid = (lo + hi) / 2
-            if QuietZoneNoiseWeighting.bark(mid) < z { lo = mid } else { hi = mid }
-        }
-        return (lo + hi) / 2
-    }
+    static func barkToHz(_ z: Double) -> Double { n60_aqz_bark_to_hz(z) }
 }
