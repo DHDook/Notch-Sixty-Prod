@@ -266,8 +266,12 @@ enum AmbientCompensationResponseModel {
         frequencies.withUnsafeMutableBufferPointer {
             n60_measure_log_spaced(lowHz, highHz, UInt32(pointCount), $0.baseAddress)
         }
-        let sections = [low, presence, detail].flatMap {
-            [Double($0.b0), Double($0.b1), Double($0.b2), Double($0.a1), Double($0.a2)]
+        var sections: [Double] = []
+        for section in [low, presence, detail] {
+            let b: [Double] = [Double(section.b0), Double(section.b1), Double(section.b2)]
+            let a: [Double] = [Double(section.a1), Double(section.a2)]
+            sections.append(contentsOf: b)
+            sections.append(contentsOf: a)
         }
         var gains = [Double](repeating: 0, count: pointCount)
         sections.withUnsafeBufferPointer { c in

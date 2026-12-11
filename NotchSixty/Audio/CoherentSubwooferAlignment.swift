@@ -215,6 +215,7 @@ struct CoherentSubwooferAlignmentPlanner: Sendable {
             throw CoherentSubwooferAlignmentError.evidenceIdentityMismatch
         }
 
+        let halfOctaves = options.crossoverBandOctaves / 2
         let indices = Self.crossoverBandIndices(
             referenceGrid, crossoverFrequencyHz: crossoverFrequencyHz,
             octaves: options.crossoverBandOctaves)
