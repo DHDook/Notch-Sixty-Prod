@@ -18,7 +18,7 @@
 extern "C" {
 #endif
 
-#define N60_MEASURE_ABI_VERSION 15 /* v15 (E21 S15 part 3d): live spectrogram ring, colour map, bit activity and the analysis sample-ring helpers (n60_measure_live_spectrogram_*, n60_measure_bit_activity_*, n60_measure_ring_*, n60_measure_deinterleave), listening-test and capture statistics (n60_measure_binomial_tail_p, n60_measure_impulse_snr_db, n60_measure_octave_grid, n60_measure_fir_band_level_db, n60_measure_power_mean_from_db); v14 (E21 S15 part 3b, #958): programme loudness meter (n60_measure_loudness_*, n60_measure_kweighting_design) and spectrum display shaping (n60_measure_display_*); v13 is E21 S15 part 3a (#957, loopback probe); v12 (E21 S15 part 2): analysis meters (n60_measure_meter_*: true peak and crest, K-weighted balance, per-band correlation, third-octave RTA) and the analysis view helpers (n60_measure_stereo_view, n60_measure_mix_channels, n60_measure_peak_abs); v11 (E21 S15): program-analyser maths (n60_measure_analyser_*: FFT size, phase correlation, goniometer rotation, dB clamp, peak hold); v10 (E21 S14 part 5): complex DFT plan (n60_measure_dft_plan_*); v9 (E21 S14 part 2): power spectrum, spectrum plan and linear convolution (n60_measure_power_spectrum, n60_measure_spectrum_plan_*, n60_measure_convolve); v8 (E11 S12): distortion and compression against level (n60_measure_level_*, n60_measure_multitone_*); v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
+#define N60_MEASURE_ABI_VERSION 17 /* v17 (E21 S15 part 3g, G108): routing and capture shaping (n60_measure_edge_fade, n60_measure_band_inverse_db, n60_measure_l2_norm), level matching (n60_measure_level_match_lanes, n60_measure_trim_pair, n60_measure_trimmed_difference_db, n60_measure_power_mean_db) and delayed trimmed taps (n60_measure_gain_delay_taps); v16 is claimed by E21 S15 part 3f; v15 (E21 S15 part 3d): live spectrogram ring, colour map, bit activity and the analysis sample-ring helpers (n60_measure_live_spectrogram_*, n60_measure_bit_activity_*, n60_measure_ring_*, n60_measure_deinterleave), listening-test and capture statistics (n60_measure_binomial_tail_p, n60_measure_impulse_snr_db, n60_measure_octave_grid, n60_measure_fir_band_level_db, n60_measure_power_mean_from_db); v14 (E21 S15 part 3b, #958): programme loudness meter (n60_measure_loudness_*, n60_measure_kweighting_design) and spectrum display shaping (n60_measure_display_*); v13 is E21 S15 part 3a (#957, loopback probe); v12 (E21 S15 part 2): analysis meters (n60_measure_meter_*: true peak and crest, K-weighted balance, per-band correlation, third-octave RTA) and the analysis view helpers (n60_measure_stereo_view, n60_measure_mix_channels, n60_measure_peak_abs); v11 (E21 S15): program-analyser maths (n60_measure_analyser_*: FFT size, phase correlation, goniometer rotation, dB clamp, peak hold); v10 (E21 S14 part 5): complex DFT plan (n60_measure_dft_plan_*); v9 (E21 S14 part 2): power spectrum, spectrum plan and linear convolution (n60_measure_power_spectrum, n60_measure_spectrum_plan_*, n60_measure_convolve); v8 (E11 S12): distortion and compression against level (n60_measure_level_*, n60_measure_multitone_*); v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
 
 #define N60_MEASURE_OK 0
 #define N60_MEASURE_ERR_ARGUMENT (-1)
@@ -1225,6 +1225,56 @@ double n60_measure_fir_band_level_db(const float *taps, uint64_t count, double s
                                      double per_octave);
 /* Mean linear power of dB values: (1 / n) sum 10^(db / 10). 0 for none. */
 double n60_measure_power_mean_from_db(const double *db, uint64_t count);
+/* 10 log10 of n60_measure_power_mean_from_db: the power-mean level in dB of a dB response (ABI v17, E21 S15 part 3g).
+ * -inf when the mean is 0 (null, empty or all-silent input). */
+double n60_measure_power_mean_db(const double *db, uint64_t count);
+
+/* ---- Routing and capture shaping, level matching (ABI v17, E21 S15 part 3g, G108) ----
+ *
+ * Small offline maths the shell's routing files (BRIRCapture, RoomCorrectionABX, BlindComparisonService's
+ * ComparisonLevelMatch) used to compute in Swift. Control plane only: no allocation, no state, deterministic, never
+ * called from an audio callback. */
+/* In place: a half-Hann fade-in over min(pre_roll_frames / 2, count / 4) samples, gain 0.5 - 0.5 cos(pi (i + 0.5) / n),
+ * and a fade-out over the last count / 4, gain 0.5 + 0.5 cos(pi (i + 0.5) / n). Nothing for NULL. */
+void n60_measure_edge_fade(float *taps, uint64_t count, uint64_t pre_roll_frames);
+/* The headphone-to-ear inverse (BRIR capture, design note 11): averages `spectrum_count` power spectra of
+ * `fft_size / 2` bins each (bin k at k rate / fft_size; bin 0 unused), smooths to 1/6 octave on a 1/12-octave grid from
+ * 20 Hz to min(20 kHz, 0.45 rate) (mean power over bins ceil(f 2^(-1/12) / bin) .. floor(f 2^(1/12) / bin)), inverts
+ * about the mean level over 200 Hz to 2 kHz, clamps to [-max_cut_db, +max_boost_db] and fades to 0 dB by a raised
+ * cosine over 20 to 40 Hz and from min(14 kHz, 0.4 rate) to the top. Writes the grid and gains (dB); *out_count gets the
+ * point count. Returns 1, or 0 for a NULL pointer, fft_size below 4, capacity below the grid, an empty reference band
+ * or a reference band point with no bins or no power (below -250 dB). */
+#define N60_MEASURE_BAND_INVERSE_MAX_POINTS 128u
+int32_t n60_measure_band_inverse_db(const double *const *spectra, uint32_t spectrum_count, uint64_t fft_size,
+                                    double sample_rate, double max_boost_db, double max_cut_db, double *out_hz,
+                                    double *out_gain_db, uint64_t capacity, uint64_t *out_count);
+/* sqrt(sum x^2) in double; 0 for NULL. */
+double n60_measure_l2_norm(const float *x, uint64_t count);
+/* Level match of two sides from per-lane linear powers (decision 27, E12 S26): each side's level is 10 log10 of its
+ * mean lane power, the louder side is trimmed down to the quieter one (gain at most 1), and the remaining difference
+ * is the largest per-lane |(dB A + trim A) - (dB B + trim B)|. */
+typedef struct n60_measure_level_match {
+    uint32_t struct_size; /* sizeof(n60_measure_level_match) */
+    uint32_t reserved;
+    double level_a_db;
+    double level_b_db;
+    double gain_a;
+    double gain_b;
+    double remaining_difference_db;
+} n60_measure_level_match;
+/* Returns 1, or 0 for a NULL pointer, count 0, a short struct_size or a power that is not finite and positive. */
+int32_t n60_measure_level_match_lanes(const double *powers_a, const double *powers_b, uint64_t count,
+                                      n60_measure_level_match *out);
+/* Linear trims that bring two levels (dB) to the lower: gain = 10^((min - level) / 20). Returns 1, or 0 for NULL
+ * outputs or a level that is not finite. */
+int32_t n60_measure_trim_pair(double level_a_db, double level_b_db, double *gain_a, double *gain_b);
+/* The level difference left after the trims: |(level_a + 20 log10 gain_a) - (level_b + 20 log10 gain_b)|. NaN for a
+ * gain that is not finite and positive. */
+double n60_measure_trimmed_difference_db(double level_a_db, double gain_a, double level_b_db, double gain_b);
+/* `delay` zeros, then each tap times `gain` (in double, rounded to float). Returns delay + count, the frames written,
+ * or 0 for a NULL pointer, a gain that is not finite or capacity below delay + count. */
+uint64_t n60_measure_gain_delay_taps(const float *taps, uint64_t count, double gain, uint64_t delay, float *out,
+                                     uint64_t capacity);
 
 /* ---- Programme loudness meter (ABI v14, E21 S15 part 3b, G96) ----
  *

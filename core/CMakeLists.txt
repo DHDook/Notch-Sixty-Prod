@@ -877,6 +877,13 @@ add_test(NAME n60core_measure_spectrogram COMMAND n60core_measure_spectrogram_te
 add_executable(n60core_measure_shell_stats_test tests/test_measure_shell_stats.cpp)
 target_link_libraries(n60core_measure_shell_stats_test PRIVATE n60core)
 add_test(NAME n60core_measure_shell_stats COMMAND n60core_measure_shell_stats_test)
+# E21 S15 part 3g (G107, G108): routing and headphone responses, the headphone PEQ fit, and capture shaping and level match.
+add_executable(n60core_eq_routing_response_test tests/test_eq_routing_response.cpp)
+target_link_libraries(n60core_eq_routing_response_test PRIVATE n60core)
+add_test(NAME n60core_eq_routing_response COMMAND n60core_eq_routing_response_test)
+add_executable(n60core_measure_capture_shaping_test tests/test_measure_capture_shaping.cpp)
+target_link_libraries(n60core_measure_capture_shaping_test PRIVATE n60core)
+add_test(NAME n60core_measure_capture_shaping COMMAND n60core_measure_capture_shaping_test)
 
 # E23 S7a: late blocks and the overload shed (ABI v54). The test needs graph.cpp built with -DN60_GRAPH_PROFILE for the
 # render-cost hook (graph_debug.hpp). E1 nightly fix (4 Dec 2026): that copy is its own static library, linked before n60core,

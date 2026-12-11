@@ -24,13 +24,8 @@ struct RoutingImportedFIR: Codable, Equatable, Sendable {
     /// The response in dB on `RoutingBoostGuard.grid(sampleRate:)` (the boost guard reads it without running the taps).
     var gridDB: [Float]
 
-    /// The declared group delay: the position of the largest tap (the first one on a tie).
-    var groupDelayFrames: Int {
-        var best = 0
-        var peak: Float = 0
-        for (index, tap) in taps.enumerated() where abs(tap) > peak { peak = abs(tap); best = index }
-        return best
-    }
+    /// The declared group delay: the position of the largest tap (the first one on a tie; `n60_eq_fir_peak_index`).
+    var groupDelayFrames: Int { Int(n60_eq_fir_peak_index(taps, UInt32(taps.count))) }
     var latencyFrames: Int { Self.partitionLatencyFrames + groupDelayFrames }
     var latencyMilliseconds: Double { Double(latencyFrames) / sampleRate * 1_000 }
     var peakGainDB: Double { Double(gridDB.max() ?? 0) }
@@ -45,25 +40,19 @@ struct RoutingImportedFIR: Codable, Equatable, Sendable {
         return nil
     }
 
-    /// E8 S16 (G29): the complex response at `hz` with the declared group delay removed (the graph pads every other output
-    /// by that delay, so it is the shape the speaker sums with). Direct evaluation in double precision with a rotating
-    /// phasor; 32,768 taps cost about a millisecond a point, so callers cache it (`SpeakerRoutingEditorModel`).
+    /// E8 S16 (G29): the complex response at each of `frequencies` with the declared group delay removed (the graph pads
+    /// every other output by that delay, so it is the shape the speaker sums with). The core evaluates it directly in
+    /// double precision (`n60_eq_fir_delayed_response`); 32,768 taps cost about a millisecond a point, so callers cache it
+    /// (`SpeakerRoutingEditorModel`). A frequency at or below 0 reads 1.
+    func responses(atHz frequencies: [Double]) -> (re: [Double], im: [Double]) {
+        RoutingResponseCore.firDelayedResponse(taps: taps, sampleRate: sampleRate > 0 ? sampleRate : 1,
+                                               delayFrames: groupDelayFrames, frequencies: frequencies)
+    }
+
     func response(atHz hz: Double) -> (re: Double, im: Double) {
-        guard hz > 0, sampleRate > 0, !taps.isEmpty else { return (1, 0) }
-        let w = 2 * Double.pi * hz / sampleRate
-        let peak = Double(groupDelayFrames)
-        let stepRe = cos(w), stepIm = -sin(w)           // e^{-jw} per tap
-        var rotRe = 1.0, rotIm = 0.0
-        var re = 0.0, im = 0.0
-        for tap in taps {
-            let t = Double(tap)
-            re += t * rotRe
-            im += t * rotIm
-            (rotRe, rotIm) = (rotRe * stepRe - rotIm * stepIm, rotRe * stepIm + rotIm * stepRe)
-        }
-        // e^{+jw peak}: take the declared delay out.
-        let aRe = cos(w * peak), aIm = sin(w * peak)
-        return (re * aRe - im * aIm, re * aIm + im * aRe)
+        guard sampleRate > 0 else { return (1, 0) }
+        let r = responses(atHz: [hz])
+        return (r.re[0], r.im[0])
     }
 
     /// The boost guard's value at grid point `index` of `count` (the peak when the grid is not the stored one).

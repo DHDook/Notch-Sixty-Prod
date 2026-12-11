@@ -219,24 +219,12 @@ struct HeadphoneAutoFitResult: Sendable {
 }
 
 enum HeadphoneAutoFitter {
-    static let peakQs = [0.5, 1.0, 2.0]
-    static let refinementQs = [0.5, 0.7, 1.0, 1.4, 2.0, 2.8, 4.0]
-    static let lowShelfHz = 105.0
-    static let highShelfHz = 10_000.0
-    static let shelfQ = 0.7
+    // The candidate Q ladder (0.5, 1, 2), the refinement ladder, the 105 Hz and 10 kHz shelves at Q 0.7 and the 0.25 dB
+    // gain step live in the core fit (`n60_eq_fit_peq`). These limits are the shell's policy, passed in.
     static let minimumGainDB = -12.0
     static let maximumBoostDB = 6.0
     static let maximumBoostAbove10kHzDB = 3.0
-    static let gainStepDB = 0.25
     static let refinementSweeps = 3
-
-    static func boostLimit(_ band: HeadphoneCorrectionEQBand) -> Double {
-        (band.type == .highShelf || band.frequencyHz > 10_000) ? maximumBoostAbove10kHzDB : maximumBoostDB
-    }
-
-    static func clampedGain(_ gain: Double, for band: HeadphoneCorrectionEQBand) -> Double {
-        min(boostLimit(band), max(minimumGainDB, gain))
-    }
 
     private static func bandID(ear: Int, index: Int) -> UUID {
         UUID(uuid: (0x4E, 0x31, 0x33, 0x53, 0x32, UInt8(ear), UInt8(index >> 8), UInt8(index & 0xFF),
@@ -288,35 +276,13 @@ enum HeadphoneAutoFitter {
     }
 
     /// Magnitude of one band in dB from the RBJ cookbook coefficients in double precision, which is what the
-    /// HEADPHONE stage designs and runs (`designBiquad` in the core). The Swift preview quantises to float, which
-    /// is off by up to 0.2 dB at low frequencies at the highest rates.
+    /// HEADPHONE stage designs and runs (`designBiquad` in the core). E21 S15 part 3g (G107): evaluated by the core
+    /// (`n60_eq_bands_response`, STRICT); nil when the band or the frequency is outside (0, fs / 2) or the design fails.
     static func bandMagnitudeDB(_ band: HeadphoneCorrectionEQBand, frequencyHz hz: Double, sampleRate: Double) -> Double? {
-        guard band.frequencyHz > 0, band.frequencyHz < sampleRate / 2, band.q > 0, band.gainDB.isFinite,
-              hz > 0, hz < sampleRate / 2 else { return nil }
-        let w0 = 2 * Double.pi * band.frequencyHz / sampleRate
-        let cw = cos(w0), alpha = sin(w0) / (2 * band.q)
-        let A = pow(10, band.gainDB / 40)
-        let b: (Double, Double, Double), a: (Double, Double, Double)
-        switch band.type {
-        case .peaking:
-            b = (1 + alpha * A, -2 * cw, 1 - alpha * A); a = (1 + alpha / A, -2 * cw, 1 - alpha / A)
-        case .lowShelf:
-            let beta = 2 * A.squareRoot() * alpha
-            b = (A * ((A + 1) - (A - 1) * cw + beta), 2 * A * ((A - 1) - (A + 1) * cw), A * ((A + 1) - (A - 1) * cw - beta))
-            a = ((A + 1) + (A - 1) * cw + beta, -2 * ((A - 1) + (A + 1) * cw), (A + 1) + (A - 1) * cw - beta)
-        case .highShelf:
-            let beta = 2 * A.squareRoot() * alpha
-            b = (A * ((A + 1) + (A - 1) * cw + beta), -2 * A * ((A - 1) + (A + 1) * cw), A * ((A + 1) + (A - 1) * cw - beta))
-            a = ((A + 1) - (A - 1) * cw + beta, 2 * ((A - 1) - (A + 1) * cw), (A + 1) - (A - 1) * cw - beta)
-        }
-        let w = 2 * Double.pi * hz / sampleRate
-        func power(_ c: (Double, Double, Double)) -> Double {
-            let re = c.0 + c.1 * cos(w) + c.2 * cos(2 * w), im = -(c.1 * sin(w) + c.2 * sin(2 * w))
-            return re * re + im * im
-        }
-        let ratio = power(b) / power(a)
-        guard ratio.isFinite, ratio > 0 else { return nil }
-        return 10 * log10(ratio)
+        var enabled = band
+        enabled.enabled = true
+        return RoutingResponseCore.bandsDB([RoutingResponseCore.band(enabled)], sampleRate: sampleRate,
+                                           frequencies: [hz], options: N60_EQ_BANDS_STRICT)?.first
     }
 
     private struct EarFit {
@@ -324,114 +290,36 @@ enum HeadphoneAutoFitter {
         var before: Double, after: Double, worst: Double
     }
 
+    /// The fit options for `n60_eq_fit_peq`: target aligned over 250 Hz to 2.5 kHz, peaks and shelves, three
+    /// refinement sweeps, in double (the stage's own design).
+    static func coreOptions(_ options: HeadphoneAutoFitOptions, sampleRate: Double) -> n60_eq_fit_options {
+        var o = n60_eq_fit_options()
+        o.flags = N60_EQ_FIT_ALIGN_TARGET | N60_EQ_FIT_SHELVES
+        o.maxBands = UInt32(options.maximumBandsPerEar)
+        o.refinementSweeps = UInt32(refinementSweeps)
+        o.fitUpperHz = options.fitUpperHz
+        o.candidateTopHz = min(20_000.0, sampleRate * 0.45)
+        o.improvementDb = 0.02
+        o.minGainDb = minimumGainDB
+        o.maxBoostDb = maximumBoostDB
+        o.maxBoostHighDb = maximumBoostAbove10kHzDB
+        o.highBoostAboveHz = 10_000
+        return o
+    }
+
+    /// E21 S15 part 3g (G107): the greedy fit and its coordinate refinement run in the core (`n60_eq_fit_peq`; the
+    /// rule is documented there). This names the bands and sorts them by frequency.
     private static func fitEar(ear: Int, freqs: [Double], response: [Double], target: [Double],
                                sampleRate: Double, options: HeadphoneAutoFitOptions) throws -> EarFit {
-        let n = freqs.count
-        let weights = freqs.map { $0 <= options.fitUpperHz ? 1.0 : 0.0 }
-        let weightSum = max(1.0, weights.reduce(0, +))
-        // Align the target to the response by the mean difference over 250 Hz to 2.5 kHz.
-        let ref = (0 ..< n).filter { freqs[$0] >= 250 && freqs[$0] <= 2_500 }
-        let offset = ref.isEmpty ? 0 : ref.reduce(0.0) { $0 + response[$1] - target[$1] } / Double(ref.count)
-        let desired = (0 ..< n).map { target[$0] + offset - response[$0] }
-        func rmse(_ r: [Double]) -> Double {
-            var s = 0.0
-            for i in 0 ..< n { s += weights[i] * r[i] * r[i] }
-            return (s / weightSum).squareRoot()
+        guard let result = RoutingResponseCore.fitPEQ(
+            frequencies: freqs, response: response, target: target, sampleRate: sampleRate,
+            options: coreOptions(options, sampleRate: sampleRate)) else { throw OptionalAcousticResearchError.invalidEvidence }
+        let bands = RoutingResponseCore.bands(of: result).enumerated().map {
+            RoutingResponseCore.headphoneBand($0.element, id: bandID(ear: ear, index: $0.offset))
         }
-        func bandResponse(_ band: HeadphoneCorrectionEQBand) -> [Double]? {
-            var out = [Double](); out.reserveCapacity(n)
-            for f in freqs {
-                guard let m = bandMagnitudeDB(band, frequencyHz: f, sampleRate: sampleRate) else { return nil }
-                out.append(m)
-            }
-            return out
-        }
-        let top = min(20_000.0, sampleRate * 0.45)
-        var bands: [HeadphoneCorrectionEQBand] = []
-        var responses: [[Double]] = []
-        var residual = desired
-        var current = rmse(residual)
-        let original = current
-
-        func make(_ type: HeadphoneCorrectionFilterType, _ hz: Double, _ gain: Double, _ q: Double) -> HeadphoneCorrectionEQBand {
-            var band = HeadphoneCorrectionEQBand(enabled: true, type: type, frequencyHz: hz, gainDB: 0, q: q)
-            band.gainDB = clampedGain(gain, for: band)
-            return band
-        }
-        func trial(_ band: HeadphoneCorrectionEQBand, replacing index: Int?) -> (residual: [Double], rmse: Double, response: [Double])? {
-            guard let response = bandResponse(band) else { return nil }
-            var next = residual
-            for i in 0 ..< n {
-                next[i] -= response[i]
-                if let index { next[i] += responses[index][i] }
-            }
-            return (next, rmse(next), response)
-        }
-
-        // Greedy search: peaks at the worst residual points plus the two shelf candidates.
-        for _ in 0 ..< options.maximumBandsPerEar {
-            var candidates: [HeadphoneCorrectionEQBand] = []
-            let ranked = (0 ..< n).filter { weights[$0] > 0 }.sorted {
-                let a = abs(residual[$0]), b = abs(residual[$1])
-                return a != b ? a > b : $0 < $1
-            }
-            for i in ranked.prefix(12) {
-                for q in peakQs { candidates.append(make(.peaking, freqs[i], residual[i], q)) }
-            }
-            let low = (0 ..< n).filter { freqs[$0] <= 150 }
-            if !low.isEmpty {
-                candidates.append(make(.lowShelf, lowShelfHz, low.reduce(0.0) { $0 + residual[$1] } / Double(low.count), shelfQ))
-            }
-            let high = (0 ..< n).filter { freqs[$0] >= 8_000 && weights[$0] > 0 }
-            if !high.isEmpty, options.fitUpperHz > 8_000 {
-                candidates.append(make(.highShelf, highShelfHz, high.reduce(0.0) { $0 + residual[$1] } / Double(high.count), shelfQ))
-            }
-            var best: (band: HeadphoneCorrectionEQBand, residual: [Double], rmse: Double, response: [Double])?
-            for band in candidates where band.frequencyHz < top {
-                guard let t = trial(band, replacing: nil), t.rmse + 0.02 < current,
-                      t.rmse < (best?.rmse ?? .infinity) else { continue }
-                best = (band, t.residual, t.rmse, t.response)
-            }
-            guard var chosen = best else { break }
-            chosen.band.id = bandID(ear: ear, index: bands.count)
-            bands.append(chosen.band); responses.append(chosen.response)
-            residual = chosen.residual; current = chosen.rmse
-        }
-
-        // Deterministic refinement: coordinate search, accepted only on an RMSE drop.
-        for _ in 0 ..< refinementSweeps {
-            for index in bands.indices {
-                var moves: [(inout HeadphoneCorrectionEQBand) -> Void] = []
-                let step = pow(2.0, 1.0 / 12.0)
-                moves.append { $0.frequencyHz *= step }
-                moves.append { $0.frequencyHz /= step }
-                moves.append { band in
-                    let k = refinementQs.enumerated().min { abs($0.element - band.q) < abs($1.element - band.q) }!.offset
-                    if k + 1 < refinementQs.count { band.q = refinementQs[k + 1] }
-                }
-                moves.append { band in
-                    let k = refinementQs.enumerated().min { abs($0.element - band.q) < abs($1.element - band.q) }!.offset
-                    if k > 0 { band.q = refinementQs[k - 1] }
-                }
-                moves.append { $0.gainDB += gainStepDB }
-                moves.append { $0.gainDB -= gainStepDB }
-                for (moveIndex, move) in moves.enumerated() {
-                    // Gain moves repeat while they keep helping.
-                    for _ in 0 ..< (moveIndex >= 4 ? 16 : 1) {
-                        var proposed = bands[index]
-                        move(&proposed)
-                        proposed.gainDB = clampedGain(proposed.gainDB, for: proposed)
-                        guard proposed != bands[index], proposed.frequencyHz >= 20, proposed.frequencyHz < top,
-                              let t = trial(proposed, replacing: index), t.rmse + 1e-9 < current else { break }
-                        bands[index] = proposed; responses[index] = t.response
-                        residual = t.residual; current = t.rmse
-                    }
-                }
-            }
-        }
-        let worst = (0 ..< n).filter { weights[$0] > 0 }.map { abs(residual[$0]) - abs(desired[$0]) }.max() ?? 0
         let sorted = bands.sorted { ($0.frequencyHz, $0.id.uuidString) < ($1.frequencyHz, $1.id.uuidString) }
-        return EarFit(bands: sorted, before: original, after: current, worst: worst)
+        return EarFit(bands: sorted, before: result.rmseBeforeDb, after: result.rmseAfterDb,
+                      worst: result.worstRegressionDb)
     }
 }
 

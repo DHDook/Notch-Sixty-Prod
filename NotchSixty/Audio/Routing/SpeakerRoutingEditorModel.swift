@@ -506,37 +506,38 @@ final class SpeakerRoutingEditorModel: ObservableObject {
 
     // MARK: Plots
 
-    /// Complex response of one way (crossover filters, driver EQ, Linkwitz transform, imported FIR, trim and polarity)
-    /// at `hz`. A FIR is skipped in low-latency mode, as it is in the played graph.
-    func wayResponse(_ way: RoutedWay, atHz hz: Double) -> (re: Double, im: Double)? {
-        var re = 1.0, im = 0.0
-        do {
-            for (spec, high) in [(way.highPass, true), (way.lowPass, false)] {
-                guard let spec else { continue }
-                let r = try CrossoverCore.design(spec, highPass: high, sampleRate: context.sampleRate)
-                    .response(atHz: hz)
-                (re, im) = (re * r.re - im * r.im, re * r.im + im * r.re)
-            }
-        } catch { return nil }
+    /// E21 S15 part 3g (G107): one way's inputs for the core's way response (crossover filters, driver EQ, Linkwitz
+    /// transform, imported FIR, trim and polarity); nil when a crossover design fails. A FIR is skipped in low-latency
+    /// mode, as it is in the played graph.
+    private func coreWay(_ way: RoutedWay, frequencies: [Double]) -> RoutingResponseCore.Way? {
+        let rate = context.sampleRate
+        guard let sections = RoutingResponseCore.filterSections(highPass: way.highPass, lowPass: way.lowPass,
+                                                                sampleRate: rate) else { return nil }
+        var core = RoutingResponseCore.Way()
+        core.sections = sections
         // E8 A5: a linear-phase way plays the cascade's magnitude with the shared delay removed, so its drawn phase is zero.
-        if way.realisation == .fir, way.highPass != nil || way.lowPass != nil {
-            (re, im) = ((re * re + im * im).squareRoot(), 0)
-        }
+        core.zeroPhaseFilters = way.realisation == .fir
         // E8 S16 (G28): the driver EQ and the Linkwitz transform shape the plotted way as they do the played one.
-        for section in way.eq {
-            let r = Self.eqSectionResponse(section, sampleRate: context.sampleRate, atHz: hz)
-            (re, im) = (re * r.re - im * r.im, re * r.im + im * r.re)
-        }
-        if let lt = way.linkwitz, let r = Self.linkwitzResponse(lt, sampleRate: context.sampleRate, atHz: hz) {
-            (re, im) = (re * r.re - im * r.im, re * r.im + im * r.re)
-        }
+        core.bands = way.eq.map { RoutingResponseCore.band($0, skip: !(0...8).contains($0.type)) }
+        if let lt = way.linkwitz, lt.isValid(sampleRate: rate) { core.linkwitz = lt }
         // G29: an imported FIR plays unless low-latency mode skips it; its response is cached per way and frequency.
-        if let fir = way.importedFIR, !context.lowLatency, fir.problem(graphRate: context.sampleRate) == nil {
-            let r = firResponse(fir, wayID: way.id, atHz: hz)
-            (re, im) = (re * r.re - im * r.im, re * r.im + im * r.re)
+        if let fir = way.importedFIR, !context.lowLatency, fir.problem(graphRate: rate) == nil {
+            core.fir = firResponses(fir, wayID: way.id, frequencies: frequencies)
         }
-        let gain = pow(10, way.trimDB / 20) * (way.polarityInverted ? -1 : 1)
-        return (re * gain, im * gain)
+        core.gainDB = way.trimDB
+        core.inverted = way.polarityInverted
+        return core
+    }
+
+    /// Complex response of one way at each of `frequencies`, from the core.
+    func wayResponses(_ way: RoutedWay, frequencies: [Double]) -> (re: [Double], im: [Double])? {
+        guard let core = coreWay(way, frequencies: frequencies) else { return nil }
+        return RoutingResponseCore.ways([core], sampleRate: context.sampleRate, frequencies: frequencies)
+    }
+
+    /// Complex response of one way at `hz`.
+    func wayResponse(_ way: RoutedWay, atHz hz: Double) -> (re: Double, im: Double)? {
+        wayResponses(way, frequencies: [hz]).map { ($0.re[0], $0.im[0]) }
     }
 
     /// Cached imported-FIR responses (G29), per way. An entry holds the file it was computed from and is dropped when the
@@ -544,67 +545,50 @@ final class SpeakerRoutingEditorModel: ObservableObject {
     /// never grows it without limit.
     private var firCache: [UUID: (fir: RoutingImportedFIR, values: [Double: (re: Double, im: Double)])] = [:]
 
-    private func firResponse(_ fir: RoutingImportedFIR, wayID: UUID, atHz hz: Double) -> (re: Double, im: Double) {
-        var entry = firCache[wayID]
-        if entry?.fir != fir || (entry?.values.count ?? 0) > 4_096 { entry = (fir, [:]) }
-        if let hit = entry?.values[hz] { firCache[wayID] = entry; return hit }
-        let value = fir.response(atHz: hz)
-        entry?.values[hz] = value
+    private func firResponses(_ fir: RoutingImportedFIR, wayID: UUID,
+                              frequencies: [Double]) -> (re: [Double], im: [Double]) {
+        var entry = firCache[wayID] ?? (fir, [:])
+        if entry.fir != fir || entry.values.count > 4_096 { entry = (fir, [:]) }
+        var missing: [Double] = []
+        for hz in frequencies where entry.values[hz] == nil && !missing.contains(hz) { missing.append(hz) }
+        if !missing.isEmpty {
+            let computed = fir.responses(atHz: missing)
+            for (i, hz) in missing.enumerated() { entry.values[hz] = (computed.re[i], computed.im[i]) }
+        }
         firCache[wayID] = entry
-        return value
+        let values = frequencies.map { entry.values[$0] ?? (1, 0) }
+        return (values.map(\.re), values.map(\.im))
     }
 
-    /// Complex response of one driver EQ section at `hz`, from the core's double-precision design (the one the engine
-    /// uses); a section the design cannot make counts as unity.
-    nonisolated static func eqSectionResponse(_ section: RoutingEQSection, sampleRate: Double, atHz hz: Double) -> (re: Double, im: Double) {
-        guard (0...8).contains(section.type) else { return (1, 0) }
-        let type = N60BiquadFilterType(rawValue: UInt32(section.type))
-        var c = [Double](repeating: 0, count: 5)
-        guard N60BiquadDesignDouble(type, sampleRate, section.frequencyHz, section.gainDB, section.q, &c) else { return (1, 0) }
-        let w = 2 * Double.pi * hz / sampleRate
-        let nr = c[0] + c[1] * cos(w) + c[2] * cos(2 * w), ni = -(c[1] * sin(w) + c[2] * sin(2 * w))
-        let dr = 1 + c[3] * cos(w) + c[4] * cos(2 * w), di = -(c[3] * sin(w) + c[4] * sin(2 * w))
-        let d2 = max(dr * dr + di * di, 1e-30)
-        return ((nr * dr + ni * di) / d2, (ni * dr - nr * di) / d2)
-    }
-
-    /// Complex response of a Linkwitz transform at `hz`, from the core's deviation-form design.
-    nonisolated static func linkwitzResponse(_ lt: RoutingLinkwitz, sampleRate: Double, atHz hz: Double) -> (re: Double, im: Double)? {
-        var v = [Double](repeating: 0, count: 5)
-        guard lt.isValid(sampleRate: sampleRate), hz > 0, hz < sampleRate / 2,
-              N60BiquadDesignLinkwitzTransformDeviation(sampleRate, lt.f0Hz, lt.q0, lt.fpHz, lt.qp, &v) else { return nil }
-        let w = 2 * Double.pi * hz / sampleRate
-        let yr = 1 - cos(w), yi = sin(w)               // y = 1 - 1/z at z = e^{jw}
-        let y2 = (yr * yr - yi * yi, 2 * yr * yi)
-        let num = (v[0] + v[1] * yr + v[2] * y2.0, v[1] * yi + v[2] * y2.1)
-        let d2 = 1 - v[3] - v[4]
-        let den = (v[3] + v[4] * yr + d2 * y2.0, v[4] * yi + d2 * y2.1)
-        let m = max(den.0 * den.0 + den.1 * den.1, 1e-30)
-        return ((num.0 * den.0 + num.1 * den.1) / m, (num.1 * den.0 - num.0 * den.1) / m)
+    /// One way's magnitude (dB, floored at -240 dB) at each of `frequencies`.
+    func wayMagnitudesDB(_ way: RoutedWay, frequencies: [Double]) -> [Double]? {
+        wayResponses(way, frequencies: frequencies).map { RoutingResponseCore.magnitudeDB(re: $0.re, im: $0.im, floor: 1e-12) }
     }
 
     func wayMagnitudeDB(_ way: RoutedWay, atHz hz: Double) -> Double? {
-        guard let r = wayResponse(way, atHz: hz) else { return nil }
-        return 20 * log10(max(1e-12, (r.re * r.re + r.im * r.im).squareRoot()))
+        wayMagnitudesDB(way, frequencies: [hz])?.first
     }
 
-    /// The complex sum of a speaker's ways, in dB.
-    func summedMagnitudeDB(_ speaker: RoutedSpeaker, atHz hz: Double) -> Double? {
-        var re = 0.0, im = 0.0
+    /// The complex sum of a speaker's ways, in dB, at each of `frequencies`.
+    func summedMagnitudesDB(_ speaker: RoutedSpeaker, frequencies: [Double]) -> [Double]? {
+        var ways: [RoutingResponseCore.Way] = []
         for way in speaker.ways {
-            guard let r = wayResponse(way, atHz: hz) else { return nil }
-            re += r.re
-            im += r.im
+            guard let core = coreWay(way, frequencies: frequencies) else { return nil }
+            ways.append(core)
         }
-        return 20 * log10(max(1e-12, (re * re + im * im).squareRoot()))
+        guard let sum = RoutingResponseCore.ways(ways, sampleRate: context.sampleRate, frequencies: frequencies) else {
+            return nil
+        }
+        return RoutingResponseCore.magnitudeDB(re: sum.re, im: sum.im, floor: 1e-12)
+    }
+
+    func summedMagnitudeDB(_ speaker: RoutedSpeaker, atHz hz: Double) -> Double? {
+        summedMagnitudesDB(speaker, frequencies: [hz])?.first
     }
 
     /// Log-spaced plot frequencies, 20 Hz to the lesser of 20 kHz and 0.45 of the rate.
     func plotFrequencies(points: Int = 200) -> [Double] {
-        let top = min(20_000, 0.45 * context.sampleRate)
-        let low = 20.0
-        guard points > 1, top > low else { return [low] }
-        return (0..<points).map { low * pow(top / low, Double($0) / Double(points - 1)) }
+        RoutingResponseCore.logGrid(sampleRate: context.sampleRate, points: points)
     }
 
     private func mutate(_ change: (inout SpeakerRoutingConfiguration) -> Void) {

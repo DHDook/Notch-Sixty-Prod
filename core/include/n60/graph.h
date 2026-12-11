@@ -1096,6 +1096,129 @@ uint32_t n60_eq_display_log_grid(double lower, double upper, uint32_t count, dou
 uint32_t n60_eq_display_peak_decimate(const double *samples, uint64_t length, uint32_t points, double *outValues,
                                       uint64_t *outFirstIndex);
 
+/* E21 S15 part 3g (G107): one core response for the routing editor, the boost guard, the crossover alignment and the
+ * headphone pages (no graph ABI bump: functions and three new structs, no existing layout change). Replaces the five
+ * Swift biquad response copies. Control plane only (main or worker thread), never the audio callback. Sources: the RBJ
+ * Audio EQ Cookbook designs the stage runs (n60_eq_design_section), the response of a rational H(z) on the unit circle,
+ * and the Linkwitz transform (Linkwitz 1980) evaluated in the analog domain at the bilinear pre-warped frequency
+ * W = 2 fs tan(pi f / fs), which equals the digital response of the pre-warped bilinear design exactly and stays
+ * accurate at 384 kHz. Deterministic (fixed evaluation order); nothing allocates except n60_eq_fit_peq (see there). */
+typedef struct n60_eq_band_spec {
+    uint32_t type;      /* N60BiquadFilterType (0..8, or a matched type 16..24) */
+    uint32_t flags;     /* N60_EQ_BAND_SKIP: the band contributes nothing (a disabled band) */
+    double frequencyHz;
+    double gainDb;
+    double q;
+} n60_eq_band_spec;
+#define N60_EQ_BAND_SKIP 1u
+/* Options for n60_eq_bands_response. */
+#define N60_EQ_BANDS_FLOAT 1u  /* round each design to float, the coefficients a float biquad stage runs */
+#define N60_EQ_BANDS_STRICT 2u /* fail (return 0) when a band's design is refused, a frequency is outside (0, fs / 2),
+                                  or a band's |N|^2 or |D|^2 is at or below 1e-24 or not finite at a frequency; without
+                                  it a refused band is unity and the magnitude is floored at 1e-12 (-240 dB) */
+/* The cascade of `bands` at each frequency: outRe and outIm the complex product (either may be NULL), outDb the sum of
+ * each band's 10 log10(|N|^2 / |D|^2) (may be NULL). Returns 1, or 0 for a NULL bands with bandCount > 0, NULL
+ * frequencies with count > 0, a rate that is not finite and positive, or a STRICT failure. */
+int32_t n60_eq_bands_response(const n60_eq_band_spec *bands, uint32_t bandCount, double sampleRate, uint32_t options,
+                              const double *frequencies, uint32_t count, double *outRe, double *outIm, double *outDb);
+/* The Linkwitz transform (s^2 + (w0/q0) s + w0^2) / (s^2 + (wp/qp) s + wp^2) at s = jW, all three pre-warped; outDb is
+ * 20 log10 of the magnitude floored at 1e-12. A frequency outside (0, fs / 2) reads 1 + 0j (0 dB). Returns 1, or 0 when
+ * f0, fp, q0 or qp is not finite and positive, f0 or fp is at or above fs / 2, or a needed pointer is NULL. */
+int32_t n60_eq_linkwitz_response(double sampleRate, double f0Hz, double q0, double fpHz, double qp,
+                                 const double *frequencies, uint32_t count, double *outRe, double *outIm, double *outDb);
+/* An FIR's complex response with `delayFrames` taken out (H(f) e^{+j w delay}), by direct evaluation in double with a
+ * rotating phasor: about tapCount operations a point. A frequency at or below 0 (or not finite) reads 1 + 0j. Returns 1,
+ * or 0 for NULL pointers, tapCount 0, a delay that is not finite or a rate that is not finite and positive. */
+int32_t n60_eq_fir_delayed_response(const float *taps, uint32_t tapCount, double sampleRate, double delayFrames,
+                                    const double *frequencies, uint32_t count, double *outRe, double *outIm);
+/* The index of the first tap of largest magnitude (an imported FIR's declared delay); 0 for NULL or tapCount 0. */
+uint32_t n60_eq_fir_peak_index(const float *taps, uint32_t tapCount);
+
+/* One loudspeaker way for n60_eq_ways_response: crossover filters, driver EQ, Linkwitz transform, imported FIR and trim. */
+typedef struct n60_eq_way_spec {
+    uint32_t structSize;            /* sizeof(n60_eq_way_spec); the array stride is the caller's sizeof, so this struct is frozen */
+    uint32_t flags;                 /* N60_EQ_WAY_* */
+    const double *filterSections;   /* filterSectionCount x 5 (b0, b1, b2, a1, a2; a0 = 1): high- and low-pass */
+    uint32_t filterSectionCount;
+    uint32_t bandCount;
+    const n60_eq_band_spec *bands;  /* driver EQ in double; a band the design refuses counts as unity */
+    double linkwitz[4];             /* f0 Hz, q0, fp Hz, qp; read with N60_EQ_WAY_LINKWITZ, unity when invalid */
+    const double *firRe;            /* the imported FIR's response at each frequency, or NULL for none */
+    const double *firIm;
+    double gainDb;                  /* trim */
+} n60_eq_way_spec;
+#define N60_EQ_WAY_FILTERS_ZERO_PHASE 1u /* a linear-phase way: the filters' magnitude with zero phase */
+#define N60_EQ_WAY_INVERT 2u             /* polarity inverted */
+#define N60_EQ_WAY_LINKWITZ 4u           /* the way has a Linkwitz transform */
+/* The complex sum of `ways` at each frequency (wayCount 1 gives one way's response). Each way is filters (as magnitude
+ * when ZERO_PHASE) x bands x Linkwitz x FIR x 10^(gainDb / 20) x (-1 when INVERT). Returns 1, or 0 for a NULL pointer,
+ * a short structSize, filterSectionCount above 64, or a rate that is not finite and positive. */
+int32_t n60_eq_ways_response(const n60_eq_way_spec *ways, uint32_t wayCount, double sampleRate,
+                             const double *frequencies, uint32_t count, double *outRe, double *outIm);
+/* 20 log10(max(|re + j im|, floorMagnitude)) for each point. Returns 1, or 0 for a NULL pointer or a floor that is
+ * not finite and positive. */
+int32_t n60_eq_complex_db(const double *re, const double *im, uint32_t count, double floorMagnitude, double *outDb);
+/* The index of the first largest a[i] + b[i] (b may be NULL) over the points with lowHz <= grid[i] and grid[i] <= highHz
+ * (grid[i] < highHz when highInclusive is 0); *outPeak (may be NULL) gets that value. Non-finite sums are skipped. -1 when no point is in range or count is above
+ * INT32_MAX. */
+int32_t n60_eq_grid_peak(const double *grid, const double *a, const double *b, uint32_t count, double lowHz,
+                         double highHz, int32_t highInclusive, double *outPeak);
+/* Level-matches `curve` to `reference` by one offset: the mean of reference - curve over the points with
+ * lowHz <= grid[i] <= highHz and reference[i] > referenceFloor. outShifted = curve + offset; *outMaxDeviation the largest
+ * |reference - shifted| over those points. With no such point outShifted = curve and the deviation is 0. Returns 1, or 0
+ * for a NULL pointer. */
+int32_t n60_eq_level_fit_curve(const double *curve, const double *reference, const double *grid, uint32_t count,
+                               double lowHz, double highHz, double referenceFloor, double *outShifted,
+                               double *outMaxDeviation);
+
+/* E21 S15 part 3g (G107): the greedy parametric-EQ fit of the headphone pages (HeadphoneAutoFitter and the research
+ * library's HeadphoneModelCorrectionDesigner). desired = target (+ the mean target-to-response offset over 250 Hz to
+ * 2.5 kHz with ALIGN_TARGET) - response; RMSE weights 1 at or below fitUpperHz and 0 above. Each round tries a peaking
+ * band at each of the 12 weighted points of largest |residual| (ties by index) with Q 0.5, 1 and 2 and the residual as
+ * gain, and with SHELVES a 105 Hz low shelf (Q 0.7, the mean residual at or below 150 Hz) and, when fitUpperHz > 8 kHz,
+ * a 10 kHz high shelf (the mean weighted residual at or above 8 kHz); candidates at or above candidateTopHz are skipped.
+ * Gains clamp to [minGainDb, limit], limit = maxBoostHighDb for a high shelf or above highBoostAboveHz, else maxBoostDb.
+ * The candidate of lowest RMSE wins when it beats the current RMSE by more than improvementDb; rounds stop at maxBands
+ * or when none does. Then refinementSweeps coordinate sweeps over the bands: frequency x and / 2^(1/12), Q one step up
+ * and down the ladder 0.5, 0.7, 1, 1.4, 2, 2.8, 4 (from the nearest rung), gain +/- 0.25 dB (repeated up to 16 times
+ * while it helps); a move is kept when the RMSE drops by more than 1e-9 and the band stays in [20 Hz, candidateTopHz).
+ * Bands are evaluated in double (float with FLOAT); a band the design refuses at any point is not a candidate.
+ * Off-thread design maths: allocates scratch (nothrow), never throws, single-threaded, deterministic. */
+#define N60_EQ_FIT_MAX_BANDS 16u
+#define N60_EQ_FIT_MAX_POINTS 8192u
+#define N60_EQ_FIT_MAX_SWEEPS 64u /* refinementSweeps above this is refused */
+#define N60_EQ_FIT_ALIGN_TARGET 1u
+#define N60_EQ_FIT_SHELVES 2u
+#define N60_EQ_FIT_FLOAT 4u
+typedef struct n60_eq_fit_options {
+    uint32_t structSize;       /* sizeof(n60_eq_fit_options) */
+    uint32_t flags;            /* N60_EQ_FIT_* */
+    uint32_t maxBands;         /* 1..N60_EQ_FIT_MAX_BANDS */
+    uint32_t refinementSweeps; /* 0 for greedy only */
+    double fitUpperHz;
+    double candidateTopHz;
+    double improvementDb;
+    double minGainDb;
+    double maxBoostDb;
+    double maxBoostHighDb;
+    double highBoostAboveHz;
+} n60_eq_fit_options;
+typedef struct n60_eq_fit_result {
+    uint32_t structSize;  /* sizeof(n60_eq_fit_result) */
+    uint32_t bandCount;
+    n60_eq_band_spec bands[N60_EQ_FIT_MAX_BANDS]; /* in the order they were chosen */
+    double rmseBeforeDb;
+    double rmseAfterDb;
+    double worstRegressionDb; /* the largest |residual| - |desired| over the weighted points (0 with none) */
+} n60_eq_fit_result;
+/* Returns 1, or 0 for a NULL pointer, count 0 or above N60_EQ_FIT_MAX_POINTS, a short structSize, maxBands outside
+ * 1..16, refinementSweeps above N60_EQ_FIT_MAX_SWEEPS, a rate that is not finite and positive, a non-finite frequency,
+ * response or target, a NaN option (the Hz limits may be +inf) or non-finite gain limits, or a failed scratch
+ * allocation. Candidates are evaluated strictly, so a grid point at or above fs / 2 leaves 0 bands (the result is
+ * still 1); callers keep their grids below 0.45 fs. */
+int32_t n60_eq_fit_peq(const double *frequencies, const double *response, const double *target, uint32_t count,
+                       double sampleRate, const n60_eq_fit_options *options, n60_eq_fit_result *result);
+
 /* Control thread. Validates desc and allocates everything the graph will ever need.
  * On success *outGraph owns it; on failure *outGraph is NULL (when outGraph itself
  * is valid). The rate and channel counts are fixed for the life of the handle. */

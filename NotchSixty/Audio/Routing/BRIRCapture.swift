@@ -147,19 +147,11 @@ enum BRIRCaptureProcessor {
         return (left, right)
     }
 
-    /// Half-Hann fade-in over half the pre-roll and fade-out over the last quarter.
+    /// Half-Hann fade-in over half the pre-roll and fade-out over the last quarter (E21 S15 part 3g, G108: in the core,
+    /// `n60_measure_edge_fade`).
     static func applyWindow(_ taps: inout [Float], preRollFrames: Int) {
-        let n = taps.count
-        let fadeIn = min(preRollFrames / 2, n / 4)
-        for i in 0..<fadeIn {
-            taps[i] *= Float(0.5 - 0.5 * cos(Double.pi * (Double(i) + 0.5) / Double(fadeIn)))
-        }
-        let fadeOut = n / 4
-        guard fadeOut > 0 else { return }
-        for i in 0..<fadeOut {
-            let w = 0.5 + 0.5 * cos(Double.pi * (Double(i) + 0.5) / Double(fadeOut))
-            taps[n - fadeOut + i] *= Float(w)
-        }
+        let count = UInt64(taps.count)
+        taps.withUnsafeMutableBufferPointer { n60_measure_edge_fade($0.baseAddress, count, UInt64(max(0, preRollFrames))) }
     }
 
     /// Runs one pass (a speaker at a head yaw, or one headphone reseat) through the E11 runner
@@ -210,39 +202,30 @@ struct BRIRHeadphoneCompensation: Equatable, Sendable {
         let longest = reseats.map(\.count).max() ?? 0
         guard longest > 0 else { throw BRIRCaptureError.compensationFailed }
         let size = 1 << Int(ceil(log2(Double(max(longest, Int(sampleRate / 2))))))
-        var power = [Double](repeating: 0, count: size / 2)
+        // E21 S15 part 3g (G108): the average over reseats, the 1/6-octave smoothing on the 1/12-octave grid, the
+        // reference level, the clamp and the edge fades run in the core (`n60_measure_band_inverse_db`).
+        let half = size / 2
+        var flat = [Double]()
+        flat.reserveCapacity(half * reseats.count)
         for response in reseats {
             guard response.contains(where: { $0 != 0 }) else { throw BRIRCaptureError.compensationFailed }
             let spectrum = try powerSpectrum(response, size: size)
-            for k in 1..<(size / 2) { power[k] += spectrum[k] / Double(reseats.count) }
+            guard spectrum.count == half else { throw BRIRCaptureError.compensationFailed }
+            flat += spectrum
         }
-        let binHz = sampleRate / Double(size)
         let highEdge = min(20_000, 0.45 * sampleRate)
-        let highFull = min(14_000, 0.4 * sampleRate)
-        var frequencies = [Double]()
-        var f = 20.0
-        while f <= highEdge { frequencies.append(f); f *= pow(2, 1.0 / 12.0) }
-        let halfWidth = pow(2, 1.0 / 12.0)
-        let levels: [Double] = frequencies.map { centre in
-            let lo = max(1, Int((centre / halfWidth / binHz).rounded(.up)))
-            let hi = min(size / 2 - 1, Int((centre * halfWidth / binHz).rounded(.down)))
-            guard lo <= hi else { return -300 }
-            var sum = 0.0
-            for k in lo...hi { sum += power[k] }
-            return 10 * log10(max(sum / Double(hi - lo + 1), 1e-30))
+        let capacity = Int(N60_MEASURE_BAND_INVERSE_MAX_POINTS)
+        var frequencies = [Double](repeating: 0, count: capacity), gains = frequencies
+        var count: UInt64 = 0
+        let status = flat.withUnsafeBufferPointer { p -> Int32 in
+            guard let base = p.baseAddress else { return 0 }
+            var spectra: [UnsafePointer<Double>?] = (0..<reseats.count).map { base + $0 * half }
+            return n60_measure_band_inverse_db(&spectra, UInt32(reseats.count), UInt64(size), sampleRate, maximumBoostDB,
+                                               maximumCutDB, &frequencies, &gains, UInt64(capacity), &count)
         }
-        let referenceBand = zip(frequencies, levels).filter { $0.0 >= 200 && $0.0 <= 2_000 }.map(\.1)
-        guard !referenceBand.isEmpty, referenceBand.allSatisfy({ $0 > -250 }) else {
-            throw BRIRCaptureError.compensationFailed
-        }
-        let reference = referenceBand.reduce(0, +) / Double(referenceBand.count)
-        func fade(_ x: Double) -> Double { 0.5 - 0.5 * cos(Double.pi * min(max(x, 0), 1)) }
-        let gains: [Double] = zip(frequencies, levels).map { frequency, level in
-            let raw = min(max(reference - level, -maximumCutDB), maximumBoostDB)
-            let low = fade(log2(frequency / 20))                      // 0 dB at 20 Hz, full from 40 Hz
-            let high = fade(log2(highEdge / frequency) / log2(highEdge / highFull))
-            return raw * low * high
-        }
+        guard status == 1, count > 0 else { throw BRIRCaptureError.compensationFailed }
+        frequencies = Array(frequencies.prefix(Int(count)))
+        gains = Array(gains.prefix(Int(count)))
         do {
             return try RoomCorrectionCore.minimumPhaseTaps(
                 sampleRate: sampleRate, tapCount: tapCount,
@@ -323,7 +306,7 @@ enum BRIRCaptureAssembler {
                 BRIRCaptureProcessor.applyWindow(&compensated[i].rightIR, preRollFrames: 0)
             }
         }
-        func energy(_ x: [Float]) -> Double { sqrt(x.reduce(0.0) { $0 + Double($1) * Double($1) }) }
+        func energy(_ x: [Float]) -> Double { n60_measure_l2_norm(x, UInt64(x.count)) }
         let loudest = compensated.map { max(energy($0.leftIR), energy($0.rightIR)) }.max() ?? 0
         guard loudest > 0, loudest.isFinite else { throw BRIRCaptureError.silentResponse }
         let gain = Float(1.0 / loudest)

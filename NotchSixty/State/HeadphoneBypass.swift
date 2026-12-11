@@ -70,19 +70,18 @@ enum HeadphoneBypassLevel {
     /// and both ears), including the channel trims and the headroom attenuation. Crossfeed and Virtual Speakers change level
     /// by amounts that depend on the program and the head model, so they are not part of this number.
     static func levelDB(of profile: HeadphoneDeviceProfileConfiguration, sampleRate: Double) -> Double {
+        // E21 S15 part 3g (G108): the band cascade and the power mean run in the core.
         let grid = ComparisonLevelMatch.gridFrequencies()
-        var total = 0.0
+        var levels: [Double] = []
         for ear in [profile.left, profile.right] {
-            for hz in grid {
-                var db = ear.gainDB
-                for band in ear.eqBands where band.enabled {
-                    db += HeadphoneAutoFitter.bandMagnitudeDB(band, frequencyHz: hz, sampleRate: sampleRate) ?? 0
-                }
-                total += pow(10, db / 10)
+            let way = RoutingResponseCore.Way(bands: ear.eqBands.map { RoutingResponseCore.band($0) },
+                                              gainDB: ear.gainDB - profile.headroomAttenuationDB)
+            guard let sum = RoutingResponseCore.ways([way], sampleRate: sampleRate, frequencies: grid) else {
+                return -.infinity
             }
+            levels += RoutingResponseCore.magnitudeDB(re: sum.re, im: sum.im, floor: 1e-15)
         }
-        let mean = total / Double(max(1, 2 * grid.count))
-        return 10 * log10(mean) - profile.headroomAttenuationDB
+        return n60_measure_power_mean_db(levels, UInt64(levels.count))
     }
 }
 
