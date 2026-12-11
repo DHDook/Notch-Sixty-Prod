@@ -779,7 +779,8 @@ graduated in its last slice, and is added to this section by its first slice PR.
   - [x] S20 `e38/restore-hpr-ship` (needs-owner: engine swap, gain engine retired, graph ABI 65): HPR the only engine, G63/G64/G67/G68/G75–G80 closed, both flags graduated; bench in E22 S4 'E38 I7b bench checks'
 - [ ] I9 move heavy design work off the main thread (owner approved 8 Dec 2026; no flag: no user-visible change; `docs/epics/E38.md` I9)
   - [x] S22 `e38/room-design-off-main` (low-risk): Room Correction preview, level-only design and its verification, intelligent target, and Speaker Calibration's target off the main actor; main-thread stall probe test at the eight rates (reachable from the existing production buttons, no flag)
-  - [ ] S23 `e38/design-off-main-2`: Guided Setup design, verification on load/select/deploy, EQ FIR and crossover design callers, G85–G89
+  - [x] S23 `e38/design-off-main-2`: Guided Setup design, verification on load/select/deploy, EQ FIR and crossover design callers, G85–G89
+  - [ ] S24 `e38/eq-design-off-main`: EQ FIR design off the main actor on the engine apply paths (prewarm partner, transport start, EQ/playback apply, profile state apply, graph translation, sync replaceStereoEQConfiguration callers); needs-owner, realtime-reviewer (G90)
   - I11 Remove simple mode (owner decision, 11 Dec 2026; `docs/epics/E38.md` I11)
     - [x] S21 `e38/remove-simple-mode` (needs-owner: removes a user-visible feature): the Simple/Expert choice is gone, everyone gets the full app; old stored or backed-up "simple" loads cleanly; `e12.simple-expert-modes` unread until FC
 
