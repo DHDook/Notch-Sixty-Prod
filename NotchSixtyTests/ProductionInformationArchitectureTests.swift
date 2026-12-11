@@ -416,7 +416,7 @@ final class ProductionInformationArchitectureTests: XCTestCase {
 
     func testEverySectionIsReachableUnderBothSidebarLayouts() {
         for flag in [false, true] {
-            let rows = Set(ProductionSection.sidebarGroups(designLanguage: flag, signalPath: true, speaker3D: true, upmixer: true).flatMap(\.sections))
+            let rows = Set(ProductionSection.sidebarGroups(designLanguage: flag, signalPath: true, speaker3D: true, upmixer: true, playbackAdaptation: true).flatMap(\.sections))
             for section in ProductionSection.allCases where section != .dashboard {
                 let destination = section.systemAreaDestination.section
                 XCTAssertTrue(

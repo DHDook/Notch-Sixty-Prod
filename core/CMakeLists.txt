@@ -910,6 +910,11 @@ add_executable(n60core_measure_ambient_unmask_test tests/test_measure_ambient_un
 target_link_libraries(n60core_measure_ambient_unmask_test PRIVATE n60core)
 add_test(NAME n60core_measure_ambient_unmask COMMAND n60core_measure_ambient_unmask_test)
 
+# E30 S1: the guided quiet-baseline steadiness check.
+add_executable(n60core_measure_ambient_baseline_test tests/test_measure_ambient_baseline.cpp)
+target_link_libraries(n60core_measure_ambient_baseline_test PRIVATE n60core)
+add_test(NAME n60core_measure_ambient_baseline COMMAND n60core_measure_ambient_baseline_test)
+
 add_executable(n60core_measure_room_lab_test tests/test_measure_room_lab.cpp)
 target_link_libraries(n60core_measure_room_lab_test PRIVATE n60core)
 add_test(NAME n60core_measure_room_lab COMMAND n60core_measure_room_lab_test)

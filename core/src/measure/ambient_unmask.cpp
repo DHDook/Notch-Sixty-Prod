@@ -440,3 +440,89 @@ double n60_measure_ambient_smooth(double current, double target, double elapsed_
 }
 
 }  // extern "C"
+
+// ---- Guided quiet baseline (measure ABI v21, E30 S1). Rules and order in n60/measure.h. ----
+
+namespace {
+
+double baseline_floor(double level) { return std::max(level, static_cast<double>(N60_MEASURE_BASELINE_FLOOR_DBFS)); }
+
+// Population mean and standard deviation of a strided column, two passes in index order.
+void baseline_column_stats(const double *values, uint64_t count, uint64_t stride, double *mean, double *deviation,
+                           double *power_mean, double *range) {
+    double sum = 0, power = 0, low = 0, high = 0;
+    for (uint64_t i = 0; i < count; ++i) {
+        const double v = baseline_floor(values[i * stride]);
+        sum += v;
+        power += std::pow(10.0, v / 10);
+        if (i == 0 || v < low) low = v;
+        if (i == 0 || v > high) high = v;
+    }
+    const double m = sum / static_cast<double>(count);
+    double squares = 0;
+    for (uint64_t i = 0; i < count; ++i) {
+        const double d = baseline_floor(values[i * stride]) - m;
+        squares += d * d;
+    }
+    if (mean != nullptr) *mean = m;
+    if (deviation != nullptr) *deviation = std::sqrt(squares / static_cast<double>(count));
+    if (power_mean != nullptr) *power_mean = 10 * std::log10(power / static_cast<double>(count));
+    if (range != nullptr) *range = high - low;
+}
+
+}  // namespace
+
+extern "C" {
+
+int32_t n60_measure_baseline_steadiness(const double *level_dbfs, const double *playback_peak_dbfs, uint64_t windows,
+                                        double window_seconds, const double *band_dbfs, uint64_t bands,
+                                        double *out_level_dbfs, double *out_band_dbfs, double *out_stats) {
+    if (level_dbfs == nullptr || playback_peak_dbfs == nullptr || windows == 0 || (bands > 0 && band_dbfs == nullptr) ||
+        !std::isfinite(window_seconds) || !(window_seconds > 0)) {
+        return N60_MEASURE_ERR_ARGUMENT;
+    }
+    if (bands > N60_MEASURE_BASELINE_MAX_BANDS) return N60_MEASURE_ERR_SIZE;
+    for (uint64_t w = 0; w < windows; ++w) {
+        if (std::isnan(level_dbfs[w]) || level_dbfs[w] == HUGE_VAL) return N60_MEASURE_ERR_ARGUMENT;
+        for (uint64_t b = 0; b < bands; ++b) {
+            const double v = band_dbfs[w * bands + b];
+            if (std::isnan(v) || v == HUGE_VAL) return N60_MEASURE_ERR_ARGUMENT;
+        }
+    }
+
+    double level_power = 0, level_deviation = 0, level_range = 0;
+    baseline_column_stats(level_dbfs, windows, 1, nullptr, &level_deviation, &level_power, &level_range);
+    double deviations[N60_MEASURE_BASELINE_MAX_BANDS];
+    for (uint64_t b = 0; b < bands; ++b) {
+        double band_power = 0;
+        baseline_column_stats(band_dbfs + b, windows, bands, nullptr, &deviations[b], &band_power, nullptr);
+        if (out_band_dbfs != nullptr) out_band_dbfs[b] = band_power;
+    }
+    double median_band_deviation = 0;
+    if (bands > 0) {
+        std::sort(deviations, deviations + bands);
+        median_band_deviation =
+            (bands % 2 == 1) ? deviations[bands / 2] : 0.5 * (deviations[bands / 2 - 1] + deviations[bands / 2]);
+    }
+    if (out_level_dbfs != nullptr) *out_level_dbfs = level_power;
+    if (out_stats != nullptr) {
+        out_stats[0] = level_range;
+        out_stats[1] = level_deviation;
+        out_stats[2] = median_band_deviation;
+    }
+
+    for (uint64_t w = 0; w < windows; ++w) {
+        const double peak = playback_peak_dbfs[w];
+        if (std::isnan(peak) || peak > N60_MEASURE_BASELINE_MAX_PLAYBACK_DBFS) return N60_MEASURE_BASELINE_PLAYING;
+    }
+    if (static_cast<double>(windows) * window_seconds < N60_MEASURE_BASELINE_REQUIRED_SECONDS - 0.001) {
+        return N60_MEASURE_BASELINE_TOO_SHORT;
+    }
+    if (level_range > N60_MEASURE_BASELINE_MAX_LEVEL_RANGE_DB || level_deviation > N60_MEASURE_BASELINE_MAX_LEVEL_SPREAD_DB) {
+        return N60_MEASURE_BASELINE_LEVEL_UNSTEADY;
+    }
+    if (median_band_deviation > N60_MEASURE_BASELINE_MAX_BAND_SPREAD_DB) return N60_MEASURE_BASELINE_SPECTRUM_UNSTEADY;
+    return N60_MEASURE_BASELINE_STEADY;
+}
+
+}  // extern "C"

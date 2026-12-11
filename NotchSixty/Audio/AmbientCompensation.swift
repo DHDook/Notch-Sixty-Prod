@@ -97,6 +97,9 @@ struct AmbientCompensationConfiguration: Codable, Equatable, Sendable {
     var levelCompensationEnabled = true
     var maximumLevelCompensationDB = 3.0
     var baselineAmbientLevelDBFS: Double?
+    /// E30 S1: the guided baseline (level, band spectrum, microphone). Nil for baselines set before E30 and in files
+    /// written before it; those keep `baselineAmbientLevelDBFS` alone.
+    var quietBaseline: QuietBaselineRecord?
     var optionalDBSPLAt0DBFS: Double?
     var playbackModelPositionID: UUID?
     var minimumSeparationConfidence = 0.75
@@ -131,6 +134,7 @@ struct AmbientCompensationConfiguration: Codable, Equatable, Sendable {
               transientHoldSeconds >= 0,
               transientHoldSeconds <= 30,
               baselineAmbientLevelDBFS?.isFinite ?? true,
+              quietBaseline?.isFinite ?? true,
               optionalDBSPLAt0DBFS?.isFinite ?? true else {
             throw AmbientCompensationError.invalidConfiguration
         }
