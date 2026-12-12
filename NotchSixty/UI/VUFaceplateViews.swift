@@ -1,0 +1,456 @@
+import AppKit
+import SwiftUI
+
+// E38 I12 (owner, 12 Dec 2026): the VU faceplate wings. Cream housing, amber-on-dark readout windows, engraved caps
+// labels, a machined fader cap, small lamps and a bat-handle toggle. Presentation only: the engine is reached through the
+// same `AudioIOEngine` setters the old Master Volume card used.
+
+// MARK: Shared parts
+
+private struct VUEngraved: ViewModifier {
+    let palette: StereoSignatureVUPalette
+    @Environment(\.colorScheme) private var colorScheme
+    func body(content: Content) -> some View {
+        content
+            .font(.system(size: 8.5, weight: .semibold, design: .rounded))
+            .tracking(1.1)
+            .foregroundStyle(palette.branding.opacity(0.78))
+            .shadow(color: palette.brandingHighlight, radius: 0, y: colorScheme == .dark ? -0.6 : 0.7)
+            .lineLimit(1)
+    }
+}
+
+extension View {
+    fileprivate func vuEngraved(_ palette: StereoSignatureVUPalette) -> some View { modifier(VUEngraved(palette: palette)) }
+}
+
+/// A small amber-on-dark LCD window.
+struct VUAmberDisplay: View {
+    let text: String
+    var width: CGFloat = 100
+    var height: CGFloat = 22
+    var size: CGFloat = 15
+    var dimmed = false
+
+    static let amber = Color(red: 1.0, green: 0.70, blue: 0.20)
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: size, weight: .medium, design: .monospaced))
+            .foregroundStyle(Self.amber.opacity(dimmed ? 0.35 : 1))
+            .shadow(color: Self.amber.opacity(dimmed ? 0 : 0.55), radius: 3)
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            .padding(.horizontal, 6)
+            .frame(width: width, height: height, alignment: .trailing)
+            .background(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(LinearGradient(colors: [Color(white: 0.04), Color(white: 0.11)], startPoint: .top, endPoint: .bottom))
+            )
+            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).stroke(.black.opacity(0.7), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).inset(by: -1).stroke(.white.opacity(0.28), lineWidth: 0.6))
+    }
+}
+
+/// A small lamp: dark glass when out, glowing when lit. `brightness` runs 0 (out) to 1 (full).
+struct VULamp: View {
+    let brightness: Double
+    let color: Color
+    var diameter: CGFloat = 9
+
+    var body: some View {
+        let lit = max(0, min(1, brightness))
+        Circle()
+            .fill(RadialGradient(
+                colors: [color.opacity(0.25 + 0.75 * lit), color.opacity(0.18 + 0.82 * lit), Color(white: 0.08)],
+                center: UnitPoint(x: 0.4, y: 0.35), startRadius: 0, endRadius: diameter * 0.75))
+            .frame(width: diameter, height: diameter)
+            .overlay(Circle().stroke(.black.opacity(0.6), lineWidth: 1))
+            .shadow(color: color.opacity(0.85 * lit), radius: 4 * lit)
+            .accessibilityHidden(true)
+    }
+}
+
+// MARK: Left wing: master volume fader and mute
+
+struct VUFaceplateLeftWing: View {
+    var engine: AudioIOEngine
+    let palette: StereoSignatureVUPalette
+    @AppStorage(PreferenceKeys.Application.volumeStepResolution)
+    private var storedVolumeStepResolution = ApplicationVolumeStepResolution.standard.rawValue
+    @State private var hovering = false
+    @State private var editing = false
+    @State private var draft = ""
+    @State private var scrollMonitor: Any?
+    @FocusState private var faderFocused: Bool
+    @FocusState private var fieldFocused: Bool
+
+    private var mapping: MasterVolumeFaderMapping {
+        MasterVolumeFaderMapping(
+            controlMode: engine.masterVolumeCapabilities.controlMode, storedStepResolution: storedVolumeStepResolution)
+    }
+    private var level: Double { engine.masterVolumeConfiguration.level }
+    private var muted: Bool { engine.masterVolumeConfiguration.muted }
+    private var live: Bool {
+        ProcessingOffPresentation.volumeControlsLive(
+            flagEnabled: FeatureFlags().isEnabled(.silenceWhenOff), lifecycle: engine.lifecycleState)
+    }
+
+    private func setLevel(_ new: Double) {
+        guard live else { return }
+        try? engine.setMasterVolumeLevel(min(max(new, 0), 1))
+    }
+
+    var body: some View {
+        let mapping = self.mapping
+        VStack(alignment: .leading, spacing: 4) {
+            Text("MASTER VOLUME").vuEngraved(palette)
+            HStack(alignment: .top, spacing: 8) {
+                fader(mapping)
+                VStack(alignment: .leading, spacing: 8) {
+                    readout(mapping)
+                    muteButton
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .frame(width: VUFaceplateLayout.wingWidth, alignment: .leading)
+    }
+
+    // The fader: recessed slot, engraved scale, machined cap.
+    private func fader(_ mapping: MasterVolumeFaderMapping) -> some View {
+        let position = mapping.position(forLevel: level)
+        let marks = Array(mapping.scaleMarks().enumerated().filter { mapping.decibelLinear ? $0.offset % 2 == 0 : true }.map(\.element))
+        return GeometryReader { proxy in
+            let capHeight: CGFloat = 16
+            let travel = max(proxy.size.height - capHeight, 1)
+            let y = (1 - position) * travel + capHeight / 2
+            ZStack(alignment: .topLeading) {
+                ForEach(marks, id: \.label) { mark in
+                    HStack(spacing: 2) {
+                        Text(mark.label).font(.system(size: 7.5, weight: .medium, design: .rounded)).monospacedDigit()
+                            .foregroundStyle(palette.branding.opacity(0.7))
+                        Rectangle().fill(palette.branding.opacity(0.6)).frame(width: 4, height: 1)
+                    }
+                    .position(x: 14, y: (1 - mark.position) * travel + capHeight / 2)
+                }
+                RoundedRectangle(cornerRadius: 2.5)
+                    .fill(LinearGradient(colors: [.black.opacity(0.85), Color(white: 0.2)], startPoint: .leading, endPoint: .trailing))
+                    .frame(width: 5, height: travel + 4)
+                    .overlay(RoundedRectangle(cornerRadius: 2.5).stroke(palette.brandingHighlight.opacity(0.5), lineWidth: 0.6))
+                    .position(x: 40, y: proxy.size.height / 2)
+                faderCap
+                    .position(x: 40, y: y)
+                    .shadow(color: .black.opacity(0.4), radius: 2, y: 1)
+            }
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { value in
+                faderFocused = true
+                let p = 1 - min(max((value.location.y - capHeight / 2) / travel, 0), 1)
+                setLevel(mapping.level(forPosition: p))
+            })
+        }
+        .frame(width: 66, height: 128)
+        .focusable()
+        .focused($faderFocused)
+        .onKeyPress(.upArrow) { setLevel(mapping.level(afterSteps: 1, from: level)); return .handled }
+        .onKeyPress(.rightArrow) { setLevel(mapping.level(afterSteps: 1, from: level)); return .handled }
+        .onKeyPress(.downArrow) { setLevel(mapping.level(afterSteps: -1, from: level)); return .handled }
+        .onKeyPress(.leftArrow) { setLevel(mapping.level(afterSteps: -1, from: level)); return .handled }
+        .onHover { inside in
+            hovering = inside
+            updateScrollMonitor(active: inside)
+        }
+        .onDisappear { updateScrollMonitor(active: false) }
+        .accessibilityElement()
+        .accessibilityLabel("Master volume")
+        .accessibilityValue(mapping.readout(forLevel: level))
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: setLevel(mapping.level(afterSteps: 1, from: level))
+            case .decrement: setLevel(mapping.level(afterSteps: -1, from: level))
+            @unknown default: break
+            }
+        }
+        .opacity(live ? 1 : 0.5)
+    }
+
+    private var faderCap: some View {
+        RoundedRectangle(cornerRadius: 3, style: .continuous)
+            .fill(LinearGradient(colors: [Color(white: 0.92), Color(white: 0.62), Color(white: 0.80)], startPoint: .top, endPoint: .bottom))
+            .frame(width: 30, height: 16)
+            .overlay(RoundedRectangle(cornerRadius: 3, style: .continuous).stroke(.black.opacity(0.55), lineWidth: 0.8))
+            .overlay(Rectangle().fill(.black.opacity(0.7)).frame(width: 24, height: 1.4))
+            .overlay(
+                VStack(spacing: 2) {
+                    ForEach(0..<2, id: \.self) { _ in Rectangle().fill(.white.opacity(0.7)).frame(width: 24, height: 0.6) }
+                }.offset(y: -4.5))
+    }
+
+    /// Scroll wheel fine adjust while the pointer is over the fader. A local monitor, installed only while hovering.
+    private func updateScrollMonitor(active: Bool) {
+        if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor); self.scrollMonitor = nil }
+        guard active else { return }
+        scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
+            guard hovering else { return event }
+            let delta = event.scrollingDeltaY
+            guard delta != 0 else { return nil }
+            setLevel(mapping.level(afterScroll: delta, precise: event.hasPreciseScrollingDeltas, from: level))
+            return nil
+        }
+    }
+
+    @ViewBuilder private func readout(_ mapping: MasterVolumeFaderMapping) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if editing {
+                TextField("Volume", text: $draft)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 15, weight: .medium, design: .monospaced))
+                    .foregroundStyle(VUAmberDisplay.amber)
+                    .multilineTextAlignment(.trailing)
+                    .padding(.horizontal, 6)
+                    .frame(width: 72, height: 22)
+                    .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color(white: 0.06)))
+                    .focused($fieldFocused)
+                    .onSubmit {
+                        if let typed = mapping.level(fromTyped: draft) { setLevel(typed) }
+                        editing = false
+                    }
+                    .onExitCommand { editing = false }
+                    .accessibilityLabel("Master volume, type a value")
+            } else {
+                VUAmberDisplay(text: mapping.displayValue(forLevel: level), width: 72, dimmed: muted)
+                    .onTapGesture(count: 2) {
+                        guard live else { return }
+                        draft = mapping.displayValue(forLevel: level)
+                        editing = true
+                        fieldFocused = true
+                    }
+                    .help("Double-click to type a level")
+                    .accessibilityHidden(true)
+            }
+            Text(mapping.displayUnit).vuEngraved(palette)
+        }
+    }
+
+    private var muteButton: some View {
+        Button {
+            guard live else { return }
+            try? engine.setMasterMuted(!muted)
+        } label: {
+            HStack(spacing: 5) {
+                VULamp(brightness: muted ? 1 : 0, color: .red, diameter: 8)
+                Text("MUTE").vuEngraved(palette)
+            }
+            .padding(.horizontal, 7).padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(LinearGradient(colors: [palette.housingRim.opacity(0.5), .black.opacity(0.12)], startPoint: .top, endPoint: .bottom)))
+            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).stroke(.black.opacity(0.4), lineWidth: 0.8))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(live ? 1 : 0.5)
+        .accessibilityLabel("Mute")
+        .accessibilityValue(muted ? "on" : "off")
+        .help("Mute the output")
+    }
+}
+
+// MARK: Right wing: loudness displays, lamps and the meters lever
+
+struct VUFaceplateStatus: Equatable {
+    var integratedLUFS: Double?
+    var peakOutputLinear: Float = 0
+    var headroomDB: Double?
+    var dspOn = false
+    var limiterBrightness = 0.0
+    var clipLit = false
+}
+
+struct VUFaceplateRightWing: View {
+    let status: VUFaceplateStatus
+    let palette: StereoSignatureVUPalette
+    let clearClip: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            VStack(alignment: .leading, spacing: 5) {
+                display("INTEGRATED LUFS", VUFaceplateText.lufs(status.integratedLUFS))
+                display("TRUE PEAK dBTP", VUFaceplateText.truePeak(linearPeak: status.peakOutputLinear))
+                display("HEADROOM dB", VUFaceplateText.headroom(status.headroomDB))
+            }
+            VStack(alignment: .leading, spacing: 5) {
+                lampRow("DSP", brightness: status.dspOn ? 1 : 0, color: .green)
+                lampRow("LIMIT", brightness: status.limiterBrightness, color: Color(red: 1, green: 0.7, blue: 0.1))
+                Button(action: clearClip) { lampRow("CLIP", brightness: status.clipLit ? 1 : 0, color: .red).contentShape(Rectangle()) }
+                    .buttonStyle(.plain)
+                    .help("Click to clear the clip lamp")
+                    .accessibilityLabel("Clip")
+                    .accessibilityValue(status.clipLit ? "lit" : "clear")
+                    .accessibilityHint("Clears the clip lamp")
+                HStack(alignment: .top, spacing: 4) {
+                    VULamp(brightness: 1, color: .red, diameter: 6).padding(.top, 1)
+                    Text("Peak lamps light on overs")
+                        .font(.system(size: 7, weight: .medium, design: .rounded))
+                        .foregroundStyle(palette.branding.opacity(0.7))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 12)
+        .frame(width: VUFaceplateLayout.wingWidth, alignment: .leading)
+    }
+
+    private func display(_ caption: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            VUAmberDisplay(text: value, width: 100, height: 22, size: 14)
+            Text(caption).vuEngraved(palette).font(.system(size: 7, weight: .semibold, design: .rounded))
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(caption.capitalized)
+        .accessibilityValue(value)
+    }
+
+    private func lampRow(_ title: String, brightness: Double, color: Color) -> some View {
+        HStack(spacing: 4) {
+            VULamp(brightness: brightness, color: color, diameter: 8)
+            Text(title).vuEngraved(palette).font(.system(size: 7.5, weight: .semibold, design: .rounded))
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: The METERS bat-handle toggle
+
+/// The old-amp lever for the output VU meters: up is on, down is off.
+enum VUMetersLeverModel {
+    static let dragThreshold: CGFloat = 6
+
+    /// The state after a gesture that ended with vertical translation `dy` (down is positive): a click toggles, a drag in
+    /// the throw direction sets that end of the throw.
+    static func state(after dy: CGFloat, from current: Bool) -> Bool {
+        if abs(dy) < dragThreshold { return !current }
+        return dy < 0
+    }
+
+    /// The handle's angle in degrees from straight up.
+    static func angle(isOn: Bool) -> Double { isOn ? 0 : 180 }
+}
+
+struct VUMetersLever: View {
+    @Binding var isOn: Bool
+    let palette: StereoSignatureVUPalette
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(spacing: 0) {
+            label("ON", active: isOn)
+            ZStack {
+                bezel
+                nut
+                handle
+            }
+            .frame(width: 44, height: 44)
+            .scaleEffect(0.72)
+            .frame(width: 32, height: 32)
+            label("OFF", active: !isOn)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 1)
+        .contentShape(Rectangle())
+        .overlay(alignment: .leading) {
+            Text("METERS").vuEngraved(palette).font(.system(size: 7.5, weight: .semibold, design: .rounded))
+                .fixedSize()
+                .alignmentGuide(.leading) { d in d[.trailing] + 2 }
+        }
+        .gesture(DragGesture(minimumDistance: 0).onEnded { value in
+            let next = VUMetersLeverModel.state(after: value.translation.height, from: isOn)
+            guard next != isOn else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { isOn = next }
+        })
+        .accessibilityRepresentation { Toggle("VU Meters", isOn: $isOn) }
+        .help("Turn the output VU meters on or off")
+    }
+
+    private func label(_ text: String, active: Bool) -> some View {
+        Text(text)
+            .font(.system(size: 7.5, weight: .bold, design: .rounded))
+            .tracking(1)
+            .foregroundStyle(palette.branding.opacity(active ? 1.0 : 0.42))
+            .shadow(color: palette.brandingHighlight, radius: 0, y: colorScheme == .dark ? -0.6 : 0.7)
+    }
+
+    private var bezel: some View {
+        Circle()
+            .fill(LinearGradient(colors: [Color(white: 0.10), Color(white: 0.28)], startPoint: .top, endPoint: .bottom))
+            .overlay(Circle().stroke(
+                LinearGradient(colors: [.white.opacity(0.75), Color(white: 0.45), .black.opacity(0.5)], startPoint: .top, endPoint: .bottom),
+                lineWidth: 3))
+            .overlay(Circle().inset(by: 3).stroke(.black.opacity(0.6), lineWidth: 1.2))
+    }
+
+    private var nut: some View {
+        Hexagon()
+            .fill(LinearGradient(colors: [Color(white: 0.9), Color(white: 0.5)], startPoint: .topLeading, endPoint: .bottomTrailing))
+            .overlay(Hexagon().stroke(.black.opacity(0.55), lineWidth: 0.8))
+            .frame(width: 20, height: 20)
+    }
+
+    /// Chrome bat handle, narrow at the pivot and wide at a rounded tip, with a highlight stripe down one side.
+    private var handle: some View {
+        ZStack {
+            BatHandle()
+                .fill(LinearGradient(
+                    colors: [Color(white: 0.55), Color(white: 0.97), Color(white: 0.62), Color(white: 0.30)],
+                    startPoint: .leading, endPoint: .trailing))
+                .overlay(BatHandle().stroke(.black.opacity(0.55), lineWidth: 0.8))
+            BatHandle(stripe: true)
+                .stroke(.white.opacity(0.9), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+            Circle().fill(Color(white: 0.12)).frame(width: 7, height: 7)
+                .overlay(Circle().stroke(.white.opacity(0.35), lineWidth: 0.6))
+        }
+        .frame(width: 44, height: 44)
+        .shadow(color: .black.opacity(0.4), radius: 2, y: isOn ? 1.5 : -1.5)
+        .rotationEffect(.degrees(VUMetersLeverModel.angle(isOn: isOn)))
+    }
+}
+
+private struct Hexagon: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        let c = CGPoint(x: rect.midX, y: rect.midY)
+        let r = min(rect.width, rect.height) / 2
+        for i in 0..<6 {
+            let a = Double(i) * .pi / 3 + .pi / 6
+            let pt = CGPoint(x: c.x + r * cos(a), y: c.y + r * sin(a))
+            if i == 0 { p.move(to: pt) } else { p.addLine(to: pt) }
+        }
+        p.closeSubpath()
+        return p
+    }
+}
+
+/// Drawn pointing up from the centre: root half-width 4.5, tip half-width 9 (about three times a classic handle), rounded tip.
+private struct BatHandle: Shape {
+    var stripe = false
+    func path(in rect: CGRect) -> Path {
+        let cx = rect.midX, cy = rect.midY
+        let tipY = rect.minY + 2, tipR: CGFloat = 9, root: CGFloat = 4.5
+        var p = Path()
+        if stripe {
+            p.move(to: CGPoint(x: cx - tipR * 0.45, y: tipY + tipR + 1))
+            p.addLine(to: CGPoint(x: cx - root * 0.4, y: cy - 4))
+            return p
+        }
+        p.move(to: CGPoint(x: cx - root, y: cy))
+        p.addLine(to: CGPoint(x: cx - tipR, y: tipY + tipR))
+        p.addArc(center: CGPoint(x: cx, y: tipY + tipR), radius: tipR, startAngle: .degrees(180), endAngle: .degrees(0), clockwise: false)
+        p.addLine(to: CGPoint(x: cx + root, y: cy))
+        p.closeSubpath()
+        return p
+    }
+}

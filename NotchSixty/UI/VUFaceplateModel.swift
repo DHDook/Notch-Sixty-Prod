@@ -1,0 +1,185 @@
+import Foundation
+
+// E38 I12 (owner, 12 Dec 2026): the pure state behind the VU faceplate wings. UI mapping and presentation only: no audio
+// or design maths here. The fader reuses the master volume mappings in `MasterVolumeConfiguration`; the lamps reuse
+// `MeterClipLatch`. The views are in `VUFaceplateViews.swift`.
+
+/// How the master volume fader maps a position to a level, and how the level reads out. One place for the Dashboard's
+/// fader mapping: loudness taper (position is the level) or dB-linear in the dB step modes.
+struct MasterVolumeFaderMapping: Equatable {
+    var decibelLinear: Bool
+    /// True when the app's own software volume applies (a device-controlled output reads out a percentage only).
+    var softwareControl: Bool
+
+    init(decibelLinear: Bool, softwareControl: Bool) {
+        self.decibelLinear = decibelLinear
+        self.softwareControl = softwareControl
+    }
+
+    init(controlMode: MasterVolumeControlMode, storedStepResolution: Int) {
+        let software = controlMode == .softwareDSP
+        self.init(
+            decibelLinear: software && ApplicationVolumeStepResolution(storedValue: storedStepResolution)?.usesDecibels == true,
+            softwareControl: software)
+    }
+
+    func position(forLevel level: Double) -> Double {
+        decibelLinear ? MasterVolumeConfiguration.decibelFaderPosition(forLevel: level) : level
+    }
+
+    func level(forPosition position: Double) -> Double {
+        let clamped = min(max(position.isFinite ? position : 0, 0), 1)
+        return decibelLinear ? MasterVolumeConfiguration.level(forDecibelFaderPosition: clamped) : clamped
+    }
+
+    func readout(forLevel level: Double) -> String {
+        DashboardModel.volumeReadout(level: level, softwareControl: softwareControl, usesDecibels: decibelLinear)
+    }
+
+    /// The short amber readout: dB on the dB fader, percent otherwise (the unit is engraved beside it).
+    func displayValue(forLevel level: Double) -> String {
+        if decibelLinear {
+            guard let db = MasterVolumeConfiguration.softwareTaperDB(forLevel: level) else { return "−∞" }
+            let rounded = (db * 10).rounded() / 10
+            return rounded == 0 ? "0.0" : String(format: "−%.1f", abs(rounded))
+        }
+        return String(format: "%.0f", (level * 100).rounded())
+    }
+
+    var displayUnit: String { decibelLinear ? "dB" : "%" }
+
+    /// A typed value: dB (zero or below) on the dB fader, percent otherwise. Nil when it is not a number.
+    func level(fromTyped text: String) -> Double? {
+        var cleaned = text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "−", with: "-")
+        for suffix in ["db", "%"] where cleaned.lowercased().hasSuffix(suffix) {
+            cleaned = String(cleaned.dropLast(suffix.count)).trimmingCharacters(in: .whitespaces)
+        }
+        guard let value = Double(cleaned), value.isFinite else { return nil }
+        if decibelLinear {
+            return MasterVolumeConfiguration.level(forSoftwareTaperDB: min(value, 0))
+        }
+        return min(max(value / 100, 0), 1)
+    }
+
+    static let keyStep = 0.02
+    static let scrollStepPerLine = 0.005
+    static let scrollStepPerPoint = 0.0005
+
+    /// The level after an arrow-key step (`direction` is +1 or −1) or a fine scroll.
+    func level(afterSteps direction: Int, from level: Double) -> Double {
+        self.level(forPosition: position(forLevel: level) + Double(direction) * Self.keyStep)
+    }
+
+    func level(afterScroll delta: Double, precise: Bool, from level: Double) -> Double {
+        let step = precise ? Self.scrollStepPerPoint : Self.scrollStepPerLine
+        return self.level(forPosition: position(forLevel: level) + delta * step)
+    }
+
+    /// Scale marks on the fader, label and position (0 bottom, 1 top).
+    func scaleMarks() -> [(label: String, position: Double)] {
+        guard decibelLinear else {
+            return VolumeFeedbackPresentation.faderTickPercents.map { ("\($0)", Double($0) / 100) }
+        }
+        return [(VolumeFeedbackPresentation.faderTickLabel(nil), 0)]
+            + VolumeFeedbackPresentation.decibelFaderTickDecibels.reversed().map {
+                (
+                    VolumeFeedbackPresentation.faderTickLabel($0),
+                    MasterVolumeConfiguration.decibelFaderPosition(
+                        forLevel: MasterVolumeConfiguration.level(forSoftwareTaperDB: $0))
+                )
+            }
+    }
+}
+
+/// A lamp that jumps to full on an event and fades slowly: the per-channel over lamp (slow) and the Limit lamp (quick).
+struct VUFadingLamp: Equatable {
+    private(set) var brightness = 0.0
+    private var latch = MeterClipLatch()
+    let fadeSeconds: Double
+
+    init(fadeSeconds: Double) { self.fadeSeconds = fadeSeconds }
+
+    /// One poll: `overRangeCount` and `truePeakDBTP` as the clip latch takes them; `elapsed` seconds since the last poll.
+    mutating func update(overRangeCount: UInt64?, truePeakDBTP: Double?, elapsed: Double) {
+        latch.update(overRangeCount: overRangeCount, truePeakDBTP: truePeakDBTP)
+        if latch.isLatched {
+            brightness = 1
+            latch.reset()
+        } else {
+            fade(elapsed)
+        }
+    }
+
+    mutating func light() { brightness = 1 }
+
+    mutating func fade(_ elapsed: Double) {
+        brightness = max(0, brightness - elapsed / fadeSeconds)
+    }
+
+    mutating func clear() {
+        brightness = 0
+        latch.reset()
+    }
+}
+
+/// The right wing's Clip lamp: latched on any over-range sample (per channel) or true peak above 0 dBTP, until it is clicked.
+struct VUClipLamp: Equatable {
+    private var channels: [MeterClipLatch] = []
+    private var truePeak = MeterClipLatch()
+    var isLit: Bool { truePeak.isLatched || channels.contains { $0.isLatched } }
+
+    mutating func update(overRangeCounts: [UInt64?], truePeakDBTP: Double?) {
+        while channels.count < overRangeCounts.count { channels.append(MeterClipLatch()) }
+        for (index, count) in overRangeCounts.enumerated() { channels[index].update(overRangeCount: count, truePeakDBTP: nil) }
+        truePeak.update(overRangeCount: nil, truePeakDBTP: truePeakDBTP)
+    }
+
+    mutating func clear() {
+        for index in channels.indices { channels[index].reset() }
+        truePeak.reset()
+    }
+}
+
+/// Text for the engraved line and the amber displays.
+enum VUFaceplateText {
+    static func passiveLine(device: String?, sampleRate: Double?, preset: String?) -> String {
+        var parts: [String] = []
+        if let device, !device.isEmpty { parts.append(device) }
+        if let sampleRate, sampleRate > 0 { parts.append(rateText(sampleRate)) }
+        if let preset, !preset.isEmpty { parts.append(preset) }
+        return parts.joined(separator: " · ")
+    }
+
+    static func rateText(_ hertz: Double) -> String {
+        let kilohertz = hertz / 1_000
+        return abs(kilohertz.rounded() - kilohertz) < 0.0005
+            ? String(format: "%.0f kHz", kilohertz) : String(format: "%.1f kHz", kilohertz)
+    }
+
+    /// Display values without units (the unit is engraved under the display).
+    static func lufs(_ value: Double?) -> String { value.map { String(format: "%.1f", $0) } ?? "—" }
+
+    static func truePeak(linearPeak: Float) -> String {
+        linearPeak > 0 ? String(format: "%.1f", 20 * log10(Double(linearPeak))) : "—"
+    }
+
+    static func headroom(_ decibels: Double?) -> String { decibels.map { String(format: "%.1f", $0) } ?? "—" }
+}
+
+/// How the faceplate lays out at a given width (AGENTS.md section 13): full width with both wings beside the meters;
+/// below that the right wing moves under the meters; below that the left wing joins it. Housing height beside the
+/// meters is unchanged; the strips add height only when the page is narrow.
+enum VUFaceplateLayout: Equatable {
+    case wide, rightBelow, bothBelow
+
+    static let wingWidth = 193.0
+    static let meterWidth = 764.0
+    static let wideWidth = meterWidth + 2 * wingWidth
+    static let rightBelowWidth = meterWidth + wingWidth
+
+    static func forWidth(_ width: Double) -> VUFaceplateLayout {
+        if width >= wideWidth { return .wide }
+        if width >= rightBelowWidth { return .rightBelow }
+        return .bothBelow
+    }
+}

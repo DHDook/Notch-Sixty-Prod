@@ -43,7 +43,7 @@ extension FeatureFlag {
         .simpleExpertModes, .driftMeter, .clockSync, .idleRender, .signalPath,
         .movingMicAverage, .timingOnlyCorrection, .pageTimingCorrection,
         .upmixer, .silenceWhenOff, .crossoverSuggest,
-        .distortionVsLevel, .crossoverPhaseModes, .dynamicsRestore, .restoreSeparation,
+        .distortionVsLevel, .crossoverPhaseModes, .dynamicsRestore, .restoreSeparation, .vuFaceplate,
         .everyday
     ]
 
@@ -807,6 +807,16 @@ extension FeatureFlag {
     static let restoreSeparation = FeatureFlag(
         id: "e38.restore-separation",
         title: "Transients & Contrast separation engine",
+        epic: "E38",
+        graduated: true
+    )
+
+    /// E38 I12 (owner, 12 Dec 2026): the Dashboard's VU meter housing widens to a faceplate with a master volume fader
+    /// and mute wing on the left and loudness displays and status lamps on the right. Swift only; the engine never
+    /// reads it. Off: the centred 764 pt meter panel as before. Added and graduated in S25; removed in the flag-cleanup phase.
+    static let vuFaceplate = FeatureFlag(
+        id: "e38.vu-faceplate",
+        title: "VU faceplate wings",
         epic: "E38",
         graduated: true
     )

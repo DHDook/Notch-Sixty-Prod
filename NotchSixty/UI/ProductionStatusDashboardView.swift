@@ -172,8 +172,8 @@ struct ProductionStatusDashboardView: View {
                 if !state.attention.isEmpty { attentionArea(state.attention) }
                 nowPlayingRow(state.nowPlaying)
                 entryCard
-                StereoSignatureVUMeterPanel(engine: engine)
-                loudnessLine
+                StereoSignatureVUMeterPanel(engine: engine, presetName: profiles.selectedContentPresetName)
+                if !FeatureFlags().isEnabled(.vuFaceplate) { loudnessLine }
                 healthStrip(state.health)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: DesignSpacing.l.pt)], spacing: DesignSpacing.l.pt) {
                     ForEach(state.cards) { card in cardView(card) }

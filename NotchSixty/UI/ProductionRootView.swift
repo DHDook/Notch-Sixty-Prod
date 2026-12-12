@@ -265,7 +265,7 @@ struct ProductionProcessingStatus: Equatable {
 }
 
 @MainActor
-private enum ProductionOutputVUMeterDemand {
+enum ProductionOutputVUMeterDemand {
     private static var activeRequests: Set<UUID> = []
 
     static func acquire() -> UUID {
@@ -1051,12 +1051,23 @@ private struct ProductSafeLaunchSheet: View {
 
 struct StereoSignatureVUMeterPanel: View {
     var engine: AudioIOEngine
+    /// E38 I12: shown in the faceplate's engraved line; nil leaves it out.
+    var presetName: String?
     @AppStorage(PreferenceKeys.vuMetersEnabled) private var vuMetersEnabled = true
     @State private var leftVU = ProductionVUScale.minimumVU
     @State private var rightVU = ProductionVUScale.minimumVU
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        if FeatureFlags().isEnabled(.vuFaceplate) {
+            VUFaceplatePanel(engine: engine, presetName: presetName)
+        } else {
+            legacyBody
+        }
+    }
+
+    /// The panel before E38 I12 (flag `e38.vu-faceplate` off), kept until the flag-cleanup phase.
+    @ViewBuilder private var legacyBody: some View {
         // The meter switch and calibration note sit on the housing's lower
         // corners, either side of the branding, like a faceplate's legends.
         let palette = StereoSignatureVUPalette(darkAppearance: colorScheme == .dark)
@@ -1225,9 +1236,42 @@ private struct StereoSignatureVUWindow {
     var cornerRadius: CGFloat { rect.height * 0.16 }
 }
 
+/// The cream (or espresso) housing with its polished rim, shared by the meter and the faceplate.
+struct StereoSignatureVUHousing: View {
+    let palette: StereoSignatureVUPalette
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 30, style: .continuous)
+        shape
+            .fill(LinearGradient(colors: palette.housing, startPoint: .top, endPoint: .bottom))
+            .overlay {
+                // Polished top rim, as on the icon body.
+                shape.stroke(
+                    LinearGradient(
+                        colors: [
+                            palette.housingRim.opacity(0.85),
+                            palette.housingRim.opacity(0.10),
+                            .clear,
+                            .black.opacity(0.25),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 1.6
+                )
+            }
+            .shadow(color: .black.opacity(colorScheme == .dark ? 0.45 : 0.22), radius: 14, y: 6)
+    }
+}
+
 struct StereoSignatureVUMeter: View {
     let leftVU: Double
     let rightVU: Double
+    /// E38 I12: the faceplate draws one housing round the meters and wings, so it asks the meter not to draw its own.
+    var drawsHousing = true
+    /// E38 I12: over-range lamp brightness (0...1) for the left and right windows; empty draws no lamps.
+    var overLamps: [Double] = []
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -1249,7 +1293,7 @@ struct StereoSignatureVUMeter: View {
             ]
 
             ZStack {
-                housing(palette: palette)
+                if drawsHousing { StereoSignatureVUHousing(palette: palette) }
 
                 ForEach(0..<2, id: \.self) { index in
                     meterWindow(
@@ -1259,6 +1303,19 @@ struct StereoSignatureVUMeter: View {
                         palette: palette,
                         size: proxy.size
                     )
+                }
+
+                if overLamps.count == 2 {
+                    ForEach(0..<2, id: \.self) { index in
+                        let rect = windows[index].rect
+                        VStack(spacing: 1) {
+                            VULamp(brightness: overLamps[index], color: .red, diameter: 8)
+                            Text("OVER").font(.system(size: 5.5, weight: .bold, design: .rounded))
+                                .foregroundStyle(palette.legend.opacity(0.8))
+                        }
+                        .position(x: rect.maxX - 18, y: rect.minY + 17)
+                        .allowsHitTesting(false)
+                    }
                 }
 
                 Text("NOTCH SIXTY")
@@ -1273,30 +1330,6 @@ struct StereoSignatureVUMeter: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Stereo output VU meter")
         .accessibilityValue("Left \(leftVU, specifier: "%.1f") VU, right \(rightVU, specifier: "%.1f") VU")
-    }
-
-    @ViewBuilder
-    private func housing(palette: StereoSignatureVUPalette) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 30, style: .continuous)
-        shape
-            .fill(LinearGradient(colors: palette.housing, startPoint: .top, endPoint: .bottom))
-            .overlay {
-                // Polished top rim, as on the icon body.
-                shape.stroke(
-                    LinearGradient(
-                        colors: [
-                            palette.housingRim.opacity(0.85),
-                            palette.housingRim.opacity(0.10),
-                            .clear,
-                            .black.opacity(0.25),
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 1.6
-                )
-            }
-            .shadow(color: .black.opacity(colorScheme == .dark ? 0.45 : 0.22), radius: 14, y: 6)
     }
 
     @ViewBuilder
@@ -1575,20 +1608,7 @@ struct MasterVolumeFaderScale: View {
     /// The scale follows the volume step mode, like the readout: dB marks
     /// evenly spaced on the dB-linear fader, percent marks otherwise.
     private var marks: [(label: String, position: Double)] {
-        guard decibelLinear else {
-            return VolumeFeedbackPresentation.faderTickPercents.map {
-                ("\($0)", Double($0) / 100)
-            }
-        }
-        return [(VolumeFeedbackPresentation.faderTickLabel(nil), 0)]
-            + VolumeFeedbackPresentation.decibelFaderTickDecibels.reversed().map {
-                (
-                    VolumeFeedbackPresentation.faderTickLabel($0),
-                    MasterVolumeConfiguration.decibelFaderPosition(
-                        forLevel: MasterVolumeConfiguration.level(forSoftwareTaperDB: $0)
-                    )
-                )
-            }
+        MasterVolumeFaderMapping(decibelLinear: decibelLinear, softwareControl: true).scaleMarks()
     }
 
     var body: some View {
