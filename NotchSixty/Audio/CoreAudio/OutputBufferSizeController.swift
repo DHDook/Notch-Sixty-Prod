@@ -88,6 +88,8 @@ final class LowLatencyOutputBufferProfile {
     }
 
     private let controller: any OutputBufferSizeControlling
+    /// E38 I13: the same controller, for the user's buffer size.
+    var sizeController: any OutputBufferSizeControlling { controller }
     private(set) var isActive = false
     /// Device UID → buffer size in use before the profile changed it.
     private(set) var originalFrames: [String: UInt32] = [:]

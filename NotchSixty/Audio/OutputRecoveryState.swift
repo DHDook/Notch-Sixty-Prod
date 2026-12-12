@@ -20,6 +20,10 @@ final class OutputRecoveryState {
     private(set) var lowLatencyOutputProfileActive = false
     /// The buffer size the profile set on the current output (nil when off or not applied).
     private(set) var lowLatencyOutputBufferFrames: UInt32?
+    /// E38 I13: the user's output buffer size, and what the last build applied (with a note when it differs).
+    private(set) var outputBufferPreference: OutputBufferPreference = .auto
+    private(set) var outputBufferAppliedFrames: UInt32?
+    private(set) var outputBufferNote: String?
     private(set) var recoveryAttempts: UInt64 = 0
     private(set) var recoverySuccesses: UInt64 = 0
     private(set) var recoveryFailures: UInt64 = 0
@@ -79,6 +83,11 @@ final class OutputRecoveryState {
     }
     func setLowLatencyRestorePending(_ value: Bool) { lowLatencyRestorePending = value }
     func setLowLatencyOutputProfileActive(_ value: Bool) { lowLatencyOutputProfileActive = value }
+    func setOutputBufferPreference(_ value: OutputBufferPreference) { outputBufferPreference = value }
+    func setOutputBufferApplied(frames: UInt32?, note: String?) {
+        outputBufferAppliedFrames = frames
+        outputBufferNote = note
+    }
     func setLowLatencyOutputBufferFrames(_ value: UInt32?) { lowLatencyOutputBufferFrames = value }
 }
 
@@ -90,6 +99,8 @@ extension AudioIOEngine {
     var lowLatencyRestorePending: Bool { recovery.lowLatencyRestorePending }
     var lowLatencyOutputProfileActive: Bool { recovery.lowLatencyOutputProfileActive }
     var lowLatencyOutputBufferFrames: UInt32? { recovery.lowLatencyOutputBufferFrames }
+    var outputBufferPreference: OutputBufferPreference { recovery.outputBufferPreference }
+    var outputBufferAppliedFrames: UInt32? { recovery.outputBufferAppliedFrames }
     var recoveryAttempts: UInt64 { recovery.recoveryAttempts }
     var recoverySuccesses: UInt64 { recovery.recoverySuccesses }
     var recoveryFailures: UInt64 { recovery.recoveryFailures }
