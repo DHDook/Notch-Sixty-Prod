@@ -1,3 +1,5 @@
+import AppKit
+import SwiftUI
 import Foundation
 
 // E38 I12 (owner, 12 Dec 2026): the pure state behind the VU faceplate wings. UI mapping and presentation only: no audio
@@ -140,21 +142,19 @@ struct VUClipLamp: Equatable {
     }
 }
 
-/// Text for the engraved line and the amber displays.
+/// Text for the legends, the brand mark and the amber displays.
 enum VUFaceplateText {
-    static func passiveLine(device: String?, sampleRate: Double?, preset: String?) -> String {
-        var parts: [String] = []
-        if let device, !device.isEmpty { parts.append(device) }
-        if let sampleRate, sampleRate > 0 { parts.append(rateText(sampleRate)) }
-        if let preset, !preset.isEmpty { parts.append(preset) }
-        return parts.joined(separator: " · ")
+    /// The brand mark's font: Futura Medium (a system font on macOS), the system font when it is missing.
+    static let brandFontName = "Futura-Medium"
+    static func brandFont(size: CGFloat, available: Bool? = nil) -> Font {
+        let has = available ?? (NSFont(name: brandFontName, size: size) != nil)
+        return has ? .custom(brandFontName, size: size) : .system(size: size, weight: .medium)
     }
+    /// Wide tracking: about 0.4 em.
+    static func brandTracking(size: CGFloat) -> CGFloat { size * 0.4 }
 
-    static func rateText(_ hertz: Double) -> String {
-        let kilohertz = hertz / 1_000
-        return abs(kilohertz.rounded() - kilohertz) < 0.0005
-            ? String(format: "%.0f kHz", kilohertz) : String(format: "%.1f kHz", kilohertz)
-    }
+    static let legend = "0 VU = −18 dBFS"
+    static let overLampTooltip = "Peak: lit on overs"
 
     /// Display values without units (the unit is engraved under the display).
     static func lufs(_ value: Double?) -> String { value.map { String(format: "%.1f", $0) } ?? "—" }
@@ -181,5 +181,64 @@ enum VUFaceplateLayout: Equatable {
         if width >= wideWidth { return .wide }
         if width >= rightBelowWidth { return .rightBelow }
         return .bothBelow
+    }
+}
+
+/// The processing switch on the faceplate and the toolbar share one state: processing is on while the engine is running
+/// (the published state reads idle while processing is held off, I6). `setOn` is the same start/stop path the toolbar uses.
+enum VUPowerSwitch {
+    static func isOn(_ state: AudioLifecycleState) -> Bool { state == .running }
+
+    /// Off stops processing (silent hold per I6); it never quits the app. On starts it from idle (or after a failure).
+    @MainActor static func set(
+        _ on: Bool, engine: AudioIOEngine, start: () async throws -> Void, onError: (String?) -> Void
+    ) async {
+        await Task.yield()
+        if !on {
+            guard engine.lifecycleState == .running else { return }
+            engine.switchProcessingOff()
+            onError(nil)
+            return
+        }
+        if engine.lifecycleState == .failed { engine.stop() }
+        guard engine.lifecycleState == .idle else { return }
+        do {
+            try await start()
+            onError(nil)
+        } catch {
+            onError(error.localizedDescription)
+        }
+    }
+}
+
+/// The stereo scope's feed: the analysis demand the dashboard holds, and the drawn trail. Drawing only; the points come from
+/// the core's goniometer through `ProductionAnalysisWorker` (the Stereo page's feed).
+enum VUScopeFeed {
+    /// The analysis demand wanted: the stereo capture (goniometer) and loudness, only while processing runs and the METERS
+    /// switch is on; zero otherwise (the panel's task also ends when the dashboard leaves the screen).
+    static func demand(running: Bool, metersOn: Bool) -> UInt32 {
+        running && metersOn ? UInt32(N60_ANALYSIS_DEMAND_STEREO) | ProductionAnalysisDemand.loudness : 0
+    }
+
+    static let trailFrames = 3
+}
+
+/// A short phosphor persistence: the last few point sets, older ones dimmer. Drawing only.
+struct VUScopeTrail: Equatable {
+    private(set) var frames: [[ProductionGoniometerPoint]] = []
+
+    mutating func push(_ points: [ProductionGoniometerPoint]) {
+        guard !points.isEmpty else { frames.removeAll(); return }
+        if frames.last == points { return }
+        frames.append(points)
+        if frames.count > VUScopeFeed.trailFrames { frames.removeFirst(frames.count - VUScopeFeed.trailFrames) }
+    }
+
+    mutating func clear() { frames.removeAll() }
+
+    /// Opacity of frame `index` (the newest is last): 1 for the newest, fading for older ones.
+    func opacity(at index: Int) -> Double {
+        let age = frames.count - 1 - index
+        return max(0.12, 1 - 0.38 * Double(age))
     }
 }

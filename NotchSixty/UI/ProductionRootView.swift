@@ -610,20 +610,30 @@ struct ProductionRootView: View {
         case .system:
             systemArea
         case .dashboard:
-            if FeatureFlags().isEnabled(.dashboardRemote) {
-                ProductionStatusDashboardView(
-                    engine: engine, profiles: product.profiles, navigation: navigation,
-                    failsafeMessage: ActiveSpeakerFailsafe.message(failsafeVerdict, launch: true),
-                    resume: product.resume,
-                    acoustics: AcousticsStatusSource(
-                        ambient: product.ambientCompensation, quietZone: product.activeQuietZone,
-                        microphone: product.calibration, mimoTreatment: product.mimoTreatment),
-                    overload: product.overloadStepDown,
-                    processingOff: product.processingOffSilence,
-                    entryCard: setupEntryCard)
-            } else {
-                ProductionDashboardView(engine: engine, entryCard: setupEntryCard)
+            Group {
+                if FeatureFlags().isEnabled(.dashboardRemote) {
+                    ProductionStatusDashboardView(
+                        engine: engine, profiles: product.profiles, navigation: navigation,
+                        failsafeMessage: ActiveSpeakerFailsafe.message(failsafeVerdict, launch: true),
+                        resume: product.resume,
+                        acoustics: AcousticsStatusSource(
+                            ambient: product.ambientCompensation, quietZone: product.activeQuietZone,
+                            microphone: product.calibration, mimoTreatment: product.mimoTreatment),
+                        overload: product.overloadStepDown,
+                        processingOff: product.processingOffSilence,
+                        entryCard: setupEntryCard)
+                } else {
+                    ProductionDashboardView(engine: engine, entryCard: setupEntryCard)
+                }
             }
+            // E38 I12: the faceplate's POWER switch uses the toolbar's start path; state is read from the engine.
+            .environment(\.processingPowerSetter, { on in
+                Task { @MainActor in
+                    await VUPowerSwitch.set(
+                        on, engine: engine, start: { try await product.startProcessing() },
+                        onError: { commandError = $0 })
+                }
+            })
         case .equalizer:
             ProductionEqualizerView(
                 engine: engine, autoPreamp: product.profiles.autoPreamp, reference: product.reference,
@@ -1051,8 +1061,6 @@ private struct ProductSafeLaunchSheet: View {
 
 struct StereoSignatureVUMeterPanel: View {
     var engine: AudioIOEngine
-    /// E38 I12: shown in the faceplate's engraved line; nil leaves it out.
-    var presetName: String?
     @AppStorage(PreferenceKeys.vuMetersEnabled) private var vuMetersEnabled = true
     @State private var leftVU = ProductionVUScale.minimumVU
     @State private var rightVU = ProductionVUScale.minimumVU
@@ -1060,7 +1068,7 @@ struct StereoSignatureVUMeterPanel: View {
 
     var body: some View {
         if FeatureFlags().isEnabled(.vuFaceplate) {
-            VUFaceplatePanel(engine: engine, presetName: presetName)
+            VUFaceplatePanel(engine: engine)
         } else {
             legacyBody
         }
@@ -1272,6 +1280,8 @@ struct StereoSignatureVUMeter: View {
     var drawsHousing = true
     /// E38 I12: over-range lamp brightness (0...1) for the left and right windows; empty draws no lamps.
     var overLamps: [Double] = []
+    /// E38 I12: the faceplate brand mark (Futura, wide tracking); false keeps the original mark.
+    var faceplateBrand = false
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -1314,16 +1324,26 @@ struct StereoSignatureVUMeter: View {
                                 .foregroundStyle(palette.legend.opacity(0.8))
                         }
                         .position(x: rect.maxX - 18, y: rect.minY + 17)
-                        .allowsHitTesting(false)
+                        .help(VUFaceplateText.overLampTooltip)
                     }
                 }
 
-                Text("NOTCH SIXTY")
-                    .font(.system(size: max(13, height * 0.085), weight: .regular, design: .default))
-                    .tracking(max(4, height * 0.032))
-                    .foregroundStyle(palette.branding)
-                    .shadow(color: palette.brandingHighlight, radius: 0, y: colorScheme == .dark ? -0.8 : 0.9)
-                    .position(x: width * 0.50, y: height * 0.836)
+                if faceplateBrand {
+                    let size = max(13, height * 0.085)
+                    Text("NOTCH SIXTY")
+                        .font(VUFaceplateText.brandFont(size: size))
+                        .tracking(VUFaceplateText.brandTracking(size: size))
+                        .foregroundStyle(palette.branding)
+                        .shadow(color: palette.brandingHighlight, radius: 0, y: colorScheme == .dark ? -0.8 : 0.9)
+                        .position(x: width * 0.50, y: height * 0.836)
+                } else {
+                    Text("NOTCH SIXTY")
+                        .font(.system(size: max(13, height * 0.085), weight: .regular, design: .default))
+                        .tracking(max(4, height * 0.032))
+                        .foregroundStyle(palette.branding)
+                        .shadow(color: palette.brandingHighlight, radius: 0, y: colorScheme == .dark ? -0.8 : 0.9)
+                        .position(x: width * 0.50, y: height * 0.836)
+                }
             }
         }
         .aspectRatio(4 / 1.10, contentMode: .fit)

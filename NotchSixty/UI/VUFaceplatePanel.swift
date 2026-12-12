@@ -6,8 +6,6 @@ import SwiftUI
 
 struct VUFaceplatePanel: View {
     var engine: AudioIOEngine
-    /// The content preset shown in the engraved line under the brand mark; nil leaves it out.
-    var presetName: String?
     /// Reports the housing's laid-out size (tests read it to check the layout against the page width).
     var onHousingSize: ((CGSize) -> Void)?
     @AppStorage(PreferenceKeys.vuMetersEnabled) private var vuMetersEnabled = true
@@ -18,6 +16,8 @@ struct VUFaceplatePanel: View {
     @State private var limiter = VUFadingLamp(fadeSeconds: 0.4)
     @State private var clip = VUClipLamp()
     @State private var integratedLUFS: Double?
+    @State private var scope = VUScopeTrail()
+    @Environment(\.processingPowerSetter) private var setPower
     @ObservedObject private var history = ProductionMeterHub.eventHistory
     @Environment(\.colorScheme) private var colorScheme
 
@@ -33,21 +33,32 @@ struct VUFaceplatePanel: View {
             clipLit: clip.isLit)
     }
 
+    private var powerBinding: Binding<Bool> {
+        Binding(
+            get: { VUPowerSwitch.isOn(engine.lifecycleState) },
+            set: { setPower?($0) })
+    }
+
     var body: some View {
         let palette = self.palette
-        let passive = VUFaceplateText.passiveLine(
-            device: engine.selectedOutputDevice?.name, sampleRate: engine.selectedOutputDevice?.nominalSampleRate,
-            preset: presetName)
         let meters = VStack(spacing: 0) {
-            meterView(palette: palette, passive: passive)
-            // The METERS lever sits under the brand mark and the engraved line, centred between the two meters.
-            VUMetersLever(isOn: $vuMetersEnabled, palette: palette)
-                .frame(maxWidth: .infinity)
-                .padding(.bottom, 4)
+            meterView(palette: palette)
+            // POWER and METERS bat switches side by side under the brand mark.
+            HStack(spacing: 22) {
+                VUBatSwitch(
+                    isOn: powerBinding, caption: "POWER", palette: palette, accessibilityName: "Processing",
+                    help: "Processing on or off. Off stops processing; the app stays open.", lamp: VUAmberDisplay.amber,
+                    boldCaption: true, enabled: setPower != nil)
+                VUBatSwitch(
+                    isOn: $vuMetersEnabled, caption: "METERS", palette: palette, accessibilityName: "VU Meters",
+                    help: "Turn the output VU meters and the stereo scope on or off")
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.bottom, 4)
         }
         .frame(maxWidth: VUFaceplateLayout.meterWidth)
         let left = VUFaceplateLeftWing(engine: engine, palette: palette)
-        let right = VUFaceplateRightWing(status: status, palette: palette, clearClip: { clip.clear() })
+        let right = VUFaceplateRightWing(status: status, palette: palette, scopePoints: scope, clearClip: { clip.clear() })
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 0) { left; meters; right }
                 .frame(width: VUFaceplateLayout.wideWidth)
@@ -73,14 +84,14 @@ struct VUFaceplatePanel: View {
         VUHousedModifier(palette: palette, report: onHousingSize)
     }
 
-    private func meterView(palette: StereoSignatureVUPalette, passive: String) -> some View {
+    private func meterView(palette: StereoSignatureVUPalette) -> some View {
         StereoSignatureVUMeter(
             leftVU: leftVU, rightVU: rightVU, drawsHousing: false,
-            overLamps: [leftOver.brightness, rightOver.brightness])
+            overLamps: [leftOver.brightness, rightOver.brightness], faceplateBrand: true)
             .frame(maxWidth: VUFaceplateLayout.meterWidth)
             .aspectRatio(3.64, contentMode: .fit)
             .overlay(alignment: .bottomLeading) {
-                Text("OUTPUT  ·  0 VU = −18 dBFS")
+                Text(VUFaceplateText.legend)
                     .font(DesignType.caption.font.weight(.semibold).monospacedDigit())
                     .tracking(1.2)
                     .foregroundStyle(palette.branding.opacity(0.75))
@@ -88,31 +99,18 @@ struct VUFaceplatePanel: View {
                     .padding(.bottom, 22)
                     .accessibilityLabel("Output meters, 0 VU equals −18 dBFS")
             }
-            .overlay(alignment: .bottom) {
-                if !passive.isEmpty {
-                    Text(passive.uppercased())
-                        .font(.system(size: 8.5, weight: .semibold, design: .rounded))
-                        .tracking(1.1)
-                        .foregroundStyle(palette.branding.opacity(0.6))
-                        .shadow(color: palette.brandingHighlight, radius: 0, y: colorScheme == .dark ? -0.6 : 0.7)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .frame(maxWidth: 300)
-                        .padding(.bottom, 6)
-                        .accessibilityLabel("Output \(passive)")
-                }
-            }
     }
 
     @MainActor
     private func runMeterLoop() async {
-        guard engine.lifecycleState == .running, vuMetersEnabled else {
+        let wanted = VUScopeFeed.demand(running: engine.lifecycleState == .running, metersOn: vuMetersEnabled)
+        guard wanted != 0 else {
             reset()
             return
         }
         let demandToken = ProductionOutputVUMeterDemand.acquire()
         let ledger = ProductionMetersView.analysisDemandLedger(for: engine)
-        let demand = ledger.acquire(UInt32(N60_ANALYSIS_DEMAND_STEREO) | ProductionAnalysisDemand.loudness)
+        let demand = ledger.acquire(wanted)
         defer {
             ProductionOutputVUMeterDemand.release(demandToken)
             ledger.release(demand)
@@ -140,9 +138,14 @@ struct VUFaceplatePanel: View {
             } else {
                 limiter.fade(interval)
             }
-            if polls % 10 == 0 {
-                let value = engine.productionAnalysisSnapshot().loudnessOutput?.integrated
-                if value != integratedLUFS { integratedLUFS = value }
+            if polls % 2 == 0 {
+                // The core's goniometer points, as the Stereo page reads them; this only draws them.
+                let snapshot = engine.productionAnalysisSnapshot()
+                scope.push(snapshot.goniometer)
+                if polls % 10 == 0 {
+                    let value = snapshot.loudnessOutput?.integrated
+                    if value != integratedLUFS { integratedLUFS = value }
+                }
             }
             polls += 1
             try? await Task.sleep(nanoseconds: 50_000_000)
@@ -156,6 +159,7 @@ struct VUFaceplatePanel: View {
         rightOver.clear()
         limiter.clear()
         integratedLUFS = nil
+        scope.clear()
     }
 }
 
@@ -166,5 +170,18 @@ private struct VUHousedModifier: ViewModifier {
         content
             .background(StereoSignatureVUHousing(palette: palette))
             .onGeometryChange(for: CGSize.self) { $0.size } action: { report?($0) }
+    }
+}
+
+/// E38 I12: how the faceplate's POWER switch starts and stops processing. Set once by the root with the same start path as
+/// the toolbar's Processing switch; nil (tests) leaves POWER disabled. State is read from the engine, so both switches agree.
+private struct ProcessingPowerKey: EnvironmentKey {
+    static let defaultValue: (@MainActor (Bool) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var processingPowerSetter: (@MainActor (Bool) -> Void)? {
+        get { self[ProcessingPowerKey.self] }
+        set { self[ProcessingPowerKey.self] = newValue }
     }
 }

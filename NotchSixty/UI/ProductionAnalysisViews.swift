@@ -464,7 +464,7 @@ struct ProductionStereoAnalysisView: View {
                 context.stroke(negativeDiagonal, with: .color(.secondary.opacity(0.10)), lineWidth: 0.6)
 
                 for point in snapshot.goniometer {
-                    let displayPoint = goniometerDisplayPoint(x: point.x, y: point.y)
+                    let displayPoint = Self.goniometerDisplayPoint(x: point.x, y: point.y)
                     let x = center.x + displayPoint.x * scale
                     let y = center.y - displayPoint.y * scale
                     let dot = Path(ellipseIn: CGRect(x: x - 1.2, y: y - 1.2, width: 2.4, height: 2.4))
@@ -487,7 +487,8 @@ struct ProductionStereoAnalysisView: View {
         .background(.quaternary.opacity(0.20), in: .rect(cornerRadius: 20))
     }
 
-    private func goniometerDisplayPoint(x: Float, y: Float) -> CGPoint {
+    /// Also used by the Dashboard faceplate scope (E38 I12).
+    static func goniometerDisplayPoint(x: Float, y: Float) -> CGPoint {
         let rawX = Double(x)
         let rawY = Double(y)
         let radius = hypot(rawX, rawY)

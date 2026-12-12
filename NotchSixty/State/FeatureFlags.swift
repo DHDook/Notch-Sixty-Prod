@@ -813,7 +813,7 @@ extension FeatureFlag {
 
     /// E38 I12 (owner, 12 Dec 2026): the Dashboard's VU meter housing widens to a faceplate with a master volume fader
     /// and mute wing on the left and loudness displays and status lamps on the right. Swift only; the engine never
-    /// reads it. Off: the centred 764 pt meter panel as before. Added and graduated in S25; removed in the flag-cleanup phase.
+    /// reads it. Off: the centred 764 pt meter panel as before. Added and graduated in S26; removed in the flag-cleanup phase.
     static let vuFaceplate = FeatureFlag(
         id: "e38.vu-faceplate",
         title: "VU faceplate wings",

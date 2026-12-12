@@ -111,10 +111,7 @@ final class VUFaceplateTests: XCTestCase {
         XCTAssertFalse(defaults.bool(forKey: PreferenceKeys.vuMetersEnabled))
     }
 
-    func testPassiveLineAndDisplayText() {
-        XCTAssertEqual(VUFaceplateText.passiveLine(device: "DAC", sampleRate: 96_000, preset: "Music"), "DAC · 96 kHz · Music")
-        XCTAssertEqual(VUFaceplateText.passiveLine(device: "DAC", sampleRate: 44_100, preset: nil), "DAC · 44.1 kHz")
-        XCTAssertEqual(VUFaceplateText.passiveLine(device: nil, sampleRate: nil, preset: ""), "")
+    func testDisplayText() {
         XCTAssertEqual(VUFaceplateText.lufs(-14.26), "-14.3")
         XCTAssertEqual(VUFaceplateText.lufs(nil), "—")
         XCTAssertEqual(VUFaceplateText.truePeak(linearPeak: 0.5), "-6.0")
@@ -150,7 +147,7 @@ final class VUFaceplateTests: XCTestCase {
         for (window, expected) in widths {
             var housing = CGSize.zero
             let pad = DesignSpacing.xl.pt
-            let panel = VUFaceplatePanel(engine: engine, presetName: "Music", onHousingSize: { housing = $0 })
+            let panel = VUFaceplatePanel(engine: engine, onHousingSize: { housing = $0 })
                 .padding(pad).frame(width: window.width, alignment: .leading)
             let page = HostedPage(panel, size: window)
             page.settle()
@@ -172,6 +169,87 @@ final class VUFaceplateTests: XCTestCase {
         for control in page.controls {
             let frame = control.view.convert(control.view.bounds, to: page.hosting)
             XCTAssertLessThanOrEqual(frame.maxX, 1_920.5, control.searchText)
+        }
+    }
+
+    // MARK: Scope, power switch, brand, removed elements
+
+    private func points(_ n: Int) -> [ProductionGoniometerPoint] {
+        (0..<n).map { ProductionGoniometerPoint(x: Float($0) * 0.01, y: Float($0) * 0.02) }
+    }
+
+    func testScopeDemandFollowsRunningAndTheMetersSwitch() {
+        let both = UInt32(N60_ANALYSIS_DEMAND_STEREO) | ProductionAnalysisDemand.loudness
+        XCTAssertEqual(VUScopeFeed.demand(running: true, metersOn: true), both)
+        XCTAssertEqual(VUScopeFeed.demand(running: true, metersOn: false), 0)
+        XCTAssertEqual(VUScopeFeed.demand(running: false, metersOn: true), 0)
+        // The ledger holds the demand only between acquire and release (the panel's task ends when the page leaves).
+        let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: []))
+        let ledger = ProductionMetersView.analysisDemandLedger(for: engine)
+        let token = ledger.acquire(VUScopeFeed.demand(running: true, metersOn: true))
+        XCTAssertEqual(ledger.effective & both, both)
+        ledger.release(token)
+        XCTAssertEqual(ledger.effective & UInt32(N60_ANALYSIS_DEMAND_STEREO), 0)
+    }
+
+    func testScopeDrawsTheGivenPointsAndFadesOldFrames() {
+        let given = points(5)
+        let screen = VUScope.screenPoints(given, radius: 50, center: CGPoint(x: 50, y: 50))
+        XCTAssertEqual(screen.count, 5)
+        XCTAssertEqual(screen[0], CGPoint(x: 50, y: 50))
+        XCTAssertGreaterThan(screen[4].x, 50)   // positive x is right
+        XCTAssertLessThan(screen[4].y, 50)      // positive y is up
+        XCTAssertTrue(screen.allSatisfy { hypot($0.x - 50, $0.y - 50) <= 50 })
+        var trail = VUScopeTrail()
+        trail.push(points(4)); trail.push(points(6)); trail.push(points(6))   // an unchanged frame is not repeated
+        XCTAssertEqual(trail.frames.count, 2)
+        trail.push(points(7)); trail.push(points(8))
+        XCTAssertEqual(trail.frames.count, VUScopeFeed.trailFrames)
+        XCTAssertEqual(trail.opacity(at: trail.frames.count - 1), 1)
+        XCTAssertLessThan(trail.opacity(at: 0), trail.opacity(at: 1))
+        trail.push([])   // no signal: blank
+        XCTAssertTrue(trail.frames.isEmpty)
+    }
+
+    func testPowerSwitchStateAndBothWayBinding() async {
+        XCTAssertTrue(VUPowerSwitch.isOn(.running))
+        XCTAssertFalse(VUPowerSwitch.isOn(.idle))
+        XCTAssertFalse(VUPowerSwitch.isOn(.failed))
+        let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: []))
+        XCTAssertEqual(engine.lifecycleState, .idle)
+        var started = 0
+        var errors: [String?] = []
+        // On from idle takes the toolbar's start path.
+        await VUPowerSwitch.set(true, engine: engine, start: { started += 1 }, onError: { errors.append($0) })
+        XCTAssertEqual(started, 1)
+        // Off when not running does nothing (it never quits and never starts).
+        await VUPowerSwitch.set(false, engine: engine, start: { started += 1 }, onError: { errors.append($0) })
+        XCTAssertEqual(started, 1)
+        // A refused start reports its error and leaves the state to the engine.
+        struct Refused: LocalizedError { var errorDescription: String? { "no output" } }
+        await VUPowerSwitch.set(true, engine: engine, start: { throw Refused() }, onError: { errors.append($0) })
+        XCTAssertEqual(errors.last ?? nil, "no output")
+        // The faceplate switch and the toolbar read the same state, so one flick updates the other.
+        XCTAssertEqual(VUPowerSwitch.isOn(engine.lifecycleState), engine.lifecycleState == .running)
+    }
+
+    func testBrandFontFallsBackAndTracksWide() {
+        XCTAssertEqual(VUFaceplateText.brandFontName, "Futura-Medium")
+        XCTAssertEqual(VUFaceplateText.brandTracking(size: 20), 8, accuracy: 0.001)
+        _ = VUFaceplateText.brandFont(size: 14, available: true)
+        _ = VUFaceplateText.brandFont(size: 14, available: false)   // the system font
+        XCTAssertEqual(VUFaceplateText.legend, "0 VU = −18 dBFS")
+        XCTAssertEqual(VUFaceplateText.overLampTooltip, "Peak: lit on overs")
+    }
+
+    func testRemovedElementsAreAbsent() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "the flags-off matrix forces graduated flags off")
+        let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: []))
+        let page = HostedPage(VUFaceplatePanel(engine: engine), size: CGSize(width: 1_920, height: 1_000))
+        page.settle()
+        for text in ["Loudness", "Peak lamps light on overs", "OUTPUT", "Output ·"] {
+            XCTAssertFalse(page.has(text), "\(text) is gone")
         }
     }
 }

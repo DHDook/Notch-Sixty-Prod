@@ -272,16 +272,18 @@ struct VUFaceplateStatus: Equatable {
 struct VUFaceplateRightWing: View {
     let status: VUFaceplateStatus
     let palette: StereoSignatureVUPalette
+    var scopePoints: VUScopeTrail = VUScopeTrail()
     let clearClip: () -> Void
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            VStack(alignment: .leading, spacing: 5) {
-                display("INTEGRATED LUFS", VUFaceplateText.lufs(status.integratedLUFS))
-                display("TRUE PEAK dBTP", VUFaceplateText.truePeak(linearPeak: status.peakOutputLinear))
-                display("HEADROOM dB", VUFaceplateText.headroom(status.headroomDB))
+        VStack(alignment: .center, spacing: 7) {
+            VUScope(trail: scopePoints, palette: palette, diameter: 112)
+            HStack(alignment: .top, spacing: 5) {
+                display("LUFS-I", VUFaceplateText.lufs(status.integratedLUFS), label: "Integrated loudness, LUFS")
+                display("PEAK", VUFaceplateText.truePeak(linearPeak: status.peakOutputLinear), label: "True peak, dBTP")
+                display("HEADROOM", VUFaceplateText.headroom(status.headroomDB), label: "Headroom, dB")
             }
-            VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 9) {
                 lampRow("DSP", brightness: status.dspOn ? 1 : 0, color: .green)
                 lampRow("LIMIT", brightness: status.limiterBrightness, color: Color(red: 1, green: 0.7, blue: 0.1))
                 Button(action: clearClip) { lampRow("CLIP", brightness: status.clipLit ? 1 : 0, color: .red).contentShape(Rectangle()) }
@@ -290,37 +292,101 @@ struct VUFaceplateRightWing: View {
                     .accessibilityLabel("Clip")
                     .accessibilityValue(status.clipLit ? "lit" : "clear")
                     .accessibilityHint("Clears the clip lamp")
-                HStack(alignment: .top, spacing: 4) {
-                    VULamp(brightness: 1, color: .red, diameter: 6).padding(.top, 1)
-                    Text("Peak lamps light on overs")
-                        .font(.system(size: 7, weight: .medium, design: .rounded))
-                        .foregroundStyle(palette.branding.opacity(0.7))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .accessibilityElement(children: .combine)
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 12)
-        .frame(width: VUFaceplateLayout.wingWidth, alignment: .leading)
+        .padding(.vertical, 10)
+        .frame(width: VUFaceplateLayout.wingWidth, alignment: .center)
     }
 
-    private func display(_ caption: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            VUAmberDisplay(text: value, width: 100, height: 22, size: 14)
-            Text(caption).vuEngraved(palette).font(.system(size: 7, weight: .semibold, design: .rounded))
+    private func display(_ caption: String, _ value: String, label: String) -> some View {
+        VStack(spacing: 2) {
+            VUAmberDisplay(text: value, width: 50, height: 20, size: 12)
+            Text(caption).vuEngraved(palette).font(.system(size: 6.5, weight: .semibold, design: .rounded)).tracking(0.6)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(caption.capitalized)
+        .accessibilityLabel(label)
         .accessibilityValue(value)
     }
 
     private func lampRow(_ title: String, brightness: Double, color: Color) -> some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 3) {
             VULamp(brightness: brightness, color: color, diameter: 8)
-            Text(title).vuEngraved(palette).font(.system(size: 7.5, weight: .semibold, design: .rounded))
+            Text(title).vuEngraved(palette).font(.system(size: 7, weight: .semibold, design: .rounded)).tracking(0.6)
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: The stereo scope
+
+/// A small round CRT showing the output's stereo field: dark green screen, faint graticule (horizontal, vertical and both
+/// diagonals), green phosphor trace with a short persistence, M, L and R markers lit faintly. The points are the core's
+/// goniometer (the Stereo page's feed); this view only draws them.
+struct VUScope: View {
+    let trail: VUScopeTrail
+    let palette: StereoSignatureVUPalette
+    var diameter: CGFloat = 112
+    private static let phosphor = Color(red: 0.30, green: 1.0, blue: 0.42)
+
+    var body: some View {
+        VStack(spacing: 3) {
+            ZStack {
+                Circle()
+                    .fill(LinearGradient(colors: [Color(white: 0.86), Color(white: 0.45), Color(white: 0.72)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                Circle().inset(by: 4).fill(RadialGradient(
+                    colors: [Color(red: 0.03, green: 0.20, blue: 0.09), Color(red: 0.01, green: 0.07, blue: 0.03)],
+                    center: .center, startRadius: 0, endRadius: diameter * 0.5))
+                Canvas { context, size in draw(context: context, size: size) }
+                    .padding(6)
+                    .clipShape(Circle().inset(by: 4))
+                Circle().inset(by: 4).stroke(.black.opacity(0.7), lineWidth: 1.2)
+                Circle().stroke(.white.opacity(0.5), lineWidth: 0.8)
+            }
+            .frame(width: diameter, height: diameter)
+            .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+            Text("STEREO").vuEngraved(palette).font(.system(size: 7.5, weight: .semibold, design: .rounded))
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Stereo scope")
+        .accessibilityValue(trail.frames.isEmpty ? "No signal" : "Showing the stereo field")
+    }
+
+    private func draw(context: GraphicsContext, size: CGSize) {
+        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+        let radius = min(size.width, size.height) / 2
+        let grid = Self.phosphor.opacity(0.16)
+        var lines = Path()
+        lines.move(to: CGPoint(x: center.x - radius, y: center.y)); lines.addLine(to: CGPoint(x: center.x + radius, y: center.y))
+        lines.move(to: CGPoint(x: center.x, y: center.y - radius)); lines.addLine(to: CGPoint(x: center.x, y: center.y + radius))
+        let d = radius * 0.7071
+        lines.move(to: CGPoint(x: center.x - d, y: center.y + d)); lines.addLine(to: CGPoint(x: center.x + d, y: center.y - d))
+        lines.move(to: CGPoint(x: center.x - d, y: center.y - d)); lines.addLine(to: CGPoint(x: center.x + d, y: center.y + d))
+        context.stroke(lines, with: .color(grid), lineWidth: 0.6)
+        context.stroke(Path(ellipseIn: CGRect(x: center.x - radius * 0.5, y: center.y - radius * 0.5, width: radius, height: radius)),
+                       with: .color(grid.opacity(0.7)), lineWidth: 0.5)
+        // Markers: M on top (mono), L and R on the diagonals, lit faintly.
+        for (text, at) in [("M", CGPoint(x: center.x, y: center.y - radius + 6)),
+                           ("L", CGPoint(x: center.x - d + 3, y: center.y - d + 5)),
+                           ("R", CGPoint(x: center.x + d - 3, y: center.y - d + 5))] {
+            context.draw(Text(text).font(.system(size: 7, weight: .bold, design: .rounded)).foregroundStyle(Self.phosphor.opacity(0.5)), at: at)
+        }
+        for (index, frame) in trail.frames.enumerated() {
+            var dots = Path()
+            for p in VUScope.screenPoints(frame, radius: radius, center: center) {
+                dots.addRect(CGRect(x: p.x - 0.7, y: p.y - 0.7, width: 1.4, height: 1.4))
+            }
+            context.fill(dots, with: .color(Self.phosphor.opacity(0.85 * trail.opacity(at: index))))
+        }
+    }
+
+    /// Screen positions of goniometer points: the Stereo page's display shaping, scaled so full scale sits at the screen edge.
+    static func screenPoints(_ points: [ProductionGoniometerPoint], radius: CGFloat, center: CGPoint) -> [CGPoint] {
+        let scale = radius * 0.92 / CGFloat(2.0.squareRoot())
+        return points.map { point in
+            let shaped = ProductionStereoAnalysisView.goniometerDisplayPoint(x: point.x, y: point.y)
+            return CGPoint(x: center.x + shaped.x * scale, y: center.y - shaped.y * scale)
+        }
     }
 }
 
@@ -341,39 +407,50 @@ enum VUMetersLeverModel {
     static func angle(isOn: Bool) -> Double { isOn ? 0 : 180 }
 }
 
-struct VUMetersLever: View {
+/// A bat-handle switch in the same style for METERS and POWER: ON engraved above, OFF below, the caption to its left and an
+/// optional lamp to its right. The whole cell is the hit area.
+struct VUBatSwitch: View {
     @Binding var isOn: Bool
+    let caption: String
     let palette: StereoSignatureVUPalette
+    var accessibilityName: String
+    var help: String
+    var lamp: Color?
+    var boldCaption = false
+    var enabled = true
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(spacing: 0) {
-            label("ON", active: isOn)
-            ZStack {
-                bezel
-                nut
-                handle
-            }
-            .frame(width: 44, height: 44)
-            .scaleEffect(0.72)
-            .frame(width: 32, height: 32)
-            label("OFF", active: !isOn)
-        }
-        .padding(.horizontal, 14).padding(.vertical, 1)
-        .contentShape(Rectangle())
-        .overlay(alignment: .leading) {
-            Text("METERS").vuEngraved(palette).font(.system(size: 7.5, weight: .semibold, design: .rounded))
+        HStack(spacing: 5) {
+            Text(caption).vuEngraved(palette)
+                .font(.system(size: 7.5, weight: boldCaption ? .heavy : .semibold, design: .rounded))
                 .fixedSize()
-                .alignmentGuide(.leading) { d in d[.trailing] + 2 }
+            VStack(spacing: 0) {
+                label("ON", active: isOn)
+                ZStack {
+                    bezel
+                    nut
+                    handle
+                }
+                .frame(width: 44, height: 44)
+                .scaleEffect(0.72)
+                .frame(width: 32, height: 32)
+                label("OFF", active: !isOn)
+            }
+            if let lamp { VULamp(brightness: isOn ? 1 : 0, color: lamp, diameter: 8) }
         }
+        .padding(.horizontal, 12).padding(.vertical, 1)
+        .contentShape(Rectangle())
+        .opacity(enabled ? 1 : 0.5)
         .gesture(DragGesture(minimumDistance: 0).onEnded { value in
+            guard enabled else { return }
             let next = VUMetersLeverModel.state(after: value.translation.height, from: isOn)
             guard next != isOn else { return }
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { isOn = next }
         })
-        .accessibilityRepresentation { Toggle("VU Meters", isOn: $isOn) }
-        .help("Turn the output VU meters on or off")
+        .accessibilityRepresentation { Toggle(accessibilityName, isOn: $isOn).disabled(!enabled) }
+        .help(help)
     }
 
     private func label(_ text: String, active: Bool) -> some View {
