@@ -285,47 +285,17 @@ struct RoomCorrectionSweepGenerator: Sendable {
             throw RoomCorrectionSweepGenerationError.frameCountOverflow
         }
 
-        let logRatio = log(endFrequency / startFrequency)
-        let timeScale = duration / logRatio
-        let linearAmplitude = pow(10.0, settings.levelDBFS / 20.0)
-
+        // Farina-style ESS and its inverse (time-reversed, energy-compensated, peak-normalised) are built by the core
+        // (E21 S15 part 3k, G116; n60_measure_log_sweep_pair). Downstream deconvolution owns absolute scaling.
         var sweep = [Float](repeating: 0, count: sweepFrameCount)
-        for index in 0..<sweepFrameCount {
-            let time = Double(index) / sampleRate
-            let phase = 2.0 * Double.pi * startFrequency * timeScale
-                * (exp(time / timeScale) - 1.0)
-            var envelope = 1.0
-            if fadeFrames > 1, index < fadeFrames {
-                let position = Double(index) / Double(fadeFrames - 1)
-                envelope *= 0.5 - 0.5 * cos(Double.pi * position)
-            }
-            if fadeFrames > 1, index >= sweepFrameCount - fadeFrames {
-                let reverseIndex = sweepFrameCount - 1 - index
-                let position = Double(reverseIndex) / Double(fadeFrames - 1)
-                envelope *= 0.5 - 0.5 * cos(Double.pi * position)
-            }
-            sweep[index] = Float(linearAmplitude * envelope * sin(phase))
-        }
-
-        // Farina-style ESS inverse: time-reverse the excitation and compensate
-        // its exponential energy distribution. Normalize only the inverse so
-        // downstream deconvolution owns any absolute calibration scaling.
         var inverse = [Float](repeating: 0, count: sweepFrameCount)
-        var inversePeak = 0.0
-        for index in 0..<sweepFrameCount {
-            let sourceIndex = sweepFrameCount - 1 - index
-            let time = Double(index) / sampleRate
-            let weighting = exp(-time * logRatio / duration)
-            let value = Double(sweep[sourceIndex]) * weighting
-            inverse[index] = Float(value)
-            inversePeak = max(inversePeak, abs(value))
-        }
-        if inversePeak > 0 {
-            let normalization = Float(1.0 / inversePeak)
-            for index in inverse.indices {
-                inverse[index] *= normalization
+        let status = sweep.withUnsafeMutableBufferPointer { s in
+            inverse.withUnsafeMutableBufferPointer { i in
+                n60_measure_log_sweep_pair(sampleRate, startFrequency, endFrequency, duration, settings.levelDBFS,
+                                           UInt64(fadeFrames), UInt64(sweepFrameCount), s.baseAddress, i.baseAddress)
             }
         }
+        guard status == N60_MEASURE_OK else { throw RoomCorrectionSweepGenerationError.invalidSettings }
 
         let repeats = settings.repeatCount
         guard RoomCorrectionSweepSettings.allowedRepeatCounts.contains(repeats) else {

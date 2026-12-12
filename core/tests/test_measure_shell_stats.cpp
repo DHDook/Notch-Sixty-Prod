@@ -558,7 +558,51 @@ static void testPostApply() {
     const float x[] = {0.1f, -0.9f, 0.9f, 0.3f};
     CHECK(n60_measure_abs_argmax(x, 4) == 1 && n60_measure_abs_argmax(x, 0) == 0 && n60_measure_abs_argmax(nullptr, 4) == 0,
           "first largest magnitude");
-    CHECK(N60_MEASURE_ABI_VERSION >= 20 && n60_measure_abi_version() == N60_MEASURE_ABI_VERSION, "measure ABI");
+    // G121 (E21 S15 part 3k): review notes of part 3j.
+    {
+        std::vector<float> real(4800, 0.0f);
+        real[100] = 1.0f;
+        real[101] = -0.4f;
+        const double c1[] = {1000.0};
+        double m1 = 0, g1 = 0;
+        CHECK(n60_measure_postapply_banded(real.data(), real.size(), 100, 64, 0.05, INFINITY, 6, c1, 1, &m1, &g1) ==
+                  N60_MEASURE_ERR_ARGUMENT,
+              "real impulse at an infinite rate");
+        CHECK(n60_measure_postapply_banded(real.data(), real.size(), 100, 64, 0.05, NAN, 6, c1, 1, &m1, &g1) ==
+                  N60_MEASURE_ERR_ARGUMENT,
+              "real impulse at a NaN rate");
+        CHECK(n60_measure_postapply_banded(real.data(), real.size(), 100, 64, 0.05, 48000, 6, c1, 1, &m1, &g1) ==
+                  N60_MEASURE_OK,
+              "real impulse at 48 kHz");
+        // pre_frames is bounded before floor(origin) - pre: INT64_MIN and INT64_MAX are refused, never overflow.
+        CHECK(n60_measure_postapply_banded(real.data(), real.size(), 100, INT64_MIN, 0.05, 48000, 6, c1, 1, &m1, &g1) ==
+                  N60_MEASURE_ERR_UNUSABLE_EXCITATION,
+              "pre INT64_MIN refused");
+        CHECK(n60_measure_postapply_banded(real.data(), real.size(), 100, INT64_MAX, 0.05, 48000, 6, c1, 1, &m1, &g1) ==
+                  N60_MEASURE_ERR_UNUSABLE_EXCITATION,
+              "pre INT64_MAX refused");
+        CHECK(n60_measure_postapply_window_ok(real.data(), real.size(), 100, 64, 0.05, 48000) == 1, "window ok");
+        CHECK(n60_measure_postapply_window_ok(real.data(), real.size(), 100, 64, 0.05, INFINITY) == 0, "window inf rate");
+        CHECK(n60_measure_postapply_window_ok(real.data(), 50, 100, 64, 0.05, 48000) == 0, "window past the end");
+        CHECK(n60_measure_postapply_window_ok(nullptr, 0, 0, 64, 0.05, 48000) == 0, "window null");
+        real[200] = NAN;
+        CHECK(n60_measure_postapply_window_ok(real.data(), real.size(), 100, 64, 0.05, 48000) == 0, "window NaN sample");
+        // The 65536 centres cap: 1 Hz to 1e300 at 4096 bands per octave would be far more.
+        const uint64_t capped = n60_measure_postapply_centres(1.0, 1e300, 4096, 1e300, nullptr, 0);
+        CHECK(capped == 65536, "centres capped at 65536 (%llu)", static_cast<unsigned long long>(capped));
+        // A NaN band fails the shape check (old Swift let it pass).
+        const double predN[] = {0, NAN, 2}, measN[] = {1, 2, 3}, predI[] = {0, INFINITY, 2};
+        CHECK(n60_measure_postapply_shape_error(predN, measN, 3, &offset, &worst) == N60_MEASURE_ERR_ARGUMENT,
+              "NaN predicted fails");
+        CHECK(n60_measure_postapply_shape_error(measN, predN, 3, &offset, &worst) == N60_MEASURE_ERR_ARGUMENT,
+              "NaN measured fails");
+        CHECK(n60_measure_postapply_shape_error(predI, measN, 3, &offset, &worst) == N60_MEASURE_ERR_ARGUMENT,
+              "infinite band fails");
+        // Decision: a NaN high_hz gives NaN (as the old Swift min), and no centres.
+        CHECK(std::isnan(n60_measure_postapply_top_hz(NAN, 48000)), "NaN high gives NaN top");
+        CHECK(n60_measure_postapply_centres(30, NAN, 6, 48000, nullptr, 0) == 0, "NaN high gives no centres");
+    }
+    CHECK(N60_MEASURE_ABI_VERSION >= 21 && n60_measure_abi_version() == N60_MEASURE_ABI_VERSION, "measure ABI");
 }
 
 int main() {

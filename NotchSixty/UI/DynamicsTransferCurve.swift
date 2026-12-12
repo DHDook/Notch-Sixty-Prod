@@ -81,15 +81,15 @@ struct DynamicsTransferCurve: Equatable, Sendable {
 
     /// Gain in dB at a steady input level (negative is reduction), makeup included.
     func gainDB(atInput input: Double) -> Double {
-        guard input.isFinite else { return makeupDB }
+        // E21 S15 part 3k (G116): the static law lives in the core.
+        n60_measure_dynamics_gain_db(coreKind, thresholdDB, ratio, kneeDB, makeupDB, floorDB ?? -.infinity, input)
+    }
+
+    private var coreKind: Int32 {
         switch kind {
-        case .limiter:
-            return min(0, thresholdDB - input)
-        case .expander:
-            return max(expansionDB(atInput: input), floorDB ?? -.infinity)
-        case .compressor:
-            let compression = max(compressionDB(atInput: input), floorDB ?? -.infinity)
-            return compression + makeupDB
+        case .limiter: return N60_MEASURE_DYNAMICS_LIMITER
+        case .expander: return N60_MEASURE_DYNAMICS_EXPANDER
+        case .compressor: return N60_MEASURE_DYNAMICS_COMPRESSOR
         }
     }
 
@@ -101,68 +101,16 @@ struct DynamicsTransferCurve: Equatable, Sendable {
         return max(0, -(gainDB(atInput: input) - makeupDB))
     }
 
-    /// Expansion gain (zero or negative) before the floor: (ratio - 1) dB per dB below the threshold, with a quadratic knee
-    /// centred on the threshold, the compressor's law mirrored (E28 S7b; core `expTargetDb`). Knee 0 is the hard law.
-    private func expansionDB(atInput input: Double) -> Double {
-        let over = input - thresholdDB
-        let slope = ratio - 1
-        if kneeDB <= 0 { return over >= 0 ? 0 : slope * over }
-        let half = kneeDB / 2
-        if over >= half { return 0 }
-        if over > -half {
-            let position = over - half
-            return -slope * position * position / (2 * kneeDB)
-        }
-        return slope * over
-    }
-
-    /// Compression below 0 dB before makeup and floor.
-    private func compressionDB(atInput input: Double) -> Double {
-        let over = input - thresholdDB
-        let slope = 1 / max(ratio, 1) - 1
-        if kneeDB <= 0 { return over > 0 ? slope * over : 0 }
-        let half = kneeDB / 2
-        if over >= half { return slope * over }
-        if over > -half {
-            let position = over + half
-            return slope * position * position / (2 * kneeDB)
-        }
-        return 0
-    }
-
     // MARK: Inversion for the live dot
 
     /// The input level at which the curve's reduction equals `reduction` (dB, > 0), or nil when no input
     /// produces it (no reduction, a ratio of 1, or more than the floor allows: the dot is then not drawn
     /// rather than guessed). Exact: the law is monotonic, so each branch inverts in closed form.
     func inputDB(forReductionDB reduction: Double) -> Double? {
-        guard reduction.isFinite, reduction > 0 else { return nil }
-        switch kind {
-        case .limiter:
-            return thresholdDB + reduction
-        case .expander:
-            guard ratio > 1 else { return nil }
-            let limit = floorDB.map { -$0 } ?? .infinity
-            guard reduction <= limit else { return nil }
-            let slope = ratio - 1
-            if kneeDB <= 0 { return thresholdDB - reduction / slope }
-            let half = kneeDB / 2
-            if reduction >= slope * half { return thresholdDB - reduction / slope }
-            // Inside the knee: reduction = slope * (half - over)^2 / (2 * knee).
-            return thresholdDB + half - (2 * kneeDB * reduction / slope).squareRoot()
-        case .compressor:
-            guard ratio > 1 else { return nil }
-            // The readback is the compression before makeup (E32 S4, R8), so it is the compression directly.
-            let compression = reduction
-            guard compression > 0 else { return nil }
-            if let floorDB, compression > -floorDB { return nil }
-            let k = 1 - 1 / ratio
-            if kneeDB <= 0 { return thresholdDB + compression / k }
-            let half = kneeDB / 2
-            if compression >= k * half { return thresholdDB + compression / k }
-            // Inside the knee: compression = k * (over + half)^2 / (2 * knee).
-            return thresholdDB + (2 * kneeDB * compression / k).squareRoot() - half
-        }
+        var input = 0.0
+        let found = n60_measure_dynamics_input_for_reduction(coreKind, thresholdDB, ratio, kneeDB, floorDB ?? -.infinity,
+                                                             reduction, &input)
+        return found != 0 ? input : nil
     }
 
     /// The point to draw the live dot at for a readback of `reduction` dB: (input, output). Nil at 0 dB.

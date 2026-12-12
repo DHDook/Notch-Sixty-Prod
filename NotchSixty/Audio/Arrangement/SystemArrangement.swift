@@ -223,7 +223,7 @@ struct SpeakerFeedCalibration: Codable, Equatable, Sendable {
     var isValid: Bool {
         trimDB.isFinite && delayMs.isFinite && Self.trimRangeDB.contains(trimDB) && Self.delayRangeMs.contains(delayMs)
     }
-    var linearGain: Float { Float(pow(10.0, trimDB / 20.0)) }
+    var linearGain: Float { Float(n60_measure_db_to_gain(trimDB)) }
     func delayFrames(sampleRate: Double) -> Double { delayMs * 0.001 * sampleRate }
 }
 

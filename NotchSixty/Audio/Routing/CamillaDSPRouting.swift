@@ -75,7 +75,7 @@ enum CamillaDSPRouting {
                     if source["mute"]?.bool == true { continue }
                     var gain = source["gain"]?.double ?? 0
                     if let scale = source["scale"]?.string?.lowercased(), scale == "linear" {
-                        gain = gain == 0 ? -.infinity : 20 * log10(abs(gain))
+                        gain = gain == 0 ? -.infinity : n60_measure_gain_to_db(abs(gain))
                     }
                     guard gain.isFinite else { continue }
                     dests[dest, default: []].append(MixerSource(
@@ -188,7 +188,7 @@ enum CamillaDSPRouting {
             if p?["scale"]?.string?.lowercased() == "linear" {
                 guard gain != 0 else { return skip("has zero linear gain") }
                 if gain < 0 { inverted.toggle() }
-                gain = 20 * log10(abs(gain))
+                gain = n60_measure_gain_to_db(abs(gain))
             }
             return .gain(db: gain, inverted: inverted)
         case "Delay":
@@ -245,7 +245,7 @@ enum CamillaDSPRouting {
             }
             for f in feeds {
                 matrix.append(RoutingMatrixEntry(
-                    source: f.0, output: endpoint, gain: (f.2 ? -1 : 1) * pow(10, f.1 / 20)))
+                    source: f.0, output: endpoint, gain: (f.2 ? -1 : 1) * n60_measure_db_to_gain(f.1)))
             }
             guard let feed = wayFeed else { continue }
             var way = RoutedWay(name: "Output \(dest + 1)", endpoint: endpoint)
@@ -381,7 +381,7 @@ enum CamillaDSPRouting {
                 continue
             }
             mapping[Int(entry.output.channelIndex), default: []].append(
-                (channel(entry.source), 20 * log10(abs(entry.gain)), entry.gain < 0))
+                (channel(entry.source), n60_measure_gain_to_db(abs(entry.gain)), entry.gain < 0))
         }
         warnings.append("Unity matrix-only outputs re-import as one-way speakers; names and the capture and playback device are not carried by CamillaDSP.")
 

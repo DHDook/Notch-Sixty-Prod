@@ -51,15 +51,9 @@ struct HRTFDirectionalResearchDesigner: Sendable {
               asset.measurements.count <= 8192 else {
             throw OptionalAcousticResearchError.invalidEvidence
         }
-        func direction(_ a: Double, _ e: Double) -> [Double] {
-            let az = a * .pi / 180, el = e * .pi / 180
-            return [cos(el) * cos(az), cos(el) * sin(az), sin(el)]
-        }
-        let target = direction(azimuthDegrees, elevationDegrees)
+        // Great-circle distance and the onset-aligned blend live in the core (E21 S15 part 3k, G116).
         let entries = asset.measurements.map { m -> (m: BinauralMeasurement, distance: Double) in
-            let v = direction(m.azimuthDegrees, m.elevationDegrees)
-            let dot = zip(target, v).reduce(0.0) { $0 + $1.0 * $1.1 }
-            return (m, acos(max(-1, min(1, dot))) * 180 / .pi)
+            (m, n60_measure_angular_distance_deg(azimuthDegrees, elevationDegrees, m.azimuthDegrees, m.elevationDegrees))
         }.sorted { $0.distance < $1.distance }
         guard let closest = entries.first,
               closest.distance <= maximumGapDegrees else {
@@ -94,26 +88,21 @@ struct HRTFDirectionalResearchDesigner: Sendable {
                 notes: ["Only one measured direction covers this request; nearest neighbor used."]
             )
         }
-        let unscaled = selected.map { 1.0 / max(1.0, $0.distance * $0.distance) }
-        let total = unscaled.reduce(0,+)
-        let weights = unscaled.map { $0 / total }
+        let distances = selected.map(\.distance)
         func blend(_ ear: KeyPath<BinauralMeasurement,[Float]>) -> [Float] {
+            // Each ear is aligned to the weighted onset (inverse-square angular weights); no invented HRTF cues.
+            let irs = selected.map { $0.m[keyPath: ear] }
+            let flat = irs.flatMap { $0 }
+            let lengths = irs.map { UInt64($0.count) }
             var taps = [Float](repeating: 0, count: asset.tapCount)
-            // Preserve peak/onset timing by aligning each ear to a weighted
-            // onset; no invented HRTF cues or measurements are introduced.
-            func onset(_ a: [Float]) -> Int {
-                let peak = a.map { abs($0) }.max() ?? 0
-                return a.firstIndex { abs($0) >= peak * 0.25 } ?? 0
-            }
-            let centers = selected.map { onset($0.m[keyPath: ear]) }
-            let targetOnset = Int(zip(centers, weights).reduce(0.0) {
-                $0 + Double($1.0) * $1.1
-            }.rounded())
-            for (i, entry) in selected.enumerated() {
-                let tapsIn = entry.m[keyPath: ear]
-                let shift = targetOnset - centers[i]
-                for j in tapsIn.indices where (0..<taps.count).contains(j + shift) {
-                    taps[j + shift] += Float(weights[i]) * tapsIn[j]
+            flat.withUnsafeBufferPointer { base in
+                var offset = 0
+                let pointers: [UnsafePointer<Float>?] = irs.map { ir in
+                    defer { offset += ir.count }
+                    return base.baseAddress.map { $0 + offset }
+                }
+                _ = taps.withUnsafeMutableBufferPointer { out in
+                    n60_measure_onset_blend(pointers, lengths, distances, UInt32(irs.count), out.baseAddress, UInt64(out.count))
                 }
             }
             return taps

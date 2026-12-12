@@ -44,7 +44,7 @@ struct AuditionOverride: Equatable, Sendable {
     }
 
     /// The linear program gain this override applies (trim and output-gain offset).
-    var programGain: Float { gain * (outputGainDB.map { Float(pow(10.0, $0 / 20.0)) } ?? 1) }
+    var programGain: Float { gain * (outputGainDB.map { Float(n60_measure_db_to_gain($0)) } ?? 1) }
 
     /// The lane design the override installs, or nil when it keeps or removes the stored one.
     var installedLanes: RoomCorrectionLaneInstall? {

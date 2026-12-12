@@ -12,7 +12,7 @@ struct DSPGainConfiguration: Equatable, Codable, Sendable {
     var outputGainDB: Double = 0
 
     static func linearGain(forDB db: Double) -> Float {
-        Float(pow(10.0, db / 20.0))
+        Float(n60_measure_db_to_gain(db))
     }
 }
 

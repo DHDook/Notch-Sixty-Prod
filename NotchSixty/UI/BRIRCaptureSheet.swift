@@ -192,14 +192,15 @@ private struct BRIRPlot: View {
         Canvas { context, size in
             for (ir, color) in [(result.leftIR, Color.orange), (result.rightIR, Color.cyan)] {
                 guard ir.count > 1 else { continue }
-                let peak = max(ir.reduce(0) { max($0, abs($1)) }, 1e-9)
                 let columns = max(Int(size.width), 1)
+                // Per-column peak level in dB (floored at -60) comes from the core (E21 S15 part 3k, G116).
+                var levels = [Double](repeating: -60, count: columns)
+                ir.withUnsafeBufferPointer { x in
+                    levels.withUnsafeMutableBufferPointer { n60_measure_peak_envelope_db(x.baseAddress, UInt64(x.count), UInt64(columns), $0.baseAddress) }
+                }
                 var path = Path()
                 for column in 0..<columns {
-                    let lo = column * ir.count / columns
-                    let hi = max(lo + 1, (column + 1) * ir.count / columns)
-                    let level = ir[lo..<min(hi, ir.count)].reduce(0) { max($0, abs($1)) } / peak
-                    let db = max(20 * log10(Double(max(level, 1e-6))), -60)
+                    let db = levels[column]
                     let point = CGPoint(x: CGFloat(column), y: CGFloat(-db / 60) * size.height)
                     if column == 0 { path.move(to: point) } else { path.addLine(to: point) }
                 }
