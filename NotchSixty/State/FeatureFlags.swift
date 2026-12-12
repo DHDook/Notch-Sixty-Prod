@@ -352,7 +352,7 @@ extension FeatureFlag {
         graduated: true
     )
 
-    /// E12 S10, S11, S29-S31: guided setup improvements. S10 adds the quick path (a step preset of the same flow);
+    /// E12 S10, S11, S29-S31: guided setup improvements. S10 adds a short path (a step preset of the same flow; E38 S25 makes it the no-microphone Simple setup);
     /// S11 and S29-S31 add the verdict, shell, graphs and level runs. Swift only; the engine never reads it. Off:
     /// guided setup is as it is today. Graduated in E12 S31b (available, never armed; guided setup only runs
     /// what the user starts); removed in the flag-cleanup phase.

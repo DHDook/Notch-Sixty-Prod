@@ -25,9 +25,10 @@ struct SystemSetupSummaryPage: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(DesignSpacing.xs.pt)
             }
-            if model.quickFinished {
-                Text("The quick setup measured one seat and used default bass and correction settings. Open the full setup to see every choice, add seats or describe the room; nothing you have set changes.")
+            if model.simpleFinished {
+                Text("The simple setup measured nothing and used no microphone. Measure my room opens the full setup with your output, speakers, crossover and trims kept; nothing you have set is reset.")
                     .font(DesignType.label.font).foregroundStyle(.secondary)
+                Button("Measure my room for better sound") { model.beginFullAfterSimple() }
             }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: DesignSpacing.s.pt) { actions }

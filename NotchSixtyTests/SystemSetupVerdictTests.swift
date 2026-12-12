@@ -169,14 +169,15 @@ final class SystemSetupVerdictTests: XCTestCase {
             let model = rig.model
             let label = "\(rate) Hz"
             model.verdictsEnabled = true
-            model.begin(preset: .quick)
+            model.begin(preset: .full)
             model.chooseOutput(uid: OfflineSetupRig.outputUID)
+            model.next()
             model.next()
             model.selectMicrophone(uid: OfflineSetupRig.inputUID)
             model.acceptSweepLevel(measuredSPLdBC: 75)
             model.next()
+            model.skip()
             model.prepareMeasure()
-            model.addSeat()
             await model.measureAll()
             let verdicts = try XCTUnwrap(model.choices.seatVerdicts, label)
             XCTAssertEqual(verdicts.count, 1, label)
