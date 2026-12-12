@@ -1,4 +1,4 @@
-// E30 S1: the guided quiet-baseline steadiness check (n60_measure_baseline_steadiness, measure ABI v21).
+// E30 S1: the guided quiet-baseline steadiness check (n60_measure_baseline_steadiness, measure ABI v22).
 // The check is rate-free (it takes analysis windows), but the window length is the shell's 250 ms poll counted in whole
 // frames, so the "3 s is 12 windows" case runs at the eight standard rates.
 #include <cmath>

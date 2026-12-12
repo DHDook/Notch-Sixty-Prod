@@ -104,7 +104,7 @@ enum BlindLiveComparison {
     static func levelDB(of state: ContentABAuditionState, sampleRate: Double) -> Double? {
         let power = EQLoudnessMatch.power(configuration: state.stereoEQ, rate: sampleRate)
         guard power > 0, power.isFinite else { return nil }
-        return 10 * log10(power) + state.inputPreampDB + state.headroomAttenuationDB
+        return n60_measure_power_to_db(power) + state.inputPreampDB + state.headroomAttenuationDB
     }
 
     /// `extraADB` and `extraBDB` add a side's level outside the content settings (E13 S12: the headphone correction).
@@ -116,7 +116,7 @@ enum BlindLiveComparison {
         }
         let levelA = contentA + extraADB, levelB = contentB + extraBDB
         return try ComparisonLevelMatch.make(
-            lanePowersA: [pow(10, levelA / 10)], lanePowersB: [pow(10, levelB / 10)],
+            lanePowersA: [n60_measure_db_to_power(levelA)], lanePowersB: [n60_measure_db_to_power(levelB)],
             hasActiveDynamicsA: a.dynamics.hasActiveProcessing, hasActiveDynamicsB: b.dynamics.hasActiveProcessing)
     }
 

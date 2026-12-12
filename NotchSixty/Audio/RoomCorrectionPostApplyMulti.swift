@@ -39,6 +39,12 @@ extension RoomCorrectionPostApplyVerifier {
         guard n60_measure_postapply_frequencies(centres, UInt64(centres.count), per, &frequencies) == N60_MEASURE_OK else {
             throw RoomCorrectionPostApplyError.invalidImpulse
         }
+        // G121: every path's analysis window is checked before any stage response is computed, so a path that is both
+        // invalid and staged reports `invalidImpulse`, never a filter-response error.
+        for path in paths where n60_measure_postapply_window_ok(
+            path.roomImpulse, UInt64(path.roomImpulse.count), path.arrivalFrames, Int64(N60_MEASURE_POSTAPPLY_PRE_FRAMES), criteria.analysisSeconds, sampleRate) == 0 {
+            throw RoomCorrectionPostApplyError.invalidImpulse
+        }
         var totalRe = [Double](repeating: 0, count: frequencies.count)
         var totalIm = [Double](repeating: 0, count: frequencies.count)
         for path in paths {

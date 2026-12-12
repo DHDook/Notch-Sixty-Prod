@@ -176,56 +176,43 @@ struct SystemSetupMonoBassDesign: Equatable, Sendable {
     // MARK: Analysis
 
     /// 20 to 250 Hz at twelve points per octave, then the reference band at four points per octave.
-    private static let lowGrid: [Double] = (0...Int(ceil(12 * log2(250.0 / 20.0)))).map { 20 * pow(2, Double($0) / 12) }
-    private static let referenceGrid: [Double] = {
-        let octaves = log2(referenceBandHz.upperBound / referenceBandHz.lowerBound)
-        return (0...Int(ceil(4 * octaves))).map { referenceBandHz.lowerBound * pow(2, Double($0) / 4) }
-    }()
+    private static let lowGrid: [Double] = octaveSteps(lowHz: 20, perOctave: 12, octaves: log2(250.0 / 20.0))
+    private static let referenceGrid: [Double] = octaveSteps(
+        lowHz: referenceBandHz.lowerBound, perOctave: 4,
+        octaves: log2(referenceBandHz.upperBound / referenceBandHz.lowerBound))
+
+    /// `lowHz` times 2^(i / perOctave) for i in 0 ... ceil(perOctave * octaves) (core n60_measure_octave_steps).
+    private static func octaveSteps(lowHz: Double, perOctave: Double, octaves: Double) -> [Double] {
+        var out = [Double](repeating: 0, count: Int(ceil(perOctave * octaves)) + 1)
+        out.withUnsafeMutableBufferPointer { n60_measure_octave_steps(lowHz, perOctave, UInt64($0.count), $0.baseAddress) }
+        return out
+    }
     private static let analysisGrid: [Double] = lowGrid + referenceGrid
 
     /// Squared magnitude at each analysis frequency, by a direct sum over the windowed response.
     static func powerSpectrum(_ impulse: [Float], arrivalSeconds: Double, sampleRate: Double) -> [Double] {
-        let start = max(0, Int((arrivalSeconds - 0.0005) * sampleRate))
-        let length = min(impulse.count - start, Int(windowSeconds * sampleRate))
-        guard length > 16 else { return [Double](repeating: 0, count: analysisGrid.count) }
-        let fadeStart = Int(Double(length) * 0.8)
-        let window: (Int) -> Double = { n in
-            n < fadeStart ? 1 : 0.5 * (1 + cos(Double.pi * Double(n - fadeStart) / Double(length - fadeStart)))
-        }
-        return analysisGrid.map { f in
-            let omega = 2 * Double.pi * f / sampleRate
-            let step = (cos(omega), -sin(omega))
-            var rotor = (1.0, 0.0)
-            var re = 0.0, im = 0.0
-            for n in 0..<length {
-                let x = Double(impulse[start + n]) * window(n)
-                re += x * rotor.0
-                im += x * rotor.1
-                rotor = (rotor.0 * step.0 - rotor.1 * step.1, rotor.0 * step.1 + rotor.1 * step.0)
+        // E21 S15 part 3k (G116): the windowed direct sum lives in the core.
+        var out = [Double](repeating: 0, count: analysisGrid.count)
+        impulse.withUnsafeBufferPointer { x in
+            analysisGrid.withUnsafeBufferPointer { f in
+                out.withUnsafeMutableBufferPointer { o in
+                    _ = n60_measure_windowed_rotor_power(x.baseAddress, UInt64(x.count), arrivalSeconds, sampleRate,
+                                                         windowSeconds, f.baseAddress, UInt64(f.count), o.baseAddress)
+                }
             }
-            return re * re + im * im
         }
+        return out
     }
 
     /// Where the third-octave-smoothed response last falls below the threshold scanning down from 250 Hz; 20 Hz when
     /// it never does.
     static func extensionPoint(power: [Double]) -> Double {
-        let lowCount = lowGrid.count
-        let reference = Array(power[lowCount...])
-        let referenceMean = reference.reduce(0, +) / Double(max(reference.count, 1))
-        guard referenceMean > 0 else { return lowGrid.last! }
-        let halfWidth = pow(2, 1.0 / 6)
-        func smoothed(_ i: Int) -> Double {
-            let f = lowGrid[i]
-            var sum = 0.0, count = 0.0
-            for j in 0..<lowCount where lowGrid[j] >= f / halfWidth && lowGrid[j] <= f * halfWidth {
-                sum += power[j]; count += 1
+        precondition(power.count >= lowGrid.count, "power must cover the analysis grid")
+        return power.withUnsafeBufferPointer { p in
+            lowGrid.withUnsafeBufferPointer { g in
+                n60_measure_extension_point(p.baseAddress, UInt64(p.count), g.baseAddress, UInt64(g.count),
+                                            extensionThresholdDB)
             }
-            return 10 * log10(max(sum / max(count, 1) / referenceMean, 1e-12))
         }
-        for i in stride(from: lowCount - 1, through: 0, by: -1) where smoothed(i) < extensionThresholdDB {
-            return lowGrid[i]
-        }
-        return lowGrid[0]
     }
 }

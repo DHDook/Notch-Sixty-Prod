@@ -27,6 +27,24 @@ struct RoomCorrectionPostApplyCriteria: Equatable, Codable, Sendable {
     }
 }
 
+extension RoomCorrectionPostApplyCriteria {
+    /// Saved criteria come from disk: bands per octave is clamped to `bandsPerOctaveRange` so a corrupt value can neither
+    /// trap in `UInt32(...)` nor give an empty band set (E21 S15 part 3k, G121). Every other field decodes as before.
+    static let bandsPerOctaveRange = 1...48
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init()
+        magnitudeToleranceDB = try container.decode(Double.self, forKey: .magnitudeToleranceDB)
+        groupDelayMarginSeconds = try container.decode(Double.self, forKey: .groupDelayMarginSeconds)
+        lowHz = try container.decode(Double.self, forKey: .lowHz)
+        highHz = try container.decode(Double.self, forKey: .highHz)
+        let bands = try container.decode(Int.self, forKey: .bandsPerOctave)
+        bandsPerOctave = min(max(bands, Self.bandsPerOctaveRange.lowerBound), Self.bandsPerOctaveRange.upperBound)
+        analysisSeconds = try container.decode(Double.self, forKey: .analysisSeconds)
+    }
+}
+
 /// A response on the verifier's centres: smoothed magnitude and group delay (seconds).
 struct RoomCorrectionBandedResponse: Equatable, Codable, Sendable {
     var centres: [Double]

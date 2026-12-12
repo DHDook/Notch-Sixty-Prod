@@ -441,7 +441,7 @@ double n60_measure_ambient_smooth(double current, double target, double elapsed_
 
 }  // extern "C"
 
-// ---- Guided quiet baseline (measure ABI v21, E30 S1). Rules and order in n60/measure.h. ----
+// ---- Guided quiet baseline (measure ABI v22, E30 S1). Rules and order in n60/measure.h. ----
 
 namespace {
 

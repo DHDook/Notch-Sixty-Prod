@@ -52,16 +52,19 @@ struct SpeechEnvelopeHistory: Sendable {
             else { firstNew = Int(last - start) }
         }
         let block = max(Int((sampleRate / Self.envelopeRateHz).rounded()), 1)
-        for index in firstNew..<window.count {
-            let v = Double(window[index])
-            partialSumSquares += v * v
-            partialCount += 1
-            if partialCount == block {
-                envelope.append((partialSumSquares / Double(block)).squareRoot())
-                partialSumSquares = 0
-                partialCount = 0
+        // Block RMS of the new frames, carried across calls, comes from the core (E21 S15 part 3k, G116).
+        let fresh = window.count - firstNew
+        var blocks = [Double](repeating: 0, count: fresh / block + 1)
+        var sum = partialSumSquares, number = UInt64(partialCount)
+        let written = window.withUnsafeBufferPointer { x in
+            blocks.withUnsafeMutableBufferPointer {
+                n60_measure_block_rms_push(x.baseAddress! + firstNew, UInt64(fresh), UInt64(block), &sum, &number,
+                                           $0.baseAddress, UInt64($0.count))
             }
         }
+        partialSumSquares = sum
+        partialCount = Int(number)
+        envelope.append(contentsOf: blocks.prefix(Int(written)))
         let cap = Int(Self.historySeconds * Self.envelopeRateHz)
         if envelope.count > cap { envelope.removeFirst(envelope.count - cap) }
         lastEndFrame = endFrame

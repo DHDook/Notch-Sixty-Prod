@@ -97,32 +97,31 @@ struct SpeakerMeasurementLabQuasiAnechoicAnalyzer: Sendable {
             let pre=Int((window.preArrivalMilliseconds*session.sampleRate/1000).rounded())
             let post=Int((window.reflectionFreePostArrivalMilliseconds*session.sampleRate/1000).rounded())
             let fade=max(1,Int((window.fadeOutMilliseconds*session.sampleRate/1000).rounded()))
-            let start=max(0,af-pre), end=af+post+1
+            let end=af+post+1
             guard post>=2,end<=c.impulseResponse.count else { throw SpeakerMeasurementLabQuasiAnechoicError.insufficientImpulse(c.id) }
-            let taper=max(af,end-1-fade)
-            var mags:[Double]=[]
-            for f in freqs {
-                var re=0.0, im=0.0
-                for n in start..<end {
-                    let w:Double
-                    if n<af && af>start {
-                        let x=Double(n-start)/Double(af-start); w=0.5-0.5*cos(.pi*x)
-                    } else if n>taper && end-1>taper {
-                        let x=Double(n-taper)/Double(end-1-taper); w=0.5+0.5*cos(.pi*x)
-                    } else { w=1 }
-                    let v=Double(c.impulseResponse[n])*w, phase = -2*Double.pi*f*Double(n)/session.sampleRate
-                    re += v*cos(phase); im += v*sin(phase)
+            // Gated direct DFT (half-Hann onset and fade) in the core (E21 S15 part 3k, G116).
+            var mags=[Double](repeating:0,count:freqs.count)
+            let status=c.impulseResponse.withUnsafeBufferPointer { x in
+                freqs.withUnsafeBufferPointer { f in
+                    mags.withUnsafeMutableBufferPointer { o in
+                        n60_measure_gated_dft_db(x.baseAddress,UInt64(x.count),session.sampleRate,UInt64(af),UInt64(max(0,min(pre,af))),
+                                                 UInt64(post),UInt64(fade),f.baseAddress,UInt64(f.count),o.baseAddress)
+                    }
                 }
-                var db=20*log10(max(hypot(re,im),1e-12))
-                if let calibration { do { db += try calibration.gainDB(at:f) } catch { throw SpeakerMeasurementLabQuasiAnechoicError.invalidMicrophoneCalibration } }
-                guard db.isFinite else { throw SpeakerMeasurementLabQuasiAnechoicError.incompatibleFrequencyGrid }
-                mags.append(db)
+            }
+            guard status==N60_MEASURE_OK else { throw SpeakerMeasurementLabQuasiAnechoicError.insufficientImpulse(c.id) }
+            for (i,f) in freqs.enumerated() {
+                if let calibration { do { mags[i] += try calibration.gainDB(at:f) } catch { throw SpeakerMeasurementLabQuasiAnechoicError.invalidMicrophoneCalibration } }
+                guard mags[i].isFinite else { throw SpeakerMeasurementLabQuasiAnechoicError.incompatibleFrequencyGrid }
             }
             arrays.append(mags)
             repeatOut.append(.init(captureID:c.id,directArrivalSeconds:arrival,
                 assumedReflectionBoundarySeconds:arrival+postSeconds,frequenciesHz:freqs,magnitudeDB:mags))
         }
-        let mean=freqs.indices.map{i in arrays.reduce(0){$0+$1[i]}/Double(arrays.count)}
+        var mean=[Double](repeating:0,count:freqs.count)
+        let flat=arrays.flatMap{$0}
+        flat.withUnsafeBufferPointer { v in mean.withUnsafeMutableBufferPointer { o in
+            _ = n60_measure_column_mean(v.baseAddress,UInt32(arrays.count),UInt32(o.count),0,o.baseAddress) } }
         let meanArrival=repeatOut.map(\.directArrivalSeconds).reduce(0,+)/Double(repeatOut.count)
         let meanBoundary=repeatOut.map(\.assumedReflectionBoundarySeconds).reduce(0,+)/Double(repeatOut.count)
         return .init(sessionID:session.id,playbackSystemID:session.playbackSystemID,protocolID:p.id,protocolName:p.name,

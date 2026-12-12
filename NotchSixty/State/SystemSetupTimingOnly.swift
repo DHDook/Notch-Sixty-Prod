@@ -70,13 +70,14 @@ enum SystemSetupTimingOnly {
     /// the ends. Pure maths for the step's graph.
     static func groupDelayMilliseconds(frequenciesHz f: [Double], phaseRadians phi: [Double]) -> [Double] {
         let n = min(f.count, phi.count)
-        guard n >= 2 else { return [Double](repeating: 0, count: n) }
-        return (0..<n).map { k in
-            let a = max(0, k - 1), b = min(n - 1, k + 1)
-            let df = f[b] - f[a]
-            guard df > 0 else { return 0 }
-            return -(phi[b] - phi[a]) / (2 * .pi * df) * 1_000
+        var out = [Double](repeating: 0, count: n)
+        guard n >= 2 else { return out }
+        f.withUnsafeBufferPointer { fp in
+            phi.withUnsafeBufferPointer { pp in
+                out.withUnsafeMutableBufferPointer { n60_measure_group_delay_ms(fp.baseAddress, pp.baseAddress, UInt64(n), $0.baseAddress) }
+            }
         }
+        return out
     }
 }
 
@@ -89,7 +90,13 @@ extension SystemSetupGraphBuilder {
         let lanes = phaseRadians.filter { $0.count == frequenciesHz.count }
         guard !lanes.isEmpty else { return nil }
         let delays = lanes.map { SystemSetupTimingOnly.groupDelayMilliseconds(frequenciesHz: frequenciesHz, phaseRadians: $0) }
-        let mean = frequenciesHz.indices.map { k in delays.reduce(0) { $0 + $1[k] } / Double(delays.count) }
+        var mean = [Double](repeating: 0, count: frequenciesHz.count)
+        let flat = delays.flatMap { $0 }
+        flat.withUnsafeBufferPointer { v in
+            mean.withUnsafeMutableBufferPointer { o in
+                _ = n60_measure_column_mean(v.baseAddress, UInt32(delays.count), UInt32(o.count), 0, o.baseAddress)
+            }
+        }
         let top = min(timingHighHz, 0.45 * sampleRate)
         let kept = frequenciesHz.indices.filter { frequenciesHz[$0] >= displayLowHz && frequenciesHz[$0] <= top }
         guard kept.count >= 2 else { return nil }

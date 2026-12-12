@@ -18,7 +18,7 @@
 extern "C" {
 #endif
 
-#define N60_MEASURE_ABI_VERSION 21 /* v21 (E30 S1): guided quiet-baseline steadiness check (n60_measure_baseline_steadiness, N60_MEASURE_BASELINE_*); v20 (E21 S15 part 3j, G115): room correction post-apply verifier (n60_measure_postapply_*, n60_measure_excess_group_delay, n60_measure_abs_argmax, n60_measure_rms_difference); v19 (E21 S15 part 3i, G113): imported response grids (n60_measure_log_grid, n60_measure_log_interp_clamped, n60_measure_reduce_to_grid, n60_measure_normalise_at) and n60_measure_db_to_gain; v18 (E21 S15 part 3h, G111, G112): protected-driver PEQ cuts (n60_measure_protected_peq_cuts), music at the seat (n60_measure_music_at_seat), headphone target shaping (n60_measure_target_shaping_db) and the small dB helpers (n60_measure_gain_to_db, n60_measure_band_mean_db, n60_measure_sum_db); v17 (E21 S15 part 3g, G108): routing and capture shaping (n60_measure_edge_fade, n60_measure_band_inverse_db, n60_measure_l2_norm), level matching (n60_measure_level_match_lanes, n60_measure_trim_pair, n60_measure_trimmed_difference_db, n60_measure_power_mean_db) and delayed trimmed taps (n60_measure_gain_delay_taps); v16 (E21 S15 part 3f): ambient and conversation-unmasking maths (n60_measure_sii_*, n60_measure_speech_*, n60_measure_unmask_*, n60_measure_band_energy_fraction, n60_measure_ambient_smooth, n60_measure_log_spaced), room, subwoofer and lab maths (n60_measure_band_decay_t20, n60_measure_early_reflection, n60_measure_log_interp_db, n60_measure_median, n60_measure_local_contrast_db, n60_measure_room_*, n60_measure_interseat_rms_db, n60_measure_sub_*, n60_measure_phase_*, n60_measure_circular_*, n60_measure_reference_*, n60_measure_pair_coherence_deficit_db); v15 (E21 S15 part 3d): live spectrogram ring, colour map, bit activity and the analysis sample-ring helpers (n60_measure_live_spectrogram_*, n60_measure_bit_activity_*, n60_measure_ring_*, n60_measure_deinterleave), listening-test and capture statistics (n60_measure_binomial_tail_p, n60_measure_impulse_snr_db, n60_measure_octave_grid, n60_measure_fir_band_level_db, n60_measure_power_mean_from_db); v14 (E21 S15 part 3b, #958): programme loudness meter (n60_measure_loudness_*, n60_measure_kweighting_design) and spectrum display shaping (n60_measure_display_*); v13 is E21 S15 part 3a (#957, loopback probe); v12 (E21 S15 part 2): analysis meters (n60_measure_meter_*: true peak and crest, K-weighted balance, per-band correlation, third-octave RTA) and the analysis view helpers (n60_measure_stereo_view, n60_measure_mix_channels, n60_measure_peak_abs); v11 (E21 S15): program-analyser maths (n60_measure_analyser_*: FFT size, phase correlation, goniometer rotation, dB clamp, peak hold); v10 (E21 S14 part 5): complex DFT plan (n60_measure_dft_plan_*); v9 (E21 S14 part 2): power spectrum, spectrum plan and linear convolution (n60_measure_power_spectrum, n60_measure_spectrum_plan_*, n60_measure_convolve); v8 (E11 S12): distortion and compression against level (n60_measure_level_*, n60_measure_multitone_*); v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
+#define N60_MEASURE_ABI_VERSION 22 /* v22 (E30 S1): guided quiet-baseline steadiness check (n60_measure_baseline_steadiness, N60_MEASURE_BASELINE_*); v21 (E21 S15 part 3k, G116, G120): Speaker Lab, System Setup, measurement and listening-test statistics (n60_measure_db_to_power, n60_measure_power_to_db, n60_measure_raised_cosine, n60_measure_bandwidth_to_q, n60_measure_rms, n60_measure_column_mean, n60_measure_repeat_rms, n60_measure_column_power_sum_db, n60_measure_signal_level_*, n60_measure_block_rms_push, n60_measure_gated_dft_db, n60_measure_windowed_rotor_power, n60_measure_extension_point, n60_measure_octave_steps, n60_measure_setup_centres, n60_measure_setup_bands, n60_measure_band_power_smooth, n60_measure_log_crossfade_*, n60_measure_high_taper_weights, n60_measure_group_delay_ms, n60_measure_log_sweep_pair, n60_measure_peak_envelope_db, n60_measure_dynamics_*, n60_measure_angular_distance_deg, n60_measure_onset_blend); v20 (E21 S15 part 3j, G115): room correction post-apply verifier (n60_measure_postapply_*, n60_measure_excess_group_delay, n60_measure_abs_argmax, n60_measure_rms_difference); v19 (E21 S15 part 3i, G113): imported response grids (n60_measure_log_grid, n60_measure_log_interp_clamped, n60_measure_reduce_to_grid, n60_measure_normalise_at) and n60_measure_db_to_gain; v18 (E21 S15 part 3h, G111, G112): protected-driver PEQ cuts (n60_measure_protected_peq_cuts), music at the seat (n60_measure_music_at_seat), headphone target shaping (n60_measure_target_shaping_db) and the small dB helpers (n60_measure_gain_to_db, n60_measure_band_mean_db, n60_measure_sum_db); v17 (E21 S15 part 3g, G108): routing and capture shaping (n60_measure_edge_fade, n60_measure_band_inverse_db, n60_measure_l2_norm), level matching (n60_measure_level_match_lanes, n60_measure_trim_pair, n60_measure_trimmed_difference_db, n60_measure_power_mean_db) and delayed trimmed taps (n60_measure_gain_delay_taps); v16 (E21 S15 part 3f): ambient and conversation-unmasking maths (n60_measure_sii_*, n60_measure_speech_*, n60_measure_unmask_*, n60_measure_band_energy_fraction, n60_measure_ambient_smooth, n60_measure_log_spaced), room, subwoofer and lab maths (n60_measure_band_decay_t20, n60_measure_early_reflection, n60_measure_log_interp_db, n60_measure_median, n60_measure_local_contrast_db, n60_measure_room_*, n60_measure_interseat_rms_db, n60_measure_sub_*, n60_measure_phase_*, n60_measure_circular_*, n60_measure_reference_*, n60_measure_pair_coherence_deficit_db); v15 (E21 S15 part 3d): live spectrogram ring, colour map, bit activity and the analysis sample-ring helpers (n60_measure_live_spectrogram_*, n60_measure_bit_activity_*, n60_measure_ring_*, n60_measure_deinterleave), listening-test and capture statistics (n60_measure_binomial_tail_p, n60_measure_impulse_snr_db, n60_measure_octave_grid, n60_measure_fir_band_level_db, n60_measure_power_mean_from_db); v14 (E21 S15 part 3b, #958): programme loudness meter (n60_measure_loudness_*, n60_measure_kweighting_design) and spectrum display shaping (n60_measure_display_*); v13 is E21 S15 part 3a (#957, loopback probe); v12 (E21 S15 part 2): analysis meters (n60_measure_meter_*: true peak and crest, K-weighted balance, per-band correlation, third-octave RTA) and the analysis view helpers (n60_measure_stereo_view, n60_measure_mix_channels, n60_measure_peak_abs); v11 (E21 S15): program-analyser maths (n60_measure_analyser_*: FFT size, phase correlation, goniometer rotation, dB clamp, peak hold); v10 (E21 S14 part 5): complex DFT plan (n60_measure_dft_plan_*); v9 (E21 S14 part 2): power spectrum, spectrum plan and linear convolution (n60_measure_power_spectrum, n60_measure_spectrum_plan_*, n60_measure_convolve); v8 (E11 S12): distortion and compression against level (n60_measure_level_*, n60_measure_multitone_*); v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
 
 #define N60_MEASURE_OK 0
 #define N60_MEASURE_ERR_ARGUMENT (-1)
@@ -1787,18 +1787,153 @@ int32_t n60_measure_postapply_reduce(const double *total_re, const double *total
  * verifier passes about 60 bands). */
 double n60_measure_excess_group_delay(const double *gd, uint64_t count);
 /* Top of the post-apply band range: min(high_hz, 0.4 sample_rate). The centres and the design-grid selection of the
- * prediction check both use it. */
+ * prediction check both use it. A NaN high_hz gives NaN (the old Swift min(high, 0.4 rate) did too; no band lies below
+ * NaN, so the range is empty), decided in E21 S15 part 3k (G121). */
 double n60_measure_postapply_top_hz(double high_hz, double sample_rate);
 /* Shape error of measured against predicted: offset = mean(measured - predicted), worst = max |measured - predicted -
- * offset|. ERR_ARGUMENT for a null pointer or count 0. */
+ * offset|. ERR_ARGUMENT for a null pointer, count 0 or any non-finite value (from ABI v21, G121: a NaN band fails the
+ * check rather than passing it). */
 int32_t n60_measure_postapply_shape_error(const double *predicted_db, const double *measured_db, uint64_t count,
                                           double *offset_db, double *worst_db);
+/* Frames before the arrival that n60_measure_postapply_add_path keeps in its window (ABI v21). */
+#define N60_MEASURE_POSTAPPLY_PRE_FRAMES 64
+/* 1 when n60_measure_postapply_add_path (pre_frames N60_MEASURE_POSTAPPLY_PRE_FRAMES) or n60_measure_postapply_banded would accept the window of
+ * this impulse: every sample finite, origin and seconds * rate bounded, |pre_frames| below 2^52, more than 16 frames
+ * in [floor(origin) - pre, trunc(origin) + trunc(seconds rate)) clipped to the impulse; 0 otherwise (ABI v21, G121).
+ * The verifier checks it before computing a path's stage response. */
+int32_t n60_measure_postapply_window_ok(const float *impulse, uint64_t count, double origin_frame, int64_t pre_frames,
+                                        double analysis_seconds, double sample_rate);
 /* sqrt(sum (a[i] - b[i])^2 / max(count, 1)); 0 for a null pointer. */
 double n60_measure_rms_difference(const double *a, const double *b, uint64_t count);
 /* Index of the first largest |x[i]| over [0, count); 0 for a null pointer or count 0. */
 uint64_t n60_measure_abs_argmax(const float *x, uint64_t count);
 
-/* ---- Guided quiet baseline (ABI v21, E30 S1) ----
+/* ---- E21 S15 part 3k (G116, G120; ABI v21): Speaker Lab, System Setup, measurement and listening-test statistics.
+ * Literal ports of the Swift they replace, same summation order (core/src/measure/lab_stats.cpp). Offline only: no
+ * function here is called from an audio callback. n60_measure_setup_bands, n60_measure_band_power_smooth and
+ * n60_measure_onset_blend allocate scratch vectors; the rest do not allocate. ---- */
+
+/* 10^(db / 10): a dB level as linear power. */
+double n60_measure_db_to_power(double db);
+/* 10 log10(power): -inf for 0, NaN for a negative or NaN power. */
+double n60_measure_power_to_db(double power);
+/* 0.5 - 0.5 cos(pi x): the raised-cosine (Hann) rise, 0 at x = 0 and 1 at x = 1. */
+double n60_measure_raised_cosine(double x);
+/* RBJ cookbook Q of a band `octaves` wide: sqrt(2^N) / (2^N - 1). NaN for a bandwidth that is not finite and
+ * positive (the caller keeps its own default). */
+double n60_measure_bandwidth_to_q(double octaves);
+
+/* sqrt(sum x^2 / n); NaN for none. A non-finite value propagates. */
+double n60_measure_rms(const double *values, uint64_t count);
+/* Per column c of a rows x columns row-major matrix: the mean of the rows, summed in row order. With finite_only the
+ * non-finite values are skipped and a column with none reads NaN. ERR_ARGUMENT for a null pointer or rows 0. */
+int32_t n60_measure_column_mean(const double *values, uint32_t rows, uint32_t columns, int32_t finite_only, double *out);
+/* Repeatability of rows x columns values (rows are repeats): sqrt of the mean squared distance of every value from
+ * its column mean. NaN for an empty matrix. */
+double n60_measure_repeat_rms(const double *values, uint32_t rows, uint32_t columns);
+/* Per column: 10 log10(max(sum over rows of 10^(db / 10), floor_power)): uncorrelated sources adding in power. Rows 0
+ * gives the floor in every column (an empty power sum), unlike n60_measure_column_mean, which has no empty mean. */
+int32_t n60_measure_column_power_sum_db(const double *db, uint32_t rows, uint32_t columns, double floor_power,
+                                        double *out);
+
+/* PCM level accumulator: sum of squares, |peak| and sample count in double. */
+typedef struct n60_measure_signal_level {
+    double sum_squares;
+    double peak;
+    uint64_t samples;
+    int32_t non_finite; /* 1 once a pushed sample was not finite */
+    int32_t reserved;
+} n60_measure_signal_level;
+void n60_measure_signal_level_reset(n60_measure_signal_level *level);
+/* Adds `count` samples in order; ERR_ARGUMENT (and non_finite = 1) at the first sample that is not finite, the
+ * samples before it counted. */
+int32_t n60_measure_signal_level_push(n60_measure_signal_level *level, const float *x, uint64_t count);
+/* sqrt(sum_squares / max(samples, 1)). */
+double n60_measure_signal_level_rms(const n60_measure_signal_level *level);
+/* Streaming block RMS: squares of x are added to *partial_sum; each time *partial_count reaches `block` the value
+ * sqrt(partial_sum / block) is written to out (up to `capacity`) and the partials restart. Returns the number of
+ * blocks finished (some may not have been written when capacity is short). 0 for a null pointer or block 0. */
+uint64_t n60_measure_block_rms_push(const float *x, uint64_t count, uint64_t block, double *partial_sum,
+                                    uint64_t *partial_count, double *out, uint64_t capacity);
+
+/* Quasi-anechoic magnitude of a captured impulse: a direct DFT at each frequency over [arrival - pre, arrival + post]
+ * with a raised-cosine rise up to the arrival and a raised-cosine fade over the last `fade_frames` frames,
+ * 20 log10(max(|H|, 1e-12)). ERR_ARGUMENT for a null pointer, a rate that is not finite and positive, post_frames < 2,
+ * fade_frames 0, or a window that ends past the impulse. */
+int32_t n60_measure_gated_dft_db(const float *impulse, uint64_t count, double sample_rate, uint64_t arrival,
+                                 uint64_t pre_frames, uint64_t post_frames, uint64_t fade_frames,
+                                 const double *frequencies, uint64_t frequency_count, double *out_db);
+/* |H(f)|^2 of the impulse from 0.5 ms before the arrival over `window_seconds`, flat for the first 80% then a
+ * half-cosine fade, by a rotating phasor. Zeros when the window is 16 frames or shorter. */
+int32_t n60_measure_windowed_rotor_power(const float *impulse, uint64_t count, double arrival_seconds,
+                                         double sample_rate, double window_seconds, const double *frequencies,
+                                         uint64_t frequency_count, double *out);
+/* Bass extension: power[0..low_count) is on low_grid, power[low_count..count) the reference band. Scanning down from
+ * the top of low_grid, the first point whose 1/3-octave box mean relative to the reference mean is below threshold_db;
+ * low_grid[0] when none is; the top of low_grid when the reference mean is not positive. NaN for bad input. */
+double n60_measure_extension_point(const double *power, uint64_t count, const double *low_grid, uint64_t low_count,
+                                   double threshold_db);
+/* out[i] = low_hz 2^(i / per_octave). */
+void n60_measure_octave_steps(double low_hz, double per_octave, uint64_t count, double *out);
+/* Band centres low_hz 2^(i / per_octave) up to min(high_hz, 0.45 rate) (with 0.01% slack); returns the count (at most
+ * N60_MEASURE_CENTRES_MAX), writing up to `capacity`. 0 for a bad range or bands per octave. */
+#define N60_MEASURE_CENTRES_MAX 65536u
+uint64_t n60_measure_setup_centres(double sample_rate, double low_hz, double high_hz, double per_octave, double *out,
+                                   uint64_t capacity);
+/* The response averaged in power over half a band either side of each centre (finite points with f > 0, sorted by
+ * frequency); a band with no point takes the log-frequency interpolation of its neighbours; NaN outside the data. */
+int32_t n60_measure_setup_bands(const double *frequencies, const double *db, uint64_t count, const double *centres,
+                                uint64_t centre_count, double per_octave, double *out);
+/* Fractional-octave power smoothing of an ascending response: each point is the mean power of the points within
+ * width_octaves / 2 either side (prefix sums), in dB with a 1e-300 floor. */
+int32_t n60_measure_band_power_smooth(const double *frequencies, const double *db, uint64_t count, double width_octaves,
+                                      double *out);
+/* One-octave raised-cosine crossfade weight centred on split_hz in log frequency: 0 half an octave below, 1 half an
+ * octave above. */
+double n60_measure_log_crossfade_weight(double frequency_hz, double split_hz);
+/* Power crossfade of pair_db (above the split) into sweep_db (below), point by point, 1e-30 power floor. */
+void n60_measure_log_crossfade_db(const double *pair_db, const double *sweep_db, const double *frequencies,
+                                  uint64_t count, double split_hz, double *out);
+/* Mean of pair_db - sweep_db over the points within half an octave of split_hz; NaN when none is. */
+double n60_measure_log_crossfade_difference(const double *pair_db, const double *sweep_db, const double *frequencies,
+                                            uint64_t count, double split_hz);
+/* 1 at or below limit_hz / 2^taper_octaves, 0 at or above limit_hz, a raised cosine in log frequency between. */
+void n60_measure_high_taper_weights(const double *frequencies, uint64_t count, double limit_hz, double taper_octaves,
+                                    double *out);
+/* Group delay in ms by central differences of unwrapped phase: -(phi[k+1] - phi[k-1]) / (2 pi (f[k+1] - f[k-1]))
+ * x 1000 (one-sided at the ends); 0 where the span is not positive and everywhere for fewer than 2 points. */
+void n60_measure_group_delay_ms(const double *frequencies, const double *phase, uint64_t count, double *out);
+/* Exponential sweep of `frames` frames from start_hz to end_hz over duration_seconds at level_dbfs, with raised-cosine
+ * fades of fade_frames at both ends, and its Farina inverse (time-reversed, e^(-t ln(f2 / f1) / D) weighted, peak
+ * normalised to 1). ERR_ARGUMENT for a null pointer or a bad rate, band, duration or level. */
+int32_t n60_measure_log_sweep_pair(double sample_rate, double start_hz, double end_hz, double duration_seconds,
+                                   double level_dbfs, uint64_t fade_frames, uint64_t frames, float *sweep,
+                                   float *inverse);
+/* For drawing: per column of `columns`, the |peak| of its slice relative to the whole peak, in dB floored at -60. */
+void n60_measure_peak_envelope_db(const float *x, uint64_t count, uint64_t columns, double *out);
+
+/* The steady-state dynamics law the Dynamics page draws (the engine's quadratic soft knee). floor_db -inf for none. */
+#define N60_MEASURE_DYNAMICS_LIMITER 0
+#define N60_MEASURE_DYNAMICS_EXPANDER 1
+#define N60_MEASURE_DYNAMICS_COMPRESSOR 2
+/* Gain in dB (negative is reduction) at a steady input level, the compressor's makeup included; makeup_db for an
+ * input that is not finite; NaN for an unknown kind. */
+double n60_measure_dynamics_gain_db(int32_t kind, double threshold_db, double ratio, double knee_db, double makeup_db,
+                                    double floor_db, double input_db);
+/* The input level whose reduction is reduction_db (> 0), in closed form; returns 1 and writes it, or 0 when no input
+ * gives it (no reduction, ratio 1, beyond the floor, unknown kind). */
+int32_t n60_measure_dynamics_input_for_reduction(int32_t kind, double threshold_db, double ratio, double knee_db,
+                                                 double floor_db, double reduction_db, double *input_db);
+
+/* Great-circle angle in degrees between two (azimuth, elevation) directions in degrees. */
+double n60_measure_angular_distance_deg(double azimuth_a, double elevation_a, double azimuth_b, double elevation_b);
+/* Weighted blend of `count` impulse responses (weights 1 / max(1, d^2) normalised over the distances in degrees),
+ * each shifted so its onset (first |x| >= 1/4 of its peak) lands on the weighted mean onset; out_length taps.
+ * ERR_ARGUMENT for a null pointer or count 0. */
+int32_t n60_measure_onset_blend(const float *const *irs, const uint64_t *lengths, const double *distances_deg,
+                                uint32_t count, float *out, uint64_t out_length);
+
+/* ---- Guided quiet baseline (ABI v22, E30 S1) ----
  * Decides whether a run of ambient analysis windows is a steady, quiet room that can serve as Playback Adaptation's
  * quiet baseline. Inputs, one entry per window (oldest first): the broadband ambient level (dBFS), the playback peak over
  * the window (dBFS; -inf when the app is stopped or the reference is digital silence, NaN when playback cannot be

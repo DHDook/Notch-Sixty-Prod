@@ -90,7 +90,7 @@ struct UnifiedGraphOutputProtection: Equatable, Sendable {
     /// E9 S7: the headroom assistant's trim for output `lane` as a linear gain (1 when none), applied by the lane's OUTPUT_GAIN stage.
     func trimGain(lane: Int) -> Float {
         guard let trim = laneSettings[lane]?.trimDB, trim.isFinite, trim < 0 else { return 1 }
-        return Float(pow(10, max(trim, OutputProtectionSettings.trimRangeDB.lowerBound) / 20))
+        return Float(n60_measure_db_to_gain(max(trim, OutputProtectionSettings.trimRangeDB.lowerBound)))
     }
 
     /// The parameters of the user stage that guards output `lane` alone: the program parameters with the ceiling clamped to

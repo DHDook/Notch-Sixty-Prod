@@ -53,7 +53,7 @@ final class RoomCorrectionABXController: ObservableObject {
     var totalTrials: Int { service.totalTrials }
     var currentTrialNumber: Int { service.currentTrialNumber }
     var matchSummary: String {
-        let trim = abs(20 * log10(min(match.gainA, match.gainB)))
+        let trim = abs(n60_measure_gain_to_db(min(match.gainA, match.gainB)))
         return String(format: "Level matched within %.2f dB (trim %.1f dB); latency matched at %d frames.",
                       match.maxLaneResidualDB, trim, max(match.delayA, match.delayB))
     }

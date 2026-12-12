@@ -169,7 +169,7 @@ struct SpeakerLabLevelSeriesReportView: View {
             title: "THD against frequency, per level",
             curves: report.steps.compactMap { step in
                 step.thdFrequencyHz.isEmpty ? nil
-                    : (step.levelDBFS, step.thdFrequencyHz, step.thdPercent.map { 20 * log10(max($0, 1e-6) / 100) })
+                    : (step.levelDBFS, step.thdFrequencyHz, step.thdPercent.map { n60_measure_gain_to_db(max($0, 1e-6) / 100) })
             })
         SpeakerLabLevelCurvesPlot(
             title: "Multitone distortion and noise, per level",

@@ -206,11 +206,9 @@ enum EqualizerAPOCodec {
 
     /// Q of a band `bandwidth` octaves wide (RBJ cookbook relation).
     static func qFromBandwidthOctaves(_ bandwidth: Double) -> Double {
-        guard bandwidth.isFinite, bandwidth > 0 else { return defaultQ }
-        let power = pow(2.0, bandwidth)
-        let denominator = power - 1.0
-        guard denominator > 0 else { return defaultQ }
-        return sqrt(power) / denominator
+        // RBJ cookbook relation, computed in the core (E21 S15 part 3k, G116); NaN means "not a bandwidth".
+        let q = n60_measure_bandwidth_to_q(bandwidth)
+        return q.isNaN ? defaultQ : q
     }
 
     // MARK: Write
