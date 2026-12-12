@@ -313,6 +313,14 @@ bool N60DynamicsSnapshotSetStereoMode(
     return true;
 }
 
+// A frequency the user types or drags to (18.3, 18.0371...) is held as the nearest float, so the stored value, the
+// designed filter and the float parameter the core graph receives are the same number (E38: the unified-graph
+// eligibility check compares them exactly). Non-finite and out-of-range values pass through to the range checks.
+static double quantisedHz(double hz) {
+    if (!(fabs(hz) < 3.0e38)) return hz;
+    return (double)(float)hz;
+}
+
 bool N60DynamicsSnapshotSetStereoWidener(
     N60DynamicsSnapshot *snapshot,
     double sampleRate,
@@ -324,6 +332,8 @@ bool N60DynamicsSnapshotSetStereoWidener(
     float midWidth,
     float highWidth
 ) {
+    lowMidFrequencyHz = quantisedHz(lowMidFrequencyHz);
+    midHighFrequencyHz = quantisedHz(midHighFrequencyHz);
     if (snapshot == NULL || !isfinite(sampleRate) || sampleRate <= 0.0
         || !isfinite(lowMidFrequencyHz) || lowMidFrequencyHz < 80.0 || lowMidFrequencyHz > 500.0
         || !isfinite(midHighFrequencyHz) || midHighFrequencyHz < 1500.0 || midHighFrequencyHz > 8000.0
@@ -378,6 +388,7 @@ bool N60DynamicsSnapshotSetInfrasonicFilter(
     double cutoffHz,
     N60InfrasonicSlope slope
 ) {
+    cutoffHz = quantisedHz(cutoffHz);
     if (snapshot == NULL || !isfinite(sampleRate) || sampleRate <= 0.0
         || !isfinite(cutoffHz) || cutoffHz < 10.0 || cutoffHz > 30.0
         || cutoffHz >= sampleRate * 0.45) return false;
@@ -426,6 +437,7 @@ bool N60DynamicsSnapshotSetMainsNotch(
     const float *depthsDB,
     uint32_t depthCount
 ) {
+    fundamentalHz = quantisedHz(fundamentalHz);
     if (snapshot == NULL || depthsDB == NULL
         || !isfinite(sampleRate) || sampleRate <= 0.0
         || !isfinite(fundamentalHz) || fundamentalHz < 40.0 || fundamentalHz > 70.0
@@ -462,6 +474,7 @@ bool N60DynamicsSnapshotSetMainsHumDetector(
     bool enabled,
     double searchCenterHz
 ) {
+    searchCenterHz = quantisedHz(searchCenterHz);
     if (snapshot == NULL || !isfinite(sampleRate) || sampleRate <= 0.0
         || !isfinite(searchCenterHz) || searchCenterHz < 47.0 || searchCenterHz > 63.0) return false;
     uint32_t decimation = (uint32_t)llround(sampleRate / N60_MAINS_DETECTOR_TARGET_RATE);
@@ -628,6 +641,8 @@ bool N60DynamicsSnapshotSetDialogueLeveler(
     float confidenceCeilingIndex,
     float minConfidence
 ) {
+    bandLowHz = quantisedHz(bandLowHz);
+    bandHighHz = quantisedHz(bandHighHz);
     if (snapshot == NULL || !isfinite(sampleRate) || sampleRate <= 0.0
         || !isfinite(bandLowHz) || !isfinite(bandHighHz)
         || bandLowHz < 100.0 || bandLowHz > 8000.0 || bandHighHz < 100.0 || bandHighHz > 8000.0
@@ -690,6 +705,7 @@ bool N60DynamicsSnapshotSetDeHarsh(
     float amountDB,
     double frequencyHz
 ) {
+    frequencyHz = quantisedHz(frequencyHz);
     if (snapshot == NULL || !isfinite(sampleRate) || sampleRate <= 0.0
         || !isfinite(amountDB) || amountDB < -6.0f || amountDB > 0.0f
         || !isfinite(frequencyHz) || frequencyHz < 1500.0 || frequencyHz > 10000.0
@@ -782,6 +798,7 @@ bool N60DynamicsSnapshotSetDeEsserAdvanced(
     float releaseMs,
     bool dynamicEQMode
 ) {
+    frequencyHz = quantisedHz(frequencyHz);
     if (snapshot == NULL || !isfinite(sampleRate) || sampleRate <= 0.0
         || !isfinite(frequencyHz) || frequencyHz < 2000.0 || frequencyHz > 10000.0
         || frequencyHz >= sampleRate * 0.45
@@ -870,6 +887,8 @@ bool N60DynamicsSnapshotSetMultibandCompressorAdvanced(
     float midMakeupDB,
     float highMakeupDB
 ) {
+    lowMidFrequencyHz = quantisedHz(lowMidFrequencyHz);
+    midHighFrequencyHz = quantisedHz(midHighFrequencyHz);
     const float thresholds[3] = {lowThresholdDB, midThresholdDB, highThresholdDB};
     const float ratios[3] = {lowRatio, midRatio, highRatio};
     const float attacks[3] = {lowAttackMs, midAttackMs, highAttackMs};
