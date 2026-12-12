@@ -88,4 +88,16 @@ final class DynamicsFloatExactFrequencyTests: XCTestCase {
             XCTAssertEqual(v * 2, (v * 2).rounded(), accuracy: 1e-9)
         }
     }
+
+    func testCoreSettersStoreTheNearestFloat() {
+        for rate in rates {
+            var s = N60DynamicsSnapshot()
+            N60DynamicsSnapshotInitBypassed(&s, rate)
+            XCTAssertTrue(N60DynamicsSnapshotSetInfrasonicFilter(&s, rate, true, 18.0371234, N60InfrasonicSlope(rawValue: 0)))
+            XCTAssertEqual(s.infrasonicFilter.cutoffHz, Double(Float(18.0371234)))
+            XCTAssertTrue(N60DynamicsSnapshotSetDeHarsh(&s, rate, true, -1.5, 3_517.123456789))
+            XCTAssertEqual(s.deHarsh.frequencyHz, Double(Float(3_517.123456789)))
+            XCTAssertFalse(N60DynamicsSnapshotSetInfrasonicFilter(&s, rate, true, 31, N60InfrasonicSlope(rawValue: 0)))
+        }
+    }
 }
