@@ -23,9 +23,9 @@ struct ProductionPlaybackControlsRow: View {
             Text("Playback").font(DesignType.sectionTitle.font)
             ViewThatFits(in: .horizontal) {
                 // Two columns: Output and Input on the left, Balance and Mono on the right, both left-aligned to a column.
-                HStack(alignment: .top, spacing: DesignSpacing.xl.pt) {
-                    devices.frame(width: 420, alignment: .leading)
-                    balanceAndMono.frame(width: 420, alignment: .leading)
+                HStack(alignment: .top, spacing: DesignSpacing.l.pt) {
+                    devices.fixedSize(horizontal: true, vertical: false)
+                    balanceAndMono.frame(minWidth: 320, maxWidth: 420, alignment: .leading)
                     Spacer(minLength: 0)
                 }
                 VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
@@ -55,7 +55,7 @@ struct ProductionPlaybackControlsRow: View {
                     ForEach(engine.outputDevices) { device in Text(device.name).tag(Optional(device.uid)) }
                 }
                 .labelsHidden()
-                .frame(maxWidth: 300, alignment: .leading)
+                .fixedSize()
                 .disabled(engine.lifecycleState != .idle || followingMacOS)
                 .help(followingMacOS ? "Following macOS: change the output in System Settings." : "The output device Notch Sixty plays to. Change it while processing is stopped.")
                 Button { perform { try engine.refreshOutputDevices() } } label: {
@@ -64,7 +64,6 @@ struct ProductionPlaybackControlsRow: View {
                 .buttonStyle(.glass)
                 .help("Refresh outputs")
                 .disabled(engine.lifecycleState != .idle)
-                Spacer(minLength: 0)
             }
             HStack(spacing: DesignSpacing.s.pt) {
                 Text("Input").font(DesignType.caption.font.weight(.semibold)).foregroundStyle(.secondary)
@@ -81,8 +80,7 @@ struct ProductionPlaybackControlsRow: View {
     }
 
     private var balanceAndMono: some View {
-        let mono = engine.playbackControlConfiguration.monoOutput
-        return VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
+        VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
             HStack {
                 Text("Balance").font(DesignType.caption.font.weight(.semibold)).foregroundStyle(.secondary)
                 Spacer()
@@ -97,18 +95,15 @@ struct ProductionPlaybackControlsRow: View {
                     .frame(minWidth: 140)
                     .help("Left/right balance. Centre is unity on both channels. Double-click to recentre.")
                 Text("R").font(DesignType.caption.font.weight(.semibold)).foregroundStyle(.secondary)
-                Button { perform { try engine.setMonoOutput(!mono) } } label: {
-                    Label("Mono", systemImage: mono ? "checkmark.circle.fill" : "circle")
-                        .font(DesignType.caption.font.weight(.semibold))
-                }
-                .buttonStyle(.glass)
-                .tint(mono ? Color.accentColor : nil)
-                .fixedSize()
-                .help("Mono: play the sum of left and right on both speakers.")
-                .accessibilityLabel("Mono")
-                .accessibilityValue(mono ? "On" : "Off")
-                .accessibilityAddTraits(.isToggle)
-                .accessibilityIdentifier("dashboard.mono")
+                Toggle("Mono", isOn: Binding(
+                    get: { engine.playbackControlConfiguration.monoOutput },
+                    set: { on in perform { try engine.setMonoOutput(on) } }))
+                    .toggleStyle(.switch)
+                    .fixedSize()
+                    .help("Mono: play the sum of left and right on both speakers.")
+                    .accessibilityLabel("Mono")
+                    .accessibilityHint("Plays the sum of left and right on both speakers")
+                    .accessibilityIdentifier("dashboard.mono")
             }
         }
     }
