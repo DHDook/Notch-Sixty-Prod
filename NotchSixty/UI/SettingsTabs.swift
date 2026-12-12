@@ -45,7 +45,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .general:
             var titles = ["Appearance", "App Presence", "Startup", "Presets", "Page Displays"]
-            if offersFollowOutput { titles.insert(contentsOf: ["Follow macOS Output", "Schedules"], at: titles.firstIndex(of: "Page Displays") ?? titles.endIndex) }
+            if offersFollowOutput { titles.insert(contentsOf: ["Follow macOS Output"], at: titles.firstIndex(of: "Page Displays") ?? titles.endIndex) }
             if offersDeveloperSwitch { titles.append("Developer Tools") }
             return titles
         case .volume: return ["Volume & Feedback"]
