@@ -8,6 +8,8 @@ struct VUFaceplatePanel: View {
     var engine: AudioIOEngine
     /// Reports the housing's laid-out size (tests read it to check the layout against the page width).
     var onHousingSize: ((CGSize) -> Void)?
+    /// Test hooks: the fader track and the right stack, in the housing's space.
+    var onWingFrames: ((CGRect, CGRect) -> Void)?
     /// Test hook: each lever's horizontal centre in the meter column, and that column's width.
     var onBatCentres: ((VUBatKind, CGFloat, CGFloat) -> Void)?
     @AppStorage(PreferenceKeys.vuMetersEnabled) private var vuMetersEnabled = true
@@ -19,6 +21,8 @@ struct VUFaceplatePanel: View {
     @State private var clip = VUClipLamp()
     @State private var integratedLUFS: Double?
     @State private var scope = VUScopeTrail()
+    @State private var fader = CGRect.zero
+    @State private var stack = CGRect.zero
     @State private var scopeGain = ScopeAutoGain()
     @AppStorage(PreferenceKeys.vuFaceplateStyle) private var faceplateStyle = ""
     @ObservedObject private var history = ProductionMeterHub.eventHistory
@@ -38,9 +42,10 @@ struct VUFaceplatePanel: View {
     }
 
     private var styleBinding: Binding<Bool> {
+        // Lever up is light, down is dark; it always shows the faceplate's effective style.
         Binding(
-            get: { faceplateDark },
-            set: { faceplateStyle = VUFaceplateStyle.stored(settingDark: $0, appDark: colorScheme == .dark) })
+            get: { VUFaceplateStyle.leverUp(appDark: colorScheme == .dark, stored: faceplateStyle) },
+            set: { faceplateStyle = VUFaceplateStyle.stored(settingDark: !$0, appDark: colorScheme == .dark) })
     }
 
     var body: some View {
@@ -54,9 +59,9 @@ struct VUFaceplatePanel: View {
                     GeometryReader { proxy in
                         let w = proxy.size.width
                         VUBatSwitch(
-                            isOn: styleBinding, caption: "STYLE", palette: palette, accessibilityName: "Faceplate dark style",
+                            isOn: styleBinding, caption: "DARK", palette: palette, accessibilityName: "Faceplate style",
                             help: "Faceplate light or dark style. By default it follows the app; this overrides it for the faceplate only.",
-                            topLabel: "DARK", onLeverMidX: { onBatCentres?(.style, $0, w) })
+                            topLabel: "LIGHT", valueText: { $0 ? "Light" : "Dark" }, onLeverMidX: { onBatCentres?(.style, $0, w) })
                             .position(x: w * VUFaceplateLayout.leftMeterCentre, y: leverY(proxy.size.height))
                         VUBatSwitch(
                             isOn: $vuMetersEnabled, caption: "METERS", palette: palette, accessibilityName: "VU Meters",
@@ -68,10 +73,12 @@ struct VUFaceplatePanel: View {
         }
         .coordinateSpace(name: VUFaceplateLayout.leverSpace)
         .frame(maxWidth: VUFaceplateLayout.meterWidth)
-        let left = VUFaceplateLeftWing(engine: engine, palette: palette)
-        let right = VUFaceplateRightWing(status: status, palette: palette, scopePoints: scope, clearClip: { clip.clear() })
+        let left = VUFaceplateLeftWing(engine: engine, palette: palette, onFaderFrame: { fader = $0; reportWings() })
+        let right = VUFaceplateRightWing(status: status, palette: palette, scopePoints: scope, clearClip: { clip.clear() },
+                                         onStackFrame: { stack = $0; reportWings() })
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 0) { left; meters; right }
+                .coordinateSpace(name: VUFaceplateLayout.housingSpace)
                 .frame(width: VUFaceplateLayout.wideWidth)
                 .modifier(housed(palette))
             VStack(spacing: 0) {
@@ -90,6 +97,8 @@ struct VUFaceplatePanel: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .task(id: "\(engine.lifecycleState.rawValue)|\(vuMetersEnabled)") { await runMeterLoop() }
     }
+
+    private func reportWings() { onWingFrames?(fader, stack) }
 
     private func leverY(_ height: CGFloat) -> CGFloat {
         height - VUFaceplateLayout.switchBottomMargin - VUFaceplateLayout.switchBlockHeight / 2

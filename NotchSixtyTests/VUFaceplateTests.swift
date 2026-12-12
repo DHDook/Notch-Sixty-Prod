@@ -96,8 +96,15 @@ final class VUFaceplateTests: XCTestCase {
         XCTAssertTrue(VUMetersLeverModel.state(after: -20, from: true))
         XCTAssertFalse(VUMetersLeverModel.state(after: 20, from: true), "drag down is off")
         XCTAssertFalse(VUMetersLeverModel.state(after: 20, from: false))
-        XCTAssertEqual(VUMetersLeverModel.angle(isOn: true), 0)
-        XCTAssertEqual(VUMetersLeverModel.angle(isOn: false), 180)
+        let up = VUMetersLeverModel.tip(isOn: true, length: 18)
+        let down = VUMetersLeverModel.tip(isOn: false, length: 18)
+        XCTAssertLessThan(up.y, 0, "on: the tip is above the pivot")
+        XCTAssertGreaterThan(down.y, 0, "off: the tip is below the pivot")
+        XCTAssertEqual(up.x, down.x, accuracy: 0.5, "same x in both states")
+        for step in 0...10 {
+            let mid = VUMetersLeverModel.tip(isOn: false, length: 18, progress: Double(step) / 10, flipping: true)
+            XCTAssertEqual(mid.x, up.x, accuracy: 0.5, "no sideways drift at \(step)/10 of the flip")
+        }
     }
 
     func testLeverIsBoundToTheMetersPreference() {
@@ -224,6 +231,13 @@ final class VUFaceplateTests: XCTestCase {
         XCTAssertEqual(VUFaceplateStyle.stored(settingDark: false, appDark: false), "")
         XCTAssertEqual(VUFaceplateStyle.stored(settingDark: true, appDark: true), "")
         XCTAssertTrue(VUFaceplateStyle.isDark(appDark: true, stored: VUFaceplateStyle.stored(settingDark: true, appDark: true)))
+        // Lever up is light, down is dark, in both app appearances; flipping it stores or clears the override.
+        for appDark in [false, true] {
+            XCTAssertEqual(VUFaceplateStyle.leverUp(appDark: appDark, stored: ""), !appDark)
+            let flipped = VUFaceplateStyle.stored(settingDark: !appDark, appDark: appDark)
+            XCTAssertEqual(VUFaceplateStyle.leverUp(appDark: appDark, stored: flipped), appDark, "flipped lever shows the opposite")
+            XCTAssertEqual(VUFaceplateStyle.stored(settingDark: appDark, appDark: appDark), "", "flipping back clears")
+        }
         // An unknown stored value follows the app.
         XCTAssertTrue(VUFaceplateStyle.isDark(appDark: true, stored: "bogus"))
     }
@@ -307,6 +321,27 @@ final class VUFaceplateTests: XCTestCase {
         XCTAssertFalse(trail.frames.isEmpty, "a short blank run does not flash the scope")
         trail.push(zero)
         XCTAssertTrue(trail.frames.isEmpty, "a long silent run clears it")
+    }
+
+    func testFaderTrackLinesUpWithTheRightStackAndMarginsAreEqual() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "the flags-off matrix forces graduated flags off")
+        let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: []))
+        for window in [CGSize(width: 1_920, height: 1_000), CGSize(width: 1_280, height: 800)] {
+            var fader = CGRect.zero, stack = CGRect.zero, housing = CGSize.zero
+            let panel = VUFaceplatePanel(engine: engine, onHousingSize: { housing = $0 },
+                                         onWingFrames: { fader = $0; stack = $1 })
+                .padding(DesignSpacing.xl.pt).frame(width: window.width, alignment: .leading)
+            HostedPage(panel, size: window).settle()
+            XCTAssertGreaterThan(stack.height, 0, "stack measured at \(window.width)")
+            XCTAssertEqual(fader.minY, stack.minY, accuracy: 1, "tops line up at \(window.width)")
+            XCTAssertEqual(fader.maxY, stack.maxY, accuracy: 1, "bottoms line up at \(window.width)")
+            XCTAssertEqual(stack.height, VUFaceplateLayout.stackHeight, accuracy: 1)
+            let top = stack.minY, bottom = housing.height - stack.maxY
+            print("VU margins at \(window.width): top \(top), bottom \(bottom), housing \(housing.height)")
+            XCTAssertEqual(top, bottom, accuracy: 1, "equal top and bottom margins at \(window.width)")
+            XCTAssertGreaterThan(top, 8)
+        }
     }
 
     func testFocusCueShowsOnlyForKeyboardFocus() {

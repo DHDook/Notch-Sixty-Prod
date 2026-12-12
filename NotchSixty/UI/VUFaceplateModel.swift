@@ -187,6 +187,14 @@ enum VUFaceplateLayout: Equatable {
     static let switchBlockHeight = 74.0
     static let switchBottomMargin = 16.0
     static let leverSpace = "vuLeverSpace"
+    /// Both wings' content (the right stack: scope, rows, lamps; the left fader track) is this tall and sits centred in the
+    /// housing, so the top and bottom margins are equal.
+    static let scopeDiameter = 128.0
+    static let scopeBlockHeight = scopeDiameter + 13      // the scope and its STEREO caption
+    static let lampRowHeight = 12.0
+    static let stackGap = 12.0
+    static var stackHeight: Double { scopeBlockHeight + 3 * rowHeight + 2 * rowGap + lampRowHeight + 2 * stackGap }
+    static let housingSpace = "vuHousingSpace"
     static let rowWidth = 176.0
     static let rowHeight = 24.0
     static let rowGap = 4.0
@@ -213,6 +221,9 @@ enum VUFaceplateStyle {
         default: return appDark
         }
     }
+
+    /// The style lever is up when the faceplate is light and down when it is dark.
+    static func leverUp(appDark: Bool, stored: String) -> Bool { !isDark(appDark: appDark, stored: stored) }
 
     /// The stored value after the lever is set to `dark`: matching the app clears the override.
     static func stored(settingDark dark: Bool, appDark: Bool) -> String {

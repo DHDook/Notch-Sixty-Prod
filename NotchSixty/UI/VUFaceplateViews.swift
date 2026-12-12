@@ -76,6 +76,7 @@ struct VULamp: View {
 struct VUFaceplateLeftWing: View {
     var engine: AudioIOEngine
     let palette: StereoSignatureVUPalette
+    var onFaderFrame: ((CGRect) -> Void)?
     @AppStorage(PreferenceKeys.Application.volumeStepResolution)
     private var storedVolumeStepResolution = ApplicationVolumeStepResolution.standard.rawValue
     @State private var hovering = false
@@ -104,18 +105,21 @@ struct VUFaceplateLeftWing: View {
 
     var body: some View {
         let mapping = self.mapping
-        VStack(alignment: .leading, spacing: 4) {
-            Text("MASTER VOLUME").vuEngraved(palette)
-            HStack(alignment: .top, spacing: 8) {
-                fader(mapping)
-                VStack(alignment: .leading, spacing: 8) {
-                    readout(mapping)
-                    muteButton
-                }
+        // The fader track is as tall as the right wing's stack and lines up with it top and bottom; the label, readout and
+        // MUTE sit beside it.
+        HStack(alignment: .top, spacing: 8) {
+            fader(mapping)
+                .frame(width: 66, height: VUFaceplateLayout.stackHeight)
+                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(VUFaceplateLayout.housingSpace)) }) { onFaderFrame?($0) }
+            VStack(alignment: .leading, spacing: 8) {
+                Text("MASTER VOLUME").vuEngraved(palette).fixedSize()
+                readout(mapping)
+                Spacer(minLength: 0)
+                muteButton
             }
+            .frame(height: VUFaceplateLayout.stackHeight, alignment: .top)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 14)
         .frame(width: VUFaceplateLayout.wingWidth, alignment: .leading)
     }
 
@@ -138,7 +142,7 @@ struct VUFaceplateLeftWing: View {
                 }
                 RoundedRectangle(cornerRadius: 2.5)
                     .fill(LinearGradient(colors: [.black.opacity(0.85), Color(white: 0.2)], startPoint: .leading, endPoint: .trailing))
-                    .frame(width: 5, height: travel + 4)
+                    .frame(width: 5, height: proxy.size.height)
                     .overlay(RoundedRectangle(cornerRadius: 2.5).stroke(palette.brandingHighlight.opacity(0.5), lineWidth: 0.6))
                     .position(x: 40, y: proxy.size.height / 2)
                 faderCap
@@ -155,7 +159,6 @@ struct VUFaceplateLeftWing: View {
                 setLevel(mapping.level(forPosition: p))
             })
         }
-        .frame(width: 66, height: 128)
         .focusable()
         .focusEffectDisabled()
         .focused($faderFocused)
@@ -281,16 +284,17 @@ struct VUFaceplateRightWing: View {
     let palette: StereoSignatureVUPalette
     var scopePoints: VUScopeTrail = VUScopeTrail()
     let clearClip: () -> Void
+    var onStackFrame: ((CGRect) -> Void)?
 
     var body: some View {
-        VStack(alignment: .center, spacing: 7) {
-            VUScope(trail: scopePoints, palette: palette, diameter: 112)
+        VStack(alignment: .center, spacing: VUFaceplateLayout.stackGap) {
+            VUScope(trail: scopePoints, palette: palette, diameter: VUFaceplateLayout.scopeDiameter)
+                .frame(height: VUFaceplateLayout.scopeBlockHeight)
             VStack(spacing: VUFaceplateLayout.rowGap) {
                 row("LUFS-I", VUFaceplateText.lufs(status.integratedLUFS), label: "Integrated loudness, LUFS")
                 row("PEAK", VUFaceplateText.truePeak(linearPeak: status.peakOutputLinear), label: "True peak, dBTP")
                 row("HEADROOM", VUFaceplateText.headroom(status.headroomDB), label: "Headroom, dB")
             }
-            .padding(.top, 3)
             HStack(spacing: 0) {
                 Spacer(minLength: 0)
                 lampRow("DSP", brightness: status.dspOn ? 1 : 0, color: .green)
@@ -305,9 +309,10 @@ struct VUFaceplateRightWing: View {
                     .accessibilityHint("Clears the clip lamp")
                 Spacer(minLength: 0)
             }
-            .frame(width: VUFaceplateLayout.rowWidth)
+            .frame(width: VUFaceplateLayout.rowWidth, height: VUFaceplateLayout.lampRowHeight)
         }
-        .padding(.vertical, 10)
+        .frame(height: VUFaceplateLayout.stackHeight)
+        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(VUFaceplateLayout.housingSpace)) }) { onStackFrame?($0) }
         .frame(width: VUFaceplateLayout.rightWingWidth, alignment: .center)
     }
 
@@ -424,8 +429,17 @@ enum VUMetersLeverModel {
         return dy < 0
     }
 
-    /// The handle's angle in degrees from straight up.
-    static func angle(isOn: Bool) -> Double { isOn ? 0 : 180 }
+    /// The handle's vertical scale about the pivot: +1 points up (on), -1 points down (off); the flip passes through 0.
+    static func verticalScale(isOn: Bool) -> Double { isOn ? 1 : -1 }
+
+    /// Where the tip is relative to the pivot (screen coordinates, y down) for a bat of `length`, `progress` of the way
+    /// through the flip from `from` to the other state (0...1). The x coordinate is always 0.
+    static func tip(isOn: Bool, length: Double, progress: Double = 1, flipping: Bool = false) -> CGPoint {
+        let end = verticalScale(isOn: isOn)
+        let start = flipping ? -end : end
+        let scale = start + (end - start) * min(max(progress, 0), 1)
+        return CGPoint(x: 0, y: -scale * length)
+    }
 }
 
 /// A bat-handle switch in the same style for METERS and STYLE: a small engraving above, the name below and an
@@ -439,6 +453,8 @@ struct VUBatSwitch: View {
     var lamp: Color?
     var boldCaption = false
     var topLabel = "ON"
+    /// Optional spoken value for the toggle (the style switch says Light or Dark).
+    var valueText: ((Bool) -> String)?
     var enabled = true
     /// Reports the lever base's horizontal centre in the faceplate's `leverSpace` (for the layout test).
     var onLeverMidX: ((CGFloat) -> Void)?
@@ -482,7 +498,9 @@ struct VUBatSwitch: View {
             guard next != isOn else { return }
             isOn = next
         })
-        .accessibilityRepresentation { Toggle(accessibilityName, isOn: $isOn).disabled(!enabled) }
+        .accessibilityRepresentation {
+            Toggle(accessibilityName, isOn: $isOn).accessibilityValue(valueText?(isOn) ?? (isOn ? "on" : "off")).disabled(!enabled)
+        }
         .help(help)
     }
 
@@ -525,7 +543,9 @@ struct VUBatSwitch: View {
         }
         .frame(width: 44, height: 44)
         .shadow(color: .black.opacity(0.4), radius: 2, y: isOn ? 2.5 : -2.5)
-        .rotationEffect(.degrees(VUMetersLeverModel.angle(isOn: isOn)))
+        // The bat pivots about the horizontal axis through the nut: seen from the front the tip only moves up and down
+        // (a vertical flip about the pivot, so it never travels left or right, unlike an in-plane rotation).
+        .scaleEffect(x: 1, y: VUMetersLeverModel.verticalScale(isOn: isOn), anchor: .center)
         // A short eased snap along the whole throw; the animation follows the state, so a change from elsewhere
         // moves the bat too. Reduce Motion jumps.
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: isOn)
