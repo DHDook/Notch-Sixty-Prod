@@ -1061,6 +1061,14 @@ struct ProductionRoomCorrectionWorkspace: View {
                             }
                         }
                     }
+                } else if !selected.effectiveKind.isLaneKind && projects.isVerifying {
+                    // E38 S23 (I9): the prediction is checked off the main actor; the page stays live meanwhile.
+                    HStack(spacing: DesignSpacing.s.pt) {
+                        ProgressView().controlSize(.small)
+                        Text("Checking prediction…")
+                            .font(DesignType.caption.font)
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
                 HStack(alignment: .center, spacing: DesignSpacing.l.pt) {
@@ -1094,6 +1102,7 @@ struct ProductionRoomCorrectionWorkspace: View {
                     .disabled(
                         selectedDesignIsDeployed
                             || profiles.selectedSystemProfile == nil
+                            || projects.isDesigning || projects.isVerifying
                             || (!selected.effectiveKind.isLaneKind && projects.selectedDesignVerification?.accepted != true)
                     )
                 }
@@ -1130,10 +1139,13 @@ struct ProductionRoomCorrectionWorkspace: View {
             actionError = "Select a generated room-correction design before deploying."
             return
         }
-        do {
-            try projects.deploySelectedDesign()
-        } catch {
-            actionError = error.localizedDescription
+        // E38 S23 (I9): the verification a deploy needs runs off the main actor (a remembered report is reused).
+        Task { @MainActor in
+            do {
+                try await projects.deploySelectedDesignOffMain()
+            } catch {
+                actionError = error.localizedDescription
+            }
         }
     }
 

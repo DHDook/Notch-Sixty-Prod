@@ -213,7 +213,9 @@ extension SystemCalibrationSummaryInputs {
         i.correctionLimitHz = SystemSetupCorrectionLimit.limitHz(calibrationFile: i.calibrationFile)
 
         let design = project.designs.first { $0.id == calibration.activeDesignID }
-        let report = design.flatMap { try? projects?.verification(for: $0) }
+        // E38 S23 (I9, G86): a remembered report only; the Summary button verifies off the main actor first
+        // (`prepareVerification`), so building the sheet never runs the verifier on the main actor.
+        let report = design.flatMap { projects?.knownVerification(for: $0) }
         i.seats = project.measurements.map { position in
             let verdict = MeasurementVerdictRules.verdict(forSeat: [
                 (source: "Left", quality: position.left.quality), (source: "Right", quality: position.right.quality),
