@@ -781,6 +781,8 @@ graduated in its last slice, and is added to this section by its first slice PR.
   - [x] S22 `e38/room-design-off-main` (low-risk): Room Correction preview, level-only design and its verification, intelligent target, and Speaker Calibration's target off the main actor; main-thread stall probe test at the eight rates (reachable from the existing production buttons, no flag)
   - [x] S23 `e38/design-off-main-2`: Guided Setup design, verification on load/select/deploy, EQ FIR and crossover design callers, G85–G89
   - [ ] S24 `e38/eq-design-off-main`: EQ FIR design off the main actor on the engine apply paths (prewarm partner, transport start, EQ/playback apply, profile state apply, graph translation, sync replaceStereoEQConfiguration callers); needs-owner, realtime-reviewer (G90)
+  - I13 Output buffer size setting (owner decision, 12 Dec 2026; `docs/epics/E38.md` I13)
+    - [x] S25 `e38/output-buffer-size` (needs-owner: Core Audio transport): Settings Output Buffer card, Auto or fixed 64 to 4096 frames, applied at transport start; low-latency profile keeps priority; bench in E22 S4 'E38 I13 bench checks'
   - I11 Remove simple mode (owner decision, 11 Dec 2026; `docs/epics/E38.md` I11)
     - [x] S21 `e38/remove-simple-mode` (needs-owner: removes a user-visible feature): the Simple/Expert choice is gone, everyone gets the full app; old stored or backed-up "simple" loads cleanly; `e12.simple-expert-modes` unread until FC
 

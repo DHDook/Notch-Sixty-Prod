@@ -264,6 +264,9 @@ bool N60DynamicsSnapshotSetStereoMode(
     N60StereoMode mode
 );
 
+// Frequency arguments of the stereo widener, infrasonic, mains notch, mains hum detector, de-harsh, de-esser, dialogue
+// leveler and multiband setters are held as the nearest float (the stored value and the designed filter use it), and the
+// range checks apply to that float value.
 bool N60DynamicsSnapshotSetStereoWidener(
     N60DynamicsSnapshot * _Nonnull snapshot,
     double sampleRate,
