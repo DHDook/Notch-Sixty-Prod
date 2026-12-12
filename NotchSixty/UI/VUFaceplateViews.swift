@@ -455,8 +455,8 @@ struct VUBatSwitch: View {
                 handle
             }
             .frame(width: 44, height: 44)
-            .scaleEffect(0.95)
-            .frame(width: 42, height: 42)
+            .scaleEffect(1.1)
+            .frame(width: 48, height: 48)
             .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .named(VUFaceplateLayout.leverSpace)).midX }) { onLeverMidX?($0) }
             // The name sits below the lever; off is implied by the lever's position.
             Text(caption).vuEngraved(palette)

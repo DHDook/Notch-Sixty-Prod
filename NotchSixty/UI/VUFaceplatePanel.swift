@@ -46,21 +46,22 @@ struct VUFaceplatePanel: View {
         let palette = self.palette
         let meters = VStack(spacing: 0) {
             meterView(palette: palette)
+            // The switch row: a clear gap under the VU meters, then ON, the lever, its name, and an even margin below.
+            Color.clear.frame(height: VUFaceplateLayout.switchRowHeight)
                 .overlay {
-                    // POWER under the left VU meter and METERS under the right one, level with the legend and the brand
-                    // mark: each lever's axis is its meter's centre. The overlay adds no height to the housing.
+                    // POWER under the left VU meter and METERS under the right one: each lever's axis is its meter's centre.
                     GeometryReader { proxy in
                         let w = proxy.size.width
                         VUBatSwitch(
                             isOn: powerBinding, caption: "POWER", palette: palette, accessibilityName: "Processing",
                             help: "Processing on or off. Off stops processing; the app stays open.", lamp: VUAmberDisplay.amber,
                             boldCaption: true, enabled: setPower != nil, onLeverMidX: { onBatCentres?(.power, $0, w) })
-                            .position(x: w * VUFaceplateLayout.leftMeterCentre, y: proxy.size.height * VUFaceplateLayout.leverCentreY)
+                            .position(x: w * VUFaceplateLayout.leftMeterCentre, y: proxy.size.height / 2)
                         VUBatSwitch(
                             isOn: $vuMetersEnabled, caption: "METERS", palette: palette, accessibilityName: "VU Meters",
                             help: "Turn the output VU meters and the stereo scope on or off",
                             onLeverMidX: { onBatCentres?(.meters, $0, w) })
-                            .position(x: w * VUFaceplateLayout.rightMeterCentre, y: proxy.size.height * VUFaceplateLayout.leverCentreY)
+                            .position(x: w * VUFaceplateLayout.rightMeterCentre, y: proxy.size.height / 2)
                     }
                 }
         }

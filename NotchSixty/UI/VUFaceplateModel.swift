@@ -181,8 +181,8 @@ enum VUFaceplateLayout: Equatable {
     /// METERS levers sit on these axes.
     static let leftMeterCentre = 0.263
     static let rightMeterCentre = 0.737
-    /// The lever block's centre as a fraction of the meter height (the legend and brand baseline sit near 0.84).
-    static let leverCentreY = 0.80
+    /// The switch row under the meters: a 16 pt gap, the lever block (ON, lever, name; about 74 pt) and a 16 pt margin.
+    static let switchRowHeight = 106.0
     static let leverSpace = "vuLeverSpace"
     static let rowWidth = 176.0
     static let rowHeight = 24.0
