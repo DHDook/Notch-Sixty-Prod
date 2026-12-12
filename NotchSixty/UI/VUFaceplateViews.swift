@@ -428,7 +428,7 @@ enum VUMetersLeverModel {
     static func angle(isOn: Bool) -> Double { isOn ? 0 : 180 }
 }
 
-/// A bat-handle switch in the same style for METERS and POWER: ON engraved above, OFF below, the caption to its left and an
+/// A bat-handle switch in the same style for METERS and STYLE: a small engraving above, the name below and an
 /// optional lamp to its right. The whole cell is the hit area.
 struct VUBatSwitch: View {
     @Binding var isOn: Bool
@@ -438,6 +438,7 @@ struct VUBatSwitch: View {
     var help: String
     var lamp: Color?
     var boldCaption = false
+    var topLabel = "ON"
     var enabled = true
     /// Reports the lever base's horizontal centre in the faceplate's `leverSpace` (for the layout test).
     var onLeverMidX: ((CGFloat) -> Void)?
@@ -448,7 +449,7 @@ struct VUBatSwitch: View {
         // The lever and its round base are the anchor (ON above, the name below, the lamp off the right), so the lever's
         // axis sits exactly under its VU meter.
         VStack(spacing: 0) {
-            label("ON", active: isOn)
+            label(topLabel, active: isOn)
             ZStack {
                 bezel
                 nut
@@ -525,7 +526,7 @@ struct VUBatSwitch: View {
         .frame(width: 44, height: 44)
         .shadow(color: .black.opacity(0.4), radius: 2, y: isOn ? 2.5 : -2.5)
         .rotationEffect(.degrees(VUMetersLeverModel.angle(isOn: isOn)))
-        // A short eased snap along the whole throw; the animation follows the state, so a POWER change from the toolbar
+        // A short eased snap along the whole throw; the animation follows the state, so a change from elsewhere
         // moves the bat too. Reduce Motion jumps.
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: isOn)
     }

@@ -177,12 +177,15 @@ enum VUFaceplateLayout: Equatable {
     static let rightWingWidth = wingWidth
     /// The right wing's readout rows (the approved mockup's 132 x 22 cells scaled to the wing): label left, value right.
     static let displayHorizontalPadding = 6.0
-    /// The two VU dials' centres as fractions of the meter width (the same numbers the meter draws with); the POWER and
+    /// The two VU dials' centres as fractions of the meter width (the same numbers the meter draws with); the STYLE and
     /// METERS levers sit on these axes.
     static let leftMeterCentre = 0.263
     static let rightMeterCentre = 0.737
-    /// The switch row under the meters: a 16 pt gap, the lever block (ON, lever, name; about 74 pt) and a 16 pt margin.
-    static let switchRowHeight = 106.0
+    /// The switch row under the meters: it overlaps the meter's empty bottom band, so the lever block (ON, lever, name) keeps a
+    /// 16 pt margin to the housing edge and clears the legend and brand baseline above it.
+    static let switchRowHeight = 76.0
+    static let switchBlockHeight = 74.0
+    static let switchBottomMargin = 16.0
     static let leverSpace = "vuLeverSpace"
     static let rowWidth = 176.0
     static let rowHeight = 24.0
@@ -199,30 +202,21 @@ enum VUFaceplateLayout: Equatable {
     }
 }
 
-/// The processing switch on the faceplate and the toolbar share one state: processing is on while the engine is running
-/// (the published state reads idle while processing is held off, I6). `setOn` is the same start/stop path the toolbar uses.
-enum VUPowerSwitch {
-    static func isOn(_ state: AudioLifecycleState) -> Bool { state == .running }
+/// The faceplate's light or dark style (owner, 12 Dec 2026). By default it follows the app's appearance; the left bat flips it
+/// to the opposite of the app, and flipping it back to match the app clears the override. UI setting only; never audio.
+enum VUFaceplateStyle {
+    /// The stored override: "" follows the app, "dark" or "light" forces that style.
+    static func isDark(appDark: Bool, stored: String) -> Bool {
+        switch stored {
+        case "dark": return true
+        case "light": return false
+        default: return appDark
+        }
+    }
 
-    /// Off stops processing (silent hold per I6); it never quits the app. On starts it from idle (or after a failure).
-    @MainActor static func set(
-        _ on: Bool, engine: AudioIOEngine, start: () async throws -> Void, onError: (String?) -> Void
-    ) async {
-        await Task.yield()
-        if !on {
-            guard engine.lifecycleState == .running else { return }
-            engine.switchProcessingOff()
-            onError(nil)
-            return
-        }
-        if engine.lifecycleState == .failed { engine.stop() }
-        guard engine.lifecycleState == .idle else { return }
-        do {
-            try await start()
-            onError(nil)
-        } catch {
-            onError(error.localizedDescription)
-        }
+    /// The stored value after the lever is set to `dark`: matching the app clears the override.
+    static func stored(settingDark dark: Bool, appDark: Bool) -> String {
+        dark == appDark ? "" : (dark ? "dark" : "light")
     }
 }
 

@@ -172,7 +172,7 @@ final class VUFaceplateTests: XCTestCase {
         }
     }
 
-    // MARK: Scope, power switch, brand, removed elements
+    // MARK: Scope, style switch, brand, removed elements
 
     private func points(_ n: Int) -> [ProductionGoniometerPoint] {
         (0..<n).map { ProductionGoniometerPoint(x: Float($0) * 0.01, y: Float($0) * 0.02) }
@@ -211,26 +211,21 @@ final class VUFaceplateTests: XCTestCase {
         XCTAssertTrue(trail.frames.isEmpty)
     }
 
-    func testPowerSwitchStateAndBothWayBinding() async {
-        XCTAssertTrue(VUPowerSwitch.isOn(.running))
-        XCTAssertFalse(VUPowerSwitch.isOn(.idle))
-        XCTAssertFalse(VUPowerSwitch.isOn(.failed))
-        let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: []))
-        XCTAssertEqual(engine.lifecycleState, .idle)
-        var started = 0
-        var errors: [String?] = []
-        // On from idle takes the toolbar's start path.
-        await VUPowerSwitch.set(true, engine: engine, start: { started += 1 }, onError: { errors.append($0) })
-        XCTAssertEqual(started, 1)
-        // Off when not running does nothing (it never quits and never starts).
-        await VUPowerSwitch.set(false, engine: engine, start: { started += 1 }, onError: { errors.append($0) })
-        XCTAssertEqual(started, 1)
-        // A refused start reports its error and leaves the state to the engine.
-        struct Refused: LocalizedError { var errorDescription: String? { "no output" } }
-        await VUPowerSwitch.set(true, engine: engine, start: { throw Refused() }, onError: { errors.append($0) })
-        XCTAssertEqual(errors.last ?? nil, "no output")
-        // The faceplate switch and the toolbar read the same state, so one flick updates the other.
-        XCTAssertEqual(VUPowerSwitch.isOn(engine.lifecycleState), engine.lifecycleState == .running)
+    func testFaceplateStyleFollowsOverridesAndClears() {
+        // Default: follows the app.
+        XCTAssertFalse(VUFaceplateStyle.isDark(appDark: false, stored: ""))
+        XCTAssertTrue(VUFaceplateStyle.isDark(appDark: true, stored: ""))
+        // Flipping the lever to the opposite of the app stores an override; the faceplate then shows it.
+        XCTAssertEqual(VUFaceplateStyle.stored(settingDark: true, appDark: false), "dark")
+        XCTAssertEqual(VUFaceplateStyle.stored(settingDark: false, appDark: true), "light")
+        XCTAssertTrue(VUFaceplateStyle.isDark(appDark: false, stored: "dark"))
+        XCTAssertFalse(VUFaceplateStyle.isDark(appDark: true, stored: "light"))
+        // Flipping back to match the app clears it, so the faceplate follows the app again.
+        XCTAssertEqual(VUFaceplateStyle.stored(settingDark: false, appDark: false), "")
+        XCTAssertEqual(VUFaceplateStyle.stored(settingDark: true, appDark: true), "")
+        XCTAssertTrue(VUFaceplateStyle.isDark(appDark: true, stored: VUFaceplateStyle.stored(settingDark: true, appDark: true)))
+        // An unknown stored value follows the app.
+        XCTAssertTrue(VUFaceplateStyle.isDark(appDark: true, stored: "bogus"))
     }
 
     func testBrandFontFallsBackAndTracksWide() {
@@ -297,9 +292,9 @@ final class VUFaceplateTests: XCTestCase {
             let panel = VUFaceplatePanel(engine: engine, onBatCentres: { kind, x, width in centres[kind] = (x, width) })
                 .padding(DesignSpacing.xl.pt).frame(width: window.width, alignment: .leading)
             HostedPage(panel, size: window).settle()
-            let power = try XCTUnwrap(centres[.power], "power lever at \(window.width)")
+            let style = try XCTUnwrap(centres[.style], "style lever at \(window.width)")
             let meters = try XCTUnwrap(centres[.meters], "meters lever at \(window.width)")
-            XCTAssertEqual(power.x, power.width * VUFaceplateLayout.leftMeterCentre, accuracy: 1, "POWER under the left meter at \(window.width)")
+            XCTAssertEqual(style.x, style.width * VUFaceplateLayout.leftMeterCentre, accuracy: 1, "STYLE under the left meter at \(window.width)")
             XCTAssertEqual(meters.x, meters.width * VUFaceplateLayout.rightMeterCentre, accuracy: 1, "METERS under the right meter at \(window.width)")
         }
     }

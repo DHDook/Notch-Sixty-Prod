@@ -20,11 +20,12 @@ struct VUFaceplatePanel: View {
     @State private var integratedLUFS: Double?
     @State private var scope = VUScopeTrail()
     @State private var scopeGain = ScopeAutoGain()
-    @Environment(\.processingPowerSetter) private var setPower
+    @AppStorage(PreferenceKeys.vuFaceplateStyle) private var faceplateStyle = ""
     @ObservedObject private var history = ProductionMeterHub.eventHistory
     @Environment(\.colorScheme) private var colorScheme
 
-    private var palette: StereoSignatureVUPalette { StereoSignatureVUPalette(darkAppearance: colorScheme == .dark) }
+    private var faceplateDark: Bool { VUFaceplateStyle.isDark(appDark: colorScheme == .dark, stored: faceplateStyle) }
+    private var palette: StereoSignatureVUPalette { StereoSignatureVUPalette(darkAppearance: faceplateDark) }
 
     private var status: VUFaceplateStatus {
         VUFaceplateStatus(
@@ -36,10 +37,10 @@ struct VUFaceplatePanel: View {
             clipLit: clip.isLit)
     }
 
-    private var powerBinding: Binding<Bool> {
+    private var styleBinding: Binding<Bool> {
         Binding(
-            get: { VUPowerSwitch.isOn(engine.lifecycleState) },
-            set: { setPower?($0) })
+            get: { faceplateDark },
+            set: { faceplateStyle = VUFaceplateStyle.stored(settingDark: $0, appDark: colorScheme == .dark) })
     }
 
     var body: some View {
@@ -49,19 +50,19 @@ struct VUFaceplatePanel: View {
             // The switch row: a clear gap under the VU meters, then ON, the lever, its name, and an even margin below.
             Color.clear.frame(height: VUFaceplateLayout.switchRowHeight)
                 .overlay {
-                    // POWER under the left VU meter and METERS under the right one: each lever's axis is its meter's centre.
+                    // STYLE under the left VU meter and METERS under the right one: each lever's axis is its meter's centre.
                     GeometryReader { proxy in
                         let w = proxy.size.width
                         VUBatSwitch(
-                            isOn: powerBinding, caption: "POWER", palette: palette, accessibilityName: "Processing",
-                            help: "Processing on or off. Off stops processing; the app stays open.", lamp: VUAmberDisplay.amber,
-                            boldCaption: true, enabled: setPower != nil, onLeverMidX: { onBatCentres?(.power, $0, w) })
-                            .position(x: w * VUFaceplateLayout.leftMeterCentre, y: proxy.size.height / 2)
+                            isOn: styleBinding, caption: "STYLE", palette: palette, accessibilityName: "Faceplate dark style",
+                            help: "Faceplate light or dark style. By default it follows the app; this overrides it for the faceplate only.",
+                            topLabel: "DARK", onLeverMidX: { onBatCentres?(.style, $0, w) })
+                            .position(x: w * VUFaceplateLayout.leftMeterCentre, y: leverY(proxy.size.height))
                         VUBatSwitch(
                             isOn: $vuMetersEnabled, caption: "METERS", palette: palette, accessibilityName: "VU Meters",
                             help: "Turn the output VU meters and the stereo scope on or off",
                             onLeverMidX: { onBatCentres?(.meters, $0, w) })
-                            .position(x: w * VUFaceplateLayout.rightMeterCentre, y: proxy.size.height / 2)
+                            .position(x: w * VUFaceplateLayout.rightMeterCentre, y: leverY(proxy.size.height))
                     }
                 }
         }
@@ -88,6 +89,10 @@ struct VUFaceplatePanel: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .task(id: "\(engine.lifecycleState.rawValue)|\(vuMetersEnabled)") { await runMeterLoop() }
+    }
+
+    private func leverY(_ height: CGFloat) -> CGFloat {
+        height - VUFaceplateLayout.switchBottomMargin - VUFaceplateLayout.switchBlockHeight / 2
     }
 
     private func housed(_ palette: StereoSignatureVUPalette) -> some ViewModifier {
@@ -185,17 +190,4 @@ private struct VUHousedModifier: ViewModifier {
     }
 }
 
-/// E38 I12: how the faceplate's POWER switch starts and stops processing. Set once by the root with the same start path as
-/// the toolbar's Processing switch; nil (tests) leaves POWER disabled. State is read from the engine, so both switches agree.
-private struct ProcessingPowerKey: EnvironmentKey {
-    static let defaultValue: (@MainActor (Bool) -> Void)? = nil
-}
-
-extension EnvironmentValues {
-    var processingPowerSetter: (@MainActor (Bool) -> Void)? {
-        get { self[ProcessingPowerKey.self] }
-        set { self[ProcessingPowerKey.self] = newValue }
-    }
-}
-
-enum VUBatKind { case power, meters }
+enum VUBatKind { case style, meters }

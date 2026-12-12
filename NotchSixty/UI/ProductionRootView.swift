@@ -626,14 +626,6 @@ struct ProductionRootView: View {
                     ProductionDashboardView(engine: engine, entryCard: setupEntryCard)
                 }
             }
-            // E38 I12: the faceplate's POWER switch uses the toolbar's start path; state is read from the engine.
-            .environment(\.processingPowerSetter, { on in
-                Task { @MainActor in
-                    await VUPowerSwitch.set(
-                        on, engine: engine, start: { try await product.startProcessing() },
-                        onError: { commandError = $0 })
-                }
-            })
         case .equalizer:
             ProductionEqualizerView(
                 engine: engine, autoPreamp: product.profiles.autoPreamp, reference: product.reference,
