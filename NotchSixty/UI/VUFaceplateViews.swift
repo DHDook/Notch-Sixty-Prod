@@ -445,8 +445,8 @@ struct VUBatSwitch: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        // The lever and its round base are the anchor; the caption hangs off the left and the lamp off the right, so the
-        // lever's axis can sit exactly under its VU meter.
+        // The lever and its round base are the anchor (ON above, the name below, the lamp off the right), so the lever's
+        // axis sits exactly under its VU meter.
         VStack(spacing: 0) {
             label("ON", active: isOn)
             ZStack {
@@ -458,13 +458,12 @@ struct VUBatSwitch: View {
             .scaleEffect(0.95)
             .frame(width: 42, height: 42)
             .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .named(VUFaceplateLayout.leverSpace)).midX }) { onLeverMidX?($0) }
-            label("OFF", active: !isOn)
-        }
-        .overlay(alignment: .leading) {
+            // The name sits below the lever; off is implied by the lever's position.
             Text(caption).vuEngraved(palette)
                 .font(.system(size: 7.5, weight: boldCaption ? .heavy : .semibold, design: .rounded))
+                .tracking(0.8)
                 .fixedSize()
-                .alignmentGuide(.leading) { $0[.trailing] + 8 }
+                .padding(.top, 1)
         }
         .overlay(alignment: .trailing) {
             if let lamp {
