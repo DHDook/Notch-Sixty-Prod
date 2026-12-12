@@ -1301,7 +1301,7 @@ enum UnifiedGraphFallbackReason: String, Error, Equatable, Sendable, CaseIterabl
         case .snapshotEQSection: "EQ section out of range"
         case .snapshotSpatial: "spatial stage out of range"
         case .snapshotCrossover: "crossover out of range"
-        case .snapshotDynamics: "dynamics stage out of range"
+        case .snapshotDynamics: "a Dynamics setting is outside what the engine accepts"
         case .snapshotProtection: "protection out of range"
         case .snapshotConvolution: "convolution out of range"
         case .snapshotAmbientOrANC: "ambient or ANC stage"

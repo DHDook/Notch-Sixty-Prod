@@ -60,7 +60,7 @@ enum LiveNChannelTransportError: Error, Equatable, LocalizedError {
         case .graphRepublishRefused(let detail):
             return "The running graph refused the change and keeps rendering as before (\(detail))."
         case .unifiedGraphRejected(let reason):
-            return "The active stereo DSP cannot run on this multichannel or Virtual Speakers setup: \(reason.displayText)."
+            return "The DSP engine refused this setting: \(reason.displayText)."
         }
     }
 }
