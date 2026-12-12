@@ -30,7 +30,7 @@ struct MeasurementCurve: Equatable, Sendable {
     func response(format: MeasurementTextFormat) -> RoomCorrectionFrequencyResponse {
         RoomCorrectionFrequencyResponse(
             frequenciesHz: frequenciesHz,
-            magnitudeDB: format.isImpedance ? values.map { 20 * log10(max($0, 1e-12)) } : values,
+            magnitudeDB: format.isImpedance ? values.map { n60_measure_gain_to_db(max($0, 1e-12)) } : values,
             phaseRadians: phaseDegrees?.map { $0 * .pi / 180 })
     }
 }
@@ -146,7 +146,7 @@ enum MeasurementFormats {
     static func curve(from response: RoomCorrectionFrequencyResponse, format: MeasurementTextFormat) -> MeasurementCurve {
         MeasurementCurve(
             frequenciesHz: response.frequenciesHz,
-            values: format.isImpedance ? response.magnitudeDB.map { pow(10, $0 / 20) } : response.magnitudeDB,
+            values: format.isImpedance ? response.magnitudeDB.map { n60_measure_db_to_gain($0) } : response.magnitudeDB,
             phaseDegrees: response.phaseRadians?.map { $0 * 180 / .pi })
     }
 

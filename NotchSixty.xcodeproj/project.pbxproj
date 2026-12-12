@@ -147,6 +147,7 @@
 		E21S15C00000000000000002 /* loopback.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S15C00000000000000001 /* loopback.cpp */; };
 		E21S3D000000000000000002 /* spectrogram.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S3D000000000000000001 /* spectrogram.cpp */; };
 		E21S3D000000000000000004 /* shell_stats.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S3D000000000000000003 /* shell_stats.cpp */; };
+		E21S3K000000000000000002 /* lab_stats.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S3K000000000000000001 /* lab_stats.cpp */; };
 		E21S3F000000000000000002 /* ambient_unmask.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S3F000000000000000001 /* ambient_unmask.cpp */; };
 		E21S3F000000000000000004 /* room_lab.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S3F000000000000000003 /* room_lab.cpp */; };
 		E38A1000000000000000C002 /* excitation.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E38A1000000000000000C001 /* excitation.cpp */; };
@@ -349,6 +350,7 @@
 		E21S15C00000000000000001 /* loopback.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/loopback.cpp; sourceTree = "<group>"; };
 		E21S3D000000000000000001 /* spectrogram.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/spectrogram.cpp; sourceTree = "<group>"; };
 		E21S3D000000000000000003 /* shell_stats.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/shell_stats.cpp; sourceTree = "<group>"; };
+		E21S3K000000000000000001 /* lab_stats.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/lab_stats.cpp; sourceTree = "<group>"; };
 		E21S3F000000000000000001 /* ambient_unmask.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/ambient_unmask.cpp; sourceTree = "<group>"; };
 		E21S3F000000000000000003 /* room_lab.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/room_lab.cpp; sourceTree = "<group>"; };
 		E38A1000000000000000C001 /* excitation.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/excitation.cpp; sourceTree = "<group>"; };
@@ -469,6 +471,7 @@
 				E21S15C00000000000000001 /* loopback.cpp */,
 				E21S3D000000000000000001 /* spectrogram.cpp */,
 				E21S3D000000000000000003 /* shell_stats.cpp */,
+				E21S3K000000000000000001 /* lab_stats.cpp */,
 				E21S3F000000000000000001 /* ambient_unmask.cpp */,
 				E21S3F000000000000000003 /* room_lab.cpp */,
 				E38A1000000000000000C001 /* excitation.cpp */,
@@ -749,6 +752,7 @@
 				E21S15C00000000000000002 /* loopback.cpp in Sources */,
 				E21S3D000000000000000002 /* spectrogram.cpp in Sources */,
 				E21S3D000000000000000004 /* shell_stats.cpp in Sources */,
+				E21S3K000000000000000002 /* lab_stats.cpp in Sources */,
 				E21S3F000000000000000002 /* ambient_unmask.cpp in Sources */,
 				E21S3F000000000000000004 /* room_lab.cpp in Sources */,
 				E38A1000000000000000C002 /* excitation.cpp in Sources */,

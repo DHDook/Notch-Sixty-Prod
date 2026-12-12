@@ -26,7 +26,7 @@ struct RoomBandResponse: Equatable, Sendable {
     /// Mean confidence over the available bands; 0 when none is available.
     var meanConfidence: Double {
         let used = zip(confidence, available).filter { $0.1 }.map { $0.0 }
-        return used.isEmpty ? 0 : used.reduce(0, +) / Double(used.count)
+        return used.isEmpty ? 0 : used.withUnsafeBufferPointer { n60_measure_mean($0.baseAddress, UInt64($0.count)) }
     }
 
     func bandIndex(nearest centreHz: Double, tolerance: Double = 0.03) -> Int? {
@@ -46,17 +46,24 @@ struct RoomBandResponse: Equatable, Sendable {
         guard let first = responses.first,
               responses.allSatisfy({ $0.bandCentresHz == first.bandCentresHz }) else { return nil }
         let n = first.bandCentresHz.count
+        // Every row must hold n values: the core reads rows x n doubles.
+        guard responses.allSatisfy({ $0.levelsDB.count >= n && $0.confidence.count >= n && $0.available.count >= n })
+        else { return nil }
         var levels = [Double](repeating: 0, count: n)
         var confidence = [Double](repeating: 1, count: n)
         var available = [Bool](repeating: true, count: n)
         for i in 0..<n {
-            var power = 0.0
             for r in responses {
-                power += pow(10, r.levelsDB[i] / 10)
                 confidence[i] = min(confidence[i], r.confidence[i])
                 available[i] = available[i] && r.available[i]
             }
-            levels[i] = 10 * log10(max(power, 1e-30))
+        }
+        // The power sum itself is core maths (E21 S15 part 3k, G116).
+        let flat = responses.flatMap { $0.levelsDB.prefix(n) }
+        flat.withUnsafeBufferPointer { db in
+            levels.withUnsafeMutableBufferPointer {
+                _ = n60_measure_column_power_sum_db(db.baseAddress, UInt32(responses.count), UInt32(n), 1e-30, $0.baseAddress)
+            }
         }
         let used = responses.reduce(0) { total, r in
             if case .derived(let k) = r.origin { return total + k }

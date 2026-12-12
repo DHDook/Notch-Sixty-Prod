@@ -449,8 +449,8 @@ struct SystemAudioUnitOfflinePreparationBackend: AudioUnitOfflinePreparing {
         }
 
         let channelCount = Int(format.channelCount)
-        var sumSquares = [Double](repeating: 0, count: channelCount)
-        var maximumAbsolute = 0.0
+        // Per-channel running level (sum of squares, peak) in the core (E21 S15 part 3k, G116).
+        var levels = [n60_measure_signal_level](repeating: n60_measure_signal_level(), count: channelCount)
         var allFinite = true
         var renderedFrames = 0
 
@@ -522,21 +522,16 @@ struct SystemAudioUnitOfflinePreparationBackend: AudioUnitOfflinePreparing {
                 throw AudioUnitOfflinePreparationError.invalidOfflineRender
             }
             for channel in 0..<channelCount {
-                for frame in 0..<frameCount {
-                    let sample = Double(channels[channel][frame])
-                    guard sample.isFinite else {
-                        allFinite = false
-                        throw AudioUnitOfflinePreparationError.nonFiniteOutput
-                    }
-                    maximumAbsolute = max(maximumAbsolute, abs(sample))
-                    sumSquares[channel] += sample * sample
+                guard n60_measure_signal_level_push(&levels[channel], channels[channel], UInt64(frameCount)) == N60_MEASURE_OK else {
+                    allFinite = false
+                    throw AudioUnitOfflinePreparationError.nonFiniteOutput
                 }
             }
             renderedFrames += frameCount
         }
 
-        let denominator = Double(max(renderedFrames, 1))
-        let rms = sumSquares.map { sqrt($0 / denominator) }
+        let rms = levels.map { level in withUnsafePointer(to: level) { n60_measure_signal_level_rms($0) } }
+        let maximumAbsolute = levels.map(\.peak).max() ?? 0
         return AudioUnitOfflineRenderMetrics(
             renderedFrames: renderedFrames,
             renderPassCount: passCount,

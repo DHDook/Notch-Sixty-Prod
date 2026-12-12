@@ -342,7 +342,7 @@ struct SpeakerMeasurementLabLevelSeriesEvaluator: Sendable {
             rows.append(SpeakerMeasurementLabLevelSeriesStepResult(
                 protocolID: member.id, levelDBFS: level, captureCount: captures.count,
                 repeatCount: member.request.repeatCount, assessment: assessment,
-                thdFrequencyHz: curve.frequencyHz, thdPercent: curve.db.map { 100 * pow(10, $0 / 20) },
+                thdFrequencyHz: curve.frequencyHz, thdPercent: curve.db.map { 100 * n60_measure_db_to_gain($0) },
                 multitone: captures.first(where: { $0.repeatIndex == 0 })?.levelDistortion.flatMap {
                     $0.multitoneFrequencyHz == nil ? nil : $0
                 },

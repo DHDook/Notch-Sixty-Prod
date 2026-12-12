@@ -45,8 +45,8 @@ struct DoNoHarmVerifier: Sendable {
     private struct Accumulator {
         var power: Double = 0
         var count = 0
-        mutating func add(_ dbfs: Double) { power += pow(10, dbfs / 10); count += 1 }
-        var meanDBFS: Double? { count > 0 ? 10 * log10(power / Double(count)) : nil }
+        mutating func add(_ dbfs: Double) { power += n60_measure_db_to_power(dbfs); count += 1 }
+        var meanDBFS: Double? { count > 0 ? n60_measure_power_to_db(power / Double(count)) : nil }
     }
 
     private var toneAccumulators: [(frequencyHz: Double, acc: Accumulator)] = []

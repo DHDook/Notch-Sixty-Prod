@@ -69,67 +69,51 @@ enum SystemSetupGraphBuilder {
     /// Band centres from `lowHz` to the lower of `highHz` and 45 percent of the sample rate, `perOctave` per octave.
     static func centres(sampleRate: Double, lowHz: Double = displayLowHz, highHz: Double = displayHighHz,
                         perOctave: Double = bandsPerOctave) -> [Double] {
-        let top = min(highHz, sampleRate * 0.45)
-        guard lowHz > 0, top > lowHz, perOctave > 0 else { return [] }
-        var result: [Double] = []
-        var index = 0.0
-        while true {
-            let value = lowHz * pow(2, index / perOctave)
-            if value > top * 1.0001 { break }
-            result.append(value)
-            index += 1
-        }
+        // E21 S15 part 3k (G116): the band maths lives in the core (n60_measure_setup_centres).
+        let count = Int(n60_measure_setup_centres(sampleRate, lowHz, highHz, perOctave, nil, 0))
+        guard count > 0 else { return [] }
+        var result = [Double](repeating: 0, count: count)
+        _ = result.withUnsafeMutableBufferPointer { n60_measure_setup_centres(sampleRate, lowHz, highHz, perOctave, $0.baseAddress, UInt64(count)) }
         return result
     }
 
     /// The response averaged (in power) over one band either side of each centre. A band with no point inside takes
     /// the log-frequency interpolation between its neighbours; a band outside the data is `nan` (left off the curve).
     static func bands(frequenciesHz: [Double], magnitudeDB: [Double], centres: [Double], perOctave: Double = bandsPerOctave) -> [Double] {
+        guard !centres.isEmpty else { return [] }
         let count = min(frequenciesHz.count, magnitudeDB.count)
-        var points: [(f: Double, db: Double)] = []
-        points.reserveCapacity(count)
-        for index in 0..<count where frequenciesHz[index] > 0 && frequenciesHz[index].isFinite && magnitudeDB[index].isFinite {
-            points.append((frequenciesHz[index], magnitudeDB[index]))
-        }
-        points.sort { $0.f < $1.f }
-        guard !points.isEmpty else { return centres.map { _ in .nan } }
-        let half = pow(2, 0.5 / perOctave)
-        var lowerIndex = 0
-        return centres.map { centre in
-            let lower = centre / half, upper = centre * half
-            while lowerIndex < points.count, points[lowerIndex].f < lower { lowerIndex += 1 }
-            var sum = 0.0, number = 0
-            var cursor = lowerIndex
-            while cursor < points.count, points[cursor].f <= upper {
-                sum += pow(10, points[cursor].db / 10)
-                number += 1
-                cursor += 1
+        var out = [Double](repeating: .nan, count: centres.count)
+        frequenciesHz.withUnsafeBufferPointer { f in
+            magnitudeDB.withUnsafeBufferPointer { db in
+                centres.withUnsafeBufferPointer { c in
+                    out.withUnsafeMutableBufferPointer { o in
+                        _ = n60_measure_setup_bands(f.baseAddress, db.baseAddress, UInt64(count), c.baseAddress,
+                                                    UInt64(c.count), perOctave, o.baseAddress)
+                    }
+                }
             }
-            if number > 0 { return 10 * log10(sum / Double(number)) }
-            guard let after = points.firstIndex(where: { $0.f > upper }), after > 0 else { return .nan }
-            let a = points[after - 1], b = points[after]
-            let t = log(centre / a.f) / log(b.f / a.f)
-            return a.db + (b.db - a.db) * t
         }
+        return out
     }
 
     /// The mean of the finite values whose centre lies in `range`; nil when there are none.
     static func mean(_ values: [Double], centres: [Double], in range: ClosedRange<Double>) -> Double? {
-        var sum = 0.0, number = 0
-        for (index, centre) in centres.enumerated() where range.contains(centre) && values[index].isFinite {
-            sum += values[index]
-            number += 1
-        }
-        return number > 0 ? sum / Double(number) : nil
+        let picked = centres.indices.compactMap { range.contains(centres[$0]) && values[$0].isFinite ? values[$0] : nil }
+        let mean = picked.withUnsafeBufferPointer { n60_measure_mean($0.baseAddress, UInt64($0.count)) }
+        return picked.isEmpty ? nil : mean
     }
 
     /// Mean in dB of several band arrays, skipping missing bands; nan where none has a value.
     static func average(_ arrays: [[Double]]) -> [Double] {
         guard let count = arrays.map(\.count).min(), count > 0 else { return [] }
-        return (0..<count).map { index in
-            let finite = arrays.map { $0[index] }.filter(\.isFinite)
-            return finite.isEmpty ? .nan : finite.reduce(0, +) / Double(finite.count)
+        let flat = arrays.flatMap { $0.prefix(count) }
+        var out = [Double](repeating: .nan, count: count)
+        flat.withUnsafeBufferPointer { v in
+            out.withUnsafeMutableBufferPointer { o in
+                _ = n60_measure_column_mean(v.baseAddress, UInt32(arrays.count), UInt32(count), 1, o.baseAddress)
+            }
         }
+        return out
     }
 
     private static func curve(

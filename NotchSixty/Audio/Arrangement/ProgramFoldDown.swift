@@ -39,7 +39,7 @@ struct ProgramFoldDown: Codable, Equatable, Sendable {
     var virtualSpeakerProfile: BinauralProfileReference?
 
     static let surroundGain = 0.5.squareRoot()      // 1/sqrt(2), -3 dB
-    static let lfeFoldGain = pow(10.0, 10.0 / 20.0) // +10 dB
+    static let lfeFoldGain = n60_measure_db_to_gain(10.0) // +10 dB
     static let limiterCeilingDB = -1.0
 
     var isActive: Bool { programSourceDeviceUID != nil }

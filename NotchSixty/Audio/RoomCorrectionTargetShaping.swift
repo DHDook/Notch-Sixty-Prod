@@ -47,7 +47,7 @@ struct TargetShaping: Codable, Equatable, Sendable {
         return weight
     }
 
-    private static func raisedCosine(_ x: Double) -> Double { 0.5 - 0.5 * cos(Double.pi * x) }
+    private static func raisedCosine(_ x: Double) -> Double { n60_measure_raised_cosine(x) }
 
     /// Offset applied to the shared target for this channel.
     func offsetDB(at frequencyHz: Double) -> Double {

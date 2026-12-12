@@ -43,7 +43,8 @@ enum EQValueParser {
     /// Q of a filter whose bandwidth is `octaves` wide: Q = 2^(N/2) / (2^N - 1).
     static func q(forOctaves octaves: Double) -> Double? {
         guard octaves.isFinite, octaves > 0, octaves <= 16 else { return nil }
-        return pow(2, octaves / 2) / (pow(2, octaves) - 1)
+        let q = n60_measure_bandwidth_to_q(octaves) // core RBJ relation (E21 S15 part 3k, G116)
+        return q.isNaN ? nil : q
     }
 
     /// Parses `text` for `field`; nil when it is not a valid entry for that field.

@@ -92,7 +92,7 @@ struct SpeakerRoutingProtectedExcitationCompiler: Sendable {
         }
         let peak = monoSamples.withUnsafeBufferPointer { n60_measure_peak_abs($0.baseAddress, UInt64($0.count)) }
         guard peak > 1.0e-8 else { throw SpeakerRoutingProtectedExcitationError.invalidExcitation }
-        let peakDBFS = 20 * log10(Double(peak))
+        let peakDBFS = n60_measure_gain_to_db(Double(peak))
         guard peakDBFS <= options.maximumInputPeakDBFS + 1.0e-6 else {
             throw SpeakerRoutingProtectedExcitationError.excitationTooHot(peakDBFS)
         }
@@ -136,7 +136,7 @@ struct SpeakerRoutingProtectedExcitationCompiler: Sendable {
         guard renderedPeak > 1.0e-9 else { throw SpeakerRoutingProtectedExcitationError.silentProtectedOutput }
         return SpeakerRoutingProtectedExcitation(
             wayID: wayID, sampleRate: sampleRate, sourceFrameCount: monoSamples.count, renderedSamples: rendered,
-            inputPeakDBFS: peakDBFS, renderedPeakDBFS: 20 * log10(Double(renderedPeak)),
+            inputPeakDBFS: peakDBFS, renderedPeakDBFS: n60_measure_gain_to_db(Double(renderedPeak)),
             passband: way.protectedPassband(sampleRate: sampleRate), way: way)
     }
 }

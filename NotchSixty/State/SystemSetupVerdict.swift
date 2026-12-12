@@ -136,17 +136,14 @@ enum SystemSetupCorrectionLimit {
     /// Fades a designed correction (magnitude and phase) to zero above `limitHz`, in place. Full strength below
     /// `limitHz / 2^taperOctaves`; exactly zero from `limitHz` up.
     static func apply(to design: inout RoomCorrectionGridDesign, frequenciesHz: [Double], limitHz: Double) {
-        let start = limitHz / pow(2, taperOctaves)
-        for index in design.correctionDB.indices where index < frequenciesHz.count {
-            let f = frequenciesHz[index]
-            if f <= start { continue }
-            let weight: Double
-            if f >= limitHz {
-                weight = 0
-            } else {
-                let t = log2(f / start) / taperOctaves
-                weight = 0.5 * (1 + cos(Double.pi * t))
-            }
+        let count = min(design.correctionDB.count, frequenciesHz.count)
+        var weights = [Double](repeating: 1, count: count)
+        frequenciesHz.withUnsafeBufferPointer { f in
+            weights.withUnsafeMutableBufferPointer { n60_measure_high_taper_weights(f.baseAddress, UInt64(count), limitHz, taperOctaves, $0.baseAddress) }
+        }
+        // The core weight is exactly 1 at full strength, so every index can take its weight.
+        for index in 0..<count {
+            let weight = weights[index]
             design.correctionDB[index] *= weight
             if index < design.correctionPhaseRadians.count { design.correctionPhaseRadians[index] *= weight }
         }

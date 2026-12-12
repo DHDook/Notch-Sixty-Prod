@@ -188,26 +188,38 @@ enum RoomCorrectionSourceCombiner {
     /// The pair's share of the power at `frequencyHz`: 0 an half octave below the split, 1 an half octave above, a
     /// raised cosine in log frequency between (a one-octave crossfade centred on the split). Monotonic.
     static func pairWeight(_ frequencyHz: Double, splitHz: Double) -> Double {
-        let t = log2(frequencyHz / splitHz)
-        if t <= -0.5 { return 0 }
-        if t >= 0.5 { return 1 }
-        return 0.5 - 0.5 * cos(Double.pi * (t + 0.5))
+        n60_measure_log_crossfade_weight(frequencyHz, splitHz)
     }
 
-    /// Power crossfade of `pairDB` (above the split) into `sweepDB` (below it), point by point on `frequenciesHz`.
+    /// Power crossfade of `pairDB` (above the split) into `sweepDB` (below it), point by point on `frequenciesHz`
+    /// (core n60_measure_log_crossfade_db, E21 S15 part 3k, G116).
     static func crossfade(pairDB: [Double], sweepDB: [Double], frequenciesHz: [Double], splitHz: Double) -> [Double] {
-        frequenciesHz.indices.map { index in
-            let w = pairWeight(frequenciesHz[index], splitHz: splitHz)
-            let power = w * pow(10, pairDB[index] / 10) + (1 - w) * pow(10, sweepDB[index] / 10)
-            return 10 * log10(max(power, 1e-30))
+        let count = min(frequenciesHz.count, pairDB.count, sweepDB.count)
+        var out = [Double](repeating: 0, count: count)
+        pairDB.withUnsafeBufferPointer { p in
+            sweepDB.withUnsafeBufferPointer { s in
+                frequenciesHz.withUnsafeBufferPointer { f in
+                    out.withUnsafeMutableBufferPointer {
+                        n60_measure_log_crossfade_db(p.baseAddress, s.baseAddress, f.baseAddress, UInt64(count), splitHz, $0.baseAddress)
+                    }
+                }
+            }
         }
+        return out
     }
 
-    /// Mean of `pairDB - sweepDB` over the points inside the crossfade octave, or nil when none falls there.
+    /// Mean of `pairDB - sweepDB` over the points inside the crossfade octave, or nil when none falls there (or the
+    /// mean is not finite).
     static func crossfadeDifference(pairDB: [Double], sweepDB: [Double], frequenciesHz: [Double], splitHz: Double) -> Double? {
-        let inside = frequenciesHz.indices.filter { abs(log2(frequenciesHz[$0] / splitHz)) <= 0.5 }
-        guard !inside.isEmpty else { return nil }
-        return inside.reduce(0) { $0 + pairDB[$1] - sweepDB[$1] } / Double(inside.count)
+        let count = min(frequenciesHz.count, pairDB.count, sweepDB.count)
+        let mean = pairDB.withUnsafeBufferPointer { p in
+            sweepDB.withUnsafeBufferPointer { s in
+                frequenciesHz.withUnsafeBufferPointer { f in
+                    n60_measure_log_crossfade_difference(p.baseAddress, s.baseAddress, f.baseAddress, UInt64(count), splitHz)
+                }
+            }
+        }
+        return mean.isNaN ? nil : mean
     }
 
     /// The design aggregate for a moving-mic source: the pair above the split, `sweep` below it. With no sweep
@@ -247,7 +259,7 @@ enum RoomCorrectionSourceCombiner {
             aggregate: RoomCorrectionAggregateResponse(
                 generatedAt: generatedAt, includedPositionIDs: sweep.includedPositionIDs,
                 leftResponse: left, rightResponse: right),
-            crossfadeLevelDifferenceDB: differences.isEmpty ? nil : differences.reduce(0, +) / Double(differences.count))
+            crossfadeLevelDifferenceDB: differences.isEmpty ? nil : differences.withUnsafeBufferPointer { n60_measure_mean($0.baseAddress, UInt64($0.count)) })
     }
 
     /// Q2 hybrid input for the multi-seat core: the pair (resampled to the correction grid) above the split and the
