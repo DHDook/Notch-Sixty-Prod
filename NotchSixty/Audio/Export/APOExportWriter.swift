@@ -179,17 +179,14 @@ enum APOExportWriter {
     static func scaledCopyWeights(set: ExportImpulseSet, output o: Int, feeding: [Int], inputNames: [String]) -> (weights: [(Int, Double)], mismatched: [String]) {
         guard let reference = feeding.first else { return ([], []) }
         let href = set.impulses[reference][o]
-        let refEnergy = href.reduce(0.0) { $0 + Double($1) * Double($1) }
         var weights: [(Int, Double)] = [(reference, 1)]
         var mismatched: [String] = []
         for j in feeding.dropFirst() {
+            // The core judges the copy (E21 S15 part 3n, G119); impulse sets hold equal-length paths.
             let h = set.impulses[j][o]
-            var dot = 0.0, energy = 0.0
-            for n in 0..<h.count { dot += Double(h[n]) * Double(href[n]); energy += Double(h[n]) * Double(h[n]) }
-            let k = refEnergy > 0 ? dot / refEnergy : 0
-            var residual = 0.0
-            for n in 0..<h.count { let d = Double(h[n]) - k * Double(href[n]); residual += d * d }
-            if energy > 0, residual / energy > 1e-6 { mismatched.append(inputNames[j]) } else { weights.append((j, k)) }
+            var k = 0.0
+            let matches = h.count == href.count && n60_export_scaled_copy(href, h, UInt64(h.count), &k) == 1
+            if matches { weights.append((j, k)) } else { mismatched.append(inputNames[j]) }
         }
         return (weights, mismatched)
     }
@@ -277,7 +274,7 @@ enum APOExportWriter {
         }
         guard linearGain != 0, linearGain.isFinite else { return nil }
         chain.inverted = linearGain < 0
-        chain.gainDB = 20 * log10(abs(linearGain))
+        chain.gainDB = n60_measure_gain_to_db(abs(linearGain))
         return chain
     }
 
@@ -350,29 +347,23 @@ enum APOExportWriter {
             let mains = (0..<64).filter { (stage.laneMask >> UInt64($0)) & 1 == 1 }
             let sub = Int(p[2])
             guard !mains.isEmpty, sub >= 0, !mains.contains(sub) else { return nil }
-            let weight = pow(10, Double(p[1]) / 20) * pow(10, Double(p[6]) / 20) * (p[7] != 0 ? -1 : 1)
+            let weight = n60_export_db_to_gain(Double(p[1])) * n60_export_db_to_gain(Double(p[6])) * (p[7] != 0 ? -1 : 1)
             return BassPlan(stageIndex: index, mains: mains, sub: sub, sumWeight: weight, highPass: hp, lowPass: lp, subEQ: eq)
         }
 
         /// A Butterworth (even order) or Linkwitz-Riley (order 4 or 8: two cascaded Butterworth of half the order) as 2nd-order
         /// sections with their own Q, the way APO redesigns them at its own rate. nil when a first-order section would be needed.
         static func sections(family: Int, order: Int, type: EQFilterType, hz: Double) -> [EQBand]? {
-            let butterworth = Int(N60_GRAPH_FILTER_BUTTERWORTH), linkwitzRiley = Int(N60_GRAPH_FILTER_LINKWITZ_RILEY)
-            let bwOrder: Int, repeats: Int
-            switch family {
-            case butterworth: bwOrder = order; repeats = 1
-            case linkwitzRiley: bwOrder = order / 2; repeats = 2
-            default: return nil
-            }
-            guard bwOrder >= 2, bwOrder <= 8, bwOrder % 2 == 0, family != linkwitzRiley || order % 2 == 0 else { return nil }
-            var out: [EQBand] = []
-            for _ in 0..<repeats {
-                for k in 1...(bwOrder / 2) {
-                    let q = 1 / (2 * cos(Double.pi * Double(2 * k - 1) / Double(2 * bwOrder)))
-                    out.append(EQBand(enabled: true, type: type, frequencyHz: hz, gainDB: 0, q: q))
-                }
-            }
-            return out
+            guard let qs = sectionQs(family: family, order: order) else { return nil }
+            return qs.map { EQBand(enabled: true, type: type, frequencyHz: hz, gainDB: 0, q: $0) }
+        }
+
+        /// The section Qs of a Butterworth or Linkwitz-Riley, from the core (`n60_export_section_qs`, E21 S15 part 3n).
+        static func sectionQs(family: Int, order: Int) -> [Double]? {
+            guard family >= 0, family <= Int(UInt32.max) else { return nil }
+            var qs = [Double](repeating: 0, count: Int(N60_EXPORT_MAX_SECTIONS))
+            let count = n60_export_section_qs(UInt32(family), Int32(clamping: order), &qs, N60_EXPORT_MAX_SECTIONS)
+            return count == 0 ? nil : Array(qs.prefix(Int(count)))
         }
     }
 }

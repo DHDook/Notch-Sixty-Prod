@@ -818,7 +818,7 @@ struct MasterVolumeConfiguration: Equatable, Sendable {
     /// −4.2 dB. A 1/16 key step is ≈ 0.9 dB near full scale and coarser toward
     /// silence, like a console fader. Device-mode outputs use the driver's own
     /// volume scalar and are unaffected.
-    static let softwareTaperExponent = 1 / (2 * log10(2.0))
+    static let softwareTaperExponent = n60_measure_volume_taper_exponent()
     /// The cubic taper (gain = level³) used before the loudness taper. Saved
     /// levels written under it are converted through their dB value.
     static let legacyCubicTaperExponent = 3.0
@@ -827,22 +827,20 @@ struct MasterVolumeConfiguration: Equatable, Sendable {
     var muted = false
 
     static func softwareTaperGain(forLevel level: Double) -> Double {
-        guard level.isFinite, level > 0 else { return 0 }
-        return pow(min(level, 1), softwareTaperExponent)
+        n60_measure_volume_taper_gain(level)
     }
 
     /// The slider level whose taper gives `decibels` (≤ 0), the inverse of
     /// `softwareTaperDB`: level = 10^(dB / (20 × exponent)).
     static func level(forSoftwareTaperDB decibels: Double) -> Double {
-        guard decibels.isFinite else { return decibels > 0 ? 1 : 0 }
-        return min(pow(10, min(decibels, 0) / (20 * softwareTaperExponent)), 1)
+        n60_measure_volume_taper_level(decibels)
     }
 
     /// Attenuation shown beside the percentage, nil at silence.
     static func softwareTaperDB(forLevel level: Double) -> Double? {
         let gain = softwareTaperGain(forLevel: level)
         guard gain > 0 else { return nil }
-        return 20 * log10(gain)
+        return n60_measure_gain_to_db(gain)
     }
 
     /// Bottom of the dB-linear fader, the same floor the dB key steps use.
@@ -897,7 +895,7 @@ final class UserDefaultsMasterVolumeStore: MasterVolumePersisting {
     /// The loudness-taper level giving the same gain a cubic-taper level gave.
     static func loudnessLevel(fromCubicLevel level: Double) -> Double {
         guard level > 0 else { return 0 }
-        let decibels = 20 * MasterVolumeConfiguration.legacyCubicTaperExponent * log10(min(level, 1))
+        let decibels = n60_measure_power_law_db(level, MasterVolumeConfiguration.legacyCubicTaperExponent)
         return MasterVolumeConfiguration.level(forSoftwareTaperDB: decibels)
     }
 

@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define N60_EXPORT_ABI_VERSION 2u /* v2 (E21 S15 part 3a): impulse-set maths (n60_export_peak .. n60_export_scale); v1 (E17 S3): n60_export_peq_biquad */
+#define N60_EXPORT_ABI_VERSION 3u /* v3 (E21 S15 part 3n, G119): n60_export_section_qs, n60_export_scaled_copy; v2 (E21 S15 part 3a): impulse-set maths (n60_export_peak .. n60_export_scale); v1 (E17 S3): n60_export_peq_biquad */
 
 uint32_t n60_export_abi_version(void);
 
@@ -131,6 +131,25 @@ double n60_export_magnitude_db(const float *h, uint64_t count, double sample_rat
 
 /* out[i] = in[i] x (float) gain_linear; in place when out == in. Returns 1, or 0 for a null pointer. */
 int32_t n60_export_scale(const float *in, uint64_t count, double gain_linear, float *out);
+
+/* ---- Filter-file shell maths (v3, E21 S15 part 3n, G119) ---- */
+
+/* Q of each 2nd-order section of a Butterworth (family N60_GRAPH_FILTER_BUTTERWORTH, even order 2..8) or a
+ * Linkwitz-Riley (N60_GRAPH_FILTER_LINKWITZ_RILEY, order 4, 8, 12 or 16: two cascaded Butterworth of half the order,
+ * that half even), the way a target that redesigns sections at its own rate describes them. Section k (1-based) of a
+ * Butterworth of order n has Q = 1 / (2 cos(pi (2k - 1) / (2n))); a Linkwitz-Riley repeats the list. The all-pass sum
+ * of a Linkwitz-Riley 2n (n even) is the Butterworth-n list. Writes the Qs to `q` and returns their count (at most
+ * N60_EXPORT_MAX_SECTIONS), or 0 when the filter would need a first-order section, the family is another one, or
+ * `q` is null or `capacity` too small. */
+#define N60_EXPORT_MAX_SECTIONS 8u
+uint32_t n60_export_section_qs(uint32_t family, int32_t order, double *q, uint32_t capacity);
+
+/* Whether `path` is a scaled copy of `reference` (both `count` samples): weight k = <path, ref> / <ref, ref> (0 when
+ * the reference is silent), and the path matches when it is silent or its residual energy |path - k ref|^2 is at most
+ * N60_EXPORT_SCALED_COPY_TOLERANCE of its own energy. Sums run in double in index order. Writes k to `weight` (when
+ * not null) and returns 1 for a match, 0 for a mismatch or a null pointer. */
+#define N60_EXPORT_SCALED_COPY_TOLERANCE 1e-6
+int32_t n60_export_scaled_copy(const float *reference, const float *path, uint64_t count, double *weight);
 
 #ifdef __cplusplus
 }
