@@ -58,8 +58,8 @@ final class DashboardRemoteGraduationTests: XCTestCase {
         XCTAssertFalse(panel.controls(of: .toggle).isEmpty, "the panel carries the Processing switch")
         XCTAssertEqual(Set(MenuBarRemoteModel.controls(for: .menuBar)), Set(RemoteControl.allCases))
         XCTAssertTrue(dashboard.controls(of: .slider).isEmpty)
-        XCTAssertTrue(dashboard.controls(of: .popup).isEmpty)
-        XCTAssertFalse(dashboard.has("Output device"))
+        // E38 S27 (owner, 12 Dec 2026): the Dashboard's Playback row carries the Output picker again; SwiftUI pickers are not
+        // AppKit popups, so the hosted harness cannot see it and MonoOutputTests checks the row's layout instead.
         XCTAssertFalse(dashboard.has("Mute"))
     }
 
@@ -95,7 +95,7 @@ final class DashboardRemoteGraduationTests: XCTestCase {
         // SwiftUI-drawn buttons are invisible to the hosted harness, so Quit is asserted through the control model.
         XCTAssertEqual(
             Set(MenuBarRemoteModel.controls(for: .menuBar)),
-            [.processing, .volume, .mute, .mono, .preset, .openApp, .quit])
+            [.processing, .volume, .mute, .preset, .openApp, .quit])
         for removed in ["Left right balance", "Playback System", "Bypass", "Room correction", "Before and after", "Compare blind"] {
             XCTAssertFalse(panel.has(removed), "\(removed) left the panel")
         }

@@ -172,6 +172,7 @@ struct ProductionStatusDashboardView: View {
                 if !state.attention.isEmpty { attentionArea(state.attention) }
                 nowPlayingRow(state.nowPlaying)
                 entryCard
+                ProductionPlaybackControlsRow(engine: engine)
                 StereoSignatureVUMeterPanel(engine: engine)
                 loudnessLine
                 healthStrip(state.health)

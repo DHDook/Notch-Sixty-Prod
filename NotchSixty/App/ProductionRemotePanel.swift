@@ -219,26 +219,7 @@ struct ProductionRemotePanel: View {
                 .accessibilityValue(volumeReadout)
             Text(volumeReadout).monospacedDigit().foregroundStyle(.secondary)
                 .frame(minWidth: 52, alignment: .trailing)
-            monoToggle
         }
-    }
-
-    /// E38 S27: Mono sums left and right to both outputs (Balance is not in this panel since the 7 Dec trim, so it sits on the
-    /// volume row). A glass toggle with no label; the tooltip and VoiceOver name it.
-    private var monoToggle: some View {
-        let on = engine.playbackControlConfiguration.monoOutput
-        return Button {
-            perform { try engine.setMonoOutput(!on) }
-        } label: {
-            Image(systemName: "arrow.triangle.merge").frame(width: 20, height: 20)
-        }
-        .buttonStyle(.glass)
-        .tint(on ? Color.accentColor : nil)
-        .help("Mono: play the sum of left and right on both speakers.")
-        .accessibilityLabel("Mono")
-        .accessibilityValue(on ? "On" : "Off")
-        .accessibilityAddTraits(.isToggle)
-        .accessibilityIdentifier("remote.mono")
     }
 
     private var presetRow: some View {

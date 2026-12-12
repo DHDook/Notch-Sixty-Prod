@@ -1,7 +1,7 @@
 import XCTest
 @testable import NotchSixty
 
-/// E38 S27: the Mono switch in the menu bar panel. It persists with the playback system state (an old profile decodes as
+/// E38 S27: the Mono switch beside Balance on the Dashboard. It persists with the playback system state (an old profile decodes as
 /// off), the engine publishes it, the snapshot turns it into the core's true-mono image mode, and a graph built from that
 /// snapshot sums left and right to half on both outputs at every standard rate. The sample maths is the core's
 /// (`core/tests/test_mono_toggle.cpp`); this checks the wiring.
@@ -137,22 +137,25 @@ final class MonoOutputTests: XCTestCase {
         }
     }
 
-    // MARK: Panel
+    // MARK: Dashboard
 
-    func testPanelCarriesTheMonoControlAndStaysInsideItsWidth() throws {
-        XCTAssertTrue(MenuBarRemoteModel.controls(for: .menuBar).contains(.mono))
-        XCTAssertTrue(MenuBarRemoteModel.controls(for: .toolbarPopover).contains(.mono))
-        XCTAssertFalse(MenuBarRemoteModel.controls(for: .legacyMenuBar).contains(.mono))
-        let engine = AudioIOEngine()
+    func testDashboardPlaybackRowCarriesOutputInputBalanceAndMonoAndFitsAtBothSizes() throws {
+        let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: []))
         let product = ProductController(audioEngine: engine)
-        for mono in [false, true] {
-            try engine.setMonoOutput(mono)
-            let panel = HostedPage(ProductionRemotePanel(product: product), size: CGSize(width: 300, height: 700))
-            XCTAssertLessThanOrEqual(panel.hosting.fittingSize.width, 300.5, "the panel keeps its width (mono \(mono))")
-            for control in panel.controls {
-                let frame = control.view.convert(control.view.bounds, to: panel.hosting)
-                XCTAssertLessThanOrEqual(frame.maxX, 300.5, "\(control.label) extends past the panel")
+        XCTAssertFalse(MenuBarRemoteModel.controls(for: .menuBar).map { "\($0)" }.contains("mono"), "the menu bar panel is unchanged")
+        for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {
+            for mono in [false, true] {
+                try engine.setMonoOutput(mono)
+                let page = HostedPage(
+                    ProductionStatusDashboardView(engine: engine, profiles: product.profiles, navigation: ProductionNavigation(), failsafeMessage: nil, resume: product.resume),
+                    size: size)
+                XCTAssertLessThanOrEqual(page.hosting.fittingSize.width, size.width + 0.5, "no horizontal growth at \(size.width)")
+                for control in page.controls {
+                    let frame = control.view.convert(control.view.bounds, to: page.hosting)
+                    XCTAssertLessThanOrEqual(frame.maxX, size.width + 0.5, "\(control.label) extends past the page at \(size.width)")
+                }
             }
         }
+        XCTAssertTrue(engine.playbackControlConfiguration.monoOutput)
     }
 }
