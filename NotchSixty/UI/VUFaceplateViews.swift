@@ -31,12 +31,16 @@ struct VUAmberDisplay: View {
     var height: CGFloat = 22
     var size: CGFloat = 15
     var dimmed = false
+    /// A smaller unit after the number, in the same amber, on the same baseline (inside the box).
+    var unit: String?
 
     static let amber = Color(red: 1.0, green: 0.70, blue: 0.20)
 
     var body: some View {
-        Text(text)
-            .font(.system(size: size, weight: .medium, design: .monospaced))
+        HStack(alignment: .lastTextBaseline, spacing: 2) {
+            Text(text).font(.system(size: size, weight: .medium, design: .monospaced))
+            if let unit { Text(unit).font(.system(size: max(size * 0.6, 7), weight: .medium, design: .monospaced)) }
+        }
             .foregroundStyle(Self.amber.opacity(dimmed ? 0.35 : 1))
             .shadow(color: Self.amber.opacity(dimmed ? 0 : 0.55), radius: 3)
             .lineLimit(1)
@@ -77,6 +81,7 @@ struct VUFaceplateLeftWing: View {
     var engine: AudioIOEngine
     let palette: StereoSignatureVUPalette
     var onFaderFrame: ((CGRect) -> Void)?
+    var onReadoutFrame: ((CGRect) -> Void)?
     @AppStorage(PreferenceKeys.Application.volumeStepResolution)
     private var storedVolumeStepResolution = ApplicationVolumeStepResolution.standard.rawValue
     @State private var hovering = false
@@ -112,8 +117,8 @@ struct VUFaceplateLeftWing: View {
                 .frame(width: 66, height: VUFaceplateLayout.stackHeight)
                 .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(VUFaceplateLayout.housingSpace)) }) { onFaderFrame?($0) }
             VStack(alignment: .leading, spacing: 8) {
-                Text("MASTER VOLUME").vuEngraved(palette).fixedSize()
                 readout(mapping)
+                Text("MASTER VOLUME").vuEngraved(palette).fixedSize()
                 Spacer(minLength: 0)
                 muteButton
             }
@@ -219,7 +224,7 @@ struct VUFaceplateLeftWing: View {
                     .foregroundStyle(VUAmberDisplay.amber)
                     .multilineTextAlignment(.trailing)
                     .padding(.horizontal, 6)
-                    .frame(width: 72, height: 22)
+                    .frame(width: VUFaceplateLayout.readoutWidth, height: 22)
                     .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color(white: 0.06)))
                     .focused($fieldFocused)
                     .onSubmit {
@@ -229,7 +234,8 @@ struct VUFaceplateLeftWing: View {
                     .onExitCommand { editing = false }
                     .accessibilityLabel("Master volume, type a value")
             } else {
-                VUAmberDisplay(text: mapping.displayValue(forLevel: level), width: 72, dimmed: muted)
+                VUAmberDisplay(text: mapping.displayValue(forLevel: level), width: VUFaceplateLayout.readoutWidth, dimmed: muted,
+                               unit: mapping.displayUnit)
                     .onTapGesture(count: 2) {
                         guard live else { return }
                         draft = mapping.displayValue(forLevel: level)
@@ -239,8 +245,8 @@ struct VUFaceplateLeftWing: View {
                     .help("Double-click to type a level")
                     .accessibilityHidden(true)
             }
-            Text(mapping.displayUnit).vuEngraved(palette)
         }
+        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(VUFaceplateLayout.housingSpace)) }) { onReadoutFrame?($0) }
     }
 
     private var muteButton: some View {

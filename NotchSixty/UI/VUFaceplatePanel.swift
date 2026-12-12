@@ -10,6 +10,7 @@ struct VUFaceplatePanel: View {
     var onHousingSize: ((CGSize) -> Void)?
     /// Test hooks: the fader track and the right stack, in the housing's space.
     var onWingFrames: ((CGRect, CGRect) -> Void)?
+    var onReadoutFrame: ((CGRect) -> Void)?
     /// Test hook: each lever's horizontal centre in the meter column, and that column's width.
     var onBatCentres: ((VUBatKind, CGFloat, CGFloat) -> Void)?
     @AppStorage(PreferenceKeys.vuMetersEnabled) private var vuMetersEnabled = true
@@ -73,7 +74,8 @@ struct VUFaceplatePanel: View {
         }
         .coordinateSpace(name: VUFaceplateLayout.leverSpace)
         .frame(maxWidth: VUFaceplateLayout.meterWidth)
-        let left = VUFaceplateLeftWing(engine: engine, palette: palette, onFaderFrame: { fader = $0; reportWings() })
+        let left = VUFaceplateLeftWing(engine: engine, palette: palette, onFaderFrame: { fader = $0; reportWings() },
+                                       onReadoutFrame: { onReadoutFrame?($0) })
         let right = VUFaceplateRightWing(status: status, palette: palette, scopePoints: scope, clearClip: { clip.clear() },
                                          onStackFrame: { stack = $0; reportWings() })
         ViewThatFits(in: .horizontal) {

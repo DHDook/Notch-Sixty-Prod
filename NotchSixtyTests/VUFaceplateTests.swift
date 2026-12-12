@@ -328,19 +328,35 @@ final class VUFaceplateTests: XCTestCase {
                       "the flags-off matrix forces graduated flags off")
         let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: []))
         for window in [CGSize(width: 1_920, height: 1_000), CGSize(width: 1_280, height: 800)] {
-            var fader = CGRect.zero, stack = CGRect.zero, housing = CGSize.zero
+            var fader = CGRect.zero, stack = CGRect.zero, readout = CGRect.zero, housing = CGSize.zero
             let panel = VUFaceplatePanel(engine: engine, onHousingSize: { housing = $0 },
-                                         onWingFrames: { fader = $0; stack = $1 })
+                                         onWingFrames: { fader = $0; stack = $1 }, onReadoutFrame: { readout = $0 })
                 .padding(DesignSpacing.xl.pt).frame(width: window.width, alignment: .leading)
             HostedPage(panel, size: window).settle()
             XCTAssertGreaterThan(stack.height, 0, "stack measured at \(window.width)")
             XCTAssertEqual(fader.minY, stack.minY, accuracy: 1, "tops line up at \(window.width)")
             XCTAssertEqual(fader.maxY, stack.maxY, accuracy: 1, "bottoms line up at \(window.width)")
             XCTAssertEqual(stack.height, VUFaceplateLayout.stackHeight, accuracy: 1)
+            XCTAssertEqual(readout.minY, fader.minY, accuracy: 1, "the readout's top is the track's top at \(window.width)")
+            XCTAssertEqual(readout.width, VUFaceplateLayout.readoutWidth, accuracy: 1, "fixed readout width")
             let top = stack.minY, bottom = housing.height - stack.maxY
             print("VU margins at \(window.width): top \(top), bottom \(bottom), housing \(housing.height)")
             XCTAssertEqual(top, bottom, accuracy: 1, "equal top and bottom margins at \(window.width)")
             XCTAssertGreaterThan(top, 8)
+        }
+    }
+
+    func testReadoutNumberHasNoUnitAndFitsFixedBox() {
+        // The unit is drawn inside the box by the display; the value text carries none, so nothing sits outside the box.
+        for mode in [ApplicationVolumeStepResolution.standard] {
+            let mapping = MasterVolumeFaderMapping(controlMode: .softwareDSP, storedStepResolution: mode.rawValue)
+            for level in [0.0, 0.24, 1.0] {
+                let text = mapping.displayValue(forLevel: level)
+                XCTAssertFalse(text.contains("%") || text.lowercased().contains("db"), "\(text) carries no unit")
+                let width = (text as NSString).size(withAttributes: [.font: NSFont.monospacedSystemFont(ofSize: 15, weight: .medium)]).width
+                    + (mapping.displayUnit as NSString).size(withAttributes: [.font: NSFont.monospacedSystemFont(ofSize: 9, weight: .medium)]).width + 2
+                XCTAssertLessThanOrEqual(width, VUFaceplateLayout.readoutWidth - 2 * VUFaceplateLayout.displayHorizontalPadding, "\(text)\(mapping.displayUnit) fits")
+            }
         }
     }
 

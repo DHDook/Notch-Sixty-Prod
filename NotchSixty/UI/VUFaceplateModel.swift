@@ -195,6 +195,8 @@ enum VUFaceplateLayout: Equatable {
     static let stackGap = 12.0
     static var stackHeight: Double { scopeBlockHeight + 3 * rowHeight + 2 * rowGap + lampRowHeight + 2 * stackGap }
     static let housingSpace = "vuHousingSpace"
+    /// The volume readout box: fixed, so "100%" and "−60.0 dB" fit without it changing size.
+    static let readoutWidth = 76.0
     static let rowWidth = 176.0
     static let rowHeight = 24.0
     static let rowGap = 4.0

@@ -1143,11 +1143,12 @@ struct StereoSignatureVUMeterPanel: View {
     }
 }
 
-// Mirrors the approved app icons (DockIconDark / DockIconLight): dark mode is
-// an espresso body with a cream face, light mode an ivory body with a black
-// face; both use a glowing gold bezel, a glass lens with a top glare, and an
-// orange needle whose pivot sits below the window. Pure SwiftUI presentation:
-// no meter DSP, calibration, kinetics, scale geometry or audio changes.
+// Colours sampled from the shipped app icons (Assets.xcassets/DockIconLight and DockIconDark, @2x PNG): body and
+// face by pixel average, ticks, needle, hot scale and engraving by the median of the strongest pixels on that
+// element, gold bezel at four points on the ring. Dark mode is an espresso body with a cream face and black
+// scale, light mode an ivory body with a black face and cream scale; both have a gold bezel, a glass lens with a
+// top glare and an orange needle whose pivot sits below the window. The comment beside each value is the sampled
+// icon hex. Pure SwiftUI presentation: no meter DSP, calibration, kinetics, scale geometry or audio changes.
 struct StereoSignatureVUPalette {
     let housing: [Color]
     let housingRim: Color
@@ -1161,55 +1162,60 @@ struct StereoSignatureVUPalette {
     let bezelGold: [Color]
     let bezelGlow: Color
     let glassGlare: Double
-    let needle = Color(red: 1.00, green: 0.40, blue: 0.06)
+    let needle: Color
 
     init(darkAppearance: Bool) {
-        bezelGold = [
-            Color(red: 1.00, green: 0.88, blue: 0.62),
-            Color(red: 0.78, green: 0.52, blue: 0.24),
-            Color(red: 0.42, green: 0.25, blue: 0.10),
-            Color(red: 0.86, green: 0.62, blue: 0.32),
-        ]
         bezelGlow = Color(red: 1.00, green: 0.70, blue: 0.32)
         if darkAppearance {
-            // DockIconDark: espresso body, cream face, near-black scale.
             housing = [
-                Color(red: 0.31, green: 0.24, blue: 0.20),
-                Color(red: 0.22, green: 0.17, blue: 0.14),
-                Color(red: 0.15, green: 0.11, blue: 0.09),
+                Color(red: 0.229, green: 0.159, blue: 0.121), // #3B281F body at 15% height
+                Color(red: 0.221, green: 0.151, blue: 0.112), // #38271D body at 57% height
+                Color(red: 0.175, green: 0.115, blue: 0.083), // #2D1D15 body at 88% height
             ]
-            housingRim = Color(red: 0.62, green: 0.52, blue: 0.45)
+            housingRim = Color(red: 0.879, green: 0.842, blue: 0.824) // #E0D7D2 polished top edge
             face = [
-                Color(red: 0.99, green: 0.97, blue: 0.91),
-                Color(red: 0.95, green: 0.92, blue: 0.84),
+                Color(red: 0.991, green: 0.958, blue: 0.876), // #FDF4DF face centre
+                Color(red: 0.946, green: 0.873, blue: 0.777), // #F1DFC6 face bottom edge
             ]
-            faceVignette = Color(red: 0.55, green: 0.47, blue: 0.36)
-            scale = Color(red: 0.08, green: 0.06, blue: 0.05)
-            hotScale = Color(red: 0.80, green: 0.06, blue: 0.05)
-            legend = Color(red: 0.25, green: 0.20, blue: 0.16)
-            branding = Color(red: 0.95, green: 0.90, blue: 0.80)
+            faceVignette = Color(red: 0.874, green: 0.820, blue: 0.753) // #DFD1C0 face corner
+            scale = Color(red: 0.000, green: 0.000, blue: 0.000) // #000000 ticks and numerals
+            hotScale = Color(red: 0.784, green: 0.008, blue: 0.006) // #C80201 red ticks
+            legend = scale
+            branding = Color(red: 0.992, green: 0.953, blue: 0.890) // #FDF3E3 engraving
             brandingHighlight = .black.opacity(0.55)
+            bezelGold = [
+                Color(red: 0.996, green: 0.918, blue: 0.627), // #FEEAA0 bezel highlight
+                Color(red: 0.867, green: 0.541, blue: 0.243), // #DD8A3E bezel mid
+                Color(red: 0.243, green: 0.129, blue: 0.045), // #3E210B bezel shadow
+                Color(red: 0.855, green: 0.533, blue: 0.263), // #DA8843 bezel warm
+            ]
             glassGlare = 0.55
         } else {
-            // DockIconLight: ivory body, black face, cream scale.
             housing = [
-                Color(red: 0.97, green: 0.96, blue: 0.92),
-                Color(red: 0.92, green: 0.90, blue: 0.85),
-                Color(red: 0.85, green: 0.82, blue: 0.76),
+                Color(red: 0.907, green: 0.879, blue: 0.837), // #E7E0D5 body at 15% height
+                Color(red: 0.904, green: 0.877, blue: 0.836), // #E7E0D5 body at 57% height
+                Color(red: 0.868, green: 0.840, blue: 0.796), // #DDD6CB body at 88% height
             ]
-            housingRim = .white
+            housingRim = Color(red: 0.997, green: 0.988, blue: 0.957) // #FEFCF4 polished top edge
             face = [
-                Color(red: 0.16, green: 0.155, blue: 0.15),
-                Color(red: 0.06, green: 0.06, blue: 0.06),
+                Color(red: 0.096, green: 0.097, blue: 0.095), // #191918 face centre
+                Color(red: 0.090, green: 0.081, blue: 0.068), // #171511 face bottom edge
             ]
-            faceVignette = .black
-            scale = Color(red: 0.97, green: 0.94, blue: 0.86)
-            hotScale = Color(red: 1.00, green: 0.10, blue: 0.08)
-            legend = Color(red: 0.86, green: 0.82, blue: 0.74)
-            branding = Color(red: 0.36, green: 0.22, blue: 0.12)
+            faceVignette = Color(red: 0.092, green: 0.077, blue: 0.058) // #17140F face left edge
+            scale = Color(red: 0.997, green: 0.974, blue: 0.909) // #FEF8E8 ticks and numerals
+            hotScale = Color(red: 0.986, green: 0.010, blue: 0.022) // #FB0306 red ticks
+            legend = scale
+            branding = Color(red: 0.216, green: 0.094, blue: 0.016) // #371804 engraving
             brandingHighlight = .white.opacity(0.85)
+            bezelGold = [
+                Color(red: 0.980, green: 0.843, blue: 0.557), // #FAD78E bezel highlight
+                Color(red: 0.765, green: 0.573, blue: 0.322), // #C39252 bezel mid
+                Color(red: 0.333, green: 0.225, blue: 0.121), // #55391F bezel shadow
+                Color(red: 0.725, green: 0.463, blue: 0.255), // #B97641 bezel warm
+            ]
             glassGlare = 0.26
         }
+        needle = Color(red: 0.992, green: 0.420, blue: 0.006) // #FD6B02 needle, both icons
     }
 }
 
