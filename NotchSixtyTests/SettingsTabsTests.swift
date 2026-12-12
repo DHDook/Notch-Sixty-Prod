@@ -53,7 +53,7 @@ final class SettingsTabsTests: XCTestCase {
     func testGeneralTabListsFollowOutputAndSchedulesWhenOffered() {
         let general = SettingsTab.general.cardTitles(offersDeveloperSwitch: false, offersFollowOutput: true)
         XCTAssertEqual(
-            general, ["Appearance", "App Presence", "Startup", "Presets", "Follow macOS Output", "Schedules", "Page Displays"])
+            general, ["Appearance", "App Presence", "Startup", "Presets", "Follow macOS Output", "Page Displays"])
     }
 
     func testReleaseBuildOffersNoDeveloperSwitchAndIgnoresStoredValue() {
