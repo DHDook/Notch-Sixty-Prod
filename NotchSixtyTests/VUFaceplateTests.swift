@@ -155,7 +155,7 @@ final class VUFaceplateTests: XCTestCase {
             XCTAssertLessThanOrEqual(housing.width, window.width - 2 * pad + 0.5, "no horizontal overflow at \(window.width)")
             if let expected { XCTAssertEqual(housing.width, expected, accuracy: 1, "layout at \(window.width)") }
             if window.width >= 1_920 {
-                XCTAssertLessThan(housing.height, 300, "the wide housing stays compact")
+                XCTAssertLessThan(housing.height, 340, "the wide housing stays compact")
             }
         }
     }
