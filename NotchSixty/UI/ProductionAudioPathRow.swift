@@ -1,13 +1,14 @@
 import SwiftUI
 
-/// E38 S27: the Dashboard's Playback controls row (owner, 12 Dec 2026): Output device, Input, Balance and Mono.
+/// E38 S27: the Dashboard's Audio Path row (owner, 12 Dec 2026): Output device, Input, Balance and Mono.
 /// Reuses the engine setters and `ProductionBalanceBar` of the legacy dashboard; Mono sits beside Balance. The row reflows
 /// (AGENTS section 13): one line when wide, two groups stacked when narrow.
-struct ProductionPlaybackControlsRow: View {
+struct ProductionAudioPathRow: View {
     var engine: AudioIOEngine
     @AppStorage(OutputSelectionMode.defaultsKey) private var storedOutputMode = OutputSelectionMode.fixed.rawValue
     @State private var actionError: String?
     @State private var rateModel = OutputSampleRatePickerModel()
+    @Environment(\.applicationPreferences) private var preferences
 
     private var followingMacOS: Bool {
         OutputSelectionMode.effective(
@@ -21,7 +22,7 @@ struct ProductionPlaybackControlsRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
-            Text("Playback").font(DesignType.sectionTitle.font)
+            Text("Audio Path").font(DesignType.sectionTitle.font)
             ViewThatFits(in: .horizontal) {
                 // Two columns: Output and Input on the left, Balance and Mono on the right, both left-aligned to a column.
                 HStack(alignment: .top, spacing: DesignSpacing.l.pt) {
@@ -44,7 +45,7 @@ struct ProductionPlaybackControlsRow: View {
         }
         .padding(DesignSpacing.m.pt)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityIdentifier("dashboard.playbackControls")
+        .accessibilityIdentifier("dashboard.audioPath")
         .task(id: engine.selectedOutputDevice?.deviceID) { rateModel.bind(deviceID: engine.selectedOutputDevice?.deviceID) }
     }
 
@@ -85,6 +86,7 @@ struct ProductionPlaybackControlsRow: View {
                 .disabled(engine.lifecycleState != .idle || followingMacOS)
                 .help(followingMacOS ? "Following macOS: change the output in System Settings." : "The output device Notch Sixty plays to. Change it while processing is stopped.")
                 ratePicker
+                if let preferences { PlaybackBufferPicker(preferences: preferences, engine: engine) }
                 Button { perform { try engine.refreshOutputDevices() } } label: {
                     Label("Refresh outputs", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
                 }

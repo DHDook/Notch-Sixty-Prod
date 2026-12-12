@@ -58,7 +58,7 @@ final class DashboardRemoteGraduationTests: XCTestCase {
         XCTAssertFalse(panel.controls(of: .toggle).isEmpty, "the panel carries the Processing switch")
         XCTAssertEqual(Set(MenuBarRemoteModel.controls(for: .menuBar)), Set(RemoteControl.allCases))
         XCTAssertTrue(dashboard.controls(of: .slider).isEmpty)
-        // E38 S27 (owner, 12 Dec 2026): the Dashboard's Playback row carries the Output picker again; SwiftUI pickers are not
+        // E38 S27 (owner, 12 Dec 2026): the Dashboard's Audio Path row carries the Output picker again; SwiftUI pickers are not
         // AppKit popups, so the hosted harness cannot see it and MonoOutputTests checks the row's layout instead.
         XCTAssertFalse(dashboard.has("Mute"))
     }

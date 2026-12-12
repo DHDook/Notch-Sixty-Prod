@@ -153,6 +153,7 @@ struct NotchSixtyApp: App {
             ProductionRootView(
                 product: product, navigation: navigation, trayInserted: preferences.isTrayInserted)
                 .environmentObject(featureFlags)
+                .environment(\.applicationPreferences, preferences)
                 .productionToggleStyle()
                 .task {
                     product.prepareForUse()

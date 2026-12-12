@@ -117,9 +117,15 @@ final class OutputSampleRatePickerTests: XCTestCase {
         _ = try engine.refreshOutputDevices()
         try engine.selectOutput(uid: "dac-a")
         let product = ProductController(audioEngine: engine)
+        let name = "OutputSampleRatePickerTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let preferences = ApplicationPreferences(defaults: defaults)
         for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {
+            // E38: the Audio Path row also holds the output buffer picker, so this checks it fits too.
             let page = HostedPage(
-                ProductionStatusDashboardView(engine: engine, profiles: product.profiles, navigation: ProductionNavigation(), failsafeMessage: nil, resume: product.resume),
+                ProductionStatusDashboardView(engine: engine, profiles: product.profiles, navigation: ProductionNavigation(), failsafeMessage: nil, resume: product.resume)
+                    .environment(\.applicationPreferences, preferences),
                 size: size)
             XCTAssertLessThanOrEqual(page.hosting.fittingSize.width, size.width + 0.5, "no horizontal growth at \(size.width)")
             for control in page.controls {

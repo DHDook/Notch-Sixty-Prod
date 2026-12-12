@@ -149,6 +149,25 @@ final class OutputBufferSizeTests: XCTestCase {
     }
 
     @MainActor
+    func testAudioPathRowPickerAndSettingsCardShareOnePreference() throws {
+        let name = "OutputBufferSizeTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let engine = AudioIOEngine()
+        let preferences = ApplicationPreferences(defaults: defaults)
+        preferences.apply(to: engine)
+        // Both views are built on the same object; the picker's binding is `$preferences.outputBuffer`.
+        let row = PlaybackBufferPicker(preferences: preferences, engine: engine)
+        _ = OutputBufferSettingsCard(preferences: preferences, engine: engine)
+        XCTAssertEqual(row.autoLabel, "Auto")
+        preferences.outputBuffer = .fixed(1_024)
+        XCTAssertEqual(engine.outputBufferPreference, .fixed(1_024))
+        XCTAssertEqual(ApplicationPreferences(defaults: defaults).outputBuffer, .fixed(1_024))
+        preferences.outputBuffer = .auto
+        XCTAssertEqual(engine.outputBufferPreference, .auto)
+    }
+
+    @MainActor
     func testCardFitsAtBothScreenSizes() throws {
         let name = "OutputBufferSizeTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
