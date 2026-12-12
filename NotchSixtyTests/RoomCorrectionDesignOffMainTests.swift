@@ -80,8 +80,21 @@ final class RoomCorrectionDesignOffMainTests: XCTestCase {
         let probe = MainThreadStallProbe()
         probe.start()
         Thread.sleep(forTimeInterval: 0.4)
-        XCTAssertLessThan(probe.stop(), 0.1, "sleeping costs no CPU")
+        XCTAssertLessThan(probe.stop(), 0.1, "sleeping is not computing")
         XCTAssertGreaterThanOrEqual(probe.longestGap, 0.35)
+    }
+
+    /// E38 S23 (G89): the probe measures the work, not the host. Three seconds of an idle main actor (awaiting, as a
+    /// test does while the design runs off it) has no long CPU stretch, though the test host's own main-thread work
+    /// adds up (about 0.1 s over 3 s locally, several times that on CI).
+    func testProbeCostsNoCPUWhileTheMainActorWaits() async throws {
+        let probe = MainThreadStallProbe()
+        probe.start()
+        try await Task.sleep(nanoseconds: 3_000_000_000)
+        probe.stop()
+        XCTAssertLessThan(probe.longestBurst, 0.1, "idle main thread: longest stretch \(probe.longestBurst) s")
+        XCTAssertGreaterThan(probe.beats, 10)
+        XCTAssertNil(probe.failure("idle"))
     }
 
     /// E38 S23 (G89): the CPU pass mark. Spinning until the main thread has used 400 ms of CPU is reported as at least
