@@ -9,7 +9,7 @@ struct OutputBufferSettingsCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
-            Label("Output Buffer", systemImage: "waveform.badge.magnifyingglass")
+            Label("Buffer", systemImage: "waveform.badge.magnifyingglass")
                 .font(DesignType.sectionTitle.font)
             Picker("Buffer size", selection: $preferences.outputBuffer) {
                 Text(autoLabel).tag(OutputBufferPreference.auto)
