@@ -121,7 +121,8 @@ final class DynamicsParameterSpecTests: XCTestCase {
     func testLogScaleRoundTrips() {
         for spec in specs {
             for p in stride(from: 0.1, through: 0.9, by: 0.2) {
-                let v = spec.value(atPosition: p)
+                // The scale itself (before the row snaps to its step) must round-trip.
+                let v = spec.scale.value(at: p, in: spec.slider)
                 XCTAssertTrue(spec.slider.contains(v) || abs(v - spec.slider.lowerBound) < 1e-9, spec.id)
                 XCTAssertEqual(spec.position(of: v), p, accuracy: 1e-6, "\(spec.id) at \(p)")
             }
