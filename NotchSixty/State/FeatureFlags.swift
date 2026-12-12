@@ -43,7 +43,8 @@ extension FeatureFlag {
         .simpleExpertModes, .driftMeter, .clockSync, .idleRender, .signalPath,
         .movingMicAverage, .timingOnlyCorrection, .pageTimingCorrection,
         .upmixer, .silenceWhenOff, .crossoverSuggest,
-        .distortionVsLevel, .crossoverPhaseModes, .dynamicsRestore, .restoreSeparation
+        .distortionVsLevel, .crossoverPhaseModes, .dynamicsRestore, .restoreSeparation,
+        .everyday
     ]
 
     /// E4 S14: the control plane renews a dead-man lease on the live anti-noise; the render path
@@ -808,5 +809,14 @@ extension FeatureFlag {
         title: "Transients & Contrast separation engine",
         epic: "E38",
         graduated: true
+    )
+
+    /// E30 (everyday listening): Playback Adaptation on its own Playback-group page after Dynamics, with the guided quiet
+    /// baseline (stored with its microphone and band spectrum) from S1, and the later E30 slices. Swift only; the engine
+    /// never reads it. Off: Playback Adaptation stays on the Active Acoustics page as before.
+    static let everyday = FeatureFlag(
+        id: "e30.everyday",
+        title: "Everyday listening",
+        epic: "E30"
     )
 }
