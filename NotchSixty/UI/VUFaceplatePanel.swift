@@ -17,6 +17,7 @@ struct VUFaceplatePanel: View {
     @State private var clip = VUClipLamp()
     @State private var integratedLUFS: Double?
     @State private var scope = VUScopeTrail()
+    @State private var scopeGain = ScopeAutoGain()
     @Environment(\.processingPowerSetter) private var setPower
     @ObservedObject private var history = ProductionMeterHub.eventHistory
     @Environment(\.colorScheme) private var colorScheme
@@ -141,7 +142,8 @@ struct VUFaceplatePanel: View {
             if polls % 2 == 0 {
                 // The core's goniometer points, as the Stereo page reads them; this only draws them.
                 let snapshot = engine.productionAnalysisSnapshot()
-                scope.push(snapshot.goniometer)
+                // The core's peak follower gives the display gain; Swift only multiplies the points it draws.
+                scope.push(scopeGain.apply(snapshot.goniometer))
                 if polls % 10 == 0 {
                     let value = snapshot.loudnessOutput?.integrated
                     if value != integratedLUFS { integratedLUFS = value }
@@ -160,6 +162,7 @@ struct VUFaceplatePanel: View {
         limiter.clear()
         integratedLUFS = nil
         scope.clear()
+        scopeGain.reset()
     }
 }
 

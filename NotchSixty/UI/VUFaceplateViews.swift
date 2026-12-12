@@ -41,7 +41,7 @@ struct VUAmberDisplay: View {
             .shadow(color: Self.amber.opacity(dimmed ? 0 : 0.55), radius: 3)
             .lineLimit(1)
             .minimumScaleFactor(0.6)
-            .padding(.horizontal, 6)
+            .padding(.horizontal, VUFaceplateLayout.displayHorizontalPadding)
             .frame(width: width, height: height, alignment: .trailing)
             .background(
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
@@ -82,6 +82,7 @@ struct VUFaceplateLeftWing: View {
     @State private var editing = false
     @State private var draft = ""
     @State private var scrollMonitor: Any?
+    @State private var pointerFocus = false
     @FocusState private var faderFocused: Bool
     @FocusState private var fieldFocused: Bool
 
@@ -141,11 +142,14 @@ struct VUFaceplateLeftWing: View {
                     .overlay(RoundedRectangle(cornerRadius: 2.5).stroke(palette.brandingHighlight.opacity(0.5), lineWidth: 0.6))
                     .position(x: 40, y: proxy.size.height / 2)
                 faderCap
+                    .shadow(color: VUFocusCue.shows(focused: faderFocused, pointerInitiated: pointerFocus)
+                        ? VUAmberDisplay.amber.opacity(0.95) : .clear, radius: 5)
                     .position(x: 40, y: y)
                     .shadow(color: .black.opacity(0.4), radius: 2, y: 1)
             }
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0).onChanged { value in
+                pointerFocus = true
                 faderFocused = true
                 let p = 1 - min(max((value.location.y - capHeight / 2) / travel, 0), 1)
                 setLevel(mapping.level(forPosition: p))
@@ -153,7 +157,9 @@ struct VUFaceplateLeftWing: View {
         }
         .frame(width: 66, height: 128)
         .focusable()
+        .focusEffectDisabled()
         .focused($faderFocused)
+        .onChange(of: faderFocused) { _, focused in if !focused { pointerFocus = false } }
         .onKeyPress(.upArrow) { setLevel(mapping.level(afterSteps: 1, from: level)); return .handled }
         .onKeyPress(.rightArrow) { setLevel(mapping.level(afterSteps: 1, from: level)); return .handled }
         .onKeyPress(.downArrow) { setLevel(mapping.level(afterSteps: -1, from: level)); return .handled }
@@ -251,6 +257,7 @@ struct VUFaceplateLeftWing: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .focusEffectDisabled()
         .opacity(live ? 1 : 0.5)
         .accessibilityLabel("Mute")
         .accessibilityValue(muted ? "on" : "off")
@@ -278,14 +285,16 @@ struct VUFaceplateRightWing: View {
     var body: some View {
         VStack(alignment: .center, spacing: 7) {
             VUScope(trail: scopePoints, palette: palette, diameter: 112)
-            HStack(alignment: .top, spacing: 5) {
+            HStack(alignment: .top, spacing: 8) {
                 display("LUFS-I", VUFaceplateText.lufs(status.integratedLUFS), label: "Integrated loudness, LUFS")
                 display("PEAK", VUFaceplateText.truePeak(linearPeak: status.peakOutputLinear), label: "True peak, dBTP")
                 display("HEADROOM", VUFaceplateText.headroom(status.headroomDB), label: "Headroom, dB")
             }
-            HStack(spacing: 9) {
+            HStack(spacing: 0) {
                 lampRow("DSP", brightness: status.dspOn ? 1 : 0, color: .green)
+                Spacer(minLength: 4)
                 lampRow("LIMIT", brightness: status.limiterBrightness, color: Color(red: 1, green: 0.7, blue: 0.1))
+                Spacer(minLength: 4)
                 Button(action: clearClip) { lampRow("CLIP", brightness: status.clipLit ? 1 : 0, color: .red).contentShape(Rectangle()) }
                     .buttonStyle(.plain)
                     .help("Click to clear the clip lamp")
@@ -294,15 +303,16 @@ struct VUFaceplateRightWing: View {
                     .accessibilityHint("Clears the clip lamp")
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, VUFaceplateLayout.rightWingPadding)
         .padding(.vertical, 10)
-        .frame(width: VUFaceplateLayout.wingWidth, alignment: .center)
+        .frame(width: VUFaceplateLayout.rightWingWidth, alignment: .center)
     }
 
     private func display(_ caption: String, _ value: String, label: String) -> some View {
         VStack(spacing: 2) {
-            VUAmberDisplay(text: value, width: 50, height: 20, size: 12)
+            VUAmberDisplay(text: value, width: VUFaceplateLayout.displayWidth, height: 22, size: 12)
             Text(caption).vuEngraved(palette).font(.system(size: 6.5, weight: .semibold, design: .rounded)).tracking(0.6)
+                .fixedSize()
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label)
@@ -374,9 +384,9 @@ struct VUScope: View {
         for (index, frame) in trail.frames.enumerated() {
             var dots = Path()
             for p in VUScope.screenPoints(frame, radius: radius, center: center) {
-                dots.addRect(CGRect(x: p.x - 0.7, y: p.y - 0.7, width: 1.4, height: 1.4))
+                dots.addRect(CGRect(x: p.x - 1.1, y: p.y - 1.1, width: 2.2, height: 2.2))
             }
-            context.fill(dots, with: .color(Self.phosphor.opacity(0.85 * trail.opacity(at: index))))
+            context.fill(dots, with: .color(Self.phosphor.opacity(trail.opacity(at: index))))
         }
     }
 
@@ -434,8 +444,8 @@ struct VUBatSwitch: View {
                     handle
                 }
                 .frame(width: 44, height: 44)
-                .scaleEffect(0.72)
-                .frame(width: 32, height: 32)
+                .scaleEffect(0.95)
+                .frame(width: 42, height: 42)
                 label("OFF", active: !isOn)
             }
             if let lamp { VULamp(brightness: isOn ? 1 : 0, color: lamp, diameter: 8) }
@@ -443,11 +453,12 @@ struct VUBatSwitch: View {
         .padding(.horizontal, 12).padding(.vertical, 1)
         .contentShape(Rectangle())
         .opacity(enabled ? 1 : 0.5)
+        .focusEffectDisabled()
         .gesture(DragGesture(minimumDistance: 0).onEnded { value in
             guard enabled else { return }
             let next = VUMetersLeverModel.state(after: value.translation.height, from: isOn)
             guard next != isOn else { return }
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { isOn = next }
+            isOn = next
         })
         .accessibilityRepresentation { Toggle(accessibilityName, isOn: $isOn).disabled(!enabled) }
         .help(help)
@@ -491,8 +502,11 @@ struct VUBatSwitch: View {
                 .overlay(Circle().stroke(.white.opacity(0.35), lineWidth: 0.6))
         }
         .frame(width: 44, height: 44)
-        .shadow(color: .black.opacity(0.4), radius: 2, y: isOn ? 1.5 : -1.5)
+        .shadow(color: .black.opacity(0.4), radius: 2, y: isOn ? 2.5 : -2.5)
         .rotationEffect(.degrees(VUMetersLeverModel.angle(isOn: isOn)))
+        // A short eased snap along the whole throw; the animation follows the state, so a POWER change from the toolbar
+        // moves the bat too. Reduce Motion jumps.
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: isOn)
     }
 }
 

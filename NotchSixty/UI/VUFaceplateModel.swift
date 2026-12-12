@@ -173,8 +173,13 @@ enum VUFaceplateLayout: Equatable {
     case wide, rightBelow, bothBelow
 
     static let wingWidth = 193.0
+    /// The right wing carries the scope, three five-character displays and three lamps, so it is wider than the left.
+    static let rightWingWidth = 232.0
+    static let rightWingPadding = 12.0
+    static let displayWidth = 62.0
+    static let displayHorizontalPadding = 6.0
     static let meterWidth = 764.0
-    static let wideWidth = meterWidth + 2 * wingWidth
+    static let wideWidth = meterWidth + wingWidth + rightWingWidth
     static let rightBelowWidth = meterWidth + wingWidth
 
     static func forWidth(_ width: Double) -> VUFaceplateLayout {
@@ -217,7 +222,8 @@ enum VUScopeFeed {
     /// The analysis demand wanted: the stereo capture (goniometer) and loudness, only while processing runs and the METERS
     /// switch is on; zero otherwise (the panel's task also ends when the dashboard leaves the screen).
     static func demand(running: Bool, metersOn: Bool) -> UInt32 {
-        running && metersOn ? UInt32(N60_ANALYSIS_DEMAND_STEREO) | ProductionAnalysisDemand.loudness : 0
+        running && metersOn
+            ? UInt32(N60_ANALYSIS_DEMAND_STEREO) | ProductionAnalysisDemand.loudness | ProductionAnalysisDemand.stereoViews : 0
     }
 
     static let trailFrames = 3
@@ -240,5 +246,29 @@ struct VUScopeTrail: Equatable {
     func opacity(at index: Int) -> Double {
         let age = frames.count - 1 - index
         return max(0.12, 1 - 0.38 * Double(age))
+    }
+}
+
+/// The fader's keyboard focus cue: a soft glow on the cap only when focus came from the keyboard, never after a click
+/// (the system focus ring is off).
+enum VUFocusCue {
+    static func shows(focused: Bool, pointerInitiated: Bool) -> Bool { focused && !pointerInitiated }
+}
+
+/// The scope's display auto-gain state: the core's peak follower (`n60_measure_scope_gain`) plus the time of the last call.
+/// A reference type so a drawing closure can advance it without publishing view state. Swift only multiplies the points.
+final class ScopeAutoGain {
+    private var follower: Float = 0
+    private var last: Date?
+
+    func reset() { follower = 0; last = nil }
+
+    func apply(_ points: [ProductionGoniometerPoint], now: Date = Date()) -> [ProductionGoniometerPoint] {
+        guard !points.isEmpty else { reset(); return points }
+        let elapsed = last.map { min(max(now.timeIntervalSince($0), 0), 5) } ?? 0
+        last = now
+        let gain = MeasurementCore.scopeGain(
+            follower: &follower, x: points.map(\.x), y: points.map(\.y), elapsedSeconds: elapsed)
+        return points.map { ProductionGoniometerPoint(x: $0.x * gain, y: $0.y * gain) }
     }
 }

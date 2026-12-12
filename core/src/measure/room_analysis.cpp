@@ -223,6 +223,24 @@ void n60_measure_analyser_goniometer(const float *left, const float *right, uint
     }
 }
 
+float n60_measure_scope_gain(float *follower, const float *x, const float *y, uint64_t count, float dt_seconds) {
+    if (follower == nullptr || x == nullptr || y == nullptr) return 1.0f;
+    float peak = 0.0f;
+    for (uint64_t i = 0; i < count; ++i) {
+        const float r = std::sqrt(x[i] * x[i] + y[i] * y[i]);
+        if (std::isfinite(r) && r > peak) peak = r;
+    }
+    float level = std::isfinite(*follower) && *follower > 0.0f ? *follower : 0.0f;
+    if (dt_seconds > 0.0f) level *= std::exp(-dt_seconds / N60_MEASURE_SCOPE_RELEASE_SECONDS);
+    if (peak > level) level = peak;
+    *follower = level;
+    const float used = level > N60_MEASURE_SCOPE_FLOOR_RADIUS ? level : N60_MEASURE_SCOPE_FLOOR_RADIUS;
+    float gain = N60_MEASURE_SCOPE_TARGET_RADIUS / used;
+    if (gain > N60_MEASURE_SCOPE_MAX_GAIN) gain = N60_MEASURE_SCOPE_MAX_GAIN;
+    if (gain < 1.0f) gain = 1.0f;
+    return gain;
+}
+
 void n60_measure_analyser_amplitude_to_db(const double *amplitude, uint64_t count, float *db) {
     if (amplitude == nullptr || db == nullptr) return;
     for (uint64_t i = 0; i < count; ++i) {

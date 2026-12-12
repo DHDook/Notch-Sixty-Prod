@@ -124,7 +124,7 @@ final class VUFaceplateTests: XCTestCase {
         XCTAssertEqual(VUFaceplateLayout.forWidth(VUFaceplateLayout.wideWidth), .wide)
         XCTAssertEqual(VUFaceplateLayout.forWidth(1_100), .rightBelow)
         XCTAssertEqual(VUFaceplateLayout.forWidth(VUFaceplateLayout.rightBelowWidth - 1), .bothBelow)
-        XCTAssertEqual(VUFaceplateLayout.wideWidth, 1_150, accuracy: 1)
+        XCTAssertEqual(VUFaceplateLayout.wideWidth, 764 + 193 + 232, accuracy: 1)
     }
 
     func testMuteReachesTheEngine() throws {
@@ -179,7 +179,7 @@ final class VUFaceplateTests: XCTestCase {
     }
 
     func testScopeDemandFollowsRunningAndTheMetersSwitch() {
-        let both = UInt32(N60_ANALYSIS_DEMAND_STEREO) | ProductionAnalysisDemand.loudness
+        let both = UInt32(N60_ANALYSIS_DEMAND_STEREO) | ProductionAnalysisDemand.loudness | ProductionAnalysisDemand.stereoViews
         XCTAssertEqual(VUScopeFeed.demand(running: true, metersOn: true), both)
         XCTAssertEqual(VUScopeFeed.demand(running: true, metersOn: false), 0)
         XCTAssertEqual(VUScopeFeed.demand(running: false, metersOn: true), 0)
@@ -251,5 +251,46 @@ final class VUFaceplateTests: XCTestCase {
         for text in ["Loudness", "Peak lamps light on overs", "OUTPUT", "Output ·"] {
             XCTAssertFalse(page.has(text), "\(text) is gone")
         }
+    }
+
+    func testQuietInputStillGivesAVisibleTraceThroughTheCoreGain() {
+        // A -40 dBFS near-mono tone, then -17 dBFS: both reach a visible radius on a 56 pt scope.
+        for amplitude in [Float(0.01), Float(0.14)] {
+            let l = (0..<256).map { amplitude * sin(0.2 * Float($0 + 1)) }
+            let r = l.map { $0 * 0.9 }
+            let raw = ProductionAnalysisMath.goniometerPoints(left: l, right: r)
+            let gain = ScopeAutoGain()
+            let drawn = gain.apply(raw)
+            let screen = VUScope.screenPoints(drawn, radius: 56, center: .zero)
+            let reach = screen.map { hypot($0.x, $0.y) }.max() ?? 0
+            XCTAssertGreaterThan(reach, 12, "amplitude \(amplitude) draws a trace at least 12 pt out")
+        }
+        var follower: Float = 0
+        let silent = [Float](repeating: 0, count: 8)
+        let g = MeasurementCore.scopeGain(follower: &follower, x: silent, y: silent, elapsedSeconds: 0.1)
+        XCTAssertLessThanOrEqual(g, Float(N60_MEASURE_SCOPE_MAX_GAIN) + 0.001, "silence is capped, so it stays dark")
+        XCTAssertTrue(ScopeAutoGain().apply([]).isEmpty)
+    }
+
+    func testRightWingLabelsAndReadoutsFitTheirBoxes() {
+        let box = VUFaceplateLayout.displayWidth
+        let readoutFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)
+        for text in ["−42.2", "-14.3", "−100.0", "+16.9"] {
+            let width = (text as NSString).size(withAttributes: [.font: readoutFont]).width
+            XCTAssertLessThanOrEqual(width, box - 2 * VUFaceplateLayout.displayHorizontalPadding, "\(text) fits its box")
+        }
+        let captionFont = NSFont.systemFont(ofSize: 6.5, weight: .semibold)
+        for caption in ["LUFS-I", "PEAK", "HEADROOM"] {
+            let width = (caption as NSString).size(withAttributes: [.font: captionFont, .kern: 0.6]).width
+            XCTAssertLessThanOrEqual(width, box, "\(caption) never truncates")
+        }
+        // Three boxes and their gaps fit the wing's content width.
+        XCTAssertLessThanOrEqual(3 * box + 2 * 8, VUFaceplateLayout.rightWingWidth - 2 * VUFaceplateLayout.rightWingPadding)
+    }
+
+    func testFocusCueShowsOnlyForKeyboardFocus() {
+        XCTAssertTrue(VUFocusCue.shows(focused: true, pointerInitiated: false))
+        XCTAssertFalse(VUFocusCue.shows(focused: true, pointerInitiated: true))
+        XCTAssertFalse(VUFocusCue.shows(focused: false, pointerInitiated: false))
     }
 }
