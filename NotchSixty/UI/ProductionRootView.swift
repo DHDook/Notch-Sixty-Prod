@@ -1294,8 +1294,8 @@ struct StereoSignatureVUMeter: View {
             let windowTop = unit * 0.15
             let pivotY = windowTop + unit * StereoSignatureVUWindow.headroomInUnits
                 + unit * StereoSignatureVUWindow.radiusInUnits * 0.985
-            let leftCenter = CGPoint(x: width * 0.263, y: pivotY)
-            let rightCenter = CGPoint(x: width * 0.737, y: pivotY)
+            let leftCenter = CGPoint(x: width * VUFaceplateLayout.leftMeterCentre, y: pivotY)
+            let rightCenter = CGPoint(x: width * VUFaceplateLayout.rightMeterCentre, y: pivotY)
             let palette = StereoSignatureVUPalette(darkAppearance: colorScheme == .dark)
             let windows = [
                 StereoSignatureVUWindow(center: leftCenter, unit: unit),

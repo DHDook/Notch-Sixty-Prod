@@ -124,7 +124,7 @@ final class VUFaceplateTests: XCTestCase {
         XCTAssertEqual(VUFaceplateLayout.forWidth(VUFaceplateLayout.wideWidth), .wide)
         XCTAssertEqual(VUFaceplateLayout.forWidth(1_100), .rightBelow)
         XCTAssertEqual(VUFaceplateLayout.forWidth(VUFaceplateLayout.rightBelowWidth - 1), .bothBelow)
-        XCTAssertEqual(VUFaceplateLayout.wideWidth, 764 + 193 + 232, accuracy: 1)
+        XCTAssertEqual(VUFaceplateLayout.wideWidth, 764 + 2 * 212, accuracy: 1)
     }
 
     func testMuteReachesTheEngine() throws {
@@ -207,7 +207,7 @@ final class VUFaceplateTests: XCTestCase {
         XCTAssertEqual(trail.frames.count, VUScopeFeed.trailFrames)
         XCTAssertEqual(trail.opacity(at: trail.frames.count - 1), 1)
         XCTAssertLessThan(trail.opacity(at: 0), trail.opacity(at: 1))
-        trail.push([])   // no signal: blank
+        for _ in 0...VUScopeTrail.silenceHold { trail.push([]) }   // no signal for a while: blank
         XCTAssertTrue(trail.frames.isEmpty)
     }
 
@@ -272,20 +272,46 @@ final class VUFaceplateTests: XCTestCase {
         XCTAssertTrue(ScopeAutoGain().apply([]).isEmpty)
     }
 
-    func testRightWingLabelsAndReadoutsFitTheirBoxes() {
-        let box = VUFaceplateLayout.displayWidth
-        let readoutFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)
-        for text in ["−42.2", "-14.3", "−100.0", "+16.9"] {
-            let width = (text as NSString).size(withAttributes: [.font: readoutFont]).width
-            XCTAssertLessThanOrEqual(width, box - 2 * VUFaceplateLayout.displayHorizontalPadding, "\(text) fits its box")
-        }
-        let captionFont = NSFont.systemFont(ofSize: 6.5, weight: .semibold)
+    func testRightWingLabelsAndReadoutsFitTheirRows() {
+        let inner = VUFaceplateLayout.rowWidth - 2 * VUFaceplateLayout.rowPadding
+        let valueFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)
+        let captionFont = NSFont.systemFont(ofSize: 8, weight: .semibold)
+        var widest: CGFloat = 0
         for caption in ["LUFS-I", "PEAK", "HEADROOM"] {
-            let width = (caption as NSString).size(withAttributes: [.font: captionFont, .kern: 0.6]).width
-            XCTAssertLessThanOrEqual(width, box, "\(caption) never truncates")
+            widest = max(widest, (caption as NSString).size(withAttributes: [.font: captionFont, .kern: 0.5]).width)
         }
-        // Three boxes and their gaps fit the wing's content width.
-        XCTAssertLessThanOrEqual(3 * box + 2 * 8, VUFaceplateLayout.rightWingWidth - 2 * VUFaceplateLayout.rightWingPadding)
+        for text in ["−42.2", "-14.3", "−100.0", "+16.9"] {
+            let width = (text as NSString).size(withAttributes: [.font: valueFont]).width
+            XCTAssertLessThanOrEqual(widest + 4 + width, inner, "the longest label and \(text) share one row untruncated")
+        }
+        XCTAssertLessThanOrEqual(VUFaceplateLayout.rowWidth, VUFaceplateLayout.rightWingWidth)
+        XCTAssertEqual(VUFaceplateLayout.wingWidth, VUFaceplateLayout.rightWingWidth, "balanced wings")
+    }
+
+    func testBatLeversSitUnderTheirMeters() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "the flags-off matrix forces graduated flags off")
+        let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: []))
+        for window in [CGSize(width: 1_920, height: 1_000), CGSize(width: 1_280, height: 800), CGSize(width: 760, height: 800)] {
+            var centres: [VUBatKind: (x: CGFloat, width: CGFloat)] = [:]
+            let panel = VUFaceplatePanel(engine: engine, onBatCentres: { kind, x, width in centres[kind] = (x, width) })
+                .padding(DesignSpacing.xl.pt).frame(width: window.width, alignment: .leading)
+            HostedPage(panel, size: window).settle()
+            let power = try XCTUnwrap(centres[.power], "power lever at \(window.width)")
+            let meters = try XCTUnwrap(centres[.meters], "meters lever at \(window.width)")
+            XCTAssertEqual(power.x, power.width * VUFaceplateLayout.leftMeterCentre, accuracy: 1, "POWER under the left meter at \(window.width)")
+            XCTAssertEqual(meters.x, meters.width * VUFaceplateLayout.rightMeterCentre, accuracy: 1, "METERS under the right meter at \(window.width)")
+        }
+    }
+
+    func testSilentFramesHoldTheTraceBrieflyThenClearIt() {
+        var trail = VUScopeTrail()
+        trail.push(points(8))
+        let zero = [ProductionGoniometerPoint(x: 0, y: 0)]
+        for _ in 0..<VUScopeTrail.silenceHold { trail.push(zero) }
+        XCTAssertFalse(trail.frames.isEmpty, "a short blank run does not flash the scope")
+        trail.push(zero)
+        XCTAssertTrue(trail.frames.isEmpty, "a long silent run clears it")
     }
 
     func testFocusCueShowsOnlyForKeyboardFocus() {

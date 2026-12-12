@@ -8,6 +8,8 @@ struct VUFaceplatePanel: View {
     var engine: AudioIOEngine
     /// Reports the housing's laid-out size (tests read it to check the layout against the page width).
     var onHousingSize: ((CGSize) -> Void)?
+    /// Test hook: each lever's horizontal centre in the meter column, and that column's width.
+    var onBatCentres: ((VUBatKind, CGFloat, CGFloat) -> Void)?
     @AppStorage(PreferenceKeys.vuMetersEnabled) private var vuMetersEnabled = true
     @State private var leftVU = ProductionVUScale.minimumVU
     @State private var rightVU = ProductionVUScale.minimumVU
@@ -44,19 +46,26 @@ struct VUFaceplatePanel: View {
         let palette = self.palette
         let meters = VStack(spacing: 0) {
             meterView(palette: palette)
-            // POWER and METERS bat switches side by side under the brand mark.
-            HStack(spacing: 22) {
-                VUBatSwitch(
-                    isOn: powerBinding, caption: "POWER", palette: palette, accessibilityName: "Processing",
-                    help: "Processing on or off. Off stops processing; the app stays open.", lamp: VUAmberDisplay.amber,
-                    boldCaption: true, enabled: setPower != nil)
-                VUBatSwitch(
-                    isOn: $vuMetersEnabled, caption: "METERS", palette: palette, accessibilityName: "VU Meters",
-                    help: "Turn the output VU meters and the stereo scope on or off")
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.bottom, 4)
+            // POWER under the left VU meter and METERS under the right one: each lever's axis is its meter's centre.
+            Color.clear.frame(height: 64)
+                .overlay {
+                    GeometryReader { proxy in
+                        let w = proxy.size.width
+                        VUBatSwitch(
+                            isOn: powerBinding, caption: "POWER", palette: palette, accessibilityName: "Processing",
+                            help: "Processing on or off. Off stops processing; the app stays open.", lamp: VUAmberDisplay.amber,
+                            boldCaption: true, enabled: setPower != nil, onLeverMidX: { onBatCentres?(.power, $0, w) })
+                            .position(x: w * VUFaceplateLayout.leftMeterCentre, y: proxy.size.height / 2)
+                        VUBatSwitch(
+                            isOn: $vuMetersEnabled, caption: "METERS", palette: palette, accessibilityName: "VU Meters",
+                            help: "Turn the output VU meters and the stereo scope on or off",
+                            onLeverMidX: { onBatCentres?(.meters, $0, w) })
+                            .position(x: w * VUFaceplateLayout.rightMeterCentre, y: proxy.size.height / 2)
+                    }
+                }
+                .padding(.bottom, 4)
         }
+        .coordinateSpace(name: VUFaceplateLayout.leverSpace)
         .frame(maxWidth: VUFaceplateLayout.meterWidth)
         let left = VUFaceplateLeftWing(engine: engine, palette: palette)
         let right = VUFaceplateRightWing(status: status, palette: palette, scopePoints: scope, clearClip: { clip.clear() })
@@ -188,3 +197,5 @@ extension EnvironmentValues {
         set { self[ProcessingPowerKey.self] = newValue }
     }
 }
+
+enum VUBatKind { case power, meters }

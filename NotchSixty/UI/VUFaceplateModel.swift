@@ -172,12 +172,20 @@ enum VUFaceplateText {
 enum VUFaceplateLayout: Equatable {
     case wide, rightBelow, bothBelow
 
-    static let wingWidth = 193.0
-    /// The right wing carries the scope, three five-character displays and three lamps, so it is wider than the left.
-    static let rightWingWidth = 232.0
-    static let rightWingPadding = 12.0
-    static let displayWidth = 62.0
+    /// Both wings are the same width so the three columns balance around the centred VU pair.
+    static let wingWidth = 212.0
+    static let rightWingWidth = wingWidth
+    /// The right wing's readout rows (the approved mockup's 132 x 22 cells scaled to the wing): label left, value right.
     static let displayHorizontalPadding = 6.0
+    /// The two VU dials' centres as fractions of the meter width (the same numbers the meter draws with); the POWER and
+    /// METERS levers sit on these axes.
+    static let leftMeterCentre = 0.263
+    static let rightMeterCentre = 0.737
+    static let leverSpace = "vuLeverSpace"
+    static let rowWidth = 176.0
+    static let rowHeight = 24.0
+    static let rowGap = 4.0
+    static let rowPadding = 8.0
     static let meterWidth = 764.0
     static let wideWidth = meterWidth + wingWidth + rightWingWidth
     static let rightBelowWidth = meterWidth + wingWidth
@@ -226,21 +234,31 @@ enum VUScopeFeed {
             ? UInt32(N60_ANALYSIS_DEMAND_STEREO) | ProductionAnalysisDemand.loudness | ProductionAnalysisDemand.stereoViews : 0
     }
 
-    static let trailFrames = 3
+    static let trailFrames = 4
 }
 
 /// A short phosphor persistence: the last few point sets, older ones dimmer. Drawing only.
 struct VUScopeTrail: Equatable {
     private(set) var frames: [[ProductionGoniometerPoint]] = []
 
+    private var emptyRun = 0
+    /// Polls (at about 10 Hz) of dead-silent frames before the trace is cleared; one blank frame must not flash the scope.
+    static let silenceHold = 3
+
     mutating func push(_ points: [ProductionGoniometerPoint]) {
-        guard !points.isEmpty else { frames.removeAll(); return }
+        let silent = points.isEmpty || !points.contains { abs($0.x) > 1.0e-4 || abs($0.y) > 1.0e-4 }
+        if silent {
+            emptyRun += 1
+            if emptyRun > Self.silenceHold { frames.removeAll() }
+            return
+        }
+        emptyRun = 0
         if frames.last == points { return }
         frames.append(points)
         if frames.count > VUScopeFeed.trailFrames { frames.removeFirst(frames.count - VUScopeFeed.trailFrames) }
     }
 
-    mutating func clear() { frames.removeAll() }
+    mutating func clear() { frames.removeAll(); emptyRun = 0 }
 
     /// Opacity of frame `index` (the newest is last): 1 for the newest, fading for older ones.
     func opacity(at index: Int) -> Double {

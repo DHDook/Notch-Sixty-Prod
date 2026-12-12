@@ -285,35 +285,50 @@ struct VUFaceplateRightWing: View {
     var body: some View {
         VStack(alignment: .center, spacing: 7) {
             VUScope(trail: scopePoints, palette: palette, diameter: 112)
-            HStack(alignment: .top, spacing: 8) {
-                display("LUFS-I", VUFaceplateText.lufs(status.integratedLUFS), label: "Integrated loudness, LUFS")
-                display("PEAK", VUFaceplateText.truePeak(linearPeak: status.peakOutputLinear), label: "True peak, dBTP")
-                display("HEADROOM", VUFaceplateText.headroom(status.headroomDB), label: "Headroom, dB")
+            VStack(spacing: VUFaceplateLayout.rowGap) {
+                row("LUFS-I", VUFaceplateText.lufs(status.integratedLUFS), label: "Integrated loudness, LUFS")
+                row("PEAK", VUFaceplateText.truePeak(linearPeak: status.peakOutputLinear), label: "True peak, dBTP")
+                row("HEADROOM", VUFaceplateText.headroom(status.headroomDB), label: "Headroom, dB")
             }
+            .padding(.top, 3)
             HStack(spacing: 0) {
+                Spacer(minLength: 0)
                 lampRow("DSP", brightness: status.dspOn ? 1 : 0, color: .green)
-                Spacer(minLength: 4)
+                Spacer(minLength: 0)
                 lampRow("LIMIT", brightness: status.limiterBrightness, color: Color(red: 1, green: 0.7, blue: 0.1))
-                Spacer(minLength: 4)
+                Spacer(minLength: 0)
                 Button(action: clearClip) { lampRow("CLIP", brightness: status.clipLit ? 1 : 0, color: .red).contentShape(Rectangle()) }
                     .buttonStyle(.plain)
                     .help("Click to clear the clip lamp")
                     .accessibilityLabel("Clip")
                     .accessibilityValue(status.clipLit ? "lit" : "clear")
                     .accessibilityHint("Clears the clip lamp")
+                Spacer(minLength: 0)
             }
+            .frame(width: VUFaceplateLayout.rowWidth)
         }
-        .padding(.horizontal, VUFaceplateLayout.rightWingPadding)
         .padding(.vertical, 10)
         .frame(width: VUFaceplateLayout.rightWingWidth, alignment: .center)
     }
 
-    private func display(_ caption: String, _ value: String, label: String) -> some View {
-        VStack(spacing: 2) {
-            VUAmberDisplay(text: value, width: VUFaceplateLayout.displayWidth, height: 22, size: 12)
-            Text(caption).vuEngraved(palette).font(.system(size: 6.5, weight: .semibold, design: .rounded)).tracking(0.6)
-                .fixedSize()
+    /// One dark cell with an amber outline: the label on the left, the value right-aligned in amber mono.
+    private func row(_ caption: String, _ value: String, label: String) -> some View {
+        HStack(spacing: 4) {
+            Text(caption)
+                .font(.system(size: 8, weight: .semibold, design: .rounded)).tracking(0.5)
+                .foregroundStyle(Color(red: 0.659, green: 0.604, blue: 0.518))      // #A89A84
+                .lineLimit(1).fixedSize()
+            Spacer(minLength: 2)
+            Text(value)
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                .foregroundStyle(VUAmberDisplay.amber)
+                .shadow(color: VUAmberDisplay.amber.opacity(0.5), radius: 2.5)
+                .lineLimit(1).minimumScaleFactor(0.8)
         }
+        .padding(.horizontal, VUFaceplateLayout.rowPadding)
+        .frame(width: VUFaceplateLayout.rowWidth, height: VUFaceplateLayout.rowHeight)
+        .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color(red: 0.118, green: 0.098, blue: 0.075)))   // #1E1913
+        .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).stroke(Color(red: 0.722, green: 0.541, blue: 0.243), lineWidth: 1))  // #B88A3E
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label)
         .accessibilityValue(value)
@@ -342,19 +357,15 @@ struct VUScope: View {
     var body: some View {
         VStack(spacing: 3) {
             ZStack {
-                Circle()
-                    .fill(LinearGradient(colors: [Color(white: 0.86), Color(white: 0.45), Color(white: 0.72)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                Circle().inset(by: 4).fill(RadialGradient(
-                    colors: [Color(red: 0.03, green: 0.20, blue: 0.09), Color(red: 0.01, green: 0.07, blue: 0.03)],
-                    center: .center, startRadius: 0, endRadius: diameter * 0.5))
+                Circle().fill(Color(red: 0.776, green: 0.753, blue: 0.706))                        // #C6C0B4
+                Circle().inset(by: 0.5).stroke(Color(red: 0.561, green: 0.525, blue: 0.463), lineWidth: 1)   // #8F8676
+                Circle().inset(by: 4).fill(Color(red: 0.051, green: 0.122, blue: 0.078))             // #0D1F14
                 Canvas { context, size in draw(context: context, size: size) }
                     .padding(6)
                     .clipShape(Circle().inset(by: 4))
-                Circle().inset(by: 4).stroke(.black.opacity(0.7), lineWidth: 1.2)
-                Circle().stroke(.white.opacity(0.5), lineWidth: 0.8)
+                Circle().inset(by: 4).stroke(.black.opacity(0.6), lineWidth: 0.8)
             }
             .frame(width: diameter, height: diameter)
-            .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
             Text("STEREO").vuEngraved(palette).font(.system(size: 7.5, weight: .semibold, design: .rounded))
         }
         .accessibilityElement(children: .ignore)
@@ -428,27 +439,38 @@ struct VUBatSwitch: View {
     var lamp: Color?
     var boldCaption = false
     var enabled = true
+    /// Reports the lever base's horizontal centre in the faceplate's `leverSpace` (for the layout test).
+    var onLeverMidX: ((CGFloat) -> Void)?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(spacing: 5) {
+        // The lever and its round base are the anchor; the caption hangs off the left and the lamp off the right, so the
+        // lever's axis can sit exactly under its VU meter.
+        VStack(spacing: 0) {
+            label("ON", active: isOn)
+            ZStack {
+                bezel
+                nut
+                handle
+            }
+            .frame(width: 44, height: 44)
+            .scaleEffect(0.95)
+            .frame(width: 42, height: 42)
+            .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .named(VUFaceplateLayout.leverSpace)).midX }) { onLeverMidX?($0) }
+            label("OFF", active: !isOn)
+        }
+        .overlay(alignment: .leading) {
             Text(caption).vuEngraved(palette)
                 .font(.system(size: 7.5, weight: boldCaption ? .heavy : .semibold, design: .rounded))
                 .fixedSize()
-            VStack(spacing: 0) {
-                label("ON", active: isOn)
-                ZStack {
-                    bezel
-                    nut
-                    handle
-                }
-                .frame(width: 44, height: 44)
-                .scaleEffect(0.95)
-                .frame(width: 42, height: 42)
-                label("OFF", active: !isOn)
+                .alignmentGuide(.leading) { $0[.trailing] + 8 }
+        }
+        .overlay(alignment: .trailing) {
+            if let lamp {
+                VULamp(brightness: isOn ? 1 : 0, color: lamp, diameter: 8)
+                    .alignmentGuide(.trailing) { $0[.leading] - 8 }
             }
-            if let lamp { VULamp(brightness: isOn ? 1 : 0, color: lamp, diameter: 8) }
         }
         .padding(.horizontal, 12).padding(.vertical, 1)
         .contentShape(Rectangle())
