@@ -1343,7 +1343,7 @@ struct ProductionMultichannelCalibrationWorkspace: View {
                                 )
                             }
                             .buttonStyle(.glass)
-                            .disabled(!calibration.campaignComplete)
+                            .disabled(!calibration.campaignComplete || calibration.isDesigning)
 
                             if calibration.intelligentTargetReport != nil {
                                 Button("Use Flat") {
@@ -1587,7 +1587,8 @@ struct ProductionMultichannelCalibrationWorkspace: View {
                         }
                     }
                     .buttonStyle(.glass)
-                    .disabled(!calibration.campaignComplete || calibration.state == .measuring || calibration.state == .analyzing)
+                    .disabled(!calibration.campaignComplete || calibration.state == .measuring || calibration.state == .analyzing
+                        || calibration.isDesigning)
 
                     Button("Deploy to Playback System") {
                         perform { try calibration.deployLatestDesign() }

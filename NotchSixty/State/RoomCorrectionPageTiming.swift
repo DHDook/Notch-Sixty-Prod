@@ -255,6 +255,9 @@ extension RoomCorrectionProjectController {
             return try await refuse(.needsRoomLanes)
         }
         let project = try requiredProject()
+        // E38 S23 (G89): the lanes are designed off the main actor, so they are stored only if the project and the
+        // moving-mic source are still the ones read here.
+        let revision = designInputsRevision
         let positions = try gatedPositions(project.measurements)
         let seats = RoomCorrectionPageTiming.designPositions(positions)
         if let error = RoomCorrectionPageTiming.inputRefusal(positions) { return try await refuse(error) }
@@ -312,6 +315,7 @@ extension RoomCorrectionProjectController {
             return try await fallback(error.localizedDescription)
         }
 
+        guard revision == designInputsRevision else { throw RoomCorrectionProjectControllerError.designInputsChanged }
         var updated = try requiredProject()
         let usedSource = laneSource.use?.source
         let design = RoomCorrectionDesign(

@@ -863,6 +863,7 @@ enum ProductionUserGuideCatalog {
         case .dashboard: return "dashboard"
         case .equalizer: return "equalizer"
         case .dynamics: return "dynamics"
+        case .playbackAdaptation: return "active-acoustics"
         case .upmixer: return "speakers"
         case .meters: return "meters"
         case .signalPath: return "meters"

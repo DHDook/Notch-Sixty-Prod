@@ -245,7 +245,14 @@ struct ProductionSystemOverviewView: View {
                             if let section = id.calibrateSection { navigation.calibrateSection = section }
                         },
                         moved: { profiles.markSystemMoved() },
-                        showSummary: { showingSummary = true })
+                        showSummary: {
+                            // E38 S23 (I9): the active design's verification runs off the main actor before the sheet.
+                            Task { @MainActor in
+                                await projects?.prepareVerification(
+                                    designID: profiles.selectedSystemProfile?.state.roomCorrectionCalibration?.activeDesignID)
+                                showingSummary = true
+                            }
+                        })
                 }
 
                 ForEach(ProductionSystemTab.allCases.filter { $0 != .overview }) { tab in

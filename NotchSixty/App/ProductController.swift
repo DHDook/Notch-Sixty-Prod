@@ -201,6 +201,7 @@ final class ProductController: ObservableObject {
         )
         self.ambientCompensation = ambientCompensation
         ambientCompensation.unmaskingInputsEnabled = FeatureFlags().isEnabled(.conversationUnmasking)
+        ambientCompensation.guidedBaselineEnabled = FeatureFlags().isEnabled(.everyday)
         let activeQuietZone = ActiveQuietZoneController(
             engine: audioEngine,
             profiles: profiles,
@@ -364,6 +365,7 @@ final class ProductController: ObservableObject {
         )
         self.ambientCompensation = ambientCompensation
         ambientCompensation.unmaskingInputsEnabled = FeatureFlags().isEnabled(.conversationUnmasking)
+        ambientCompensation.guidedBaselineEnabled = FeatureFlags().isEnabled(.everyday)
         let activeQuietZone = ActiveQuietZoneController(
             engine: audioEngine,
             profiles: profiles,

@@ -43,6 +43,8 @@ struct DynamicsParameterSpec: Identifiable {
     let scale: ParameterScale
     let stepKind: ParameterStepKind
     let digits: Int
+    /// The row's displayed step; a slider drag lands on a multiple of it.
+    let step: Double
     let formula: String?
     let coupling: Coupling
     /// The value Reset-by-double-click returns to (`DynamicsConfiguration()` default).
@@ -69,6 +71,7 @@ struct DynamicsParameterSpec: Identifiable {
         self.config = config
         self.slider = slider
         self.digits = digits
+        self.step = step
         self.formula = formula
         self.coupling = coupling
         switch unit {
@@ -100,7 +103,15 @@ struct DynamicsParameterSpec: Identifiable {
     func position(of value: Double) -> Double { scale.position(of: value, in: slider) }
 
     /// The value a slider position means, inside the slider range.
-    func value(atPosition position: Double) -> Double { scale.value(at: position, in: slider) }
+    /// A slider drag lands on a multiple of the row's step (18, not 18.0371...) and stays inside the slider range. This is
+    /// a UI quantisation of the control, not audio maths.
+    func value(atPosition position: Double) -> Double {
+        let raw = scale.value(at: position, in: slider)
+        guard step > 0, raw.isFinite else { return raw }
+        let snapped = (raw / step).rounded() * step
+        let clean = (snapped * 1.0e9).rounded() / 1.0e9
+        return min(max(clean, slider.lowerBound), slider.upperBound)
+    }
 
     func clamped(_ value: Double) -> Double { min(max(value, config.lowerBound), config.upperBound) }
 

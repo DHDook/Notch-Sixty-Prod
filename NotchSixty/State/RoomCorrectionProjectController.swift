@@ -265,6 +265,16 @@ final class RoomCorrectionProjectController: ObservableObject {
     /// E38 S22 (I9): designs and previews running off the main actor; the page disables its design buttons while > 0.
     @Published private(set) var designsInFlight = 0
     var isDesigning: Bool { designsInFlight > 0 }
+    /// E38 S23 (I9, G86): prediction verifications running off the main actor (the selected design's, or one a deploy
+    /// waits for); the page shows "Checking prediction" while one runs or the selected design's is queued.
+    @Published private(set) var verificationsInFlight = 0
+    var isVerifying: Bool { verificationsInFlight > 0 || pendingSelectedVerification != nil }
+    /// E38 S23 (G86): verification reports kept by exactly what they checked (the design and the positions). A
+    /// verification is a pure function of those two, so a hit is the report a fresh run would give.
+    private var verificationMemo: [(inputs: VerificationInputs, report: RoomCorrectionDesignVerificationReport)] = []
+    private static let verificationMemoCapacity = 4
+    /// The inputs of the selected design's verification that is running off the main actor, if any.
+    private var pendingSelectedVerification: (inputs: VerificationInputs, task: Task<Void, Never>)?
     /// The subwoofer split for the selected Playback System (bass management, or the routed sub way).
     var sourceSplit: () -> RoomCorrectionSourceSplit = { RoomCorrectionSourceSplit(frequencyHz: 200, hasSubwoofer: false) }
     /// The moving-mic entries' own gate (`MovingMicCaptureLauncher.isAvailable`); off keeps every design on sweeps.
@@ -725,8 +735,11 @@ final class RoomCorrectionProjectController: ObservableObject {
             verification: try? inputs.verifier.verify(design: design, positions: inputs.verificationPositions))
     }
 
-    private func commitLevelDesign(_ made: VerifiedLevelDesign, revision: Int) throws -> RoomCorrectionDesign {
-        guard revision == designInputsRevision else { throw RoomCorrectionProjectControllerError.designInputsChanged }
+    private func commitLevelDesign(_ made: VerifiedLevelDesign, inputs: LevelDesignInputs) throws -> RoomCorrectionDesign {
+        guard inputs.revision == designInputsRevision else { throw RoomCorrectionProjectControllerError.designInputsChanged }
+        if let report = made.verification {
+            remember(VerificationInputs(design: made.design, positions: inputs.verificationPositions), report)
+        }
         var updated = try requiredProject()
         updated.designs.append(made.design)
         updated.selectedDesignID = made.design.id
@@ -762,7 +775,7 @@ final class RoomCorrectionProjectController: ObservableObject {
     ) throws -> RoomCorrectionDesign {
         let inputs = try levelDesignInputs(parameters: parameters, forDesign: true)
         let made = try Self.levelDesign(inputs, name: proposedName, createdAt: createdAt)
-        return try commitLevelDesign(made, revision: inputs.revision)
+        return try commitLevelDesign(made, inputs: inputs)
     }
 
     /// E38 S22 (I9): `generateDesign` with the FIR design off the main actor. Inputs are read and the design stored
@@ -775,7 +788,7 @@ final class RoomCorrectionProjectController: ObservableObject {
     ) async throws -> RoomCorrectionDesign {
         let inputs = try levelDesignInputs(parameters: parameters, forDesign: true)
         let made = try await offMain { try Self.levelDesign(inputs, name: proposedName, createdAt: createdAt) }
-        return try commitLevelDesign(made, revision: inputs.revision)
+        return try commitLevelDesign(made, inputs: inputs)
     }
 
     /// E38 S22 (I9): runs `work` on a detached user-initiated task and counts it in `designsInFlight`.
@@ -816,9 +829,13 @@ final class RoomCorrectionProjectController: ObservableObject {
         )
     }
 
-    func verification(
-        for design: RoomCorrectionDesign
-    ) throws -> RoomCorrectionDesignVerificationReport {
+    /// E38 S23 (I9, G86): what a design's prediction verification reads, gathered on the main actor.
+    struct VerificationInputs: Equatable, Sendable {
+        let design: RoomCorrectionDesign
+        let positions: [RoomCorrectionMeasurementPosition]
+    }
+
+    func verificationInputs(for design: RoomCorrectionDesign) throws -> VerificationInputs {
         if design.effectiveKind.isLaneKind { throw RoomCorrectionPageTimingError.checkedAtDeploy }
         let current = try requiredProject()
         guard current.designs.contains(where: { $0.id == design.id }) else {
@@ -826,15 +843,87 @@ final class RoomCorrectionProjectController: ObservableObject {
                 design.id
             )
         }
-        return try designVerifier.verify(
-            design: design,
-            positions: current.measurements + sourceVerificationPositions(in: current, design: design)
-        )
+        return VerificationInputs(
+            design: design, positions: current.measurements + sourceVerificationPositions(in: current, design: design))
+    }
+
+    /// The design's verification against the current positions. A report made earlier from exactly these inputs (on or
+    /// off the main actor) is reused; otherwise the verifier runs here, on the caller's thread.
+    func verification(
+        for design: RoomCorrectionDesign
+    ) throws -> RoomCorrectionDesignVerificationReport {
+        let inputs = try verificationInputs(for: design)
+        if let known = rememberedVerification(inputs) { return known }
+        let report = try designVerifier.verify(design: inputs.design, positions: inputs.positions)
+        remember(inputs, report)
+        return report
+    }
+
+    /// E38 S23 (I9, G86): `verification(for:)` with the verifier off the main actor (about 3 s per 32,768-tap design in
+    /// Debug). The report is kept by its inputs, so a later `verification(for:)` of the same design and positions is a
+    /// lookup.
+    @discardableResult
+    func verificationOffMain(
+        for design: RoomCorrectionDesign
+    ) async throws -> RoomCorrectionDesignVerificationReport {
+        let inputs = try verificationInputs(for: design)
+        if let known = rememberedVerification(inputs) { return known }
+        let report = try await verifyOffMain(inputs)
+        remember(inputs, report)
+        return report
+    }
+
+    /// The report already made for `design` against the current positions, or nil; never runs the verifier (for views).
+    func knownVerification(for design: RoomCorrectionDesign) -> RoomCorrectionDesignVerificationReport? {
+        (try? verificationInputs(for: design)).flatMap(rememberedVerification)
+    }
+
+    /// E38 S23 (I9): verifies the project's design `designID` off the main actor so `knownVerification` finds it; a
+    /// missing design, a lane kind or a verifier error leaves nothing remembered.
+    func prepareVerification(designID: UUID?) async {
+        guard let designID, let design = project?.designs.first(where: { $0.id == designID }) else { return }
+        _ = try? await verificationOffMain(for: design)
+    }
+
+    private func verifyOffMain(_ inputs: VerificationInputs) async throws -> RoomCorrectionDesignVerificationReport {
+        let verifier = designVerifier
+        verificationsInFlight += 1
+        defer { verificationsInFlight -= 1 }
+        return try await Task.detached(priority: .userInitiated) {
+            try verifier.verify(design: inputs.design, positions: inputs.positions)
+        }.value
+    }
+
+    private func rememberedVerification(_ inputs: VerificationInputs) -> RoomCorrectionDesignVerificationReport? {
+        verificationMemo.last { $0.inputs == inputs }?.report
+    }
+
+    private func remember(_ inputs: VerificationInputs, _ report: RoomCorrectionDesignVerificationReport) {
+        verificationMemo.removeAll { $0.inputs == inputs }
+        verificationMemo.append((inputs, report))
+        if verificationMemo.count > Self.verificationMemoCapacity { verificationMemo.removeFirst() }
+    }
+
+    /// E38 S23 (I9, G86): `deploySelectedDesign` with the verification off the main actor. The deploy itself (checks,
+    /// filter and profile write) stays on the main actor and finds the report by its inputs; a project change while the
+    /// verification runs throws `designInputsChanged` and deploys nothing.
+    func deploySelectedDesignOffMain() async throws {
+        guard let design = selectedDesign else {
+            throw RoomCorrectionProjectControllerError.designVerificationRequired
+        }
+        if !design.effectiveKind.isLaneKind {
+            let revision = designInputsRevision
+            _ = try await verificationOffMain(for: design)
+            guard revision == designInputsRevision, selectedDesign == design else {
+                throw RoomCorrectionProjectControllerError.designInputsChanged
+            }
+        }
+        try deploySelectedDesign()
     }
 
     /// The only controller-owned deployment path for a generated room design.
-    /// Verification is recomputed immediately before commit so stale UI
-    /// evidence cannot authorize a changed/corrupted filter.
+    /// Verification is checked immediately before commit so stale UI evidence cannot authorize a changed/corrupted
+    /// filter: a remembered report is reused only when the design and positions are exactly the ones it checked.
     func deploySelectedDesign() throws {
         guard let design = selectedDesign else {
             throw RoomCorrectionProjectControllerError
@@ -1232,10 +1321,35 @@ final class RoomCorrectionProjectController: ObservableObject {
             selectedDesignVerification = nil
             return
         }
-        selectedDesignVerification = try? designVerifier.verify(
-            design: design,
-            positions: project.measurements + sourceVerificationPositions(in: project, design: design)
-        )
+        // E38 S23 (I9, G86): a remembered report is shown at once; otherwise the verifier runs off the main actor and
+        // its report is shown only if the selected design and positions are still the ones it checked.
+        let inputs = VerificationInputs(
+            design: design, positions: project.measurements + sourceVerificationPositions(in: project, design: design))
+        if let known = rememberedVerification(inputs) {
+            selectedDesignVerification = known
+            return
+        }
+        selectedDesignVerification = nil
+        guard pendingSelectedVerification?.inputs != inputs else { return }
+        let task = Task { [weak self] in
+            let report = try? await self?.verifyOffMain(inputs)
+            guard let self else { return }
+            if self.pendingSelectedVerification?.inputs == inputs { self.pendingSelectedVerification = nil }
+            guard let report else { return }
+            self.remember(inputs, report)
+            guard let current = self.project, let id = current.selectedDesignID,
+                  let selected = current.designs.first(where: { $0.id == id }), selected == inputs.design,
+                  current.measurements + self.sourceVerificationPositions(in: current, design: selected) == inputs.positions
+            else { return }
+            self.selectedDesignVerification = report
+        }
+        pendingSelectedVerification = (inputs, task)
+    }
+
+    /// E38 S23 (G86): waits for the selected design's verification started off the main actor, if one is running
+    /// (tests and the summary sheet).
+    func selectedVerificationSettled() async {
+        while let pending = pendingSelectedVerification { await pending.task.value }
     }
 
     private func normalizedPositionName(_ proposedName: String) throws -> String {
