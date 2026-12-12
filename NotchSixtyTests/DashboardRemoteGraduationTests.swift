@@ -95,7 +95,7 @@ final class DashboardRemoteGraduationTests: XCTestCase {
         // SwiftUI-drawn buttons are invisible to the hosted harness, so Quit is asserted through the control model.
         XCTAssertEqual(
             Set(MenuBarRemoteModel.controls(for: .menuBar)),
-            [.processing, .volume, .mute, .preset, .openApp, .quit])
+            [.processing, .volume, .mute, .mono, .preset, .openApp, .quit])
         for removed in ["Left right balance", "Playback System", "Bypass", "Room correction", "Before and after", "Compare blind"] {
             XCTAssertFalse(panel.has(removed), "\(removed) left the panel")
         }

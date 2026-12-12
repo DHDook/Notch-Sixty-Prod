@@ -23,7 +23,7 @@ enum RemoteHost: Equatable, Sendable {
 
 /// Everyday controls that live in the remote and nowhere else (surface rule, owner 16 Nov 2026).
 enum RemoteControl: String, CaseIterable, Sendable {
-    case processing, volume, mute, preset, openApp, quit
+    case processing, volume, mute, mono, preset, openApp, quit
 }
 
 enum MenuBarRemoteModel {

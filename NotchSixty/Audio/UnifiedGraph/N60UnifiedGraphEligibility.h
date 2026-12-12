@@ -345,7 +345,7 @@ static inline bool N60UnifiedGraphImageParams(
     out[0] = 0.0f; out[1] = 0.0f; out[2] = 1.0f; out[3] = 200.0f; out[4] = 4000.0f;
     out[5] = 0.0f; out[6] = 1.0f; out[7] = 1.0f;
     const int mode = (int)d->stereoMode.mode;
-    *needed = mode != (int)N60StereoModeStereo || d->stereoWidener.enabled;
+    *needed = mode != (int)N60StereoModeStereo || d->stereoWidener.enabled || s->imageStageHeld;
     if (!*needed) return true;
     if (mode < 0 || mode > 2 || !(rate >= 8000.0 && rate <= 768000.0)) return false;
     out[0] = (float)mode;
