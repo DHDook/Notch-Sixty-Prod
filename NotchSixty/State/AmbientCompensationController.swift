@@ -146,6 +146,18 @@ final class AmbientCompensationController: ObservableObject {
     /// The quiet-room spectrum captured with the quiet baseline. Held in memory only (the persisted baseline is
     /// a single level); until S30c persists it, the planner falls back when it is missing.
     private var quietBaselineSpectrum: [AmbientSpectrumBand]?
+    /// E30 S1 (`e30.everyday`, set by the app shell; off by default). On: the quiet baseline is captured by the guided
+    /// check and stored with its band spectrum and microphone, the stored spectrum feeds the planners after a relaunch,
+    /// and a baseline from another microphone is not used (the page asks for a new one). Off: today's one-click capture.
+    var guidedBaselineEnabled = false
+    /// E30 S1: the guided check's progress and result, for the Playback Adaptation page.
+    @Published private(set) var baselineCapture: QuietBaselineCaptureState = .idle
+    private var baselineCollector: QuietBaselineCollector?
+    private var baselineStopPending = false
+    /// E30 S1: consecutive polls with the app running and no playback reference frames. Such windows are skipped (the
+    /// first poll after monitoring starts often has none); too many in a row end the check.
+    private var baselineUnconfirmedWindows = 0
+    static let maximumUnconfirmedBaselineWindows = 8
     /// Positive dB cut per SII band that is currently in the playback reference. Nothing applies cuts until
     /// S30c, which sets this from the cuts it sends.
     private(set) var unmaskingAppliedCutsDB = [Double](
@@ -362,7 +374,7 @@ final class AmbientCompensationController: ObservableObject {
 
         if mode != .off {
             try startMonitoring()
-        } else if quietZoneObservationDemand {
+        } else if quietZoneObservationDemand || baselineCollector != nil {
             try startMonitoring()
         } else {
             stopMonitoring()
@@ -375,7 +387,7 @@ final class AmbientCompensationController: ObservableObject {
         quietZoneObservationDemand = enabled
         if enabled {
             try startMonitoring()
-        } else if !playbackAdaptationActive {
+        } else if !playbackAdaptationActive, baselineCollector == nil {
             stopMonitoring()
         }
     }
@@ -458,14 +470,138 @@ final class AmbientCompensationController: ObservableObject {
     func clearQuietBaseline() throws {
         var updated = configuration
         updated.baselineAmbientLevelDBFS = nil
+        updated.quietBaseline = nil
         try persist(updated)
         quietBaselineSpectrum = nil
+        baselineCapture = .idle
+    }
+
+    // MARK: E30 S1 guided quiet baseline
+
+    /// The stored guided baseline, when there is one.
+    var storedQuietBaseline: QuietBaselineRecord? { configuration.quietBaseline }
+
+    /// True when the guided flow is on and the stored baseline was heard by another microphone or input channel.
+    var quietBaselineNeedsNewMicrophone: Bool {
+        guard guidedBaselineEnabled, let record = configuration.quietBaseline else { return false }
+        return !record.matches(
+            microphoneUID: microphone.selectedInputDevice?.uid,
+            inputChannelIndex: microphone.selectedInputChannelIndex)
+    }
+
+    /// The configuration the planners see: a baseline from another microphone counts as no baseline, so adaptation
+    /// holds on "baseline required" until a new one is captured.
+    var planningConfiguration: AmbientCompensationConfiguration {
+        guard quietBaselineNeedsNewMicrophone else { return configuration }
+        var effective = configuration
+        effective.baselineAmbientLevelDBFS = nil
+        return effective
+    }
+
+    /// The quiet-room spectrum for the unmasking planner: this session's capture, else the stored one when it matches
+    /// the microphone (guided flow only).
+    var effectiveQuietBaselineSpectrum: [AmbientSpectrumBand]? {
+        if let quietBaselineSpectrum { return quietBaselineSpectrum }
+        guard guidedBaselineEnabled, !quietBaselineNeedsNewMicrophone else { return nil }
+        return configuration.quietBaseline?.spectrum
+    }
+
+    /// Starts the guided check: the microphone listens for 3 s while playback is paused or the app is stopped, and the
+    /// core decides whether the room was steady. Starts monitoring if nothing else has. Never touches playback.
+    func beginGuidedQuietBaseline() throws {
+        try synchronizeSelectedPlaybackSystem()
+        guard microphone.permissionStatus == .authorized else {
+            baselineCapture = .refused(.microphonePermissionRequired)
+            throw AmbientCompensationControllerError.microphonePermissionRequired
+        }
+        guard microphone.selectedInputDevice != nil else {
+            baselineCapture = .refused(.microphoneRequired)
+            throw AmbientCompensationControllerError.microphoneRequired
+        }
+        baselineStopPending = false
+        baselineUnconfirmedWindows = 0
+        baselineCollector = QuietBaselineCollector(windowSeconds: Double(Self.pollIntervalNanoseconds) / 1_000_000_000)
+        baselineCapture = .collecting(progress: 0)
+        do {
+            try startMonitoring()
+        } catch {
+            finishGuidedQuietBaseline(.refused(.interrupted))
+            throw error
+        }
+    }
+
+    func cancelGuidedQuietBaseline() {
+        guard baselineCollector != nil else { return }
+        finishGuidedQuietBaseline(.idle)
+    }
+
+    var guidedQuietBaselineRunning: Bool { baselineCollector != nil }
+
+    /// Test seam: one analysis window as a poll would feed it.
+    func feedGuidedBaselineForTesting(_ analysis: AmbientAnalysisSnapshot, playbackPeakDBFS: Double) {
+        feedGuidedBaseline(analysis, playbackPeakDBFS: playbackPeakDBFS)
+    }
+
+    private func feedGuidedBaseline(_ analysis: AmbientAnalysisSnapshot, playbackPeakDBFS: Double) {
+        guard var collector = baselineCollector else { return }
+        if playbackPeakDBFS.isNaN {
+            // Running with no reference this poll: skip the window rather than guess; give up after a run of them.
+            baselineUnconfirmedWindows += 1
+            if baselineUnconfirmedWindows > Self.maximumUnconfirmedBaselineWindows {
+                finishGuidedQuietBaseline(.refused(.playbackUnconfirmed))
+            }
+            return
+        }
+        baselineUnconfirmedWindows = 0
+        let outcome = collector.add(
+            levelDBFS: analysis.ambientLevelDBFS, spectrum: analysis.spectrum, playbackPeakDBFS: playbackPeakDBFS)
+        baselineCollector = collector
+        switch outcome {
+        case .collecting(let progress):
+            baselineCapture = .collecting(progress: progress)
+        case .refused(let reason):
+            finishGuidedQuietBaseline(.refused(reason))
+        case .steady(let level, let bands):
+            guard let uid = microphone.selectedInputDevice?.uid else {
+                return finishGuidedQuietBaseline(.refused(.microphoneRequired))
+            }
+            let record = QuietBaselineRecord(
+                microphoneUID: uid, inputChannelIndex: microphone.selectedInputChannelIndex,
+                capturedAt: Date(), levelDBFS: level, bands: bands)
+            var updated = configuration
+            updated.baselineAmbientLevelDBFS = level
+            updated.quietBaseline = record
+            do {
+                try persist(updated)
+                quietBaselineSpectrum = record.spectrum
+                finishGuidedQuietBaseline(.captured(record.capturedAt))
+            } catch {
+                finishGuidedQuietBaseline(.refused(.interrupted))
+            }
+        }
+    }
+
+    private func finishGuidedQuietBaseline(_ state: QuietBaselineCaptureState) {
+        baselineCollector = nil
+        baselineCapture = state
+        // Monitoring the check started on its own stops at the next poll (not mid-poll).
+        baselineStopPending = true
+    }
+
+    /// Loudest absolute sample of the newly read playback reference, in dBFS (-inf for digital silence). Core maths.
+    private static func playbackPeakDBFS(_ frames: [N60AmbientPlaybackReferenceFrame]) -> Double {
+        let left = frames.map(\.left), right = frames.map(\.right)
+        let peak = max(
+            left.withUnsafeBufferPointer { n60_measure_peak_abs($0.baseAddress, UInt64($0.count)) },
+            right.withUnsafeBufferPointer { n60_measure_peak_abs($0.baseAddress, UInt64($0.count)) })
+        return n60_measure_gain_to_db(Double(peak))
     }
 
     func startMonitoring() throws {
         try synchronizeSelectedPlaybackSystem()
         guard playbackAdaptationActive
-                || quietZoneObservationDemand else {
+                || quietZoneObservationDemand
+                || baselineCollector != nil else {
             return
         }
         guard microphone.permissionStatus == .authorized else {
@@ -546,6 +682,10 @@ final class AmbientCompensationController: ObservableObject {
 
     func stopMonitoring() {
         compareHeld = false
+        if baselineCollector != nil {
+            baselineCollector = nil
+            baselineCapture = .refused(.interrupted)
+        }
         pollTask?.cancel()
         pollTask = nil
         monitor?.stop()
@@ -570,8 +710,11 @@ final class AmbientCompensationController: ObservableObject {
         do {
             try synchronizeSelectedPlaybackSystem()
             guard playbackAdaptationActive
-                    || quietZoneObservationDemand,
+                    || quietZoneObservationDemand
+                    || baselineCollector != nil,
                   let monitor else {
+                if baselineStopPending, monitor != nil { stopMonitoring() }
+                baselineStopPending = false
                 microphoneFramesSkipped = true
                 return
             }
@@ -618,6 +761,9 @@ final class AmbientCompensationController: ObservableObject {
 
             let referenceAvailable =
                 engine.ambientPlaybackReferenceAvailable
+            // E30 S1: the guided baseline's evidence that playback is paused. Stopped app: silence. Running with no
+            // reference frames this poll: unknown (NaN); the collector skips such windows and refuses after a run of them.
+            var pollPlaybackPeakDBFS = engine.lifecycleState == .running ? Double.nan : -Double.infinity
             engine.setAmbientPlaybackReferenceDemand(
                 referenceAvailable
             )
@@ -628,6 +774,7 @@ final class AmbientCompensationController: ObservableObject {
                             Self.readLimitFrames(sampleRate: monitor.sampleRate)
                     )
                 if !frames.isEmpty {
+                    pollPlaybackPeakDBFS = Self.playbackPeakDBFS(frames)
                     Self.appendCapped(
                         frames.map(\.left),
                         to: &playbackLeftHistory
@@ -720,6 +867,7 @@ final class AmbientCompensationController: ObservableObject {
             latestAnalysis = analysis
             spatialLatestWindowEndFrame = spatialMicrophoneFrameEnd
             analysisRevision &+= 1
+            feedGuidedBaseline(analysis, playbackPeakDBFS: pollPlaybackPeakDBFS)
 
             let mode = playbackAdaptationMode
             let speechConfidence = updateUnmaskingInputs(
@@ -760,7 +908,7 @@ final class AmbientCompensationController: ObservableObject {
                 case .musicFocus:
                     planned = try planner.plan(
                         snapshot: analysis,
-                        configuration: configuration,
+                        configuration: planningConfiguration,
                         availableHeadroomDB:
                             engine
                                 .ambientCompensationAvailableHeadroomDB,
@@ -769,7 +917,7 @@ final class AmbientCompensationController: ObservableObject {
                 case .conversationFocus:
                     let broad = try conversationPlanner.plan(
                         snapshot: analysis,
-                        configuration: configuration,
+                        configuration: planningConfiguration,
                         previousActivity: appliedTarget.activity,
                         speechModulationConfidence: speechConfidence
                     )
@@ -1069,6 +1217,8 @@ final class AmbientCompensationController: ObservableObject {
         _ = try configuration.validated()
         activeSystemID = systemID
         monitorStatus = .stopped
+        baselineCollector = nil
+        baselineCapture = .idle
     }
 
     /// E4 G23 test seam: installs the control observation a live window would leave (the detailed analysis and the
@@ -1139,7 +1289,7 @@ final class AmbientCompensationController: ObservableObject {
             mode: mode,
             running: running,
             detailed: detailed,
-            quietBaseline: quietBaselineSpectrum,
+            quietBaseline: effectiveQuietBaselineSpectrum,
             envelopeSeconds: speechHistory.seconds,
             speechConfidence: confidence,
             appliedCutsDB: unmaskingAppliedCutsDB,
@@ -1242,7 +1392,7 @@ final class AmbientCompensationController: ObservableObject {
             confidence: analysis.separationConfidence,
             ambientDeltaDB: max(
                 analysis.ambientLevelDBFS
-                    - (configuration
+                    - (planningConfiguration
                         .baselineAmbientLevelDBFS
                         ?? analysis.ambientLevelDBFS),
                 0

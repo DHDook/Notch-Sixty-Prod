@@ -6,6 +6,7 @@ enum ProductionSection: String, CaseIterable, Identifiable, Hashable {
     case dashboard
     case equalizer
     case dynamics
+    case playbackAdaptation
     case upmixer
     case meters
     case signalPath
@@ -48,12 +49,17 @@ enum ProductionSection: String, CaseIterable, Identifiable, Hashable {
         designLanguage: Bool = false,
         signalPath: Bool = false,
         speaker3D: Bool = false,
-        upmixer: Bool = false
+        upmixer: Bool = false,
+        playbackAdaptation: Bool = false
     ) -> [ProductionSidebarGroup] {
         // E31 S2 (Q2): the Signal path row follows Meters in the Playback group, behind `e31.signal-path`.
         var playback = Self.playback
         // E14 S3 (E34 decision 11): the Upmixer row sits between Dynamics and Meters, behind `e14.upmixer`.
         if upmixer, let meters = playback.firstIndex(of: .meters) { playback.insert(.upmixer, at: meters) }
+        // E30 S1 (Q4): Playback Adaptation has its own row straight after Dynamics, behind `e30.everyday`.
+        if playbackAdaptation, let dynamics = playback.firstIndex(of: .dynamics) {
+            playback.insert(.playbackAdaptation, at: dynamics + 1)
+        }
         // E35 S3 (G8): the 3D sound page follows Meters, behind `e35.speaker-3d`; Signal path stays last.
         if speaker3D { playback.append(.speaker3D) }
         if signalPath { playback.append(.signalPath) }
@@ -95,6 +101,7 @@ enum ProductionSection: String, CaseIterable, Identifiable, Hashable {
         case .dashboard: return "Dashboard"
         case .equalizer: return "Equalizer"
         case .dynamics: return "Dynamics"
+        case .playbackAdaptation: return "Playback Adaptation"
         case .upmixer: return "Upmixer"
         case .meters: return "Meters"
         case .signalPath: return "Signal path"
@@ -119,6 +126,7 @@ enum ProductionSection: String, CaseIterable, Identifiable, Hashable {
         case .dashboard: return "gauge.with.dots.needle.50percent"
         case .equalizer: return "slider.horizontal.3"
         case .dynamics: return "waveform.path.ecg"
+        case .playbackAdaptation: return "ear.and.waveform"
         case .upmixer: return "speaker.wave.3"
         case .meters: return "chart.xyaxis.line"
         case .signalPath: return "point.topleft.down.to.point.bottomright.curvepath"
@@ -416,7 +424,8 @@ struct ProductionRootView: View {
                     designLanguage: FeatureFlags().isEnabled(.designLanguage),
                     signalPath: FeatureFlags().isEnabled(.signalPath),
                     speaker3D: FeatureFlags().isEnabled(.speaker3D),
-                    upmixer: FeatureFlags().isEnabled(.upmixer)
+                    upmixer: FeatureFlags().isEnabled(.upmixer),
+                    playbackAdaptation: FeatureFlags().isEnabled(.everyday)
                 )) { group in
                     Section(group.title) {
                         ForEach(group.sections) { section in
@@ -624,6 +633,10 @@ struct ProductionRootView: View {
             )
         case .dynamics:
             ProductionDynamicsView(engine: engine, reference: product.reference, profiles: product.profiles, openEqualizer: { navigation.navigate(to: .equalizer) })
+        case .playbackAdaptation:
+            ProductionPlaybackAdaptationView(
+                engine: engine, ambient: product.ambientCompensation, quietZone: product.activeQuietZone,
+                microphone: product.calibration, projects: product.roomCorrectionProjects)
         case .upmixer:
             ProductionUpmixerView(engine: engine, profiles: product.profiles)
         case .meters:
@@ -676,7 +689,9 @@ struct ProductionRootView: View {
                 feedForwardArming: product.feedForwardArming,
                 mimoTreatment: product.mimoTreatment,
                 microphone: product.calibration,
-                projects: product.roomCorrectionProjects
+                projects: product.roomCorrectionProjects,
+                openPlaybackAdaptation: FeatureFlags().isEnabled(.everyday)
+                    ? { navigation.navigate(to: .playbackAdaptation) } : nil
             )
         case .roomAdvisor:
             ProductionRoomTreatmentAdvisorWorkspace(

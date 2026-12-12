@@ -252,6 +252,9 @@ struct ProductionActiveAcousticsWorkspace: View {
     var mimoTreatment: MIMOTreatmentController?
     @ObservedObject var microphone: RoomCorrectionCalibrationController
     @ObservedObject var projects: RoomCorrectionProjectController
+    /// E30 S1 (`e30.everyday`): set when Playback Adaptation has its own page. The mode, baseline, Strength and lift
+    /// controls then live there and this page shows the mode with a link. Nil keeps today's controls here.
+    var openPlaybackAdaptation: (() -> Void)?
 
     init(
         engine: AudioIOEngine,
@@ -264,8 +267,10 @@ struct ProductionActiveAcousticsWorkspace: View {
         mimoTreatment: MIMOTreatmentController?,
         microphone: RoomCorrectionCalibrationController,
         projects: RoomCorrectionProjectController,
-        initialTab: ActiveAcousticsTab = .ambientAnalysis
+        initialTab: ActiveAcousticsTab = .ambientAnalysis,
+        openPlaybackAdaptation: (() -> Void)? = nil
     ) {
+        self.openPlaybackAdaptation = openPlaybackAdaptation
         self.engine = engine
         self.ambient = ambient
         self.quietZone = quietZone
@@ -450,6 +455,15 @@ struct ProductionActiveAcousticsWorkspace: View {
                         .glassEffect(.regular, in: .capsule)
                 }
 
+                if let openPlaybackAdaptation {
+                    HStack(spacing: DesignSpacing.m.pt) {
+                        Text("Mode: \(ambient.playbackAdaptationMode.displayName)")
+                            .font(DesignType.label.font)
+                        Spacer()
+                        Button("Open Playback Adaptation", action: openPlaybackAdaptation)
+                            .buttonStyle(.glass)
+                    }
+                } else {
                 Picker(
                     "Playback Adaptation",
                     selection: Binding(
@@ -470,6 +484,7 @@ struct ProductionActiveAcousticsWorkspace: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                }
 
                 Divider()
 
@@ -832,6 +847,7 @@ struct ProductionActiveAcousticsWorkspace: View {
                 .foregroundStyle(.secondary)
             }
 
+            if openPlaybackAdaptation == nil {
             Divider()
 
             HStack(spacing: DesignSpacing.l.pt) {
@@ -970,6 +986,7 @@ struct ProductionActiveAcousticsWorkspace: View {
                     .font(DesignType.caption.font)
                     .foregroundStyle(.secondary)
                 }
+            }
             }
         }
         .padding(DesignSpacing.l.pt)
