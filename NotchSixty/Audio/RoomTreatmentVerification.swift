@@ -155,11 +155,10 @@ struct RoomTreatmentVerifier: Sendable {
             }
         }
         if !pairedDecay.isEmpty {
-            let count = Double(pairedDecay.count)
             metrics.append(RoomTreatmentVerificationMetric(
                 id: "lf-decay", title: "Matched low-frequency T20-derived decay",
-                baseline: pairedDecay.reduce(0) { $0 + $1.0 } / count,
-                followUp: pairedDecay.reduce(0) { $0 + $1.1 } / count,
+                baseline: MeasurementCore.mean(pairedDecay.map { $0.0 }),
+                followUp: MeasurementCore.mean(pairedDecay.map { $0.1 }),
                 unit: "s", lowerIsBetter: true, meaningfulThreshold: 0.05,
                 explanation: "\(pairedDecay.count) matching position/channel/frequency fits passed R² gates in both sweeps. This is a derived RT60 estimate, not a directly measured 60 dB decay."
             ))
@@ -259,7 +258,7 @@ struct RoomTreatmentVerifier: Sendable {
             return large - small
         }
         guard spreads.count == frequencies.count else { return nil }
-        return spreads.reduce(0, +) / Double(spreads.count)
+        return MeasurementCore.mean(spreads)
     }
 
     private func normalizedMeanMagnitude(
@@ -271,10 +270,10 @@ struct RoomTreatmentVerifier: Sendable {
             guard let value = stereo(position, at: frequency) else { return nil }
             let reference = [500.0, 1000, 2000].compactMap { stereo(position, at: $0) }
             guard reference.count == 3 else { return nil }
-            values.append(value - reference.reduce(0, +) / 3)
+            values.append(value - MeasurementCore.mean(reference))
         }
         guard !values.isEmpty else { return nil }
-        return values.reduce(0, +) / Double(values.count)
+        return MeasurementCore.mean(values)
     }
 
     private func reflectionPeak(
@@ -302,10 +301,10 @@ struct RoomTreatmentVerifier: Sendable {
                 guard direct > 1.0e-12, reflectionStart < reflectionEnd else { return nil }
                 let reflected = channel.impulseResponse[reflectionStart..<reflectionEnd]
                     .map { abs(Double($0)) }.max() ?? 0
-                levels.append(20 * log10(max(reflected / direct, 1.0e-9)))
+                levels.append(n60_measure_gain_to_db(max(reflected / direct, 1.0e-9)))
             }
         }
         guard !levels.isEmpty else { return nil }
-        return levels.reduce(0, +) / Double(levels.count)
+        return MeasurementCore.mean(levels)
     }
 }

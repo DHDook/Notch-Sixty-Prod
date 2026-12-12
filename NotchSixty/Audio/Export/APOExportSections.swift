@@ -104,9 +104,8 @@ struct APOMergePlan: Equatable {
                   let hp = APOExportWriter.BassPlan.sections(family: hpFamily, order: hpOrder, type: .highPass, hz: hz) else { return nil }
             // LP + HP of Linkwitz-Riley 2n (n even) is the all-pass B_n(-s) / B_n(s): Butterworth-n pole pairs as all-pass sections.
             let n = hpOrder / 2
-            let allPass = (1...(n / 2)).map { k in
-                EQBand(enabled: true, type: .allPass, frequencyHz: hz, gainDB: 0, q: 1 / (2 * cos(Double.pi * Double(2 * k - 1) / Double(2 * n))))
-            }
+            guard let allPassQs = APOExportWriter.BassPlan.sectionQs(family: Int(N60_GRAPH_FILTER_BUTTERWORTH), order: n) else { return nil }
+            let allPass = allPassQs.map { EQBand(enabled: true, type: .allPass, frequencyHz: hz, gainDB: 0, q: $0) }
             plan.midSidePair = (a, b)
             plan.groups[a] = [a, b].sorted()
             plan.groups[b] = [a, b].sorted()
@@ -138,6 +137,6 @@ extension APOExportWriter {
             guard let b = band(type: p[o], hz: p[o + 1], gainDB: p[o + 2], q: p[o + 3]) else { return nil }
             bands.append(b)
         }
-        return (bands, pow(10, Double(p[6]) / 20) * (p[7] != 0 ? -1 : 1))
+        return (bands, n60_export_db_to_gain(Double(p[6])) * (p[7] != 0 ? -1 : 1))
     }
 }

@@ -151,7 +151,7 @@ struct HeadroomModel {
         Stage(kind: UInt32(N60_HEADROOM_STAGE_GAIN), params: [Float(linear)])
     }
 
-    private static func gainDB(_ db: Double) -> Stage { gainStage(pow(10, db / 20)) }
+    private static func gainDB(_ db: Double) -> Stage { gainStage(n60_measure_db_to_gain(db)) }
 
     private static func peqStages(_ sections: [(type: Float, hz: Float, db: Float, q: Float)]) -> [Stage] {
         stride(from: 0, to: sections.count, by: 16).map { start in
@@ -328,12 +328,11 @@ struct HeadroomModel {
             if type == 9, i + 7 < p.count, p[i + 4] == 10 {
                 flush()
                 if p[i + 7] != 0 {
-                    // E23 S1b deviation form (graph.h): rebuild b0..b2, a1, a2 in double for the analysis.
-                    let n0 = Double(p[i + 1]), n1 = Double(p[i + 2]), n2 = Double(p[i + 3])
-                    let d0 = Double(p[i + 5]), d1 = Double(p[i + 6])
-                    out.append(Stage(kind: UInt32(N60_HEADROOM_STAGE_BIQUAD), params: [
-                        Float(n0 + n1 + n2), Float(-n1 - 2 * n2), Float(n2), Float(d1 + 2 * d0 - 2), Float(1 - d0 - d1),
-                    ]))
+                    // E23 S1b deviation form (graph.h): the core rebuilds b0..b2, a1, a2 in double for the analysis.
+                    let deviation = [p[i + 1], p[i + 2], p[i + 3], p[i + 5], p[i + 6]]
+                    var direct = [Float](repeating: 0, count: 5)
+                    _ = n60_headroom_deviation_biquad(deviation, &direct)
+                    out.append(Stage(kind: UInt32(N60_HEADROOM_STAGE_BIQUAD), params: direct))
                 } else {
                     out.append(Stage(kind: UInt32(N60_HEADROOM_STAGE_BIQUAD), params: [p[i + 1], p[i + 2], p[i + 3], p[i + 5], p[i + 6]]))
                 }
@@ -359,7 +358,7 @@ struct HeadroomModel {
             // E35 S2 (graph ABI v58): [3] is the designer's headroom_db at strength 1, the larger of the a-priori bound and
             // the realised row gain max_i (|C_i0| + |C_i1|), so a full-scale signal on both inputs at once is covered. A mix
             // (1 - s) I + s C never exceeds max(1, that gain), so the strength-1 figure bounds every strength.
-            if p.count > 3 { add(pow(10, Double(max(0, p[3])) / 20), to: selected) }
+            if p.count > 3 { add(n60_measure_db_to_gain(Double(max(0, p[3]))), to: selected) }
         case N60_STAGE_UPMIX.rawValue:
             // E14 S2: per bin the upmix keeps the input power, so one output lane carries at most the power of both front
             // lanes: +3 dB over a full-scale lane (a centred tone moved wholly to the centre, or anti-phase ambience on one
@@ -378,15 +377,15 @@ struct HeadroomModel {
             if p[0] == 1 { boost += Double(p[3]) }
             if p[6] == 1 { boost += Double(p[11]) }
             if p[14] == 1 { boost += Double(p[20]) }
-            add(pow(10, boost / 20), to: selected)
+            add(n60_measure_db_to_gain(boost), to: selected)
         case N60_STAGE_MULTIBAND.rawValue:
-            if p.count >= 26, p[0] == 1 { add(pow(10, Double(max(0, p[23], p[24], p[25])) / 20), to: selected) }
+            if p.count >= 26, p[0] == 1 { add(n60_measure_db_to_gain(Double(max(0, p[23], p[24], p[25]))), to: selected) }
         case N60_STAGE_STEREO_CROSSOVER.rawValue:
             // Mains high-pass plus the sub low-pass at gain g recombine to at most 1 + |g - 1|.
             if p.count > 3 { add(1 + abs(Double(p[3]) - 1), to: selected) }
         case N60_STAGE_ANC_INJECT.rawValue:
             // Only when authorised: the (at most full-scale) source lane is added at gain dB.
-            if p.count > 2, p[1] == 1 { add(1 + pow(10, Double(min(0, p[2])) / 20), to: selected) }
+            if p.count > 2, p[1] == 1 { add(1 + n60_measure_db_to_gain(Double(min(0, p[2]))), to: selected) }
         case N60_STAGE_MIMO.rawValue:
             // Row s of the treatment: the program path plus the realised correction, bounded by the DTFT of the taps
             // (n60_headroom_mimo_term). Source s is the s-th selected lane; an unarmed stage passes the program through.
@@ -395,7 +394,7 @@ struct HeadroomModel {
                 let status = p.withUnsafeBufferPointer {
                     n60_headroom_mimo_term(spec.sampleRate, $0.baseAddress, UInt32($0.count), UInt32(source), &peakDB, &hz)
                 }
-                if status == N60_HEADROOM_OK { add(pow(10, peakDB / 20), to: [index]) } else { lanes[index].incomplete.insert("MIMO treatment") }
+                if status == N60_HEADROOM_OK { add(n60_measure_db_to_gain(peakDB), to: [index]) } else { lanes[index].incomplete.insert("MIMO treatment") }
             }
         case N60_STAGE_MIMO_ROUTED.rawValue:
             // E19 S10 (design note 10, G5): the delta of speaker s lands on each of its in-band way lanes, so every injection lane
@@ -415,7 +414,7 @@ struct HeadroomModel {
                 let status = filters.withUnsafeBufferPointer {
                     n60_headroom_mimo_term(spec.sampleRate, $0.baseAddress, UInt32($0.count), UInt32(source), &peakDB, &hz)
                 }
-                if status == N60_HEADROOM_OK { add(pow(10, peakDB / 20), to: targets) } else {
+                if status == N60_HEADROOM_OK { add(n60_measure_db_to_gain(peakDB), to: targets) } else {
                     for lane in targets { lanes[lane].incomplete.insert("MIMO treatment") }
                 }
             }
@@ -445,50 +444,17 @@ struct HeadroomModel {
         return Stage(kind: UInt32(N60_HEADROOM_STAGE_LINKWITZ), params: [p[9], p[10], p[11], p[12]])
     }
 
-    private static func besselI0(_ x: Double) -> Double {
-        var sum = 1.0, term = 1.0, k = 1.0
-        while term > 1e-12 * sum { term *= (x / (2 * k)) * (x / (2 * k)); sum += term; k += 1 }
-        return sum
-    }
-
-    /// One full-rate FIR with the response of a two-band stage (`n60/graph.h`, "Two-band room FIR"): the full-rate taps after the
-    /// pure delay E, plus the low taps zero-stuffed by D and smoothed by a linear-phase unity-gain image-rejection low-pass with its
-    /// cut-off at half of the low band's Nyquist (the core's half-band cascade passes to 0.4 of it and stops from 0.6, and the
-    /// designer confines the low taps to 0.4, so the two agree where the taps have energy). Both paths are shifted by the
-    /// kernel's centre delay, which leaves the magnitude unchanged. Nil when the stage is malformed or the equivalent filter would
-    /// exceed the core's tap limit (the output then reports an incomplete estimate).
+    /// One full-rate FIR with the response of a two-band stage (`n60/graph.h`, "Two-band room FIR"), designed by the core
+    /// (`n60_headroom_two_band_taps`, E21 S15 part 3n): the full-rate taps after the pure delay E plus the low taps
+    /// zero-stuffed and smoothed by the image-rejection low-pass. Nil when the stage is malformed or the equivalent filter
+    /// would exceed the core's tap limit (the output then reports an incomplete estimate).
     static func twoBandEquivalentTaps(_ p: [Float]) -> [Float]? {
-        guard p.count >= 3, p[0].isFinite, p[1].isFinite, p[2].isFinite else { return nil }
-        let d = Int(p[0]), n = Int(p[1]), m = Int(p[2])
-        guard [1, 2, 4, 8, 16, 32].contains(d), n >= 1, m >= 1 else { return nil }
-        let header: Int
-        if p.count == 4 + n + m { header = 4 } else if p.count == 3 + n + m { header = 3 } else { return nil }
-        let e = header == 4 ? Int(p[3]) : 0
-        guard e >= 0, e <= Int(N60_HEADROOM_MAX_FIR_TAPS) else { return nil }
-        let h = d == 1 ? 0 : 32 * d
-        let total = max(h + e + n, d * (m - 1) + 2 * h + 1)
-        guard total <= Int(N60_HEADROOM_MAX_FIR_TAPS) else { return nil }
-        var kernel = [Double](repeating: 0, count: 2 * h + 1)
-        if d == 1 { kernel[0] = 1 } else {
-            let cutoff = 0.5 / Double(d), beta = 5.65
-            let norm = besselI0(beta)
-            for i in 0...(2 * h) {
-                let t = Double(i - h)
-                let sinc = t == 0 ? cutoff : sin(.pi * cutoff * t) / (.pi * t)
-                let r = Double(i - h) / Double(h)
-                kernel[i] = sinc * besselI0(beta * (1 - r * r).squareRoot()) / norm
-            }
-            let sum = kernel.reduce(0, +)
-            kernel = kernel.map { $0 / sum }
-        }
-        var out = [Double](repeating: 0, count: total)
-        for i in 0..<n { out[h + e + i] += Double(p[header + i]) }
-        for j in 0..<m {
-            let v = Double(p[header + n + j])
-            if v == 0 { continue }
-            for k in 0..<kernel.count { out[d * j + k] += v * kernel[k] }
-        }
-        return out.map(Float.init)
+        var count: UInt32 = 0
+        guard n60_headroom_two_band_taps(p, UInt32(clamping: p.count), nil, 0, &count) == N60_HEADROOM_ERR_ARGUMENT,
+              count > 0 else { return nil }
+        var out = [Float](repeating: 0, count: Int(count))
+        guard n60_headroom_two_band_taps(p, UInt32(clamping: p.count), &out, count, &count) == N60_HEADROOM_OK else { return nil }
+        return out
     }
 
     /// BINAURAL: each ear is the sum, over the source lanes, of the source (as it reaches the stage) through its ear response.
@@ -634,7 +600,7 @@ struct HeadroomModel {
             lane.paths = sources.map(\.path)
             lane.silent = lane.paths.isEmpty
             lane.incomplete = incomplete
-            lane.tail = [Self.gainStage(norm * pow(10, sub.gainDB / 20) * (sub.inverted ? -1 : 1))]
+            lane.tail = [Self.gainStage(norm * n60_measure_db_to_gain(sub.gainDB) * (sub.inverted ? -1 : 1))]
                 + Self.peqStages(sub.sections)
             lanes[sub.lane] = lane
         }

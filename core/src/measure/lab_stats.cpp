@@ -598,4 +598,22 @@ int32_t n60_measure_onset_blend(const float *const *irs, const uint64_t *lengths
     return N60_MEASURE_OK;
 }
 
+// ---- Master volume taper (E21 S15 part 3n, G119; measure ABI v23): literal port of MasterVolumeConfiguration ----
+
+double n60_measure_volume_taper_exponent(void) { return 1.0 / (2.0 * std::log10(2.0)); }
+
+double n60_measure_volume_taper_gain(double level) {
+    if (!std::isfinite(level) || !(level > 0.0)) return 0.0;
+    return std::pow(std::min(level, 1.0), n60_measure_volume_taper_exponent());
+}
+
+double n60_measure_volume_taper_level(double db) {
+    if (!std::isfinite(db)) return db > 0.0 ? 1.0 : 0.0;
+    return std::min(std::pow(10.0, std::min(db, 0.0) / (20.0 * n60_measure_volume_taper_exponent())), 1.0);
+}
+
+double n60_measure_power_law_db(double level, double exponent) {
+    return 20.0 * exponent * std::log10(std::min(level, 1.0));
+}
+
 }  // extern "C"

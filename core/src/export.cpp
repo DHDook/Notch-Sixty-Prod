@@ -201,3 +201,53 @@ extern "C" int32_t n60_export_scale(const float *in, uint64_t count, double gain
     for (uint64_t i = 0; i < count; ++i) out[i] = in[i] * g;
     return 1;
 }
+
+// ---- Filter-file shell maths (v3, E21 S15 part 3n, G119): literal ports of APOExportWriter ----
+
+extern "C" uint32_t n60_export_section_qs(uint32_t family, int32_t order, double *q, uint32_t capacity) {
+    if (q == nullptr) return 0;
+    int32_t bwOrder = 0, repeats = 0;
+    if (family == N60_GRAPH_FILTER_BUTTERWORTH) {
+        bwOrder = order;
+        repeats = 1;
+    } else if (family == N60_GRAPH_FILTER_LINKWITZ_RILEY) {
+        if (order % 2 != 0) return 0;
+        bwOrder = order / 2;
+        repeats = 2;
+    } else {
+        return 0;
+    }
+    if (bwOrder < 2 || bwOrder > 8 || bwOrder % 2 != 0) return 0;
+    const uint32_t count = static_cast<uint32_t>(repeats * (bwOrder / 2));
+    if (capacity < count) return 0;
+    uint32_t at = 0;
+    for (int32_t r = 0; r < repeats; ++r) {
+        for (int32_t k = 1; k <= bwOrder / 2; ++k) {
+            q[at++] = 1.0 / (2.0 * std::cos(kPi * static_cast<double>(2 * k - 1) / static_cast<double>(2 * bwOrder)));
+        }
+    }
+    return count;
+}
+
+extern "C" int32_t n60_export_scaled_copy(const float *reference, const float *path, uint64_t count, double *weight) {
+    if (reference == nullptr || path == nullptr) {
+        if (weight != nullptr) *weight = 0.0;
+        return 0;
+    }
+    double refEnergy = 0.0;
+    for (uint64_t n = 0; n < count; ++n) refEnergy += static_cast<double>(reference[n]) * static_cast<double>(reference[n]);
+    double dot = 0.0, energy = 0.0;
+    for (uint64_t n = 0; n < count; ++n) {
+        const double h = path[n], r = reference[n];
+        dot += h * r;
+        energy += h * h;
+    }
+    const double k = refEnergy > 0.0 ? dot / refEnergy : 0.0;
+    double residual = 0.0;
+    for (uint64_t n = 0; n < count; ++n) {
+        const double dlt = static_cast<double>(path[n]) - k * static_cast<double>(reference[n]);
+        residual += dlt * dlt;
+    }
+    if (weight != nullptr) *weight = k;
+    return (energy > 0.0 && residual / energy > N60_EXPORT_SCALED_COPY_TOLERANCE) ? 0 : 1;
+}

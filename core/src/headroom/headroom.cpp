@@ -325,4 +325,92 @@ double n60_headroom_mimo_budget_db(double ceiling_db, double trim_allowance_db, 
     return ceiling_db - N60_HEADROOM_TRUE_PEAK_MARGIN_DB - chain_peak_db + trim_allowance_db;
 }
 
+// ---- Shell helpers of the output headroom model (v5, E21 S15 part 3n, G119): literal ports of the Swift ----
+
+namespace {
+
+// Modified Bessel function of the first kind, order 0, by its power series sum (x/2)^(2k) / (k!)^2, stopped when a
+// term falls below 1e-12 of the sum.
+double besselI0(double x) {
+    double sum = 1.0, term = 1.0, k = 1.0;
+    while (term > 1e-12 * sum) {
+        const double h = x / (2.0 * k);
+        term *= h * h;
+        sum += term;
+        k += 1.0;
+    }
+    return sum;
+}
+
+// Swift Int(Float) for the stage header: truncation toward zero (the caller checked finiteness).
+int64_t truncInt(float v) {
+    const double d = static_cast<double>(v);
+    if (d >= 9.0e18) return INT64_MAX;
+    if (d <= -9.0e18) return INT64_MIN;
+    return static_cast<int64_t>(std::trunc(d));
+}
+
+}  // namespace
+
+int n60_headroom_two_band_taps(const float *p, uint32_t count, float *out, uint32_t capacity, uint32_t *out_count) {
+    if (p == nullptr) return N60_HEADROOM_ERR_ARGUMENT;
+    if (count < 3 || !std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])) return N60_HEADROOM_ERR_STAGE;
+    const int64_t d = truncInt(p[0]), n = truncInt(p[1]), m = truncInt(p[2]);
+    if (!(d == 1 || d == 2 || d == 4 || d == 8 || d == 16 || d == 32) || n < 1 || m < 1) return N60_HEADROOM_ERR_STAGE;
+    if (n > static_cast<int64_t>(count) || m > static_cast<int64_t>(count)) return N60_HEADROOM_ERR_STAGE;
+    int64_t header;
+    if (static_cast<int64_t>(count) == 4 + n + m) header = 4;
+    else if (static_cast<int64_t>(count) == 3 + n + m) header = 3;
+    else return N60_HEADROOM_ERR_STAGE;
+    int64_t e = 0;
+    if (header == 4) {
+        if (!std::isfinite(p[3])) return N60_HEADROOM_ERR_STAGE;
+        e = truncInt(p[3]);
+    }
+    if (e < 0 || e > static_cast<int64_t>(N60_HEADROOM_MAX_FIR_TAPS)) return N60_HEADROOM_ERR_STAGE;
+    const int64_t h = d == 1 ? 0 : 32 * d;
+    const int64_t total = std::max(h + e + n, d * (m - 1) + 2 * h + 1);
+    if (total > static_cast<int64_t>(N60_HEADROOM_MAX_FIR_TAPS)) return N60_HEADROOM_ERR_STAGE;
+    if (out_count != nullptr) *out_count = static_cast<uint32_t>(total);
+    if (out == nullptr || out_count == nullptr || capacity < total) return N60_HEADROOM_ERR_ARGUMENT;
+
+    std::vector<double> kernel(static_cast<size_t>(2 * h + 1), 0.0);
+    if (d == 1) {
+        kernel[0] = 1.0;
+    } else {
+        const double cutoff = 0.5 / static_cast<double>(d), beta = N60_HEADROOM_TWO_BAND_KAISER_BETA;
+        const double norm = besselI0(beta);
+        for (int64_t i = 0; i <= 2 * h; ++i) {
+            const double t = static_cast<double>(i - h);
+            const double sinc = t == 0.0 ? cutoff : std::sin(kPi * cutoff * t) / (kPi * t);
+            const double r = static_cast<double>(i - h) / static_cast<double>(h);
+            kernel[static_cast<size_t>(i)] = sinc * besselI0(beta * std::sqrt(1.0 - r * r)) / norm;
+        }
+        double sum = 0.0;
+        for (double v : kernel) sum += v;
+        for (double &v : kernel) v /= sum;
+    }
+    std::vector<double> acc(static_cast<size_t>(total), 0.0);
+    for (int64_t i = 0; i < n; ++i) acc[static_cast<size_t>(h + e + i)] += static_cast<double>(p[header + i]);
+    for (int64_t j = 0; j < m; ++j) {
+        const double v = static_cast<double>(p[header + n + j]);
+        if (v == 0.0) continue;
+        double *dst = acc.data() + d * j;
+        for (size_t k = 0; k < kernel.size(); ++k) dst[k] += v * kernel[k];
+    }
+    for (int64_t i = 0; i < total; ++i) out[i] = static_cast<float>(acc[static_cast<size_t>(i)]);
+    return N60_HEADROOM_OK;
+}
+
+int n60_headroom_deviation_biquad(const float *dev, float *direct) {
+    if (dev == nullptr || direct == nullptr) return N60_HEADROOM_ERR_ARGUMENT;
+    const double n0 = dev[0], n1 = dev[1], n2 = dev[2], d0 = dev[3], d1 = dev[4];
+    direct[0] = static_cast<float>(n0 + n1 + n2);
+    direct[1] = static_cast<float>(-n1 - 2.0 * n2);
+    direct[2] = static_cast<float>(n2);
+    direct[3] = static_cast<float>(d1 + 2.0 * d0 - 2.0);
+    direct[4] = static_cast<float>(1.0 - d0 - d1);
+    return N60_HEADROOM_OK;
+}
+
 }  // extern "C"
