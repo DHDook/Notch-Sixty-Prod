@@ -7,6 +7,7 @@ struct ProductionPlaybackControlsRow: View {
     var engine: AudioIOEngine
     @AppStorage(OutputSelectionMode.defaultsKey) private var storedOutputMode = OutputSelectionMode.fixed.rawValue
     @State private var actionError: String?
+    @State private var rateModel = OutputSampleRatePickerModel()
 
     private var followingMacOS: Bool {
         OutputSelectionMode.effective(
@@ -33,6 +34,10 @@ struct ProductionPlaybackControlsRow: View {
                     balanceAndMono
                 }
             }
+            if let rateError = rateModel.error {
+                Label(rateError, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    .accessibilityIdentifier("dashboard.rateError")
+            }
             if let actionError {
                 Label(actionError, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
             }
@@ -40,6 +45,27 @@ struct ProductionPlaybackControlsRow: View {
         .padding(DesignSpacing.m.pt)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("dashboard.playbackControls")
+        .task(id: engine.selectedOutputDevice?.deviceID) { rateModel.bind(deviceID: engine.selectedOutputDevice?.deviceID) }
+    }
+
+    /// The device's nominal sample rate. Disabled with no output, while the engine is reconfiguring or recovering, and while a
+    /// change is being applied; the engine's rate listener does the rebuild.
+    private var ratePicker: some View {
+        let state = engine.lifecycleState
+        let busy = ![.idle, .running].contains(state) || rateModel.isSetting
+        return Picker("Output sample rate", selection: Binding(
+            get: { rateModel.current ?? 0 },
+            set: { rateModel.choose($0) }
+        )) {
+            if rateModel.current == nil { Text("Rate").tag(0.0) }
+            ForEach(rateModel.displayedRates, id: \.self) { Text(OutputSampleRateList.label($0)).tag($0) }
+        }
+        .labelsHidden()
+        .fixedSize()
+        .disabled(engine.selectedOutputDevice == nil || rateModel.displayedRates.isEmpty || busy)
+        .help("The output device's sample rate. Notch Sixty never changes it on its own.")
+        .accessibilityLabel("Output sample rate")
+        .accessibilityIdentifier("dashboard.outputRate")
     }
 
     private var devices: some View {
@@ -58,6 +84,7 @@ struct ProductionPlaybackControlsRow: View {
                 .fixedSize()
                 .disabled(engine.lifecycleState != .idle || followingMacOS)
                 .help(followingMacOS ? "Following macOS: change the output in System Settings." : "The output device Notch Sixty plays to. Change it while processing is stopped.")
+                ratePicker
                 Button { perform { try engine.refreshOutputDevices() } } label: {
                     Label("Refresh outputs", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
                 }
