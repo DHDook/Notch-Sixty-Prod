@@ -252,6 +252,16 @@ final class VUFaceplateTests: XCTestCase {
         XCTAssertEqual(rgb(dark.logo), rgb(light.housing[1]), "the espresso plate's logo is the champagne body colour")
     }
 
+    func testPlateColoursAreUnmatchedLikeTheDockIcon() {
+        // The Dock icons are untagged PNGs drawn without colour matching; the plate must be too, or it reads lighter.
+        for dark in [false, true] {
+            let palette = StereoSignatureVUPalette(darkAppearance: dark)
+            for colour in palette.housing + [palette.logo] {
+                XCTAssertEqual(NSColor(colour).colorSpace, .deviceRGB, "dark \(dark)")
+            }
+        }
+    }
+
     func testMeterFollowsTheFaceplateSwitchNotTheAppAppearance() {
         // A light plate in a dark app draws the light palette (espresso logo), and the reverse.
         XCTAssertFalse(StereoSignatureVUMeter.drawsDark(faceplateDark: false, appDark: true))
