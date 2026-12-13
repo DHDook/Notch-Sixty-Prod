@@ -20,6 +20,12 @@ final class UpmixShipEndToEndTests: XCTestCase {
         flags.setEnabled(true, for: .upmixer)
     }
 
+    /// The flags-off matrix forces `e14.upmixer` off and off wins over a test override, so the cases that need the stage skip.
+    private func skipUnderFlagsOffMatrix() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "the flags-off matrix forces graduated flags off")
+    }
+
     override func tearDown() {
         hosts = []
         flags.resetOverrides()
@@ -160,6 +166,7 @@ final class UpmixShipEndToEndTests: XCTestCase {
     // MARK: End to end
 
     func testStereoSourceUpmixesAndFiveOneSourcePassesThroughTheLiveBridge() throws {
+        try skipUnderFlagsOffMatrix()
         let engine = try engineWithUpmixOn()
         let roles = Self.layout.roles
         for rate in [48_000.0, 384_000.0] {
@@ -214,6 +221,7 @@ final class UpmixShipEndToEndTests: XCTestCase {
 
     /// `upmixReading()` on a real graph: nil without the stage; the state values are the `N60_UPMIX_STATE_*` values.
     func testUpmixReadingOnARealGraph() throws {
+        try skipUnderFlagsOffMatrix()
         XCTAssertEqual(UnifiedGraphUpmixReading.State.upmixing.rawValue, N60_UPMIX_STATE_UPMIXING)
         XCTAssertEqual(UnifiedGraphUpmixReading.State.toPassThrough.rawValue, N60_UPMIX_STATE_TO_PASS)
         XCTAssertEqual(UnifiedGraphUpmixReading.State.passingThrough.rawValue, N60_UPMIX_STATE_PASSING)
