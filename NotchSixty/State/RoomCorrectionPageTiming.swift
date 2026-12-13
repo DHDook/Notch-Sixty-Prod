@@ -392,7 +392,7 @@ enum RoomCorrectionPageTimingPresentation {
                 frequenciesHz: frequencies, phaseRadians: $0.grid.correctionPhaseRadians) }
             .filter { $0.count == frequencies.count }
         guard !curves.isEmpty else { return nil }
-        let mean = frequencies.indices.map { k in curves.reduce(0) { $0 + $1[k] } / Double(curves.count) }
+        let mean = MeasurementCore.columnMeans(curves)
         let band = frequencies.indices.filter { frequencies[$0] <= SystemSetupGraphBuilder.timingHighHz }
         return RoomCorrectionDiagnosticSeries(x: band.map { frequencies[$0] }, y: band.map { mean[$0] })
     }

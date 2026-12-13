@@ -129,7 +129,7 @@ struct SystemSetupBassDesign: Sendable {
         guard seatCount > 0, values.count >= seatCount else { return [] }
         let grid = values.count / seatCount
         return (0..<seatCount).map { seat in
-            values[(seat * grid)..<((seat + 1) * grid)].reduce(0, +) / Double(grid)
+            MeasurementCore.mean(Array(values[(seat * grid)..<((seat + 1) * grid)]))
         }
     }
 

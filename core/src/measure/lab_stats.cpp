@@ -616,4 +616,95 @@ double n60_measure_power_law_db(double level, double exponent) {
     return 20.0 * exponent * std::log10(std::min(level, 1.0));
 }
 
+// ---- Remaining shell statistics (E21 S15 part 3o, G122; measure ABI v25) ----
+
+double n60_measure_l1_norm(const float *x, uint64_t count) {
+    if (x == nullptr) return 0.0;
+    double sum = 0.0;
+    for (uint64_t i = 0; i < count; ++i) sum += std::fabs(static_cast<double>(x[i]));
+    return sum;
+}
+
+double n60_measure_band_offset_db(const double *frequencies, const double *a, const double *b, uint64_t count,
+                                  double low_hz, double high_hz) {
+    if (frequencies == nullptr || a == nullptr || b == nullptr) return 0.0;
+    double sum = 0.0;
+    uint64_t used = 0;
+    for (uint64_t i = 0; i < count; ++i) {
+        if (frequencies[i] >= low_hz && frequencies[i] <= high_hz) {
+            sum += a[i] - b[i];
+            ++used;
+        }
+    }
+    return used == 0 ? 0.0 : sum / static_cast<double>(used);
+}
+
+int32_t n60_measure_relative_to_band_mean(const double *frequencies, const double *db, uint64_t count, double low_hz,
+                                          double high_hz, double *out) {
+    if (frequencies == nullptr || db == nullptr || out == nullptr || count == 0) return N60_MEASURE_ERR_ARGUMENT;
+    double sum = 0.0;
+    uint64_t used = 0;
+    for (uint64_t i = 0; i < count; ++i) {
+        if (frequencies[i] >= low_hz && frequencies[i] <= high_hz) {
+            sum += db[i];
+            ++used;
+        }
+    }
+    if (used == 0) {
+        for (uint64_t i = 0; i < count; ++i) sum += db[i];
+        used = count;
+    }
+    const double mean = sum / static_cast<double>(used);
+    for (uint64_t i = 0; i < count; ++i) out[i] = db[i] - mean;
+    return N60_MEASURE_OK;
+}
+
+double n60_measure_curtain_weight(double hz, double low_hz, double high_hz, double transition_octaves) {
+    if (!(hz > 0.0)) return 0.0;
+    double weight = 1.0;
+    if (high_hz > 0.0 && std::isfinite(high_hz)) {
+        const double t = std::log2(hz / high_hz) / transition_octaves;
+        weight *= n60_measure_raised_cosine(1.0 - std::min(std::max(t, 0.0), 1.0));
+    }
+    if (low_hz > 0.0 && std::isfinite(low_hz)) {
+        const double t = std::log2(low_hz / hz) / transition_octaves;
+        weight *= n60_measure_raised_cosine(1.0 - std::min(std::max(t, 0.0), 1.0));
+    }
+    return weight;
+}
+
+double n60_measure_tilt_offset_db(double level_db, double tilt_db_per_octave, double hz, double pivot_hz) {
+    return level_db + tilt_db_per_octave * std::log2(std::max(hz, 1e-9) / pivot_hz);
+}
+
+double n60_measure_log_interp_unsorted(const double *frequencies, const double *values, uint64_t count, double hz) {
+    if (frequencies == nullptr || values == nullptr || count == 0) return 0.0;
+    std::vector<uint64_t> order(count);
+    for (uint64_t i = 0; i < count; ++i) order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&](uint64_t l, uint64_t r) { return frequencies[l] < frequencies[r]; });
+    const uint64_t first = order.front(), last = order.back();
+    if (hz <= frequencies[first]) return values[first];
+    if (hz >= frequencies[last]) return values[last];
+    for (uint64_t k = 1; k < count; ++k) {
+        const uint64_t a = order[k - 1], b = order[k];
+        if (!(hz <= frequencies[b])) continue;
+        const double span = std::log(frequencies[b]) - std::log(frequencies[a]);
+        if (!(span > 0.0)) return values[a];
+        const double t = (std::log(hz) - std::log(frequencies[a])) / span;
+        return values[a] + t * (values[b] - values[a]);
+    }
+    return values[last];
+}
+
+void n60_measure_test_tone(double frequency_hz, double sample_rate, uint64_t first_frame, uint64_t count,
+                           double amplitude, int64_t impulse_frame, double impulse_amplitude, float *out) {
+    if (out == nullptr) return;
+    for (uint64_t i = 0; i < count; ++i) {
+        const uint64_t frame = first_frame + i;
+        const double phase = 2.0 * 3.14159265358979323846 * frequency_hz * static_cast<double>(frame) / sample_rate;
+        const double impulse = (impulse_frame >= 0 && frame == static_cast<uint64_t>(impulse_frame)) ? impulse_amplitude : 0.0;
+        out[i] = static_cast<float>(amplitude * std::sin(phase) + impulse);
+    }
+}
+
 }  // extern "C"

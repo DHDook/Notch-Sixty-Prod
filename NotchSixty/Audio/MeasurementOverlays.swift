@@ -24,7 +24,7 @@ enum MeasurementOverlays {
         let floor = Double(N60_SPL_FLOOR_DB) + 1
         let pairs = zip(spectrum.centresHz, spectrum.levelsDB).filter { $0.1 > floor && $0.1.isFinite }
         guard pairs.count >= 2 else { return nil }
-        let shift = relativeToMean ? pairs.map(\.1).reduce(0, +) / Double(pairs.count) : 0
+        let shift = relativeToMean ? MeasurementCore.mean(pairs.map(\.1)) : 0
         return RoomCorrectionFrequencyResponse(
             frequenciesHz: pairs.map(\.0), magnitudeDB: pairs.map { $0.1 - shift }, phaseRadians: nil)
     }

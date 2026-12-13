@@ -122,8 +122,8 @@ struct SpeakerMeasurementLabQuasiAnechoicAnalyzer: Sendable {
         let flat=arrays.flatMap{$0}
         flat.withUnsafeBufferPointer { v in mean.withUnsafeMutableBufferPointer { o in
             _ = n60_measure_column_mean(v.baseAddress,UInt32(arrays.count),UInt32(o.count),0,o.baseAddress) } }
-        let meanArrival=repeatOut.map(\.directArrivalSeconds).reduce(0,+)/Double(repeatOut.count)
-        let meanBoundary=repeatOut.map(\.assumedReflectionBoundarySeconds).reduce(0,+)/Double(repeatOut.count)
+        let meanArrival=MeasurementCore.mean(repeatOut.map(\.directArrivalSeconds))
+        let meanBoundary=MeasurementCore.mean(repeatOut.map(\.assumedReflectionBoundarySeconds))
         return .init(sessionID:session.id,playbackSystemID:session.playbackSystemID,protocolID:p.id,protocolName:p.name,
             source:source,geometry:p.request.geometry,window:window,meanDirectArrivalSeconds:meanArrival,
             meanAssumedReflectionBoundarySeconds:meanBoundary,minimumReliableFrequencyHz:grid[first],

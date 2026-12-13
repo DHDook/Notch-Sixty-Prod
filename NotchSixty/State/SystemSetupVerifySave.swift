@@ -155,7 +155,7 @@ enum SystemSetupRoomInsights {
             decayBandHz.contains($0.frequencyHz) && $0.fitR2 >= RoomTreatmentAdvisorAnalyzer.minimumDecayFitR2
         }
         if !low.isEmpty, !insights.contains(where: { $0.id == "rt60" }) {
-            let mean = low.map(\.t20DerivedRT60Seconds).reduce(0, +) / Double(low.count)
+            let mean = MeasurementCore.mean(low.map(\.t20DerivedRT60Seconds))
             if mean >= longDecaySeconds {
                 insights.append(
                     SystemSetupRoomInsight(
