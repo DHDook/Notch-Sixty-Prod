@@ -1339,6 +1339,17 @@ struct StereoSignatureVUMeter: View {
                         .foregroundStyle(palette.logo)
                         .shadow(color: palette.brandingHighlight, radius: 0, y: dark ? -0.8 : 0.9)
                         .position(x: width * 0.50, y: height * 0.836)
+                    // The reference legend starts at the left meter window's edge, on the logo's centre line, so it lines up
+                    // with both instead of floating (owner, 12 Dec 2026).
+                    let leftWindow = windows[0].rect
+                    Text(VUFaceplateText.legend)
+                        .font(DesignType.caption.font.weight(.semibold).monospacedDigit())
+                        .tracking(1.2)
+                        .foregroundStyle(palette.branding.opacity(0.75))
+                        .fixedSize()
+                        .frame(width: leftWindow.width, alignment: .leading)
+                        .position(x: leftWindow.midX, y: height * 0.836)
+                        .accessibilityLabel("Output meters, 0 VU equals −18 dBFS")
                 } else {
                     Text("NOTCH SIXTY")
                         .font(.system(size: max(13, height * 0.085), weight: .regular, design: .default))

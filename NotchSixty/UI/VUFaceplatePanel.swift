@@ -117,15 +117,6 @@ struct VUFaceplatePanel: View {
             faceplateDark: faceplateDark)
             .frame(maxWidth: VUFaceplateLayout.meterWidth)
             .aspectRatio(3.64, contentMode: .fit)
-            .overlay(alignment: .bottomLeading) {
-                Text(VUFaceplateText.legend)
-                    .font(DesignType.caption.font.weight(.semibold).monospacedDigit())
-                    .tracking(1.2)
-                    .foregroundStyle(palette.branding.opacity(0.75))
-                    .padding(.leading, 28)
-                    .padding(.bottom, 22)
-                    .accessibilityLabel("Output meters, 0 VU equals −18 dBFS")
-            }
     }
 
     @MainActor
