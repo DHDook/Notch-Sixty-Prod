@@ -610,7 +610,7 @@ int32_t n60_anc_line_fit(const double *x, const double *y, uint32_t count, doubl
 double n60_anc_clock_drift_ppm(double driveSlope, double micSlope, double driveRate, double micRate);
 
 /* Probe onset: the first offset whose normalised correlation reaches max(minimum, 0.9 best), its event RMS against the
- * pre-event RMS (at least 64 frames). Returns OK or N60_ANC_ERR_QUALITY. */
+ * pre-event RMS (at least 64 frames). Returns OK, N60_ANC_ERR_QUALITY or N60_ANC_DESIGN_ERR_ALLOC (scratch allocation failed). */
 typedef struct n60_anc_probe_result {
     int32_t onset;
     double bestScore;
