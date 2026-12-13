@@ -127,7 +127,7 @@ struct ProductionAudioPathRow: View {
         // One line, like Output, Rate and Buffer: label and readout, slider, Mono (owner, 12 Dec 2026).
         HStack(spacing: DesignSpacing.s.pt) {
                 Text("Balance").font(DesignType.caption.font.weight(.semibold)).foregroundStyle(.secondary)
-                Text(ProductionDashboardView.balanceReadout(engine.playbackControlConfiguration.balance))
+                Text(ProductionDashboardView.balanceRowReadout(engine.playbackControlConfiguration.balance))
                     .monospacedDigit().foregroundStyle(.secondary)
                     .frame(width: 52, alignment: .leading)
                     .accessibilityIdentifier("dashboard.balanceReadout")
@@ -136,7 +136,7 @@ struct ProductionAudioPathRow: View {
                     get: { engine.playbackControlConfiguration.balance },
                     set: { value in perform { try engine.setChannelBalance(value) } }))
                     .frame(minWidth: 140)
-                    .help("Left/right balance. Center is unity on both channels. Double-click to re-center.")
+                    .help("Balance: \(ProductionDashboardView.balanceReadout(engine.playbackControlConfiguration.balance)). Center is unity on both channels. Double-click to re-center.")
                 Text("R").font(DesignType.caption.font.weight(.semibold)).foregroundStyle(.secondary)
                 Toggle("Mono", isOn: Binding(
                     get: { engine.playbackControlConfiguration.monoOutput },

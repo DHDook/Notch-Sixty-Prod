@@ -163,6 +163,10 @@ final class MonoOutputTests: XCTestCase {
         // Owner, 12 Dec 2026: Balance, its readout and Mono are one line, level with the Output picker; US spelling.
         XCTAssertEqual(ProductionDashboardView.balanceReadout(0), "Center")
         XCTAssertEqual(ProductionDashboardView.balanceReadout(-0.2), "L 20")
+        // The row shows a readout only off center (owner, 12 Dec 2026).
+        XCTAssertEqual(ProductionDashboardView.balanceRowReadout(0), "")
+        XCTAssertEqual(ProductionDashboardView.balanceRowReadout(0.001), "")
+        XCTAssertEqual(ProductionDashboardView.balanceRowReadout(0.15), "R 15")
         // The hosted harness cannot see SwiftUI pickers, labels or switch titles (DashboardRemoteGraduationTests), so the
         // one-line layout is checked by eye on the test build; the row's fit is covered by the test above.
     }
