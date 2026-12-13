@@ -17,8 +17,7 @@ final class DesignSizesTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "the flags-off matrix forces graduated flags off")
+        try requireGraduated(.designLanguage)
         let flags = FeatureFlags()
         flags.setEnabled(true, for: .designLanguage)
         flags.setEnabled(true, for: .activeAcousticsPage)

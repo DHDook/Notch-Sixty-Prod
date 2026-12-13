@@ -413,8 +413,7 @@ final class RoomCorrectionPageTimingTests: XCTestCase {
     }
 
     func testFlagIsListedAndGraduated() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "the flags-off matrix forces graduated flags off")
+        try requireGraduated(.pageTimingCorrection)
         XCTAssertTrue(FeatureFlag.all.contains(.pageTimingCorrection))
         XCTAssertTrue(FeatureFlag.pageTimingCorrection.graduated)
         XCTAssertEqual(FeatureFlag.pageTimingCorrection.id, "e38.page-timing-correction")

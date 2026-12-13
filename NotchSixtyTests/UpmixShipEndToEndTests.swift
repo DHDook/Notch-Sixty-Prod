@@ -22,8 +22,7 @@ final class UpmixShipEndToEndTests: XCTestCase {
 
     /// The flags-off matrix forces `e14.upmixer` off and off wins over a test override, so the cases that need the stage skip.
     private func skipUnderFlagsOffMatrix() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "the flags-off matrix forces graduated flags off")
+        try requireGraduated(.upmixer)
     }
 
     override func tearDown() {

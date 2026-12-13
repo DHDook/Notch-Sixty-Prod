@@ -15,8 +15,7 @@ final class E33ShipEndToEndPart5Tests: XCTestCase {
     /// the rest of the suite under the matrix and by the flag-off cases here in the normal run.
     override func setUpWithError() throws {
         try super.setUpWithError()
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "the flags-off matrix forces e33.page-enhancements off")
+        try requireGraduated(.eqPageEnhancements, because: "the flags-off matrix forces e33.page-enhancements off")
     }
 
     private let rates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]

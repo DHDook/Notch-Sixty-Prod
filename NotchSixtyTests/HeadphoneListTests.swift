@@ -10,8 +10,7 @@ final class HeadphoneListTests: XCTestCase {
     /// skip; `HeadphonesGraduationTests` covers the flags-off path.
     override func setUpWithError() throws {
         try super.setUpWithError()
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "e13.headphones-page is graduated; flag-on cases skip when graduated flags are forced off")
+        try requireGraduated(.headphonesPage, because: "e13.headphones-page is graduated; flag-on cases skip when graduated flags are forced off")
     }
 
     override func tearDown() {

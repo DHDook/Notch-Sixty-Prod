@@ -11,8 +11,7 @@ final class MeasureToVerifiedCorrectionTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "the flags-off matrix forces graduated flags off, and off wins over a test override")
+        try requireGraduated(.systemPages)
         flags.resetOverrides()
         flags.setEnabled(true, for: .systemPages)
     }
@@ -159,8 +158,7 @@ final class SystemPagesGraduationTests: XCTestCase {
         defer { flags.resetOverrides() }
         flags.setEnabled(false, for: .systemPages)
         XCTAssertFalse(flags.isEnabled(.systemPages))
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "off wins over a test override under the flags-off matrix")
+        try requireGraduated(.systemPages, because: "off wins over a test override under the flags-off matrix")
         flags.setEnabled(true, for: .systemPages)
         XCTAssertTrue(flags.isEnabled(.systemPages))
     }

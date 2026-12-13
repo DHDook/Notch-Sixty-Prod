@@ -51,6 +51,11 @@ so everything you need is in the task message, `CLAUDE.md`, the epic's section o
    an audio callback, run the realtime-reviewer agent and fix what it flags (while
    `ci/speed_mode.sh` prints `on`, start it with `model: "opus"`). At most two fix
    rounds; if still failing, push the branch, and return "BLOCKED" with the failure.
+   Flags-off check: before opening the PR, run the affected test classes a second time with
+   `TEST_RUNNER_NOTCHSIXTY_GRADUATED_FLAGS_OFF=1` set (the nightly flags-off pass; `pr.yml` reruns
+   changed test classes the same way). Any test that depends on a graduated flag being on starts
+   with `try requireGraduated(.flag)` (`NotchSixtyTests/GraduatedFlagSupport.swift`); never
+   hand-write an `XCTSkipIf` on the environment key. Zero failures in both modes.
 6. Use the plan-tracker agent (give it the PR title and a one-line summary) to tick the slice in `docs/PROGRAM_PLAN.md`, update
    `docs/epics/<EPIC>.md` Status, on this branch. Never edit `CLAUDE.md` for status.
 7. Commit, push with `git push -u origin <branch>`, get the PR text from the pr-writer agent,

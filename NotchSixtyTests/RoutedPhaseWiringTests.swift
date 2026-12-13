@@ -63,8 +63,7 @@ final class RoutedPhaseWiringTests: XCTestCase {
     // MARK: Session start (G45)
 
     func testSessionStartPlaysTheCachedCAtTheStandardRates() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
+        try requireGraduated(.crossoverPhaseModes)
         for rate in Self.standardRates {
             let label = "rate \(rate)"
             let compensated = routing(realisation: .phaseCompensated, corner: 1_913)
@@ -88,8 +87,7 @@ final class RoutedPhaseWiringTests: XCTestCase {
     }
 
     func testAMissingDesignIsRequestedAndPlaysMinimumPhaseUntilReady() async throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
+        try requireGraduated(.crossoverPhaseModes)
         let rate = 48_000.0
         let compensated = routing(realisation: .phaseCompensated, corner: 1_877)
         let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: [device(rate: rate)]))
@@ -137,8 +135,7 @@ final class RoutedPhaseWiringTests: XCTestCase {
     }
 
     func testTheBudgetIsTheSpeakersPages() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
+        try requireGraduated(.crossoverPhaseModes)
         let rate = 48_000.0
         let compensated = routing(realisation: .phaseCompensated, corner: 1_700)
         let key = try firstKey(compensated, rate: rate)
@@ -162,8 +159,7 @@ final class RoutedPhaseWiringTests: XCTestCase {
     // MARK: Republish and MIMO
 
     func testTheEditorsChoiceReachesThePublishedGraphAndItsLatency() async throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
+        try requireGraduated(.crossoverPhaseModes)
         let rate = 48_000.0
         let minimum = routing(realisation: .iir, corner: 1_867)
         let p = try plan(minimum, rate: rate)

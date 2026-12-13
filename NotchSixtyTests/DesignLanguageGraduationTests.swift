@@ -21,8 +21,7 @@ final class DesignLanguageGraduationTests: XCTestCase {
     }
 
     private func skipWhenGraduatedFlagsAreForcedOff() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "the nightly flags-off matrix forces graduated flags off; testFlagsOffPath covers that path")
+        try requireGraduated(.designLanguage, because: "the nightly flags-off matrix forces graduated flags off; testFlagsOffPath covers that path")
     }
 
     func testFlagIsGraduatedInReleaseAndALaunchArgumentTurnsItOff() {

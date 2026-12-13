@@ -64,6 +64,13 @@ depends on a graduated flag.
   `-NotchSixtyFeatures id1,-id2` (see Launch argument).
 - Flags that aren't in `FeatureFlag.all` are always off. A stale override left by a removed
   flag, or a mistyped launch argument, can't switch anything on.
+- **Tests that need a graduated flag on (E1).** The nightly flags-off pass and the PR flags-off
+  check run XCTest with `NOTCHSIXTY_GRADUATED_FLAGS_OFF=1`, which forces every graduated flag off
+  (off wins over a test override). A test that cannot run in that mode calls
+  `try requireGraduated(.flag)` (`NotchSixtyTests/GraduatedFlagSupport.swift`) first; it skips
+  only in that pass and names the flag. Do not hand-write an `XCTSkipIf` on
+  `FeatureFlags.graduatedOffEnvironmentKey`. `pr.yml` reruns the test classes a PR adds or
+  changes in that mode, so a missing `requireGraduated` fails the PR instead of the nightly.
 - All persisted keys live in `NotchSixty/State/PreferenceKeys.swift`. Never rename a stored key.
 
 ## Flag registry (11 Nov 2026)

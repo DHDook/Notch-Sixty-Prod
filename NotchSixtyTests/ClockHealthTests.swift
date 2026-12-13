@@ -350,8 +350,7 @@ final class ClockHealthTests: XCTestCase {
     /// fits both screen sizes. Bare `Text` rows are not reachable from a hosted view (G107), so the lines are read from the
     /// model the hosted card filled in its own refresh.
     func testHostedCardShowsDriftPhaseAndAlarmLinesAtBothScreenSizes() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
+        try requireGraduated(.clockSync)
         let flags = FeatureFlags()
         flags.setEnabled(true, for: .clockSync)
         defer { flags.resetOverrides() }

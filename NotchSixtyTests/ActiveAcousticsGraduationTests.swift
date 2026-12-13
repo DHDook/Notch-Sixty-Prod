@@ -12,8 +12,7 @@ extension ClassAEndToEndTests {
     private var graduatedRates: [Double] { [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000] }
 
     private func skipUnderFlagsOffMatrix() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "the flags-off matrix forces graduated flags off")
+        try requireGraduated(.activeAcousticsPage)
     }
 
     private func microphone(rate: Double) -> AudioInputDevice {
