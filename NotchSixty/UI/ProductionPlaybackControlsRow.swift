@@ -96,7 +96,7 @@ struct ProductionPlaybackControlsRow: View {
                 Text("Input").font(DesignType.caption.font.weight(.semibold)).foregroundStyle(.secondary)
                     .frame(width: 44, alignment: .leading)
                 // The engine has one program input today: the device-scoped process tap on the selected output. A choice
-                // between the tap and the optional virtual driver arrives with E36 (G95).
+                // between the tap and the optional virtual driver arrives with E36 (G100).
                 Text("System audio (process tap)").foregroundStyle(.secondary)
                     .help("Notch Sixty hears the audio your apps send to the selected output.")
                 Spacer(minLength: 0)
