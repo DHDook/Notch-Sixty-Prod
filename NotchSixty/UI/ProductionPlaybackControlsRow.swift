@@ -24,9 +24,9 @@ struct ProductionPlaybackControlsRow: View {
             Text("Playback").font(DesignType.sectionTitle.font)
             ViewThatFits(in: .horizontal) {
                 // Two columns: Output and Input on the left, Balance and Mono on the right, both left-aligned to a column.
-                HStack(alignment: .top, spacing: DesignSpacing.l.pt) {
+                HStack(alignment: .firstTextBaseline, spacing: DesignSpacing.l.pt) {
                     devices.fixedSize(horizontal: true, vertical: false)
-                    balanceAndMono.frame(minWidth: 320, maxWidth: 420, alignment: .leading)
+                    balanceAndMono.frame(minWidth: 400, maxWidth: 480, alignment: .leading)
                     Spacer(minLength: 0)
                 }
                 VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
@@ -116,20 +116,19 @@ struct ProductionPlaybackControlsRow: View {
     }
 
     private var balanceAndMono: some View {
-        VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
-            HStack {
+        // One line, like Output, Rate and Buffer: label and readout, slider, Mono (owner, 12 Dec 2026).
+        HStack(spacing: DesignSpacing.s.pt) {
                 Text("Balance").font(DesignType.caption.font.weight(.semibold)).foregroundStyle(.secondary)
-                Spacer()
                 Text(ProductionDashboardView.balanceReadout(engine.playbackControlConfiguration.balance))
                     .monospacedDigit().foregroundStyle(.secondary)
-            }
-            HStack(spacing: DesignSpacing.s.pt) {
+                    .frame(width: 52, alignment: .leading)
+                    .accessibilityIdentifier("dashboard.balanceReadout")
                 Text("L").font(DesignType.caption.font.weight(.semibold)).foregroundStyle(.secondary)
                 ProductionBalanceBar(balance: Binding(
                     get: { engine.playbackControlConfiguration.balance },
                     set: { value in perform { try engine.setChannelBalance(value) } }))
                     .frame(minWidth: 140)
-                    .help("Left/right balance. Centre is unity on both channels. Double-click to recentre.")
+                    .help("Left/right balance. Center is unity on both channels. Double-click to re-center.")
                 Text("R").font(DesignType.caption.font.weight(.semibold)).foregroundStyle(.secondary)
                 Toggle("Mono", isOn: Binding(
                     get: { engine.playbackControlConfiguration.monoOutput },
@@ -140,7 +139,6 @@ struct ProductionPlaybackControlsRow: View {
                     .accessibilityLabel("Mono")
                     .accessibilityHint("Plays the sum of left and right on both speakers")
                     .accessibilityIdentifier("dashboard.mono")
-            }
         }
     }
 }
