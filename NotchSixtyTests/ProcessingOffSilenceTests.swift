@@ -684,6 +684,51 @@ final class ProcessingOffSilenceTests: XCTestCase {
         engine.stop()
     }
 
+    /// G32 race, recovery: the take overtakes a paused silent start, the task's session ends and releases the claim
+    /// while the old start is still parked, then the start resumes and bails. The output must be silenced again.
+    func testTheOutputIsSilencedAgainWhenAnOvertakenStartBailsAfterTheClaimWasReleased() async throws {
+        let engine = try makeEngine()
+        let silence = makeSilence(engine)
+        silence.takeSettle = .milliseconds(30)
+        let second = try makeSession(rate: 48_000)
+        var attempts = 0
+        var resume: CheckedContinuation<Void, Never>?
+        weak var droppedRack: AudioUnitLiveRackRuntime?
+        silence.startSilent = { [unowned engine] in
+            attempts += 1
+            if attempts == 1 {
+                let generation = engine.transport.processingOffTakeGeneration
+                await withCheckedContinuation { resume = $0 }
+                // The rack this overtaken start built is dropped when it bails.
+                let rack = try AudioUnitLiveRackRuntime(
+                    format: AudioUnitRackProcessingFormat(sampleRate: 48_000, channelCount: 2, maximumFramesPerSlice: 512),
+                    totalLatencyFrames: 0,
+                    stages: [AudioUnitLiveBypassStage(slotIndex: 0, component: nil, channelCount: 2, latencyFrames: 0)],
+                    componentsBySlot: [nil])
+                droppedRack = rack
+                _ = try engine.startSilentWhileOff(ifTakeGeneration: generation)
+                return
+            }
+            engine.transport.setProcessingOffHold(true)
+            try engine.installTestingStereoSession(second)
+        }
+        silence.startSilentIfOff()
+        try await Self.until { resume != nil }
+
+        engine.takeDeviceFromProcessingOffHold()
+        try runStartStates(engine)  // the task's own session
+        engine.stop()  // the task ends; the claim is released after the settle delay
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(attempts, 1, "the parked start still blocks a second one until it ends")
+
+        resume?.resume()
+        try await Self.until { attempts == 2 }
+        await silence.silentStartTask?.value
+        XCTAssertTrue(engine.transportSession === second, "silenced again after the overtaken start bailed")
+        XCTAssertNil(droppedRack, "the rack of the overtaken start is released")
+        engine.stop()
+    }
+
     func testATaskThatNeverStartsASessionStillGetsTheOutputSilencedAgain() async throws {
         let engine = try makeEngine()
         let silence = makeSilence(engine)

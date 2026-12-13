@@ -324,10 +324,18 @@ final class ProcessingOffSilenceCoordinator {
         guard holdAllowed, !deviceTaken, silentStartTask == nil, let startSilent else { return }
         silentStartRefusal = nil
         engine?.transport.processingOffStartInFlight = true
+        let generation = engine?.transport.processingOffTakeGeneration
         silentStartTask = Task { @MainActor [weak self] in
-            do { try await startSilent() } catch { self?.silentStartRefusal = error.localizedDescription }
+            var failed = false
+            do { try await startSilent() } catch { failed = true; self?.silentStartRefusal = error.localizedDescription }
             self?.silentStartTask = nil
             self?.engine?.transport.processingOffStartInFlight = false
+            // A take overtook this start and its claim was released while the start was parked (so the release could not
+            // start a new one): the start installed nothing, so silence the output again now.
+            if !failed, let self, let engine = self.engine, generation != engine.transport.processingOffTakeGeneration,
+               !self.deviceTaken, engine.lifecycleState == .idle, !engine.transportActive {
+                self.startSilentIfOff()
+            }
             self?.reconcile()
         }
         reconcile()
