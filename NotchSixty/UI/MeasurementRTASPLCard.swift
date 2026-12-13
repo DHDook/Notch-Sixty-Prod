@@ -22,7 +22,7 @@ struct MeasurementRTASPLCard: View {
                 calibrationRow
                 loggingRow
                 if monitor.overrunFrames > 0 {
-                    Text("The analyser fell behind and dropped \(monitor.overrunFrames) frames.")
+                    Text("The analyzer fell behind and dropped \(monitor.overrunFrames) frames.")
                         .font(DesignType.caption.font).foregroundStyle(StatusLevel.attention.color)
                 }
                 if let error = monitor.lastError ?? logMessage {
@@ -153,6 +153,6 @@ struct RTABandsPlot: View {
                     .font(DesignType.caption.font).foregroundStyle(.secondary).padding(DesignSpacing.xs.pt)
             }
         }
-        .accessibilityLabel("Real-time analyser bands")
+        .accessibilityLabel("Real-time analyzer bands")
     }
 }

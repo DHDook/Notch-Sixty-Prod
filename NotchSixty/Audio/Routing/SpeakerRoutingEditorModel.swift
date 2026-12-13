@@ -430,7 +430,7 @@ final class SpeakerRoutingEditorModel: ObservableObject {
         case .invalidDelay(let way): return "\(way): delay must be zero or more."
         case .invalidEQ(let way): return "\(way): an EQ section is out of range."
         case .invalidLimiter(let way): return "\(way): a limiter setting is out of range."
-        case .invalidLinearisation(let way): return "\(way): the driver measurement for linearisation is not usable."
+        case .invalidLinearisation(let way): return "\(way): the driver measurement for linearization is not usable."
         case .matrixGainOutOfRange: return "A matrix gain is out of range."
         case .tooManyEntries(let endpoint):
             return "Output channel \(endpoint.channelIndex + 1) has more than \(N60_ROUTE_MAX_ENTRIES) feeds."
@@ -449,7 +449,7 @@ final class SpeakerRoutingEditorModel: ObservableObject {
         case .invalidLinkwitz(let way): return "\(way): the Linkwitz transform needs frequencies from 1 Hz to 0.49 of the sample rate and Q from 0.1 to 20."
         case .invalidImportedFIR(let way, let reason): return "\(way): the imported FIR is not usable: \(reason)."
         case .importedFIRConflict(let way):
-            return "\(way): an imported FIR cannot be used with a linear-phase or phase-compensated crossover or a driver linearisation; clear one of them."
+            return "\(way): an imported FIR cannot be used with a linear-phase or phase-compensated crossover or a driver linearization; clear one of them."
         case .importedFIRLatency(let way, let ms):
             return "\(way): the imported FIR would add \(Int(ms.rounded())) ms of latency to every output; the limit is \(Int(RoutingImportedFIR.maxLatencyMilliseconds)) ms."
         }
@@ -467,10 +467,10 @@ final class SpeakerRoutingEditorModel: ObservableObject {
             return "\(sourceName(source)) feeds nothing."
         case .linearisationSkipped(let way, let reason):
             switch reason {
-            case .lowLatencyMode: return "\(way): driver linearisation is off in low-latency mode."
+            case .lowLatencyMode: return "\(way): driver linearization is off in low-latency mode."
             case .latencyCap(let ms):
-                return "\(way): driver linearisation skipped; it would add \(Int(ms)) ms of latency to every output."
-            case .designFailed: return "\(way): driver linearisation could not be designed from this measurement."
+                return "\(way): driver linearization skipped; it would add \(Int(ms)) ms of latency to every output."
+            case .designFailed: return "\(way): driver linearization could not be designed from this measurement."
             }
         case .speakerAcrossDevices(let speaker, let devices):
             return "\(speaker): its ways are on \(devices.count) devices (\(devices.joined(separator: ", "))). "
@@ -495,7 +495,7 @@ final class SpeakerRoutingEditorModel: ObservableObject {
         case .overBudget(nil):
             return "phase compensation needs more latency than the largest budget allows; the crossover plays minimum phase."
         case .tooLong:
-            return "the phase compensation with the driver linearisation is longer than the FIR engine takes; the crossover plays minimum phase."
+            return "the phase compensation with the driver linearization is longer than the FIR engine takes; the crossover plays minimum phase."
         case .designFailed: return "phase compensation could not be designed for these crossovers; the crossover plays minimum phase."
         }
     }
@@ -1010,7 +1010,7 @@ extension SpeakerRoutingEditorModel {
             return "That driver no longer exists."
         }
         if target.linearisation != nil || (target.realisation != .iir && (target.highPass != nil || target.lowPass != nil)) {
-            return "This driver already has a linear-phase or phase-compensated crossover or a linearisation; clear it first (one FIR per driver)."
+            return "This driver already has a linear-phase or phase-compensated crossover or a linearization; clear it first (one FIR per driver)."
         }
         let fir: RoutingImportedFIR
         do { fir = try RoutingFIRImport.parse(data, fileName: fileName, sessionRate: context.sampleRate) } catch {

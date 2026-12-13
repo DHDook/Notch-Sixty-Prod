@@ -57,7 +57,7 @@ final class MIMOGraphTreatment: ObservableObject {
             case .outputUnknown: return "Select an output device before arming."
             case .alreadyArmed: return "Room treatment is already armed."
             case .noProbeTicket: return "No treated measurement is approved for this design."
-            case .programmeNotStopped: return "Stop programme playback before the treated measurement."
+            case .programmeNotStopped: return "Stop program playback before the treated measurement."
             }
         }
     }

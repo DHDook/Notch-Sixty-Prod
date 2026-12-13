@@ -52,7 +52,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         case .shortcuts: return ["Keyboard Shortcuts", "Media Keys"]
         case .privacy: return ["Permissions"]
         case .data: return ["Backup & Restore", "Automatic Backups", "Reset & Erase"]
-        case .about: return ["About", "Licences", "Privacy Statement", "Help & Support"]
+        case .about: return ["About", "Licenses", "Privacy Statement", "Help & Support"]
         }
     }
 }
@@ -91,13 +91,13 @@ struct SettingsAboutView: View {
             LabeledContent("Version") { Text(version).monospacedDigit() }
             LabeledContent("Build") { Text(build).monospacedDigit() }
         }
-        card("Licences", "doc.text") {
-            Text("Notch Sixty includes open-source software. Its licence and acknowledgements are listed here.")
+        card("Licenses", "doc.text") {
+            Text("Notch Sixty includes open-source software. Its license and acknowledgements are listed here.")
                 .font(DesignType.caption.font)
                 .foregroundStyle(.secondary)
-            DisclosureGroup("Show licences and acknowledgements", isExpanded: $showsLicences) {
+            DisclosureGroup("Show licenses and acknowledgements", isExpanded: $showsLicences) {
                 ScrollView {
-                    Text(licenceText ?? "The licence text could not be found in this build.")
+                    Text(licenceText ?? "The license text could not be found in this build.")
                         .font(DesignType.caption.font.monospaced())
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)

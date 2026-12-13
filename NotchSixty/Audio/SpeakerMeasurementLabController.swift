@@ -199,7 +199,7 @@ final class SpeakerMeasurementLabController: ObservableObject {
             requiresWork: true,
             hasWork: session != nil && nextStep != nil,
             transportActive: activeTransport != nil,
-            busyDescription: state == .measuring ? "measuring" : (state == .analyzing ? "being analysed" : nil),
+            busyDescription: state == .measuring ? "measuring" : (state == .analyzing ? "being analyzed" : nil),
             stateAllowsStart: state == .ready || state == .reviewing))
     }
 

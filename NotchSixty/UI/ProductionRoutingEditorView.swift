@@ -471,7 +471,7 @@ struct ProductionRoutingEditorView: View {
             }
             if !commissioning.unconfirmed.isEmpty {
                 Label(
-                    "Programme audio is held until each new or changed driver is identified (\(commissioning.unconfirmed.count) to go).",
+                    "Program audio is held until each new or changed driver is identified (\(commissioning.unconfirmed.count) to go).",
                     systemImage: "shield.lefthalf.filled").font(DesignType.label.font).foregroundStyle(.orange)
                 if let id = commissioning.checkWay {
                     Text("Identify \(commissioning.wayName(id)) and say whether that driver sounded.").font(DesignType.label.font)
@@ -483,7 +483,7 @@ struct ProductionRoutingEditorView: View {
                     Button("Start the check") { commissioning.beginCheck() }
                         .disabled(engine.lifecycleState != .running)
                     if engine.lifecycleState != .running {
-                        Text("Start audio first. Programme audio stays silent until the check is done.")
+                        Text("Start audio first. Program audio stays silent until the check is done.")
                             .font(DesignType.caption.font).foregroundStyle(.secondary)
                     }
                 }
@@ -659,7 +659,7 @@ struct ProductionRoutingEditorView: View {
     private func linearisationRow(way: RoutedWay) -> some View {
         let state = model.linearisationState(way.id)
         return HStack(spacing: DesignSpacing.m.pt) {
-            Text("Driver linearisation").font(DesignType.caption.font)
+            Text("Driver linearization").font(DesignType.caption.font)
             Text(state == .active ? "On" : state == .bypassed ? "Bypassed (A)" : "Off")
                 .font(DesignType.caption.font).foregroundStyle(.secondary)
             Spacer()

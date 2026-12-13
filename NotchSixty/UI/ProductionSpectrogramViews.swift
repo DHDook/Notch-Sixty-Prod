@@ -3,7 +3,7 @@ import SwiftUI
 /// Text for the E33 S9 views; plain so the tests can check it.
 enum SpectrogramText {
     static let note = "Output level against time (left is oldest) and frequency (20 Hz at the bottom, log scale), "
-        + "from a mono mix of the output. Colour runs from −100 dBFS (dark) to 0 dBFS (bright)."
+        + "from a mono mix of the output. Color runs from −100 dBFS (dark) to 0 dBFS (bright)."
     static let bitNote = "Which of the 24 fixed-point bits of the program input have been both 0 and 1 since the page was "
         + "opened or Reset. A word shorter than 24 bits leaves its low bits still; a gain-scaled word shows every bit "
         + "active but sits on a coarser grid, and reads as scaled."

@@ -95,10 +95,10 @@ struct ProductionFeedForwardShadowCard: View {
             case .waiting(let reason):
                 Text("Echo removal waiting: \(reason).")
             case .searching:
-                Text("Echo removal: aligning to the programme.")
+                Text("Echo removal: aligning to the program.")
             case .locked:
                 if let removal = echo.removalDB {
-                    Text(String(format: "Echo removal: %.1f dB of the speakers' programme taken out of the reference (offset %d samples).", removal, echo.offsetSamples))
+                    Text(String(format: "Echo removal: %.1f dB of the speakers' program taken out of the reference (offset %d samples).", removal, echo.offsetSamples))
                 } else {
                     Text("Echo removal: aligned.")
                 }

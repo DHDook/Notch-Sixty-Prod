@@ -66,7 +66,7 @@ extension MeasurementAnalysisSource {
     static func library(_ record: MeasurementRecord, from library: MeasurementLibrary) throws -> MeasurementAnalysisSource {
         try record.requireImpulseResponse()
         guard record.hasImpulseResponse else {
-            throw MeasurementLibraryError.incompatible("\(record.name) is a curve only, with no impulse response to analyse.")
+            throw MeasurementLibraryError.incompatible("\(record.name) is a curve only, with no impulse response to analyze.")
         }
         return MeasurementAnalysisSource(
             id: "library-\(record.id.uuidString)", kind: .library, title: record.name,

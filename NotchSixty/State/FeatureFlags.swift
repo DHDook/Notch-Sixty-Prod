@@ -272,7 +272,7 @@ extension FeatureFlag {
     /// (available behind the Developer menu only); the flag-cleanup phase removes it.
     static let benchKit = FeatureFlag(
         id: "e22.bench-kit",
-        title: "Bench check catalogue",
+        title: "Bench check catalog",
         epic: "E22"
     )
     /// E36: the optional Notch Sixty virtual audio driver as a second input path beside the process tap (S1 adds the input-source

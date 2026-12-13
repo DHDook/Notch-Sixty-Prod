@@ -119,7 +119,7 @@ struct UpmixSpeakerRole: Equatable, Identifiable {
     var shareText: String {
         switch share {
         case .front: return "Stereo pair"
-        case .centre: return "Centre"
+        case .centre: return "Center"
         case .ambience: return "Ambience"
         case .none: return "Not used"
         }
@@ -168,7 +168,7 @@ final class UpmixController: ObservableObject {
         self.profiles = profiles
     }
 
-    static let explanation = "Spreads a stereo source over all your speakers: a centre from what sits in the middle of the image, and ambience to the surrounds and heights. A real multichannel source (a film in 5.1, for example) passes through unchanged. It adds about 20 ms of delay."
+    static let explanation = "Spreads a stereo source over all your speakers: a center from what sits in the middle of the image, and ambience to the surrounds and heights. A real multichannel source (a film in 5.1, for example) passes through unchanged. It adds about 20 ms of delay."
 
     var enabled: Bool { engine.upmixEnabled }
     var strength: Double { engine.upmixStrength }

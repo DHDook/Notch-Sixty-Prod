@@ -90,9 +90,9 @@ final class EQSessionReachTests: XCTestCase {
         XCTAssertEqual(EQSessionReach.pageText(shape: five, mode: .linked, virtualSpeakers: false),
                        "Applies to all speakers except the LFE")
         XCTAssertEqual(EQSessionReach.pageText(shape: five, mode: .independent, virtualSpeakers: false),
-                       "Applies to the left and right pairs; centre, LFE pass through")
+                       "Applies to the left and right pairs; center, LFE pass through")
         XCTAssertTrue(EQSessionReach.pageText(shape: five, mode: .midSide, virtualSpeakers: false)
-            .contains("the centre takes the mid bands"))
+            .contains("the center takes the mid bands"))
         XCTAssertTrue(EQSessionReach.pageText(shape: five, mode: .linked, virtualSpeakers: true)
             .hasSuffix("before binaural rendering)"))
         XCTAssertEqual(EQSessionReach.pageText(shape: try shape(.stereo), mode: .linked, virtualSpeakers: false),

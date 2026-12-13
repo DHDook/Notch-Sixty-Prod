@@ -1488,7 +1488,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
                 verificationSummary = .make(report: nil, designKind: kind, failure: error.localizedDescription)
             } else {
                 let reason = error is CancellationError
-                    ? "Verification was cancelled; the correction was reverted." : error.localizedDescription
+                    ? "Verification was canceled; the correction was reverted." : error.localizedDescription
                 failVerification(reason: reason)
             }
         }

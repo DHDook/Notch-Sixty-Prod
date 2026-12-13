@@ -730,7 +730,7 @@ final class QuietZoneFeedForwardShadow: ObservableObject {
         case UInt32(N60_FF_ECHO_SEARCHING):
             readout.alignment = .searching
         default:
-            readout.alignment = .waiting(snapshot.alignmentNote ?? "waiting for programme")
+            readout.alignment = .waiting(snapshot.alignmentNote ?? "waiting for program")
         }
         removalWatch.observe(
             locked: s.echoState == UInt32(N60_FF_ECHO_LOCKED), removalDB: readout.removalDB,

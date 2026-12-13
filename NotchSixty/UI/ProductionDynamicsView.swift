@@ -1183,7 +1183,7 @@ struct ProductionDynamicsView: View {
         )
     }
 
-    static let autoMakeupHelp = "Sets makeup gain to restore the level this stage removes at a typical programme level of -18 dBFS, from the threshold, ratio and knee. Turning it off keeps the current value."
+    static let autoMakeupHelp = "Sets makeup gain to restore the level this stage removes at a typical program level of -18 dBFS, from the threshold, ratio and knee. Turning it off keeps the current value."
 
     private func preserveEnabledReset<Value>(_ keyPath: WritableKeyPath<DynamicsConfiguration, Value>, defaultValue: Value) {
         update { $0[keyPath: keyPath] = defaultValue }

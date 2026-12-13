@@ -398,7 +398,7 @@ struct UnifiedGraphConfiguration: Equatable, Sendable {
         // core ranks CORE_DYNAMICS after AMBIENT (see the decision above).
         let compressorBeforeAmbient = !hasPostConvolver || canonical || stereo.ambient != nil
         if let taps = analyserTaps {
-            guard programLanes == 2 else { throw UnifiedGraphError.unsupportedConfiguration("analyser taps need two lanes") }
+            guard programLanes == 2 else { throw UnifiedGraphError.unsupportedConfiguration("analyzer taps need two lanes") }
             add(N60_STAGE_ANALYSER_TAP_EQ, Self.analyserTapEQStageId, mask: programMask,
                 capacity: UnifiedGraphAnalyserTaps.capacityFrames, params: [taps.eqDemand ? 1 : 0])
         }

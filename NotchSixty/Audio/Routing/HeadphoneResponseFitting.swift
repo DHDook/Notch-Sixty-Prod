@@ -257,7 +257,7 @@ enum HeadphoneAutoFitter {
             warnings.append("The boosts need \(headroom) dB of digital attenuation, so playback will be quieter.")
         }
         if left.after >= left.before || right.after >= right.before {
-            warnings.append("At least one ear received no modelled improvement.")
+            warnings.append("At least one ear received no modeled improvement.")
         }
         warnings.append("A response fit is not an individual ear calibration. Check seal, coupling and safe listening levels.")
         return HeadphoneAutoFitResult(

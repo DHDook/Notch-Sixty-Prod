@@ -74,7 +74,7 @@ final class Speaker3DController: ObservableObject {
         return true
     }
 
-    static let explanation = "Cancels the sound of each speaker at the opposite ear, so a stereo recording can place sounds around you. It works for one listener sitting centred between the speakers; moving off centre or turning your head weakens it."
+    static let explanation = "Cancels the sound of each speaker at the opposite ear, so a stereo recording can place sounds around you. It works for one listener sitting centered between the speakers; moving off center or turning your head weakens it."
 
     func setEnabled(_ enabled: Bool) { edit { $0.enabled = enabled } }
     func setStrength(_ strength: Double) {

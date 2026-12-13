@@ -30,8 +30,8 @@ enum DynamicsStartingPoint: String, CaseIterable, Identifiable, Sendable {
     var intent: String {
         switch self {
         case .lateNight: return "Quiet scenes stay audible and loud scenes are held down, so the loudness range is small and dialogue stays clear at low volume."
-        case .clearDialogue: return "Speech is lifted against the rest of the programme, with a gentle compressor and a safe ceiling."
-        case .evenVolume: return "Different programmes, ads and tracks play at about the same loudness, without squashing each one."
+        case .clearDialogue: return "Speech is lifted against the rest of the program, with a gentle compressor and a safe ceiling."
+        case .evenVolume: return "Different programs, ads and tracks play at about the same loudness, without squashing each one."
         case .protectSpeakers: return "A lower ceiling and automatic headroom so loud passages cannot overdrive the speakers. No level shaping otherwise."
         }
     }
@@ -39,8 +39,8 @@ enum DynamicsStartingPoint: String, CaseIterable, Identifiable, Sendable {
     /// The Dynamics processors the recipe turns on, for the menu's help text and the tests.
     var processorsOn: [String] {
         switch self {
-        case .lateNight: return ["Compressor", "Dialogue leveller", "Limiter"]
-        case .clearDialogue: return ["Dialogue leveller", "Compressor", "Limiter"]
+        case .lateNight: return ["Compressor", "Dialogue leveler", "Limiter"]
+        case .clearDialogue: return ["Dialogue leveler", "Compressor", "Limiter"]
         case .evenVolume: return ["LUFS Match", "Compressor", "Limiter"]
         case .protectSpeakers: return ["Limiter", "Automatic headroom"]
         }
@@ -122,7 +122,7 @@ enum DynamicsLevelStacking {
     static func activeNames(in d: DynamicsConfiguration) -> [String] {
         var names: [String] = []
         if d.loudnessMatch.enabled { names.append("LUFS Match") }
-        if d.dialogueRelativeLeveler.enabled { names.append("Dialogue leveller") }
+        if d.dialogueRelativeLeveler.enabled { names.append("Dialogue leveler") }
         if d.gainRider.enabled { names.append("Gain rider") }
         if d.automaticHeadroom.enabled { names.append("Automatic headroom") }
         if d.compressor.enabled { names.append("Compressor") }

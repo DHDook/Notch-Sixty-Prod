@@ -13,7 +13,7 @@ enum ActiveQuietZoneStatus: String, Codable, Equatable, Sendable {
         case .observe: return "Observe"
         case .eligible: return "Eligible"
         case .probing: return "Probing"
-        case .cancelling: return "Cancelling"
+        case .cancelling: return "Canceling"
         case .hold: return "Hold"
         case .fault: return "Fault"
         }

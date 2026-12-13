@@ -83,7 +83,7 @@ struct ProductionHeadFollowCard: View {
     private var placementSection: some View {
         DisclosureGroup("Camera position") {
             VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
-                Text("Where the camera is, in centimetres in the room frame you use for the listening seats (x and y along the floor, height up) and the direction it faces, in degrees from the x axis. Changing it clears the saved seats and switches head follow off.")
+                Text("Where the camera is, in centimeters in the room frame you use for the listening seats (x and y along the floor, height up) and the direction it faces, in degrees from the x axis. Changing it clears the saved seats and switches head follow off.")
                     .font(DesignType.caption.font)
                     .foregroundStyle(.secondary)
                 placementField("Room x (cm)", \.x, scale: 100)

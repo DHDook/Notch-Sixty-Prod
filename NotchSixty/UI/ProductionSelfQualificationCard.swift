@@ -10,7 +10,7 @@ struct ProductionSelfQualificationCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
             Text("Self-qualification").font(DesignType.sectionTitle.font)
-            Text("Qualify this setup yourself: Notch Sixty checks your measurements and design, then measures the treated result at each seat before it lets you arm. Programme audio stops while it measures.")
+            Text("Qualify this setup yourself: Notch Sixty checks your measurements and design, then measures the treated result at each seat before it lets you arm. Program audio stops while it measures.")
                 .font(DesignType.caption.font).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             ForEach(flow.steps) { line in row(line) }
             if !flow.evidenceSummary.isEmpty {

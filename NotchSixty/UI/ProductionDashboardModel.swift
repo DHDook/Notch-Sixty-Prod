@@ -230,7 +230,7 @@ enum DashboardModel {
             let n = i.unconfirmedWays
             items.append(.init(
                 kind: .routingUnconfirmed,
-                text: "Programme audio is held: \(n) \(n == 1 ? "driver has" : "drivers have") not been identified since the routing changed.",
+                text: "Program audio is held: \(n) \(n == 1 ? "driver has" : "drivers have") not been identified since the routing changed.",
                 buttonTitle: "Open Speakers", destination: .init(.speakers), isWarning: true))
         }
         if i.mutedOrSoloedWays > 0 {

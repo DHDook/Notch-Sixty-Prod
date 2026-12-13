@@ -147,7 +147,7 @@ enum SpeakerMeasurementLabBlockReason: Equatable, Sendable {
         case .transport(let reason):
             return reason.message
         case .legacyBusTargetRetired(let bus):
-            return "\(bus.displayName) was measured through the old output buses, which no longer exist. Pick the driver from the routing matrix instead; the stored capture is kept but not analysed."
+            return "\(bus.displayName) was measured through the old output buses, which no longer exist. Pick the driver from the routing matrix instead; the stored capture is kept but not analyzed."
         case .authenticatedSharedClockRequired:
             return "Coherent mains/sub timing requires authenticated shared playback/capture clock provenance; independent source sweeps are not sufficient."
         case .routedWayAcquisitionUnavailable:

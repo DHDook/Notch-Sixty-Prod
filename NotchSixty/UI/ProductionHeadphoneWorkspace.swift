@@ -1174,7 +1174,7 @@ struct ProductionHeadphoneWorkspace: View {
             HStack {
                 Text("Head radius").frame(width: 130, alignment: .leading)
                 Slider(value: $draft.crossfeed.headRadiusMeters, in: 0.06...0.12, step: 0.0025)
-                    .designSlider("Crossfeed head radius", value: draft.crossfeed.headRadiusMeters, unit: .plain("metres"))
+                    .designSlider("Crossfeed head radius", value: draft.crossfeed.headRadiusMeters, unit: .plain("meters"))
                 Text("\(draft.crossfeed.headRadiusMeters * 100, specifier: "%.2f") cm")
                     .monospacedDigit().frame(width: 68, alignment: .trailing)
             }

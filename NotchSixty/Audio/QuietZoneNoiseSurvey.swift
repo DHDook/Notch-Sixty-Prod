@@ -132,7 +132,7 @@ enum QuietZoneNoiseSurvey {
             statements.append("No steady low-frequency noise stands out here, so there is little for Quiet Zone to cancel.")
         }
         if !tonal.isEmpty {
-            statements.append("Steady tones found at \(list(tonal.map(\.centerHz))) Hz can be cancelled without a reference microphone.")
+            statements.append("Steady tones found at \(list(tonal.map(\.centerHz))) Hz can be canceled without a reference microphone.")
         }
         if !ref.isEmpty {
             statements.append(coherence == nil
@@ -140,7 +140,7 @@ enum QuietZoneNoiseSurvey {
                 : "Low-frequency noise at \(list(ref.map(\.centerHz))) Hz is limited by how well the reference microphone hears it.")
         }
         if !masking.isEmpty {
-            statements.append("Noise above 150 Hz cannot be cancelled. Ambient compensation masking can help; you choose.")
+            statements.append("Noise above 150 Hz cannot be canceled. Ambient compensation masking can help; you choose.")
         }
         statements.append("Loudness figures are estimates, not ISO 532 or DIN 45680 values.")
         return QuietZoneNoiseSurveyReport(
@@ -154,7 +154,7 @@ enum QuietZoneNoiseSurvey {
     /// Setup guidance for near-field placement.
     static let nearFieldGuidance = [
         "Put a speaker close to the listening position (bedside or behind the headrest). Near-field speakers are the strongest actuators for a small quiet zone.",
-        "Place the seat microphone where the head will be, and keep the head within a few centimetres of it.",
+        "Place the seat microphone where the head will be, and keep the head within a few centimeters of it.",
         "Keep the reference microphone between the noise source and the seat, as far ahead as practical."
     ]
 

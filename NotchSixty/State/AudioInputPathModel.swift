@@ -64,7 +64,7 @@ struct AudioInputPathPresentation: Equatable {
     /// E36 S7 (G22): the programme layouts the driver carries. 3.1, 5.1.2 and 9.1.6 have no protocol code (decided: they stay
     /// on the tap path; a new code would need a driver protocol bump for layouts almost nothing sends).
     static let supportedLayoutsNote =
-        "The driver carries stereo, 5.1, 7.1, 5.1.4 and 7.1.4 programmes. 3.1, 5.1.2 and 9.1.6 are not supported on the driver path; use the default capture path for them."
+        "The driver carries stereo, 5.1, 7.1, 5.1.4 and 7.1.4 programs. 3.1, 5.1.2 and 9.1.6 are not supported on the driver path; use the default capture path for them."
 
     static let crashWarning =
         "If Notch Sixty stops unexpectedly while the driver path is on, macOS goes back to a real output within a few seconds and plays it unprocessed. With active speakers (no passive crossover) that can be very loud or unbalanced, so turn the volume down before using the driver path."

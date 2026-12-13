@@ -49,7 +49,7 @@ struct Speaker3DCard: View {
                 ) { controller.setHalfAngle($0) }
                 sliderRow(
                     "Distance to each speaker", value: \.distanceMeters, range: Speaker3DSettings.distanceRange,
-                    step: 0.05, unit: .plain("metres"), text: String(format: "%.2f m", shown.distanceMeters),
+                    step: 0.05, unit: .plain("meters"), text: String(format: "%.2f m", shown.distanceMeters),
                     id: "speaker3d-distance"
                 ) { controller.setDistance($0) }
                 ViewThatFits(in: .horizontal) {

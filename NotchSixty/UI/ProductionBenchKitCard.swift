@@ -50,7 +50,7 @@ struct ProductionBenchKitCard: View {
     private var selected: BenchCheck? { catalogue?.check(selectedID ?? "") }
 
     var body: some View {
-        GroupBox("Bench check catalogue") {
+        GroupBox("Bench check catalog") {
             VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
                 if let catalogue {
                     Text("\(catalogue.checks.count) checks from the E22 plan, recorded beside H01-H08 in the same campaign. A pass is refused when the measured value breaks the limit.")
@@ -68,7 +68,7 @@ struct ProductionBenchKitCard: View {
                     }
                     .benchRow("bench.export")
                 } else {
-                    Text(acceptance.catalogueError ?? "The bench check catalogue is unavailable.")
+                    Text(acceptance.catalogueError ?? "The bench check catalog is unavailable.")
                         .foregroundStyle(.red)
                 }
                 if let message {

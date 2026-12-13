@@ -357,7 +357,7 @@ final class MIMOTreatmentController: ObservableObject {
                 return String(format: "The seats were measured at %.1f kHz but audio runs at %.1f kHz. Re-measure at the running rate.", measured / 1_000, engine / 1_000)
             case .missingMeasurement(let source, let seat): return "\(source) has no measurement at \(seat)."
             case .headroom(let text): return text
-            case .plantModel(let text): return "The downstream chain or programme feed could not be built: \(text)"
+            case .plantModel(let text): return "The downstream chain or program feed could not be built: \(text)"
             }
         }
     }

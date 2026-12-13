@@ -75,7 +75,7 @@ struct ExportHRTFSet: Equatable, Sendable {
         }
         guard let asset = loadAsset(reference.assetID) else {
             return ExportHRTFSet(name: reference.displayName, licence: nil,
-                                 verdict: .refused(reason: "The HRTF set \"\(reference.displayName)\" cannot be read, so its licence is unknown."))
+                                 verdict: .refused(reason: "The HRTF set \"\(reference.displayName)\" cannot be read, so its license is unknown."))
         }
         if asset.isRoleTagged, asset.importProvenance == nil {
             return ExportHRTFSet(name: reference.displayName, licence: "Your own room capture (BRIR).",
@@ -102,7 +102,7 @@ enum ExportHRTFLicence {
     static func evaluate(_ licence: String?, setName: String) -> Verdict {
         let trimmed = licence?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !trimmed.isEmpty else {
-            return .refused(reason: "The HRTF set \"\(setName)\" records no licence, so the export cannot show that its data may be redistributed.")
+            return .refused(reason: "The HRTF set \"\(setName)\" records no license, so the export cannot show that its data may be redistributed.")
         }
         // Words only: "CC BY-NC-ND 4.0" and ".../licenses/by-nc-nd/4.0/" both become "cc by nc nd 4 0".
         let words = Set(trimmed.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init))
@@ -124,6 +124,6 @@ enum ExportHRTFLicence {
         if phrase == "mit" || phrase == "mit license" || phrase == "mit licence" || words.contains("bsd") || words.contains("apache") || words.contains("odbl") {
             return .allowed(note: trimmed)
         }
-        return refuse("is not one this export recognises as allowing redistribution")
+        return refuse("is not one this export recognizes as allowing redistribution")
     }
 }

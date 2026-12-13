@@ -455,7 +455,7 @@ enum SpeakerRoutingAlignmentVerifier {
             return String(format: "Near %@ the speaker matches the prediction within %.1f dB.", hz, v.maxAbsDeviationDB)
         }
         if v.meanDeviationDB <= -1 {
-            return "Near \(hz) the speaker is quieter than predicted, which usually means the two drivers are partly cancelling. Check that each driver is wired with the right polarity, that the microphone has not moved, then measure each driver again and re-run alignment."
+            return "Near \(hz) the speaker is quieter than predicted, which usually means the two drivers are partly canceling. Check that each driver is wired with the right polarity, that the microphone has not moved, then measure each driver again and re-run alignment."
         }
         if v.meanDeviationDB >= 1 {
             return "Near \(hz) the speaker is louder than predicted. Check that no driver gain or EQ changed since the drivers were measured, then measure each driver again and re-run alignment."

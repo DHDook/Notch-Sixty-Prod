@@ -294,7 +294,7 @@ struct ProductionSettingsView: View {
             }
             .buttonStyle(.glass)
 
-            Text("Puts the meter scale, the Equalizer graph range and analyser, and the Dynamics curve panels back to how they first looked. Your presets and sound settings are not changed.")
+            Text("Puts the meter scale, the Equalizer graph range and analyzer, and the Dynamics curve panels back to how they first looked. Your presets and sound settings are not changed.")
                 .font(DesignType.caption.font)
                 .foregroundStyle(.secondary)
 
@@ -388,7 +388,7 @@ struct ProductionSettingsView: View {
                 .fixedSize()
             }
             .disabled(!preferences.showVolumePopup)
-            Text("Briefly shows the volume when it changes. “Follow macOS Popup” puts it beside the macOS volume indicator, at the top right or, while another app is full screen, at the top centre. macOS does not let apps hide its own indicator.")
+            Text("Briefly shows the volume when it changes. “Follow macOS Popup” puts it beside the macOS volume indicator, at the top right or, while another app is full screen, at the top center. macOS does not let apps hide its own indicator.")
                 .font(DesignType.caption.font)
                 .foregroundStyle(.secondary)
 

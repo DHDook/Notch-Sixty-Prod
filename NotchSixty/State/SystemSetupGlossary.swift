@@ -68,10 +68,10 @@ enum SystemSetupTerm: String, CaseIterable, Identifiable, Sendable {
 /// E12 S30 (G61): what to tell the user about where the microphone and the seats go, and the marks the diagrams draw.
 enum SystemSetupPlacementGuidance {
     static let microphoneLines = [
-        "Put the microphone where your head will be: ear height when you sit, usually about 1 metre.",
+        "Put the microphone where your head will be: ear height when you sit, usually about 1 meter.",
         "Use a stand, not your hand, and keep it still while a sweep plays.",
         "Point it the way its instructions say. Most measurement microphones point straight up at the ceiling.",
-        "Keep it away from walls, tables and screens, at least half a metre."
+        "Keep it away from walls, tables and screens, at least half a meter."
     ]
     static let seatLines = [
         "Measure the main seat first: the one where you listen most.",

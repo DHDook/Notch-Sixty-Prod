@@ -143,7 +143,7 @@ final class SpeakerCommissioningController: ObservableObject {
     /// "No, a different driver sounded": the way stays unconfirmed and programme audio stays held.
     func reportWrongDriver() {
         guard let id = checkWay else { return }
-        message = "A different driver sounded for \(wayName(id)). Programme audio stays off. Check the amplifier cables, then reassign the output on the Speakers page."
+        message = "A different driver sounded for \(wayName(id)). Program audio stays off. Check the amplifier cables, then reassign the output on the Speakers page."
         checkWay = nil
     }
 

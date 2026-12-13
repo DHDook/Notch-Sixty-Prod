@@ -259,7 +259,7 @@ struct ProductionSeatMapSection: View {
             TextField(title, value: Binding(get: { value }, set: { onCommit($0) }), format: .number.precision(.fractionLength(2)))
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 80)
-                .accessibilityLabel("\(title) in \(map.unit == .metres ? "metres" : "feet")")
+                .accessibilityLabel("\(title) in \(map.unit == .metres ? "meters" : "feet")")
         }
     }
 
@@ -275,7 +275,7 @@ struct ProductionSeatMapSection: View {
     private var derivedList: some View {
         VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
             Text("Seats you have not measured").font(DesignType.label.font)
-            Text("Add a seat to see an estimate from the nearest measured seats. Estimates are shown with their confidence, never saved, and never used to design room correction or noise cancelling.")
+            Text("Add a seat to see an estimate from the nearest measured seats. Estimates are shown with their confidence, never saved, and never used to design room correction or noise canceling.")
                 .font(DesignType.caption.font)
                 .foregroundStyle(.secondary)
             ViewThatFits(in: .horizontal) {

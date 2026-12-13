@@ -77,7 +77,7 @@ extension ComparisonCandidates {
     static func everythingOff(current: ContentABAuditionState, context: SystemAuditionContext?, bassOff: Bool) -> ComparisonCandidate {
         var candidate = list(current: current, presets: [])[1]
         candidate.kind = .everythingOff
-        candidate.name = "Everything off (room correction, bass management, equaliser, preamp, dynamics)"
+        candidate.name = "Everything off (room correction, bass management, equalizer, preamp, dynamics)"
         // The content side keeps the current content settings' output protection, like "Processing off".
         guard let context else {
             candidate.unavailableReason = "Start playback with music to compare system settings."

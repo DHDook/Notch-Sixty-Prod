@@ -71,7 +71,7 @@ enum WAVSetWriter {
         let staticInfo = plan.staticRendering(set: set)
         if let info = staticInfo {
             notes.append("Static render at head orientation 0 degrees, no head tracking: \(info.stages.joined(separator: ", ")). \(info.filterCount) filters, \(set.inputCount) program channels to the ears.")
-            if let name = info.hrtfSet { notes.append("HRTF set: \(name). Licence: \(info.hrtfLicence ?? "none recorded"). Keep the licence's attribution when you share these files.") }
+            if let name = info.hrtfSet { notes.append("HRTF set: \(name). License: \(info.hrtfLicence ?? "none recorded"). Keep the license's attribution when you share these files.") }
         }
         let ratesSorted = options.rates
 

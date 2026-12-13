@@ -52,7 +52,7 @@ enum DriverCaptureError: Error, LocalizedError, Equatable {
         switch self {
         case .unsupportedSession(let what): return "The virtual audio driver cannot feed \(what)."
         case .unsupportedLayout(let name):
-            return "The virtual audio driver cannot carry a \(name) programme. It carries stereo, 5.1, 7.1, 5.1.4 and 7.1.4; use the default capture path for \(name)."
+            return "The virtual audio driver cannot carry a \(name) program. It carries stereo, 5.1, 7.1, 5.1.4 and 7.1.4; use the default capture path for \(name)."
         case .unsupportedChannelCount(let count): return "The virtual audio driver has no \(count)-channel layout."
         case .appGroupUnavailable: return "This build has no app group for the virtual audio driver."
         case .open(let message): return "The virtual audio driver ring could not be opened: \(message)"

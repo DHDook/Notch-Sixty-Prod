@@ -37,12 +37,12 @@ enum SystemFeature: String, CaseIterable, Sendable {
         case .dspSubFeed: return "DSP feed to a subwoofer"
         case .perFeedCalibration: return "Per-speaker trim, delay and polarity"
         case .subAlignment: return "Subwoofer level, delay and polarity alignment"
-        case .multiSubOptimiser: return "Multi-sub optimiser and joint bass"
+        case .multiSubOptimiser: return "Multi-sub optimizer and joint bass"
         case .roomCorrection: return "Room correction"
         case .multiSeatAveraging: return "Multi-seat averaging"
         case .programFIR: return "Program FIR and convolution"
         case .activeCrossovers: return "Active multi-way crossovers"
-        case .perSpeakerTrim: return "Centre and surround trim, delay and correction"
+        case .perSpeakerTrim: return "Center and surround trim, delay and correction"
         case .upmixer: return "Upmixer"
         case .speakerRoutingEditor: return "Speaker routing editor"
         case .headphoneCorrection: return "Headphone correction and crossfeed"
@@ -133,8 +133,8 @@ enum SystemCapabilityMatrix {
             if c == .a, arrangement.bass == .dspToSubOutputs, arrangement.subwooferCount >= 2 {
                 return .available(note: "Each subwoofer has an independent output.")
             }
-            if c == .a { return .unavailable(reason: "The optimiser needs two or more subwoofer outputs.", fix: "Assign a second subwoofer output.") }
-            return .unavailable(reason: "The optimiser needs independent subwoofer outputs.", fix: downstream ? receiverAdvice : "A third and further outputs are needed." + moreOutputs)
+            if c == .a { return .unavailable(reason: "The optimizer needs two or more subwoofer outputs.", fix: "Assign a second subwoofer output.") }
+            return .unavailable(reason: "The optimizer needs independent subwoofer outputs.", fix: downstream ? receiverAdvice : "A third and further outputs are needed." + moreOutputs)
         case .roomCorrection:
             switch c {
             case .d, .e: return .limited(note: "Each feed is corrected as the full system through the receiver, subwoofer included. " + receiverAdvice)
@@ -150,8 +150,8 @@ enum SystemCapabilityMatrix {
         case .perSpeakerTrim:
             switch c {
             case .a: return .available(note: "Every speaker has its own trim, delay and correction.")
-            case .e: return .unavailable(reason: "Centre and surround levels are set in the receiver.", fix: nil)
-            case .b, .c, .d: return .limited(note: "Only the left and right feeds exist, so centre and surround are not used.")
+            case .e: return .unavailable(reason: "Center and surround levels are set in the receiver.", fix: nil)
+            case .b, .c, .d: return .limited(note: "Only the left and right feeds exist, so center and surround are not used.")
             }
         case .upmixer:
             if c == .a {

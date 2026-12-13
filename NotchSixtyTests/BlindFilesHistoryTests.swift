@@ -239,7 +239,7 @@ final class BlindFilesHistoryTests: XCTestCase {
         XCTAssertEqual(history.records.count, 1, "kept once")
         let record = try XCTUnwrap(history.records.first)
         XCTAssertEqual(record.sideA, "Current settings")
-        XCTAssertEqual(record.sideB, "Processing off (equaliser, preamp, dynamics)")
+        XCTAssertEqual(record.sideB, "Processing off (equalizer, preamp, dynamics)")
         XCTAssertEqual(record.trialCount, 12)
         XCTAssertEqual(record.kind, .canIHearIt)
         XCTAssertEqual(model.finishedRecord, record)

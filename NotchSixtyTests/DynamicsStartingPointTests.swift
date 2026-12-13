@@ -94,7 +94,7 @@ final class DynamicsStartingPointTests: XCTestCase {
         d.dialogueRelativeLeveler.enabled = true
         let hint = DynamicsLevelStacking.hint(in: d)
         XCTAssertNotNil(hint)
-        for name in ["LUFS Match", "Dialogue leveller", "Compressor"] { XCTAssertTrue(hint?.contains(name) == true, name) }
+        for name in ["LUFS Match", "Dialogue leveler", "Compressor"] { XCTAssertTrue(hint?.contains(name) == true, name) }
         d.automaticHeadroom.enabled = true
         d.gainRider.enabled = true
         d.multibandCompressor.enabled = true

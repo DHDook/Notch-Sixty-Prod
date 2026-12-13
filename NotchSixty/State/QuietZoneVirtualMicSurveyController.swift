@@ -145,13 +145,13 @@ final class QuietZoneVirtualMicSurveyController: ObservableObject {
             earPhasors = [:]
         }
         phase = .capturing(visit)
-        message = "Capturing at the \(visit == .monitor ? "monitor microphone" : "ear position"). Keep the microphone still. Quiet Zone must be on and cancelling."
+        message = "Capturing at the \(visit == .monitor ? "monitor microphone" : "ear position"). Keep the microphone still. Quiet Zone must be on and canceling."
     }
 
     func cancelVisit() {
         guard isCapturing else { return }
         phase = tones.isEmpty ? .idle : .ready
-        message = "Capture cancelled."
+        message = "Capture canceled."
     }
 
     /// One window of the controller's per-tone uncancelled-noise phasors (oscillator frame).

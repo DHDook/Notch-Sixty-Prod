@@ -96,7 +96,7 @@ struct ProductionFeedForwardDesignSurveyCard: View {
         case .idle: return survey.design == nil ? "NO DESIGN" : "DESIGN READY"
         case .surveying: return "RECORDING"
         case .measuringLeakage: return "SWEEPING"
-        case .analyzing: return "ANALYSING"
+        case .analyzing: return "ANALYZING"
         }
     }
 

@@ -29,8 +29,8 @@ enum ProgramSurroundStatus: Equatable, Sendable {
 
     var text: String {
         switch self {
-        case .fold: return "The programme is folded to your two speaker feeds."
-        case .folding(let reason): return reason + " The programme is folded meanwhile."
+        case .fold: return "The program is folded to your two speaker feeds."
+        case .folding(let reason): return reason + " The program is folded meanwhile."
         case .active(let name, let latency, let gain):
             let trim = gain < -0.05 ? String(format: ", %.1f dB peak-safe trim", gain) : ""
             return String(format: "Surround from two speakers through %@: %.1f ms render delay%@.", name, latency, trim)
@@ -42,7 +42,7 @@ enum ProgramSurroundStatus: Equatable, Sendable {
         "Choose a spatial profile for surround from two speakers: an imported SOFA file or an in-ear capture."
     static let genericProfileReason =
         "Surround from two speakers does not use the built-in generic head model. Choose an imported SOFA file or an in-ear capture."
-    static let tooManyChannelsReason = "Surround from two speakers takes at most 16 programme channels."
+    static let tooManyChannelsReason = "Surround from two speakers takes at most 16 program channels."
     static func profileUnusableReason(_ name: String, sampleRate: Double) -> String {
         "The spatial profile \(name) cannot be used at \(Int(sampleRate.rounded())) Hz."
     }

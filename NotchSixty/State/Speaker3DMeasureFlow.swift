@@ -70,7 +70,7 @@ final class Speaker3DMeasureFlow: ObservableObject {
 
     var prompt: String {
         guard let speaker = currentSpeaker else { return "" }
-        return "Sit in your listening seat, centred, facing straight ahead, and keep still. Capture \(speaker.displayName) (\(passes.count + 1) of 2)."
+        return "Sit in your listening seat, centered, facing straight ahead, and keep still. Capture \(speaker.displayName) (\(passes.count + 1) of 2)."
     }
 
     var ears: MeasurementSeatPlan? {

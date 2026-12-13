@@ -104,7 +104,7 @@ final class RoomCorrectionDeployController: ObservableObject {
             }
             self?.set(.applying)
             do { try await host.applyTrial(candidate) } catch is CancellationError {
-                return await fail(.cancelled, "Cancelled while applying.")
+                return await fail(.cancelled, "Canceled while applying.")
             } catch { return await fail(.captureFailed, "The trial apply failed: \(error)") }
             self?.set(.capturing)
             let capture: [Float]
@@ -113,11 +113,11 @@ final class RoomCorrectionDeployController: ObservableObject {
                     try await host.captureSweep(for: candidate)
                 }
             } catch is CancellationError {
-                return await fail(.cancelled, "Cancelled during the capture.")
+                return await fail(.cancelled, "Canceled during the capture.")
             } catch is TimeoutError {
                 return await fail(.timedOut, "The capture did not finish in \(timeoutSeconds) s.")
             } catch { return await fail(.captureFailed, "\(error)") }
-            if Task.isCancelled { return await fail(.cancelled, "Cancelled before analysis.") }
+            if Task.isCancelled { return await fail(.cancelled, "Canceled before analysis.") }
             self?.set(.analysing)
             do {
                 let response = try RoomCorrectionPostApplyVerifier.impulseResponse(

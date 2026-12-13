@@ -79,7 +79,7 @@ enum OverloadStepDownPolicy {
     /// The user-facing name of a sheddable kind, for the notice ("Paused to stop dropouts: Denoiser, Multiband.").
     static func displayName(kind: UInt32) -> String {
         switch kind {
-        case N60_STAGE_ANALYSER_TAP_EQ.rawValue, N60_STAGE_ANALYSER_TAP_DYN.rawValue: return "Analyser"
+        case N60_STAGE_ANALYSER_TAP_EQ.rawValue, N60_STAGE_ANALYSER_TAP_DYN.rawValue: return "Analyzer"
         case N60_STAGE_METER_OUT.rawValue: return "Post-EQ meter"
         case N60_STAGE_DENOISER.rawValue: return "Denoiser"
         case N60_STAGE_MULTIBAND.rawValue: return "Multiband"
