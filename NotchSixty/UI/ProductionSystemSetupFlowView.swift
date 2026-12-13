@@ -91,7 +91,7 @@ struct ProductionSystemSetupFlowView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
-            Text(model.summary != nil ? "Your system is set up" : (model.preset == .quick ? "Quick setup" : "Set up my system"))
+            Text(model.summary != nil ? "Your system is set up" : (model.preset == .simple ? "Simple setup" : "Set up my system"))
                 .font(DesignType.sectionTitle.font.weight(.semibold))
             if model.summary == nil {
                 let position = model.stepPosition
@@ -113,8 +113,8 @@ struct ProductionSystemSetupFlowView: View {
                 HStack {
                     Button("Done") { dismiss() }
                     Spacer()
-                    if model.quickFinished {
-                        Button("Open the full setup") { model.beginFullAfterQuick() }.keyboardShortcut(.defaultAction)
+                    if model.simpleFinished {
+                        Button("Measure my room for better sound") { model.beginFullAfterSimple() }.keyboardShortcut(.defaultAction)
                     }
                 }
             } else {
@@ -137,9 +137,9 @@ struct ProductionSystemSetupFlowView: View {
         }
         Button("Close and continue later") { closeForLater() }
             .help("Puts your earlier settings back and keeps your measurements. Set Up My System resumes where you left off.")
-        if model.preset == .quick {
+        if model.preset == .simple {
             Button("Switch to full setup") { model.openFullSetup() }
-                .help("Adds the Speakers and Room steps and more seats. Nothing you have chosen changes.")
+                .help("Adds the measuring steps. Nothing you have chosen changes.")
         }
     }
 
@@ -183,14 +183,17 @@ struct ProductionSystemSetupFlowView: View {
     private var stepBody: some View {
         switch model.step {
         case .output: SystemSetupOutputStep(model: model)
-        case .topology: SystemSetupSpeakersStep(model: model)
+        case .topology:
+            if model.preset == .simple { SystemSetupSimpleSpeakersStep(model: model) } else { SystemSetupSpeakersStep(model: model) }
+        case .levels: SystemSetupLevelsByEarStep(model: model)
         case .microphone: SystemSetupMicrophoneStep(model: model)
         case .measure: SystemSetupMeasureStep(model: model)
         case .alignment: SystemSetupAlignmentStep(model: model)
         case .bass: SystemSetupBassStep(model: model)
         case .correction: SystemSetupCorrectionStep(model: model)
         case .verify: SystemSetupVerifyStep(model: model)
-        case .save: SystemSetupSaveStep(model: model)
+        case .save:
+            if model.preset == .simple { SystemSetupSimpleDoneStep(model: model) } else { SystemSetupSaveStep(model: model) }
         case .room:
             Text("Optional. Describe the room so seat and speaker suggestions can pre-fill the next steps, or skip.")
                 .foregroundStyle(.secondary)
@@ -201,6 +204,7 @@ struct ProductionSystemSetupFlowView: View {
     static func title(_ step: SystemSetupStep) -> String {
         switch step {
         case .output: return "Output"
+        case .levels: return "Levels by ear"
         case .topology: return "Speakers"
         case .microphone: return "Microphone and level"
         case .room: return "Room"

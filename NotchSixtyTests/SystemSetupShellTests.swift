@@ -15,8 +15,9 @@ final class SystemSetupShellTests: XCTestCase {
         let full = SystemSetupPreset.full.steps
         XCTAssertFalse(SystemSetupShell.listedSteps(presetSteps: full, bassIsListed: false).contains(.bass))
         XCTAssertTrue(SystemSetupShell.listedSteps(presetSteps: full, bassIsListed: true).contains(.bass))
-        let quick = SystemSetupPreset.quick.steps
-        XCTAssertFalse(SystemSetupShell.listedSteps(presetSteps: quick, bassIsListed: true).contains(.topology))
+        let simple = SystemSetupPreset.simple.steps
+        XCTAssertFalse(SystemSetupShell.listedSteps(presetSteps: simple, bassIsListed: true).contains(.measure))
+        XCTAssertFalse(SystemSetupShell.listedSteps(presetSteps: full, bassIsListed: true).contains(.levels))
     }
 
     func testRowsTickFinishedStepsAndOnlyFinishedStepsOpen() {
