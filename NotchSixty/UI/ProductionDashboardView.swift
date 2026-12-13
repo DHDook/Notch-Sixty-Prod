@@ -348,6 +348,13 @@ struct ProductionDashboardView: View {
         return balance < 0 ? "L \(percent)" : "R \(percent)"
     }
 
+    /// The row's readout shows only an offset ("L 20"); at center it is empty and the slider's hover text says Center
+    /// (owner, 12 Dec 2026).
+    static func balanceRowReadout(_ balance: Double) -> String {
+        let readout = balanceReadout(balance)
+        return readout == "Center" ? "" : readout
+    }
+
     private func summaryCard(
         title: String,
         text: String,
