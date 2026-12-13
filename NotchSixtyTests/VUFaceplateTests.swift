@@ -252,6 +252,13 @@ final class VUFaceplateTests: XCTestCase {
         XCTAssertEqual(rgb(dark.logo), rgb(light.housing[1]), "the espresso plate's logo is the champagne body colour")
     }
 
+    func testMeterFollowsTheFaceplateSwitchNotTheAppAppearance() {
+        // A light plate in a dark app draws the light palette (espresso logo), and the reverse.
+        XCTAssertFalse(StereoSignatureVUMeter.drawsDark(faceplateDark: false, appDark: true))
+        XCTAssertTrue(StereoSignatureVUMeter.drawsDark(faceplateDark: true, appDark: false))
+        XCTAssertTrue(StereoSignatureVUMeter.drawsDark(faceplateDark: nil, appDark: true))
+    }
+
     func testBrandFontFallsBackAndTracksWide() {
         XCTAssertEqual(VUFaceplateText.brandFontName, "Futura-Medium")
         XCTAssertEqual(VUFaceplateText.brandTracking(size: 20), 8, accuracy: 0.001)

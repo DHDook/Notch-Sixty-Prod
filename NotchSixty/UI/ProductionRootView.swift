@@ -1287,7 +1287,13 @@ struct StereoSignatureVUMeter: View {
     var overLamps: [Double] = []
     /// E38 I12: the faceplate brand mark (Futura, wide tracking); false keeps the original mark.
     var faceplateBrand = false
+    /// E38 I12: the faceplate's own Light/Dark switch; nil follows the app appearance.
+    var faceplateDark: Bool? = nil
     @Environment(\.colorScheme) private var colorScheme
+
+    /// The mode the meter draws in: the faceplate switch when set, otherwise the app appearance.
+    static func drawsDark(faceplateDark: Bool?, appDark: Bool) -> Bool { faceplateDark ?? appDark }
+    private var dark: Bool { Self.drawsDark(faceplateDark: faceplateDark, appDark: colorScheme == .dark) }
 
     var body: some View {
         GeometryReader { proxy in
@@ -1301,7 +1307,7 @@ struct StereoSignatureVUMeter: View {
                 + unit * StereoSignatureVUWindow.radiusInUnits * 0.985
             let leftCenter = CGPoint(x: width * VUFaceplateLayout.leftMeterCentre, y: pivotY)
             let rightCenter = CGPoint(x: width * VUFaceplateLayout.rightMeterCentre, y: pivotY)
-            let palette = StereoSignatureVUPalette(darkAppearance: colorScheme == .dark)
+            let palette = StereoSignatureVUPalette(darkAppearance: dark)
             let windows = [
                 StereoSignatureVUWindow(center: leftCenter, unit: unit),
                 StereoSignatureVUWindow(center: rightCenter, unit: unit),
@@ -1339,14 +1345,14 @@ struct StereoSignatureVUMeter: View {
                         .font(VUFaceplateText.brandFont(size: size))
                         .tracking(VUFaceplateText.brandTracking(size: size))
                         .foregroundStyle(palette.logo)
-                        .shadow(color: palette.brandingHighlight, radius: 0, y: colorScheme == .dark ? -0.8 : 0.9)
+                        .shadow(color: palette.brandingHighlight, radius: 0, y: dark ? -0.8 : 0.9)
                         .position(x: width * 0.50, y: height * 0.836)
                 } else {
                     Text("NOTCH SIXTY")
                         .font(.system(size: max(13, height * 0.085), weight: .regular, design: .default))
                         .tracking(max(4, height * 0.032))
                         .foregroundStyle(palette.logo)
-                        .shadow(color: palette.brandingHighlight, radius: 0, y: colorScheme == .dark ? -0.8 : 0.9)
+                        .shadow(color: palette.brandingHighlight, radius: 0, y: dark ? -0.8 : 0.9)
                         .position(x: width * 0.50, y: height * 0.836)
                 }
             }
@@ -1392,7 +1398,7 @@ struct StereoSignatureVUMeter: View {
                     center: window.center,
                     scaleRadius: window.scaleRadius,
                     unit: window.unit,
-                    darkAppearance: colorScheme == .dark
+                    darkAppearance: dark
                 )
                 .equatable()
 

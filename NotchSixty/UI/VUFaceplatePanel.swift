@@ -113,7 +113,8 @@ struct VUFaceplatePanel: View {
     private func meterView(palette: StereoSignatureVUPalette) -> some View {
         StereoSignatureVUMeter(
             leftVU: leftVU, rightVU: rightVU, drawsHousing: false,
-            overLamps: [leftOver.brightness, rightOver.brightness], faceplateBrand: true)
+            overLamps: [leftOver.brightness, rightOver.brightness], faceplateBrand: true,
+            faceplateDark: faceplateDark)
             .frame(maxWidth: VUFaceplateLayout.meterWidth)
             .aspectRatio(3.64, contentMode: .fit)
             .overlay(alignment: .bottomLeading) {
