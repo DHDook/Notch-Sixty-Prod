@@ -4,6 +4,20 @@ import XCTest
 /// E4 S28: weightings, loudness estimate and survey classification. Pure maths on a third-octave spectrum, so
 /// it is independent of device rate (the eight standard rates only change how the spectrum is measured, S16/S24).
 final class QuietZoneNoiseSurveyTests: XCTestCase {
+    /// Review fix (E21 S15 part 3l): a failed scratch allocation in the core makes the survey unusable (no bands),
+    /// never a floor equal to the mean.
+    func testScratchAllocationFailureGivesNoBands() {
+        var accumulator = QuietZoneNoiseSurveyAccumulator()
+        let spectrum = [100.0, 125, 160, 200].map {
+            AmbientSpectrumBand(lowerFrequencyHz: $0 / 1.12, centerFrequencyHz: $0, upperFrequencyHz: $0 * 1.12, levelDBFS: -40)
+        }
+        for _ in 0..<QuietZoneNoiseSurveyAccumulator.minimumCount { accumulator.ingest(spectrum) }
+        XCTAssertEqual(accumulator.bands(offsetDB: 0).count, 4)
+        n60_anc_design_test_fail_alloc(1)
+        defer { n60_anc_design_test_fail_alloc(0) }
+        XCTAssertTrue(accumulator.bands(offsetDB: 0).isEmpty)
+    }
+
     func testWeightingsMatchPublishedValues() {
         // IEC 61672 table values.
         let a: [(Double, Double)] = [(31.5, -39.4), (63, -26.2), (100, -19.1), (125, -16.1), (1000, 0), (4000, 1.0), (8000, -1.1)]

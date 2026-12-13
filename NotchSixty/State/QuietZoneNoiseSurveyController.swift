@@ -43,8 +43,9 @@ struct QuietZoneNoiseSurveyAccumulator: Equatable {
         }
         stats.sort { $0.f < $1.f }
         var floors = [Double](repeating: 0, count: stats.count)
+        // A failed scratch allocation leaves the survey unusable: no bands, so nothing is treated as a quiet tone.
         if n60_anc_noise_floors(stats.map(\.f), stats.map(\.mean), UInt32(stats.count), &floors) != N60_ANC_DESIGN_OK {
-            floors = stats.map(\.mean)
+            return []
         }
         return stats.indices.map { i in
             QuietZoneSurveyBand(

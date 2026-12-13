@@ -87,6 +87,10 @@ typedef struct n60_core_abi_info {
     uint32_t stageLatencySize;      /* E31 S1 (graph ABI v57), appended: sizeof(n60_stage_latency) */
     uint32_t xtcSurroundVersion;    /* E35 S3 part 5, appended */
     uint32_t xtcSurroundOptionsSize; /* sizeof(n60_xtc_surround_options) */
+    uint32_t ancEchoSideResultSize;  /* E21 S15 part 3l (anc_design v4), appended: sizeof(n60_anc_echo_side_result) */
+    uint32_t ancProbeResultSize;     /* sizeof(n60_anc_probe_result) */
+    uint32_t ancLoopbackResultSize;  /* sizeof(n60_anc_loopback_result) */
+    uint32_t ancPathBandSize;        /* sizeof(n60_anc_path_band) */
 } n60_core_abi_info;
 
 /* Returns 1 and fills info, or 0 for a null pointer or a structSize smaller than the first two fields. */

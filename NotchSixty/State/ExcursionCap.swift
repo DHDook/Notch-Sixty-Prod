@@ -39,6 +39,10 @@ struct ExcursionLimits: Equatable, Sendable {
         )
     }
 
+    /// The lower limit used when the core cannot allocate its scratch array: the top of the 200-1000 Hz reference band,
+    /// which cuts the cap furthest (a conservative result, never a looser one than a measured limit).
+    static let unavailableScratchLimitHz = 1000.0
+
     /// The -10 dB point of a measured response: the mean level of the 200-1000 Hz reference band,
     /// then the highest frequency below it where the response falls 10 dB under that mean
     /// (linear interpolation in dB over log frequency). Nil when the data is unusable or the
@@ -47,9 +51,11 @@ struct ExcursionLimits: Equatable, Sendable {
         guard frequenciesHz.count == magnitudeDB.count, frequenciesHz.count >= 4 else { return nil }
         // E21 S15 part 3l: the reference mean, the search and the log-frequency interpolation run in the core.
         var hz = 0.0
-        guard n60_anc_excursion_lower_limit_hz(frequenciesHz, magnitudeDB, UInt32(frequenciesHz.count), &hz) == 1
-        else { return nil }
-        return hz
+        switch n60_anc_excursion_lower_limit_hz(frequenciesHz, magnitudeDB, UInt32(frequenciesHz.count), &hz) {
+        case 1: return hz
+        case -1: return unavailableScratchLimitHz  // scratch allocation failed: the tightest limit, never a looser one
+        default: return nil
+        }
     }
 }
 

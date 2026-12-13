@@ -56,6 +56,19 @@ final class ExcursionCapTests: XCTestCase {
         XCTAssertNil(ExcursionLimits.lowerLimitHz(frequenciesHz: freqs, magnitudeDB: freqs.map { _ in 0 }))
     }
 
+    /// Review fix (E21 S15 part 3l): a failed scratch allocation in the core gives the tightest limit, never nil
+    /// (which would fall back to the looser 60 Hz or crossover limit).
+    func testScratchAllocationFailureTakesTheConservativeLimit() {
+        let freqs = stride(from: 10.0, through: 1000.0, by: 1.0).map { $0 }
+        let mags = freqs.map { $0 >= 50 ? 0.0 : -12 * log2(50 / $0) }
+        let measured = ExcursionLimits.lowerLimitHz(frequenciesHz: freqs, magnitudeDB: mags)
+        n60_anc_design_test_fail_alloc(1)
+        defer { n60_anc_design_test_fail_alloc(0) }
+        let failed = ExcursionLimits.lowerLimitHz(frequenciesHz: freqs, magnitudeDB: mags)
+        XCTAssertEqual(failed, ExcursionLimits.unavailableScratchLimitHz)
+        XCTAssertGreaterThan(failed ?? 0, measured ?? .infinity)
+    }
+
     private func aggregate(rolloffHz: Double, right: Double? = nil) -> RoomCorrectionAggregateResponse {
         let freqs = stride(from: 10.0, through: 1000.0, by: 1.0).map { $0 }
         func response(_ corner: Double) -> RoomCorrectionFrequencyResponse {

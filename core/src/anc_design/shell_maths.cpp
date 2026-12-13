@@ -14,6 +14,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
@@ -22,6 +23,16 @@
 #include "n60/nothrow_array.hpp"
 
 namespace {
+
+std::atomic<uint32_t> gFailAlloc{0}; // test hook: countdown to a forced scratch allocation failure
+template <typename T> inline bool scratch(n60::NothrowArray<T> &a, std::size_t count) {
+    uint32_t n = gFailAlloc.load(std::memory_order_relaxed);
+    if (n > 0) {
+        gFailAlloc.store(n - 1, std::memory_order_relaxed);
+        if (n == 1) return false;
+    }
+    return a.allocate(count);
+}
 
 constexpr double kPi = 3.14159265358979323846; // Double.pi
 
@@ -355,7 +366,8 @@ void n60_anc_echo_resample(const float *taps, uint32_t count, double ratio, floa
     }
 }
 
-float n60_anc_change_energy(const float *a, const float *b, uint32_t count) {
+float n60_anc_change_energy(const float *a, uint32_t count, const float *b, uint32_t bCount) {
+    if (b && bCount < count) return NAN;
     float sum = 0;
     for (uint32_t i = 0; a && i < count; ++i) {
         const float d = a[i] - (b ? b[i] : 0.0f);
@@ -409,7 +421,7 @@ int32_t n60_anc_probe_onset(const float *probe, uint32_t probeCount, const float
     n60::NothrowArray<double> reference;
     const uint32_t offsets = recordedCount - probeCount + 1;
     n60::NothrowArray<double> scores;
-    if (!reference.allocate(probeCount) || !scores.allocate(offsets)) return N60_ANC_DESIGN_ERR_ALLOC;
+    if (!scratch(reference, probeCount) || !scratch(scores, offsets)) return N60_ANC_DESIGN_ERR_ALLOC;
     double referencePower = 0.0;
     for (uint32_t i = 0; i < probeCount; ++i) {
         reference[i] = static_cast<double>(probe[i]) - probeMean;
@@ -732,7 +744,7 @@ void n60_anc_mean_spread(const double *values, uint32_t count, double *mean, dou
 int32_t n60_anc_noise_floors(const double *frequencyHz, const double *mean, uint32_t count, double *floorOut) {
     if (!frequencyHz || !mean || !floorOut) return N60_ANC_DESIGN_ERR_ARGUMENT;
     n60::NothrowArray<double> neighbours;
-    if (count > 0 && !neighbours.allocate(count)) return N60_ANC_DESIGN_ERR_ALLOC;
+    if (count > 0 && !scratch(neighbours, count)) return N60_ANC_DESIGN_ERR_ALLOC;
     for (uint32_t e = 0; e < count; ++e) {
         uint32_t used = 0;
         const double f = frequencyHz[e];
@@ -834,7 +846,7 @@ int32_t n60_anc_excursion_lower_limit_hz(const double *frequenciesHz, const doub
         double f, db;
     };
     n60::NothrowArray<P> points;
-    if (!points.allocate(count)) return 0;
+    if (!scratch(points, count)) return -1;
     uint32_t n = 0;
     for (uint32_t i = 0; i < count; ++i)
         if (std::isfinite(frequenciesHz[i]) && frequenciesHz[i] > 0 && std::isfinite(magnitudeDB[i]))
@@ -955,5 +967,7 @@ int32_t n60_anc_microphone_check(const float *frames, uint32_t count, float clip
     if (std::fabs(sum / static_cast<double>(count)) >= offsetLimit) return N60_ANC_MIC_DC_OFFSET;
     return N60_ANC_MIC_OK;
 }
+
+void n60_anc_design_test_fail_alloc(uint32_t nth) { gFailAlloc.store(nth, std::memory_order_relaxed); }
 
 } // extern "C"

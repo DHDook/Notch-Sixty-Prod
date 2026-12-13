@@ -94,7 +94,8 @@ static void testResponsesAndResample() {
     n60_anc_echo_resample(taps.data(), 5, 1.0, out.data(), 5);
     for (int i = 0; i < 5; ++i) CHECK(std::fabs(out[i] - taps[i]) < 1e-7, "identity %d", i);
     const float b[] = {0, 1, 0.5f, 0, 0};
-    CHECK(n60_anc_change_energy(taps.data(), b, 5) == 0.0625f, "energy");
+    CHECK(n60_anc_change_energy(taps.data(), 5, b, 5) == 0.0625f, "energy");
+    CHECK(std::isnan(n60_anc_change_energy(taps.data(), 5, b, 4)), "energy refuses a short b");
     CHECK(n60_anc_l1(taps.data(), 5) == 1.75, "l1");
 }
 
@@ -207,6 +208,9 @@ static void testPlantAndStatistics() {
     const double f[] = {40, 50, 63, 200}, means[] = {-40, -10, -42, -50};
     double floors[4];
     CHECK(n60_anc_noise_floors(f, means, 4, floors) == N60_ANC_DESIGN_OK, "floors");
+    n60_anc_design_test_fail_alloc(1);
+    CHECK(n60_anc_noise_floors(f, means, 4, floors) == N60_ANC_DESIGN_ERR_ALLOC, "floors report allocation failure");
+    CHECK(n60_anc_noise_floors(f, means, 4, floors) == N60_ANC_DESIGN_OK, "hook is one-shot");
     CHECK(floors[1] == -40 && floors[0] == -40 && floors[3] == -50, "floor %g %g", floors[0], floors[1]);
     const double positions[] = {0, 0, 0, 0.2, 0, 0, 1, 0, 0};
     uint32_t idx[3];
@@ -232,6 +236,8 @@ static void testProtection() {
     }
     double hz = 0;
     CHECK(n60_anc_excursion_lower_limit_hz(f.data(), db.data(), uint32_t(f.size()), &hz) == 1, "limit");
+    n60_anc_design_test_fail_alloc(1);
+    CHECK(n60_anc_excursion_lower_limit_hz(f.data(), db.data(), uint32_t(f.size()), &hz) == -1, "limit reports allocation failure");
     CHECK(std::fabs(hz - 80 * std::pow(2.0, -10.0 / 12)) < 0.5, "limit %g", hz);
     CHECK(n60_anc_excursion_cap_dbfs(160, 80, NAN, -12, 12, -80) == -12, "passband");
     CHECK(std::fabs(n60_anc_excursion_cap_dbfs(40, 80, NAN, -12, 12, -80) + 24) < 1e-12, "one octave down");

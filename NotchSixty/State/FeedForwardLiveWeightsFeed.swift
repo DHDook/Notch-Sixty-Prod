@@ -75,7 +75,7 @@ struct FeedForwardLiveWeightsFeed: Equatable, Sendable {
 
     private static func energy(_ a: [Float], minus b: [Float]?) -> Float {
         // E21 S15 part 3l: the sum runs in the core.
-        guard let b else { return n60_anc_change_energy(a, nil, UInt32(a.count)) }
-        return n60_anc_change_energy(a, b, UInt32(a.count))
+        guard let b else { return n60_anc_change_energy(a, UInt32(a.count), nil, 0) }
+        return n60_anc_change_energy(a, UInt32(a.count), b, UInt32(b.count))
     }
 }

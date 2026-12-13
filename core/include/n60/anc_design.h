@@ -599,8 +599,9 @@ double n60_anc_repeat_coherence(const float *data, const uint32_t *lengths, uint
 uint32_t n60_anc_echo_resample_count(uint32_t count, double ratio, uint32_t maximumTaps);
 /* Hann-windowed sinc (half width 8) resample by ratio (source samples per output sample), scaled by ratio. */
 void n60_anc_echo_resample(const float *taps, uint32_t count, double ratio, float *out, uint32_t outCount);
-/* sum (a - b)^2 in float (b NULL reads 0). */
-float n60_anc_change_energy(const float *a, const float *b, uint32_t count);
+/* sum (a - b)^2 in float over `count` values of a (b NULL reads 0). A non-NULL b shorter than a (bCount < count) is a
+ * caller error and returns NaN instead of reading past b. */
+float n60_anc_change_energy(const float *a, uint32_t count, const float *b, uint32_t bCount);
 
 /* Least-squares line of y against x relative to the first point. Returns OK, or N60_ANC_ERR_SILENT when the fit is
  * degenerate (denominator or slope not positive and finite). intercept is relative to (x[0], y[0]). */
@@ -672,6 +673,8 @@ int32_t n60_anc_complex_mean_scatter(const n60_anc_complex *values, uint32_t cou
 /* Noise survey: mean and population standard deviation. */
 void n60_anc_mean_spread(const double *values, uint32_t count, double *mean, double *spread);
 /* Per band (sorted by frequency): min(upper median of the other bands' means within an octave, own mean). */
+/* Returns OK, N60_ANC_DESIGN_ERR_ARGUMENT or N60_ANC_DESIGN_ERR_ALLOC (scratch allocation failed; floorOut is not
+ * written: the caller must treat the survey as unusable, never as a floor equal to the mean). */
 int32_t n60_anc_noise_floors(const double *frequencyHz, const double *mean, uint32_t count, double *floorOut);
 /* Head interpolation: inverse-square weights over the nearest `neighbours` points within trustRadius (stable by index).
  * positions are x, y, z triples. Returns the number of weights (0: none in range); a point under 1e-6 m returns one. */
@@ -687,8 +690,13 @@ void n60_anc_head_room_position(double x, double y, double z, double yawRadians,
 void n60_anc_latency_sums(const double *latency, const double *upper, const double *jitter, const double *sigma,
                           uint32_t count, double out[5]);
 
+/* Test hook: the nth scratch allocation of the next shell-maths calls (probe onset, noise floors, excursion lower limit)
+ * fails (1 = the next one); 0 clears. Control plane only. */
+void n60_anc_design_test_fail_alloc(uint32_t nth);
+
 /* Excursion protection (G123). The -10 dB point under the 200-1000 Hz mean (log-frequency interpolation). Returns 1
- * and writes *hz, or 0 when unusable. */
+ * and writes *hz, 0 when unusable, or -1 when the scratch allocation failed (the caller must then take the most
+ * conservative limit, never a looser one). */
 int32_t n60_anc_excursion_lower_limit_hz(const double *frequenciesHz, const double *magnitudeDB, uint32_t count,
                                          double *hz);
 /* One side of the cap curve: max(floor, passband - slope x max(0, log2(ratio))); ratio is f / (2 x crossover) for the
