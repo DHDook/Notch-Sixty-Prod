@@ -563,7 +563,7 @@ Plan: `docs/epics/E15.md` (awaiting owner approval; flag `e15.follow-output`).
 - [ ] Keep today's fixed-output policy as the default
 - [x] S5 `e15/source-rate-investigation` (owner, 11 Nov 2026): one investigation slice on following the source sample rate through the process tap; record the finding either way, and build it only if the finding supports it (built to the Q7 recommendation, PR pending, needs-owner; provisional finding: tap carries no source rate; bench: B-S5 in E22, G11, G19, G20)
 - [x] S6 `e15/connection-and-wireless-defaults` (owner, 11 Nov 2026; built behind `e15.follow-output`, needs-owner; Q6 built to the recommendation, owner not yet answered): the bound profile switches when headphones or another DAC connect (confirm what S1–S3b already cover and add the rest); Bluetooth and AirPlay outputs get sensible defaults (latency, rate, no long FIR). Closes E13 G27 and E15 G10
-- [x] S7 `e15/schedules` (owner, 11 Nov 2026): switch profile or night mode by time of day (content presets built; the night-mode action waits for E30, G13)
+- [x] S7 `e15/schedules` (owner, 11 Nov 2026): switch profile or night mode by time of day (content presets built; the night-mode action waits for E30, G13). Removed from v1 by owner decision, 12 Dec 2026 (E38 S25); parked as V2-40
 - [x] S4 `e15/ship` (needs-owner) graduated `e15.follow-output` (default on; the mode still defaults to fixed; removal is the FC phase): end-to-end scenarios, G6 to G9 and G14 to G18 closed, bench gaps moved to E22 (25 Nov 2026)
 
 ### E16 Automation and remote
@@ -785,6 +785,7 @@ graduated in its last slice, and is added to this section by its first slice PR.
     - [x] S25 `e38/output-buffer-size` (needs-owner: Core Audio transport): Settings Output Buffer card, Auto or fixed 64 to 4096 frames, applied at transport start; low-latency profile keeps priority; bench in E22 S4 'E38 I13 bench checks'
   - I11 Remove simple mode (owner decision, 11 Dec 2026; `docs/epics/E38.md` I11)
     - [x] S21 `e38/remove-simple-mode` (needs-owner: removes a user-visible feature): the Simple/Expert choice is gone, everyone gets the full app; old stored or backed-up "simple" loads cleanly; `e12.simple-expert-modes` unread until FC
+    - [x] S25 `e38/simple-setup-no-mic` (low-risk; I12): Simple setup replaces Quick setup on the dashboard banner: output, Stereo or Stereo + sub (80 Hz crossover, editable), optional levels by ear (-30 to -6 dBFS) and a summary, no microphone and no measuring; Full after Simple keeps the choices (G120 scoped, G122 bench in E22 S4)
 
 ### E23 Legacy engine removal
 

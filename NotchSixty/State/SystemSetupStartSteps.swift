@@ -118,6 +118,15 @@ struct SystemSetupLevelPlan: Equatable, Sendable {
         levelDB = min(levelDB + min(max(step, 0), Self.rampStepDB), Self.ceilingDB)
     }
 
+    /// E38 S22: the safe range for the by-ear tone (owner E11 G3: -30 to -6 dBFS). The ceiling is the generator's own.
+    static let byEarFloorDB = -30.0
+
+    /// Puts the level inside the by-ear range (a tone never starts below the floor or above the ceiling).
+    mutating func enterByEarRange() { levelDB = min(max(levelDB, Self.byEarFloorDB), Self.ceilingDB) }
+
+    /// One step down, never below the by-ear floor.
+    mutating func lowerByEar() { levelDB = max(levelDB - Self.rampStepDB, Self.byEarFloorDB) }
+
     mutating func lower() {
         levelDB = max(levelDB - Self.rampStepDB, Self.minimumSweepLevelDB)
     }

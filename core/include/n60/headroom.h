@@ -35,7 +35,7 @@
 extern "C" {
 #endif
 
-#define N60_HEADROOM_ABI_VERSION 4 /* 4 (E12 S28b1): n60_headroom_weighted_level; 3 (E19 S5): MIMO term and budget; 2 (E9 S7b): N60_HEADROOM_STAGE_LINKWITZ */
+#define N60_HEADROOM_ABI_VERSION 5 /* 5 (E21 S15 part 3n, G119): n60_headroom_two_band_taps, n60_headroom_deviation_biquad; 4 (E12 S28b1): n60_headroom_weighted_level; 3 (E19 S5): MIMO term and budget; 2 (E9 S7b): N60_HEADROOM_STAGE_LINKWITZ */
 
 #define N60_HEADROOM_OK 0
 #define N60_HEADROOM_ERR_ARGUMENT (-1) /* null pointer, bad struct size, bad rate or count */
@@ -146,6 +146,33 @@ int n60_headroom_mimo_term(double sample_rate, const float *params, uint32_t par
  */
 #define N60_HEADROOM_MIMO_TRIM_ALLOWANCE_DB 3.0
 double n60_headroom_mimo_budget_db(double ceiling_db, double trim_allowance_db, double chain_peak_db);
+
+/*
+ * Shell helpers of the output headroom model (v5, E21 S15 part 3n, G119). Offline, control or worker thread only.
+ *
+ * Two-band equivalent FIR. One full-rate FIR with the response of a two-band room FIR stage (`n60/graph.h`,
+ * "Two-band room FIR", params [D, N, M, (E,) N full-rate taps, M low taps]): the full-rate taps after the pure delay E,
+ * plus the low taps zero-stuffed by D and smoothed by a linear-phase unity-gain image-rejection low-pass with its
+ * cut-off at half of the low band's Nyquist (Kaiser-windowed sinc, beta N60_HEADROOM_TWO_BAND_KAISER_BETA, half-length
+ * 32 D taps, normalised to unity DC gain; the core's half-band cascade passes to 0.4 of that Nyquist and the designer
+ * confines the low taps there). Both paths are shifted by the kernel's centre delay, which leaves the magnitude
+ * unchanged. D must be 1, 2, 4, 8, 16 or 32. Writes `*out_count` taps (at most N60_HEADROOM_MAX_FIR_TAPS) to `out`.
+ * Returns N60_HEADROOM_OK; N60_HEADROOM_ERR_STAGE for a malformed stage or an equivalent longer than
+ * N60_HEADROOM_MAX_FIR_TAPS; N60_HEADROOM_ERR_ARGUMENT for a null pointer or `capacity` below the length (then
+ * `*out_count` holds the length needed when out_count is not null). Allocates the kernel (at most 2049 doubles) and
+ * a double accumulator of the output length.
+ */
+#define N60_HEADROOM_TWO_BAND_KAISER_BETA 5.65
+int n60_headroom_two_band_taps(const float *params, uint32_t param_count, float *out, uint32_t capacity,
+                               uint32_t *out_count);
+
+/*
+ * A biquad in the E23 S1b deviation form (graph.h PEQ type 9 with a flag set: n0, n1, n2 numerator deviations and d0,
+ * d1 denominator deviations) as direct-form coefficients b0, b1, b2, a1, a2 (a0 = 1), rebuilt in double:
+ *     b0 = n0 + n1 + n2, b1 = -n1 - 2 n2, b2 = n2, a1 = d1 + 2 d0 - 2, a2 = 1 - d0 - d1.
+ * Returns N60_HEADROOM_OK, or N60_HEADROOM_ERR_ARGUMENT for a null pointer.
+ */
+int n60_headroom_deviation_biquad(const float *deviation5, float *direct5);
 
 #ifdef __cplusplus
 }

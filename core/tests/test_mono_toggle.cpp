@@ -119,7 +119,7 @@ int main() {
         }
         check(worstOn < 5e-4, "mono output equals (L+R)/2 on both channels", rate);
         // Settled off: stereo again within 3e-4. The float matrix smoother stalls up to ~1e-4 short of the identity at 88.2 kHz and
-        // above and never parks (kParkEps is 1e-5); fixing it changes the frozen kernel parity, so it is gap G91 (E38 S27 part 2).
+        // above and never parks (kParkEps is 1e-5); fixing it changes the frozen kernel parity, so it is gap G96 (E38 S27 part 2).
         double worstOff = 0;
         for (size_t i = offAt + block / 2; i < o.l.size(); ++i)
             worstOff = std::fmax(worstOff, std::fmax(std::fabs(o.l[i] - o.inL[i]), std::fabs(o.r[i] - o.inR[i])));

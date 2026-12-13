@@ -10,8 +10,8 @@ import UniformTypeIdentifiers
 struct SystemSetupEntryCard: View {
     let availability: SystemSetupEntryPolicy.Availability
     let start: () -> Void
-    /// E12 S10: set when `e12.setup-flow` is on; adds the quick path beside the full flow.
-    var startQuick: (() -> Void)?
+    /// E38 S22: set when `e12.setup-flow` is on; adds the Simple setup (no microphone, no measurement) beside the full flow.
+    var startSimple: (() -> Void)?
     let openHeadphones: () -> Void
     /// E12 S31: the shortcuts a set-up system gets (Measure again, Change the sound, Change speakers).
     var startEntry: ((SystemSetupEntry) -> Void)?
@@ -20,13 +20,13 @@ struct SystemSetupEntryCard: View {
         HStack(spacing: DesignSpacing.m.pt) {
             Label("Set up my system", systemImage: "wand.and.stars").font(DesignType.sectionTitle.font).fixedSize()
             if showsExplanation {
-                Text("Choose your speakers, set levels and measure your room in one guided flow.")
+                Text("Simple setup needs no microphone. Full setup measures your room in one guided flow.")
                     .font(DesignType.label.font).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: DesignSpacing.m.pt)
-            if let startQuick {
-                Button("Quick setup", action: startQuick)
-                    .help("About ten minutes: one seat, default bass and correction. The full setup is offered at the end.")
+            if let startSimple {
+                Button("Simple setup", action: startSimple)
+                    .help("A few minutes, no microphone and no measuring: output, speakers, crossover and levels by ear. You can measure your room afterwards.")
                 Button("Full setup", action: start)
             } else {
                 Button("Start", action: start)
