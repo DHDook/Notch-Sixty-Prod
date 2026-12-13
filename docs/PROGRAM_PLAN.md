@@ -563,7 +563,7 @@ Plan: `docs/epics/E15.md` (awaiting owner approval; flag `e15.follow-output`).
 - [ ] Keep today's fixed-output policy as the default
 - [x] S5 `e15/source-rate-investigation` (owner, 11 Nov 2026): one investigation slice on following the source sample rate through the process tap; record the finding either way, and build it only if the finding supports it (built to the Q7 recommendation, PR pending, needs-owner; provisional finding: tap carries no source rate; bench: B-S5 in E22, G11, G19, G20)
 - [x] S6 `e15/connection-and-wireless-defaults` (owner, 11 Nov 2026; built behind `e15.follow-output`, needs-owner; Q6 built to the recommendation, owner not yet answered): the bound profile switches when headphones or another DAC connect (confirm what S1–S3b already cover and add the rest); Bluetooth and AirPlay outputs get sensible defaults (latency, rate, no long FIR). Closes E13 G27 and E15 G10
-- [x] S7 `e15/schedules` (owner, 11 Nov 2026): switch profile or night mode by time of day (content presets built; the night-mode action waits for E30, G13)
+- [x] S7 `e15/schedules` (owner, 11 Nov 2026): switch profile or night mode by time of day (content presets built; the night-mode action waits for E30, G13). Removed from v1 by owner decision, 12 Dec 2026 (E38 S25); parked as V2-40
 - [x] S4 `e15/ship` (needs-owner) graduated `e15.follow-output` (default on; the mode still defaults to fixed; removal is the FC phase): end-to-end scenarios, G6 to G9 and G14 to G18 closed, bench gaps moved to E22 (25 Nov 2026)
 
 ### E16 Automation and remote

@@ -190,7 +190,6 @@ struct ProductionSettingsView: View {
                     presenceCard
                     presetsCard
                     followOutputCard
-                    schedulesCard
                     startupCard
                     processingOffCard
                     OutputBufferSettingsCard(preferences: preferences, engine: product.audioEngine)
@@ -244,7 +243,6 @@ struct ProductionSettingsView: View {
                         OutputBufferSettingsCard(preferences: preferences, engine: product.audioEngine)
                         presetsCard
                         followOutputCard
-                    schedulesCard
                         displaysCard
                         if featureFlags.isEnabled(.virtualDriver) {
                             AudioInputPathSettingsSection(model: product.audioInputPath)
@@ -444,14 +442,6 @@ struct ProductionSettingsView: View {
             settingsCard(title: "Follow macOS Output", systemImage: "arrow.triangle.swap") {
                 OutputFollowSettingsToggle(follow: product.outputFollow)
             }
-        }
-    }
-
-    /// E15 S7: only while `e15.follow-output` is on, and only when the scheduler was built.
-    @ViewBuilder
-    private var schedulesCard: some View {
-        if featureFlags.isEnabled(.followOutput), let scheduler = product.scheduler {
-            ProfileScheduleCard(scheduler: scheduler, profiles: product.profiles)
         }
     }
 
