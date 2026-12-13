@@ -181,11 +181,60 @@ enum SystemSetupEntryPolicy {
         outputUID: String?,
         state: PlaybackSystemState?,
         calibration: SystemCalibrationStatus,
-        offersShortcuts: Bool = false
+        offersShortcuts: Bool = false,
+        bannerHidden: Bool = false
     ) -> Availability {
         guard outputUID != nil else { return .hidden }
         if isHeadphoneOutput(name: outputName, uid: outputUID, state: state) { return .headphonesPointer }
         if case .verified = calibration { return offersShortcuts ? .setUp : .hidden }
-        return .offer
+        // E38 S25: a finished or dismissed banner stays hidden for this system.
+        return bannerHidden ? .hidden : .offer
+    }
+}
+
+
+/// E38 S25: remembers, per system (the saved system profile's ID), that a Simple or Full setup finished or that the
+/// "Set up my system" banner was dismissed. A new or different system shows the banner again. Settings storage only.
+struct SystemSetupBannerStore {
+    static let finishedKey = "n60.setupBanner.finishedSystems"
+    static let dismissedKey = "n60.setupBanner.dismissedSystems"
+    /// Stands for the current system before any profile has been saved.
+    static let unsavedID = "unsaved"
+
+    var defaults: UserDefaults = .standard
+
+    private func key(_ id: UUID?) -> String { id?.uuidString ?? Self.unsavedID }
+    private func contains(_ list: String, _ id: UUID?) -> Bool {
+        (defaults.stringArray(forKey: list) ?? []).contains(key(id))
+    }
+    private func insert(_ list: String, _ id: UUID?) {
+        var all = defaults.stringArray(forKey: list) ?? []
+        if !all.contains(key(id)) { all.append(key(id)) }
+        defaults.set(all, forKey: list)
+    }
+
+    func isHidden(systemID: UUID?) -> Bool {
+        contains(Self.finishedKey, systemID) || contains(Self.dismissedKey, systemID)
+    }
+    func markFinished(systemID: UUID?) { insert(Self.finishedKey, systemID) }
+    func dismiss(systemID: UUID?) { insert(Self.dismissedKey, systemID) }
+}
+
+/// E38 S25: the Simple setup and Full setup launch actions shown on the Speakers page (and the banner's buttons).
+struct SystemSetupLaunchActions {
+    struct Item { let title: String; let help: String; let action: () -> Void }
+    let items: [Item]
+
+    init(startSimple: (() -> Void)?, startFull: @escaping () -> Void) {
+        var items: [Item] = []
+        if let startSimple {
+            items.append(Item(
+                title: "Simple setup",
+                help: "A few minutes, no microphone and no measuring: output, speakers, crossover and levels by ear.",
+                action: startSimple))
+        }
+        items.append(Item(
+            title: "Full setup", help: "Measures your room in one guided flow with a microphone.", action: startFull))
+        self.items = items
     }
 }

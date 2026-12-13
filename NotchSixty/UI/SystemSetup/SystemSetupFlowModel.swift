@@ -81,6 +81,8 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
 
     let engine: AudioIOEngine
     let profiles: ProductProfileController
+    /// E38 S25: where a finished setup is remembered so the Dashboard banner hides for this system.
+    var bannerStore = SystemSetupBannerStore()
     let microphone: RoomCorrectionCalibrationController
     let calibration: MultichannelCalibrationController
     private let fullNoise: SystemSetupNoisePlaying
@@ -1683,6 +1685,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             try flow.finish()
             let name = SystemSetupSaveNaming.profileName(flow.choices.profileName, notVerified: flow.savesAsNotVerified)
             let id = profiles.saveCurrentSystemProfile(named: name)
+            bannerStore.markFinished(systemID: id)
             // E12 S15 (G14): a passing verification is stored with the saved profile, so the Overview reads "verified".
             if flow.choices.verificationPassed == true,
                let design = profiles.selectedSystemProfile?.state.roomCorrectionCalibration?.activeDesignID {

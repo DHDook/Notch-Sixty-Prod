@@ -12,17 +12,17 @@ struct SystemSetupSimpleSpeakersStep: View {
             Picker("Speakers", selection: Binding(
                 get: { model.simpleHasSub }, set: { model.chooseSimpleSpeakers(withSub: $0) })) {
                 Text("Stereo").tag(false)
-                Text("Stereo + sub").tag(true)
+                Text(model.simpleSubOptionLabel).tag(true)
             }
-            .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 320)
+            .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 380)
             if model.simpleHasSub {
                 Stepper("Crossover \(Int(model.topologyPreset.crossoverHz)) Hz",
                         value: $model.topologyPreset.crossoverHz,
                         in: SystemSetupTopologyPreset.crossoverRangeHz, step: 5)
-                Text("Bass below this frequency goes to the subwoofer. 80 Hz suits most speakers.")
+                Text(SystemSetupSimpleWording.crossoverCaption(channelCount: model.detectedChannelCount))
                     .font(DesignType.caption.font).foregroundStyle(.secondary)
                 if model.simpleSubIsMonoBassOnPair {
-                    Text("This output has two channels, so the bass is shared as mono bass on the pair.")
+                    Text(SystemSetupSimpleWording.monoBassExplanation)
                         .font(DesignType.caption.font).foregroundStyle(.secondary)
                 }
             }
