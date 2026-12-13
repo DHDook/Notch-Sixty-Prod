@@ -109,6 +109,14 @@ extension AudioIOEngine {
         try applyPlaybackControlConfiguration(updated)
     }
 
+    /// E38 S27: the Mono switch. Publishes through the normal snapshot path; the core glides the sum in and out over 5 ms.
+    func setMonoOutput(_ enabled: Bool) throws {
+        var updated = playbackControlConfiguration
+        updated.monoOutput = enabled
+        updated.monoStageHeld = true  // the IMAGE stage stays (parked) so switching off glides instead of stepping
+        try applyPlaybackControlConfiguration(updated)
+    }
+
     func setInterChannelDelayMs(_ value: Double) throws {
         guard value.isFinite, PlaybackControlConfiguration.interChannelDelayRange.contains(value) else {
             throw PlaybackControlConfigurationError.invalidInterChannelDelay(value)

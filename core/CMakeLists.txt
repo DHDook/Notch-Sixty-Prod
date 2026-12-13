@@ -394,6 +394,11 @@ add_executable(n60core_image_test tests/test_image.cpp)
 target_link_libraries(n60core_image_test PRIVATE n60core)
 add_test(NAME n60core_image COMMAND n60core_image_test)
 
+# E38 S27: the Mono switch (IMAGE true mono) sums, glides in and out, and carries across a swap.
+add_executable(n60core_mono_toggle_test tests/test_mono_toggle.cpp)
+target_link_libraries(n60core_mono_toggle_test PRIVATE n60core)
+add_test(NAME n60core_mono_toggle COMMAND n60core_mono_toggle_test)
+
 # E6 S12f2: state carry across a swap, non-finite reset, corner precision.
 add_executable(n60core_state_carry_test tests/test_state_carry.cpp)
 target_link_libraries(n60core_state_carry_test PRIVATE n60core)

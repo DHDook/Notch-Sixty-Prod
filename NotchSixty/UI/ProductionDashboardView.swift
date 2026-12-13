@@ -336,7 +336,7 @@ struct ProductionDashboardView: View {
             }
         }
         .padding(DesignSpacing.m.pt)
-        .help("Left/right balance. Centre is unity on both channels. Double-click to recentre.")
+        .help("Left/right balance. Center is unity on both channels. Double-click to re-center.")
     }
 
     static func decibelReadout(_ db: Double) -> String {
@@ -347,8 +347,15 @@ struct ProductionDashboardView: View {
 
     static func balanceReadout(_ balance: Double) -> String {
         let percent = Int((abs(balance) * 100).rounded())
-        if percent == 0 { return "Centre" }
+        if percent == 0 { return "Center" }
         return balance < 0 ? "L \(percent)" : "R \(percent)"
+    }
+
+    /// The row's readout shows only an offset ("L 20"); at center it is empty and the slider's hover text says Center
+    /// (owner, 12 Dec 2026).
+    static func balanceRowReadout(_ balance: Double) -> String {
+        let readout = balanceReadout(balance)
+        return readout == "Center" ? "" : readout
     }
 
     private func summaryCard(
