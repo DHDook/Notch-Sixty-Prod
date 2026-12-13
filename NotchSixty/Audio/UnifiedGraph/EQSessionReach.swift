@@ -75,7 +75,7 @@ enum EQSessionReach {
             return base + tail
         case .independent:
             var passing: [String] = []
-            if let centre = shape.centerLane, r.passThrough.contains(centre) { passing.append("centre") }
+            if let centre = shape.centerLane, r.passThrough.contains(centre) { passing.append("center") }
             if let lfe = shape.lfeLane, r.passThrough.contains(lfe) { passing.append("LFE") }
             let others = r.passThrough.filter { $0 != shape.centerLane && $0 != shape.lfeLane }
             if !others.isEmpty { passing.append("unpaired speakers") }
@@ -84,7 +84,7 @@ enum EQSessionReach {
         case .midSide:
             var base = shape.lfeLane != nil ? "Applies to all speakers except the LFE" : "Applies to all speakers"
             base += "; mid/side acts on each left and right pair"
-            if let centre = shape.centerLane, r.covered.contains(centre) { base += ", the centre takes the mid bands" }
+            if let centre = shape.centerLane, r.covered.contains(centre) { base += ", the center takes the mid bands" }
             return base + tail
         }
     }

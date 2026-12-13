@@ -64,9 +64,9 @@ enum BenchCheckCatalogueError: Error, Equatable, LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .resourceMissing: return "The bench check catalogue is missing from the app."
-        case .corrupt: return "The bench check catalogue could not be read."
-        case .unsupportedSchema: return "The bench check catalogue schema is unsupported."
+        case .resourceMissing: return "The bench check catalog is missing from the app."
+        case .corrupt: return "The bench check catalog could not be read."
+        case .unsupportedSchema: return "The bench check catalog schema is unsupported."
         case .duplicateID(let id): return "Bench check ID \(id) appears twice."
         case .invalid(let id): return "Bench check \(id) needs an ID, source, title, limit text and a limit that fits its kind."
         }
@@ -222,7 +222,7 @@ enum BenchCheckRecordingError: Error, Equatable, LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unknownCheck: return "That check is not in the catalogue."
+        case .unknownCheck: return "That check is not in the catalog."
         case .rateNotInCheck: return "Record this check at one of the sample rates it names."
         case .limitNotMet(let why): return "This result cannot be recorded as passed: \(why)"
         case .noteRequired: return "A passed by-ear or by-eye check needs a one-line written note."

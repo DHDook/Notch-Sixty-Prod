@@ -209,7 +209,7 @@ final class LocalAPIServer {
                     continuation.resume(throwing: StartError.listenerFailed(error.localizedDescription))
                 case .cancelled:
                     once.finish()
-                    continuation.resume(throwing: StartError.listenerFailed("cancelled"))
+                    continuation.resume(throwing: StartError.listenerFailed("canceled"))
                 case .waiting(let error):
                     // A loopback listener that cannot start now (no ::1, no path) is not going to start later.
                     once.finish()

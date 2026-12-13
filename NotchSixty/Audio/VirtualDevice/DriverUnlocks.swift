@@ -16,7 +16,7 @@ enum DriverUnlock: String, CaseIterable, Equatable, Sendable {
     var title: String {
         switch self {
         case .reportedLatency: return "Delay reported to macOS"
-        case .surroundOnStereoDAC: return "Surround programme on a stereo DAC"
+        case .surroundOnStereoDAC: return "Surround program on a stereo DAC"
         case .multichannelDACActiveStereo: return "Active stereo on a multichannel DAC"
         case .automaticRateFollowing: return "Automatic sample-rate following"
         }
@@ -28,7 +28,7 @@ enum DriverUnlock: String, CaseIterable, Equatable, Sendable {
         case .reportedLatency:
             return "Video players read the total delay Notch Sixty adds and keep lip sync without a manual offset."
         case .surroundOnStereoDAC:
-            return "5.1 and 7.1.4 programmes are folded to two feeds for a stereo DAC."
+            return "5.1 and 7.1.4 programs are folded to two feeds for a stereo DAC."
         case .multichannelDACActiveStereo:
             return "A multichannel DAC drives active speakers from a stereo source without Audio MIDI Setup changes."
         case .automaticRateFollowing:

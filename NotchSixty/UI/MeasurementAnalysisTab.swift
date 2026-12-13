@@ -31,7 +31,7 @@ struct MeasurementAnalysisTab: View {
         VStack(alignment: .leading, spacing: DesignSpacing.xl.pt) {
             GroupBox("Source") {
                 VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
-                    Picker("Analyse", selection: Binding(get: { selectedSource?.id ?? "" }, set: { select($0) })) {
+                    Picker("Analyze", selection: Binding(get: { selectedSource?.id ?? "" }, set: { select($0) })) {
                         if liveSources.isEmpty && libraryModel.records.isEmpty { Text("Nothing measured yet").tag("") }
                         ForEach(liveSources) { Text("Latest \($0.displayTitle)").tag($0.id) }
                         if !libraryModel.records.isEmpty {
@@ -44,7 +44,7 @@ struct MeasurementAnalysisTab: View {
                     if let libraryError { Text(libraryError).font(DesignType.caption.font).foregroundStyle(StatusLevel.attention.color) }
                     if let source = selectedSource, source.kind != .library { saveRow(source) }
                     if selectedSource == nil {
-                        Text("Measure a speaker, run Room Correction or open a saved measurement to analyse it here.")
+                        Text("Measure a speaker, run Room Correction or open a saved measurement to analyze it here.")
                             .font(DesignType.label.font).foregroundStyle(.secondary)
                     }
                 }
@@ -100,7 +100,7 @@ struct MeasurementAnalysisTab: View {
             VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
                 switch result?.distortion {
                 case nil:
-                    Text(selectedSource == nil ? "No source selected." : "Analysing...").foregroundStyle(.secondary)
+                    Text(selectedSource == nil ? "No source selected." : "Analyzing...").foregroundStyle(.secondary)
                 case .unavailable(let reason):
                     Text(reason).font(DesignType.label.font).foregroundStyle(.secondary)
                 case .result(let distortion):
@@ -127,7 +127,7 @@ struct MeasurementAnalysisTab: View {
             VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
                 switch result?.decay {
                 case nil:
-                    Text(selectedSource == nil ? "No source selected." : "Analysing...").foregroundStyle(.secondary)
+                    Text(selectedSource == nil ? "No source selected." : "Analyzing...").foregroundStyle(.secondary)
                 case .unavailable(let reason):
                     Text(reason).font(DesignType.label.font).foregroundStyle(.secondary)
                 case .result(let octave, let third):

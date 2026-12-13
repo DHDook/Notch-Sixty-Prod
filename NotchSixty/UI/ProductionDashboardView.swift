@@ -336,7 +336,7 @@ struct ProductionDashboardView: View {
             }
         }
         .padding(DesignSpacing.m.pt)
-        .help("Left/right balance. Center is unity on both channels. Double-click to re-center.")
+        .help("Left/right balance. Center is unity on both channels. Double-click to recenter.")
     }
 
     static func decibelReadout(_ db: Double) -> String {

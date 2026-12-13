@@ -99,7 +99,7 @@ struct FilterExportPlan: Equatable, Sendable {
     var licenceRefusal: String? {
         guard hasBinauralStage else { return nil }
         guard let set = staticContext.hrtf else {
-            return "The HRTF set behind the binaural stage is not known, so its licence cannot be checked."
+            return "The HRTF set behind the binaural stage is not known, so its license cannot be checked."
         }
         return set.verdict.reason
     }
@@ -130,7 +130,7 @@ struct FilterExportPlan: Equatable, Sendable {
     // MARK: Classification
 
     private static let dynamicsReason = "It changes with the signal level, so no fixed filter represents it."
-    private static let neverReason = "It runs only under its own authorisation path, so it is never exported."
+    private static let neverReason = "It runs only under its own authorization path, so it is never exported."
 
     static func classify(_ kind: UInt32) -> (name: String, cls: FilterExportClass) {
         func s(_ k: n60_stage_kind) -> UInt32 { k.rawValue }

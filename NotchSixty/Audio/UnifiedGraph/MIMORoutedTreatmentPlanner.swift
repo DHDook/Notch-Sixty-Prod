@@ -52,7 +52,7 @@ enum MIMORoutedTreatmentRefusal: Error, Equatable, LocalizedError {
             return "\(speaker), way \(way): no headroom for treatment (budget \(String(format: "%.1f", budget)) dB). Lower the way trim or raise its limiter."
         case .sampleRateMismatch(let way, let captured, let engine):
             return "Way \(way) was captured at \(Int(captured)) Hz but the engine runs at \(Int(engine)) Hz. Measure again."
-        case .chainUnavailable(let speaker, let reason): return "\(speaker): the way chain could not be modelled (\(reason))."
+        case .chainUnavailable(let speaker, let reason): return "\(speaker): the way chain could not be modeled (\(reason))."
         }
     }
 }

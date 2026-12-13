@@ -111,7 +111,7 @@ final class ProgramSourceController: ObservableObject {
             guard arrangement?.layout.driverLayout != nil else {
                 return "The virtual audio driver has no \(arrangement?.layout.displayName ?? "") layout. It carries 5.1, 7.1, 5.1.4 and 7.1.4."
             }
-            return "Folding the virtual audio driver's \(arrangement?.layout.displayName ?? "") programme onto your two speaker feeds."
+            return "Folding the virtual audio driver's \(arrangement?.layout.displayName ?? "") program onto your two speaker feeds."
         case .source(let uid):
             let name = engine.programSourceCandidates.first { $0.uid == uid }?.name ?? uid
             return "Folding \(name) onto your two speaker feeds. Set the macOS output to \(name) so the player sends the full program there."

@@ -92,7 +92,7 @@ enum SpeakerMeasurementLabLevelSeriesStopReason: String, Codable, Equatable, Sen
         case .thd: return "THD passed the limit"
         case .compression: return "Compression passed the limit"
         case .protectionCeiling: return "Above the output protection ceiling (not played)"
-        case .analysisFailed: return "Could not be analysed (stopped to be safe)"
+        case .analysisFailed: return "Could not be analyzed (stopped to be safe)"
         }
     }
 }

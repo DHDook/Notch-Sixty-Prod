@@ -1177,7 +1177,7 @@ final class AudioIOEngine {
         if let lfe = shape.lfeLane { covered.insert(lfe) }
         guard covered.count < shape.laneCount else { return nil }
         return "Independent mode applies the left and right curves to channel pairs only. Unpaired channels "
-            + "(such as centre) get no stereo EQ; use Linked or Mid/Side to include them."
+            + "(such as center) get no stereo EQ; use Linked or Mid/Side to include them."
     }
 
     /// Call where a setter used to throw for a changed value: it still throws `configurationChangeRequiresRestart`

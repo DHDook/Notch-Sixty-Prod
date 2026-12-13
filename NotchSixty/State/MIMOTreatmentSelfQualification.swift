@@ -146,7 +146,7 @@ enum MIMOTreatmentSelfQualificationFailure: Equatable, Sendable {
         case .headroomReserveTooSmall(let s, let db): return String(format: "Source %d keeps only %.1f dB of headroom after the design; 3 dB is needed.", s + 1, db)
         case .excursionLimitMissing(let s): return "Source \(s + 1) has no measured excursion limit."
         case .excursionSlopeTooShallow(let s, let slope): return String(format: "Source %d: the design falls only %.0f dB per octave below its excursion limit; 12 is needed.", s + 1, slope)
-        case .thermalBudgetExceeded: return "The designed bass effort exceeds the thermal budget of -6 dB re programme."
+        case .thermalBudgetExceeded: return "The designed bass effort exceeds the thermal budget of -6 dB re program."
         case .treatedProbeMissing: return "The treated measurement has not been taken for this design."
         case .treatedProbeFailed(let failures): return failures.map(\.reason).joined(separator: " ")
         }

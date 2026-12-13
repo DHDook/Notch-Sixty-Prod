@@ -11,7 +11,7 @@ struct SystemSetupSummaryPage: View {
         VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
             Label("Saved \(summary.profileName)", systemImage: "checkmark.circle.fill").font(DesignType.sectionTitle.font)
             if summary.notVerified {
-                Label("This profile is labelled Not verified: the result was not checked by a second measurement.",
+                Label("This profile is labeled Not verified: the result was not checked by a second measurement.",
                       systemImage: "exclamationmark.triangle")
                     .font(DesignType.label.font).foregroundStyle(StatusLevel.attention.color)
             } else if let headline = summary.verificationHeadline {

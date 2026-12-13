@@ -8,14 +8,14 @@ struct EQProgramAnalyserSwitch: View {
 
     var body: some View {
         Group {
-            Toggle("Analyser", isOn: Binding(get: { analyser.isOn }, set: { analyser.setOn($0) }))
+            Toggle("Analyzer", isOn: Binding(get: { analyser.isOn }, set: { analyser.setOn($0) }))
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 .fixedSize()
-                .help("Live program spectrum: grey is the input, blue the second curve chosen here")
+                .help("Live program spectrum: gray is the input, blue the second curve chosen here")
                 .task(id: analyser.isOn) { await analyser.run() }
             if analyser.isOn {
-                Picker("Analyser source", selection: Binding(get: { analyser.mode }, set: { analyser.setMode($0) })) {
+                Picker("Analyzer source", selection: Binding(get: { analyser.mode }, set: { analyser.setMode($0) })) {
                     ForEach(EQAnalyserMode.allCases) { mode in Text(mode.displayName).tag(mode) }
                 }
                 .pickerStyle(.menu)

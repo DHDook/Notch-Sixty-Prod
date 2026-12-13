@@ -98,7 +98,7 @@ final class MIMOTreatmentSelfQualificationFlow: ObservableObject {
             lines.append(String(format: "Smallest headroom left after the design: %.1f dB (3 needed).", reserve))
         }
         if let thermal = evidence.thermalDeltaRMSDB {
-            lines.append(String(format: "Designed bass effort: %.1f dB re programme (-6 or lower needed).", thermal))
+            lines.append(String(format: "Designed bass effort: %.1f dB re program (-6 or lower needed).", thermal))
         }
         return lines
     }
@@ -128,7 +128,7 @@ final class MIMOTreatmentSelfQualificationFlow: ObservableObject {
             Line(step: .checkDesign, status: ticketStatus, detail: ticketStatus == .done
                  ? "The design passed the pre-checks. The treated check is allowed." : "Checks seats, measurements, headroom, excursion and heat."),
             Line(step: .untreatedCheck, status: untreatedStatus,
-                 detail: "Plays each speaker alone at each seat with the treatment off. Programme audio stops while it runs."),
+                 detail: "Plays each speaker alone at each seat with the treatment off. Program audio stops while it runs."),
             Line(step: .treatedCheck, status: treatedStatus, detail: treatedStatus == .failed
                  ? treatedFailures.joined(separator: " ")
                  : "You start it. The treatment fades in for the measurement only, about two minutes per seat at most, then turns off."),

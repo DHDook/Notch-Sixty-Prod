@@ -87,7 +87,7 @@ final class SurroundDetectorTests: XCTestCase {
         XCTAssertTrue(leveler.detectorLanes.contains(centre))
         XCTAssertFalse(leveler.lanes.contains(centre), "the stage's pair stays the front pair")
         XCTAssertTrue(DynamicsSessionMapping.actsOnText(for: .dialogueLeveler, shape: shape, virtualSpeakers: false, surroundDetector: true)
-            .contains("centre"))
+            .contains("center"))
         }
         // A stereo session has no LFE and no centre: the table is unchanged.
         let stereo = try XCTUnwrap(UnifiedGraphLayoutShape(roles: [.frontLeft, .frontRight]))

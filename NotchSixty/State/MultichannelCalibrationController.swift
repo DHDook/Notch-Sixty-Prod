@@ -412,7 +412,7 @@ final class MultichannelCalibrationController: ObservableObject {
             requiresWork: true,
             hasWork: nextTarget() != nil,
             transportActive: activeTransport != nil,
-            busyDescription: state == .measuring ? "measuring" : (state == .analyzing ? "being analysed" : nil),
+            busyDescription: state == .measuring ? "measuring" : (state == .analyzing ? "being analyzed" : nil),
             timelineBytes: bytes))
         guard perSeat, base.isReady,
               let blocker = MeasurementReadiness.perSeatBlocker(seats: pending, devices: microphone.inputDevices, sources: sources)

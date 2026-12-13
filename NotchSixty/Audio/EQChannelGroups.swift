@@ -17,7 +17,7 @@ enum EQChannelGroup: String, CaseIterable, Codable, Identifiable, Sendable {
     var displayName: String {
         switch self {
         case .fronts: return "Fronts"
-        case .centre: return "Centre"
+        case .centre: return "Center"
         case .surrounds: return "Surrounds"
         case .heights: return "Heights"
         case .lfe: return "LFE"

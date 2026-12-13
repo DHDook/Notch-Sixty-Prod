@@ -79,7 +79,7 @@ final class EQGroupEditingTests: XCTestCase {
         let model = EQGroupSelectorModel.make(configuration: eq, shape: five, sampleRate: 48_000)
         XCTAssertEqual(model.items.map(\.id), ["all", "fronts", "centre", "surrounds", "lfe"])
         XCTAssertEqual(model.items.first { $0.selected }?.id, "centre")
-        XCTAssertEqual(model.items.first { $0.id == "centre" }?.title, "Centre (1)")
+        XCTAssertEqual(model.items.first { $0.id == "centre" }?.title, "Center (1)")
         XCTAssertNotNil(model.note)
         XCTAssertTrue(EQGroupSelectorModel.make(configuration: eq, shape: try shape(.stereo), sampleRate: 48_000).items.isEmpty)
         XCTAssertTrue(EQGroupSelectorModel.make(configuration: eq, shape: nil, sampleRate: 48_000).items.isEmpty)

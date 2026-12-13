@@ -126,7 +126,7 @@ final class MIMOTreatmentProbeRunner: ObservableObject {
     }
 
     private static func removalFailureMessage(_ error: Error) -> String {
-        "The measurement signal could not be removed (\(error.localizedDescription)); restart the audio engine to restore programme audio."
+        "The measurement signal could not be removed (\(error.localizedDescription)); restart the audio engine to restore program audio."
     }
 
     /// Step 3: judges SQ5 on the ended probe. `baseline` and `predicted` are the design's per-seat responses (summed over the

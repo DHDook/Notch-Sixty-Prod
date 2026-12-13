@@ -12,7 +12,7 @@ struct ProductionSpeaker3DView: View {
     var body: some View {
         ProductionPageContainer {
             VStack(alignment: .leading, spacing: DesignSpacing.xl.pt) {
-                Text("Widen the sound stage from your two speakers by cancelling the sound each speaker leaks to the far ear.")
+                Text("Widen the sound stage from your two speakers by canceling the sound each speaker leaks to the far ear.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Speaker3DCard(engine: engine, profiles: profiles)

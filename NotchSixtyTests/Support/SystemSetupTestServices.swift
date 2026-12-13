@@ -153,7 +153,7 @@ final class SystemSetupDriver {
                 await revertCorrectionTrial(reason: "Verification did not match the design; the correction was reverted.")
             }
         } catch is CancellationError {
-            await revertCorrectionTrial(reason: "Verification was cancelled; the correction was reverted.")
+            await revertCorrectionTrial(reason: "Verification was canceled; the correction was reverted.")
         } catch let error as SystemSetupVerificationError {
             await revertCorrectionTrial(reason: error.errorDescription ?? "Verification failed; the correction was reverted.")
         } catch {

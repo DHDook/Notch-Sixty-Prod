@@ -46,7 +46,7 @@ final class SettingsTabsTests: XCTestCase {
         XCTAssertTrue(SettingsTab.general.cardTitles(offersDeveloperSwitch: true).contains("Developer Tools"))
         XCTAssertEqual(
             SettingsTab.about.cardTitles(offersDeveloperSwitch: true),
-            ["About", "Licences", "Privacy Statement", "Help & Support"])
+            ["About", "Licenses", "Privacy Statement", "Help & Support"])
     }
 
     /// E15 S4 (G9, G14): the Follow macOS Output and Schedules cards belong to the General tab while the flag is on.

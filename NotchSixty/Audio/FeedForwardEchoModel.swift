@@ -244,7 +244,7 @@ enum FeedForwardLiveArmGate {
 
     static func decide(_ input: Inputs) -> Decision {
         guard input.featureEnabled else { return .refused("feed-forward live is off") }
-        guard input.liveOutputAuthorized else { return .refused("live output is not authorised") }
+        guard input.liveOutputAuthorized else { return .refused("live output is not authorized") }
         switch input.stability {
         case .passed: break
         case .notChecked(let reason), .refused(let reason): return .refused(reason)

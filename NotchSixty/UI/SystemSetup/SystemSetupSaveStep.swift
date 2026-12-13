@@ -12,7 +12,7 @@ struct SystemSetupSaveStep: View {
             TextField("Profile name", text: Binding(
                 get: { model.choices.profileName }, set: { model.setProfileName($0) }))
             if model.savesAsNotVerified {
-                Label("This profile will be labelled Not verified.", systemImage: "exclamationmark.triangle")
+                Label("This profile will be labeled Not verified.", systemImage: "exclamationmark.triangle")
                     .font(DesignType.label.font).foregroundStyle(StatusLevel.attention.color)
             } else if let summary = model.verificationSummary {
                 Label(summary.headline, systemImage: "checkmark.seal.fill").font(DesignType.label.font)

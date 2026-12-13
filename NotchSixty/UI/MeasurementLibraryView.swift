@@ -160,7 +160,7 @@ final class MeasurementLibraryModel: ObservableObject {
 
     private func perform(_ work: () throws -> Void) {
         do { try work() }
-        catch is CancellationError { message = "Import cancelled." }
+        catch is CancellationError { message = "Import canceled." }
         catch { message = error.localizedDescription }
         reload()
     }

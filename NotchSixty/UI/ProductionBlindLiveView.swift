@@ -251,7 +251,7 @@ struct ProductionBlindLiveView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: DesignSpacing.l.pt) {
-            Text("Play your own music through the app, then try to tell two settings apart, or say which you prefer. Level is matched first: the louder side is turned down, never the quieter one turned up. Sides can be content settings (equaliser, preamp, dynamics), a saved system profile, a saved snapshot, or everything off. A snapshot plays only for the test and is never restored or saved. \"Everything off\" never turns off output protection, speaker-driver processing, a bi-amp or tri-amp splitter, routing or master volume. Output protection stays on for every side.")
+            Text("Play your own music through the app, then try to tell two settings apart, or say which you prefer. Level is matched first: the louder side is turned down, never the quieter one turned up. Sides can be content settings (equalizer, preamp, dynamics), a saved system profile, a saved snapshot, or everything off. A snapshot plays only for the test and is never restored or saved. \"Everything off\" never turns off output protection, speaker-driver processing, a bi-amp or tri-amp splitter, routing or master volume. Output protection stays on for every side.")
                 .foregroundStyle(.secondary)
             if let service = model.service {
                 BlindLiveRunView(service: service, kind: model.mode.kind, record: model.finishedRecord, onExport: {

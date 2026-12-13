@@ -151,12 +151,12 @@ enum MIMORoomTreatmentCoreDesignError: Error, Equatable, LocalizedError {
         case .plantsUnusable:
             return "The measurements carry no energy in the treatment band."
         case .headroom(let source):
-            return "Source \(source + 1) cannot meet its headroom budget at any regularisation."
+            return "Source \(source + 1) cannot meet its headroom budget at any regularization."
         case .thermal(let source):
             return "Source \(source + 1) cannot meet the thermal budget (treatment at most 6 dB under the program)."
         case .tooMuchBeforeZero(let pre, let suggested):
             let hint = suggested.map { " Raise the bass time target to about \(Int(($0 * 1_000).rounded())) ms." } ?? ""
-            return "The solution holds \(Int(pre.rounded())) dB of energy before t = 0, which a causal filter cannot realise.\(hint)"
+            return "The solution holds \(Int(pre.rounded())) dB of energy before t = 0, which a causal filter cannot realize.\(hint)"
         case .realisationDeviation(let actual, let hz, let maximum):
             return "The compiled filter differs from the solved response by \(actual) dB at \(hz) Hz, above \(maximum) dB."
         case .edgeEnergyTooHigh(let actual, let maximum):

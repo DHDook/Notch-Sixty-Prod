@@ -116,10 +116,10 @@ enum DynamicsSessionMapping {
         case .nonLFE:
             return shape.lfeLane != nil ? "All speakers except the LFE" : "All speakers"
         case .pairedLanes:
-            return "Left and right pairs only; centre and LFE pass through"
+            return "Left and right pairs only; center and LFE pass through"
         case .frontPair:
             if module == .dialogueLeveler, surroundDetector, let centre = shape.centerLane, mapping.detectorLanes.contains(centre) {
-                return "Front pair; follows the centre when it carries speech"
+                return "Front pair; follows the center when it carries speech"
             }
             return virtualSpeakers
                 ? "Front pair of the virtual speakers; the others pass through"

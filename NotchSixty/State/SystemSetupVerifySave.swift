@@ -101,7 +101,7 @@ struct SystemSetupVerificationSummary: Equatable, Sendable {
         guard let report else {
             return .init(
                 verdict: .notVerified, headline: "Not verified",
-                detail: failure ?? "The result has not been measured again. You can still save, and the profile is labelled Not verified.")
+                detail: failure ?? "The result has not been measured again. You can still save, and the profile is labeled Not verified.")
         }
         if report.passed {
             return .init(
@@ -114,7 +114,7 @@ struct SystemSetupVerificationSummary: Equatable, Sendable {
             return .init(
                 verdict: .notVerified, headline: "Not verified",
                 detail: String(
-                    format: "Measured error %.1f dB against a prediction of %.1f dB. The correction is kept and the profile is labelled Not verified.",
+                    format: "Measured error %.1f dB against a prediction of %.1f dB. The correction is kept and the profile is labeled Not verified.",
                     report.measuredErrorDB, report.predictedErrorDB))
         }
         return .init(

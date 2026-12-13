@@ -64,7 +64,7 @@ enum WideGroup: UInt8, CaseIterable, Sendable {
     var title: String {
         switch self {
         case .front: return "Front"
-        case .centre: return "Centre"
+        case .centre: return "Center"
         case .surrounds: return "Surrounds"
         case .heights: return "Heights"
         case .sub: return "Sub"
@@ -96,7 +96,7 @@ enum AnalysisPair: UInt8, CaseIterable, Sendable {
         case .surrounds: return "Surrounds"
         case .rears: return "Rears"
         case .heights: return "Heights"
-        case .programme: return "Programme front"
+        case .programme: return "Program front"
         }
     }
 }
@@ -653,8 +653,8 @@ struct AnalysisViewOptions: Equatable, Sendable {
         }
         if transport.kind == .virtualSpeakers {
             kind = .binaural
-            views = [Entry(view: .standard, title: "Ear pair"), Entry(view: .programme, title: "Programme (before rendering)")]
-            pairs = [PairEntry(pair: .standard, title: "Ear pair"), PairEntry(pair: .programme, title: "Programme front")]
+            views = [Entry(view: .standard, title: "Ear pair"), Entry(view: .programme, title: "Program (before rendering)")]
+            pairs = [PairEntry(pair: .standard, title: "Ear pair"), PairEntry(pair: .programme, title: "Program front")]
             return
         }
         kind = .wide

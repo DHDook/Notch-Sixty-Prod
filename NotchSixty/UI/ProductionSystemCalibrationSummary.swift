@@ -39,7 +39,7 @@ struct SystemCalibrationCurveView: View {
         return SystemSetupGraph(
             kind: .verify,
             title: seat.seat,
-            caption: String(format: "Grey: before. Coloured: after. Zero is the target; scale plus or minus %.0f dB.", limit),
+            caption: String(format: "Gray: before. Colored: after. Zero is the target; scale plus or minus %.0f dB.", limit),
             curves: [
                 SystemSetupGraphCurve(id: "before", label: "Before", role: .before,
                                       frequenciesHz: curve.frequenciesHz, levelsDB: clamped(curve.beforeDB)),
@@ -120,7 +120,7 @@ enum SystemCalibrationSummaryPDF {
                 let top = area.maxY - CGFloat(row) * cell
                 let plot = CGRect(x: area.minX, y: top - cell + 16, width: area.width, height: cell - 40)
                 let label = NSAttributedString(
-                    string: seat.seat + ": distance from target, before (grey) and after (black), plus or minus "
+                    string: seat.seat + ": distance from target, before (gray) and after (black), plus or minus "
                         + String(format: "%.0f dB", seat.curve.verticalLimitDB),
                     attributes: [.font: NSFont.systemFont(ofSize: 9), .foregroundColor: NSColor.black])
                 let line = CTLineCreateWithAttributedString(label)

@@ -10,7 +10,7 @@ enum AnalysisMeterText {
 
     static func balance(_ value: Double?) -> String {
         guard let value, value.isFinite else { return "—" }
-        if abs(value) < 0.05 { return "Centred" }
+        if abs(value) < 0.05 { return "Centered" }
         let side = value > 0 ? "L" : "R"
         let suffix = abs(value) >= BalanceMeter.clampDB - 0.05 ? " or more" : ""
         return String(format: "%@ %.1f dB%@ louder", side, abs(value), suffix)
@@ -132,7 +132,7 @@ struct ProductionHeadroomStripCard: View {
                         .accessibilityIdentifier("meters.headroom.\(point.id)")
                     }
                 }
-                Text("Peak hold of the meter points since the last reset; on a speaker or headphone programme session the worst channel is named. The post-dynamics point is not measured yet.")
+                Text("Peak hold of the meter points since the last reset; on a speaker or headphone program session the worst channel is named. The post-dynamics point is not measured yet.")
                     .font(DesignType.caption.font).foregroundStyle(.secondary)
             }
         }
@@ -227,7 +227,7 @@ struct ProductionRTABarsView: View {
             .padding(DesignSpacing.l.pt)
             .designSurface(.large)
             .accessibilityElement()
-            .accessibilityLabel("Third-octave analyser")
+            .accessibilityLabel("Third-octave analyzer")
             .accessibilityValue(accessibilitySummary)
             .accessibilityIdentifier("meters.rta.bars")
             HStack {

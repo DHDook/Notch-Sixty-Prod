@@ -15,7 +15,7 @@ enum DriverStereoSessionShape {
         if hasAggregatePlan { throw DriverCaptureError.unsupportedSession("a multi-device output") }
         guard let uid = programSourceUID else { return .stereo }
         guard uid == ProgramFoldDown.driverSourceUID else {
-            throw DriverCaptureError.unsupportedSession("a programme taken from another device")
+            throw DriverCaptureError.unsupportedSession("a program taken from another device")
         }
         // By layout, not channel count: 5.1.2 also has eight channels but not the 7.1 order.
         guard let programme = foldLayout, programme != .stereo else {

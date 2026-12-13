@@ -33,7 +33,7 @@ final class DriverLayoutsAndRateFollowingTests: XCTestCase {
             XCTAssertEqual($0 as? DriverCaptureError, .unsupportedSession("a multi-device output"))
         }
         XCTAssertThrowsError(try DriverStereoSessionShape.resolve(programSourceUID: "other", foldLayout: .fiveOne, hasAggregatePlan: false)) {
-            XCTAssertEqual($0 as? DriverCaptureError, .unsupportedSession("a programme taken from another device"))
+            XCTAssertEqual($0 as? DriverCaptureError, .unsupportedSession("a program taken from another device"))
         }
         for programme in [OutputProgramLayout.threeOne, .fiveOneTwo, .nineOneSix] {
             XCTAssertNil(programme.driverLayout)

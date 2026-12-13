@@ -54,7 +54,7 @@ enum MIMOTreatmentVerificationFailure: Equatable, Sendable {
         case .repeatMeasurementMissing: return "A treated repeat measurement is required."
         case .predictionDisagrees(let difference):
             return String(format: "The treated measurement differs from the prediction by %.0f percent; re-design or re-measure.", difference * 100)
-        case .analysisFailed(let phase): return "The \(phase.rawValue) decay could not be analysed."
+        case .analysisFailed(let phase): return "The \(phase.rawValue) decay could not be analyzed."
         }
     }
 }

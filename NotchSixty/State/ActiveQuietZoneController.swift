@@ -966,7 +966,7 @@ final class ActiveQuietZoneController: ObservableObject {
             try? ambient.setQuietZoneObservationDemand(false)
         }
         spatialSurveyMessage =
-            "Spatial survey cancelled or rejected. No phase coefficients were saved."
+            "Spatial survey canceled or rejected. No phase coefficients were saved."
     }
 
     func setSpatialEnabled(_ enabled: Bool) throws {

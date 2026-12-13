@@ -27,7 +27,7 @@ enum TotalGainReduction {
     static func uncountedNames(in d: DynamicsConfiguration) -> [String] {
         let candidates: [(ProductionDynamicsModule, String)] = [
             (.gainRider, "Gain rider"), (.denoiser, "Denoiser"), (.loudnessMatch, "Loudness Match"),
-            (.dialogueLeveler, "Dialogue leveller"), (.automaticHeadroom, "Automatic headroom"),
+            (.dialogueLeveler, "Dialogue leveler"), (.automaticHeadroom, "Automatic headroom"),
             (.deHarsh, "De-harsh"), (.softClipper, "Soft clipper"),
         ]
         return candidates.filter { $0.0.isActive(in: d) }.map(\.1)

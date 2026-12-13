@@ -480,7 +480,7 @@ final class QuietZoneFeedForwardSurveyController: ObservableObject {
         multibusTransport?.cancel()
         multibusTransport = nil
         activity = .idle
-        message = "Measurement cancelled."
+        message = "Measurement canceled."
     }
 
     private func pollNoiseSurvey(
@@ -555,7 +555,7 @@ final class QuietZoneFeedForwardSurveyController: ObservableObject {
             assembled = result
             quietZone.measuredOutputGainDB = planningPosition()?.outputGainDBAtMeasurement
             quietZone.setBassPlant(BassPlantMap(bands: result.bands), fingerprint: planningPosition()?.ancBassFingerprint)
-            message = "Design ready: \(result.bands.count) bands, worst modelled reduction "
+            message = "Design ready: \(result.bands.count) bands, worst modeled reduction "
                 + String(format: "%.1f dB.", design.worstModeledReductionDB)
         case .bandsOnly(let result, let reason):
             design = nil

@@ -154,7 +154,7 @@ final class WideSessionAnalysisTests: XCTestCase {
         let wide = AnalysisViewOptions(transport: snapshot(
             kind: .semanticSpeakers, program: Self.fiveOne.enumerated().map { channel($0.element, $0.offset) }))
         XCTAssertEqual(wide.kind, .wide)
-        XCTAssertEqual(wide.views.prefix(5).map(\.title), ["All", "Front", "Centre", "Surrounds", "Sub"])
+        XCTAssertEqual(wide.views.prefix(5).map(\.title), ["All", "Front", "Center", "Surrounds", "Sub"])
         XCTAssertTrue(wide.views.contains { $0.title == "Side Left" })
         XCTAssertEqual(wide.pairs.map(\.pair), [.standard, .surrounds])
         XCTAssertEqual(wide.resolved(.speaker(99)), .standard, "a stored choice this session lacks reads as the standard one")

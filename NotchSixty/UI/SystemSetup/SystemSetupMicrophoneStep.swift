@@ -19,7 +19,7 @@ struct SystemSetupMicrophoneStep: View {
     var body: some View {
         VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
             Text("Measurement microphone").font(DesignType.sectionTitle.font)
-            Text("Notch Sixty listens through this microphone to measure your speakers. Macs ask for microphone permission the first time; audio is analysed on this Mac and never leaves it.")
+            Text("Notch Sixty listens through this microphone to measure your speakers. Macs ask for microphone permission the first time; audio is analyzed on this Mac and never leaves it.")
                 .font(DesignType.label.font).foregroundStyle(.secondary)
             MeasurementMicrophoneCard(
                 microphone: microphone, locked: model.noiseIsPlaying,
