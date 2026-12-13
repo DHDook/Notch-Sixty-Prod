@@ -901,6 +901,11 @@ add_test(NAME n60core_measure_shell_stats COMMAND n60core_measure_shell_stats_te
 add_executable(n60core_measure_lab_stats_test tests/test_measure_lab_stats.cpp)
 target_link_libraries(n60core_measure_lab_stats_test PRIVATE n60core)
 add_test(NAME n60core_measure_lab_stats COMMAND n60core_measure_lab_stats_test)
+# E21 S15 part 3n (G119): headroom v5 two-band equivalent and deviation biquad, export v3 section Qs and scaled copy,
+# measure v23 master volume taper.
+add_executable(n60core_shell_maths_3n_test tests/test_shell_maths_3n.cpp)
+target_link_libraries(n60core_shell_maths_3n_test PRIVATE n60core)
+add_test(NAME n60core_shell_maths_3n COMMAND n60core_shell_maths_3n_test)
 # E21 S15 part 3g (G107, G108): routing and headphone responses, the headphone PEQ fit, and capture shaping and level match.
 add_executable(n60core_eq_routing_response_test tests/test_eq_routing_response.cpp)
 target_link_libraries(n60core_eq_routing_response_test PRIVATE n60core)
