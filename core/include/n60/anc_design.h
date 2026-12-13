@@ -690,9 +690,11 @@ void n60_anc_head_room_position(double x, double y, double z, double yawRadians,
 void n60_anc_latency_sums(const double *latency, const double *upper, const double *jitter, const double *sigma,
                           uint32_t count, double out[5]);
 
-/* Test hook: the nth scratch allocation of the next shell-maths calls (probe onset, noise floors, excursion lower limit)
- * fails (1 = the next one); 0 clears. Control plane only. */
+#ifdef N60_CORE_TEST_HOOKS
+/* Test hook, compiled only into the core test targets (never a product build): the nth scratch allocation of the next
+ * shell-maths calls (probe onset, noise floors, excursion lower limit) fails (1 = the next one); 0 clears. */
 void n60_anc_design_test_fail_alloc(uint32_t nth);
+#endif
 
 /* Excursion protection (G123). The -10 dB point under the 200-1000 Hz mean (log-frequency interpolation). Returns 1
  * and writes *hz, 0 when unusable, or -1 when the scratch allocation failed (the caller must then take the most

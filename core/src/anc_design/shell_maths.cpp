@@ -14,7 +14,9 @@
 #endif
 
 #include <algorithm>
+#ifdef N60_CORE_TEST_HOOKS
 #include <atomic>
+#endif
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
@@ -24,13 +26,22 @@
 
 namespace {
 
-std::atomic<uint32_t> gFailAlloc{0}; // test hook: countdown to a forced scratch allocation failure
-template <typename T> inline bool scratch(n60::NothrowArray<T> &a, std::size_t count) {
+#ifdef N60_CORE_TEST_HOOKS
+// Test builds only (the core test targets compile this file with N60_CORE_TEST_HOOKS; no product build defines it):
+// countdown to a forced scratch allocation failure.
+std::atomic<uint32_t> gFailAlloc{0};
+inline bool forcedFailure() {
     uint32_t n = gFailAlloc.load(std::memory_order_relaxed);
-    if (n > 0) {
-        gFailAlloc.store(n - 1, std::memory_order_relaxed);
-        if (n == 1) return false;
+    while (n > 0) {
+        if (gFailAlloc.compare_exchange_weak(n, n - 1, std::memory_order_relaxed)) return n == 1;
     }
+    return false;
+}
+#endif
+template <typename T> inline bool scratch(n60::NothrowArray<T> &a, std::size_t count) {
+#ifdef N60_CORE_TEST_HOOKS
+    if (forcedFailure()) return false;
+#endif
     return a.allocate(count);
 }
 
@@ -968,6 +979,8 @@ int32_t n60_anc_microphone_check(const float *frames, uint32_t count, float clip
     return N60_ANC_MIC_OK;
 }
 
+#ifdef N60_CORE_TEST_HOOKS
 void n60_anc_design_test_fail_alloc(uint32_t nth) { gFailAlloc.store(nth, std::memory_order_relaxed); }
+#endif
 
 } // extern "C"

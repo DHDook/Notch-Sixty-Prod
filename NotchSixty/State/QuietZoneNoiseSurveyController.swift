@@ -30,6 +30,9 @@ struct QuietZoneNoiseSurveyAccumulator: Equatable {
 
     var isReady: Bool { count >= Self.minimumCount }
 
+    /// Only an OK status from the core gives usable floors; an allocation failure must not become floor = mean.
+    static func floorsUsable(coreStatus: Int32) -> Bool { coreStatus == N60_ANC_DESIGN_OK }
+
     /// Bands in dB. `offsetDB` converts dBFS to dB SPL (0 when the microphone is not calibrated).
     /// The floor is the median level of the other bands within an octave: a steady tone stands out
     /// from its surroundings, while a broad rumble has no excess over its own neighbours.
@@ -44,9 +47,8 @@ struct QuietZoneNoiseSurveyAccumulator: Equatable {
         stats.sort { $0.f < $1.f }
         var floors = [Double](repeating: 0, count: stats.count)
         // A failed scratch allocation leaves the survey unusable: no bands, so nothing is treated as a quiet tone.
-        if n60_anc_noise_floors(stats.map(\.f), stats.map(\.mean), UInt32(stats.count), &floors) != N60_ANC_DESIGN_OK {
-            return []
-        }
+        let status = n60_anc_noise_floors(stats.map(\.f), stats.map(\.mean), UInt32(stats.count), &floors)
+        if !Self.floorsUsable(coreStatus: status) { return [] }
         return stats.indices.map { i in
             QuietZoneSurveyBand(
                 centerHz: stats[i].f, levelDB: stats[i].mean + offsetDB,

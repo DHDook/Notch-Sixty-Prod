@@ -6,16 +6,10 @@ import XCTest
 final class QuietZoneNoiseSurveyTests: XCTestCase {
     /// Review fix (E21 S15 part 3l): a failed scratch allocation in the core makes the survey unusable (no bands),
     /// never a floor equal to the mean.
-    func testScratchAllocationFailureGivesNoBands() {
-        var accumulator = QuietZoneNoiseSurveyAccumulator()
-        let spectrum = [100.0, 125, 160, 200].map {
-            AmbientSpectrumBand(lowerFrequencyHz: $0 / 1.12, centerFrequencyHz: $0, upperFrequencyHz: $0 * 1.12, levelDBFS: -40)
-        }
-        for _ in 0..<QuietZoneNoiseSurveyAccumulator.minimumCount { accumulator.ingest(spectrum) }
-        XCTAssertEqual(accumulator.bands(offsetDB: 0).count, 4)
-        n60_anc_design_test_fail_alloc(1)
-        defer { n60_anc_design_test_fail_alloc(0) }
-        XCTAssertTrue(accumulator.bands(offsetDB: 0).isEmpty)
+    func testScratchAllocationFailureGivesNoUsableFloors() {
+        // The core's forced-failure path is covered in core/tests/test_anc_shell_maths.cpp; here the status is injected.
+        XCTAssertTrue(QuietZoneNoiseSurveyAccumulator.floorsUsable(coreStatus: N60_ANC_DESIGN_OK))
+        XCTAssertFalse(QuietZoneNoiseSurveyAccumulator.floorsUsable(coreStatus: N60_ANC_DESIGN_ERR_ALLOC))
     }
 
     func testWeightingsMatchPublishedValues() {

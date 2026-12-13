@@ -51,9 +51,16 @@ struct ExcursionLimits: Equatable, Sendable {
         guard frequenciesHz.count == magnitudeDB.count, frequenciesHz.count >= 4 else { return nil }
         // E21 S15 part 3l: the reference mean, the search and the log-frequency interpolation run in the core.
         var hz = 0.0
-        switch n60_anc_excursion_lower_limit_hz(frequenciesHz, magnitudeDB, UInt32(frequenciesHz.count), &hz) {
+        let status = n60_anc_excursion_lower_limit_hz(frequenciesHz, magnitudeDB, UInt32(frequenciesHz.count), &hz)
+        return lowerLimit(coreStatus: status, hz: hz)
+    }
+
+    /// Maps the core's verdict: 1 is a limit, -1 means the scratch allocation failed (the tightest limit, never a
+    /// looser one), anything else is unusable data. Separate so a test can inject the failure status.
+    static func lowerLimit(coreStatus: Int32, hz: Double) -> Double? {
+        switch coreStatus {
         case 1: return hz
-        case -1: return unavailableScratchLimitHz  // scratch allocation failed: the tightest limit, never a looser one
+        case -1: return unavailableScratchLimitHz
         default: return nil
         }
     }
