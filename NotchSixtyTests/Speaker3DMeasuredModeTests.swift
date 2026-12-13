@@ -374,6 +374,8 @@ final class Speaker3DMeasuredModeTests: XCTestCase {
     /// G20: a stored measured source is read and designed off the main actor when the profiles load, so the first graph
     /// build hits the cache; with the flag off nothing is read.
     func testLaunchPreloadsTheStoredMeasuredDesignOffTheMainActor() async throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
         let store = Speaker3DMeasurementStore(rootURL: root)
         let reference = try store.save(try measurement())
         var arrangement = stereoArrangement()

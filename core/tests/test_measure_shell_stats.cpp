@@ -387,9 +387,9 @@ static void testPostApply() {
         for (int per : {1, 3, 12, 24}) {
             const auto w = refCentres(25, 16000, per, rate);
             std::vector<double> got(w.size());
-            CHECK(n60_measure_postapply_centres(25, 16000, uint32_t(per), rate, got.data(), got.size()) == w.size() &&
-                      got == w,
-                  "centres at %d per octave, %g", per, rate);
+            bool close = n60_measure_postapply_centres(25, 16000, uint32_t(per), rate, got.data(), got.size()) == w.size();
+            for (size_t i = 0; close && i < w.size(); ++i) close = std::fabs(got[i] - w[i]) <= 1e-14 * w[i];
+            CHECK(close, "centres at %d per octave, %g", per, rate);
         }
         CHECK(n60_measure_postapply_top_hz(20000, rate) == std::fmin(20000, 0.4 * rate), "top at %g", rate);
         // Centres.
@@ -399,8 +399,12 @@ static void testPostApply() {
         std::vector<double> centres(n);
         CHECK(n60_measure_postapply_centres(20, 20000, 6, rate, centres.data(), n) == n, "centres write");
         bool same = true;
-        for (uint64_t i = 0; i < n && i < want.size(); ++i) same = same && centres[i] == want[i];
-        CHECK(same, "centres bit-exact at %g", rate);
+        // Not bit-exact: the reference here has constant arguments, so clang-cl folds its pow() at compile time with the
+        // host libm while the core calls UCRT pow() at run time; the two may differ by an ulp or two. 1e-14 relative is
+        // ~45 ulp, far below any band edge that matters, and the core itself is deterministic per toolchain.
+        for (uint64_t i = 0; i < n && i < want.size(); ++i)
+            same = same && std::fabs(centres[i] - want[i]) <= 1e-14 * want[i];
+        CHECK(same, "centres match the reference to 1e-14 relative at %g", rate);
         CHECK(centres.back() <= 0.4 * rate + 1e-9, "top under 0.4 rate at %g", rate);
 
         // Banded response: bit-exact against the old loop, and a pure delay of 3 frames reads 3 / rate.

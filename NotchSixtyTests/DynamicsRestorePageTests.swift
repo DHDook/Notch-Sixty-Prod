@@ -108,6 +108,8 @@ final class DynamicsRestorePageTests: XCTestCase {
     }
 
     func testOnPublishesTheStageWithMappedParametersAtEveryRate() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
         for rate in rates {
             let e = try engine(rate: rate)
             var d = e.dynamicsConfiguration
@@ -133,6 +135,8 @@ final class DynamicsRestorePageTests: XCTestCase {
     }
 
     func testLiveEditsPostWithoutARebuild() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
         let e = try engine(rate: 48_000)
         var d = e.dynamicsConfiguration
         d.dynamicsRestore.enabled = true
@@ -148,6 +152,8 @@ final class DynamicsRestorePageTests: XCTestCase {
     }
 
     func testTheLipSyncTotalGrowsByTheStageLatencyOnlyWhileOn() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
         for rate in rates {
             let e = try engine(rate: rate)
             let off = try UnifiedGraphHost(spec: try published(e, rate: rate).makeSpec()).latencyFrames
@@ -181,7 +187,9 @@ final class DynamicsRestorePageTests: XCTestCase {
 
     // MARK: Page
 
-    func testTheModuleIsListedJustBeforeTheLimiterAndHiddenWithTheFlagOff() {
+    func testTheModuleIsListedJustBeforeTheLimiterAndHiddenWithTheFlagOff() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
         let on = ProductionDynamicsLayout.groups(restoreOn: true).flatMap(\.modules)
         let index = try? XCTUnwrap(on.firstIndex(of: .transientsContrast))
         XCTAssertEqual(index.map { on[$0 + 1] }, .limiter)

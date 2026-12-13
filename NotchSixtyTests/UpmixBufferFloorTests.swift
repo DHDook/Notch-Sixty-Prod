@@ -133,6 +133,8 @@ final class UpmixBufferFloorTests: XCTestCase {
     }
 
     func testSessionLeavesTheUpmixOutBelowTheFloorAndThePageSaysWhy() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
         for rate in Self.rates {
             let floor = UnifiedGraphUpmix.minimumBufferFrames(sampleRate: rate)
             // Below the floor where one exists (16 frames, the smallest Core Audio buffer we test), and at the floor.

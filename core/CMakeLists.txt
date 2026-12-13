@@ -27,7 +27,13 @@ if(N60_FFT_BACKEND STREQUAL "vdsp")
 endif()
 # E21 S15 part 3e: the Quiet Zone maths keep the old Swift operation order unfused on every compiler (the file's clang
 # pragma covers Apple; this flag covers GCC, whose default fuses multiply-add).
-set_source_files_properties(src/anc_design/quiet_zone.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+# clang-cl rejects the GCC spelling (-Werror,-Wunknown-argument) and takes it as /clang:-ffp-contract=off.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+  set(N60_FP_CONTRACT_OFF "/clang:-ffp-contract=off")
+else()
+  set(N60_FP_CONTRACT_OFF "-ffp-contract=off")
+endif()
+set_source_files_properties(src/anc_design/quiet_zone.cpp PROPERTIES COMPILE_OPTIONS "${N60_FP_CONTRACT_OFF}")
 add_library(n60core STATIC ${N60_CORE_SOURCES} ${N60_CORE_C_SOURCES})
 if(N60_FFT_VDSP)
   target_sources(n60core PRIVATE platform/apple/fft_vdsp.cpp)

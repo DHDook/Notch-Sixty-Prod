@@ -98,6 +98,8 @@ final class DynamicsRestoreShipEndToEndTests: XCTestCase {
     }
 
     func testPunchRisesTheCeilingHoldsTheLatencyIsReportedAndTheMeterMovesAtEveryRate() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
         for rate in rates {
             let (e, session) = try engine(rate: rate)
             try e.replaceDynamicsConfiguration(e.dynamicsConfiguration)
@@ -143,6 +145,8 @@ final class DynamicsRestoreShipEndToEndTests: XCTestCase {
     }
 
     func testContentABReferenceIncludesTheAverageLiftAndEQABIsUnchanged() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
         for rate in rates {
             let (e, session) = try engine(rate: rate)
             try e.replaceDynamicsConfiguration(e.dynamicsConfiguration)
@@ -178,6 +182,8 @@ final class DynamicsRestoreShipEndToEndTests: XCTestCase {
     /// G78: Video mode switched on mid-session removes the stage from the running stereo graph (a rebuild, always faded: G76) and
     /// gives the card its reason; switched off, the stage comes back. The session's extras follow each toggle.
     func testVideoModeToggledMidSessionRemovesAndRestoresTheStageG78() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
         XCTAssertGreaterThan(UnifiedGraphHost.rebuildFadeMs, 0, "a rebuild is always faded")
         for rate in rates {
             let (e, session) = try engine(rate: rate)
@@ -209,6 +215,8 @@ final class DynamicsRestoreShipEndToEndTests: XCTestCase {
     /// G78: the low-latency profile rebuilds the transport, and the rebuilt session's extras are made with the profile on, so the
     /// stage stays out and the card gives the reason; switched off, the next build carries the stage again.
     func testTheLowLatencyProfileToggleKeepsTheStageOutOfTheRebuiltSessionG78() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
         let rate = 48_000.0
         let (e, _) = try engine(rate: rate)
         try switchOn(e, attacks: 50, contrast: 50)
@@ -233,6 +241,8 @@ final class DynamicsRestoreShipEndToEndTests: XCTestCase {
     /// Graduation: both flags default on and stay in `FeatureFlag.all`; the module itself is off until the user switches it on, so a
     /// default engine publishes no stage.
     func testBothFlagsAreGraduatedAndTheModuleStaysOffByDefault() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
         flags.resetOverrides()
         for flag in [FeatureFlag.dynamicsRestore, .restoreSeparation] {
             XCTAssertTrue(flag.graduated, flag.id)
