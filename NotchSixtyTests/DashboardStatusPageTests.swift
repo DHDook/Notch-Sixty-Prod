@@ -138,6 +138,41 @@ final class DashboardStatusPageTests: XCTestCase {
         XCTAssertEqual(DashboardModel.attention(i)[0].text, "1 event in the last day.")
     }
 
+    /// E38 S26: the events banner can be dismissed; it returns only for a newer event; the preference survives a rebuild.
+    func testEventsBannerDismissesAndReturnsForNewerEvent() throws {
+        let suite = "dashboard.events.dismiss.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = PreferenceKeys.Application.dashboardEventsDismissedThrough
+        func inputs() -> DashboardInputs {
+            var i = DashboardInputs()
+            i.eventsInLastDay = 1
+            i.newestEventTime = 1_000
+            let stored = defaults.double(forKey: key)
+            i.eventsDismissedThrough = stored > 0 ? stored : nil
+            return i
+        }
+        XCTAssertEqual(DashboardModel.attention(inputs()).map(\.kind), [.sessionEvents])
+        XCTAssertTrue(DashboardModel.attention(inputs())[0].isDismissible)
+
+        defaults.set(1_000.0, forKey: key)  // the user taps Dismiss
+        XCTAssertTrue(DashboardModel.attention(inputs()).isEmpty)
+        XCTAssertTrue(DashboardModel.attention(inputs()).isEmpty, "stays hidden across a rebuild")
+
+        var newer = inputs()
+        newer.eventsInLastDay = 2
+        newer.newestEventTime = 2_000
+        XCTAssertEqual(DashboardModel.attention(newer)[0].text, "2 events in the last day.")
+
+        // Banners that need action are never dismissible and ignore the dismissal.
+        var warning = inputs()
+        warning.lastError = "Output failed"
+        warning.overloadNotice = "Overloaded"
+        let items = DashboardModel.attention(warning)
+        XCTAssertEqual(items.map(\.kind), [.engineError, .processingOverload])
+        XCTAssertTrue(items.allSatisfy { !$0.isDismissible })
+    }
+
     func testAttentionOrderPutsWarningsBeforeTheEventLine() {
         var i = DashboardInputs()
         i.eventsInLastDay = 2

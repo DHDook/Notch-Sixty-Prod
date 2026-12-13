@@ -57,6 +57,7 @@ extension DashboardInputs {
         acousticsStatus: [AcousticsStatusLine] = [],
         processingOff: ProcessingOffSilenceStatus? = nil,
         usesDecibels: Bool,
+        eventsDismissedThrough: Double? = nil,
         now: Date = Date()
     ) -> DashboardInputs {
         var i = DashboardInputs()
@@ -112,7 +113,10 @@ extension DashboardInputs {
         i.resumeNote = resumeNote
         i.overloadNotice = overloadNotice
         i.clockDriftAlarm = engine.clockDriftAlarm
-        i.eventsInLastDay = history.eventsSince(now.addingTimeInterval(-86_400)).count
+        let recent = history.eventsSince(now.addingTimeInterval(-86_400))
+        i.eventsInLastDay = recent.count
+        i.newestEventTime = recent.map { $0.lastTime.timeIntervalSince1970 }.max()
+        i.eventsDismissedThrough = eventsDismissedThrough
 
         i.clippedSamples = history.health.clippedSamples
         i.peakLimiterReductionDB = history.health.peakLimiterReductionDB
@@ -149,6 +153,9 @@ struct ProductionStatusDashboardView: View {
     @ObservedObject private var history = ProductionMeterHub.eventHistory
     @AppStorage(PreferenceKeys.Application.volumeStepResolution)
     private var storedVolumeStepResolution = ApplicationVolumeStepResolution.standard.rawValue
+    /// E38 S26: the newest event dismissed from the events banner; 0 means none. Kept in preferences so it survives a relaunch.
+    @AppStorage(PreferenceKeys.Application.dashboardEventsDismissedThrough)
+    private var eventsDismissedThrough = 0.0
     @State private var telemetry = DashboardTelemetry()
 
     private var state: DashboardState {
@@ -159,7 +166,8 @@ struct ProductionStatusDashboardView: View {
             overloadNotice: overloadNotice ?? overload?.status.notice,
             acousticsStatus: acoustics.lines(),
             processingOff: FeatureFlags().isEnabled(.silenceWhenOff) ? processingOff?.status : nil,
-            usesDecibels: ApplicationVolumeStepResolution(storedValue: storedVolumeStepResolution)?.usesDecibels == true))
+            usesDecibels: ApplicationVolumeStepResolution(storedValue: storedVolumeStepResolution)?.usesDecibels == true,
+            eventsDismissedThrough: eventsDismissedThrough > 0 ? eventsDismissedThrough : nil))
     }
 
     var body: some View {
@@ -200,10 +208,14 @@ struct ProductionStatusDashboardView: View {
                         attentionLabel(item)
                         Spacer(minLength: DesignSpacing.m.pt)
                         attentionButton(item)
+                        dismissButton(item)
                     }
                     VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
                         attentionLabel(item)
-                        attentionButton(item)
+                        HStack(spacing: DesignSpacing.m.pt) {
+                            attentionButton(item)
+                            dismissButton(item)
+                        }
                     }
                 }
                 .padding(DesignSpacing.m.pt)
@@ -222,6 +234,22 @@ struct ProductionStatusDashboardView: View {
 
     private func attentionButton(_ item: DashboardAttentionItem) -> some View {
         Button(item.buttonTitle) { go(item.destination) }.buttonStyle(.glass)
+    }
+
+    /// E38 S26: closes the informational events banner until a newer event arrives.
+    @ViewBuilder
+    private func dismissButton(_ item: DashboardAttentionItem) -> some View {
+        if item.isDismissible {
+            Button {
+                let newest = history.eventsSince(Date().addingTimeInterval(-86_400)).map { $0.lastTime.timeIntervalSince1970 }.max()
+                eventsDismissedThrough = newest ?? Date().timeIntervalSince1970
+            } label: {
+                Image(systemName: "xmark")
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Dismiss")
+            .accessibilityIdentifier("dashboard.attention.\(item.id).dismiss")
+        }
     }
 
     private func nowPlayingRow(_ n: DashboardNowPlaying) -> some View {

@@ -89,6 +89,10 @@ struct DashboardInputs: Equatable {
     var lastError: String?
     var failsafeMessage: String?
     var eventsInLastDay = 0
+    /// E38 S26: when the newest event in the last day last happened, and the newest event the user dismissed from the
+    /// events banner (seconds since 1970). The banner stays hidden until an event newer than the dismissed one arrives.
+    var newestEventTime: Double?
+    var eventsDismissedThrough: Double?
 
     // Health: nil means the engine does not report it right now.
     var clippedSamples: UInt64 = 0
@@ -144,6 +148,8 @@ struct DashboardAttentionItem: Identifiable, Equatable {
     var buttonTitle: String
     var destination: DashboardDestination
     var isWarning: Bool
+    /// E38 S26: only the informational events summary can be dismissed; every other item needs action.
+    var isDismissible: Bool { kind == .sessionEvents }
 }
 
 struct DashboardNowPlaying: Equatable {
@@ -244,13 +250,20 @@ enum DashboardModel {
                 kind: .calibrationOutOfDate, text: "The calibration may be out of date: \(reason).",
                 buttonTitle: "Open System", destination: .init(.system), isWarning: false))
         }
-        if i.eventsInLastDay > 0 {
+        if i.eventsInLastDay > 0, !eventsBannerDismissed(i) {
             let n = i.eventsInLastDay
             items.append(.init(
                 kind: .sessionEvents, text: "\(n) \(n == 1 ? "event" : "events") in the last day.",
                 buttonTitle: "See History", destination: .init(.meters, metersPage: .transport), isWarning: false))
         }
         return items
+    }
+
+    /// E38 S26: true when the user dismissed the events banner and no newer event has arrived since.
+    static func eventsBannerDismissed(_ i: DashboardInputs) -> Bool {
+        guard let dismissed = i.eventsDismissedThrough else { return false }
+        guard let newest = i.newestEventTime else { return true }
+        return newest <= dismissed
     }
 
     // MARK: Health strip
