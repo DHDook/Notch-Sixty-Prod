@@ -100,6 +100,38 @@ static void testAnalyser(double fs) {
     CHECK(std::fabs(y[10]) < 1e-7f && std::fabs(x[10] - l[10] * 1.4142135f) < 1e-5f, "anti-phase is horizontal");
 }
 
+static void testScopeGain() {
+    const int n = 64;
+    std::vector<float> l(n), r(n), x(n), y(n);
+    // A -40 dBFS mono tone: the trace is enlarged to a visible size (at the 30 dB cap).
+    for (int i = 0; i < n; ++i) l[i] = r[i] = 0.01f * std::sin(0.3f * float(i + 1));
+    n60_measure_analyser_goniometer(l.data(), r.data(), n, x.data(), y.data());
+    float follower = 0.0f;
+    float gain = n60_measure_scope_gain(&follower, x.data(), y.data(), n, 0.05f);
+    float peak = 0.0f;
+    for (int i = 0; i < n; ++i) peak = std::fmax(peak, std::fabs(y[i]) * gain);
+    CHECK(gain > 20.0f && gain <= N60_MEASURE_SCOPE_MAX_GAIN + 1e-3f, "quiet input is enlarged within the cap");
+    CHECK(peak > 0.3f, "a -40 dBFS trace reaches a visible size");
+    // Loud input is not shrunk.
+    std::vector<float> lx(n, 0.9f), ly(n, 0.9f);
+    float loud = 0.0f;
+    CHECK(n60_measure_scope_gain(&loud, lx.data(), ly.data(), n, 0.05f) == 1.0f, "loud input keeps unity gain");
+    // Silence: the follower falls slowly, the gain stays at the cap and the trace stays dark (zero points stay zero).
+    std::vector<float> zero(n, 0.0f);
+    float held = 1.0f;
+    float g1 = n60_measure_scope_gain(&held, zero.data(), zero.data(), n, 0.05f);
+    CHECK(held < 1.0f && held > 0.9f, "release is slow");
+    CHECK(g1 == 1.0f, "a loud follower holds unity");
+    float quiet = 0.0f;
+    float gs = n60_measure_scope_gain(&quiet, zero.data(), zero.data(), n, 0.05f);
+    CHECK(gs <= N60_MEASURE_SCOPE_MAX_GAIN + 1e-3f && quiet == 0.0f, "silence stays at the floor, capped");
+    // Attack is instant: a loud burst after quiet jumps the follower.
+    float f2 = 0.001f;
+    n60_measure_scope_gain(&f2, lx.data(), ly.data(), n, 0.05f);
+    CHECK(f2 > 1.0f, "instant attack");
+    CHECK(n60_measure_scope_gain(nullptr, x.data(), y.data(), n, 0.05f) == 1.0f, "null follower");
+}
+
 static void testAnalyserDbAndHold() {
     const double amp[] = {1.0, 0.1, 1e-9, 0.0, 4.0, std::nan(""), -1.0};
     float db[7];
@@ -128,6 +160,7 @@ int main() {
     CHECK(n60_measure_abi_version() == N60_MEASURE_ABI_VERSION, "abi");
     for (double fs : kRates) { testRoom(fs); testBands(fs); testAnalyser(fs); }
     testAnalyserDbAndHold();
+    testScopeGain();
 
     // Errors and edge cases.
     std::vector<float> silent(8192, 0.0f);

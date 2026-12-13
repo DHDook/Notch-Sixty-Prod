@@ -29,6 +29,8 @@ enum PreferenceKeys {
 
     static let abComparisonEnabled = "toolbar.abComparisonEnabled"
     static let vuMetersEnabled = "production.vuMetersEnabled"
+    /// The VU faceplate's style override ("" follows the app, "dark" or "light" forces it); UI only (E38 I12).
+    static let vuFaceplateStyle = "production.vuFaceplateStyle"
     /// E4 S7: measured Quiet Zone round trips, per interface, rate and buffer.
     static let quietZoneMeasuredLatency = "quietZone.measuredLatency"
     /// E4 S20: the anti-noise cap earned per output, microphone, rate and output gain.
