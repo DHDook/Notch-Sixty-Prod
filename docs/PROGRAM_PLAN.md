@@ -123,7 +123,7 @@ reviewers compare with Dirac and REW), then engine depth, then breadth.
     - then E36 Optional virtual audio driver add-on, S1–S7 in written order (X1–X3 in the driver repository alongside), after E31 and before item 12 (owner, 21 Nov 2026; optional, never blocks item 14; `docs/epics/E36.md`)
     - then E37 Multi-DAC clock sync, S1–S6 in written order, after E36 and before item 12 (owner approved the epic 30 Nov 2026; this position is proposed, the owner may move it; `docs/epics/E37.md`)
     - then E38 v1 follow-ups, item I1 (S1–S3) in written order, after E37 and before item 12; items admitted later run here too, ahead of the rest of item 12, and always before item 14 (owner created the epic and confirmed this position 4 Dec 2026, `docs/epics/E38.md` Q1)
-    - then E39 Multi-DAC output groups and output routing page, S1–S8 in written order (S2–S5 may run in parallel after S1), after E38's open items and before E30's remaining slices and item 12 (owner created the epic 13 Dec 2026; this position is proposed, the owner may move it; `docs/epics/E39.md`)
+    - then E39 Multi-DAC output groups and output routing page, S1–S8 in written order (S2–S5 may run in parallel after S1), after E38's open items and after the open E23 and E21 slices (owner, 13 Dec 2026), before E30's remaining slices (owner created and approved the epic 13 Dec 2026; this position is proposed, the owner may move it; `docs/epics/E39.md`)
 12. E23 Legacy engine removal
 13. E29 Shared room position model (owner, 9 Nov 2026: unparked, in v1; plan `docs/epics/E29.md`; flag `e29.room-model`, graduated in S9, removed in FC)
     - then E35 3D sound from two speakers, S1–S3 in written order, after E29 and E13 S12, before item 14 (owner approved the epic 17 Nov 2026; this position is proposed, the owner may move it; S1 code went ahead on owner decision 6, 5 Dec 2026, with own patent research in place of an attorney review, E35 G1 and G4 closed; S4 head following is V2-28; `docs/epics/E35.md`)
@@ -794,7 +794,7 @@ graduated in its last slice, and is added to this section by its first slice PR.
 
 ### E39 Multi-DAC output groups and output routing page (owner, 13 Dec 2026)
 
-Plan: `docs/epics/E39.md` (awaiting owner approval, Q1–Q8). One output built from up to eight physical devices with
+Plan: `docs/epics/E39.md` (approved 13 Dec 2026, Q1–Q8 as recommended). One output built from up to eight physical devices with
 one clock leader; every page and preset sees an N-channel output. One model for setup and routing, a new Output
 Routing page (Devices, Speakers, Connections), no silent SRC, whole-group recovery, measurement through the group,
 ANC and MIMO only on shared clocks. Flag `e39.multi-dac`, graduated in S8, removed in FC.
