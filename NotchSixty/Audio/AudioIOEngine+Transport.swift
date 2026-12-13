@@ -62,6 +62,7 @@ extension AudioIOEngine {
                 rate: output.nominalSampleRate, maximum: RateCapacity.supportedMaximumSampleRate)
         }
         applyLowLatencyOutputProfile(to: output)
+        applyUserOutputBuffer(to: output)  // E38 I13: no-op while the low-latency profile owns the size
         if let headphone = headphoneDeviceProfileConfiguration, headphone.enabled {
             if outputDeviceProfileConfiguration?.enabled == true {
                 throw HeadphoneDeviceProfileError.speakerProfileConflict

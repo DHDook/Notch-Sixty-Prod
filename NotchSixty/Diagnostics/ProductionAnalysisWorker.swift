@@ -67,8 +67,11 @@ enum ProductionAnalysisDemand {
     static let bitActivity: UInt32 = 1 << 9
     /// One-shot command: clear the bit-activity record.
     static let resetBitActivity: UInt32 = 1 << 10
+    /// E38 I12: keeps the stereo views (correlation, goniometer) alongside a feature request. Without it a feature bit
+    /// drops them, so the Dashboard scope, which wants loudness and the goniometer together, would get no points.
+    static let stereoViews: UInt32 = 1 << 11
     static let workerBits: UInt32 = loudness | resetLoudness | analysisMeters | rta | resetAnalysisMeters
-        | spectrogram | spectrogramLong | bitActivity | resetBitActivity
+        | spectrogram | spectrogramLong | bitActivity | resetBitActivity | stereoViews
     /// Bits that ask for a worker feature (as opposed to one-shot commands or the selection): they replace the bridge's
     /// STEREO bit as the ring enabler.
     static let featureBits: UInt32 = loudness | analysisMeters | rta | spectrogram | bitActivity
@@ -242,7 +245,11 @@ final class ProductionAnalysisWorker: @unchecked Sendable {
         let wantsLoudness = (sanitized & ProductionAnalysisDemand.loudness) != 0
         let wantsMeters = (sanitized & ProductionAnalysisDemand.analysisMeters) != 0
         let wantsRTA = (sanitized & ProductionAnalysisDemand.rta) != 0
-        if wantsLoudness || wantsMeters || wantsRTA || wantsSpectrogram || wantsBits { sanitized &= ~UInt32(N60_ANALYSIS_DEMAND_STEREO) }
+        let keepsStereoViews = (sanitized & ProductionAnalysisDemand.stereoViews) != 0
+        sanitized &= ~ProductionAnalysisDemand.stereoViews
+        if !keepsStereoViews, wantsLoudness || wantsMeters || wantsRTA || wantsSpectrogram || wantsBits {
+            sanitized &= ~UInt32(N60_ANALYSIS_DEMAND_STEREO)
+        }
         queue.async { [weak self] in
             guard let self, !self.stopped else { return }
             let viewChanged = self.analysisView != requestedView
@@ -530,7 +537,8 @@ final class ProductionWideLoudnessWorker {
         let resetBits = (mask & ProductionAnalysisDemand.resetBitActivity) != 0
         let hasFeature = (mask & ProductionAnalysisDemand.featureBits) != 0
         let wantsSpectrum = (mask & UInt32(N60_ANALYSIS_DEMAND_SPECTRUM)) != 0
-        let wantsStereo = (mask & UInt32(N60_ANALYSIS_DEMAND_STEREO)) != 0 && !hasFeature
+        let keepsStereoViews = (mask & ProductionAnalysisDemand.stereoViews) != 0
+        let wantsStereo = (mask & UInt32(N60_ANALYSIS_DEMAND_STEREO)) != 0 && (!hasFeature || keepsStereoViews)
         let wanted = mask & (UInt32(N60_ANALYSIS_DEMAND_ALL) | ProductionAnalysisDemand.featureBits)
         queue.async { [weak self] in
             guard let self, !self.stopped else { return }

@@ -344,6 +344,8 @@ struct ProductionSpectrumView: View {
 struct ProductionStereoAnalysisView: View {
     let snapshot: ProductionAnalysisSnapshot
     let isRunning: Bool
+    /// E38 I12: the core's display auto-gain, so quiet programme still draws a visible trace (display only).
+    @State private var gain = ScopeAutoGain()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -463,12 +465,12 @@ struct ProductionStereoAnalysisView: View {
                 negativeDiagonal.addLine(to: CGPoint(x: size.width, y: size.height))
                 context.stroke(negativeDiagonal, with: .color(.secondary.opacity(0.10)), lineWidth: 0.6)
 
-                for point in snapshot.goniometer {
-                    let displayPoint = goniometerDisplayPoint(x: point.x, y: point.y)
+                for point in gain.apply(snapshot.goniometer) {
+                    let displayPoint = Self.goniometerDisplayPoint(x: point.x, y: point.y)
                     let x = center.x + displayPoint.x * scale
                     let y = center.y - displayPoint.y * scale
                     let dot = Path(ellipseIn: CGRect(x: x - 1.2, y: y - 1.2, width: 2.4, height: 2.4))
-                    context.fill(dot, with: .color(.primary.opacity(0.36)))
+                    context.fill(dot, with: .color(.primary.opacity(0.6)))
                 }
             }
             .frame(minHeight: 330)
@@ -487,7 +489,8 @@ struct ProductionStereoAnalysisView: View {
         .background(.quaternary.opacity(0.20), in: .rect(cornerRadius: 20))
     }
 
-    private func goniometerDisplayPoint(x: Float, y: Float) -> CGPoint {
+    /// Also used by the Dashboard faceplate scope (E38 I12).
+    static func goniometerDisplayPoint(x: Float, y: Float) -> CGPoint {
         let rawX = Double(x)
         let rawY = Double(y)
         let radius = hypot(rawX, rawY)

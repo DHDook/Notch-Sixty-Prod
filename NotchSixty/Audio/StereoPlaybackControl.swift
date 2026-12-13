@@ -507,6 +507,8 @@ struct StereoEQConfiguration: Equatable, Codable, Sendable {
         // Keep the older standalone DynamicEQConfiguration empty so it cannot
         // accidentally create a second shared layer.
         compiledDynamics.dynamicEQ = DynamicEQConfiguration()
+        // E38 S27: the Mono switch is the core's true-mono stereo mode (the Dynamics page's own setting returns when it is off).
+        if playbackConfiguration.monoOutput { compiledDynamics.stereoMode = .trueMono }
 
         // The snapshot is filled in place through its heap address (E23 G114).
         func fill(_ graph: inout N60DSPGraphSnapshot) throws {
@@ -530,6 +532,7 @@ struct StereoEQConfiguration: Equatable, Codable, Sendable {
                 )
             }
             graph.bypassed = playbackConfiguration.globalBypassed
+            graph.imageStageHeld = playbackConfiguration.monoOutput || playbackConfiguration.monoStageHeld
             graph.auditionMode = playbackConfiguration.auditionMode.cType
             guard N60DSPGraphSnapshotSetInterChannelDelay(&graph, playbackConfiguration.interChannelDelayMs) else {
                 throw PlaybackControlConfigurationError.invalidInterChannelDelay(playbackConfiguration.interChannelDelayMs)
@@ -949,6 +952,7 @@ extension PlaybackControlConfiguration {
     /// Global bypass is reported separately.
     var hasActiveImageProcessing: Bool {
         abs(balance) > 1.0e-9
+            || monoOutput
             || (speakerCrossfeedEnabled && speakerCrossfeedAmount > 0)
             || abs(interChannelDelayMs) > 1.0e-9
             || auditionMode != .processed
@@ -994,6 +998,13 @@ struct PlaybackControlConfiguration: Equatable, Sendable {
     /// `UnifiedGraphUpmix.plan` holds; on is a topology rebuild, strength is live.
     var upmixEnabled: Bool
     var upmixStrength: Double
+    /// E38 S27: the Mono switch (`L+R` summed to half on both outputs; the core's IMAGE true-mono mode, glided over 5 ms).
+    /// It runs ahead of the output gain and balance, so a balance still shifts the summed pair. Stored with the playback
+    /// system state like balance.
+    var monoOutput: Bool
+    /// E38 S27: session-only. Once Mono has been used the graph keeps the (parked) IMAGE stage, so switching it off glides
+    /// back over 5 ms instead of dropping the stage and stepping. Never stored; the graph is unchanged until Mono is first used.
+    var monoStageHeld: Bool
 
     init(
         balance: Double = 0,
@@ -1004,7 +1015,9 @@ struct PlaybackControlConfiguration: Equatable, Sendable {
         flatAuditionEnabled: Bool = false,
         auditionMode: AuditionMode? = nil,
         upmixEnabled: Bool = false,
-        upmixStrength: Double = PlaybackControlConfiguration.defaultUpmixStrength
+        upmixStrength: Double = PlaybackControlConfiguration.defaultUpmixStrength,
+        monoOutput: Bool = false,
+        monoStageHeld: Bool = false
     ) {
         self.balance = balance
         self.speakerCrossfeedEnabled = speakerCrossfeedEnabled
@@ -1014,6 +1027,8 @@ struct PlaybackControlConfiguration: Equatable, Sendable {
         self.auditionMode = auditionMode ?? (flatAuditionEnabled ? .reference : .processed)
         self.upmixEnabled = upmixEnabled
         self.upmixStrength = upmixStrength
+        self.monoOutput = monoOutput
+        self.monoStageHeld = monoStageHeld
     }
 
     var flatAuditionEnabled: Bool {

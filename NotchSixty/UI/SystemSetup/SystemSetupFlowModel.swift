@@ -215,8 +215,8 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
 
     /// Resumes the saved session for this playback system at its last completed step. A different output
     /// device or rate drops the measurement steps; measurements the controller no longer holds do the same.
-    private func resumeSession() -> Bool {
-        guard var saved = sessions.load(key: sessionKey)?.flow, saved.phase == .running else { return false }
+    private func resumeSession(preset wanted: SystemSetupPreset) -> Bool {
+        guard var saved = sessions.load(key: sessionKey)?.flow, saved.phase == .running, saved.preset == wanted else { return false }
         let device = engine.selectedOutputDevice
         saved.outputConfigurationChanged(outputUID: device?.uid, sampleRate: device?.nominalSampleRate)
         topologyPreset = SystemSetupTopologyPreset.current(from: saved.snapshot ?? profiles.captureSystemState())
@@ -323,7 +323,10 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         summary = nil
         comparingBefore = false
         restoreFailure = nil
-        if resumeSession() { return }
+        let wanted: SystemSetupPreset = entry == .fresh ? preset : .full
+        if resumeSession(preset: wanted) { return }
+        let setAside = setAsideSavedSession()
+        if setAside != nil { flow = SystemSetupFlow() }
         let snapshot = profiles.captureSystemState()
         var initial = SystemSetupChoices()
         initial.outputUID = engine.selectedOutputDevice?.uid
@@ -340,14 +343,25 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         initial.arrangement = migrated
         speakerChoices = SystemSetupArrangementPlanner.choices(from: migrated)
         do {
-            try flow.start(snapshot: snapshot, choices: initial, preset: entry == .fresh ? preset : .full)
-            message = nil
+            try flow.start(snapshot: snapshot, choices: initial, preset: wanted)
+            message = setAside
             if entry != .fresh { try openAtShortcut(entry) }
         } catch let refusal as SystemSetupRefusal {
             message = refusal.reason
         } catch {
             message = error.localizedDescription
         }
+    }
+
+    /// E38 S25 fix: a saved unfinished run of the other preset (a full setup when Simple is asked for, or the reverse) must
+    /// not take over the request. It is set aside the way Cancel does it: its settings from before the run go back, and the
+    /// session and its kept measurements are dropped (one session is kept per system, and the new run replaces it).
+    private func setAsideSavedSession() -> String? {
+        guard let saved = sessions.load(key: sessionKey)?.flow, saved.phase == .running else { return nil }
+        sessions.delete(key: sessionKey)
+        discardKeptMeasurements()
+        if let snapshot = saved.snapshot { restoreFailure = restore(snapshot) }
+        return "Your unfinished \(saved.preset == .simple ? "simple" : "full") setup was set aside."
     }
 
     // MARK: Second runs (E12 S31, decision 36)

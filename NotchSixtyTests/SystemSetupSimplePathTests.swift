@@ -114,6 +114,59 @@ final class SystemSetupSimplePathTests: XCTestCase {
         }
     }
 
+    // MARK: A saved run of the other preset must not take over (E38 S25 fix)
+
+    func testSavedFullSessionDoesNotTakeOverSimpleAndItsSettingsAreRestored() throws {
+        let rig = try OfflineSetupRig(rate: 48_000, seats: 1, outputChannels: 2)
+        defer { rig.tearDown() }
+        let model = rig.model
+        model.begin(preset: .full)
+        model.chooseOutput(uid: OfflineSetupRig.outputUID)
+        model.next()
+        model.closeForLater()
+        var restored = 0
+        model.restoreOverride = { _ in restored += 1; return nil }
+        model.begin(preset: .simple)
+        XCTAssertEqual(model.preset, .simple)
+        XCTAssertEqual(model.step, .output)
+        XCTAssertEqual(model.visibleSteps, [.output, .topology, .levels, .save])
+        for step in [SystemSetupStep.microphone, .measure, .alignment, .bass, .correction, .verify] {
+            XCTAssertFalse(model.visibleSteps.contains(step), "\(step)")
+        }
+        XCTAssertEqual(restored, 1, "the set-aside run's settings are put back")
+        XCTAssertEqual(model.message, "Your unfinished full setup was set aside.")
+    }
+
+    func testSavedFullSessionStillResumesForFull() throws {
+        let rig = try OfflineSetupRig(rate: 48_000, seats: 1, outputChannels: 2)
+        defer { rig.tearDown() }
+        let model = rig.model
+        model.begin(preset: .full)
+        model.chooseOutput(uid: OfflineSetupRig.outputUID)
+        model.next()
+        let step = model.step
+        model.closeForLater()
+        model.begin(preset: .full)
+        XCTAssertEqual(model.preset, .full)
+        XCTAssertEqual(model.step, step)
+        XCTAssertNotEqual(model.step, .output)
+    }
+
+    func testSavedSimpleSessionDoesNotTakeOverFull() throws {
+        let rig = try OfflineSetupRig(rate: 48_000, seats: 1, outputChannels: 2)
+        defer { rig.tearDown() }
+        let model = rig.model
+        model.begin(preset: .simple)
+        model.chooseOutput(uid: OfflineSetupRig.outputUID)
+        model.next()
+        model.closeForLater()
+        model.begin(preset: .full)
+        XCTAssertEqual(model.preset, .full)
+        XCTAssertEqual(model.step, .output)
+        XCTAssertTrue(model.visibleSteps.contains(.measure))
+        XCTAssertEqual(model.message, "Your unfinished simple setup was set aside.")
+    }
+
     func testSimpleStereoTrimGoesThroughTheProductionApplierAndFullKeepsIt() throws {
         let rig = try OfflineSetupRig(rate: 48_000, seats: 1, outputChannels: 2)
         defer { rig.tearDown() }

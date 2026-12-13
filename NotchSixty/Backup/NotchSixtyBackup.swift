@@ -28,6 +28,8 @@ struct NotchSixtyBackupPreferences: Codable, Equatable, Sendable {
     var interfaceMode: String? = nil
     /// E38 I6: "Silence the Mac when processing is off". Optional so older backups decode; missing leaves it alone.
     var silenceWhenProcessingOff: Bool? = nil
+    /// E38 I13: output buffer frames (0 is Auto). Optional so older backups decode; missing leaves it alone.
+    var outputBufferFrames: Int? = nil
 
     func validate() throws {
         guard schemaVersion == Self.currentSchemaVersion,
