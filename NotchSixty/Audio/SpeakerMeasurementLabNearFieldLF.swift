@@ -463,11 +463,9 @@ struct SpeakerMeasurementLabNearFieldLFAnalyzer: Sendable {
         indices: [Int]
     ) -> [Double] {
         guard !captures.isEmpty else { return [] }
-        return indices.map { index in
-            captures.reduce(0.0) {
-                $0 + $1.transferFunction.magnitudeDB[index]
-            } / Double(captures.count)
-        }
+        return MeasurementCore.columnMeans(captures.map { capture in
+            indices.map { capture.transferFunction.magnitudeDB[$0] }
+        })
     }
 
     private func meanPhase(
@@ -480,26 +478,17 @@ struct SpeakerMeasurementLabNearFieldLFAnalyzer: Sendable {
               }) else {
             return nil
         }
-        return indices.map { index in
-            let values = captures.compactMap {
-                $0.transferFunction.phaseRadians?[index]
-            }
-            let x = values.reduce(0.0) { $0 + cos($1) }
-            let y = values.reduce(0.0) { $0 + sin($1) }
-            return atan2(y, x)
-        }
+        return MeasurementCore.columnCircularMeans(captures.map { capture in
+            indices.map { capture.transferFunction.phaseRadians?[$0] ?? 0 }
+        })
     }
 
     private func relativePhase(
         _ lhs: [Double]?,
         _ rhs: [Double]?
     ) -> [Double]? {
-        guard let lhs, let rhs, lhs.count == rhs.count else {
-            return nil
-        }
-        return zip(lhs, rhs).map {
-            atan2(sin($0.0 - $0.1), cos($0.0 - $0.1))
-        }
+        guard let lhs, let rhs else { return nil }
+        return MeasurementCore.phaseDifference(lhs, rhs)
     }
 
     private func componentRank(

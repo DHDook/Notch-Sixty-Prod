@@ -169,7 +169,7 @@ enum UnifiedGraphTranslator {
             // The snapshot carries linear gains, so a setting exactly on a range end (-20 dB, 12 dB drive, -6 dB
             // threshold) comes back a hair outside it after the dB round trip. Ends are snapped (E6 S12f2, G34);
             // only a genuinely out-of-range ceiling is refused.
-            let rawCeilingDB = 20.0 * log10(Double(max(p.limiterCeilingLinear, 1e-6)))
+            let rawCeilingDB = n60_measure_gain_to_db(Double(max(p.limiterCeilingLinear, 1e-6)))
             guard rawCeilingDB >= -20.001, rawCeilingDB <= 0.001 else { return .failure(.protectionCeilingOutOfRange) }
             let ceilingDB = min(0, max(-20, rawCeilingDB))
             var protection = UnifiedGraphProtection(
@@ -185,8 +185,8 @@ enum UnifiedGraphTranslator {
             if p.softClipperEnabled || p.gainRiderEnabled {
                 protection.clipper = UnifiedGraphSoftClipper(
                     enabled: p.softClipperEnabled,
-                    driveDB: min(12, max(0, 20.0 * log10(Double(max(p.clipperDriveLinear, 1e-6))))),
-                    thresholdDB: min(0, max(-6, 20.0 * log10(Double(max(p.clipperThresholdLinear, 1e-6))))),
+                    driveDB: min(12, max(0, n60_measure_gain_to_db(Double(max(p.clipperDriveLinear, 1e-6))))),
+                    thresholdDB: min(0, max(-6, n60_measure_gain_to_db(Double(max(p.clipperThresholdLinear, 1e-6))))),
                     knee: Double(p.clipperKneeSmooth),
                     curve: Int(p.clipperCurve.rawValue),
                     autoCompensate: p.clipperCompensationLinear != 1,
@@ -242,7 +242,7 @@ enum UnifiedGraphTranslator {
         let gain = Double(x[3])
         // A gain under -60 dB (the sub range's floor) is a mute, as a zero gain is.
         let silent = gain < 0.001
-        let gainDB = silent ? 0 : 20 * log10(gain)
+        let gainDB = silent ? 0 : n60_measure_gain_to_db(gain)
         let invert = x[4] != 0
         let align = x[5] != 0
         for index in result.subwoofers.indices {
@@ -416,7 +416,7 @@ enum UnifiedGraphTranslator {
         var lanes: [UnifiedGraphLane] = []
         for index in 0..<programChannels {
             var lane = UnifiedGraphLane(outputGain: masterGain)
-            if index < trimsDB.count { lane.preGain = Float(pow(10.0, trimsDB[index] / 20.0)) }
+            if index < trimsDB.count { lane.preGain = Float(n60_measure_db_to_gain(trimsDB[index])) }
             if index < delaysMilliseconds.count { lane.delayMilliseconds = delaysMilliseconds[index] }
             lanes.append(lane)
         }

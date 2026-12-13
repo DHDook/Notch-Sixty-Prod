@@ -16,6 +16,7 @@ final class SystemSetupFlowTests: XCTestCase {
             switch s {
             case .output: flow.choices.outputUID = "uid-a"; flow.choices.sampleRate = 48_000
             case .topology: flow.choices.topology = subwoofer ? .twoPointOne : .stereo
+            case .levels: continue
             case .microphone: flow.choices.microphoneUID = "mic"; flow.choices.sweepLevelDBFS = -20
             case .room: try flow.skip(); continue
             case .measure:
@@ -36,7 +37,7 @@ final class SystemSetupFlowTests: XCTestCase {
         var flow = SystemSetupFlow()
         XCTAssertThrowsError(try flow.next()) { XCTAssertEqual($0 as? SystemSetupRefusal, .notRunning) }
         try flow.start(snapshot: baseState())
-        for step in SystemSetupStep.allCases where step != .room && step != .save {
+        for step in SystemSetupStep.allCases where step != .room && step != .save && step != .levels {
             var f = SystemSetupFlow()
             try f.start(snapshot: baseState())
             try fill(&f, through: step)

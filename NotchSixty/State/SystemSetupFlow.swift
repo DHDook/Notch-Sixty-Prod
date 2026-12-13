@@ -7,7 +7,7 @@ import Foundation
 // MARK: - Steps and choices
 
 enum SystemSetupStep: String, Codable, CaseIterable, Sendable {
-    case output, topology, microphone, room, measure, alignment, bass, correction, verify, save
+    case output, topology, levels, microphone, room, measure, alignment, bass, correction, verify, save
 
     /// Steps whose results depend on the measurement pass (invalidated by a device or rate change).
     var dependsOnMeasurement: Bool {
@@ -33,24 +33,22 @@ enum SystemSetupDesignStage: String, Codable, Sendable {
     case alignment, bass, correction
 }
 
-/// E12 S10: a step preset. `quick` is the ten-minute path (Output, Microphone and level, one seat, alignment, bass,
-/// correction, Verify, Save); it is the same flow with Speakers and Room skipped, not a second flow. Everything it sets
-/// is in `choices` and the profile, so the full preset opened afterwards shows the same state.
+/// E38 S22: a step preset. `simple` needs no microphone and measures nothing: Output, Speakers, Levels by ear
+/// (skippable) and Done (Save). It is the same flow with the measuring steps passed over, not a second flow, and it
+/// applies the arrangement, crossover and trims through the production applier. Everything it sets is in `choices`
+/// and the profile, so the full preset opened afterwards shows the same state. (Replaces E12 S10's `quick`.)
 enum SystemSetupPreset: String, Codable, CaseIterable, Sendable {
-    case full, quick
+    case full, simple
 
-    /// Steps that the preset passes over without asking.
+    /// Steps that the preset passes over without asking. Levels by ear belongs to the simple setup only.
     var passedOver: Set<SystemSetupStep> {
         switch self {
-        case .full: return []
-        case .quick: return [.topology, .room]
+        case .full: return [.levels]
+        case .simple: return [.room, .microphone, .measure, .alignment, .bass, .correction, .verify]
         }
     }
 
     var steps: [SystemSetupStep] { SystemSetupStep.allCases.filter { !passedOver.contains($0) } }
-
-    /// Seats the Measure step measures; nil is unlimited. The quick path measures the main seat only.
-    var seatLimit: Int? { self == .quick ? 1 : nil }
 }
 
 struct SystemSetupChoices: Codable, Equatable, Sendable {
@@ -158,6 +156,8 @@ struct SystemSetupFlow: Codable, Equatable, Sendable {
             if (c.sampleRate ?? 0) <= 0 { return "The output sample rate is unknown." }
         case .topology:
             if c.arrangement == nil && c.topology == nil { return "Say what speakers you have." }
+        case .levels:
+            break
         case .microphone:
             if c.microphoneUID == nil { return "Choose a measurement microphone." }
             if c.sweepLevelDBFS == nil { return "Set the sweep level first." }
@@ -165,9 +165,6 @@ struct SystemSetupFlow: Codable, Equatable, Sendable {
             break
         case .measure:
             if c.seatNames.isEmpty { return "Add at least one seat." }
-            if let limit = preset.seatLimit, c.seatNames.count > limit {
-                return "The quick setup measures one seat. Open the full setup for more."
-            }
             if c.measurementIDs.count != c.seatNames.count { return "Measure every seat." }
             if let reason = MeasurementVerdictRules.blockingReason(c.seatVerdicts) { return reason }
         case .alignment:
@@ -189,7 +186,7 @@ struct SystemSetupFlow: Codable, Equatable, Sendable {
     /// Room may be skipped; Bass only when there is no subwoofer; Measure never.
     func canSkip(_ step: SystemSetupStep) -> Bool {
         switch step {
-        case .room: return true
+        case .room, .levels: return true
         case .bass: return !choices.hasDspSubwoofer
         default: return false
         }
@@ -269,7 +266,7 @@ struct SystemSetupFlow: Codable, Equatable, Sendable {
     }
 
     /// True when the saved profile must be labelled "Not verified".
-    var savesAsNotVerified: Bool { choices.verificationPassed != true }
+    var savesAsNotVerified: Bool { preset != .simple && choices.verificationPassed != true }
 
     /// A failed verification clears the correction and returns to the Correction step.
     mutating func verificationFailed(reason: String) {
@@ -381,12 +378,13 @@ struct SystemSetupFlow: Codable, Equatable, Sendable {
         invalidationReason = note
     }
 
-    /// E12 S10: the quick path becomes the full flow in place. Speakers and Room are no longer passed over, so Back
-    /// reaches them; nothing already chosen or measured changes.
+    /// E38 S22: the simple setup becomes the full flow in place. The measuring steps are no longer passed over, so Next
+    /// reaches them; nothing already chosen changes.
     mutating func openFullSetup() throws {
         try requireRunning()
+        skipped.subtract(preset.passedOver)
         presetStorage = nil
-        skipped.subtract([.topology, .room])
+        skipped.insert(.levels)
     }
 
     // MARK: Helpers

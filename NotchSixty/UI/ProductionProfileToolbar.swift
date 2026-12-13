@@ -34,6 +34,7 @@ enum ProductionProfileToolbarPolicy {
 
 struct ProductionProfileToolbar: View {
     let product: ProductController
+    let messageHost: PageMessageHost
     @ObservedObject private var profiles: ProductProfileController
     private var engine: AudioIOEngine
     @ObservedObject private var comparison: ContentABComparisonController
@@ -47,8 +48,9 @@ struct ProductionProfileToolbar: View {
     @AppStorage(ProductionProfileToolbarPolicy.abComparisonEnabledKey)
     private var abComparisonEnabled = false
 
-    init(product: ProductController) {
+    init(product: ProductController, messageHost: PageMessageHost) {
         self.product = product
+        self.messageHost = messageHost
         _profiles = ObservedObject(wrappedValue: product.profiles)
         engine = product.audioEngine
         _comparison = ObservedObject(wrappedValue: product.abComparison)
@@ -134,16 +136,17 @@ struct ProductionProfileToolbar: View {
                 }
             }
         }
-        .designMessage("Preset Interchange", message: $interchangeMessage)
+        .toolbarMessage("Preset Interchange", message: $interchangeMessage, host: messageHost)
         .sheet(item: $filterExportModel) { model in
             FilterExportSheet(model: model) { filterExportModel = nil }
         }
-        .designMessage(
+        .toolbarMessage(
             "A/B Comparison",
             message: Binding(
                 get: { comparison.lastErrorDescription },
                 set: { if $0 == nil { comparison.clearError() } }
-            ))
+            ),
+            host: messageHost)
         .confirmationDialog(
             "Equalizer slots A and B differ",
             isPresented: Binding(
@@ -170,7 +173,7 @@ struct ProductionProfileToolbar: View {
         } message: {
             Text("Switching presets ends the comparison. Choose the slot to keep as the Equalizer setting.")
         }
-        .designMessage("Preset Change Failed", message: $presetSelectionError)
+        .toolbarMessage("Preset Change Failed", message: $presetSelectionError, host: messageHost)
     }
 
     private var contentPresetMenu: some View {

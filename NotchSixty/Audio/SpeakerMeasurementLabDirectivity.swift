@@ -270,8 +270,7 @@ struct SpeakerMeasurementLabDirectivityAnalyzer: Sendable {
                 throw SpeakerMeasurementLabDirectivityError
                     .incompatibleFrequencyGrid
             }
-            let mean = relative.reduce(0, +)
-                / Double(relative.count)
+            let mean = MeasurementCore.mean(relative)
             let geometry = labProtocol.request.geometry
             let angle = hypot(
                 geometry.horizontalAngleDegrees,
@@ -433,10 +432,8 @@ struct SpeakerMeasurementLabDirectivityAnalyzer: Sendable {
         indices: [Int]
     ) -> [Double] {
         guard !captures.isEmpty else { return [] }
-        return indices.map { index in
-            captures.reduce(0.0) {
-                $0 + $1.transferFunction.magnitudeDB[index]
-            } / Double(captures.count)
-        }
+        return MeasurementCore.columnMeans(captures.map { capture in
+            indices.map { capture.transferFunction.magnitudeDB[$0] }
+        })
     }
 }
