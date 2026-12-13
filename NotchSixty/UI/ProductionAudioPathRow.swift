@@ -27,6 +27,8 @@ struct ProductionAudioPathRow: View {
                 // Two columns: Output and Input on the left, Balance and Mono on the right, both left-aligned to a column.
                 HStack(alignment: .firstTextBaseline, spacing: DesignSpacing.l.pt) {
                     devices.fixedSize(horizontal: true, vertical: false)
+                    // A rule between the device controls and Balance, so Balance does not read as the refresh button's label.
+                    Divider().frame(height: 22)
                     balanceAndMono.frame(minWidth: 400, maxWidth: 480, alignment: .leading)
                     Spacer(minLength: 0)
                 }
@@ -94,6 +96,12 @@ struct ProductionAudioPathRow: View {
                 .fixedSize()
                 .disabled(engine.lifecycleState != .idle || followingMacOS)
                 .help(followingMacOS ? "Following macOS: change the output in System Settings." : "The output device Notch Sixty plays to. Change it while processing is stopped.")
+                Button { perform { try engine.refreshOutputDevices() } } label: {
+                    Label("Refresh outputs", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
+                }
+                .buttonStyle(.glass)
+                .help("Rescan for output devices, for example after plugging in a DAC")
+                .disabled(engine.lifecycleState != .idle)
                 rateLabelled
                 if let preferences {
                     HStack(spacing: DesignSpacing.xs.pt) {
@@ -102,12 +110,6 @@ struct ProductionAudioPathRow: View {
                         PlaybackBufferPicker(preferences: preferences, engine: engine)
                     }
                 }
-                Button { perform { try engine.refreshOutputDevices() } } label: {
-                    Label("Refresh outputs", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
-                }
-                .buttonStyle(.glass)
-                .help("Refresh outputs")
-                .disabled(engine.lifecycleState != .idle)
             }
             HStack(spacing: DesignSpacing.s.pt) {
                 Text("Input").font(DesignType.caption.font.weight(.semibold)).foregroundStyle(.secondary)
@@ -124,18 +126,25 @@ struct ProductionAudioPathRow: View {
     }
 
     private var balanceAndMono: some View {
-        // One line, like Output, Rate and Buffer: label and readout, slider, Mono (owner, 12 Dec 2026).
+        // One line, like Output, Rate and Buffer: Balance, the slider with its offset readout below it, Mono (owner, 12 Dec 2026).
         HStack(spacing: DesignSpacing.s.pt) {
                 Text("Balance").font(DesignType.caption.font.weight(.semibold)).foregroundStyle(.secondary)
-                Text(ProductionDashboardView.balanceRowReadout(engine.playbackControlConfiguration.balance))
-                    .monospacedDigit().foregroundStyle(.secondary)
-                    .frame(width: 52, alignment: .leading)
-                    .accessibilityIdentifier("dashboard.balanceReadout")
                 Text("L").font(DesignType.caption.font.weight(.semibold)).foregroundStyle(.secondary)
                 ProductionBalanceBar(balance: Binding(
                     get: { engine.playbackControlConfiguration.balance },
                     set: { value in perform { try engine.setChannelBalance(value) } }))
                     .frame(minWidth: 140)
+                    // The offset reads under the bar, centered, only when off center (owner, 12 Dec 2026). An overlay, so the row keeps
+                    // its height and Balance stays level with Output; the space below is free because Input fills only the left column.
+                    .overlay(alignment: .bottom) {
+                        let readout = ProductionDashboardView.balanceRowReadout(engine.playbackControlConfiguration.balance)
+                        if !readout.isEmpty {
+                            Text(readout).font(DesignType.caption.font).monospacedDigit().foregroundStyle(.secondary)
+                                .fixedSize()
+                                .offset(y: 18)
+                                .accessibilityIdentifier("dashboard.balanceReadout")
+                        }
+                    }
                     .help("Balance: \(ProductionDashboardView.balanceReadout(engine.playbackControlConfiguration.balance)). Center is unity on both channels. Double-click to re-center.")
                 Text("R").font(DesignType.caption.font.weight(.semibold)).foregroundStyle(.secondary)
                 Toggle("Mono", isOn: Binding(
