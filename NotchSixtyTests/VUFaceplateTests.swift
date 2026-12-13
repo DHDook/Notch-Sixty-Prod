@@ -242,6 +242,16 @@ final class VUFaceplateTests: XCTestCase {
         XCTAssertTrue(VUFaceplateStyle.isDark(appDark: true, stored: "bogus"))
     }
 
+    func testLogoUsesTheOppositeModesBodyColour() {
+        let light = StereoSignatureVUPalette(darkAppearance: false), dark = StereoSignatureVUPalette(darkAppearance: true)
+        func rgb(_ c: Color) -> [Double] {
+            let n = NSColor(c).usingColorSpace(.sRGB)!
+            return [Double(n.redComponent), Double(n.greenComponent), Double(n.blueComponent)]
+        }
+        XCTAssertEqual(rgb(light.logo), rgb(dark.housing[1]), "the champagne plate's logo is the espresso body colour")
+        XCTAssertEqual(rgb(dark.logo), rgb(light.housing[1]), "the espresso plate's logo is the champagne body colour")
+    }
+
     func testBrandFontFallsBackAndTracksWide() {
         XCTAssertEqual(VUFaceplateText.brandFontName, "Futura-Medium")
         XCTAssertEqual(VUFaceplateText.brandTracking(size: 20), 8, accuracy: 0.001)
@@ -337,7 +347,9 @@ final class VUFaceplateTests: XCTestCase {
             XCTAssertEqual(fader.minY, stack.minY, accuracy: 1, "tops line up at \(window.width)")
             XCTAssertEqual(fader.maxY, stack.maxY, accuracy: 1, "bottoms line up at \(window.width)")
             XCTAssertEqual(stack.height, VUFaceplateLayout.stackHeight, accuracy: 1)
-            XCTAssertEqual(readout.minY, fader.minY, accuracy: 1, "the readout's top is the track's top at \(window.width)")
+            XCTAssertEqual(readout.minY, fader.minY + VUFaceplateLayout.readoutTopInset, accuracy: 1, "the readout's top is the VU window top at \(window.width)")
+            XCTAssertEqual(readout.midX, VUFaceplateLayout.readoutCentreX, accuracy: 1, "readout centred between the fader and the left VU at \(window.width)")
+            XCTAssertEqual(readout.midX - fader.maxX, VUFaceplateLayout.leftWindowMinX - readout.midX, accuracy: 1, "equal space each side at \(window.width)")
             XCTAssertEqual(readout.width, VUFaceplateLayout.readoutWidth, accuracy: 1, "fixed readout width")
             let top = stack.minY, bottom = housing.height - stack.maxY
             print("VU margins at \(window.width): top \(top), bottom \(bottom), housing \(housing.height)")

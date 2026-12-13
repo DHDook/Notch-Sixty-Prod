@@ -183,8 +183,8 @@ enum VUFaceplateLayout: Equatable {
     static let rightMeterCentre = 0.737
     /// The switch row under the meters: it overlaps the meter's empty bottom band, so the lever block (ON, lever, name) keeps a
     /// 16 pt margin to the housing edge and clears the legend and brand baseline above it.
-    static let switchRowHeight = 76.0
-    static let switchBlockHeight = 74.0
+    static let switchRowHeight = 84.0
+    static let switchBlockHeight = 82.0
     static let switchBottomMargin = 16.0
     static let leverSpace = "vuLeverSpace"
     /// Both wings' content (the right stack: scope, rows, lamps; the left fader track) is this tall and sits centred in the
@@ -198,6 +198,21 @@ enum VUFaceplateLayout: Equatable {
     /// The volume readout box: fixed, so "100%" and "−60.0 dB" fit without it changing size.
     static let readoutWidth = 76.0
     static let rowWidth = 176.0
+    /// Master volume column geometry (wing space). The fader column ends at `faderRight`; the left VU window starts at
+    /// `leftWindowMinX`; the readout and caption are centred between them and their top lines up with the window tops.
+    static let wingPadding = 16.0
+    static let faderWidth = 66.0
+    static let faderGap = 8.0
+    static var faderRight: Double { wingPadding + faderWidth }
+    private static var meterHeight: Double { meterWidth / 3.64 }
+    /// The meter's unit (window size), as `StereoSignatureVUMeter` derives it.
+    private static var meterUnit: Double { min(meterHeight / 1.10, meterWidth * 0.25) }
+    static var leftWindowMinX: Double { wingWidth + meterWidth * leftMeterCentre - meterUnit * 1.64 / 2 }
+    static var readoutCentreX: Double { (faderRight + leftWindowMinX) / 2 }
+    static var readoutColumnStart: Double { faderRight + faderGap }
+    static var readoutColumnWidth: Double { 2 * (readoutCentreX - readoutColumnStart) }
+    /// Offset of the window top below the wings' top (the wings are centred against the taller meter column).
+    static var readoutTopInset: Double { meterUnit * 0.15 - (meterHeight + switchRowHeight - stackHeight) / 2 }
     static let rowHeight = 24.0
     static let rowGap = 4.0
     static let rowPadding = 8.0

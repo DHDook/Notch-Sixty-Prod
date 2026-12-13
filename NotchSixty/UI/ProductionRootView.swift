@@ -1161,6 +1161,8 @@ struct StereoSignatureVUPalette {
     let hotScale: Color
     let legend: Color
     let branding: Color
+    /// The NOTCH SIXTY logo: the opposite mode's body colour, as on the icons (espresso on the champagne plate, champagne on the espresso one).
+    let logo: Color
     let brandingHighlight: Color
     let bezelGold: [Color]
     let bezelGlow: Color
@@ -1185,6 +1187,7 @@ struct StereoSignatureVUPalette {
             hotScale = Color(red: 0.784, green: 0.008, blue: 0.006) // #C80201 red ticks
             legend = scale
             branding = Color(red: 0.992, green: 0.953, blue: 0.890) // #FDF3E3 engraving
+            logo = Color(red: 0.904, green: 0.877, blue: 0.836) // #E7E0D5 champagne, the light icon's body
             brandingHighlight = .black.opacity(0.55)
             bezelGold = [
                 Color(red: 0.996, green: 0.918, blue: 0.627), // #FEEAA0 bezel highlight
@@ -1209,6 +1212,7 @@ struct StereoSignatureVUPalette {
             hotScale = Color(red: 0.986, green: 0.010, blue: 0.022) // #FB0306 red ticks
             legend = scale
             branding = Color(red: 0.216, green: 0.094, blue: 0.016) // #371804 engraving
+            logo = Color(red: 0.221, green: 0.151, blue: 0.112) // #38271D espresso, the dark icon's body
             brandingHighlight = .white.opacity(0.85)
             bezelGold = [
                 Color(red: 0.980, green: 0.843, blue: 0.557), // #FAD78E bezel highlight
@@ -1334,14 +1338,14 @@ struct StereoSignatureVUMeter: View {
                     Text("NOTCH SIXTY")
                         .font(VUFaceplateText.brandFont(size: size))
                         .tracking(VUFaceplateText.brandTracking(size: size))
-                        .foregroundStyle(palette.branding)
+                        .foregroundStyle(palette.logo)
                         .shadow(color: palette.brandingHighlight, radius: 0, y: colorScheme == .dark ? -0.8 : 0.9)
                         .position(x: width * 0.50, y: height * 0.836)
                 } else {
                     Text("NOTCH SIXTY")
                         .font(.system(size: max(13, height * 0.085), weight: .regular, design: .default))
                         .tracking(max(4, height * 0.032))
-                        .foregroundStyle(palette.branding)
+                        .foregroundStyle(palette.logo)
                         .shadow(color: palette.brandingHighlight, radius: 0, y: colorScheme == .dark ? -0.8 : 0.9)
                         .position(x: width * 0.50, y: height * 0.836)
                 }

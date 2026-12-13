@@ -112,19 +112,22 @@ struct VUFaceplateLeftWing: View {
         let mapping = self.mapping
         // The fader track is as tall as the right wing's stack and lines up with it top and bottom; the label, readout and
         // MUTE sit beside it.
-        HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .top, spacing: VUFaceplateLayout.faderGap) {
             fader(mapping)
-                .frame(width: 66, height: VUFaceplateLayout.stackHeight)
+                .frame(width: VUFaceplateLayout.faderWidth, height: VUFaceplateLayout.stackHeight)
                 .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(VUFaceplateLayout.housingSpace)) }) { onFaderFrame?($0) }
-            VStack(alignment: .leading, spacing: 8) {
+            // The readout box and its caption are centred between the fader column and the left VU window, and the box's top
+            // lines up with the top of the VU housings (the meter windows).
+            VStack(alignment: .center, spacing: 8) {
                 readout(mapping)
                 Text("MASTER VOLUME").vuEngraved(palette).fixedSize()
                 Spacer(minLength: 0)
                 muteButton
             }
-            .frame(height: VUFaceplateLayout.stackHeight, alignment: .top)
+            .padding(.top, VUFaceplateLayout.readoutTopInset)
+            .frame(width: VUFaceplateLayout.readoutColumnWidth, height: VUFaceplateLayout.stackHeight, alignment: .top)
         }
-        .padding(.horizontal, 16)
+        .padding(.leading, VUFaceplateLayout.wingPadding)
         .frame(width: VUFaceplateLayout.wingWidth, alignment: .leading)
     }
 
@@ -471,7 +474,7 @@ struct VUBatSwitch: View {
         // The lever and its round base are the anchor (ON above, the name below, the lamp off the right), so the lever's
         // axis sits exactly under its VU meter.
         VStack(spacing: 0) {
-            label(topLabel, active: isOn)
+            label(topLabel, active: isOn).padding(.bottom, 4)
             ZStack {
                 bezel
                 nut
@@ -486,7 +489,7 @@ struct VUBatSwitch: View {
                 .font(.system(size: 7.5, weight: boldCaption ? .heavy : .semibold, design: .rounded))
                 .tracking(0.8)
                 .fixedSize()
-                .padding(.top, 1)
+                .padding(.top, 5)
         }
         .overlay(alignment: .trailing) {
             if let lamp {
