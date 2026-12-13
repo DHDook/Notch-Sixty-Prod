@@ -97,10 +97,8 @@ struct RoomCorrectionReferenceCurveSource: EQReferenceCurveSource {
 
     /// The stored response minus its mean level from 500 Hz to 2 kHz (the whole response when it has no point there).
     static func relative(_ response: RoomCorrectionFrequencyResponse) -> [Double] {
-        let inBand = zip(response.frequenciesHz, response.magnitudeDB).filter { $0.0 >= 500 && $0.0 <= 2_000 }
-        let pool = inBand.isEmpty ? Array(response.magnitudeDB) : inBand.map(\.1)
-        let mean = pool.reduce(0, +) / Double(pool.count)
-        return response.magnitudeDB.map { $0 - mean }
+        MeasurementCore.relativeToBandMean(
+            frequencies: response.frequenciesHz, db: response.magnitudeDB, lowHz: 500, highHz: 2_000)
     }
 }
 

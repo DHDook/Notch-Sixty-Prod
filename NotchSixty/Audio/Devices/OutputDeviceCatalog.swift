@@ -117,7 +117,7 @@ enum RoomCorrectionMicrophoneCalibrationError: Error, Equatable, LocalizedError 
 
 struct RoomCorrectionMicrophoneCalibrationParser: Sendable {
     func parse(_ text: String, sourceName: String? = nil) throws -> RoomCorrectionMicrophoneCalibration {
-        var pointsByFrequency: [Double: (sum: Double, count: Int)] = [:]
+        var pointsByFrequency: [Double: [Double]] = [:]
         var sawDataLine = false
 
         for (offset, rawLine) in text.components(separatedBy: .newlines).enumerated() {
@@ -149,8 +149,7 @@ struct RoomCorrectionMicrophoneCalibrationParser: Sendable {
                 throw RoomCorrectionMicrophoneCalibrationError.invalidGain(line: lineNumber)
             }
 
-            let previous = pointsByFrequency[frequency] ?? (sum: 0, count: 0)
-            pointsByFrequency[frequency] = (previous.sum + gain, previous.count + 1)
+            pointsByFrequency[frequency, default: []].append(gain)
         }
 
         guard sawDataLine else {
@@ -161,10 +160,10 @@ struct RoomCorrectionMicrophoneCalibrationParser: Sendable {
         }
 
         let points = pointsByFrequency
-            .map { frequency, aggregate in
+            .map { frequency, gains in
                 RoomCorrectionCalibrationPoint(
                     frequencyHz: frequency,
-                    gainDB: aggregate.sum / Double(aggregate.count)
+                    gainDB: MeasurementCore.mean(gains)
                 )
             }
             .sorted { $0.frequencyHz < $1.frequencyHz }
@@ -195,17 +194,9 @@ extension RoomCorrectionMicrophoneCalibration {
         if frequencyHz <= points[0].frequencyHz { return points[0].gainDB }
         if frequencyHz >= points[points.count - 1].frequencyHz { return points[points.count - 1].gainDB }
 
-        for upperIndex in 1..<points.count {
-            let upper = points[upperIndex]
-            guard frequencyHz <= upper.frequencyHz else { continue }
-            let lower = points[upperIndex - 1]
-            let logLower = log(lower.frequencyHz)
-            let logUpper = log(upper.frequencyHz)
-            let position = (log(frequencyHz) - logLower) / (logUpper - logLower)
-            return lower.gainDB + position * (upper.gainDB - lower.gainDB)
-        }
-
-        return points[points.count - 1].gainDB
+        // E21 S15 part 3o (G122): the log-frequency interpolation lives in the core.
+        return MeasurementCore.logInterpolateClamped(
+            frequencies: points.map(\.frequencyHz), values: points.map(\.gainDB), at: frequencyHz)
     }
 }
 

@@ -118,8 +118,8 @@ enum EQBandFitter {
                 sampleRate: sampleRate)
         }
         // The fit leaves the overall level to the preamp, so the pictures line up on the target's level in the range.
-        let inRange = frequencies.indices.filter { frequencies[$0] >= result.low_hz && frequencies[$0] <= result.high_hz }
-        let offset = inRange.isEmpty ? 0 : inRange.map { target[$0] - curve.gainDB[$0] }.reduce(0, +) / Double(inRange.count)
+        let offset = MeasurementCore.bandOffsetDB(
+            frequencies: frequencies, a: target, b: curve.gainDB, lowHz: result.low_hz, highHz: result.high_hz)
         return EQBandFitProposal(
             bands: bands, frequenciesHz: frequencies, measuredDB: curve.gainDB.map { $0 + offset }, targetDB: target,
             predictedDB: predicted.map { $0 + offset }, rmsBeforeDB: result.rms_before_db, rmsAfterDB: result.rms_after_db,
@@ -128,16 +128,7 @@ enum EQBandFitter {
 
     /// Linear in log frequency, held at the ends.
     static func interpolate(_ frequencies: [Double], _ values: [Double], at hz: Double) -> Double {
-        let order = frequencies.indices.sorted { frequencies[$0] < frequencies[$1] }
-        guard let first = order.first, let last = order.last else { return 0 }
-        if hz <= frequencies[first] { return values[first] }
-        if hz >= frequencies[last] { return values[last] }
-        for (a, b) in zip(order, order.dropFirst()) where hz <= frequencies[b] {
-            let span = log(frequencies[b]) - log(frequencies[a])
-            guard span > 0 else { return values[a] }
-            let t = (log(hz) - log(frequencies[a])) / span
-            return values[a] + t * (values[b] - values[a])
-        }
-        return values[last]
+        // E21 S15 part 3o (G122): the log-frequency interpolation lives in the core.
+        MeasurementCore.logInterpolateUnsorted(frequencies: frequencies, values: values, at: hz)
     }
 }

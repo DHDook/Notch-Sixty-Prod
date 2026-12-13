@@ -182,7 +182,7 @@ struct EQFIRKernel: Equatable, Codable, Sendable {
     }
 
     var conservativeBoostDB: Double {
-        let l1 = taps.reduce(0.0) { $0 + abs(Double($1)) }
+        let l1 = MeasurementCore.l1Norm(taps)
         guard l1 > 1.0 else { return 0.0 }
         return n60_measure_gain_to_db(l1)
     }

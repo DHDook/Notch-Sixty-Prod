@@ -390,17 +390,13 @@ enum MeasurementComparison {
 
     /// Magnitude of `response` at each of `frequencies`, linear in dB over log frequency, clamped at the ends.
     static func resample(_ magnitudeDB: [Double], from source: [Double], to frequencies: [Double]) -> [Double] {
-        guard source.count == magnitudeDB.count, let first = source.first, let last = source.last else { return [] }
-        var upper = 1
-        return frequencies.map { f in
-            if f <= first { return magnitudeDB[0] }
-            if f >= last { return magnitudeDB[magnitudeDB.count - 1] }
-            while upper < source.count - 1, source[upper] < f { upper += 1 }
-            let f0 = source[upper - 1], f1 = source[upper]
-            guard f1 > f0, f0 > 0 else { return magnitudeDB[upper] }
-            let u = log(f / f0) / log(f1 / f0)
-            return magnitudeDB[upper - 1] + u * (magnitudeDB[upper] - magnitudeDB[upper - 1])
-        }
+        guard source.count == magnitudeDB.count, !source.isEmpty else { return [] }
+        // E21 S15 part 3o (G122): the log-frequency interpolation lives in the core.
+        var out = [Double](repeating: 0, count: frequencies.count)
+        guard n60_measure_log_interp_clamped(
+            source, magnitudeDB, UInt64(source.count), frequencies, UInt64(frequencies.count), &out) == N60_MEASURE_OK
+        else { return [] }
+        return out
     }
 
     /// `record - reference` in dB on the record's grid, after smoothing both.

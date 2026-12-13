@@ -34,24 +34,13 @@ struct TargetShaping: Codable, Equatable, Sendable {
     /// Correction weight in 0...1: 1 inside the curtains, raised-cosine to 0 over one third-octave
     /// beyond each curtain (so the correction is unity within a third-octave of the curtain).
     func curtainWeight(at frequencyHz: Double) -> Double {
-        guard frequencyHz > 0 else { return 0 }
-        var weight = 1.0
-        if let high = highCurtainHz {
-            let t = log2(frequencyHz / high) / Self.transitionOctaves
-            weight *= Self.raisedCosine(1 - min(max(t, 0), 1))
-        }
-        if let low = lowCurtainHz {
-            let t = log2(low / frequencyHz) / Self.transitionOctaves
-            weight *= Self.raisedCosine(1 - min(max(t, 0), 1))
-        }
-        return weight
+        // E21 S15 part 3o (G122): the curtain weight lives in the core.
+        n60_measure_curtain_weight(frequencyHz, lowCurtainHz ?? .nan, highCurtainHz ?? .nan, Self.transitionOctaves)
     }
-
-    private static func raisedCosine(_ x: Double) -> Double { n60_measure_raised_cosine(x) }
 
     /// Offset applied to the shared target for this channel.
     func offsetDB(at frequencyHz: Double) -> Double {
-        levelOffsetDB + tiltDBPerOctave * log2(max(frequencyHz, 1e-9) / Self.tiltPivotHz)
+        n60_measure_tilt_offset_db(levelOffsetDB, tiltDBPerOctave, frequencyHz, Self.tiltPivotHz)
     }
 
     /// This channel's target gain: shared target plus its offsets.

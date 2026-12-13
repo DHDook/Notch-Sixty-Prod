@@ -482,18 +482,10 @@ struct SystemAudioUnitOfflinePreparationBackend: AudioUnitOfflinePreparing {
                     }
                     let samples = raw.assumingMemoryBound(to: Float.self)
                     let frequency = 79.0 + Double(channel * 23)
-                    for frame in 0..<requested {
-                        let absoluteFrame = baseFrame + frame
-                        let phase =
-                            2.0 * Double.pi * frequency
-                            * Double(absoluteFrame)
-                            / format.sampleRate
-                        let impulse: Double =
-                            absoluteFrame == channel ? 0.125 : 0
-                        samples[frame] = Float(
-                            0.05 * sin(phase) + impulse
-                        )
-                    }
+                    // E21 S15 part 3o (G122): the offline test tone lives in the core.
+                    n60_measure_test_tone(
+                        frequency, format.sampleRate, UInt64(baseFrame), UInt64(requested), 0.05,
+                        Int64(channel), 0.125, samples)
                     buffers[channel].mDataByteSize = UInt32(
                         requested * MemoryLayout<Float>.size
                     )

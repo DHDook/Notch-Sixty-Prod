@@ -283,6 +283,47 @@ static void testEnvelopeDynamicsBlend() {
     CHECK(n60_measure_onset_blend(irs, lens, dist, 0, out.data(), 64) == N60_MEASURE_ERR_ARGUMENT, "count 0");
 }
 
+// E21 S15 part 3o (G122): the remaining shell statistics.
+static void testRemainder() {
+    const float taps[] = {0.5f, -0.25f, 0.125f};
+    CHECK(n60_measure_l1_norm(taps, 3) == 0.875, "l1");
+    CHECK(n60_measure_l1_norm(nullptr, 3) == 0, "l1 null");
+    const double f[] = {100, 500, 1000, 2000, 4000}, a[] = {1, 2, 3, 4, 5}, b[] = {0, 0, 1, 1, 0};
+    CHECK(std::fabs(n60_measure_band_offset_db(f, a, b, 5, 500, 2000) - (2.0 + 2.0 + 3.0) / 3.0) < 1e-15, "band offset");
+    CHECK(n60_measure_band_offset_db(f, a, b, 5, 10, 20) == 0, "band offset none");
+    double out[5];
+    CHECK(n60_measure_relative_to_band_mean(f, a, 5, 500, 2000, out) == N60_MEASURE_OK, "relative ok");
+    CHECK(std::fabs(out[2]) < 1e-15 && std::fabs(out[0] + 2) < 1e-15, "relative to band mean");
+    CHECK(n60_measure_relative_to_band_mean(f, a, 5, 10, 20, out) == N60_MEASURE_OK && std::fabs(out[2]) < 1e-15, "whole mean");
+    CHECK(n60_measure_relative_to_band_mean(f, a, 0, 10, 20, out) == N60_MEASURE_ERR_ARGUMENT, "relative empty");
+    // Curtains: unity inside, 0 a transition beyond, half-way at half the transition.
+    const double third = 1.0 / 3.0;
+    CHECK(n60_measure_curtain_weight(1000, NAN, 2000, third) == 1, "inside high curtain");
+    CHECK(std::fabs(n60_measure_curtain_weight(2000 * std::cbrt(2.0), NAN, 2000, third)) < 1e-15, "one third octave above");
+    CHECK(std::fabs(n60_measure_curtain_weight(2000 * std::pow(2.0, third / 2), NAN, 2000, third) - 0.5) < 1e-12, "half way");
+    CHECK(std::fabs(n60_measure_curtain_weight(100 / std::cbrt(2.0), 100, NAN, third)) < 1e-15, "below low curtain");
+    CHECK(n60_measure_curtain_weight(0, 100, 200, third) == 0 && n60_measure_curtain_weight(150, NAN, NAN, third) == 1, "edges");
+    CHECK(std::fabs(n60_measure_tilt_offset_db(1, 3, 2000, 1000) - 4) < 1e-12, "tilt one octave");
+    CHECK(std::fabs(n60_measure_tilt_offset_db(0, 3, 0, 1000) - 3 * std::log2(1e-9 / 1000)) < 1e-9, "tilt at zero hz is floored");
+    // Unsorted log interpolation: any order, held at the ends.
+    const double uf[] = {1000, 100, 10000}, uv[] = {10, 0, 20};
+    CHECK(n60_measure_log_interp_unsorted(uf, uv, 3, 10) == 0 && n60_measure_log_interp_unsorted(uf, uv, 3, 1e6) == 20, "held");
+    CHECK(std::fabs(n60_measure_log_interp_unsorted(uf, uv, 3, std::sqrt(1000.0 * 100.0)) - 5) < 1e-9, "midpoint");
+    CHECK(n60_measure_log_interp_unsorted(uf, uv, 0, 5) == 0, "none");
+    // Test tone at the eight rates, over two blocks (absolute frame phase) with an impulse at frame 3.
+    for (double rate : kRates) {
+        std::vector<float> whole(256), first(100), second(156);
+        n60_measure_test_tone(79, rate, 0, 256, 0.05, 3, 0.125, whole.data());
+        n60_measure_test_tone(79, rate, 0, 100, 0.05, 3, 0.125, first.data());
+        n60_measure_test_tone(79, rate, 100, 156, 0.05, 3, 0.125, second.data());
+        for (int i = 0; i < 100; ++i) CHECK(whole[i] == first[i], "block 1 %g", rate);
+        for (int i = 0; i < 156; ++i) CHECK(whole[100 + i] == second[i], "block 2 %g", rate);
+        const double expect = 0.05 * std::sin(2.0 * kPi * 79.0 * 3.0 / rate) + 0.125;
+        CHECK(std::fabs(whole[3] - expect) < 1e-6, "impulse %g", rate);
+        CHECK(std::fabs(whole[10] - 0.05 * std::sin(2.0 * kPi * 79.0 * 10.0 / rate)) < 1e-6, "tone %g", rate);
+    }
+}
+
 int main() {
     testScalars();
     testStatistics();
@@ -292,6 +333,7 @@ int main() {
     testCrossfadeTaperGroupDelay();
     testSweep();
     testEnvelopeDynamicsBlend();
+    testRemainder();
     if (failures != 0) {
         std::fprintf(stderr, "%d failure(s)\n", failures);
         return 1;
