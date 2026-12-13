@@ -654,6 +654,36 @@ final class ProcessingOffSilenceTests: XCTestCase {
         engine.stop()
     }
 
+    /// G32 race: a take that arrives while a silent start is paused after its checks (the rack awaits) must win. The
+    /// resumed start installs nothing, and the task's own session runs undisturbed.
+    func testATakeWhileASilentStartIsPausedAfterItsChecksInstallsNoSilentSession() async throws {
+        let engine = try makeEngine()
+        let silence = makeSilence(engine)
+        var installed: Bool?
+        var resume: CheckedContinuation<Void, Never>?
+        var paused = false
+        silence.startSilent = { [unowned engine] in
+            let generation = engine.transport.processingOffTakeGeneration  // as ProductController does
+            paused = true
+            await withCheckedContinuation { resume = $0 }  // the rack awaits
+            installed = try engine.startSilentWhileOff(ifTakeGeneration: generation)
+        }
+        silence.startSilentIfOff()
+        try await Self.until { paused && resume != nil }
+        XCTAssertNotNil(silence.silentStartTask)
+
+        engine.takeDeviceFromProcessingOffHold()  // the task takes the device mid-start
+        try runStartStates(engine)  // the task's own session
+        XCTAssertEqual(engine.lifecycleState, .running)
+
+        resume?.resume()
+        await silence.silentStartTask?.value
+        XCTAssertEqual(installed, false, "the resumed start installed nothing")
+        XCTAssertFalse(engine.transport.processingOffHold, "no hold was set by the overtaken start")
+        XCTAssertEqual(engine.lifecycleState, .running, "the task keeps the device")
+        engine.stop()
+    }
+
     func testATaskThatNeverStartsASessionStillGetsTheOutputSilencedAgain() async throws {
         let engine = try makeEngine()
         let silence = makeSilence(engine)

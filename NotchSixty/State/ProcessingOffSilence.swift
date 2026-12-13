@@ -323,9 +323,11 @@ final class ProcessingOffSilenceCoordinator {
     func requestSilentStart() {
         guard holdAllowed, !deviceTaken, silentStartTask == nil, let startSilent else { return }
         silentStartRefusal = nil
+        engine?.transport.processingOffStartInFlight = true
         silentStartTask = Task { @MainActor [weak self] in
             do { try await startSilent() } catch { self?.silentStartRefusal = error.localizedDescription }
             self?.silentStartTask = nil
+            self?.engine?.transport.processingOffStartInFlight = false
             self?.reconcile()
         }
         reconcile()

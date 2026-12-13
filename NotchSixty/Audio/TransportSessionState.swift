@@ -41,6 +41,11 @@ final class TransportSessionState {
     @ObservationIgnored var inputSwitchRestartsSilent = false
     /// Set by the coordinator: starts the session silent again (with its plug-in rack) after a rebuild while held.
     @ObservationIgnored var processingOffRestart: (@MainActor () -> Void)?
+    /// Bumped by every take (`takeDeviceFromProcessingOffHold`). A silent start remembers it before its awaits and
+    /// installs its session only if it is unchanged, on the same actor, so a take can never be overtaken (G32).
+    @ObservationIgnored var processingOffTakeGeneration = 0
+    /// Set by the coordinator while its silent start runs, so a take during the start's awaits is still a take.
+    @ObservationIgnored var processingOffStartInFlight = false
     /// Set by the coordinator: told when a task takes the device from the silent session (true) and when that teardown
     /// has finished (false), so the coordinator can silence the output again once the task's own session has ended (G32).
     @ObservationIgnored var processingOffDeviceTaken: (@MainActor (Bool) -> Void)?
