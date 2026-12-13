@@ -1148,8 +1148,8 @@ struct StereoSignatureVUMeterPanel: View {
 
 // Colours sampled from the shipped app icons (Assets.xcassets/DockIconLight and DockIconDark, @2x PNG): body and
 // face by pixel average, ticks, needle, hot scale and engraving by the median of the strongest pixels on that
-// element, gold bezel at four points on the ring. Dark mode is an espresso body with a cream face and black
-// scale, light mode an ivory body with a black face and cream scale; both have a gold bezel, a glass lens with a
+// element. Dark mode is an espresso body with a cream face and black scale, light mode an ivory body with a black
+// face and cream scale; both have the body curving down into each window (no gold rim; owner, 12 Dec 2026), a glass lens with a
 // top glare and an orange needle whose pivot sits below the window. The comment beside each value is the sampled
 // icon hex. Pure SwiftUI presentation: no meter DSP, calibration, kinetics, scale geometry or audio changes.
 /// A faceplate colour sampled from the icons, drawn the way the Dock draws the untagged icon PNGs: device RGB, with no
@@ -1171,13 +1171,10 @@ struct StereoSignatureVUPalette {
     /// The NOTCH SIXTY logo: the opposite mode's body colour, as on the icons (espresso on the champagne plate, champagne on the espresso one).
     let logo: Color
     let brandingHighlight: Color
-    let bezelGold: [Color]
-    let bezelGlow: Color
     let glassGlare: Double
     let needle: Color
 
     init(darkAppearance: Bool) {
-        bezelGlow = iconColor(red: 1.00, green: 0.70, blue: 0.32)
         if darkAppearance {
             housing = [
                 iconColor(red: 0.229, green: 0.159, blue: 0.121), // #3B281F body at 15% height
@@ -1196,12 +1193,6 @@ struct StereoSignatureVUPalette {
             branding = iconColor(red: 0.992, green: 0.953, blue: 0.890) // #FDF3E3 engraving
             logo = iconColor(red: 0.904, green: 0.877, blue: 0.836) // #E7E0D5 champagne, the light icon's body
             brandingHighlight = .black.opacity(0.55)
-            bezelGold = [
-                iconColor(red: 0.996, green: 0.918, blue: 0.627), // #FEEAA0 bezel highlight
-                iconColor(red: 0.867, green: 0.541, blue: 0.243), // #DD8A3E bezel mid
-                iconColor(red: 0.243, green: 0.129, blue: 0.045), // #3E210B bezel shadow
-                iconColor(red: 0.855, green: 0.533, blue: 0.263), // #DA8843 bezel warm
-            ]
             glassGlare = 0.55
         } else {
             housing = [
@@ -1221,12 +1212,6 @@ struct StereoSignatureVUPalette {
             branding = iconColor(red: 0.216, green: 0.094, blue: 0.016) // #371804 engraving
             logo = iconColor(red: 0.221, green: 0.151, blue: 0.112) // #38271D espresso, the dark icon's body
             brandingHighlight = .white.opacity(0.85)
-            bezelGold = [
-                iconColor(red: 0.980, green: 0.843, blue: 0.557), // #FAD78E bezel highlight
-                iconColor(red: 0.765, green: 0.573, blue: 0.322), // #C39252 bezel mid
-                iconColor(red: 0.333, green: 0.225, blue: 0.121), // #55391F bezel shadow
-                iconColor(red: 0.725, green: 0.463, blue: 0.255), // #B97641 bezel warm
-            ]
             glassGlare = 0.26
         }
         needle = iconColor(red: 0.992, green: 0.420, blue: 0.006) // #FD6B02 needle, both icons
@@ -1474,30 +1459,43 @@ struct StereoSignatureVUMeter: View {
                 .position(x: rect.midX, y: rect.midY)
                 .allowsHitTesting(false)
 
-            // Glowing gold bezel with an inner dark seat, as on the icon.
-            windowShape
-                .stroke(
-                    AngularGradient(
-                        colors: palette.bezelGold + [palette.bezelGold[0]],
-                        center: .center
-                    ),
-                    lineWidth: 3.2
-                )
-                .overlay {
-                    windowShape
-                        .inset(by: 2.4)
-                        .stroke(.black.opacity(0.65), lineWidth: 1.2)
-                }
-                .overlay {
-                    windowShape
-                        .inset(by: -2.6)
-                        .stroke(.black.opacity(colorScheme == .dark ? 0.55 : 0.25), lineWidth: 1.4)
-                }
-                .shadow(color: palette.bezelGlow.opacity(0.65), radius: 5)
-                .shadow(color: palette.bezelGlow.opacity(0.30), radius: 12)
-                .frame(width: rect.width, height: rect.height)
-                .position(x: rect.midX, y: rect.midY)
-                .allowsHitTesting(false)
+            // The body curves down into the window, as on the icon's housing (no gold rim; owner, 12 Dec 2026): the
+            // upper lip is in shade and the lower lip catches the light, with a dark seat where the curve meets the glass.
+            ZStack {
+                windowShape
+                    .inset(by: -3.5)
+                    .stroke(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .black.opacity(dark ? 0.70 : 0.38), location: 0),
+                                .init(color: .black.opacity(dark ? 0.30 : 0.12), location: 0.45),
+                                .init(color: .white.opacity(dark ? 0.06 : 0.30), location: 0.75),
+                                .init(color: .white.opacity(dark ? 0.22 : 0.95), location: 1),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 7
+                    )
+                    .blur(radius: 1.6)
+                windowShape
+                    .inset(by: -5.5)
+                    .stroke(.black.opacity(dark ? 0.35 : 0.12), lineWidth: 1)
+                    .blur(radius: 0.8)
+                windowShape
+                    .stroke(.black.opacity(dark ? 0.85 : 0.60), lineWidth: 1.4)
+                // Shade the top of the glass where the lip overhangs it.
+                windowShape
+                    .stroke(
+                        LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .top, endPoint: .init(x: 0.5, y: 0.35)),
+                        lineWidth: 8
+                    )
+                    .blur(radius: 3)
+                    .clipShape(windowShape)
+            }
+            .frame(width: rect.width, height: rect.height)
+            .position(x: rect.midX, y: rect.midY)
+            .allowsHitTesting(false)
         }
     }
 
