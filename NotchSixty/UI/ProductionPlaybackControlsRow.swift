@@ -68,6 +68,15 @@ struct ProductionPlaybackControlsRow: View {
         .accessibilityIdentifier("dashboard.outputRate")
     }
 
+    /// The rate picker with a visible "Rate" label styled like "Output" (owner, 12 Dec 2026).
+    private var rateLabelled: some View {
+        HStack(spacing: DesignSpacing.xs.pt) {
+            Text("Rate").font(DesignType.caption.font.weight(.semibold)).foregroundStyle(.secondary)
+                .fixedSize()
+            ratePicker
+        }
+    }
+
     private var devices: some View {
         VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
             HStack(spacing: DesignSpacing.s.pt) {
@@ -84,7 +93,7 @@ struct ProductionPlaybackControlsRow: View {
                 .fixedSize()
                 .disabled(engine.lifecycleState != .idle || followingMacOS)
                 .help(followingMacOS ? "Following macOS: change the output in System Settings." : "The output device Notch Sixty plays to. Change it while processing is stopped.")
-                ratePicker
+                rateLabelled
                 Button { perform { try engine.refreshOutputDevices() } } label: {
                     Label("Refresh outputs", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
                 }
