@@ -91,6 +91,16 @@ extension AudioIOEngine {
         transport.lifecycleObserver?(lifecycle.state)
     }
 
+    /// A task that needs the device to itself (measurement, generator, level session, Speaker Optimizer, Blind
+    /// Listening, the format menu) takes it from the silent session. Like `endProcessingOffHold`, and the coordinator
+    /// silences the output again when the task's session ends (E38 G32).
+    func takeDeviceFromProcessingOffHold() {
+        guard transport.processingOffHold else { return }
+        transport.processingOffDeviceTaken?(true)
+        endProcessingOffHold()
+        transport.processingOffDeviceTaken?(false)
+    }
+
     /// Quit: forget the hold without a state change; `shutdownForTermination` then tears down as usual, so the session's
     /// tap goes and macOS plays other apps directly once the app has gone.
     func clearProcessingOffHoldForTermination() {

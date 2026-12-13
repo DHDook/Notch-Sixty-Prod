@@ -144,14 +144,15 @@ enum MeasurementReadiness: Equatable {
 struct MeasurementPlaybackControl {
     var isRunning: () -> Bool
     var stop: () -> Void
+    /// E38 I6 (G32): takes the device from a silent processing-off session; the readiness query has no side effect.
+    var takeDevice: () -> Void = {}
 
     @MainActor
     static func engine(_ engine: AudioIOEngine) -> MeasurementPlaybackControl {
         MeasurementPlaybackControl(
-            // E38 I6: a measurement needs the device, so it first ends a silent processing-off session (G-gap: it does
-            // not come back by itself afterwards).
-            isRunning: { engine.endProcessingOffHold(); return engine.lifecycleState != .idle },
-            stop: { engine.stop() })
+            isRunning: { engine.lifecycleState != .idle },
+            stop: { engine.stop() },
+            takeDevice: { engine.takeDeviceFromProcessingOffHold() })
     }
 }
 
@@ -159,7 +160,10 @@ struct MeasurementPlaybackControl {
 enum MeasurementPlaybackPolicy {
     @MainActor
     static func stopPlaybackIfRunning(_ control: MeasurementPlaybackControl) -> String? {
-        stopPlaybackIfRunning(isRunning: control.isRunning(), stop: control.stop)
+        // E38 I6: a measurement needs the device, so it first takes it from a silent processing-off session, which
+        // the coordinator silences again once the measurement's session has ended.
+        control.takeDevice()
+        return stopPlaybackIfRunning(isRunning: control.isRunning(), stop: control.stop)
     }
 
     static let stoppedNotice = "Playback was stopped so the speakers can be measured. Start it again when you finish."
@@ -169,7 +173,7 @@ enum MeasurementPlaybackPolicy {
     /// any armed Quiet Zone feed-forward session via the transport's own disarm path.
     @MainActor
     static func stopPlaybackIfRunning(_ engine: AudioIOEngine) -> String? {
-        engine.endProcessingOffHold()  // E38 I6: as `MeasurementPlaybackControl.engine`
+        engine.takeDeviceFromProcessingOffHold()  // E38 I6: as `MeasurementPlaybackControl.engine`
         return stopPlaybackIfRunning(isRunning: engine.lifecycleState != .idle) { engine.stop() }
     }
 

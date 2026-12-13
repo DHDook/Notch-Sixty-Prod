@@ -246,7 +246,7 @@ final class SpeakerOptimizerFIRVerificationController:
             throw SpeakerOptimizerVerificationSessionError
                 .measurementAlreadyActive
         }
-        engine.endProcessingOffHold()  // E38 I6: the measurement needs the device; a silent session ends first
+        engine.takeDeviceFromProcessingOffHold()  // E38 I6: the measurement needs the device; a silent session ends first
         guard engine.lifecycleState == .idle else {
             throw SpeakerOptimizerVerificationSessionError
                 .playbackMustBeIdle(

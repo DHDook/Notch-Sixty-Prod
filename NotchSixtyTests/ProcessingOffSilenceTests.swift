@@ -1,3 +1,4 @@
+import AppKit
 import CoreAudio
 import XCTest
 @testable import NotchSixty
@@ -535,5 +536,216 @@ final class ProcessingOffSilenceTests: XCTestCase {
         XCTAssertEqual(MenuBarProcessingIcon.state(for: silence.action), .processingOff)
         let flagOff = makeSilence(try makeEngine(), flag: false)
         XCTAssertEqual(MenuBarProcessingIcon.state(for: flagOff.action), .normal)
+    }
+    // MARK: Ship slice (S9): volume lock, retry, exclusive-owner watch, re-silence, live treatment
+
+    /// G11: Local API, global hotkeys and Shortcuts all end in `ControlService`; its host reads the production lock.
+    func testVolumeCommandsOfTheControlServiceAreRefusedWhileProcessingIsOff() async throws {
+        FeatureFlags().setEnabled(true, for: .silenceWhenOff)
+        let engine = try makeEngine()
+        let product = ProductController(audioEngine: engine, processingOffSilenceDefaults: defaults)
+        let service = ControlService(host: ProductControlHost(product: product), isEnabled: { true })
+        XCTAssertFalse(product.volumeControlsLive)
+        let before = engine.masterVolumeConfiguration
+        for command in [ControlCommand.setVolume(0.3), .stepVolume(0.1), .setMuted(true), .toggleMute] {
+            let result = await service.perform(command)
+            XCTAssertEqual(result, .refused(ControlRefusal.volumeLocked), "\(command) while off")
+        }
+        XCTAssertEqual(engine.masterVolumeConfiguration, before, "nothing moved")
+
+        try runStartStates(engine)
+        XCTAssertTrue(product.volumeControlsLive)
+        let result = await service.perform(.setVolume(0.3))
+        XCTAssertEqual(result, .done)
+        engine.stop()
+    }
+
+    func testTheVolumeLockIsOffWithTheFlagOff() async throws {
+        FeatureFlags().setEnabled(false, for: .silenceWhenOff)
+        let engine = try makeEngine()
+        let product = ProductController(audioEngine: engine, processingOffSilenceDefaults: defaults)
+        XCTAssertTrue(product.volumeControlsLive)
+        let service = ControlService(host: ProductControlHost(product: product), isEnabled: { true })
+        let result = await service.perform(.setVolume(0.3))
+        XCTAssertEqual(result, .done, "as before I6")
+    }
+
+    /// G15: the refusal that left pass-through is tried again when the device list changes.
+    func testARefusedSilentStartIsTriedAgainOnTheNextDeviceListChange() async throws {
+        struct Refused: LocalizedError { var errorDescription: String? { "the output is busy." } }
+        let catalog = Catalog([Self.device()])
+        let engine = AudioIOEngine(deviceCatalog: catalog, eventMonitor: FakeMonitor())
+        _ = try engine.refreshOutputDevices()
+        try engine.selectOutput(uid: "dac")
+        let silence = makeSilence(engine)
+        let session = try makeSession(rate: 48_000)
+        var attempts = 0
+        silence.startSilent = { [unowned engine] in
+            attempts += 1
+            if attempts == 1 { throw Refused() }
+            engine.transport.setProcessingOffHold(true)
+            try engine.installTestingStereoSession(session)
+        }
+        silence.startSilentIfOff()
+        await silence.silentStartTask?.value
+        XCTAssertEqual(silence.status, .unavailable("the output is busy."))
+
+        catalog.devices = [Self.device(), Self.device(uid: "dac2")]
+        _ = try engine.refreshOutputDevices()
+        try await Self.until { attempts == 2 }
+        await silence.silentStartTask?.value
+        XCTAssertEqual(attempts, 2, "retried on the device-list change")
+        XCTAssertEqual(silence.status, .silenced(outputName: "DAC dac"))
+        engine.stop()
+    }
+
+    /// G18: the exclusive owner is re-read while silent, so the status never goes stale.
+    func testTheExclusiveOwnerIsWatchedWhileTheSilentSessionRuns() async throws {
+        let monitor = FakeMonitor()
+        let engine = try makeEngine(monitor: monitor)
+        let silence = ProcessingOffSilenceCoordinator(flagEnabled: true, defaults: defaults)
+        silence.holderPollInterval = .milliseconds(20)
+        silence.attach(to: engine)
+        try engine.installTestingStereoSession(try makeSession(rate: 48_000))
+        engine.switchProcessingOff()
+        XCTAssertEqual(silence.status, .silenced(outputName: "DAC dac"))
+
+        monitor.hogOwner = getppid()
+        try await Self.until { if case .heldByAnotherApp = silence.status { return true } else { return false } }
+        monitor.hogOwner = -1
+        try await Self.until { silence.status == .silenced(outputName: "DAC dac") }
+        engine.stop()
+    }
+
+    private static func until(_ condition: @MainActor () -> Bool) async throws {
+        for _ in 0..<200 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(condition(), "condition not reached")
+    }
+
+    /// G32: a task takes the device, its own session runs and ends, and the output is silenced again.
+    func testTheOutputIsSilencedAgainAfterATaskThatTookTheDeviceEnds() async throws {
+        let engine = try makeEngine()
+        let silence = makeSilence(engine)
+        silence.takeSettle = .milliseconds(30)
+        let second = try makeSession(rate: 48_000)
+        var starts = 0
+        silence.startSilent = { [unowned engine] in
+            starts += 1
+            engine.transport.setProcessingOffHold(true)
+            try engine.installTestingStereoSession(second)
+        }
+        try engine.installTestingStereoSession(try makeSession(rate: 48_000))
+        engine.switchProcessingOff()
+
+        engine.takeDeviceFromProcessingOffHold()
+        XCTAssertFalse(engine.transportActive, "the task gets the device")
+        XCTAssertNil(silence.silentStartTask, "not silenced again while the task is about to start")
+        XCTAssertEqual(starts, 0)
+
+        try runStartStates(engine)  // the task's own session
+        XCTAssertEqual(engine.lifecycleState, .running)
+        engine.stop()  // the task ends
+        XCTAssertEqual(starts, 0, "a stop between two sessions of one task does not silence at once")
+        try await Self.until { silence.silentStartTask != nil || starts == 1 }
+        await silence.silentStartTask?.value
+        XCTAssertEqual(starts, 1, "silenced again once the task ended")
+        XCTAssertTrue(engine.transportSession === second)
+        XCTAssertEqual(silence.status, .silenced(outputName: "DAC dac"))
+        engine.stop()
+    }
+
+    func testATaskThatNeverStartsASessionStillGetsTheOutputSilencedAgain() async throws {
+        let engine = try makeEngine()
+        let silence = makeSilence(engine)
+        silence.takeGrace = .milliseconds(30)
+        var starts = 0
+        silence.startSilent = { starts += 1 }
+        try engine.installTestingStereoSession(try makeSession(rate: 48_000))
+        engine.switchProcessingOff()
+        engine.takeDeviceFromProcessingOffHold()
+        try await Self.until { starts == 1 }
+        XCTAssertEqual(starts, 1)
+    }
+
+    func testTheMeasurementReadinessQueryHasNoSideEffectAndTheTakeIsExplicit() throws {
+        let engine = try makeEngine()
+        _ = makeSilence(engine)
+        try engine.installTestingStereoSession(try makeSession(rate: 48_000))
+        engine.switchProcessingOff()
+        let control = MeasurementPlaybackControl.engine(engine)
+        XCTAssertFalse(control.isRunning(), "processing reads off")
+        XCTAssertTrue(engine.transportActive, "asking changed nothing")
+        XCTAssertNil(MeasurementPlaybackPolicy.stopPlaybackIfRunning(control))
+        XCTAssertFalse(engine.transportActive, "the explicit take ended the silent session")
+    }
+
+    /// G34: processing off disarms live treatment like a Stop; Start does not re-engage it.
+    func testProcessingOffDisarmsLiveTreatmentAndStartDoesNotRearmIt() throws {
+        let engine = try makeEngine()
+        _ = makeSilence(engine)
+        var causes: [TransportTeardownCause] = []
+        engine.addTransportTeardownObserver { causes.append($0) }
+        try engine.installTestingStereoSession(try makeSession(rate: 48_000))
+        let generation = engine.liveTreatmentGeneration
+        engine.switchProcessingOff()
+        XCTAssertEqual(causes, [.stop], "features that follow a Stop see one")
+        XCTAssertNotEqual(engine.liveTreatmentGeneration, generation, "targets built under the old arm are revoked")
+        let revoked = engine.liveTreatmentGeneration
+        try engine.start()
+        XCTAssertEqual(engine.liveTreatmentGeneration, revoked, "resume arms nothing")
+        XCTAssertEqual(causes, [.stop])
+        engine.stop()
+    }
+
+    /// G35: the bypass toggle is disabled while processing reads off and keeps its state through resume.
+    func testTheBypassToggleIsDisabledWhileOffAndKeepsItsStateThroughResume() throws {
+        let engine = try makeEngine()
+        _ = makeSilence(engine)
+        let actions = PlaybackMenuActions(engine: engine, startProcessing: {})
+        try engine.installTestingStereoSession(try makeSession(rate: 48_000))
+        try? engine.setGlobalDSPBypassed(true)  // refused without a live IO proc; the state is what is compared
+        let bypass = engine.playbackControlConfiguration.globalBypassed
+        XCTAssertTrue(actions.isEnabled(.toggleBypass))
+        engine.switchProcessingOff()
+        XCTAssertFalse(actions.isEnabled(.toggleBypass), "disabled while processing reads off")
+        XCTAssertEqual(engine.playbackControlConfiguration.globalBypassed, bypass)
+        try engine.start()
+        XCTAssertEqual(engine.playbackControlConfiguration.globalBypassed, bypass, "resume keeps it")
+        XCTAssertTrue(actions.isEnabled(.toggleBypass))
+        engine.stop()
+    }
+    /// The whole path through production wiring: the Local API / Shortcuts Stop, the lock, the legacy Dashboard line,
+    /// a measurement taking the device and the output being silenced again, and Start resuming.
+    func testProcessingOffEndToEndThroughProductionWiring() async throws {
+        FeatureFlags().setEnabled(true, for: .silenceWhenOff)
+        let engine = try makeEngine()
+        let product = ProductController(audioEngine: engine, processingOffSilenceDefaults: defaults)
+        let silence = try XCTUnwrap(product.processingOffSilence)
+        let host = ProductControlHost(product: product)
+        let service = ControlService(host: host, isEnabled: { true })
+        let session = try makeSession(rate: 48_000)
+        try engine.installTestingStereoSession(session)
+        let firstPass = try render(session, rate: 48_000, blocks: Self.settle(48_000))
+        XCTAssertEqual(firstPass, 0.4, accuracy: 0.02)
+
+        let stopped = await service.perform(.setProcessing(false))
+        XCTAssertEqual(stopped, .done)
+        XCTAssertEqual(silence.status, .silenced(outputName: "DAC dac"))
+        XCTAssertEqual(try render(session, rate: 48_000, blocks: 8), 0, "silent")
+        let locked = await service.perform(.setVolume(0.2))
+        XCTAssertEqual(locked, .refused(ControlRefusal.volumeLocked))
+
+        // The legacy Dashboard (e12.dashboard-remote off) gains the line: its content is taller than without it.
+        let size = CGSize(width: 1_280, height: 2_400)
+        let withLine = HostedPage(ProductionDashboardView(engine: engine, processingOff: silence), size: size)
+        let without = HostedPage(ProductionDashboardView(engine: engine), size: size)
+        XCTAssertGreaterThan(withLine.hosting.fittingSize.height, without.hosting.fittingSize.height,
+                             "the legacy Dashboard shows the processing-off line")
+
+        try engine.start()
+        XCTAssertEqual(try render(session, rate: 48_000, blocks: 8), 0.4, accuracy: 0.02, "Start resumes, no rebuild")
+        let unlocked = await service.perform(.setVolume(0.2))
+        XCTAssertNotEqual(unlocked, .refused(ControlRefusal.volumeLocked), "the lock is off while running")
+        engine.stop()
     }
 }

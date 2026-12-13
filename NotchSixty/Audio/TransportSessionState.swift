@@ -41,6 +41,9 @@ final class TransportSessionState {
     @ObservationIgnored var inputSwitchRestartsSilent = false
     /// Set by the coordinator: starts the session silent again (with its plug-in rack) after a rebuild while held.
     @ObservationIgnored var processingOffRestart: (@MainActor () -> Void)?
+    /// Set by the coordinator: told when a task takes the device from the silent session (true) and when that teardown
+    /// has finished (false), so the coordinator can silence the output again once the task's own session has ended (G32).
+    @ObservationIgnored var processingOffDeviceTaken: (@MainActor (Bool) -> Void)?
     #if DEBUG
     /// E23 G77: tests run this before the Core Audio build, so a fake device can refuse a build (for example with
     /// '!hog') through `start()` and the recovery attempt. Debug builds only; nil unless a test sets it.

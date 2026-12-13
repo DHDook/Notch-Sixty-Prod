@@ -128,6 +128,11 @@ final class ProductController: ObservableObject {
     private(set) var overloadStepDown: OverloadStepDownCoordinator?
     /// E38 I6: the processing-off silence tap and its status (flag `e38.silence-when-off`; off, nothing is hooked).
     private(set) var processingOffSilence: ProcessingOffSilenceCoordinator?
+    /// E38 I6 (G11): false while processing is off with `e38.silence-when-off` on, for every volume entry point.
+    var volumeControlsLive: Bool {
+        ProcessingOffPresentation.volumeControlsLive(
+            flagEnabled: processingOffSilence?.flagEnabled ?? false, lifecycle: audioEngine.lifecycleState)
+    }
     static let selectedOutputDefaultsKey = "audio.selectedOutputUID"
 
     init() {

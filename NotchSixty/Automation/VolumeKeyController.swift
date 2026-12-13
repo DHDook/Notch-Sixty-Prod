@@ -29,6 +29,8 @@ final class VolumeKeyController: ObservableObject {
     private let target: VolumeKeyTarget
     private let perform: @MainActor (ControlCommand) async -> Void
     private let isEnabled: @MainActor () -> Bool
+    /// E38 I6: true while processing is off with `e38.silence-when-off` on; the keys change nothing (G11).
+    private let isLocked: @MainActor () -> Bool
     /// Called after a key changed the software volume while the flag is on (the level indicator).
     var onLevelChanged: (() -> Void)?
 
@@ -36,12 +38,14 @@ final class VolumeKeyController: ObservableObject {
         target: VolumeKeyTarget,
         monitor: any GlobalVolumeKeyMonitoring = CoreGraphicsGlobalVolumeKeyMonitor(),
         perform: @escaping @MainActor (ControlCommand) async -> Void,
-        isEnabled: @escaping @MainActor () -> Bool
+        isEnabled: @escaping @MainActor () -> Bool,
+        isLocked: @escaping @MainActor () -> Bool = { false }
     ) {
         self.target = target
         self.monitor = monitor
         self.perform = perform
         self.isEnabled = isEnabled
+        self.isLocked = isLocked
         monitor.onKey = { [weak self] action, fine in
             MainActor.assumeIsolated { self?.handle(action, fine: fine) }
         }
@@ -66,7 +70,7 @@ final class VolumeKeyController: ObservableObject {
     }
 
     func handle(_ action: GlobalVolumeKeyAction, fine: Bool) {
-        guard target.isSoftwareVolumeActive else { return }
+        guard target.isSoftwareVolumeActive, !isLocked() else { return }
         let extras = isEnabled()
         switch action {
         case .increment, .decrement:
