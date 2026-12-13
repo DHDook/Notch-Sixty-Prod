@@ -7,6 +7,8 @@ enum PreferenceKeys {
         static let appearance = "application.appearance"
         static let presence = "application.presence"
         static let volumeStepResolution = "application.volumeStepResolution"
+        /// E38 S26: the newest session event (seconds since 1970) the user dismissed from the Dashboard events banner.
+        static let dashboardEventsDismissedThrough = "application.dashboardEventsDismissedThrough"
         static let showVolumeInMenuBar = "application.showVolumeInMenuBar"
         static let showVolumePopup = "application.showVolumePopup"
         static let volumePopupPosition = "application.volumePopupPosition"
