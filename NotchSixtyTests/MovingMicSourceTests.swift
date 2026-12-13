@@ -20,8 +20,7 @@ final class MovingMicSourceTests: XCTestCase {
 
     /// Flag-on checks skip under the nightly flags-off matrix, which forces every graduated flag off.
     private func skipUnderFlagsOffMatrix() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "the flags-off matrix forces graduated flags off")
+        try requireGraduated(.movingMicAverage)
     }
 
     private static let grid: [Double] = (0..<96).map { 20 * pow(1_000, Double($0) / 95) }  // 20 Hz to 20 kHz

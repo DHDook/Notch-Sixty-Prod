@@ -186,8 +186,7 @@ final class Speaker3DWiringTests: XCTestCase {
     // MARK: Profiles
 
     func testProfileLoadAndLaunchApplyTheStoredSettingsOnlyWithTheFlag() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
+        try requireGraduated(.speaker3D)
         let rig = try OfflineSetupRig(rate: 48_000)
         defer { rig.tearDown() }
         var arrangement = stereoArrangement(on)

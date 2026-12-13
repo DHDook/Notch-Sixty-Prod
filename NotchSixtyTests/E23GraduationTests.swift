@@ -18,8 +18,7 @@ final class E23GraduationTests: XCTestCase {
     }
 
     private func skipIfGraduatedFlagsAreForcedOff() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "the flags-off matrix switches graduated flags off")
+        try requireGraduated(.idleRender)
     }
 
     private func engine(rate: Double, shedStages: Bool) throws -> AudioIOEngine {

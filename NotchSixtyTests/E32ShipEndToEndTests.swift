@@ -14,8 +14,7 @@ final class E32ShipEndToEndTests: XCTestCase {
     /// rest of the suite under the matrix.
     override func setUpWithError() throws {
         try super.setUpWithError()
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "the flags-off matrix forces e32.dynamics-sound off")
+        try requireGraduated(.dynamicsSound, because: "the flags-off matrix forces e32.dynamics-sound off")
     }
 
     override func tearDown() {

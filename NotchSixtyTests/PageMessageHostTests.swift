@@ -34,8 +34,7 @@ final class PageMessageHostTests: XCTestCase {
     }
 
     func testToolbarMessageIsPostedToTheHostAndClearedFromTheToolbar() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
+        try requireGraduated(.designLanguage)
         withDesignLanguage(true) {
             let host = PageMessageHost()
             let box = Box()

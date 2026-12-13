@@ -12,8 +12,7 @@ final class SetupModesGraduationTests: XCTestCase {
     private let flags = [FeatureFlag.setupFlow, FeatureFlag.simpleExpertModes]
 
     private func skipUnderFlagsOffMatrix() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "the flags-off matrix forces graduated flags off")
+        try requireGraduated(.setupFlow)
     }
 
     func testFlagsAreGraduatedAndStayRegistered() {

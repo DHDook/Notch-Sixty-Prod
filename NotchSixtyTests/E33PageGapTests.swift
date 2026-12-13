@@ -12,8 +12,7 @@ final class E33PageGapTests: XCTestCase {
     /// the rest of the suite under the matrix and by the flag-off cases here in the normal run.
     override func setUpWithError() throws {
         try super.setUpWithError()
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "the flags-off matrix forces e33.page-enhancements off")
+        try requireGraduated(.eqPageEnhancements, because: "the flags-off matrix forces e33.page-enhancements off")
     }
 
     private let flags = FeatureFlags()

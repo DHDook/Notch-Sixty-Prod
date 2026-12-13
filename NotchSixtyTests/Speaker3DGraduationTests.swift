@@ -23,8 +23,7 @@ final class Speaker3DGraduationTests: XCTestCase {
     }
 
     private func skipWhenGraduatedFlagsAreForcedOff() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "the nightly flags-off matrix forces graduated flags off; testFlagsOffPath covers that path")
+        try requireGraduated(.speaker3D, because: "the nightly flags-off matrix forces graduated flags off; testFlagsOffPath covers that path")
     }
 
     private func stereoArrangement() -> SystemArrangement {

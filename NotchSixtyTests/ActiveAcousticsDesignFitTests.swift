@@ -9,8 +9,7 @@ import XCTest
 final class ActiveAcousticsDesignFitTests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "the flags-off matrix forces graduated flags off")
+        try requireGraduated(.activeAcousticsPage)
         let flags = FeatureFlags()
         flags.setEnabled(true, for: .designLanguage)
         flags.setEnabled(true, for: .activeAcousticsPage)
@@ -44,8 +43,7 @@ final class ActiveAcousticsDesignFitTests: XCTestCase {
     }
 
     func testEverySettingsTabFitsWithTheDesignLanguageOn() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "the flags-off matrix forces graduated flags off")
+        try requireGraduated(.activeAcousticsPage)
         let suite = "e34s3b-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }

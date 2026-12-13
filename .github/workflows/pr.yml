@@ -107,12 +107,44 @@ jobs:
             ${ONLY[@]+"${ONLY[@]}"} \
             test 2>&1 | tee "$RUNNER_TEMP/xctest.log"
 
+      # E1: PR-time flags-off check. The nightly "Test with graduated flags off" pass (macos-full.yml) forces every
+      # graduated flag off through this environment variable (FeatureFlags.graduatedOffEnvironmentKey). PR CI never ran
+      # it, so a new test that needs a graduated flag broke the nightly. Rerun only the test classes this PR adds or
+      # changes, on the products built above; a test that needs a graduated flag on calls requireGraduated(.flag).
+      - name: Re-run changed test classes with graduated flags off
+        if: ${{ github.base_ref != '' }}
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          TEST_RUNNER_NOTCHSIXTY_GRADUATED_FLAGS_OFF: "1"
+        run: |
+          set -o pipefail
+          ONLY=()
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            c=$(basename "$f" .swift)
+            if grep -Eq "class[[:space:]]+${c}([^A-Za-z0-9_]|$)" "$f"; then ONLY+=("-only-testing:NotchSixtyTests/$c"); fi
+          done < <(git diff --name-only --diff-filter=AM "origin/$BASE_REF...HEAD" -- 'NotchSixtyTests/*.swift')
+          if [ ${#ONLY[@]} -eq 0 ]; then echo "No test classes added or changed; skipping the flags-off rerun."; exit 0; fi
+          printf '%s\n' "${ONLY[@]}"
+          xcodebuild \
+            -project NotchSixty.xcodeproj \
+            -scheme NotchSixty \
+            -configuration Debug \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            ENABLE_TESTABILITY=YES \
+            "${ONLY[@]}" \
+            test-without-building 2>&1 | tee "$RUNNER_TEMP/xctest-flags-off.log"
+
       - name: Upload XCTest log
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: xctest-log
-          path: ${{ runner.temp }}/xctest.log
+          path: |
+            ${{ runner.temp }}/xctest.log
+            ${{ runner.temp }}/xctest-flags-off.log
           retention-days: 7
 
   harnesses:

@@ -143,8 +143,7 @@ final class VUFaceplateTests: XCTestCase {
     }
 
     func testFaceplateFitsThePageAtEverySize() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "the flags-off matrix forces graduated flags off")
+        try requireGraduated(.vuFaceplate)
         let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: []))
         // Page content widths: the window less the page padding at the two owner sizes, and two narrow widths.
         let widths: [(window: CGSize, expected: Double?)] = [
@@ -168,8 +167,7 @@ final class VUFaceplateTests: XCTestCase {
     }
 
     func testDashboardGridHasNoSecondVolumeSlider() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "the flags-off matrix forces graduated flags off")
+        try requireGraduated(.vuFaceplate)
         let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: []))
         let page = HostedPage(ProductionDashboardView(engine: engine), size: CGSize(width: 1_920, height: 1_000))
         XCTAssertFalse(page.has("Master volume", kind: .slider))
@@ -279,8 +277,7 @@ final class VUFaceplateTests: XCTestCase {
     }
 
     func testRemovedElementsAreAbsent() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "the flags-off matrix forces graduated flags off")
+        try requireGraduated(.vuFaceplate)
         let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: []))
         let page = HostedPage(VUFaceplatePanel(engine: engine), size: CGSize(width: 1_920, height: 1_000))
         page.settle()
@@ -325,8 +322,7 @@ final class VUFaceplateTests: XCTestCase {
     }
 
     func testBatLeversSitUnderTheirMeters() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "the flags-off matrix forces graduated flags off")
+        try requireGraduated(.vuFaceplate)
         let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: []))
         for window in [CGSize(width: 1_920, height: 1_000), CGSize(width: 1_280, height: 800), CGSize(width: 760, height: 800)] {
             var centres: [VUBatKind: (x: CGFloat, width: CGFloat)] = [:]
@@ -351,8 +347,7 @@ final class VUFaceplateTests: XCTestCase {
     }
 
     func testFaderTrackLinesUpWithTheRightStackAndMarginsAreEqual() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "the flags-off matrix forces graduated flags off")
+        try requireGraduated(.vuFaceplate)
         let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: []))
         for window in [CGSize(width: 1_920, height: 1_000), CGSize(width: 1_280, height: 800)] {
             var fader = CGRect.zero, stack = CGRect.zero, readout = CGRect.zero, housing = CGSize.zero

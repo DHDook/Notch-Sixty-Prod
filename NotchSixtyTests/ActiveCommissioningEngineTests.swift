@@ -112,8 +112,7 @@ final class ActiveCommissioningEngineTests: XCTestCase {
     // MARK: G19: the held first start
 
     func testHeldFirstStartIsSilentUntilEveryWayIsConfirmedThenReleasesInTheRamp() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "the flags-off matrix forces e8.active-commissioning off, and off wins over a test override; testFlagOffNeverHolds covers the off path")
+        try requireGraduated(.activeCommissioning, because: "the flags-off matrix forces e8.active-commissioning off, and off wins over a test override; testFlagOffNeverHolds covers the off path")
         for rate in [48_000.0, 384_000.0] {
             let routing = twoWay()
             let engine = try idleEngine(rate: rate, routing: routing)
@@ -147,8 +146,7 @@ final class ActiveCommissioningEngineTests: XCTestCase {
     }
 
     func testConfirmationsSurviveAStopAndAChangedOutputIsAskedAgain() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "the flags-off matrix forces e8.active-commissioning off, and off wins over a test override; testFlagOffNeverHolds covers the off path")
+        try requireGraduated(.activeCommissioning, because: "the flags-off matrix forces e8.active-commissioning off, and off wins over a test override; testFlagOffNeverHolds covers the off path")
         let rate = 48_000.0
         let routing = twoWay()
         let engine = try idleEngine(rate: rate, routing: routing)
@@ -180,8 +178,7 @@ final class ActiveCommissioningEngineTests: XCTestCase {
     // MARK: G19: the live republish on mute
 
     func testMuteRepublishesTheRunningGraphAndUnmuteRestoresIt() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "the flags-off matrix forces e8.active-commissioning off, and off wins over a test override; testFlagOffNeverHolds covers the off path")
+        try requireGraduated(.activeCommissioning, because: "the flags-off matrix forces e8.active-commissioning off, and off wins over a test override; testFlagOffNeverHolds covers the off path")
         for rate in Self.rates {
             let routing = twoWay()
             let engine = try idleEngine(rate: rate, routing: routing)
@@ -207,8 +204,7 @@ final class ActiveCommissioningEngineTests: XCTestCase {
     }
 
     func testStopClearsSoloAndKeepsMuteForTheNextStart() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "the flags-off matrix forces e8.active-commissioning off, and off wins over a test override; testFlagOffNeverHolds covers the off path")
+        try requireGraduated(.activeCommissioning, because: "the flags-off matrix forces e8.active-commissioning off, and off wins over a test override; testFlagOffNeverHolds covers the off path")
         let rate = 48_000.0
         let routing = twoWay()
         let engine = try idleEngine(rate: rate, routing: routing)
@@ -227,8 +223,7 @@ final class ActiveCommissioningEngineTests: XCTestCase {
     // MARK: G21: the refusal message path
 
     func testIdentifyWithNothingRunningNamesTheReasonAndKeepsTheHold() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "the flags-off matrix forces e8.active-commissioning off, and off wins over a test override; testFlagOffNeverHolds covers the off path")
+        try requireGraduated(.activeCommissioning, because: "the flags-off matrix forces e8.active-commissioning off, and off wins over a test override; testFlagOffNeverHolds covers the off path")
         let rate = 48_000.0
         let routing = twoWay()
         let engine = try idleEngine(rate: rate, routing: routing)
@@ -337,8 +332,7 @@ final class ActiveCommissioningEngineTests: XCTestCase {
     }
 
     func testRefusingRendererKeepsTheHoldAndNamesTheReasonForIdentifyMuteAndSolo() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "the flags-off matrix forces e8.active-commissioning off, and off wins over a test override; testFlagOffNeverHolds covers the off path")
+        try requireGraduated(.activeCommissioning, because: "the flags-off matrix forces e8.active-commissioning off, and off wins over a test override; testFlagOffNeverHolds covers the off path")
         let routing = twoWay()
         let engine = try idleEngine(rate: 48_000, routing: routing)
         engine.prepareCommissioningForStart(routing: routing, deviceUID: "fixture")
@@ -380,8 +374,7 @@ final class ActiveCommissioningEngineTests: XCTestCase {
     /// holding, all through the editor model, the controller and the engine as production wires them, with the flag at its
     /// graduated default (no override set).
     func testThreeWayEndToEndWithTheGraduatedDefault() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "the flags-off matrix forces e8.active-commissioning off, and off wins over a test override; testFlagOffNeverHolds covers the off path")
+        try requireGraduated(.activeCommissioning, because: "the flags-off matrix forces e8.active-commissioning off, and off wins over a test override; testFlagOffNeverHolds covers the off path")
         flags.resetOverrides()
         XCTAssertTrue(flags.isEnabled(.activeCommissioning), "graduated default, no override")
         for rate in [48_000.0, 384_000.0] {

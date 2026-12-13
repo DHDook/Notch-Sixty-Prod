@@ -20,8 +20,7 @@ enum CoreDesignersOverride {
 /// The production defaults follow the flag: with it on, the designers the controllers build take the core path.
 final class CoreDesignersDefaultsTests: XCTestCase {
     func testProductionDesignersTakeTheCorePathWhenTheFlagIsOn() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
+        try requireGraduated(.coreDesigners)
         CoreDesignersOverride.enable(self)
         XCTAssertTrue(FeatureFlags.isEnabledProcessWide(.coreDesigners))
         XCTAssertTrue(RoomCorrectionMeasurementAnalyzer().useCoreMaths)
@@ -39,8 +38,7 @@ final class CoreDesignersGraduationTests: XCTestCase {
     }
 
     func testProductionDesignersDefaultToTheCorePath() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
+        try requireGraduated(.coreDesigners)
         let key = FeatureFlags.key(for: .coreDesigners)
         let saved = FeatureFlags.overrideDefaults.object(forKey: key)
         FeatureFlags.overrideDefaults.removeObject(forKey: key)

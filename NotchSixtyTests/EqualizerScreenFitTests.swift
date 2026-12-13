@@ -9,8 +9,7 @@ import XCTest
 final class EqualizerScreenFitTests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "the flags-off matrix forces e33.page-enhancements off")
+        try requireGraduated(.eqPageEnhancements, because: "the flags-off matrix forces e33.page-enhancements off")
     }
 
     private let flags = FeatureFlags()

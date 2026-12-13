@@ -25,8 +25,7 @@ final class DistortionVsLevelGraduationTests: XCTestCase {
     }
 
     func testGraduatedFlagIsAvailableByDefault() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "the nightly flags-off matrix forces graduated flags off; testFlagsOffPath covers that path")
+        try requireGraduated(.distortionVsLevel, because: "the nightly flags-off matrix forces graduated flags off; testFlagsOffPath covers that path")
         XCTAssertTrue(FeatureFlag.all.contains(.distortionVsLevel))
         XCTAssertTrue(FeatureFlag.distortionVsLevel.graduated)
         XCTAssertTrue(FeatureFlags().isEnabled(.distortionVsLevel))

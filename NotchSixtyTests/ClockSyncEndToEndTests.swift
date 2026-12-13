@@ -141,8 +141,7 @@ final class ClockSyncEndToEndTests: XCTestCase {
     // MARK: End to end at the eight rates
 
     func testRoutingLockOffsetCompensationAndBypassThroughProductionWiringAtEveryRate() async throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
+        try requireGraduated(.clockSync)
         for rate in Self.rates {
             let run = try start(rate: rate)
             defer { run.engine.removeTestingNChannelSession() }
@@ -210,8 +209,7 @@ final class ClockSyncEndToEndTests: XCTestCase {
 
     /// A satellite on its own drifting clock locks through the same wiring, at the ratio its drift implies.
     func testADriftingSatelliteLocksThroughProductionWiringAtEveryRate() async throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
+        try requireGraduated(.clockSync)
         for rate in Self.rates {
             let run = try start(rate: rate)
             defer { run.engine.removeTestingNChannelSession() }
@@ -253,8 +251,7 @@ final class ClockSyncEndToEndTests: XCTestCase {
     /// A satellite 250 ppm off the master locks (the follower takes it) and the engine raises the implausible-drift alarm
     /// that the Dashboard attention item and the Transport page show; an ordinary 37 ppm satellite raises none.
     func testImplausibleDriftRaisesTheEngineAlarmThroughProductionWiring() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
+        try requireGraduated(.clockSync)
         for (ppm, alarmed) in [(250.0, true), (37.0, false)] {
             let run = try start(rate: 48_000)
             defer { run.engine.removeTestingNChannelSession() }
@@ -286,8 +283,7 @@ final class ClockSyncEndToEndTests: XCTestCase {
     /// that resamples calmly but whose device clock reads 240 ppm off raises the alarm once the reading has settled,
     /// through the Dashboard and Transport accessors; a reading that agrees raises none.
     func testEngineAlarmUsesTheCoreAudioClockReadingThroughProductionWiring() throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
+        try requireGraduated(.clockSync)
         final class Clock: DeviceClockSource {
             var satellitePPM = 0.0
             func reading(for device: ClockDriftDevice) -> DeviceClockReading {
@@ -328,8 +324,7 @@ final class ClockSyncEndToEndTests: XCTestCase {
     /// comes from the debug factory on a fake driver, and the test does not call `observeSatelliteChanges`. Deleting the
     /// call in `buildRoutedTransport` leaves the callback nil and the graph unaligned.
     func testRoutedStartWiresTheSatelliteCallbackAtEveryRate() async throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
+        try requireGraduated(.clockSync)
         for rate in Self.rates {
             let devices = [Self.device(id: 10, uid: "main", rate: rate), Self.device(id: 11, uid: "sat", rate: rate)]
             let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: devices))
@@ -417,8 +412,7 @@ final class ClockSyncEndToEndTests: XCTestCase {
     // MARK: G23: the aggregate offset through the engine
 
     func testAggregateOffsetThroughTheEngineRefusesBadCablesStopsPlaybackAndStoresTheRecord() async throws {
-        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
-                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
+        try requireGraduated(.clockSync)
         let rate = 48_000.0
         let run = try start(rate: rate)
         defer { run.engine.removeTestingNChannelSession() }
