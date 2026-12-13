@@ -43,15 +43,9 @@ struct AdaptiveQuietZoneShadowTone: Equatable, Sendable {
     static let pathToleranceDegrees = 5.0
 
     func isClose(to other: AdaptiveQuietZoneShadowTone) -> Bool {
+        // E21 S15 part 3l: the ratio test runs in the core.
         func close(_ a: ActiveQuietZoneComplex, _ b: ActiveQuietZoneComplex) -> Bool {
-            let floor = 1.0e-9
-            if a.magnitude < floor || b.magnitude < floor {
-                return abs(a.magnitude - b.magnitude) < 1.0e-6
-            }
-            let ratio = a / b
-            let degrees = abs(atan2(ratio.imaginary, ratio.real)) * 180 / .pi
-            return abs(20 * log10(ratio.magnitude)) <= Self.pathToleranceDB
-                && degrees <= Self.pathToleranceDegrees
+            n60_anc_phasors_close(a.core, b.core, Self.pathToleranceDB, Self.pathToleranceDegrees) != 0
         }
         return frequencyHz == other.frequencyHz
             && close(path, other.path)
@@ -97,7 +91,7 @@ struct AdaptiveQuietZoneShadowTone: Equatable, Sendable {
             }
             .prefix(Int(N60_FXLMS_MAX_TONES))
             .map { seed in
-                let norm = hypot(seed.leftOutput.magnitude, seed.rightOutput.magnitude)
+                let norm = n60_anc_complex_abs(n60_anc_complex(re: seed.leftOutput.magnitude, im: seed.rightOutput.magnitude))
                 let left: ActiveQuietZoneComplex
                 let right: ActiveQuietZoneComplex
                 if norm > 1.0e-9 {
@@ -433,8 +427,9 @@ final class AdaptiveQuietZoneShadow: ObservableObject {
         let measured = components(core.measuredTone)
         let predicted = components(core.predictedTone)
         let adapting = withUnsafeBytes(of: core.adapting) { Array($0.bindMemory(to: Bool.self)) }
-        let db = { (value: Double) in 20 * log10(max(value, 1.0e-12)) }
-        let magnitude = { (c: N60AncComplex) in hypot(Double(c.re), Double(c.im)) }
+        // E21 S15 part 3l: the readout dB and phase run in the core.
+        let db = { (value: Double) in n60_anc_amplitude_db_floor(value, 1.0e-12) }
+        let magnitude = { (c: N60AncComplex) in n60_anc_complex_abs(n60_anc_complex(re: Double(c.re), im: Double(c.im))) }
         let tones = engine.tones.enumerated().map { k, tone in
             AdaptiveQuietZoneShadowToneStatus(
                 frequencyHz: tone.frequencyHz,
@@ -442,7 +437,7 @@ final class AdaptiveQuietZoneShadow: ObservableObject {
                 weightDBFS: db(magnitude(weights[k])),
                 offlineDBFS: db(tone.offlineMagnitude),
                 pathGainDB: db(magnitude(paths[k])),
-                pathPhaseDegrees: atan2(Double(paths[k].im), Double(paths[k].re)) * 180 / .pi,
+                pathPhaseDegrees: n60_anc_phase_degrees(Double(paths[k].re), Double(paths[k].im)),
                 measuredDBFS: db(magnitude(measured[k])),
                 predictedDBFS: db(magnitude(predicted[k]))
             )

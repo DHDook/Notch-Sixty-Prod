@@ -113,23 +113,12 @@ struct FeedForwardLiveEchoFeed: Equatable, Sendable {
         let bulk = (Double(path.bulkDelay) / ratio).rounded()
         guard bulk >= 0, bulk <= Double(FeedForwardEchoModel.maximumBulkDelay), !path.taps.isEmpty else { return nil }
         if abs(ratio - 1) < 1e-9 { return (UInt32(bulk), path.taps) }
-        let count = min(FeedForwardEchoModel.maximumTaps, max(1, Int((Double(path.taps.count) / ratio).rounded())))
-        let half = 8.0
+        // E21 S15 part 3l: the windowed-sinc resample runs in the core.
+        let count = Int(n60_anc_echo_resample_count(
+            UInt32(path.taps.count), ratio, UInt32(FeedForwardEchoModel.maximumTaps)
+        ))
         var out = [Float](repeating: 0, count: count)
-        for j in 0..<count {
-            let position = Double(j) * ratio
-            let lo = max(0, Int((position - half).rounded(.up)))
-            let hi = min(path.taps.count - 1, Int((position + half).rounded(.down)))
-            guard lo <= hi else { continue }
-            var sum = 0.0
-            for k in lo...hi {
-                let x = position - Double(k)
-                let sinc = x == 0 ? 1.0 : sin(Double.pi * x) / (Double.pi * x)
-                let window = 0.5 * (1 + cos(Double.pi * x / half))
-                sum += Double(path.taps[k]) * sinc * window
-            }
-            out[j] = Float(sum * ratio)
-        }
+        n60_anc_echo_resample(path.taps, UInt32(path.taps.count), ratio, &out, UInt32(count))
         return (UInt32(bulk), out)
     }
 }

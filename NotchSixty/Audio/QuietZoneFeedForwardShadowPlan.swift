@@ -116,9 +116,9 @@ struct QuietZoneFeedForwardShadowPlanner: Sendable {
         position: RoomCorrectionMeasurementPosition, decimatedRate fd: Double
     ) -> Double {
         func onset(_ ir: [Float]) -> Int? {
-            let peak = ir.reduce(Float(0)) { max($0, abs($1)) }
-            guard peak > 0, peak.isFinite else { return nil }
-            return ir.firstIndex { abs($0) >= onsetFraction * peak }
+            // E21 S15 part 3l: the peak and onset search run in the core.
+            let index = n60_anc_onset_index(ir, UInt32(ir.count), onsetFraction)
+            return index >= 0 ? Int(index) : nil
         }
         guard position.sampleRate > 0,
               let left = onset(position.left.impulseResponse),
@@ -161,7 +161,7 @@ struct QuietZoneFeedForwardShadowComparison: Equatable, Sendable {
             let wr = compiler.response(right.map(Double.init), frequency: f, sampleRate: plan.decimatedRate)
             let disturbance = band.sourceToListener / band.sourceToReference
             let residual = disturbance + band.leftSecondaryAtListener * wl + band.rightSecondaryAtListener * wr
-            return 20 * log10(disturbance.magnitude / max(residual.magnitude, 1.0e-15))
+            return n60_anc_reduction_db(disturbance.magnitude, residual.magnitude)
         }
         let rows = centresHz.compactMap { centre -> Band? in
             guard let band = plan.bands.min(by: {

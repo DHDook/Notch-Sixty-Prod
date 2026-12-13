@@ -340,14 +340,7 @@ struct QuietZoneCausalFIRCompiler: Sendable {
         frequency: Double,
         sampleRate: Double
     ) -> ActiveQuietZoneComplex {
-        var re = 0.0
-        var im = 0.0
-        let omega = 2 * Double.pi * frequency / sampleRate
-        for (index, value) in taps.enumerated() {
-            let angle = omega * Double(index)
-            re += value * cos(angle)
-            im -= value * sin(angle)
-        }
-        return ActiveQuietZoneComplex(real: re, imaginary: im)
+        // E21 S15 part 3l: the direct response runs in the core.
+        ActiveQuietZoneComplex(n60_anc_fir_response_direct(taps, UInt32(taps.count), frequency, sampleRate))
     }
 }

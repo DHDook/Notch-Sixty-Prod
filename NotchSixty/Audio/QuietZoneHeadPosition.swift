@@ -20,7 +20,7 @@ struct QuietZoneHeadPose: Equatable, Sendable {
     var time: Double
 
     func distance(to other: QuietZoneHeadPose) -> Double {
-        ((x - other.x) * (x - other.x) + (y - other.y) * (y - other.y) + (z - other.z) * (z - other.z)).squareRoot()
+        n60_anc_distance3(x, y, z, other.x, other.y, other.z)
     }
 }
 
@@ -34,12 +34,15 @@ struct QuietZoneCameraPlacement: Equatable, Codable, Sendable {
     /// Camera frame (x right, y up, z toward the viewer, as Vision's camera-relative joints) to the
     /// room frame: the camera looks along its own -z, which points along the room direction `yaw`.
     func roomPosition(cameraX: Double, cameraY: Double, cameraZ: Double, confidence: Double, time: Double) -> QuietZoneHeadPose {
-        let forward = -cameraZ
-        let c = cos(yawRadians), s = sin(yawRadians)
         // Room forward axis (cos yaw, sin yaw); room left axis (-sin yaw, cos yaw); camera right = -left.
-        let rx = x + forward * c + (-cameraX) * (-s)
-        let ry = y + forward * s + (-cameraX) * c
-        return QuietZoneHeadPose(x: rx, y: ry, z: z + cameraY, confidence: confidence, time: time)
+        // E21 S15 part 3l: the rotation runs in the core.
+        var room = (0.0, 0.0, 0.0)
+        withUnsafeMutablePointer(to: &room) {
+            $0.withMemoryRebound(to: Double.self, capacity: 3) {
+                n60_anc_head_room_position(x, y, z, yawRadians, cameraX, cameraY, cameraZ, $0)
+            }
+        }
+        return QuietZoneHeadPose(x: room.0, y: room.1, z: room.2, confidence: confidence, time: time)
     }
 }
 
@@ -77,16 +80,14 @@ struct QuietZoneHeadSurvey: Sendable {
     /// Interpolation weights (summing to 1) over the surveyed points near `pose`, or nil when no point is within
     /// the trust radius. A pose on a surveyed point returns that point alone.
     static func weights(positions: [(x: Double, y: Double, z: Double)], at pose: QuietZoneHeadPose) -> [(index: Int, weight: Double)]? {
-        let ranked = positions.enumerated().map { (i, p) -> (Int, Double) in
-            let dx = p.x - pose.x, dy = p.y - pose.y, dz = p.z - pose.z
-            return (i, (dx * dx + dy * dy + dz * dz).squareRoot())
-        }.sorted { $0.1 < $1.1 }
-        guard let nearest = ranked.first, nearest.1 <= trustRadiusMetres else { return nil }
-        if nearest.1 < 1.0e-6 { return [(nearest.0, 1)] }
-        let used = ranked.prefix(neighbourCount).filter { $0.1 <= trustRadiusMetres }
-        let raw = used.map { 1 / ($0.1 * $0.1) }
-        let total = raw.reduce(0, +)
-        return zip(used, raw).map { ($0.0, $1 / total) }
+        // E21 S15 part 3l: the ranking and inverse-square weights run in the core.
+        let flat = positions.flatMap { [$0.x, $0.y, $0.z] }
+        var indices = [UInt32](repeating: 0, count: neighbourCount), weights = [Double](repeating: 0, count: neighbourCount)
+        let count = Int(n60_anc_head_weights(
+            flat, UInt32(positions.count), pose.x, pose.y, pose.z, trustRadiusMetres, UInt32(neighbourCount),
+            &indices, &weights))
+        guard count > 0 else { return nil }
+        return (0..<count).map { (Int(indices[$0]), weights[$0]) }
     }
 
     /// The virtual microphone for a head at `pose`, or nil when no surveyed point is within the trust radius.
@@ -160,7 +161,7 @@ struct QuietZoneHeadTracker: Sendable {
         candidate = nil
         candidateCount = 0
         let dt = max(pose.time - current.time, 0)
-        let a = 1 - exp(-dt / Self.smoothingSeconds)
+        let a = n60_anc_smoothing_alpha(dt, Self.smoothingSeconds)
         current.x += a * (pose.x - current.x)
         current.y += a * (pose.y - current.y)
         current.z += a * (pose.z - current.z)

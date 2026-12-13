@@ -295,10 +295,12 @@ final class AdaptiveTonalLiveWorker: @unchecked Sendable {
             let paths = Self.components(status.path, count: tones.count)
             let references = Self.components(status.referencePath, count: tones.count)
             for k in weights.indices {
-                let pathMagnitude = hypot(paths[k].re, paths[k].im)
-                guard pathMagnitude > 1.0e-9 else { continue }
-                // W * Sold / Snew keeps the predicted anti-noise at the microphone unchanged.
-                weights[k] = Self.divide(Self.multiply(weights[k], references[k]), paths[k])
+                // W * Sold / Snew keeps the predicted anti-noise at the microphone unchanged (E21 S15 part 3l: in the
+                // core, skipped when |Snew| is not above 1e-9).
+                let w = [weights[k].re, weights[k].im], r = [references[k].re, references[k].im]
+                let p = [paths[k].re, paths[k].im]
+                var out: [Float] = [0, 0]
+                if n60_anc_reseed_weight(w, r, p, &out) != 0 { weights[k] = N60AncComplex(re: out[0], im: out[1]) }
             }
             _ = N60RemoteTonalSetWeights(core, weights, UInt32(weights.count))
             N60RemoteTonalCaptureReference(core)
@@ -331,15 +333,13 @@ final class AdaptiveTonalLiveWorker: @unchecked Sendable {
         var start = 0
         while start < samples.count {
             let count = min(Self.chunkFrames, samples.count - start)
-            // The reconstructed anti-noise at the microphone rate: sum_k Re(W_k exp(j phase_k)).
-            for n in 0 ..< count {
-                var value = 0.0
-                for k in 0 ..< tones.count {
-                    value += Double(weights[k].re) * cos(phases[k]) - Double(weights[k].im) * sin(phases[k])
-                    phases[k] += 2 * Double.pi * hz[k] / sampleRate
-                    if phases[k] > 2 * Double.pi { phases[k] -= 2 * Double.pi }
+            // The reconstructed anti-noise at the microphone rate: sum_k Re(W_k exp(j phase_k)) (E21 S15 part 3l: core).
+            let toneCount = tones.count
+            weights.withUnsafeBufferPointer { w in
+                w.withMemoryRebound(to: Float.self) { interleaved in
+                    n60_anc_tonal_synth(
+                        interleaved.baseAddress, hz, UInt32(toneCount), sampleRate, &phases, &scratch, UInt32(count))
                 }
-                scratch[n] = Float(value)
             }
             samples.withUnsafeBufferPointer { error in
                 scratch.withUnsafeMutableBufferPointer { out in
@@ -371,12 +371,7 @@ final class AdaptiveTonalLiveWorker: @unchecked Sendable {
                 let gains = raw.bindMemory(to: Float.self)
                 for channel in 0 ..< 2 {
                     let re = t * 4 + channel * 2
-                    let magnitude = hypotf(gains[re], gains[re + 1])
-                    if magnitude > limit {
-                        let scale = limit / magnitude
-                        gains[re] *= scale
-                        gains[re + 1] *= scale
-                    }
+                    n60_anc_limit_gain(&gains[re], &gains[re + 1], limit)  // E21 S15 part 3l: core
                 }
             }
         }
@@ -414,29 +409,29 @@ final class AdaptiveTonalLiveWorker: @unchecked Sendable {
         var currentPhases: [Double] = []
         var fault = false
         for k in 0 ..< tones.count {
-            let w = hypot(Double(weights[k].re), Double(weights[k].im))
+            // E21 S15 part 3l: magnitudes, phases and dB run in the core.
+            let w = n60_anc_complex_abs(n60_anc_complex(re: Double(weights[k].re), im: Double(weights[k].im)))
             if !w.isFinite || !Double(paths[k].re).isFinite || !Double(paths[k].im).isFinite { fault = true }
             sum += w
             peak += w * max(shares[k].left, shares[k].right)
-            let phase = atan2(Double(paths[k].im), Double(paths[k].re)) * 180 / .pi
+            let phase = n60_anc_phase_degrees(Double(paths[k].re), Double(paths[k].im))
             currentPhases.append(phase)
             if previousPathPhases.count == tones.count {
-                var delta = abs(phase - previousPathPhases[k])
-                if delta > 180 { delta = 360 - delta }
-                step = max(step, delta)
+                step = max(step, n60_anc_phase_step_degrees(phase, previousPathPhases[k]))
             }
             report.tones.append(.init(
                 frequencyHz: Self.doubles(status.frequencyHz, count: tones.count)[k],
-                weightDBFS: 20 * log10(max(w, 1.0e-12)),
+                weightDBFS: n60_anc_amplitude_db_floor(w, 1.0e-12),
                 pathPhaseDegrees: Double(phaseDeg[k]),
                 pathLevelDB: Double(levelDB[k]),
                 adapting: adapting[k],
-                programmeDBFS: 20 * log10(max(hypot(Double(removed[k].re), Double(removed[k].im)), 1.0e-12))
+                programmeDBFS: n60_anc_amplitude_db_floor(
+                    n60_anc_complex_abs(n60_anc_complex(re: Double(removed[k].re), im: Double(removed[k].im))), 1.0e-12)
             ))
         }
         report.anyAdapting = adapting.contains(true)
         report.pathFault = fault
-        report.weightLevelDBFS = 20 * log10(max(sum, 1.0e-12))
+        report.weightLevelDBFS = n60_anc_amplitude_db_floor(sum, 1.0e-12)
         report.playedPeakLinear = peak
         report.pathStepDegrees = step
         if let last = previousReportSeconds, now > last, previousPathPhases.count == tones.count {
@@ -466,14 +461,5 @@ final class AdaptiveTonalLiveWorker: @unchecked Sendable {
 
     private static func floats<T>(_ tuple: T, count: Int) -> [Float] {
         withUnsafeBytes(of: tuple) { Array($0.bindMemory(to: Float.self).prefix(count)) }
-    }
-
-    private static func multiply(_ a: N60AncComplex, _ b: N60AncComplex) -> N60AncComplex {
-        N60AncComplex(re: a.re * b.re - a.im * b.im, im: a.re * b.im + a.im * b.re)
-    }
-
-    private static func divide(_ a: N60AncComplex, _ b: N60AncComplex) -> N60AncComplex {
-        let d = b.re * b.re + b.im * b.im
-        return N60AncComplex(re: (a.re * b.re + a.im * b.im) / d, im: (a.im * b.re - a.re * b.im) / d)
     }
 }

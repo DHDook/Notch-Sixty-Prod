@@ -41,7 +41,8 @@
 extern "C" {
 #endif
 
-#define N60_ANC_DESIGN_ABI_VERSION 3u /* 2: ambient field analysis (E21 S10b); 3: Quiet Zone tonal maths (E21 S15 part 3e) */
+#define N60_ANC_DESIGN_ABI_VERSION 4u /* 2: ambient field analysis (E21 S10b); 3: Quiet Zone tonal maths (E21 S15 part 3e);
+                                         4: Quiet Zone and feed-forward shell maths (E21 S15 part 3l) */
 
 #define N60_ANC_DESIGN_MAX_BANDS 64u
 #define N60_ANC_DESIGN_MAX_TAPS 64u
@@ -535,6 +536,191 @@ typedef struct n60_aqz_noise_band_result {
  * the excess capped at 25 dB; reference: the coherence bound capped at the excess when hasCoherence). */
 void n60_aqz_noise_band(double centerHz, double levelDB, double spreadDB, double floorDB, int32_t hasCoherence,
                         double coherence, n60_aqz_noise_band_result *out); /* null out: no-op */
+
+/* ==== Version 4 (E21 S15 part 3l, G117, G123): Quiet Zone, feed-forward and protection shell maths ====
+ * Moved unchanged from the Swift control plane (FeedForwardEchoModel, FeedForwardLiveEchoFeed, FeedForwardDriveAligner,
+ * FeedForwardLiveWeightsFeed, QuietZoneFeedForwardProbe, QuietZoneBenchLoopback, QuietZone/CombinedPathBandAnalysis,
+ * QuietZone/SubActuatorMultibus, QuietZone/SubSweepAnalysis, QuietZone/SubPathMeasurement, QuietZone/BassPlantConditioning,
+ * QuietZoneFeedForwardDesignSurvey, QuietZoneFeedForwardShadowSeed and Plan, QuietZoneVirtualMicrophone,
+ * QuietZoneNoiseSurvey, QuietZoneHeadPosition, QuietZonePhysicalLatencyBudget, ExcursionCap, AdaptiveTonalLiveWorker,
+ * the shadow readouts and the microphone signal check). Same operation order, no floating-point contraction.
+ * Control plane only: stateless (the caller owns every state value), never called from an audio callback, no locks.
+ * n60_anc_probe_onset, n60_anc_noise_floors and n60_anc_excursion_lower_limit_hz allocate one nothrow scratch array
+ * (N60_ANC_DESIGN_ERR_ALLOC or "unusable" when it fails); nothing else allocates. Nothing here arms, enables, authorises or changes a
+ * live path: every output is a measurement figure, a plan input or a readout, exactly as the Swift it replaces; the
+ * safety checks (microphone health, excursion caps, thermal hold) return the same verdicts. Rates: any finite positive
+ * rate (the eight standard rates are tested). Channels: mono impulse responses, two sources (L, R). */
+
+#define N60_ANC_ERR_SILENT (-50)     /* no usable onset, energy or peak */
+#define N60_ANC_ERR_DELAY (-51)      /* bulk delay over the limit */
+#define N60_ANC_ERR_QUALITY (-52)    /* correlation, onset or pre-event noise not usable */
+
+/* Scalar readouts. */
+double n60_anc_amplitude_db_floor(double amplitude, double floor); /* 20 log10(max(amplitude, floor)) */
+double n60_anc_power_db_floor(double power, double floor);         /* 10 log10(max(power, floor)) */
+double n60_anc_power_ratio_db(double numerator, double denominator); /* 10 log10(numerator / denominator) */
+double n60_anc_reduction_db(double before, double after);          /* 20 log10(before / max(after, 1e-15)) */
+double n60_anc_phase_degrees(double re, double im);                 /* atan2(im, re) x 180 / pi */
+/* |a - b| in degrees wrapped to at most 180. */
+double n60_anc_phase_step_degrees(double a, double b);
+/* 1 when two path phasors agree within toleranceDB and toleranceDegrees (magnitudes under 1e-9 compare within 1e-6). */
+int32_t n60_anc_phasors_close(n60_anc_complex a, n60_anc_complex b, double toleranceDB, double toleranceDegrees);
+/* Mean power in dB: 10 log10(power) when power > 0, else -infinity. */
+double n60_anc_mean_power_db(double power);
+/* 1 - exp(-dt / tau): one-pole smoothing coefficient for an elapsed time. */
+double n60_anc_smoothing_alpha(double dt, double tau);
+
+/* Feed-forward echo model. Ragged repeats are concatenated in data with one length per repeat. */
+double n60_anc_l1(const float *x, uint32_t count);                                 /* sum |x| in double */
+double n60_anc_upper_l1(const float *taps, const float *bound, uint32_t count);   /* sum |taps| + bound */
+/* First index with |x| >= fraction x peak (float maths); -1 when the peak is zero or not finite. */
+int32_t n60_anc_onset_index(const float *x, uint32_t count, float fraction);
+
+typedef struct n60_anc_echo_side_result {
+    int32_t bulkDelay;   /* frames at the decimated rate */
+    uint32_t tapCount;   /* taps and bound written */
+    double deviation;    /* sum of the largest repeat deviation over sum |mean| (0 for one repeat) */
+} n60_anc_echo_side_result;
+/* Mean of the repeats over the shortest length, the onset (onsetFraction of the peak) less marginFrames, the tail
+ * (tailFraction of the peak) and the per-tap bound (largest deviation + sigmaMultiplier x the largest pre-arrival RMS).
+ * taps and bound need maximumTaps entries. Returns OK, N60_ANC_ERR_SILENT or N60_ANC_ERR_DELAY (bulk > maximumBulk). */
+int32_t n60_anc_echo_side(const float *data, const uint32_t *lengths, uint32_t repeats, float onsetFraction,
+                          float tailFraction, int32_t marginFrames, uint32_t maximumTaps, int32_t maximumBulk,
+                          double sigmaMultiplier, float *taps, float *bound, n60_anc_echo_side_result *out);
+/* H(f) = sum h[n] e^{-j 2 pi f n / rate} by phasor recurrence, re-anchored every 4,096 samples. */
+n60_anc_complex n60_anc_impulse_response_at(const float *impulse, uint32_t count, double frequencyHz, double sampleRate);
+/* Direct H(f) of double taps, one cos and sin per tap (the causal FIR compiler's response). */
+n60_anc_complex n60_anc_fir_response_direct(const double *taps, uint32_t count, double frequencyHz, double sampleRate);
+/* Repeat coherence: per frequency |sum H_i|^2 / (N sum |H_i|^2), minimum over the bands with energy above 1e-6 of the
+ * strongest. 0 with no band. */
+double n60_anc_repeat_coherence(const float *data, const uint32_t *lengths, uint32_t repeats,
+                                const double *frequenciesHz, uint32_t frequencyCount, double sampleRate);
+/* Output length of the windowed-sinc echo resample: min(maximumTaps, max(1, round(count / ratio))). */
+uint32_t n60_anc_echo_resample_count(uint32_t count, double ratio, uint32_t maximumTaps);
+/* Hann-windowed sinc (half width 8) resample by ratio (source samples per output sample), scaled by ratio. */
+void n60_anc_echo_resample(const float *taps, uint32_t count, double ratio, float *out, uint32_t outCount);
+/* sum (a - b)^2 in float (b NULL reads 0). */
+float n60_anc_change_energy(const float *a, const float *b, uint32_t count);
+
+/* Least-squares line of y against x relative to the first point. Returns OK, or N60_ANC_ERR_SILENT when the fit is
+ * degenerate (denominator or slope not positive and finite). intercept is relative to (x[0], y[0]). */
+int32_t n60_anc_line_fit(const double *x, const double *y, uint32_t count, double *slope, double *intercept,
+                         double *worstResidual);
+/* (measured / nominal - 1) x 1e6 with measured = (1 / driveSlope) / (1 / micSlope); 0 ratio when driveSlope is 0. */
+double n60_anc_clock_drift_ppm(double driveSlope, double micSlope, double driveRate, double micRate);
+
+/* Probe onset: the first offset whose normalised correlation reaches max(minimum, 0.9 best), its event RMS against the
+ * pre-event RMS (at least 64 frames). Returns OK or N60_ANC_ERR_QUALITY. */
+typedef struct n60_anc_probe_result {
+    int32_t onset;
+    double bestScore;
+    double snrDB;
+} n60_anc_probe_result;
+int32_t n60_anc_probe_onset(const float *probe, uint32_t probeCount, const float *recorded, uint32_t recordedCount,
+                            double minimumCorrelation, n60_anc_probe_result *out);
+/* Bench loopback: the best normalised correlation, the best at least one window away, and the power SNR before the
+ * best index (NaN when bestIndex < 1). Returns OK or N60_ANC_ERR_SILENT (stimulus energy not above 0.01). */
+typedef struct n60_anc_loopback_result {
+    int32_t bestIndex;
+    double bestScore;
+    double secondScore;
+    double snrDB;
+} n60_anc_loopback_result;
+int32_t n60_anc_loopback_correlate(const float *stimulus, uint32_t stimulusCount, const float *recorded,
+                                   uint32_t recordedCount, n60_anc_loopback_result *out);
+/* Upper median (sorted[count / 2]) and the largest |value - median|. values is sorted in place. 0 with none. */
+double n60_anc_upper_median_spread(double *values, uint32_t count, double *spread);
+
+/* Combined path bands: third-octave centres 20-505 Hz, nine frequencies per band, mean magnitude and power-weighted
+ * group delay (NaN when the band is 50 dB under the strongest). Returns the band count written (at most capacity). */
+#define N60_ANC_PATH_BAND_FREQUENCIES 9u
+#define N60_ANC_PATH_SILENCE_FLOOR_DB (-50.0)
+#define N60_ANC_PATH_BAND_CAPACITY 16u
+typedef struct n60_anc_path_band {
+    double centerHz;
+    double lowHz;
+    double highHz;
+    double gain;
+    double delaySeconds; /* NaN: no usable delay */
+} n60_anc_path_band;
+uint32_t n60_anc_combined_path_bands(const float *impulse, uint32_t count, double sampleRate, n60_anc_path_band *out,
+                                     uint32_t capacity);
+/* Block-average decimation; returns count / factor values (copies when factor <= 1). */
+uint32_t n60_anc_boxcar_decimate(const float *x, uint32_t count, uint32_t factor, float *out);
+/* |X(f)|^2 of a Hann-windowed signal. */
+double n60_anc_hann_power(const float *x, uint32_t count, double frequencyHz, double sampleRate);
+/* Rendered / dry over nine frequencies across [lowHz, highHz]: the mean magnitude and the power-weighted phase-slope
+ * delay (NaN when no weight). Returns OK or N60_ANC_ERR_SILENT when a dry bin has no energy. */
+int32_t n60_anc_band_transfer(const float *dry, const float *rendered, uint32_t count, double lowHz, double highHz,
+                              double sampleRate, double *gain, double *delaySeconds);
+/* Exponential sweep with a linear fade: length = int(sweepSeconds x rate) + int(tailSeconds x rate). */
+uint32_t n60_anc_log_sweep_length(double sampleRate, double sweepSeconds, double tailSeconds);
+void n60_anc_log_sweep(double sampleRate, double startHz, double endHz, double sweepSeconds, double fadeSeconds,
+                       double peak, float *out, uint32_t count);
+/* Element-wise mean of ragged repeats in float (longest length; out needs it). Returns the length written. */
+uint32_t n60_anc_ragged_mean(const float *data, const uint32_t *lengths, uint32_t repeats, float *out);
+/* out = a + b zero-padded to the longer length; returns that length. */
+uint32_t n60_anc_padded_sum(const float *a, uint32_t aCount, const float *b, uint32_t bCount, float *out);
+
+/* Condition number in dB of an N x 2 plant from its Gram matrix; infinity for fewer than two rows or a singular plant. */
+double n60_anc_bass_condition_gram_db(const n60_anc_complex *left, const n60_anc_complex *right, uint32_t count);
+/* s x e^{j 2 pi f bulk / rate}. */
+n60_anc_complex n60_anc_advance_phasor(n60_anc_complex s, double frequencyHz, int32_t bulkDelay, double sampleRate);
+/* Complex mean and relative scatter (RMS deviation over |mean|). Returns OK or N60_ANC_ERR_SILENT when |mean| <= 1e-12. */
+int32_t n60_anc_complex_mean_scatter(const n60_anc_complex *values, uint32_t count, n60_anc_complex *mean,
+                                     double *scatter);
+/* Noise survey: mean and population standard deviation. */
+void n60_anc_mean_spread(const double *values, uint32_t count, double *mean, double *spread);
+/* Per band (sorted by frequency): min(upper median of the other bands' means within an octave, own mean). */
+int32_t n60_anc_noise_floors(const double *frequencyHz, const double *mean, uint32_t count, double *floorOut);
+/* Head interpolation: inverse-square weights over the nearest `neighbours` points within trustRadius (stable by index).
+ * positions are x, y, z triples. Returns the number of weights (0: none in range); a point under 1e-6 m returns one. */
+uint32_t n60_anc_head_weights(const double *positions, uint32_t count, double x, double y, double z,
+                              double trustRadius, uint32_t neighbours, uint32_t *indices, double *weights);
+/* Euclidean distance of two points. */
+double n60_anc_distance3(double ax, double ay, double az, double bx, double by, double bz);
+/* Camera frame to room frame: the camera at (x, y, z) looks along room direction yaw; out is the room x, y, z. */
+void n60_anc_head_room_position(double x, double y, double z, double yawRadians, double cameraX, double cameraY,
+                                double cameraZ, double out[3]);
+/* Stage sums: out[0] latency, out[1] upper bound minus latency, out[2] jitter, out[3] sigma, out[4] the path upper
+ * bound out[0] + out[1] + out[2] + 3 out[3]. */
+void n60_anc_latency_sums(const double *latency, const double *upper, const double *jitter, const double *sigma,
+                          uint32_t count, double out[5]);
+
+/* Excursion protection (G123). The -10 dB point under the 200-1000 Hz mean (log-frequency interpolation). Returns 1
+ * and writes *hz, or 0 when unusable. */
+int32_t n60_anc_excursion_lower_limit_hz(const double *frequenciesHz, const double *magnitudeDB, uint32_t count,
+                                         double *hz);
+/* One side of the cap curve: max(floor, passband - slope x max(0, log2(ratio))); ratio is f / (2 x crossover) for the
+ * sub and mainLowerLimit / f for the mains. */
+double n60_anc_excursion_slope_cap_dbfs(double ratio, double passbandDBFS, double slopeDBPerOctave, double floorDBFS);
+/* The excursion cap curve at one frequency (subCrossoverHz NaN: no sub); tracked takes the lowest over +-track. */
+double n60_anc_excursion_cap_dbfs(double frequencyHz, double mainLowerLimitHz, double subCrossoverHz,
+                                  double passbandDBFS, double slopeDBPerOctave, double floorDBFS);
+double n60_anc_excursion_tracked_cap_dbfs(double frequencyHz, double mainLowerLimitHz, double subCrossoverHz,
+                                          double passbandDBFS, double slopeDBPerOctave, double floorDBFS,
+                                          double trackFraction);
+/* One step of a running mean power: mean + alpha (peak^2 / 2 - mean), alpha = 1 - exp(-dt / tau). */
+double n60_anc_thermal_mean(double meanPower, double dt, double tau, double peakLinear);
+/* Lowers a float complex gain to magnitude limit (only lowers). */
+void n60_anc_limit_gain(float *re, float *im, float limit);
+
+/* Tonal worker. Reconstructed anti-noise sum_k Re(W_k e^{j phase_k}) per sample; phases advance and wrap at 2 pi.
+ * weights are interleaved float re, im (toneCount pairs). */
+void n60_anc_tonal_synth(const float *weights, const double *frequencyHz, uint32_t toneCount, double sampleRate,
+                         double *phases, float *out, uint32_t count);
+/* W x reference / path in float complex (keeps the predicted anti-noise when the path is re-identified). Returns 0 and
+ * leaves out unwritten when |path| (float hypot) is not above 1e-9, else 1. */
+int32_t n60_anc_reseed_weight(const float weight[2], const float reference[2], const float path[2], float out[2]);
+
+/* Microphone signal check of one block. */
+#define N60_ANC_MIC_OK 0
+#define N60_ANC_MIC_NON_FINITE 1
+#define N60_ANC_MIC_FROZEN 2
+#define N60_ANC_MIC_CLIPPED 3
+#define N60_ANC_MIC_DC_OFFSET 4
+int32_t n60_anc_microphone_check(const float *frames, uint32_t count, float clipMagnitude, double clippedFraction,
+                                 double offsetLimit);
 
 #ifdef __cplusplus
 }

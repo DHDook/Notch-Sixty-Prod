@@ -235,20 +235,7 @@ struct QuietZoneFeedForwardBandAssembler: Sendable {
     /// H(f) = sum h[n] exp(-j 2 pi f n / fs), any length (the planner's
     /// helper caps at 32,768 samples, under 0.1 s at 384 kHz).
     static func response(_ impulse: [Float], _ hz: Double, _ sampleRate: Double) -> ActiveQuietZoneComplex {
-        let step = -2 * Double.pi * hz / sampleRate
-        var re = 0.0, im = 0.0
-        var pr = 1.0, pi = 0.0
-        let (sr, si) = (cos(step), sin(step))
-        for (n, value) in impulse.enumerated() {
-            re += Double(value) * pr
-            im += Double(value) * pi
-            if n % 4_096 == 4_095 {  // re-anchor the phasor
-                let angle = step * Double(n + 1)
-                (pr, pi) = (cos(angle), sin(angle))
-            } else {
-                (pr, pi) = (pr * sr - pi * si, pr * si + pi * sr)
-            }
-        }
-        return ActiveQuietZoneComplex(real: re, imaginary: im)
+        // E21 S15 part 3l: the phasor recurrence (re-anchored every 4,096 samples) runs in the core.
+        ActiveQuietZoneComplex(n60_anc_impulse_response_at(impulse, UInt32(impulse.count), hz, sampleRate))
     }
 }

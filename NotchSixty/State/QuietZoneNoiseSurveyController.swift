@@ -34,22 +34,22 @@ struct QuietZoneNoiseSurveyAccumulator: Equatable {
     /// The floor is the median level of the other bands within an octave: a steady tone stands out
     /// from its surroundings, while a broad rumble has no excess over its own neighbours.
     func bands(offsetDB: Double) -> [QuietZoneSurveyBand] {
+        // E21 S15 part 3l: the band statistics and the octave-neighbour floor run in the core.
         var stats: [(f: Double, mean: Double, spread: Double)] = []
         for (centerHz, values) in history where values.count >= Self.minimumCount {
-            let mean = values.reduce(0, +) / Double(values.count)
-            let variance = values.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(values.count)
-            stats.append((centerHz, mean, variance.squareRoot()))
+            var mean = 0.0, spread = 0.0
+            n60_anc_mean_spread(values, UInt32(values.count), &mean, &spread)
+            stats.append((centerHz, mean, spread))
         }
         stats.sort { $0.f < $1.f }
-        return stats.map { entry in
-            let neighbours = stats
-                .filter { $0.f != entry.f && $0.f >= entry.f / 2 && $0.f <= entry.f * 2 }
-                .map(\.mean)
-                .sorted()
-            let floor = neighbours.isEmpty ? entry.mean : neighbours[neighbours.count / 2]
-            return QuietZoneSurveyBand(
-                centerHz: entry.f, levelDB: entry.mean + offsetDB,
-                spreadDB: entry.spread, floorDB: min(floor, entry.mean) + offsetDB)
+        var floors = [Double](repeating: 0, count: stats.count)
+        if n60_anc_noise_floors(stats.map(\.f), stats.map(\.mean), UInt32(stats.count), &floors) != N60_ANC_DESIGN_OK {
+            floors = stats.map(\.mean)
+        }
+        return stats.indices.map { i in
+            QuietZoneSurveyBand(
+                centerHz: stats[i].f, levelDB: stats[i].mean + offsetDB,
+                spreadDB: stats[i].spread, floorDB: floors[i] + offsetDB)
         }
     }
 }
@@ -79,7 +79,7 @@ final class QuietZoneNoiseSurveyController: ObservableObject {
             .filter { coherenceBandHz.contains($0.frequencyHz) && $0.coherence.isFinite }
             .map { min(max($0.coherence, 0), 1) }
         guard !values.isEmpty else { return nil }
-        return values.reduce(0, +) / Double(values.count)
+        return n60_measure_mean(values, UInt64(values.count))
     }
 
     func attach(to feedForward: QuietZoneFeedForwardSurveyController) {

@@ -103,7 +103,7 @@ struct BassPathWatch: Equatable, Sendable {
 /// divided by that window. Elsewhere the existing limit stands.
 enum CombinedLeakageStabilityBound {
     /// The path-change window as a linear factor (6 dB).
-    static let pathChangeInflation = pow(10, BassPathWatch.gainToleranceDB / 20)
+    static let pathChangeInflation = n60_anc_db_to_linear(BassPathWatch.gainToleranceDB)
 
     static func fractionLimit(for band: QuietZoneVirtualSeatBand, bassConditioning: Bool) -> Double {
         let base = QuietZoneVirtualSeatDesigner.maximumLeakageFraction

@@ -444,7 +444,7 @@ extension FeedForwardLiveShadowFacts {
         if let live, live.state == UInt32(N60FeedForwardLiveEchoLocked) {
             seconds = live.programmeSeconds
             if seconds >= Self.minimumVerifiedProgrammeSeconds, live.bandBeforePower > 0, live.bandAfterPower > 0 {
-                removal = 10 * log10(live.bandBeforePower / live.bandAfterPower)
+                removal = n60_anc_power_ratio_db(live.bandBeforePower, live.bandAfterPower)
             }
         }
         self.init(

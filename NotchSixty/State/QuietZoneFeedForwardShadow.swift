@@ -95,7 +95,7 @@ struct QuietZoneFeedForwardShadowWatch: Equatable, Sendable {
         if trip == nil, power > Self.ceilingMeanSquare {
             trip = "over ceiling"
         }
-        let db = 10 * log10(max(Double(power), 1.0e-30))
+        let db = n60_anc_power_db_floor(Double(power), 1.0e-30)
         if let last = lastPowerDB, db > Self.activityFloorDB, db - last >= Self.growthDB {
             rising += 1
         } else {
@@ -691,7 +691,8 @@ final class QuietZoneFeedForwardShadow: ObservableObject {
 
     private func publish(_ snapshot: QuietZoneFeedForwardShadowEngine.Snapshot, plan: QuietZoneFeedForwardShadowPlan) {
         let s = snapshot.status
-        let db = { (power: Float) in 10 * log10(max(Double(power), 1.0e-30)) }
+        // E21 S15 part 3l: the readout dB run in the core.
+        let db = { (power: Float) in n60_anc_power_db_floor(Double(power), 1.0e-30) }
         status = QuietZoneFeedForwardShadowStatus(
             state: .adapting,
             sampleRate: plan.nativeSampleRate,
@@ -701,7 +702,7 @@ final class QuietZoneFeedForwardShadow: ObservableObject {
             guardState: watch.observe(s),
             measuredDBFS: db(s.measuredPower),
             predictedDBFS: db(s.predictedPower),
-            weightGainDB: [s.weightGain.0, s.weightGain.1].map { 20 * log10(max(Double($0), 1.0e-12)) },
+            weightGainDB: [s.weightGain.0, s.weightGain.1].map { n60_anc_amplitude_db_floor(Double($0), 1.0e-12) },
             adaptedSeconds: Double(s.samplesSinceRestart) / max(s.decimatedRate, 1),
             gaps: s.gaps,
             modelResets: s.modelResets,
@@ -725,7 +726,7 @@ final class QuietZoneFeedForwardShadow: ObservableObject {
             readout.alignment = .locked
             readout.offsetSamples = Int(s.echoOffset)
             if s.referencePowerAfter > 0, s.referencePowerBefore > 0 {
-                readout.removalDB = 10 * log10(Double(s.referencePowerBefore) / Double(s.referencePowerAfter))
+                readout.removalDB = n60_anc_power_ratio_db(Double(s.referencePowerBefore), Double(s.referencePowerAfter))
             }
         case UInt32(N60_FF_ECHO_SEARCHING):
             readout.alignment = .searching

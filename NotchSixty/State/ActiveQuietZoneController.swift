@@ -539,8 +539,8 @@ final class ActiveQuietZoneController: ObservableObject {
               let a = zones.firstTone(near: frequencyHz), let b = zones.secondTone(near: frequencyHz) else { return nil }
         let cfg = try configuration.validated()
         let peak = min(
-            pow(10, cfg.maximumPerSourceTonePeakDBFS / 20),
-            pow(10, cfg.maximumAggregateSourcePeakDBFS / 20),
+            n60_anc_db_to_linear(cfg.maximumPerSourceTonePeakDBFS),
+            n60_anc_db_to_linear(cfg.maximumAggregateSourcePeakDBFS),
             injectionPeakOverride ?? availableInjectionPeak)
         guard peak.isFinite, peak > 0 else { return nil }
         let solution = try QuietZoneTwoZoneSolver(maximumOutputMagnitude: peak).solve(
@@ -1688,10 +1688,7 @@ final class ActiveQuietZoneController: ObservableObject {
         } else {
             selected = candidates
         }
-        let probePeak = pow(
-            10,
-            configuration.probePeakDBFS / 20
-        )
+        let probePeak = n60_anc_db_to_linear(configuration.probePeakDBFS)
         let count = max(selected.count, 1)
         let aggregateShare =
             availableInjectionPeak / Double(count) * 0.75
@@ -1724,10 +1721,7 @@ final class ActiveQuietZoneController: ObservableObject {
     private func probeTarget(
         from fullTarget: ActiveQuietZoneRuntimeTarget
     ) throws -> ActiveQuietZoneRuntimeTarget {
-        let probeMaximum = pow(
-            10,
-            configuration.probePeakDBFS / 20
-        )
+        let probeMaximum = n60_anc_db_to_linear(configuration.probePeakDBFS)
         let largestTone = fullTarget.tones.reduce(0.0) {
             max(
                 $0,
@@ -2042,19 +2036,10 @@ final class ActiveQuietZoneController: ObservableObject {
     private func aggregateLimitedTarget(
         tones: [ActiveQuietZoneRuntimeTone]
     ) throws -> ActiveQuietZoneRuntimeTarget {
-        let aggregate = max(
-            tones.reduce(0.0) {
-                $0 + $1.leftOutput.magnitude
-            },
-            tones.reduce(0.0) {
-                $0 + $1.rightOutput.magnitude
-            }
-        )
-        let hardAggregate = pow(
-            10,
-            configuration
-                .maximumAggregateSourcePeakDBFS / 20
-        )
+        // E21 S15 part 3l: the aggregate sums and 10^(dB / 20) run in the core (maths only; limits unchanged).
+        let aggregate = n60_aqz_maximum_source_magnitude(
+            tones.map(\.leftOutput.core), tones.map(\.rightOutput.core), UInt32(tones.count))
+        let hardAggregate = n60_anc_db_to_linear(configuration.maximumAggregateSourcePeakDBFS)
         let permitted = min(
             hardAggregate,
             availableInjectionPeak

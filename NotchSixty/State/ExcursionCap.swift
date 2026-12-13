@@ -45,26 +45,11 @@ struct ExcursionLimits: Equatable, Sendable {
     /// response never falls 10 dB.
     static func lowerLimitHz(frequenciesHz: [Double], magnitudeDB: [Double]) -> Double? {
         guard frequenciesHz.count == magnitudeDB.count, frequenciesHz.count >= 4 else { return nil }
-        let points = zip(frequenciesHz, magnitudeDB)
-            .filter { $0.0.isFinite && $0.0 > 0 && $0.1.isFinite }
-            .sorted { $0.0 < $1.0 }
-        let reference = points.filter { $0.0 >= 200 && $0.0 <= 1000 }.map(\.1)
-        guard !reference.isEmpty else { return nil }
-        let target = reference.reduce(0, +) / Double(reference.count) - 10
-        guard let start = points.lastIndex(where: { $0.0 < 200 }) else { return nil }
-        var index = start
-        while index >= 0 {
-            if points[index].1 < target {
-                guard index + 1 < points.count else { return nil }
-                let (f0, l0) = points[index]
-                let (f1, l1) = points[index + 1]
-                guard l1 > l0 else { return f1 }
-                let t = (target - l0) / (l1 - l0)
-                return exp(log(f0) + t * (log(f1) - log(f0)))
-            }
-            index -= 1
-        }
-        return nil
+        // E21 S15 part 3l: the reference mean, the search and the log-frequency interpolation run in the core.
+        var hz = 0.0
+        guard n60_anc_excursion_lower_limit_hz(frequenciesHz, magnitudeDB, UInt32(frequenciesHz.count), &hz) == 1
+        else { return nil }
+        return hz
     }
 }
 
@@ -93,27 +78,27 @@ struct ExcursionCapCurve: Equatable, Sendable {
     func subCapDBFS(atHz frequency: Double) -> Double {
         guard let crossover = limits.subCrossoverHz else { return Self.floorDBFS }
         let edge = crossover * 2
-        return max(Self.floorDBFS, Self.passbandDBFS - Self.slopeDBPerOctave * max(0, log2(frequency / edge)))
+        return n60_anc_excursion_slope_cap_dbfs(frequency / edge, Self.passbandDBFS, Self.slopeDBPerOctave, Self.floorDBFS)
     }
 
     func mainCapDBFS(atHz frequency: Double) -> Double {
-        max(Self.floorDBFS, Self.passbandDBFS - Self.slopeDBPerOctave * max(0, log2(limits.mainLowerLimitHz / frequency)))
+        n60_anc_excursion_slope_cap_dbfs(
+            limits.mainLowerLimitHz / frequency, Self.passbandDBFS, Self.slopeDBPerOctave, Self.floorDBFS)
     }
 
     /// With a sub, a tone at or below the crossover is the sub's job (the mains are high-passed
     /// there); above it the mains carry the tone. Without a sub the mains carry everything.
     func capDBFS(atHz frequency: Double) -> Double {
-        guard frequency.isFinite, frequency > 0 else { return Self.floorDBFS }
-        if let crossover = limits.subCrossoverHz, frequency <= crossover {
-            return subCapDBFS(atHz: frequency)
-        }
-        return mainCapDBFS(atHz: frequency)
+        n60_anc_excursion_cap_dbfs(
+            frequency, limits.mainLowerLimitHz, limits.subCrossoverHz ?? .nan, Self.passbandDBFS,
+            Self.slopeDBPerOctave, Self.floorDBFS)
     }
 
     /// The cap for a tone that may drift by the tracking range: the lowest across it.
     func trackedCapDBFS(atHz frequency: Double) -> Double {
-        let span = Self.trackFraction
-        return min(capDBFS(atHz: frequency * (1 - span)), capDBFS(atHz: frequency), capDBFS(atHz: frequency * (1 + span)))
+        n60_anc_excursion_tracked_cap_dbfs(
+            frequency, limits.mainLowerLimitHz, limits.subCrossoverHz ?? .nan, Self.passbandDBFS,
+            Self.slopeDBPerOctave, Self.floorDBFS, Self.trackFraction)
     }
 
     func trackedCapLinear(atHz frequency: Double) -> Float {
@@ -157,17 +142,16 @@ struct ExcursionThermalIntegrator: Equatable, Sendable {
         guard let last = lastTime, now > last else { return holding }
         let dt = now - last
         let peak = playedPeakLinear.isFinite ? max(0, playedPeakLinear) : 0
-        let alpha = 1 - exp(-dt / Self.timeConstantSeconds)
-        meanPower += alpha * (peak * peak / 2 - meanPower)
-        let longAlpha = 1 - exp(-dt / Self.longTimeConstantSeconds)
-        longMeanPower += longAlpha * (peak * peak / 2 - longMeanPower)
+        // E21 S15 part 3l: the running means run in the core.
+        meanPower = n60_anc_thermal_mean(meanPower, dt, Self.timeConstantSeconds, peak)
+        longMeanPower = n60_anc_thermal_mean(longMeanPower, dt, Self.longTimeConstantSeconds, peak)
         Self.step(&shortHolding, meanPower: meanPower, limit: nominalCapDBFS - Self.marginBelowCapDB)
         Self.step(&longHolding, meanPower: longMeanPower, limit: nominalCapDBFS - Self.longMarginBelowCapDB)
         return holding
     }
 
     private static func step(_ holding: inout Bool, meanPower: Double, limit: Double) {
-        let rmsDB = meanPower > 0 ? 10 * log10(meanPower) : -.infinity
+        let rmsDB = n60_anc_mean_power_db(meanPower)
         if holding {
             if rmsDB < limit - releaseHysteresisDB { holding = false }
         } else if rmsDB > limit {
