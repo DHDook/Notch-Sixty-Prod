@@ -83,7 +83,10 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     let profiles: ProductProfileController
     let microphone: RoomCorrectionCalibrationController
     let calibration: MultichannelCalibrationController
-    private let noise: SystemSetupNoisePlaying
+    private let fullNoise: SystemSetupNoisePlaying
+    /// E38 S22: the simple setup's tone plays through the engine's live graph only, so no microphone session opens.
+    private let toneNoise: SystemSetupNoisePlaying
+    private var noise: SystemSetupNoisePlaying { flow.preset == .simple ? toneNoise : fullNoise }
     /// The Level step's meter; the level session feeds it while noise plays.
     let levelMonitor: MeasurementInputMonitor
     private let laneChoices: @MainActor () -> [(index: Int, name: String, isLFE: Bool)]
@@ -130,7 +133,8 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         self.profiles = profiles
         self.microphone = microphone
         self.calibration = calibration
-        self.noise = services.noise
+        self.fullNoise = services.noise
+        self.toneNoise = EngineSystemSetupNoisePlayer(host: engine)
         self.levelMonitor = services.monitor
         self.abxPlayer = services.abx
         self.abxDirectory = abxDirectory ?? RoomCorrectionABXLog.defaultDirectory()
@@ -139,7 +143,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         self.roomProjects = RoomCorrectionProjectController(
             profiles: profiles,
             store: RoomCorrectionProjectStore(rootDirectory: roomProjectsDirectory))
-        noise.setStopHandler { [weak self] reason in self?.noiseEndedOnItsOwn(reason) }
+        fullNoise.setStopHandler { [weak self] reason in self?.noiseEndedOnItsOwn(reason) }
         services.measurer.candidateProvider = { [weak self] rate in
             guard let self else { throw SystemSetupVerificationError.couldNotMeasure("The setup window closed.") }
             return try self.verificationCandidate(sampleRate: rate)
@@ -157,10 +161,10 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     var choices: SystemSetupChoices { flow.choices }
     var step: SystemSetupStep { flow.step }
     var preset: SystemSetupPreset { flow.preset }
-    /// E12 S10: the steps this run shows (the quick preset leaves out Speakers and Room).
+    /// The steps this run shows (the simple preset leaves out everything that measures).
     var visibleSteps: [SystemSetupStep] { flow.preset.steps }
-    /// Set when a quick run has saved: the window offers the full setup instead of closing.
-    @Published private(set) var quickFinished = false
+    /// E38 S22: set when a simple run has saved: the summary offers "Measure my room for better sound".
+    @Published private(set) var simpleFinished = false
     var isRunning: Bool { flow.phase == .running }
 
     // MARK: Shell (E12 S29)
@@ -257,7 +261,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             return
         }
         do {
-            if flow.step.index > SystemSetupStep.topology.index || flow.preset == .quick { try applyArrangement() }
+            if flow.step.index > SystemSetupStep.topology.index { try applyArrangement() }
             try calibration.restoreKeptCampaign(archive)
         } catch {
             flow.choices.trialToReapply = nil
@@ -314,7 +318,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     }
 
     func begin(preset: SystemSetupPreset = .full, entry: SystemSetupEntry = .fresh) {
-        quickFinished = false
+        simpleFinished = false
         savedProfileName = nil
         summary = nil
         comparingBefore = false
@@ -399,7 +403,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     }
 
     /// Rebuilds the arrangement after the device, channel count or a Speakers choice changed.
-    private func rebuildArrangement(channelsInUse: Int? = nil) {
+    func rebuildArrangement(channelsInUse: Int? = nil) {
         let previous = flow.choices.arrangement
         let uid = engine.selectedOutputDevice?.uid ?? flow.choices.outputUID ?? ""
         flow.choices.arrangement = SystemSetupArrangementPlanner.arrangement(
@@ -505,6 +509,10 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     }
 
     func raiseLevel() { level.raise(); republishNoise() }
+    /// E38 S22: Levels by ear keeps the tone inside the safe range (-30 to -6 dBFS).
+    func levelEnterByEarRange() { level.enterByEarRange(); republishNoise() }
+    func lowerByEarLevel() { level.lowerByEar(); republishNoise() }
+    func toggleNoiseIfStopped() { if !noiseIsPlaying { toggleNoise() } }
 
     // MARK: Automatic level (E12 S31, decision 33)
 
@@ -519,7 +527,8 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
 
     /// Starts the meter with the noise, so nobody has to press them in a particular order.
     func startLevelMeter() {
-        guard !levelMonitor.isRunning, let device = microphone.selectedInputDevice else { return }
+        // E38 S22: the simple setup never touches the microphone.
+        guard flow.preset != .simple, !levelMonitor.isRunning, let device = microphone.selectedInputDevice else { return }
         levelMonitor.weighting = .c
         levelMonitor.start(microphone: device, channel: microphone.selectedInputChannelIndex)
     }
@@ -595,6 +604,8 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             endAutoLevel("The noise was stopped, so the automatic level stopped.")
         }
         noise.stop()
+        if fullNoise.isPlaying { fullNoise.stop() }
+        if toneNoise.isPlaying { toneNoise.stop() }
         noiseIsPlaying = noise.isPlaying
         if noiseIsPlaying { message = "The noise could not be stopped. Stop playback from the main window." }
     }
@@ -620,10 +631,6 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     }
 
     func addSeat() {
-        if let limit = flow.preset.seatLimit, flow.choices.seatNames.count >= limit {
-            message = "The quick setup measures one seat. Open the full setup for more."
-            return
-        }
         do { try calibration.addSeat(); syncMeasurementChoices() } catch { message = error.localizedDescription }
     }
 
@@ -821,7 +828,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
 
     /// The arrangement with `edit` applied to its stereo alignment, validated by the compiler, stored and sent to the
     /// engine. Rolls the stored arrangement back when the compiler or the engine refuses.
-    private func editStereoAlignment(_ edit: (inout StereoBassAlignment) -> Void) throws {
+    func editStereoAlignment(_ edit: (inout StereoBassAlignment) -> Void) throws {
         guard let current = flow.choices.arrangement else { return }
         flow.choices.arrangement = try SystemArrangementApplier.editStereoAlignment(
             of: current, edit, profiles: profiles, engine: engine)
@@ -1668,7 +1675,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
                 profiles.recordSystemVerification(designID: design)
             }
             savedProfileName = profiles.systemProfiles.first(where: { $0.id == id })?.name ?? name
-            quickFinished = flow.preset == .quick
+            simpleFinished = flow.preset == .simple
             summary = makeSummary()
             sessions.delete(key: sessionKey)
             discardKeptMeasurements()
@@ -1688,7 +1695,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             arrangementText = "\(speakers) \(speakers == 1 ? "speaker" : "speakers")"
                 + (subs > 0 ? " and \(subs) \(subs == 1 ? "subwoofer" : "subwoofers")" : "")
         }
-        return SystemSetupSummary.make(
+        var made = SystemSetupSummary.make(
             profileName: savedProfileName ?? flow.choices.profileName, outputName: engine.selectedOutputDevice?.name,
             sampleRate: flow.choices.sampleRate, arrangementText: arrangementText,
             alignmentApplied: flow.choices.alignmentApplied, bassApplied: flow.choices.bassApplied,
@@ -1696,6 +1703,8 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             seatCount: flow.choices.seatNames.count, notVerified: flow.savesAsNotVerified,
             verificationHeadline: verificationSummary?.headline,
             correctionKind: SystemSetupTimingOnly.describe(roomOnlyInstall).timingOnly ? .timingOnly : .levelAndTiming)
+        if flow.preset == .simple { made.lines.append(contentsOf: simpleSummaryLines) }
+        return made
     }
 
     /// The summary's "Compare before and after": the same audition switch as the toolbar and the Playback menu.
@@ -1738,8 +1747,9 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
 
     func next() {
         do {
-            // The quick preset has no Speakers step: the arrangement derived at the start is applied when Output is left.
-            if flow.step == .topology || (flow.step == .output && flow.preset == .quick) { try applyArrangement() }
+            // The arrangement (with its crossover) is applied when Speakers is left, so Levels by ear plays through it.
+            if flow.step == .topology { try applyArrangement() }
+            if flow.step == .levels { stopNoise() }
             try flow.next()
             message = nil
             if flow.step == .verify { prepareVerify() }
@@ -1756,20 +1766,28 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
 
     func back() { try? flow.back(); persistSession() }
 
-    /// E12 S10: turns a quick run into the full flow in place (same choices, same measurements).
+    /// Turns a simple run into the full flow in place (same choices).
     func openFullSetup() {
         do { try flow.openFullSetup(); message = nil; persistSession() } catch { message = error.localizedDescription }
     }
 
-    /// E12 S10: after a quick run saved, starts the full flow over the state the quick run left.
-    func beginFullAfterQuick() {
-        quickFinished = false
+    /// E38 S22: after a simple run saved, starts the full flow over the state the simple run left: the output, the
+    /// arrangement, the crossover and the trims come from the saved system, so nothing the user set is reset.
+    func beginFullAfterSimple() {
+        simpleFinished = false
         savedProfileName = nil
         begin(preset: .full)
     }
 
     func skip() {
-        do { try flow.skip(); persistSession() } catch let refusal as SystemSetupRefusal { message = refusal.reason } catch {}
+        if flow.step == .levels { stopNoise() }
+        do {
+            try flow.skip()
+            if flow.step == .save, flow.choices.profileName.isEmpty {
+                flow.choices.profileName = SystemSetupSaveNaming.defaultName(outputName: engine.selectedOutputDevice?.name)
+            }
+            persistSession()
+        } catch let refusal as SystemSetupRefusal { message = refusal.reason } catch {}
     }
 
     /// True once anything has been measured: Cancel then asks first, because it discards the measurements.

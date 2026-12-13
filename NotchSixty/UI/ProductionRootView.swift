@@ -326,6 +326,8 @@ struct ProductionRootView: View {
     @Environment(\.openWindow) private var openWindow
     #endif
     @State private var commandError: String?
+    /// E38: where window-toolbar messages show (the toolbar cannot host an inline banner).
+    @State private var pageMessages = PageMessageHost()
     /// E12 S18 part 4: the Speaker tuning controllers shared by Measure (capture) and Calibrate (apply).
     @StateObject private var tuningHolder = SpeakerTuningSessionHolder()
     @State private var showingGuidedSetup = false
@@ -440,6 +442,7 @@ struct ProductionRootView: View {
         } detail: {
             detail(for: selection ?? .dashboard)
                 .safeAreaInset(edge: .top, spacing: 0) { failsafeBanner }
+                .safeAreaInset(edge: .top, spacing: 0) { PageMessageBanner(host: pageMessages) }
                 .navigationTitle((selection ?? .dashboard).sidebarTitle(designLanguage: FeatureFlags().isEnabled(.designLanguage)))
                 .navigationSubtitle(outputSubtitle)
                 .toolbar { toolbar }
@@ -528,7 +531,7 @@ struct ProductionRootView: View {
         return AnyView(SystemSetupEntryCard(
             availability: availability,
             start: { guidedSetupPreset = .full; guidedSetupEntry = .fresh; showingGuidedSetup = true },
-            startQuick: FeatureFlags().isEnabled(.setupFlow) ? { guidedSetupPreset = .quick; guidedSetupEntry = .fresh; showingGuidedSetup = true } : nil,
+            startSimple: FeatureFlags().isEnabled(.setupFlow) ? { guidedSetupPreset = .simple; guidedSetupEntry = .fresh; showingGuidedSetup = true } : nil,
             openHeadphones: { navigation.navigate(to: .headphones) },
             startEntry: { guidedSetupPreset = .full; guidedSetupEntry = $0; showingGuidedSetup = true }))
     }
@@ -719,7 +722,7 @@ struct ProductionRootView: View {
     private var toolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
             if !(selection == .roomAdvisor || (selection == .system && navigation.systemTab == .room)) {
-                ProductionProfileToolbar(product: product)
+                ProductionProfileToolbar(product: product, messageHost: pageMessages)
 
                 #if DEBUG
                 Button {

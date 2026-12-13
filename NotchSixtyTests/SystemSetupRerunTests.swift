@@ -242,7 +242,7 @@ final class SystemSetupRerunTests: XCTestCase {
         for availability in [SystemSetupEntryPolicy.Availability.offer, .setUp, .headphonesPointer] {
             for size in sizes {
                 let card = SystemSetupEntryCard(
-                    availability: availability, start: {}, startQuick: {}, openHeadphones: {}, startEntry: { _ in })
+                    availability: availability, start: {}, startSimple: {}, openHeadphones: {}, startEntry: { _ in })
                 let page = HostedPage(ScrollView { card.padding(28) }, size: size)
                 XCTAssertLessThanOrEqual(page.hosting.fittingSize.width, size.width, "\(availability) at \(size.width)")
                 let shown = HostedPage(card.padding(28), size: size)
@@ -254,11 +254,11 @@ final class SystemSetupRerunTests: XCTestCase {
         }
     }
 
-    func testSetupSheetFooterFitsInQuickAndShortcutRunsAtBothSizes() throws {
+    func testSetupSheetFooterFitsInSimpleAndFullRunsAtBothSizes() throws {
         let rig = try OfflineSetupRig(rate: 48_000)
         defer { rig.tearDown() }
         let product = ProductController(audioEngine: rig.engine)
-        for preset in [SystemSetupPreset.quick, .full] {
+        for preset in [SystemSetupPreset.simple, .full] {
             for size in sizes {
                 let view = ProductionSystemSetupFlowView(
                     engine: rig.engine, profiles: rig.profiles, microphone: rig.microphone,

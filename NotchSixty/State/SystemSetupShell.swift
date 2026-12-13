@@ -55,6 +55,7 @@ enum SystemSetupTimeEstimate {
         switch step {
         case .output: return 1
         case .topology: return 2
+        case .levels: return 2
         case .microphone: return 3
         case .room: return 2
         case .measure: return 3 * max(seats, 1)

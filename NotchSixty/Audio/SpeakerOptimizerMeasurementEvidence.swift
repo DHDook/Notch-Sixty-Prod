@@ -477,20 +477,10 @@ struct SpeakerOptimizerMeasurementEvidenceEvaluator: Sendable {
             )
         }
 
-        var residualSquareSum = 0.0
-        var residualCount = 0
-        for index in indices {
-            let values = captures.map { $0.response.magnitudeDB[index] }
-            let mean = values.reduce(0, +) / Double(values.count)
-            for value in values {
-                let residual = value - mean
-                residualSquareSum += residual * residual
-                residualCount += 1
-            }
-        }
-        let repeatability = residualCount > 0
-            ? sqrt(residualSquareSum / Double(residualCount))
-            : nil
+        // The core sums the squared distances from each point's mean over every capture (E21 S15 part 3n, G122).
+        let repeatability = MeasurementCore.repeatRMS(captures.map { capture in
+            indices.map { capture.response.magnitudeDB[$0] }
+        })
 
         let allHavePhase = captures.allSatisfy {
             guard let phase = $0.response.phaseRadians else { return false }
@@ -499,18 +489,9 @@ struct SpeakerOptimizerMeasurementEvidenceEvaluator: Sendable {
         }
         let phaseConsistency: Double?
         if allHavePhase {
-            var consistencySum = 0.0
-            for index in indices {
-                var real = 0.0
-                var imaginary = 0.0
-                for capture in captures {
-                    let phase = capture.response.phaseRadians![index]
-                    real += cos(phase)
-                    imaginary += sin(phase)
-                }
-                consistencySum += hypot(real, imaginary) / Double(captures.count)
-            }
-            phaseConsistency = consistencySum / Double(indices.count)
+            phaseConsistency = MeasurementCore.meanPhaseConsistency(captures.map { capture in
+                indices.map { capture.response.phaseRadians?[$0] ?? 0 }
+            })
         } else {
             phaseConsistency = nil
         }

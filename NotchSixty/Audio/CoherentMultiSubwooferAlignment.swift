@@ -233,20 +233,12 @@ struct CoherentMultiSubwooferAlignmentPlanner: Sendable {
             )
         }
 
-        let beforeEnergy = singles.reduce(0.0) {
-            $0 + pow(
-                10,
-                $1.predictedCoherenceBeforeDB / 10
-            )
-        } / Double(singles.count)
-        let afterEnergy = singles.reduce(0.0) {
-            $0 + pow(
-                10,
-                $1.predictedCoherenceAfterDB / 10
-            )
-        } / Double(singles.count)
-        let beforeDB = 10 * log10(max(1.0e-12, beforeEnergy))
-        let afterDB = 10 * log10(max(1.0e-12, afterEnergy))
+        // Mean power of the per-sub predictions, in dB (core, E21 S15 part 3n, G122).
+        let before = singles.map(\.predictedCoherenceBeforeDB), after = singles.map(\.predictedCoherenceAfterDB)
+        let beforeEnergy = n60_measure_power_mean_from_db(before, UInt64(before.count))
+        let afterEnergy = n60_measure_power_mean_from_db(after, UInt64(after.count))
+        let beforeDB = n60_measure_power_to_db(max(1.0e-12, beforeEnergy))
+        let afterDB = n60_measure_power_to_db(max(1.0e-12, afterEnergy))
         let improvement = afterDB - beforeDB
 
         var blockers = singles.flatMap {
