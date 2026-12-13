@@ -192,6 +192,7 @@ struct ProductionSettingsView: View {
                     followOutputCard
                     startupCard
                     processingOffCard
+                    OutputBufferSettingsCard(preferences: preferences, engine: product.audioEngine)
                     automationCards
                     permissionsCard
                     backupCard
@@ -239,6 +240,7 @@ struct ProductionSettingsView: View {
                         presenceCard
                         startupCard
                         processingOffCard
+                        OutputBufferSettingsCard(preferences: preferences, engine: product.audioEngine)
                         presetsCard
                         followOutputCard
                         displaysCard

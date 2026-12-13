@@ -15,6 +15,8 @@ enum PreferenceKeys {
         static let coverSystemVolumePopup = "application.coverSystemVolumePopup"
         /// E16 S2: our own level indicator when a media key changes the software volume (default on).
         static let showMediaKeyIndicator = "application.showMediaKeyIndicator"
+        /// E38 I13: output buffer size in frames; absent or 0 is Auto.
+        static let outputBufferFrames = "application.outputBufferFrames"
         static let showDeveloperTools = "application.showDeveloperTools"
         /// Retired (E38 I11, owner 11 Dec 2026): held "simple" or "expert" before simple mode was withdrawn. Nothing reads
         /// it; it stays listed so "Restore default settings" and a backup restore clear a value an earlier build stored.

@@ -606,6 +606,14 @@ final class ApplicationPreferences: ObservableObject {
         didSet { defaults.set(showMediaKeyIndicator, forKey: Key.showMediaKeyIndicator) }
     }
 
+    /// E38 I13: the output buffer size (Auto by default). Pushed to the engine, which rebuilds a running transport.
+    @Published var outputBuffer: OutputBufferPreference {
+        didSet {
+            defaults.set(outputBuffer.storedFrames, forKey: Key.outputBufferFrames)
+            audioEngine?.setOutputBufferPreference(outputBuffer)
+        }
+    }
+
     private let volumeHUD = VolumeFeedbackHUDController()
     private var volumeFeedbackObservation: ObservationSubscription?
 
@@ -632,6 +640,7 @@ final class ApplicationPreferences: ObservableObject {
         ) ?? .bottomCenter
         coverSystemVolumePopup = defaults.bool(forKey: Key.coverSystemVolumePopup)
         showMediaKeyIndicator = defaults.object(forKey: Key.showMediaKeyIndicator) as? Bool ?? true
+        outputBuffer = OutputBufferPreference(storedFrames: defaults.integer(forKey: Key.outputBufferFrames))
         launchAtLoginEnabled = SMAppService.mainApp.status == .enabled
         launchAtLoginError = nil
         appearanceObservation = NSApplication.shared.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
@@ -708,6 +717,7 @@ final class ApplicationPreferences: ObservableObject {
     func apply(to audioEngine: AudioIOEngine) {
         self.audioEngine = audioEngine
         audioEngine.setSoftwareVolumeKeyStep(volumeStepResolution.keyStep)
+        audioEngine.setOutputBufferPreference(outputBuffer)
         guard !didApplyInitialPreferences else { return }
         didApplyInitialPreferences = true
         volumeFeedbackObservation = ObservationSubscription(
@@ -745,7 +755,8 @@ final class ApplicationPreferences: ObservableObject {
             },
             localAPIEnabled: defaults.bool(forKey: PreferenceKeys.Automation.localAPIEnabled),
             localAPILANEnabled: defaults.bool(forKey: PreferenceKeys.Automation.localAPILANEnabled),
-            silenceWhenProcessingOff: defaults.object(forKey: PreferenceKeys.Application.silenceWhenProcessingOff) as? Bool
+            silenceWhenProcessingOff: defaults.object(forKey: PreferenceKeys.Application.silenceWhenProcessingOff) as? Bool,
+            outputBufferFrames: defaults.object(forKey: PreferenceKeys.Application.outputBufferFrames) as? Int
         )
     }
 
@@ -760,6 +771,7 @@ final class ApplicationPreferences: ObservableObject {
         volumePopupPosition = .bottomCenter
         coverSystemVolumePopup = false
         showMediaKeyIndicator = true
+        outputBuffer = .auto
         for key in SettingsPreferenceKeys.keys { defaults.removeObject(forKey: key) }
         NotificationCenter.default.post(name: .automationPreferencesDidChange, object: nil)
     }
@@ -802,6 +814,9 @@ final class ApplicationPreferences: ObservableObject {
         if let lan = snapshot.localAPILANEnabled { defaults.set(lan, forKey: PreferenceKeys.Automation.localAPILANEnabled) }
         if let silence = snapshot.silenceWhenProcessingOff {
             defaults.set(silence, forKey: PreferenceKeys.Application.silenceWhenProcessingOff)
+        }
+        if let frames = snapshot.outputBufferFrames {
+            defaults.set(OutputBufferPreference(storedFrames: frames).storedFrames, forKey: PreferenceKeys.Application.outputBufferFrames)
         }
         // E38 I11: simple mode is withdrawn. A backup's old "simple" or "expert" is ignored, and a stale stored value
         // from an earlier build is cleared, so the full app always shows.
