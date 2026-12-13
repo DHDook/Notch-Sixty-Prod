@@ -569,6 +569,42 @@ final class LoudnessMeterTests: XCTestCase {
         }
     }
 
+    /// E38 I12: a loudness request used to drop the stereo views, so the Dashboard scope (which wants loudness and the
+    /// goniometer together) never got points. With the `stereoViews` bit it does, and a -17 dBFS programme draws points of
+    /// a real size.
+    func testLoudnessRequestKeepsTheGoniometerOnlyWithTheStereoViewsBit() throws {
+        let rate = 48_000.0
+        let roles = Self.fiveOneRoles
+        let positions = LoudnessChannelPosition.positions(for: roles)
+        func points(mask: UInt32) throws -> [ProductionGoniometerPoint] {
+            let capture = try XCTUnwrap(N60LoudnessCaptureCreate(6, 6, rate))
+            defer { N60LoudnessCaptureDestroy(capture) }
+            let worker = try XCTUnwrap(ProductionWideLoudnessWorker(
+                capture: capture, sampleRate: rate, inputPositions: positions, outputPositions: positions))
+            defer { worker.stop() }
+            worker.setDemand(mask)
+            Thread.sleep(forTimeInterval: 0.1)
+            let count = Int(rate)
+            // -17 dBFS peak (0.14), nearly mono: the right channel is 20% lower.
+            let left = (0..<count).map { Float(0.14 * sin(2 * Double.pi * 220 * Double($0) / rate)) }
+            let right = left.map { $0 * 0.8 }
+            let silent = [Float](repeating: 0, count: count)
+            let planar = [left, right, silent, silent, silent, silent]
+            return pump(capture, worker: worker, input: planar, output: planar, rate: rate).goniometer
+        }
+        let stereo = UInt32(N60_ANALYSIS_DEMAND_STEREO)
+        XCTAssertTrue(try points(mask: stereo | ProductionAnalysisDemand.loudness).isEmpty,
+                      "without the bit a feature request drops the stereo views")
+        let kept = try points(mask: stereo | ProductionAnalysisDemand.loudness | ProductionAnalysisDemand.stereoViews)
+        XCTAssertFalse(kept.isEmpty)
+        let radius = kept.map { hypot($0.x, $0.y) }.max() ?? 0
+        XCTAssertGreaterThan(radius, 0.15, "a -17 dBFS programme has points of a non-trivial radius")
+        // The core's display gain does not shrink a trace and brings a quiet one up.
+        let gain = ScopeAutoGain()
+        let drawn = gain.apply(kept)
+        XCTAssertGreaterThanOrEqual(drawn.map { hypot($0.x, $0.y) }.max() ?? 0, radius)
+    }
+
     func testWideWorkerWithoutOutputChannelsPublishesInputOnlyAndHonoursDemand() throws {
         let rate = 48_000.0
         let positions = LoudnessChannelPosition.positions(for: [.frontLeft, .frontRight, .frontCenter])

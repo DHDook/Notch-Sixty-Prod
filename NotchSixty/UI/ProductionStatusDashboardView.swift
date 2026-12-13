@@ -173,7 +173,7 @@ struct ProductionStatusDashboardView: View {
                 nowPlayingRow(state.nowPlaying)
                 entryCard
                 StereoSignatureVUMeterPanel(engine: engine)
-                loudnessLine
+                if !FeatureFlags().isEnabled(.vuFaceplate) { loudnessLine }
                 healthStrip(state.health)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: DesignSpacing.l.pt)], spacing: DesignSpacing.l.pt) {
                     ForEach(state.cards) { card in cardView(card) }
