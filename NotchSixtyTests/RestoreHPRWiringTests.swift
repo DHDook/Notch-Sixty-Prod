@@ -50,6 +50,8 @@ final class RestoreHPRWiringTests: XCTestCase {
     }
 
     func testBothFlagsOnPublishTheSeparationStageWithMappedParametersAtEveryRate() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
         for rate in rates {
             let d = dynamicsOn()
             let spec = try graph(d, rate: rate)
@@ -92,6 +94,8 @@ final class RestoreHPRWiringTests: XCTestCase {
     }
 
     func testTheLipSyncTotalGrowsByTheSeparationLatencyOnlyWhilePlaying() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
         for rate in rates {
             let off = try UnifiedGraphHost(spec: try graph(DynamicsConfiguration(), rate: rate)).latencyFrames
             let on = try UnifiedGraphHost(spec: try graph(dynamicsOn(), rate: rate)).latencyFrames
@@ -112,6 +116,8 @@ final class RestoreHPRWiringTests: XCTestCase {
     }
 
     func testLiveEditsPostWithoutARebuild() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
         var d = dynamicsOn()
         let host = try UnifiedGraphHost(spec: try graph(d, rate: 48_000))
         d.dynamicsRestore.attacksPercent = -60
@@ -187,6 +193,8 @@ final class RestoreHPRWiringTests: XCTestCase {
     /// G77: the translator, the crossover budget and the card's reason count the same lanes (program lanes plus subwoofer lanes), so a
     /// layout over the Q32 cap gets no stage, no budget share and the lane-cap reason together.
     func testOneLaneCountSourceForTheTranslatorTheBudgetAndTheReasonG77() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
         for layout in [OutputProgramLayout.stereo, .threeOne, .fiveOne, .sevenOne, .sevenOneFour, .nineOneSix] {
             let shape = try XCTUnwrap(UnifiedGraphLayoutShape(roles: layout.roles))
             for subs in 0...2 {
@@ -215,6 +223,8 @@ final class RestoreHPRWiringTests: XCTestCase {
     /// applied graph, no session yet), a wide layout over the lane cap and an audition side with the module off all reserve the
     /// right frames; without them the live engine's are used (no applied graph: nothing reserved).
     func testTheRoutedPhasePolicyReservesTheBuiltGraphsRestoreFramesG77() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
         flags.setEnabled(true, for: .crossoverPhaseModes)
         let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: []))
         try engine.replaceDynamicsConfiguration(dynamicsOn())
@@ -234,6 +244,8 @@ final class RestoreHPRWiringTests: XCTestCase {
 
     /// G82: with `e38.restore-separation` forced off (the escape hatch) a module switched on gives the card a reason, not a silent no-op.
     func testTheSeparationFlagForcedOffGivesTheCardAReasonG82() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment[FeatureFlags.graduatedOffEnvironmentKey] == "1",
+                      "needs a graduated flag on; the nightly flags-off matrix (FC1) covers the flags-off path elsewhere")
         let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: []))
         try engine.replaceDynamicsConfiguration(dynamicsOn())
         XCTAssertNil(engine.restoreUnavailableReason(sampleRate: 48_000))
