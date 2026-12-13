@@ -783,6 +783,7 @@ graduated in its last slice, and is added to this section by its first slice PR.
   - [ ] S24 `e38/eq-design-off-main`: EQ FIR design off the main actor on the engine apply paths (prewarm partner, transport start, EQ/playback apply, profile state apply, graph translation, sync replaceStereoEQConfiguration callers); needs-owner, realtime-reviewer (G90)
   - I11 Remove simple mode (owner decision, 11 Dec 2026; `docs/epics/E38.md` I11)
     - [x] S21 `e38/remove-simple-mode` (needs-owner: removes a user-visible feature): the Simple/Expert choice is gone, everyone gets the full app; old stored or backed-up "simple" loads cleanly; `e12.simple-expert-modes` unread until FC
+    - [x] S25 `e38/simple-setup-no-mic` (low-risk; I12): Simple setup replaces Quick setup on the dashboard banner: output, Stereo or Stereo + sub (80 Hz crossover, editable), optional levels by ear (-30 to -6 dBFS) and a summary, no microphone and no measuring; Full after Simple keeps the choices (G120 scoped, G122 bench in E22 S4)
 
 ### E23 Legacy engine removal
 

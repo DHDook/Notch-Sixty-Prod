@@ -531,7 +531,7 @@ struct ProductionRootView: View {
         return AnyView(SystemSetupEntryCard(
             availability: availability,
             start: { guidedSetupPreset = .full; guidedSetupEntry = .fresh; showingGuidedSetup = true },
-            startQuick: FeatureFlags().isEnabled(.setupFlow) ? { guidedSetupPreset = .quick; guidedSetupEntry = .fresh; showingGuidedSetup = true } : nil,
+            startSimple: FeatureFlags().isEnabled(.setupFlow) ? { guidedSetupPreset = .simple; guidedSetupEntry = .fresh; showingGuidedSetup = true } : nil,
             openHeadphones: { navigation.navigate(to: .headphones) },
             startEntry: { guidedSetupPreset = .full; guidedSetupEntry = $0; showingGuidedSetup = true }))
     }
