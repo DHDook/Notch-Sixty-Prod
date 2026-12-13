@@ -548,6 +548,12 @@ extension MeasurementCore {
         return (x, y)
     }
 
+    /// E38 I12: the Dashboard scope's display gain (core peak follower, fast attack, slow release, capped). `follower` is the
+    /// caller's follower state, starting at 0.
+    static func scopeGain(follower: inout Float, x: [Float], y: [Float], elapsedSeconds: Double) -> Float {
+        n60_measure_scope_gain(&follower, x, y, UInt64(min(x.count, y.count)), Float(elapsedSeconds))
+    }
+
     static func analyserDecibels(amplitudes: [Double]) -> [Float] {
         var db = [Float](repeating: 0, count: amplitudes.count)
         n60_measure_analyser_amplitude_to_db(amplitudes, UInt64(amplitudes.count), &db)

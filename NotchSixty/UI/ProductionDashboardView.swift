@@ -50,12 +50,15 @@ struct ProductionDashboardView: View {
 
                 // One grid for every card: equal-width columns share their edges and each row has one height.
                 ViewThatFits(in: .horizontal) {
-                    cardLayout(summaryColumns: 3).frame(minWidth: 1_180)
+                    cardLayout(summaryColumns: 3, controlColumns: controlCardCount == 3 ? 3 : 2).frame(minWidth: 1_180)
                     cardLayout(summaryColumns: 2).frame(minWidth: 820)
                     cardLayout(summaryColumns: 1, controlColumns: 1)
                 }
             }
     }
+
+    /// E38 I12: with the faceplate on, master volume lives on the VU faceplate's left wing, so the grid has no copy.
+    private var controlCardCount: Int { FeatureFlags().isEnabled(.vuFaceplate) ? 3 : 4 }
 
     private var dashboardCards: [AnyView] {
         func fill<V: View>(_ v: V) -> AnyView { AnyView(v) }
@@ -64,7 +67,7 @@ struct ProductionDashboardView: View {
         }
         return [
             surface(audioControls),
-            fill(masterControls),
+        ] + (FeatureFlags().isEnabled(.vuFaceplate) ? [] : [fill(masterControls)]) + [
             surface(gainControls),
             surface(balanceControls),
             fill(summaryCard(title: "Playback Path", text: playbackPathSummary, systemImage: "point.3.connected.trianglepath.dotted")),
@@ -82,8 +85,8 @@ struct ProductionDashboardView: View {
     private func cardLayout(summaryColumns: Int, controlColumns: Int = 2) -> some View {
         let cards = dashboardCards
         return VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
-            cardGrid(Array(cards[0..<4]), columns: controlColumns)
-            cardGrid(Array(cards[4...]), columns: summaryColumns)
+            cardGrid(Array(cards[0..<controlCardCount]), columns: controlColumns)
+            cardGrid(Array(cards[controlCardCount...]), columns: summaryColumns)
         }
     }
 
@@ -333,7 +336,7 @@ struct ProductionDashboardView: View {
             }
         }
         .padding(DesignSpacing.m.pt)
-        .help("Left/right balance. Centre is unity on both channels. Double-click to recentre.")
+        .help("Left/right balance. Center is unity on both channels. Double-click to re-center.")
     }
 
     static func decibelReadout(_ db: Double) -> String {
@@ -344,8 +347,15 @@ struct ProductionDashboardView: View {
 
     static func balanceReadout(_ balance: Double) -> String {
         let percent = Int((abs(balance) * 100).rounded())
-        if percent == 0 { return "Centre" }
+        if percent == 0 { return "Center" }
         return balance < 0 ? "L \(percent)" : "R \(percent)"
+    }
+
+    /// The row's readout shows only an offset ("L 20"); at center it is empty and the slider's hover text says Center
+    /// (owner, 12 Dec 2026).
+    static func balanceRowReadout(_ balance: Double) -> String {
+        let readout = balanceReadout(balance)
+        return readout == "Center" ? "" : readout
     }
 
     private func summaryCard(

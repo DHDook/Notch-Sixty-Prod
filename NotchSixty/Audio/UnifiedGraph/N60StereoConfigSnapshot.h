@@ -97,6 +97,9 @@ typedef struct {
     N60ConvolutionGraphState convolution;
     N60ConvolutionGraphState roomCorrection;
     N60ConvolutionGraphState speakerIR;
+    /* E38 S27: keep the IMAGE stage (parked, stereo mode) in the graph even with no image setting on, so a Mono switch
+       turned off glides back instead of dropping the stage. */
+    bool imageStageHeld;
 } N60DSPGraphSnapshot;
 
 /// Tests and small tools; the app builds the snapshot in heap storage with `N60DSPGraphSnapshotInitUnity` (E23 G114).

@@ -265,7 +265,7 @@ struct ProductionProcessingStatus: Equatable {
 }
 
 @MainActor
-private enum ProductionOutputVUMeterDemand {
+enum ProductionOutputVUMeterDemand {
     private static var activeRequests: Set<UUID> = []
 
     static func acquire() -> UUID {
@@ -613,19 +613,21 @@ struct ProductionRootView: View {
         case .system:
             systemArea
         case .dashboard:
-            if FeatureFlags().isEnabled(.dashboardRemote) {
-                ProductionStatusDashboardView(
-                    engine: engine, profiles: product.profiles, navigation: navigation,
-                    failsafeMessage: ActiveSpeakerFailsafe.message(failsafeVerdict, launch: true),
-                    resume: product.resume,
-                    acoustics: AcousticsStatusSource(
-                        ambient: product.ambientCompensation, quietZone: product.activeQuietZone,
-                        microphone: product.calibration, mimoTreatment: product.mimoTreatment),
-                    overload: product.overloadStepDown,
-                    processingOff: product.processingOffSilence,
-                    entryCard: setupEntryCard)
-            } else {
-                ProductionDashboardView(engine: engine, entryCard: setupEntryCard)
+            Group {
+                if FeatureFlags().isEnabled(.dashboardRemote) {
+                    ProductionStatusDashboardView(
+                        engine: engine, profiles: product.profiles, navigation: navigation,
+                        failsafeMessage: ActiveSpeakerFailsafe.message(failsafeVerdict, launch: true),
+                        resume: product.resume,
+                        acoustics: AcousticsStatusSource(
+                            ambient: product.ambientCompensation, quietZone: product.activeQuietZone,
+                            microphone: product.calibration, mimoTreatment: product.mimoTreatment),
+                        overload: product.overloadStepDown,
+                        processingOff: product.processingOffSilence,
+                        entryCard: setupEntryCard)
+                } else {
+                    ProductionDashboardView(engine: engine, entryCard: setupEntryCard)
+                }
             }
         case .equalizer:
             ProductionEqualizerView(
@@ -1060,6 +1062,15 @@ struct StereoSignatureVUMeterPanel: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        if FeatureFlags().isEnabled(.vuFaceplate) {
+            VUFaceplatePanel(engine: engine)
+        } else {
+            legacyBody
+        }
+    }
+
+    /// The panel before E38 I12 (flag `e38.vu-faceplate` off), kept until the flag-cleanup phase.
+    @ViewBuilder private var legacyBody: some View {
         // The meter switch and calibration note sit on the housing's lower
         // corners, either side of the branding, like a faceplate's legends.
         let palette = StereoSignatureVUPalette(darkAppearance: colorScheme == .dark)
@@ -1135,11 +1146,19 @@ struct StereoSignatureVUMeterPanel: View {
     }
 }
 
-// Mirrors the approved app icons (DockIconDark / DockIconLight): dark mode is
-// an espresso body with a cream face, light mode an ivory body with a black
-// face; both use a glowing gold bezel, a glass lens with a top glare, and an
-// orange needle whose pivot sits below the window. Pure SwiftUI presentation:
-// no meter DSP, calibration, kinetics, scale geometry or audio changes.
+// Colours sampled from the shipped app icons (Assets.xcassets/DockIconLight and DockIconDark, @2x PNG): body and
+// face by pixel average, ticks, needle, hot scale and engraving by the median of the strongest pixels on that
+// element. Dark mode is an espresso body with a cream face and black scale, light mode an ivory body with a black
+// face and cream scale; both have the body curving down into each window (no gold rim; owner, 12 Dec 2026), a glass lens with a
+// top glare and an orange needle whose pivot sits below the window. The comment beside each value is the sampled
+// icon hex. Pure SwiftUI presentation: no meter DSP, calibration, kinetics, scale geometry or audio changes.
+/// A faceplate colour sampled from the icons, drawn the way the Dock draws the untagged icon PNGs: device RGB, with no
+/// colour matching. In sRGB the same numbers come out lighter than the Dock icon on displays whose profile lifts darks
+/// (owner, 12 Dec 2026); in device RGB the plate and the icon always match.
+func iconColor(red: Double, green: Double, blue: Double) -> Color {
+    Color(nsColor: NSColor(deviceRed: red, green: green, blue: blue, alpha: 1))
+}
+
 struct StereoSignatureVUPalette {
     let housing: [Color]
     let housingRim: Color
@@ -1149,59 +1168,53 @@ struct StereoSignatureVUPalette {
     let hotScale: Color
     let legend: Color
     let branding: Color
+    /// The NOTCH SIXTY logo: the opposite mode's body colour, as on the icons (espresso on the champagne plate, champagne on the espresso one).
+    let logo: Color
     let brandingHighlight: Color
-    let bezelGold: [Color]
-    let bezelGlow: Color
     let glassGlare: Double
-    let needle = Color(red: 1.00, green: 0.40, blue: 0.06)
+    let needle: Color
 
     init(darkAppearance: Bool) {
-        bezelGold = [
-            Color(red: 1.00, green: 0.88, blue: 0.62),
-            Color(red: 0.78, green: 0.52, blue: 0.24),
-            Color(red: 0.42, green: 0.25, blue: 0.10),
-            Color(red: 0.86, green: 0.62, blue: 0.32),
-        ]
-        bezelGlow = Color(red: 1.00, green: 0.70, blue: 0.32)
         if darkAppearance {
-            // DockIconDark: espresso body, cream face, near-black scale.
             housing = [
-                Color(red: 0.31, green: 0.24, blue: 0.20),
-                Color(red: 0.22, green: 0.17, blue: 0.14),
-                Color(red: 0.15, green: 0.11, blue: 0.09),
+                iconColor(red: 0.229, green: 0.159, blue: 0.121), // #3B281F body at 15% height
+                iconColor(red: 0.221, green: 0.151, blue: 0.112), // #38271D body at 57% height
+                iconColor(red: 0.175, green: 0.115, blue: 0.083), // #2D1D15 body at 88% height
             ]
-            housingRim = Color(red: 0.62, green: 0.52, blue: 0.45)
+            housingRim = iconColor(red: 0.879, green: 0.842, blue: 0.824) // #E0D7D2 polished top edge
             face = [
-                Color(red: 0.99, green: 0.97, blue: 0.91),
-                Color(red: 0.95, green: 0.92, blue: 0.84),
+                iconColor(red: 0.991, green: 0.958, blue: 0.876), // #FDF4DF face centre
+                iconColor(red: 0.946, green: 0.873, blue: 0.777), // #F1DFC6 face bottom edge
             ]
-            faceVignette = Color(red: 0.55, green: 0.47, blue: 0.36)
-            scale = Color(red: 0.08, green: 0.06, blue: 0.05)
-            hotScale = Color(red: 0.80, green: 0.06, blue: 0.05)
-            legend = Color(red: 0.25, green: 0.20, blue: 0.16)
-            branding = Color(red: 0.95, green: 0.90, blue: 0.80)
+            faceVignette = iconColor(red: 0.874, green: 0.820, blue: 0.753) // #DFD1C0 face corner
+            scale = iconColor(red: 0.000, green: 0.000, blue: 0.000) // #000000 ticks and numerals
+            hotScale = iconColor(red: 0.784, green: 0.008, blue: 0.006) // #C80201 red ticks
+            legend = scale
+            branding = iconColor(red: 0.992, green: 0.953, blue: 0.890) // #FDF3E3 engraving
+            logo = iconColor(red: 0.904, green: 0.877, blue: 0.836) // #E7E0D5 champagne, the light icon's body
             brandingHighlight = .black.opacity(0.55)
             glassGlare = 0.55
         } else {
-            // DockIconLight: ivory body, black face, cream scale.
             housing = [
-                Color(red: 0.97, green: 0.96, blue: 0.92),
-                Color(red: 0.92, green: 0.90, blue: 0.85),
-                Color(red: 0.85, green: 0.82, blue: 0.76),
+                iconColor(red: 0.907, green: 0.879, blue: 0.837), // #E7E0D5 body at 15% height
+                iconColor(red: 0.904, green: 0.877, blue: 0.836), // #E7E0D5 body at 57% height
+                iconColor(red: 0.868, green: 0.840, blue: 0.796), // #DDD6CB body at 88% height
             ]
-            housingRim = .white
+            housingRim = iconColor(red: 0.997, green: 0.988, blue: 0.957) // #FEFCF4 polished top edge
             face = [
-                Color(red: 0.16, green: 0.155, blue: 0.15),
-                Color(red: 0.06, green: 0.06, blue: 0.06),
+                iconColor(red: 0.096, green: 0.097, blue: 0.095), // #191918 face centre
+                iconColor(red: 0.090, green: 0.081, blue: 0.068), // #171511 face bottom edge
             ]
-            faceVignette = .black
-            scale = Color(red: 0.97, green: 0.94, blue: 0.86)
-            hotScale = Color(red: 1.00, green: 0.10, blue: 0.08)
-            legend = Color(red: 0.86, green: 0.82, blue: 0.74)
-            branding = Color(red: 0.36, green: 0.22, blue: 0.12)
+            faceVignette = iconColor(red: 0.092, green: 0.077, blue: 0.058) // #17140F face left edge
+            scale = iconColor(red: 0.997, green: 0.974, blue: 0.909) // #FEF8E8 ticks and numerals
+            hotScale = iconColor(red: 0.986, green: 0.010, blue: 0.022) // #FB0306 red ticks
+            legend = scale
+            branding = iconColor(red: 0.216, green: 0.094, blue: 0.016) // #371804 engraving
+            logo = iconColor(red: 0.221, green: 0.151, blue: 0.112) // #38271D espresso, the dark icon's body
             brandingHighlight = .white.opacity(0.85)
             glassGlare = 0.26
         }
+        needle = iconColor(red: 0.992, green: 0.420, blue: 0.006) // #FD6B02 needle, both icons
     }
 }
 
@@ -1228,58 +1241,12 @@ private struct StereoSignatureVUWindow {
     var cornerRadius: CGFloat { rect.height * 0.16 }
 }
 
-struct StereoSignatureVUMeter: View {
-    let leftVU: Double
-    let rightVU: Double
+/// The cream (or espresso) housing with its polished rim, shared by the meter and the faceplate.
+struct StereoSignatureVUHousing: View {
+    let palette: StereoSignatureVUPalette
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        GeometryReader { proxy in
-            let width = proxy.size.width
-            let height = proxy.size.height
-            // Two icon-style windows side by side; the housing is 1.10 units
-            // tall: window from 0.15 to 0.70, branding centred at 0.92.
-            let unit = min(height / 1.10, width * 0.25)
-            let windowTop = unit * 0.15
-            let pivotY = windowTop + unit * StereoSignatureVUWindow.headroomInUnits
-                + unit * StereoSignatureVUWindow.radiusInUnits * 0.985
-            let leftCenter = CGPoint(x: width * 0.263, y: pivotY)
-            let rightCenter = CGPoint(x: width * 0.737, y: pivotY)
-            let palette = StereoSignatureVUPalette(darkAppearance: colorScheme == .dark)
-            let windows = [
-                StereoSignatureVUWindow(center: leftCenter, unit: unit),
-                StereoSignatureVUWindow(center: rightCenter, unit: unit),
-            ]
-
-            ZStack {
-                housing(palette: palette)
-
-                ForEach(0..<2, id: \.self) { index in
-                    meterWindow(
-                        windows[index],
-                        vu: index == 0 ? leftVU : rightVU,
-                        legend: index == 0 ? "LEFT" : "RIGHT",
-                        palette: palette,
-                        size: proxy.size
-                    )
-                }
-
-                Text("NOTCH SIXTY")
-                    .font(.system(size: max(13, height * 0.085), weight: .regular, design: .default))
-                    .tracking(max(4, height * 0.032))
-                    .foregroundStyle(palette.branding)
-                    .shadow(color: palette.brandingHighlight, radius: 0, y: colorScheme == .dark ? -0.8 : 0.9)
-                    .position(x: width * 0.50, y: height * 0.836)
-            }
-        }
-        .aspectRatio(4 / 1.10, contentMode: .fit)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Stereo output VU meter")
-        .accessibilityValue("Left \(leftVU, specifier: "%.1f") VU, right \(rightVU, specifier: "%.1f") VU")
-    }
-
-    @ViewBuilder
-    private func housing(palette: StereoSignatureVUPalette) -> some View {
         let shape = RoundedRectangle(cornerRadius: 30, style: .continuous)
         shape
             .fill(LinearGradient(colors: palette.housing, startPoint: .top, endPoint: .bottom))
@@ -1300,6 +1267,103 @@ struct StereoSignatureVUMeter: View {
                 )
             }
             .shadow(color: .black.opacity(colorScheme == .dark ? 0.45 : 0.22), radius: 14, y: 6)
+    }
+}
+
+struct StereoSignatureVUMeter: View {
+    let leftVU: Double
+    let rightVU: Double
+    /// E38 I12: the faceplate draws one housing round the meters and wings, so it asks the meter not to draw its own.
+    var drawsHousing = true
+    /// E38 I12: over-range lamp brightness (0...1) for the left and right windows; empty draws no lamps.
+    var overLamps: [Double] = []
+    /// E38 I12: the faceplate brand mark (Futura, wide tracking); false keeps the original mark.
+    var faceplateBrand = false
+    /// E38 I12: the faceplate's own Light/Dark switch; nil follows the app appearance.
+    var faceplateDark: Bool? = nil
+    @Environment(\.colorScheme) private var colorScheme
+
+    /// The mode the meter draws in: the faceplate switch when set, otherwise the app appearance.
+    static func drawsDark(faceplateDark: Bool?, appDark: Bool) -> Bool { faceplateDark ?? appDark }
+    private var dark: Bool { Self.drawsDark(faceplateDark: faceplateDark, appDark: colorScheme == .dark) }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            let height = proxy.size.height
+            // Two icon-style windows side by side; the housing is 1.10 units
+            // tall: window from 0.15 to 0.70, branding centred at 0.92.
+            let unit = min(height / 1.10, width * 0.25)
+            let windowTop = unit * 0.15
+            let pivotY = windowTop + unit * StereoSignatureVUWindow.headroomInUnits
+                + unit * StereoSignatureVUWindow.radiusInUnits * 0.985
+            let leftCenter = CGPoint(x: width * VUFaceplateLayout.leftMeterCentre, y: pivotY)
+            let rightCenter = CGPoint(x: width * VUFaceplateLayout.rightMeterCentre, y: pivotY)
+            let palette = StereoSignatureVUPalette(darkAppearance: dark)
+            let windows = [
+                StereoSignatureVUWindow(center: leftCenter, unit: unit),
+                StereoSignatureVUWindow(center: rightCenter, unit: unit),
+            ]
+
+            ZStack {
+                if drawsHousing { StereoSignatureVUHousing(palette: palette) }
+
+                ForEach(0..<2, id: \.self) { index in
+                    meterWindow(
+                        windows[index],
+                        vu: index == 0 ? leftVU : rightVU,
+                        legend: index == 0 ? "LEFT" : "RIGHT",
+                        palette: palette,
+                        size: proxy.size
+                    )
+                }
+
+                if overLamps.count == 2 {
+                    ForEach(0..<2, id: \.self) { index in
+                        let rect = windows[index].rect
+                        VStack(spacing: 1) {
+                            VULamp(brightness: overLamps[index], color: .red, diameter: 8)
+                            Text("OVER").font(.system(size: 5.5, weight: .bold, design: .rounded))
+                                .foregroundStyle(palette.legend.opacity(0.8))
+                        }
+                        .position(x: rect.maxX - 18, y: rect.minY + 17)
+                        .help(VUFaceplateText.overLampTooltip)
+                    }
+                }
+
+                if faceplateBrand {
+                    let size = max(13, height * 0.085)
+                    Text("NOTCH SIXTY")
+                        .font(VUFaceplateText.brandFont(size: size))
+                        .tracking(VUFaceplateText.brandTracking(size: size))
+                        .foregroundStyle(palette.logo)
+                        .shadow(color: palette.brandingHighlight, radius: 0, y: dark ? -0.8 : 0.9)
+                        .position(x: width * 0.50, y: height * 0.836)
+                    // The reference legend sits just under the left meter window, starting at its left edge, so it reads as
+                    // that meter's caption (owner, 12 Dec 2026).
+                    let leftWindow = windows[0].rect
+                    Text(VUFaceplateText.legend)
+                        .font(DesignType.caption.font.weight(.semibold).monospacedDigit())
+                        .tracking(1.2)
+                        .foregroundStyle(palette.branding.opacity(0.75))
+                        .fixedSize()
+                        .frame(width: leftWindow.width, alignment: .leading)
+                        .position(x: leftWindow.midX, y: leftWindow.maxY + 14)
+                        .accessibilityLabel("Output meters, 0 VU equals −18 dBFS")
+                } else {
+                    Text("NOTCH SIXTY")
+                        .font(.system(size: max(13, height * 0.085), weight: .regular, design: .default))
+                        .tracking(max(4, height * 0.032))
+                        .foregroundStyle(palette.logo)
+                        .shadow(color: palette.brandingHighlight, radius: 0, y: dark ? -0.8 : 0.9)
+                        .position(x: width * 0.50, y: height * 0.836)
+                }
+            }
+        }
+        .aspectRatio(4 / 1.10, contentMode: .fit)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Stereo output VU meter")
+        .accessibilityValue("Left \(leftVU, specifier: "%.1f") VU, right \(rightVU, specifier: "%.1f") VU")
     }
 
     @ViewBuilder
@@ -1337,7 +1401,7 @@ struct StereoSignatureVUMeter: View {
                     center: window.center,
                     scaleRadius: window.scaleRadius,
                     unit: window.unit,
-                    darkAppearance: colorScheme == .dark
+                    darkAppearance: dark
                 )
                 .equatable()
 
@@ -1406,30 +1470,43 @@ struct StereoSignatureVUMeter: View {
                 .position(x: rect.midX, y: rect.midY)
                 .allowsHitTesting(false)
 
-            // Glowing gold bezel with an inner dark seat, as on the icon.
-            windowShape
-                .stroke(
-                    AngularGradient(
-                        colors: palette.bezelGold + [palette.bezelGold[0]],
-                        center: .center
-                    ),
-                    lineWidth: 3.2
-                )
-                .overlay {
-                    windowShape
-                        .inset(by: 2.4)
-                        .stroke(.black.opacity(0.65), lineWidth: 1.2)
-                }
-                .overlay {
-                    windowShape
-                        .inset(by: -2.6)
-                        .stroke(.black.opacity(colorScheme == .dark ? 0.55 : 0.25), lineWidth: 1.4)
-                }
-                .shadow(color: palette.bezelGlow.opacity(0.65), radius: 5)
-                .shadow(color: palette.bezelGlow.opacity(0.30), radius: 12)
-                .frame(width: rect.width, height: rect.height)
-                .position(x: rect.midX, y: rect.midY)
-                .allowsHitTesting(false)
+            // The body curves down into the window, as on the icon's housing (no gold rim; owner, 12 Dec 2026): the
+            // upper lip is in shade and the lower lip catches the light, with a dark seat where the curve meets the glass.
+            ZStack {
+                windowShape
+                    .inset(by: -3.5)
+                    .stroke(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .black.opacity(dark ? 0.70 : 0.38), location: 0),
+                                .init(color: .black.opacity(dark ? 0.30 : 0.12), location: 0.45),
+                                .init(color: .white.opacity(dark ? 0.06 : 0.30), location: 0.75),
+                                .init(color: .white.opacity(dark ? 0.22 : 0.95), location: 1),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 7
+                    )
+                    .blur(radius: 1.6)
+                windowShape
+                    .inset(by: -5.5)
+                    .stroke(.black.opacity(dark ? 0.35 : 0.12), lineWidth: 1)
+                    .blur(radius: 0.8)
+                windowShape
+                    .stroke(.black.opacity(dark ? 0.85 : 0.60), lineWidth: 1.4)
+                // Shade the top of the glass where the lip overhangs it.
+                windowShape
+                    .stroke(
+                        LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .top, endPoint: .init(x: 0.5, y: 0.35)),
+                        lineWidth: 8
+                    )
+                    .blur(radius: 3)
+                    .clipShape(windowShape)
+            }
+            .frame(width: rect.width, height: rect.height)
+            .position(x: rect.midX, y: rect.midY)
+            .allowsHitTesting(false)
         }
     }
 
@@ -1578,20 +1655,7 @@ struct MasterVolumeFaderScale: View {
     /// The scale follows the volume step mode, like the readout: dB marks
     /// evenly spaced on the dB-linear fader, percent marks otherwise.
     private var marks: [(label: String, position: Double)] {
-        guard decibelLinear else {
-            return VolumeFeedbackPresentation.faderTickPercents.map {
-                ("\($0)", Double($0) / 100)
-            }
-        }
-        return [(VolumeFeedbackPresentation.faderTickLabel(nil), 0)]
-            + VolumeFeedbackPresentation.decibelFaderTickDecibels.reversed().map {
-                (
-                    VolumeFeedbackPresentation.faderTickLabel($0),
-                    MasterVolumeConfiguration.decibelFaderPosition(
-                        forLevel: MasterVolumeConfiguration.level(forSoftwareTaperDB: $0)
-                    )
-                )
-            }
+        MasterVolumeFaderMapping(decibelLinear: decibelLinear, softwareControl: true).scaleMarks()
     }
 
     var body: some View {

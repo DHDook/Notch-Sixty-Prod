@@ -7,6 +7,8 @@ enum PreferenceKeys {
         static let appearance = "application.appearance"
         static let presence = "application.presence"
         static let volumeStepResolution = "application.volumeStepResolution"
+        /// E38 S26: the newest session event (seconds since 1970) the user dismissed from the Dashboard events banner.
+        static let dashboardEventsDismissedThrough = "application.dashboardEventsDismissedThrough"
         static let showVolumeInMenuBar = "application.showVolumeInMenuBar"
         static let showVolumePopup = "application.showVolumePopup"
         static let volumePopupPosition = "application.volumePopupPosition"
@@ -31,6 +33,8 @@ enum PreferenceKeys {
 
     static let abComparisonEnabled = "toolbar.abComparisonEnabled"
     static let vuMetersEnabled = "production.vuMetersEnabled"
+    /// The VU faceplate's style override ("" follows the app, "dark" or "light" forces it); UI only (E38 I12).
+    static let vuFaceplateStyle = "production.vuFaceplateStyle"
     /// E4 S7: measured Quiet Zone round trips, per interface, rate and buffer.
     static let quietZoneMeasuredLatency = "quietZone.measuredLatency"
     /// E4 S20: the anti-noise cap earned per output, microphone, rate and output gain.

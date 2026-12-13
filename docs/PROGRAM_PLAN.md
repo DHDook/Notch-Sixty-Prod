@@ -783,9 +783,12 @@ graduated in its last slice, and is added to this section by its first slice PR.
   - [ ] S24 `e38/eq-design-off-main`: EQ FIR design off the main actor on the engine apply paths (prewarm partner, transport start, EQ/playback apply, profile state apply, graph translation, sync replaceStereoEQConfiguration callers); needs-owner, realtime-reviewer (G90)
   - I13 Output buffer size setting (owner decision, 12 Dec 2026; `docs/epics/E38.md` I13)
     - [x] S25 `e38/output-buffer-size` (needs-owner: Core Audio transport): Settings Output Buffer card, Auto or fixed 64 to 4096 frames, applied at transport start; low-latency profile keeps priority; bench in E22 S4 'E38 I13 bench checks'
+  - [x] S26 `e38/vu-faceplate-wings` (I12, low-risk; flag `e38.vu-faceplate` added and graduated): Dashboard VU housing widened to a 1,150 pt faceplate with master volume fader and mute, loudness displays and lamps, centred METERS lever (owner, 12 Dec 2026); look check in E22 S4 (G92)
   - I11 Remove simple mode (owner decision, 11 Dec 2026; `docs/epics/E38.md` I11)
     - [x] S21 `e38/remove-simple-mode` (needs-owner: removes a user-visible feature): the Simple/Expert choice is gone, everyone gets the full app; old stored or backed-up "simple" loads cleanly; `e12.simple-expert-modes` unread until FC
     - [x] S25 `e38/simple-setup-no-mic` (low-risk; I12): Simple setup replaces Quick setup on the dashboard banner: output, Stereo or Stereo + sub (80 Hz crossover, editable), optional levels by ear (-30 to -6 dBFS) and a summary, no microphone and no measuring; Full after Simple keeps the choices (G120 scoped, G122 bench in E22 S4)
+  - I13 Dashboard events banner (owner, 12 Dec 2026; `docs/epics/E38.md`)
+    - [x] S26 `e38/dashboard-events-dismiss` (low-risk): the "events in the last day" banner can be dismissed until a newer event arrives; action banners unchanged
 
 ### E23 Legacy engine removal
 

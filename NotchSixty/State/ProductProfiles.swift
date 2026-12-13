@@ -588,7 +588,10 @@ struct PlaybackSystemControlState: Codable, Equatable, Sendable {
     /// E14 S2: the system upmix. Optional so profiles saved before S2 decode (nil reads as off, strength 0.5).
     private var upmixEnabledStored: Bool?
     private var upmixStrengthStored: Double?
+    /// E38 S27: the Mono switch. Optional so profiles and presets saved before it decode (nil reads as off).
+    private var monoOutputStored: Bool?
 
+    var monoOutput: Bool { monoOutputStored ?? false }
     var upmixEnabled: Bool { upmixEnabledStored ?? false }
     var upmixStrength: Double { upmixStrengthStored ?? PlaybackControlConfiguration.defaultUpmixStrength }
 
@@ -598,6 +601,7 @@ struct PlaybackSystemControlState: Codable, Equatable, Sendable {
              symmetryBalancePosition
         case upmixEnabledStored = "upmixEnabled"
         case upmixStrengthStored = "upmixStrength"
+        case monoOutputStored = "monoOutput"
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -607,6 +611,7 @@ struct PlaybackSystemControlState: Codable, Equatable, Sendable {
             && lhs.interChannelDelayMs == rhs.interChannelDelayMs
             && lhs.upmixEnabled == rhs.upmixEnabled
             && lhs.upmixStrength == rhs.upmixStrength
+            && lhs.monoOutput == rhs.monoOutput
     }
 
     init(_ playback: PlaybackControlConfiguration = PlaybackControlConfiguration()) {
@@ -616,6 +621,7 @@ struct PlaybackSystemControlState: Codable, Equatable, Sendable {
         interChannelDelayMs = playback.interChannelDelayMs
         upmixEnabledStored = playback.upmixEnabled
         upmixStrengthStored = playback.upmixStrength
+        monoOutputStored = playback.monoOutput
     }
 
     func applying(to base: PlaybackControlConfiguration) -> PlaybackControlConfiguration {
@@ -626,6 +632,9 @@ struct PlaybackSystemControlState: Codable, Equatable, Sendable {
         result.interChannelDelayMs = interChannelDelayMs
         result.upmixEnabled = upmixEnabled
         result.upmixStrength = upmixStrength
+        result.monoOutput = monoOutput
+        // E38 S27: a profile that turns Mono off must glide out, so the graph keeps the stage once Mono has been on.
+        result.monoStageHeld = base.monoStageHeld || base.monoOutput || monoOutput
         return result
     }
 }
