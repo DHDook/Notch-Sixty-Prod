@@ -76,12 +76,13 @@ platforms; E6 (the unified graph) is the critical path, because eleven later epi
 | E36 | Optional virtual audio driver add-on (owner, 21 Nov 2026; was V2-1; does not gate v1) | 4 (optional) | E25 S8a, E31, E12 S23; E18 website for the download | Claude Code (Mac) + driver repository + bench | The app reads its own virtual device as a second input path beside the tap, switches cleanly, reports its delay to macOS, and the device goes away when the app stops; tap stays the default |
 | E37 | Multi-DAC clock sync (owner, 30 Nov 2026) | 4 | E8, E24 S5b2 (bench parts: E22) | Claude Code (Mac) | Every satellite DAC is sample-locked by our own measured resampler or passed through bit-exact on a shared clock; the master is chosen by what each device carries; the fixed offset between devices is measured and compensated; health and routing guidance are on the routing editor |
 | E38 | v1 follow-ups (owner, 4 Dec 2026) | 4 | the closed epic each item follows; I1: E11, E24 (bench parts: E22) | Claude Code (Mac) | Every admitted one-off item is reachable from the shipped UI with its `e38.*` flag graduated; I1: a moving-mic power average saved as a magnitude-only measurement and usable as the room-correction and target source |
+| E39 | Multi-DAC output groups and output routing page (owner, 13 Dec 2026) | 4 | E8, E25, E37, E38 S25 (bench parts: E22) | Claude Code (Mac) | One output from up to eight devices with one clock leader; the Output Routing page and Full setup edit the same speakers and wiring; common rate or a named refusal; offset checked at every start; any lost device stops and waits; measurement through the whole group; ANC and MIMO only on shared clocks |
 | E23 | Legacy engine removal | 4 | E6 (incl. S12a–S12h), E4 S11, E7–E17 | Claude Code (Mac) | `N60RenderKernel`, the old N-channel path and the `e6.*` flags are gone; full suite green |
 | E22 | Hardware validation | 4 | all software epics | Bench | Every deferred bench check and owner acceptance check (including those that no longer gate a flag graduation) passes on `main` at every rate |
 | FC | Flag cleanup (owner, 11 Nov 2026) | 4 | E22 | Claude Code (Mac) | Every graduated flag and its dead branch removed in small per-epic PRs; nightly flags-off CI ran while flags existed |
 | E18 | Launch readiness | 4 | all | Owner + Claude Code | Signed, reviewed, accessible, competitive ABX done, App Store live |
 
-## Execution order (owner, 31 Oct 2026; E24 and E25 added 1 Nov 2026; E26 added 4 Nov 2026; E27 added 7 Nov 2026; E28 added 7 Nov 2026; E32 added 15 Nov 2026; E38 added 4 Dec 2026)
+## Execution order (owner, 31 Oct 2026; E24 and E25 added 1 Nov 2026; E26 added 4 Nov 2026; E27 added 7 Nov 2026; E28 added 7 Nov 2026; E32 added 15 Nov 2026; E38 added 4 Dec 2026; E39 added 13 Dec 2026)
 
 `/next` works down this list: the first epic with open slices whose dependencies are met. Within
 an epic, slices go in their written order. Competitive features come first (what buyers and
@@ -122,6 +123,7 @@ reviewers compare with Dirac and REW), then engine depth, then breadth.
     - then E36 Optional virtual audio driver add-on, S1–S7 in written order (X1–X3 in the driver repository alongside), after E31 and before item 12 (owner, 21 Nov 2026; optional, never blocks item 14; `docs/epics/E36.md`)
     - then E37 Multi-DAC clock sync, S1–S6 in written order, after E36 and before item 12 (owner approved the epic 30 Nov 2026; this position is proposed, the owner may move it; `docs/epics/E37.md`)
     - then E38 v1 follow-ups, item I1 (S1–S3) in written order, after E37 and before item 12; items admitted later run here too, ahead of the rest of item 12, and always before item 14 (owner created the epic and confirmed this position 4 Dec 2026, `docs/epics/E38.md` Q1)
+    - then E39 Multi-DAC output groups and output routing page, S1–S8 in written order (S2–S5 may run in parallel after S1), after E38's open items and after the open E23 and E21 slices (owner, 13 Dec 2026), before E30's remaining slices (owner created and approved the epic 13 Dec 2026; this position is proposed, the owner may move it; `docs/epics/E39.md`)
 12. E23 Legacy engine removal
 13. E29 Shared room position model (owner, 9 Nov 2026: unparked, in v1; plan `docs/epics/E29.md`; flag `e29.room-model`, graduated in S9, removed in FC)
     - then E35 3D sound from two speakers, S1–S3 in written order, after E29 and E13 S12, before item 14 (owner approved the epic 17 Nov 2026; this position is proposed, the owner may move it; S1 code went ahead on owner decision 6, 5 Dec 2026, with own patent research in place of an attorney review, E35 G1 and G4 closed; S4 head following is V2-28; `docs/epics/E35.md`)
@@ -790,6 +792,22 @@ graduated in its last slice, and is added to this section by its first slice PR.
   - I13 Dashboard events banner (owner, 12 Dec 2026; `docs/epics/E38.md`)
     - [x] S26 `e38/dashboard-events-dismiss` (low-risk): the "events in the last day" banner can be dismissed until a newer event arrives; action banners unchanged
 
+### E39 Multi-DAC output groups and output routing page (owner, 13 Dec 2026)
+
+Plan: `docs/epics/E39.md` (approved 13 Dec 2026, Q1–Q8 as recommended). One output built from up to eight physical devices with
+one clock leader; every page and preset sees an N-channel output. One model for setup and routing, a new Output
+Routing page (Devices, Speakers, Connections), no silent SRC, whole-group recovery, measurement through the group,
+ANC and MIMO only on shared clocks. Flag `e39.multi-dac`, graduated in S8, removed in FC.
+
+- [ ] S1 `e39/output-group-model` (needs-owner): one output-group model, legacy routing migration, common-rate resolver, flag added off
+- [ ] S2 `e39/routing-page-devices-speakers`: Output Routing page, Devices and Speakers parts
+- [ ] S3 `e39/routing-page-connections`: Connections part, live validation, wiring list
+- [ ] S4 `e39/setup-flow-groups`: Full setup groups and sub on another device; Simple setup points to Full setup
+- [ ] S5 `e39/group-transport` (needs-owner): common rate and buffer on every member; whole-group recovery
+- [ ] S6 `e39/group-offset-and-measurement` (needs-owner): start-time offset check; measurement and correction through the group
+- [ ] S7 `e39/group-anc-mimo-gate` (needs-owner): Quiet Zone and live MIMO only on shared-clock groups
+- [ ] S8 `e39/ship`: group health on Dashboard and Audio Path, end-to-end test, flag graduated
+
 ### E23 Legacy engine removal
 
 Owner decision, 20 Oct 2026: the kernel stays behind `e6.legacy-kernel` until late in the roadmap,
@@ -851,6 +869,7 @@ Owner decision, 17 Nov 2026 (pass-or-fail rule; whole-app review): every check h
 - [ ] E4 S26a: ear-microphone check of the virtual-microphone design with a real head at the eight rates (E4 S26a wiring), including the adaptive worker holding the ear reduction as the noise drifts and the other-seat limit (G18)
 - [ ] E36 bench B1 to B10 and interop test with both repositories (E36 X2-G2, X2-G4, X2-G5, X3-G4, G7, G11, G18, G19, G23, G25): with a signed driver install on the owner's Mac, run the list in `docs/epics/E36.md` Bench checks (no capture indicator, install and removal, all rates, clock, sleep and unplug, force-quit, lip sync, sandboxed build, tap unchanged, App Review)
 - [ ] E37 bench (owner, 30 Nov 2026; includes the sign of the Core Audio ppm reading on the clock doctor, G29): run the list in `docs/epics/E37.md` Bench checks: 2-hour soak on two independently clocked DACs at the eight rates, one speaker split over two DACs with and without a shared clock and with E37 on and off, subwoofers on the satellite, bit-exact bypass on a shared clock, satellite unplug, sleep and rate change, offset by mic against loopback, the aggregate offset repeating within one sample over 10 aggregate rebuilds and with an extra device (G24), CPU at 384 kHz with two satellites
+- [ ] E39 bench (owner, 13 Dec 2026): run the list in `docs/epics/E39.md` Bench checks: two DACs with and without a shared clock and a mic; group play, measure and correct with a sub on the second DAC; start-time offset against loopback over 20 starts; 2-hour independent-clock run with E37 on and off (decides whether V2-27 is needed); unplug, rate change and sleep of each member; shared-clock detection and the ANC/MIMO gate; Buffer setting on every member
 - [ ] E31 bench (G20, G24; S7, 6 Dec 2026): run the list in `docs/epics/E31.md` Bench checks: the Signal path page against a real two-DAC setup and a real clock change; the lip-sync clapper video in QuickTime and one other player with the hinted offset at 48 and 384 kHz on the tap (capture and output callback phase, G20) and on the virtual driver (ring fill, G24); snapshot restore and snapshot A/B switch with no click and no timing clue at 48 and 384 kHz; a loopback null test on a 24-bit DAC with the bit-exact badge on
 - [ ] E37 program-mode fill-loop tune (`docs/epics/E37.md` G13): during the S2b bench below, check whether the lightly damped ratio settling (about 2 minutes) matters; if it does, re-tune the program-mode fill loop gains (the legacy gains stay until then)
 - [ ] E37 S2b program-mode clock bench (`docs/epics/E37.md` G12): two real DACs at 48 to 96 kHz with `e37.clock-sync` on, program audio plays with no mute and no click at start, after an underrun or across lock (loopback capture)
