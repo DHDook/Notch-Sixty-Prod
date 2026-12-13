@@ -95,9 +95,9 @@ struct SpeakerMeasurementLabDriverCaptureAdapter: Sendable {
         guard indices.count >= Self.minimumPointCount else {
             throw SpeakerMeasurementLabDriverCaptureError.insufficientBandwidth
         }
-        let levels = indices.map { index in
-            group.reduce(0.0) { $0 + $1.transferFunction.magnitudeDB[index] } / Double(group.count)
-        }
+        let levels = MeasurementCore.columnMeans(group.map { capture in
+            indices.map { capture.transferFunction.magnitudeDB[$0] }
+        })
         guard levels.allSatisfy(\.isFinite) else {
             throw SpeakerMeasurementLabDriverCaptureError.incompatibleFrequencyGrid
         }

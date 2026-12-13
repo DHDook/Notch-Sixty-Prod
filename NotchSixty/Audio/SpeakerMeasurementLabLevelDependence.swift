@@ -224,16 +224,12 @@ struct SpeakerMeasurementLabLevelDependenceAnalyzer: Sendable {
         }
 
         let frequencies = indices.map { grid[$0] }
-        let lowMean = indices.map { index in
-            lowCaptures.reduce(0.0) {
-                $0 + $1.transferFunction.magnitudeDB[index]
-            } / Double(lowCaptures.count)
-        }
-        let highMean = indices.map { index in
-            highCaptures.reduce(0.0) {
-                $0 + $1.transferFunction.magnitudeDB[index]
-            } / Double(highCaptures.count)
-        }
+        let lowMean = MeasurementCore.columnMeans(lowCaptures.map { capture in
+            indices.map { capture.transferFunction.magnitudeDB[$0] }
+        })
+        let highMean = MeasurementCore.columnMeans(highCaptures.map { capture in
+            indices.map { capture.transferFunction.magnitudeDB[$0] }
+        })
         let delta = zip(highMean, lowMean).map(-)
         guard delta.allSatisfy(\.isFinite) else {
             throw SpeakerMeasurementLabLevelDependenceError
@@ -389,9 +385,6 @@ struct SpeakerMeasurementLabLevelDependenceAnalyzer: Sendable {
               values.allSatisfy(\.isFinite) else {
             return .infinity
         }
-        return sqrt(
-            values.reduce(0.0) { $0 + $1 * $1 }
-                / Double(values.count)
-        )
+        return MeasurementCore.rms(values)
     }
 }
