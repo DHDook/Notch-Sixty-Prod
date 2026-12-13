@@ -545,7 +545,7 @@ void n60_aqz_noise_band(double centerHz, double levelDB, double spreadDB, double
  * QuietZoneNoiseSurvey, QuietZoneHeadPosition, QuietZonePhysicalLatencyBudget, ExcursionCap, AdaptiveTonalLiveWorker,
  * the shadow readouts and the microphone signal check). Same operation order, no floating-point contraction.
  * Control plane only: stateless (the caller owns every state value), never called from an audio callback, no locks.
- * n60_anc_probe_onset, n60_anc_noise_floors and n60_anc_excursion_lower_limit_hz allocate one nothrow scratch array
+ * n60_anc_probe_onset, n60_anc_noise_floors and n60_anc_excursion_lower_limit_hz allocate one nothrow scratch array (the stable sort may take its own temporary buffer and falls back to in place)
  * (N60_ANC_DESIGN_ERR_ALLOC or "unusable" when it fails); nothing else allocates. Nothing here arms, enables, authorises or changes a
  * live path: every output is a measurement figure, a plan input or a readout, exactly as the Swift it replaces; the
  * safety checks (microphone health, excursion caps, thermal hold) return the same verdicts. Rates: any finite positive
