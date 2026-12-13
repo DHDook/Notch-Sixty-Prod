@@ -40,8 +40,7 @@ final class ProductTreatmentDisarmer: OutputFollowTreatmentDisarming {
 
 @MainActor
 enum OutputFollowWiring {
-    /// The excluded states other than a failed engine (note 11): Safe Launch and a room capture. E15 S7 schedules reuse
-    /// the same signals.
+    /// The excluded states other than a failed engine (note 11): Safe Launch and a room capture.
     static func externalBlocks(
         recovery: ProductRecoveryController, calibration: RoomCorrectionCalibrationController,
         multichannel: MultichannelCalibrationController, hardwareAcceptance: HardwareAcceptanceController? = nil

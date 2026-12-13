@@ -67,11 +67,12 @@ The other epics (V2-9 to V2-11, V2-13, V2-15 to V2-25, V2-29, V2-31 to V2-39; V2
 | V2-32 | Smoother "Above f" crossover phase weighting | Small | E38 I4 | No |
 | V2-33 | House-curve library (from E30, owner 11 Dec 2026) | Small | E30 | No |
 | V2-34 | Quick tone controls: bass, treble, tilt, balance, loudness (from E30) | Medium | E30 | No |
-| V2-35 | Night mode overlay (from E30; E33 S15 Late night recipe) | Small | V2-34, E33 | No |
+| V2-35 | Night mode overlay (from E30; E33 S15 Late night recipe) | Small | V2-34, E33, V2-40 | No |
 | V2-36 | Total tone on the Equalizer (from E30; E33 G36) | Small | V2-34 | No |
 | V2-37 | Per-app rules: exclude an app or give it its own profile (from E30) | Medium | E30 | No |
 | V2-38 | Per-app automatic low-latency mode (from E30) | Small | V2-37 | No |
 | V2-39 | Preference tuning by ear (from E30) | Small | V2-34, E12 S26 | No |
+| V2-40 | Schedules: time-based profile/content switching (from E15 S7, removed from v1 12 Dec 2026) | Medium | E15 | No |
 
 Sizes are rough: small is one or two slices, medium three to six, large more than six.
 
@@ -420,7 +421,7 @@ goes in the menu bar remote. The E30 wording at the time of parking:
 - [ ] V2-34 Quick tone controls: bass, treble, tilt, balance and loudness compensation (where they live is decided
   when planned; not the menu bar remote)
 - [ ] V2-35 Night mode: applies the E33 S15 Late night Dynamics recipe as an overlay at publish time on top of the
-  loaded preset, never changing or marking the stored preset; the Dynamics page shows a banner while it is on; E15 S7
+  loaded preset, never changing or marking the stored preset; the Dynamics page shows a banner while it is on; V2-40
   schedules switch the same overlay
 - [ ] V2-36 Total tone on the Equalizer: the graph draws the tone controls as one ghost curve, and auto preamp and the
   headroom badge count their boosts (E33 G36)
@@ -429,6 +430,9 @@ goes in the menu bar remote. The E30 wording at the time of parking:
   mode on while they play
 - [ ] V2-39 Preference tuning by ear: a short series of level-matched A/B choices that adjusts tilt and bass level,
   using the E12 S26 comparison service
+- [ ] V2-40 Schedules: time-based profile/content switching (from E15 S7, removed from v1 12 Dec 2026). Content
+  presets by time of day with a banner and Undo, a night-mode action once V2-35 exists, and the missed-boundary, clock
+  and time-zone rules from `docs/epics/E15.md` design note 16. Rebuild from that note; the v1 code is deleted.
 - Dropped, not parked: the loudness-match quick switch (LUFS Loudness Match already exists in Dynamics).
 
 ### V3-1 Windows edition (was V2-14)
