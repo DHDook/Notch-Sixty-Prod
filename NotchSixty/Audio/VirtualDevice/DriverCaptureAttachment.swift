@@ -179,6 +179,9 @@ final class DriverCaptureAttachment {
             primeFrames: VirtualDeviceCaptureSource.primeFrames(maxCallbackFrames: callbackFrames))
     }
 
+    /// E36 S8: see `VirtualDeviceCaptureSource.setForwardGain`.
+    func setForwardGain(_ gain: Double?) { source.setForwardGain(gain) }
+
     /// The session has already stopped its IOProc.
     func close() { source.close() }
 }

@@ -823,4 +823,102 @@ final class ProcessingOffSilenceTests: XCTestCase {
         XCTAssertNotEqual(unlocked, .refused(ControlRefusal.volumeLocked), "the lock is off while running")
         engine.stop()
     }
+
+    // MARK: E36 S8: the virtual driver input path
+
+    /// With the driver path the session is kept whichever way the switch is set: silent when on, forwarding when off.
+    func testTheDriverPathKeepsItsSessionWithTheSwitchOffAndForwardsAtTheAppsGain() throws {
+        let engine = try makeEngine()
+        let silence = makeSilence(engine)
+        silence.driverPathActive = { true }
+        var gain = 0.5
+        silence.appVolumeGain = { gain }
+        var forwarded: [Double?] = []
+        silence.addPath(DriverProcessingOffPath { forwarded.append($0) })
+        XCTAssertEqual(forwarded.last, .some(nil), "silence at once")
+
+        silence.setSettingOn(false)
+        silence.inputPathDidChange()
+        try engine.installTestingStereoSession(try makeSession(rate: 48_000))
+        engine.switchProcessingOff()
+        XCTAssertNotNil(engine.transportSession, "the driver path keeps the session so the ring is still read")
+        XCTAssertTrue(engine.transport.processingOffHold)
+        XCTAssertEqual(engine.lifecycleState, .idle, "processing off shows")
+        XCTAssertEqual(forwarded.last, 0.5, "unprocessed at the app's gain, not full level")
+        guard case .forwarded = silence.status else { return XCTFail("\(silence.status)") }
+        XCTAssertEqual(ProcessingOffPresentation.headline(silence.status), "Processing off: audio plays unprocessed")
+        XCTAssertFalse(ProcessingOffPresentation.volumeControlsLive(flagEnabled: true, lifecycle: engine.lifecycleState))
+
+        gain = 0
+        silence.lifecycleDidChange(.running)
+        XCTAssertEqual(forwarded.last, 0, "muted forwards silence")
+
+        silence.setSettingOn(true)
+        XCTAssertEqual(forwarded.last, .some(nil), "the switch on silences: the hold renders zeros")
+        guard case .silenced = silence.status else { return XCTFail("\(silence.status)") }
+
+        silence.setSettingOn(false)
+        gain = 0.25
+        XCTAssertTrue(engine.resumeFromProcessingOffHold())
+        XCTAssertEqual(forwarded.last, .some(nil), "Start ends the forward; the bridge fades back in")
+        engine.stop()
+    }
+
+    /// Leaving the driver path with the switch off ends the hold, so macOS plays directly again (the tap path).
+    func testLeavingTheDriverPathWithTheSwitchOffEndsTheHoldAndEnteringItStartsASilentSession() async throws {
+        let engine = try makeEngine()
+        let silence = makeSilence(engine)
+        var driver = true
+        silence.driverPathActive = { driver }
+        silence.setSettingOn(false)
+        silence.inputPathDidChange()
+        try engine.installTestingStereoSession(try makeSession(rate: 48_000))
+        engine.switchProcessingOff()
+        XCTAssertTrue(engine.transport.processingOffHold)
+
+        driver = false
+        silence.inputPathDidChange()
+        XCTAssertFalse(engine.transport.processingOffHold)
+        XCTAssertNil(engine.transportSession, "the tap path with the switch off tears down as before")
+        XCTAssertEqual(silence.status, .passThrough)
+
+        // Back to the driver with processing off: a silent session starts so the forward is in place.
+        var starts = 0
+        silence.startSilent = { starts += 1 }
+        driver = true
+        silence.inputPathDidChange()
+        try await Self.until { starts == 1 }
+    }
+
+    /// The forward follows a later volume change (hardware key in device mode, a restored level): G19.
+    func testTheForwardFollowsLaterVolumeChanges() async throws {
+        let engine = try makeEngine()
+        let silence = makeSilence(engine)
+        silence.driverPathActive = { true }
+        var forwarded: [Double?] = []
+        silence.addPath(DriverProcessingOffPath { forwarded.append($0) })
+        silence.setSettingOn(false)
+        try engine.installTestingStereoSession(try makeSession(rate: 48_000))
+        engine.switchProcessingOff()
+        engine.masterVolume.setCapabilities(.softwareOnly)
+        silence.lifecycleDidChange(.running)
+        XCTAssertEqual(forwarded.last, 1.0)
+        engine.masterVolume.setConfiguration(MasterVolumeConfiguration(level: 0.5, muted: false))
+        let expected = Double(MasterVolumeConfiguration.softwareTaperGain(forLevel: 0.5))
+        try await Self.until { abs((forwarded.last ?? nil) .map { $0 - expected } ?? 1) < 1e-6 }
+        XCTAssertLessThan(expected, 1)
+        engine.masterVolume.setConfiguration(MasterVolumeConfiguration(level: 0.5, muted: true))
+        try await Self.until { forwarded.last == .some(0.0) }
+        silence.shutdownForTermination()
+        XCTAssertEqual(forwarded.last, .some(nil), "Quit ends the forward before the teardown")
+    }
+
+    func testTheDriverPathNeedsNoSystemAudioPermissionAndTheTapPathStillDoes() throws {
+        defaults.removeObject(forKey: PreferenceKeys.Application.systemAudioHasRun)
+        let engine = try makeEngine()
+        let silence = makeSilence(engine)
+        XCTAssertFalse(silence.holdAllowed, "tap path: permission not known yet")
+        silence.driverPathActive = { true }
+        XCTAssertTrue(silence.holdAllowed, "a ring read asks for no permission")
+    }
 }

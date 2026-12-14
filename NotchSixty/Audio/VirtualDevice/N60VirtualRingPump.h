@@ -34,6 +34,14 @@ N60VirtualRingPump * _Nullable N60VirtualRingPumpCreateWithProcs(
     uint32_t channels, const void * _Nonnull ringBase, size_t ringBytes, uint32_t primeFrames, uint32_t maxFrames);
 void N60VirtualRingPumpDestroy(N60VirtualRingPump * _Nullable pump);
 
+/// Control plane (E36 S8). The DAC rate the forward gain slews at (20 ms for a full-scale change); call before IO starts.
+void N60VirtualRingPumpConfigureForward(N60VirtualRingPump * _Nullable pump, double sampleRate);
+/// Control plane (E36 S8). Processing-off forward: `gain` 0...1 makes the DAC callback pass the ring's front pair to the output
+/// unprocessed at that gain (slewed); negative ends it once the gain has slewed to zero, then the bridge runs again.
+void N60VirtualRingPumpSetForwardGain(N60VirtualRingPump * _Nullable pump, float gain);
+/// Control plane read (relaxed) of the forward gain the callback last applied.
+float N60VirtualRingPumpForwardGain(const N60VirtualRingPump * _Nullable pump);
+
 /// Realtime. Reads `frames` from the ring and hands them to N60CaptureIOProc exactly as the tap's capture IOProc would.
 /// Silence while the ring primes or after an underrun, so the bridge always receives a full block.
 N60_RT_NONBLOCKING_C void N60VirtualRingPumpProcess(N60VirtualRingPump * _Nonnull pump, uint32_t frames);

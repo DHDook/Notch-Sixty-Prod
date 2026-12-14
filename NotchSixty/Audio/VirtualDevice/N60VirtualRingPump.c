@@ -8,10 +8,15 @@
 //   the N-channel and binaural bridges), through the capture proc the session passes in.
 //   Scratch is maxFrames*channels floats (the DAC buffer size); larger callbacks are chunked, so 384 kHz needs no more.
 //   captureProc and outputProc are the bridges' own nonblocking IOProcs (contract, not checked by the compiler).
+//   Processing-off forward (E36 S8): the control plane stores a target gain (negative: off) with a relaxed atomic store;
+//   the DAC callback then reads the ring and writes the front pair to the output buffers itself, unprocessed, through
+//   n60_vd_forward_mix (core), and never calls the bridge's procs. It leaves forward mode only after the gain has slewed to
+//   zero, so Start and a volume change never click. Scratch for it is allocated in Create.
 //   Reset: the reader re-primes on attach, epoch change and underrun; Destroy frees the scratch.
 #include "N60VirtualRingPump.h"
 
 #include <errno.h>
+#include <stdatomic.h>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
@@ -48,6 +53,11 @@ struct N60VirtualRingPump {
     float *scratch;
     uint32_t maxFrames;
     uint32_t channels;
+    _Atomic float forwardTarget;  /* < 0: not forwarding */
+    n60_vd_forward forward;       /* DAC callback only */
+    _Atomic float forwardApplied; /* mirror of forward.gain for the control thread */
+    float forwardStep;
+    float *forwardScratch;        /* maxFrames * 2 */
 };
 
 N60VirtualRingPump *N60VirtualRingPumpCreateWithProcs(
@@ -59,11 +69,17 @@ N60VirtualRingPump *N60VirtualRingPumpCreateWithProcs(
     N60VirtualRingPump *pump = (N60VirtualRingPump *)calloc(1, sizeof *pump);
     if (pump == NULL) return NULL;
     pump->scratch = (float *)calloc((size_t)maxFrames * channels, sizeof(float));
-    if (pump->scratch == NULL || n60_vd_ring_reader_attach(&pump->reader, ringBase, ringBytes, primeFrames) != N60_VD_OK) {
+    pump->forwardScratch = (float *)calloc((size_t)maxFrames * 2u, sizeof(float));
+    if (pump->scratch == NULL || pump->forwardScratch == NULL || n60_vd_ring_reader_attach(&pump->reader, ringBase, ringBytes, primeFrames) != N60_VD_OK) {
         free(pump->scratch);
+        free(pump->forwardScratch);
         free(pump);
         return NULL;
     }
+    atomic_init(&pump->forwardTarget, -1.0f);
+    atomic_init(&pump->forwardApplied, 0.0f);
+    n60_vd_forward_init(&pump->forward);
+    pump->forwardStep = n60_vd_forward_step_per_frame(48000.0);
     pump->clientData = clientData;
     pump->captureProc = captureProc;
     pump->outputProc = outputProc;
@@ -82,7 +98,54 @@ N60VirtualRingPump *N60VirtualRingPumpCreate(
 void N60VirtualRingPumpDestroy(N60VirtualRingPump *pump) {
     if (pump == NULL) return;
     free(pump->scratch);
+    free(pump->forwardScratch);
     free(pump);
+}
+
+void N60VirtualRingPumpConfigureForward(N60VirtualRingPump *pump, double sampleRate) {
+    if (pump == NULL) return;
+    const float step = n60_vd_forward_step_per_frame(sampleRate);
+    if (step > 0.0f) pump->forwardStep = step;
+}
+
+void N60VirtualRingPumpSetForwardGain(N60VirtualRingPump *pump, float gain) {
+    if (pump == NULL) return;
+    atomic_store_explicit(&pump->forwardTarget, gain < 0.0f || gain != gain ? -1.0f : (gain > 1.0f ? 1.0f : gain),
+                          memory_order_relaxed);
+}
+
+float N60VirtualRingPumpForwardGain(const N60VirtualRingPump *pump) {
+    return pump == NULL ? 0.0f : atomic_load_explicit((_Atomic float *)&pump->forwardApplied, memory_order_relaxed);
+}
+
+/* One callback in forward mode: ring front pair to the output buffers at the slewed gain. */
+static void forwardCallback(N60VirtualRingPump *pump, AudioBufferList *out, float target) {
+    const uint32_t buffers = out->mNumberBuffers;
+    const AudioBuffer *first = &out->mBuffers[0];
+    const uint32_t firstChannels = first->mNumberChannels;
+    uint32_t frames = first->mDataByteSize / (firstChannels * (uint32_t)sizeof(float));
+    for (uint32_t b = 0; b < buffers; ++b) {
+        if (out->mBuffers[b].mData != NULL) memset(out->mBuffers[b].mData, 0, out->mBuffers[b].mDataByteSize);
+    }
+    float *base0 = (float *)first->mData;
+    float *base1 = (buffers >= 2 && out->mBuffers[1].mNumberChannels == 1) ? (float *)out->mBuffers[1].mData : NULL;
+    if (base0 == NULL) return;
+    uint32_t done = 0;
+    while (done < frames) {
+        const uint32_t chunk = (frames - done) < pump->maxFrames ? (frames - done) : pump->maxFrames;
+        n60_vd_ring_read(&pump->reader, pump->scratch, chunk, pump->channels);
+        if (firstChannels >= 2 || base1 == NULL) {
+            // Interleaved: the core writes straight into the output (a mono output gets the mean of the pair).
+            n60_vd_forward_mix(&pump->forward, target, pump->forwardStep, pump->scratch, pump->channels,
+                               base0 + (size_t)done * firstChannels, firstChannels, chunk);
+        } else {
+            n60_vd_forward_mix(&pump->forward, target, pump->forwardStep, pump->scratch, pump->channels,
+                               pump->forwardScratch, 2u, chunk);
+            n60_vd_split_pair(pump->forwardScratch, base0 + done, base1 + done, chunk);
+        }
+        done += chunk;
+    }
+    atomic_store_explicit(&pump->forwardApplied, pump->forward.gain, memory_order_relaxed);
 }
 
 N60_RT_NONBLOCKING_C void N60VirtualRingPumpProcess(N60VirtualRingPump *pump, uint32_t frames) {
@@ -112,6 +175,13 @@ N60_RT_NONBLOCKING_C OSStatus N60VirtualRingOutputIOProc(
 ) {
     N60VirtualRingPump *pump = (N60VirtualRingPump *)clientData;
     if (pump == NULL) return noErr;
+    // E36 S8: forwarding (or still slewing down to zero) replaces the bridge: the ring goes to the DAC unprocessed.
+    const float target = atomic_load_explicit(&pump->forwardTarget, memory_order_relaxed);
+    if (outOutputData != NULL && outOutputData->mNumberBuffers > 0 && outOutputData->mBuffers[0].mNumberChannels > 0
+        && (target >= 0.0f || pump->forward.gain > 0.0f)) {
+        forwardCallback(pump, outOutputData, target > 0.0f ? target : 0.0f);
+        return noErr;
+    }
     if (outOutputData != NULL && outOutputData->mNumberBuffers > 0 && outOutputData->mBuffers[0].mNumberChannels > 0) {
         const AudioBuffer *first = &outOutputData->mBuffers[0];
         N60VirtualRingPumpProcess(pump, first->mDataByteSize / (first->mNumberChannels * (uint32_t)sizeof(float)));

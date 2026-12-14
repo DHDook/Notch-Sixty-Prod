@@ -93,6 +93,8 @@ final class AudioInputPathModel: ObservableObject {
     let coordinator: DriverInputCoordinator?
     /// E36 S3b: the engine half of the switch; the product controller attaches the engine once it exists.
     var engineSwitcher: DriverEngineSwitcher?
+    /// E36 S8: told after every switch and poll, so the processing-off coordinator follows the input path.
+    var onPathActivity: (() -> Void)?
     /// E36 S6b: automatic sample-rate following (off by default); nil in tests that do not need it.
     var rateFollower: DriverRateFollower?
     @Published private(set) var rateFollowingEnabled = false
@@ -145,6 +147,7 @@ final class AudioInputPathModel: ObservableObject {
             waitingMessage = coordinator.statusMessage
             // The choice stands while waiting: the driver path is not abandoned for the tap.
             selectedPath = coordinator.path
+            onPathActivity?()
             return
         }
         // A driver that went away or became unusable cannot stay selected in the UI.
@@ -164,10 +167,12 @@ final class AudioInputPathModel: ObservableObject {
             selectedPath = coordinator.switchTo(path)
             waitingMessage = coordinator.statusMessage
             status = probe()
+            onPathActivity?()
             return
         }
         selectedPath = path
         onSwitch(path)
+        onPathActivity?()
     }
 
     private var monitorTask: Task<Void, Never>?

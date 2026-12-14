@@ -500,6 +500,9 @@ final class ProductController: ObservableObject {
         // A silent start stages the plug-in rack exactly as Start does, so Start later resumes with no rebuild.
         coordinator.startSilent = { [weak self] in try await self?.startProcessing(silentWhileOff: true) }
         coordinator.attach(to: audioEngine)
+        // E36 S8: the virtual driver path honours the same policy: silence, or forward the ring at the app's volume.
+        coordinator.addPath(DriverProcessingOffPath { [weak self] gain in self?.audioEngine.setDriverForwardGain(gain) })
+        audioInputPath.onPathActivity = { [weak coordinator] in coordinator?.inputPathDidChange() }
         processingOffSilence = coordinator
     }
 

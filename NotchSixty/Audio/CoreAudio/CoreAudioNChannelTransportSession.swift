@@ -975,6 +975,10 @@ final class CoreAudioNChannelTransportSession {
     }
 #endif
 
+    /// E36 S8: processing off with the driver path and the Silence switch off. A gain forwards the ring to the DAC
+    /// unprocessed at that gain; nil ends it. No effect on the process-tap path (no ring). Control plane.
+    func setDriverForwardGain(_ gain: Double?) { driverAttachment?.setForwardGain(gain) }
+
     /// E38 I6 fix: processing off with the session kept running. Silenced, the bridge ramps every output lane to 0 over
     /// `CoreAudioTransportSession.processingOffFadeMilliseconds` and keeps rendering zeros, so the session's own
     /// `.mutedWhenTapped` tap keeps other apps off the output; false ramps back. Control thread; two atomic stores, the
