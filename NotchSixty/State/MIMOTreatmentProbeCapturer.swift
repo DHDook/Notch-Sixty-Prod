@@ -135,7 +135,7 @@ final class MIMOTreatmentProbeCapturer: TreatmentProbeCapturing {
             }
             let seat = seatSweep(outputRate)
             // Never above the E24 level: the generator's level is RMS, so the sweep peak is 3 dB above it.
-            let level = min(seat.levelDBFS - 20 * log10(2.0.squareRoot()), SignalGeneratorSettings.hardCeilingDB)
+            let level = n60_mimo_probe_sweep_level_db(seat.levelDBFS, SignalGeneratorSettings.hardCeilingDB)
             var settings = SignalGeneratorSettings()
             settings.kind = .sweep
             settings.levelDB = level
@@ -159,7 +159,7 @@ final class MIMOTreatmentProbeCapturer: TreatmentProbeCapturing {
             sources = list
             excitation = made.samples
             sweepSeconds = Double(made.samples.count) / outputRate
-            gain = Float(pow(10.0, settings.effectiveLevelDB / 20.0) * 2.0.squareRoot())
+            gain = n60_mimo_probe_peak_gain(settings.effectiveLevelDB)
             rate = outputRate
         } else {
             // Cleared before the removal, so no arm can start on a stimulus that is going away.
@@ -218,32 +218,27 @@ final class MIMOTreatmentProbeCapturer: TreatmentProbeCapturing {
         do {
             circular = try MeasurementCore.deconvolve(excitation: excitation, observed: recording, regularizationRatio: regularisation)
         } catch { throw MIMOTreatmentProbeCapturerError.noResponse(sourceName) }
-        // The sweep starts somewhere in the first part of the recording, so the arrival is before the last sweep length.
-        let searchEnd = min(circular.count, max(1, recording.count - excitation.count / 2))
-        var peakIndex = 0
-        var peak: Float = 0
-        for index in 0..<searchEnd where abs(circular[index]) > peak {
-            peak = abs(circular[index])
-            peakIndex = index
+        // Arrival search, floor, SNR, the kept window and the 1 / gain scaling are libn60core's
+        // (`n60_mimo_probe_capture_response`, mimo v5, E21 S15 part 3m).
+        var kept = [Float](repeating: 0, count: circular.count)
+        var info = n60_mimo_probe_capture()
+        let status = circular.withUnsafeBufferPointer { c in
+            recording.withUnsafeBufferPointer { r in
+                kept.withUnsafeMutableBufferPointer {
+                    n60_mimo_probe_capture_response(
+                        c.baseAddress, UInt64(c.count), r.baseAddress, UInt64(r.count), UInt64(excitation.count), gain, sampleRate,
+                        irLeadSeconds, irLengthSeconds, $0.baseAddress, UInt64($0.count), &info)
+                }
+            }
         }
-        var floorSum = 0.0
-        let floorStart = min(circular.count, peakIndex + Int(sampleRate * 0.8))
-        let floorEnd = min(searchEnd, floorStart + Int(sampleRate * 0.5))
-        if floorEnd > floorStart { for index in floorStart..<floorEnd { floorSum += Double(circular[index]) * Double(circular[index]) } }
-        let floorRMS = floorEnd > floorStart ? (floorSum / Double(floorEnd - floorStart)).squareRoot() : 0
-        guard peak > 0, Double(peak) > 4 * floorRMS else { throw MIMOTreatmentProbeCapturerError.noResponse(sourceName) }
-        let lead = Int((irLeadSeconds * sampleRate).rounded())
-        let start = max(0, peakIndex - lead)
-        let end = min(circular.count, peakIndex + Int((irLengthSeconds * sampleRate).rounded()))
-        let scale = 1 / gain
-        let response = circular[start..<end].map { $0 * scale }
+        guard status == N60_MIMO_OK else { throw MIMOTreatmentProbeCapturerError.noResponse(sourceName) }
+        let response = Array(kept.prefix(Int(info.count)))
         var quality = RoomCorrectionMeasurementQuality()
-        let capturePeak = Double(recording.map { abs($0) }.max() ?? 0)
         quality.sweepComplete = true
-        quality.capturePeakDBFS = capturePeak > 0 ? 20 * log10(capturePeak) : nil
-        quality.clipped = capturePeak >= 0.99
-        quality.directArrivalSeconds = Double(peakIndex - start) / sampleRate
-        quality.estimatedSNRDB = floorRMS > 0 ? 20 * log10(Double(peak) / floorRMS) : nil
+        quality.capturePeakDBFS = info.capture_peak_dbfs.isNaN ? nil : info.capture_peak_dbfs
+        quality.clipped = info.clipped != 0
+        quality.directArrivalSeconds = info.direct_arrival_seconds
+        quality.estimatedSNRDB = info.estimated_snr_db.isNaN ? nil : info.estimated_snr_db
         // The spatial verification (`MIMORoomTreatmentVerification`) reads the transfer function, so a capture without one could
         // never pass it. Same 10 to 200 Hz grid the baseline plants use, so baseline and treated compare point for point.
         let transfer = MIMOTreatmentController.transferFunction(of: response, sampleRate: sampleRate)

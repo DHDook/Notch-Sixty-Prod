@@ -171,32 +171,19 @@ struct UnifiedGraphMIMOStage: Equatable, Sendable {
     /// 8,192-point transform of every filter (taps never exceed 4,096). Never below 1e-4 so an excluded (all-zero) row
     /// stays a valid positive bound.
     static func rowGainBounds(_ filters: MIMOTreatmentFilterSet) -> [Float] {
+        // The bound (root sum of every feed's peak |E_st(f)|^2 over an 8192-point transform) is libn60core's
+        // (`n60_mimo_row_gain_bounds`, mimo v5, E21 S15 part 3m). A refused design keeps the permissive 1000 bound.
         let sources = filters.sourceCount
-        let taps = filters.tapCount
-        let log2n = 13
-        let n = 1 << log2n
-        guard taps >= 1, taps <= n, filters.taps.count == sources * sources * taps,
-              let plan = CoreSpectrumPlan(size: n) else {
+        var bounds = [Float](repeating: 0, count: sources)
+        guard sources > 0, filters.taps.count == sources * sources * filters.tapCount else {
             return [Float](repeating: 1_000, count: sources)
         }
-        // The transform is libn60core's (E21 S14 part 2, G78): |E_st(f)|^2 for every bin from DC to Nyquist.
-        var real = [Float](repeating: 0, count: n)
-        var power = [Double](repeating: 0, count: n / 2 + 1)
-        var bounds = [Float](repeating: 0, count: sources)
-        for s in 0..<sources {
-            var sumSquares: Float = 0
-            for t in 0..<sources {
-                let base = (s * sources + t) * taps
-                for i in 0..<n { real[i] = i < taps ? filters.taps[base + i] : 0 }
-                real.withUnsafeBufferPointer { x in
-                    power.withUnsafeMutableBufferPointer { plan.power(of: x.baseAddress!, into: $0.baseAddress!) }
-                }
-                let peak = Float(power.max() ?? 0).squareRoot()
-                sumSquares += peak * peak
+        let status = filters.taps.withUnsafeBufferPointer { taps in
+            bounds.withUnsafeMutableBufferPointer {
+                n60_mimo_row_gain_bounds(taps.baseAddress, UInt32(sources), UInt32(filters.tapCount), $0.baseAddress)
             }
-            bounds[s] = max(1e-4, sumSquares.squareRoot())
         }
-        return bounds
+        return status == N60_MIMO_OK ? bounds : [Float](repeating: 1_000, count: sources)
     }
 
     // MARK: Graph assembly (used by `UnifiedGraphConfiguration.makeSpec`)

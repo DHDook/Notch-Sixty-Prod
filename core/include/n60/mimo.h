@@ -36,7 +36,7 @@
 extern "C" {
 #endif
 
-#define N60_MIMO_ABI_VERSION 4 /* 4 (E23 S9 part 2): n60_mimo_design removed, use n60_mimo_design_solved; 3 (E21 S1): N60_MIMO_MAX_SOURCES is 32 (was 8) */
+#define N60_MIMO_ABI_VERSION 5 /* 5 (E21 S15 part 3m, G118): shell maths of the probe, verifier, planner and evidence builder (n60_mimo_band_snr_db, n60_mimo_effort_slope_db_per_octave, n60_mimo_third_octave_levels_db, n60_mimo_probe_*, n60_mimo_decay_*, n60_mimo_magnitude_db, n60_mimo_planner_grid, n60_mimo_max_gain_db, n60_mimo_minus_ten_db_point, n60_mimo_trimmed_length, n60_mimo_arrival_index, n60_mimo_upper_median, n60_mimo_row_gain_bounds, n60_mimo_log_frequency_grid, n60_mimo_transfer_function, n60_mimo_interp_log_db, n60_mimo_spatial_stats, n60_mimo_source_filter*, n60_mimo_upsample_linear, n60_mimo_accumulate, n60_mimo_analysis_factor) and N60_MIMO_ERR_UNANALYSABLE; 4 (E23 S9 part 2): n60_mimo_design removed, use n60_mimo_design_solved; 3 (E21 S1): N60_MIMO_MAX_SOURCES is 32 (was 8) */
 
 #define N60_MIMO_OK 0
 #define N60_MIMO_ERR_ARGUMENT (-1)
@@ -50,6 +50,7 @@ extern "C" {
 #define N60_MIMO_ERR_HEADROOM (-9)      /* source bad_source cannot meet its gain limit */
 #define N60_MIMO_ERR_THERMAL (-10)      /* source bad_source cannot meet the thermal budget */
 #define N60_MIMO_ERR_CAUSALITY (-11)    /* too much of the solution lies before t = 0: raise tau */
+#define N60_MIMO_ERR_UNANALYSABLE (-12) /* v5 shell maths: the response is too short, silent or carries no usable signal */
 
 /* The one source-count limit (owner decision 12 Nov 2026): the designer, the MIMO stage and the app header all use it.
  * It must equal N60_MAX_PROGRAM_CHANNELS in the core n60/program_layout.h (checked there with a static assert). */
@@ -179,6 +180,156 @@ typedef struct n60_mimo_realisation {
 int32_t n60_mimo_realise_check(const n60_mimo_problem *problem, const float *delta, uint64_t delta_count,
                                const float *solved, uint64_t solved_count, const n60_mimo_info *info,
                                n60_mimo_realisation *out);
+
+/* ---- Shell maths (ABI v5, E21 S15 part 3m, G118) ----
+ *
+ * What the app's MIMO probe, probe capturer, decay verifier, spatial verifier, routed planner, unrouted plant model,
+ * self-qualification evidence builder and treatment controller used to compute in Swift. Swift gathers the inputs,
+ * calls these and shows the result. Control or worker thread only, never the audio callback: n60_mimo_row_gain_bounds,
+ * the medians, n60_mimo_decay_*, n60_mimo_max_gain_db and n60_mimo_minus_ten_db_point allocate scratch (nothrow arrays, a
+ * spectrum plan; a failed allocation is reported, never thrown); nothing else allocates; nothing locks or keeps
+ * state; every result is deterministic (fixed summation order). Rates: any finite positive rate; the callers pass the
+ * MIMO low rate (fs / D) or the device rate (44.1 to 384 kHz). Channel counts: up to N60_MIMO_MAX_SOURCES sources.
+ * Sources: RBJ Audio EQ Cookbook (constant 0 dB peak band-pass); Goertzel, "An algorithm for the evaluation of finite
+ * trigonometric series", Amer. Math. Monthly 65(1), 1958; ISO 3382-2 for the decay statistics; the delta model of the
+ * header comment above for the predicted filters. "nil" in the Swift callers is NaN here.
+ */
+
+#define N60_MIMO_SNR_NOISE_TAIL_FRACTION 0.25 /* noise-only tail: the last quarter of the response */
+#define N60_MIMO_SNR_MIN_TAIL_SECONDS 0.08    /* the shortest tail that counts */
+#define N60_MIMO_SNR_SIGNAL_WINDOW_SECONDS 0.3 /* the signal is the largest filtered sample in the first 0.3 s */
+#define N60_MIMO_SNR_NO_NOISE_DB 200.0        /* reported when the tail is exactly silent */
+#define N60_MIMO_SILENT_DB (-200.0)           /* n60_mimo_magnitude_db of an empty response, and its floor */
+
+/* In-band SNR of each third octave of `centres_hz` in a low-rate response: band-passed by an RBJ band-pass a third of
+ * an octave wide; the signal is the largest |y| in the first 0.3 s (never past the tail), the noise the RMS of the last
+ * quarter (which must last at least 80 ms). A band with no signal reads 0 dB; one with an exactly silent tail reads
+ * 200 dB. ERR_ARGUMENT for a null pointer or a rate that is not positive; ERR_UNANALYSABLE when the tail is too short,
+ * there are no centres or a centre is at or above 0.45 of the rate (nothing written). */
+int32_t n60_mimo_band_snr_db(const float *low, uint64_t count, double low_rate_hz, const double *centres_hz,
+                             uint32_t centre_count, double *out_db);
+
+/* How fast the designed effort of `source` (row `source` of the delta E, every feed) falls below limit_hz, in dB per
+ * octave: the smallest of 10 log10(P(limit) / P(limit / 2^k)) / k for k = 1, 2, 3, where P is the mean |E|^2 over five
+ * frequencies a semitone apart around the point (points at or above half the rate are skipped). 0 for a limit that
+ * is not finite and positive, a null delta or a source out of range; 120 when the effort at the limit is below 1e-14. */
+double n60_mimo_effort_slope_db_per_octave(const float *delta, uint32_t source_count, uint32_t tap_count,
+                                           double low_rate_hz, uint32_t source, double limit_hz);
+
+/* Third-octave levels (dB) of a low-rate response over the first second (the first `rate` samples): each band is
+ * the mean Goertzel power at five frequencies a semitone apart around its centre. ERR_UNANALYSABLE when the response
+ * is empty or a band's power is not finite and positive. */
+int32_t n60_mimo_third_octave_levels_db(const float *low, uint64_t count, double rate, const double *centres_hz,
+                                        uint32_t centre_count, double *out_db);
+
+/* The probe sweep's generator level (RMS, dBFS): the seat sweep's peak level less 3.01 dB (a sine's crest), never above
+ * ceiling_db. */
+double n60_mimo_probe_sweep_level_db(double seat_level_dbfs, double ceiling_db);
+/* The peak amplitude the generator plays at an RMS level: 10^(level / 20) sqrt 2. */
+float n60_mimo_probe_peak_gain(double effective_level_db);
+
+typedef struct n60_mimo_probe_capture {
+    uint64_t start;                /* first kept sample of the circular deconvolution */
+    uint64_t count;                /* samples written to out */
+    uint64_t peak_index;           /* the direct arrival (largest |x| before the last half sweep) */
+    double direct_arrival_seconds; /* (peak_index - start) / rate */
+    double capture_peak_dbfs;      /* 20 log10 of the recording's largest |x|; NaN when it is silent */
+    double estimated_snr_db;       /* 20 log10(peak / floor RMS 0.8 s to 1.3 s after it); NaN when the floor is 0 */
+    int32_t clipped;               /* 1 when the recording reaches 0.99 */
+    int32_t reserved;
+} n60_mimo_probe_capture;
+
+/* Keeps the impulse response from `lead_seconds` before the direct arrival to `length_seconds` after it, scaled by
+ * 1 / gain, out of the circular deconvolution of a probe recording against its excitation (harmonic impulses at the
+ * end of the circular result are left out). out needs circular_count floats. ERR_ARGUMENT for a null pointer, a gain
+ * that is not finite and positive or a capacity below circular_count; ERR_UNANALYSABLE when the recording is empty or
+ * not finite, or the response is silent or its peak is not 4 times above the floor. */
+int32_t n60_mimo_probe_capture_response(const float *circular, uint64_t circular_count, const float *recording,
+                                        uint64_t recording_count, uint64_t excitation_count, float gain,
+                                        double sample_rate, double lead_seconds, double length_seconds, float *out,
+                                        uint64_t out_capacity, n60_mimo_probe_capture *info);
+
+/* Decay comparison of the verifier. before[i] and after[i] are paired band decay times (NaN for unreliable), with
+ * pairs_per_seat[s] pairs for seat s in order. ratio_out[i] = after / before where neither is NaN and before > 0,
+ * else NaN; comparable_out[s] counts the comparable pairs of seat s; *median_improvement_out is the median (mean of the
+ * middle two) of 1 - ratio over every comparable pair, or NaN when there is none. ERR_ARGUMENT for a null pointer,
+ * ERR_ALLOC when the scratch cannot be allocated. */
+int32_t n60_mimo_decay_judge(const double *before, const double *after, const uint32_t *pairs_per_seat,
+                             uint32_t seat_count, double *ratio_out, uint32_t *comparable_out,
+                             double *median_improvement_out);
+/* Median (mean of the middle two) of |measured - predicted| / predicted over the pairs where neither is NaN and
+ * predicted > 0; NaN when there is none or a pointer is null. */
+double n60_mimo_decay_disagreement(const double *predicted, const double *measured, uint64_t pair_count);
+
+/* Upper median (values[count / 2] after sorting, the controller's and plant model's rule) of the finite values; NaN
+ * when there is none. Does not modify `values`. */
+double n60_mimo_upper_median(const double *values, uint64_t count);
+
+/* |H(hz)| in dB of a response by a direct sum with a rotating phasor, floored at -200 dB (also for an empty one). */
+double n60_mimo_magnitude_db(const float *response, uint64_t count, double hz, double sample_rate);
+/* The planner's log grid: max(2, ceil(log2(high / low) per_octave) + 1) points from low to high with
+ * low (high / low)^(i / (n - 1)); one point (low) when high <= low or low <= 0. Writes at most `capacity`, returns n. */
+uint32_t n60_mimo_planner_grid(double low_hz, double high_hz, double per_octave, double *out, uint32_t capacity);
+/* Highest n60_mimo_magnitude_db on the 12-per-octave planner grid from low_hz to high_hz. */
+double n60_mimo_max_gain_db(const float *response, uint64_t count, double low_hz, double high_hz, double sample_rate);
+/* Where a capture falls 10 dB under its 80-150 Hz level (the upper median of a 6-per-octave grid), scanning down from
+ * 80 Hz on a 12-per-octave grid and interpolating geometrically between the two points around the crossing; 0 when it
+ * does not fall that far above 10 Hz. */
+double n60_mimo_minus_ten_db_point(const float *capture, uint64_t count, double sample_rate);
+/* Length of a response with its tail below floor_ratio of the peak dropped (at least 1); 0 for a silent response. */
+uint64_t n60_mimo_trimmed_length(const float *response, uint64_t count, float floor_ratio);
+/* The first index whose |x| reaches onset_fraction of the peak: 1 and *index_out, or 0 for silence or a null pointer. */
+int32_t n60_mimo_arrival_index(const float *plant, uint64_t count, float onset_fraction, uint64_t *index_out);
+
+/* Upper bound of each row of the delta over the programme feeds: sqrt(sum over t of max_f |E_st(f)|^2) from an
+ * 8,192-point transform of every filter, never below 1e-4. ERR_ARGUMENT when tap_count is 0 or above 8,192, or a
+ * pointer is null; ERR_ALLOC when the plan cannot be made. bounds_out holds source_count floats. */
+int32_t n60_mimo_row_gain_bounds(const float *delta, uint32_t source_count, uint32_t tap_count, float *bounds_out);
+
+/* out[i] = min_hz (max_hz / min_hz)^(i / (count - 1)) for count >= 2 (ERR_ARGUMENT otherwise). */
+int32_t n60_mimo_log_frequency_grid(double min_hz, double max_hz, uint32_t count, double *out);
+/* Magnitude (dB, floored at 1e-12) of an impulse response on the log grid from 10 to 200 Hz by a direct sum with a
+ * rotating phasor; frequencies_out and db_out hold `points` (>= 2) values. */
+int32_t n60_mimo_transfer_function(const float *ir, uint64_t count, double sample_rate, uint32_t points,
+                                   double *frequencies_out, double *db_out);
+/* Log-frequency linear interpolation of a response (ascending frequencies, count >= 2) at each of `at`, clamped to the
+ * end values; ERR_ARGUMENT for a null pointer, fewer than 2 points, a query that is not finite and positive or two
+ * neighbouring points that are not ascending and positive. */
+int32_t n60_mimo_interp_log_db(const double *frequencies, const double *db, uint64_t count, const double *at,
+                               uint64_t at_count, double *out);
+
+typedef struct n60_mimo_spatial_stats {
+    double baseline_rms_db;        /* RMS over frequency of the weighted seat deviation from the weighted seat mean */
+    double treated_rms_db;         /* the same for the treated levels, about the treated mean */
+    double max_mean_shift_db;      /* largest |treated mean - baseline mean| over frequency */
+    double worst_seat_increase_db; /* largest |treated - baseline mean| - |baseline - baseline mean|, at least 0 */
+} n60_mimo_spatial_stats;
+
+/* The spatial verifier's statistics. baseline_db and treated_db hold source_count * frequency_count * seat_count
+ * levels at ((source * frequency_count + f) * seat_count + seat); weights are the seat weights (finite, positive).
+ * per_source_out holds source_count records; aggregate_out pools every source and frequency. ERR_ARGUMENT for a null
+ * pointer, zero counts or a weight that is not finite and positive. */
+int32_t n60_mimo_spatial_stats_compute(const double *baseline_db, const double *treated_db, const double *weights,
+                                       uint32_t source_count, uint32_t frequency_count, uint32_t seat_count,
+                                       n60_mimo_spatial_stats *per_source_out, n60_mimo_spatial_stats *aggregate_out);
+
+/* Per-source low-rate filters of the delta model: source s plays (if active) its own feed delayed by tau, plus (when
+ * with_delta) sum over active r of E(s, r) convolved with feed r. Active is every source when solo < 0, else only
+ * `solo`. feeds holds the concatenated feeds (feed_lengths[s] samples each, at most 256). out holds source_count
+ * filters of n60_mimo_source_filter_length samples each. ERR_ARGUMENT for a null pointer, a feed above 256 samples,
+ * a solo out of range or a tau that is negative or not finite. */
+uint64_t n60_mimo_source_filter_length(uint32_t tap_count, double tau_seconds, double low_rate_hz);
+int32_t n60_mimo_source_filters(const float *delta, uint32_t source_count, uint32_t tap_count, double tau_seconds,
+                                double low_rate_hz, const float *feeds, const uint32_t *feed_lengths, int32_t solo,
+                                int32_t with_delta, float *out, uint64_t out_capacity);
+
+/* Linear interpolation by `factor`: (count - 1) factor + 1 samples (count when factor <= 1 or count <= 1, a copy).
+ * Returns the number written, 0 when out_capacity is too small or a pointer is null. */
+uint64_t n60_mimo_upsample_linear(const float *in, uint64_t count, uint32_t factor, float *out, uint64_t out_capacity);
+/* acc[i] += x[i] for i < count. */
+void n60_mimo_accumulate(float *acc, const float *x, uint64_t count);
+/* The integer upsampling factor that brings a low rate to at least 8 kHz for the decay analyser (at least 1). */
+uint32_t n60_mimo_analysis_factor(double low_rate_hz);
 
 #ifdef __cplusplus
 }

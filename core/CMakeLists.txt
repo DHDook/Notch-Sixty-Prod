@@ -35,6 +35,7 @@ else()
 endif()
 set_source_files_properties(src/anc_design/quiet_zone.cpp PROPERTIES COMPILE_OPTIONS "${N60_FP_CONTRACT_OFF}")
 set_source_files_properties(src/anc_design/shell_maths.cpp PROPERTIES COMPILE_OPTIONS "${N60_FP_CONTRACT_OFF}")
+set_source_files_properties(src/mimo/mimo_shell_maths.cpp PROPERTIES COMPILE_OPTIONS "${N60_FP_CONTRACT_OFF}")
 add_library(n60core STATIC ${N60_CORE_SOURCES} ${N60_CORE_C_SOURCES})
 if(N60_FFT_VDSP)
   target_sources(n60core PRIVATE platform/apple/fft_vdsp.cpp)
@@ -646,6 +647,10 @@ add_test(NAME n60core_linalg COMMAND n60core_linalg_test)
 add_executable(n60core_mimo_n32_test tests/test_mimo_n32.cpp)
 target_link_libraries(n60core_mimo_n32_test PRIVATE n60core)
 add_test(NAME n60core_mimo_n32 COMMAND n60core_mimo_n32_test)
+# E21 S15 part 3m (G118): MIMO shell maths (mimo v5).
+add_executable(n60core_mimo_shell_maths_test tests/test_mimo_shell_maths.cpp)
+target_link_libraries(n60core_mimo_shell_maths_test PRIVATE n60core)
+add_test(NAME n60core_mimo_shell_maths COMMAND n60core_mimo_shell_maths_test)
 
 # E21 S0: the E4 ANC harnesses that exercise the moved sources (they live in ci/ with their shared plant helpers).
 # The harness uses ci/n60_test_complex.h, not C99 _Complex, so it builds on clang-cl too (E21 S14 part 2, G77).

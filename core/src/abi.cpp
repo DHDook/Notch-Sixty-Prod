@@ -56,6 +56,8 @@ extern "C" int n60_core_abi(n60_core_abi_info *info, size_t info_size) {
     out.ancProbeResultSize = static_cast<uint32_t>(sizeof(n60_anc_probe_result));
     out.ancLoopbackResultSize = static_cast<uint32_t>(sizeof(n60_anc_loopback_result));
     out.ancPathBandSize = static_cast<uint32_t>(sizeof(n60_anc_path_band));
+    out.mimoProbeCaptureSize = static_cast<uint32_t>(sizeof(n60_mimo_probe_capture));
+    out.mimoSpatialStatsSize = static_cast<uint32_t>(sizeof(n60_mimo_spatial_stats));
     const size_t n = info_size < sizeof out ? info_size : sizeof out;
     out.structSize = static_cast<uint32_t>(n);
     memcpy(info, &out, n);

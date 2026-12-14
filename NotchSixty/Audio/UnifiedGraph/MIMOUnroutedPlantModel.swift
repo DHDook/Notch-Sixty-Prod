@@ -60,19 +60,10 @@ enum MIMOUnroutedPlantModel {
         return taps
     }
 
-    /// Full linear convolution, by FFT (libn60core) when the product is large.
+    /// Full linear convolution in libn60core (`n60_measure_convolve`: direct when the shorter input has at most 32 samples,
+    /// else by FFT; E21 S14 part 2, G78, and S15 part 3m).
     static func convolve(_ a: [Float], _ b: [Float]) -> [Float] {
         guard !a.isEmpty, !b.isEmpty else { return [] }
-        let count = a.count + b.count - 1
-        if min(a.count, b.count) <= 32 {
-            let (short, long) = a.count <= b.count ? (a, b) : (b, a)
-            var out = [Float](repeating: 0, count: count)
-            for (index, weight) in short.enumerated() where weight != 0 {
-                for t in 0..<long.count { out[index + t] += weight * long[t] }
-            }
-            return out
-        }
-        // Long products by FFT in libn60core (E21 S14 part 2, G78).
         return MeasurementCore.convolve(a, b)
     }
 
@@ -127,19 +118,16 @@ enum MIMOUnroutedPlantModel {
 
     /// Drops the silent tail; keeps at least one sample.
     static func trimmed(_ response: [Float]) -> [Float] {
-        let peak = response.map { abs($0) }.max() ?? 0
-        guard peak > 0 else { return [0] }
-        var end = response.count
-        while end > 1, abs(response[end - 1]) < peak * 1e-6 { end -= 1 }
-        return Array(response[..<end])
+        let length = Int(n60_mimo_trimmed_length(response, UInt64(response.count), 1e-6))
+        return length == 0 ? [0] : Array(response[..<length])
     }
 
     // MARK: Arrival and support
 
     /// Onset of the direct sound in seconds (G6): the first sample at or above `onsetFraction` of the peak. nil for silence.
     static func arrivalSeconds(of plant: [Float], sampleRate: Double) -> Double? {
-        let peak = plant.map { abs($0) }.max() ?? 0
-        guard peak > 0, let index = plant.firstIndex(where: { abs($0) >= peak * onsetFraction }) else { return nil }
+        var index: UInt64 = 0
+        guard n60_mimo_arrival_index(plant, UInt64(plant.count), onsetFraction, &index) == 1 else { return nil }
         return Double(index) / sampleRate
     }
 
@@ -147,9 +135,9 @@ enum MIMOUnroutedPlantModel {
     /// the high edge the planner's 150 Hz.
     static func defaultSupportHz(captures: [[Float]], sampleRate: Double) -> ClosedRange<Double> {
         let window = MIMORoutedTreatmentPlanner.defaultSupportHz
-        let points = captures.map { MIMORoutedTreatmentPlanner.minusTenDBPoint(of: $0, sampleRate: sampleRate) }.sorted()
+        let points = captures.map { MIMORoutedTreatmentPlanner.minusTenDBPoint(of: $0, sampleRate: sampleRate) }
         guard !points.isEmpty else { return window }
-        let low = min(max(points[points.count / 2], window.lowerBound), 60)
+        let low = min(max(n60_mimo_upper_median(points, UInt64(points.count)), window.lowerBound), 60)
         return low...window.upperBound
     }
 }
