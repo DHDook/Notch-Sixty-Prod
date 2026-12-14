@@ -223,6 +223,16 @@ if selected e6_core_graph; then
             && run_timed "$OUT/e20_simd_parity" dump > "$OUT/e20_simd_dump_vector.txt" \
             && run_timed "$OUT/e20_simd_parity_scalar" dump > "$OUT/e20_simd_dump_scalar.txt" \
             && cmp "$OUT/e20_simd_dump_vector.txt" "$OUT/e20_simd_dump_scalar.txt"; then :; else failed+=(e20_simd_scalar_parity); fi
+        # E20 S11: block FxLMS tap loops on the SIMD layer against a sequential double reference at eight rates, then the SIMD
+        # build against the scalar build (N60_SIMD=0): the weight hashes must be identical.
+        if clang++ -std=c++20 -O2 -ffp-contract=off -Wall -Wextra -Werror -Icore/include -Icore/src core/tests/test_fxlms_simd.cpp \
+            "${CORE_OBJS[@]}" -o "$OUT/e20_fxlms_simd" && run_timed "$OUT/e20_fxlms_simd" check; then :; else failed+=(e20_fxlms_simd); fi
+        if clang++ -std=c++20 -O2 -ffp-contract=off -DN60_SIMD=0 -Wno-unknown-warning-option -fno-exceptions -fno-rtti -Icore/include -Icore/src \
+                core/tests/test_fxlms_simd.cpp core/src/anc/fxlms.cpp -o "$OUT/e20_fxlms_simd_scalar" \
+            && run_timed "$OUT/e20_fxlms_simd_scalar" check \
+            && run_timed "$OUT/e20_fxlms_simd" dump > "$OUT/e20_fxlms_dump_vector.txt" \
+            && run_timed "$OUT/e20_fxlms_simd_scalar" dump > "$OUT/e20_fxlms_dump_scalar.txt" \
+            && cmp "$OUT/e20_fxlms_dump_vector.txt" "$OUT/e20_fxlms_dump_scalar.txt"; then :; else failed+=(e20_fxlms_simd_scalar_parity); fi
         # E20 S4: FFT (SIMD butterflies, real-input packing) and convolution against a double reference, then SIMD against scalar.
         if clang++ -std=c++20 -O2 -Wall -Wextra -Werror -Icore/include -Icore/src core/tests/test_fft_conv.cpp \
             "${CORE_OBJS[@]}" -o "$OUT/e20_fft_conv" && run_timed "$OUT/e20_fft_conv" check; then :; else failed+=(e20_fft_conv); fi

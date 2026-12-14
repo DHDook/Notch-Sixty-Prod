@@ -192,6 +192,121 @@ static inline void N60SpeakerBusSplitterProcess(
     N60SplitterSet(values, N60_SPLITTER_BUS_RIGHT_HIGH, highRight);
 }
 
+/* E20 S11: block form of N60SpeakerBusSplitterProcess. `values` is N60_SPLITTER_BUS_COUNT arrays of `n` samples each
+ * (structure of arrays). Every filter section runs over the whole block before the next one starts, so the coefficients
+ * and states stay in registers across the block; each state sees the same samples in the same order as in the per-frame
+ * form, so the output is bit-identical to `n` Process calls (block-size invariant, tested at the eight rates). n may be
+ * any size; it is worked in pieces of N60_SPLITTER_BLOCK_MAX. Stack use about 2.5 KB. Realtime: no allocation or locks. */
+#define N60_SPLITTER_BLOCK_MAX 128u
+
+static inline void N60SplitterProcessSectionsBlock(
+    const N60CrossoverPreciseCoefficients *coefficients,
+    N60CrossoverPreciseState *states,
+    uint32_t count,
+    const float *in,
+    float *out,
+    uint32_t n
+) {
+    if (count == 0) {
+        if (out != in) for (uint32_t i = 0; i < n; ++i) out[i] = in[i];
+        return;
+    }
+    for (uint32_t index = 0; index < count; ++index) {
+        const float *src = index == 0 ? in : out;
+        const N60CrossoverPreciseCoefficients c = coefficients[index];
+        N60CrossoverPreciseState *state = &states[index];
+        for (uint32_t i = 0; i < n; ++i) out[i] = N60CrossoverPreciseProcessSample(c, state, src[i]);
+    }
+}
+
+/* dst[i] = src[i] when finite, else 0 (the block form of N60SplitterSet on a zeroed bus). */
+static inline void N60SplitterSetBlock(float *dst, const float *src, uint32_t n) {
+    for (uint32_t i = 0; i < n; ++i) dst[i] = isfinite(src[i]) ? src[i] : 0.0f;
+}
+
+static inline void N60SpeakerBusSplitterProcessPiece(
+    N60SpeakerBusSplitterRuntime *runtime,
+    const float *left,
+    const float *right,
+    uint32_t n,
+    float *const values[N60_SPLITTER_BUS_COUNT]
+) {
+    for (uint32_t bus = 0; bus < N60_SPLITTER_BUS_COUNT; ++bus)
+        for (uint32_t i = 0; i < n; ++i) values[bus][i] = 0.0f;
+    N60SplitterSetBlock(values[N60_SPLITTER_BUS_LEFT_FULL], left, n);
+    N60SplitterSetBlock(values[N60_SPLITTER_BUS_RIGHT_FULL], right, n);
+    if (!runtime->snapshot.enabled) return;
+
+    const N60SpeakerBusSplitterSnapshot *snapshot = &runtime->snapshot;
+    float a[N60_SPLITTER_BLOCK_MAX], b[N60_SPLITTER_BLOCK_MAX], c[N60_SPLITTER_BLOCK_MAX];
+    if (snapshot->mode == N60SpeakerCrossoverModeMainsSub) {
+        N60SplitterProcessSectionsBlock(snapshot->lowerHighPass, runtime->lowerHighLeft, snapshot->lowerSectionCount, left, a, n);
+        N60SplitterSetBlock(values[N60_SPLITTER_BUS_LEFT_HIGH], a, n);
+        N60SplitterProcessSectionsBlock(snapshot->lowerHighPass, runtime->lowerHighRight, snapshot->lowerSectionCount, right, a, n);
+        N60SplitterSetBlock(values[N60_SPLITTER_BUS_RIGHT_HIGH], a, n);
+        for (uint32_t i = 0; i < n; ++i) b[i] = 0.5f * (left[i] + right[i]);
+        N60SplitterProcessSectionsBlock(snapshot->lowerLowPass, runtime->lowerLowMono, snapshot->lowerSectionCount, b, b, n);
+        if (snapshot->subPhaseAlignmentEnabled) {
+            for (uint32_t i = 0; i < n; ++i)
+                b[i] = N60CrossoverPreciseProcessSample(snapshot->subPhaseAlignmentAllPass, &runtime->subPhaseAlignment, b[i]);
+        }
+        for (uint32_t i = 0; i < n; ++i) b[i] *= snapshot->subGainLinear;
+        if (snapshot->subPolarityInverted) for (uint32_t i = 0; i < n; ++i) b[i] = -b[i];
+        N60SplitterSetBlock(values[N60_SPLITTER_BUS_SUB_MONO], b, n);
+        return;
+    }
+
+    float lowL[N60_SPLITTER_BLOCK_MAX], lowR[N60_SPLITTER_BLOCK_MAX];
+    N60SplitterProcessSectionsBlock(snapshot->lowerLowPass, runtime->lowerLowLeft, snapshot->lowerSectionCount, left, lowL, n);
+    N60SplitterProcessSectionsBlock(snapshot->lowerLowPass, runtime->lowerLowRight, snapshot->lowerSectionCount, right, lowR, n);
+
+    if (snapshot->mode == N60SpeakerCrossoverModeBiAmp) {
+        N60SplitterSetBlock(values[N60_SPLITTER_BUS_LEFT_LOW], lowL, n);
+        N60SplitterSetBlock(values[N60_SPLITTER_BUS_RIGHT_LOW], lowR, n);
+        N60SplitterProcessSectionsBlock(snapshot->lowerHighPass, runtime->lowerHighLeft, snapshot->lowerSectionCount, left, a, n);
+        N60SplitterSetBlock(values[N60_SPLITTER_BUS_LEFT_HIGH], a, n);
+        N60SplitterProcessSectionsBlock(snapshot->lowerHighPass, runtime->lowerHighRight, snapshot->lowerSectionCount, right, a, n);
+        N60SplitterSetBlock(values[N60_SPLITTER_BUS_RIGHT_HIGH], a, n);
+        return;
+    }
+
+    /* Tri-amp: the low band passes through the upper crossover's all-pass (LP2 + HP2), as the per-frame form. */
+    N60SplitterProcessSectionsBlock(snapshot->upperLowPass, runtime->lowAllPassLowLeft, snapshot->upperSectionCount, lowL, a, n);
+    N60SplitterProcessSectionsBlock(snapshot->upperHighPass, runtime->lowAllPassHighLeft, snapshot->upperSectionCount, lowL, b, n);
+    for (uint32_t i = 0; i < n; ++i) lowL[i] = a[i] + b[i];
+    N60SplitterProcessSectionsBlock(snapshot->upperLowPass, runtime->lowAllPassLowRight, snapshot->upperSectionCount, lowR, a, n);
+    N60SplitterProcessSectionsBlock(snapshot->upperHighPass, runtime->lowAllPassHighRight, snapshot->upperSectionCount, lowR, b, n);
+    for (uint32_t i = 0; i < n; ++i) lowR[i] = a[i] + b[i];
+    N60SplitterSetBlock(values[N60_SPLITTER_BUS_LEFT_LOW], lowL, n);
+    N60SplitterSetBlock(values[N60_SPLITTER_BUS_RIGHT_LOW], lowR, n);
+
+    N60SplitterProcessSectionsBlock(snapshot->lowerHighPass, runtime->lowerHighLeft, snapshot->lowerSectionCount, left, c, n);
+    N60SplitterProcessSectionsBlock(snapshot->upperLowPass, runtime->upperLowLeft, snapshot->upperSectionCount, c, a, n);
+    N60SplitterProcessSectionsBlock(snapshot->upperHighPass, runtime->upperHighLeft, snapshot->upperSectionCount, c, b, n);
+    N60SplitterSetBlock(values[N60_SPLITTER_BUS_LEFT_MID], a, n);
+    N60SplitterSetBlock(values[N60_SPLITTER_BUS_LEFT_HIGH], b, n);
+    N60SplitterProcessSectionsBlock(snapshot->lowerHighPass, runtime->lowerHighRight, snapshot->lowerSectionCount, right, c, n);
+    N60SplitterProcessSectionsBlock(snapshot->upperLowPass, runtime->upperLowRight, snapshot->upperSectionCount, c, a, n);
+    N60SplitterProcessSectionsBlock(snapshot->upperHighPass, runtime->upperHighRight, snapshot->upperSectionCount, c, b, n);
+    N60SplitterSetBlock(values[N60_SPLITTER_BUS_RIGHT_MID], a, n);
+    N60SplitterSetBlock(values[N60_SPLITTER_BUS_RIGHT_HIGH], b, n);
+}
+
+static inline void N60SpeakerBusSplitterProcessBlock(
+    N60SpeakerBusSplitterRuntime *runtime,
+    const float *left,
+    const float *right,
+    uint32_t n,
+    float *const values[N60_SPLITTER_BUS_COUNT]
+) {
+    for (uint32_t at = 0; at < n; at += N60_SPLITTER_BLOCK_MAX) {
+        const uint32_t piece = n - at < N60_SPLITTER_BLOCK_MAX ? n - at : N60_SPLITTER_BLOCK_MAX;
+        float *v[N60_SPLITTER_BUS_COUNT];
+        for (uint32_t bus = 0; bus < N60_SPLITTER_BUS_COUNT; ++bus) v[bus] = values[bus] + at;
+        N60SpeakerBusSplitterProcessPiece(runtime, left + at, right + at, piece, v);
+    }
+}
+
 
 #ifdef __cplusplus
 }

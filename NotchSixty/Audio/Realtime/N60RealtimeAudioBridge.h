@@ -448,6 +448,15 @@ void N60RouteMeterAccumulate(
     const N60SameDeviceOutputMap * _Nonnull map,
     const N60SpeakerBusFrame * _Nonnull frame
 );
+
+// Block form (E20 S11): `busSamples` is N60SpeakerOutputBusCount arrays of `frameCount` samples; the same peak, square sum and
+// over-range counts as `frameCount` N60RouteMeterAccumulate calls. No allocation or locking.
+void N60RouteMeterAccumulateBlock(
+    N60RouteMeterAccumulator * _Nonnull accumulator,
+    const N60SameDeviceOutputMap * _Nonnull map,
+    const float * _Nonnull const * _Nonnull busSamples,
+    uint32_t frameCount
+);
 void N60RealtimeAudioBridgePublishRouteMeter(
     N60RealtimeAudioBridge * _Nonnull bridge,
     const N60RouteMeterAccumulator * _Nonnull accumulator,
@@ -613,6 +622,15 @@ bool N60SameDeviceOutputMapWriteAudioBufferList(
 bool N60SameDeviceOutputMapWriteAudioBufferListFrames(
     const N60SameDeviceOutputMap * _Nonnull map,
     const N60SpeakerBusFrame * _Nonnull frames,
+    uint32_t frameCount,
+    AudioBufferList * _Nonnull outputData,
+    uint32_t firstFrameIndex
+);
+
+// Structure-of-arrays tile form (E20 S11): `busSamples` is N60SpeakerOutputBusCount arrays of `frameCount` samples. No allocation or locking.
+bool N60SameDeviceOutputMapWriteAudioBufferListBusBlocks(
+    const N60SameDeviceOutputMap * _Nonnull map,
+    const float * _Nonnull const * _Nonnull busSamples,
     uint32_t frameCount,
     AudioBufferList * _Nonnull outputData,
     uint32_t firstFrameIndex

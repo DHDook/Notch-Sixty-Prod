@@ -979,6 +979,29 @@ void N60RouteMeterAccumulate(
     }
 }
 
+void N60RouteMeterAccumulateBlock(
+    N60RouteMeterAccumulator *accumulator,
+    const N60SameDeviceOutputMap *map,
+    const float *const *busSamples,
+    uint32_t frameCount
+) {
+    if (accumulator == NULL || map == NULL || busSamples == NULL || !map->valid) return;
+    for (uint32_t route = 0; route < map->routeCount && route < N60_SPEAKER_OUTPUT_MAX_ROUTES; ++route) {
+        const float *samples = busSamples[(uint32_t)map->routes[route].bus];
+        float peak = accumulator->peak[route];
+        double squareSum = accumulator->squareSum[route];
+        uint64_t overRange = accumulator->overRange[route];
+        for (uint32_t i = 0; i < frameCount; ++i) {
+            const float value = samples[i];
+            if (!(value == value)) continue; // NaN: not metered
+            n60_block_meter_add(&peak, &squareSum, &overRange, value);
+        }
+        accumulator->peak[route] = peak;
+        accumulator->squareSum[route] = squareSum;
+        accumulator->overRange[route] = overRange;
+    }
+}
+
 static void route_meter_merge_max(_Atomic uint32_t *slot, uint32_t bits) {
     uint32_t current = atomic_load_explicit(slot, memory_order_relaxed);
     while (bits > current
@@ -1524,6 +1547,19 @@ bool N60SameDeviceOutputMapWriteAudioBufferListFrames(
     if (outputData == NULL) return false;
     return N60SameDeviceOutputMapWriteFrames(
         map, frames, frameCount, (const N60OutputBuffer *)outputData->mBuffers, outputData->mNumberBuffers,
+        firstFrameIndex);
+}
+
+bool N60SameDeviceOutputMapWriteAudioBufferListBusBlocks(
+    const N60SameDeviceOutputMap *map,
+    const float *const *busSamples,
+    uint32_t frameCount,
+    AudioBufferList *outputData,
+    uint32_t firstFrameIndex
+) {
+    if (outputData == NULL) return false;
+    return N60SameDeviceOutputMapWriteBusBlocks(
+        map, busSamples, frameCount, (const N60OutputBuffer *)outputData->mBuffers, outputData->mNumberBuffers,
         firstFrameIndex);
 }
 
@@ -2085,19 +2121,21 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
                     N60CaptureRingWriterAdvance(&driveWriter);
                 }
                 if (sameDeviceMultiOutput) {
-                    N60SpeakerBusFrame busFrames[N60_BRIDGE_TILE_FRAMES];
-                    for (uint32_t i = 0; i < tn; ++i) {
-                        N60SpeakerBusFrame *busFrame = &busFrames[i];
-                        process_speaker_bus_splitter(&bridge->speakerBusSplitter, tl[i], tr[i], busFrame);
-                        N60SpeakerDriverProcessingRuntimeProcessValues(&bridge->speakerDriverProcessing,
-                                                                       busFrame->values);
-                        if (routeMeterEnabled) {
-                            N60RouteMeterAccumulate(&routeMeter, &bridge->sameDeviceOutputMap, busFrame);
-                        }
+                    // E20 S11: the tile is processed bus by bus (structure of arrays): the splitter and the driver chain run
+                    // section by section over the whole tile and the route meter reads each bus as an array, bit-identical
+                    // to the per-frame calls (core tests at the eight rates).
+                    float busBlock[N60_SPLITTER_BUS_COUNT][N60_BRIDGE_TILE_FRAMES];
+                    float *busPlanes[N60_SPLITTER_BUS_COUNT];
+                    for (uint32_t bus = 0u; bus < (uint32_t)N60_SPLITTER_BUS_COUNT; ++bus) busPlanes[bus] = busBlock[bus];
+                    N60SpeakerBusSplitterProcessBlock(&bridge->speakerBusSplitter, tl, tr, tn, busPlanes);
+                    N60SpeakerDriverProcessingRuntimeProcessBlock(&bridge->speakerDriverProcessing, busPlanes, tn);
+                    if (routeMeterEnabled) {
+                        N60RouteMeterAccumulateBlock(&routeMeter, &bridge->sameDeviceOutputMap, (const float *const *)busPlanes, tn);
                     }
                     // E21 S12 part 5 (G62): one validated tile write instead of one out-of-unit call per frame.
-                    if (!N60SameDeviceOutputMapWriteAudioBufferListFrames(&bridge->sameDeviceOutputMap, busFrames, tn,
-                                                                          outOutputData, blockFrame)) {
+                    if (!N60SameDeviceOutputMapWriteAudioBufferListBusBlocks(&bridge->sameDeviceOutputMap,
+                                                                             (const float *const *)busPlanes, tn,
+                                                                             outOutputData, blockFrame)) {
                         zero_output(outOutputData);
                         atomic_fetch_add_explicit(&bridge->unsupportedBufferLayouts, 1u, memory_order_relaxed);
                                                         advance_transition_through_silence(bridge, frameCount);
