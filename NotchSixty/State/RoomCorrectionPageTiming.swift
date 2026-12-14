@@ -328,7 +328,8 @@ extension RoomCorrectionProjectController {
             filter: RoomCorrectionFilter(
                 name: name, sampleRate: rate, leftTaps: [1], rightTaps: nil, declaredLatencyFrames: 0),
             predictedLeftResponse: nil, predictedRightResponse: nil, recommendedHeadroomDB: 0,
-            algorithmVersion: Self.laneAlgorithmVersion, kind: kind, laneInstall: install)
+            algorithmVersion: Self.laneAlgorithmVersion, kind: kind, laneInstall: install,
+            measurementContext: everydayEnabled ? measurementContextProvider() : nil)
         updated.designs.append(design)
         updated.selectedDesignID = design.id
         updated.modifiedAt = createdAt

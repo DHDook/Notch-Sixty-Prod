@@ -107,6 +107,12 @@ extension DashboardInputs {
             let reasons = SystemChecklistModel.outOfDateReasons(.make(engine: engine, profiles: profiles))
             if !reasons.isEmpty { i.calibrationOutOfDate = reasons.map(\.reason).joined(separator: ", ") }
         }
+        if FeatureFlags().isEnabled(.everyday) {
+            i.correctionFreshnessNote = CorrectionFreshness.report(
+                summary: profiles.selectedSystemProfile?.state.roomCorrectionCalibration,
+                current: MeasurementContext(stamp: profiles.currentCalibrationStamp()),
+                intervalMonths: CorrectionFreshnessSettings.months(), now: now).note
+        }
         i.acousticsStatus = acousticsStatus
         i.lastError = engine.lastErrorDescription
         i.failsafeMessage = failsafeMessage

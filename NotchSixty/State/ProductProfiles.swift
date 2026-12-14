@@ -2858,6 +2858,8 @@ struct RoomCorrectionCalibrationSummary: Codable, Equatable, Sendable {
     var maximumCutDB: Double
     var recommendedHeadroomDB: Double
     var algorithmVersion: String
+    /// E30 S3: the system when the design was made; nil for designs made before (age only).
+    var measurementContext: MeasurementContext? = nil
 
     init(
         schemaVersion: Int = RoomCorrectionCalibrationSummary.currentSchemaVersion,
@@ -2873,8 +2875,10 @@ struct RoomCorrectionCalibrationSummary: Codable, Equatable, Sendable {
         maximumBoostDB: Double,
         maximumCutDB: Double,
         recommendedHeadroomDB: Double,
-        algorithmVersion: String
+        algorithmVersion: String,
+        measurementContext: MeasurementContext? = nil
     ) {
+        self.measurementContext = measurementContext
         self.schemaVersion = schemaVersion
         self.projectID = projectID
         self.activeDesignID = activeDesignID
@@ -3076,6 +3080,8 @@ struct RoomCorrectionDesign: Identifiable, Codable, Equatable, Sendable {
     /// `filter` then carries it. A lane kind carries its lanes in `laneInstall` and a one-tap placeholder `filter`.
     var kind: RoomCorrectionDesignKind? = nil
     var laneInstall: RoomCorrectionLaneInstall? = nil
+    /// E30 S3: the output, routing and arrangement when this design was made. Nil for older designs.
+    var measurementContext: MeasurementContext? = nil
 }
 
 struct RoomCorrectionProject: Identifiable, Codable, Equatable, Sendable {
