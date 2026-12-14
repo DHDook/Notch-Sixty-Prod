@@ -372,6 +372,7 @@ final class ProcessingOffSilenceTests: XCTestCase {
     }
 
     func testQuitWhileOffThroughTheProductController() throws {
+        try requireGraduated(.silenceWhenOff)
         FeatureFlags().setEnabled(true, for: .silenceWhenOff)
         let engine = try makeEngine()
         let product = ProductController(audioEngine: engine, processingOffSilenceDefaults: defaults)
@@ -541,6 +542,7 @@ final class ProcessingOffSilenceTests: XCTestCase {
 
     /// G11: Local API, global hotkeys and Shortcuts all end in `ControlService`; its host reads the production lock.
     func testVolumeCommandsOfTheControlServiceAreRefusedWhileProcessingIsOff() async throws {
+        try requireGraduated(.silenceWhenOff)
         FeatureFlags().setEnabled(true, for: .silenceWhenOff)
         let engine = try makeEngine()
         let product = ProductController(audioEngine: engine, processingOffSilenceDefaults: defaults)
@@ -792,6 +794,7 @@ final class ProcessingOffSilenceTests: XCTestCase {
     /// The whole path through production wiring: the Local API / Shortcuts Stop, the lock, the legacy Dashboard line,
     /// a measurement taking the device and the output being silenced again, and Start resuming.
     func testProcessingOffEndToEndThroughProductionWiring() async throws {
+        try requireGraduated(.silenceWhenOff)
         FeatureFlags().setEnabled(true, for: .silenceWhenOff)
         let engine = try makeEngine()
         let product = ProductController(audioEngine: engine, processingOffSilenceDefaults: defaults)
@@ -920,5 +923,152 @@ final class ProcessingOffSilenceTests: XCTestCase {
         XCTAssertFalse(silence.holdAllowed, "tap path: permission not known yet")
         silence.driverPathActive = { true }
         XCTAssertTrue(silence.holdAllowed, "a ring read asks for no permission")
+    }
+
+    // MARK: G123: the crossover warning (owner, 13 Dec 2026)
+
+    /// One two-way speaker on `uid`: woofer on output 1, tweeter on output 2, split at 2 kHz.
+    private static func twoWayRouting(uid: String = "dac") -> SpeakerRoutingConfiguration {
+        SpeakerRoutingTemplate.twoWay.build(
+            mains: [.init(lane: 0, name: "Left", endpoints: [PhysicalOutputEndpoint(deviceUID: uid, channelIndex: 0),
+                                                             PhysicalOutputEndpoint(deviceUID: uid, channelIndex: 1)])],
+            crossoverHz: [2_000])!
+    }
+
+    /// Two full-range mains on `uid`, no sub: no crossover way.
+    private static func fullRangeRouting(uid: String = "dac") -> SpeakerRoutingConfiguration {
+        SpeakerRoutingTemplate.mainsPlusSub.build(
+            mains: [.init(lane: 0, name: "Left", endpoints: [PhysicalOutputEndpoint(deviceUID: uid, channelIndex: 0)]),
+                    .init(lane: 1, name: "Right", endpoints: [PhysicalOutputEndpoint(deviceUID: uid, channelIndex: 1)])])!
+    }
+
+    func testTheCrossoverRuleCoversBiAmpTriAmpAndMultiWayRoutingOnTheTargetOnly() {
+        typealias Rule = ProcessingOffCrossoverWarning
+        XCTAssertTrue(Rule.isActiveCrossoverMap(outputUID: "dac", stereoBusRoutingActive: true, stereoMode: .biAmp, speakerRouting: nil))
+        XCTAssertTrue(Rule.isActiveCrossoverMap(outputUID: "dac", stereoBusRoutingActive: true, stereoMode: .triAmp, speakerRouting: nil))
+        XCTAssertFalse(Rule.isActiveCrossoverMap(outputUID: "dac", stereoBusRoutingActive: true, stereoMode: .mainsSub, speakerRouting: nil),
+                       "mains plus a sub: each main is a full-range speaker")
+        XCTAssertFalse(Rule.isActiveCrossoverMap(outputUID: "dac", stereoBusRoutingActive: false, stereoMode: .biAmp, speakerRouting: nil),
+                       "a stored mode with the bus routing off maps nothing")
+        XCTAssertFalse(Rule.isActiveCrossoverMap(outputUID: nil, stereoBusRoutingActive: true, stereoMode: .biAmp, speakerRouting: nil))
+        XCTAssertTrue(Rule.isActiveCrossoverMap(outputUID: "dac", stereoBusRoutingActive: false, stereoMode: nil,
+                                                speakerRouting: Self.twoWayRouting()))
+        XCTAssertFalse(Rule.isActiveCrossoverMap(outputUID: "dac2", stereoBusRoutingActive: false, stereoMode: nil,
+                                                 speakerRouting: Self.twoWayRouting()), "the ways are on another device")
+        var disabled = Self.twoWayRouting()
+        disabled.enabled = false
+        XCTAssertFalse(Rule.isActiveCrossoverMap(outputUID: "dac", stereoBusRoutingActive: false, stereoMode: nil,
+                                                 speakerRouting: disabled))
+        XCTAssertFalse(Rule.isActiveCrossoverMap(outputUID: "dac", stereoBusRoutingActive: false, stereoMode: nil,
+                                                 speakerRouting: Self.fullRangeRouting()))
+    }
+
+    /// Turning the switch off with an active crossover asks first: nothing changes until the user confirms; Keep
+    /// Silencing leaves the silent session running. Turning it on, the driver path, no crossover and the flag off never ask.
+    func testTurningTheSwitchOffWithACrossoverAsksFirstAndOnlyOnTheTapPath() throws {
+        let engine = try makeEngine()
+        let silence = makeSilence(engine)
+        var crossover = true
+        silence.activeCrossoverMap = { crossover }
+        try engine.installTestingStereoSession(try makeSession(rate: 48_000))
+        engine.switchProcessingOff()
+        XCTAssertTrue(silence.isSilencing)
+        XCTAssertTrue(silence.crossoverWarningApplies)
+
+        silence.requestSettingOn(false)
+        XCTAssertTrue(silence.crossoverWarningPending, "the Settings alert is up")
+        XCTAssertTrue(silence.settingOn, "nothing changes until the user answers")
+        XCTAssertNil(defaults.object(forKey: PreferenceKeys.Application.silenceWhenProcessingOff))
+        XCTAssertTrue(silence.isSilencing)
+        silence.resolveCrossoverWarning(turnOff: false)
+        XCTAssertFalse(silence.crossoverWarningPending)
+        XCTAssertTrue(silence.settingOn, "Keep Silencing")
+        XCTAssertTrue(silence.isSilencing)
+        XCTAssertEqual(silence.status, .silenced(outputName: "DAC dac"))
+
+        silence.requestSettingOn(false)
+        silence.resolveCrossoverWarning(turnOff: true)
+        XCTAssertFalse(silence.crossoverWarningPending)
+        XCTAssertFalse(silence.settingOn, "Turn Off Silencing")
+        XCTAssertEqual(defaults.object(forKey: PreferenceKeys.Application.silenceWhenProcessingOff) as? Bool, false)
+        XCTAssertNil(engine.transportSession, "confirmed: macOS plays other apps directly, as the user chose")
+        XCTAssertEqual(silence.status, .passThrough)
+        silence.resolveCrossoverWarning(turnOff: true)
+        XCTAssertFalse(silence.settingOn, "no warning pending: a stray answer changes nothing")
+
+        silence.requestSettingOn(true)
+        XCTAssertTrue(silence.settingOn, "turning silencing on never asks")
+        XCTAssertFalse(silence.crossoverWarningPending)
+
+        silence.driverPathActive = { true }
+        XCTAssertFalse(silence.crossoverWarningApplies, "the driver path forwards nothing to a crossover way")
+        silence.requestSettingOn(false)
+        XCTAssertFalse(silence.settingOn)
+        XCTAssertFalse(silence.crossoverWarningPending)
+        silence.driverPathActive = { false }
+        silence.requestSettingOn(true)
+
+        crossover = false
+        silence.requestSettingOn(false)
+        XCTAssertFalse(silence.settingOn, "no crossover: off at once")
+        XCTAssertFalse(silence.crossoverWarningPending)
+
+        let flagOff = makeSilence(try makeEngine(), flag: false)
+        flagOff.activeCrossoverMap = { true }
+        XCTAssertFalse(flagOff.crossoverWarningApplies)
+        engine.stop()
+    }
+
+    /// G123 and the graduation, end to end through production wiring: with no override the graduated flag is on, the
+    /// `ProductController` coordinator reads the engine's routing, the user's Stop keeps the session silent, the Settings
+    /// switch asks before it lets a crossover way get unprocessed full-range audio, and the Settings page shows the note
+    /// once the user confirms, within the page width at both standard sizes.
+    func testCrossoverWarningEndToEndThroughProductionWiring() throws {
+        try requireGraduated(.silenceWhenOff)
+        UserDefaults.standard.removeObject(forKey: FeatureFlags.key(for: .silenceWhenOff))
+        XCTAssertTrue(FeatureFlag.all.contains(.silenceWhenOff))
+        XCTAssertTrue(FeatureFlag.silenceWhenOff.graduated)
+        XCTAssertTrue(FeatureFlags().isEnabled(.silenceWhenOff), "graduated: on with no override")
+
+        let engine = try makeEngine()
+        let product = ProductController(audioEngine: engine, processingOffSilenceDefaults: defaults)
+        let silence = try XCTUnwrap(product.processingOffSilence)
+        XCTAssertTrue(silence.flagEnabled)
+        XCTAssertFalse(silence.crossoverWarningApplies, "no routing: plain stereo")
+        try engine.replaceSpeakerRoutingConfiguration(Self.twoWayRouting())
+        XCTAssertTrue(engine.processingOffActiveCrossoverMap)
+        XCTAssertTrue(silence.crossoverWarningApplies, "read from the engine's routing")
+
+        let flags = FeatureFlags(
+            known: FeatureFlag.all, defaults: defaults, policy: .storedOverrides, arguments: [], environment: [:])
+        flags.setEnabled(true, for: .settingsPage)
+        let view = ProductionSettingsView(
+            preferences: ApplicationPreferences(defaults: defaults), product: product, featureFlags: flags)
+        let tall = CGSize(width: 1_280, height: 4_000)
+        let before = HostedPage(view.tabCards(.general).padding(DesignSpacing.xl.pt), size: tall).hosting.fittingSize.height
+
+        let session = try makeSession(rate: 48_000)
+        try engine.installTestingStereoSession(session)
+        XCTAssertEqual(try render(session, rate: 48_000, blocks: Self.settle(48_000)), 0.4, accuracy: 0.02)
+        ProductControlHost(product: product).stopProcessing()  // the user's Stop
+        XCTAssertTrue(silence.isSilencing)
+        XCTAssertEqual(try render(session, rate: 48_000, blocks: 8), 0, "silent")
+
+        silence.requestSettingOn(false)  // what the switch's binding calls
+        XCTAssertTrue(silence.crossoverWarningPending)
+        XCTAssertEqual(try render(session, rate: 48_000, blocks: 8), 0, "still silent while the alert is up")
+        silence.resolveCrossoverWarning(turnOff: true)  // "Turn Off Silencing"
+        XCTAssertNil(engine.transportSession)
+        XCTAssertEqual(silence.status, .passThrough)
+
+        let after = HostedPage(view.tabCards(.general).padding(DesignSpacing.xl.pt), size: tall).hosting.fittingSize.height
+        XCTAssertGreaterThan(after, before, "the crossover note shows under the switch")
+        for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {
+            let page = HostedPage(view.tabCards(.general).padding(DesignSpacing.xl.pt), size: size)
+            for control in page.controls {
+                let frame = control.view.convert(control.view.bounds, to: page.hosting)
+                XCTAssertLessThanOrEqual(frame.maxX, size.width + 0.5, "\(control.searchText) at \(size.width)")
+            }
+        }
     }
 }

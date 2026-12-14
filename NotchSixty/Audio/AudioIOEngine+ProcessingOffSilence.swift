@@ -1,6 +1,6 @@
 import Foundation
 
-// E38 I6 (behind `e38.silence-when-off`): what the processing-off coordinator needs from the engine for its status. Main actor, control
+// E38 I6 (`e38.silence-when-off`, graduated): what the processing-off coordinator needs from the engine for its status. Main actor, control
 // plane only; nothing here runs on an audio callback.
 
 /// The device other apps play to, which the session taps: a fold source or a Virtual Speakers program source when one
@@ -31,6 +31,18 @@ extension AudioIOEngine {
         return ProcessingOffSilenceTarget.resolve(
             selected: selectedOutputDevice, foldSourceUID: foldSource, spatialSourceUID: spatialSource,
             devices: outputDevices)
+    }
+
+    /// E38 G123: true while the device macOS plays to when processing is off (the session's tap target) feeds crossover
+    /// ways on separate channels, so macOS's direct playback could reach a way.
+    var processingOffActiveCrossoverMap: Bool {
+        let target = processingOffSilenceTarget?.uid
+        // The stereo bus routing drives the selected output; a fold or Virtual Speakers source is another device.
+        return ProcessingOffCrossoverWarning.isActiveCrossoverMap(
+            outputUID: target,
+            stereoBusRoutingActive: physicalSpeakerBusRoutingActive && target == selectedOutputDevice?.uid,
+            stereoMode: bassManagementConfiguration.physicalOutputMode,
+            speakerRouting: speakerRoutingConfiguration)
     }
 
     /// The app holding `uid` exclusively (hog mode), or nil when the device is free, unknown or unreadable. A held
