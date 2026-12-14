@@ -583,6 +583,9 @@ final class ProductController: ObservableObject {
         guard !recovery.safeLaunchActive else {
             throw ProductRecoveryError.safeLaunchDecisionRequired
         }
+        // E38 S24 (G90): the live EQ's FIR at the output's rate is designed off the main actor first, so every check below
+        // reads the state after the await and the start then hits the cache.
+        await audioEngine.prepareEQFIRForNextStartOffMain()
         if audioEngine.processingOffHoldBuilt {
             guard !silentWhileOff else { return }
             try audioEngine.start()
@@ -741,6 +744,13 @@ final class ProductController: ObservableObject {
             return
         }
         try profiles.resolveEQSlotsBeforePresetSwitch(keeping: slot)
+        // E38 S24 (G90): the preset's EQ FIR is designed off the main actor before anything is applied. Only an EQ request
+        // made during that design (another preset, an edit) supersedes it; after it, the preset applies as before.
+        let eqRequest = audioEngine.beginEQOffMainRequest(editBase: nil)
+        try await audioEngine.prepareEQFIRForApplyOffMain(rendering: preset.state.stereoEQ)
+        let eqRequestCurrent = audioEngine.isCurrentEQOffMainRequest(eqRequest)
+        audioEngine.endEQOffMainRequest(eqRequest)
+        guard eqRequestCurrent else { return }
 
         let previous = profiles.captureContentState()
         let targetRack = preset.state.audioUnitRack

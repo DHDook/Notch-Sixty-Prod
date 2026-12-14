@@ -6,7 +6,8 @@ struct ProductionEQCompareBar: View {
     @ObservedObject var audition: EQAuditionController
     let history: EQEditHistory
     let selectedBand: EQBand?
-    let perform: (() throws -> Void) -> Void
+    /// E38 S24 (G90): runs an action that designs the EQ FIR off the main actor before it applies.
+    let performAsync: (@escaping @MainActor () async throws -> Void) -> Void
 
     var body: some View {
         HStack(spacing: DesignSpacing.m.pt) {
@@ -14,31 +15,33 @@ struct ProductionEQCompareBar: View {
 
             Picker("EQ slot", selection: Binding(
                 get: { comparison.activeSlot },
-                set: { slot in perform { try comparison.select(slot, history: history) } }
+                set: { slot in performAsync { try await comparison.selectOffMain(slot, history: history) } }
             )) {
                 ForEach(EQComparisonSlot.allCases) { slot in Text(slot.displayName).tag(slot) }
             }
             .labelsHidden()
             .pickerStyle(.segmented)
             .fixedSize()
+            .disabled(comparison.isSwitching)
             .help("Switch between two EQ settings. B starts as a copy of A and is not saved with the profile.")
 
-            Button("Toggle") { perform { try comparison.toggle(history: history) } }
+            Button("Toggle") { performAsync { try await comparison.toggleOffMain(history: history) } }
                 .keyboardShortcut("b", modifiers: [.command, .option])
+                .disabled(comparison.isSwitching)
                 .help("Switch to the other slot")
 
             Menu("Copy") {
-                Button("Copy A to B") { perform { try comparison.copy(from: .a) } }
-                Button("Copy B to A") { perform { try comparison.copy(from: .b) } }
+                Button("Copy A to B") { performAsync { try await comparison.copyOffMain(from: .a) } }
+                Button("Copy B to A") { performAsync { try await comparison.copyOffMain(from: .b) } }
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .disabled(!comparison.isComparing)
+            .disabled(!comparison.isComparing || comparison.isSwitching)
 
-            Button("Keep A") { perform { try comparison.keep(.a, history: history) } }
-                .disabled(!comparison.isComparing)
-            Button("Keep B") { perform { try comparison.keep(.b, history: history) } }
-                .disabled(!comparison.isComparing)
+            Button("Keep A") { performAsync { try await comparison.keepOffMain(.a, history: history) } }
+                .disabled(!comparison.isComparing || comparison.isSwitching)
+            Button("Keep B") { performAsync { try await comparison.keepOffMain(.b, history: history) } }
+                .disabled(!comparison.isComparing || comparison.isSwitching)
 
             Toggle("Match loudness", isOn: Binding(
                 get: { comparison.loudnessMatchEnabled },

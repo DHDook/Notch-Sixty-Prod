@@ -10,9 +10,17 @@ import Foundation
 // the cache. Realtime impact: none; the render path only sees the immutable snapshot built from the taps.
 // Allocation: the tap arrays, on the calling (background) thread. Synchronisation: none; main-actor cache insert.
 /// E33 S11c: the request counter and newest pending configuration of the off-main EQ edits (main actor only).
+/// E38 S24 (G90): also the Bypass requests' own counter and pending value, and the A/B partner's background design.
 struct EQOffMainState {
     var token = 0
     var pending: StereoEQConfiguration?
+    var playbackToken = 0
+    var pendingBypass: Bool?
+    var partnerPrewarm: Task<Void, Never>?
+    #if DEBUG
+    /// Tests: called on the main actor as each off-main EQ FIR design starts, so a test can act while one runs.
+    var designWillStart: (@MainActor () -> Void)?
+    #endif
 }
 
 enum EQFIRDesigner {
@@ -104,6 +112,9 @@ extension AudioIOEngine {
         guard configuration.requiresEQFIRProgram else { return }
         let key = EQFIRProgramKey(configuration, sampleRate: sampleRate)
         guard !eqFIRCache.hasDesign(key) else { return }
+        #if DEBUG
+        eqOffMain.designWillStart?()
+        #endif
         let design = try await Task.detached(priority: .userInitiated) {
             let taps = try EQFIRDesigner.design(configuration, sampleRate: sampleRate)
             return EQFIRDesign(
@@ -165,21 +176,9 @@ extension AudioIOEngine {
     /// (a later edit, a Phase or length change) supersedes this one, so results never apply out of order; a superseded
     /// request returns without applying. The stored configuration changes only at the final synchronous publish, which
     /// then hits the design caches. With no linear phase it is the plain synchronous apply.
+    /// E38 S24 (G90): any FIR the configuration needs (linear phase or FIR bands) is designed off the main actor.
     func applyEQConfigurationOffMain(_ updated: StereoEQConfiguration) async throws {
-        eqOffMain.token &+= 1
-        let token = eqOffMain.token
-        eqOffMain.pending = updated
-        defer { if token == eqOffMain.token { eqOffMain.pending = nil } }
-        let rendered = eqAudition.map { updated.auditioned($0) } ?? updated
-        if rendered.phaseMode == .linearPhase, !rendered.bypassed {
-            let rate = transportSession?.outputFormat.sampleRate ?? nChannelTransportSession?.outputFormat.sampleRate
-            if let rate {
-                try await prepareEQFIRDesignOffMain(rendered, sampleRate: rate)
-                try await prepareEQGroupFIRsOffMain(rendered)
-            }
-        }
-        guard token == eqOffMain.token else { return }
-        try replaceStereoEQConfiguration(updated)
+        try await applyAfterEQDesignOffMain(storing: updated) { try replaceStereoEQConfiguration(updated) }
     }
 
     /// `updateEQBand` with the design off the main actor (G97). The edit builds on the newest pending configuration, so

@@ -539,30 +539,32 @@ struct ProductionProfileToolbar: View {
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
 
-        let previousStereo = engine.stereoEQConfiguration
-        let previousGain = engine.gainConfiguration
-        let previousDynamics = engine.dynamicsConfiguration
-
+        let imported: PresetInterchangeImport
         do {
             let data = try Data(contentsOf: url)
-            let imported = try PresetInterchange.importPreset(
+            imported = try PresetInterchange.importPreset(
                 data: data,
                 fileName: url.lastPathComponent,
                 baseStereo: engine.stereoEQConfiguration
             )
-            try PresetImportApplier.apply(
-                imported, to: engine,
-                previousStereo: previousStereo, previousGain: previousGain, previousDynamics: previousDynamics
-            )
-
-            profiles.saveCurrentContentPreset(named: imported.suggestedName)
-            if imported.warnings.isEmpty {
-                interchangeMessage = "Imported \(url.lastPathComponent) as \(imported.suggestedName)."
-            } else {
-                interchangeMessage = "Imported \(url.lastPathComponent) with notes:\n\n• " + imported.warnings.joined(separator: "\n• ")
-            }
         } catch {
             interchangeMessage = "Import failed: \(error.localizedDescription)"
+            return
+        }
+        let fileName = url.lastPathComponent
+        // E38 S24 (G90): the imported EQ's FIR designs off the main actor; a newer EQ change made meanwhile wins.
+        Task { @MainActor in
+            do {
+                guard try await PresetImportApplier.applyOffMain(imported, to: engine) else { return }
+                profiles.saveCurrentContentPreset(named: imported.suggestedName)
+                if imported.warnings.isEmpty {
+                    interchangeMessage = "Imported \(fileName) as \(imported.suggestedName)."
+                } else {
+                    interchangeMessage = "Imported \(fileName) with notes:\n\n• " + imported.warnings.joined(separator: "\n• ")
+                }
+            } catch {
+                interchangeMessage = "Import failed: \(error.localizedDescription)"
+            }
         }
     }
 
@@ -705,6 +707,19 @@ enum PresetImportApplier {
             do { try engine.replaceDynamicsConfiguration(previousDynamics) } catch { failures.append("dynamics: \(error.localizedDescription)") }
             if failures.isEmpty { throw error }
             throw RollbackError(cause: error.localizedDescription, failures: failures)
+        }
+    }
+
+    /// E38 S24 (G90): `apply` after the imported EQ's FIR was designed off the main actor. The settings to roll back to
+    /// are read when it applies. Returns false, having changed nothing, when a newer EQ request (an edit, a preset)
+    /// superseded the import while it designed.
+    @MainActor
+    static func applyOffMain(_ imported: PresetInterchangeImport, to engine: AudioIOEngine) async throws -> Bool {
+        try await engine.applyAfterEQDesignOffMain(storing: imported.stereoEQ, eqOnly: false) {
+            try apply(
+                imported, to: engine, previousStereo: engine.stereoEQConfiguration,
+                previousGain: engine.gainConfiguration, previousDynamics: engine.dynamicsConfiguration
+            )
         }
     }
 }

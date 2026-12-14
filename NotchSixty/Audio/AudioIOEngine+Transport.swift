@@ -589,7 +589,7 @@ extension AudioIOEngine {
         try session.configureHeadphoneDSP(
             headphoneSnapshot, profile: headphoneSnapshot == nil ? nil : headphoneDeviceProfileConfiguration)
         programs.resetForNewSession()
-        eqFIRCache.removeAll()
+        eqFIRCache.keepOnly(sampleRate: session.outputFormat.sampleRate)  // E38 S24: a design made off main before the start is reused
         let graph = try stereoTransportStartGraphStorage(sampleRate: session.outputFormat.sampleRate)
 
         if FIRUpdatePolicy.shouldPrepareEQFIR(

@@ -282,19 +282,26 @@ extension AudioIOEngine {
         )
     }
 
-    /// E27 S3c: designs `partner` (the other A/B slot) now and keeps its design cached while the
+    /// E27 S3c: designs `partner` (the other A/B slot) and keeps its design cached while the
     /// live EQ is edited, so a toggle to it designs nothing. `nil` ends the protection. Control
     /// thread; publishes nothing. Skipped when the partner needs no FIR.
+    /// E38 S24 (G90): the design runs off the main actor (`eqOffMain.partnerPrewarm`); a newer call cancels an older
+    /// one, whose design is then never stored.
     func prewarmEQFIRPartner(_ partner: StereoEQConfiguration?) {
+        eqOffMain.partnerPrewarm?.cancel()
+        eqOffMain.partnerPrewarm = nil
         guard let partner, partner.requiresEQFIRProgram else {
             eqFIRCache.protect(nil)
             return
         }
-        let rate = transportSession?.outputFormat.sampleRate
-            ?? nChannelTransportSession?.outputFormat.sampleRate
-            ?? selectedOutputDevice?.nominalSampleRate ?? 48_000
-        eqFIRCache.protect(EQFIRProgramKey(partner, sampleRate: rate))
-        _ = try? eqFIRTaps(partner, sampleRate: rate)
+        let rate = eqFIRSessionSampleRate ?? selectedOutputDevice?.nominalSampleRate ?? 48_000
+        let key = EQFIRProgramKey(partner, sampleRate: rate)
+        eqFIRCache.protect(key)
+        guard !eqFIRCache.hasDesign(key) else { return }
+        eqOffMain.partnerPrewarm = Task { @MainActor [weak self] in
+            guard !Task.isCancelled else { return }
+            try? await self?.prepareEQFIRDesignOffMain(partner, sampleRate: rate)
+        }
     }
 
     func rateAdaptedRoomCorrectionFilter(

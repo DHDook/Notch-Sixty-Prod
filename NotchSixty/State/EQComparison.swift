@@ -123,6 +123,8 @@ final class EQComparisonController: ObservableObject {
     @Published private(set) var matchTrimDB = 0.0
     /// E32 S1: why the last loudness-match trim failed; nil when it applied. The page shows it.
     @Published private(set) var lastError: String?
+    /// E38 S24 (G90): true while a switch, copy or keep designs its EQ FIR off the main actor; the compare bar is disabled.
+    @Published private(set) var isSwitching = false
 
     /// Wired by the content A/B controller: true while a content A/B session is open.
     var contentABActive: () -> Bool = { false }
@@ -263,6 +265,54 @@ final class EQComparisonController: ObservableObject {
         isComparing = false
         syncPartnerDesign()
         reconcileMatch()
+    }
+
+    // MARK: E38 S24 (G90): the same actions with the EQ FIR designed off the main actor first
+
+    /// What `select(slot)` would publish, or nil when it publishes nothing.
+    private func selectTarget(_ slot: EQComparisonSlot) -> StereoEQConfiguration? {
+        let live = engine.stereoEQConfiguration
+        if isComparing, slot == slots.active { return nil }
+        var preview = isComparing ? slots : EQComparisonSlots(live: live)
+        return preview.switchTo(slot, live: live)
+    }
+
+    /// Designs `target`'s FIR off the main actor, then runs the synchronous `action` (which then designs nothing). A
+    /// newer EQ request made meanwhile (an edit, a preset) supersedes it, and nothing happens; it in turn supersedes an
+    /// edit still designing (the user's last action wins). One at a time: a second action while one designs is ignored
+    /// (the compare bar, the only caller, is disabled meanwhile, including its ⌘⌥B shortcut).
+    private func afterDesignOffMain(
+        _ target: StereoEQConfiguration?, rendering: StereoEQConfiguration? = nil, _ action: () throws -> Void
+    ) async throws {
+        guard !isSwitching else { return }
+        guard let target else { return try action() }
+        isSwitching = true
+        defer { isSwitching = false }
+        try await engine.applyAfterEQDesignOffMain(storing: target, rendering: rendering, eqOnly: false, action)
+    }
+
+    func selectOffMain(_ slot: EQComparisonSlot, history: EQEditHistory?) async throws {
+        if !isComparing, contentABActive() { throw Refusal.contentABActive }
+        // `select` stops the audition first, so the target renders without it.
+        let target = selectTarget(slot)
+        try await afterDesignOffMain(target, rendering: target) { try select(slot, history: history) }
+    }
+
+    func toggleOffMain(history: EQEditHistory?) async throws {
+        try await selectOffMain(slots.active.other, history: history)
+    }
+
+    func copyOffMain(from source: EQComparisonSlot) async throws {
+        guard isComparing else { return }
+        var preview = slots
+        let target = preview.copy(from: source, live: engine.stereoEQConfiguration)
+        try await afterDesignOffMain(target) { try copy(from: source) }
+    }
+
+    func keepOffMain(_ slot: EQComparisonSlot, history: EQEditHistory?) async throws {
+        guard isComparing else { return }
+        let target = slot == slots.active ? nil : selectTarget(slot)
+        try await afterDesignOffMain(target, rendering: target) { try keep(slot, history: history) }
     }
 
     /// E27 S3c: keeps the other slot's linear-phase FIR designed (and protected from eviction by

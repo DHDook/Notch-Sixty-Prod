@@ -462,7 +462,16 @@ final class ContentABComparisonController: ObservableObject {
                 : 0
 
             isSwitching = true
-            try profiles.engine.transitionContentAuditionState(
+            // E38 S24 (G90): the side's EQ FIR designs off the main actor; a newer EQ change made meanwhile wins.
+            let engine = profiles.engine
+            let request = engine.beginEQOffMainRequest(editBase: nil)
+            defer { engine.endEQOffMainRequest(request) }
+            try await engine.prepareEQFIRForApplyOffMain(rendering: snapshot.auditionState.stereoEQ)
+            guard engine.isCurrentEQOffMainRequest(request) else {
+                isSwitching = false
+                return
+            }
+            try engine.transitionContentAuditionState(
                 snapshot.auditionState,
                 additionalInputAttenuationDB: matchAttenuation
             )
@@ -509,7 +518,11 @@ final class ContentABComparisonController: ObservableObject {
 
         do {
             isSwitching = true
-            try profiles.engine.transitionContentAuditionState(
+            // E38 S24 (G90): the baseline's EQ FIR designs off the main actor first. The restore always applies (it is
+            // never superseded), so ending the session always returns to the baseline.
+            let engine = profiles.engine
+            try await engine.prepareEQFIRForApplyOffMain(rendering: baseline.stereoEQ)
+            try engine.transitionContentAuditionState(
                 baseline,
                 additionalInputAttenuationDB: 0
             )
