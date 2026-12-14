@@ -44,7 +44,7 @@ extension FeatureFlag {
         .movingMicAverage, .timingOnlyCorrection, .pageTimingCorrection,
         .upmixer, .silenceWhenOff, .crossoverSuggest,
         .distortionVsLevel, .crossoverPhaseModes, .dynamicsRestore, .restoreSeparation, .vuFaceplate,
-        .everyday
+        .everyday, .multiDAC
     ]
 
     /// E4 S14: the control plane renews a dead-man lease on the live anti-noise; the render path
@@ -828,5 +828,17 @@ extension FeatureFlag {
         id: "e30.everyday",
         title: "Everyday listening",
         epic: "E30"
+    )
+
+    /// E39: Multi-DAC output groups. One output built from up to eight devices with one clock leader, edited as one
+    /// `OutputSetupDocument` by the Output Routing page and Full setup. S1 adds the model, the common-rate resolver, the
+    /// compiler's group output and the document on the profile controller; the arrangement compiler takes the flag as
+    /// `allowsOutputGroups`. Swift only; the engine never reads it. Off: a stored group is refused by the compiler, no
+    /// document is offered, and today's single-device setup, legacy routing editor and E37 behaviour are unchanged.
+    /// Graduates in E39 S8 (available, never armed).
+    static let multiDAC = FeatureFlag(
+        id: "e39.multi-dac",
+        title: "Multi-DAC output groups",
+        epic: "E39"
     )
 }

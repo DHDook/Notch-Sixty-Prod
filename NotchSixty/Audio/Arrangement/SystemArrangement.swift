@@ -4,12 +4,70 @@ import Foundation
 // listener has) are separate concepts, so a 5.1 system on one two-channel DAC is expressible. Pure value types: no Core
 // Audio, no engine access, safe off the realtime thread, and rate-free (delays are never stored here).
 
-/// The device the arrangement plays through, and how many of its output channels are used.
+/// The devices the arrangement plays through, and how many of each one's output channels are used. E39 S1: backed by an
+/// `OutputGroup`; a single device is a group of one. `deviceUID`, `detectedChannelCount` and `channelsInUse` read and
+/// write the leader, so every single-device caller is unchanged. Stored JSON keeps the pre-E39 keys for the leader and
+/// adds `members` and `leaderUID` only for a group of more than one device, so a single-device arrangement round-trips
+/// byte-identical and an older build still reads the leader.
 struct SystemOutputs: Codable, Equatable, Sendable {
-    var deviceUID: String
-    /// What the device reports (0 when unknown). Editable down by the user, never up.
-    var detectedChannelCount: Int
-    var channelsInUse: Int
+    var group: OutputGroup
+
+    init(deviceUID: String, detectedChannelCount: Int, channelsInUse: Int) {
+        group = OutputGroup(single: OutputGroupMember(
+            deviceUID: deviceUID, detectedChannelCount: detectedChannelCount, channelsInUse: channelsInUse))
+    }
+
+    init(group: OutputGroup) {
+        self.group = group
+    }
+
+    /// The leader's UID (the only device of a group of one).
+    var deviceUID: String {
+        get { group.leaderUID }
+        set {
+            if let index = leaderIndex { group.members[index].deviceUID = newValue }
+            group.leaderUID = newValue
+        }
+    }
+
+    /// What the leader reports (0 when unknown). Editable down by the user, never up.
+    var detectedChannelCount: Int {
+        get { group.leader?.detectedChannelCount ?? 0 }
+        set { if let index = leaderIndex { group.members[index].detectedChannelCount = newValue } }
+    }
+
+    /// The leader's channels in use.
+    var channelsInUse: Int {
+        get { group.leader?.channelsInUse ?? 0 }
+        set { if let index = leaderIndex { group.members[index].channelsInUse = newValue } }
+    }
+
+    private var leaderIndex: Int? { group.members.firstIndex { $0.deviceUID == group.leaderUID } }
+
+    private enum CodingKeys: String, CodingKey { case deviceUID, detectedChannelCount, channelsInUse, members, leaderUID }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if let members = try c.decodeIfPresent([OutputGroupMember].self, forKey: .members) {
+            group = OutputGroup(members: members, leaderUID: try c.decode(String.self, forKey: .leaderUID))
+        } else {
+            group = OutputGroup(single: OutputGroupMember(
+                deviceUID: try c.decode(String.self, forKey: .deviceUID),
+                detectedChannelCount: try c.decode(Int.self, forKey: .detectedChannelCount),
+                channelsInUse: try c.decode(Int.self, forKey: .channelsInUse)))
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(deviceUID, forKey: .deviceUID)
+        try c.encode(detectedChannelCount, forKey: .detectedChannelCount)
+        try c.encode(channelsInUse, forKey: .channelsInUse)
+        if !group.isSingleDevice {
+            try c.encode(group.members, forKey: .members)
+            try c.encode(group.leaderUID, forKey: .leaderUID)
+        }
+    }
 }
 
 /// How low frequencies reach the subwoofer or the mains.
@@ -163,7 +221,7 @@ struct SystemArrangement: Codable, Equatable, Sendable {
     }
 
     var arrangementClass: Class {
-        if outputs.channelsInUse >= 3 { return .a }
+        if outputs.group.totalChannelsInUse >= 3 { return .a }
         switch bass {
         case .dspMonoToMains: return .c
         case .downstreamReceiver, .downstreamSubCrossover:

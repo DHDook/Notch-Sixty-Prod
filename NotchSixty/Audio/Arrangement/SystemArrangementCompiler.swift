@@ -20,6 +20,10 @@ enum ArrangementIssue: Error, Equatable, Sendable, LocalizedError {
     case speakerNotDirect(OutputProgramRole)
     case profileRejected(String)
     case alignment(StereoBassAlignmentIssue)
+    /// E39 S1: a group of more than one device while `e39.multi-dac` is off.
+    case outputGroupsUnavailable
+    /// E39 S1: the output group itself is invalid (size, leader, channels, or a speaker on a device outside it).
+    case outputGroup(OutputGroupIssue)
 
     var errorDescription: String? {
         switch self {
@@ -48,6 +52,10 @@ enum ArrangementIssue: Error, Equatable, Sendable, LocalizedError {
         case .profileRejected(let text):
             return text
         case .alignment(let issue):
+            return issue.errorDescription
+        case .outputGroupsUnavailable:
+            return "More than one output device needs Multi-DAC output groups."
+        case .outputGroup(let issue):
             return issue.errorDescription
         }
     }
@@ -94,11 +102,18 @@ struct CompiledArrangement: Equatable, Sendable {
 enum SystemArrangementCompiler {
     /// `existing` supplies calibration, optimiser and alignment records to keep when the arrangement recompiles
     /// the same profile (so editing the arrangement never discards a measured deployment).
+    /// `allowsOutputGroups` is `e39.multi-dac`, read by the caller (the compiler never reads flags). With it off, an
+    /// arrangement on more than one device is refused and every single-device arrangement compiles exactly as before.
     static func compile(
         _ arrangement: SystemArrangement,
-        preserving existing: OutputDeviceProfileConfiguration? = nil
+        preserving existing: OutputDeviceProfileConfiguration? = nil,
+        allowsOutputGroups: Bool = false
     ) -> Result<CompiledArrangement, ArrangementIssue> {
         do {
+            if !arrangement.outputs.group.isSingleDevice {
+                guard allowsOutputGroups else { return .failure(.outputGroupsUnavailable) }
+                return .success(try compileGroup(arrangement))
+            }
             return .success(try compileThrowing(arrangement, preserving: existing))
         } catch let issue as ArrangementIssue {
             return .failure(issue)
@@ -203,6 +218,58 @@ enum SystemArrangementCompiler {
                 session: .routed, bassManagementEnabled: !a.subOutputs.isEmpty, monoBassOnPair: false,
                 outputDeviceProfile: nil, speakerRouting: routing)
         }
+    }
+}
+
+// MARK: - E39 S1: output groups
+
+extension SystemArrangementCompiler {
+    /// An arrangement on two to eight devices. Always a routed session: the stereo session and an Output Device Profile
+    /// play through one device. One output per speaker and per sub, on any member, so a two-channel DAC plus a second
+    /// device carries a sub. Every endpoint must be on a member and inside its channels in use; no endpoint is used
+    /// twice. Mono bass on the pair is a one-device feature and is refused here.
+    fileprivate static func compileGroup(_ a: SystemArrangement) throws -> CompiledArrangement {
+        let group = a.outputs.group
+        do { try group.validate() } catch let issue as OutputGroupIssue { throw ArrangementIssue.outputGroup(issue) }
+        guard (0...SystemArrangement.maxSubwoofers).contains(a.subwooferCount) else {
+            throw ArrangementIssue.tooManySubwoofers(a.subwooferCount)
+        }
+        if a.bass == .dspMonoToMains { throw ArrangementIssue.monoBassNeedsTwoChannels }
+        let managed = a.bass == .dspToSubOutputs
+        if managed {
+            guard a.subOutputs.count == a.subwooferCount else {
+                throw ArrangementIssue.subCountMismatch(count: a.subwooferCount, outputs: a.subOutputs.count)
+            }
+        } else if !a.subOutputs.isEmpty {
+            throw ArrangementIssue.subOutputsNotAllowed
+        }
+        var seen = Set<PhysicalOutputEndpoint>()
+        func check(_ endpoint: PhysicalOutputEndpoint) throws {
+            do { try group.check(endpoint) } catch let issue as OutputGroupIssue {
+                throw ArrangementIssue.outputGroup(issue)
+            }
+            guard seen.insert(endpoint).inserted else { throw ArrangementIssue.duplicateEndpoint(endpoint) }
+        }
+        let lanes = a.layout.roles.filter { $0 != .lowFrequencyEffects }
+        var mains: [SpeakerRoutingTemplate.Main] = []
+        for role in a.layout.roles {
+            guard let speaker = a.speakers.first(where: { $0.role == role }) else {
+                if role == .lowFrequencyEffects && managed { continue }
+                throw ArrangementIssue.missingSpeaker(role)
+            }
+            guard case .direct(let endpoint) = speaker.feed else { throw ArrangementIssue.speakerNotDirect(role) }
+            if role == .lowFrequencyEffects && managed { continue }
+            try check(endpoint)
+            guard let lane = lanes.firstIndex(of: role) else { continue }
+            mains.append(.init(lane: lane, name: role.displayName, endpoints: [endpoint]))
+        }
+        for endpoint in a.subOutputs { try check(endpoint) }
+        guard let routing = SpeakerRoutingTemplate.mainsPlusSub.build(mains: mains, subs: a.subOutputs) else {
+            throw ArrangementIssue.profileRejected("The speaker routing could not be built.")
+        }
+        return CompiledArrangement(
+            session: .routed, bassManagementEnabled: managed, monoBassOnPair: false,
+            outputDeviceProfile: nil, speakerRouting: routing)
     }
 }
 

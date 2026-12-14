@@ -800,7 +800,7 @@ one clock leader; every page and preset sees an N-channel output. One model for 
 Routing page (Devices, Speakers, Connections), no silent SRC, whole-group recovery, measurement through the group,
 ANC and MIMO only on shared clocks. Flag `e39.multi-dac`, graduated in S8, removed in FC.
 
-- [ ] S1 `e39/output-group-model` (needs-owner): one output-group model, legacy routing migration, common-rate resolver, flag added off
+- [~] S1 `e39/output-group-model` (needs-owner): one output-group model, legacy routing migration, common-rate resolver, flag added off
 - [ ] S2 `e39/routing-page-devices-speakers`: Output Routing page, Devices and Speakers parts
 - [ ] S3 `e39/routing-page-connections`: Connections part, live validation, wiring list
 - [ ] S4 `e39/setup-flow-groups`: Full setup groups and sub on another device; Simple setup points to Full setup
