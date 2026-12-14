@@ -58,6 +58,11 @@ struct OutputSetupDocument: Equatable, Sendable {
             return
         }
         let wired = Self.liveEndpoints(of: routing)
+        // E39 S2 (G1): a stored group (members and leader) wins; wired devices it lacks join it.
+        if let stored = routing?.outputGroup, stored.leader != nil {
+            self.init(group: Self.merging(wired, into: stored), arrangement: nil, routing: routing, groupSource: .routing)
+            return
+        }
         // Leader: the selected output (the transport's reference), then the legacy routing's reference device.
         let candidates = [state.associatedOutputUID, state.outputRouting?.resolvedReferenceDeviceUID]
         if let implied = OutputGroup.implied(by: wired, leaderCandidates: candidates) {
@@ -130,7 +135,17 @@ struct OutputSetupDocument: Equatable, Sendable {
             arrangement.outputs.group = group
             result.systemArrangement = arrangement
         }
-        result.speakerRouting = routing
+        if arrangement == nil, var stored = routing {
+            // E39 S2 (G1): a routing-only system keeps its group beside the routing, but only when it says more than the
+            // wired endpoints and the selected output already imply (an extra device, another leader, fewer channels).
+            let implied = OutputGroup.implied(
+                by: Self.liveEndpoints(of: stored),
+                leaderCandidates: [state.associatedOutputUID, state.outputRouting?.resolvedReferenceDeviceUID])
+            stored.outputGroup = group.hasSameShape(as: implied) ? nil : group
+            result.speakerRouting = stored
+        } else {
+            result.speakerRouting = routing
+        }
         return result
     }
 }

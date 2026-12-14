@@ -8,8 +8,8 @@ import Foundation
 enum OutputSetupDocumentError: Error, Equatable, LocalizedError {
     case unavailable
     case invalid(OutputGroupIssue)
-    /// A system with no stored arrangement keeps its leader in the selected output; changing it is a device switch,
-    /// which the Output Routing page's leader picker does (E39 S2).
+    /// A system with neither an arrangement nor a routing keeps its leader in the selected output (E39 S2 G1: a routing
+    /// stores its own group); changing it is a device switch, which the Output Routing page does.
     case leaderNeedsSelectedOutput(String)
 
     var errorDescription: String? {
@@ -46,7 +46,8 @@ extension ProductProfileController {
         guard groupsEnabled ?? FeatureFlags().isEnabled(.multiDAC) else { throw OutputSetupDocumentError.unavailable }
         if let issue = document.issue { throw OutputSetupDocumentError.invalid(issue) }
         let selectedOutput = engine.routeConfiguration.selectedOutputUID ?? selectedSystemProfile?.state.associatedOutputUID
-        if document.arrangement == nil, document.group.leaderUID != selectedOutput {
+        // E39 S2 (G1): a routing keeps its own group and leader; only a system with neither has nowhere to store them.
+        if document.arrangement == nil, document.routing == nil, document.group.leaderUID != selectedOutput {
             throw OutputSetupDocumentError.leaderNeedsSelectedOutput(document.group.leaderUID)
         }
         let previousArrangement = selectedSystemProfile?.state.systemArrangement
