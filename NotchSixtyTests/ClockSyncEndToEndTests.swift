@@ -277,6 +277,39 @@ final class ClockSyncEndToEndTests: XCTestCase {
         }
     }
 
+    // MARK: E38 I6 G35
+
+    /// Processing off (the user's Stop with the hold allowed) on a two-device route: the master and satellite IOProcs
+    /// keep running silent, the satellite stays locked and is not restarted, the implausible-drift alarm stays raised
+    /// while held, and Start resumes the same session with no relock. The offset probe is off while held (the master
+    /// IOProc skips it once the hold is latched): a measurement ends the hold first (`takeDeviceFromProcessingOffHold`).
+    func testProcessingOffHoldKeepsTheSatelliteLockAndTheDriftAlarmThroughProductionWiring() throws {
+        try requireGraduated(.clockSync)
+        let run = try start(rate: 48_000)
+        defer { run.engine.removeTestingNChannelSession() }
+        let rig = try XCTUnwrap(SatelliteRig(
+            session: run.session, output: run.output, rate: 48_000, masterBuffer: 512, satelliteBuffer: 480,
+            satelliteOffsetFrames: 1_000, satellitePpm: 250, masterAirFrames: 0, satelliteAirFrames: 0))
+        XCTAssertNotNil(rig.run(until: 6) { $0.followerState == N60_CLOCK_STATE_LOCKED })
+        let alarm = try XCTUnwrap(run.engine.clockDriftAlarm)
+
+        run.engine.transport.processingOffHoldAllowed = true
+        run.engine.switchProcessingOff()
+        XCTAssertTrue(run.engine.isRunningSilentWhileOff, "the session stays up, silent")
+        XCTAssertTrue(run.session.outputSilenced)
+        rig.run(until: 10) { _ in false }
+        let held = try XCTUnwrap(run.output.reports().first)
+        XCTAssertEqual(held.followerState, N60_CLOCK_STATE_LOCKED, "still locked while held")
+        XCTAssertEqual(run.engine.clockDriftAlarm, alarm, "the alarm stays raised while held")
+        XCTAssertEqual(run.driver.log, ["create 11", "start 11"], "no satellite restart")
+
+        XCTAssertTrue(run.engine.resumeFromProcessingOffHold(), "Start resumes the running session")
+        XCTAssertFalse(run.session.outputSilenced)
+        XCTAssertNil(rig.run(until: 12) { $0.followerState != N60_CLOCK_STATE_LOCKED }, "no relock after resume")
+        XCTAssertEqual(run.driver.log, ["create 11", "start 11"])
+        XCTAssertEqual(run.engine.clockDriftAlarm, alarm)
+    }
+
     // MARK: G32
 
     /// The engine alarm also reads Core Audio's clock for each satellite (`SatelliteDriftWatch`): a 37 ppm satellite

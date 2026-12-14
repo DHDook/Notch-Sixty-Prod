@@ -161,8 +161,11 @@ struct NotchSixtyApp: App {
                         product.settingsData.backUpAutomaticallyIfDue(preferences: preferences)
                     }
                     await product.resumeProcessingIfNeeded()
-                    // E38 I6: processing stayed off, so start the silent session (no-op with the flag off).
-                    product.processingOffSilence?.startSilentIfOff()
+                    // E38 I6: processing stayed off, so start the silent session (no-op with the flag off). Never in an
+                    // XCTest host: tests drive their own engines, and a real session there would touch Core Audio.
+                    if !ProductProcessEnvironment.isHostingTests {
+                        product.processingOffSilence?.startSilentIfOff()
+                    }
                 }
         }
         .defaultSize(width: 1180, height: 780)

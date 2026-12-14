@@ -480,20 +480,44 @@ struct ProductionSettingsView: View {
         }
     }
 
-    /// E38 I6 (behind `e38.silence-when-off`): silence other apps on the selected output while processing is off.
+    /// E38 I6 (`e38.silence-when-off`, graduated): silence other apps on the selected output while processing is off.
+    /// G123 (owner, 13 Dec 2026): turning the switch off with an active crossover on the tap path asks first.
     @ViewBuilder
     private var processingOffCard: some View {
         if featureFlags.isEnabled(.silenceWhenOff), let silence = product.processingOffSilence {
             settingsCard(title: "When Processing Is Off", systemImage: "speaker.slash") {
                 Toggle(
                     "Silence the Mac when processing is off",
-                    isOn: Binding(get: { silence.settingOn }, set: { silence.setSettingOn($0) })
+                    isOn: Binding(get: { silence.settingOn }, set: { silence.requestSettingOn($0) })
                 )
                 .accessibilityIdentifier("settings.silenceWhenProcessingOff")
+                .alert(
+                    ProcessingOffCrossoverWarning.title,
+                    isPresented: Binding(
+                        // Each button resolves the warning itself, so the order of the dismissal write and the
+                        // button action never turns Confirm into Keep.
+                        get: { silence.crossoverWarningPending }, set: { _ in })
+                ) {
+                    Button(ProcessingOffCrossoverWarning.confirmTitle, role: .destructive) {
+                        silence.resolveCrossoverWarning(turnOff: true)
+                    }
+                    Button(ProcessingOffCrossoverWarning.cancelTitle, role: .cancel) {
+                        silence.resolveCrossoverWarning(turnOff: false)
+                    }
+                } message: {
+                    Text(ProcessingOffCrossoverWarning.message)
+                }
                 Text(ProcessingOffSilenceHelp.text)
                     .font(DesignType.caption.font)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if !silence.settingOn, silence.crossoverWarningApplies {
+                    Label(ProcessingOffCrossoverWarning.offNote, systemImage: "exclamationmark.triangle")
+                        .font(DesignType.caption.font)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("settings.silenceWhenProcessingOff.crossoverNote")
+                }
                 if let headline = ProcessingOffPresentation.headline(silence.status) {
                     LabeledContent("Status") {
                         Text(headline).foregroundStyle(.secondary)

@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-// E38 I6 (behind `e38.silence-when-off`; design note I6): "Silence the Mac when processing is off".
+// E38 I6 (`e38.silence-when-off`, graduated in S9 part 2; design note I6): "Silence the Mac when processing is off".
 //
 // While the app runs and processing is off, the session keeps running and renders silence (the engine's processing-off
 // hold, `AudioIOEngine+ProcessingOffHold.swift`), so its own `.mutedWhenTapped` process tap keeps other apps' audio off
@@ -13,12 +13,15 @@ import Observation
 // at full level and interfered with the session's own tap; the owner's bench of 7 Dec 2026 found it. Removed.)
 
 extension FeatureFlag {
-    /// E38 I6: the processing-off silence tap, its Settings switch and the processing-off status and volume lock. Swift
-    /// only; the engine never reads it. Off: no tap, no switch, no status, and the volume controls behave as before.
+    /// E38 I6: the processing-off silent session, its Settings switch and the processing-off status and volume lock. Swift
+    /// only; the engine never reads it. Graduated in S9 part 2 (14 Dec 2026): on by default, also in release builds; off
+    /// (`-NotchSixtyFeatures -e38.silence-when-off`): no silent session, no switch, no status, and the volume controls
+    /// behave as before. Removed in the flag-cleanup phase after E22.
     static let silenceWhenOff = FeatureFlag(
         id: "e38.silence-when-off",
         title: "Silence the Mac when processing is off",
-        epic: "E38"
+        epic: "E38",
+        graduated: true
     )
 }
 
@@ -185,7 +188,34 @@ enum MenuBarProcessingIcon: Equatable, Sendable {
 
 /// The Settings help text (also the user guide line for the switch).
 enum ProcessingOffSilenceHelp {
-    static let text = "While processing is off, other apps play no sound on the selected output, so a DAC or Mac left at full level stays quiet instead of playing unprocessed audio at full level. The device's own volume is not changed. Notch Sixty keeps its audio session running silently, so turning processing on again is instant, with the normal fade-in. Turn this off to let macOS play audio directly while processing is off. macOS keeps showing the purple recording indicator while the output is silenced; that is expected. A measurement or test signal ends the silent session; turn processing on and off again to silence the output afterwards. After a normal Quit, audio plays directly again. After a crash or force-quit Notch Sixty cannot tidy up; macOS normally plays audio directly again once the app has gone."
+    static let text = "While processing is off, other apps play no sound on the selected output, so a DAC or Mac left at full level stays quiet instead of playing unprocessed audio at full level. The device's own volume is not changed. Notch Sixty keeps its audio session running silently, so turning processing on again is instant, with the normal fade-in. Turn this off to let macOS play audio directly while processing is off. With an active crossover (each driver on its own output channel), Notch Sixty asks before you turn this off, because macOS would play unprocessed, full-range audio to whichever drivers sit on its stereo pair. macOS keeps showing the purple recording indicator while the output is silenced; that is expected. A measurement or test signal ends the silent session; turn processing on and off again to silence the output afterwards. After a normal Quit, audio plays directly again. After a crash or force-quit Notch Sixty cannot tidy up; macOS normally plays audio directly again once the app has gone."
+}
+
+/// E38 G123 (owner, 13 Dec 2026): with an active-crossover output map, turning the switch off on the process-tap path
+/// lets macOS play other apps' audio directly, unprocessed and full range, to the device's own stereo pair, which may be
+/// a tweeter or woofer way. The app does not force silence; it warns and asks the user to confirm. (The virtual driver
+/// path never needs this: its forward sends nothing to crossover ways, E36 S8b.) Pure, so tests drive it directly.
+enum ProcessingOffCrossoverWarning {
+    static let title = "Turn off silencing with an active crossover?"
+    static let message = "Your speakers use an active crossover: each driver (woofer, mid, tweeter) plays from its own output channel. With silencing off, macOS plays other apps' audio directly to the device while processing is off, unprocessed and full range, on its own stereo pair. If that pair is a tweeter or woofer channel, the driver gets full-range audio with no crossover, which can damage a tweeter. Keep silencing on unless you know the device's stereo pair is a full-range speaker."
+    static let confirmTitle = "Turn Off Silencing"
+    static let cancelTitle = "Keep Silencing"
+    /// The line under the switch while it is off and the warning applies.
+    static let offNote = "Silencing is off with an active crossover: while processing is off, macOS plays unprocessed, full-range audio to the device's stereo pair."
+
+    /// True when the output macOS would play to feeds crossover ways on separate channels: a stereo bus routing in Bi-Amp
+    /// or Tri-Amp mode, or speaker routing that puts a way of a multi-way speaker (or a high-passed way) on `outputUID`,
+    /// by the same rule as the active-speaker failsafe (`ActiveSpeakerFailsafe.crossoverDeviceUIDs`). Mains plus a sub
+    /// on the stereo buses is not a crossover map: each main is a full-range speaker.
+    static func isActiveCrossoverMap(
+        outputUID: String?, stereoBusRoutingActive: Bool, stereoMode: SpeakerCrossoverMode?,
+        speakerRouting: SpeakerRoutingConfiguration?
+    ) -> Bool {
+        guard let outputUID else { return false }
+        if stereoBusRoutingActive, stereoMode == .biAmp || stereoMode == .triAmp { return true }
+        guard let speakerRouting else { return false }
+        return ActiveSpeakerFailsafe.crossoverDeviceUIDs(speakerRouting).contains(outputUID)
+    }
 }
 
 /// Decides whether processing off keeps a silent session, starts that session when needed, and reports what is
@@ -225,6 +255,12 @@ final class ProcessingOffSilenceCoordinator {
     /// directly by macOS (the virtual device is the default output), so with the driver path the session is kept even with
     /// the switch off, and forwards the ring unprocessed. No system-audio permission is involved on this path.
     @ObservationIgnored var driverPathActive: () -> Bool = { false }
+    /// G123: true while the output map is an active crossover (`ProcessingOffCrossoverWarning.isActiveCrossoverMap`).
+    /// Set by `attach`; tests may set it.
+    @ObservationIgnored var activeCrossoverMap: () -> Bool = { false }
+    /// G123: the user asked to turn the switch off with an active crossover on the tap path; the Settings alert is up and
+    /// the switch stays on until the user confirms.
+    private(set) var crossoverWarningPending = false
     /// Input paths other than the process tap that honour the same policy (the E36 driver path; tests).
     @ObservationIgnored private var otherPaths: [any ProcessingOffHonouring] = []
     @ObservationIgnored private var terminating = false
@@ -283,6 +319,7 @@ final class ProcessingOffSilenceCoordinator {
         // the volume) forwards at 1 and mute forwards silence; never full level on a software-volume output.
         appVolumeGain = { [weak engine] in Double(engine?.currentMasterSoftwareGain ?? 1) }
         driverPathActive = { [weak engine] in engine?.isOnDriverInputPath ?? false }
+        activeCrossoverMap = { [weak engine] in engine?.processingOffActiveCrossoverMap ?? false }
         engine.transport.lifecycleObserver = { [weak self] state in self?.lifecycleDidChange(state) }
         engine.transport.processingOffRestart = { [weak self] in self?.requestSilentStart() }
         engine.transport.processingOffDeviceTaken = { [weak self] begin in self?.deviceTakeChanged(begin: begin) }
@@ -341,6 +378,30 @@ final class ProcessingOffSilenceCoordinator {
         // harmless, since nothing changes a second time.
         defaults.set(on, forKey: PreferenceKeys.Application.silenceWhenProcessingOff)
         settingChanged(to: on)
+    }
+
+    /// G123 (owner, 13 Dec 2026): turning the switch off on the process-tap path with an active-crossover output map lets
+    /// macOS play unprocessed, full-range audio to whichever ways sit on the device's stereo pair. The driver path is
+    /// exempt (its forward never reaches a crossover way).
+    var crossoverWarningApplies: Bool { flagEnabled && !driverPathActive() && activeCrossoverMap() }
+
+    /// The Settings switch as the user flips it. Turning it off where the crossover warning applies does not change the
+    /// setting: it raises `crossoverWarningPending`, and the Settings alert answers with `resolveCrossoverWarning`.
+    func requestSettingOn(_ on: Bool) {
+        if !on, settingOn, crossoverWarningApplies {
+            crossoverWarningPending = true
+            return
+        }
+        crossoverWarningPending = false
+        setSettingOn(on)
+    }
+
+    /// The answer to the crossover warning: `turnOff` confirms (the switch goes off, as `setSettingOn(false)`), otherwise
+    /// the switch stays on. A no-op when no warning is pending.
+    func resolveCrossoverWarning(turnOff: Bool) {
+        guard crossoverWarningPending else { return }
+        crossoverWarningPending = false
+        if turnOff { setSettingOn(false) }
     }
 
     /// Called synchronously by the engine for every lifecycle state it enters, and when the hold starts or ends.
