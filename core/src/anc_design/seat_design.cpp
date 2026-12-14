@@ -6,6 +6,11 @@
 // actuator power); a joint peak and aggregate cap then scales the whole grid. The FIR compiler refits the complex weights
 // with real causal taps by Tikhonov least squares with exponentially rising late-tap penalties (Nelson and Elliott,
 // Active Control of Sound, ch. 6 and 7). No allocation on any audio path: this file is never called from a callback.
+// E21 S16 (G125): multiply-add stays unfused, so the Tikhonov lambda scale 1 + 9t matches the old Swift to the last bit.
+// The pragma covers clang (Apple); core/CMakeLists.txt passes -ffp-contract=off for GCC and clang-cl.
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
 #include "design_common.hpp"
 
 using namespace n60::anc_design;

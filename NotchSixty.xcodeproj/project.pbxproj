@@ -96,6 +96,7 @@
 		E10A00000000000000000023 /* synth.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E10A00000000000000000013 /* synth.cpp */; };
 		E10A00000000000000000024 /* bass.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E10A00000000000000000014 /* bass.cpp */; };
 		E21A00000000000000000026 /* room_design.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A00000000000000000016 /* room_design.cpp */; };
+		E21A0000000000000000F017 /* intelligent_target.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A0000000000000000F016 /* intelligent_target.cpp */; };
 		E21A00000000000000000027 /* calibration_align.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21A00000000000000000017 /* calibration_align.cpp */; };
 		E8A600000000000000000002 /* multisub_search.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E8A600000000000000000001 /* multisub_search.cpp */; };
 		E21B00000000000000000002 /* multisub_optimize.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21B00000000000000000001 /* multisub_optimize.cpp */; };
@@ -148,6 +149,7 @@
 		E37A1000000000000000C006 /* offset.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E37A1000000000000000C005 /* offset.cpp */; };
 		E21S15C00000000000000002 /* loopback.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S15C00000000000000001 /* loopback.cpp */; };
 		E21S3D000000000000000002 /* spectrogram.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S3D000000000000000001 /* spectrogram.cpp */; };
+		E21B0000000000000000F002 /* closeout_maths.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21B0000000000000000F001 /* closeout_maths.cpp */; };
 		E21S3D000000000000000004 /* shell_stats.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S3D000000000000000003 /* shell_stats.cpp */; };
 		E21S3K000000000000000002 /* lab_stats.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S3K000000000000000001 /* lab_stats.cpp */; };
 		E21S3F000000000000000002 /* ambient_unmask.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S3F000000000000000001 /* ambient_unmask.cpp */; };
@@ -289,6 +291,7 @@
 		E10A00000000000000000013 /* synth.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = correct/synth.cpp; sourceTree = "<group>"; };
 		E10A00000000000000000014 /* bass.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = correct/bass.cpp; sourceTree = "<group>"; };
 		E21A00000000000000000016 /* room_design.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = correct/room_design.cpp; sourceTree = "<group>"; };
+		E21A0000000000000000F016 /* intelligent_target.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = correct/intelligent_target.cpp; sourceTree = "<group>"; };
 		E21A00000000000000000017 /* calibration_align.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = correct/calibration_align.cpp; sourceTree = "<group>"; };
 		E8A600000000000000000001 /* multisub_search.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = correct/multisub_search.cpp; sourceTree = "<group>"; };
 		E21B00000000000000000001 /* multisub_optimize.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = correct/multisub_optimize.cpp; sourceTree = "<group>"; };
@@ -354,6 +357,7 @@
 		E37A1000000000000000C005 /* offset.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/offset.cpp; sourceTree = "<group>"; };
 		E21S15C00000000000000001 /* loopback.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/loopback.cpp; sourceTree = "<group>"; };
 		E21S3D000000000000000001 /* spectrogram.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/spectrogram.cpp; sourceTree = "<group>"; };
+		E21B0000000000000000F001 /* closeout_maths.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/closeout_maths.cpp; sourceTree = "<group>"; };
 		E21S3D000000000000000003 /* shell_stats.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/shell_stats.cpp; sourceTree = "<group>"; };
 		E21S3K000000000000000001 /* lab_stats.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/lab_stats.cpp; sourceTree = "<group>"; };
 		E21S3F000000000000000001 /* ambient_unmask.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/ambient_unmask.cpp; sourceTree = "<group>"; };
@@ -478,6 +482,7 @@
 				E21S15C00000000000000001 /* loopback.cpp */,
 				E21S3D000000000000000001 /* spectrogram.cpp */,
 				E21S3D000000000000000003 /* shell_stats.cpp */,
+				E21B0000000000000000F001 /* closeout_maths.cpp */,
 				E21S3K000000000000000001 /* lab_stats.cpp */,
 				E21S3F000000000000000001 /* ambient_unmask.cpp */,
 				E21S3F000000000000000003 /* room_lab.cpp */,
@@ -514,6 +519,7 @@
 				E10A00000000000000000013 /* synth.cpp */,
 				E10A00000000000000000014 /* bass.cpp */,
 				E21A00000000000000000016 /* room_design.cpp */,
+				E21A0000000000000000F016 /* intelligent_target.cpp */,
 				E21A00000000000000000017 /* calibration_align.cpp */,
 				E8A600000000000000000001 /* multisub_search.cpp */,
 				E21B00000000000000000001 /* multisub_optimize.cpp */,
@@ -762,6 +768,7 @@
 				E21S15C00000000000000002 /* loopback.cpp in Sources */,
 				E21S3D000000000000000002 /* spectrogram.cpp in Sources */,
 				E21S3D000000000000000004 /* shell_stats.cpp in Sources */,
+				E21B0000000000000000F002 /* closeout_maths.cpp in Sources */,
 				E21S3K000000000000000002 /* lab_stats.cpp in Sources */,
 				E21S3F000000000000000002 /* ambient_unmask.cpp in Sources */,
 				E21S3F000000000000000004 /* room_lab.cpp in Sources */,
@@ -798,6 +805,7 @@
 				E10A00000000000000000023 /* synth.cpp in Sources */,
 				E10A00000000000000000024 /* bass.cpp in Sources */,
 				E21A00000000000000000026 /* room_design.cpp in Sources */,
+				E21A0000000000000000F017 /* intelligent_target.cpp in Sources */,
 				E21A00000000000000000027 /* calibration_align.cpp in Sources */,
 				E8A600000000000000000002 /* multisub_search.cpp in Sources */,
 				E21B00000000000000000002 /* multisub_optimize.cpp in Sources */,

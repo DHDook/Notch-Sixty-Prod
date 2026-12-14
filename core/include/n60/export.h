@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define N60_EXPORT_ABI_VERSION 3u /* v3 (E21 S15 part 3n, G119): n60_export_section_qs, n60_export_scaled_copy; v2 (E21 S15 part 3a): impulse-set maths (n60_export_peak .. n60_export_scale); v1 (E17 S3): n60_export_peq_biquad */
+#define N60_EXPORT_ABI_VERSION 4u /* v4 (E21 S16): n60_export_pcm24_tpdf; v3 (E21 S15 part 3n, G119): n60_export_section_qs, n60_export_scaled_copy; v2 (E21 S15 part 3a): impulse-set maths (n60_export_peak .. n60_export_scale); v1 (E17 S3): n60_export_peq_biquad */
 
 uint32_t n60_export_abi_version(void);
 
@@ -150,6 +150,13 @@ uint32_t n60_export_section_qs(uint32_t family, int32_t order, double *q, uint32
  * not null) and returns 1 for a match, 0 for a mismatch or a null pointer. */
 #define N60_EXPORT_SCALED_COPY_TOLERANCE 1e-6
 int32_t n60_export_scaled_copy(const float *reference, const float *path, uint64_t count, double *weight);
+
+/* 24-bit PCM with TPDF dither (E21 S16, moved from WAVFileWriter). `channels` is channel_count planar buffers of `frames`
+ * floats. Frame by frame, channel by channel, each sample is x * 2^23 + (u1 - u2) with u1 and u2 from one xorshift32 stream
+ * (a state of 0 starts at 1; each u is float(state >> 8) / 2^24, drawn in that order), rounded half away from zero and
+ * clamped to -2^23 .. 2^23 - 1, then written as three little-endian bytes: frames * channel_count * 3 bytes into `out`.
+ * Deterministic for a seed. Offline only. Returns 1, or 0 for a null pointer or a zero channel count. */
+int32_t n60_export_pcm24_tpdf(const float *const *channels, uint32_t channel_count, uint64_t frames, uint32_t seed, uint8_t *out);
 
 #ifdef __cplusplus
 }

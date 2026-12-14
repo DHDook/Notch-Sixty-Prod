@@ -251,3 +251,36 @@ extern "C" int32_t n60_export_scaled_copy(const float *reference, const float *p
     if (weight != nullptr) *weight = k;
     return (energy > 0.0 && residual / energy > N60_EXPORT_SCALED_COPY_TOLERANCE) ? 0 : 1;
 }
+
+// Parity with the Swift original it replaced: no fused multiply-add in the scaling (Apple clang here, CMake for the others).
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+extern "C" int32_t n60_export_pcm24_tpdf(const float *const *channels, uint32_t channel_count, uint64_t frames, uint32_t seed,
+                                         uint8_t *out) {
+    if (channels == nullptr || out == nullptr || channel_count == 0) return 0;
+    for (uint32_t c = 0; c < channel_count; ++c) {
+        if (channels[c] == nullptr && frames > 0) return 0;
+    }
+    uint32_t rng = seed == 0 ? 1u : seed;
+    auto uniform = [&rng]() -> float {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        return static_cast<float>(rng >> 8) / static_cast<float>(1u << 24);
+    };
+    uint64_t at = 0;
+    for (uint64_t frame = 0; frame < frames; ++frame) {
+        for (uint32_t c = 0; c < channel_count; ++c) {
+            const float u1 = uniform();
+            const float u2 = uniform();
+            const double scaled = static_cast<double>(channels[c][frame]) * 8388608.0 + static_cast<double>(u1 - u2);
+            const double rounded = std::round(scaled);
+            const int32_t q = static_cast<int32_t>(std::max(-8388608.0, std::min(8388607.0, rounded)));
+            out[at++] = static_cast<uint8_t>(q & 0xFF);
+            out[at++] = static_cast<uint8_t>((q >> 8) & 0xFF);
+            out[at++] = static_cast<uint8_t>((q >> 16) & 0xFF);
+        }
+    }
+    return 1;
+}

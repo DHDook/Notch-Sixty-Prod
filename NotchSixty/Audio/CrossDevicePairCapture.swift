@@ -170,12 +170,6 @@ final class CrossDevicePairCapture: QuietZoneFeedForwardPairCapturing {
 
     /// 4-point Lagrange through samples j-1...j+2 at fraction mu in [0, 1).
     static func lagrange(_ x: [Float], base: Int64, j: Int64, mu: Float) -> Float {
-        let k = Int(j - base)
-        let y0 = x[k - 1], y1 = x[k], y2 = x[k + 1], y3 = x[k + 2]
-        let c0 = -mu * (mu - 1) * (mu - 2) / 6
-        let c1 = (mu + 1) * (mu - 1) * (mu - 2) / 2
-        let c2 = -(mu + 1) * mu * (mu - 2) / 2
-        let c3 = (mu + 1) * mu * (mu - 1) / 6
-        return c0 * y0 + c1 * y1 + c2 * y2 + c3 * y3
+        x.withUnsafeBufferPointer { n60_measure_lagrange4($0.baseAddress, UInt64($0.count), base, j, mu) }
     }
 }
