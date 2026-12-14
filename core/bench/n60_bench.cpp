@@ -21,6 +21,8 @@
 //   R22 two stereo two-way routed speakers, phase compensated (E38 S10 part 2, G53): four way lanes, each with a DRIVER_FIR
 //       of the longest C the product builds (L = 250 ms less the partition, 2L + 1 taps, the long scheme); budget as R1
 //   R14 / R15 / R16 rebuild in progress on the R1 / R2 chain / R4b long FIR: blocks timed only while a publish warms and fades (E23 S6)
+//   R24 block FxLMS (worker side adaptive ANC): two cores, 512 taps, 128-tap secondary path, fed frames / decimation factor
+//       decimated samples per block (E20 S11)
 //   R7 ANC lane feed maths, offline (built only with -DN60_BENCH_ANC; compute only, nothing reaches a device)
 // at the eight standard rates and two block sizes: "ref" is 2.67 ms (128 frames at 48 kHz, 1,024 at 384 kHz) and
 // "stress" a quarter of that. Load = render time / buffer period on one core. Each cell reports the best
@@ -54,6 +56,7 @@
 #include <string>
 #include <vector>
 
+#include "n60/fxlms.h"
 #include "n60/graph.h"
 #include "n60/mimo.h"
 #include "n60/profile.h"
@@ -296,7 +299,7 @@ void dynRestoreHpr(Built &b, double rate, uint32_t lanes) {
 }
 
 // Scenario ids. R4 splits into 2 and 8 lanes.
-const char *const kScenarioIds[] = {"R1", "R2", "R3", "R4a", "R4b", "R4c", "R4d", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R12w", "R13", "R13s", "R14", "R15", "R16", "R17", "R18", "R19", "R21", "R22", "R23", "R23b", "R23c"};
+const char *const kScenarioIds[] = {"R1", "R2", "R3", "R4a", "R4b", "R4c", "R4d", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R12w", "R13", "R13s", "R14", "R15", "R16", "R17", "R18", "R19", "R21", "R22", "R23", "R23b", "R23c", "R24"};
 
 bool buildScenario(const std::string &id, double rate, uint32_t block, Built &b) {
     if (id == "R1") { b.begin(rate, block, 4); fullChain(b, rate, 2, 2, 8192); return true; }
@@ -608,6 +611,51 @@ bool timeAnc(double rate, uint32_t frames, const Config &cfg, Cell &cell, n60_gr
 }
 #endif
 
+// E20 S11: R24, the block FxLMS adaptation maths (two channels, the largest taps and path the product accepts) fed the
+// decimated samples one host block produces. Offline compute, nothing reaches a device. Load = time / host buffer period.
+bool timeFxlms(double rate, uint32_t frames, const Config &cfg, Cell &cell) {
+    const uint32_t factor = N60AncDecimationFactor(rate);
+    if (factor == 0) return false;
+    N60BlockFxlmsConfig c = N60BlockFxlmsConfigDefault(rate / factor);
+    c.taps = N60_FXLMS_MAX_BLOCK_TAPS;
+    N60BlockFxlms *cores[2] = {N60BlockFxlmsCreate(&c), N60BlockFxlmsCreate(&c)};
+    bool ok = cores[0] != nullptr && cores[1] != nullptr;
+    if (ok) {
+        std::vector<float> path(N60_FXLMS_MAX_PATH_TAPS);
+        for (uint32_t i = 0; i < path.size(); ++i) path[i] = 0.5f * std::pow(0.97f, static_cast<float>(i)) * (i % 2 ? -1.0f : 1.0f);
+        for (auto *core : cores) ok = ok && N60BlockFxlmsSetPath(core, path.data(), static_cast<uint32_t>(path.size()));
+    }
+    const uint32_t dec = std::max<uint32_t>(1, frames / factor);
+    static const Signal sig;
+    const double period = frames / rate;
+    const uint64_t blocks = std::max<uint64_t>(32, static_cast<uint64_t>(cfg.seconds * rate / frames));
+    std::vector<double> times(blocks);
+    uint64_t blk = 0;
+    int run = -1;
+    ok = ok && bestOfRuns(cfg, [&](Rep &r) {
+        for (;; ++run) {  // run -1 is the warm-up pass
+            double sum = 0;
+            for (uint64_t i = 0; i < blocks; ++i, ++blk) {
+                const float *x = sig.at(blk, 0, dec), *e = sig.at(blk, 1, dec);
+                const auto t0 = Clock::now();
+                N60BlockFxlmsUpdate(cores[0], x, e, dec);
+                N60BlockFxlmsUpdate(cores[1], e, x, dec);
+                const auto t1 = Clock::now();
+                times[i] = std::chrono::duration<double>(t1 - t0).count() / period;
+                sum += times[i];
+            }
+            if (run < 0) continue;
+            std::vector<double> sorted(times);
+            std::sort(sorted.begin(), sorted.end());
+            r = {sum / blocks, sorted[std::min<size_t>(sorted.size() - 1, static_cast<size_t>(0.999 * sorted.size()))], sorted.back()};
+            ++run;
+            return true;
+        }
+    }, cell);
+    for (auto *core : cores) N60BlockFxlmsDestroy(core);
+    return ok;
+}
+
 // ---- Results, JSON, gates ---------------------------------------------------------------------------------------
 
 using Results = std::map<std::string, double>;
@@ -888,6 +936,7 @@ bool runCell(const std::string &id, double rate, uint32_t frames, const Config &
 bool runCellPublish(const std::string &id, double rate, uint32_t frames, const Config &cfg, Cell &cell, bool &finite, std::vector<n60_profile_entry> *prof,
                     uint32_t workers, double &publishMs) {
     finite = true;
+    if (id == "R24") return timeFxlms(rate, frames, cfg, cell);
     if (id == "R7") {
 #ifdef N60_BENCH_ANC
         return timeAnc(rate, frames, cfg, cell);

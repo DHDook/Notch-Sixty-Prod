@@ -9,6 +9,8 @@
 
 #include "n60/fxlms.hpp"
 
+#include "../simd/simd.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <new>
@@ -134,10 +136,9 @@ void PathModel::update(double probe, double error) noexcept {
     history_[position_ + taps_] = probe;
     power_ += (probe * probe - power_) / taps_;
     const double *r = history_.data() + position_;
-    double predicted = 0;
-    for (std::uint32_t k = 0; k < taps_; ++k) predicted += weights_[k] * r[k];
+    const double predicted = n60::simd::dotF64(weights_.data(), r, taps_);
     const double gain = step_ * (error - predicted) / (taps_ * power_ + kPowerFloor);
-    for (std::uint32_t k = 0; k < taps_; ++k) weights_[k] += gain * r[k];
+    n60::simd::axpyF64(weights_.data(), r, gain, taps_);
 }
 
 Complex PathModel::responseAt(double cyclesPerSample) const noexcept {
@@ -523,24 +524,20 @@ void BlockFxlms::update(const float *reference, const float *error, std::uint32_
         referenceHistory_[referencePosition_] = x;
         referenceHistory_[referencePosition_ + pathTaps] = x;
         const double *rx = referenceHistory_.data() + referencePosition_;
-        double filtered = 0;
-        for (std::uint32_t k = 0; k < pathTaps; ++k) filtered += path_[k] * rx[k];
+        const double filtered = n60::simd::dotF64(path_.data(), rx, pathTaps);
 
         filteredPosition_ = filteredPosition_ == 0 ? taps_ - 1 : filteredPosition_ - 1;
         filteredHistory_[filteredPosition_] = filtered;
         filteredHistory_[filteredPosition_ + taps_] = filtered;
         power_ += (filtered * filtered - power_) / taps_;
         const double *r = filteredHistory_.data() + filteredPosition_;
-        for (std::uint32_t k = 0; k < taps_; ++k) gradient_[k] += e * r[k];
+        n60::simd::axpyF64(gradient_.data(), r, e, taps_);
 
         if (++blockPosition_ == blockFrames_) {
             blockPosition_ = 0;
             const double norm = step_ / (blockFrames_ * taps_ * (power_ + kReferencePowerFloor));
             const double keep = 1.0 - leakage_;
-            for (std::uint32_t k = 0; k < taps_; ++k) {
-                weights_[k] = keep * weights_[k] - norm * gradient_[k];
-                gradient_[k] = 0;
-            }
+            n60::simd::leakStepF64(weights_.data(), gradient_.data(), keep, norm, taps_);
         }
     }
 }

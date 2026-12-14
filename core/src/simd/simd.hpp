@@ -53,6 +53,9 @@ inline f64x2 splat2(double x) { return f64x2{x, x}; }
 inline f32x4 load4(const float *p) { f32x4 v; std::memcpy(&v, p, sizeof v); return v; }
 inline void store4(float *p, f32x4 v) { std::memcpy(p, &v, sizeof v); }
 
+inline f64x2 load2(const double *p) { f64x2 v; std::memcpy(&v, p, sizeof v); return v; }
+inline void store2(double *p, f64x2 v) { std::memcpy(p, &v, sizeof v); }
+
 inline f32x4 add(f32x4 a, f32x4 b) { return a + b; }
 inline f32x4 sub(f32x4 a, f32x4 b) { return a - b; }
 inline f32x4 mul(f32x4 a, f32x4 b) { return a * b; }
@@ -96,6 +99,9 @@ inline f64x2 splat2(double x) { return f64x2{{x, x}}; }
 
 inline f32x4 load4(const float *p) { f32x4 v; std::memcpy(&v, p, sizeof v); return v; }
 inline void store4(float *p, f32x4 v) { std::memcpy(p, &v, sizeof v); }
+
+inline f64x2 load2(const double *p) { f64x2 v; std::memcpy(&v, p, sizeof v); return v; }
+inline void store2(double *p, f64x2 v) { std::memcpy(p, &v, sizeof v); }
 
 #define N60_SIMD_BIN(T, N, NAME, OP) \
     inline T NAME(T a, T b) { T r; for (int i = 0; i < N; ++i) r.e[i] = a.e[i] OP b.e[i]; return r; }
@@ -176,6 +182,48 @@ inline float dot16(const float *a, const float *b, unsigned n) {
         a3 = fma(load4(a + i + 12), load4(b + i + 12), a3);
     }
     return hsum(add(add(a0, a1), add(a2, a3)));
+}
+
+// Double-precision tap loops (E20 S11, adaptive ANC). Elements go to lanes by index, so every result is the same in both
+// builds (explicit fma, fixed reduction tree).
+// Dot product of n doubles: four independent f64x2 accumulators (element j goes to accumulator (j / 2) % 4 and lane j % 2), the
+// accumulators combined as (a0 + a1) + (a2 + a3), then hsum; the n % 8 tail adds to the total with std::fma in index order.
+// The summation order differs from a sequential loop, so a result differs from one by rounding only (about n * 1e-16 relative).
+inline double dotF64(const double *a, const double *b, uint32_t n) {
+    f64x2 a0 = splat2(0.0), a1 = a0, a2 = a0, a3 = a0;
+    uint32_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        a0 = fma(load2(a + i), load2(b + i), a0);
+        a1 = fma(load2(a + i + 2), load2(b + i + 2), a1);
+        a2 = fma(load2(a + i + 4), load2(b + i + 4), a2);
+        a3 = fma(load2(a + i + 6), load2(b + i + 6), a3);
+    }
+    double s = hsum(add(add(a0, a1), add(a2, a3)));
+    for (; i < n; ++i) s = std::fma(a[i], b[i], s);
+    return s;
+}
+
+// dst[i] = fma(g, x[i], dst[i]) for n doubles (any n); per element, so independent of n and of the build.
+inline void axpyF64(double *dst, const double *x, double g, uint32_t n) {
+    const f64x2 gv = splat2(g);
+    uint32_t i = 0;
+    for (; i + 2 <= n; i += 2) store2(dst + i, fma(gv, load2(x + i), load2(dst + i)));
+    for (; i < n; ++i) dst[i] = std::fma(g, x[i], dst[i]);
+}
+
+// w[i] = keep * w[i] - norm * g[i] and g[i] = 0, for n doubles (separate roundings, no fusion, as the plain form).
+inline void leakStepF64(double *w, double *g, double keep, double norm, uint32_t n) {
+    const f64x2 kv = splat2(keep), nv = splat2(norm), zero = splat2(0.0);
+    uint32_t i = 0;
+    for (; i + 2 <= n; i += 2) {
+        store2(w + i, sub(mul(kv, load2(w + i)), mul(nv, load2(g + i))));
+        store2(g + i, zero);
+    }
+    for (; i < n; ++i) {
+        const double a = keep * w[i], b = norm * g[i];
+        w[i] = a - b;
+        g[i] = 0.0;
+    }
 }
 
 // out[i] *= g for n floats (any n).

@@ -178,6 +178,36 @@ N60_INLINE void N60SpeakerDriverProcessingRuntimeProcessValues(
     }
 }
 
+/* E20 S11: block form of N60SpeakerDriverProcessingRuntimeProcessValues. `values` is N60_SPEAKER_DRIVER_BUS_COUNT arrays of
+ * `n` samples (structure of arrays), processed in place. Each bus runs its EQ sections over the whole block (section by
+ * section), then delay, trim, polarity, limiter and the finite check per sample; every state sees the same samples in the
+ * same order as in the per-frame form, so the result is bit-identical to `n` ProcessValues calls. Realtime: no allocation. */
+N60_INLINE void N60SpeakerDriverProcessingRuntimeProcessBlock(
+    N60SpeakerDriverProcessingRuntime *runtime,
+    float *const values[N60_SPEAKER_DRIVER_BUS_COUNT],
+    uint32_t n
+) {
+    if (runtime == NULL || values == NULL || !runtime->snapshot.enabled) return;
+    for (uint32_t bus = 0; bus < N60_SPEAKER_DRIVER_BUS_COUNT; ++bus) {
+        const N60SpeakerDriverBusSnapshot *snapshot = &runtime->snapshot.buses[bus];
+        if (!snapshot->enabled) continue;
+        N60SpeakerDriverBusRuntime *busRuntime = &runtime->buses[bus];
+        float *v = values[bus];
+        for (uint32_t index = 0; index < snapshot->eqSectionCount; ++index) {
+            const N60BiquadCoefficients c = snapshot->eqSections[index];
+            N60BiquadState *state = &busRuntime->eqStates[index];
+            for (uint32_t i = 0; i < n; ++i) v[i] = N60BiquadProcessSample(c, state, v[i]);
+        }
+        for (uint32_t i = 0; i < n; ++i) {
+            float value = N60SpeakerDriverProcessDelay(snapshot, busRuntime, v[i]);
+            value *= snapshot->trimLinear;
+            if (snapshot->polarityInverted) value = -value;
+            value = N60SpeakerDriverProcessLimiter(snapshot, busRuntime, value);
+            v[i] = isfinite(value) ? value : 0.0f;
+        }
+    }
+}
+
 #ifdef __cplusplus
 }
 #endif

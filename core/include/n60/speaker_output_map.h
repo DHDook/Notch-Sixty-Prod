@@ -96,6 +96,18 @@ bool N60SameDeviceOutputMapWriteFrames(
     uint32_t firstFrameIndex
 ) N60_HOST_EFFECTS;
 
+/* Structure-of-arrays tile form (E20 S11): `busSamples` is N60SpeakerOutputBusCount arrays of `frameCount` samples, one per
+ * bus. Same validation, zeroing and result as WriteFrames given the same values; used by the same-device output path, which
+ * processes a tile bus by bus. */
+bool N60SameDeviceOutputMapWriteBusBlocks(
+    const N60SameDeviceOutputMap * _Nonnull map,
+    const float * _Nonnull const * _Nonnull busSamples,
+    uint32_t frameCount,
+    const N60OutputBuffer * _Nullable buffers,
+    uint32_t bufferCount,
+    uint32_t firstFrameIndex
+) N60_HOST_EFFECTS;
+
 #ifdef __cplusplus
 }
 #endif

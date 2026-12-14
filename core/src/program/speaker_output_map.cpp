@@ -121,15 +121,15 @@ bool N60SameDeviceOutputMapWriteFrame(
     return true;
 }
 
-bool N60SameDeviceOutputMapWriteFrames(
-    const N60SameDeviceOutputMap* map,
-    const N60SpeakerBusFrame* frames,
-    uint32_t frameCount,
-    const N60OutputBuffer* buffers,
-    uint32_t bufferCount,
-    uint32_t firstFrameIndex
-) N60_HOST_EFFECTS {
-    if (map == nullptr || frames == nullptr || buffers == nullptr || !map->valid || bufferCount == 0u) return false;
+}  // extern "C"
+
+namespace {
+
+// Shared tile write: valueAt(bus, frame) gives the bus value of a frame in the tile.
+template <class ValueAt>
+bool writeTile(const N60SameDeviceOutputMap* map, uint32_t frameCount, const N60OutputBuffer* buffers, uint32_t bufferCount,
+               uint32_t firstFrameIndex, ValueAt valueAt) {
+    if (map == nullptr || buffers == nullptr || !map->valid || bufferCount == 0u) return false;
     if (frameCount == 0u) return true;
     const uint64_t lastFrameIndex = static_cast<uint64_t>(firstFrameIndex) + frameCount - 1u;
     if (lastFrameIndex > 0xFFFFFFFFull) return false;
@@ -170,10 +170,40 @@ bool N60SameDeviceOutputMapWriteFrames(
             if (routeBuffer[routeIndex] != bufferIndex) continue;
             const uint32_t bus = static_cast<uint32_t>(map->routes[routeIndex].bus);
             float* dst = samples + routeChannel[routeIndex];
-            for (uint32_t frame = 0; frame < frameCount; ++frame) dst[static_cast<uint64_t>(frame) * channels] = frames[frame].values[bus];
+            for (uint32_t frame = 0; frame < frameCount; ++frame) dst[static_cast<uint64_t>(frame) * channels] = valueAt(bus, frame);
         }
     }
     return true;
+}
+
+}  // namespace
+
+extern "C" {
+
+bool N60SameDeviceOutputMapWriteFrames(
+    const N60SameDeviceOutputMap* map,
+    const N60SpeakerBusFrame* frames,
+    uint32_t frameCount,
+    const N60OutputBuffer* buffers,
+    uint32_t bufferCount,
+    uint32_t firstFrameIndex
+) N60_HOST_EFFECTS {
+    if (frames == nullptr) return false;
+    return writeTile(map, frameCount, buffers, bufferCount, firstFrameIndex,
+                     [frames](uint32_t bus, uint32_t frame) { return frames[frame].values[bus]; });
+}
+
+bool N60SameDeviceOutputMapWriteBusBlocks(
+    const N60SameDeviceOutputMap* map,
+    const float* const* busSamples,
+    uint32_t frameCount,
+    const N60OutputBuffer* buffers,
+    uint32_t bufferCount,
+    uint32_t firstFrameIndex
+) N60_HOST_EFFECTS {
+    if (busSamples == nullptr) return false;
+    return writeTile(map, frameCount, buffers, bufferCount, firstFrameIndex,
+                     [busSamples](uint32_t bus, uint32_t frame) { return busSamples[bus][frame]; });
 }
 
 }  // extern "C"
