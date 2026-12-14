@@ -33,6 +33,8 @@ protocol ControlHost: AnyObject {
     var volumeLevel: Double { get }
     var isMuted: Bool { get }
     var volumeControlMode: String { get }
+    /// E38 I6: true while processing is off with `e38.silence-when-off` on; the volume and mute commands are refused.
+    var volumeLocked: Bool { get }
     var isBypassed: Bool { get }
     var isRoomCorrectionEnabled: Bool { get }
     var quietZoneStatus: String { get }
@@ -107,6 +109,12 @@ final class ControlService {
         // Turning processing off is always allowed (the safe direction); everything else waits for Safe Launch.
         if command != .setProcessing(false), host.safeLaunchActive {
             return .refused(ControlRefusal.safeLaunch)
+        }
+        if host.volumeLocked {
+            switch command {
+            case .setVolume, .stepVolume, .setMuted, .toggleMute: return .refused(ControlRefusal.volumeLocked)
+            default: break
+            }
         }
         do {
             switch command {

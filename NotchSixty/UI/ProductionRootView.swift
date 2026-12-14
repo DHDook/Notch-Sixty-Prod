@@ -626,7 +626,8 @@ struct ProductionRootView: View {
                         processingOff: product.processingOffSilence,
                         entryCard: setupEntryCard)
                 } else {
-                    ProductionDashboardView(engine: engine, entryCard: setupEntryCard)
+                    ProductionDashboardView(
+                        engine: engine, entryCard: setupEntryCard, processingOff: product.processingOffSilence)
                 }
             }
         case .equalizer:

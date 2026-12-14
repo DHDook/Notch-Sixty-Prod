@@ -62,6 +62,25 @@ final class HotkeysAndMediaKeysTests: XCTestCase {
         XCTAssertEqual(hardware.startCount, 0, "a device-volume output never starts the tap")
     }
 
+    /// E38 I6 (G11): while processing is off with the silence flag on, the media keys change nothing.
+    func testMediaKeysChangeNothingWhileTheVolumeIsLocked() async {
+        var locked = true
+        var commands: [ControlCommand] = []
+        let target = FakeTarget()
+        let keys = VolumeKeyController(
+            target: target, monitor: FakeMonitor(), perform: { commands.append($0) }, isEnabled: { true },
+            isLocked: { locked })
+        keys.handle(.increment, fine: false)
+        keys.handle(.decrement, fine: true)
+        keys.handle(.mute, fine: false)
+        await Task.yield()
+        XCTAssertTrue(target.applied.isEmpty)
+        XCTAssertTrue(commands.isEmpty)
+        locked = false
+        keys.handle(.increment, fine: false)
+        XCTAssertEqual(target.applied.count, 1)
+    }
+
     func testMissingInputMonitoringIsReportedNotThrown() {
         let monitor = FakeMonitor()
         monitor.failWithPermission = true
@@ -149,6 +168,7 @@ final class HotkeysAndMediaKeysTests: XCTestCase {
         var volumeLevel = 0.5
         var isMuted = false
         var volumeControlMode = "softwareDSP"
+        var volumeLocked = false
         var isBypassed = false
         var isRoomCorrectionEnabled = false
         var quietZoneStatus = "Off"

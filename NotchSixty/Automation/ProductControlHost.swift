@@ -35,6 +35,7 @@ final class ProductControlHost: ControlHost {
     var volumeLevel: Double { engine.masterVolumeConfiguration.level }
     var isMuted: Bool { engine.masterVolumeConfiguration.muted }
     var volumeControlMode: String { engine.masterVolumeCapabilities.controlMode.rawValue }
+    var volumeLocked: Bool { !product.volumeControlsLive }
     var isBypassed: Bool { engine.playbackControlConfiguration.globalBypassed }
     var isRoomCorrectionEnabled: Bool { engine.roomCorrectionConfiguration.enabled }
 
@@ -70,7 +71,8 @@ extension ProductController {
         let volumeKeys = VolumeKeyController(
             target: engine,
             perform: { _ = await service.perform($0) },
-            isEnabled: { flags().isEnabled(.automation) })
+            isEnabled: { flags().isEnabled(.automation) },
+            isLocked: { [weak self] in !(self?.volumeControlsLive ?? true) })
         volumeKeys.onLevelChanged = onLevelChanged
         self.volumeKeys = volumeKeys
         hotkeys = HotkeyController(

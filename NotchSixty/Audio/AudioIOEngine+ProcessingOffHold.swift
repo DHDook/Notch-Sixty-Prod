@@ -61,7 +61,9 @@ extension AudioIOEngine {
     /// (`ProductController`) has staged the plug-in rack. A refused start settles back in `idle` and rethrows, so a
     /// silent start never leaves the published state `failed`. Returns true only when a session started.
     @discardableResult
-    func startSilentWhileOff() throws -> Bool {
+    func startSilentWhileOff(ifTakeGeneration expected: Int? = nil) throws -> Bool {
+        // A task took the device while this start awaited its rack: install nothing (E38 G32).
+        if let expected, expected != transport.processingOffTakeGeneration { return false }
         guard transport.processingOffHoldAllowed else {
             endProcessingOffHold()
             return false
@@ -89,6 +91,18 @@ extension AudioIOEngine {
         transport.setProcessingOffHold(false)
         mirrorLifecycleState()
         transport.lifecycleObserver?(lifecycle.state)
+    }
+
+    /// A task that needs the device to itself (measurement, generator, level session, Speaker Optimizer, Blind
+    /// Listening, the format menu) takes it from the silent session. Like `endProcessingOffHold`, and the coordinator
+    /// silences the output again when the task's session ends (E38 G32).
+    func takeDeviceFromProcessingOffHold() {
+        // Bumped even with no hold yet: a silent start in flight sees it and installs nothing.
+        transport.processingOffTakeGeneration &+= 1
+        guard transport.processingOffHold || transport.processingOffStartInFlight else { return }
+        transport.processingOffDeviceTaken?(true)
+        endProcessingOffHold()
+        transport.processingOffDeviceTaken?(false)
     }
 
     /// Quit: forget the hold without a state change; `shutdownForTermination` then tears down as usual, so the session's

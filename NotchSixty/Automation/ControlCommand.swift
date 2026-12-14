@@ -37,6 +37,7 @@ enum ControlRefusal {
     static let safeLaunch = "Choose how to open Notch Sixty first (Safe Launch)."
     static let engineFailed = "Audio failed; turn Processing off and on again first."
     static let busy = "Notch Sixty is starting or stopping; try again in a moment."
+    static let volumeLocked = "The volume works only while processing is on."
     static let invalidLevel = "That volume level is out of range."
     static let unknownSystem = "That Playback System no longer exists."
     static let unknownPreset = "That preset no longer exists."

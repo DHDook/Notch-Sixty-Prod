@@ -197,6 +197,35 @@ static N60LiveNChannelBridge *makeBridge(double rate, n60_graph **graphOut) {
     return b;
 }
 
+/* E38 G35: a Quit (shutdown fade) latched part-way through a hold ramp never lifts the output: it keeps falling to
+ * exact silence and completes. */
+static void shutdownMidHoldRampCase(double rate) {
+    n60_graph *graph = NULL;
+    N60LiveNChannelBridge *b = makeBridge(rate, &graph);
+    if (!b) return;
+    float buf[MAXB], level = 0.0f;
+    for (int i = 0; i < 400; ++i) { block(b, MAXB, buf); level = buf[MAXB - 1u]; }
+    const uint32_t holdFrames = (uint32_t)(rate * 0.050), shutdownFrames = (uint32_t)(rate * 0.020);
+    N60LiveNChannelBridgeSetProcessingOffHold(b, true, holdFrames);
+    float prev = level;
+    bool rose = false;
+    for (uint32_t total = 0; total < holdFrames / 2u; total += MAXB) {
+        block(b, MAXB, buf);
+        for (uint32_t i = 0; i < MAXB; ++i) { if (buf[i] > prev + 1e-4f) rose = true; prev = buf[i]; }
+    }
+    CHECK(prev > 0.0f && prev < level, "mid ramp at %.4f of %.4f at %.0f", prev, level, rate);
+    N60LiveNChannelBridgeRequestShutdownFade(b, shutdownFrames);
+    for (uint32_t total = 0; total < holdFrames + shutdownFrames + 4u * MAXB; total += MAXB) {
+        block(b, MAXB, buf);
+        for (uint32_t i = 0; i < MAXB; ++i) { if (buf[i] > prev + 1e-4f) rose = true; prev = buf[i]; }
+    }
+    CHECK(!rose, "output rose after a shutdown latched mid hold ramp at %.0f", rate);
+    CHECK(prev == 0.0f, "not silent at %.6f at %.0f", prev, rate);
+    CHECK(N60LiveNChannelBridgeShutdownFadeComplete(b), "mid-ramp shutdown completes at %.0f", rate);
+    N60LiveNChannelBridgeDestroy(b);
+    n60_graph_retire(graph);
+}
+
 int main(void) {
     for (size_t r = 0; r < sizeof kRates / sizeof kRates[0]; ++r) {
         const double rate = kRates[r];
@@ -211,6 +240,7 @@ int main(void) {
         N60LiveNChannelBridgeDestroy(b);
         n60_graph_retire(graph);
         binauralHoldCase(rate);
+        shutdownMidHoldRampCase(rate);
     }
 
     for (size_t r = 0; r < sizeof kRates / sizeof kRates[0]; ++r) {

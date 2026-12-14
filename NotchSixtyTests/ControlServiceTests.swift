@@ -17,6 +17,7 @@ final class ControlServiceTests: XCTestCase {
         var volumeLevel = 0.5
         var isMuted = false
         var volumeControlMode = "softwareDSP"
+        var volumeLocked = false
         var isBypassed = false
         var isRoomCorrectionEnabled = false
         var quietZoneStatus = "Off"

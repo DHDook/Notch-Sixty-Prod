@@ -128,6 +128,11 @@ final class ProductController: ObservableObject {
     private(set) var overloadStepDown: OverloadStepDownCoordinator?
     /// E38 I6: the processing-off silence tap and its status (flag `e38.silence-when-off`; off, nothing is hooked).
     private(set) var processingOffSilence: ProcessingOffSilenceCoordinator?
+    /// E38 I6 (G11): false while processing is off with `e38.silence-when-off` on, for every volume entry point.
+    var volumeControlsLive: Bool {
+        ProcessingOffPresentation.volumeControlsLive(
+            flagEnabled: processingOffSilence?.flagEnabled ?? false, lifecycle: audioEngine.lifecycleState)
+    }
     static let selectedOutputDefaultsKey = "audio.selectedOutputUID"
 
     init() {
@@ -581,6 +586,8 @@ final class ProductController: ObservableObject {
             return
         }
         if silentWhileOff, audioEngine.lifecycleState != .idle { return }
+        // E38 G32: a task that takes the device while this start awaits its rack bumps this; the start then installs nothing.
+        let takeGeneration = audioEngine.transport.processingOffTakeGeneration
 
         if audioEngine.lifecycleState == .failed {
             audioEngine.stop()
@@ -601,7 +608,7 @@ final class ProductController: ObservableObject {
             do {
                 if try resumedOrStartedSilently(silentWhileOff) { return }
                 try audioEngine.stageAudioUnitRackForNextStart(nil)
-                guard try startForUser(silentWhileOff) else { return }
+                guard try startForUser(silentWhileOff, takeGeneration: takeGeneration) else { return }
                 recovery.recordSuccessfulStart(
                     profiles: profiles.makeBackupSnapshot(),
                     plugInChainHealthy: false
@@ -634,8 +641,10 @@ final class ProductController: ObservableObject {
 
         do {
             if try resumedOrStartedSilently(silentWhileOff) { return }
+            // A take cancels the coordinator's start task, so this also covers a take before the generation was read.
+            if silentWhileOff, Task.isCancelled || takeGeneration != audioEngine.transport.processingOffTakeGeneration { return }
             try audioEngine.stageAudioUnitRackForNextStart(liveRack)
-            guard try startForUser(silentWhileOff) else { return }
+            guard try startForUser(silentWhileOff, takeGeneration: takeGeneration) else { return }
             recovery.recordSuccessfulStart(
                 profiles: profiles.makeBackupSnapshot(),
                 plugInChainHealthy:
@@ -655,8 +664,11 @@ final class ProductController: ObservableObject {
 
     /// E38 I6 fix: starts the engine, silent while processing is off. False when a silent start did not start a session
     /// (not allowed any more, or the engine is busy), so no successful start is recorded.
-    private func startForUser(_ silentWhileOff: Bool) throws -> Bool {
-        if silentWhileOff { return try audioEngine.startSilentWhileOff() }
+    private func startForUser(_ silentWhileOff: Bool, takeGeneration: Int) throws -> Bool {
+        if silentWhileOff {
+            if Task.isCancelled { return false }
+            return try audioEngine.startSilentWhileOff(ifTakeGeneration: takeGeneration)
+        }
         try audioEngine.start()
         return true
     }

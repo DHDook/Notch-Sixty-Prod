@@ -195,6 +195,20 @@ final class ProcessingOffSilenceCoordinator {
     /// Input paths other than the process tap that honour the same policy (the E36 driver path when it lands; tests).
     @ObservationIgnored private var otherPaths: [any ProcessingOffHonouring] = []
     @ObservationIgnored private var terminating = false
+    /// G32: a task took the device from the silent session and its own session has not ended yet.
+    @ObservationIgnored private var deviceTaken = false
+    @ObservationIgnored private var takeTearingDown = false
+    @ObservationIgnored private var takeSawActivity = false
+    @ObservationIgnored private var takeTimeout: Task<Void, Never>?
+    /// How long a take may pass with no session starting before the output is silenced again (a task that never started).
+    @ObservationIgnored var takeGrace: Duration = .seconds(30)
+    /// A task that stops and starts its session again keeps the claim through this pause between sessions.
+    @ObservationIgnored var takeSettle: Duration = .seconds(1)
+    @ObservationIgnored private var takeSettleTask: Task<Void, Never>?
+    /// G18: how often the output's exclusive owner is re-read while the status shows silenced or held.
+    @ObservationIgnored var holderPollInterval: Duration = .seconds(2)
+    @ObservationIgnored private var holderWatch: Task<Void, Never>?
+    @ObservationIgnored private var deviceListSubscription: ObservationSubscription?
     @ObservationIgnored private var outputSubscription: ObservationSubscription?
     @ObservationIgnored nonisolated(unsafe) private var defaultsObserver: NSObjectProtocol?
 
@@ -234,6 +248,12 @@ final class ProcessingOffSilenceCoordinator {
         }
         engine.transport.lifecycleObserver = { [weak self] state in self?.lifecycleDidChange(state) }
         engine.transport.processingOffRestart = { [weak self] in self?.requestSilentStart() }
+        engine.transport.processingOffDeviceTaken = { [weak self] begin in self?.deviceTakeChanged(begin: begin) }
+        // G15: a refused silent start (or no output yet) is tried again when the device list changes.
+        deviceListSubscription = ObservationSubscription(
+            value: { [weak engine] in engine?.outputDevices.map(\.uid) ?? [] },
+            onChange: { [weak self] _ in self?.deviceListDidChange() })
+        startHolderWatch()
         // The device the session taps: the selected output, or a fold or Virtual Speakers program source.
         outputSubscription = ObservationSubscription(
             value: { [weak engine] in engine?.processingOffSilenceTarget },
@@ -271,6 +291,7 @@ final class ProcessingOffSilenceCoordinator {
     /// Called synchronously by the engine for every lifecycle state it enters, and when the hold starts or ends.
     func lifecycleDidChange(_ state: AudioLifecycleState) {
         lifecycle = state
+        trackDeviceTake(state)
         // Reaching `running` proves system-audio permission (the same sign `ResumeProcessing` records at Quit).
         if state == .running, flagEnabled {
             defaults.set(true, forKey: PreferenceKeys.Application.systemAudioHasRun)
@@ -291,6 +312,8 @@ final class ProcessingOffSilenceCoordinator {
     func shutdownForTermination() {
         terminating = true
         silentStartTask?.cancel()
+        takeTimeout?.cancel()
+        holderWatch?.cancel()
         engine?.clearProcessingOffHoldForTermination()
         reconcile()
     }
@@ -298,14 +321,97 @@ final class ProcessingOffSilenceCoordinator {
     /// Starts the silent session through `startSilent` unless one is already starting. Also the engine's restart after
     /// a rebuild while held.
     func requestSilentStart() {
-        guard holdAllowed, silentStartTask == nil, let startSilent else { return }
+        guard holdAllowed, !deviceTaken, silentStartTask == nil, let startSilent else { return }
         silentStartRefusal = nil
+        engine?.transport.processingOffStartInFlight = true
+        let generation = engine?.transport.processingOffTakeGeneration
         silentStartTask = Task { @MainActor [weak self] in
-            do { try await startSilent() } catch { self?.silentStartRefusal = error.localizedDescription }
+            var failed = false
+            do { try await startSilent() } catch { failed = true; self?.silentStartRefusal = error.localizedDescription }
             self?.silentStartTask = nil
+            self?.engine?.transport.processingOffStartInFlight = false
+            // A take overtook this start and its claim was released while the start was parked (so the release could not
+            // start a new one): the start installed nothing, so silence the output again now.
+            if !failed, let self, let engine = self.engine, generation != engine.transport.processingOffTakeGeneration,
+               !self.deviceTaken, engine.lifecycleState == .idle, !engine.transportActive {
+                self.startSilentIfOff()
+            }
             self?.reconcile()
         }
         reconcile()
+    }
+
+    /// G15: the output list changed. If no silent session runs and none is starting, try again.
+    func deviceListDidChange() {
+        guard holdAllowed, !deviceTaken, silentStartTask == nil, let engine, engine.lifecycleState == .idle,
+              !engine.transportActive else { return }
+        switch status {
+        case .unavailable, .noOutput: requestSilentStart()
+        default: break
+        }
+    }
+
+    /// G32: a task takes the device (`begin`), and its teardown of the silent session finishes (`!begin`).
+    private func deviceTakeChanged(begin: Bool) {
+        if begin {
+            deviceTaken = true
+            takeTearingDown = true
+            takeSawActivity = false
+            takeTimeout?.cancel()
+            silentStartTask?.cancel()
+        } else {
+            takeTearingDown = false
+            // A task that never starts a session (refused, cancelled) must not leave the output unsilenced.
+            takeTimeout = Task { @MainActor [weak self] in
+                guard let self else { return }
+                try? await Task.sleep(for: self.takeGrace)
+                guard !Task.isCancelled, self.deviceTaken, !self.takeSawActivity else { return }
+                self.releaseDeviceClaim()
+            }
+        }
+    }
+
+    /// While a task holds the device its session's states are the task's; when that session ends (back to `idle`) the
+    /// output is silenced again. Starting the silent hold again (the user's Stop) also ends the claim.
+    private func trackDeviceTake(_ state: AudioLifecycleState) {
+        guard deviceTaken, !takeTearingDown else { return }
+        if engine?.transport.processingOffHold == true { return releaseDeviceClaim(restart: false) }
+        if state != .idle {
+            takeSawActivity = true
+            takeSettleTask?.cancel()
+        } else if takeSawActivity {
+            takeSettleTask?.cancel()
+            takeSettleTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                try? await Task.sleep(for: self.takeSettle)
+                guard !Task.isCancelled, self.deviceTaken else { return }
+                self.releaseDeviceClaim()
+            }
+        }
+    }
+
+    private func releaseDeviceClaim(restart: Bool = true) {
+        deviceTaken = false
+        takeSawActivity = false
+        takeTimeout?.cancel()
+        takeSettleTask?.cancel()
+        if restart { startSilentIfOff() }
+    }
+
+    /// G18: re-reads the exclusive owner while the status says silenced or held, so it never goes stale.
+    private func startHolderWatch() {
+        holderWatch?.cancel()
+        holderWatch = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let interval = self?.holderPollInterval else { return }
+                try? await Task.sleep(for: interval)
+                guard let self, !Task.isCancelled else { return }
+                switch self.status {
+                case .silenced, .heldByAnotherApp: self.reconcile()
+                default: break
+                }
+            }
+        }
     }
 
     private func storedSettingMayHaveChanged() {

@@ -7,6 +7,8 @@ import SwiftUI
 struct ProductionDashboardView: View {
     var engine: AudioIOEngine
     var entryCard = AnyView(EmptyView())
+    /// E38 I6 (G12): the processing-off line on this legacy Dashboard (`e12.dashboard-remote` off); nil when the flag is off.
+    var processingOff: ProcessingOffSilenceCoordinator?
     @AppStorage(PreferenceKeys.Application.volumeStepResolution)
     private var storedVolumeStepResolution = ApplicationVolumeStepResolution.standard.rawValue
     @State private var actionError: String?
@@ -40,6 +42,12 @@ struct ProductionDashboardView: View {
                 if engine.selectedOutputDevice == nil {
                     Text("Choose an output below to begin.")
                         .foregroundStyle(.secondary)
+                }
+
+                if let line = processingOff.flatMap({ ProcessingOffPresentation.headline($0.status) }) {
+                    Label(line, systemImage: "speaker.slash")
+                        .font(DesignType.caption.font).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("dashboard.processingOff")
                 }
 
                 entryCard
