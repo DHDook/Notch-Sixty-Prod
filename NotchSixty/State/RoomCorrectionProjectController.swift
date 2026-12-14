@@ -289,6 +289,10 @@ final class RoomCorrectionProjectController: ObservableObject {
     var laneEnvironment: () -> RoomCorrectionPageLaneEnvironment? = { nil }
     /// E38 S6: set from `e38.page-timing-correction`; tests switch it directly. Off designs level only, as before.
     var pageTimingEnabled = FeatureFlags().isEnabled(.pageTimingCorrection)
+    /// E30 S2: set from `e30.everyday`; tests switch it directly. Off: designs ignore the playback system's strength.
+    var everydayEnabled = FeatureFlags().isEnabled(.everyday)
+    /// E30 S2: bumped by every strength change, so a re-synthesis that finishes late knows it was replaced.
+    var strengthRevision = 0
     /// E38 S6 (Q22): why the last design is level only although a lane kind was asked for, or nil.
     @Published var laneDesignNotice: String?
 
@@ -659,8 +663,9 @@ final class RoomCorrectionProjectController: ObservableObject {
     }
 
     func levelDesignInputs(
-        parameters: RoomCorrectionDesignParameters, forDesign: Bool
+        parameters rawParameters: RoomCorrectionDesignParameters, forDesign: Bool
     ) throws -> LevelDesignInputs {
+        let parameters = withProfileStrength(rawParameters)
         let current = try requiredProject()
         let source = try usableCombinedSource(in: current)
         guard let aggregate = source?.combined.aggregate ?? current.aggregate else {

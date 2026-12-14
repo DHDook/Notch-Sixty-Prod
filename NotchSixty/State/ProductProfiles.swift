@@ -667,6 +667,9 @@ struct PlaybackSystemState: Codable, Equatable, Sendable {
     /// E12 S15: the passing verification, the "I moved something" mark and the stamp that decides when the
     /// calibration is out of date. nil (the default) leaves the stored profile byte-identical.
     var calibrationRecord: SystemCalibrationRecord?
+    /// E30 S2: how much of the room correction is applied, 0...1, one value per playback system. nil (the default)
+    /// is 1 and leaves the stored profile byte-identical. It rides in snapshots with the rest of this state.
+    var correctionStrength: Double?
 
     init(
         schemaVersion: Int = PlaybackSystemState.currentSchemaVersion,
@@ -686,7 +689,8 @@ struct PlaybackSystemState: Codable, Equatable, Sendable {
         activeQuietZone: ActiveQuietZoneConfiguration? = nil,
         speakerRouting: SpeakerRoutingConfiguration? = nil,
         systemArrangement: SystemArrangement? = nil,
-        calibrationRecord: SystemCalibrationRecord? = nil
+        calibrationRecord: SystemCalibrationRecord? = nil,
+        correctionStrength: Double? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.associatedOutputUID = associatedOutputUID
@@ -706,7 +710,11 @@ struct PlaybackSystemState: Codable, Equatable, Sendable {
         self.speakerRouting = speakerRouting
         self.systemArrangement = systemArrangement
         self.calibrationRecord = calibrationRecord
+        self.correctionStrength = correctionStrength
     }
+
+    /// `correctionStrength` with the default of 1.
+    var effectiveCorrectionStrength: Double { correctionStrength ?? 1 }
 
     func composingGain(over base: DSPGainConfiguration) -> DSPGainConfiguration {
         var result = base
@@ -2229,6 +2237,14 @@ final class ProductProfileController: ObservableObject {
             bass: engine.bassManagementConfiguration)
     }
 
+    /// E30 S2: stores the correction strength (clamped to 0...1; 1 is stored as nil) on the selected system.
+    func setSelectedSystemCorrectionStrength(_ strength: Double) {
+        guard let index = selectedSystemProfileIndex, strength.isFinite else { return }
+        let clamped = min(max(strength, 0), 1)
+        systemProfiles[index].state.correctionStrength = clamped == 1 ? nil : clamped
+        persist()
+    }
+
     /// Stores a passing verification of `designID` on the selected system, stamped with the live system. A new
     /// verification clears the "I moved something" mark.
     func recordSystemVerification(designID: UUID, date: Date = Date()) {
@@ -3030,6 +3046,10 @@ struct RoomCorrectionDesignParameters: Codable, Equatable, Sendable {
     var maximumBoostDB: Double
     var maximumCutDB: Double
     var requestedTapCount: Int
+    /// E30 S2: correction strength, 0...1. Nil (older designs) is 1, the full design. The core scales the correction.
+    var strength: Double? = nil
+
+    var effectiveStrength: Double { strength ?? 1 }
 }
 
 struct RoomCorrectionDesignSourcePosition: Codable, Equatable, Sendable {
@@ -3238,6 +3258,7 @@ struct RoomCorrectionProject: Identifiable, Codable, Equatable, Sendable {
               parameters.maximumCutDB.isFinite, parameters.maximumCutDB >= 0,
               parameters.requestedTapCount > 0,
               parameters.requestedTapCount <= Int(N60_CONVOLUTION_MAX_TAPS),
+              parameters.effectiveStrength.isFinite, (0...1).contains(parameters.effectiveStrength),
               design.recommendedHeadroomDB.isFinite, design.recommendedHeadroomDB >= 0,
               !design.algorithmVersion.isEmpty else {
             throw RoomCorrectionProjectError.invalidProject("Correction design metadata is invalid.")

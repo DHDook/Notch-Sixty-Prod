@@ -805,6 +805,18 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         persistSession()
     }
 
+    /// E30 S2 (`e30.everyday`): the playback system's correction strength, the same value the Room Correction page edits.
+    var correctionStrengthEnabled: Bool { roomProjects.everydayEnabled }
+    var correctionStrength: Double { roomProjects.correctionStrength }
+
+    /// Stores the strength; the Apply that follows designs with it (the control is fixed once a correction is applied).
+    func setCorrectionStrength(_ strength: Double) {
+        guard correctionStrengthEnabled, strength.isFinite else { return }
+        objectWillChange.send()
+        profiles.setSelectedSystemCorrectionStrength(strength)
+        correctionIsPrepared = false
+    }
+
     private func syncMeasurementChoices() {
         var choices = flow.choices
         measureProgress.apply(to: &choices)
@@ -1293,6 +1305,9 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             laneSourceNotice = reason
         }
         let limitHz = timingOnly ? nil : correctionLimitHz
+        // E30 S2: the core scales the correction; timing only is never scaled, and 1 leaves the design as before.
+        let strength = correctionStrengthEnabled && !timingOnly ? correctionStrength : 1
+        let strengthOptions: RoomCorrectionCore.PageDesignOptions? = strength == 1 ? nil : .init(strength: strength)
         let gridFrequencies = limitHz == nil ? [] : try RoomCorrectionCore.gridFrequencies()
         var lanes: [RoomCorrectionLaneDesign] = []
         for (source, lane) in [(MultichannelCalibrationSource.speaker(.frontLeft), shape.frontLeft),
@@ -1313,9 +1328,10 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             var grid = try await Task.detached(priority: .userInitiated) {
                 if let pair, let split {
                     return try RoomCorrectionLaneSourceDesign.designGrid(
-                        seats: seats, sampleRate: rate, mode: laneMode, pair: pair, split: split).design
+                        seats: seats, sampleRate: rate, mode: laneMode, pair: pair, split: split, pageOptions: strengthOptions).design
                 }
-                return try RoomCorrectionCore.designGrid(seats: seats, sampleRate: rate, mainSeat: 0, mode: laneMode, kind: kind)
+                return try RoomCorrectionCore.designGrid(
+                    seats: seats, sampleRate: rate, mainSeat: 0, mode: laneMode, kind: kind, pageOptions: strengthOptions)
             }.value
             if let limitHz { SystemSetupCorrectionLimit.apply(to: &grid, frequenciesHz: gridFrequencies, limitHz: limitHz) }
             lanes.append(RoomCorrectionLaneDesign(lane: lane, grid: grid))

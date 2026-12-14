@@ -136,6 +136,16 @@ int32_t n60_correct_minphase_synthesize(const n60_correct_minphase_params *param
     }
     if (capacity < params->tap_count) return N60_CORRECT_ERR_CAPACITY;
 
+    // E30 S2: no correction at all (every gain exactly 0 dB) is the exact unit impulse, a bit-exact pass.
+    {
+        bool flat = true;
+        for (uint32_t i = 0; i < points && flat; ++i) flat = gain_db[i] == 0.0;
+        if (flat) {
+            for (uint64_t i = 0; i < params->tap_count; ++i) taps[i] = i == 0 ? 1.0f : 0.0f;
+            return N60_CORRECT_OK;
+        }
+    }
+
     // Same transform size rule as the Swift designer: 8x the taps, at least 16384, relaxed to
     // 2x for the longest filters, never above 2^20.
     constexpr uint64_t kMaxTransform = 1ull << 20;

@@ -1133,7 +1133,7 @@ struct RoomCorrectionCorrectionPreviewDesigner: Sendable {
                 frequency: frequency,
                 low: effectiveLow,
                 high: effectiveHigh
-            )
+            ) * parameters.effectiveStrength  // E30 S2: flag-off parity of the core's strength
         }
         return RoomCorrectionFrequencyResponse(
             frequenciesHz: raw.frequenciesHz,

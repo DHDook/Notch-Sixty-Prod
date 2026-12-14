@@ -37,7 +37,7 @@
 extern "C" {
 #endif
 
-#define N60_CORRECT_ABI_VERSION 11 /* 11 (E38 S11): crossover_family/crossover_order appended to n60_correct_bass_params (order 0 is the v10 LR4, bit-identical), section 10 crossover suggestions (n60_correct_bass_suggest, n60_correct_way_suggest); 10 (E38 S4): N60_CORRECT_MODE_EXCESS_PHASE_ONLY, N60_CORRECT_ERR_NOT_ALLPASS, allpass_deviation_db appended to both synth reports, correction band appended to n60_correct_synth_params; 9 (E38 S1): measured_db_override appended to n60_correct_design_params; 8 (E23 S9 part 2): n60_correct_fdw_response removed (no caller) */
+#define N60_CORRECT_ABI_VERSION 12 /* 12 (E30 S2): strength (0..1) appended to n60_correct_design_params and n60_correct_preview_params, 1 is the v11 design bit for bit, 0 is exactly no correction; a struct_size that ends before it reads 1; 11 (E38 S11): crossover_family/crossover_order appended to n60_correct_bass_params (order 0 is the v10 LR4, bit-identical), section 10 crossover suggestions (n60_correct_bass_suggest, n60_correct_way_suggest); 10 (E38 S4): N60_CORRECT_MODE_EXCESS_PHASE_ONLY, N60_CORRECT_ERR_NOT_ALLPASS, allpass_deviation_db appended to both synth reports, correction band appended to n60_correct_synth_params; 9 (E38 S1): measured_db_override appended to n60_correct_design_params; 8 (E23 S9 part 2): n60_correct_fdw_response removed (no caller) */
 
 #define N60_CORRECT_OK 0
 #define N60_CORRECT_ERR_ARGUMENT (-1)
@@ -150,6 +150,11 @@ typedef struct n60_correct_design_params {
      * seats' weighted power average, as before. Set: the measured magnitude is this response, power-smoothed by
      * smoothing_octaves like a seat; the seat spread, excess phase and coherence still come from the seats. */
     const double *measured_db_override;
+    /* ABI v12 (E30 S2): correction strength, 0..1. Scales the correction magnitude in dB and the excess-phase correction
+     * by the same factor after the boost and cut limits and the range edge. 1 (the default; also read when struct_size
+     * ends before this field) is the v11 design bit for bit; 0 writes exactly 0 dB and 0 rad. Modes
+     * N60_CORRECT_MODE_EXCESS_PHASE_ONLY (timing only) ignore it. Out of range or non-finite is an argument error. */
+    double strength;
 } n60_correct_design_params;
 
 void n60_correct_design_defaults(uint32_t mode, n60_correct_design_params *params);
@@ -690,6 +695,9 @@ typedef struct n60_correct_preview_params {
     double smoothing_octaves;
     double maximum_boost_db;
     double maximum_cut_db;
+    /* ABI v12 (E30 S2): correction strength 0..1 scaling both correction curves after the limits and edge taper.
+     * 1 (also read when struct_size ends before this field) is the v11 preview bit for bit; 0 gives exactly 0 dB. */
+    double strength;
 } n60_correct_preview_params;
 
 /* Caller-provided arrays of `count` doubles each. The right grid must match the left within max(1e-6, 1e-9 f) Hz. */

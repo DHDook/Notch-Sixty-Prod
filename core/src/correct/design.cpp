@@ -21,6 +21,11 @@ constexpr uint32_t kGrid = N60_CORRECT_GRID_POINTS;
 
 bool isFiniteValue(double v) { return std::isfinite(v); }
 
+// ABI v12: strength, 1 when the caller's struct ends before the field.
+double designStrength(const n60_correct_design_params *p) {
+    return p->struct_size >= offsetof(n60_correct_design_params, strength) + sizeof(double) ? p->strength : 1.0;
+}
+
 bool validDesignParams(const n60_correct_design_params *p) {
     if (p == nullptr) return false;
     if (p->mode != N60_CORRECT_MODE_MIN_PHASE && p->mode != N60_CORRECT_MODE_MIXED_PHASE &&
@@ -40,6 +45,7 @@ bool validDesignParams(const n60_correct_design_params *p) {
     }
     if (!isFiniteValue(p->fdw_knee_hz) || p->fdw_knee_hz < 20.0 || p->fdw_knee_hz > 19000.0) return false;
     if (!isFiniteValue(p->spread_threshold_db) || p->spread_threshold_db < 0.0) return false;
+    if (!(designStrength(p) >= 0.0 && designStrength(p) <= 1.0)) return false;
     if (!isFiniteValue(p->phase_limit_hz) || p->phase_limit_hz < 100.0 || p->phase_limit_hz > 2000.0) return false;
     if (!isFiniteValue(p->coherence_low) || !isFiniteValue(p->coherence_high) || p->coherence_low < 0.0 ||
         !(p->coherence_high > p->coherence_low) || p->coherence_high > 1.0) {
@@ -231,6 +237,7 @@ void n60_correct_design_defaults(uint32_t mode, n60_correct_design_params *param
     params->phase_limit_hz = 500.0;
     params->coherence_low = 0.6;
     params->coherence_high = 0.8;
+    params->strength = 1.0;
 }
 
 int32_t n60_correct_seat_excess_phase(const n60_correct_problem *problem, uint32_t channel, uint32_t seat,
@@ -302,6 +309,8 @@ int32_t n60_correct_design_channel(const n60_correct_problem *problem, uint32_t 
         }
         smoothPower(overridePower, halfWidth);
     }
+    // ABI v12 (E30 S2): timing only never scales (its magnitude is 0 dB and its phase is the whole design).
+    const double strength = phaseOnly ? 1.0 : designStrength(params);
     std::vector<double> measured(kGrid), spread(kGrid), raw(kGrid);
     for (uint32_t g = 0; g < kGrid; ++g) {
         measured[g] = 10.0 * std::log10(std::max(measuredOverride != nullptr ? overridePower[g] : powerSum[g] / weightSum, 1e-24));
@@ -333,6 +342,7 @@ int32_t n60_correct_design_channel(const n60_correct_problem *problem, uint32_t 
         c = std::min(std::max(c, -params->max_cut_db), boostLimit);
         const double edge = edgeWindow(f, params->correction_low_hz, std::min(params->correction_high_hz, 0.45 * fs));
         c *= edge;
+        if (strength != 1.0) c = strength == 0.0 ? 0.0 : c * strength;
         if (!isFiniteValue(c)) return N60_CORRECT_ERR_NONFINITE;
         grid->correction_db[g] = phaseOnly ? 0.0 : c;
         if (grid->measured_db != nullptr) grid->measured_db[g] = measured[g];
@@ -377,6 +387,7 @@ int32_t n60_correct_design_channel(const n60_correct_problem *problem, uint32_t 
         }
     }
     for (uint32_t g = 0; g < kGrid; ++g) {
+        if (strength != 1.0) phase[g] = strength == 0.0 ? 0.0 : phase[g] * strength;
         grid->correction_phase_rad[g] = phase[g];
         if (grid->coherence != nullptr) grid->coherence[g] = coherence[g];
     }
