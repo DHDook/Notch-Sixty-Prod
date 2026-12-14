@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <clocale>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -190,7 +191,46 @@ static n60_correct_preview_params baseParams() {
     p.smoothing_octaves = 0.0;
     p.maximum_boost_db = 6;
     p.maximum_cut_db = 12;
+    p.strength = 1.0;
     return p;
+}
+
+// E30 S2: strength scales the correction in dB after the limits; 1 is unchanged, 0 is exactly 0 dB, and a struct that ends
+// before the field reads 1.
+static void testPreviewStrength() {
+    const int n = 300;
+    const std::vector<double> f = logGrid(20, 20000, n);
+    const double tf[] = {20, 20000};
+    const double tg[] = {0, 0};
+    std::vector<double> left(n), right(n);
+    for (int i = 0; i < n; ++i) {
+        left[i] = (f[i] > 200 && f[i] < 400) ? 5.0 : (f[i] > 1000 && f[i] < 2000 ? -4.0 : 0.0);
+        right[i] = (f[i] > 200 && f[i] < 400) ? -20.0 : 0.0;
+    }
+    n60_correct_preview_params p = baseParams();
+    Preview full(n), half(n), zero(n), old(n);
+    CHECK(n60_correct_preview(&p, f.data(), n, left.data(), f.data(), right.data(), tf, tg, 2, &full.out) == 0, "full");
+    p.strength = 0.5;
+    CHECK(n60_correct_preview(&p, f.data(), n, left.data(), f.data(), right.data(), tf, tg, 2, &half.out) == 0, "half");
+    p.strength = 0.0;
+    CHECK(n60_correct_preview(&p, f.data(), n, left.data(), f.data(), right.data(), tf, tg, 2, &zero.out) == 0, "zero");
+    n60_correct_preview_params v11 = baseParams();
+    v11.strength = 0.25;  // ignored: the struct ends before the field
+    v11.struct_size = static_cast<uint32_t>(offsetof(n60_correct_preview_params, strength));
+    CHECK(n60_correct_preview(&v11, f.data(), n, left.data(), f.data(), right.data(), tf, tg, 2, &old.out) == 0, "v11");
+    bool zeroOk = true, oldOk = true, halfOk = true, any = false;
+    for (int i = 0; i < n; ++i) {
+        zeroOk = zeroOk && zero.cl[i] == 0.0 && zero.cr[i] == 0.0;
+        oldOk = oldOk && old.cl[i] == full.cl[i] && old.cr[i] == full.cr[i];
+        halfOk = halfOk && std::fabs(half.cl[i] - 0.5 * full.cl[i]) <= 1e-12 && std::fabs(half.cr[i] - 0.5 * full.cr[i]) <= 1e-12;
+        any = any || full.cl[i] != 0.0;
+    }
+    CHECK(any && zeroOk && oldOk && halfOk, "strength 0 is exactly zero, 0.5 is half, a v11 struct reads 1");
+    CHECK(zero.out.maximum_positive_db == 0.0 && zero.out.estimated_headroom_db == 0.0, "zero strength needs no headroom");
+    p.strength = 1.5;
+    CHECK(n60_correct_preview(&p, f.data(), n, left.data(), f.data(), right.data(), tf, tg, 2, &full.out) == N60_CORRECT_ERR_ARGUMENT, "range");
+    p.strength = std::nan("");
+    CHECK(n60_correct_preview(&p, f.data(), n, left.data(), f.data(), right.data(), tf, tg, 2, &full.out) == N60_CORRECT_ERR_ARGUMENT, "nan");
 }
 
 static void testPreview() {
@@ -338,6 +378,7 @@ int main() {
     testInterpolate();
     testSmooth();
     testPreview();
+    testPreviewStrength();
     testHeadroomAndTransform();
     testFirResponse();
     if (failures) {

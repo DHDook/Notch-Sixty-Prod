@@ -198,7 +198,8 @@ enum RoomCorrectionPageTiming {
         .init(
             correctionLowHz: parameters.correctionLowHz, correctionHighHz: parameters.correctionHighHz,
             smoothingOctaves: parameters.smoothingOctaves, maximumBoostDB: parameters.maximumBoostDB,
-            maximumCutDB: parameters.maximumCutDB, target: target?.points)
+            maximumCutDB: parameters.maximumCutDB, target: target?.points,
+            strength: parameters.strength)
     }
 
     /// The post-apply check (note 3): the plan at every output rate. Timing only goes through the I2 planner and is
@@ -230,10 +231,11 @@ extension RoomCorrectionProjectController {
     @discardableResult
     func generateKindDesign(
         kind requested: RoomCorrectionDesignKind,
-        parameters: RoomCorrectionDesignParameters,
+        parameters rawParameters: RoomCorrectionDesignParameters,
         name: String = "Room Correction",
         createdAt: Date = Date()
     ) async throws -> RoomCorrectionDesign {
+        let parameters = withProfileStrength(rawParameters)
         laneDesignNotice = nil
         let kind = pageTimingEnabled ? requested : .levelOnly
         guard kind.isLaneKind else {

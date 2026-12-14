@@ -24,6 +24,7 @@ struct SystemSetupCorrectionStep: View {
             if !timingOnly, let limit = model.correctionLimitHz {
                 SystemSetupCorrectionLimitControl(model: model, limitHz: limit)
             }
+            if !timingOnly, model.correctionStrengthEnabled { SystemSetupCorrectionStrengthControl(model: model) }
             if let advice = model.receiverAdvice { Text(advice).font(DesignType.label.font).foregroundStyle(.secondary) }
             Picker("Listening", selection: $model.correctionMode) {
                 ForEach(SystemSetupCorrectionMode.allCases) { Text($0.title).tag($0) }
@@ -110,6 +111,34 @@ struct SystemSetupCorrectionLimitControl: View {
                 VStack(alignment: .leading) { controls }
             }
             Text("Above 300 Hz an uncalibrated microphone can mislead the correction. Revert the correction to change this.")
+                .font(DesignType.caption.font).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// E30 S2 (`e30.everyday`): how much of the correction to apply, 0 to 100 %. The same value as on the Room Correction page.
+/// Fixed once a correction is applied (Revert to change it), like the limit above.
+struct SystemSetupCorrectionStrengthControl: View {
+    @ObservedObject var model: SystemSetupFlowModel
+
+    @ViewBuilder private var controls: some View {
+        Text("Correction strength").font(DesignType.label.font)
+        Slider(value: Binding(get: { model.correctionStrength }, set: { model.setCorrectionStrength($0) }), in: 0...1, step: 0.05)
+            .designSlider("Correction strength", spoken: RoomCorrectionStrengthText.percent(model.correctionStrength))
+            .frame(width: 220)
+            .disabled(model.choices.correctionApplied)
+        Text(RoomCorrectionStrengthText.percent(model.correctionStrength)).monospacedDigit().font(DesignType.label.font)
+        Button("Full") { model.setCorrectionStrength(1) }
+            .disabled(model.choices.correctionApplied || model.correctionStrength == 1)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
+            ViewThatFits(in: .horizontal) {
+                HStack { controls }
+                VStack(alignment: .leading) { controls }
+            }
+            Text(RoomCorrectionStrengthText.detail(model.correctionStrength))
                 .font(DesignType.caption.font).foregroundStyle(.secondary)
         }
     }

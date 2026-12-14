@@ -691,13 +691,15 @@ struct RoomCorrectionDesignPredictionVerifier: Sendable {
         }
         let alreadyExcellent = after <= Self.excellentResidualDB
             && after <= before + 0.10
+        // E30 S2: a deliberately partial correction is not expected to reach the full-strength improvement or residual.
+        let partial = design.parameters.effectiveStrength < 1
         if improvement < Self.minimumMeaningfulImprovementDB
-            && !alreadyExcellent {
+            && !alreadyExcellent && !partial {
             blocking.append(
                 "Predicted room-correction RMS improves by only \(Self.db(improvement)); at least \(Self.db(Self.minimumMeaningfulImprovementDB)) is required unless residual error is already excellent."
             )
         }
-        if maximumResidual > Self.maximumAbsoluteResidualDB {
+        if maximumResidual > Self.maximumAbsoluteResidualDB && !partial {
             blocking.append(
                 "Predicted maximum room-correction target error is \(Self.db(maximumResidual))."
             )

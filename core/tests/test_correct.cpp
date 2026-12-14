@@ -885,6 +885,71 @@ static void testTimingOnlyRefusals(double fs) {
     CHECK(name.find("0.25 dB") != std::string::npos, "status name: %s", name.c_str());
 }
 
+// E30 S2: strength scales the magnitude correction in dB and the excess phase; 1 is the v11 design bit for bit (also when
+// the struct ends before the field), 0 is exactly 0 dB and 0 rad, 0.5 is half the dB on the grid; the seat spread,
+// coherence, measured magnitude and boost limit do not move; timing only ignores it; out of range is refused.
+static void testStrength(double fs, uint32_t seats) {
+    Room room;
+    buildRoom(room, fs, seats);
+    n60_correct_design_params dp{};
+    n60_correct_design_defaults(N60_CORRECT_MODE_MIXED_PHASE, &dp);
+    CHECK(dp.strength == 1.0, "defaults strength 1");
+    GridBuffers full, v11, half, zero, again;
+    CHECK(n60_correct_design_channel(&room.problem, 0, &dp, &full.grid) == 0, "full %g/%u", fs, seats);
+    n60_correct_design_params old = dp;
+    old.strength = 0.3;  // ignored: the struct ends before the field
+    old.struct_size = static_cast<uint32_t>(offsetof(n60_correct_design_params, strength));
+    CHECK(n60_correct_design_channel(&room.problem, 0, &old, &v11.grid) == 0 && sameArrays(full, v11, true),
+          "a v11 struct designs bit-identically at %g/%u", fs, seats);
+    n60_correct_design_params h = dp;
+    h.strength = 0.5;
+    CHECK(n60_correct_design_channel(&room.problem, 0, &h, &half.grid) == 0, "half %g/%u", fs, seats);
+    double worst = 0.0, worstPhase = 0.0, peak = 0.0;
+    for (size_t i = 0; i < full.db.size(); ++i) {
+        worst = std::max(worst, std::fabs(half.db[i] - 0.5 * full.db[i]));
+        worstPhase = std::max(worstPhase, std::fabs(half.phase[i] - 0.5 * full.phase[i]));
+        peak = std::max(peak, std::fabs(full.db[i]));
+    }
+    CHECK(peak > 1.0, "the full design corrects at %g/%u", fs, seats);
+    CHECK(worst < 1e-12 && worstPhase < 1e-12, "half strength is half the dB (%g) and half the phase (%g) at %g/%u", worst, worstPhase, fs, seats);
+    const size_t bytes = N60_CORRECT_GRID_POINTS * sizeof(double);
+    CHECK(std::memcmp(half.coherence.data(), full.coherence.data(), bytes) == 0 && std::memcmp(half.measured.data(), full.measured.data(), bytes) == 0 &&
+              std::memcmp(half.spread.data(), full.spread.data(), bytes) == 0 && std::memcmp(half.boost.data(), full.boost.data(), bytes) == 0,
+          "coherence, measured, spread and boost limit unchanged at %g/%u", fs, seats);
+    n60_correct_design_params z = dp;
+    z.strength = 0.0;
+    CHECK(n60_correct_design_channel(&room.problem, 0, &z, &zero.grid) == 0, "zero %g/%u", fs, seats);
+    bool exact = true;
+    for (size_t i = 0; i < zero.db.size(); ++i) exact = exact && zero.db[i] == 0.0 && zero.phase[i] == 0.0 && !std::signbit(zero.db[i]);
+    CHECK(exact, "strength 0 is exactly 0 dB and 0 rad at %g/%u", fs, seats);
+    CHECK(n60_correct_design_channel(&room.problem, 0, &z, &again.grid) == 0 && sameArrays(zero, again, true), "zero reruns bit-identical");
+
+    // Strength 0 synthesises a bit-exact pass: the unit impulse (minimum phase and the mixed-phase room FIR).
+    n60_correct_synth_params sp{};
+    n60_correct_synth_defaults(N60_CORRECT_MODE_MIN_PHASE, fs, 2048, 0.0, &sp);
+    std::vector<float> taps(2048, -1.0f);
+    CHECK(n60_correct_synthesize(&sp, &zero.grid, taps.data(), taps.size(), nullptr) == 0, "synth zero %g", fs);
+    bool delta = taps[0] == 1.0f;
+    for (size_t i = 1; i < taps.size(); ++i) delta = delta && taps[i] == 0.0f;
+    CHECK(delta, "strength 0 synthesises the unit impulse at %g/%u", fs, seats);
+
+    // Timing only ignores strength; out of range and non-finite are refused.
+    n60_correct_design_params t = dp, ts = dp;
+    n60_correct_design_defaults(N60_CORRECT_MODE_EXCESS_PHASE_ONLY, &t);
+    ts = t;
+    ts.strength = 0.0;
+    GridBuffers gt, gts;
+    CHECK(n60_correct_design_channel(&room.problem, 0, &t, &gt.grid) == 0 && n60_correct_design_channel(&room.problem, 0, &ts, &gts.grid) == 0 &&
+              sameArrays(gt, gts, true), "timing only is unchanged by strength at %g/%u", fs, seats);
+    n60_correct_design_params bad = dp;
+    bad.strength = 1.01;
+    CHECK(n60_correct_design_channel(&room.problem, 0, &bad, &zero.grid) == N60_CORRECT_ERR_ARGUMENT, "strength above 1");
+    bad.strength = -0.1;
+    CHECK(n60_correct_design_channel(&room.problem, 0, &bad, &zero.grid) == N60_CORRECT_ERR_ARGUMENT, "strength below 0");
+    bad.strength = std::nan("");
+    CHECK(n60_correct_design_channel(&room.problem, 0, &bad, &zero.grid) == N60_CORRECT_ERR_ARGUMENT, "strength NaN");
+}
+
 int main(int argc, char **argv) {
     verbose = argc > 1 && std::strcmp(argv[1], "-v") == 0;
     testBasics();
@@ -903,6 +968,7 @@ int main(int argc, char **argv) {
         testMeasuredOverride(fs);
         for (uint32_t seats : {1u, 3u, 4u, 5u, 6u}) testTimingOnlyDesign(fs, seats);
         for (uint32_t seats : {1u, 3u, 6u}) testTimingOnlySynthesis(fs, seats);
+        for (uint32_t seats : {1u, 3u, 5u}) testStrength(fs, seats);
         testTimingOnlyIgnoresPeq(fs);
         testTimingOnlyRefusals(fs);
         const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();

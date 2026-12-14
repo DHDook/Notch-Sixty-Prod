@@ -203,6 +203,10 @@ struct ProductionRoomCorrectionWorkspace: View {
                 .disabled(deployed.filter == nil && deployed.lanes == nil)
             }
 
+            if FeatureFlags().isEnabled(.everyday) {
+                RoomCorrectionStrengthControl(projects: projects, profiles: profiles)
+            }
+
             HStack(spacing: DesignSpacing.xl.pt) {
                 statusValue("Playback System", profiles.selectedSystemProfileName)
                 statusValue(
@@ -1151,6 +1155,13 @@ struct ProductionRoomCorrectionWorkspace: View {
 
     private func setDailyPlaybackEnabled(_ enabled: Bool) {
         actionError = nil
+        // E30 S2: switching correction on while strength 0 parked it brings back the full design.
+        if enabled, FeatureFlags().isEnabled(.everyday), projects.correctionStrength == 0 {
+            Task { @MainActor in
+                do { try await projects.setCorrectionStrength(1) } catch { actionError = error.localizedDescription }
+            }
+            return
+        }
         do {
             try profiles.setSelectedSystemRoomCorrectionEnabled(enabled)
         } catch {

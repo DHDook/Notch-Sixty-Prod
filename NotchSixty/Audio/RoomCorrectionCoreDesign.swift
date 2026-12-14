@@ -82,6 +82,7 @@ extension RoomCorrectionCore {
         params.smoothing_octaves = parameters.smoothingOctaves
         params.maximum_boost_db = parameters.maximumBoostDB
         params.maximum_cut_db = parameters.maximumCutDB
+        params.strength = parameters.effectiveStrength  // E30 S2
 
         var target = [Double](repeating: 0, count: count)
         var smoothedLeft = target, smoothedRight = target, correctionLeft = target, correctionRight = target

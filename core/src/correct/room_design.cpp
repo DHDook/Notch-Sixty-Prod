@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <cstddef>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -85,8 +86,14 @@ double edgeTaper(double frequency, double low, double high) {
     return 0.5 - 0.5 * std::cos(kPi * normalized);
 }
 
+// ABI v12 (E30 S2): strength, 1 when the caller's struct ends before the field.
+double previewStrength(const n60_correct_preview_params &p) {
+    return p.struct_size >= offsetof(n60_correct_preview_params, strength) + sizeof(double) ? p.strength : 1.0;
+}
+
 void makeCorrection(const double *f, const double *raw, const double *smoothed, const double *target, uint32_t n,
                     const n60_correct_preview_params &p, double low, double high, double *out) {
+    const double strength = previewStrength(p);
     for (uint32_t i = 0; i < n; ++i) {
         out[i] = 0.0;
         const double frequency = f[i];
@@ -101,6 +108,7 @@ void makeCorrection(const double *f, const double *raw, const double *smoothed, 
             }
         }
         out[i] = requested * edgeTaper(frequency, low, high);
+        if (strength != 1.0) out[i] = strength == 0.0 ? 0.0 : out[i] * strength;
     }
 }
 
@@ -374,6 +382,7 @@ int32_t n60_correct_preview(const n60_correct_preview_params *params, const doub
     if (!std::isfinite(p.maximum_boost_db) || p.maximum_boost_db < 0.0) return N60_CORRECT_ERR_BOOST;
     if (!std::isfinite(p.maximum_cut_db) || p.maximum_cut_db < 0.0) return N60_CORRECT_ERR_CUT;
     if (p.tap_count == 0 || p.tap_count > p.tap_limit) return N60_CORRECT_ERR_TAP_COUNT;
+    if (!(previewStrength(p) >= 0.0 && previewStrength(p) <= 1.0)) return N60_CORRECT_ERR_ARGUMENT;
 
     const double measuredLow = p.has_usable_low != 0 ? p.usable_low_hz : frequency_hz[0];
     const double measuredHigh = p.has_usable_high != 0 ? p.usable_high_hz : frequency_hz[count - 1];

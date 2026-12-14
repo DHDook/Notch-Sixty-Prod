@@ -63,6 +63,8 @@ enum RoomCorrectionCore {
         var maximumBoostDB: Double?
         var maximumCutDB: Double?
         var target: [RoomCorrectionTargetPoint]?
+        /// E30 S2: correction strength 0...1; nil keeps the core default of 1 (the design as before).
+        var strength: Double? = nil
     }
 
     struct SeatImpulseResponse: Equatable, Sendable {
@@ -154,6 +156,7 @@ enum RoomCorrectionCore {
             if let boost = options.maximumBoostDB { params.max_boost_db = boost }
             if let smoothing = options.smoothingOctaves, smoothingOctaves == nil { params.smoothing_octaves = smoothing }
             params.target_points = UInt32(targetFrequencies.count)
+            if let strength = options.strength { params.strength = strength }
         }
         var measured = [Double](repeating: 0, count: count)
         var design = RoomCorrectionGridDesign(
