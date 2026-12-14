@@ -190,9 +190,13 @@ final class RoomCorrectionStrengthTests: XCTestCase {
         let controller = try makeController(rate: 48_000)
         _ = try await controller.generateDesignOffMain(parameters: parameters(rate: 48_000))
         try await controller.deploySelectedDesignOffMain()
-        async let first: Void = controller.setCorrectionStrength(0.3)
-        async let second: Void = controller.setCorrectionStrength(0.7)
-        _ = try await (first, second)
+        // Start the first call and let it reach its off-main design before the second begins (two `async let`s may
+        // start in either order, which would make 0.3 the later call).
+        let first = Task { @MainActor in try await controller.setCorrectionStrength(0.3) }
+        for _ in 0..<100_000 where controller.correctionStrength != 0.3 { await Task.yield() }
+        XCTAssertEqual(controller.correctionStrength, 0.3)
+        try await controller.setCorrectionStrength(0.7)
+        try await first.value
         XCTAssertEqual(controller.correctionStrength, 0.7)
         XCTAssertEqual(controller.installedDesign?.parameters.strength, 0.7)
         XCTAssertEqual(controller.designs.count, 1, "no stray designs are left behind")
