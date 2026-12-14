@@ -526,33 +526,19 @@ struct AmbientCompensationPlanner: Sendable {
         return .party
     }
 
+    /// How masked the low, presence and high regions are (0...1). The maths is the core's (E21 S16).
     private static func regionalMasking(
         _ spectrum: [AmbientSpectrumBand]
     ) -> (low: Double, presence: Double, high: Double) {
-        guard !spectrum.isEmpty else { return (0.5, 0.5, 0.5) }
-        let finite = spectrum.filter {
-            $0.levelDBFS.isFinite
-                && $0.centerFrequencyHz.isFinite
-                && $0.centerFrequencyHz > 0
+        let centres = spectrum.map(\.centerFrequencyHz)
+        let levels = spectrum.map(\.levelDBFS)
+        var out = [Double](repeating: 0.5, count: 3)
+        centres.withUnsafeBufferPointer { c in
+            levels.withUnsafeBufferPointer { l in
+                n60_measure_regional_masking(c.baseAddress, l.baseAddress, UInt64(c.count), &out)
+            }
         }
-        guard !finite.isEmpty else { return (0.5, 0.5, 0.5) }
-
-        let overall = median(finite.map(\.levelDBFS))
-        func mask(low: Double, high: Double) -> Double {
-            let values = finite.filter {
-                $0.centerFrequencyHz >= low
-                    && $0.centerFrequencyHz <= high
-            }.map(\.levelDBFS)
-            guard !values.isEmpty else { return 0.5 }
-            let prominence = median(values) - overall
-            return clamp01((prominence + 6.0) / 12.0)
-        }
-
-        return (
-            mask(low: 30, high: 250),
-            mask(low: 800, high: 4_000),
-            mask(low: 4_000, high: 16_000)
-        )
+        return (out[0], out[1], out[2])
     }
 
     private static func snapshotIsFinite(
@@ -572,16 +558,6 @@ struct AmbientCompensationPlanner: Sendable {
                     && $0.upperFrequencyHz.isFinite
                     && $0.levelDBFS.isFinite
             }
-    }
-
-    private static func median(_ values: [Double]) -> Double {
-        guard !values.isEmpty else { return 0 }
-        let sorted = values.sorted()
-        let middle = sorted.count / 2
-        if sorted.count.isMultiple(of: 2) {
-            return (sorted[middle - 1] + sorted[middle]) * 0.5
-        }
-        return sorted[middle]
     }
 
     private static func clamp01(_ value: Double) -> Double {

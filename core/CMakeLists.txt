@@ -36,6 +36,11 @@ endif()
 set_source_files_properties(src/anc_design/quiet_zone.cpp PROPERTIES COMPILE_OPTIONS "${N60_FP_CONTRACT_OFF}")
 set_source_files_properties(src/anc_design/shell_maths.cpp PROPERTIES COMPILE_OPTIONS "${N60_FP_CONTRACT_OFF}")
 set_source_files_properties(src/mimo/mimo_shell_maths.cpp PROPERTIES COMPILE_OPTIONS "${N60_FP_CONTRACT_OFF}")
+# E21 S16 (G125): the Tikhonov lambda scale and the adaptive target generator keep the Swift operation order unfused.
+set_source_files_properties(src/anc_design/seat_design.cpp PROPERTIES COMPILE_OPTIONS "${N60_FP_CONTRACT_OFF}")
+set_source_files_properties(src/correct/intelligent_target.cpp PROPERTIES COMPILE_OPTIONS "${N60_FP_CONTRACT_OFF}")
+set_source_files_properties(src/measure/closeout_maths.cpp PROPERTIES COMPILE_OPTIONS "${N60_FP_CONTRACT_OFF}")
+set_source_files_properties(src/export.cpp PROPERTIES COMPILE_OPTIONS "${N60_FP_CONTRACT_OFF}")
 add_library(n60core STATIC ${N60_CORE_SOURCES} ${N60_CORE_C_SOURCES})
 if(N60_FFT_VDSP)
   target_sources(n60core PRIVATE platform/apple/fft_vdsp.cpp)
@@ -371,6 +376,16 @@ add_test(NAME n60core_correct_multisub COMMAND n60core_correct_multisub_test)
 add_executable(n60core_room_design_test tests/test_room_design.cpp)
 target_link_libraries(n60core_room_design_test PRIVATE n60core)
 add_test(NAME n60core_room_design COMMAND n60core_room_design_test)
+
+# E21 S16: closeout maths (measure v26, export v4).
+add_executable(n60core_closeout_maths_test tests/test_closeout_maths.cpp)
+target_link_libraries(n60core_closeout_maths_test PRIVATE n60core)
+add_test(NAME n60core_closeout_maths COMMAND n60core_closeout_maths_test)
+
+# E21 S16: adaptive target generator (n60/correct.h section 7b).
+add_executable(n60core_correct_intelligent_target_test tests/test_correct_intelligent_target.cpp)
+target_link_libraries(n60core_correct_intelligent_target_test PRIVATE n60core)
+add_test(NAME n60core_correct_intelligent_target COMMAND n60core_correct_intelligent_target_test)
 
 # E21 S7a: multichannel calibration alignment maths (n60/correct.h section 8).
 add_executable(n60core_calibration_align_test tests/test_calibration_align.cpp)

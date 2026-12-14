@@ -151,9 +151,9 @@ final class ClockDriftMeter: ObservableObject {
                     next.append(ClockDriftRow(uid: device.uid, name: device.name, state: .noReference))
                     continue
                 }
-                let ppm = (referenceScalar / scalar - 1) * 1e6
+                let ppm = n60_measure_clock_ppm(referenceScalar, scalar)
                 let previous = averages[device.uid]
-                let smoothed = previous.map { $0.ppm + Self.smoothing * (ppm - $0.ppm) } ?? ppm
+                let smoothed = previous.map { n60_measure_smooth_step($0.ppm, ppm, Self.smoothing) } ?? ppm
                 let count = (previous?.count ?? 0) + 1
                 averages[device.uid] = (smoothed, count)
                 let state: ClockDriftRow.State = count >= Self.settleReadings

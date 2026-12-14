@@ -70,25 +70,25 @@ enum WAVFileWriter {
         }
         out.append(contentsOf: Array("data".utf8)); put32(UInt32(dataBytes))
 
-        var rng = seed == 0 ? 1 : seed
-        func uniform() -> Float {
-            rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5
-            return Float(rng >> 8) / Float(1 << 24)
-        }
-        for frame in 0..<frames {
-            for channel in channels {
-                let x = channel[frame]
-                if isFloat {
-                    put32(x.bitPattern)
-                } else {
-                    // TPDF of two uniforms: +-1 LSB at the 24-bit grid, then rounded and clamped to the integer range.
-                    let scaled = Double(x) * 8_388_608 + Double(uniform() - uniform())
-                    let q = Int32(max(-8_388_608, min(8_388_607, scaled.rounded())))
-                    out.append(UInt8(truncatingIfNeeded: q))
-                    out.append(UInt8(truncatingIfNeeded: q >> 8))
-                    out.append(UInt8(truncatingIfNeeded: q >> 16))
+        if isFloat {
+            for frame in 0..<frames {
+                for channel in channels { put32(channel[frame].bitPattern) }
+            }
+        } else if frames > 0 {
+            // 24-bit TPDF dither and quantisation are the core's (n60_export_pcm24_tpdf, E21 S16).
+            var pcm = [UInt8](repeating: 0, count: frames * count * 3)
+            let flat = channels.flatMap { $0 }
+            let ok: Int32 = flat.withUnsafeBufferPointer { all in
+                let base = all.baseAddress!
+                let pointers: [UnsafePointer<Float>?] = (0..<count).map { base + $0 * frames }
+                return pointers.withUnsafeBufferPointer { p in
+                    pcm.withUnsafeMutableBufferPointer {
+                        n60_export_pcm24_tpdf(p.baseAddress, UInt32(count), UInt64(frames), seed, $0.baseAddress)
+                    }
                 }
             }
+            guard ok == 1 else { throw WriteError.lengthMismatch }
+            out.append(contentsOf: pcm)
         }
         if dataBytes & 1 == 1 { out.append(0) }
         return out

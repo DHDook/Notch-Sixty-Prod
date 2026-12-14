@@ -61,9 +61,11 @@ struct SubActuatorMultibusSweepPlan: Equatable, Sendable {
         try map.validate(outputChannelCount: outputChannelCount)
         func sum(_ buses: [N60SpeakerOutputBus]) -> [Float] {
             var out = [Float](repeating: 0, count: rendered.frameCount)
-            for bus in buses {
-                let b = rendered.bus(bus)
-                for n in 0..<out.count { out[n] += b[n] }
+            let indices = buses.map { $0.rawValue }
+            rendered.interleaved.withUnsafeBufferPointer {
+                n60_measure_sum_channel_list(
+                    $0.baseAddress, UInt32(ThroughFeedSplitterRenderer.busCount), indices, UInt32(indices.count),
+                    UInt64(rendered.frameCount), &out)
             }
             return out
         }

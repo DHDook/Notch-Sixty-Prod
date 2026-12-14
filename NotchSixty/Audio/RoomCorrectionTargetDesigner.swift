@@ -177,27 +177,13 @@ struct RoomCorrectionTargetCurveParser: Sendable {
 }
 
 extension RoomCorrectionTargetCurve {
+    /// Piecewise-linear in log frequency, held outside the curve; the maths is in the core (E21 S16).
     func interpolatedGainDB(at frequencyHz: Double) throws -> Double {
         try RoomCorrectionTargetMath.validateTarget(self)
         guard frequencyHz.isFinite, frequencyHz > 0 else {
             throw RoomCorrectionTargetDesignError.invalidTargetCurve
         }
-        guard let first = points.first, let last = points.last else {
-            throw RoomCorrectionTargetDesignError.invalidTargetCurve
-        }
-        if frequencyHz <= first.frequencyHz { return first.gainDB }
-        if frequencyHz >= last.frequencyHz { return last.gainDB }
-
-        for index in 0..<(points.count - 1) {
-            let lower = points[index]
-            let upper = points[index + 1]
-            guard frequencyHz <= upper.frequencyHz else { continue }
-            let lowerLog = log(lower.frequencyHz)
-            let upperLog = log(upper.frequencyHz)
-            let fraction = (log(frequencyHz) - lowerLog) / (upperLog - lowerLog)
-            return lower.gainDB + fraction * (upper.gainDB - lower.gainDB)
-        }
-        return last.gainDB
+        return try RoomCorrectionCore.interpolateTarget(points, at: [frequencyHz])[0]
     }
 }
 
@@ -218,25 +204,7 @@ struct RoomCorrectionMagnitudeSmoother: Sendable {
             )
         }
 
-        let halfWidth = octaves * 0.5
-        var smoothed = [Double](repeating: 0, count: response.magnitudeDB.count)
-        for index in response.frequenciesHz.indices {
-            let center = response.frequenciesHz[index]
-            var weightedSum = 0.0
-            var totalWeight = 0.0
-            for neighbor in response.frequenciesHz.indices {
-                let distance = abs(log2(response.frequenciesHz[neighbor] / center))
-                guard distance <= halfWidth else { continue }
-                let normalized = halfWidth > 0 ? min(distance / halfWidth, 1) : 0
-                let weight = 0.5 * (1.0 + cos(Double.pi * normalized))
-                guard weight > 0 else { continue }
-                weightedSum += response.magnitudeDB[neighbor] * weight
-                totalWeight += weight
-            }
-            smoothed[index] = totalWeight > 0
-                ? weightedSum / totalWeight
-                : response.magnitudeDB[index]
-        }
+        let smoothed = try RoomCorrectionCore.smoothMagnitude(response, octaves: octaves)
         return RoomCorrectionFrequencyResponse(
             frequenciesHz: response.frequenciesHz,
             magnitudeDB: smoothed,
@@ -341,33 +309,22 @@ enum IntelligentTargetGenerationError: Error, Equatable, LocalizedError {
 /// not become target features. The output is an ordinary editable
 /// RoomCorrectionTargetCurve and remains subject to PR86 verification.
 struct IntelligentRoomTargetGenerator: Sendable {
-    static let analysisSmoothingOctaves = 2.0 / 3.0
-    static let minimumConfidence = 0.70
-    static let maximumBassShelfDB = 4.0
-    static let minimumTrebleAt20KDB = -4.0
-    static let maximumTrebleAt20KDB = -1.0
-    static let bassRollOffThresholdDB = -6.0
-    static let referenceBandLowHz = 300.0
-    static let referenceBandHighHz = 2_000.0
+    static let analysisSmoothingOctaves = 2.0 / 3.0 // N60_CORRECT_TARGET_ANALYSIS_SMOOTHING_OCTAVES (a C expression macro Swift cannot import)
+    static let minimumConfidence = N60_CORRECT_TARGET_MIN_CONFIDENCE
+    static let maximumBassShelfDB = N60_CORRECT_TARGET_MAX_BASS_SHELF_DB
+    static let minimumTrebleAt20KDB = N60_CORRECT_TARGET_MIN_TREBLE_AT_20K_DB
+    static let maximumTrebleAt20KDB = N60_CORRECT_TARGET_MAX_TREBLE_AT_20K_DB
+    static let bassRollOffThresholdDB = N60_CORRECT_TARGET_BASS_ROLL_OFF_DB
+    static let referenceBandLowHz = N60_CORRECT_TARGET_REFERENCE_LOW_HZ
+    static let referenceBandHighHz = N60_CORRECT_TARGET_REFERENCE_HIGH_HZ
 
-    private let smoother = RoomCorrectionMagnitudeSmoother()
-
+    /// Averages the left and right aggregate and the listening positions' responses into one target.
     func generate(
         aggregate: RoomCorrectionAggregateResponse,
         positions: [RoomCorrectionMeasurementPosition],
         parameters: RoomCorrectionDesignParameters,
         preference: IntelligentTargetPreference
     ) throws -> IntelligentTargetGenerationReport {
-        try RoomCorrectionTargetMath.validateResponse(aggregate.leftResponse)
-        try RoomCorrectionTargetMath.validateResponse(aggregate.rightResponse)
-        guard RoomCorrectionTargetMath.frequencyGridsMatch(
-            aggregate.leftResponse.frequenciesHz,
-            aggregate.rightResponse.frequenciesHz
-        ) else {
-            throw IntelligentTargetGenerationError
-                .invalidEvidence("room aggregate")
-        }
-
         let samples = positions
             .filter { $0.included && $0.weight.isFinite && $0.weight > 0 }
             .flatMap { position -> [IntelligentTargetEvidenceSample] in
@@ -394,544 +351,84 @@ struct IntelligentRoomTargetGenerator: Sendable {
                 }
                 return result
             }
-
-        let combined = RoomCorrectionFrequencyResponse(
-            frequenciesHz: aggregate.leftResponse.frequenciesHz,
-            magnitudeDB: zip(
-                aggregate.leftResponse.magnitudeDB,
-                aggregate.rightResponse.magnitudeDB
-            ).map { ($0 + $1) * 0.5 },
-            phaseRadians: nil
-        )
-        return try generate(
-            aggregate: combined,
-            samples: samples,
-            parameters: parameters,
+        return try report(
+            RoomCorrectionCore.intelligentTarget(
+                samples: samples, aggregate: aggregate, parameters: parameters, preference: preference),
             preference: preference
         )
     }
 
+    /// The aggregate is the weighted mean of the samples on the first sample's grid.
     func generate(
         samples: [IntelligentTargetEvidenceSample],
         parameters: RoomCorrectionDesignParameters,
         preference: IntelligentTargetPreference
     ) throws -> IntelligentTargetGenerationReport {
-        guard let first = samples.first else {
-            throw IntelligentTargetGenerationError.noEvidence
-        }
-        try validate(sample: first)
-        let referenceFrequencies = first.response.frequenciesHz
-        let totalWeight = samples.reduce(0.0) { partial, sample in
-            partial + max(sample.weight, 0)
-        }
-        guard totalWeight.isFinite, totalWeight > 0 else {
-            throw IntelligentTargetGenerationError.noEvidence
-        }
-
-        var aggregateMagnitude = [Double](
-            repeating: 0,
-            count: referenceFrequencies.count
-        )
-        for sample in samples {
-            try validate(sample: sample)
-            let normalizedWeight = max(sample.weight, 0) / totalWeight
-            for index in referenceFrequencies.indices {
-                let value = try Self.interpolate(
-                    sample.response,
-                    at: referenceFrequencies[index]
-                )
-                aggregateMagnitude[index] += value * normalizedWeight
-            }
-        }
-        let aggregate = RoomCorrectionFrequencyResponse(
-            frequenciesHz: referenceFrequencies,
-            magnitudeDB: aggregateMagnitude,
-            phaseRadians: nil
-        )
-        return try generate(
-            aggregate: aggregate,
-            samples: samples,
-            parameters: parameters,
+        try report(
+            RoomCorrectionCore.intelligentTarget(
+                samples: samples, aggregate: nil, parameters: parameters, preference: preference),
             preference: preference
         )
     }
 
-    private func generate(
-        aggregate: RoomCorrectionFrequencyResponse,
-        samples: [IntelligentTargetEvidenceSample],
-        parameters: RoomCorrectionDesignParameters,
+    /// Wording only: every number, flag and decision comes from the core.
+    private func report(
+        _ result: RoomCorrectionCore.IntelligentTarget,
         preference: IntelligentTargetPreference
     ) throws -> IntelligentTargetGenerationReport {
-        guard parameters.correctionLowHz.isFinite,
-              parameters.correctionHighHz.isFinite,
-              parameters.correctionLowHz > 0,
-              parameters.correctionHighHz > parameters.correctionLowHz,
-              parameters.maximumBoostDB.isFinite,
-              parameters.maximumBoostDB >= 0,
-              parameters.maximumCutDB.isFinite,
-              parameters.maximumCutDB >= 0 else {
-            throw IntelligentTargetGenerationError.invalidParameters
-        }
-        guard !samples.isEmpty else {
-            throw IntelligentTargetGenerationError.noEvidence
-        }
-        try RoomCorrectionTargetMath.validateResponse(aggregate)
-
-        var usableLow = max(
-            parameters.correctionLowHz,
-            aggregate.frequenciesHz.first ?? parameters.correctionLowHz
-        )
-        var usableHigh = min(
-            parameters.correctionHighHz,
-            aggregate.frequenciesHz.last ?? parameters.correctionHighHz
-        )
-        for sample in samples {
-            if let low = sample.quality.usableLowHz, low.isFinite {
-                usableLow = max(usableLow, low)
-            }
-            if let high = sample.quality.usableHighHz, high.isFinite {
-                usableHigh = min(usableHigh, high)
-            }
-        }
-        guard usableHigh > usableLow else {
-            throw IntelligentTargetGenerationError.noUsableBand
-        }
-
-        let smoothed = try smoother.smooth(
-            aggregate,
-            octaves: Self.analysisSmoothingOctaves
-        )
-        let referenceValues = zip(
-            smoothed.frequenciesHz,
-            smoothed.magnitudeDB
-        )
-        .filter {
-            $0.0 >= max(Self.referenceBandLowHz, usableLow)
-                && $0.0 <= min(Self.referenceBandHighHz, usableHigh)
-        }
-        .map(\.1)
-        let referenceLevel = Self.median(
-            referenceValues.isEmpty
-                ? smoothed.magnitudeDB
-                : referenceValues
-        )
-
-        let normalizedMagnitude = smoothed.magnitudeDB.map {
-            $0 - referenceLevel
-        }
-        let normalized = RoomCorrectionFrequencyResponse(
-            frequenciesHz: smoothed.frequenciesHz,
-            magnitudeDB: normalizedMagnitude,
-            phaseRadians: nil
-        )
-
-        let spatialDeviation = try meanSpatialDeviation(
-            samples: samples,
-            frequencies: normalized.frequenciesHz,
-            low: usableLow,
-            high: usableHigh
-        )
-        let confidence = measurementConfidence(
-            samples: samples,
-            low: usableLow,
-            high: usableHigh,
-            spatialDeviation: spatialDeviation
-        )
-        let fallback = confidence < Self.minimumConfidence
+        let out = result.out
         var warnings: [String] = []
         var decisions: [String] = []
-        if fallback {
-            warnings.append(
-                "Measurement confidence is below 70%; target aggressiveness was reduced."
+        if out.flags & N60_CORRECT_TARGET_FLAG_LOW_CONFIDENCE != 0 {
+            warnings.append("Measurement confidence is below 70%; target aggressiveness was reduced.")
+        }
+        if out.flags & N60_CORRECT_TARGET_FLAG_HIGH_VARIANCE != 0 {
+            warnings.append("Listening-position variance is high; broad target shaping was reduced.")
+        }
+        if out.flags & N60_CORRECT_TARGET_FLAG_LIMITED_BASS != 0 {
+            warnings.append("Measured bass extension is limited; the generated low-frequency shelf was reduced.")
+        }
+        for anchor in result.anchors where anchor.clamped {
+            decisions.append(
+                "\(Self.frequencyLabel(anchor.frequencyHz)) target was clamped from \(Self.db(anchor.desiredDB)) to \(Self.db(anchor.feasibleDB)) to respect correction limits."
             )
         }
-        if spatialDeviation > 3.0 {
-            warnings.append(
-                "Listening-position variance is high; broad target shaping was reduced."
-            )
-        }
-
-        let bassExtension = try estimateBassExtension(
-            normalized: normalized,
-            low: usableLow,
-            high: usableHigh
-        )
-        if bassExtension > 80 {
-            warnings.append(
-                "Measured bass extension is limited; the generated low-frequency shelf was reduced."
-            )
-        }
-
-        let bassTrend = try robustBandLevel(
-            normalized,
-            low: max(usableLow, 40),
-            high: min(usableHigh, 160)
-        ) ?? 0
-        let support = Self.clamp(
-            (120.0 - bassExtension) / 80.0,
-            low: 0,
-            high: 1
-        )
-        let varianceAggressiveness = Self.clamp(
-            1.0 - max(spatialDeviation - 1.5, 0) / 8.0,
-            low: 0.45,
-            high: 1
-        )
-        let confidenceAggressiveness = 0.45 + 0.55 * confidence
-        let measuredBassPrior = Self.clamp(
-            bassTrend,
-            low: 0,
-            high: Self.maximumBassShelfDB
-        )
-        var bassShelf = (
-            preference.nominalBassShelfDB * 0.75
-                + measuredBassPrior * 0.25
-        ) * support * varianceAggressiveness * confidenceAggressiveness
-        if preference == .warm, support > 0.60, confidence >= 0.60 {
-            bassShelf = max(bassShelf, 0.5)
-        }
-        bassShelf = Self.clamp(
-            bassShelf,
-            low: 0,
-            high: Self.maximumBassShelfDB
-        )
-
-        let measuredTreble = try robustBandLevel(
-            normalized,
-            low: max(usableLow, 4_000),
-            high: min(usableHigh, 12_000)
-        ) ?? preference.nominalTrebleAt20KDB
-        let measuredTrebleBounded = Self.clamp(
-            measuredTreble,
-            low: Self.minimumTrebleAt20KDB,
-            high: Self.maximumTrebleAt20KDB
-        )
-        var trebleAt20K = (
-            preference.nominalTrebleAt20KDB * 0.70
-                + measuredTrebleBounded * 0.30
-        )
-        let tonalAggressiveness = varianceAggressiveness
-            * confidenceAggressiveness
-        trebleAt20K = Self.maximumTrebleAt20KDB
-            + (
-                trebleAt20K - Self.maximumTrebleAt20KDB
-            ) * tonalAggressiveness
-        trebleAt20K = Self.clamp(
-            trebleAt20K,
-            low: Self.minimumTrebleAt20KDB,
-            high: Self.maximumTrebleAt20KDB
-        )
-
-        var anchors = [
-            usableLow, 40, 80, 200, 300, 1_000, 4_000, 10_000, usableHigh,
-        ]
-        anchors = Array(
-            Set(
-                anchors
-                    .filter { $0 >= usableLow && $0 <= usableHigh }
-                    .map { ($0 * 1_000).rounded() / 1_000 }
-            )
-        ).sorted()
-        if anchors.count < 2 {
-            anchors = [usableLow, usableHigh]
-        }
-
-        var points: [RoomCorrectionTargetPoint] = []
-        var maximumBoost = 0.0
-        var maximumCut = 0.0
-        for frequency in anchors {
-            let desired = Self.desiredGainDB(
-                frequency: frequency,
-                bassShelfDB: bassShelf,
-                trebleAt20KDB: trebleAt20K
-            )
-            let measured = try Self.interpolate(normalized, at: frequency)
-            let minimumFeasible = measured - parameters.maximumCutDB
-            let maximumFeasible = measured + parameters.maximumBoostDB
-            let feasible = Self.clamp(
-                desired,
-                low: minimumFeasible,
-                high: maximumFeasible
-            )
-            if abs(feasible - desired) > 0.05 {
-                decisions.append(
-                    "\(Self.frequencyLabel(frequency)) target was clamped from \(Self.db(desired)) to \(Self.db(feasible)) to respect correction limits."
-                )
-            }
-            maximumBoost = max(maximumBoost, feasible - measured)
-            maximumCut = max(maximumCut, measured - feasible)
-            points.append(
-                RoomCorrectionTargetPoint(
-                    frequencyHz: frequency,
-                    gainDB: feasible
-                )
-            )
-        }
-
-        // Keep the broad target itself perceptually bounded after feasibility
-        // clamping. If a boundary cannot be met without exceeding correction
-        // limits, move the effective boundary inward instead of inventing a
-        // pathological target shape.
-        while points.count > 2,
-              let first = points.first,
-              (first.gainDB < -0.5
-                || first.gainDB > Self.maximumBassShelfDB + 0.5) {
+        if out.low_boundary_moves > 0 {
             decisions.append(
                 "Low-frequency target boundary moved upward because the measured response cannot reach a bounded target within configured correction limits."
             )
-            points.removeFirst()
-            usableLow = points[0].frequencyHz
         }
-        while points.count > 2,
-              let last = points.last,
-              (last.gainDB < Self.minimumTrebleAt20KDB - 0.5
-                || last.gainDB > 0.5) {
+        if out.high_boundary_moves > 0 {
             decisions.append(
                 "High-frequency target boundary moved downward because the measured response cannot reach a bounded target within configured correction limits."
             )
-            points.removeLast()
-            usableHigh = points[points.count - 1].frequencyHz
         }
-
+        if out.flags & N60_CORRECT_TARGET_FLAG_SAFETY_CLAMP != 0 {
+            warnings.append("Generated target required safety clamping at one or more frequencies.")
+        }
+        let kept = result.anchors[Int(out.first_kept)...Int(out.last_kept)]
         let target = RoomCorrectionTargetCurve(
             id: preference.stableTargetID,
             name: "Adaptive \(preference.displayName)",
-            points: points
+            points: kept.map { RoomCorrectionTargetPoint(frequencyHz: $0.frequencyHz, gainDB: $0.feasibleDB) }
         )
-        try RoomCorrectionTargetMath.validateTarget(target)
-
-        if maximumBoost > parameters.maximumBoostDB + 0.001
-            || maximumCut > parameters.maximumCutDB + 0.001 {
-            warnings.append(
-                "Generated target required safety clamping at one or more frequencies."
-            )
-        }
-
         return IntelligentTargetGenerationReport(
             preference: preference,
             target: target,
-            confidence: confidence,
-            referenceLevelDB: referenceLevel,
-            estimatedBassExtensionHz: bassExtension,
-            generatedBassShelfDB: bassShelf,
-            generatedTrebleAt20KDB: trebleAt20K,
-            effectiveLowHz: usableLow,
-            effectiveHighHz: usableHigh,
-            meanSpatialDeviationDB: spatialDeviation,
-            maximumRequestedBoostDB: maximumBoost,
-            maximumRequestedCutDB: maximumCut,
-            fallbackUsed: fallback,
+            confidence: out.confidence,
+            referenceLevelDB: out.reference_level_db,
+            estimatedBassExtensionHz: out.bass_extension_hz,
+            generatedBassShelfDB: out.bass_shelf_db,
+            generatedTrebleAt20KDB: out.treble_at_20k_db,
+            effectiveLowHz: out.effective_low_hz,
+            effectiveHighHz: out.effective_high_hz,
+            meanSpatialDeviationDB: out.mean_spatial_deviation_db,
+            maximumRequestedBoostDB: out.maximum_boost_db,
+            maximumRequestedCutDB: out.maximum_cut_db,
+            fallbackUsed: out.flags & N60_CORRECT_TARGET_FLAG_LOW_CONFIDENCE != 0,
             clampDecisions: Self.unique(decisions),
             warnings: Self.unique(warnings)
         )
-    }
-
-    private func validate(
-        sample: IntelligentTargetEvidenceSample
-    ) throws {
-        guard sample.weight.isFinite, sample.weight >= 0 else {
-            throw IntelligentTargetGenerationError
-                .invalidEvidence(sample.label)
-        }
-        do {
-            try RoomCorrectionTargetMath.validateResponse(sample.response)
-        } catch {
-            throw IntelligentTargetGenerationError
-                .invalidEvidence(sample.label)
-        }
-    }
-
-    private func meanSpatialDeviation(
-        samples: [IntelligentTargetEvidenceSample],
-        frequencies: [Double],
-        low: Double,
-        high: Double
-    ) throws -> Double {
-        let selected = frequencies.filter { $0 >= low && $0 <= high }
-        guard !selected.isEmpty else { return 0 }
-        var deviations: [Double] = []
-        for frequency in selected {
-            var values: [(Double, Double)] = []
-            for sample in samples where sample.weight > 0 {
-                values.append(
-                    (
-                        try Self.interpolate(sample.response, at: frequency),
-                        sample.weight
-                    )
-                )
-            }
-            let total = values.reduce(0) { $0 + $1.1 }
-            guard total > 0 else { continue }
-            let mean = values.reduce(0) {
-                $0 + $1.0 * $1.1 / total
-            }
-            let variance = values.reduce(0) {
-                $0 + pow($1.0 - mean, 2) * $1.1 / total
-            }
-            deviations.append(sqrt(max(variance, 0)))
-        }
-        return deviations.isEmpty
-            ? 0
-            : deviations.reduce(0, +) / Double(deviations.count)
-    }
-
-    private func measurementConfidence(
-        samples: [IntelligentTargetEvidenceSample],
-        low: Double,
-        high: Double,
-        spatialDeviation: Double
-    ) -> Double {
-        var weighted = 0.0
-        var totalWeight = 0.0
-        for sample in samples where sample.weight > 0 {
-            let quality = sample.quality
-            let base: Double
-            if quality.clipped || !quality.sweepComplete {
-                base = 0
-            } else {
-                let snr = quality.estimatedSNRDB.map {
-                    Self.clamp(($0 - 20) / 30, low: 0, high: 1)
-                } ?? 0.55
-                let qLow = quality.usableLowHz ?? low
-                let qHigh = quality.usableHighHz ?? high
-                let requested = max(log2(high / low), 1.0e-9)
-                let overlapLow = max(low, qLow)
-                let overlapHigh = min(high, qHigh)
-                let overlap = overlapHigh > overlapLow
-                    ? log2(overlapHigh / overlapLow) : 0
-                let coverage = Self.clamp(
-                    overlap / requested,
-                    low: 0,
-                    high: 1
-                )
-                let arrival = quality.directArrivalSeconds == nil
-                    ? 0.75 : 1.0
-                base = 0.55 * snr + 0.35 * coverage + 0.10 * arrival
-            }
-            weighted += base * sample.weight
-            totalWeight += sample.weight
-        }
-        guard totalWeight > 0 else { return 0 }
-        let evidence = weighted / totalWeight
-        let sampleFactor = min(
-            1.0,
-            0.85 + 0.025 * Double(max(samples.count - 1, 0))
-        )
-        let spatialFactor = Self.clamp(
-            1.0 - max(spatialDeviation - 2.0, 0) / 12.0,
-            low: 0.65,
-            high: 1
-        )
-        return Self.clamp(
-            evidence * sampleFactor * spatialFactor,
-            low: 0,
-            high: 1
-        )
-    }
-
-    private func estimateBassExtension(
-        normalized: RoomCorrectionFrequencyResponse,
-        low: Double,
-        high: Double
-    ) throws -> Double {
-        let upper = min(high, 200)
-        let candidates = normalized.frequenciesHz.filter {
-            $0 >= low && $0 <= upper
-        }
-        for frequency in candidates {
-            let level = try Self.interpolate(normalized, at: frequency)
-            if level >= Self.bassRollOffThresholdDB {
-                return frequency
-            }
-        }
-        return min(max(low, upper), high)
-    }
-
-    private func robustBandLevel(
-        _ response: RoomCorrectionFrequencyResponse,
-        low: Double,
-        high: Double
-    ) throws -> Double? {
-        guard high > low else { return nil }
-        let values = zip(
-            response.frequenciesHz,
-            response.magnitudeDB
-        )
-        .filter { $0.0 >= low && $0.0 <= high }
-        .map(\.1)
-        guard !values.isEmpty else { return nil }
-        return Self.median(values)
-    }
-
-    private static func desiredGainDB(
-        frequency: Double,
-        bassShelfDB: Double,
-        trebleAt20KDB: Double
-    ) -> Double {
-        if frequency <= 80 {
-            return bassShelfDB
-        }
-        if frequency < 300 {
-            let fraction = log(frequency / 80) / log(300.0 / 80.0)
-            return bassShelfDB * (1 - clamp(fraction, low: 0, high: 1))
-        }
-        if frequency <= 1_000 {
-            return 0
-        }
-        let fraction = log(frequency / 1_000)
-            / log(20_000.0 / 1_000.0)
-        return trebleAt20KDB * clamp(fraction, low: 0, high: 1)
-    }
-
-    private static func interpolate(
-        _ response: RoomCorrectionFrequencyResponse,
-        at frequency: Double
-    ) throws -> Double {
-        let frequencies = response.frequenciesHz
-        let values = response.magnitudeDB
-        guard frequencies.count == values.count,
-              frequencies.count >= 2,
-              frequency.isFinite,
-              frequency > 0 else {
-            throw IntelligentTargetGenerationError
-                .invalidEvidence("frequency response")
-        }
-        if frequency <= frequencies[0] { return values[0] }
-        if frequency >= frequencies[frequencies.count - 1] {
-            return values[values.count - 1]
-        }
-        var low = 0
-        var high = frequencies.count - 1
-        while high - low > 1 {
-            let middle = (low + high) / 2
-            if frequencies[middle] <= frequency {
-                low = middle
-            } else {
-                high = middle
-            }
-        }
-        let denominator = log(frequencies[high] / frequencies[low])
-        guard denominator > 0 else { return values[low] }
-        let fraction = log(frequency / frequencies[low]) / denominator
-        return values[low] + (values[high] - values[low]) * fraction
-    }
-
-    private static func median(_ values: [Double]) -> Double {
-        guard !values.isEmpty else { return 0 }
-        let sorted = values.sorted()
-        let middle = sorted.count / 2
-        if sorted.count.isMultiple(of: 2) {
-            return (sorted[middle - 1] + sorted[middle]) * 0.5
-        }
-        return sorted[middle]
-    }
-
-    private static func clamp(
-        _ value: Double,
-        low: Double,
-        high: Double
-    ) -> Double {
-        min(max(value, low), high)
     }
 
     private static func db(_ value: Double) -> String {

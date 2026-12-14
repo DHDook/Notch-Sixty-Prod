@@ -41,8 +41,12 @@ enum ThroughFeedSplitterRenderer {
         var combined: [Float]
 
         func bus(_ bus: N60SpeakerOutputBus) -> [Float] {
-            let index = Int(bus.rawValue)
-            return (0..<frameCount).map { interleaved[$0 * ThroughFeedSplitterRenderer.busCount + index] }
+            var out = [Float](repeating: 0, count: frameCount)
+            interleaved.withUnsafeBufferPointer {
+                n60_measure_deinterleave(
+                    $0.baseAddress, UInt32(ThroughFeedSplitterRenderer.busCount), bus.rawValue, UInt64(frameCount), &out)
+            }
+            return out
         }
     }
 
@@ -62,11 +66,10 @@ enum ThroughFeedSplitterRenderer {
         }
         guard ok else { throw RenderError.renderFailed }
         var combined = [Float](repeating: 0, count: input.count)
-        let first = Int(N60SpeakerOutputBusLeftLow.rawValue)
-        for n in 0..<input.count {
-            var sum: Float = 0
-            for b in first..<busCount { sum += interleaved[n * busCount + b] }
-            combined[n] = sum
+        let buses = (N60SpeakerOutputBusLeftLow.rawValue..<UInt32(busCount)).map { $0 }
+        interleaved.withUnsafeBufferPointer {
+            n60_measure_sum_channel_list(
+                $0.baseAddress, UInt32(busCount), buses, UInt32(buses.count), UInt64(input.count), &combined)
         }
         return Rendered(interleaved: interleaved, frameCount: input.count, combined: combined)
     }

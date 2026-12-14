@@ -6,35 +6,24 @@ import Foundation
 /// samples (a boxcar centred on the position, no added delay), so content above the few hundred Hz
 /// the filter uses cannot fold down. Pure arithmetic, control plane only.
 enum FeedForwardReferenceResampler {
-    /// Number of reference samples averaged for one output sample.
+    /// Number of reference samples averaged for one output sample (core: n60_measure_reference_averaging).
     static func averaging(referenceRate: Double, outputRate: Double) -> Int {
-        guard referenceRate.isFinite, outputRate.isFinite, referenceRate > 0, outputRate > 0 else { return 1 }
-        return min(max(Int((referenceRate / outputRate).rounded(.up)), 1), 16)
+        Int(n60_measure_reference_averaging(referenceRate, outputRate))
     }
 
     /// Whole samples needed on each side of a position (Lagrange reach plus half the average).
     static func halfWidth(averaging k: Int) -> Int64 {
-        Int64(((k - 1) + 1) / 2) + 2
+        n60_measure_reference_half_width(Int32(clamping: k))
     }
 
     /// The value at `position` (absolute reference index), or nil when `x` (first absolute index `base`)
-    /// does not cover the whole neighbourhood.
+    /// does not cover the whole neighbourhood. The maths is the core's (E21 S16).
     static func value(_ x: [Float], base: Int64, position: Double, averaging k: Int) -> Float? {
-        guard position.isFinite else { return nil }
-        let half = halfWidth(averaging: k)
-        let centre = Int64(position.rounded(.down))
-        guard centre - half >= base, centre + half <= base + Int64(x.count) - 1 else { return nil }
-        if k <= 1 {
-            return CrossDevicePairCapture.lagrange(x, base: base, j: centre, mu: Float(position - Double(centre)))
+        var out: Float = 0
+        let covered = x.withUnsafeBufferPointer {
+            n60_measure_reference_value($0.baseAddress, UInt64($0.count), base, position, Int32(clamping: k), &out)
         }
-        var sum: Float = 0
-        let offset = Double(k - 1) / 2
-        for m in 0..<k {
-            let p = position + Double(m) - offset
-            let j = Int64(p.rounded(.down))
-            sum += CrossDevicePairCapture.lagrange(x, base: base, j: j, mu: Float(p - Double(j)))
-        }
-        return sum / Float(k)
+        return covered == 1 ? out : nil
     }
 }
 

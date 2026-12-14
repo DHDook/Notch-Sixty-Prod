@@ -37,7 +37,7 @@
 extern "C" {
 #endif
 
-#define N60_CORRECT_ABI_VERSION 12 /* 12 (E30 S2): strength (0..1) appended to n60_correct_design_params and n60_correct_preview_params, 1 is the v11 design bit for bit, 0 is exactly no correction; a struct_size that ends before it reads 1; 11 (E38 S11): crossover_family/crossover_order appended to n60_correct_bass_params (order 0 is the v10 LR4, bit-identical), section 10 crossover suggestions (n60_correct_bass_suggest, n60_correct_way_suggest); 10 (E38 S4): N60_CORRECT_MODE_EXCESS_PHASE_ONLY, N60_CORRECT_ERR_NOT_ALLPASS, allpass_deviation_db appended to both synth reports, correction band appended to n60_correct_synth_params; 9 (E38 S1): measured_db_override appended to n60_correct_design_params; 8 (E23 S9 part 2): n60_correct_fdw_response removed (no caller) */
+#define N60_CORRECT_ABI_VERSION 13 /* 13 (E21 S16): adaptive target generator (n60_correct_intelligent_target, section 7b); 12 (E30 S2): strength (0..1) appended to n60_correct_design_params and n60_correct_preview_params, 1 is the v11 design bit for bit, 0 is exactly no correction; a struct_size that ends before it reads 1; 11 (E38 S11): crossover_family/crossover_order appended to n60_correct_bass_params (order 0 is the v10 LR4, bit-identical), section 10 crossover suggestions (n60_correct_bass_suggest, n60_correct_way_suggest); 10 (E38 S4): N60_CORRECT_MODE_EXCESS_PHASE_ONLY, N60_CORRECT_ERR_NOT_ALLPASS, allpass_deviation_db appended to both synth reports, correction band appended to n60_correct_synth_params; 9 (E38 S1): measured_db_override appended to n60_correct_design_params; 8 (E23 S9 part 2): n60_correct_fdw_response removed (no caller) */
 
 #define N60_CORRECT_OK 0
 #define N60_CORRECT_ERR_ARGUMENT (-1)
@@ -730,6 +730,97 @@ int32_t n60_correct_fir_response(const float *taps, uint32_t tap_count, double s
 
 /* taps * 10^(-headroom_db / 20), headroom_db finite and >= 0. */
 int32_t n60_correct_scale_taps(const float *taps, uint32_t count, double headroom_db, float *out);
+
+/* ---- 7b. Adaptive target generator (E21 S16, ABI v13) ----
+ * The numbers-to-numbers part of IntelligentRoomTargetGenerator: a broad, editable target curve from measured evidence.
+ * It heavily smooths the aggregate (2/3 octave), takes a median reference level between 300 Hz and 2 kHz, scores the
+ * measurement confidence from each sample's quality and the spread across listening positions, estimates the bass
+ * extension and the treble trend, builds a bass shelf and treble slope scaled by confidence and spread, clamps each anchor
+ * to what the correction limits can reach and trims unreachable boundary anchors. Strings (labels, warnings) stay in the
+ * shell; this reports flags and per-anchor numbers. Control thread only; allocates freely; deterministic. */
+#define N60_CORRECT_ERR_EVIDENCE (-26)      /* a sample's response is invalid; out->error_sample names it (N60_CORRECT_NO_SAMPLE: not a sample) */
+#define N60_CORRECT_ERR_NO_EVIDENCE (-27)
+#define N60_CORRECT_ERR_NO_BAND (-28)       /* no trustworthy common correction band */
+#define N60_CORRECT_ERR_PARAMETERS (-29)    /* invalid correction limits */
+#define N60_CORRECT_NO_SAMPLE 0xFFFFFFFFu
+#define N60_CORRECT_TARGET_MAX_ANCHORS 9u
+#define N60_CORRECT_TARGET_ANALYSIS_SMOOTHING_OCTAVES (2.0 / 3.0)
+#define N60_CORRECT_TARGET_MIN_CONFIDENCE 0.70
+#define N60_CORRECT_TARGET_MAX_BASS_SHELF_DB 4.0
+#define N60_CORRECT_TARGET_MIN_TREBLE_AT_20K_DB (-4.0)
+#define N60_CORRECT_TARGET_MAX_TREBLE_AT_20K_DB (-1.0)
+#define N60_CORRECT_TARGET_BASS_ROLL_OFF_DB (-6.0)
+#define N60_CORRECT_TARGET_REFERENCE_LOW_HZ 300.0
+#define N60_CORRECT_TARGET_REFERENCE_HIGH_HZ 2000.0
+#define N60_CORRECT_TARGET_NEUTRAL 0u
+#define N60_CORRECT_TARGET_WARM 1u
+#define N60_CORRECT_TARGET_STUDIO 2u
+#define N60_CORRECT_TARGET_FLAG_LOW_CONFIDENCE 1u   /* confidence below the minimum: aggressiveness was reduced */
+#define N60_CORRECT_TARGET_FLAG_HIGH_VARIANCE 2u    /* mean spatial deviation above 3 dB */
+#define N60_CORRECT_TARGET_FLAG_LIMITED_BASS 4u     /* bass extension above 80 Hz */
+#define N60_CORRECT_TARGET_FLAG_SAFETY_CLAMP 8u     /* a requested boost or cut exceeded the limits */
+
+typedef struct n60_correct_target_sample {
+    const double *frequency_hz;   /* ascending, count points */
+    const double *magnitude_db;
+    uint32_t count;
+    double weight;                /* samples with weight <= 0 are ignored by the statistics */
+    uint32_t clipped;
+    uint32_t sweep_complete;
+    uint32_t has_snr;
+    double snr_db;
+    uint32_t has_usable_low;
+    double usable_low_hz;
+    uint32_t has_usable_high;
+    double usable_high_hz;
+    uint32_t has_direct_arrival;
+} n60_correct_target_sample;
+
+typedef struct n60_correct_intelligent_params {
+    uint32_t struct_size;
+    uint32_t preference;          /* N60_CORRECT_TARGET_NEUTRAL, WARM or STUDIO */
+    double correction_low_hz;
+    double correction_high_hz;
+    double maximum_boost_db;
+    double maximum_cut_db;
+    /* Non-zero: every sample's response is validated first (non-negative finite weight, finite ascending grid) and the
+     * aggregate is the weighted mean of the samples on the first sample's grid. Zero: the aggregate is given. */
+    uint32_t samples_define_aggregate;
+} n60_correct_intelligent_params;
+
+typedef struct n60_correct_intelligent_out {
+    uint32_t error_sample;        /* N60_CORRECT_ERR_EVIDENCE: the failing sample, or N60_CORRECT_NO_SAMPLE */
+    uint32_t flags;               /* N60_CORRECT_TARGET_FLAG_* */
+    uint32_t anchor_count;        /* every anchor before boundary trimming */
+    uint32_t first_kept;          /* the target is anchors [first_kept, last_kept] */
+    uint32_t last_kept;
+    uint32_t low_boundary_moves;  /* anchors dropped from the low end */
+    uint32_t high_boundary_moves;
+    double anchor_hz[N60_CORRECT_TARGET_MAX_ANCHORS];
+    double desired_db[N60_CORRECT_TARGET_MAX_ANCHORS];
+    double feasible_db[N60_CORRECT_TARGET_MAX_ANCHORS];
+    uint32_t clamped[N60_CORRECT_TARGET_MAX_ANCHORS];  /* |feasible - desired| above 0.05 dB */
+    double confidence;
+    double reference_level_db;
+    double bass_extension_hz;
+    double bass_shelf_db;
+    double treble_at_20k_db;
+    double effective_low_hz;
+    double effective_high_hz;
+    double mean_spatial_deviation_db;
+    double maximum_boost_db;
+    double maximum_cut_db;
+} n60_correct_intelligent_out;
+
+/* Aggregate (samples_define_aggregate == 0): the average of two responses on the same grid ((left + right) / 2),
+ * given as left_frequency_hz/left_db and right_frequency_hz/right_db (same count, grids within max(1e-6, 1e-9 f));
+ * N60_CORRECT_ERR_RESPONSE or N60_CORRECT_ERR_GRID otherwise. With samples_define_aggregate set the four pointers are
+ * ignored (may be null) and aggregate_count is ignored. Returns N60_CORRECT_OK or N60_CORRECT_ERR_EVIDENCE,
+ * _NO_EVIDENCE, _NO_BAND, _PARAMETERS, _RESPONSE, _GRID, _TARGET_CURVE. */
+int32_t n60_correct_intelligent_target(const n60_correct_intelligent_params *params, const n60_correct_target_sample *samples,
+                                       uint32_t sample_count, const double *left_frequency_hz, const double *left_db,
+                                       const double *right_frequency_hz, const double *right_db, uint32_t aggregate_count,
+                                       n60_correct_intelligent_out *out);
 
 /* ---- 8. Multichannel calibration alignment (E21 S7a, ABI v6) ----
  * The numbers-to-numbers part of MultichannelCalibrationDesigner.swift: speaker time and level alignment across

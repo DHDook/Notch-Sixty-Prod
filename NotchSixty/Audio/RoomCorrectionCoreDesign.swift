@@ -179,3 +179,120 @@ extension RoomCorrectionCore {
         }
     }
 }
+
+// MARK: - Adaptive target generator and target curve helpers (E21 S16)
+
+extension RoomCorrectionCore {
+    /// Raised-cosine smoothing of a response's magnitude (`n60_correct_magnitude_smooth`).
+    static func smoothMagnitude(_ response: RoomCorrectionFrequencyResponse, octaves: Double) throws -> [Double] {
+        var out = [Double](repeating: 0, count: response.magnitudeDB.count)
+        let status = n60_correct_magnitude_smooth(
+            response.frequenciesHz, response.magnitudeDB, UInt32(response.frequenciesHz.count), octaves, &out)
+        switch status {
+        case 0: return out
+        case N60_CORRECT_ERR_SMOOTHING: throw RoomCorrectionTargetDesignError.invalidSmoothing(octaves)
+        default: throw RoomCorrectionTargetDesignError.invalidResponse
+        }
+    }
+
+    /// Target gain at each frequency, held outside the curve and linear in log frequency (`n60_correct_target_interpolate`).
+    static func interpolateTarget(_ points: [RoomCorrectionTargetPoint], at frequencies: [Double]) throws -> [Double] {
+        var out = [Double](repeating: 0, count: frequencies.count)
+        let status = n60_correct_target_interpolate(
+            points.map(\.frequencyHz), points.map(\.gainDB), UInt32(points.count), frequencies,
+            UInt32(frequencies.count), &out)
+        switch status {
+        case 0: return out
+        case N60_CORRECT_ERR_TARGET_POINTS: throw RoomCorrectionTargetDesignError.insufficientTargetPoints
+        default: throw RoomCorrectionTargetDesignError.invalidTargetCurve
+        }
+    }
+
+    /// The numbers behind `IntelligentRoomTargetGenerator`: the core runs the whole design, the caller words it.
+    struct IntelligentTarget {
+        var out: n60_correct_intelligent_out
+        var anchors: [(frequencyHz: Double, desiredDB: Double, feasibleDB: Double, clamped: Bool)]
+    }
+
+    /// `aggregate` is the left and right pair to average, or nil to average the samples themselves.
+    static func intelligentTarget(
+        samples: [IntelligentTargetEvidenceSample],
+        aggregate: RoomCorrectionAggregateResponse?,
+        parameters: RoomCorrectionDesignParameters,
+        preference: IntelligentTargetPreference
+    ) throws -> IntelligentTarget {
+        // Contiguous copies that outlive the call; the core only reads them.
+        var allocations: [UnsafeMutablePointer<Double>] = []
+        defer { allocations.forEach { $0.deallocate() } }
+        func copy(_ values: [Double]) -> UnsafePointer<Double> {
+            let pointer = UnsafeMutablePointer<Double>.allocate(capacity: max(values.count, 1))
+            pointer.initialize(from: values, count: values.count)
+            allocations.append(pointer)
+            return UnsafePointer(pointer)
+        }
+        let coreSamples: [n60_correct_target_sample] = samples.map { sample in
+            var core = n60_correct_target_sample()
+            core.frequency_hz = copy(sample.response.frequenciesHz)
+            core.magnitude_db = copy(sample.response.magnitudeDB)
+            core.count = UInt32(sample.response.frequenciesHz.count)
+            core.weight = sample.weight
+            core.clipped = sample.quality.clipped ? 1 : 0
+            core.sweep_complete = sample.quality.sweepComplete ? 1 : 0
+            core.has_snr = sample.quality.estimatedSNRDB == nil ? 0 : 1
+            core.snr_db = sample.quality.estimatedSNRDB ?? 0
+            core.has_usable_low = sample.quality.usableLowHz == nil ? 0 : 1
+            core.usable_low_hz = sample.quality.usableLowHz ?? 0
+            core.has_usable_high = sample.quality.usableHighHz == nil ? 0 : 1
+            core.usable_high_hz = sample.quality.usableHighHz ?? 0
+            core.has_direct_arrival = sample.quality.directArrivalSeconds == nil ? 0 : 1
+            return core
+        }
+        var core = n60_correct_intelligent_params()
+        core.struct_size = UInt32(MemoryLayout<n60_correct_intelligent_params>.size)
+        switch preference {
+        case .neutral: core.preference = N60_CORRECT_TARGET_NEUTRAL
+        case .warm: core.preference = N60_CORRECT_TARGET_WARM
+        case .studio: core.preference = N60_CORRECT_TARGET_STUDIO
+        }
+        core.correction_low_hz = parameters.correctionLowHz
+        core.correction_high_hz = parameters.correctionHighHz
+        core.maximum_boost_db = parameters.maximumBoostDB
+        core.maximum_cut_db = parameters.maximumCutDB
+        core.samples_define_aggregate = aggregate == nil ? 1 : 0
+
+        var out = n60_correct_intelligent_out()
+        let left = aggregate?.leftResponse
+        let right = aggregate?.rightResponse
+        let status = n60_correct_intelligent_target(
+            &core, coreSamples, UInt32(coreSamples.count), left.map { copy($0.frequenciesHz) }, left.map { copy($0.magnitudeDB) },
+            right.map { copy($0.frequenciesHz) }, right.map { copy($0.magnitudeDB) },
+            UInt32(left?.frequenciesHz.count ?? 0), &out)
+        switch status {
+        case 0:
+            break
+        case N60_CORRECT_ERR_EVIDENCE:
+            let index = Int(out.error_sample)
+            throw IntelligentTargetGenerationError.invalidEvidence(
+                index < samples.count ? samples[index].label : "frequency response")
+        case N60_CORRECT_ERR_NO_EVIDENCE: throw IntelligentTargetGenerationError.noEvidence
+        case N60_CORRECT_ERR_NO_BAND: throw IntelligentTargetGenerationError.noUsableBand
+        case N60_CORRECT_ERR_PARAMETERS: throw IntelligentTargetGenerationError.invalidParameters
+        case N60_CORRECT_ERR_GRID: throw IntelligentTargetGenerationError.invalidEvidence("room aggregate")
+        case N60_CORRECT_ERR_RESPONSE: throw RoomCorrectionTargetDesignError.invalidResponse
+        default: throw RoomCorrectionTargetDesignError.invalidTargetCurve
+        }
+        let anchors = (0..<Int(out.anchor_count)).map { index in
+            let hz: Double = Self.element(out.anchor_hz, index)
+            let desired: Double = Self.element(out.desired_db, index)
+            let feasible: Double = Self.element(out.feasible_db, index)
+            let clamped: UInt32 = Self.element(out.clamped, index)
+            return (frequencyHz: hz, desiredDB: desired, feasibleDB: feasible, clamped: clamped != 0)
+        }
+        return IntelligentTarget(out: out, anchors: anchors)
+    }
+
+    /// Element `index` of a fixed-size C array imported as a tuple.
+    private static func element<T>(_ tuple: some Any, _ index: Int) -> T {
+        withUnsafeBytes(of: tuple) { $0.load(fromByteOffset: index * MemoryLayout<T>.stride, as: T.self) }
+    }
+}
