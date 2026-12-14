@@ -551,6 +551,17 @@ double n60_anc_upper_median_spread(double *values, uint32_t count, double *sprea
 
 // ---- Combined path and multibus (QuietZone/CombinedPathBandAnalysis, QuietZone/SubActuatorMultibus) ----
 
+uint32_t n60_anc_path_band_centres(double *out, uint32_t capacity) {
+    uint32_t n = 0;
+    for (int k = 0; k <= 28; ++k) {
+        const double center = 20.0 * std::pow(10.0, static_cast<double>(k) / 10.0);
+        if (!(center <= 505.0)) continue;
+        if (out && n < capacity) out[n] = center;
+        ++n;
+    }
+    return n;
+}
+
 uint32_t n60_anc_combined_path_bands(const float *h, uint32_t count, double sampleRate, n60_anc_path_band *out,
                                      uint32_t capacity) {
     if (!h || !out || count == 0 || !(sampleRate > 0) || !std::isfinite(sampleRate)) return 0;
@@ -560,10 +571,13 @@ uint32_t n60_anc_combined_path_bands(const float *h, uint32_t count, double samp
     const double edge = std::pow(2.0, 1.0 / 6.0);
     double energies[N60_ANC_PATH_BAND_CAPACITY];
     double delays[N60_ANC_PATH_BAND_CAPACITY];
+    // One grid for the analysis and the Swift band list (n60_anc_path_band_centres).
+    double centres[N60_ANC_PATH_BAND_CAPACITY];
+    const uint32_t gridCount = std::min<uint32_t>(n60_anc_path_band_centres(centres, N60_ANC_PATH_BAND_CAPACITY),
+                                                  N60_ANC_PATH_BAND_CAPACITY);
     uint32_t bands = 0;
-    for (int k = 0; k <= 28 && bands < capacity && bands < N60_ANC_PATH_BAND_CAPACITY; ++k) {
-        const double center = 20.0 * std::pow(10.0, static_cast<double>(k) / 10.0);
-        if (!(center <= 505.0)) continue;
+    for (uint32_t k = 0; k < gridCount && bands < capacity; ++k) {
+        const double center = centres[k];
         const double low = center / edge, high = center * edge;
         double weightSum = 0.0, weightedDelay = 0.0, magSum = 0.0;
         for (uint32_t j = 0; j < N60_ANC_PATH_BAND_FREQUENCIES; ++j) {
@@ -783,8 +797,8 @@ uint32_t n60_anc_head_weights(const double *positions, uint32_t count, double x,
         return std::sqrt(dx * dx + dy * dy + dz * dz);
     };
     // The `neighbours` nearest in a stable order (ties keep the lower index), as a stable sort then a prefix.
-    double chosen[8];
-    const uint32_t want = std::min<uint32_t>(std::min<uint32_t>(neighbours, count), 8);
+    double chosen[N60_ANC_HEAD_MAX_NEIGHBOURS];
+    const uint32_t want = std::min<uint32_t>(std::min<uint32_t>(neighbours, count), N60_ANC_HEAD_MAX_NEIGHBOURS);
     uint32_t picked = 0;
     while (picked < want) {
         int64_t best = -1;
@@ -977,6 +991,12 @@ int32_t n60_anc_microphone_check(const float *frames, uint32_t count, float clip
     if (static_cast<double>(clipped) / static_cast<double>(count) >= clippedFraction) return N60_ANC_MIC_CLIPPED;
     if (std::fabs(sum / static_cast<double>(count)) >= offsetLimit) return N60_ANC_MIC_DC_OFFSET;
     return N60_ANC_MIC_OK;
+}
+
+// ---- Version 5: zone and virtual-design readouts (QuietZoneZones, QuietZoneVirtualDesign) ----
+
+double n60_anc_amplitude_ratio_db(double numerator, double denominator, double floor) {
+    return 20 * std::log10(swiftMax(numerator, floor) / swiftMax(denominator, floor));
 }
 
 #ifdef N60_CORE_TEST_HOOKS

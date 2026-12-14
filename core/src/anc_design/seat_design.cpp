@@ -38,16 +38,26 @@ double n60_anc_bass_condition_db(n60_anc_complex a_, n60_anc_complex b_, n60_anc
     return 10 * std::log10(sigmaMaxSquared * sigmaMaxSquared / (detMagnitude * detMagnitude));
 }
 
-int32_t n60_anc_bass_mode(double db, double *lambdaScale) {
+int32_t n60_anc_bass_mode_thresholds(double db, double tikhonovStart, double commonStart, double maximumScale,
+                                     double *lambdaScale) {
     if (lambdaScale != nullptr) *lambdaScale = 1.0;
+    // Edges that cannot classify (not finite, out of order, a scale under 1) read as common mode, never as free.
+    if (!std::isfinite(tikhonovStart) || !std::isfinite(commonStart) || !std::isfinite(maximumScale) ||
+        !(tikhonovStart >= 0) || !(commonStart > tikhonovStart) || !(maximumScale >= 1))
+        return N60_ANC_BASS_COMMON;
     if (!std::isfinite(db) || db < 0) return N60_ANC_BASS_COMMON;
-    if (db > 20.0) return N60_ANC_BASS_COMMON;
-    if (db > 10.0) {
-        const double t = (db - 10.0) / (20.0 - 10.0);
-        if (lambdaScale != nullptr) *lambdaScale = 1 + (10.0 - 1) * t;
+    if (db > commonStart) return N60_ANC_BASS_COMMON;
+    if (db > tikhonovStart) {
+        const double t = (db - tikhonovStart) / (commonStart - tikhonovStart);
+        if (lambdaScale != nullptr) *lambdaScale = 1 + (maximumScale - 1) * t;
         return N60_ANC_BASS_TIKHONOV;
     }
     return N60_ANC_BASS_FREE;
+}
+
+int32_t n60_anc_bass_mode(double db, double *lambdaScale) {
+    return n60_anc_bass_mode_thresholds(db, N60_ANC_BASS_TIKHONOV_START_DB, N60_ANC_BASS_COMMON_START_DB,
+                                        N60_ANC_BASS_MAX_LAMBDA_SCALE, lambdaScale);
 }
 
 int32_t n60_anc_virtual_seat_design(const n60_anc_seat_band *bands, uint32_t bandCount, const n60_anc_seat_options *opt,

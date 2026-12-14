@@ -36,7 +36,8 @@ struct QuietZoneNoiseSurveyAccumulator: Equatable {
     /// Bands in dB. `offsetDB` converts dBFS to dB SPL (0 when the microphone is not calibrated).
     /// The floor is the median level of the other bands within an octave: a steady tone stands out
     /// from its surroundings, while a broad rumble has no excess over its own neighbours.
-    func bands(offsetDB: Double) -> [QuietZoneSurveyBand] {
+    /// nil when the core could not compute the floors: the survey is unusable, which is not the same as "no noise".
+    func bands(offsetDB: Double) -> [QuietZoneSurveyBand]? {
         // E21 S15 part 3l: the band statistics and the octave-neighbour floor run in the core.
         var stats: [(f: Double, mean: Double, spread: Double)] = []
         for (centerHz, values) in history where values.count >= Self.minimumCount {
@@ -46,9 +47,10 @@ struct QuietZoneNoiseSurveyAccumulator: Equatable {
         }
         stats.sort { $0.f < $1.f }
         var floors = [Double](repeating: 0, count: stats.count)
-        // A failed scratch allocation leaves the survey unusable: no bands, so nothing is treated as a quiet tone.
+        // A failed scratch allocation leaves the survey unusable (E21 S15 part 3p: reported as such, never as a
+        // quiet room with no bands).
         let status = n60_anc_noise_floors(stats.map(\.f), stats.map(\.mean), UInt32(stats.count), &floors)
-        if !Self.floorsUsable(coreStatus: status) { return [] }
+        if !Self.floorsUsable(coreStatus: status) { return nil }
         return stats.indices.map { i in
             QuietZoneSurveyBand(
                 centerHz: stats[i].f, levelDB: stats[i].mean + offsetDB,
@@ -116,7 +118,7 @@ final class QuietZoneNoiseSurveyController: ObservableObject {
 
     private func refreshReport() {
         report = accumulator.isReady
-            ? QuietZoneNoiseSurvey.survey(
+            ? QuietZoneNoiseSurvey.report(
                 bands: accumulator.bands(offsetDB: splOffsetDB ?? 0), coherence: broadbandCoherence)
             : nil
     }

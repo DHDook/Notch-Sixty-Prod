@@ -109,6 +109,25 @@ enum QuietZoneNoiseSurvey {
         noiseClass(coreBand(band, coherence: nil).noiseClass)
     }
 
+    /// Said when the band statistics could not be computed (E21 S15 part 3p): the survey is unusable, so the card must
+    /// not read it as a room with nothing to cancel.
+    static let unusableStatement =
+        "The noise survey could not be worked out this time, so it says nothing about the noise here. Run it again."
+
+    /// The report for the accumulated bands; nil bands (the core could not compute the floors) give the unusable report.
+    static func report(bands: [QuietZoneSurveyBand]?, coherence: Double?) -> QuietZoneNoiseSurveyReport {
+        guard let bands else { return unusable() }
+        return survey(bands: bands, coherence: coherence)
+    }
+
+    /// No findings and no predictions, only the envelope and the unusable statement.
+    static func unusable() -> QuietZoneNoiseSurveyReport {
+        let none = annoyance(bands: [])
+        return QuietZoneNoiseSurveyReport(
+            findings: [], before: none, predictedAfter: none, maskingSuggestionHz: [],
+            statements: [envelopeStatement, unusableStatement])
+    }
+
     /// `coherence` is the S24 broadband coherence in [0, 1], or nil when no reference was surveyed.
     static func survey(bands: [QuietZoneSurveyBand], coherence: Double?) -> QuietZoneNoiseSurveyReport {
         var findings: [QuietZoneNoiseFinding] = []

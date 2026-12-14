@@ -121,7 +121,8 @@ struct QuietZoneTwoZoneSolver: Sendable {
 
         func increase(_ t: QuietZoneZoneTone, _ s: Double) -> Double {
             let after = t.residual(left: left * s, right: right * s).magnitude
-            return 20 * log10(max(after, 1.0e-15) / max(t.uncancelled.magnitude, 1.0e-15))
+            // E21 S15 part 3p: the floored dB ratio runs in the core.
+            return n60_anc_amplitude_ratio_db(after, t.uncancelled.magnitude, 1.0e-15)
         }
         // Other-seat limit: shrink the output until every outside point is within its limit.
         var rejected = false
@@ -136,12 +137,12 @@ struct QuietZoneTwoZoneSolver: Sendable {
         left = left * scale
         right = right * scale
         func finalIncrease(_ t: QuietZoneZoneTone) -> Double {
-            20 * log10(max(t.residual(left: left, right: right).magnitude, 1.0e-15) / max(t.uncancelled.magnitude, 1.0e-15))
+            n60_anc_amplitude_ratio_db(t.residual(left: left, right: right).magnitude, t.uncancelled.magnitude, 1.0e-15)
         }
         let predictions = zones.map { z -> QuietZoneZonePrediction in
             let after = z.residual(left: left, right: right).magnitude
             return QuietZoneZonePrediction(
-                reductionDB: -20 * log10(max(after, 1.0e-15) / max(z.uncancelled.magnitude, 1.0e-15)))
+                reductionDB: -n60_anc_amplitude_ratio_db(after, z.uncancelled.magnitude, 1.0e-15))
         }
         let worst = predictions.map(\.reductionDB).min() ?? 0
         if worst < 0.5 { rejected = true }

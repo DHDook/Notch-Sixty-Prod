@@ -581,4 +581,24 @@ uint32_t n60_mimo_analysis_factor(double low_rate_hz) {
     return static_cast<uint32_t>(std::max<int64_t>(1, truncInt(ratio)));
 }
 
+uint64_t n60_mimo_fractional_delay_taps(double frames, float gain, float *out, uint64_t out_capacity) {
+    const double delay = std::isfinite(frames) ? (frames > 0 ? frames : 0.0) : 0.0;
+    if (!(delay < 9.2e18)) return 0;
+    const double wholeFloor = std::floor(delay);
+    const uint64_t whole = static_cast<uint64_t>(wholeFloor);
+    const float fraction = static_cast<float>(delay - wholeFloor);
+    const bool split = fraction > 1e-6f;
+    const uint64_t count = whole + (split ? 2 : 1);
+    if (out == nullptr || out_capacity < count) return count;
+    for (uint64_t i = 0; i < count; ++i) out[i] = 0;
+    out[whole] = gain * (1 - fraction);
+    if (split) out[whole + 1] = gain * fraction;
+    return count;
+}
+
+void n60_mimo_divide(const float *in, uint64_t count, float divisor, float *out) {
+    if (in == nullptr || out == nullptr) return;
+    for (uint64_t i = 0; i < count; ++i) out[i] = in[i] / divisor;
+}
+
 }  // extern "C"

@@ -280,8 +280,79 @@ static void testTonal() {
     CHECK(n60_anc_reseed_weight(weight, reference, zero, out) == 0, "silent path kept");
 }
 
+// E21 S15 part 3p (G117 and the part 3l review notes): version 5 additions.
+static void testPart3p() {
+    // dB ratio with both sides floored, the QuietZoneZones and QuietZoneVirtualDesign readout.
+    CHECK(std::fabs(n60_anc_amplitude_ratio_db(0.1, 1, 1e-15) + 20) < 1e-12, "ratio down");
+    CHECK(std::fabs(n60_anc_amplitude_ratio_db(2, 0.2, 1e-15) - 20) < 1e-12, "ratio up");
+    CHECK(std::fabs(n60_anc_amplitude_ratio_db(0, 1, 1e-15) + 300) < 1e-9, "numerator floored");
+    CHECK(std::fabs(n60_anc_amplitude_ratio_db(1, 0, 1e-15) - 300) < 1e-9, "denominator floored");
+    CHECK(n60_anc_amplitude_ratio_db(0, 0, 1e-15) == 0, "both floored");
+    CHECK(std::isnan(n60_anc_amplitude_ratio_db(NAN, 1, 1e-15)), "NaN propagates");
+    // Thresholds passed in: the defaults reproduce n60_anc_bass_mode exactly.
+    for (double db = -1; db <= 25; db += 0.25) {
+        double a = 0, b = 0;
+        const int32_t ma = n60_anc_bass_mode(db, &a);
+        const int32_t mb = n60_anc_bass_mode_thresholds(db, N60_ANC_BASS_TIKHONOV_START_DB,
+                                                        N60_ANC_BASS_COMMON_START_DB, N60_ANC_BASS_MAX_LAMBDA_SCALE, &b);
+        CHECK(ma == mb && a == b, "defaults %g", db);
+    }
+    double scale = 0;
+    CHECK(n60_anc_bass_mode_thresholds(7, 6, 12, 4, &scale) == N60_ANC_BASS_TIKHONOV, "moved edge");
+    CHECK(std::fabs(scale - 1.5) < 1e-12, "scale %g", scale);
+    CHECK(n60_anc_bass_mode_thresholds(13, 6, 12, 4, &scale) == N60_ANC_BASS_COMMON && scale == 1, "moved common");
+    CHECK(n60_anc_bass_mode_thresholds(5, 6, 12, 4, &scale) == N60_ANC_BASS_FREE, "moved free");
+    CHECK(n60_anc_bass_mode_thresholds(1, 20, 10, 10, &scale) == N60_ANC_BASS_COMMON, "edges out of order");
+    CHECK(n60_anc_bass_mode_thresholds(1, 10, 20, 0.5, &scale) == N60_ANC_BASS_COMMON, "scale under 1");
+    CHECK(n60_anc_bass_mode_thresholds(1, NAN, 20, 10, &scale) == N60_ANC_BASS_COMMON, "NaN edge");
+    // The path-band grid is the one the analysis walks.
+    double centres[N60_ANC_PATH_BAND_CAPACITY + 4];
+    const uint32_t n = n60_anc_path_band_centres(centres, N60_ANC_PATH_BAND_CAPACITY + 4);
+    CHECK(n == 15 && n60_anc_path_band_centres(nullptr, 0) == 15, "grid count %u", n);
+    CHECK(centres[0] == 20 && centres[n - 1] <= 505 && centres[n - 1] > 500, "grid ends");
+    for (double rate : kRates) {
+        std::vector<float> h(256, 0.0f);
+        h[3] = 1;
+        n60_anc_path_band bands[N60_ANC_PATH_BAND_CAPACITY];
+        const uint32_t m = n60_anc_combined_path_bands(h.data(), 256, rate, bands, N60_ANC_PATH_BAND_CAPACITY);
+        CHECK(m == n, "bands %u at %g", m, rate);
+        for (uint32_t i = 0; i < m; ++i) CHECK(bands[i].centerHz == centres[i], "centre %u at %g", i, rate);
+    }
+    // The head weights use at most N60_ANC_HEAD_MAX_NEIGHBOURS points, whatever is asked.
+    std::vector<double> positions;
+    for (int i = 0; i < 12; ++i) {
+        positions.push_back(0.01 * (i + 1));
+        positions.push_back(0);
+        positions.push_back(0);
+    }
+    uint32_t indices[N60_ANC_HEAD_MAX_NEIGHBOURS];
+    double weights[N60_ANC_HEAD_MAX_NEIGHBOURS];
+    const uint32_t used = n60_anc_head_weights(positions.data(), 12, 0, 0, 0, 1, 12, indices, weights);
+    CHECK(used == N60_ANC_HEAD_MAX_NEIGHBOURS, "cap %u", used);
+    for (uint32_t j = 0; j < used; ++j) CHECK(indices[j] == j, "nearest first %u", j);
+    // Probe onset: either scratch allocation failing is reported, never read as a quality verdict or a result.
+    uint32_t seed = 99;
+    auto next = [&] { seed = seed * 1664525u + 1013904223u; return float(int32_t(seed >> 8) % 2000 - 1000) / 1000.0f; };
+    std::vector<float> probe(128), recorded(600);
+    for (auto &v : probe) v = 0.5f * next();
+    for (auto &v : recorded) v = 0.001f * next();
+    for (uint32_t i = 0; i < 128; ++i) recorded[200 + i] += probe[i];
+    for (uint32_t nth = 1; nth <= 2; ++nth) {
+        n60_anc_probe_result p{-7, -7, -7};
+        n60_anc_design_test_fail_alloc(nth);
+        CHECK(n60_anc_probe_onset(probe.data(), 128, recorded.data(), 600, 0.8, &p) == N60_ANC_DESIGN_ERR_ALLOC,
+              "probe allocation %u", nth);
+        CHECK(p.onset == -7 && p.bestScore == -7 && p.snrDB == -7, "no result written on failure %u", nth);
+    }
+    n60_anc_design_test_fail_alloc(0);
+    n60_anc_probe_result ok{};
+    CHECK(n60_anc_probe_onset(probe.data(), 128, recorded.data(), 600, 0.8, &ok) == N60_ANC_DESIGN_OK && ok.onset == 200,
+          "probe recovers after the hook, onset %d", ok.onset);
+}
+
 int main() {
     testScalars();
+    testPart3p();
     testEchoSide();
     testResponsesAndResample();
     testLineAndClock();

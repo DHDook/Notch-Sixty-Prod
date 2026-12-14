@@ -61,6 +61,7 @@ enum QuietZoneHeadSurveyError: Error, Equatable {
 struct QuietZoneHeadSurvey: Sendable {
     /// Beyond this distance from every surveyed point the ratios are not trusted.
     static let trustRadiusMetres = 0.5
+    /// Points blended per pose; the core caps this at N60_ANC_HEAD_MAX_NEIGHBOURS (8).
     static let neighbourCount = 3
 
     let points: [QuietZoneSurveyedPosition]
@@ -82,9 +83,11 @@ struct QuietZoneHeadSurvey: Sendable {
     static func weights(positions: [(x: Double, y: Double, z: Double)], at pose: QuietZoneHeadPose) -> [(index: Int, weight: Double)]? {
         // E21 S15 part 3l: the ranking and inverse-square weights run in the core.
         let flat = positions.flatMap { [$0.x, $0.y, $0.z] }
-        var indices = [UInt32](repeating: 0, count: neighbourCount), weights = [Double](repeating: 0, count: neighbourCount)
+        // The core uses at most N60_ANC_HEAD_MAX_NEIGHBOURS (8) points, so the buffers never need more.
+        let capacity = min(neighbourCount, Int(N60_ANC_HEAD_MAX_NEIGHBOURS))
+        var indices = [UInt32](repeating: 0, count: capacity), weights = [Double](repeating: 0, count: capacity)
         let count = Int(n60_anc_head_weights(
-            flat, UInt32(positions.count), pose.x, pose.y, pose.z, trustRadiusMetres, UInt32(neighbourCount),
+            flat, UInt32(positions.count), pose.x, pose.y, pose.z, trustRadiusMetres, UInt32(capacity),
             &indices, &weights))
         guard count > 0 else { return nil }
         return (0..<count).map { (Int(indices[$0]), weights[$0]) }
