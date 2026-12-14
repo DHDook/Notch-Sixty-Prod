@@ -772,6 +772,10 @@ final class CoreAudioNChannelTransportSession {
                     dacRate: outputFormat.sampleRate, maxCallbackFrames: outputBufferFrames,
                     channelCount: driverLayout.channelCount, clientData: clientData,
                     captureProc: N60LiveNChannelCaptureIOProc, outputProc: N60LiveNChannelOutputIOProc)
+                // E36 S8b (G30): each ring role to the physical channel the graph maps it to (no ways, no subs).
+                attachment.setForwardRoutes(DriverCaptureAttachment.nChannelForwardRoutes(
+                    ringLayout: inputMap.streamLayout, programLayout: graphBox.value.programLayout,
+                    map: graphBox.value.outputMap))
                 driverAttachment = attachment
                 try Self.check(
                     AudioDeviceCreateIOProcID(outputDeviceID, N60VirtualRingOutputIOProc, attachment.outputClientData, &outputIOProcID),

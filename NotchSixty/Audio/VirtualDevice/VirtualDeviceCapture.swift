@@ -222,6 +222,14 @@ final class VirtualDeviceCaptureSource: CaptureSource {
         N60VirtualRingPumpSetForwardGain(pump, gain.map { Float(min(max($0, 0), 1)) } ?? -1)
     }
 
+    /// E36 S8b (G30): where the forward writes, from the session's output channel map. Control plane, before IO starts
+    /// (the pump copies the routes into a fixed array the DAC callback reads).
+    func setForwardRoutes(_ routes: [n60_vd_forward_route]) {
+        lock.lock(); defer { lock.unlock() }
+        guard let pump else { return }
+        routes.withUnsafeBufferPointer { N60VirtualRingPumpConfigureForwardRoutes(pump, $0.baseAddress, UInt32($0.count)) }
+    }
+
     /// The forward gain the callback last applied (tests, status).
     var forwardGainApplied: Float {
         lock.lock(); defer { lock.unlock() }

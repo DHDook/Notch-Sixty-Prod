@@ -713,7 +713,7 @@ graduated in S7. Slices S1–S7 (app) and X1–X3 (driver repository) are listed
 - [x] S6b `e36/driver-layouts` (needs-owner: Core Audio transport; fold from the driver's ring for a stereo DAC, active stereo on a multichannel DAC, rate following off by default; G14 closed, G22-G23 scoped)
 - [x] X1 `driver/core` in the driver repository: built, driver PR #2 https://github.com/DHDook/Notch-Sixty-Prod-Driver/pull/2 (open, not merged); gaps G24-G26 scoped to X2
 - [x] S3b `e36/virtual-session` (needs-owner: Core Audio transport; session constructors on hardware are bench B3/B8, G19): the three sessions choose the ring source when the driver path is on, real shared-memory mapping under the app group, production steering timer; end-to-end test through the switch (G4, G10, G15, G16)
-- [~] S8 `e36/processing-off-policy` (owner, 6 Dec 2026; needs-owner): the driver input path honours E38 I6's processing-off policy (silence, or forward at the app's volume, never full level); E36 G29 (built 13 Dec 2026; wiring slice: S8b for G30 to G32, bench B11 in E22)
+- [x] S8 `e36/processing-off-policy` (owner, 6 Dec 2026; needs-owner): the driver input path honours E38 I6's processing-off policy (silence, or forward at the app's volume, never full level); E36 G29 (built 13 Dec 2026; wiring slice: S8b for G30 to G32, bench B11 in E22)
 
 ### E37 Multi-DAC clock sync (owner, 30 Nov 2026)
 

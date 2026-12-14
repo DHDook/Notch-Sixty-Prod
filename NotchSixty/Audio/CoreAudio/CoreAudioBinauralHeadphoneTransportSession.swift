@@ -379,6 +379,9 @@ final class CoreAudioBinauralHeadphoneTransportSession {
                     dacRate: outputFormat.sampleRate, maxCallbackFrames: outputBufferFrames,
                     channelCount: driverLayout.channelCount, clientData: clientData,
                     captureProc: N60BinauralHeadphoneCaptureIOProc, outputProc: N60BinauralHeadphoneOutputIOProc)
+                // E36 S8b (G30): headphones play the front pair on channels 0 and 1, as the bridge writes them.
+                attachment.setForwardRoutes(DriverCaptureAttachment.speakerForwardRoutes(
+                    map: nil, outputChannels: outputFormat.channelCount))
                 driverAttachment = attachment
                 try CoreAudioSemanticTransportSupport.check(
                     AudioDeviceCreateIOProcID(

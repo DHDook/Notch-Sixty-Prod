@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include "../Realtime/N60RealtimeAudioBridge.h"
 #include "n60/vd_ring.h"
+#include "n60/vd_forward.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -36,8 +37,14 @@ void N60VirtualRingPumpDestroy(N60VirtualRingPump * _Nullable pump);
 
 /// Control plane (E36 S8). The DAC rate the forward gain slews at (20 ms for a full-scale change); call before IO starts.
 void N60VirtualRingPumpConfigureForward(N60VirtualRingPump * _Nullable pump, double sampleRate);
-/// Control plane (E36 S8). Processing-off forward: `gain` 0...1 makes the DAC callback pass the ring's front pair to the output
-/// unprocessed at that gain (slewed); negative ends it once the gain has slewed to zero, then the bridge runs again.
+/// Control plane (E36 S8b, G30). Where the forward writes: the session's output channel map as routes (n60/vd_forward.h).
+/// Call before IO starts; Create sets the stereo default (front pair to channels 0 and 1). Zero routes forward silence.
+void N60VirtualRingPumpConfigureForwardRoutes(N60VirtualRingPump * _Nullable pump,
+                                              const n60_vd_forward_route * _Nullable routes, uint32_t count);
+uint32_t N60VirtualRingPumpForwardRouteCount(const N60VirtualRingPump * _Nullable pump);
+/// Control plane (E36 S8). Processing-off forward: `gain` 0...1 makes the DAC callback pass the ring to the output on the
+/// forward routes, unprocessed at that gain (slewed). The bridge keeps running underneath (its output is overwritten), so
+/// its FIFO and meters stay current (S8b, G31, G32). Negative ends the forward once the gain has slewed to zero.
 void N60VirtualRingPumpSetForwardGain(N60VirtualRingPump * _Nullable pump, float gain);
 /// Control plane read (relaxed) of the forward gain the callback last applied.
 float N60VirtualRingPumpForwardGain(const N60VirtualRingPump * _Nullable pump);

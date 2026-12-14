@@ -1,6 +1,7 @@
 // E36 S3: behavioural tests for the virtual driver programme ring and clock steering (n60/vd_ring.h) at the eight
 // standard rates. Deterministic: seeded generator, no wall clock.
 #include "n60/vd_ring.h"
+#include "n60/vd_forward.h"
 
 #include <atomic>
 #include <cmath>
@@ -8,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <thread>
+#include <utility>
 #include <vector>
 
 static int failures = 0;
@@ -354,6 +356,128 @@ static void testForwardChunkedAndSplit() {
     for (uint32_t i = 0; i < frames; ++i) CHECK(l[i] == whole[2u * i] && r[i] == whole[2u * i + 1u], "split pair");
 }
 
+// E36 S8b (G30): the routed forward. At every rate the ring reaches the routed DAC channels at the slewed gain, every other
+// channel is exact zero, interleaved and non-interleaved buffers give the same result, and chunked calls equal one call.
+static void testRoutedForward() {
+    for (double rate : kRates) {
+        const float step = n60_vd_forward_step_per_frame(rate);
+        const uint32_t total = static_cast<uint32_t>(std::ceil(0.020 * rate)) + 66;
+        const uint32_t inCh = 6;
+        std::vector<float> in(static_cast<size_t>(total) * inCh);
+        for (uint32_t i = 0; i < total; ++i)
+            for (uint32_t c = 0; c < inCh; ++c) in[static_cast<size_t>(i) * inCh + c] = 0.1f * static_cast<float>(c + 1);
+        // Front pair to DAC 4 and 5 of eight (a pair offset), plus centre to 2.
+        const n60_vd_forward_route routes[3] = {{0, 4, 1.0f, 0}, {1, 5, 1.0f, 0}, {2, 2, 1.0f, 0}};
+        std::vector<float> inter(static_cast<size_t>(total) * 8u, 9.0f);
+        N60OutputBuffer one = {8, static_cast<uint32_t>(inter.size() * sizeof(float)), inter.data()};
+        n60_vd_forward a;
+        n60_vd_forward_init(&a);
+        CHECK(n60_vd_forward_mix_routed(&a, 0.5f, step, in.data(), inCh, routes, 3, &one, 1, 0, total) == 1, "audible");
+        const size_t last = static_cast<size_t>(total - 1) * 8u;
+        CHECK(std::fabs(inter[last + 4] - 0.5f * 0.1f) < 1e-6f, "left on DAC 4");
+        CHECK(std::fabs(inter[last + 5] - 0.5f * 0.2f) < 1e-6f, "right on DAC 5");
+        CHECK(std::fabs(inter[last + 2] - 0.5f * 0.3f) < 1e-6f, "centre on DAC 2");
+        for (uint32_t c : {0u, 1u, 3u, 6u, 7u}) CHECK(inter[last + c] == 0.0f, "unrouted channels exact zero");
+        CHECK(inter[4] > 0.0f && inter[4] < 0.1f * 0.01f, "starts from silence (slew)");
+
+        // Eight mono buffers, in two chunks: the same samples.
+        std::vector<std::vector<float>> lanes(8, std::vector<float>(total, 9.0f));
+        N60OutputBuffer eight[8];
+        for (uint32_t c = 0; c < 8; ++c) eight[c] = {1, static_cast<uint32_t>(total * sizeof(float)), lanes[c].data()};
+        n60_vd_forward b;
+        n60_vd_forward_init(&b);
+        const uint32_t half = total / 2;
+        n60_vd_forward_mix_routed(&b, 0.5f, step, in.data(), inCh, routes, 3, eight, 8, 0, half);
+        n60_vd_forward_mix_routed(&b, 0.5f, step, in.data() + static_cast<size_t>(half) * inCh, inCh, routes, 3, eight, 8, half,
+                                  total - half);
+        bool same = true;
+        for (uint32_t i = 0; i < total; ++i)
+            for (uint32_t c = 0; c < 8; ++c) same = same && lanes[c][i] == inter[static_cast<size_t>(i) * 8u + c];
+        CHECK(same, "non-interleaved and chunked equal interleaved");
+
+        // Down to zero: exact silence, reported.
+        CHECK(n60_vd_forward_mix_routed(&a, 0.0f, step, in.data(), inCh, routes, 3, &one, 1, 0, total) == 0, "ends");
+        CHECK(inter[last + 4] == 0.0f && a.gain == 0.0f, "exact zero");
+    }
+    // Zero routes: silence, but the gain still slews (so the forward can end).
+    float in[2] = {1, 1}, out[4] = {9, 9, 9, 9};
+    N60OutputBuffer buf = {2, sizeof out, out};
+    n60_vd_forward st;
+    n60_vd_forward_init(&st);
+    n60_vd_forward_mix_routed(&st, 1.0f, 0.25f, in, 2, nullptr, 0, &buf, 1, 0, 1);
+    CHECK(out[0] == 0.0f && out[1] == 0.0f && out[2] == 9.0f && st.gain == 0.25f, "no routes: block zeroed, gain slews");
+    // Out-of-range routes and short buffers are skipped, never written past.
+    const n60_vd_forward_route bad[2] = {{7, 0, 1.0f, 0}, {0, 9, 1.0f, 0}};
+    n60_vd_forward_mix_routed(&st, 1.0f, 0.25f, in, 2, bad, 2, &buf, 1, 1, 1);
+    CHECK(out[2] == 0.0f && out[3] == 0.0f, "bad routes skipped");
+}
+
+// E36 S8b (G30): the route builders follow the session's output map; active ways and subs never get the forward.
+static void testForwardRouteBuilders() {
+    n60_vd_forward_route r[N60_VD_FORWARD_MAX_ROUTES];
+    CHECK(n60_vd_forward_routes_speaker(nullptr, 2, r, N60_VD_FORWARD_MAX_ROUTES) == 2 && r[0].outChannel == 0
+              && r[1].ringChannel == 1 && r[1].outChannel == 1, "no map: channels 0 and 1");
+    CHECK(n60_vd_forward_routes_speaker(nullptr, 1, r, N60_VD_FORWARD_MAX_ROUTES) == 2 && r[1].outChannel == 0
+              && r[0].weight == 0.5f, "mono output: mean of the pair");
+    // A pair offset with a sub: full range on 2 and 3, sub on 4.
+    N60SpeakerOutputRouteDescriptor pair[3] = {{N60SpeakerOutputBusLeftFullRange, 2}, {N60SpeakerOutputBusRightFullRange, 3},
+                                               {N60SpeakerOutputBusSubMono, 4}};
+    N60SameDeviceOutputMap map;
+    CHECK(N60SameDeviceOutputMapCompile(6, pair, 3, &map), "compile pair map");
+    uint32_t n = n60_vd_forward_routes_speaker(&map, 6, r, N60_VD_FORWARD_MAX_ROUTES);
+    CHECK(n == 2 && r[0].ringChannel == 0 && r[0].outChannel == 2 && r[1].ringChannel == 1 && r[1].outChannel == 3,
+          "full range follows the map; the sub gets nothing");
+    // Active two-way: no full-range bus, so the forward is silent (protection).
+    N60SpeakerOutputRouteDescriptor active[4] = {{N60SpeakerOutputBusLeftLow, 0}, {N60SpeakerOutputBusRightLow, 1},
+                                                 {N60SpeakerOutputBusLeftHigh, 2}, {N60SpeakerOutputBusRightHigh, 3}};
+    CHECK(N60SameDeviceOutputMapCompile(4, active, 4, &map), "compile active map");
+    CHECK(n60_vd_forward_routes_speaker(&map, 4, r, N60_VD_FORWARD_MAX_ROUTES) == 0, "active ways never forwarded");
+
+    // N-channel: 5.1 ring, 5.1 programme mapped with an offset of two; LFE included, subs not.
+    N60ProgramChannelLayout layout;
+    std::memset(&layout, 0, sizeof layout);
+    const N60ProgramChannelRole roles[6] = {N60ProgramChannelRoleFrontLeft, N60ProgramChannelRoleFrontRight,
+                                            N60ProgramChannelRoleFrontCenter, N60ProgramChannelRoleLowFrequencyEffects,
+                                            N60ProgramChannelRoleSideLeft, N60ProgramChannelRoleSideRight};
+    layout.channelCount = 6;
+    for (uint32_t c = 0; c < 6; ++c) layout.channels[c] = roles[c];
+    // The programme in another order than the ring: the builder matches roles, not indices.
+    N60ProgramChannelLayout program = layout;
+    std::swap(program.channels[0], program.channels[4]);
+    N60LiveNChannelOutputMap out;
+    std::memset(&out, 0, sizeof out);
+    out.valid = true;
+    out.physicalChannelCount = 10;
+    out.programLayout = program;
+    for (uint32_t p = 0; p < 6; ++p) out.physicalChannelForProgram[p] = p + 2;
+    n = n60_vd_forward_routes_nchannel(&layout, &program, &out, r, N60_VD_FORWARD_MAX_ROUTES);
+    CHECK(n == 6, "every role forwarded");
+    // Bass managed (mains high-passed above a sub on 9): the mains get the full range, as the tap pass-through gives them;
+    // the sub output never gets the forward.
+    out.bassManagementEnabled = true;
+    out.subwooferCount = 1;
+    out.physicalChannelForSubwoofer[0] = 9;
+    n = n60_vd_forward_routes_nchannel(&layout, &program, &out, r, N60_VD_FORWARD_MAX_ROUTES);
+    CHECK(n == 6, "bass-managed mains forwarded");
+    for (uint32_t i = 0; i < n; ++i) CHECK(r[i].outChannel != 9, "never to the sub output");
+    for (uint32_t i = 0; i < n; ++i)
+        CHECK(layout.channels[r[i].ringChannel] == program.channels[r[i].outChannel - 2], "role to its own physical channel");
+
+    // Routed: FL on one lane (6), FR on two lanes (a two-way, 7 and 8), a sub lane (9) for C.
+    std::memset(&out, 0, sizeof out);
+    out.valid = true;
+    out.physicalChannelCount = 10;
+    out.routedLaneCount = 4;
+    const uint32_t phys[4] = {6, 7, 8, 9}, prog[4] = {0, 1, 1, 2};
+    for (uint32_t lane = 0; lane < 4; ++lane) {
+        out.physicalChannelForRoutedLane[lane] = phys[lane];
+        out.routedLaneProgramChannel[lane] = prog[lane];
+    }
+    out.routedLaneIsSub[3] = 1;
+    n = n60_vd_forward_routes_nchannel(&layout, &layout, &out, r, N60_VD_FORWARD_MAX_ROUTES);
+    CHECK(n == 1 && r[0].ringChannel == 0 && r[0].outChannel == 6, "only the single-lane full-range role is forwarded");
+}
+
 int main() {
     testGeometry();
     for (double rate : kRates)
@@ -367,6 +491,8 @@ int main() {
     testMeanFill();
     testForward();
     testForwardChunkedAndSplit();
+    testRoutedForward();
+    testForwardRouteBuilders();
     if (failures) { std::fprintf(stderr, "%d failures\n", failures); return 1; }
     std::puts("vd ring tests passed");
     return 0;
