@@ -80,16 +80,18 @@ final class EQFIRPrewarmTests: XCTestCase {
 
     // MARK: Engine: toggling between linear-phase slots redesigns nothing
 
-    func testLinearPhaseToggleDesignsNothingAfterTheFirstPassAtEveryRate() throws {
+    func testLinearPhaseToggleDesignsNothingAfterTheFirstPassAtEveryRate() async throws {
         for rate in EQRenderHarness.rates {
             let engine = try engine(rate: rate)
             let controller = profiles(engine).eqComparison
             try engine.replaceStereoEQConfiguration(linear(6))
             try controller.select(.b, history: nil)
+            await engine.eqOffMain.partnerPrewarm?.value  // E38 S24: the partner designs off the main actor
             var b = linear(6)
             b.replaceEditableBands([EQBand(type: .peaking, frequencyHz: 250, gainDB: -4, q: 1)])
             try engine.replaceStereoEQConfiguration(b)
             try controller.select(.a, history: nil)
+            await engine.eqOffMain.partnerPrewarm?.value
             let afterFirstPass = engine.eqFIRDesignCount
             XCTAssertGreaterThan(afterFirstPass, 0, "rate \(rate): the partner was designed ahead")
             for _ in 0..<6 { try controller.toggle(history: nil) }
@@ -98,17 +100,20 @@ final class EQFIRPrewarmTests: XCTestCase {
         }
     }
 
-    func testEditingTheActiveSlotKeepsThePartnerDesigned() throws {
+    func testEditingTheActiveSlotKeepsThePartnerDesigned() async throws {
         let engine = try engine()
         let controller = profiles(engine).eqComparison
         try engine.replaceStereoEQConfiguration(linear(6))
         try controller.select(.b, history: nil)
+        await engine.eqOffMain.partnerPrewarm?.value  // E38 S24: the partner designs off the main actor
         try engine.replaceStereoEQConfiguration(linear(-3, f: 300))
         try controller.select(.a, history: nil)
+        await engine.eqOffMain.partnerPrewarm?.value
         let designed = engine.eqFIRDesignCount
         // A drag of B's partner A is not possible; edit the active slot A repeatedly.
         for step in 0..<10 {
             engine.prewarmEQFIRPartner(controller.slots.configuration(.b))
+            XCTAssertNil(engine.eqOffMain.partnerPrewarm, "the partner is cached: no design starts")
             try engine.replaceStereoEQConfiguration(linear(6 + Double(step) / 10))
         }
         let before = engine.eqFIRDesignCount

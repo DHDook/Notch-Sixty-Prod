@@ -127,6 +127,9 @@ extension AudioIOEngine {
     }
 
     func setGlobalDSPBypassed(_ bypassed: Bool) throws {
+        // E38 S24 (G90): any Bypass request still designing off the main actor is superseded by this one.
+        eqOffMain.playbackToken &+= 1
+        eqOffMain.pendingBypass = nil
         var updated = playbackControlConfiguration
         updated.globalBypassed = bypassed
         try applyPlaybackControlConfiguration(updated)

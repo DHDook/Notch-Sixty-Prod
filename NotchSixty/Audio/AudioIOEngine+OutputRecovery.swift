@@ -79,7 +79,7 @@ extension AudioIOEngine {
         }
 
         let workItem = DispatchWorkItem { [weak self] in
-            self?.performSampleRateReconfiguration(countsAsSampleRateChange: countsAsSampleRateChange)
+            self?.performSampleRateReconfigurationAfterEQDesign(countsAsSampleRateChange: countsAsSampleRateChange)
         }
         recovery.scheduleReconfiguration(workItem)
         DispatchQueue.main.asyncAfter(deadline: .now() + settleDelay, execute: workItem)
@@ -131,7 +131,7 @@ extension AudioIOEngine {
 
     func scheduleRecoveryAttempt(generation: UInt64, delay: TimeInterval) {
         guard generation == recoveryGeneration, lifecycle.state == .recoveringOutput else { return }
-        let workItem = DispatchWorkItem { [weak self] in self?.performRecoveryAttempt(generation: generation) }
+        let workItem = DispatchWorkItem { [weak self] in self?.performRecoveryAttemptAfterEQDesign(generation: generation) }
         recovery.scheduleRecovery(workItem)
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
     }

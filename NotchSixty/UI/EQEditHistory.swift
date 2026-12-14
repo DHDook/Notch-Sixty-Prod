@@ -54,6 +54,18 @@ final class EQEditHistory {
         base.configure(undoManager: undoManager, live: live, apply: apply)
     }
 
+    /// E38 S24 (G90): as `configure`, with an apply that designs the EQ FIR off the main actor first.
+    func configure(
+        undoManager: UndoManager?,
+        live: @escaping () -> StereoEQConfiguration,
+        applyAsync: @escaping (StereoEQConfiguration) async throws -> Void
+    ) {
+        base.configure(undoManager: undoManager, live: live, applyAsync: applyAsync)
+    }
+
+    /// Waits for an undo or redo that is still being applied (tests).
+    func settle() async { await base.settle() }
+
     /// Normalised comparison: ignores the parts of the configuration the history does not cover.
     static func normalized(_ configuration: StereoEQConfiguration) -> StereoEQConfiguration {
         var copy = configuration

@@ -52,6 +52,18 @@ struct ProductionEqualizerView: View {
         }
     }
 
+    /// E38 S24 (G90): `perform` for an action that designs the EQ FIR off the main actor before it applies.
+    private func performOffMain(_ action: @escaping @MainActor () async throws -> Void) {
+        Task { @MainActor in
+            do {
+                try await action()
+                actionError = nil
+            } catch {
+                actionError = error.localizedDescription
+            }
+        }
+    }
+
     /// Runs an EQ edit and records it as one undo step (`coalesceKey` joins repeated steps on
     /// the same field). Bypass, the edit-lane picker, A/B and audition do not go through here.
     private func recorded(coalesceKey: String? = nil, _ action: () throws -> Void) {
@@ -62,7 +74,7 @@ struct ProductionEqualizerView: View {
 
     /// `recorded` for an edit that finishes off the main actor (E6 G55: the Linear phase FIR design
     /// runs off main, so the Phase picker returns at once). One undo step when the edit lands.
-    private func recordedOffMain(coalesceKey: String? = nil, _ action: @escaping () async throws -> Void) {
+    private func recordedOffMain(coalesceKey: String? = nil, _ action: @escaping @MainActor () async throws -> Void) {
         let before = engine.stereoEQConfiguration
         Task { @MainActor in
             do {
@@ -89,7 +101,7 @@ struct ProductionEqualizerView: View {
         history.configure(
             undoManager: undoManager,
             live: { engine.stereoEQConfiguration },
-            apply: { try engine.replaceStereoEQConfiguration($0) }
+            applyAsync: { try await engine.applyEQConfigurationOffMain($0) }  // E38 S24 (G90): undo designs off main
         )
     }
 
@@ -229,7 +241,7 @@ struct ProductionEqualizerView: View {
             if showCompare, let comparison, let audition {
                 ProductionEQCompareBar(
                     comparison: comparison, audition: audition, history: history,
-                    selectedBand: bands.first { $0.id == selectedBandID }, perform: { perform($0) }
+                    selectedBand: bands.first { $0.id == selectedBandID }, performAsync: { performOffMain($0) }
                 )
             }
 
@@ -614,12 +626,13 @@ struct ProductionEqualizerView: View {
                 EQFitBandsButton(
                     curves: referenceCurves, sampleRate: sampleRate, existingBandCount: bands.count,
                     keep: { fitted in
-                        recorded {
-                            var next = engine.stereoEQConfiguration
-                            next.replaceEditableBands(fitted)
-                            try engine.replaceStereoEQConfiguration(next)
+                        var next = engine.stereoEQConfiguration
+                        next.replaceEditableBands(fitted)
+                        // E38 S24 (G90): FIR-type fitted bands or linear phase design off the main actor.
+                        recordedOffMain {
+                            try await engine.applyEQConfigurationOffMain(next)
+                            selectedBandID = bands.first?.id
                         }
-                        selectedBandID = bands.first?.id
                     })
             }
 
@@ -1218,8 +1231,11 @@ struct ProductionEqualizerView: View {
         EQTransferCommands(
             current: { engine.stereoEQConfiguration },
             apply: { new in
-                recorded { try engine.replaceStereoEQConfiguration(new) }
-                if !bands.contains(where: { $0.id == selectedBandID }) { selectedBandID = bands.first?.id }
+                // E38 S24 (G90): an imported or pasted EQ's FIR designs off the main actor.
+                recordedOffMain {
+                    try await engine.applyEQConfigurationOffMain(new)
+                    if !bands.contains(where: { $0.id == selectedBandID }) { selectedBandID = bands.first?.id }
+                }
             },
             selectedBandID: { selectedBandID },
             inputPreampDB: { engine.gainConfiguration.inputPreampDB },

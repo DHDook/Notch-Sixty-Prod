@@ -757,13 +757,14 @@ struct ProductionRootView: View {
                 // Bypass keeps the tap running and passes audio unprocessed;
                 // the Processing switch beside it tears the tap down.
                 Button {
-                    do {
-                        try engine.setGlobalDSPBypassed(
-                            !engine.playbackControlConfiguration.globalBypassed
-                        )
-                        commandError = nil
-                    } catch {
-                        commandError = error.localizedDescription
+                    // E38 S24 (G90): leaving Bypass designs the EQ FIR off the main actor.
+                    Task { @MainActor in
+                        do {
+                            try await engine.toggleGlobalDSPBypassOffMain()
+                            commandError = nil
+                        } catch {
+                            commandError = error.localizedDescription
+                        }
                     }
                 } label: {
                     Label(

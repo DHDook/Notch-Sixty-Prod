@@ -18,6 +18,8 @@ protocol PlaybackMenuEngine: AnyObject {
     /// The user's Stop (E38 I6): may keep the session running silent instead of tearing it down.
     func switchProcessingOff()
     func setGlobalDSPBypassed(_ bypassed: Bool) throws
+    /// E38 S24 (G90): flips Bypass with the EQ FIR designed off the main actor (the engine); fakes use the default.
+    func toggleGlobalDSPBypassOffMain() async throws
     func setAuditionMode(_ mode: AuditionMode) throws
     func setMasterVolumeLevel(_ level: Double) throws
     func setMasterMuted(_ muted: Bool) throws
@@ -26,6 +28,10 @@ protocol PlaybackMenuEngine: AnyObject {
 extension AudioIOEngine: PlaybackMenuEngine {}
 
 extension PlaybackMenuEngine {
+    func toggleGlobalDSPBypassOffMain() async throws {
+        try setGlobalDSPBypassed(!playbackControlConfiguration.globalBypassed)
+    }
+
     func switchProcessingOff() { stop() }
 }
 
@@ -101,7 +107,7 @@ struct PlaybackMenuActions {
         case .stop:
             engine.switchProcessingOff()
         case .toggleBypass:
-            try engine.setGlobalDSPBypassed(!engine.playbackControlConfiguration.globalBypassed)
+            try await engine.toggleGlobalDSPBypassOffMain()  // E38 S24 (G90)
         case .toggleBeforeAfter:
             let now = engine.playbackControlConfiguration.auditionMode
             try engine.setAuditionMode(now == .reference ? .processed : .reference)
