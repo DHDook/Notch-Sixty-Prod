@@ -91,6 +91,8 @@ typedef struct n60_core_abi_info {
     uint32_t ancProbeResultSize;     /* sizeof(n60_anc_probe_result) */
     uint32_t ancLoopbackResultSize;  /* sizeof(n60_anc_loopback_result) */
     uint32_t ancPathBandSize;        /* sizeof(n60_anc_path_band) */
+    uint32_t mimoProbeCaptureSize;   /* E21 S15 part 3m (mimo v5), appended: sizeof(n60_mimo_probe_capture) */
+    uint32_t mimoSpatialStatsSize;   /* sizeof(n60_mimo_spatial_stats) */
 } n60_core_abi_info;
 
 /* Returns 1 and fills info, or 0 for a null pointer or a structSize smaller than the first two fields. */

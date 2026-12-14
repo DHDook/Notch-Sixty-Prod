@@ -128,22 +128,23 @@ enum MIMOTreatmentVerifier {
                 return (nil, nil, [.analysisFailed(phase: phase)])
             }
             var found: [MIMOTreatmentVerificationFailure] = []
-            var improvements: [Double] = []
+            // Ratios, comparable counts and the median improvement are libn60core's (`n60_mimo_decay_judge`, mimo v5).
+            let judged = judgeDecay(base, bands)
+            var pair = 0
             for seat in 0..<base.count {
-                var comparable = 0
-                for (before, after) in zip(base[seat], bands[seat]) {
-                    guard let b = before.seconds, let a = after.seconds, b > 0 else { continue }
-                    comparable += 1
-                    improvements.append(1 - a / b)
-                    if a / b > criteria.maximumBandWorseningRatio {
-                        found.append(.decayWorsened(phase: phase, seat: seat, bandHz: before.centreHz, ratio: a / b))
+                for (before, _) in zip(base[seat], bands[seat]) {
+                    let ratio = judged.ratios[pair]
+                    pair += 1
+                    if !ratio.isNaN, ratio > criteria.maximumBandWorseningRatio {
+                        found.append(.decayWorsened(phase: phase, seat: seat, bandHz: before.centreHz, ratio: ratio))
                     }
                 }
+                let comparable = Int(judged.comparable[seat])
                 if comparable < criteria.minimumReliableBandsPerSeat {
                     found.append(.decayNotReliable(phase: phase, seat: seat, comparableBands: comparable))
                 }
             }
-            let median = Self.median(improvements)
+            let median = judged.medianImprovement
             if let median, median < criteria.minimumMedianT30Improvement {
                 found.append(.decayNotShortened(phase: phase, medianImprovement: median))
             }
@@ -164,13 +165,15 @@ enum MIMOTreatmentVerifier {
                 result.measuredBands = m.bands
                 result.measuredMedianImprovement = m.improvement
                 if let pb = p.bands, let mb = m.bands {
-                    var differences: [Double] = []
+                    var predictedSeconds: [Double] = [], measuredSeconds: [Double] = []
                     for seat in 0..<pb.count {
                         for (a, b) in zip(pb[seat], mb[seat]) {
-                            if let x = a.seconds, let y = b.seconds, x > 0 { differences.append(abs(y - x) / x) }
+                            predictedSeconds.append(a.seconds ?? .nan)
+                            measuredSeconds.append(b.seconds ?? .nan)
                         }
                     }
-                    if let difference = median(differences), difference > criteria.maximumPredictionDisagreement {
+                    let difference = n60_mimo_decay_disagreement(predictedSeconds, measuredSeconds, UInt64(predictedSeconds.count))
+                    if !difference.isNaN, difference > criteria.maximumPredictionDisagreement {
                         failures.append(.predictionDisagrees(medianDifference: difference))
                     }
                 }
@@ -187,10 +190,27 @@ enum MIMOTreatmentVerifier {
         return result
     }
 
-    private static func median(_ values: [Double]) -> Double? {
-        guard !values.isEmpty else { return nil }
-        let sorted = values.sorted()
-        let mid = sorted.count / 2
-        return sorted.count.isMultiple(of: 2) ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid]
+    /// Pairs every seat's bands (zipped, as the failures are read) and judges them in libn60core.
+    private static func judgeDecay(
+        _ base: [[MIMOTreatmentDecayBand]], _ treated: [[MIMOTreatmentDecayBand]]
+    ) -> (ratios: [Double], comparable: [UInt32], medianImprovement: Double?) {
+        var before: [Double] = [], after: [Double] = [], pairs: [UInt32] = []
+        for seat in 0..<base.count {
+            pairs.append(UInt32(min(base[seat].count, treated[seat].count)))
+            for (b, a) in zip(base[seat], treated[seat]) {
+                before.append(b.seconds ?? .nan)
+                after.append(a.seconds ?? .nan)
+            }
+        }
+        var ratios = [Double](repeating: .nan, count: before.count)
+        var comparable = [UInt32](repeating: 0, count: base.count)
+        var median = Double.nan
+        let status = ratios.withUnsafeMutableBufferPointer { r in
+            comparable.withUnsafeMutableBufferPointer {
+                n60_mimo_decay_judge(before, after, pairs, UInt32(pairs.count), r.baseAddress, $0.baseAddress, &median)
+            }
+        }
+        guard status == N60_MIMO_OK else { return ([Double](repeating: .nan, count: before.count), comparable, nil) }
+        return (ratios, comparable, median.isNaN ? nil : median)
     }
 }

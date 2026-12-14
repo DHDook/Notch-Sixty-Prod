@@ -371,8 +371,8 @@ final class MIMOTreatmentController: ObservableObject {
             values += bands.filter { $0.flags & UInt32(N60_MEASURE_DECAY_FLAG_T30_RANGE) == 0 && $0.t30Seconds > 0 }.map(\.t30Seconds)
         }
         guard !values.isEmpty else { return 0.3 }
-        let sorted = values.sorted()
-        return min(max(sorted[sorted.count / 2], 0.15), 0.4)
+        let median = n60_mimo_upper_median(values, UInt64(values.count))
+        return median.isNaN ? 0.3 : min(max(median, 0.15), 0.4)
     }
 
     func design() async {
@@ -603,22 +603,15 @@ final class MIMOTreatmentController: ObservableObject {
     /// Magnitude of an impulse response on a log grid from 10 to 200 Hz (the verifier reads 20 to 150 Hz), by a direct sum with a
     /// rotating phasor, so a 384 kHz plant costs one multiply-add per sample and point. The spatial check needs this form (E19 S11).
     nonisolated static func transferFunction(of ir: [Float], sampleRate: Double, points: Int = 96) -> RoomCorrectionFrequencyResponse {
-        var frequencies: [Double] = [], magnitudes: [Double] = []
-        for index in 0..<points {
-            let hz = 10 * pow(20.0, Double(index) / Double(points - 1))
-            let step = 2 * Double.pi * hz / sampleRate
-            let rotateRe = cos(step), rotateIm = -sin(step)
-            var re = 0.0, im = 0.0, phaseRe = 1.0, phaseIm = 0.0
-            for sample in ir {
-                let x = Double(sample)
-                re += x * phaseRe
-                im += x * phaseIm
-                let nextRe = phaseRe * rotateRe - phaseIm * rotateIm
-                phaseIm = phaseRe * rotateIm + phaseIm * rotateRe
-                phaseRe = nextRe
+        // The maths is libn60core's (`n60_mimo_transfer_function`, mimo v5, E21 S15 part 3m).
+        let count = max(points, 2)
+        var frequencies = [Double](repeating: 0, count: count), magnitudes = [Double](repeating: 0, count: count)
+        _ = ir.withUnsafeBufferPointer { x in
+            frequencies.withUnsafeMutableBufferPointer { f in
+                magnitudes.withUnsafeMutableBufferPointer {
+                    n60_mimo_transfer_function(x.baseAddress, UInt64(x.count), sampleRate, UInt32(count), f.baseAddress, $0.baseAddress)
+                }
             }
-            frequencies.append(hz)
-            magnitudes.append(20 * log10(max((re * re + im * im).squareRoot(), 1e-12)))
         }
         return RoomCorrectionFrequencyResponse(frequenciesHz: frequencies, magnitudeDB: magnitudes, phaseRadians: nil)
     }
@@ -654,31 +647,40 @@ final class MIMOTreatmentController: ObservableObject {
     /// carries its own feed at the stage, so source s plays tau-delay of u_s plus the sum over r of E(s,r) through u_r. With
     /// `feeds` nil every source carries the same unit feed.
     nonisolated static func predictedFilters(filters: MIMOTreatmentFilterSet, feeds: [[Float]]?, rate: Double) throws -> (feed: [[Float]], treated: [[Float]]) {
-        let sources = filters.sourceCount
-        let taps = filters.tapCount
-        let tauIndex = Int((filters.tauSeconds * filters.lowRateHz).rounded())
         let unit: [Float] = [1]
-        let low: [[Float]] = try (0..<sources).map { source in
+        let low: [[Float]] = try (0..<filters.sourceCount).map { source in
             guard let feeds, source < feeds.count else { return unit }
             let decimated = MIMOUnroutedPlantModel.trimmed(try decimate(feeds[source], rate: rate))
             return Array(decimated.prefix(256))
         }
-        var treated: [[Float]] = []
-        for s in 0..<sources {
-            var f = [Float](repeating: 0, count: max(taps, tauIndex + 1) + 256)
-            for (t, v) in low[s].enumerated() { f[tauIndex + t] += v }
-            for r in 0..<sources {
-                let base = (s * sources + r) * taps
-                let u = low[r]
-                for t in 0..<taps {
-                    let e = filters.taps[base + t]
-                    if e == 0 { continue }
-                    for (k, v) in u.enumerated() { f[t + k] += e * v }
+        return (low, try sourceFilters(filters: filters, lowFeeds: low, solo: nil, withDelta: true))
+    }
+
+    /// The low-rate filter of every source under the delta model (`n60_mimo_source_filters`, mimo v5): each active source plays its
+    /// own feed delayed by tau, plus (with the delta) E(s, r) through the feed of every active r. `solo` nil makes every source
+    /// active; otherwise only that one. `lowFeeds` holds one feed (at most 256 samples) per source.
+    nonisolated static func sourceFilters(
+        filters: MIMOTreatmentFilterSet, lowFeeds: [[Float]], solo: Int?, withDelta: Bool
+    ) throws -> [[Float]] {
+        let sources = filters.sourceCount
+        let length = Int(n60_mimo_source_filter_length(UInt32(filters.tapCount), filters.tauSeconds, filters.lowRateHz))
+        guard lowFeeds.count == sources, length > 0, filters.taps.count == sources * sources * filters.tapCount else { throw MIMORoomTreatmentCoreDesignError.core(N60_MIMO_ERR_ARGUMENT) }
+        let flat = lowFeeds.flatMap { $0 }
+        let lengths = lowFeeds.map { UInt32($0.count) }
+        var out = [Float](repeating: 0, count: length * sources)
+        let status = filters.taps.withUnsafeBufferPointer { delta in
+            flat.withUnsafeBufferPointer { feeds in
+                lengths.withUnsafeBufferPointer { counts in
+                    out.withUnsafeMutableBufferPointer {
+                        n60_mimo_source_filters(
+                            delta.baseAddress, UInt32(sources), UInt32(filters.tapCount), filters.tauSeconds, filters.lowRateHz,
+                            feeds.baseAddress, counts.baseAddress, Int32(solo ?? -1), withDelta ? 1 : 0, $0.baseAddress, UInt64($0.count))
+                    }
                 }
             }
-            treated.append(f)
         }
-        return (low, treated)
+        guard status == N60_MIMO_OK else { throw MIMORoomTreatmentCoreDesignError.core(status) }
+        return (0..<sources).map { Array(out[($0 * length)..<(($0 + 1) * length)]) }
     }
 
     private func predict(
@@ -952,17 +954,17 @@ final class MIMOTreatmentController: ObservableObject {
         let ratios = readback?.boundRatios
         let peaks = readback?.deltaPeaks
         let live = (readback?.state ?? 0) != 0
-        func db(_ value: Float?, _ scale: Double) -> Double? {
+        func db(_ value: Float?, _ power: Bool) -> Double? {
             guard live, let value, value > 0 else { return nil }
-            return scale * log10(Double(value))
+            return power ? n60_measure_power_to_db(Double(value)) : n60_measure_gain_to_db(Double(value))
         }
         readout = rows.map { row in
             let slot = designedRoutedSlots[row.lane] ?? treatment.stage?.sourceLanes.firstIndex(of: row.lane)
             return SourceReadout(
                 id: row.lane, name: row.name, included: row.included, headroomBudgetDB: designedBudgets[row.lane],
                 designedPeakGainDB: designedPeaks[row.lane], designedThermalDB: designedThermal[row.lane],
-                liveBoundRatioDB: slot.flatMap { db(ratios?[safe: $0], 10) },
-                livePeakDeltaDBFS: slot.flatMap { db(peaks?[safe: $0], 20) })
+                liveBoundRatioDB: slot.flatMap { db(ratios?[safe: $0], true) },
+                livePeakDeltaDBFS: slot.flatMap { db(peaks?[safe: $0], false) })
         }
         if let lastRefusal = treatment.lastRefusal, armMessage == nil, !treatment.isArmed { armMessage = lastRefusal.localizedDescription }
     }
@@ -1000,22 +1002,29 @@ final class MIMOTreatmentController: ObservableObject {
 
     /// The decay analyser needs at least 8 kHz; the low rate is 2.7 to 3 kHz for the 44.1/48 families, so the bass
     /// responses are interpolated by the smallest integer that reaches it (the band of interest is far below the low rate).
-    nonisolated static func analysisFactor(lowRateHz: Double) -> Int { max(1, Int((8_000 / max(lowRateHz, 1)).rounded(.up))) }
+    nonisolated static func analysisFactor(lowRateHz: Double) -> Int { Int(n60_mimo_analysis_factor(lowRateHz)) }
 
+    /// Linear interpolation by `factor` (`n60_mimo_upsample_linear`, mimo v5).
     nonisolated static func upsample(_ input: [Float], by factor: Int) -> [Float] {
         guard factor > 1, input.count > 1 else { return input }
         var out = [Float](repeating: 0, count: (input.count - 1) * factor + 1)
-        for i in 0..<(input.count - 1) {
-            for k in 0..<factor { out[i * factor + k] = input[i] + (input[i + 1] - input[i]) * Float(k) / Float(factor) }
+        let written = input.withUnsafeBufferPointer { x in
+            out.withUnsafeMutableBufferPointer {
+                n60_mimo_upsample_linear(x.baseAddress, UInt64(x.count), UInt32(factor), $0.baseAddress, UInt64($0.count))
+            }
         }
-        out[out.count - 1] = input[input.count - 1]
-        return out
+        return written == UInt64(out.count) ? out : input
     }
 
+    /// The sample-wise sum of responses of any lengths (`n60_mimo_accumulate`).
     nonisolated static func sum(_ responses: [[Float]]) -> [Float] {
         let length = responses.map(\.count).max() ?? 0
         var out = [Float](repeating: 0, count: length)
-        for response in responses { for (i, v) in response.enumerated() { out[i] += v } }
+        out.withUnsafeMutableBufferPointer { acc in
+            for response in responses {
+                response.withUnsafeBufferPointer { n60_mimo_accumulate(acc.baseAddress, $0.baseAddress, UInt64($0.count)) }
+            }
+        }
         return out
     }
 
@@ -1033,9 +1042,10 @@ final class MIMOTreatmentController: ObservableObject {
     }
 
     private static func median(_ bands: [MIMOTreatmentDecayBand]?) -> Double? {
-        let values = (bands ?? []).compactMap(\.seconds).sorted()
+        let values = (bands ?? []).compactMap(\.seconds)
         guard !values.isEmpty else { return nil }
-        return values[values.count / 2]
+        let median = n60_mimo_upper_median(values, UInt64(values.count))
+        return median.isFinite ? median : nil
     }
 }
 

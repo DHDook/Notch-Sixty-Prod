@@ -148,29 +148,19 @@ enum MIMOTreatmentProbeEvaluator {
         return levelsDB(lowRateResponse: decimated, rate: low.lowRateHz)
     }
 
+    /// The Goertzel band levels are libn60core's (`n60_mimo_third_octave_levels_db`, mimo v5, E21 S15 part 3m).
     private static func levelsDB(lowRateResponse decimated: [Float], rate: Double) -> [Double]? {
         guard !decimated.isEmpty else { return nil }
-        let x = decimated.prefix(Int(rate)).map(Double.init)
-        var levels: [Double] = []
-        for center in MIMOTreatmentProbeLimits.bandCentersHz {
-            var power = 0.0
-            for k in -2...2 {
-                let f = center * pow(2, Double(k) / 12)
-                let w = 2 * Double.pi * f / rate
-                let c = 2 * cos(w)
-                var s1 = 0.0, s2 = 0.0
-                for v in x {
-                    let s0 = v + c * s1 - s2
-                    s2 = s1
-                    s1 = s0
+        let centres = MIMOTreatmentProbeLimits.bandCentersHz
+        var levels = [Double](repeating: 0, count: centres.count)
+        let status = decimated.withUnsafeBufferPointer { x in
+            centres.withUnsafeBufferPointer { c in
+                levels.withUnsafeMutableBufferPointer {
+                    n60_mimo_third_octave_levels_db(x.baseAddress, UInt64(x.count), rate, c.baseAddress, UInt32(c.count), $0.baseAddress)
                 }
-                power += s1 * s1 + s2 * s2 - c * s1 * s2
             }
-            power /= 5
-            guard power > 0, power.isFinite else { return nil }
-            levels.append(10 * log10(power))
         }
-        return levels
+        return status == N60_MIMO_OK ? levels : nil
     }
 
     /// Every SQ5 failure of the probe (empty means it passed). `session` is the ended probe; nil or not completed is a failure.

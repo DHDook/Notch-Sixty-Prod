@@ -57,6 +57,8 @@ int main(void) {
     CHECK(info.ancProbeResultSize == sizeof(n60_anc_probe_result), "anc probe size");
     CHECK(info.ancLoopbackResultSize == sizeof(n60_anc_loopback_result), "anc loopback size");
     CHECK(info.ancPathBandSize == sizeof(n60_anc_path_band), "anc path band size");
+    CHECK(info.mimoProbeCaptureSize == sizeof(n60_mimo_probe_capture), "mimo probe capture size");
+    CHECK(info.mimoSpatialStatsSize == sizeof(n60_mimo_spatial_stats), "mimo spatial stats size");
     CHECK(n60_core_abi(NULL, sizeof info) == 0, "null");
     CHECK(n60_core_abi(&info, 4) == 0, "truncated");
     memset(&info, 0xAB, sizeof info);

@@ -146,131 +146,60 @@ struct MIMORoomTreatmentVerifier: Sendable {
             throw MIMORoomTreatmentVerificationError.noSources
         }
 
-        let frequencies = Self.logFrequencyGrid(
+        let frequencies = try Self.logFrequencyGrid(
             minimumHz: configuration.minimumFrequencyHz,
             maximumHz: configuration.maximumFrequencyHz,
             count: configuration.frequencyCount
         )
-        let totalSeatWeight = includedSeats.reduce(0.0) { $0 + $1.weight }
 
-        var sourceReports: [MIMORoomTreatmentSourceVerification] = []
-        sourceReports.reserveCapacity(sources.count)
-
-        var aggregateBaselineSquared = 0.0
-        var aggregateTreatedSquared = 0.0
-        var aggregatePointCount = 0
-        var globalMaxMeanShift = 0.0
-        var globalWorstSeatIncrease = 0.0
-
+        // Seat levels per (source, frequency, seat); the weighted means, spatial RMS errors, mean shifts and seat-error
+        // increases are libn60core's (`n60_mimo_spatial_stats_compute`, mimo v5, E21 S15 part 3m).
+        var baselineLevels: [Double] = []
+        var treatedLevels: [Double] = []
+        baselineLevels.reserveCapacity(sources.count * frequencies.count * includedSeats.count)
+        treatedLevels.reserveCapacity(baselineLevels.capacity)
         for source in sources {
-            var sourceBaselineSquared = 0.0
-            var sourceTreatedSquared = 0.0
-            var sourcePointCount = 0
-            var sourceMaxMeanShift = 0.0
-            var sourceWorstSeatIncrease = 0.0
-
             let baselineResponses = try includedSeats.map { seat in
-                try Self.response(
-                    phase: "baseline",
-                    seat: seat,
-                    source: source,
-                    measurements: baselineMeasurements,
-                    sampleRate: sampleRate
-                )
+                try Self.response(phase: "baseline", seat: seat, source: source,
+                                  measurements: baselineMeasurements, sampleRate: sampleRate)
             }
             let treatedResponses = try includedSeats.map { seat in
-                try Self.response(
-                    phase: "treated",
-                    seat: seat,
-                    source: source,
-                    measurements: treatedMeasurements,
-                    sampleRate: sampleRate
-                )
+                try Self.response(phase: "treated", seat: seat, source: source,
+                                  measurements: treatedMeasurements, sampleRate: sampleRate)
             }
-
-            for frequency in frequencies {
-                var baselineLevels: [Double] = []
-                var treatedLevels: [Double] = []
-                baselineLevels.reserveCapacity(includedSeats.count)
-                treatedLevels.reserveCapacity(includedSeats.count)
-
-                for seatIndex in includedSeats.indices {
-                    baselineLevels.append(
-                        try Self.interpolateMagnitudeDB(
-                            baselineResponses[seatIndex],
-                            at: frequency
-                        )
-                    )
-                    treatedLevels.append(
-                        try Self.interpolateMagnitudeDB(
-                            treatedResponses[seatIndex],
-                            at: frequency
-                        )
-                    )
+            let baseline = try baselineResponses.map { try Self.interpolateMagnitudeDB($0, at: frequencies) }
+            let treated = try treatedResponses.map { try Self.interpolateMagnitudeDB($0, at: frequencies) }
+            for f in frequencies.indices {
+                for seat in includedSeats.indices {
+                    baselineLevels.append(baseline[seat][f])
+                    treatedLevels.append(treated[seat][f])
                 }
-
-                let baselineMean = zip(includedSeats, baselineLevels).reduce(0.0) {
-                    $0 + $1.0.weight * $1.1
-                } / totalSeatWeight
-                let treatedMean = zip(includedSeats, treatedLevels).reduce(0.0) {
-                    $0 + $1.0.weight * $1.1
-                } / totalSeatWeight
-                let meanShift = abs(treatedMean - baselineMean)
-                sourceMaxMeanShift = max(sourceMaxMeanShift, meanShift)
-                globalMaxMeanShift = max(globalMaxMeanShift, meanShift)
-
-                for seatIndex in includedSeats.indices {
-                    let weight = includedSeats[seatIndex].weight / totalSeatWeight
-                    let baselineError = baselineLevels[seatIndex] - baselineMean
-                    let treatedUniformityError = treatedLevels[seatIndex] - treatedMean
-                    let treatedTargetError = treatedLevels[seatIndex] - baselineMean
-                    let seatErrorIncrease =
-                        abs(treatedTargetError) - abs(baselineError)
-
-                    sourceBaselineSquared += weight * baselineError * baselineError
-                    sourceTreatedSquared +=
-                        weight * treatedUniformityError * treatedUniformityError
-                    aggregateBaselineSquared +=
-                        weight * baselineError * baselineError
-                    aggregateTreatedSquared +=
-                        weight * treatedUniformityError * treatedUniformityError
-
-                    sourceWorstSeatIncrease = max(
-                        sourceWorstSeatIncrease,
-                        seatErrorIncrease
-                    )
-                    globalWorstSeatIncrease = max(
-                        globalWorstSeatIncrease,
-                        seatErrorIncrease
-                    )
-                }
-
-                sourcePointCount += 1
-                aggregatePointCount += 1
             }
-
-            let baselineRMS = sqrt(
-                sourceBaselineSquared / Double(max(sourcePointCount, 1))
-            )
-            let treatedRMS = sqrt(
-                sourceTreatedSquared / Double(max(sourcePointCount, 1))
-            )
-            sourceReports.append(MIMORoomTreatmentSourceVerification(
-                source: source,
-                baselineSpatialRMSErrorDB: baselineRMS,
-                treatedSpatialRMSErrorDB: treatedRMS,
-                spatialRMSErrorImprovementDB: baselineRMS - treatedRMS,
-                maximumAbsoluteMeanLevelShiftDB: sourceMaxMeanShift,
-                worstSeatErrorIncreaseDB: sourceWorstSeatIncrease
-            ))
         }
+        let weights = includedSeats.map(\.weight)
+        var perSource = [n60_mimo_spatial_stats](repeating: n60_mimo_spatial_stats(), count: sources.count)
+        var aggregate = n60_mimo_spatial_stats()
+        let status = perSource.withUnsafeMutableBufferPointer {
+            n60_mimo_spatial_stats_compute(
+                baselineLevels, treatedLevels, weights, UInt32(sources.count), UInt32(frequencies.count),
+                UInt32(includedSeats.count), $0.baseAddress, &aggregate)
+        }
+        guard status == N60_MIMO_OK else { throw MIMORoomTreatmentVerificationError.invalidConfiguration }
 
-        let baselineRMS = sqrt(
-            aggregateBaselineSquared / Double(max(aggregatePointCount, 1))
-        )
-        let treatedRMS = sqrt(
-            aggregateTreatedSquared / Double(max(aggregatePointCount, 1))
-        )
+        let sourceReports = zip(sources, perSource).map { source, stats in
+            MIMORoomTreatmentSourceVerification(
+                source: source,
+                baselineSpatialRMSErrorDB: stats.baseline_rms_db,
+                treatedSpatialRMSErrorDB: stats.treated_rms_db,
+                spatialRMSErrorImprovementDB: stats.baseline_rms_db - stats.treated_rms_db,
+                maximumAbsoluteMeanLevelShiftDB: stats.max_mean_shift_db,
+                worstSeatErrorIncreaseDB: stats.worst_seat_increase_db
+            )
+        }
+        let baselineRMS = aggregate.baseline_rms_db
+        let treatedRMS = aggregate.treated_rms_db
+        let globalMaxMeanShift = aggregate.max_mean_shift_db
+        let globalWorstSeatIncrease = aggregate.worst_seat_increase_db
         let improvement = baselineRMS - treatedRMS
         let accepted =
             improvement >= configuration.minimumSpatialRMSErrorImprovementDB
@@ -333,55 +262,32 @@ struct MIMORoomTreatmentVerifier: Sendable {
         return response
     }
 
+    /// The response's level at each frequency, linear in log frequency between its points and held beyond its ends
+    /// (`n60_mimo_interp_log_db`, mimo v5).
     private static func interpolateMagnitudeDB(
         _ response: RoomCorrectionFrequencyResponse,
-        at frequency: Double
-    ) throws -> Double {
-        let frequencies = response.frequenciesHz
-        let values = response.magnitudeDB
-        guard frequencies.count == values.count,
-              frequencies.count >= 2,
-              frequency.isFinite,
-              frequency > 0 else {
+        at frequencies: [Double]
+    ) throws -> [Double] {
+        guard response.frequenciesHz.count == response.magnitudeDB.count else {
             throw MIMORoomTreatmentVerificationError.invalidConfiguration
         }
-        if frequency <= frequencies[0] { return values[0] }
-        if frequency >= frequencies[frequencies.count - 1] {
-            return values[values.count - 1]
+        var out = [Double](repeating: 0, count: frequencies.count)
+        let status = out.withUnsafeMutableBufferPointer {
+            n60_mimo_interp_log_db(
+                response.frequenciesHz, response.magnitudeDB, UInt64(response.frequenciesHz.count),
+                frequencies, UInt64(frequencies.count), $0.baseAddress)
         }
-
-        var lower = 0
-        var upper = frequencies.count - 1
-        while upper - lower > 1 {
-            let midpoint = (lower + upper) / 2
-            if frequencies[midpoint] <= frequency {
-                lower = midpoint
-            } else {
-                upper = midpoint
-            }
-        }
-        let lowHz = frequencies[lower]
-        let highHz = frequencies[upper]
-        guard lowHz > 0, highHz > lowHz else {
-            throw MIMORoomTreatmentVerificationError.invalidConfiguration
-        }
-        let fraction =
-            log(frequency / lowHz) / log(highHz / lowHz)
-        return values[lower] + (values[upper] - values[lower]) * fraction
+        guard status == N60_MIMO_OK else { throw MIMORoomTreatmentVerificationError.invalidConfiguration }
+        return out
     }
 
-    private static func logFrequencyGrid(
-        minimumHz: Double,
-        maximumHz: Double,
-        count: Int
-    ) -> [Double] {
-        let ratio = maximumHz / minimumHz
-        return (0..<count).map { index in
-            minimumHz * pow(
-                ratio,
-                Double(index) / Double(count - 1)
-            )
+    private static func logFrequencyGrid(minimumHz: Double, maximumHz: Double, count: Int) throws -> [Double] {
+        var out = [Double](repeating: 0, count: count)
+        let status = out.withUnsafeMutableBufferPointer {
+            n60_mimo_log_frequency_grid(minimumHz, maximumHz, UInt32(count), $0.baseAddress)
         }
+        guard status == N60_MIMO_OK else { throw MIMORoomTreatmentVerificationError.invalidConfiguration }
+        return out
     }
 }
 

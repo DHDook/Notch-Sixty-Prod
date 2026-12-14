@@ -383,63 +383,33 @@ enum MIMORoutedTreatmentPlanner {
         return chains
     }
 
-    /// Drops the silent tail so plants stay short; keeps at least one sample.
+    /// Drops the silent tail so plants stay short; keeps at least one sample (`n60_mimo_trimmed_length`, mimo v5).
     private static func trimmedTail(_ response: [Float]) -> [Float] {
-        let peak = response.map { abs($0) }.max() ?? 0
-        guard peak > 0 else { return [0] }
-        let floor = peak * 1e-6
-        var end = response.count
-        while end > 1, abs(response[end - 1]) < floor { end -= 1 }
-        return Array(response[..<end])
+        let length = Int(n60_mimo_trimmed_length(response, UInt64(response.count), 1e-6))
+        return length == 0 ? [0] : Array(response[..<length])
     }
 
-    // MARK: Spectral helpers (direct evaluation: a few dozen frequencies, so no FFT)
+    // MARK: Spectral helpers (libn60core, mimo v5, E21 S15 part 3m: direct evaluation at a few dozen frequencies, so no FFT)
 
     static func magnitudeDB(_ response: [Float], hz: Double, sampleRate: Double) -> Double {
-        guard !response.isEmpty else { return -200 }
-        let w = 2 * Double.pi * hz / sampleRate
-        let c = cos(w), s = sin(w)
-        var re = 0.0, im = 0.0
-        var pr = 1.0, pi = 0.0
-        for sample in response {
-            let x = Double(sample)
-            re += x * pr
-            im -= x * pi
-            let next = pr * c - pi * s
-            pi = pr * s + pi * c
-            pr = next
-        }
-        return 20 * log10(max(1e-10, (re * re + im * im).squareRoot()))
+        n60_mimo_magnitude_db(response, UInt64(response.count), hz, sampleRate)
     }
 
     static func grid(from low: Double, to high: Double, perOctave: Double) -> [Double] {
-        guard high > low, low > 0 else { return [low] }
-        let count = max(2, Int((log2(high / low) * perOctave).rounded(.up)) + 1)
-        return (0..<count).map { low * pow(high / low, Double($0) / Double(count - 1)) }
+        let count = n60_mimo_planner_grid(low, high, perOctave, nil, 0)
+        var out = [Double](repeating: 0, count: Int(count))
+        _ = out.withUnsafeMutableBufferPointer { n60_mimo_planner_grid(low, high, perOctave, $0.baseAddress, count) }
+        return out
     }
 
     /// Highest gain (dB) of a chain between two frequencies.
     static func maximumGainDB(_ response: [Float], lowHz: Double, highHz: Double, sampleRate: Double) -> Double {
-        grid(from: lowHz, to: highHz, perOctave: 12).map { magnitudeDB(response, hz: $0, sampleRate: sampleRate) }.max() ?? -200
+        n60_mimo_max_gain_db(response, UInt64(response.count), lowHz, highHz, sampleRate)
     }
 
     /// The frequency (Hz) below which a raw capture falls more than 10 dB under its 80-150 Hz level, scanning down from 80 Hz;
     /// 0 when it does not fall that far above 10 Hz.
     static func minusTenDBPoint(of capture: [Float], sampleRate: Double) -> Double {
-        let reference = grid(from: 80, to: 150, perOctave: 6).map { magnitudeDB(capture, hz: $0, sampleRate: sampleRate) }.sorted()
-        guard !reference.isEmpty else { return 0 }
-        let level = reference[reference.count / 2] - 10
-        let scan = grid(from: 10, to: 80, perOctave: 12).reversed()
-        var previous: (hz: Double, db: Double)?
-        for hz in scan {
-            let db = magnitudeDB(capture, hz: hz, sampleRate: sampleRate)
-            if db < level {
-                guard let previous else { return hz }
-                let t = (previous.db - level) / max(1e-9, previous.db - db)
-                return previous.hz * pow(hz / previous.hz, min(max(t, 0), 1))
-            }
-            previous = (hz, db)
-        }
-        return 0
+        n60_mimo_minus_ten_db_point(capture, UInt64(capture.count), sampleRate)
     }
 }

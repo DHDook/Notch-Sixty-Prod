@@ -108,34 +108,18 @@ enum MIMOTreatmentSelfQualificationEvidenceBuilder {
     /// In-band SNR per third octave: the response is band-passed (RBJ biquad, one third octave wide); the signal is the largest
     /// filtered sample in the first 0.3 s and the noise is the RMS of the last quarter, which must be at least 80 ms long.
     /// Reverberant tail left in that quarter counts as noise, so the figure errs low. Nil when the response is too short.
+    /// The maths is libn60core's (`n60_mimo_band_snr_db`, mimo v5, E21 S15 part 3m).
     static func thirdOctaveSNRDB(_ low: [Float], lowRateHz: Double, centres: [Double]) -> [Double]? {
-        let tail = max(Int(Double(low.count) * noiseTailFraction), 1)
-        guard Double(tail) / lowRateHz >= minimumNoiseTailSeconds, !centres.isEmpty else { return nil }
-        let signalEnd = min(low.count - tail, max(1, Int(signalWindowSeconds * lowRateHz)))
-        var out: [Double] = []
-        for centre in centres {
-            guard centre < 0.45 * lowRateHz else { return nil }
-            let w0 = 2 * Double.pi * centre / lowRateHz
-            let bandwidth = 1.0 / 3.0
-            let alpha = sin(w0) * sinh(log(2.0) / 2 * bandwidth * w0 / sin(w0))
-            let a0 = 1 + alpha
-            let b0 = alpha / a0, b2 = -alpha / a0
-            let a1 = -2 * cos(w0) / a0, a2 = (1 - alpha) / a0
-            var x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0
-            var peak = 0.0, noise = 0.0
-            let tailStart = low.count - tail
-            for (n, sample) in low.enumerated() {
-                let x = Double(sample)
-                let y = b0 * x + b2 * x2 - a1 * y1 - a2 * y2
-                x2 = x1; x1 = x; y2 = y1; y1 = y
-                if n < signalEnd { peak = max(peak, abs(y)) }
-                if n >= tailStart { noise += y * y }
+        guard !centres.isEmpty else { return nil }
+        var out = [Double](repeating: 0, count: centres.count)
+        let status = low.withUnsafeBufferPointer { x in
+            centres.withUnsafeBufferPointer { c in
+                out.withUnsafeMutableBufferPointer {
+                    n60_mimo_band_snr_db(x.baseAddress, UInt64(x.count), lowRateHz, c.baseAddress, UInt32(c.count), $0.baseAddress)
+                }
             }
-            let rms = (noise / Double(tail)).squareRoot()
-            guard peak > 0 else { out.append(0); continue }
-            out.append(rms > 0 ? 20 * log10(peak / rms) : 200)
         }
-        return out
+        return status == N60_MIMO_OK ? out : nil
     }
 
     // MARK: Excursion (SQ4)
@@ -143,39 +127,14 @@ enum MIMOTreatmentSelfQualificationEvidenceBuilder {
     /// How fast the designed effort of `source` (the delta it adds, over every feed) falls below `limitHz`, in dB per octave: the
     /// worst of its level at the limit against the level one, two and three octaves lower. Each level is the mean power at five
     /// frequencies within a sixth of an octave of the point. A source whose design adds nothing at the limit adds nothing below it
-    /// either, and reports a slope far above the criterion.
+    /// either, and reports a slope far above the criterion. The maths is libn60core's (`n60_mimo_effort_slope_db_per_octave`).
     static func effortSlopeDBPerOctave(_ filters: MIMOTreatmentFilterSet, source: Int, limitHz: Double) -> Double {
-        guard limitHz.isFinite, limitHz > 0, source < filters.sourceCount else { return 0 }
-        let reference = effortPower(filters, source: source, centreHz: limitHz)
-        guard reference > 1e-14 else { return 120 }
-        var slope = Double.infinity
-        for octaves in 1...3 {
-            let below = effortPower(filters, source: source, centreHz: limitHz / pow(2, Double(octaves)))
-            let drop = 10 * log10(reference / max(below, 1e-18)) / Double(octaves)
-            slope = min(slope, drop)
+        guard source >= 0, source < filters.sourceCount,
+              filters.taps.count == filters.sourceCount * filters.sourceCount * filters.tapCount else { return 0 }
+        return filters.taps.withUnsafeBufferPointer {
+            n60_mimo_effort_slope_db_per_octave(
+                $0.baseAddress, UInt32(filters.sourceCount), UInt32(filters.tapCount), filters.lowRateHz, UInt32(source), limitHz)
         }
-        return slope
-    }
-
-    private static func effortPower(_ filters: MIMOTreatmentFilterSet, source: Int, centreHz: Double) -> Double {
-        var total = 0.0
-        for k in -2...2 {
-            let hz = centreHz * pow(2, Double(k) / 12)
-            let w = 2 * Double.pi * hz / filters.lowRateHz
-            guard hz < 0.5 * filters.lowRateHz else { continue }
-            for feed in 0..<filters.sourceCount {
-                let base = (source * filters.sourceCount + feed) * filters.tapCount
-                var re = 0.0, im = 0.0
-                for t in 0..<filters.tapCount {
-                    let tap = Double(filters.taps[base + t])
-                    if tap == 0 { continue }
-                    re += tap * cos(w * Double(t))
-                    im -= tap * sin(w * Double(t))
-                }
-                total += re * re + im * im
-            }
-        }
-        return total / 5
     }
 
     // MARK: Predicted treated response (SQ3)
@@ -190,27 +149,15 @@ enum MIMOTreatmentSelfQualificationEvidenceBuilder {
         sources: [MultichannelCalibrationSource], seats: [MultichannelCalibrationSeat], sampleRate: Double
     ) throws -> MIMORoomTreatmentVerificationReport {
         let count = filters.sourceCount
-        let tauIndex = Int((filters.tauSeconds * filters.lowRateHz).rounded())
         let lowFeeds: [[Float]] = try (0..<count).map { source in
             guard source < feeds.count else { return [1] }
             return Array(MIMOUnroutedPlantModel.trimmed(try MIMOTreatmentController.decimate(feeds[source], rate: sampleRate)).prefix(256))
         }
         let lowPlants: [[[Float]]] = try plants.map { try $0.map { try MIMOTreatmentController.decimate($0, rate: sampleRate) } }
 
-        func outputs(solo r: Int, withDelta: Bool) -> [[Float]] {
-            (0..<count).map { s in
-                var f = [Float](repeating: 0, count: max(filters.tapCount, tauIndex + 1) + 256)
-                if s == r { for (t, v) in lowFeeds[r].enumerated() { f[tauIndex + t] += v } }
-                if withDelta {
-                    let base = (s * count + r) * filters.tapCount
-                    for t in 0..<filters.tapCount {
-                        let e = filters.taps[base + t]
-                        if e == 0 { continue }
-                        for (k, v) in lowFeeds[r].enumerated() { f[t + k] += e * v }
-                    }
-                }
-                return f
-            }
+        func outputs(solo r: Int, withDelta: Bool) throws -> [[Float]] {
+            try MIMOTreatmentController.sourceFilters(
+                filters: filters, lowFeeds: lowFeeds, solo: r, withDelta: withDelta)
         }
 
         var baseline: [MultichannelCalibrationMeasurement] = []
@@ -219,8 +166,8 @@ enum MIMOTreatmentSelfQualificationEvidenceBuilder {
         let seatList = seats.filter { $0.included && $0.weight > 0 }
         for r in 0..<count where included[r] {
             used.append(sources[r])
-            let before = outputs(solo: r, withDelta: false)
-            let after = outputs(solo: r, withDelta: true)
+            let before = try outputs(solo: r, withDelta: false)
+            let after = try outputs(solo: r, withDelta: true)
             for (index, seat) in seatList.enumerated() {
                 let seatPlants = (0..<count).map { lowPlants[$0][index] }
                 for (filtersForSeat, isTreated) in [(before, false), (after, true)] {
