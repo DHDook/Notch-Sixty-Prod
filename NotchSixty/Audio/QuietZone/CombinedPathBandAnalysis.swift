@@ -20,71 +20,27 @@ struct CombinedPathBand: Equatable, Sendable {
     /// Anti-noise delay for the band, seconds. nil when the sweep put too little energy in the band.
     var delaySeconds: Double?
 
-    var gainDB: Double { 20 * log10(max(gain, 1e-12)) }
+    var gainDB: Double { n60_anc_amplitude_db_floor(gain, 1e-12) }
 }
 
 enum CombinedPathBandAnalyzer {
-    /// Third-octave centres 20-500 Hz (design 5).
+    /// Third-octave centres 20-500 Hz (design 5); the core walks the same grid.
     static let centersHz: [Double] = (0...28).map { 20.0 * pow(10.0, Double($0) / 10.0) }
         .filter { $0 <= 505.0 }
     /// A band more than this far below the strongest band has no usable delay.
-    static let silenceFloorDB = -50.0
-    static let frequenciesPerBand = 9
+    static let silenceFloorDB = N60_ANC_PATH_SILENCE_FLOOR_DB
+    static let frequenciesPerBand = Int(N60_ANC_PATH_BAND_FREQUENCIES)
 
+    /// E21 S15 part 3l: the band DFTs, group delays and silence floor run in the core (n60_anc_combined_path_bands).
     static func analyze(impulseResponse h: [Float], sampleRate: Double) -> [CombinedPathBand] {
-        guard sampleRate > 0, sampleRate.isFinite, !h.isEmpty, h.allSatisfy(\.isFinite) else { return [] }
-        let edge = pow(2.0, 1.0 / 6.0)
-        var bands: [CombinedPathBand] = []
-        var energies: [Double] = []
-        var delays: [Double] = []
-        for center in centersHz {
-            let low = center / edge, high = center * edge
-            var weightSum = 0.0, weightedDelay = 0.0, magSum = 0.0
-            for k in 0..<frequenciesPerBand {
-                let f = low + (high - low) * Double(k) / Double(frequenciesPerBand - 1)
-                let (h0, h1) = dft(h, frequency: f, sampleRate: sampleRate)
-                let power = h0.re * h0.re + h0.im * h0.im
-                guard power > 0 else { continue }
-                // Re(H1 / H0) = (H1 . conj(H0)) / |H0|^2, where H1 is the DFT of n * h[n].
-                let tau = (h1.re * h0.re + h1.im * h0.im) / power / sampleRate
-                weightSum += power
-                weightedDelay += power * tau
-                magSum += power.squareRoot()
-            }
-            let meanPower = weightSum / Double(frequenciesPerBand)
-            energies.append(meanPower)
-            delays.append(weightSum > 0 ? weightedDelay / weightSum : 0)
-            bands.append(CombinedPathBand(
-                centerHz: center, lowHz: low, highHz: high, gain: magSum / Double(frequenciesPerBand), delaySeconds: nil))
+        var out = [n60_anc_path_band](repeating: n60_anc_path_band(), count: Int(N60_ANC_PATH_BAND_CAPACITY))
+        let count = Int(n60_anc_combined_path_bands(h, UInt32(h.count), sampleRate, &out, UInt32(out.count)))
+        return out.prefix(count).map { band in
+            CombinedPathBand(
+                centerHz: band.centerHz, lowHz: band.lowHz, highHz: band.highHz, gain: band.gain,
+                delaySeconds: band.delaySeconds.isNaN ? nil : band.delaySeconds
+            )
         }
-        guard let peak = energies.max(), peak > 0 else { return bands }
-        let floor = peak * pow(10.0, silenceFloorDB / 10.0)
-        for i in bands.indices where energies[i] >= floor { bands[i].delaySeconds = delays[i] }
-        return bands
-    }
-
-    private struct Complex { var re = 0.0, im = 0.0 }
-
-    /// DFT of h[n] and of n*h[n] at one frequency, by rotation recurrence (no per-sample trigonometry).
-    private static func dft(_ h: [Float], frequency: Double, sampleRate: Double) -> (Complex, Complex) {
-        let w = 2.0 * Double.pi * frequency / sampleRate
-        let cw = cos(w), sw = -sin(w)  // e^{-jw}
-        var cr = 1.0, ci = 0.0
-        var a = Complex(), b = Complex()
-        for n in 0..<h.count {
-            let x = Double(h[n])
-            a.re += x * cr; a.im += x * ci
-            let y = x * Double(n)
-            b.re += y * cr; b.im += y * ci
-            let nr = cr * cw - ci * sw
-            ci = cr * sw + ci * cw
-            cr = nr
-            if n & 0x3FFF == 0x3FFF {  // renormalise against drift on long responses
-                let m = (cr * cr + ci * ci).squareRoot()
-                cr /= m; ci /= m
-            }
-        }
-        return (a, b)
     }
 }
 
@@ -169,8 +125,7 @@ enum OpenPreoutCheck {
     }
 
     private static func median(_ values: [Double]) -> Double {
-        let sorted = values.sorted()
-        let n = sorted.count
-        return n % 2 == 1 ? sorted[n / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2
+        var scratch = values
+        return n60_measure_median(&scratch, UInt64(scratch.count))
     }
 }

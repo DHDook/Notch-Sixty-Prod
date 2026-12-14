@@ -45,61 +45,15 @@ struct QuietZoneFeedForwardProbeDetector: Sendable {
               recorded.allSatisfy({ $0.isFinite && abs($0) < 0.99 })
         else { throw QuietZoneFeedForwardError.poorQuality }
 
-        let probeMean = probe.reduce(0.0) { $0 + Double($1) }
-            / Double(probe.count)
-        let reference = probe.map { Double($0) - probeMean }
-        let referencePower = reference.reduce(0.0) { $0 + $1 * $1 }
-        guard referencePower > 1.0e-7
+        // E21 S15 part 3l: the correlation scan, first strong onset (0.9 of the best, at least 64 pre-event frames)
+        // and the event-to-noise ratio run in the core.
+        var probeResult = n60_anc_probe_result()
+        guard n60_anc_probe_onset(
+            probe, UInt32(probe.count), recorded, UInt32(recorded.count), Self.minimumCorrelation, &probeResult
+        ) == N60_ANC_DESIGN_OK
         else { throw QuietZoneFeedForwardError.poorQuality }
-
-        var scores: [Double] = []
-        scores.reserveCapacity(recorded.count - probe.count + 1)
-        var bestScore = 0.0
-        for offset in 0...(recorded.count - probe.count) {
-            var dot = 0.0
-            var samplePower = 0.0
-            var sampleMean = 0.0
-            for i in reference.indices {
-                sampleMean += Double(recorded[offset + i])
-            }
-            sampleMean /= Double(reference.count)
-            for i in reference.indices {
-                let y = Double(recorded[offset + i]) - sampleMean
-                dot += reference[i] * y
-                samplePower += y * y
-            }
-            let score = abs(dot)
-                / sqrt(max(referencePower * samplePower, 1.0e-20))
-            scores.append(score)
-            bestScore = max(bestScore, score)
-        }
-        guard bestScore >= Self.minimumCorrelation
-        else { throw QuietZoneFeedForwardError.poorQuality }
-
-        // Choose the first strong correlated onset instead of assuming the
-        // largest late reflected peak is the first sound arrival.
-        let threshold = max(Self.minimumCorrelation, bestScore * 0.90)
-        guard let onset = scores.firstIndex(where: { $0 >= threshold })
-        else { throw QuietZoneFeedForwardError.poorQuality }
-
-        let eventRMS = sqrt(
-            recorded[onset..<(onset + probe.count)]
-                .reduce(0.0) { $0 + Double($1) * Double($1) }
-                / Double(probe.count)
-        )
-        let preNoise: Double
-        if onset >= 64 {
-            let before = recorded[0..<onset]
-            preNoise = sqrt(
-                before.reduce(0.0) {
-                    $0 + Double($1) * Double($1)
-                } / Double(before.count)
-            )
-        } else {
-            // The capture did not include a trustworthy pre-event noise floor.
-            throw QuietZoneFeedForwardError.poorQuality
-        }
-        let snr = 20 * log10(eventRMS / max(preNoise, 1.0e-8))
+        let onset = Int(probeResult.onset)
+        let snr = probeResult.snrDB
         guard snr.isFinite, snr >= Self.minimumRecoveredSNRDB
         else { throw QuietZoneFeedForwardError.poorQuality }
 

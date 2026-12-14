@@ -34,6 +34,7 @@ else()
   set(N60_FP_CONTRACT_OFF "-ffp-contract=off")
 endif()
 set_source_files_properties(src/anc_design/quiet_zone.cpp PROPERTIES COMPILE_OPTIONS "${N60_FP_CONTRACT_OFF}")
+set_source_files_properties(src/anc_design/shell_maths.cpp PROPERTIES COMPILE_OPTIONS "${N60_FP_CONTRACT_OFF}")
 add_library(n60core STATIC ${N60_CORE_SOURCES} ${N60_CORE_C_SOURCES})
 if(N60_FFT_VDSP)
   target_sources(n60core PRIVATE platform/apple/fft_vdsp.cpp)
@@ -780,6 +781,16 @@ add_test(NAME n60core_ambient_field COMMAND n60core_ambient_field_test)
 add_executable(n60core_anc_quiet_zone_test tests/test_anc_quiet_zone.cpp)
 target_link_libraries(n60core_anc_quiet_zone_test PRIVATE n60core)
 add_test(NAME n60core_anc_quiet_zone COMMAND n60core_anc_quiet_zone_test)
+# E21 S15 part 3l (G117, G123): Quiet Zone, feed-forward and protection shell maths (anc_design v4).
+# The allocation-failure hook exists only here: this test compiles its own object copy of shell_maths.cpp with
+# N60_CORE_TEST_HOOKS (listed before the library, so the product copy in n60core is never used by this test).
+add_library(n60core_shell_maths_hooks OBJECT src/anc_design/shell_maths.cpp)
+target_compile_definitions(n60core_shell_maths_hooks PRIVATE N60_CORE_TEST_HOOKS=1)
+target_link_libraries(n60core_shell_maths_hooks PRIVATE n60core)
+add_executable(n60core_anc_shell_maths_test tests/test_anc_shell_maths.cpp $<TARGET_OBJECTS:n60core_shell_maths_hooks>)
+target_compile_definitions(n60core_anc_shell_maths_test PRIVATE N60_CORE_TEST_HOOKS=1)
+target_link_libraries(n60core_anc_shell_maths_test PRIVATE n60core)
+add_test(NAME n60core_anc_shell_maths COMMAND n60core_anc_shell_maths_test)
 
 # E21 S3: FFT backends. test_fft_backend compares vDSP with the in-house transforms and checks vDSP allocates nothing in
 # forward and inverse; the portable-library copies keep the old FFT paths under test on Apple.

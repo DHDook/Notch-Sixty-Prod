@@ -94,13 +94,13 @@ struct QuietZoneVirtualMicrophone: Sendable {
     }
 
     private static func mean(_ values: [ActiveQuietZoneComplex], frequencyHz: Double) throws -> ActiveQuietZoneComplex {
-        var sum = ActiveQuietZoneComplex.zero
-        for v in values { sum = sum + v }
-        let mean = sum / Double(values.count)
-        guard mean.magnitude > 1.0e-12 else { throw QuietZoneVirtualMicError.monitorTooQuiet(frequencyHz: frequencyHz) }
-        var dev = 0.0
-        for v in values { let d = v - mean; dev += d.real * d.real + d.imaginary * d.imaginary }
-        let scatter = (dev / Double(values.count)).squareRoot() / mean.magnitude
+        // E21 S15 part 3l: the complex mean and relative scatter run in the core.
+        var core = n60_anc_complex()
+        var scatter = 0.0
+        guard n60_anc_complex_mean_scatter(values.map(\.core), UInt32(values.count), &core, &scatter)
+            == N60_ANC_DESIGN_OK
+        else { throw QuietZoneVirtualMicError.monitorTooQuiet(frequencyHz: frequencyHz) }
+        let mean = ActiveQuietZoneComplex(core)
         guard scatter <= maximumRelativeScatter else {
             throw QuietZoneVirtualMicError.unsteadyNoise(frequencyHz: frequencyHz)
         }

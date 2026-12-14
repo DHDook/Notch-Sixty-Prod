@@ -45,21 +45,10 @@ struct FeedForwardClockFit: Equatable, Sendable {
         guard count >= Self.minimumPoints, let i0 = indices.first, let t0 = seconds.first,
               let tLast = seconds.last, tLast - t0 >= Self.minimumSpanSeconds
         else { return nil }
-        let n = Double(count)
-        var sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0
-        for k in 0..<count {
-            let x = indices[k] - i0, y = seconds[k] - t0
-            sx += x; sy += y; sxx += x * x; sxy += x * y
-        }
-        let denominator = n * sxx - sx * sx
-        guard denominator > 0 else { return nil }
-        let slope = (n * sxy - sx * sy) / denominator
-        let intercept = (sy - slope * sx) / n
-        guard slope > 0, slope.isFinite else { return nil }
-        var worst = 0.0
-        for k in 0..<count {
-            worst = max(worst, abs(seconds[k] - t0 - (intercept + slope * (indices[k] - i0))))
-        }
+        // E21 S15 part 3l: the least-squares fit runs in the core.
+        var slope = 0.0, intercept = 0.0, worst = 0.0
+        guard n60_anc_line_fit(indices, seconds, UInt32(count), &slope, &intercept, &worst) == N60_ANC_DESIGN_OK
+        else { return nil }
         return Line(baseIndex: i0, baseSeconds: t0 + intercept, slope: slope, maximumResidualSeconds: worst)
     }
 }
@@ -100,9 +89,7 @@ struct FeedForwardDriveAligner: Equatable, Sendable {
             return .stopped(String(format: "clock fit residual %.2f ms over 0.5 ms", residual * 1000))
         }
         // Relative rate error of the two clocks against their nominal rates.
-        let measuredRatio = d.slope == 0 ? 0 : (1 / d.slope) / (1 / m.slope)
-        let nominalRatio = driveRate / micRate
-        let drift = (measuredRatio / nominalRatio - 1) * 1.0e6
+        let drift = n60_anc_clock_drift_ppm(d.slope, m.slope, driveRate, micRate)
         guard abs(drift) <= Self.maximumDriftPPM else {
             return .stopped(String(format: "clock drift %.0f ppm over %.0f ppm", drift, Self.maximumDriftPPM))
         }

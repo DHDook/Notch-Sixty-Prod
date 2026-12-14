@@ -85,10 +85,10 @@ enum SubPathMeasurement {
     static func composeFeeds(
         leftMain: [[Float]], rightMain: [[Float]], sub: [[Float]]
     ) -> (left: [[Float]], right: [[Float]]) {
+        // E21 S15 part 3l: the padded sum and the repeat mean below run in the core.
         func add(_ a: [Float], _ b: [Float]) -> [Float] {
             var out = [Float](repeating: 0, count: max(a.count, b.count))
-            for i in 0..<a.count { out[i] += a[i] }
-            for i in 0..<b.count { out[i] += b[i] }
+            _ = n60_anc_padded_sum(a, UInt32(a.count), b, UInt32(b.count), &out)
             return out
         }
         let n = min(leftMain.count, rightMain.count, sub.count)
@@ -134,8 +134,8 @@ enum SubPathMeasurement {
         func mean(_ repeats: [[Float]]) -> [Float] {
             let length = repeats.map(\.count).max() ?? 0
             var out = [Float](repeating: 0, count: length)
-            for r in repeats { for i in 0..<r.count { out[i] += r[i] } }
-            return out.map { $0 / Float(max(repeats.count, 1)) }
+            _ = n60_anc_ragged_mean(repeats.flatMap { $0 }, repeats.map { UInt32($0.count) }, UInt32(repeats.count), &out)
+            return out
         }
         let all: [CombinedAncPathRecord] = [
             record(.feedLeft, .seatMicrophone, seatLeft),

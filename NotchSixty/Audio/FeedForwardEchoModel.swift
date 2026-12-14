@@ -14,8 +14,9 @@ struct FeedForwardEchoPath: Codable, Equatable, Sendable {
     /// All zero when only one repeat exists (a v1 store).
     var bound: [Float]
 
-    var l1: Double { taps.reduce(0.0) { $0 + abs(Double($1)) } }
-    var upperL1: Double { zip(taps, bound).reduce(0.0) { $0 + abs(Double($1.0)) + Double($1.1) } }
+    // E21 S15 part 3l: the sums run in the core.
+    var l1: Double { n60_anc_l1(taps, UInt32(taps.count)) }
+    var upperL1: Double { n60_anc_upper_l1(taps, bound, UInt32(min(taps.count, bound.count))) }
 }
 
 /// E26 S7c: one hardware output's leakage into the reference microphone (class A: left main, right main and the sub
@@ -113,59 +114,36 @@ enum FeedForwardEchoModelBuilder {
         _ repeats: [[Float]], nativeSampleRate: Double, factor: Int, fd: Double
     ) throws -> (path: FeedForwardEchoPath, coherence: Double, deviation: Double) {
         let decimated = repeats.map { decimate($0, nativeSampleRate: nativeSampleRate) }
-        let length = decimated.map(\.count).min() ?? 0
-        guard length > 0 else { throw FeedForwardEchoModelError.silentLeakage }
-        let n = Double(decimated.count)
-        let mean = (0..<length).map { t in
-            Float(decimated.reduce(0.0) { $0 + Double($1[t]) } / n)
-        }
-        let peak = mean.reduce(Float(0)) { max($0, abs($1)) }
-        guard peak > 0, peak.isFinite, let onset = mean.firstIndex(where: { abs($0) >= FeedForwardEchoModel.onsetFraction * peak })
-        else { throw FeedForwardEchoModelError.silentLeakage }
+        // E21 S15 part 3l: the mean, onset, tail, bound and coherence maths run in the core (n60_anc_echo_side).
+        let flat = decimated.flatMap { $0 }
+        let lengths = decimated.map { UInt32($0.count) }
         let margin = Int((FeedForwardEchoModel.onsetMarginSeconds * fd).rounded())
-        let bulk = max(onset - margin, 0)
-        guard bulk <= FeedForwardEchoModel.maximumBulkDelay else { throw FeedForwardEchoModelError.delayTooLong }
-        let tail = mean.lastIndex(where: { abs($0) >= FeedForwardEchoModel.tailFraction * peak }) ?? onset
-        let end = min(tail + 1, bulk + FeedForwardEchoModel.maximumTaps, length)
-        let range = bulk..<max(end, bulk + 1)
-
-        // sigma: the pre-arrival noise of each repeat, or its last quarter when that is too short.
-        func sigma(_ h: [Float]) -> Double {
-            let window = onset >= 8 ? Array(h[0..<(onset - 1)]) : Array(h[(length * 3 / 4)..<length])
-            guard !window.isEmpty else { return 0 }
-            return (window.reduce(0.0) { $0 + Double($1) * Double($1) } / Double(window.count)).squareRoot()
-        }
-        let sigmaMax = decimated.count > 1 ? decimated.map(sigma).max() ?? 0 : 0
-        var bound = [Float](), taps = [Float]()
-        var deviation = 0.0, magnitude = 0.0
-        for t in range {
-            let m = Double(mean[t])
-            let d = decimated.map { abs(Double($0[t]) - m) }.max() ?? 0
-            taps.append(mean[t])
-            bound.append(decimated.count > 1 ? Float(d + FeedForwardEchoModel.sigmaMultiplier * sigmaMax) : 0)
-            deviation += d
-            magnitude += abs(m)
-        }
+        let capacity = FeedForwardEchoModel.maximumTaps
+        var taps = [Float](repeating: 0, count: capacity), bound = [Float](repeating: 0, count: capacity)
+        var result = n60_anc_echo_side_result()
+        let status = n60_anc_echo_side(
+            flat, lengths, UInt32(decimated.count), FeedForwardEchoModel.onsetFraction,
+            FeedForwardEchoModel.tailFraction, Int32(clamping: margin), UInt32(capacity),
+            Int32(FeedForwardEchoModel.maximumBulkDelay), FeedForwardEchoModel.sigmaMultiplier,
+            &taps, &bound, &result
+        )
+        if status == N60_ANC_ERR_DELAY { throw FeedForwardEchoModelError.delayTooLong }
+        guard status == N60_ANC_DESIGN_OK else { throw FeedForwardEchoModelError.silentLeakage }
+        let count = Int(result.tapCount)
         return (
-            FeedForwardEchoPath(bulkDelay: bulk, taps: taps, bound: bound),
-            decimated.count > 1 ? coherence(decimated, fd: fd) : 1,
-            decimated.count > 1 ? deviation / max(magnitude, 1.0e-9) : 0
+            FeedForwardEchoPath(
+                bulkDelay: Int(result.bulkDelay), taps: Array(taps[0..<count]), bound: Array(bound[0..<count])
+            ),
+            decimated.count > 1 ? coherence(flat, lengths, fd: fd) : 1,
+            result.deviation
         )
     }
 
     /// |sum H_i|^2 / (N sum |H_i|^2) per band over 25-150 Hz: 1 when the repeats agree in
     /// magnitude and phase. Bands with almost no energy are left out.
-    private static func coherence(_ repeats: [[Float]], fd: Double) -> Double {
-        var perBand: [(energy: Double, value: Double)] = []
-        for f in QuietZoneFeedForwardSurveyGrid.frequenciesHz {
-            let h = repeats.map { QuietZoneFeedForwardBandAssembler.response($0, f, fd) }
-            let sumRe = h.reduce(0.0) { $0 + $1.real }, sumIm = h.reduce(0.0) { $0 + $1.imaginary }
-            let energy = h.reduce(0.0) { $0 + $1.real * $1.real + $1.imaginary * $1.imaginary }
-            perBand.append((energy, energy > 0 ? (sumRe * sumRe + sumIm * sumIm) / (Double(h.count) * energy) : 0))
-        }
-        let top = perBand.map(\.energy).max() ?? 0
-        let kept = perBand.filter { $0.energy > 1.0e-6 * top }
-        return kept.map(\.value).min() ?? 0
+    private static func coherence(_ flat: [Float], _ lengths: [UInt32], fd: Double) -> Double {
+        let grid = QuietZoneFeedForwardSurveyGrid.frequenciesHz
+        return n60_anc_repeat_coherence(flat, lengths, UInt32(lengths.count), grid, UInt32(grid.count), fd)
     }
 }
 
@@ -195,7 +173,7 @@ enum FeedForwardLeakageStabilityCheck {
         guard deviation <= maximumRepeatDeviation else {
             return .refused(String(format: "leakage: repeats differ by %.0f%%", deviation * 100))
         }
-        let l1 = { (w: [Float]) in w.reduce(0.0) { $0 + abs(Double($1)) } }
+        let l1 = { (w: [Float]) in n60_anc_l1(w, UInt32(w.count)) }
         var loop = model.left.upperL1 * l1(weightsLeft) + model.right.upperL1 * l1(weightsRight)
         // E26 S7c: on a direct multi-output arrangement each output's own bound counts against every feed it carries.
         if let outputs = model.outputs {

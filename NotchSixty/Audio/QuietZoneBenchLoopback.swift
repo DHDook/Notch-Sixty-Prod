@@ -133,57 +133,22 @@ struct QuietZoneBenchLoopbackAnalyzer: Sendable {
                   capture.recorded.allSatisfy({ $0.isFinite && abs($0) < 0.99 })
             else { throw QuietZoneBenchLoopbackError.unusableCapture }
 
-            let x = capture.stimulus.map(Double.init)
-            let n = x.count
-            let mean = x.reduce(0, +) / Double(n)
-            let centered = x.map { $0 - mean }
-            let energy = centered.reduce(0) { $0 + $1 * $1 }
-            guard energy > 0.01 else {
+            // E21 S15 part 3l: the correlation scan, second-best search and SNR run in the core.
+            let n = capture.stimulus.count
+            var scan = n60_anc_loopback_result()
+            guard n60_anc_loopback_correlate(
+                capture.stimulus, UInt32(n), capture.recorded, UInt32(capture.recorded.count), &scan
+            ) == N60_ANC_DESIGN_OK else {
                 throw QuietZoneBenchLoopbackError.unusableCapture
             }
-
-            var bestIndex = -1
-            var bestScore = 0.0
-            var secondBest = 0.0
-            for offset in 0...(capture.recorded.count - n) {
-                var yMean = 0.0
-                for i in 0..<n { yMean += Double(capture.recorded[offset + i]) }
-                yMean /= Double(n)
-                var dot = 0.0
-                var power = 0.0
-                for i in 0..<n {
-                    let y = Double(capture.recorded[offset + i]) - yMean
-                    dot += centered[i] * y
-                    power += y * y
-                }
-                let correlation = abs(dot) / sqrt(max(power * energy, 1.0e-20))
-                if correlation > bestScore {
-                    // Nearby offsets reflect the same impulse: second-best
-                    // only matters after considering a complete probe window.
-                    if bestIndex >= 0 && abs(offset - bestIndex) >= n {
-                        secondBest = max(secondBest, bestScore)
-                    }
-                    bestScore = correlation
-                    bestIndex = offset
-                } else if bestIndex >= 0 && abs(offset - bestIndex) >= n {
-                    secondBest = max(secondBest, correlation)
-                }
-            }
+            let bestIndex = Int(scan.bestIndex), bestScore = scan.bestScore, secondBest = scan.secondScore
             guard bestIndex >= 96,
                   bestScore >= Self.minimumCorrelation,
                   secondBest < bestScore * 0.92 else {
                 throw QuietZoneBenchLoopbackError.unusableCapture
             }
 
-            let prefix = capture.recorded[0..<bestIndex]
-            let noisePower = prefix.reduce(0.0) {
-                $0 + Double($1) * Double($1)
-            } / Double(prefix.count)
-            let event = capture.recorded[bestIndex..<(bestIndex + n)]
-            let signalPower = event.reduce(0.0) {
-                $0 + Double($1) * Double($1)
-            } / Double(n)
-            let snr = 10 * log10(signalPower / max(noisePower, 1.0e-15))
+            let snr = scan.snrDB
             guard snr.isFinite, snr >= Self.minimumSNRDB else {
                 throw QuietZoneBenchLoopbackError.unusableCapture
             }
@@ -210,11 +175,9 @@ struct QuietZoneBenchLoopbackAnalyzer: Sendable {
             }
         }
 
-        let sorted = delays.sorted()
-        let median = sorted[sorted.count / 2]
-        let variation = delays.reduce(0.0) {
-            max($0, abs($1 - median))
-        }
+        var sorted = delays
+        var variation = 0.0
+        let median = n60_anc_upper_median_spread(&sorted, UInt32(sorted.count), &variation)
         guard variation <= Self.maximumRepeatVariationSeconds else {
             throw QuietZoneBenchLoopbackError.unstableDelay
         }

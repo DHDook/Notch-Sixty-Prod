@@ -47,7 +47,7 @@ enum LiveTreatmentSafeguards {
     }
 
     static func linearPeak(dbfs: Double) -> Double {
-        pow(10, dbfs / 20)
+        n60_anc_db_to_linear(dbfs)  // E21 S15 part 3l: 10^(dB / 20) in the core
     }
 
     /// Applies the cap to a planned peak (linear). Non-finite or negative input gives zero.

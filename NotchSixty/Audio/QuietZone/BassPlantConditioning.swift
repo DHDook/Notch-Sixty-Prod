@@ -31,13 +31,13 @@ struct BassPlantConditioning: Equatable, Sendable {
 
     /// Classify a condition number in dB. Non-finite or negative values read as fully rank one.
     static func mode(forConditionDB db: Double) -> BassPlantConditioningMode {
-        guard db.isFinite, db >= 0 else { return .commonMode }
-        if db > commonModeStartDB { return .commonMode }
-        if db > tikhonovStartDB {
-            let t = (db - tikhonovStartDB) / (commonModeStartDB - tikhonovStartDB)
-            return .tikhonov(lambdaScale: 1 + (maximumLambdaScale - 1) * t)
+        // E21 S15 part 3l: the classification runs in the core (the same 10 and 20 dB edges and 10x scale).
+        var scale = 1.0
+        switch n60_anc_bass_mode(db, &scale) {
+        case Int32(N60_ANC_BASS_FREE): return .free
+        case Int32(N60_ANC_BASS_TIKHONOV): return .tikhonov(lambdaScale: scale)
+        default: return .commonMode
         }
-        return .free
     }
 
     /// Condition number of [[a, b], [c, d]] (rows are error points, columns are the L and R sources), from the closed
@@ -46,16 +46,7 @@ struct BassPlantConditioning: Equatable, Sendable {
         leftToFirst a: ActiveQuietZoneComplex, rightToFirst b: ActiveQuietZoneComplex,
         leftToSecond c: ActiveQuietZoneComplex, rightToSecond d: ActiveQuietZoneComplex
     ) -> Double {
-        let ad = a * d
-        let bc = b * c
-        let detMagnitude = (ad - bc).magnitude
-        let f = a.magnitude * a.magnitude + b.magnitude * b.magnitude
-            + c.magnitude * c.magnitude + d.magnitude * d.magnitude
-        guard f.isFinite, f > 0 else { return .infinity }
-        guard detMagnitude.isFinite, detMagnitude > 1.0e-15 * f else { return .infinity }
-        let root = max(f * f - 4 * detMagnitude * detMagnitude, 0).squareRoot()
-        let sigmaMaxSquared = (f + root) / 2
-        return 10 * log10(sigmaMaxSquared * sigmaMaxSquared / (detMagnitude * detMagnitude))
+        n60_anc_bass_condition_db(a.core, b.core, c.core, d.core)
     }
 
     static func assess(
@@ -78,23 +69,11 @@ extension BassPlantConditioning {
     static func assess(
         frequencyHz: Double, seats: [(left: ActiveQuietZoneComplex, right: ActiveQuietZoneComplex)]
     ) -> BassPlantConditioning {
-        var a = 0.0
-        var d = 0.0
-        var b = ActiveQuietZoneComplex.zero
-        for seat in seats {
-            a += seat.left.magnitude * seat.left.magnitude
-            d += seat.right.magnitude * seat.right.magnitude
-            b = b + seat.left.conjugate * seat.right
-        }
-        let trace = a + d
-        let det = a * d - b.magnitude * b.magnitude
-        guard seats.count >= 2, trace.isFinite, trace > 0, det.isFinite, det > 1.0e-15 * trace * trace else {
+        let db = n60_anc_bass_condition_gram_db(
+            seats.map(\.left.core), seats.map(\.right.core), UInt32(seats.count))
+        guard db.isFinite else {
             return BassPlantConditioning(frequencyHz: frequencyHz, conditionDB: .infinity, mode: .commonMode)
         }
-        let root = max(trace * trace - 4 * det, 0).squareRoot()
-        let largest = (trace + root) / 2
-        let smallest = det / largest
-        let db = 10 * log10(largest / smallest)
         return BassPlantConditioning(frequencyHz: frequencyHz, conditionDB: db, mode: mode(forConditionDB: db))
     }
 

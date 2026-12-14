@@ -98,9 +98,9 @@ struct QuietZoneFeedForwardShadowSeedBuilder: Sendable {
         guard (1...Self.maximumPathTaps).contains(taps), samples.count == frequencies.count else {
             throw QuietZoneFeedForwardShadowSeedError.invalidPathTaps
         }
+        // E21 S15 part 3l: the phasor advance runs in the core.
         let advanced = zip(samples, frequencies).map { s, f in
-            let angle = 2 * Double.pi * f * Double(bulkDelay) / fd
-            return s * ActiveQuietZoneComplex(real: cos(angle), imaginary: sin(angle))
+            ActiveQuietZoneComplex(n60_anc_advance_phasor(s.core, f, Int32(bulkDelay), fd))
         }
         let fitted = try compiler.fit(advanced, at: frequencies, sampleRate: fd, taps: taps)
         return .init(bulkDelay: bulkDelay, taps: fitted.map(Float.init))

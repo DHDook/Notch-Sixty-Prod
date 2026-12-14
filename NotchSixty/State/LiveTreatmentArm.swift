@@ -313,21 +313,14 @@ enum MicrophoneSignalCheck {
 
     static func assess(_ frames: [Float]) -> MicrophoneSignalFault? {
         guard frames.count >= minimumFrames else { return nil }
-        var sum = 0.0
-        var clipped = 0
-        var low = Float.greatestFiniteMagnitude
-        var high = -Float.greatestFiniteMagnitude
-        for sample in frames {
-            guard sample.isFinite else { return .nonFinite }
-            sum += Double(sample)
-            if abs(sample) >= clipMagnitude { clipped += 1 }
-            low = min(low, sample)
-            high = max(high, sample)
+        // E21 S15 part 3l: the block statistics run in the core; the verdicts and their order are unchanged
+        // (non-finite, then frozen, clipped, offset; all-zero blocks are digital silence, not "frozen").
+        switch n60_anc_microphone_check(frames, UInt32(frames.count), clipMagnitude, clippedFraction, offsetLimit) {
+        case N60_ANC_MIC_NON_FINITE: return .nonFinite
+        case N60_ANC_MIC_FROZEN: return .frozen
+        case N60_ANC_MIC_CLIPPED: return .clipped
+        case N60_ANC_MIC_DC_OFFSET: return .directCurrentOffset
+        default: return nil
         }
-        // All-zero blocks are digital silence, handled by the silence floor, not "frozen".
-        if low == high, low != 0 { return .frozen }
-        if Double(clipped) / Double(frames.count) >= clippedFraction { return .clipped }
-        if abs(sum / Double(frames.count)) >= offsetLimit { return .directCurrentOffset }
-        return nil
     }
 }

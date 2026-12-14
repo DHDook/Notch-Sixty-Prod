@@ -23,15 +23,12 @@ enum SplitterVerificationSweep {
 
     static func samples(sampleRate: Double) -> [Float] {
         guard sampleRate > 0, sampleRate.isFinite else { return [] }
-        let n = Int(sweepSeconds * sampleRate), total = n + Int(tailSeconds * sampleRate)
-        let k = log(endFrequencyHz / startFrequencyHz)
+        // E21 S15 part 3l: the sweep is synthesised in the core.
+        let total = Int(n60_anc_log_sweep_length(sampleRate, sweepSeconds, tailSeconds))
         var x = [Float](repeating: 0, count: total)
-        for i in 0..<n {
-            let t = Double(i) / sampleRate
-            let phase = 2 * Double.pi * startFrequencyHz * sweepSeconds / k * (exp(t / sweepSeconds * k) - 1)
-            let fade = min(1, Double(i) / (fadeSeconds * sampleRate), Double(n - i) / (fadeSeconds * sampleRate))
-            x[i] = Float(peak * fade * sin(phase))
-        }
+        n60_anc_log_sweep(
+            sampleRate, startFrequencyHz, endFrequencyHz, sweepSeconds, fadeSeconds, peak, &x, UInt32(total)
+        )
         return x
     }
 }

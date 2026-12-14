@@ -53,6 +53,10 @@ int main(void) {
     CHECK(info.stageLatencySize == sizeof(n60_stage_latency), "stage latency size");
     CHECK(info.xtcSurroundVersion == N60_XTC_SURROUND_ABI_VERSION, "xtc surround version");
     CHECK(info.xtcSurroundOptionsSize == sizeof(n60_xtc_surround_options), "xtc surround options size");
+    CHECK(info.ancEchoSideResultSize == sizeof(n60_anc_echo_side_result), "anc echo side size");
+    CHECK(info.ancProbeResultSize == sizeof(n60_anc_probe_result), "anc probe size");
+    CHECK(info.ancLoopbackResultSize == sizeof(n60_anc_loopback_result), "anc loopback size");
+    CHECK(info.ancPathBandSize == sizeof(n60_anc_path_band), "anc path band size");
     CHECK(n60_core_abi(NULL, sizeof info) == 0, "null");
     CHECK(n60_core_abi(&info, 4) == 0, "truncated");
     memset(&info, 0xAB, sizeof info);

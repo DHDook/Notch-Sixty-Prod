@@ -135,7 +135,7 @@ enum SplitterRenderVerifier {
             guard let reference = band.delaySeconds else { continue }
             let measured = bandResponse(dry: dry, rendered: rendered, band: band, sampleRate: sampleRate)
             guard let delay = measured.delay else { continue }
-            let gainError = abs(20 * log10(max(measured.gain, 1e-12)) - band.gainDB)
+            let gainError = abs(n60_anc_amplitude_db_floor(measured.gain, 1e-12) - band.gainDB)
             worstGain = max(worstGain, gainError)
             worstDelay = max(worstDelay, abs(delay - reference))
             compared += 1
@@ -146,68 +146,27 @@ enum SplitterRenderVerifier {
     }
 
     /// Block average (a boxcar low-pass) then keep one value per block. Both signals take the same path, so the
-    /// filter's gain and half-block delay drop out of the ratio.
+    /// filter's gain and half-block delay drop out of the ratio. E21 S15 part 3l: the maths below run in the core.
     private static func decimate(_ x: [Float], by factor: Int) -> [Float] {
         guard factor > 1 else { return x }
-        let count = x.count / factor
-        var out = [Float](repeating: 0, count: count)
-        for i in 0..<count {
-            var sum = 0.0
-            for k in 0..<factor { sum += Double(x[i * factor + k]) }
-            out[i] = Float(sum / Double(factor))
-        }
+        var out = [Float](repeating: 0, count: x.count / factor)
+        _ = n60_anc_boxcar_decimate(x, UInt32(x.count), UInt32(factor), &out)
         return out
     }
 
-    private static func frequencies(_ band: CombinedPathBand) -> [Double] {
-        (0..<CombinedPathBandAnalyzer.frequenciesPerBand).map {
-            band.lowHz + (band.highHz - band.lowHz) * Double($0) / Double(CombinedPathBandAnalyzer.frequenciesPerBand - 1)
-        }
-    }
-
-    private static func dft(_ x: [Float], _ f: Double, _ fs: Double) -> (re: Double, im: Double) {
-        // Hann-windowed so the finite sweep's edges do not leak into the band.
-        var re = 0.0, im = 0.0
-        let w0 = 2 * Double.pi * f / fs
-        let n = Double(x.count)
-        for (i, v) in x.enumerated() where v != 0 {
-            let win = 0.5 - 0.5 * cos(2 * Double.pi * (Double(i) + 0.5) / n)
-            let ph = w0 * Double(i)
-            re += win * Double(v) * cos(ph)
-            im -= win * Double(v) * sin(ph)
-        }
-        return (re, im)
-    }
-
     private static func dryEnergy(_ dry: [Float], band: CombinedPathBand, sampleRate: Double) -> Double {
-        let f = (band.lowHz + band.highHz) / 2
-        let d = dft(dry, f, sampleRate)
-        return d.re * d.re + d.im * d.im
+        n60_anc_hann_power(dry, UInt32(dry.count), (band.lowHz + band.highHz) / 2, sampleRate)
     }
 
-    /// H(f) = Y(f) / X(f) at the band's frequencies, with the same weighting as the impulse analysis.
+    /// H(f) = Y(f) / X(f) at the band's frequencies (Hann-windowed DFTs), with the same weighting as the impulse
+    /// analysis.
     private static func bandResponse(
         dry: [Float], rendered: [Float], band: CombinedPathBand, sampleRate: Double
     ) -> (gain: Double, delay: Double?) {
-        let fs = frequencies(band)
-        var h: [(re: Double, im: Double)] = []
-        for f in fs {
-            let x = dft(dry, f, sampleRate), y = dft(rendered, f, sampleRate)
-            let den = x.re * x.re + x.im * x.im
-            guard den > 0 else { return (0, nil) }
-            h.append(((y.re * x.re + y.im * x.im) / den, (y.im * x.re - y.re * x.im) / den))
-        }
-        let mean = h.map { ($0.re * $0.re + $0.im * $0.im).squareRoot() }.reduce(0, +) / Double(h.count)
-        // Group delay from the phase slope between neighbouring frequencies, weighted by power.
-        var weighted = 0.0, weights = 0.0
-        for k in 1..<h.count {
-            let a = h[k - 1], b = h[k]
-            let rel = (re: b.re * a.re + b.im * a.im, im: b.im * a.re - b.re * a.im)
-            let dphi = atan2(rel.im, rel.re)
-            let power = (a.re * a.re + a.im * a.im) + (b.re * b.re + b.im * b.im)
-            weighted += power * (-dphi / (2 * Double.pi * (fs[k] - fs[k - 1])))
-            weights += power
-        }
-        return (mean, weights > 0 ? weighted / weights : nil)
+        var gain = 0.0, delay = 0.0
+        guard n60_anc_band_transfer(
+            dry, rendered, UInt32(min(dry.count, rendered.count)), band.lowHz, band.highHz, sampleRate, &gain, &delay
+        ) == N60_ANC_DESIGN_OK else { return (0, nil) }
+        return (gain, delay.isNaN ? nil : delay)
     }
 }

@@ -177,18 +177,13 @@ struct QuietZonePhysicalLatencyBudgetAnalyzer: Sendable {
         else { throw QuietZonePhysicalLatencyError.missingStage }
 
         let ordered = [adc, processing, dac, acoustic]
-        let nominal = ordered.reduce(0.0) {
-            $0 + $1.measuredLatencySeconds
-        }
-        let stageUpperExcess = ordered.reduce(0.0) {
-            $0 + $1.measuredUpperBoundSeconds - $1.measuredLatencySeconds
-        }
-        let jitter = ordered.reduce(0.0) {
-            $0 + $1.worstCaseJitterSeconds
-        }
-        let sigma = ordered.reduce(0.0) {
-            $0 + $1.oneSigmaUncertaintySeconds
-        }
+        // E21 S15 part 3l: the stage sums and the path upper bound run in the core.
+        var sums = [Double](repeating: 0, count: 5)
+        n60_anc_latency_sums(
+            ordered.map(\.measuredLatencySeconds), ordered.map(\.measuredUpperBoundSeconds),
+            ordered.map(\.worstCaseJitterSeconds), ordered.map(\.oneSigmaUncertaintySeconds),
+            UInt32(ordered.count), &sums)
+        let nominal = sums[0], stageUpperExcess = sums[1], jitter = sums[2], sigma = sums[3]
         // Worst segment bounds plus independent jitter and conservative 3σ.
         // PR96 takes the conservative lower bound of the measured noise lead.
         let path = QuietZoneFeedForwardTimingPath(
@@ -222,8 +217,7 @@ struct QuietZonePhysicalLatencyBudgetAnalyzer: Sendable {
         return QuietZonePhysicalLatencyReport(
             stageEvidence: ordered,
             nominalPathSeconds: nominal,
-            upperBoundPathSeconds: nominal + stageUpperExcess
-                + jitter + 3 * sigma,
+            upperBoundPathSeconds: sums[4],
             lowerBoundNoiseLeadSeconds: lead,
             conservativeReserveSeconds: reserve,
             requiredSafetyReserveSeconds:

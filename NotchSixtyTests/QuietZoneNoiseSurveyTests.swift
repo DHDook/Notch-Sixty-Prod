@@ -4,6 +4,14 @@ import XCTest
 /// E4 S28: weightings, loudness estimate and survey classification. Pure maths on a third-octave spectrum, so
 /// it is independent of device rate (the eight standard rates only change how the spectrum is measured, S16/S24).
 final class QuietZoneNoiseSurveyTests: XCTestCase {
+    /// Review fix (E21 S15 part 3l): a failed scratch allocation in the core makes the survey unusable (no bands),
+    /// never a floor equal to the mean.
+    func testScratchAllocationFailureGivesNoUsableFloors() {
+        // The core's forced-failure path is covered in core/tests/test_anc_shell_maths.cpp; here the status is injected.
+        XCTAssertTrue(QuietZoneNoiseSurveyAccumulator.floorsUsable(coreStatus: N60_ANC_DESIGN_OK))
+        XCTAssertFalse(QuietZoneNoiseSurveyAccumulator.floorsUsable(coreStatus: N60_ANC_DESIGN_ERR_ALLOC))
+    }
+
     func testWeightingsMatchPublishedValues() {
         // IEC 61672 table values.
         let a: [(Double, Double)] = [(31.5, -39.4), (63, -26.2), (100, -19.1), (125, -16.1), (1000, 0), (4000, 1.0), (8000, -1.1)]
