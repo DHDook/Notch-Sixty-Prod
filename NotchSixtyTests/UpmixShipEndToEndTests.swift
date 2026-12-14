@@ -165,6 +165,7 @@ final class UpmixShipEndToEndTests: XCTestCase {
     // MARK: End to end
 
     func testStereoSourceUpmixesAndFiveOneSourcePassesThroughTheLiveBridge() throws {
+        try requireGraduated(.upmixer)
         try skipUnderFlagsOffMatrix()
         let engine = try engineWithUpmixOn()
         let roles = Self.layout.roles
@@ -220,6 +221,7 @@ final class UpmixShipEndToEndTests: XCTestCase {
 
     /// `upmixReading()` on a real graph: nil without the stage; the state values are the `N60_UPMIX_STATE_*` values.
     func testUpmixReadingOnARealGraph() throws {
+        try requireGraduated(.upmixer)
         try skipUnderFlagsOffMatrix()
         XCTAssertEqual(UnifiedGraphUpmixReading.State.upmixing.rawValue, N60_UPMIX_STATE_UPMIXING)
         XCTAssertEqual(UnifiedGraphUpmixReading.State.toPassThrough.rawValue, N60_UPMIX_STATE_TO_PASS)

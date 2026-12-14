@@ -99,6 +99,7 @@ final class DynamicsRestoreShipEndToEndTests: XCTestCase {
 
     func testPunchRisesTheCeilingHoldsTheLatencyIsReportedAndTheMeterMovesAtEveryRate() throws {
         try requireGraduated(.dynamicsRestore, .restoreSeparation)
+        try requireGraduated(.dynamicsRestore, .restoreSeparation)
         for rate in rates {
             let (e, session) = try engine(rate: rate)
             try e.replaceDynamicsConfiguration(e.dynamicsConfiguration)
@@ -145,6 +146,7 @@ final class DynamicsRestoreShipEndToEndTests: XCTestCase {
 
     func testContentABReferenceIncludesTheAverageLiftAndEQABIsUnchanged() throws {
         try requireGraduated(.dynamicsRestore, .restoreSeparation)
+        try requireGraduated(.dynamicsRestore, .restoreSeparation)
         for rate in rates {
             let (e, session) = try engine(rate: rate)
             try e.replaceDynamicsConfiguration(e.dynamicsConfiguration)
@@ -181,6 +183,7 @@ final class DynamicsRestoreShipEndToEndTests: XCTestCase {
     /// gives the card its reason; switched off, the stage comes back. The session's extras follow each toggle.
     func testVideoModeToggledMidSessionRemovesAndRestoresTheStageG78() throws {
         try requireGraduated(.dynamicsRestore, .restoreSeparation)
+        try requireGraduated(.dynamicsRestore, .restoreSeparation)
         XCTAssertGreaterThan(UnifiedGraphHost.rebuildFadeMs, 0, "a rebuild is always faded")
         for rate in rates {
             let (e, session) = try engine(rate: rate)
@@ -213,6 +216,7 @@ final class DynamicsRestoreShipEndToEndTests: XCTestCase {
     /// stage stays out and the card gives the reason; switched off, the next build carries the stage again.
     func testTheLowLatencyProfileToggleKeepsTheStageOutOfTheRebuiltSessionG78() throws {
         try requireGraduated(.dynamicsRestore, .restoreSeparation)
+        try requireGraduated(.dynamicsRestore, .restoreSeparation)
         let rate = 48_000.0
         let (e, _) = try engine(rate: rate)
         try switchOn(e, attacks: 50, contrast: 50)
@@ -237,6 +241,7 @@ final class DynamicsRestoreShipEndToEndTests: XCTestCase {
     /// Graduation: both flags default on and stay in `FeatureFlag.all`; the module itself is off until the user switches it on, so a
     /// default engine publishes no stage.
     func testBothFlagsAreGraduatedAndTheModuleStaysOffByDefault() throws {
+        try requireGraduated(.dynamicsRestore, .restoreSeparation)
         try requireGraduated(.dynamicsRestore, .restoreSeparation)
         flags.resetOverrides()
         for flag in [FeatureFlag.dynamicsRestore, .restoreSeparation] {

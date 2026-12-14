@@ -351,6 +351,7 @@ final class ClockHealthTests: XCTestCase {
     /// model the hosted card filled in its own refresh.
     func testHostedCardShowsDriftPhaseAndAlarmLinesAtBothScreenSizes() throws {
         try requireGraduated(.clockSync)
+        try requireGraduated(.clockSync)
         let flags = FeatureFlags()
         flags.setEnabled(true, for: .clockSync)
         defer { flags.resetOverrides() }

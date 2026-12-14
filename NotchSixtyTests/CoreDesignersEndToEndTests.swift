@@ -21,6 +21,7 @@ enum CoreDesignersOverride {
 final class CoreDesignersDefaultsTests: XCTestCase {
     func testProductionDesignersTakeTheCorePathWhenTheFlagIsOn() throws {
         try requireGraduated(.coreDesigners)
+        try requireGraduated(.coreDesigners)
         CoreDesignersOverride.enable(self)
         XCTAssertTrue(FeatureFlags.isEnabledProcessWide(.coreDesigners))
         XCTAssertTrue(RoomCorrectionMeasurementAnalyzer().useCoreMaths)
@@ -38,6 +39,7 @@ final class CoreDesignersGraduationTests: XCTestCase {
     }
 
     func testProductionDesignersDefaultToTheCorePath() throws {
+        try requireGraduated(.coreDesigners)
         try requireGraduated(.coreDesigners)
         let key = FeatureFlags.key(for: .coreDesigners)
         let saved = FeatureFlags.overrideDefaults.object(forKey: key)

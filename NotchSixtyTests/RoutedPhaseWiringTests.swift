@@ -64,6 +64,7 @@ final class RoutedPhaseWiringTests: XCTestCase {
 
     func testSessionStartPlaysTheCachedCAtTheStandardRates() throws {
         try requireGraduated(.crossoverPhaseModes)
+        try requireGraduated(.crossoverPhaseModes)
         for rate in Self.standardRates {
             let label = "rate \(rate)"
             let compensated = routing(realisation: .phaseCompensated, corner: 1_913)
@@ -87,6 +88,7 @@ final class RoutedPhaseWiringTests: XCTestCase {
     }
 
     func testAMissingDesignIsRequestedAndPlaysMinimumPhaseUntilReady() async throws {
+        try requireGraduated(.crossoverPhaseModes)
         try requireGraduated(.crossoverPhaseModes)
         let rate = 48_000.0
         let compensated = routing(realisation: .phaseCompensated, corner: 1_877)
@@ -136,6 +138,7 @@ final class RoutedPhaseWiringTests: XCTestCase {
 
     func testTheBudgetIsTheSpeakersPages() throws {
         try requireGraduated(.crossoverPhaseModes)
+        try requireGraduated(.crossoverPhaseModes)
         let rate = 48_000.0
         let compensated = routing(realisation: .phaseCompensated, corner: 1_700)
         let key = try firstKey(compensated, rate: rate)
@@ -159,6 +162,7 @@ final class RoutedPhaseWiringTests: XCTestCase {
     // MARK: Republish and MIMO
 
     func testTheEditorsChoiceReachesThePublishedGraphAndItsLatency() async throws {
+        try requireGraduated(.crossoverPhaseModes)
         try requireGraduated(.crossoverPhaseModes)
         let rate = 48_000.0
         let minimum = routing(realisation: .iir, corner: 1_867)
