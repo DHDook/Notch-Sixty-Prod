@@ -1,0 +1,64 @@
+import Foundation
+
+// E39 S1: the profile controller holds the selected system's `OutputSetupDocument`; the Output Routing page (S2, S3)
+// and Full setup (S4) read it here and write it back here, so neither keeps a copy. Main actor, control plane only;
+// nothing here runs on an audio thread, starts a transport or touches an arm. Behind `e39.multi-dac`: with the flag off
+// the document is nil and writing it is refused, so today's setup, routing editor and E37 behaviour are unchanged.
+
+enum OutputSetupDocumentError: Error, Equatable, LocalizedError {
+    case unavailable
+    case invalid(OutputGroupIssue)
+    /// A system with no stored arrangement keeps its leader in the selected output; changing it is a device switch,
+    /// which the Output Routing page's leader picker does (E39 S2).
+    case leaderNeedsSelectedOutput(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .unavailable:
+            return "Multi-DAC output groups are not available."
+        case .invalid(let issue):
+            return issue.errorDescription
+        case .leaderNeedsSelectedOutput(let uid):
+            return "Select \(uid) as the output to make it the clock leader."
+        }
+    }
+}
+
+extension ProductProfileController {
+    /// The selected system's output setup, with the live routing and selected output. nil with `e39.multi-dac` off,
+    /// with no selected system, or with no output at all.
+    func selectedOutputSetupDocument(
+        groupsEnabled: Bool? = nil
+    ) -> OutputSetupDocument? {
+        guard groupsEnabled ?? FeatureFlags().isEnabled(.multiDAC), var state = selectedSystemProfile?.state else { return nil }
+        state.associatedOutputUID = engine.routeConfiguration.selectedOutputUID ?? state.associatedOutputUID
+        state.outputRouting = engine.multiOutputRoutingConfiguration
+        state.speakerRouting = engine.speakerRoutingConfiguration ?? state.speakerRouting
+        return OutputSetupDocument(state: state)
+    }
+
+    /// Writes `document`: the arrangement (carrying the group) is stored on the selected system and the routing goes
+    /// to the engine, which renders it from the next session build. Either refusal puts both back. Never writes the
+    /// legacy `outputRouting` or the output device profile.
+    func replaceSelectedOutputSetupDocument(
+        _ document: OutputSetupDocument, groupsEnabled: Bool? = nil
+    ) throws {
+        guard groupsEnabled ?? FeatureFlags().isEnabled(.multiDAC) else { throw OutputSetupDocumentError.unavailable }
+        if let issue = document.issue { throw OutputSetupDocumentError.invalid(issue) }
+        let selectedOutput = engine.routeConfiguration.selectedOutputUID ?? selectedSystemProfile?.state.associatedOutputUID
+        if document.arrangement == nil, document.group.leaderUID != selectedOutput {
+            throw OutputSetupDocumentError.leaderNeedsSelectedOutput(document.group.leaderUID)
+        }
+        let previousArrangement = selectedSystemProfile?.state.systemArrangement
+        let previousRouting = engine.speakerRoutingConfiguration
+        let target = document.apply(to: selectedSystemProfile?.state ?? PlaybackSystemState())
+        if target.systemArrangement != previousArrangement {
+            try replaceSelectedSystemArrangement(target.systemArrangement)
+        }
+        guard target.speakerRouting != previousRouting else { return }
+        do { try engine.replaceSpeakerRoutingConfiguration(target.speakerRouting) } catch {
+            try? replaceSelectedSystemArrangement(previousArrangement)
+            throw error
+        }
+    }
+}
