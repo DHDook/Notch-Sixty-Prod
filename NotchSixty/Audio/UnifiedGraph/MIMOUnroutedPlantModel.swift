@@ -49,15 +49,25 @@ enum MIMOUnroutedPlantModel {
         return chain
     }
 
-    /// A delay of `frames` (linear interpolation of the fraction) with a gain.
+    /// A delay of `frames` (linear interpolation of the fraction) with a gain. The taps are designed in libn60core
+    /// (`n60_mimo_fractional_delay_taps`, mimo v5 append-only, E21 S15 part 3q). A delay of 2^63 frames or more cannot be
+    /// sized and gives one zero tap (unreachable: lane delays are seconds; the old Swift trapped there).
     static func fractionalDelay(_ frames: Double, gain: Float) -> [Float] {
-        let delay = max(0, frames.isFinite ? frames : 0)
-        let whole = Int(delay.rounded(.down))
-        let fraction = Float(delay - Double(whole))
-        var taps = [Float](repeating: 0, count: whole + (fraction > 1e-6 ? 2 : 1))
-        taps[whole] = gain * (1 - fraction)
-        if fraction > 1e-6 { taps[whole + 1] = gain * fraction }
+        let count = n60_mimo_fractional_delay_taps(frames, gain, nil, 0)
+        guard count > 0, count <= UInt64(Int.max) else { return [0] }
+        var taps = [Float](repeating: 0, count: Int(count))
+        _ = taps.withUnsafeMutableBufferPointer { n60_mimo_fractional_delay_taps(frames, gain, $0.baseAddress, count) }
         return taps
+    }
+
+    /// A rendered response divided by the probe impulse amplitude, in libn60core (`n60_mimo_divide`, mimo v5 append-only; a true
+    /// float division per sample, bit-identical to the Swift it replaces).
+    static func unscaled(_ response: [Float], by amplitude: Float) -> [Float] {
+        var out = [Float](repeating: 0, count: response.count)
+        response.withUnsafeBufferPointer { input in
+            out.withUnsafeMutableBufferPointer { n60_mimo_divide(input.baseAddress, UInt64(input.count), amplitude, $0.baseAddress) }
+        }
+        return out
     }
 
     /// Full linear convolution in libn60core (`n60_measure_convolve`: direct when the shorter input has at most 32 samples,
@@ -112,7 +122,7 @@ enum MIMOUnroutedPlantModel {
         }
         return lanes.map { lane in
             guard lane < out.count else { return [0] }
-            return trimmed(out[lane].map { $0 / impulseAmplitude })
+            return trimmed(unscaled(out[lane], by: impulseAmplitude))
         }
     }
 

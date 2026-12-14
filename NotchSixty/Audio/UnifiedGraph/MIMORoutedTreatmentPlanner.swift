@@ -377,7 +377,7 @@ enum MIMORoutedTreatmentPlanner {
         var chains: [UUID: [Float]] = [:]
         for way in speaker.ways {
             guard let index = endpoints.firstIndex(of: way.endpoint), 1 + index < out.count else { continue }
-            let response = out[1 + index].map { $0 / impulseAmplitude }
+            let response = MIMOUnroutedPlantModel.unscaled(out[1 + index], by: impulseAmplitude)
             chains[way.id] = [Float](repeating: 0, count: offsetFrames) + trimmedTail(response)
         }
         return chains

@@ -18,9 +18,11 @@ enum BassPlantConditioningMode: Equatable, Sendable {
 
 /// The per-bin assessment of a 2x2 plant.
 struct BassPlantConditioning: Equatable, Sendable {
-    static let tikhonovStartDB = 10.0
-    static let commonModeStartDB = 20.0
-    static let maximumLambdaScale = 10.0
+    /// The classification edges live in the core (`N60_ANC_BASS_*`, anc_design v5) and are passed back into it, so
+    /// the Swift names and the core designer cannot drift apart (E21 S15 part 3p).
+    static let tikhonovStartDB = N60_ANC_BASS_TIKHONOV_START_DB
+    static let commonModeStartDB = N60_ANC_BASS_COMMON_START_DB
+    static let maximumLambdaScale = N60_ANC_BASS_MAX_LAMBDA_SCALE
 
     let frequencyHz: Double
     /// 20·log10 of sigma_max / sigma_min; `.infinity` for a singular plant.
@@ -31,9 +33,9 @@ struct BassPlantConditioning: Equatable, Sendable {
 
     /// Classify a condition number in dB. Non-finite or negative values read as fully rank one.
     static func mode(forConditionDB db: Double) -> BassPlantConditioningMode {
-        // E21 S15 part 3l: the classification runs in the core (the same 10 and 20 dB edges and 10x scale).
+        // E21 S15 part 3l/3p: the classification runs in the core with these edges and scale.
         var scale = 1.0
-        switch n60_anc_bass_mode(db, &scale) {
+        switch n60_anc_bass_mode_thresholds(db, tikhonovStartDB, commonModeStartDB, maximumLambdaScale, &scale) {
         case Int32(N60_ANC_BASS_FREE): return .free
         case Int32(N60_ANC_BASS_TIKHONOV): return .tikhonov(lambdaScale: scale)
         default: return .commonMode

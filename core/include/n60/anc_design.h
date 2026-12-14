@@ -41,8 +41,10 @@
 extern "C" {
 #endif
 
-#define N60_ANC_DESIGN_ABI_VERSION 4u /* 2: ambient field analysis (E21 S10b); 3: Quiet Zone tonal maths (E21 S15 part 3e);
-                                         4: Quiet Zone and feed-forward shell maths (E21 S15 part 3l) */
+#define N60_ANC_DESIGN_ABI_VERSION 5u /* 2: ambient field analysis (E21 S10b); 3: Quiet Zone tonal maths (E21 S15 part 3e);
+                                         4: Quiet Zone and feed-forward shell maths (E21 S15 part 3l);
+                                         5: zone and virtual-design dB ratios, bass-mode thresholds, the path-band grid
+                                            and the head-weight neighbour cap (E21 S15 part 3p) */
 
 #define N60_ANC_DESIGN_MAX_BANDS 64u
 #define N60_ANC_DESIGN_MAX_TAPS 64u
@@ -99,10 +101,23 @@ void n60_anc_seat_limits_get(n60_anc_seat_limits *out);
 #define N60_ANC_BASS_TIKHONOV 1
 #define N60_ANC_BASS_COMMON 2
 
+/* The classification edges (version 5 names them; the values are the version 1 ones): up to TIKHONOV_START_DB the
+ * plant is free, up to COMMON_START_DB it is Tikhonov-damped with a lambda scale rising linearly from 1 to
+ * MAX_LAMBDA_SCALE, above it (or non-finite or negative) it is common mode. */
+#define N60_ANC_BASS_TIKHONOV_START_DB 10.0
+#define N60_ANC_BASS_COMMON_START_DB 20.0
+#define N60_ANC_BASS_MAX_LAMBDA_SCALE 10.0
+
 /* Condition number in dB of [[a, b], [c, d]] (rows: error points, columns: L and R); infinity when singular. */
 double n60_anc_bass_condition_db(n60_anc_complex a, n60_anc_complex b, n60_anc_complex c, n60_anc_complex d);
-/* Classifies a condition number: returns a N60_ANC_BASS_* mode and writes the Tikhonov scale (1 unless TIKHONOV). */
+/* Classifies a condition number with the N60_ANC_BASS_* edges above: returns a N60_ANC_BASS_* mode and writes the
+ * Tikhonov scale (1 unless TIKHONOV). Same as n60_anc_bass_mode_thresholds with those three macros. */
 int32_t n60_anc_bass_mode(double conditionDB, double *lambdaScale);
+/* Version 5 (E21 S15 part 3p): the same classification with caller-supplied edges (the Swift BassPlantConditioning
+ * constants). commonModeStartDB must exceed tikhonovStartDB (both finite, tikhonovStartDB >= 0) and maximumLambdaScale
+ * must be finite and >= 1; otherwise the plant reads as common mode (the most conservative mode) and the scale is 1. */
+int32_t n60_anc_bass_mode_thresholds(double conditionDB, double tikhonovStartDB, double commonModeStartDB,
+                                     double maximumLambdaScale, double *lambdaScale);
 
 /* ---- Virtual seat designer ---- */
 typedef struct n60_anc_seat_band {
@@ -646,6 +661,10 @@ typedef struct n60_anc_path_band {
 } n60_anc_path_band;
 uint32_t n60_anc_combined_path_bands(const float *impulse, uint32_t count, double sampleRate, n60_anc_path_band *out,
                                      uint32_t capacity);
+/* Version 5 (E21 S15 part 3p): the band centres n60_anc_combined_path_bands walks, 20 x 10^(k / 10) for k = 0..28
+ * kept while at most 505 Hz (15 centres, 20 Hz to about 502 Hz). Writes at most `capacity` (out may be NULL with
+ * capacity 0) and returns the full count. */
+uint32_t n60_anc_path_band_centres(double *out, uint32_t capacity);
 /* Block-average decimation; returns count / factor values (copies when factor <= 1). */
 uint32_t n60_anc_boxcar_decimate(const float *x, uint32_t count, uint32_t factor, float *out);
 /* |X(f)|^2 of a Hann-windowed signal. */
@@ -677,7 +696,10 @@ void n60_anc_mean_spread(const double *values, uint32_t count, double *mean, dou
  * written: the caller must treat the survey as unusable, never as a floor equal to the mean). */
 int32_t n60_anc_noise_floors(const double *frequencyHz, const double *mean, uint32_t count, double *floorOut);
 /* Head interpolation: inverse-square weights over the nearest `neighbours` points within trustRadius (stable by index).
- * positions are x, y, z triples. Returns the number of weights (0: none in range); a point under 1e-6 m returns one. */
+ * positions are x, y, z triples. Returns the number of weights (0: none in range); a point under 1e-6 m returns one.
+ * `neighbours` is capped at N60_ANC_HEAD_MAX_NEIGHBOURS (a fixed stack array, so the call never allocates): a larger
+ * request uses the nearest 8 and indices and weights need at most min(neighbours, count, 8) entries. */
+#define N60_ANC_HEAD_MAX_NEIGHBOURS 8u
 uint32_t n60_anc_head_weights(const double *positions, uint32_t count, double x, double y, double z,
                               double trustRadius, uint32_t neighbours, uint32_t *indices, double *weights);
 /* Euclidean distance of two points. */
@@ -695,6 +717,14 @@ void n60_anc_latency_sums(const double *latency, const double *upper, const doub
  * shell-maths calls (probe onset, noise floors, excursion lower limit) fails (1 = the next one); 0 clears. */
 void n60_anc_design_test_fail_alloc(uint32_t nth);
 #endif
+
+/* ==== Version 5 (E21 S15 part 3p, G117): Quiet Zone zone and virtual-design readouts ====
+ * Control plane only, stateless, never allocates. */
+
+/* 20 log10(max(numerator, floor) / max(denominator, floor)): the level of one magnitude against another with both
+ * floored (QuietZoneZones' other-point increase and zone reduction, QuietZoneVirtualDesign's monitor, seat and ear
+ * changes, all with floor 1e-15). NaN inputs propagate (Swift max order: max(NaN, floor) is NaN). */
+double n60_anc_amplitude_ratio_db(double numerator, double denominator, double floor);
 
 /* Excursion protection (G123). The -10 dB point under the 200-1000 Hz mean (log-frequency interpolation). Returns 1
  * and writes *hz, 0 when unusable, or -1 when the scratch allocation failed (the caller must then take the most

@@ -81,14 +81,15 @@ enum QuietZoneVirtualDesign {
             let residual = monitorDisturbance
                 + monitorLeft * (solution.leftOutput * scale)
                 + monitorRight * (solution.rightOutput * scale)
-            return 20 * log10(max(residual.magnitude, 1.0e-15) / max(monitorDisturbance.magnitude, 1.0e-15))
+            // E21 S15 part 3p: the floored dB ratios run in the core.
+            return n60_anc_amplitude_ratio_db(residual.magnitude, monitorDisturbance.magnitude, 1.0e-15)
         }
         let limit = QuietZoneQualificationTargets.maximumOtherSeatIncreaseDB
         // G21: every other surveyed seat is predicted from its own ratio and speaker paths, like the monitor.
         func seatChange(_ seat: QuietZoneOtherSeatPoint, _ scale: Double) -> Double {
             let before = seat.ratio * monitorDisturbance
             let residual = before + seat.left * (solution.leftOutput * scale) + seat.right * (solution.rightOutput * scale)
-            return 20 * log10(max(residual.magnitude, 1.0e-15) / max(before.magnitude, 1.0e-15))
+            return n60_anc_amplitude_ratio_db(residual.magnitude, before.magnitude, 1.0e-15)
         }
         func exceeds(_ scale: Double) -> Bool {
             monitorChange(scale) > limit || otherSeats.contains { seatChange($0, scale) > limit }
@@ -106,7 +107,7 @@ enum QuietZoneVirtualDesign {
         let left = solution.leftOutput * scale
         let right = solution.rightOutput * scale
         let residual = earDisturbance + tone.earLeft * left + tone.earRight * right
-        let reduction = 20 * log10(max(earDisturbance.magnitude, 1.0e-15) / max(residual.magnitude, 1.0e-15))
+        let reduction = n60_anc_amplitude_ratio_db(earDisturbance.magnitude, residual.magnitude, 1.0e-15)
         guard reduction >= minimumReductionDB, reduction.isFinite else { return nil }
         return QuietZoneVirtualDesignResult(
             left: left, right: right,

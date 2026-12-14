@@ -227,8 +227,45 @@ static void testFiltersAndPlants() {
     }
 }
 
+// E21 S15 part 3q (G124): plant-model delay taps and impulse scaling (mimo v5, append-only).
+static void testPart3q() {
+    CHECK(n60_mimo_fractional_delay_taps(0, 1, nullptr, 0) == 1, "zero delay");
+    CHECK(n60_mimo_fractional_delay_taps(-3, 1, nullptr, 0) == 1, "negative clamps");
+    CHECK(n60_mimo_fractional_delay_taps(NAN, 1, nullptr, 0) == 1, "NaN clamps");
+    CHECK(n60_mimo_fractional_delay_taps(INFINITY, 1, nullptr, 0) == 1, "infinity clamps");
+    CHECK(n60_mimo_fractional_delay_taps(1e19, 1, nullptr, 0) == 0, "too long");
+    float taps[8];
+    for (float &t : taps) t = 9;
+    CHECK(n60_mimo_fractional_delay_taps(5, -0.5f, taps, 8) == 6, "whole delay");
+    CHECK(taps[5] == -0.5f && taps[0] == 0 && taps[4] == 0 && taps[6] == 9, "whole taps");
+    CHECK(n60_mimo_fractional_delay_taps(2.25, 2, taps, 2) == 4 && taps[0] == 0, "short buffer is sized, not written");
+    CHECK(n60_mimo_fractional_delay_taps(2.25, 2, taps, 8) == 4, "fraction count");
+    CHECK(taps[2] == 1.5f && taps[3] == 0.5f && taps[1] == 0, "fraction taps %g %g", taps[2], taps[3]);
+    // A lane delay in milliseconds at every standard rate lands on the right samples.
+    for (double rate : kRates) {
+        const double frames = 0.0123 * rate;
+        const uint64_t n = n60_mimo_fractional_delay_taps(frames, 1, nullptr, 0);
+        std::vector<float> d(n);
+        CHECK(n60_mimo_fractional_delay_taps(frames, 1, d.data(), n) == n, "count at %g", rate);
+        double sum = 0, centroid = 0;
+        for (uint64_t i = 0; i < n; ++i) {
+            sum += d[i];
+            centroid += double(i) * d[i];
+        }
+        CHECK(std::fabs(sum - 1) < 1e-6 && std::fabs(centroid / sum - frames) < 1e-4, "centroid %g at %g", centroid, rate);
+    }
+    const float in[] = {0.05f, -0.1f, 0.0125f};
+    float out[3];
+    n60_mimo_divide(in, 3, 0.05f, out);
+    for (int i = 0; i < 3; ++i) CHECK(out[i] == in[i] / 0.05f, "divide %d", i);
+    float inPlace[] = {0.05f, -0.1f, 0.0125f};
+    n60_mimo_divide(inPlace, 3, 0.05f, inPlace);
+    for (int i = 0; i < 3; ++i) CHECK(inPlace[i] == out[i], "in place %d", i);
+}
+
 int main() {
     testScalars();
+    testPart3q();
     testResponses();
     testLowRateAnalysis();
     testEffortAndBounds();

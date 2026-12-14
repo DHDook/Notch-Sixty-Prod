@@ -61,9 +61,9 @@ final class MIMOShellMathsCoreParityTests: XCTestCase {
             taps: shaped, solved: [], gridLowHz: 0, gridBins: 0)
     }
 
-    func testVersionIsFive() {
+    func testVersionMatchesTheHeader() {
+        // Tests compare against the header macro, never a literal (docs/ABI_NUMBERS.md).
         XCTAssertEqual(n60_mimo_abi_version(), UInt32(N60_MIMO_ABI_VERSION))
-        XCTAssertEqual(N60_MIMO_ABI_VERSION, 5)
     }
 
     // MARK: Self-qualification evidence (SNR, excursion slope, predicted filters)

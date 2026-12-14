@@ -36,7 +36,7 @@
 extern "C" {
 #endif
 
-#define N60_MIMO_ABI_VERSION 5 /* 5 (E21 S15 part 3m, G118): shell maths of the probe, verifier, planner and evidence builder (n60_mimo_band_snr_db, n60_mimo_effort_slope_db_per_octave, n60_mimo_third_octave_levels_db, n60_mimo_probe_*, n60_mimo_decay_*, n60_mimo_magnitude_db, n60_mimo_planner_grid, n60_mimo_max_gain_db, n60_mimo_minus_ten_db_point, n60_mimo_trimmed_length, n60_mimo_arrival_index, n60_mimo_upper_median, n60_mimo_row_gain_bounds, n60_mimo_log_frequency_grid, n60_mimo_transfer_function, n60_mimo_interp_log_db, n60_mimo_spatial_stats, n60_mimo_source_filter*, n60_mimo_upsample_linear, n60_mimo_accumulate, n60_mimo_analysis_factor) and N60_MIMO_ERR_UNANALYSABLE; 4 (E23 S9 part 2): n60_mimo_design removed, use n60_mimo_design_solved; 3 (E21 S1): N60_MIMO_MAX_SOURCES is 32 (was 8) */
+#define N60_MIMO_ABI_VERSION 5 /* 5 also carries, append-only and without a bump (E21 S15 part 3q, G124: the version is part of the MIMO self-qualification engine binding, and a shell-maths addition must not void stored permits): n60_mimo_fractional_delay_taps, n60_mimo_divide; 5 (E21 S15 part 3m, G118): shell maths of the probe, verifier, planner and evidence builder (n60_mimo_band_snr_db, n60_mimo_effort_slope_db_per_octave, n60_mimo_third_octave_levels_db, n60_mimo_probe_*, n60_mimo_decay_*, n60_mimo_magnitude_db, n60_mimo_planner_grid, n60_mimo_max_gain_db, n60_mimo_minus_ten_db_point, n60_mimo_trimmed_length, n60_mimo_arrival_index, n60_mimo_upper_median, n60_mimo_row_gain_bounds, n60_mimo_log_frequency_grid, n60_mimo_transfer_function, n60_mimo_interp_log_db, n60_mimo_spatial_stats, n60_mimo_source_filter*, n60_mimo_upsample_linear, n60_mimo_accumulate, n60_mimo_analysis_factor) and N60_MIMO_ERR_UNANALYSABLE; 4 (E23 S9 part 2): n60_mimo_design removed, use n60_mimo_design_solved; 3 (E21 S1): N60_MIMO_MAX_SOURCES is 32 (was 8) */
 
 #define N60_MIMO_OK 0
 #define N60_MIMO_ERR_ARGUMENT (-1)
@@ -328,6 +328,19 @@ int32_t n60_mimo_source_filters(const float *delta, uint32_t source_count, uint3
 uint64_t n60_mimo_upsample_linear(const float *in, uint64_t count, uint32_t factor, float *out, uint64_t out_capacity);
 /* acc[i] += x[i] for i < count. */
 void n60_mimo_accumulate(float *acc, const float *x, uint64_t count);
+
+/* ---- Shell maths (ABI v5, append-only, E21 S15 part 3q, G124): the unrouted plant model and the routed planner ----
+ * Control or worker thread only; neither call allocates, locks or keeps state. */
+
+/* Taps of a delay of `frames` samples with a gain: frames is clamped to at least 0 (0 when not finite), whole =
+ * floor(frames), fraction = (float)(frames - whole); taps[whole] = gain (1 - fraction) and, when fraction > 1e-6,
+ * taps[whole + 1] = gain fraction (linear interpolation of the fraction); every other tap is 0. Returns the tap count
+ * whole + 1 (+ 1 with a fraction), and writes the taps only when out_capacity holds them (pass NULL and 0 to size the
+ * buffer first). Returns 0 when the count does not fit in a uint64_t (frames >= 2^63). */
+uint64_t n60_mimo_fractional_delay_taps(double frames, float gain, float *out, uint64_t out_capacity);
+/* out[i] = in[i] / divisor in float (a true division, as the Swift it replaces, so the result is bit-identical);
+ * in-place (out == in) is allowed. The caller passes a non-zero divisor (the probe impulse amplitude). */
+void n60_mimo_divide(const float *in, uint64_t count, float divisor, float *out);
 /* The integer upsampling factor that brings a low rate to at least 8 kHz for the decay analyser (at least 1). */
 uint32_t n60_mimo_analysis_factor(double low_rate_hz);
 

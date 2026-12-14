@@ -24,9 +24,12 @@ struct CombinedPathBand: Equatable, Sendable {
 }
 
 enum CombinedPathBandAnalyzer {
-    /// Third-octave centres 20-500 Hz (design 5); the core walks the same grid.
-    static let centersHz: [Double] = (0...28).map { 20.0 * pow(10.0, Double($0) / 10.0) }
-        .filter { $0 <= 505.0 }
+    /// Third-octave centres 20-500 Hz (design 5), from the grid the core analysis walks (E21 S15 part 3p).
+    static let centersHz: [Double] = {
+        var out = [Double](repeating: 0, count: Int(N60_ANC_PATH_BAND_CAPACITY))
+        let count = Int(n60_anc_path_band_centres(&out, UInt32(out.count)))
+        return Array(out.prefix(min(count, out.count)))
+    }()
     /// A band more than this far below the strongest band has no usable delay.
     static let silenceFloorDB = N60_ANC_PATH_SILENCE_FLOOR_DB
     static let frequenciesPerBand = Int(N60_ANC_PATH_BAND_FREQUENCIES)
