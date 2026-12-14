@@ -293,6 +293,8 @@ final class RoomCorrectionProjectController: ObservableObject {
     var everydayEnabled = FeatureFlags().isEnabled(.everyday)
     /// E30 S2: bumped by every strength change, so a re-synthesis that finishes late knows it was replaced.
     var strengthRevision = 0
+    /// E30 S3: the live system's context, stamped on each new design while `e30.everyday` is on. Set by `ProductController`.
+    var measurementContextProvider: () -> MeasurementContext? = { nil }
     /// E38 S6 (Q22): why the last design is level only although a lane kind was asked for, or nil.
     @Published var laneDesignNotice: String?
 
@@ -746,11 +748,13 @@ final class RoomCorrectionProjectController: ObservableObject {
             remember(VerificationInputs(design: made.design, positions: inputs.verificationPositions), report)
         }
         var updated = try requiredProject()
-        updated.designs.append(made.design)
+        var stored = made.design
+        if everydayEnabled { stored.measurementContext = measurementContextProvider() }
+        updated.designs.append(stored)
         updated.selectedDesignID = made.design.id
         updated.modifiedAt = made.design.createdAt
         try persistAndPublish(updated, selectedVerification: (made.design.id, made.verification))
-        return made.design
+        return stored
     }
 
     func previewDesign(
@@ -830,7 +834,8 @@ final class RoomCorrectionProjectController: ObservableObject {
             maximumBoostDB: design.parameters.maximumBoostDB,
             maximumCutDB: design.parameters.maximumCutDB,
             recommendedHeadroomDB: design.recommendedHeadroomDB,
-            algorithmVersion: design.algorithmVersion
+            algorithmVersion: design.algorithmVersion,
+            measurementContext: design.measurementContext
         )
     }
 

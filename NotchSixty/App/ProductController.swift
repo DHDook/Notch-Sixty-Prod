@@ -879,6 +879,9 @@ final class ProductController: ObservableObject {
         roomCorrectionProjects.laneEnvironment = {
             RoomCorrectionPageLaneEnvironment.current(profiles: pageProfiles, engine: pageEngine)
         }
+        roomCorrectionProjects.measurementContextProvider = {
+            MeasurementContext(stamp: pageProfiles.currentCalibrationStamp())
+        }
         audioEngine.roomCorrectionFilterAdapter = { [weak self] filter, sampleRate in
             self?.roomCorrectionProjects.rateAdaptedDeploymentFilter(
                 matching: filter,

@@ -210,4 +210,23 @@ final class RoomCorrectionStrengthTests: XCTestCase {
         XCTAssertTrue(RoomCorrectionStrengthText.detail(0.5).contains("50 %"))
         XCTAssertTrue(RoomCorrectionStrengthText.detail(0).contains("switched off"))
     }
+    // MARK: E30 S3 measurement context
+
+    /// A new design records the live context while `e30.everyday` is on, the deployed summary copies it, and a
+    /// rate-adapted or strength-resynthesised design is stamped again; flag off stamps nothing.
+    func testNewDesignsRecordTheMeasurementContextAndTheSummaryCopiesIt() async throws {
+        let live = MeasurementContext(outputUID: "dac-1", routing: 11, arrangement: 22)
+        let on = try makeController(rate: 48_000)
+        on.measurementContextProvider = { live }
+        let design = try await on.generateDesignOffMain(parameters: parameters(rate: 48_000))
+        XCTAssertEqual(design.measurementContext, live)
+        XCTAssertEqual(on.project?.designs.first { $0.id == design.id }?.measurementContext, live)
+        XCTAssertEqual(try on.deploymentSummary(for: design).measurementContext, live)
+
+        let off = try makeController(rate: 48_000, everyday: false)
+        off.measurementContextProvider = { live }
+        let plain = try await off.generateDesignOffMain(parameters: parameters(rate: 48_000))
+        XCTAssertNil(plain.measurementContext)
+        XCTAssertNil(try off.deploymentSummary(for: plain).measurementContext)
+    }
 }

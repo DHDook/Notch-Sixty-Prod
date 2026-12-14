@@ -71,6 +71,8 @@ struct DashboardInputs: Equatable {
 
     /// E12 S15 (G20): why the calibration is out of date, in plain words; nil when it is current or none exists.
     var calibrationOutOfDate: String?
+    /// E30 S3 (`e30.everyday`): the room correction's freshness note (reminder on and stale); nil otherwise.
+    var correctionFreshnessNote: String?
 
     var eqBandCount = 0
     var eqPhaseName = ""
@@ -133,6 +135,8 @@ struct DashboardHealthItem: Identifiable, Equatable {
 
 enum DashboardAttentionKind: String, Equatable {
     case engineError, waitingForDevice, activeSpeakerFailsafe, calibrationOutOfDate, sessionEvents, resumeSkipped
+    /// E30 S3: the room correction is old or the system changed since it was measured (reminder on).
+    case correctionFreshness
     /// E8 S14 (E12 G70): the routing has ways nobody has identified yet, or ways are muted or soloed.
     case routingUnconfirmed, waysMutedOrSoloed
     /// E23 S7c (E12 G69): the engine missed its deadline and optional stages were paused (or a treatment was stopped).
@@ -249,6 +253,11 @@ enum DashboardModel {
             items.append(.init(
                 kind: .calibrationOutOfDate, text: "The calibration may be out of date: \(reason).",
                 buttonTitle: "Open System", destination: .init(.system), isWarning: false))
+        }
+        if let note = i.correctionFreshnessNote {
+            items.append(.init(
+                kind: .correctionFreshness, text: note, buttonTitle: "Open Room Correction",
+                destination: .init(.roomCorrection), isWarning: false))
         }
         if i.eventsInLastDay > 0, !eventsBannerDismissed(i) {
             let n = i.eventsInLastDay

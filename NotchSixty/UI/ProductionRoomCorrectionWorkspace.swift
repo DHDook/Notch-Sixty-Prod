@@ -244,6 +244,9 @@ struct ProductionRoomCorrectionWorkspace: View {
                     statusValue("Designed", formattedDate(summary.designDate))
                     statusValue("Algorithm", summary.algorithmVersion)
                 }
+                if FeatureFlags().isEnabled(.everyday) {
+                    RoomCorrectionFreshnessRow(summary: summary, profiles: profiles)
+                }
                 Text("This summary comes from the deployed Playback System profile. Project edits, design selection, and Content Preset changes do not alter daily room correction until you explicitly deploy again.")
                     .font(DesignType.caption.font)
                     .foregroundStyle(.secondary)
