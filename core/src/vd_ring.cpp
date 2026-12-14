@@ -233,4 +233,49 @@ double n60_vd_steer_update(n60_vd_steer *s, double fillFrames, double dt) {
     return s->scalar;
 }
 
+void n60_vd_forward_init(n60_vd_forward *s) {
+    if (s == nullptr) return;
+    s->gain = 0.0f;
+    s->reserved = 0;
+}
+
+float n60_vd_forward_step_per_frame(double sampleRate) {
+    if (!(sampleRate > 0.0) || !std::isfinite(sampleRate)) return 0.0f;
+    return static_cast<float>(1.0 / (0.020 * sampleRate));
+}
+
+uint32_t n60_vd_forward_mix(n60_vd_forward *s, float target, float step, const float *in, uint32_t inCh, float *out,
+                            uint32_t outCh, uint32_t frames) {
+    if (s == nullptr || out == nullptr || outCh == 0) return 0;
+    if (in == nullptr || inCh == 0) inCh = 0;
+    if (!(target > 0.0f)) target = 0.0f;  // also NaN
+    if (target > 1.0f) target = 1.0f;
+    if (!(step > 0.0f)) step = 1.0f;
+    float g = s->gain;
+    for (uint32_t i = 0; i < frames; ++i) {
+        if (g < target) { g += step; if (g > target) g = target; }
+        else if (g > target) { g -= step; if (g < target) g = target; }
+        const float l = inCh >= 1 ? in[static_cast<size_t>(i) * inCh] : 0.0f;
+        const float r = inCh >= 2 ? in[static_cast<size_t>(i) * inCh + 1] : l;
+        float *o = out + static_cast<size_t>(i) * outCh;
+        if (outCh == 1) {
+            o[0] = 0.5f * (l + r) * g;
+        } else {
+            o[0] = l * g;
+            o[1] = r * g;
+            for (uint32_t c = 2; c < outCh; ++c) o[c] = 0.0f;
+        }
+    }
+    s->gain = g;
+    return g > 0.0f ? 1u : 0u;
+}
+
+void n60_vd_split_pair(const float *pair, float *left, float *right, uint32_t frames) {
+    if (pair == nullptr || left == nullptr || right == nullptr) return;
+    for (uint32_t i = 0; i < frames; ++i) {
+        left[i] = pair[2u * static_cast<size_t>(i)];
+        right[i] = pair[2u * static_cast<size_t>(i) + 1u];
+    }
+}
+
 }  // extern "C"

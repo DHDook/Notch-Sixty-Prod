@@ -284,6 +284,76 @@ static void testMeanFill() {
     CHECK(n60_vd_ring_reader_mean_fill(&reader, &ps, &pc) < 0, "empty window");
 }
 
+
+// E36 S8: the processing-off forward. The front pair passes at the slewed gain at every rate, the rest is silent, the gain
+// reaches its target in 20 ms (never a step), and a target of zero ends in exact silence.
+static void testForward() {
+    for (double rate : kRates) {
+        const float step = n60_vd_forward_step_per_frame(rate);
+        CHECK(std::fabs(step * 0.020 * rate - 1.0) < 1e-5, "20 ms slew");
+        const uint32_t rampFrames = static_cast<uint32_t>(std::ceil(0.020 * rate)) + 2;
+        const uint32_t total = rampFrames + 64;
+        for (uint32_t inCh : {2u, 6u, 12u}) {
+            for (uint32_t outCh : {1u, 2u, 6u}) {
+                std::vector<float> in(static_cast<size_t>(total) * inCh), out(static_cast<size_t>(total) * outCh, 9.0f);
+                for (uint32_t i = 0; i < total; ++i)
+                    for (uint32_t c = 0; c < inCh; ++c) in[static_cast<size_t>(i) * inCh + c] = 0.5f + 0.01f * static_cast<float>(c);
+                n60_vd_forward st;
+                n60_vd_forward_init(&st);
+                CHECK(n60_vd_forward_mix(&st, 0.25f, step, in.data(), inCh, out.data(), outCh, total) == 1, "audible");
+                // Slew: the first frame is one step, never the full gain; the end is the target.
+                const float first = outCh == 1 ? out[0] / (0.5f * (in[0] + in[1])) : out[0] / in[0];
+                CHECK(first > 0.0f && first < 0.01f, "starts from silence");
+                CHECK(std::fabs(st.gain - 0.25f) < 1e-6f, "reaches target");
+                const size_t last = static_cast<size_t>(total - 1) * outCh;
+                if (outCh == 1) CHECK(std::fabs(out[last] - 0.25f * 0.5f * (in[0] + in[1])) < 1e-6f, "mono mean at gain");
+                else {
+                    CHECK(std::fabs(out[last] - 0.25f * in[0]) < 1e-6f, "left at gain");
+                    CHECK(std::fabs(out[last + 1] - 0.25f * in[1]) < 1e-6f, "right at gain");
+                    for (uint32_t c = 2; c < outCh; ++c) CHECK(out[last + c] == 0.0f, "other lanes silent");
+                }
+                // Monotone, no step bigger than one slew step times the signal.
+                for (uint32_t i = 1; i < total; ++i)
+                    if (outCh >= 2) CHECK(std::fabs(out[static_cast<size_t>(i) * outCh] - out[static_cast<size_t>(i - 1) * outCh]) <= (step + 1e-6f) * 0.6f, "no step");
+                // Down to zero: exact silence at the end, and the call reports it.
+                std::vector<float> out2(static_cast<size_t>(total) * outCh, 9.0f);
+                CHECK(n60_vd_forward_mix(&st, 0.0f, step, in.data(), inCh, out2.data(), outCh, total) == 0, "silent again");
+                CHECK(st.gain == 0.0f && out2[last] == 0.0f, "exact zero");
+            }
+        }
+    }
+    // Clamp and invalid arguments.
+    n60_vd_forward st;
+    n60_vd_forward_init(&st);
+    float in[2] = {1.0f, 1.0f}, out[2] = {0, 0};
+    for (int i = 0; i < 4000; ++i) n60_vd_forward_mix(&st, 5.0f, 0.1f, in, 2, out, 2, 1);
+    CHECK(st.gain == 1.0f, "target clamped to unity");
+    n60_vd_forward_mix(&st, std::nanf(""), 0.5f, in, 2, out, 2, 1);
+    CHECK(st.gain == 0.5f, "NaN target means zero");
+    CHECK(n60_vd_forward_step_per_frame(0.0) == 0.0f, "invalid rate");
+}
+
+
+static void testForwardChunkedAndSplit() {
+    // One ramp split across several calls equals the same ramp in one call; the split helper de-interleaves.
+    const uint32_t frames = 1000;
+    std::vector<float> in(frames * 2u, 0.5f), whole(frames * 2u), parts(frames * 2u);
+    n60_vd_forward a, b;
+    n60_vd_forward_init(&a);
+    n60_vd_forward_init(&b);
+    const float step = n60_vd_forward_step_per_frame(48000.0);
+    n60_vd_forward_mix(&a, 1.0f, step, in.data(), 2, whole.data(), 2, frames);
+    for (uint32_t done = 0; done < frames;) {
+        const uint32_t n = (frames - done) < 128u ? (frames - done) : 128u;
+        n60_vd_forward_mix(&b, 1.0f, step, in.data() + done * 2u, 2, parts.data() + done * 2u, 2, n);
+        done += n;
+    }
+    for (size_t i = 0; i < whole.size(); ++i) CHECK(whole[i] == parts[i], "chunked ramp matches");
+    std::vector<float> l(frames), r(frames);
+    n60_vd_split_pair(whole.data(), l.data(), r.data(), frames);
+    for (uint32_t i = 0; i < frames; ++i) CHECK(l[i] == whole[2u * i] && r[i] == whole[2u * i + 1u], "split pair");
+}
+
 int main() {
     testGeometry();
     for (double rate : kRates)
@@ -295,6 +365,8 @@ int main() {
     testThreads();
     testSteering();
     testMeanFill();
+    testForward();
+    testForwardChunkedAndSplit();
     if (failures) { std::fprintf(stderr, "%d failures\n", failures); return 1; }
     std::puts("vd ring tests passed");
     return 0;

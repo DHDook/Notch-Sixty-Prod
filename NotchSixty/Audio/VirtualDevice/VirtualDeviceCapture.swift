@@ -195,6 +195,7 @@ final class VirtualDeviceCaptureSource: CaptureSource {
         mapping = mapped
         pump = created
         plugIn = configuration.plugIn
+        N60VirtualRingPumpConfigureForward(created, configuration.dacRate)
         n60_vd_steer_init(&steer, configuration.dacRate, prime)
         previousSum = 0
         previousSamples = 0
@@ -211,6 +212,20 @@ final class VirtualDeviceCaptureSource: CaptureSource {
         lastScalar = n60_vd_steer_update(&steer, mean, dt)
         lastScalarStatus = control.writeClockScalar(plugIn: plugIn, lastScalar)
         return lastScalar
+    }
+
+    /// E36 S8: processing-off forward. A gain (0...1) makes the DAC callback pass the ring unprocessed at that gain; nil ends
+    /// it (the callback slews to zero first). Control plane; a relaxed atomic store, no lock on the audio thread.
+    func setForwardGain(_ gain: Double?) {
+        lock.lock(); defer { lock.unlock() }
+        guard let pump else { return }
+        N60VirtualRingPumpSetForwardGain(pump, gain.map { Float(min(max($0, 0), 1)) } ?? -1)
+    }
+
+    /// The forward gain the callback last applied (tests, status).
+    var forwardGainApplied: Float {
+        lock.lock(); defer { lock.unlock() }
+        return pump.map { N60VirtualRingPumpForwardGain($0) } ?? 0
     }
 
     /// Steers every 250 ms from a control-plane timer (the lease timer's scheduler; never an audio callback).

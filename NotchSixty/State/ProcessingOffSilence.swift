@@ -69,6 +69,30 @@ protocol ProcessingOffHonouring: AnyObject {
     func applyProcessingOff(_ action: ProcessingOffOutputAction)
 }
 
+/// The E36 virtual driver input path's side of the processing-off policy (E36 S8). `silence` and `asBefore` end any
+/// forward (the session's own hold renders zeros, or the graph plays); `forward(gain:)` makes the DAC callback pass the
+/// driver's ring to the output unprocessed at the app's volume, never at full level. The coordinator resends the action
+/// on every lifecycle, output, volume and setting change, so a rebuilt session picks the gain up again. The gain
+/// reaches the callback as a relaxed atomic store; nothing here runs on an audio thread.
+@MainActor
+final class DriverProcessingOffPath: ProcessingOffHonouring {
+    private let setForward: (Double?) -> Void
+    private(set) var forwardGain: Double?
+
+    init(setForward: @escaping (Double?) -> Void) { self.setForward = setForward }
+
+    func applyProcessingOff(_ action: ProcessingOffOutputAction) {
+        let next: Double?
+        switch action {
+        case .forward(let gain): next = max(0, min(1, gain))
+        case .silence, .asBefore: next = nil
+        }
+        // Resent even when unchanged: a session rebuilt since the last call has a fresh pump (cheap relaxed store).
+        forwardGain = next
+        setForward(next)
+    }
+}
+
 /// What the processing-off path is doing right now.
 enum ProcessingOffSilenceStatus: Equatable, Sendable {
     /// Flag off, processing on, or quitting.
@@ -79,6 +103,9 @@ enum ProcessingOffSilenceStatus: Equatable, Sendable {
     case starting(outputName: String)
     /// The switch is off: macOS plays other apps' audio directly, as before I6.
     case passThrough
+    /// The virtual driver path with the switch off (E36 S8): the session passes the driver's audio to the output
+    /// unprocessed at the app's volume. macOS cannot play it directly, because the virtual device is the default output.
+    case forwarded(outputName: String)
     /// Processing has never run on this Mac, so system-audio permission is not known; no silent session is started
     /// (it would ask for permission before the user pressed Start).
     case notYetRun
@@ -108,7 +135,7 @@ enum ProcessingOffPresentation {
         case .inactive: return nil
         case .silenced: return "Processing off: output silenced"
         case .starting: return "Processing off: silencing the output"
-        case .passThrough, .notYetRun, .noOutput, .unavailable, .heldByAnotherApp:
+        case .passThrough, .forwarded, .notYetRun, .noOutput, .unavailable, .heldByAnotherApp:
             return "Processing off: audio plays unprocessed"
         }
     }
@@ -123,6 +150,8 @@ enum ProcessingOffPresentation {
             return "Notch Sixty is starting a silent session on \(name). Until it runs, other apps may play directly to the output."
         case .passThrough:
             return "Other apps play directly to the output at the device's own level. The volume control works only while processing is on."
+        case .forwarded(let name):
+            return "Notch Sixty passes other apps' audio to \(name) unprocessed, at the volume it holds. The volume control works only while processing is on."
         case .notYetRun:
             return "Silencing starts after processing has run once on this Mac. Until then other apps play directly to the output."
         case .noOutput:
@@ -192,7 +221,11 @@ final class ProcessingOffSilenceCoordinator {
     @ObservationIgnored private(set) var silentStartTask: Task<Void, Never>?
     /// Why the last silent start failed; cleared by the next attempt.
     @ObservationIgnored private var silentStartRefusal: String?
-    /// Input paths other than the process tap that honour the same policy (the E36 driver path when it lands; tests).
+    /// True while the virtual driver is the input path (E36 S8). Set by `attach`. The driver's audio cannot be played
+    /// directly by macOS (the virtual device is the default output), so with the driver path the session is kept even with
+    /// the switch off, and forwards the ring unprocessed. No system-audio permission is involved on this path.
+    @ObservationIgnored var driverPathActive: () -> Bool = { false }
+    /// Input paths other than the process tap that honour the same policy (the E36 driver path; tests).
     @ObservationIgnored private var otherPaths: [any ProcessingOffHonouring] = []
     @ObservationIgnored private var terminating = false
     /// G32: a task took the device from the silent session and its own session has not ended yet.
@@ -210,6 +243,7 @@ final class ProcessingOffSilenceCoordinator {
     @ObservationIgnored private var holderWatch: Task<Void, Never>?
     @ObservationIgnored private var deviceListSubscription: ObservationSubscription?
     @ObservationIgnored private var outputSubscription: ObservationSubscription?
+    @ObservationIgnored private var volumeSubscription: ObservationSubscription?
     @ObservationIgnored nonisolated(unsafe) private var defaultsObserver: NSObjectProtocol?
 
     init(flagEnabled: Bool, defaults: UserDefaults = .standard) {
@@ -231,7 +265,10 @@ final class ProcessingOffSilenceCoordinator {
 
     /// Processing off keeps a silent session: flag on, switch on, permission known (processing has run), not quitting.
     var holdAllowed: Bool {
-        flagEnabled && settingOn && !terminating && defaults.bool(forKey: PreferenceKeys.Application.systemAudioHasRun)
+        guard flagEnabled, !terminating else { return false }
+        // The driver path keeps its session for both policies: silent, or forwarding at the app's volume (E36 S8).
+        if driverPathActive() { return true }
+        return settingOn && defaults.bool(forKey: PreferenceKeys.Application.systemAudioHasRun)
     }
 
     /// Hooks the engine's lifecycle and output selection. With the flag off nothing is hooked, so the engine and the
@@ -242,10 +279,10 @@ final class ProcessingOffSilenceCoordinator {
         lifecycle = engine.lifecycleState
         output = engine.processingOffSilenceTarget
         exclusiveHolder = { [weak engine] uid in engine?.processingOffSilenceHolder(ofUID: uid) }
-        appVolumeGain = { [weak engine] in
-            guard let configuration = engine?.masterVolumeConfiguration, !configuration.muted else { return 0 }
-            return Double(MasterVolumeConfiguration.softwareTaperGain(forLevel: configuration.level))
-        }
+        // E36 S8 (E38 G19): the software gain the engine applies, so a device-controlled output (the hardware level carries
+        // the volume) forwards at 1 and mute forwards silence; never full level on a software-volume output.
+        appVolumeGain = { [weak engine] in Double(engine?.currentMasterSoftwareGain ?? 1) }
+        driverPathActive = { [weak engine] in engine?.isOnDriverInputPath ?? false }
         engine.transport.lifecycleObserver = { [weak self] state in self?.lifecycleDidChange(state) }
         engine.transport.processingOffRestart = { [weak self] in self?.requestSilentStart() }
         engine.transport.processingOffDeviceTaken = { [weak self] begin in self?.deviceTakeChanged(begin: begin) }
@@ -253,6 +290,10 @@ final class ProcessingOffSilenceCoordinator {
         deviceListSubscription = ObservationSubscription(
             value: { [weak engine] in engine?.outputDevices.map(\.uid) ?? [] },
             onChange: { [weak self] _ in self?.deviceListDidChange() })
+        // G19: a forwarding path follows the app's volume (a hardware key in device mode, a restored level).
+        volumeSubscription = ObservationSubscription(
+            value: { [weak engine] in engine?.currentMasterSoftwareGain ?? 1 },
+            onChange: { [weak self] _ in self?.reconcile() })
         startHolderWatch()
         // The device the session taps: the selected output, or a fold or Virtual Speakers program source.
         outputSubscription = ObservationSubscription(
@@ -271,6 +312,20 @@ final class ProcessingOffSilenceCoordinator {
     func addPath(_ path: any ProcessingOffHonouring) {
         otherPaths.append(path)
         path.applyProcessingOff(action)
+    }
+
+    /// E36 S8: the input path changed (or the driver came back). Re-reads whether the session is kept, ends a hold the new
+    /// path does not allow (the tap path with the switch off), and starts the silent session on the driver path so a
+    /// forward or a silence is in place at once. Cheap; the input path model calls it on every poll.
+    func inputPathDidChange() {
+        guard flagEnabled, !terminating, let engine else { return }
+        syncHoldAllowed()
+        if !holdAllowed {
+            if engine.transport.processingOffHold { engine.endProcessingOffHold() }
+        } else if driverPathActive(), silentStartRefusal == nil, !engine.transportActive {
+            startSilentIfOff()
+        }
+        reconcile()
     }
 
     /// Launch, once Resume Processing has decided: processing is off, so start the silent session.
@@ -423,7 +478,8 @@ final class ProcessingOffSilenceCoordinator {
     private func settingChanged(to on: Bool) {
         settingOn = on
         syncHoldAllowed()
-        if on { startSilentIfOff() } else { engine?.endProcessingOffHold() }
+        // The driver path keeps its session with the switch off: it forwards instead of silencing (E36 S8).
+        if on || driverPathActive() { startSilentIfOff() } else { engine?.endProcessingOffHold() }
         reconcile()
     }
 
@@ -436,6 +492,8 @@ final class ProcessingOffSilenceCoordinator {
             publish(.asBefore)
             return set(.inactive)
         }
+        // The driver path keeps its bridge running (and its stop fade) until the session is down: forward only from idle.
+        if driverPathActive(), engine.lifecycleState == .stopping { return }
         // The published state reads `idle` while the silent session runs. Starting or recovering for the user: keep
         // the last status until `running`.
         guard let decided = ProcessingOffPolicy.decide(
@@ -446,15 +504,24 @@ final class ProcessingOffSilenceCoordinator {
             // The E23 S8 hold waits for another app that owns the output; muting it would be wrong.
             return set(.heldByAnotherApp(output.flatMap { exclusiveHolder($0.uid) } ?? "Another app"))
         }
+        let forwarding: Bool
         switch decided {
         case .asBefore: return set(.inactive)
-        case .forward: return set(.passThrough)
-        case .silence: break
+        case .forward:
+            // The tap path releases and macOS plays directly; the driver path forwards from its own session (E36 S8).
+            guard driverPathActive() else { return set(.passThrough) }
+            forwarding = true
+        case .silence: forwarding = false
         }
-        guard defaults.bool(forKey: PreferenceKeys.Application.systemAudioHasRun) else { return set(.notYetRun) }
+        // The driver path reads a ring: no system-audio permission is involved.
+        guard driverPathActive() || defaults.bool(forKey: PreferenceKeys.Application.systemAudioHasRun) else {
+            return set(.notYetRun)
+        }
         guard let output else { return set(.noOutput) }
         if let holder = exclusiveHolder(output.uid) { return set(.heldByAnotherApp(holder)) }
-        if engine.isRunningSilentWhileOff { return set(.silenced(outputName: output.name)) }
+        if engine.isRunningSilentWhileOff {
+            return set(forwarding ? .forwarded(outputName: output.name) : .silenced(outputName: output.name))
+        }
         if engine.processingOffHoldBuilt { return set(.unavailable("Notch Sixty is reconnecting to the output.")) }
         if silentStartTask != nil { return set(.starting(outputName: output.name)) }
         if let silentStartRefusal { return set(.unavailable(silentStartRefusal)) }
