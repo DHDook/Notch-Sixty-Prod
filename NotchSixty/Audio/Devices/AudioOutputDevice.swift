@@ -27,6 +27,9 @@ struct AudioOutputDevice: Identifiable, Equatable, Sendable {
     let transport: OutputTransportKind
     /// E17 S4: the output streams' physical formats when the device was listed (empty where unreadable).
     let physicalFormats: [OutputStreamFormat]
+    /// E39 S2: `kAudioDevicePropertyClockDomain` as listed. 0 means unknown or "no shared domain"; two devices share a
+    /// clock only when both report the same non-zero value (design note 3).
+    let clockDomain: UInt32
 
     init(
         deviceID: AudioDeviceID,
@@ -36,8 +39,10 @@ struct AudioOutputDevice: Identifiable, Equatable, Sendable {
         availableSampleRateRanges: [AudioSampleRateRange],
         outputChannelCount: UInt32 = 2,
         transport: OutputTransportKind = .unknown,
-        physicalFormats: [OutputStreamFormat] = []
+        physicalFormats: [OutputStreamFormat] = [],
+        clockDomain: UInt32 = 0
     ) {
+        self.clockDomain = clockDomain
         self.transport = transport
         self.physicalFormats = physicalFormats
         self.deviceID = deviceID

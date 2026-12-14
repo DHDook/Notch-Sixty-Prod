@@ -523,10 +523,11 @@ final class OutputGroupModelTests: XCTestCase {
         XCTAssertEqual(rig.profiles.selectedSystemProfile?.state.systemArrangement, arrangement)
         XCTAssertEqual(rig.engine.speakerRoutingConfiguration, routing)
 
-        // Without an arrangement the leader stays the selected output.
+        // With neither an arrangement nor a routing the leader stays the selected output (E39 S2 G1: a routing stores
+        // its own group).
         let routingOnly = OutputSetupDocument(
             group: OutputGroup(members: [member("A", 2), member("B", 1)], leaderUID: "B"), arrangement: nil,
-            routing: routing, groupSource: .routing)
+            routing: nil, groupSource: .selectedOutput)
         if rig.engine.routeConfiguration.selectedOutputUID != "B" {
             XCTAssertThrowsError(try rig.profiles.replaceSelectedOutputSetupDocument(routingOnly, groupsEnabled: true)) {
                 XCTAssertEqual($0 as? OutputSetupDocumentError, .leaderNeedsSelectedOutput("B"))

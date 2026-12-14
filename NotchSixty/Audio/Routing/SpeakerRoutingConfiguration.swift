@@ -185,6 +185,11 @@ struct SpeakerRoutingConfiguration: Codable, Equatable, Sendable {
     /// `SpeakerRoutingEditorModel.clockKey`). Additive: a profile saved without it decodes unchanged. Never read by the
     /// compiler or the engine; a changed device set is a new key, so it asks again.
     var acknowledgedClockKeys: [String] = []
+    /// E39 S2 (G1): the output group of a routing-only system (no stored arrangement): its members and clock leader, so
+    /// the leader can differ from the selected output and a device can be added before any way is wired to it. nil means
+    /// the group is implied by the wired endpoints with the selected output as leader. Additive: a profile saved without
+    /// it decodes unchanged, and an arrangement keeps its group in `SystemOutputs`. Never read by the compiler.
+    var outputGroup: OutputGroup?
 
     init(
         schemaVersion: Int = SpeakerRoutingConfiguration.currentSchemaVersion,
@@ -212,6 +217,7 @@ struct SpeakerRoutingConfiguration: Codable, Equatable, Sendable {
         speakers = try c.decode([RoutedSpeaker].self, forKey: .speakers)
         matrix = try c.decodeIfPresent([RoutingMatrixEntry].self, forKey: .matrix) ?? []
         acknowledgedClockKeys = try c.decodeIfPresent([String].self, forKey: .acknowledgedClockKeys) ?? []
+        outputGroup = try c.decodeIfPresent(OutputGroup.self, forKey: .outputGroup)
     }
 
     var wayCount: Int { speakers.reduce(0) { $0 + $1.ways.count } }

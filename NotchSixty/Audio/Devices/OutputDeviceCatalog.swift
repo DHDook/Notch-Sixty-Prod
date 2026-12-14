@@ -547,8 +547,21 @@ enum CoreAudioDeviceCatalogSupport {
             availableSampleRateRanges: try readAvailableSampleRateRanges(deviceID: deviceID),
             outputChannelCount: try readOutputChannelCount(deviceID: deviceID),
             transport: readTransportKind(deviceID: deviceID),
-            physicalFormats: DevicePhysicalFormatReader.readOutputFormats(deviceID: deviceID)
+            physicalFormats: DevicePhysicalFormatReader.readOutputFormats(deviceID: deviceID),
+            clockDomain: readClockDomain(deviceID: deviceID)
         )
+    }
+
+    /// E39 S2: the device's clock domain; 0 when the property cannot be read (never throws).
+    static func readClockDomain(deviceID: AudioDeviceID) -> UInt32 {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyClockDomain,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var value: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &value) == noErr else { return 0 }
+        return value
     }
 
     /// E15 S6: the device's transport type; `.unknown` when the property cannot be read (never throws).

@@ -11,6 +11,8 @@ enum ProductionSystemTab: String, CaseIterable, Identifiable, Hashable {
     case room
     case measure
     case calibrate
+    /// E39 S2: the Output Routing page, listed only while `e39.multi-dac` is on.
+    case outputRouting
 
     var id: String { rawValue }
 
@@ -21,6 +23,7 @@ enum ProductionSystemTab: String, CaseIterable, Identifiable, Hashable {
         case .room: return "Room"
         case .measure: return "Measure"
         case .calibrate: return "Calibrate"
+        case .outputRouting: return "Output Routing"
         }
     }
 
@@ -31,6 +34,7 @@ enum ProductionSystemTab: String, CaseIterable, Identifiable, Hashable {
         case .room: return "wand.and.stars.inverse"
         case .measure: return "waveform.badge.magnifyingglass"
         case .calibrate: return "speaker.wave.3.fill"
+        case .outputRouting: return "cable.connector"
         }
     }
 }
@@ -144,11 +148,17 @@ struct ProductionSystemAreaView: View {
     let measure: AnyView
     let alignment: AnyView
     let correction: AnyView
+    var outputRouting = AnyView(EmptyView())
+
+    /// The tabs the picker lists: Output Routing only with `e39.multi-dac`.
+    static func visibleTabs(multiDAC: Bool) -> [ProductionSystemTab] {
+        ProductionSystemTab.allCases.filter { multiDAC || $0 != .outputRouting }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             Picker("System tab", selection: $navigation.systemTab) {
-                ForEach(ProductionSystemTab.allCases) { tab in
+                ForEach(Self.visibleTabs(multiDAC: FeatureFlags().isEnabled(.multiDAC))) { tab in
                     Text(tab.title).tag(tab)
                 }
             }
@@ -164,6 +174,7 @@ struct ProductionSystemAreaView: View {
             case .speakers: speakers
             case .room: room
             case .measure: measure
+            case .outputRouting: outputRouting
             case .calibrate:
                 VStack(spacing: 0) {
                     Picker("Calibrate section", selection: $navigation.calibrateSection) {
@@ -255,7 +266,7 @@ struct ProductionSystemOverviewView: View {
                         })
                 }
 
-                ForEach(ProductionSystemTab.allCases.filter { $0 != .overview }) { tab in
+                ForEach(ProductionSystemAreaView.visibleTabs(multiDAC: FeatureFlags().isEnabled(.multiDAC)).filter { $0 != .overview }) { tab in
                     Button {
                         navigation.systemTab = tab
                     } label: {

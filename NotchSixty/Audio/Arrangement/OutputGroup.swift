@@ -97,6 +97,13 @@ struct OutputGroup: Codable, Equatable, Sendable {
         return copy
     }
 
+    /// True when `other` has the same devices in the same order, the same leader and the same channels in use (what the
+    /// device list reports does not count).
+    func hasSameShape(as other: OutputGroup?) -> Bool {
+        guard let other, other.leaderUID == leaderUID, other.members.count == members.count else { return false }
+        return zip(members, other.members).allSatisfy { $0.deviceUID == $1.deviceUID && $0.channelsInUse == $1.channelsInUse }
+    }
+
     /// Structural check: size, unique non-empty UIDs, a leader that is a member, channel counts.
     func validate() throws {
         guard !members.isEmpty else { throw OutputGroupIssue.empty }
