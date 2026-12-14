@@ -182,6 +182,34 @@ final class DriverCaptureAttachment {
     /// E36 S8: see `VirtualDeviceCaptureSource.setForwardGain`.
     func setForwardGain(_ gain: Double?) { source.setForwardGain(gain) }
 
+    /// E36 S8b (G30): the forward follows the session's output channel map. Call before the DAC IOProc starts.
+    func setForwardRoutes(_ routes: [n60_vd_forward_route]) { source.setForwardRoutes(routes) }
+
     /// The session has already stopped its IOProc.
     func close() { source.close() }
+
+    /// Forward routes for a stereo or headphone session (core `n60_vd_forward_routes_speaker`): the full-range left and
+    /// right routes of `map`, or the front pair to channels 0 and 1 of `outputChannels` without one.
+    static func speakerForwardRoutes(map: N60SameDeviceOutputMap?, outputChannels: UInt32) -> [n60_vd_forward_route] {
+        var routes = [n60_vd_forward_route](repeating: n60_vd_forward_route(), count: Int(N60_VD_FORWARD_MAX_ROUTES))
+        let count = routes.withUnsafeMutableBufferPointer { buffer -> UInt32 in
+            if var map {
+                return n60_vd_forward_routes_speaker(&map, outputChannels, buffer.baseAddress!, UInt32(buffer.count))
+            }
+            return n60_vd_forward_routes_speaker(nil, outputChannels, buffer.baseAddress!, UInt32(buffer.count))
+        }
+        return Array(routes.prefix(Int(count)))
+    }
+
+    /// Forward routes for an N-channel session (core `n60_vd_forward_routes_nchannel`): each ring role to the physical
+    /// channel the graph maps it to; roles split into ways and sub outputs get nothing.
+    static func nChannelForwardRoutes(ringLayout: N60ProgramChannelLayout, programLayout: N60ProgramChannelLayout,
+                                      map: N60LiveNChannelOutputMap) -> [n60_vd_forward_route] {
+        var ring = ringLayout, program = programLayout, outputMap = map
+        var routes = [n60_vd_forward_route](repeating: n60_vd_forward_route(), count: Int(N60_VD_FORWARD_MAX_ROUTES))
+        let count = routes.withUnsafeMutableBufferPointer { buffer in
+            n60_vd_forward_routes_nchannel(&ring, &program, &outputMap, buffer.baseAddress!, UInt32(buffer.count))
+        }
+        return Array(routes.prefix(Int(count)))
+    }
 }

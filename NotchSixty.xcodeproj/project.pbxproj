@@ -158,6 +158,7 @@
 		E11C12000000000000000A04 /* multitone.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E11C12000000000000000A03 /* multitone.cpp */; };
 		E38A1000000000000000C006 /* suggest.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E38A1000000000000000C005 /* suggest.cpp */; };
 		E36A3000000000000000A002 /* vd_ring.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E36A3000000000000000A001 /* vd_ring.cpp */; };
+		E36A3000000000000000A004 /* vd_forward.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E36A3000000000000000A003 /* vd_forward.cpp */; };
 		E25F0000000000000000F002 /* fold.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E25F0000000000000000F001 /* fold.cpp */; };
 		E21F1100000000000000A002 /* host.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21F1100000000000000A001 /* host.cpp */; };
 		E17A3000000000000000A002 /* export.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E17A3000000000000000A001 /* export.cpp */; };
@@ -363,6 +364,7 @@
 		E11C12000000000000000A03 /* multitone.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/multitone.cpp; sourceTree = "<group>"; };
 		E38A1000000000000000C005 /* suggest.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = correct/suggest.cpp; sourceTree = "<group>"; };
 		E36A3000000000000000A001 /* vd_ring.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = vd_ring.cpp; sourceTree = "<group>"; };
+		E36A3000000000000000A003 /* vd_forward.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = vd_forward.cpp; sourceTree = "<group>"; };
 		E25F0000000000000000F001 /* fold.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = fold.cpp; sourceTree = "<group>"; };
 		E21F1100000000000000A001 /* host.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = host.cpp; sourceTree = "<group>"; };
 		E17A3000000000000000A001 /* export.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = export.cpp; sourceTree = "<group>"; };
@@ -457,6 +459,7 @@
 				E17A3000000000000000A001 /* export.cpp */,
 				E21A1000000000000000A001 /* abi.cpp */,
 				E36A3000000000000000A001 /* vd_ring.cpp */,
+				E36A3000000000000000A003 /* vd_forward.cpp */,
 				E13B1100000000000000A001 /* hrtf.cpp */,
 				E29A3000000000000000A001 /* interpolate.cpp */,
 				E29A3000000000000000A003 /* locate.cpp */,
@@ -740,6 +743,7 @@
 				E17A3000000000000000A002 /* export.cpp in Sources */,
 				E21A1000000000000000A002 /* abi.cpp in Sources */,
 				E36A3000000000000000A002 /* vd_ring.cpp in Sources */,
+				E36A3000000000000000A004 /* vd_forward.cpp in Sources */,
 				E13B1100000000000000A002 /* hrtf.cpp in Sources */,
 				E29A3000000000000000A002 /* interpolate.cpp in Sources */,
 				E29A3000000000000000A004 /* locate.cpp in Sources */,

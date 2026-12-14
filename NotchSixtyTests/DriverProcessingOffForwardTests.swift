@@ -2,10 +2,10 @@ import CoreAudio
 import XCTest
 @testable import NotchSixty
 
-// E36 S8: the driver path's processing-off forward, on the real DAC callback (`N60VirtualRingOutputIOProc`) with a plain-memory
-// ring and recording session procs, at the eight standard rates. Forwarding passes the ring's front pair to the output
-// unprocessed at the app's gain and never calls the session's bridge; ending it slews to zero and then hands the callback
-// back to the bridge. What a real DAC plays is bench B-list item "E36 S8" in docs/epics/E36.md.
+// E36 S8, S8b: the driver path's processing-off forward, on the real DAC callback (`N60VirtualRingOutputIOProc`) with a
+// plain-memory ring and recording session procs, at the eight standard rates. Forwarding passes the ring to the output
+// unprocessed at the app's gain on the session's forward routes (G30), while the session's bridge keeps running underneath
+// (G31: its FIFO stays current; G32: its meters and graph run); ending it slews to zero and then hands the output back. What a real DAC plays is bench B-list item "E36 S8" in docs/epics/E36.md.
 @MainActor
 final class DriverProcessingOffForwardTests: XCTestCase {
     private static let rates = VirtualDeviceCaptureTests.rates
@@ -15,11 +15,29 @@ final class DriverProcessingOffForwardTests: XCTestCase {
     enum Recorder {
         nonisolated(unsafe) static var captureCalls = 0
         nonisolated(unsafe) static var outputCalls = 0
-        static func reset() { captureCalls = 0; outputCalls = 0 }
+        /// Frames the bridge was handed and frames it consumed: equal means its FIFO never holds stale audio (G31).
+        nonisolated(unsafe) static var capturedFrames = 0
+        nonisolated(unsafe) static var renderedFrames = 0
+        static func reset() { captureCalls = 0; outputCalls = 0; capturedFrames = 0; renderedFrames = 0 }
     }
 
-    private static let captureProc: AudioDeviceIOProc = { _, _, _, _, _, _, _ in Recorder.captureCalls += 1; return noErr }
-    private static let outputProc: AudioDeviceIOProc = { _, _, _, _, _, _, _ in Recorder.outputCalls += 1; return noErr }
+    private static let captureProc: AudioDeviceIOProc = { _, _, input, _, _, _, _ in
+        Recorder.captureCalls += 1
+        let buffer = input.pointee.mBuffers
+        Recorder.capturedFrames += Int(buffer.mDataByteSize) / (Int(buffer.mNumberChannels) * MemoryLayout<Float>.size)
+        return noErr
+    }
+    /// Writes a marker the forward must overwrite, as a bridge under the processing-off hold writes its own output.
+    private static let outputProc: AudioDeviceIOProc = { _, _, _, _, output, _, _ in
+        Recorder.outputCalls += 1
+        let buffer = output.pointee.mBuffers
+        let frames = Int(buffer.mDataByteSize) / (Int(buffer.mNumberChannels) * MemoryLayout<Float>.size)
+        Recorder.renderedFrames += frames
+        if let data = buffer.mData?.assumingMemoryBound(to: Float.self) {
+            for i in 0..<(frames * Int(buffer.mNumberChannels)) { data[i] = 7 }
+        }
+        return noErr
+    }
 
     private final class Quiet: LeaseScheduler {
         final class Timer: LeaseTimer { func cancel() {} }
@@ -82,8 +100,11 @@ final class DriverProcessingOffForwardTests: XCTestCase {
                 attachment.setForwardGain(0.5)
                 var last: [Float] = []
                 for _ in 0..<18 { last = callback(attachment, ring: ring, ringChannels: channels, outChannels: 2) }
-                XCTAssertEqual(Recorder.outputCalls, 0, "forwarding never calls the session's bridge: \(context)")
-                XCTAssertEqual(Recorder.captureCalls, 0, context)
+                XCTAssertEqual(Recorder.outputCalls, 18, "the bridge keeps running under the forward (G32): \(context)")
+                XCTAssertEqual(Recorder.captureCalls, 18, context)
+                XCTAssertEqual(Recorder.capturedFrames, Recorder.renderedFrames,
+                               "every block fed to the bridge is consumed: no stale FIFO (G31): \(context)")
+                XCTAssertFalse(last.contains(7), "the forward overwrites the bridge's output: \(context)")
                 XCTAssertEqual(last[last.count - 2], 0.5 * 1 / 16, accuracy: 1e-6, "left at the app's gain: \(context)")
                 XCTAssertEqual(last[last.count - 1], 0.5 * 2 / 16, accuracy: 1e-6, "right at the app's gain: \(context)")
                 XCTAssertEqual(attachment.source.forwardGainApplied, 0.5, accuracy: 1e-6, context)
@@ -97,14 +118,14 @@ final class DriverProcessingOffForwardTests: XCTestCase {
                 attachment.setForwardGain(0)
                 for _ in 0..<18 { last = callback(attachment, ring: ring, ringChannels: channels, outChannels: 2) }
                 XCTAssertTrue(last.allSatisfy { $0 == 0 }, "muted forwards silence: \(context)")
-                XCTAssertEqual(Recorder.outputCalls, 0, "a zero-gain forward is still a forward: \(context)")
 
                 // Back to forwarding, then Start: ends after the slew to zero, then the bridge runs again.
                 attachment.setForwardGain(0.5)
                 for _ in 0..<18 { _ = callback(attachment, ring: ring, ringChannels: channels, outChannels: 2) }
                 attachment.setForwardGain(nil)
-                for _ in 0..<18 { _ = callback(attachment, ring: ring, ringChannels: channels, outChannels: 2) }
-                XCTAssertGreaterThan(Recorder.outputCalls, 0, "the bridge runs again after Start: \(context)")
+                for _ in 0..<18 { last = callback(attachment, ring: ring, ringChannels: channels, outChannels: 2) }
+                XCTAssertTrue(last.allSatisfy { $0 == 7 }, "the bridge's output plays again after Start: \(context)")
+                XCTAssertEqual(Recorder.capturedFrames, Recorder.renderedFrames, "still no stale FIFO: \(context)")
                 XCTAssertEqual(attachment.source.forwardGainApplied, 0, context)
             }
         }
@@ -146,6 +167,40 @@ final class DriverProcessingOffForwardTests: XCTestCase {
         }
         XCTAssertEqual(left.last!, 1.0 / 16, accuracy: 1e-6)
         XCTAssertEqual(right.last!, 2.0 / 16, accuracy: 1e-6)
+    }
+
+    /// G30: the forward follows the session's routes: a pair offset on a six-channel DAC, and an active map that has no
+    /// full-range bus forwards silence (protection).
+    func testForwardFollowsTheSessionsOutputMapAtEveryRate() throws {
+        var pairMap = N60SameDeviceOutputMap()
+        var pair = [N60SpeakerOutputRouteDescriptor(bus: N60SpeakerOutputBusLeftFullRange, physicalChannelIndex: 2),
+                    N60SpeakerOutputRouteDescriptor(bus: N60SpeakerOutputBusRightFullRange, physicalChannelIndex: 3)]
+        XCTAssertTrue(N60SameDeviceOutputMapCompile(6, &pair, 2, &pairMap))
+        var activeMap = N60SameDeviceOutputMap()
+        var active = [N60SpeakerOutputRouteDescriptor(bus: N60SpeakerOutputBusLeftLow, physicalChannelIndex: 0),
+                      N60SpeakerOutputRouteDescriptor(bus: N60SpeakerOutputBusRightLow, physicalChannelIndex: 1),
+                      N60SpeakerOutputRouteDescriptor(bus: N60SpeakerOutputBusLeftHigh, physicalChannelIndex: 2),
+                      N60SpeakerOutputRouteDescriptor(bus: N60SpeakerOutputBusRightHigh, physicalChannelIndex: 3)]
+        XCTAssertTrue(N60SameDeviceOutputMapCompile(6, &active, 4, &activeMap))
+        for rate in Self.rates {
+            let (attachment, ring, token) = try open(rate: rate, layout: .stereo)
+            defer { attachment.close(); token.deallocate() }
+            writeRing(ring, channels: 2, frames: 4096)
+            attachment.setForwardRoutes(DriverCaptureAttachment.speakerForwardRoutes(map: pairMap, outputChannels: 6))
+            attachment.setForwardGain(1)
+            var six = [Float]()
+            for _ in 0..<18 { six = callback(attachment, ring: ring, ringChannels: 2, outChannels: 6) }
+            let tail = Array(six.suffix(6))
+            XCTAssertEqual(tail[2], 1.0 / 16, accuracy: 1e-6, "left on DAC 3 at \(rate)")
+            XCTAssertEqual(tail[3], 2.0 / 16, accuracy: 1e-6, "right on DAC 4 at \(rate)")
+            XCTAssertEqual([tail[0], tail[1], tail[4], tail[5]], [0, 0, 0, 0], "the other channels are silent at \(rate)")
+
+            let routes = DriverCaptureAttachment.speakerForwardRoutes(map: activeMap, outputChannels: 6)
+            XCTAssertTrue(routes.isEmpty, "an active crossover has no full-range destination")
+            attachment.setForwardRoutes(routes)
+            six = callback(attachment, ring: ring, ringChannels: 2, outChannels: 6)
+            XCTAssertTrue(six.allSatisfy { $0 == 0 }, "unprocessed full range never reaches an active speaker's drivers at \(rate)")
+        }
     }
 
     func testWithNoForwardTheSessionIsUntouched() throws {

@@ -14,6 +14,7 @@
 #include "n60/anc_design.h"
 #include "n60/clock.h"
 #include "n60/vd_ring.h"
+#include "n60/vd_forward.h"
 #include "n60/correct.h"
 #include "n60/eqfit.h"
 #include "n60/export.h"

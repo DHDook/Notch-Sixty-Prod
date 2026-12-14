@@ -285,6 +285,8 @@ final class CoreAudioTransportSession {
                 )
             }
 
+            // E36 S8b (G30): the map the driver path's processing-off forward follows (nil: channels 0 and 1).
+            var forwardOutputMap: N60SameDeviceOutputMap?
             if let sameDeviceOutputPlan {
                 try sameDeviceOutputPlan.validateForC4LiveTransport(selectedOutputUID: selectedOutput.uid, crossoverMode: speakerCrossoverMode)
                 let descriptors = sameDeviceOutputPlan.routes.map { route -> N60SpeakerOutputRouteDescriptor in
@@ -293,7 +295,7 @@ final class CoreAudioTransportSession {
                     descriptor.physicalChannelIndex = route.destination.channelIndex
                     return descriptor
                 }
-                try Self.configureOutputMap(
+                forwardOutputMap = try Self.configureOutputMap(
                     bridge: newBridge,
                     physicalChannelCount: sameDeviceOutputPlan.physicalChannelCount,
                     descriptors: descriptors
@@ -306,7 +308,7 @@ final class CoreAudioTransportSession {
                     descriptor.physicalChannelIndex = mapped.aggregateChannelIndex
                     return descriptor
                 }
-                try Self.configureOutputMap(
+                forwardOutputMap = try Self.configureOutputMap(
                     bridge: newBridge,
                     physicalChannelCount: aggregateDeviceOutputPlan.physicalChannelCount,
                     descriptors: descriptors
@@ -522,6 +524,8 @@ final class CoreAudioTransportSession {
                     driverRequest, outputUID: selectedOutput.uid, outputDeviceID: selectedOutput.deviceID,
                     dacRate: outputFormat.sampleRate, maxCallbackFrames: outputBufferFrames, channelCount: (driverLayout ?? .stereo).channelCount,
                     clientData: clientData, captureProc: N60CaptureIOProc, outputProc: N60OutputIOProc)
+                attachment.setForwardRoutes(DriverCaptureAttachment.speakerForwardRoutes(
+                    map: forwardOutputMap, outputChannels: outputFormat.channelCount))
                 driverAttachment = attachment
                 try Self.check(
                     AudioDeviceCreateIOProcID(outputDeviceID, N60VirtualRingOutputIOProc, attachment.outputClientData, &outputIOProcID),
@@ -1494,7 +1498,7 @@ final class CoreAudioTransportSession {
         bridge: OpaquePointer,
         physicalChannelCount: UInt32,
         descriptors: [N60SpeakerOutputRouteDescriptor]
-    ) throws {
+    ) throws -> N60SameDeviceOutputMap {
         var outputMap = N60SameDeviceOutputMap()
         let compiled = descriptors.withUnsafeBufferPointer { buffer in
             guard let baseAddress = buffer.baseAddress else { return false }
@@ -1509,6 +1513,7 @@ final class CoreAudioTransportSession {
               N60RealtimeAudioBridgeConfigureSameDeviceOutputMap(bridge, outputMap) else {
             throw CoreAudioTransportError.sameDeviceOutputMapCompilationFailed
         }
+        return outputMap
     }
 
     private static func waitForDeviceAlive(_ deviceID: AudioDeviceID) throws {

@@ -26,7 +26,7 @@
 extern "C" {
 #endif
 
-#define N60_VD_RING_ABI_VERSION 2u
+#define N60_VD_RING_ABI_VERSION 3u
 
 #define N60_VD_RING_MAGIC 0x4E365652u /* 'N6VR' */
 #define N60_VD_RING_LAYOUT_VERSION 1u
