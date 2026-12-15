@@ -811,14 +811,36 @@ add_executable(n60core_anc_quiet_zone_test tests/test_anc_quiet_zone.cpp)
 target_link_libraries(n60core_anc_quiet_zone_test PRIVATE n60core)
 add_test(NAME n60core_anc_quiet_zone COMMAND n60core_anc_quiet_zone_test)
 # E21 S15 part 3l (G117, G123): Quiet Zone, feed-forward and protection shell maths (anc_design v4).
-# The allocation-failure hook exists only here: this test compiles its own object copy of shell_maths.cpp with
-# N60_CORE_TEST_HOOKS (listed before the library, so the product copy in n60core is never used by this test).
-add_library(n60core_shell_maths_hooks OBJECT src/anc_design/shell_maths.cpp)
-target_compile_definitions(n60core_shell_maths_hooks PRIVATE N60_CORE_TEST_HOOKS=1)
-target_link_libraries(n60core_shell_maths_hooks PRIVATE n60core)
-add_executable(n60core_anc_shell_maths_test tests/test_anc_shell_maths.cpp $<TARGET_OBJECTS:n60core_shell_maths_hooks>)
+# The allocation-failure hook exists only here. The test links a test-only copy of the core in which shell_maths.cpp is
+# replaced by a wrapper compiled with N60_CORE_TEST_HOOKS, so no second definition of the n60_anc_* functions is ever
+# visible to the linker (lld-link on clang-cl pulled n60core.lib(shell_maths.obj) next to an OBJECT copy and reported
+# duplicates).
+set(N60_HOOKS_SOURCES ${N60_CORE_SOURCES})
+list(REMOVE_ITEM N60_HOOKS_SOURCES src/anc_design/shell_maths.cpp)
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/shell_maths_hooks.cpp
+  "#define N60_CORE_TEST_HOOKS 1\n#include \"${CMAKE_CURRENT_SOURCE_DIR}/src/anc_design/shell_maths.cpp\"\n")
+set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/shell_maths_hooks.cpp PROPERTIES COMPILE_OPTIONS "${N60_FP_CONTRACT_OFF}")
+add_library(n60core_shellhooks STATIC ${N60_HOOKS_SOURCES} ${N60_CORE_C_SOURCES}
+            ${CMAKE_CURRENT_BINARY_DIR}/shell_maths_hooks.cpp)
+target_compile_features(n60core_shellhooks PUBLIC cxx_std_20)
+target_include_directories(n60core_shellhooks PUBLIC include)
+target_include_directories(n60core_shellhooks PRIVATE src)
+get_target_property(N60_CORE_OPTS n60core COMPILE_OPTIONS)
+get_target_property(N60_CORE_DEFS n60core COMPILE_DEFINITIONS)
+if(N60_CORE_OPTS)
+  target_compile_options(n60core_shellhooks PRIVATE ${N60_CORE_OPTS})
+endif()
+if(N60_CORE_DEFS)
+  target_compile_definitions(n60core_shellhooks PRIVATE ${N60_CORE_DEFS})
+endif()
+if(N60_FFT_VDSP)
+  target_sources(n60core_shellhooks PRIVATE platform/apple/fft_vdsp.cpp)
+  target_compile_definitions(n60core_shellhooks PUBLIC N60_FFT_VDSP=1)
+  target_link_libraries(n60core_shellhooks PUBLIC "-framework Accelerate")
+endif()
+add_executable(n60core_anc_shell_maths_test tests/test_anc_shell_maths.cpp)
 target_compile_definitions(n60core_anc_shell_maths_test PRIVATE N60_CORE_TEST_HOOKS=1)
-target_link_libraries(n60core_anc_shell_maths_test PRIVATE n60core)
+target_link_libraries(n60core_anc_shell_maths_test PRIVATE n60core_shellhooks)
 add_test(NAME n60core_anc_shell_maths COMMAND n60core_anc_shell_maths_test)
 
 # E21 S3: FFT backends. test_fft_backend compares vDSP with the in-house transforms and checks vDSP allocates nothing in
