@@ -184,6 +184,25 @@ final class BlindLiveModel: ObservableObject {
             }
             return
         }
+        // E38 S29 (G124): a side whose EQ FIR is not cached is designed off the main actor before the test is built.
+        if player.eqDesignPending(for: [a.state, b.state]) {
+            isPreparing = true
+            error = nil
+            preparation = Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.player.prepareEQDesigns(for: [a.state, b.state])
+                do {
+                    self.adopt(
+                        try BlindLiveComparison.makeService(
+                            player: self.player, a: a, b: b, kind: self.mode.kind, trialCount: self.trialCount,
+                            switchHold: self.switchHold), a: a, b: b)
+                } catch {
+                    self.error = error.localizedDescription
+                }
+                self.isPreparing = false
+            }
+            return
+        }
         do {
             adopt(try BlindLiveComparison.makeService(player: player, a: a, b: b, kind: mode.kind, trialCount: trialCount, switchHold: switchHold), a: a, b: b)
         } catch {

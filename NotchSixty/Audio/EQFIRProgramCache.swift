@@ -56,8 +56,9 @@ struct EQFIRProgramCache {
     }
 
     /// Designs kept (a soft limit: a protected partner is never evicted): the live one, the A/B
-    /// partner and one in-flight edit. Worst case at 384 kHz is three stereo tap pairs of float32.
-    static let designCapacity = 3
+    /// partner, one in-flight edit and (E38 S29) the two sides of a live blind comparison. Worst case at 384 kHz is five
+    /// stereo tap pairs of float32.
+    static let designCapacity = 5
 
     private var entries: [Entry] = []
     private var clock: UInt64 = 0

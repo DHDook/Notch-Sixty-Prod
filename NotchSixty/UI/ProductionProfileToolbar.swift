@@ -427,7 +427,7 @@ struct ProductionProfileToolbar: View {
             Section("Playback Systems") {
                 ForEach(profiles.systemProfiles) { system in
                     Button {
-                        profiles.selectSystemProfile(system.id)
+                        Task { await profiles.selectSystemProfileOffMain(system.id) }  // E38 S29 (G124)
                     } label: {
                         HStack {
                             if profiles.selectedSystemProfileID == system.id {

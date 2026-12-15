@@ -201,6 +201,8 @@ extension BlindLiveComparison {
               a.state.inputPreampDB + level.trimADB >= floor, b.state.inputPreampDB + level.trimBDB >= floor else {
             throw BlindLiveComparisonError.levelsTooFarApart
         }
+        // E38 S29 (G124): both sides' EQ FIRs are designed off the main actor before the test starts, so a switch hits the cache.
+        await player.prepareEQDesigns(for: [a.state, b.state])
         player.beginSession()
         let adapter = LiveComparisonEngine(player: player, baseline: player.currentContentState())
         let trimA = level.trimADB, trimB = level.trimBDB

@@ -937,6 +937,9 @@ final class ProductProfileController: ObservableObject {
         var outputBindings: OutputProfileBindings?
     }
 
+    /// E38 S29 (G124): counts system-profile switches that design off the main actor; a newer one supersedes an older.
+    var systemSwitchRevision = 0
+
     /// Bump when a factory preset changes and `refreshFactoryContentPresets` handles the change.
     private static let factoryRefreshRevision = 1
 
@@ -1691,6 +1694,7 @@ final class ProductProfileController: ObservableObject {
     }
 
     func selectSystemProfile(_ id: UUID) {
+        systemSwitchRevision &+= 1  // E38 S29: a switch still designing off the main actor is superseded by this one
         guard let profile = systemProfiles.first(where: { $0.id == id }) else {
             return
         }

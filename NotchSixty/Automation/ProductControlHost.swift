@@ -46,12 +46,13 @@ final class ProductControlHost: ControlHost {
     func stopProcessing() { engine.switchProcessingOff() }  // E38 I6: the user's Stop
     func setVolume(_ level: Double) throws { try engine.setMasterVolumeLevel(level) }
     func setMuted(_ muted: Bool) throws { try engine.setMasterMuted(muted) }
-    func setBypassed(_ bypassed: Bool) throws { try engine.setGlobalDSPBypassed(bypassed) }
+    /// E38 S29 (G124): leaving Bypass designs the live EQ's FIR off the main actor.
+    func setBypassed(_ bypassed: Bool) async throws { try await engine.setGlobalDSPBypassedOffMain(bypassed) }
     func setRoomCorrection(_ enabled: Bool) throws { try engine.setRoomCorrectionEnabled(enabled) }
     func selectPreset(_ id: UUID) async throws { try await product.selectContentPreset(id) }
 
-    func selectSystem(_ id: UUID) -> String? {
-        profiles.selectSystemProfile(id)
+    func selectSystem(_ id: UUID) async -> String? {
+        await profiles.selectSystemProfileOffMain(id)  // E38 S29 (G124)
         guard profiles.selectedSystemProfileID == id, profiles.lastErrorDescription == nil else {
             return profiles.lastErrorDescription ?? ControlRefusal.unknownSystem
         }

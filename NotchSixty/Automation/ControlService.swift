@@ -44,11 +44,11 @@ protocol ControlHost: AnyObject {
     func stopProcessing()
     func setVolume(_ level: Double) throws
     func setMuted(_ muted: Bool) throws
-    func setBypassed(_ bypassed: Bool) throws
+    func setBypassed(_ bypassed: Bool) async throws
     func setRoomCorrection(_ enabled: Bool) throws
     func selectPreset(_ id: UUID) async throws
     /// Returns nil on success or the plain reason it was refused.
-    func selectSystem(_ id: UUID) -> String?
+    func selectSystem(_ id: UUID) async -> String?
 }
 
 /// A clock the snapshot coalescer reads, so tests control time.
@@ -142,7 +142,7 @@ final class ControlService {
             case .toggleMute:
                 try host.setMuted(!host.isMuted)
             case .setBypass(let bypassed):
-                try host.setBypassed(bypassed)
+                try await host.setBypassed(bypassed)
             case .setRoomCorrection(let enabled):
                 try host.setRoomCorrection(enabled)
             case .selectPreset(let id):
@@ -159,7 +159,7 @@ final class ControlService {
                 if !host.isFollowingOutput, let bound = system.outputUID, bound != host.selectedOutputUID {
                     return .refused(ControlRefusal.otherOutput(host.outputName(forUID: bound) ?? "another output"))
                 }
-                if let reason = host.selectSystem(id) { return .refused(reason) }
+                if let reason = await host.selectSystem(id) { return .refused(reason) }
             }
             return .done
         } catch {

@@ -78,6 +78,9 @@ final class EQAuditionController: ObservableObject {
     var maxDuration: TimeInterval = EQAuditionOverride.maxDuration
     private let engine: AudioIOEngine
     private var timer: Task<Void, Never>?
+    /// E38 S29: bumped by every start and stop; a design finishing for an older one applies nothing.
+    private var revision = 0
+    private(set) var pendingTask: Task<Void, Never>?
     private var engineObservation: ObservationSubscription?
     private var windowObservation: NSObjectProtocol?
 
@@ -108,6 +111,21 @@ final class EQAuditionController: ObservableObject {
     }
 
     func start(_ override: EQAuditionOverride) {
+        revision &+= 1
+        let mine = revision
+        // E38 S29 (G124): the band-pass itself needs no FIR, but a stored FIR band would: designed off the main actor on a
+        // cache miss (the common case applies at once, as before). A stop or newer start made meanwhile supersedes it.
+        let rendered = engine.stereoEQConfiguration.auditioned(override)
+        guard engine.eqFIRDesignNeeded(rendering: rendered) else { begin(override); return }
+        pendingTask?.cancel()
+        pendingTask = Task { [weak self] in
+            try? await self?.engine.prepareEQFIRForApplyOffMain(rendering: rendered)
+            guard let self, mine == self.revision, !Task.isCancelled else { return }
+            self.begin(override)
+        }
+    }
+
+    private func begin(_ override: EQAuditionOverride) {
         do {
             try engine.setEQAudition(override)
             active = override
@@ -125,12 +143,29 @@ final class EQAuditionController: ObservableObject {
         }
     }
 
-    /// Ends the audition (button or key release, page leave, window close, time limit).
+    /// Ends the audition (button or key release, page leave, window close, time limit). Returning to a stored EQ whose FIR
+    /// is not cached designs it off the main actor first (E38 S29, G124); the held band-pass plays until it lands.
     func stop() {
+        revision &+= 1
+        let mine = revision
+        pendingTask?.cancel()
+        pendingTask = nil
         timer?.cancel()
         timer = nil
         guard active != nil || engine.eqAudition != nil else { return }
         active = nil
+        let stored = engine.stereoEQConfiguration
+        guard engine.eqFIRDesignNeeded(rendering: stored) else { end(); return }
+        // Holds `self` until the audition ends: a page leave or window close that frees the controller mid-design must
+        // not leave the band-pass on.
+        pendingTask = Task {
+            try? await self.engine.prepareEQFIRForApplyOffMain(rendering: stored)
+            guard mine == self.revision else { return }
+            self.end()
+        }
+    }
+
+    private func end() {
         do { try engine.setEQAudition(nil) } catch { lastErrorDescription = error.localizedDescription }
     }
 }
