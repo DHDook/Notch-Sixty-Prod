@@ -99,6 +99,8 @@ enum OutputSpeakerBuildError: Error, Equatable, LocalizedError, Sendable {
     case unknownSpeaker
     /// E39 S4 (G6): an edit a stored arrangement cannot express; the text says where to make it.
     case arrangementSpeaker(String)
+    case endpointTaken(PhysicalOutputEndpoint)
+    case endpointOutsideGroup(PhysicalOutputEndpoint)
 
     var errorDescription: String? {
         switch self {
@@ -114,6 +116,10 @@ enum OutputSpeakerBuildError: Error, Equatable, LocalizedError, Sendable {
             return "That speaker no longer exists."
         case .arrangementSpeaker(let text):
             return text
+        case .endpointTaken(let endpoint):
+            return "Channel \(endpoint.channelIndex + 1) of \(endpoint.deviceUID) is already wired to another way."
+        case .endpointOutsideGroup(let endpoint):
+            return "Channel \(endpoint.channelIndex + 1) of \(endpoint.deviceUID) is not an output in this group."
         }
     }
 }
