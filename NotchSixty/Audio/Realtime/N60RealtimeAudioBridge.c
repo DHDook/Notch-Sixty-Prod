@@ -2,6 +2,7 @@
 #include "n60/speaker_bus_splitter.h"
 #include "n60/anc_lane_feed.h"
 #include "n60/block_meter.h"
+#include "n60/stereo_copy.h"
 #include "n60/rt_attributes.h"
 
 #include "n60/fold.h"
@@ -31,6 +32,7 @@ typedef struct {
     float left;
     float right;
 } N60StereoFrame;
+_Static_assert(sizeof(N60StereoFrame) == 2u * sizeof(float), "the ring is read and written as interleaved float pairs");
 
 typedef struct {
     const float *left;
@@ -965,43 +967,6 @@ bool N60RealtimeAudioBridgeRouteMeterDemand(void) {
     return atomic_load_explicit(&gRouteMeterDemand, memory_order_acquire);
 }
 
-void N60RouteMeterAccumulate(
-    N60RouteMeterAccumulator *accumulator,
-    const N60SameDeviceOutputMap *map,
-    const N60SpeakerBusFrame *frame
-) {
-    if (accumulator == NULL || map == NULL || frame == NULL || !map->valid) return;
-    for (uint32_t route = 0; route < map->routeCount && route < N60_SPEAKER_OUTPUT_MAX_ROUTES; ++route) {
-        const float value = N60SpeakerBusFrameGet(frame, map->routes[route].bus);
-        if (!(value == value)) continue; // NaN: not metered
-        n60_block_meter_add(
-            &accumulator->peak[route], &accumulator->squareSum[route], &accumulator->overRange[route], value);
-    }
-}
-
-void N60RouteMeterAccumulateBlock(
-    N60RouteMeterAccumulator *accumulator,
-    const N60SameDeviceOutputMap *map,
-    const float *const *busSamples,
-    uint32_t frameCount
-) {
-    if (accumulator == NULL || map == NULL || busSamples == NULL || !map->valid) return;
-    for (uint32_t route = 0; route < map->routeCount && route < N60_SPEAKER_OUTPUT_MAX_ROUTES; ++route) {
-        const float *samples = busSamples[(uint32_t)map->routes[route].bus];
-        float peak = accumulator->peak[route];
-        double squareSum = accumulator->squareSum[route];
-        uint64_t overRange = accumulator->overRange[route];
-        for (uint32_t i = 0; i < frameCount; ++i) {
-            const float value = samples[i];
-            if (!(value == value)) continue; // NaN: not metered
-            n60_block_meter_add(&peak, &squareSum, &overRange, value);
-        }
-        accumulator->peak[route] = peak;
-        accumulator->squareSum[route] = squareSum;
-        accumulator->overRange[route] = overRange;
-    }
-}
-
 static void route_meter_merge_max(_Atomic uint32_t *slot, uint32_t bits) {
     uint32_t current = atomic_load_explicit(slot, memory_order_relaxed);
     while (bits > current
@@ -1717,15 +1682,9 @@ N60_RT_NONBLOCKING_C OSStatus N60CaptureIOProc(
         UInt32 framesToStage = frameCount < bridge->capacityFrames
             ? frameCount
             : bridge->capacityFrames;
-        const float *inputLeft = inputView.left;
-        const float *inputRight = inputView.right;
-        for (UInt32 frameIndex = 0; frameIndex < framesToStage; ++frameIndex) {
-            size_t base = (size_t)frameIndex * 2u;
-            bridge->adaptiveCaptureScratch[base] = *inputLeft;
-            bridge->adaptiveCaptureScratch[base + 1u] = *inputRight;
-            inputLeft += inputView.leftStride;
-            inputRight += inputView.rightStride;
-        }
+        // E20 S11 part 2 (G48): one pass from the driver buffer (any stride) to interleaved pairs.
+        n60_gather_stereo_frames(inputView.left, inputView.leftStride, inputView.right, inputView.rightStride,
+                                 framesToStage, bridge->adaptiveCaptureScratch);
         UInt32 accepted = bridge->clockSync != NULL
             ? n60_satellite_push(
                 bridge->clockSync,
@@ -1754,15 +1713,15 @@ N60_RT_NONBLOCKING_C OSStatus N60CaptureIOProc(
     uint64_t available = used < bridge->capacityFrames ? bridge->capacityFrames - used : 0;
     UInt32 framesToWrite = frameCount < available ? frameCount : (UInt32)available;
     uint32_t ringWriteIndex = (uint32_t)(writeIndex % bridge->capacityFrames);
-    const float *inputLeft = inputView.left;
-    const float *inputRight = inputView.right;
-
-    for (UInt32 frameIndex = 0; frameIndex < framesToWrite; ++frameIndex) {
-        N60StereoFrame frame = {*inputLeft, *inputRight};
-        inputLeft += inputView.leftStride;
-        inputRight += inputView.rightStride;
-        bridge->frames[ringWriteIndex] = frame;
-        ringWriteIndex += 1u;
+    // E20 S11 part 2 (G48): the ring write is at most two runs (split at the ring end), each one gather pass.
+    for (UInt32 done = 0u; done < framesToWrite;) {
+        UInt32 run = bridge->capacityFrames - ringWriteIndex;
+        if (run > framesToWrite - done) run = framesToWrite - done;
+        n60_gather_stereo_frames(inputView.left + (size_t)done * inputView.leftStride, inputView.leftStride,
+                                 inputView.right + (size_t)done * inputView.rightStride, inputView.rightStride,
+                                 run, (float *)&bridge->frames[ringWriteIndex]);
+        done += run;
+        ringWriteIndex += run;
         if (ringWriteIndex == bridge->capacityFrames) ringWriteIndex = 0u;
     }
 
@@ -1779,11 +1738,8 @@ N60_RT_NONBLOCKING_C OSStatus N60CaptureIOProc(
 }
 
 // E20 S2: planar copy of `count` interleaved stereo frames (no wrap handling; callers split at the ring end).
-static inline void N60DeinterleaveFrames(const N60StereoFrame *src, uint32_t count, float *left, float *right) {
-    for (uint32_t i = 0; i < count; ++i) {
-        left[i] = src[i].left;
-        right[i] = src[i].right;
-    }
+static inline void N60DeinterleaveFrames(const N60StereoFrame *src, uint32_t count, float *left, float *right) N60_HOST_EFFECTS {
+    n60_deinterleave_stereo((const float *)src, count, left, right);
 }
 
 // E21 S11: the core host (n60_host_process) runs the graph, gain and metering; these hooks are the bridge's part of a
@@ -2050,10 +2006,7 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
             float *planarIn = unified->scratch;
             if (adaptiveSampleRate) {
                 const float *interleaved = bridge->adaptiveOutputScratch + (size_t)chunkStart * 2u;
-                for (uint32_t i = 0; i < chunkFrames; ++i) {
-                    planarIn[i] = interleaved[(size_t)i * 2u];
-                    planarIn[maxFrames + i] = interleaved[(size_t)i * 2u + 1u];
-                }
+                n60_deinterleave_stereo(interleaved, chunkFrames, planarIn, planarIn + maxFrames);
             } else {
                 uint32_t done = 0u;
                 while (done < chunkFrames) {
@@ -2144,12 +2097,10 @@ static N60_RT_NONBLOCKING_C OSStatus N60OutputIOProcBody(
                         return noErr;
                     }
                 } else {
-                    for (uint32_t i = 0; i < tn; ++i) {
-                        *outputLeft = tl[i];
-                        *outputRight = tr[i];
-                        outputLeft += outputView.leftStride;
-                        outputRight += outputView.rightStride;
-                    }
+                    // E20 S11 part 2 (G48): one pass to the driver buffer; the pointers advance by the tile.
+                    n60_scatter_stereo_planar(tl, tr, tn, outputLeft, outputView.leftStride, outputRight, outputView.rightStride);
+                    outputLeft += (size_t)tn * outputView.leftStride;
+                    outputRight += (size_t)tn * outputView.rightStride;
                 }
             }
             chunkStart += chunkFrames;

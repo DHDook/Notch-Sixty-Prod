@@ -206,4 +206,40 @@ bool N60SameDeviceOutputMapWriteBusBlocks(
                      [busSamples](uint32_t bus, uint32_t frame) { return busSamples[bus][frame]; });
 }
 
+void N60RouteMeterAccumulate(
+    N60RouteMeterAccumulator* accumulator,
+    const N60SameDeviceOutputMap* map,
+    const N60SpeakerBusFrame* frame
+) N60_HOST_EFFECTS {
+    if (accumulator == nullptr || map == nullptr || frame == nullptr || !map->valid) return;
+    for (uint32_t route = 0; route < map->routeCount && route < N60_SPEAKER_OUTPUT_MAX_ROUTES; ++route) {
+        const float value = N60SpeakerBusFrameGet(frame, map->routes[route].bus);
+        if (!(value == value)) continue;  // NaN: not metered
+        n60_block_meter_add(&accumulator->peak[route], &accumulator->squareSum[route], &accumulator->overRange[route], value);
+    }
+}
+
+void N60RouteMeterAccumulateBlock(
+    N60RouteMeterAccumulator* accumulator,
+    const N60SameDeviceOutputMap* map,
+    const float* const* busSamples,
+    uint32_t frameCount
+) N60_HOST_EFFECTS {
+    if (accumulator == nullptr || map == nullptr || busSamples == nullptr || !map->valid) return;
+    for (uint32_t route = 0; route < map->routeCount && route < N60_SPEAKER_OUTPUT_MAX_ROUTES; ++route) {
+        const float* samples = busSamples[static_cast<uint32_t>(map->routes[route].bus)];
+        float peak = accumulator->peak[route];
+        double squareSum = accumulator->squareSum[route];
+        uint64_t overRange = accumulator->overRange[route];
+        for (uint32_t i = 0; i < frameCount; ++i) {
+            const float value = samples[i];
+            if (!(value == value)) continue;  // NaN: not metered
+            n60_block_meter_add(&peak, &squareSum, &overRange, value);
+        }
+        accumulator->peak[route] = peak;
+        accumulator->squareSum[route] = squareSum;
+        accumulator->overRange[route] = overRange;
+    }
+}
+
 }  // extern "C"

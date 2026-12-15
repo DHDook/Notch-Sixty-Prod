@@ -10,6 +10,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "n60/block_meter.h"
 #include "n60/host.h"
 
 #ifdef __cplusplus
@@ -106,6 +107,32 @@ bool N60SameDeviceOutputMapWriteBusBlocks(
     const N60OutputBuffer * _Nullable buffers,
     uint32_t bufferCount,
     uint32_t firstFrameIndex
+) N60_HOST_EFFECTS;
+
+/* Route-meter accumulation (E20 S11 part 2, G51; moved from the bridge): the per-callback peak, sum of squares (double) and
+ * over-range count of each routed bus, as written to the DAC channel. NaN is not metered. The bridge publishes the totals
+ * with its own atomics. Allocation: none. Synchronisation: none (plain values, one writer). Latency: none. Rate: any.
+ * Channels: at most N60_SPEAKER_OUTPUT_MAX_ROUTES routes. Reset: the caller zeroes the accumulator per callback. */
+typedef struct {
+    float peak[N60_SPEAKER_OUTPUT_MAX_ROUTES];
+    double squareSum[N60_SPEAKER_OUTPUT_MAX_ROUTES];
+    uint64_t overRange[N60_SPEAKER_OUTPUT_MAX_ROUTES];
+} N60RouteMeterAccumulator;
+
+/* One frame of bus values. */
+void N60RouteMeterAccumulate(
+    N60RouteMeterAccumulator * _Nonnull accumulator,
+    const N60SameDeviceOutputMap * _Nonnull map,
+    const N60SpeakerBusFrame * _Nonnull frame
+) N60_HOST_EFFECTS;
+
+/* Block form: `busSamples` is N60SpeakerOutputBusCount arrays of `frameCount` samples; the same peak, square sum and
+ * over-range counts as `frameCount` single-frame calls, bit for bit (the squares are summed in frame order). */
+void N60RouteMeterAccumulateBlock(
+    N60RouteMeterAccumulator * _Nonnull accumulator,
+    const N60SameDeviceOutputMap * _Nonnull map,
+    const float * _Nonnull const * _Nonnull busSamples,
+    uint32_t frameCount
 ) N60_HOST_EFFECTS;
 
 #ifdef __cplusplus
