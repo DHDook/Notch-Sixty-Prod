@@ -51,6 +51,7 @@ final class RestoreHPRWiringTests: XCTestCase {
 
     func testBothFlagsOnPublishTheSeparationStageWithMappedParametersAtEveryRate() throws {
         try requireGraduated(.dynamicsRestore, .restoreSeparation)
+        try requireGraduated(.dynamicsRestore, .restoreSeparation)
         for rate in rates {
             let d = dynamicsOn()
             let spec = try graph(d, rate: rate)
@@ -94,6 +95,7 @@ final class RestoreHPRWiringTests: XCTestCase {
 
     func testTheLipSyncTotalGrowsByTheSeparationLatencyOnlyWhilePlaying() throws {
         try requireGraduated(.dynamicsRestore, .restoreSeparation)
+        try requireGraduated(.dynamicsRestore, .restoreSeparation)
         for rate in rates {
             let off = try UnifiedGraphHost(spec: try graph(DynamicsConfiguration(), rate: rate)).latencyFrames
             let on = try UnifiedGraphHost(spec: try graph(dynamicsOn(), rate: rate)).latencyFrames
@@ -114,6 +116,7 @@ final class RestoreHPRWiringTests: XCTestCase {
     }
 
     func testLiveEditsPostWithoutARebuild() throws {
+        try requireGraduated(.dynamicsRestore, .restoreSeparation)
         try requireGraduated(.dynamicsRestore, .restoreSeparation)
         var d = dynamicsOn()
         let host = try UnifiedGraphHost(spec: try graph(d, rate: 48_000))
@@ -191,6 +194,7 @@ final class RestoreHPRWiringTests: XCTestCase {
     /// layout over the Q32 cap gets no stage, no budget share and the lane-cap reason together.
     func testOneLaneCountSourceForTheTranslatorTheBudgetAndTheReasonG77() throws {
         try requireGraduated(.dynamicsRestore, .restoreSeparation)
+        try requireGraduated(.dynamicsRestore, .restoreSeparation)
         for layout in [OutputProgramLayout.stereo, .threeOne, .fiveOne, .sevenOne, .sevenOneFour, .nineOneSix] {
             let shape = try XCTUnwrap(UnifiedGraphLayoutShape(roles: layout.roles))
             for subs in 0...2 {
@@ -220,6 +224,7 @@ final class RestoreHPRWiringTests: XCTestCase {
     /// right frames; without them the live engine's are used (no applied graph: nothing reserved).
     func testTheRoutedPhasePolicyReservesTheBuiltGraphsRestoreFramesG77() throws {
         try requireGraduated(.dynamicsRestore, .restoreSeparation)
+        try requireGraduated(.dynamicsRestore, .restoreSeparation)
         flags.setEnabled(true, for: .crossoverPhaseModes)
         let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: []))
         try engine.replaceDynamicsConfiguration(dynamicsOn())
@@ -239,6 +244,7 @@ final class RestoreHPRWiringTests: XCTestCase {
 
     /// G82: with `e38.restore-separation` forced off (the escape hatch) a module switched on gives the card a reason, not a silent no-op.
     func testTheSeparationFlagForcedOffGivesTheCardAReasonG82() throws {
+        try requireGraduated(.dynamicsRestore, .restoreSeparation)
         try requireGraduated(.dynamicsRestore, .restoreSeparation)
         let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: []))
         try engine.replaceDynamicsConfiguration(dynamicsOn())

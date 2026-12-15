@@ -108,6 +108,7 @@ final class DynamicsRestorePageTests: XCTestCase {
     }
 
     func testOnPublishesTheStageWithMappedParametersAtEveryRate() throws {
+        try requireGraduated(.dynamicsRestore, .restoreSeparation)
         try requireGraduated(.dynamicsRestore)
         for rate in rates {
             let e = try engine(rate: rate)
@@ -134,6 +135,7 @@ final class DynamicsRestorePageTests: XCTestCase {
     }
 
     func testLiveEditsPostWithoutARebuild() throws {
+        try requireGraduated(.dynamicsRestore, .restoreSeparation)
         try requireGraduated(.dynamicsRestore)
         let e = try engine(rate: 48_000)
         var d = e.dynamicsConfiguration
@@ -150,6 +152,7 @@ final class DynamicsRestorePageTests: XCTestCase {
     }
 
     func testTheLipSyncTotalGrowsByTheStageLatencyOnlyWhileOn() throws {
+        try requireGraduated(.dynamicsRestore, .restoreSeparation)
         try requireGraduated(.dynamicsRestore)
         for rate in rates {
             let e = try engine(rate: rate)
@@ -185,6 +188,7 @@ final class DynamicsRestorePageTests: XCTestCase {
     // MARK: Page
 
     func testTheModuleIsListedJustBeforeTheLimiterAndHiddenWithTheFlagOff() throws {
+        try requireGraduated(.dynamicsRestore, .restoreSeparation)
         try requireGraduated(.dynamicsRestore)
         let on = ProductionDynamicsLayout.groups(restoreOn: true).flatMap(\.modules)
         let index = try? XCTUnwrap(on.firstIndex(of: .transientsContrast))

@@ -41,26 +41,39 @@ set_source_files_properties(src/anc_design/seat_design.cpp PROPERTIES COMPILE_OP
 set_source_files_properties(src/correct/intelligent_target.cpp PROPERTIES COMPILE_OPTIONS "${N60_FP_CONTRACT_OFF}")
 set_source_files_properties(src/measure/closeout_maths.cpp PROPERTIES COMPILE_OPTIONS "${N60_FP_CONTRACT_OFF}")
 set_source_files_properties(src/export.cpp PROPERTIES COMPILE_OPTIONS "${N60_FP_CONTRACT_OFF}")
-add_library(n60core STATIC ${N60_CORE_SOURCES} ${N60_CORE_C_SOURCES})
+# Each source compiles once. n60core_objs holds every source except shell_maths.cpp; n60core is those objects plus
+# shell_maths.cpp, and the shell-maths test (allocation-failure hook) is those same objects plus a hooks copy of
+# shell_maths.cpp, so no symbol is defined twice at link time on any linker (lld-link included).
+set(N60_OBJS_SOURCES ${N60_CORE_SOURCES})
+list(REMOVE_ITEM N60_OBJS_SOURCES src/anc_design/shell_maths.cpp)
+add_library(n60core_objs OBJECT ${N60_OBJS_SOURCES} ${N60_CORE_C_SOURCES})
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/shell_maths_hooks.cpp
+  "#define N60_CORE_TEST_HOOKS 1\n#include \"${CMAKE_CURRENT_SOURCE_DIR}/src/anc_design/shell_maths.cpp\"\n")
+set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/shell_maths_hooks.cpp PROPERTIES COMPILE_OPTIONS "${N60_FP_CONTRACT_OFF}")
+add_library(n60core_shell_maths_hooks OBJECT ${CMAKE_CURRENT_BINARY_DIR}/shell_maths_hooks.cpp)
+add_library(n60core STATIC $<TARGET_OBJECTS:n60core_objs> src/anc_design/shell_maths.cpp)
 if(N60_FFT_VDSP)
-  target_sources(n60core PRIVATE platform/apple/fft_vdsp.cpp)
-  # PUBLIC so a test that includes src/fft_backend.hpp sees the vdsp declarations the library defines.
-  target_compile_definitions(n60core PUBLIC N60_FFT_VDSP=1)
-  target_link_libraries(n60core PUBLIC "-framework Accelerate")
+  target_sources(n60core_objs PRIVATE platform/apple/fft_vdsp.cpp)
 endif()
-target_compile_features(n60core PUBLIC cxx_std_20)
-target_include_directories(n60core PUBLIC include)
-target_include_directories(n60core PRIVATE src)
+foreach(N60_T n60core_objs n60core n60core_shell_maths_hooks)
+if(N60_FFT_VDSP)
+  # PUBLIC so a test that includes src/fft_backend.hpp sees the vdsp declarations the library defines.
+  target_compile_definitions(${N60_T} PUBLIC N60_FFT_VDSP=1)
+  target_link_libraries(${N60_T} PUBLIC "-framework Accelerate")
+endif()
+target_compile_features(${N60_T} PUBLIC cxx_std_20)
+target_include_directories(${N60_T} PUBLIC include)
+target_include_directories(${N60_T} PRIVATE src)
 # E21 S1: one flag set per toolchain family. clang and gcc style on Linux and macOS; clang-cl (MSVC command line) on
 # Windows, where /W4 is -Wall -Wextra, /WX is -Werror, /EHs-c- turns exceptions off and /GR- turns RTTI off.
 if(MSVC)
-  target_compile_options(n60core PRIVATE /W4 /WX /EHs-c- /GR- -Wno-unknown-warning-option -Werror=function-effects)
-  target_compile_definitions(n60core PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX _USE_MATH_DEFINES)
+  target_compile_options(${N60_T} PRIVATE /W4 /WX /EHs-c- /GR- -Wno-unknown-warning-option -Werror=function-effects)
+  target_compile_definitions(${N60_T} PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX _USE_MATH_DEFINES)
   # M_PI and friends come from <math.h> only with _USE_MATH_DEFINES on MSVC; the tests use them too.
   add_compile_definitions(_USE_MATH_DEFINES)
   set(N60_M "")
 else()
-  target_compile_options(n60core PRIVATE -Wall -Wextra -Werror -Wno-unknown-warning-option -Werror=function-effects -fno-exceptions -fno-rtti)
+  target_compile_options(${N60_T} PRIVATE -Wall -Wextra -Werror -Wno-unknown-warning-option -Werror=function-effects -fno-exceptions -fno-rtti)
   set(N60_M m)
 endif()
 
@@ -70,8 +83,9 @@ endif()
 # rounding). Pass -DN60_X86_FMA=OFF to build the SSE2 baseline (simd::fma then falls back to libm per element).
 option(N60_X86_FMA "Build the engine core with FMA3 on x86-64" ON)
 if(N60_X86_FMA AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-  target_compile_options(n60core PRIVATE -mfma -mavx2)
+  target_compile_options(${N60_T} PRIVATE -mfma -mavx2)
 endif()
+endforeach()
 # E21 S1: the tests' scalar references must round like the engine. The engine is built with FMA (above); a reference compiled
 # without it differs in the last bit on x86 (test_stereo_bass "bit for bit"), so every test target gets the same flags.
 if(N60_X86_FMA AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
@@ -811,14 +825,17 @@ add_executable(n60core_anc_quiet_zone_test tests/test_anc_quiet_zone.cpp)
 target_link_libraries(n60core_anc_quiet_zone_test PRIVATE n60core)
 add_test(NAME n60core_anc_quiet_zone COMMAND n60core_anc_quiet_zone_test)
 # E21 S15 part 3l (G117, G123): Quiet Zone, feed-forward and protection shell maths (anc_design v4).
-# The allocation-failure hook exists only here: this test compiles its own object copy of shell_maths.cpp with
-# N60_CORE_TEST_HOOKS (listed before the library, so the product copy in n60core is never used by this test).
-add_library(n60core_shell_maths_hooks OBJECT src/anc_design/shell_maths.cpp)
-target_compile_definitions(n60core_shell_maths_hooks PRIVATE N60_CORE_TEST_HOOKS=1)
-target_link_libraries(n60core_shell_maths_hooks PRIVATE n60core)
-add_executable(n60core_anc_shell_maths_test tests/test_anc_shell_maths.cpp $<TARGET_OBJECTS:n60core_shell_maths_hooks>)
+# The allocation-failure hook exists only here: the test links the shared core objects and the hooks copy of
+# shell_maths.cpp, not n60core.
+add_executable(n60core_anc_shell_maths_test tests/test_anc_shell_maths.cpp
+  $<TARGET_OBJECTS:n60core_objs> $<TARGET_OBJECTS:n60core_shell_maths_hooks>)
 target_compile_definitions(n60core_anc_shell_maths_test PRIVATE N60_CORE_TEST_HOOKS=1)
-target_link_libraries(n60core_anc_shell_maths_test PRIVATE n60core)
+target_compile_features(n60core_anc_shell_maths_test PUBLIC cxx_std_20)
+target_include_directories(n60core_anc_shell_maths_test PRIVATE include src)
+if(N60_FFT_VDSP)
+  target_compile_definitions(n60core_anc_shell_maths_test PRIVATE N60_FFT_VDSP=1)
+  target_link_libraries(n60core_anc_shell_maths_test PRIVATE "-framework Accelerate")
+endif()
 add_test(NAME n60core_anc_shell_maths COMMAND n60core_anc_shell_maths_test)
 
 # E21 S3: FFT backends. test_fft_backend compares vDSP with the in-house transforms and checks vDSP allocates nothing in

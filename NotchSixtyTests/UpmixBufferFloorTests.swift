@@ -134,6 +134,7 @@ final class UpmixBufferFloorTests: XCTestCase {
 
     func testSessionLeavesTheUpmixOutBelowTheFloorAndThePageSaysWhy() throws {
         try requireGraduated(.upmixer)
+        try requireGraduated(.upmixer)
         for rate in Self.rates {
             let floor = UnifiedGraphUpmix.minimumBufferFrames(sampleRate: rate)
             // Below the floor where one exists (16 frames, the smallest Core Audio buffer we test), and at the floor.
