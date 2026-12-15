@@ -477,7 +477,7 @@ final class AudioIOEngine {
     var liveTreatmentOutputGainDB: Double {
         let level = masterVolumeConfiguration.muted
             ? 0 : MasterVolumeConfiguration.softwareTaperGain(forLevel: masterVolumeConfiguration.level)
-        let volumeDB = level > 1.0e-6 ? 20 * log10(level) : -120
+        let volumeDB = n60_measure_floored_db(level, 1.0e-6, -120)
         return gainConfiguration.headroomAttenuationDB + volumeDB
     }
 

@@ -19,6 +19,7 @@
 #include "n60/eqfit.h"
 #include "n60/export.h"
 #include "n60/fold.h"
+#include "n60/head_tracking.h"
 #include "n60/graph.h"
 #include "n60/headroom.h"
 #include "n60/hrtf.h"
@@ -94,6 +95,8 @@ typedef struct n60_core_abi_info {
     uint32_t ancPathBandSize;        /* sizeof(n60_anc_path_band) */
     uint32_t mimoProbeCaptureSize;   /* E21 S15 part 3m (mimo v5), appended: sizeof(n60_mimo_probe_capture) */
     uint32_t mimoSpatialStatsSize;   /* sizeof(n60_mimo_spatial_stats) */
+    uint32_t headTrackingVersion;    /* E21 S16 part 2 (head tracking v1), appended */
+    uint32_t headPoseSize;           /* sizeof(N60HeadPose) */
 } n60_core_abi_info;
 
 /* Returns 1 and fills info, or 0 for a null pointer or a structSize smaller than the first two fields. */

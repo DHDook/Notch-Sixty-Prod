@@ -125,4 +125,10 @@ double n60_measure_smooth_step(double previous, double value, double factor) {
     return previous + factor * (value - previous);
 }
 
+double n60_measure_floored_db(double linear, double threshold, double floor_db) {
+    if (!std::isfinite(linear) || !(linear > threshold) || !(linear > 0.0)) return floor_db;
+    const double db = 20.0 * std::log10(linear);
+    return db > floor_db ? db : floor_db;
+}
+
 }  // extern "C"

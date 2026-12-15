@@ -59,6 +59,8 @@ int main(void) {
     CHECK(info.ancPathBandSize == sizeof(n60_anc_path_band), "anc path band size");
     CHECK(info.mimoProbeCaptureSize == sizeof(n60_mimo_probe_capture), "mimo probe capture size");
     CHECK(info.mimoSpatialStatsSize == sizeof(n60_mimo_spatial_stats), "mimo spatial stats size");
+    CHECK(info.headTrackingVersion == N60_HEAD_TRACKING_ABI_VERSION, "head tracking");
+    CHECK(info.headPoseSize == sizeof(N60HeadPose), "head pose size");
     CHECK(n60_core_abi(NULL, sizeof info) == 0, "null");
     CHECK(n60_core_abi(&info, 4) == 0, "truncated");
     memset(&info, 0xAB, sizeof info);

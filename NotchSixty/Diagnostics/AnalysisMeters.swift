@@ -181,7 +181,7 @@ struct HeadroomStripModel: Equatable, Sendable {
     }
 
     private static func decibels(_ linear: Float) -> Double {
-        linear > 1e-6 ? max(20 * Double(log10(linear)), floorDB) : floorDB
+        n60_measure_floored_db(Double(linear), 1e-6, floorDB)
     }
 
     /// `peaks` are linear maxima since the last call (the hub's read-and-reset values), keyed by point id.

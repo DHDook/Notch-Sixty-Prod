@@ -346,46 +346,19 @@ final class SpatialHeadTrackingController {
             smoothedPose = pose
             return pose
         }
-        let alpha = configuration.smoothingFactor
-        let result = N60HeadPose(
-            yawDegrees: N60HeadPoseWrap180(
-                previous.yawDegrees
-                    + N60HeadPoseWrap180(pose.yawDegrees - previous.yawDegrees) * alpha
-            ),
-            pitchDegrees: max(-90.0, min(
-                90.0,
-                previous.pitchDegrees + (pose.pitchDegrees - previous.pitchDegrees) * alpha
-            )),
-            rollDegrees: N60HeadPoseWrap180(
-                previous.rollDegrees
-                    + N60HeadPoseWrap180(pose.rollDegrees - previous.rollDegrees) * alpha
-            )
-        )
+        // E21 S16 part 2 (G126): the smoothing maths is in the core.
+        let result = N60HeadPoseSmooth(previous, pose, configuration.smoothingFactor)
         smoothedPose = result
         return result
     }
 
     private func predict(_ pose: N60HeadPose, timestamp: TimeInterval) -> N60HeadPose {
-        guard configuration.predictionMilliseconds > 0,
-              let previous = previousSmoothedPose,
+        guard let previous = previousSmoothedPose,
               let previousTimestamp,
               timestamp > previousTimestamp else {
             return pose
         }
-        let dt = timestamp - previousTimestamp
-        guard dt > 0.001, dt < 0.5 else { return pose }
-        let lead = configuration.predictionMilliseconds / 1_000.0
-        func boundedVelocity(_ delta: Double) -> Double {
-            max(-720.0, min(720.0, delta / dt))
-        }
-        let yawVelocity = boundedVelocity(N60HeadPoseWrap180(pose.yawDegrees - previous.yawDegrees))
-        let pitchVelocity = boundedVelocity(pose.pitchDegrees - previous.pitchDegrees)
-        let rollVelocity = boundedVelocity(N60HeadPoseWrap180(pose.rollDegrees - previous.rollDegrees))
-        return N60HeadPose(
-            yawDegrees: N60HeadPoseWrap180(pose.yawDegrees + yawVelocity * lead),
-            pitchDegrees: max(-90.0, min(90.0, pose.pitchDegrees + pitchVelocity * lead)),
-            rollDegrees: N60HeadPoseWrap180(pose.rollDegrees + rollVelocity * lead)
-        )
+        return N60HeadPosePredict(pose, previous, timestamp - previousTimestamp, configuration.predictionMilliseconds / 1_000.0)
     }
 
     private func remember(_ pose: N60HeadPose, timestamp: TimeInterval) {

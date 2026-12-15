@@ -15,6 +15,36 @@ double N60HeadPoseWrap180(double value) {
     return value;
 }
 
+static double clampPitch(double v) { return v < -90.0 ? -90.0 : (v > 90.0 ? 90.0 : v); }
+
+N60HeadPose N60HeadPoseSmooth(N60HeadPose previous, N60HeadPose target, double alpha) {
+    N60HeadPose r;
+    r.yawDegrees = N60HeadPoseWrap180(previous.yawDegrees
+        + N60HeadPoseWrap180(target.yawDegrees - previous.yawDegrees) * alpha);
+    r.pitchDegrees = clampPitch(previous.pitchDegrees + (target.pitchDegrees - previous.pitchDegrees) * alpha);
+    r.rollDegrees = N60HeadPoseWrap180(previous.rollDegrees
+        + N60HeadPoseWrap180(target.rollDegrees - previous.rollDegrees) * alpha);
+    return r;
+}
+
+static double boundedVelocity(double delta, double dt) {
+    const double v = delta / dt;
+    return v < -N60_HEAD_POSE_MAX_VELOCITY_DPS ? -N60_HEAD_POSE_MAX_VELOCITY_DPS
+         : (v > N60_HEAD_POSE_MAX_VELOCITY_DPS ? N60_HEAD_POSE_MAX_VELOCITY_DPS : v);
+}
+
+N60HeadPose N60HeadPosePredict(N60HeadPose pose, N60HeadPose previous, double dt, double lead) {
+    if (!(lead > 0.0) || !(dt > N60_HEAD_POSE_PREDICT_MIN_DT_S) || !(dt < N60_HEAD_POSE_PREDICT_MAX_DT_S)) return pose;
+    const double yv = boundedVelocity(N60HeadPoseWrap180(pose.yawDegrees - previous.yawDegrees), dt);
+    const double pv = boundedVelocity(pose.pitchDegrees - previous.pitchDegrees, dt);
+    const double rv = boundedVelocity(N60HeadPoseWrap180(pose.rollDegrees - previous.rollDegrees), dt);
+    N60HeadPose r;
+    r.yawDegrees = N60HeadPoseWrap180(pose.yawDegrees + yv * lead);
+    r.pitchDegrees = clampPitch(pose.pitchDegrees + pv * lead);
+    r.rollDegrees = N60HeadPoseWrap180(pose.rollDegrees + rv * lead);
+    return r;
+}
+
 bool N60HeadPoseIsValid(N60HeadPose pose) {
     return isfinite(pose.yawDegrees)
         && pose.yawDegrees >= -180.0
