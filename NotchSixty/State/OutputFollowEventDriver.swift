@@ -13,9 +13,13 @@ protocol OutputFollowEngineControlling: AnyObject {
     func switchFollowedOutput(to uid: String, resume: Bool) throws
     /// E15 S3: also names the bound profile, so the coordinator can apply it between select and start.
     func switchFollowedOutput(to uid: String, profileID: UUID?, resume: Bool) throws
+    /// E38 S30 (G127): work to await before a switch that starts the engine (the EQ FIR designed off the main actor at the
+    /// new output's rate); nil when there is none, which keeps the switch synchronous.
+    func followDesignPreparation(to uid: String, profileID: UUID?, resume: Bool) -> (@MainActor () async -> Void)?
 }
 
 extension OutputFollowEngineControlling {
+    func followDesignPreparation(to uid: String, profileID: UUID?, resume: Bool) -> (@MainActor () async -> Void)? { nil }
     func switchFollowedOutput(to uid: String, profileID: UUID?, resume: Bool) throws {
         try switchFollowedOutput(to: uid, resume: resume)
     }
@@ -66,6 +70,10 @@ final class OutputFollowEventDriver {
     private var timer: FollowTimerToken?
     private var wake: OutputFollowWake?
     private var preSleepUID: String?
+    /// E38 S30 (G127): a newer switch drops one still designing off the main actor; so does `stop()`.
+    private var switchRevision = 0
+    private var switchTask: Task<Void, Never>?
+    func awaitSwitch() async { await switchTask?.value }
 
     init(
         source: any FollowOutputEventSource,
@@ -109,6 +117,7 @@ final class OutputFollowEventDriver {
     func stop() {
         guard running else { return }
         running = false
+        switchRevision &+= 1
         timer?.cancel()
         timer = nil
         pending = nil
@@ -201,14 +210,27 @@ final class OutputFollowEventDriver {
         }
     }
 
-    private func perform(uid: String, profileID: UUID?, resume: Bool, target: OutputFollowTarget, outcome: () -> OutputFollowOutcome) {
-        do {
-            try engine.switchFollowedOutput(to: uid, profileID: profileID, resume: resume)
-            wake = nil
-            source.monitorDataSource(ofDeviceUID: uid)
-            onOutcome?(outcome())
-        } catch {
-            onOutcome?(.failed(target, message: error.localizedDescription))
+    private func perform(uid: String, profileID: UUID?, resume: Bool, target: OutputFollowTarget, outcome: @escaping () -> OutputFollowOutcome) {
+        switchRevision &+= 1
+        let revision = switchRevision
+        func run() {
+            do {
+                try engine.switchFollowedOutput(to: uid, profileID: profileID, resume: resume)
+                wake = nil
+                source.monitorDataSource(ofDeviceUID: uid)
+                onOutcome?(outcome())
+            } catch {
+                onOutcome?(.failed(target, message: error.localizedDescription))
+            }
+        }
+        guard let prepare = engine.followDesignPreparation(to: uid, profileID: profileID, resume: resume) else {
+            run()
+            return
+        }
+        switchTask = Task { @MainActor [weak self] in
+            await prepare()
+            guard let self, self.running, revision == self.switchRevision else { return }
+            run()
         }
     }
 }

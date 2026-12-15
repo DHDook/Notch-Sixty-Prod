@@ -19,6 +19,14 @@ protocol OutputFollowSwitching: AnyObject {
     func switchFollowedOutput(to uid: String, resume: Bool, prepare: () throws -> Void) throws
     /// E15 S4 (G7): starts processing on the already selected output (after a paused output got a binding).
     func start() throws
+    /// E38 S30 (G127): the EQ designs a start on `uid` would run on the main actor; nil when none (the default).
+    func eqFollowDesignPlan(toUID uid: String, system: PlaybackSystemState?, requiresActive: Bool) -> EQFollowDesignPlan?
+    func prepareEQFollowDesign(_ plan: EQFollowDesignPlan) async
+}
+
+extension OutputFollowSwitching {
+    func eqFollowDesignPlan(toUID uid: String, system: PlaybackSystemState?, requiresActive: Bool) -> EQFollowDesignPlan? { nil }
+    func prepareEQFollowDesign(_ plan: EQFollowDesignPlan) async {}
 }
 
 extension AudioIOEngine: OutputFollowSwitching {
@@ -33,6 +41,8 @@ protocol OutputFollowProfiles: AnyObject {
     var systemProfileIDsNeedingMapping: Set<UUID> { get }
     func systemProfileName(for id: UUID) -> String?
     func applyBoundSystem(_ id: UUID) throws
+    /// E38 S30 (G127): the stored state `applyBoundSystem` applies, so its EQ designs can run before it; nil by default.
+    func systemState(for id: UUID) -> PlaybackSystemState?
     func seedOutputBindingsFromAssociations() -> [String]
     func useSelectedSystem(for key: OutputKey)
     /// E15 S4 (G7): the Playback Systems the unbound sheet offers under "Choose…".
@@ -46,7 +56,12 @@ struct OutputFollowSystemChoice: Equatable, Identifiable, Sendable {
     let name: String
 }
 
+extension OutputFollowProfiles {
+    func systemState(for id: UUID) -> PlaybackSystemState? { nil }
+}
+
 extension ProductProfileController: OutputFollowProfiles {
+    func systemState(for id: UUID) -> PlaybackSystemState? { systemProfiles.first { $0.id == id }?.state }
     var systemProfileChoices: [OutputFollowSystemChoice] {
         systemProfiles.map { OutputFollowSystemChoice(id: $0.id, name: $0.name) }
     }
@@ -131,6 +146,10 @@ final class OutputFollowCoordinator: ObservableObject, OutputFollowEngineControl
         didSet { notifications?.onPauseResponse = { [weak self] in self?.reopenPauseSheet() } }
     }
     private var lastPause: OutputFollowAnnouncement?
+    /// E38 S30 (G127): a paused-output start designing its EQ FIR off the main actor; a newer request supersedes it.
+    private var pausedStartRevision = 0
+    private var pausedStartTask: Task<Void, Never>?
+    func awaitPausedStart() async { await pausedStartTask?.value }
 
     // The one in-flight transaction's side results, read by `handle(_:)`.
     private var disarmedByTransaction: [String] = []
@@ -226,12 +245,28 @@ final class OutputFollowCoordinator: ObservableObject, OutputFollowEngineControl
     var systemChoices: [OutputFollowSystemChoice] { profiles.systemProfileChoices }
 
     private func startPausedOutput(key: OutputKey, profileID: UUID?) {
-        do {
-            if let profileID { try profiles.applyBoundSystem(profileID) }
-            try engine.start()
-        } catch {
-            announcement = OutputFollowAnnouncement(
-                device: displayName(key.deviceUID), kind: .failed(error.localizedDescription), disarmed: [])
+        func run() {
+            do {
+                if let profileID { try profiles.applyBoundSystem(profileID) }
+                try engine.start()
+            } catch {
+                announcement = OutputFollowAnnouncement(
+                    device: displayName(key.deviceUID), kind: .failed(error.localizedDescription), disarmed: [])
+            }
+        }
+        // E38 S30 (G127): the start designs the EQ FIR at the output's rate; do it off the main actor first. A newer start
+        // request, or a different selected output, drops this one.
+        guard let plan = engine.eqFollowDesignPlan(
+            toUID: key.deviceUID, system: profileID.flatMap { profiles.systemState(for: $0) }, requiresActive: false) else {
+            run()
+            return
+        }
+        pausedStartRevision &+= 1
+        let revision = pausedStartRevision
+        pausedStartTask = Task { @MainActor [weak self] in
+            await self?.engine.prepareEQFollowDesign(plan)
+            guard let self, revision == self.pausedStartRevision, self.engine.selectedOutputUID == key.deviceUID else { return }
+            run()
         }
     }
 
@@ -298,6 +333,16 @@ final class OutputFollowCoordinator: ObservableObject, OutputFollowEngineControl
     }
 
     private struct OutputFollowApplyAbort: Error {}
+
+    /// E38 S30 (G127): the driver awaits this before a switch that will start the engine, so the start's EQ FIR at the new
+    /// output's rate is designed off the main actor. Nil when nothing needs designing or the engine will not start.
+    func followDesignPreparation(to uid: String, profileID: UUID?, resume: Bool) -> (@MainActor () async -> Void)? {
+        guard resume, let profileID,
+              let plan = engine.eqFollowDesignPlan(toUID: uid, system: profiles.systemState(for: profileID), requiresActive: true)
+        else { return nil }
+        let engine = engine
+        return { await engine.prepareEQFollowDesign(plan) }
+    }
 
     // MARK: Outcomes (design note 8)
 

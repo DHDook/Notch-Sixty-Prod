@@ -1605,8 +1605,16 @@ final class ProductProfileController: ObservableObject {
         }
     }
 
-    func selectContentPreset(_ id: UUID) {
+    /// E38 S30 (G127): the preset's EQ FIR is designed off the main actor first (the production selects use
+    /// `ProductController.selectContentPreset`; this one is the profile-only path tests and previews use). A newer EQ
+    /// request made while it designs supersedes it.
+    func selectContentPreset(_ id: UUID) async {
         guard let preset = contentPresets.first(where: { $0.id == id }) else { return }
+        let request = engine.beginEQOffMainRequest(editBase: nil)
+        await engine.prepareEQFIRForStateApplyOffMain(content: preset.state.stereoEQ, playback: nil)
+        let current = engine.isCurrentEQOffMainRequest(request)
+        engine.endEQOffMainRequest(request)
+        guard current else { return }
         do {
             try applyContentState(preset.state)
             selectedContentPresetID = preset.id

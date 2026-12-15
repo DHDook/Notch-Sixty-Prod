@@ -31,6 +31,13 @@ final class OutputFollowEventDriverTests: XCTestCase {
         var rates: [String: Double] = [:]
         var switches: [(uid: String, resume: Bool)] = []
         var runningRate: Double?
+        /// E38 S30 (G127): a design the driver awaits before a switch (held open by `gates`).
+        var designs = false
+        var gates: [CheckedContinuation<Void, Never>] = []
+        func followDesignPreparation(to uid: String, profileID: UUID?, resume: Bool) -> (@MainActor () async -> Void)? {
+            guard designs, resume else { return nil }
+            return { [self] in await withCheckedContinuation { gates.append($0) } }
+        }
         func switchFollowedOutput(to uid: String, resume: Bool) throws {
             switches.append((uid, resume))
             selectedOutputUID = uid
@@ -260,5 +267,53 @@ final class OutputFollowEventDriverTests: XCTestCase {
         XCTAssertFalse(driver.isListening)
         clock.advance(1)
         XCTAssertTrue(engine.switches.isEmpty)
+    }
+
+    // MARK: E38 S30 (G127) the switch waits for the EQ design off the main actor
+
+    private func waitForGates(_ engine: FakeEngine, _ count: Int) async {
+        for _ in 0..<100_000 where engine.gates.count < count { await Task.yield() }
+        XCTAssertGreaterThanOrEqual(engine.gates.count, count)
+    }
+
+    func testSwitchWaitsForTheDesignThenRunsOnce() async {
+        let (driver, source, engine, clock, outcomes) = rig(selected: "other")
+        engine.designs = true
+        source.onDefaultOutputChanged?(OutputFollowTarget(key: usb))
+        clock.advance(1)
+        XCTAssertTrue(engine.switches.isEmpty, "the engine is untouched while the design runs")
+        await waitForGates(engine, 1)
+        engine.gates.forEach { $0.resume() }
+        await driver.awaitSwitch()
+        XCTAssertEqual(engine.switches.map(\.uid), ["usb"])
+        XCTAssertEqual(outcomes(), [.switched(OutputFollowTarget(key: usb), profileID: profileUSB)])
+    }
+
+    func testANewerSwitchSupersedesOneStillDesigning() async {
+        let (driver, source, engine, clock, _) = rig(selected: "other")
+        engine.designs = true
+        source.onDefaultOutputChanged?(OutputFollowTarget(key: usb))
+        clock.advance(1)
+        await waitForGates(engine, 1)
+        source.onDefaultOutputChanged?(OutputFollowTarget(key: builtIn))
+        clock.advance(1)
+        await waitForGates(engine, 2)
+        engine.gates.forEach { $0.resume() }
+        await driver.awaitSwitch()
+        for _ in 0..<2_000 { await Task.yield() }
+        XCTAssertEqual(engine.switches.map(\.uid), ["builtin"], "the older switch never ran")
+    }
+
+    func testStoppingTheDriverDropsASwitchStillDesigning() async {
+        let (driver, source, engine, clock, outcomes) = rig(selected: "other")
+        engine.designs = true
+        source.onDefaultOutputChanged?(OutputFollowTarget(key: usb))
+        clock.advance(1)
+        await waitForGates(engine, 1)
+        driver.stop()
+        engine.gates.forEach { $0.resume() }
+        await driver.awaitSwitch()
+        XCTAssertTrue(engine.switches.isEmpty)
+        XCTAssertTrue(outcomes().isEmpty)
     }
 }

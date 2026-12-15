@@ -102,7 +102,31 @@ final class ControlService {
         }
     }
 
+    /// E38 S30 (G131): the commands that await (start, Bypass, preset and system switches) run one at a time in the order
+    /// they arrived, so two callers (the local API, an intent, a hotkey) never interleave at an await: a later command
+    /// starts only when the earlier one has finished and published, and the host sees them as two plain sequential
+    /// commands. Stopping is queued too, so "start, stop" never ends running; commands that do not await run at once.
+    private var lastSerialised: Task<Void, Never>?
+
+    private static func awaits(_ command: ControlCommand) -> Bool {
+        switch command {
+        case .setProcessing, .setBypass, .selectPreset, .selectSystem: return true
+        default: return false
+        }
+    }
+
     func perform(_ command: ControlCommand) async -> ControlResult {
+        guard Self.awaits(command) else { return await execute(command) }
+        let previous = lastSerialised
+        let work = Task { @MainActor [self] () -> ControlResult in
+            await previous?.value
+            return await execute(command)
+        }
+        lastSerialised = Task { _ = await work.value }
+        return await work.value
+    }
+
+    private func execute(_ command: ControlCommand) async -> ControlResult {
         guard isEnabled() else { return .refused(ControlRefusal.notAvailable) }
         if command == .readStatus { return .status(snapshot) }
 

@@ -121,18 +121,43 @@ extension AudioIOEngine {
 
     // MARK: Session start and rebuilds
 
-    /// The wide layout the next session build would run the group FIRs for: the running session's, else the enabled
-    /// Output Device Profile's. Nil for a stereo or binaural build (group lists are ignored there).
+    /// The wide layout the next session build would run the group FIRs for: the running N-channel session's, else the one
+    /// the build would make from the current settings (`eqGroupShapeForBuild`). Nil for a stereo or binaural build
+    /// (group lists are ignored there).
     var eqGroupShapeForNextBuild: UnifiedGraphLayoutShape? {
-        let shape: UnifiedGraphLayoutShape?
         if let session = nChannelTransportSession {
-            shape = UnifiedGraphLayoutShape(roles: session.routePlan.programLayout.roles)
-        } else if let profile = outputDeviceProfileConfiguration, profile.enabled {
-            shape = UnifiedGraphLayoutShape(roles: profile.programLayout.roles)
-        } else {
-            shape = nil
+            let shape = UnifiedGraphLayoutShape(roles: session.routePlan.programLayout.roles)
+            return (shape?.laneCount ?? 0) > 2 ? shape : nil
         }
-        guard let shape, shape.laneCount > 2 else { return nil }
+        guard let output = selectedOutputDevice, output.nominalSampleRate > 0 else { return nil }
+        return eqGroupShapeForBuild(
+            output: output, headphone: headphoneDeviceProfileConfiguration, routing: speakerRoutingConfiguration,
+            profile: outputDeviceProfileConfiguration, bassManagementEnabled: bassManagementConfiguration.enabled)
+    }
+
+    /// E38 S30 (G128): the wide layout `buildTransport` would run on `output` with these settings, from the same route plan
+    /// it builds (the headphone, routed and Output Device Profile branches in that order), not an approximation from the
+    /// profile layout. Nil when the build is stereo or binaural, or the plan is refused (the start then reports it).
+    func eqGroupShapeForBuild(
+        output: AudioOutputDevice, headphone: HeadphoneDeviceProfileConfiguration?, routing: SpeakerRoutingConfiguration?,
+        profile: OutputDeviceProfileConfiguration?, bassManagementEnabled: Bool
+    ) -> UnifiedGraphLayoutShape? {
+        if headphone?.enabled == true { return nil }
+        let plan: LiveNChannelOutputRoutePlan?
+        if let routing, routing.enabled {
+            let layout = profile?.enabled == true ? (profile?.programLayout ?? .stereo) : .stereo
+            plan = try? routing.makeLivePlan(
+                programLayout: layout, availableDevices: outputDevices, sampleRate: output.nominalSampleRate,
+                selectedOutputUID: output.uid, bassManagementEnabled: routing.subwooferSourceCount > 0)
+        } else if let profile, profile.enabled {
+            plan = try? profile.makeLivePlan(
+                availableDevices: outputDevices, sampleRate: output.nominalSampleRate, selectedOutputUID: output.uid,
+                bassManagementEnabled: bassManagementEnabled)
+        } else {
+            plan = nil
+        }
+        guard let roles = plan?.programLayout.roles, let shape = UnifiedGraphLayoutShape(roles: roles),
+              shape.laneCount > 2 else { return nil }
         return shape
     }
 
@@ -226,4 +251,51 @@ extension AudioIOEngine {
             self?.performRecoveryAttempt(generation: generation)
         }
     }
+
+    // MARK: Output follow and paused starts
+
+    /// E38 S30 (G127): what a start on the output `uid` (after the Playback System `system` is applied; nil keeps the
+    /// current settings) would design on the main actor: the live EQ's FIR at that device's rate, and a wide build's
+    /// group FIRs. Nil when nothing is missing, so the caller keeps its synchronous path. `requiresActive` is the
+    /// follow switch's case: an idle engine does not start, so it designs nothing. The device list is re-read first
+    /// (the new output's rate is not known before).
+    func eqFollowDesignPlan(toUID uid: String, system: PlaybackSystemState?, requiresActive: Bool) -> EQFollowDesignPlan? {
+        if requiresActive, lifecycleState == .idle { return nil }
+        _ = try? refreshOutputDevices()
+        guard let output = outputDevices.first(where: { $0.uid == uid }), output.nominalSampleRate > 0 else { return nil }
+        let rate = output.nominalSampleRate
+        let rendered = renderStereoEQConfiguration
+        let playback = system.map { $0.playback.applying(to: playbackControlConfiguration) } ?? playbackControlConfiguration
+        var needsMain = false
+        if FIRUpdatePolicy.shouldPrepareEQFIR(stereoEQ: rendered, playback: playback) {
+            needsMain = !eqFIRCache.hasDesign(EQFIRProgramKey(rendered, sampleRate: rate))
+        }
+        var shape: UnifiedGraphLayoutShape?
+        if rendered.phaseMode == .linearPhase, !rendered.bypassed, rendered.hasGroupBandLists,
+           !FIRUpdatePolicy.isRawBypassed(playback) {
+            shape = eqGroupShapeForBuild(
+                output: output, headphone: system.map(\.headphoneDeviceProfile) ?? headphoneDeviceProfileConfiguration,
+                routing: system.map(\.speakerRouting) ?? speakerRoutingConfiguration,
+                profile: system.map(\.outputDeviceProfile) ?? outputDeviceProfileConfiguration,
+                bassManagementEnabled: system?.bassManagement.enabled ?? bassManagementConfiguration.enabled)
+        }
+        guard needsMain || shape != nil else { return nil }
+        return EQFollowDesignPlan(rendered: rendered, sampleRate: rate, designsMain: needsMain, groupShape: shape)
+    }
+
+    /// Runs a plan off the main actor. A failed design is left to the start, which reports it.
+    func prepareEQFollowDesign(_ plan: EQFollowDesignPlan) async {
+        if plan.designsMain { try? await prepareEQFIRDesignOffMain(plan.rendered, sampleRate: plan.sampleRate) }
+        if let shape = plan.groupShape {
+            try? await prepareEQGroupFIRsOffMain(plan.rendered, shape: shape, sampleRate: plan.sampleRate)
+        }
+    }
+}
+
+/// E38 S30 (G127): the designs a start on another output needs (see `AudioIOEngine.eqFollowDesignPlan`).
+struct EQFollowDesignPlan: Equatable, Sendable {
+    let rendered: StereoEQConfiguration
+    let sampleRate: Double
+    let designsMain: Bool
+    let groupShape: UnifiedGraphLayoutShape?
 }

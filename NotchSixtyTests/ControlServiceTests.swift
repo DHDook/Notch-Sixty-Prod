@@ -35,11 +35,22 @@ final class ControlServiceTests: XCTestCase {
         func stopProcessing() { calls.append("stop"); lifecycleState = .idle }
         func setVolume(_ level: Double) throws { calls.append("volume \(level)"); volumeLevel = level }
         func setMuted(_ muted: Bool) throws { calls.append("mute \(muted)"); isMuted = muted }
-        func setBypassed(_ bypassed: Bool) throws { calls.append("bypass \(bypassed)"); isBypassed = bypassed }
+        /// E38 S30 (G131): holds an async command open so a test can start another while it runs.
+        var gate: (@MainActor (String) async -> Void)?
+        var events: [String] = []
+        func setBypassed(_ bypassed: Bool) async throws {
+            events.append("begin bypass \(bypassed)")
+            await gate?("bypass")
+            calls.append("bypass \(bypassed)"); isBypassed = bypassed
+            events.append("end bypass \(bypassed)")
+        }
         func setRoomCorrection(_ enabled: Bool) throws { calls.append("rc \(enabled)"); isRoomCorrectionEnabled = enabled }
         func selectPreset(_ id: UUID) async throws { calls.append("preset"); selectedPresetID = id }
-        func selectSystem(_ id: UUID) -> String? {
+        func selectSystem(_ id: UUID) async -> String? {
+            events.append("begin system")
+            await gate?("system")
             calls.append("system")
+            events.append("end system")
             if let systemRefusal { return systemRefusal }
             selectedSystemID = id
             return nil
@@ -422,6 +433,87 @@ final class ControlServiceTests: XCTestCase {
             XCTAssertTrue(FeatureFlag.all.contains(flag))
             XCTAssertTrue(flag.resolvedDefault)
             XCTAssertEqual(flag.epic, "E16")
+        }
+    }
+
+    // MARK: E38 S30 (G131) async commands are serialised
+
+    private func waitFor(_ condition: () -> Bool) async {
+        for _ in 0..<100_000 where !condition() { await Task.yield() }
+        XCTAssertTrue(condition())
+    }
+
+    func testAsyncCommandsRunOneAtATimeInArrivalOrder() async {
+        let (host, service) = make()
+        let system = UUID()
+        host.systems = [ControlSystemInfo(id: system, name: "Desk", outputUID: nil)]
+        var held: [CheckedContinuation<Void, Never>] = []
+        host.gate = { _ in await withCheckedContinuation { held.append($0) } }
+        let first = Task { @MainActor in await service.perform(.setBypass(true)) }
+        let second = Task { @MainActor in await service.perform(.selectSystem(system)) }
+        let third = Task { @MainActor in await service.perform(.setBypass(false)) }
+        await waitFor { held.count == 1 }
+        for _ in 0..<2_000 { await Task.yield() }
+        XCTAssertEqual(host.events, ["begin bypass true"], "the others wait until the first has finished")
+        // A command that does not await is not held back.
+        let volume = await service.perform(.setVolume(0.25))
+        XCTAssertEqual(volume, .done)
+        held.removeFirst().resume()
+        await waitFor { held.count == 1 }
+        held.removeFirst().resume()
+        await waitFor { held.count == 1 }
+        held.removeFirst().resume()
+        let results = [await first.value, await second.value, await third.value]
+        XCTAssertEqual(results, [.done, .done, .done])
+        XCTAssertEqual(host.events, [
+            "begin bypass true", "end bypass true", "begin system", "end system", "begin bypass false", "end bypass false",
+        ])
+        XCTAssertFalse(host.isBypassed, "the last command sent wins")
+        XCTAssertEqual(host.selectedSystemID, system)
+    }
+
+    func testStopQueuedAfterAStartRunsAfterItSoItNeverEndsRunning() async {
+        let (host, service) = make()
+        var held: [CheckedContinuation<Void, Never>] = []
+        host.gate = { _ in await withCheckedContinuation { held.append($0) } }
+        let bypass = Task { @MainActor in await service.perform(.setBypass(true)) }
+        await waitFor { held.count == 1 }
+        let start = Task { @MainActor in await service.perform(.setProcessing(true)) }
+        let stop = Task { @MainActor in await service.perform(.setProcessing(false)) }
+        for _ in 0..<2_000 { await Task.yield() }
+        held.removeFirst().resume()
+        _ = await (bypass.value, start.value, stop.value)
+        XCTAssertEqual(host.calls.suffix(2), ["start", "stop"], "the stop sent last runs last")
+        XCTAssertFalse(ControlService.isProcessing(host.lifecycleState))
+    }
+
+    func testConcurrentBypassAndSystemSwitchOnTheRealHostEndInTheLastCommandsState() async throws {
+        for rate in [44_100.0, 96_000, 192_000, 384_000] {
+            let (product, engine, service) = try realProduct(rate: rate)
+            let session = try CoreAudioTransportSession(
+                testingSelectedOutput: engine.outputDevices[0], sampleRate: rate)
+            session.markIOStartedForTesting()
+            addTeardownBlock { @MainActor in session.stop(fadeOut: false) }
+            try engine.installTestingStereoSession(session)
+            var eq = EQRenderHarness.peakConfiguration(gainDB: 3, frequency: 1_000)
+            eq.phaseMode = .linearPhase
+            try await engine.applyEQConfigurationOffMain(eq)
+            let systemID = product.profiles.saveCurrentSystemProfile(named: "Desk \(rate)")
+            let probe = MainThreadStallProbe()
+            probe.start()
+            let calls: [Task<ControlResult, Never>] = [
+                Task { @MainActor in await service.perform(.setBypass(true)) },
+                Task { @MainActor in await service.perform(.selectSystem(systemID)) },
+                Task { @MainActor in await service.perform(.setBypass(false)) },
+                Task { @MainActor in await service.perform(.setBypass(true)) },
+            ]
+            var results: [ControlResult] = []
+            for call in calls { results.append(await call.value) }
+            probe.stop()
+            XCTAssertNil(probe.failure("concurrent commands at \(Int(rate)) Hz"))
+            XCTAssertEqual(results, [.done, .done, .done, .done], "\(rate)")
+            XCTAssertTrue(engine.playbackControlConfiguration.globalBypassed, "\(rate): the last Bypass command wins")
+            XCTAssertEqual(product.profiles.selectedSystemProfileID, systemID, "\(rate)")
         }
     }
 }
