@@ -1,0 +1,239 @@
+import AppKit
+import XCTest
+@testable import NotchSixty
+
+/// E39 S3 (`e39.multi-dac`): the Output Routing page's Connections part. Each validation case blocks Apply with its
+/// reason, an applied edit survives the store round trip Full setup reads, G9 per-way pickers, G4 old routing, and the
+/// page fits 1,280 x 800 and 1,920 x 1,000.
+@MainActor
+final class OutputConnectionsTests: XCTestCase {
+    private static let rates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]
+
+    private func device(_ uid: String, channels: UInt32 = 4, rates: [Double]? = nil) -> AudioOutputDevice {
+        AudioOutputDevice(
+            deviceID: 0, uid: uid, name: "Device \(uid)", nominalSampleRate: 48_000,
+            availableSampleRateRanges: (rates ?? Self.rates).map { AudioSampleRateRange(minimum: $0, maximum: $0) },
+            outputChannelCount: channels, clockDomain: 0)
+    }
+
+    private func ep(_ uid: String, _ channel: UInt32) -> PhysicalOutputEndpoint {
+        PhysicalOutputEndpoint(deviceUID: uid, channelIndex: channel)
+    }
+
+    private final class Store {
+        var document: OutputSetupDocument?
+        var writes = 0
+        init(_ document: OutputSetupDocument?) { self.document = document }
+    }
+
+    private func makeModel(
+        _ store: Store, devices: [AudioOutputDevice], legacy: LegacyRoutingNotice? = nil
+    ) -> OutputRoutingPageModel {
+        let model = OutputRoutingPageModel(
+            load: { store.document }, store: { store.document = $0; store.writes += 1 }, legacy: { legacy })
+        model.reload(devices: devices)
+        return model
+    }
+
+    /// A and B (4 channels each); a 2-way Left on A 1-2 and a full-range Right on B 1.
+    private func wiredModel(devices: [AudioOutputDevice]? = nil) -> (OutputRoutingPageModel, Store) {
+        let devices = devices ?? [device("A"), device("B")]
+        let document = OutputSetupDocument(
+            group: OutputGroup(single: OutputGroupMember(deviceUID: "A", detectedChannelCount: 4, channelsInUse: 4)),
+            arrangement: nil, routing: nil, groupSource: .selectedOutput)
+        let store = Store(document)
+        let model = makeModel(store, devices: devices)
+        model.addDevice("B")
+        model.addSpeaker(type: .twoWay, position: .left)
+        model.addSpeaker(type: .fullRange, position: .right, endpoints: [ep("B", 0)])
+        XCTAssertNil(model.errorText)
+        return (model, store)
+    }
+
+    private func wayID(_ model: OutputRoutingPageModel, _ index: Int) -> UUID { model.wiringRows[index].id }
+
+    // MARK: Validation blocks Apply with its reason
+
+    func testDuplicateChannelBlocksApplyWithItsReason() {
+        let (model, store) = wiredModel()
+        let before = store.document
+        model.setWayDevice(wayID(model, 2), deviceUID: "A")
+        model.setWayChannel(wayID(model, 2), channelIndex: 0)
+        let issue = model.connectionIssues.first { $0.kind == .duplicate }
+        XCTAssertNotNil(issue)
+        XCTAssertTrue(issue?.text.contains("channel 1 of Device A") == true, issue?.text ?? "")
+        XCTAssertFalse(model.canApplyConnections)
+        model.applyConnections()
+        XCTAssertEqual(model.errorText, model.connectionIssues.first?.text)
+        XCTAssertEqual(store.document, before)
+    }
+
+    func testChannelPastTheCountBlocksApply() {
+        let (model, store) = wiredModel()
+        let before = store.document
+        model.setWayChannel(wayID(model, 0), channelIndex: 7)
+        let issue = model.connectionIssues.first { $0.kind == .pastChannels }
+        XCTAssertTrue(issue?.text.contains("past the 4 channels in use") == true, issue?.text ?? "")
+        model.applyConnections()
+        XCTAssertNotNil(model.errorText)
+        XCTAssertEqual(store.document, before)
+    }
+
+    func testUnconnectedDeviceBlocksApply() {
+        let (model, _) = wiredModel()
+        model.setWayChannel(wayID(model, 0), channelIndex: 3)
+        XCTAssertTrue(model.canApplyConnections)
+        model.reload(devices: [device("A")])  // B unplugged
+        let issue = model.connectionIssues.first { $0.kind == .unconnected }
+        XCTAssertTrue(issue?.text.contains("Device B") == true || issue?.text.contains("B is not plugged in") == true, issue?.text ?? "")
+        XCTAssertFalse(model.canApplyConnections)
+    }
+
+    func testNoCommonRateBlocksApply() {
+        let (model, _) = wiredModel(devices: [device("A", rates: [44_100, 88_200]), device("B", rates: [48_000, 96_000])])
+        model.setWayChannel(wayID(model, 0), channelIndex: 3)
+        XCTAssertTrue(model.connectionIssues.contains { $0.kind == .noCommonRate })
+        XCTAssertFalse(model.canApplyConnections)
+        model.applyConnections()
+        XCTAssertNotNil(model.errorText)
+    }
+
+    // MARK: Apply, round trip, matrix
+
+    func testApplyStoresTheWiringAndFullSetupReadsTheSame() throws {
+        let (model, store) = wiredModel()
+        let id = wayID(model, 2)
+        model.setWayDevice(id, deviceUID: "A")
+        XCTAssertEqual(model.endpoint(ofWay: id), ep("A", 2), "the first free channel of the new device")
+        XCTAssertTrue(model.hasUnappliedConnections)
+        XCTAssertTrue(model.connectionIssues.isEmpty)
+        let writes = store.writes
+        model.applyConnections()
+        XCTAssertNil(model.errorText)
+        XCTAssertEqual(store.writes, writes + 1)
+        XCTAssertFalse(model.hasUnappliedConnections)
+        let stored = try XCTUnwrap(store.document)
+        XCTAssertEqual(stored.routing?.speakers.flatMap(\.ways).map(\.endpoint), [ep("A", 0), ep("A", 1), ep("A", 2)])
+        // Encode as the profile would and decode again: what Full setup reads.
+        var state = PlaybackSystemState()
+        state.associatedOutputUID = "A"
+        let decoded = try JSONDecoder().decode(
+            PlaybackSystemState.self, from: JSONEncoder().encode(stored.apply(to: state)))
+        let reread = try XCTUnwrap(OutputSetupDocument(state: decoded))
+        XCTAssertEqual(reread.routing?.speakers, stored.routing?.speakers)
+        XCTAssertEqual(reread.group.deviceUIDs, ["A", "B"])
+        XCTAssertEqual(OutputConnections.rows(routing: reread.routing, devices: []).map(\.endpoint), [ep("A", 0), ep("A", 1), ep("A", 2)])
+    }
+
+    func testMovingAWayMovesItsMatrixOutputAndSwapsAreSafe() throws {
+        let (model, _) = wiredModel()
+        var routing = try XCTUnwrap(model.document?.routing)
+        routing.matrix = [RoutingMatrixEntry(source: .program(1), output: ep("B", 0), gain: 1)]
+        let moved = OutputConnections.applying([routing.speakers[1].ways[0].id: ep("A", 3)], to: routing)
+        XCTAssertEqual(moved.matrix.first?.output, ep("A", 3))
+        let swap = OutputConnections.applying(
+            [routing.speakers[0].ways[0].id: ep("A", 1), routing.speakers[0].ways[1].id: ep("A", 0)], to: routing)
+        XCTAssertEqual(swap.speakers[0].ways.map(\.endpoint), [ep("A", 1), ep("A", 0)])
+        XCTAssertTrue(OutputConnections.issues(group: model.group!, routing: swap, devices: [device("A"), device("B")]).isEmpty)
+    }
+
+    func testDiscardDropsEditsAndWiringListAndDiagramShowTheEdit() {
+        let (model, _) = wiredModel()
+        let id = wayID(model, 0)
+        model.setWayChannel(id, channelIndex: 3)
+        XCTAssertEqual(model.diagram.first { $0.uid == "A" }?.slots.last?.label, "Left · Left Low")
+        model.discardConnections()
+        XCTAssertFalse(model.hasUnappliedConnections)
+        XCTAssertNil(model.diagram.first { $0.uid == "A" }?.slots.last?.label)
+        XCTAssertEqual(model.wiringRows.count, 3)
+        XCTAssertEqual(model.diagram.map(\.uid), ["A", "B"])
+    }
+
+    // MARK: G9
+
+    func testPickedOutputsPlaceANewSpeakerAndTakenOrForeignOutputsAreRefused() {
+        let (model, _) = wiredModel()
+        XCTAssertEqual(model.defaultEndpoints(wayCount: 2), [ep("A", 2), ep("A", 3)])
+        model.addSpeaker(type: .subwoofer, position: .sub, endpoints: [ep("B", 3)])
+        XCTAssertNil(model.errorText)
+        XCTAssertEqual(model.wiringRows.last?.endpoint, ep("B", 3))
+        model.addSpeaker(type: .fullRange, position: .center, endpoints: [ep("A", 0)])
+        XCTAssertEqual(model.errorText, OutputSpeakerBuildError.endpointTaken(ep("A", 0)).errorDescription)
+        model.addSpeaker(type: .fullRange, position: .center, endpoints: [ep("Z", 0)])
+        XCTAssertEqual(model.errorText, OutputSpeakerBuildError.endpointOutsideGroup(ep("Z", 0)).errorDescription)
+        XCTAssertEqual(model.wiringRows.count, 4)
+    }
+
+    // MARK: G4
+
+    private func legacyRouting(mode: Bool) -> (MultiOutputRoutingConfiguration, BassManagementConfiguration) {
+        let routing = MultiOutputRoutingConfiguration(enabled: true, routes: [
+            SpeakerOutputRoute(name: "", bus: .leftFullRange, destination: ep("A", 0)),
+            SpeakerOutputRoute(name: "", bus: .rightFullRange, destination: ep("A", 1)),
+            SpeakerOutputRoute(name: "", bus: .subMono, destination: ep("B", 0)),
+        ])
+        var bass = BassManagementConfiguration()
+        if mode {
+            bass.enabled = true
+            bass.physicalOutputMode = .mainsSub
+        }
+        return (routing, bass)
+    }
+
+    func testLegacyRoutingWithoutACrossoverModeIsShownAndRebuilt() throws {
+        let (routing, bass) = legacyRouting(mode: false)
+        let notice = try XCTUnwrap(LegacyRoutingNotice.make(routing: routing, bassManagement: bass, driverProcessing: nil))
+        XCTAssertEqual(notice.routes.count, 3)
+        // With a crossover mode E8 imports it, so there is nothing to show.
+        let (_, withMode) = legacyRouting(mode: true)
+        XCTAssertNil(LegacyRoutingNotice.make(routing: routing, bassManagement: withMode, driverProcessing: nil))
+        XCTAssertNil(LegacyRoutingNotice.make(routing: nil, bassManagement: bass, driverProcessing: nil))
+
+        let document = OutputSetupDocument(
+            group: OutputGroup(single: OutputGroupMember(deviceUID: "A", detectedChannelCount: 4, channelsInUse: 2)),
+            arrangement: nil, routing: nil, groupSource: .selectedOutput)
+        let store = Store(document)
+        let model = makeModel(store, devices: [device("A"), device("B")], legacy: notice)
+        XCTAssertEqual(model.legacyNotice, notice, "the old destinations are not in the group yet")
+        XCTAssertEqual(model.group?.deviceUIDs, ["A"])
+        model.rebuildFromLegacyRouting()
+        XCTAssertNil(model.errorText)
+        XCTAssertEqual(model.group?.deviceUIDs, ["A", "B"])
+        XCTAssertEqual(model.speakerRows.map(\.name), ["Left", "Right", "Sub 1"])
+        XCTAssertEqual(model.wiringRows.map(\.endpoint), [ep("A", 0), ep("A", 1), ep("B", 0)])
+        XCTAssertNil(model.legacyNotice, "every old output is wired now")
+        XCTAssertTrue(model.connectionIssues.isEmpty)
+    }
+
+    // MARK: Screen fit
+
+    func testConnectionsFitBothScreenSizes() {
+        let devices = (0..<4).map { device("Interface with a rather long device name \($0)", channels: 8) }
+        let first = devices[0].uid
+        let store = Store(OutputSetupDocument(
+            group: OutputGroup(single: OutputGroupMember(deviceUID: first, detectedChannelCount: 8, channelsInUse: 8)),
+            arrangement: nil, routing: nil, groupSource: .selectedOutput))
+        let (routing, bass) = legacyRouting(mode: false)
+        let notice = LegacyRoutingNotice.make(routing: routing, bassManagement: bass, driverProcessing: nil)
+        let model = makeModel(store, devices: devices, legacy: notice)
+        for device in devices.dropFirst() { model.addDevice(device.uid) }
+        model.addSpeaker(type: .threeWay, position: .left, name: "A speaker with a long descriptive name")
+        model.addSpeaker(type: .threeWay, position: .right)
+        model.setWayChannel(model.wiringRows[0].id, channelIndex: 7)
+        XCTAssertFalse(model.wiringRows.isEmpty)
+        XCTAssertNotNil(model.legacyNotice)
+        for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {
+            let page = HostedPage(ProductionOutputRoutingPage(model: model, devices: devices), size: size)
+            var frames: [CGRect] = []
+            func walk(_ view: NSView) {
+                let frame = view.convert(view.bounds, to: page.hosting)
+                if frame.width > 0, frame.height > 0 { frames.append(frame) }
+                view.subviews.forEach(walk)
+            }
+            walk(page.hosting)
+            XCTAssertGreaterThan(frames.count, 40, "the page laid out its controls at \(size.width)")
+            XCTAssertLessThanOrEqual(frames.map(\.maxX).max() ?? 0, size.width + 0.5, "a view passes the page width at \(size.width)")
+            XCTAssertGreaterThanOrEqual(frames.map(\.minX).min() ?? 0, -0.5)
+        }
+    }
+}
