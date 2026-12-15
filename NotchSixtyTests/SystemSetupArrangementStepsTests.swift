@@ -22,7 +22,7 @@ final class SystemSetupArrangementStepsTests: XCTestCase {
             let a = SystemSetupArrangementPlanner.arrangement(
                 deviceUID: uid, detectedChannelCount: 8, channelsInUse: channels, choices: choices)
             XCTAssertEqual(a.arrangementClass, expected, "\(choices)")
-            XCTAssertNil(SystemSetupArrangementPlanner.refusal(a, preserving: nil), "\(choices)")
+            XCTAssertNil(SystemSetupArrangementPlanner.refusal(a, preserving: nil, allowsOutputGroups: false), "\(choices)")
         }
     }
 
@@ -33,7 +33,7 @@ final class SystemSetupArrangementStepsTests: XCTestCase {
         XCTAssertEqual(a.outputs.channelsInUse, 2)
         XCTAssertEqual(a.bass, .fullRange)
         XCTAssertEqual(a.layout, .stereo)
-        XCTAssertNil(SystemSetupArrangementPlanner.refusal(a, preserving: nil))
+        XCTAssertNil(SystemSetupArrangementPlanner.refusal(a, preserving: nil, allowsOutputGroups: false))
     }
 
     func testEveryUnavailableCapabilityRowCarriesItsReason() {

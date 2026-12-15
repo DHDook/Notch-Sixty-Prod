@@ -2477,7 +2477,8 @@ final class ProductProfileController: ObservableObject {
             return
         }
         let compiled: CompiledArrangement
-        switch SystemArrangementCompiler.compile(arrangement, preserving: state.outputDeviceProfile) {
+        switch SystemArrangementCompiler.compile(
+            arrangement, preserving: state.outputDeviceProfile, allowsOutputGroups: FeatureFlags().isEnabled(.multiDAC)) {
         case .success(let value): compiled = value
         case .failure(let issue): throw issue
         }

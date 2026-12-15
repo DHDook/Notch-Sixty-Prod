@@ -15,17 +15,24 @@ struct SystemSetupSpeakersStep<Model: SpeakerArrangementEditing>: View {
                 ForEach(OutputProgramLayout.allCases) { Text($0.displayName).tag($0) }
             }
             Text("How is bass handled?").font(DesignType.sectionTitle.font)
-            ForEach(SystemSetupArrangementPlanner.bassChoices(channelsInUse: inUse, layout: choices.layout), id: \.self) { bass in
+            ForEach(SystemSetupArrangementPlanner.bassChoices(
+                channelsInUse: inUse, layout: choices.layout, allowsSubOnAnotherDevice: model.outputGroupsEnabled), id: \.self) { bass in
                 Button { model.chooseBass(bass) } label: {
-                    Label(SystemSetupArrangementPlanner.title(bass),
+                    Label(SystemSetupArrangementPlanner.title(bass, leaderChannels: inUse),
                           systemImage: choices.bass == bass ? "largecircle.fill.circle" : "circle")
                 }
                 .buttonStyle(.plain)
+            }
+            if inUse == 2, let hint = model.subOnAnotherDeviceHint {
+                Text(hint).font(DesignType.caption.font).foregroundStyle(.secondary)
             }
             if choices.bass == .dspToSubOutputs || choices.bass.isDownstream {
                 Stepper("Subwoofers: \(choices.subwooferCount)",
                         value: Binding(get: { choices.subwooferCount }, set: { model.chooseSubwooferCount($0) }),
                         in: 1...SystemArrangement.maxSubwoofers)
+            }
+            if model.outputGroupIsMulti, choices.bass == .dspToSubOutputs {
+                subOutputPickers
             }
             if choices.bass == .dspMonoToMains || choices.bass == .dspToSubOutputs {
                 Stepper(
@@ -74,6 +81,22 @@ struct SystemSetupSpeakersStep<Model: SpeakerArrangementEditing>: View {
                     }
                 }
             }
+        }
+    }
+}
+
+extension SystemSetupSpeakersStep {
+    /// E39 S4: one picker per sub, each listing every free output of the group as "Device · channel N".
+    @ViewBuilder
+    var subOutputPickers: some View {
+        ForEach(Array((model.arrangement?.subOutputs ?? []).enumerated()), id: \.offset) { index, _ in
+            let options = model.subOutputChoices(subIndex: index)
+            Picker("Sub \(index + 1) output", selection: Binding(
+                get: { model.subOutput(index: index) ?? options.first?.endpoint ?? PhysicalOutputEndpoint(deviceUID: "", channelIndex: 0) },
+                set: { model.chooseSubOutput(index: index, endpoint: $0) })) {
+                ForEach(options, id: \.endpoint) { Text($0.label).tag($0.endpoint) }
+            }
+            .frame(maxWidth: 420)
         }
     }
 }

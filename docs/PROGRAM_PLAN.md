@@ -806,7 +806,7 @@ ANC and MIMO only on shared clocks. Flag `e39.multi-dac`, graduated in S8, remov
 - [~] S1 `e39/output-group-model` (needs-owner): one output-group model, legacy routing migration, common-rate resolver, flag added off
 - [x] S2 `e39/routing-page-devices-speakers`: Output Routing page, Devices and Speakers parts (flag off)
 - [ ] S3 `e39/routing-page-connections`: Connections part, live validation, wiring list
-- [ ] S4 `e39/setup-flow-groups`: Full setup groups and sub on another device; Simple setup points to Full setup
+- [x] S4 `e39/setup-flow-groups`: Full setup groups and sub on another device; Simple setup points to Full setup
 - [ ] S5 `e39/group-transport` (needs-owner): common rate and buffer on every member; whole-group recovery
 - [ ] S6 `e39/group-offset-and-measurement` (needs-owner): start-time offset check; measurement and correction through the group
 - [ ] S7 `e39/group-anc-mimo-gate` (needs-owner): Quiet Zone and live MIMO only on shared-clock groups

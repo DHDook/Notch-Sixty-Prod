@@ -130,8 +130,8 @@ struct ProductionOutputRoutingPage: View {
         GroupBox {
             VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
                 Text("Speakers").font(DesignType.sectionTitle.font)
-                if !model.canEditSpeakers {
-                    Text("This system's speakers come from Full setup. Edit them there.")
+                if model.arrangementBacked {
+                    Text("Subwoofers are edited here. The main speakers follow the speaker layout in Full setup.")
                         .font(DesignType.label.font)
                         .foregroundStyle(.secondary)
                 }
@@ -154,7 +154,8 @@ struct ProductionOutputRoutingPage: View {
                 .font(DesignType.caption.font)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if model.canEditSpeakers, let type = row.type, let position = row.position {
+            if model.canEditSpeakers, let type = row.type, let position = row.position,
+               !model.arrangementBacked || type == .subwoofer {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: DesignSpacing.m.pt) { rowControls(row, type, position) }
                     VStack(alignment: .leading, spacing: DesignSpacing.s.pt) { rowControls(row, type, position) }
@@ -168,18 +169,20 @@ struct ProductionOutputRoutingPage: View {
     private func rowControls(
         _ row: OutputRoutingPageModel.SpeakerRow, _ type: OutputSpeakerType, _ position: OutputSpeakerPosition
     ) -> some View {
-        Picker("Type", selection: Binding(
-            get: { type }, set: { model.changeSpeaker(row.id, type: $0, position: $0.allowedPositions.contains(position) ? position : $0.allowedPositions[0]) })
-        ) {
-            ForEach(OutputSpeakerType.allCases) { Text($0.title).tag($0) }
+        if !model.arrangementBacked {
+            Picker("Type", selection: Binding(
+                get: { type }, set: { model.changeSpeaker(row.id, type: $0, position: $0.allowedPositions.contains(position) ? position : $0.allowedPositions[0]) })
+            ) {
+                ForEach(OutputSpeakerType.allCases) { Text($0.title).tag($0) }
+            }
+            .frame(maxWidth: 260)
+            Picker("Position", selection: Binding(
+                get: { position }, set: { model.changeSpeaker(row.id, type: type, position: $0) })
+            ) {
+                ForEach(type.allowedPositions) { Text($0.title).tag($0) }
+            }
+            .frame(maxWidth: 200)
         }
-        .frame(maxWidth: 260)
-        Picker("Position", selection: Binding(
-            get: { position }, set: { model.changeSpeaker(row.id, type: type, position: $0) })
-        ) {
-            ForEach(type.allowedPositions) { Text($0.title).tag($0) }
-        }
-        .frame(maxWidth: 200)
         Button("Remove speaker") { model.removeSpeaker(row.id) }
             .accessibilityLabel("Remove \(row.name)")
     }
@@ -191,20 +194,24 @@ struct ProductionOutputRoutingPage: View {
         }
     }
 
+    private var effectiveNewType: OutputSpeakerType { model.addableTypes.contains(newType) ? newType : model.addableTypes[0] }
+
     @ViewBuilder
     private var addControls: some View {
         Picker("New speaker type", selection: Binding(
-            get: { newType },
+            get: { effectiveNewType },
             set: { newType = $0; if !$0.allowedPositions.contains(newPosition) { newPosition = $0.allowedPositions[0] } })
         ) {
-            ForEach(OutputSpeakerType.allCases) { Text($0.title).tag($0) }
+            ForEach(model.addableTypes) { Text($0.title).tag($0) }
         }
         .frame(maxWidth: 300)
         Picker("New speaker position", selection: $newPosition) {
-            ForEach(newType.allowedPositions) { Text($0.title).tag($0) }
+            ForEach(effectiveNewType.allowedPositions) { Text($0.title).tag($0) }
         }
         .frame(maxWidth: 220)
-        Button("Add speaker") { model.addSpeaker(type: newType, position: newPosition) }
+        Button("Add speaker") {
+            model.addSpeaker(type: effectiveNewType, position: effectiveNewType.allowedPositions.contains(newPosition) ? newPosition : effectiveNewType.allowedPositions[0])
+        }
     }
 
     static func rateText(_ rate: Double) -> String {

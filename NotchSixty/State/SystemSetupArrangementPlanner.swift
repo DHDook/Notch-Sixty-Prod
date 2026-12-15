@@ -22,15 +22,30 @@ enum SystemSetupArrangementPlanner {
 
     /// The bass handling choices that make sense for this many output channels and speakers.
     static func bassChoices(channelsInUse: Int, layout: OutputProgramLayout) -> [BassHandling] {
+        bassChoices(channelsInUse: channelsInUse, layout: layout, allowsSubOnAnotherDevice: false)
+    }
+
+    /// E39 S4: with `e39.multi-dac` on, a two-channel output also offers `dspToSubOutputs` as "Sub on another output
+    /// device" (the sub goes on a second device of the output group), beside mono bass.
+    static func bassChoices(
+        channelsInUse: Int, layout: OutputProgramLayout, allowsSubOnAnotherDevice: Bool
+    ) -> [BassHandling] {
         var choices: [BassHandling] = [.fullRange]
         if channelsInUse == 2 {
             choices.append(.dspMonoToMains)
+            if allowsSubOnAnotherDevice { choices.append(.dspToSubOutputs) }
             choices.append(.downstreamReceiver)
             choices.append(.downstreamSubCrossover)
         } else {
             choices.append(.dspToSubOutputs)
         }
         return choices
+    }
+
+    /// The Speakers step's label: on a two-channel leader the DSP sub feed can only go to another device.
+    static func title(_ bass: BassHandling, leaderChannels: Int) -> String {
+        if bass == .dspToSubOutputs, leaderChannels == 2 { return "Sub on another output device" }
+        return title(bass)
     }
 
     static func title(_ bass: BassHandling) -> String {
@@ -48,8 +63,13 @@ enum SystemSetupArrangementPlanner {
     /// speakers from the two feeds.
     static func arrangement(
         deviceUID: String, detectedChannelCount: Int, channelsInUse: Int,
-        choices: SystemSetupSpeakerChoices, keeping previous: SystemArrangement? = nil
+        choices: SystemSetupSpeakerChoices, keeping previous: SystemArrangement? = nil,
+        group: OutputGroup? = nil
     ) -> SystemArrangement {
+        // E39 S4: an output of more than one device is built across its members (see `+Group`).
+        if let group, !group.isSingleDevice, group.leaderUID == deviceUID {
+            return groupArrangement(group: group, choices: choices, keeping: previous)
+        }
         let inUse = max(2, detectedChannelCount > 0 ? min(channelsInUse, detectedChannelCount) : channelsInUse)
         let outputs = SystemOutputs(
             deviceUID: deviceUID, detectedChannelCount: detectedChannelCount, channelsInUse: inUse)
@@ -145,8 +165,12 @@ enum SystemSetupArrangementPlanner {
     }
 
     /// The arrangement's compile outcome as a user message, nil when it compiles.
-    static func refusal(_ arrangement: SystemArrangement, preserving: OutputDeviceProfileConfiguration?) -> String? {
-        if case .failure(let issue) = SystemArrangementCompiler.compile(arrangement, preserving: preserving) {
+    static func refusal(
+        _ arrangement: SystemArrangement, preserving: OutputDeviceProfileConfiguration?,
+        allowsOutputGroups: Bool
+    ) -> String? {
+        if case .failure(let issue) = SystemArrangementCompiler.compile(
+            arrangement, preserving: preserving, allowsOutputGroups: allowsOutputGroups) {
             return issue.errorDescription ?? "This arrangement cannot be used."
         }
         return nil
