@@ -12,6 +12,7 @@ extension AudioIOEngine {
             setLastError(error.localizedDescription)
             throw error
         }
+        try requireOutputGroupPresent()  // E39 S5
 
         if resetProcessingSessionCounters {
             transport.resetProcessingSessionCounters()
@@ -53,7 +54,8 @@ extension AudioIOEngine {
         transport.lifecycleObserver?(nextState)  // E38 I6: the processing-off silence tap follows the lifecycle
     }
 
-    func buildTransport(output: AudioOutputDevice) throws {
+    func buildTransport(output requested: AudioOutputDevice) throws {
+        let output = try prepareOutputGroup(for: requested)  // E39 S5: common rate and buffer on every member
         #if DEBUG
         try transport.buildTransportInterceptorForTesting?(output)
         #endif
@@ -727,8 +729,9 @@ extension AudioIOEngine {
 
     func handleDeviceListChanged() {
         do { try refreshOutputDevices() } catch { return }
-        guard let selectedUID = routeConfiguration.selectedOutputUID else { return }
+        guard let selectedUID = outputGroupReferenceUID ?? routeConfiguration.selectedOutputUID else { return }
         let selectedIsPresent = outputDevices.contains { $0.uid == selectedUID }
+        let groupComplete = absentGroupMemberUIDs().isEmpty  // E39 S5: any missing member stops the whole group
         let spatialSourceUID = headphoneDeviceProfileConfiguration?.spatialMode == .virtualSpeakers
             ? (headphoneDeviceProfileConfiguration?.programSourceDeviceUID ?? selectedUID)
             : selectedUID
@@ -747,7 +750,7 @@ extension AudioIOEngine {
         // E23 G76: a device that re-enumerated while held (new AudioDeviceID) is watched and protected again.
         if selectedIsPresent, lifecycle.state == .outputHeldByAnotherApp { refreshExclusiveHold() }
 
-        if (!selectedIsPresent || !spatialSourceIsPresent)
+        if (!selectedIsPresent || !spatialSourceIsPresent || !groupComplete)
             && (lifecycle.state == .running || lifecycle.state == .reconfiguring
                 || lifecycle.state == .outputHeldByAnotherApp) {
             beginOutputRecovery()
@@ -757,7 +760,7 @@ extension AudioIOEngine {
         // Fast-path only while waiting for an absent output. After a failed build
         // the backoff schedule owns retries; our own tap/aggregate teardown also
         // posts device-list changes and must not turn backoff into a tight loop.
-        if selectedIsPresent,
+        if selectedIsPresent, groupComplete,
            lifecycle.state == .recoveringOutput,
            recoveryConsecutiveBuildFailures == 0 {
             scheduleRecoveryAttempt(generation: recoveryGeneration, delay: 0)

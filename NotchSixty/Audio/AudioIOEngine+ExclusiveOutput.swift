@@ -8,6 +8,7 @@ extension AudioIOEngine {
     /// `monitorSampleRate` clears both first).
     func monitorSelectedOutput(_ output: AudioOutputDevice) throws {
         try eventMonitor.monitorSampleRate(of: output.deviceID)
+        try monitorOutputGroupMembers()  // E39 S5: after the leader, which clears every watch first
         try watchExclusiveAccess(of: output)
     }
 

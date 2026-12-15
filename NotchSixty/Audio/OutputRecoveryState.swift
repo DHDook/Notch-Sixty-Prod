@@ -32,6 +32,11 @@ final class OutputRecoveryState {
     @ObservationIgnored private(set) var exclusiveHoldRestores: [String: ExclusiveOutputAccess.ProtectionRestore] = [:]
     /// E23 G76: the holder-liveness check of the current hold carries this value; every exit from the hold bumps it.
     @ObservationIgnored private(set) var exclusiveHoldWatchGeneration: UInt64 = 0
+    /// E39 S5: the output group the profile controller published (nil until it does; the engine falls back to the group
+    /// its routing implies), and the control that sets each member's nominal rate. Read only through
+    /// `AudioIOEngine.activeOutputGroup`, which gates on `e39.multi-dac`.
+    @ObservationIgnored private(set) var publishedOutputGroup: OutputGroup?
+    @ObservationIgnored var groupRateController: any OutputSampleRateControlling = CoreAudioOutputSampleRateController()
 
     /// Discards every pending reconfiguration and recovery (Stop, quit). Later attempts see a stale generation.
     func cancelAllPending() {
@@ -88,6 +93,7 @@ final class OutputRecoveryState {
         outputBufferAppliedFrames = frames
         outputBufferNote = note
     }
+    func setPublishedOutputGroup(_ value: OutputGroup?) { publishedOutputGroup = value }
     func setLowLatencyOutputBufferFrames(_ value: UInt32?) { lowLatencyOutputBufferFrames = value }
 }
 

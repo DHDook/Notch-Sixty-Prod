@@ -696,7 +696,7 @@ final class AudioIOEngine {
     }
 
     var selectedOutputDevice: AudioOutputDevice? {
-        guard let selectedOutputUID = routeConfiguration.selectedOutputUID else { return nil }
+        guard let selectedOutputUID = outputGroupReferenceUID ?? routeConfiguration.selectedOutputUID else { return nil }  // E39 S5 G7
         return outputDevices.first { $0.uid == selectedOutputUID }
     }
 

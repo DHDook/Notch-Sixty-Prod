@@ -56,8 +56,13 @@ extension ProductProfileController {
         if target.systemArrangement != previousArrangement {
             try replaceSelectedSystemArrangement(target.systemArrangement)
         }
+        // E39 S5 (G7): the transport plays this group with its leader as the reference device. Stored before the routing
+        // so a running session rebuilds once, from both.
+        let previousGroup = engine.recovery.publishedOutputGroup
+        engine.setOutputGroup(document.group)
         guard target.speakerRouting != previousRouting else { return }
         do { try engine.replaceSpeakerRoutingConfiguration(target.speakerRouting) } catch {
+            engine.setOutputGroup(previousGroup)
             try? replaceSelectedSystemArrangement(previousArrangement)
             throw error
         }
