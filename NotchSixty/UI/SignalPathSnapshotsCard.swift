@@ -20,10 +20,16 @@ final class SignalPathSnapshotsModel: ObservableObject {
 
     /// The restore, with every refusal named. Nothing changes when it is refused.
     func restore(_ id: UUID) {
+        Task { await restoreOffMain(id) }  // E38 S29 (G124): the EQ FIR designs off the main actor
+    }
+
+    func restoreOffMain(_ id: UUID) async {
         let name = service.store.snapshot(id)?.name ?? "snapshot"
         do {
-            let before = try service.restore(id)
+            let before = try await service.restoreOffMain(id)
             message = "Restored \(name). \(before.name) was saved so you can go back."
+        } catch is CancellationError {
+            return  // a newer restore or system switch took over
         } catch let refused as ConfigurationSnapshotRestoreRefused {
             message = "Not restored. " + (refused.errorDescription ?? "")
         } catch {
