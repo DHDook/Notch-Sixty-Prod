@@ -224,7 +224,10 @@ final class ProfileContentAuditionPlayer: ContentAuditionPlaying {
     }
 
     func prepareEQDesigns(for states: [ContentABAuditionState]) async {
-        for state in states { try? await profiles.engine.prepareEQFIRForApplyOffMain(rendering: state.stereoEQ) }
+        for state in states {
+            if Task.isCancelled { return }  // E38 S30 (G129): a stopped preparation designs no further side
+            try? await profiles.engine.prepareEQFIRForApplyOffMain(rendering: state.stereoEQ)
+        }
     }
 
     var outputSampleRate: Double { profiles.engine.selectedOutputDevice?.nominalSampleRate ?? 48_000 }

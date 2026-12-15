@@ -33,6 +33,18 @@ final class OutputFollowCoordinatorTests: XCTestCase {
         let log: Log
         init(log: Log) { self.log = log }
         func start() throws { log.lines.append("start-only") }
+        /// E38 S30 (G127): a plan makes the paused-output start design first; `release` holds the design open.
+        var plan: EQFollowDesignPlan?
+        var planRequests: [(uid: String, requiresActive: Bool)] = []
+        var gates: [CheckedContinuation<Void, Never>] = []
+        func eqFollowDesignPlan(toUID uid: String, system: PlaybackSystemState?, requiresActive: Bool) -> EQFollowDesignPlan? {
+            planRequests.append((uid, requiresActive))
+            return plan
+        }
+        func prepareEQFollowDesign(_ plan: EQFollowDesignPlan) async {
+            log.lines.append("design")
+            await withCheckedContinuation { gates.append($0) }
+        }
         func switchFollowedOutput(to uid: String, resume: Bool, prepare: () throws -> Void) throws {
             log.lines.append("stop")
             selectedOutputUID = uid
@@ -423,5 +435,43 @@ final class OutputFollowCoordinatorTests: XCTestCase {
         r.log.lines.removeAll()
         r.coordinator.useSelectedSystemForCurrentOutput()
         XCTAssertTrue(r.log.lines.isEmpty)
+    }
+
+    // MARK: E38 S30 (G127) the paused-output start designs off the main actor first
+
+    private func pausedRig() -> Rig {
+        let r = rig()
+        r.coordinator.setFollowing(true)
+        change(r, to: "unbound")
+        r.engine.plan = EQFollowDesignPlan(
+            rendered: StereoEQConfiguration(), sampleRate: 96_000, designsMain: true, groupShape: nil)
+        r.log.lines.removeAll()
+        return r
+    }
+
+    private func waitForGate(_ r: Rig, count: Int = 1) async {
+        for _ in 0..<100_000 where r.engine.gates.count < count { await Task.yield() }
+        XCTAssertGreaterThanOrEqual(r.engine.gates.count, count)
+    }
+
+    func testPausedStartDesignsBeforeItAppliesAndStarts() async {
+        let r = pausedRig()
+        r.coordinator.chooseSystemForCurrentOutput(r.idC)
+        await waitForGate(r)
+        XCTAssertEqual(r.log.lines, ["design"], "nothing is applied or started while the design runs")
+        XCTAssertEqual(r.engine.planRequests.last?.requiresActive, false)
+        r.engine.gates.forEach { $0.resume() }
+        await r.coordinator.awaitPausedStart()
+        XCTAssertEqual(r.log.lines, ["design", "apply Headphones", "start-only"])
+    }
+
+    func testPausedStartDropsWhenTheOutputChangedDuringTheDesign() async {
+        let r = pausedRig()
+        r.coordinator.chooseSystemForCurrentOutput(r.idC)
+        await waitForGate(r)
+        r.engine.selectedOutputUID = "elsewhere"
+        r.engine.gates.forEach { $0.resume() }
+        await r.coordinator.awaitPausedStart()
+        XCTAssertEqual(r.log.lines, ["design"])
     }
 }

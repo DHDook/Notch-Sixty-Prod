@@ -128,10 +128,10 @@ final class DynamicsStartingPointTests: XCTestCase {
         ProductProfileController(engine: AudioIOEngine(), storageURL: archiveURL)
     }
 
-    func testApplyingAStartingPointLeavesThePresetDirtyAndSaveWritesIt() throws {
+    func testApplyingAStartingPointLeavesThePresetDirtyAndSaveWritesIt() async throws {
         let profiles = makeController()
         let id = try XCTUnwrap(profiles.contentPresets.first { $0.name == "Reference" }?.id)
-        profiles.selectContentPreset(id)
+        await profiles.selectContentPreset(id)
         XCTAssertFalse(profiles.selectedContentPresetIsDirty)
         let stored = try XCTUnwrap(profiles.selectedContentPreset)
         let engine = profiles.engine
@@ -204,7 +204,7 @@ final class DynamicsStartingPointTests: XCTestCase {
         try JSONSerialization.data(withJSONObject: json).write(to: archiveURL)
     }
 
-    func testOldArchiveRefreshesCinemaOnceAndNeverRewritesUserCopies() throws {
+    func testOldArchiveRefreshesCinemaOnceAndNeverRewritesUserCopies() async throws {
         try writeOldArchive()
         let profiles = makeController()
         let presets = profiles.contentPresets
@@ -220,7 +220,7 @@ final class DynamicsStartingPointTests: XCTestCase {
 
         // Deleting Cinema Night keeps it deleted on the next launch.
         let night = try XCTUnwrap(presets.first { $0.name == "Cinema Night" })
-        profiles.selectContentPreset(night.id)
+        await profiles.selectContentPreset(night.id)
         profiles.deleteSelectedContentPreset()
         XCTAssertNil(makeController().contentPresets.first { $0.name == "Cinema Night" })
     }

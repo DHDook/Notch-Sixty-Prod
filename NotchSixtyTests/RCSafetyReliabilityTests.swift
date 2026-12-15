@@ -555,7 +555,7 @@ final class RCSafetyReliabilityTests: XCTestCase {
     // MARK: Working state
 
     @MainActor
-    func testUnsavedContentEditsSurviveRelaunchAndClearOnPresetSelection() throws {
+    func testUnsavedContentEditsSurviveRelaunchAndClearOnPresetSelection() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("NotchSixty-Working-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -576,7 +576,7 @@ final class RCSafetyReliabilityTests: XCTestCase {
         XCTAssertTrue(relaunched.selectedContentPresetIsDirty, "restored edits remain unsaved")
 
         let presetID = try XCTUnwrap(relaunched.selectedContentPresetID)
-        relaunched.selectContentPreset(presetID)
+        await relaunched.selectContentPreset(presetID)
         XCTAssertFalse(relaunched.selectedContentPresetIsDirty)
 
         let thirdEngine = AudioIOEngine(deviceCatalog: FixedOutputCatalog())

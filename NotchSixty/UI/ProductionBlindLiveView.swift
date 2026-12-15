@@ -191,6 +191,14 @@ final class BlindLiveModel: ObservableObject {
             preparation = Task { @MainActor [weak self] in
                 guard let self else { return }
                 await self.player.prepareEQDesigns(for: [a.state, b.state])
+                // E38 S30 (G129): the test is built only from what was prepared. A Stop, another pair, or a settings
+                // change (the sides are read again) while the designs ran ends the preparation without a test.
+                let sidesUnchanged = self.sidesStillMatch(a, b)
+                guard !Task.isCancelled, sidesUnchanged else {
+                    if !Task.isCancelled { self.error = "The settings changed while the test was being prepared. Press Start again." }
+                    self.isPreparing = false
+                    return
+                }
                 do {
                     self.adopt(
                         try BlindLiveComparison.makeService(
@@ -211,6 +219,13 @@ final class BlindLiveModel: ObservableObject {
     }
 
     func awaitPreparation() async { await preparation?.value }
+
+    /// True when the two chosen sides, read again now, are the ones captured at Start (same ids, same settings).
+    private func sidesStillMatch(_ a: ComparisonCandidate, _ b: ComparisonCandidate) -> Bool {
+        guard sideAID == a.id, sideBID == b.id, service == nil else { return false }
+        reload()
+        return candidates.first(where: { $0.id == a.id }) == a && candidates.first(where: { $0.id == b.id }) == b
+    }
 
     private func adopt(_ made: BlindComparisonService, a: ComparisonCandidate, b: ComparisonCandidate) {
         names = (a.name, b.name)
