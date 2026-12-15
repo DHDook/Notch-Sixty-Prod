@@ -182,6 +182,10 @@ add_executable(n60core_speaker_bus_block_test tests/test_speaker_bus_block.cpp)
 target_link_libraries(n60core_speaker_bus_block_test PRIVATE n60core)
 add_test(NAME n60core_speaker_bus_block COMMAND n60core_speaker_bus_block_test)
 
+add_executable(n60core_stereo_copy_test tests/test_stereo_copy.cpp)
+target_link_libraries(n60core_stereo_copy_test PRIVATE n60core)
+add_test(NAME n60core_stereo_copy COMMAND n60core_stereo_copy_test)
+
 add_executable(n60core_fft_conv_test tests/test_fft_conv.cpp)
 target_link_libraries(n60core_fft_conv_test PRIVATE n60core)
 target_include_directories(n60core_fft_conv_test PRIVATE src)

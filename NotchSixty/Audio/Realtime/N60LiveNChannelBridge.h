@@ -12,6 +12,7 @@
 
 #include "n60/graph.h"
 #include "n60/host.h"
+#include "n60/stereo_copy.h"
 
 #include "n60/adaptive_sample_rate.h"
 #include "n60/block_meter.h"
@@ -1213,20 +1214,24 @@ static inline OSStatus N60LiveNChannelOutputIOProc(
         float * const planarIn = graphPlanes;
         float * const planarOut = graphPlanes + (size_t)graphChannels * bridge->graphMaxFrames;
         const size_t stride = bridge->graphMaxFrames;
-        for (uint32_t frameIndex = 0; frameIndex < frameCount; ++frameIndex) {
-            N60ProgramTransportFrame gathered = {0};
-            const float *source = gathered.channels;
-            if (rackConfigured) {
-                source = bridge->audioUnitRackScratch + (size_t)frameIndex * programChannels;
-            } else if (adaptiveSampleRate) {
-                source = bridge->adaptiveOutputScratch + (size_t)frameIndex * programChannels;
-            } else {
+        if (rackConfigured || adaptiveSampleRate) {
+            // E20 S11 part 2 (G48): the source is a contiguous interleaved block, so the transpose to planes is one core pass.
+            const float *block = rackConfigured ? bridge->audioUnitRackScratch : bridge->adaptiveOutputScratch;
+            n60_deinterleave_channels(block, programChannels, frameCount, planarIn, stride);
+            if (loudnessBlock.frames != 0u) {
+                for (uint32_t frameIndex = 0; frameIndex < frameCount; ++frameIndex) {
+                    N60LoudnessCaptureWriteInput(loudness, loudnessBlock, frameIndex, block + (size_t)frameIndex * programChannels);
+                }
+            }
+        } else {
+            for (uint32_t frameIndex = 0; frameIndex < frameCount; ++frameIndex) {
+                N60ProgramTransportFrame gathered = {0};
                 (void)N60ProgramTransportDequeueFrame(bridge->transport, &gathered);
+                for (uint32_t channel = 0; channel < programChannels; ++channel) {
+                    planarIn[channel * stride + frameIndex] = gathered.channels[channel];
+                }
+                if (loudnessBlock.frames != 0u) N60LoudnessCaptureWriteInput(loudness, loudnessBlock, frameIndex, gathered.channels);
             }
-            for (uint32_t channel = 0; channel < programChannels; ++channel) {
-                planarIn[channel * stride + frameIndex] = source[channel];
-            }
-            if (loudnessBlock.frames != 0u) N60LoudnessCaptureWriteInput(loudness, loudnessBlock, frameIndex, source);
         }
         // Sub lanes ignore their input; keep it silent.
         for (uint32_t channel = programChannels; channel < graphChannels; ++channel) {

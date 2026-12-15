@@ -165,6 +165,7 @@
 		E21F1100000000000000A002 /* host.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21F1100000000000000A001 /* host.cpp */; };
 		E17A3000000000000000A002 /* export.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E17A3000000000000000A001 /* export.cpp */; };
 		E7A20000000000000000A002 /* resample.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E7A20000000000000000A001 /* resample.cpp */; };
+		E20B0000000000000000A002 /* stereo_copy.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E20B0000000000000000A001 /* stereo_copy.cpp */; };
 		E6C000000000000000000036 /* layout.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E6C000000000000000000016 /* layout.cpp */; };
 
 /* End PBXBuildFile section */
@@ -373,6 +374,7 @@
 		E21F1100000000000000A001 /* host.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = host.cpp; sourceTree = "<group>"; };
 		E17A3000000000000000A001 /* export.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = export.cpp; sourceTree = "<group>"; };
 		E7A20000000000000000A001 /* resample.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = resample.cpp; sourceTree = "<group>"; };
+		E20B0000000000000000A001 /* stereo_copy.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = stereo_copy.cpp; sourceTree = "<group>"; };
 		E8A000000000000000000013 /* stages_route.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = stages_route.hpp; sourceTree = "<group>"; };
 		E19B00000000000000000013 /* stages_mimo.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = stages_mimo.hpp; sourceTree = "<group>"; };
 		A10000000000000000000025 /* Notch Sixty.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Notch Sixty.app"; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -492,6 +494,7 @@
 				E11C12000000000000000A03 /* multitone.cpp */,
 				E38A1000000000000000C005 /* suggest.cpp */,
 				E7A20000000000000000A001 /* resample.cpp */,
+				E20B0000000000000000A001 /* stereo_copy.cpp */,
 				E6C000000000000000000016 /* layout.cpp */,
 				E11C00000000000000000011 /* offline_fft.cpp */,
 				E11C00000000000000000012 /* ess.cpp */,
@@ -778,6 +781,7 @@
 				E11C12000000000000000A04 /* multitone.cpp in Sources */,
 				E38A1000000000000000C006 /* suggest.cpp in Sources */,
 				E7A20000000000000000A002 /* resample.cpp in Sources */,
+				E20B0000000000000000A002 /* stereo_copy.cpp in Sources */,
 				E6C000000000000000000036 /* layout.cpp in Sources */,
 				E11C00000000000000000031 /* offline_fft.cpp in Sources */,
 				E11C00000000000000000032 /* ess.cpp in Sources */,

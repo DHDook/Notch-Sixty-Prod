@@ -86,6 +86,12 @@ inline f32x4 dupIm(f32x4 a) { return __builtin_shufflevector(a, a, 1, 1, 3, 3); 
 inline f32x4 lowPairDup(f32x4 a) { return __builtin_shufflevector(a, a, 0, 1, 0, 1); }
 inline f32x4 highPairDup(f32x4 a) { return __builtin_shufflevector(a, a, 2, 3, 2, 3); }
 inline f32x4 make4(float a, float b, float c, float d) { return f32x4{a, b, c, d}; }
+// Lane shuffles of two vectors (E20 S11 part 2): evens(a, b) = a0 a2 b0 b2, odds(a, b) = a1 a3 b1 b3 (unzip of interleaved
+// pairs); zipLo(l, r) = l0 r0 l1 r1, zipHi(l, r) = l2 r2 l3 r3 (the inverse).
+inline f32x4 evens(f32x4 a, f32x4 b) { return __builtin_shufflevector(a, b, 0, 2, 4, 6); }
+inline f32x4 odds(f32x4 a, f32x4 b) { return __builtin_shufflevector(a, b, 1, 3, 5, 7); }
+inline f32x4 zipLo(f32x4 l, f32x4 r) { return __builtin_shufflevector(l, r, 0, 4, 1, 5); }
+inline f32x4 zipHi(f32x4 l, f32x4 r) { return __builtin_shufflevector(l, r, 2, 6, 3, 7); }
 
 #else  // scalar build
 
@@ -132,6 +138,10 @@ inline f32x4 dupIm(f32x4 a) { return f32x4{{a.e[1], a.e[1], a.e[3], a.e[3]}}; }
 inline f32x4 lowPairDup(f32x4 a) { return f32x4{{a.e[0], a.e[1], a.e[0], a.e[1]}}; }
 inline f32x4 highPairDup(f32x4 a) { return f32x4{{a.e[2], a.e[3], a.e[2], a.e[3]}}; }
 inline f32x4 make4(float a, float b, float c, float d) { return f32x4{{a, b, c, d}}; }
+inline f32x4 evens(f32x4 a, f32x4 b) { return f32x4{{a.e[0], a.e[2], b.e[0], b.e[2]}}; }
+inline f32x4 odds(f32x4 a, f32x4 b) { return f32x4{{a.e[1], a.e[3], b.e[1], b.e[3]}}; }
+inline f32x4 zipLo(f32x4 l, f32x4 r) { return f32x4{{l.e[0], r.e[0], l.e[1], r.e[1]}}; }
+inline f32x4 zipHi(f32x4 l, f32x4 r) { return f32x4{{l.e[2], r.e[2], l.e[3], r.e[3]}}; }
 
 #endif
 

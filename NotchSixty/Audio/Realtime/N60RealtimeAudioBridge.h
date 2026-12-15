@@ -430,32 +430,12 @@ typedef struct {
     uint64_t overRangeSamples[N60_SPEAKER_OUTPUT_MAX_ROUTES];
 } N60RouteMeterSnapshot;
 
-typedef struct {
-    float peak[N60_SPEAKER_OUTPUT_MAX_ROUTES];
-    double squareSum[N60_SPEAKER_OUTPUT_MAX_ROUTES];
-    uint64_t overRange[N60_SPEAKER_OUTPUT_MAX_ROUTES];
-} N60RouteMeterAccumulator;
-
+// N60RouteMeterAccumulator and the accumulate functions are core (n60/speaker_output_map.h, E20 S11 part 2, G51).
 void N60RealtimeAudioBridgeSetRouteMeterDemand(bool enabled);
 bool N60RealtimeAudioBridgeRouteMeterDemand(void);
 // Control thread. Returns the maxima since the previous call and clears them.
 N60RouteMeterSnapshot N60RealtimeAudioBridgeTakeRouteMeterSnapshot(
     N60RealtimeAudioBridge * _Nonnull bridge
-);
-// Callback helpers, exposed so a harness can drive them without Core Audio.
-void N60RouteMeterAccumulate(
-    N60RouteMeterAccumulator * _Nonnull accumulator,
-    const N60SameDeviceOutputMap * _Nonnull map,
-    const N60SpeakerBusFrame * _Nonnull frame
-);
-
-// Block form (E20 S11): `busSamples` is N60SpeakerOutputBusCount arrays of `frameCount` samples; the same peak, square sum and
-// over-range counts as `frameCount` N60RouteMeterAccumulate calls. No allocation or locking.
-void N60RouteMeterAccumulateBlock(
-    N60RouteMeterAccumulator * _Nonnull accumulator,
-    const N60SameDeviceOutputMap * _Nonnull map,
-    const float * _Nonnull const * _Nonnull busSamples,
-    uint32_t frameCount
 );
 void N60RealtimeAudioBridgePublishRouteMeter(
     N60RealtimeAudioBridge * _Nonnull bridge,
