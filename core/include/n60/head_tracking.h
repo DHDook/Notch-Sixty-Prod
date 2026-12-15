@@ -15,6 +15,11 @@
 extern "C" {
 #endif
 
+/* v2 (E21 S16 part 2, G126): N60HeadPoseSmooth, N60HeadPosePredict and their limits; v1: the pose, atomic and crossfade types. */
+#define N60_HEAD_TRACKING_ABI_VERSION 2u
+#define N60_HEAD_POSE_MAX_VELOCITY_DPS 720.0
+#define N60_HEAD_POSE_PREDICT_MIN_DT_S 0.001
+#define N60_HEAD_POSE_PREDICT_MAX_DT_S 0.5
 #define N60_HEAD_POSE_COMPONENT_BITS 21u
 #define N60_HEAD_POSE_COMPONENT_MASK ((uint64_t)((1u << N60_HEAD_POSE_COMPONENT_BITS) - 1u))
 #define N60_HEAD_POSE_COMPONENT_SIGN (1u << (N60_HEAD_POSE_COMPONENT_BITS - 1u))
@@ -87,6 +92,15 @@ N60_INLINE N60HeadPose N60HeadPoseAtomicLoad(
     const uint64_t packed = N60_ATOMIC_LOAD_ACQUIRE(&atomicPose->packedPose);
     return N60HeadPoseUnpack(packed);
 }
+
+/* One exponential-smoothing step: previous + alpha * (target - previous), yaw and roll along the shortest wrapped
+ * arc (result wrapped to +-180), pitch clamped to +-90. */
+N60HeadPose N60HeadPoseSmooth(N60HeadPose previous, N60HeadPose target, double alpha);
+
+/* Linear lead: each axis moves by its velocity (change since previous over dt, wrapped for yaw and roll, bounded to
+ * +-N60_HEAD_POSE_MAX_VELOCITY_DPS) times lead_seconds. Returns pose unchanged when lead_seconds <= 0 or dt is outside
+ * (N60_HEAD_POSE_PREDICT_MIN_DT_S, N60_HEAD_POSE_PREDICT_MAX_DT_S). Control plane (never the audio callback). */
+N60HeadPose N60HeadPosePredict(N60HeadPose pose, N60HeadPose previous, double dt_seconds, double lead_seconds);
 
 double N60HeadPoseAngularDeltaDegrees(N60HeadPose lhs, N60HeadPose rhs);
 

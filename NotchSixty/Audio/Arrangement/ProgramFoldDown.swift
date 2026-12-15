@@ -38,7 +38,7 @@ struct ProgramFoldDown: Codable, Equatable, Sendable {
     /// head model). Kept when the fold is chosen, so switching back does not lose it.
     var virtualSpeakerProfile: BinauralProfileReference?
 
-    static let surroundGain = 0.5.squareRoot()      // 1/sqrt(2), -3 dB
+    static let surroundGain = n60_fold_surround_gain() // 1/sqrt(2), -3 dB
     static let lfeFoldGain = n60_measure_db_to_gain(10.0) // +10 dB
     static let limiterCeilingDB = -1.0
 

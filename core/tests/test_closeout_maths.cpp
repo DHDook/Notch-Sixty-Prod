@@ -6,6 +6,8 @@
 #include <vector>
 
 #include "n60/export.h"
+#include "n60/fold.h"
+#include "n60/head_tracking.h"
 #include "n60/measure.h"
 
 static int failures = 0;
@@ -153,7 +155,60 @@ static void testPcm24() {
     }
 }
 
+// E21 S16 part 2 (G126): head pose smoothing and prediction, the floored meter dB and the fold surround gain.
+// The maths is rate-free (a pose step and a gain), so the standard rates only set the pose update interval here.
+static void testHeadPose() {
+    const N60HeadPose a{170.0, 80.0, -175.0};
+    const N60HeadPose b{-170.0, 100.0, 175.0};
+    const N60HeadPose s = N60HeadPoseSmooth(a, b, 0.5);
+    CHECK(std::fabs(s.yawDegrees - 180.0) < 1e-12 || std::fabs(s.yawDegrees + 180.0) < 1e-12, "yaw takes the short arc");
+    CHECK(std::fabs(s.pitchDegrees - 90.0) < 1e-12, "pitch clamps at 90");
+    CHECK(std::fabs(std::fabs(s.rollDegrees) - 180.0) < 1e-12, "roll takes the short arc");
+    const N60HeadPose same = N60HeadPoseSmooth(a, a, 0.35);
+    CHECK(same.yawDegrees == a.yawDegrees && same.pitchDegrees == a.pitchDegrees, "fixed point");
+    const N60HeadPose u{10.0, 0.0, 0.0};
+    const N60HeadPose t{20.0, 10.0, -4.0};
+    const N60HeadPose e = N60HeadPoseSmooth(u, t, 0.35);
+    CHECK(std::fabs(e.yawDegrees - 13.5) < 1e-12 && std::fabs(e.pitchDegrees - 3.5) < 1e-12
+              && std::fabs(e.rollDegrees + 1.4) < 1e-12, "plain step");
+    for (double rate : kRates) {
+        const double dt = 256.0 / rate * 10.0;  // a 10-block update interval at this rate
+        const N60HeadPose prev{0.0, 0.0, 0.0};
+        const N60HeadPose cur{1.0, -0.5, 2.0};
+        const N60HeadPose p = N60HeadPosePredict(cur, prev, dt, 0.05);
+        CHECK(std::fabs(p.yawDegrees - (1.0 + 1.0 / dt * 0.05)) < 1e-9, "yaw lead");
+        CHECK(std::fabs(p.pitchDegrees - (-0.5 - 0.5 / dt * 0.05)) < 1e-9, "pitch lead");
+        CHECK(std::fabs(p.rollDegrees - (2.0 + 2.0 / dt * 0.05)) < 1e-9, "roll lead");
+    }
+    const N60HeadPose fast = N60HeadPosePredict(N60HeadPose{100.0, 0.0, 0.0}, N60HeadPose{0.0, 0.0, 0.0}, 0.01, 0.1);
+    CHECK(std::fabs(fast.yawDegrees - (100.0 + 72.0)) < 1e-9, "velocity bounded to 720 deg/s");
+    const N60HeadPose wrap = N60HeadPosePredict(N60HeadPose{-179.0, 0.0, 0.0}, N60HeadPose{179.0, 0.0, 0.0}, 0.02, 0.1);
+    CHECK(std::fabs(wrap.yawDegrees - (-169.0)) < 1e-9, "wrap forward across 180");
+    const N60HeadPose top = N60HeadPosePredict(N60HeadPose{0.0, 89.0, 0.0}, N60HeadPose{0.0, 80.0, 0.0}, 0.05, 0.5);
+    CHECK(top.pitchDegrees == 90.0, "pitch clamped after lead");
+    const N60HeadPose cur{5.0, 5.0, 5.0};
+    CHECK(N60HeadPosePredict(cur, N60HeadPose{}, 0.05, 0.0).yawDegrees == 5.0, "no lead");
+    CHECK(N60HeadPosePredict(cur, N60HeadPose{}, 0.0005, 0.1).yawDegrees == 5.0, "dt too small");
+    CHECK(N60HeadPosePredict(cur, N60HeadPose{}, 0.5, 0.1).yawDegrees == 5.0, "dt too large");
+    CHECK(N60HeadPosePredict(cur, N60HeadPose{}, 0.05, -1.0).yawDegrees == 5.0, "negative lead");
+}
+
+static void testFlooredDbAndFold() {
+    CHECK(n60_measure_floored_db(1.0, 1e-6, -120.0) == 0.0, "unity");
+    CHECK(std::fabs(n60_measure_floored_db(0.5, 1e-6, -120.0) - 20.0 * std::log10(0.5)) < 1e-12, "half");
+    CHECK(n60_measure_floored_db(1e-6, 1e-6, -120.0) == -120.0, "at threshold");
+    CHECK(n60_measure_floored_db(0.0, 0.0, -60.0) == -60.0, "zero");
+    CHECK(n60_measure_floored_db(-1.0, 0.0, -60.0) == -60.0, "negative");
+    CHECK(n60_measure_floored_db(NAN, 0.0, -60.0) == -60.0, "nan");
+    CHECK(n60_measure_floored_db(INFINITY, 0.0, -60.0) == -60.0, "inf");
+    CHECK(n60_measure_floored_db(1e-5, 1e-6, -60.0) == -60.0, "floored above threshold");
+    CHECK(n60_fold_surround_gain() == std::sqrt(0.5), "surround gain");
+    CHECK(std::fabs(20.0 * std::log10(n60_fold_surround_gain()) + 3.0103) < 1e-4, "minus 3 dB");
+}
+
 int main() {
+    CHECK(N60_FOLD_ABI_VERSION >= 2, "fold abi");
+    CHECK(N60_HEAD_TRACKING_ABI_VERSION >= 2, "head tracking abi");
     CHECK(n60_measure_abi_version() == N60_MEASURE_ABI_VERSION, "measure abi");
     CHECK(n60_export_abi_version() == N60_EXPORT_ABI_VERSION, "export abi");
     testSum();
@@ -161,6 +216,8 @@ int main() {
     testResampler();
     testScalars();
     testPcm24();
+    testHeadPose();
+    testFlooredDbAndFold();
     if (failures == 0) std::printf("closeout maths: OK\n");
     return failures == 0 ? 0 : 1;
 }

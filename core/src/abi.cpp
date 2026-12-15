@@ -58,6 +58,8 @@ extern "C" int n60_core_abi(n60_core_abi_info *info, size_t info_size) {
     out.ancPathBandSize = static_cast<uint32_t>(sizeof(n60_anc_path_band));
     out.mimoProbeCaptureSize = static_cast<uint32_t>(sizeof(n60_mimo_probe_capture));
     out.mimoSpatialStatsSize = static_cast<uint32_t>(sizeof(n60_mimo_spatial_stats));
+    out.headTrackingVersion = N60_HEAD_TRACKING_ABI_VERSION;
+    out.headPoseSize = static_cast<uint32_t>(sizeof(N60HeadPose));
     const size_t n = info_size < sizeof out ? info_size : sizeof out;
     out.structSize = static_cast<uint32_t>(n);
     memcpy(info, &out, n);

@@ -18,6 +18,8 @@ final class N60CoreABITests: XCTestCase {
         XCTAssertEqual(info.headroomVersion, UInt32(N60_HEADROOM_ABI_VERSION))
         XCTAssertEqual(info.mimoVersion, UInt32(N60_MIMO_ABI_VERSION))
         XCTAssertEqual(info.foldVersion, UInt32(N60_FOLD_ABI_VERSION))
+        XCTAssertEqual(info.headTrackingVersion, UInt32(N60_HEAD_TRACKING_ABI_VERSION))
+        XCTAssertEqual(Int(info.headPoseSize), MemoryLayout<N60HeadPose>.size)
         XCTAssertEqual(info.ancVersion, UInt32(N60_ANC_ABI_VERSION))
         XCTAssertEqual(info.roomModelVersion, UInt32(N60_ROOMMODEL_ABI_VERSION))
         XCTAssertEqual(Int(info.roomModelQuerySize), MemoryLayout<n60_roommodel_query>.size)

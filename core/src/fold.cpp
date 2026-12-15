@@ -6,6 +6,8 @@
 
 extern "C" {
 
+double n60_fold_surround_gain(void) { return std::sqrt(0.5); }
+
 int n60_fold_matrix_make(n60_fold_matrix *matrix, uint32_t channel_count, const float *left, const float *right) {
     if (matrix == nullptr) return 0;
     *matrix = n60_fold_matrix{};

@@ -27,8 +27,9 @@
 extern "C" {
 #endif
 
-/* E21 S1: fold.h had no version. 1 = the layout and functions as of this slice. */
-#define N60_FOLD_ABI_VERSION 1u
+/* E21 S1: fold.h had no version. 1 = the layout and functions as of this slice. 2 (E21 S16 part 2, G126):
+ * n60_fold_surround_gain. */
+#define N60_FOLD_ABI_VERSION 2u
 
 #define N60_FOLD_MAX_CHANNELS 16u
 #define N60_FOLD_OUTPUTS 2u
@@ -37,6 +38,9 @@ typedef struct n60_fold_matrix {
     uint32_t channel_count;                                  /* 3..N60_FOLD_MAX_CHANNELS */
     float gain[N60_FOLD_OUTPUTS][N60_FOLD_MAX_CHANNELS];     /* [0] left feed, [1] right feed, device channel order */
 } n60_fold_matrix;
+
+/* BS.775-3 surround, centre and LFE fold-down gain: 1/sqrt(2) (-3 dB), computed in double. */
+double n60_fold_surround_gain(void);
 
 /* Builds a matrix from two rows of channel_count gains. Returns 1 on success, 0 on a bad count, a null
  * pointer or a non-finite gain (the matrix is then zeroed). */
