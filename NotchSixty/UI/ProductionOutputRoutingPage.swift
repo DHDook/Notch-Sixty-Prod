@@ -1,14 +1,16 @@
 import SwiftUI
 
-// E39 S2 (design note 8): the Output Routing page, Devices and Speakers parts, stacked vertically (Connections arrives in
-// S3). Shown on the System area behind `e39.multi-dac`. It edits the shared `OutputSetupDocument` through
+// E39 S2, S3 (design note 8): the Output Routing page, Devices, Speakers and Connections parts, stacked vertically. Shown on the System area behind `e39.multi-dac`. It edits the shared `OutputSetupDocument` through
 // `OutputRoutingPageModel`; it keeps no copy of the setup. Control rows reflow with `ViewThatFits`, so no row needs
 // horizontal scrolling at 1,280 pt (AGENTS.md section 13).
 
 struct ProductionOutputRoutingPage: View {
     @ObservedObject var model: OutputRoutingPageModel
     let devices: [AudioOutputDevice]
+    /// Opens the E8 routing editor (the Speakers page) for per-way EQ, limiter and commissioning (E39 S3).
+    var openRoutingEditor: () -> Void = {}
 
+    @State private var newOverrides: [Int: PhysicalOutputEndpoint] = [:]
     @State private var newType: OutputSpeakerType = .fullRange
     @State private var newPosition: OutputSpeakerPosition = .left
 
@@ -25,6 +27,7 @@ struct ProductionOutputRoutingPage: View {
                 } else {
                     devicesPart
                     speakersPart
+                    connectionsPart
                 }
                 if let error = model.errorText {
                     Text(error)
@@ -139,7 +142,10 @@ struct ProductionOutputRoutingPage: View {
                 if model.speakerRows.isEmpty {
                     Text("No speakers yet.").font(DesignType.label.font).foregroundStyle(.secondary)
                 }
-                if model.canEditSpeakers { addSpeakerRow }
+                if model.canEditSpeakers {
+                    addSpeakerRow
+                    newWayPickers
+                }
             }
             .padding(DesignSpacing.xs.pt)
         }
@@ -154,6 +160,9 @@ struct ProductionOutputRoutingPage: View {
                 .font(DesignType.caption.font)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            Button("Edit EQ, limiter and commissioning") { openRoutingEditor() }
+                .buttonStyle(.link)
+                .accessibilityLabel("Open \(row.name) in the routing editor")
             if model.canEditSpeakers, let type = row.type, let position = row.position {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: DesignSpacing.m.pt) { rowControls(row, type, position) }
@@ -195,7 +204,7 @@ struct ProductionOutputRoutingPage: View {
     private var addControls: some View {
         Picker("New speaker type", selection: Binding(
             get: { newType },
-            set: { newType = $0; if !$0.allowedPositions.contains(newPosition) { newPosition = $0.allowedPositions[0] } })
+            set: { newType = $0; newOverrides = [:]; if !$0.allowedPositions.contains(newPosition) { newPosition = $0.allowedPositions[0] } })
         ) {
             ForEach(OutputSpeakerType.allCases) { Text($0.title).tag($0) }
         }
@@ -204,7 +213,189 @@ struct ProductionOutputRoutingPage: View {
             ForEach(newType.allowedPositions) { Text($0.title).tag($0) }
         }
         .frame(maxWidth: 220)
-        Button("Add speaker") { model.addSpeaker(type: newType, position: newPosition) }
+        Button("Add speaker") {
+            model.addSpeaker(type: newType, position: newPosition, endpoints: newEndpoints)
+            if model.errorText == nil { newOverrides = [:] }
+        }
+    }
+
+    /// E39 G9: the outputs the new speaker's ways would take: the user's picks over the next free channels.
+    private var newEndpoints: [PhysicalOutputEndpoint]? {
+        let defaults = model.defaultEndpoints(wayCount: newType.wayCount)
+        guard defaults.count == newType.wayCount else { return nil }
+        return (0..<newType.wayCount).map { newOverrides[$0] ?? defaults[$0] }
+    }
+
+    @ViewBuilder
+    private var newWayPickers: some View {
+        if let endpoints = newEndpoints, let group = model.group {
+            ForEach(0..<newType.wayCount, id: \.self) { index in
+                endpointPickers(
+                    title: newType.wayCount == 1 ? "Output" : "Way \(index + 1)", endpoint: endpoints[index], group: group,
+                    setDevice: { uid in
+                        newOverrides[index] = PhysicalOutputEndpoint(deviceUID: uid, channelIndex: 0) },
+                    setChannel: { channel in
+                        newOverrides[index] = PhysicalOutputEndpoint(deviceUID: endpoints[index].deviceUID, channelIndex: UInt32(channel)) })
+            }
+        }
+    }
+
+    // MARK: Connections
+
+    private var connectionsPart: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
+                Text("Connections").font(DesignType.sectionTitle.font)
+                if let notice = model.legacyNotice { legacyBanner(notice) }
+                if !model.canEditConnections {
+                    Text(model.document?.routing == nil
+                        ? "Add a speaker to wire it to a device and channel."
+                        : "This system's wiring comes from Full setup. Edit it there.")
+                        .font(DesignType.label.font)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                ForEach(model.wiringRows) { row in wiringRow(row) }
+                ForEach(model.connectionIssues) { issue in
+                    Label(issue.text, systemImage: "exclamationmark.triangle.fill")
+                        .font(DesignType.label.font)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if model.canEditConnections {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: DesignSpacing.m.pt) { applyControls }
+                        VStack(alignment: .leading, spacing: DesignSpacing.s.pt) { applyControls }
+                    }
+                }
+                diagramView
+            }
+            .padding(DesignSpacing.xs.pt)
+        }
+    }
+
+    @ViewBuilder
+    private var applyControls: some View {
+        Button("Apply wiring") { model.applyConnections() }
+            .disabled(!model.canApplyConnections)
+            .accessibilityLabel("Apply wiring")
+        Button("Discard changes") { model.discardConnections() }
+            .disabled(!model.hasUnappliedConnections)
+        if model.hasUnappliedConnections, !model.connectionIssues.isEmpty {
+            Text("Apply is blocked until the problems above are fixed.")
+                .font(DesignType.caption.font)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func legacyBanner(_ notice: LegacyRoutingNotice) -> some View {
+        VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
+            Label("Old routing, not imported", systemImage: "info.circle")
+                .font(DesignType.body.font)
+            Text("Your old output routing has no crossover mode, so its \(notice.routes.count) outputs are not wired here: "
+                + notice.routes.map { "\($0.name) → \(OutputConnections.deviceName($0.endpoint.deviceUID, devices)) · \($0.endpoint.channelIndex + 1)" }
+                    .joined(separator: ", ") + ".")
+                .font(DesignType.caption.font)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if model.canEditSpeakers {
+                Button("Rebuild as speakers") { model.rebuildFromLegacyRouting() }
+                    .accessibilityLabel("Rebuild the old routing as speakers")
+                Text("Rebuilding replaces the speakers listed above with ones made from the old outputs. The old routing is not changed.")
+                    .font(DesignType.caption.font)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(DesignSpacing.s.pt)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: DesignRadius.medium.pt))
+    }
+
+    @ViewBuilder
+    private func wiringRow(_ row: OutputWiringRow) -> some View {
+        let title = row.wayName == row.speakerName ? row.speakerName : "\(row.speakerName) · \(row.wayName)"
+        if model.canEditConnections, let group = model.group {
+            endpointPickers(
+                title: title, endpoint: row.endpoint, group: group,
+                setDevice: { model.setWayDevice(row.id, deviceUID: $0) },
+                setChannel: { model.setWayChannel(row.id, channelIndex: $0) })
+        } else {
+            Text("\(title): \(row.deviceName) · \(row.channelNumber)")
+                .font(DesignType.body.font)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// Device + channel pickers for one output; the device list is the group's members.
+    private func endpointPickers(
+        title: String, endpoint: PhysicalOutputEndpoint, group: OutputGroup,
+        setDevice: @escaping (String) -> Void, setChannel: @escaping (Int) -> Void
+    ) -> some View {
+        let count = group.member(endpoint.deviceUID)?.channelsInUse ?? 0
+        let channels = Array(0..<max(count, Int(endpoint.channelIndex) + 1))
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: DesignSpacing.m.pt) {
+                Text(title).font(DesignType.body.font).frame(minWidth: 140, alignment: .leading)
+                devicePicker(title, endpoint, group, setDevice)
+                channelPicker(title, endpoint, channels, setChannel)
+            }
+            VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
+                Text(title).font(DesignType.body.font)
+                HStack(spacing: DesignSpacing.m.pt) {
+                    devicePicker(title, endpoint, group, setDevice)
+                    channelPicker(title, endpoint, channels, setChannel)
+                }
+            }
+        }
+    }
+
+    private func devicePicker(
+        _ title: String, _ endpoint: PhysicalOutputEndpoint, _ group: OutputGroup, _ set: @escaping (String) -> Void
+    ) -> some View {
+        Picker("\(title) device", selection: Binding(get: { endpoint.deviceUID }, set: set)) {
+            if group.member(endpoint.deviceUID) == nil { Text(endpoint.deviceUID).tag(endpoint.deviceUID) }
+            ForEach(group.members, id: \.deviceUID) { Text(OutputConnections.deviceName($0.deviceUID, devices)).tag($0.deviceUID) }
+        }
+        .labelsHidden()
+        .frame(maxWidth: 300)
+        .accessibilityLabel("\(title) device")
+    }
+
+    private func channelPicker(
+        _ title: String, _ endpoint: PhysicalOutputEndpoint, _ channels: [Int], _ set: @escaping (Int) -> Void
+    ) -> some View {
+        Picker("\(title) channel", selection: Binding(get: { Int(endpoint.channelIndex) }, set: set)) {
+            ForEach(channels, id: \.self) { Text("Channel \($0 + 1)").tag($0) }
+        }
+        .labelsHidden()
+        .frame(maxWidth: 160)
+        .accessibilityLabel("\(title) channel")
+    }
+
+    private var diagramView: some View {
+        VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
+            Text("Wiring diagram").font(DesignType.label.font).foregroundStyle(.secondary)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 220, maximum: 360), alignment: .top)], alignment: .leading, spacing: DesignSpacing.s.pt) {
+                ForEach(model.diagram) { device in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(device.name + (device.isLeader ? " (leader)" : "") + (device.connected ? "" : " (not connected)"))
+                            .font(DesignType.caption.font.weight(.semibold))
+                            .lineLimit(2)
+                        ForEach(device.slots) { slot in
+                            Text("\(slot.channelNumber)  \(slot.label ?? "unused")")
+                                .font(DesignType.caption.font)
+                                .foregroundStyle(slot.label == nil ? .secondary : .primary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(DesignSpacing.s.pt)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: DesignRadius.medium.pt))
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
     }
 
     static func rateText(_ rate: Double) -> String {
@@ -217,17 +408,25 @@ struct ProductionOutputRoutingPage: View {
 struct ProductionOutputRoutingHost: View {
     var engine: AudioIOEngine
     @ObservedObject var profiles: ProductProfileController
+    @ObservedObject var navigation: ProductionNavigation
     @StateObject private var model: OutputRoutingPageModel
 
-    init(engine: AudioIOEngine, profiles: ProductProfileController) {
+    init(engine: AudioIOEngine, profiles: ProductProfileController, navigation: ProductionNavigation) {
         self.engine = engine
         self.profiles = profiles
+        self.navigation = navigation
         _model = StateObject(wrappedValue: OutputRoutingPageModel(
             load: { profiles.selectedOutputSetupDocument() },
-            store: { try profiles.replaceSelectedOutputSetupDocument($0) }))
+            store: { try profiles.replaceSelectedOutputSetupDocument($0) },
+            legacy: {
+                LegacyRoutingNotice.make(
+                    routing: engine.multiOutputRoutingConfiguration, bassManagement: engine.bassManagementConfiguration,
+                    driverProcessing: engine.speakerDriverProcessingConfiguration)
+            }))
     }
 
     var body: some View {
-        ProductionOutputRoutingPage(model: model, devices: engine.outputDevices)
+        ProductionOutputRoutingPage(
+            model: model, devices: engine.outputDevices, openRoutingEditor: { navigation.systemTab = .speakers })
     }
 }
