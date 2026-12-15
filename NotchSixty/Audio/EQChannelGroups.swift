@@ -86,6 +86,9 @@ extension StereoEQConfiguration {
         if bands.isEmpty { groupBandLists.removeValue(forKey: key) } else { groupBandLists[key] = bands }
     }
 
+    /// E38 S29: true when any channel group carries its own band list (a wide session then designs group lane curves).
+    var hasGroupBandLists: Bool { !groupBandLists.isEmpty }
+
     /// The per-lane curves the graph runs for the groups of `shape`. Empty on a stereo session (group lists are
     /// ignored), when the EQ is bypassed, or when no group has an enabled band. Lists are only written by the group
     /// selector, which stays dark behind `e33.page-enhancements` until S11, so flag-off sessions never carry one.

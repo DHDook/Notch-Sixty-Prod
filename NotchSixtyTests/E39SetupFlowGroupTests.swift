@@ -13,9 +13,9 @@ final class E39SetupFlowGroupTests: XCTestCase {
         (uid: second, name: "Second DAC", channels: 2, rates: nil)]
 
     private func rig(
-        extras: [(uid: String, name: String, channels: Int, rates: [Double]?)] = E39SetupFlowGroupTests.extras
+        extras: [(uid: String, name: String, channels: Int, rates: [Double]?)]? = nil
     ) throws -> OfflineSetupRig {
-        try OfflineSetupRig(rate: 48_000, seats: 1, outputChannels: 2, extraOutputs: extras)
+        try OfflineSetupRig(rate: 48_000, seats: 1, outputChannels: 2, extraOutputs: extras ?? Self.extras)
     }
 
     private func beginFull(_ rig: OfflineSetupRig, groups: Bool = true) {

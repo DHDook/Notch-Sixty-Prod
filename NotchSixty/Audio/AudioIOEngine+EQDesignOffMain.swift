@@ -40,6 +40,24 @@ extension AudioIOEngine {
         try await prepareEQGroupFIRsOffMain(rendered)
     }
 
+    /// True when a synchronous apply rendering `rendered` would design its FIR on the main actor now: a session runs, the
+    /// policy wants a FIR and it is not cached. Callers with a synchronous entry point (Listen, a held key) use it to take
+    /// the off-main path only on a miss, so a cache hit still applies at once.
+    func eqFIRDesignNeeded(rendering rendered: StereoEQConfiguration, playback: PlaybackControlConfiguration? = nil) -> Bool {
+        guard FIRUpdatePolicy.shouldPrepareEQFIR(stereoEQ: rendered, playback: playback ?? playbackControlConfiguration),
+              let rate = eqFIRSessionSampleRate else { return false }
+        return !eqFIRCache.hasDesign(EQFIRProgramKey(rendered, sampleRate: rate))
+    }
+
+    /// E38 S29 (G124): designs, off the main actor, the FIRs the stored EQ will need once a profile switch, a launch or
+    /// snapshot restore, or a preset select applies `content` and `system` (either may be nil: what is running stays).
+    /// The rendered EQ is the content's (a content apply ends any Listen first) or the live one; the playback settings
+    /// are the system's (leaving Bypass needs the live EQ's FIR). A design failure is left to the synchronous apply,
+    /// which reports it. A no-op with no session (nothing is designed then).
+    func prepareEQFIRForStateApplyOffMain(content: StereoEQConfiguration?, playback: PlaybackControlConfiguration?) async {
+        try? await prepareEQFIRForApplyOffMain(rendering: content ?? renderStereoEQConfiguration, playback: playback)
+    }
+
     // MARK: Requests that replace the stored EQ
 
     /// Starts a request that will replace the stored EQ: supersedes every earlier one. With `editBase`, later off-main
@@ -103,40 +121,80 @@ extension AudioIOEngine {
 
     // MARK: Session start and rebuilds
 
+    /// The wide layout the next session build would run the group FIRs for: the running session's, else the enabled
+    /// Output Device Profile's. Nil for a stereo or binaural build (group lists are ignored there).
+    var eqGroupShapeForNextBuild: UnifiedGraphLayoutShape? {
+        let shape: UnifiedGraphLayoutShape?
+        if let session = nChannelTransportSession {
+            shape = UnifiedGraphLayoutShape(roles: session.routePlan.programLayout.roles)
+        } else if let profile = outputDeviceProfileConfiguration, profile.enabled {
+            shape = UnifiedGraphLayoutShape(roles: profile.programLayout.roles)
+        } else {
+            shape = nil
+        }
+        guard let shape, shape.laneCount > 2 else { return nil }
+        return shape
+    }
+
+    /// E38 S29 (G125): the wide layout whose group lane FIRs the next build at `rate` would design on the main actor, or
+    /// nil when it needs none (stereo build, mixed phase or bypassed EQ, no group lists, Bypass on).
+    func eqGroupDesignPendingForNextBuild() -> UnifiedGraphLayoutShape? {
+        let rendered = renderStereoEQConfiguration
+        guard rendered.phaseMode == .linearPhase, !rendered.bypassed, rendered.hasGroupBandLists,
+              !FIRUpdatePolicy.isRawBypassed(playbackControlConfiguration) else { return nil }
+        return eqGroupShapeForNextBuild
+    }
+
+    /// The rate the next session build runs at: the selected output's. `refreshing` re-reads the device list first.
+    private func nextBuildRate(refreshing: Bool) -> Double? {
+        if refreshing { _ = try? refreshOutputDevices() }
+        guard let rate = selectedOutputDevice?.nominalSampleRate, rate > 0 else { return nil }
+        return rate
+    }
+
     /// The live EQ's FIR the next session build at the selected output's rate would design on the main actor, or nil
     /// when it needs none or it is cached. `refreshing` re-reads the device list first (the rate may have changed).
     func eqFIRDesignPendingForNextBuild(refreshing: Bool) -> (rendered: StereoEQConfiguration, sampleRate: Double)? {
         let rendered = renderStereoEQConfiguration
         guard FIRUpdatePolicy.shouldPrepareEQFIR(stereoEQ: rendered, playback: playbackControlConfiguration) else { return nil }
-        if refreshing { _ = try? refreshOutputDevices() }
-        guard let rate = selectedOutputDevice?.nominalSampleRate, rate > 0,
+        guard let rate = nextBuildRate(refreshing: refreshing),
               !eqFIRCache.hasDesign(EQFIRProgramKey(rendered, sampleRate: rate)) else { return nil }
         return (rendered, rate)
     }
 
-    /// Before a user start (`ProductController`): designs the live EQ's FIR at the selected output's rate off the main
-    /// actor, so the synchronous start hits the cache. A failed design is left to the start, which reports it.
+    /// Before a user start (`ProductController`): designs the live EQ's FIR, and a wide build's group FIRs, at the
+    /// selected output's rate off the main actor, so the synchronous start hits the caches. A failed design is left to
+    /// the start, which reports it.
     func prepareEQFIRForNextStartOffMain() async {
-        guard let pending = eqFIRDesignPendingForNextBuild(refreshing: false) else { return }
-        try? await prepareEQFIRDesignOffMain(pending.rendered, sampleRate: pending.sampleRate)
+        if let pending = eqFIRDesignPendingForNextBuild(refreshing: false) {
+            try? await prepareEQFIRDesignOffMain(pending.rendered, sampleRate: pending.sampleRate)
+        }
+        if let shape = eqGroupDesignPendingForNextBuild(), let rate = nextBuildRate(refreshing: false) {
+            try? await prepareEQGroupFIRsOffMain(renderStereoEQConfiguration, shape: shape, sampleRate: rate)
+        }
     }
 
-    /// Runs `rebuild` (a session build on the main actor: a rate change, an output recovery) after the live EQ's FIR at
-    /// the selected output's rate was designed off the main actor. With nothing to design it runs at once, as before, and
-    /// returns nil. Otherwise it returns the task; `stillWanted` is checked after the design, and false drops the
-    /// rebuild (a stop or a newer request took over). The device list is read first (`refreshOutputDevices`, which the
-    /// rebuild itself repeats; it changes no selection). If the rate or the EQ changes again during the design, the
-    /// rebuild misses the cache and designs on the main actor, as it did before this slice: correct, only not off main.
+    /// Runs `rebuild` (a session build on the main actor: a rate change, an output recovery) after the live EQ's FIR, and
+    /// a wide build's group FIRs, at the selected output's rate were designed off the main actor. With nothing to design
+    /// it runs at once, as before, and returns nil. Otherwise it returns the task; `stillWanted` is checked after the
+    /// design, and false drops the rebuild (a stop or a newer request took over). The device list is read first
+    /// (`refreshOutputDevices`, which the rebuild itself repeats; it changes no selection). If the rate or the EQ changes
+    /// again during the design, the rebuild misses the cache and designs on the main actor, as it did before this slice:
+    /// correct, only not off main.
     @discardableResult
     func rebuildAfterEQFIRDesignOffMain(
         stillWanted: @escaping @MainActor () -> Bool, _ rebuild: @escaping @MainActor () -> Void
     ) -> Task<Void, Never>? {
-        guard let pending = eqFIRDesignPendingForNextBuild(refreshing: true) else {
+        let pending = eqFIRDesignPendingForNextBuild(refreshing: true)
+        let group = eqGroupDesignPendingForNextBuild().flatMap { shape in nextBuildRate(refreshing: false).map { (shape, $0) } }
+        guard pending != nil || group != nil else {
             rebuild()
             return nil
         }
+        let rendered = renderStereoEQConfiguration
         return Task { @MainActor [weak self] in
-            try? await self?.prepareEQFIRDesignOffMain(pending.rendered, sampleRate: pending.sampleRate)
+            if let pending { try? await self?.prepareEQFIRDesignOffMain(pending.rendered, sampleRate: pending.sampleRate) }
+            if let group { try? await self?.prepareEQGroupFIRsOffMain(rendered, shape: group.0, sampleRate: group.1) }
             guard self != nil, stillWanted() else { return }
             rebuild()
         }

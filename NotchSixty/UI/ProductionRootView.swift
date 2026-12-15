@@ -576,7 +576,7 @@ struct ProductionRootView: View {
                             projects: product.roomCorrectionProjects, profiles: product.profiles,
                             mode: .designOnly, navigation: navigation))
                     : AnyView(sectionDetail(for: .roomCorrection))),
-            outputRouting: AnyView(ProductionOutputRoutingHost(engine: engine, profiles: product.profiles))
+            outputRouting: AnyView(ProductionOutputRoutingHost(engine: engine, profiles: product.profiles, navigation: navigation))
         )
     }
 

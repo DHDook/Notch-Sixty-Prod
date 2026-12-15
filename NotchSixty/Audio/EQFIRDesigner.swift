@@ -20,6 +20,8 @@ struct EQOffMainState {
     #if DEBUG
     /// Tests: called on the main actor as each off-main EQ FIR design starts, so a test can act while one runs.
     var designWillStart: (@MainActor () -> Void)?
+    /// Same, as a wide build's group FIR design starts.
+    var groupDesignWillStart: (@MainActor () -> Void)?
     #endif
 }
 
@@ -161,11 +163,20 @@ extension AudioIOEngine {
     /// Designs the group lane FIRs of a wide session off the main actor (G98), so the graph rebuild that follows hits
     /// `EQGroupFIRCache`. A no-op on a stereo or binaural session, a mixed-phase or bypassed EQ, or with no group lists.
     func prepareEQGroupFIRsOffMain(_ configuration: StereoEQConfiguration) async throws {
-        guard configuration.phaseMode == .linearPhase, !configuration.bypassed,
-              let session = nChannelTransportSession,
-              let shape = UnifiedGraphLayoutShape(roles: session.routePlan.programLayout.roles),
-              shape.laneCount > 2 else { return }
-        let rate = session.outputFormat.sampleRate
+        guard let session = nChannelTransportSession,
+              let shape = UnifiedGraphLayoutShape(roles: session.routePlan.programLayout.roles) else { return }
+        try await prepareEQGroupFIRsOffMain(configuration, shape: shape, sampleRate: session.outputFormat.sampleRate)
+    }
+
+    /// E38 S29 (G125): the same for a build that has no session yet (a start, or a rate-change or recovery rebuild at a new
+    /// rate): `shape` and `sampleRate` are those the build will use.
+    func prepareEQGroupFIRsOffMain(
+        _ configuration: StereoEQConfiguration, shape: UnifiedGraphLayoutShape, sampleRate rate: Double
+    ) async throws {
+        guard configuration.phaseMode == .linearPhase, !configuration.bypassed, shape.laneCount > 2 else { return }
+        #if DEBUG
+        eqOffMain.groupDesignWillStart?()
+        #endif
         try await Task.detached(priority: .userInitiated) {
             _ = try configuration.groupCurves(shape: shape, sampleRate: rate)
         }.value

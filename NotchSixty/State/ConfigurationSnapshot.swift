@@ -206,6 +206,8 @@ final class ConfigurationSnapshotService: ObservableObject {
     private let profiles: ProductProfileController
     let store: ConfigurationSnapshotStore
     var now: () -> Date = { Date() }
+    /// E38 S29: bumped by every off-main restore; a restore superseded while it designed applies nothing.
+    private var restoreRevision = 0
 
     init(engine: AudioIOEngine, profiles: ProductProfileController, store: ConfigurationSnapshotStore) {
         self.engine = engine
@@ -258,6 +260,26 @@ final class ConfigurationSnapshotService: ObservableObject {
     /// changed and the automatic snapshot is removed again.
     @discardableResult
     func restore(_ id: UUID) throws -> ConfigurationSnapshot {
+        let (snapshot, system) = try restorePlan(id)
+        return try performRestore(snapshot, system: system)
+    }
+
+    /// E38 S29 (G124): `restore` with the EQ FIR the snapshot renders designed off the main actor first. The restore
+    /// then re-reads the live state, so a change made while it designed is honoured (the apply designs it on the main
+    /// actor at worst, as before).
+    @discardableResult
+    func restoreOffMain(_ id: UUID) async throws -> ConfigurationSnapshot {
+        let (snapshot, system) = try restorePlan(id)
+        restoreRevision &+= 1
+        let mine = restoreRevision
+        let switches = profiles.systemSwitchRevision
+        await profiles.prepareEQDesignOffMain(content: snapshot.content, system: system)
+        // A newer restore or a system switch made while it designed wins.
+        guard mine == restoreRevision, switches == profiles.systemSwitchRevision else { throw CancellationError() }
+        return try restore(id)
+    }
+
+    private func restorePlan(_ id: UUID) throws -> (ConfigurationSnapshot, PlaybackSystemState) {
         guard let snapshot = store.snapshot(id) else {
             throw ConfigurationSnapshotRestoreRefused(reasons: [.unknownSnapshot])
         }
@@ -271,7 +293,10 @@ final class ConfigurationSnapshotService: ObservableObject {
         // What the snapshot never captured stays exactly as the live profile has it.
         system.activeQuietZone = profiles.selectedSystemProfile?.state.activeQuietZone
         system.ambientCompensation = profiles.selectedSystemProfile?.state.ambientCompensation
+        return (snapshot, system)
+    }
 
+    private func performRestore(_ snapshot: ConfigurationSnapshot, system: PlaybackSystemState) throws -> ConfigurationSnapshot {
         let before = capture(name: "Before restoring \(snapshot.name)", automatic: true)
         let previousRouting = engine.speakerRoutingConfiguration
         store.add(before)

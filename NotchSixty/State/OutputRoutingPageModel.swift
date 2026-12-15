@@ -42,18 +42,27 @@ final class OutputRoutingPageModel: ObservableObject {
     @Published private(set) var devices: [AudioOutputDevice] = []
     @Published private(set) var errorText: String?
 
+    /// E39 S3: edits to the wiring waiting for Apply, by way. Nothing is stored until `applyConnections()`.
+    @Published private(set) var draft: [UUID: PhysicalOutputEndpoint] = [:]
+
     private let load: () -> OutputSetupDocument?
     private let store: (OutputSetupDocument) throws -> Void
+    private let legacy: () -> LegacyRoutingNotice?
 
-    init(load: @escaping () -> OutputSetupDocument?, store: @escaping (OutputSetupDocument) throws -> Void) {
+    init(
+        load: @escaping () -> OutputSetupDocument?, store: @escaping (OutputSetupDocument) throws -> Void,
+        legacy: @escaping () -> LegacyRoutingNotice? = { nil }
+    ) {
         self.load = load
         self.store = store
+        self.legacy = legacy
     }
 
     /// Re-reads the shared document and the device list (the page calls this when it appears and when either changes).
     func reload(devices: [AudioOutputDevice]) {
         self.devices = devices
         document = load()?.withDetectedChannels(from: devices)
+        pruneDraft()
     }
 
     // MARK: Devices
@@ -213,8 +222,8 @@ final class OutputRoutingPageModel: ObservableObject {
         }
     }
 
-    private static func deviceName(_ uid: String, _ devices: [AudioOutputDevice]) -> String {
-        devices.first { $0.uid == uid }?.name ?? uid
+    static func deviceName(_ uid: String, _ devices: [AudioOutputDevice]) -> String {
+        OutputConnections.deviceName(uid, devices)
     }
 
     /// The arrangement edits: a sub is added to or removed from the arrangement; everything else is refused with its reason.
@@ -228,7 +237,19 @@ final class OutputRoutingPageModel: ObservableObject {
 
     private static let arrangementMainsText = "The main speakers follow the speaker layout. Change it on the Speakers step of Full setup."
 
-    func addSpeaker(type: OutputSpeakerType, position: OutputSpeakerPosition, name: String? = nil) {
+    /// The outputs a new speaker of `wayCount` ways would take today: the next free channels across the group (E39 G9: the
+    /// page shows them as the starting choice of its per-way pickers).
+    func defaultEndpoints(wayCount: Int) -> [PhysicalOutputEndpoint] {
+        guard let document else { return [] }
+        return Array(OutputSpeakerBuilder.freeEndpoints(group: document.group, routing: document.routing).prefix(wayCount))
+    }
+
+    /// Adds a speaker. `endpoints` (one per way, low to high) are the outputs the user picked per way (E39 G9); nil takes the
+    /// next free channels. A picked output must be on a member, within its channels in use, and not wired to another way.
+    func addSpeaker(
+        type: OutputSpeakerType, position: OutputSpeakerPosition, name: String? = nil,
+        endpoints picked: [PhysicalOutputEndpoint]? = nil
+    ) {
         guard let document, canEditSpeakers else { return }
         if document.arrangement != nil {
             guard type == .subwoofer else {
@@ -257,12 +278,24 @@ final class OutputRoutingPageModel: ObservableObject {
         do {
             try Self.checkPosition(type: type, position: position, routing: routing, replacing: nil)
             let free = OutputSpeakerBuilder.freeEndpoints(group: document.group, routing: routing)
-            guard free.count >= type.wayCount else {
-                throw OutputSpeakerBuildError.noFreeOutputs(needed: type.wayCount, free: free.count)
+            let endpoints: [PhysicalOutputEndpoint]
+            if let picked {
+                guard picked.count == type.wayCount, Set(picked).count == picked.count else {
+                    throw OutputSpeakerBuildError.noFreeOutputs(needed: type.wayCount, free: Set(picked).count)
+                }
+                for endpoint in picked {
+                    do { try document.group.check(endpoint) } catch { throw OutputSpeakerBuildError.endpointOutsideGroup(endpoint) }
+                    guard free.contains(endpoint) else { throw OutputSpeakerBuildError.endpointTaken(endpoint) }
+                }
+                endpoints = picked
+            } else {
+                guard free.count >= type.wayCount else {
+                    throw OutputSpeakerBuildError.noFreeOutputs(needed: type.wayCount, free: free.count)
+                }
+                endpoints = Array(free.prefix(type.wayCount))
             }
             routing.speakers.append(try OutputSpeakerBuilder.make(
-                type: type, position: position, name: name, subIndex: Self.nextSubIndex(routing),
-                endpoints: Array(free.prefix(type.wayCount))))
+                type: type, position: position, name: name, subIndex: Self.nextSubIndex(routing), endpoints: endpoints))
         } catch { return fail(error) }
         routing.enabled = true
         var next = document
@@ -355,12 +388,122 @@ final class OutputRoutingPageModel: ObservableObject {
 
     /// Checks the edited document, writes it through the shared store and re-reads it. A refusal leaves the stored
     /// document as it was and puts the reason in `errorText`.
-    private func commit(_ next: OutputSetupDocument) {
-        if let issue = next.issue { return fail(issue) }
+    @discardableResult
+    private func commit(_ next: OutputSetupDocument) -> Bool {
+        if let issue = next.issue { fail(issue); return false }
+        var stored = false
         do {
             try store(next)
             errorText = nil
+            stored = true
         } catch { fail(error) }
         document = load()?.withDetectedChannels(from: devices)
+        pruneDraft()
+        return stored
+    }
+
+    // MARK: Connections (E39 S3)
+
+    /// Wiring is edited here only where the speakers are (a stored arrangement owns its wiring in Full setup, G6).
+    var canEditConnections: Bool { canEditSpeakers && document?.routing != nil }
+
+    /// The stored routing with the unapplied edits in place.
+    var effectiveRouting: SpeakerRoutingConfiguration? {
+        document?.routing.map { OutputConnections.applying(draft, to: $0) }
+    }
+
+    var wiringRows: [OutputWiringRow] { OutputConnections.rows(routing: effectiveRouting, devices: devices) }
+
+    var diagram: [OutputDiagramDevice] {
+        document.map { OutputConnections.diagram(group: $0.group, routing: effectiveRouting, devices: devices) } ?? []
+    }
+
+    /// Live validation of the wiring as edited. Apply is blocked while this is not empty.
+    var connectionIssues: [OutputConnectionIssue] {
+        document.map { OutputConnections.issues(group: $0.group, routing: effectiveRouting, devices: devices) } ?? []
+    }
+
+    var hasUnappliedConnections: Bool { !draft.isEmpty }
+    var canApplyConnections: Bool { canEditConnections && hasUnappliedConnections && connectionIssues.isEmpty }
+
+    /// The endpoint a way has now, with edits.
+    func endpoint(ofWay id: UUID) -> PhysicalOutputEndpoint? { wiringRows.first { $0.id == id }?.endpoint }
+
+    /// Moves a way to another device: it keeps its channel number when the device has it, else takes the device's first
+    /// free channel (channel 1 when none is free, which validation then reports as a duplicate).
+    func setWayDevice(_ wayID: UUID, deviceUID: String) {
+        guard canEditConnections, let current = endpoint(ofWay: wayID), let member = document?.group.member(deviceUID),
+              current.deviceUID != deviceUID else { return }
+        let used = Set(wiringRows.filter { $0.id != wayID }.map(\.endpoint))
+        let keep = PhysicalOutputEndpoint(deviceUID: deviceUID, channelIndex: current.channelIndex)
+        if Int(current.channelIndex) < member.channelsInUse, !used.contains(keep) { return setDraft(wayID, keep) }
+        let free = (0..<max(1, member.channelsInUse)).map { PhysicalOutputEndpoint(deviceUID: deviceUID, channelIndex: UInt32($0)) }
+            .first { !used.contains($0) }
+        setDraft(wayID, free ?? PhysicalOutputEndpoint(deviceUID: deviceUID, channelIndex: 0))
+    }
+
+    /// Moves a way to another channel (zero-based) of its device.
+    func setWayChannel(_ wayID: UUID, channelIndex: Int) {
+        guard canEditConnections, let current = endpoint(ofWay: wayID), channelIndex >= 0 else { return }
+        setDraft(wayID, PhysicalOutputEndpoint(deviceUID: current.deviceUID, channelIndex: UInt32(channelIndex)))
+    }
+
+    private func setDraft(_ wayID: UUID, _ endpoint: PhysicalOutputEndpoint) {
+        draft[wayID] = endpoint
+        pruneDraft()
+        errorText = nil
+    }
+
+    /// Drops edits that match what is stored or whose way no longer exists.
+    private func pruneDraft() {
+        guard !draft.isEmpty else { return }
+        let stored = Dictionary(
+            (document?.routing?.speakers.flatMap(\.ways) ?? []).map { ($0.id, $0.endpoint) }, uniquingKeysWith: { first, _ in first })
+        draft = draft.filter { id, endpoint in stored[id].map { $0 != endpoint } ?? false }
+    }
+
+    func discardConnections() {
+        draft = [:]
+        errorText = nil
+    }
+
+    /// Stores the edited wiring. A blocked Apply stores nothing and puts the first reason in `errorText`.
+    func applyConnections() {
+        guard canEditConnections, let document, hasUnappliedConnections else { return }
+        if let first = connectionIssues.first { return errorText = first.text }
+        var next = document
+        next.routing = effectiveRouting
+        if commit(next) { draft = [:] }
+    }
+
+    // MARK: Old routing (E39 G4)
+
+    /// The legacy routing E8 did not import, while some of its outputs are not wired in the document ("old routing, not
+    /// imported"). Rebuilding writes speakers for it; the old field itself is never touched.
+    var legacyNotice: LegacyRoutingNotice? {
+        legacy()?.uncovered(by: OutputSetupDocument.endpoints(of: document?.routing ?? SpeakerRoutingConfiguration(enabled: false, speakers: [])))
+    }
+
+    /// Replaces the speakers on this page with ones built from the old routing, adding the devices it used to the group.
+    func rebuildFromLegacyRouting() {
+        guard let document, canEditSpeakers, let notice = legacy() else { return }
+        do {
+            var next = document
+            let speakers = try notice.rebuiltSpeakers()
+            var routing = document.routing ?? SpeakerRoutingConfiguration(enabled: false, speakers: [])
+            routing.speakers = speakers
+            routing.matrix = []
+            routing.enabled = true
+            next.routing = routing
+            next.group = OutputSetupDocument.merging(speakers.flatMap { $0.ways.map(\.endpoint) }, into: document.group)
+            // Channels the old routes use may be past what the group counts (merging never raises existing members).
+            for endpoint in OutputSetupDocument.endpoints(of: routing) {
+                if let index = next.group.members.firstIndex(where: { $0.deviceUID == endpoint.deviceUID }),
+                   Int(endpoint.channelIndex) >= next.group.members[index].channelsInUse {
+                    next.group.members[index].channelsInUse = Int(endpoint.channelIndex) + 1
+                }
+            }
+            if commit(next) { draft = [:] }
+        } catch { fail(error) }
     }
 }

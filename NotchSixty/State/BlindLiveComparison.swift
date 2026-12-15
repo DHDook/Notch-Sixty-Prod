@@ -92,10 +92,17 @@ protocol ContentAuditionPlaying: ComparisonEngine {
     func beginSession()
     /// Moves the running graph to `state`, with `attenuationDB` (zero or negative) taken off the input.
     func apply(_ state: ContentABAuditionState, attenuationDB: Double) throws
+    /// E38 S29 (G124): true when playing any of `states` would design an EQ FIR on the main actor (a cache miss).
+    func eqDesignPending(for states: [ContentABAuditionState]) -> Bool
+    /// Designs those FIRs off the main actor, so each side's synchronous switch hits the cache. Never throws: a failed
+    /// design is reported by the switch itself.
+    func prepareEQDesigns(for states: [ContentABAuditionState]) async
 }
 
 extension ContentAuditionPlaying {
     func beginSession() {}
+    func eqDesignPending(for states: [ContentABAuditionState]) -> Bool { false }
+    func prepareEQDesigns(for states: [ContentABAuditionState]) async {}
 }
 
 @MainActor
@@ -211,6 +218,15 @@ final class ProfileContentAuditionPlayer: ContentAuditionPlaying {
     private var endedReason: String?
 
     var isSwitching: Bool { profiles.engine.graphRebuildInProgress }
+
+    func eqDesignPending(for states: [ContentABAuditionState]) -> Bool {
+        states.contains { profiles.engine.eqFIRDesignNeeded(rendering: $0.stereoEQ) }
+    }
+
+    func prepareEQDesigns(for states: [ContentABAuditionState]) async {
+        for state in states { try? await profiles.engine.prepareEQFIRForApplyOffMain(rendering: state.stereoEQ) }
+    }
+
     var outputSampleRate: Double { profiles.engine.selectedOutputDevice?.nominalSampleRate ?? 48_000 }
 
     func currentContentState() -> ContentABAuditionState {
