@@ -76,8 +76,9 @@ enum SystemSetupAdaptiveSteps {
     }
 
     /// Why the compiler would refuse this arrangement, or nil.
-    static func compileIssue(_ arrangement: SystemArrangement) -> String? {
-        SystemSetupArrangementPlanner.refusal(arrangement, preserving: nil)
+    static func compileIssue(_ arrangement: SystemArrangement, allowsOutputGroups: Bool = false) -> String? {
+        SystemSetupArrangementPlanner.refusal(
+            arrangement, preserving: nil, allowsOutputGroups: allowsOutputGroups)
     }
 
     // MARK: Alignment on the feeds

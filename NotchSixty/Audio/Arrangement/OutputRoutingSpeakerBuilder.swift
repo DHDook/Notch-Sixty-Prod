@@ -97,6 +97,8 @@ enum OutputSpeakerBuildError: Error, Equatable, LocalizedError, Sendable {
     case tooManySubs
     case noFreeOutputs(needed: Int, free: Int)
     case unknownSpeaker
+    /// E39 S4 (G6): an edit a stored arrangement cannot express; the text says where to make it.
+    case arrangementSpeaker(String)
     case endpointTaken(PhysicalOutputEndpoint)
     case endpointOutsideGroup(PhysicalOutputEndpoint)
 
@@ -112,6 +114,8 @@ enum OutputSpeakerBuildError: Error, Equatable, LocalizedError, Sendable {
             return "This speaker needs \(needed) output channels and only \(free) are free. Add a device or free a channel."
         case .unknownSpeaker:
             return "That speaker no longer exists."
+        case .arrangementSpeaker(let text):
+            return text
         case .endpointTaken(let endpoint):
             return "Channel \(endpoint.channelIndex + 1) of \(endpoint.deviceUID) is already wired to another way."
         case .endpointOutsideGroup(let endpoint):

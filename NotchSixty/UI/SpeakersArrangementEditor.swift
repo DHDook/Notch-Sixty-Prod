@@ -22,12 +22,28 @@ protocol SpeakerArrangementEditing: ObservableObject {
     func useSpeakersCrossoverSuggestion()
     /// E38 S9: what the crossover phase picker needs; nil hides it (`e38.crossover-phase-modes` off).
     var crossoverPhaseContext: CrossoverPhaseContext? { get }
+    /// E39 S4: `e39.multi-dac` is on, so a two-channel output offers "Sub on another output device".
+    var outputGroupsEnabled: Bool { get }
+    /// E39 S4: the output has more than one device.
+    var outputGroupIsMulti: Bool { get }
+    /// E39 S4: the group outputs sub `subIndex` can use, as "Device · channel N".
+    func subOutputChoices(subIndex: Int) -> [(endpoint: PhysicalOutputEndpoint, label: String)]
+    func subOutput(index: Int) -> PhysicalOutputEndpoint?
+    func chooseSubOutput(index: Int, endpoint: PhysicalOutputEndpoint)
+    /// E39 S4: shown under "Sub on another output device" while the output has only one device.
+    var subOnAnotherDeviceHint: String? { get }
 }
 
 extension SpeakerArrangementEditing {
     /// The wizard's Speakers step comes before any measurement, so it shows no suggestion (the Bass step does).
     var speakersCrossoverSuggestion: CrossoverSuggestionLine? { nil }
     func useSpeakersCrossoverSuggestion() {}
+    var outputGroupsEnabled: Bool { false }
+    var outputGroupIsMulti: Bool { false }
+    func subOutputChoices(subIndex: Int) -> [(endpoint: PhysicalOutputEndpoint, label: String)] { [] }
+    func subOutput(index: Int) -> PhysicalOutputEndpoint? { nil }
+    func chooseSubOutput(index: Int, endpoint: PhysicalOutputEndpoint) {}
+    var subOnAnotherDeviceHint: String? { nil }
 }
 
 @MainActor
@@ -203,7 +219,8 @@ final class SpeakersArrangementEditorModel: ObservableObject, SpeakerArrangement
         let updated = SystemSetupArrangementPlanner.arrangement(
             deviceUID: uid, detectedChannelCount: detectedChannelCount,
             channelsInUse: previousArrangement?.outputs.channelsInUse ?? 2,
-            choices: speakerChoices, keeping: previousArrangement)
+            choices: speakerChoices, keeping: previousArrangement,
+            group: FeatureFlags().isEnabled(.multiDAC) ? previousArrangement?.outputs.group : nil)
         profiles.stampBeforeManualChange(
             hadConfiguration: SpeakerFeedTable.hadConfiguration(
                 arrangement: profiles.selectedSystemProfile?.state.systemArrangement, bass: base.bassManagement))

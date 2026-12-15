@@ -52,14 +52,44 @@ extension ProductProfileController {
         }
         let previousArrangement = selectedSystemProfile?.state.systemArrangement
         let previousRouting = engine.speakerRoutingConfiguration
+        let previousBass = engine.bassManagementConfiguration
         let target = document.apply(to: selectedSystemProfile?.state ?? PlaybackSystemState())
+        // E39 S4 (G6): a change to the arrangement's speakers, bass or subs (anything beyond its group) is applied by the
+        // one place that compiles and writes an arrangement, so the output device profile, bass management and routing
+        // follow it. A group-only change keeps the stored wiring.
+        if let arrangement = target.systemArrangement, Self.changesSpeakers(arrangement, from: previousArrangement) {
+            let base = captureSystemState()
+            try SystemArrangementApplier.apply(
+                arrangement, base: base, topologyPreset: SystemSetupTopologyPreset.current(from: base),
+                profiles: self, engine: engine, allowsOutputGroups: true)
+            return
+        }
         if target.systemArrangement != previousArrangement {
             try replaceSelectedSystemArrangement(target.systemArrangement)
         }
         guard target.speakerRouting != previousRouting else { return }
-        do { try engine.replaceSpeakerRoutingConfiguration(target.speakerRouting) } catch {
+        // E39 S4 (G3): the engine refuses a routing that reads sub lanes while bass management is off (and bass management
+        // on with no sub lanes), so both are written in one go: switching it on comes before the routing, off after it.
+        var bass = previousBass
+        if let routing = target.speakerRouting, routing.enabled { bass.enabled = routing.subwooferSourceCount > 0 }
+        let bassFirst = bass.enabled && !previousBass.enabled
+        do {
+            if bassFirst { try replaceSelectedSystemBassManagement(bass) }
+            try engine.replaceSpeakerRoutingConfiguration(target.speakerRouting)
+            if !bassFirst, bass != previousBass { try replaceSelectedSystemBassManagement(bass) }
+        } catch {
+            if bass != previousBass { try? replaceSelectedSystemBassManagement(previousBass) }
+            try? engine.replaceSpeakerRoutingConfiguration(previousRouting)
             try? replaceSelectedSystemArrangement(previousArrangement)
             throw error
         }
+    }
+
+    /// True when `arrangement` differs from `previous` in more than its output group.
+    private static func changesSpeakers(_ arrangement: SystemArrangement, from previous: SystemArrangement?) -> Bool {
+        guard let previous else { return false }
+        var normalised = arrangement
+        normalised.outputs.group = previous.outputs.group
+        return normalised != previous
     }
 }

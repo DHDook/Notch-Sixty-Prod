@@ -9,6 +9,10 @@ struct SystemSetupSimpleSpeakersStep: View {
     var body: some View {
         VStack(alignment: .leading, spacing: DesignSpacing.m.pt) {
             Text("What speakers do you have?").font(DesignType.sectionTitle.font)
+            if let pointer = model.simpleGroupPointer {
+                Label(pointer, systemImage: "info.circle").font(DesignType.label.font)
+                Button("Open Full setup") { model.openFullSetup() }
+            }
             Picker("Speakers", selection: Binding(
                 get: { model.simpleHasSub }, set: { model.chooseSimpleSpeakers(withSub: $0) })) {
                 Text("Stereo").tag(false)

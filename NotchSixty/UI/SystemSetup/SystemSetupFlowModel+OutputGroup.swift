@@ -1,0 +1,152 @@
+import Foundation
+
+// E39 S4 (design note 8): Full setup's Outputs and Speakers steps for an output built from up to eight devices. Swift
+// only gathers the choices and shows results: the group value type, the common-rate resolver and the compiler decide.
+// Behind `e39.multi-dac` (`outputGroupsEnabled`); with it off nothing here shows and one output device works as before.
+// Main actor, control plane only; nothing runs on an audio thread and nothing is armed.
+
+extension SystemSetupFlowModel {
+    /// One row of the Outputs step's device list.
+    struct OutputGroupDeviceRow: Identifiable, Equatable {
+        var id: String { uid }
+        var uid: String
+        var name: String
+        var isLeader: Bool
+        var connected: Bool
+        var detectedChannels: Int
+        var channelsInUse: Int
+        var ratesText: String
+    }
+
+    var outputGroup: OutputGroup? { arrangement?.outputs.group }
+
+    /// True when the flag is on and the output has more than one device.
+    var outputGroupIsMulti: Bool { outputGroupsEnabled && outputGroup?.isSingleDevice == false }
+
+    /// The group to build the arrangement across: the stored one when it has several devices and the selected output
+    /// leads it; nil otherwise (one device builds as it always did).
+    func groupForRebuild(previous: SystemArrangement?, channelsInUse: Int?) -> OutputGroup? {
+        guard outputGroupsEnabled, var group = previous?.outputs.group, !group.isSingleDevice,
+              group.leaderUID == engine.selectedOutputDevice?.uid else { return nil }
+        if let channelsInUse, let index = group.members.firstIndex(where: { $0.deviceUID == group.leaderUID }) {
+            group.members[index].channelsInUse = channelsInUse
+            group.members[index].detectedChannelCount = detectedChannelCount
+        }
+        return group
+    }
+
+    var outputGroupRows: [OutputGroupDeviceRow] {
+        guard let group = outputGroup else { return [] }
+        return group.members.map { member in
+            let device = engine.outputDevices.first { $0.uid == member.deviceUID }
+            return OutputGroupDeviceRow(
+                uid: member.deviceUID, name: device?.name ?? member.deviceUID,
+                isLeader: member.deviceUID == group.leaderUID, connected: device != nil,
+                detectedChannels: device.map { Int($0.outputChannelCount) } ?? member.detectedChannelCount,
+                channelsInUse: member.channelsInUse,
+                ratesText: device.map { OutputGroupRateCandidate($0).ratesText } ?? "not connected")
+        }
+    }
+
+    /// Connected output devices that can still join the group (never past eight).
+    var addableOutputDevices: [AudioOutputDevice] {
+        guard outputGroupsEnabled, let group = outputGroup, group.members.count < OutputGroup.maxMembers else { return [] }
+        return engine.outputDevices.filter { group.member($0.uid) == nil }
+    }
+
+    /// The common rate every device of a multi-device group runs at, or the refusal naming each device and its rates.
+    /// nil for a single device (it runs at its own rate).
+    var outputGroupRate: Result<Double, OutputGroupRateIssue>? {
+        guard outputGroupIsMulti, let group = outputGroup else { return nil }
+        return OutputGroupRateResolver.resolve(group: group, devices: engine.outputDevices)
+    }
+
+    /// Why the Outputs step cannot continue with this group, or nil.
+    var groupBlockedReason: String? {
+        guard outputGroupIsMulti else { return nil }
+        if case .failure(let issue)? = outputGroupRate { return issue.errorDescription }
+        return nil
+    }
+
+    /// The line under the device list: "All devices run at 96 kHz." or the refusal.
+    var outputGroupRateText: String? {
+        switch outputGroupRate {
+        case .success(let rate)?: return "All devices run at \(String(format: "%g", rate / 1_000)) kHz, a rate they share."
+        case .failure(let issue)?: return issue.errorDescription
+        case nil: return nil
+        }
+    }
+
+    /// Simple setup (design note 8): one output device only. When the stored output has several, it points to Full setup.
+    var simpleGroupPointer: String? {
+        outputGroupIsMulti ? "Use Full setup for more than one output device" : nil
+    }
+
+    // MARK: Editing
+
+    func addOutputDevice(uid: String) {
+        guard outputGroupsEnabled, let group = outputGroup, let device = engine.outputDevices.first(where: { $0.uid == uid }) else { return }
+        do {
+            let member = OutputGroupMember(
+                deviceUID: uid, detectedChannelCount: Int(device.outputChannelCount),
+                channelsInUse: max(1, Int(device.outputChannelCount)))
+            setArrangementGroup(try group.adding(member))
+            message = nil
+        } catch { message = error.localizedDescription }
+    }
+
+    func removeOutputDevice(uid: String) {
+        guard outputGroupsEnabled, let group = outputGroup, group.member(uid) != nil, !group.isSingleDevice else { return }
+        let next = group.removing(uid)
+        setArrangementGroup(next)
+        if group.leaderUID == uid { chooseOutput(uid: next.leaderUID) }
+    }
+
+    func setOutputLeader(uid: String) {
+        guard outputGroupsEnabled, let group = outputGroup, group.member(uid) != nil, group.leaderUID != uid else { return }
+        chooseOutput(uid: uid)
+    }
+
+    /// Channels of a non-leader device in use (the leader's count has its own picker).
+    func setOutputChannelsInUse(uid: String, count: Int) {
+        guard outputGroupsEnabled, var group = outputGroup, let index = group.members.firstIndex(where: { $0.deviceUID == uid }) else { return }
+        let detected = group.members[index].detectedChannelCount
+        group.members[index].channelsInUse = max(1, detected > 0 ? min(count, detected) : count)
+        if uid == group.leaderUID { return chooseChannelCount(group.members[index].channelsInUse) }
+        setArrangementGroup(group)
+    }
+
+    // MARK: Sub outputs
+
+    var deviceNamesByUID: [String: String] {
+        Dictionary(engine.outputDevices.map { ($0.uid, $0.name) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// The group outputs a sub can use, as "Device · channel N".
+    func subOutputChoices(subIndex: Int) -> [(endpoint: PhysicalOutputEndpoint, label: String)] {
+        guard outputGroupIsMulti, let arrangement else { return [] }
+        return SystemSetupArrangementPlanner.subOutputChoices(
+            arrangement: arrangement, subIndex: subIndex, deviceNames: deviceNamesByUID)
+    }
+
+    func subOutput(index: Int) -> PhysicalOutputEndpoint? {
+        guard let outputs = arrangement?.subOutputs, outputs.indices.contains(index) else { return nil }
+        return outputs[index]
+    }
+
+    func chooseSubOutput(index: Int, endpoint: PhysicalOutputEndpoint) {
+        guard outputGroupIsMulti, var a = flow.choices.arrangement, a.subOutputs.indices.contains(index),
+              subOutputChoices(subIndex: index).contains(where: { $0.endpoint == endpoint }) else { return }
+        a.subOutputs[index] = endpoint
+        // The planner keeps placed subs while they are free, so rebuilding keeps this one.
+        setArrangementGroup(a.outputs.group, subOutputs: a.subOutputs)
+        message = nil
+    }
+
+    /// Stored text for the Speakers step when "Sub on another output device" is chosen but no second device exists yet.
+    var subOnAnotherDeviceHint: String? {
+        guard outputGroupsEnabled else { return nil }
+        if outputGroupIsMulti { return nil }
+        return "Add the other output device on the Outputs step first."
+    }
+}

@@ -51,7 +51,74 @@ struct SystemSetupOutputStep: View {
                             .font(DesignType.caption.font).foregroundStyle(.secondary)
                     }
                 }
+                if model.outputGroupsEnabled { groupSection }
             }
+        }
+    }
+}
+
+/// E39 S4: the device list of a multi-device output (Full setup), or the pointer to it (Simple setup).
+extension SystemSetupOutputStep {
+    @ViewBuilder
+    var groupSection: some View {
+        if model.preset == .simple {
+            if let pointer = model.simpleGroupPointer {
+                VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
+                    Label(pointer, systemImage: "info.circle").font(DesignType.label.font)
+                    Button("Open Full setup") { model.openFullSetup() }
+                }
+            }
+        } else if model.outputGroup != nil {
+            VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
+                Text("Output devices").font(DesignType.sectionTitle.font)
+                ForEach(model.outputGroupRows) { row in groupRow(row) }
+                addDeviceMenu
+                if let text = model.outputGroupRateText {
+                    Text(text).font(DesignType.caption.font).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private func groupRow(_ row: SystemSetupFlowModel.OutputGroupDeviceRow) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: DesignSpacing.m.pt) { groupRowControls(row) }
+            VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) { groupRowControls(row) }
+        }
+    }
+
+    @ViewBuilder
+    private func groupRowControls(_ row: SystemSetupFlowModel.OutputGroupDeviceRow) -> some View {
+        Text(row.name + (row.isLeader ? " (leader)" : "") + (row.connected ? "" : " (not connected)"))
+            .font(DesignType.body.font).fixedSize(horizontal: false, vertical: true)
+        Text(row.ratesText).font(DesignType.caption.font).foregroundStyle(.secondary)
+        if row.detectedChannels > 0 || row.channelsInUse > 0 {
+            Stepper("\(row.channelsInUse) channels in use", value: Binding(
+                get: { row.channelsInUse }, set: { model.setOutputChannelsInUse(uid: row.uid, count: $0) }),
+                    in: 1...max(row.detectedChannels, row.channelsInUse, 1))
+                .fixedSize()
+        }
+        if !row.isLeader {
+            Button("Make leader") { model.setOutputLeader(uid: row.uid) }
+                .accessibilityLabel("Make \(row.name) the clock leader")
+        }
+        if model.outputGroupIsMulti {
+            Button("Remove") { model.removeOutputDevice(uid: row.uid) }
+                .accessibilityLabel("Remove \(row.name) from the output")
+        }
+    }
+
+    @ViewBuilder
+    private var addDeviceMenu: some View {
+        let devices = model.addableOutputDevices
+        if !devices.isEmpty {
+            Menu("Add an output device") {
+                ForEach(devices) { device in
+                    Button(device.name) { model.addOutputDevice(uid: device.uid) }
+                }
+            }
+            .fixedSize()
         }
     }
 }
