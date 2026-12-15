@@ -161,11 +161,55 @@ final class OutputRoutingPageModel: ObservableObject {
 
     // MARK: Speakers
 
-    /// The speakers are edited here only on a routing-only system; a stored arrangement owns its speakers in Full setup
-    /// (E39 G6, S4).
-    var canEditSpeakers: Bool { document != nil && document?.arrangement == nil }
+    /// E39 S4 (G6): one speaker list. A routing-only system edits its routing speakers; a system with a stored arrangement
+    /// edits the arrangement's subwoofers here (the mains follow the layout chosen in Full setup), and the change is
+    /// applied by the same code Full setup uses.
+    var canEditSpeakers: Bool { document != nil }
+
+    /// True when the speakers come from a stored arrangement.
+    var arrangementBacked: Bool { document?.arrangement != nil }
+
+    /// What the add control offers: every type for a routing-only system, subwoofers for an arrangement.
+    var addableTypes: [OutputSpeakerType] { arrangementBacked ? [.subwoofer] : OutputSpeakerType.allCases }
+
+    /// Row ids of an arrangement's speakers (it has none of its own): a fixed id per main role and per sub.
+    static func arrangementRowID(sub index: Int) -> UUID {
+        UUID(uuidString: String(format: "00000000-0000-0000-0000-5B00%08X", index)) ?? UUID()
+    }
+
+    static func arrangementRowID(main index: Int) -> UUID {
+        UUID(uuidString: String(format: "00000000-0000-0000-0000-4D00%08X", index)) ?? UUID()
+    }
+
+    private func arrangementSpeakerRows(_ arrangement: SystemArrangement) -> [SpeakerRow] {
+        func wiring(_ endpoint: PhysicalOutputEndpoint) -> String {
+            SystemSetupArrangementPlanner.channelLabel(endpoint, deviceNames: Dictionary(
+                devices.map { ($0.uid, $0.name) }, uniquingKeysWith: { first, _ in first }))
+        }
+        var rows: [SpeakerRow] = []
+        for (index, speaker) in arrangement.speakers.enumerated() {
+            let position: OutputSpeakerPosition? = {
+                switch speaker.role {
+                case .frontLeft: return .left
+                case .frontRight: return .right
+                case .frontCenter: return .center
+                default: return nil
+                }
+            }()
+            rows.append(SpeakerRow(
+                id: Self.arrangementRowID(main: index), name: speaker.role.displayName, type: .fullRange, position: position,
+                wayCount: 1, wiringText: { if case .direct(let endpoint) = speaker.feed { return wiring(endpoint) }; return "Fed through the receiver" }()))
+        }
+        for (index, endpoint) in arrangement.subOutputs.enumerated() {
+            rows.append(SpeakerRow(
+                id: Self.arrangementRowID(sub: index), name: "Sub \(index + 1)", type: .subwoofer, position: .sub,
+                wayCount: 1, wiringText: wiring(endpoint)))
+        }
+        return rows
+    }
 
     var speakerRows: [SpeakerRow] {
+        if let arrangement = document?.arrangement { return arrangementSpeakerRows(arrangement) }
         guard let routing = document?.routing else { return [] }
         return routing.speakers.map { speaker in
             SpeakerRow(
@@ -182,6 +226,17 @@ final class OutputRoutingPageModel: ObservableObject {
         OutputConnections.deviceName(uid, devices)
     }
 
+    /// The arrangement edits: a sub is added to or removed from the arrangement; everything else is refused with its reason.
+    private func editArrangement(_ document: OutputSetupDocument, _ edit: (inout SystemArrangement) throws -> Void) {
+        guard var arrangement = document.arrangement else { return }
+        do { try edit(&arrangement) } catch { return fail(error) }
+        var next = document
+        next.arrangement = arrangement
+        commit(next)
+    }
+
+    private static let arrangementMainsText = "The main speakers follow the speaker layout. Change it on the Speakers step of Full setup."
+
     /// The outputs a new speaker of `wayCount` ways would take today: the next free channels across the group (E39 G9: the
     /// page shows them as the starting choice of its per-way pickers).
     func defaultEndpoints(wayCount: Int) -> [PhysicalOutputEndpoint] {
@@ -196,6 +251,29 @@ final class OutputRoutingPageModel: ObservableObject {
         endpoints picked: [PhysicalOutputEndpoint]? = nil
     ) {
         guard let document, canEditSpeakers else { return }
+        if document.arrangement != nil {
+            guard type == .subwoofer else {
+                return fail(OutputSpeakerBuildError.arrangementSpeaker(
+                    type.wayCount > 1 ? "An active \(type.wayCount)-way speaker is wired with the speaker routing editor, not a guided setup."
+                        : Self.arrangementMainsText))
+            }
+            return editArrangement(document) { arrangement in
+                guard arrangement.bass == .fullRange || arrangement.bass == .dspToSubOutputs else {
+                    throw OutputSpeakerBuildError.arrangementSpeaker("Bass is handled downstream or as mono bass. Change it on the Speakers step of Full setup.")
+                }
+                guard arrangement.subwooferCount < SystemArrangement.maxSubwoofers else { throw OutputSpeakerBuildError.tooManySubs }
+                let taken = Set(arrangement.speakers.compactMap { speaker -> PhysicalOutputEndpoint? in
+                    if case .direct(let endpoint) = speaker.feed { return endpoint }
+                    return nil
+                }).union(arrangement.subOutputs)
+                guard let free = SystemSetupArrangementPlanner.groupEndpoints(arrangement.outputs.group).first(where: { !taken.contains($0) }) else {
+                    throw OutputSpeakerBuildError.noFreeOutputs(needed: 1, free: 0)
+                }
+                arrangement.bass = .dspToSubOutputs
+                arrangement.subOutputs.append(free)
+                arrangement.subwooferCount = arrangement.subOutputs.count
+            }
+        }
         var routing = document.routing ?? SpeakerRoutingConfiguration(enabled: false, speakers: [])
         do {
             try Self.checkPosition(type: type, position: position, routing: routing, replacing: nil)
@@ -228,6 +306,7 @@ final class OutputRoutingPageModel: ObservableObject {
     /// Changes a speaker's type and/or position. The ways restart from the type's templates and protection defaults; the
     /// first outputs the old ways used are kept.
     func changeSpeaker(_ id: UUID, type: OutputSpeakerType, position: OutputSpeakerPosition) {
+        if document?.arrangement != nil { return fail(OutputSpeakerBuildError.arrangementSpeaker(Self.arrangementMainsText)) }
         guard let document, canEditSpeakers, var routing = document.routing,
               let index = routing.speakers.firstIndex(where: { $0.id == id }) else { return fail(OutputSpeakerBuildError.unknownSpeaker) }
         let old = routing.speakers[index]
@@ -251,6 +330,7 @@ final class OutputRoutingPageModel: ObservableObject {
     }
 
     func renameSpeaker(_ id: UUID, to name: String) {
+        if document?.arrangement != nil { return }
         guard let document, canEditSpeakers, var routing = document.routing,
               let index = routing.speakers.firstIndex(where: { $0.id == id }) else { return }
         routing.speakers[index].name = name
@@ -261,6 +341,17 @@ final class OutputRoutingPageModel: ObservableObject {
     }
 
     func removeSpeaker(_ id: UUID) {
+        if let document, document.arrangement != nil {
+            guard let index = (0..<SystemArrangement.maxSubwoofers).first(where: { Self.arrangementRowID(sub: $0) == id }) else {
+                return fail(OutputSpeakerBuildError.arrangementSpeaker(Self.arrangementMainsText))
+            }
+            return editArrangement(document) { arrangement in
+                guard arrangement.subOutputs.indices.contains(index) else { throw OutputSpeakerBuildError.unknownSpeaker }
+                arrangement.subOutputs.remove(at: index)
+                arrangement.subwooferCount = arrangement.subOutputs.count
+                if arrangement.subOutputs.isEmpty, arrangement.bass == .dspToSubOutputs { arrangement.bass = .fullRange }
+            }
+        }
         guard let document, canEditSpeakers, var routing = document.routing else { return }
         routing.speakers.removeAll { $0.id == id }
         if routing.speakers.isEmpty && routing.matrix.isEmpty { routing.enabled = false }

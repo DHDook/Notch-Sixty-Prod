@@ -10,10 +10,13 @@ enum SystemArrangementApplier {
     /// the stereo session's mono-bass and feed calibration. `base` is the system state the compile starts from.
     static func apply(
         _ arrangement: SystemArrangement, base: PlaybackSystemState, topologyPreset: SystemSetupTopologyPreset,
-        profiles: ProductProfileController, engine: AudioIOEngine
+        profiles: ProductProfileController, engine: AudioIOEngine,
+        allowsOutputGroups: Bool? = nil
     ) throws {
+        let allowsOutputGroups = allowsOutputGroups ?? FeatureFlags().isEnabled(.multiDAC)
         let compiled: CompiledArrangement
-        switch SystemArrangementCompiler.compile(arrangement, preserving: base.outputDeviceProfile) {
+        switch SystemArrangementCompiler.compile(
+            arrangement, preserving: base.outputDeviceProfile, allowsOutputGroups: allowsOutputGroups) {
         case .success(let value): compiled = value
         case .failure(let issue):
             throw SystemSetupFlowModel.SystemSetupApplyError(issue.errorDescription ?? "This arrangement cannot be used.")
@@ -35,20 +38,38 @@ enum SystemArrangementApplier {
         }
         try profiles.replaceSelectedSystemArrangement(arrangement)
         try engine.applyStereoAlignment(compiled.stereoAlignment)
+        try applyGroupRouting(
+            compiled, arrangement: arrangement, previous: base.systemArrangement, engine: engine)
+    }
+
+    /// E39 S4 (G3): an output of more than one device plays as a routed session, so the compiled routing goes to the
+    /// engine here, after bass management was written with the switch the routing needs (on when it reads sub lanes), so
+    /// the engine's "bass management must be on" refusal cannot fire. Leaving a group clears the routing the group
+    /// compiled. A single-device arrangement never touches the routing, exactly as before E39.
+    private static func applyGroupRouting(
+        _ compiled: CompiledArrangement, arrangement: SystemArrangement, previous: SystemArrangement?, engine: AudioIOEngine
+    ) throws {
+        if !arrangement.outputs.group.isSingleDevice {
+            try engine.replaceSpeakerRoutingConfiguration(compiled.speakerRouting)
+        } else if previous?.outputs.group.isSingleDevice == false {
+            try engine.replaceSpeakerRoutingConfiguration(nil)
+        }
     }
 
     /// The arrangement with `edit` applied to its stereo alignment, validated by the compiler, stored and sent to the
     /// engine. Rolls the stored arrangement back when the compiler or the engine refuses.
     static func editStereoAlignment(
         of arrangement: SystemArrangement, _ edit: (inout StereoBassAlignment) -> Void,
-        profiles: ProductProfileController, engine: AudioIOEngine
+        profiles: ProductProfileController, engine: AudioIOEngine,
+        allowsOutputGroups: Bool? = nil
     ) throws -> SystemArrangement {
+        let allowsOutputGroups = allowsOutputGroups ?? FeatureFlags().isEnabled(.multiDAC)
         var updated = arrangement
         var alignment = updated.stereoAlignment ?? StereoBassAlignment()
         edit(&alignment)
         updated.stereoAlignment = alignment
         let compiled: CompiledArrangement
-        switch SystemArrangementCompiler.compile(updated, preserving: nil) {
+        switch SystemArrangementCompiler.compile(updated, preserving: nil, allowsOutputGroups: allowsOutputGroups) {
         case .success(let value): compiled = value
         case .failure(let issue):
             throw SystemSetupFlowModel.SystemSetupApplyError(issue.errorDescription ?? "This arrangement cannot be used.")

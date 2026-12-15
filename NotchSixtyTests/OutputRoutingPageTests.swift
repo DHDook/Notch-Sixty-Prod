@@ -171,14 +171,16 @@ final class OutputRoutingPageTests: XCTestCase {
         XCTAssertEqual(model.speakerRows.count, 8, "the model re-reads the stored document after a refusal")
     }
 
-    func testArrangementSystemsKeepTheirSpeakersInFullSetup() {
+    func testArrangementSystemsShareTheirSpeakersWithFullSetup() {
         let arrangement = SystemArrangement(outputs: SystemOutputs(deviceUID: "A", detectedChannelCount: 2, channelsInUse: 2))
         let store = Store(OutputSetupDocument(
             group: arrangement.outputs.group, arrangement: arrangement, routing: nil, groupSource: .arrangement))
         let model = makeModel(store, devices: [device("A"), device("B")])
-        XCTAssertFalse(model.canEditSpeakers)
+        // E39 S4 (G6): one speaker list. Only subwoofers are added here; the mains follow the Full setup layout.
+        XCTAssertTrue(model.canEditSpeakers)
         model.addSpeaker(type: .fullRange, position: .left)
         XCTAssertNil(store.document?.routing)
+        XCTAssertNotNil(model.errorText)
         // Devices still edit the arrangement's group.
         model.addDevice("B")
         XCTAssertEqual(store.document?.group.deviceUIDs, ["A", "B"])

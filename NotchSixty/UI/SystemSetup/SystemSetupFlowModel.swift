@@ -12,6 +12,8 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     /// E38 S9: set from `e38.crossover-phase-modes`; tests switch it directly. The wizard writes the choice with the
     /// rest of the topology when the Speakers step is left.
     var crossoverPhaseEnabled = FeatureFlags().isEnabled(.crossoverPhaseModes)
+    /// E39 S4: `e39.multi-dac`, read by Swift only. Off: one output device, as before.
+    var outputGroupsEnabled = FeatureFlags().isEnabled(.multiDAC)
     var crossoverPhaseContext: CrossoverPhaseContext? {
         crossoverPhaseEnabled ? .current(engine: engine, notice: crossoverPhaseNotice) : nil
     }
@@ -198,6 +200,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         if isVerifying { return "Checking the result." }
         if isMeasuring { return "Measuring." }
         if let why = flow.unmetPrecondition(for: step) { return why }
+        if step == .output, let why = groupBlockedReason { return why }
         if step == .save, flow.choices.designKind == .mixedPhase, flow.choices.verificationPassed != true {
             return SystemSetupRefusal.mixedPhaseNeedsVerification.reason
         }
@@ -208,7 +211,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
 
     private var sessionKey: String { profiles.selectedSystemProfileID?.uuidString ?? "default" }
 
-    private func persistSession() {
+    func persistSession() {
         guard flow.phase == .running else { return }
         try? sessions.save(SystemSetupSession(playbackSystemKey: sessionKey, updatedAt: Date(), flow: flow))
     }
@@ -423,7 +426,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         flow.choices.arrangement = SystemSetupArrangementPlanner.arrangement(
             deviceUID: uid, detectedChannelCount: detectedChannelCount,
             channelsInUse: channelsInUse ?? previous?.outputs.channelsInUse ?? 2,
-            choices: speakerChoices, keeping: previous)
+            choices: speakerChoices, keeping: previous, group: groupForRebuild(previous: previous, channelsInUse: channelsInUse))
         if let a = flow.choices.arrangement {
             // The chosen layout is kept even when this arrangement stores stereo (a wider layout needs a downstream
             // bass handling): picking the layout first and the receiver second must still give a 5.1 arrangement.
@@ -437,7 +440,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     func chooseChannelCount(_ count: Int) {
         let capped = detectedChannelCount > 0 ? min(count, detectedChannelCount) : count
         if capped == 2 {
-            if speakerChoices.bass == .dspToSubOutputs { speakerChoices.bass = .fullRange }
+            if speakerChoices.bass == .dspToSubOutputs, !outputGroupIsMulti { speakerChoices.bass = .fullRange }
         } else if speakerChoices.bass.isDownstream || speakerChoices.bass == .dspMonoToMains {
             speakerChoices.bass = .fullRange
         }
@@ -471,7 +474,33 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     private func applyArrangement() throws {
         guard let arrangement = flow.choices.arrangement, let base = flow.snapshot else { return }
         try SystemArrangementApplier.apply(
-            arrangement, base: base, topologyPreset: topologyPreset, profiles: profiles, engine: engine)
+            arrangement, base: base, topologyPreset: topologyPreset, profiles: profiles, engine: engine,
+            allowsOutputGroups: outputGroupsEnabled)
+    }
+
+    /// E39 S4: stores `group` on the arrangement and rebuilds the arrangement across it (its leader is the selected output).
+    func setArrangementGroup(_ group: OutputGroup, subOutputs: [PhysicalOutputEndpoint]? = nil) {
+        guard var a = flow.choices.arrangement else { return }
+        a.outputs.group = group
+        if let subOutputs { a.subOutputs = subOutputs }
+        flow.choices.arrangement = a
+        rebuildArrangement()
+    }
+
+    /// The output picker changed the leader: the group keeps its other devices; a leader that was not a member replaces
+    /// the old one.
+    private func moveGroupLeader(to device: AudioOutputDevice?) {
+        guard outputGroupsEnabled, let device, var a = flow.choices.arrangement, !a.outputs.group.isSingleDevice,
+              a.outputs.group.leaderUID != device.uid else { return }
+        var group = a.outputs.group
+        if group.member(device.uid) == nil, let index = group.members.firstIndex(where: { $0.deviceUID == group.leaderUID }) {
+            group.members[index] = OutputGroupMember(
+                deviceUID: device.uid, detectedChannelCount: Int(device.outputChannelCount),
+                channelsInUse: max(2, min(group.members[index].channelsInUse, max(Int(device.outputChannelCount), 2))))
+        }
+        group.leaderUID = device.uid
+        a.outputs.group = group
+        flow.choices.arrangement = a
     }
 
     func chooseOutput(uid: String) {
@@ -479,7 +508,10 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             try engine.selectOutput(uid: uid)
             let device = engine.selectedOutputDevice
             flow.outputConfigurationChanged(outputUID: device?.uid, sampleRate: device?.nominalSampleRate)
-            if speakerChoices.bass == .dspToSubOutputs, Int(device?.outputChannelCount ?? 0) < 3 { speakerChoices.bass = .fullRange }
+            moveGroupLeader(to: device)
+            if speakerChoices.bass == .dspToSubOutputs, Int(device?.outputChannelCount ?? 0) < 3, !outputGroupIsMulti {
+                speakerChoices.bass = .fullRange
+            }
             rebuildArrangement(channelsInUse: min(flow.choices.arrangement?.outputs.channelsInUse ?? 2,
                                                   max(Int(device?.outputChannelCount ?? 2), 2)))
             message = nil
@@ -1841,7 +1873,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             try profiles.replaceSelectedSystemBassManagement(snapshot.bassManagement)
             try profiles.replaceSelectedSystemOutputDeviceProfile(snapshot.outputDeviceProfile)
             try profiles.replaceSelectedSystemArrangement(snapshot.systemArrangement)
-            try engine.applyStereoAlignment(snapshot.systemArrangement.flatMap { try? SystemArrangementCompiler.compile($0, preserving: snapshot.outputDeviceProfile).get().stereoAlignment })
+            try engine.applyStereoAlignment(snapshot.systemArrangement.flatMap { try? SystemArrangementCompiler.compile($0, preserving: snapshot.outputDeviceProfile, allowsOutputGroups: outputGroupsEnabled).get().stereoAlignment })
             try profiles.replaceSelectedSystemRoomCorrection(
                 snapshot.roomCorrection, calibrationSummary: snapshot.roomCorrectionCalibration)
             return nil
