@@ -22,7 +22,7 @@
 #include <utility>
 #include <vector>
 
-#include "dyn_law.hpp"
+#include "../dyn_law.hpp"
 #include "n60/measure.h"
 
 namespace {
