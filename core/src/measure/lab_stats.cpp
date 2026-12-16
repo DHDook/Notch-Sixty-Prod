@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include "dyn_law.hpp"
 #include "n60/measure.h"
 
 namespace {
@@ -458,32 +459,29 @@ void n60_measure_peak_envelope_db(const float *x, uint64_t count, uint64_t colum
 // ---- Dynamics law ----
 
 namespace {
+// E38 I10 S32: the laws live in core/src/dyn_law.hpp, shared with the engine stage.
 double compressionDb(double input, double threshold, double ratio, double knee) {
-    const double over = input - threshold;
-    const double slope = 1 / std::max(ratio, 1.0) - 1;
-    if (knee <= 0) return over > 0 ? slope * over : 0;
-    const double half = knee / 2;
-    if (over >= half) return slope * over;
-    if (over > -half) {
-        const double position = over + half;
-        return slope * position * position / (2 * knee);
-    }
-    return 0;
+    return n60::dynlaw::compression(input - threshold, 1 / std::max(ratio, 1.0) - 1, knee);
 }
 
 double expansionDb(double input, double threshold, double ratio, double knee) {
-    const double over = input - threshold;
-    const double slope = ratio - 1;
-    if (knee <= 0) return over >= 0 ? 0 : slope * over;
-    const double half = knee / 2;
-    if (over >= half) return 0;
-    if (over > -half) {
-        const double position = over - half;
-        return -slope * position * position / (2 * knee);
-    }
-    return slope * over;
+    return n60::dynlaw::expansion(input - threshold, ratio - 1, knee);
 }
 }  // namespace
+
+double n60_measure_dynamics_upward_gain_db(double threshold_db, double ratio, double knee_db, double max_boost_db,
+                                           double floor_db, double makeup_db, double input_db) {
+    if (!std::isfinite(input_db)) return makeup_db;
+    const double s = 1 - 1 / std::max(ratio, 1.0);
+    return n60::dynlaw::upwardBoost(input_db, threshold_db, s, knee_db, std::max(max_boost_db, 0.0), floor_db) + makeup_db;
+}
+
+int32_t n60_measure_dynamics_input_for_boost(double threshold_db, double ratio, double knee_db, double max_boost_db,
+                                             double floor_db, double boost_db, double *input_db) {
+    if (input_db == nullptr || !std::isfinite(boost_db) || !std::isfinite(max_boost_db) || !std::isfinite(ratio) || !(ratio > 1)) return 0;
+    const double s = 1 - 1 / ratio;
+    return n60::dynlaw::upwardInputForBoost(threshold_db, s, knee_db, max_boost_db, floor_db, boost_db, input_db) ? 1 : 0;
+}
 
 double n60_measure_dynamics_gain_db(int32_t kind, double threshold_db, double ratio, double knee_db, double makeup_db,
                                     double floor_db, double input_db) {

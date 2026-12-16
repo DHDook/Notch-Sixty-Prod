@@ -976,8 +976,21 @@ n60_status n60_graph_read_meter(n60_graph *g, uint32_t stageId, uint32_t lane, f
 
 n60_status n60_graph_read_dynamics(n60_graph *g, uint32_t stageId, uint32_t lane, n60_dynamics_readback *out) {
     if (g == nullptr || out == nullptr) return N60_STATUS_BAD_ARGUMENT;
-    if (out->structSize != sizeof(n60_dynamics_readback)) return N60_STATUS_ABI_MISMATCH;
+    constexpr uint32_t kV65Size = static_cast<uint32_t>(offsetof(n60_dynamics_readback, boostNowDb));
+    if (out->structSize != sizeof(n60_dynamics_readback) && out->structSize != kV65Size) return N60_STATUS_ABI_MISMATCH;
     syncLatest(g);
+    if (out->structSize == kV65Size) {
+        // ABI v66: an older caller gets the v65 prefix; the boost fields stay unwritten.
+        n60_dynamics_readback full;
+        std::memset(&full, 0, sizeof full);
+        full.structSize = sizeof full;
+        if (!n60::readDynamics(g->latest, stageId, lane, &full)) return N60_STATUS_BAD_ARGUMENT;
+        std::memcpy(out, &full, kV65Size);
+        out->structSize = kV65Size;
+        return N60_STATUS_OK;
+    }
+    out->boostNowDb = 0.0f;
+    out->boostMaxDb = 0.0f;
     return n60::readDynamics(g->latest, stageId, lane, out) ? N60_STATUS_OK : N60_STATUS_BAD_ARGUMENT;
 }
 

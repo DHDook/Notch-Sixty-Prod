@@ -288,3 +288,21 @@ the portable core. Owner decision of 2 Dec 2026 (option 1 of G66): in-house, no 
 - Licences: nothing is added to the app or the core at runtime; h5py, numpy and Python's zlib are used only offline to make the
   fixtures and are not distributed. G66b (the macOS bridge switch) deleted libmysofa and the zlib link and updated `THIRD_PARTY_NOTICES.md`. The spherical-to-Cartesian
   conversion in `core/src/sofa/sofa_file.cpp` follows the AES69 coordinate definition (x = r cos(el) cos(az), y = r cos(el) sin(az), z = r sin(el)).
+
+### E38 I10: upward compression (S32 core law, 16 Dec 2026)
+
+The upward mode of the compressor stage (`core/src/dyn_law.hpp`, `core/src/stages_dsp.cpp`) is new project code written from the
+design note in `docs/epics/E38.md` (I10) and the public sources below. No third-party source code was read or copied.
+
+- Sources of truth: D. Giannoulis, M. Massberg and J. D. Reiss, "Digital dynamic range compressor design - a tutorial and
+  analysis", J. Audio Eng. Soc. 60(6), 2012 (static curve with a quadratic soft knee, level-detector and smoothing structure;
+  the upward law is the same quadratic knee mirrored about the threshold); U. Zoelzer (ed.), DAFX: Digital Audio Effects, 2nd
+  ed., Wiley 2011, ch. 4 (dynamic range control, compressors, expanders and limiters); J. D. Reiss and A. McPherson, Audio
+  Effects: Theory, Implementation and Application, CRC Press 2014, ch. 6 (dynamics processing, including upward compression).
+  The floor (a noise gate on the lift) and the Mix (parallel compression) are the standard techniques in those texts.
+- Patent search (16 Dec 2026; project reading, not legal advice, no attorney), short and in-house as owner decision Q43
+  asked: upward compression, "upward compressor" and "parallel compression" with a lift ceiling and a noise floor are textbook
+  techniques (companders and upward-compression noise reduction date from the 1960s and 1970s, and the mirrored soft knee is in
+  the 2012 tutorial), so no claim is expected to read on a threshold-ratio-knee law with a maximum boost and an input floor. No
+  specific patent was found that claims this combination; the search was not exhaustive (no database beyond a browser search).
+- Licences: nothing is added to the app or the core at runtime; no dependency.

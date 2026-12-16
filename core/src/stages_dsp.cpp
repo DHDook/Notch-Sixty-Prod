@@ -31,6 +31,7 @@
 #include <cstring>
 
 #include "conv/nufir.hpp"
+#include "dyn_law.hpp"
 #include "fft.hpp"
 #include "halfband.hpp"
 #include "simd/simd.hpp"
@@ -162,11 +163,14 @@ struct Range {
 // ABI v35 (E28 S7b): [15] listen (0 off, 1 sidechain, 2 delta); expander [6] hold ms, [7] knee dB, [8] detector, [9] RMS
 // window ms, [10] sidechain high-pass Hz, [11] link %, [12] listen.
 constexpr uint32_t kMaxCompLookahead = 8192;  // 10 ms at 768 kHz is 7,680 frames
-constexpr Range kComp[17] = {{-96, 0, false}, {1, 100, false}, {0, 24, false}, {0.05f, 1000, false}, {1, 5000, false},
+constexpr Range kComp[20] = {{-96, 0, false}, {1, 100, false}, {0, 24, false}, {0.05f, 1000, false}, {1, 5000, false},
                              {-24, 24, false}, {0, 1, true},   {0, 1, true},   {0, 300, false},      {0, 1, true},
                              {0, 100, false},  {0, 100, false}, {0, 1, true},   {5, 200, false},
                              {0, static_cast<float>(kMaxCompLookahead), true}, {0, 2, true},
-                             {0, 64, true}};  // ABI v45 (E33 S13): [16] detector-excluded lane + 1 (0 none)
+                             {0, 64, true},   // ABI v45 (E33 S13): [16] detector-excluded lane + 1 (0 none)
+                             {0, 1, true},    // ABI v66 (E38 S32): [17] mode (0 downward, 1 upward)
+                             {0, 24, false},  // [18] upward max boost dB
+                             {-96, -30, false}};  // [19] upward floor dBFS
 constexpr Range kExp[16] = {{-120, 0, false}, {1, 20, false}, {-96, 0, false}, {0.05f, 1000, false}, {1, 5000, false},
                             {0, 1, true},     {0, 500, false}, {0, 24, false},  {0, 1, true},         {5, 200, false},
                             {0, 300, false},  {0, 100, false}, {0, 2, true},
@@ -188,7 +192,7 @@ uint32_t bandCountOf(uint32_t paramCount) { return paramCount >= 1 ? (paramCount
 
 bool paramOk(uint32_t kind, uint32_t idx, float v, double rate) {
     switch (kind) {
-        case N60_STAGE_COMPRESSOR: return idx < 17 && inRange(kComp[idx], v);
+        case N60_STAGE_COMPRESSOR: return idx < 20 && inRange(kComp[idx], v);
         case N60_STAGE_EXPANDER: return idx < 16 && inRange(kExp[idx], v);
         case N60_STAGE_DYN_EQ: {
             if (idx == 0) return v == 0.0f || v == 1.0f;
@@ -207,7 +211,7 @@ bool paramOk(uint32_t kind, uint32_t idx, float v, double rate) {
 // Which parameters may change on a published snapshot (the rest need a new topology).
 bool paramLive(uint32_t kind, uint32_t idx) {
     switch (kind) {
-        case N60_STAGE_COMPRESSOR: return idx <= 8 || (idx >= 10 && idx <= 13) || idx == 15;  // [16] excluded lane is topology
+        case N60_STAGE_COMPRESSOR: return idx <= 8 || (idx >= 10 && idx <= 13) || idx == 15 || (idx >= 17 && idx <= 19);  // [16] excluded lane is topology; [17]..[19] upward mode, boost, floor are live
         case N60_STAGE_EXPANDER: return idx <= 4 || (idx >= 6 && idx <= 12) || idx == 14;  // [13] lookahead sizes the ring at build
         case N60_STAGE_DYN_EQ: {
             if (idx == 0) return false;
@@ -230,7 +234,9 @@ struct CompLane {
     std::atomic<uint32_t> grNowBits;  // reduction at the end of the last block
     double meanSq;                    // ABI v34: RMS detector mean square of this lane's sidechain (double since E28 S7d: a 200 ms window at 384 kHz)
     uint32_t ringPos;                 // ABI v34: lookahead ring write position (the ring follows the struct)
-    double redDB;                     // E32 S5 (G8): the make-up-free reduction (dB, >= 0), smoothed with the gain's own pole, so a make-up edit never moves it
+    double redDB;                     // E32 S5 (G8): the make-up-free reduction (dB, >= 0), smoothed with the gain's own pole, so a make-up edit never moves it; in upward mode (ABI v66) the make-up-free lift (dB, >= 0)
+    std::atomic<uint32_t> boostMaxBits;  // ABI v66 (E38 S32): the largest lift (dB, >= 0) since the last read
+    std::atomic<uint32_t> boostNowBits;  // lift at the end of the last block
 };
 
 struct CompShared {
@@ -287,20 +293,7 @@ float rampSnap(float cur, float target, float c) {
 }
 
 float compTargetDb(float detDb, float thr, float slope, float knee, float makeup) {
-    const float over = detDb - thr;
-    float c = 0.0f;
-    if (knee <= 0.0f) {
-        if (over > 0.0f) c = slope * over;
-    } else {
-        const float half = knee * 0.5f;
-        if (over >= half) {
-            c = slope * over;
-        } else if (over > -half) {
-            const float k = over + half;
-            c = slope * k * k / (2.0f * knee);
-        }
-    }
-    return c + makeup;
+    return dynlaw::compression(detDb - thr, slope, knee) + makeup;  // E38 S32: the law lives in dyn_law.hpp
 }
 
 // E28 S7d, G35: a lookahead ring as block passes. Reads the oldest `n` samples into `out` and writes `in` (non-finite values
@@ -339,13 +332,17 @@ void runCompressorX(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fr
     const float *p = paramsOf(h, r);
     const double rate = h->sampleRate;
     const float thr = p[0], ratio = p[1], knee = p[2], makeup = p[5], hpHz = p[8];
-    const bool feedback = p[6] >= 0.5f, pdr = p[7] >= 0.5f, linked = p[9] >= 0.5f, rms = p[12] >= 0.5f;
+    // ABI v66 (E38 S32): the 20-value block adds the upward mode; upward always detects feed-forward.
+    const bool upward = r.paramCount >= 20 && p[17] >= 0.5f;
+    const float maxBoost = r.paramCount >= 20 ? p[18] : 0.0f, floorDb = r.paramCount >= 20 ? p[19] : -60.0f;
+    const bool feedback = p[6] >= 0.5f && !upward, pdr = p[7] >= 0.5f, linked = p[9] >= 0.5f, rms = p[12] >= 0.5f;
     const float mixT = p[10] * 0.01f, linkT = p[11] * 0.01f;
     const uint32_t ringLen = static_cast<uint32_t>(p[14]);
     const bool hasListen = r.paramCount >= 16;
     const float listenMode = hasListen ? p[15] : 0.0f;
     const float sideT = listenMode == 1.0f ? 1.0f : 0.0f, deltaT = listenMode == 2.0f ? 1.0f : 0.0f;
     const float slope = 1.0f / ratio - 1.0f;
+    const float upS = 1.0f - 1.0f / ratio;  // E38 S32: the upward law's s
     const double atk = poleD(rate, p[3]), rel = poleD(rate, p[4]);
     const double fast = poleD(rate, std::max(p[4] * 0.5f, 1.0f)), slow = poleD(rate, std::min(p[4] * 2.0f, 5000.0f));
     const double rmsC = poleD(rate, p[13]);
@@ -425,18 +422,23 @@ void runCompressorX(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fr
                 CompLane &gs = *st[l];
                 // ABI v45: the excluded lane (the LFE) is detected as the group's loudest, so it takes the group's gain.
                 const float det = std::min(l == exLane ? loudest : link * loudest + (1.0f - link) * level[l], 1e6f);
-                const float target = compTargetDb(lin2db(det, 1e-12f), thr, slope, knee, makeup);
+                const float detLevel = lin2db(det, 1e-12f);
+                const float target = upward ? dynlaw::upwardBoost(detLevel, thr, upS, knee, maxBoost, floorDb) + makeup
+                                            : compTargetDb(detLevel, thr, slope, knee, makeup);
                 double cf;
                 if (target < gs.gainDB) {
                     cf = atk;
                 } else if (pdr) {
-                    const double depth = std::clamp(-gs.gainDB / 12.0, 0.0, 1.0);
+                    // Upward (ABI v66): the depth is the lift, since the gain is above the make-up there, not below 0 dB.
+                    const double depth = upward ? std::clamp((gs.gainDB - double(makeup)) / 12.0, 0.0, 1.0)
+                                                : std::clamp(-gs.gainDB / 12.0, 0.0, 1.0);
                     cf = fast + depth * (slow - fast);
                 } else {
                     cf = rel;
                 }
                 gs.gainDB = target + cf * (gs.gainDB - target);
-                const double wantRed = double(makeup) - double(target);  // E32 S5 (G8): the same recursion on the make-up-free target
+                // E32 S5 (G8): the same recursion on the make-up-free target; upward: on the make-up-free lift.
+                const double wantRed = upward ? double(target) - double(makeup) : double(makeup) - double(target);
                 gs.redDB = wantRed + cf * (gs.redDB - wantRed);
                 grMax[g] = std::max(grMax[g], gs.redDB);
                 gainA[l][c] = db2lin(gs.gainDB);
@@ -488,6 +490,18 @@ void runCompressorX(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fr
         heal(st[l]->redDB);
         nowDb[l / per] = std::max(nowDb[l / per], st[l]->redDB);  // E32 S4 (R8), S5 (G8)
     }
+    if (upward) {
+        // ABI v66: the lift is published as boostNow and boostMax; the reduction reads 0.
+        for (uint32_t g = 0; g < groups; ++g) {
+            for (uint32_t k = 0; k < per; ++k) {
+                CompLane &ln = *st[g * per + k];
+                atomicMaxFloat(ln.boostMaxBits, static_cast<float>(std::max(0.0, grMax[g])));
+                ln.boostNowBits.store(floatToBits(static_cast<float>(std::max(0.0, nowDb[g]))), std::memory_order_relaxed);
+                ln.grNowBits.store(0u, std::memory_order_relaxed);
+            }
+        }
+        return;
+    }
     // Every lane of a group reads the group's deepest reduction, as the shared gain did.
     const double *const nowPtr = nowDb;
     for (uint32_t g = 0; g < groups; ++g) {
@@ -495,6 +509,7 @@ void runCompressorX(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t fr
             CompLane &ln = *st[g * per + k];
             atomicMaxFloat(ln.grMaxBits, static_cast<float>(std::max(0.0, grMax[g])));
             ln.grNowBits.store(floatToBits(static_cast<float>(std::max(0.0, nowPtr[g]))), std::memory_order_relaxed);
+            ln.boostNowBits.store(0u, std::memory_order_relaxed);  // ABI v66: no lift in downward mode
         }
     }
 }
@@ -1573,6 +1588,13 @@ bool readDspDynamics(SnapHeader *h, const StageRec &r, uint32_t lane, n60_dynami
     out->kind = r.kind;
     out->grMaxDb = bitsToFloat(maxBits->exchange(0, std::memory_order_relaxed));
     out->grNowDb = bitsToFloat(nowBits->load(std::memory_order_relaxed));
+    out->boostNowDb = 0.0f;  // ABI v66 (E38 S32): the upward compressor's lift
+    out->boostMaxDb = 0.0f;
+    if (r.kind == N60_STAGE_COMPRESSOR) {
+        CompLane *cl = reinterpret_cast<CompLane *>(st);
+        out->boostMaxDb = bitsToFloat(cl->boostMaxBits.exchange(0, std::memory_order_relaxed));
+        out->boostNowDb = bitsToFloat(cl->boostNowBits.load(std::memory_order_relaxed));
+    }
     out->inTruePeak = 0.0f;
     out->outTruePeak = 0.0f;
     out->guardActive = 0;
@@ -1621,7 +1643,7 @@ n60_status validateDspStage(const n60_stage_desc &s, double rate, uint32_t outCh
     uint32_t expected = 0;
     switch (s.kind) {
         case N60_STAGE_COMPRESSOR:
-            if (s.paramCount != 10 && s.paramCount != 15 && s.paramCount != 16 && s.paramCount != 17) return N60_STATUS_BAD_ARGUMENT;
+            if (s.paramCount != 10 && s.paramCount != 15 && s.paramCount != 16 && s.paramCount != 17 && s.paramCount != 20) return N60_STATUS_BAD_ARGUMENT;
             expected = s.paramCount;
             break;
         case N60_STAGE_EXPANDER:
