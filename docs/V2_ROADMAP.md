@@ -471,6 +471,9 @@ goes in the menu bar remote. The E30 wording at the time of parking:
   MIDI or OSC control (the E16 local API covers integrations).
 - E35's filter method (owner, 17 Nov 2026; end-state review): look again at the regularisation calculated per frequency that E35 avoids (`docs/epics/E35.md` decision 3) once US 9,167,344 ends on 18 Apr 2032, with a patent attorney's check first, because Google's US 11,589,162 runs to about November 2039.
 
+- Compressor "Both" mode (owner, 16 Dec 2026; E38 I10 Q39): revisit a combined downward-and-upward compressor
+  (downward above one threshold, upward below a second, above the noise floor). v1 ships one mode at a time.
+
 ## How to start
 
 1. The owner says which epic to start (or the whole first wave).
