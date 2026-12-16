@@ -23,6 +23,8 @@ final class ControlServiceTests: XCTestCase {
         var quietZoneStatus = "Off"
         var roomTreatmentStatus = "Off"
         var systemRefusal: String?
+        /// E38 S31: when set, `selectSystem` reports this instead of applying.
+        var systemOutcome: SystemSwitchOutcome?
         var calls: [String] = []
         var startError: Error?
 
@@ -46,14 +48,15 @@ final class ControlServiceTests: XCTestCase {
         }
         func setRoomCorrection(_ enabled: Bool) throws { calls.append("rc \(enabled)"); isRoomCorrectionEnabled = enabled }
         func selectPreset(_ id: UUID) async throws { calls.append("preset"); selectedPresetID = id }
-        func selectSystem(_ id: UUID) async -> String? {
+        func selectSystem(_ id: UUID) async -> SystemSwitchOutcome {
             events.append("begin system")
             await gate?("system")
             calls.append("system")
             events.append("end system")
-            if let systemRefusal { return systemRefusal }
+            if let systemOutcome { return systemOutcome }
+            if let systemRefusal { return .refused(systemRefusal) }
             selectedSystemID = id
-            return nil
+            return .applied
         }
     }
 
@@ -208,6 +211,23 @@ final class ControlServiceTests: XCTestCase {
         host.systemRefusal = "Stop processing before selecting Desk; it is associated with a different output device."
         let result = await service.perform(.selectSystem(system.id))
         XCTAssertEqual(result.refusalReason, host.systemRefusal)
+    }
+
+    /// E38 S31 (G132): each outcome the host reports maps to one result; a superseded select is not a refusal.
+    func testEverySystemOutcomeMapsToOneResult() async {
+        let cases: [(SystemSwitchOutcome, ControlResult)] = [
+            (.applied, .done), (.superseded, .superseded), (.notFound, .refused(ControlRefusal.unknownSystem)),
+            (.refused("Nope."), .refused("Nope.")),
+        ]
+        for (outcome, expected) in cases {
+            let (host, service) = make()
+            let system = ControlSystemInfo(id: UUID(), name: "Desk", outputUID: nil)
+            host.systems = [system]
+            host.systemOutcome = outcome
+            let result = await service.perform(.selectSystem(system.id))
+            XCTAssertEqual(result, expected, "\(outcome)")
+        }
+        XCTAssertNil(ControlResult.superseded.refusalReason)
     }
 
     func testStatusSnapshotReadsTheHostAndTheTreatmentsAreReadOnlyText() async {

@@ -15,6 +15,17 @@ import Foundation
 //
 // Realtime impact: none (control plane, main actor; the design is a pure function on a detached task). Allocation: the
 // tap arrays. Sample rates: the design key carries the session rate. Reset: a superseded request applies nothing.
+/// E38 I9 S31 (G132): what a Playback System select did, from the call itself and never from shared state, which a
+/// newer switch may already have changed.
+enum SystemSwitchOutcome: Equatable, Sendable {
+    case applied
+    /// A newer switch replaced this one while it designed; nothing was applied by this call.
+    case superseded
+    case notFound
+    /// Nothing the caller asked for was applied (a hardware-mapping safe-select or a failed apply); plain reason.
+    case refused(String)
+}
+
 extension ProductProfileController {
     /// Designs, off the main actor, the FIRs that applying `content` and `system` would design on it. Either may be nil
     /// (what is running stays). A failed design is left to the synchronous apply, which reports it.
@@ -32,21 +43,21 @@ extension ProductProfileController {
     /// again just before the apply and the design repeated (at most `maxRedesigns` times, then the apply designs it).
     static let maxRedesigns = 3
 
-    func selectSystemProfileOffMain(_ id: UUID) async {
-        guard let profile = systemProfiles.first(where: { $0.id == id }) else { return }
+    @discardableResult
+    func selectSystemProfileOffMain(_ id: UUID) async -> SystemSwitchOutcome {
+        guard let profile = systemProfiles.first(where: { $0.id == id }) else { return .notFound }
         guard hardwareMappingRequirement(for: id) == nil else {
-            selectSystemProfile(id)  // refused or safe-selected without an engine apply: nothing to design
-            return
+            return selectSystemProfile(id)  // refused or safe-selected without an engine apply: nothing to design
         }
         systemSwitchRevision &+= 1
         let revision = systemSwitchRevision
         for _ in 0..<Self.maxRedesigns {
             await prepareEQDesignOffMain(system: profile.state)
-            guard revision == systemSwitchRevision else { return }
+            guard revision == systemSwitchRevision else { return .superseded }
             var landed = profile.state.playback.applying(to: engine.playbackControlConfiguration)
             landed.globalBypassed = engine.globalDSPBypassedAfterPending
             if !engine.eqFIRDesignNeeded(rendering: engine.renderStereoEQConfiguration, playback: landed) { break }
         }
-        selectSystemProfile(id)
+        return selectSystemProfile(id)
     }
 }

@@ -24,6 +24,9 @@ enum ControlResult: Equatable, Sendable {
     case status(ControlStateSnapshot)
     /// Nothing changed; `reason` is plain text fit to show the user.
     case refused(String)
+    /// E38 S31 (G132): not applied because the user's newer Playback System choice replaced it. Not a refusal: the
+    /// command did no harm, so intents, hotkeys and the widget treat it as success.
+    case superseded
 
     var refusalReason: String? {
         if case .refused(let reason) = self { return reason }

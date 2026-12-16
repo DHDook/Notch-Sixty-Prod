@@ -182,7 +182,7 @@ final class HotkeysAndMediaKeysTests: XCTestCase {
         func setBypassed(_ bypassed: Bool) throws { calls.append("bypass \(bypassed)"); isBypassed = bypassed }
         func setRoomCorrection(_ enabled: Bool) throws { calls.append("rc \(enabled)"); isRoomCorrectionEnabled = enabled }
         func selectPreset(_ id: UUID) async throws { calls.append("preset"); selectedPresetID = id }
-        func selectSystem(_ id: UUID) -> String? { nil }
+        func selectSystem(_ id: UUID) async -> SystemSwitchOutcome { .applied }
     }
 
     private struct Rig {

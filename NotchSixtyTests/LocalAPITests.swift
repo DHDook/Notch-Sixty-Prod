@@ -287,6 +287,25 @@ final class LocalAPITests: XCTestCase {
             ["volume 0.25", "volume 0.3", "mute true", "mute false", "bypass true", "rc true", "preset", "system", "stop"])
     }
 
+    /// E38 S31 (G132): a superseded select is a success that says so; a refusal stays 409.
+    func testSupersededSystemSelectAnswers200WithTheFlagAndARefusalStays409() async {
+        let rig = rig()
+        let system = UUID()
+        rig.host.systems = [ControlSystemInfo(id: system, name: "Desk", outputUID: "desk")]
+        rig.host.lifecycleState = .running
+        rig.host.systemOutcome = .superseded
+        let body = "{\"id\":\"\(system.uuidString)\"}"
+        let superseded = await call(rig, "POST", "/v1/system", body: body)
+        XCTAssertEqual(superseded.status, 200)
+        XCTAssertEqual(json(superseded)["ok"] as? Bool, true)
+        XCTAssertEqual(json(superseded)["superseded"] as? Bool, true)
+        XCTAssertNotNil(json(superseded)["state"])
+        rig.host.systemOutcome = .refused("Nope.")
+        let refused = await call(rig, "POST", "/v1/system", body: body)
+        XCTAssertEqual(refused.status, 409)
+        XCTAssertNil(json(refused)["superseded"])
+    }
+
     func testRefusalsAndBadBodiesAreReturnedNotApplied() async {
         let rig = rig()
         rig.host.lifecycleState = .running

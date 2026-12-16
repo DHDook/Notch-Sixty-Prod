@@ -1701,10 +1701,11 @@ final class ProductProfileController: ObservableObject {
         }
     }
 
-    func selectSystemProfile(_ id: UUID) {
+    @discardableResult
+    func selectSystemProfile(_ id: UUID) -> SystemSwitchOutcome {
         systemSwitchRevision &+= 1  // E38 S29: a switch still designing off the main actor is superseded by this one
         guard let profile = systemProfiles.first(where: { $0.id == id }) else {
-            return
+            return .notFound
         }
         if hardwareMappingRequirement(for: profile.id) != nil {
             // Safe-select the restored profile so the user can inspect/remap
@@ -1715,15 +1716,17 @@ final class ProductProfileController: ObservableObject {
                     profile: profile.name
                 ).localizedDescription
             persist()
-            return
+            return .refused(lastErrorDescription ?? ControlRefusal.unknownSystem)
         }
         do {
             try applySystemState(profile.state, profileName: profile.name)
             selectedSystemProfileID = profile.id
             lastErrorDescription = nil
             persist()
+            return .applied
         } catch {
             lastErrorDescription = error.localizedDescription
+            return .refused(error.localizedDescription)
         }
     }
 

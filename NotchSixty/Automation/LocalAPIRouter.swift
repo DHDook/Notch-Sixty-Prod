@@ -149,6 +149,8 @@ final class LocalAPIRouter {
         switch await service.perform(built) {
         case .done, .status:
             return .response(.json(200, ["ok": true, "state": Self.object(service.snapshot)]))
+        case .superseded:
+            return .response(.json(200, ["ok": true, "superseded": true, "state": Self.object(service.snapshot)]))
         case .refused(let reason):
             if reason == ControlRefusal.notAvailable {
                 return .response(.error(503, code: "not_available", message: reason))
