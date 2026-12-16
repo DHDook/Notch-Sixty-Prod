@@ -2432,6 +2432,8 @@ final class ProductProfileController: ObservableObject {
     /// faded publish of the final graph. `bestEffort` is the rollback: no validation, and a refused setter
     /// does not stop the ones after it. Never selects an output and never reads or sets an arm.
     func applySystemEngineState(_ state: PlaybackSystemState, bestEffort: Bool = false) throws {
+        // E39 S5 (G7): the stored group (arrangement, else routing) is the transport's; the engine ignores it with the flag off.
+        engine.setOutputGroup(state.systemArrangement?.outputs.group ?? state.speakerRouting?.outputGroup)
         if !bestEffort {
             if state.outputRouting?.enabled == true, state.outputDeviceProfile?.enabled == true {
                 throw OutputDeviceProfileError.legacyPhysicalRoutingConflict

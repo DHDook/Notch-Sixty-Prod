@@ -12,6 +12,10 @@ protocol AudioHardwareEvents: AnyObject {
     var onDidWake: (() -> Void)? { get set }
     func start() throws
     func monitorSampleRate(of deviceID: AudioDeviceID?) throws
+    /// E39 S5: also reports a nominal-rate change on every other member of an output group through
+    /// `onSelectedOutputSampleRateChanged`. Replaces any earlier member watch; `removeSelectedOutputSampleRateMonitor`
+    /// removes it.
+    func monitorMemberSampleRates(of deviceIDs: [AudioDeviceID]) throws
     /// Removes the selected-output listeners: the sample rate and the exclusive-access watch.
     func removeSelectedOutputSampleRateMonitor()
     /// E23 S8: watches the device's exclusive (hog) owner; `onChange` runs on the main queue. Replaces any earlier watch;
@@ -25,6 +29,7 @@ protocol AudioHardwareEvents: AnyObject {
 extension AudioHardwareEvents {
     // Fakes that do not model exclusive access see a device that is always free.
     func monitorExclusiveAccess(of deviceID: AudioDeviceID, onChange: @escaping () -> Void) throws {}
+    func monitorMemberSampleRates(of deviceIDs: [AudioDeviceID]) throws {}
     func exclusiveAccessOwner(of deviceID: AudioDeviceID) -> pid_t? { nil }
 }
 
@@ -43,6 +48,8 @@ final class AudioHardwareEventMonitor {
     private var hogModeListener: AudioObjectPropertyListenerBlock?
     private var hogModeDeviceID: AudioDeviceID?
     private var notificationTokens: [NSObjectProtocol] = []
+    /// E39 S5: nominal-rate listeners on the other members of an output group.
+    private var memberRateListeners: [AudioDeviceID: AudioObjectPropertyListenerBlock] = [:]
 
     func start() throws {
         try installDeviceListListener()
@@ -74,6 +81,34 @@ final class AudioHardwareEventMonitor {
         }
         monitoredOutputDeviceID = deviceID
         sampleRateListener = listener
+    }
+
+    func monitorMemberSampleRates(of deviceIDs: [AudioDeviceID]) throws {
+        removeMemberRateMonitors()
+        for deviceID in deviceIDs where deviceID != monitoredOutputDeviceID {
+            var address = Self.nominalRateAddress
+            let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.onSelectedOutputSampleRateChanged?() }
+            let status = AudioObjectAddPropertyListenerBlock(deviceID, &address, DispatchQueue.main, listener)
+            guard status == noErr else {
+                removeMemberRateMonitors()
+                throw CoreAudioTransportError.operationFailed(operation: "install member sample-rate listener", status: status)
+            }
+            memberRateListeners[deviceID] = listener
+        }
+    }
+
+    private static let nominalRateAddress = AudioObjectPropertyAddress(
+        mSelector: kAudioDevicePropertyNominalSampleRate,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain
+    )
+
+    private func removeMemberRateMonitors() {
+        for (deviceID, listener) in memberRateListeners {
+            var address = Self.nominalRateAddress
+            AudioObjectRemovePropertyListenerBlock(deviceID, &address, DispatchQueue.main, listener)
+        }
+        memberRateListeners.removeAll()
     }
 
     func monitorExclusiveAccess(of deviceID: AudioDeviceID, onChange: @escaping () -> Void) throws {
@@ -114,6 +149,7 @@ final class AudioHardwareEventMonitor {
 
     func removeSelectedOutputSampleRateMonitor() {
         removeExclusiveAccessMonitor()
+        removeMemberRateMonitors()
         guard let deviceID = monitoredOutputDeviceID, let sampleRateListener else {
             monitoredOutputDeviceID = nil
             self.sampleRateListener = nil

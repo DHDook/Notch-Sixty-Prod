@@ -67,6 +67,10 @@ extension ProductProfileController {
         if target.systemArrangement != previousArrangement {
             try replaceSelectedSystemArrangement(target.systemArrangement)
         }
+        // E39 S5 (G7): the transport plays this group with its leader as the reference device. Stored before the routing
+        // so a running session rebuilds once, from both.
+        let previousGroup = engine.recovery.publishedOutputGroup
+        engine.setOutputGroup(document.group)
         guard target.speakerRouting != previousRouting else { return }
         // E39 S4 (G3): the engine refuses a routing that reads sub lanes while bass management is off (and bass management
         // on with no sub lanes), so both are written in one go: switching it on comes before the routing, off after it.
@@ -78,6 +82,7 @@ extension ProductProfileController {
             try engine.replaceSpeakerRoutingConfiguration(target.speakerRouting)
             if !bassFirst, bass != previousBass { try replaceSelectedSystemBassManagement(bass) }
         } catch {
+            engine.setOutputGroup(previousGroup)
             if bass != previousBass { try? replaceSelectedSystemBassManagement(previousBass) }
             try? engine.replaceSpeakerRoutingConfiguration(previousRouting)
             try? replaceSelectedSystemArrangement(previousArrangement)
