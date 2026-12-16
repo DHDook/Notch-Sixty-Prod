@@ -334,26 +334,56 @@ final class LocalAPITests: XCTestCase {
     }
 
     final class RawClient: @unchecked Sendable {
-        let connection: NWConnection
+        private(set) var connection: NWConnection
+        private let port: UInt16
+        private let host: String
+        private let parameters: NWParameters
         private(set) var received = Data()
         private(set) var closed = false
 
         init(port: UInt16, host: String = "127.0.0.1", parameters: NWParameters = .tcp) {
-            connection = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!, using: parameters)
+            self.port = port
+            self.host = host
+            self.parameters = parameters
+            connection = Self.makeConnection(host: host, port: port, parameters: parameters)
         }
 
-        func connect() async -> Bool {
+        private static func makeConnection(host: String, port: UInt16, parameters: NWParameters) -> NWConnection {
+            NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!, using: parameters)
+        }
+
+        /// Connects once. Under parallel XCTest workers Network.framework can report `.waiting` or `.failed` for a
+        /// loopback path that is still being evaluated, so a `.waiting` state is given `waitingGrace` to turn `.ready`
+        /// before the attempt counts as failed.
+        private func connectOnce(waitingGrace: TimeInterval) async -> Bool {
             await withCheckedContinuation { continuation in
                 let once = OnceBox()
-                connection.stateUpdateHandler = { state in
+                connection.stateUpdateHandler = { [connection] state in
                     switch state {
                     case .ready: if once.claim() { continuation.resume(returning: true) }
-                    case .failed, .cancelled, .waiting: if once.claim() { continuation.resume(returning: false) }
+                    case .failed, .cancelled: if once.claim() { continuation.resume(returning: false) }
+                    case .waiting:
+                        DispatchQueue.global().asyncAfter(deadline: .now() + waitingGrace) {
+                            if once.claim() { connection.cancel(); continuation.resume(returning: false) }
+                        }
                     default: break
                     }
                 }
                 connection.start(queue: .global())
             }
+        }
+
+        /// Connects (defaults: one attempt, `.waiting` counts as failure, as the refusal tests need), retrying with a fresh connection when an attempt fails (an `NWConnection` cannot be restarted).
+        func connect(attempts: Int = 1, waitingGrace: TimeInterval = 0) async -> Bool {
+            for attempt in 0..<attempts {
+                if attempt > 0 {
+                    connection.cancel()
+                    connection = Self.makeConnection(host: host, port: port, parameters: parameters)
+                    try? await Task.sleep(for: .milliseconds(50 * attempt))
+                }
+                if await connectOnce(waitingGrace: waitingGrace) { return true }
+            }
+            return false
         }
 
         func startReading() {
@@ -405,7 +435,7 @@ final class LocalAPITests: XCTestCase {
         let port = try XCTUnwrap(server.port)
 
         let client = RawClient(port: port)
-        let connected = await client.connect()
+        let connected = await client.connect(attempts: 5, waitingGrace: 2)
         XCTAssertTrue(connected)
         client.startReading()
         client.send(httpGet("/v1/status", token: rig.token))
@@ -421,7 +451,8 @@ final class LocalAPITests: XCTestCase {
         client.cancel()
 
         let bad = RawClient(port: port)
-        _ = await bad.connect()
+        let badConnected = await bad.connect(attempts: 5, waitingGrace: 2)
+        XCTAssertTrue(badConnected)
         bad.startReading()
         bad.send("GET /v1/status HTTP/1.1\r\n\r\n")
         let unauthorised = await bad.waitFor { bad.text.hasPrefix("HTTP/1.1 401") }
@@ -429,7 +460,8 @@ final class LocalAPITests: XCTestCase {
         bad.cancel()
 
         let chunked = RawClient(port: port)
-        _ = await chunked.connect()
+        let chunkedConnected = await chunked.connect(attempts: 5, waitingGrace: 2)
+        XCTAssertTrue(chunkedConnected)
         chunked.startReading()
         chunked.send("POST /v1/mute HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n")
         let refused = await chunked.waitFor { chunked.text.hasPrefix("HTTP/1.1 501") }
