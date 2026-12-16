@@ -51,12 +51,9 @@ final class ProductControlHost: ControlHost {
     func setRoomCorrection(_ enabled: Bool) throws { try engine.setRoomCorrectionEnabled(enabled) }
     func selectPreset(_ id: UUID) async throws { try await product.selectContentPreset(id) }
 
-    func selectSystem(_ id: UUID) async -> String? {
+    /// E38 S31 (G132): the outcome of this call, never a re-read of the shared selection or error text.
+    func selectSystem(_ id: UUID) async -> SystemSwitchOutcome {
         await profiles.selectSystemProfileOffMain(id)  // E38 S29 (G124)
-        guard profiles.selectedSystemProfileID == id, profiles.lastErrorDescription == nil else {
-            return profiles.lastErrorDescription ?? ControlRefusal.unknownSystem
-        }
-        return nil
     }
 }
 

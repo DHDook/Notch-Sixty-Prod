@@ -47,8 +47,8 @@ protocol ControlHost: AnyObject {
     func setBypassed(_ bypassed: Bool) async throws
     func setRoomCorrection(_ enabled: Bool) throws
     func selectPreset(_ id: UUID) async throws
-    /// Returns nil on success or the plain reason it was refused.
-    func selectSystem(_ id: UUID) async -> String?
+    /// What this select did (E38 S31): applied, superseded by a newer switch, unknown, or refused with a plain reason.
+    func selectSystem(_ id: UUID) async -> SystemSwitchOutcome
 }
 
 /// A clock the snapshot coalescer reads, so tests control time.
@@ -183,7 +183,12 @@ final class ControlService {
                 if !host.isFollowingOutput, let bound = system.outputUID, bound != host.selectedOutputUID {
                     return .refused(ControlRefusal.otherOutput(host.outputName(forUID: bound) ?? "another output"))
                 }
-                if let reason = await host.selectSystem(id) { return .refused(reason) }
+                switch await host.selectSystem(id) {
+                case .applied: break
+                case .superseded: return .superseded
+                case .notFound: return .refused(ControlRefusal.unknownSystem)
+                case .refused(let reason): return .refused(reason)
+                }
             }
             return .done
         } catch {
