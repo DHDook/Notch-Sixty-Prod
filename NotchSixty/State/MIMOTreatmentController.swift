@@ -377,6 +377,8 @@ final class MIMOTreatmentController: ObservableObject {
 
     func design() async {
         guard isAvailable else { phase = .failed(MIMORoomTreatmentCoreDesignError.featureOff.localizedDescription); return }
+        // E39 S7: refused at design on a group that is not on one clock (checked again at arm).
+        if let reason = host.treatmentContext().outputGroupClockRefusal { phase = .failed(reason); return }
         phase = .designing
         permitRefusals = []
         armMessage = nil

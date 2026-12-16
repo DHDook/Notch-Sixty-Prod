@@ -33,6 +33,8 @@ enum ActiveQuietZoneControllerError:
     case receiverBassUndeclared
     /// E26 S5: a subwoofer is in the anti-noise path and `SubAwareAncReadiness` (or the multi-seat rule) refuses.
     case subAwareRefused(String)
+    /// E39 S7: a multi-device output group whose devices do not share one clock.
+    case independentGroupClocks(String)
 
     var errorDescription: String? {
         switch self {
@@ -57,7 +59,7 @@ enum ActiveQuietZoneControllerError:
             return "The physical error microphone measured a cancellation regression, so Active Quiet Zone was fault-faded and latched."
         case .receiverBassUndeclared:
             return TwoChannelAncArming.undeclaredReceiverRefusal
-        case .subAwareRefused(let message):
+        case .subAwareRefused(let message), .independentGroupClocks(let message):
             return message
         }
     }
@@ -860,6 +862,7 @@ final class ActiveQuietZoneController: ObservableObject {
         _ = try calibration.validated(against: project)
         guard (20...150).contains(requestedSpatialSurveyFrequencyHz)
         else { throw ActiveQuietZoneSpatialError.invalidSurvey }
+        if let reason = engine.outputGroupClockRefusal { throw ActiveQuietZoneControllerError.independentGroupClocks(reason) }
         try ambient.setQuietZoneObservationDemand(true)
         surveyCaptures = []
         spatialSurveyProgress = 0
@@ -1134,7 +1137,8 @@ final class ActiveQuietZoneController: ObservableObject {
             howlGuardTripCount: engine.liveTreatmentHowlTripCount,
             bassPathFingerprint: bassConditioningActive ? ancBassPathState.fingerprint.value : nil,
             outputIsWireless: WirelessOutputPolicy.applies(
-                engine.selectedOutputDevice?.transport, flagOn: FeatureFlags().isEnabled(.followOutput))
+                engine.selectedOutputDevice?.transport, flagOn: FeatureFlags().isEnabled(.followOutput)),
+            outputGroupClockRefusal: engine.outputGroupClockRefusal
         )
     }
 
@@ -1203,6 +1207,7 @@ final class ActiveQuietZoneController: ObservableObject {
     func start() throws {
         try synchronizeSelectedPlaybackSystem()
         guard configuration.enabled else { return }
+        if let reason = engine.outputGroupClockRefusal { throw ActiveQuietZoneControllerError.independentGroupClocks(reason) }
 
         try ambient.setQuietZoneObservationDemand(true)
         task?.cancel()
