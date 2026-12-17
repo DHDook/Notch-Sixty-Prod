@@ -81,6 +81,8 @@ final class MIMOGraphTreatment: ObservableObject {
         var selfQualificationBinding = ""
         /// E15 S6: the output is wireless and `e15.follow-output` is on; arming is refused with `.wirelessOutput`.
         var outputIsWireless = false
+        /// E39 S7: `OutputGroupClockGate` refusal for a group not on one clock; nil otherwise.
+        var outputGroupClockRefusal: String? = nil
     }
 
     let arm = LiveTreatmentArm(feature: .mimoRoomTreatment)
@@ -326,7 +328,8 @@ final class MIMOGraphTreatment: ObservableObject {
         // The master volume is common to every lane and never disarms, so the gain the switch compares is pinned.
         LiveTreatmentEnvironment(
             outputDeviceUID: context.outputDeviceUID, sampleRate: context.sampleRate, engineRunning: context.engineRunning,
-            inputAvailable: true, outputGainDB: 0, outputIsWireless: context.outputIsWireless)
+            inputAvailable: true, outputGainDB: 0, outputIsWireless: context.outputIsWireless,
+            outputGroupClockRefusal: context.outputGroupClockRefusal)
     }
 
     private func didDisarm(_ reason: LiveTreatmentDisarmReason) {

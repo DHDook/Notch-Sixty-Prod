@@ -813,7 +813,7 @@ ANC and MIMO only on shared clocks. Flag `e39.multi-dac`, graduated in S8, remov
 - [x] S4 `e39/setup-flow-groups`: Full setup groups and sub on another device; Simple setup points to Full setup
 - [ ] S5 `e39/group-transport` (needs-owner): common rate and buffer on every member; whole-group recovery
 - [ ] S6 `e39/group-offset-and-measurement` (needs-owner): start-time offset check; measurement and correction through the group
-- [ ] S7 `e39/group-anc-mimo-gate` (needs-owner): Quiet Zone and live MIMO only on shared-clock groups
+- [x] S7 `e39/group-anc-mimo-gate` (needs-owner): Quiet Zone and live MIMO only on shared-clock groups
 - [ ] S8 `e39/ship`: group health on Dashboard and Audio Path, end-to-end test, flag graduated
 
 ### E23 Legacy engine removal
