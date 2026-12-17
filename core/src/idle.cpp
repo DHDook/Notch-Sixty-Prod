@@ -158,6 +158,7 @@ uint32_t compressorTail(const SnapHeader *h, const StageRec &r) {
     const bool prog = r.paramCount > 7 && p[7] >= 0.5f;
     double ms = (prog ? kProgramReleaseFactor : 1.0) * rel;
     if (r.paramCount > 6 && p[6] >= 0.5f) ms = std::max(ms, atk);
+    if (r.paramCount >= 20 && p[17] >= 0.5f) ms = std::max(ms, atk);  // ABI v66: upward is feed-forward; the lift falls at Attack, rises at Release
     const double window = (r.paramCount > 13 && p[12] >= 0.5f) ? p[13] : 0.0;
     const double hp = (r.paramCount > 8 && p[8] > 0.0f) ? 2.0 * biquadDecay(p[8], 0.7071, rate) : 0.0;  // side-chain high-pass
     return clampFrames(releaseTail(h, ms, r.paramCount >= 15 ? static_cast<uint32_t>(p[14]) : 0u) + kDetectorTau * msFrames(window, rate) + hp, rate);

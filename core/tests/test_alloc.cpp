@@ -432,6 +432,47 @@ int main() {
         n60_graph_retire(g);
     }
 
+    // E38 I10 S32 (ABI v66): the upward compressor (20 values) with live mode, boost and floor edits, a lookahead ring and a
+    // readback: the realtime call, the live post and the readback allocate and free nothing.
+    for (double rate : rates) {
+        constexpr uint32_t N = 512;
+        float comp[20] = {-30, 2, 6, 1, 100, 0, 0, 1, 80, 1, 50, 0, 1, 20, 240, 0, 0, 1, 10, -60};
+        n60_stage_desc st[1] = {stage(N60_STAGE_COMPRESSOR, 1, N60_LANE_ALL, comp, 20)};
+        n60_graph_desc d{};
+        d.structSize = sizeof d;
+        d.abiVersion = N60_GRAPH_ABI_VERSION;
+        d.sampleRate = rate;
+        d.maxBlockFrames = N;
+        d.inputChannels = d.outputChannels = 2;
+        d.stages = st;
+        d.stageCount = 1;
+        n60_graph *g = nullptr;
+        { const n60_status bs = n60_graph_build(&d, &g); CHECK(bs == N60_STATUS_OK, "build upward compressor (status %d)", static_cast<int>(bs)); }
+        float l[N], r[N], ol[N], orr[N];
+        for (uint32_t i = 0; i < N; i++) { l[i] = 0.01f * std::sin(0.05f * i); r[i] = 0.02f * std::cos(0.07f * i); }
+        const float *in[2] = {l, r};
+        float *out[2] = {ol, orr};
+        for (int round = 0; round < 20; round++) {
+            n60_param_record rec[4] = {{1, 17, static_cast<float>(round & 1), 0},
+                                       {1, 18, static_cast<float>(round % 25), 0},
+                                       {1, 19, -96.0f + static_cast<float>(round * 3), 0},
+                                       {1, 0, -50.0f + static_cast<float>(round), 0}};
+            CHECK(n60_graph_post_params(g, rec, 4) == N60_STATUS_OK, "post upward edits");
+            allocs = 0;
+            frees = 0;
+            armed = true;
+            n60_status s2 = n60_graph_process(g, in, out, N);
+            n60_dynamics_readback rb{};
+            rb.structSize = sizeof rb;
+            s2 = static_cast<n60_status>(s2 | n60_graph_read_dynamics(g, 1, 0, &rb));
+            armed = false;
+            CHECK(s2 == N60_STATUS_OK, "process upward compressor");
+            CHECK(allocs == 0 && frees == 0, "upward compressor rate %.0f round %d: allocated %ld / freed %ld", rate, round,
+                  allocs.load(), frees.load());
+        }
+        n60_graph_retire(g);
+    }
+
     // S4 stages: denoiser, dynamic EQ, FIR, compressor and expander on four lanes, with
     // lane masks, published, edited live and rendered with blocks that straddle FFT frames.
     for (double rate : rates) {

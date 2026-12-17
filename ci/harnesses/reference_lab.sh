@@ -85,6 +85,17 @@ if selected e38_xoversuggest_reference; then
     echo "::endgroup::"
 fi
 
+# E38 S32: upward compressor (static curve and release trajectory against an independent model) at the eight rates.
+if selected e38_upward_reference; then
+    echo "::group::e38_upward_reference"
+    if python3 -I ci/acoustic_reference_lab/e38_upward_reference.py; then
+        passed+=(e38_upward_reference)
+    else
+        failed+=(e38_upward_reference)
+    fi
+    echo "::endgroup::"
+fi
+
 # E38 S1: moving-microphone spatial average (still and moving mic, multiroom) against the seats' power mean at the eight rates.
 if selected e38_movingmic_reference; then
     echo "::group::e38_movingmic_reference"

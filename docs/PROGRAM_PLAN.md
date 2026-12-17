@@ -797,6 +797,8 @@ graduated in its last slice, and is added to this section by its first slice PR.
     - [x] S25 `e38/simple-setup-no-mic` (low-risk; I12): Simple setup replaces Quick setup on the dashboard banner: output, Stereo or Stereo + sub (80 Hz crossover, editable), optional levels by ear (-30 to -6 dBFS) and a summary, no microphone and no measuring; Full after Simple keeps the choices (G120 scoped, G122 bench in E22 S4)
   - I13 Dashboard events banner (owner, 12 Dec 2026; `docs/epics/E38.md`)
     - [x] S26 `e38/dashboard-events-dismiss` (low-risk): the "events in the last day" banner can be dismissed until a newer event arrives; action banners unchanged
+  - I10 Compressor Mix, upward compression and Expander presets (owner admitted, 8 Dec 2026; `docs/epics/E38.md` I10)
+    - [~] S32 `e38/compressor-upward-core` (needs-owner: engine core stage, graph and measure ABI): upward mode in the core compressor, graph v66 and measure v28, core only and unreachable until S33 wires `e38.dynamics-modes` (PR pending)
 
 ### E39 Multi-DAC output groups and output routing page (owner, 13 Dec 2026)
 

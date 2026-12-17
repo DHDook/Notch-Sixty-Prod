@@ -35,7 +35,7 @@ extern "C" {
 #endif
 
 /* Bumped on any incompatible change to a struct or function below. */
-#define N60_GRAPH_ABI_VERSION 65u
+#define N60_GRAPH_ABI_VERSION 66u
 
 typedef struct n60_graph n60_graph; /* opaque */
 
@@ -584,6 +584,20 @@ typedef int (*n60_external_process_fn)(void *context, const float *const *in, fl
  *  the group's loudest level; it is detected as that loudest level, so it takes the group's gain and the balance between it
  *  and the other lanes does not shift. Its own level never moves the group. 0 and the 10, 15 and 16-value blocks are
  *  bit-identical to ABI v44.
+ *  ABI v66 (E38 S32): paramCount 20 adds [17] mode (0 downward, 1 upward; live), [18] max boost dB (0..24; live) and
+ *  [19] floor dBFS (-96..-30; live). Upward compression (the law is core/src/dyn_law.hpp; Giannoulis, Massberg and Reiss,
+ *  JAES 60(6), 2012; Zoelzer, DAFX, 2nd ed., 2011, ch. 4): with s = 1 - 1/ratio and o = level - threshold, the lift is
+ *  u(o) = -s*o for o <= -knee/2, s*(o - knee/2)^2 / (2*knee) inside the knee, 0 above; boost = max(0, min(maxBoost, u) -
+ *  max(0, floor - level)); gain = boost + make-up. Above the threshold nothing changes; below it the level rises toward
+ *  the threshold at the ratio, capped at max boost, and below the floor the lift falls 1 dB per dB, so silence, fades
+ *  and the noise floor are not raised. The gain follower is unchanged (a falling target uses Attack, a rising one
+ *  Release); program-dependent release uses depth = clamp((gain - make-up) / 12, 0, 1). Upward always detects
+ *  feed-forward ([6] is ignored). Detector, link, side-chain high-pass, lookahead, excluded lane, mix, listen work as in
+ *  downward mode (delta plays the lift inverted). A mode edit is a live post and glides at the follower speed. The
+ *  Limiter is untouched. A loud onset after quiet keeps up to max boost of lift until Attack pulls it back (about five
+ *  time constants); lookahead removes it. Mode 0 and the 10, 15, 16 and 17-value blocks are bit-identical to ABI v65.
+ *  Realtime: two atomics more per lane, no allocation, no added latency, any rate, 1 to 64 lanes; reset sets the
+ *  lift to 0. In upward mode n60_dynamics_readback reports boostNowDb and boostMaxDb and grNowDb and grMaxDb read 0.
  *
  * Expander / gate. params: [0] threshold dB (-120..0), [1] ratio (1..20), [2] range dB
  *  (-96..0), [3] attack ms, [4] release ms (as above), [5] linked (0/1). paramCount 6.
@@ -1349,7 +1363,11 @@ typedef struct n60_dynamics_readback {
     uint32_t guardActive;     /* PROTECTION: 1 when the limiter runs with oversampling or the true-peak guard is on (E32 G10: with the sound fixes the guard runs at 1x from 176.4 kHz, and still reads 1) */
     uint32_t reserved;        /* PROTECTION (ABI v43): safety-clamp events since the previous read, reset by the read; 0 for the other kinds */
     float effectiveReleaseMs; /* PROTECTION (ABI v46): the limiter's effective release time (ms) at the end of the last block while auto release is on; 0 otherwise and for the other kinds (not reset by the read) */
+    float boostNowDb;         /* COMPRESSOR in upward mode (ABI v66, E38 S32): the lift (>= 0 dB, make-up not included) at the end of the last block; 0 otherwise (not reset) */
+    float boostMaxDb;         /* the largest lift (>= 0 dB) since the previous read; reset by the read; 0 outside upward mode */
 } n60_dynamics_readback;
+/* ABI v66: a caller whose structSize is the v65 size (offsetof(n60_dynamics_readback, boostNowDb)) is still accepted and reads as before;
+ * the two boost fields are then not written. */
 
 /* Reads a COMPRESSOR, CORE_DYNAMICS, EXPANDER or PROTECTION stage for one output lane. A linked group
  * reports its shared gain reduction on every lane it covers; the protection limiter is linked across its
