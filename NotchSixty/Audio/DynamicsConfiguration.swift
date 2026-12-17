@@ -1137,8 +1137,11 @@ enum ExpanderPreset: String, CaseIterable, Identifiable, Codable, Sendable {
             return nil
         }
         var out = p
-        out.attackMs = swapTiming ? p.openMs : p.closeMs
-        out.releaseMs = swapTiming ? p.closeMs : p.openMs
+        // Without the timing swap an opening time becomes the Release, which the engine accepts from 1 ms (Noise Gate opens in 0.5 ms).
+        func attack(_ ms: Double) -> Double { min(max(ms, ExpanderConfiguration.attackRange.lowerBound), ExpanderConfiguration.attackRange.upperBound) }
+        func release(_ ms: Double) -> Double { min(max(ms, ExpanderConfiguration.releaseRange.lowerBound), ExpanderConfiguration.releaseRange.upperBound) }
+        out.attackMs = attack(swapTiming ? p.openMs : p.closeMs)
+        out.releaseMs = release(swapTiming ? p.closeMs : p.openMs)
         return out
     }
 }

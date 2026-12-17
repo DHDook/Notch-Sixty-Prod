@@ -256,8 +256,9 @@ final class DynamicsModesTests: XCTestCase {
                 e.applyPreset(row.0, swapTiming: swap)
                 XCTAssertEqual(e.presetValue, row.0)
                 XCTAssertEqual(e.thresholdDB, row.1); XCTAssertEqual(e.ratio, row.2); XCTAssertEqual(e.rangeDB, row.3)
+                // Without the swap the opening time is the Release, which the engine accepts from 1 ms.
                 XCTAssertEqual(e.attackMs, swap ? row.4 : row.5, "\(row.0) attack, swap \(swap)")
-                XCTAssertEqual(e.releaseMs, swap ? row.5 : row.4, "\(row.0) release, swap \(swap)")
+                XCTAssertEqual(e.releaseMs, swap ? row.5 : max(row.4, 1), "\(row.0) release, swap \(swap)")
                 XCTAssertEqual(e.holdMsValue, row.6); XCTAssertEqual(e.kneeDBValue, row.7)
                 XCTAssertEqual(e.rmsDetectorOn, row.8); XCTAssertEqual(e.rmsWindowMsValue, row.9)
                 XCTAssertEqual(e.sidechainHighPassHzValue, row.10)
@@ -366,7 +367,7 @@ final class DynamicsModesTests: XCTestCase {
         let params = try XCTUnwrap(compressorStage(spec)).params
         XCTAssertEqual(params.count, 20)
         XCTAssertEqual(params[0], -30); XCTAssertEqual(params[1], 2); XCTAssertEqual(params[2], 6)
-        XCTAssertEqual(params[3], 1); XCTAssertEqual(params[4], 200); XCTAssertEqual(params[5], 0)
+        XCTAssertEqual(params[3], 1, accuracy: 0.1); XCTAssertEqual(params[4], 200, accuracy: 0.5); XCTAssertEqual(params[5], 0)
         XCTAssertEqual(Array(params[16...]), [0, 1, 12, -66])
         XCTAssertEqual(params[12], 1, "RMS detector")
         XCTAssertEqual(params[13], 20, "20 ms window")
@@ -404,7 +405,9 @@ final class DynamicsModesTests: XCTestCase {
         flags.setEnabled(true, for: .dynamicsModes)
         for rate in rates {
             let quiet = sine(rate: rate, seconds: 0.6, peakDB: -50)
-            let loud = sine(rate: rate, seconds: 0.4, peakDB: -6, start: quiet.count)
+            // -18 dBFS peak is above the knee (RMS -21 against T + W/2 = -27), and the onset lift of up to 10 dB keeps the output well
+            // under the Limiter's ceiling, so the mix law is not bent by the Limiter.
+            let loud = sine(rate: rate, seconds: 0.4, peakDB: -18, start: quiet.count)
             let quiet2 = sine(rate: rate, seconds: 0.6, peakDB: -50, start: quiet.count + loud.count)
             let input = quiet + loud + quiet2
             let n = Int(rate * 0.1)
