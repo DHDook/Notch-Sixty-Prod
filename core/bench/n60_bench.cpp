@@ -23,6 +23,7 @@
 //   R14 / R15 / R16 rebuild in progress on the R1 / R2 chain / R4b long FIR: blocks timed only while a publish warms and fades (E23 S6)
 //   R24 block FxLMS (worker side adaptive ANC): two cores, 512 taps, 128-tap secondary path, fed frames / decimation factor
 //       decimated samples per block (E20 S11)
+//   R25 / R25b the compressor in upward mode with mix 50% and an RMS detector on 2 / 8 lanes (E38 S33, G134); budget as R1
 //   R7 ANC lane feed maths, offline (built only with -DN60_BENCH_ANC; compute only, nothing reaches a device)
 // at the eight standard rates and two block sizes: "ref" is 2.67 ms (128 frames at 48 kHz, 1,024 at 384 kHz) and
 // "stress" a quarter of that. Load = render time / buffer period on one core. Each cell reports the best
@@ -214,14 +215,12 @@ void fullChain(Built &b, double rate, uint32_t mains, uint32_t subs, uint32_t ro
     b.add(N60_STAGE_FINAL_SANITISE, 17, {});
     b.add(N60_STAGE_FINAL_METER, 18, {});
     (void)rate;
-    (void)lanes;
 }
 
 void longFir(Built &b, uint32_t lanes, uint32_t taps = 262144) {
     b.add(N60_STAGE_SANITISE, 1, {});
     b.add(N60_STAGE_FIR, 2, decaying(taps, 7, 0.01f));
     b.add(N60_STAGE_FINAL_METER, 3, {});
-    (void)lanes;
 }
 
 void widePeq(Built &b, double rate) {
@@ -279,6 +278,15 @@ void multiband5(Built &b, double rate) {
     b.add(N60_STAGE_FINAL_METER, 3, {});
 }
 
+// R25 / R25b (E38 S33, G134): the compressor stage alone in upward mode with parallel mix: RMS detector (20 ms), 1 ms attack,
+// 200 ms release, T -30 dBFS, 2:1, 6 dB knee, max boost 10 dB, floor -60 dBFS, mix 50%, all lanes linked, 20-value block.
+// R25 on 2 lanes, R25b on 8.
+void upwardCompressor(Built &b) {
+    b.add(N60_STAGE_SANITISE, 1, {});
+    b.add(N60_STAGE_COMPRESSOR, 2, {-30, 2, 6, 1, 200, 0, 0, 0, 0, 1, 50, 100, 1, 20, 0, 0, 0, 1, 10, -60});
+    b.add(N60_STAGE_FINAL_METER, 3, {});
+}
+
 // E38 S18: the HPR dynamics restore (two-stage separator cascade, loudness, Contrast, ceiling) at Attacks 1 and Contrast 1 on
 // every lane, linked: R23 on 2 lanes, R23b on 8 (the Q32 lane cap at 384 kHz), R23c on 64 (the cap at 48 kHz).
 // The stage refuses more than N60_RESTORE_HPR_MAX_LANE_RATE / rate lanes, so a row asks for min(requested, cap) lanes.
@@ -299,7 +307,7 @@ void dynRestoreHpr(Built &b, double rate, uint32_t lanes) {
 }
 
 // Scenario ids. R4 splits into 2 and 8 lanes.
-const char *const kScenarioIds[] = {"R1", "R2", "R3", "R4a", "R4b", "R4c", "R4d", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R12w", "R13", "R13s", "R14", "R15", "R16", "R17", "R18", "R19", "R21", "R22", "R23", "R23b", "R23c", "R24"};
+const char *const kScenarioIds[] = {"R1", "R2", "R3", "R4a", "R4b", "R4c", "R4d", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R12w", "R13", "R13s", "R14", "R15", "R16", "R17", "R18", "R19", "R21", "R22", "R23", "R23b", "R23c", "R24", "R25", "R25b"};
 
 bool buildScenario(const std::string &id, double rate, uint32_t block, Built &b) {
     if (id == "R1") { b.begin(rate, block, 4); fullChain(b, rate, 2, 2, 8192); return true; }
@@ -342,6 +350,8 @@ bool buildScenario(const std::string &id, double rate, uint32_t block, Built &b)
     // R10 is the R1 full chain; runCell adds the ANC lane feed to every block (the combined cost; R7 is the feed alone).
     if (id == "R10") { b.begin(rate, block, 4); fullChain(b, rate, 2, 2, 8192); return true; }
     if (id == "R11") { b.begin(rate, block, 2); multiband5(b, rate); return true; }
+    if (id == "R25") { b.begin(rate, block, 2); upwardCompressor(b); return true; }
+    if (id == "R25b") { b.begin(rate, block, 8); upwardCompressor(b); return true; }
     if (id == "R23") { { const uint32_t n = hprLanes(rate, 2); b.begin(rate, block, n); dynRestoreHpr(b, rate, n); } return true; }
     if (id == "R23b") { { const uint32_t n = hprLanes(rate, 8); b.begin(rate, block, n); dynRestoreHpr(b, rate, n); } return true; }
     if (id == "R23c") { { const uint32_t n = hprLanes(rate, 64); b.begin(rate, block, n); dynRestoreHpr(b, rate, n); } return true; }

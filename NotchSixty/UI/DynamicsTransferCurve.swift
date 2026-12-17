@@ -15,6 +15,8 @@ struct DynamicsTransferCurve: Equatable, Sendable {
         case expander
         /// Brick-wall: nothing above `thresholdDB` (the ceiling).
         case limiter
+        /// E38 S33: upward compression, a lift below the threshold capped at `maxBoostDB` and faded out below `levelFloorDB`.
+        case upward
     }
 
     var kind: Kind
@@ -24,6 +26,10 @@ struct DynamicsTransferCurve: Equatable, Sendable {
     var makeupDB: Double = 0
     /// The lowest gain the stage applies (negative dB), nil for none. The expander range and the de-esser range.
     var floorDB: Double? = nil
+    /// Upward kind only (E38 S33): the largest lift, the level below which the lift fades out, and the lift read back now (for the live point).
+    var maxBoostDB: Double = 0
+    var levelFloorDB: Double = CompressorConfiguration.defaultFloorDB
+    var liveLiftDB: Double = 0
 
     /// The knee of the de-esser's law (core: soft knee 3 dB).
     static let deEsserKneeDB = 3.0
@@ -39,9 +45,15 @@ struct DynamicsTransferCurve: Equatable, Sendable {
         self.floorDB = floorDB
     }
 
-    init(_ compressor: CompressorConfiguration) {
-        self.init(kind: .compressor, thresholdDB: compressor.thresholdDB, ratio: compressor.ratio,
-                  kneeDB: compressor.kneeWidthDB, makeupDB: compressor.makeupGainDB)
+    /// `modes` is `e38.dynamics-modes`: with it on and the compressor in upward mode the curve is the upward law.
+    init(_ compressor: CompressorConfiguration, modes: Bool = FeatureFlags.isEnabledProcessWide(.dynamicsModes), liveLiftDB: Double = 0) {
+        self.init(kind: modes && compressor.modeValue == .upward ? .upward : .compressor, thresholdDB: compressor.thresholdDB,
+                  ratio: compressor.ratio, kneeDB: compressor.kneeWidthDB, makeupDB: compressor.makeupGainDB)
+        if kind == .upward {
+            maxBoostDB = compressor.maxBoostValue
+            levelFloorDB = compressor.floorValue
+            self.liveLiftDB = liveLiftDB
+        }
     }
 
     init(_ expander: ExpanderConfiguration) {
@@ -81,6 +93,9 @@ struct DynamicsTransferCurve: Equatable, Sendable {
 
     /// Gain in dB at a steady input level (negative is reduction), makeup included.
     func gainDB(atInput input: Double) -> Double {
+        if kind == .upward {
+            return n60_measure_dynamics_upward_gain_db(thresholdDB, ratio, kneeDB, maxBoostDB, levelFloorDB, makeupDB, input)
+        }
         // E21 S15 part 3k (G116): the static law lives in the core.
         n60_measure_dynamics_gain_db(coreKind, thresholdDB, ratio, kneeDB, makeupDB, floorDB ?? -.infinity, input)
     }
@@ -90,6 +105,7 @@ struct DynamicsTransferCurve: Equatable, Sendable {
         case .limiter: return N60_MEASURE_DYNAMICS_LIMITER
         case .expander: return N60_MEASURE_DYNAMICS_EXPANDER
         case .compressor: return N60_MEASURE_DYNAMICS_COMPRESSOR
+        case .upward: return N60_MEASURE_DYNAMICS_UPWARD
         }
     }
 
@@ -97,6 +113,7 @@ struct DynamicsTransferCurve: Equatable, Sendable {
 
     /// What the engine reports: max(0, -gain), the compressor's before make-up (E32 S4, R8).
     func reductionDB(atInput input: Double) -> Double {
+        if kind == .upward { return 0 }
         guard kind == .compressor, input.isFinite else { return max(0, -gainDB(atInput: input)) }
         return max(0, -(gainDB(atInput: input) - makeupDB))
     }
@@ -115,6 +132,14 @@ struct DynamicsTransferCurve: Equatable, Sendable {
 
     /// The point to draw the live dot at for a readback of `reduction` dB: (input, output). Nil at 0 dB.
     func livePoint(reductionDB reduction: Double) -> (input: Double, output: Double)? {
+        if kind == .upward {
+            // The core reads back the lift (make-up excluded), so the dot sits where the law gives that lift.
+            var input = 0.0
+            guard liveLiftDB > 0,
+                  n60_measure_dynamics_input_for_boost(thresholdDB, ratio, kneeDB, maxBoostDB, levelFloorDB, liveLiftDB, &input) != 0
+            else { return nil }
+            return (input, outputDB(atInput: input))
+        }
         guard let input = inputDB(forReductionDB: reduction) else { return nil }
         return (input, outputDB(atInput: input))
     }
@@ -141,6 +166,9 @@ struct DynamicsTransferCurve: Equatable, Sendable {
                 return "Threshold \(threshold), ratio \(ratioText), knee \(ValueParser.spokenText(kneeDB, unit: .decibels, digits: 1))"
             }
             return "Threshold \(threshold), ratio \(ratioText)"
+        case .upward:
+            let ratioText = ValueParser.spokenText(ratio, unit: .ratio, digits: 1)
+            return "Upward compression, threshold \(threshold), ratio \(ratioText), maximum boost \(ValueParser.spokenText(maxBoostDB, unit: .decibels, digits: 1))"
         case .compressor:
             let ratioText = ValueParser.spokenText(ratio, unit: .ratio, digits: 1)
             return "Threshold \(threshold), ratio \(ratioText), knee \(ValueParser.spokenText(kneeDB, unit: .decibels, digits: 1))"

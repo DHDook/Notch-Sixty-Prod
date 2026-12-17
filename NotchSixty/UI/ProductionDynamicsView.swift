@@ -297,25 +297,65 @@ struct ProductionDynamicsView: View {
 
     // MARK: - Dynamics
 
+    /// E38 S33: `e38.dynamics-modes` (Mode control, Mix in the main view, upward rows) read once per body.
+    private var modesOn: Bool { FeatureFlags().isEnabled(.dynamicsModes) }
+
+    static let upwardModeHelp = "Upward compression lifts the quiet side of the threshold toward it at the ratio, up to Max Boost, and leaves louder parts unchanged. Below the Floor the lift fades out, so silence, fades and the noise floor are not raised. A loud onset after a quiet passage keeps some lift until Attack pulls it back; Lookahead removes that. The Limiter is not switched on."
+    static let upwardMakeupNote = "Upward mode leaves loud parts unchanged, so it needs no makeup."
+    static let mixHelp = "Parallel compression: blends the compressed signal with the untouched, latency-matched signal; 100% is fully compressed. The meter still shows the compressed path's gain change."
+
     private var compressorEditor: some View {
-        moduleCard(
+        let modes = modesOn
+        let upward = modes && configuration.compressor.modeValue == .upward
+        let mixInMain = modes && extrasAvailability.flagOn
+        return moduleCard(
             module: .compressor,
             enabled: boolBinding({ $0.compressor.enabled }, { $0.compressor.enabled = $1 }),
             reset: { preserveEnabledReset(\.compressor, defaultValue: CompressorConfiguration()) }
         ) {
+            if modes {
+                HStack(spacing: DesignSpacing.m.pt) {
+                    Text("Mode")
+                    Picker("Mode", selection: binding({ $0.compressor.modeValue }, { $0.compressor.switchMode(to: $1) })) {
+                        ForEach(CompressorMode.allCases) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                    .accessibilityIdentifier("dynamics.compressor.mode")
+                }
+                .help(Self.upwardModeHelp)
+                if upward {
+                    Text(Self.upwardModeHelp)
+                        .font(DesignType.caption.font).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("dynamics.compressor.upward.help")
+                }
+            }
             ProductionDynamicsTelemetryView(engine: engine, kind: .compressor)
             row(.compressorThresholdDB)
             row(.compressorRatio)
+            if upward { row(.compressorMaxBoostDB) }
             row(.compressorKneeWidthDB)
             row(.compressorAttackMs)
             row(.compressorReleaseMs)
-            row(.compressorMakeupGainDB, enabled: configuration.compressor.autoMakeupGain != true)
+            row(.compressorMakeupGainDB, enabled: configuration.compressor.autoMakeupGain != true && !upward)
             Toggle("Auto Makeup", isOn: binding(
-                { $0.compressor.autoMakeupGain == true },
+                { $0.compressor.autoMakeupGain == true && $0.compressor.modeValue == .downward },
                 { $0.compressor.autoMakeupGain = $1 }
             ))
-            .help(Self.autoMakeupHelp)
+            .disabled(upward)
+            .help(upward ? Self.upwardMakeupNote : Self.autoMakeupHelp)
             .accessibilityIdentifier("dynamics.compressor.autoMakeup")
+            if upward {
+                Text(Self.upwardMakeupNote).font(DesignType.caption.font).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("dynamics.compressor.autoMakeup.note")
+            }
+            if mixInMain {  // E38 S33: parallel compression sits just after Makeup
+                row(.compressorMixPercent, enabled: extrasAvailability.extrasEnabled)
+                    .help(Self.mixHelp)
+            }
 
             Divider()
             HStack(spacing: DesignSpacing.m.pt) {
@@ -328,6 +368,12 @@ struct ProductionDynamicsView: View {
                 .labelsHidden()
                 .pickerStyle(.segmented)
                 .fixedSize()
+                .disabled(upward)
+            }
+            .help(upward ? "Upward mode always detects feed-forward." : "Feed-forward reads the input; feed-back reads the output.")
+            if upward {
+                Text("Upward mode always detects feed-forward.").font(DesignType.caption.font).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("dynamics.compressor.topology.note")
             }
 
             Toggle("Program-Dependent Release", isOn: boolBinding({ $0.compressor.programDependentRelease }, { $0.compressor.programDependentRelease = $1 }))
@@ -367,7 +413,7 @@ struct ProductionDynamicsView: View {
     }
 
     /// Listen (sidechain) and Delta buttons for one stage; one listener in the whole graph.
-    private func listenButtons(_ stage: DynamicsListenStage, id: String) -> some View {
+    private func listenButtons(_ stage: DynamicsListenStage, id: String, deltaChanges: Bool = false) -> some View {
         let av = extrasAvailability
         func isOn(_ mode: DynamicsListenMode) -> Bool { engine.dynamicsListener == DynamicsListener(stage: stage, mode: mode) }
         func toggle(_ mode: DynamicsListenMode, _ title: String, _ help: String) -> some View {
@@ -383,7 +429,9 @@ struct ProductionDynamicsView: View {
         }
         return HStack(spacing: DesignSpacing.s.pt) {
             toggle(.sidechain, "Listen", "Plays the detector input after the sidechain filter and before any gain. Session only; one listener at a time.")
-            toggle(.delta, "Delta", "Plays what this stage removes (dry minus processed, before make-up). Session only; one listener at a time.")
+            toggle(.delta, "Delta", deltaChanges
+                   ? "Plays what this stage changes (dry minus processed, before make-up; in upward mode the lift plays inverted). Session only; one listener at a time."
+                   : "Plays what this stage removes (dry minus processed, before make-up). Session only; one listener at a time.")
         }
     }
 
@@ -424,12 +472,16 @@ struct ProductionDynamicsView: View {
             Divider()
             Text("Extras").font(DesignType.sectionTitle.font)
             reasonNote(av.extrasDisabledReason)
-            row(.compressorMixPercent, enabled: av.extrasEnabled)
+            if !modesOn { row(.compressorMixPercent, enabled: av.extrasEnabled) }  // E38 S33: Mix moves to the main view
             row(.compressorLinkPercent, enabled: av.extrasEnabled)
             extraToggle("RMS Detector", id: "dynamics.compressor.rms", enabled: av.extrasEnabled,
                         help: "Off reads peaks; on reads a one-pole RMS over the detector window.",
                         get: { $0.compressor.rmsDetectorOn }, set: { $0.compressor.rmsDetectorOn = $1 })
             row(.compressorRMSWindowMs, enabled: av.extrasEnabled && c.rmsDetectorOn)
+            if modesOn && c.modeValue == .upward {  // E38 S33: below this level the lift fades out
+                row(.compressorFloorDB, enabled: av.extrasEnabled)
+                    .help("Below the Floor the lift falls 1 dB per dB, so silence, fades and the noise floor are not raised.")
+            }
             extraToggle("Lookahead", id: "dynamics.compressor.lookahead", enabled: av.extrasEnabled,
                         help: "Delays the audio so the compressor can react before a peak. It adds latency.",
                         get: { $0.compressor.lookaheadOn }, set: { $0.compressor.lookaheadOn = $1 })
@@ -440,7 +492,7 @@ struct ProductionDynamicsView: View {
                     .accessibilityIdentifier("dynamics.compressor.lookahead.adds")
             }
             reasonNote(av.listenDisabledReason)
-            listenButtons(.compressor, id: "dynamics.compressor")
+            listenButtons(.compressor, id: "dynamics.compressor", deltaChanges: modesOn)
         }
     }
 
@@ -455,7 +507,7 @@ struct ProductionDynamicsView: View {
             row(.expanderKneeDB, enabled: av.extrasEnabled)
             extraToggle("RMS Detector", id: "dynamics.expander.rms", enabled: av.extrasEnabled,
                         help: "Off reads peaks; on reads a one-pole RMS over the detector window.",
-                        get: { $0.expander.rmsDetectorOn }, set: { $0.expander.rmsDetectorOn = $1 })
+                        get: { $0.expander.rmsDetectorOn }, set: { $0.expander.rmsDetectorOn = $1; $0.expander.markCustomIfNeeded() })
             row(.expanderRMSWindowMs, enabled: av.extrasEnabled && configuration.expander.rmsDetectorOn)
             row(.expanderSidechainHighPassHz, enabled: av.extrasEnabled)
                 .help("0 Hz disables the sidechain high-pass filter.")
@@ -611,6 +663,14 @@ struct ProductionDynamicsView: View {
     private var expanderEditor: some View {
         moduleCard(module: .expander, enabled: boolBinding({ $0.expander.enabled }, { $0.expander.enabled = $1 }), reset: { preserveEnabledReset(\.expander, defaultValue: ExpanderConfiguration()) }) {
             ProductionDynamicsTelemetryView(engine: engine, kind: .expander)
+            if modesOn {  // E38 S33: the preset menu, as Pause Gate has
+                Picker("Preset", selection: binding({ $0.expander.presetValue }, { $0.expander.applyPreset($1) })) {
+                    ForEach(ExpanderPreset.allCases) { preset in Text(preset.displayName).tag(preset) }
+                }
+                .pickerStyle(.menu)
+                .help("Downward expander and noise gate presets. " + configuration.expander.presetValue.summary)
+                .accessibilityIdentifier("dynamics.expander.preset")
+            }
             row(.expanderThresholdDB)
             row(.expanderRatio)
             row(.expanderRangeDB)

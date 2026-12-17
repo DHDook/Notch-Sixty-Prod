@@ -103,8 +103,9 @@ enum UnifiedGraphTranslator {
             // E38 S14: Transients & Contrast (Swift-only; nil with the flag or module off, so the graph is today's).
             if let restoreParams, UnifiedGraphRestoreEngine.kind(paramCount: restoreParams.count) != nil { stages.restore = restoreParams }
             // E28 S7: the snapshot carries no extras; the caller passes the six values (ending in the
-            // listen slot) when `e28.dynamics-extras` is on, and the 10-value block becomes the 16-value one.
-            if let extras = compressorExtras, extras.count == 6, let base = stages.compressor, base.count == 10 {
+            // listen slot) when `e28.dynamics-extras` is on, and the 10-value block becomes the 16-value one. E38 S33: with
+            // `e38.dynamics-modes` on, four more (excluded lane 0, mode, max boost, floor) make it the 20-value one.
+            if let extras = compressorExtras, extras.count == 6 || extras.count == 10, let base = stages.compressor, base.count == 10 {
                 stages.compressor = base + extras
             }
             // E28 S7b: the 6-value expander block becomes the 13-value one (hold, knee, detector, window, filter, link, listen);

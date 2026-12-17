@@ -18,6 +18,8 @@ struct ProductionDynamicsTelemetryView: View {
 
     @State private var items: [ProductionDynamicsTelemetryItem] = []
     @State private var statusText: String?
+    /// E38 S33: the compressor's lift now (dB), for the upward curve's live point; 0 outside upward mode.
+    @State private var liftNowDB = 0.0
     @State private var attachment: UUID?
 
     var body: some View {
@@ -89,7 +91,7 @@ struct ProductionDynamicsTelemetryView: View {
     private var panels: [(GainReductionSource, DynamicsTransferCurve?)] {
         let d = engine.dynamicsConfiguration
         switch kind {
-        case .compressor: return [(.compressor, DynamicsTransferCurve(d.compressor))]
+        case .compressor: return [(.compressor, DynamicsTransferCurve(d.compressor, liveLiftDB: liftNowDB))]
         case .expander: return [(.expander, DynamicsTransferCurve(d.expander))]
         case .limiter: return [(.limiter, DynamicsTransferCurve(d.limiter))]
         case .deEsser: return [(.deEsser, DynamicsTransferCurve(d.deEsser))]
@@ -114,8 +116,14 @@ struct ProductionDynamicsTelemetryView: View {
               let diagnostics = ProductionMeterHub.shared(for: engine).latestContext?.diagnostics.renderKernelDiagnostics else {
             items = []
             statusText = nil
+            liftNowDB = 0
             return
         }
+        // E38 S33: upward mode reads back a lift, not a reduction (the graph's gain-reduction reading is 0 there).
+        let upward = kind == .compressor && FeatureFlags().isEnabled(.dynamicsModes)
+            && engine.dynamicsConfiguration.compressor.modeValue == .upward
+        let lift = upward ? Double(engine.dynamicsListenHost?.compressorBoostNowDB() ?? 0) : 0
+        if liftNowDB != lift { liftNowDB = lift }
 
         // E33 S7 (B9): the panel bar is the one gain-reduction readout, so the chips drop their number.
         let grOnPanel = FeatureFlags().isEnabled(.eqPageEnhancements)
@@ -126,6 +134,9 @@ struct ProductionDynamicsTelemetryView: View {
         }
 
         switch kind {
+        case .compressor where upward:
+            statusText = nil
+            items = [item("lift", "Lift", "+" + db(Float(lift)))]
         case .compressor:
             statusText = nil
             items = grOnPanel ? [] : [item("gr", "Gain Reduction", db(diagnostics.compressorGainReductionDB))]
