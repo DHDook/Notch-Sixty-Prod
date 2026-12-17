@@ -215,12 +215,14 @@ void fullChain(Built &b, double rate, uint32_t mains, uint32_t subs, uint32_t ro
     b.add(N60_STAGE_FINAL_SANITISE, 17, {});
     b.add(N60_STAGE_FINAL_METER, 18, {});
     (void)rate;
+    (void)lanes;
 }
 
 void longFir(Built &b, uint32_t lanes, uint32_t taps = 262144) {
     b.add(N60_STAGE_SANITISE, 1, {});
     b.add(N60_STAGE_FIR, 2, decaying(taps, 7, 0.01f));
     b.add(N60_STAGE_FINAL_METER, 3, {});
+    (void)lanes;
 }
 
 void widePeq(Built &b, double rate) {
