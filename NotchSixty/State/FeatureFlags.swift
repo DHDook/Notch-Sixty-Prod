@@ -43,7 +43,7 @@ extension FeatureFlag {
         .simpleExpertModes, .driftMeter, .clockSync, .idleRender, .signalPath,
         .movingMicAverage, .timingOnlyCorrection, .pageTimingCorrection,
         .upmixer, .silenceWhenOff, .crossoverSuggest,
-        .distortionVsLevel, .crossoverPhaseModes, .dynamicsRestore, .restoreSeparation, .vuFaceplate,
+        .distortionVsLevel, .crossoverPhaseModes, .dynamicsRestore, .restoreSeparation, .vuFaceplate, .dynamicsModes,
         .everyday, .multiDAC
     ]
 
@@ -807,6 +807,17 @@ extension FeatureFlag {
     static let restoreSeparation = FeatureFlag(
         id: "e38.restore-separation",
         title: "Transients & Contrast separation engine",
+        epic: "E38",
+        graduated: true
+    )
+
+    /// E38 I10 (S33): the Compressor's Downward/Upward mode (the 20-value block of graph ABI v66), Mix in the main Compressor view
+    /// with the parallel-compression help, and the Expander preset menu (Noise Gate, Gentle Expansion, Hiss Reduction). Swift only;
+    /// the engine never reads it. Off: today's 16-value compressor block, Mix in Extras, no Mode control and no preset menu. Added and
+    /// graduated in S33 (default on, available, nothing armed); removed in the flag-cleanup phase.
+    static let dynamicsModes = FeatureFlag(
+        id: "e38.dynamics-modes",
+        title: "Dynamics modes and presets",
         epic: "E38",
         graduated: true
     )

@@ -28,6 +28,8 @@ struct DynamicsParameterSpec: Identifiable {
         case restoreLowBelowHigh
         /// Transients & Contrast: the high corner stays half an octave above the low corner.
         case restoreHighAboveLow
+        /// Expander: an edit that leaves the applied preset's values marks it Custom (E38 S33).
+        case expanderCustom
     }
 
     let id: String
@@ -152,6 +154,9 @@ struct DynamicsParameterSpec: Identifiable {
             configuration[keyPath: keyPath] = min(v, configuration.dynamicsRestore.highCornerHz / DynamicsRestoreConfiguration.minCornerRatio * (1 - 1e-6))
         case .restoreHighAboveLow:
             configuration[keyPath: keyPath] = max(v, configuration.dynamicsRestore.lowCornerHz * DynamicsRestoreConfiguration.minCornerRatio * (1 + 1e-6))
+        case .expanderCustom:
+            configuration[keyPath: keyPath] = v
+            configuration.expander.markCustomIfNeeded()
         case .floorBelowCeiling:
             let ceiling = configuration.dialogueRelativeLeveler.voiceGate.confidenceCeilingIndex
             configuration[keyPath: keyPath] = min(v, ceiling - 0.01)
@@ -183,11 +188,11 @@ extension DynamicsParameterSpec {
     // E33 S5b: corners 3 and 4 (used with 4 and 5 bands). Kept as optionals in the profile; the rows read the defaults.
     static let multibandCompressorCorner2Hz = DynamicsParameterSpec("multibandCompressorCorner2Hz", stage: "Multiband", "Crossover 3", .hertz, \.multibandCompressor.corner2Value, config: MultibandCompressorConfiguration.cornerRange, slider: 40.0...16000.0, step: 5, digits: 0)
     static let multibandCompressorCorner3Hz = DynamicsParameterSpec("multibandCompressorCorner3Hz", stage: "Multiband", "Crossover 4", .hertz, \.multibandCompressor.corner3Value, config: MultibandCompressorConfiguration.cornerRange, slider: 40.0...16000.0, step: 5, digits: 0)
-    static let expanderThresholdDB = DynamicsParameterSpec("expanderThresholdDB", stage: "Expander", "Threshold", .decibels, \.expander.thresholdDB, config: ExpanderConfiguration.thresholdRange, slider: -60.0...0.0, step: 0.5, digits: 1)
-    static let expanderRatio = DynamicsParameterSpec("expanderRatio", stage: "Expander", "Ratio", .ratio, \.expander.ratio, config: ExpanderConfiguration.ratioRange, slider: 1.0...4.0, step: 0.1, digits: 1, formula: "expander-ratio")
-    static let expanderRangeDB = DynamicsParameterSpec("expanderRangeDB", stage: "Expander", "Range", .decibels, \.expander.rangeDB, config: ExpanderConfiguration.rangeRange, slider: -40.0...0.0, step: 0.5, digits: 1)
-    static let expanderAttackMs = DynamicsParameterSpec("expanderAttackMs", stage: "Expander", "Attack", .milliseconds, \.expander.attackMs, config: ExpanderConfiguration.attackRange, slider: 0.1...100.0, step: 0.5, digits: 1, formula: "time-constant")
-    static let expanderReleaseMs = DynamicsParameterSpec("expanderReleaseMs", stage: "Expander", "Release", .milliseconds, \.expander.releaseMs, config: ExpanderConfiguration.releaseRange, slider: 10.0...1000.0, step: 10, digits: 0, formula: "time-constant")
+    static let expanderThresholdDB = DynamicsParameterSpec("expanderThresholdDB", stage: "Expander", "Threshold", .decibels, \.expander.thresholdDB, config: ExpanderConfiguration.thresholdRange, slider: -60.0...0.0, step: 0.5, digits: 1, coupling: .expanderCustom)
+    static let expanderRatio = DynamicsParameterSpec("expanderRatio", stage: "Expander", "Ratio", .ratio, \.expander.ratio, config: ExpanderConfiguration.ratioRange, slider: 1.0...4.0, step: 0.1, digits: 1, formula: "expander-ratio", coupling: .expanderCustom)
+    static let expanderRangeDB = DynamicsParameterSpec("expanderRangeDB", stage: "Expander", "Range", .decibels, \.expander.rangeDB, config: ExpanderConfiguration.rangeRange, slider: -40.0...0.0, step: 0.5, digits: 1, coupling: .expanderCustom)
+    static let expanderAttackMs = DynamicsParameterSpec("expanderAttackMs", stage: "Expander", "Attack", .milliseconds, \.expander.attackMs, config: ExpanderConfiguration.attackRange, slider: 0.1...100.0, step: 0.5, digits: 1, formula: "time-constant", coupling: .expanderCustom)
+    static let expanderReleaseMs = DynamicsParameterSpec("expanderReleaseMs", stage: "Expander", "Release", .milliseconds, \.expander.releaseMs, config: ExpanderConfiguration.releaseRange, slider: 10.0...1000.0, step: 10, digits: 0, formula: "time-constant", coupling: .expanderCustom)
     static let pauseGateThresholdDBFS = DynamicsParameterSpec("pauseGateThresholdDBFS", stage: "Pause Gate", "Threshold", .dbfs, \.pauseGate.thresholdDBFS, config: PauseGateConfiguration.thresholdRange, slider: -80.0 ... -40.0, step: 1, digits: 0, coupling: .pauseGateCustom)
     static let pauseGateHoldMs = DynamicsParameterSpec("pauseGateHoldMs", stage: "Pause Gate", "Hold", .milliseconds, \.pauseGate.holdMs, config: PauseGateConfiguration.holdRange, slider: 100.0...2000.0, step: 25, digits: 0, coupling: .pauseGateCustom)
     static let pauseGateAttackMs = DynamicsParameterSpec("pauseGateAttackMs", stage: "Pause Gate", "Attack", .milliseconds, \.pauseGate.attackMs, config: PauseGateConfiguration.attackRange, slider: 1.0...100.0, step: 1, digits: 0, coupling: .pauseGateCustom)
@@ -273,13 +278,16 @@ extension DynamicsParameterSpec {
 
     // E28 S7d: the extras (behind `e28.dynamics-extras`). Percent rows use the plain unit with "(%)" in the title.
     static let compressorMixPercent = DynamicsParameterSpec("compressorMixPercent", stage: "Compressor", "Mix (%)", .plain, \.compressor.mixPercentValue, config: CompressorConfiguration.mixRange, slider: 0.0...100.0, step: 1, digits: 0)
+    // E38 S33 (behind `e38.dynamics-modes`): the upward mode's Max Boost and Floor.
+    static let compressorMaxBoostDB = DynamicsParameterSpec("compressorMaxBoostDB", stage: "Compressor", "Max Boost", .decibels, \.compressor.maxBoostValue, config: CompressorConfiguration.maxBoostRange, slider: 0.0...24.0, step: 0.5, digits: 1)
+    static let compressorFloorDB = DynamicsParameterSpec("compressorFloorDB", stage: "Compressor", "Floor", .dbfs, \.compressor.floorValue, config: CompressorConfiguration.floorRange, slider: -90.0 ... -30.0, step: 1, digits: 0)
     static let compressorLinkPercent = DynamicsParameterSpec("compressorLinkPercent", stage: "Compressor", "Link (%)", .plain, \.compressor.linkPercentValue, config: CompressorConfiguration.linkRange, slider: 0.0...100.0, step: 1, digits: 0)
     static let compressorRMSWindowMs = DynamicsParameterSpec("compressorRMSWindowMs", stage: "Compressor", "Detector Window", .milliseconds, \.compressor.rmsWindowMsValue, config: CompressorConfiguration.rmsWindowRange, slider: 5.0...200.0, step: 1, digits: 0)
     static let compressorLookaheadMs = DynamicsParameterSpec("compressorLookaheadMs", stage: "Compressor", "Lookahead", .milliseconds, \.compressor.lookaheadTimeMs, config: CompressorConfiguration.lookaheadPageRange, slider: 1.0...10.0, step: 0.5, digits: 1)
-    static let expanderHoldMs = DynamicsParameterSpec("expanderHoldMs", stage: "Expander", "Hold", .milliseconds, \.expander.holdMsValue, config: ExpanderConfiguration.holdRange, slider: 0.0...500.0, step: 5, digits: 0)
-    static let expanderKneeDB = DynamicsParameterSpec("expanderKneeDB", stage: "Expander", "Knee", .decibels, \.expander.kneeDBValue, config: ExpanderConfiguration.kneeRange, slider: 0.0...24.0, step: 0.5, digits: 1)
-    static let expanderRMSWindowMs = DynamicsParameterSpec("expanderRMSWindowMs", stage: "Expander", "Detector Window", .milliseconds, \.expander.rmsWindowMsValue, config: ExpanderConfiguration.rmsWindowRange, slider: 5.0...200.0, step: 1, digits: 0)
-    static let expanderSidechainHighPassHz = DynamicsParameterSpec("expanderSidechainHighPassHz", stage: "Expander", "Sidechain High-Pass", .hertz, \.expander.sidechainHighPassHzValue, config: ExpanderConfiguration.sidechainHighPassRange, slider: 0.0...300.0, step: 5, digits: 0)
+    static let expanderHoldMs = DynamicsParameterSpec("expanderHoldMs", stage: "Expander", "Hold", .milliseconds, \.expander.holdMsValue, config: ExpanderConfiguration.holdRange, slider: 0.0...500.0, step: 5, digits: 0, coupling: .expanderCustom)
+    static let expanderKneeDB = DynamicsParameterSpec("expanderKneeDB", stage: "Expander", "Knee", .decibels, \.expander.kneeDBValue, config: ExpanderConfiguration.kneeRange, slider: 0.0...24.0, step: 0.5, digits: 1, coupling: .expanderCustom)
+    static let expanderRMSWindowMs = DynamicsParameterSpec("expanderRMSWindowMs", stage: "Expander", "Detector Window", .milliseconds, \.expander.rmsWindowMsValue, config: ExpanderConfiguration.rmsWindowRange, slider: 5.0...200.0, step: 1, digits: 0, coupling: .expanderCustom)
+    static let expanderSidechainHighPassHz = DynamicsParameterSpec("expanderSidechainHighPassHz", stage: "Expander", "Sidechain High-Pass", .hertz, \.expander.sidechainHighPassHzValue, config: ExpanderConfiguration.sidechainHighPassRange, slider: 0.0...300.0, step: 5, digits: 0, coupling: .expanderCustom)
     static let expanderLinkPercent = DynamicsParameterSpec("expanderLinkPercent", stage: "Expander", "Link (%)", .plain, \.expander.linkPercentValue, config: ExpanderConfiguration.linkRange, slider: 0.0...100.0, step: 1, digits: 0)
     static let expanderLookaheadMs = DynamicsParameterSpec("expanderLookaheadMs", stage: "Expander", "Lookahead", .milliseconds, \.expander.lookaheadTimeMs, config: ExpanderConfiguration.lookaheadPageRange, slider: 1.0...10.0, step: 0.5, digits: 1)
     static let multibandRMSWindowMs = DynamicsParameterSpec("multibandRMSWindowMs", stage: "Multiband", "Detector Window", .milliseconds, \.multibandCompressor.rmsWindowMsValue, config: MultibandCompressorConfiguration.rmsWindowRange, slider: 5.0...200.0, step: 1, digits: 0)
@@ -361,6 +369,7 @@ extension DynamicsParameterSpec {
     /// Every fixed row of the page (harmonic depths are built per index).
     static let all: [DynamicsParameterSpec] = extras + [restoreAttacks, restoreContrast] + restoreAdvanced + [
         expanderLookaheadMs,  // E33 S5a: behind `e33.page-enhancements`, so not an S7 extra
+        compressorMaxBoostDB, compressorFloorDB,  // E38 S33: behind `e38.dynamics-modes`
         compressorThresholdDB,
         compressorRatio,
         compressorKneeWidthDB,
@@ -447,26 +456,14 @@ extension DynamicsParameterSpec {
 // MARK: - Automatic makeup
 
 /// E28 S4 (design 9): makeup that restores the level a compressor removes at a typical programme level.
-/// Swift only: it sets the same `makeupGainDB` the engine already reads.
+/// It sets the same `makeupGainDB` the engine already reads; the static law comes from the core (E38 S33, G133).
 enum AutoMakeup {
     /// The programme level the makeup is matched at.
     static let referenceLevelDB = -18.0
 
-    /// Static gain of a soft-knee compressor at `inputDB` (Giannoulis, Massberg and Reiss, JAES 60(6),
-    /// 2012; the same curve as the core stage). Zero or negative.
+    /// Static gain of a soft-knee compressor at `inputDB` (zero or negative), from the core's law (G133: the Swift copy is gone).
     static func staticGainDB(inputDB: Double, thresholdDB: Double, ratio: Double, kneeDB: Double) -> Double {
-        let slope = 1 / max(ratio, 1) - 1
-        let over = inputDB - thresholdDB
-        if kneeDB <= 0 {
-            return over > 0 ? slope * over : 0
-        }
-        let half = kneeDB / 2
-        if over >= half { return slope * over }
-        if over > -half {
-            let k = over + half
-            return slope * k * k / (2 * kneeDB)
-        }
-        return 0
+        n60_measure_dynamics_gain_db(N60_MEASURE_DYNAMICS_COMPRESSOR, thresholdDB, ratio, kneeDB, 0, -.infinity, inputDB)
     }
 
     /// Makeup in dB: minus the static gain at the reference level, rounded to 0.1 dB and clamped.
@@ -480,7 +477,8 @@ enum AutoMakeup {
 extension DynamicsConfiguration {
     /// Sets the makeup of every compressor or band whose automatic makeup is on.
     mutating func applyAutoMakeup() {
-        if compressor.autoMakeupGain == true {
+        // E38 S33: upward mode leaves loud parts unchanged, so it has no automatic makeup.
+        if compressor.autoMakeupGain == true, compressor.modeValue == .downward {
             compressor.makeupGainDB = AutoMakeup.makeupDB(
                 thresholdDB: compressor.thresholdDB, ratio: compressor.ratio,
                 kneeDB: compressor.kneeWidthDB, range: CompressorConfiguration.makeupRange)

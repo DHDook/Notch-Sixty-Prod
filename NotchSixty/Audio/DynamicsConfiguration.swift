@@ -927,6 +927,36 @@ enum CompressorTopology: String, CaseIterable, Identifiable, Codable, Sendable {
     var cType: N60CompressorTopology { self == .feedForward ? N60CompressorTopologyFeedForward : N60CompressorTopologyFeedBack }
 }
 
+/// E38 S33 (I10): the compressor's law. Downward reduces what is above the threshold; upward lifts what is below it (core
+/// `N60_STAGE_COMPRESSOR` parameter 17, graph ABI v66).
+enum CompressorMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case downward
+    case upward
+    var id: String { rawValue }
+    var displayName: String { self == .downward ? "Downward" : "Upward" }
+    /// The core's mode value (parameter 17).
+    var coreValue: Float { self == .downward ? 0 : 1 }
+}
+
+/// E38 S33 (Q41): the settings each mode keeps for itself. Switching mode stores the leaving mode's set and loads the arriving one's.
+struct CompressorModeSettings: Equatable, Codable, Sendable {
+    var thresholdDB: Double
+    var ratio: Double
+    var kneeWidthDB: Double
+    var attackMs: Double
+    var releaseMs: Double
+    var makeupGainDB: Double
+    var rmsDetector: Bool?
+    var rmsWindowMs: Double?
+    var autoMakeupGain: Bool?
+
+    /// The first switch to upward loads these (design note 6): T -30 dBFS, 2:1, 6 dB knee, Attack 1 ms, Release 200 ms, RMS detector
+    /// with a 20 ms window, makeup 0 dB.
+    static let upwardStart = CompressorModeSettings(
+        thresholdDB: -30, ratio: 2, kneeWidthDB: 6, attackMs: 1, releaseMs: 200, makeupGainDB: 0,
+        rmsDetector: true, rmsWindowMs: 20, autoMakeupGain: nil)
+}
+
 struct CompressorConfiguration: Equatable, Codable, Sendable {
     static let thresholdRange = -96.0...0.0
     static let ratioRange = 1.0...100.0
@@ -955,19 +985,37 @@ struct CompressorConfiguration: Equatable, Codable, Sendable {
     var rmsDetector: Bool?
     var rmsWindowMs: Double?
     var lookaheadMs: Double?
+    /// E38 S33 (behind `e38.dynamics-modes`): nil decodes as downward, 10 dB maximum boost and a -60 dBFS floor. `otherModeSettings`
+    /// holds the settings of the mode that is not active (nil until the first switch).
+    var mode: CompressorMode?
+    var maxBoostDB: Double?
+    var floorDB: Double?
+    var otherModeSettings: CompressorModeSettings?
 
     static let mixRange = 0.0...100.0
     static let linkRange = 0.0...100.0
     static let rmsWindowRange = 5.0...200.0
     static let lookaheadRange = 0.0...20.0
+    static let maxBoostRange = 0.0...24.0
+    static let floorRange = -96.0...(-30.0)
+    static let defaultMaxBoostDB = 10.0
+    static let defaultFloorDB = -60.0
 
     /// The six extra core parameters (mix, link, detector, RMS window, lookahead frames, listen = 0) at `sampleRate`. With
     /// `e28.dynamics-extras` on the 16-value block is always used (E28 S7b), so a listen switch is a live post and never a
     /// rebuild; with the flag off the caller passes nothing and the 10-value block (bit-identical to ABI v32) stays.
-    func coreExtras(sampleRate: Double) -> [Float] {
+    ///
+    /// E38 S33: with `modes` (`e38.dynamics-modes`) four more values make it the 20-value block: the detector-excluded lane (0, the
+    /// surround path fills it in), the mode, the maximum boost and the floor. A mode edit is then a live post and never a rebuild.
+    func coreExtras(sampleRate: Double, modes: Bool = false) -> [Float] {
         let mix = mixPercent ?? 100, link = linkPercent ?? 100, rms = rmsDetector ?? false
         let window = rmsWindowMs ?? 50, look = lookaheadMs ?? 0
         let frames = Self.lookaheadFrames(ms: look, sampleRate: sampleRate)
+        let modeValues: [Float] = modes ? [
+            0, modeValue.coreValue,
+            Float(min(max(maxBoostValue, Self.maxBoostRange.lowerBound), Self.maxBoostRange.upperBound)),
+            Float(min(max(floorValue, Self.floorRange.lowerBound), Self.floorRange.upperBound)),
+        ] : []
         return [
             Float(min(max(mix, Self.mixRange.lowerBound), Self.mixRange.upperBound)),
             Float(min(max(link, Self.linkRange.lowerBound), Self.linkRange.upperBound)),
@@ -975,7 +1023,47 @@ struct CompressorConfiguration: Equatable, Codable, Sendable {
             Float(min(max(window, Self.rmsWindowRange.lowerBound), Self.rmsWindowRange.upperBound)),
             Float(frames),
             0,
-        ]
+        ] + modeValues
+    }
+
+    /// The active mode (nil decodes as downward).
+    var modeValue: CompressorMode { mode ?? .downward }
+    var maxBoostValue: Double {
+        get { maxBoostDB ?? Self.defaultMaxBoostDB }
+        set { maxBoostDB = newValue == Self.defaultMaxBoostDB ? nil : newValue }
+    }
+    var floorValue: Double {
+        get { floorDB ?? Self.defaultFloorDB }
+        set { floorDB = newValue == Self.defaultFloorDB ? nil : newValue }
+    }
+
+    /// The settings of the active mode, as `CompressorModeSettings` stores them.
+    var activeModeSettings: CompressorModeSettings {
+        CompressorModeSettings(
+            thresholdDB: thresholdDB, ratio: ratio, kneeWidthDB: kneeWidthDB, attackMs: attackMs, releaseMs: releaseMs,
+            makeupGainDB: makeupGainDB, rmsDetector: rmsDetector, rmsWindowMs: rmsWindowMs, autoMakeupGain: autoMakeupGain)
+    }
+
+    /// Switches mode (E38 S33, Q41): the leaving mode's settings are stored and the arriving mode's are loaded. The first switch to
+    /// upward loads `CompressorModeSettings.upwardStart`; a first switch back to downward (a profile that began in upward) loads the
+    /// downward defaults. Mix, link, lookahead, topology, sidechain filter and program-dependent release belong to both modes.
+    /// Upward leaves Auto Makeup off. Switching to the active mode changes nothing.
+    mutating func switchMode(to target: CompressorMode) {
+        guard target != modeValue else { return }
+        let leaving = activeModeSettings
+        let defaults = CompressorConfiguration()
+        let arriving = otherModeSettings ?? (target == .upward ? .upwardStart : defaults.activeModeSettings)
+        thresholdDB = arriving.thresholdDB
+        ratio = arriving.ratio
+        kneeWidthDB = arriving.kneeWidthDB
+        attackMs = arriving.attackMs
+        releaseMs = arriving.releaseMs
+        makeupGainDB = arriving.makeupGainDB
+        rmsDetector = arriving.rmsDetector
+        rmsWindowMs = arriving.rmsWindowMs
+        autoMakeupGain = target == .upward ? nil : arriving.autoMakeupGain
+        otherModeSettings = leaving
+        mode = target == .upward ? .upward : nil
     }
 
     /// Lookahead in frames at `sampleRate`, clamped to the core's 8192-frame ring.
@@ -989,6 +1077,8 @@ struct CompressorConfiguration: Equatable, Codable, Sendable {
         if let v = linkPercent, !(v.isFinite && Self.linkRange.contains(v)) { throw DynamicsConfigurationError.invalidCompressor }
         if let v = rmsWindowMs, !(v.isFinite && Self.rmsWindowRange.contains(v)) { throw DynamicsConfigurationError.invalidCompressor }
         if let v = lookaheadMs, !(v.isFinite && Self.lookaheadRange.contains(v)) { throw DynamicsConfigurationError.invalidCompressor }
+        if let v = maxBoostDB, !(v.isFinite && Self.maxBoostRange.contains(v)) { throw DynamicsConfigurationError.invalidCompressor }
+        if let v = floorDB, !(v.isFinite && Self.floorRange.contains(v)) { throw DynamicsConfigurationError.invalidCompressor }
         guard thresholdDB.isFinite, Self.thresholdRange.contains(thresholdDB),
               ratio.isFinite, Self.ratioRange.contains(ratio),
               kneeWidthDB.isFinite, Self.kneeRange.contains(kneeWidthDB),
@@ -999,6 +1089,76 @@ struct CompressorConfiguration: Equatable, Codable, Sendable {
             throw DynamicsConfigurationError.invalidCompressor
         }
     }
+}
+
+/// E38 S33 (I10, Q42): the Expander's presets. Each writes the values in `parameters`; it never touches link, lookahead or enabled,
+/// so the stage's latency does not change. Editing any value a preset writes sets Custom.
+enum ExpanderPreset: String, CaseIterable, Identifiable, Codable, Sendable {
+    case noiseGate
+    case gentleExpansion
+    case hissReduction
+    case custom
+
+    var id: String { rawValue }
+    var displayName: String {
+        switch self {
+        case .noiseGate: return "Noise Gate"
+        case .gentleExpansion: return "Gentle Expansion"
+        case .hissReduction: return "Hiss Reduction"
+        case .custom: return "Custom"
+        }
+    }
+
+    /// One line for the menu's help text.
+    var summary: String {
+        switch self {
+        case .noiseGate: return "Noise gate: closes hard below -50 dB with a short hold, for a source with a silent floor."
+        case .gentleExpansion: return "Gentle expansion: lowers quiet passages by up to 10 dB at 1.5:1, subtle and transparent."
+        case .hissReduction: return "Hiss reduction: lowers hiss and noise between notes by up to 12 dB with a slow close."
+        case .custom: return "Custom: the values you set."
+        }
+    }
+
+    /// The values a preset writes; nil for Custom. Opening and closing times map to Attack and Release by the timing convention in
+    /// force (`swapTiming`, `e32.dynamics-sound`: Attack opens, Release closes; otherwise the other way round).
+    func parameters(swapTiming: Bool) -> ExpanderPresetParameters? {
+        let p: ExpanderPresetParameters
+        switch self {
+        case .noiseGate:
+            p = .init(thresholdDB: -50, ratio: 10, rangeDB: -60, openMs: 0.5, closeMs: 80, holdMs: 50, kneeDB: 0,
+                      rms: false, rmsWindowMs: 50, sidechainHighPassHz: 60)
+        case .gentleExpansion:
+            p = .init(thresholdDB: -40, ratio: 1.5, rangeDB: -10, openMs: 5, closeMs: 250, holdMs: 0, kneeDB: 6,
+                      rms: true, rmsWindowMs: 20, sidechainHighPassHz: 0)
+        case .hissReduction:
+            p = .init(thresholdDB: -55, ratio: 2, rangeDB: -12, openMs: 2, closeMs: 300, holdMs: 30, kneeDB: 6,
+                      rms: true, rmsWindowMs: 20, sidechainHighPassHz: 60)
+        case .custom:
+            return nil
+        }
+        var out = p
+        // Without the timing swap an opening time becomes the Release, which the engine accepts from 1 ms (Noise Gate opens in 0.5 ms).
+        func attack(_ ms: Double) -> Double { min(max(ms, ExpanderConfiguration.attackRange.lowerBound), ExpanderConfiguration.attackRange.upperBound) }
+        func release(_ ms: Double) -> Double { min(max(ms, ExpanderConfiguration.releaseRange.lowerBound), ExpanderConfiguration.releaseRange.upperBound) }
+        out.attackMs = attack(swapTiming ? p.openMs : p.closeMs)
+        out.releaseMs = release(swapTiming ? p.closeMs : p.openMs)
+        return out
+    }
+}
+
+struct ExpanderPresetParameters: Equatable, Sendable {
+    var thresholdDB: Double
+    var ratio: Double
+    var rangeDB: Double
+    var openMs: Double
+    var closeMs: Double
+    var holdMs: Double
+    var kneeDB: Double
+    var rms: Bool
+    var rmsWindowMs: Double
+    var sidechainHighPassHz: Double
+    var attackMs = 0.0
+    var releaseMs = 0.0
 }
 
 struct ExpanderConfiguration: Equatable, Codable, Sendable {
@@ -1025,6 +1185,40 @@ struct ExpanderConfiguration: Equatable, Codable, Sendable {
     /// E33 S5a (behind `e33.page-enhancements`): lookahead in ms; nil decodes as off. The detector reads the undelayed signal
     /// and the audio is delayed by this much, so the stage adds the same latency.
     var lookaheadMs: Double?
+    /// E38 S33 (behind `e38.dynamics-modes`): the preset last applied; nil decodes as Custom.
+    var preset: ExpanderPreset?
+
+    /// The preset the page shows (Custom when none applies).
+    var presetValue: ExpanderPreset { preset ?? .custom }
+
+    /// Writes a preset's values (E38 S33, Q42). Link, lookahead and enabled are untouched. Custom changes nothing but the label.
+    mutating func applyPreset(_ value: ExpanderPreset, swapTiming: Bool = DynamicsSoundFixes.isEnabled) {
+        guard let p = value.parameters(swapTiming: swapTiming) else {
+            preset = nil
+            return
+        }
+        thresholdDB = p.thresholdDB
+        ratio = p.ratio
+        rangeDB = p.rangeDB
+        attackMs = p.attackMs
+        releaseMs = p.releaseMs
+        holdMs = p.holdMs == 0 ? nil : p.holdMs
+        kneeDB = p.kneeDB == 0 ? nil : p.kneeDB
+        rmsDetector = p.rms ? true : nil
+        rmsWindowMs = p.rmsWindowMs == 50 ? nil : p.rmsWindowMs
+        sidechainHighPassHz = p.sidechainHighPassHz == 0 ? nil : p.sidechainHighPassHz
+        preset = value
+    }
+
+    /// Sets Custom when an edit left the applied preset's values (any field a preset writes).
+    mutating func markCustomIfNeeded(swapTiming: Bool = DynamicsSoundFixes.isEnabled) {
+        guard let applied = preset, let p = applied.parameters(swapTiming: swapTiming) else { return }
+        if thresholdDB != p.thresholdDB || ratio != p.ratio || rangeDB != p.rangeDB || attackMs != p.attackMs
+            || releaseMs != p.releaseMs || holdMsValue != p.holdMs || kneeDBValue != p.kneeDB || rmsDetectorOn != p.rms
+            || rmsWindowMsValue != p.rmsWindowMs || sidechainHighPassHzValue != p.sidechainHighPassHz {
+            preset = nil
+        }
+    }
 
     static let holdRange = 0.0...500.0
     static let kneeRange = 0.0...24.0

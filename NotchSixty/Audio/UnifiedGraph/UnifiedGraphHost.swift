@@ -1340,6 +1340,15 @@ final class UnifiedGraphHost: @unchecked Sendable {
         return spec.stages.filter { kinds.contains($0.kind) }
     }
 
+    /// E38 S33: the compressor's lift in dB (0 or more, make-up not included) at the end of the last rendered block while it runs in
+    /// upward mode; 0 in downward mode or with no compressor. Not reset by the read, so it never competes with the hub's
+    /// read-and-reset gain-reduction readings (G5). Control plane.
+    func compressorBoostNowDB() -> Float {
+        lock.lock(); defer { lock.unlock() }
+        guard let graph, let reading = dynamicsReading(graph, stageId: UnifiedGraphConfiguration.compressorStageId) else { return 0 }
+        return reading.boostNowDb.isFinite ? max(0, reading.boostNowDb) : 0
+    }
+
     /// Gain reduction, true-peak and guard readings of the graph's compressor and protection
     /// stages for the diagnostics record; nil when no stage is present. Control plane.
     func dynamicsReadings() -> UnifiedGraphDynamicsReading? {

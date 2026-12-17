@@ -298,7 +298,7 @@ enum ProductionUserGuideCatalog {
             title: "Dynamics",
             summary: "Compression, expansion, pause gating, limiting, denoising and related level-dependent processing.",
             systemImage: "waveform.path.ecg",
-            keywords: ["compressor", "expander", "gate", "pause gate", "limiter", "true peak", "oversampling", "denoiser", "transient shaper", "transients", "contrast", "punch", "soften", "restore compressed masters"],
+            keywords: ["compressor", "expander", "gate", "pause gate", "limiter", "true peak", "oversampling", "denoiser", "transient shaper", "transients", "contrast", "punch", "soften", "restore compressed masters", "noise gate", "hiss reduction", "expander preset", "parallel compression", "New York compression", "upward compression"],
             sections: [
                 section(
                     "order",
@@ -307,6 +307,8 @@ enum ProductionUserGuideCatalog {
                         "Dynamics processors react to signal level over time. Small changes in threshold, ratio and time constants can be more transparent than aggressive settings.",
                         "For the Pause Gate, Attack is the fade-out time and Release is the fade-in time. The interface keeps the conventional names while presenting fade-out before fade-in so the audible behavior is clear.",
                         "Transients & Contrast is a transient shaper. Attacks raises (Punch) or turns down (Soften) the start of each note, and Contrast brings back the swell between loud and quiet passages; Punch and Contrast restore over-compressed masters. It is off until you turn it on, adds about 1 ms of latency, and works less well while the Compressor, Multiband Compressor, Dialogue Leveler or Gain Rider is on.",
+                        "Downward expander and noise gate: the Expander lowers what falls below its threshold, and its Preset menu offers Noise Gate (a hard gate with a short hold), Gentle Expansion (a subtle 1.5:1 lowering of quiet passages) and Hiss Reduction (a slow, shallow close that lowers hiss between notes). A preset writes the threshold, ratio, range, times, hold, knee, detector and sidechain filter; editing any of them marks the preset Custom.",
+                        "The Compressor has a Downward and an Upward mode. Downward reduces what is above the threshold. Upward lifts what is below it toward the threshold at the ratio, up to Max Boost, and fades the lift out below the Floor so silence and noise are not raised. Each mode keeps its own settings. Mix blends the compressed signal with the untouched, latency-matched signal: parallel compression, sometimes called New York compression.",
                         "The true-peak limiter is the final protection stage for preventing peaks above its ceiling. Oversampling improves detection and non-linear processing around inter-sample peaks, but it should not create a material level change by itself."
                     ]
                 )

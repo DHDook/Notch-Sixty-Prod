@@ -166,7 +166,8 @@ final class E33ShipEndToEndPart5Tests: XCTestCase {
             try e.replaceDynamicsConfiguration(d)
             let (spec, _) = try fiveOneSpec(e, rate: rate)
             let compressor = try XCTUnwrap(spec.stages.first { $0.kind == N60_STAGE_COMPRESSOR.rawValue })
-            XCTAssertEqual(compressor.params.last, Float(lfe + 1), "the compressor excludes the LFE at \(rate)")
+            // E38 S33: with `e38.dynamics-modes` the 20-value block carries the excluded lane at [16], before the mode words.
+            XCTAssertEqual(compressor.params.count == 20 ? compressor.params[16] : compressor.params.last, Float(lfe + 1), "the compressor excludes the LFE at \(rate)")
             let input = film(rate: rate, seconds: 1, centreAmplitude: 0.05, shape: shape, musicAmplitude: 0.05, lfeAmplitude: 0.9)
             let out = try render(spec, input: input)
             let tail = Int(rate * 0.5)..<Int(rate)

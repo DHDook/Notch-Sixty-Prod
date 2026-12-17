@@ -135,7 +135,7 @@ final class DynamicsExtrasShipTests: XCTestCase {
             try e.replaceDynamicsConfiguration(d)
             let stages = try published(e, rate: rate, flagOn: true).stereoStages
             let comp = try XCTUnwrap(stages.compressor), exp = try XCTUnwrap(stages.expander), mb = try XCTUnwrap(stages.multiband)
-            XCTAssertEqual(comp.count, 16)
+            XCTAssertEqual(comp.count, FeatureFlags.isEnabledProcessWide(.dynamicsModes) ? 20 : 16, "E38 S33: the mode, max boost and floor words are appended with `e38.dynamics-modes`")
             XCTAssertEqual(comp[12], 1, "compressor RMS detector")
             XCTAssertEqual(comp[15], 0, "listen starts off")
             XCTAssertEqual(exp.count, FeatureFlags.isEnabledProcessWide(.dynamicsSound) ? 15 : 13, "E32: the swap word is appended with the sound fixes")

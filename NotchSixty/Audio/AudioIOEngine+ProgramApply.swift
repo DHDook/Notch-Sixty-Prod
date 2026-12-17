@@ -527,7 +527,7 @@ extension AudioIOEngine {
             crossoverHz: foldedBassSettings.frequencyHz,
             programs: { _, generation in programs[generation] },
             compressorExtras: FeatureFlags().isEnabled(.dynamicsExtras)
-                ? inputs.dynamics.compressor.coreExtras(sampleRate: sampleRate) : nil,
+                ? inputs.dynamics.compressor.coreExtras(sampleRate: sampleRate, modes: FeatureFlags.isEnabledProcessWide(.dynamicsModes)) : nil,
             expanderExtras: FeatureFlags().isEnabled(.dynamicsExtras)
                 ? inputs.dynamics.expander.coreExtras(sampleRate: sampleRate, lookahead: FeatureFlags.isEnabledProcessWide(.eqPageEnhancements), swapTiming: FeatureFlags.isEnabledProcessWide(.dynamicsSound)) : nil,
             multibandExtras: FeatureFlags().isEnabled(.dynamicsExtras)

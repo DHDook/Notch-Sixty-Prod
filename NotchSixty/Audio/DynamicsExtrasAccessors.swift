@@ -165,7 +165,7 @@ struct DynamicsGraphExtras: Equatable {
         guard flagOn || restore != nil else { return nil }
         guard flagOn else { return DynamicsGraphExtras(compressor: [], expander: [], multiband: [], restore: restore) }
         return DynamicsGraphExtras(
-            compressor: dynamics.compressor.coreExtras(sampleRate: sampleRate),
+            compressor: dynamics.compressor.coreExtras(sampleRate: sampleRate, modes: FeatureFlags.isEnabledProcessWide(.dynamicsModes)),
             expander: dynamics.expander.coreExtras(sampleRate: sampleRate, lookahead: FeatureFlags.isEnabledProcessWide(.eqPageEnhancements), swapTiming: FeatureFlags.isEnabledProcessWide(.dynamicsSound)),
             multiband: dynamics.multibandCompressor.translatorBlock(sampleRate: sampleRate, bands: FeatureFlags.isEnabledProcessWide(.eqPageEnhancements)),
             restore: restore)

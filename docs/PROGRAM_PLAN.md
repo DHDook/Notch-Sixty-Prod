@@ -798,7 +798,8 @@ graduated in its last slice, and is added to this section by its first slice PR.
   - I13 Dashboard events banner (owner, 12 Dec 2026; `docs/epics/E38.md`)
     - [x] S26 `e38/dashboard-events-dismiss` (low-risk): the "events in the last day" banner can be dismissed until a newer event arrives; action banners unchanged
   - I10 Compressor Mix, upward compression and Expander presets (owner admitted, 8 Dec 2026; `docs/epics/E38.md` I10)
-    - [~] S32 `e38/compressor-upward-core` (needs-owner: engine core stage, graph and measure ABI): upward mode in the core compressor, graph v66 and measure v28, core only and unreachable until S33 wires `e38.dynamics-modes` (PR pending)
+    - [x] S32 `e38/compressor-upward-core` (needs-owner: engine core stage, graph and measure ABI): upward mode in the core compressor, graph v66 and measure v28 (#1016); wired by S33
+    - [x] S33 `e38/dynamics-modes-ship` (needs-owner: the graph translation changes the published compressor block): `e38.dynamics-modes` added and graduated; Compressor Downward/Upward mode with Max Boost, Floor, Lift readout and upward curve, Mix in the main view as parallel compression, Expander presets (Noise Gate, Gentle Expansion, Hiss Reduction), core-backed Auto Makeup (G133), bench rows R25/R25b (G134); built (PR pending); bench in E22 S4 'E38 I10 bench checks'
 
 ### E39 Multi-DAC output groups and output routing page (owner, 13 Dec 2026)
 

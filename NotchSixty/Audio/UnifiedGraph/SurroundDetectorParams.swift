@@ -9,8 +9,13 @@ enum SurroundDetectorParams {
 
     /// The compressor block with the detector-excluded lane (index 16) appended, padding shorter blocks with the core defaults.
     static func compressor(_ params: [Float], excluding lfe: Int?) -> [Float] {
-        guard let lfe, params.count == 10 || params.count == 15 || params.count == 16 else { return params }
+        guard let lfe, params.count == 10 || params.count == 15 || params.count == 16 || params.count == 20 else { return params }
         var out = params
+        // E38 S33: the 20-value block already carries the excluded-lane slot at [16] (0 until set here).
+        if out.count == 20 {
+            out[16] = Float(lfe + 1)
+            return out
+        }
         // [10] mix %, [11] link %, [12] detector (peak), [13] RMS window ms, [14] lookahead frames, [15] listen (off).
         if out.count == 10 { out += [100, 100, 0, 50, 0] }
         if out.count == 15 { out.append(0) }
