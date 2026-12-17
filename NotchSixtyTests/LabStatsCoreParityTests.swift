@@ -215,6 +215,8 @@ final class LabStatsCoreParityTests: XCTestCase {
                 k = over >= half ? slope * over : over > -half ? slope * (over + half) * (over + half) / (2 * c.kneeDB) : 0
             }
             return max(k, c.floorDB ?? -.infinity) + c.makeupDB
+        case .upward:
+            return c.gainDB(atInput: input)  // E38 S33: the upward law has its own core test (test_comp_upward.cpp)
         }
     }
 
