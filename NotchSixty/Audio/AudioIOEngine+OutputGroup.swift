@@ -145,3 +145,25 @@ extension AudioIOEngine {
             of: group.orderedForTransport.dropFirst().compactMap { byUID[$0.deviceUID] })
     }
 }
+
+// E39 S7: the shared-clock gate for Quiet Zone and live MIMO (design note 7, Q4). Read-only; never arms anything.
+extension AudioIOEngine {
+    /// The named reason live ANC and MIMO treatment are refused on the active output group, or nil (flag off, one
+    /// device, or every member on the leader's clock or in E37 BYPASS).
+    var outputGroupClockRefusal: String? {
+        guard let group = activeOutputGroup else { return nil }
+        let bypass = Set(
+            (nChannelTransportSession?.satelliteOutput?.latencySnapshot().satellites ?? [])
+                .filter { $0.followerState == N60_CLOCK_STATE_BYPASS }.map(\.uid))
+        let facts = group.deviceUIDs.map { uid -> OutputGroupClockFacts in
+            let device = outputDevices.first { $0.uid == uid }
+            return OutputGroupClockFacts(
+                uid: uid, name: device?.name ?? uid, clockDomain: device?.clockDomain ?? 0,
+                satelliteBypass: bypass.contains(uid))
+        }
+        guard let reason = OutputGroupClockGate.refusal(group: group, facts: facts) else { return nil }
+        // BYPASS is measured on a running satellite (60 s settle), so it is unknown while audio is stopped.
+        return lifecycle.state == .running
+            ? reason : reason + " If they share a clock, start audio and wait for the shared-clock lock."
+    }
+}

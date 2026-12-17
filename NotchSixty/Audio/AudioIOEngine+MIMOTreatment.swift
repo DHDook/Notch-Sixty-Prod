@@ -45,7 +45,8 @@ extension AudioIOEngine {
             routedDigest: speakerRoutingConfiguration.map(MIMORoutedTreatmentPlanner.digest(of:)) ?? "",
             selfQualificationBinding: MIMOTreatmentSelfQualification.engineBinding(protection: settings),
             outputIsWireless: WirelessOutputPolicy.applies(
-                selectedOutputDevice?.transport, flagOn: FeatureFlags().isEnabled(.followOutput)))
+                selectedOutputDevice?.transport, flagOn: FeatureFlags().isEnabled(.followOutput)),
+            outputGroupClockRefusal: outputGroupClockRefusal)
     }
 
     /// Stages a designed stage for the next start (idle only, like the legacy staging). Never arms.

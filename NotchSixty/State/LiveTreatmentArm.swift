@@ -130,6 +130,8 @@ struct LiveTreatmentEnvironment: Equatable, Sendable {
     var bassPathFingerprint: String? = nil
     /// E15 S6: the output is wireless and `e15.follow-output` is on (`WirelessOutputPolicy.applies`); arming is refused.
     var outputIsWireless: Bool = false
+    /// E39 S7: the output group has a device that is not on the leader's clock (`OutputGroupClockGate`); arming is refused.
+    var outputGroupClockRefusal: String? = nil
 }
 
 enum LiveTreatmentArmError: Error, Equatable, LocalizedError {
@@ -137,10 +139,13 @@ enum LiveTreatmentArmError: Error, Equatable, LocalizedError {
     case outputUnknown
     /// E15 S6: a wireless output's delay varies, so live treatment cannot be time-aligned.
     case wirelessOutput
+    /// E39 S7: a multi-device output group whose devices do not share one clock.
+    case independentGroupClocks(String)
 
     var errorDescription: String? {
         switch self {
         case .wirelessOutput: return WirelessOutputPolicy.liveTreatmentRefusal
+        case .independentGroupClocks(let reason): return reason
         case .engineNotRunning: return "Start audio processing before arming."
         case .outputUnknown: return "Select an output device before arming."
         }
@@ -196,6 +201,7 @@ final class LiveTreatmentArm: ObservableObject {
             throw LiveTreatmentArmError.outputUnknown
         }
         guard !environment.outputIsWireless else { throw LiveTreatmentArmError.wirelessOutput }
+        if let reason = environment.outputGroupClockRefusal { throw LiveTreatmentArmError.independentGroupClocks(reason) }
         baseline = environment
         silentSince = nil
         lastAnalysisAt = now
