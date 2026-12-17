@@ -28,7 +28,7 @@ constraints follow from that, and most of v2 is what becomes possible when one i
 | macOS only | V2-4 (iPhone and iPad companion for the Mac app); other platforms are v3 (V3-1 to V3-3) |
 | No licensed decoders or data | V2-6, V2-7, V2-8 |
 
-The other epics (V2-9 to V2-11, V2-13, V2-15 to V2-25, V2-29, V2-31 to V2-39; V2-30 moved to v1) are features left out of v1 for priority or scope; the last column of the table below says which need an owner decision first.
+The other epics (V2-9 to V2-11, V2-13, V2-15 to V2-25, V2-29, V2-31 to V2-41; V2-30 moved to v1) are features left out of v1 for priority or scope; the last column of the table below says which need an owner decision first.
 
 ## Epics at a glance
 
@@ -73,6 +73,7 @@ The other epics (V2-9 to V2-11, V2-13, V2-15 to V2-25, V2-29, V2-31 to V2-39; V2
 | V2-38 | Per-app automatic low-latency mode (from E30) | Small | V2-37 | No |
 | V2-39 | Preference tuning by ear (from E30) | Small | V2-34, E12 S26 | No |
 | V2-40 | Schedules: time-based profile/content switching (from E15 S7, removed from v1 12 Dec 2026) | Medium | E15 | No |
+| V2-41 | Impedance and Thiele-Small measurement | Medium | E11, E8 | No |
 
 Sizes are rough: small is one or two slices, medium three to six, large more than six.
 
@@ -241,6 +242,7 @@ See "Conditional and undecided items".
 - [ ] During normal listening, compare what the app plays with what a room microphone hears and estimate the response
 - [ ] Prompt when the response has moved away from the measured one, and offer to re-measure
 - [ ] The microphone is used only while the user has switched this on; state that clearly
+- Not this: a one-off offline measurement with music or noise, which is v1 in E38 I16 (owner, 17 Dec 2026); this epic reuses its estimator
 
 ### V2-17 Speaker and room health check (strategic review, owner approved 15 Nov 2026)
 
@@ -434,6 +436,17 @@ goes in the menu bar remote. The E30 wording at the time of parking:
   presets by time of day with a banner and Undo, a night-mode action once V2-35 exists, and the missed-boundary, clock
   and time-zone rules from `docs/epics/E15.md` design note 16. Rebuild from that note; the v1 code is deleted.
 - Dropped, not parked: the loudness-match quick switch (LUFS Loudness Match already exists in Dynamics).
+
+### V2-41 Impedance and Thiele-Small measurement (owner, 17 Dec 2026; considered for E38, put in v2)
+
+Measures a driver's or speaker's electrical impedance with a simple user-built jig (a series resistor and leads) on a two-input interface, and fits Thiele-Small parameters from it. v1 imports and exports ZMA only (E17 S7). It also unblocks the excursion modelling that E8 notes needs Thiele-Small data, so protection could cap cone movement as well as level.
+
+- [ ] Two-input capture with the reference channel on the amplifier output and the measured channel across the load, building on the existing loopback timing and two-input paths
+- [ ] Jig calibration (open circuit, short circuit, known resistor) and the impedance calculation in the core
+- [ ] Thiele-Small fit (free air, then added mass or known box) and a guided page; results saved as impedance records and exportable as ZMA
+- [ ] Safety: low drive level only, and a clear warning never to connect the jig to a bridged or class-D output's negative terminal
+- [ ] Optional: feed the parameters to an excursion limit beside the existing driver protection (needs its own owner decision)
+- [ ] Tests at the eight rates; bench checks against a known resistor network and against REW on the same driver
 
 ### V3-1 Windows edition (was V2-14)
 
