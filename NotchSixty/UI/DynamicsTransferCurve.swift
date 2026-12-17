@@ -97,7 +97,7 @@ struct DynamicsTransferCurve: Equatable, Sendable {
             return n60_measure_dynamics_upward_gain_db(thresholdDB, ratio, kneeDB, maxBoostDB, levelFloorDB, makeupDB, input)
         }
         // E21 S15 part 3k (G116): the static law lives in the core.
-        n60_measure_dynamics_gain_db(coreKind, thresholdDB, ratio, kneeDB, makeupDB, floorDB ?? -.infinity, input)
+        return n60_measure_dynamics_gain_db(coreKind, thresholdDB, ratio, kneeDB, makeupDB, floorDB ?? -.infinity, input)
     }
 
     private var coreKind: Int32 {
