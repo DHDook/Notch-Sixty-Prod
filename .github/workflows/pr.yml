@@ -17,6 +17,12 @@ on:
       - 'docs/**'
       - '**/*.md'
   workflow_dispatch:
+  # E1: re-run a PR check whose job was cancelled because no runner picked it up (see retry-no-runner below).
+  # A run cannot re-run itself while in progress, so this event fires when the run has completed. It always uses
+  # the copy of this file on main. Every other job is guarded so it does not run for this event.
+  workflow_run:
+    workflows: ['PR check']
+    types: [completed]
 
 permissions:
   contents: read
@@ -29,11 +35,12 @@ env:
   N60_SPEED_MODE_UNTIL: '2026-12-11T23:00:00Z'   # 18:00 EST, 11 Dec 2026 (owner re-engaged 10 Dec 2026)
 
 concurrency:
-  group: pr-check-${{ github.ref }}
+  group: ${{ github.event_name == 'workflow_run' && format('pr-retry-{0}', github.event.workflow_run.id) || format('pr-check-{0}', github.ref) }}
   cancel-in-progress: true
 
 jobs:
   build-and-test:
+    if: ${{ github.event_name != 'workflow_run' }}
     runs-on: xcode-27
     steps:
       - name: Check out repository
@@ -148,6 +155,7 @@ jobs:
           retention-days: 7
 
   harnesses:
+    if: ${{ github.event_name != 'workflow_run' }}
     runs-on: xcode-27
     steps:
       - name: Check out repository
@@ -164,10 +172,14 @@ jobs:
       - name: Test selector behaviour
         run: ci/test_select_tests.sh
 
+      - name: No-runner retry script behaviour
+        run: ci/test_retry_no_runner.sh
+
 
   # E1 S7: the portable core builds with clang -Werror on Linux and passes its tests (same script as the
   # nightly core-linux job, ci/run_core_linux.sh).
   core-linux:
+    if: ${{ github.event_name != 'workflow_run' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -177,3 +189,28 @@ jobs:
       # E21 S1: CMake + ctest over every portable core test (Release here; the nightly job adds Debug).
       - name: Build and test libn60core (clang, Linux, ctest)
         run: ci/run_core_linux.sh Release
+
+  # E1: jobs on the xcode-27 label sometimes sit queued with no runner and are cancelled after about 15 minutes
+  # (runner_name empty, zero steps). Re-run only those. A cancel from a newer push (concurrency) has a runner and
+  # steps, and a superseded head SHA is skipped, so it is never retried. At most 3 attempts per run.
+  retry-no-runner:
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Re-run jobs that never got a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+        run: ci/retry_no_runner.sh
