@@ -274,18 +274,25 @@ final class OutputGroupMeasurementTests: XCTestCase {
         return (try arrival(.subwoofer(0), rig), try arrival(.speaker(.frontLeft), rig), warnings)
     }
 
-    func testASubOnTheSecondDeviceIsMeasuredOnTheLeadersTimelineAtEveryRate() async throws {
+    func testAStoredOffsetPutsTheSubOnTheLeadersTimelineAtEveryRate() async throws {
+        try requireGraduated(.clockSync) // the offset table exists only with it
+        for rate in Self.rates {
+            let late = Int(rate * 0.005)
+            let reference = try await measured(rate: rate, lateFrames: 0, stored: true)
+            let stored = try await measured(rate: rate, lateFrames: late, stored: true)
+            XCTAssertEqual(stored.sub, reference.sub, accuracy: 2 / rate, "\(rate) Hz")
+            XCTAssertEqual(stored.left, reference.left, accuracy: 2 / rate, "\(rate) Hz: the leader is never shifted")
+            XCTAssertFalse(stored.warnings.contains(MeasurementOffsetCorrection.estimatedWarning))
+        }
+    }
+
+    func testTheReportedLatencyStandsInWithItsLabelAtEveryRate() async throws {
         let label = MeasurementOffsetCorrection.estimatedWarning
         for rate in Self.rates {
             let late = Int(rate * 0.005)
-            let tolerance = 2 / rate
-            let reference = try await measured(rate: rate, lateFrames: 0, stored: true)
-            let stored = try await measured(rate: rate, lateFrames: late, stored: true)
-            XCTAssertEqual(stored.sub, reference.sub, accuracy: tolerance, "\(rate) Hz stored")
-            XCTAssertEqual(stored.left, reference.left, accuracy: tolerance, "\(rate) Hz: the leader is never shifted")
-            XCTAssertFalse(stored.warnings.contains(label))
+            let reference = try await measured(rate: rate, lateFrames: 0, stored: false, reported: 0)
             let estimated = try await measured(rate: rate, lateFrames: late, stored: false, reported: Double(late) / rate)
-            XCTAssertEqual(estimated.sub, reference.sub, accuracy: tolerance, "\(rate) Hz reported latency")
+            XCTAssertEqual(estimated.sub, reference.sub, accuracy: 2 / rate, "\(rate) Hz")
             XCTAssertTrue(estimated.warnings.contains(label), "\(rate) Hz: \(estimated.warnings)")
         }
         let blind = try await measured(rate: 48_000, lateFrames: 240, stored: false)
@@ -412,7 +419,7 @@ final class OutputGroupMeasurementTests: XCTestCase {
             XCTAssertEqual([requests[0].leftChannel, requests[0].right.outputChannelIndex], [1, 2], "\(rate)")
             XCTAssertEqual(requests[0].right.startFrame, plan.rightPass.sweepStartFrame)
             _ = try rig.microphone.finishMeasurement()
-            let analysed = try await rig.microphone.analyzeLatestCapture()
+            let analysed = await rig.microphone.analyzeLatestCapture()
             XCTAssertTrue(analysed)
             let result = try XCTUnwrap(rig.microphone.latestAnalysis)
             let left = try XCTUnwrap(result.left.quality.directArrivalSeconds)

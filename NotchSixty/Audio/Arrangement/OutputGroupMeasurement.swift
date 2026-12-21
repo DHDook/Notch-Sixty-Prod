@@ -282,11 +282,11 @@ final class OffsetMarkingCalibrationTransport: MultichannelCalibrationTransporti
         self.pending = pending
     }
 
-    /// `inner` itself when there is nothing to correct, so a single device keeps today's transport unchanged.
+    /// `inner` itself for the reference device, so a single device keeps today's transport unchanged.
     static func wrapping(
         _ inner: any MultichannelCalibrationTransporting, correction: MeasurementOffsetCorrection, sampleRate: Double
     ) -> any MultichannelCalibrationTransporting {
-        guard correction.offsetSeconds != 0 else { return inner }
+        guard correction != .none else { return inner }
         return OffsetMarkingCalibrationTransport(inner, pending: .init(correction: correction, sampleRate: sampleRate))
     }
 

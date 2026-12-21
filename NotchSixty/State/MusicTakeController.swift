@@ -183,6 +183,7 @@ final class MusicTakeController: ObservableObject {
             }.value
             guard thisRun == run, phase == .analysing else { return }
             analysis = result
+            if let estimated = capture.pendingOffset?.correction.warning { warnings.append(estimated) }
             if dropouts > 0 { warnings.append(MeasurementTakePolicy.warning(dropouts: dropouts)) }
             if result.confidence.noiseDuringTake {
                 warnings.append("There was noise in the room during the take; the bands it reached are marked low-confidence.")
