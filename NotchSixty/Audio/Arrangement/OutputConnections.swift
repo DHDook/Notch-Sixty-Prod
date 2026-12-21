@@ -105,8 +105,14 @@ struct LegacyRoutingNotice: Equatable, Sendable {
             let ways = Array(buses.compactMap { bus in routes.first { $0.bus == bus } }.prefix(3))
             guard !ways.isEmpty else { continue }
             let type: OutputSpeakerType = ways.count == 1 ? .fullRange : ways.count == 2 ? .twoWay : .threeWay
-            speakers.append(try carrying(OutputSpeakerBuilder.make(
-                type: type, position: position, name: nil, endpoints: ways.map(\.endpoint)), ways))
+            var speaker = try carrying(OutputSpeakerBuilder.make(
+                type: type, position: position, name: nil, endpoints: ways.map(\.endpoint)), ways)
+            // One lone Low, Mid or High route is not known to be a full-range driver; it stays a guess until confirmed.
+            if ways.count == 1, ways[0].bus != buses[0], speaker.ways.indices.contains(0) {
+                speaker.ways[0].roleInferred = true
+                notes.append("\(speaker.name) has only its \(ways[0].bus.displayName) route, so its driver type is a guess. Check it before measuring.")
+            }
+            speakers.append(speaker)
         }
         for (index, route) in routes.filter({ $0.bus == .subMono }).enumerated() {
             speakers.append(try carrying(OutputSpeakerBuilder.make(

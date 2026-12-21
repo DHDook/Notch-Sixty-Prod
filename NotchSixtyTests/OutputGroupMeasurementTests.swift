@@ -125,6 +125,33 @@ final class OutputGroupMeasurementTests: XCTestCase {
         }
     }
 
+    func testExtraMatrixRoutesAreRefused() throws {
+        var routing = try routing()
+        routing.matrix = [RoutingMatrixEntry(source: routing.speakers[0].source, output: ep("B", 1))]
+        XCTAssertThrowsError(try OutputGroupMeasurement.profile(group: group(["A", "B"], leader: "A"), routing: routing, layout: .stereo)) {
+            XCTAssertEqual($0 as? OutputGroupMeasurementIssue, .customMatrix)
+        }
+    }
+
+    func testApplyingTheSpeakersAgainEndsTheTrialAndItsSnapshot() async throws {
+        let rig = try setupRig(rate: 48_000, seats: 1)
+        defer { rig.tearDown() }
+        let model = rig.model
+        walkToMeasure(rig, seats: 1)
+        await model.measureAll()
+        model.next()
+        await model.computeAlignment()
+        model.applyAlignment()
+        XCTAssertTrue(model.choices.alignmentApplied, model.message ?? "")
+        while model.step != .topology { model.back() }
+        model.next()
+        XCTAssertNotEqual(model.step, .topology, model.message ?? "")
+        XCTAssertFalse(model.choices.alignmentApplied, "the new speakers carry no alignment")
+        let fresh = rig.engine.speakerRoutingConfiguration
+        model.revertAlignment()
+        XCTAssertEqual(rig.engine.speakerRoutingConfiguration, fresh, "an old snapshot is never written onto new speakers")
+    }
+
     func testRestoringPutsBackCalibrationOnlyAndRefusesMovedWays() throws {
         let earlier = try routing()
         var now = earlier

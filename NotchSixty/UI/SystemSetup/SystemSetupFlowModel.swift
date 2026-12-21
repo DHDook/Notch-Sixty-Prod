@@ -475,16 +475,20 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     /// session's mono-bass and feed calibration. Throws a user-readable reason when the arrangement cannot be used.
     private func applyArrangement() throws {
         guard let arrangement = flow.choices.arrangement, let base = flow.snapshot else { return }
-        // E39 S6b: applying writes a group's speakers anew, so a trial on the old ones ends first and its snapshot goes.
-        if engine.activeOutputGroup != nil {
-            if flow.choices.bassApplied { revertBass() }
-            if flow.choices.alignmentApplied { revertAlignment() }
-            settingsBeforeBass = nil
-            settingsBeforeAlignment = nil
-        }
+        let wasGroup = engine.activeOutputGroup != nil
         try SystemArrangementApplier.apply(
             arrangement, base: base, topologyPreset: topologyPreset, profiles: profiles, engine: engine,
             allowsOutputGroups: outputGroupsEnabled)
+        // E39 S6b: this wrote a group's speakers anew, with no calibration, so a trial on the old ones is over and its
+        // snapshots belong to speakers that are gone. Only the bass step's room lanes are left to put back.
+        guard wasGroup || engine.activeOutputGroup != nil else { return }
+        settingsBeforeBass = nil
+        settingsBeforeAlignment = nil
+        flow.choices.alignmentApplied = false
+        if flow.choices.bassApplied {
+            revertBass()
+            if flow.choices.bassApplied { throw SystemSetupApplyError(message ?? "Restoring the previous bass settings failed.") }
+        }
     }
 
     /// E39 S4: stores `group` on the arrangement and rebuilds the arrangement across it (its leader is the selected output).
@@ -1883,6 +1887,8 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     /// Puts the settings from before the flow back. Returns why that failed, or nil.
     private func restore(_ snapshot: PlaybackSystemState) -> String? {
         if let restoreOverride { return restoreOverride(snapshot) }
+        settingsBeforeAlignment = nil
+        settingsBeforeBass = nil
         do {
             try profiles.replaceSelectedSystemOutputDeviceProfile(nil)
             // E39 S6b: a group's wiring and its corrections live in the routing, so that goes back with bass management.

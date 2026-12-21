@@ -312,6 +312,24 @@ static void testShiftCapture(double fs) {
           "whole-frame delay");
 }
 
+// The longest music take (60 s plus its lead-in and tail) at 384 kHz is past the largest transform.
+static void testShiftCaptureLongestTake() {
+    const double fs = 384000.0, frames = 1920.37;
+    const size_t count = static_cast<size_t>(64.5 * fs), guard = 1u << 17;
+    const auto tone = [&](double n) {
+        return 0.5 * std::sin(2.0 * 3.14159265358979323846 * 997.0 * n / fs) +
+               0.3 * std::sin(2.0 * 3.14159265358979323846 * 41000.0 * n / fs);
+    };
+    std::vector<float> x(count);
+    for (size_t n = 0; n < count; ++n) x[n] = static_cast<float>(tone(static_cast<double>(n)));
+    CHECK(n60_measure_shift_capture(x.data(), count, frames, x.data(), count) == N60_MEASURE_OK, "longest take");
+    double worst = 0;
+    for (size_t n = guard; n < count - guard; ++n) {
+        worst = std::fmax(worst, std::fabs(static_cast<double>(x[n]) - tone(static_cast<double>(n) + frames)));
+    }
+    CHECK(worst < 2e-5, "longest take leaves %.2e", worst);
+}
+
 static void testShiftCaptureRefusals() {
     float x[4] = {1, 2, 3, 4}, y[4] = {9, 9, 9, 9};
     CHECK(n60_measure_shift_capture(nullptr, 4, 1, y, 4) == N60_MEASURE_ERR_ARGUMENT, "null in");
@@ -325,6 +343,7 @@ static void testShiftCaptureRefusals() {
 
 int main() {
     testBasics();
+    testShiftCaptureLongestTake();
     testShiftCaptureRefusals();
     for (double fs : kRates) {
         testTiming(fs, 0.0);

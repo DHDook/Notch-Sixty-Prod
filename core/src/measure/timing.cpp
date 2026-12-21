@@ -21,6 +21,8 @@ constexpr double kPi = 3.14159265358979323846264338327950288;
 constexpr double kExactShiftFraction = 1.0e-6;
 /// Capture shift: zero padding that keeps the wrapped interpolation tail outside the record.
 constexpr uint64_t kShiftPadFrames = 1024;
+constexpr uint64_t kShiftBlockFrames = 1u << 22;
+constexpr uint64_t kShiftOverlapFrames = 1u << 17;
 
 double chirpEnd(const n60_measure_chirp_params *p) {
     return p->end_hz > 0.0 ? p->end_hz : std::fmin(20000.0, 0.45 * p->sample_rate);
@@ -371,27 +373,40 @@ int32_t n60_measure_shift_capture(const float *in, uint64_t count, double advanc
             if (from >= 0 && from < length) moved[static_cast<size_t>(n)] = in[from];
         }
     } else {
-        uint64_t size = 0;
-        const int32_t status = n60_measure_transform_size(count + kShiftPadFrames, &size);
-        if (status != N60_MEASURE_OK) return status;
-        std::vector<double> buffer(size, 0.0);
-        for (uint64_t n = 0; n < count; ++n) buffer[n] = static_cast<double>(in[n]);
-        std::vector<Cplx> spectrum;
-        if (!n60::fft::offline::realForward(buffer.data(), size, spectrum)) return N60_MEASURE_ERR_ALLOC;
-        const double step = 2.0 * kPi * fraction / static_cast<double>(size);
-        for (size_t k = 0; k < spectrum.size(); ++k) {
-            const double angle = step * static_cast<double>(k);
-            const double c = std::cos(angle), s = std::sin(angle);
-            const Cplx v = spectrum[k];
-            spectrum[k] = Cplx{v.re * c - v.im * s, v.re * s + v.im * c};
+        // One zero-padded transform when it fits a block; longer captures (a 60 s take at 384 kHz) go block by block and
+        // drop kShiftOverlapFrames at each block edge, where the circular wrap leaves an error of about 1 / (pi overlap).
+        const bool single = count + kShiftPadFrames <= kShiftBlockFrames;
+        uint64_t size = kShiftBlockFrames;
+        if (single) {
+            const int32_t status = n60_measure_transform_size(count + kShiftPadFrames, &size);
+            if (status != N60_MEASURE_OK) return status;
         }
-        spectrum.back().im = 0.0;
-        std::vector<double> shifted;
-        if (!n60::fft::offline::realInverse(spectrum, size, shifted)) return N60_MEASURE_ERR_ALLOC;
-        for (int64_t n = 0; n < length; ++n) {
-            const int64_t from = n + whole;
-            if (from >= 0 && from < length) {
-                moved[static_cast<size_t>(n)] = static_cast<float>(shifted[static_cast<size_t>(from)]);
+        const int64_t block = static_cast<int64_t>(size);
+        const int64_t skip = single ? 0 : static_cast<int64_t>(kShiftOverlapFrames);
+        const int64_t hop = single ? length : block - 2 * skip;
+        const double step = 2.0 * kPi * fraction / static_cast<double>(size);
+        std::vector<double> buffer(size), shifted;
+        std::vector<Cplx> spectrum;
+        for (int64_t start = 0; start < length; start += hop) {
+            for (int64_t n = 0; n < block; ++n) {
+                const int64_t from = start - skip + n;
+                buffer[static_cast<size_t>(n)] = from >= 0 && from < length ? static_cast<double>(in[from]) : 0.0;
+            }
+            if (!n60::fft::offline::realForward(buffer.data(), size, spectrum)) return N60_MEASURE_ERR_ALLOC;
+            for (size_t k = 0; k < spectrum.size(); ++k) {
+                const double angle = step * static_cast<double>(k);
+                const double c = std::cos(angle), s = std::sin(angle);
+                const Cplx v = spectrum[k];
+                spectrum[k] = Cplx{v.re * c - v.im * s, v.re * s + v.im * c};
+            }
+            spectrum.back().im = 0.0;
+            if (!n60::fft::offline::realInverse(spectrum, size, shifted)) return N60_MEASURE_ERR_ALLOC;
+            const int64_t end = std::min(start + hop, length);
+            for (int64_t from = start; from < end; ++from) {
+                const int64_t n = from - whole;
+                if (n >= 0 && n < length) {
+                    moved[static_cast<size_t>(n)] = static_cast<float>(shifted[static_cast<size_t>(from - start + skip)]);
+                }
             }
         }
     }

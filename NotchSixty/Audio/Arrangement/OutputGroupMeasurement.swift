@@ -14,6 +14,8 @@ enum OutputGroupMeasurementIssue: Error, Equatable, LocalizedError {
     /// What the output drives is a guess, or it has a high-pass the sweep would bypass.
     case unconfirmedDriver(String)
     case unsupportedSpeaker(String)
+    /// Matrix entries feed outputs the measurement would not play.
+    case customMatrix
     case missingSpeaker(OutputProgramRole)
     case writeBackMismatch
 
@@ -27,6 +29,8 @@ enum OutputGroupMeasurementIssue: Error, Equatable, LocalizedError {
             return "\(name) has a high-pass filter, or its driver type is not confirmed. A full-range sweep could damage a tweeter, so set its driver type to full range with no high-pass before measuring."
         case .unsupportedSpeaker(let name):
             return "\(name) does not play one of the measured channels, so this output group cannot be measured here."
+        case .customMatrix:
+            return "The output group uses extra matrix routes, which a measurement would leave out. Remove them in the routing editor to measure here."
         case .missingSpeaker(let role):
             return "No output is assigned to \(role.displayName) in the output group."
         case .writeBackMismatch:
@@ -38,7 +42,7 @@ enum OutputGroupMeasurementIssue: Error, Equatable, LocalizedError {
 enum OutputGroupMeasurement {
     /// The way of `speaker` a sweep may play through: exactly one, and not a driver that needs protection. The sweep
     /// bypasses the way's filters, so a main must be a driver the user or the setup named, with no high-pass guarding it.
-    private static func measuredWay(_ speaker: RoutedSpeaker) throws -> RoutedWay {
+    static func measuredWay(_ speaker: RoutedSpeaker) throws -> RoutedWay {
         guard speaker.ways.count == 1, let way = speaker.ways.first, way.role != .tweeter, way.role != .midrange else {
             throw OutputGroupMeasurementIssue.activeSpeaker(speaker.name)
         }
@@ -57,6 +61,7 @@ enum OutputGroupMeasurement {
         group: OutputGroup, routing: SpeakerRoutingConfiguration?, layout: OutputProgramLayout
     ) throws -> OutputDeviceProfileConfiguration {
         guard let routing, routing.enabled, !routing.speakers.isEmpty else { throw OutputGroupMeasurementIssue.noRouting }
+        guard routing.matrix.isEmpty else { throw OutputGroupMeasurementIssue.customMatrix }
         let lanes = roles(layout)
         var speakers: [SemanticSpeakerOutputAssignment] = []
         var subs: [PhysicalSubwooferOutputAssignment] = []

@@ -2278,7 +2278,8 @@ int32_t n60_measure_music_level_match(float *x, uint64_t count, double sweep_lev
                                       double *gain_db);
 
 /* E39 S6b: y(n) = x(n + advance_frames), so a positive value removes a late arrival. `advance_frames` may be fractional
- * (whole frames are an exact copy; a fraction is an exact band-limited FFT shift). Samples from outside the capture are
+ * (whole frames are an exact copy; a fraction is a band-limited FFT shift, in overlapping
+ * blocks above about 4 million samples, so there is no length limit). Samples from outside the capture are
  * zero. `in` and `out` hold `count` samples and may be the same buffer. ERR_ARGUMENT for a NULL pointer, count 0 or a
  * non-finite shift or one of `count` frames or more; ERR_CAPACITY when capacity is under count. Worker thread only. */
 int32_t n60_measure_shift_capture(const float *in, uint64_t count, double advance_frames, float *out, uint64_t capacity);

@@ -246,6 +246,21 @@ final class OutputConnectionsTests: XCTestCase {
         }
     }
 
+    func testALoneHighRouteIsRebuiltAsAGuessAndNeverMeasured() throws {
+        var (routing, bass) = legacyRouting(mode: false)
+        let index = try XCTUnwrap(routing.routes.firstIndex { $0.bus == .leftFullRange })
+        for bus in [SpeakerOutputBus.leftHigh, .leftMid, .leftLow] {
+            routing.routes[index].bus = bus
+            let rebuilt = try XCTUnwrap(LegacyRoutingNotice.make(
+                routing: routing, bassManagement: bass, driverProcessing: nil)).rebuiltSpeakers()
+            XCTAssertEqual(rebuilt.speakers[0].ways[0].roleInferred, true, "\(bus)")
+            XCTAssertNotEqual(rebuilt.speakers[1].ways[0].roleInferred, true, "a full-range route is what it says")
+            XCTAssertEqual(rebuilt.notes.count, 1)
+            XCTAssertThrowsError(try OutputGroupMeasurement.measuredWay(rebuilt.speakers[0]))
+            XCTAssertNoThrow(try OutputGroupMeasurement.measuredWay(rebuilt.speakers[1]))
+        }
+    }
+
     func testRebuildNamesARouteThatHasNoWay() throws {
         var (routing, bass) = legacyRouting(mode: false)
         routing.routes.append(SpeakerOutputRoute(name: "Spare", bus: .leftFullRange, destination: ep("B", 1)))
