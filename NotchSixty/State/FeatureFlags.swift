@@ -43,7 +43,7 @@ extension FeatureFlag {
         .simpleExpertModes, .driftMeter, .clockSync, .idleRender, .signalPath,
         .movingMicAverage, .timingOnlyCorrection, .pageTimingCorrection,
         .upmixer, .silenceWhenOff, .crossoverSuggest,
-        .distortionVsLevel, .crossoverPhaseModes, .dynamicsRestore, .restoreSeparation, .vuFaceplate, .dynamicsModes,
+        .distortionVsLevel, .imd, .crossoverPhaseModes, .dynamicsRestore, .restoreSeparation, .vuFaceplate, .dynamicsModes,
         .measureWithMusic,
         .everyday, .multiDAC
     ]
@@ -790,6 +790,17 @@ extension FeatureFlag {
         title: "Distortion vs level",
         epic: "E11",
         graduated: true
+    )
+
+    /// E38 I15 (S35): intermodulation and difference-frequency distortion in the Speaker Lab "Distortion vs level" series.
+    /// Each step's first repeat adds an SMPTE pair (60 Hz + 7 kHz, 4:1) and a DFD pair (19 + 20 kHz) after the multitone,
+    /// at the step's own peak (so the -6 dBFS cap and the protection refusal apply unchanged), and the card plots IMD %
+    /// and DFD % against level. Swift only; the engine never reads it. Reported, never a stop. Off (default): the series
+    /// plays and reports exactly as before.
+    static let imd = FeatureFlag(
+        id: "e38.imd",
+        title: "Intermodulation distortion",
+        epic: "E38"
     )
 
     /// E38 S9 (I4): crossover phase modes. The Speakers page and the guided Speakers step get a phase picker (minimum,

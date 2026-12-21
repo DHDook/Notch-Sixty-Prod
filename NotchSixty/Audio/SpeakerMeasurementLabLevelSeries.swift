@@ -30,6 +30,12 @@ enum SpeakerMeasurementLabLevelSeriesPolicy {
 
     static func playsMultitone(repeatIndex: Int) -> Bool { repeatIndex == 0 }
 
+    /// E38 I15: with `e38.imd` on, the SMPTE pair then the DFD pair follow the multitone on repeat 0, each one settling
+    /// period then two analysed periods (about 6 s more per step).
+    static let twoToneSettlePeriods = 1
+    static let twoToneAnalysedPeriods = 2
+    static var twoTonePlayedPeriods: Int { twoToneSettlePeriods + twoToneAnalysedPeriods }
+
     /// The two-level comparison options for "lowest step against step k": the whole plan spans 24 dB.
     static var compressionOptions: SpeakerMeasurementLabLevelDependenceOptions {
         var options = SpeakerMeasurementLabLevelDependenceOptions()
@@ -67,6 +73,10 @@ struct SpeakerMeasurementLabLevelDistortion: Codable, Equatable, Sendable {
     var multitoneFrequencyHz: [Double]? = nil
     var multitoneDistortionAndNoiseDB: [Double]? = nil
     var multitoneTotalDistortionAndNoisePercent: Double? = nil
+    /// E38 I15: SMPTE intermodulation and difference-frequency distortion, nil when the step played no two-tone periods
+    /// (flag off, a later repeat, an older session) or the core could not analyse them. Old sessions decode.
+    var imd: MeasurementCore.TwoToneResult? = nil
+    var dfd: MeasurementCore.TwoToneResult? = nil
 
     var isFinite: Bool {
         thdFrequencyHz.count == thdDB.count
@@ -74,6 +84,7 @@ struct SpeakerMeasurementLabLevelDistortion: Codable, Equatable, Sendable {
             && (multitoneFrequencyHz?.count ?? 0) == (multitoneDistortionAndNoiseDB?.count ?? 0)
             && (multitoneDistortionAndNoiseDB ?? []).allSatisfy(\.isFinite)
             && (multitoneTotalDistortionAndNoisePercent ?? 0).isFinite
+            && (imd?.isFinite ?? true) && (dfd?.isFinite ?? true)
     }
 }
 
@@ -172,14 +183,22 @@ struct SpeakerMeasurementLabLevelSeriesExcitation: Equatable, Sendable {
     /// The first analysed multitone frame in the capture, or nil when this repeat plays no multitone.
     var multitoneStartFrame: Int?
     var multitonePeakDBFS: Double
+    /// E38 I15: the first analysed frame of the SMPTE and DFD periods, nil unless `includeTwoTone` and repeat 0.
+    var imdStartFrame: Int? = nil
+    var dfdStartFrame: Int? = nil
 
-    static func make(program: RoomCorrectionSweepProgram, repeatIndex: Int) throws -> Self {
+    /// `includeTwoTone` is the `e38.imd` decision, made by the caller (Swift reads the flag, nothing below does). Off:
+    /// the excitation is byte-identical to the S12 one. The two-tone periods have the same peak as the step, so the
+    /// protection refusal, which looks at the step's level before anything plays, covers them unchanged.
+    static func make(program: RoomCorrectionSweepProgram, repeatIndex: Int, includeTwoTone: Bool = false) throws -> Self {
         let level = program.settings.levelDBFS
         guard level.isFinite, level <= MeasurementCore.LevelSeriesRules.hardCapDBFS + 1e-9 else {
             throw SpeakerMeasurementLabSessionError.invalidProtocol
         }
         var output = program.sweepSamples
         var multitoneStart: Int?
+        var imdStart: Int?
+        var dfdStart: Int?
         if SpeakerMeasurementLabLevelSeriesPolicy.playsMultitone(repeatIndex: repeatIndex) {
             let period = try MeasurementCore.makeMultitonePeriod(sampleRate: program.sampleRate, peakDBFS: level)
             output.append(contentsOf: [Float](repeating: 0, count: program.tailFrames))
@@ -188,10 +207,23 @@ struct SpeakerMeasurementLabLevelSeriesExcitation: Equatable, Sendable {
             for _ in 0..<SpeakerMeasurementLabLevelSeriesPolicy.multitonePlayedPeriods {
                 output.append(contentsOf: period)
             }
+            if includeTwoTone {
+                let settle = SpeakerMeasurementLabLevelSeriesPolicy.twoToneSettlePeriods
+                for kind in [MeasurementCore.TwoToneKind.smpte, .dfd] {
+                    let pair = try MeasurementCore.makeTwoTonePeriod(
+                        kind: kind, sampleRate: program.sampleRate, peakDBFS: level)
+                    let start = program.leadInFrames + output.count + settle * pair.count
+                    if kind == .smpte { imdStart = start } else { dfdStart = start }
+                    for _ in 0..<SpeakerMeasurementLabLevelSeriesPolicy.twoTonePlayedPeriods {
+                        output.append(contentsOf: pair)
+                    }
+                }
+            }
         }
         return Self(
             outputSamples: output, sweepCaptureFrameCount: program.captureFrameCount,
-            multitoneStartFrame: multitoneStart, multitonePeakDBFS: level)
+            multitoneStartFrame: multitoneStart, multitonePeakDBFS: level,
+            imdStartFrame: imdStart, dfdStartFrame: dfdStart)
     }
 
     /// The part of `capture` the ordinary sweep analysis expects (`captureFrameCount` frames).
@@ -242,6 +274,17 @@ struct SpeakerMeasurementLabLevelSeriesExcitation: Equatable, Sendable {
             result.multitoneDistortionAndNoiseDB = multitone.distortionAndNoiseDB
             result.multitoneTotalDistortionAndNoisePercent = multitone.totalDistortionAndNoisePercent
         }
+        // E38 I15: a two-tone failure leaves its field nil; it never fails the step (IMD is reported, never a stop).
+        func twoTone(_ kind: MeasurementCore.TwoToneKind, _ start: Int?) -> MeasurementCore.TwoToneResult? {
+            start.flatMap {
+                try? MeasurementCore.analyzeTwoTone(
+                    kind: kind, capture: rawCapture, startFrame: $0,
+                    periods: SpeakerMeasurementLabLevelSeriesPolicy.twoToneAnalysedPeriods,
+                    sampleRate: program.sampleRate, peakDBFS: multitonePeakDBFS)
+            }
+        }
+        result.imd = twoTone(.smpte, imdStartFrame)
+        result.dfd = twoTone(.dfd, dfdStartFrame)
         return result
     }
 }
@@ -258,6 +301,9 @@ struct SpeakerMeasurementLabLevelSeriesStepResult: Equatable, Sendable {
     var thdFrequencyHz: [Double]
     var thdPercent: [Double]
     var multitone: SpeakerMeasurementLabLevelDistortion?
+    /// E38 I15: the worst (highest total) two-tone result over the step's captures that played them.
+    var imd: MeasurementCore.TwoToneResult? = nil
+    var dfd: MeasurementCore.TwoToneResult? = nil
     var closed: Bool
     /// E11 S12b (G5): a capture of this step used the shared-clock reference path, which plays no multitone.
     var sharedClockReference: Bool = false
@@ -346,6 +392,8 @@ struct SpeakerMeasurementLabLevelSeriesEvaluator: Sendable {
                 multitone: captures.first(where: { $0.repeatIndex == 0 })?.levelDistortion.flatMap {
                     $0.multitoneFrequencyHz == nil ? nil : $0
                 },
+                imd: captures.compactMap { $0.levelDistortion?.imd }.max { $0.totalPercent < $1.totalPercent },
+                dfd: captures.compactMap { $0.levelDistortion?.dfd }.max { $0.totalPercent < $1.totalPercent },
                 closed: session.isClosedByLevelSeriesStop(member),
                 sharedClockReference: captures.contains { $0.sharedClockReference != nil }))
         }

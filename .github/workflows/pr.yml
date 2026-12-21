@@ -164,6 +164,9 @@ jobs:
       - name: Test selector behaviour
         run: ci/test_select_tests.sh
 
+      - name: No-runner retry script behaviour
+        run: ci/test_retry_no_runner.sh
+
 
   # E1 S7: the portable core builds with clang -Werror on Linux and passes its tests (same script as the
   # nightly core-linux job, ci/run_core_linux.sh).

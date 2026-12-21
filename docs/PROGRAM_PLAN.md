@@ -802,7 +802,7 @@ graduated in its last slice, and is added to this section by its first slice PR.
     - [x] S33 `e38/dynamics-modes-ship` (needs-owner: the graph translation changes the published compressor block): `e38.dynamics-modes` added and graduated; Compressor Downward/Upward mode with Max Boost, Floor, Lift readout and upward curve, Mix in the main view as parallel compression, Expander presets (Noise Gate, Gentle Expansion, Hiss Reduction), core-backed Auto Makeup (G133), bench rows R25/R25b (G134); built (PR pending); bench in E22 S4 'E38 I10 bench checks'
   - I15 IMD and DFD (owner admitted 17 Dec 2026; planned 20 Dec 2026, Q44–Q51 open; `docs/epics/E38.md` I15)
     - [x] S34 `e38/imd-core` (low-risk: offline measure maths, measure ABI append-only): SMPTE and DFD two-tone generate and analyse at the eight rates
-    - [ ] S35 `e38/imd-series` (needs-owner: Lab stimulus at level): IMD and DFD per step in the Distortion vs level card; `e38.imd` added off
+    - [x] S35 `e38/imd-series` (needs-owner: Lab stimulus at level): IMD and DFD per step in the Distortion vs level card; `e38.imd` added off
     - [ ] S36 `e38/imd-per-driver-ship` (needs-owner: protected per-way render): per-driver IMD through the crossover, end-to-end test, `e38.imd` graduated
   - I16 Measuring with music or noise (owner admitted 17 Dec 2026; planned 20 Dec 2026; `docs/epics/E38.md` I16)
     - [x] S37 `e38/measure-with-music-core` (low-risk: offline measure maths, measure ABI append-only): dual-channel FFT H1, coherence, confidence, noise verdicts, offline resampler
