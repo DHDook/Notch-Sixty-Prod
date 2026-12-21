@@ -13,6 +13,7 @@
 #include <new>
 #include <vector>
 
+#include "excitation.hpp"
 #include "n60/measure.h"
 
 namespace {
@@ -107,6 +108,61 @@ int32_t n60_measure_resample(const float *in, uint64_t in_count, double in_rate,
         }
         out[n] = static_cast<float>(acc);
     }
+    return N60_MEASURE_OK;
+}
+
+}  // extern "C"
+
+extern "C" {
+
+uint32_t n60_measure_music_pink_period(double sample_rate) {
+    if (!validRate(sample_rate)) return 0;
+    uint32_t n = 4096;
+    while (static_cast<double>(n) < sample_rate && n < (1u << 21)) n <<= 1;
+    return n;
+}
+
+int32_t n60_measure_music_pink(double sample_rate, double seconds, uint64_t seed, float *out, uint64_t capacity,
+                               uint64_t *out_count) {
+    if (!validRate(sample_rate) || !std::isfinite(seconds) || seconds <= 0.0 || seconds > 600.0 || out_count == nullptr)
+        return N60_MEASURE_ERR_ARGUMENT;
+    const uint64_t count = static_cast<uint64_t>(std::floor(sample_rate * seconds));
+    *out_count = count;
+    if (out == nullptr || capacity < count) return N60_MEASURE_ERR_CAPACITY;
+    const uint32_t period = n60_measure_music_pink_period(sample_rate);
+    std::vector<float> table(period, 0.0f);
+    const double high = std::min(20000.0, 0.45 * sample_rate);
+    if (!n60::measure::buildNoiseTable(n60::measure::NoiseShape::BandPink, sample_rate, period, 10.0, high, seed, table.data()))
+        return N60_MEASURE_ERR_ARGUMENT;
+    uint64_t at = 0;
+    for (uint64_t i = 0; i < count; ++i) {
+        out[i] = table[at];
+        if (++at == period) at = 0;
+    }
+    return N60_MEASURE_OK;
+}
+
+int32_t n60_measure_music_level_match(float *x, uint64_t count, double sweep_level_dbfs, double peak_cap_dbfs,
+                                      double *gain_db) {
+    if (x == nullptr || count == 0 || !std::isfinite(sweep_level_dbfs) || !std::isfinite(peak_cap_dbfs) ||
+        sweep_level_dbfs > 0.0 || peak_cap_dbfs > 0.0)
+        return N60_MEASURE_ERR_ARGUMENT;
+    double sumSquares = 0.0;
+    double peak = 0.0;
+    for (uint64_t i = 0; i < count; ++i) {
+        const double v = static_cast<double>(x[i]);
+        if (!std::isfinite(v)) return N60_MEASURE_ERR_ARGUMENT;
+        sumSquares += v * v;
+        peak = std::max(peak, std::fabs(v));
+    }
+    const double rms = std::sqrt(sumSquares / static_cast<double>(count));
+    if (rms < 1e-9 || peak < 1e-9) return N60_MEASURE_ERR_ARGUMENT;  // a silent track cannot be level matched
+    // The sweep's RMS is its peak level less 3.0103 dB (a sine or an exponential sweep has a crest factor of sqrt 2).
+    const double targetRms = std::pow(10.0, (sweep_level_dbfs - 3.010299956639812) / 20.0);
+    const double capPeak = std::pow(10.0, peak_cap_dbfs / 20.0);
+    const double gain = std::min(targetRms / rms, capPeak / peak);
+    for (uint64_t i = 0; i < count; ++i) x[i] = static_cast<float>(static_cast<double>(x[i]) * gain);
+    if (gain_db != nullptr) *gain_db = 20.0 * std::log10(gain);
     return N60_MEASURE_OK;
 }
 

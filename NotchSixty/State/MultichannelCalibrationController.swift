@@ -748,6 +748,36 @@ final class MultichannelCalibrationController: ObservableObject {
         }
     }
 
+    /// E38 S38 (design note I16, 5): a transport for one standalone take on `source` (a music take), built the same way a
+    /// campaign measurement builds its own: the graph is bypassed, so the take measures speaker and room. It does not touch
+    /// the campaign (no seat, no stored measurement); the caller owns the transport and the take's analysis.
+    func makeStandaloneTransport(
+        source: MultichannelCalibrationSource, program: RoomCorrectionSweepProgram
+    ) throws -> (transport: any MultichannelCalibrationTransporting, notice: String?) {
+        guard activeTransport == nil, !externalPassActive else {
+            throw MultichannelCalibrationCampaignError.measurementAlreadyActive
+        }
+        guard microphone.permissionStatus == .authorized else {
+            throw MultichannelCalibrationCampaignError.microphonePermissionRequired
+        }
+        guard let input = microphone.selectedInputDevice else {
+            throw MultichannelCalibrationCampaignError.measurementInputRequired
+        }
+        guard let output = engine.selectedOutputDevice,
+              let selectedOutputUID = engine.routeConfiguration.selectedOutputUID else {
+            throw MultichannelCalibrationCampaignError.outputRequired
+        }
+        guard let profile else { throw MultichannelCalibrationCampaignError.outputDeviceProfileRequired }
+        let notice = MeasurementPlaybackPolicy.stopPlaybackIfRunning(engine)
+        let routePlan = try profile.makeLivePlan(
+            availableDevices: engine.outputDevices, sampleRate: output.nominalSampleRate,
+            selectedOutputUID: selectedOutputUID, bassManagementEnabled: planBassEnabled)
+        let physicalOutput = try physicalOutputChannel(for: source, routePlan: routePlan)
+        let transport = try transportFactory(
+            routePlan, engine.outputDevices, input, microphone.selectedInputChannelIndex, program, physicalOutput)
+        return (transport, notice)
+    }
+
     func measurementSnapshot() -> N60TargetedRoomMeasurementBridgeSnapshot? {
         activeTransport?.snapshot()
     }

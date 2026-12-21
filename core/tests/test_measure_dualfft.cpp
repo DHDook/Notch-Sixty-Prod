@@ -420,6 +420,40 @@ static void testResampler(double inRate, double outRate) {
     }
 }
 
+static void testMusicSources(double fs) {
+    const double seconds = 3.0;
+    const uint64_t want = static_cast<uint64_t>(std::floor(fs * seconds));
+    std::vector<float> a(want), b(want);
+    uint64_t na = 0, nb = 0;
+    CHECK(n60_measure_music_pink(fs, seconds, 7, a.data(), want, &na) == 0 && na == want, "pink count");
+    CHECK(n60_measure_music_pink(fs, seconds, 7, b.data(), want, &nb) == 0 && a == b, "pink deterministic");
+    const uint32_t period = n60_measure_music_pink_period(fs);
+    CHECK(period >= fs && (period & (period - 1)) == 0 && a[0] == a[period], "pink period");
+    double sum = 0;
+    for (float v : a) sum += static_cast<double>(v) * v;
+    CHECK(std::fabs(std::sqrt(sum / static_cast<double>(want)) - 1.0) < 0.02, "pink unit rms");
+    // match to a -12 dBFS sweep with a -6 dBFS cap: pink is unit RMS so the cap decides at 5 dB crest, else the level does
+    double gain = 0;
+    CHECK(n60_measure_music_level_match(a.data(), want, -12.0, -6.0, &gain) == 0, "match ok");
+    double sq = 0, peak = 0;
+    for (float v : a) { sq += static_cast<double>(v) * v; peak = std::max(peak, static_cast<double>(std::fabs(v))); }
+    const double rmsDb = 10.0 * std::log10(sq / static_cast<double>(want));
+    const double peakDb = 20.0 * std::log10(peak);
+    CHECK(peakDb <= -6.0 + 1e-3, "peak capped");
+    CHECK(std::fabs(rmsDb - (-12.0 - 3.0103)) < 1e-3 || std::fabs(peakDb + 6.0) < 1e-3, "rms matched or cap binding");
+    // a quiet-crest track is matched exactly to the sweep rms
+    std::vector<float> sine(want);
+    for (uint64_t i = 0; i < want; ++i) sine[i] = static_cast<float>(0.9 * std::sin(2.0 * 3.14159265358979 * 1000.0 * static_cast<double>(i) / fs));
+    CHECK(n60_measure_music_level_match(sine.data(), want, -9.0103, -6.0, &gain) == 0, "sine match");
+    double s2 = 0;
+    for (float v : sine) s2 += static_cast<double>(v) * v;
+    CHECK(std::fabs(10.0 * std::log10(s2 / static_cast<double>(want)) - (-12.0206)) < 0.01, "sine rms matched");
+    std::vector<float> silent(100, 0.0f);
+    CHECK(n60_measure_music_level_match(silent.data(), 100, -12.0, -6.0, &gain) == N60_MEASURE_ERR_ARGUMENT, "silent refused");
+    uint64_t n = 0;
+    CHECK(n60_measure_music_pink(fs, seconds, 7, a.data(), 10, &n) == N60_MEASURE_ERR_CAPACITY && n == want, "pink capacity");
+}
+
 int main() {
     for (double fs : kRates) {
         testRoom(fs);
@@ -428,6 +462,7 @@ int main() {
         testDrift(fs, 100.0);
         testDrift(fs, -100.0);
         testNoise(fs);
+        testMusicSources(fs);
     }
     testResampler(44100, 384000);
     testResampler(384000, 44100);

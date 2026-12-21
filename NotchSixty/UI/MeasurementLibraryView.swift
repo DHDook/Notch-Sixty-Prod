@@ -188,11 +188,17 @@ struct MeasurementLibraryView: View {
     var outputSampleRate: Double = 48_000
     /// E38 S2: the moving-mic entry (single lane); nil hides it.
     var movingMic: MovingMicCaptureLauncher?
+    /// E38 S38: the "Measure with music" entry; nil hides it.
+    var musicTake: MusicTakeLauncher?
     @State private var showsPredicted = false
     @State private var showsMovingMic = false
+    @State private var showsMusicTake = false
 
     /// E38 S2: the moving-mic entry shows only with a launcher and the `e38.moving-mic-average` flag on.
     var showsMovingMicEntry: Bool { movingMic != nil && MovingMicCaptureLauncher.isAvailable }
+
+    /// E38 S38: the music-take entry shows only with a launcher and the `e38.measure-with-music` flag on.
+    var showsMusicTakeEntry: Bool { musicTake != nil && MusicTakeLauncher.isAvailable }
 
     @State private var newName = ""
     @State private var newGroup = ""
@@ -209,6 +215,9 @@ struct MeasurementLibraryView: View {
                 Button("Import REW, FRD, ZMA or WAV...") { model.importFiles() }
                 if showsMovingMicEntry {
                     Button("Measure a moving-mic average...") { showsMovingMic = true }
+                }
+                if showsMusicTakeEntry {
+                    Button("Measure with music...") { showsMusicTake = true }
                 }
                 Toggle("Show predicted response with current EQ", isOn: $showsPredicted)
                 plot(title: showsPredicted ? "Overlays (predicted with current EQ)" : "Overlays",
@@ -229,6 +238,11 @@ struct MeasurementLibraryView: View {
             }
         }
         .onAppear { model.reload() }
+        .sheet(isPresented: $showsMusicTake) {
+            if let musicTake {
+                MusicTakeSheetHost(launcher: musicTake, library: model.library) { model.reload() }
+            }
+        }
         .sheet(isPresented: $showsMovingMic) {
             if let movingMic {
                 MovingMicCaptureSheetHost(launcher: movingMic, mode: .single, library: model.library) { model.reload() }
