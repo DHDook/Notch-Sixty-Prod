@@ -9,7 +9,7 @@
 #include <new>
 #include <vector>
 
-#include "measure/offline_fft.hpp"
+#include "offline_fft.hpp"
 #include "n60/measure.h"
 
 namespace {
