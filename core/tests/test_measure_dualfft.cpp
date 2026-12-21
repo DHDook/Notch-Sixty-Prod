@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "n60/measure.h"
@@ -454,8 +455,41 @@ static void testMusicSources(double fs) {
     CHECK(n60_measure_music_pink(fs, seconds, 7, a.data(), 10, &n) == N60_MEASURE_ERR_CAPACITY && n == want, "pink capacity");
 }
 
-int main() {
-    for (double fs : kRates) {
+static void testRangeCoverage(double fs) {
+    const double top = std::min(20000.0, 0.45 * fs);
+    // Full band: covered; sparse treble (nothing above 6 kHz): under the Q49 threshold; and the exact boundary behaviour.
+    n60_measure_dualfft_range full[1] = {{10.0, 20000.0}};
+    CHECK(n60_measure_range_coverage(full, 1, 30.0, top) == 1.0, "%.0f full coverage", fs);
+    n60_measure_dualfft_range sparse[1] = {{10.0, 6000.0}};
+    const double c = n60_measure_range_coverage(sparse, 1, 30.0, top);
+    CHECK(c < N60_MEASURE_MUSIC_COVERAGE_MIN && c > 0.5, "%.0f sparse coverage %.3f", fs, c);
+    n60_measure_dualfft_range holey[2] = {{500.0, top}, {10.0, 400.0}};  // unsorted, a 400..500 Hz hole of 0.32 octave
+    const double h = n60_measure_range_coverage(holey, 2, 30.0, top);
+    CHECK(h >= N60_MEASURE_MUSIC_COVERAGE_MIN && h < 1.0, "%.0f small hole %.3f", fs, h);
+    CHECK(n60_measure_range_coverage(nullptr, 0, 30.0, top) == 0.0, "no ranges");
+    CHECK(n60_measure_range_coverage(full, 1, 0.0, top) == 0.0 && n60_measure_range_coverage(full, 1, 100.0, 50.0) == 0.0, "bad band");
+    CHECK(n60_measure_range_coverage(nullptr, 1, 30.0, top) == 0.0, "null with count");
+    // Gaps are the complement, ascending, and a second call sizes the buffer.
+    n60_measure_dualfft_range g[8];
+    int32_t n = n60_measure_range_gaps(holey, 2, 20.0, top, g, 8);
+    CHECK(n == 1 && g[0].low_hz == 400.0 && g[0].high_hz == 500.0, "%.0f gaps %d", fs, n);
+    CHECK(n60_measure_range_gaps(holey, 2, 20.0, top, nullptr, 0) == 1, "count only");
+    n = n60_measure_range_gaps(sparse, 1, 20.0, top, g, 8);
+    CHECK(n == 1 && g[0].low_hz == 6000.0 && g[0].high_hz == top, "%.0f sparse gap", fs);
+    n = n60_measure_range_gaps(nullptr, 0, 20.0, top, g, 8);
+    CHECK(n == 1 && g[0].low_hz == 20.0 && g[0].high_hz == top, "no ranges is one gap");
+    CHECK(n60_measure_range_gaps(full, 1, 20.0, top, g, 8) == 0, "no gaps");
+    CHECK(n60_measure_range_gaps(full, 1, -1.0, top, g, 8) == N60_MEASURE_ERR_ARGUMENT, "bad gap band");
+}
+
+// Usage: no argument runs everything; "rate:<i>" runs the per-rate cases for kRates[i] only; "misc" runs the
+// resampler and argument cases. CMake registers one ctest entry each so ctest --parallel spreads the work.
+int main(int argc, char **argv) {
+    const std::string mode = argc > 1 ? argv[1] : "all";
+    const bool doMisc = mode == "all" || mode == "misc";
+    for (size_t ri = 0; ri < sizeof(kRates) / sizeof(kRates[0]); ++ri) {
+        const double fs = kRates[ri];
+        if (mode != "all" && mode != "rate:" + std::to_string(ri)) continue;
         testRoom(fs);
         testEssAgreement(fs);
         testSparseMusic(fs);
@@ -463,7 +497,9 @@ int main() {
         testDrift(fs, -100.0);
         testNoise(fs);
         testMusicSources(fs);
+        testRangeCoverage(fs);
     }
+    if (doMisc) {
     testResampler(44100, 384000);
     testResampler(384000, 44100);
     testResampler(48000, 96000);
@@ -484,6 +520,7 @@ int main() {
         CHECK(n60_measure_mix_to_mono(in, 3, 0, out) == N60_MEASURE_ERR_ARGUMENT, "mono channels");
     }
     CHECK(n60_measure_dualfft_frame_size(44100, 0.5) == 32768 && n60_measure_dualfft_frame_size(384000, 0.5) == 262144, "frame sizes");
+    }
     if (failures == 0) std::puts("test_measure_dualfft: ok");
     return failures == 0 ? 0 : 1;
 }

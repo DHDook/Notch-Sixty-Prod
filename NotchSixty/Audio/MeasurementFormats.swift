@@ -125,7 +125,9 @@ enum MeasurementFormats {
         return nil
     }
 
-    static func write(_ curve: MeasurementCurve, format: MeasurementTextFormat, title: String = "Notch Sixty measurement") -> String {
+    static func write(
+        _ curve: MeasurementCurve, format: MeasurementTextFormat, title: String = "Notch Sixty measurement", notes: [String] = []
+    ) -> String {
         var out = ""
         switch format {
         case .rew:
@@ -135,6 +137,7 @@ enum MeasurementFormats {
         case .zma:
             out += "* \(title)\n* Freq(Hz)\tImpedance(ohm)\tPhase(degrees)\n"
         }
+        for note in notes { out += "* \(note)\n" }
         for i in curve.frequenciesHz.indices {
             let phase = curve.phaseDegrees?[i] ?? 0
             out += String(format: "%.9g\t%.6f\t%.5f\n", curve.frequenciesHz[i], curve.values[i], phase)
@@ -256,7 +259,7 @@ extension MeasurementLibrary {
             throw MeasurementLibraryError.incompatible("\(record.name) is an impedance curve (ohms), so it cannot be written as a sound-pressure FRD or REW file. Export it as ZMA instead.")
         }
         let curve = MeasurementFormats.curve(from: response, format: format)
-        return Data(MeasurementFormats.write(curve, format: format, title: record.name).utf8)
+        return Data(MeasurementFormats.write(curve, format: format, title: record.name, notes: MusicTakeCoverage.exportNotes(for: record)).utf8)
     }
 
     func exportImpulseWAV(id: UUID) throws -> Data {

@@ -21,6 +21,9 @@ struct MeasurementAnalysisSource: Identifiable, Equatable, Sendable {
     /// Empty when the capture did not keep the raw recording.
     var rawCapture: [Float]
     var sweep: RoomCorrectionSweepSettings?
+    /// E38 S39: a music measurement's response and where it can be trusted (shaded in the Analysis tab); nil for every other source.
+    var response: RoomCorrectionFrequencyResponse? = nil
+    var confidence: MusicTakeConfidence? = nil
 
     var displayTitle: String { "\(kind.rawValue): \(title)" }
 
@@ -73,7 +76,8 @@ extension MeasurementAnalysisSource {
             sampleRate: record.sampleRate, impulseResponse: try library.loadImpulseResponse(id: record.id),
             arrivalSeconds: record.quality.directArrivalSeconds,
             rawCapture: record.hasRawCapture ? try library.loadRawCapture(id: record.id) : [],
-            sweep: record.sweep)
+            sweep: record.sweep, response: record.resolvedMethod == .music ? record.response : nil,
+            confidence: record.resolvedMethod == .music ? record.confidence : nil)
     }
 }
 

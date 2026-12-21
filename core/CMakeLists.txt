@@ -980,7 +980,11 @@ add_test(NAME n60core_measure_loopback COMMAND n60core_measure_loopback_test)
 # E38 I16 S37: dual-channel FFT estimator, resampler and mono mix (measure v30) at the eight standard rates.
 add_executable(n60core_measure_dualfft_test tests/test_measure_dualfft.cpp)
 target_link_libraries(n60core_measure_dualfft_test PRIVATE n60core)
-add_test(NAME n60core_measure_dualfft COMMAND n60core_measure_dualfft_test)
+# One ctest entry per device rate plus one for the resampler and argument cases, so ctest --parallel runs them side by side.
+foreach(idx RANGE 0 7)
+  add_test(NAME n60core_measure_dualfft_rate${idx} COMMAND n60core_measure_dualfft_test rate:${idx})
+endforeach()
+add_test(NAME n60core_measure_dualfft COMMAND n60core_measure_dualfft_test misc)
 
 add_executable(n60core_measure_spectrogram_test tests/test_measure_spectrogram.cpp)
 target_link_libraries(n60core_measure_spectrogram_test PRIVATE n60core)
@@ -1055,3 +1059,78 @@ target_include_directories(n60core_restore_hpr_test PRIVATE tests src)
 add_test(NAME n60core_restore_hpr COMMAND n60core_restore_hpr_test)
 # ctest --parallel starts higher-COST tests first: this one renders all eight rates, so it must not be left to the tail.
 set_tests_properties(n60core_restore_hpr PROPERTIES COST 100)
+
+# ctest --parallel starts the highest COST first. Seconds measured on the Linux CI runner (E38 S39); keeps the long tests
+# from starting last and running past the end of the queue. Tests that do not exist in a configuration are skipped.
+set(N60_TEST_COSTS
+  n60core_lipsync_input_delay 15
+  n60core_lipsync_input_delay_clock_b 16
+  n60core_lipsync_input_delay_legacy_44100_48000 33
+  n60core_lipsync_input_delay_legacy_384000_48000 49
+  n60core_lipsync_input_delay_clock_c 66
+  n60core_restore_hpr 33
+  n60core_precision_audit 10
+  n60core_lipsync_input_delay_legacy_48000_96000 79
+  n60core_restore_hpr_split 34
+  n60core_parallel_two_cores 19
+  n60core_dsp 11
+  n60core_parallel 31
+  n60core_measure 12
+  n60core_measure_loudness 13
+  n60core_measure_predict 26
+  n60core_measure_analysis 34
+  n60core_moving_average 22
+  n60core_room_fir 19
+  n60core_measure_level 51
+  n60core_correct_bass 53
+  n60core_xover_highrate_engine 14
+  n60core_correct_suggest 101
+  n60core_designer_caps 39
+  n60core_measure_timing 246
+  n60core_multisub_optimise 28
+  n60core_mb_nband 24
+  n60core_surround_detector 19
+  n60core_sofa_reader 20
+  n60core_resample 26
+  n60core_stereo_bass 11
+  n60core_conv_rebuild 59
+  n60core_xover_phase 332
+  n60core_correct 432
+  n60core_mimo_stage 14
+  n60core_mimo_safety 72
+  n60core_mimo 153
+  n60core_mimo_n32 39
+  n60core_mimo_realise 174
+  n60core_idle 397
+  n60core_satellite 43
+  n60core_clock 100
+  n60core_e4_remote_tonal 138
+  n60core_roommodel 16
+  n60core_upmix_stage 14
+  n60core_satellite_program 83
+  n60core_xtc 23
+  n60core_upmix 46
+  n60core_e4_ff_shadow 21
+  n60core_e4_ff_echo 26
+  n60core_e4_ff_live 26
+  n60core_e4_ff_survey_reference 14
+  n60core_e4_ff_survey 27
+  n60core_e4_remote_tonal_reference 11
+  n60core_measure_dualfft_rate4 19
+  n60core_e4_ff_live_echo 75
+  n60core_measure_dualfft_rate5 21
+  n60core_clock_offset 194
+  n60core_shed 17
+  n60core_measure_dualfft_rate6 38
+  n60core_measure_dualfft_rate7 39
+)
+list(LENGTH N60_TEST_COSTS n60_cost_len)
+math(EXPR n60_cost_last "${n60_cost_len} - 1")
+foreach(i RANGE 0 ${n60_cost_last} 2)
+  math(EXPR j "${i} + 1")
+  list(GET N60_TEST_COSTS ${i} n60_cost_name)
+  list(GET N60_TEST_COSTS ${j} n60_cost_value)
+  if(TEST ${n60_cost_name})
+    set_tests_properties(${n60_cost_name} PROPERTIES COST ${n60_cost_value})
+  endif()
+endforeach()

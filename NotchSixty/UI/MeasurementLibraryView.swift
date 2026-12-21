@@ -221,7 +221,8 @@ struct MeasurementLibraryView: View {
                 }
                 Toggle("Show predicted response with current EQ", isOn: $showsPredicted)
                 plot(title: showsPredicted ? "Overlays (predicted with current EQ)" : "Overlays",
-                     curves: showsPredicted ? predictedCurves : overlayCurves, minDB: -30, maxDB: 30, relative: true)
+                     curves: showsPredicted ? predictedCurves : overlayCurves, minDB: -30, maxDB: 30, relative: true,
+                     shading: overlayShading)
                 if model.overlays.referenceID != nil {
                     Picker("Smoothing", selection: $model.smoothing) {
                         ForEach(MeasurementSmoothing.allCases) { Text($0.rawValue).tag($0) }
@@ -283,10 +284,21 @@ struct MeasurementLibraryView: View {
         Self.palette[(model.overlays.overlayIDs.firstIndex(of: id) ?? 0) % Self.palette.count]
     }
 
-    private func plot(title: String, curves: [(id: UUID, curve: RoomCorrectionFrequencyResponse)], minDB: Double, maxDB: Double, relative: Bool) -> some View {
+    /// E38 S39: the ranges a music measurement in the overlay cannot be trusted at, drawn in its own colour behind the curves.
+    private var overlayShading: [MeasurementOverlayShading.Band] {
+        MeasurementOverlayShading.bands(records: model.records, overlayIDs: model.overlays.overlayIDs)
+    }
+
+    private func plot(
+        title: String, curves: [(id: UUID, curve: RoomCorrectionFrequencyResponse)], minDB: Double, maxDB: Double, relative: Bool,
+        shading: [MeasurementOverlayShading.Band] = []
+    ) -> some View {
         VStack(alignment: .leading) {
             Text(title).font(DesignType.sectionTitle.font)
             Canvas { context, size in
+                for band in shading {
+                    MeasurementOverlayShading.fill(band.ranges, in: &context, size: size, color: colour(band.id).opacity(0.12))
+                }
                 var shift = 0.0
                 for entry in curves {
                     if relative, let mid = entry.curve.magnitudeDB.sorted().dropFirst(entry.curve.magnitudeDB.count / 2).first {
@@ -348,11 +360,34 @@ struct MeasurementLibraryView: View {
 
     private var sweepRecords: [MeasurementRecord] { model.records.filter { $0.hasImpulseResponse && !$0.isMagnitudeOnly } }
 
+    /// E38 S39 (Q49): a music measurement that does not cover the correction band is listed with a mark, and choosing it shows why.
+    private func pickerName(_ record: MeasurementRecord) -> String {
+        MusicTakeCoverage.refusal(for: record) == nil ? record.name : record.name + " (not enough coverage)"
+    }
+
+    /// The named refusal for the chosen Left or Right record, or nil.
+    private var pickerRefusal: String? {
+        [leftID, rightID].compactMap { id in id.flatMap { id in model.records.first { $0.id == id } } }
+            .compactMap(MusicTakeCoverage.refusal(for:)).first
+    }
+
     private var roomCorrectionRow: some View {
+        VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
+            roomCorrectionPickers
+            if let pickerRefusal {
+                Label(pickerRefusal, systemImage: "exclamationmark.triangle.fill")
+                    .font(DesignType.caption.font)
+                    .foregroundStyle(StatusLevel.attention.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var roomCorrectionPickers: some View {
         HStack {
             // E38 S2: a magnitude-only record cannot feed the sweep-based correction (S3: moving-mic pairs use the row below).
-            Picker("Left", selection: $leftID) { Text("None").tag(UUID?.none); ForEach(sweepRecords) { Text($0.name).tag(UUID?.some($0.id)) } }
-            Picker("Right", selection: $rightID) { Text("None").tag(UUID?.none); ForEach(sweepRecords) { Text($0.name).tag(UUID?.some($0.id)) } }
+            Picker("Left", selection: $leftID) { Text("None").tag(UUID?.none); ForEach(sweepRecords) { Text(pickerName($0)).tag(UUID?.some($0.id)) } }
+            Picker("Right", selection: $rightID) { Text("None").tag(UUID?.none); ForEach(sweepRecords) { Text(pickerName($0)).tag(UUID?.some($0.id)) } }
             Button("Use in Room Correction") {
                 if let leftID, let rightID, let projects { model.useInRoomCorrection(left: leftID, right: rightID, projects: projects) }
             }

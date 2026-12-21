@@ -95,8 +95,8 @@ final class MeasureWithMusicTakeTests: XCTestCase {
 
     // MARK: Tests
 
-    func testFlagDefaultsOff() {
-        XCTAssertFalse(FeatureFlag.measureWithMusic.graduated)
+    func testFlagIsGraduatedAndStaysInTheFlagList() {
+        XCTAssertTrue(FeatureFlag.measureWithMusic.graduated)
         XCTAssertTrue(FeatureFlag.all.contains(.measureWithMusic))
     }
 
@@ -234,5 +234,186 @@ final class MeasureWithMusicTakeTests: XCTestCase {
             XCTAssertLessThanOrEqual(page.hosting.fittingSize.width, size.width + 0.5, "\(size)")
             XCTAssertLessThanOrEqual(page.hosting.fittingSize.height, size.height + 0.5, "\(size)")
         }
+    }
+
+    // MARK: S39 (Q49 coverage rule, shading, export, end to end)
+
+    private func musicRecord(
+        name: String, ranges: [(Double, Double)], rate: Double = 48_000, noise: Bool = false
+    ) -> MeasurementRecord {
+        var record = MeasurementRecord(name: name, group: "Music", createdAt: Date(), sampleRate: rate)
+        record.method = .music
+        record.responseKind = .complex
+        let grid = (0..<100).map { 20 * pow(1_000, Double($0) / 99) }
+        record.response = RoomCorrectionFrequencyResponse(frequenciesHz: grid, magnitudeDB: grid.map { _ in 0 }, phaseRadians: nil)
+        record.confidence = MusicTakeConfidence(
+            confidentRanges: ranges.map { .init(lowHz: $0.0, highHz: $0.1) }, sourceName: "Pink noise", durationSeconds: 30,
+            frameSize: 32_768, framesUsed: 100, delaySamples: 90, removedSamples: 42, driftPPM: 0, driftCorrected: false,
+            noiseDuringTake: noise, burstSeconds: 0, levelGainDB: 0)
+        return record
+    }
+
+    func testTheTakeButtonIsAvailableByDefaultOnceGraduated() throws {
+        try requireGraduated(.measureWithMusic)
+        XCTAssertTrue(MusicTakeLauncher.isAvailable)
+    }
+
+    func testPickerAcceptsFullBandPinkAndRefusesSparseTrebleWithTheReason() throws {
+        let full = musicRecord(name: "Pink full", ranges: [(10, 20_000)])
+        XCTAssertNil(MusicTakeCoverage.refusal(for: full))
+        let sparse = musicRecord(name: "Pink sparse", ranges: [(10, 6_000)])
+        let reason = try XCTUnwrap(MusicTakeCoverage.refusal(for: sparse))
+        XCTAssertTrue(reason.contains("Pink sparse"), reason)
+        XCTAssertTrue(reason.contains("10 Hz to 6 kHz"), reason)
+        XCTAssertTrue(reason.contains("30 Hz to 20 kHz"), reason)
+        XCTAssertTrue(reason.contains("90%"), reason)
+        XCTAssertTrue(try XCTUnwrap(MusicTakeCoverage.refusal(for: musicRecord(name: "None", ranges: []))).contains("nowhere"))
+        // The band is capped at 0.45 of the rate, so a 44.1 kHz record is not refused for the grid's last 200 Hz.
+        XCTAssertNil(MusicTakeCoverage.refusal(for: musicRecord(name: "44k", ranges: [(10, 19_900)], rate: 44_100)))
+        // A sweep or an import is never judged.
+        var sweep = MeasurementRecord(name: "Sweep", group: "", createdAt: Date(), sampleRate: 48_000)
+        sweep.method = .sweep
+        XCTAssertNil(MusicTakeCoverage.refusal(for: sweep))
+        XCTAssertEqual(MusicTakeCoverage.minimumCoverage, N60_MEASURE_MUSIC_COVERAGE_MIN)
+    }
+
+    func testLibraryHandOffRefusesASparseMusicRecordBeforeAnythingIsCopied() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("n60-music-pick-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = MeasurementLibrary(root: root)
+        let ir = [Float](repeating: 0, count: 64)
+        let full = try library.save(musicRecord(name: "Pink full", ranges: [(10, 20_000)]), impulseResponse: ir)
+        let sparse = try library.save(musicRecord(name: "Pink sparse", ranges: [(10, 6_000)]), impulseResponse: ir)
+        XCTAssertNoThrow(try library.roomCorrectionAnalysis(left: full, right: full))
+        XCTAssertThrowsError(try library.roomCorrectionAnalysis(left: full, right: sparse)) {
+            XCTAssertTrue(($0 as? LocalizedError)?.errorDescription?.contains("Pink sparse") == true, "\($0)")
+        }
+    }
+
+    func testOverlayShadesOnlyMusicRecordsWhereTheyAreNotTrustworthy() {
+        let sparse = musicRecord(name: "Sparse", ranges: [(100, 6_000)])
+        var sweep = MeasurementRecord(name: "Sweep", group: "", createdAt: Date(), sampleRate: 48_000)
+        sweep.method = .sweep
+        let bands = MeasurementOverlayShading.bands(records: [sparse, sweep], overlayIDs: [sweep.id, sparse.id])
+        XCTAssertEqual(bands.count, 1)
+        XCTAssertEqual(bands.first?.id, sparse.id)
+        XCTAssertEqual(bands.first?.ranges.map(\.lowHz), [20, 6_000])
+        XCTAssertEqual(bands.first?.ranges.map(\.highHz), [100, 20_000])
+        XCTAssertTrue(MeasurementOverlayShading.bands(records: [sparse], overlayIDs: []).isEmpty)
+    }
+
+    func testAnalysisSourceCarriesTheShadingForMusicRecordsOnly() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("n60-music-ana-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = MeasurementLibrary(root: root)
+        let music = try library.save(musicRecord(name: "Music", ranges: [(100, 6_000)]), impulseResponse: [1, 0, 0, 0])
+        var plain = MeasurementRecord(name: "Sweep", group: "", createdAt: Date(), sampleRate: 48_000)
+        plain.method = .sweep
+        let sweep = try library.save(plain, impulseResponse: [1, 0, 0, 0])
+        let a = try MeasurementAnalysisSource.library(music, from: library)
+        XCTAssertEqual(a.confidence?.confidentRanges.first?.highHz, 6_000)
+        XCTAssertNotNil(a.response)
+        let b = try MeasurementAnalysisSource.library(sweep, from: library)
+        XCTAssertNil(b.confidence)
+        XCTAssertNil(b.response)
+    }
+
+    func testExportCarriesTheConfidentRangesAndOtherExportsAreUnchanged() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("n60-music-exp-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = MeasurementLibrary(root: root)
+        let music = try library.save(musicRecord(name: "Music", ranges: [(100, 6_000)], noise: true), impulseResponse: nil)
+        for format in [MeasurementTextFormat.rew, .frd] {
+            let text = String(decoding: try library.exportCurve(id: music.id, format: format), as: UTF8.self)
+            XCTAssertTrue(text.contains("* Confident ranges: 100 Hz to 6 kHz"), text)
+            XCTAssertTrue(text.contains("not trustworthy"), text)
+            XCTAssertTrue(text.contains("noise during the take"), text)
+            let curve = try MeasurementFormats.parse(text, format: format)
+            XCTAssertEqual(curve.frequenciesHz.count, 100)
+        }
+        var plain = MeasurementRecord(name: "Sweep", group: "", createdAt: Date(), sampleRate: 48_000)
+        plain.response = music.response
+        let sweep = try library.save(plain, impulseResponse: nil)
+        XCTAssertFalse(String(decoding: try library.exportCurve(id: sweep.id, format: .rew), as: UTF8.self).contains("Confident"))
+    }
+
+    func testStoredArrivalIsTheImpulseResponseIndexNotTheBulkDelay() async throws {
+        for rate in Self.rates {
+            let env = FakeEnvironment(rate: rate) { Self.echoCapture($0, delay: 200) }
+            let c = MusicTakeController(environment: env)
+            c.settings.durationSeconds = 10
+            await runTake(c)
+            let record = try XCTUnwrap(c.record())
+            let analysis = try XCTUnwrap(c.analysis)
+            let arrival = try XCTUnwrap(record.quality.directArrivalSeconds)
+            let index = Int((arrival * rate).rounded())
+            let peak = analysis.impulseResponse.indices.max { abs(analysis.impulseResponse[$0]) < abs(analysis.impulseResponse[$1]) }
+            XCTAssertEqual(Double(peak ?? -1), Double(index), accuracy: 2, "\(rate): IR peak against stored arrival")
+            // True time is the stored index plus the removed whole samples (G143).
+            XCTAssertEqual(Double(index + analysis.confidence.removedSamples), 200, accuracy: 2, "\(rate)")
+            XCTAssertNil(record.response?.phaseRadians, "the record keeps no phase; it is in the impulse response")
+        }
+    }
+
+    private func projectFixture() throws -> (root: URL, projects: RoomCorrectionProjectController) {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("n60-music-e2e-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let profiles = ProductProfileController(
+            engine: AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: [])),
+            storageURL: root.appendingPathComponent("profiles.json"))
+        let projects = RoomCorrectionProjectController(
+            profiles: profiles, store: RoomCorrectionProjectStore(rootDirectory: root.appendingPathComponent("rc")))
+        return (root, projects)
+    }
+
+    /// Library button to saved record to correction source, through the production take controller, library model and project.
+    func testPinkTakeSavedThenUsedAsACorrectionSourceEndToEnd() async throws {
+        let (root, projects) = try projectFixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let env = FakeEnvironment(rate: 48_000) { Self.echoCapture($0) }
+        let c = MusicTakeController(environment: env)
+        c.settings.durationSeconds = 12
+        await runTake(c)
+        XCTAssertEqual(c.phase, .result)
+        let library = MeasurementLibrary(root: root.appendingPathComponent("lib"))
+        let saved = try XCTUnwrap(try c.save(to: library))
+        let model = MeasurementLibraryModel(library: library)
+        model.reload()
+        XCTAssertNil(MusicTakeCoverage.refusal(for: try XCTUnwrap(model.records.first { $0.id == saved.id })),
+                     "coverage \(MusicTakeCoverage.coverage(of: saved.confidence?.confidentRanges ?? [], band: MusicTakeCoverage.correctionBand(sampleRate: 48_000)))")
+        model.useInRoomCorrection(left: saved.id, right: saved.id, projects: projects)
+        XCTAssertTrue(model.message?.hasPrefix("Copied") == true, model.message ?? "nil")
+        let position = try XCTUnwrap(projects.project?.measurements.first)
+        XCTAssertEqual(position.left.impulseResponse.count, Int(saved.confidence?.frameSize ?? -1))
+        XCTAssertNil(position.left.transferFunction?.phaseRadians)
+    }
+
+    func testSparseFileTakeSavedThenRefusedAsACorrectionSourceWithTheReason() async throws {
+        let (root, projects) = try projectFixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        // A seeded multitone from 40 Hz to 5 kHz: nothing above it.
+        let src = 44_100.0
+        var phase: [Double] = []
+        var seed: UInt64 = 7
+        let tones = (0..<240).map { 40 * pow(125, Double($0) / 239) }
+        for _ in tones { seed = seed &* 6_364_136_223_846_793_005 &+ 1; phase.append(Double(seed >> 11) / Double(1 << 53) * 2 * .pi) }
+        let samples = (0..<Int(src * 12)).map { n -> Float in
+            let t = Double(n) / src
+            return Float(tones.indices.reduce(0.0) { $0 + sin(2 * .pi * tones[$1] * t + phase[$1]) } * 0.02)
+        }
+        let reader = FakeReader(section: MusicFileSection(interleaved: samples, channels: 1, sampleRate: src))
+        let env = FakeEnvironment(rate: 48_000) { Self.echoCapture($0) }
+        let c = MusicTakeController(environment: env, reader: reader)
+        c.settings.source = .file(URL(fileURLWithPath: "/tmp/sparse.wav"))
+        c.settings.durationSeconds = 10
+        await runTake(c)
+        XCTAssertEqual(c.phase, .result, "\(c.phase)")
+        let library = MeasurementLibrary(root: root.appendingPathComponent("lib"))
+        let saved = try XCTUnwrap(try c.save(to: library))
+        let model = MeasurementLibraryModel(library: library)
+        model.reload()
+        model.useInRoomCorrection(left: saved.id, right: saved.id, projects: projects)
+        XCTAssertTrue(model.message?.contains("Room Correction needs at least 90%") == true, model.message ?? "nil")
+        XCTAssertTrue(projects.project?.measurements.isEmpty ?? true)
     }
 }
