@@ -720,11 +720,13 @@ extension FeatureFlag {
 
     /// E38 I16 (S38): the measurement library's "Measure with music..." take sheet plays pink noise or a chosen file through
     /// the calibration transport (graph bypassed) and estimates the response with the core's dual-channel FFT. Swift only; the
-    /// engine never reads it. Off: no button. Added in S38 (off); graduated in S39; removed in the flag-cleanup phase.
+    /// engine never reads it. Off: no button (a music record already saved keeps its coverage rule and shading; every other record is unchanged). Added in S38 (off);
+    /// graduated in S39 (default on, available, nothing armed); removed in the flag-cleanup phase.
     static let measureWithMusic = FeatureFlag(
         id: "e38.measure-with-music",
         title: "Measure with music",
-        epic: "E38"
+        epic: "E38",
+        graduated: true
     )
 }
 

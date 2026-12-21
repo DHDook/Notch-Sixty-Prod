@@ -43,15 +43,7 @@ struct MusicTakeSheetHost: View {
 enum MusicTakeShading {
     static func lowConfidenceRanges(_ confident: [MusicTakeConfidence.MusicTakeRange], low: Double, high: Double)
         -> [MusicTakeConfidence.MusicTakeRange] {
-        var out: [MusicTakeConfidence.MusicTakeRange] = []
-        var cursor = low
-        for range in confident.sorted(by: { $0.lowHz < $1.lowHz }) {
-            if range.lowHz > cursor { out.append(.init(lowHz: cursor, highHz: min(range.lowHz, high))) }
-            cursor = max(cursor, range.highHz)
-            if cursor >= high { break }
-        }
-        if cursor < high { out.append(.init(lowHz: cursor, highHz: high)) }
-        return out
+        MusicTakeCoverage.gaps(of: confident, low: low, high: high)
     }
 }
 
@@ -203,29 +195,10 @@ struct MusicTakeSheet: View {
     }
 
     private func plot(_ analysis: MusicTakeAnalysis) -> some View {
-        let curve = RoomCorrectionFrequencyResponse(
-            frequenciesHz: analysis.frequenciesHz, magnitudeDB: analysis.magnitudeDB, phaseRadians: nil)
-        let shaded = MusicTakeShading.lowConfidenceRanges(analysis.confidence.confidentRanges, low: 20, high: 20_000)
-        let reference = analysis.magnitudeDB.sorted()[analysis.magnitudeDB.count / 2]
-        return Canvas { context, size in
-            let lo = log10(20.0), hi = log10(20_000.0)
-            for range in shaded {
-                let x0 = size.width * CGFloat((log10(max(20, range.lowHz)) - lo) / (hi - lo))
-                let x1 = size.width * CGFloat((log10(min(20_000, range.highHz)) - lo) / (hi - lo))
-                context.fill(Path(CGRect(x: x0, y: 0, width: max(0, x1 - x0), height: size.height)), with: .color(.gray.opacity(0.25)))
-            }
-            let shifted = RoomCorrectionFrequencyResponse(
-                frequenciesHz: curve.frequenciesHz, magnitudeDB: curve.magnitudeDB.map { $0 - reference }, phaseRadians: nil)
-            let points = MeasurementPlotLayout.points(shifted, size: size, minDB: -30, maxDB: 30)
-            guard let first = points.first else { return }
-            var path = Path()
-            path.move(to: first)
-            points.dropFirst().forEach { path.addLine(to: $0) }
-            context.stroke(path, with: .color(.blue), lineWidth: 1.5)
-        }
-        .frame(height: 180)
-        .background(Color.black.opacity(0.06), in: RoundedRectangle(cornerRadius: DesignRadius.small.pt))
-        .accessibilityLabel("Music measurement response; shaded where it is not trustworthy")
+        MeasurementShadedResponsePlot(
+            response: RoomCorrectionFrequencyResponse(
+                frequenciesHz: analysis.frequenciesHz, magnitudeDB: analysis.magnitudeDB, phaseRadians: nil),
+            confidence: analysis.confidence)
     }
 
     private func rangesText(_ confidence: MusicTakeConfidence) -> String {

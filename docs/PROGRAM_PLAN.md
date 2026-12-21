@@ -807,7 +807,7 @@ graduated in its last slice, and is added to this section by its first slice PR.
   - I16 Measuring with music or noise (owner admitted 17 Dec 2026; planned 20 Dec 2026; `docs/epics/E38.md` I16)
     - [x] S37 `e38/measure-with-music-core` (low-risk: offline measure maths, measure ABI append-only): dual-channel FFT H1, coherence, confidence, noise verdicts, offline resampler
     - [x] S38 `e38/measure-with-music-take` (needs-owner: program material through the calibration transport): Measure with music sheet, take, save; `e38.measure-with-music` added off
-    - [ ] S39 `e38/measure-with-music-ship` (low-risk): shading in library and analysis, correction-source rule, end-to-end test, flag graduated
+    - [x] S39 `e38/measure-with-music-ship` (low-risk): shading in library and analysis, correction-source rule, end-to-end test, flag graduated
 
 ### E39 Multi-DAC output groups and output routing page (owner, 13 Dec 2026)
 

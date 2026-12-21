@@ -456,6 +456,7 @@ extension MeasurementLibrary {
         }
         func channel(_ record: MeasurementRecord) throws -> RoomCorrectionChannelMeasurement {
             try record.requireImpulseResponse()
+            if let reason = MusicTakeCoverage.refusal(for: record) { throw MeasurementLibraryError.incompatible(reason) }
             guard record.hasImpulseResponse, let response = record.response else {
                 throw MeasurementLibraryError.incompatible("\(record.name) has no impulse response to copy.")
             }
