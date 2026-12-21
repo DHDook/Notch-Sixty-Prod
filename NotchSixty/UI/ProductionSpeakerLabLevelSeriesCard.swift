@@ -22,6 +22,14 @@ enum SpeakerLabLevelSeriesText {
         return report.cleanLevelDBFS.map(dbfs) ?? "None (the lowest step did not pass)"
     }
 
+    /// E38 I15: "0.42 %", or "<= 0.05 %" when a product is under the noise floor (an upper bound, never a value).
+    static func twoTonePercent(_ result: MeasurementCore.TwoToneResult?) -> String {
+        guard let result else { return "–" }
+        return String(format: result.totalIsUpperBound ? "<= %.2f %%" : "%.2f %%", result.totalPercent)
+    }
+
+    static let dfdUnmeasuredNote = "DFD: the upper third-order product is above 0.45 of the sample rate, so only the lower one is counted."
+
     static let sharedClockNote = "n/a: a shared-clock reference capture uses its own transport, which plays no multitone, so those steps report THD and compression only."
 
     static func offerMessage(_ offer: SpeakerMeasurementLabLevelSeriesProtection.Offer) -> String {
@@ -121,6 +129,11 @@ struct SpeakerLabLevelSeriesReportView: View {
             if canClearStop {
                 Button("Continue the series (the protection ceiling no longer stops it)", action: clearStop)
             }
+            if report.steps.contains(where: { $0.dfd?.upperProductUnmeasured == true }) {
+                Text(SpeakerLabLevelSeriesText.dfdUnmeasuredNote)
+                    .font(DesignType.caption.font)
+                    .foregroundStyle(.secondary)
+            }
             if report.steps.contains(where: \.sharedClockReference) {
                 Text(SpeakerLabLevelSeriesText.sharedClockNote)
                     .font(DesignType.caption.font)
@@ -143,7 +156,8 @@ struct SpeakerLabLevelSeriesReportView: View {
     private var stepTable: some View {
         Grid(alignment: .leading, horizontalSpacing: DesignSpacing.l.pt, verticalSpacing: DesignSpacing.xs.pt) {
             GridRow {
-                ForEach(["Level", "Captures", "Max THD", "Max compression", "Multitone D+N"], id: \.self) {
+                ForEach(["Level", "Captures", "Max THD", "Max compression", "Multitone D+N"]
+                        + (hasTwoTone ? ["IMD (SMPTE)", "DFD"] : []), id: \.self) {
                     Text($0).font(DesignType.caption.font).foregroundStyle(.secondary)
                 }
             }
@@ -158,13 +172,25 @@ struct SpeakerLabLevelSeriesReportView: View {
                     Text(step.multitone?.multitoneTotalDistortionAndNoisePercent.map { String(format: "%.2f %%", $0) }
                          ?? (step.sharedClockReference ? "n/a" : "–"))
                         .monospacedDigit()
+                    if hasTwoTone {
+                        Text(SpeakerLabLevelSeriesText.twoTonePercent(step.imd)).monospacedDigit()
+                        Text(SpeakerLabLevelSeriesText.twoTonePercent(step.dfd)).monospacedDigit()
+                    }
                 }
                 .font(DesignType.label.font)
             }
         }
     }
 
+    /// Any step played the two-tone periods (`e38.imd` was on when it ran); the columns and plot exist only then.
+    private var hasTwoTone: Bool { report.steps.contains { $0.imd != nil || $0.dfd != nil } }
+
     @ViewBuilder private var plots: some View {
+        if hasTwoTone {
+            SpeakerLabTwoToneLevelPlot(
+                imd: report.steps.compactMap { step in step.imd.map { (step.levelDBFS, $0.totalPercent) } },
+                dfd: report.steps.compactMap { step in step.dfd.map { (step.levelDBFS, $0.totalPercent) } })
+        }
         SpeakerLabLevelCurvesPlot(
             title: "THD against frequency, per level",
             curves: report.steps.compactMap { step in
@@ -240,5 +266,50 @@ struct SpeakerLabLevelCurvesPlot: View {
     private static func y(_ db: Double, _ height: CGFloat) -> CGFloat {
         let clamped = min(max(db, bottomDB), topDB)
         return CGFloat((topDB - clamped) / (topDB - bottomDB)) * height
+    }
+}
+
+/// E38 I15: IMD % (SMPTE) and DFD % against level, log percent from 0.001 % to 100 %. Upper bounds plot at their value.
+struct SpeakerLabTwoToneLevelPlot: View {
+    var imd: [(level: Double, percent: Double)]
+    var dfd: [(level: Double, percent: Double)]
+
+    private static let bottomPercent = 0.001
+    private static let topPercent = 100.0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
+            Text("IMD and DFD against level (percent)").font(DesignType.caption.font).foregroundStyle(.secondary)
+            Canvas { context, size in
+                let levels = (imd + dfd).map(\.level)
+                guard let low = levels.min(), let high = levels.max() else { return }
+                for decade in stride(from: -3, through: 2, by: 1) {
+                    let y = Self.y(pow(10, Double(decade)), size.height)
+                    context.stroke(Path { $0.move(to: CGPoint(x: 0, y: y)); $0.addLine(to: CGPoint(x: size.width, y: y)) },
+                                   with: .color(.secondary.opacity(0.2)))
+                }
+                for (points, color) in [(imd, Color.blue), (dfd, Color.orange)] {
+                    var path = Path()
+                    for point in points {
+                        let x = high > low ? CGFloat((point.level - low) / (high - low)) * size.width : size.width / 2
+                        let p = CGPoint(x: x, y: Self.y(point.percent, size.height))
+                        if path.isEmpty { path.move(to: p) } else { path.addLine(to: p) }
+                    }
+                    context.stroke(path, with: .color(color), lineWidth: 1.5)
+                }
+            }
+            .frame(minWidth: 280, maxWidth: 560, minHeight: 160, maxHeight: 160)
+            .background(.background.opacity(0.4), in: RoundedRectangle(cornerRadius: DesignRadius.small.pt))
+            HStack(spacing: DesignSpacing.m.pt) {
+                Label("IMD (SMPTE)", systemImage: "circle.fill").foregroundStyle(.blue).font(DesignType.caption.font)
+                Label("DFD", systemImage: "circle.fill").foregroundStyle(.orange).font(DesignType.caption.font)
+            }
+        }
+    }
+
+    private static func y(_ percent: Double, _ height: CGFloat) -> CGFloat {
+        let clamped = min(max(percent, bottomPercent), topPercent)
+        let span = log10(topPercent / bottomPercent)
+        return CGFloat(log10(topPercent / clamped) / span) * height
     }
 }

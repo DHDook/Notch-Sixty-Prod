@@ -403,7 +403,8 @@ final class SpeakerMeasurementLabController: ObservableObject {
         let levelSeriesExcitation = try step.labProtocol.levelSeriesID.map { _ in
             try SpeakerMeasurementLabLevelSeriesExcitation.make(
                 program: program,
-                repeatIndex: session.sharedClockReferenceConfiguration == nil ? step.repeatIndex : -1)
+                repeatIndex: session.sharedClockReferenceConfiguration == nil ? step.repeatIndex : -1,
+                includeTwoTone: FeatureFlags().isEnabled(.imd))
         }
 
         let transport: any MultichannelCalibrationTransporting

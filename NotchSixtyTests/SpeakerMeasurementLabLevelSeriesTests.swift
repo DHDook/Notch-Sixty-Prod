@@ -7,11 +7,11 @@ import XCTest
 /// the stop rule, closed steps, protection refusal and the protection offer are pure functions of the session.
 @MainActor
 final class SpeakerMeasurementLabLevelSeriesTests: XCTestCase {
-    private let playbackSystemID = UUID(uuidString: "E1100000-AAAA-BBBB-CCCC-DDDDDDDDDDDD")!
-    private let microphone = SpeakerOptimizerMicrophoneIdentity(
+    let playbackSystemID = UUID(uuidString: "E1100000-AAAA-BBBB-CCCC-DDDDDDDDDDDD")!
+    let microphone = SpeakerOptimizerMicrophoneIdentity(
         deviceUID: "e11-s12-mic", inputChannelIndex: 0, calibrationFingerprint: nil)
-    private let source: MultichannelCalibrationSource = .speaker(.frontLeft)
-    private static let rates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]
+    let source: MultichannelCalibrationSource = .speaker(.frontLeft)
+    static let rates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]
 
     // MARK: Plan and protocols
 
@@ -306,7 +306,7 @@ final class SpeakerMeasurementLabLevelSeriesTests: XCTestCase {
 
     // MARK: Helpers
 
-    private func refused(
+    func refused(
         _ series: [SpeakerMeasurementLabProtocol], _ dynamics: DynamicsConfiguration,
         _ lanes: [AudioIOEngine.OutputProtectionLane]
     ) -> [Double] {
@@ -315,7 +315,7 @@ final class SpeakerMeasurementLabLevelSeriesTests: XCTestCase {
         }
     }
 
-    private func sweepProgram(rate: Double, level: Double) throws -> RoomCorrectionSweepProgram {
+    func sweepProgram(rate: Double, level: Double) throws -> RoomCorrectionSweepProgram {
         try RoomCorrectionSweepGenerator().makeProgram(settings: RoomCorrectionSweepSettings(
             sampleRate: rate, startFrequencyHz: 20, endFrequencyHz: 20_000, durationSeconds: 2, levelDBFS: level,
             leadInSeconds: 0.1, tailSeconds: 0.5, fadeSeconds: 0.02))
@@ -341,7 +341,7 @@ final class SpeakerMeasurementLabLevelSeriesTests: XCTestCase {
             .map { ($0.0, 100 * pow(10, $0.1 / 20)) }
     }
 
-    private func makeSeries() throws -> [SpeakerMeasurementLabProtocol] {
+    func makeSeries() throws -> [SpeakerMeasurementLabProtocol] {
         try SpeakerMeasurementLabLevelSeriesPolicy.makeProtocols(
             name: "On-Axis",
             request: SpeakerMeasurementLabRequest(
@@ -349,7 +349,7 @@ final class SpeakerMeasurementLabLevelSeriesTests: XCTestCase {
                 geometry: SpeakerMeasurementLabGeometry(distanceMeters: 1.0)))
     }
 
-    private func makeSession(_ protocols: [SpeakerMeasurementLabProtocol]) -> SpeakerMeasurementLabSession {
+    func makeSession(_ protocols: [SpeakerMeasurementLabProtocol]) -> SpeakerMeasurementLabSession {
         SpeakerMeasurementLabSession(
             playbackSystemID: playbackSystemID, routingSignature: "e11-s12-route", microphone: microphone,
             sampleRate: 48_000, protocols: protocols, captures: [],
@@ -357,7 +357,7 @@ final class SpeakerMeasurementLabLevelSeriesTests: XCTestCase {
     }
 
     /// Every repeat of `step`, each followed by the controller's stop check.
-    private func appendStep(
+    func appendStep(
         _ step: SpeakerMeasurementLabProtocol, to session: SpeakerMeasurementLabSession, thdDB: Double?,
         deltaDB: Double = 0
     ) throws -> SpeakerMeasurementLabSession {
@@ -369,12 +369,13 @@ final class SpeakerMeasurementLabLevelSeriesTests: XCTestCase {
     }
 
     /// One capture appended through the orchestrator, then the stop rule, as `finishMeasurementIfComplete` does.
-    private func append(
+    func append(
         _ step: SpeakerMeasurementLabProtocol, repeatIndex: Int, to session: SpeakerMeasurementLabSession,
-        thdDB: Double?, deltaDB: Double = 0
+        thdDB: Double?, deltaDB: Double = 0, imd: MeasurementCore.TwoToneResult? = nil,
+        dfd: MeasurementCore.TwoToneResult? = nil
     ) throws -> SpeakerMeasurementLabSession {
         var updated = try SpeakerMeasurementLabSessionOrchestrator().appending(
-            capture(step, repeatIndex: repeatIndex, thdDB: thdDB, deltaDB: deltaDB), to: session,
+            capture(step, repeatIndex: repeatIndex, thdDB: thdDB, deltaDB: deltaDB, imd: imd, dfd: dfd), to: session,
             for: SpeakerMeasurementLabSessionStep(labProtocol: step, repeatIndex: repeatIndex))
         if let stop = SpeakerMeasurementLabLevelSeriesEvaluator().stop(afterCaptureOf: step.id, in: updated) {
             updated.levelSeriesStops = (updated.levelSeriesStops ?? []) + [stop]
@@ -385,8 +386,9 @@ final class SpeakerMeasurementLabLevelSeriesTests: XCTestCase {
 
     /// A qualified on-axis capture (the level-dependence test shape) whose transfer is `deltaDB` lower than the lowest
     /// step everywhere, with a flat THD curve of `thdDB` (nil: the distortion analysis failed).
-    private func capture(
-        _ step: SpeakerMeasurementLabProtocol, repeatIndex: Int, thdDB: Double?, deltaDB: Double = 0
+    func capture(
+        _ step: SpeakerMeasurementLabProtocol, repeatIndex: Int, thdDB: Double?, deltaDB: Double = 0,
+        imd: MeasurementCore.TwoToneResult? = nil, dfd: MeasurementCore.TwoToneResult? = nil
     ) -> SpeakerMeasurementLabCapture {
         let grid = (0..<64).map { 100 * pow(100.0, Double($0) / 63.0) }
         let level = step.excitationLevelDBFS ?? -30
@@ -410,7 +412,8 @@ final class SpeakerMeasurementLabLevelSeriesTests: XCTestCase {
                     thdFrequencyHz: thdGrid, thdDB: Array(repeating: $0, count: thdGrid.count),
                     multitoneFrequencyHz: repeatIndex == 0 ? [100, 1_000, 10_000] : nil,
                     multitoneDistortionAndNoiseDB: repeatIndex == 0 ? [$0 - 5, $0 - 5, $0 - 5] : nil,
-                    multitoneTotalDistortionAndNoisePercent: repeatIndex == 0 ? 100 * pow(10, ($0 - 5) / 20) : nil)
+                    multitoneTotalDistortionAndNoisePercent: repeatIndex == 0 ? 100 * pow(10, ($0 - 5) / 20) : nil,
+                    imd: repeatIndex == 0 ? imd : nil, dfd: repeatIndex == 0 ? dfd : nil)
             })
     }
 }
