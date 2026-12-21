@@ -38,10 +38,11 @@
 extern "C" {
 #endif
 
-#define N60_CLOCK_ABI_VERSION 4u /* v2 (E37 S2): n60_clock_ring_sizing and the n60_satellite object. v3 (E37 S2b): program mode
+#define N60_CLOCK_ABI_VERSION 5u /* v2 (E37 S2): n60_clock_ring_sizing and the n60_satellite object. v3 (E37 S2b): program mode
                                   * (N60_CLOCK_FOLLOW_PROGRAM), satellite status fillFrames and hostTimeInvalidBlocks, ring cap 2^20.
                                   * v4 (E37 S4a): anchored satellite delay (N60_CLOCK_SATELLITE_ANCHORED, two appended config
-                                  * fields) and the offset probe player (section 6) */
+                                  * fields) and the offset probe player (section 6).
+                                  * v5 (E39 S6a): satellite stamp windows and the presentation-offset estimate (section 7) */
 
 #define N60_CLOCK_MAX_CHANNELS 40u
 #define N60_CLOCK_DEFAULT_TAPS 96u
@@ -340,6 +341,59 @@ void n60_clock_probe_clear(n60_clock_probe *p);
 void n60_clock_probe_render(n60_clock_probe *p, float *interleaved, uint32_t channels, uint32_t frames);
 /* Any thread (relaxed). */
 void n60_clock_probe_status_get(const n60_clock_probe *p, n60_clock_probe_status *out);
+
+
+/* ---- 7. Start offset estimate (v5, E39 S6a) ---------------------------------------------------------------------- */
+
+/* Each satellite can record a decimated window of (host time, graph frame) stamps on both sides: the leader's push (the
+ * host time its block is presented at, and the graph frame that block starts at) and the member's render (its block's host
+ * time, and the graph frame its read head presents at the block's first output frame). Graph frames are at the leader's
+ * rate, counted from the satellite's first push. `n60_clock_offset_estimate` is off-thread and pure: it fits host time
+ * against graph frame on each side by least squares and returns when the member presents a graph frame against the leader,
+ * plus both sides' reported device latencies. Deterministic: fixed summation order, no threads, no allocation.
+ *
+ * Realtime. Allocation: the window is allocated at create (about 32 KiB per satellite); push and render only write into it.
+ * Synchronisation: the master thread owns the leader array, the satellite thread the member array, each publishes its count
+ * with release; arm and read are control plane, and a read is meant for a window that has filled (or after the arm's
+ * second) and not while a re-arm happens. Latency: none. Rates: any. Reset: arm clears both sides. */
+#define N60_CLOCK_STAMP_CAPACITY 1024u      /* stamps per side */
+#define N60_CLOCK_OFFSET_MIN_STAMPS 16u     /* valid stamps per side below which the estimate is INSUFFICIENT */
+
+#define N60_CLOCK_OFFSET_OK 0u
+#define N60_CLOCK_OFFSET_INSUFFICIENT 1u   /* too few valid stamps on a side: no value */
+#define N60_CLOCK_OFFSET_UNSTABLE 2u       /* stamps scatter more than one block from the fit, or the slope is not the rate's */
+#define N60_CLOCK_OFFSET_BAD_ARGUMENT 3u
+
+typedef struct n60_clock_stamp {
+    double hostSeconds;                /* the block's host time (seconds, one steady clock for both sides) */
+    double frame;                      /* the graph frame (leader-rate frames) the block starts at */
+} n60_clock_stamp;
+
+typedef struct n60_clock_offset_result {
+    uint32_t structSize;               /* sizeof */
+    uint32_t status;                   /* N60_CLOCK_OFFSET_*; the other fields are 0 unless OK */
+    double offsetSeconds;              /* how much later the member presents a graph frame than the leader (negative: earlier),
+                                        * reported latencies included */
+    double residualRmsSeconds;         /* both sides' fit residuals combined */
+    double leaderRate, memberRate;     /* frames per second the fits measured on each side */
+    uint32_t leaderUsed, memberUsed;   /* stamps kept after dropping bad ones */
+    uint32_t leaderDropped, memberDropped;
+} n60_clock_offset_result;
+
+/* Any thread, pure. `leaderLatencySeconds` and `memberLatencySeconds` are the devices' reported latency, safety offset and
+ * stream latency; `nominalRate` is the leader's rate; `maxStepSeconds` is one leader block in seconds (a stamp farther than
+ * that from the fit is dropped, and the fit repeated). A stamp with host time 0 or not finite is ignored. Returns the status. */
+uint32_t n60_clock_offset_estimate(const n60_clock_stamp *leader, uint32_t leaderCount, const n60_clock_stamp *member,
+                                   uint32_t memberCount, double nominalRate, double leaderLatencySeconds,
+                                   double memberLatencySeconds, double maxStepSeconds, n60_clock_offset_result *out);
+/* Any thread. Clears both windows and starts recording (armed != 0), or stops recording (0). Each side notices at its next
+ * block. */
+void n60_satellite_stamps_arm(n60_satellite *s, uint32_t armed);
+/* Any thread. Copies the windows recorded so far (at most the capacities given) and sets the counts; either array may be
+ * null with capacity 0. Returns 1 when both windows have reached N60_CLOCK_OFFSET_MIN_STAMPS. */
+uint32_t n60_satellite_stamps_read(const n60_satellite *s, n60_clock_stamp *leader, uint32_t leaderCapacity,
+                                   uint32_t *leaderCount, n60_clock_stamp *member, uint32_t memberCapacity,
+                                   uint32_t *memberCount);
 
 #ifdef __cplusplus
 }

@@ -196,6 +196,17 @@ if selected e37_clock_follower_reference; then
     echo "::endgroup::"
 fi
 
+# E39 S6a: group start offset estimate (stamp windows and least-squares fit) on the anchored satellite path at the eight rates.
+if selected e39_group_offset_reference; then
+    echo "::group::e39_group_offset_reference"
+    if python3 ci/acoustic_reference_lab/e39_group_offset_reference.py; then
+        passed+=(e39_group_offset_reference)
+    else
+        failed+=(e39_group_offset_reference)
+    fi
+    echo "::endgroup::"
+fi
+
 # E37 S4a: device-offset loopback on the anchored satellite path against the hidden-latency model at the eight rates.
 if selected e37_offset_loopback_reference; then
     echo "::group::e37_offset_loopback_reference"

@@ -76,12 +76,14 @@ extension AudioIOEngine {
         guard FeatureFlags().isEnabled(.clockSync), let output = session.satelliteOutput else { return [:] }
         let snapshot = output.latencySnapshot()
         guard let master = snapshot.master, !snapshot.satellites.isEmpty else { return [:] }
+        let estimated = outputGroupEstimatedOffsets(output: output)  // E39 S6a: empty unless a group's check has run
         return DeviceLatencyCompensation.entries(
             master: DeviceLatencyCompensation.Device(
                 uid: master.uid, rate: master.rate, halLatencySeconds: master.halLatencySeconds, addedLatencySeconds: 0),
             satellites: snapshot.satellites.map {
                 DeviceLatencyCompensation.Device(
-                    uid: $0.uid, rate: $0.rate, halLatencySeconds: $0.halLatencySeconds, addedLatencySeconds: $0.addedLatencySeconds)
+                    uid: $0.uid, rate: $0.rate, halLatencySeconds: $0.halLatencySeconds, addedLatencySeconds: $0.addedLatencySeconds,
+                    estimatedOffsetSeconds: estimated[$0.uid])
             },
             table: outputDeviceProfileConfiguration?.deviceOffsets)
     }
@@ -93,7 +95,12 @@ extension AudioIOEngine {
     /// E37 S4a: once the satellites are up, the device latencies are known; align the outputs to them. The routed start
     /// calls this right after creating the session; the session forwards it to its already running satellite controller.
     func observeSatelliteChanges(of session: CoreAudioNChannelTransportSession) {
-        session.onSatellitesChanged = { [weak self] in MainActor.assumeIsolated { self?.refreshDeviceOffsetCompensation() } }
+        session.onSatellitesChanged = { [weak self, weak session] in
+            MainActor.assumeIsolated {
+                self?.refreshDeviceOffsetCompensation()
+                if let session { self?.scheduleOutputGroupOffsetCheck(session: session) }  // E39 S6a: no-op unless a group plays
+            }
+        }
     }
 
     /// The routed start's session: on the HAL, or (debug builds, E37 G31) from a test's factory on a fake driver, so the
@@ -167,6 +174,12 @@ extension AudioIOEngine {
         var profile = outputDeviceProfileConfiguration ?? OutputDeviceProfileConfiguration()
         var table = profile.deviceOffsets ?? DeviceOffsetTable()
         table.store(record)
+        // E39 S6a: a loopback measurement re-baselines the start check (the offset it just measured is the reference now).
+        if let status = output.offsetStatuses[satelliteUID], let unexplained = status.unexplainedSeconds {
+            table.storeStartBaseline(StartOffsetBaseline(
+                leaderUID: master.uid, leaderRate: master.rate, memberUID: satelliteUID, memberRate: satellite.rate,
+                seconds: unexplained, measured: true, storedAt: Date()))
+        }
         table.loopback = setup
         profile.deviceOffsets = table
         commitOutputDeviceProfileConfiguration(

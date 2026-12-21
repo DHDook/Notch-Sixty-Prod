@@ -97,6 +97,9 @@ struct DeviceOffsetTable: Codable, Equatable, Sendable {
     /// E37 S4c: the aggregate's offsets, beside the satellite records. Optional so a table stored before S4c (or with no
     /// aggregate measurement) encodes byte-identically.
     var aggregateRecords: [AggregateOffsetRecord]?
+    /// E39 S6a: the unexplained offset at the last group starts (see `StartOffsetBaseline`). Optional so a table stored
+    /// before E39 (or never started as a group) encodes byte-identically.
+    var startBaselines: [StartOffsetBaseline]?
 
     /// How much later `deviceUID` plays than `referenceUID` through the measurement aggregate at `sampleRate`. nil: not
     /// measured with this clock device, pair and rate. A record measured with the other device as the aggregate's clock
@@ -198,6 +201,10 @@ enum DeviceLatencyCompensation {
         var halLatencySeconds: Double?
         /// What the satellite path adds (0 for the master).
         var addedLatencySeconds: Double
+        /// E39 S6a (Q10): the core's start estimate of how much later this device presents a graph frame than the master,
+        /// HAL latencies included. It replaces the nominal `halLatencySeconds + addedLatencySeconds` for a satellite; nil
+        /// (no group, flag off, or the check could not run) keeps the nominal value, so the map is unchanged.
+        var estimatedOffsetSeconds: Double? = nil
     }
 
     struct Entry: Equatable {
@@ -213,8 +220,9 @@ enum DeviceLatencyCompensation {
         for sat in satellites {
             let residual = table?.residualSeconds(
                 masterUID: master.uid, masterRate: master.rate, satelliteUID: sat.uid, satelliteRate: sat.rate)
-            out[sat.uid] = Entry(
-                seconds: (sat.halLatencySeconds ?? 0) + sat.addedLatencySeconds + (residual ?? 0), measured: residual != nil)
+            let path = sat.estimatedOffsetSeconds.map { (master.halLatencySeconds ?? 0) + $0 }
+                ?? (sat.halLatencySeconds ?? 0) + sat.addedLatencySeconds
+            out[sat.uid] = Entry(seconds: path + (residual ?? 0), measured: residual != nil)
         }
         return out
     }

@@ -380,6 +380,29 @@ final class OutputGroupTransportTests: XCTestCase {
         }
     }
 
+    // MARK: Start offset check (E39 S6a)
+
+    func testStartOffsetFirstStoresABaselineThenAMoveStopsTheGroup() async throws {
+        try requireGraduated(.clockSync)
+        let rig = try makeRig(devices: [Self.device(10, "main", rate: 48_000), Self.device(11, "sat", rate: 48_000)])
+        try rig.engine.start()
+        defer { finish(rig) }
+        guard let output = rig.engine.nChannelTransportSession?.satelliteOutput else { return XCTFail("no satellite path") }
+        func estimate(_ seconds: Double) -> [SatelliteOffsetEstimate] {
+            [SatelliteOffsetEstimate(uid: "sat", status: .ok, offsetSeconds: seconds, residualRmsSeconds: 1e-5)]
+        }
+        rig.engine.applyOutputGroupOffsetEstimates(estimate(0.012), output: output)
+        XCTAssertEqual(rig.engine.outputGroupOffsetStatuses["sat"]?.state, .baselineStored)
+        XCTAssertEqual(rig.engine.outputDeviceProfileConfiguration?.deviceOffsets?.startBaselines?.first?.measured, false)
+        XCTAssertEqual(rig.engine.lifecycleState, .running)
+        rig.engine.applyOutputGroupOffsetEstimates(estimate(0.0122), output: output)
+        XCTAssertEqual(rig.engine.outputGroupOffsetStatuses["sat"]?.state, .warn)
+        XCTAssertEqual(rig.engine.lifecycleState, .running, "0.1 ms warns and plays on")
+        rig.engine.applyOutputGroupOffsetEstimates(estimate(0.0145), output: output)
+        XCTAssertEqual(rig.engine.lifecycleState, .idle, "above 1 ms the group stops")
+        XCTAssertTrue(rig.engine.lastErrorDescription?.contains("Re-measure offset") == true)
+    }
+
     // MARK: Flags off
 
     func testFlagOffKeepsE37KeepPlayingAndTheSelectedOutputAsReference() throws {
