@@ -77,6 +77,7 @@ platforms; E6 (the unified graph) is the critical path, because eleven later epi
 | E37 | Multi-DAC clock sync (owner, 30 Nov 2026) | 4 | E8, E24 S5b2 (bench parts: E22) | Claude Code (Mac) | Every satellite DAC is sample-locked by our own measured resampler or passed through bit-exact on a shared clock; the master is chosen by what each device carries; the fixed offset between devices is measured and compensated; health and routing guidance are on the routing editor |
 | E38 | v1 follow-ups (owner, 4 Dec 2026) | 4 | the closed epic each item follows; I1: E11, E24 (bench parts: E22) | Claude Code (Mac) | Every admitted one-off item is reachable from the shipped UI with its `e38.*` flag graduated; I1: a moving-mic power average saved as a magnitude-only measurement and usable as the room-correction and target source |
 | E39 | Multi-DAC output groups and output routing page (owner, 13 Dec 2026) | 4 | E8, E25, E37, E38 S25 (bench parts: E22) | Claude Code (Mac) | One output from up to eight devices with one clock leader; the Output Routing page and Full setup edit the same speakers and wiring; common rate or a named refusal; offset checked at every start; any lost device stops and waits; measurement through the whole group; ANC and MIMO only on shared clocks |
+| E40 | Swift 6 language mode (owner, 21 Dec 2026) | 4 | none (bench parts: E22) | Claude Code (Mac) | App, tests and widgets build in Swift 6 mode with no unexplained silencing; callback paths tested off the main thread; audio callbacks unchanged |
 | E23 | Legacy engine removal | 4 | E6 (incl. S12a–S12h), E4 S11, E7–E17 | Claude Code (Mac) | `N60RenderKernel`, the old N-channel path and the `e6.*` flags are gone; full suite green |
 | E22 | Hardware validation | 4 | all software epics | Bench | Every deferred bench check and owner acceptance check (including those that no longer gate a flag graduation) passes on `main` at every rate |
 | FC | Flag cleanup (owner, 11 Nov 2026) | 4 | E22 | Claude Code (Mac) | Every graduated flag and its dead branch removed in small per-epic PRs; nightly flags-off CI ran while flags existed |
@@ -124,6 +125,7 @@ reviewers compare with Dirac and REW), then engine depth, then breadth.
     - then E37 Multi-DAC clock sync, S1–S6 in written order, after E36 and before item 12 (owner approved the epic 30 Nov 2026; this position is proposed, the owner may move it; `docs/epics/E37.md`)
     - then E38 v1 follow-ups, item I1 (S1–S3) in written order, after E37 and before item 12; items admitted later run here too, ahead of the rest of item 12, and always before item 14 (owner created the epic and confirmed this position 4 Dec 2026, `docs/epics/E38.md` Q1)
     - then E39 Multi-DAC output groups and output routing page, S1–S8 in written order (S2–S5 may run in parallel after S1), after E38's open items and after the open E23 and E21 slices (owner, 13 Dec 2026), before E30's remaining slices (owner created and approved the epic 13 Dec 2026; this position is proposed, the owner may move it; `docs/epics/E39.md`)
+    - then E40 Swift 6 language mode, S1–S5 in written order: S1 straight after approval, S2–S5 between the remaining E39, E30, E31 and E10 S11 slices, S5 before item 14 (owner made the epic a priority 21 Dec 2026; this position is proposed, the owner confirms it; `docs/epics/E40.md` Q1)
 12. E23 Legacy engine removal
 13. E29 Shared room position model (owner, 9 Nov 2026: unparked, in v1; plan `docs/epics/E29.md`; flag `e29.room-model`, graduated in S9, removed in FC)
     - then E35 3D sound from two speakers, S1–S3 in written order, after E29 and E13 S12, before item 14 (owner approved the epic 17 Nov 2026; this position is proposed, the owner may move it; S1 code went ahead on owner decision 6, 5 Dec 2026, with own patent research in place of an attorney review, E35 G1 and G4 closed; S4 head following is V2-28; `docs/epics/E35.md`)
@@ -829,6 +831,17 @@ ANC and MIMO only on shared clocks. Flag `e39.multi-dac`, graduated in S8, remov
   - [ ] G18: the Devices delay cell is set on page reload and is not observed live (`docs/epics/E39.md` G18)
   - [ ] G19: short stamp windows with buffers above about 2,600 frames at 44.1 kHz; the "too few timing samples" wait (`docs/epics/E39.md` G19)
 
+### E40 Swift 6 language mode (owner, 21 Dec 2026)
+
+Plan: `docs/epics/E40.md` (awaiting owner approval, Q1–Q5). Moved out of E18. Measured 21 Dec 2026: 424 diagnostics under
+complete checking (app 195, tests 229, widgets 0). No feature flag: a language mode is a build setting.
+
+- [ ] S1 `e40/warning-ratchet` (needs-owner): complete checking on; CI fails on any warning above a baseline that only falls; widgets to Swift 6
+- [ ] S2 `e40/app-and-test-diagnostics`: UI, State, Diagnostics, App and test diagnostics fixed
+- [ ] S3 `e40/runtime-isolation` (needs-owner): callbacks safe off the main thread, tested without hardware; runtime isolation checks on
+- [ ] S4 `e40/engine-sendability` (needs-owner): engine, transport, ANC and MIMO diagnostics; every `@unchecked Sendable` removed or explained
+- [ ] S5 `e40/swift-6-mode` (needs-owner): `SWIFT_VERSION` 6.0 for all targets, full suite with graduated flags on and off
+
 ### E23 Legacy engine removal
 
 Owner decision, 20 Oct 2026: the kernel stays behind `e6.legacy-kernel` until late in the roadmap,
@@ -991,7 +1004,7 @@ Named slices (owner, 11 Nov 2026). No epic file yet: epic-planner writes `docs/e
 - [ ] Release channel (same review; needs-owner if `release.yml` changes): TestFlight for Mac builds at each phase gate, then App Store phased release; record the steps in a new `docs/RELEASE.md`. The App Store has no rollback, so the launch-argument flag switch stays documented as the stopgap
 - [ ] Validation on macOS 27 and macOS 26
 - [ ] Optional iCloud sync of profiles
-- [ ] Staged move to the Swift 6 language mode (`SWIFT_VERSION` is 5.0 today; 25 `@unchecked Sendable` to review), one module at a time
+- Swift 6 language mode: moved to E40 (owner, 21 Dec 2026; `docs/epics/E40.md`)
 
 ## Platform reach after v1
 
