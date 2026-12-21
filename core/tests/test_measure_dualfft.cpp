@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "n60/measure.h"
@@ -481,8 +482,14 @@ static void testRangeCoverage(double fs) {
     CHECK(n60_measure_range_gaps(full, 1, -1.0, top, g, 8) == N60_MEASURE_ERR_ARGUMENT, "bad gap band");
 }
 
-int main() {
-    for (double fs : kRates) {
+// Usage: no argument runs everything; "rate:<i>" runs the per-rate cases for kRates[i] only; "misc" runs the
+// resampler and argument cases. CMake registers one ctest entry each so ctest --parallel spreads the work.
+int main(int argc, char **argv) {
+    const std::string mode = argc > 1 ? argv[1] : "all";
+    const bool doMisc = mode == "all" || mode == "misc";
+    for (size_t ri = 0; ri < sizeof(kRates) / sizeof(kRates[0]); ++ri) {
+        const double fs = kRates[ri];
+        if (mode != "all" && mode != "rate:" + std::to_string(ri)) continue;
         testRoom(fs);
         testEssAgreement(fs);
         testSparseMusic(fs);
@@ -492,6 +499,7 @@ int main() {
         testMusicSources(fs);
         testRangeCoverage(fs);
     }
+    if (doMisc) {
     testResampler(44100, 384000);
     testResampler(384000, 44100);
     testResampler(48000, 96000);
@@ -512,6 +520,7 @@ int main() {
         CHECK(n60_measure_mix_to_mono(in, 3, 0, out) == N60_MEASURE_ERR_ARGUMENT, "mono channels");
     }
     CHECK(n60_measure_dualfft_frame_size(44100, 0.5) == 32768 && n60_measure_dualfft_frame_size(384000, 0.5) == 262144, "frame sizes");
+    }
     if (failures == 0) std::puts("test_measure_dualfft: ok");
     return failures == 0 ? 0 : 1;
 }
