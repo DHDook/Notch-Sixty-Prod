@@ -18,7 +18,7 @@
 extern "C" {
 #endif
 
-#define N60_MEASURE_ABI_VERSION 30 /* v30 (E38 I16 S37): measuring with music (n60_measure_dualfft_*: delay, drift, Welch H1, coherence, impulse response, confidence and room-noise verdicts; n60_measure_resample; n60_measure_mix_to_mono); v28 (E38 I10 S32): upward compression law (n60_measure_dynamics_upward_gain_db, n60_measure_dynamics_input_for_boost, N60_MEASURE_DYNAMICS_UPWARD); v27 (E21 S16 part 2, G126): n60_measure_floored_db; v26 (E21 S16): n60_measure_sum_channel_list, n60_measure_regional_masking, n60_measure_lagrange4, n60_measure_reference_*, n60_measure_clock_ppm, n60_measure_smooth_step; v25 (E21 S15 part 3o, G122): remaining shell statistics (n60_measure_l1_norm, n60_measure_band_offset_db, n60_measure_relative_to_band_mean, n60_measure_curtain_weight, n60_measure_tilt_offset_db, n60_measure_log_interp_unsorted, n60_measure_test_tone); v24 (E38 I12): stereo scope display gain (n60_measure_scope_gain, N60_MEASURE_SCOPE_*); v23 (E21 S15 part 3n, G119): master volume taper (n60_measure_volume_taper_exponent, n60_measure_volume_taper_gain, n60_measure_volume_taper_level, n60_measure_power_law_db); v22 (E30 S1): guided quiet-baseline steadiness check (n60_measure_baseline_steadiness, N60_MEASURE_BASELINE_*); v21 (E21 S15 part 3k, G116, G120): Speaker Lab, System Setup, measurement and listening-test statistics (n60_measure_db_to_power, n60_measure_power_to_db, n60_measure_raised_cosine, n60_measure_bandwidth_to_q, n60_measure_rms, n60_measure_column_mean, n60_measure_repeat_rms, n60_measure_column_power_sum_db, n60_measure_signal_level_*, n60_measure_block_rms_push, n60_measure_gated_dft_db, n60_measure_windowed_rotor_power, n60_measure_extension_point, n60_measure_octave_steps, n60_measure_setup_centres, n60_measure_setup_bands, n60_measure_band_power_smooth, n60_measure_log_crossfade_*, n60_measure_high_taper_weights, n60_measure_group_delay_ms, n60_measure_log_sweep_pair, n60_measure_peak_envelope_db, n60_measure_dynamics_*, n60_measure_angular_distance_deg, n60_measure_onset_blend); v20 (E21 S15 part 3j, G115): room correction post-apply verifier (n60_measure_postapply_*, n60_measure_excess_group_delay, n60_measure_abs_argmax, n60_measure_rms_difference); v19 (E21 S15 part 3i, G113): imported response grids (n60_measure_log_grid, n60_measure_log_interp_clamped, n60_measure_reduce_to_grid, n60_measure_normalise_at) and n60_measure_db_to_gain; v18 (E21 S15 part 3h, G111, G112): protected-driver PEQ cuts (n60_measure_protected_peq_cuts), music at the seat (n60_measure_music_at_seat), headphone target shaping (n60_measure_target_shaping_db) and the small dB helpers (n60_measure_gain_to_db, n60_measure_band_mean_db, n60_measure_sum_db); v17 (E21 S15 part 3g, G108): routing and capture shaping (n60_measure_edge_fade, n60_measure_band_inverse_db, n60_measure_l2_norm), level matching (n60_measure_level_match_lanes, n60_measure_trim_pair, n60_measure_trimmed_difference_db, n60_measure_power_mean_db) and delayed trimmed taps (n60_measure_gain_delay_taps); v16 (E21 S15 part 3f): ambient and conversation-unmasking maths (n60_measure_sii_*, n60_measure_speech_*, n60_measure_unmask_*, n60_measure_band_energy_fraction, n60_measure_ambient_smooth, n60_measure_log_spaced), room, subwoofer and lab maths (n60_measure_band_decay_t20, n60_measure_early_reflection, n60_measure_log_interp_db, n60_measure_median, n60_measure_local_contrast_db, n60_measure_room_*, n60_measure_interseat_rms_db, n60_measure_sub_*, n60_measure_phase_*, n60_measure_circular_*, n60_measure_reference_*, n60_measure_pair_coherence_deficit_db); v15 (E21 S15 part 3d): live spectrogram ring, colour map, bit activity and the analysis sample-ring helpers (n60_measure_live_spectrogram_*, n60_measure_bit_activity_*, n60_measure_ring_*, n60_measure_deinterleave), listening-test and capture statistics (n60_measure_binomial_tail_p, n60_measure_impulse_snr_db, n60_measure_octave_grid, n60_measure_fir_band_level_db, n60_measure_power_mean_from_db); v14 (E21 S15 part 3b, #958): programme loudness meter (n60_measure_loudness_*, n60_measure_kweighting_design) and spectrum display shaping (n60_measure_display_*); v13 is E21 S15 part 3a (#957, loopback probe); v12 (E21 S15 part 2): analysis meters (n60_measure_meter_*: true peak and crest, K-weighted balance, per-band correlation, third-octave RTA) and the analysis view helpers (n60_measure_stereo_view, n60_measure_mix_channels, n60_measure_peak_abs); v11 (E21 S15): program-analyser maths (n60_measure_analyser_*: FFT size, phase correlation, goniometer rotation, dB clamp, peak hold); v10 (E21 S14 part 5): complex DFT plan (n60_measure_dft_plan_*); v9 (E21 S14 part 2): power spectrum, spectrum plan and linear convolution (n60_measure_power_spectrum, n60_measure_spectrum_plan_*, n60_measure_convolve); v8 (E11 S12): distortion and compression against level (n60_measure_level_*, n60_measure_multitone_*); v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
+#define N60_MEASURE_ABI_VERSION 30 /* v30 (E38 I16 S37): measuring with music (n60_measure_dualfft_*: delay, drift, Welch H1, coherence, impulse response, confidence and room-noise verdicts; n60_measure_resample; n60_measure_mix_to_mono); v29 (E38 I15 S34): two-tone IMD and DFD (n60_measure_twotone_*, N60_MEASURE_TWOTONE_*, N60_MEASURE_ERR_BAND_TOO_NARROW); v28 (E38 I10 S32): upward compression law (n60_measure_dynamics_upward_gain_db, n60_measure_dynamics_input_for_boost, N60_MEASURE_DYNAMICS_UPWARD); v27 (E21 S16 part 2, G126): n60_measure_floored_db; v26 (E21 S16): n60_measure_sum_channel_list, n60_measure_regional_masking, n60_measure_lagrange4, n60_measure_reference_*, n60_measure_clock_ppm, n60_measure_smooth_step; v25 (E21 S15 part 3o, G122): remaining shell statistics (n60_measure_l1_norm, n60_measure_band_offset_db, n60_measure_relative_to_band_mean, n60_measure_curtain_weight, n60_measure_tilt_offset_db, n60_measure_log_interp_unsorted, n60_measure_test_tone); v24 (E38 I12): stereo scope display gain (n60_measure_scope_gain, N60_MEASURE_SCOPE_*); v23 (E21 S15 part 3n, G119): master volume taper (n60_measure_volume_taper_exponent, n60_measure_volume_taper_gain, n60_measure_volume_taper_level, n60_measure_power_law_db); v22 (E30 S1): guided quiet-baseline steadiness check (n60_measure_baseline_steadiness, N60_MEASURE_BASELINE_*); v21 (E21 S15 part 3k, G116, G120): Speaker Lab, System Setup, measurement and listening-test statistics (n60_measure_db_to_power, n60_measure_power_to_db, n60_measure_raised_cosine, n60_measure_bandwidth_to_q, n60_measure_rms, n60_measure_column_mean, n60_measure_repeat_rms, n60_measure_column_power_sum_db, n60_measure_signal_level_*, n60_measure_block_rms_push, n60_measure_gated_dft_db, n60_measure_windowed_rotor_power, n60_measure_extension_point, n60_measure_octave_steps, n60_measure_setup_centres, n60_measure_setup_bands, n60_measure_band_power_smooth, n60_measure_log_crossfade_*, n60_measure_high_taper_weights, n60_measure_group_delay_ms, n60_measure_log_sweep_pair, n60_measure_peak_envelope_db, n60_measure_dynamics_*, n60_measure_angular_distance_deg, n60_measure_onset_blend); v20 (E21 S15 part 3j, G115): room correction post-apply verifier (n60_measure_postapply_*, n60_measure_excess_group_delay, n60_measure_abs_argmax, n60_measure_rms_difference); v19 (E21 S15 part 3i, G113): imported response grids (n60_measure_log_grid, n60_measure_log_interp_clamped, n60_measure_reduce_to_grid, n60_measure_normalise_at) and n60_measure_db_to_gain; v18 (E21 S15 part 3h, G111, G112): protected-driver PEQ cuts (n60_measure_protected_peq_cuts), music at the seat (n60_measure_music_at_seat), headphone target shaping (n60_measure_target_shaping_db) and the small dB helpers (n60_measure_gain_to_db, n60_measure_band_mean_db, n60_measure_sum_db); v17 (E21 S15 part 3g, G108): routing and capture shaping (n60_measure_edge_fade, n60_measure_band_inverse_db, n60_measure_l2_norm), level matching (n60_measure_level_match_lanes, n60_measure_trim_pair, n60_measure_trimmed_difference_db, n60_measure_power_mean_db) and delayed trimmed taps (n60_measure_gain_delay_taps); v16 (E21 S15 part 3f): ambient and conversation-unmasking maths (n60_measure_sii_*, n60_measure_speech_*, n60_measure_unmask_*, n60_measure_band_energy_fraction, n60_measure_ambient_smooth, n60_measure_log_spaced), room, subwoofer and lab maths (n60_measure_band_decay_t20, n60_measure_early_reflection, n60_measure_log_interp_db, n60_measure_median, n60_measure_local_contrast_db, n60_measure_room_*, n60_measure_interseat_rms_db, n60_measure_sub_*, n60_measure_phase_*, n60_measure_circular_*, n60_measure_reference_*, n60_measure_pair_coherence_deficit_db); v15 (E21 S15 part 3d): live spectrogram ring, colour map, bit activity and the analysis sample-ring helpers (n60_measure_live_spectrogram_*, n60_measure_bit_activity_*, n60_measure_ring_*, n60_measure_deinterleave), listening-test and capture statistics (n60_measure_binomial_tail_p, n60_measure_impulse_snr_db, n60_measure_octave_grid, n60_measure_fir_band_level_db, n60_measure_power_mean_from_db); v14 (E21 S15 part 3b, #958): programme loudness meter (n60_measure_loudness_*, n60_measure_kweighting_design) and spectrum display shaping (n60_measure_display_*); v13 is E21 S15 part 3a (#957, loopback probe); v12 (E21 S15 part 2): analysis meters (n60_measure_meter_*: true peak and crest, K-weighted balance, per-band correlation, third-octave RTA) and the analysis view helpers (n60_measure_stereo_view, n60_measure_mix_channels, n60_measure_peak_abs); v11 (E21 S15): program-analyser maths (n60_measure_analyser_*: FFT size, phase correlation, goniometer rotation, dB clamp, peak hold); v10 (E21 S14 part 5): complex DFT plan (n60_measure_dft_plan_*); v9 (E21 S14 part 2): power spectrum, spectrum plan and linear convolution (n60_measure_power_spectrum, n60_measure_spectrum_plan_*, n60_measure_convolve); v8 (E11 S12): distortion and compression against level (n60_measure_level_*, n60_measure_multitone_*); v7 (E38 S1): moving-microphone average (n60_measure_movavg_*); v6 (E37 S4a): device offset estimate (n60_measure_offset_*) */
 
 #define N60_MEASURE_OK 0
 #define N60_MEASURE_ERR_ARGUMENT (-1)
@@ -38,6 +38,7 @@ extern "C" {
 #define N60_MEASURE_ERR_MOVAVG_NO_SIGNAL (-15)   /* v7: the cell SNR at snr_centre_hz is under snr_db */
 #define N60_MEASURE_ERR_LEVEL_CAP (-16)          /* v8: a level plan or step above N60_MEASURE_LEVEL_CAP_DBFS */
 #define N60_MEASURE_ERR_NO_PASSBAND (-17)        /* v18: too narrow or too sparse a usable passband */
+#define N60_MEASURE_ERR_BAND_TOO_NARROW (-19)   /* v29: a pass band too narrow for a two-tone pair (IMD not measurable for this way) */
 #define N60_MEASURE_ERR_UNSTABLE (-18)           /* v18: too few repeat-stable points */
 #define N60_MEASURE_ERR_TOO_NOISY (-20)          /* v30: room noise too high for a music take (result still written) */
 #define N60_MEASURE_ERR_NO_DELAY (-21)           /* v30: no delay between the played signal and the capture */
@@ -980,6 +981,91 @@ typedef struct n60_measure_multitone_info {
 int32_t n60_measure_multitone_analyze(const n60_measure_multitone_params *params, const float *capture, uint64_t count,
                                       uint64_t start_frame, uint32_t periods, double *frequency_hz, double *tone_db,
                                       double *dn_db, uint32_t capacity, n60_measure_multitone_info *info_out);
+
+/* ---- Two-tone intermodulation (IMD) and difference-frequency distortion (DFD) (E38 I15 S34, measure v29) ----
+ * Offline maths, deterministic, never throws. One period (n60_measure_multitone_period) holds two tones on exact bins,
+ * so every product lands on a bin of the same period.
+ *   SMPTE: f1 low, f2 high, amplitudes 4:1 (SMPTE RP 120; IEC 60268-21). Reference A(f2).
+ *     dn = (A(f2 - n f1) + A(f2 + n f1)) / A(f2); d2 = d1 of n = 1, d3 = n = 2, total = sqrt(sum dn^2, n = 1..4).
+ *   DFD: equal tones f1 < f2 (CCIF twin tone). Reference A1 + A2.
+ *     d2 = A(f2 - f1) / ref; d3 = (A(2 f1 - f2) + A(2 f2 - f1)) / ref; total = sqrt(d2^2 + d3^2).
+ *     A product above 0.45 fs is not measured (upper_unmeasured); d3 then uses the lower product only.
+ * Tones: the standard pair on the full band (SMPTE 60 Hz + 7 kHz; DFD min(20 kHz, 0.45 fs) and 1 kHz below it, from
+ * f2 - max(80 Hz, f2 / 20)); a pass band [band_low_hz, band_high_hz] (a way's -6 dB edges) moves them: SMPTE f1 =
+ * max(60, 2 fL), f2 = min(7000, fH / 2); DFD f2 = min(0.7 fH, standard f2), f1 = f2 - max(80, f2 / 20). A band that
+ * leaves f2 <= 4 f1 (SMPTE) or no room for the products returns N60_MEASURE_ERR_BAND_TOO_NARROW.
+ * Scaled so the period's peak is peak_dbfs (the series' peak rule).
+ */
+#define N60_MEASURE_TWOTONE_SMPTE 0u
+#define N60_MEASURE_TWOTONE_DFD 1u
+#define N60_MEASURE_TWOTONE_MAX_PRODUCTS 8u
+
+typedef struct n60_measure_twotone_params {
+    uint32_t struct_size;
+    uint32_t kind;                /* N60_MEASURE_TWOTONE_SMPTE or _DFD */
+    double sample_rate;           /* 8 kHz .. 768 kHz */
+    uint32_t period_frames;       /* n60_measure_multitone_period(sample_rate) (power of two, 4096 .. 2^21) */
+    double band_low_hz;           /* the pass band's lower edge; <= 20 is an open edge */
+    double band_high_hz;          /* the upper edge; >= min(20000, 0.45 fs) is an open edge */
+    double peak_dbfs;             /* the step level; <= 0 */
+    uint32_t guard_bins;          /* 2 .. 16: 4 (the window's main lobe) */
+} n60_measure_twotone_params;
+
+void n60_measure_twotone_defaults(uint32_t kind, double sample_rate, double peak_dbfs, n60_measure_twotone_params *params);
+
+typedef struct n60_measure_twotone_product {
+    int32_t order_index;          /* SMPTE: n (1..4); DFD: 2 for f2 - f1, 3 for the two third-order products */
+    int32_t side;                 /* -1 lower product, +1 upper */
+    uint32_t bin;
+    uint32_t measured;            /* 0 when above 0.45 fs (not measured) */
+    uint32_t below_noise;         /* 1 when within 3 dB of the local noise floor: an upper bound, not a value */
+    double frequency_hz;
+    double ratio;                 /* amplitude re the reference (0 when not measured) */
+    double level_db;              /* 20 log10 ratio (-300 when not measured) */
+    double noise_db;              /* the local noise floor, same reference */
+} n60_measure_twotone_product;
+
+typedef struct n60_measure_twotone_tones {
+    uint32_t struct_size;
+    uint32_t kind;
+    uint32_t period_frames;
+    uint32_t f1_bin;
+    uint32_t f2_bin;
+    double f1_hz;                 /* on its bin */
+    double f2_hz;
+    double f1_amplitude;          /* before scaling: SMPTE 4 and 1, DFD 1 and 1 */
+    double f2_amplitude;
+    uint32_t product_count;
+    uint32_t reserved;
+    n60_measure_twotone_product products[N60_MEASURE_TWOTONE_MAX_PRODUCTS]; /* bin and frequency filled, level fields 0 */
+} n60_measure_twotone_plan;
+
+/* The tone and product bins for the params; ERR_BAND_TOO_NARROW when the pair does not fit the band. */
+int32_t n60_measure_twotone_tones(const n60_measure_twotone_params *params, n60_measure_twotone_plan *out);
+
+/* One period (period_frames floats); its largest |sample| is 10^(peak_dbfs / 20). */
+int32_t n60_measure_twotone_generate(const n60_measure_twotone_params *params, float *out, uint64_t capacity);
+
+typedef struct n60_measure_twotone_result {
+    uint32_t struct_size;
+    uint32_t kind;
+    uint32_t periods_used;
+    uint32_t product_count;
+    uint32_t d2_upper_bound;      /* 1 when a product behind d2 is below noise: the percent is an upper bound */
+    uint32_t d3_upper_bound;
+    uint32_t total_upper_bound;
+    uint32_t upper_unmeasured;    /* DFD: the upper third-order product is above 0.45 fs and was left out of d3 */
+    double d2_percent, d3_percent, total_percent;
+    double d2_db, d3_db, total_db;
+    double f1_db, f2_db;          /* tone levels re a full-scale sine */
+    n60_measure_twotone_product products[N60_MEASURE_TWOTONE_MAX_PRODUCTS];
+} n60_measure_twotone_result;
+
+/* `periods` whole periods of `capture` from start_frame, Blackman-Harris windowed, power averaged (robust to a
+ * separate-clock microphone). Each product also reports its local noise floor (median power of the bins within +- 20
+ * of it, clear of the tones and products, mean-corrected). */
+int32_t n60_measure_twotone_analyze(const n60_measure_twotone_params *params, const float *capture, uint64_t count,
+                                    uint64_t start_frame, uint32_t periods, n60_measure_twotone_result *out);
 
 /* ---- Spectrum and convolution helpers (v9, E21 S14 part 2) ----
  * Shell analysis maths that used Accelerate (BRIR capture compensation, MIMO row-gain bounds, the unrouted plant model,

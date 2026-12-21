@@ -43,6 +43,19 @@ final class MeasurementCoreTests: XCTestCase {
         XCTAssertTrue(FeatureFlag.all.contains { $0.id == "e11.distortion-vs-level" })
     }
 
+    /// E38 I15 S34: the two-tone IMD and DFD core is in the C interface (measure ABI v29); the standard SMPTE pair and
+    /// a band too narrow for it come back through the C types.
+    func testTwoToneCoreIsReachableThroughTheCInterface() {
+        var params = n60_measure_twotone_params()
+        n60_measure_twotone_defaults(UInt32(N60_MEASURE_TWOTONE_SMPTE), 48_000, -12, &params)
+        var plan = n60_measure_twotone_plan()
+        XCTAssertEqual(n60_measure_twotone_tones(&params, &plan), Int32(N60_MEASURE_OK))
+        XCTAssertEqual(plan.f1_hz, 60, accuracy: 1)
+        XCTAssertEqual(plan.f2_hz, 7_000, accuracy: 1)
+        params.band_high_hz = 200
+        XCTAssertEqual(n60_measure_twotone_tones(&params, &plan), Int32(N60_MEASURE_ERR_BAND_TOO_NARROW))
+    }
+
     func testSynchronisedSweepHasIntegerCyclesAtStartFrequency() throws {
         let sweep = try MeasurementCore.makeSweep(
             sampleRate: 48_000, startFrequencyHz: 20, endFrequencyHz: 20_000,
