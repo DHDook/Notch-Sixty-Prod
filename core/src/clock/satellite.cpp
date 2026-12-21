@@ -70,6 +70,14 @@ struct n60_satellite {
     std::atomic<uint32_t> anchorSeq{0};
     std::atomic<uint64_t> anchorWrite{0};
     std::atomic<double> anchorHost{0.0};
+    // E39 S6a stamp windows. Leader array: master thread. Member array: satellite thread. Preallocated at create.
+    n60_clock_stamp *leaderStamps = nullptr;
+    n60_clock_stamp *memberStamps = nullptr;
+    uint32_t stampDecimation[2] = {1, 1};   // blocks per stamp, fixed at create from the rate and buffer (leader, member)
+    double stampShiftFrames = 0.0;          // member stamp frame = read head x halvings divisor minus this (half-band delays)
+    std::atomic<uint32_t> stampArm{0};      // generation: odd while armed; each arm call increments it
+    std::atomic<uint32_t> leaderCount{0}, memberCount{0};
+    uint32_t leaderGen = 0, memberGen = 0, leaderSkip = 0, memberSkip = 0;  // owner-thread copies
 };
 
 extern "C" {
@@ -110,6 +118,19 @@ n60_satellite *n60_satellite_create(const n60_satellite_config *c) {
         return nullptr;
     auto *s = new (std::nothrow) n60_satellite();
     if (s == nullptr) return nullptr;
+    s->leaderStamps = new (std::nothrow) n60_clock_stamp[N60_CLOCK_STAMP_CAPACITY];
+    s->memberStamps = new (std::nothrow) n60_clock_stamp[N60_CLOCK_STAMP_CAPACITY];
+    if (s->leaderStamps == nullptr || s->memberStamps == nullptr) {
+        n60_satellite_destroy(s);
+        return nullptr;
+    }
+    // About one second in at most N60_CLOCK_STAMP_CAPACITY stamps: one stamp every `decimation` blocks.
+    s->stampDecimation[0] = std::max<uint32_t>(
+        1u, static_cast<uint32_t>(std::ceil(c->masterRate / std::max<uint32_t>(c->masterBufferFrames, 1u) /
+                                            static_cast<double>(N60_CLOCK_STAMP_CAPACITY))));
+    s->stampDecimation[1] = std::max<uint32_t>(
+        1u, static_cast<uint32_t>(std::ceil(c->satelliteRate / std::max<uint32_t>(c->satelliteBufferFrames, 1u) /
+                                            static_cast<double>(N60_CLOCK_STAMP_CAPACITY))));
     std::memcpy(&s->cfg, c, std::min<size_t>(c->structSize, sizeof(n60_satellite_config)));
     s->cfg.structSize = sizeof(n60_satellite_config);
     s->targetFrames = tgt;
@@ -159,6 +180,9 @@ n60_satellite *n60_satellite_create(const n60_satellite_config *c) {
                               static_cast<double>(rc.taps ? rc.taps : N60_CLOCK_DEFAULT_TAPS) / 2.0 * D)
         : n60_clock_resampler_latency_frames(s->resampler) + static_cast<double>(tgt) * D;
     s->latency = inputFrames * (c->satelliteRate / c->masterRate);
+    // The read head is where the kernel is centred; the half-band stages of a low-frequency lane delay the output past it.
+    s->stampShiftFrames = n60_clock_resampler_latency_frames(s->resampler) -
+                          static_cast<double>(rc.taps ? rc.taps : N60_CLOCK_DEFAULT_TAPS) / 2.0 * D;
     s->pMasterRate.store(c->masterRate, std::memory_order_relaxed);
     s->pSatRate.store(c->satelliteRate, std::memory_order_relaxed);
     return s;
@@ -170,6 +194,8 @@ void n60_satellite_destroy(n60_satellite *s) {
     n60_clock_dll_destroy(s->satDll);
     n60_clock_follower_destroy(s->follower);
     n60_clock_resampler_destroy(s->resampler);
+    delete[] s->leaderStamps;
+    delete[] s->memberStamps;
     delete s;
 }
 
@@ -177,6 +203,20 @@ N60_RT_NONBLOCKING_C uint32_t n60_satellite_push(n60_satellite *s, const float *
     if (s == nullptr) return 0;
     if (!(std::isfinite(host) && host > 0.0)) s->masterInvalid.fetch_add(1, std::memory_order_relaxed);
     n60_clock_dll_update(s->masterDll, frames, host);
+    if (std::isfinite(host) && host > 0.0) {
+        const uint32_t gen = s->stampArm.load(std::memory_order_acquire);
+        if (gen != s->leaderGen) {  // armed or re-armed: restart the window
+            s->leaderGen = gen;
+            s->leaderSkip = 0;
+            if ((gen & 1u) != 0u) s->leaderCount.store(0, std::memory_order_release);  // a disarm keeps the window
+        }
+        const uint32_t n = s->leaderCount.load(std::memory_order_relaxed);
+        if ((gen & 1u) != 0u && n < N60_CLOCK_STAMP_CAPACITY && s->leaderSkip++ % s->stampDecimation[0] == 0u) {
+            const uint64_t w = n60::clockinternal::resamplerWriteIndex(s->resampler);
+            s->leaderStamps[n] = n60_clock_stamp{host, static_cast<double>(w) * static_cast<double>(1u << s->cfg.lowFrequencyHalvings)};
+            s->leaderCount.store(n + 1u, std::memory_order_release);
+        }
+    }
     if (s->anchored && std::isfinite(host) && host > 0.0) {
         const uint64_t w0 = n60::clockinternal::resamplerWriteIndex(s->resampler);
         const uint32_t seq = s->anchorSeq.load(std::memory_order_relaxed);
@@ -253,6 +293,23 @@ N60_RT_NONBLOCKING_C uint32_t n60_satellite_render(n60_satellite *s, float *out,
         // Program mode never restarts: the output is playing and the ratio is already continuous (v3).
         if ((s->cfg.flags & N60_CLOCK_FOLLOW_PROGRAM) == 0u) n60_clock_resampler_restart(s->resampler);
     }
+    if (std::isfinite(host) && host > 0.0) {
+        const uint32_t gen = s->stampArm.load(std::memory_order_acquire);
+        if (gen != s->memberGen) {
+            s->memberGen = gen;
+            s->memberSkip = 0;
+            if ((gen & 1u) != 0u) s->memberCount.store(0, std::memory_order_release);
+        }
+        const uint32_t n = s->memberCount.load(std::memory_order_relaxed);
+        // Only a primed, unmuted head presents graph frames; an unlocked satellite is silent and says nothing about timing.
+        if ((gen & 1u) != 0u && n < N60_CLOCK_STAMP_CAPACITY && n60::clockinternal::resamplerPrimed(s->resampler) &&
+            (state == N60_CLOCK_STATE_LOCKED || state == N60_CLOCK_STATE_BYPASS) && s->memberSkip++ % s->stampDecimation[1] == 0u) {
+            const double head = n60::clockinternal::resamplerReadPosition(s->resampler);
+            s->memberStamps[n] = n60_clock_stamp{
+                host, head * static_cast<double>(1u << s->cfg.lowFrequencyHalvings) - s->stampShiftFrames};
+            s->memberCount.store(n + 1u, std::memory_order_release);
+        }
+    }
     n60_clock_control ctl{};
     ctl.ratioPpm = fs.ratioPpm;
     ctl.bypass = fs.bypass;
@@ -309,6 +366,31 @@ void n60_satellite_status_get(const n60_satellite *s, n60_satellite_status *o) {
     o->relockCount = s->pRelock.load(std::memory_order_relaxed);
     o->hostTimeInvalidBlocks = s->masterInvalid.load(std::memory_order_relaxed) + s->pInvalid.load(std::memory_order_relaxed);
     o->fillFrames = s->pFillFrames.load(std::memory_order_relaxed);
+}
+
+void n60_satellite_stamps_arm(n60_satellite *s, uint32_t armed) {
+    if (s == nullptr) return;
+    // Generation: odd while armed. Every call moves it, so even a repeated arm restarts both windows.
+    const uint32_t g = s->stampArm.load(std::memory_order_relaxed);
+    uint32_t next = g + 1u;
+    if ((next & 1u) != (armed ? 1u : 0u)) ++next;
+    if (next == 0u) next = armed ? 1u : 2u;
+    s->stampArm.store(next, std::memory_order_release);
+}
+
+uint32_t n60_satellite_stamps_read(const n60_satellite *s, n60_clock_stamp *leader, uint32_t leaderCapacity,
+                                   uint32_t *leaderCount, n60_clock_stamp *member, uint32_t memberCapacity,
+                                   uint32_t *memberCount) {
+    uint32_t a = 0, b = 0;
+    if (s != nullptr) {
+        a = std::min(s->leaderCount.load(std::memory_order_acquire), leaderCapacity);
+        b = std::min(s->memberCount.load(std::memory_order_acquire), memberCapacity);
+        if (leader != nullptr && a > 0) std::memcpy(leader, s->leaderStamps, a * sizeof(n60_clock_stamp));
+        if (member != nullptr && b > 0) std::memcpy(member, s->memberStamps, b * sizeof(n60_clock_stamp));
+    }
+    if (leaderCount != nullptr) *leaderCount = a;
+    if (memberCount != nullptr) *memberCount = b;
+    return (a >= N60_CLOCK_OFFSET_MIN_STAMPS && b >= N60_CLOCK_OFFSET_MIN_STAMPS) ? 1u : 0u;
 }
 
 double n60_satellite_latency_frames(const n60_satellite *s) { return s ? s->latency : 0.0; }

@@ -7,6 +7,8 @@ import SwiftUI
 struct ProductionOutputRoutingPage: View {
     @ObservedObject var model: OutputRoutingPageModel
     let devices: [AudioOutputDevice]
+    /// E39 S6a: each member's start offset state, for the delay column (empty when no group plays).
+    var offsets: [String: OutputGroupOffsetStatus] = [:]
     /// Opens the E8 routing editor (the Speakers page) for per-way EQ, limiter and commissioning (E39 S3).
     var openRoutingEditor: () -> Void = {}
 
@@ -38,8 +40,9 @@ struct ProductionOutputRoutingPage: View {
                 }
             }
         }
-        .onAppear { model.reload(devices: devices) }
-        .onChange(of: devices) { _, new in model.reload(devices: new) }
+        .onAppear { model.reload(devices: devices, offsets: offsets) }
+        .onChange(of: devices) { _, new in model.reload(devices: new, offsets: offsets) }
+        .onChange(of: offsets) { _, new in model.reload(devices: devices, offsets: new) }
     }
 
     // MARK: Devices
@@ -435,6 +438,6 @@ struct ProductionOutputRoutingHost: View {
 
     var body: some View {
         ProductionOutputRoutingPage(
-            model: model, devices: engine.outputDevices, openRoutingEditor: { navigation.systemTab = .speakers })
+            model: model, devices: engine.outputDevices, offsets: engine.outputGroupOffsetStatuses, openRoutingEditor: { navigation.systemTab = .speakers })
     }
 }

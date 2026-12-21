@@ -59,13 +59,17 @@ final class OutputRoutingPageModel: ObservableObject {
     }
 
     /// Re-reads the shared document and the device list (the page calls this when it appears and when either changes).
-    func reload(devices: [AudioOutputDevice]) {
+    func reload(devices: [AudioOutputDevice], offsets: [String: OutputGroupOffsetStatus] = [:]) {
         self.devices = devices
+        self.offsets = offsets
         document = load()?.withDetectedChannels(from: devices)
         pruneDraft()
     }
 
     // MARK: Devices
+
+    /// E39 S6a: each member's start offset state (empty without a running group); fills the delay column.
+    @Published private(set) var offsets: [String: OutputGroupOffsetStatus] = [:]
 
     var group: OutputGroup? { document?.group }
 
@@ -83,7 +87,7 @@ final class OutputRoutingPageModel: ObservableObject {
                 ratesText: device.map { OutputGroupRateCandidate($0).ratesText } ?? "not connected",
                 clockText: Self.clockText(
                     device: device, isLeader: member.deviceUID == document.group.leaderUID, leaderDomain: leaderDomain),
-                driftText: Self.notRunningText, delayText: Self.notRunningText)
+                driftText: Self.notRunningText, delayText: offsets[member.deviceUID]?.delayText ?? Self.notRunningText)
         }
         rows += devices.filter { document.group.member($0.uid) == nil }.map { device in
             DeviceRow(

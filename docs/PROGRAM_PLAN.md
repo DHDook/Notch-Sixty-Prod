@@ -821,9 +821,13 @@ ANC and MIMO only on shared clocks. Flag `e39.multi-dac`, graduated in S8, remov
 - [x] S3 `e39/routing-page-connections`: Connections part, live validation, wiring list
 - [x] S4 `e39/setup-flow-groups`: Full setup groups and sub on another device; Simple setup points to Full setup
 - [ ] S5 `e39/group-transport` (needs-owner): common rate and buffer on every member; whole-group recovery
-- [ ] S6 `e39/group-offset-and-measurement` (needs-owner): start-time offset check; measurement and correction through the group
+- [~] S6a `e39/group-offset-estimate` (needs-owner): core clock ABI v5 stamp windows and `n60_clock_offset_estimate`; the start estimate feeds DeviceLatencyCompensation; startBaselines with 0.1 ms warn and 1 ms stop; OutputGroupOffsetStatus; Devices delay column. Built (PR pending); wiring slice: S8 (Dashboard warning, end-to-end test)
+- [ ] S6b `e39/group-measurement` (needs-owner): measurement and correction through the group (G11)
 - [x] S7 `e39/group-anc-mimo-gate` (needs-owner): Quiet Zone and live MIMO only on shared-clock groups
 - [ ] S8 `e39/ship`: group health on Dashboard and Audio Path, end-to-end test, flag graduated
+  - [ ] G17: move the offset judgement (`OutputGroupOffsetPolicy.evaluate`) into a core function and the scatter gate into the estimator call (`docs/epics/E39.md` G17)
+  - [ ] G18: the Devices delay cell is set on page reload and is not observed live (`docs/epics/E39.md` G18)
+  - [ ] G19: short stamp windows with buffers above about 2,600 frames at 44.1 kHz; the "too few timing samples" wait (`docs/epics/E39.md` G19)
 
 ### E23 Legacy engine removal
 

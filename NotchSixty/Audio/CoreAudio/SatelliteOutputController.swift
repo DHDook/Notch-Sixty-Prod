@@ -239,6 +239,10 @@ final class SatelliteOutputController {
     var onSatellitesChanged: (() -> Void)?
     /// E37 S4a: the device latencies the running graph was last compiled with (main thread; the engine owns the value).
     var appliedDeviceLatencySeconds: [String: Double] = [:]
+    /// E39 S6a: the offset check task of the running group, and what it last found (main thread only, with the engine).
+    var offsetCheckTask: Task<Void, Never>?
+    var offsetCheckSignature = ""
+    var offsetStatuses: [String: OutputGroupOffsetStatus] = [:]
 
     /// `tee` outlives the controller; the controller never destroys it.
     init?(
@@ -281,6 +285,8 @@ final class SatelliteOutputController {
     /// `drain`: wait for the satellites' ring latency first, so a master fade-out that is still in the rings plays out
     /// instead of being cut (clean stop only).
     func stop(drain: Bool = false) {
+        offsetCheckTask?.cancel()
+        offsetCheckTask = nil
         lock.lock()
         defer { lock.unlock() }
         guard running else { return }
@@ -477,6 +483,88 @@ final class SatelliteOutputController {
                 followerState: status.state)
         }
         return SatelliteLatencySnapshot(master: master, satellites: satellites)
+    }
+
+    // MARK: E39 S6a start offset stamps
+
+    /// Starts every running satellite's stamp window (the core records, decimated and preallocated; nothing here runs in
+    /// an audio callback). Returns the lock counts the windows started under, by uid, so a re-lock can be noticed.
+    @discardableResult
+    func armOffsetStamps() -> [String: UInt64] {
+        lock.lock()
+        defer { lock.unlock() }
+        var counts: [String: UInt64] = [:]
+        for entry in entries where entry.state == .running {
+            guard let slot = N60SatelliteTeeSlot(tee, entry.slotIndex), let sat = slot.pointee.satellite else { continue }
+            var status = n60_satellite_status()
+            n60_satellite_status_get(sat, &status)
+            counts[entry.layout.uid] = status.lockCount
+            n60_satellite_stamps_arm(sat, 1)
+        }
+        return counts
+    }
+
+    /// Lock counts of the running satellites that are locked (or in bypass) now; a satellite still locking is absent.
+    func lockedSatelliteCounts() -> (running: Int, locked: [String: UInt64]) {
+        lock.lock()
+        defer { lock.unlock() }
+        var running = 0
+        var locked: [String: UInt64] = [:]
+        for entry in entries where entry.state == .running {
+            running += 1
+            guard let slot = N60SatelliteTeeSlot(tee, entry.slotIndex), let sat = slot.pointee.satellite else { continue }
+            var status = n60_satellite_status()
+            n60_satellite_status_get(sat, &status)
+            if status.state == N60_CLOCK_STATE_LOCKED || status.state == N60_CLOCK_STATE_BYPASS, status.primed != 0 {
+                locked[entry.layout.uid] = status.lockCount
+            }
+        }
+        return (running, locked)
+    }
+
+    /// True when every running satellite's two windows hold at least `minimum` stamps.
+    func offsetStampsHold(_ minimum: UInt32) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        var any = false
+        for entry in entries where entry.state == .running {
+            guard let slot = N60SatelliteTeeSlot(tee, entry.slotIndex), let sat = slot.pointee.satellite else { return false }
+            var a: UInt32 = 0, b: UInt32 = 0
+            _ = n60_satellite_stamps_read(sat, nil, 0, &a, nil, 0, &b)
+            if a < minimum || b < minimum { return false }
+            any = true
+        }
+        return any
+    }
+
+    /// Reads every running satellite's windows and asks the core for the offset estimate (the fit is in libn60core).
+    func readOffsetEstimates() -> [SatelliteOffsetEstimate] {
+        lock.lock()
+        defer { lock.unlock() }
+        let leaderLatency = masterTiming?.latencySeconds ?? 0
+        let block = Double(masterBufferFrames) / max(masterRate, 1)
+        var out: [SatelliteOffsetEstimate] = []
+        for entry in entries where entry.state == .running {
+            guard let slot = N60SatelliteTeeSlot(tee, entry.slotIndex), let sat = slot.pointee.satellite else { continue }
+            let capacity = Int(N60_CLOCK_STAMP_CAPACITY)
+            var leader = [n60_clock_stamp](repeating: n60_clock_stamp(), count: capacity)
+            var member = [n60_clock_stamp](repeating: n60_clock_stamp(), count: capacity)
+            var nLeader: UInt32 = 0, nMember: UInt32 = 0
+            _ = n60_satellite_stamps_read(sat, &leader, UInt32(capacity), &nLeader, &member, UInt32(capacity), &nMember)
+            var result = n60_clock_offset_result()
+            let status = n60_clock_offset_estimate(
+                leader, nLeader, member, nMember, masterRate, leaderLatency, entry.halLatencySeconds ?? 0, block, &result)
+            let mapped: SatelliteOffsetEstimate.Status
+            switch status {
+            case UInt32(N60_CLOCK_OFFSET_OK): mapped = .ok
+            case UInt32(N60_CLOCK_OFFSET_UNSTABLE): mapped = .unstable
+            default: mapped = .insufficient
+            }
+            out.append(SatelliteOffsetEstimate(
+                uid: entry.layout.uid, status: mapped, offsetSeconds: result.offsetSeconds,
+                residualRmsSeconds: result.residualRmsSeconds))
+        }
+        return out
     }
 
     /// The flattened channel of the master block that carries `channel` of `deviceUID` (the master or a satellite).

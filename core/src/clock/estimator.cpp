@@ -1,5 +1,6 @@
 // E37 S1: per-device delay-locked loop and the satellite follower policy. See n60/clock.h for the contract.
 // Realtime subset: update functions allocate nothing, take no lock, and make no system call; only create allocates.
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -348,3 +349,129 @@ N60_RT_NONBLOCKING_C void n60_clock_follower_status_get(const n60_clock_follower
 }
 
 }  // extern "C"
+
+// ---- E39 S6a: start offset estimate (n60/clock.h section 7). Off-thread, pure, deterministic. --------------------------
+
+namespace {
+struct StampFit {
+    bool ok = false;
+    double hostMean = 0.0, frameMean = 0.0;  // the fit passes through (frameMean, hostMean)
+    double secondsPerFrame = 0.0;
+    double rms = 0.0;
+    uint32_t used = 0, dropped = 0;
+};
+
+// Least squares of host time against frame about the means (fixed order). Stamps with host time 0, not finite, or
+// excluded by `keep` are ignored. Returns false with fewer than two distinct frames.
+bool fitOnce(const n60_clock_stamp *s, uint32_t n, const unsigned char *keep, StampFit &f) {
+    double sh = 0.0, sf = 0.0;
+    uint32_t m = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (!keep[i]) continue;
+        sh += s[i].hostSeconds;
+        sf += s[i].frame;
+        ++m;
+    }
+    if (m < 2) return false;
+    f.hostMean = sh / m;
+    f.frameMean = sf / m;
+    double sxx = 0.0, sxy = 0.0;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (!keep[i]) continue;
+        const double dx = s[i].frame - f.frameMean, dy = s[i].hostSeconds - f.hostMean;
+        sxx += dx * dx;
+        sxy += dx * dy;
+    }
+    if (!(sxx > 0.0)) return false;
+    f.secondsPerFrame = sxy / sxx;
+    f.used = m;
+    return true;
+}
+
+double residual(const n60_clock_stamp &s, const StampFit &f) {
+    return s.hostSeconds - (f.hostMean + f.secondsPerFrame * (s.frame - f.frameMean));
+}
+
+// Fit, drop stamps more than `maxStep` from the fit, fit again. The window is small (at most N60_CLOCK_STAMP_CAPACITY).
+bool fitStamps(const n60_clock_stamp *s, uint32_t n, double maxStep, StampFit &f) {
+    unsigned char keep[N60_CLOCK_STAMP_CAPACITY];
+    if (n > N60_CLOCK_STAMP_CAPACITY) n = N60_CLOCK_STAMP_CAPACITY;
+    uint32_t valid = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        keep[i] = (std::isfinite(s[i].hostSeconds) && s[i].hostSeconds > 0.0 && std::isfinite(s[i].frame)) ? 1 : 0;
+        valid += keep[i];
+    }
+    if (valid < N60_CLOCK_OFFSET_MIN_STAMPS) return false;
+    if (!fitOnce(s, n, keep, f)) return false;
+    for (int pass = 0; pass < 2; ++pass) {
+        uint32_t removed = 0;
+        for (uint32_t i = 0; i < n; ++i) {
+            if (keep[i] && std::fabs(residual(s[i], f)) > maxStep) {
+                keep[i] = 0;
+                ++removed;
+            }
+        }
+        if (removed == 0) break;
+        if (!fitOnce(s, n, keep, f)) return false;
+    }
+    double ss = 0.0;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (!keep[i]) continue;
+        const double r = residual(s[i], f);
+        ss += r * r;
+    }
+    f.rms = std::sqrt(ss / f.used);
+    f.dropped = valid - f.used;
+    f.ok = f.used >= N60_CLOCK_OFFSET_MIN_STAMPS;
+    return f.ok;
+}
+}  // namespace
+
+extern "C" uint32_t n60_clock_offset_estimate(const n60_clock_stamp *leader, uint32_t leaderCount, const n60_clock_stamp *member,
+                                              uint32_t memberCount, double nominalRate, double leaderLatencySeconds,
+                                              double memberLatencySeconds, double maxStepSeconds, n60_clock_offset_result *out) {
+    if (out == nullptr) return N60_CLOCK_OFFSET_BAD_ARGUMENT;
+    *out = n60_clock_offset_result{};
+    out->structSize = sizeof(n60_clock_offset_result);
+    if (leader == nullptr || member == nullptr || !finitePositive(nominalRate) || !finitePositive(maxStepSeconds) ||
+        !std::isfinite(leaderLatencySeconds) || !std::isfinite(memberLatencySeconds)) {
+        out->status = N60_CLOCK_OFFSET_BAD_ARGUMENT;
+        return out->status;
+    }
+    StampFit a, b;
+    const bool okA = fitStamps(leader, leaderCount, maxStepSeconds, a);
+    const bool okB = fitStamps(member, memberCount, maxStepSeconds, b);
+    if (!okA || !okB) {
+        // Distinguish too few stamps from stamps that were dropped for scatter: INSUFFICIENT when fewer than the minimum
+        // were valid to begin with, UNSTABLE when enough were valid but the fit could not keep enough of them.
+        uint32_t validA = 0, validB = 0;
+        for (uint32_t i = 0; i < std::min(leaderCount, N60_CLOCK_STAMP_CAPACITY); ++i)
+            validA += (std::isfinite(leader[i].hostSeconds) && leader[i].hostSeconds > 0.0 && std::isfinite(leader[i].frame)) ? 1u : 0u;
+        for (uint32_t i = 0; i < std::min(memberCount, N60_CLOCK_STAMP_CAPACITY); ++i)
+            validB += (std::isfinite(member[i].hostSeconds) && member[i].hostSeconds > 0.0 && std::isfinite(member[i].frame)) ? 1u : 0u;
+        out->status = (validA < N60_CLOCK_OFFSET_MIN_STAMPS || validB < N60_CLOCK_OFFSET_MIN_STAMPS) ? N60_CLOCK_OFFSET_INSUFFICIENT
+                                                                                                    : N60_CLOCK_OFFSET_UNSTABLE;
+        return out->status;
+    }
+    out->leaderUsed = a.used;
+    out->memberUsed = b.used;
+    out->leaderDropped = a.dropped;
+    out->memberDropped = b.dropped;
+    // A side that lost a quarter of its stamps to the scatter gate, or whose slope is not the nominal rate's, is not trusted.
+    const bool scattered = a.dropped * 4u > a.used + a.dropped || b.dropped * 4u > b.used + b.dropped;
+    const double slopeA = a.secondsPerFrame * nominalRate, slopeB = b.secondsPerFrame * nominalRate;
+    if (scattered || std::fabs(slopeA - 1.0) > 2e-3 || std::fabs(slopeB - 1.0) > 2e-3) {
+        out->status = N60_CLOCK_OFFSET_UNSTABLE;
+        return out->status;
+    }
+    // Compare the two lines at one graph frame: the mean of the two windows' mean frames (inside both for a normal start).
+    const double g0 = 0.5 * (a.frameMean + b.frameMean);
+    const double hostA = a.hostMean + a.secondsPerFrame * (g0 - a.frameMean);
+    const double hostB = b.hostMean + b.secondsPerFrame * (g0 - b.frameMean);
+    out->offsetSeconds = (hostB - hostA) + (memberLatencySeconds - leaderLatencySeconds);
+    out->residualRmsSeconds = std::sqrt(a.rms * a.rms + b.rms * b.rms);
+    out->leaderRate = 1.0 / a.secondsPerFrame;
+    out->memberRate = 1.0 / b.secondsPerFrame;
+    out->status = N60_CLOCK_OFFSET_OK;
+    return out->status;
+}
