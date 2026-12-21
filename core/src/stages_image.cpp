@@ -44,6 +44,7 @@ namespace {
 constexpr double kPi = 3.14159265358979323846264338327950288;
 constexpr size_t kAlign = 16;
 constexpr float kParkEps = 1.0e-5f;
+constexpr float kStallEps = 3.0e-4f;  // G96: a matrix this close to the identity that stopped moving is stalled
 constexpr float kEpsilon = 1.0e-12f;  // the kernel's N60_DYNAMICS_EPSILON
 constexpr float kKneeDb = 3.0f;       // the kernel's de-esser knee
 constexpr double kQ = 0.7071067811865476;
@@ -221,11 +222,18 @@ void runMode(ImgShared &S, const float *p, float *L, float *R, uint32_t frames) 
     }
     const float c = S.bypassCoef;
     for (uint32_t i = 0; i < frames; ++i) {
+        const float pLL = S.mLL, pRR = S.mRR;
         S.mLL = smoothToward(S.mLL, tLL, c);
         S.mLR = smoothToward(S.mLR, tLR, c);
         S.mRL = smoothToward(S.mRL, tRL, c);
         S.mRR = smoothToward(S.mRR, tRR, c);
-        if (!enabled && nearOne(S.mLL) && nearZero(S.mLR) && nearZero(S.mRL) && nearOne(S.mRR)) {
+        // G96: at 88.2 kHz and above the float smoother stops moving up to about 1e-4 short of the identity, so it never
+        // reached the park window. A matrix whose diagonal did not move this frame and is within kStallEps of the identity is
+        // stalled, not slow: snap it. Only while leaving the mode; enabled modes keep the kernel's float arithmetic.
+        const bool stalled = !enabled && S.mLL == pLL && S.mRR == pRR &&  // the off-diagonals keep decaying toward 0 and never stall
+                             std::fabs(S.mLL - 1.0f) <= kStallEps && std::fabs(S.mLR) <= kStallEps &&
+                             std::fabs(S.mRL) <= kStallEps && std::fabs(S.mRR - 1.0f) <= kStallEps;
+        if (!enabled && (stalled || (nearOne(S.mLL) && nearZero(S.mLR) && nearZero(S.mRL) && nearOne(S.mRR)))) {
             S.mLL = 1.0f; S.mLR = 0.0f; S.mRL = 0.0f; S.mRR = 1.0f;
             S.modeParked = 1;
             return;

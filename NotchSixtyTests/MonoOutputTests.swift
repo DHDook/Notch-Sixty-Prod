@@ -66,6 +66,25 @@ final class MonoOutputTests: XCTestCase {
         XCTAssertTrue(PlaybackSystemControlState(engine.playbackControlConfiguration).monoOutput == false)
     }
 
+    func testTheParkedStageIsReleasedAfterTheGlideAndMonoBackOnCancelsTheRelease() async throws {
+        let saved = AudioIOEngine.monoStageReleaseDelay
+        AudioIOEngine.monoStageReleaseDelay = .milliseconds(100)
+        defer { AudioIOEngine.monoStageReleaseDelay = saved }
+        let engine = AudioIOEngine()
+        try engine.setMonoOutput(true)
+        try engine.setMonoOutput(false)
+        XCTAssertTrue(engine.playbackControlConfiguration.monoStageHeld, "held while the glide runs")
+        try await Task.sleep(for: AudioIOEngine.monoStageReleaseDelay + .milliseconds(400))
+        XCTAssertFalse(engine.playbackControlConfiguration.monoStageHeld, "G98: dropped once the glide has finished")
+        XCTAssertFalse(engine.playbackControlConfiguration.monoOutput)
+        try engine.setMonoOutput(true)
+        try engine.setMonoOutput(false)
+        try engine.setMonoOutput(true)
+        try await Task.sleep(for: AudioIOEngine.monoStageReleaseDelay + .milliseconds(400))
+        XCTAssertTrue(engine.playbackControlConfiguration.monoOutput)
+        XCTAssertTrue(engine.playbackControlConfiguration.monoStageHeld, "Mono back on cancels the release")
+    }
+
     // MARK: Snapshot and graph
 
     func testSnapshotCarriesTrueMonoAndTheDynamicsModeReturnsWhenOff() throws {

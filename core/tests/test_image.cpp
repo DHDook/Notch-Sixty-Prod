@@ -157,6 +157,25 @@ int main() {
             check(std::fabs(rmsTail(r2, tail) / (0.5 * 0.7071) - 1.0) < 0.01, "dynamic-EQ passband untouched", rate);
             n60_graph_retire(g);
         }
+        // G96: leaving Mono parks the stage bit exact at every rate (the float smoother used to stall short of identity).
+        {
+            for (float mode : {1.0f, 2.0f}) {
+                ImgP pp; pp.p[0] = mode;
+                n60_graph *g = build(rate, N60_STAGE_IMAGE, pp.p, 8);
+                auto l = sine(rate, 1000, 0.5, n / 4), r = sine(rate, 1700, 0.25, n / 4);
+                run(g, l, r);
+                n60_param_record off[1] = {{5, 0, 0.0f, 0}};
+                check(n60_graph_post_params(g, off, 1) == N60_STATUS_OK, "post mode off", rate);
+                auto warm = sine(rate, 1000, 0.5, n / 4), warmR = warm;
+                run(g, warm, warmR);
+                auto l2 = sine(rate, 1000, 0.5, 4096), r2 = sine(rate, 1700, 0.3, 4096);
+                auto l0 = l2, r0 = r2;
+                run(g, l2, r2);
+                check(std::memcmp(l2.data(), l0.data(), l2.size() * 4) == 0 && std::memcmp(r2.data(), r0.data(), r2.size() * 4) == 0,
+                      "leaving mono parks bit exact", rate);
+                n60_graph_retire(g);
+            }
+        }
         // Live parameters: enable posted mid-stream gives no click; the de-esser releases back to zero on disable.
         {
             DeP pp; pp.p[3] = 1; pp.p[5] = -30; pp.p[6] = 8; pp.p[7] = -12;

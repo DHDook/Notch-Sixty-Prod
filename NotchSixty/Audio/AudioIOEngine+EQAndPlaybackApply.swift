@@ -186,5 +186,26 @@ extension AudioIOEngine {
 
         commitPlaybackControlConfiguration(configuration, after: receipt)
         clearLastErrorUnlessHeld()
+        scheduleMonoStageRelease(for: configuration)
+    }
+
+    /// E38 S27 part 2 (G98): how long the parked IMAGE stage stays after Mono goes off. The glide is 5 ms and the park
+    /// window is reached in about 60 ms; the core parks (and snaps a stalled float smoother, G96) within about 55 ms at every rate; this leaves a wide margin before the stage is dropped from the graph.
+    static var monoStageReleaseDelay: Duration = .milliseconds(500)
+
+    /// Drops the held IMAGE stage once Mono has been off long enough for the glide to finish (the stage is parked and
+    /// bit exact by then, so the graph swap is silent). Mono coming back on, or a newer edit, cancels the pending drop.
+    func scheduleMonoStageRelease(for configuration: PlaybackControlConfiguration) {
+        eqOffMain.monoRelease?.cancel()
+        eqOffMain.monoRelease = nil
+        guard configuration.monoStageHeld, !configuration.monoOutput else { return }
+        eqOffMain.monoRelease = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.monoStageReleaseDelay)
+            guard !Task.isCancelled, let self else { return }
+            var released = self.playbackControlConfiguration
+            guard released.monoStageHeld, !released.monoOutput else { return }
+            released.monoStageHeld = false
+            try? self.applyPlaybackControlConfiguration(released)
+        }
     }
 }
