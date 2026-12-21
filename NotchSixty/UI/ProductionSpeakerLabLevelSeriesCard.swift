@@ -23,7 +23,12 @@ enum SpeakerLabLevelSeriesText {
     }
 
     /// E38 I15: "0.42 %", or "<= 0.05 %" when a product is under the noise floor (an upper bound, never a value).
-    static func twoTonePercent(_ result: MeasurementCore.TwoToneResult?) -> String {
+    static let smpteNotMeasurableNote = "SMPTE IMD not measurable for this way: its pass band cannot hold the low tone and a high tone more than four times higher. DFD is reported instead."
+
+    static let perDriverNote = "Per-driver series: played through the way's protected render at no more than -24 dBFS, stopping on THD only (compression is a whole-speaker measure); there is no multitone."
+
+    static func twoTonePercent(_ result: MeasurementCore.TwoToneResult?, notMeasurable: Bool = false) -> String {
+        if notMeasurable { return "not measurable" }
         guard let result else { return "–" }
         return String(format: result.totalIsUpperBound ? "<= %.2f %%" : "%.2f %%", result.totalPercent)
     }
@@ -134,6 +139,16 @@ struct SpeakerLabLevelSeriesReportView: View {
                     .font(DesignType.caption.font)
                     .foregroundStyle(.secondary)
             }
+            if report.steps.contains(where: \.smpteNotMeasurable) {
+                Text(SpeakerLabLevelSeriesText.smpteNotMeasurableNote)
+                    .font(DesignType.caption.font)
+                    .foregroundStyle(.secondary)
+            }
+            if report.perDriver {
+                Text(SpeakerLabLevelSeriesText.perDriverNote)
+                    .font(DesignType.caption.font)
+                    .foregroundStyle(.secondary)
+            }
             if report.steps.contains(where: \.sharedClockReference) {
                 Text(SpeakerLabLevelSeriesText.sharedClockNote)
                     .font(DesignType.caption.font)
@@ -173,7 +188,7 @@ struct SpeakerLabLevelSeriesReportView: View {
                          ?? (step.sharedClockReference ? "n/a" : "–"))
                         .monospacedDigit()
                     if hasTwoTone {
-                        Text(SpeakerLabLevelSeriesText.twoTonePercent(step.imd)).monospacedDigit()
+                        Text(SpeakerLabLevelSeriesText.twoTonePercent(step.imd, notMeasurable: step.smpteNotMeasurable)).monospacedDigit()
                         Text(SpeakerLabLevelSeriesText.twoTonePercent(step.dfd)).monospacedDigit()
                     }
                 }
@@ -183,7 +198,7 @@ struct SpeakerLabLevelSeriesReportView: View {
     }
 
     /// Any step played the two-tone periods (`e38.imd` was on when it ran); the columns and plot exist only then.
-    private var hasTwoTone: Bool { report.steps.contains { $0.imd != nil || $0.dfd != nil } }
+    private var hasTwoTone: Bool { report.steps.contains { $0.imd != nil || $0.dfd != nil || $0.smpteNotMeasurable } }
 
     @ViewBuilder private var plots: some View {
         if hasTwoTone {

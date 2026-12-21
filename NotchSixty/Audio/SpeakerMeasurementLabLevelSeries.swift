@@ -47,12 +47,16 @@ enum SpeakerMeasurementLabLevelSeriesPolicy {
     static func makeProtocols(
         name: String,
         request: SpeakerMeasurementLabRequest,
+        driverCaptureSource: MultichannelCalibrationSource? = nil,
         idFactory: () -> UUID = UUID.init
     ) throws -> [SpeakerMeasurementLabProtocol] {
-        guard request.mode == .wholeSpeakerOnAxis else {
+        guard request.mode == .wholeSpeakerOnAxis || request.mode == .driverNearField else {
             throw SpeakerMeasurementLabSessionError.invalidProtocol
         }
-        let levels = plannedLevels
+        // E38 I15 S36: a routed way plays through its protected render, which takes at most -24 dBFS at its input.
+        let levels = plannedLevels.filter {
+            request.mode == .wholeSpeakerOnAxis || SpeakerMeasurementLabRoutedWayAcquisitionPlanner.levelRange.contains($0)
+        }
         guard !levels.isEmpty else { throw SpeakerMeasurementLabSessionError.invalidProtocol }
         let seriesID = idFactory()
         return levels.map { level in
@@ -61,6 +65,7 @@ enum SpeakerMeasurementLabLevelSeriesPolicy {
                 name: "\(name) · \(Int(level.rounded())) dBFS",
                 request: request,
                 excitationLevelDBFS: level,
+                driverCaptureSource: driverCaptureSource,
                 levelSeriesID: seriesID)
         }
     }
@@ -77,6 +82,8 @@ struct SpeakerMeasurementLabLevelDistortion: Codable, Equatable, Sendable {
     /// (flag off, a later repeat, an older session) or the core could not analyse them. Old sessions decode.
     var imd: MeasurementCore.TwoToneResult? = nil
     var dfd: MeasurementCore.TwoToneResult? = nil
+    /// E38 I15 S36 (G138): the way's pass band cannot hold an SMPTE pair, so none was played (DFD only).
+    var smpteNotMeasurable: Bool? = nil
 
     var isFinite: Bool {
         thdFrequencyHz.count == thdDB.count
@@ -186,6 +193,10 @@ struct SpeakerMeasurementLabLevelSeriesExcitation: Equatable, Sendable {
     /// E38 I15: the first analysed frame of the SMPTE and DFD periods, nil unless `includeTwoTone` and repeat 0.
     var imdStartFrame: Int? = nil
     var dfdStartFrame: Int? = nil
+    /// E38 I15 S36: a routed way's pass band; the two-tone tones and their analysis come from it. nil is the full band.
+    var twoToneBand: ClosedRange<Double>? = nil
+    /// E38 I15 S36 (G138): the band could not hold an SMPTE pair, so only the DFD pair was played.
+    var smpteNotMeasurable = false
 
     /// `includeTwoTone` is the `e38.imd` decision, made by the caller (Swift reads the flag, nothing below does). Off:
     /// the excitation is byte-identical to the S12 one. The two-tone periods have the same peak as the step, so the
@@ -224,6 +235,43 @@ struct SpeakerMeasurementLabLevelSeriesExcitation: Equatable, Sendable {
             outputSamples: output, sweepCaptureFrameCount: program.captureFrameCount,
             multitoneStartFrame: multitoneStart, multitonePeakDBFS: level,
             imdStartFrame: imdStart, dfdStartFrame: dfdStart)
+    }
+
+    /// E38 I15 S36: one step of a per-driver series. `program` is the way-band sweep; the mono source is the sweep, a tail
+    /// of `tail + flushFrames` silence (so the way's delay and ring-out end before anything else) and, on repeat 0, the
+    /// SMPTE then DFD pairs the core places in `passband` (an unfit kind is skipped, SMPTE reported as not measurable).
+    /// No multitone: it is full-band, and the way's filters would leave most of its tones in the stop band.
+    static func makeDriver(
+        program: RoomCorrectionSweepProgram, flushFrames: Int, passband: ClosedRange<Double>,
+        repeatIndex: Int, includeTwoTone: Bool
+    ) throws -> Self {
+        let level = program.settings.levelDBFS
+        guard level.isFinite, level <= MeasurementCore.LevelSeriesRules.hardCapDBFS + 1e-9, flushFrames > 0 else {
+            throw SpeakerMeasurementLabSessionError.invalidProtocol
+        }
+        var output = program.sweepSamples
+        var result = Self(
+            outputSamples: [], sweepCaptureFrameCount: program.captureFrameCount + flushFrames,
+            multitoneStartFrame: nil, multitonePeakDBFS: level, twoToneBand: passband)
+        if SpeakerMeasurementLabLevelSeriesPolicy.playsMultitone(repeatIndex: repeatIndex), includeTwoTone {
+            output.append(contentsOf: [Float](repeating: 0, count: program.tailFrames + flushFrames))
+            let settle = SpeakerMeasurementLabLevelSeriesPolicy.twoToneSettlePeriods
+            for kind in [MeasurementCore.TwoToneKind.smpte, .dfd] {
+                guard MeasurementCore.twoToneFits(kind: kind, sampleRate: program.sampleRate, band: passband) else {
+                    if kind == .smpte { result.smpteNotMeasurable = true }
+                    continue
+                }
+                let pair = try MeasurementCore.makeTwoTonePeriod(
+                    kind: kind, sampleRate: program.sampleRate, peakDBFS: level, band: passband)
+                let start = program.leadInFrames + output.count + settle * pair.count
+                if kind == .smpte { result.imdStartFrame = start } else { result.dfdStartFrame = start }
+                for _ in 0..<SpeakerMeasurementLabLevelSeriesPolicy.twoTonePlayedPeriods {
+                    output.append(contentsOf: pair)
+                }
+            }
+        }
+        result.outputSamples = output
+        return result
     }
 
     /// The part of `capture` the ordinary sweep analysis expects (`captureFrameCount` frames).
@@ -280,9 +328,10 @@ struct SpeakerMeasurementLabLevelSeriesExcitation: Equatable, Sendable {
                 try? MeasurementCore.analyzeTwoTone(
                     kind: kind, capture: rawCapture, startFrame: $0,
                     periods: SpeakerMeasurementLabLevelSeriesPolicy.twoToneAnalysedPeriods,
-                    sampleRate: program.sampleRate, peakDBFS: multitonePeakDBFS)
+                    sampleRate: program.sampleRate, peakDBFS: multitonePeakDBFS, band: twoToneBand)
             }
         }
+        if smpteNotMeasurable { result.smpteNotMeasurable = true }
         result.imd = twoTone(.smpte, imdStartFrame)
         result.dfd = twoTone(.dfd, dfdStartFrame)
         return result
@@ -304,6 +353,8 @@ struct SpeakerMeasurementLabLevelSeriesStepResult: Equatable, Sendable {
     /// E38 I15: the worst (highest total) two-tone result over the step's captures that played them.
     var imd: MeasurementCore.TwoToneResult? = nil
     var dfd: MeasurementCore.TwoToneResult? = nil
+    /// E38 I15 S36 (G138): a captured step whose way could not hold an SMPTE pair.
+    var smpteNotMeasurable = false
     var closed: Bool
     /// E11 S12b (G5): a capture of this step used the shared-clock reference path, which plays no multitone.
     var sharedClockReference: Bool = false
@@ -317,6 +368,9 @@ struct SpeakerMeasurementLabLevelSeriesReport: Equatable, Sendable {
     var verdict: MeasurementCore.LevelVerdict?
     /// Every open step is captured or the series stopped.
     var finished: Bool
+    /// E38 I15 S36: a per-driver series (one routed way, through its protected render). Its clean level is the way's, so it
+    /// is never offered as a whole-speaker output ceiling, and it stops on THD only.
+    var perDriver = false
 
     /// The highest step known to be clean: below the stop, or the top step run when nothing stopped. nil until the
     /// series is finished, and when the lowest step already failed.
@@ -345,6 +399,8 @@ struct SpeakerMeasurementLabLevelSeriesEvaluator: Sendable {
         }
         if thd.stoppedForTHD { return stopped(.thd) }
 
+        // E38 I15 S36: a per-driver series stops on THD only; the compression comparison is whole-speaker on-axis (G150).
+        guard step.request.mode == .wholeSpeakerOnAxis else { return nil }
         let captured = session.captures.filter { $0.protocolID == protocolID }.count
         let members = session.levelSeriesProtocols(seriesID)
         guard captured >= step.request.repeatCount, let lowest = members.first, lowest.id != protocolID else { return nil }
@@ -360,7 +416,7 @@ struct SpeakerMeasurementLabLevelSeriesEvaluator: Sendable {
 
     func report(seriesID: UUID, in session: SpeakerMeasurementLabSession) -> SpeakerMeasurementLabLevelSeriesReport? {
         let members = session.levelSeriesProtocols(seriesID)
-        guard let lowest = members.first, let source = lowest.acousticSource else { return nil }
+        guard let lowest = members.first, let source = lowest.captureSource else { return nil }
         let stop = session.levelSeriesStop(seriesID)
         var rows: [SpeakerMeasurementLabLevelSeriesStepResult] = []
         var assessed: [MeasurementCore.LevelStepAssessment] = []
@@ -394,6 +450,7 @@ struct SpeakerMeasurementLabLevelSeriesEvaluator: Sendable {
                 },
                 imd: captures.compactMap { $0.levelDistortion?.imd }.max { $0.totalPercent < $1.totalPercent },
                 dfd: captures.compactMap { $0.levelDistortion?.dfd }.max { $0.totalPercent < $1.totalPercent },
+                smpteNotMeasurable: captures.contains { $0.levelDistortion?.smpteNotMeasurable == true },
                 closed: session.isClosedByLevelSeriesStop(member),
                 sharedClockReference: captures.contains { $0.sharedClockReference != nil }))
         }
@@ -407,7 +464,8 @@ struct SpeakerMeasurementLabLevelSeriesEvaluator: Sendable {
             session.captures.filter { $0.protocolID == member.id }.count >= member.request.repeatCount
         }
         return SpeakerMeasurementLabLevelSeriesReport(
-            seriesID: seriesID, source: source, steps: rows, stop: stop, verdict: verdict, finished: finished)
+            seriesID: seriesID, source: source, steps: rows, stop: stop, verdict: verdict, finished: finished,
+            perDriver: lowest.acousticSource == nil)
     }
 
     /// THD plus compression of `step` against `lowest`, through the existing two-level comparison. nil when either
@@ -532,7 +590,7 @@ enum SpeakerMeasurementLabLevelSeriesProtection {
         for report: SpeakerMeasurementLabLevelSeriesReport, dynamics: DynamicsConfiguration,
         lanes: [AudioIOEngine.OutputProtectionLane]
     ) -> Offer? {
-        guard let clean = report.cleanLevelDBFS,
+        guard !report.perDriver, let clean = report.cleanLevelDBFS,
               let lane = lane(for: report.source, lanes: lanes),
               OutputProtectionSettings.ceilingRangeDB.contains(clean) else { return nil }
         let settings = dynamics.outputProtection ?? OutputProtectionSettings()
