@@ -125,7 +125,7 @@ reviewers compare with Dirac and REW), then engine depth, then breadth.
     - then E37 Multi-DAC clock sync, S1–S6 in written order, after E36 and before item 12 (owner approved the epic 30 Nov 2026; this position is proposed, the owner may move it; `docs/epics/E37.md`)
     - then E38 v1 follow-ups, item I1 (S1–S3) in written order, after E37 and before item 12; items admitted later run here too, ahead of the rest of item 12, and always before item 14 (owner created the epic and confirmed this position 4 Dec 2026, `docs/epics/E38.md` Q1)
     - then E39 Multi-DAC output groups and output routing page, S1–S8 in written order (S2–S5 may run in parallel after S1), after E38's open items and after the open E23 and E21 slices (owner, 13 Dec 2026), before E30's remaining slices (owner created and approved the epic 13 Dec 2026; this position is proposed, the owner may move it; `docs/epics/E39.md`)
-    - then E40 Swift 6 language mode, S1–S5 in written order: S1 straight after approval, S2–S5 between the remaining E39, E30, E31 and E10 S11 slices, S5 before item 14 (owner made the epic a priority 21 Dec 2026; this position is proposed, the owner confirms it; `docs/epics/E40.md` Q1)
+    - then E40 Swift 6 language mode, S1–S5 in written order: S1 straight after approval, S2–S5 between the remaining E39, E30, E31 and E10 S11 slices, S5 before item 14 (owner made the epic a priority 21 Dec 2026 and confirmed this position; `docs/epics/E40.md` Q1)
 12. E23 Legacy engine removal
 13. E29 Shared room position model (owner, 9 Nov 2026: unparked, in v1; plan `docs/epics/E29.md`; flag `e29.room-model`, graduated in S9, removed in FC)
     - then E35 3D sound from two speakers, S1–S3 in written order, after E29 and E13 S12, before item 14 (owner approved the epic 17 Nov 2026; this position is proposed, the owner may move it; S1 code went ahead on owner decision 6, 5 Dec 2026, with own patent research in place of an attorney review, E35 G1 and G4 closed; S4 head following is V2-28; `docs/epics/E35.md`)
@@ -833,10 +833,10 @@ ANC and MIMO only on shared clocks. Flag `e39.multi-dac`, graduated in S8, remov
 
 ### E40 Swift 6 language mode (owner, 21 Dec 2026)
 
-Plan: `docs/epics/E40.md` (awaiting owner approval, Q1–Q5). Moved out of E18. Measured 21 Dec 2026: 424 diagnostics under
+Plan: `docs/epics/E40.md` (approved by the owner 21 Dec 2026, Q1–Q5 all yes). Moved out of E18. Measured 21 Dec 2026: 424 diagnostics under
 complete checking (app 195, tests 229, widgets 0). No feature flag: a language mode is a build setting.
 
-- [ ] S1 `e40/warning-ratchet` (needs-owner): complete checking on; CI fails on any warning above a baseline that only falls; widgets to Swift 6
+- [x] S1 `e40/warning-ratchet` (needs-owner): complete checking on; CI fails on any warning above a baseline that only falls; widgets to Swift 6
 - [ ] S2 `e40/app-and-test-diagnostics`: UI, State, Diagnostics, App and test diagnostics fixed
 - [ ] S3 `e40/runtime-isolation` (needs-owner): callbacks safe off the main thread, tested without hardware; runtime isolation checks on
 - [ ] S4 `e40/engine-sendability` (needs-owner): engine, transport, ANC and MIMO diagnostics; every `@unchecked Sendable` removed or explained

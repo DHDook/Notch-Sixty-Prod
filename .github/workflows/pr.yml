@@ -1,6 +1,6 @@
 name: PR check
 
-# Every pull request to main: build (Swift warnings are errors), XCTest limited to the groups of the changed paths
+# Every pull request to main: build (warnings may not exceed ci/swift_warning_baseline.txt), XCTest limited to the groups of the changed paths
 # (ci/select_tests.sh and ci/test_groups.map; the whole suite when engine or unmapped paths
 # change) and the behavioural C harnesses.
 # Target: under 10 minutes. The slowest every-sample-rate XCTest cases (each over 30 s on the
@@ -75,7 +75,42 @@ jobs:
           sw_vers
           xcodebuild -version
 
-      - name: Build and test (Debug)
+      # E40 S1: the build is its own step so the compiler log can be checked. SWIFT_TREAT_WARNINGS_AS_ERRORS is gone:
+      # with complete concurrency checking it would fail on the existing diagnostics and still miss the ones the
+      # compiler keeps as warnings. ci/check_swift_warnings.py compares the warnings with ci/swift_warning_baseline.txt
+      # (any warning above it fails, concurrency or not) until E40 S5 turns on the Swift 6 mode.
+      - name: Build (Debug)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project NotchSixty.xcodeproj \
+            -scheme NotchSixty \
+            -configuration Debug \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            ENABLE_TESTABILITY=YES \
+            build-for-testing 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: Compiler warning baseline (E40)
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          N60_BASELINE_RAISE_OK: ${{ contains(github.event.pull_request.labels.*.name, 'baseline-raise') && '1' || '0' }}
+        run: |
+          python3 -I ci/check_swift_warnings.py check "$RUNNER_TEMP/build.log" ci/swift_warning_baseline.txt || rc=$?
+          if [ -n "${rc:-}" ]; then
+            # Show the regenerated baseline so a legitimate fall can be copied from the log.
+            python3 -I ci/check_swift_warnings.py update "$RUNNER_TEMP/build.log" "$RUNNER_TEMP/baseline.generated.txt"
+            echo "--- regenerated baseline (diff against ci/swift_warning_baseline.txt) ---"
+            diff ci/swift_warning_baseline.txt "$RUNNER_TEMP/baseline.generated.txt" | head -60 || true
+            exit "$rc"
+          fi
+          if [ -n "$BASE_REF" ]; then
+            git show "origin/$BASE_REF:ci/swift_warning_baseline.txt" > "$RUNNER_TEMP/base_baseline.txt" 2>/dev/null || rm -f "$RUNNER_TEMP/base_baseline.txt"
+            python3 -I ci/check_swift_warnings.py no-raise "$RUNNER_TEMP/base_baseline.txt" ci/swift_warning_baseline.txt
+          fi
+
+      - name: Test (Debug)
         env:
           SPEED: ${{ steps.select.outputs.speed }}
         run: |
@@ -92,7 +127,6 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             CODE_SIGNING_ALLOWED=NO \
             ENABLE_TESTABILITY=YES \
-            SWIFT_TREAT_WARNINGS_AS_ERRORS=YES \
             -skip-testing:NotchSixtyTests/SeparateDeviceTimingTests/testOnePassAcrossDevicesMatchesThreeSequentialPassesAtEveryRate \
             -skip-testing:NotchSixtyTests/SeatMeasurerTests/testOnePassMatchesThreeSequentialPassesAtEveryRate \
             -skip-testing:NotchSixtyTests/SystemSetupEndToEndTests/testAllTenStepsAtEveryRate \
@@ -105,7 +139,7 @@ jobs:
             -skip-testing:NotchSixtyTests/FeedForwardLiveReferencePumpTests/testReferenceLandsOnTheOutputClockAtEightRatesWithDrift \
             ${PAR[@]+"${PAR[@]}"} \
             ${ONLY[@]+"${ONLY[@]}"} \
-            test 2>&1 | tee "$RUNNER_TEMP/xctest.log"
+            test-without-building 2>&1 | tee "$RUNNER_TEMP/xctest.log"
 
       # E1: PR-time flags-off check. The nightly "Test with graduated flags off" pass (macos-full.yml) forces every
       # graduated flag off through this environment variable (FeatureFlags.graduatedOffEnvironmentKey). PR CI never ran
@@ -143,6 +177,7 @@ jobs:
         with:
           name: xctest-log
           path: |
+            ${{ runner.temp }}/build.log
             ${{ runner.temp }}/xctest.log
             ${{ runner.temp }}/xctest-flags-off.log
           retention-days: 7
@@ -166,6 +201,9 @@ jobs:
 
       - name: No-runner retry script behaviour
         run: ci/test_retry_no_runner.sh
+
+      - name: Compiler warning checker behaviour
+        run: ci/test_check_swift_warnings.sh
 
 
   # E1 S7: the portable core builds with clang -Werror on Linux and passes its tests (same script as the
