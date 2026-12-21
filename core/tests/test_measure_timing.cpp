@@ -277,8 +277,55 @@ static void testBasics() {
     CHECK(n60_measure_average_repeats(&ap, &p, &arrival, y.data(), y.size(), &result) == 0 && rmsOf(x, y) < 1e-6, "single repeat");
 }
 
+// E39 S6b: a follower device's offset leaves the capture. A band-limited pulse delayed by the offset must come back to
+// the reference pulse, whole and fractional, late and early, at every rate.
+static void testShiftCapture(double fs) {
+    const size_t count = static_cast<size_t>(fs * 0.25);
+    const double centre = 0.1 * fs, width = 6.0;
+    const auto pulse = [&](double delay) {
+        std::vector<float> x(count);
+        for (size_t n = 0; n < count; ++n) {
+            const double t = (static_cast<double>(n) - centre - delay) / width;
+            x[n] = static_cast<float>(std::exp(-0.5 * t * t));
+        }
+        return x;
+    };
+    const std::vector<float> reference = pulse(0.0);
+    for (const double seconds : {0.0, 0.004, 0.0123456, -0.0031, 0.5 / fs}) {
+        const double frames = seconds * fs;
+        const std::vector<float> late = pulse(frames);
+        std::vector<float> y(count);
+        CHECK(n60_measure_shift_capture(late.data(), count, frames, y.data(), count) == N60_MEASURE_OK, "shift at %.0f", fs);
+        double worst = 0;
+        for (size_t n = 0; n < count; ++n) worst = std::fmax(worst, std::fabs(static_cast<double>(y[n]) - reference[n]));
+        CHECK(worst < 2e-5, "shift %.7f s at %.0f Hz leaves %.2e", seconds, fs, worst);
+        std::vector<float> inPlace = late;
+        CHECK(n60_measure_shift_capture(inPlace.data(), count, frames, inPlace.data(), count) == N60_MEASURE_OK && inPlace == y,
+              "in place at %.0f", fs);
+    }
+    // Whole frames copy bit for bit and zero-fill the vacated end.
+    std::vector<float> ramp(16), moved(16);
+    for (size_t n = 0; n < ramp.size(); ++n) ramp[n] = static_cast<float>(n + 1);
+    CHECK(n60_measure_shift_capture(ramp.data(), 16, 3.0, moved.data(), 16) == 0 && moved[0] == 4.0f && moved[12] == 16.0f &&
+              moved[13] == 0.0f, "whole-frame advance");
+    CHECK(n60_measure_shift_capture(ramp.data(), 16, -3.0, moved.data(), 16) == 0 && moved[2] == 0.0f && moved[3] == 1.0f,
+          "whole-frame delay");
+}
+
+static void testShiftCaptureRefusals() {
+    float x[4] = {1, 2, 3, 4}, y[4] = {9, 9, 9, 9};
+    CHECK(n60_measure_shift_capture(nullptr, 4, 1, y, 4) == N60_MEASURE_ERR_ARGUMENT, "null in");
+    CHECK(n60_measure_shift_capture(x, 4, 1, nullptr, 4) == N60_MEASURE_ERR_ARGUMENT, "null out");
+    CHECK(n60_measure_shift_capture(x, 0, 0, y, 4) == N60_MEASURE_ERR_ARGUMENT, "empty");
+    CHECK(n60_measure_shift_capture(x, 4, NAN, y, 4) == N60_MEASURE_ERR_ARGUMENT, "not a number");
+    CHECK(n60_measure_shift_capture(x, 4, 4, y, 4) == N60_MEASURE_ERR_ARGUMENT, "whole record");
+    CHECK(n60_measure_shift_capture(x, 4, 1, y, 3) == N60_MEASURE_ERR_CAPACITY, "capacity");
+    CHECK(y[0] == 9.0f, "a refusal writes nothing");
+}
+
 int main() {
     testBasics();
+    testShiftCaptureRefusals();
     for (double fs : kRates) {
         testTiming(fs, 0.0);
         testTiming(fs, 50.0);
@@ -286,6 +333,7 @@ int main() {
         testAveraging(fs);
         for (const double ppm : {50.0, -50.0, 35.0}) testDrift(fs, ppm);
         testFailure(fs);
+        testShiftCapture(fs);
     }
     if (failures) { std::fprintf(stderr, "%d failure(s)\n", failures); return 1; }
     std::puts("measure timing OK");

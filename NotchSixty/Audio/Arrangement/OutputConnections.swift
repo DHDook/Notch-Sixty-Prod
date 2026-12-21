@@ -48,6 +48,13 @@ struct LegacyRoutingNotice: Equatable, Sendable {
         var name: String
         var bus: SpeakerOutputBus
         var endpoint: PhysicalOutputEndpoint
+        /// The old per-way EQ, trim, polarity, delay and limiter of this route's bus (G11).
+        var driver: SpeakerDriverBusProcessingConfiguration?
+    }
+    /// Speakers made from the old routes, and what of the old routing they do not hold.
+    struct Rebuilt: Equatable, Sendable {
+        var speakers: [RoutedSpeaker]
+        var notes: [String]
     }
     var routes: [Route]
 
@@ -62,7 +69,8 @@ struct LegacyRoutingNotice: Equatable, Sendable {
             routing: routing, bassManagement: bassManagement, driverProcessing: driverProcessing)
         guard migrated.routing == nil else { return nil }
         return LegacyRoutingNotice(routes: routing.enabledRoutes.map {
-            Route(name: $0.name.isEmpty ? $0.bus.displayName : $0.name, bus: $0.bus, endpoint: $0.destination)
+            Route(name: $0.name.isEmpty ? $0.bus.displayName : $0.name, bus: $0.bus, endpoint: $0.destination,
+                  driver: driverProcessing?.configuration(for: $0.bus))
         })
     }
 
@@ -74,10 +82,19 @@ struct LegacyRoutingNotice: Equatable, Sendable {
 
     /// Speakers rebuilt from the old routes: the left buses make one Left speaker, the right buses a Right speaker and the
     /// sub bus a subwoofer. Ways run low to high; one, two or three ways pick the speaker type. Types and protection come
-    /// from `OutputSpeakerBuilder`, so a rebuilt speaker is the same as one made on the Speakers part.
-    func rebuiltSpeakers() throws -> [RoutedSpeaker] {
-        func ordered(_ buses: [SpeakerOutputBus]) -> [PhysicalOutputEndpoint] {
-            buses.compactMap { bus in routes.first { $0.bus == bus }?.endpoint }
+    /// from `OutputSpeakerBuilder`, so a rebuilt speaker is the same as one made on the Speakers part; each way then takes
+    /// its bus's old driver processing (G11). A route no way was made for is named in the notes.
+    func rebuiltSpeakers() throws -> Rebuilt {
+        var notes: [String] = []
+        var used: [Route] = []
+        func carrying(_ speaker: RoutedSpeaker, _ ways: [Route]) throws -> RoutedSpeaker {
+            var speaker = speaker
+            for (index, route) in ways.enumerated() where speaker.ways.indices.contains(index) {
+                notes += try SpeakerRoutingMigration.carryDriver(
+                    into: &speaker.ways[index], configuration: route.driver, bus: route.bus)
+            }
+            used += ways
+            return speaker
         }
         var speakers: [RoutedSpeaker] = []
         let groups: [(OutputSpeakerPosition, [SpeakerOutputBus])] = [
@@ -85,17 +102,18 @@ struct LegacyRoutingNotice: Equatable, Sendable {
             (.right, [.rightFullRange, .rightLow, .rightMid, .rightHigh]),
         ]
         for (position, buses) in groups {
-            var endpoints = ordered(buses)
-            guard !endpoints.isEmpty else { continue }
-            endpoints = Array(endpoints.prefix(3))
-            let type: OutputSpeakerType = endpoints.count == 1 ? .fullRange : endpoints.count == 2 ? .twoWay : .threeWay
-            speakers.append(try OutputSpeakerBuilder.make(type: type, position: position, name: nil, endpoints: endpoints))
+            let ways = Array(buses.compactMap { bus in routes.first { $0.bus == bus } }.prefix(3))
+            guard !ways.isEmpty else { continue }
+            let type: OutputSpeakerType = ways.count == 1 ? .fullRange : ways.count == 2 ? .twoWay : .threeWay
+            speakers.append(try carrying(OutputSpeakerBuilder.make(
+                type: type, position: position, name: nil, endpoints: ways.map(\.endpoint)), ways))
         }
         for (index, route) in routes.filter({ $0.bus == .subMono }).enumerated() {
-            speakers.append(try OutputSpeakerBuilder.make(
-                type: .subwoofer, position: .sub, name: nil, subIndex: index, endpoints: [route.endpoint]))
+            speakers.append(try carrying(OutputSpeakerBuilder.make(
+                type: .subwoofer, position: .sub, name: nil, subIndex: index, endpoints: [route.endpoint]), [route]))
         }
-        return speakers
+        notes += routes.filter { !used.contains($0) }.map { "\($0.name) was not rebuilt: its speaker already has that way." }
+        return Rebuilt(speakers: speakers, notes: notes)
     }
 }
 

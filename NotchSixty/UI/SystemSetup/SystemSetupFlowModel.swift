@@ -95,7 +95,9 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     /// The flow's own Room Correction project (its own folder), so it never overwrites the project
     /// the user keeps in the Room Correction workspace.
     let roomProjects: RoomCorrectionProjectController
-    private var profileBeforeBass: OutputDeviceProfileConfiguration?
+    private var settingsBeforeBass: MeasurementCalibrationSnapshot?
+    /// E39 S6b: what Alignment changed, for Revert on an output group.
+    private var settingsBeforeAlignment: MeasurementCalibrationSnapshot?
     /// E24 S3c: what Bass Apply replaced (the room configuration and its summary), the room-only lane design that
     /// Correction produced, and the bass design's grids; the installed `lanes` is always their composition.
     private var roomBeforeBass: (configuration: RoomCorrectionConfiguration, summary: RoomCorrectionCalibrationSummary?)?
@@ -919,12 +921,14 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             } catch { message = error.localizedDescription }
             return
         }
-        guard let alignment, let profile = profiles.selectedSystemOutputDeviceProfile else {
+        guard let alignment, let profile = profiles.measurementProfile else {
             message = "Work out the alignment first."
             return
         }
         do {
-            try profiles.replaceSelectedSystemOutputDeviceProfile(try alignment.applying(to: profile))
+            let before = settingsBeforeAlignment ?? profiles.measurementCalibrationSnapshot()
+            try profiles.applyMeasurementProfile(try alignment.applying(to: profile))
+            settingsBeforeAlignment = before
             flow.choices.alignmentApplied = true
             message = nil
         } catch {
@@ -943,7 +947,13 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             return
         }
         do {
-            try profiles.replaceSelectedSystemOutputDeviceProfile(snapshot.outputDeviceProfile)
+            // The snapshot's wiring is from before the flow; a group's speakers stay, only their calibration goes back.
+            if profiles.engine.activeOutputGroup != nil {
+                if let before = settingsBeforeAlignment { try profiles.restoreMeasurementCalibration(before) }
+            } else {
+                try profiles.replaceSelectedSystemOutputDeviceProfile(snapshot.outputDeviceProfile)
+            }
+            settingsBeforeAlignment = nil
             flow.choices.alignmentApplied = false
         } catch {
             message = "Restoring the previous alignment failed: \(error.localizedDescription)"
@@ -1069,27 +1079,27 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
 
     func applyBass() async {
         if bassStepMode == .monoBass { applyMonoBass(); return }
-        guard let bass, let profile = profiles.selectedSystemOutputDeviceProfile else {
+        guard let bass, let profile = profiles.measurementProfile else {
             message = "Work out the bass design first."
             return
         }
         do {
-            let before = profile
+            let before = profiles.measurementCalibrationSnapshot()
             let roomBefore = (engine.roomCorrectionConfiguration, selectedRoomCorrectionSummary)
-            let plan = try await makeBassLanePlan(bass, profile: profile)
+            let plan = try await makeBassLanePlan(bass)
             let composed = try plan.map { try composeInstall(room: roomOnlyInstall, bass: $0) }
             if let composed { try await engine.precomputeRoomCorrectionPlans(for: composed) }
-            try profiles.replaceSelectedSystemOutputDeviceProfile(try bass.applying(to: profile))
+            try profiles.applyMeasurementProfile(try bass.applying(to: profile))
             if let composed {
                 do {
                     try profiles.replaceSelectedSystemRoomCorrection(
                         RoomCorrectionConfiguration(enabled: true, lanes: composed), calibrationSummary: nil)
                 } catch {
-                    try? profiles.replaceSelectedSystemOutputDeviceProfile(before)
+                    try? profiles.restoreMeasurementCalibration(before)
                     throw error
                 }
             }
-            profileBeforeBass = before
+            settingsBeforeBass = before
             roomBeforeBass = roomBefore
             bassLanePlan = plan
             flow.choices.bassApplied = true
@@ -1102,8 +1112,8 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     func revertBass() {
         if bassStepMode == .monoBass { revertMonoBass(); return }
         do {
-            if let previous = profileBeforeBass {
-                try profiles.replaceSelectedSystemOutputDeviceProfile(previous)
+            if let previous = settingsBeforeBass {
+                try profiles.restoreMeasurementCalibration(previous)
             }
             // The room design alone when Correction ran after the bass step; otherwise what was there before.
             if bassLanePlan != nil {
@@ -1116,7 +1126,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             }
             bassLanePlan = nil
             roomBeforeBass = nil
-            profileBeforeBass = nil
+            settingsBeforeBass = nil
             flow.choices.bassApplied = false
         } catch {
             message = "Restoring the previous bass settings failed: \(error.localizedDescription)"
@@ -1128,20 +1138,17 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     }
 
     /// The lane layout of the enabled profile on the selected output, or nil on the filter path (legacy kernel, no profile).
-    private func laneLayout(profile: OutputDeviceProfileConfiguration) throws
+    private func laneLayout() throws
         -> (shape: UnifiedGraphLayoutShape, subs: Int)? {
-        guard profile.enabled, let output = engine.selectedOutputDevice else { return nil }
-        let routePlan = try profile.makeLivePlan(
-            availableDevices: engine.outputDevices, sampleRate: output.nominalSampleRate,
-            selectedOutputUID: output.uid, bassManagementEnabled: engine.bassManagementConfiguration.enabled)
+        guard let routePlan = try profiles.measurementLaneRoutePlan() else { return nil }
         guard let shape = UnifiedGraphLayoutShape(roles: routePlan.programLayout.roles) else { return nil }
         return (shape, Int(routePlan.subwooferCount))
     }
 
     private func makeBassLanePlan(
-        _ bass: SystemSetupBassDesign, profile: OutputDeviceProfileConfiguration
+        _ bass: SystemSetupBassDesign
     ) async throws -> RoomCorrectionBassApplyPlan? {
-        guard bass.mode == .jointOptimised, let layout = try laneLayout(profile: profile) else { return nil }
+        guard bass.mode == .jointOptimised, let layout = try laneLayout() else { return nil }
         return try bass.lanePlan(
             frontLeft: layout.shape.frontLeft, frontRight: layout.shape.frontRight,
             programLaneCount: layout.shape.laneCount, subwooferCount: layout.subs,
@@ -1317,11 +1324,8 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     ) async throws -> RoomCorrectionLaneInstall? {
         let timingOnly = kind == .timingOnly
         guard let rate = flow.choices.sampleRate,
-              let profile = profiles.selectedSystemOutputDeviceProfile, profile.enabled,
-              let output = engine.selectedOutputDevice else { return nil }
-        let routePlan = try profile.makeLivePlan(
-            availableDevices: engine.outputDevices, sampleRate: output.nominalSampleRate,
-            selectedOutputUID: output.uid, bassManagementEnabled: engine.bassManagementConfiguration.enabled)
+              let output = engine.measurementOutputDevice,
+              let routePlan = try profiles.measurementLaneRoutePlan() else { return nil }
         guard let shape = UnifiedGraphLayoutShape(roles: routePlan.programLayout.roles) else { return nil }
         let included = calibration.seats.filter { $0.included && $0.weight > 0 }
         guard !included.isEmpty else { return nil }
@@ -1870,6 +1874,8 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         if let restoreOverride { return restoreOverride(snapshot) }
         do {
             try profiles.replaceSelectedSystemOutputDeviceProfile(nil)
+            // E39 S6b: a group's wiring and its corrections live in the routing, so that goes back with bass management.
+            if outputGroupsEnabled { try profiles.restoreSpeakerRouting(from: snapshot) }
             try profiles.replaceSelectedSystemBassManagement(snapshot.bassManagement)
             try profiles.replaceSelectedSystemOutputDeviceProfile(snapshot.outputDeviceProfile)
             try profiles.replaceSelectedSystemArrangement(snapshot.systemArrangement)

@@ -43,6 +43,10 @@ final class EngineLevelSessionEnvironment: LevelSessionEnvironment {
         guard let output = engine.selectedOutputDevice, let uid = engine.routeConfiguration.selectedOutputUID else {
             throw MeasurementLevelSessionError.outputRequired
         }
+        // E39 S6b: a group's lanes, on every member.
+        do { if let group = try engine.measurementRoutePlan() { return group } } catch {
+            throw MeasurementLevelSessionError.routeUnavailable(error.localizedDescription)
+        }
         if let profile = profiles.selectedSystemOutputDeviceProfile, profile.enabled {
             let bassEnabled = profiles.selectedSystemProfile?.state.bassManagement.enabled
                 ?? engine.bassManagementConfiguration.enabled
@@ -65,7 +69,7 @@ final class EngineLevelSessionEnvironment: LevelSessionEnvironment {
     }
 
     func makeRequest() throws -> LevelSessionRequest {
-        guard let output = engine.selectedOutputDevice else { throw MeasurementLevelSessionError.outputRequired }
+        guard let output = engine.measurementOutputDevice else { throw MeasurementLevelSessionError.outputRequired }
         guard let input = microphone.selectedInputDevice else { throw MeasurementLevelSessionError.microphoneRequired }
         guard microphone.permissionStatus == .authorized else { throw MeasurementLevelSessionError.microphonePermissionRequired }
         let plan = try routePlan()

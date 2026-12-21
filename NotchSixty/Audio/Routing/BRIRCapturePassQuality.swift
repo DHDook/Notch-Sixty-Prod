@@ -20,6 +20,12 @@ struct BRIRPassQuality: Equatable, Sendable {
     /// E24 S13: set when the pass and its automatic retake both had audio dropouts; the pass is kept and the sheet warns.
     var dropoutWarning: String? = nil
 
+    /// Adds a caution about this pass's timing beside the dropout one; the capture sheets show both (E39 S6b).
+    mutating func appendWarning(_ text: String?) {
+        guard let text else { return }
+        dropoutWarning = [dropoutWarning, text].compactMap { $0 }.joined(separator: " ")
+    }
+
     var isClipped: Bool { clippedSamples > Self.allowedClippedSamples }
     var isTooNoisy: Bool { snrDB < Self.minimumSNRDB }
     var isAcceptable: Bool { !isClipped && !isTooNoisy }

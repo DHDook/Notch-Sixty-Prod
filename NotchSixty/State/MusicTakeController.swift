@@ -179,7 +179,7 @@ final class MusicTakeController: ObservableObject {
         let analyse = analyse
         do {
             let result = try await Task.detached(priority: .userInitiated) {
-                try analyse(program, capture.samples, preroll, delay, calibration)
+                try analyse(program, capture.offsetCorrected().samples, preroll, delay, calibration)
             }.value
             guard thisRun == run, phase == .analysing else { return }
             analysis = result

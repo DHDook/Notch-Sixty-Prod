@@ -200,6 +200,36 @@ enum SpeakerRoutingMigration {
         return nil
     }
 
+    /// E39 G11: carries a bus's old driver processing (EQ, trim, polarity, delay, limiter) into a way rebuilt from the old
+    /// routing, and returns what could not be carried. The driver's own protection limiter stays unless the old one was
+    /// lower. An old limiter below what a way allows would be loosened, so that throws and nothing is rebuilt.
+    static func carryDriver(
+        into way: inout RoutedWay, configuration: SpeakerDriverBusProcessingConfiguration?, bus: SpeakerOutputBus
+    ) throws -> [String] {
+        guard var carried = configuration, carried.enabled else { return [] }
+        let notes = carried.eqBands.filter { $0.enabled && typeCode($0.type) == nil }
+            .map { "\(bus.displayName): the \($0.type.rawValue) EQ band has no equivalent here and was left out." }
+        carried.eqBands.removeAll { typeCode($0.type) == nil }
+        let protection = way.limiter
+        way.limiter = nil
+        if let refusal = applyDriver(to: &way, configuration: carried, bus: bus) {
+            throw LegacyDriverRefusal(refusal: refusal, bus: bus)
+        }
+        if let protection, protection.ceilingDB <= way.limiter?.ceilingDB ?? 0 { way.limiter = protection }
+        return notes
+    }
+
+    struct LegacyDriverRefusal: Error, LocalizedError {
+        var refusal: Refusal
+        var bus: SpeakerOutputBus
+        var errorDescription: String? {
+            guard case .unsupported(let reason) = refusal else {
+                return "The old routing was not rebuilt: the driver settings of \(bus.displayName) do not fit."
+            }
+            return "The old routing was not rebuilt, because this page cannot keep the \(reason)."
+        }
+    }
+
     /// A stable identifier for a speaker: its first way's identifier with the last byte flipped.
     private static func derivedID(from id: UUID) -> UUID {
         var bytes = id.uuid

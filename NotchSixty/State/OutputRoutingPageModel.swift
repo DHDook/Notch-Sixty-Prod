@@ -41,6 +41,8 @@ final class OutputRoutingPageModel: ObservableObject {
     @Published private(set) var document: OutputSetupDocument?
     @Published private(set) var devices: [AudioOutputDevice] = []
     @Published private(set) var errorText: String?
+    /// What the last rebuild from the old routing could not carry over (E39 G11).
+    @Published private(set) var rebuildNotes: [String] = []
 
     /// E39 S3: edits to the wiring waiting for Apply, by way. Nothing is stored until `applyConnections()`.
     @Published private(set) var draft: [UUID: PhysicalOutputEndpoint] = [:]
@@ -493,7 +495,8 @@ final class OutputRoutingPageModel: ObservableObject {
         guard let document, canEditSpeakers, let notice = legacy() else { return }
         do {
             var next = document
-            let speakers = try notice.rebuiltSpeakers()
+            let rebuilt = try notice.rebuiltSpeakers()
+            let speakers = rebuilt.speakers
             var routing = document.routing ?? SpeakerRoutingConfiguration(enabled: false, speakers: [])
             routing.speakers = speakers
             routing.matrix = []
@@ -507,7 +510,10 @@ final class OutputRoutingPageModel: ObservableObject {
                     next.group.members[index].channelsInUse = Int(endpoint.channelIndex) + 1
                 }
             }
-            if commit(next) { draft = [:] }
+            if commit(next) {
+                draft = [:]
+                rebuildNotes = rebuilt.notes
+            }
         } catch { fail(error) }
     }
 }

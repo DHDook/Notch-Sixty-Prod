@@ -18,8 +18,9 @@ enum SystemSetupBassStepMode: Equatable, Sendable {
 
 enum SystemSetupAdaptiveSteps {
     /// Two channels in use means the feeds are measured and aligned; there is no profile and no sub output.
+    /// An output group is never one: `channelsInUse` counts its leader only (E39 S6b).
     static func isFeedSession(_ arrangement: SystemArrangement?) -> Bool {
-        arrangement.map { $0.outputs.channelsInUse == 2 } ?? false
+        arrangement.map { $0.outputs.group.isSingleDevice && $0.outputs.channelsInUse == 2 } ?? false
     }
 
     static func bassMode(_ arrangement: SystemArrangement?) -> SystemSetupBassStepMode? {

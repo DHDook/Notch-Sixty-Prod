@@ -190,8 +190,7 @@ extension AudioIOEngine {
         try requireNoCrossoverAudition(bassManagementConfiguration)
         // The program layout comes from an enabled Output Device Profile (5.1 and so on), else stereo. The routing
         // owns every physical output, so the profile's speaker and subwoofer assignments are not used.
-        let layout = outputDeviceProfileConfiguration?.enabled == true
-            ? (outputDeviceProfileConfiguration?.programLayout ?? .stereo) : .stereo
+        let layout = routedProgramLayout
         let routePlan = try routing.makeLivePlan(
             programLayout: layout,
             availableDevices: outputDevices,
