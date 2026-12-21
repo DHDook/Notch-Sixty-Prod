@@ -315,10 +315,13 @@ design note in `docs/epics/E38.md` (I10) and the public sources below. No third-
   estimate); J. F. Kaiser, "Nonrecursive digital filter design using the I0-sinh window function", 1974 (the Kaiser window and
   the order rule N = (A - 7.95) / (2.285 dw) used by the resampler); 1/3-octave band edges from IEC 61260 (base-two).
   The delay and drift search reuse `n60_measure_loopback_find_delay` and `n60_measure_lagrange4`.
-- Patent search (21 Dec 2026; Q50): NOT run. The builder could not use a patent database (Google Patents renders client-side;
-  freepatentsonline, Justia and a web search refused automated access). From the literature: transfer-function measurement
-  with program material by a dual-channel FFT with coherence is decades-old public art (Meyer Sound SIM from the 1980s, SMAART,
-  the textbook H1 estimator), so no claim is expected on the generic method, but this is not a search result. Logged as open
-  gap G139 in `docs/epics/E38.md` for the owner.
+- Patent search (21 Dec 2026; Q50): run in a browser on Google Patents (priority 2006 onward, classes H04S7/301 and H04R29/00,
+  terms music or "program material" with coherence or cross-spectrum). Claim 1 of the three closest live patents was read:
+  Google US10523172B2 (several microphones, inter-microphone phase differences as a feature vector, correction looked up in a
+  trained database); Dolby EP4256816B1 (calibration signals and frequency gaps inserted into the playing content, then
+  extracted); Amazon US10777214B1 (impulse response from an echo canceller's adaptive filter, ERLE threshold, neural-network
+  corner detection). None reads on a single-microphone Welch H1 estimate with coherence against the reference signal, with the
+  content played unaltered. The method is also decades-old public art (Meyer SIM, SMAART, the textbook estimator). This is an
+  in-house reading, not legal advice. Closed as G139.
 - Licences: nothing is added; no dependency; the FFT is the core's own offline FFT.
 

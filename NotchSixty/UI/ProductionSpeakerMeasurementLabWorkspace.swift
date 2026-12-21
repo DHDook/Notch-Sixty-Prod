@@ -320,7 +320,10 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
             liveSources: sources, latestCapture: lab.session?.captures.last, projects: roomCorrectionProjects,
             equalizerBands: engine.stereoEQConfiguration.editableBands,
             outputSampleRate: engine.selectedOutputDevice?.nominalSampleRate ?? 48_000,
-            movingMic: MovingMicCaptureLauncher(engine: engine, profiles: profiles, calibration: microphone))
+            movingMic: MovingMicCaptureLauncher(engine: engine, profiles: profiles, calibration: microphone),
+            musicTake: multichannelCalibration.map {
+                MusicTakeLauncher(engine: engine, profiles: profiles, calibration: microphone, campaign: $0)
+            })
     }
 
     private var advancedNote: some View {

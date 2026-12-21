@@ -38,6 +38,9 @@ struct MeasurementRecord: Codable, Identifiable, Equatable, Sendable {
     var responseKind: MeasurementResponseKind?
     /// E38 S2: what a moving-mic take measured; nil for every other record.
     var movingMic: MovingMicCaptureSummary?
+    /// E38 S38 (design note I16, 6): what a music take found: the confident ranges and the room-noise verdicts. nil for every
+    /// other record; optional, so older readers and records decode unchanged.
+    var confidence: MusicTakeConfidence?
 
     /// The method, with nil worked out from the stored waveforms.
     var resolvedMethod: MeasurementMethod { method ?? (hasImpulseResponse ? .sweep : .importedCurve) }
@@ -55,6 +58,8 @@ enum MeasurementMethod: String, Codable, Sendable {
     case sweep
     case movingMicrophone
     case importedCurve
+    /// E38 S38: measured with music or pink noise by the dual-channel FFT estimator; complex, with an impulse response.
+    case music
 }
 
 /// E38 S2: whether a record has phase and timing (`.complex`) or magnitude only.
@@ -87,6 +92,36 @@ struct MovingMicCaptureSummary: Codable, Equatable, Sendable {
     /// E38 S3: output device and arrangement when the take was captured, so a correction source made from it can be
     /// judged stale by the E29 rule. Nil for takes saved before S3. Optional, so stored records decode unchanged.
     var captureStamp: RoomCaptureStamp? = nil
+}
+
+/// E38 S38 (design note I16, 2, 3 and 6): where a music take can be trusted, and what the room did during it.
+struct MusicTakeConfidence: Codable, Equatable, Sendable {
+    /// The confident frequency ranges, ascending: excitation within 40 dB of its peak, coherence at least 0.8 and SNR at
+    /// least 10 dB.
+    var confidentRanges: [MusicTakeRange]
+    /// "Pink noise" or the file's name.
+    var sourceName: String
+    var durationSeconds: Double
+    /// The Welch frame (and so the impulse response) length, in samples.
+    var frameSize: Int
+    var framesUsed: Int
+    /// Bulk delay behind the played signal, samples; and the whole samples taken off the impulse response.
+    var delaySamples: Double
+    var removedSamples: Int
+    var driftPPM: Double
+    var driftCorrected: Bool
+    /// "Noise during the take": incoherent output power beat the room noise for more than 2 s in some band.
+    var noiseDuringTake: Bool
+    var burstSeconds: Double
+    /// Gain applied to the track to match the sweep's level, dB.
+    var levelGainDB: Double
+    /// Output device and arrangement when the take was captured (E29 staleness rule); nil when unknown.
+    var captureStamp: RoomCaptureStamp? = nil
+
+    struct MusicTakeRange: Codable, Equatable, Sendable {
+        var lowHz: Double
+        var highHz: Double
+    }
 }
 
 enum MeasurementLibraryError: Error, Equatable, LocalizedError {

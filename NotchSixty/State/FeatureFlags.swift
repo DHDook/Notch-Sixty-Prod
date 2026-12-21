@@ -44,6 +44,7 @@ extension FeatureFlag {
         .movingMicAverage, .timingOnlyCorrection, .pageTimingCorrection,
         .upmixer, .silenceWhenOff, .crossoverSuggest,
         .distortionVsLevel, .crossoverPhaseModes, .dynamicsRestore, .restoreSeparation, .vuFaceplate, .dynamicsModes,
+        .measureWithMusic,
         .everyday, .multiDAC
     ]
 
@@ -715,6 +716,15 @@ extension FeatureFlag {
         title: "Moving-mic average",
         epic: "E38",
         graduated: true
+    )
+
+    /// E38 I16 (S38): the measurement library's "Measure with music..." take sheet plays pink noise or a chosen file through
+    /// the calibration transport (graph bypassed) and estimates the response with the core's dual-channel FFT. Swift only; the
+    /// engine never reads it. Off: no button. Added in S38 (off); graduated in S39; removed in the flag-cleanup phase.
+    static let measureWithMusic = FeatureFlag(
+        id: "e38.measure-with-music",
+        title: "Measure with music",
+        epic: "E38"
     )
 }
 

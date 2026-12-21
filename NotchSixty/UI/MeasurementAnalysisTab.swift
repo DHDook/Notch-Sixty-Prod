@@ -11,6 +11,8 @@ struct MeasurementAnalysisTab: View {
     var outputSampleRate: Double = 48_000
     /// E38 S2: the library's moving-mic entry; nil hides it.
     var movingMic: MovingMicCaptureLauncher?
+    /// E38 S38: the library's "Measure with music" entry; nil hides it.
+    var musicTake: MusicTakeLauncher?
 
     @StateObject private var libraryModel = MeasurementLibraryModel()
     @State private var selection: String?
@@ -54,7 +56,8 @@ struct MeasurementAnalysisTab: View {
             MeasurementAnalysisCard(source: selectedSource)
             MeasurementLibraryView(
                 model: libraryModel, latestCapture: latestCapture, projects: projects,
-                equalizerBands: equalizerBands, outputSampleRate: outputSampleRate, movingMic: movingMic)
+                equalizerBands: equalizerBands, outputSampleRate: outputSampleRate, movingMic: movingMic,
+                musicTake: musicTake)
         }
         .onAppear { libraryModel.reload() }
         .task(id: selectedSource?.id) {
