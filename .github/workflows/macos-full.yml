@@ -10,6 +10,11 @@ on:
     branches:
       - main
     types: [labeled, synchronize, opened, reopened]
+  # E1: re-run a PR check whose job was cancelled because no runner picked it up (retry-no-runner below).
+  # A workflow cannot listen to itself, so the listener lives here. It always uses main's copy of this file.
+  workflow_run:
+    workflows: ['PR check']
+    types: [completed]
   workflow_dispatch:
     inputs:
       bench_only:
@@ -20,9 +25,15 @@ on:
 permissions:
   contents: read
 
+# Only the workflow_run event is grouped (one group per triggering run); every other event gets a unique group,
+# so schedule, full-ci and manual runs never cancel or queue behind each other, as before.
+concurrency:
+  group: ${{ github.event_name == 'workflow_run' && format('pr-retry-{0}', github.event.workflow_run.id) || format('macos-full-{0}', github.run_id) }}
+  cancel-in-progress: false
+
 jobs:
   full:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+    if: github.event_name != 'workflow_run' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: xcode-27
     steps:
       - name: Check out repository
@@ -145,7 +156,7 @@ jobs:
   # E6 S2: the portable engine core builds and passes its tests with clang on
   # Linux, proving it has no Apple framework dependency.
   core-linux:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+    if: github.event_name != 'workflow_run' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -160,7 +171,7 @@ jobs:
   # /W4 /WX /EHs-c- /GR-. No Apple framework is reachable from core/, so this is the proof for the Windows backend work later.
   # test_stages and test_parallel use Win32 threads and affinity there (E21 G3); the lane is read from its first run.
   core-windows:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+    if: github.event_name != 'workflow_run' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: windows-2022
     timeout-minutes: 60
     steps:
@@ -183,7 +194,7 @@ jobs:
   # E20 G23: the parallel render under ThreadSanitizer (workers, join, rebuild fade, worker retune). Lite corpus: the
   # sanitizer slows the render about tenfold.
   core-tsan:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+    if: github.event_name != 'workflow_run' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -250,7 +261,7 @@ jobs:
   # upstream LLVM 20 (apt.llvm.org; CI only, nothing shipped; owner decision Q6, 9 Nov 2026). Every function the audio
   # thread calls is [[clang::nonblocking]]; the sanitizer aborts a test that allocates, locks or blocks inside one.
   core-rtsan:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+    if: github.event_name != 'workflow_run' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: ubuntu-24.04
     # Pinned: ubuntu-latest moved to 'resolute', which apt.llvm.org does not serve. Move this when LLVM 20 is published for it.
     steps:
@@ -325,3 +336,28 @@ jobs:
           $CXX -std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-unknown-warning-option $SAN -DN60_GRAPH_PROFILE \
             -Icore/include -Icore/src core/tests/test_shed.cpp "${SHED_LIB[@]}" -pthread -o "$RUNNER_TEMP/rtsan_test_shed"
           "$RUNNER_TEMP/rtsan_test_shed"
+
+  # E1: jobs of PR check on the xcode-27 label sometimes queue about 15 min and are cancelled with no runner and
+  # zero steps. Re-run only those. A cancel from a newer push (concurrency) has a runner and steps, and a superseded
+  # head SHA is skipped, so it is never retried. At most 3 attempts per run.
+  retry-no-runner:
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Re-run jobs that never got a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+        run: ci/retry_no_runner.sh
