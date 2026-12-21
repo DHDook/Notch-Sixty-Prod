@@ -156,6 +156,18 @@ final class MonoOutputTests: XCTestCase {
         }
     }
 
+    func testDroppingTheParkedStageIsContinuousAtEveryStandardRate() throws {
+        for rate in Self.rates {
+            var held = PlaybackControlConfiguration()
+            held.monoStageHeld = true
+            let removed = PlaybackControlConfiguration()
+            let a = try render(try spec(rate: rate, held), rate: rate, frames: 8_192)
+            let b = try render(try spec(rate: rate, removed), rate: rate, frames: 8_192)
+            XCTAssertEqual(a.l, b.l, "G98: the graph without the parked stage renders the same samples (left) at \(rate)")
+            XCTAssertEqual(a.r, b.r, "and right at \(rate)")
+        }
+    }
+
     // MARK: Dashboard
 
     func testDashboardPlaybackRowCarriesOutputInputBalanceAndMonoAndFitsAtBothSizes() throws {
