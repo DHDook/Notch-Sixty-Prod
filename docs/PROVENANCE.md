@@ -306,3 +306,19 @@ design note in `docs/epics/E38.md` (I10) and the public sources below. No third-
   the 2012 tutorial), so no claim is expected to read on a threshold-ratio-knee law with a maximum boost and an input floor. No
   specific patent was found that claims this combination; the search was not exhaustive (no database beyond a browser search).
 - Licences: nothing is added to the app or the core at runtime; no dependency.
+
+## E38 I16 S37: measuring with music (dual-channel FFT estimator, resampler)
+
+- Sources of truth: P. D. Welch, "The use of fast Fourier transform for the estimation of power spectra", IEEE Trans. Audio
+  Electroacoust. 15(2), 1967 (Hann frames, 50 % overlap, averaged periodograms); J. S. Bendat and A. G. Piersol, Random Data,
+  4th ed., Wiley 2010, ch. 6 and 9 (H1 = cross-spectrum over input auto-spectrum, ordinary coherence, random error of the
+  estimate); J. F. Kaiser, "Nonrecursive digital filter design using the I0-sinh window function", 1974 (the Kaiser window and
+  the order rule N = (A - 7.95) / (2.285 dw) used by the resampler); 1/3-octave band edges from IEC 61260 (base-two).
+  The delay and drift search reuse `n60_measure_loopback_find_delay` and `n60_measure_lagrange4`.
+- Patent search (21 Dec 2026; Q50): NOT run. The builder could not use a patent database (Google Patents renders client-side;
+  freepatentsonline, Justia and a web search refused automated access). From the literature: transfer-function measurement
+  with program material by a dual-channel FFT with coherence is decades-old public art (Meyer Sound SIM from the 1980s, SMAART,
+  the textbook H1 estimator), so no claim is expected on the generic method, but this is not a search result. Logged as open
+  gap G139 in `docs/epics/E38.md` for the owner.
+- Licences: nothing is added; no dependency; the FFT is the core's own offline FFT.
+
