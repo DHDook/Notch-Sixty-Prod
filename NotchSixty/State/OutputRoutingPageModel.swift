@@ -401,6 +401,7 @@ final class OutputRoutingPageModel: ObservableObject {
         do {
             try store(next)
             errorText = nil
+            rebuildNotes = []
             stored = true
         } catch { fail(error) }
         document = load()?.withDetectedChannels(from: devices)

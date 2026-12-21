@@ -46,7 +46,10 @@ extension ProductProfileController {
     func restoreMeasurementCalibration(_ snapshot: MeasurementCalibrationSnapshot) throws {
         switch snapshot {
         case .profile(let profile): try replaceSelectedSystemOutputDeviceProfile(profile)
-        case .routing(let routing): try engine.replaceSpeakerRoutingConfiguration(routing)
+        case .routing(let earlier):
+            guard let earlier, let current = engine.speakerRoutingConfiguration else { throw OutputGroupMeasurementIssue.noRouting }
+            try engine.replaceSpeakerRoutingConfiguration(
+                try OutputGroupMeasurement.restoringCalibration(of: earlier, in: current))
         }
     }
 

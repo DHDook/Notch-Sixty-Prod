@@ -61,7 +61,7 @@ extension AudioIOEngine {
     }
 
     /// Device latency, safety offset and stream latency as the HAL reports them; nil where they cannot be read.
-    static func reportedOutputLatencySeconds(_ device: AudioOutputDevice) -> Double? {
+    nonisolated static func reportedOutputLatencySeconds(_ device: AudioOutputDevice) -> Double? {
         CoreAudioSatelliteDriver().outputTiming(of: device.deviceID)?.latencySeconds
     }
 }

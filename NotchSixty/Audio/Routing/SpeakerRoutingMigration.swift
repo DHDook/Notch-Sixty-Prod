@@ -201,8 +201,8 @@ enum SpeakerRoutingMigration {
     }
 
     /// E39 G11: carries a bus's old driver processing (EQ, trim, polarity, delay, limiter) into a way rebuilt from the old
-    /// routing, and returns what could not be carried. The driver's own protection limiter stays unless the old one was
-    /// lower. An old limiter below what a way allows would be loosened, so that throws and nothing is rebuilt.
+    /// routing, and returns what could not be carried. The driver's own protection limiter stays, with the lower of
+    /// the two ceilings. An old limiter below what a way allows would be loosened, so that throws and nothing is rebuilt.
     static func carryDriver(
         into way: inout RoutedWay, configuration: SpeakerDriverBusProcessingConfiguration?, bus: SpeakerOutputBus
     ) throws -> [String] {
@@ -215,7 +215,10 @@ enum SpeakerRoutingMigration {
         if let refusal = applyDriver(to: &way, configuration: carried, bus: bus) {
             throw LegacyDriverRefusal(refusal: refusal, bus: bus)
         }
-        if let protection, protection.ceilingDB <= way.limiter?.ceilingDB ?? 0 { way.limiter = protection }
+        if var protection {
+            protection.ceilingDB = min(protection.ceilingDB, way.limiter?.ceilingDB ?? 0)
+            way.limiter = protection
+        }
         return notes
     }
 

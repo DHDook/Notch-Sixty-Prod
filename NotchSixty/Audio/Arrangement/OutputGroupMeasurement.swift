@@ -11,6 +11,8 @@ enum OutputGroupMeasurementIssue: Error, Equatable, LocalizedError {
     case noRouting
     /// A full-range sweep must never reach a tweeter or midrange driver on its own.
     case activeSpeaker(String)
+    /// What the output drives is a guess, or it has a high-pass the sweep would bypass.
+    case unconfirmedDriver(String)
     case unsupportedSpeaker(String)
     case missingSpeaker(OutputProgramRole)
     case writeBackMismatch
@@ -21,6 +23,8 @@ enum OutputGroupMeasurementIssue: Error, Equatable, LocalizedError {
             return "The output group has no speakers yet. Set them up on the Output Routing page first."
         case .activeSpeaker(let name):
             return "\(name) has separate driver outputs. A full-range sweep could damage a tweeter, so measure its drivers in the Speaker Lab."
+        case .unconfirmedDriver(let name):
+            return "\(name) has a high-pass filter, or its driver type is not confirmed. A full-range sweep could damage a tweeter, so set its driver type to full range with no high-pass before measuring."
         case .unsupportedSpeaker(let name):
             return "\(name) does not play one of the measured channels, so this output group cannot be measured here."
         case .missingSpeaker(let role):
@@ -32,10 +36,14 @@ enum OutputGroupMeasurementIssue: Error, Equatable, LocalizedError {
 }
 
 enum OutputGroupMeasurement {
-    /// The way of `speaker` a sweep may play through: exactly one, and not a driver that needs protection.
+    /// The way of `speaker` a sweep may play through: exactly one, and not a driver that needs protection. The sweep
+    /// bypasses the way's filters, so a main must be a driver the user or the setup named, with no high-pass guarding it.
     private static func measuredWay(_ speaker: RoutedSpeaker) throws -> RoutedWay {
         guard speaker.ways.count == 1, let way = speaker.ways.first, way.role != .tweeter, way.role != .midrange else {
             throw OutputGroupMeasurementIssue.activeSpeaker(speaker.name)
+        }
+        if speaker.source.kind == .program, way.role == nil || way.roleInferred == true || way.highPass != nil {
+            throw OutputGroupMeasurementIssue.unconfirmedDriver(speaker.name)
         }
         return way
     }
@@ -98,7 +106,7 @@ enum OutputGroupMeasurement {
                 if new.trimDB != old.trimDB { way.trimDB = new.trimDB }
                 if new.delayMilliseconds != old.delayMilliseconds { way.delayMilliseconds = new.delayMilliseconds }
                 way.polarityInverted = new.polarityInverted
-                if new.eqBands != old.eqBands { way.eq = replacing(way.eq, with: new.eqBands) }
+                if new.eqBands != old.eqBands { way.eq = replacing(way.eq, first: old.eqBands.count, with: new.eqBands) }
             case .sub:
                 guard let target = applied.subwooferAssignments.first(where: { Int($0.index) == speaker.source.index }),
                       target.destination == way.endpoint else { throw OutputGroupMeasurementIssue.writeBackMismatch }
@@ -106,9 +114,35 @@ enum OutputGroupMeasurement {
                 if new.gainDB != old.gainDB { way.trimDB = new.gainDB }
                 if new.delayMilliseconds != old.delayMilliseconds { way.delayMilliseconds = new.delayMilliseconds }
                 way.polarityInverted = new.polarityInverted
-                if new.eqBands != old.eqBands { way.eq = replacing(way.eq, with: new.eqBands) }
+                if new.eqBands != old.eqBands { way.eq = replacing(way.eq, first: old.eqBands.count, with: new.eqBands) }
             }
             next.speakers[index].ways[0] = way
+        }
+        return next
+    }
+
+    /// `routing` with the calibration (trim, delay, polarity, EQ) of `earlier`, way by way. Wiring, crossovers and limiters
+    /// stay as they are now; refused when a way was added, removed or moved since, because its values are not its own.
+    static func restoringCalibration(
+        of earlier: SpeakerRoutingConfiguration, in routing: SpeakerRoutingConfiguration
+    ) throws -> SpeakerRoutingConfiguration {
+        let before = earlier.speakers.flatMap(\.ways)
+        guard before.map(\.id) == routing.speakers.flatMap({ $0.ways.map(\.id) }) else {
+            throw OutputGroupMeasurementIssue.writeBackMismatch
+        }
+        var next = routing
+        for s in next.speakers.indices {
+            for w in next.speakers[s].ways.indices {
+                var way = next.speakers[s].ways[w]
+                guard let old = before.first(where: { $0.id == way.id }), old.endpoint == way.endpoint else {
+                    throw OutputGroupMeasurementIssue.writeBackMismatch
+                }
+                way.trimDB = old.trimDB
+                way.delayMilliseconds = old.delayMilliseconds
+                way.polarityInverted = old.polarityInverted
+                way.eq = old.eq
+                next.speakers[s].ways[w] = way
+            }
         }
         return next
     }
@@ -144,8 +178,16 @@ enum OutputGroupMeasurement {
         return (try? band.validate()) == nil ? nil : band
     }
 
-    private static func replacing(_ sections: [RoutingEQSection], with bands: [OutputCalibrationEQBand]) -> [RoutingEQSection] {
-        sections.filter { band($0) == nil }
+    /// Replaces the first `count` calibration bands, the ones the profile held; any past its limit stay.
+    private static func replacing(
+        _ sections: [RoutingEQSection], first count: Int, with bands: [OutputCalibrationEQBand]
+    ) -> [RoutingEQSection] {
+        var held = 0
+        return sections.filter {
+            guard band($0) != nil, held < count else { return true }
+            held += 1
+            return false
+        }
             + bands.map { RoutingEQSection(type: peaking, frequencyHz: $0.frequencyHz, gainDB: $0.gainDB, q: $0.q) }
     }
 }
@@ -159,6 +201,8 @@ struct MeasurementOffsetCorrection: Equatable, Sendable {
     var offsetSeconds: Double = 0
     /// True when no aggregate offset is stored for the pair and rate, so the devices' reported latencies stand in.
     var isEstimated = false
+    /// The device the offset belongs to; nil for the reference device.
+    var deviceUID: String?
 
     static let none = MeasurementOffsetCorrection()
     static let estimatedWarning = "Offset estimated: measure for best sub alignment."
@@ -167,7 +211,8 @@ struct MeasurementOffsetCorrection: Equatable, Sendable {
 
     /// The offset against `other` instead of the reference device, for captures already aligned to `other`'s arrival.
     func relative(to other: MeasurementOffsetCorrection) -> MeasurementOffsetCorrection {
-        MeasurementOffsetCorrection(
+        if deviceUID == other.deviceUID { return .none } // one device: its offset cancels, whatever it is
+        return MeasurementOffsetCorrection(
             offsetSeconds: offsetSeconds - other.offsetSeconds, isEstimated: isEstimated || other.isEstimated)
     }
 
@@ -185,11 +230,11 @@ struct MeasurementOffsetCorrection: Equatable, Sendable {
         if deviceUID == referenceUID { return .none }
         if let measured = table?.aggregateOffsetSeconds(
             referenceUID: referenceUID, deviceUID: deviceUID, sampleRate: sampleRate) {
-            return MeasurementOffsetCorrection(offsetSeconds: measured)
+            return MeasurementOffsetCorrection(offsetSeconds: measured, deviceUID: deviceUID)
         }
         guard let device = reportedLatencySeconds(deviceUID), let reference = reportedLatencySeconds(referenceUID),
-              device.isFinite, reference.isFinite else { return MeasurementOffsetCorrection(isEstimated: true) }
-        return MeasurementOffsetCorrection(offsetSeconds: device - reference, isEstimated: true)
+              device.isFinite, reference.isFinite else { return MeasurementOffsetCorrection(isEstimated: true, deviceUID: deviceUID) }
+        return MeasurementOffsetCorrection(offsetSeconds: device - reference, isEstimated: true, deviceUID: deviceUID)
     }
 }
 

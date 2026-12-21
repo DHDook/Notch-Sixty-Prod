@@ -85,7 +85,8 @@ final class RoomCorrectionCalibrationController: ObservableObject {
     /// the dropouts of a take kept with a warning (stamped on its analysis).
     private var activeWatch: MeasurementTakeWatch?
     private var takeAttempt = 0
-    private var takeRequest: (output: AudioOutputDevice, input: AudioInputDevice, channel: Int)?
+    /// Makes the running measurement's transport again for a retake, on the route it started with.
+    private var makeTake: (() throws -> any RoomCorrectionCalibrationTransporting)?
     private var keptTakeDropouts: UInt64 = 0
 
     @Published private(set) var state: RoomCorrectionCalibrationState = .idle
@@ -362,6 +363,9 @@ final class RoomCorrectionCalibrationController: ObservableObject {
             throw RoomCorrectionCalibrationControllerError.invalidInputChannel(selectedInputChannelIndex)
         }
 
+        // A group that cannot be measured is refused before playback stops.
+        let route = try engine.measurementRoutePlan()
+
         do {
             if state == .idle {
                 try stateMachine.transition(to: .ready)
@@ -391,10 +395,11 @@ final class RoomCorrectionCalibrationController: ObservableObject {
                 program: program,
                 settlingSeconds: interPassSettlingSeconds
             )
-            let transport = try makeTransport(output, input, selectedInputChannelIndex, plan)
+            let make = transportMaker(route, output, input, selectedInputChannelIndex, plan)
+            let transport = try make()
             activePlan = plan
             activeTransport = transport
-            takeRequest = (output, input, selectedInputChannelIndex)
+            makeTake = make
             // E24 S13b (G7): the watch begins before the IOProc starts, so start-up dropouts count.
             activeWatch = dropoutWatcher.begin(ioDevice: transport.ioDeviceID)
             try transport.start()
@@ -445,30 +450,34 @@ final class RoomCorrectionCalibrationController: ObservableObject {
         return true
     }
 
-    /// Discards the finished take and plays the same plan again on a fresh transport.
     /// Left and right through the output group's speakers when one is active (E39 S6b), else today's stereo transport.
-    private func makeTransport(
-        _ output: AudioOutputDevice, _ input: AudioInputDevice, _ channel: Int, _ plan: RoomCorrectionMeasurementPlan
-    ) throws -> any RoomCorrectionCalibrationTransporting {
-        guard let route = try engine.measurementRoutePlan() else { return try transportFactory(output, input, channel, plan) }
-        return try OutputGroupStereoMeasurementTransport(
-            routePlan: route, outputs: engine.outputDevices, input: input, inputChannelIndex: channel, plan: plan,
-            offset: { [engine, groupLatencySeconds] physical in
-                engine.measurementOffset(
-                    ofPhysicalChannel: physical, routePlan: route, sampleRate: plan.program.sampleRate,
-                    latencySeconds: groupLatencySeconds)
-            },
-            factory: groupTransportFactory)
+    private func transportMaker(
+        _ route: LiveNChannelOutputRoutePlan?, _ output: AudioOutputDevice, _ input: AudioInputDevice, _ channel: Int,
+        _ plan: RoomCorrectionMeasurementPlan
+    ) -> () throws -> any RoomCorrectionCalibrationTransporting {
+        guard let route else { return { [transportFactory] in try transportFactory(output, input, channel, plan) } }
+        let outputs = engine.outputDevices
+        return { [engine, groupLatencySeconds, groupTransportFactory] in
+            try OutputGroupStereoMeasurementTransport(
+                routePlan: route, outputs: outputs, input: input, inputChannelIndex: channel, plan: plan,
+                offset: { physical in
+                    engine.measurementOffset(
+                        ofPhysicalChannel: physical, routePlan: route, sampleRate: plan.program.sampleRate,
+                        latencySeconds: groupLatencySeconds)
+                },
+                factory: groupTransportFactory)
+        }
     }
 
+    /// Discards the finished take and plays the same plan again on a fresh transport.
     private func retake(replacing transport: any RoomCorrectionCalibrationTransporting) throws {
         transport.cancel()
         activeTransport = nil
         do {
-            guard let request = takeRequest, let plan = activePlan else {
+            guard let makeTake else {
                 throw RoomCorrectionCalibrationControllerError.measurementNotActive
             }
-            let next = try makeTransport(request.output, request.input, request.channel, plan)
+            let next = try makeTake()
             activeTransport = next
             takeAttempt += 1
             // E24 S13b (G7): the watch begins before the IOProc starts, so start-up dropouts count.

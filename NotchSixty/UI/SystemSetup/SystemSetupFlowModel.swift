@@ -475,6 +475,13 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     /// session's mono-bass and feed calibration. Throws a user-readable reason when the arrangement cannot be used.
     private func applyArrangement() throws {
         guard let arrangement = flow.choices.arrangement, let base = flow.snapshot else { return }
+        // E39 S6b: applying writes a group's speakers anew, so a trial on the old ones ends first and its snapshot goes.
+        if engine.activeOutputGroup != nil {
+            if flow.choices.bassApplied { revertBass() }
+            if flow.choices.alignmentApplied { revertAlignment() }
+            settingsBeforeBass = nil
+            settingsBeforeAlignment = nil
+        }
         try SystemArrangementApplier.apply(
             arrangement, base: base, topologyPreset: topologyPreset, profiles: profiles, engine: engine,
             allowsOutputGroups: outputGroupsEnabled)
@@ -948,8 +955,13 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         }
         do {
             // The snapshot's wiring is from before the flow; a group's speakers stay, only their calibration goes back.
-            if profiles.engine.activeOutputGroup != nil {
-                if let before = settingsBeforeAlignment { try profiles.restoreMeasurementCalibration(before) }
+            if engine.activeOutputGroup != nil {
+                if flow.choices.bassApplied { revertBass() } // applied on top of the alignment
+                guard let before = settingsBeforeAlignment else {
+                    message = "This alignment was applied before the setup was reopened. Cancel restores the previous settings."
+                    return
+                }
+                try profiles.restoreMeasurementCalibration(before)
             } else {
                 try profiles.replaceSelectedSystemOutputDeviceProfile(snapshot.outputDeviceProfile)
             }
@@ -1324,7 +1336,6 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     ) async throws -> RoomCorrectionLaneInstall? {
         let timingOnly = kind == .timingOnly
         guard let rate = flow.choices.sampleRate,
-              let output = engine.measurementOutputDevice,
               let routePlan = try profiles.measurementLaneRoutePlan() else { return nil }
         guard let shape = UnifiedGraphLayoutShape(roles: routePlan.programLayout.roles) else { return nil }
         let included = calibration.seats.filter { $0.included && $0.weight > 0 }
