@@ -803,7 +803,7 @@ graduated in its last slice, and is added to this section by its first slice PR.
   - I15 IMD and DFD (owner admitted 17 Dec 2026; planned 20 Dec 2026, Q44–Q51 open; `docs/epics/E38.md` I15)
     - [x] S34 `e38/imd-core` (low-risk: offline measure maths, measure ABI append-only): SMPTE and DFD two-tone generate and analyse at the eight rates
     - [x] S35 `e38/imd-series` (needs-owner: Lab stimulus at level): IMD and DFD per step in the Distortion vs level card; `e38.imd` added off
-    - [ ] S36 `e38/imd-per-driver-ship` (needs-owner: protected per-way render): per-driver IMD through the crossover, end-to-end test, `e38.imd` graduated
+    - [x] S36 `e38/imd-per-driver-ship` (needs-owner: protected per-way render): per-driver IMD through the crossover, end-to-end test, `e38.imd` graduated
   - I16 Measuring with music or noise (owner admitted 17 Dec 2026; planned 20 Dec 2026; `docs/epics/E38.md` I16)
     - [x] S37 `e38/measure-with-music-core` (low-risk: offline measure maths, measure ABI append-only): dual-channel FFT H1, coherence, confidence, noise verdicts, offline resampler
     - [x] S38 `e38/measure-with-music-take` (needs-owner: program material through the calibration transport): Measure with music sheet, take, save; `e38.measure-with-music` added off

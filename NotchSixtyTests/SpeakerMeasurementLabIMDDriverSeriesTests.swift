@@ -158,6 +158,19 @@ final class SpeakerMeasurementLabIMDDriverSeriesTests: XCTestCase {
         }
     }
 
+    /// Graduation end-to-end: with the shipped default the Lab offers the driver series, the draft builds it, the
+    /// planner renders it through the way, and the analysis of a distorting driver fills IMD or DFD for the card.
+    func testGraduatedFlagDrivesTheProductionDriverSeriesEndToEnd() throws {
+        try requireGraduated(.imd)
+        XCTAssertTrue(FeatureFlags().isEnabled(.imd))
+        var draft = SpeakerMeasurementLabProtocolDraft()
+        draft.applyModeDefaults(.driverNearField)
+        draft.routedWayID = UUID()
+        draft.measuresDistortionVsLevel = true
+        XCTAssertFalse(try draft.makeProtocols().isEmpty)
+        try testPolynomialDriverGivesDFDAndNoSMPTEThroughTheSeriesAnalysis()
+    }
+
     func testDriverDraftBuildsTheProtectedLevelsOnlyAndStopsOnTHD() throws {
         var draft = SpeakerMeasurementLabProtocolDraft()
         draft.applyModeDefaults(.driverNearField)
