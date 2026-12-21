@@ -454,6 +454,33 @@ static void testMusicSources(double fs) {
     CHECK(n60_measure_music_pink(fs, seconds, 7, a.data(), 10, &n) == N60_MEASURE_ERR_CAPACITY && n == want, "pink capacity");
 }
 
+static void testRangeCoverage(double fs) {
+    const double top = std::min(20000.0, 0.45 * fs);
+    // Full band: covered; sparse treble (nothing above 6 kHz): under the Q49 threshold; and the exact boundary behaviour.
+    n60_measure_dualfft_range full[1] = {{10.0, 20000.0}};
+    CHECK(n60_measure_range_coverage(full, 1, 30.0, top) == 1.0, "%.0f full coverage", fs);
+    n60_measure_dualfft_range sparse[1] = {{10.0, 6000.0}};
+    const double c = n60_measure_range_coverage(sparse, 1, 30.0, top);
+    CHECK(c < N60_MEASURE_MUSIC_COVERAGE_MIN && c > 0.5, "%.0f sparse coverage %.3f", fs, c);
+    n60_measure_dualfft_range holey[2] = {{500.0, top}, {10.0, 400.0}};  // unsorted, a 400..500 Hz hole of 0.32 octave
+    const double h = n60_measure_range_coverage(holey, 2, 30.0, top);
+    CHECK(h >= N60_MEASURE_MUSIC_COVERAGE_MIN && h < 1.0, "%.0f small hole %.3f", fs, h);
+    CHECK(n60_measure_range_coverage(nullptr, 0, 30.0, top) == 0.0, "no ranges");
+    CHECK(n60_measure_range_coverage(full, 1, 0.0, top) == 0.0 && n60_measure_range_coverage(full, 1, 100.0, 50.0) == 0.0, "bad band");
+    CHECK(n60_measure_range_coverage(nullptr, 1, 30.0, top) == 0.0, "null with count");
+    // Gaps are the complement, ascending, and a second call sizes the buffer.
+    n60_measure_dualfft_range g[8];
+    int32_t n = n60_measure_range_gaps(holey, 2, 20.0, top, g, 8);
+    CHECK(n == 1 && g[0].low_hz == 400.0 && g[0].high_hz == 500.0, "%.0f gaps %d", fs, n);
+    CHECK(n60_measure_range_gaps(holey, 2, 20.0, top, nullptr, 0) == 1, "count only");
+    n = n60_measure_range_gaps(sparse, 1, 20.0, top, g, 8);
+    CHECK(n == 1 && g[0].low_hz == 6000.0 && g[0].high_hz == top, "%.0f sparse gap", fs);
+    n = n60_measure_range_gaps(nullptr, 0, 20.0, top, g, 8);
+    CHECK(n == 1 && g[0].low_hz == 20.0 && g[0].high_hz == top, "no ranges is one gap");
+    CHECK(n60_measure_range_gaps(full, 1, 20.0, top, g, 8) == 0, "no gaps");
+    CHECK(n60_measure_range_gaps(full, 1, -1.0, top, g, 8) == N60_MEASURE_ERR_ARGUMENT, "bad gap band");
+}
+
 int main() {
     for (double fs : kRates) {
         testRoom(fs);
@@ -463,6 +490,7 @@ int main() {
         testDrift(fs, -100.0);
         testNoise(fs);
         testMusicSources(fs);
+        testRangeCoverage(fs);
     }
     testResampler(44100, 384000);
     testResampler(384000, 44100);

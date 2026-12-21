@@ -465,4 +465,40 @@ double n60_measure_dualfft_coverage(const n60_measure_dualfft_result *result, do
     return static_cast<double>(covered) / points;
 }
 
+double n60_measure_range_coverage(const n60_measure_dualfft_range *ranges, uint32_t count, double low_hz, double high_hz) {
+    if (!(std::isfinite(low_hz) && std::isfinite(high_hz) && low_hz > 0.0 && high_hz > low_hz)) return 0.0;
+    if (ranges == nullptr && count > 0) return 0.0;
+    const int points = std::max(2, static_cast<int>(std::ceil(std::log2(high_hz / low_hz) * 24.0)) + 1);
+    int covered = 0;
+    for (int i = 0; i < points; ++i) {
+        const double f = low_hz * std::pow(high_hz / low_hz, static_cast<double>(i) / (points - 1));
+        for (uint32_t r = 0; r < count; ++r) {
+            if (f >= ranges[r].low_hz && f <= ranges[r].high_hz) { ++covered; break; }
+        }
+    }
+    return static_cast<double>(covered) / points;
+}
+
+int32_t n60_measure_range_gaps(const n60_measure_dualfft_range *ranges, uint32_t count, double low_hz, double high_hz,
+                               n60_measure_dualfft_range *out, uint32_t capacity) {
+    if (!(std::isfinite(low_hz) && std::isfinite(high_hz) && low_hz > 0.0 && high_hz > low_hz)) return N60_MEASURE_ERR_ARGUMENT;
+    if ((ranges == nullptr && count > 0) || (out == nullptr && capacity > 0)) return N60_MEASURE_ERR_ARGUMENT;
+    std::vector<n60_measure_dualfft_range> sorted(ranges, ranges + count);
+    std::stable_sort(sorted.begin(), sorted.end(),
+                     [](const n60_measure_dualfft_range &a, const n60_measure_dualfft_range &b) { return a.low_hz < b.low_hz; });
+    uint32_t found = 0;
+    auto emit = [&](double lo, double hi) {
+        if (found < capacity) out[found] = {lo, hi};
+        ++found;
+    };
+    double cursor = low_hz;
+    for (const auto &range : sorted) {
+        if (range.low_hz > cursor) emit(cursor, std::min(range.low_hz, high_hz));
+        cursor = std::max(cursor, range.high_hz);
+        if (cursor >= high_hz) break;
+    }
+    if (cursor < high_hz) emit(cursor, high_hz);
+    return static_cast<int32_t>(found);
+}
+
 }  // extern "C"

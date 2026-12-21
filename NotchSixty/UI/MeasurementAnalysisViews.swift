@@ -169,6 +169,10 @@ struct MeasurementAnalysisCard: View {
                     .font(DesignType.label.font).foregroundStyle(.secondary)
             } else {
                 VStack(alignment: .leading, spacing: DesignSpacing.l.pt) {
+                    if let response = source?.response, let confidence = source?.confidence, response.magnitudeDB.count > 1 {
+                        Text("Response (grey where it is not trustworthy)").font(DesignType.sectionTitle.font)
+                        MeasurementShadedResponsePlot(response: response, confidence: confidence, height: 140)
+                    }
                     if let gated { Text("Impulse response and gate").font(DesignType.sectionTitle.font); MeasurementGatedPlotView(plot: gated) }
                     if let waterfall { Text("Waterfall").font(DesignType.sectionTitle.font); MeasurementWaterfallView(waterfall: waterfall) }
                     if let spectrogram { Text("Spectrogram").font(DesignType.sectionTitle.font); MeasurementSpectrogramView(spectrogram: spectrogram) }

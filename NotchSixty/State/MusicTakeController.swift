@@ -236,7 +236,10 @@ final class MusicTakeController: ObservableObject {
             frequenciesHz: analysis.frequenciesHz, magnitudeDB: analysis.magnitudeDB, phaseRadians: nil)
         record.quality.sweepComplete = true
         record.quality.driftPPM = analysis.confidence.driftPPM
-        record.quality.directArrivalSeconds = analysis.confidence.delaySamples / program.sampleRate
+        // The stored impulse response has `removedSamples` taken off its front (G143): its direct arrival is at index
+        // delay - removed, which is what every impulse-response consumer reads `directArrivalSeconds` as.
+        record.quality.directArrivalSeconds =
+            max(0, analysis.confidence.delaySamples - Double(analysis.confidence.removedSamples)) / program.sampleRate
         record.quality.warnings = warnings
         var confidence = analysis.confidence
         confidence.captureStamp = environment.captureStamp
