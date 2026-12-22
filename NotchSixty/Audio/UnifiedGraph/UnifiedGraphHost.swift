@@ -355,9 +355,10 @@ final class UnifiedGraphHost: @unchecked Sendable {
 
     /// Step 1, any thread: what a publish of `requested` would build, or nil when `apply` would post parameters or change
     /// nothing (no build needed). A spec the core would refuse throws here (`n60_graph_validate`, E23 S6b) and leaves any
-    /// build in flight alone; an accepted one takes a new generation, which supersedes any build in flight.
+    /// build in flight alone; an accepted one takes a new generation, which supersedes any build in flight. `buildsOffCaller`:
+    /// the caller hands the plan to `buildOffCaller` next.
     func planPreparedPublish(
-        _ requested: UnifiedGraphSpec, linearFade: Bool = false, onlyAtEqualDelay: Bool = false
+        _ requested: UnifiedGraphSpec, linearFade: Bool = false, onlyAtEqualDelay: Bool = false, buildsOffCaller: Bool = false
     ) throws -> UnifiedGraphPreparedPublish.Plan? {
         lock.lock(); defer { lock.unlock() }
         guard graph != nil else { throw UnifiedGraphError.invalidConfiguration("graph released") }
@@ -368,6 +369,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
         let status = adjusted.withDescription { n60_graph_validate($0) }
         guard status == N60_STATUS_OK else { throw UnifiedGraphError.coreStatus(status.rawValue) }
         preparedGeneration &+= 1
+        if buildsOffCaller { generationBuilding = preparedGeneration }
         let requestedLaw = Self.requestedLaw(linearFade, onlyAtEqualDelay)
         let law = fadeLawLocked(for: adjusted, requested: requestedLaw)
         unheardBuild = (adjusted, law)
@@ -385,7 +387,13 @@ final class UnifiedGraphHost: @unchecked Sendable {
         guard let graph else { throw UnifiedGraphError.invalidConfiguration("graph released") }
         guard prepared.plan.generation == preparedGeneration else { return .superseded }
         guard adjustedLocked(prepared.plan.requested) == prepared.plan.adjusted, let raw = prepared.take() else {
-            let result = try applyLocked(prepared.plan.requested, requestedLaw: prepared.plan.requestedLaw, law: prepared.plan.law)
+            // A head turn made while this built is newer than the pose in the plan, and goes out with the edit (E31 G43).
+            var requested = prepared.plan.requested
+            if let livePose = binauralPoseLocked(spec), binauralPoseLocked(requested) != nil,
+               let index = requested.stages.firstIndex(where: { $0.stageId == N60_LSTAGE_BINAURAL }) {
+                requested.stages[index].params.replaceSubrange(0..<3, with: livePose)
+            }
+            let result = try applyLocked(requested, requestedLaw: prepared.plan.requestedLaw, law: prepared.plan.law)
             unheardBuild = nil
             preparedGeneration &+= 1  // one swap per plan
             retuneParallelRenderLocked()
@@ -473,7 +481,8 @@ final class UnifiedGraphHost: @unchecked Sendable {
     ) throws -> UnifiedGraphApplyResult {
         if let held = try holdInBatch(newSpec) { return held }
         guard newSpec.parameterFloatCount >= offCallerBuildFloats,
-              let plan = try planPreparedPublish(newSpec, linearFade: linearFade, onlyAtEqualDelay: onlyAtEqualDelay) else {
+              let plan = try planPreparedPublish(
+                  newSpec, linearFade: linearFade, onlyAtEqualDelay: onlyAtEqualDelay, buildsOffCaller: true) else {
             return try apply(newSpec, linearFade: linearFade, onlyAtEqualDelay: onlyAtEqualDelay)
         }
         buildOffCaller(plan, completion: completion)
@@ -494,6 +503,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
             do {
                 // A plan superseded while it queued is not built (bounds the work a burst of edits leaves behind).
                 guard isCurrentPlan(plan) else {
+                    noLongerBuilding(plan)
                     completion?(.success(.superseded))
                     deferredBuildFinished()
                     return
@@ -507,9 +517,21 @@ final class UnifiedGraphHost: @unchecked Sendable {
             } catch {
                 outcome = .failure(error)
             }
+            noLongerBuilding(plan)
             completion?(outcome)
             deferredBuildFinished()
         }
+    }
+
+    /// The generation of the newest build planned for `buildOffCaller` that has not ended, set with its plan. Under the lock.
+    private var generationBuilding: UInt64?
+
+    /// True while a build is in flight that nothing has superseded: it will swap in, or fail and be repaired. Under the lock.
+    private var currentBuildInFlightLocked: Bool { generationBuilding == preparedGeneration }
+
+    private func noLongerBuilding(_ plan: UnifiedGraphPreparedPublish.Plan) {
+        lock.lock(); defer { lock.unlock() }
+        if generationBuilding == plan.generation { generationBuilding = nil }
     }
 
     /// The queue `applyOffCaller` builds and swaps on (concurrent: builds for different hosts run side by side; one host's
@@ -616,6 +638,9 @@ final class UnifiedGraphHost: @unchecked Sendable {
     private var batchDepth = 0
     /// The last spec an `apply` or `applyOffCaller` handed in while a batch was open (validated, not yet published).
     private var batchedSpec: UnifiedGraphSpec?
+    /// The output dither changed while the open batch held no spec (E31 S7 part 4, G40). The batch then has no edit of its
+    /// own, so it must not hold the running spec: that would replace an edit still building.
+    private var batchedDitherOnly = false
     /// Spec applies that reached the render side (a spec parameter post, a publish, a prepared swap), under the lock. Live
     /// posts outside a spec apply (head pose, listen, solo, shed, input overs) are not counted.
     private var graphChanges: UInt64 = 0
@@ -635,7 +660,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
     func beginPublishBatch() -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard graph != nil, retained == nil else { return false }
-        if batchDepth == 0 { batchedSpec = nil }
+        if batchDepth == 0 { batchedSpec = nil; batchedDitherOnly = false }
         batchDepth += 1
         return true
     }
@@ -644,7 +669,9 @@ final class UnifiedGraphHost: @unchecked Sendable {
     /// (old * (1 - t) + new * t over the core's 20 ms rebuild fade: both graphs carry the same programme, so the linear law
     /// neither swells nor steps; a build the batch overtook before it played can weaken the law, `fadeLawLocked`). It is a rebuild even when only parameters changed, so no parameter ramps through the states
     /// between the old and new configuration. A batch that held nothing, or whose last spec is the running one, publishes
-    /// nothing. A light spec publishes on the calling thread; a heavy one (`offCallerBuildFloats`, as `applyOffCaller`)
+    /// nothing. One in which only the output dither changed publishes the running spec with it, unless a build is in flight:
+    /// that build brings the new dither when it swaps in (`applyPrepared`), or its repair does when it fails, so the edit it
+    /// carries is kept and there is one fade (G40). A light spec publishes on the calling thread; a heavy one (`offCallerBuildFloats`, as `applyOffCaller`)
     /// builds off it and returns `.building`; `completion` (any thread, never synchronously) then gets the outcome and the
     /// plan (its `requested` is the held spec), so a failure can be published again in step. Throws, leaving the old graph rendering, when the core refuses.
     @discardableResult
@@ -654,7 +681,11 @@ final class UnifiedGraphHost: @unchecked Sendable {
         lock.lock()
         guard batchDepth > 0 else { lock.unlock(); return .unchanged }
         batchDepth -= 1
-        guard batchDepth == 0, let held = batchedSpec else { lock.unlock(); return batchDepth > 0 ? .batched : .unchanged }
+        guard batchDepth == 0 else { lock.unlock(); return .batched }
+        // The running spec is read here, not when the dither changed: a build may have swapped in since.
+        let ditherOnly = batchedSpec == nil && batchedDitherOnly && !currentBuildInFlightLocked && adjustedLocked(spec) != spec
+        batchedDitherOnly = false
+        guard let held = batchedSpec ?? (ditherOnly ? spec : nil) else { lock.unlock(); return .unchanged }
         batchedSpec = nil
         guard let graph else { lock.unlock(); return .unchanged }  // released while the batch was open: nothing renders
         preparedGeneration &+= 1  // supersedes a build in flight from before the batch
@@ -666,6 +697,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
             let plan = UnifiedGraphPreparedPublish.Plan(
                 requested: held, adjusted: newSpec, requestedLaw: .linear, law: law, generation: preparedGeneration)
             unheardBuild = (newSpec, law)
+            generationBuilding = preparedGeneration
             lock.unlock()
             buildOffCaller(plan) { outcome in completion?(outcome, plan) }
             return .building
@@ -1006,14 +1038,15 @@ final class UnifiedGraphHost: @unchecked Sendable {
         let previous = ditherGroups
         ditherGroups = groups
         if batchDepth > 0 {
-            // E31 S7 part 2b: the batch's one publish carries the new dither (folded in by `adjustedLocked`).
-            let base = batchedSpec ?? spec
+            // E31 S7 part 2b: the batch's one publish carries the new dither (folded in by `adjustedLocked`), or the build in
+            // flight does when the batch holds nothing (G40, `endPublishBatch`).
+            let base = batchedSpec ?? (currentBuildInFlightLocked ? unheardBuild?.spec : nil) ?? spec
             let status = adjustedLocked(base).withDescription { n60_graph_validate($0) }
             guard status == N60_STATUS_OK else {
                 ditherGroups = previous
                 throw UnifiedGraphError.coreStatus(status.rawValue)
             }
-            batchedSpec = base
+            batchedDitherOnly = true
             return
         }
         do { _ = try applyLocked(spec) } catch {

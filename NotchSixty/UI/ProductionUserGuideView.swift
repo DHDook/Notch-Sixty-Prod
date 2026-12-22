@@ -343,7 +343,7 @@ enum ProductionUserGuideCatalog {
             title: "Meters",
             summary: "Peak/RMS, true peak, spectrum, phase correlation, crest factor and other production analysis.",
             systemImage: "chart.xyaxis.line",
-            keywords: ["meters", "RMS", "peak", "true peak", "RTA", "spectrum", "phase correlation", "crest factor"],
+            keywords: ["meters", "RMS", "peak", "true peak", "RTA", "spectrum", "phase correlation", "crest factor", "signal path", "latency", "headroom", "bit-exact", "snapshot", "undo", "redo"],
             sections: [
                 section(
                     "interpret",
@@ -351,6 +351,15 @@ enum ProductionUserGuideCatalog {
                     [
                         "Peak and true-peak meters answer different questions: sample peak reports stored sample magnitude, while true peak estimates the reconstructed waveform between samples.",
                         "RMS and spectrum views describe energy distribution. Phase correlation is most useful as a warning about stereo compatibility; it does not by itself tell you whether a mix sounds wide or natural."
+                    ]
+                ),
+                section(
+                    "signal-path",
+                    "Signal path, snapshots and undo",
+                    [
+                        "The Signal path page lists every stage the sound passes, in order, with its latency, gain and headroom, the total delay Notch Sixty adds, and whether the output is bit-exact. Peak margin is how far the loudest peak stayed below full scale since the chain last changed.",
+                        "A snapshot on that page keeps the current sound and speaker setup. Restoring one saves the current setup first, so you can go back. Blind Listening can compare snapshots.",
+                        "Undo and Redo in the Edit menu step through changes on the page that is open. If a step cannot be put back, the page says why and keeps the current value."
                     ]
                 )
             ],

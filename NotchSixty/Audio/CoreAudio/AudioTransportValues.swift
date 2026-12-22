@@ -238,7 +238,7 @@ struct AudioStartupGatePolicy: Equatable, Sendable {
 
 /// E23 S9 part 2 (G103): the stereo session's graph publication counters (guarded by the session's refresh lock). Each
 /// `publishDSPGraph` counts once. One that applies in step counts when it returns. One that builds off the caller counts
-/// when the build ends: swapped in, a publication; superseded, nothing (the later publish counts); failed, a failure,
+/// when the build ends: swapped in, a publication; superseded, whatever `DeferredBuildLedger` decides; failed, a failure,
 /// unless the synchronous republish of the committed state succeeds, which is a publication. A deferred build started by
 /// any other refresh (analyser taps, the headphone profile) counts only a failure that the republish could not repair.
 struct GraphPublicationTally: Equatable, Sendable {
@@ -274,9 +274,77 @@ struct GraphPublicationTally: Equatable, Sendable {
     }
 }
 
+/// E31 S7 part 4 (G32): the graph builds that run off the caller, and which publication accounts for each. Guarded by the
+/// stereo session's refresh lock. A counted build that a later publish replaces needs no count of its own: that publish
+/// counts. One that a refresh nobody counts replaces (analyser taps, the headphone profile, a tone) does, because that
+/// refresh renders the edit: it is counted once, when the refresh has rendered it. A batch that ends with the graph
+/// unchanged rendered nothing, so it settles the edit it replaced without a count.
+struct DeferredBuildLedger: Equatable, Sendable {
+    struct Build: Equatable, Sendable {
+        var counted: Bool
+        /// An uncounted refresh rendered this build's edit while it was still being built.
+        var carried = false
+        /// `settled` when this build started: what it renders, and so may count, are the edits after that one. A publish that
+        /// comes between its swap and its report on the main thread does not change that.
+        var after: UInt64 = 0
+    }
+
+    private(set) var building: [UInt64: Build] = [:]
+    /// The newest refresh that accounts for itself and for every edit before it.
+    private(set) var settled: UInt64 = 0
+
+    mutating func started(_ serial: UInt64, counted: Bool) {
+        building[serial] = Build(counted: counted, after: settled)
+        if counted { accounted(serial) }
+    }
+
+    /// The refresh `serial` counts as a publication or a failure of its own.
+    mutating func accounted(_ serial: UInt64) { settled = max(settled, serial) }
+
+    /// An uncounted refresh rendered in step, or its build (`build`) swapped in: the newest counted build before it went out
+    /// with it.
+    mutating func rendered(_ serial: UInt64, _ build: Build? = nil) {
+        let after = build?.after ?? settled
+        guard let edit = building.filter({ $0.key < serial && $0.key >= after && $0.value.counted }).keys.max() else { return }
+        building[edit]?.carried = true
+    }
+
+    /// The build `serial` ended; nil when the ledger did not know it.
+    mutating func ended(_ serial: UInt64) -> Build? { building.removeValue(forKey: serial) }
+
+    /// The build `serial` ended with the graph as it was, so every edit up to it renders already or changed nothing. A build
+    /// that started after its swap and before its report renders, and so may count, only the edits after it (G42).
+    mutating func endedUnchanged(_ serial: UInt64) {
+        accounted(serial)
+        for (later, build) in building where later > serial { building[later]?.after = max(build.after, serial) }
+    }
+
+    /// A build that ended superseded: true when its edit went out uncounted and is to be counted now. An edit that is not
+    /// known to have gone out is handed on.
+    mutating func superseded(_ serial: UInt64, _ build: Build, held: inout HeldGraphPublication?) -> Bool {
+        guard build.counted else { return false }
+        if build.carried { return true }
+        handOn(serial, held: &held)
+        return false
+    }
+
+    /// Gives the edit of the ended build `serial` to what renders it: the oldest build that started after it with no publish
+    /// between (which may have swapped in already, its report still on the way; if it is superseded it hands the edit on
+    /// again), or the open publish batch. With neither, the publish that settled it counted for it.
+    mutating func handOn(_ serial: UInt64, held: inout HeldGraphPublication?) {
+        if let next = building.filter({ $0.key > serial && $0.value.after <= serial }).keys.min() {
+            building[next]?.counted = true
+            accounted(next)
+        } else if settled <= serial, held != nil {
+            held?.counted = true
+        }
+    }
+}
+
 /// E31 S7 part 3 (G30): a stereo session refresh whose spec an open publish batch holds. Nothing renders it yet, so its
 /// lane taps and its publication count wait here until the batch closes. A later refresh in the same batch replaces the
-/// serial and taps, and `counted` stays true once any of them came from `publishDSPGraph`: the batch is one publication.
+/// serial and taps, and `counted` stays true once any of them came from `publishDSPGraph`: the batch is one publication. It
+/// also turns true when the batch carries an edit whose own build it replaced (`DeferredBuildLedger`, G32).
 struct HeldGraphPublication: Equatable, Sendable {
     var serial: UInt64
     var laneTapFrames: UInt32
