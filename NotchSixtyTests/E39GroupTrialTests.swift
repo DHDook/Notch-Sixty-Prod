@@ -373,8 +373,17 @@ final class E39GroupTrialTests: XCTestCase {
         XCTAssertNotEqual(rig.engine.speakerRoutingConfiguration, aligned, "the file refused the way back too")
         XCTAssertTrue(rig.model.choices.bassApplied)
         XCTAssertTrue((rig.model.message ?? "").contains("Press Revert"), rig.model.message ?? "none")
+        rig.model.next()
+        XCTAssertEqual(rig.model.step, .bass, "a half applied step is not carried on")
+        let half = rig.engine.speakerRoutingConfiguration
+        await rig.model.applyBass()
+        XCTAssertEqual(rig.engine.speakerRoutingConfiguration, half, "Apply again first takes the levels off, which still fails")
 
         try FileManager.default.removeItem(at: file)
+        await rig.model.applyBass()
+        XCTAssertTrue(rig.model.choices.bassApplied, rig.model.message ?? "")
+        XCTAssertNotEqual(rig.engine.roomCorrectionConfiguration, room)
+        try assertRelaunches(rig, "bass applied again")
         rig.model.revertBass()
         XCTAssertFalse(rig.model.choices.bassApplied, rig.model.message ?? "")
         XCTAssertEqual(rig.engine.speakerRoutingConfiguration, aligned)
@@ -448,8 +457,7 @@ final class E39GroupTrialTests: XCTestCase {
                 ("correction", { await model.applyCorrection() }), ("revert correction", { model.revertCorrection() })]
             if bassApplied { steps.append(("revert bass", { model.revertBass() })) }
             if corrected {
-                steps.append(("keep A", { model.keepABXCandidate(.minimumPhase) }))
-                steps.append(("keep B", { model.keepABXCandidate(.mixedPhase) }))
+                steps.append(("keep A", { model.keepABXCandidate(.minimumPhase); XCTAssertNil(model.abx, label) }))
                 steps.append(("cancelled verification", {
                     model.runVerification()
                     model.cancelVerification()
@@ -466,6 +474,38 @@ final class E39GroupTrialTests: XCTestCase {
                 assertRefused(name)
             }
         }
+    }
+
+    /// The group's system is deleted while the correction is being designed: the design is not written to the next one.
+    func testACorrectionDesignedWhileTheSystemChangesIsNotApplied() async throws {
+        let rig = try rig()
+        defer { rig.tearDown() }
+        let model = rig.model
+        try rig.profiles.replaceSelectedSystemSpeakerRouting(XCTUnwrap(SpeakerRoutingTemplate.twoWay.build(
+            mains: [.init(lane: 0, name: "Left", endpoints: [ep(Self.first, 0), ep(Self.first, 1)])], crossoverHz: [2_000])))
+        _ = rig.profiles.saveCurrentSystemProfile(named: "Group")
+        try rig.profiles.replaceSelectedSystemSpeakerRouting(nil)
+        begin(rig)
+        model.addOutputDevice(uid: Self.second)
+        walk(rig, bass: .dspToSubOutputs, "mid design")
+        await measureAndAlign(rig, "mid design")
+        await applyBass(rig, "mid design")
+        model.next()
+        model.prepareCorrection()
+        let room = rig.engine.roomCorrectionConfiguration
+        let target = model.roomProjects.project?.modifiedAt
+        let apply = Task { await model.applyCorrection() }
+        for _ in 0..<10_000 where model.roomProjects.project?.modifiedAt == target { await Task.yield() }
+        XCTAssertNotEqual(model.roomProjects.project?.modifiedAt, target, "the design has started")
+        XCTAssertFalse(model.choices.correctionApplied)
+        rig.profiles.deleteSelectedSystemProfile()
+        XCTAssertNotNil(rig.profiles.storedCrossoverBlock)
+        let stored = rig.profiles.selectedSystemProfile?.state
+        await apply.value
+        XCTAssertFalse(model.choices.correctionApplied)
+        XCTAssertTrue((model.message ?? "").contains("is not loaded"), model.message ?? "none")
+        XCTAssertEqual(rig.engine.roomCorrectionConfiguration, room)
+        XCTAssertEqual(rig.profiles.selectedSystemProfile?.state, stored)
     }
 
     /// With the flag off the same calls go to the output device profile, one undo step each way, group stored or not.

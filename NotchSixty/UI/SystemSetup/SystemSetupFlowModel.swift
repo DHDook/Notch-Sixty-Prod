@@ -306,6 +306,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
                 prepareCorrection()
                 await applyCorrection()
             }
+            if bassIsIncomplete { persistSession(); return } // the message says to press Revert
             let applied: Bool
             switch stage {
             case .alignment: applied = flow.choices.alignmentApplied
@@ -1136,8 +1137,16 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         } catch { message = "Restoring the previous bass settings failed: \(error.localizedDescription)" }
     }
 
+    /// E39 S6b: a group's bass levels are stored but its room lanes are not, and the levels could not be taken back.
+    /// Revert or Apply clears it; until then the setup does not go on.
+    private var bassIsIncomplete = false
+
     func applyBass() async {
         if bassStepMode == .monoBass { applyMonoBass(); return }
+        if bassIsIncomplete {
+            revertBass()
+            guard !bassIsIncomplete else { return }
+        }
         guard let bass, let profile = profiles.measurementProfile else {
             message = calibration.outputGroupRefusal ?? "Work out the bass design first."
             return
@@ -1159,6 +1168,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
                         settingsBeforeBass = before
                         roomBeforeBass = roomBefore
                         bassLanePlan = plan
+                        bassIsIncomplete = true
                         flow.choices.bassApplied = true
                         message = "The bass settings could not be completed or taken back. Press Revert to try again: \(undo.localizedDescription)"
                         return
@@ -1194,6 +1204,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             bassLanePlan = nil
             roomBeforeBass = nil
             settingsBeforeBass = nil
+            bassIsIncomplete = false
             flow.choices.bassApplied = false
         } catch {
             message = "Restoring the previous bass settings failed: \(error.localizedDescription)"
@@ -1763,7 +1774,11 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     /// Keeping the applied design changes nothing. Keeping the other one writes its install as Apply does, clears the
     /// verification and returns to Verify, because that design has not been verified.
     func keepABXCandidate(_ kind: SystemSetupDesignKind) {
-        do { try profiles.requireGroupCrossoverLoaded() } catch { message = error.localizedDescription; return }
+        do { try profiles.requireGroupCrossoverLoaded() } catch {
+            closeABX() // the message shows behind the sheet
+            message = error.localizedDescription
+            return
+        }
         if abxIsTimingOnly {
             keepTimingOnlyABXCandidate(keepTimingOnly: kind == .mixedPhase)
             return
@@ -1888,6 +1903,10 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     }
 
     func next() {
+        if flow.step == .bass, bassIsIncomplete {
+            message = "The bass settings are only partly applied. Press Revert, or Apply again."
+            return
+        }
         do {
             // The arrangement (with its crossover) is applied when Speakers is left, so Levels by ear plays through it.
             if flow.step == .topology { try applyArrangement() }
