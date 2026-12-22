@@ -384,6 +384,24 @@ final class LocalAPINetworkTests: XCTestCase {
             certificateStore: store, hostName: "test-mac.local", terminationName: Self.quitName)
     }
 
+    /// E40 S3: a quit notice stops the listener whichever thread posts it (at once from the main thread).
+    func testAQuitNoticeFromAnyThreadStopsTheListener() async throws {
+        for background in [false, true] {
+            let api = controller()
+            api.startIfEnabled()
+            await api.waitUntilSettled()
+            XCTAssertNotNil(api.boundPort)
+            if background {
+                let name = Self.quitName
+                await Task.detached { NotificationCenter.default.post(name: name, object: nil) }.value
+                for _ in 0..<500 where api.boundPort != nil { try await Task.sleep(for: .milliseconds(5)) }
+            } else {
+                NotificationCenter.default.post(name: Self.quitName, object: nil)
+            }
+            XCTAssertNil(api.boundPort)
+        }
+    }
+
     func testTheLANSwitchIsOffByDefaultAndNeedsTheLocalAPI() async {
         let api = controller(lan: false)
         api.startIfEnabled()

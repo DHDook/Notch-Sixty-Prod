@@ -155,8 +155,10 @@ final class OutputDitherFollower {
     private let laneCount: Int
     private weak var host: UnifiedGraphHost?
     private let queue = DispatchQueue(label: "com.notchsixty.dither-format", qos: .utility)
-    private var listened: [(AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
+    private var listened: [(AudioObjectID, AudioObjectPropertyAddress, AudioPropertyListener)] = []
     private let reader: (AudioDeviceID) -> [OutputStreamFormat]
+    private let listeners: AudioPropertyListeners
+    private let streams: (AudioDeviceID) -> [AudioObjectID]
 
     /// Formats last read, all devices in member order (control-plane value for the UI).
     private(set) var formats: [OutputStreamFormat] = []
@@ -203,7 +205,13 @@ final class OutputDitherFollower {
         return follower
     }
 
-    init(host: UnifiedGraphHost, members: [OutputDitherMember], laneCount: Int, reader: @escaping (AudioDeviceID) -> [OutputStreamFormat]) {
+    init(
+        host: UnifiedGraphHost, members: [OutputDitherMember], laneCount: Int,
+        reader: @escaping (AudioDeviceID) -> [OutputStreamFormat], listeners: AudioPropertyListeners = .coreAudio,
+        streams: @escaping (AudioDeviceID) -> [AudioObjectID] = DevicePhysicalFormatReader.outputStreams
+    ) {
+        self.listeners = listeners
+        self.streams = streams
         self.host = host
         self.members = members
         self.laneCount = laneCount
@@ -219,13 +227,14 @@ final class OutputDitherFollower {
         try? host?.setDither(OutputDitherPolicy.groups(devices: perDevice, laneCount: laneCount))
     }
 
-    private func listen() {
-        for stream in members.flatMap({ DevicePhysicalFormatReader.outputStreams(deviceID: $0.deviceID) }) {
-            var address = AudioObjectPropertyAddress(
+    /// Listens for a physical-format change on every output stream; the block runs on `queue`.
+    func listen() {
+        for stream in members.flatMap({ streams($0.deviceID) }) {
+            let address = AudioObjectPropertyAddress(
                 mSelector: kAudioStreamPropertyPhysicalFormat, mScope: kAudioObjectPropertyScopeGlobal,
                 mElement: kAudioObjectPropertyElementMain)
-            let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.refresh() }
-            if AudioObjectAddPropertyListenerBlock(stream, &address, queue, block) == noErr {
+            let block = AudioPropertyListener { [weak self] _, _ in self?.refresh() }
+            if listeners.add(stream, address, queue, block) == noErr {
                 listened.append((stream, address, block))
             }
         }
@@ -233,8 +242,7 @@ final class OutputDitherFollower {
 
     func stop() {
         for (object, address, block) in listened {
-            var address = address
-            AudioObjectRemovePropertyListenerBlock(object, &address, queue, block)
+            listeners.remove(object, address, queue, block)
         }
         listened.removeAll()
     }

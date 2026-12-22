@@ -81,8 +81,9 @@ final class LocalAPIController: ObservableObject {
         self.isLANEnabled = defaults.bool(forKey: Self.lanEnabledKey)
         self.certificates = LocalAPICertificateManager(store: certificateStore, clock: clock)
         self.hostName = hostName
-        restoreObserver = NotificationCenter.default.publisher(for: .automationPreferencesDidChange)
-            .sink { [weak self] _ in MainActor.assumeIsolated { self?.reloadFromDefaults() } }
+        restoreObserver = NotificationCenter.default.mainActorSink(for: .automationPreferencesDidChange) { [weak self] in
+            self?.reloadFromDefaults()
+        }
     }
 
     /// E16 S6 (G10, G13): a backup restore or "Restore default settings" changed the stored switches; follow them. A
@@ -112,8 +113,7 @@ final class LocalAPIController: ObservableObject {
 
     /// At launch: start the listener only if the user switched it on and the flag is on.
     func startIfEnabled() {
-        terminateObserver = NotificationCenter.default.publisher(for: terminationName)
-            .sink { [weak self] _ in MainActor.assumeIsolated { self?.shutdown() } }
+        terminateObserver = NotificationCenter.default.mainActorSink(for: terminationName) { [weak self] in self?.shutdown() }
         if isEnabled { applySwitch() }
     }
 

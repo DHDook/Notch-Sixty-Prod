@@ -117,8 +117,8 @@ enum OutputFollowWiring {
         ended(recovery.objectWillChange.sink { [weak coordinator] _ in
             DispatchQueue.main.async { MainActor.assumeIsolated { coordinator?.exclusionEnded() } }
         })
-        ended(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification).sink { _ in
-            MainActor.assumeIsolated { notifications.refreshInBackground() }
+        ended(NotificationCenter.default.mainActorSink(for: NSApplication.didBecomeActiveNotification) {
+            notifications.refreshInBackground()
         })
         return (coordinator, observers)
     }

@@ -224,7 +224,8 @@ final class MeasurementMonitorPipeline: @unchecked Sendable {
 /// E38 S2: takes every block the monitor pipeline drains, on the drain's worker queue (never an audio callback).
 /// `overrunFrames` is the ring's running overrun count when the block was popped: a rise since the last block means
 /// samples were lost just before this one.
-protocol MonitorBlockSink: AnyObject {
+/// `Sendable`: it is handed from the main actor to that queue.
+protocol MonitorBlockSink: AnyObject, Sendable {
     func consume(_ samples: [Float], overrunFrames: UInt64)
 }
 

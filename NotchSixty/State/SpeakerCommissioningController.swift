@@ -38,7 +38,7 @@ final class SpeakerCommissioningController: ObservableObject {
         refresh()
     }
 
-    deinit { MainActor.assumeIsolated { identifyTask?.cancel() } }
+    deinit { identifyTask?.cancel() }
 
     func refresh() {
         state = host.commissioningState
