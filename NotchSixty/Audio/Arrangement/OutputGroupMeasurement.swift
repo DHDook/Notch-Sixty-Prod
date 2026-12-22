@@ -26,7 +26,7 @@ enum OutputGroupMeasurementIssue: Error, Equatable, LocalizedError {
         case .activeSpeaker(let name):
             return "\(name) has separate driver outputs. A full-range sweep could damage a tweeter, so measure its drivers in the Speaker Lab."
         case .unconfirmedDriver(let name):
-            return "\(name) has a high-pass filter, or its driver type is not confirmed. A full-range sweep could damage a tweeter, so set its driver type to full range with no high-pass before measuring."
+            return "\(name) has a high-pass or an imported filter, or its driver type is not confirmed. A full-range sweep could damage a tweeter, so confirm its driver type and remove that filter before measuring."
         case .unsupportedSpeaker(let name):
             return "\(name) does not play one of the measured channels, so this output group cannot be measured here."
         case .customMatrix:
@@ -40,13 +40,18 @@ enum OutputGroupMeasurementIssue: Error, Equatable, LocalizedError {
 }
 
 enum OutputGroupMeasurement {
+    /// `RoutingEQSection.type` of a high-pass: the migration writes a tri-amped tweeter's second one as such sections.
+    private static let highPassSection = 4
+
     /// The way of `speaker` a sweep may play through: exactly one, and not a driver that needs protection. The sweep
     /// bypasses the way's filters, so a main must be a driver the user or the setup named, with no high-pass guarding it.
     static func measuredWay(_ speaker: RoutedSpeaker) throws -> RoutedWay {
         guard speaker.ways.count == 1, let way = speaker.ways.first, way.role != .tweeter, way.role != .midrange else {
             throw OutputGroupMeasurementIssue.activeSpeaker(speaker.name)
         }
-        if speaker.source.kind == .program, way.role == nil || way.roleInferred == true || way.highPass != nil {
+        // A sub's sweep skips its own filters too, but a sub needs none of them for its safety.
+        let guarded = way.highPass != nil || way.importedFIR != nil || way.eq.contains { $0.type == highPassSection }
+        if way.role == nil || way.roleInferred == true || (speaker.source.kind == .program && guarded) {
             throw OutputGroupMeasurementIssue.unconfirmedDriver(speaker.name)
         }
         return way
@@ -199,8 +204,9 @@ enum OutputGroupMeasurement {
 
 // MARK: - The offset a member's capture carries
 
-/// How much later a source plays in the measurement aggregate because of the device it is on. Playback removes that
-/// offset itself, so it leaves the capture before anything is read from it.
+/// How much later a source plays in the measurement aggregate because of the device it is on. Playback on satellites
+/// removes that offset itself, so it leaves the capture before anything is read from it. Playback through an aggregate
+/// (`e37.clock-sync` off) keeps it, so there it stays in the capture and the alignment removes it.
 struct MeasurementOffsetCorrection: Equatable, Sendable {
     /// Positive: the source plays later than the reference device, so its capture is advanced by this much.
     var offsetSeconds: Double = 0

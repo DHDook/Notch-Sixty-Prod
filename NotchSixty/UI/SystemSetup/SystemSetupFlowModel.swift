@@ -972,7 +972,9 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             return
         }
         do {
-            let before = settingsBeforeAlignment ?? profiles.measurementCalibrationSnapshot()
+            // With bass applied, the state before it: Revert takes the bass off too, so its values must not come back.
+            let before = settingsBeforeAlignment ?? (flow.choices.bassApplied ? settingsBeforeBass : nil)
+                ?? profiles.measurementCalibrationSnapshot()
             try profiles.applyMeasurementProfile(try alignment.applying(to: profile))
             settingsBeforeAlignment = before
             flow.choices.alignmentApplied = true
@@ -995,11 +997,11 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         do {
             // The snapshot's wiring is from before the flow; a group's speakers stay, only their calibration goes back.
             if engine.activeOutputGroup != nil {
-                if flow.choices.bassApplied { revertBass() } // applied on top of the alignment
                 guard let before = settingsBeforeAlignment else {
                     message = "This alignment was applied before the setup was reopened. Cancel restores the previous settings."
                     return
                 }
+                if flow.choices.bassApplied { revertBass() } // applied on top of the alignment
                 try profiles.restoreMeasurementCalibration(before)
             } else {
                 try profiles.replaceSelectedSystemOutputDeviceProfile(snapshot.outputDeviceProfile)
@@ -1292,7 +1294,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             if let roomInstall = try await makeLaneInstall() {
                 let install = try composeInstall(room: roomInstall, bass: bassLanePlan)
                 try await engine.precomputeRoomCorrectionPlans(for: install)
-                let rates = engine.selectedOutputDevice?.correctionSampleRates ?? [flow.choices.sampleRate ?? 48_000]
+                let rates = engine.setupCorrectionSampleRates(fallback: flow.choices.sampleRate)
                 var mixed = false
                 var finalInstall = install
                 if correctionMode == .music {
@@ -1350,7 +1352,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             throw RoomCorrectionTimingOnlyError.needsRoomLanes
         }
         let install = try composeInstall(room: roomInstall, bass: bassLanePlan)
-        let rates = engine.selectedOutputDevice?.correctionSampleRates ?? [flow.choices.sampleRate ?? 48_000]
+        let rates = engine.setupCorrectionSampleRates(fallback: flow.choices.sampleRate)
         let cache = engine.roomCorrectionRateCache
         let plans = timingOnlyPlans
         try await Task.detached(priority: .userInitiated) { try plans(install, rates, cache) }.value
@@ -1660,7 +1662,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             let installB = try composeInstall(room: mixed, bass: bassLanePlan)
             try await engine.precomputeRoomCorrectionPlans(for: installA)
             try await engine.precomputeRoomCorrectionPlans(for: installB)
-            let rates = engine.selectedOutputDevice?.correctionSampleRates ?? [flow.choices.sampleRate ?? 48_000]
+            let rates = engine.setupCorrectionSampleRates(fallback: flow.choices.sampleRate)
             let rate = engine.selectedOutputDevice?.nominalSampleRate ?? flow.choices.sampleRate ?? 48_000
             abxMixedFitsEveryRate = try rates.allSatisfy {
                 RoomCorrectionLaneInstall.latencyFits(

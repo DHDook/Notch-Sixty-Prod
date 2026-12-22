@@ -825,7 +825,7 @@ ANC and MIMO only on shared clocks. Flag `e39.multi-dac`, graduated in S8, remov
 - [ ] S5 `e39/group-transport` (needs-owner): common rate and buffer on every member; whole-group recovery
 - [~] S6a `e39/group-offset-estimate` (needs-owner): core clock ABI v5 stamp windows and `n60_clock_offset_estimate`; the start estimate feeds DeviceLatencyCompensation; startBaselines with 0.1 ms warn and 1 ms stop; OutputGroupOffsetStatus; Devices delay column. Built (PR pending); wiring slice: S8 (Dashboard warning, end-to-end test)
 - [~] S6b `e39/group-measurement-core` (needs-owner): measurement and correction through the group (G11, G29); built dark behind `e39.multi-dac`, S8 graduates it
-- [ ] S6c `e39/group-measurement-callers` (needs-owner; before S8): Lab, optimizer, Quiet Zone survey and way measurer on a group; active speakers; LFE lane numbering; G21 to G27 (`docs/epics/E39.md`)
+- [ ] S6c `e39/group-measurement-callers` (needs-owner; before S8): Lab, optimizer, Quiet Zone survey and way measurer on a group; active speakers; LFE lane numbering; G21 to G27, G47, G48 (`docs/epics/E39.md`)
 - [x] S7 `e39/group-anc-mimo-gate` (needs-owner): Quiet Zone and live MIMO only on shared-clock groups
 - [ ] S8 `e39/ship`: group health on Dashboard and Audio Path, end-to-end test, flag graduated
   - [ ] G17: move the offset judgement (`OutputGroupOffsetPolicy.evaluate`) into a core function and the scatter gate into the estimator call (`docs/epics/E39.md` G17)

@@ -107,6 +107,8 @@ final class OutputGroupMeasurementTests: XCTestCase {
         let tweeter = try speaker(.twoWay, .left, [ep("A", 0), ep("B", 0)]).ways[1]
         let edits: [(inout RoutedWay) -> Void] = [
             { $0.role = nil }, { $0.roleInferred = true }, { $0.highPass = tweeter.highPass },
+            { $0.eq.append(RoutingEQSection(type: 4, frequencyHz: 2_000, gainDB: 0, q: 0.707)) }, // a high-pass kept as EQ
+            { $0.importedFIR = RoutingImportedFIR(name: "tweeter guard", sampleRate: 48_000, taps: [1], gridDB: []) },
         ]
         XCTAssertNotNil(tweeter.highPass)
         for edit in edits {
@@ -114,6 +116,14 @@ final class OutputGroupMeasurementTests: XCTestCase {
             edit(&next.speakers[0].ways[0])
             XCTAssertThrowsError(try OutputGroupMeasurement.profile(group: outputs, routing: next, layout: .stereo)) {
                 XCTAssertEqual($0 as? OutputGroupMeasurementIssue, .unconfirmedDriver(good.speakers[0].name))
+            }
+        }
+        let subEdits: [(inout RoutedWay) -> Void] = [{ $0.role = nil }, { $0.roleInferred = true }]
+        for edit in subEdits {
+            var next = good
+            edit(&next.speakers[2].ways[0])
+            XCTAssertThrowsError(try OutputGroupMeasurement.profile(group: outputs, routing: next, layout: .stereo)) {
+                XCTAssertEqual($0 as? OutputGroupMeasurementIssue, .unconfirmedDriver(good.speakers[2].name))
             }
         }
         for role in [DriverRole.tweeter, .midrange] {
@@ -312,6 +322,7 @@ final class OutputGroupMeasurementTests: XCTestCase {
     }
 
     func testTheReportedLatencyStandsInWithItsLabelAtEveryRate() async throws {
+        try requireGraduated(.clockSync) // satellite playback, which removes the offset, exists only with it
         let label = MeasurementOffsetCorrection.estimatedWarning
         for rate in Self.rates {
             let late = Int(rate * 0.005)
@@ -322,6 +333,19 @@ final class OutputGroupMeasurementTests: XCTestCase {
         }
         let blind = try await measured(rate: 48_000, lateFrames: 240, stored: false)
         XCTAssertTrue(blind.warnings.contains(label), "no reading at all still measures, with the label")
+    }
+
+    /// With `e37.clock-sync` off a group plays through an aggregate, which has the offset too: it must stay measured, so
+    /// that the alignment removes it.
+    func testAnAggregatesOffsetStaysInTheCaptureAtEveryRate() async throws {
+        flags.setEnabled(false, for: .clockSync)
+        for rate in Self.rates {
+            let late = Int(rate * 0.005)
+            let reference = try await measured(rate: rate, lateFrames: 0, stored: false, reported: 0)
+            let kept = try await measured(rate: rate, lateFrames: late, stored: false, reported: Double(late) / rate)
+            XCTAssertEqual(kept.sub - reference.sub, Double(late) / rate, accuracy: 2 / rate, "\(rate) Hz")
+            XCTAssertFalse(kept.warnings.contains(MeasurementOffsetCorrection.estimatedWarning), "\(rate) Hz")
+        }
     }
 
     func testMeasuredToCorrectedOnTheRoutedLanesAtEveryRate() async throws {

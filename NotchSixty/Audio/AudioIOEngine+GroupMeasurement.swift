@@ -33,6 +33,12 @@ extension AudioIOEngine {
         return rates.filter { rate in members.allSatisfy { $0.supports(sampleRate: rate) } }
     }
 
+    /// `measurementCorrectionSampleRates` for the setup: one device keeps its own list, `fallback` standing in for no device.
+    func setupCorrectionSampleRates(fallback: Double?) -> [Double] {
+        guard activeOutputGroup != nil else { return selectedOutputDevice?.correctionSampleRates ?? [fallback ?? 48_000] }
+        return measurementCorrectionSampleRates
+    }
+
     /// The group's route plan with real program and sub channels, at the leader's current rate; nil without a group.
     func measurementRoutePlan() throws -> LiveNChannelOutputRoutePlan? {
         guard let profile = try measurementGroupProfile() else { return nil }
@@ -46,13 +52,14 @@ extension AudioIOEngine {
     }
 
     /// The offset a capture of `channel` carries, for a group plan: the stored aggregate record, else the reported latency
-    /// difference marked as an estimate. `.none` for a plan with one device.
+    /// difference marked as an estimate. `.none` for a plan with one device, and when playback uses an aggregate (the same
+    /// switch as the transport and `deviceLatencyEntries`): that playback has the offset too, so it must stay measured.
     func measurementOffset(
         ofPhysicalChannel channel: UInt32, routePlan: LiveNChannelOutputRoutePlan, sampleRate: Double,
         latencySeconds: (AudioOutputDevice) -> Double? = AudioIOEngine.reportedOutputLatencySeconds
     ) -> MeasurementOffsetCorrection {
         let outputs = outputDevices
-        guard activeOutputGroup != nil, routePlan.orderedDeviceUIDs.count > 1,
+        guard activeOutputGroup != nil, FeatureFlags().isEnabled(.clockSync), routePlan.orderedDeviceUIDs.count > 1,
               let uid = routePlan.deviceUID(ofPhysicalChannel: channel, outputs: outputs) else { return .none }
         return .resolve(
             deviceUID: uid, referenceUID: routePlan.referenceDeviceUID, sampleRate: sampleRate,

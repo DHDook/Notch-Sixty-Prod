@@ -161,6 +161,37 @@ final class E39GroupTrialTests: XCTestCase {
         }
     }
 
+    // MARK: Revert order
+
+    /// Bass applied while the alignment is off, then the alignment: its Revert takes both off and leaves no bass values.
+    func testRevertingAnAlignmentMadeOverBassLeavesNoBassValues() async throws {
+        let rig = try rig()
+        defer { rig.tearDown() }
+        let model = rig.model
+        begin(rig)
+        model.addOutputDevice(uid: Self.second)
+        walk(rig, bass: .dspToSubOutputs, "revert order")
+        let wired = rig.engine.speakerRoutingConfiguration
+        await measureAndAlign(rig, "revert order")
+        await applyBass(rig, "revert order")
+        model.revertAlignment()
+        XCTAssertFalse(model.choices.bassApplied)
+        XCTAssertEqual(rig.engine.speakerRoutingConfiguration, wired)
+
+        await applyBass(rig, "bass again")
+        // The rig's sub needs no gain, so a value stands in for what the bass step writes to it in a real room.
+        var tuned = try XCTUnwrap(rig.engine.speakerRoutingConfiguration)
+        let sub = try XCTUnwrap(tuned.speakers.firstIndex { $0.source.kind == .sub })
+        tuned.speakers[sub].ways[0].trimDB = -6
+        try rig.engine.replaceSpeakerRoutingConfiguration(tuned)
+        model.applyAlignment()
+        XCTAssertTrue(model.choices.alignmentApplied, model.message ?? "")
+        model.revertAlignment()
+        XCTAssertFalse(model.choices.alignmentApplied)
+        XCTAssertFalse(model.choices.bassApplied)
+        XCTAssertEqual(rig.engine.speakerRoutingConfiguration, wired)
+    }
+
     // MARK: The same group again
 
     func testApplyingTheSameGroupAgainKeepsTheCorrectionWithoutTheBassGrids() async throws {
