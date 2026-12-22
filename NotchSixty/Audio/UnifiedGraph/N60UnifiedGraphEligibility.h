@@ -485,7 +485,9 @@ static inline bool N60UnifiedGraphLoudnessParams(
             out[12] = c->maxCutDB;
         }
     }
-    out[13] = s->masterGainLinear;
+    // E30 S5: the System Volume contour follows the volume after the graph too; OUTPUT_GAIN keeps the graph's own.
+    out[13] = s->masterGainLinear
+        * (d->loudnessContour.enabled && d->loudnessContour.hasLaterVolume ? d->loudnessContour.laterVolumeGainLinear : 1.0f);
     if (d->dialogueLeveler.enabled) {
         const N60DialogueLevelerSnapshot *l = &d->dialogueLeveler;
         const double cd = l->detectorCoefficient, ca = l->attackCoefficient, cr = l->releaseCoefficient;

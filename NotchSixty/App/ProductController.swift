@@ -501,7 +501,10 @@ final class ProductController: @MainActor ObservableObject {
         audioEngine.transport.setupChangeRestart = { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, audioEngine.lifecycleState == .idle else { return }
-                do { try await startProcessing() } catch { profiles.reportRestartFailure(error) }
+                do {
+                    try await startProcessing()
+                    profiles.systemVolumeSwitchStarted()
+                } catch { profiles.reportRestartFailure(error) }
             }
         }
     }

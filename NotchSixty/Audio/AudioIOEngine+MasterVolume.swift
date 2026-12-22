@@ -24,14 +24,17 @@ extension AudioIOEngine {
         try session.publishDSPGraph(graph)
     }
 
+    /// `fullLevelConfirmed`: E30 S5, the user's own choice to leave a locked volume at 0 dB (`playAtFullLevel` only).
     func applyMasterVolumeConfiguration(
-        _ configuration: MasterVolumeConfiguration,
-        writeDevice: Bool
+        _ requested: MasterVolumeConfiguration,
+        writeDevice: Bool,
+        fullLevelConfirmed: Bool = false
     ) throws {
-        guard configuration.level.isFinite,
-              MasterVolumeConfiguration.levelRange.contains(configuration.level) else {
-            throw MasterVolumeConfigurationError.invalidLevel(configuration.level)
+        guard requested.level.isFinite,
+              MasterVolumeConfiguration.levelRange.contains(requested.level) else {
+            throw MasterVolumeConfigurationError.invalidLevel(requested.level)
         }
+        let configuration = try applyingVolumeSafety(to: requested, fullLevelConfirmed: fullLevelConfirmed)
 
         // E23 S8 (G73, G86): while another app holds a protected device, the protective mute is not overwritten from
         // the app; the change waits in the pending restore and is written on release.
@@ -61,6 +64,7 @@ extension AudioIOEngine {
         persistSoftwareMasterVolumeIfNeeded()
         refreshSeatLevelContour()
         if !deferred, !seatLevelFailureShown { clearLastErrorUnlessHeld() }
+        volumeSafety.switchToUndo = nil
     }
 
     func persistSoftwareMasterVolumeIfNeeded() {
@@ -77,6 +81,7 @@ extension AudioIOEngine {
             onVolumeKeyRouteChange?(false)
             return
         }
+        prepareVolumeSafety()
         try masterVolumeController.monitor(deviceID: output.deviceID)
         try synchronizeMasterVolumeFromSelectedDevice()
         onVolumeKeyRouteChange?(masterVolumeCapabilities.controlMode == .softwareDSP)
@@ -87,13 +92,14 @@ extension AudioIOEngine {
         let previousCapabilities = masterVolumeCapabilities
         // E30 S4: the contour follows even when a step below throws; an unread volume falls back to System Volume.
         defer { refreshSeatLevelContour() }
-        let snapshot: MasterVolumeDeviceSnapshot
+        var snapshot: MasterVolumeDeviceSnapshot
         do {
             snapshot = try masterVolumeController.inspect(deviceID: output.deviceID)
         } catch {
             recordDeviceVolume(nil, outputUID: output.uid)
             throw error
         }
+        snapshot = enforcingVolumeLimit(snapshot, output: output)
         recordDeviceVolume(snapshot, outputUID: output.uid)
         masterVolume.setCapabilities(snapshot.capabilities)
 
@@ -113,6 +119,11 @@ extension AudioIOEngine {
             updated.muted = muted
         }
         masterVolume.setSynchronizedOutputUID(output.uid)
+        // E30 S5: the limit holds for a restored or carried-over software level too, and what it left playing is stored.
+        let softwareCap = snapshot.capabilities.controlMode == .softwareDSP
+            ? volumeLimitLevel(output: output, controlMode: .softwareDSP) : nil
+        let limited = softwareCap.map { updated.level > $0 } ?? false
+        if limited, let softwareCap { updated.level = softwareCap }
 
         let oldGain = masterVolumeConfiguration.softwareGain(for: previousCapabilities)
         let newGain = updated.softwareGain(for: snapshot.capabilities)
@@ -126,13 +137,14 @@ extension AudioIOEngine {
             session.setOutputGain(newGain)
         }
         masterVolume.setConfiguration(updated)
+        if limited { persistSoftwareMasterVolumeIfNeeded() }
     }
 
     func handleMasterVolumeDeviceChange() {
         do {
             try synchronizeMasterVolumeFromSelectedDevice()
             // E23 S8 (G73): a volume event while held keeps the hold message; so does a contour that is still behind (E30 S4).
-            if !seatLevelFailureShown { clearLastErrorUnlessHeld() }
+            if !seatLevelFailureShown, !volumeSafetyMessageShown { clearLastErrorUnlessHeld() }
         } catch {
             setLastError(error.localizedDescription)
         }

@@ -41,6 +41,9 @@ protocol OutputFollowProfiles: AnyObject {
     var systemProfileIDsNeedingMapping: Set<UUID> { get }
     func systemProfileName(for id: UUID) -> String?
     func applyBoundSystem(_ id: UUID) throws
+    /// E30 S5: the selected system's volume, stored before Follow moves the engine; and put back when Start is refused.
+    func rememberSystemVolume()
+    func undoSystemVolumeAfterRefusedStart()
     /// E38 S30 (G127): the stored state `applyBoundSystem` applies, so its EQ designs can run before it; nil by default.
     func systemState(for id: UUID) -> PlaybackSystemState?
     func seedOutputBindingsFromAssociations() -> [String]
@@ -49,6 +52,11 @@ protocol OutputFollowProfiles: AnyObject {
     var systemProfileChoices: [OutputFollowSystemChoice] { get }
     func useSystem(_ id: UUID, for key: OutputKey)
     func unbindOutput(_ key: OutputKey)
+}
+
+extension OutputFollowProfiles {
+    func rememberSystemVolume() {}
+    func undoSystemVolumeAfterRefusedStart() {}
 }
 
 struct OutputFollowSystemChoice: Equatable, Identifiable, Sendable {
@@ -250,6 +258,7 @@ final class OutputFollowCoordinator: ObservableObject, OutputFollowEngineControl
                 if let profileID { try profiles.applyBoundSystem(profileID) }
                 try engine.start()
             } catch {
+                profiles.undoSystemVolumeAfterRefusedStart()
                 announcement = OutputFollowAnnouncement(
                     device: displayName(key.deviceUID), kind: .failed(error.localizedDescription), disarmed: [])
             }
@@ -314,6 +323,7 @@ final class OutputFollowCoordinator: ObservableObject, OutputFollowEngineControl
         applyFailure = nil
         appliedProfileName = nil
         let willResume = resume && profileID != nil
+        profiles.rememberSystemVolume()
         do {
             try engine.switchFollowedOutput(to: uid, resume: willResume) { [self] in
                 // (d) Apply the bound system (transactional; a failure rolls the previous system back), only when

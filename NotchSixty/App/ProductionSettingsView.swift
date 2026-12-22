@@ -368,6 +368,8 @@ struct ProductionSettingsView: View {
                 .font(DesignType.caption.font)
                 .foregroundStyle(.secondary)
 
+            if product.audioEngine.volumeSafety.isEnabled { VolumeSafetySettings(engine: product.audioEngine) }
+
             Divider()
 
             Toggle("Show volume in menu bar", isOn: $preferences.showVolumeInMenuBar)

@@ -231,7 +231,8 @@ extension AudioIOEngine {
         for (uid, record) in recovery.exclusiveHoldRestores.sorted(by: { $0.key < $1.key }) {
             guard let device = outputDevices.first(where: { $0.uid == uid }),
                   exclusiveHolder(of: device) == nil,
-                  ExclusiveOutputAccess.restore(record, deviceID: device.deviceID, controller: masterVolumeController)
+                  ExclusiveOutputAccess.restore(
+                    limitingVolume(of: record, output: device), deviceID: device.deviceID, controller: masterVolumeController)
             else {
                 allRestored = false
                 continue

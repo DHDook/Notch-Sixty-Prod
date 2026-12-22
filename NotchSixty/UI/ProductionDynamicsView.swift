@@ -888,7 +888,7 @@ struct ProductionDynamicsView: View {
                 ForEach(LoudnessLevelSource.offered(calibrated: calibrated)) { source in Text(source.displayName).tag(source) }
             }
             .pickerStyle(.segmented)
-            if let note = engine.calibratedLevelFallbackNote ?? engine.calibratedLevelHeadroomNote {
+            if let note = engine.calibratedLevelFallbackNote ?? engine.calibratedLevelHeadroomNote ?? engine.contourSourceNote {
                 Text(note).font(DesignType.caption.font).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
