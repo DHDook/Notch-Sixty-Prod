@@ -15,26 +15,28 @@ protocol DefaultOutputChangeObserving: AnyObject {
 }
 
 final class CoreAudioDefaultOutputChangeObserver: DefaultOutputChangeObserving {
-    private var block: AudioObjectPropertyListenerBlock?
+    private let listeners: AudioPropertyListeners
+    private var block: AudioPropertyListener?
     private let queue = DispatchQueue(label: "com.notchsixty.default-output-listener", qos: .utility)
     private static var address = AudioObjectPropertyAddress(
         mSelector: kAudioHardwarePropertyDefaultOutputDevice,
         mScope: kAudioObjectPropertyScopeGlobal,
         mElement: kAudioObjectPropertyElementMain)
 
+    init(listeners: AudioPropertyListeners = .coreAudio) { self.listeners = listeners }
+
     func start(onChange: @escaping @Sendable () -> Void) {
         guard block == nil else { return }
-        let listener: AudioObjectPropertyListenerBlock = { _, _ in onChange() }
-        var address = Self.address
-        guard AudioObjectAddPropertyListenerBlock(
-            AudioObjectID(kAudioObjectSystemObject), &address, queue, listener) == 0 else { return }
+        let listener = AudioPropertyListener { _, _ in onChange() }
+        let address = Self.address
+        guard listeners.add(AudioObjectID(kAudioObjectSystemObject), address, queue, listener) == 0 else { return }
         block = listener
     }
 
     func stop() {
         guard let block else { return }
-        var address = Self.address
-        AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, queue, block)
+        let address = Self.address
+        listeners.remove(AudioObjectID(kAudioObjectSystemObject), address, queue, block)
         self.block = nil
     }
 

@@ -73,6 +73,8 @@ final class OutputGroupTransportTests: XCTestCase {
         var onWillSleep: (() -> Void)?
         var onDidWake: (() -> Void)?
         var leaderMonitored: AudioDeviceID?
+        var rateReader: ((AudioDeviceID) -> Double?)?
+        func nominalSampleRate(of deviceID: AudioDeviceID) -> Double? { rateReader?(deviceID) }
         var memberMonitored: [AudioDeviceID] = []
         func start() throws {}
         func monitorSampleRate(of deviceID: AudioDeviceID?) throws {
@@ -139,6 +141,7 @@ final class OutputGroupTransportTests: XCTestCase {
         let rateController = RateController(catalog)
         let buffers = BufferSizes()
         let monitor = Monitor()
+        monitor.rateReader = { id in catalog.devices.first { $0.deviceID == id }?.nominalSampleRate }
         let engine = AudioIOEngine(
             deviceCatalog: catalog, initialRouteConfiguration: AudioRouteConfiguration(selectedOutputUID: "main"),
             eventMonitor: monitor, masterVolumeController: Volume(), outputBufferSizeController: buffers)
@@ -248,6 +251,33 @@ final class OutputGroupTransportTests: XCTestCase {
         XCTAssertThrowsError(try rig.engine.start())
         XCTAssertTrue((rig.engine.lastErrorDescription ?? "").contains("sat"))
         XCTAssertNil(rig.engine.nChannelTransportSession)
+    }
+
+    /// E40 S3: the rate listeners are off during a rebuild, so a second change made in that time sends nothing. It is found
+    /// when they are back, on the leader or another member, and the rebuild settles at the leader's rate.
+    func testARateChangeDuringARebuildIsActedOnAtEveryRate() async throws {
+        for rate in Self.rates {
+            for (uid, settled) in [("main", rate), ("sat", 32_000.0)] {
+                let wide = [AudioSampleRateRange(minimum: 32_000, maximum: 384_000)]
+                let rig = try makeRig(devices: [Self.device(10, "main", rate: 32_000, ranges: wide),
+                                                Self.device(11, "sat", rate: 32_000, ranges: wide)])
+                try rig.engine.start()
+                defer { finish(rig) }
+                var builds = 0
+                rig.engine.transport.buildTransportInterceptorForTesting = { _ in
+                    builds += 1
+                    if builds == 1 { rig.catalog.set(uid, rate: rate) }  // no listener is installed here
+                }
+                defer { rig.engine.transport.buildTransportInterceptorForTesting = nil }
+                rig.monitor.onSelectedOutputSampleRateChanged?()
+                XCTAssertNil(rig.monitor.leaderMonitored)
+                await until("\(uid) at \(rate)") { builds == 2 && rig.engine.lifecycleState == .running }
+                XCTAssertEqual(rig.requests.all.last?.output.nominalSampleRate, settled, "\(uid) at \(rate)")
+                XCTAssertTrue(rig.catalog.devices.allSatisfy { $0.nominalSampleRate == settled }, "\(uid) at \(rate)")
+                try await Task.sleep(for: .milliseconds(250))
+                XCTAssertEqual(builds, 2, "\(uid) at \(rate): it settles")
+            }
+        }
     }
 
     // MARK: Unplug (decision 5)

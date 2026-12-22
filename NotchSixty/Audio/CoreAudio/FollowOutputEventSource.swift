@@ -42,11 +42,18 @@ final class CoreAudioFollowOutputEventSource: FollowOutputEventSource {
     var onWillSleep: (() -> Void)?
     var onDidWake: (() -> Void)?
 
-    private var defaultListener: AudioObjectPropertyListenerBlock?
-    private var deviceListListener: AudioObjectPropertyListenerBlock?
-    private var dataSourceListener: AudioObjectPropertyListenerBlock?
+    private let listeners: AudioPropertyListeners
+    private let resolveDevice: (String) -> AudioDeviceID?
+    private var defaultListener: AudioPropertyListener?
+    private var deviceListListener: AudioPropertyListener?
+    private var dataSourceListener: AudioPropertyListener?
     private var dataSourceDeviceID: AudioDeviceID?
     private var powerTokens: [NSObjectProtocol] = []
+
+    init(listeners: AudioPropertyListeners = .coreAudio, resolveDevice: ((String) -> AudioDeviceID?)? = nil) {
+        self.listeners = listeners
+        self.resolveDevice = resolveDevice ?? Self.outputDeviceID(forUID:)
+    }
 
     private static func address(_ selector: AudioObjectPropertySelector, scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal)
         -> AudioObjectPropertyAddress {
@@ -56,21 +63,21 @@ final class CoreAudioFollowOutputEventSource: FollowOutputEventSource {
     func start() throws {
         let system = AudioObjectID(kAudioObjectSystemObject)
         if defaultListener == nil {
-            var address = Self.address(kAudioHardwarePropertyDefaultOutputDevice)
-            let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            let address = Self.address(kAudioHardwarePropertyDefaultOutputDevice)
+            let listener = AudioPropertyListener { [weak self] _, _ in
                 guard let self else { return }
                 self.onDefaultOutputChanged?(self.currentDefaultTarget())
             }
-            let status = AudioObjectAddPropertyListenerBlock(system, &address, DispatchQueue.main, listener)
+            let status = listeners.add(system, address, DispatchQueue.main, listener)
             guard status == noErr else {
                 throw CoreAudioTransportError.operationFailed(operation: "install default-output listener", status: status)
             }
             defaultListener = listener
         }
         if deviceListListener == nil {
-            var address = Self.address(kAudioHardwarePropertyDevices)
-            let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.onDeviceListChanged?() }
-            let status = AudioObjectAddPropertyListenerBlock(system, &address, DispatchQueue.main, listener)
+            let address = Self.address(kAudioHardwarePropertyDevices)
+            let listener = AudioPropertyListener { [weak self] _, _ in self?.onDeviceListChanged?() }
+            let status = listeners.add(system, address, DispatchQueue.main, listener)
             guard status == noErr else {
                 stop()
                 throw CoreAudioTransportError.operationFailed(operation: "install follow device-list listener", status: status)
@@ -92,13 +99,13 @@ final class CoreAudioFollowOutputEventSource: FollowOutputEventSource {
         monitorDataSource(ofDeviceUID: nil)
         let system = AudioObjectID(kAudioObjectSystemObject)
         if let defaultListener {
-            var address = Self.address(kAudioHardwarePropertyDefaultOutputDevice)
-            AudioObjectRemovePropertyListenerBlock(system, &address, DispatchQueue.main, defaultListener)
+            let address = Self.address(kAudioHardwarePropertyDefaultOutputDevice)
+            listeners.remove(system, address, DispatchQueue.main, defaultListener)
             self.defaultListener = nil
         }
         if let deviceListListener {
-            var address = Self.address(kAudioHardwarePropertyDevices)
-            AudioObjectRemovePropertyListenerBlock(system, &address, DispatchQueue.main, deviceListListener)
+            let address = Self.address(kAudioHardwarePropertyDevices)
+            listeners.remove(system, address, DispatchQueue.main, deviceListListener)
             self.deviceListListener = nil
         }
         for token in powerTokens { NSWorkspace.shared.notificationCenter.removeObserver(token) }
@@ -109,20 +116,20 @@ final class CoreAudioFollowOutputEventSource: FollowOutputEventSource {
 
     func monitorDataSource(ofDeviceUID uid: String?) {
         if let deviceID = dataSourceDeviceID, let dataSourceListener {
-            var address = Self.address(kAudioDevicePropertyDataSource, scope: kAudioObjectPropertyScopeOutput)
-            AudioObjectRemovePropertyListenerBlock(deviceID, &address, DispatchQueue.main, dataSourceListener)
+            let address = Self.address(kAudioDevicePropertyDataSource, scope: kAudioObjectPropertyScopeOutput)
+            listeners.remove(deviceID, address, DispatchQueue.main, dataSourceListener)
         }
         dataSourceDeviceID = nil
         dataSourceListener = nil
-        guard let uid, let deviceID = Self.outputDeviceID(forUID: uid) else { return }
-        var address = Self.address(kAudioDevicePropertyDataSource, scope: kAudioObjectPropertyScopeOutput)
-        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+        guard let uid, let deviceID = resolveDevice(uid) else { return }
+        let address = Self.address(kAudioDevicePropertyDataSource, scope: kAudioObjectPropertyScopeOutput)
+        let listener = AudioPropertyListener { [weak self] _, _ in
             guard let self else { return }
             self.onDataSourceChanged?(OutputFollowTarget(
                 key: OutputKey(deviceUID: uid, dataSourceID: self.dataSourceID(forDeviceUID: uid)),
                 displayName: Self.name(of: deviceID) ?? ""))
         }
-        guard AudioObjectAddPropertyListenerBlock(deviceID, &address, DispatchQueue.main, listener) == noErr else { return }
+        guard listeners.add(deviceID, address, DispatchQueue.main, listener) == noErr else { return }
         dataSourceDeviceID = deviceID
         dataSourceListener = listener
     }

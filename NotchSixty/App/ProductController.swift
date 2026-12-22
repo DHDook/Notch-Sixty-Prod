@@ -936,12 +936,8 @@ final class ProductController: @MainActor ObservableObject {
     }
 
     private func observeTermination() {
-        terminationObservation = NotificationCenter.default
-            .publisher(for: NSApplication.willTerminateNotification)
-            .sink { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.shutdownForTermination()
-                }
-            }
+        terminationObservation = NotificationCenter.default.mainActorSink(for: NSApplication.willTerminateNotification) {
+            [weak self] in self?.shutdownForTermination()
+        }
     }
 }

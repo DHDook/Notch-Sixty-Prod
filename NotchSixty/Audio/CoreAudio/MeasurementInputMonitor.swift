@@ -46,6 +46,12 @@ final class MeasurementInputMonitor: ObservableObject {
     private var pipeline: MeasurementMonitorPipeline?
     private var calibrationOffset = 0.0
     private var startedAt = Date()
+    private let io: any InputCaptureIO
+
+    init(io: any InputCaptureIO = CoreAudioInputCaptureIO()) { self.io = io }
+
+    /// Frames waiting in the ring (0 when stopped).
+    var bufferedFrames: Int { ring?.availableFrames ?? 0 }
 
     func start(microphone: AudioInputDevice, channel: Int) {
         guard !isRunning else { return }
@@ -91,7 +97,7 @@ final class MeasurementInputMonitor: ObservableObject {
         guard let pipeline else { return }
         queue.async { [weak self] in
             guard let offset = pipeline.calibrate(toReferenceSPL: referenceSPL) else { return }
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated {
                     self?.calibrationOffset = offset
                     self?.isCalibrated = true
@@ -121,12 +127,8 @@ final class MeasurementInputMonitor: ObservableObject {
     // MARK: - Core Audio
 
     private func openAndStart(microphone: AudioInputDevice, channel: Int) throws {
-        var stream = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyStreamFormat, mScope: kAudioObjectPropertyScopeInput,
-            mElement: kAudioObjectPropertyElementMain)
-        var asbd = AudioStreamBasicDescription()
-        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-        try Self.check(AudioObjectGetPropertyData(microphone.deviceID, &stream, 0, nil, &size, &asbd), "read the input format")
+        let (status, asbd) = io.inputFormat(of: microphone.deviceID)
+        try Self.check(status, "read the input format")
         guard asbd.mFormatID == kAudioFormatLinearPCM, asbd.mFormatFlags & kAudioFormatFlagIsFloat != 0,
               asbd.mBitsPerChannel == 32, asbd.mSampleRate >= 8_000 else {
             throw MeasurementInputMonitorError.unsupportedFormat
@@ -153,22 +155,19 @@ final class MeasurementInputMonitor: ObservableObject {
         self.deviceID = microphone.deviceID
         log = MeasurementLevelLog(calibrated: isCalibrated, weighting: weighting)
 
-        try Self.check(
-            AudioDeviceCreateIOProcID(microphone.deviceID, N60MeasurementMonitorIOProc, UnsafeMutableRawPointer(context), &ioProc),
-            "register the monitor callback")
-        guard ioProc != nil else { throw MeasurementInputMonitorError.coreAudioFailure("register the monitor callback", -1) }
+        let created = io.createIOProc(on: microphone.deviceID, context: context)
+        ioProc = created.id
+        try Self.check(created.status, "register the monitor callback")
+        guard let ioProc = created.id else { throw MeasurementInputMonitorError.coreAudioFailure("register the monitor callback", -1) }
         startedAt = Date()
         startTimer(pipeline: pipeline)
-        try Self.check(AudioDeviceStart(microphone.deviceID, ioProc), "start the monitor")
+        try Self.check(io.start(microphone.deviceID, ioProc), "start the monitor")
     }
 
     private func teardown() {
         timer?.cancel()
         timer = nil
-        if let ioProc {
-            AudioDeviceStop(deviceID, ioProc)
-            AudioDeviceDestroyIOProcID(deviceID, ioProc)
-        }
+        if let ioProc { io.stopAndDestroy(deviceID, ioProc) }
         ioProc = nil
         // Let a drain in flight finish before the analysers go; the block sink is cleared on the drain queue it lives on.
         let draining = pipeline
@@ -183,12 +182,14 @@ final class MeasurementInputMonitor: ObservableObject {
     private func startTimer(pipeline: MeasurementMonitorPipeline) {
         let source = DispatchSource.makeTimerSource(queue: queue)
         source.schedule(deadline: .now() + .milliseconds(50), repeating: .milliseconds(50))
-        source.setEventHandler { [weak self] in
+        // `@Sendable`: runs on `queue`, not the main actor this is formed on. The analysers are used only on that queue and
+        // the readings hop to main as values.
+        source.setEventHandler { @Sendable [weak self] in
             pipeline.drain()
             let reading = pipeline.meter.read()
             let spectrum = pipeline.rta.read()
             let overruns = pipeline.ring.overrunFrames
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated {
                     guard let self, self.isRunning else { return }
                     self.reading = reading
