@@ -10,9 +10,8 @@ import XCTest
 final class ActiveCommissioningLayoutTests: XCTestCase {
     private let flags = FeatureFlags()
 
-    override func tearDown() {
+    override func tearDown() async throws {
         flags.resetOverrides()
-        super.tearDown()
     }
 
     private func ep(_ i: UInt32) -> PhysicalOutputEndpoint { PhysicalOutputEndpoint(deviceUID: "dev", channelIndex: i) }

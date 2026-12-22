@@ -837,7 +837,7 @@ Plan: `docs/epics/E40.md` (approved by the owner 21 Dec 2026, Q1–Q5 all yes). 
 complete checking (app 195, tests 229, widgets 0). No feature flag: a language mode is a build setting.
 
 - [x] S1 `e40/warning-ratchet` (needs-owner): complete checking on; CI fails on any warning above a baseline that only falls; widgets to Swift 6
-- [ ] S2 `e40/app-and-test-diagnostics`: UI, State, Diagnostics, App and test diagnostics fixed
+- [x] S2 `e40/app-and-test-diagnostics`: UI, State, Diagnostics, App and test diagnostics fixed
 - [ ] S3 `e40/runtime-isolation` (needs-owner): callbacks safe off the main thread, tested without hardware; runtime isolation checks on
 - [ ] S4 `e40/engine-sendability` (needs-owner): engine, transport, ANC and MIMO diagnostics; every `@unchecked Sendable` removed or explained
 - [ ] S5 `e40/swift-6-mode` (needs-owner): `SWIFT_VERSION` 6.0 for all targets, full suite with graduated flags on and off

@@ -18,11 +18,10 @@ final class CorrectionFreshnessTests: XCTestCase {
     private let measured = Date(timeIntervalSince1970: 1_700_000_000)
     private var roots: [URL] = []
 
-    override func tearDown() {
+    override func tearDown() async throws {
         for root in roots { try? FileManager.default.removeItem(at: root) }
         roots = []
         UserDefaults.standard.removeObject(forKey: CorrectionFreshnessSettings.defaultsKey)
-        super.tearDown()
     }
 
     private func context(_ uid: String? = "dac-1", routing: UInt64 = 1, arrangement: UInt64 = 2) -> MeasurementContext {

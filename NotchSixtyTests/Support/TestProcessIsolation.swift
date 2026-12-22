@@ -50,7 +50,7 @@ final class TestProcessIsolation: NSObject, XCTestObservation {
         }
     }
 
-    private static func onMain(_ body: @MainActor () -> Void) {
+    private static func onMain(_ body: @MainActor @Sendable () -> Void) {
         if Thread.isMainThread {
             MainActor.assumeIsolated(body)
         } else {

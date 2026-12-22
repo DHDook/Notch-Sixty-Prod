@@ -8,7 +8,7 @@ import Foundation
 /// Never covered, by construction: the live arm (`LiveTreatmentArm`, not stored here), the Quiet Zone `enabled` flag
 /// (forced to false in this value; the controller sets it from the arm alone), the measured quiet baseline, results
 /// and measurements. An undo therefore cannot arm anything, and applying a value never turns live output on.
-struct ActiveAcousticsEditState: Equatable {
+struct ActiveAcousticsEditState: Equatable, Sendable {
     var systemID: UUID?
     var mode: ActiveAcousticsPlaybackAdaptationMode
     var strength: Double

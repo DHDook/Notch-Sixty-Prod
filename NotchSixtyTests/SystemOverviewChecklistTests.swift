@@ -8,9 +8,8 @@ import XCTest
 final class SystemOverviewChecklistTests: XCTestCase {
     private let flags = FeatureFlags()
 
-    override func tearDown() {
+    override func tearDown() async throws {
         flags.resetOverrides()
-        super.tearDown()
     }
 
     private func summary(design: UUID = UUID()) -> RoomCorrectionCalibrationSummary {

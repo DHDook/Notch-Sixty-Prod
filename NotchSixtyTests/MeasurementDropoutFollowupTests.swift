@@ -30,13 +30,11 @@ final class MeasurementDropoutFollowupTests: XCTestCase {
     }
 
     /// A late-block count that only grows when a transport bumps it (a dropout while its IOProc starts up).
-    private final class StartupLateBlocks: MeasurementLateBlockReading, @unchecked Sendable {
-        private let lock = NSLock()
-        private var count: UInt64 = 0
-        func bump(_ n: UInt64) { lock.lock(); count += n; lock.unlock() }
+    private final class StartupLateBlocks: MeasurementLateBlockReading, Sendable {
+        private let count = Guarded<UInt64>(0)
+        nonisolated func bump(_ n: UInt64) { count.update { $0 += n } }
         func measurementLateBlocks() -> MeasurementLateBlockCount? {
-            lock.lock(); defer { lock.unlock() }
-            return MeasurementLateBlockCount(graph: self, count: count)
+            MeasurementLateBlockCount(graph: self, count: count.value)
         }
     }
 
@@ -106,18 +104,19 @@ final class MeasurementDropoutFollowupTests: XCTestCase {
                                                     ("late start twice", [2, 1], 2, true)] {
                 let late = StartupLateBlocks()
                 let watcher = MeasurementDropoutWatcher(lateBlocks: late)
-                var made: [StartupTransport] = []
+                let transports = Guarded<[StartupTransport]>([])
                 let samples = [Float](repeating: 0.01, count: Int(rate / 10))
                 let take = try await MultiMicMeasurementRunner.captureTake(
                     plan: plan, timeoutSeconds: 2, pollSeconds: 0.001, dropouts: watcher
-                ) { _, _ in
-                    let index = made.count
+                ) { @Sendable _, _ in
+                    let index = transports.value.count
                     let transport = StartupTransport(
                         capture: MultichannelCalibrationCapture(samples: samples, referenceSamples: nil, seatSamples: [samples]),
                         onStart: { late.bump(index < perTake.count ? perTake[index] : 0) })
-                    made.append(transport)
+                    transports.update { $0.append(transport) }
                     return transport
                 }
+                let made = transports.value
                 let context = "\(label) at \(rate) Hz"
                 XCTAssertEqual(made.count, takes, "G7: late blocks while the IOProc starts count (\(context))")
                 XCTAssertEqual(take.dropoutWarning != nil, warned, context)
@@ -421,7 +420,7 @@ final class MeasurementDropoutFollowupTests: XCTestCase {
         do {
             _ = try await MultiMicMeasurementRunner.captureTake(
                 plan: plan, timeoutSeconds: 2, pollSeconds: 0.001, dropouts: watcher
-            ) { _, _ in
+            ) { @Sendable _, _ in
                 StartupTransport(
                     capture: MultichannelCalibrationCapture(samples: [0.1], referenceSamples: nil, seatSamples: []),
                     ioDeviceID: 4_243, onStart: { throw StartFailed() })

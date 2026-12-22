@@ -15,10 +15,9 @@ final class RoomCorrectionDesignOffMainTests: XCTestCase {
 
     private var roots: [URL] = []
 
-    override func tearDown() {
+    override func tearDown() async throws {
         for root in roots { try? FileManager.default.removeItem(at: root) }
         roots = []
-        super.tearDown()
     }
 
     /// A controller with one retained position at `rate`: a smooth room curve on a log grid from 20 Hz to the

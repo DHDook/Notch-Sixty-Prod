@@ -13,14 +13,12 @@ final class OutputGroupTransportTests: XCTestCase {
     private static let rates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]
     private let flags = FeatureFlags()
 
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
         flags.setEnabled(true, for: .multiDAC)
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         flags.resetOverrides()
-        super.tearDown()
     }
 
     // MARK: Fakes

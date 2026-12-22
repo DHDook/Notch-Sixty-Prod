@@ -35,7 +35,7 @@ struct LoudnessCardExtras {
     var history: LoudnessShortTermHistory
     var target: (lufs: Double, fromMatch: Bool)
     var chosenTarget: LoudnessHistoryTarget
-    var onChooseTarget: (LoudnessHistoryTarget) -> Void
+    var onChooseTarget: @MainActor @Sendable (LoudnessHistoryTarget) -> Void
 }
 
 enum LoudnessSource: String, CaseIterable, Identifiable {
@@ -61,7 +61,7 @@ struct ProductionLoudnessCard: View {
     /// E33 S7: nil leaves the card as it was.
     var extras: LoudnessCardExtras?
     @State var spoken = SpokenValueBook()
-    let onSource: (LoudnessSource) -> Void
+    let onSource: @MainActor @Sendable (LoudnessSource) -> Void
     let onReset: () -> Void
 
     private var readout: LoudnessReadout? {

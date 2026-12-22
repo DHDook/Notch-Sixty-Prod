@@ -91,7 +91,7 @@ final class DesignLanguageTests: XCTestCase {
         XCTAssertEqual(DesignFormat.hz(352800), "352.8 kHz")
     }
 
-    func testModifiersBuildWithFlagOnAndOff() {
+    @MainActor func testModifiersBuildWithFlagOnAndOff() {
         for style in [DesignStyle.current, .redesigned] {
             let view = Text("x").designSurface(.large).designPanel().designTint(.green).designGlass()
             XCTAssertNotNil(view)
@@ -190,7 +190,7 @@ final class DesignAccessibilityTests: XCTestCase {
         XCTAssertEqual(DesignSliderUnit.plain("seconds").spoken(2), "2.0 seconds")
     }
 
-    func testModifiersBuildUnderAllSettings() {
+    @MainActor func testModifiersBuildUnderAllSettings() {
         let view = Text("x").designSurface().designPanel().designTint(.green).designGlass()
             .designSlider("Gain", value: 1, unit: .db).designAnimation(.easeInOut, value: 1)
         XCTAssertNotNil(view)

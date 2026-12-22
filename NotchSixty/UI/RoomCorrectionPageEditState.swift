@@ -4,7 +4,7 @@ import Foundation
 /// target shaping and the design settings (range, smoothing, boost and cut limits, FIR length). Designs, measurements
 /// and the deployed profile are not covered (a design is a result, not a setting). `projectID` is part of the value
 /// so loading another project is seen as "not an edit" and clears the history.
-struct RoomCorrectionPageEditState: Equatable {
+struct RoomCorrectionPageEditState: Equatable, Sendable {
     var projectID: UUID?
     var target: RoomCorrectionTargetCurve?
     var shaping: ChannelTargetShaping

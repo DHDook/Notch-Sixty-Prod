@@ -10,10 +10,9 @@ final class MovingMicSourceTests: XCTestCase {
     private let flags = FeatureFlags()
     private var roots: [URL] = []
 
-    override func tearDown() {
+    override func tearDown() async throws {
         flags.resetOverrides()
         roots.forEach { try? FileManager.default.removeItem(at: $0) }
-        super.tearDown()
     }
 
     // MARK: Fixtures

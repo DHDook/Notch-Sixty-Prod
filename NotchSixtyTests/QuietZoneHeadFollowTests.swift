@@ -23,7 +23,7 @@ extension QuietZoneVirtualMicWiringTests {
         }
     }
 
-    final class HeadRig {
+    @MainActor final class HeadRig {
         var made: [FakeHeadSource] = []
         var failure: Error?
         var now = 1000.0

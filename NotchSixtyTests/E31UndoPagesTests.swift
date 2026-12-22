@@ -7,7 +7,7 @@ import XCTest
 @MainActor
 final class E31UndoPagesTests: XCTestCase {
     /// A page whose live value is a plain `var`, edited and observed the way the Headphones and Room Correction pages do.
-    @MainActor private final class Page<State: Equatable> {
+    @MainActor private final class Page<State: Equatable & Sendable> {
         var live: State
         let undoManager = UndoManager()
         let history = EditHistory<State>()
