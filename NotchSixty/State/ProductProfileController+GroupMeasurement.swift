@@ -19,13 +19,19 @@ extension ProductProfileController {
         return (try? engine.measurementGroupProfile()) ?? nil
     }
 
+    /// Every write of a group's calibration checks this first: while the selected system's crossover is not loaded, the
+    /// group in the engine is not that system's. Nothing to check without a group.
+    func requireGroupCrossoverLoaded() throws {
+        if engine.activeOutputGroup != nil, let block = storedCrossoverBlock { throw block }
+    }
+
     /// Writes `profile` back: into the ways the group's speakers and subs play through, else the output device profile.
     func applyMeasurementProfile(_ profile: OutputDeviceProfileConfiguration) throws {
         guard engine.activeOutputGroup != nil else {
             try replaceSelectedSystemOutputDeviceProfile(profile)
             return
         }
-        if let block = storedCrossoverBlock { throw block }  // the engine's routing is not this system's
+        try requireGroupCrossoverLoaded()
         guard let routing = engine.speakerRoutingConfiguration else { throw OutputGroupMeasurementIssue.noRouting }
         try replaceSelectedSystemSpeakerRouting(try OutputGroupMeasurement.writing(profile, into: routing))
     }

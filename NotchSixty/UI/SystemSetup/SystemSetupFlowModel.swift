@@ -1154,7 +1154,15 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
                     try profiles.replaceSelectedSystemRoomCorrection(
                         RoomCorrectionConfiguration(enabled: true, lanes: composed), calibrationSummary: nil)
                 } catch {
-                    try? profiles.restoreMeasurementCalibration(before)
+                    do { try profiles.restoreMeasurementCalibration(before) } catch let undo where calibration.measuresOutputGroup {
+                        // The levels stay, so the step stays applied and Revert can still take them off (E39 S6b).
+                        settingsBeforeBass = before
+                        roomBeforeBass = roomBefore
+                        bassLanePlan = plan
+                        flow.choices.bassApplied = true
+                        message = "The bass settings could not be completed or taken back. Press Revert to try again: \(undo.localizedDescription)"
+                        return
+                    } catch {}
                     throw error
                 }
             }
@@ -1260,6 +1268,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     func prepareCorrection() {
         guard let rate = flow.choices.sampleRate, let systemID = profiles.selectedSystemProfileID else { return }
         do {
+            try profiles.requireGroupCrossoverLoaded()
             let input = microphone.selectedInputDevice
             let sweep = microphone.sweepSettings(sampleRate: rate, levelDBFS: flow.choices.sweepLevelDBFS)
             let mic = RoomCorrectionMicrophone(
@@ -1288,6 +1297,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             return
         }
         do {
+            try profiles.requireGroupCrossoverLoaded()
             if !correctionIsPrepared { prepareCorrection() }
             guard correctionIsPrepared else { return }
             if effectiveCorrectionKind == .timingOnly {
@@ -1315,6 +1325,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
                     finalInstall = try composeInstall(room: finalRoom, bass: bassLanePlan)
                     try await engine.precomputeRoomCorrectionPlans(for: finalInstall)
                 }
+                try profiles.requireGroupCrossoverLoaded() // the system can change while the design runs
                 roomOnlyInstall = finalRoom
                 abxRooms = nil
                 try profiles.replaceSelectedSystemRoomCorrection(
@@ -1362,6 +1373,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         let cache = engine.roomCorrectionRateCache
         let plans = timingOnlyPlans
         try await Task.detached(priority: .userInitiated) { try plans(install, rates, cache) }.value
+        try profiles.requireGroupCrossoverLoaded()
         roomOnlyInstall = roomInstall
         abxRooms = nil
         try profiles.replaceSelectedSystemRoomCorrection(
@@ -1443,6 +1455,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     func revertCorrection() {
         guard let snapshot = flow.snapshot else { return }
         do {
+            try profiles.requireGroupCrossoverLoaded()
             try profiles.replaceSelectedSystemRoomCorrection(
                 snapshot.roomCorrection, calibrationSummary: snapshot.roomCorrectionCalibration)
             // Bass Apply stays in force: put its grids back on their own.
@@ -1621,10 +1634,14 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
 
     private func failVerification(reason: String) {
         revertCorrection()
+        // A group's correction that could not be taken off stays marked as applied, so Revert stays available (E39 S6b).
+        let notReverted = calibration.measuresOutputGroup && flow.choices.correctionApplied ? message : nil
         verificationReport = nil
-        verificationSummary = SystemSetupVerificationSummary(verdict: .failed, headline: "Verification failed", detail: reason)
-        flow.verificationFailed(reason: reason)
-        message = reason
+        verificationSummary = SystemSetupVerificationSummary(
+            verdict: .failed, headline: "Verification failed", detail: notReverted ?? reason)
+        flow.verificationFailed(reason: notReverted ?? reason)
+        if notReverted != nil { flow.choices.correctionApplied = true }
+        message = notReverted ?? reason
     }
 
     // MARK: Compare by ear (E24 S9, blind ABX)
@@ -1746,6 +1763,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     /// Keeping the applied design changes nothing. Keeping the other one writes its install as Apply does, clears the
     /// verification and returns to Verify, because that design has not been verified.
     func keepABXCandidate(_ kind: SystemSetupDesignKind) {
+        do { try profiles.requireGroupCrossoverLoaded() } catch { message = error.localizedDescription; return }
         if abxIsTimingOnly {
             keepTimingOnlyABXCandidate(keepTimingOnly: kind == .mixedPhase)
             return

@@ -1,3 +1,4 @@
+import Observation
 import XCTest
 @testable import NotchSixty
 
@@ -346,11 +347,46 @@ final class E39GroupTrialTests: XCTestCase {
         try assertRelaunches(rig, "stored again")
     }
 
+    /// The file stops taking writes between the bass step's two writes: the levels cannot be taken back either, so the step
+    /// stays applied and Revert takes everything off once the file can be written.
+    func testABassStepThatCannotBeTakenBackKeepsItsRevert() async throws {
+        let rig = try rig()
+        defer { rig.tearDown() }
+        begin(rig)
+        rig.model.addOutputDevice(uid: Self.second)
+        walk(rig, bass: .dspToSubOutputs, "half stored")
+        await measureAndAlign(rig, "half stored")
+        // The rig's sub needs no gain, so another value makes the bass step's levels a change.
+        var tuned = try XCTUnwrap(rig.engine.speakerRoutingConfiguration)
+        tuned.speakers[try XCTUnwrap(tuned.speakers.firstIndex { $0.source.kind == .sub })].ways[0].trimDB = -6
+        try rig.profiles.replaceSelectedSystemSpeakerRouting(tuned)
+        let aligned = rig.engine.speakerRoutingConfiguration
+        let room = rig.engine.roomCorrectionConfiguration
+        rig.model.computeBass()
+        let file = rig.root.appendingPathComponent("profiles.json")
+        withObservationTracking { _ = rig.engine.roomCorrectionConfiguration } onChange: {
+            try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.createDirectory(at: file.appendingPathComponent("x"), withIntermediateDirectories: true)
+        }
+        await rig.model.applyBass()
+        XCTAssertEqual(rig.engine.roomCorrectionConfiguration, room)
+        XCTAssertNotEqual(rig.engine.speakerRoutingConfiguration, aligned, "the file refused the way back too")
+        XCTAssertTrue(rig.model.choices.bassApplied)
+        XCTAssertTrue((rig.model.message ?? "").contains("Press Revert"), rig.model.message ?? "none")
+
+        try FileManager.default.removeItem(at: file)
+        rig.model.revertBass()
+        XCTAssertFalse(rig.model.choices.bassApplied, rig.model.message ?? "")
+        XCTAssertEqual(rig.engine.speakerRoutingConfiguration, aligned)
+        XCTAssertEqual(rig.engine.roomCorrectionConfiguration, room)
+        try assertRelaunches(rig, "bass taken off")
+    }
+
     /// The selected system stores a crossover the engine does not hold, while the engine still plays a measured group
     /// (the group's own system was deleted): measuring, applying and reverting are refused and nothing changes.
     func testNothingIsMeasuredOrAppliedWhileAStoredCrossoverIsNotLoaded() async throws {
-        for bassApplied in [false, true] {
-            let label = "bass applied \(bassApplied)"
+        for (bassApplied, corrected) in [(false, false), (true, false), (true, true)] {
+            let label = "bass applied \(bassApplied), corrected \(corrected)"
             let rig = try rig()
             defer { rig.tearDown() }
             let model = rig.model
@@ -364,6 +400,14 @@ final class E39GroupTrialTests: XCTestCase {
             await measureAndAlign(rig, label)
             model.computeBass()
             if bassApplied { await applyBass(rig, label) }
+            if corrected {
+                await applyCorrection(rig, label)
+                await model.openABX()
+                let controller = try XCTUnwrap(model.abx, "\(label): \(model.message ?? "")")
+                try rig.runABXTrials(correct: true)
+                controller.submitPreference(.a)
+                XCTAssertEqual(controller.phase, .finished, label)
+            }
             let design = try XCTUnwrap(rig.profiles.measurementProfile, label)
             let snapshot = rig.profiles.measurementCalibrationSnapshot()
             XCTAssertNil(rig.calibration.outputGroupRefusal, label)
@@ -375,11 +419,13 @@ final class E39GroupTrialTests: XCTestCase {
             let routing = rig.engine.speakerRoutingConfiguration
             let room = rig.engine.roomCorrectionConfiguration
             let bass = rig.engine.bassManagementConfiguration
+            let project = model.roomProjects.project
             func assertRefused(_ what: String) {
                 XCTAssertEqual(rig.engine.speakerRoutingConfiguration, routing, "\(label), \(what)")
                 XCTAssertEqual(rig.engine.roomCorrectionConfiguration, room, "\(label), \(what)")
                 XCTAssertEqual(rig.engine.bassManagementConfiguration, bass, "\(label), \(what)")
                 XCTAssertEqual(rig.profiles.selectedSystemProfile?.state, stored, "\(label), \(what)")
+                XCTAssertEqual(model.roomProjects.project, project, "\(label), \(what)")
             }
             func assertThrowsBlock(_ what: String, _ body: () throws -> Void) {
                 XCTAssertThrowsError(try body(), "\(label), \(what)") {
@@ -396,10 +442,22 @@ final class E39GroupTrialTests: XCTestCase {
             assertThrowsBlock("restore") { try rig.profiles.restoreMeasurementCalibration(snapshot) }
 
             let choices = model.choices
-            let steps: [(String, () async -> Void)] = [
+            var steps: [(String, () async -> Void)] = [
                 ("alignment", { model.applyAlignment() }), ("revert alignment", { model.revertAlignment() }),
-                ("bass", { await model.applyBass() }), ("correction", { await model.applyCorrection() })]
+                ("bass", { await model.applyBass() }), ("prepare correction", { model.prepareCorrection() }),
+                ("correction", { await model.applyCorrection() }), ("revert correction", { model.revertCorrection() })]
+            if bassApplied { steps.append(("revert bass", { model.revertBass() })) }
+            if corrected {
+                steps.append(("keep A", { model.keepABXCandidate(.minimumPhase) }))
+                steps.append(("keep B", { model.keepABXCandidate(.mixedPhase) }))
+                steps.append(("cancelled verification", {
+                    model.runVerification()
+                    model.cancelVerification()
+                    for _ in 0..<200 where model.isVerifying { try? await Task.sleep(for: .milliseconds(20)) }
+                }))
+            }
             for (name, step) in steps {
+                model.message = nil
                 await step()
                 XCTAssertTrue((model.message ?? "").contains("is not loaded"), "\(label), \(name): \(model.message ?? "none")")
                 XCTAssertEqual(model.choices.alignmentApplied, choices.alignmentApplied, "\(label), \(name)")
