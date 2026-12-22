@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "n60/graph.h"
+#include "n60/measure.h"
 
 namespace {
 int failures = 0;
@@ -164,6 +165,107 @@ int main() {
             const n60_loudness_readback rb = readback(g);
             check(std::fabs(rb.estimatedPhons - 46.0f) < 0.05f, "phon estimate from master gain", rate);
             check(std::fabs(rb.lowCompensationDb - 8.5f) < 0.1f && std::fabs(rb.highCompensationDb - 4.25f) < 0.1f, "per-band compensation", rate);
+            n60_graph_retire(g);
+        }
+        // E30 S4 (ABI v67): level source 2 estimates [33] + master dB. [33] = reference + 6 is the system-volume law, so the
+        // audio and the readback are the same; a different [33] moves the estimate by the difference.
+        {
+            for (float master : {1.0f, 0.5f, 0.1f, 0.01f}) {
+                P pp; pp.p[COn] = 1; pp.p[PerBand] = 1; pp.p[Strength] = 1; pp.p[Master] = master;
+                float q[34];
+                std::memcpy(q, pp.p, sizeof pp.p);
+                q[32] = 0; q[33] = 0;
+                float cal[34];
+                std::memcpy(cal, q, sizeof q);
+                cal[Source] = 2; cal[33] = pp.p[Phons] + 6.0f;
+                n60_graph *g32 = build(rate, pp.p, 32), *g34 = build(rate, q, 34), *gc = build(rate, cal, 34);
+                check(g32 && g34 && gc, "build 32, 34 and calibrated", rate);
+                if (!g32 || !g34 || !gc) return 1;
+                auto a = sine(rate, 100, 0.2, sec / 2), a2 = a, b = a, b2 = a, c = a, c2 = a;
+                run(g32, a, a2); run(g34, b, b2); run(gc, c, c2);
+                check(std::memcmp(a.data(), b.data(), a.size() * 4) == 0, "34-value block with source 0 is bit-identical", rate);
+                double worst = 0;
+                for (size_t i = 0; i < a.size(); ++i) worst = std::fmax(worst, std::fabs((double)a[i] - c[i]));
+                check(worst < 1.0e-6, "source 2 at reference + 6 gives the system-volume shelves", rate);
+                const n60_loudness_readback rs = readback(g32), rc = readback(gc);
+                check(std::fabs(rs.estimatedPhons - rc.estimatedPhons) < 1e-3f && std::fabs(rs.lowCompensationDb - rc.lowCompensationDb) < 1e-3f
+                      && std::fabs(rs.highCompensationDb - rc.highCompensationDb) < 1e-3f, "same estimate and shelves", rate);
+                check(rc.shortTermLufs <= -119.0f, "source 2 runs no loudness measurement", rate);
+                n60_graph_retire(g32); n60_graph_retire(g34); n60_graph_retire(gc);
+            }
+            // A centre-lane block keeps its samples when it grows the seat level slot; and a full-scale 40 Hz tone at master gain
+            // 1 with a low seat level stays inside full scale once the declared headroom is taken off.
+            {
+                P pc; pc.p[COn] = 1; pc.p[PerBand] = 1; pc.p[Strength] = 1; pc.p[Master] = 0.1f; pc.p[LOn] = 1;
+                float c33[33], c34[34];
+                std::memcpy(c33, pc.p, sizeof pc.p); c33[32] = 0;
+                std::memcpy(c34, c33, sizeof c33); c34[33] = 40;
+                n60_graph *g33 = build(rate, c33, 33), *g34 = build(rate, c34, 34);
+                check(g33 && g34, "build 33 and 34", rate);
+                if (!g33 || !g34) return 1;
+                auto a = sine(rate, 1000, 0.2, sec / 2), a2 = a, b = a, b2 = a;
+                run(g33, a, a2); run(g34, b, b2);
+                check(std::memcmp(a.data(), b.data(), a.size() * 4) == 0 && std::memcmp(a2.data(), b2.data(), a.size() * 4) == 0, "33- and 34-value blocks agree", rate);
+                n60_graph_retire(g33); n60_graph_retire(g34);
+
+                float low[34];
+                std::memcpy(low, c34, sizeof c34);
+                low[LOn] = 0; low[Master] = 1; low[Source] = 2; low[33] = 50;
+                const double room = n60_measure_seat_contour_headroom_db(50, 1, low[Phons], low[Strength], low[MaxBoost]);
+                n60_graph *gl = build(rate, low, 34);
+                auto l = sine(rate, 40, std::pow(10.0, -room / 20.0), 2 * sec), r = l;
+                run(gl, l, r);
+                float peak = 0;
+                for (size_t i = sec; i < l.size(); ++i) peak = std::fmax(peak, std::fabs(l[i]));
+                check(room > 6 && peak <= 1.0001f, "declared headroom covers the calibrated boost", rate);
+                check(peak > 0.8f, "and is not much more than it needs", rate);
+                n60_graph_retire(gl);
+            }
+            // Live: [33] and the source move the shelves on the 50 ms pole, so no sample steps.
+            P pp; pp.p[COn] = 1; pp.p[PerBand] = 1; pp.p[Strength] = 1; pp.p[Master] = 1;
+            float q[34];
+            std::memcpy(q, pp.p, sizeof pp.p);
+            q[32] = 0; q[33] = 80; q[Source] = 2;
+            n60_graph *g = build(rate, q, 34);
+            auto l = sine(rate, 100, 0.3, 2 * sec), r = l;
+            run(g, l, r, 0, sec);
+            check(readback(g).lowCompensationDb == 0.0f, "no shelf at the reference level", rate);
+            n60_param_record seat[1] = {{5, 33, 60.0f, 0}};
+            check(n60_graph_post_params(g, seat, 1) == N60_STATUS_OK, "post the seat level", rate);
+            run(g, l, r, sec, 2 * sec);
+            check(std::fabs(readback(g).estimatedPhons - 60.0f) < 1e-3f && std::fabs(readback(g).lowCompensationDb - 5.0f) < 0.05f, "20 dB under gives 5 dB of bass", rate);
+            double step = 0;
+            const double slope = 2 * M_PI * 100 / rate * 0.3 * std::pow(10.0, 5.0 / 20.0);
+            for (size_t i = sec; i < 2 * sec; ++i) step = std::fmax(step, std::fabs((double)l[i] - l[i - 1]));
+            check(step < slope * 1.05, "seat level change has no step", rate);
+            n60_param_record over[1] = {{5, 33, 141.0f, 0}}, under[1] = {{5, 33, -1.0f, 0}};
+            check(n60_graph_post_params(g, over, 1) != N60_STATUS_OK && n60_graph_post_params(g, under, 1) != N60_STATUS_OK, "reject a seat level outside 0..140", rate);
+            n60_param_record sys[1] = {{5, Source, 0.0f, 0}};
+            check(n60_graph_post_params(g, sys, 1) == N60_STATUS_OK, "post source 0", rate);
+            // Forget, then store: the source and [33] go in one post inside the 34-value block.
+            auto f = sine(rate, 100, 0.3, 3 * sec), f2 = f;
+            const n60_param_record back[2] = {{5, Source, 2.0f, 0}, {5, 33, 60.0f, 0}};
+            const n60_param_record forget[2] = {{5, Source, 0.0f, 0}, {5, 33, 0.0f, 0}};
+            check(n60_graph_post_params(g, back, 2) == N60_STATUS_OK, "post source 2 with its level", rate);
+            run(g, f, f2, 0, sec);
+            check(n60_graph_post_params(g, forget, 2) == N60_STATUS_OK, "post the fallback", rate);
+            run(g, f, f2, sec, 2 * sec);
+            // System Volume is flat at -6 dB, so unity is 6 dB over the reference: 6 x 0.15 dB of cut.
+            check(std::fabs(readback(g).lowCompensationDb + 0.9f) < 0.05f, "the fallback at unity master is the system-volume law", rate);
+            check(n60_graph_post_params(g, back, 2) == N60_STATUS_OK, "post source 2 again", rate);
+            run(g, f, f2, 2 * sec, 3 * sec);
+            check(std::fabs(readback(g).lowCompensationDb - 5.0f) < 0.05f, "the calibrated shelf is back", rate);
+            step = 0;
+            for (size_t i = sec; i < 3 * sec; ++i) step = std::fmax(step, std::fabs((double)f[i] - f[i - 1]));
+            check(step < slope * 1.05, "source changes inside the block have no step", rate);
+            n60_graph_retire(g);
+            // Source 2 without the 34-value block is refused at build and live.
+            n60_status st;
+            check(build(rate, q, 32, &st) == nullptr && build(rate, q, 33, &st) == nullptr, "source 2 needs 34 values", rate);
+            g = build(rate, pp.p, 32);
+            n60_param_record two[1] = {{5, Source, 2.0f, 0}};
+            check(n60_graph_post_params(g, two, 1) != N60_STATUS_OK, "live source 2 on a 32-value block refused", rate);
+            check(n60_graph_post_params(g, seat, 1) != N60_STATUS_OK, "[33] on a 32-value block refused", rate);
             n60_graph_retire(g);
         }
         // Leveler: a quiet in-band tone under a loud out-of-band one is boosted by the readback amount.

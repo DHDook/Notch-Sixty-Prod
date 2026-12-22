@@ -271,7 +271,7 @@ uint32_t loudnessTail(const SnapHeader *h, const StageRec &r) {
     if (r.paramCount < 32) return 0;
     const bool matchOn = p[0] >= 0.5f;
     const bool contourOn = p[6] >= 0.5f;
-    const bool integrated = contourOn && p[8] >= 0.5f && p[9] >= 0.5f;
+    const bool integrated = contourOn && p[8] >= 0.5f && p[9] == 1.0f;  // source 2 (calibrated) measures nothing
     const bool levOn = p[14] >= 0.5f;
     double frames = msFrames(150.0, rate);  // a part fading to bypass on its 5 ms pole
     if (matchOn || integrated) {

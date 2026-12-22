@@ -240,6 +240,17 @@ if selected e33_eq_groups_reference; then
     echo "::endgroup::"
 fi
 
+# E30 S4: seat level. The Setup noise's loudness, the calibrated contour source and the Meters estimate in a virtual room.
+if selected e30_seat_level_reference; then
+    echo "::group::e30_seat_level_reference"
+    if python3 -I ci/acoustic_reference_lab/e30_seat_level_reference.py; then
+        passed+=(e30_seat_level_reference)
+    else
+        failed+=(e30_seat_level_reference)
+    fi
+    echo "::endgroup::"
+fi
+
 # E31 S1: n60_graph_describe_latency per-stage frames against impulses through built graphs and the header's latency rules
 # at the eight rates.
 if selected e31_stage_latency_reference; then

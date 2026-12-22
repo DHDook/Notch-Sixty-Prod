@@ -330,6 +330,8 @@ struct ProductionMetersView: View {
                 isWide: transportMeterSnapshot != nil,
                 rateLimitedSpeech: enhanced,
                 extras: enhanced ? loudnessExtras : nil,
+                seatLevelDB: loudnessSource == .output
+                    ? engine.estimatedSeatLevelDB(outputLUFS: analysisSnapshot.loudnessOutput?.shortTerm) : nil,
                 onSource: { loudnessSourceRaw = $0.rawValue; loudnessHistory.reset() },
                 onReset: resetLoudness
             )

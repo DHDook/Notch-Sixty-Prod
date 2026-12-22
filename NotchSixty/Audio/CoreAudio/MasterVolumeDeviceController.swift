@@ -7,6 +7,8 @@ struct MasterVolumeDeviceSnapshot: Equatable, Sendable {
     var capabilities: MasterVolumeDeviceCapabilities
     var level: Double?
     var muted: Bool?
+    /// E30 S4: the same control in dB, from the device's own curve; nil when the device does not report it.
+    var levelDB: Double?
 }
 
 enum MasterVolumeDeviceError: Error, LocalizedError, Equatable {
@@ -77,7 +79,9 @@ final class CoreAudioMasterVolumeController: MasterVolumeDeviceControlling {
 
         let level = volumeReadable ? try Self.readVolume(deviceID: deviceID, addresses: volumeAddresses) : nil
         let muted = muteReadable ? try Self.readMute(deviceID: deviceID, address: muteAddress) : nil
-        return MasterVolumeDeviceSnapshot(capabilities: capabilities, level: level, muted: muted)
+        return MasterVolumeDeviceSnapshot(
+            capabilities: capabilities, level: level, muted: muted,
+            levelDB: Self.readVolumeDecibels(deviceID: deviceID, addresses: volumeAddresses))
     }
 
     func setVolume(_ level: Double, deviceID: AudioDeviceID) throws {
@@ -296,6 +300,23 @@ final class CoreAudioMasterVolumeController: MasterVolumeDeviceControlling {
             sum += min(max(Double(value), 0), 1)
         }
         return sum / Double(addresses.count)
+    }
+
+    /// E30 S4: the device's own dB value of the same volume elements, their mean when it has one per channel; nil when any
+    /// element has no dB property or does not read back finite.
+    private static func readVolumeDecibels(deviceID: AudioDeviceID, addresses: [AudioObjectPropertyAddress]) -> Double? {
+        guard !addresses.isEmpty else { return nil }
+        var values: [Double] = []
+        for candidate in addresses {
+            var address = candidate
+            address.mSelector = kAudioDevicePropertyVolumeDecibels
+            guard hasProperty(deviceID: deviceID, address: address) else { return nil }
+            var value: Float32 = 0
+            var dataSize = UInt32(MemoryLayout<Float32>.size)
+            guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &dataSize, &value) == noErr, value.isFinite else { return nil }
+            values.append(Double(value))
+        }
+        return MeasurementCore.mean(values)
     }
 
     private static func readMute(deviceID: AudioDeviceID, address: AudioObjectPropertyAddress) throws -> Bool {

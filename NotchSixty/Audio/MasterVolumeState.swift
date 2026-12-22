@@ -14,6 +14,8 @@ final class MasterVolumeState {
     /// Output whose stored software volume has already been restored. A sync for the same output (external change,
     /// device-list refresh) never overwrites the user's current level.
     @ObservationIgnored private(set) var synchronizedOutputUID: String?
+    /// E30 S4: the seat level calibration per output and the device volume it is combined with.
+    let seatLevel = SeatLevelState()
 
     func setConfiguration(_ value: MasterVolumeConfiguration) { configuration = value }
     func setCapabilities(_ value: MasterVolumeDeviceCapabilities) { capabilities = value }

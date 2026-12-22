@@ -2938,6 +2938,8 @@ struct RoomCorrectionMicrophoneCalibration: Codable, Equatable, Sendable {
     var schemaVersion: Int = currentSchemaVersion
     var sourceName: String?
     var points: [RoomCorrectionCalibrationPoint] = []
+    /// E30 S4: the level the microphone gives at 94 dB SPL, from the file's `Sensitivity` line; nil when it has none.
+    var sensitivityDBFS: Double?
 }
 
 struct RoomCorrectionMicrophone: Codable, Equatable, Sendable {

@@ -629,6 +629,13 @@ void loudnessAt(double rate) {
     twinCase("loudness match, gate off, contour per band integrated, leveler", rate, [&](Built &b) {
         b.add(N60_STAGE_LOUDNESS, 20, loudnessParams(true, false, true, true, true, true, false), 0, 0, 1);
     }, 0.5, 0.5);
+    twinCase("loudness contour per band, calibrated seat level", rate, [&](Built &b) {  // E30 S4
+        auto p = loudnessParams(false, false, true, true, false, false, false);
+        p[9] = 2;
+        p.push_back(0);
+        p.push_back(60);
+        b.add(N60_STAGE_LOUDNESS, 20, p, 0, 0, 1);
+    });
     twinCase("loudness match gated, simple contour", rate, [&](Built &b) {
         b.add(N60_STAGE_LOUDNESS, 20, loudnessParams(true, true, true, false, false, false, false), 0, 0, 1);
     }, 0.5, 0.5);
