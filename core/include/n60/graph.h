@@ -1236,8 +1236,8 @@ void n60_graph_denoiser_import(n60_graph *graph, const n60_denoiser_state *in);
  * The new snapshot has fresh state (filters, delays, meters, gain at its target). Since
  * ABI v5 it is not swapped in cold: the realtime thread renders it next to the live one
  * (silent warm-up long enough to fill its latency), then crossfades live -> new with an
- * equal-power law (or the linear law when n60_rebuild_options.reserved bit 0 is set, which
- * keeps correlated signals at constant gain) over the fade length (default 20 ms; see n60_rebuild_options). Both
+ * equal-power law (or the linear law, which keeps correlated signals at constant gain, when
+ * n60_rebuild_options.reserved asks for it) over the fade length (default 20 ms; see n60_rebuild_options). Both
  * graphs run during the rebuild, and the next publish waits until it finishes. Live ANC
  * injection is muted in both instances for the whole rebuild and stays muted until the
  * host posts a new re-arm revision. Parameter records posted before a publish
@@ -1281,9 +1281,13 @@ typedef struct n60_rebuild_options {
     uint32_t structSize; /* sizeof(n60_rebuild_options) */
     float fadeMs;
     float cpuBudgetPercent;
-    uint32_t reserved;   /* flags. Bit 0 (E27 S3b): linear fade law for the later publishes, for old and new graphs
-                            that carry the same signal (EQ bypass, A/B, audition); 0 = equal-power (default).
-                            Other bits must be 0. */
+    uint32_t reserved;   /* fade law of the later publishes. 0 = equal-power (default). 1 (E27 S3b) = linear, for old and
+                            new graphs that carry the same signal (EQ bypass, A/B, audition). 2 (E38 S27 part 4) =
+                            linear when the live and the new graph delay every lane by the same number of frames,
+                            otherwise equal-power; the graph compares them when it takes the snapshot. Other values are
+                            refused. The law describes the step from the description published before. When that one
+                            was never heard (superseded, refused or cancelled) the weakest law since the live graph
+                            applies: equal-power if any step asked for it, then the delay comparison if any did. */
 } n60_rebuild_options;
 
 n60_status n60_graph_set_rebuild_options(n60_graph *graph, const n60_rebuild_options *options);
