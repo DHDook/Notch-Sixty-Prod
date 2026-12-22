@@ -85,6 +85,9 @@ final class CoreAudioBinauralHeadphoneTransportSession {
     /// protection); the only renderer, so a setup the core refuses fails the start. Created
     /// before IO starts and released only after the bridge is destroyed (see `stop`).
     private var unifiedGraphHost: UnifiedGraphHost?
+    /// E38 S27 part 3 (G162): set by the engine while it republishes a Mono edit, so the rebuild crossfade uses the linear
+    /// law. Every other republish keeps the equal-power law.
+    var linearFadeForEQRepublish = false
     /// Serialises the head-tracking thread's read of `unifiedGraphHost` with `stop`.
     private let graphReferenceLock = NSLock()
     /// Head poses the graph refused (single-orientation stage, full mailbox); guarded by `graphReferenceLock`.
@@ -520,7 +523,7 @@ final class CoreAudioBinauralHeadphoneTransportSession {
         do {
             let result: UnifiedGraphApplyResult
             if let deferred {
-                result = try host.applyOffCaller(spec) { outcome in
+                result = try host.applyOffCaller(spec, linearFade: linearFadeForEQRepublish) { outcome in
                     if case .failure(let error) = outcome {
                         deferred(LiveNChannelTransportError.graphRepublishRefused(String(describing: error)))
                     } else {
@@ -528,7 +531,7 @@ final class CoreAudioBinauralHeadphoneTransportSession {
                     }
                 }
             } else {
-                result = try host.apply(spec)
+                result = try host.apply(spec, linearFade: linearFadeForEQRepublish)
             }
             // The rack stays bound across posts and rebuilds of the same graph; bind again only if the graph changed.
             // UnifiedGraphHost builds its graph once, so today this branch does not run; keep it only while that holds.
@@ -728,6 +731,25 @@ final class CoreAudioBinauralHeadphoneTransportSession {
         retiring?.release()
         audioUnitRack = nil
         rackBoundGraph = nil
+    }
+
+    /// Tests: a session over a bridge and graph built by `makeUnifiedGraph`, with no tap, aggregate or IO procs, so the engine's
+    /// own live-edit path can be driven. The session owns both; call `stop(fadeOut: false)` in teardown.
+    init(
+        testingSelectedOutput selectedOutput: AudioOutputDevice, programLayout: OutputProgramLayout,
+        bridge: UnsafeMutablePointer<N60BinauralHeadphoneBridge>, graph: UnifiedGraphHost, baseSpec: UnifiedGraphSpec
+    ) {
+        self.selectedOutput = selectedOutput
+        self.programSource = selectedOutput
+        self.programLayout = programLayout
+        self.bridge = bridge
+        unifiedGraphHost = graph
+        unifiedGraphBaseSpec = baseSpec
+        outputFormat = AudioStreamFormatDescription(AudioStreamBasicDescription(
+            mSampleRate: baseSpec.sampleRate, mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked, mBytesPerPacket: 8, mFramesPerPacket: 1,
+            mBytesPerFrame: 8, mChannelsPerFrame: 2, mBitsPerChannel: 32, mReserved: 0))
+        tapFormat = outputFormat
     }
 
     private func startIO() throws {
