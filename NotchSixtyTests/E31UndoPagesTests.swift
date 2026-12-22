@@ -275,9 +275,15 @@ final class E31UndoPagesTests: XCTestCase {
         XCTAssertEqual(EditStepNaming.humanized("enabled"), "Enabled")
     }
 
-    func testFlagIsRegisteredAndDarkByDefault() {
+    func testFlagIsGraduatedInReleaseAndDebugAndALaunchArgumentTurnsItOff() {
         XCTAssertTrue(FeatureFlag.all.contains(.signalPath))
-        XCTAssertFalse(FeatureFlag.signalPath.resolvedDefault)
+        XCTAssertTrue(FeatureFlag.signalPath.graduated)
+        for policy in [FeatureFlags.OverridePolicy.launchArgumentOnly, .storedOverrides] {
+            let on = FeatureFlags(policy: policy, arguments: ["App"], environment: [:])
+            XCTAssertTrue(on.isEnabled(.signalPath))
+            let off = FeatureFlags(policy: policy, arguments: ["App", "-NotchSixtyFeatures", "-e31.signal-path"], environment: [:])
+            XCTAssertFalse(off.isEnabled(.signalPath))
+        }
     }
 }
 

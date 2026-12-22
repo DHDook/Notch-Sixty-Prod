@@ -6,7 +6,7 @@ import Foundation
 /// the output rate. The coordinator calls it on engage and on its two-second poll, so the value follows rate, buffer,
 /// satellite and rack changes within one poll.
 ///
-/// Behind `e31.signal-path` until E31 S7 graduates it: with the flag off it returns nil and nothing is written, as before.
+/// Behind `e31.signal-path` (graduated in E31 S7): with the flag off it returns nil and nothing is written, as before.
 /// Control plane only (main actor), never the audio thread.
 ///
 /// E31 S7 part 2 (G13, G25): with `offMain`, the poll answers from the last off-main reading (Core Audio reads on a

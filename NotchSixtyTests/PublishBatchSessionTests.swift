@@ -321,6 +321,187 @@ final class PublishBatchSessionTests: XCTestCase {
         XCTAssertEqual(rig.shownLatency, 0)
     }
 
+    // MARK: G32: a counted build that a refresh nobody counts replaces
+
+    /// Starts one counted publish that builds off the caller and waits at the gate it returns.
+    private func buildingEdit(_ rig: Stereo, rate: Double) -> DispatchSemaphore {
+        rig.host.offCallerBuildFloats = 0
+        let gate = DispatchSemaphore(value: 0)
+        rig.host.deferredSwapGateForTesting = gate
+        XCTAssertTrue(rig.session.publishForTesting(snapshot(rate: rate)))
+        return gate
+    }
+
+    /// Every build has ended and its report has run on the main actor.
+    private func reported(_ rig: Stereo) async throws {
+        XCTAssertTrue(rig.host.waitForDeferredBuilds())
+        for _ in 0..<50 { await Task.yield() }
+        try await Task.sleep(for: .milliseconds(30))
+    }
+
+    private func carriesTaps(_ rig: Stereo) -> Bool {
+        rig.host.spec.stages.contains { $0.kind == N60_STAGE_ANALYSER_TAP_EQ.rawValue }
+    }
+
+    func testAnEditWhoseBuildAnUncountedRefreshReplacesIsStillOnePublicationAtEveryRate() async throws {
+        for rate in F.rates {
+            // The replacing refresh applies in step.
+            var rig = try stereo(rate: rate)
+            var before = rig.tally
+            var gate = buildingEdit(rig, rate: rate)
+            rig.host.offCallerBuildFloats = UnifiedGraphHost.defaultOffCallerBuildFloats
+            rig.session.setAnalyserTapsInstalled(true)
+            XCTAssertTrue(carriesTaps(rig), "\(rate)")
+            gate.signal()
+            try await reported(rig)
+            XCTAssertEqual(rig.tally.publications, before.publications + 1, "the edit went out with the taps at \(rate)")
+            XCTAssertEqual(rig.tally.failures, before.failures, "\(rate)")
+
+            // It builds off the caller too, whichever of the two builds ends first.
+            rig = try stereo(rate: rate)
+            before = rig.tally
+            gate = buildingEdit(rig, rate: rate)
+            rig.session.setAnalyserTapsInstalled(true)
+            gate.signal()
+            gate.signal()
+            try await reported(rig)
+            XCTAssertTrue(carriesTaps(rig), "\(rate)")
+            XCTAssertEqual(rig.tally.publications, before.publications + 1, "the edit went out with the second build at \(rate)")
+            XCTAssertEqual(rig.tally.failures, before.failures, "\(rate)")
+
+            // A publish batch holds it, and is open when the replaced build ends.
+            rig = try stereo(rate: rate)
+            before = rig.tally
+            gate = buildingEdit(rig, rate: rate)
+            rig.host.offCallerBuildFloats = UnifiedGraphHost.defaultOffCallerBuildFloats
+            XCTAssertTrue(rig.host.beginPublishBatch())
+            rig.session.setAnalyserTapsInstalled(true)
+            gate.signal()
+            try await reported(rig)
+            XCTAssertEqual(rig.tally, before, "nothing went out yet at \(rate)")
+            let held = rig.session.heldGraphPublication
+            rig.session.endHeldPublication(held, Result { try rig.host.endPublishBatch() })
+            XCTAssertTrue(carriesTaps(rig), "\(rate)")
+            XCTAssertEqual(rig.tally.publications, before.publications + 1, "the batch carried the edit at \(rate)")
+            XCTAssertEqual(rig.tally.failures, before.failures, "\(rate)")
+        }
+    }
+
+    /// The same when the batch closes first: with a light publish, and with a build of its own that ends later.
+    func testAnEditWhoseBuildABatchReplacesIsOnePublicationWhenTheBatchClosesFirst() async throws {
+        let rate = 96_000.0
+        for heavy in [false, true] {
+            let rig = try stereo(rate: rate)
+            let before = rig.tally
+            let gate = buildingEdit(rig, rate: rate)
+            if !heavy { rig.host.offCallerBuildFloats = UnifiedGraphHost.defaultOffCallerBuildFloats }
+            try rig.engine.batchingGraphPublishes { rig.session.setAnalyserTapsInstalled(true) }
+            gate.signal()
+            if heavy { gate.signal() }
+            try await reported(rig)
+            XCTAssertTrue(carriesTaps(rig))
+            XCTAssertEqual(rig.tally.publications, before.publications + 1, "heavy batch: \(heavy)")
+            XCTAssertEqual(rig.tally.failures, before.failures, "heavy batch: \(heavy)")
+        }
+    }
+
+    /// The taps render the edit in step, another edit follows, and only then the first one's own build fails: two edits went out.
+    func testAnEditTheTapsRenderedCountsEvenWhenItsOwnBuildFailsAfterAnotherEdit() async throws {
+        let rate = 48_000.0
+        let rig = try stereo(rate: rate)
+        let before = rig.tally
+        let gate = buildingEdit(rig, rate: rate)
+        try await Task.sleep(for: .milliseconds(100))  // the build is at the gate, so it ends failed and not dropped unbuilt
+        rig.host.offCallerBuildFloats = UnifiedGraphHost.defaultOffCallerBuildFloats
+        rig.session.setAnalyserTapsInstalled(true)
+        XCTAssertTrue(rig.session.publishForTesting(snapshot(rate: rate)))
+        rig.host.deferredBuildFailureForTesting = Injected()
+        gate.signal()
+        try await reported(rig)
+        XCTAssertEqual(rig.tally.publications, before.publications + 2)
+        XCTAssertEqual(rig.tally.failures, before.failures)
+    }
+
+    /// The build that replaced it fails, and the session's repair in step carries both: one publication, no failure.
+    func testAnEditWhoseReplacementFailsIsCountedOnce() async throws {
+        let rate = 48_000.0
+        let rig = try stereo(rate: rate)
+        let before = rig.tally
+        let gate = buildingEdit(rig, rate: rate)
+        rig.session.setAnalyserTapsInstalled(true)
+        rig.host.deferredBuildFailureForTesting = Injected()  // both builds end in it; the repair publishes in step
+        gate.signal()
+        gate.signal()
+        try await reported(rig)
+        XCTAssertTrue(carriesTaps(rig))
+        XCTAssertEqual(rig.tally.publications, before.publications + 1)
+        XCTAssertEqual(rig.tally.failures, before.failures)
+    }
+
+    /// Edits that count themselves are not counted for the build they replaced, and a stopped session counts nothing for it.
+    func testACountedReplacementAndAStoppedSessionAddNothing() async throws {
+        let rate = 48_000.0
+        var rig = try stereo(rate: rate)
+        var before = rig.tally
+        var gate = buildingEdit(rig, rate: rate)
+        rig.host.offCallerBuildFloats = UnifiedGraphHost.defaultOffCallerBuildFloats
+        XCTAssertTrue(rig.session.publishForTesting(snapshot(rate: rate, delayMs: 2)))
+        rig.session.setAnalyserTapsInstalled(true)
+        gate.signal()
+        try await reported(rig)
+        XCTAssertEqual(rig.tally.publications, before.publications + 1, "the second edit counted; the first never rendered")
+
+        // A build that did swap in before the uncounted refresh is its own publication, once.
+        rig = try stereo(rate: rate)
+        before = rig.tally
+        gate = buildingEdit(rig, rate: rate)
+        gate.signal()
+        XCTAssertTrue(rig.host.waitForDeferredBuilds())  // swapped in; its report waits for the main actor
+        rig.host.deferredSwapGateForTesting = nil
+        rig.session.setAnalyserTapsInstalled(true)
+        try await reported(rig)
+        XCTAssertEqual(rig.tally.publications, before.publications + 1)
+
+        rig = try stereo(rate: rate)
+        before = rig.tally
+        gate = buildingEdit(rig, rate: rate)
+        rig.session.setAnalyserTapsInstalled(true)
+        rig.session.stop(fadeOut: false)
+        gate.signal()
+        gate.signal()
+        try await reported(rig)
+        XCTAssertEqual(rig.tally, before, "stopped before anything went out")
+    }
+
+    // MARK: G36: a session that replaced the one a batch built for
+
+    func testAReplacementSessionIsNotChargedForTheOldSessionsFailedBatchBuildAtEveryRate() async throws {
+        for rate in F.rates {
+            let old = try stereo(rate: rate)
+            old.host.offCallerBuildFloats = 0
+            let gate = DispatchSemaphore(value: 0)
+            old.host.deferredSwapGateForTesting = gate
+            old.host.deferredBuildFailureForTesting = Injected()
+            try old.engine.batchingGraphPublishes { XCTAssertTrue(old.session.publishForTesting(snapshot(rate: rate))) }
+            // The engine stops that session and installs another, as a restart does, before the build fails.
+            old.session.stop(fadeOut: false)
+            let next = try CoreAudioTransportSession(testingSelectedOutput: device(rate: rate), sampleRate: rate)
+            defer { next.stop(fadeOut: false) }
+            XCTAssertTrue(next.publishForTesting(snapshot(rate: rate, delayMs: 2)))
+            next.markIOStartedForTesting()
+            old.engine.transport.setSession(next)
+            let host = try XCTUnwrap(next.unifiedGraphHostForTesting)
+            let before = next.publicationTallyForTesting, spec = host.spec, changes = host.graphChangeCount
+            gate.signal()
+            try await reported(old)
+            XCTAssertEqual(next.publicationTallyForTesting, before, "\(rate)")
+            XCTAssertEqual(host.spec, spec, "nothing was republished on the new session at \(rate)")
+            XCTAssertEqual(host.graphChangeCount, changes, "\(rate)")
+            XCTAssertNil(old.engine.lastErrorDescription, "\(rate)")
+            XCTAssertEqual(old.engine.lifecycleState, .running, "\(rate)")
+        }
+    }
+
     // MARK: G31: the Virtual Speakers session
 
     /// A live Virtual Speakers session with head tracking (three yaw cells), over a real bridge and graph.

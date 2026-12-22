@@ -197,7 +197,115 @@ final class SignalPathPeaksTests: XCTestCase {
 
     // MARK: Through the engine
 
+    // MARK: The chain (G34)
+
+    func testAMovedHeadIsTheSameChainAndAnythingElseIsNot() {
+        func spec(_ kind: n60_stage_kind, _ params: [Float]) -> UnifiedGraphSpec {
+            UnifiedGraphSpec(sampleRate: 384_000, maxBlockFrames: 512, inputChannels: 2, outputChannels: 2,
+                             stages: [UnifiedGraphStageSpec(kind: kind.rawValue, stageId: 9, laneA: 0, laneMask: 3, params: params)])
+        }
+        func same(_ a: UnifiedGraphSpec, _ b: UnifiedGraphSpec) -> Bool { SignalPathChain(spec: a) == SignalPathChain(spec: b) }
+        let base = spec(N60_STAGE_BINAURAL, [0, 0, 0, 4, 5, 6])
+        XCTAssertTrue(same(base, spec(N60_STAGE_BINAURAL, [30, -5, 2, 4, 5, 6])))
+        XCTAssertFalse(same(base, spec(N60_STAGE_BINAURAL, [0, 0, 0, 4, 5, 7])))
+        XCTAssertFalse(same(base, spec(N60_STAGE_BINAURAL, [0, 0, 0, 4, 5, 6, 0])))
+        XCTAssertFalse(same(base, spec(N60_STAGE_GAIN, [0, 0, 0, 4, 5, 6])))
+        XCTAssertTrue(same(spec(N60_STAGE_ANALYSER_TAP_EQ, [0]), spec(N60_STAGE_ANALYSER_TAP_EQ, [1])))
+        XCTAssertFalse(same(spec(N60_STAGE_GAIN, [0]), spec(N60_STAGE_GAIN, [1])))
+        var moved = base
+        moved.stages[0].stageId = 10
+        XCTAssertFalse(same(base, moved))
+        moved = base
+        moved.sampleRate = 192_000
+        XCTAssertFalse(same(base, moved))
+        moved = base
+        moved.stages = []
+        XCTAssertFalse(same(base, moved))
+    }
+
+    /// The largest profile the graph takes: 8,388,608 response floats and a tail of as many. The page compares it once a second
+    /// on the main thread while the head moves. Copying the profile and comparing the copies, as before, took about 140 ms here
+    /// in a Debug build and this about 2 ms.
+    func testComparingTheLargestHeadProfileIsShort() {
+        var params = [Float](repeating: 0.25, count: 5 + 2 * UnifiedGraphTranslator.binauralMaxResponseFloats)
+        let stage = UnifiedGraphStageSpec(kind: N60_STAGE_BINAURAL.rawValue, stageId: 9, laneA: 0, laneMask: 3, params: params)
+        let a = UnifiedGraphSpec(sampleRate: 384_000, maxBlockFrames: 512, inputChannels: 2, outputChannels: 2, stages: [stage])
+        var b = a
+        params[0] = 12  // its own storage, as after a pose post
+        b.stages[0].params = params
+        let clock = ContinuousClock(), budget: (moved: Duration, still: Duration) = (.milliseconds(40), .milliseconds(1))
+        var equal = true
+        let moved = (0..<5).map { _ in clock.measure { equal = equal && SignalPathChain(spec: a) == SignalPathChain(spec: b) } }.min()!
+        let still = (0..<5).map { _ in clock.measure { equal = equal && SignalPathChain(spec: a) == SignalPathChain(spec: a) } }.min()!
+        XCTAssertTrue(equal)
+        XCTAssertLessThan(moved, budget.moved, "a copy and an element-wise compare of this profile take longer")
+        XCTAssertLessThan(still, budget.still, "shared storage is not read")
+    }
+
     private final class Visible: MeterVisibilityProviding { var metersAreVisible = true }
+
+    /// G33: the graph's peaks are cleared by each read. A burst that another reader of the diagnostics (a running Headroom
+    /// Assistant, the source-rate probe, a report) takes between two polls still reaches the margins,
+    /// and nothing is kept once no page is open. `SignalPathEndToEndTests` holds the routed session's case.
+    func testABurstAnotherDiagnosticsReaderTookStillReachesTheMarginsAtEveryRate() async throws {
+        let visible = Visible()
+        defer { ProductionMeterHub.resetForTesting() }
+        for rate in F.rates {
+            ProductionMeterHub.resetForTesting(visibility: visible)
+            let device = AudioOutputDevice(
+                deviceID: 9_742, uid: "e31-stolen", name: "Out", nominalSampleRate: rate,
+                availableSampleRateRanges: [AudioSampleRateRange(minimum: 44_100, maximum: 384_000)], outputChannelCount: 2)
+            let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: [device]))
+            _ = try engine.refreshOutputDevices()
+            try engine.selectOutput(uid: device.uid)
+            let session = try CoreAudioTransportSession(testingSelectedOutput: device, sampleRate: rate)
+            defer { session.stop(fadeOut: false) }
+            XCTAssertTrue(session.publishForTesting(DSPGraphSnapshotStorage(unityAt: rate)))
+            session.markIOStartedForTesting()
+            try engine.installTestingStereoSession(session)
+            let host = try XCTUnwrap(session.unifiedGraphHostForTesting)
+            let source = EngineSignalPathSource(engine: engine)
+            source.beginLive()
+            let hub = ProductionMeterHub.shared(for: engine)
+            let page = SignalPathPageModel(source: source)
+            func play(_ level: Float) throws {
+                let block = [Float](repeating: level, count: 1_024)
+                for _ in 0..<Int((rate * 0.1 / 1_024).rounded(.up)) {
+                    _ = try host.processOffline(input: [block, block], frames: block.count)
+                }
+            }
+            func poll() async throws {
+                hub.pollOnce()
+                try await Task.sleep(for: .milliseconds(120))
+                await page.pollOnce()
+            }
+            for _ in 0..<5 {
+                try play(0.05)
+                try await poll()
+            }
+            try play(0.5)
+            let other = engine.diagnosticsSnapshot()
+            XCTAssertEqual(try XCTUnwrap(other.renderKernelDiagnostics).inputMeter.peakLeft, 0.5, accuracy: 0.001, "it took the burst at \(rate)")
+            _ = engine.productionTransportMeterSnapshot()
+            try play(0.05)
+            try await poll()
+            for point in [Kind.input, .program, .output] {
+                guard case .margin(let db, _)? = page.margins.first(where: { $0.point == point })?.value else {
+                    XCTFail("\(point) at \(rate): \(page.margins)")
+                    continue
+                }
+                XCTAssertEqual(db, 6.02, accuracy: 0.1, "\(point) at \(rate)")
+            }
+            // Handed over once: the live value falls back with the programme.
+            try play(0.05)
+            try await poll()
+            XCTAssertLessThan(try XCTUnwrap(page.live.peakDBFS[Kind.input.stageKind]?.first), -25, "\(rate)")
+            source.endLive()
+            try play(0.5)
+            _ = engine.diagnosticsSnapshot()
+            XCTAssertNil(engine.transport.signalPathPeaksTaken, "nothing is collected without a page at \(rate)")
+        }
+    }
 
     /// The page's own source, the shared hub and the running stereo graph: a -6 dBFS tone shows a 6 dB margin at the
     /// input, 9.1 dB from the EQ on (an input gain of 0.7) and 15.1 dB at the output (a master gain of a half).

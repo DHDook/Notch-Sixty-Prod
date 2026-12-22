@@ -638,12 +638,14 @@ extension FeatureFlag {
     /// with no reader of the flag; S4 adds undo and redo on the Headphones, Plug-ins and Room Correction pages (Edit menu,
     /// Cmd-Z and Shift-Cmd-Z); S2 shows the Playback > Signal path page; S3 adds the lip-sync total to the Dashboard latency tile
     /// and writes "to the speaker" to the virtual driver (E36 G13); later slices add protected-page undo and snapshots.
-    /// Swift only; the engine never reads it. Off: no undo on those pages, as before. Dark until S7 graduates it; removed in the
-    /// flag-cleanup phase.
+    /// Swift only; the engine never reads it. Graduated in E31 S7 part 4 (available: it shows, saves and steps back what the
+    /// user set, and arms nothing). Off (`-NotchSixtyFeatures -e31.signal-path`): no page and no undo on those pages, as
+    /// before; removed in the flag-cleanup phase.
     static let signalPath = FeatureFlag(
         id: "e31.signal-path",
         title: "Signal path and history",
-        epic: "E31"
+        epic: "E31",
+        graduated: true
     )
 }
 

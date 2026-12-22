@@ -136,9 +136,10 @@ final class CoreAudioTransportSession {
     /// E23 K1b: publications the graph accepted and refused (guarded by `graphRefreshLock`); E23 S9 part 2 (G103): a
     /// publish that builds off the caller counts once, when its build ends.
     private var publicationTally = GraphPublicationTally()
-    /// The refresh serials `publishDSPGraph` counts when their build ends (guarded by `graphRefreshLock`; E23 S9 part 3,
-    /// G109: recorded by the refresh itself, under the lock it builds under, so the count needs no main-thread ordering).
-    private var countedDeferredSerials: Set<UInt64> = []
+    /// The builds that run off the caller and which of them count when they end (guarded by `graphRefreshLock`; E23 S9
+    /// part 3, G109: recorded by the refresh itself, under the lock it builds under, so the count needs no main-thread
+    /// ordering). E31 S7 part 4 (G32): also when an uncounted refresh replaced the build.
+    private var deferredBuilds = DeferredBuildLedger()
     /// E31 S7 part 3 (G30): the refresh an open publish batch holds (guarded by `graphRefreshLock`).
     private var heldPublication: HeldGraphPublication?
     private var analysisWorker: ProductionAnalysisWorker?
@@ -1204,7 +1205,11 @@ final class CoreAudioTransportSession {
             if let candidate { headphoneProfile = candidate }
             if countingPublication, !held {
                 publicationTally.publishReturned(accepted: true, building: building)
-                if building { countedDeferredSerials.insert(serial) }
+            }
+            if building {
+                deferredBuilds.started(serial, counted: countingPublication)
+            } else if !held {
+                if countingPublication { deferredBuilds.accounted(serial) } else { deferredBuilds.rendered(serial) }
             }
             return true
         } catch {
@@ -1297,36 +1302,52 @@ final class CoreAudioTransportSession {
     private func finishDeferredGraphBuild(
         _ outcome: Result<UnifiedGraphApplyResult, Error>, serial: UInt64, laneTapFrames: UInt32
     ) {
-        graphRefreshLock.lock()
-        let counted = countedDeferredSerials.remove(serial) != nil
-        graphRefreshLock.unlock()
+        let ended = HeldGraphPublication(serial: serial, laneTapFrames: laneTapFrames, counted: false)
+        deferredBuildEnded(ended, outcome)
+    }
+
+    /// Control thread: a build off the caller ended, a single refresh's or a batch's. Counts it (`DeferredBuildLedger`) and
+    /// commits its lane taps. A superseded one leaves the readback to the later refresh. False when it failed and the
+    /// committed graph could not be published in its place.
+    @discardableResult
+    private func deferredBuildEnded(_ held: HeldGraphPublication, _ outcome: Result<UnifiedGraphApplyResult, Error>) -> Bool {
+        graphRefreshLock.lock(); defer { graphRefreshLock.unlock() }
+        let build = deferredBuilds.ended(held.serial) ?? .init(counted: held.counted, after: deferredBuilds.settled)
         switch outcome {
         case .success(.published):
-            graphRefreshLock.lock(); defer { graphRefreshLock.unlock() }
-            publicationTally.deferredBuildEnded(.published, counted: counted)
-            guard laneTapSerial < serial else { return }
-            unifiedGraphLaneTapFrames = laneTapFrames
-            laneTapSerial = serial
+            publicationTally.deferredBuildEnded(.published, counted: build.counted)
+            if !build.counted { deferredBuilds.rendered(held.serial, build) }
+            commitLaneTaps(held)
+            return true
         case .success:
-            return  // superseded: the later refresh owns the readback and its own count
+            if deferredBuilds.superseded(held.serial, build, held: &heldPublication) {
+                publicationTally.deferredBuildEnded(.published, counted: true)
+            }
+            return true
         case .failure:
-            republishAfterFailedBuild(counted: counted)
+            // An uncounted refresh rendered the edit already: that is its publication, whatever becomes of its own build.
+            if build.carried { publicationTally.deferredBuildEnded(.published, counted: true) }
+            // A later publish that counts itself accounts for this edit, unless a build in between rendered it first.
+            let replaced = deferredBuilds.settled > held.serial
+            if build.counted, !build.carried, replaced { deferredBuilds.handOn(held.serial, held: &heldPublication) }
+            return republishAfterFailedBuild(serial: held.serial, counted: build.counted && !build.carried && !replaced)
         }
     }
 
     /// Control thread: a build off the caller failed after its spec validated, so the committed graph (the last snapshot and
     /// stage state) is published in step, and the failed build is counted once: a publication when that works, a failure when
     /// it does not (E23 S9 part 3, G109: also when the session tore down meanwhile, which nothing repairs). A publish batch
-    /// opened since then holds the republish; the count then goes to that batch (E31 S7 part 3, G30).
+    /// opened since then holds the republish; the count then goes to a later build that may have rendered the edit already, or
+    /// to that batch (E31 S7 parts 3 and 4, G30 and G37).
     @discardableResult
-    private func republishAfterFailedBuild(counted: Bool) -> Bool {
+    private func republishAfterFailedBuild(serial: UInt64, counted: Bool) -> Bool {
         graphRefreshLock.lock(); defer { graphRefreshLock.unlock() }
         let republished = lastGraphSnapshot.map { refreshUnifiedGraph(for: $0, synchronous: true) } ?? false
-        if republished, var held = heldPublication, held.serial == refreshSerial {
-            held.counted = held.counted || counted
-            heldPublication = held
+        if republished, heldPublication?.serial == refreshSerial {
+            if counted { deferredBuilds.handOn(serial, held: &heldPublication) }
         } else {
             publicationTally.deferredBuildEnded(republished ? .failedThenRepublished : .failedAndRefused, counted: counted)
+            if !republished { deferredBuilds.accounted(refreshSerial) }  // the failure stands for every edit up to here
         }
         return republished
     }
@@ -1350,30 +1371,26 @@ final class CoreAudioTransportSession {
         guard let held else { return }
         switch result {
         case .success(.building):
+            deferredBuilds.started(held.serial, counted: held.counted)
             return
         case .success(let applied):
-            if applied != .unchanged { publicationTally.deferredBuildEnded(.published, counted: held.counted) }
+            if applied != .unchanged {
+                publicationTally.deferredBuildEnded(.published, counted: held.counted)
+                if !held.counted { deferredBuilds.rendered(held.serial) }
+            }
             commitLaneTaps(held)
         case .failure:
             publicationTally.deferredBuildEnded(.failedAndRefused, counted: held.counted)
         }
+        deferredBuilds.accounted(held.serial)
     }
 
     /// Control thread: a batch's build off the caller ended. False when it failed and the committed graph could not be
     /// published in its place.
     func finishHeldBuild(_ held: HeldGraphPublication?, _ outcome: Result<UnifiedGraphApplyResult, Error>) -> Bool {
-        graphRefreshLock.lock(); defer { graphRefreshLock.unlock() }
-        switch outcome {
-        case .success(.published):
-            guard let held else { return true }
-            publicationTally.deferredBuildEnded(.published, counted: held.counted)
-            commitLaneTaps(held)
-            return true
-        case .success:
-            return true  // superseded: the later refresh owns the readback and its own count
-        case .failure:
-            return republishAfterFailedBuild(counted: held?.counted == true)
-        }
+        if let held { return deferredBuildEnded(held, outcome) }
+        if case .failure = outcome { return republishAfterFailedBuild(serial: refreshSerial, counted: false) }
+        return true
     }
 
     /// Under `graphRefreshLock`: the taps of the graph that now renders, unless a later refresh already set its own.
