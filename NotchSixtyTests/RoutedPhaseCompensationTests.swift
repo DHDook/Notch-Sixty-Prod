@@ -8,15 +8,13 @@ import XCTest
 final class RoutedPhaseCompensationTests: XCTestCase {
     static let standardRates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]
 
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
         FeatureFlags().setEnabled(true, for: .crossoverPhaseModes)
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         UserDefaults.standard.removeObject(forKey: FeatureFlags.key(for: .crossoverPhaseModes))
         CrossoverPhaseLiveSplit.forget()
-        super.tearDown()
     }
 
     private func ep(_ index: UInt32) -> PhysicalOutputEndpoint { PhysicalOutputEndpoint(deviceUID: "dev", channelIndex: index) }

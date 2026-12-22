@@ -11,12 +11,12 @@ final class RoomModelConsumerAccessTests: XCTestCase {
 
     private var root: URL!
 
-    override func setUpWithError() throws {
+    override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("access-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     }
 
-    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: root) }
+    override func tearDown() async throws { try? FileManager.default.removeItem(at: root) }
 
     private func fixture() -> (profiles: ProductProfileController, controller: RoomCorrectionProjectController, store: RoomCorrectionProjectStore) {
         let profiles = ProductProfileController(

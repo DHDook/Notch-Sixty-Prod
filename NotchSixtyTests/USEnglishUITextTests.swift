@@ -3,7 +3,7 @@ import XCTest
 
 /// E38: user-visible text uses US spelling (owner decision, 12 Dec 2026). Raw values and persisted keys stay as they were.
 final class USEnglishUITextTests: XCTestCase {
-    func testDashboardBalanceReadoutReadsCenter() {
+    @MainActor func testDashboardBalanceReadoutReadsCenter() {
         XCTAssertEqual(ProductionDashboardView.balanceReadout(0), "Center")
     }
 

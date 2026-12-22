@@ -193,7 +193,7 @@ struct UpmixSpeakerPlanCard: View {
 }
 
 private struct OpenUpmixerKey: EnvironmentKey {
-    static let defaultValue: (@MainActor () -> Void)? = nil
+    static var defaultValue: (@MainActor () -> Void)? { nil }
 }
 
 extension EnvironmentValues {

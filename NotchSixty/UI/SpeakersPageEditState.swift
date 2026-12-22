@@ -5,7 +5,7 @@ import Foundation
 /// the legacy physical routing and the output device profile an arrangement change writes. `systemID` is part of the
 /// value, so switching the Playback System is "not an edit" and clears the history. Never covered: live ANC or MIMO
 /// treatment and its arm (not stored here), measurements and room-correction designs.
-struct SpeakersPageEditState: Equatable {
+struct SpeakersPageEditState: Equatable, Sendable {
     var systemID: UUID?
     var arrangement: SystemArrangement?
     var routing: SpeakerRoutingConfiguration?

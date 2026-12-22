@@ -16,9 +16,8 @@ final class HeadphoneCompareTests: XCTestCase {
         try requireGraduated(.headphonesPage, because: "e13.headphones-page is graduated; flag-on cases skip when graduated flags are forced off")
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         flags.resetOverrides()
-        super.tearDown()
     }
 
     private func profile(spatial: HeadphoneSpatialMode = .stereo, boost: Double = 4) -> HeadphoneDeviceProfileConfiguration {

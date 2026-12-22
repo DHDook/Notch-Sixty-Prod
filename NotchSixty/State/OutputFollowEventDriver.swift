@@ -31,7 +31,7 @@ extension AudioIOEngine: OutputFollowEngineControlling {
 
 /// Cancellable one-shot timer, injected so tests control time.
 protocol FollowScheduling: AnyObject {
-    func schedule(after delay: TimeInterval, _ block: @escaping @MainActor () -> Void) -> FollowTimerToken
+    func schedule(after delay: TimeInterval, _ block: @escaping @MainActor @Sendable () -> Void) -> FollowTimerToken
 }
 
 final class FollowTimerToken {
@@ -41,7 +41,7 @@ final class FollowTimerToken {
 }
 
 final class DispatchFollowScheduler: FollowScheduling {
-    func schedule(after delay: TimeInterval, _ block: @escaping @MainActor () -> Void) -> FollowTimerToken {
+    func schedule(after delay: TimeInterval, _ block: @escaping @MainActor @Sendable () -> Void) -> FollowTimerToken {
         let item = DispatchWorkItem { MainActor.assumeIsolated { block() } }
         DispatchQueue.main.asyncAfter(deadline: .now() + max(delay, 0), execute: item)
         return FollowTimerToken { item.cancel() }

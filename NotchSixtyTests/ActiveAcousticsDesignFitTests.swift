@@ -7,17 +7,15 @@ import XCTest
 /// design parts with `e34.design-language` on, hosted at 1,280 x 800 and 1,920 x 1,000; every control lies inside the page.
 @MainActor
 final class ActiveAcousticsDesignFitTests: XCTestCase {
-    override func setUpWithError() throws {
-        try super.setUpWithError()
+    override func setUp() async throws {
         try requireGraduated(.activeAcousticsPage)
         let flags = FeatureFlags()
         flags.setEnabled(true, for: .designLanguage)
         flags.setEnabled(true, for: .activeAcousticsPage)
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         FeatureFlags().resetOverrides()
-        super.tearDown()
     }
 
     private let sizes = [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)]

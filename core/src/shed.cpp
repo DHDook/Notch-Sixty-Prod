@@ -424,7 +424,7 @@ void copyUnwritten(SnapHeader *from, SnapHeader *to, const ShedState &Y, uint32_
     for (uint32_t lane = first / len; lane * static_cast<uint64_t>(len) < last; ++lane) {
         const uint32_t base = lane * len;
         const uint32_t a = std::max(first, base) - base;
-        const uint32_t b = std::min<uint64_t>(last, static_cast<uint64_t>(base) + len) - base;
+        const uint32_t b = static_cast<uint32_t>(std::min<uint64_t>(last, static_cast<uint64_t>(base) + len) - base);
         // Subtract the (at most two) written intervals from [a, b).
         uint32_t piece[4][2] = {{a, b}, {0, 0}, {0, 0}};
         uint32_t count = 1;

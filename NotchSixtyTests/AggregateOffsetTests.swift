@@ -6,7 +6,7 @@ import XCTest
 /// "Measure for Lab" step of the offset sheet.
 @MainActor
 final class AggregateOffsetTests: XCTestCase {
-    private static let rates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]
+    private nonisolated static let rates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]
 
     private func aggregateRecord(offset: Double = 0.0015, rate: Double = 48_000) -> AggregateOffsetRecord {
         AggregateOffsetRecord(
@@ -47,10 +47,9 @@ final class AggregateOffsetTests: XCTestCase {
 
     // MARK: The measurement (G19: the aggregate case on the reference transport)
 
-    private var lastTransport: ReferenceLoopbackTransport?
-
-    private func measure(
-        rate: Double, offset: Double, cabling: ReferenceLoopbackTransport.Cabling = .straight
+    private nonisolated func measure(
+        rate: Double, offset: Double, cabling: ReferenceLoopbackTransport.Cabling = .straight,
+        onTransport: @escaping (ReferenceLoopbackTransport) -> Void = { _ in }
     ) async throws -> AggregateOffsetMeasurement {
         try await AggregateOffsetMeasurer.measure(
             sampleRate: rate, masterChannel: 6, satelliteChannel: 10, inputChannelA: 0, inputChannelB: 1,
@@ -62,12 +61,12 @@ final class AggregateOffsetTests: XCTestCase {
                 let transport = try ReferenceLoopbackTransport(
                     program: program, inputChannelA: a, inputChannelB: b, masterChannel: master, satelliteProgram: satellite,
                     offsetSeconds: offset, cabling: cabling)
-                self.lastTransport = transport
+                onTransport(transport)
                 return transport
             })
     }
 
-    func testSyntheticAggregateOffsetIsRecoveredWithinOneSampleAtEveryRate() async throws {
+    nonisolated func testSyntheticAggregateOffsetIsRecoveredWithinOneSampleAtEveryRate() async throws {
         for rate in Self.rates {
             for offset in [0.0015, -0.000437, 0.0000123] {
                 let result = try await measure(rate: rate, offset: offset)
@@ -78,9 +77,10 @@ final class AggregateOffsetTests: XCTestCase {
         }
     }
 
-    func testSwappedAndUnpluggedCablesAreRefusedByName() async {
+    nonisolated func testSwappedAndUnpluggedCablesAreRefusedByName() async {
+        var lastTransport: ReferenceLoopbackTransport?
         do {
-            _ = try await measure(rate: 48_000, offset: 0.001, cabling: .swapped)
+            _ = try await measure(rate: 48_000, offset: 0.001, cabling: .swapped, onTransport: { lastTransport = $0 })
             XCTFail("swapped cables measured")
         } catch {
             XCTAssertEqual(error as? ClockOffsetMeasurementError, .cableWrongInput(device: "Main DAC"))
@@ -94,7 +94,7 @@ final class AggregateOffsetTests: XCTestCase {
         }
     }
 
-    func testTheSameChannelForBothCablesIsRefusedBeforeATransportIsMade() async {
+    nonisolated func testTheSameChannelForBothCablesIsRefusedBeforeATransportIsMade() async {
         var made = false
         do {
             _ = try await AggregateOffsetMeasurer.measure(

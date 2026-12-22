@@ -8,17 +8,15 @@ final class EQLinearPhaseLengthTests: XCTestCase {
     private static let rates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]
     private var savedFlag: Any?
 
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
         let key = FeatureFlags.key(for: .eqPageEnhancements)
         savedFlag = FeatureFlags.overrideDefaults.object(forKey: key)
         FeatureFlags.overrideDefaults.set(true, forKey: key)
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         let key = FeatureFlags.key(for: .eqPageEnhancements)
         if let savedFlag { FeatureFlags.overrideDefaults.set(savedFlag, forKey: key) } else { FeatureFlags.overrideDefaults.removeObject(forKey: key) }
-        super.tearDown()
     }
 
     private func linear(_ length: EQLinearPhaseLength = .default) -> StereoEQConfiguration {

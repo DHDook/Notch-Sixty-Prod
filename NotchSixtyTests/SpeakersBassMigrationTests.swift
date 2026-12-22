@@ -12,9 +12,8 @@ final class SpeakersBassMigrationTests: XCTestCase {
     private let block = 512
     private let flags = FeatureFlags()
 
-    override func tearDown() {
+    override func tearDown() async throws {
         flags.resetOverrides()
-        super.tearDown()
     }
 
     // MARK: Fixtures

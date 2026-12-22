@@ -39,6 +39,7 @@ enum AnalysisMeterText {
         + "decimated analysis, so they respond more slowly."
 }
 
+@MainActor
 private func meterTile(_ title: String, _ value: String, id: String) -> some View {
     VStack(alignment: .leading, spacing: DesignSpacing.xs.pt) {
         Text(title).font(DesignType.caption.font).foregroundStyle(.secondary)

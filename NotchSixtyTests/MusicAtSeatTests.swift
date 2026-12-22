@@ -180,11 +180,11 @@ final class MusicAtSeatTests: XCTestCase {
 
     private var root: URL!
 
-    override func setUpWithError() throws {
+    override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("music-seat-\(UUID().uuidString)", isDirectory: true)
     }
 
-    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: root) }
+    override func tearDown() async throws { try? FileManager.default.removeItem(at: root) }
 
     private func channel() -> RoomCorrectionChannelMeasurement {
         var q = RoomCorrectionMeasurementQuality()

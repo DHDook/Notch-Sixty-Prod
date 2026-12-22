@@ -14,10 +14,9 @@ final class RoomCorrectionStrengthTests: XCTestCase {
     private static let tapCount = 32_768
     private var roots: [URL] = []
 
-    override func tearDown() {
+    override func tearDown() async throws {
         for root in roots { try? FileManager.default.removeItem(at: root) }
         roots = []
-        super.tearDown()
     }
 
     private func makeController(rate: Double, everyday: Bool = true) throws -> RoomCorrectionProjectController {
