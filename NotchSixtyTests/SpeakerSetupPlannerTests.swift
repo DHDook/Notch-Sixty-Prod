@@ -250,11 +250,17 @@ final class SpeakerSetupPlannerTests: XCTestCase {
                      target.routing.isCaptured, target.bass.isCaptured, target.outputDeviceProfile.isCaptured] {
             XCTAssertTrue(part, "\(label): the target is whole")
         }
-        let old = (from.routing.value ?? nil)?.speakers.flatMap(\.ways).filter { $0.highPass != nil || $0.lowPass != nil } ?? []
+        // Each kind of filter is kept on its output: a high-pass (an EQ high-pass counts) needs a high-pass, a low-pass any filter.
+        let old = (from.routing.value ?? nil)?.speakers.flatMap(\.ways) ?? []
         let new = (target.routing.value ?? nil)?.speakers.flatMap(\.ways) ?? []
-        for way in old {
+        for way in old where way.effectiveHighPassHz != nil || way.lowPass != nil {
             for sameOutput in new where sameOutput.endpoint == way.endpoint {
-                XCTAssertTrue(sameOutput.highPass != nil || sameOutput.lowPass != nil, "\(label): \(way.name) lost its crossover")
+                if way.effectiveHighPassHz != nil {
+                    XCTAssertNotNil(sameOutput.effectiveHighPassHz, "\(label): \(way.name) lost its high-pass")
+                } else {
+                    XCTAssertTrue(
+                        sameOutput.effectiveHighPassHz != nil || sameOutput.lowPass != nil, "\(label): \(way.name) lost its crossover")
+                }
             }
         }
         if let routing = target.routing.value ?? nil {
@@ -344,6 +350,94 @@ final class SpeakerSetupPlannerTests: XCTestCase {
         XCTAssertEqual(
             SpeakerSetupPlanner.plan(from: Self.oneDACActive, to: Self.oneDAC, facts: SpeakerSetupFacts(devices: Self.devices())),
             .failure(.crossoverLost(speaker: "Left High")))
+    }
+
+    // MARK: Each kind of filter is kept
+
+    private static let facts = SpeakerSetupFacts(devices: devices())
+
+    /// The change `edit` makes to the tweeter and woofer of the active pair, as a one-part target.
+    private static func editing(_ edit: (inout SpeakerRoutingConfiguration) -> Void) -> SpeakerSetupState {
+        var routing = active
+        edit(&routing)
+        return change { $0.routing = .captured(routing) }
+    }
+
+    private static func tweeterIndex(_ routing: SpeakerRoutingConfiguration) -> Int {
+        routing.speakers[0].ways.firstIndex { $0.highPass != nil }!
+    }
+
+    func testAHighPassReplacedByALowPassOnlyIsRefusedAndNamesTheDriver() {
+        let target = Self.editing { routing in
+            let t = Self.tweeterIndex(routing)
+            routing.speakers[0].ways[t].highPass = nil
+            routing.speakers[0].ways[t].lowPass = routing.speakers[0].ways[1 - t].lowPass
+        }
+        XCTAssertEqual(
+            SpeakerSetupPlanner.plan(from: Self.oneDACActive, to: target, facts: Self.facts), .failure(.crossoverLost(speaker: "Left High")))
+    }
+
+    func testAnEQHighPassLostIsRefused() {
+        var from = Self.active
+        let t = Self.tweeterIndex(from)
+        from.speakers[0].ways[t].highPass = nil
+        from.speakers[0].ways[t].eq = [RoutingEQSection(type: 4, frequencyHz: 2_000, gainDB: 0, q: 0.7071)]
+        let target = Self.editing { routing in
+            routing.speakers[0].ways[t].highPass = nil
+            routing.speakers[0].ways[t].lowPass = routing.speakers[0].ways[1 - t].lowPass
+        }
+        XCTAssertEqual(
+            SpeakerSetupPlanner.plan(from: Self.setup(routing: from), to: target, facts: Self.facts),
+            .failure(.crossoverLost(speaker: "Left High")))
+    }
+
+    func testAnEQHighPassReplacingACrossoverHighPassIsAccepted() throws {
+        let target = Self.editing { routing in
+            let t = Self.tweeterIndex(routing)
+            routing.speakers[0].ways[t].highPass = nil
+            routing.speakers[0].ways[t].eq = [RoutingEQSection(type: 4, frequencyHz: 2_000, gainDB: 0, q: 0.7071)]
+        }
+        _ = try SpeakerSetupPlanner.plan(from: Self.oneDACActive, to: target, facts: Self.facts).get()
+    }
+
+    func testALowPassKeptIsAccepted() throws {
+        let target = Self.editing { routing in
+            let w = 1 - Self.tweeterIndex(routing)
+            routing.speakers[0].ways[w].lowPass?.cornerHz = 1_500
+        }
+        _ = try SpeakerSetupPlanner.plan(from: Self.oneDACActive, to: target, facts: Self.facts).get()
+    }
+
+    func testAFullRangeMatrixEntryOnAnUnownedTweeterOutputIsRefused() {
+        let target = Self.editing { routing in
+            let t = Self.tweeterIndex(routing)
+            let endpoint = routing.speakers[0].ways[t].endpoint
+            routing.speakers[0].ways.remove(at: t)
+            routing.matrix.append(RoutingMatrixEntry(source: .program(0), output: endpoint))
+        }
+        XCTAssertEqual(
+            SpeakerSetupPlanner.plan(from: Self.oneDACActive, to: target, facts: Self.facts), .failure(.crossoverLost(speaker: "Left High")))
+    }
+
+    /// The compiler sums a matrix entry into the lane of the way that owns the output, then applies that way's filters,
+    /// so an entry on a high-passed tweeter's output is filtered and accepted.
+    func testAMatrixEntryOnAHighPassedWaysOutputIsFilteredWithIt() throws {
+        let target = Self.editing { routing in
+            let t = Self.tweeterIndex(routing)
+            routing.matrix.append(RoutingMatrixEntry(source: .program(1), output: routing.speakers[0].ways[t].endpoint))
+        }
+        _ = try SpeakerSetupPlanner.plan(from: Self.oneDACActive, to: target, facts: Self.facts).get()
+    }
+
+    /// Two ways on one output: the last owns the lane, so a high-passed way written first does not protect a plain second.
+    func testTheLastWayOnAnOutputOwnsItsFilters() {
+        let target = Self.editing { routing in
+            let t = Self.tweeterIndex(routing)
+            var plainWay = RoutedWay(name: "Extra", endpoint: routing.speakers[0].ways[t].endpoint)
+            routing.speakers[1].ways.append(plainWay)
+        }
+        XCTAssertEqual(
+            SpeakerSetupPlanner.plan(from: Self.oneDACActive, to: target, facts: Self.facts), .failure(.crossoverLost(speaker: "Left High")))
     }
 
     // MARK: Value

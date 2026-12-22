@@ -229,7 +229,18 @@ enum SpeakerSetupPlanner {
 
     // MARK: Crossover kept
 
-    private static func isFiltered(_ way: RoutedWay) -> Bool { way.highPass != nil || way.lowPass != nil }
+    /// A way is filtered when it has a high-pass (its own or an EQ high-pass section, as `effectiveHighPassHz` counts it)
+    /// or a low-pass.
+    private static func isFiltered(_ way: RoutedWay) -> Bool { way.effectiveHighPassHz != nil || way.lowPass != nil }
+
+    /// The way that filters each output. The routing compiler keeps the last way written to an endpoint as the lane's
+    /// owner, and every other way or matrix entry on that endpoint is summed into the same lane before that owner's
+    /// filters, so only the owner's filters are in effect.
+    private static func owners(_ routing: SpeakerRoutingConfiguration) -> [PhysicalOutputEndpoint: (RoutedSpeaker, RoutedWay)] {
+        var result: [PhysicalOutputEndpoint: (RoutedSpeaker, RoutedWay)] = [:]
+        for speaker in routing.speakers { for way in speaker.ways { result[way.endpoint] = (speaker, way) } }
+        return result
+    }
 
     /// The sentence name of a driver: its own name ("Left Tweeter"), with the speaker's name in front when it lacks it.
     private static func driverName(_ speaker: RoutedSpeaker, _ way: RoutedWay) -> String {
@@ -238,19 +249,18 @@ enum SpeakerSetupPlanner {
         return "\(speaker.name) \(way.name)"
     }
 
-    /// Every driver behind a crossover or high-pass now must still be behind one on the same output in the target, or
-    /// that output must be unused. An output is used by an unfiltered way, a matrix entry (a plain lane), a device
-    /// profile assignment, or, with no routing, the first two channels of the selected output.
+    /// Every output behind a high-pass now must still be behind a high-pass in the target (an EQ high-pass counts), and
+    /// every output behind only a low-pass must still be filtered, or the output must be unused. An output without an
+    /// owning way is plain when a matrix entry feeds it, when a device profile assignment names it, or, with no
+    /// routing, when it is the first or second channel of the selected output. A matrix entry on an owned output is
+    /// summed into the lane before the owner's filters (`SpeakerRoutingCompiler`), so it is filtered with it.
     private static func checkCrossoverKept(from: SpeakerSetupState, target: SpeakerSetupState) throws {
         guard let old = enabledRouting(from) else { return }
         let new = enabledRouting(target)
+        let newOwners = new.map(owners) ?? [:]
         var plain = Set<PhysicalOutputEndpoint>()
         if let new {
-            for speaker in new.speakers { for way in speaker.ways where !isFiltered(way) { plain.insert(way.endpoint) } }
-            for entry in new.matrix {
-                let owned = new.speakers.contains { $0.ways.contains { $0.endpoint == entry.output && isFiltered($0) } }
-                if !owned { plain.insert(entry.output) }
-            }
+            for entry in new.matrix where newOwners[entry.output] == nil { plain.insert(entry.output) }
         } else {
             if let profile = target.outputDeviceProfile.value ?? nil, profile.enabled {
                 profile.speakerAssignments.forEach { plain.insert($0.destination) }
@@ -260,10 +270,17 @@ enum SpeakerSetupPlanner {
                 plain.insert(PhysicalOutputEndpoint(deviceUID: selected, channelIndex: 1))
             }
         }
+        func lost(_ way: RoutedWay, needsHighPass: Bool) -> Bool {
+            if plain.contains(way.endpoint) { return true }
+            guard let kept = newOwners[way.endpoint]?.1 else { return false }
+            return needsHighPass ? kept.effectiveHighPassHz == nil : !isFiltered(kept)
+        }
         // A high-passed driver (the one a missing filter can damage) is named before a low-passed one.
-        let drivers = old.speakers.flatMap { speaker in speaker.ways.filter(isFiltered).map { (speaker, $0) } }
-        for (speaker, way) in drivers.filter({ $0.1.highPass != nil }) + drivers.filter({ $0.1.highPass == nil })
-        where plain.contains(way.endpoint) {
+        let drivers = owners(old).values.sorted { $0.1.id.uuidString < $1.1.id.uuidString }
+        for (speaker, way) in drivers where way.effectiveHighPassHz != nil && lost(way, needsHighPass: true) {
+            throw SpeakerSetupRefusal.crossoverLost(speaker: driverName(speaker, way))
+        }
+        for (speaker, way) in drivers where way.effectiveHighPassHz == nil && way.lowPass != nil && lost(way, needsHighPass: false) {
             throw SpeakerSetupRefusal.crossoverLost(speaker: driverName(speaker, way))
         }
     }
