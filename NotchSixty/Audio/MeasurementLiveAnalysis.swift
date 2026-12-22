@@ -199,6 +199,12 @@ final class MeasurementMonitorPipeline: @unchecked Sendable {
         return offset
     }
 
+    /// Applies a known offset to the meter and the RTA (E30 S4). On the drain's queue only.
+    func setCalibration(offsetDB: Double) {
+        meter.setCalibration(offsetDB: offsetDB)
+        rta.calibrationOffsetDB = offsetDB
+    }
+
     /// Moves everything queued in the ring through both analysers; returns the frames consumed.
     @discardableResult
     func drain(chunk: Int = 16_384) -> Int {

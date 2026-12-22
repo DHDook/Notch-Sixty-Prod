@@ -596,7 +596,8 @@ bool N60DynamicsSnapshotSetPerBandLoudness(
         || !isfinite(referencePhons) || referencePhons < 60.0f || referencePhons > 95.0f
         || !isfinite(maxBoostDB) || maxBoostDB < 6.0f || maxBoostDB > 20.0f
         || !isfinite(maxCutDB) || maxCutDB < 0.0f || maxCutDB > 6.0f
-        || (levelSource != N60LoudnessLevelSourceSystemVolume && levelSource != N60LoudnessLevelSourceIntegrated)
+        || (levelSource != N60LoudnessLevelSourceSystemVolume && levelSource != N60LoudnessLevelSourceIntegrated
+            && levelSource != N60LoudnessLevelSourceCalibrated)
         || N60_LOUDNESS_HIGH_SHELF_HZ >= sampleRate * 0.45) return false;
 
     N60LoudnessContourSnapshot configured = {};
@@ -616,6 +617,14 @@ bool N60DynamicsSnapshotSetPerBandLoudness(
         || !N60BiquadDesign(N60BiquadFilterTypeLowPass, sampleRate, N60_LOUDNESS_LOW_SHELF_HZ, 0.0, 0.7071067811865476, &configured.lowBandLowPass)
         || !N60BiquadDesign(N60BiquadFilterTypeHighPass, sampleRate, N60_LOUDNESS_HIGH_SHELF_HZ, 0.0, 0.7071067811865476, &configured.highBandHighPass)) return false;
     snapshot->loudnessContour = configured;
+    return true;
+}
+
+bool N60DynamicsSnapshotSetCalibratedLoudnessLevel(N60DynamicsSnapshot *snapshot, float seatLevelDB) {
+    if (snapshot == NULL || !snapshot->loudnessContour.perBandMode
+        || !isfinite(seatLevelDB) || seatLevelDB < 0.0f || seatLevelDB > 140.0f) return false;
+    snapshot->loudnessContour.levelSource = N60LoudnessLevelSourceCalibrated;
+    snapshot->loudnessContour.calibratedSeatLevelDB = seatLevelDB;
     return true;
 }
 
@@ -1140,7 +1149,9 @@ bool N60DynamicsSnapshotIsValid(N60DynamicsSnapshot snapshot) {
         || !isfinite(snapshot.loudnessContour.flatContourMasterGainLinear) || snapshot.loudnessContour.flatContourMasterGainLinear <= snapshot.loudnessContour.fullContourMasterGainLinear
         || !N60BiquadCoefficientsAreFinite(snapshot.loudnessContour.lowShelf)
         || !N60BiquadCoefficientsAreFinite(snapshot.loudnessContour.highShelf)
-        || (snapshot.loudnessContour.levelSource != N60LoudnessLevelSourceSystemVolume && snapshot.loudnessContour.levelSource != N60LoudnessLevelSourceIntegrated)
+        || (snapshot.loudnessContour.levelSource != N60LoudnessLevelSourceSystemVolume && snapshot.loudnessContour.levelSource != N60LoudnessLevelSourceIntegrated
+            && snapshot.loudnessContour.levelSource != N60LoudnessLevelSourceCalibrated)
+        || !isfinite(snapshot.loudnessContour.calibratedSeatLevelDB) || snapshot.loudnessContour.calibratedSeatLevelDB < 0.0f || snapshot.loudnessContour.calibratedSeatLevelDB > 140.0f
         || !isfinite(snapshot.loudnessContour.referencePhons) || snapshot.loudnessContour.referencePhons < 60.0f || snapshot.loudnessContour.referencePhons > 95.0f
         || !isfinite(snapshot.loudnessContour.maxBoostDB) || snapshot.loudnessContour.maxBoostDB < 6.0f || snapshot.loudnessContour.maxBoostDB > 20.0f
         || !isfinite(snapshot.loudnessContour.maxCutDB) || snapshot.loudnessContour.maxCutDB < 0.0f || snapshot.loudnessContour.maxCutDB > 6.0f

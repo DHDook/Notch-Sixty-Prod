@@ -259,7 +259,7 @@ extension AudioIOEngine {
                     gainConfiguration: targetGain,
                     bassManagementConfiguration:
                         renderBassManagementConfiguration(),
-                    dynamicsConfiguration: state.dynamics.mergingFoldProtection(foldMatrixInUse),
+                    dynamicsConfiguration: resolvingSeatLevel(state.dynamics.mergingFoldProtection(foldMatrixInUse), wide: false),
                     playbackConfiguration: playbackControlConfiguration,
                     masterGainLinear: currentMasterSoftwareGain
                 )
@@ -309,7 +309,7 @@ extension AudioIOEngine {
                     gainConfiguration: targetGain,
                     bassManagementConfiguration:
                         renderBassManagementConfiguration(),
-                    dynamicsConfiguration: state.dynamics.mergingFoldProtection(foldMatrixInUse),
+                    dynamicsConfiguration: resolvingSeatLevel(state.dynamics.mergingFoldProtection(foldMatrixInUse), wide: false),
                     playbackConfiguration: playbackControlConfiguration,
                     masterGainLinear: currentMasterSoftwareGain
                 )
@@ -382,7 +382,7 @@ extension AudioIOEngine {
                         bassManagementConfiguration:
                             renderBassManagementConfiguration(),
                         dynamicsConfiguration:
-                            dynamicsConfiguration,
+                            resolvingSeatLevel(dynamicsConfiguration, wide: false),
                         playbackConfiguration:
                             playbackControlConfiguration,
                         masterGainLinear:
@@ -591,7 +591,7 @@ extension AudioIOEngine {
     /// The stored dynamics with the fold's output limiter merged in while a wider source is folded (stricter of each
     /// setting; see `DynamicsConfiguration.mergingFoldProtection`).
     func renderDynamicsConfiguration() -> DynamicsConfiguration {
-        dynamicsConfiguration.mergingFoldProtection(foldMatrixInUse)
+        resolvingSeatLevel(dynamicsConfiguration.mergingFoldProtection(foldMatrixInUse), wide: false)
     }
 
     /// E25 S8a: sets the wider program source and fold. The source is tapped and folded onto the two feeds inside the

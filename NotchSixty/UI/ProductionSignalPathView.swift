@@ -66,6 +66,7 @@ final class EngineSignalPathSource: SignalPathSource {
         if let subscription {
             ProductionMeterHub.shared(for: engine).unsubscribe(subscription)
             ProductionMeterHub.signalPathReaders -= 1
+            if ProductionMeterHub.signalPathReaders == 0 { engine.keepSignalPathPeaks(false) }
             taps.end()
         }
         if let demand { ProductionMetersView.analysisDemandLedger(for: engine).release(demand) }
@@ -147,14 +148,14 @@ final class SignalPathPageModel: ObservableObject {
     private var lastKey: SnapshotKey?
     private var generation = 0
     private var hold = SignalPathPeakHold()
-    private var heldFor: UnifiedGraphSpec?
+    private var heldFor: SignalPathChain?
     private var skippedReadings = 0
     private var measuredBefore = false
 
     init(source: SignalPathSource) { self.source = source }
 
     private struct SnapshotKey: Equatable {
-        var spec: UnifiedGraphSpec
+        var spec: SignalPathChain
         var rack: SignalPathRack?
         var format: OutputStreamFormat?
         var lane: Int
@@ -178,7 +179,7 @@ final class SignalPathPageModel: ObservableObject {
         }
         let lanes = Int(snapshot.spec.outputChannels)
         let chosen = min(max(lane, 0), max(lanes - 1, 0))
-        let chain = snapshot.spec.signalPathChain()
+        let chain = SignalPathChain(spec: snapshot.spec)
         let key = SnapshotKey(
             spec: chain, rack: snapshot.rack, format: snapshot.outputFormat, lane: chosen,
             resampling: snapshot.satelliteResampling,
@@ -241,7 +242,7 @@ final class SignalPathPageModel: ObservableObject {
 
     private func updateMargins() {
         guard let heldFor else { return }
-        let next = hold.margins(present: Set(heldFor.stages.map(\.kind)))
+        let next = hold.margins(present: Set(heldFor.spec.stages.map(\.kind)))
         if next != margins { margins = next }
     }
 
@@ -280,9 +281,9 @@ struct ProductionSignalPathView: View {
         snapshots = nil
     }
     /// A page over a model the caller already filled (the page tests read the rows from that same model).
-    init(model: SignalPathPageModel) {
+    init(model: SignalPathPageModel, snapshots: ConfigurationSnapshotService? = nil) {
         _page = StateObject(wrappedValue: model)
-        snapshots = nil
+        self.snapshots = snapshots
     }
 
     var body: some View {

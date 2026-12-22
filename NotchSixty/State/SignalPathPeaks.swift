@@ -173,20 +173,39 @@ final class SignalPathTapPeaks {
     }
 }
 
-extension UnifiedGraphSpec {
-    /// The spec without the values that move while the chain stays the same one: the head pose of a Virtual Speakers stage (its
-    /// first three parameters) and the demand of the analyser taps, which only record.
-    func signalPathChain() -> UnifiedGraphSpec {
-        var spec = self
-        for index in stages.indices {
-            switch stages[index].kind {
-            case N60_STAGE_BINAURAL.rawValue where stages[index].params.count >= 5:
-                for pose in 0..<3 { spec.stages[index].params[pose] = 0 }
-            case N60_STAGE_ANALYSER_TAP_EQ.rawValue, N60_STAGE_ANALYSER_TAP_DYN.rawValue:
-                for demand in stages[index].params.indices { spec.stages[index].params[demand] = 0 }
-            default: break
+/// The chain a spec describes, for "is this still the same chain": every value counts except those that move while it stays
+/// the same one, which are the head pose of a Virtual Speakers stage (its first three parameters) and the demand of the
+/// analyser taps, which only record. A head profile can hold 64 MB of responses, so nothing is copied: the spec is kept as it
+/// was published, and two chains that share a stage's storage are equal without a look at it (E31 S7 part 4, G34).
+struct SignalPathChain: Equatable {
+    let spec: UnifiedGraphSpec
+
+    static func == (a: Self, b: Self) -> Bool {
+        guard a.spec.stages.count == b.spec.stages.count else { return false }
+        var (left, right) = (a.spec, b.spec)
+        left.stages = []
+        right.stages = []
+        return left == right && zip(a.spec.stages, b.spec.stages).allSatisfy(sameStage)
+    }
+
+    private static func sameStage(_ a: UnifiedGraphStageSpec, _ b: UnifiedGraphStageSpec) -> Bool {
+        guard a.params.count == b.params.count else { return false }
+        var (left, right) = (a, b)
+        left.params = []
+        right.params = []
+        guard left == right else { return false }
+        let moving: Int
+        switch a.kind {
+        case N60_STAGE_BINAURAL.rawValue where a.params.count >= 5: moving = 3
+        case N60_STAGE_ANALYSER_TAP_EQ.rawValue, N60_STAGE_ANALYSER_TAP_DYN.rawValue: moving = a.params.count
+        default: moving = 0
+        }
+        return a.params.withUnsafeBytes { x in
+            b.params.withUnsafeBytes { y in
+                let skip = moving * MemoryLayout<Float>.stride
+                guard let p = x.baseAddress, let q = y.baseAddress, p != q, x.count > skip else { return true }
+                return memcmp(p + skip, q + skip, x.count - skip) == 0
             }
         }
-        return spec
     }
 }

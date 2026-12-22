@@ -36,8 +36,15 @@ enum SurroundDetectorParams {
     }
 
     /// The loudness block with the centre lane (index 32) appended when the leveller can follow a centre lane that is not in the pair.
+    /// E30 S4: a block that carries the calibrated seat level (34 values) already has the slot, 0 for no centre lane.
     static func loudness(_ params: [Float], centre: Int?, pair: [Int]) -> [Float] {
-        guard let centre, params.count == 32, !pair.contains(centre) else { return params }
+        guard let centre, !pair.contains(centre) else { return params }
+        if params.count == 34 {
+            var out = params
+            out[32] = Float(centre + 1)
+            return out
+        }
+        guard params.count == 32 else { return params }
         return params + [Float(centre + 1)]
     }
 }

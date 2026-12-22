@@ -10,7 +10,8 @@ import XCTest
 final class E31UndoHostedTests: XCTestCase {
     private let flags = FeatureFlags()
 
-    override func setUp() async throws { flags.setEnabled(true, for: .signalPath) }
+    /// The flag's own default is what is tested (S7 part 4): no override.
+    override func setUp() async throws { try requireGraduated(.signalPath) }
     override func tearDown() async throws { flags.resetOverrides() }
 
     // MARK: Fixtures
@@ -385,5 +386,45 @@ final class E31UndoHostedTests: XCTestCase {
             page.settle()
             XCTAssertEqual(shows(Self.refusal, on: page), 1, "\(name): \(page.selectableTexts.map(\.text))")
         }
+    }
+
+    /// G35: the Dynamics page as the window builds it. The page's own switch makes the step; a Bluetooth headset at 32 kHz then
+    /// becomes the output, where the dynamic EQ frequency the step carries is above Nyquist, so its undo is refused.
+    func testAnUndoTheRateRefusesIsShownOnTheDynamicsPage() throws {
+        let rig = try OfflineSetupRig(rate: 48_000)
+        defer { rig.tearDown() }
+        let engine = rig.engine
+        let product = ProductController(audioEngine: engine)
+        var high = engine.dynamicsConfiguration
+        high.dynamicEQ.bands = [DynamicEQBandConfiguration(frequencyHz: 18_000)]
+        try engine.replaceDynamicsConfiguration(high)
+        let page = host(ProductionDynamicsPage(
+            engine: engine, reference: product.reference, profiles: rig.profiles, openEqualizer: {}), height: 1_000)
+        page.settle()
+        for index in page.controls(of: .toggle).indices where engine.dynamicsConfiguration == high {
+            page.flip(page.controls(of: .toggle)[index])
+        }
+        let edited = engine.dynamicsConfiguration
+        XCTAssertNotEqual(edited, high, page.outline)
+        XCTAssertEqual(page.window.undoManager?.canUndo, true)
+
+        let headset = AudioOutputDevice(
+            deviceID: 9_751, uid: "e31-headset", name: "Headset", nominalSampleRate: 32_000,
+            availableSampleRateRanges: [AudioSampleRateRange(minimum: 32_000, maximum: 32_000)], outputChannelCount: 2)
+        let session = try CoreAudioTransportSession(testingSelectedOutput: headset, sampleRate: 32_000)
+        defer { session.stop(fadeOut: false) }
+        engine.transport.setSession(session)
+        undo(page)
+        XCTAssertEqual(engine.dynamicsConfiguration, edited, "the current value is kept")
+        XCTAssertEqual(shows("Could not undo", on: page), 1, "\(page.selectableTexts.map(\.text))")
+        XCTAssertEqual(page.window.undoManager?.canUndo, false)
+
+        // The next change takes the message away.
+        engine.transport.setSession(nil)
+        var next = edited
+        next.dynamicEQ.bands = []
+        try engine.replaceDynamicsConfiguration(next)
+        page.settle()
+        XCTAssertEqual(shows("Could not undo", on: page), 0)
     }
 }

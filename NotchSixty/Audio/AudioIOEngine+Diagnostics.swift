@@ -59,6 +59,7 @@ extension AudioIOEngine {
                     overRangeSamples: N60LiveNChannelMeterPhysicalOverRangeSamples(&meter, physical)
                 )
             }
+            if raw.meter.enabled { noteSignalPathPeaksTaken([(N60_STAGE_METER_OUT, programChannels.map(\.peakLinear))]) }
             return ProductionTransportMeterSnapshot(
                 kind: .semanticSpeakers,
                 displayName: outputDeviceProfileConfiguration?.systemDisplayName
@@ -147,7 +148,7 @@ extension AudioIOEngine {
                 outputTruePeakLinear: diagnostics.outputTruePeakLinear,
                 truePeakGuardActive: diagnostics.truePeakGuardActive)
         }
-        return AudioDiagnosticsSnapshot(
+        let snapshot = AudioDiagnosticsSnapshot(
             lifecycleState: lifecycle.state,
             selectedOutputUID: routeConfiguration.selectedOutputUID,
             selectedOutputName: selectedDevice?.name,
@@ -184,5 +185,7 @@ extension AudioIOEngine {
                     ?? nChannelTransportSession?.hostDeadlineReading()
             )
         )
+        noteSignalPathPeaksTaken(Self.signalPathPeaks(in: snapshot))
+        return snapshot
     }
 }

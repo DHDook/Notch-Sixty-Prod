@@ -560,6 +560,11 @@ add_executable(n60core_loudness_test tests/test_loudness.cpp)
 target_link_libraries(n60core_loudness_test PRIVATE n60core)
 add_test(NAME n60core_loudness COMMAND n60core_loudness_test)
 
+# E30 S4: seat level calibration maths against the generator and the loudness meter (measure ABI v34).
+add_executable(n60core_seat_level_test tests/test_seat_level.cpp)
+target_link_libraries(n60core_seat_level_test PRIVATE n60core)
+add_test(NAME n60core_seat_level COMMAND n60core_seat_level_test)
+
 # E6 S12e: PEQ kernel types 8-10 and wide chains (ABI v26).
 add_executable(n60core_peq_wide_test tests/test_peq_wide.cpp)
 target_link_libraries(n60core_peq_wide_test PRIVATE n60core)

@@ -53,6 +53,10 @@ final class TransportSessionState {
     /// Set by the coordinator: told when a task takes the device from the silent session (true) and when that teardown
     /// has finished (false), so the coordinator can silence the output again once the task's own session has ended (G32).
     @ObservationIgnored var processingOffDeviceTaken: (@MainActor (Bool) -> Void)?
+    /// E31 S7 part 4 (G33): the graph's peak meters are cleared by each read, so while a Signal path page is open every
+    /// diagnostics read keeps its peaks here (by stage id, then lane) until the page's next poll takes them. Nil with no
+    /// page open, and then nothing is kept. Maxima only; main actor.
+    @ObservationIgnored var signalPathPeaksTaken: [UInt32: [Float]]?
     #if DEBUG
     /// E23 G77: tests run this before the Core Audio build, so a fake device can refuse a build (for example with
     /// '!hog') through `start()` and the recovery attempt. Debug builds only; nil unless a test sets it.

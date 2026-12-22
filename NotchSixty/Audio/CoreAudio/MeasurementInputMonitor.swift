@@ -28,6 +28,8 @@ final class MeasurementInputMonitor: ObservableObject {
     @Published private(set) var spectrum: RTASpectrum?
     @Published private(set) var overrunFrames: UInt64 = 0
     @Published private(set) var isCalibrated = false
+    /// E30 S4: which microphone the calibration belongs to and where it came from; nil for a calibration that did not say.
+    @Published private(set) var absoluteCalibration: AbsoluteMicrophoneCalibration?
     @Published private(set) var lastError: String?
     @Published private(set) var log = MeasurementLevelLog(calibrated: false, weighting: .a)
     /// The rate of the input being drained (the microphone's own, or the attached ring's); 0 when stopped.
@@ -93,17 +95,34 @@ final class MeasurementInputMonitor: ObservableObject {
     }
 
     /// Sets the meter so the tone now playing (an acoustic calibrator: 94 or 114 dB at 1 kHz) reads `referenceSPL`.
-    func calibrate(toReferenceSPL referenceSPL: Double) {
+    /// `input` names the microphone the calibration belongs to (E30 S4).
+    func calibrate(toReferenceSPL referenceSPL: Double, input: MeasurementInputKey? = nil) {
         guard let pipeline else { return }
         queue.async { [weak self] in
             guard let offset = pipeline.calibrate(toReferenceSPL: referenceSPL) else { return }
             DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated {
-                    self?.calibrationOffset = offset
+                    self?.adoptCalibration(offsetDB: offset, input: input)
                     self?.isCalibrated = true
                 }
             }
         }
+    }
+
+    private func adoptCalibration(offsetDB: Double, input: MeasurementInputKey?) {
+        calibrationOffset = offsetDB
+        absoluteCalibration = input.map { AbsoluteMicrophoneCalibration(input: $0, source: .acousticCalibrator) }
+    }
+
+    /// E30 S4: takes the offset a calibration file's sensitivity line gives (nil clears any calibration), for the meter
+    /// running now and the ones started later.
+    func setCalibration(offsetDB: Double?, input: MeasurementInputKey? = nil) {
+        calibrationOffset = offsetDB ?? 0
+        isCalibrated = offsetDB != nil
+        absoluteCalibration = offsetDB == nil ? nil : input.map { AbsoluteMicrophoneCalibration(input: $0, source: .calibrationFile) }
+        guard let pipeline else { return }
+        let offset = calibrationOffset
+        queue.async { pipeline.setCalibration(offsetDB: offset) }
     }
 
     /// E38 S2: hands every drained block to `sink` as well (nil removes it), on the worker queue, from the next drain.
