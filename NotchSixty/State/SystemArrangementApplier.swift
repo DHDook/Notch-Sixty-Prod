@@ -36,23 +36,33 @@ enum SystemArrangementApplier {
         if let profile = compiled.outputDeviceProfile {
             try profiles.replaceSelectedSystemOutputDeviceProfile(profile)
         }
+        // The arrangement playing now, not only `base`: a group applied earlier in the same setup is left too (G28).
+        let playedGroup = [base.systemArrangement, profiles.selectedSystemProfile?.state.systemArrangement]
+            .contains { $0?.outputs.group.isSingleDevice == false }
         try profiles.replaceSelectedSystemArrangement(arrangement)
         try engine.applyStereoAlignment(compiled.stereoAlignment)
-        try applyGroupRouting(
-            compiled, arrangement: arrangement, previous: base.systemArrangement, engine: engine)
+        try applyGroupRouting(compiled, group: arrangement.outputs.group, leavesGroup: playedGroup, engine: engine)
     }
 
     /// E39 S4 (G3): an output of more than one device plays as a routed session, so the compiled routing goes to the
     /// engine here, after bass management was written with the switch the routing needs (on when it reads sub lanes), so
     /// the engine's "bass management must be on" refusal cannot fire. Leaving a group clears the routing the group
-    /// compiled. A single-device arrangement never touches the routing, exactly as before E39.
+    /// compiled. A system whose arrangement never had a group keeps its own routing, exactly as before E39.
+    /// The group is published with it (S6b, G28), so the transport and measurement never keep a device that was removed.
     private static func applyGroupRouting(
-        _ compiled: CompiledArrangement, arrangement: SystemArrangement, previous: SystemArrangement?, engine: AudioIOEngine
+        _ compiled: CompiledArrangement, group: OutputGroup, leavesGroup: Bool, engine: AudioIOEngine
     ) throws {
-        if !arrangement.outputs.group.isSingleDevice {
-            try engine.replaceSpeakerRoutingConfiguration(compiled.speakerRouting)
-        } else if previous?.outputs.group.isSingleDevice == false {
-            try engine.replaceSpeakerRoutingConfiguration(nil)
+        let previousGroup = engine.recovery.publishedOutputGroup
+        engine.setOutputGroup(group)
+        do {
+            if !group.isSingleDevice {
+                try engine.replaceSpeakerRoutingConfiguration(compiled.speakerRouting)
+            } else if leavesGroup {
+                try engine.replaceSpeakerRoutingConfiguration(nil)
+            }
+        } catch {
+            engine.setOutputGroup(previousGroup)
+            throw error
         }
     }
 

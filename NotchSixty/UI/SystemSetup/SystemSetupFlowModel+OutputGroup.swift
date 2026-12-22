@@ -27,12 +27,26 @@ extension SystemSetupFlowModel {
     /// leads it; nil otherwise (one device builds as it always did).
     func groupForRebuild(previous: SystemArrangement?, channelsInUse: Int?) -> OutputGroup? {
         guard outputGroupsEnabled, var group = previous?.outputs.group, !group.isSingleDevice,
-              group.leaderUID == engine.selectedOutputDevice?.uid else { return nil }
+              group.leaderUID == chosenOutputDevice?.uid else { return nil }
         if let channelsInUse, let index = group.members.firstIndex(where: { $0.deviceUID == group.leaderUID }) {
             group.members[index].channelsInUse = channelsInUse
             group.members[index].detectedChannelCount = detectedChannelCount
         }
         return group
+    }
+
+    /// The output this setup is being edited for. While a group plays, the engine reports the playing group's leader until
+    /// the speakers are applied, so an output chosen since then comes from the setup's own choices (S6b, G28).
+    var chosenOutputDevice: AudioOutputDevice? {
+        guard outputGroupsEnabled, engine.outputGroupReferenceUID != nil, let uid = flow.choices.outputUID,
+              let device = engine.outputDevices.first(where: { $0.uid == uid }) else { return engine.selectedOutputDevice }
+        return device
+    }
+
+    /// The device `engine.selectOutput(uid:)` settled on: `uid` when it was taken (a running engine keeps its output).
+    func outputDevice(afterSelecting uid: String) -> AudioOutputDevice? {
+        guard outputGroupsEnabled, engine.routeConfiguration.selectedOutputUID == uid else { return engine.selectedOutputDevice }
+        return engine.outputDevices.first { $0.uid == uid } ?? engine.selectedOutputDevice
     }
 
     var outputGroupRows: [OutputGroupDeviceRow] {
@@ -97,9 +111,21 @@ extension SystemSetupFlowModel {
 
     func removeOutputDevice(uid: String) {
         guard outputGroupsEnabled, let group = outputGroup, group.member(uid) != nil, !group.isSingleDevice else { return }
-        let next = group.removing(uid)
-        setArrangementGroup(next)
-        if group.leaderUID == uid { chooseOutput(uid: next.leaderUID) }
+        if group.leaderUID == uid {
+            // The next leader is chosen while the group still has both devices, so what is rebuilt never names the removed one.
+            let others = group.members.map(\.deviceUID).filter { $0 != uid }
+            guard let next = others.first(where: { other in engine.outputDevices.contains { $0.uid == other } }) else {
+                message = "Connect another device of this output before removing its leader."
+                return
+            }
+            chooseOutput(uid: next)
+            guard outputGroup?.leaderUID == next else {
+                message = message ?? "Stop processing before removing the leader of this output."
+                return
+            }
+        }
+        guard let remaining = outputGroup?.removing(uid) else { return }
+        setArrangementGroup(remaining)
     }
 
     func setOutputLeader(uid: String) {
