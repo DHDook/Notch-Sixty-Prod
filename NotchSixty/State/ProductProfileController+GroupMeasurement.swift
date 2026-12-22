@@ -1,7 +1,9 @@
 import Foundation
 
 // E39 S6b: where a measured design is read from and written to. A single device keeps its output device profile; an output
-// group keeps the same calibration values in its speaker routing. Main actor, control plane only; never sets an arm.
+// group keeps the same calibration values in its speaker routing. Both are stored with the Playback System by its own writer
+// (E39 S6d), which refuses before anything changes while the system's crossover is not loaded, and puts engine and store
+// back when either refuses. Main actor, control plane only; never sets an arm.
 
 /// What a design changes, for Revert.
 enum MeasurementCalibrationSnapshot: Equatable, Sendable {
@@ -23,8 +25,9 @@ extension ProductProfileController {
             try replaceSelectedSystemOutputDeviceProfile(profile)
             return
         }
+        if let block = storedCrossoverBlock { throw block }  // the engine's routing is not this system's
         guard let routing = engine.speakerRoutingConfiguration else { throw OutputGroupMeasurementIssue.noRouting }
-        try engine.replaceSpeakerRoutingConfiguration(try OutputGroupMeasurement.writing(profile, into: routing))
+        try replaceSelectedSystemSpeakerRouting(try OutputGroupMeasurement.writing(profile, into: routing))
     }
 
     /// The route whose lanes a design lands on: the output group's, else the enabled profile's on the selected output.
@@ -47,8 +50,9 @@ extension ProductProfileController {
         switch snapshot {
         case .profile(let profile): try replaceSelectedSystemOutputDeviceProfile(profile)
         case .routing(let earlier):
+            if let block = storedCrossoverBlock { throw block }
             guard let earlier, let current = engine.speakerRoutingConfiguration else { throw OutputGroupMeasurementIssue.noRouting }
-            try engine.replaceSpeakerRoutingConfiguration(
+            try replaceSelectedSystemSpeakerRouting(
                 try OutputGroupMeasurement.restoringCalibration(of: earlier, in: current))
         }
     }

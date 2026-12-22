@@ -183,7 +183,7 @@ final class E39GroupTrialTests: XCTestCase {
         var tuned = try XCTUnwrap(rig.engine.speakerRoutingConfiguration)
         let sub = try XCTUnwrap(tuned.speakers.firstIndex { $0.source.kind == .sub })
         tuned.speakers[sub].ways[0].trimDB = -6
-        try rig.engine.replaceSpeakerRoutingConfiguration(tuned)
+        try rig.profiles.replaceSelectedSystemSpeakerRouting(tuned)
         model.applyAlignment()
         XCTAssertTrue(model.choices.alignmentApplied, model.message ?? "")
         model.revertAlignment()
@@ -225,17 +225,19 @@ final class E39GroupTrialTests: XCTestCase {
 
             undo.undo()
             XCTAssertEqual(rig.engine.speakerRoutingConfiguration, wired, "\(label): undo takes the alignment off")
+            XCTAssertEqual(rig.profiles.selectedSystemProfile?.state.speakerRouting, wired, "\(label): and stores it")
             XCTAssertEqual(rig.engine.activeOutputGroup, group, label)
             XCTAssertTrue(rig.calibration.measuresOutputGroup, label)
             undo.redo()
             XCTAssertEqual(rig.engine.speakerRoutingConfiguration, aligned, "\(label): redo puts it back")
+            XCTAssertEqual(rig.profiles.selectedSystemProfile?.state.speakerRouting, aligned, label)
             rig.model.revertAlignment()
             XCTAssertEqual(rig.engine.speakerRoutingConfiguration, wired, "\(label): Revert still works after them")
         }
     }
 
-    /// A snapshot holds no speaker routing (G30, G35), so a restore must leave a group's calibration exactly as it is.
-    func testASnapshotRestoreLeavesAGroupsAlignmentAlone() async throws {
+    /// A snapshot holds the speaker routing (S6d), so a restore keeps a group's calibration, or puts back the saved one.
+    func testASnapshotRestoreBringsBackAGroupsAlignment() async throws {
         let rig = try rig()
         defer { rig.tearDown() }
         begin(rig)
@@ -262,6 +264,150 @@ final class E39GroupTrialTests: XCTestCase {
         XCTAssertEqual(rig.engine.activeOutputGroup?.leaderUID, group.leaderUID)
         rig.model.revertAlignment()
         XCTAssertFalse(rig.model.choices.alignmentApplied, rig.model.message ?? "")
+        XCTAssertNotEqual(rig.engine.speakerRoutingConfiguration, aligned)
+        try snapshots.restore(saved.id)
+        XCTAssertEqual(rig.engine.speakerRoutingConfiguration, aligned, "the saved calibration is back")
+        XCTAssertEqual(rig.profiles.selectedSystemProfile?.state.speakerRouting, aligned)
+    }
+
+    // MARK: Saved with the Playback System (S6d)
+
+    /// The next launch: a new engine and controller on the same profile file.
+    private func assertRelaunches(_ rig: OfflineSetupRig, _ label: String) throws {
+        let live = rig.engine
+        let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: live.outputDevices))
+        _ = try engine.refreshOutputDevices()
+        try engine.selectOutput(uid: Self.first)
+        let profiles = ProductProfileController(engine: engine, storageURL: rig.root.appendingPathComponent("profiles.json"))
+        profiles.restoreSelectedLayers()
+        XCTAssertNil(profiles.lastErrorDescription, label)
+        XCTAssertNil(profiles.storedCrossoverBlock, label)
+        XCTAssertNotNil(live.speakerRoutingConfiguration, label)
+        XCTAssertEqual(engine.speakerRoutingConfiguration, live.speakerRoutingConfiguration, "\(label): speakers")
+        XCTAssertEqual(engine.roomCorrectionConfiguration, live.roomCorrectionConfiguration, "\(label): correction")
+        XCTAssertEqual(engine.bassManagementConfiguration, live.bassManagementConfiguration, "\(label): bass")
+        XCTAssertEqual(engine.activeOutputGroup?.deviceUIDs, live.activeOutputGroup?.deviceUIDs, label)
+        XCTAssertEqual(engine.activeOutputGroup?.leaderUID, live.activeOutputGroup?.leaderUID, label)
+    }
+
+    func testAGroupsCalibrationAndItsRevertSurviveARelaunchAtEveryRate() async throws {
+        for rate in Self.rates {
+            let label = "\(rate) Hz"
+            let rig = try rig(rate: rate)
+            defer { rig.tearDown() }
+            begin(rig)
+            rig.model.addOutputDevice(uid: Self.second)
+            walk(rig, bass: .dspToSubOutputs, label)
+            let wired = try XCTUnwrap(rig.engine.speakerRoutingConfiguration)
+            let roomBefore = rig.engine.roomCorrectionConfiguration
+            try assertRelaunches(rig, "\(label), wired")
+            await measureAndAlign(rig, label)
+            XCTAssertNotEqual(rig.engine.speakerRoutingConfiguration, wired, label)
+            try assertRelaunches(rig, "\(label), aligned")
+            await applyBass(rig, label)
+            try assertRelaunches(rig, "\(label), bass")
+            await applyCorrection(rig, label)
+            XCTAssertNotEqual(rig.engine.roomCorrectionConfiguration, roomBefore, label)
+            try assertRelaunches(rig, "\(label), corrected")
+
+            rig.model.revertCorrection()
+            rig.model.revertAlignment()
+            XCTAssertFalse(rig.model.choices.alignmentApplied, "\(label): \(rig.model.message ?? "")")
+            XCTAssertFalse(rig.model.choices.bassApplied, label)
+            XCTAssertEqual(rig.engine.speakerRoutingConfiguration, wired, label)
+            XCTAssertEqual(rig.engine.roomCorrectionConfiguration, roomBefore, label)
+            try assertRelaunches(rig, "\(label), reverted")
+        }
+    }
+
+    /// A calibration the profile file refuses is not left playing.
+    func testACalibrationThatCannotBeStoredChangesNothing() async throws {
+        let rig = try rig()
+        defer { rig.tearDown() }
+        begin(rig)
+        rig.model.addOutputDevice(uid: Self.second)
+        walk(rig, bass: .dspToSubOutputs, "refused store")
+        await rig.model.measureAll()
+        rig.model.next()
+        await rig.model.computeAlignment()
+        let routing = rig.engine.speakerRoutingConfiguration
+        let stored = rig.profiles.selectedSystemProfile?.state
+        let file = rig.root.appendingPathComponent("profiles.json")
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createDirectory(at: file.appendingPathComponent("x"), withIntermediateDirectories: true)
+        rig.model.applyAlignment()
+        XCTAssertFalse(rig.model.choices.alignmentApplied)
+        XCTAssertNotNil(rig.model.message)
+        XCTAssertEqual(rig.engine.speakerRoutingConfiguration, routing)
+        XCTAssertEqual(rig.profiles.selectedSystemProfile?.state, stored)
+        try FileManager.default.removeItem(at: file)
+        rig.model.applyAlignment()
+        XCTAssertTrue(rig.model.choices.alignmentApplied, rig.model.message ?? "")
+        try assertRelaunches(rig, "stored again")
+    }
+
+    /// The selected system stores a crossover the engine does not hold, while the engine still plays a measured group
+    /// (the group's own system was deleted): measuring, applying and reverting are refused and nothing changes.
+    func testNothingIsMeasuredOrAppliedWhileAStoredCrossoverIsNotLoaded() async throws {
+        for bassApplied in [false, true] {
+            let label = "bass applied \(bassApplied)"
+            let rig = try rig()
+            defer { rig.tearDown() }
+            let model = rig.model
+            try rig.profiles.replaceSelectedSystemSpeakerRouting(XCTUnwrap(SpeakerRoutingTemplate.twoWay.build(
+                mains: [.init(lane: 0, name: "Left", endpoints: [ep(Self.first, 0), ep(Self.first, 1)])], crossoverHz: [2_000])))
+            _ = rig.profiles.saveCurrentSystemProfile(named: "Group")
+            try rig.profiles.replaceSelectedSystemSpeakerRouting(nil)
+            begin(rig)
+            model.addOutputDevice(uid: Self.second)
+            walk(rig, bass: .dspToSubOutputs, label)
+            await measureAndAlign(rig, label)
+            model.computeBass()
+            if bassApplied { await applyBass(rig, label) }
+            let design = try XCTUnwrap(rig.profiles.measurementProfile, label)
+            let snapshot = rig.profiles.measurementCalibrationSnapshot()
+            XCTAssertNil(rig.calibration.outputGroupRefusal, label)
+
+            rig.profiles.deleteSelectedSystemProfile()
+            let block = try XCTUnwrap(rig.profiles.storedCrossoverBlock, label)
+            XCTAssertTrue(rig.calibration.measuresOutputGroup, label)
+            let stored = rig.profiles.selectedSystemProfile?.state
+            let routing = rig.engine.speakerRoutingConfiguration
+            let room = rig.engine.roomCorrectionConfiguration
+            let bass = rig.engine.bassManagementConfiguration
+            func assertRefused(_ what: String) {
+                XCTAssertEqual(rig.engine.speakerRoutingConfiguration, routing, "\(label), \(what)")
+                XCTAssertEqual(rig.engine.roomCorrectionConfiguration, room, "\(label), \(what)")
+                XCTAssertEqual(rig.engine.bassManagementConfiguration, bass, "\(label), \(what)")
+                XCTAssertEqual(rig.profiles.selectedSystemProfile?.state, stored, "\(label), \(what)")
+            }
+            func assertThrowsBlock(_ what: String, _ body: () throws -> Void) {
+                XCTAssertThrowsError(try body(), "\(label), \(what)") {
+                    XCTAssertEqual($0 as? StoredCrossoverMissingError, block, "\(label), \(what)")
+                }
+                assertRefused(what)
+            }
+            XCTAssertEqual(rig.calibration.outputGroupRefusal, block.localizedDescription, label)
+            assertThrowsBlock("route") { _ = try rig.engine.measurementRoutePlan() }
+            assertThrowsBlock("lanes") { _ = try rig.profiles.measurementLaneRoutePlan() }
+            assertThrowsBlock("sweep") { _ = try rig.calibration.prepareSeatPass(for: .speaker(.frontLeft)) }
+            assertThrowsBlock("two-channel sweep") { try rig.microphone.beginMeasurement() }
+            assertThrowsBlock("apply") { try rig.profiles.applyMeasurementProfile(design) }
+            assertThrowsBlock("restore") { try rig.profiles.restoreMeasurementCalibration(snapshot) }
+
+            let choices = model.choices
+            let steps: [(String, () async -> Void)] = [
+                ("alignment", { model.applyAlignment() }), ("revert alignment", { model.revertAlignment() }),
+                ("bass", { await model.applyBass() }), ("correction", { await model.applyCorrection() })]
+            for (name, step) in steps {
+                await step()
+                XCTAssertTrue((model.message ?? "").contains("is not loaded"), "\(label), \(name): \(model.message ?? "none")")
+                XCTAssertEqual(model.choices.alignmentApplied, choices.alignmentApplied, "\(label), \(name)")
+                XCTAssertEqual(model.choices.bassApplied, choices.bassApplied, "\(label), \(name)")
+                XCTAssertEqual(model.choices.correctionApplied, choices.correctionApplied, "\(label), \(name)")
+                assertRefused(name)
+            }
+        }
     }
 
     /// With the flag off the same calls go to the output device profile, one undo step each way, group stored or not.

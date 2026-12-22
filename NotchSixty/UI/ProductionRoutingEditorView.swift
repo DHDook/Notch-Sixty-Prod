@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 
 struct ProductionRoutingEditorView: View {
     var engine: AudioIOEngine
+    @ObservedObject var profiles: ProductProfileController
     @StateObject private var model: SpeakerRoutingEditorModel
     @StateObject private var commissioning: SpeakerCommissioningController
     @StateObject private var alignment: SpeakerRoutingAlignmentController
@@ -29,9 +30,10 @@ struct ProductionRoutingEditorView: View {
         var message: String
     }
 
-    init(engine: AudioIOEngine) {
+    init(engine: AudioIOEngine, profiles: ProductProfileController) {
         self.engine = engine
-        let configuration = engine.speakerRoutingConfiguration ?? SpeakerRoutingConfiguration(enabled: false)
+        self.profiles = profiles
+        let configuration = profiles.speakerRoutingForEditing ?? SpeakerRoutingConfiguration(enabled: false)
         let model = SpeakerRoutingEditorModel(
             configuration: configuration,
             context: SpeakerRoutingContext(programLanes: 2, subwoofers: 0, sampleRate: 48_000))
@@ -98,8 +100,13 @@ struct ProductionRoutingEditorView: View {
             }
             let commissioning = FeatureFlags().isEnabled(.activeCommissioning)
             if model.context.enforceDriverRoles != commissioning { model.context.enforceDriverRoles = commissioning }
-            if commissioning { model.inferMissingRoles(); model.applyProtectionDefaults() }
+            fillMissingRolesAndProtection()
             Self.syncContext(model, engine: engine)
+        }
+        .onChange(of: profiles.storedCrossoverBlock) { _, _ in
+            // G69: show the system that is selected now first; the editor may still hold the previous one's crossover.
+            model.revert(to: profiles.speakerRoutingForEditing ?? SpeakerRoutingConfiguration(enabled: false))
+            fillMissingRolesAndProtection()
         }
         .confirmationDialog(
             "Lower the safe frequency?", isPresented: Binding(
@@ -117,7 +124,7 @@ struct ProductionRoutingEditorView: View {
             if state == .idle { commissioning.sessionStopped() }
             commissioning.refresh()
         }
-        .onChange(of: engine.speakerRoutingConfiguration) { _, configuration in
+        .onChange(of: profiles.speakerRoutingForEditing) { _, configuration in
             commissioning.refresh()
             // E31 S4: an undo or redo of the Speakers page changes the engine's matrix; show it in the editor. An undo of
             // the first edit leaves no matrix at all, which the editor shows as its empty, switched-off one.
@@ -130,13 +137,21 @@ struct ProductionRoutingEditorView: View {
         .onChange(of: engine.lowLatencyOutputProfileActive) { _, _ in Self.syncContext(model, engine: engine) }
     }
 
+    /// E39 S6d: both write the routing, so they wait while the stored crossover is not loaded: opening the page must not
+    /// load it on its own, without the rest of its system.
+    private func fillMissingRolesAndProtection() {
+        guard model.context.enforceDriverRoles, profiles.storedCrossoverBlock == nil else { return }
+        model.inferMissingRoles()
+        model.applyProtectionDefaults()
+    }
+
     private func commit(_ configuration: SpeakerRoutingConfiguration) {
         do {
-            try engine.replaceSpeakerRoutingConfiguration(configuration)
+            try profiles.replaceSelectedSystemSpeakerRouting(configuration)
             actionError = nil
         } catch {
             // The engine refused: show its reason and put the engine's configuration back in the editor.
-            model.revert(to: engine.speakerRoutingConfiguration ?? SpeakerRoutingConfiguration(enabled: false))
+            model.revert(to: profiles.speakerRoutingForEditing ?? SpeakerRoutingConfiguration(enabled: false))
             actionError = error.localizedDescription
         }
     }

@@ -1031,7 +1031,7 @@ final class AudioIOEngine {
     }
 
     func start() throws {
-        if !resumeFromProcessingOffHold() { try start(resetProcessingSessionCounters: true) }  // E38 I6 fix
+        if try !resumeFromProcessingOffHold() { try start(resetProcessingSessionCounters: true) }  // E38 I6 fix
     }
 
     func stop(cause: TransportTeardownCause) {

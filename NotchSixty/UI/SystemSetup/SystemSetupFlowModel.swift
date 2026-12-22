@@ -325,6 +325,12 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     }
 
     func begin(preset: SystemSetupPreset = .full, entry: SystemSetupEntry = .fresh) {
+        // E39 S6d (G68): setup starts from the engine's settings and puts them back on Cancel; they are not this system's.
+        // Refused before a saved run is resumed or set aside.
+        if let block = profiles.storedCrossoverBlock {
+            message = block.localizedDescription
+            return
+        }
         simpleFinished = false
         savedProfileName = nil
         summary = nil
@@ -968,7 +974,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             return
         }
         guard let alignment, let profile = profiles.measurementProfile else {
-            message = "Work out the alignment first."
+            message = calibration.outputGroupRefusal ?? "Work out the alignment first."
             return
         }
         do {
@@ -1133,7 +1139,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     func applyBass() async {
         if bassStepMode == .monoBass { applyMonoBass(); return }
         guard let bass, let profile = profiles.measurementProfile else {
-            message = "Work out the bass design first."
+            message = calibration.outputGroupRefusal ?? "Work out the bass design first."
             return
         }
         do {

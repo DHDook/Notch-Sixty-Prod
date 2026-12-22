@@ -214,6 +214,12 @@ final class SpeakersArrangementEditorModel: ObservableObject, SpeakerArrangement
             from: previousArrangement ?? SystemSetupArrangementPlanner.arrangement(
                 deviceUID: "", detectedChannelCount: detectedChannelCount, channelsInUse: 2,
                 choices: SystemSetupSpeakerChoices()))
+        // E39 S6d (G68): the stored crossover is not loaded: nothing to apply, and nothing to put back.
+        if let block = profiles.storedCrossoverBlock {
+            message = block.localizedDescription
+            speakerChoices = previousChoices
+            return
+        }
         let base = profiles.captureSystemState()
         let uid = engine.selectedOutputDevice?.uid ?? previousArrangement?.outputs.deviceUID ?? ""
         let updated = SystemSetupArrangementPlanner.arrangement(

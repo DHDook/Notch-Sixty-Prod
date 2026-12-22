@@ -85,7 +85,7 @@ struct SpeakersPageEditState: Equatable, Sendable {
         return SpeakersPageEditState(
             systemID: profiles.selectedSystemProfileID,
             arrangement: state?.systemArrangement,
-            routing: engine.speakerRoutingConfiguration,
+            routing: profiles.speakerRoutingForEditing,
             bass: engine.bassManagementConfiguration,
             outputRouting: state?.outputRouting,
             outputDeviceProfile: state?.outputDeviceProfile)
@@ -127,7 +127,7 @@ struct SpeakersPageEditState: Equatable, Sendable {
         if profileChanges, let profile = target.outputDeviceProfile {
             try profiles.replaceSelectedSystemOutputDeviceProfile(profile)
         }
-        if target.routing != live.routing { try engine.replaceSpeakerRoutingConfiguration(target.routing) }
+        if target.routing != live.routing { try profiles.replaceSelectedSystemSpeakerRouting(target.routing) }
         if target.arrangement != live.arrangement { try profiles.replaceSelectedSystemArrangement(target.arrangement) }
     }
 }

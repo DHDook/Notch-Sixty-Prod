@@ -12,9 +12,11 @@ extension AudioIOEngine {
     }
 
     /// The profile the measurement path runs on, derived from the live routing. nil without a group; throws the reason
-    /// when the group cannot be measured (a speaker with separate driver outputs, no speakers yet).
+    /// when the group cannot be measured (a speaker with separate driver outputs, no speakers yet, or a stored crossover
+    /// that is not loaded: the routing here is then not the selected system's, E39 S6d).
     func measurementGroupProfile() throws -> OutputDeviceProfileConfiguration? {
         guard let group = activeOutputGroup else { return nil }
+        if let block = transport.storedCrossoverBlock?() { throw block }
         return try OutputGroupMeasurement.profile(
             group: group, routing: speakerRoutingConfiguration, layout: routedProgramLayout)
     }

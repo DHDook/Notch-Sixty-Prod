@@ -860,7 +860,7 @@ final class ProcessingOffSilenceTests: XCTestCase {
 
         silence.setSettingOn(false)
         gain = 0.25
-        XCTAssertTrue(engine.resumeFromProcessingOffHold())
+        XCTAssertTrue(try engine.resumeFromProcessingOffHold())
         XCTAssertEqual(forwarded.last, .some(nil), "Start ends the forward; the bridge fades back in")
         engine.stop()
     }

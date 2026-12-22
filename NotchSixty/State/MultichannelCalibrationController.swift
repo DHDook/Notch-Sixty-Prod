@@ -630,6 +630,7 @@ final class MultichannelCalibrationController: ObservableObject {
 
     /// The route, sweep and output channel for one source. Stops normal playback (E24 S2) and says so in `playbackNotice`.
     func prepareSeatPass(for source: MultichannelCalibrationSource) throws -> MultichannelSeatPass {
+        _ = try engine.measurementGroupProfile()  // E39 S6b: a group that cannot be measured says why, before anything changes
         try synchronizeCampaign()
         guard microphone.permissionStatus == .authorized else {
             throw MultichannelCalibrationCampaignError.microphonePermissionRequired
@@ -1152,7 +1153,7 @@ final class MultichannelCalibrationController: ObservableObject {
                 prediction.blockingReasons
             )
         }
-        guard let profile = measuresOutputGroup ? profile : storedProfile else {
+        guard let profile = try engine.measurementGroupProfile() ?? storedProfile else {
             throw MultichannelCalibrationCampaignError.outputDeviceProfileRequired
         }
         let updated = try design.applying(to: profile)

@@ -304,7 +304,7 @@ final class ClockSyncEndToEndTests: XCTestCase {
         XCTAssertEqual(run.engine.clockDriftAlarm, alarm, "the alarm stays raised while held")
         XCTAssertEqual(run.driver.log, ["create 11", "start 11"], "no satellite restart")
 
-        XCTAssertTrue(run.engine.resumeFromProcessingOffHold(), "Start resumes the running session")
+        XCTAssertTrue(try run.engine.resumeFromProcessingOffHold(), "Start resumes the running session")
         XCTAssertFalse(run.session.outputSilenced)
         XCTAssertNil(rig.run(until: 12) { $0.followerState != N60_CLOCK_STATE_LOCKED }, "no relock after resume")
         XCTAssertEqual(run.driver.log, ["create 11", "start 11"])
