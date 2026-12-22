@@ -30,7 +30,8 @@ enum SystemArrangementApplier {
             topologyPreset.phase.write(to: &target.bassManagement)
         }
         target = compiled.apply(to: target)
-        // Clearing the profile first keeps each validation true whichever way the bass switch moves.
+        // Clearing the profile first keeps each validation true whichever way the bass switch moves. It also refuses before
+        // anything is stored while the system's crossover is not loaded (E39 S6d, G68).
         try profiles.replaceSelectedSystemOutputDeviceProfile(nil)
         try profiles.replaceSelectedSystemBassManagement(target.bassManagement)
         if let profile = compiled.outputDeviceProfile {
@@ -39,7 +40,7 @@ enum SystemArrangementApplier {
         try profiles.replaceSelectedSystemArrangement(arrangement)
         try engine.applyStereoAlignment(compiled.stereoAlignment)
         try applyGroupRouting(
-            compiled, arrangement: arrangement, previous: base.systemArrangement, engine: engine)
+            compiled, arrangement: arrangement, previous: base.systemArrangement, profiles: profiles)
     }
 
     /// E39 S4 (G3): an output of more than one device plays as a routed session, so the compiled routing goes to the
@@ -47,12 +48,13 @@ enum SystemArrangementApplier {
     /// the engine's "bass management must be on" refusal cannot fire. Leaving a group clears the routing the group
     /// compiled. A single-device arrangement never touches the routing, exactly as before E39.
     private static func applyGroupRouting(
-        _ compiled: CompiledArrangement, arrangement: SystemArrangement, previous: SystemArrangement?, engine: AudioIOEngine
+        _ compiled: CompiledArrangement, arrangement: SystemArrangement, previous: SystemArrangement?,
+        profiles: ProductProfileController
     ) throws {
         if !arrangement.outputs.group.isSingleDevice {
-            try engine.replaceSpeakerRoutingConfiguration(compiled.speakerRouting)
+            try profiles.replaceSelectedSystemSpeakerRouting(compiled.speakerRouting)
         } else if previous?.outputs.group.isSingleDevice == false {
-            try engine.replaceSpeakerRoutingConfiguration(nil)
+            try profiles.replaceSelectedSystemSpeakerRouting(nil)
         }
     }
 

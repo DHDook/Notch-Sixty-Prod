@@ -82,10 +82,11 @@ struct ProductionSpeakersView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: DesignRadius.medium.pt))
                     .accessibilityIdentifier("speakers-owner-line")
+                StoredCrossoverBlockCard(engine: engine, profiles: profiles)
                 SpeakersArrangementEditorCard(engine: engine, profiles: profiles)
                 playbackSystemCard
                 if page.owner == .routingMatrix {
-                    ProductionRoutingEditorView(engine: engine)
+                    ProductionRoutingEditorView(engine: engine, profiles: profiles)
                     if let note = page.legacyBassNote {
                         Label(note, systemImage: "info.circle")
                             .font(DesignType.caption.font)
@@ -101,7 +102,7 @@ struct ProductionSpeakersView: View {
                             .accessibilityIdentifier("speakers-legacy-bass-summary")
                     }
                     DisclosureGroup("Routing matrix (per-driver control)") {
-                        ProductionRoutingEditorView(engine: engine).padding(.top, 10)
+                        ProductionRoutingEditorView(engine: engine, profiles: profiles).padding(.top, 10)
                     }
                     legacyRoutingSummary
                     verificationCard
@@ -132,6 +133,7 @@ struct ProductionSpeakersView: View {
             VStack(alignment: .leading, spacing: 20) {
                 Text("Speaker topology, bass management, crossover design, physical routing, and driver-level processing.")
                     .foregroundStyle(.secondary)
+                StoredCrossoverBlockCard(engine: engine, profiles: profiles)
 
                 SystemCapabilityNoteCard(
                     title: "What your speaker arrangement allows", features: SystemCapabilityText.speakersTabFeatures,
@@ -139,7 +141,7 @@ struct ProductionSpeakersView: View {
                 SystemCapabilityNoteCard(
                     title: "Routing", features: SystemCapabilityText.routingEditorFeatures,
                     profiles: profiles, deviceChannelCount: Int(engine.selectedOutputDevice?.outputChannelCount ?? 0))
-                ProductionRoutingEditorView(engine: engine)
+                ProductionRoutingEditorView(engine: engine, profiles: profiles)
                 ProductionProfileSubwooferCard(engine: engine, profiles: profiles)
                 ProductionProgramSourceCard(engine: engine, profiles: profiles)
                 playbackSystemCard

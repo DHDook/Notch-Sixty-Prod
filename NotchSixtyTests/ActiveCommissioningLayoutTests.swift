@@ -49,7 +49,7 @@ final class ActiveCommissioningLayoutTests: XCTestCase {
         for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {
             let width = size.width - 280
             let page = HostedPage(
-                ProductionRoutingEditorView(engine: engine).frame(width: width), size: CGSize(width: width, height: 4_000))
+                ProductionRoutingEditorView(engine: engine, profiles: ProductProfileController(engine: engine)).frame(width: width), size: CGSize(width: width, height: 4_000))
             page.settle(0.6)
             let controls = page.controls
             XCTAssertFalse(controls.isEmpty, "the routing page shows controls at \(size.width)")

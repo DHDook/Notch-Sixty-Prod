@@ -86,7 +86,7 @@ enum SpeakerDriverTableEditor {
     ) throws {
         guard let routing = engine.speakerRoutingConfiguration, routing.enabled else { return }
         profiles.stampBeforeManualChange(hadConfiguration: true)
-        try engine.replaceSpeakerRoutingConfiguration(SpeakerDriverTable.editing(routing, way: id, change))
+        try profiles.replaceSelectedSystemSpeakerRouting(SpeakerDriverTable.editing(routing, way: id, change))
     }
 
     /// Puts one way (or every way, when `way` is nil) back to its verified values.

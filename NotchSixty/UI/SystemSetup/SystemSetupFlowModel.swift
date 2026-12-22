@@ -321,6 +321,12 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     }
 
     func begin(preset: SystemSetupPreset = .full, entry: SystemSetupEntry = .fresh) {
+        // E39 S6d (G68): setup starts from the engine's settings and puts them back on Cancel; they are not this system's.
+        // Refused before a saved run is resumed or set aside.
+        if let block = profiles.storedCrossoverBlock {
+            message = block.localizedDescription
+            return
+        }
         simpleFinished = false
         savedProfileName = nil
         summary = nil

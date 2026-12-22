@@ -283,6 +283,8 @@ final class ConfigurationSnapshotService: ObservableObject {
         guard let snapshot = store.snapshot(id) else {
             throw ConfigurationSnapshotRestoreRefused(reasons: [.unknownSnapshot])
         }
+        // E39 S6d: with the stored crossover not loaded, the "Before restoring" snapshot and a rollback would hold none.
+        if let block = profiles.storedCrossoverBlock { throw block }
         let reasons = refusals(for: snapshot)
         guard reasons.isEmpty else { throw ConfigurationSnapshotRestoreRefused(reasons: reasons) }
         var system = snapshot.system
@@ -298,12 +300,19 @@ final class ConfigurationSnapshotService: ObservableObject {
 
     private func performRestore(_ snapshot: ConfigurationSnapshot, system: PlaybackSystemState) throws -> ConfigurationSnapshot {
         let before = capture(name: "Before restoring \(snapshot.name)", automatic: true)
-        let previousRouting = engine.speakerRoutingConfiguration
+        let previousSystem = profiles.captureSystemState()
+        let stored = profiles.selectedSystemProfile?.state
         store.add(before)
         do {
             try profiles.applyConfigurationSnapshot(content: snapshot.content, system: system)
-            do { try engine.replaceSpeakerRoutingConfiguration(snapshot.system.speakerRouting) } catch {
-                try? engine.replaceSpeakerRoutingConfiguration(previousRouting)
+            do {
+                try profiles.replaceSelectedSystemSpeakerRouting(
+                    snapshot.system.speakerRouting, removingMissingCrossover: true)
+                if let stored { try profiles.storeRestoredOutputWiring(replacing: stored) }
+            } catch {
+                // Nothing is changed by a restore that fails: the engine first, then what the system stored.
+                try? profiles.applyConfigurationSnapshot(content: before.content, system: previousSystem)
+                if let stored { profiles.putBackSelectedSystem(stored) }
                 throw error
             }
         } catch {
