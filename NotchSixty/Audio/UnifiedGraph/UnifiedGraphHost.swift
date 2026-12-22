@@ -130,7 +130,16 @@ final class UnifiedGraphHost: @unchecked Sendable {
     /// either the live graph or none, never a freed one. Idempotent. Only after the bridge that
     /// renders the graph has been destroyed.
     func release() {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
+        let follower = ditherFollower
+        ditherFollower = nil
+        releaseLocked()
+        lock.unlock()
+        // Outside the lock: the follower's listener takes it in `setDither`, so its removal must never wait on it (E40 S3).
+        follower?.stop()
+    }
+
+    private func releaseLocked() {
         // E20 S6 (G22): the workers are stopped and joined before the graph they run on is retired.
         endParallelRenderLocked()
         if let graph { n60_graph_retire(graph) }
@@ -138,8 +147,6 @@ final class UnifiedGraphHost: @unchecked Sendable {
         unheardBuild = nil
         listenSession.clear()
         postedListen.removeAll()
-        ditherFollower?.stop()
-        ditherFollower = nil
         // A registered EXTERNAL processor's context (E26 S7b2) is freed only after the graph is retired.
         retained = nil
     }

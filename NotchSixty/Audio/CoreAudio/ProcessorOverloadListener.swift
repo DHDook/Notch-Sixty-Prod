@@ -20,22 +20,20 @@ final class ProcessorOverloadListener {
     /// session clears it (G94).
     private var refused: (device: AudioObjectID, session: GraphHostInstanceID?)?
     private static let log = Logger(subsystem: "com.notchsixty.app", category: "overload")
-    private var block: AudioObjectPropertyListenerBlock?
+    private var block: AudioPropertyListener?
     private let queue = DispatchQueue.main
 
     /// Adds and removes the Core Audio property listener. Production uses the real calls; tests inject counters (G83).
     struct Registration {
-        var add: (AudioObjectID, @escaping AudioObjectPropertyListenerBlock, DispatchQueue) -> Bool
-        var remove: (AudioObjectID, @escaping AudioObjectPropertyListenerBlock, DispatchQueue) -> Void
+        var add: (AudioObjectID, AudioPropertyListener, DispatchQueue) -> Bool
+        var remove: (AudioObjectID, AudioPropertyListener, DispatchQueue) -> Void
 
         static let coreAudio = Registration(
             add: { device, block, queue in
-                var address = ProcessorOverloadListener.address
-                return AudioObjectAddPropertyListenerBlock(device, &address, queue, block) == noErr
+                AudioPropertyListeners.coreAudio.add(device, ProcessorOverloadListener.address, queue, block) == noErr
             },
             remove: { device, block, queue in
-                var address = ProcessorOverloadListener.address
-                AudioObjectRemovePropertyListenerBlock(device, &address, queue, block)
+                AudioPropertyListeners.coreAudio.remove(device, ProcessorOverloadListener.address, queue, block)
             })
     }
 
@@ -64,7 +62,7 @@ final class ProcessorOverloadListener {
         }
         if let refused, refused.device == deviceID, refused.session == session { return }
         stop()
-        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.count &+= 1 }
+        let block = AudioPropertyListener { [weak self] _, _ in self?.count &+= 1 }
         if registration.add(deviceID, block, queue) {
             self.deviceID = deviceID
             self.session = session

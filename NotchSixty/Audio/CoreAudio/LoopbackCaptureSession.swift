@@ -61,16 +61,17 @@ final class LoopbackCaptureSession: LoopbackCapturing {
     private var deviceID: AudioDeviceID = 0
     private var sampleRate = 0.0
     private var running = false
+    private let io: any InputCaptureIO
+
+    init(io: any InputCaptureIO = CoreAudioInputCaptureIO()) { self.io = io }
+
+    /// Frames waiting in the fullest ring (0 when stopped).
+    var bufferedFrames: Int { capture.map(\.ring.availableFrames).max() ?? 0 }
 
     func start(device: AudioInputDevice, channels: [Int]) throws {
         guard !running else { throw LoopbackCaptureError.alreadyRunning }
         guard !channels.isEmpty else { throw LoopbackCaptureError.noChannels }
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyStreamFormat, mScope: kAudioObjectPropertyScopeInput,
-            mElement: kAudioObjectPropertyElementMain)
-        var asbd = AudioStreamBasicDescription()
-        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-        let status = AudioObjectGetPropertyData(device.deviceID, &address, 0, nil, &size, &asbd)
+        let (status, asbd) = io.inputFormat(of: device.deviceID)
         guard status == noErr else { throw LoopbackCaptureError.coreAudioFailure("read the input format", status) }
         guard asbd.mFormatID == kAudioFormatLinearPCM, asbd.mFormatFlags & kAudioFormatFlagIsFloat != 0,
               asbd.mBitsPerChannel == 32, asbd.mSampleRate >= 8_000 else { throw LoopbackCaptureError.unsupportedFormat }
@@ -88,15 +89,16 @@ final class LoopbackCaptureSession: LoopbackCapturing {
                 }
                 entry.context = context
                 capture.append(entry)
-                let created = AudioDeviceCreateIOProcID(
-                    deviceID, N60MeasurementMonitorIOProc, UnsafeMutableRawPointer(context), &entry.ioProc)
-                guard created == noErr, entry.ioProc != nil else {
-                    throw LoopbackCaptureError.coreAudioFailure("register the capture callback", created)
+                let created = io.createIOProc(on: deviceID, context: context)
+                entry.ioProc = created.id
+                guard created.status == noErr, created.id != nil else {
+                    throw LoopbackCaptureError.coreAudioFailure("register the capture callback", created.status)
                 }
             }
             startTimer()
             for entry in capture {
-                let started = AudioDeviceStart(deviceID, entry.ioProc)
+                guard let ioProc = entry.ioProc else { continue }
+                let started = io.start(deviceID, ioProc)
                 guard started == noErr else { throw LoopbackCaptureError.coreAudioFailure("start the capture", started) }
             }
             running = true
@@ -110,10 +112,7 @@ final class LoopbackCaptureSession: LoopbackCapturing {
         timer?.cancel()
         timer = nil
         for entry in capture {
-            if let ioProc = entry.ioProc {
-                AudioDeviceStop(deviceID, ioProc)
-                AudioDeviceDestroyIOProcID(deviceID, ioProc)
-            }
+            if let ioProc = entry.ioProc { io.stopAndDestroy(deviceID, ioProc) }
             entry.ioProc = nil
         }
         queue.sync {}  // a drain in flight finishes before the final one
@@ -135,7 +134,11 @@ final class LoopbackCaptureSession: LoopbackCapturing {
         source.schedule(deadline: .now() + .milliseconds(50), repeating: .milliseconds(50))
         let entries = capture
         let limit = Int(Self.maxSeconds * sampleRate)
-        source.setEventHandler { for entry in entries where entry.samples.count < limit { Self.drain(entry) } }
+        // `@Sendable`: runs on `queue`, not the main actor this is formed on. `samples` is touched only there until `stop` has
+        // cancelled the timer and waited for the queue.
+        source.setEventHandler { @Sendable in
+            for entry in entries where entry.samples.count < limit { Self.drain(entry) }
+        }
         timer = source
         source.resume()
     }

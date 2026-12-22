@@ -139,6 +139,20 @@ final class WidgetStateTests: XCTestCase {
         func reload() { count += 1 }
     }
 
+    /// E40 S3: a quit notice posted from a background thread still marks the file as not running.
+    func testAQuitNoticeFromABackgroundThreadMarksTheFile() async throws {
+        let name = Notification.Name("WidgetStateTests.quit-\(UUID().uuidString)")
+        let service = ControlService(host: ControlServiceTests.FakeHost(), isEnabled: { true })
+        let store = WidgetStateStore(directory: directory)
+        let publisher = WidgetStatePublisher(service: service, store: store, reloader: CountingReloader(), terminationName: name)
+        publisher.start(timerInterval: nil)
+        func running() -> Bool? { if case .file(let file) = store.read() { return file.appRunning } else { return nil } }
+        XCTAssertEqual(running(), true)
+        await Task.detached { NotificationCenter.default.post(name: name, object: nil) }.value
+        for _ in 0..<500 where running() != false { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(running(), false)
+    }
+
     func testThePublisherWritesTheFirstFileThenFollowsChangesAndMarksTheQuit() throws {
         let host = ControlServiceTests.FakeHost()
         let service = ControlService(host: host, isEnabled: { true })

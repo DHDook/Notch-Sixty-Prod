@@ -56,6 +56,7 @@ extension AudioIOEngine {
 
     func buildTransport(output requested: AudioOutputDevice) throws {
         let output = try prepareOutputGroup(for: requested)  // E39 S5: common rate and buffer on every member
+        noteBuiltRates(leader: output)
         #if DEBUG
         try transport.buildTransportInterceptorForTesting?(output)
         #endif

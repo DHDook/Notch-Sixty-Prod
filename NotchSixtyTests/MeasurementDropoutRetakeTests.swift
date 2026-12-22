@@ -28,7 +28,7 @@ final class MeasurementDropoutRetakeTests: XCTestCase {
     /// Records listener blocks so a test can deliver Core Audio overload notices.
     /// Unchecked: listeners are added, removed and notified on the main queue only.
     private final class OverloadRegistrar: @unchecked Sendable {
-        var blocks: [AudioObjectID: AudioObjectPropertyListenerBlock] = [:]
+        var blocks: [AudioObjectID: AudioPropertyListener] = [:]
         var removed = 0
         var registration: ProcessorOverloadListener.Registration {
             ProcessorOverloadListener.Registration(

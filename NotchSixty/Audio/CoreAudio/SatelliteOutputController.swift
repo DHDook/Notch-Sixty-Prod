@@ -42,15 +42,17 @@ struct SatelliteOutputTiming: Equatable {
 /// Removes its Core Audio listeners when released.
 private final class DeviceSettingsObserver {
     private let deviceID: AudioDeviceID
-    private var registered: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
+    private let listeners: AudioPropertyListeners
+    private var registered: [(AudioObjectPropertyAddress, AudioPropertyListener)] = []
 
-    init(deviceID: AudioDeviceID, handler: @escaping () -> Void) {
+    init(deviceID: AudioDeviceID, listeners: AudioPropertyListeners, handler: @escaping () -> Void) {
         self.deviceID = deviceID
-        let block: AudioObjectPropertyListenerBlock = { _, _ in handler() }
+        self.listeners = listeners
+        let block = AudioPropertyListener { _, _ in handler() }
         for selector in [kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertyBufferFrameSize] {
-            var address = AudioObjectPropertyAddress(
+            let address = AudioObjectPropertyAddress(
                 mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-            if AudioObjectAddPropertyListenerBlock(deviceID, &address, DispatchQueue.main, block) == noErr {
+            if listeners.add(deviceID, address, DispatchQueue.main, block) == noErr {
                 registered.append((address, block))
             }
         }
@@ -58,13 +60,16 @@ private final class DeviceSettingsObserver {
 
     deinit {
         for (address, block) in registered {
-            var address = address
-            AudioObjectRemovePropertyListenerBlock(deviceID, &address, DispatchQueue.main, block)
+            listeners.remove(deviceID, address, DispatchQueue.main, block)
         }
     }
 }
 
 final class CoreAudioSatelliteDriver: SatelliteDeviceDriving {
+    private let listeners: AudioPropertyListeners
+
+    init(listeners: AudioPropertyListeners = .coreAudio) { self.listeners = listeners }
+
     func outputDevices() -> [AudioOutputDevice] {
         (try? CoreAudioOutputDeviceCatalog().outputDevices()) ?? []
     }
@@ -91,7 +96,7 @@ final class CoreAudioSatelliteDriver: SatelliteDeviceDriving {
     func destroy(deviceID: AudioDeviceID, procID: AudioDeviceIOProcID) { AudioDeviceDestroyIOProcID(deviceID, procID) }
 
     func observeDeviceSettings(deviceID: AudioDeviceID, handler: @escaping () -> Void) -> AnyObject? {
-        DeviceSettingsObserver(deviceID: deviceID, handler: handler)
+        DeviceSettingsObserver(deviceID: deviceID, listeners: listeners, handler: handler)
     }
 
     func outputTiming(of deviceID: AudioDeviceID) -> SatelliteOutputTiming? {

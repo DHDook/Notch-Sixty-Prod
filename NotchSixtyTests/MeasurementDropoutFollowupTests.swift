@@ -39,7 +39,7 @@ final class MeasurementDropoutFollowupTests: XCTestCase {
     }
 
     private final class OverloadRegistrar {
-        var blocks: [AudioObjectID: AudioObjectPropertyListenerBlock] = [:]
+        var blocks: [AudioObjectID: AudioPropertyListener] = [:]
         private(set) var added = 0, removed = 0
         var registration: ProcessorOverloadListener.Registration {
             ProcessorOverloadListener.Registration(
