@@ -472,6 +472,46 @@ final class RuntimeIsolationListenerTests: XCTestCase {
         XCTAssertNil(released, "Core Audio still holds the listener after its removal")
     }
 
+    /// Core Audio neither waits for a listener that is running nor deadlocks when a listener removes itself. Toggles
+    /// `kAudioHardwarePropertySleepingIsAllowed`, which applies to this process only, and puts it back.
+    func testRemovingARunningListenerReturnsAtOnceAndAListenerCanRemoveItself() throws {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertySleepingIsAllowed, mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var original: UInt32 = 1, size = UInt32(MemoryLayout<UInt32>.size)
+        try XCTSkipUnless(
+            AudioObjectGetPropertyData(system, &address, 0, nil, &size, &original) == noErr, "Core Audio is not available here")
+        func set(_ value: UInt32) { var value = value; AudioObjectSetPropertyData(system, &address, 0, nil, size, &value) }
+        defer { set(original) }
+        let core = AudioPropertyListeners.coreAudio, queue = DispatchQueue(label: "runtime-isolation.listener")
+
+        let entered = DispatchSemaphore(value: 0), gate = DispatchSemaphore(value: 0)
+        let running = AudioPropertyListener { @Sendable _, _ in entered.signal(); gate.wait() }
+        XCTAssertEqual(core.add(system, address, queue, running), noErr)
+        set(original == 0 ? 1 : 0)
+        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)
+        let started = Date()
+        core.remove(system, address, queue, running)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 1)
+        gate.signal()
+        queue.sync {}
+
+        var fired = 0
+        var own: AudioPropertyListener?
+        own = AudioPropertyListener { [address] _, _ in
+            fired += 1
+            if let own { core.remove(AudioObjectID(kAudioObjectSystemObject), address, .main, own) }
+        }
+        XCTAssertEqual(core.add(system, address, .main, try XCTUnwrap(own)), noErr)
+        set(original)
+        spin { fired > 0 }
+        XCTAssertEqual(fired, 1)
+        set(original == 0 ? 1 : 0)
+        spin(0.3) { fired > 1 }
+        XCTAssertEqual(fired, 1, "the listener removed itself")
+        own = nil
+    }
+
     /// The default-output observer's block runs on its own utility queue; the monitor's closure hops to the main actor.
     func testTheDefaultOutputObserverRunsOffMainAndTheMonitorPublishesOnMain() async throws {
         final class Reader: DefaultOutputDeviceReading, @unchecked Sendable {

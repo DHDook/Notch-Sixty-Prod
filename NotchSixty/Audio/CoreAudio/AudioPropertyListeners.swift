@@ -29,9 +29,13 @@ struct AudioPropertyListeners: Sendable {
 
     static let coreAudio = AudioPropertyListeners(
         add: { object, address, queue, listener in
-            withUnsafePointer(to: address) { N60PropertyListenerAdd(object, $0, queue, listener.pointer) }
+            withExtendedLifetime(listener) {
+                withUnsafePointer(to: address) { N60PropertyListenerAdd(object, $0, queue, listener.pointer) }
+            }
         },
         remove: { object, address, queue, listener in
-            _ = withUnsafePointer(to: address) { N60PropertyListenerRemove(object, $0, queue, listener.pointer) }
+            withExtendedLifetime(listener) {
+                _ = withUnsafePointer(to: address) { N60PropertyListenerRemove(object, $0, queue, listener.pointer) }
+            }
         })
 }

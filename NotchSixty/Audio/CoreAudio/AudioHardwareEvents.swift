@@ -23,6 +23,8 @@ protocol AudioHardwareEvents: AnyObject {
     func monitorExclusiveAccess(of deviceID: AudioDeviceID, onChange: @escaping () -> Void) throws
     /// E23 S8: the pid holding the device in exclusive mode; -1 when free, nil when it cannot be read.
     func exclusiveAccessOwner(of deviceID: AudioDeviceID) -> pid_t?
+    /// E40 S3: the device's nominal rate now, or nil when it cannot be read.
+    func nominalSampleRate(of deviceID: AudioDeviceID) -> Double?
     func stop()
 }
 
@@ -31,6 +33,7 @@ extension AudioHardwareEvents {
     func monitorExclusiveAccess(of deviceID: AudioDeviceID, onChange: @escaping () -> Void) throws {}
     func monitorMemberSampleRates(of deviceIDs: [AudioDeviceID]) throws {}
     func exclusiveAccessOwner(of deviceID: AudioDeviceID) -> pid_t? { nil }
+    func nominalSampleRate(of deviceID: AudioDeviceID) -> Double? { nil }
 }
 
 extension AudioHardwareEventMonitor: AudioHardwareEvents {}
@@ -124,6 +127,10 @@ final class AudioHardwareEventMonitor {
         }
         hogModeDeviceID = deviceID
         hogModeListener = listener
+    }
+
+    func nominalSampleRate(of deviceID: AudioDeviceID) -> Double? {
+        try? CoreAudioDeviceCatalogSupport.readNominalSampleRate(deviceID: deviceID)
     }
 
     func exclusiveAccessOwner(of deviceID: AudioDeviceID) -> pid_t? {
