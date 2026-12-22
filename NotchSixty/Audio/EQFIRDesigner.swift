@@ -17,6 +17,8 @@ struct EQOffMainState {
     var playbackToken = 0
     var pendingBypass: Bool?
     var partnerPrewarm: Task<Void, Never>?
+    /// E38 S27 part 2 (G98): the pending drop of the parked IMAGE stage after Mono goes off.
+    var monoRelease: Task<Void, Never>?
     #if DEBUG
     /// Tests: called on the main actor as each off-main EQ FIR design starts, so a test can act while one runs.
     var designWillStart: (@MainActor () -> Void)?
