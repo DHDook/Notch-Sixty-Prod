@@ -1081,27 +1081,64 @@ final class PublishBatchSessionTests: XCTestCase {
         } }
     }
 
-    /// G43, the other way out: the edit lands as a parameter post because the dither stage is there already and only its bit depth changes.
+    /// A gain edit builds in a Virtual Speakers batch; the head turns and `meanwhile` changes host state before it lands. Checks
+    /// that the edit and the turn are both in the graph with one graph change, and returns how the build ended.
+    private func landAfterAHeadTurn(
+        rate: Double, before prepare: (UnifiedGraphHost) throws -> Void = { _ in },
+        meanwhile: (AudioIOEngine, UnifiedGraphHost) throws -> Void
+    ) async throws -> (UnifiedGraphApplyResult, UnifiedGraphHost) {
+        let (engine, session, host) = try binaural(rate: rate)
+        try edit(engine, output: -2, mono: true)
+        try prepare(host)
+        let before = host.spec, changes = host.graphChangeCount
+        host.offCallerBuildFloats = 0
+        let gate = DispatchSemaphore(value: 0)
+        host.deferredSwapGateForTesting = gate
+        // As `AudioIOEngine.batchingGraphPublishes` does, with the build's own outcome kept.
+        XCTAssertTrue(host.beginPublishBatch())
+        try edit(engine, output: -6, mono: true)
+        let ended = BuildOutcome()
+        XCTAssertEqual(try host.endPublishBatch { outcome, _ in ended.set(outcome) }, .building, "\(rate)")
+        try await Task.sleep(for: .milliseconds(50))  // at the gate
+        XCTAssertTrue(session.postHeadPose(N60HeadPose(yawDegrees: -15, pitchDegrees: 0, rollDegrees: 0)), "\(rate)")
+        try meanwhile(engine, host)
+        XCTAssertEqual(host.graphChangeCount, changes, "the edit still builds at \(rate)")
+        gate.signal()
+        XCTAssertTrue(host.waitForDeferredBuilds(), "\(rate)")
+        XCTAssertEqual(host.graphChangeCount, changes + 1, "\(rate)")
+        XCTAssertEqual(host.spec.stages.map(\.stageId), before.stages.map(\.stageId), "\(rate)")
+        let edited = zip(before.stages, host.spec.stages).filter { old, new in
+            old.params != new.params && new.stageId != N60_LSTAGE_BINAURAL && new.kind != N60_STAGE_DITHER.rawValue
+        }
+        XCTAssertFalse(edited.isEmpty, "the gain edit is in the graph at \(rate)")
+        XCTAssertEqual(yaw(host), -15, "\(rate)")
+        return (try XCTUnwrap(ended.value, "\(rate)").get(), host)
+    }
+
+    /// G43: a stage is shed while the edit builds, so the edit lands as parameters posted to the running graph.
     func testAHeadTurnSurvivesAVirtualSpeakersEditThatLandsAsAParameterPostAtEveryRate() async throws {
+        for rate in F.rates {
+            let shed: Set<UInt32> = [N60_STAGE_IMAGE.rawValue]
+            let (outcome, host) = try await landAfterAHeadTurn(rate: rate) { _, host in
+                try host.setShedKinds(shed)
+                XCTAssertEqual(host.currentShedKinds, shed, "\(rate)")
+            }
+            guard case .posted = outcome else { XCTFail("not a parameter post at \(rate): \(outcome)"); continue }
+            let image = try XCTUnwrap(host.spec.stages.first { $0.kind == N60_STAGE_IMAGE.rawValue })
+            XCTAssertNotEqual(image.flags & UInt32(N60_STAGE_FLAG_SHED), 0, "still shed at \(rate)")
+        }
+    }
+
+    /// G43: the graph has a dither stage already and its bit depth changes while the edit builds. The core takes no live change
+    /// of bit depth, so the edit lands as a rebuild although the stages stay the same.
+    func testAHeadTurnSurvivesAVirtualSpeakersEditThatLandsAsARebuildForANewBitDepthAtEveryRate() async throws {
         let twentyFourBit = Self.sixteenBit.map { group in var next = group; next.bits = 24; return next }
         for rate in F.rates {
-            let (engine, session, host) = try binaural(rate: rate)
-            try edit(engine, output: -2, mono: true)
-            try host.setDither(Self.sixteenBit)
-            let stages = host.spec.stages.map(\.stageId), before = host.spec, changes = host.graphChangeCount
-            host.offCallerBuildFloats = 0
-            let gate = DispatchSemaphore(value: 0)
-            host.deferredSwapGateForTesting = gate
-            try engine.batchingGraphPublishes { try edit(engine, output: -6, mono: true) }
-            try await Task.sleep(for: .milliseconds(50))  // at the gate
-            XCTAssertTrue(session.postHeadPose(N60HeadPose(yawDegrees: -15, pitchDegrees: 0, rollDegrees: 0)), "\(rate)")
-            try engine.batchingGraphPublishes { try host.setDither(twentyFourBit) }
-            gate.signal()
-            XCTAssertTrue(host.waitForDeferredBuilds(), "\(rate)")
-            XCTAssertEqual(host.graphChangeCount, changes + 1, "\(rate)")
-            XCTAssertEqual(host.spec.stages.map(\.stageId), stages, "\(rate)")
-            XCTAssertNotEqual(host.spec, before, "\(rate)")
-            XCTAssertEqual(yaw(host), -15, "\(rate)")
+            let (outcome, host) = try await landAfterAHeadTurn(rate: rate, before: { try $0.setDither(Self.sixteenBit) }) { engine, host in
+                try engine.batchingGraphPublishes { try host.setDither(twentyFourBit) }
+            }
+            XCTAssertEqual(outcome, .published, "\(rate)")
+            XCTAssertEqual(host.currentDitherGroups, twentyFourBit, "\(rate)")
         }
     }
 }
