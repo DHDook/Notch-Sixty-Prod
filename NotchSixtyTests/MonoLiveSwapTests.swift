@@ -1,3 +1,4 @@
+import CoreAudio
 import XCTest
 @testable import NotchSixty
 
@@ -9,6 +10,7 @@ import XCTest
 final class MonoLiveSwapTests: XCTestCase {
     private static let rates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]
     private var sessions: [CoreAudioTransportSession] = []
+    private var binauralSessions: [CoreAudioBinauralHeadphoneTransportSession] = []
     private var renderers: [LiveRenderer] = []
     private var savedDelay: Duration = .milliseconds(500)
 
@@ -22,6 +24,8 @@ final class MonoLiveSwapTests: XCTestCase {
         renderers.removeAll()
         sessions.forEach { $0.stop(fadeOut: false) }
         sessions.removeAll()
+        binauralSessions.forEach { $0.stop(fadeOut: false) }
+        binauralSessions.removeAll()
         AudioIOEngine.monoStageReleaseDelay = savedDelay
     }
 
@@ -43,6 +47,49 @@ final class MonoLiveSwapTests: XCTestCase {
         return (engine, try XCTUnwrap(session.unifiedGraphHostForTesting))
     }
 
+    /// The Virtual Speakers session over a real bridge and graph. Its responses pass each channel to its own ear unchanged, so
+    /// the output equals the input and the same bounds apply.
+    private func binauralEngine(rate: Double) throws -> (AudioIOEngine, UnifiedGraphHost) {
+        let taps = 4
+        var responses = [Float](repeating: 0, count: 2 * 2 * taps)
+        responses[0] = 1
+        responses[3 * taps] = 1
+        let base = try UnifiedGraphTranslator.layoutSpec(
+            layoutIdentifier: UInt32(N60_LAYOUT_STEREO.rawValue), sampleRate: rate,
+            binaural: UnifiedGraphTranslator.BinauralProfile(
+                taps: UInt32(taps), orientations: 1, yawStartDeg: 0, yawStepDeg: 0, wrap: 0, equalEarChannel: -1, responses: responses),
+            protection: false)
+        let spec = try UnifiedGraphTranslator.binauralApplyProgram(base: base, programDSP: nil, programGain: 1).get()
+        let layout = N60ProgramChannelLayoutMakeStandard(N60ProgramLayoutStereo)
+        var descriptor = N60BinauralProfileDescriptor()
+        descriptor.sampleRate = rate
+        descriptor.programLayout = layout
+        descriptor.kind = N60BinauralProfileKindHRTF
+        descriptor.lfeMode = N60BinauralLFEModeEqualEar
+        descriptor.tapCount = UInt32(taps)
+        descriptor.sources.0 = N60BinauralDefaultPositionForRole(layout.channels.0)
+        descriptor.sources.1 = N60BinauralDefaultPositionForRole(layout.channels.1)
+        let channels = [kAudioChannelLabel_Left, kAudioChannelLabel_Right].map {
+            AudioChannelDescription(mChannelLabel: $0, mChannelFlags: [], mCoordinates: (0, 0, 0))
+        }
+        var inputMap = N60ProgramInputMap()
+        XCTAssertTrue(N60ProgramInputMapCompile(channels, 2, layout, &inputMap))
+        let silence = [Float](repeating: 0, count: 2 * taps)
+        let bridge = try XCTUnwrap(N60BinauralHeadphoneBridgeCreate(
+            65_536, inputMap, descriptor, silence, silence, N60HeadphoneDSPSnapshotMakeUnity(rate),
+            N60ProtectionSnapshotMakeBypassed(rate), 1, 1, 1))
+        let host = try CoreAudioBinauralHeadphoneTransportSession.makeUnifiedGraph(
+            spec: spec, bridge: bridge, sampleRate: rate, laneCount: 2, outputBufferFrames: 512).get()
+        let session = CoreAudioBinauralHeadphoneTransportSession(
+            testingSelectedOutput: device(rate: rate), programLayout: .stereo, bridge: bridge, graph: host, baseSpec: base)
+        binauralSessions.append(session)
+        let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: [device(rate: rate)]))
+        _ = try engine.refreshOutputDevices()
+        try engine.selectOutput(uid: "mono-live-out")
+        engine.transport.setBinauralHeadphoneSession(session)
+        return (engine, host)
+    }
+
     private func hasImage(_ host: UnifiedGraphHost) -> Bool {
         host.spec.stages.contains { $0.kind == N60_STAGE_IMAGE.rawValue }
     }
@@ -62,8 +109,8 @@ final class MonoLiveSwapTests: XCTestCase {
 
     /// Runs Mono on, off and release under a render thread. Returns the largest |output - input| over the whole sequence and
     /// over the release alone (from after the glide has parked to 100 ms after the swap).
-    private func sequence(rate: Double, sameProgramme: Bool) async throws -> (all: Float, release: Float) {
-        let (engine, host) = try engine(rate: rate)
+    private func sequence(rate: Double, sameProgramme: Bool, binaural: Bool = false) async throws -> (all: Float, release: Float) {
+        let (engine, host) = binaural ? try binauralEngine(rate: rate) : try engine(rate: rate)
         let graph = OpaquePointer(try XCTUnwrap(host.rawGraph))
         let renderer = LiveRenderer(graph: graph, rate: rate, sameProgramme: sameProgramme)
         renderers.append(renderer)
@@ -111,6 +158,13 @@ final class MonoLiveSwapTests: XCTestCase {
     func testMonoOnOffAndReleaseNeverSwellACentredProgramme() async throws {
         for rate in Self.rates {
             let worst = try await sequence(rate: rate, sameProgramme: true).all
+            XCTAssertLessThan(worst, 1e-4, "no swell at \(rate)")
+        }
+    }
+
+    func testVirtualSpeakersUseTheLinearFadeForMonoToo() async throws {
+        for rate in Self.rates {
+            let worst = try await sequence(rate: rate, sameProgramme: true, binaural: true).all
             XCTAssertLessThan(worst, 1e-4, "no swell at \(rate)")
         }
     }

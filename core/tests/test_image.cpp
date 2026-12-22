@@ -199,12 +199,14 @@ int main() {
                 check(std::memcmp(la.data() + settled, l0.data() + settled, (n - settled) * 4) == 0 &&
                       std::memcmp(ra.data() + settled, r0.data() + settled, (n - settled) * 4) == 0,
                       "leaving the widener parks bit exact", rate);
-                // The change the stage makes (out - in, at most the 0.35 side) glides to 0: its largest step after the switch stays
-                // within twice the slope of the 5 ms glide plus the 700 Hz tone's own.
-                double step = 0;
+                // The change the stage makes (out - in, at most the 0.35 side) decays with the 5 ms glide, and so does its largest
+                // step: twice the slope of the glide plus the 700 Hz tone's own, and at most 1.5e-4 for the stall snap. Parking
+                // early leaves a step of the whole remaining change, which is over this at every rate.
+                double excess = -1;
                 for (size_t i = offAt; i < n; ++i)
-                    step = std::fmax(step, std::fabs(((double)la[i] - l0[i]) - ((double)la[i - 1] - l0[i - 1])));
-                check(step < 2.0 * (1.0 / (0.005 * rate) + 2.0 * M_PI * 700.0 / rate) * 0.35, "the widener glides off without a step", rate);
+                    excess = std::fmax(excess, std::fabs(((double)la[i] - l0[i]) - ((double)la[i - 1] - l0[i - 1])) -
+                        2.0 * (1.0 / (0.005 * rate) + 2.0 * M_PI * 700.0 / rate) * 0.35 * std::exp(-(double)(i - offAt) / (0.005 * rate)));
+                check(excess < 1.5e-4, "the widener glides off without a step", rate);
                 n60_graph_retire(g);
             }
         }

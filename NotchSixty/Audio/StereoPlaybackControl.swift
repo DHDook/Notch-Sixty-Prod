@@ -1049,7 +1049,7 @@ struct PlaybackControlConfiguration: Equatable, Sendable {
 }
 
 extension PlaybackControlConfiguration {
-    /// True when `other` differs from `self` in the Mono switch or its held stage and nothing else (E38 S27 part 3, G161).
+    /// True when `other` differs from `self` in the Mono switch or its held stage and nothing else (E38 S27 part 3, G162).
     /// Such an edit puts the IMAGE stage into the graph or takes the parked stage out, so both graphs carry the same programme;
     /// an equal-power crossfade of two copies of one signal swells 3 dB, so the host uses the linear fade law for it.
     func differsOnlyInMono(from other: PlaybackControlConfiguration) -> Bool {

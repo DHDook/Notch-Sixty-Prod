@@ -154,16 +154,17 @@ void dropFromAnotherThread(double rate, const float *mono) {
     n60_param_record rec[1] = {{623, 0, 0.0f, 0}};
     check(n60_graph_post_params(g, rec, 1) == N60_STATUS_OK, "post mono off", rate);
     run(g, s, rate, block, o);
-    const size_t parkedAt = o.l.size();
     const uint64_t before = rebuildsCompleted(g);
     setFade(g, 20.0f, true);
+    double worst = 0;  // the render thread's until it is joined
     std::atomic<uint32_t> rendered{0};
     std::atomic<bool> stop{false};
     std::thread render([&] {
         while (!stop.load(std::memory_order_acquire)) {
-            // Keeps memory bounded on a loaded machine; the drop needs about 40 ms of audio.
-            if (o.l.size() - parkedAt < (size_t)(rate * 20.0)) run(g, s, rate, 512, o);
-            else std::this_thread::yield();
+            // Renders for as long as the control thread needs, however late it is scheduled, and keeps only the worst error.
+            Out one;
+            run(g, s, rate, 512, one);
+            worst = std::fmax(worst, worstError(one, 0));
             rendered.fetch_add(1, std::memory_order_release);
         }
     });
@@ -175,7 +176,7 @@ void dropFromAnotherThread(double rate, const float *mono) {
     stop.store(true, std::memory_order_release);
     render.join();
     check(rebuildsCompleted(g) == before + 1, "the threaded drop completed", rate);
-    check(worstError(o, parkedAt) < 1e-6, "no sample leaves the input across a drop from another thread", rate);
+    check(worst < 1e-6, "no sample leaves the input across a drop from another thread", rate);
     n60_graph_retire(g);
 }
 }  // namespace
