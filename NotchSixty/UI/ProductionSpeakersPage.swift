@@ -51,6 +51,7 @@ struct ProductionSpeakersView: View {
         .onChange(of: undoState) { _, _ in
             if undoEnabled { history.observeEdit(describe: SpeakersPageEditState.describe) }
         }
+        .undoRefusalBanner(clearsOnChangeOf: undoState)
         .onDisappear { history.clear() }
     }
 

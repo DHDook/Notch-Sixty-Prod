@@ -273,3 +273,12 @@ struct GraphPublicationTally: Equatable, Sendable {
         }
     }
 }
+
+/// E31 S7 part 3 (G30): a stereo session refresh whose spec an open publish batch holds. Nothing renders it yet, so its
+/// lane taps and its publication count wait here until the batch closes. A later refresh in the same batch replaces the
+/// serial and taps, and `counted` stays true once any of them came from `publishDSPGraph`: the batch is one publication.
+struct HeldGraphPublication: Equatable, Sendable {
+    var serial: UInt64
+    var laneTapFrames: UInt32
+    var counted: Bool
+}

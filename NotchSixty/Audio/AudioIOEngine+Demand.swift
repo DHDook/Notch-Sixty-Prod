@@ -38,6 +38,8 @@ extension AudioIOEngine {
         transportSession?.setAnalyserTapDemand(mask)
     }
 
+    var analyserTapDemand: UInt8 { transportSession?.analyserTapDemand ?? 0 }
+
     /// True when a tap can be read now: installed, and the core graph (not the kernel) is rendering.
     var analyserTapsAvailable: Bool { transportSession?.analyserTapsAvailable ?? false }
 

@@ -132,6 +132,7 @@ struct ProductionRoomCorrectionWorkspace: View {
         .onChange(of: undoState) { _, _ in
             if undoEnabled { history.observeEdit(describe: RoomCorrectionPageEditState.describe) }
         }
+        .undoRefusalBanner(clearsOnChangeOf: undoState)
         .onDisappear { history.clear() }
         .task(id: projects.project?.modifiedAt) {
             designPreview = nil

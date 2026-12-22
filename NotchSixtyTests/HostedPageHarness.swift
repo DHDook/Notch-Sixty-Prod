@@ -98,6 +98,19 @@ final class HostedPage {
 
     func has(_ text: String, kind: PageControl.Kind? = nil) -> Bool { control(containing: text, kind: kind) != nil }
 
+    /// The selectable `Text` rows (`.textSelection(.enabled)`): SwiftUI hosts each in an AppKit view that carries its string.
+    var selectableTexts: [(text: String, view: NSView)] {
+        var found: [(text: String, view: NSView)] = []
+        func walk(_ v: NSView) {
+            if String(describing: type(of: v)).contains("TextInteraction"), let text = v.accessibilityValue() as? String {
+                found.append((text, v))
+            }
+            v.subviews.forEach(walk)
+        }
+        walk(hosting)
+        return found
+    }
+
     // MARK: Driving
 
     /// Chooses a menu item by title in the pop-up whose label or title contains `popup`.

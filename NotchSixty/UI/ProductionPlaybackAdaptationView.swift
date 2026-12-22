@@ -116,9 +116,7 @@ struct ProductionPlaybackAdaptationView: View {
         .onChange(of: undoState) { _, _ in
             if undoEnabled { history.observeEdit(describe: ActiveAcousticsEditState.describe) }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .editHistoryRefused)) { note in
-            if let reason = note.userInfo?["reason"] as? String { actionError = reason }
-        }
+        .undoRefusalBanner(clearsOnChangeOf: undoState)
         .onDisappear {
             history.clear()
             ambient.setCompareHeld(false)

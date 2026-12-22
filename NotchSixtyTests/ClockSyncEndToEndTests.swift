@@ -62,7 +62,7 @@ final class ClockSyncEndToEndTests: XCTestCase {
          11: SatelliteOutputTiming(latencySeconds: (0.0023 * rate).rounded() / rate, leadSeconds: 0.004)]
     }
 
-    private struct Running {
+    struct Running {
         let engine: AudioIOEngine
         let session: CoreAudioNChannelTransportSession
         let output: SatelliteOutputController
@@ -71,7 +71,7 @@ final class ClockSyncEndToEndTests: XCTestCase {
 
     /// An engine with the split routing on "main" and "sat", started through the session's test seam with the satellite
     /// path on a fake driver; the engine's satellite callback is wired as `buildRoutedTransport` wires it.
-    private func start(rate: Double, satelliteBuffer: UInt32 = 480) throws -> Running {
+    static func start(rate: Double, satelliteBuffer: UInt32 = 480) throws -> Running {
         let devices = [Self.device(id: 10, uid: "main", rate: rate), Self.device(id: 11, uid: "sat", rate: rate)]
         let engine = AudioIOEngine(deviceCatalog: OfflineOutputCatalog(devices: devices))
         _ = try engine.refreshOutputDevices()
@@ -142,7 +142,7 @@ final class ClockSyncEndToEndTests: XCTestCase {
         try requireGraduated(.clockSync)
         try requireGraduated(.clockSync)
         for rate in Self.rates {
-            let run = try start(rate: rate)
+            let run = try Self.start(rate: rate)
             defer { run.engine.removeTestingNChannelSession() }
 
             // G21: the satellite report reaches the engine after start and re-aligns the running graph (estimated: the HAL
@@ -211,7 +211,7 @@ final class ClockSyncEndToEndTests: XCTestCase {
         try requireGraduated(.clockSync)
         try requireGraduated(.clockSync)
         for rate in Self.rates {
-            let run = try start(rate: rate)
+            let run = try Self.start(rate: rate)
             defer { run.engine.removeTestingNChannelSession() }
             let rig = try XCTUnwrap(SatelliteRig(
                 session: run.session, output: run.output, rate: rate, masterBuffer: 512, satelliteBuffer: 480,
@@ -235,7 +235,7 @@ final class ClockSyncEndToEndTests: XCTestCase {
         XCTAssertTrue(FeatureFlag.all.contains(.clockSync))
         XCTAssertTrue(FeatureFlag.clockSync.graduated)
         guard flags.isEnabled(.clockSync) else { throw XCTSkip("graduated flags are switched off in this run") }
-        let run = try start(rate: 48_000)
+        let run = try Self.start(rate: 48_000)
         defer { run.engine.removeTestingNChannelSession() }
         let rig = try XCTUnwrap(SatelliteRig(
             session: run.session, output: run.output, rate: 48_000, masterBuffer: 512, satelliteBuffer: 480,
@@ -254,7 +254,7 @@ final class ClockSyncEndToEndTests: XCTestCase {
         try requireGraduated(.clockSync)
         try requireGraduated(.clockSync)
         for (ppm, alarmed) in [(250.0, true), (37.0, false)] {
-            let run = try start(rate: 48_000)
+            let run = try Self.start(rate: 48_000)
             defer { run.engine.removeTestingNChannelSession() }
             XCTAssertNil(run.engine.clockDriftAlarm, "nothing locked yet")
             let rig = try XCTUnwrap(SatelliteRig(
@@ -286,7 +286,7 @@ final class ClockSyncEndToEndTests: XCTestCase {
     /// IOProc skips it once the hold is latched): a measurement ends the hold first (`takeDeviceFromProcessingOffHold`).
     func testProcessingOffHoldKeepsTheSatelliteLockAndTheDriftAlarmThroughProductionWiring() throws {
         try requireGraduated(.clockSync)
-        let run = try start(rate: 48_000)
+        let run = try Self.start(rate: 48_000)
         defer { run.engine.removeTestingNChannelSession() }
         let rig = try XCTUnwrap(SatelliteRig(
             session: run.session, output: run.output, rate: 48_000, masterBuffer: 512, satelliteBuffer: 480,
@@ -334,7 +334,7 @@ final class ClockSyncEndToEndTests: XCTestCase {
         for (ppm, alarmed) in [(240.0, true), (20.0, false)] {
             SatelliteDriftWatch.shared.reset()
             clock.satellitePPM = ppm
-            let run = try start(rate: 48_000)
+            let run = try Self.start(rate: 48_000)
             defer { run.engine.removeTestingNChannelSession() }
             let rig = try XCTUnwrap(SatelliteRig(
                 session: run.session, output: run.output, rate: 48_000, masterBuffer: 512, satelliteBuffer: 480,
@@ -451,7 +451,7 @@ final class ClockSyncEndToEndTests: XCTestCase {
         try requireGraduated(.clockSync)
         try requireGraduated(.clockSync)
         let rate = 48_000.0
-        let run = try start(rate: rate)
+        let run = try Self.start(rate: rate)
         defer { run.engine.removeTestingNChannelSession() }
         var made = 0
         let factory: AggregateOffsetTransportFactory = { program, a, b, master, satellite in

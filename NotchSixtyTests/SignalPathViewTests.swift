@@ -216,10 +216,20 @@ final class SignalPathViewTests: XCTestCase {
         let sat = [SignalPathFixtures.report("SAT-A", state: N60_CLOCK_STATE_BYPASS), SignalPathFixtures.report("SAT-B", state: N60_CLOCK_STATE_LOCKED)]
         let rows = SignalPathSatelliteRow.rows(reports: sat, devices: [], masterUID: "M", entries: [:])
         let snap = SignalPathFixtures.snapshot(SignalPathFixtures.fivePointOne(48_000), satellites: rows)
+        // Loudest on the lane with the longest text, and over full scale.
+        let live = SignalPathLive(peakDBFS: [N60_STAGE_FINAL_METER.rawValue: [-60, -60, -60, -60, -60, 3.25]])
         for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {
-            let (page, _) = await filled(snap)
+            let (page, _) = await filled(snap, live: live)
             let hosted = HostedPage(ProductionSignalPathView(model: page), size: size)
             hosted.settle()
+            let texts = hosted.selectableTexts
+            XCTAssertTrue(texts.contains { $0.text == "-3.2 dB · Output 6" }, "the margin card is on the page: \(texts.map(\.text))")
+            XCTAssertEqual(texts.filter { $0.text == "Not measured" }.count, 4, "this fixture has no other meter")
+            for (text, view) in texts {
+                let frame = view.convert(view.bounds, to: hosted.hosting)
+                XCTAssertGreaterThanOrEqual(frame.minX, -0.5, "\(text) at \(size.width)")
+                XCTAssertLessThanOrEqual(frame.maxX, size.width + 0.5, "\(text) at \(size.width)")
+            }
             for control in hosted.controls {
                 let frame = control.view.convert(control.view.bounds, to: hosted.hosting)
                 XCTAssertGreaterThanOrEqual(frame.minX, -0.5, "\(control.label) at \(size.width)")
