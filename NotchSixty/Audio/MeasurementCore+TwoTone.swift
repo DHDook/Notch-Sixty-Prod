@@ -33,15 +33,32 @@ extension MeasurementCore {
         }
     }
 
-    static func twoToneParams(kind: TwoToneKind, sampleRate: Double, peakDBFS: Double) -> n60_measure_twotone_params {
+    /// `band` is a routed way's pass band (E38 I15 S36); nil is the open full band. The core picks the tones from it.
+    static func twoToneParams(
+        kind: TwoToneKind, sampleRate: Double, peakDBFS: Double, band: ClosedRange<Double>? = nil
+    ) -> n60_measure_twotone_params {
         var p = n60_measure_twotone_params()
         n60_measure_twotone_defaults(kind.coreValue, sampleRate, peakDBFS, &p)
+        if let band {
+            p.band_low_hz = band.lowerBound
+            p.band_high_hz = band.upperBound
+        }
         return p
     }
 
-    /// One period of the pair at `peakDBFS` for this rate (the standard full-band tones).
-    static func makeTwoTonePeriod(kind: TwoToneKind, sampleRate: Double, peakDBFS: Double) throws -> [Float] {
-        var p = twoToneParams(kind: kind, sampleRate: sampleRate, peakDBFS: peakDBFS)
+    /// Whether the core can place this pair inside `band` (false: `N60_MEASURE_ERR_BAND_TOO_NARROW`, e.g. SMPTE on a
+    /// tweeter way, G138).
+    static func twoToneFits(kind: TwoToneKind, sampleRate: Double, band: ClosedRange<Double>?) -> Bool {
+        var p = twoToneParams(kind: kind, sampleRate: sampleRate, peakDBFS: -60, band: band)
+        var plan = n60_measure_twotone_plan()
+        return n60_measure_twotone_tones(&p, &plan) == N60_MEASURE_OK
+    }
+
+    /// One period of the pair at `peakDBFS` for this rate (the standard full-band tones, or the band's tones).
+    static func makeTwoTonePeriod(
+        kind: TwoToneKind, sampleRate: Double, peakDBFS: Double, band: ClosedRange<Double>? = nil
+    ) throws -> [Float] {
+        var p = twoToneParams(kind: kind, sampleRate: sampleRate, peakDBFS: peakDBFS, band: band)
         guard p.period_frames > 0 else { throw MeasurementAnalysisError.invalidArguments }
         var out = [Float](repeating: 0, count: Int(p.period_frames))
         let status = out.withUnsafeMutableBufferPointer {
@@ -53,9 +70,10 @@ extension MeasurementCore {
 
     /// `periods` whole periods of `capture` from `startFrame`.
     static func analyzeTwoTone(
-        kind: TwoToneKind, capture: [Float], startFrame: Int, periods: Int, sampleRate: Double, peakDBFS: Double
+        kind: TwoToneKind, capture: [Float], startFrame: Int, periods: Int, sampleRate: Double, peakDBFS: Double,
+        band: ClosedRange<Double>? = nil
     ) throws -> TwoToneResult {
-        var p = twoToneParams(kind: kind, sampleRate: sampleRate, peakDBFS: peakDBFS)
+        var p = twoToneParams(kind: kind, sampleRate: sampleRate, peakDBFS: peakDBFS, band: band)
         guard startFrame >= 0, periods > 0 else { throw MeasurementAnalysisError.invalidArguments }
         var out = n60_measure_twotone_result()
         let status = capture.withUnsafeBufferPointer {

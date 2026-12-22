@@ -24,7 +24,7 @@ struct SpeakerMeasurementLabProtocolDraft: Equatable, Sendable {
         _ newMode: SpeakerMeasurementLabMode
     ) {
         mode = newMode
-        if newMode != .wholeSpeakerOnAxis { measuresDistortionVsLevel = false }
+        if newMode != .wholeSpeakerOnAxis && newMode != .driverNearField { measuresDistortionVsLevel = false }
         switch newMode {
         case .wholeSpeakerOnAxis:
             name = "On-Axis"
@@ -97,6 +97,16 @@ struct SpeakerMeasurementLabProtocolDraft: Equatable, Sendable {
                 ),
                 idFactory: idFactory
             )
+
+        case .driverNearField where measuresDistortionVsLevel:
+            // E38 I15 S36: a per-driver series through the way's protected render.
+            guard let routedWayID else { throw SpeakerMeasurementLabError.invalidTarget }
+            protocols = try SpeakerMeasurementLabLevelSeriesPolicy.makeProtocols(
+                name: name,
+                request: SpeakerMeasurementLabRequest(
+                    mode: mode, target: .routedWay(routedWayID), geometry: geometry, repeatCount: repeatCount),
+                driverCaptureSource: .speaker(speakerRole),
+                idFactory: idFactory)
 
         case .wholeSpeakerOnAxis, .wholeSpeakerOffAxis:
             protocols = [

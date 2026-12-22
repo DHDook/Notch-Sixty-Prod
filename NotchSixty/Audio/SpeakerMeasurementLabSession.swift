@@ -96,7 +96,8 @@ struct SpeakerMeasurementLabProtocol:
         }
         if levelSeriesID != nil {
             // E11 S12: a series step is an on-axis protocol at one planned level, never above the core's cap.
-            guard request.mode == .wholeSpeakerOnAxis,
+            // E38 I15 S36: or one step of a per-driver series on a routed way (its own -24 dBFS ceiling still applies below).
+            guard request.mode == .wholeSpeakerOnAxis || request.mode == .driverNearField,
                   let excitationLevelDBFS,
                   SpeakerMeasurementLabLevelSeriesPolicy.isPlannedLevel(excitationLevelDBFS) else {
                 throw SpeakerMeasurementLabSessionError.invalidProtocol
