@@ -1321,6 +1321,16 @@ final class CoreAudioTransportSession {
             if !build.counted { deferredBuilds.rendered(held.serial, build) }
             commitLaneTaps(held)
             return true
+        case .success(.posted):
+            // Host state (input-over detect, shed stages, dither) changed while it built, so the host sent the edit's parameters
+            // to the running graph instead (G39). The lane taps are the running graph's: changing them needs a new topology.
+            publicationTally.deferredBuildEnded(.published, counted: build.counted)
+            if !build.counted { deferredBuilds.rendered(held.serial, build) }
+            return true
+        case .success(.unchanged):
+            // Nothing went out, as in `endHeldPublication`: no later build or batch carries this edit.
+            if build.carried { publicationTally.deferredBuildEnded(.published, counted: true) }
+            return true
         case .success:
             if deferredBuilds.superseded(held.serial, build, held: &heldPublication) {
                 publicationTally.deferredBuildEnded(.published, counted: true)
