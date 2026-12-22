@@ -78,11 +78,17 @@ extension AudioIOEngine {
         guard let output = selectedOutputDevice else {
             masterVolumeController.stopMonitoring()
             masterVolume.setCapabilities(.softwareOnly)
+            volumeSafetyOutputLeft()
             onVolumeKeyRouteChange?(false)
             return
         }
         prepareVolumeSafety()
-        try masterVolumeController.monitor(deviceID: output.deviceID)
+        do {
+            try masterVolumeController.monitor(deviceID: output.deviceID)
+        } catch {
+            holdStoredVolumeWhileUnreadable(output)
+            throw error
+        }
         try synchronizeMasterVolumeFromSelectedDevice()
         onVolumeKeyRouteChange?(masterVolumeCapabilities.controlMode == .softwareDSP)
     }
@@ -97,6 +103,7 @@ extension AudioIOEngine {
             snapshot = try masterVolumeController.inspect(deviceID: output.deviceID)
         } catch {
             recordDeviceVolume(nil, outputUID: output.uid)
+            holdStoredVolumeWhileUnreadable(output)
             throw error
         }
         snapshot = enforcingVolumeLimit(snapshot, output: output)
@@ -104,12 +111,15 @@ extension AudioIOEngine {
         masterVolume.setCapabilities(snapshot.capabilities)
 
         var updated = masterVolumeConfiguration
+        // E30 S5: a device level says nothing about the software taper, so a lost device volume starts at the stored level.
         let firstSyncForOutput = masterVolumeSynchronizedOutputUID != output.uid
+            || (volumeSafety.isEnabled && previousCapabilities.controlMode == .device)
         if snapshot.capabilities.controlMode == .device, let level = snapshot.level {
             updated.level = min(max(level, 0), 1)
         } else if snapshot.capabilities.controlMode == .softwareDSP,
                   firstSyncForOutput,
-                  let restored = masterVolumeStore?.restoredSoftwareVolume(forOutputUID: output.uid) {
+                  let stored = masterVolumeStore?.restoredSoftwareVolume(forOutputUID: output.uid) {
+            let restored = returningVolume(stored, outputUID: output.uid)
             updated.level = min(max(restored.level, 0), 1)
             if !snapshot.capabilities.usesDeviceMute {
                 updated.muted = restored.muted
@@ -118,6 +128,8 @@ extension AudioIOEngine {
         if snapshot.capabilities.usesDeviceMute, let muted = snapshot.muted {
             updated.muted = muted
         }
+        let returned = volumeSafety.awaitedOutputUID == output.uid
+        volumeSafety.awaitedOutputUID = nil
         masterVolume.setSynchronizedOutputUID(output.uid)
         // E30 S5: the limit holds for a restored or carried-over software level too, and what it left playing is stored.
         let softwareCap = snapshot.capabilities.controlMode == .softwareDSP
@@ -137,7 +149,7 @@ extension AudioIOEngine {
             session.setOutputGain(newGain)
         }
         masterVolume.setConfiguration(updated)
-        if limited { persistSoftwareMasterVolumeIfNeeded() }
+        if limited || returned { persistSoftwareMasterVolumeIfNeeded() }
     }
 
     func handleMasterVolumeDeviceChange() {

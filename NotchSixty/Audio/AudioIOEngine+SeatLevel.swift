@@ -166,6 +166,8 @@ extension AudioIOEngine {
         if let session = transportSession {
             try publishStereoGraph(to: session, masterGainLinear: currentMasterSoftwareGain)
         } else if let session = nChannelTransportSession {
+            // A live treatment or Quiet Zone stage: only posts, so a volume step can never rebuild the graph under it.
+            let treated = session.mimoStageAttached || session.hostsQuietZone
             // One parameter of the running graph: a post, which never rebuilds it and leaves a live treatment stage alone.
             // With Automatic Headroom the reserved gain moves too, so that takes the full configuration below.
             if !dynamicsConfiguration.automaticHeadroom.enabled, var configuration = session.currentGraphConfiguration,
@@ -174,12 +176,12 @@ extension AudioIOEngine {
                     try session.republishGraph(configuration, postOnly: true)
                     return
                 } catch {
-                    if session.mimoStageAttached { throw error }
+                    if treated { throw error }
                 }
             }
             // The source or the reserve changed: the full configuration, posted when a treatment stage is attached so it is
             // never disarmed from here. `holdTopologyForSeatLevel` keeps the stages the same, so the post is accepted.
-            if session.mimoStageAttached {
+            if treated {
                 try session.republishGraph(
                     makeLiveGraphConfiguration(session: session, inputs: currentLiveGraphInputs, routing: nil), postOnly: true)
             } else if liveGraphEditsAvailable {

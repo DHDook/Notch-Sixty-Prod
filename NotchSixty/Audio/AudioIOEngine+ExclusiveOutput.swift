@@ -264,6 +264,7 @@ extension AudioIOEngine {
     /// The message after a successful build: nil normally, or why a pending restore still has not happened.
     func exclusiveRestoreMessageAfterRebuild() -> String? {
         pendingRestoreMessage(restored: restoreExclusiveHoldProtection())
+            ?? (volumeSafety.refusedDeviceLevel == nil ? nil : volumeSafety.shownMessage)  // E30 S5
     }
 
     /// Quit: a last try at pending restores (a holder that let go while the engine was idle and whose release was not

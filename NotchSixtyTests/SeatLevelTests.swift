@@ -280,7 +280,8 @@ final class SeatLevelTests: XCTestCase {
             engine.setSeatLevelCalibration(nil)
             var now = try state("Forget")
             XCTAssertEqual(now.source, 0)
-            XCTAssertEqual(now.reserveDB, 0, accuracy: 1e-6)
+            // E30 S5 (G8): System Volume follows the device's -40 dB and reserves its boost.
+            XCTAssertEqual(now.reserveDB, headroom ? -8.5 : 0, accuracy: 1e-3)
             engine.setSeatLevelCalibration(calibration)
             now = try state("Store")
             XCTAssertEqual(now.source, 2, "a stored calibration plays at \(rate), headroom \(headroom)")

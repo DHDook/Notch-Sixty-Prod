@@ -77,7 +77,7 @@ enum VolumeSafetyError: LocalizedError, Equatable {
 @MainActor
 @Observable
 final class VolumeSafetyState {
-    static let limitRange = -60.0...0.0
+    nonisolated static let limitRange = -60.0...0.0
     /// What Settings offers.
     static let limitChoicesDB: [Double] = [-3, -6, -10, -15, -20, -25, -30, -40]
     /// A device rounds a written level to its own steps; this much over the limit still counts as at it.
@@ -88,16 +88,22 @@ final class VolumeSafetyState {
     private(set) var limitDB: Double?
     private(set) var remembersVolumePerSystem = false
     private(set) var systemVolumes: [String: SystemVolumeRecord] = [:]
-    /// The macOS default output, once its first read has landed. Before that `systemOutputUIDs` reads it directly.
-    private(set) var defaultOutput: (read: Bool, uid: String?) = (false, nil)
+    /// The macOS default output, and the devices in each aggregate or Multi-Output Device the crash gate looks at. Cached:
+    /// the volume controls ask for them on every redraw.
+    private(set) var defaultOutputUID: String?
+    private(set) var outputMembers: [String: [String]] = [:]
 
     @ObservationIgnored private var store: VolumeSafetyPersisting?
     /// Injected by tests before the first use.
     @ObservationIgnored var monitor = DefaultOutputMonitor.shared
     @ObservationIgnored var previousOutput: PreviousOutputStoring = UserDefaultsPreviousOutputStore()
+    @ObservationIgnored var membersOfOutput: @MainActor (String) -> [String] = AggregateOutputMembers.uids(ofOutput:)
     @ObservationIgnored private var subscription: AnyCancellable?
     /// The device level the limit could not bring down, so a device that refuses is told once and not written in a loop.
     @ObservationIgnored var refusedDeviceLevel: (outputUID: String, level: Double)?
+    /// The output that left or cannot be read, until a volume is read again: it comes back no louder than its stored level,
+    /// and a lower level or a mute set meanwhile is kept.
+    @ObservationIgnored var awaitedOutputUID: String?
     /// The message this feature put on screen, so only it is cleared again.
     @ObservationIgnored var shownMessage: String?
     /// A volume a system switch restored while playback was being started again: put back if that start is refused.
@@ -112,13 +118,29 @@ final class VolumeSafetyState {
         systemVolumes = store.systemVolumes
     }
 
+    /// Reads the default output if the monitor has not yet, and what it consists of. Runs before a volume is first used on
+    /// an output and at every device change, never from a view.
+    func refreshSystemOutputs(playing: Set<String> = []) { storeSystemOutput(monitor.uidForGate(), playing: playing) }
+
+    private func storeSystemOutput(_ uid: String?, playing: Set<String>) {
+        if defaultOutputUID != uid { defaultOutputUID = uid }
+        var members: [String: [String]] = [:]
+        for output in playing.union([uid, previousOutput.previousOutputUID].compactMap { $0 }) where output != N60_VD_DEVICE_UID {
+            members[output] = membersOfOutput(output)
+        }
+        if outputMembers != members { outputMembers = members }
+    }
+
+    /// `uids` and the devices inside those that are aggregates.
+    func includingMembers(_ uids: Set<String>) -> Set<String> { uids.union(uids.flatMap { outputMembers[$0] ?? [] }) }
+
     /// Follows the macOS default output; `onChange` runs after each new value has been stored.
-    func followDefaultOutput(onChange: @escaping @MainActor () -> Void) {
+    func followDefaultOutput(playing: @escaping @MainActor () -> Set<String>, onChange: @escaping @MainActor () -> Void) {
         guard subscription == nil else { return }
         subscription = monitor.$defaultOutputUID.combineLatest(monitor.$hasRead).sink { [weak self] uid, read in
             MainActor.assumeIsolated {
-                guard let self, read, !self.defaultOutput.read || self.defaultOutput.uid != uid else { return }
-                self.defaultOutput = (true, uid)
+                guard let self, read, self.defaultOutputUID != uid else { return }
+                self.storeSystemOutput(uid, playing: playing())
                 onChange()
             }
         }
@@ -128,9 +150,11 @@ final class VolumeSafetyState {
     /// The devices macOS plays to without the app: its default output, and, while the virtual driver is that default, the
     /// output stored before it, which macOS is expected to go back to when the virtual device disappears.
     var systemOutputUIDs: Set<String> {
-        guard let uid = defaultOutput.read ? defaultOutput.uid : monitor.uidForGate() else { return [] }
-        guard uid == N60_VD_DEVICE_UID, let previous = previousOutput.previousOutputUID else { return [uid] }
-        return [uid, previous]
+        guard let uid = defaultOutputUID else { return [] }
+        guard uid == N60_VD_DEVICE_UID, let previous = previousOutput.previousOutputUID else {
+            return includingMembers([uid])
+        }
+        return includingMembers([uid, previous])
     }
 
     func setLimit(_ dB: Double?) {

@@ -35,12 +35,16 @@ protocol MasterVolumeDeviceControlling: AnyObject {
     func setMuted(_ muted: Bool, deviceID: AudioDeviceID) throws
     func monitor(deviceID: AudioDeviceID?) throws
     func stopMonitoring()
+    /// E30 S5: writes `level` to the channels that are above `limit` and leaves the quieter ones alone.
+    func lowerVolume(above limit: Double, to level: Double, deviceID: AudioDeviceID) throws
     /// E30 S5: the volume level, 0...1, at which the device attenuates to `decibels`; nil when it does not say.
     func volumeLevel(forDecibels decibels: Double, deviceID: AudioDeviceID) -> Double?
 }
 
 extension MasterVolumeDeviceControlling {
     func volumeLevel(forDecibels decibels: Double, deviceID: AudioDeviceID) -> Double? { nil }
+    /// For a device with one volume.
+    func lowerVolume(above limit: Double, to level: Double, deviceID: AudioDeviceID) throws { try setVolume(level, deviceID: deviceID) }
 }
 
 final class CoreAudioMasterVolumeController: MasterVolumeDeviceControlling {
@@ -121,6 +125,17 @@ final class CoreAudioMasterVolumeController: MasterVolumeDeviceControlling {
             guard try Self.isSettable(deviceID: deviceID, address: address) else { return }
         }
 
+        try Self.write(level, to: addresses, deviceID: deviceID)
+    }
+
+    func lowerVolume(above limit: Double, to level: Double, deviceID: AudioDeviceID) throws {
+        guard MasterVolumeConfiguration.levelRange.contains(level) else { throw MasterVolumeDeviceError.invalidLevel(level) }
+        let addresses = try Self.preferredVolumeAddresses(deviceID: deviceID)
+        let louder = zip(addresses, try Self.readVolumes(deviceID: deviceID, addresses: addresses)).filter { $0.1 > limit }.map(\.0)
+        try Self.write(level, to: louder, deviceID: deviceID)
+    }
+
+    private static func write(_ level: Double, to addresses: [AudioObjectPropertyAddress], deviceID: AudioDeviceID) throws {
         for candidate in addresses {
             var address = candidate
             var scalar = Float32(level)
@@ -132,7 +147,7 @@ final class CoreAudioMasterVolumeController: MasterVolumeDeviceControlling {
                 UInt32(MemoryLayout<Float32>.size),
                 &scalar
             )
-            try Self.check(status, operation: "set output volume")
+            try check(status, operation: "set output volume")
         }
     }
 
