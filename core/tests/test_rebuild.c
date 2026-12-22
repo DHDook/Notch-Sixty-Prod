@@ -363,8 +363,8 @@ static void testLinearFadeLaw(double rate) {
     n60_stage_desc b[1] = {stg(N60_STAGE_GAIN, 1, N60_LANE_ALL, &gb, 1)};
     n60_graph *g = build(rate, 1, a, 1);
     if (!g) return;
-    n60_rebuild_options bad = {sizeof(n60_rebuild_options), 20.0f, 0.0f, 2u};
-    CHECK(n60_graph_set_rebuild_options(g, &bad) == N60_STATUS_BAD_ARGUMENT, "unknown reserved bit refused");
+    n60_rebuild_options bad = {sizeof(n60_rebuild_options), 20.0f, 0.0f, 3u};
+    CHECK(n60_graph_set_rebuild_options(g, &bad) == N60_STATUS_BAD_ARGUMENT, "unknown fade law refused");
     n60_rebuild_options o = {sizeof(n60_rebuild_options), 20.0f, 0.0f, 1u};
     CHECK(n60_graph_set_rebuild_options(g, &o) == N60_STATUS_OK, "linear law set");
     Src s;

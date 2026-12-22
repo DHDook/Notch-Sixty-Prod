@@ -105,13 +105,20 @@ struct n60_graph {
 
     // Rebuild options. Control writes; fadeFrames is stamped into each snapshot at publish.
     uint32_t fadeFrames = 0;
-    uint32_t fadeLinear = 0;  // E27 S3b: rebuild option bit 0, stamped into each snapshot at publish
+    // Fade law of the later publishes (n60_rebuild_options.reserved): 0 equal-power, 1 linear (E27 S3b), 2 linear only where
+    // both graphs delay every lane alike (E38 S27 part 4).
+    uint32_t fadeLaw = 0;
+    // E38 S27 part 4 (G164), control thread only: the newest epoch published with law 0, and with law 2 (0 = none). Each
+    // snapshot is stamped with both, so a rebuild that skips over an edit nobody heard still fades by that edit's law.
+    uint32_t unlikeEpoch = 0;
+    uint32_t delayCheckEpoch = 0;
     std::atomic<uint32_t> cpuBudgetBits{0};  // float percent; 0 = no budget (realtime reads)
 
     // Rebuild state, realtime thread only.
     uint32_t phase = 0;  // 0 idle, 1 warming, 2 fading
     uint32_t warmLeft = 0;
     uint32_t fadePos = 0;
+    bool fadeLinear = false;  // law of the rebuild in progress, decided at adoption
     uint32_t ancStages = 0;
     uint32_t mimoStages = 0;  // MIMO treatment stages muted by the rebuild in progress
     double warmSeconds = 0.0;  // audio time covered by the warm-up so far
@@ -292,6 +299,20 @@ uint64_t carrySmallState(n60::SnapHeader *from, n60::SnapHeader *to, bool planSh
     return bytes;
 }
 
+// Realtime thread, no allocation: which law the fade from `live` to `next` uses. `live` may be older than the graph `next` was
+// described against (an edit in between was superseded, refused or cancelled), so every edit since `live` counts: any one that
+// changes the programme makes it equal-power, and any one that asked for equal delays makes it linear only when the two graphs
+// that are really heard delay every lane alike. A delay edit still in the mailbox for `next` is not seen yet; at worst that one
+// fade takes the other law.
+bool fadesLinearly(const n60::SnapHeader *live, const n60::SnapHeader *next) N60_RT_NONBLOCKING {
+    if (live->epoch < next->unlikeEpoch) return false;
+    if (live->epoch >= next->delayCheckEpoch) return true;
+    uint32_t a[N60_GRAPH_MAX_CHANNELS], b[N60_GRAPH_MAX_CHANNELS];
+    n60::snapshotLaneLatency(live, live->stageCount, a);
+    n60::snapshotLaneLatency(next, next->stageCount, b);
+    return std::memcmp(a, b, sizeof a) == 0;
+}
+
 // Realtime thread: take a published snapshot. A fade-less snapshot replaces the live one at once;
 // otherwise it starts a rebuild. While a rebuild runs the next published snapshot waits in pending.
 void adopt(n60_graph *g) {
@@ -334,6 +355,7 @@ void adopt(n60_graph *g) {
         return;
     }
     g->incoming = next;
+    g->fadeLinear = fadesLinearly(g->current, next);
     const uint32_t latency = n60::snapshotLatency(next);
     const uint32_t cap = static_cast<uint32_t>(std::min(g->sampleRate, 4.0e6));
     g->warmLeft = deferred ? firWarm : std::max({next->rampFrames, std::min(latency, cap), firWarm});
@@ -536,7 +558,7 @@ void rebuildBlock(n60_graph *g, float *const *out, uint32_t frames) {
     const double cd = std::cos(step), sd = std::sin(step);
     const uint32_t pos = g->fadePos;
     const uint32_t active = pos >= fade ? 0u : std::min(frames, fade - pos);
-    if (g->incoming->fadeLinear != 0) {
+    if (g->fadeLinear) {
         // E27 S3b linear law for correlated old/new signals (an EQ bypass, A/B or audition switch):
         // old * (1 - t) + new * t keeps a shared component at constant gain, with no equal-power bump.
         const double inv = 1.0 / static_cast<double>(fade);
@@ -581,7 +603,10 @@ void queueSnapshot(n60_graph *g, n60::SnapHeader *snap) {
     snap->external = &g->external;
     snap->rtBudget = &g->rtBudget;
     snap->fadeFrames = g->fadeFrames;
-    snap->fadeLinear = g->fadeLinear;
+    if (g->fadeLaw == 0) g->unlikeEpoch = snap->epoch;
+    if (g->fadeLaw == 2) g->delayCheckEpoch = snap->epoch;
+    snap->unlikeEpoch = g->unlikeEpoch;
+    snap->delayCheckEpoch = g->delayCheckEpoch;
     g->latest = snap;
     g->publishedEpoch.store(snap->epoch, std::memory_order_release);
     n60::SnapHeader *superseded = g->pending.exchange(snap, std::memory_order_acq_rel);
@@ -1208,14 +1233,14 @@ void n60_graph_external_stats(const n60_graph *g, uint64_t *calls, uint64_t *fau
 n60_status n60_graph_set_rebuild_options(n60_graph *g, const n60_rebuild_options *o) {
     if (g == nullptr || o == nullptr) return N60_STATUS_BAD_ARGUMENT;
     if (o->structSize != sizeof(n60_rebuild_options)) return N60_STATUS_ABI_MISMATCH;
-    if ((o->reserved & ~1u) != 0 || !std::isfinite(o->fadeMs) || !std::isfinite(o->cpuBudgetPercent) || o->fadeMs < 0.0f ||
+    if (o->reserved > 2u || !std::isfinite(o->fadeMs) || !std::isfinite(o->cpuBudgetPercent) || o->fadeMs < 0.0f ||
         o->fadeMs > 500.0f || o->cpuBudgetPercent < 0.0f || o->cpuBudgetPercent > 1000.0f) {
         return N60_STATUS_BAD_ARGUMENT;
     }
     g->fadeFrames = o->fadeMs == 0.0f
                         ? 0u
                         : std::max<uint32_t>(1u, static_cast<uint32_t>(std::lround(o->fadeMs * 1e-3 * g->sampleRate)));
-    g->fadeLinear = o->reserved & 1u;
+    g->fadeLaw = o->reserved;
     storeFloat(g->cpuBudgetBits, o->cpuBudgetPercent);
     return N60_STATUS_OK;
 }

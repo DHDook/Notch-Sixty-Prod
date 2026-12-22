@@ -25,9 +25,13 @@ extension AudioIOEngine {
         try validateStereoEQStorage(configuration)
         transportSession?.linearFadeForEQRepublish = true
         nChannelTransportSession?.linearFadeForEQRepublish = true
+        binauralHeadphoneTransportSession?.linearFadeForEQRepublish = true
+        binauralHeadphoneTransportSession?.linearFadeOnlyAtEqualDelay = true
         defer {
             transportSession?.linearFadeForEQRepublish = false
             nChannelTransportSession?.linearFadeForEQRepublish = false
+            binauralHeadphoneTransportSession?.linearFadeForEQRepublish = false
+            binauralHeadphoneTransportSession?.linearFadeOnlyAtEqualDelay = false
         }
         // E27 S3b: an active audition replaces what is rendered, never what is stored.
         let rendered = eqAudition.map { configuration.auditioned($0) } ?? configuration

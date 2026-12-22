@@ -169,6 +169,331 @@ final class MonoLiveSwapTests: XCTestCase {
         }
     }
 
+    // MARK: E38 S27 part 4 (G163): every other stage edit
+
+    /// A Dynamics or playback edit that puts a stage in or takes it out. The settings leave a -8 dBFS centred tone alone (or
+    /// change its level steadily), so anything outside the two settled levels comes from the swap.
+    private struct StageEdit {
+        let name: String
+        let apply: @MainActor (AudioIOEngine, Bool) throws -> Void
+
+        static func dynamics(_ name: String, _ change: @escaping @MainActor (inout DynamicsConfiguration, Bool) -> Void) -> StageEdit {
+            StageEdit(name: name) { engine, on in
+                var configuration = engine.dynamicsConfiguration
+                change(&configuration, on)
+                try engine.replaceDynamicsConfiguration(configuration)
+            }
+        }
+    }
+
+    private static let stageEdits: [StageEdit] = [
+        .dynamics("Stereo Widener") { $0.stereoWidener.enabled = $1 },
+        .dynamics("DC filter") { $0.dcOffsetFilter.enabled = $1 },
+        .dynamics("Infrasonic filter") { $0.infrasonicFilter.enabled = $1 },
+        .dynamics("Mains notch") { $0.mainsNotch.enabled = $1 },
+        .dynamics("Loudness Match") { $0.loudnessMatch.enabled = $1 },
+        .dynamics("Loudness contour") { $0.loudnessContour.enabled = $1 },
+        .dynamics("De-harsh") { $0.deHarsh.enabled = $1 },
+        .dynamics("Dialogue leveler") { $0.dialogueRelativeLeveler.enabled = $1 },
+        .dynamics("Dynamic EQ") {
+            $0.dynamicEQ.bands = [DynamicEQBandConfiguration()]
+            $0.dynamicEQ.enabled = $1
+        },
+        .dynamics("De-esser") { $0.deEsser.enabled = $1 },
+        .dynamics("Multiband") {
+            $0.multibandCompressor.lowThresholdDB = 0
+            $0.multibandCompressor.midThresholdDB = 0
+            $0.multibandCompressor.highThresholdDB = 0
+            $0.multibandCompressor.enabled = $1
+        },
+        .dynamics("Compressor") {
+            $0.compressor.thresholdDB = 0
+            $0.compressor.enabled = $1
+        },
+        .dynamics("Expander") { $0.expander.enabled = $1 },
+        .dynamics("Soft clipper") { $0.softClipper.enabled = $1 },
+        .dynamics("Gain rider") { $0.gainRider.enabled = $1 },
+        .dynamics("Automatic headroom") { $0.automaticHeadroom.enabled = $1 },
+        .dynamics("Pause gate") { $0.pauseGate.enabled = $1 },
+        .dynamics("Limiter") { $0.limiter.enabled = $1 },
+        .dynamics("Denoiser") { $0.spectralDenoiser.enabled = $1 },
+        StageEdit(name: "Speaker crossfeed") { try $0.setSpeakerCrossfeedEnabled($1) },
+    ]
+
+    /// Stages that need the equal-power fade kept: the look-ahead limiter and the denoiser delay the programme, and the
+    /// multiband compressor's band split turns parts of the spectrum over.
+    private static let unlikeEdits: Set<String> = ["Multiband", "Limiter", "Denoiser"]
+    /// Edits the host posts to the running stereo graph instead of rebuilding it (nothing fades).
+    private static let postedEdits: Set<String> = ["Dynamic EQ", "Automatic headroom"]
+
+    /// Runs `edits` on and off, each on an engine of its own under a render thread.
+    private func levels(
+        rate: Double, binaural: Bool, tone: Double = 1_000, _ edits: [StageEdit],
+        _ check: (_ what: String, _ edit: StageEdit, _ level: (swell: Double, dip: Double, rebuilt: Bool)) -> Void
+    ) async throws {
+        for edit in edits {
+            let (engine, host) = binaural ? try binauralEngine(rate: rate) : try engine(rate: rate)
+            let graph = OpaquePointer(try XCTUnwrap(host.rawGraph))
+            let renderer = LiveRenderer(graph: graph, rate: rate, sameProgramme: true, tone: tone)
+            renderers.append(renderer)
+            renderer.start()
+            for on in [true, false] {
+                let level = try await swell(rate: rate, graph: graph, host: host, renderer: renderer) { try edit.apply(engine, on) }
+                check("\(edit.name) \(on ? "on" : "off") at \(rate), \(tone) Hz, \(binaural ? "Virtual Speakers" : "stereo")", edit, level)
+            }
+            renderer.stop()
+            XCTAssertNil(renderer.failure, edit.name)
+        }
+    }
+
+    /// The level bound: 0.25 dB, or 1 dB below 150 Hz where the infrasonic filter and the mains notch shift phase a little. The
+    /// equal-power fade this replaces swelled every one of these by up to 3.01 dB.
+    private func assertSteady(_ what: String, _ level: (swell: Double, dip: Double, rebuilt: Bool), tone: Double = 1_000) {
+        let bound = tone < 150 ? 1.0 : 0.25
+        XCTAssertLessThan(level.swell, bound, what)
+        XCTAssertGreaterThan(level.dip, -bound, what)
+    }
+
+    func testStageEditsNeverSwellAProgrammeBothGraphsCarry() async throws {
+        let edits = Self.stageEdits.filter { !Self.unlikeEdits.contains($0.name) }
+        for rate in Self.rates {
+            try await levels(rate: rate, binaural: false, edits) { what, edit, level in
+                XCTAssertEqual(level.rebuilt, !Self.postedEdits.contains(edit.name), what)
+                assertSteady(what, level)
+            }
+        }
+    }
+
+    func testStageEditsNeverSwellOnVirtualSpeakers() async throws {
+        let edits = Self.stageEdits.filter { !Self.unlikeEdits.contains($0.name) && $0.name != "Speaker crossfeed" }
+        for rate in Self.rates {
+            try await levels(rate: rate, binaural: true, edits) { what, edit, level in
+                if !Self.postedEdits.contains(edit.name) { XCTAssertTrue(level.rebuilt, what) }
+                assertSteady(what, level)
+            }
+        }
+    }
+
+    /// Phase: the same edits at a low and a high tone, where a stage that turned the programme over would dip.
+    func testStageEditsStaySteadyAtLowAndHighTones() async throws {
+        let edits = Self.stageEdits.filter { !Self.unlikeEdits.contains($0.name) }
+        for tone in [100.0, 3_500] {
+            try await levels(rate: 48_000, binaural: false, tone: tone, edits) { what, _, level in assertSteady(what, level, tone: tone) }
+        }
+    }
+
+    /// The infrasonic filter at its steepest: steady where the programme is, above the bass. Near its corner the filter turns
+    /// the phase, so the two graphs partly cancel for the 20 ms whichever law fades them (linear 3 dB further).
+    func testTheSteepestInfrasonicFilterStaysSteadyAboveTheBass() async throws {
+        let steepest = StageEdit.dynamics("Infrasonic 30 Hz, 96 dB/oct") {
+            $0.infrasonicFilter.cutoffHz = 30
+            $0.infrasonicFilter.slope = .db96
+            $0.infrasonicFilter.enabled = $1
+        }
+        for rate in Self.rates {
+            try await levels(rate: rate, binaural: false, [steepest]) { what, _, level in
+                XCTAssertTrue(level.rebuilt, what)
+                assertSteady(what, level)
+            }
+        }
+    }
+
+    /// The limiter delays by its look-ahead (3 ms at 48 kHz, whole cycles of 1 kHz, so the two graphs add up and the law shows
+    /// in the level) and the multiband compressor's split inverts parts of the spectrum: both keep the equal-power fade.
+    func testEditsThatDelayOrInvertKeepTheEqualPowerFade() async throws {
+        let edits = Self.stageEdits.filter { ["Multiband", "Limiter"].contains($0.name) }
+        for binaural in [false, true] {
+            try await levels(rate: 48_000, binaural: binaural, edits) { what, _, level in XCTAssertGreaterThan(level.swell, 2.5, what) }
+        }
+    }
+
+    /// EQ and lookahead edits on Virtual Speakers, as on the stereo session.
+    func testVirtualSpeakersEQAndLookaheadEditsNeverSwell() async throws {
+        try requireGraduated(.dynamicsExtras)
+        let eq = StageEdit(name: "EQ band") { engine, on in
+            var configuration = engine.stereoEQConfiguration
+            configuration.linkedBands = on ? [EQBand(type: .peaking, frequencyHz: 9_000, gainDB: 3, q: 2)] : []
+            try engine.replaceStereoEQConfiguration(configuration)
+        }
+        let lookahead = StageEdit.dynamics("Compressor lookahead") { $0.compressor.lookaheadMs = $1 ? 5 : nil }
+        for rate in Self.rates {
+            try await levels(rate: rate, binaural: true, [eq]) { what, _, level in
+                XCTAssertTrue(level.rebuilt, what)
+                assertSteady(what, level)
+            }
+            let (engine, host) = try binauralEngine(rate: rate)
+            var configuration = engine.dynamicsConfiguration
+            configuration.compressor.thresholdDB = 0
+            configuration.compressor.enabled = true
+            try engine.replaceDynamicsConfiguration(configuration)
+            let graph = OpaquePointer(try XCTUnwrap(host.rawGraph))
+            let renderer = LiveRenderer(graph: graph, rate: rate, sameProgramme: true)
+            renderers.append(renderer)
+            renderer.start()
+            for on in [true, false] {
+                let level = try await swell(rate: rate, graph: graph, host: host, renderer: renderer) { try lookahead.apply(engine, on) }
+                XCTAssertTrue(level.rebuilt, "lookahead at \(rate)")
+                assertSteady("lookahead \(on) at \(rate)", level)
+            }
+            renderer.stop()
+        }
+    }
+
+    // MARK: E38 S27 part 4 (G164): the law through a retry and a merge
+
+    /// Mono on builds off the main thread. `overtaken`: another stage edit lands before it swaps, and the two publish as one.
+    /// Otherwise the build fails and the session publishes the edit again in step. The programme is centred, so either way
+    /// nothing may move.
+    private func monoThroughTheBuildQueue(rate: Double, binaural: Bool, overtaken: Bool) async throws -> Float {
+        let (engine, host) = binaural ? try binauralEngine(rate: rate) : try engine(rate: rate)
+        let graph = OpaquePointer(try XCTUnwrap(host.rawGraph))
+        let renderer = LiveRenderer(graph: graph, rate: rate, sameProgramme: true)
+        renderers.append(renderer)
+        renderer.start()
+        func render(_ seconds: Double) async throws {
+            let target = renderer.framesRendered + Int(rate * seconds)
+            try await wait("rendering at \(rate)") { renderer.framesRendered >= target }
+        }
+        try await render(0.2)
+        _ = renderer.takeWorst()
+        let completed = rebuilds(graph)
+        host.offCallerBuildFloats = 0
+        struct Injected: Error {}
+        if overtaken {
+            let gate = DispatchSemaphore(value: 0)
+            host.deferredSwapGateForTesting = gate
+            try engine.setMonoOutput(true)
+            var configuration = engine.dynamicsConfiguration
+            configuration.compressor.thresholdDB = 0
+            configuration.compressor.enabled = true
+            try engine.replaceDynamicsConfiguration(configuration)
+            XCTAssertFalse(hasImage(host), "Mono is still waiting at \(rate)")
+            host.deferredSwapGateForTesting = nil
+            gate.signal()
+            gate.signal()
+        } else {
+            host.deferredBuildFailureForTesting = Injected()
+            try engine.setMonoOutput(true)
+            XCTAssertTrue(host.waitForDeferredBuilds())
+            XCTAssertEqual(rebuilds(graph), completed, "the build failed at \(rate)")
+            // The Virtual Speakers retry runs only while the engine is running, which needs hardware; this is its call.
+            if binaural { try engine.republishLiveGraph(engine.currentLiveGraphInputs, offCaller: false) }
+        }
+        XCTAssertTrue(host.waitForDeferredBuilds())
+        try await wait("Mono on at \(rate)") { hasImage(host) && rebuilds(graph) > completed }
+        host.deferredBuildFailureForTesting = nil
+        try await render(0.1)
+        XCTAssertEqual(rebuilds(graph), completed + 1, "one swap at \(rate)")
+        renderer.stop()
+        XCTAssertNil(renderer.failure, "\(rate)")
+        return renderer.takeWorst()
+    }
+
+    func testAFailedBuildIsRetriedWithItsOwnFade() async throws {
+        for binaural in [false, true] {
+            for rate in Self.rates {
+                let worst = try await monoThroughTheBuildQueue(rate: rate, binaural: binaural, overtaken: false)
+                XCTAssertLessThan(worst, 1e-4, "no swell at \(rate), \(binaural ? "Virtual Speakers" : "stereo")")
+            }
+        }
+    }
+
+    func testAMonoEditOvertakenByAnotherEditKeepsTheLinearFade() async throws {
+        for binaural in [false, true] {
+            for rate in Self.rates {
+                let worst = try await monoThroughTheBuildQueue(rate: rate, binaural: binaural, overtaken: true)
+                XCTAssertLessThan(worst, 1e-4, "no swell at \(rate), \(binaural ? "Virtual Speakers" : "stereo")")
+            }
+        }
+    }
+
+    /// The law of merged edits on the host: the weaker of the two, a repeat keeps its own, and a change back to the running
+    /// programme needs neither.
+    func testMergedEditsTakeTheWeakerLaw() throws {
+        let (engine, host) = try engine(rate: 48_000)
+        var configuration = engine.dynamicsConfiguration
+        configuration.compressor.enabled = true
+        try engine.replaceDynamicsConfiguration(configuration)
+        let running = host.spec
+        let slot = try XCTUnwrap(running.stages.firstIndex { $0.kind == N60_STAGE_COMPRESSOR.rawValue || $0.kind == N60_STAGE_CORE_DYNAMICS.rawValue })
+        func image(_ mode: Float) -> UnifiedGraphSpec {
+            var spec = running
+            spec.stages.insert(UnifiedGraphStageSpec(
+                kind: N60_STAGE_IMAGE.rawValue, stageId: 9_001, laneA: 0, laneB: 1, params: [mode, 0, 1, 200, 4_000, 0, 1, 1]), at: slot)
+            return spec
+        }
+        func withoutCompressor(_ spec: UnifiedGraphSpec) -> UnifiedGraphSpec {
+            var out = spec
+            out.stages.removeAll { $0.stageId == running.stages[slot].stageId }
+            return out
+        }
+        XCTAssertTrue(image(0).carriesSameProgramme(as: running))
+        XCTAssertFalse(image(1).carriesSameProgramme(as: running), "a stereo mode changes the programme")
+        XCTAssertTrue(withoutCompressor(image(1)).carriesSameProgramme(as: image(1)))
+        var inverted = running
+        let gain = try XCTUnwrap(inverted.stages.firstIndex { $0.kind == N60_STAGE_GAIN.rawValue })
+        inverted.stages[gain].params[0] = -inverted.stages[gain].params[0]
+        XCTAssertFalse(inverted.carriesSameProgramme(as: running), "a polarity flip changes the programme")
+
+        host.offCallerBuildFloats = 0
+        /// `first` waits to swap when `second` lands; the law `second` is planned with.
+        func merged(_ first: UnifiedGraphSpec, linear: Bool, _ second: UnifiedGraphSpec) throws -> UnifiedGraphFadeLaw? {
+            _ = try host.planPreparedPublish(first, linearFade: linear)
+            let law = try host.planPreparedPublish(second)?.law
+            _ = try host.apply(running)  // the edits are undone: nothing is unheard any more
+            return law
+        }
+        XCTAssertEqual(try host.planPreparedPublish(image(1))?.law, .equalPower)
+        _ = try host.apply(running)
+        XCTAssertEqual(try host.planPreparedPublish(image(0))?.law, .linearAtEqualDelay)
+        _ = try host.apply(running)
+        XCTAssertEqual(try merged(image(1), linear: true, image(1)), .linear, "a retry")
+        XCTAssertEqual(try merged(image(1), linear: true, withoutCompressor(image(1))), .linearAtEqualDelay, "Mono, then a stage")
+        XCTAssertEqual(try merged(image(1), linear: false, withoutCompressor(image(1))), .equalPower, "an unlike edit, then a stage")
+        XCTAssertEqual(try merged(image(1), linear: false, withoutCompressor(running)), .linearAtEqualDelay, "the unlike edit was undone")
+
+        // A batch overtakes a build in flight: its linear law gives way to an unlike edit nobody heard, and only to that.
+        func batched(over first: UnifiedGraphSpec) throws -> UnifiedGraphFadeLaw {
+            _ = try host.planPreparedPublish(first)
+            host.offCallerBuildFloats = .max
+            defer { host.offCallerBuildFloats = 0 }
+            XCTAssertTrue(host.beginPublishBatch())
+            _ = try host.apply(withoutCompressor(first))
+            XCTAssertEqual(try host.endPublishBatch(), .published)
+            let law = host.stampedFadeLaw
+            _ = try host.apply(running)
+            return law
+        }
+        XCTAssertEqual(try batched(over: image(1)), .equalPower)
+        XCTAssertEqual(try batched(over: image(0)), .linearAtEqualDelay)
+    }
+
+    /// Applies one edit under the render thread: how far (dB) the tone's cycle peaks rise above, and fall below, both settled
+    /// levels while the change passes.
+    private func swell(
+        rate: Double, graph: OpaquePointer, host: UnifiedGraphHost, renderer: LiveRenderer, _ edit: () throws -> Void
+    ) async throws -> (swell: Double, dip: Double, rebuilt: Bool) {
+        func render(_ seconds: Double) async throws {
+            let target = renderer.framesRendered + Int(rate * seconds)
+            try await wait("rendering at \(rate)") { renderer.framesRendered >= target }
+        }
+        try await render(0.2)
+        _ = renderer.takeLevels()
+        try await render(0.1)
+        let before = renderer.takeLevels()
+        let completed = rebuilds(graph), changes = host.graphChangeCount
+        try edit()
+        XCTAssertTrue(host.waitForDeferredBuilds())
+        try await render(0.3)
+        let rebuilt = rebuilds(graph) > completed
+        XCTAssertEqual(rebuilt, host.graphChangeCount > changes, "a published rebuild reaches the render side")
+        let during = renderer.takeLevels()
+        try await render(0.1)
+        let after = renderer.takeLevels()
+        return (20 * log10(Double(during.high / max(before.high, after.high))),
+                20 * log10(Double(during.low / min(before.low, after.low))), rebuilt)
+    }
+
     func testOnlyAMonoEditTakesTheLinearFade() {
         let base = PlaybackControlConfiguration(balance: 0.2)
         XCTAssertFalse(base.differsOnlyInMono(from: base), "identical is not an edit")
@@ -198,8 +523,12 @@ private nonisolated final class LiveRenderer: @unchecked Sendable {
     private var frames = 0
     private var worst: Float = 0
     private var status: String?
+    /// The tone's peak over each cycle: the highest and lowest since the last read.
+    private let cycle: Int
+    private var high: Float = 0
+    private var low = Float.greatestFiniteMagnitude
 
-    init(graph: OpaquePointer, rate: Double, sameProgramme: Bool) {
+    init(graph: OpaquePointer, rate: Double, sameProgramme: Bool, tone hz: Double = 1_000) {
         self.graph = graph
         latency = Int(n60_graph_latency_frames(graph))
         // 10 ms holds a whole number of cycles of every tone and of samples at every standard rate.
@@ -207,12 +536,16 @@ private nonisolated final class LiveRenderer: @unchecked Sendable {
         func tone(_ hz: Double, _ amplitude: Double, _ phase: Double) -> [Float] {
             (0..<period).map { Float(amplitude * sin(2 * Double.pi * hz * Double($0) / rate + phase)) }
         }
-        left = tone(1_000, 0.4, 0)
+        cycle = Int((rate / hz).rounded(.up)) + 1
+        left = tone(hz, 0.4, 0)
         right = sameProgramme ? left : tone(1_700, 0.25, 0.7)
     }
 
     var framesRendered: Int { lock.withLock { frames } }
     var failure: String? { lock.withLock { status } }
+    func takeLevels() -> (high: Float, low: Float) {
+        lock.withLock { defer { high = 0; low = .greatestFiniteMagnitude }; return (high, low) }
+    }
     func takeWorst() -> Float { lock.withLock { defer { worst = 0 }; return worst } }
 
     func start() {
@@ -234,6 +567,7 @@ private nonisolated final class LiveRenderer: @unchecked Sendable {
         var inL = [Float](repeating: 0, count: count), inR = inL, outL = inL, outR = inL
         let period = left.count
         var position = 0
+        var cyclePeak: Float = 0, cycleFrames = 0
         while !lock.withLock({ stopping }) {
             for i in 0..<count {
                 inL[i] = left[(position + i) % period]
@@ -246,7 +580,17 @@ private nonisolated final class LiveRenderer: @unchecked Sendable {
                     return n60_graph_process(graph, &ins, &outs, UInt32(count))
                 } }
             } }
-            var blockWorst: Float = 0
+            var blockWorst: Float = 0, blockHigh: Float = 0, blockLow = Float.greatestFiniteMagnitude
+            for i in 0..<count {
+                cyclePeak = max(cyclePeak, abs(outL[i]))
+                cycleFrames += 1
+                if cycleFrames == cycle {
+                    blockHigh = max(blockHigh, cyclePeak)
+                    blockLow = min(blockLow, cyclePeak)
+                    cyclePeak = 0
+                    cycleFrames = 0
+                }
+            }
             for i in 0..<count where position + i >= latency {
                 let source = (position + i - latency) % period
                 blockWorst = max(blockWorst, abs(outL[i] - left[source]), abs(outR[i] - right[source]))
@@ -255,6 +599,8 @@ private nonisolated final class LiveRenderer: @unchecked Sendable {
             lock.withLock {
                 frames = position
                 worst = max(worst, blockWorst)
+                high = max(high, blockHigh)
+                low = min(low, blockLow)
                 if result != N60_STATUS_OK { status = "n60_graph_process returned \(result.rawValue)" }
             }
         }
