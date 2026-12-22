@@ -500,14 +500,25 @@ final class PublishBatchSessionTests: XCTestCase {
             rig.host.offCallerBuildFloats = 0
             let gate = DispatchSemaphore(value: 0)
             rig.host.deferredSwapGateForTesting = gate
-            try rig.engine.batchingGraphPublishes {
-                XCTAssertTrue(rig.session.publishForTesting(snapshot(rate: rate, delayMs: 5, gain: 0.5)))
-            }
+            // As `AudioIOEngine.batchingGraphPublishes` does, with the build's own outcome kept.
+            XCTAssertTrue(rig.host.beginPublishBatch())
+            XCTAssertTrue(rig.session.publishForTesting(snapshot(rate: rate, delayMs: 5, gain: 0.5)))
+            let held = rig.session.heldGraphPublication, session = rig.session
+            let landed = expectation(description: "the build ended at \(rate)")
+            rig.session.endHeldPublication(held, Result {
+                try rig.host.endPublishBatch { outcome, _ in
+                    Task { @MainActor in
+                        if case .success(.posted) = outcome {} else { XCTFail("not a parameter post at \(rate): \(outcome)") }
+                        XCTAssertTrue(session.finishHeldBuild(held, outcome), "\(rate)")
+                        landed.fulfill()
+                    }
+                }
+            })
             XCTAssertEqual(rig.tally, before, "still building at \(rate)")
             let changes = rig.host.graphChangeCount
             XCTAssertTrue(rig.host.setInputOverDetect(true), "\(rate)")
             gate.signal()
-            try await reported(rig)
+            await fulfillment(of: [landed], timeout: 20)
             XCTAssertEqual(rig.host.graphChangeCount, changes + 1, "the edit went out at \(rate)")
             XCTAssertEqual(rig.tally.publications, before.publications + 1, "\(rate)")
             XCTAssertEqual(rig.tally.failures, before.failures, "\(rate)")
@@ -515,9 +526,9 @@ final class PublishBatchSessionTests: XCTestCase {
     }
 
     /// A batch build that ends with the graph unchanged (the dither it was built for was switched back meanwhile) sent
-    /// nothing, so neither it nor the uncounted build after it is a publication.
+    /// nothing, so neither it nor the uncounted refresh after it is a publication.
     func testABatchBuildThatLeavesTheGraphUnchangedIsNoPublicationAtEveryRate() async throws {
-        for rate in F.rates {
+        for rate in F.rates { for heavyTaps in [true, false] {
             let rig = try stereo(rate: rate)
             let before = rig.tally, dither = rig.host.currentDitherGroups
             rig.host.offCallerBuildFloats = 0
@@ -532,14 +543,15 @@ final class PublishBatchSessionTests: XCTestCase {
             gate.signal()
             XCTAssertTrue(rig.host.waitForDeferredBuilds())
             XCTAssertEqual(rig.host.graphChangeCount, changes, "nothing went out at \(rate)")
-            // Its report has not run yet when the taps start a build of their own.
+            // Its report has not run yet when the taps start a build of their own, or go out in step.
+            if !heavyTaps { rig.host.offCallerBuildFloats = UnifiedGraphHost.defaultOffCallerBuildFloats }
             rig.session.setAnalyserTapsInstalled(true)
             try await Task.sleep(for: .milliseconds(60))
             gate.signal()
             try await reported(rig)
             XCTAssertTrue(carriesTaps(rig), "\(rate)")
-            XCTAssertEqual(rig.tally, before, "\(rate)")
-        }
+            XCTAssertEqual(rig.tally, before, "\(rate), heavy taps: \(heavyTaps)")
+        } }
     }
 
     /// The build that replaced it fails, and the session's repair in step carries both: one publication, no failure.
