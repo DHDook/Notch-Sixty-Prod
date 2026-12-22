@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 
+#include "../contour_law.hpp"
 #include "excitation.hpp"
 #include "n60/measure.h"
 
@@ -33,7 +34,14 @@ double n60_measure_seat_sensitivity_offset_db(double sensitivityDbfs) {
     return kCalibratorSpl - sensitivityDbfs + kSineRmsBelowPeakDb;
 }
 
-double n60_measure_band_pink_lufs(double rate, double lowHz, double highHz, double levelDbfs, double weightSum) {
+double n60_measure_band_pink_lufs(double rate, double lowHz, double highHz, double levelDbfs,
+                                  const double *weights, uint32_t count) {
+    if (weights == nullptr) return kNaN;
+    double weightSum = 0.0;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!(weights[i] >= 0.0)) return kNaN;
+        weightSum += weights[i];
+    }
     if (!(rate >= 8000.0 && rate <= 768000.0) || !(lowHz >= 10.0) || !(highHz > lowHz) || !(highHz <= 0.45 * rate)
         || !std::isfinite(levelDbfs) || levelDbfs > 0.0 || !(weightSum > 0.0) || !std::isfinite(weightSum)) return kNaN;
     double shelf[5], highPass[5];
@@ -67,6 +75,18 @@ double n60_measure_seat_level_db(double offsetDb, double lufs, double volumeDb) 
 double n60_measure_seat_programme_level_db(double offsetDb, double volumeDb) {
     if (!std::isfinite(offsetDb) || std::isnan(volumeDb) || volumeDb == std::numeric_limits<double>::infinity()) return kNaN;
     return std::clamp(offsetDb + N60_MEASURE_SEAT_PROGRAMME_LUFS + volumeDb, 0.0, N60_MEASURE_SEAT_LEVEL_MAX);
+}
+
+double n60_measure_seat_contour_headroom_db(double seatDb, double masterGain, double referencePhons, double strength,
+                                            double maxBoostDb) {
+    if (!std::isfinite(seatDb) || !std::isfinite(referencePhons) || !(masterGain >= 0.0 && masterGain <= 1.0)
+        || !(strength >= 0.0 && strength <= 1.0) || !(maxBoostDb >= 0.0) || !std::isfinite(maxBoostDb)) return kNaN;
+    if (masterGain == 0.0) return 0.0;
+    // The stage's own law. The low shelf is the larger of the two, and the master gain follows the stage.
+    const double masterDb = 20.0 * std::log10(masterGain);
+    const double deficit = std::max(0.0, referencePhons - (seatDb + masterDb));
+    const double boost = std::min(maxBoostDb, deficit * double(n60::contour::kLowDbPerPhon)) * strength;
+    return std::max(0.0, boost + masterDb);
 }
 
 }  // extern "C"

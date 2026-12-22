@@ -13,8 +13,12 @@ private final class FakeVolumeController: MasterVolumeDeviceControlling {
             capabilities: MasterVolumeDeviceCapabilities(volumeReadable: true, volumeWritable: true), level: level, muted: nil, levelDB: dB)
     }
 
+    struct Unreadable: Error {}
+    var inspectFails = false
+
     func inspect(deviceID: AudioDeviceID) throws -> MasterVolumeDeviceSnapshot {
-        snapshots[deviceID] ?? MasterVolumeDeviceSnapshot(capabilities: .softwareOnly, level: nil, muted: nil)
+        if inspectFails { throw Unreadable() }
+        return snapshots[deviceID] ?? MasterVolumeDeviceSnapshot(capabilities: .softwareOnly, level: nil, muted: nil)
     }
 
     func setVolume(_ level: Double, deviceID: AudioDeviceID) throws {}
@@ -205,6 +209,113 @@ final class SeatLevelTests: XCTestCase {
 
             try engine.setMasterVolumeLevel(0)
             XCTAssertEqual(try live().params[33], 0, "silence is the bottom of the range, not an error")
+        }
+    }
+
+    /// A publish that fails leaves the level unknown: going back to the earlier level still publishes, and a retry catches up.
+    func testAFailedPublishIsRetriedAndNeverLeavesAStaleLevel() async throws {
+        volume.snapshots[41] = FakeVolumeController.device(level: 0.5, dB: -10)
+        let engine = try makeEngine()
+        engine.setSeatLevelCalibration(record())
+        try useContour(.calibrated, on: engine)
+        let session = try CoreAudioTransportSession(testingSelectedOutput: try XCTUnwrap(engine.selectedOutputDevice), sampleRate: 48_000)
+        try engine.installTestingStereoSession(session)
+        defer { session.stop(fadeOut: false) }
+        // Not marked as running, so every publish through the engine throws.
+        volume.snapshots[41] = FakeVolumeController.device(level: 0.3, dB: -22)
+        engine.handleMasterVolumeDeviceChange()
+        XCTAssertNil(engine.seatLevel.published)
+        XCTAssertNotNil(engine.seatLevel.retry)
+        while engine.seatLevel.retry != nil { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertNotNil(engine.lastErrorDescription, "running out of tries is reported")
+        XCTAssertNil(engine.seatLevel.published)
+
+        volume.snapshots[41] = FakeVolumeController.device(level: 0.5, dB: -10)
+        engine.handleMasterVolumeDeviceChange()
+        XCTAssertNotNil(engine.seatLevel.retry, "a new level gets new tries")
+        session.markIOStartedForTesting()
+        while engine.seatLevel.retry != nil { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertEqual(engine.seatLevel.published?.levelDB, engine.seatProgrammeLevelDB(wide: false))
+        let host = try XCTUnwrap(session.unifiedGraphReadback)
+        XCTAssertTrue(host.waitForDeferredBuilds())
+        let live = try XCTUnwrap(host.spec.stages.first { $0.stageId == UnifiedGraphConfiguration.loudnessStageId }).params
+        XCTAssertEqual(Double(live[33]), try XCTUnwrap(engine.seatProgrammeLevelDB(wide: false)), accuracy: 1e-4)
+
+        volume.inspectFails = true
+        engine.handleMasterVolumeDeviceChange()
+        XCTAssertFalse(engine.calibratedLevelSourceAvailable, "a volume that cannot be read is unknown")
+        XCTAssertTrue(host.waitForDeferredBuilds())
+        XCTAssertEqual(host.spec.stages.first { $0.stageId == UnifiedGraphConfiguration.loudnessStageId }?.params[9], 0)
+    }
+
+    /// Automatic Headroom reserves the calibrated boost: 30 dB under the reference is 7.5 dB, less the software volume after it.
+    func testAutomaticHeadroomCoversTheCalibratedBoost() throws {
+        let engine = try makeEngine()
+        let reference = engine.dynamicsConfiguration.loudnessContour.referencePhons
+        let k = reference - 30 - N60_MEASURE_SEAT_PROGRAMME_LUFS
+        engine.setSeatLevelCalibration(record(spl: 60, lufs: 60 - k, deviceDB: 0))
+        try engine.setMasterVolumeLevel(1)
+        try useContour(.calibrated, on: engine)
+        XCTAssertNotNil(engine.calibratedLevelHeadroomNote)
+        func headroomDB() throws -> Double {
+            20 * log10(Double(try engine.stereoTransportStartGraph(sampleRate: 48_000).headroomGainLinear))
+        }
+        XCTAssertEqual(try headroomDB(), 0, accuracy: 1e-5, "off: nothing changes the level")
+        var dynamics = engine.dynamicsConfiguration
+        dynamics.automaticHeadroom.enabled = true
+        try engine.replaceDynamicsConfiguration(dynamics)
+        XCTAssertNil(engine.calibratedLevelHeadroomNote)
+        XCTAssertEqual(try headroomDB(), -7.5, accuracy: 1e-3)
+        try useContour(.systemVolume, on: engine)
+        XCTAssertEqual(try headroomDB(), 0, accuracy: 1e-5, "today's sources reserve nothing, as before")
+    }
+
+    /// The Virtual Speakers (binaural) and N-channel program both come from here: [33] holds the software volume, and so
+    /// does its fallback.
+    func testTheBinauralProgramCarriesTheSeatLevelAtEveryRate() throws {
+        for rate in Self.rates {
+            volume.snapshots = [:]
+            let engine = try makeEngine(rate: rate)
+            engine.setSeatLevelCalibration(record(deviceDB: 0))
+            try useContour(.calibrated, on: engine)
+            try engine.setMasterVolumeLevel(0.5)
+            func block() throws -> [Float] {
+                let program = try engine.makeUnifiedProgramDSP(sampleRate: rate, shape: try XCTUnwrap(UnifiedGraphLayoutShape(roles: [.frontLeft, .frontRight])), virtualSpeakers: true)
+                return try XCTUnwrap(program?.stages.loudness)
+            }
+            let params = try block()
+            XCTAssertEqual(params.count, 34)
+            XCTAssertEqual(Double(params[33]), try XCTUnwrap(engine.seatProgrammeLevelDB(wide: true)), accuracy: 1e-4, "at \(rate)")
+            XCTAssertLessThan(params[33], Float(try XCTUnwrap(engine.seatProgrammeLevelDB(wide: false))), "the software volume counts")
+            engine.setSeatLevelCalibration(nil)
+            XCTAssertEqual(try block().count, 32)
+        }
+    }
+
+    /// System Volume to Calibrated Level grows the block, so the running graph is rebuilt under the tone: no sample steps.
+    func testChangingTheSourceOnARunningGraphDoesNotClickAtEveryRate() throws {
+        for rate in Self.rates {
+            volume.snapshots = [:]
+            let engine = try makeEngine(rate: rate)
+            engine.setSeatLevelCalibration(record(spl: 60, lufs: -20, deviceDB: 0))
+            func spec(_ source: LoudnessLevelSource) throws -> UnifiedGraphSpec {
+                try useContour(source, on: engine)
+                var snapshot = try engine.stereoTransportStartGraph(sampleRate: rate)
+                return try XCTUnwrap(UnifiedGraphTranslator.stereoConfiguration(snapshot: &snapshot, sampleRate: rate)).makeSpec()
+            }
+            let host = try UnifiedGraphHost(spec: try spec(.systemVolume))
+            let blocks = Int(rate * 0.5 / 512)
+            var out: [Float] = []
+            for block in 0..<blocks {
+                if block == blocks / 2 { XCTAssertEqual(try host.apply(try spec(.calibrated)), .published) }
+                let input = (0..<512).map { Float(0.1 * sin(2 * Double.pi * 50 * Double(block * 512 + $0) / rate)) }
+                out += try host.processOffline(input: [input, input], frames: 512)[0]
+            }
+            let settled = out.count / 4
+            let step = zip(out.dropFirst(settled + 1), out.dropFirst(settled)).map { abs($0 - $1) }.max() ?? 1
+            let peak = out.dropFirst(settled).map(abs).max() ?? 0
+            XCTAssertLessThan(Double(step), 2 * Double.pi * 50 / rate * Double(peak) * 1.1 + 1e-6, "at \(rate)")
+            XCTAssertGreaterThan(peak, 0.105, "the calibrated boost is playing at \(rate)")
         }
     }
 

@@ -65,6 +65,12 @@ static double run(n60_graph *g, double rate, double hz, double amp, double gain,
     return out.integrated;
 }
 
+// Channels of weight 1 each.
+static double pinkLufs(double rate, double low, double high, double level, uint32_t channels) {
+    const double ones[2] = {1, 1};
+    return n60_measure_band_pink_lufs(rate, low, high, level, ones, channels);
+}
+
 int main() {
     for (double rate : kRates) {
         const float gen[11] = {(float)N60_GENERATOR_BAND_PINK, -30, -6, 1000, 500, 2000, 16384, 7, 1, 1, 60};
@@ -72,7 +78,7 @@ int main() {
         if (!g) return 2;
         const double metered = run(g, rate, 0, 0, 1, 20, 1);
         n60_graph_retire(g);
-        const double closed = n60_measure_band_pink_lufs(rate, 500, 2000, -30, 2);
+        const double closed = pinkLufs(rate, 500, 2000, -30, 2);
         std::printf("noise %.0f %.6f %.6f\n", rate, metered, closed);
         for (double deviceDb : {0.0, -14.0}) {
             double k = 0;

@@ -32,6 +32,7 @@
 #include <cstring>
 #include <new>
 
+#include "contour_law.hpp"
 #include "simd/simd.hpp"
 
 namespace n60 {
@@ -57,10 +58,10 @@ constexpr float kGateLufs = -60.0f;
 constexpr float kFullContourDb = -30.0f;
 constexpr float kFlatContourDb = -6.0f;
 constexpr float kIntegratedRefLufs = -16.0f;
-constexpr float kLowDbPerPhon = 0.25f;
-constexpr float kHighDbPerPhon = 0.125f;
-constexpr float kLowCutDbPerPhon = 0.15f;
-constexpr float kHighCutDbPerPhon = 0.075f;
+using contour::kHighCutDbPerPhon;
+using contour::kHighDbPerPhon;
+using contour::kLowCutDbPerPhon;
+using contour::kLowDbPerPhon;
 constexpr float kGainResponseMs = 50.0f;
 
 enum Param : uint32_t {
@@ -73,7 +74,7 @@ enum Param : uint32_t {
     kContourOn = 6,     // 0/1
     kStrength = 7,      // 0..1
     kPerBand = 8,       // 0/1
-    kLevelSource = 9,   // 0 system volume, 1 integrated
+    kLevelSource = 9,   // 0 system volume, 1 integrated, 2 calibrated ([33])
     kRefPhons = 10,     // 60..95
     kMaxBoost = 11,     // 6..20 dB
     kMaxCut = 12,       // 0..6 dB

@@ -2298,12 +2298,12 @@ int32_t n60_measure_music_level_match(float *x, uint64_t count, double sweep_lev
 double n60_measure_seat_sensitivity_offset_db(double sensitivity_dbfs);
 
 /* BS.1770 loudness of the generator's band-limited pink noise (N60_GENERATOR type 2: noise power density 1/f, a second-order
- * 10 Hz high-pass and 4th-order edges at low_hz and high_hz) at level_dbfs RMS per channel, on channels whose BS.1770
- * weights sum to channel_weight_sum (uncorrelated between channels, so their powers add). Integrates the K-weighting's
+ * 10 Hz high-pass and 4th-order edges at low_hz and high_hz) at level_dbfs RMS per channel, on `count` channels with
+ * these BS.1770 weights (uncorrelated between channels, so their powers add). Integrates the K-weighting's
  * power response at `sample_rate` over the band. NaN for a bad rate, band (10 Hz .. 0.45 fs, high above low), level (above
- * 0 or not finite) or weight sum (not positive). */
+ * 0 or not finite) or weights (NULL, a negative one, or a sum that is not positive). */
 double n60_measure_band_pink_lufs(double sample_rate, double low_hz, double high_hz, double level_dbfs,
-                                  double channel_weight_sum);
+                                  const double *channel_weights, uint32_t count);
 
 /* K. ERR_ARGUMENT (*offset_db untouched) unless SPL is within N60_MEASURE_SEAT_SPL_MIN..MAX, LUFS within -70..0 and the
  * volume finite and within -120..24 dB. */
@@ -2314,6 +2314,12 @@ double n60_measure_seat_level_db(double offset_db, double output_lufs, double de
  * 0..N60_MEASURE_SEAT_LEVEL_MAX (minus infinity, a muted volume, gives 0). volume_db is every volume after the stage that
  * its master gain [13] does not hold. NaN when the offset is not finite or the volume is NaN or plus infinity. */
 double n60_measure_seat_programme_level_db(double offset_db, double volume_db);
+/* The digital headroom, dB >= 0, that the LOUDNESS contour needs with level source 2 at seat level [33] = seat_db: its low
+ * shelf boost less the attenuation of the master gain [13] (linear, 0..1) that follows it. Pass 1 when the volume is
+ * applied after the graph or by the device: that attenuation comes too late to protect a sample. reference_phons is [10],
+ * strength [7], max_boost_db [11]. System volume (source 0) never needs any. NaN for an argument out of range. */
+double n60_measure_seat_contour_headroom_db(double seat_db, double master_gain, double reference_phons, double strength,
+                                            double max_boost_db);
 
 #ifdef __cplusplus
 }

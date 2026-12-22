@@ -27,7 +27,15 @@ extension AudioIOEngine {
         return "Calibrated Level needs a level stored for this output in the Level step of system setup. System Volume is used until then."
     }
 
-    /// What an ordinary programme measures at the seat now, or nil. A stereo graph holds the software volume in the LOUDNESS
+    /// Calibrated Level can lift bass at full digital level, where System Volume cannot; Automatic Headroom reserves for it.
+    var calibratedLevelHeadroomNote: String? {
+        guard dynamicsConfiguration.loudnessContour.levelSource == .calibrated, calibratedLevelSourceAvailable,
+              !dynamicsConfiguration.automaticHeadroom.enabled else { return nil }
+        return "Calibrated Level can raise bass at full output level. Turn on Automatic Headroom to keep loud passages from clipping."
+    }
+
+    /// What an ordinary programme measures at the seat now, or nil. K is measured at the output, so trims or EQ added between
+    /// the LOUDNESS stage and the output shift the real level without moving this value (E30 G14). A stereo graph holds the software volume in the LOUDNESS
     /// stage's own master gain, so only the device's volume counts here. A wide graph applies the software volume after the
     /// graph, so it counts here too (silence: minus infinity, the core's 0 dB). Mute changes nothing: it is silent either way.
     func seatProgrammeLevelDB(wide: Bool) -> Double? {
@@ -66,27 +74,37 @@ extension AudioIOEngine {
         refreshSeatLevelContour()
     }
 
-    /// Every volume read of the selected output ends here. A device without a volume of its own counts as 0 dB.
-    func noteDeviceVolume(_ snapshot: MasterVolumeDeviceSnapshot, outputUID: String) {
+    /// Every volume read of the selected output comes here, before anything is published; the caller refreshes the contour.
+    /// A device without a volume of its own counts as 0 dB; a failed read (nil) is an unknown volume.
+    func recordDeviceVolume(_ snapshot: MasterVolumeDeviceSnapshot?, outputUID: String) {
         if let store = masterVolumeStore as? SeatLevelPersisting { seatLevel.connect(store) }
-        seatLevel.setDeviceVolume(snapshot.capabilities.volumeReadable ? snapshot.levelDB : 0, outputUID: outputUID)
-        refreshSeatLevelContour()
+        seatLevel.setDeviceVolume(snapshot.flatMap { $0.capabilities.volumeReadable ? $0.levelDB : 0 }, outputUID: outputUID)
     }
 
     /// Republishes the running graph when the contour's seat level changed. Every other graph build resolves the value
     /// itself, so this only has work after a volume or calibration change. A publish that fails (a full parameter queue
-    /// during a fast volume drag) keeps the earlier level and is tried again.
+    /// during a fast volume drag) is tried again, and reported when the tries run out.
     func refreshSeatLevelContour() {
         let wide = transportSession == nil
         let contour = dynamicsConfiguration.loudnessContour
         let level = contour.levelSource == .calibrated ? seatProgrammeLevelDB(wide: wide) : nil
-        guard seatLevel.published != (level, wide) else { return }
+        let target = SeatLevelState.Target(levelDB: level, wide: wide)
+        guard seatLevel.published != target else { return }
+        if seatLevel.retryTarget != target {
+            seatLevel.retryTarget = target
+            seatLevel.retriesLeft = SeatLevelState.maximumRetries
+        }
         do {
             if contour.enabled, contour.levelSource == .calibrated { try publishSeatLevel(level) }
-            seatLevel.published = (level, wide)
-            seatLevel.retriesLeft = SeatLevelState.maximumRetries
+            seatLevel.published = target
+            seatLevel.retryTarget = nil
         } catch {
-            guard seatLevel.retry == nil, seatLevel.retriesLeft > 0 else { return }
+            seatLevel.published = nil
+            guard seatLevel.retry == nil else { return }
+            guard seatLevel.retriesLeft > 0 else {
+                setLastError("The loudness contour could not follow the volume: \(error.localizedDescription)")
+                return
+            }
             seatLevel.retriesLeft -= 1
             seatLevel.retry = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(200))
@@ -101,7 +119,8 @@ extension AudioIOEngine {
             try publishStereoGraph(to: session, masterGainLinear: currentMasterSoftwareGain)
         } else if let session = nChannelTransportSession {
             // One parameter of the running graph: a post, which never rebuilds it and leaves a live treatment stage alone.
-            if let level, var configuration = session.currentGraphConfiguration, configuration.replaceSeatLevel(level) {
+            // With Automatic Headroom the reserved gain moves too, so that takes the full configuration below.
+            if let level, !dynamicsConfiguration.automaticHeadroom.enabled, var configuration = session.currentGraphConfiguration, configuration.replaceSeatLevel(level) {
                 do {
                     try session.republishGraph(configuration, postOnly: true)
                     return

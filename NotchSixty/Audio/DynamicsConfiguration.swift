@@ -448,6 +448,15 @@ struct LoudnessContourConfiguration: Equatable, Codable, Sendable {
         levelSource == .calibrated && calibratedSeatLevelDB == nil ? .systemVolume : levelSource
     }
 
+    /// E30 S4: what Automatic Headroom reserves for the Calibrated Level boost, which can be positive at full software volume.
+    /// System Volume never boosts more than the volume after it takes away.
+    func calibratedHeadroomDB(masterGainLinear: Float) -> Double {
+        guard enabled, renderedLevelSource == .calibrated, let calibratedSeatLevelDB else { return 0 }
+        let headroom = n60_measure_seat_contour_headroom_db(
+            calibratedSeatLevelDB, Double(masterGainLinear), referencePhons, strength, maxBoostDB)
+        return headroom.isFinite ? headroom : 0
+    }
+
     func validate() throws {
         guard strength.isFinite, Self.strengthRange.contains(strength),
               referencePhons.isFinite, Self.referencePhonsRange.contains(referencePhons),

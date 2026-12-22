@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "n60/graph.h"
+#include "n60/measure.h"
 
 namespace {
 int failures = 0;
@@ -191,6 +192,34 @@ int main() {
                       && std::fabs(rs.highCompensationDb - rc.highCompensationDb) < 1e-3f, "same estimate and shelves", rate);
                 check(rc.shortTermLufs <= -119.0f, "source 2 runs no loudness measurement", rate);
                 n60_graph_retire(g32); n60_graph_retire(g34); n60_graph_retire(gc);
+            }
+            // A centre-lane block keeps its samples when it grows the seat level slot; and a full-scale 40 Hz tone at master gain
+            // 1 with a low seat level stays inside full scale once the declared headroom is taken off.
+            {
+                P pc; pc.p[COn] = 1; pc.p[PerBand] = 1; pc.p[Strength] = 1; pc.p[Master] = 0.1f; pc.p[LOn] = 1;
+                float c33[33], c34[34];
+                std::memcpy(c33, pc.p, sizeof pc.p); c33[32] = 0;
+                std::memcpy(c34, c33, sizeof c33); c34[33] = 40;
+                n60_graph *g33 = build(rate, c33, 33), *g34 = build(rate, c34, 34);
+                check(g33 && g34, "build 33 and 34", rate);
+                if (!g33 || !g34) return 1;
+                auto a = sine(rate, 1000, 0.2, sec / 2), a2 = a, b = a, b2 = a;
+                run(g33, a, a2); run(g34, b, b2);
+                check(std::memcmp(a.data(), b.data(), a.size() * 4) == 0 && std::memcmp(a2.data(), b2.data(), a.size() * 4) == 0, "33- and 34-value blocks agree", rate);
+                n60_graph_retire(g33); n60_graph_retire(g34);
+
+                float low[34];
+                std::memcpy(low, c34, sizeof c34);
+                low[LOn] = 0; low[Master] = 1; low[Source] = 2; low[33] = 50;
+                const double room = n60_measure_seat_contour_headroom_db(50, 1, low[Phons], low[Strength], low[MaxBoost]);
+                n60_graph *gl = build(rate, low, 34);
+                auto l = sine(rate, 40, std::pow(10.0, -room / 20.0), 2 * sec), r = l;
+                run(gl, l, r);
+                float peak = 0;
+                for (size_t i = sec; i < l.size(); ++i) peak = std::fmax(peak, std::fabs(l[i]));
+                check(room > 6 && peak <= 1.0001f, "declared headroom covers the calibrated boost", rate);
+                check(peak > 0.8f, "and is not much more than it needs", rate);
+                n60_graph_retire(gl);
             }
             // Live: [33] and the source move the shelves on the 50 ms pole, so no sample steps.
             P pp; pp.p[COn] = 1; pp.p[PerBand] = 1; pp.p[Strength] = 1; pp.p[Master] = 1;

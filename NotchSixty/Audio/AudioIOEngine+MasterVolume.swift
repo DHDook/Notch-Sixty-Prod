@@ -85,7 +85,16 @@ extension AudioIOEngine {
     func synchronizeMasterVolumeFromSelectedDevice() throws {
         guard let output = selectedOutputDevice else { return }
         let previousCapabilities = masterVolumeCapabilities
-        let snapshot = try masterVolumeController.inspect(deviceID: output.deviceID)
+        // E30 S4: the contour follows even when a step below throws; an unread volume falls back to System Volume.
+        defer { refreshSeatLevelContour() }
+        let snapshot: MasterVolumeDeviceSnapshot
+        do {
+            snapshot = try masterVolumeController.inspect(deviceID: output.deviceID)
+        } catch {
+            recordDeviceVolume(nil, outputUID: output.uid)
+            throw error
+        }
+        recordDeviceVolume(snapshot, outputUID: output.uid)
         masterVolume.setCapabilities(snapshot.capabilities)
 
         var updated = masterVolumeConfiguration
@@ -117,7 +126,6 @@ extension AudioIOEngine {
             session.setOutputGain(newGain)
         }
         masterVolume.setConfiguration(updated)
-        noteDeviceVolume(snapshot, outputUID: output.uid)
     }
 
     func handleMasterVolumeDeviceChange() {

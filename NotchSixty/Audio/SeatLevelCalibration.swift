@@ -104,10 +104,18 @@ final class SeatLevelState {
     private(set) var deviceVolume: (outputUID: String, dB: Double?)?
     @ObservationIgnored private var store: SeatLevelPersisting?
     /// The [33] value the last `refreshSeatLevelContour` left playing, and the kind of graph it was for (the two differ).
-    @ObservationIgnored var published: (levelDB: Double?, wide: Bool) = (nil, false)
+    /// Nil after a failed publish: what plays is unknown, so the next refresh always publishes.
+    @ObservationIgnored var published: Target? = Target(levelDB: nil, wide: false)
+    /// The value the retries are for; a new one starts a new budget.
+    @ObservationIgnored var retryTarget: Target?
     @ObservationIgnored var retry: Task<Void, Never>?
     @ObservationIgnored var retriesLeft = SeatLevelState.maximumRetries
     static let maximumRetries = 5
+
+    struct Target: Equatable {
+        var levelDB: Double?
+        var wide: Bool
+    }
 
     /// Loads the stored records once.
     func connect(_ store: SeatLevelPersisting) {

@@ -216,7 +216,7 @@ final class SeatLevelSetupModel: ObservableObject {
             .filter { mask >> UInt64($0.offset) & 1 == 1 }.map(\.element.weight)
         let settings = model.level.generatorSettings(sampleRate: request.sampleRate)
         let lufs = n60_measure_band_pink_lufs(
-            request.sampleRate, settings.lowHz, settings.highHz, settings.levelDB, weights.reduce(0, +))
+            request.sampleRate, settings.lowHz, settings.highHz, settings.levelDB, weights, UInt32(weights.count))
         return lufs.isFinite ? lufs : nil
     }
 }

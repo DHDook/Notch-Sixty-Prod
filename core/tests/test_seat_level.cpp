@@ -61,21 +61,27 @@ double renderedLufs(double rate, float low, float high, float levelDb, uint32_t 
 }
 }  // namespace
 
+// Channels of weight 1 each.
+static double pinkLufs(double rate, double low, double high, double level, uint32_t channels) {
+    const double ones[2] = {1, 1};
+    return n60_measure_band_pink_lufs(rate, low, high, level, ones, channels);
+}
+
 int main() {
     const double rates[] = {44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000};
     for (double rate : rates) {
         const struct { float low, high; } bands[] = {{500, 2000}, {20, 19000}, {40, 120}};
         for (const auto &b : bands) {
-            const double want = n60_measure_band_pink_lufs(rate, b.low, b.high, -30, 2);
+            const double want = pinkLufs(rate, b.low, b.high, -30, 2);
             const double got = renderedLufs(rate, b.low, b.high, -30, 2);
             if (std::fabs(want - got) >= 0.1) std::fprintf(stderr, "band %.0f-%.0f: %.3f, meter %.3f\n", b.low, b.high, want, got);
             check(std::fabs(want - got) < 0.1, "closed-form noise loudness against the meter", rate);
         }
-        const double one = n60_measure_band_pink_lufs(rate, 500, 2000, -30, 1), quiet = n60_measure_band_pink_lufs(rate, 500, 2000, -50, 1);
+        const double one = pinkLufs(rate, 500, 2000, -30, 1), quiet = pinkLufs(rate, 500, 2000, -50, 1);
         check(std::fabs(one - quiet - 20) < 1e-9, "20 dB of level is 20 LU", rate);
-        check(std::fabs(n60_measure_band_pink_lufs(rate, 500, 2000, -30, 2) - one - 3.0103) < 1e-4, "two channels add 3 dB", rate);
+        check(std::fabs(pinkLufs(rate, 500, 2000, -30, 2) - one - 3.0103) < 1e-4, "two channels add 3 dB", rate);
         // The whole chain: calibrate at one volume, then the estimate at others is SPL truth for the same gain change.
-        const double lufs = n60_measure_band_pink_lufs(rate, 500, 2000, -30, 2);
+        const double lufs = pinkLufs(rate, 500, 2000, -30, 2);
         double k = 0;
         check(n60_measure_seat_calibration_offset(75, lufs, -12, &k) == N60_MEASURE_OK, "calibrate", rate);
         for (double volume : {-40.0, -12.0, 0.0}) {
@@ -84,7 +90,7 @@ int main() {
                 check(std::fabs(n60_measure_seat_level_db(k, programme, volume) - truth) < 0.1, "estimate equals K + LUFS + volume", rate);
             }
         }
-        check(std::isnan(n60_measure_band_pink_lufs(rate, 500, 0.46 * rate, -30, 1)), "band above 0.45 fs refused", rate);
+        check(std::isnan(pinkLufs(rate, 500, 0.46 * rate, -30, 1)), "band above 0.45 fs refused", rate);
     }
     // A sine at the file's sensitivity reads 94 dB SPL on the meter (which reads a full-scale sine as -3.01 dB).
     check(std::fabs(n60_measure_seat_sensitivity_offset_db(-26) + (-26 - 3.010299956639812) - 94) < 1e-9, "sensitivity");
@@ -100,9 +106,18 @@ int main() {
     check(n60_measure_seat_programme_level_db(105, -5) == 80 && n60_measure_seat_programme_level_db(105, -INFINITY) == 0
           && n60_measure_seat_programme_level_db(200, 0) == 140 && std::isnan(n60_measure_seat_programme_level_db(105, NAN))
           && std::isnan(n60_measure_seat_programme_level_db(NAN, 0)), "programme level and its clamp");
-    for (double r : {7999.0, 768001.0, (double)NAN}) check(std::isnan(n60_measure_band_pink_lufs(r, 500, 2000, -30, 1)), "rate range");
-    check(std::isnan(n60_measure_band_pink_lufs(48000, 2000, 500, -30, 1)) && std::isnan(n60_measure_band_pink_lufs(48000, 5, 500, -30, 1))
-          && std::isnan(n60_measure_band_pink_lufs(48000, 500, 2000, 1, 1)) && std::isnan(n60_measure_band_pink_lufs(48000, 500, 2000, -30, 0)), "band, level and weight ranges");
+    for (double r : {7999.0, 768001.0, (double)NAN}) check(std::isnan(pinkLufs(r, 500, 2000, -30, 1)), "rate range");
+    check(std::isnan(pinkLufs(48000, 2000, 500, -30, 1)) && std::isnan(pinkLufs(48000, 5, 500, -30, 1))
+          && std::isnan(pinkLufs(48000, 500, 2000, 1, 1)) && std::isnan(pinkLufs(48000, 500, 2000, -30, 0)), "band, level and weight ranges");
+    const double bad[2] = {1, -1};
+    check(std::isnan(n60_measure_band_pink_lufs(48000, 500, 2000, -30, bad, 2)) && std::isnan(n60_measure_band_pink_lufs(48000, 500, 2000, -30, nullptr, 1)), "bad weights");
+    // Headroom of the contour boost: reference 80, 30 dB under: 7.5 dB, scaled by strength, capped, less the master gain.
+    auto near = [](double a, double b) { return std::fabs(a - b) < 1e-6; };
+    check(near(n60_measure_seat_contour_headroom_db(50, 1, 80, 1, 12), 7.5) && near(n60_measure_seat_contour_headroom_db(50, 1, 80, 0.5, 12), 3.75), "contour headroom");
+    check(near(n60_measure_seat_contour_headroom_db(0, 1, 80, 1, 12), 12) && n60_measure_seat_contour_headroom_db(90, 1, 80, 1, 12) == 0, "contour headroom cap and cut");
+    check(near(n60_measure_seat_contour_headroom_db(50, std::pow(10, -4 / 20.0), 80, 1, 12), 4.5), "master gain after the stage counts");
+    check(n60_measure_seat_contour_headroom_db(50, 0, 80, 1, 12) == 0 && std::isnan(n60_measure_seat_contour_headroom_db(NAN, 1, 80, 1, 12))
+          && std::isnan(n60_measure_seat_contour_headroom_db(50, 1.1, 80, 1, 12)), "contour headroom ranges");
     if (failures) return 1;
     std::puts("n60core seat level: ok");
     return 0;
