@@ -97,6 +97,8 @@ struct UnifiedGraphProgramDSP: Equatable, Sendable {
     var right: UnifiedGraphLane
     /// Automatic headroom (input gain stays with the engine's own gain path).
     var inputGain: Float
+    /// E30 S4: emit the headroom GAIN stage at unity too, so a reserve that comes and goes with the volume stays a post.
+    var keepsHeadroomStage = false
     var stages: UnifiedGraphStereoStages
     /// Soft clipper, gain rider, limiter and true-peak guard of the stereo engine.
     var protection: UnifiedGraphProtection?
@@ -278,7 +280,7 @@ struct UnifiedGraphProgramDSP: Equatable, Sendable {
             }
         }
 
-        if inputGain != 1 {
+        if inputGain != 1 || keepsHeadroomStage {
             add(N60_STAGE_GAIN, Self.headroomStageId, lane: N60_LANE_ALL, params: [inputGain])
         }
         // Latency of what the covered lanes run through before bass management.

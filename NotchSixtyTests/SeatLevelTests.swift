@@ -212,6 +212,73 @@ final class SeatLevelTests: XCTestCase {
         }
     }
 
+    /// N-channel with Automatic Headroom: the seat level and the reserved gain move together, both ways across the reference
+    /// and through Forget and an unreadable volume. A (disarmed) treatment stage accepts posts only, so none may rebuild.
+    func testTheWideReserveFollowsTheSeatLevelWithoutARebuildAtEveryRate() throws {
+        for (rate, treated) in Self.rates.flatMap({ [($0, false), ($0, true)] }) {
+            volume.snapshots = [:]
+            volume.inspectFails = false
+            let engine = try makeEngine(rate: rate)
+            try engine.selectOutput(uid: "fixture")
+            let deviceID = try XCTUnwrap(engine.selectedOutputDevice).deviceID
+            volume.snapshots[deviceID] = FakeVolumeController.device(level: 1, dB: 0)
+            engine.handleMasterVolumeDeviceChange()
+            let reference = engine.dynamicsConfiguration.loudnessContour.referencePhons
+            // 10 dB over the reference at 0 dB of device volume.
+            engine.setSeatLevelCalibration(record(
+                spl: 60, lufs: 60 - (reference + 10 - N60_MEASURE_SEAT_PROGRAMME_LUFS), deviceDB: 0))
+            var bass = BassManagementConfiguration()
+            bass.enabled = true
+            try engine.replaceBassManagementConfiguration(bass)
+            let session = try makeWideSession(device: try XCTUnwrap(engine.selectedOutputDevice), rate: rate)
+            try engine.installTestingNChannelSession(session)
+            defer { engine.removeTestingNChannelSession() }
+            var dynamics = engine.dynamicsConfiguration
+            dynamics.automaticHeadroom.enabled = true
+            try engine.replaceDynamicsConfiguration(dynamics)
+            try useContour(.calibrated, on: engine)
+            if treated {
+                let low = try MIMORoomTreatmentCoreDesigner.lowRate(forSampleRate: rate)
+                let filters = MIMOTreatmentFilterSet(
+                    sampleRate: rate, lowRateHz: low.lowRateHz, decimation: low.decimation, sourceCount: 1, tapCount: 16,
+                    tauSeconds: 0.015, taps: [Float](repeating: 0, count: 16), solved: [], gridLowHz: 0, gridBins: 0)
+                try session.applyMIMOStage(UnifiedGraphMIMOStage(filters: filters, sourceLanes: [0]))
+                XCTAssertTrue(session.mimoStageAttached)
+            }
+            func state(_ note: String) throws -> (source: Float, seat: Double, reserveDB: Double) {
+                XCTAssertNil(engine.seatLevel.retry, "\(note) was accepted at \(rate), treated \(treated)")
+                let host = try XCTUnwrap(session.unifiedGraphReadback)
+                XCTAssertTrue(host.waitForDeferredBuilds())
+                let params = try XCTUnwrap(host.spec.stages.first { $0.stageId == UnifiedGraphConfiguration.loudnessStageId }).params
+                let gain = try XCTUnwrap(host.spec.stages.first { $0.stageId == UnifiedGraphProgramDSP.headroomStageId }).params[0]
+                return (params[9], Double(params[33]), 20 * log10(Double(gain)))
+            }
+            let topology = try XCTUnwrap(session.unifiedGraphReadback).spec
+            for (deviceDB, reserve) in [(0.0, 0.0), (-40, -7.5), (0, 0), (-40, -7.5)] {
+                volume.snapshots[deviceID] = FakeVolumeController.device(level: 0.5, dB: deviceDB)
+                engine.handleMasterVolumeDeviceChange()
+                let now = try state("\(deviceDB) dB")
+                XCTAssertEqual(now.source, 2)
+                XCTAssertEqual(now.seat, reference + 10 + deviceDB, accuracy: 1e-3)
+                XCTAssertEqual(now.reserveDB, reserve, accuracy: 1e-3)
+            }
+            let calibration = engine.seatLevelCalibration
+            engine.setSeatLevelCalibration(nil)
+            var now = try state("Forget")
+            XCTAssertEqual(now.source, 0)
+            XCTAssertEqual(now.reserveDB, 0, accuracy: 1e-6)
+            engine.setSeatLevelCalibration(calibration)
+            XCTAssertEqual(try state("Store").source, 2)
+            volume.inspectFails = true
+            engine.handleMasterVolumeDeviceChange()
+            now = try state("an unreadable volume")
+            XCTAssertEqual(now.source, 0)
+            XCTAssertEqual(now.reserveDB, 0, accuracy: 1e-6)
+            XCTAssertTrue(try XCTUnwrap(session.unifiedGraphReadback).spec.hasSameTopology(as: topology), "only posts at \(rate)")
+            XCTAssertEqual(session.mimoStageAttached, treated)
+        }
+    }
+
     /// A publish that fails leaves the level unknown: going back to the earlier level still publishes, and a retry catches up.
     func testAFailedPublishIsRetriedAndNeverLeavesAStaleLevel() async throws {
         volume.snapshots[41] = FakeVolumeController.device(level: 0.5, dB: -10)
@@ -229,12 +296,15 @@ final class SeatLevelTests: XCTestCase {
         while engine.seatLevel.retry != nil { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertNotNil(engine.lastErrorDescription, "running out of tries is reported")
         XCTAssertNil(engine.seatLevel.published)
+        engine.handleMasterVolumeDeviceChange()
+        XCTAssertNotNil(engine.lastErrorDescription, "another volume event does not hide a contour that is still behind")
 
         volume.snapshots[41] = FakeVolumeController.device(level: 0.5, dB: -10)
         engine.handleMasterVolumeDeviceChange()
         XCTAssertNotNil(engine.seatLevel.retry, "a new level gets new tries")
         session.markIOStartedForTesting()
         while engine.seatLevel.retry != nil { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertNil(engine.lastErrorDescription, "catching up clears it")
         XCTAssertEqual(engine.seatLevel.published?.levelDB, engine.seatProgrammeLevelDB(wide: false))
         let host = try XCTUnwrap(session.unifiedGraphReadback)
         XCTAssertTrue(host.waitForDeferredBuilds())
@@ -288,7 +358,8 @@ final class SeatLevelTests: XCTestCase {
             XCTAssertEqual(Double(params[33]), try XCTUnwrap(engine.seatProgrammeLevelDB(wide: true)), accuracy: 1e-4, "at \(rate)")
             XCTAssertLessThan(params[33], Float(try XCTUnwrap(engine.seatProgrammeLevelDB(wide: false))), "the software volume counts")
             engine.setSeatLevelCalibration(nil)
-            XCTAssertEqual(try block().count, 32)
+            XCTAssertEqual(try block().count, 34, "the block keeps its size, so a running graph takes the change as a post")
+            XCTAssertEqual(try block()[9], 0)
         }
     }
 

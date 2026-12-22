@@ -98,10 +98,15 @@ extension AudioIOEngine {
             if contour.enabled, contour.levelSource == .calibrated { try publishSeatLevel(level) }
             seatLevel.published = target
             seatLevel.retryTarget = nil
+            if seatLevel.failureReported {
+                seatLevel.failureReported = false
+                clearLastErrorUnlessHeld()
+            }
         } catch {
             seatLevel.published = nil
             guard seatLevel.retry == nil else { return }
             guard seatLevel.retriesLeft > 0 else {
+                seatLevel.failureReported = true
                 setLastError("The loudness contour could not follow the volume: \(error.localizedDescription)")
                 return
             }
@@ -128,8 +133,8 @@ extension AudioIOEngine {
                     if session.mimoStageAttached { throw error }
                 }
             }
-            // The source itself changed (a calibration was stored or forgotten): the full build, posted when a treatment
-            // stage is attached so it is never disarmed from here.
+            // The source or the reserve changed: the full configuration, posted when a treatment stage is attached so it is
+            // never disarmed from here. `holdTopologyForSeatLevel` keeps the stages the same, so the post is accepted.
             if session.mimoStageAttached {
                 try session.republishGraph(
                     makeLiveGraphConfiguration(session: session, inputs: currentLiveGraphInputs, routing: nil), postOnly: true)
@@ -139,6 +144,17 @@ extension AudioIOEngine {
         } else if binauralHeadphoneTransportSession != nil, liveGraphEditsAvailable {
             try republishLiveGraph(currentLiveGraphInputs)
         }
+    }
+}
+
+extension UnifiedGraphProgramDSP {
+    /// While Calibrated Level is selected, a wide graph has the same stages and word counts with and without a usable
+    /// calibration: the LOUDNESS block keeps its [32] and [33] (unused by the System Volume fallback) and, with Automatic
+    /// Headroom, the headroom stage stays at unity.
+    mutating func holdTopologyForSeatLevel(_ dynamics: DynamicsConfiguration) {
+        guard dynamics.loudnessContour.levelSource == .calibrated, let loudness = stages.loudness else { return }
+        if loudness.count == 32 { stages.loudness = loudness + [0, 0] }
+        keepsHeadroomStage = dynamics.automaticHeadroom.enabled
     }
 }
 

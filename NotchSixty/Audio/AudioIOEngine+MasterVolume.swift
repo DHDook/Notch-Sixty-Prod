@@ -60,7 +60,7 @@ extension AudioIOEngine {
         masterVolume.setConfiguration(configuration)
         persistSoftwareMasterVolumeIfNeeded()
         refreshSeatLevelContour()
-        if !deferred { clearLastErrorUnlessHeld() }
+        if !deferred, !seatLevel.failureReported { clearLastErrorUnlessHeld() }
     }
 
     func persistSoftwareMasterVolumeIfNeeded() {
@@ -131,7 +131,8 @@ extension AudioIOEngine {
     func handleMasterVolumeDeviceChange() {
         do {
             try synchronizeMasterVolumeFromSelectedDevice()
-            clearLastErrorUnlessHeld()  // E23 S8 (G73): a volume event while held keeps the hold message
+            // E23 S8 (G73): a volume event while held keeps the hold message; so does a contour that is still behind (E30 S4).
+            if !seatLevel.failureReported { clearLastErrorUnlessHeld() }
         } catch {
             setLastError(error.localizedDescription)
         }
