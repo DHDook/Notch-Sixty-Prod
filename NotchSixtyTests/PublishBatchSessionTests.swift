@@ -1138,7 +1138,7 @@ final class PublishBatchSessionTests: XCTestCase {
                 try engine.batchingGraphPublishes { try host.setDither(twentyFourBit) }
             }
             XCTAssertEqual(outcome, .published, "\(rate)")
-            XCTAssertEqual(host.currentDitherGroups, twentyFourBit, "\(rate)")
+            XCTAssertEqual(host.spec.stages.first { $0.kind == N60_STAGE_DITHER.rawValue }?.params, [24], "\(rate)")
         }
     }
 }
