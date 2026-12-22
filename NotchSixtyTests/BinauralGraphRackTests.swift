@@ -98,13 +98,12 @@ final class BinauralGraphRackTests: XCTestCase {
     private var hosts: [UnifiedGraphHost] = []
     private var bridges: [UnsafeMutablePointer<N60BinauralHeadphoneBridge>] = []
 
-    override func tearDown() {
+    override func tearDown() async throws {
         // Bridges first (the rack adapter clears its callback), then the graphs they pointed at.
         bridges.forEach { N60BinauralHeadphoneBridgeDestroy($0) }
         bridges.removeAll()
         hosts.forEach { $0.release() }
         hosts.removeAll()
-        super.tearDown()
     }
 
     /// Responses for `orientations` sets: set o, channel c, ear e has one tap of `0.4 * (1 + 0.5 * o * ±1)`.

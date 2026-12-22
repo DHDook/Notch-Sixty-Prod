@@ -67,7 +67,7 @@ final class EQEditHistory {
     func settle() async { await base.settle() }
 
     /// Normalised comparison: ignores the parts of the configuration the history does not cover.
-    static func normalized(_ configuration: StereoEQConfiguration) -> StereoEQConfiguration {
+    nonisolated static func normalized(_ configuration: StereoEQConfiguration) -> StereoEQConfiguration {
         var copy = configuration
         copy.bypassed = false
         copy.editChannel = .linked
@@ -89,7 +89,7 @@ final class EQEditHistory {
     func attachSteps(_ steps: SlotSteps) { base.attachSteps(steps) }
 
     /// The Edit menu wording: "Undo Add EQ Band" and so on.
-    static func actionName(before: StereoEQConfiguration, after: StereoEQConfiguration) -> String {
+    nonisolated static func actionName(before: StereoEQConfiguration, after: StereoEQConfiguration) -> String {
         if before.channelMode != after.channelMode { return "Change EQ Channels" }
         if before.phaseMode != after.phaseMode { return "Change EQ Phase" }
         let beforeCount = before.editableBands.count

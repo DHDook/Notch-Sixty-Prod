@@ -14,8 +14,7 @@ final class UpmixShipEndToEndTests: XCTestCase {
     private var root: URL!
     private var hosts: [UnifiedGraphHost] = []
 
-    override func setUpWithError() throws {
-        try super.setUpWithError()
+    override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("upmix-ship-\(UUID().uuidString)")
         flags.setEnabled(true, for: .upmixer)
     }
@@ -25,11 +24,10 @@ final class UpmixShipEndToEndTests: XCTestCase {
         try requireGraduated(.upmixer)
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         hosts = []
         flags.resetOverrides()
         try? FileManager.default.removeItem(at: root)
-        super.tearDown()
     }
 
     private static let layout = OutputProgramLayout.sevenOneFour

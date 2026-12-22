@@ -58,7 +58,7 @@ final class HotkeyRecorder: ObservableObject {
         recording = nil
     }
 
-    deinit {
+    isolated deinit {
         if let monitor { NSEvent.removeMonitor(monitor) }
     }
 }

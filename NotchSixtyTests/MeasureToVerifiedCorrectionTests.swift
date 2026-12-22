@@ -9,16 +9,14 @@ import XCTest
 final class MeasureToVerifiedCorrectionTests: XCTestCase {
     private let flags = FeatureFlags()
 
-    override func setUpWithError() throws {
-        try super.setUpWithError()
+    override func setUp() async throws {
         try requireGraduated(.systemPages)
         flags.resetOverrides()
         flags.setEnabled(true, for: .systemPages)
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         flags.resetOverrides()
-        super.tearDown()
     }
 
     func testOneCaptureReachesAVerifiedCorrectionAtEveryRate() async throws {

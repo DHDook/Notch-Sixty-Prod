@@ -13,17 +13,15 @@ final class DynamicsRestoreShipEndToEndTests: XCTestCase {
     private let rates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]
     private var sessions: [CoreAudioTransportSession] = []
 
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
         flags.setEnabled(true, for: .dynamicsRestore)
         flags.setEnabled(true, for: .restoreSeparation)
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         for session in sessions { session.stop(fadeOut: false) }
         sessions.removeAll()
         flags.resetOverrides()
-        super.tearDown()
     }
 
     private func device(rate: Double) -> AudioOutputDevice {

@@ -10,11 +10,11 @@ final class RoomModelShipTests: XCTestCase {
     private var projectID: UUID?
     private let date = Date(timeIntervalSince1970: 1_800_000_000)
 
-    override func setUpWithError() throws {
+    override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("roomship-\(UUID().uuidString)", isDirectory: true)
     }
 
-    override func tearDownWithError() throws {
+    override func tearDown() async throws {
         if let projectID { UserDefaults.standard.removeObject(forKey: "e29.focusSeat.\(projectID.uuidString)") }
         try? FileManager.default.removeItem(at: root)
     }

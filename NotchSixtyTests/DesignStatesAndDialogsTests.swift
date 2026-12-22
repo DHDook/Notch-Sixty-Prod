@@ -3,7 +3,7 @@ import XCTest
 
 /// E34 S4: one stopped/empty/busy rule and one dialog rule.
 final class DesignStatesAndDialogsTests: XCTestCase {
-    func testEveryLivePageShowsTheStoppedStateWhenAudioIsStopped() {
+    @MainActor func testEveryLivePageShowsTheStoppedStateWhenAudioIsStopped() {
         for page in DesignLivePage.allCases {
             XCTAssertEqual(DesignPageStateRule.state(isRunning: false, hasContent: true), .stopped)
             XCTAssertTrue(page.stoppedMessage.hasPrefix("Audio is stopped."), "\(page)")

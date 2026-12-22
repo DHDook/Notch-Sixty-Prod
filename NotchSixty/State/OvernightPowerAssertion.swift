@@ -63,7 +63,7 @@ final class OvernightPowerAssertion {
         backend.release(id)
     }
 
-    deinit {
+    isolated deinit {
         if let id = assertionID { backend.release(id) }
     }
 }

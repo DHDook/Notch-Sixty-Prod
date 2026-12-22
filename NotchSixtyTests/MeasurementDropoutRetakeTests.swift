@@ -26,7 +26,8 @@ final class MeasurementDropoutRetakeTests: XCTestCase {
     }
 
     /// Records listener blocks so a test can deliver Core Audio overload notices.
-    private final class OverloadRegistrar {
+    /// Unchecked: listeners are added, removed and notified on the main queue only.
+    private final class OverloadRegistrar: @unchecked Sendable {
         var blocks: [AudioObjectID: AudioObjectPropertyListenerBlock] = [:]
         var removed = 0
         var registration: ProcessorOverloadListener.Registration {
@@ -209,13 +210,13 @@ final class MeasurementDropoutRetakeTests: XCTestCase {
                                                             ("late twice", [2, 1], 2, true)] {
                 let registrar = OverloadRegistrar()
                 let watcher = MeasurementDropoutWatcher(lateBlocks: nil, registration: registrar.registration)
-                var made = 0
+                let made = Guarded(0)
                 let samples = [Float](repeating: 0.01, count: Int(rate / 10))
                 let take = try await MultiMicMeasurementRunner.captureTake(
                     plan: plan, timeoutSeconds: 2, pollSeconds: 0.001, dropouts: watcher
-                ) { _, _ in
-                    let take = made
-                    made += 1
+                ) { @Sendable _, _ in
+                    let take = made.value
+                    made.update { $0 += 1 }
                     let notices = take < noticesPerTake.count ? noticesPerTake[take] : 0
                     return CompletedTransport(
                         capture: MultichannelCalibrationCapture(samples: samples, referenceSamples: nil, seatSamples: [samples]),
@@ -223,7 +224,7 @@ final class MeasurementDropoutRetakeTests: XCTestCase {
                         // The main queue runs these before the main-actor `finish` that follows the next poll.
                         onFirstPoll: { DispatchQueue.main.async { for _ in 0..<notices { registrar.notice(4_242) } } })
                 }
-                XCTAssertEqual(made, takes, "\(label) at \(rate) Hz")
+                XCTAssertEqual(made.value, takes, "\(label) at \(rate) Hz")
                 XCTAssertEqual(take.dropoutWarning != nil, warned, "\(label) at \(rate) Hz")
                 XCTAssertEqual(take.captures.count, 2, "\(label) at \(rate) Hz")
             }
@@ -351,7 +352,7 @@ final class MeasurementDropoutRetakeTests: XCTestCase {
         let never = NeverCompletes()
         do {
             _ = try await MultiMicMeasurementRunner.captureTake(
-                plan: plan, timeoutSeconds: 0.05, pollSeconds: 0.005, dropouts: watcher) { _, _ in never }
+                plan: plan, timeoutSeconds: 0.05, pollSeconds: 0.005, dropouts: watcher) { @Sendable _, _ in never }
             XCTFail("expected a timeout")
         } catch {
             XCTAssertEqual(error as? MultiMicRunError, .timedOut)
@@ -361,14 +362,15 @@ final class MeasurementDropoutRetakeTests: XCTestCase {
         XCTAssertEqual(registrar.removed, 1)
     }
 
-    private final class NeverCompletes: MultichannelCalibrationTransporting {
-        private(set) var cancelled = false
+    private final class NeverCompletes: MultichannelCalibrationTransporting, Sendable {
+        private let wasCancelled = Guarded(false)
+        var cancelled: Bool { wasCancelled.value }
         var ioDeviceID: AudioObjectID? { 31 }
         func start() throws {}
         func snapshot() -> N60TargetedRoomMeasurementBridgeSnapshot? { N60TargetedRoomMeasurementBridgeSnapshot() }
         func finishAndMaterialize() throws -> MultichannelCalibrationCapture {
             MultichannelCalibrationCapture(samples: [], referenceSamples: nil, seatSamples: [])
         }
-        func cancel() { cancelled = true }
+        func cancel() { wasCancelled.update { $0 = true } }
     }
 }

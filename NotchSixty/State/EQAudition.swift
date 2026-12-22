@@ -101,7 +101,7 @@ final class EQAuditionController: ObservableObject {
         ) { [weak self] _ in MainActor.assumeIsolated { self?.stop() } }
     }
 
-    deinit {
+    isolated deinit {
         if let windowObservation { NotificationCenter.default.removeObserver(windowObservation) }
     }
 

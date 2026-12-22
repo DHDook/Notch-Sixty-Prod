@@ -16,12 +16,12 @@ final class RoomAcousticLocateTests: XCTestCase {
     private var project = RoomCorrectionProject(playbackSystemID: UUID(), name: "Lounge")
     private var records: [MeasurementRecord] = []
 
-    override func setUpWithError() throws {
+    override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("locate-\(UUID().uuidString)", isDirectory: true)
         store = RoomCorrectionProjectStore(rootDirectory: root)
     }
 
-    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: root) }
+    override func tearDown() async throws { try? FileManager.default.removeItem(at: root) }
 
     /// A direct arrival from a speaker at the seat, as a windowed sinc so the delay is sub-sample exact.
     private func ir(from speaker: RoomPosition, rate: Double) -> [Float] {

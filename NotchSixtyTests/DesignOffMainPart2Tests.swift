@@ -36,10 +36,9 @@ final class DesignOffMainPart2Tests: XCTestCase {
         guard condition() else { throw NeverStarted() }
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         for root in roots { try? FileManager.default.removeItem(at: root) }
         roots = []
-        super.tearDown()
     }
 
     /// One retained position at `rate` (a smooth room curve) and the Flat target.

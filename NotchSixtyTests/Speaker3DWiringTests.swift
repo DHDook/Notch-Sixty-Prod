@@ -12,15 +12,13 @@ final class Speaker3DWiringTests: XCTestCase {
     private let flags = FeatureFlags()
     private var root: URL!
 
-    override func setUpWithError() throws {
-        try super.setUpWithError()
+    override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("speaker3d-\(UUID().uuidString)")
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         flags.resetOverrides()
         try? FileManager.default.removeItem(at: root)
-        super.tearDown()
     }
 
     private let on = Speaker3DSettings(enabled: true, strength: 0.8, halfAngleDegrees: 30, distanceMeters: 2)

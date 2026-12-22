@@ -14,7 +14,7 @@ final class UnifiedGraphKernelCorpusTests: XCTestCase {
     /// G115 (E33 S11c): the kernel has no per-output hard limit, and `e9.output-protection` graduated (default on), so the
     /// graph added one at -1 dBFS and the clipping lane read half the kernel's level. The corpus compares the stages, not
     /// the output protection (`OutputProtectionTests` covers that), so it is switched off here and put back after.
-    @MainActor override func setUpWithError() throws {
+    @MainActor override func setUp() async throws {
         E23Corpus.beginTest()
         let suite = "G115-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -24,7 +24,7 @@ final class UnifiedGraphKernelCorpusTests: XCTestCase {
             arguments: ["-NotchSixtyFeatures", "-e9.output-protection"]))
     }
 
-    @MainActor override func tearDownWithError() throws {
+    @MainActor override func tearDown() async throws {
         UnifiedGraphOutputProtection.refresh()
     }
 

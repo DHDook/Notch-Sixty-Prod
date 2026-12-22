@@ -61,6 +61,28 @@ final class DynamicsParameterSpecTests: XCTestCase {
         }
     }
 
+    /// E40 S2: the specs are `Sendable` with their key paths. Each one reads and writes its own field, from any thread, and
+    /// leaves every other row's field alone.
+    func testEveryKeyPathReadsAndWritesOnlyItsOwnFieldOffTheMainThread() async {
+        let specs = specs
+        let failures = await Task.detached {
+            var failures: [String] = []
+            for (index, spec) in specs.enumerated() {
+                var c = DynamicsConfiguration()
+                let written = 1_234.5 + Double(index)
+                c[keyPath: spec.keyPath] = written
+                if c[keyPath: spec.keyPath] != written { failures.append("\(spec.id) did not read back") }
+                for other in specs where other.id != spec.id && other.keyPath != spec.keyPath
+                    && c[keyPath: other.keyPath] != other.defaultValue {
+                    failures.append("\(spec.id) changed \(other.id)")
+                }
+            }
+            return failures
+        }.value
+        XCTAssertGreaterThan(specs.count, 50)
+        XCTAssertEqual(failures, [])
+    }
+
     func testApplyClampsToConfigRange() {
         for spec in specs where spec.coupling == .none {
             var c = DynamicsConfiguration()

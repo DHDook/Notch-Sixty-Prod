@@ -3,7 +3,7 @@ import SwiftUI
 /// E31 S2 (design notes 2, 3, 4, 9): the Playback > Signal path page. Behind `e31.signal-path`, expert mode only.
 
 private struct OpenSignalPathKey: EnvironmentKey {
-    static let defaultValue: (@MainActor () -> Void)? = nil
+    static var defaultValue: (@MainActor () -> Void)? { nil }
 }
 
 extension EnvironmentValues {

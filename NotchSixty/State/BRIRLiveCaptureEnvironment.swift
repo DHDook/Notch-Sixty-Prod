@@ -15,7 +15,7 @@ final class BRIRLiveCaptureEnvironment: BRIRCaptureEnvironment {
     nonisolated static let timeoutMarginSeconds = 15.0
 
     typealias Transport = (_ routePlan: LiveNChannelOutputRoutePlan, _ outputs: [AudioOutputDevice],
-                           _ program: RoomCorrectionSweepProgram, _ physicalChannel: UInt32) -> MultiMicTransportFactory
+                           _ program: RoomCorrectionSweepProgram, _ physicalChannel: UInt32) -> sending MultiMicTransportFactory
 
     private let calibration: MultichannelCalibrationController
     private let store: BinauralProfileAssetStore
@@ -84,7 +84,7 @@ final class BRIRLiveCaptureEnvironment: BRIRCaptureEnvironment {
     /// The pass layout: the first sweep of the program, starting after its lead-in. A repeated-sweep
     /// train still carries the first sweep at the same place; later ones fall outside the BRIR length.
     private func run(
-        plan: BRIRCapturePlan, program: RoomCorrectionSweepProgram, sampleRate: Double, factory: MultiMicTransportFactory
+        plan: BRIRCapturePlan, program: RoomCorrectionSweepProgram, sampleRate: Double, factory: sending MultiMicTransportFactory
     ) async throws -> BRIRPassOutcome {
         let pass = MultiMicPass(
             sweep: program.singleSweep, sweepStartFrame: program.leadInFrames, referenceChirp: nil, chirpStartFrame: 0)

@@ -167,9 +167,8 @@ final class QuietZoneCardTests: XCTestCase {
         try requireGraduated(.activeAcousticsPage)
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         FeatureFlags().resetOverrides()
-        super.tearDown()
     }
 
     func testTheQuietZonePageHasExactlyTwoSwitchesAndFeedForwardIsDisabled() {
