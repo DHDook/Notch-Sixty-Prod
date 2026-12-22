@@ -11,14 +11,12 @@ final class OutputGroupMeasurementTests: XCTestCase {
     private static let second = "e39-second-dac"
     private let flags = FeatureFlags()
 
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
         flags.setEnabled(true, for: .multiDAC)
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         flags.resetOverrides()
-        super.tearDown()
     }
 
     private func ep(_ uid: String, _ channel: UInt32) -> PhysicalOutputEndpoint {

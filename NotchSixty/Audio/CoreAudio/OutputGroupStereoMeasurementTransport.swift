@@ -22,12 +22,14 @@ final class OutputGroupStereoMeasurementTransport: RoomCorrectionCalibrationTran
     }
     typealias InnerFactory = (Request) throws -> any MultichannelCalibrationTransporting
 
-    static let hardware: InnerFactory = { request in
-        try MultichannelCalibrationTransport(
-            routePlan: request.routePlan, availableOutputs: request.outputs, input: request.input,
-            inputChannelIndex: request.inputChannelIndex, program: request.program,
-            physicalOutputChannelIndex: request.leftChannel, outputSweepSamples: request.leftSamples,
-            laneProgramsForOutputs: [request.right])
+    static var hardware: InnerFactory {
+        { request in
+            try MultichannelCalibrationTransport(
+                routePlan: request.routePlan, availableOutputs: request.outputs, input: request.input,
+                inputChannelIndex: request.inputChannelIndex, program: request.program,
+                physicalOutputChannelIndex: request.leftChannel, outputSweepSamples: request.leftSamples,
+                laneProgramsForOutputs: [request.right])
+        }
     }
 
     private let inner: any MultichannelCalibrationTransporting
