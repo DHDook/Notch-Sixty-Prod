@@ -400,7 +400,8 @@ final class SpeakerMeasurementLabController: ObservableObject {
             settings: settings
         )
         // E11 S12: a series step adds the multitone after the sweep (repeat 0, ordinary path only).
-        let levelSeriesExcitation = try step.labProtocol.levelSeriesID.map { _ in
+        // A routed way's series step is built below, from the way's pass band and render (E38 I15 S36).
+        var levelSeriesExcitation: SpeakerMeasurementLabLevelSeriesExcitation? = try capability.protectedRoutedWayID != nil ? nil : step.labProtocol.levelSeriesID.map { _ in
             try SpeakerMeasurementLabLevelSeriesExcitation.make(
                 program: program,
                 repeatIndex: session.sharedClockReferenceConfiguration == nil ? step.repeatIndex : -1,
@@ -415,14 +416,24 @@ final class SpeakerMeasurementLabController: ObservableObject {
         if let wayID = capability.protectedRoutedWayID {
             // The sweep is regenerated inside the way's passband (guard corners at 1.5x), rendered offline through the
             // way's own crossover, EQ, delay and limiter, and played on its physical channel only.
-            let acquisition = try routedWayAcquisitionPlanner.prepare(
-                wayID: wayID,
-                routing: systemProfile.state.speakerRouting,
-                environment: SpeakerMeasurementLabRoutedWayEnvironment(
-                    availableOutputs: engine.outputDevices,
-                    sampleRate: output.nominalSampleRate,
-                    selectedOutputUID: selectedOutputUID),
-                sweep: settings)
+            let wayEnvironment = SpeakerMeasurementLabRoutedWayEnvironment(
+                availableOutputs: engine.outputDevices,
+                sampleRate: output.nominalSampleRate,
+                selectedOutputUID: selectedOutputUID)
+            let acquisition: SpeakerMeasurementLabRoutedWayAcquisition
+            if step.labProtocol.levelSeriesID != nil {
+                let prepared = try routedWayAcquisitionPlanner.prepareSeries(
+                    wayID: wayID, routing: systemProfile.state.speakerRouting, environment: wayEnvironment,
+                    sweep: settings,
+                    repeatIndex: session.sharedClockReferenceConfiguration == nil ? step.repeatIndex : -1,
+                    includeTwoTone: FeatureFlags().isEnabled(.imd))
+                acquisition = prepared.acquisition
+                levelSeriesExcitation = prepared.series
+            } else {
+                acquisition = try routedWayAcquisitionPlanner.prepare(
+                    wayID: wayID, routing: systemProfile.state.speakerRouting, environment: wayEnvironment,
+                    sweep: settings)
+            }
             routedProvenance = acquisition.provenance
             if FeatureFlags().isEnabled(.clockSync) { // E37 S4c: the aggregate's clock device, for the offset shift
                 routedProvenance?.aggregateReferenceUID = acquisition.binding.carrierRoutePlan.referenceDeviceUID

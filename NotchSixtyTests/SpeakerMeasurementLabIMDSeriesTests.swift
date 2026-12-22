@@ -10,11 +10,11 @@ import XCTest
 final class SpeakerMeasurementLabIMDSeriesTests: XCTestCase {
     private typealias Series = SpeakerMeasurementLabLevelSeriesTests
 
-    func testFlagIsRegisteredAndOffByDefault() {
+    func testFlagIsRegisteredAndGraduated() {
         XCTAssertTrue(FeatureFlag.all.contains(.imd))
         XCTAssertEqual(FeatureFlag.imd.id, "e38.imd")
         XCTAssertEqual(FeatureFlag.imd.epic, "E38")
-        XCTAssertFalse(FeatureFlag.imd.graduated)
+        XCTAssertTrue(FeatureFlag.imd.graduated)
     }
 
     func testFlagOffExcitationIsTheMultitoneOnlyOne() throws {

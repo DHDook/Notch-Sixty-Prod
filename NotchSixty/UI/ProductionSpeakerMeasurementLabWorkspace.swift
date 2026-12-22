@@ -363,6 +363,10 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
                                             rawValue: value
                                         ) else { return }
                                     draft.applyModeDefaults(mode)
+                                    // E38 I15 S36: a per-driver series exists only with `e38.imd`.
+                                    if mode == .driverNearField && !FeatureFlags().isEnabled(.imd) {
+                                        draft.measuresDistortionVsLevel = false
+                                    }
                                 }
                             )
                         ) {
@@ -705,7 +709,10 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
             draft.mode == .protectedDriverNearField
             || draft.mode == .driverNearField
             || draft.mode == .coherentMainsSubTiming
-        if FeatureFlags().isEnabled(.distortionVsLevel), draft.mode == .wholeSpeakerOnAxis {
+        // E38 I15 S36 (`e38.imd`): a routed way's driver capture can step the level through its protected render too.
+        let seriesMode = draft.mode == .wholeSpeakerOnAxis
+            || (draft.mode == .driverNearField && FeatureFlags().isEnabled(.imd))
+        if FeatureFlags().isEnabled(.distortionVsLevel), seriesMode {
             GridRow {
                 Text("Distortion vs level")
                 ViewThatFits(in: .horizontal) {
