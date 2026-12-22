@@ -458,8 +458,11 @@ final class OutputGroupMeasurementTests: XCTestCase {
             let result = try XCTUnwrap(rig.microphone.latestAnalysis)
             let left = try XCTUnwrap(result.left.quality.directArrivalSeconds)
             let right = try XCTUnwrap(result.right.quality.directArrivalSeconds)
-            XCTAssertEqual(left, right, accuracy: 2 / rate, "\(rate) Hz: the device offset is out of the right pass")
-            XCTAssertTrue(result.right.quality.warnings.contains(MeasurementOffsetCorrection.estimatedWarning))
+            // Without clock sync the group plays through the same aggregate, so its offset stays in the capture.
+            let playbackCompensates = flags.isEnabled(.clockSync)
+            XCTAssertEqual(right - left, playbackCompensates ? 0 : Double(lateFrames) / rate, accuracy: 2 / rate, "\(rate) Hz")
+            XCTAssertEqual(result.right.quality.warnings.contains(MeasurementOffsetCorrection.estimatedWarning),
+                           playbackCompensates, "\(rate) Hz")
         }
     }
 }
