@@ -635,7 +635,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
 
     /// Closes a batch. The outermost close publishes the last spec held, once, as a faded rebuild with the linear law
     /// (old * (1 - t) + new * t over the core's 20 ms rebuild fade: both graphs carry the same programme, so the linear law
-    /// neither swells nor steps). It is a rebuild even when only parameters changed, so no parameter ramps through the states
+    /// neither swells nor steps; a build the batch overtook before it played can weaken the law, `fadeLawLocked`). It is a rebuild even when only parameters changed, so no parameter ramps through the states
     /// between the old and new configuration. A batch that held nothing, or whose last spec is the running one, publishes
     /// nothing. A light spec publishes on the calling thread; a heavy one (`offCallerBuildFloats`, as `applyOffCaller`)
     /// builds off it and returns `.building`; `completion` (any thread, never synchronously) then gets the outcome and the

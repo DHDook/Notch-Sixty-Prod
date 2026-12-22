@@ -246,10 +246,11 @@ final class MonoLiveSwapTests: XCTestCase {
         }
     }
 
-    /// The level bound: 0.25 dB, or 1 dB below 150 Hz where the infrasonic filter and the mains notch shift phase a little. The
+    /// The level bound: 0.25 dB, or 1 dB below 150 Hz where the infrasonic filter and the mains notch shift phase a little, and for Loudness Match, whose
+    /// own gain is still moving when it is switched. The
     /// equal-power fade this replaces swelled every one of these by up to 3.01 dB.
     private func assertSteady(_ what: String, _ level: (swell: Double, dip: Double, rebuilt: Bool), tone: Double = 1_000) {
-        let bound = tone < 150 ? 1.0 : 0.25
+        let bound = tone < 150 || what.hasPrefix("Loudness Match") ? 1.0 : 0.25
         XCTAssertLessThan(level.swell, bound, what)
         XCTAssertGreaterThan(level.dip, -bound, what)
     }
@@ -453,19 +454,23 @@ final class MonoLiveSwapTests: XCTestCase {
         XCTAssertEqual(try merged(image(1), linear: false, withoutCompressor(running)), .linearAtEqualDelay, "the unlike edit was undone")
 
         // A batch overtakes a build in flight: its linear law gives way to an unlike edit nobody heard, and only to that.
-        func batched(over first: UnifiedGraphSpec) throws -> UnifiedGraphFadeLaw {
+        func batched(over first: UnifiedGraphSpec, heavy: Bool) throws -> UnifiedGraphFadeLaw {
             _ = try host.planPreparedPublish(first)
-            host.offCallerBuildFloats = .max
+            host.offCallerBuildFloats = heavy ? 0 : .max
             defer { host.offCallerBuildFloats = 0 }
             XCTAssertTrue(host.beginPublishBatch())
             _ = try host.apply(withoutCompressor(first))
-            XCTAssertEqual(try host.endPublishBatch(), .published)
+            XCTAssertEqual(try host.endPublishBatch(), heavy ? .building : .published)
+            XCTAssertTrue(host.waitForDeferredBuilds())
+            XCTAssertEqual(host.spec, withoutCompressor(first))
             let law = host.stampedFadeLaw
             _ = try host.apply(running)
             return law
         }
-        XCTAssertEqual(try batched(over: image(1)), .equalPower)
-        XCTAssertEqual(try batched(over: image(0)), .linearAtEqualDelay)
+        for heavy in [false, true] {
+            XCTAssertEqual(try batched(over: image(1), heavy: heavy), .equalPower)
+            XCTAssertEqual(try batched(over: image(0), heavy: heavy), .linearAtEqualDelay)
+        }
     }
 
     /// Applies one edit under the render thread: how far (dB) the tone's cycle peaks rise above, and fall below, both settled
