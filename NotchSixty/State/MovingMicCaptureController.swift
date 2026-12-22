@@ -164,7 +164,7 @@ final class MovingMicCaptureController: ObservableObject {
             self.timeline = timeline
             let sink = try MovingMicCaptureSink(timeline: timeline, calibration: environment.microphoneCalibration) {
                 @Sendable [weak self, hop] event in  // runs on the monitor's drain queue
-                hop { self?.handle(event, run: thisRun) }
+                hop { [weak self] in self?.handle(event, run: thisRun) }
             }
             self.sink = sink
             let playback = environment.makePlayback(for: route)

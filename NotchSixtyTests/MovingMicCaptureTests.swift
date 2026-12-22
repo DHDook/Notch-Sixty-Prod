@@ -1,3 +1,4 @@
+import os
 import XCTest
 @testable import NotchSixty
 
@@ -480,9 +481,10 @@ final class MovingMicCaptureTests: XCTestCase {
 
     func testRingOverrunMarksTheFrameAsADropout() throws {
         let timeline = MovingMicTimeline(sampleRate: 48_000, captureSeconds: 15, levelDB: -20)
-        var frames: [MovingMicLiveFrame] = []
+        let box = OSAllocatedUnfairLock(initialState: [MovingMicLiveFrame]())
+        var frames: [MovingMicLiveFrame] { box.withLock { $0 } }
         let sink = try MovingMicCaptureSink(timeline: timeline, calibration: nil) { event in
-            if case .frame(let frame) = event { frames.append(frame) }
+            if case .frame(let frame) = event { box.withLock { $0.append(frame) } }
         }
         var room = try SimulatedMovingMicRoom(timeline: timeline)
         var overrun: UInt64 = 0
