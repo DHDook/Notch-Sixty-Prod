@@ -2,9 +2,15 @@
 // must never step: turned on, the matrix glides from stereo; turned off, a graph that still holds the (parked) IMAGE stage
 // carries the running matrix across the swap and glides back, then parks bit-exact. A graph that DROPS the stage on the way
 // off would step, which is why the app keeps the stage once Mono has been used. Eight standard rates.
+// S27 part 3 (G161): once parked, the stage is dropped from the RUNNING graph with a 20 ms rebuild fade. With the linear law
+// the output never leaves the input across the swap, whether the swap falls on a known block or arrives from a control thread
+// while another thread renders; the equal-power law would swell the (identical) programme by 3 dB.
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 #include "n60/graph.h"
@@ -36,16 +42,21 @@ n60_graph_desc makeDesc(double rate, const float *params, n60_stage_desc *st, bo
     return d;
 }
 
+void setFade(n60_graph *g, float ms, bool linear) {
+    n60_rebuild_options o;
+    std::memset(&o, 0, sizeof o);
+    o.structSize = sizeof o;
+    o.fadeMs = ms;
+    o.reserved = linear ? 1u : 0u;
+    if (n60_graph_set_rebuild_options(g, &o) != N60_STATUS_OK) { std::fprintf(stderr, "FAIL fade options\n"); ++failures; }
+}
+
 n60_graph *build(double rate, const float *params, bool withImage = true) {
     n60_stage_desc st;
     n60_graph_desc d = makeDesc(rate, params, &st, withImage);
     n60_graph *g = nullptr;
     if (n60_graph_build(&d, &g) != N60_STATUS_OK) return nullptr;
-    n60_rebuild_options o;
-    std::memset(&o, 0, sizeof o);
-    o.structSize = sizeof o;
-    o.fadeMs = 0.0f;  // the swap itself never fades: any smoothness here is the stage's own
-    n60_graph_set_rebuild_options(g, &o);
+    setFade(g, 0.0f, false);  // the swap itself never fades: any smoothness here is the stage's own
     return g;
 }
 
@@ -90,6 +101,83 @@ double maxStep(const std::vector<float> &v, size_t from) {
     for (size_t i = from + 1; i < v.size(); ++i) m = std::fmax(m, std::fabs(double(v[i]) - double(v[i - 1])));
     return m;
 }
+
+double worstError(const Out &o, size_t from) {
+    double m = 0;
+    for (size_t i = from; i < o.l.size(); ++i)
+        m = std::fmax(m, std::fmax(std::fabs(double(o.l[i]) - o.inL[i]), std::fabs(double(o.r[i]) - o.inR[i])));
+    return m;
+}
+
+uint64_t rebuildsCompleted(const n60_graph *g) {
+    n60_rebuild_status s;
+    std::memset(&s, 0, sizeof s);
+    s.structSize = sizeof s;
+    return n60_graph_get_rebuild_status(g, &s) == N60_STATUS_OK ? s.completed : 0;
+}
+
+// G161. Mono on, off (a live mode edit, as the app posts it), 100 ms for the glide to park, then the stage is dropped from the
+// running graph with a 20 ms fade. Returns the largest |out - in| from the drop to 100 ms after it.
+double dropWhileRunning(double rate, const float *mono, bool linear) {
+    const size_t block = (size_t)(rate * 0.1) / 512 * 512 + 512;
+    const float off[8] = {0, 0, 1, 200, 4000, 0, 1, 1};
+    Sig s;
+    Out o;
+    n60_graph *g = build(rate, mono);
+    check(g != nullptr, "build for the live drop", rate);
+    if (!g) return 1;
+    run(g, s, rate, block, o);
+    n60_param_record rec[1] = {{623, 0, 0.0f, 0}};
+    check(n60_graph_post_params(g, rec, 1) == N60_STATUS_OK, "post mono off", rate);
+    run(g, s, rate, block, o);
+    const size_t dropAt = o.l.size();
+    const uint64_t before = rebuildsCompleted(g);
+    setFade(g, 20.0f, linear);
+    publish(g, rate, off, false);
+    run(g, s, rate, block, o);
+    check(rebuildsCompleted(g) == before + 1, "the drop completed while rendering", rate);
+    n60_graph_retire(g);
+    return worstError(o, dropAt);
+}
+
+// G161, two threads: a render thread runs blocks without pause while this thread drops the parked stage. Where the swap lands is
+// up to the scheduler; the bound on every rendered sample is not.
+void dropFromAnotherThread(double rate, const float *mono) {
+    const size_t block = (size_t)(rate * 0.1) / 512 * 512 + 512;
+    const float off[8] = {0, 0, 1, 200, 4000, 0, 1, 1};
+    Sig s;
+    Out o;
+    n60_graph *g = build(rate, mono);
+    check(g != nullptr, "build for the threaded drop", rate);
+    if (!g) return;
+    run(g, s, rate, block, o);
+    n60_param_record rec[1] = {{623, 0, 0.0f, 0}};
+    check(n60_graph_post_params(g, rec, 1) == N60_STATUS_OK, "post mono off", rate);
+    run(g, s, rate, block, o);
+    const size_t parkedAt = o.l.size();
+    const uint64_t before = rebuildsCompleted(g);
+    setFade(g, 20.0f, true);
+    std::atomic<uint32_t> rendered{0};
+    std::atomic<bool> stop{false};
+    std::thread render([&] {
+        while (!stop.load(std::memory_order_acquire)) {
+            // Keeps memory bounded on a loaded machine; the drop needs about 40 ms of audio.
+            if (o.l.size() - parkedAt < (size_t)(rate * 20.0)) run(g, s, rate, 512, o);
+            else std::this_thread::yield();
+            rendered.fetch_add(1, std::memory_order_release);
+        }
+    });
+    while (rendered.load(std::memory_order_acquire) < 4) std::this_thread::yield();  // the render thread is under way
+    publish(g, rate, off, false);
+    for (int i = 0; i < 20000 && rebuildsCompleted(g) == before; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const uint32_t done = rendered.load(std::memory_order_acquire);
+    while (rendered.load(std::memory_order_acquire) < done + 4) std::this_thread::yield();  // and a few blocks past the swap
+    stop.store(true, std::memory_order_release);
+    render.join();
+    check(rebuildsCompleted(g) == before + 1, "the threaded drop completed", rate);
+    check(worstError(o, parkedAt) < 1e-6, "no sample leaves the input across a drop from another thread", rate);
+    n60_graph_retire(g);
+}
 }  // namespace
 
 int main() {
@@ -118,12 +206,8 @@ int main() {
             worstOn = std::fmax(worstOn, std::fmax(std::fabs(o.l[i] - e), std::fabs(o.r[i] - e)));
         }
         check(worstOn < 5e-4, "mono output equals (L+R)/2 on both channels", rate);
-        // Settled off: stereo again within 3e-4. The float matrix smoother stalls up to ~1e-4 short of the identity at 88.2 kHz and
-        // above and never parks (kParkEps is 1e-5); fixing it changes the frozen kernel parity, so it is gap G96 (E38 S27 part 2).
-        double worstOff = 0;
-        for (size_t i = offAt + block / 2; i < o.l.size(); ++i)
-            worstOff = std::fmax(worstOff, std::fmax(std::fabs(o.l[i] - o.inL[i]), std::fabs(o.r[i] - o.inR[i])));
-        check(worstOff < 3e-4, "off is stereo again once the glide ends", rate);
+        // Settled off: the stage has parked and stereo passes bit exact (G96: a stalled float matrix is snapped to the identity).
+        check(worstError(o, offAt + block * 4 / 5) == 0.0, "off is bit exact stereo once the glide has parked", rate);
         // No step at either switch: the output's jump stays at the input's own slope plus the smoother's.
         const double inStep = std::fmax(maxStep(o.inL, 0), maxStep(o.inR, 0));
         check(maxStep(o.l, 0) < 2.0 * inStep + 2e-3 && maxStep(o.r, 0) < 2.0 * inStep + 2e-3, "no step at either switch", rate);
@@ -138,7 +222,13 @@ int main() {
         run(d, s2, rate, 512, o2);
         check(std::fabs(double(o2.l[block]) - double(o2.l[block - 1])) > 0.2, "dropping the stage steps (documents why it is kept)", rate);
         n60_graph_retire(d);
-        std::printf("rate %.0f: ok\n", rate);
+
+        // G161: dropping the parked stage from the running graph.
+        const double linearErr = dropWhileRunning(rate, mono, true);
+        check(linearErr < 1e-6, "dropping the parked stage never leaves the input (linear fade)", rate);
+        check(dropWhileRunning(rate, mono, false) > 0.05, "an equal-power fade would swell (documents why the app asks for the linear law)", rate);
+        dropFromAnotherThread(rate, mono);
+        std::printf("rate %.0f: done, live drop within %.2g of the input\n", rate, linearErr);
     }
     return failures == 0 ? 0 : 1;
 }

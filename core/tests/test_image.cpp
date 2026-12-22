@@ -176,6 +176,38 @@ int main() {
                 n60_graph_retire(g);
             }
         }
+        // G160: turning the widener off parks it bit exact at every rate, from widths below and above 1 (the float width smoothers
+        // stalled short of 1 from width 0 at 88.2 kHz and above, and from width 2 at every rate), and the park is not a step.
+        {
+            const float widths[][4] = {{1, 0, 1, 1}, {0, 0, 1, 1}, {0, 1, 2, 2}, {1, 0, 2, 1.12f}, {0, 0.8f, 1.05f, 1.05f}};
+            for (const auto &w : widths) {
+                ImgP pp; pp.p[1] = 1; pp.p[2] = w[0]; pp.p[5] = w[1]; pp.p[6] = w[2]; pp.p[7] = w[3];
+                n60_graph *g = build(rate, N60_STAGE_IMAGE, pp.p, 8);
+                auto l = sine(rate, 90, 0.4, n), r = sine(rate, 700, 0.3, n);
+                const auto l0 = l, r0 = r;
+                const size_t offAt = n / 4 / 512 * 512;
+                std::vector<float> la(l.begin(), l.begin() + offAt), ra(r.begin(), r.begin() + offAt);
+                std::vector<float> lb(l.begin() + offAt, l.end()), rb(r.begin() + offAt, r.end());
+                run(g, la, ra);
+                n60_param_record off[1] = {{5, 1, 0.0f, 0}};
+                check(n60_graph_post_params(g, off, 1) == N60_STATUS_OK, "post widener off", rate);
+                run(g, lb, rb);
+                la.insert(la.end(), lb.begin(), lb.end());
+                ra.insert(ra.end(), rb.begin(), rb.end());
+                // 10 time constants reach 5e-5 and the stall snaps the rest: 80 ms is past the park at every rate.
+                const size_t settled = offAt + (size_t)(rate * 0.08);
+                check(std::memcmp(la.data() + settled, l0.data() + settled, (n - settled) * 4) == 0 &&
+                      std::memcmp(ra.data() + settled, r0.data() + settled, (n - settled) * 4) == 0,
+                      "leaving the widener parks bit exact", rate);
+                // The change the stage makes (out - in, at most the 0.35 side) glides to 0: its largest step after the switch stays
+                // within twice the slope of the 5 ms glide plus the 700 Hz tone's own.
+                double step = 0;
+                for (size_t i = offAt; i < n; ++i)
+                    step = std::fmax(step, std::fabs(((double)la[i] - l0[i]) - ((double)la[i - 1] - l0[i - 1])));
+                check(step < 2.0 * (1.0 / (0.005 * rate) + 2.0 * M_PI * 700.0 / rate) * 0.35, "the widener glides off without a step", rate);
+                n60_graph_retire(g);
+            }
+        }
         // Live parameters: enable posted mid-stream gives no click; the de-esser releases back to zero on disable.
         {
             DeP pp; pp.p[3] = 1; pp.p[5] = -30; pp.p[6] = 8; pp.p[7] = -12;
