@@ -57,35 +57,47 @@ extension ProductProfileController {
         // E39 S4 (G6): a change to the arrangement's speakers, bass or subs (anything beyond its group) is applied by the
         // one place that compiles and writes an arrangement, so the output device profile, bass management and routing
         // follow it. A group-only change keeps the stored wiring.
-        if let arrangement = target.systemArrangement, Self.changesSpeakers(arrangement, from: previousArrangement) {
+        // S6b (G31): so is leaving a group, because the wiring the group compiled goes with it. A multi-way routing the
+        // user wired on the device that is left stays as it is.
+        let previousGroup = engine.recovery.publishedOutputGroup
+        let remaining = document.group.leaderUID
+        let leavesGroup = document.group.isSingleDevice
+            && [previousGroup, previousArrangement?.outputs.group, engine.activeOutputGroup].contains { $0?.isSingleDevice == false }
+        let dropsWiring = leavesGroup && !SystemArrangementApplier.keepsCrossover(target.speakerRouting, on: remaining)
+        if let arrangement = target.systemArrangement,
+           dropsWiring || Self.changesSpeakers(arrangement, from: previousArrangement) {
             let base = captureSystemState()
             try SystemArrangementApplier.apply(
                 arrangement, base: base, topologyPreset: SystemSetupTopologyPreset.current(from: base),
                 profiles: self, engine: engine, allowsOutputGroups: true)
             return
         }
-        if target.systemArrangement != previousArrangement {
-            try replaceSelectedSystemArrangement(target.systemArrangement)
-        }
-        // E39 S5 (G7): the transport plays this group with its leader as the reference device. Stored before the routing
-        // so a running session rebuilds once, from both.
-        let previousGroup = engine.recovery.publishedOutputGroup
-        engine.setOutputGroup(document.group)
-        guard target.speakerRouting != previousRouting else { return }
+        let previousOutput = engine.routeConfiguration.selectedOutputUID
+        if leavesGroup { try engine.checkRemainingOutput(remaining) }
         // E39 S4 (G3): the engine refuses a routing that reads sub lanes while bass management is off (and bass management
         // on with no sub lanes), so both are written in one go: switching it on comes before the routing, off after it.
         var bass = previousBass
         if let routing = target.speakerRouting, routing.enabled { bass.enabled = routing.subwooferSourceCount > 0 }
         let bassFirst = bass.enabled && !previousBass.enabled
         do {
+            // The device that is left becomes the selected output, which is what plays without a group (S6b, G31).
+            if leavesGroup, previousOutput != remaining { try engine.selectOutput(uid: remaining) }
+            if target.systemArrangement != previousArrangement {
+                try replaceSelectedSystemArrangement(target.systemArrangement)
+            }
+            // E39 S5 (G7): the transport plays this group with its leader as the reference device. Stored before the
+            // routing so a running session rebuilds once, from both.
+            engine.setOutputGroup(document.group)
+            guard target.speakerRouting != previousRouting else { return }
             if bassFirst { try replaceSelectedSystemBassManagement(bass) }
             try engine.replaceSpeakerRoutingConfiguration(target.speakerRouting)
             if !bassFirst, bass != previousBass { try replaceSelectedSystemBassManagement(bass) }
         } catch {
             engine.setOutputGroup(previousGroup)
-            if bass != previousBass { try? replaceSelectedSystemBassManagement(previousBass) }
+            if engine.bassManagementConfiguration != previousBass { try? replaceSelectedSystemBassManagement(previousBass) }
             try? engine.replaceSpeakerRoutingConfiguration(previousRouting)
             try? replaceSelectedSystemArrangement(previousArrangement)
+            if engine.routeConfiguration.selectedOutputUID != previousOutput { try? engine.selectOutput(uid: previousOutput) }
             throw error
         }
     }

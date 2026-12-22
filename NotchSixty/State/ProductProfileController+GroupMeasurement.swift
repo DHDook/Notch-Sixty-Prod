@@ -52,16 +52,4 @@ extension ProductProfileController {
                 try OutputGroupMeasurement.restoringCalibration(of: earlier, in: current))
         }
     }
-
-    /// Puts back the output group and speaker routing of `state`, for a guided setup that is cancelled or closed. The
-    /// engine refuses a routing that reads sub lanes while bass management is off, so for one it comes on first; the
-    /// caller writes `state.bassManagement` afterwards either way.
-    func restoreSpeakerRouting(from state: PlaybackSystemState) throws {
-        engine.setOutputGroup(state.systemArrangement?.outputs.group ?? state.speakerRouting?.outputGroup)
-        guard state.speakerRouting != engine.speakerRoutingConfiguration else { return }
-        if let routing = state.speakerRouting, routing.enabled, routing.subwooferSourceCount > 0 {
-            try replaceSelectedSystemBassManagement(state.bassManagement)
-        }
-        try engine.replaceSpeakerRoutingConfiguration(state.speakerRouting)
-    }
 }

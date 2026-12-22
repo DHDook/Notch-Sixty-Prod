@@ -27,8 +27,8 @@ extension SystemSetupFlowModel {
     /// leads it; nil otherwise (one device builds as it always did).
     func groupForRebuild(previous: SystemArrangement?, channelsInUse: Int?) -> OutputGroup? {
         guard outputGroupsEnabled, var group = previous?.outputs.group, !group.isSingleDevice,
-              group.leaderUID == chosenOutputDevice?.uid else { return nil }
-        if let channelsInUse, let index = group.members.firstIndex(where: { $0.deviceUID == group.leaderUID }) {
+              group.leaderUID == chosenOutputDevice?.uid ?? flow.choices.outputUID else { return nil }
+        if chosenOutputDevice != nil, let channelsInUse, let index = group.members.firstIndex(where: { $0.deviceUID == group.leaderUID }) {
             group.members[index].channelsInUse = channelsInUse
             group.members[index].detectedChannelCount = detectedChannelCount
         }
@@ -38,9 +38,69 @@ extension SystemSetupFlowModel {
     /// The output this setup is being edited for. While a group plays, the engine reports the playing group's leader until
     /// the speakers are applied, so an output chosen since then comes from the setup's own choices (S6b, G28).
     var chosenOutputDevice: AudioOutputDevice? {
-        guard outputGroupsEnabled, engine.outputGroupReferenceUID != nil, let uid = flow.choices.outputUID,
-              let device = engine.outputDevices.first(where: { $0.uid == uid }) else { return engine.selectedOutputDevice }
-        return device
+        guard outputGroupsEnabled, let uid = flow.choices.outputUID else { return engine.selectedOutputDevice }
+        let device = engine.outputDevices.first { $0.uid == uid }
+        // A chosen group keeps its leader, also while that device is not connected (S6b, G32).
+        if outputGroupIsMulti { return device }
+        return engine.outputGroupReferenceUID == nil ? engine.selectedOutputDevice : device ?? engine.selectedOutputDevice
+    }
+
+    // MARK: Resuming (S6b, G32)
+
+    /// Points a resumed flow at the output it was made for and selects it again: the leader of the group that was chosen,
+    /// or the one device when closing the setup is what selected the earlier output. Anything else follows the engine's
+    /// output, as before E39.
+    func resumeOutput(_ saved: inout SystemSetupFlow) {
+        let current = engine.selectedOutputDevice
+        let group = outputGroupsEnabled ? saved.choices.arrangement?.outputs.group : nil
+        let isGroup = group?.isSingleDevice == false
+        let selectionWasPutBack = saved.settingsPutBack == true
+            && saved.wiring?.selectedOutputUID == engine.routeConfiguration.selectedOutputUID
+        guard outputGroupsEnabled, isGroup || selectionWasPutBack,
+              let uid = isGroup ? group?.leaderUID : saved.choices.outputUID else {
+            saved.outputConfigurationChanged(outputUID: current?.uid, sampleRate: current?.nominalSampleRate)
+            return
+        }
+        guard let device = engine.outputDevices.first(where: { $0.uid == uid }) else {
+            guard isGroup else {
+                saved.outputConfigurationChanged(outputUID: current?.uid, sampleRate: current?.nominalSampleRate)
+                return
+            }
+            saved.outputMissing(uid)
+            saved.choices.outputUID = uid
+            return
+        }
+        if engine.routeConfiguration.selectedOutputUID != uid { try? engine.selectOutput(uid: uid) }
+        // A running engine keeps its output: a group does not need the selection, one device does.
+        let taken = isGroup || engine.routeConfiguration.selectedOutputUID == uid
+        saved.outputConfigurationChanged(
+            outputUID: taken ? uid : current?.uid, sampleRate: taken ? device.nominalSampleRate : current?.nominalSampleRate)
+    }
+
+    // MARK: Leaving (S6b, G30 and G31)
+
+    /// Runs `body`, which puts earlier settings back, on an engine that can take them. A playing engine keeps its output,
+    /// its bass switch and its profile, so when one of those differs processing goes off first. Returns what to tell the
+    /// user, or nil. An earlier output that is not connected is named and never replaced by another.
+    func restoringWiring(_ wiring: SpeakerWiringRecord, _ snapshot: PlaybackSystemState, _ body: () throws -> Void) throws -> String? {
+        var notes: [String] = []
+        let movesOutput = engine.routeConfiguration.selectedOutputUID != wiring.selectedOutputUID
+        if !engine.canSelectOutput, movesOutput || snapshot.bassManagement.enabled != engine.bassManagementConfiguration.enabled
+            || snapshot.outputDeviceProfile != engine.outputDeviceProfileConfiguration {
+            engine.switchProcessingOff()
+            restoredWithStop = true
+            notes.append("Processing was stopped to put your earlier speakers back. Start it again when you are ready.")
+        }
+        try engine.withoutSilentSession {
+            if movesOutput {
+                do { try engine.selectOutput(uid: wiring.selectedOutputUID) } catch {
+                    restoredWithStop = false
+                    notes.append("Your earlier output (\(wiring.selectedOutputUID ?? "")) is not connected, so it could not be selected again.")
+                }
+            }
+            try body()
+        }
+        return notes.isEmpty ? nil : notes.joined(separator: " ")
     }
 
     /// The device `engine.selectOutput(uid:)` settled on: `uid` when it was taken (a running engine keeps its output).

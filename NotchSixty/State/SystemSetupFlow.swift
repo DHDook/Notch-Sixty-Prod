@@ -137,6 +137,11 @@ struct SystemSetupFlow: Codable, Equatable, Sendable {
     var choices = SystemSetupChoices()
     /// State of the selected playback system when the flow started; Cancel restores it exactly.
     private(set) var snapshot: PlaybackSystemState?
+    /// E39 S6b (G30): the speaker routing, output group and selected output when the flow started, which `snapshot` does
+    /// not hold. nil (a session saved before S6b, or `e39.multi-dac` off) means "not captured": they are left alone.
+    private(set) var wiring: SpeakerWiringRecord?
+    /// True once "Close and continue later" has put the earlier settings back: nothing of this flow is on the engine.
+    private(set) var settingsPutBack: Bool?
     /// Set when a device or rate change reset the measurement steps.
     private(set) var invalidationReason: String?
     /// E12 S10: nil (and absent in sessions saved before S10) means the full preset.
@@ -195,15 +200,35 @@ struct SystemSetupFlow: Codable, Equatable, Sendable {
     // MARK: Actions
 
     mutating func start(
-        snapshot: PlaybackSystemState, choices initial: SystemSetupChoices = .init(), preset: SystemSetupPreset = .full
+        snapshot: PlaybackSystemState, wiring: SpeakerWiringRecord? = nil,
+        choices initial: SystemSetupChoices = .init(), preset: SystemSetupPreset = .full
     ) throws {
         guard phase != .running else { throw SystemSetupRefusal.alreadyRunning }
         self = SystemSetupFlow()
         presetStorage = preset == .full ? nil : preset
         skipped = preset.passedOver
         self.snapshot = snapshot
+        self.wiring = wiring
         self.choices = initial
         phase = .running
+    }
+
+    /// The earlier settings are back on the engine (E39 S6b).
+    mutating func markSettingsPutBack() { settingsPutBack = true }
+
+    /// A closed flow starts again from what plays now, so Cancel puts back what the user had when they came back to it.
+    mutating func startAgain(from snapshot: PlaybackSystemState, wiring: SpeakerWiringRecord) {
+        self.snapshot = snapshot
+        self.wiring = wiring
+        settingsPutBack = nil
+    }
+
+    /// The output this flow was made for is not connected: its measurements are dropped and the flow waits at Outputs.
+    mutating func outputMissing(_ name: String) {
+        outputConfigurationChanged(outputUID: nil, sampleRate: choices.sampleRate)
+        completed.remove(.output)
+        step = .output
+        invalidationReason = "\(name), the main output of this setup, is not connected. Connect it, or choose another output."
     }
 
     mutating func next() throws {

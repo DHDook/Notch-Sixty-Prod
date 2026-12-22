@@ -74,6 +74,8 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     @Published var abxMixedFitsEveryRate = true
     /// E12 S29: shown in a dialog that stays until dismissed when Cancel or Close could not put the old settings back.
     @Published var restoreFailure: String?
+    /// E39 S6b: true when everything did go back and `restoreFailure` only says that processing was stopped for it.
+    var restoredWithStop = false
     /// E12 S29: the page after Save, and the before/after state of its "Compare before and after" button.
     @Published private(set) var summary: SystemSetupSummary?
     @Published private(set) var comparingBefore = false
@@ -224,8 +226,15 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     /// device or rate drops the measurement steps; measurements the controller no longer holds do the same.
     private func resumeSession(preset wanted: SystemSetupPreset) -> Bool {
         guard var saved = sessions.load(key: sessionKey)?.flow, saved.phase == .running, saved.preset == wanted else { return false }
-        let device = engine.selectedOutputDevice
-        saved.outputConfigurationChanged(outputUID: device?.uid, sampleRate: device?.nominalSampleRate)
+        let wasPutBack = outputGroupsEnabled && saved.settingsPutBack == true
+        if outputGroupsEnabled, wasPutBack || saved.wiring == nil {
+            // Read before the output is selected again.
+            let now = (profiles.captureSystemState(), engine.wiringRecord)
+            resumeOutput(&saved)
+            saved.startAgain(from: wasPutBack ? now.0 : saved.snapshot ?? now.0, wiring: now.1)
+        } else {
+            resumeOutput(&saved)
+        }
         topologyPreset = SystemSetupTopologyPreset.current(from: saved.snapshot ?? profiles.captureSystemState())
         if let topology = saved.choices.topology { topologyPreset.topology = topology }
         if let hz = saved.choices.crossoverHz { topologyPreset.crossoverHz = hz }
@@ -233,7 +242,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         if let phase = saved.choices.crossoverPhase { topologyPreset.phase = phase }
         resumeArrangement(&saved)
         flow = saved
-        restoreKeptMeasurements()
+        if !restoreKeptMeasurements() { reapplySpeakers(wasPutBack: wasPutBack) }
         calibration.prepareForUse()
         flow.resumed(measurementsAvailable: !calibration.measurements.isEmpty)
         if flow.choices.measurementIDs.isEmpty { flow.choices.trialToReapply = nil }
@@ -259,20 +268,35 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
 
     /// A session closed to continue later left its settings restored, which dropped the routing the measurements were
     /// taken with. Put that routing back, then the measurements that were kept aside.
-    private func restoreKeptMeasurements() {
-        guard flow.choices.keptMeasurements == true else { return }
+    /// Returns true when it applied the chosen speakers.
+    private func restoreKeptMeasurements() -> Bool {
+        guard flow.choices.keptMeasurements == true else { return false }
         flow.choices.keptMeasurements = nil
         guard let systemID = profiles.selectedSystemProfileID,
               let archive = try? keptCampaigns.load(systemID) else {
             flow.choices.trialToReapply = nil
-            return
+            return false
         }
+        var applied = false
         do {
-            if flow.step.index > SystemSetupStep.topology.index { try applyArrangement() }
+            if flow.step.index > SystemSetupStep.topology.index { try applyArrangement(); applied = true }
             try calibration.restoreKeptCampaign(archive)
         } catch {
             flow.choices.trialToReapply = nil
             message = "Your measurements could not be put back: \(error.localizedDescription)"
+        }
+        return applied
+    }
+
+    /// E39 S6b (G32): past the Speakers step the chosen speakers must be the ones that play, also when nothing had been
+    /// measured yet. When they cannot be applied the setup goes back to that step.
+    private func reapplySpeakers(wasPutBack: Bool) {
+        guard outputGroupsEnabled, flow.step.index > SystemSetupStep.topology.index, let chosen = flow.choices.arrangement,
+              wasPutBack || profiles.selectedSystemProfile?.state.systemArrangement != chosen
+                || (outputGroupIsMulti && engine.speakerRoutingConfiguration?.enabled != true) else { return }
+        do { try applyArrangement() } catch {
+            try? flow.reopen(.topology)
+            message = "Your speakers could not be put back: \(error.localizedDescription)"
         }
     }
 
@@ -350,7 +374,8 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         initial.arrangement = migrated
         speakerChoices = SystemSetupArrangementPlanner.choices(from: migrated)
         do {
-            try flow.start(snapshot: snapshot, choices: initial, preset: wanted)
+            try flow.start(
+                snapshot: snapshot, wiring: outputGroupsEnabled ? engine.wiringRecord : nil, choices: initial, preset: wanted)
             message = setAside
             if entry != .fresh { try openAtShortcut(entry) }
         } catch let refusal as SystemSetupRefusal {
@@ -367,7 +392,10 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         guard let saved = sessions.load(key: sessionKey)?.flow, saved.phase == .running else { return nil }
         sessions.delete(key: sessionKey)
         discardKeptMeasurements()
-        if let snapshot = saved.snapshot { restoreFailure = restore(snapshot) }
+        // A setup that was closed for later already put them back; the user may have changed them since (E39 S6b).
+        if let snapshot = saved.snapshot, !(outputGroupsEnabled && saved.settingsPutBack == true) {
+            restoreFailure = restore(snapshot, wiring: saved.wiring)
+        }
         return "Your unfinished \(saved.preset == .simple ? "simple" : "full") setup was set aside."
     }
 
@@ -1918,23 +1946,31 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     var restoreOverride: ((PlaybackSystemState) -> String?)?
 
     /// Puts the settings from before the flow back. Returns why that failed, or nil.
-    private func restore(_ snapshot: PlaybackSystemState) -> String? {
+    private func restore(_ snapshot: PlaybackSystemState, wiring: SpeakerWiringRecord?) -> String? {
         if let restoreOverride { return restoreOverride(snapshot) }
+        restoredWithStop = false
         settingsBeforeAlignment = nil
         trialDevices = nil
         settingsBeforeBass = nil
-        do {
+        // nil: not captured, so the wiring, group and selected output stay as they are (E39 S6b, G30).
+        let wiring = outputGroupsEnabled ? wiring : nil
+        let write = { [self] in
             try profiles.replaceSelectedSystemOutputDeviceProfile(nil)
-            // E39 S6b: a group's wiring and its corrections live in the routing, so that goes back with bass management.
-            if outputGroupsEnabled { try profiles.restoreSpeakerRouting(from: snapshot) }
             try profiles.replaceSelectedSystemBassManagement(snapshot.bassManagement)
+            // A group's wiring and its corrections live in the routing, which needs the bass switch it was used with.
+            if let wiring { try engine.restoreWiring(wiring) }
             try profiles.replaceSelectedSystemOutputDeviceProfile(snapshot.outputDeviceProfile)
             try profiles.replaceSelectedSystemArrangement(snapshot.systemArrangement)
             try engine.applyStereoAlignment(snapshot.systemArrangement.flatMap { try? SystemArrangementCompiler.compile($0, preserving: snapshot.outputDeviceProfile, allowsOutputGroups: outputGroupsEnabled).get().stereoAlignment })
             try profiles.replaceSelectedSystemRoomCorrection(
                 snapshot.roomCorrection, calibrationSummary: snapshot.roomCorrectionCalibration)
+        }
+        do {
+            if let wiring { return try restoringWiring(wiring, snapshot, write) }
+            try write()
             return nil
         } catch {
+            restoredWithStop = false
             return "Restoring the previous settings failed: \(error.localizedDescription)"
         }
     }
@@ -1946,7 +1982,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
         discardKeptMeasurements()
         endComparison()
         guard let snapshot = try? flow.cancel() else { return }
-        restoreFailure = restore(snapshot)
+        restoreFailure = restore(snapshot, wiring: flow.wiring)
     }
 
     /// E12 S29, "Close and continue later" (decision 32): restores the settings from before the flow and keeps the
@@ -1971,7 +2007,8 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             }
         }
         persistSession()
-        restoreFailure = restore(snapshot)
+        restoreFailure = restore(snapshot, wiring: flow.wiring)
+        if outputGroupsEnabled, restoreFailure == nil || restoredWithStop { flow.markSettingsPutBack(); persistSession() }
     }
 
     struct SystemSetupApplyError: LocalizedError {

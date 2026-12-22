@@ -401,6 +401,93 @@ final class OutputGroupTransportTests: XCTestCase {
         XCTAssertTrue(rig.engine.lastErrorDescription?.contains("Re-measure offset") == true)
     }
 
+    // MARK: Leaving a group while it plays (S6b, G31 and G33)
+
+    private static func stereoRouting(on uid: String) -> SpeakerRoutingConfiguration {
+        SpeakerRoutingTemplate.mainsPlusSub.build(
+            mains: [.init(lane: 0, name: "Left", endpoints: [PhysicalOutputEndpoint(deviceUID: uid, channelIndex: 0)]),
+                    .init(lane: 1, name: "Right", endpoints: [PhysicalOutputEndpoint(deviceUID: uid, channelIndex: 1)])],
+            subs: [])!
+    }
+
+    private func removing(_ uid: String, _ profiles: ProductProfileController) throws {
+        var document = try XCTUnwrap(profiles.selectedOutputSetupDocument())
+        document.group = document.group.removing(uid)
+        try profiles.replaceSelectedOutputSetupDocument(document)
+    }
+
+    func testLeavingAPlayingGroupRebuildsOnTheDeviceLeftOrIsRefused() async throws {
+        for leader in ["main", "sat"] {
+            let rig = try makeRig(
+                devices: [Self.device(10, "main", rate: 48_000), Self.device(11, "sat", rate: 48_000)], leader: leader)
+            defer { finish(rig) }
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("E39-leave-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let profiles = ProductProfileController(engine: rig.engine, storageURL: root.appendingPathComponent("p.json"))
+            var routing = Self.stereoRouting(on: leader)
+            routing.outputGroup = Self.group(["main", "sat"], leader: leader)
+            try rig.engine.replaceSpeakerRoutingConfiguration(routing)
+            rig.engine.setOutputGroup(routing.outputGroup)
+            try rig.engine.start()
+            XCTAssertEqual(rig.engine.outputGroupReferenceUID, leader)
+            let other = leader == "main" ? "sat" : "main"
+            if leader == "sat" {
+                XCTAssertThrowsError(try removing(other, profiles)) { XCTAssertEqual($0 as? RemainingOutputIssue, .stopFirst("sat")) }
+                XCTAssertEqual(rig.engine.outputGroupReferenceUID, leader, "nothing changed")
+                XCTAssertEqual(rig.engine.speakerRoutingConfiguration, routing)
+                try? await Task.sleep(for: .milliseconds(120))
+                XCTAssertEqual(rig.requests.all.count, 1, "and the group keeps playing")
+                XCTAssertEqual(rig.engine.lifecycleState, .running)
+                rig.engine.stop(cause: .stop)
+                try removing(other, profiles)
+                try rig.engine.start()
+            } else {
+                try removing(other, profiles)
+                await until("rebuilt") { rig.requests.all.count == 2 && rig.engine.lifecycleState == .running }
+            }
+            XCTAssertNil(rig.engine.activeOutputGroup, leader)
+            XCTAssertEqual(rig.engine.routeConfiguration.selectedOutputUID, leader)
+            XCTAssertEqual(rig.requests.all.last?.output.uid, leader)
+        }
+    }
+
+    /// A playing group refuses a change of its bass switch; the applier then leaves everything as it was, and stopping
+    /// first works.
+    func testARefusedLeaveWhilePlayingChangesNothingAndARetryAfterStoppingWorks() throws {
+        let rig = try makeRig(devices: [Self.device(10, "main", rate: 48_000), Self.device(11, "sat", rate: 48_000)])
+        defer { finish(rig) }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("E39-leave-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let profiles = ProductProfileController(engine: rig.engine, storageURL: root.appendingPathComponent("p.json"))
+        let speakers = [ArrangedSpeaker(role: .frontLeft, feed: .direct(PhysicalOutputEndpoint(deviceUID: "main", channelIndex: 0))),
+                        ArrangedSpeaker(role: .frontRight, feed: .direct(PhysicalOutputEndpoint(deviceUID: "main", channelIndex: 1)))]
+        let one = SystemArrangement(outputs: SystemOutputs(deviceUID: "main", detectedChannelCount: 4, channelsInUse: 2), speakers: speakers)
+        var both = one
+        both.outputs.group = Self.group(["main", "sat"], leader: "main")
+        both.bass = .dspToSubOutputs
+        both.subwooferCount = 1
+        both.subOutputs = [PhysicalOutputEndpoint(deviceUID: "sat", channelIndex: 0)]
+        func apply(_ arrangement: SystemArrangement) throws {
+            let base = profiles.captureSystemState()
+            try SystemArrangementApplier.apply(
+                arrangement, base: base, topologyPreset: SystemSetupTopologyPreset.current(from: base), profiles: profiles, engine: rig.engine)
+        }
+        try rig.engine.replaceSpeakerRoutingConfiguration(nil)
+        try apply(both)
+        try rig.engine.start()
+        let wiring = rig.engine.wiringRecord
+        let bass = rig.engine.bassManagementConfiguration
+        XCTAssertThrowsError(try apply(one))
+        XCTAssertEqual(rig.engine.wiringRecord, wiring)
+        XCTAssertEqual(rig.engine.bassManagementConfiguration, bass)
+        XCTAssertEqual(profiles.selectedSystemProfile?.state.systemArrangement, both)
+        XCTAssertEqual(rig.engine.lifecycleState, .running)
+        rig.engine.stop(cause: .stop)
+        try apply(one)
+        XCTAssertNil(rig.engine.activeOutputGroup)
+        XCTAssertNil(rig.engine.speakerRoutingConfiguration)
+    }
+
     // MARK: Flags off
 
     func testFlagOffKeepsE37KeepPlayingAndTheSelectedOutputAsReference() throws {

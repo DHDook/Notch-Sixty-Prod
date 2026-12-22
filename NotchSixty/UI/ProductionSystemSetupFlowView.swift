@@ -71,11 +71,11 @@ struct ProductionSystemSetupFlowView: View {
         } message: {
             Text("Your measurements and choices will be thrown away and your earlier settings put back. To keep them, use Close and continue later.")
         }
-        .alert("Your earlier settings were not put back", isPresented: Binding(
+        .alert(model.restoredWithStop ? "Processing was stopped" : "Your earlier settings were not put back", isPresented: Binding(
             get: { model.restoreFailure != nil }, set: { _ in })) {
             Button("OK") { model.restoreFailure = nil; dismiss() }
         } message: {
-            Text((model.restoreFailure ?? "") + " Check the Speakers and Room pages before you carry on.")
+            Text((model.restoreFailure ?? "") + (model.restoredWithStop ? "" : " Check the Speakers and Room pages before you carry on."))
         }
     }
 
