@@ -12,12 +12,12 @@ final class RoomConsumerAdoptionTests: XCTestCase {
     private var root: URL!
     private var defaults: UserDefaults!
 
-    override func setUpWithError() throws {
+    override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("adopt-\(UUID().uuidString)", isDirectory: true)
         defaults = UserDefaults(suiteName: "adopt-\(UUID().uuidString)")
     }
 
-    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: root) }
+    override func tearDown() async throws { try? FileManager.default.removeItem(at: root) }
 
     private func spectrum(_ db: Double) -> [AmbientSpectrumBand] {
         (0..<64).map { i in

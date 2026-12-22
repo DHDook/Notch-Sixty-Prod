@@ -15,9 +15,8 @@ final class HeadphonePageSupportTests: XCTestCase {
         try requireGraduated(.headphonesPage, because: "e13.headphones-page is graduated; flag-on cases skip when graduated flags are forced off")
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         flags.resetOverrides()
-        super.tearDown()
     }
 
     private static let rates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]

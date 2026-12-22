@@ -10,14 +10,12 @@ import XCTest
 /// Graduated means available: nothing here arms anything.
 @MainActor
 final class DesignLanguageGraduationTests: XCTestCase {
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
         FeatureFlags().resetOverrides()
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         FeatureFlags().resetOverrides()
-        super.tearDown()
     }
 
     private func skipWhenGraduatedFlagsAreForcedOff() throws {

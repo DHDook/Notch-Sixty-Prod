@@ -554,7 +554,7 @@ private struct PluginRackSlotRow: View {
     let canMoveUp: Bool
     let canMoveDown: Bool
     let onAdd: () -> Void
-    let onBypassChange: (Bool) -> Void
+    let onBypassChange: @MainActor @Sendable (Bool) -> Void
     let onWetDryCommit: (Double) -> Void
     let onMoveUp: () -> Void
     let onMoveDown: () -> Void
@@ -581,7 +581,7 @@ private struct PluginRackSlotRow: View {
         canMoveUp: Bool,
         canMoveDown: Bool,
         onAdd: @escaping () -> Void,
-        onBypassChange: @escaping (Bool) -> Void,
+        onBypassChange: @escaping @MainActor @Sendable (Bool) -> Void,
         onWetDryCommit: @escaping (Double) -> Void,
         onMoveUp: @escaping () -> Void,
         onMoveDown: @escaping () -> Void,

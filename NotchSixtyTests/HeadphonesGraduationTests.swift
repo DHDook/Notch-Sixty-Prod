@@ -9,14 +9,12 @@ import XCTest
 final class HeadphonesGraduationTests: XCTestCase {
     private let flags = FeatureFlags()
 
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
         flags.resetOverrides()
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         flags.resetOverrides()
-        super.tearDown()
     }
 
     private func skipWhenGraduatedFlagsAreForcedOff() throws {

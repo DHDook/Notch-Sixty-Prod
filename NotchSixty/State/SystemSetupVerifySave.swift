@@ -28,7 +28,7 @@ enum SystemSetupVerificationError: Error, Equatable, LocalizedError {
 /// Measures the main seat again through the live graph after the correction is applied, and returns
 /// the predicted-against-measured evidence. The real implementation wraps E10 S8's verifier.
 @MainActor
-protocol SystemSetupPostApplyMeasuring: AnyObject {
+protocol SystemSetupPostApplyMeasuring: AnyObject, Sendable {
     func measureMainSeat(predictedErrorDB: Double, sampleRate: Double) async throws -> SystemSetupVerificationReport
 }
 

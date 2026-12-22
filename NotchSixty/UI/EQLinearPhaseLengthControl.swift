@@ -45,7 +45,7 @@ struct EQLinearPhaseLengthControl: View {
     let engine: AudioIOEngine
     let configuration: StereoEQConfiguration
     let sampleRate: Double
-    let choose: (EQLinearPhaseLength) -> Void
+    let choose: @MainActor @Sendable (EQLinearPhaseLength) -> Void
 
     var body: some View {
         let readout = EQLinearPhaseLengthReadout.make(

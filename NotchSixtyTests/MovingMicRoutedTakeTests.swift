@@ -11,14 +11,12 @@ final class MovingMicRoutedTakeTests: XCTestCase {
     private static let crossoverHz = 2_500.0
     private let flags = FeatureFlags()
 
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
         flags.setEnabled(false, for: .activeCommissioning)  // no commissioning hold on the first start
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         flags.resetOverrides()
-        super.tearDown()
     }
 
     private func ep(_ i: UInt32) -> PhysicalOutputEndpoint { PhysicalOutputEndpoint(deviceUID: "fixture", channelIndex: i) }

@@ -11,15 +11,13 @@ final class SpeakerCrossfeedCardTests: XCTestCase {
     private let flags = FeatureFlags()
     private var root: URL!
 
-    override func setUpWithError() throws {
-        try super.setUpWithError()
+    override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("crossfeed-\(UUID().uuidString)")
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         flags.resetOverrides()
         try? FileManager.default.removeItem(at: root)
-        super.tearDown()
     }
 
     private func makePage(size: CGSize = CGSize(width: 1_280, height: 2_400)) -> (AudioIOEngine, HostedPage) {

@@ -15,12 +15,11 @@ final class ProcessingOffBinauralHoldTests: XCTestCase {
     private var hosts: [UnifiedGraphHost] = []
     private var bridges: [UnsafeMutablePointer<N60BinauralHeadphoneBridge>] = []
 
-    override func tearDown() {
+    override func tearDown() async throws {
         bridges.forEach { N60BinauralHeadphoneBridgeDestroy($0) }
         bridges.removeAll()
         hosts.forEach { $0.release() }
         hosts.removeAll()
-        super.tearDown()
     }
 
     // MARK: Fixture

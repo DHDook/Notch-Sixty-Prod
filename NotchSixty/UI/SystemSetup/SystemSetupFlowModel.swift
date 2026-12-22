@@ -1509,7 +1509,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
             var outcome: Result<SystemSetupVerificationReport, Error>
             do {
                 let report = try await withThrowingTaskGroup(of: SystemSetupVerificationReport.self) { group in
-                    group.addTask { @MainActor in
+                    group.addTask {
                         try await verifier.measureMainSeat(predictedErrorDB: predicted, sampleRate: rate)
                     }
                     group.addTask {

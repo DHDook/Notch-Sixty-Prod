@@ -15,17 +15,15 @@ final class DesignSizesTests: XCTestCase {
     static let minimumPageWidth: CGFloat = 780
     static let longerTextWidth: CGFloat = 780 / 1.4
 
-    override func setUpWithError() throws {
-        try super.setUpWithError()
+    override func setUp() async throws {
         try requireGraduated(.designLanguage)
         let flags = FeatureFlags()
         flags.setEnabled(true, for: .designLanguage)
         flags.setEnabled(true, for: .activeAcousticsPage)
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         FeatureFlags().resetOverrides()
-        super.tearDown()
     }
 
     /// Every sidebar page (and every Active Acoustics tab), built the way the shell builds it.

@@ -14,7 +14,7 @@ import Foundation
 ///
 /// Main-thread only; it never touches the audio engine's realtime side.
 @MainActor
-final class EditHistory<State: Equatable> {
+final class EditHistory<State: Equatable & Sendable> {
     static var depth: Int { 100 }
     static var coalescingWindow: TimeInterval { 0.75 }
 

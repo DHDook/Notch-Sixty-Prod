@@ -51,8 +51,8 @@ final class MovingMicCaptureController: ObservableObject {
 
     private let environment: MovingMicCaptureEnvironment
     private let monitor: MovingMicMonitoring
-    private let hop: (@escaping @MainActor () -> Void) -> Void
-    private let schedule: (Double, @escaping @MainActor () -> Void) -> Void
+    private let hop: (@escaping @MainActor @Sendable () -> Void) -> Void
+    private let schedule: (Double, @escaping @MainActor @Sendable () -> Void) -> Void
     private var sink: MovingMicCaptureSink?
     private var playback: MovingMicPlayback?
     private var outputToken: AnyObject?
@@ -62,10 +62,10 @@ final class MovingMicCaptureController: ObservableObject {
     private var plannedLanes: [Int] = []
 
     init(mode: Mode, environment: MovingMicCaptureEnvironment, monitor: MovingMicMonitoring,
-         hop: @escaping (@escaping @MainActor () -> Void) -> Void = { work in
+         hop: @escaping (@escaping @MainActor @Sendable () -> Void) -> Void = { work in
              DispatchQueue.main.async { MainActor.assumeIsolated { work() } }
          },
-         schedule: @escaping (Double, @escaping @MainActor () -> Void) -> Void = { seconds, work in
+         schedule: @escaping (Double, @escaping @MainActor @Sendable () -> Void) -> Void = { seconds, work in
              DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { MainActor.assumeIsolated { work() } }
          }) {
         self.mode = mode

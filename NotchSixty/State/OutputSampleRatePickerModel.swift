@@ -37,7 +37,7 @@ final class OutputSampleRatePickerModel {
         rates = (try? controller.availableRates(deviceID: newID)) ?? []
         refreshCurrent()
         observation = controller.observeNominalRate(deviceID: newID) { [weak self] in
-            Task { @MainActor in self?.refreshCurrent() }
+            Task { @MainActor [weak self] in self?.refreshCurrent() }
         }
     }
 
@@ -64,7 +64,7 @@ final class OutputSampleRatePickerModel {
         queue.async { [weak self] in
             let failure: String?
             do { try controller.setNominalRate(rate, deviceID: deviceID); failure = nil } catch { failure = error.localizedDescription }
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated { self?.finishSetting(failure: failure, generation: stamp) }
             }
         }

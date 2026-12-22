@@ -7,21 +7,15 @@ import XCTest
 /// display minus the menu bar and Dock) lays every control inside the page width, so nothing needs horizontal scrolling.
 @MainActor
 final class EqualizerScreenFitTests: XCTestCase {
-    override func setUpWithError() throws {
-        try super.setUpWithError()
-        try requireGraduated(.eqPageEnhancements, because: "the flags-off matrix forces e33.page-enhancements off")
-    }
-
     private let flags = FeatureFlags()
 
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
+        try requireGraduated(.eqPageEnhancements, because: "the flags-off matrix forces e33.page-enhancements off")
         flags.setEnabled(true, for: .eqPageEnhancements)
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         flags.resetOverrides()
-        super.tearDown()
     }
 
     private func assertFits(width: CGFloat, height: CGFloat, file: StaticString = #filePath, line: UInt = #line) {

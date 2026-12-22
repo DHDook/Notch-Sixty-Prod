@@ -20,9 +20,8 @@ final class E33PageViewTests: XCTestCase {
 
     private let flags = FeatureFlags()
 
-    override func tearDown() {
+    override func tearDown() async throws {
         flags.resetOverrides()
-        super.tearDown()
     }
 
     /// The bitmap of `view` hosted at `size`, after layout and a short run loop turn.

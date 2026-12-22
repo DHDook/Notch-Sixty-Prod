@@ -250,7 +250,7 @@ final class ProductionAnalysisWorker: @unchecked Sendable {
         if !keepsStereoViews, wantsLoudness || wantsMeters || wantsRTA || wantsSpectrogram || wantsBits {
             sanitized &= ~UInt32(N60_ANALYSIS_DEMAND_STEREO)
         }
-        queue.async { [weak self] in
+        queue.async { [weak self, sanitized, requestedView] in
             guard let self, !self.stopped else { return }
             let viewChanged = self.analysisView != requestedView
             let changed = self.demandMask != sanitized || self.sampleRate != sampleRate || viewChanged
@@ -484,7 +484,8 @@ final class ProductionAnalysisWorker: @unchecked Sendable {
 /// Drains the capture ring of an N-channel or binaural bridge every 50 ms and publishes BS.1770-4 readouts and, with
 /// E33 S17, the spectrum, RTA, spectrogram, analysis meters, bit activity and stereo views of the chosen View and pair.
 /// The owning session stops it before it destroys the bridge, because the worker reads the ring that the bridge owns.
-final class ProductionWideLoudnessWorker {
+/// `@unchecked Sendable`: every mutable field is touched only on `queue`, except `published`, which `snapshotLock` guards.
+final class ProductionWideLoudnessWorker: @unchecked Sendable {
     private static let drainFrames = 8_192
     private static let maxLapsPerTick = 32
 

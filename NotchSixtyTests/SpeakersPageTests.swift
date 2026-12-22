@@ -9,9 +9,8 @@ import XCTest
 final class SpeakersPageTests: XCTestCase {
     private let flags = FeatureFlags()
 
-    override func tearDown() {
+    override func tearDown() async throws {
         flags.resetOverrides()
-        super.tearDown()
     }
 
     // MARK: Owner line (G16)
