@@ -103,7 +103,11 @@ struct ProductionRoutingEditorView: View {
             fillMissingRolesAndProtection()
             Self.syncContext(model, engine: engine)
         }
-        .onChange(of: profiles.storedCrossoverBlock) { _, _ in fillMissingRolesAndProtection() }
+        .onChange(of: profiles.storedCrossoverBlock) { _, _ in
+            // G69: show the system that is selected now first; the editor may still hold the previous one's crossover.
+            model.revert(to: profiles.speakerRoutingForEditing ?? SpeakerRoutingConfiguration(enabled: false))
+            fillMissingRolesAndProtection()
+        }
         .confirmationDialog(
             "Lower the safe frequency?", isPresented: Binding(
                 get: { pendingSafe != nil }, set: { if !$0 { pendingSafe = nil } }),

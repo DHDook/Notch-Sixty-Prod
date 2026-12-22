@@ -664,6 +664,326 @@ final class StoredCrossoverTests: XCTestCase {
         XCTAssertEqual(second.builds.routings, [withSub])
     }
 
+    // MARK: What is saved can always be loaded again (G66, G67)
+
+    private func snapshotService(_ app: App) -> ConfigurationSnapshotService {
+        ConfigurationSnapshotService(
+            engine: app.engine, profiles: app.profiles,
+            store: ConfigurationSnapshotStore(url: root.appendingPathComponent("snapshots.json")))
+    }
+
+    /// Stereo mains on the DAC, with a subwoofer when `subs` is 1. A profile with subs is only valid with bass management on.
+    private static func deviceProfile(subs: UInt32 = 0) -> OutputDeviceProfileConfiguration {
+        func ep(_ channel: UInt32) -> PhysicalOutputEndpoint { PhysicalOutputEndpoint(deviceUID: "dac", channelIndex: channel) }
+        return OutputDeviceProfileConfiguration(
+            enabled: true, programLayout: .stereo,
+            speakerAssignments: [
+                SemanticSpeakerOutputAssignment(role: .frontLeft, destination: ep(0)),
+                SemanticSpeakerOutputAssignment(role: .frontRight, destination: ep(1)),
+            ],
+            subwooferAssignments: (0..<subs).map { PhysicalSubwooferOutputAssignment(index: $0, destination: ep(4 + $0)) })
+    }
+
+    private static func headphones() -> HeadphoneDeviceProfileConfiguration {
+        var headphones = HeadphoneDeviceProfileConfiguration()
+        headphones.enabled = true
+        headphones.outputDeviceUID = "dac"
+        headphones.name = "Pair"
+        return headphones
+    }
+
+    private static func bassOn() -> BassManagementConfiguration {
+        var bass = BassManagementConfiguration()
+        bass.enabled = true
+        return bass
+    }
+
+    /// The next launch: the system is still there and plays with its crossover.
+    private func assertPlaysWithItsCrossoverAfterRelaunch(
+        _ id: UUID?, _ label: String, file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        let next = try launch()
+        XCTAssertEqual(next.profiles.selectedSystemProfileID, id, "\(label): dropped at launch", file: file, line: line)
+        XCTAssertNil(next.profiles.lastErrorDescription, label, file: file, line: line)
+        XCTAssertEqual(next.engine.speakerRoutingConfiguration, Self.active, label, file: file, line: line)
+        do { try next.engine.start() } catch { XCTFail("\(label): \(error)", file: file, line: line) }
+        XCTAssertEqual(next.builds.routings, [Self.active], label, file: file, line: line)
+        next.engine.stop()
+    }
+
+    /// A crossover snapshot restored over a system that has since been given a device profile with a subwoofer.
+    func testASnapshotRestoredOverADeviceProfileSurvivesTheRelaunch() throws {
+        let app = try launch()
+        // Another system first in the list: what a launch falls back to when the selected one is dropped.
+        let id = app.profiles.saveCurrentSystemProfile(named: "Speakers")
+        try setCrossover(Self.active, in: app)
+        let snapshots = snapshotService(app)
+        let twoWay = snapshots.save(named: "Two way")
+        try setCrossover(nil, in: app)
+        try app.profiles.replaceSelectedSystemBassManagement(Self.bassOn())
+        try app.profiles.replaceSelectedSystemOutputDeviceProfile(Self.deviceProfile(subs: 1))
+        let withSub = snapshots.save(named: "With sub")
+
+        try snapshots.restore(twoWay.id)
+        XCTAssertNil(app.profiles.selectedSystemProfile?.state.outputDeviceProfile)
+        try assertPlaysWithItsCrossoverAfterRelaunch(id, "crossover")
+        // And back: the profile, its bass management and no crossover.
+        try snapshots.restore(withSub.id)
+        let back = try launch()
+        XCTAssertEqual(back.profiles.selectedSystemProfileID, id)
+        XCTAssertEqual(back.engine.outputDeviceProfileConfiguration, Self.deviceProfile(subs: 1))
+        XCTAssertEqual(back.engine.bassManagementConfiguration, Self.bassOn())
+        XCTAssertNil(back.engine.speakerRoutingConfiguration)
+        XCTAssertNil(back.profiles.storedCrossoverBlock)
+    }
+
+    /// The same for a legacy crossover, over a system that has since been given a device or a headphone profile.
+    func testALegacySnapshotRestoredOverAnotherProfileSurvivesTheRelaunch() throws {
+        for kind in ["device profile", "headphones"] {
+            try? FileManager.default.removeItem(at: root.appendingPathComponent("profiles.json"))
+            let app = try launch()
+            let id = app.profiles.saveCurrentSystemProfile(named: "Speakers")
+            let snapshots = snapshotService(app)
+            let (bass, legacy) = legacyTwoWay()
+            try app.profiles.replaceSelectedSystemBassManagement(bass)
+            try app.profiles.replaceSelectedSystemOutputRouting(legacy)
+            let twoWay = snapshots.save(named: "Legacy")
+            try app.profiles.replaceSelectedSystemOutputRouting(nil)
+            try app.profiles.replaceSelectedSystemBassManagement(BassManagementConfiguration())
+            if kind == "headphones" {
+                try app.profiles.replaceSelectedSystemHeadphoneDeviceProfile(Self.headphones())
+            } else {
+                try app.profiles.replaceSelectedSystemOutputDeviceProfile(Self.deviceProfile())
+            }
+
+            try snapshots.restore(twoWay.id)
+            let next = try launch()
+            XCTAssertEqual(next.profiles.selectedSystemProfileID, id, "\(kind): dropped at launch")
+            XCTAssertEqual(next.engine.multiOutputRoutingConfiguration, legacy, kind)
+            XCTAssertEqual(next.engine.bassManagementConfiguration, bass, kind)
+            XCTAssertNil(next.profiles.storedCrossoverBlock, kind)
+        }
+    }
+
+    /// The store cannot be written: the restore fails, and neither the engine nor the system keeps a part of it.
+    func testASnapshotRestoreThatCannotBeStoredChangesNothing() throws {
+        let app = try launch()
+        try setCrossover(Self.active, in: app)
+        let snapshots = snapshotService(app)
+        let twoWay = snapshots.save(named: "Two way")
+        try setCrossover(nil, in: app)
+        try app.profiles.replaceSelectedSystemBassManagement(Self.bassOn())
+        try app.profiles.replaceSelectedSystemOutputDeviceProfile(Self.deviceProfile(subs: 1))
+        let engineBefore = app.profiles.captureSystemState()
+        let storedBefore = app.profiles.selectedSystemProfile?.state
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path) }
+        XCTAssertThrowsError(try snapshots.restore(twoWay.id))
+        XCTAssertEqual(app.profiles.captureSystemState(), engineBefore)
+        XCTAssertEqual(app.profiles.selectedSystemProfile?.state, storedBefore)
+        XCTAssertNil(app.profiles.storedCrossoverBlock)
+    }
+
+    /// Deleting the selected system selects another without loading it, so the engine still holds the deleted one's parts.
+    func testSavingAfterADeleteNeverMixesTwoSystems() throws {
+        let app = try launch()
+        let kept = try XCTUnwrap(app.profiles.selectedSystemProfileID)
+        try setCrossover(Self.active, in: app)
+        _ = app.profiles.saveCurrentSystemProfile(named: "With sub")
+        try setCrossover(nil, in: app)
+        try app.profiles.replaceSelectedSystemBassManagement(Self.bassOn())
+        try app.profiles.replaceSelectedSystemOutputDeviceProfile(Self.deviceProfile(subs: 1))
+        app.profiles.deleteSelectedSystemProfile()
+        XCTAssertEqual(app.profiles.selectedSystemProfileID, kept)
+        let stored = app.profiles.selectedSystemProfile?.state
+
+        app.profiles.overwriteSelectedSystemProfile()
+        XCTAssertEqual(app.profiles.selectedSystemProfile?.state, stored, "nothing of the deleted system is saved")
+        XCTAssertTrue((app.profiles.lastErrorDescription ?? "").contains("is not loaded"), "and the user is told")
+        try assertPlaysWithItsCrossoverAfterRelaunch(kept, "Save")
+        let copy = app.profiles.saveCurrentSystemProfile(named: "Copy")
+        XCTAssertEqual(app.profiles.selectedSystemProfile?.state, stored)
+        try assertPlaysWithItsCrossoverAfterRelaunch(copy, "Save As")
+    }
+
+    /// A failed launch leaves a neutral engine. A Save then must not replace the system's other hardware settings.
+    func testSavingWhileBlockedKeepsEverythingTheSystemStores() throws {
+        let first = try launch()
+        try setCrossover(Self.active, in: first)
+        try first.profiles.replaceSelectedSystemOutputDeviceProfile(Self.deviceProfile())
+        var processing = SpeakerDriverProcessingConfiguration()
+        var high = SpeakerDriverBusProcessingConfiguration(bus: .leftHigh)
+        high.trimDB = -6
+        processing.replace(high)
+        try first.profiles.replaceSelectedSystemSpeakerDriverProcessing(processing)
+        let stored = first.profiles.selectedSystemProfile?.state
+        XCTAssertNotNil(stored?.speakerDriverProcessing)
+
+        let blocked = try launch(restore: false)
+        blocked.profiles.overwriteSelectedSystemProfile()
+        XCTAssertEqual(blocked.profiles.selectedSystemProfile?.state, stored)
+        _ = blocked.profiles.saveCurrentSystemProfile(named: "Copy")
+        XCTAssertEqual(blocked.profiles.selectedSystemProfile?.state, stored)
+    }
+
+    /// The one write path refuses any system the next launch would drop, whichever setter it comes from.
+    func testASystemTheNextLaunchWouldDropIsNeverStored() throws {
+        let app = try launch()
+        try setCrossover(Self.active, in: app)
+        let id = app.profiles.selectedSystemProfileID
+        let stored = app.profiles.selectedSystemProfile?.state
+        // Accepted by the engine, but a stored headphone profile must name its output.
+        var unnamed = Self.headphones()
+        unnamed.outputDeviceUID = nil
+        XCTAssertThrowsError(try app.profiles.replaceSelectedSystemHeadphoneDeviceProfile(unnamed))
+        XCTAssertEqual(app.profiles.selectedSystemProfile?.state, stored)
+        XCTAssertNotEqual(app.engine.headphoneDeviceProfileConfiguration?.enabled, true, "the engine is put back too")
+        // The same through a Save.
+        try app.engine.replaceHeadphoneDeviceProfileConfiguration(unnamed)
+        app.profiles.overwriteSelectedSystemProfile()
+        XCTAssertEqual(app.profiles.selectedSystemProfile?.state, stored)
+        XCTAssertNotNil(app.profiles.lastErrorDescription)
+        try assertPlaysWithItsCrossoverAfterRelaunch(id, "refused writes")
+    }
+
+    // MARK: Edits while the crossover is not loaded (G68, G69)
+
+    /// Every editor of the system's hardware is refused before it writes anything: no half of an edit is stored, and its
+    /// own rollback, which starts from the engine's neutral settings, changes nothing either.
+    func testEveryHardwareEditIsRefusedWholeWhileBlocked() throws {
+        let first = try launch()
+        try setCrossover(Self.active, in: first)
+        try first.profiles.replaceSelectedSystemOutputDeviceProfile(Self.deviceProfile())
+        let app = try launch(restore: false)
+        let stored = try XCTUnwrap(app.profiles.selectedSystemProfile?.state)
+        func check(_ label: String) {
+            XCTAssertEqual(app.profiles.selectedSystemProfile?.state, stored, label)
+            XCTAssertNil(app.engine.speakerRoutingConfiguration, "\(label): the crossover alone went to the engine")
+            XCTAssertThrowsError(try app.engine.start(), label) { assertBlocked($0) }
+        }
+        let base = app.profiles.captureSystemState()
+        let arrangement = SystemSetupArrangementPlanner.arrangement(
+            deviceUID: "dac", detectedChannelCount: 8, channelsInUse: 2, choices: SystemSetupSpeakerChoices())
+        XCTAssertThrowsError(try SystemArrangementApplier.apply(
+            arrangement, base: base, topologyPreset: SystemSetupTopologyPreset.current(from: base),
+            profiles: app.profiles, engine: app.engine)) { assertBlocked($0) }
+        check("arrangement")
+
+        let editor = SpeakersArrangementEditorModel(engine: app.engine, profiles: app.profiles)
+        editor.chooseBass(.dspToSubOutputs)
+        XCTAssertTrue((editor.message ?? "").contains("is not loaded"), editor.message ?? "no message")
+        check("Speakers page arrangement editor")
+
+        var document = try XCTUnwrap(app.profiles.selectedOutputSetupDocument(groupsEnabled: true))
+        document.routing = Self.routing(crossover: 3_000)
+        XCTAssertThrowsError(try app.profiles.replaceSelectedOutputSetupDocument(document, groupsEnabled: true)) {
+            assertBlocked($0)
+        }
+        check("Output Routing page")
+
+        XCTAssertThrowsError(try app.profiles.replaceSelectedSystemOutputDeviceProfile(nil)) { assertBlocked($0) }
+        XCTAssertThrowsError(try app.profiles.replaceSelectedSystemHeadphoneDeviceProfile(Self.headphones())) { assertBlocked($0) }
+        XCTAssertThrowsError(try app.profiles.editSelectedSystemHeadphoneList { _ in }) { assertBlocked($0) }
+        XCTAssertThrowsError(
+            try app.profiles.replaceSelectedSystemSpeakerDriverProcessing(SpeakerDriverProcessingConfiguration())) { assertBlocked($0) }
+        // A legacy routing wins over the stored crossover: switching one on would play these outputs without it.
+        let buses: [SpeakerOutputBus] = [.leftFullRange, .rightFullRange]
+        XCTAssertThrowsError(try app.profiles.replaceSelectedSystemOutputRouting(MultiOutputRoutingConfiguration(
+            enabled: true, routes: buses.enumerated().map { index, bus in
+                SpeakerOutputRoute(
+                    name: bus.displayName, bus: bus,
+                    destination: PhysicalOutputEndpoint(deviceUID: "dac", channelIndex: UInt32(index)))
+            }))) { assertBlocked($0) }
+        check("single settings")
+        // Loaded, the same edits work.
+        XCTAssertNil(app.profiles.loadStoredCrossoverAgain())
+        try app.profiles.replaceSelectedSystemOutputDeviceProfile(nil)
+        XCTAssertNil(app.profiles.selectedSystemProfile?.state.outputDeviceProfile)
+    }
+
+    func testFullSetupDoesNotBeginWhileBlocked() throws {
+        let rig = try OfflineSetupRig(rate: 48_000)
+        defer { rig.tearDown() }
+        try rig.profiles.replaceSelectedSystemSpeakerRouting(Self.routing(device: OfflineSetupRig.outputUID))
+        // A saved, unfinished run must not be thrown away by the refusal.
+        rig.model.begin()
+        XCTAssertTrue(rig.model.isRunning, rig.model.message ?? "")
+        rig.model.closeForLater()
+        func reopened() -> SystemSetupFlowModel {
+            SystemSetupFlowModel(
+                engine: rig.engine, profiles: rig.profiles, microphone: rig.microphone, calibration: rig.calibration,
+                sessions: SystemSetupSessionStore(directory: rig.root.appendingPathComponent("sessions")),
+                roomProjectsDirectory: rig.root.appendingPathComponent("RoomCorrection"),
+                abxDirectory: rig.root.appendingPathComponent("ABX"), abxSwitchHold: 0)
+        }
+        let stored = rig.profiles.selectedSystemProfile?.state
+        let loaded = rig.engine.speakerRoutingConfiguration
+        rig.engine.transport.setSpeakerRoutingConfiguration(nil)
+        XCTAssertNotNil(rig.profiles.storedCrossoverBlock)
+        for preset in [SystemSetupPreset.full, .simple] {
+            let model = reopened()
+            model.begin(preset: preset)
+            XCTAssertFalse(model.isRunning)
+            XCTAssertTrue((model.message ?? "").contains("is not loaded"), model.message ?? "no message")
+            XCTAssertEqual(rig.profiles.selectedSystemProfile?.state, stored)
+        }
+        rig.engine.transport.setSpeakerRoutingConfiguration(loaded)
+        let model = reopened()
+        model.begin()
+        XCTAssertEqual(model.message, "Resumed where you left off.")
+        model.cancel()
+    }
+
+    /// The open editor still shows the first system when the second is loaded; its roles and limiters must be filled in
+    /// on the second one's crossover, not the first's.
+    func testAnOpenEditorNeverWritesOneSystemsCrossoverIntoAnother() throws {
+        try requireGraduated(.activeCommissioning)
+        func editor(_ app: App) -> HostedPage {
+            let page = HostedPage(
+                ProductionRoutingEditorView(engine: app.engine, profiles: app.profiles).frame(width: 1_000),
+                size: CGSize(width: 1_000, height: 3_000))
+            page.settle(0.4)
+            return page
+        }
+        let first = try launch()
+        let second = try XCTUnwrap(first.profiles.selectedSystemProfileID)
+        try setCrossover(Self.routing(crossover: 3_000), in: first)
+        withExtendedLifetime(editor(first)) {}  // fills in what it needs, so nothing is left to change
+        let stored = try XCTUnwrap(first.profiles.selectedSystemProfile?.state.speakerRouting)
+        _ = first.profiles.saveCurrentSystemProfile(named: "Blocked")
+        try first.profiles.replaceSelectedSystemSpeakerRouting(Self.active)
+
+        let app = try launch(restore: false)
+        XCTAssertNotNil(app.profiles.storedCrossoverBlock)
+        let page = editor(app)
+        XCTAssertEqual(app.profiles.selectSystemProfile(second), .applied)
+        page.settle(0.4)
+        XCTAssertEqual(app.profiles.selectedSystemProfile?.state.speakerRouting, stored)
+        XCTAssertEqual(app.engine.speakerRoutingConfiguration, stored)
+        withExtendedLifetime(page) {}
+    }
+
+    /// The system names another output, which can only change while stopped. The refusal must not stop playback or load it.
+    func testARestoreThatNeedsAnotherOutputIsRefusedWithoutStoppingPlayback() throws {
+        let app = try launch()
+        try setCrossover(Self.active, in: app)
+        app.profiles.useSelectedSystem(for: OutputKey(deviceUID: "other"))
+        _ = app.profiles.saveCurrentSystemProfile(named: "Second")
+        let playing = Self.routing(crossover: 3_000)
+        try setCrossover(playing, in: app)
+        try app.engine.start()
+        app.profiles.deleteSelectedSystemProfile()
+        var restarts = 0
+        app.engine.transport.setupChangeRestart = { restarts += 1 }
+        XCTAssertThrowsError(try app.profiles.applySelectedLayersNow()) {
+            guard case ProductProfileError.outputChangeRequiresIdle = $0 else { return XCTFail("\($0)") }
+        }
+        XCTAssertEqual(app.engine.lifecycleState, .running)
+        XCTAssertEqual(app.engine.routeConfiguration.selectedOutputUID, "dac")
+        XCTAssertEqual(app.engine.speakerRoutingConfiguration, playing)
+        XCTAssertEqual(restarts, 0)
+    }
+
     /// Earlier versions kept the routing migrated from a legacy one after it was switched off, and never applied it.
     func testALeftoverRoutingInAnOlderFileIsNotApplied() throws {
         let app = try launch()

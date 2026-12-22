@@ -91,15 +91,12 @@ extension ProductProfileController {
         return state.activeSpeakerRouting
     }
 
-    /// The live state to store on a Save. While the stored crossover is missing from the engine, saving keeps it and the
-    /// bass management it reads: a Save must never be what loses it.
+    /// The state to store on a Save As. While the stored crossover is missing, the engine holds neutral settings or
+    /// another system's, so the copy is of what the selected system stores, whole: mixing the two could make a system the
+    /// next launch drops (G67).
     func systemStateForSaving() -> PlaybackSystemState {
-        var state = captureSystemState()
-        guard storedCrossoverBlock != nil, let saved = selectedSystemProfile?.state else { return state }
-        state.outputRouting = saved.outputRouting
-        state.bassManagement = saved.bassManagement
-        state.speakerRouting = saved.speakerRouting
-        return state
+        guard storedCrossoverBlock != nil, let saved = selectedSystemProfile?.state else { return captureSystemState() }
+        return saved
     }
 
     /// The Speakers page's first way out of a block: loads the selected system again. Returns why it was refused, or nil.
@@ -117,7 +114,7 @@ extension ProductProfileController {
         if selectedSystemProfile?.state.legacyCrossover != nil {
             var routing = selectedSystemProfile?.state.outputRouting
             routing?.enabled = false
-            try replaceSelectedSystemOutputRouting(routing)
+            try replaceSelectedSystemOutputRouting(routing, removingMissingCrossover: true)
         } else {
             try replaceSelectedSystemSpeakerRouting(nil, removingMissingCrossover: true)
         }

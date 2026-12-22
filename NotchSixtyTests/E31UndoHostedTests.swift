@@ -71,7 +71,8 @@ final class E31UndoHostedTests: XCTestCase {
             func edit(_ change: (inout RoutedWay) -> Void) throws {
                 var routing = try XCTUnwrap(engine.speakerRoutingConfiguration)
                 change(&routing.speakers[1].ways[1])
-                try engine.replaceSpeakerRoutingConfiguration(routing)
+                // The path every production edit uses: it stores the routing with the system as well (E39 S6d).
+                try profiles.replaceSelectedSystemSpeakerRouting(routing)
                 page.settle()
                 XCTAssertTrue(graph.waitForDeferredBuilds())
             }

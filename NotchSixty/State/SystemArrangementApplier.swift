@@ -13,6 +13,8 @@ enum SystemArrangementApplier {
         profiles: ProductProfileController, engine: AudioIOEngine,
         allowsOutputGroups: Bool? = nil
     ) throws {
+        // E39 S6d (G68): before the first write, so no half of an arrangement is stored.
+        if let block = profiles.storedCrossoverBlock { throw block }
         let allowsOutputGroups = allowsOutputGroups ?? FeatureFlags().isEnabled(.multiDAC)
         let compiled: CompiledArrangement
         switch SystemArrangementCompiler.compile(

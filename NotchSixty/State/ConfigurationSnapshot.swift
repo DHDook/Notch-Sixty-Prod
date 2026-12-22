@@ -300,16 +300,19 @@ final class ConfigurationSnapshotService: ObservableObject {
 
     private func performRestore(_ snapshot: ConfigurationSnapshot, system: PlaybackSystemState) throws -> ConfigurationSnapshot {
         let before = capture(name: "Before restoring \(snapshot.name)", automatic: true)
-        let previousRouting = engine.speakerRoutingConfiguration
+        let previousSystem = profiles.captureSystemState()
+        let stored = profiles.selectedSystemProfile?.state
         store.add(before)
         do {
             try profiles.applyConfigurationSnapshot(content: snapshot.content, system: system)
             do {
                 try profiles.replaceSelectedSystemSpeakerRouting(
                     snapshot.system.speakerRouting, removingMissingCrossover: true)
-                try profiles.storeRestoredOutputWiring()
+                if let stored { try profiles.storeRestoredOutputWiring(replacing: stored) }
             } catch {
-                try? profiles.replaceSelectedSystemSpeakerRouting(previousRouting, removingMissingCrossover: true)
+                // Nothing is changed by a restore that fails: the engine first, then what the system stored.
+                try? profiles.applyConfigurationSnapshot(content: before.content, system: previousSystem)
+                if let stored { profiles.putBackSelectedSystem(stored) }
                 throw error
             }
         } catch {

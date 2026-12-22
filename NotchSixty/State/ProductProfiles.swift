@@ -905,6 +905,7 @@ enum ProductProfileError: Error, LocalizedError {
     case invalidBackupSnapshot
     case backupRestoreRequiresIdle
     case hardwareMappingRequired(profile: String)
+    case systemCannotReload(profile: String)
 
     var errorDescription: String? {
         switch self {
@@ -920,6 +921,9 @@ enum ProductProfileError: Error, LocalizedError {
             return "The backup contains invalid or internally inconsistent profile data."
         case .backupRestoreRequiresIdle:
             return "Stop audio processing before restoring a Notch Sixty backup."
+        case .systemCannotReload(let profile):
+            return "\u{201C}\(profile)\u{201D} was not saved: its outputs, bass management and headphone settings do not fit"
+                + " together, so it could not be loaded again."
         case .hardwareMappingRequired(let profile):
             return "\(profile) was restored from a backup and still references hardware that is not available on this Mac. Review its output mapping before activation."
         }
@@ -1760,6 +1764,11 @@ final class ProductProfileController: ObservableObject {
             name: uniqueSystemName(proposedName),
             state: systemStateForSaving()
         )
+        // E39 S6d (G67): a system the next launch would drop is not added; the selected one stays.
+        do { try Self.requireReloadable([profile]) } catch {
+            lastErrorDescription = error.localizedDescription
+            return selectedSystemProfileID ?? profile.id
+        }
         systemProfiles.append(profile)
         selectedSystemProfileID = profile.id
         lastErrorDescription = nil
@@ -1770,10 +1779,21 @@ final class ProductProfileController: ObservableObject {
     func overwriteSelectedSystemProfile() {
         guard let selectedSystemProfileID,
               let index = systemProfiles.firstIndex(where: { $0.id == selectedSystemProfileID }) else { return }
+        // E39 S6d (G67): the engine holds none of this system while its crossover is not loaded, so there is nothing to save.
+        if let block = storedCrossoverBlock {
+            lastErrorDescription = block.localizedDescription
+            return
+        }
         let association = systemProfiles[index].state.associatedOutputUID
         var state = systemStateForSaving()
         state.associatedOutputUID = association
-        systemProfiles[index].state = state
+        var saved = systemProfiles[index]
+        saved.state = state
+        do { try Self.requireReloadable([saved]) } catch {
+            lastErrorDescription = error.localizedDescription
+            return
+        }
+        systemProfiles[index] = saved
         hardwareMappingRequirements.removeAll {
             $0.systemProfileID == selectedSystemProfileID
         }
@@ -1876,12 +1896,14 @@ final class ProductProfileController: ObservableObject {
     func systemProfileName(for id: UUID) -> String? { systemProfiles.first { $0.id == id }?.name }
 
     func replaceSelectedSystemOutputRouting(
-        _ configuration: MultiOutputRoutingConfiguration?
+        _ configuration: MultiOutputRoutingConfiguration?, removingMissingCrossover: Bool = false
     ) throws {
         guard let selectedSystemProfileID,
               let index = systemProfiles.firstIndex(where: { $0.id == selectedSystemProfileID }) else {
             throw ProductProfileError.selectedSystemProfileRequired
         }
+        // E39 S6d (G68): refused whole while the stored crossover is not loaded; see `storedCrossoverBlock`.
+        if !removingMissingCrossover, let block = storedCrossoverBlock { throw block }
         if let configuration { try configuration.validateStructure() }
         if configuration?.enabled == true,
            systemProfiles[index].state.outputDeviceProfile?.enabled == true {
@@ -1941,23 +1963,32 @@ final class ProductProfileController: ObservableObject {
         }
     }
 
-    /// E39 S6d: after a snapshot restore the selected system stores the output wiring that now plays: the legacy routing,
-    /// and the bass management a routing reads. Otherwise the next launch would load another wiring than the restored one.
-    func storeRestoredOutputWiring() throws {
+    /// E39 S6d (G66): after a snapshot restore the selected system stores all the output wiring that now plays, in one
+    /// write, when a routing is or was in use. The parts must fit together or the next launch drops the system.
+    /// `stored` is what the system stored before the restore; all of it is put back when this fails.
+    func storeRestoredOutputWiring(replacing stored: PlaybackSystemState) throws {
         guard let index = systemProfiles.firstIndex(where: { $0.id == selectedSystemProfileID }) else { return }
-        let previous = systemProfiles[index].state
         let live = captureSystemState()
-        let routed = live.outputRouting?.enabled == true || live.speakerRouting?.enabled == true
-        guard previous.outputRouting?.enabled == true || routed,
-              previous.outputRouting != live.outputRouting || (routed && previous.bassManagement != live.bassManagement)
+        guard [stored, live].contains(where: { $0.outputRouting?.enabled == true || $0.speakerRouting?.enabled == true })
         else { return }
-        systemProfiles[index].state.outputRouting = live.outputRouting
-        systemProfiles[index].state.bassManagement = live.bassManagement
-        systemProfiles[index].state.speakerRouting = live.speakerRouting
-        do { try persistThrowing() } catch {
-            systemProfiles[index].state = previous
-            throw error
-        }
+        var state = systemProfiles[index].state
+        state.outputRouting = live.outputRouting
+        state.bassManagement = live.bassManagement
+        state.speakerRouting = live.speakerRouting
+        state.outputDeviceProfile = live.outputDeviceProfile
+        state.headphoneDeviceProfile = live.headphoneDeviceProfile
+        state.speakerDriverProcessing = live.speakerDriverProcessing
+        guard state != systemProfiles[index].state else { return }
+        systemProfiles[index].state = state
+        try persistThrowing()
+    }
+
+    /// Puts back what the selected system stored before a snapshot restore that failed.
+    func putBackSelectedSystem(_ stored: PlaybackSystemState) {
+        guard let index = systemProfiles.firstIndex(where: { $0.id == selectedSystemProfileID }),
+              systemProfiles[index].state != stored else { return }
+        systemProfiles[index].state = stored
+        persist()
     }
 
     func replaceSelectedSystemOutputDeviceProfile(
@@ -1967,6 +1998,8 @@ final class ProductProfileController: ObservableObject {
               let index = systemProfiles.firstIndex(where: { $0.id == selectedSystemProfileID }) else {
             throw ProductProfileError.selectedSystemProfileRequired
         }
+        // E39 S6d (G68): refused whole while the stored crossover is not loaded; see `storedCrossoverBlock`.
+        if let block = storedCrossoverBlock { throw block }
         if configuration?.enabled == true {
             try configuration?.validateStructure(
                 bassManagementEnabled: systemProfiles[index].state.bassManagement.enabled
@@ -2000,11 +2033,13 @@ final class ProductProfileController: ObservableObject {
         guard let selectedSystemProfileID,
               let index = systemProfiles.firstIndex(where: { $0.id == selectedSystemProfileID }),
               var profile = systemProfiles[index].state.outputDeviceProfile else { return }
+        let previous = systemProfiles[index].state
         profile.deviceOffsets = table
         systemProfiles[index].state.outputDeviceProfile = profile
         do {
             try persistThrowing()
         } catch {
+            systemProfiles[index].state = previous
             lastErrorDescription = error.localizedDescription
         }
     }
@@ -2019,6 +2054,8 @@ final class ProductProfileController: ObservableObject {
               let index = systemProfiles.firstIndex(where: { $0.id == selectedSystemProfileID }) else {
             throw ProductProfileError.selectedSystemProfileRequired
         }
+        // E39 S6d (G68): refused whole while the stored crossover is not loaded; see `storedCrossoverBlock`.
+        if let block = storedCrossoverBlock { throw block }
         if configuration?.enabled == true {
             if systemProfiles[index].state.outputDeviceProfile?.enabled == true {
                 throw HeadphoneDeviceProfileError.speakerProfileConflict
@@ -2070,6 +2107,8 @@ final class ProductProfileController: ObservableObject {
               let index = systemProfiles.firstIndex(where: { $0.id == selectedSystemProfileID }) else {
             throw ProductProfileError.selectedSystemProfileRequired
         }
+        // E39 S6d (G68): refused whole while the stored crossover is not loaded; see `storedCrossoverBlock`.
+        if let block = storedCrossoverBlock { throw block }
         let previousState = systemProfiles[index].state
         var list = previousState.headphoneList
             ?? HeadphoneList.migrating(previousState.headphoneDeviceProfile) ?? HeadphoneList()
@@ -2111,6 +2150,8 @@ final class ProductProfileController: ObservableObject {
               let index = systemProfiles.firstIndex(where: { $0.id == selectedSystemProfileID }) else {
             throw ProductProfileError.selectedSystemProfileRequired
         }
+        // E39 S6d (G68): refused whole while the stored crossover is not loaded; see `storedCrossoverBlock`.
+        if let block = storedCrossoverBlock { throw block }
         try configuration.validateStructure()
 
         let previousEngineConfiguration = engine.speakerDriverProcessingConfiguration
@@ -2626,11 +2667,14 @@ final class ProductProfileController: ObservableObject {
 
     private func ensureDefaultSystemProfile() {
         guard systemProfiles.isEmpty else { return }
+        var state = captureSystemState()
+        // A first launch never has settings that do not fit together; start plain rather than store what cannot reload.
+        if !Self.storedSystemTopologyIsValid(state) { state = PlaybackSystemState() }
         systemProfiles = [
             PlaybackSystemProfile(
                 id: Self.defaultSystemID,
                 name: "Default System",
-                state: captureSystemState()
+                state: state
             ),
         ]
         selectedSystemProfileID = Self.defaultSystemID
@@ -2814,6 +2858,12 @@ final class ProductProfileController: ObservableObject {
         return "\(base) \(suffix)"
     }
 
+    private static func requireReloadable(_ profiles: [PlaybackSystemProfile]) throws {
+        if let profile = profiles.first(where: { !storedSystemTopologyIsValid($0.state) }) {
+            throw ProductProfileError.systemCannotReload(profile: profile.name)
+        }
+    }
+
     private static func storedSystemTopologyIsValid(_ state: PlaybackSystemState) -> Bool {
         do {
             if let routing = state.outputRouting {
@@ -2947,6 +2997,8 @@ final class ProductProfileController: ObservableObject {
     private func persistThrowing() throws {
         let signpost = AppSignposts.signposter.beginInterval("profileSave")
         defer { AppSignposts.signposter.endInterval("profileSave", signpost) }
+        // Every write of the store goes through here (E39 S6d): what a launch would drop is refused, not stored.
+        try Self.requireReloadable(systemProfiles)
         let directory = storageURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let archive = Archive(

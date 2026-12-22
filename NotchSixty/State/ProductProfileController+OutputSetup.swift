@@ -45,6 +45,7 @@ extension ProductProfileController {
     ) throws {
         guard groupsEnabled ?? FeatureFlags().isEnabled(.multiDAC) else { throw OutputSetupDocumentError.unavailable }
         if let issue = document.issue { throw OutputSetupDocumentError.invalid(issue) }
+        if let block = storedCrossoverBlock { throw block }  // E39 S6d (G68): before the first write
         let selectedOutput = engine.routeConfiguration.selectedOutputUID ?? selectedSystemProfile?.state.associatedOutputUID
         // E39 S2 (G1): a routing keeps its own group and leader; only a system with neither has nowhere to store them.
         if document.arrangement == nil, document.routing == nil, document.group.leaderUID != selectedOutput {
