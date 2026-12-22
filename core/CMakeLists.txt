@@ -455,6 +455,11 @@ add_executable(n60core_mono_toggle_test tests/test_mono_toggle.cpp)
 target_link_libraries(n60core_mono_toggle_test PRIVATE n60core Threads::Threads)
 add_test(NAME n60core_mono_toggle COMMAND n60core_mono_toggle_test)
 
+# E38 S27 part 4: the crossfade law of a rebuild, its delay check, and edits that merge or are refused.
+add_executable(n60core_fade_law_test tests/test_fade_law.cpp)
+target_link_libraries(n60core_fade_law_test PRIVATE n60core)
+add_test(NAME n60core_fade_law COMMAND n60core_fade_law_test)
+
 # E6 S12f2: state carry across a swap, non-finite reset, corner precision.
 add_executable(n60core_state_carry_test tests/test_state_carry.cpp)
 target_link_libraries(n60core_state_carry_test PRIVATE n60core)

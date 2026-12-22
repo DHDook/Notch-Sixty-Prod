@@ -85,9 +85,11 @@ final class CoreAudioBinauralHeadphoneTransportSession {
     /// protection); the only renderer, so a setup the core refuses fails the start. Created
     /// before IO starts and released only after the bridge is destroyed (see `stop`).
     private var unifiedGraphHost: UnifiedGraphHost?
-    /// E38 S27 part 3 (G162): set by the engine while it republishes a Mono edit, so the rebuild crossfade uses the linear
-    /// law. Every other republish keeps the equal-power law.
+    /// E38 S27 part 3 (G162), part 4 (G163): set by the engine while it republishes a Mono, EQ or lookahead edit, so the
+    /// rebuild crossfade uses the linear law. The host picks the law of every other republish.
     var linearFadeForEQRepublish = false
+    /// Set with it for an EQ edit, which may add a delaying FIR in front of the virtual speakers: linear only if it did not.
+    var linearFadeOnlyAtEqualDelay = false
     /// Serialises the head-tracking thread's read of `unifiedGraphHost` with `stop`.
     private let graphReferenceLock = NSLock()
     /// Head poses the graph refused (single-orientation stage, full mailbox); guarded by `graphReferenceLock`.
@@ -523,7 +525,8 @@ final class CoreAudioBinauralHeadphoneTransportSession {
         do {
             let result: UnifiedGraphApplyResult
             if let deferred {
-                result = try host.applyOffCaller(spec, linearFade: linearFadeForEQRepublish) { outcome in
+                result = try host.applyOffCaller(
+                    spec, linearFade: linearFadeForEQRepublish, onlyAtEqualDelay: linearFadeOnlyAtEqualDelay) { outcome in
                     if case .failure(let error) = outcome {
                         deferred(LiveNChannelTransportError.graphRepublishRefused(String(describing: error)))
                     } else {
@@ -531,7 +534,7 @@ final class CoreAudioBinauralHeadphoneTransportSession {
                     }
                 }
             } else {
-                result = try host.apply(spec, linearFade: linearFadeForEQRepublish)
+                result = try host.apply(spec, linearFade: linearFadeForEQRepublish, onlyAtEqualDelay: linearFadeOnlyAtEqualDelay)
             }
             // The rack stays bound across posts and rebuilds of the same graph; bind again only if the graph changed.
             // UnifiedGraphHost builds its graph once, so today this branch does not run; keep it only while that holds.
