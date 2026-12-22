@@ -27,6 +27,20 @@ enum UnifiedGraphApplyResult: Equatable {
     case batched
 }
 
+/// E38 S27 part 4: the crossfade law of a rebuild (`n60_rebuild_options.reserved`), weakest first.
+enum UnifiedGraphFadeLaw: UInt32, Comparable, Sendable {
+    /// The two graphs may carry different programmes: old * cos + new * sin.
+    case equalPower = 0
+    /// Both carry the same programme: old * (1 - t) + new * t if the core finds that they delay every lane alike,
+    /// equal-power otherwise.
+    case linearAtEqualDelay = 2
+    /// Always old * (1 - t) + new * t.
+    case linear = 1
+
+    private var strength: Int { self == .equalPower ? 0 : self == .linearAtEqualDelay ? 1 : 2 }
+    static func < (a: Self, b: Self) -> Bool { a.strength < b.strength }
+}
+
 /// E23 S6 (G11): a graph snapshot built with `n60_graph_prepare` off the control thread, waiting for
 /// `UnifiedGraphHost.applyPrepared` to swap it in. Frees a snapshot that was never published on deinit.
 final class UnifiedGraphPreparedPublish: @unchecked Sendable {
@@ -34,7 +48,9 @@ final class UnifiedGraphPreparedPublish: @unchecked Sendable {
     struct Plan: @unchecked Sendable {
         let requested: UnifiedGraphSpec
         let adjusted: UnifiedGraphSpec
-        let linearFade: Bool
+        /// What the caller asked for (nil: nothing), and the law this publish resolved to.
+        let requestedLaw: UnifiedGraphFadeLaw?
+        let law: UnifiedGraphFadeLaw
         let generation: UInt64
     }
 
@@ -128,6 +144,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
         endParallelRenderLocked()
         if let graph { n60_graph_retire(graph) }
         graph = nil
+        unheardBuild = nil
         listenSession.clear()
         postedListen.removeAll()
         // A registered EXTERNAL processor's context (E26 S7b2) is freed only after the graph is retired.
@@ -308,20 +325,25 @@ final class UnifiedGraphHost: @unchecked Sendable {
     /// equal-power. Use it when old and new graphs carry the same signal, as an EQ bypass, A/B or
     /// audition switch does (E27 S3b): an equal-power fade of two copies of one signal at different
     /// gains swells past both by up to 3 percent in the middle. A PEQ filter-type change with `linearFade` is
-    /// always a faded rebuild, never a live coefficient post (E27 G22).
+    /// always a faded rebuild, never a live coefficient post (E27 G22). With `onlyAtEqualDelay` the linear law holds only
+    /// where the core finds that both graphs delay every lane alike.
+    ///
+    /// E38 S27 part 4 (G163): without `linearFade`, a rebuild whose stages differ only by ones that pass the same programme
+    /// (`UnifiedGraphSpec.carriesSameProgramme`) takes the linear law too, where the delays match.
     ///
     /// `bypassingBatch` (E31 S7 part 2b): publish now even while a publish batch is open, for a session whose publish must be
     /// in step (a MIMO stage or the hosted Quiet Zone feed: arming follows the publish). The batch then holds nothing older.
     @discardableResult
     func apply(
-        _ newSpec: UnifiedGraphSpec, linearFade: Bool = false, bypassingBatch: Bool = false
+        _ newSpec: UnifiedGraphSpec, linearFade: Bool = false, onlyAtEqualDelay: Bool = false, bypassingBatch: Bool = false
     ) throws -> UnifiedGraphApplyResult {
         lock.lock(); defer { lock.unlock() }
         if batchDepth > 0 {
             guard bypassingBatch else { return try holdInBatchLocked(newSpec) }
             batchedSpec = nil
         }
-        let result = try applyLocked(newSpec, linearFade: linearFade)
+        let result = try applyLocked(newSpec, requestedLaw: Self.requestedLaw(linearFade, onlyAtEqualDelay))
+        unheardBuild = nil
         // Supersedes a build in flight (E23 S6). Only on success (E23 S6b): a refused edit leaves the graph as it was, so a
         // build of the last accepted edit still swaps in.
         preparedGeneration &+= 1
@@ -334,7 +356,9 @@ final class UnifiedGraphHost: @unchecked Sendable {
     /// Step 1, any thread: what a publish of `requested` would build, or nil when `apply` would post parameters or change
     /// nothing (no build needed). A spec the core would refuse throws here (`n60_graph_validate`, E23 S6b) and leaves any
     /// build in flight alone; an accepted one takes a new generation, which supersedes any build in flight.
-    func planPreparedPublish(_ requested: UnifiedGraphSpec, linearFade: Bool = false) throws -> UnifiedGraphPreparedPublish.Plan? {
+    func planPreparedPublish(
+        _ requested: UnifiedGraphSpec, linearFade: Bool = false, onlyAtEqualDelay: Bool = false
+    ) throws -> UnifiedGraphPreparedPublish.Plan? {
         lock.lock(); defer { lock.unlock() }
         guard graph != nil else { throw UnifiedGraphError.invalidConfiguration("graph released") }
         let adjusted = adjustedLocked(requested)
@@ -344,7 +368,10 @@ final class UnifiedGraphHost: @unchecked Sendable {
         let status = adjusted.withDescription { n60_graph_validate($0) }
         guard status == N60_STATUS_OK else { throw UnifiedGraphError.coreStatus(status.rawValue) }
         preparedGeneration &+= 1
-        return UnifiedGraphPreparedPublish.Plan(requested: requested, adjusted: adjusted, linearFade: linearFade,
+        let requestedLaw = Self.requestedLaw(linearFade, onlyAtEqualDelay)
+        let law = fadeLawLocked(for: adjusted, requested: requestedLaw)
+        unheardBuild = (adjusted, law)
+        return UnifiedGraphPreparedPublish.Plan(requested: requested, adjusted: adjusted, requestedLaw: requestedLaw, law: law,
                                                 generation: preparedGeneration)
     }
 
@@ -358,12 +385,13 @@ final class UnifiedGraphHost: @unchecked Sendable {
         guard let graph else { throw UnifiedGraphError.invalidConfiguration("graph released") }
         guard prepared.plan.generation == preparedGeneration else { return .superseded }
         guard adjustedLocked(prepared.plan.requested) == prepared.plan.adjusted, let raw = prepared.take() else {
-            let result = try applyLocked(prepared.plan.requested, linearFade: prepared.plan.linearFade)
+            let result = try applyLocked(prepared.plan.requested, requestedLaw: prepared.plan.requestedLaw, law: prepared.plan.law)
+            unheardBuild = nil
             preparedGeneration &+= 1  // one swap per plan
             retuneParallelRenderLocked()
             return result
         }
-        setFadeLaw(linear: prepared.plan.linearFade)
+        setFadeLaw(prepared.plan.law)
         let status = n60_graph_publish_prepared(graph, raw)
         if status == N60_STATUS_QUEUE_FULL {
             prepared.giveBack(raw)  // still the caller's (graph.h); the generation stays, so a retry can swap it
@@ -377,6 +405,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
         // The live head pose (posted straight to the mailbox while this built) wins over the pose the spec was made with.
         let livePose = binauralPoseLocked(spec)
         let result = didPublishLocked(prepared.plan.adjusted)
+        unheardBuild = nil
         if let livePose { carryBinauralPoseLocked(livePose, graph: graph) }
         retuneParallelRenderLocked()
         return result
@@ -439,13 +468,13 @@ final class UnifiedGraphHost: @unchecked Sendable {
     /// Until then `spec` is the old graph's.
     @discardableResult
     func applyOffCaller(
-        _ newSpec: UnifiedGraphSpec, linearFade: Bool = false,
+        _ newSpec: UnifiedGraphSpec, linearFade: Bool = false, onlyAtEqualDelay: Bool = false,
         completion: (@Sendable (Result<UnifiedGraphApplyResult, Error>) -> Void)? = nil
     ) throws -> UnifiedGraphApplyResult {
         if let held = try holdInBatch(newSpec) { return held }
         guard newSpec.parameterFloatCount >= offCallerBuildFloats,
-              let plan = try planPreparedPublish(newSpec, linearFade: linearFade) else {
-            return try apply(newSpec, linearFade: linearFade)
+              let plan = try planPreparedPublish(newSpec, linearFade: linearFade, onlyAtEqualDelay: onlyAtEqualDelay) else {
+            return try apply(newSpec, linearFade: linearFade, onlyAtEqualDelay: onlyAtEqualDelay)
         }
         buildOffCaller(plan, completion: completion)
         return .building
@@ -558,12 +587,14 @@ final class UnifiedGraphHost: @unchecked Sendable {
         }
         if wanted == spec {
             preparedGeneration &+= 1  // supersedes a build in flight (E23 S6), only on success (S6b)
+            unheardBuild = nil
             return .unchanged
         }
         guard wanted.hasSameTopology(as: spec), !wanted.changesPeqBandType(since: spec) else { throw UnifiedGraphError.requiresRebuild }
         let records = wanted.changedParameters(since: spec)
         if records.isEmpty {
             preparedGeneration &+= 1
+            unheardBuild = nil
             spec = wanted
             return .unchanged
         }
@@ -573,6 +604,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
             throw UnifiedGraphError.coreStatus(status.rawValue)
         }
         preparedGeneration &+= 1
+        unheardBuild = nil
         spec = wanted
         graphChanges &+= 1
         return .posted(count: records.count)
@@ -610,7 +642,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
 
     /// Closes a batch. The outermost close publishes the last spec held, once, as a faded rebuild with the linear law
     /// (old * (1 - t) + new * t over the core's 20 ms rebuild fade: both graphs carry the same programme, so the linear law
-    /// neither swells nor steps). It is a rebuild even when only parameters changed, so no parameter ramps through the states
+    /// neither swells nor steps; a build the batch overtook before it played can weaken the law, `fadeLawLocked`). It is a rebuild even when only parameters changed, so no parameter ramps through the states
     /// between the old and new configuration. A batch that held nothing, or whose last spec is the running one, publishes
     /// nothing. A light spec publishes on the calling thread; a heavy one (`offCallerBuildFloats`, as `applyOffCaller`)
     /// builds off it and returns `.building`; `completion` (any thread, never synchronously) then gets the outcome and the
@@ -627,10 +659,13 @@ final class UnifiedGraphHost: @unchecked Sendable {
         guard let graph else { lock.unlock(); return .unchanged }  // released while the batch was open: nothing renders
         preparedGeneration &+= 1  // supersedes a build in flight from before the batch
         let newSpec = adjustedLocked(held)
-        if newSpec == spec { lock.unlock(); return .unchanged }
+        if newSpec == spec { unheardBuild = nil; lock.unlock(); return .unchanged }
+        // A build the batch overtook never played, so its law still counts (E38 S27 part 4).
+        let law = fadeLawLocked(for: newSpec, requested: .linear)
         if newSpec.parameterFloatCount >= offCallerBuildFloatsValue {
             let plan = UnifiedGraphPreparedPublish.Plan(
-                requested: held, adjusted: newSpec, linearFade: true, generation: preparedGeneration)
+                requested: held, adjusted: newSpec, requestedLaw: .linear, law: law, generation: preparedGeneration)
+            unheardBuild = (newSpec, law)
             lock.unlock()
             buildOffCaller(plan) { outcome in completion?(outcome, plan) }
             return .building
@@ -638,7 +673,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
         defer { lock.unlock() }
         // The live head pose (posted while the batch was open) wins over the pose the spec was made with.
         let livePose = binauralPoseLocked(spec)
-        setFadeLaw(linear: true)
+        setFadeLaw(law)
         var status = newSpec.withDescription { n60_graph_publish(graph, $0) }
         if status == N60_STATUS_QUEUE_FULL {
             // Retired snapshots (a swap just before the batch) not yet collected: collect once and publish again.
@@ -647,6 +682,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
         }
         guard status == N60_STATUS_OK else { throw UnifiedGraphError.coreStatus(status.rawValue) }
         let result = didPublishLocked(newSpec)
+        unheardBuild = nil
         if let livePose { carryBinauralPoseLocked(livePose, graph: graph) }
         retuneParallelRenderLocked()
         return result
@@ -757,22 +793,44 @@ final class UnifiedGraphHost: @unchecked Sendable {
         parallelActiveWorkers = min(count, parallelPool.workerCount)
     }
 
-    private var fadeLawLinear = false
+    private(set) var stampedFadeLaw = UnifiedGraphFadeLaw.equalPower
 
     /// Control thread, under the lock. Sets the fade law stamped into the next published snapshot.
     /// Nothing else sets rebuild options; `fadeMs` repeats the core default (20 ms) so keep them equal.
     /// G76 (E38 S19): every production publish crossfades (never 0, a fade-less swap starts the HPR restore stage cold).
     static let rebuildFadeMs: Float = 20
 
-    private func setFadeLaw(linear: Bool) {
-        guard let graph, linear != fadeLawLinear else { return }
+    private func setFadeLaw(_ law: UnifiedGraphFadeLaw) {
+        guard let graph, law != stampedFadeLaw else { return }
         var options = n60_rebuild_options(
             structSize: UInt32(MemoryLayout<n60_rebuild_options>.size),
             fadeMs: Self.rebuildFadeMs,
             cpuBudgetPercent: 0,
-            reserved: linear ? 1 : 0
+            reserved: law.rawValue
         )
-        if n60_graph_set_rebuild_options(graph, &options) == N60_STATUS_OK { fadeLawLinear = linear }
+        if n60_graph_set_rebuild_options(graph, &options) == N60_STATUS_OK { stampedFadeLaw = law }
+    }
+
+    /// E38 S27 part 4 (G164): the last off-caller build that has not swapped in, and its law. It is in flight, or it was
+    /// overtaken or failed; the edit that follows contains it, or repeats it. Cleared once a later spec reaches the render
+    /// side. Under the lock.
+    private var unheardBuild: (spec: UnifiedGraphSpec, law: UnifiedGraphFadeLaw)?
+
+    private static func requestedLaw(_ linearFade: Bool, _ onlyAtEqualDelay: Bool) -> UnifiedGraphFadeLaw? {
+        linearFade ? (onlyAtEqualDelay ? .linearAtEqualDelay : .linear) : nil
+    }
+
+    /// The law of a rebuild from the running spec to `new`. With a build still unheard, the rebuild covers that build's edit
+    /// and this one: repeating it keeps its law, and otherwise the weaker of the two laws holds, unless `new` and the running
+    /// spec match on their own. Under the lock.
+    private func fadeLawLocked(for new: UnifiedGraphSpec, requested: UnifiedGraphFadeLaw?) -> UnifiedGraphFadeLaw {
+        func law(from old: UnifiedGraphSpec) -> UnifiedGraphFadeLaw {
+            requested ?? (new.carriesSameProgramme(as: old) ? .linearAtEqualDelay : .equalPower)
+        }
+        guard let unheardBuild else { return law(from: spec) }
+        let combined = new == unheardBuild.spec ? unheardBuild.law : min(unheardBuild.law, law(from: unheardBuild.spec))
+        if combined == .equalPower, new.carriesSameProgramme(as: spec) { return .linearAtEqualDelay }
+        return combined
     }
 
     // MARK: Dynamics listen (E28 S7b)
@@ -1023,11 +1081,14 @@ final class UnifiedGraphHost: @unchecked Sendable {
         return newSpec
     }
 
-    private func applyLocked(_ requested: UnifiedGraphSpec, linearFade: Bool = false) throws -> UnifiedGraphApplyResult {
+    /// `law`: the law already resolved for this spec (a plan's); nil resolves it here.
+    private func applyLocked(
+        _ requested: UnifiedGraphSpec, requestedLaw: UnifiedGraphFadeLaw? = nil, law: UnifiedGraphFadeLaw? = nil
+    ) throws -> UnifiedGraphApplyResult {
         guard let graph else { throw UnifiedGraphError.invalidConfiguration("graph released") }
         let newSpec = adjustedLocked(requested)
         if newSpec == spec { return .unchanged }
-        if newSpec.hasSameTopology(as: spec), !(linearFade && newSpec.changesPeqBandType(since: spec)) {
+        if newSpec.hasSameTopology(as: spec), !(requestedLaw != nil && newSpec.changesPeqBandType(since: spec)) {
             let records = newSpec.changedParameters(since: spec)
             if records.isEmpty {
                 spec = newSpec
@@ -1046,7 +1107,7 @@ final class UnifiedGraphHost: @unchecked Sendable {
             }
             // A parameter that needs a new topology (or a full mailbox): publish instead.
         }
-        setFadeLaw(linear: linearFade)
+        setFadeLaw(law ?? fadeLawLocked(for: newSpec, requested: requestedLaw))
         let status = newSpec.withDescription { n60_graph_publish(graph, $0) }
         guard status == N60_STATUS_OK else { throw UnifiedGraphError.coreStatus(status.rawValue) }
         return didPublishLocked(newSpec)

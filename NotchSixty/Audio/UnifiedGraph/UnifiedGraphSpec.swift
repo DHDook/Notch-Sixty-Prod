@@ -210,6 +210,43 @@ struct UnifiedGraphSpec: Equatable {
         return true
     }
 
+    /// Stages that hand on the programme they are given: level, dynamics and gentle tone or image shaping. The clean-up
+    /// stage's infrasonic filter does turn the phase of the bass near its corner, where a linear fade dips 3 dB further than
+    /// equal-power for the 20 ms; it is here because everything above about 150 Hz would swell by 3 dB instead. Read off `MonoLiveSwapTests`, which switches each one under a render thread.
+    /// Not here, so a difference keeps the equal-power fade: filters, crossovers, routing, delays, virtual speakers, sources,
+    /// the parametric EQ (its editor asks for its own law) and the multiband compressor, whose band split inverts parts of
+    /// the spectrum.
+    private static let sameProgrammeKinds: Set<UInt32> = Set([
+        N60_STAGE_SANITISE, N60_STAGE_METER_IN, N60_STAGE_METER_OUT, N60_STAGE_GAIN, N60_STAGE_OUTPUT_GAIN, N60_STAGE_CLEANUP,
+        N60_STAGE_DYN_EQ, N60_STAGE_IMAGE, N60_STAGE_LOUDNESS, N60_STAGE_DEESS, N60_STAGE_COMPRESSOR, N60_STAGE_EXPANDER,
+        N60_STAGE_CORE_DYNAMICS, N60_STAGE_AMBIENT, N60_STAGE_CROSSFEED, N60_STAGE_PAUSE_GATE, N60_STAGE_PROTECTION,
+        N60_STAGE_FINAL_SANITISE, N60_STAGE_FINAL_METER, N60_STAGE_DITHER, N60_STAGE_ANALYSER_TAP_EQ, N60_STAGE_ANALYSER_TAP_DYN,
+    ].map(\.rawValue))
+
+    /// E38 S27 part 4 (G163): both graphs carry the same programme, so a crossfade between them may use the linear law where
+    /// their delays match (the core compares those). True when every stage outside `sameProgrammeKinds` is identical. A stereo
+    /// mode (mono, swap, side) and an inverted gain change the programme itself, so those must match as well.
+    func carriesSameProgramme(as other: UnifiedGraphSpec) -> Bool {
+        guard sampleRate == other.sampleRate, maxBlockFrames == other.maxBlockFrames,
+              inputChannels == other.inputChannels, outputChannels == other.outputChannels, firScheme == other.firScheme else { return false }
+        func programme(_ spec: UnifiedGraphSpec) -> [UnifiedGraphStageSpec] {
+            spec.stages.compactMap { stage in
+                let first = stage.params.first ?? 0
+                switch stage.kind {
+                case N60_STAGE_IMAGE.rawValue where first != 0:
+                    var mode = stage
+                    mode.params = [first]
+                    return mode
+                case N60_STAGE_GAIN.rawValue where first < 0, N60_STAGE_OUTPUT_GAIN.rawValue where first < 0:
+                    return stage
+                default:
+                    return Self.sameProgrammeKinds.contains(stage.kind) ? nil : stage
+                }
+            }
+        }
+        return programme(self) == programme(other)
+    }
+
     /// True when a parametric-EQ section changes filter type (E27 G22). A live post would swap the coefficients
     /// over the short ramp with the old filter's state carried into the new type, which overshoots the step
     /// criterion on a bypass or audition switch; a faded rebuild warms the new filter first.

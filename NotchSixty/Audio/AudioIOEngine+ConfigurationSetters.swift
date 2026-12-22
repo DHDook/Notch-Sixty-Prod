@@ -272,14 +272,17 @@ extension AudioIOEngine {
         let lookaheadOnly = FeatureFlags().isEnabled(.dynamicsExtras) && configuration.differsOnlyInLookahead(from: dynamicsConfiguration)
         let previousStereoFade = transportSession?.linearFadeForEQRepublish ?? false
         let previousNChannelFade = nChannelTransportSession?.linearFadeForEQRepublish ?? false
+        let previousBinauralFade = binauralHeadphoneTransportSession?.linearFadeForEQRepublish ?? false
         if lookaheadOnly {
             transportSession?.linearFadeForEQRepublish = true
             nChannelTransportSession?.linearFadeForEQRepublish = true
+            binauralHeadphoneTransportSession?.linearFadeForEQRepublish = true  // E38 S27 part 4 (G163)
         }
         defer {
             if lookaheadOnly {
                 transportSession?.linearFadeForEQRepublish = previousStereoFade
                 nChannelTransportSession?.linearFadeForEQRepublish = previousNChannelFade
+                binauralHeadphoneTransportSession?.linearFadeForEQRepublish = previousBinauralFade
             }
         }
         let receipt = try publishing {
