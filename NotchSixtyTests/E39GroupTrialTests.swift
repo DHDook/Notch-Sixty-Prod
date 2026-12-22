@@ -1,0 +1,280 @@
+import XCTest
+@testable import NotchSixty
+
+/// E39 S6b (G29): applying the speakers again ends a trial (alignment, bass, correction) made on an output group, and
+/// nothing of it is written onto the new speakers. With `e39.multi-dac` off a stored group changes nothing.
+@MainActor
+final class E39GroupTrialTests: XCTestCase {
+    private nonisolated static let rates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]
+    private static let first = OfflineSetupRig.outputUID
+    private static let second = "e39-second-dac"
+    private static let newCrossoverHz = 110.0
+    private let flags = FeatureFlags()
+
+    override func setUp() async throws {
+        flags.setEnabled(true, for: .multiDAC)
+    }
+
+    override func tearDown() async throws {
+        flags.resetOverrides()
+    }
+
+    private func ep(_ uid: String, _ channel: UInt32) -> PhysicalOutputEndpoint {
+        PhysicalOutputEndpoint(deviceUID: uid, channelIndex: channel)
+    }
+
+    private func rig(rate: Double = 48_000) throws -> OfflineSetupRig {
+        let rig = try OfflineSetupRig(rate: rate, seats: 1, outputChannels: 2,
+                                      extraOutputs: [(uid: Self.second, name: "Second DAC", channels: 2, rates: nil)])
+        rig.calibration.groupLatencySeconds = { _ in nil }
+        rig.model.outputGroupsEnabled = true
+        return rig
+    }
+
+    private func begin(_ rig: OfflineSetupRig) {
+        rig.model.begin(preset: .full)
+        rig.model.chooseOutput(uid: Self.first)
+    }
+
+    /// From the Output step to the Measure step.
+    private func walk(_ rig: OfflineSetupRig, bass: BassHandling, _ label: String) {
+        let model = rig.model
+        model.next()
+        model.chooseBass(bass)
+        if bass == .dspToSubOutputs { model.chooseSubOutput(index: 0, endpoint: ep(Self.second, 0)) }
+        model.next()
+        model.selectMicrophone(uid: OfflineSetupRig.inputUID)
+        model.acceptSweepLevel(measuredSPLdBC: 75)
+        model.next()
+        model.next()
+        XCTAssertEqual(model.step, .measure, "\(label): \(model.message ?? "")")
+        model.prepareMeasure()
+    }
+
+    private func measureAndAlign(_ rig: OfflineSetupRig, _ label: String) async {
+        let model = rig.model
+        await model.measureAll()
+        XCTAssertNil(model.measureProgress.next, "\(label): \(model.message ?? "")")
+        model.next()
+        await model.computeAlignment()
+        model.applyAlignment()
+        XCTAssertTrue(model.choices.alignmentApplied, "\(label): \(model.message ?? "")")
+        model.next()
+        XCTAssertEqual(model.step, .bass, "\(label): \(model.message ?? "")")
+    }
+
+    private func applyBass(_ rig: OfflineSetupRig, _ label: String) async {
+        rig.model.computeBass()
+        await rig.model.applyBass()
+        XCTAssertTrue(rig.model.choices.bassApplied, "\(label): \(rig.model.message ?? "")")
+    }
+
+    private func applyCorrection(_ rig: OfflineSetupRig, _ label: String) async {
+        rig.model.next()
+        rig.model.prepareCorrection()
+        await rig.model.applyCorrection()
+        XCTAssertTrue(rig.model.choices.correctionApplied, "\(label): \(rig.model.message ?? "")")
+    }
+
+    private func backToOutput(_ rig: OfflineSetupRig) {
+        while rig.model.step != .output { rig.model.back() }
+    }
+
+    // MARK: Speakers applied again
+
+    /// The bass step's Revert would overwrite the new crossover and leave the old bass lanes in room correction.
+    func testMonoBassOnOneDeviceAfterAGroupsBassTrialKeepsTheNewCrossoverAtEveryRate() async throws {
+        for rate in Self.rates {
+            for withCorrection in [false, true] {
+                let label = "\(rate) Hz, correction \(withCorrection)"
+                let rig = try rig(rate: rate)
+                defer { rig.tearDown() }
+                let model = rig.model
+                try apply(grouped(), rig) // the setup starts from a group
+                let roomBefore = rig.engine.roomCorrectionConfiguration
+                begin(rig)
+                if model.outputGroup?.isSingleDevice != false { model.addOutputDevice(uid: Self.second) }
+                walk(rig, bass: .dspToSubOutputs, label)
+                XCTAssertTrue(rig.calibration.measuresOutputGroup, label)
+                await measureAndAlign(rig, label)
+                await applyBass(rig, label)
+                XCTAssertNotNil(rig.engine.roomCorrectionConfiguration.lanes, label)
+                if withCorrection { await applyCorrection(rig, label) }
+
+                backToOutput(rig)
+                model.removeOutputDevice(uid: Self.second)
+                model.next()
+                model.chooseBass(.dspMonoToMains)
+                model.topologyPreset.crossoverHz = Self.newCrossoverHz
+                model.next()
+                XCTAssertNotEqual(model.step, .topology, "\(label): \(model.message ?? "")")
+                XCTAssertFalse(model.choices.alignmentApplied, label)
+                XCTAssertFalse(model.choices.bassApplied, label)
+                XCTAssertFalse(model.choices.correctionApplied, label)
+                XCTAssertEqual(rig.engine.roomCorrectionConfiguration, roomBefore, "\(label): the old lanes are gone")
+                XCTAssertTrue(rig.engine.bassManagementConfiguration.enabled, label)
+                XCTAssertEqual(rig.engine.bassManagementConfiguration.frequencyHz, Self.newCrossoverHz, label)
+
+                // The old group's snapshots are dropped: Revert cannot write its lanes or calibration back.
+                // (Mono bass Revert with nothing applied, disabled in the UI, goes to the setup's starting crossover.)
+                let settled = rig.profiles.captureSystemState()
+                model.revertAlignment()
+                model.revertBass()
+                XCTAssertEqual(rig.engine.roomCorrectionConfiguration, roomBefore, label)
+                XCTAssertEqual(rig.profiles.captureSystemState().outputDeviceProfile, settled.outputDeviceProfile, label)
+            }
+        }
+    }
+
+    func testJoiningAGroupEndsTheOneDeviceTrial() async throws {
+        for withBass in [false, true] {
+            let label = "mono bass applied: \(withBass)"
+            let rig = try rig()
+            defer { rig.tearDown() }
+            let model = rig.model
+            let roomBefore = rig.engine.roomCorrectionConfiguration
+            begin(rig)
+            walk(rig, bass: .dspMonoToMains, label)
+            XCTAssertFalse(rig.calibration.measuresOutputGroup, label)
+            await measureAndAlign(rig, label)
+            if withBass { await applyBass(rig, label) }
+
+            backToOutput(rig)
+            model.addOutputDevice(uid: Self.second)
+            model.next()
+            model.chooseBass(.dspToSubOutputs)
+            model.chooseSubOutput(index: 0, endpoint: ep(Self.second, 0))
+            model.topologyPreset.crossoverHz = Self.newCrossoverHz
+            model.next()
+            XCTAssertNotEqual(model.step, .topology, "\(label): \(model.message ?? "")")
+            XCTAssertEqual(rig.engine.activeOutputGroup?.deviceUIDs, [Self.first, Self.second], label)
+            XCTAssertTrue(rig.calibration.measuresOutputGroup, label)
+            XCTAssertFalse(model.choices.alignmentApplied, label)
+            XCTAssertFalse(model.choices.bassApplied, label)
+            XCTAssertEqual(rig.engine.roomCorrectionConfiguration, roomBefore, label)
+            let routing = rig.engine.speakerRoutingConfiguration
+            model.revertAlignment()
+            model.revertBass()
+            XCTAssertEqual(rig.engine.speakerRoutingConfiguration, routing, label)
+            XCTAssertEqual(rig.engine.bassManagementConfiguration.frequencyHz, Self.newCrossoverHz, label)
+            XCTAssertTrue(rig.engine.bassManagementConfiguration.enabled, label)
+        }
+    }
+
+    // MARK: The same group again
+
+    func testApplyingTheSameGroupAgainKeepsTheCorrectionWithoutTheBassGrids() async throws {
+        let rig = try rig()
+        defer { rig.tearDown() }
+        let model = rig.model
+        begin(rig)
+        model.addOutputDevice(uid: Self.second)
+        walk(rig, bass: .dspToSubOutputs, "same group")
+        await measureAndAlign(rig, "same group")
+        await applyBass(rig, "same group")
+        await applyCorrection(rig, "same group")
+        let room = try XCTUnwrap(model.roomOnlyInstall)
+        XCTAssertNotEqual(rig.engine.roomCorrectionConfiguration.lanes, room, "bass is composed in")
+        while model.step != .topology { model.back() }
+        model.next()
+        XCTAssertNotEqual(model.step, .topology, model.message ?? "")
+        XCTAssertFalse(model.choices.bassApplied)
+        XCTAssertTrue(model.choices.correctionApplied)
+        XCTAssertEqual(rig.engine.roomCorrectionConfiguration.lanes, room)
+    }
+
+    private func stereo(_ uid: String) -> SystemArrangement {
+        SystemArrangement(
+            outputs: SystemOutputs(deviceUID: uid, detectedChannelCount: 2, channelsInUse: 2),
+            speakers: [ArrangedSpeaker(role: .frontLeft, feed: .direct(ep(uid, 0))),
+                       ArrangedSpeaker(role: .frontRight, feed: .direct(ep(uid, 1)))])
+    }
+
+    private func grouped() -> SystemArrangement {
+        var both = stereo(Self.first)
+        both.outputs.group = OutputGroup(
+            members: [Self.first, Self.second].map { OutputGroupMember(deviceUID: $0, detectedChannelCount: 2, channelsInUse: 2) },
+            leaderUID: Self.first)
+        both.bass = .dspToSubOutputs
+        both.subwooferCount = 1
+        both.subOutputs = [ep(Self.second, 0)]
+        return both
+    }
+
+    private func apply(_ arrangement: SystemArrangement, base: PlaybackSystemState? = nil, _ rig: OfflineSetupRig) throws {
+        let base = base ?? rig.profiles.captureSystemState()
+        try SystemArrangementApplier.apply(
+            arrangement, base: base, topologyPreset: SystemSetupTopologyPreset.current(from: base),
+            profiles: rig.profiles, engine: rig.engine)
+    }
+
+    // MARK: A stored group with the flag off
+
+    /// As before S6b: the routing goes only when the starting state had the group, and nothing publishes a group.
+    func testOneDeviceAppliedOverAStoredGroupWithTheFlagOff() throws {
+        for baseHasGroup in [true, false] {
+            let label = "the starting state has the group: \(baseHasGroup)"
+            let rig = try rig()
+            defer { rig.tearDown() }
+            let clean = rig.profiles.captureSystemState()
+            try apply(grouped(), rig)
+            let routing = try XCTUnwrap(rig.engine.speakerRoutingConfiguration, label)
+            let published = rig.engine.recovery.publishedOutputGroup
+            let selected = rig.engine.routeConfiguration.selectedOutputUID
+            let base = baseHasGroup ? rig.profiles.captureSystemState() : clean
+            XCTAssertEqual(base.systemArrangement?.outputs.group.isSingleDevice == false, baseHasGroup, label)
+
+            flags.setEnabled(false, for: .multiDAC)
+            defer { flags.setEnabled(true, for: .multiDAC) }
+            // Bass management goes off with one device, which a routing that still reads the sub lane refuses.
+            if baseHasGroup {
+                try apply(stereo(Self.first), base: base, rig)
+                XCTAssertNil(rig.engine.speakerRoutingConfiguration, label)
+            } else {
+                try? apply(stereo(Self.first), base: base, rig)
+                XCTAssertEqual(rig.engine.speakerRoutingConfiguration, routing, label)
+            }
+            XCTAssertEqual(rig.engine.recovery.publishedOutputGroup, published, "\(label): nothing is published")
+            XCTAssertEqual(rig.engine.routeConfiguration.selectedOutputUID, selected, label)
+        }
+    }
+
+    /// A design is read from and written to the selected system's own profile on the selected output, whatever group is stored.
+    func testAStoredGroupIsNotMeasuredWithTheFlagOffAtEveryRate() throws {
+        for rate in Self.rates {
+            let label = "\(rate) Hz"
+            let rig = try OfflineSetupRig(rate: rate, seats: 1, extraOutputs: [(uid: Self.second, name: "Second DAC", channels: 2, rates: nil)])
+            defer { rig.tearDown() }
+            let own = OutputDeviceProfileConfiguration(enabled: true, programLayout: .stereo, speakerAssignments: [
+                SemanticSpeakerOutputAssignment(role: .frontLeft, destination: ep(Self.first, 0)),
+                SemanticSpeakerOutputAssignment(role: .frontRight, destination: ep(Self.first, 1))])
+            flags.setEnabled(true, for: .multiDAC)
+            try apply(grouped(), rig)
+            XCTAssertTrue(rig.calibration.measuresOutputGroup, label)
+            flags.setEnabled(false, for: .multiDAC)
+            XCTAssertNotNil(rig.engine.speakerRoutingConfiguration, label)
+            XCTAssertFalse(rig.calibration.measuresOutputGroup, label)
+            XCTAssertNil(rig.calibration.outputGroupRefusal, label)
+            XCTAssertEqual(rig.profiles.measurementProfile, rig.profiles.selectedSystemOutputDeviceProfile, label)
+            XCTAssertEqual(rig.engine.measurementOutputDevice?.uid, Self.first, label)
+
+            try rig.engine.replaceSpeakerRoutingConfiguration(nil)
+            try rig.profiles.replaceSelectedSystemBassManagement(BassManagementConfiguration())
+            try rig.profiles.applyMeasurementProfile(own)
+            XCTAssertEqual(rig.profiles.selectedSystemOutputDeviceProfile, own, label)
+            XCTAssertEqual(rig.calibration.profile, own, label)
+            XCTAssertEqual(rig.profiles.measurementCalibrationSnapshot(), .profile(own), label)
+            let output = try XCTUnwrap(rig.engine.selectedOutputDevice)
+            XCTAssertEqual(
+                try rig.profiles.measurementLaneRoutePlan(),
+                try own.makeLivePlan(availableDevices: rig.engine.outputDevices, sampleRate: rate,
+                                     selectedOutputUID: output.uid, bassManagementEnabled: false), label)
+        }
+    }
+
+    func testAStoredGroupStaysAFeedSessionWithTheFlagOff() {
+        XCTAssertFalse(SystemSetupAdaptiveSteps.isFeedSession(grouped(), outputGroups: true))
+        XCTAssertTrue(SystemSetupAdaptiveSteps.isFeedSession(grouped(), outputGroups: false))
+        XCTAssertTrue(SystemSetupAdaptiveSteps.isFeedSession(stereo(Self.first), outputGroups: true))
+    }
+}

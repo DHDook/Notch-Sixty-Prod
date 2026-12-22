@@ -73,6 +73,9 @@ final class RoomCorrectionCalibrationController: ObservableObject {
     private let inputCatalog: any InputDeviceCataloging
     private let permissionClient: any MicrophonePermissionRequesting
     private let transportFactory: RoomCorrectionCalibrationTransportFactory
+    /// E39 S6b: the take that carries both passes through an output group. Replaced in tests.
+    var groupTransportFactory: OutputGroupStereoMeasurementTransport.InnerFactory = OutputGroupStereoMeasurementTransport.hardware
+    var groupLatencySeconds: (AudioOutputDevice) -> Double? = AudioIOEngine.reportedOutputLatencySeconds
     private let analysisOperation: RoomCorrectionMeasurementAnalysisOperation
     private let sweepGenerator = RoomCorrectionSweepGenerator()
     private var stateMachine = RoomCorrectionCalibrationStateMachine()
@@ -82,7 +85,8 @@ final class RoomCorrectionCalibrationController: ObservableObject {
     /// the dropouts of a take kept with a warning (stamped on its analysis).
     private var activeWatch: MeasurementTakeWatch?
     private var takeAttempt = 0
-    private var takeRequest: (output: AudioOutputDevice, input: AudioInputDevice, channel: Int)?
+    /// Makes the running measurement's transport again for a retake, on the route it started with.
+    private var makeTake: (() throws -> any RoomCorrectionCalibrationTransporting)?
     private var keptTakeDropouts: UInt64 = 0
 
     @Published private(set) var state: RoomCorrectionCalibrationState = .idle
@@ -349,7 +353,7 @@ final class RoomCorrectionCalibrationController: ObservableObject {
             throw RoomCorrectionCalibrationControllerError
                 .microphonePermissionRequired(permissionStatus)
         }
-        guard let output = selectedOutputDevice else {
+        guard let output = engine.measurementOutputDevice else {
             throw RoomCorrectionCalibrationControllerError.noPlaybackOutputSelected
         }
         guard let input = selectedInputDevice else {
@@ -358,6 +362,9 @@ final class RoomCorrectionCalibrationController: ObservableObject {
         guard selectedInputChannelIndex >= 0 else {
             throw RoomCorrectionCalibrationControllerError.invalidInputChannel(selectedInputChannelIndex)
         }
+
+        // A group that cannot be measured is refused before playback stops.
+        let route = try engine.measurementRoutePlan()
 
         do {
             if state == .idle {
@@ -388,15 +395,11 @@ final class RoomCorrectionCalibrationController: ObservableObject {
                 program: program,
                 settlingSeconds: interPassSettlingSeconds
             )
-            let transport = try transportFactory(
-                output,
-                input,
-                selectedInputChannelIndex,
-                plan
-            )
+            let make = transportMaker(route, output, input, selectedInputChannelIndex, plan)
+            let transport = try make()
             activePlan = plan
             activeTransport = transport
-            takeRequest = (output, input, selectedInputChannelIndex)
+            makeTake = make
             // E24 S13b (G7): the watch begins before the IOProc starts, so start-up dropouts count.
             activeWatch = dropoutWatcher.begin(ioDevice: transport.ioDeviceID)
             try transport.start()
@@ -447,15 +450,34 @@ final class RoomCorrectionCalibrationController: ObservableObject {
         return true
     }
 
+    /// Left and right through the output group's speakers when one is active (E39 S6b), else today's stereo transport.
+    private func transportMaker(
+        _ route: LiveNChannelOutputRoutePlan?, _ output: AudioOutputDevice, _ input: AudioInputDevice, _ channel: Int,
+        _ plan: RoomCorrectionMeasurementPlan
+    ) -> () throws -> any RoomCorrectionCalibrationTransporting {
+        guard let route else { return { [transportFactory] in try transportFactory(output, input, channel, plan) } }
+        let outputs = engine.outputDevices
+        return { [engine, groupLatencySeconds, groupTransportFactory] in
+            try OutputGroupStereoMeasurementTransport(
+                routePlan: route, outputs: outputs, input: input, inputChannelIndex: channel, plan: plan,
+                offset: { physical in
+                    engine.measurementOffset(
+                        ofPhysicalChannel: physical, routePlan: route, sampleRate: plan.program.sampleRate,
+                        latencySeconds: groupLatencySeconds)
+                },
+                factory: groupTransportFactory)
+        }
+    }
+
     /// Discards the finished take and plays the same plan again on a fresh transport.
     private func retake(replacing transport: any RoomCorrectionCalibrationTransporting) throws {
         transport.cancel()
         activeTransport = nil
         do {
-            guard let request = takeRequest, let plan = activePlan else {
+            guard let makeTake else {
                 throw RoomCorrectionCalibrationControllerError.measurementNotActive
             }
-            let next = try transportFactory(request.output, request.input, request.channel, plan)
+            let next = try makeTake()
             activeTransport = next
             takeAttempt += 1
             // E24 S13b (G7): the watch begins before the IOProc starts, so start-up dropouts count.
@@ -515,8 +537,17 @@ final class RoomCorrectionCalibrationController: ObservableObject {
         let generation = analysisGeneration
         let activeMicrophoneCalibration = microphoneCalibration ?? self.microphoneCalibration
         do {
-            var analysis = try await analysisOperation(capture, plan, activeMicrophoneCalibration)
+            let aligned = capture.pendingOffsets == nil ? capture : try await Task.detached(priority: .userInitiated) {
+                try capture.offsetCorrected()
+            }.value
             guard generation == analysisGeneration, state == .analyzing else { return false }
+            latestCapture = aligned
+            var analysis = try await analysisOperation(aligned, plan, activeMicrophoneCalibration)
+            guard generation == analysisGeneration, state == .analyzing else { return false }
+            if let warning = capture.pendingOffsets?.warning {
+                analysis.left.quality.warnings.append(warning)
+                analysis.right.quality.warnings.append(warning)
+            }
             if keptTakeDropouts > 0 {
                 let warning = MeasurementTakePolicy.warning(dropouts: keptTakeDropouts)
                 analysis.left.quality.warnings.append(warning)

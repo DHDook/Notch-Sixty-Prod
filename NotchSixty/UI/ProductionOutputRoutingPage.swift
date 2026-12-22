@@ -31,6 +31,12 @@ struct ProductionOutputRoutingPage: View {
                     speakersPart
                     connectionsPart
                 }
+                if !model.rebuildNotes.isEmpty {
+                    Text(model.rebuildNotes.joined(separator: "\n"))
+                        .font(DesignType.caption.font)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let error = model.errorText {
                     Text(error)
                         .font(DesignType.label.font)

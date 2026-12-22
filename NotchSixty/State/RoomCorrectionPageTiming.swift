@@ -120,19 +120,16 @@ struct RoomCorrectionPageLaneEnvironment: Sendable {
     var laneCount: Int { programLaneCount + subwooferCount }
 
     /// The production environment: the enabled speaker profile on the selected output, its unified-graph lane shape
-    /// and the output's rates, planning through the engine's rate cache. Nil on the filter path (legacy kernel, no
+    /// and the output's rates (an output group's lanes and common rates, E39 S6b), planning through the engine's rate cache. Nil on the filter path (legacy kernel, no
     /// enabled profile, no front lane), so the page designs level only and says why. E38 S7 (G20).
     @MainActor
     static func current(profiles: ProductProfileController, engine: AudioIOEngine) -> RoomCorrectionPageLaneEnvironment? {
-        guard let profile = profiles.selectedSystemOutputDeviceProfile, profile.enabled,
-              let output = engine.selectedOutputDevice,
-              let routePlan = try? profile.makeLivePlan(
-                availableDevices: engine.outputDevices, sampleRate: output.nominalSampleRate,
-                selectedOutputUID: output.uid, bassManagementEnabled: engine.bassManagementConfiguration.enabled),
+        guard let output = engine.measurementOutputDevice,
+              let routePlan = (try? profiles.measurementLaneRoutePlan()) ?? nil,
               let shape = UnifiedGraphLayoutShape(roles: routePlan.programLayout.roles),
               shape.frontLeft != nil || shape.frontRight != nil else { return nil }
         let cache = engine.roomCorrectionRateCache
-        let rates = output.correctionSampleRates
+        let rates = engine.measurementCorrectionSampleRates
         return RoomCorrectionPageLaneEnvironment(
             shape: shape, subwooferCount: Int(routePlan.subwooferCount),
             sampleRates: rates.isEmpty ? [output.nominalSampleRate] : rates,
