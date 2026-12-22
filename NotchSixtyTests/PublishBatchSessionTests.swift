@@ -722,9 +722,8 @@ final class PublishBatchSessionTests: XCTestCase {
 
     /// The edit's build fails, after the close or while the batch is open: the session's repair brings the edit and the dither.
     func testADitherChangeInABatchSurvivesTheFailureOfTheEditStillBuilding() async throws {
-        let rate = 48_000.0
-        for heavy in [false, true] { for closesFirst in [true, false] {
-            let what = "heavy close: \(heavy), closes first: \(closesFirst)"
+        for rate in F.rates { for heavy in [false, true] { for closesFirst in [true, false] {
+            let what = "\(rate), heavy close: \(heavy), closes first: \(closesFirst)"
             let rig = try stereo(rate: rate)
             let before = rig.tally
             let gate = buildingEdit(rig, rate: rate)
@@ -744,14 +743,13 @@ final class PublishBatchSessionTests: XCTestCase {
             XCTAssertEqual(rig.tally.publications, before.publications + 1, what)
             XCTAssertEqual(rig.tally.failures, before.failures, what)
             XCTAssertNil(rig.engine.lastErrorDescription, what)
-        } }
+        } } }
     }
 
     /// A later edit supersedes the build: in the batch after the dither change, or after the close. It carries both.
     func testADitherChangeInABatchSurvivesANewerEditOverTheOneStillBuilding() async throws {
-        let rate = 48_000.0
-        for heavy in [false, true] { for inBatch in [true, false] {
-            let what = "heavy: \(heavy), in the batch: \(inBatch)"
+        for rate in F.rates { for heavy in [false, true] { for inBatch in [true, false] {
+            let what = "\(rate), heavy: \(heavy), in the batch: \(inBatch)"
             let rig = try stereo(rate: rate)
             let before = rig.tally, changes = rig.host.graphChangeCount
             let gate = buildingEdit(rig, rate: rate)
@@ -769,14 +767,13 @@ final class PublishBatchSessionTests: XCTestCase {
             XCTAssertEqual(rig.host.graphChangeCount, changes + 1, what)
             XCTAssertEqual(rig.tally.publications, before.publications + 1, what)
             XCTAssertEqual(rig.tally.failures, before.failures, what)
-        } }
+        } } }
     }
 
     /// Nested batches: the inner close publishes nothing, whether the build ends before or after the outer one closes.
     func testADitherChangeInANestedBatchKeepsTheEditStillBuilding() async throws {
-        let rate = 48_000.0
-        for landsBetween in [false, true] {
-            let what = "lands between the closes: \(landsBetween)"
+        for rate in F.rates { for landsBetween in [false, true] {
+            let what = "\(rate), lands between the closes: \(landsBetween)"
             let rig = try stereo(rate: rate)
             let before = rig.tally, changes = rig.host.graphChangeCount
             let gate = buildingEdit(rig, rate: rate)
@@ -797,7 +794,7 @@ final class PublishBatchSessionTests: XCTestCase {
             // A dither change does not outlive its batch: the next one, empty, publishes nothing.
             try rig.engine.batchingGraphPublishes {}
             XCTAssertEqual(rig.host.graphChangeCount, changes + 1, what)
-        }
+        } }
     }
 
     /// The session stops in the batch, and in the other case a session at a new rate takes its place: nothing is published to
@@ -1052,5 +1049,35 @@ final class PublishBatchSessionTests: XCTestCase {
             XCTAssertTrue(host.spec.stages.contains { $0.kind == N60_STAGE_IMAGE.rawValue }, "\(rate)")
             XCTAssertEqual(yaw(host), -15, "\(rate)")
         }
+    }
+
+    /// G40 and G43: the dither changes in a batch that holds nothing while a Virtual Speakers edit builds, and the head turns
+    /// meanwhile. The edit, the dither and the turn all reach the graph, also when the build fails and the session repairs it.
+    func testADitherChangeInABatchKeepsAVirtualSpeakersEditAndTheHeadTurnMadeWhileItBuiltAtEveryRate() async throws {
+        for rate in F.rates { for fails in [false, true] {
+            let what = "\(rate), the build fails: \(fails)"
+            let (engine, session, host) = try binaural(rate: rate)
+            for state: AudioLifecycleState in [.creatingTap, .creatingAggregate, .openingOutput, .starting, .running] {
+                try engine.setLifecycle(state)  // only a running engine repairs a failed build
+            }
+            let changes = host.graphChangeCount
+            host.offCallerBuildFloats = 0
+            let gate = DispatchSemaphore(value: 0)
+            host.deferredSwapGateForTesting = gate
+            try engine.batchingGraphPublishes { try edit(engine, output: -4, mono: true) }
+            try await Task.sleep(for: .milliseconds(50))  // at the gate
+            if fails { host.deferredBuildFailureForTesting = Injected() }
+            XCTAssertTrue(session.postHeadPose(N60HeadPose(yawDegrees: -15, pitchDegrees: 0, rollDegrees: 0)), what)
+            try engine.batchingGraphPublishes { try host.setDither(Self.sixteenBit) }
+            XCTAssertEqual(host.graphChangeCount, changes, "the build in flight brings the dither: \(what)")
+            gate.signal()
+            XCTAssertTrue(host.waitForDeferredBuilds(), what)
+            for _ in 0..<200 where host.graphChangeCount == changes { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertNil(engine.lastErrorDescription, what)
+            XCTAssertEqual(host.graphChangeCount, changes + 1, what)
+            XCTAssertTrue(host.spec.stages.contains { $0.kind == N60_STAGE_IMAGE.rawValue }, what)
+            XCTAssertTrue(host.spec.stages.contains { $0.kind == N60_STAGE_DITHER.rawValue }, what)
+            XCTAssertEqual(yaw(host), -15, what)
+        } }
     }
 }

@@ -380,8 +380,11 @@ final class UnifiedGraphHost: @unchecked Sendable {
         guard let graph else { throw UnifiedGraphError.invalidConfiguration("graph released") }
         guard prepared.plan.generation == preparedGeneration else { return .superseded }
         guard adjustedLocked(prepared.plan.requested) == prepared.plan.adjusted, let raw = prepared.take() else {
+            // As below: a head turn made while this built is newer than the pose in the plan (E31 G43).
+            let livePose = binauralPoseLocked(spec)
             let result = try applyLocked(prepared.plan.requested, requestedLaw: prepared.plan.requestedLaw, law: prepared.plan.law)
             unheardBuild = nil
+            if let livePose { carryBinauralPoseLocked(livePose, graph: graph) }
             preparedGeneration &+= 1  // one swap per plan
             retuneParallelRenderLocked()
             return result
