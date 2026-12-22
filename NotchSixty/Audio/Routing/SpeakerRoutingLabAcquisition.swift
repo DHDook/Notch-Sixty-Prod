@@ -213,6 +213,55 @@ struct SpeakerMeasurementLabRoutedWayAcquisitionPlanner: Sendable {
         environment: SpeakerMeasurementLabRoutedWayEnvironment,
         sweep: RoomCorrectionSweepSettings
     ) throws -> SpeakerMeasurementLabRoutedWayAcquisition {
+        let (binding, program, routing) = try plan(wayID: wayID, routing: routing, environment: environment, sweep: sweep)
+        let excitation = try SpeakerRoutingProtectedExcitationCompiler().compile(
+            monoSamples: program.sweepSamples, sampleRate: program.sampleRate, routing: routing, wayID: wayID)
+        return SpeakerMeasurementLabRoutedWayAcquisition(
+            binding: binding, excitation: excitation,
+            provenance: try excitation.makeCaptureProvenance(binding: binding),
+            sweepProgram: program, analysisProgram: try excitation.makeAnalysisProgram(from: program))
+    }
+
+    /// E38 I15 S36: one step of a per-driver level series. The mono source is the way-band sweep, its tail plus the render's
+    /// flush, then (repeat 0, `includeTwoTone`) the SMPTE and DFD pairs the core places inside the way's pass band, all at
+    /// the step's peak; the whole thing is rendered through the way's crossover, EQ, delay and limiter (the -24 dBFS input
+    /// ceiling of the protected render applies to the pairs too). The analysis program's tail holds the flush, so the sweep
+    /// analysis never reads the two-tone periods.
+    func prepareSeries(
+        wayID: UUID,
+        routing: SpeakerRoutingConfiguration?,
+        environment: SpeakerMeasurementLabRoutedWayEnvironment,
+        sweep: RoomCorrectionSweepSettings,
+        repeatIndex: Int,
+        includeTwoTone: Bool
+    ) throws -> (acquisition: SpeakerMeasurementLabRoutedWayAcquisition,
+                 series: SpeakerMeasurementLabLevelSeriesExcitation) {
+        let (binding, program, routing) = try plan(wayID: wayID, routing: routing, environment: environment, sweep: sweep)
+        let options = SpeakerMeasurementLabProtectedExcitationOptions()
+        let flush = max(1, Int((options.flushSeconds * program.sampleRate).rounded(.up)))
+        let series = try SpeakerMeasurementLabLevelSeriesExcitation.makeDriver(
+            program: program, flushFrames: flush, passband: binding.passband,
+            repeatIndex: repeatIndex, includeTwoTone: includeTwoTone)
+        let excitation = try SpeakerRoutingProtectedExcitationCompiler().compile(
+            monoSamples: series.outputSamples, sampleRate: program.sampleRate, routing: routing, wayID: wayID,
+            options: options)
+        guard excitation.renderedSamples.count == series.outputSamples.count + flush else {
+            throw SpeakerRoutingProtectedExcitationError.invalidExcitation
+        }
+        var analysis = program
+        analysis.tailFrames += flush
+        return (SpeakerMeasurementLabRoutedWayAcquisition(
+            binding: binding, excitation: excitation,
+            provenance: try excitation.makeCaptureProvenance(binding: binding),
+            sweepProgram: program, analysisProgram: analysis), series)
+    }
+
+    private func plan(
+        wayID: UUID,
+        routing: SpeakerRoutingConfiguration?,
+        environment: SpeakerMeasurementLabRoutedWayEnvironment,
+        sweep: RoomCorrectionSweepSettings
+    ) throws -> (SpeakerMeasurementLabRoutedWayBinding, RoomCorrectionSweepProgram, SpeakerRoutingConfiguration) {
         guard Self.levelRange.contains(sweep.levelDBFS) else {
             throw SpeakerMeasurementLabRoutedWayError.levelOutOfRange(sweep.levelDBFS)
         }
@@ -227,11 +276,6 @@ struct SpeakerMeasurementLabRoutedWayAcquisitionPlanner: Sendable {
         }
         let program = try RoomCorrectionSweepGenerator().makeProgram(settings: limited)
         guard let routing else { throw SpeakerMeasurementLabRoutedWayError.routingRequired }
-        let excitation = try SpeakerRoutingProtectedExcitationCompiler().compile(
-            monoSamples: program.sweepSamples, sampleRate: program.sampleRate, routing: routing, wayID: wayID)
-        return SpeakerMeasurementLabRoutedWayAcquisition(
-            binding: binding, excitation: excitation,
-            provenance: try excitation.makeCaptureProvenance(binding: binding),
-            sweepProgram: program, analysisProgram: try excitation.makeAnalysisProgram(from: program))
+        return (binding, program, routing)
     }
 }

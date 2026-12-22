@@ -795,12 +795,13 @@ extension FeatureFlag {
     /// E38 I15 (S35): intermodulation and difference-frequency distortion in the Speaker Lab "Distortion vs level" series.
     /// Each step's first repeat adds an SMPTE pair (60 Hz + 7 kHz, 4:1) and a DFD pair (19 + 20 kHz) after the multitone,
     /// at the step's own peak (so the -6 dBFS cap and the protection refusal apply unchanged), and the card plots IMD %
-    /// and DFD % against level. Swift only; the engine never reads it. Reported, never a stop. Off (default): the series
+    /// and DFD % against level. Swift only; the engine never reads it. Reported, never a stop. Graduated (S36, default on; `-NotchSixtyFeatures -e38.imd` turns it off). Off: the series
     /// plays and reports exactly as before.
     static let imd = FeatureFlag(
         id: "e38.imd",
         title: "Intermodulation distortion",
-        epic: "E38"
+        epic: "E38",
+        graduated: true
     )
 
     /// E38 S9 (I4): crossover phase modes. The Speakers page and the guided Speakers step get a phase picker (minimum,
