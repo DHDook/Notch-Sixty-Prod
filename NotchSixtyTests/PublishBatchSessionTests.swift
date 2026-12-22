@@ -422,6 +422,75 @@ final class PublishBatchSessionTests: XCTestCase {
         XCTAssertEqual(rig.tally.failures, before.failures)
     }
 
+    /// G37: the edit's build fails, but only after the taps' build took its edit over; that one swaps in. A batch is open when
+    /// the failure reports, another edit is held, the batch closes, and only then the taps' build reports. Two edits went out.
+    func testAFailedBuildInABatchCountsWithTheBuildThatRenderedItsEdit() async throws {
+        let rate = 48_000.0
+        let rig = try stereo(rate: rate)
+        let before = rig.tally
+        let editGate = buildingEdit(rig, rate: rate)
+        try await Task.sleep(for: .milliseconds(250))  // the edit's build is at its gate
+        let tapsGate = DispatchSemaphore(value: 0)
+        rig.host.deferredSwapGateForTesting = tapsGate
+        rig.session.setAnalyserTapsInstalled(true)
+        XCTAssertTrue(rig.host.beginPublishBatch())
+        // From here to the end of the builds the main thread does not yield, so the reports queue in this order: the
+        // failure, the block below, the taps' build.
+        rig.host.deferredBuildFailureForTesting = Injected()
+        editGate.signal()
+        XCTAssertFalse(rig.host.waitForDeferredBuilds(timeout: 0.25), "the taps' build still waits")
+        rig.host.deferredBuildFailureForTesting = nil
+        let closed = expectation(description: "batch closed")
+        let edit = snapshot(rate: rate, gain: 0.5)
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                XCTAssertEqual(rig.session.heldGraphPublication?.counted, false, "the failure reported; the batch holds its repair")
+                XCTAssertTrue(rig.session.publishForTesting(edit))
+                XCTAssertEqual(rig.tally, before, "neither edit is counted yet")
+                rig.host.offCallerBuildFloats = UnifiedGraphHost.defaultOffCallerBuildFloats
+                let held = rig.session.heldGraphPublication
+                rig.session.endHeldPublication(held, Result { try rig.host.endPublishBatch() })
+                XCTAssertEqual(rig.tally.publications, before.publications + 1, "the batch counts its own edit")
+                closed.fulfill()
+            }
+        }
+        tapsGate.signal()
+        XCTAssertTrue(rig.host.waitForDeferredBuilds())
+        XCTAssertTrue(carriesTaps(rig), "the taps' build swapped in before the failure reported")
+        await fulfillment(of: [closed], timeout: 10)
+        try await reported(rig)
+        XCTAssertEqual(rig.tally.publications, before.publications + 2)
+        XCTAssertEqual(rig.tally.failures, before.failures)
+    }
+
+    /// G38: a publish that starts a build and is then refused by an attach check would be a build the ledger does not know.
+    /// It cannot follow a build the ledger knows: that one attached the graph, and the same graph always attaches again.
+    /// The app never detaches a running session's graph; the test does, so the check after the build began really runs.
+    func testAPublishOverABuildInFlightIsNeverRefusedAfterItsOwnBuildBeganAtEveryRate() async throws {
+        for rate in F.rates {
+            let rig = try stereo(rate: rate)
+            let before = rig.tally
+            let graph = try XCTUnwrap(rig.host.rawGraph)
+            let bridge = try XCTUnwrap(rig.session.bridgeForTesting)
+            let gate = buildingEdit(rig, rate: rate)
+            for detach in [false, true] {
+                if detach {
+                    XCTAssertTrue(N60RealtimeAudioBridgeSetUnifiedGraphLanes(bridge, nil, 0, rate, 2))
+                    XCTAssertFalse(rig.session.unifiedGraphActive, "\(rate)")
+                }
+                XCTAssertTrue(rig.session.publishForTesting(snapshot(rate: rate, gain: detach ? 0.25 : 0.5)), "\(rate)")
+                XCTAssertEqual(rig.tally, before, "it builds off the caller at \(rate)")
+                XCTAssertTrue(rig.session.unifiedGraphActive, "\(rate)")
+                XCTAssertEqual(rig.host.rawGraph, graph, "\(rate)")
+            }
+            for _ in 0..<3 { gate.signal() }
+            try await reported(rig)
+            XCTAssertEqual(rig.host.rawGraph, graph, "a swap keeps the graph object at \(rate)")
+            XCTAssertEqual(rig.tally.publications, before.publications + 1, "only the last edit went out at \(rate)")
+            XCTAssertEqual(rig.tally.failures, before.failures, "\(rate)")
+        }
+    }
+
     /// The build that replaced it fails, and the session's repair in step carries both: one publication, no failure.
     func testAnEditWhoseReplacementFailsIsCountedOnce() async throws {
         let rate = 48_000.0

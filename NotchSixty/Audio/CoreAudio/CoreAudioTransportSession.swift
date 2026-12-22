@@ -1034,7 +1034,9 @@ final class CoreAudioTransportSession {
     /// now, a build off the caller when it ends (E23 S9 part 3, G109). A refresh that starts a build and then refuses (an
     /// attach check after the build began) counts one failure and its later swap counts nothing (E23 G112, decided: the
     /// caller was told the publish failed; the swap lands the snapshot `lastGraphSnapshot` already holds, so the session
-    /// and the graph agree afterwards).
+    /// and the graph agree afterwards). That needs a graph that never attached: once a refresh passed the attach checks the
+    /// session keeps the same graph, rack and attachment until `stop`, so they pass from then on, and a build in
+    /// `deferredBuilds` is never overtaken by one the ledger does not know (E31 G38).
     @discardableResult
     private func refreshUnifiedGraph(
         for snapshot: DSPGraphSnapshotStorage, headphone candidate: HeadphoneDeviceProfileConfiguration? = nil,
