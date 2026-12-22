@@ -326,6 +326,13 @@ final class SeatLevelTests: XCTestCase {
         session.markIOStartedForTesting()
         while engine.seatLevel.retry != nil { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertNil(engine.lastErrorDescription, "catching up clears it")
+        engine.seatLevel.reportedFailure = "contour"
+        engine.setLastError("another failure")
+        engine.seatLevel.published = nil
+        engine.refreshSeatLevelContour()
+        XCTAssertNotNil(engine.seatLevel.published)
+        XCTAssertEqual(engine.lastErrorDescription, "another failure", "only its own error is cleared")
+        engine.setLastError(nil)
         XCTAssertEqual(engine.seatLevel.published?.levelDB, engine.seatProgrammeLevelDB(wide: false))
         let host = try XCTUnwrap(session.unifiedGraphReadback)
         XCTAssertTrue(host.waitForDeferredBuilds())

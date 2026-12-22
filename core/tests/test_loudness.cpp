@@ -250,7 +250,8 @@ int main() {
             run(g, f, f2, 0, sec);
             check(n60_graph_post_params(g, forget, 2) == N60_STATUS_OK, "post the fallback", rate);
             run(g, f, f2, sec, 2 * sec);
-            check(std::fabs(readback(g).lowCompensationDb) < 0.05f, "the fallback at unity master has no shelf", rate);
+            // System Volume is flat at -6 dB, so unity is 6 dB over the reference: 6 x 0.15 dB of cut.
+            check(std::fabs(readback(g).lowCompensationDb + 0.9f) < 0.05f, "the fallback at unity master is the system-volume law", rate);
             check(n60_graph_post_params(g, back, 2) == N60_STATUS_OK, "post source 2 again", rate);
             run(g, f, f2, 2 * sec, 3 * sec);
             check(std::fabs(readback(g).lowCompensationDb - 5.0f) < 0.05f, "the calibrated shelf is back", rate);
