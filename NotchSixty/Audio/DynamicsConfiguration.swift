@@ -403,10 +403,23 @@ struct LoudnessMatchConfiguration: Equatable, Codable, Sendable {
 enum LoudnessLevelSource: String, CaseIterable, Identifiable, Codable, Sendable {
     case systemVolume
     case integrated
+    /// E30 S4: the seat level from the Level step's calibration. Plays as System Volume while the current output has no
+    /// valid calibration (`LoudnessContourConfiguration.calibratedSeatLevelDB` is nil).
+    case calibrated
     var id: String { rawValue }
-    var displayName: String { self == .systemVolume ? "System Volume" : "Integrated" }
+    var displayName: String {
+        switch self {
+        case .systemVolume: "System Volume"
+        case .integrated: "Integrated"
+        case .calibrated: "Calibrated Level"
+        }
+    }
     var cType: N60LoudnessLevelSource {
-        self == .systemVolume ? N60LoudnessLevelSourceSystemVolume : N60LoudnessLevelSourceIntegrated
+        switch self {
+        case .systemVolume: N60LoudnessLevelSourceSystemVolume
+        case .integrated: N60LoudnessLevelSourceIntegrated
+        case .calibrated: N60LoudnessLevelSourceCalibrated
+        }
     }
 }
 
@@ -422,6 +435,18 @@ struct LoudnessContourConfiguration: Equatable, Codable, Sendable {
     var maxBoostDB = 12.0
     var maxCutDB = 6.0
     var levelSource: LoudnessLevelSource = .systemVolume
+    /// E30 S4: what an ordinary programme measures at the seat right now, without the software volume the stage adds
+    /// itself. Filled by the engine for one render (`AudioIOEngine.resolvingSeatLevel`); never stored.
+    var calibratedSeatLevelDB: Double?
+
+    private enum CodingKeys: String, CodingKey {
+        case enabled, strength, referencePhons, maxBoostDB, maxCutDB, levelSource
+    }
+
+    /// The source the render uses: Calibrated Level without a seat level plays as System Volume.
+    var renderedLevelSource: LoudnessLevelSource {
+        levelSource == .calibrated && calibratedSeatLevelDB == nil ? .systemVolume : levelSource
+    }
 
     func validate() throws {
         guard strength.isFinite, Self.strengthRange.contains(strength),
@@ -1632,8 +1657,13 @@ struct DynamicsConfiguration: Equatable, Codable, Sendable {
         guard N60DynamicsSnapshotSetPerBandLoudness(
             &snapshot, sampleRate, loudnessContour.enabled, Float(loudnessContour.strength),
             Float(loudnessContour.referencePhons), Float(loudnessContour.maxBoostDB),
-            Float(loudnessContour.maxCutDB), loudnessContour.levelSource.cType
+            Float(loudnessContour.maxCutDB), loudnessContour.renderedLevelSource.cType
         ) else { throw DynamicsConfigurationError.invalidLoudnessContour }
+        if loudnessContour.renderedLevelSource == .calibrated, let seatLevel = loudnessContour.calibratedSeatLevelDB {
+            guard N60DynamicsSnapshotSetCalibratedLoudnessLevel(&snapshot, Float(seatLevel)) else {
+                throw DynamicsConfigurationError.invalidLoudnessContour
+            }
+        }
         guard N60DynamicsSnapshotSetDeHarsh(
             &snapshot, sampleRate, deHarsh.enabled, Float(deHarsh.amountDB), deHarsh.frequencyHz
         ) else { throw DynamicsConfigurationError.invalidDeHarsh }

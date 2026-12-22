@@ -880,10 +880,17 @@ struct ProductionDynamicsView: View {
             row(.loudnessContourReferencePhons)
             row(.loudnessContourMaxBoostDB)
             row(.loudnessContourMaxCutDB)
-            Picker("Level Source", selection: binding({ $0.loudnessContour.levelSource }, { $0.loudnessContour.levelSource = $1 })) {
-                ForEach(LoudnessLevelSource.allCases) { source in Text(source.displayName).tag(source) }
+            // E30 S4: Calibrated Level is offered only while the current output has a stored seat level.
+            let calibrated = engine.calibratedLevelSourceAvailable
+            Picker("Level Source", selection: binding({
+                $0.loudnessContour.levelSource == .calibrated && !calibrated ? .systemVolume : $0.loudnessContour.levelSource
+            }, { $0.loudnessContour.levelSource = $1 })) {
+                ForEach(LoudnessLevelSource.offered(calibrated: calibrated)) { source in Text(source.displayName).tag(source) }
             }
             .pickerStyle(.segmented)
+            if let note = engine.calibratedLevelFallbackNote {
+                Text(note).font(DesignType.caption.font).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 

@@ -388,7 +388,8 @@ struct UnifiedGraphProgramDSP: Equatable, Sendable {
         ]
         for (kind, id, params, size, module) in pairStages {
             guard let params else { continue }
-            guard params.count == size || (kind == N60_STAGE_MULTIBAND && (params.count == 43 || params.count == 44)) else { throw UnifiedGraphFallbackReason.specRejected }
+            guard params.count == size || (kind == N60_STAGE_MULTIBAND && (params.count == 43 || params.count == 44))
+                || (kind == N60_STAGE_LOUDNESS && params.count == 34) else { throw UnifiedGraphFallbackReason.specRejected }
             let target = mapped(module)
             if let refusal = target.refusal { throw refusal }
             // E33 S13: with the flag on, the leveller follows a centre lane (the table's detector lanes name it).

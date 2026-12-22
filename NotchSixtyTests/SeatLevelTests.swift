@@ -1,0 +1,434 @@
+import CoreAudio
+import SwiftUI
+import XCTest
+@testable import NotchSixty
+
+/// A device volume control the test sets: a level and its dB value, or none of its own.
+private final class FakeVolumeController: MasterVolumeDeviceControlling {
+    var onExternalChange: (() -> Void)?
+    var snapshots: [AudioDeviceID: MasterVolumeDeviceSnapshot] = [:]
+
+    static func device(level: Double, dB: Double?) -> MasterVolumeDeviceSnapshot {
+        MasterVolumeDeviceSnapshot(
+            capabilities: MasterVolumeDeviceCapabilities(volumeReadable: true, volumeWritable: true), level: level, muted: nil, levelDB: dB)
+    }
+
+    func inspect(deviceID: AudioDeviceID) throws -> MasterVolumeDeviceSnapshot {
+        snapshots[deviceID] ?? MasterVolumeDeviceSnapshot(capabilities: .softwareOnly, level: nil, muted: nil)
+    }
+
+    func setVolume(_ level: Double, deviceID: AudioDeviceID) throws {}
+    func setMuted(_ muted: Bool, deviceID: AudioDeviceID) throws {}
+    func monitor(deviceID: AudioDeviceID?) throws {}
+    func stopMonitoring() {}
+}
+
+/// E30 S4 (`e30.everyday`): the seat level calibration, the contour's Calibrated Level source and the Meters estimate. The
+/// core maths and the level laws are in `test_seat_level.cpp`, `test_loudness.cpp` and the reference lab's E30 case.
+@MainActor
+final class SeatLevelTests: XCTestCase {
+    private static let rates = EQRenderHarness.rates
+    private let volume = FakeVolumeController()
+
+    private func record(
+        spl: Double = 75, lufs: Double = -23, deviceDB: Double = -10,
+        source: AbsoluteMicrophoneCalibration.Source? = .acousticCalibrator, fixed: Bool = true
+    ) -> SeatLevelCalibration {
+        SeatLevelCalibration(
+            splDB: spl, stimulusLUFS: lufs, deviceVolumeDB: deviceDB, microphoneUID: "mic", microphoneName: "Mic",
+            absoluteSource: source, amplifierVolumeFixed: fixed, date: Date(timeIntervalSince1970: 1_800_000_000))
+    }
+
+    private func makeEngine(rate: Double = 48_000, store: (any MasterVolumePersisting)? = nil, enabled: Bool = true) throws -> AudioIOEngine {
+        let ranges = [AudioSampleRateRange(minimum: 44_100, maximum: 384_000)]
+        let devices = [(41, "dac"), (42, "other"), (77, "fixture")].map {
+            AudioOutputDevice(deviceID: AudioDeviceID($0.0), uid: $0.1, name: $0.1, nominalSampleRate: rate,
+                              availableSampleRateRanges: ranges, outputChannelCount: 2)
+        }
+        let engine = AudioIOEngine(
+            deviceCatalog: OfflineOutputCatalog(devices: devices), masterVolumeController: volume, masterVolumeStore: store)
+        engine.seatLevel.isEnabled = enabled
+        _ = try engine.refreshOutputDevices()
+        try engine.selectOutput(uid: "dac")
+        return engine
+    }
+
+    private func useContour(_ source: LoudnessLevelSource, on engine: AudioIOEngine) throws {
+        var dynamics = engine.dynamicsConfiguration
+        dynamics.loudnessContour.enabled = true
+        dynamics.loudnessContour.levelSource = source
+        try engine.replaceDynamicsConfiguration(dynamics)
+    }
+
+    private func loudnessBlock(_ engine: AudioIOEngine, rate: Double) throws -> [Float] {
+        var snapshot = try engine.stereoTransportStartGraph(sampleRate: rate)
+        let configuration = try XCTUnwrap(UnifiedGraphTranslator.stereoConfiguration(snapshot: &snapshot, sampleRate: rate))
+        return try XCTUnwrap(configuration.stereoStages.loudness)
+    }
+
+    private func render(_ engine: AudioIOEngine, rate: Double) throws -> [Float] {
+        var snapshot = try engine.stereoTransportStartGraph(sampleRate: rate)
+        let configuration = try XCTUnwrap(UnifiedGraphTranslator.stereoConfiguration(snapshot: &snapshot, sampleRate: rate))
+        let host = try UnifiedGraphHost(spec: try configuration.makeSpec())
+        var out: [Float] = []
+        for block in 0..<Int(rate * 0.3 / 512) {
+            let input = (0..<512).map { Float(0.1 * sin(2 * Double.pi * 50 * Double(block * 512 + $0) / rate)) }
+            out += try host.processOffline(input: [input, input], frames: 512)[0]
+        }
+        return out
+    }
+
+    // MARK: The contour source
+
+    /// The system volume law assumes the reference level at -6 dB of volume. A calibration that says exactly that must
+    /// render the same samples.
+    func testCalibratedSourceMatchesTheSystemVolumeLawWhenTheLevelsAgreeAtEveryRate() throws {
+        for rate in Self.rates {
+            volume.snapshots = [:]
+            let engine = try makeEngine(rate: rate)
+            try engine.setMasterVolumeLevel(0.5)
+            try useContour(.systemVolume, on: engine)
+            let system = try render(engine, rate: rate)
+            XCTAssertEqual(try loudnessBlock(engine, rate: rate).count, 32, "today's block is untouched at \(rate)")
+
+            let target = engine.dynamicsConfiguration.loudnessContour.referencePhons + 6
+            let k = target - N60_MEASURE_SEAT_PROGRAMME_LUFS
+            engine.setSeatLevelCalibration(record(spl: 80, lufs: 80 - k, deviceDB: 0))
+            try useContour(.calibrated, on: engine)
+            let block = try loudnessBlock(engine, rate: rate)
+            XCTAssertEqual(block.count, 34)
+            XCTAssertEqual(block[9], 2)
+            XCTAssertEqual(Double(block[33]), target, accuracy: 1e-4)
+            let largest = zip(try render(engine, rate: rate), system).map { abs($0 - $1) }.max() ?? 1
+            XCTAssertLessThan(largest, 1e-5, "same shelves at \(rate)")
+        }
+    }
+
+    func testCalibratedSourceFollowsTheDeviceVolumeAndFallsBackWithoutACalibration() throws {
+        volume.snapshots[41] = FakeVolumeController.device(level: 0.5, dB: -10)
+        volume.snapshots[42] = FakeVolumeController.device(level: 0.5, dB: -10)
+        let engine = try makeEngine()
+        try useContour(.calibrated, on: engine)
+        XCTAssertEqual(try loudnessBlock(engine, rate: 48_000)[9], 0, "no calibration: System Volume")
+        XCTAssertEqual(try loudnessBlock(engine, rate: 48_000).count, 32)
+        XCTAssertNotNil(engine.calibratedLevelFallbackNote)
+
+        engine.setSeatLevelCalibration(record())
+        XCTAssertNil(engine.calibratedLevelFallbackNote)
+        let before = try loudnessBlock(engine, rate: 48_000)[33]
+        volume.snapshots[41] = FakeVolumeController.device(level: 0.4, dB: -16)
+        volume.onExternalChange?()
+        engine.handleMasterVolumeDeviceChange()
+        XCTAssertEqual(try loudnessBlock(engine, rate: 48_000)[33], before - 6, accuracy: 1e-4)
+
+        try engine.selectOutput(uid: "other")
+        XCTAssertEqual(try loudnessBlock(engine, rate: 48_000)[9], 0, "another output has no calibration")
+        XCTAssertNotNil(engine.calibratedLevelFallbackNote)
+        try engine.selectOutput(uid: "dac")
+        XCTAssertEqual(try loudnessBlock(engine, rate: 48_000)[9], 2, "and the first one keeps its own")
+
+        volume.snapshots[41] = FakeVolumeController.device(level: 0.4, dB: nil)
+        engine.handleMasterVolumeDeviceChange()
+        XCTAssertEqual(try loudnessBlock(engine, rate: 48_000)[9], 0, "a volume without dB is unknown")
+    }
+
+    func testFlagOffIgnoresAStoredCalibration() throws {
+        let engine = try makeEngine()
+        engine.setSeatLevelCalibration(record(deviceDB: 0))
+        try useContour(.calibrated, on: engine)
+        XCTAssertEqual(try loudnessBlock(engine, rate: 48_000)[9], 2)
+        engine.seatLevel.isEnabled = false
+        XCTAssertEqual(try loudnessBlock(engine, rate: 48_000)[9], 0)
+        XCTAssertFalse(engine.calibratedLevelSourceAvailable)
+        XCTAssertNil(engine.calibratedLevelFallbackNote, "nothing new shows with the flag off")
+        XCTAssertNil(engine.estimatedSeatLevelDB(outputLUFS: -20))
+        XCTAssertEqual(LoudnessLevelSource.offered(calibrated: false), [.systemVolume, .integrated])
+        XCTAssertTrue(LoudnessLevelSource.offered(calibrated: true).contains(.calibrated))
+    }
+
+    // MARK: Running sessions follow the volume
+
+    func testARunningStereoSessionFollowsVolumeAndCalibration() throws {
+        volume.snapshots[41] = FakeVolumeController.device(level: 0.5, dB: -10)
+        let engine = try makeEngine()
+        engine.setSeatLevelCalibration(record())
+        let session = try CoreAudioTransportSession(testingSelectedOutput: try XCTUnwrap(engine.selectedOutputDevice), sampleRate: 48_000)
+        session.markIOStartedForTesting()
+        try engine.installTestingStereoSession(session)
+        defer { session.stop(fadeOut: false) }
+        try useContour(.calibrated, on: engine)
+        func live() throws -> [Float] {
+            let host = try XCTUnwrap(session.unifiedGraphReadback)
+            XCTAssertTrue(host.waitForDeferredBuilds())
+            return try XCTUnwrap(host.spec.stages.first { $0.stageId == UnifiedGraphConfiguration.loudnessStageId }?.params)
+        }
+        let before = try live()
+        XCTAssertEqual(before.count, 34)
+        volume.snapshots[41] = FakeVolumeController.device(level: 0.3, dB: -22)
+        engine.handleMasterVolumeDeviceChange()
+        XCTAssertEqual(try live()[33], before[33] - 12, accuracy: 1e-4)
+        engine.setSeatLevelCalibration(nil)
+        XCTAssertEqual(try live().count, 32, "forgetting it falls back at once")
+    }
+
+    /// N-channel: the software volume is applied after the graph, so it belongs in [33]; a drag is one posted parameter.
+    func testARunningWideSessionCountsTheSoftwareVolumeAtEveryRate() throws {
+        for rate in Self.rates {
+            volume.snapshots = [:]
+            let engine = try makeEngine(rate: rate)
+            try engine.selectOutput(uid: "fixture")
+            engine.setSeatLevelCalibration(record(deviceDB: 0))
+            try engine.setMasterVolumeLevel(1)
+            var bass = BassManagementConfiguration()
+            bass.enabled = true
+            try engine.replaceBassManagementConfiguration(bass)
+            let session = try makeWideSession(device: try XCTUnwrap(engine.selectedOutputDevice), rate: rate)
+            try engine.installTestingNChannelSession(session)
+            defer { engine.removeTestingNChannelSession() }
+            try useContour(.calibrated, on: engine)
+            let host = try XCTUnwrap(session.unifiedGraphReadback)
+            func live() throws -> UnifiedGraphStageSpec {
+                XCTAssertTrue(host.waitForDeferredBuilds())
+                return try XCTUnwrap(host.spec.stages.first { $0.stageId == UnifiedGraphConfiguration.loudnessStageId })
+            }
+            let full = try live()
+            XCTAssertEqual(full.params.count, 34, "at \(rate)")
+            let others = host.spec.stages.filter { $0.stageId != UnifiedGraphConfiguration.loudnessStageId }
+
+            try engine.setMasterVolumeLevel(0.5)
+            let taper = try XCTUnwrap(MasterVolumeConfiguration.softwareTaperDB(forLevel: 0.5))
+            let half = try live()
+            XCTAssertEqual(Double(half.params[33]), Double(full.params[33]) + taper, accuracy: 1e-3, "at \(rate)")
+            XCTAssertEqual(Array(half.params[0..<33]), Array(full.params[0..<33]))
+            XCTAssertEqual(host.spec.stages.filter { $0.stageId != UnifiedGraphConfiguration.loudnessStageId }, others)
+            XCTAssertTrue(session.unifiedGraphReadback === host, "no rebuild at \(rate)")
+
+            try engine.setMasterVolumeLevel(0)
+            XCTAssertEqual(try live().params[33], 0, "silence is the bottom of the range, not an error")
+        }
+    }
+
+    private func makeWideSession(device: AudioOutputDevice, rate: Double) throws -> CoreAudioNChannelTransportSession {
+        let plan = LiveNChannelOutputRoutePlan(
+            programLayout: .fiveOne, orderedDeviceUIDs: ["fixture"], referenceDeviceUID: "fixture",
+            physicalChannelCount: 7, programPhysicalChannels: [5, 4, 3, N60_LIVE_PHYSICAL_CHANNEL_UNMAPPED, 1, 0],
+            subwooferPhysicalChannels: [6], subwooferCount: 1, bassManagementEnabled: true,
+            speakerCalibrations: [:], subwooferCalibrations: [nil])
+        var bass = BassManagementConfiguration()
+        bass.enabled = true
+        let renderGraph = try LiveNChannelRenderGraphCompiler.makeGraph(
+            routePlan: plan, sampleRate: rate, gainConfiguration: DSPGainConfiguration(), bassManagementConfiguration: bass)
+        let labels: [AudioChannelLabel] = [
+            kAudioChannelLabel_Left, kAudioChannelLabel_Right, kAudioChannelLabel_Center,
+            kAudioChannelLabel_LFEScreen, kAudioChannelLabel_LeftSurround, kAudioChannelLabel_RightSurround,
+        ]
+        let descriptions = labels.map { AudioChannelDescription(mChannelLabel: $0, mChannelFlags: [], mCoordinates: (0, 0, 0)) }
+        var inputMap = N60ProgramInputMap()
+        XCTAssertTrue(descriptions.withUnsafeBufferPointer {
+            N60ProgramInputMapCompile($0.baseAddress!, UInt32($0.count), renderGraph.programLayout, &inputMap)
+        })
+        let configuration = try XCTUnwrap(UnifiedGraphTranslator.nChannelConfiguration(
+            routePlan: plan, sampleRate: rate, gainConfiguration: DSPGainConfiguration(), bassManagementConfiguration: bass))
+        return try CoreAudioNChannelTransportSession(
+            testingSelectedOutput: device, routePlan: plan, renderGraph: renderGraph, inputMap: inputMap,
+            sampleRate: rate, unifiedGraphConfiguration: configuration)
+    }
+
+    // MARK: The estimate
+
+    func testTheEstimateIsKPlusLoudnessPlusVolumeAndHidesWhenItCannotBeKnown() throws {
+        volume.snapshots[41] = FakeVolumeController.device(level: 0.5, dB: -10)
+        let engine = try makeEngine()
+        XCTAssertNil(engine.estimatedSeatLevelDB(outputLUFS: -23), "no calibration")
+        engine.setSeatLevelCalibration(record())
+        XCTAssertEqual(try XCTUnwrap(engine.estimatedSeatLevelDB(outputLUFS: -23)), 75, accuracy: 0.1, "the reading itself")
+        volume.snapshots[41] = FakeVolumeController.device(level: 0.4, dB: -20)
+        engine.handleMasterVolumeDeviceChange()
+        XCTAssertEqual(try XCTUnwrap(engine.estimatedSeatLevelDB(outputLUFS: -17)), 71, accuracy: 0.1)
+        XCTAssertNil(engine.estimatedSeatLevelDB(outputLUFS: nil), "no loudness yet")
+        try engine.setMasterMuted(true)
+        XCTAssertNil(engine.estimatedSeatLevelDB(outputLUFS: -17), "muted")
+        try engine.setMasterMuted(false)
+        for unusable in [record(source: nil), record(fixed: false), record(spl: 20)] {
+            engine.setSeatLevelCalibration(unusable)
+            XCTAssertNil(engine.estimatedSeatLevelDB(outputLUFS: -17))
+            XCTAssertFalse(engine.calibratedLevelSourceAvailable)
+        }
+        XCTAssertEqual(LoudnessCardText.seatLevel(71.4), "about 71 dB SPL (estimated)")
+    }
+
+    // MARK: Storage
+
+    func testCalibrationsPersistPerOutputAndOldRecordsDecode() throws {
+        let name = "SeatLevelTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        volume.snapshots = [:]
+        let engine = try makeEngine(store: UserDefaultsMasterVolumeStore(defaults: defaults))
+        engine.setSeatLevelCalibration(record(deviceDB: 0))
+
+        let relaunched = try makeEngine(store: UserDefaultsMasterVolumeStore(defaults: defaults))
+        XCTAssertEqual(relaunched.seatLevelCalibration, record(deviceDB: 0))
+        try relaunched.selectOutput(uid: "other")
+        XCTAssertNil(relaunched.seatLevelCalibration)
+        try relaunched.selectOutput(uid: "dac")
+        relaunched.setSeatLevelCalibration(nil)
+        XCTAssertNil(try makeEngine(store: UserDefaultsMasterVolumeStore(defaults: defaults)).seatLevelCalibration)
+
+        let partial = try JSONDecoder().decode(SeatLevelCalibration.self, from: Data(#"{"splDB":75,"stimulusLUFS":-23,"deviceVolumeDB":0}"#.utf8))
+        XCTAssertNil(partial.usableOffsetDB, "a record without the confirmations is never used")
+        XCTAssertEqual(partial.offsetDB, 98)
+    }
+
+    /// The seat level is a render input, never a setting: it is not stored, and files from before S4 decode unchanged.
+    func testTheRenderedSeatLevelIsNeverStored() throws {
+        var contour = LoudnessContourConfiguration()
+        contour.levelSource = .calibrated
+        contour.calibratedSeatLevelDB = 80
+        let data = try JSONEncoder().encode(contour)
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("calibratedSeatLevelDB"))
+        let decoded = try JSONDecoder().decode(LoudnessContourConfiguration.self, from: data)
+        XCTAssertNil(decoded.calibratedSeatLevelDB)
+        XCTAssertEqual(decoded.levelSource, .calibrated)
+        XCTAssertEqual(decoded.renderedLevelSource, .systemVolume)
+    }
+
+    // MARK: Calibration files
+
+    func testOnlyAnUnambiguousSensitivityLineIsRead() throws {
+        typealias Parser = RoomCorrectionMicrophoneCalibrationParser
+        for line in ["Sensitivity: -28.5 dBFS", "* sensitivity = -28.5 dBFS at 94 dB SPL", "\"Sensitivity -28.5dBFS\"", "# Sensitivity -28.5 dbfs"] {
+            XCTAssertEqual(Parser.sensitivityDBFS(in: line), -28.5, line)
+        }
+        for line in ["\"Sens Factor =-1.25dB, SERNO: 7000000\"", "Sensitivity: 12.5 mV/Pa", "Sensitivity: -28.5 dB", "Sensitivity: 3 dBFS", "20 -28.5"] {
+            XCTAssertNil(Parser.sensitivityDBFS(in: line), line)
+        }
+        let old = try JSONDecoder().decode(RoomCorrectionMicrophoneCalibration.self, from: Data(#"{"schemaVersion":1,"sourceName":"a.txt","points":[]}"#.utf8))
+        XCTAssertNil(old.sensitivityDBFS)
+    }
+
+    // MARK: The Level step
+
+    private func atLevelStep(_ rig: OfflineSetupRig) {
+        rig.engine.seatLevel.isEnabled = true
+        rig.chooseTwoPointOneThroughWizard()
+        rig.model.selectMicrophone(uid: OfflineSetupRig.inputUID)
+    }
+
+    /// The production import path with a file that states the sensitivity.
+    private func importSensitivity(_ rig: OfflineSetupRig) throws {
+        _ = try rig.microphone.importMicrophoneCalibration(text: "Sensitivity: -26 dBFS\n20 0\n1000 0\n20000 0\n", sourceName: "mic.txt")
+        XCTAssertEqual(rig.microphone.microphoneCalibration?.sensitivityDBFS, -26)
+    }
+
+    /// Idle playback, the production level session and generator settings: K comes from what the noise's loudness is.
+    func testTheLevelStepStoresTheCalibrationAtEveryRate() throws {
+        for rate in Self.rates {
+            let rig = try OfflineSetupRig(rate: rate, seats: 1)
+            defer { rig.tearDown() }
+            atLevelStep(rig)
+            let seat = SeatLevelSetupModel(model: rig.model)
+            var clock = 100.0
+            seat.now = { clock }
+            seat.reading = { 75 }
+            seat.refresh()
+            XCTAssertEqual(seat.block, .notCalibrated)
+            XCTAssertFalse(seat.store())
+            try importSensitivity(rig)
+            seat.refresh()
+            XCTAssertEqual(seat.block, .amplifierNotConfirmed)
+            seat.amplifierVolumeFixed = true
+            XCTAssertEqual(seat.block, .noiseStopped)
+            rig.model.toggleNoise()
+            XCTAssertTrue(rig.model.noiseIsPlaying, rig.model.message ?? "")
+            seat.refresh()
+            XCTAssertEqual(seat.block, .settling)
+            clock += SeatLevelSetupModel.settleSeconds
+            XCTAssertTrue(seat.store(), seat.message ?? "")
+            rig.model.stopNoise()
+
+            let stored = try XCTUnwrap(rig.engine.seatLevelCalibration)
+            XCTAssertEqual(stored.absoluteSource, .calibrationFile)
+            XCTAssertEqual(stored.microphoneUID, OfflineSetupRig.inputUID)
+            // Two full-range lanes of uncorrelated pink at the level's RMS: loudness is near level + 3 dB, less the K-weighting.
+            XCTAssertEqual(stored.stimulusLUFS, rig.model.level.levelDB + 3, accuracy: 3, "at \(rate)")
+            XCTAssertEqual(try XCTUnwrap(rig.engine.estimatedSeatLevelDB(outputLUFS: stored.stimulusLUFS)), 75, accuracy: 0.1)
+
+            seat.amplifierVolumeFixed = false
+            XCTAssertNil(rig.engine.estimatedSeatLevelDB(outputLUFS: -20), "withdrawing the confirmation hides it")
+            seat.forget()
+            XCTAssertNil(rig.engine.seatLevelCalibration)
+        }
+    }
+
+    func testChangingAnythingSettlesAgainAndTheBassChannelIsRefused() throws {
+        let rig = try OfflineSetupRig(rate: 48_000, seats: 1, secondMicrophone: true)
+        defer { rig.tearDown() }
+        atLevelStep(rig)
+        try importSensitivity(rig)
+        let seat = SeatLevelSetupModel(model: rig.model)
+        var clock = 0.0
+        seat.now = { clock }
+        seat.reading = { 75 }
+        seat.amplifierVolumeFixed = true
+        rig.model.toggleNoise()
+        seat.refresh()
+        clock += 5
+        seat.refresh()
+        XCTAssertNil(seat.block)
+        rig.model.raiseLevel()
+        seat.refresh()
+        XCTAssertEqual(seat.block, .settling, "a new level starts the wait again")
+        clock += 5
+        seat.refresh()
+        XCTAssertNil(seat.block)
+        rig.model.stopNoise()
+        rig.model.selectMicrophone(uid: OfflineSetupRig.secondInputUID)
+        seat.refresh()
+        XCTAssertEqual(seat.block, .notCalibrated, "a calibration belongs to one microphone")
+    }
+
+    // MARK: Pages
+
+    func testTheControlsFitTheWindowAndShowOnlyWithTheFlag() throws {
+        let rig = try OfflineSetupRig(rate: 48_000, seats: 1)
+        defer { rig.tearDown() }
+        atLevelStep(rig)
+        rig.engine.setSeatLevelCalibration(record(deviceDB: 0))
+        for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000), CGSize(width: 620, height: 800)] {
+            // The size SwiftUI takes when offered the window: wider than the offer means something does not reflow.
+            let taken = NSHostingController(rootView: SystemSetupMicrophoneStep(model: rig.model)).sizeThatFits(in: size)
+            XCTAssertLessThanOrEqual(taken.width, size.width + 1, "the Level step at \(size.width)")
+            let section = NSHostingController(rootView: SystemSetupSeatLevelSection(model: rig.model)).sizeThatFits(in: size)
+            XCTAssertLessThanOrEqual(section.width, size.width + 1, "the seat level rows at \(size.width)")
+        }
+        try useContour(.calibrated, on: rig.engine)
+        for width in [1_280.0 - 220, 1_920.0 - 220] {
+            let page = HostedPage(ProductionDynamicsView(engine: rig.engine, initialModule: .loudnessContour), size: CGSize(width: width, height: 800))
+            XCTAssertTrue(page.has("Calibrated Level", kind: .segmented))
+            for control in page.controls {
+                let frame = control.view.convert(control.view.bounds, to: page.hosting)
+                XCTAssertLessThanOrEqual(frame.maxX, width + 1, "\(control.label) at \(width)")
+            }
+        }
+        func stepHeight() -> CGFloat {
+            NSHostingController(rootView: SystemSetupMicrophoneStep(model: rig.model)).sizeThatFits(in: CGSize(width: 1_060, height: 4_000)).height
+        }
+        let withSection = stepHeight()
+        rig.engine.seatLevel.isEnabled = false
+        XCTAssertLessThan(stepHeight(), withSection - 100, "the section is gone with the flag off")
+        let page = HostedPage(ProductionDynamicsView(engine: rig.engine, initialModule: .loudnessContour), size: CGSize(width: 1_060, height: 800))
+        XCTAssertFalse(page.has("Calibrated Level", kind: .segmented))
+    }
+
+    func testTheLoudnessCardRowAppearsOnlyWithAnEstimate() {
+        func card(_ level: Double?) -> CGFloat {
+            var snapshot = ProductionAnalysisSnapshot()
+            snapshot.loudnessOutput = LoudnessReadout(isGapped: false, measuredSeconds: 10)
+            return HostedPage(ProductionLoudnessCard(
+                snapshot: snapshot, source: .output, truePeak: TruePeakMaxHold(), isRunning: true, unavailableReason: nil,
+                seatLevelDB: level, onSource: { _ in }, onReset: {}).frame(width: 700)).hosting.fittingSize.height
+        }
+        XCTAssertGreaterThan(card(72), card(nil))
+    }
+}

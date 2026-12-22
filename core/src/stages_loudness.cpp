@@ -98,7 +98,9 @@ enum Param : uint32_t {
     kMinConf = 31,      // 0..1
     kParams = 32,
     kCentre = 32,       // ABI v45 (E33 S13): centre lane + 1 (0 none); topology, only in the 33-value block
-    kParamsCentre = 33
+    kParamsCentre = 33,
+    kSeatLevel = 33,    // ABI v67 (E30 S4): seat level dB SPL at unity master gain, only in the 34-value block
+    kParamsSeat = 34
 };
 // ABI v45: the leveler follows the centre when it carries speech. It becomes active above the programme gate and falls
 // inactive 6 dB below it (hysteresis); the pair and centre paths crossfade over 50 ms, so the switch never clicks.
@@ -108,6 +110,8 @@ constexpr float kCentreRampMs = 50.0f;
 size_t up(size_t v) { return (v + (kAlign - 1)) & ~(kAlign - 1); }
 bool inR(double v, double lo, double hi) { return std::isfinite(v) && v >= lo && v <= hi; }
 bool isFlag(float v) { return v == 0.0f || v == 1.0f; }
+bool isIntegrated(float source) { return source == 1.0f; }
+bool isCalibrated(float source) { return source == 2.0f; }
 
 // E23 S1b: coefficients and state are double. A float transposed-direct-form-II state at a 38 Hz corner loses
 // about 50 dB of accuracy at 384 kHz (measured in S1, E23); input and output stay float.
@@ -337,7 +341,7 @@ void unparkLeveler(LdShared &S) {
 // `instant` is the K-weighted mean square of this frame, valid when a measurement is needed (computed by the chunk pre-pass).
 void matchSample(LdShared &S, const float *p, float *left, float *right, double instant) {
     const bool enabled = p[kMatchOn] > 0.5f;
-    const bool integrated = p[kContourOn] > 0.5f && p[kPerBand] > 0.5f && p[kLevelSource] > 0.5f;
+    const bool integrated = p[kContourOn] > 0.5f && p[kPerBand] > 0.5f && isIntegrated(p[kLevelSource]);
     const bool measurementNeeded = enabled || integrated;
     if (!measurementNeeded && !enabled && S.matchParked != 0) return;
     if (measurementNeeded && S.matchParked != 0) {
@@ -441,11 +445,12 @@ void contourSample(LdShared &S, const float *p, float *left, float *right, doubl
     const float highR = pre != nullptr ? pre->a3[j] : runBq(S.highBand, S.highBandR, dryR);
     const float measuredLufs = meanSquareLufs(meanSquare);
     float estimated;
-    if (p[kLevelSource] > 0.5f) {
+    if (isIntegrated(p[kLevelSource])) {
         estimated = p[kRefPhons] + (measuredLufs - kIntegratedRefLufs);
     } else {
         const float masterDb = linearToDb(std::fmax(master, kEpsilon));
-        estimated = p[kRefPhons] + (masterDb - kFlatContourDb);
+        // ABI v67: a calibrated seat level replaces the assumed one. Validation allows source 2 only in a block that has [33].
+        estimated = isCalibrated(p[kLevelSource]) ? p[kSeatLevel] + masterDb : p[kRefPhons] + (masterDb - kFlatContourDb);
     }
     S.phons = estimated;
     const float phonDelta = p[kRefPhons] - estimated;
@@ -624,8 +629,9 @@ bool isLoudnessKind(uint32_t kind) N60_RT_NONBLOCKING { return kind == N60_STAGE
 bool loudnessParamOk(const float *params, uint32_t idx, float v, double rate) {
     auto g = [&](uint32_t i) { return getParam(params, i, idx, v); };
     switch (idx) {
-        case kMatchOn: case kMatchGate: case kContourOn: case kPerBand: case kLevelSource: case kLevOn: case kVoiceGate:
+        case kMatchOn: case kMatchGate: case kContourOn: case kPerBand: case kLevOn: case kVoiceGate:
             return isFlag(v);
+        case kLevelSource: return isFlag(v) || v == 2.0f;  // 2 also needs [33]: see the two validators
         case kTargetLufs: return inR(v, -24.0, -10.0);
         case kMaxCorrection: return inR(v, 3.0, 20.0);
         case kMatchAttack: return inR(v, 0.3, 5.0);
@@ -652,6 +658,7 @@ bool loudnessParamOk(const float *params, uint32_t idx, float v, double rate) {
         case kConfCeil: return inR(v, 0.0, 1.0) && v > g(kConfFloor);
         case kMinConf: return inR(v, 0.0, 1.0);
         case kCentre: return inR(v, 0.0, 64.0) && v == std::floor(v);
+        case kSeatLevel: return inR(v, 0.0, 140.0);
         default: return false;
     }
 }
@@ -660,8 +667,11 @@ n60_status validateLoudnessStage(const n60_stage_desc &s, double rate, uint32_t 
     // 8 kHz shelf and the K-weighting shelf must sit below 0.45 fs, as the kernel's setters require.
     if (!(rate >= 20000.0 && rate <= 768000.0) || !isLoudnessKind(s.kind) || s.capacityFrames != 0) return N60_STATUS_BAD_ARGUMENT;
     if (s.laneMask != 0 || s.laneA >= outCh || s.laneB >= outCh || s.laneA == s.laneB) return N60_STATUS_BAD_ARGUMENT;
-    if (s.params == nullptr || (s.paramCount != kParams && s.paramCount != kParamsCentre)) return N60_STATUS_BAD_ARGUMENT;
-    if (s.paramCount == kParamsCentre && s.params[kCentre] != 0.0f) {
+    if (s.params == nullptr || (s.paramCount != kParams && s.paramCount != kParamsCentre && s.paramCount != kParamsSeat)) {
+        return N60_STATUS_BAD_ARGUMENT;
+    }
+    if (isCalibrated(s.params[kLevelSource]) && s.paramCount < kParamsSeat) return N60_STATUS_BAD_ARGUMENT;
+    if (s.paramCount >= kParamsCentre && s.params[kCentre] != 0.0f) {
         const uint32_t c = static_cast<uint32_t>(s.params[kCentre]) - 1;  // ABI v45: a lane of its own, inside the layout
         if (c >= outCh || c == s.laneA || c == s.laneB) return N60_STATUS_BAD_ARGUMENT;
     }
@@ -716,7 +726,7 @@ void runLoudness(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frame
     const bool contourOn = p[kContourOn] > 0.5f;
     const bool perBand = p[kPerBand] > 0.5f;
     const bool levOn = p[kLevOn] > 0.5f;
-    const bool measure = matchOn || (contourOn && perBand && p[kLevelSource] > 0.5f);
+    const bool measure = matchOn || (contourOn && perBand && isIntegrated(p[kLevelSource]));
     static_assert(2 * sizeof(f64x2) * kLdChunk + 2 * sizeof(double) * kLdChunk + 4 * sizeof(float) * kLdChunk <= 16384, "stack scratch");
     f64x2 xv[kLdChunk], yv[kLdChunk];
     double inst[kLdChunk], msv[kLdChunk];
@@ -797,6 +807,7 @@ void runLoudness(SnapHeader *h, StageRec &r, float *const *lanes, uint32_t frame
 
 n60_status validateLoudnessParam(const SnapHeader *h, const StageRec &r, uint32_t idx, float value) N60_RT_NONBLOCKING {
     if (idx >= r.paramCount || idx == kCentre) return N60_STATUS_BAD_ARGUMENT;  // the centre lane is topology
+    if (idx == kLevelSource && isCalibrated(value) && r.paramCount < kParamsSeat) return N60_STATUS_BAD_ARGUMENT;
     return loudnessParamOk(paramsOf(h, r), idx, value, h->sampleRate) ? N60_STATUS_OK : N60_STATUS_BAD_ARGUMENT;
 }
 

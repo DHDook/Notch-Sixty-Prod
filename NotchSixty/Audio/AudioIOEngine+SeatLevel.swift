@@ -1,0 +1,134 @@
+import Foundation
+
+// E30 S4: the seat level as a level source of the loudness contour, and the estimate Meters shows. Control plane only: the
+// engine fills `LoudnessContourConfiguration.calibratedSeatLevelDB` when it builds a graph and republishes when it changes.
+extension AudioIOEngine {
+    var seatLevel: SeatLevelState { masterVolume.seatLevel }
+
+    /// The selected output's stored calibration (usable or not); nil with `e30.everyday` off.
+    var seatLevelCalibration: SeatLevelCalibration? {
+        guard seatLevel.isEnabled, let uid = selectedOutputDevice?.uid else { return nil }
+        return seatLevel.calibrations[uid]
+    }
+
+    /// The selected output's own volume in dB; nil when it does not report one.
+    var seatDeviceVolumeDB: Double? {
+        guard let volume = seatLevel.deviceVolume, volume.outputUID == selectedOutputDevice?.uid else { return nil }
+        return volume.dB
+    }
+
+    /// True when the contour can use Calibrated Level on the selected output now.
+    var calibratedLevelSourceAvailable: Bool { seatLevelCalibration?.usableOffsetDB != nil && seatDeviceVolumeDB != nil }
+
+    /// Says why a stored Calibrated Level setting plays as System Volume; nil when it does not, or with the flag off.
+    var calibratedLevelFallbackNote: String? {
+        guard seatLevel.isEnabled, dynamicsConfiguration.loudnessContour.levelSource == .calibrated,
+              !calibratedLevelSourceAvailable else { return nil }
+        return "Calibrated Level needs a level stored for this output in the Level step of system setup. System Volume is used until then."
+    }
+
+    /// What an ordinary programme measures at the seat now, or nil. A stereo graph holds the software volume in the LOUDNESS
+    /// stage's own master gain, so only the device's volume counts here. A wide graph applies the software volume after the
+    /// graph, so it counts here too (silence: minus infinity, the core's 0 dB). Mute changes nothing: it is silent either way.
+    func seatProgrammeLevelDB(wide: Bool) -> Double? {
+        guard let offset = seatLevelCalibration?.usableOffsetDB, let deviceDB = seatDeviceVolumeDB else { return nil }
+        var volume = deviceDB
+        if wide, masterVolumeCapabilities.controlMode == .softwareDSP {
+            volume += MasterVolumeConfiguration.softwareTaperDB(forLevel: masterVolumeConfiguration.level) ?? -.infinity
+        }
+        let level = n60_measure_seat_programme_level_db(offset, volume)
+        return level.isFinite ? level : nil
+    }
+
+    /// `dynamics` with the seat level the contour uses in a stereo or a wide (N-channel, binaural) graph.
+    func resolvingSeatLevel(_ dynamics: DynamicsConfiguration, wide: Bool) -> DynamicsConfiguration {
+        var resolved = dynamics
+        resolved.loudnessContour.calibratedSeatLevelDB =
+            dynamics.loudnessContour.levelSource == .calibrated ? seatProgrammeLevelDB(wide: wide) : nil
+        return resolved
+    }
+
+    /// The estimated level at the seat for Meters; nil hides it (flag off, no usable calibration, muted, volume or loudness
+    /// unknown). `outputLUFS` is the short-term loudness at the output, which already holds the software volume.
+    func estimatedSeatLevelDB(outputLUFS: Double?) -> Double? {
+        guard let outputLUFS, let offset = seatLevelCalibration?.usableOffsetDB, let deviceDB = seatDeviceVolumeDB,
+              !masterVolumeConfiguration.muted else { return nil }
+        let level = n60_measure_seat_level_db(offset, outputLUFS, deviceDB)
+        return level.isFinite ? level : nil
+    }
+
+    // MARK: - Changes
+
+    /// Stores (nil forgets) the selected output's calibration and lets a running contour follow it.
+    func setSeatLevelCalibration(_ calibration: SeatLevelCalibration?) {
+        guard seatLevel.isEnabled, let uid = selectedOutputDevice?.uid else { return }
+        seatLevel.setCalibration(calibration, outputUID: uid)
+        refreshSeatLevelContour()
+    }
+
+    /// Every volume read of the selected output ends here. A device without a volume of its own counts as 0 dB.
+    func noteDeviceVolume(_ snapshot: MasterVolumeDeviceSnapshot, outputUID: String) {
+        if let store = masterVolumeStore as? SeatLevelPersisting { seatLevel.connect(store) }
+        seatLevel.setDeviceVolume(snapshot.capabilities.volumeReadable ? snapshot.levelDB : 0, outputUID: outputUID)
+        refreshSeatLevelContour()
+    }
+
+    /// Republishes the running graph when the contour's seat level changed. Every other graph build resolves the value
+    /// itself, so this only has work after a volume or calibration change. A publish that fails (a full parameter queue
+    /// during a fast volume drag) keeps the earlier level and is tried again.
+    func refreshSeatLevelContour() {
+        let wide = transportSession == nil
+        let contour = dynamicsConfiguration.loudnessContour
+        let level = contour.levelSource == .calibrated ? seatProgrammeLevelDB(wide: wide) : nil
+        guard seatLevel.published != (level, wide) else { return }
+        do {
+            if contour.enabled, contour.levelSource == .calibrated { try publishSeatLevel(level) }
+            seatLevel.published = (level, wide)
+            seatLevel.retriesLeft = SeatLevelState.maximumRetries
+        } catch {
+            guard seatLevel.retry == nil, seatLevel.retriesLeft > 0 else { return }
+            seatLevel.retriesLeft -= 1
+            seatLevel.retry = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(200))
+                self?.seatLevel.retry = nil
+                self?.refreshSeatLevelContour()
+            }
+        }
+    }
+
+    private func publishSeatLevel(_ level: Double?) throws {
+        if let session = transportSession {
+            try publishStereoGraph(to: session, masterGainLinear: currentMasterSoftwareGain)
+        } else if let session = nChannelTransportSession {
+            // One parameter of the running graph: a post, which never rebuilds it and leaves a live treatment stage alone.
+            if let level, var configuration = session.currentGraphConfiguration, configuration.replaceSeatLevel(level) {
+                do {
+                    try session.republishGraph(configuration, postOnly: true)
+                    return
+                } catch {
+                    if session.mimoStageAttached { throw error }
+                }
+            }
+            // The source itself changed (a calibration was stored or forgotten): the full build, posted when a treatment
+            // stage is attached so it is never disarmed from here.
+            if session.mimoStageAttached {
+                try session.republishGraph(
+                    makeLiveGraphConfiguration(session: session, inputs: currentLiveGraphInputs, routing: nil), postOnly: true)
+            } else if liveGraphEditsAvailable {
+                try republishLiveGraph(currentLiveGraphInputs)
+            }
+        } else if binauralHeadphoneTransportSession != nil, liveGraphEditsAvailable {
+            try republishLiveGraph(currentLiveGraphInputs)
+        }
+    }
+}
+
+extension UnifiedGraphConfiguration {
+    /// Changes the calibrated seat level of a wide graph's LOUDNESS block; false when the block has none.
+    mutating func replaceSeatLevel(_ level: Double) -> Bool {
+        guard var loudness = programDSP?.stages.loudness, loudness.count == 34 else { return false }
+        loudness[33] = Float(level)
+        programDSP?.stages.loudness = loudness
+        return true
+    }
+}

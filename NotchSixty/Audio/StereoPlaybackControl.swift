@@ -902,7 +902,7 @@ final class UserDefaultsMasterVolumeStore: MasterVolumePersisting {
         return MasterVolumeConfiguration.level(forSoftwareTaperDB: decibels)
     }
 
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults

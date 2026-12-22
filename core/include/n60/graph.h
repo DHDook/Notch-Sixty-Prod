@@ -35,7 +35,7 @@ extern "C" {
 #endif
 
 /* Bumped on any incompatible change to a struct or function below. */
-#define N60_GRAPH_ABI_VERSION 66u
+#define N60_GRAPH_ABI_VERSION 67u
 
 typedef struct n60_graph n60_graph; /* opaque */
 
@@ -348,7 +348,7 @@ typedef struct n60_upmix_readback {
  * parked. paramCount 32, all live:
  *  match: [0] on (0/1)  [1] dialogue gate (0/1)  [2] target LUFS (-24..-10)  [3] max correction dB (3..20)
  *   [4] attack s (0.3..5)  [5] release s (1..10)
- *  contour: [6] on (0/1)  [7] strength (0..1)  [8] per-band (0/1)  [9] level source (0 system volume, 1 integrated LUFS)
+ *  contour: [6] on (0/1)  [7] strength (0..1)  [8] per-band (0/1)  [9] level source (0 system volume, 1 integrated LUFS, 2 calibrated: v67)
  *   [10] reference phons (60..95)  [11] max boost dB (6..20)  [12] max cut dB (0..6)  [13] master gain, linear 0..1
  *   (the system volume; the simple contour fades in as it falls from -6 to -30 dB)
  *  leveler: [14] on (0/1)  [15] voice gate (0/1)  [16] band low Hz (100..8000)  [17] band high Hz (above low, below 0.45 fs)
@@ -362,7 +362,13 @@ typedef struct n60_upmix_readback {
  * laneB). With a centre lane the leveler detects on the centre and lifts the centre only while the centre carries signal
  * (its smoothed power reaches the programme gate [24]; it lets go 6 dB below the gate), and behaves as the pair leveler
  * otherwise. The two paths crossfade over 50 ms, so the switch never clicks. Match and contour stay on the pair. n60_loudness_readback.reserved is 1 while the leveler follows the centre. 0 and the
- * 32-value block are bit-identical to ABI v44. */
+ * 32-value block are bit-identical to ABI v44.
+ * ABI v67 (E30 S4): paramCount 34 adds [33] seat level (0..140 dB SPL, live): the level at the listening seat of a -20 LUFS
+ * programme with the master gain [13] at 1, from a calibration (measure.h "Seat level"). Level source 2 uses it: the
+ * per-band contour estimates [33] + [13] in dB, where source 0 assumes [10] + [13] in dB + 6, so [33] = [10] + 6 gives the
+ * same shelves. Source 2 needs the 34-value block (BAD_ARGUMENT otherwise), runs no loudness measurement, and like the
+ * others moves the shelves on the 50 ms gain pole, so a change of source or of [33] never clicks. The simple contour
+ * ignores [9] and [33]. The 32- and 33-value blocks are bit-identical to ABI v66. */
 
 /* Generator (ABI v14). A source that replaces program audio on its lanes, ahead of every correction stage and
  * therefore ahead of PROTECTION, so it reaches the speakers through the same path as music. Lanes: laneMask,

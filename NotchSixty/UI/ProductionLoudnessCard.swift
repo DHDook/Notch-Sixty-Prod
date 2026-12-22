@@ -17,6 +17,9 @@ enum LoudnessCardText {
         return String(format: "%.1f dBTP", value)
     }
 
+    /// E30 S4: an estimate, so whole decibels and "about".
+    static func seatLevel(_ value: Double) -> String { String(format: "about %.0f dB SPL (estimated)", value) }
+
     static let foldNote = "Measured on the stereo capture, after any wider program has been folded to two channels, "
         + "with BS.1770-4 gating."
 
@@ -60,6 +63,8 @@ struct ProductionLoudnessCard: View {
     var rateLimitedSpeech = false
     /// E33 S7: nil leaves the card as it was.
     var extras: LoudnessCardExtras?
+    /// E30 S4: the estimated level at the seat; nil (no calibration, unknown or muted volume, Input shown) hides the line.
+    var seatLevelDB: Double?
     @State var spoken = SpokenValueBook()
     let onSource: (LoudnessSource) -> Void
     let onReset: () -> Void
@@ -120,6 +125,9 @@ struct ProductionLoudnessCard: View {
                         LoudnessCardText.truePeak(truePeak.maxDBTP),
                         "truePeakMax"
                     )
+                }
+                if let seatLevelDB {
+                    value("At your seat", LoudnessCardText.seatLevel(seatLevelDB), "seatLevel", number: seatLevelDB)
                 }
                 if let extras {
                     ViewThatFits(in: .horizontal) {

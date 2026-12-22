@@ -293,6 +293,12 @@ enum UnifiedGraphTranslator {
         return program.left.allSatisfy(\.isFinite) && (program.right?.allSatisfy(\.isFinite) ?? true)
     }
 
+    /// E30 S4: level source 2 reads the seat level from [33]; [32] is the centre lane (0: none until the lane plan names it).
+    /// Every other source keeps its 32 values.
+    static func withSeatLevel(_ loudness: [Float], contour: N60LoudnessContourSnapshot) -> [Float] {
+        contour.levelSource == N60LoudnessLevelSourceCalibrated ? loudness + [0, contour.calibratedSeatLevelDB] : loudness
+    }
+
     /// The kernel stages between the EQ and the output gain that the core reproduces. The
     /// eligibility check has already accepted every parameter list read here; a failed read is
     /// still treated as ineligible rather than approximated.
@@ -318,7 +324,7 @@ enum UnifiedGraphTranslator {
             var loudness = [Float](repeating: 0, count: 32)
             var loudnessNeeded = false
             if N60UnifiedGraphLoudnessParams(pointer, &loudness, &loudnessNeeded) {
-                if loudnessNeeded { stages.loudness = loudness }
+                if loudnessNeeded { stages.loudness = withSeatLevel(loudness, contour: pointer.pointee.dynamics.loudnessContour) }
             } else { ok = false }
             var multiband = [Float](repeating: 0, count: 29)
             var multibandNeeded = false

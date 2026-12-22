@@ -215,9 +215,10 @@ int main() {
     // edges, per-band mode, master gain) between blocks: the realtime call allocates and frees nothing.
     for (double rate : rates) {
         constexpr uint32_t N = 512;
-        const float ld[32] = {1, 1, -20, 10, 0.5f, 2, 1, 0.6f, 1, 1, 80, 12, 3, 0.5f,
-                              1, 1, 1000, 5000, 3, 6, 9, 200, 80, 600, -60, 3, 7, 12, 800, 0.1f, 0.5f, 0.3f};
-        n60_stage_desc st[1] = {stage(N60_STAGE_LOUDNESS, 1, 0, ld, 32, 0, 1)};
+        // E30 S4: the 34-value block, so the level source also moves through the calibrated one.
+        const float ld[34] = {1, 1, -20, 10, 0.5f, 2, 1, 0.6f, 1, 1, 80, 12, 3, 0.5f,
+                              1, 1, 1000, 5000, 3, 6, 9, 200, 80, 600, -60, 3, 7, 12, 800, 0.1f, 0.5f, 0.3f, 0, 80};
+        n60_stage_desc st[1] = {stage(N60_STAGE_LOUDNESS, 1, 0, ld, 34, 0, 1)};
         n60_graph_desc d{};
         d.structSize = sizeof d;
         d.abiVersion = N60_GRAPH_ABI_VERSION;
@@ -233,7 +234,9 @@ int main() {
         const float *in[2] = {l, r};
         float *out[2] = {ol, orr};
         for (int round = 0; round < 30; round++) {
-            n60_param_record rec[8] = {{1, 7, 0.1f + 0.02f * round, 0},
+            n60_param_record rec[10] = {{1, 9, static_cast<float>(round % 3), 0},
+                                       {1, 33, 60.0f + round, 0},
+                                       {1, 7, 0.1f + 0.02f * round, 0},
                                        {1, 16, 400.0f + 20.0f * round, 0},
                                        {1, 28, 400.0f + 20.0f * round, 0},
                                        {1, 6, static_cast<float>((round / 2) & 1), 0},
@@ -241,7 +244,7 @@ int main() {
                                        {1, 13, 0.02f + 0.03f * round, 0},
                                        {1, 4, 0.5f + 0.1f * round, 0},
                                        {1, 14, static_cast<float>((round / 4) & 1), 0}};
-            CHECK(n60_graph_post_params(g, rec, 8) == N60_STATUS_OK, "post loudness");
+            CHECK(n60_graph_post_params(g, rec, 10) == N60_STATUS_OK, "post loudness");
             allocs = 0;
             frees = 0;
             armed = true;

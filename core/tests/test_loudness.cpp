@@ -166,6 +166,63 @@ int main() {
             check(std::fabs(rb.lowCompensationDb - 8.5f) < 0.1f && std::fabs(rb.highCompensationDb - 4.25f) < 0.1f, "per-band compensation", rate);
             n60_graph_retire(g);
         }
+        // E30 S4 (ABI v67): level source 2 estimates [33] + master dB. [33] = reference + 6 is the system-volume law, so the
+        // audio and the readback are the same; a different [33] moves the estimate by the difference.
+        {
+            for (float master : {1.0f, 0.5f, 0.1f, 0.01f}) {
+                P pp; pp.p[COn] = 1; pp.p[PerBand] = 1; pp.p[Strength] = 1; pp.p[Master] = master;
+                float q[34];
+                std::memcpy(q, pp.p, sizeof pp.p);
+                q[32] = 0; q[33] = 0;
+                float cal[34];
+                std::memcpy(cal, q, sizeof q);
+                cal[Source] = 2; cal[33] = pp.p[Phons] + 6.0f;
+                n60_graph *g32 = build(rate, pp.p, 32), *g34 = build(rate, q, 34), *gc = build(rate, cal, 34);
+                check(g32 && g34 && gc, "build 32, 34 and calibrated", rate);
+                if (!g32 || !g34 || !gc) return 1;
+                auto a = sine(rate, 100, 0.2, sec / 2), a2 = a, b = a, b2 = a, c = a, c2 = a;
+                run(g32, a, a2); run(g34, b, b2); run(gc, c, c2);
+                check(std::memcmp(a.data(), b.data(), a.size() * 4) == 0, "34-value block with source 0 is bit-identical", rate);
+                double worst = 0;
+                for (size_t i = 0; i < a.size(); ++i) worst = std::fmax(worst, std::fabs((double)a[i] - c[i]));
+                check(worst < 1.0e-6, "source 2 at reference + 6 gives the system-volume shelves", rate);
+                const n60_loudness_readback rs = readback(g32), rc = readback(gc);
+                check(std::fabs(rs.estimatedPhons - rc.estimatedPhons) < 1e-3f && std::fabs(rs.lowCompensationDb - rc.lowCompensationDb) < 1e-3f
+                      && std::fabs(rs.highCompensationDb - rc.highCompensationDb) < 1e-3f, "same estimate and shelves", rate);
+                check(rc.shortTermLufs <= -119.0f, "source 2 runs no loudness measurement", rate);
+                n60_graph_retire(g32); n60_graph_retire(g34); n60_graph_retire(gc);
+            }
+            // Live: [33] and the source move the shelves on the 50 ms pole, so no sample steps.
+            P pp; pp.p[COn] = 1; pp.p[PerBand] = 1; pp.p[Strength] = 1; pp.p[Master] = 1;
+            float q[34];
+            std::memcpy(q, pp.p, sizeof pp.p);
+            q[32] = 0; q[33] = 80; q[Source] = 2;
+            n60_graph *g = build(rate, q, 34);
+            auto l = sine(rate, 100, 0.3, 2 * sec), r = l;
+            run(g, l, r, 0, sec);
+            check(readback(g).lowCompensationDb == 0.0f, "no shelf at the reference level", rate);
+            n60_param_record seat[1] = {{5, 33, 60.0f, 0}};
+            check(n60_graph_post_params(g, seat, 1) == N60_STATUS_OK, "post the seat level", rate);
+            run(g, l, r, sec, 2 * sec);
+            check(std::fabs(readback(g).estimatedPhons - 60.0f) < 1e-3f && std::fabs(readback(g).lowCompensationDb - 5.0f) < 0.05f, "20 dB under gives 5 dB of bass", rate);
+            double step = 0;
+            const double slope = 2 * M_PI * 100 / rate * 0.3 * std::pow(10.0, 5.0 / 20.0);
+            for (size_t i = sec; i < 2 * sec; ++i) step = std::fmax(step, std::fabs((double)l[i] - l[i - 1]));
+            check(step < slope * 1.05, "seat level change has no step", rate);
+            n60_param_record over[1] = {{5, 33, 141.0f, 0}}, under[1] = {{5, 33, -1.0f, 0}};
+            check(n60_graph_post_params(g, over, 1) != N60_STATUS_OK && n60_graph_post_params(g, under, 1) != N60_STATUS_OK, "reject a seat level outside 0..140", rate);
+            n60_param_record sys[1] = {{5, Source, 0.0f, 0}};
+            check(n60_graph_post_params(g, sys, 1) == N60_STATUS_OK, "post source 0", rate);
+            n60_graph_retire(g);
+            // Source 2 without the 34-value block is refused at build and live.
+            n60_status st;
+            check(build(rate, q, 32, &st) == nullptr && build(rate, q, 33, &st) == nullptr, "source 2 needs 34 values", rate);
+            g = build(rate, pp.p, 32);
+            n60_param_record two[1] = {{5, Source, 2.0f, 0}};
+            check(n60_graph_post_params(g, two, 1) != N60_STATUS_OK, "live source 2 on a 32-value block refused", rate);
+            check(n60_graph_post_params(g, seat, 1) != N60_STATUS_OK, "[33] on a 32-value block refused", rate);
+            n60_graph_retire(g);
+        }
         // Leveler: a quiet in-band tone under a loud out-of-band one is boosted by the readback amount.
         {
             P pp; pp.p[LOn] = 1;
