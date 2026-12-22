@@ -1080,4 +1080,28 @@ final class PublishBatchSessionTests: XCTestCase {
             XCTAssertEqual(yaw(host), -15, what)
         } }
     }
+
+    /// G43, the other way out: the edit lands as a parameter post because the dither stage is there already and only its bit depth changes.
+    func testAHeadTurnSurvivesAVirtualSpeakersEditThatLandsAsAParameterPostAtEveryRate() async throws {
+        let twentyFourBit = Self.sixteenBit.map { group in var next = group; next.bits = 24; return next }
+        for rate in F.rates {
+            let (engine, session, host) = try binaural(rate: rate)
+            try edit(engine, output: -2, mono: true)
+            try host.setDither(Self.sixteenBit)
+            let stages = host.spec.stages.map(\.stageId), before = host.spec, changes = host.graphChangeCount
+            host.offCallerBuildFloats = 0
+            let gate = DispatchSemaphore(value: 0)
+            host.deferredSwapGateForTesting = gate
+            try engine.batchingGraphPublishes { try edit(engine, output: -6, mono: true) }
+            try await Task.sleep(for: .milliseconds(50))  // at the gate
+            XCTAssertTrue(session.postHeadPose(N60HeadPose(yawDegrees: -15, pitchDegrees: 0, rollDegrees: 0)), "\(rate)")
+            try engine.batchingGraphPublishes { try host.setDither(twentyFourBit) }
+            gate.signal()
+            XCTAssertTrue(host.waitForDeferredBuilds(), "\(rate)")
+            XCTAssertEqual(host.graphChangeCount, changes + 1, "\(rate)")
+            XCTAssertEqual(host.spec.stages.map(\.stageId), stages, "\(rate)")
+            XCTAssertNotEqual(host.spec, before, "\(rate)")
+            XCTAssertEqual(yaw(host), -15, "\(rate)")
+        }
+    }
 }
