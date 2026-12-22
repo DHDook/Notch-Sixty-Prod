@@ -192,6 +192,107 @@ final class E39GroupTrialTests: XCTestCase {
         XCTAssertEqual(rig.engine.speakerRoutingConfiguration, wired)
     }
 
+    // MARK: Undo and snapshots around a group's calibration (E31 S7)
+
+    /// The Speakers page's history, driven as the page drives it.
+    private func speakersHistory(_ rig: OfflineSetupRig) -> (EditHistory<SpeakersPageEditState>, UndoManager) {
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        let history = EditHistory<SpeakersPageEditState>()
+        history.configure(
+            undoManager: undo,
+            live: { SpeakersPageEditState.current(engine: rig.engine, profiles: rig.profiles) },
+            apply: { try SpeakersPageEditState.apply($0, engine: rig.engine, profiles: rig.profiles) })
+        return (history, undo)
+    }
+
+    func testUndoAndRedoCarryAGroupsAlignmentAtEveryRate() async throws {
+        for rate in Self.rates {
+            let label = "\(rate) Hz"
+            let rig = try rig(rate: rate)
+            defer { rig.tearDown() }
+            begin(rig)
+            rig.model.addOutputDevice(uid: Self.second)
+            walk(rig, bass: .dspToSubOutputs, label)
+            let wired = try XCTUnwrap(rig.engine.speakerRoutingConfiguration)
+            let group = try XCTUnwrap(rig.engine.activeOutputGroup, label)
+            let (history, undo) = speakersHistory(rig)
+            await measureAndAlign(rig, label)
+            let aligned = try XCTUnwrap(rig.engine.speakerRoutingConfiguration)
+            XCTAssertNotEqual(aligned, wired, label)
+            history.observeEdit(describe: SpeakersPageEditState.describe)
+            XCTAssertTrue(undo.canUndo, label)
+
+            undo.undo()
+            XCTAssertEqual(rig.engine.speakerRoutingConfiguration, wired, "\(label): undo takes the alignment off")
+            XCTAssertEqual(rig.engine.activeOutputGroup, group, label)
+            XCTAssertTrue(rig.calibration.measuresOutputGroup, label)
+            undo.redo()
+            XCTAssertEqual(rig.engine.speakerRoutingConfiguration, aligned, "\(label): redo puts it back")
+            rig.model.revertAlignment()
+            XCTAssertEqual(rig.engine.speakerRoutingConfiguration, wired, "\(label): Revert still works after them")
+        }
+    }
+
+    /// A snapshot holds no speaker routing (G30, G35), so a restore must leave a group's calibration exactly as it is.
+    func testASnapshotRestoreLeavesAGroupsAlignmentAlone() async throws {
+        let rig = try rig()
+        defer { rig.tearDown() }
+        begin(rig)
+        rig.model.addOutputDevice(uid: Self.second)
+        walk(rig, bass: .dspToSubOutputs, "snapshot")
+        await measureAndAlign(rig, "snapshot")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("E39-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = ConfigurationSnapshotStore(url: url)
+        let snapshots = ConfigurationSnapshotService(engine: rig.engine, profiles: rig.profiles, store: store)
+        let aligned = try XCTUnwrap(rig.engine.speakerRoutingConfiguration)
+        let group = try XCTUnwrap(rig.engine.activeOutputGroup)
+        let crossover = rig.engine.bassManagementConfiguration.frequencyHz
+        let saved = snapshots.save(named: "A")
+        var bass = rig.engine.bassManagementConfiguration
+        bass.frequencyHz = Self.newCrossoverHz
+        try rig.profiles.replaceSelectedSystemBassManagement(bass)
+
+        try snapshots.restore(saved.id)
+        XCTAssertEqual(rig.engine.bassManagementConfiguration.frequencyHz, crossover)
+        XCTAssertEqual(rig.engine.speakerRoutingConfiguration, aligned)
+        // The restore publishes the arrangement's own copy of the group (with its channel counts, G52): same devices, same leader.
+        XCTAssertEqual(rig.engine.activeOutputGroup?.deviceUIDs, group.deviceUIDs)
+        XCTAssertEqual(rig.engine.activeOutputGroup?.leaderUID, group.leaderUID)
+        rig.model.revertAlignment()
+        XCTAssertFalse(rig.model.choices.alignmentApplied, rig.model.message ?? "")
+    }
+
+    /// With the flag off the same calls go to the output device profile, one undo step each way, group stored or not.
+    func testUndoOfASingleDevicesCalibrationWithTheFlagOff() throws {
+        flags.setEnabled(false, for: .multiDAC)
+        let rig = try rig()
+        defer { rig.tearDown() }
+        try apply(stereo(Self.first), rig)
+        rig.engine.setOutputGroup(grouped().outputs.group)
+        XCTAssertNil(rig.engine.activeOutputGroup)
+        let before = rig.profiles.selectedSystemOutputDeviceProfile
+        let routing = rig.engine.speakerRoutingConfiguration
+        let own = OutputDeviceProfileConfiguration(enabled: true, programLayout: .stereo, speakerAssignments: [
+            SemanticSpeakerOutputAssignment(role: .frontLeft, destination: ep(Self.first, 0),
+                                            calibration: SemanticSpeakerCalibration(trimDB: -3)),
+            SemanticSpeakerOutputAssignment(role: .frontRight, destination: ep(Self.first, 1))])
+        XCTAssertNotEqual(before, own)
+        let snapshot = rig.profiles.measurementCalibrationSnapshot()
+        let (history, undo) = speakersHistory(rig)
+        try rig.engine.batchingGraphPublishes { try rig.profiles.applyMeasurementProfile(own) }
+        history.observeEdit(describe: SpeakersPageEditState.describe)
+        XCTAssertEqual(rig.profiles.selectedSystemOutputDeviceProfile, own)
+        undo.undo()
+        XCTAssertEqual(rig.profiles.selectedSystemOutputDeviceProfile, before)
+        undo.redo()
+        XCTAssertEqual(rig.profiles.selectedSystemOutputDeviceProfile, own)
+        try rig.engine.batchingGraphPublishes { try rig.profiles.restoreMeasurementCalibration(snapshot) }
+        XCTAssertEqual(rig.profiles.selectedSystemOutputDeviceProfile, before)
+        XCTAssertEqual(rig.engine.speakerRoutingConfiguration, routing, "the routing is never written")
+    }
+
     // MARK: The same group again
 
     func testApplyingTheSameGroupAgainKeepsTheCorrectionWithoutTheBassGrids() async throws {
