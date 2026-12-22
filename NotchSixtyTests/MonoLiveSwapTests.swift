@@ -173,7 +173,7 @@ final class MonoLiveSwapTests: XCTestCase {
 
     /// A Dynamics or playback edit that puts a stage in or takes it out. The settings leave a -8 dBFS centred tone alone (or
     /// change its level steadily), so anything outside the two settled levels comes from the swap.
-    private struct StageEdit {
+    @MainActor private struct StageEdit {
         let name: String
         let apply: @MainActor (AudioIOEngine, Bool) throws -> Void
 
