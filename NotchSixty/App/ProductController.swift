@@ -288,6 +288,7 @@ final class ProductController: @MainActor ObservableObject {
         installSourceRateProbe()
         ActiveAcousticsEventWiring.attach(quietZone: activeQuietZone, treatment: mimoTreatment, flags: FeatureFlags())
         installProcessingOffSilence()
+        installSetupChangeRestart()
         observeAudioEngine()
         observeTermination()
         // The explicitly selected output is authoritative across launches,
@@ -453,6 +454,7 @@ final class ProductController: @MainActor ObservableObject {
         if let processingOffSilenceDefaults {
             installProcessingOffSilence(defaults: processingOffSilenceDefaults)
         }
+        installSetupChangeRestart()
         observeAudioEngine()
     }
 
@@ -491,6 +493,17 @@ final class ProductController: @MainActor ObservableObject {
             engine: audioEngine, flags: FeatureFlags(), recovery: recovery, calibration: calibration,
             multichannel: multichannelCalibration, hardwareAcceptance: hardwareAcceptance, quietZone: activeQuietZone,
             feedForward: feedForwardArming, mimo: mimoTreatment, programAnalyser: profiles.eqProgramAnalyser)
+    }
+
+    /// E39 S6d: a system switch that changed the crossover while playing stopped the engine; start it again through the
+    /// normal start path, whose checks refuse a missing crossover. The engine shows a refusal's reason.
+    private func installSetupChangeRestart() {
+        audioEngine.transport.setupChangeRestart = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, audioEngine.lifecycleState == .idle else { return }
+                do { try await startProcessing() } catch { profiles.reportRestartFailure(error) }
+            }
+        }
     }
 
     /// E38 I6: the processing-off silence coordinator. With `e38.silence-when-off` off it is built but hooks nothing.
@@ -603,10 +616,7 @@ final class ProductController: @MainActor ObservableObject {
             format =
                 try audioEngine.audioUnitRackProcessingFormatForNextStart()
         } catch {
-            recovery.recordStartFailure(
-                .audioStart,
-                description: error.localizedDescription
-            )
+            recordAudioStartFailure(error)
             throw error
         }
 
@@ -621,10 +631,7 @@ final class ProductController: @MainActor ObservableObject {
                 )
                 return
             } catch {
-                recovery.recordStartFailure(
-                    .audioStart,
-                    description: error.localizedDescription
-                )
+                recordAudioStartFailure(error)
                 throw error
             }
         }
@@ -660,12 +667,16 @@ final class ProductController: @MainActor ObservableObject {
             // AudioIOEngine owns any staged live rack until the failed state is
             // explicitly stopped. Do not tear it out from under a transport
             // teardown that may still be completing.
-            recovery.recordStartFailure(
-                .audioStart,
-                description: error.localizedDescription
-            )
+            recordAudioStartFailure(error)
             throw error
         }
+    }
+
+    /// E39 S6d: a refusal that protects a crossover is not a failed start; counting it would put Safe Launch's question in
+    /// front of the reason the user has to act on.
+    private func recordAudioStartFailure(_ error: any Error) {
+        guard !(error is any CrossoverStartRefusal) else { return }
+        recovery.recordStartFailure(.audioStart, description: error.localizedDescription)
     }
 
     /// E38 I6 fix: starts the engine, silent while processing is off. False when a silent start did not start a session

@@ -176,6 +176,11 @@ extension AudioIOEngine {
                 return
             } catch {
                 tearDownTransport(fadeOut: false)
+                if error is any CrossoverStartRefusal {  // E39 S6d: retrying cannot help; the user has to act
+                    recovery.finishRecovery()
+                    forceFailedState(error)
+                    return
+                }
                 if holdIfExclusiveAccessRefused(error, output: output) { return }
                 let consecutiveFailures = recovery.recordRecoveryBuildFailure()
                 if OutputRecoveryRetryPolicy.shouldFail(

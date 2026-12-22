@@ -41,6 +41,10 @@ final class TransportSessionState {
     @ObservationIgnored var inputSwitchRestartsSilent = false
     /// Set by the coordinator: starts the session silent again (with its plug-in rack) after a rebuild while held.
     @ObservationIgnored var processingOffRestart: (@MainActor () -> Void)?
+    /// E39 S6d: set by `ProductProfileController`: why playback must not start (a stored crossover is not in the engine).
+    @ObservationIgnored var storedCrossoverBlock: (@MainActor () -> StoredCrossoverMissingError?)?
+    /// E39 S6d: set by `ProductController`: starts playback again after a system switch stopped it to change the crossover.
+    @ObservationIgnored var setupChangeRestart: (@MainActor () -> Void)?
     /// Bumped by every take (`takeDeviceFromProcessingOffHold`). A silent start remembers it before its awaits and
     /// installs its session only if it is unchanged, on the same actor, so a take can never be overtaken (G32).
     @ObservationIgnored var processingOffTakeGeneration = 0

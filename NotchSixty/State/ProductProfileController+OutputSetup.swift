@@ -33,7 +33,7 @@ extension ProductProfileController {
         guard groupsEnabled ?? FeatureFlags().isEnabled(.multiDAC), var state = selectedSystemProfile?.state else { return nil }
         state.associatedOutputUID = engine.routeConfiguration.selectedOutputUID ?? state.associatedOutputUID
         state.outputRouting = engine.multiOutputRoutingConfiguration
-        state.speakerRouting = engine.speakerRoutingConfiguration ?? state.speakerRouting
+        state.speakerRouting = speakerRoutingForEditing ?? state.speakerRouting
         return OutputSetupDocument(state: state)
     }
 
@@ -51,7 +51,7 @@ extension ProductProfileController {
             throw OutputSetupDocumentError.leaderNeedsSelectedOutput(document.group.leaderUID)
         }
         let previousArrangement = selectedSystemProfile?.state.systemArrangement
-        let previousRouting = engine.speakerRoutingConfiguration
+        let previousRouting = speakerRoutingForEditing
         let previousBass = engine.bassManagementConfiguration
         let target = document.apply(to: selectedSystemProfile?.state ?? PlaybackSystemState())
         // E39 S4 (G6): a change to the arrangement's speakers, bass or subs (anything beyond its group) is applied by the
@@ -79,12 +79,12 @@ extension ProductProfileController {
         let bassFirst = bass.enabled && !previousBass.enabled
         do {
             if bassFirst { try replaceSelectedSystemBassManagement(bass) }
-            try engine.replaceSpeakerRoutingConfiguration(target.speakerRouting)
+            try replaceSelectedSystemSpeakerRouting(target.speakerRouting)
             if !bassFirst, bass != previousBass { try replaceSelectedSystemBassManagement(bass) }
         } catch {
             engine.setOutputGroup(previousGroup)
             if bass != previousBass { try? replaceSelectedSystemBassManagement(previousBass) }
-            try? engine.replaceSpeakerRoutingConfiguration(previousRouting)
+            try? replaceSelectedSystemSpeakerRouting(previousRouting)
             try? replaceSelectedSystemArrangement(previousArrangement)
             throw error
         }

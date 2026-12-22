@@ -39,7 +39,7 @@ enum SystemArrangementApplier {
         try profiles.replaceSelectedSystemArrangement(arrangement)
         try engine.applyStereoAlignment(compiled.stereoAlignment)
         try applyGroupRouting(
-            compiled, arrangement: arrangement, previous: base.systemArrangement, engine: engine)
+            compiled, arrangement: arrangement, previous: base.systemArrangement, profiles: profiles)
     }
 
     /// E39 S4 (G3): an output of more than one device plays as a routed session, so the compiled routing goes to the
@@ -47,12 +47,13 @@ enum SystemArrangementApplier {
     /// the engine's "bass management must be on" refusal cannot fire. Leaving a group clears the routing the group
     /// compiled. A single-device arrangement never touches the routing, exactly as before E39.
     private static func applyGroupRouting(
-        _ compiled: CompiledArrangement, arrangement: SystemArrangement, previous: SystemArrangement?, engine: AudioIOEngine
+        _ compiled: CompiledArrangement, arrangement: SystemArrangement, previous: SystemArrangement?,
+        profiles: ProductProfileController
     ) throws {
         if !arrangement.outputs.group.isSingleDevice {
-            try engine.replaceSpeakerRoutingConfiguration(compiled.speakerRouting)
+            try profiles.replaceSelectedSystemSpeakerRouting(compiled.speakerRouting)
         } else if previous?.outputs.group.isSingleDevice == false {
-            try engine.replaceSpeakerRoutingConfiguration(nil)
+            try profiles.replaceSelectedSystemSpeakerRouting(nil)
         }
     }
 

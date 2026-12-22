@@ -374,7 +374,7 @@ struct ProductionRootView: View {
     }
 
     private func refreshFailsafe() {
-        guard FeatureFlags().isEnabled(.outputProtection), let routing = engine.speakerRoutingConfiguration else {
+        guard FeatureFlags().isEnabled(.outputProtection), let routing = product.profiles.crossoverToGuard else {
             failsafeVerdict = .safe
             return
         }
@@ -441,7 +441,12 @@ struct ProductionRootView: View {
             .navigationSplitViewColumnWidth(min: 200, ideal: 232, max: 290)
         } detail: {
             detail(for: selection ?? .dashboard)
-                .safeAreaInset(edge: .top, spacing: 0) { failsafeBanner }
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    VStack(spacing: 0) {
+                        StoredCrossoverBanner(engine: engine, profiles: product.profiles)
+                        failsafeBanner
+                    }
+                }
                 .safeAreaInset(edge: .top, spacing: 0) { PageMessageBanner(host: pageMessages) }
                 .navigationTitle((selection ?? .dashboard).sidebarTitle(designLanguage: FeatureFlags().isEnabled(.designLanguage)))
                 .navigationSubtitle(outputSubtitle)

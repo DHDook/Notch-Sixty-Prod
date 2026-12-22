@@ -13,6 +13,7 @@ extension AudioIOEngine {
             throw error
         }
         try requireOutputGroupPresent()  // E39 S5
+        if !transport.processingOffHold { try requireStoredCrossover() }  // E39 S6d: refused from idle, nothing opened
 
         if resetProcessingSessionCounters {
             transport.resetProcessingSessionCounters()
@@ -55,6 +56,7 @@ extension AudioIOEngine {
     }
 
     func buildTransport(output requested: AudioOutputDevice) throws {
+        try requireCrossoverForBuild(output: requested)  // E39 S6d
         let output = try prepareOutputGroup(for: requested)  // E39 S5: common rate and buffer on every member
         #if DEBUG
         try transport.buildTransportInterceptorForTesting?(output)

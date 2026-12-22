@@ -283,6 +283,8 @@ final class ConfigurationSnapshotService: ObservableObject {
         guard let snapshot = store.snapshot(id) else {
             throw ConfigurationSnapshotRestoreRefused(reasons: [.unknownSnapshot])
         }
+        // E39 S6d: with the stored crossover not loaded, the "Before restoring" snapshot and a rollback would hold none.
+        if let block = profiles.storedCrossoverBlock { throw block }
         let reasons = refusals(for: snapshot)
         guard reasons.isEmpty else { throw ConfigurationSnapshotRestoreRefused(reasons: reasons) }
         var system = snapshot.system
@@ -302,8 +304,12 @@ final class ConfigurationSnapshotService: ObservableObject {
         store.add(before)
         do {
             try profiles.applyConfigurationSnapshot(content: snapshot.content, system: system)
-            do { try engine.replaceSpeakerRoutingConfiguration(snapshot.system.speakerRouting) } catch {
-                try? engine.replaceSpeakerRoutingConfiguration(previousRouting)
+            do {
+                try profiles.replaceSelectedSystemSpeakerRouting(
+                    snapshot.system.speakerRouting, removingMissingCrossover: true)
+                try profiles.storeRestoredOutputWiring()
+            } catch {
+                try? profiles.replaceSelectedSystemSpeakerRouting(previousRouting, removingMissingCrossover: true)
                 throw error
             }
         } catch {

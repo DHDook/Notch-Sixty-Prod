@@ -47,8 +47,10 @@ extension AudioIOEngine {
 
     /// Start while held: the running session fades back in, no rebuild. Clears the hold whatever the state; returns
     /// true only when a running session resumed (otherwise the caller starts as usual, or recovery continues unheld).
-    func resumeFromProcessingOffHold() -> Bool {
+    /// E39 S6d: throws, still silent, while the stored crossover is missing.
+    func resumeFromProcessingOffHold() throws -> Bool {
         guard transport.processingOffHold else { return false }
+        try requireStoredCrossover()
         transport.setProcessingOffHold(false)
         let resumed = lifecycle.state == .running
         if resumed { setSessionsOutputSilenced(false) }
