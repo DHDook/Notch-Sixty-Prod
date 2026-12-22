@@ -108,6 +108,20 @@ extension AudioIOEngine {
               PlaybackControlConfiguration.upmixStrengthRange.contains(configuration.upmixStrength) else {
             throw PlaybackControlConfigurationError.invalidUpmixStrength(configuration.upmixStrength)
         }
+        // E38 S27 part 3 (G162): Mono puts the IMAGE stage in or takes it out under the same programme, so it fades linearly.
+        let previousStereoFade = transportSession?.linearFadeForEQRepublish ?? false
+        let previousNChannelFade = nChannelTransportSession?.linearFadeForEQRepublish ?? false
+        let previousBinauralFade = binauralHeadphoneTransportSession?.linearFadeForEQRepublish ?? false
+        if configuration.differsOnlyInMono(from: playbackControlConfiguration) {
+            transportSession?.linearFadeForEQRepublish = true
+            nChannelTransportSession?.linearFadeForEQRepublish = true
+            binauralHeadphoneTransportSession?.linearFadeForEQRepublish = true
+        }
+        defer {
+            transportSession?.linearFadeForEQRepublish = previousStereoFade
+            nChannelTransportSession?.linearFadeForEQRepublish = previousNChannelFade
+            binauralHeadphoneTransportSession?.linearFadeForEQRepublish = previousBinauralFade
+        }
         let receipt = try publishing {
             if immutableSemanticTransportActive, configuration != playbackControlConfiguration {
                 try requireLiveGraphEdits()
@@ -193,8 +207,9 @@ extension AudioIOEngine {
     /// window is reached in about 60 ms; the core parks (and snaps a stalled float smoother, G96) within about 55 ms at every rate; this leaves a wide margin before the stage is dropped from the graph.
     static var monoStageReleaseDelay: Duration = .milliseconds(500)
 
-    /// Drops the held IMAGE stage once Mono has been off long enough for the glide to finish (the stage is parked and
-    /// bit exact by then, so the graph swap is silent). Mono coming back on, or a newer edit, cancels the pending drop.
+    /// Drops the held IMAGE stage once Mono has been off long enough for the glide to finish. The stage is parked and bit
+    /// exact by then, so the graph swap (a linear fade between two equal signals, see `differsOnlyInMono`) is silent. Mono
+    /// coming back on, or a newer edit, cancels the pending drop.
     func scheduleMonoStageRelease(for configuration: PlaybackControlConfiguration) {
         eqOffMain.monoRelease?.cancel()
         eqOffMain.monoRelease = nil

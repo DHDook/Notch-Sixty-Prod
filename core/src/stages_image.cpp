@@ -44,7 +44,7 @@ namespace {
 constexpr double kPi = 3.14159265358979323846264338327950288;
 constexpr size_t kAlign = 16;
 constexpr float kParkEps = 1.0e-5f;
-constexpr float kStallEps = 3.0e-4f;  // G96: a matrix this close to the identity that stopped moving is stalled
+constexpr float kStallEps = 3.0e-4f;  // G96, G160: a matrix or width this close to unity that stopped moving is stalled
 constexpr float kEpsilon = 1.0e-12f;  // the kernel's N60_DYNAMICS_EPSILON
 constexpr float kKneeDb = 3.0f;       // the kernel's de-esser knee
 constexpr double kQ = 0.7071067811865476;
@@ -101,6 +101,10 @@ float smoothToward(float current, float target, float coef) { return target + co
 double smoothTowardD(double current, double target, double coef) { return target + coef * (current - target); }
 bool nearZero(float v) { return std::fabs(v) <= kParkEps; }
 bool nearOne(float v) { return std::fabs(v - 1.0f) <= kParkEps; }
+// G160: a smoother gliding back to 1 has arrived when it is in the park window, or when this frame did not move it and it is
+// within kStallEps. The step (1 - c) * |v - 1| rounds away once it is under half a float spacing at 1 (3.0e-8 below, 6.0e-8
+// above), which leaves up to 1.1e-4 at 384 kHz and 2.3e-4 at 768 kHz.
+bool arrivedAtOne(float v, float previous) { return nearOne(v) || (v == previous && std::fabs(v - 1.0f) <= kStallEps); }
 Bq identityBq() { return Bq{1.0f, 0.0f, 0.0f, 0.0f, 0.0f}; }
 
 // Explicit fused arithmetic, the same operations as simd::biquadDual / biquadPairF, so the per-sample fallback (a block holding a
@@ -298,10 +302,11 @@ void runWidener(ImgShared &S, const float *p, double rate, float *L, float *R, u
             }
         }
         const double midSide = double(side) - lowSide - highSide;
+        const float pLow = S.lowW, pMid = S.midW, pHigh = S.highW;
         S.lowW = smoothToward(S.lowW, lowTarget, c);
         S.midW = smoothToward(S.midW, midTarget, c);
         S.highW = smoothToward(S.highW, highTarget, c);
-        if (!enabled && nearOne(S.lowW) && nearOne(S.midW) && nearOne(S.highW)) {
+        if (!enabled && arrivedAtOne(S.lowW, pLow) && arrivedAtOne(S.midW, pMid) && arrivedAtOne(S.highW, pHigh)) {
             S.lowW = S.midW = S.highW = 1.0f;
             std::memset(S.lowSt, 0, sizeof S.lowSt);
             std::memset(S.highSt, 0, sizeof S.highSt);

@@ -96,6 +96,17 @@ if selected e38_upward_reference; then
     echo "::endgroup::"
 fi
 
+# E38 S27 part 3 (G160): widener switched off (glide against the LR4 closed form, then bit exact) at the eight rates.
+if selected e38_widener_off_reference; then
+    echo "::group::e38_widener_off_reference"
+    if python3 -I ci/acoustic_reference_lab/e38_widener_off_reference.py; then
+        passed+=(e38_widener_off_reference)
+    else
+        failed+=(e38_widener_off_reference)
+    fi
+    echo "::endgroup::"
+fi
+
 # E38 S1: moving-microphone spatial average (still and moving mic, multiroom) against the seats' power mean at the eight rates.
 if selected e38_movingmic_reference; then
     echo "::group::e38_movingmic_reference"
