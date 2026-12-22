@@ -133,16 +133,34 @@ final class HeadphoneListTests: XCTestCase {
         let profiles = makeProfiles()
         var on = saved(name: "A")
         on.enabled = true
+        on.outputDeviceUID = "dac"  // as Apply on the page writes it
         try profiles.replaceSelectedSystemHeadphoneDeviceProfile(on)
         try profiles.editSelectedSystemHeadphoneList { list in
             try list.select(try list.add(name: "B", enabled: false, outputDeviceUID: nil))
         }
         XCTAssertEqual(profiles.selectedSystemHeadphoneDeviceProfile?.name, "B")
         XCTAssertTrue(profiles.selectedSystemHeadphoneDeviceProfile?.enabled == true, "correction stays on")
+        // E39 S6d: "B" was added with no output selected. The system must still load at the next launch.
+        XCTAssertEqual(profiles.selectedSystemHeadphoneDeviceProfile?.outputDeviceUID, "dac")
+        let next = reload(profiles)
+        XCTAssertEqual(next.selectedSystemProfileID, profiles.selectedSystemProfileID)
+        XCTAssertEqual(next.selectedSystemHeadphoneDeviceProfile, profiles.selectedSystemHeadphoneDeviceProfile)
         try profiles.editSelectedSystemHeadphoneList { list in
             for e in list.entries { try list.delete(e.id) }
         }
         XCTAssertNil(profiles.selectedSystemHeadphoneDeviceProfile)
+        XCTAssertNil(profiles.engine.headphoneDeviceProfileConfiguration)
+    }
+
+    /// Correction on and no output anywhere to play it on: refused with the reason, and nothing is stored.
+    func testAnEnabledPairWithNoOutputIsRefused() throws {
+        flags.setEnabled(true, for: .headphonesPage)
+        let profiles = makeProfiles()
+        let before = profiles.selectedSystemProfile?.state
+        XCTAssertThrowsError(try profiles.editSelectedSystemHeadphoneList { list in
+            try list.select(try list.add(name: "A", enabled: true, outputDeviceUID: nil))
+        }) { XCTAssertEqual($0 as? HeadphoneDeviceProfileError, .outputDeviceRequired) }
+        XCTAssertEqual(profiles.selectedSystemProfile?.state, before)
         XCTAssertNil(profiles.engine.headphoneDeviceProfileConfiguration)
     }
 

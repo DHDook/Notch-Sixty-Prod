@@ -784,6 +784,27 @@ final class StoredCrossoverTests: XCTestCase {
         XCTAssertNil(app.profiles.storedCrossoverBlock)
     }
 
+    /// The same with a legacy crossover: the routing is not written on its own, so the last write is the one that fails.
+    func testALegacySnapshotRestoreThatCannotBeStoredChangesNothing() throws {
+        let app = try launch()
+        let snapshots = snapshotService(app)
+        let (bass, legacy) = legacyTwoWay()
+        try app.profiles.replaceSelectedSystemBassManagement(bass)
+        try app.profiles.replaceSelectedSystemOutputRouting(legacy)
+        let twoWay = snapshots.save(named: "Legacy")
+        try app.profiles.replaceSelectedSystemOutputRouting(nil)
+        try app.profiles.replaceSelectedSystemBassManagement(BassManagementConfiguration())
+        try app.profiles.replaceSelectedSystemOutputDeviceProfile(Self.deviceProfile())
+        let engineBefore = app.profiles.captureSystemState()
+        let storedBefore = app.profiles.selectedSystemProfile?.state
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path) }
+        XCTAssertThrowsError(try snapshots.restore(twoWay.id))
+        XCTAssertEqual(app.profiles.captureSystemState(), engineBefore)
+        XCTAssertEqual(app.profiles.selectedSystemProfile?.state, storedBefore)
+        XCTAssertNil(app.profiles.storedCrossoverBlock)
+    }
+
     /// Deleting the selected system selects another without loading it, so the engine still holds the deleted one's parts.
     func testSavingAfterADeleteNeverMixesTwoSystems() throws {
         let app = try launch()

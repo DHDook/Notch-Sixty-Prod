@@ -2117,6 +2117,13 @@ final class ProductProfileController: ObservableObject {
         if var next = active {
             // The mode (headphone correction on or off) belongs to the listener, not the pair.
             next.enabled = previousState.headphoneDeviceProfile?.enabled ?? next.enabled
+            // E39 S6d: a pair added with no output selected names none, and the next launch would drop a system whose
+            // enabled correction has no output. It plays where the pair before it did.
+            if next.enabled, next.outputDeviceUID == nil {
+                guard let uid = previousState.headphoneDeviceProfile?.outputDeviceUID ?? engine.selectedOutputDevice?.uid
+                else { throw HeadphoneDeviceProfileError.outputDeviceRequired }
+                next.outputDeviceUID = uid
+            }
             active = next
             if let id = list.selectedID, let i = list.entries.firstIndex(where: { $0.id == id }) {
                 list.entries[i].profile = next

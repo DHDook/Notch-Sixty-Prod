@@ -13,8 +13,6 @@ enum SystemArrangementApplier {
         profiles: ProductProfileController, engine: AudioIOEngine,
         allowsOutputGroups: Bool? = nil
     ) throws {
-        // E39 S6d (G68): before the first write, so no half of an arrangement is stored.
-        if let block = profiles.storedCrossoverBlock { throw block }
         let allowsOutputGroups = allowsOutputGroups ?? FeatureFlags().isEnabled(.multiDAC)
         let compiled: CompiledArrangement
         switch SystemArrangementCompiler.compile(
@@ -32,7 +30,8 @@ enum SystemArrangementApplier {
             topologyPreset.phase.write(to: &target.bassManagement)
         }
         target = compiled.apply(to: target)
-        // Clearing the profile first keeps each validation true whichever way the bass switch moves.
+        // Clearing the profile first keeps each validation true whichever way the bass switch moves. It also refuses before
+        // anything is stored while the system's crossover is not loaded (E39 S6d, G68).
         try profiles.replaceSelectedSystemOutputDeviceProfile(nil)
         try profiles.replaceSelectedSystemBassManagement(target.bassManagement)
         if let profile = compiled.outputDeviceProfile {
