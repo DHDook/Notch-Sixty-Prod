@@ -1982,7 +1982,6 @@ final class ProductProfileController: ObservableObject {
             if engine.multiOutputRoutingConfiguration?.enabled != true { systemProfiles[index].state.speakerRouting = routing }
             systemProfiles[index].state.roomCorrection = roomCorrection
             systemProfiles[index].state.roomCorrectionCalibration = nil
-            if previousState.roomCorrectionCalibration != nil { restampCalibration(at: index, summary: nil) }
             try persistThrowing()
             lastErrorDescription = nil
         } catch {
