@@ -98,16 +98,15 @@ extension AudioIOEngine {
             if contour.enabled, contour.levelSource == .calibrated { try publishSeatLevel(level) }
             seatLevel.published = target
             seatLevel.retryTarget = nil
-            if seatLevel.failureReported {
-                seatLevel.failureReported = false
-                clearLastErrorUnlessHeld()
-            }
+            if seatLevelFailureShown { clearLastErrorUnlessHeld() }
+            seatLevel.reportedFailure = nil
         } catch {
             seatLevel.published = nil
             guard seatLevel.retry == nil else { return }
             guard seatLevel.retriesLeft > 0 else {
-                seatLevel.failureReported = true
-                setLastError("The loudness contour could not follow the volume: \(error.localizedDescription)")
+                let message = "The loudness contour could not follow the volume: \(error.localizedDescription)"
+                seatLevel.reportedFailure = message
+                setLastError(message)
                 return
             }
             seatLevel.retriesLeft -= 1
@@ -118,6 +117,9 @@ extension AudioIOEngine {
             }
         }
     }
+
+    /// The error on screen is this contour's, not a later one from elsewhere.
+    var seatLevelFailureShown: Bool { seatLevel.reportedFailure != nil && lastErrorDescription == seatLevel.reportedFailure }
 
     private func publishSeatLevel(_ level: Double?) throws {
         if let session = transportSession {
@@ -159,9 +161,10 @@ extension UnifiedGraphProgramDSP {
 }
 
 extension UnifiedGraphConfiguration {
-    /// Changes the calibrated seat level of a wide graph's LOUDNESS block; false when the block has none.
+    /// Changes the calibrated seat level of a wide graph's LOUDNESS block; false when the block does not play one (the
+    /// System Volume fallback has the same size, so the source is checked too).
     mutating func replaceSeatLevel(_ level: Double) -> Bool {
-        guard var loudness = programDSP?.stages.loudness, loudness.count == 34 else { return false }
+        guard var loudness = programDSP?.stages.loudness, loudness.count == 34, loudness[9] == 2 else { return false }
         loudness[33] = Float(level)
         programDSP?.stages.loudness = loudness
         return true

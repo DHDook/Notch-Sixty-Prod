@@ -242,6 +242,21 @@ int main() {
             check(n60_graph_post_params(g, over, 1) != N60_STATUS_OK && n60_graph_post_params(g, under, 1) != N60_STATUS_OK, "reject a seat level outside 0..140", rate);
             n60_param_record sys[1] = {{5, Source, 0.0f, 0}};
             check(n60_graph_post_params(g, sys, 1) == N60_STATUS_OK, "post source 0", rate);
+            // Forget, then store: the source and [33] go in one post inside the 34-value block.
+            auto f = sine(rate, 100, 0.3, 3 * sec), f2 = f;
+            const n60_param_record back[2] = {{5, Source, 2.0f, 0}, {5, 33, 60.0f, 0}};
+            const n60_param_record forget[2] = {{5, Source, 0.0f, 0}, {5, 33, 0.0f, 0}};
+            check(n60_graph_post_params(g, back, 2) == N60_STATUS_OK, "post source 2 with its level", rate);
+            run(g, f, f2, 0, sec);
+            check(n60_graph_post_params(g, forget, 2) == N60_STATUS_OK, "post the fallback", rate);
+            run(g, f, f2, sec, 2 * sec);
+            check(std::fabs(readback(g).lowCompensationDb) < 0.05f, "the fallback at unity master has no shelf", rate);
+            check(n60_graph_post_params(g, back, 2) == N60_STATUS_OK, "post source 2 again", rate);
+            run(g, f, f2, 2 * sec, 3 * sec);
+            check(std::fabs(readback(g).lowCompensationDb - 5.0f) < 0.05f, "the calibrated shelf is back", rate);
+            step = 0;
+            for (size_t i = sec; i < 3 * sec; ++i) step = std::fmax(step, std::fabs((double)f[i] - f[i - 1]));
+            check(step < slope * 1.05, "source changes inside the block have no step", rate);
             n60_graph_retire(g);
             // Source 2 without the 34-value block is refused at build and live.
             n60_status st;

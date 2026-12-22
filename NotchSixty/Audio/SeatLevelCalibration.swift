@@ -111,7 +111,7 @@ final class SeatLevelState {
     @ObservationIgnored var retry: Task<Void, Never>?
     @ObservationIgnored var retriesLeft = SeatLevelState.maximumRetries
     /// The tries ran out and the error is on screen; the next publish that works clears it.
-    @ObservationIgnored var failureReported = false
+    @ObservationIgnored var reportedFailure: String?
     static let maximumRetries = 5
 
     struct Target: Equatable {

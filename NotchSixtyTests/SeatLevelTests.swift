@@ -214,8 +214,20 @@ final class SeatLevelTests: XCTestCase {
 
     /// N-channel with Automatic Headroom: the seat level and the reserved gain move together, both ways across the reference
     /// and through Forget and an unreadable volume. A (disarmed) treatment stage accepts posts only, so none may rebuild.
+    /// Without Automatic Headroom the same changes take the one-parameter post where they can.
     func testTheWideReserveFollowsTheSeatLevelWithoutARebuildAtEveryRate() throws {
-        for (rate, treated) in Self.rates.flatMap({ [($0, false), ($0, true)] }) {
+        try checkWideSeatLevel(treated: false, headroom: true)
+        try checkWideSeatLevel(treated: false, headroom: false)
+    }
+
+    func testTheWideSeatLevelIsPostedUnderATreatmentStageAtEveryRate() throws {
+        try requireGraduated(.outputProtection, because: "a treatment stage needs the hard limit")
+        try checkWideSeatLevel(treated: true, headroom: true)
+        try checkWideSeatLevel(treated: true, headroom: false)
+    }
+
+    private func checkWideSeatLevel(treated: Bool, headroom: Bool) throws {
+        for rate in Self.rates {
             volume.snapshots = [:]
             volume.inspectFails = false
             let engine = try makeEngine(rate: rate)
@@ -234,7 +246,7 @@ final class SeatLevelTests: XCTestCase {
             try engine.installTestingNChannelSession(session)
             defer { engine.removeTestingNChannelSession() }
             var dynamics = engine.dynamicsConfiguration
-            dynamics.automaticHeadroom.enabled = true
+            dynamics.automaticHeadroom.enabled = headroom
             try engine.replaceDynamicsConfiguration(dynamics)
             try useContour(.calibrated, on: engine)
             if treated {
@@ -246,11 +258,13 @@ final class SeatLevelTests: XCTestCase {
                 XCTAssertTrue(session.mimoStageAttached)
             }
             func state(_ note: String) throws -> (source: Float, seat: Double, reserveDB: Double) {
-                XCTAssertNil(engine.seatLevel.retry, "\(note) was accepted at \(rate), treated \(treated)")
+                XCTAssertNil(engine.seatLevel.retry, "\(note) was accepted at \(rate), treated \(treated), headroom \(headroom)")
                 let host = try XCTUnwrap(session.unifiedGraphReadback)
                 XCTAssertTrue(host.waitForDeferredBuilds())
                 let params = try XCTUnwrap(host.spec.stages.first { $0.stageId == UnifiedGraphConfiguration.loudnessStageId }).params
-                let gain = try XCTUnwrap(host.spec.stages.first { $0.stageId == UnifiedGraphProgramDSP.headroomStageId }).params[0]
+                let stage = host.spec.stages.first { $0.stageId == UnifiedGraphProgramDSP.headroomStageId }
+                XCTAssertEqual(stage != nil, headroom)
+                let gain = stage?.params[0] ?? 1
                 return (params[9], Double(params[33]), 20 * log10(Double(gain)))
             }
             let topology = try XCTUnwrap(session.unifiedGraphReadback).spec
@@ -260,7 +274,7 @@ final class SeatLevelTests: XCTestCase {
                 let now = try state("\(deviceDB) dB")
                 XCTAssertEqual(now.source, 2)
                 XCTAssertEqual(now.seat, reference + 10 + deviceDB, accuracy: 1e-3)
-                XCTAssertEqual(now.reserveDB, reserve, accuracy: 1e-3)
+                XCTAssertEqual(now.reserveDB, headroom ? reserve : 0, accuracy: 1e-3)
             }
             let calibration = engine.seatLevelCalibration
             engine.setSeatLevelCalibration(nil)
@@ -268,12 +282,19 @@ final class SeatLevelTests: XCTestCase {
             XCTAssertEqual(now.source, 0)
             XCTAssertEqual(now.reserveDB, 0, accuracy: 1e-6)
             engine.setSeatLevelCalibration(calibration)
-            XCTAssertEqual(try state("Store").source, 2)
+            now = try state("Store")
+            XCTAssertEqual(now.source, 2, "a stored calibration plays at \(rate), headroom \(headroom)")
+            XCTAssertEqual(now.seat, reference - 30, accuracy: 1e-3)
             volume.inspectFails = true
             engine.handleMasterVolumeDeviceChange()
             now = try state("an unreadable volume")
             XCTAssertEqual(now.source, 0)
             XCTAssertEqual(now.reserveDB, 0, accuracy: 1e-6)
+            volume.inspectFails = false
+            engine.handleMasterVolumeDeviceChange()
+            now = try state("the volume readable again")
+            XCTAssertEqual(now.source, 2)
+            XCTAssertEqual(now.seat, reference - 30, accuracy: 1e-3)
             XCTAssertTrue(try XCTUnwrap(session.unifiedGraphReadback).spec.hasSameTopology(as: topology), "only posts at \(rate)")
             XCTAssertEqual(session.mimoStageAttached, treated)
         }
