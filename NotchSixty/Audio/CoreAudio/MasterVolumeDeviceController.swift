@@ -36,14 +36,17 @@ protocol MasterVolumeDeviceControlling: AnyObject {
 final class CoreAudioMasterVolumeController: MasterVolumeDeviceControlling {
     private struct ListenerRegistration {
         let address: AudioObjectPropertyAddress
-        let listener: AudioObjectPropertyListenerBlock
+        let listener: AudioPropertyListener
     }
 
     var onExternalChange: (() -> Void)?
 
+    private let listeners: AudioPropertyListeners
     private var monitoredDeviceID: AudioDeviceID?
     private var volumeListeners: [ListenerRegistration] = []
-    private var muteListener: AudioObjectPropertyListenerBlock?
+    private var muteListener: AudioPropertyListener?
+
+    init(listeners: AudioPropertyListeners = .coreAudio) { self.listeners = listeners }
 
     func inspect(deviceID: AudioDeviceID) throws -> MasterVolumeDeviceSnapshot {
         let volumeAddresses = try Self.preferredVolumeAddresses(deviceID: deviceID)
@@ -123,17 +126,26 @@ final class CoreAudioMasterVolumeController: MasterVolumeDeviceControlling {
         guard let deviceID else { return }
 
         let snapshot = try inspect(deviceID: deviceID)
-        monitoredDeviceID = deviceID
+        try installListeners(
+            deviceID: deviceID,
+            volumeAddresses: snapshot.capabilities.volumeReadable ? try Self.preferredVolumeAddresses(deviceID: deviceID) : [],
+            muteReadable: snapshot.capabilities.muteReadable)
+    }
 
-        if snapshot.capabilities.volumeReadable {
-            let addresses = try Self.preferredVolumeAddresses(deviceID: deviceID)
+    /// Installs one listener per volume address and one for mute, all on the main queue. Separate from `monitor` so tests
+    /// can run the real blocks without a device to inspect.
+    func installListeners(
+        deviceID: AudioDeviceID, volumeAddresses addresses: [AudioObjectPropertyAddress], muteReadable: Bool
+    ) throws {
+        monitoredDeviceID = deviceID
+        if !addresses.isEmpty {
             do {
                 for candidate in addresses {
-                    var address = candidate
-                    let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+                    let address = candidate
+                    let listener = AudioPropertyListener { [weak self] _, _ in
                         self?.onExternalChange?()
                     }
-                    let status = AudioObjectAddPropertyListenerBlock(deviceID, &address, DispatchQueue.main, listener)
+                    let status = listeners.add(deviceID, address, DispatchQueue.main, listener)
                     try Self.check(status, operation: "install output-volume listener")
                     volumeListeners.append(ListenerRegistration(address: candidate, listener: listener))
                 }
@@ -144,12 +156,12 @@ final class CoreAudioMasterVolumeController: MasterVolumeDeviceControlling {
             }
         }
 
-        if snapshot.capabilities.muteReadable {
-            var address = Self.muteAddress
-            let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+        if muteReadable {
+            let address = Self.muteAddress
+            let listener = AudioPropertyListener { [weak self] _, _ in
                 self?.onExternalChange?()
             }
-            let status = AudioObjectAddPropertyListenerBlock(deviceID, &address, DispatchQueue.main, listener)
+            let status = listeners.add(deviceID, address, DispatchQueue.main, listener)
             do {
                 try Self.check(status, operation: "install output-mute listener")
                 muteListener = listener
@@ -181,16 +193,16 @@ final class CoreAudioMasterVolumeController: MasterVolumeDeviceControlling {
 
     private func removeVolumeListeners(deviceID: AudioDeviceID) {
         for registration in volumeListeners {
-            var address = registration.address
-            AudioObjectRemovePropertyListenerBlock(deviceID, &address, DispatchQueue.main, registration.listener)
+            let address = registration.address
+            listeners.remove(deviceID, address, DispatchQueue.main, registration.listener)
         }
         volumeListeners.removeAll(keepingCapacity: false)
     }
 
     private func removeMuteListener(deviceID: AudioDeviceID) {
         guard let muteListener else { return }
-        var address = Self.muteAddress
-        AudioObjectRemovePropertyListenerBlock(deviceID, &address, DispatchQueue.main, muteListener)
+        let address = Self.muteAddress
+        listeners.remove(deviceID, address, DispatchQueue.main, muteListener)
         self.muteListener = nil
     }
 

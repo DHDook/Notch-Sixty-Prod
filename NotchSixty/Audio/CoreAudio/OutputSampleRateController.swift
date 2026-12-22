@@ -66,6 +66,10 @@ enum OutputSampleRateError: Error, Equatable, LocalizedError {
 }
 
 final class CoreAudioOutputSampleRateController: OutputSampleRateControlling {
+    private let listeners: AudioPropertyListeners
+
+    init(listeners: AudioPropertyListeners = .coreAudio) { self.listeners = listeners }
+
     func availableRates(deviceID: AudioDeviceID) throws -> [Double] {
         OutputSampleRateList.rates(from: try CoreAudioDeviceCatalogSupport.readAvailableSampleRateRanges(deviceID: deviceID))
     }
@@ -93,12 +97,12 @@ final class CoreAudioOutputSampleRateController: OutputSampleRateControlling {
     }
 
     func observeNominalRate(deviceID: AudioDeviceID, handler: @escaping @Sendable () -> Void) -> OutputSampleRateObservation? {
-        var address = Self.address
-        let listener: AudioObjectPropertyListenerBlock = { _, _ in handler() }
-        guard AudioObjectAddPropertyListenerBlock(deviceID, &address, DispatchQueue.main, listener) == noErr else { return nil }
-        return OutputSampleRateObservation {
-            var address = Self.address
-            AudioObjectRemovePropertyListenerBlock(deviceID, &address, DispatchQueue.main, listener)
+        let address = Self.address
+        let listener = AudioPropertyListener { _, _ in handler() }
+        guard listeners.add(deviceID, address, DispatchQueue.main, listener) == noErr else { return nil }
+        return OutputSampleRateObservation { [listeners] in
+            let address = Self.address
+            listeners.remove(deviceID, address, DispatchQueue.main, listener)
         }
     }
 

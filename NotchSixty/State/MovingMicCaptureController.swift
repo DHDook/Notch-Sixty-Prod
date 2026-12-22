@@ -51,7 +51,8 @@ final class MovingMicCaptureController: ObservableObject {
 
     private let environment: MovingMicCaptureEnvironment
     private let monitor: MovingMicMonitoring
-    private let hop: (@escaping @MainActor @Sendable () -> Void) -> Void
+    /// Called on the monitor's drain queue: brings the sink's events to the main actor.
+    private let hop: @Sendable (@escaping @MainActor @Sendable () -> Void) -> Void
     private let schedule: (Double, @escaping @MainActor @Sendable () -> Void) -> Void
     private var sink: MovingMicCaptureSink?
     private var playback: MovingMicPlayback?
@@ -62,7 +63,7 @@ final class MovingMicCaptureController: ObservableObject {
     private var plannedLanes: [Int] = []
 
     init(mode: Mode, environment: MovingMicCaptureEnvironment, monitor: MovingMicMonitoring,
-         hop: @escaping (@escaping @MainActor @Sendable () -> Void) -> Void = { work in
+         hop: @escaping @Sendable (@escaping @MainActor @Sendable () -> Void) -> Void = { @Sendable work in
              DispatchQueue.main.async { MainActor.assumeIsolated { work() } }
          },
          schedule: @escaping (Double, @escaping @MainActor @Sendable () -> Void) -> Void = { seconds, work in
@@ -162,7 +163,7 @@ final class MovingMicCaptureController: ObservableObject {
             let timeline = MovingMicTimeline(sampleRate: rate, captureSeconds: captureSeconds, levelDB: levelDB)
             self.timeline = timeline
             let sink = try MovingMicCaptureSink(timeline: timeline, calibration: environment.microphoneCalibration) {
-                [weak self, hop] event in
+                @Sendable [weak self, hop] event in  // runs on the monitor's drain queue
                 hop { self?.handle(event, run: thisRun) }
             }
             self.sink = sink

@@ -27,7 +27,7 @@ final class MeasurementGeneratorController: ObservableObject {
         session.onEnded = { [weak self] _ in self?.ended("Stopped: the generator reached its time limit.") }
     }
 
-    deinit { MainActor.assumeIsolated { countdown?.cancel() } }
+    deinit { countdown?.cancel() }
 
     func toggle(_ settings: SignalGeneratorSettings) {
         if isPlaying { stop(); return }

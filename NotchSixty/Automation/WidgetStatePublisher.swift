@@ -60,6 +60,7 @@ final class WidgetStatePublisher {
     private var coalescer: WidgetReloadCoalescer
     private var cancellables = Set<AnyCancellable>()
     private var timer: Timer?
+    private let terminationName: Notification.Name
     private var lastEnabled: Bool?
     private var lastPresets: [ControlStateSnapshot.Named] = []
     private var lastSnapshot: ControlStateSnapshot?
@@ -70,8 +71,10 @@ final class WidgetStatePublisher {
         store: WidgetStateStore = WidgetStateStore(),
         reloader: WidgetReloading? = nil,
         clock: ControlClock = SystemControlClock(),
-        reloadInterval: TimeInterval = 1
+        reloadInterval: TimeInterval = 1,
+        terminationName: Notification.Name = NSApplication.willTerminateNotification
     ) {
+        self.terminationName = terminationName
         self.service = service
         self.store = store
         self.reloader = reloader ?? SystemWidgetReloader()
@@ -94,8 +97,7 @@ final class WidgetStatePublisher {
                 MainActor.assumeIsolated { self?.tick() }
             }
         }
-        NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
-            .sink { [weak self] _ in MainActor.assumeIsolated { self?.stop() } }
+        NotificationCenter.default.mainActorSink(for: terminationName) { [weak self] in self?.stop() }
             .store(in: &cancellables)
     }
 
