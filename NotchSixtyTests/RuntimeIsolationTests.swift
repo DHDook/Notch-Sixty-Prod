@@ -1,6 +1,7 @@
 import AudioToolbox
 import CoreAudio
 import Combine
+import os
 import XCTest
 @testable import NotchSixty
 
@@ -115,6 +116,8 @@ private final class FakePropertyListeners: @unchecked Sendable {
     private let lock = NSLock()
     private var entries: [Entry] = []
     private var mismatches = 0
+    /// Runs at the start of every removal, before the fake takes its own lock.
+    var onRemove: @Sendable () -> Void = {}
 
     var listeners: AudioPropertyListeners {
         AudioPropertyListeners(
@@ -123,6 +126,7 @@ private final class FakePropertyListeners: @unchecked Sendable {
                 return noErr
             },
             remove: { object, address, queue, block in
+                self.onRemove()
                 self.lock.withLock {
                     // Core Audio removes a listener only when the object, the address, the queue and the block all match.
                     if let i = self.entries.firstIndex(where: {
@@ -566,6 +570,29 @@ final class RuntimeIsolationListenerTests: XCTestCase {
         XCTAssertEqual(log.counts, [0, 1])
         XCTAssertEqual(fake.count, 0)
         XCTAssertEqual(fake.unmatchedRemovals, 0)
+    }
+
+    /// A released host removes its dither listeners after letting go of its own lock, which the listener takes to republish.
+    func testReleasingTheHostRemovesTheDitherListenersOutsideItsLock() throws {
+        let fake = FakePropertyListeners()
+        let configuration = UnifiedGraphConfiguration(sampleRate: 48_000, lanes: [UnifiedGraphLane(), UnifiedGraphLane()])
+        let host = try UnifiedGraphHost(spec: try configuration.makeSpec())
+        let follower = OutputDitherFollower(
+            host: host, members: [OutputDitherMember(deviceID: 7, laneOffset: 0, channelCount: 2)], laneCount: 2,
+            reader: { @Sendable _ in [] }, listeners: fake.listeners, streams: { _ in [70, 71] })
+        follower.listen()
+        host.ditherFollower = follower
+        let removals = OSAllocatedUnfairLock(initialState: [Bool]())
+        fake.onRemove = { [unowned host] in
+            let read = DispatchSemaphore(value: 0)
+            DispatchQueue.global().async { _ = host.currentDitherGroups; read.signal() }
+            let free = read.wait(timeout: .now() + 2) == .success
+            removals.withLock { $0.append(free) }
+        }
+        host.release()
+        XCTAssertEqual(removals.withLock { $0 }, [true, true], "the host lock is free during each removal")
+        XCTAssertEqual(fake.count, 0)
+        XCTAssertNil(host.ditherFollower)
     }
 }
 

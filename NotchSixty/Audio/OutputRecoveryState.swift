@@ -33,8 +33,8 @@ final class OutputRecoveryState {
     @ObservationIgnored private(set) var exclusiveHoldRestores: [String: ExclusiveOutputAccess.ProtectionRestore] = [:]
     /// E23 G76: the holder-liveness check of the current hold carries this value; every exit from the hold bumps it.
     @ObservationIgnored private(set) var exclusiveHoldWatchGeneration: UInt64 = 0
-    /// E40 S3: the rate each device of the current transport was built at, so a rate change made while no listener was
-    /// installed (from its removal to the end of the rebuild) is still acted on.
+    /// E40 S3: the rate each device of the current transport was built at, so a rate change made after the build
+    /// read the device's format, but before the rate listeners were back, is still acted on.
     @ObservationIgnored private(set) var builtRates: [AudioDeviceID: Double] = [:]
     /// E39 S5: the output group the profile controller published (nil until it does; the engine falls back to the group
     /// its routing implies), and the control that sets each member's nominal rate. Read only through
