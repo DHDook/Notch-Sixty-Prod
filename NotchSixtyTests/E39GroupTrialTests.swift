@@ -347,9 +347,9 @@ final class E39GroupTrialTests: XCTestCase {
         try assertRelaunches(rig, "stored again")
     }
 
-    /// The file stops taking writes between the bass step's two writes: the levels cannot be taken back either, so the step
-    /// stays applied and Revert takes everything off once the file can be written.
-    func testABassStepThatCannotBeTakenBackKeepsItsRevert() async throws {
+    /// The file stops taking writes while the bass step is applied: the levels and the room lanes are stored together, so
+    /// neither stays, and the step can be applied again once the file can be written.
+    func testABassStepThatCannotBeStoredLeavesNothingBehind() async throws {
         let rig = try rig()
         defer { rig.tearDown() }
         begin(rig)
@@ -368,20 +368,21 @@ final class E39GroupTrialTests: XCTestCase {
             try? FileManager.default.removeItem(at: file)
             try? FileManager.default.createDirectory(at: file.appendingPathComponent("x"), withIntermediateDirectories: true)
         }
+        let stored = rig.profiles.selectedSystemProfile?.state
         await rig.model.applyBass()
+        XCTAssertNil(try? Data(contentsOf: file), "the file was blocked while the step was applied")
+        XCTAssertFalse(rig.model.choices.bassApplied)
+        XCTAssertNotNil(rig.model.message)
+        XCTAssertEqual(rig.engine.speakerRoutingConfiguration, aligned)
         XCTAssertEqual(rig.engine.roomCorrectionConfiguration, room)
-        XCTAssertNotEqual(rig.engine.speakerRoutingConfiguration, aligned, "the file refused the way back too")
-        XCTAssertTrue(rig.model.choices.bassApplied)
-        XCTAssertTrue((rig.model.message ?? "").contains("Press Revert"), rig.model.message ?? "none")
+        XCTAssertEqual(rig.profiles.selectedSystemProfile?.state, stored)
         rig.model.next()
-        XCTAssertEqual(rig.model.step, .bass, "a half applied step is not carried on")
-        let half = rig.engine.speakerRoutingConfiguration
-        await rig.model.applyBass()
-        XCTAssertEqual(rig.engine.speakerRoutingConfiguration, half, "Apply again first takes the levels off, which still fails")
+        XCTAssertEqual(rig.model.step, .bass)
 
         try FileManager.default.removeItem(at: file)
         await rig.model.applyBass()
         XCTAssertTrue(rig.model.choices.bassApplied, rig.model.message ?? "")
+        XCTAssertNotEqual(rig.engine.speakerRoutingConfiguration, aligned)
         XCTAssertNotEqual(rig.engine.roomCorrectionConfiguration, room)
         try assertRelaunches(rig, "bass applied again")
         rig.model.revertBass()

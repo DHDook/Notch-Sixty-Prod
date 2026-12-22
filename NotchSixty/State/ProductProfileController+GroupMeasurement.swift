@@ -36,6 +36,17 @@ extension ProductProfileController {
         try replaceSelectedSystemSpeakerRouting(try OutputGroupMeasurement.writing(profile, into: routing))
     }
 
+    /// The bass step on a group: the levels and the room lanes that belong with them, stored in one write, so either both
+    /// are in force or neither is.
+    func applyGroupMeasurementProfile(
+        _ profile: OutputDeviceProfileConfiguration, roomCorrection: RoomCorrectionConfiguration
+    ) throws {
+        try requireGroupCrossoverLoaded()
+        guard let routing = engine.speakerRoutingConfiguration else { throw OutputGroupMeasurementIssue.noRouting }
+        try replaceSelectedSystemGroupCalibration(
+            routing: try OutputGroupMeasurement.writing(profile, into: routing), roomCorrection: roomCorrection)
+    }
+
     /// The route whose lanes a design lands on: the output group's, else the enabled profile's on the selected output.
     /// nil on the filter path (no enabled profile).
     func measurementLaneRoutePlan() throws -> LiveNChannelOutputRoutePlan? {
