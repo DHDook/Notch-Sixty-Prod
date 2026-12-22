@@ -1050,6 +1050,7 @@
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = macosx;
+				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 			};
@@ -1064,6 +1065,7 @@
 				"OTHER_CPLUSPLUSFLAGS[arch=x86_64]" = "$(inherited) -mfma -mavx2";
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
 				SDKROOT = macosx;
+				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_COMPILATION_MODE = wholemodule;
 			};
 			name = Release;
@@ -1088,7 +1090,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.dhdook.NotchSixty.Widgets;
 				PRODUCT_NAME = NotchSixtyWidgets;
 				SKIP_INSTALL = YES;
-				SWIFT_VERSION = 5.0;
+				SWIFT_VERSION = 6.0;
 			};
 			name = Debug;
 		};
@@ -1112,7 +1114,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.dhdook.NotchSixty.Widgets;
 				PRODUCT_NAME = NotchSixtyWidgets;
 				SKIP_INSTALL = YES;
-				SWIFT_VERSION = 5.0;
+				SWIFT_VERSION = 6.0;
 			};
 			name = Release;
 		};
