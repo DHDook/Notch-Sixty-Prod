@@ -1,4 +1,5 @@
 import CoreAudio
+import os
 import XCTest
 @testable import NotchSixty
 
@@ -491,9 +492,17 @@ final class PublishBatchSessionTests: XCTestCase {
         }
     }
 
+    /// How a build off the caller ended, written on the build queue and read once it is done.
+    private final class BuildOutcome: Sendable {
+        private let stored = OSAllocatedUnfairLock<Result<UnifiedGraphApplyResult, Error>?>(initialState: nil)
+        func set(_ outcome: Result<UnifiedGraphApplyResult, Error>) { stored.withLock { $0 = outcome } }
+        var value: Result<UnifiedGraphApplyResult, Error>? { stored.withLock { $0 } }
+    }
+
     /// A parameter-only edit in a batch builds off the caller; a host switch made meanwhile (the Levels page's input-over
     /// detector) makes the build stale, so the edit lands as a parameter post instead. It went out: one publication.
-    func testABatchBuildThatLandsAsAParameterPostIsOnePublicationAtEveryRate() async throws {
+    func testABatchBuildThatLandsAsAParameterPostIsOnePublicationAtEveryRate() throws {
+        try requireGraduated(.eqPageEnhancements, because: "the input-over detector is in the graph only with it")
         for rate in F.rates {
             let rig = try stereo(rate: rate)
             let before = rig.tally
@@ -503,22 +512,16 @@ final class PublishBatchSessionTests: XCTestCase {
             // As `AudioIOEngine.batchingGraphPublishes` does, with the build's own outcome kept.
             XCTAssertTrue(rig.host.beginPublishBatch())
             XCTAssertTrue(rig.session.publishForTesting(snapshot(rate: rate, delayMs: 5, gain: 0.5)))
-            let held = rig.session.heldGraphPublication, session = rig.session
-            let landed = expectation(description: "the build ended at \(rate)")
-            rig.session.endHeldPublication(held, Result {
-                try rig.host.endPublishBatch { outcome, _ in
-                    Task { @MainActor in
-                        if case .success(.posted) = outcome {} else { XCTFail("not a parameter post at \(rate): \(outcome)") }
-                        XCTAssertTrue(session.finishHeldBuild(held, outcome), "\(rate)")
-                        landed.fulfill()
-                    }
-                }
-            })
+            let held = rig.session.heldGraphPublication, ended = BuildOutcome()
+            rig.session.endHeldPublication(held, Result { try rig.host.endPublishBatch { outcome, _ in ended.set(outcome) } })
             XCTAssertEqual(rig.tally, before, "still building at \(rate)")
             let changes = rig.host.graphChangeCount
             XCTAssertTrue(rig.host.setInputOverDetect(true), "\(rate)")
             gate.signal()
-            await fulfillment(of: [landed], timeout: 20)
+            XCTAssertTrue(rig.host.waitForDeferredBuilds())
+            let outcome = try XCTUnwrap(ended.value, "\(rate)")
+            if case .success(.posted) = outcome {} else { XCTFail("not a parameter post at \(rate): \(outcome)") }
+            XCTAssertTrue(rig.session.finishHeldBuild(held, outcome), "\(rate)")
             XCTAssertEqual(rig.host.graphChangeCount, changes + 1, "the edit went out at \(rate)")
             XCTAssertEqual(rig.tally.publications, before.publications + 1, "\(rate)")
             XCTAssertEqual(rig.tally.failures, before.failures, "\(rate)")
