@@ -312,6 +312,13 @@ struct DeferredBuildLedger: Equatable, Sendable {
     /// The build `serial` ended; nil when the ledger did not know it.
     mutating func ended(_ serial: UInt64) -> Build? { building.removeValue(forKey: serial) }
 
+    /// The build `serial` ended with the graph as it was, so every edit up to it renders already or changed nothing. A build
+    /// that started after its swap and before its report renders, and so may count, only the edits after it (G42).
+    mutating func endedUnchanged(_ serial: UInt64) {
+        accounted(serial)
+        for (later, build) in building where later > serial { building[later]?.after = max(build.after, serial) }
+    }
+
     /// A build that ended superseded: true when its edit went out uncounted and is to be counted now. An edit that is not
     /// known to have gone out is handed on.
     mutating func superseded(_ serial: UInt64, _ build: Build, held: inout HeldGraphPublication?) -> Bool {

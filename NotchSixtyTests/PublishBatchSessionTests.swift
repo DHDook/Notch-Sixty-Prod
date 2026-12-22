@@ -637,6 +637,334 @@ final class PublishBatchSessionTests: XCTestCase {
         }
     }
 
+    // MARK: G40: an edit still building when a batch holds only a dither change
+
+    private static let sixteenBit = [OutputDitherGroup(bits: 16, laneMask: 0b11)]
+
+    private func has(_ rig: Stereo, _ kind: n60_stage_kind) -> Bool {
+        rig.host.spec.stages.contains { $0.kind == kind.rawValue }
+    }
+
+    /// `buildingEdit` took the late channel out; that edit and the new dither both reached the graph.
+    private func assertEditAndDither(_ rig: Stereo, _ what: String) throws {
+        XCTAssertFalse(has(rig, N60_STAGE_DELAY) || has(rig, N60_STAGE_FRAC_DELAY), "the edit is in the graph: \(what)")
+        XCTAssertTrue(has(rig, N60_STAGE_DITHER), "so is the new dither: \(what)")
+        try rig.play()
+        XCTAssertEqual(rig.host.latencyFrames, 0, what)
+        XCTAssertEqual(rig.shownLatency, 0, what)
+    }
+
+    /// The output's format changes (the follower calls `setDither`) in a batch that publishes nothing else, while an edit from
+    /// before the batch still builds. The build ends after the close, or while the batch is open: one publish carries both.
+    func testADitherChangeInABatchKeepsTheEditStillBuildingAtEveryRate() async throws {
+        for rate in F.rates { for heavy in [false, true] { for closesFirst in [true, false] {
+            let what = "\(rate), heavy close: \(heavy), closes first: \(closesFirst)"
+            let rig = try stereo(rate: rate)
+            let before = rig.tally, changes = rig.host.graphChangeCount
+            let gate = buildingEdit(rig, rate: rate)
+            if !closesFirst { try await Task.sleep(for: .milliseconds(60)) }  // at the gate
+            if !heavy { rig.host.offCallerBuildFloats = UnifiedGraphHost.defaultOffCallerBuildFloats }
+            try rig.engine.batchingGraphPublishes {
+                try rig.host.setDither(Self.sixteenBit)
+                guard !closesFirst else { return }
+                gate.signal()
+                XCTAssertTrue(rig.host.waitForDeferredBuilds(), what)
+            }
+            if closesFirst {
+                XCTAssertEqual(rig.host.graphChangeCount, changes, "the build in flight brings the dither: \(what)")
+                gate.signal()
+            }
+            gate.signal()  // for a build the close should not have started
+            try await reported(rig)
+            try assertEditAndDither(rig, what)
+            XCTAssertEqual(rig.host.graphChangeCount, changes + 1, "one publish, one fade: \(what)")
+            XCTAssertEqual(rig.tally.publications, before.publications + 1, what)
+            XCTAssertEqual(rig.tally.failures, before.failures, what)
+        } } }
+    }
+
+    /// With nothing building, the batch publishes the dither once at its close, as before; back to the old dither is nothing.
+    func testADitherChangeAloneInABatchIsOnePublishAtItsClose() async throws {
+        let rate = 96_000.0
+        for heavy in [false, true] {
+            let rig = try stereo(rate: rate)
+            let before = rig.tally, changes = rig.host.graphChangeCount, dither = rig.host.currentDitherGroups
+            if heavy { rig.host.offCallerBuildFloats = 0 }
+            try rig.engine.batchingGraphPublishes {
+                try rig.host.setDither(Self.sixteenBit)
+                XCTAssertEqual(rig.host.graphChangeCount, changes, "nothing goes out while the batch is open")
+            }
+            try await reported(rig)
+            XCTAssertTrue(has(rig, N60_STAGE_DITHER))
+            XCTAssertEqual(rig.host.graphChangeCount, changes + 1)
+            try rig.engine.batchingGraphPublishes {
+                try rig.host.setDither(dither)
+                try rig.host.setDither(Self.sixteenBit)
+            }
+            try await reported(rig)
+            XCTAssertEqual(rig.host.graphChangeCount, changes + 1)
+            XCTAssertEqual(rig.tally, before, "only `publishDSPGraph` counts")
+
+            // A build that failed and that nothing repaired is no longer in flight, so the batch does not wait for it.
+            rig.host.offCallerBuildFloats = 0
+            rig.host.deferredBuildFailureForTesting = Injected()
+            var spec = rig.host.spec
+            spec.stages.removeAll { $0.kind == N60_STAGE_DELAY.rawValue || $0.kind == N60_STAGE_FRAC_DELAY.rawValue }
+            XCTAssertEqual(try rig.host.applyOffCaller(spec), .building)
+            XCTAssertTrue(rig.host.waitForDeferredBuilds())
+            rig.host.deferredBuildFailureForTesting = nil
+            try rig.engine.batchingGraphPublishes { try rig.host.setDither(dither) }
+            try await reported(rig)
+            XCTAssertFalse(has(rig, N60_STAGE_DITHER))
+            XCTAssertEqual(rig.host.graphChangeCount, changes + 2)
+        }
+    }
+
+    /// The edit's build fails, after the close or while the batch is open: the session's repair brings the edit and the dither.
+    func testADitherChangeInABatchSurvivesTheFailureOfTheEditStillBuilding() async throws {
+        let rate = 48_000.0
+        for heavy in [false, true] { for closesFirst in [true, false] {
+            let what = "heavy close: \(heavy), closes first: \(closesFirst)"
+            let rig = try stereo(rate: rate)
+            let before = rig.tally
+            let gate = buildingEdit(rig, rate: rate)
+            try await Task.sleep(for: .milliseconds(100))  // at the gate, so it ends failed and not dropped unbuilt
+            if !heavy { rig.host.offCallerBuildFloats = UnifiedGraphHost.defaultOffCallerBuildFloats }
+            rig.host.deferredBuildFailureForTesting = Injected()
+            try rig.engine.batchingGraphPublishes {
+                try rig.host.setDither(Self.sixteenBit)
+                guard !closesFirst else { return }
+                gate.signal()
+                XCTAssertTrue(rig.host.waitForDeferredBuilds(), what)
+                rig.host.deferredBuildFailureForTesting = nil
+            }
+            gate.signal()
+            try await reported(rig)
+            try assertEditAndDither(rig, what)
+            XCTAssertEqual(rig.tally.publications, before.publications + 1, what)
+            XCTAssertEqual(rig.tally.failures, before.failures, what)
+            XCTAssertNil(rig.engine.lastErrorDescription, what)
+        } }
+    }
+
+    /// A later edit supersedes the build: in the batch after the dither change, or after the close. It carries both.
+    func testADitherChangeInABatchSurvivesANewerEditOverTheOneStillBuilding() async throws {
+        let rate = 48_000.0
+        for heavy in [false, true] { for inBatch in [true, false] {
+            let what = "heavy: \(heavy), in the batch: \(inBatch)"
+            let rig = try stereo(rate: rate)
+            let before = rig.tally, changes = rig.host.graphChangeCount
+            let gate = buildingEdit(rig, rate: rate)
+            if !heavy { rig.host.offCallerBuildFloats = UnifiedGraphHost.defaultOffCallerBuildFloats }
+            let newer = snapshot(rate: rate, gain: 0.5)
+            try rig.engine.batchingGraphPublishes {
+                try rig.host.setDither(Self.sixteenBit)
+                if inBatch { XCTAssertTrue(rig.session.publishForTesting(newer)) }
+            }
+            if !inBatch { XCTAssertTrue(rig.session.publishForTesting(newer)) }
+            gate.signal()
+            gate.signal()
+            try await reported(rig)
+            try assertEditAndDither(rig, what)
+            XCTAssertEqual(rig.host.graphChangeCount, changes + 1, what)
+            XCTAssertEqual(rig.tally.publications, before.publications + 1, what)
+            XCTAssertEqual(rig.tally.failures, before.failures, what)
+        } }
+    }
+
+    /// Nested batches: the inner close publishes nothing, whether the build ends before or after the outer one closes.
+    func testADitherChangeInANestedBatchKeepsTheEditStillBuilding() async throws {
+        let rate = 48_000.0
+        for landsBetween in [false, true] {
+            let what = "lands between the closes: \(landsBetween)"
+            let rig = try stereo(rate: rate)
+            let before = rig.tally, changes = rig.host.graphChangeCount
+            let gate = buildingEdit(rig, rate: rate)
+            try await Task.sleep(for: .milliseconds(60))
+            rig.host.offCallerBuildFloats = UnifiedGraphHost.defaultOffCallerBuildFloats
+            try rig.engine.batchingGraphPublishes {
+                try rig.engine.batchingGraphPublishes { try rig.host.setDither(Self.sixteenBit) }
+                XCTAssertEqual(rig.host.graphChangeCount, changes, what)
+                guard landsBetween else { return }
+                gate.signal()
+                XCTAssertTrue(rig.host.waitForDeferredBuilds(), what)
+            }
+            gate.signal()
+            try await reported(rig)
+            try assertEditAndDither(rig, what)
+            XCTAssertEqual(rig.host.graphChangeCount, changes + 1, what)
+            XCTAssertEqual(rig.tally.publications, before.publications + 1, what)
+            // A dither change does not outlive its batch: the next one, empty, publishes nothing.
+            try rig.engine.batchingGraphPublishes {}
+            XCTAssertEqual(rig.host.graphChangeCount, changes + 1, what)
+        }
+    }
+
+    /// The session stops in the batch, and in the other case a session at a new rate takes its place: nothing is published to
+    /// either, and neither counts the edit that never played.
+    func testADitherChangeInABatchWhoseSessionStopsOrChangesRatePublishesNothing() async throws {
+        for rate in F.rates { for newRate in [nil, rate == 48_000 ? 96_000 : 48_000] as [Double?] {
+            let what = "\(rate) to \(String(describing: newRate))"
+            let rig = try stereo(rate: rate)
+            let before = rig.tally, changes = rig.host.graphChangeCount
+            let gate = buildingEdit(rig, rate: rate)
+            var next: CoreAudioTransportSession?
+            try rig.engine.batchingGraphPublishes {
+                try rig.host.setDither(Self.sixteenBit)
+                rig.session.stop(fadeOut: false)
+                guard let newRate else { return }
+                let session = try CoreAudioTransportSession(testingSelectedOutput: device(rate: newRate), sampleRate: newRate)
+                addTeardownBlock { @MainActor in session.stop(fadeOut: false) }
+                XCTAssertTrue(session.publishForTesting(snapshot(rate: newRate, delayMs: 5)), what)
+                session.markIOStartedForTesting()
+                rig.engine.transport.setSession(session)
+                next = session
+            }
+            let started = next.map { ($0.publicationTallyForTesting, $0.unifiedGraphHostForTesting?.graphChangeCount) }
+            gate.signal()
+            try await reported(rig)
+            XCTAssertEqual(rig.host.graphChangeCount, changes, what)
+            XCTAssertEqual(rig.tally, before, what)
+            XCTAssertNil(rig.engine.lastErrorDescription, what)
+            guard let next, let started else { continue }
+            XCTAssertEqual(next.publicationTallyForTesting, started.0, what)
+            XCTAssertEqual(next.unifiedGraphHostForTesting?.graphChangeCount, started.1, what)
+            XCTAssertEqual(next.unifiedGraphHostForTesting?.spec.sampleRate, newRate, what)
+        } }
+    }
+
+    // MARK: G41: ear delays that land as a parameter post
+
+    /// A running engine on a stereo session with the headphone profile on, both ears `delayMs` late.
+    private func headphones(rate: Double, delayMs: Double) throws -> (Stereo, HeadphoneDeviceProfileConfiguration) {
+        let engine = try idleEngine(rate: rate)
+        let session = try CoreAudioTransportSession(testingSelectedOutput: device(rate: rate), sampleRate: rate)
+        addTeardownBlock { @MainActor in session.stop(fadeOut: false) }
+        var profile = HeadphoneDeviceProfileConfiguration()
+        profile.enabled = true
+        profile.spatialMode = .stereo
+        profile.left.delayMilliseconds = delayMs
+        profile.right.delayMilliseconds = delayMs
+        try session.configureHeadphoneDSP(N60HeadphoneDSPSnapshot(), profile: profile)
+        XCTAssertTrue(session.publishForTesting(snapshot(rate: rate)), "\(rate)")
+        session.markIOStartedForTesting()
+        try engine.installTestingStereoSession(session)
+        return (Stereo(engine: engine, session: session, host: try XCTUnwrap(session.unifiedGraphHostForTesting)), profile)
+    }
+
+    /// A heavy batch changes the ear delays; the input-over detector makes its build stale, so the delays are posted. The shown
+    /// latency leaves the new delays out, and the readers that take the core's own figure have the new graph's.
+    func testEarDelaysPostedByAHeavyBatchLeaveTheShownLatencyRightAtEveryRate() async throws {
+        try requireGraduated(.eqPageEnhancements, because: "the input-over detector is in the graph only with it")
+        for rate in F.rates { for toMs in [5.0, 0.5] {
+            var (rig, profile) = try headphones(rate: rate, delayMs: 1)
+            try rig.play()
+            XCTAssertEqual(rig.shownLatency, 0, "\(rate)")
+            let old = rig.host.latencyFrames
+            rig.host.offCallerBuildFloats = 0
+            let gate = DispatchSemaphore(value: 0)
+            rig.host.deferredSwapGateForTesting = gate
+            profile.left.delayMilliseconds = toMs
+            profile.right.delayMilliseconds = toMs
+            let stages = rig.host.spec.stages.count, changes = rig.host.graphChangeCount
+            try rig.engine.batchingGraphPublishes { try rig.session.applyLiveHeadphoneProfile(profile) }
+            XCTAssertTrue(rig.host.setInputOverDetect(true), "\(rate)")
+            XCTAssertEqual(rig.shownLatency, 0, "the old delays still play at \(rate)")
+            gate.signal()
+            try await reported(rig)
+            try rig.play()
+            XCTAssertEqual(rig.host.graphChangeCount, changes + 1, "\(rate)")
+            XCTAssertEqual(rig.host.spec.stages.count, stages, "\(rate)")
+            let delay = rig.host.latencyFrames
+            XCTAssertEqual(Double(delay), toMs / 1_000 * rate, accuracy: 1, "the graph has the new delay at \(rate)")
+            XCTAssertNotEqual(delay, old, "\(rate)")
+            XCTAssertEqual(rig.shownLatency, 0, "\(rate), \(toMs) ms")
+            let diagnostics = rig.engine.diagnosticsSnapshot()
+            XCTAssertEqual(diagnostics.renderKernelDiagnostics?.latencyFrames, 0, "wireless note, Meters, report at \(rate)")
+            XCTAssertEqual(diagnostics.unifiedGraph?.latencyFrames, delay, "\(rate)")
+            XCTAssertEqual(rig.engine.lipSyncTotals()?.graphFrames, Int(delay), "Added delay and the driver's latency at \(rate)")
+        } }
+    }
+
+    // MARK: Builds nobody counts that end over an older counted edit
+
+    /// An older counted batch edit still waits when a newer uncounted batch (the headphone profile) replaces it, and that one's
+    /// build lands as a parameter post. The post carries the older edit: one publication, whichever build reports first.
+    func testAnUncountedBuildThatLandsAsAParameterPostCountsTheOlderEditItCarries() async throws {
+        try requireGraduated(.eqPageEnhancements, because: "the input-over detector is in the graph only with it")
+        for rate in F.rates { for olderReportsFirst in [true, false] {
+            let what = "\(rate), older reports first: \(olderReportsFirst)"
+            var (rig, profile) = try headphones(rate: rate, delayMs: 1)
+            let before = rig.tally, changes = rig.host.graphChangeCount
+            rig.host.offCallerBuildFloats = 0
+            let older = DispatchSemaphore(value: 0), newer = DispatchSemaphore(value: 0)
+            rig.host.deferredSwapGateForTesting = older
+            let edit = snapshot(rate: rate, gain: 0.5)
+            try rig.engine.batchingGraphPublishes { XCTAssertTrue(rig.session.publishForTesting(edit)) }
+            try await Task.sleep(for: .milliseconds(100))  // at its gate
+            rig.host.deferredSwapGateForTesting = newer
+            profile.left.delayMilliseconds = 2
+            profile.right.delayMilliseconds = 2
+            try rig.engine.batchingGraphPublishes { try rig.session.applyLiveHeadphoneProfile(profile) }
+            XCTAssertTrue(rig.host.setInputOverDetect(true), what)
+            let stages = rig.host.spec.stages.count
+            for gate in olderReportsFirst ? [older, newer] : [newer, older] {
+                gate.signal()
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            try await reported(rig)
+            XCTAssertEqual(rig.host.graphChangeCount, changes + 1, what)
+            XCTAssertEqual(rig.host.spec.stages.count, stages, what)
+            XCTAssertEqual(rig.tally.publications, before.publications + 1, what)
+            XCTAssertEqual(rig.tally.failures, before.failures, what)
+            try rig.play()
+            XCTAssertEqual(rig.shownLatency, 0, what)
+        } }
+    }
+
+    /// G42: an uncounted batch build ends unchanged before the older counted build it replaced reports, while the taps build.
+    /// The older edit changed nothing that renders, so the taps' build must not be given its count: nothing is a publication.
+    func testAnUncountedBuildThatEndsUnchangedSettlesTheOlderEditItReplaced() async throws {
+        let rate = 48_000.0
+        for tapsBeforeItsReport in [false, true] {
+            let what = "taps start before its report: \(tapsBeforeItsReport)"
+            let rig = try stereo(rate: rate)
+            let before = rig.tally, dither = rig.host.currentDitherGroups
+            rig.host.offCallerBuildFloats = 0
+            let older = DispatchSemaphore(value: 0), newer = DispatchSemaphore(value: 0), taps = DispatchSemaphore(value: 0)
+            rig.host.deferredSwapGateForTesting = older
+            // The dither builds; the same snapshot published over it is a counted build that differs only by the dither.
+            try rig.engine.batchingGraphPublishes { try rig.host.setDither(Self.sixteenBit) }
+            XCTAssertTrue(rig.session.publishForTesting(snapshot(rate: rate, delayMs: 5)))
+            try await Task.sleep(for: .milliseconds(100))
+            rig.host.deferredSwapGateForTesting = newer
+            try rig.engine.batchingGraphPublishes {
+                rig.session.setAnalyserTapsInstalled(true)
+                rig.session.setAnalyserTapsInstalled(false)
+            }
+            try await Task.sleep(for: .milliseconds(100))
+            try rig.host.setDither(dither)
+            let changes = rig.host.graphChangeCount
+            newer.signal()
+            if tapsBeforeItsReport {
+                XCTAssertFalse(rig.host.waitForDeferredBuilds(timeout: 0.2), "the older build still waits")  // holds the main actor
+            } else {
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            XCTAssertEqual(rig.host.graphChangeCount, changes, "nothing went out: \(what)")
+            rig.host.deferredSwapGateForTesting = taps
+            rig.session.setAnalyserTapsInstalled(true)
+            older.signal()
+            older.signal()
+            try await Task.sleep(for: .milliseconds(200))
+            taps.signal()
+            try await reported(rig)
+            XCTAssertTrue(carriesTaps(rig), what)
+            XCTAssertEqual(rig.host.graphChangeCount, changes + 1, what)
+            XCTAssertEqual(rig.tally, before, what)
+        }
+    }
+
     // MARK: G31: the Virtual Speakers session
 
     /// A live Virtual Speakers session with head tracking (three yaw cells), over a real bridge and graph.

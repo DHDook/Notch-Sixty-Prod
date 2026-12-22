@@ -634,7 +634,7 @@ it adds no work to the audio callback.
 - [x] Named snapshots of the whole configuration, with restore: S6 `e31/snapshots` built dark behind `e31.signal-path` (Signal path page list, backup bundle); graduated in S7 part 4 on 22 Dec 2026
 - [x] Level-matched A/B comparison between two snapshots, using the E12 S26 comparison service; snapshots join the Blind Listening candidate list (E12 S27) (built in S7 part 1 behind `e31.signal-path`; graduated in S7 part 4 on 22 Dec 2026)
 - [x] Tests: the view matches the running graph at the eight rates; undo and redo restore the exact configuration; snapshot restore goes through the normal rebuild-with-fade path (S1, S2, S7)
-- [ ] Ship slice graduates `e31.signal-path` (default on; removal is the FC phase) (S7 part 4, graduated 22 Dec 2026; G29 closed by owner ruling 22 Dec 2026; E31 G40 and G41 are open)
+- [x] Ship slice graduates `e31.signal-path` (default on; removal is the FC phase) (S7 part 4, graduated 22 Dec 2026; G29 closed by owner ruling 22 Dec 2026)
 
 ### E33 Equalizer, Dynamics and Meters enhancements (owner, 15 Nov 2026)
 

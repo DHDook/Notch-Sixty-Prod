@@ -1323,13 +1323,15 @@ final class CoreAudioTransportSession {
             return true
         case .success(.posted):
             // Host state (input-over detect, shed stages, dither) changed while it built, so the host sent the edit's parameters
-            // to the running graph instead (G39). Only the count is settled here: a posted headphone ear delay leaves the old
-            // lane taps in the latency readback until the next refresh (G41).
+            // to the running graph instead (G39). They may hold new headphone ear delays, so the lane taps go with them (G41).
             publicationTally.deferredBuildEnded(.published, counted: build.counted)
             if !build.counted { deferredBuilds.rendered(held.serial, build) }
+            commitLaneTaps(held)
             return true
         case .success(.unchanged):
-            // Nothing went out, as in `endHeldPublication`: no later refresh, build or batch carries this edit.
+            // Nothing went out, as in `endHeldPublication`: no later refresh, build or batch carries this edit, or an older one
+            // it replaced (G42).
+            deferredBuilds.endedUnchanged(held.serial)
             return true
         case .success:
             if deferredBuilds.superseded(held.serial, build, held: &heldPublication) {
