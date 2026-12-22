@@ -10,14 +10,12 @@ final class BlindSpeaker3DComparisonTests: XCTestCase {
     private let on = Speaker3DSettings(enabled: true, strength: 0.8, halfAngleDegrees: 30, distanceMeters: 2)
     private var root: URL!
 
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("blind3d-\(UUID().uuidString)")
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         try? FileManager.default.removeItem(at: root)
-        super.tearDown()
     }
 
     @MainActor

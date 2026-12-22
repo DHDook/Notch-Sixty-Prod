@@ -11,12 +11,12 @@ final class RoomSeatMapTests: XCTestCase {
     private var store: RoomCorrectionProjectStore!
     private let date = Date(timeIntervalSince1970: 1_800_000_000)
 
-    override func setUpWithError() throws {
+    override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("seatmap-\(UUID().uuidString)", isDirectory: true)
         store = RoomCorrectionProjectStore(rootDirectory: root)
     }
 
-    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: root) }
+    override func tearDown() async throws { try? FileManager.default.removeItem(at: root) }
 
     private func channel() -> RoomCorrectionChannelMeasurement {
         var q = RoomCorrectionMeasurementQuality()

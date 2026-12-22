@@ -82,7 +82,7 @@ final class LiveNChannelUnifiedGraphTests: XCTestCase {
         return created
     }
 
-    private func sample(_ channel: Int, _ index: Int, _ sampleRate: Double) -> Float {
+    private static func sample(_ channel: Int, _ index: Int, _ sampleRate: Double) -> Float {
         // A different mix of a bass tone (inside the crossover) and a mid tone per channel.
         let t = Double(index) / sampleRate
         let bass = sin(2 * .pi * (45 + 7 * Double(channel)) * t)
@@ -90,7 +90,7 @@ final class LiveNChannelUnifiedGraphTests: XCTestCase {
         return Float(0.08 * bass + 0.06 * mid)
     }
 
-    private func run(
+    private static func run(
         _ bridge: UnsafeMutablePointer<N60LiveNChannelBridge>, sampleRate: Double, physical: Int
     ) -> [[Float]] {
         var output = [[Float]](repeating: [], count: physical)
@@ -152,7 +152,7 @@ final class LiveNChannelUnifiedGraphTests: XCTestCase {
         var position = 0
         for _ in 0..<Self.blocks {
             var input = [[Float]](repeating: [Float](repeating: 0, count: Self.block), count: lanes)
-            for lane in 0..<6 { for frame in 0..<Self.block { input[lane][frame] = sample(lane, position + frame, sampleRate) } }
+            for lane in 0..<6 { for frame in 0..<Self.block { input[lane][frame] = Self.sample(lane, position + frame, sampleRate) } }
             position += Self.block
             let rendered = try host.processOffline(input: input, frames: Self.block)
             for channel in 0..<physical { output[channel] += [Float](repeating: 0, count: Self.block) }
@@ -183,7 +183,7 @@ final class LiveNChannelUnifiedGraphTests: XCTestCase {
             }
             let physical = Int(plan.physicalChannelCount)
             let expected = try offlineExpected(plan: plan, sampleRate: sampleRate, bass: bass)
-            let actual = run(graph, sampleRate: sampleRate, physical: physical)
+            let actual = Self.run(graph, sampleRate: sampleRate, physical: physical)
             for channel in 0..<physical {
                 var error = 0.0, energy = 0.0
                 for index in 8..<expected[channel].count {
@@ -274,8 +274,8 @@ final class LiveNChannelUnifiedGraphTests: XCTestCase {
                 withExtendedLifetime(graphHost) {}
                 withExtendedLifetime(referenceHost) {}
             }
-            let expected = run(reference, sampleRate: sampleRate, physical: 7)
-            let actual = run(eight, sampleRate: sampleRate, physical: 14)
+            let expected = Self.run(reference, sampleRate: sampleRate, physical: 7)
+            let actual = Self.run(eight, sampleRate: sampleRate, physical: 14)
             for channel in 0..<14 where channel != 2 {
                 let source = channel < 6 ? channel : 6
                 let factor = channel < 6 ? 1.0 : scale
@@ -301,7 +301,7 @@ final class LiveNChannelUnifiedGraphTests: XCTestCase {
         let live = try bridge(plan: plan(subs: 5, bass: true), sampleRate: 48_000, bassConfiguration: bass,
                               useGraph: false, host: &host)
         defer { N60LiveNChannelBridgeDestroy(live) }
-        let output = run(live, sampleRate: 48_000, physical: 11)
+        let output = Self.run(live, sampleRate: 48_000, physical: 11)
         for channel in 0..<11 { XCTAssertEqual(output[channel].map { abs($0) }.max() ?? 0, 0, "channel \(channel)") }
         XCTAssertGreaterThan(N60LiveNChannelBridgeGetSnapshot(live).renderFailures, 0)
     }
@@ -355,7 +355,7 @@ final class LiveNChannelUnifiedGraphTests: XCTestCase {
         let live = try bridge(plan: p, sampleRate: sampleRate, bassConfiguration: bass, useGraph: true, host: &host)
         defer { N60LiveNChannelBridgeDestroy(live) }
         N60LiveNChannelBridgeSetMeteringDemand(live, true)
-        _ = run(live, sampleRate: sampleRate, physical: 8)
+        _ = Self.run(live, sampleRate: sampleRate, physical: 8)
         let snapshot = N60LiveNChannelBridgeGetSnapshot(live)
         XCTAssertEqual(snapshot.algorithmicLatencyFrames, UInt64(host?.latencyFrames ?? 0))
         XCTAssertGreaterThanOrEqual(snapshot.algorithmicLatencyFrames, 240, "5 ms sub delay at 48 kHz")
@@ -521,21 +521,24 @@ final class LiveNChannelUnifiedGraphTests: XCTestCase {
                      try configuration(eqBands: 4).makeSpec()]
 
         let finished = TestCounter()
-        func isFinished() -> Bool { finished.value > 0 }
+        @Sendable func isFinished() -> Bool { finished.value > 0 }
         let group = DispatchGroup()
         let polls = TestCounter()
         var publishes = 0
+        // Unchecked: the bridge is a C object whose render, snapshot and publish calls are safe from different threads,
+        // which is what this test checks; it is destroyed only after `group` has finished.
+        nonisolated(unsafe) let sharedLive = live
         let renderQueue = DispatchQueue(label: "test.render")
         let pollQueue = DispatchQueue(label: "test.poll")
         group.enter()
         renderQueue.async {
-            while !isFinished() { _ = self.run(live, sampleRate: sampleRate, physical: 8) }
+            while !isFinished() { _ = Self.run(sharedLive, sampleRate: sampleRate, physical: 8) }
             group.leave()
         }
         group.enter()
         pollQueue.async {
             while !isFinished() {
-                var snapshot = N60LiveNChannelBridgeGetSnapshot(live)
+                var snapshot = N60LiveNChannelBridgeGetSnapshot(sharedLive)
                 graphHost.overlayProgramMeters(&snapshot.meter)
                 polls.increment()
             }

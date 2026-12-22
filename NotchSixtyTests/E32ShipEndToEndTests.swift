@@ -17,9 +17,8 @@ final class E32ShipEndToEndTests: XCTestCase {
         try requireGraduated(.dynamicsSound, because: "the flags-off matrix forces e32.dynamics-sound off")
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         flags.resetOverrides()
-        super.tearDown()
     }
 
     func engine(rate: Double) throws -> AudioIOEngine {

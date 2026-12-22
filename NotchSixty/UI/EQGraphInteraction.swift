@@ -144,7 +144,7 @@ struct EQGraphEventCatcher: NSViewRepresentable {
             monitor = nil
         }
 
-        deinit { removeMonitor() }
+        isolated deinit { removeMonitor() }
 
         private func handle(_ event: NSEvent) -> NSEvent? {
             guard let window, event.window === window else { return event }

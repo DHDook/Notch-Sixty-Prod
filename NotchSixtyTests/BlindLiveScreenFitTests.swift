@@ -10,15 +10,13 @@ import XCTest
 final class BlindLiveScreenFitTests: XCTestCase {
     private let flags = FeatureFlags()
 
-    override func setUpWithError() throws {
-        try super.setUpWithError()
+    override func setUp() async throws {
         try requireGraduated(.blindListening)
         flags.setEnabled(true, for: .blindListening)
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         flags.resetOverrides()
-        super.tearDown()
     }
 
     private func assertInside(_ page: HostedPage, width: CGFloat, _ what: String, file: StaticString = #filePath, line: UInt = #line) {

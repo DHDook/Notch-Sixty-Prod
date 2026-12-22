@@ -26,7 +26,8 @@ struct SyntheticReferenceRoom: Sendable {
 /// returns what the microphone would have heard in the reference room. Two passes share the one
 /// bridge: the first collects the speaker feed (the bridge writes it), the second replays the
 /// room's response as the microphone input (the bridge captures it).
-final class ReferenceRoomTransport: MultichannelCalibrationTransporting {
+/// Unchecked: single owner. The measurement that asked for it starts, polls and finishes it in turn; tests read it after.
+final class ReferenceRoomTransport: MultichannelCalibrationTransporting, @unchecked Sendable {
     private let bridge: UnsafeMutablePointer<N60TargetedRoomMeasurementBridge>
     private let room: ReferenceRoom
     private let rate: Double
@@ -252,7 +253,7 @@ final class ReferenceRoomTransportFactory {
         return transport
     }
 
-    func make(program: RoomCorrectionSweepProgram, inputChannel: Int, outputChannel: UInt32) throws -> any MultichannelCalibrationTransporting {
+    func make(program: RoomCorrectionSweepProgram, inputChannel: Int, outputChannel: UInt32) throws -> ReferenceRoomTransport {
         defer { made += 1 }
         let transport = try ReferenceRoomTransport(
             program: program, inputChannel: inputChannel, outputChannel: outputChannel,
@@ -466,7 +467,7 @@ final class OfflineLevelTransportFactory {
                 self.pumps.append(pump)
                 self.requests.append(request)
                 return pump
-            }
+            } as OfflineLevelSessionPump
         }
     }
 }

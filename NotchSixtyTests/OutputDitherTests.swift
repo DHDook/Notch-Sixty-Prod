@@ -40,7 +40,7 @@ final class OutputDitherTests: XCTestCase {
         XCTAssertEqual(OutputDitherPolicy.groups(formats: mixed, laneCount: 2).map(\.bits), [8, 16])
     }
 
-    func testStatusText() {
+    @MainActor func testStatusText() {
         XCTAssertEqual(OutputDitherPolicy.statusText(formats: [int16()], flagOn: true), "16-bit integer · dither on (TPDF)")
         XCTAssertEqual(OutputDitherPolicy.statusText(formats: [int24()], flagOn: true), "24-bit integer")
         XCTAssertEqual(OutputDitherPolicy.statusText(formats: [float32()], flagOn: true), "32-bit float")

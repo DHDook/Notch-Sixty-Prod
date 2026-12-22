@@ -721,7 +721,7 @@ struct ProductionRoutingEditorView: View {
         }
     }
 
-    private func numberField(_ title: String, value: Double, set: @escaping (Double) -> Void) -> some View {
+    private func numberField(_ title: String, value: Double, set: @escaping @MainActor @Sendable (Double) -> Void) -> some View {
         HStack(spacing: DesignSpacing.xs.pt) {
             Text(title).font(DesignType.caption.font).foregroundStyle(.secondary)
             TextField(title, value: Binding(get: { value }, set: set), format: .number.precision(.fractionLength(0...2)))

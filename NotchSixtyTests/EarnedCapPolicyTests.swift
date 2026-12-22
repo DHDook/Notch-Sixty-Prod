@@ -7,15 +7,13 @@ final class EarnedCapPolicyTests: XCTestCase {
     private var suiteName = ""
     private var defaults: UserDefaults!
 
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
         suiteName = "EarnedCapTests.\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: suiteName)
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         defaults.removePersistentDomain(forName: suiteName)
-        super.tearDown()
     }
 
     private let binding = EarnedCapBinding(outputDeviceUID: "out", inputDeviceUID: "in", sampleRate: 48_000)

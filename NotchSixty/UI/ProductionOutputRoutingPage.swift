@@ -341,7 +341,7 @@ struct ProductionOutputRoutingPage: View {
     /// Device + channel pickers for one output; the device list is the group's members.
     private func endpointPickers(
         title: String, endpoint: PhysicalOutputEndpoint, group: OutputGroup,
-        setDevice: @escaping (String) -> Void, setChannel: @escaping (Int) -> Void
+        setDevice: @escaping @MainActor @Sendable (String) -> Void, setChannel: @escaping @MainActor @Sendable (Int) -> Void
     ) -> some View {
         let count = group.member(endpoint.deviceUID)?.channelsInUse ?? 0
         let channels = Array(0..<max(count, Int(endpoint.channelIndex) + 1))
@@ -362,7 +362,7 @@ struct ProductionOutputRoutingPage: View {
     }
 
     private func devicePicker(
-        _ title: String, _ endpoint: PhysicalOutputEndpoint, _ group: OutputGroup, _ set: @escaping (String) -> Void
+        _ title: String, _ endpoint: PhysicalOutputEndpoint, _ group: OutputGroup, _ set: @escaping @MainActor @Sendable (String) -> Void
     ) -> some View {
         Picker("\(title) device", selection: Binding(get: { endpoint.deviceUID }, set: set)) {
             if group.member(endpoint.deviceUID) == nil { Text(endpoint.deviceUID).tag(endpoint.deviceUID) }
@@ -374,7 +374,7 @@ struct ProductionOutputRoutingPage: View {
     }
 
     private func channelPicker(
-        _ title: String, _ endpoint: PhysicalOutputEndpoint, _ channels: [Int], _ set: @escaping (Int) -> Void
+        _ title: String, _ endpoint: PhysicalOutputEndpoint, _ channels: [Int], _ set: @escaping @MainActor @Sendable (Int) -> Void
     ) -> some View {
         Picker("\(title) channel", selection: Binding(get: { Int(endpoint.channelIndex) }, set: set)) {
             ForEach(channels, id: \.self) { Text("Channel \($0 + 1)").tag($0) }

@@ -9,7 +9,7 @@ import XCTest
 enum CoreDesignersOverride {
     static func enable(_ testCase: XCTestCase) {
         let key = FeatureFlags.key(for: .coreDesigners)
-        let saved = FeatureFlags.overrideDefaults.object(forKey: key)
+        let saved = FeatureFlags.overrideDefaults.object(forKey: key) as? Bool
         FeatureFlags.overrideDefaults.set(true, forKey: key)
         testCase.addTeardownBlock {
             if let saved { FeatureFlags.overrideDefaults.set(saved, forKey: key) } else { FeatureFlags.overrideDefaults.removeObject(forKey: key) }
@@ -42,7 +42,7 @@ final class CoreDesignersGraduationTests: XCTestCase {
         try requireGraduated(.coreDesigners)
         try requireGraduated(.coreDesigners)
         let key = FeatureFlags.key(for: .coreDesigners)
-        let saved = FeatureFlags.overrideDefaults.object(forKey: key)
+        let saved = FeatureFlags.overrideDefaults.object(forKey: key) as? Bool
         FeatureFlags.overrideDefaults.removeObject(forKey: key)
         addTeardownBlock {
             if let saved { FeatureFlags.overrideDefaults.set(saved, forKey: key) }
@@ -54,7 +54,7 @@ final class CoreDesignersGraduationTests: XCTestCase {
 
     func testOverrideOffStillSelectsTheSwiftPath() {
         let key = FeatureFlags.key(for: .coreDesigners)
-        let saved = FeatureFlags.overrideDefaults.object(forKey: key)
+        let saved = FeatureFlags.overrideDefaults.object(forKey: key) as? Bool
         FeatureFlags.overrideDefaults.set(false, forKey: key)
         addTeardownBlock {
             if let saved { FeatureFlags.overrideDefaults.set(saved, forKey: key) } else { FeatureFlags.overrideDefaults.removeObject(forKey: key) }

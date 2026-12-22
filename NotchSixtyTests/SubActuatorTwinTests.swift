@@ -10,7 +10,7 @@ final class SubActuatorTwinTests: XCTestCase {
     /// `OutputProtectionTests`). `e9.output-protection` graduated (default on) and any test that builds a
     /// `ProductController` refreshes the process-wide protection state on, which adds sub-lane gain stages and a hard
     /// limit and moved these results. Pin it off here and restore after.
-    @MainActor override func setUpWithError() throws {
+    @MainActor override func setUp() async throws {
         let suite = "SubActuator-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
@@ -19,7 +19,7 @@ final class SubActuatorTwinTests: XCTestCase {
             arguments: ["-NotchSixtyFeatures", "-e9.output-protection"]))
     }
 
-    @MainActor override func tearDownWithError() throws {
+    @MainActor override func tearDown() async throws {
         UnifiedGraphOutputProtection.refresh()
     }
     private let rates: [Double] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000]

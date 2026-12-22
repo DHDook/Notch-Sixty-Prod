@@ -6,7 +6,7 @@ import Foundation
 ///
 /// Owner decision 2 (7 Nov 2026): the slider keeps a useful range (`slider`), typed entry accepts the
 /// full engine range (`config`), and the slider pins at its end for a value beyond it.
-struct DynamicsParameterSpec: Identifiable {
+struct DynamicsParameterSpec: Identifiable, Sendable {
     /// Writes beyond the single field. The pairs keep dependent values valid.
     enum Coupling: Equatable {
         case none
@@ -37,7 +37,7 @@ struct DynamicsParameterSpec: Identifiable {
     let stage: String
     let title: String
     let unit: ParameterUnit
-    let keyPath: WritableKeyPath<DynamicsConfiguration, Double>
+    let keyPath: WritableKeyPath<DynamicsConfiguration, Double> & Sendable
     /// The range the engine accepts; typed values clamp to it.
     let config: ClosedRange<Double>
     /// The range the slider spans (inside `config`).
@@ -57,7 +57,7 @@ struct DynamicsParameterSpec: Identifiable {
         stage: String,
         _ title: String,
         _ unit: ParameterUnit,
-        _ keyPath: WritableKeyPath<DynamicsConfiguration, Double>,
+        _ keyPath: WritableKeyPath<DynamicsConfiguration, Double> & Sendable,
         config: ClosedRange<Double>,
         slider: ClosedRange<Double>,
         step: Double,
@@ -314,7 +314,7 @@ extension DynamicsParameterSpec {
         let prefix = ["low", "mid", "high", "band4", "band5"][band]
         let stage = ["Multiband Low Band", "Multiband Mid Band", "Multiband High Band", "Multiband Band 4", "Multiband Band 5"][band]
         typealias M = MultibandCompressorConfiguration
-        func kp(_ suffix: String) -> WritableKeyPath<DynamicsConfiguration, Double> {
+        func kp(_ suffix: String) -> WritableKeyPath<DynamicsConfiguration, Double> & Sendable {
             if band >= 3 {
                 switch suffix {
                 case "Threshold": return \.multibandCompressor[extraBand: band].thresholdDB

@@ -139,7 +139,7 @@ enum AuditionSideAnalyser {
 
 /// The engine boundary of a system comparison (tests inject a fake; production is `ProfileContentAuditionPlayer`).
 @MainActor
-protocol SystemAuditionPlaying: ContentAuditionPlaying {
+protocol SystemAuditionPlaying: ContentAuditionPlaying, Sendable {
     /// The running system, or nil when system sides cannot be played now (no N-channel graph session).
     var systemContext: SystemAuditionContext? { get }
     /// Builds and measures the side without playing it.

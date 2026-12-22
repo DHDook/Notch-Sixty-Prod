@@ -762,7 +762,8 @@ final class MovingMicCaptureTests: XCTestCase {
 
 /// A level-session transport the test renders block by block: lane `micLane` feeds the simulated room, and the room's
 /// output reaches the microphone one block later, as through a real device.
-final class SyncLevelPump: LevelSessionTransporting {
+/// Unchecked: single owner, only the main-actor test that made it renders or reads it.
+final class SyncLevelPump: LevelSessionTransporting, @unchecked Sendable {
     private let context: OpaquePointer
     private let laneCount: Int
     let micLane: Int
@@ -816,7 +817,7 @@ final class SyncLevelTransportFactory {
                 let pump = SyncLevelPump(context: context, laneCount: channels.count)
                 self.pumps.append(pump)
                 return pump
-            }
+            } as SyncLevelPump
         }
     }
 }

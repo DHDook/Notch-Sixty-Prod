@@ -38,7 +38,7 @@ struct LoudnessCardExtras {
     var history: LoudnessShortTermHistory
     var target: (lufs: Double, fromMatch: Bool)
     var chosenTarget: LoudnessHistoryTarget
-    var onChooseTarget: (LoudnessHistoryTarget) -> Void
+    var onChooseTarget: @MainActor @Sendable (LoudnessHistoryTarget) -> Void
 }
 
 enum LoudnessSource: String, CaseIterable, Identifiable {
@@ -66,7 +66,7 @@ struct ProductionLoudnessCard: View {
     /// E30 S4: the estimated level at the seat; nil (no calibration, unknown or muted volume, Input shown) hides the line.
     var seatLevelDB: Double?
     @State var spoken = SpokenValueBook()
-    let onSource: (LoudnessSource) -> Void
+    let onSource: @MainActor @Sendable (LoudnessSource) -> Void
     let onReset: () -> Void
 
     private var readout: LoudnessReadout? {

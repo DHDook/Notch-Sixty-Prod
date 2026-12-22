@@ -14,14 +14,12 @@ final class DistortionVsLevelGraduationTests: XCTestCase {
     private let source: MultichannelCalibrationSource = .speaker(.frontLeft)
     private let lanes = [AudioIOEngine.OutputProtectionLane(index: 0, label: "Front Left", isSub: false)]
 
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
         FeatureFlags().resetOverrides()
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         FeatureFlags().resetOverrides()
-        super.tearDown()
     }
 
     func testGraduatedFlagIsAvailableByDefault() throws {

@@ -63,8 +63,8 @@ struct ProductConfiguration: Equatable, Sendable {
 /// and the production UI can grow without turning the transport engine into a
 /// replacement for the historical monolithic application store.
 @MainActor
-final class ProductController: ObservableObject {
-    nonisolated let objectWillChange = ObservableObjectPublisher()
+final class ProductController: @MainActor ObservableObject {
+    let objectWillChange = ObservableObjectPublisher()
 
     let audioEngine: AudioIOEngine
     /// E16 S2: the media-key monitor and the global hotkeys (installed by `installAutomationInputs`).

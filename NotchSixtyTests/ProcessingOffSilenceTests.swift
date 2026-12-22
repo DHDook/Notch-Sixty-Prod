@@ -35,17 +35,15 @@ final class ProcessingOffSilenceTests: XCTestCase {
     private var defaults: UserDefaults!
     private var suiteName = ""
 
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
         suiteName = "ProcessingOffSilenceTests.\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: suiteName)
         defaults.set(true, forKey: PreferenceKeys.Application.systemAudioHasRun)
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         defaults.removePersistentDomain(forName: suiteName)
         UserDefaults.standard.removeObject(forKey: FeatureFlags.key(for: .silenceWhenOff))
-        super.tearDown()
     }
 
     // MARK: Fixture

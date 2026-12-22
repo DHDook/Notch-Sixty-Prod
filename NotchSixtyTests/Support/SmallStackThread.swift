@@ -29,6 +29,8 @@ enum SmallStackThread {
         let size = (stackBytes + page - 1) / page * page
         let done = DispatchSemaphore(value: 0)
         let result = Box()
+        // Unchecked: the caller waits on `done`, so only the new thread touches what `body` captured while it runs.
+        nonisolated(unsafe) let body = body
         let thread = Thread {
             result.peak = paintRunAndMeasure(body)
             done.signal()
