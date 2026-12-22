@@ -368,6 +368,7 @@ final class OverloadStepDownUITests: XCTestCase {
             func productionAnalysisSnapshot() -> ProductionAnalysisSnapshot { .empty }
             func setAnalyserTapsInstalled(_ installed: Bool) {}
             func setAnalyserTapDemand(_ mask: UInt8) {}
+            var analyserTapDemand: UInt8 { 0 }
             var analyserTapsAvailable: Bool { false }
             func analyserTapWindow(afterDynamics: Bool, frames: Int) -> EQAnalyserTapWindow? { nil }
         }

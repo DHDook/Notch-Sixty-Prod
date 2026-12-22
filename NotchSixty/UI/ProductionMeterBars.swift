@@ -406,7 +406,16 @@ final class ProductionMeterWindowVisibility: MeterVisibilityProviding {
 @MainActor
 enum ProductionMeterHub {
     private static var hub: MeterReadbackHub<ProductionMeterContext>?
-    private static let visibility = ProductionMeterWindowVisibility()
+    private static var visibility: MeterVisibilityProviding = ProductionMeterWindowVisibility()
+
+    #if DEBUG
+    /// Test seam: drops the shared hub, so the next `shared(for:)` reads the engine it is given. `visibility` stands in for
+    /// the on-screen check; nil puts the production one back.
+    static func resetForTesting(visibility testing: MeterVisibilityProviding? = nil) {
+        hub = nil
+        visibility = testing ?? ProductionMeterWindowVisibility()
+    }
+    #endif
     /// E33 S16 (behind `e33.page-enhancements`): the session event log and session dropout counter. The hub's poll
     /// feeds it, so it fills while any meter reader is polling, whichever page is open.
     static let eventHistory = SessionEventHistory(store: SessionEventStore(url: SessionEventStore.defaultURL()))
@@ -419,6 +428,9 @@ enum ProductionMeterHub {
     static var stepDownThrottled = false {
         didSet { hub?.maximumHertz = stepDownThrottled ? stepDownHertz : nil }
     }
+
+    /// E31 S7 part 3 (G11): how many Signal path pages are on screen. The per-lane stage peaks are read only for them.
+    static var signalPathReaders = 0
 
     static func shared(for engine: AudioIOEngine) -> MeterReadbackHub<ProductionMeterContext> {
         if let hub { return hub }
@@ -483,6 +495,15 @@ enum ProductionMeterHub {
         let routes = engine.productionRouteMeters()
         let protection = engine.outputProtectionReadings()
         channels.merge(MultichannelMeterChannels.channels(routes: routes, protection: protection)) { _, new in new }
+        // E31 S7 part 3 (G11): what the two snapshots above did not already take of the three meter stages.
+        if signalPathReaders > 0 {
+            for (kind, peaks) in engine.signalPathStagePeaks(diagnostics: diagnostics, transport: transport) {
+                for (lane, peak) in peaks.enumerated() {
+                    channels[AudioIOEngine.signalPathChannelID(kind: kind, lane: lane)] = MeterChannelReading(
+                        peakLinear: peak, rmsLinear: 0, overRangeSamples: nil, truePeakLinear: nil)
+                }
+            }
+        }
         return MeterFrame(
             channels: channels,
             context: ProductionMeterContext(

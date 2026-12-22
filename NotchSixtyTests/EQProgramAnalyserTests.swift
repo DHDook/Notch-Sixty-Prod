@@ -20,6 +20,7 @@ final class EQProgramAnalyserTests: XCTestCase {
         private(set) var tapReads: [Bool] = []
         func setAnalyserTapsInstalled(_ installed: Bool) { tapsInstalled.append(installed) }
         func setAnalyserTapDemand(_ mask: UInt8) { tapDemands.append(mask) }
+        var analyserTapDemand: UInt8 { tapDemands.last ?? 0 }
         func analyserTapWindow(afterDynamics: Bool, frames: Int) -> EQAnalyserTapWindow? {
             tapReads.append(afterDynamics)
             return tapWindow

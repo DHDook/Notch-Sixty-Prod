@@ -98,7 +98,7 @@ final class CoreAudioTransportSession {
     /// E27 S2c (design note 16): whether the stereo graph carries the Equalizer analyser taps, and which are wanted
     /// (bit 0 the EQ tap, bit 1 the after-dynamics tap). The demand is a live parameter; installing is a rebuild.
     private var analyserTapsInstalled = false
-    private var analyserTapDemand: UInt8 = 0
+    private(set) var analyserTapDemand: UInt8 = 0
     /// Integer inter-channel taps of the attached stereo graph, excluded from its reported latency.
     private var unifiedGraphLaneTapFrames: UInt32 = 0
     /// E23 S6b: the refresh that set `unifiedGraphLaneTapFrames`, so a build that lands late never overwrites a later one's
@@ -139,6 +139,8 @@ final class CoreAudioTransportSession {
     /// The refresh serials `publishDSPGraph` counts when their build ends (guarded by `graphRefreshLock`; E23 S9 part 3,
     /// G109: recorded by the refresh itself, under the lock it builds under, so the count needs no main-thread ordering).
     private var countedDeferredSerials: Set<UInt64> = []
+    /// E31 S7 part 3 (G30): the refresh an open publish batch holds (guarded by `graphRefreshLock`).
+    private var heldPublication: HeldGraphPublication?
     private var analysisWorker: ProductionAnalysisWorker?
     private var audioUnitRack: AudioUnitLiveRackSwitchboard?
     /// The graph whose EXTERNAL stage this transport's rack was bound to (E6 S8e).
@@ -1133,18 +1135,18 @@ final class CoreAudioTransportSession {
         let taps = configuration.lanes.enumerated().map { index, lane in
             lane.interChannelTapFrames &+ (index < earDelayFrames.count ? earDelayFrames[index] : 0)
         }.max() ?? 0
-        var building = false
+        var applied = UnifiedGraphApplyResult.published
         do {
             if let host = unifiedGraphHost {
                 if synchronous || hosting || host.retainedResource is ProfileAncFeed {
                     // A graph that carries (or carried) the Quiet Zone feed publishes in step, never off the caller.
-                    try host.apply(spec, linearFade: linearFadeForEQRepublish)
+                    applied = try host.apply(spec, linearFade: linearFadeForEQRepublish)
                 } else {
                     // E23 S6b (G96): validated here (a refusal throws before anything is committed); a heavy topology
                     // change builds off this thread and swaps in later.
-                    building = try host.applyOffCaller(spec, linearFade: linearFadeForEQRepublish) { [weak self] outcome in
+                    applied = try host.applyOffCaller(spec, linearFade: linearFadeForEQRepublish) { [weak self] outcome in
                         DispatchQueue.main.async { self?.finishDeferredGraphBuild(outcome, serial: serial, laneTapFrames: taps) }
-                    } == .building
+                    }
                 }
             } else {
                 let created = try UnifiedGraphHost(spec: spec)
@@ -1171,9 +1173,18 @@ final class CoreAudioTransportSession {
                 }
                 rackBoundGraph = raw
             }
-            if !building {
-                unifiedGraphLaneTapFrames = taps
-                laneTapSerial = serial
+            let building = applied == .building, held = applied == .batched
+            if held {
+                // A publish batch holds the spec: the graph still renders the old one, so the taps and the count wait for
+                // the batch's end (`endHeldPublication`).
+                heldPublication = HeldGraphPublication(
+                    serial: serial, laneTapFrames: taps, counted: countingPublication || heldPublication?.counted == true)
+            } else {
+                heldPublication = nil
+                if !building {
+                    unifiedGraphLaneTapFrames = taps
+                    laneTapSerial = serial
+                }
             }
             if !N60RealtimeAudioBridgeUnifiedGraphActive(bridge) {
                 guard N60RealtimeAudioBridgeSetUnifiedGraphLanes(
@@ -1191,7 +1202,7 @@ final class CoreAudioTransportSession {
             }
             unifiedGraphHost?.collect()
             if let candidate { headphoneProfile = candidate }
-            if countingPublication {
+            if countingPublication, !held {
                 publicationTally.publishReturned(accepted: true, building: building)
                 if building { countedDeferredSerials.insert(serial) }
             }
@@ -1299,25 +1310,77 @@ final class CoreAudioTransportSession {
         case .success:
             return  // superseded: the later refresh owns the readback and its own count
         case .failure:
-            guard bridge != nil, let snapshot = lastGraphSnapshot else {
-                // E23 S9 part 3 (G109): the session tore down while the build failed; nothing repairs it, so it counts.
-                graphRefreshLock.lock()
-                publicationTally.deferredBuildEnded(.failedAndRefused, counted: counted)
-                graphRefreshLock.unlock()
-                return
-            }
-            let republished = refreshUnifiedGraph(for: snapshot, synchronous: true)
-            graphRefreshLock.lock()
-            publicationTally.deferredBuildEnded(republished ? .failedThenRepublished : .failedAndRefused, counted: counted)
-            graphRefreshLock.unlock()
+            republishAfterFailedBuild(counted: counted)
         }
     }
 
-    /// E31 S7 part 2b (G28), control thread: publishes the session's committed graph (the last snapshot and stage state) in
-    /// step, after a batch publish built off the caller failed. False when no graph is attached or the graph refuses it.
-    func republishCommittedGraphInStep() -> Bool {
-        guard let snapshot = lastGraphSnapshot else { return false }
-        return refreshUnifiedGraph(for: snapshot, synchronous: true)
+    /// Control thread: a build off the caller failed after its spec validated, so the committed graph (the last snapshot and
+    /// stage state) is published in step, and the failed build is counted once: a publication when that works, a failure when
+    /// it does not (E23 S9 part 3, G109: also when the session tore down meanwhile, which nothing repairs). A publish batch
+    /// opened since then holds the republish; the count then goes to that batch (E31 S7 part 3, G30).
+    @discardableResult
+    private func republishAfterFailedBuild(counted: Bool) -> Bool {
+        graphRefreshLock.lock(); defer { graphRefreshLock.unlock() }
+        let republished = lastGraphSnapshot.map { refreshUnifiedGraph(for: $0, synchronous: true) } ?? false
+        if republished, var held = heldPublication, held.serial == refreshSerial {
+            held.counted = held.counted || counted
+            heldPublication = held
+        } else {
+            publicationTally.deferredBuildEnded(republished ? .failedThenRepublished : .failedAndRefused, counted: counted)
+        }
+        return republished
+    }
+
+    // MARK: Publish batches (E31 S7 parts 2b and 3, G28 and G30)
+
+    /// Control thread: what the open batch holds for this session, read just before the batch closes.
+    var heldGraphPublication: HeldGraphPublication? {
+        graphRefreshLock.lock(); defer { graphRefreshLock.unlock() }
+        return heldPublication
+    }
+
+    /// Control thread: the batch that held `held` closed with `result` (`UnifiedGraphHost.endPublishBatch`). Only an outermost
+    /// close settles it: a publish counts once and brings its lane taps; an unchanged graph brings only the taps, which are
+    /// those of the graph that renders; a failure counts once and leaves the old graph's taps. A build that goes on off the
+    /// caller settles in `finishHeldBuild`.
+    func endHeldPublication(_ held: HeldGraphPublication?, _ result: Result<UnifiedGraphApplyResult, Error>) {
+        graphRefreshLock.lock(); defer { graphRefreshLock.unlock() }
+        if case .success(.batched) = result { return }
+        heldPublication = nil
+        guard let held else { return }
+        switch result {
+        case .success(.building):
+            return
+        case .success(let applied):
+            if applied != .unchanged { publicationTally.deferredBuildEnded(.published, counted: held.counted) }
+            commitLaneTaps(held)
+        case .failure:
+            publicationTally.deferredBuildEnded(.failedAndRefused, counted: held.counted)
+        }
+    }
+
+    /// Control thread: a batch's build off the caller ended. False when it failed and the committed graph could not be
+    /// published in its place.
+    func finishHeldBuild(_ held: HeldGraphPublication?, _ outcome: Result<UnifiedGraphApplyResult, Error>) -> Bool {
+        graphRefreshLock.lock(); defer { graphRefreshLock.unlock() }
+        switch outcome {
+        case .success(.published):
+            guard let held else { return true }
+            publicationTally.deferredBuildEnded(.published, counted: held.counted)
+            commitLaneTaps(held)
+            return true
+        case .success:
+            return true  // superseded: the later refresh owns the readback and its own count
+        case .failure:
+            return republishAfterFailedBuild(counted: held?.counted == true)
+        }
+    }
+
+    /// Under `graphRefreshLock`: the taps of the graph that now renders, unless a later refresh already set its own.
+    private func commitLaneTaps(_ held: HeldGraphPublication) {
+        guard laneTapSerial < held.serial else { return }
+        unifiedGraphLaneTapFrames = held.laneTapFrames
+        laneTapSerial = held.serial
     }
 
     /// Control thread. Builds or updates the graph for `original` and, on the first publish of a session, starts IO.

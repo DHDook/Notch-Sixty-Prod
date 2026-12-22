@@ -173,16 +173,12 @@ struct SignalPathSatelliteRow: Equatable, Sendable, Identifiable {
 
 /// Live values of one poll (4 Hz), from the shared meter hub: the only reader of the read-and-reset meters.
 struct SignalPathLive: Equatable, Sendable {
-    /// Peak (dBFS) per meter point and lane 0 and 1 (the stereo readings the hub carries); nil when not reported.
+    /// Peak (dBFS) per meter point (`SignalPathMeterPoint.stageKind`) and lane; the analyser taps have lanes 0 and 1 only.
     var peakDBFS: [UInt32: [Double]] = [:]
     /// Gain reduction (positive dB) per stage kind that reports one.
     var reductionDB: [UInt32: Float] = [:]
 
     static let floorDB = -120.0
-
-    /// The meter stage kinds the hub reports peaks for: input, post-EQ and final output (the other two meter points, the
-    /// analyser taps, have no hub reading, see E31 gap G11).
-    static let meterKinds: [UInt32] = [N60_STAGE_METER_IN.rawValue, N60_STAGE_METER_OUT.rawValue, N60_STAGE_FINAL_METER.rawValue]
 
     func peak(forKind kind: UInt32, lane: Int) -> Double? {
         guard let values = peakDBFS[kind], lane >= 0, lane < values.count else { return nil }
@@ -196,5 +192,5 @@ struct SignalPathLive: Equatable, Sendable {
         reductionDB.sorted { $0.key < $1.key }.map { (SignalPathNames.name(kind: $0.key), $0.value) }
     }
 
-    static func db(linear: Float) -> Double { linear > 0 ? max(floorDB, 20 * log10(Double(linear))) : floorDB }
+    static func db(linear: Float) -> Double { n60_measure_floored_db(Double(linear), 0, floorDB) }
 }

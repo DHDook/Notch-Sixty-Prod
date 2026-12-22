@@ -88,6 +88,8 @@ protocol EQProgramAnalysisSource: AnyObject {
     /// E27 S2c. Installs the analyser taps in stereo graphs (the controller does it once, when available).
     func setAnalyserTapsInstalled(_ installed: Bool)
     func setAnalyserTapDemand(_ mask: UInt8)
+    /// The demand in force now; 0 when nothing records.
+    var analyserTapDemand: UInt8 { get }
     var analyserTapsAvailable: Bool { get }
     func analyserTapWindow(afterDynamics: Bool, frames: Int) -> EQAnalyserTapWindow?
 }

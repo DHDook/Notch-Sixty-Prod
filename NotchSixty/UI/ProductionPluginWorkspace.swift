@@ -1101,6 +1101,7 @@ struct ProductionPluginWorkspace: View {
         .onChange(of: host.rackConfiguration) { _, _ in
             if undoEnabled { history.observeLiveChange() }
         }
+        .undoRefusalBanner(clearsOnChangeOf: host.rackConfiguration)
         .onDisappear {
             host.stopWatchingRegistrations()
             history.clear()

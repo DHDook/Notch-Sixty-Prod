@@ -640,6 +640,7 @@ struct ProductionRootView: View {
             )
         case .dynamics:
             ProductionDynamicsView(engine: engine, reference: product.reference, profiles: product.profiles, openEqualizer: { navigation.navigate(to: .equalizer) })
+                .undoRefusalBanner(clearsOnChangeOf: engine.dynamicsConfiguration)
         case .playbackAdaptation:
             ProductionPlaybackAdaptationView(
                 engine: engine, ambient: product.ambientCompensation, quietZone: product.activeQuietZone,

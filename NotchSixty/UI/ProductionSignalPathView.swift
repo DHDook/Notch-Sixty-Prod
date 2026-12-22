@@ -35,8 +35,19 @@ final class EngineSignalPathSource: SignalPathSource {
     private let engine: AudioIOEngine
     private var demand: UUID?
     private var subscription: UUID?
+    private let taps: SignalPathTapPeaks
+    /// The peaks shown last, kept for a tick in which the hub or the taps had no new reading.
+    private var peaks: [UInt32: [Double]] = [:]
+    /// The first reading after the page opens can hold peaks from long before (the meters keep a maximum until they are
+    /// read), so it is thrown away.
+    private var primed = false
 
-    init(engine: AudioIOEngine) { self.engine = engine }
+    init(engine: AudioIOEngine) {
+        self.engine = engine
+        taps = SignalPathTapPeaks(
+            source: engine, sampleRate: { [weak engine] in engine?.overloadLiveGraphHost?.appliedSpec.sampleRate ?? 0 },
+            isPaused: { ProductionMeterHub.stepDownThrottled })
+    }
 
     var isRunning: Bool { engine.lifecycleState == .running }
     func snapshot() async -> SignalPathSnapshot? { await engine.signalPathSnapshotOffMain() }
@@ -44,11 +55,19 @@ final class EngineSignalPathSource: SignalPathSource {
     func beginLive() {
         guard subscription == nil else { return }
         demand = ProductionMetersView.analysisDemandLedger(for: engine).acquire(UInt32(N60_ANALYSIS_DEMAND_STEREO))
+        ProductionMeterHub.signalPathReaders += 1
+        primed = false
+        peaks = [:]
         subscription = ProductionMeterHub.shared(for: engine).subscribe(hertz: 4)
+        taps.begin()
     }
 
     func endLive() {
-        if let subscription { ProductionMeterHub.shared(for: engine).unsubscribe(subscription) }
+        if let subscription {
+            ProductionMeterHub.shared(for: engine).unsubscribe(subscription)
+            ProductionMeterHub.signalPathReaders -= 1
+            taps.end()
+        }
         if let demand { ProductionMetersView.analysisDemandLedger(for: engine).release(demand) }
         subscription = nil
         demand = nil
@@ -60,16 +79,22 @@ final class EngineSignalPathSource: SignalPathSource {
     func live() -> SignalPathLive? {
         guard let subscription else { return nil }
         let hub = ProductionMeterHub.shared(for: engine)
-        _ = hub.take(subscription)
+        let taken = hub.take(subscription)
         // G14: a context older than one second (meters window hidden, playback stopped) is not live state.
-        guard let kernel = hub.freshContext(maxAge: Self.liveMaxAge)?.diagnostics.renderKernelDiagnostics else { return nil }
-        func peaks(_ reading: StereoMeterReading) -> [Double] {
-            [SignalPathLive.db(linear: reading.peakLeft), SignalPathLive.db(linear: reading.peakRight)]
+        guard let context = hub.freshContext(maxAge: Self.liveMaxAge) else {
+            peaks = [:]
+            return nil
         }
         var live = SignalPathLive()
-        live.peakDBFS[N60_STAGE_METER_IN.rawValue] = peaks(kernel.inputMeter)
-        live.peakDBFS[N60_STAGE_METER_OUT.rawValue] = peaks(kernel.postEQMeter)
-        live.peakDBFS[N60_STAGE_FINAL_METER.rawValue] = peaks(kernel.outputMeter)
+        live.peakDBFS = latestPeaks(taken)
+        // A multichannel or Virtual Speakers session has no stereo kernel record: its graph's own reductions are used.
+        guard let kernel = context.diagnostics.renderKernelDiagnostics else {
+            guard let dynamics = context.diagnostics.unifiedGraph?.dynamics else { return live }
+            live.reductionDB[N60_STAGE_COMPRESSOR.rawValue] = dynamics.compressorGainReductionDB
+            live.reductionDB[N60_STAGE_CORE_DYNAMICS.rawValue] = dynamics.compressorGainReductionDB
+            live.reductionDB[N60_STAGE_PROTECTION.rawValue] = dynamics.limiterGainReductionDB
+            return live
+        }
         live.reductionDB[N60_STAGE_COMPRESSOR.rawValue] = kernel.compressorGainReductionDB
         live.reductionDB[N60_STAGE_CORE_DYNAMICS.rawValue] = kernel.compressorGainReductionDB
         live.reductionDB[N60_STAGE_EXPANDER.rawValue] = kernel.expanderAttenuationDB
@@ -80,6 +105,26 @@ final class EngineSignalPathSource: SignalPathSource {
         ].max() ?? 0
         live.reductionDB[N60_STAGE_PROTECTION.rawValue] = kernel.limiterGainReductionDB
         return live
+    }
+
+    /// Folds the hub's per-lane stage peaks and the two taps into what was shown last.
+    private func latestPeaks(_ taken: [String: MeterChannelReading]) -> [UInt32: [Double]] {
+        var stages: [UInt32: [Double]] = [:]
+        for kind in [N60_STAGE_METER_IN.rawValue, N60_STAGE_METER_OUT.rawValue, N60_STAGE_FINAL_METER.rawValue] {
+            var lanes: [Double] = []
+            while let reading = taken[AudioIOEngine.signalPathChannelID(kind: kind, lane: lanes.count)] {
+                lanes.append(SignalPathLive.db(linear: reading.peakLinear))
+            }
+            if !lanes.isEmpty { stages[kind] = lanes }
+        }
+        if primed { peaks.merge(stages) { _, new in new } }
+        primed = primed || !stages.isEmpty
+        peaks.merge(taps.take().mapValues { $0.map(SignalPathLive.db(linear:)) }) { _, new in new }
+        if ProductionMeterHub.stepDownThrottled {
+            // The overload step-down has paused these three (`OverloadStepDownPolicy.kinds`): they hold nothing live.
+            for kind in OverloadStepDownPolicy.kinds(for: .analysis) { peaks[kind] = nil }
+        }
+        return peaks
     }
 }
 
@@ -93,12 +138,18 @@ final class SignalPathPageModel: ObservableObject {
     @Published private(set) var laneLabels: [String] = []
     @Published private(set) var staticVerdict: BitExactVerdict?
     @Published private(set) var live = SignalPathLive()
+    /// E31 S7 part 3 (G11): the measured peak margin at the five meter points since the chain last changed.
+    @Published private(set) var margins: [SignalPathPeakMargin] = []
     @Published private(set) var message: String?
     @Published var lane = 0 { didSet { if lane != oldValue { lastKey = nil; Task { await refresh() } } } }
 
     private let source: SignalPathSource
     private var lastKey: SnapshotKey?
     private var generation = 0
+    private var hold = SignalPathPeakHold()
+    private var heldFor: UnifiedGraphSpec?
+    private var skippedReadings = 0
+    private var measuredBefore = false
 
     init(source: SignalPathSource) { self.source = source }
 
@@ -127,14 +178,25 @@ final class SignalPathPageModel: ObservableObject {
         }
         let lanes = Int(snapshot.spec.outputChannels)
         let chosen = min(max(lane, 0), max(lanes - 1, 0))
+        let chain = snapshot.spec.signalPathChain()
         let key = SnapshotKey(
-            spec: snapshot.spec, rack: snapshot.rack, format: snapshot.outputFormat, lane: chosen,
+            spec: chain, rack: snapshot.rack, format: snapshot.outputFormat, lane: chosen,
             resampling: snapshot.satelliteResampling,
             satellites: snapshot.satellites.map { var row = $0; row.lockLine = ""; return row },
             buffer: snapshot.bufferSeconds, device: snapshot.deviceSeconds, input: snapshot.input)
         // The lock line carries a live ppm figure; show it fresh without rebuilding the model.
         if model != nil, satellites.count == snapshot.satellites.count { satellites = snapshot.satellites }
         guard key != lastKey else { return }
+        if heldFor != chain {
+            // Peaks measured through another chain say nothing about this one. The next three readings can still hold some: a
+            // tap read reaches back one and a half intervals.
+            // This also holds for a chain that starts after a stop.
+            skippedReadings = measuredBefore ? 3 : 0
+            measuredBefore = true
+            heldFor = chain
+            hold.reset()
+            updateMargins()
+        }
         lastKey = key
         generation += 1
         let mine = generation
@@ -163,6 +225,24 @@ final class SignalPathPageModel: ObservableObject {
 
     private func reset() {
         model = nil; totals = nil; satellites = []; staticVerdict = nil; live = SignalPathLive()
+        hold.reset(); heldFor = nil; margins = []
+    }
+
+    private func readLive() {
+        guard let next = source.live() else { return }
+        if next != live { live = next }
+        guard skippedReadings == 0 else {
+            skippedReadings -= 1
+            return
+        }
+        hold.merge(next)
+        updateMargins()
+    }
+
+    private func updateMargins() {
+        guard let heldFor else { return }
+        let next = hold.margins(present: Set(heldFor.stages.map(\.kind)))
+        if next != margins { margins = next }
     }
 
     /// The page's loop: 4 Hz live values, a refresh once a second. Runs only while the page is on screen.
@@ -172,7 +252,7 @@ final class SignalPathPageModel: ObservableObject {
         var tick = 0
         while !Task.isCancelled {
             if tick % 4 == 0 { await refresh() }
-            if source.isRunning, let next = source.live(), next != live { live = next }
+            if source.isRunning { readLive() }
             tick += 1
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
@@ -181,7 +261,7 @@ final class SignalPathPageModel: ObservableObject {
     /// One poll of both, for tests that do not run the loop.
     func pollOnce() async {
         await refresh()
-        if let next = source.live() { live = next }
+        readLive()
     }
 }
 
@@ -214,6 +294,7 @@ struct ProductionSignalPathView: View {
                 }
                 if let totals = page.totals { totalsCard(totals) }
                 if let model = page.model {
+                    marginCard
                     laneControls
                     stageTable(model)
                 }
@@ -284,7 +365,31 @@ struct ProductionSignalPathView: View {
     private func labelled(_ title: String, _ value: String, id: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.title3.monospacedDigit()).accessibilityIdentifier(id)
+            Text(value).font(.title3.monospacedDigit()).textSelection(.enabled).accessibilityIdentifier(id)
+        }
+    }
+
+    // MARK: Measured peak margin
+
+    @ViewBuilder private var marginCard: some View {
+        if !page.margins.isEmpty {
+            VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
+                Text("Measured peak margin").font(.headline)
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: DesignSpacing.xl.pt) { marginItems }
+                    VStack(alignment: .leading, spacing: DesignSpacing.s.pt) { marginItems }
+                }
+                Text("How far the loudest peak stayed below full scale at each point since the signal path last changed. A minus sign means it went over."
+                     + (page.margins.contains { $0.value == .notMeasured } ? " Not measured: this output's path has no meter there." : ""))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var marginItems: some View {
+        ForEach(page.margins, id: \.point) { margin in
+            labelled(margin.point.title, margin.text(laneLabels: page.laneLabels), id: "signalpath.margin.\(margin.point.rawValue)")
         }
     }
 
@@ -402,7 +507,7 @@ enum SignalPathRowText {
         row.cumulativeHeadroomDB.map { String(format: "%.1f dB", $0) } ?? "—"
     }
 
-    /// Live peak at a meter stage (lanes 0 and 1) or the gain reduction of a dynamics stage; empty when not reported.
+    /// Live peak of the chosen lane at a meter point or the gain reduction of a dynamics stage; empty when not reported.
     static func live(_ row: SignalPathRow, live: SignalPathLive, lane: Int) -> String {
         guard let kind = row.kind else { return "" }
         if let peak = live.peak(forKind: kind, lane: lane) { return String(format: "peak %.1f dBFS", peak) }

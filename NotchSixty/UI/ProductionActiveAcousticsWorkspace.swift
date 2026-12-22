@@ -329,9 +329,7 @@ struct ProductionActiveAcousticsWorkspace: View {
         .onChange(of: undoState) { _, _ in
             if undoEnabled { history.observeEdit(describe: ActiveAcousticsEditState.describe) }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .editHistoryRefused)) { note in
-            if let reason = note.userInfo?["reason"] as? String { ambientActionError = reason }
-        }
+        .undoRefusalBanner(clearsOnChangeOf: undoState)
         .onDisappear { history.clear() }
         // E12 S20: a compare ends on a tab change, when the page goes away and on quit.
         .onChange(of: selection) { _, _ in releaseCompare() }
