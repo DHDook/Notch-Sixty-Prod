@@ -218,10 +218,18 @@ final class SignalPathViewTests: XCTestCase {
         let snap = SignalPathFixtures.snapshot(SignalPathFixtures.fivePointOne(48_000), satellites: rows)
         // Loudest on the lane with the longest text, and over full scale.
         let live = SignalPathLive(peakDBFS: [N60_STAGE_FINAL_METER.rawValue: [-60, -60, -60, -60, -60, 3.25]])
+        let rig = try OfflineSetupRig(rate: 48_000)
+        defer { rig.tearDown() }
+        let snapshots = ConfigurationSnapshotService(
+            engine: rig.engine, profiles: rig.profiles,
+            store: ConfigurationSnapshotStore(url: rig.root.appendingPathComponent("fit-snapshots.json")))
+        _ = snapshots.save(named: "Evening")
+        _ = snapshots.save(named: String(repeating: "A long snapshot name ", count: 12))
         for size in [CGSize(width: 1_280, height: 800), CGSize(width: 1_920, height: 1_000)] {
             let (page, _) = await filled(snap, live: live)
-            let hosted = HostedPage(ProductionSignalPathView(model: page), size: size)
+            let hosted = HostedPage(ProductionSignalPathView(model: page, snapshots: snapshots), size: size)
             hosted.settle()
+            XCTAssertNotNil(hosted.field("Snapshot name"), "the snapshots card is on the page")
             let texts = hosted.selectableTexts
             XCTAssertTrue(texts.contains { $0.text == "-3.2 dB · Output 6" }, "the margin card is on the page: \(texts.map(\.text))")
             XCTAssertEqual(texts.filter { $0.text == "Not measured" }.count, 4, "this fixture has no other meter")
@@ -236,5 +244,25 @@ final class SignalPathViewTests: XCTestCase {
                 XCTAssertLessThanOrEqual(frame.maxX, size.width + 0.5, "\(control.label) at \(size.width)")
             }
         }
+    }
+
+    /// S7 part 4: with the graduated flag switched off (`-NotchSixtyFeatures -e31.signal-path`) the app is as before: a page
+    /// records no undo and the driver gets no delay. Runs in both flag modes.
+    func testTheOffPathStillWorks() throws {
+        let flags = FeatureFlags()
+        defer { flags.resetOverrides() }
+        flags.setEnabled(false, for: .signalPath)
+        XCTAssertFalse(flags.isEnabled(.signalPath))
+        XCTAssertFalse(ProductionSection.sidebarGroups(signalPath: false).flatMap(\.sections).contains(.signalPath))
+        XCTAssertNil(LipSyncLatencySource.make(totals: { XCTFail("not read"); return nil })())
+        let rig = try OfflineSetupRig(rate: 48_000)
+        defer { rig.tearDown() }
+        let page = HostedPage(
+            ProductionSpeakersView(engine: rig.engine, profiles: rig.profiles), size: CGSize(width: 1_280, height: 2_400))
+        try rig.engine.replaceSpeakerRoutingConfiguration(SpeakerRoutingConfiguration(
+            enabled: false, speakers: [RoutedSpeaker(name: "Alpha", source: RoutingSource(kind: .program, index: 0), ways: [
+                RoutedWay(endpoint: PhysicalOutputEndpoint(deviceUID: OfflineSetupRig.outputUID, channelIndex: 0))])]))
+        page.settle()
+        XCTAssertNotEqual(page.window.undoManager?.canUndo, true)
     }
 }

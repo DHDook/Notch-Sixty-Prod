@@ -15,6 +15,9 @@ final class ProbeMicrophoneRecorder: ProbeMicrophoneRecording {
     private let store = Store()
     private var overrunAtBegin: UInt64 = 0
     private(set) var overrunFrames: UInt64 = 0
+    private let io: any InputCaptureIO
+    /// Frames waiting in the ring.
+    var bufferedFrames: Int { ring.availableFrames }
 
     private final class Store: @unchecked Sendable {
         private let lock = NSLock()
@@ -23,13 +26,9 @@ final class ProbeMicrophoneRecorder: ProbeMicrophoneRecording {
         func take() -> [Float] { lock.lock(); defer { lock.unlock() }; let out = samples; samples = []; return out }
     }
 
-    init(microphone: AudioInputDevice, channel: Int) throws {
-        var stream = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyStreamFormat, mScope: kAudioObjectPropertyScopeInput,
-            mElement: kAudioObjectPropertyElementMain)
-        var asbd = AudioStreamBasicDescription()
-        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-        let status = AudioObjectGetPropertyData(microphone.deviceID, &stream, 0, nil, &size, &asbd)
+    init(microphone: AudioInputDevice, channel: Int, io: any InputCaptureIO = CoreAudioInputCaptureIO()) throws {
+        self.io = io
+        let (status, asbd) = io.inputFormat(of: microphone.deviceID)
         guard status == noErr else { throw MeasurementInputMonitorError.coreAudioFailure("read the input format", status) }
         guard asbd.mFormatID == kAudioFormatLinearPCM, asbd.mFormatFlags & kAudioFormatFlagIsFloat != 0,
               asbd.mBitsPerChannel == 32, asbd.mSampleRate >= 8_000 else { throw MeasurementInputMonitorError.unsupportedFormat }
@@ -47,10 +46,7 @@ final class ProbeMicrophoneRecorder: ProbeMicrophoneRecording {
 
     deinit {
         // An abandoned recorder (dropped between `begin` and `finish`) stops its callback before the context goes.
-        if let ioProc {
-            AudioDeviceStop(deviceID, ioProc)
-            AudioDeviceDestroyIOProcID(deviceID, ioProc)
-        }
+        if let ioProc { io.stopAndDestroy(deviceID, ioProc) }
         if let context { N60MeasurementMonitorContextDestroy(context) }
     }
 
@@ -60,16 +56,21 @@ final class ProbeMicrophoneRecorder: ProbeMicrophoneRecording {
         overrunFrames = 0
         _ = store.take()
         guard let context else { throw MeasurementInputMonitorError.allocationFailed }
-        var status = AudioDeviceCreateIOProcID(deviceID, N60MeasurementMonitorIOProc, UnsafeMutableRawPointer(context), &ioProc)
-        guard status == noErr, ioProc != nil else { throw MeasurementInputMonitorError.coreAudioFailure("register the recorder", status) }
+        let created = io.createIOProc(on: deviceID, context: context)
+        ioProc = created.id
+        guard created.status == noErr, let ioProc = created.id else {
+            throw MeasurementInputMonitorError.coreAudioFailure("register the recorder", created.status)
+        }
         let source = DispatchSource.makeTimerSource(queue: queue)
         source.schedule(deadline: .now() + .milliseconds(50), repeating: .milliseconds(50))
         let ring = self.ring
         let store = self.store
-        source.setEventHandler { store.append(ring.pop(maximum: ring.availableFrames)) }
+        // `@Sendable`: runs on `queue`, not the main actor this is formed on. The ring has one consumer (this timer, then
+        // `finish` once the queue is idle) and the store is locked.
+        source.setEventHandler { @Sendable in store.append(ring.pop(maximum: ring.availableFrames)) }
         timer = source
         source.resume()
-        status = AudioDeviceStart(deviceID, ioProc)
+        let status = io.start(deviceID, ioProc)
         guard status == noErr else {
             _ = finish()
             throw MeasurementInputMonitorError.coreAudioFailure("start the recorder", status)
@@ -77,10 +78,7 @@ final class ProbeMicrophoneRecorder: ProbeMicrophoneRecording {
     }
 
     func finish() -> [Float] {
-        if let ioProc {
-            AudioDeviceStop(deviceID, ioProc)
-            AudioDeviceDestroyIOProcID(deviceID, ioProc)
-        }
+        if let ioProc { io.stopAndDestroy(deviceID, ioProc) }
         ioProc = nil
         timer?.cancel()
         timer = nil

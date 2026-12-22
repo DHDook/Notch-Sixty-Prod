@@ -151,8 +151,9 @@ final class HotkeyController: ObservableObject {
         self.volumeStep = volumeStep
         self.isEnabled = isEnabled
         bindings = Self.storedBindings(defaults)
-        restoreObserver = NotificationCenter.default.publisher(for: .automationPreferencesDidChange)
-            .sink { [weak self] _ in MainActor.assumeIsolated { self?.reloadFromDefaults() } }
+        restoreObserver = NotificationCenter.default.mainActorSink(for: .automationPreferencesDidChange) { [weak self] in
+            self?.reloadFromDefaults()
+        }
         registrar.onPress = { [weak self] id in
             MainActor.assumeIsolated {
                 guard let self, let action = HotkeyAction.allCases.first(where: { Self.hotkeyID($0) == id }) else { return }

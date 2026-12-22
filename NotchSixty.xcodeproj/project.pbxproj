@@ -87,6 +87,7 @@
 		E21S3G000000000000000002 /* eq_routing_response.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S3G000000000000000001 /* eq_routing_response.cpp */; };
 		E21S3B000000000000000004 /* loudness_meter.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S3B000000000000000003 /* loudness_meter.cpp */; };
 		E21S3B000000000000000006 /* spectrum_display.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E21S3B000000000000000005 /* spectrum_display.cpp */; };
+		E30S04000000000000000002 /* seat_level.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E30S04000000000000000001 /* seat_level.cpp */; };
 		E11C00000000000000000031 /* offline_fft.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E11C00000000000000000011 /* offline_fft.cpp */; };
 		E11C00000000000000000032 /* ess.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E11C00000000000000000012 /* ess.cpp */; };
 		E11C00000000000000000033 /* deconvolve.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E11C00000000000000000013 /* deconvolve.cpp */; };
@@ -289,6 +290,7 @@
 		E21S3G000000000000000001 /* eq_routing_response.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = eq_routing_response.cpp; sourceTree = "<group>"; };
 		E21S3B000000000000000003 /* loudness_meter.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/loudness_meter.cpp; sourceTree = "<group>"; };
 		E21S3B000000000000000005 /* spectrum_display.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/spectrum_display.cpp; sourceTree = "<group>"; };
+		E30S04000000000000000001 /* seat_level.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = measure/seat_level.cpp; sourceTree = "<group>"; };
 		E11C00000000000000000020 /* offline_fft.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = measure/offline_fft.hpp; sourceTree = "<group>"; };
 		E10A00000000000000000011 /* minphase.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = correct/minphase.cpp; sourceTree = "<group>"; };
 		E10A00000000000000000012 /* design.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = correct/design.cpp; sourceTree = "<group>"; };
@@ -525,6 +527,7 @@
 				E21S3G000000000000000001 /* eq_routing_response.cpp */,
 				E21S3B000000000000000003 /* loudness_meter.cpp */,
 				E21S3B000000000000000005 /* spectrum_display.cpp */,
+				E30S04000000000000000001 /* seat_level.cpp */,
 				E11C0000000000000000001D /* rta.cpp */,
 				E10A00000000000000000011 /* minphase.cpp */,
 				E10A00000000000000000012 /* design.cpp */,
@@ -815,6 +818,7 @@
 				E21S3G000000000000000002 /* eq_routing_response.cpp in Sources */,
 				E21S3B000000000000000004 /* loudness_meter.cpp in Sources */,
 				E21S3B000000000000000006 /* spectrum_display.cpp in Sources */,
+				E30S04000000000000000002 /* seat_level.cpp in Sources */,
 				E11C0000000000000000003C /* rta.cpp in Sources */,
 				E10A00000000000000000021 /* minphase.cpp in Sources */,
 				E10A00000000000000000022 /* design.cpp in Sources */,
@@ -1051,6 +1055,7 @@
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = macosx;
 				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_UPCOMING_FEATURE_DYNAMIC_ACTOR_ISOLATION = YES;
 				SWIFT_UPCOMING_FEATURE_INFER_SENDABLE_FROM_CAPTURES = YES;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
@@ -1067,6 +1072,7 @@
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
 				SDKROOT = macosx;
 				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_UPCOMING_FEATURE_DYNAMIC_ACTOR_ISOLATION = YES;
 				SWIFT_UPCOMING_FEATURE_INFER_SENDABLE_FROM_CAPTURES = YES;
 				SWIFT_COMPILATION_MODE = wholemodule;
 			};

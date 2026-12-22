@@ -16,8 +16,6 @@
 1	NotchSixty/Audio/CoreAudio/CoreAudioTransportSession.swift	reference to captured var 'self' in concurrently-executing code [#SendableClosureCaptures]
 1	NotchSixty/Audio/CoreAudio/CoreAudioTransportSession.swift	sending 'self' risks causing data races; this is an error in the Swift 6 language mode [#RegionIsolation::SendingRisksDataRace]
 2	NotchSixty/Audio/CoreAudio/FollowOutputEventSource.swift	capture of 'self' with non-Sendable type 'CoreAudioFollowOutputEventSource?' in a '@Sendable' closure [#SendableClosureCaptures]
-1	NotchSixty/Audio/CoreAudio/MeasurementInputMonitor.swift	capture of 'sink' with non-Sendable type '(any MonitorBlockSink)?' in a '@Sendable' closure [#SendableClosureCaptures]
-2	NotchSixty/Audio/CoreAudio/MeasurementInputMonitor.swift	reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode [#SendableClosureCaptures]
 1	NotchSixty/Audio/CoreAudio/MeasurementLevelSession.swift	static property 'transportFactory' is not concurrency-safe because non-'Sendable' type 'LevelSessionTransportFactory' (aka '(LevelSessionRequest, OpaquePointer, Array<UInt32>) throws -> any LevelSessionTransporting') may have shared mutable state; this is an error in the Swift 6 language mode [#MutableGlobalVariable]
 1	NotchSixty/Audio/CoreAudio/ProbeMicrophoneRecorder.swift	cannot access property 'context' with a non-Sendable type 'OpaquePointer?' from nonisolated deinit; this is an error in the Swift 6 language mode
 1	NotchSixty/Audio/CoreAudio/ProcessorOverloadListener.swift	static property 'coreAudio' is not concurrency-safe because non-'Sendable' type 'ProcessorOverloadListener.Registration' may have shared mutable state; this is an error in the Swift 6 language mode [#MutableGlobalVariable]

@@ -304,7 +304,7 @@ extension AudioIOEngine {
                     sampleRate: session.outputFormat.sampleRate,
                     gainConfiguration: gainConfiguration,
                     bassManagementConfiguration: renderBassManagementConfiguration(),
-                    dynamicsConfiguration: configuration.mergingFoldProtection(foldMatrixInUse),
+                    dynamicsConfiguration: resolvingSeatLevel(configuration.mergingFoldProtection(foldMatrixInUse), wide: false),
                     playbackConfiguration: playbackControlConfiguration,
                     masterGainLinear: currentMasterSoftwareGain
                 )

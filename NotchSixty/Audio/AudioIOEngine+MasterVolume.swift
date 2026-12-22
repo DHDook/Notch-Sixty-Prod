@@ -7,6 +7,23 @@ extension AudioIOEngine {
         masterVolumeConfiguration.softwareGain(for: masterVolumeCapabilities)
     }
 
+    /// The stereo session's graph from the stored settings at `masterGainLinear`: volume changes and the seat level.
+    func publishStereoGraph(to session: CoreAudioTransportSession, masterGainLinear: Float) throws {
+        let graph = try renderStereoEQConfiguration.makeGraphSnapshotStorage(
+            sampleRate: session.outputFormat.sampleRate,
+            gainConfiguration: gainConfiguration,
+            bassManagementConfiguration: renderBassManagementConfiguration(),
+            dynamicsConfiguration: renderDynamicsConfiguration(),
+            playbackConfiguration: playbackControlConfiguration,
+            masterGainLinear: masterGainLinear
+        )
+        try attachActiveEQFIRProgramIfNeeded(to: &graph.value, stereoConfiguration: renderStereoEQConfiguration, playbackConfiguration: playbackControlConfiguration)
+        try attachActiveRoomCorrectionProgramIfNeeded(to: &graph.value, playbackConfiguration: playbackControlConfiguration)
+        try attachActiveSpeakerIRProgramIfNeeded(to: &graph.value, playbackConfiguration: playbackControlConfiguration)
+        try applyAudioUnitRackLatency(to: &graph.value)
+        try session.publishDSPGraph(graph)
+    }
+
     func applyMasterVolumeConfiguration(
         _ configuration: MasterVolumeConfiguration,
         writeDevice: Bool
@@ -31,19 +48,7 @@ extension AudioIOEngine {
         let oldSoftwareGain = currentMasterSoftwareGain
         let newSoftwareGain = configuration.softwareGain(for: masterVolumeCapabilities)
         if let session = transportSession, abs(oldSoftwareGain - newSoftwareGain) > 0.000_001 {
-            let graph = try renderStereoEQConfiguration.makeGraphSnapshotStorage(
-                sampleRate: session.outputFormat.sampleRate,
-                gainConfiguration: gainConfiguration,
-                bassManagementConfiguration: renderBassManagementConfiguration(),
-                dynamicsConfiguration: renderDynamicsConfiguration(),
-                playbackConfiguration: playbackControlConfiguration,
-                masterGainLinear: newSoftwareGain
-            )
-            try attachActiveEQFIRProgramIfNeeded(to: &graph.value, stereoConfiguration: renderStereoEQConfiguration, playbackConfiguration: playbackControlConfiguration)
-            try attachActiveRoomCorrectionProgramIfNeeded(to: &graph.value, playbackConfiguration: playbackControlConfiguration)
-            try attachActiveSpeakerIRProgramIfNeeded(to: &graph.value, playbackConfiguration: playbackControlConfiguration)
-            try applyAudioUnitRackLatency(to: &graph.value)
-            try session.publishDSPGraph(graph)
+            try publishStereoGraph(to: session, masterGainLinear: newSoftwareGain)
         }
         if let session = nChannelTransportSession, abs(oldSoftwareGain - newSoftwareGain) > 0.000_001 {
             session.setOutputGain(newSoftwareGain)
@@ -54,7 +59,8 @@ extension AudioIOEngine {
 
         masterVolume.setConfiguration(configuration)
         persistSoftwareMasterVolumeIfNeeded()
-        if !deferred { clearLastErrorUnlessHeld() }
+        refreshSeatLevelContour()
+        if !deferred, !seatLevelFailureShown { clearLastErrorUnlessHeld() }
     }
 
     func persistSoftwareMasterVolumeIfNeeded() {
@@ -79,7 +85,16 @@ extension AudioIOEngine {
     func synchronizeMasterVolumeFromSelectedDevice() throws {
         guard let output = selectedOutputDevice else { return }
         let previousCapabilities = masterVolumeCapabilities
-        let snapshot = try masterVolumeController.inspect(deviceID: output.deviceID)
+        // E30 S4: the contour follows even when a step below throws; an unread volume falls back to System Volume.
+        defer { refreshSeatLevelContour() }
+        let snapshot: MasterVolumeDeviceSnapshot
+        do {
+            snapshot = try masterVolumeController.inspect(deviceID: output.deviceID)
+        } catch {
+            recordDeviceVolume(nil, outputUID: output.uid)
+            throw error
+        }
+        recordDeviceVolume(snapshot, outputUID: output.uid)
         masterVolume.setCapabilities(snapshot.capabilities)
 
         var updated = masterVolumeConfiguration
@@ -102,19 +117,7 @@ extension AudioIOEngine {
         let oldGain = masterVolumeConfiguration.softwareGain(for: previousCapabilities)
         let newGain = updated.softwareGain(for: snapshot.capabilities)
         if let session = transportSession, abs(oldGain - newGain) > 0.000_001 {
-            let graph = try renderStereoEQConfiguration.makeGraphSnapshotStorage(
-                sampleRate: session.outputFormat.sampleRate,
-                gainConfiguration: gainConfiguration,
-                bassManagementConfiguration: renderBassManagementConfiguration(),
-                dynamicsConfiguration: renderDynamicsConfiguration(),
-                playbackConfiguration: playbackControlConfiguration,
-                masterGainLinear: newGain
-            )
-            try attachActiveEQFIRProgramIfNeeded(to: &graph.value, stereoConfiguration: renderStereoEQConfiguration, playbackConfiguration: playbackControlConfiguration)
-            try attachActiveRoomCorrectionProgramIfNeeded(to: &graph.value, playbackConfiguration: playbackControlConfiguration)
-            try attachActiveSpeakerIRProgramIfNeeded(to: &graph.value, playbackConfiguration: playbackControlConfiguration)
-            try applyAudioUnitRackLatency(to: &graph.value)
-            try session.publishDSPGraph(graph)
+            try publishStereoGraph(to: session, masterGainLinear: newGain)
         }
         if let session = nChannelTransportSession, abs(oldGain - newGain) > 0.000_001 {
             session.setOutputGain(newGain)
@@ -128,7 +131,8 @@ extension AudioIOEngine {
     func handleMasterVolumeDeviceChange() {
         do {
             try synchronizeMasterVolumeFromSelectedDevice()
-            clearLastErrorUnlessHeld()  // E23 S8 (G73): a volume event while held keeps the hold message
+            // E23 S8 (G73): a volume event while held keeps the hold message; so does a contour that is still behind (E30 S4).
+            if !seatLevelFailureShown { clearLastErrorUnlessHeld() }
         } catch {
             setLastError(error.localizedDescription)
         }

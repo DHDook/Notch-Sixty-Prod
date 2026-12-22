@@ -7,6 +7,8 @@ struct MasterVolumeDeviceSnapshot: Equatable, Sendable {
     var capabilities: MasterVolumeDeviceCapabilities
     var level: Double?
     var muted: Bool?
+    /// E30 S4: the same control in dB, from the device's own curve; nil when the device does not report it.
+    var levelDB: Double?
 }
 
 enum MasterVolumeDeviceError: Error, LocalizedError, Equatable {
@@ -36,14 +38,17 @@ protocol MasterVolumeDeviceControlling: AnyObject {
 final class CoreAudioMasterVolumeController: MasterVolumeDeviceControlling {
     private struct ListenerRegistration {
         let address: AudioObjectPropertyAddress
-        let listener: AudioObjectPropertyListenerBlock
+        let listener: AudioPropertyListener
     }
 
     var onExternalChange: (() -> Void)?
 
+    private let listeners: AudioPropertyListeners
     private var monitoredDeviceID: AudioDeviceID?
     private var volumeListeners: [ListenerRegistration] = []
-    private var muteListener: AudioObjectPropertyListenerBlock?
+    private var muteListener: AudioPropertyListener?
+
+    init(listeners: AudioPropertyListeners = .coreAudio) { self.listeners = listeners }
 
     func inspect(deviceID: AudioDeviceID) throws -> MasterVolumeDeviceSnapshot {
         let volumeAddresses = try Self.preferredVolumeAddresses(deviceID: deviceID)
@@ -74,7 +79,9 @@ final class CoreAudioMasterVolumeController: MasterVolumeDeviceControlling {
 
         let level = volumeReadable ? try Self.readVolume(deviceID: deviceID, addresses: volumeAddresses) : nil
         let muted = muteReadable ? try Self.readMute(deviceID: deviceID, address: muteAddress) : nil
-        return MasterVolumeDeviceSnapshot(capabilities: capabilities, level: level, muted: muted)
+        return MasterVolumeDeviceSnapshot(
+            capabilities: capabilities, level: level, muted: muted,
+            levelDB: Self.readVolumeDecibels(deviceID: deviceID, addresses: volumeAddresses))
     }
 
     func setVolume(_ level: Double, deviceID: AudioDeviceID) throws {
@@ -123,17 +130,26 @@ final class CoreAudioMasterVolumeController: MasterVolumeDeviceControlling {
         guard let deviceID else { return }
 
         let snapshot = try inspect(deviceID: deviceID)
-        monitoredDeviceID = deviceID
+        try installListeners(
+            deviceID: deviceID,
+            volumeAddresses: snapshot.capabilities.volumeReadable ? try Self.preferredVolumeAddresses(deviceID: deviceID) : [],
+            muteReadable: snapshot.capabilities.muteReadable)
+    }
 
-        if snapshot.capabilities.volumeReadable {
-            let addresses = try Self.preferredVolumeAddresses(deviceID: deviceID)
+    /// Installs one listener per volume address and one for mute, all on the main queue. Separate from `monitor` so tests
+    /// can run the real blocks without a device to inspect.
+    func installListeners(
+        deviceID: AudioDeviceID, volumeAddresses addresses: [AudioObjectPropertyAddress], muteReadable: Bool
+    ) throws {
+        monitoredDeviceID = deviceID
+        if !addresses.isEmpty {
             do {
                 for candidate in addresses {
-                    var address = candidate
-                    let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+                    let address = candidate
+                    let listener = AudioPropertyListener { [weak self] _, _ in
                         self?.onExternalChange?()
                     }
-                    let status = AudioObjectAddPropertyListenerBlock(deviceID, &address, DispatchQueue.main, listener)
+                    let status = listeners.add(deviceID, address, DispatchQueue.main, listener)
                     try Self.check(status, operation: "install output-volume listener")
                     volumeListeners.append(ListenerRegistration(address: candidate, listener: listener))
                 }
@@ -144,12 +160,12 @@ final class CoreAudioMasterVolumeController: MasterVolumeDeviceControlling {
             }
         }
 
-        if snapshot.capabilities.muteReadable {
-            var address = Self.muteAddress
-            let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+        if muteReadable {
+            let address = Self.muteAddress
+            let listener = AudioPropertyListener { [weak self] _, _ in
                 self?.onExternalChange?()
             }
-            let status = AudioObjectAddPropertyListenerBlock(deviceID, &address, DispatchQueue.main, listener)
+            let status = listeners.add(deviceID, address, DispatchQueue.main, listener)
             do {
                 try Self.check(status, operation: "install output-mute listener")
                 muteListener = listener
@@ -181,16 +197,16 @@ final class CoreAudioMasterVolumeController: MasterVolumeDeviceControlling {
 
     private func removeVolumeListeners(deviceID: AudioDeviceID) {
         for registration in volumeListeners {
-            var address = registration.address
-            AudioObjectRemovePropertyListenerBlock(deviceID, &address, DispatchQueue.main, registration.listener)
+            let address = registration.address
+            listeners.remove(deviceID, address, DispatchQueue.main, registration.listener)
         }
         volumeListeners.removeAll(keepingCapacity: false)
     }
 
     private func removeMuteListener(deviceID: AudioDeviceID) {
         guard let muteListener else { return }
-        var address = Self.muteAddress
-        AudioObjectRemovePropertyListenerBlock(deviceID, &address, DispatchQueue.main, muteListener)
+        let address = Self.muteAddress
+        listeners.remove(deviceID, address, DispatchQueue.main, muteListener)
         self.muteListener = nil
     }
 
@@ -284,6 +300,23 @@ final class CoreAudioMasterVolumeController: MasterVolumeDeviceControlling {
             sum += min(max(Double(value), 0), 1)
         }
         return sum / Double(addresses.count)
+    }
+
+    /// E30 S4: the device's own dB value of the same volume elements, their mean when it has one per channel; nil when any
+    /// element has no dB property or does not read back finite.
+    private static func readVolumeDecibels(deviceID: AudioDeviceID, addresses: [AudioObjectPropertyAddress]) -> Double? {
+        guard !addresses.isEmpty else { return nil }
+        var values: [Double] = []
+        for candidate in addresses {
+            var address = candidate
+            address.mSelector = kAudioDevicePropertyVolumeDecibels
+            guard hasProperty(deviceID: deviceID, address: address) else { return nil }
+            var value: Float32 = 0
+            var dataSize = UInt32(MemoryLayout<Float32>.size)
+            guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &dataSize, &value) == noErr, value.isFinite else { return nil }
+            values.append(Double(value))
+        }
+        return MeasurementCore.mean(values)
     }
 
     private static func readMute(deviceID: AudioDeviceID, address: AudioObjectPropertyAddress) throws -> Bool {

@@ -207,6 +207,18 @@ final class HotkeysAndMediaKeysTests: XCTestCase {
 
     private let cmdOpt = HotkeyBinding.commandBit | HotkeyBinding.optionBit
 
+    /// E40 S3: a restore posted from a background thread reloads the stored shortcuts on the main actor.
+    func testARestorePostedFromABackgroundThreadReloadsTheShortcuts() async throws {
+        let rig = try makeHotkeys()
+        defer { rig.defaults.removePersistentDomain(forName: rig.suite) }
+        let stored = [HotkeyAction.mute.rawValue: HotkeyBinding(keyCode: 46, modifiers: cmdOpt)]
+        rig.defaults.set(try JSONEncoder().encode(stored), forKey: HotkeyController.defaultsKey)
+        XCTAssertTrue(rig.hotkeys.bindings.isEmpty)
+        await Task.detached { NotificationCenter.default.post(name: .automationPreferencesDidChange, object: nil) }.value
+        for _ in 0..<500 where rig.hotkeys.bindings.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(rig.hotkeys.bindings.count, 1)
+    }
+
     func testNothingIsAssignedByDefault() throws {
         let rig = try makeHotkeys()
         defer { rig.defaults.removePersistentDomain(forName: rig.suite) }

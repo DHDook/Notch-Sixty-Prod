@@ -119,11 +119,13 @@ struct RoomCorrectionMicrophoneCalibrationParser: Sendable {
     func parse(_ text: String, sourceName: String? = nil) throws -> RoomCorrectionMicrophoneCalibration {
         var pointsByFrequency: [Double: [Double]] = [:]
         var sawDataLine = false
+        var sensitivity: Double?
 
         for (offset, rawLine) in text.components(separatedBy: .newlines).enumerated() {
             let lineNumber = offset + 1
             var line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !line.isEmpty else { continue }
+            if let stated = Self.sensitivityDBFS(in: line) { sensitivity = stated; continue }
             if line.hasPrefix("#") || line.hasPrefix(";") || line.hasPrefix("*") || line.hasPrefix("//") {
                 continue
             }
@@ -168,7 +170,16 @@ struct RoomCorrectionMicrophoneCalibrationParser: Sendable {
             }
             .sorted { $0.frequencyHz < $1.frequencyHz }
 
-        return RoomCorrectionMicrophoneCalibration(sourceName: sourceName, points: points)
+        return RoomCorrectionMicrophoneCalibration(sourceName: sourceName, points: points, sensitivityDBFS: sensitivity)
+    }
+
+    /// E30 S4: `Sensitivity: -28.5 dBFS` (or `=`, any case, commented or not, a note such as `at 94 dB SPL` after it): what
+    /// the input reads at 94 dB SPL. Nil for every other line, including `Sens Factor = ... dB`, which is relative to a
+    /// nominal the file does not state.
+    static func sensitivityDBFS(in line: String) -> Double? {
+        guard let match = line.wholeMatch(of: /[#;*\/"\s]*sensitivity\s*[:=]?\s*([+-]?\d+(?:\.\d+)?)\s*dBFS\b.*/.ignoresCase()),
+              let value = Double(match.1), n60_measure_seat_sensitivity_offset_db(value).isFinite else { return nil }
+        return value
     }
 }
 

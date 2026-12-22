@@ -317,6 +317,19 @@ final class ProductionNavigation: ObservableObject {
     }
 }
 
+/// The Dynamics page as the window shows it: the page with the message of a refused undo above it (E31 G35).
+struct ProductionDynamicsPage: View {
+    let engine: AudioIOEngine
+    let reference: ProductionReferenceNavigator
+    let profiles: ProductProfileController
+    let openEqualizer: () -> Void
+
+    var body: some View {
+        ProductionDynamicsView(engine: engine, reference: reference, profiles: profiles, openEqualizer: openEqualizer)
+            .undoRefusalBanner(clearsOnChangeOf: engine.dynamicsConfiguration)
+    }
+}
+
 struct ProductionRootView: View {
     @ObservedObject var product: ProductController
     @ObservedObject var navigation: ProductionNavigation
@@ -639,8 +652,9 @@ struct ProductionRootView: View {
                 referenceProjects: product.roomCorrectionProjects
             )
         case .dynamics:
-            ProductionDynamicsView(engine: engine, reference: product.reference, profiles: product.profiles, openEqualizer: { navigation.navigate(to: .equalizer) })
-                .undoRefusalBanner(clearsOnChangeOf: engine.dynamicsConfiguration)
+            ProductionDynamicsPage(
+                engine: engine, reference: product.reference, profiles: product.profiles,
+                openEqualizer: { navigation.navigate(to: .equalizer) })
         case .playbackAdaptation:
             ProductionPlaybackAdaptationView(
                 engine: engine, ambient: product.ambientCompensation, quietZone: product.activeQuietZone,

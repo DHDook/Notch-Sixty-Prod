@@ -137,4 +137,106 @@ final class GraphPublicationTallyTests: XCTestCase {
         XCTAssertEqual(session.publicationTallyForTesting.publications, 2)
         XCTAssertEqual(session.publicationTallyForTesting.failures, 0)
     }
+
+    // MARK: Which publication accounts for a build (E31 G32)
+
+    /// Edit 1 and an uncounted refresh 2 both build off the caller, and 2 swaps in. Whatever order the reports reach the main
+    /// thread in, and whether or not another publish 3 comes first, the edit is counted once.
+    func testAnEditAnUncountedBuildRenderedCountsOnceInEveryReportOrder() throws {
+        for laterPublish in [false, true] {
+            for editReportsFirst in [false, true] {
+                var ledger = DeferredBuildLedger()
+                var held: HeldGraphPublication?
+                var count = 0
+                ledger.started(1, counted: true)
+                ledger.started(2, counted: false)
+                if laterPublish { ledger.accounted(3) }
+                func editReports() throws {
+                    let build = try XCTUnwrap(ledger.ended(1))
+                    if ledger.superseded(1, build, held: &held) { count += 1 }
+                }
+                func refreshReports() throws {
+                    let build = try XCTUnwrap(ledger.ended(2))
+                    if build.counted { count += 1 } else { ledger.rendered(2, build) }
+                }
+                if editReportsFirst { try editReports(); try refreshReports() } else { try refreshReports(); try editReports() }
+                XCTAssertEqual(count, 1, "later publish \(laterPublish), edit first \(editReportsFirst)")
+                XCTAssertTrue(ledger.building.isEmpty)
+            }
+        }
+    }
+
+    /// The later publish is itself still building, or held by an open batch: the edit belongs to the build that rendered it.
+    func testTheEditGoesToTheBuildThatRenderedItAndNotToALaterPublish() throws {
+        for batch in [false, true] {
+            var ledger = DeferredBuildLedger()
+            var held: HeldGraphPublication?
+            ledger.started(1, counted: true)
+            ledger.started(2, counted: false)
+            if batch { held = HeldGraphPublication(serial: 3, laneTapFrames: 0, counted: true) } else { ledger.started(3, counted: true) }
+            XCTAssertFalse(ledger.superseded(1, try XCTUnwrap(ledger.ended(1)), held: &held))
+            XCTAssertEqual(ledger.ended(2)?.counted, true, "batch \(batch): the second build counts the edit")
+            if !batch { XCTAssertEqual(ledger.ended(3)?.counted, true) }
+        }
+    }
+
+    /// G37: a build fails while a batch is open. Its edit goes to the later build that may have rendered it, not to the batch,
+    /// which would count it together with an edit of its own; with no such build it goes to the batch.
+    func testAFailedBuildsEditGoesToTheLaterBuildBeforeTheOpenBatch() throws {
+        for later in [true, false] {
+            var ledger = DeferredBuildLedger()
+            ledger.started(1, counted: true)
+            if later { ledger.started(2, counted: false) }
+            var held: HeldGraphPublication? = HeldGraphPublication(serial: 3, laneTapFrames: 0, counted: false)
+            XCTAssertEqual(ledger.ended(1)?.counted, true)
+            ledger.handOn(1, held: &held)
+            XCTAssertEqual(held?.counted, !later)
+            if later { XCTAssertEqual(ledger.ended(2)?.counted, true) }
+        }
+    }
+
+    /// The build that took the edit over is superseded too, and hands it on.
+    func testAnEditIsHandedOnThroughSeveralReplacedBuilds() throws {
+        var ledger = DeferredBuildLedger()
+        var held: HeldGraphPublication?
+        ledger.started(1, counted: true)
+        ledger.started(2, counted: false)
+        ledger.started(3, counted: false)
+        for serial in [UInt64(1), 2] {
+            XCTAssertFalse(ledger.superseded(serial, try XCTUnwrap(ledger.ended(serial)), held: &held))
+        }
+        XCTAssertEqual(ledger.ended(3)?.counted, true)
+        XCTAssertTrue(ledger.building.isEmpty)
+    }
+
+    /// A publish that counts itself replaced the edit before anything rendered it: a refresh after that publish carries the
+    /// publish, not the edit.
+    func testAnEditALaterPublishReplacedIsNotCountedAgain() throws {
+        var ledger = DeferredBuildLedger()
+        var held: HeldGraphPublication?
+        ledger.started(1, counted: true)
+        ledger.accounted(2)
+        ledger.rendered(3)
+        let build = try XCTUnwrap(ledger.ended(1))
+        XCTAssertFalse(build.carried)
+        XCTAssertFalse(ledger.superseded(1, build, held: &held))
+        // The same with the refresh building: it is not handed the edit.
+        ledger.started(4, counted: true)
+        ledger.accounted(5)
+        ledger.started(6, counted: false)
+        XCTAssertFalse(ledger.superseded(4, try XCTUnwrap(ledger.ended(4)), held: &held))
+        XCTAssertEqual(ledger.building[6]?.counted, false)
+    }
+
+    /// A batch that is open when the edit's build ends takes the edit over; a later publish that counted takes it from both.
+    func testAnOpenBatchTakesTheReplacedEditOver() throws {
+        for laterPublish in [false, true] {
+            var ledger = DeferredBuildLedger()
+            var held: HeldGraphPublication? = HeldGraphPublication(serial: 3, laneTapFrames: 0, counted: false)
+            ledger.started(1, counted: true)
+            if laterPublish { ledger.accounted(2) }
+            XCTAssertFalse(ledger.superseded(1, try XCTUnwrap(ledger.ended(1)), held: &held))
+            XCTAssertEqual(held?.counted, !laterPublish)
+        }
+    }
 }

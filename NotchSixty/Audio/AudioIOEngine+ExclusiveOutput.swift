@@ -10,6 +10,27 @@ extension AudioIOEngine {
         try eventMonitor.monitorSampleRate(of: output.deviceID)
         try monitorOutputGroupMembers()  // E39 S5: after the leader, which clears every watch first
         try watchExclusiveAccess(of: output)
+        // One hop later, so the caller has reached `.running` (the only state a rate change is acted on in).
+        DispatchQueue.main.async { [weak self] in self?.reconfigureIfRateMovedDuringBuild() }
+    }
+
+    /// E40 S3: records what `buildTransport` is about to build at, for the leader and every other member of a group.
+    func noteBuiltRates(leader: AudioOutputDevice) {
+        let members = activeOutputGroup.map { group in outputDevices.filter { group.deviceUIDs.contains($0.uid) } } ?? []
+        recovery.noteBuiltRates(Dictionary(
+            (members.map(\.deviceID) + [leader.deviceID]).map { ($0, leader.nominalSampleRate) }, uniquingKeysWith: { $1 }))
+    }
+
+    /// E40 S3: the rate listeners are off from the teardown to the end of a rebuild. A device whose rate moved in that time
+    /// sends nothing more, so its rate is read once the listeners are back; a difference is handled as the missed change.
+    /// A change early enough to make the build itself fail is not covered (E40 G8).
+    private func reconfigureIfRateMovedDuringBuild() {
+        guard lifecycle.state == .running else { return }
+        let moved = recovery.builtRates.contains { deviceID, built in
+            guard let now = eventMonitor.nominalSampleRate(of: deviceID), now > 0 else { return false }
+            return abs(now - built) > 0.5
+        }
+        if moved { scheduleSampleRateReconfiguration() }
     }
 
     /// The other app holding `output` exclusively, or nil when the device is free, held by this process, or held by a

@@ -199,6 +199,12 @@ final class MeasurementMonitorPipeline: @unchecked Sendable {
         return offset
     }
 
+    /// Applies a known offset to the meter and the RTA (E30 S4). On the drain's queue only.
+    func setCalibration(offsetDB: Double) {
+        meter.setCalibration(offsetDB: offsetDB)
+        rta.calibrationOffsetDB = offsetDB
+    }
+
     /// Moves everything queued in the ring through both analysers; returns the frames consumed.
     @discardableResult
     func drain(chunk: Int = 16_384) -> Int {
@@ -224,7 +230,8 @@ final class MeasurementMonitorPipeline: @unchecked Sendable {
 /// E38 S2: takes every block the monitor pipeline drains, on the drain's worker queue (never an audio callback).
 /// `overrunFrames` is the ring's running overrun count when the block was popped: a rise since the last block means
 /// samples were lost just before this one.
-protocol MonitorBlockSink: AnyObject {
+/// `Sendable`: it is handed from the main actor to that queue.
+protocol MonitorBlockSink: AnyObject, Sendable {
     func consume(_ samples: [Float], overrunFrames: UInt64)
 }
 

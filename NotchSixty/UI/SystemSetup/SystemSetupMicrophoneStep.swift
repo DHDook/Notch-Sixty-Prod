@@ -82,6 +82,7 @@ struct SystemSetupMicrophoneStep: View {
                     Text("Sweep level \(sweep, specifier: "%.0f") dBFS").font(DesignType.caption.font)
                 }
             }
+            if model.engine.masterVolume.seatLevel.isEnabled { SystemSetupSeatLevelSection(model: model) }
         }
         .onDisappear { monitor.stop(); model.stopNoise() }
     }

@@ -132,7 +132,7 @@ struct MovingMicLiveFrame: Equatable, Sendable {
 /// and `markDropout` come from the main actor under a lock; everything else is touched only by `consume`. Sample rate:
 /// the microphone's, which equals the output's. Channels: mono. Reset: one sink per take.
 final class MovingMicCaptureSink: MonitorBlockSink, @unchecked Sendable {
-    enum Event {
+    enum Event: Sendable {
         /// The noise floor is captured; post fade level `step` (0 starts the fade, `fadeSteps` reaches the take level).
         case fadeStep(Int)
         case captureStarted
@@ -148,7 +148,7 @@ final class MovingMicCaptureSink: MonitorBlockSink, @unchecked Sendable {
     let timeline: MovingMicTimeline
     private let averager: MovingMicAverager
     private let calibration: RoomCorrectionMicrophoneCalibration?
-    private let deliver: (Event) -> Void
+    private let deliver: @Sendable (Event) -> Void
     private let lock = NSLock()
     private var cancelled = false
     private var dropoutPending = false
@@ -159,7 +159,7 @@ final class MovingMicCaptureSink: MonitorBlockSink, @unchecked Sendable {
     private var framesDone = 0
     private var lastOverrun: UInt64?
 
-    init(timeline: MovingMicTimeline, calibration: RoomCorrectionMicrophoneCalibration?, deliver: @escaping (Event) -> Void) throws {
+    init(timeline: MovingMicTimeline, calibration: RoomCorrectionMicrophoneCalibration?, deliver: @escaping @Sendable (Event) -> Void) throws {
         self.timeline = timeline
         averager = try MovingMicAverager(params: timeline.averagerParams())
         self.calibration = calibration

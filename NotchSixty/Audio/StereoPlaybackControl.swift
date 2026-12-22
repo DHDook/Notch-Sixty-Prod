@@ -263,7 +263,8 @@ struct StereoEQConfiguration: Equatable, Codable, Sendable {
 
     private func conservativeAutomaticHeadroomDB(
         dynamics: DynamicsConfiguration,
-        groupRoleCodes: [UInt32] = []
+        groupRoleCodes: [UInt32] = [],
+        masterGainLinear: Float
     ) -> Double {
         guard dynamics.automaticHeadroom.enabled else { return 0 }
 
@@ -300,7 +301,8 @@ struct StereoEQConfiguration: Equatable, Codable, Sendable {
             }
         }
         // E33 S20 (G85): a speaker group's boost rides on top of the session curve on that group's lanes.
-        return min(dynamics.automaticHeadroom.maxAttenuationDB, staticBoost + dynamicBoost + groupStaticBoostDB(roleCodes: groupRoleCodes))
+        return min(dynamics.automaticHeadroom.maxAttenuationDB, staticBoost + dynamicBoost
+            + groupStaticBoostDB(roleCodes: groupRoleCodes) + dynamics.loudnessContour.calibratedHeadroomDB(masterGainLinear: masterGainLinear))
     }
 
     /// Built in place in the heap graph snapshot (E23 G114: no 24 KB copy on the caller's stack).
@@ -514,7 +516,8 @@ struct StereoEQConfiguration: Equatable, Codable, Sendable {
         func fill(_ graph: inout N60DSPGraphSnapshot) throws {
             graph.inputGainLinear = DSPGainConfiguration.linearGain(forDB: gainConfiguration.inputPreampDB)
             let automaticHeadroomDB = playbackConfiguration.globalBypassed
-                ? 0.0 : conservativeAutomaticHeadroomDB(dynamics: dynamicsConfiguration, groupRoleCodes: groupRoleCodes)
+                ? 0.0 : conservativeAutomaticHeadroomDB(
+                    dynamics: dynamicsConfiguration, groupRoleCodes: groupRoleCodes, masterGainLinear: masterGainLinear)
             graph.headroomGainLinear = DSPGainConfiguration.linearGain(
                 forDB: gainConfiguration.headroomAttenuationDB - automaticHeadroomDB)
             graph.outputGainLinear = DSPGainConfiguration.linearGain(forDB: gainConfiguration.outputGainDB)
@@ -902,7 +905,7 @@ final class UserDefaultsMasterVolumeStore: MasterVolumePersisting {
         return MasterVolumeConfiguration.level(forSoftwareTaperDB: decibels)
     }
 
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults

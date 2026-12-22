@@ -106,6 +106,8 @@ typedef struct {
 typedef enum {
     N60LoudnessLevelSourceSystemVolume = 0,
     N60LoudnessLevelSourceIntegrated = 1,
+    // E30 S4: the seat level of a stored calibration (calibratedSeatLevelDB below).
+    N60LoudnessLevelSourceCalibrated = 2,
 } N60LoudnessLevelSource;
 
 typedef struct {
@@ -126,6 +128,8 @@ typedef struct {
     float responseCoefficient;
     N60BiquadCoefficients lowBandLowPass;
     N60BiquadCoefficients highBandHighPass;
+    // E30 S4: dB SPL at the seat of a -20 LUFS programme at unity master gain, 0..140. Read only with the calibrated source.
+    float calibratedSeatLevelDB;
 } N60LoudnessContourSnapshot;
 
 typedef struct {
@@ -354,6 +358,10 @@ bool N60DynamicsSnapshotSetPerBandLoudness(
     float maxCutDB,
     N60LoudnessLevelSource levelSource
 );
+
+// E30 S4: moves an already configured per-band contour to the calibrated level source. False (snapshot unchanged) unless
+// the contour is per-band and seatLevelDB is finite and within 0..140.
+bool N60DynamicsSnapshotSetCalibratedLoudnessLevel(N60DynamicsSnapshot * _Nonnull snapshot, float seatLevelDB);
 
 bool N60DynamicsSnapshotSetDialogueLeveler(
     N60DynamicsSnapshot * _Nonnull snapshot,

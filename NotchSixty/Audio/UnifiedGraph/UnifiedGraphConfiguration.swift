@@ -414,7 +414,7 @@ struct UnifiedGraphConfiguration: Equatable, Sendable {
                 kind: N60_STAGE_IMAGE.rawValue, stageId: Self.imageStageId, laneA: 0, laneB: 1, params: params))
         }
         if let params = stereo.loudness {
-            guard params.count == 32 else { throw UnifiedGraphError.invalidConfiguration("loudness") }
+            guard params.count == 32 || params.count == 34 else { throw UnifiedGraphError.invalidConfiguration("loudness") }
             guard programLanes == 2 else { throw UnifiedGraphError.unsupportedConfiguration("loudness needs two lanes") }
             stages.append(UnifiedGraphStageSpec(
                 kind: N60_STAGE_LOUDNESS.rawValue, stageId: Self.loudnessStageId, laneA: 0, laneB: 1, params: params))

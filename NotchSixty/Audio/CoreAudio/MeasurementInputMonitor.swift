@@ -28,6 +28,8 @@ final class MeasurementInputMonitor: ObservableObject {
     @Published private(set) var spectrum: RTASpectrum?
     @Published private(set) var overrunFrames: UInt64 = 0
     @Published private(set) var isCalibrated = false
+    /// E30 S4: which microphone the calibration belongs to and where it came from; nil for a calibration that did not say.
+    @Published private(set) var absoluteCalibration: AbsoluteMicrophoneCalibration?
     @Published private(set) var lastError: String?
     @Published private(set) var log = MeasurementLevelLog(calibrated: false, weighting: .a)
     /// The rate of the input being drained (the microphone's own, or the attached ring's); 0 when stopped.
@@ -46,6 +48,12 @@ final class MeasurementInputMonitor: ObservableObject {
     private var pipeline: MeasurementMonitorPipeline?
     private var calibrationOffset = 0.0
     private var startedAt = Date()
+    private let io: any InputCaptureIO
+
+    init(io: any InputCaptureIO = CoreAudioInputCaptureIO()) { self.io = io }
+
+    /// Frames waiting in the ring (0 when stopped).
+    var bufferedFrames: Int { ring?.availableFrames ?? 0 }
 
     func start(microphone: AudioInputDevice, channel: Int) {
         guard !isRunning else { return }
@@ -87,17 +95,34 @@ final class MeasurementInputMonitor: ObservableObject {
     }
 
     /// Sets the meter so the tone now playing (an acoustic calibrator: 94 or 114 dB at 1 kHz) reads `referenceSPL`.
-    func calibrate(toReferenceSPL referenceSPL: Double) {
+    /// `input` names the microphone the calibration belongs to (E30 S4).
+    func calibrate(toReferenceSPL referenceSPL: Double, input: MeasurementInputKey? = nil) {
         guard let pipeline else { return }
         queue.async { [weak self] in
             guard let offset = pipeline.calibrate(toReferenceSPL: referenceSPL) else { return }
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated {
-                    self?.calibrationOffset = offset
+                    self?.adoptCalibration(offsetDB: offset, input: input)
                     self?.isCalibrated = true
                 }
             }
         }
+    }
+
+    private func adoptCalibration(offsetDB: Double, input: MeasurementInputKey?) {
+        calibrationOffset = offsetDB
+        absoluteCalibration = input.map { AbsoluteMicrophoneCalibration(input: $0, source: .acousticCalibrator) }
+    }
+
+    /// E30 S4: takes the offset a calibration file's sensitivity line gives (nil clears any calibration), for the meter
+    /// running now and the ones started later.
+    func setCalibration(offsetDB: Double?, input: MeasurementInputKey? = nil) {
+        calibrationOffset = offsetDB ?? 0
+        isCalibrated = offsetDB != nil
+        absoluteCalibration = offsetDB == nil ? nil : input.map { AbsoluteMicrophoneCalibration(input: $0, source: .calibrationFile) }
+        guard let pipeline else { return }
+        let offset = calibrationOffset
+        queue.async { pipeline.setCalibration(offsetDB: offset) }
     }
 
     /// E38 S2: hands every drained block to `sink` as well (nil removes it), on the worker queue, from the next drain.
@@ -121,12 +146,8 @@ final class MeasurementInputMonitor: ObservableObject {
     // MARK: - Core Audio
 
     private func openAndStart(microphone: AudioInputDevice, channel: Int) throws {
-        var stream = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyStreamFormat, mScope: kAudioObjectPropertyScopeInput,
-            mElement: kAudioObjectPropertyElementMain)
-        var asbd = AudioStreamBasicDescription()
-        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-        try Self.check(AudioObjectGetPropertyData(microphone.deviceID, &stream, 0, nil, &size, &asbd), "read the input format")
+        let (status, asbd) = io.inputFormat(of: microphone.deviceID)
+        try Self.check(status, "read the input format")
         guard asbd.mFormatID == kAudioFormatLinearPCM, asbd.mFormatFlags & kAudioFormatFlagIsFloat != 0,
               asbd.mBitsPerChannel == 32, asbd.mSampleRate >= 8_000 else {
             throw MeasurementInputMonitorError.unsupportedFormat
@@ -153,22 +174,19 @@ final class MeasurementInputMonitor: ObservableObject {
         self.deviceID = microphone.deviceID
         log = MeasurementLevelLog(calibrated: isCalibrated, weighting: weighting)
 
-        try Self.check(
-            AudioDeviceCreateIOProcID(microphone.deviceID, N60MeasurementMonitorIOProc, UnsafeMutableRawPointer(context), &ioProc),
-            "register the monitor callback")
-        guard ioProc != nil else { throw MeasurementInputMonitorError.coreAudioFailure("register the monitor callback", -1) }
+        let created = io.createIOProc(on: microphone.deviceID, context: context)
+        ioProc = created.id
+        try Self.check(created.status, "register the monitor callback")
+        guard let ioProc = created.id else { throw MeasurementInputMonitorError.coreAudioFailure("register the monitor callback", -1) }
         startedAt = Date()
         startTimer(pipeline: pipeline)
-        try Self.check(AudioDeviceStart(microphone.deviceID, ioProc), "start the monitor")
+        try Self.check(io.start(microphone.deviceID, ioProc), "start the monitor")
     }
 
     private func teardown() {
         timer?.cancel()
         timer = nil
-        if let ioProc {
-            AudioDeviceStop(deviceID, ioProc)
-            AudioDeviceDestroyIOProcID(deviceID, ioProc)
-        }
+        if let ioProc { io.stopAndDestroy(deviceID, ioProc) }
         ioProc = nil
         // Let a drain in flight finish before the analysers go; the block sink is cleared on the drain queue it lives on.
         let draining = pipeline
@@ -183,12 +201,14 @@ final class MeasurementInputMonitor: ObservableObject {
     private func startTimer(pipeline: MeasurementMonitorPipeline) {
         let source = DispatchSource.makeTimerSource(queue: queue)
         source.schedule(deadline: .now() + .milliseconds(50), repeating: .milliseconds(50))
-        source.setEventHandler { [weak self] in
+        // `@Sendable`: runs on `queue`, not the main actor this is formed on. The analysers are used only on that queue and
+        // the readings hop to main as values.
+        source.setEventHandler { @Sendable [weak self] in
             pipeline.drain()
             let reading = pipeline.meter.read()
             let spectrum = pipeline.rta.read()
             let overruns = pipeline.ring.overrunFrames
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated {
                     guard let self, self.isRunning else { return }
                     self.reading = reading
