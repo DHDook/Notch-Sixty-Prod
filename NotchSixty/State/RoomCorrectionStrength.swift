@@ -24,7 +24,9 @@ extension RoomCorrectionProjectController {
 
     /// The design that is installed now (the one the stored calibration summary names), if it is in the project.
     var installedDesign: RoomCorrectionDesign? {
-        guard let activeID = profiles.selectedSystemProfile?.state.roomCorrectionCalibration?.activeDesignID else { return nil }
+        let summary = seatPresetsEnabled
+            ? profiles.playingCorrectionCalibration : profiles.selectedSystemProfile?.state.roomCorrectionCalibration
+        guard let activeID = summary?.activeDesignID else { return nil }
         return project?.designs.first { $0.id == activeID }
     }
 
@@ -40,17 +42,26 @@ extension RoomCorrectionProjectController {
         strengthRevision += 1
         let revision = strengthRevision
         guard let state = profiles.selectedSystemProfile?.state, let installed = installedDesign else { return }
+        // E10 S11: after a snapshot restore the playing correction can be another preset's than the stored one.
+        let isOn = seatPresetsEnabled ? profiles.playingCorrection.enabled : state.roomCorrection.enabled
+        let systemID = profiles.selectedSystemProfileID, visit = profiles.systemSwitchRevision
+        func requireSameSystem() throws {
+            guard profiles.selectedSystemProfileID == systemID, profiles.systemSwitchRevision == visit else {
+                throw RoomCorrectionSeatPresetError.systemChanged
+            }
+        }
         if strength == 0 {
-            if state.roomCorrection.enabled { try profiles.setSelectedSystemRoomCorrectionEnabled(false) }
+            if isOn { try profiles.setSelectedSystemRoomCorrectionEnabled(false) }
             return
         }
         // The user switched correction off themselves: keep their choice, the new strength applies to the next design.
-        if !state.roomCorrection.enabled && previous != 0 { return }
-        try showSeats(of: installed)
+        if !isOn && previous != 0 { return }
         // An earlier change that is still running stores its design while this one computes, which changes the
         // inputs; try again (a newer call ends this one at once).
         var made: RoomCorrectionDesign?
         for attempt in 0..<3 where made == nil {
+            try requireSameSystem()
+            try showSeats(of: installed)
             do {
                 made = try await generateKindDesign(
                     kind: installed.effectiveKind, parameters: installed.parameters, name: installed.name)
@@ -67,6 +78,7 @@ extension RoomCorrectionProjectController {
         // E10 S11: the playing preset follows its weights to the new strength; the others are marked for a redesign.
         var movedPreset: RoomCorrectionSeatPreset?
         do {
+            try requireSameSystem()
             movedPreset = try moveSeatPreset(from: installed, to: made)
             try await deploySelectedDesignOffMain()
         } catch {

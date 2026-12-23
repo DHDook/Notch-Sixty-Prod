@@ -243,7 +243,9 @@ extension RoomCorrectionProjectController {
         func fallback(_ reason: String) async throws -> RoomCorrectionDesign {
             // E10 S11: a fallback after the lanes were tried designs only what was asked for, never a project or
             // weights that changed meanwhile.
-            guard started == designInputsRevision else { throw RoomCorrectionProjectControllerError.designInputsChanged }
+            guard !seatPresetsEnabled || started == designInputsRevision else {
+                throw RoomCorrectionProjectControllerError.designInputsChanged
+            }
             laneDesignNotice = "Level and timing was not possible, so this design corrects level only. \(reason)"
             return try await generateDesignOffMain(parameters: parameters, name: name, createdAt: createdAt)
         }

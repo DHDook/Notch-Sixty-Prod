@@ -61,6 +61,7 @@ enum RoomCorrectionSeatPresetError: Error, Equatable, LocalizedError {
     case outOfDate(name: String, reasons: [String])
     case systemChanged
     case undoUnavailable
+    case undoOutOfDate
 
     var errorDescription: String? {
         switch self {
@@ -79,6 +80,8 @@ enum RoomCorrectionSeatPresetError: Error, Equatable, LocalizedError {
             return "The Playback System or its setup changed while the seat preset was being prepared, so nothing was "
                 + "changed. Try again."
         case .undoUnavailable: return "The earlier correction's design is no longer in this project."
+        case .undoOutOfDate:
+            return "The measurements or correction settings changed since, so the earlier correction was not put back."
         }
     }
 }
@@ -105,6 +108,8 @@ struct RoomCorrectionSeatPresetEditState: Equatable, Sendable {
     var seats: [RoomCorrectionSeatPreset.Seat]
     var selectedDesignID: UUID?
     var seatsToReplace: [RoomCorrectionSeatPreset.Seat]?
+    var magnitudeSourceID: UUID?
+    var strength: Double = 1
 
     static func == (a: Self, b: Self) -> Bool {
         a.systemID == b.systemID && a.projectID == b.projectID && a.stamp == b.stamp && a.presets == b.presets
@@ -122,6 +127,33 @@ struct RoomCorrectionSeatPresetEditState: Equatable, Sendable {
 }
 
 extension RoomCorrectionProject {
+    /// The same weights, designs, presets and selection. Compared field by field because a file keeps coarser dates.
+    fileprivate func isSameEdit(as other: RoomCorrectionProject) -> Bool {
+        id == other.id && selectedDesignID == other.selectedDesignID && designs.map(\.id) == other.designs.map(\.id)
+            && measurements.map(\.id) == other.measurements.map(\.id)
+            && measurements.map(\.included) == other.measurements.map(\.included)
+            && measurements.map(\.weight) == other.measurements.map(\.weight)
+            && (seatPresets ?? []).map(\.designID) == (other.seatPresets ?? []).map(\.designID)
+            && (seatPresets ?? []).map(\.name) == (other.seatPresets ?? []).map(\.name)
+    }
+
+    /// Why `preset`'s measurements are no longer the project's.
+    fileprivate func measurementReasons(_ preset: RoomCorrectionSeatPreset, sourceID: UUID?) -> [String] {
+        guard let design = designs.first(where: { $0.id == preset.designID }) else { return ["Its design was deleted."] }
+        var reasons: [String] = []
+        let known = Set(preset.seats.map(\.id)), present = Set(measurements.map(\.id))
+        if !present.isSubset(of: known) { reasons.append("A position was added.") }
+        if !known.isSubset(of: present) { reasons.append("A position was removed.") }
+        if measurements.contains(where: { position in
+            preset.seats.contains { $0.id == position.id && !$0.isSameMeasurement(as: position) }
+        }) { reasons.append("A position was measured again.") }
+        if !RoomCorrectionProject.design(design, madeFrom: preset.seats) {
+            reasons.append("Its design was made with other weights.")
+        }
+        if preset.magnitudeSourceID != sourceID { reasons.append("The correction source changed.") }
+        return reasons
+    }
+
     /// The project with the preset's weights. Positions the preset does not know are left out.
     fileprivate func seated(_ seats: [RoomCorrectionSeatPreset.Seat]) -> RoomCorrectionProject {
         var result = self
@@ -134,10 +166,6 @@ extension RoomCorrectionProject {
     }
 
     fileprivate var currentSeats: [RoomCorrectionSeatPreset.Seat] { measurements.map(RoomCorrectionSeatPreset.Seat.init) }
-
-    fileprivate var seatPresetDesigns: [RoomCorrectionDesign] {
-        (seatPresets ?? []).compactMap { preset in designs.first { $0.id == preset.designID } }
-    }
 
     /// True when `design` was made from exactly these contributing weights (a moving-mic ID is not a position).
     fileprivate func hasSeats(of design: RoomCorrectionDesign) -> Bool {
@@ -170,20 +198,8 @@ extension RoomCorrectionProjectController {
     /// system's (`currentCalibrationStamp`), passed in so that a list computes it once.
     func seatPresetReasons(_ preset: RoomCorrectionSeatPreset, stamp: SystemCalibrationStamp? = nil) -> [String] {
         guard let project else { return ["No measurements are loaded."] }
-        guard let design = project.designs.first(where: { $0.id == preset.designID }) else {
-            return ["Its design was deleted."]
-        }
-        var reasons: [String] = []
-        let known = Set(preset.seats.map(\.id)), present = Set(project.measurements.map(\.id))
-        if !present.isSubset(of: known) { reasons.append("A position was added.") }
-        if !known.isSubset(of: present) { reasons.append("A position was removed.") }
-        if project.measurements.contains(where: { position in
-            preset.seats.contains { $0.id == position.id && !$0.isSameMeasurement(as: position) }
-        }) { reasons.append("A position was measured again.") }
-        if !RoomCorrectionProject.design(design, madeFrom: preset.seats) {
-            reasons.append("Its design was made with other weights.")
-        }
-        if preset.magnitudeSourceID != activeMagnitudeSourceID { reasons.append("The correction source changed.") }
+        var reasons = project.measurementReasons(preset, sourceID: activeMagnitudeSourceID)
+        guard let design = project.designs.first(where: { $0.id == preset.designID }) else { return reasons }
         if everydayEnabled, (design.parameters.strength ?? 1) != correctionStrength {
             reasons.append("The correction strength changed.")
         }
@@ -291,15 +307,21 @@ extension RoomCorrectionProjectController {
                 prepared.aggregate = try aggregateOrNil(prepared.measurements, generatedAt: now)
                 prepared.selectedDesignID = design.id
                 prepared.modifiedAt = now
-                try persistAndPublish(prepared)
             }
+            // All waiting is done before anything is stored, so an interrupted switch leaves the project file alone.
+            if design.effectiveKind.isLaneKind {
+                if let install = design.laneInstall, let environment = laneEnvironment() {
+                    try await offMain { try RoomCorrectionPageTiming.check(install, environment: environment) }
+                }
+            } else {
+                try await verificationOffMain(for: design, in: prepared)
+            }
+            // Nothing below waits: what is checked here is what is installed.
+            try requireUnchanged(context)
+            guard project == before else { throw RoomCorrectionProjectControllerError.designInputsChanged }
+            try requireCurrent(preset, stamp: context.stamp)
             do {
-                await selectedVerificationSettled()
-                if !design.effectiveKind.isLaneKind { _ = try await verificationOffMain(for: design) }
-                // Nothing below waits: what is checked here is what is installed.
-                try requireUnchanged(context)
-                guard project == prepared else { throw RoomCorrectionProjectControllerError.designInputsChanged }
-                try requireCurrent(preset, stamp: context.stamp)
+                if prepared != before { try persistAndPublish(prepared) }
                 try deploySelectedDesign()
             } catch {
                 putBack(before, ifStill: prepared)
@@ -342,7 +364,8 @@ extension RoomCorrectionProjectController {
             systemID: profiles.selectedSystemProfileID, projectID: project?.id, stamp: profiles.currentCalibrationStamp(),
             presets: seatPresets, correction: profiles.playingCorrection,
             summary: profiles.playingCorrectionCalibration, seats: project?.currentSeats ?? [],
-            selectedDesignID: project?.selectedDesignID)
+            selectedDesignID: project?.selectedDesignID, magnitudeSourceID: activeMagnitudeSourceID,
+            strength: correctionStrength)
     }
 
     /// Puts one side of an undo step back: the exact correction that played, not a new design. Refused when the
@@ -360,6 +383,7 @@ extension RoomCorrectionProjectController {
            !current.designs.contains(where: { $0.id == summary.activeDesignID }) {
             throw RoomCorrectionSeatPresetError.undoUnavailable
         }
+        if changesCorrection { try requireUndoCurrent(target, live: live) }
         var updated = current
         updated.seatPresets = target.presets.isEmpty ? nil : target.presets
         if target.seatsToReplace == live.seats, Set(target.seats.map(\.id)) == Set(live.seats.map(\.id)) {
@@ -380,14 +404,36 @@ extension RoomCorrectionProjectController {
         }
     }
 
+    /// An undo installs a correction again, so it has to be as current as a preset that is played: the same recordings,
+    /// correction source and strength as when it played, and a preset that is not out of date.
+    private func requireUndoCurrent(
+        _ target: RoomCorrectionSeatPresetEditState, live: RoomCorrectionSeatPresetEditState
+    ) throws {
+        func recordings(_ state: RoomCorrectionSeatPresetEditState) -> [[AnyHashable]] {
+            state.seats.map { [$0.id, $0.leftCapturedAt, $0.rightCapturedAt] }
+        }
+        guard target.correction.filter != nil || target.correction.lanes != nil else { return }
+        guard recordings(target) == recordings(live), target.magnitudeSourceID == live.magnitudeSourceID,
+              target.strength == live.strength else {
+            throw RoomCorrectionSeatPresetError.undoOutOfDate
+        }
+        if let preset = target.presets.first(where: {
+            $0.id == target.summary?.seatPresetID && $0.designID == target.summary?.activeDesignID
+        }) { try requireCurrent(preset, stamp: live.stamp) }
+    }
+
     // MARK: Snapshots
 
     /// The stored preset design a configuration snapshot names, so a snapshot taken while one preset played can still
-    /// be restored or compared after a switch to another. Asked only when no playing correction matches.
+    /// be restored or compared after a switch to another. Asked only when no playing correction matches. A preset whose
+    /// measurements changed since is not offered, so the restore is refused as with any correction that is gone. The
+    /// output, crossover and strength come with the snapshot itself, so they are not compared with the live ones.
     func seatPresetCorrection(for reference: ConfigurationSnapshotCorrection) -> RoomCorrectionConfiguration? {
         guard let source = selectedSystemProject() else { return nil }
-        for design in source.seatPresetDesigns {
-            guard let configuration = design.deploymentConfiguration else { continue }
+        let sourceID = magnitudeSourceID(of: source)
+        for preset in source.seatPresets ?? [] where source.measurementReasons(preset, sourceID: sourceID).isEmpty {
+            guard let design = source.designs.first(where: { $0.id == preset.designID }),
+                  let configuration = design.deploymentConfiguration else { continue }
             let hash = seatPresetHashes[design.id] ?? ConfigurationSnapshotHash.hash(configuration)
             seatPresetHashes[design.id] = hash
             if hash == reference.sha256, ConfigurationSnapshotHash.reference(of: configuration)?.kind == reference.kind {
@@ -400,24 +446,39 @@ extension RoomCorrectionProjectController {
     /// A snapshot restore puts a preset's correction on the engine without storing it on the Playback System. This finds
     /// the summary that belongs to it, so the page, the Dashboard, a later save and a rate change name what really plays.
     func seatPresetSummary(for live: RoomCorrectionConfiguration) -> RoomCorrectionCalibrationSummary? {
-        guard let source = selectedSystemProject() else { return nil }
-        let design = source.seatPresetDesigns.first {
+        guard live.filter != nil || live.lanes != nil, let source = selectedSystemProject() else { return nil }
+        let design = source.designs.first {
             $0.deploymentConfiguration.map { $0.filter == live.filter && $0.lanes == live.lanes } ?? false
         }
         return design.flatMap { try? deploymentSummary(for: $0, in: source) }
     }
 
+    /// Nothing is connected with the flag off, so the profile controller then behaves exactly as before.
     func connectSeatPresetLookups() {
+        guard seatPresetsEnabled else { return }
         profiles.storedCorrectionLookup = { [weak self] in self?.seatPresetCorrection(for: $0) }
         profiles.seatPresetSummaryLookup = { [weak self] in self?.seatPresetSummary(for: $0) }
     }
 
     /// The selected Playback System's project, loaded when the page has not been opened yet; never another system's.
-    private func selectedSystemProject() -> RoomCorrectionProject? {
+    func selectedSystemProject() -> RoomCorrectionProject? {
         guard seatPresetsEnabled, let system = profiles.selectedSystemProfile else { return nil }
-        let source = project?.playbackSystemID == system.id
-            ? project : system.state.roomCorrectionCalibration.flatMap { try? store.load($0.projectID) }
-        return source?.playbackSystemID == system.id ? source : nil
+        if let project, project.playbackSystemID == system.id { return project }
+        guard let id = system.state.roomCorrectionCalibration?.projectID,
+              let fileDate = try? store.projectURL(for: id).resourceValues(forKeys: [.contentModificationDateKey])
+                .contentModificationDate else { return nil }
+        if seatPresetStoredProject?.project.id != id || seatPresetStoredProject?.fileDate != fileDate {
+            seatPresetStoredProject = (try? store.load(id)).map { (fileDate, $0) }
+        }
+        guard let stored = seatPresetStoredProject?.project, stored.playbackSystemID == system.id else { return nil }
+        return stored
+    }
+
+    private func magnitudeSourceID(of source: RoomCorrectionProject) -> UUID? {
+        if source.id == project?.id { return activeMagnitudeSourceID }
+        guard magnitudeSourceAvailable(), let stored = try? store.loadMagnitudeSource(projectID: source.id),
+              stored.active else { return nil }
+        return stored.id
     }
 
     // MARK: Strength and rate changes with presets
@@ -509,8 +570,12 @@ extension RoomCorrectionProjectController {
             result.stamp = context.stamp
             try storeSeatPreset(result, now: now)
         } catch {
-            if project?.designs.contains(where: { $0.id == design.id }) == true, (try? requiredProject()) != nil {
-                try? deleteDesign(id: design.id)
+            // The page goes back to what it was, so that a redesign can also put the weights back.
+            if var updated = project, updated.id == start.id, updated.designs.contains(where: { $0.id == design.id }) {
+                updated.designs.removeAll { $0.id == design.id }
+                updated.selectedDesignID = start.selectedDesignID
+                updated.modifiedAt = start.modifiedAt
+                try? persistAndPublish(updated)
             }
             throw error
         }
@@ -576,33 +641,46 @@ extension RoomCorrectionProjectController {
         return summary
     }
 
-    /// Puts the page's project back unless something else changed it since.
+    /// Puts the project back unless something else changed it since. After a change of Playback System the page no longer
+    /// holds it, and then its file is put back.
     private func putBack(_ before: RoomCorrectionProject, ifStill prepared: RoomCorrectionProject) {
-        guard project == prepared, before != prepared else { return }
-        do { try persistAndPublish(before) } catch { lastErrorDescription = error.localizedDescription }
+        guard before != prepared else { return }
+        do {
+            if let project, project.id == before.id {
+                if project.isSameEdit(as: prepared) { try persistAndPublish(before) }
+            } else if try store.load(before.id).isSameEdit(as: prepared) {
+                try store.save(before)
+            }
+        } catch { lastErrorDescription = error.localizedDescription }
     }
 }
 
 extension ProductProfileController {
-    /// The correction on the engine, or the stored one until the engine has been given it (at launch).
+    /// The correction on the engine, or the stored one until the engine has been given it at launch.
     var playingCorrection: RoomCorrectionConfiguration {
         let live = engine.roomCorrectionConfiguration
-        return live.filter != nil || live.lanes != nil ? live : selectedSystemProfile?.state.roomCorrection ?? live
+        guard live.filter == nil, live.lanes == nil, !didRestoreSelection else { return live }
+        return selectedSystemProfile?.state.roomCorrection ?? live
+    }
+
+    /// The playing correction when a snapshot restore put another stored design on the engine than the profile's own.
+    var restoredSeatPresetCorrection: (correction: RoomCorrectionConfiguration, summary: RoomCorrectionCalibrationSummary)? {
+        guard let lookup = seatPresetSummaryLookup, let stored = selectedSystemProfile?.state.roomCorrection else { return nil }
+        let live = playingCorrection
+        guard live.filter != stored.filter || live.lanes != stored.lanes else { return nil }
+        return lookup(live).map { (live, $0) }
     }
 
     /// The calibration summary of `playingCorrection`. Normally the stored one; after a snapshot restore the
-    /// engine can hold another correction, and then it is that preset's, or the stored one without a preset name.
+    /// engine can hold another correction, and then it is that design's, or nil when no stored design made it.
     var playingCorrectionCalibration: RoomCorrectionCalibrationSummary? {
         guard let state = selectedSystemProfile?.state else { return nil }
         let live = playingCorrection
         guard live.filter != state.roomCorrection.filter || live.lanes != state.roomCorrection.lanes else {
             return state.roomCorrectionCalibration
         }
-        if let found = seatPresetSummaryLookup?(live) { return found }
-        var summary = state.roomCorrectionCalibration
-        summary?.seatPresetID = nil
-        summary?.seatPresetName = nil
-        return summary
+        guard let lookup = seatPresetSummaryLookup else { return state.roomCorrectionCalibration }
+        return lookup(live)
     }
 }
 

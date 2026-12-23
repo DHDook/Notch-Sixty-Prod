@@ -1305,7 +1305,7 @@ final class ProductProfileController: ObservableObject {
     /// E27 S2b: program spectrum overlay on the Equalizer graph.
     let eqProgramAnalyser: EQProgramAnalyserController
     private let storageURL: URL
-    private var didRestoreSelection = false
+    private(set) var didRestoreSelection = false
     private var didLoadArchive = false
     private var audioUnitHostObservation: AnyCancellable?
     private var workingStateObservation: ObservationSubscription?
@@ -2370,11 +2370,13 @@ final class ProductProfileController: ObservableObject {
               let index = systemProfiles.firstIndex(where: { $0.id == selectedSystemProfileID }) else {
             throw ProductProfileError.selectedSystemProfileRequired
         }
-        var configuration = systemProfiles[index].state.roomCorrection
+        // E10 S11: a snapshot restore can leave another preset playing than the stored correction; switch what plays.
+        let restored = restoredSeatPresetCorrection
+        var configuration = restored?.correction ?? systemProfiles[index].state.roomCorrection
         configuration.enabled = enabled
         try replaceSelectedSystemRoomCorrection(
             configuration,
-            calibrationSummary: systemProfiles[index].state.roomCorrectionCalibration
+            calibrationSummary: restored?.summary ?? systemProfiles[index].state.roomCorrectionCalibration
         )
     }
 
