@@ -329,7 +329,7 @@ final class CoreAudioBinauralHeadphoneTransportSession {
             }
             bridge = newBridge
             installLoudnessWorker(newBridge, sampleRate: outputFormat.sampleRate)
-            N60BinauralHeadphoneBridgeSetOutputGain(newBridge, outputGain)
+            N60BinauralHeadphoneBridgeSetOutputGainImmediate(newBridge, outputGain)
             // E38 I6 fix: a silent start (processing off) renders no block at full level; IO has not started yet.
             N60BinauralHeadphoneBridgeSetProcessingOffHoldImmediate(newBridge, outputSilenced)
             self.outputSilenced = outputSilenced

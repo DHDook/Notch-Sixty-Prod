@@ -548,6 +548,93 @@ final class VolumeSafetyTests: XCTestCase {
         XCTAssertFalse(text.contains("bySystemID"))
     }
 
+    /// Taking a restored volume back only ever turns down, and the level left playing is not taken for the system's own.
+    func testARefusedStartNeverRaisesTheLevelNorOverwritesTheSystemsVolume() async throws {
+        let (engine, _) = try await makeEngine()
+        let (profiles, first, second) = try makeProfiles(engine)
+        engine.volumeSafety.setRemembersVolumePerSystem(true)
+        func remembered(_ id: UUID) -> Double? { store.systemVolumes[id.uuidString]?.level }
+        try engine.setMasterVolumeLevel(0.6)
+        XCTAssertEqual(profiles.selectSystemProfile(second), .applied)
+        try engine.setMasterVolumeLevel(0.2)
+        XCTAssertEqual(profiles.selectSystemProfile(first), .applied)
+        XCTAssertEqual(profiles.selectSystemProfile(second), .applied)
+        XCTAssertEqual(engine.masterVolumeConfiguration.level, 0.2)
+        profiles.reportRestartFailure(VolumeSafetyError.invalidLimit)
+        XCTAssertEqual(engine.masterVolumeConfiguration.level, 0.2, "0.6 does not come back")
+        XCTAssertEqual(profiles.selectSystemProfile(first), .applied)
+        XCTAssertEqual(remembered(second), 0.2)
+
+        // The other way: 0.6 is taken back to 0.2, and the first system still remembers 0.6, also after a mute.
+        XCTAssertEqual(profiles.selectSystemProfile(second), .applied)
+        XCTAssertEqual(profiles.selectSystemProfile(first), .applied)
+        profiles.reportRestartFailure(VolumeSafetyError.invalidLimit)
+        XCTAssertEqual(engine.masterVolumeConfiguration.level, 0.2)
+        try engine.setMasterMuted(true)
+        try engine.setMasterMuted(false)
+        XCTAssertEqual(profiles.selectSystemProfile(second), .applied)
+        XCTAssertEqual(remembered(first), 0.6)
+        XCTAssertEqual(remembered(second), 0.2)
+
+        // A level the user sets there is the system's own again.
+        XCTAssertEqual(profiles.selectSystemProfile(first), .applied)
+        profiles.reportRestartFailure(VolumeSafetyError.invalidLimit)
+        try engine.setMasterVolumeLevel(0.3)
+        try engine.setMasterVolumeLevel(0.2)
+        XCTAssertEqual(profiles.selectSystemProfile(second), .applied)
+        XCTAssertEqual(remembered(first), 0.2)
+    }
+
+    /// The same for a device's own volume, through Start in the controller: the refusal leaves the DAC at the lower level.
+    func testAManualStartThatIsRefusedTakesADeviceVolumeBack() async throws {
+        volume.levels = [41: 0.2]
+        let (engine, _) = try await makeEngine()
+        let controller = ProductController(audioEngine: engine)
+        let profiles = controller.profiles
+        engine.volumeSafety.setRemembersVolumePerSystem(true)
+        // The controller's profile store is the test host's own, so both systems are made here for this output.
+        let first = profiles.saveCurrentSystemProfile(named: "Volume test A")
+        let second = profiles.saveCurrentSystemProfile(named: "Volume test B")
+        defer {
+            for id in [first, second] {
+                _ = profiles.selectSystemProfile(id)
+                if profiles.selectedSystemProfileID == id { profiles.deleteSelectedSystemProfile() }
+            }
+        }
+        XCTAssertEqual(profiles.selectSystemProfile(first), .applied)
+        try engine.setMasterVolumeLevel(0.2)
+        engine.volumeSafety.setSystemVolumes([
+            second.uuidString: SystemVolumeRecord(outputUID: "dac", controlMode: MasterVolumeControlMode.device.rawValue, level: 0.6),
+        ])
+        XCTAssertEqual(profiles.selectSystemProfile(second), .applied)
+        XCTAssertEqual(volume.levels[41], 0.6)
+        // The DAC is still there, at a rate no graph can run at, so the start is refused.
+        let refused = try XCTUnwrap(catalog.devices.first { $0.uid == "dac" })
+        catalog.devices = [AudioOutputDevice(
+            deviceID: refused.deviceID, uid: refused.uid, name: refused.name, nominalSampleRate: 0,
+            availableSampleRateRanges: refused.availableSampleRateRanges, outputChannelCount: 2)]
+        do {
+            try await controller.startProcessing()
+            XCTFail("the start is refused")
+        } catch {}
+        XCTAssertEqual(volume.levels[41], 0.2)
+        XCTAssertNil(engine.volumeSafety.switchToUndo)
+    }
+
+    /// A mute writes no level, so a channel that is quieter than the other stays so.
+    func testAMuteLeavesUnevenDeviceChannelsAlone() async throws {
+        volume.levels = [41: 0.4]
+        volume.loudest = [41: 0.5]
+        let (engine, _) = try await makeEngine()
+        volume.writes.removeAll()
+        try engine.setMasterMuted(true)
+        try engine.setMasterMuted(false)
+        XCTAssertTrue(volume.writes.isEmpty)
+        XCTAssertEqual(volume.loudest[41], 0.5)
+        try engine.setMasterVolumeLevel(0.3)
+        XCTAssertEqual(volume.writes, [0.3])
+    }
+
     /// The restore uses the running graph's own faded gain change: no rebuild, and the new gain is the one asked for.
     func testARestoredVolumeIsPostedToTheRunningGraphAtEveryRate() async throws {
         for rate in Self.rates {

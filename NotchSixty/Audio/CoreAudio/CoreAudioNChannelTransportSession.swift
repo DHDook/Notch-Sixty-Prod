@@ -704,7 +704,7 @@ final class CoreAudioNChannelTransportSession {
             }
             // With a host-fed Quiet Zone the user's volume sits in the graph (OUTPUT_GAIN), so the anti-noise ignores it;
             // the bridge gain stays at unity and only carries the start and stop fades.
-            N60LiveNChannelBridgeSetOutputGain(newBridge, hostedAnc == nil ? outputGain : 1)
+            N60LiveNChannelBridgeSetOutputGainImmediate(newBridge, hostedAnc == nil ? outputGain : 1)
             // E38 I6 fix: a silent start (processing off) renders no block at full level; IO has not started yet.
             N60LiveNChannelBridgeSetProcessingOffHoldImmediate(newBridge, outputSilenced)
             self.outputSilenced = outputSilenced
@@ -891,7 +891,7 @@ final class CoreAudioNChannelTransportSession {
         bridge = newBridge
         installLoudnessWorker(newBridge, sampleRate: sampleRate)
         registerHostTimeSink(newBridge, host: unifiedGraphHost)
-        if hostedAnc != nil { N60LiveNChannelBridgeSetOutputGain(newBridge, 1) }
+        if hostedAnc != nil { N60LiveNChannelBridgeSetOutputGainImmediate(newBridge, 1) }
         // E37 S6: with a fake driver, the satellite path is built exactly as the production init builds it (same
         // eligibility, layout, tee and controller); only the master IOProc is left to the test, which calls it directly.
         if let satelliteDriver, SatelliteOutputController.isEligible(

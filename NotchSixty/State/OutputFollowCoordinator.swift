@@ -339,6 +339,9 @@ final class OutputFollowCoordinator: ObservableObject, OutputFollowEngineControl
             }
         } catch is OutputFollowApplyAbort {
             // The engine is stopped on the new output; the outcome is rewritten to a pause in `handle`.
+        } catch {
+            profiles.undoSystemVolumeAfterRefusedStart()
+            throw error
         }
     }
 

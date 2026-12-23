@@ -82,6 +82,12 @@ static void settle(N60LiveNChannelBridge *b, float value) {
     for (int i = 0; i < 8; ++i) run(b, value, MAXB, MAXB, buf);
 }
 
+/* Runs until a gain change has glided to its end (the bridge ramps it over N60_HOST_GAIN_RAMP_SECONDS). */
+static void glide(N60LiveNChannelBridge *b, float value, double rate) {
+    float buf[MAXB];
+    for (uint32_t i = 0; i < n60_host_gain_ramp_frames(rate) / MAXB + 1u; ++i) run(b, value, MAXB, MAXB, buf);
+}
+
 int main(void) {
     for (size_t r = 0; r < sizeof kRates / sizeof kRates[0]; ++r) {
         const double rate = kRates[r];
@@ -94,14 +100,17 @@ int main(void) {
         /* Master gain: exact scale, no limiter involvement. */
         settle(b, 0.8f);
         N60LiveNChannelBridgeSetOutputGain(b, 0.5f);
+        glide(b, 0.8f, rate);
         run(b, 0.8f, MAXB, MAXB, buf);
         for (uint32_t i = 0; i < MAXB; ++i) CHECK(fabsf(buf[i] - 0.4f) < 1e-5f, "master 0.5: %.6f at %u, %.0f", buf[i], i, rate);
         N60LiveNChannelBridgeSetOutputGain(b, 0.0f);
+        glide(b, 0.8f, rate);
         run(b, 0.8f, MAXB, MAXB, buf);
         for (uint32_t i = 0; i < MAXB; ++i) CHECK(buf[i] == 0.0f, "master 0 not silent at %.0f", rate);
 
         /* Master gain with the limiter engaged: gained signal above the ceiling is held at it, and counted. */
         N60LiveNChannelBridgeSetOutputGain(b, 1.0f);
+        glide(b, 0.8f, rate);
         const uint64_t engagedBefore = N60LiveNChannelBridgeGetSnapshot(b).safetyLimiterEngagedSamples;
         run(b, 1.5f, MAXB, MAXB, buf);
         float peak = 0.0f;

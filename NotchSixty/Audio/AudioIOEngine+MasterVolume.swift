@@ -40,7 +40,10 @@ extension AudioIOEngine {
         // the app; the change waits in the pending restore and is written on release.
         let deferred = writeDevice && foldMasterVolumeIntoPendingRestore(configuration)
         if writeDevice, !deferred, let output = selectedOutputDevice {
-            if masterVolumeCapabilities.controlMode == .device {
+            // E30 S5: a mute change writes no level: one level on every channel would raise a quieter one.
+            let muteOnly = volumeSafety.isEnabled && configuration.level == masterVolumeConfiguration.level
+                && configuration.muted != masterVolumeConfiguration.muted
+            if masterVolumeCapabilities.controlMode == .device, !muteOnly {
                 try masterVolumeController.setVolume(configuration.level, deviceID: output.deviceID)
             }
             if masterVolumeCapabilities.usesDeviceMute {
@@ -53,18 +56,24 @@ extension AudioIOEngine {
         if let session = transportSession, abs(oldSoftwareGain - newSoftwareGain) > 0.000_001 {
             try publishStereoGraph(to: session, masterGainLinear: newSoftwareGain)
         }
-        if let session = nChannelTransportSession, abs(oldSoftwareGain - newSoftwareGain) > 0.000_001 {
-            session.setOutputGain(newSoftwareGain)
-        }
-        if let session = binauralHeadphoneTransportSession, abs(oldSoftwareGain - newSoftwareGain) > 0.000_001 {
-            session.setOutputGain(newSoftwareGain)
-        }
+        if configuration.level != masterVolumeConfiguration.level { volumeSafety.undoneSystem = nil }
+        let rises = newSoftwareGain > oldSoftwareGain
+        if !rises { setWideOutputGain(newSoftwareGain, from: oldSoftwareGain) }
 
         masterVolume.setConfiguration(configuration)
         persistSoftwareMasterVolumeIfNeeded()
         refreshSeatLevelContour()
+        if rises { setWideOutputGain(newSoftwareGain, from: oldSoftwareGain) }
         if !deferred, !seatLevelFailureShown { clearLastErrorUnlessHeld() }
         volumeSafety.switchToUndo = nil
+    }
+
+    /// The gain after an N-channel or binaural graph; the bridge glides to it. A rising gain is set after the contour's boost
+    /// was reduced for it and a falling one before the boost grows, so the bass does not overshoot between the two (E30 S5).
+    private func setWideOutputGain(_ gain: Float, from old: Float) {
+        guard abs(old - gain) > 0.000_001 else { return }
+        nChannelTransportSession?.setOutputGain(gain)
+        binauralHeadphoneTransportSession?.setOutputGain(gain)
     }
 
     func persistSoftwareMasterVolumeIfNeeded() {
@@ -142,13 +151,13 @@ extension AudioIOEngine {
         if let session = transportSession, abs(oldGain - newGain) > 0.000_001 {
             try publishStereoGraph(to: session, masterGainLinear: newGain)
         }
-        if let session = nChannelTransportSession, abs(oldGain - newGain) > 0.000_001 {
-            session.setOutputGain(newGain)
-        }
-        if let session = binauralHeadphoneTransportSession, abs(oldGain - newGain) > 0.000_001 {
-            session.setOutputGain(newGain)
-        }
+        let rises = newGain > oldGain
+        if !rises { setWideOutputGain(newGain, from: oldGain) }
         masterVolume.setConfiguration(updated)
+        if rises, transportSession == nil {
+            refreshSeatLevelContour()
+            setWideOutputGain(newGain, from: oldGain)
+        }
         if limited || returned { persistSoftwareMasterVolumeIfNeeded() }
     }
 

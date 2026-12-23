@@ -17,6 +17,9 @@
  *  - Channels: 1..N60_HOST_MAX_LANES graph lanes; the gain, metering and fault silence apply to the first
  *    `outputLanes` lanes (at most N60_HOST_METER_LANES metered).
  *  - Reset: n60_host_init zeroes the counters. Graph state is the graph's; the host never resets it.
+ *  - Output-gain ramp (v2): a gain change glides linearly over N60_HOST_GAIN_RAMP_SECONDS from the gain reached, so the
+ *    largest step per frame is |change| / frames at every rate. A settled ramp returns its target exactly, so a constant
+ *    gain renders as it did without one. The caller resets it with n60_host_ramp_set.
  *  - Hooks (chunkBegin, chunkTap) run on the realtime thread and must obey the same rules.
  *  - Arithmetic: gain and meter sums are the float and double operations the stereo bridge ran before this entry
  *    existed, in the same order, so moving the bridge onto it is bit-identical.
@@ -36,7 +39,7 @@
 extern "C" {
 #endif
 
-#define N60_HOST_ABI_VERSION 1u
+#define N60_HOST_ABI_VERSION 2u /* v2 (E30 S5): n60_host_gain.masterRamp and the output-gain ramp helpers */
 
 #define N60_HOST_MAX_LANES 64u
 #define N60_HOST_METER_LANES 8u
@@ -85,6 +88,15 @@ typedef struct n60_host_fade {
 
 /* One step of the ramp: returns the gain for the next frame. */
 float n60_host_ramp_next(n60_host_ramp *ramp) N60_HOST_EFFECTS;
+
+#define N60_HOST_GAIN_RAMP_SECONDS 0.050
+/* Any thread. Frames of an output-gain ramp at `sampleRate`; at least 1. */
+uint32_t n60_host_gain_ramp_frames(double sampleRate) N60_HOST_EFFECTS;
+/* The owning thread. Jumps to `gain` with no ramp left (start, reset, or while the output is silent anyway). */
+void n60_host_ramp_set(n60_host_ramp *ramp, float gain) N60_HOST_EFFECTS;
+/* The owning thread, once per block. Heads for `target` over `frames` frames (0: at once) from the gain reached. Does
+ * nothing while `target` is already the ramp's target, so a ramp in progress is not restarted. */
+void n60_host_ramp_follow(n60_host_ramp *ramp, float target, uint32_t frames) N60_HOST_EFFECTS;
 /* One step of the startup fade: returns masterGain scaled by the fade for the next frame. */
 float n60_host_fade_gain(n60_host_fade *fade, float masterGain) N60_HOST_EFFECTS;
 
@@ -99,6 +111,7 @@ typedef struct n60_host_gain {
     uint32_t underrunFadeOut;
     float underrunFadeStep;
     float underrunFade; /* starts at 1; carried across chunks */
+    n60_host_ramp *masterRamp; /* v2: the master gain of each frame, in place of `master`; NULL = `master` throughout */
 } n60_host_gain;
 
 /* Output meter accumulated over the block (the caller zeroes it first). Peak of |x|, sum of x squared in double, and

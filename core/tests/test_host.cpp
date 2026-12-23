@@ -3,6 +3,7 @@
 // bit, for block sizes below, at and above the graph's maximum block; (2) the hooks see every chunk with the right
 // offsets and sample time; (3) a malformed block writes nothing; (4) the ramp, fade and deadline helpers; (5) the
 // realtime call never allocates (counted global operator new).
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -264,6 +265,78 @@ static void testHelpers() {
     CHECK(std::fabs(st.worstLoad - 1.5f) < 1e-6f, "worst load %f", st.worstLoad);
 }
 
+// The output-gain ramp: step size, exact end, retarget from the gain reached, no restart, and the same samples whatever
+// the block size, against n60_host_process with a constant master.
+static void testGainRamp(double rate) {
+    const uint32_t frames = n60_host_gain_ramp_frames(rate);
+    CHECK(frames == static_cast<uint32_t>(rate * N60_HOST_GAIN_RAMP_SECONDS + 0.5), "ramp frames at %.0f", rate);
+    n60_host_ramp r{};
+    n60_host_ramp_set(&r, 0.2f);
+    CHECK(n60_host_ramp_next(&r) == 0.2f, "settled");
+    n60_host_ramp_follow(&r, 1.0f, frames);
+    float prev = 0.2f, step = 0.0f;
+    bool rises = true;
+    for (uint32_t i = 0; i < frames; ++i) {
+        if (i % 64u == 0u) n60_host_ramp_follow(&r, 1.0f, frames);  // the same target every block restarts nothing
+        const float g = n60_host_ramp_next(&r);
+        rises = rises && g >= prev;
+        step = std::fmax(step, g - prev);
+        prev = g;
+    }
+    CHECK(prev == 1.0f && rises, "ends exactly at %.0f", rate);
+    CHECK(step <= 0.8f / static_cast<float>(frames) + 2e-7f, "step %.8f at %.0f", step, rate);
+    n60_host_ramp_follow(&r, 0.0f, frames);
+    for (uint32_t i = 0; i < frames / 3u; ++i) prev = n60_host_ramp_next(&r);
+    n60_host_ramp_follow(&r, 0.9f, frames);
+    CHECK(std::fabs(n60_host_ramp_next(&r) - prev) <= 1.0f / static_cast<float>(frames) + 2e-7f, "turn at %.0f", rate);
+    n60_host_ramp_follow(&r, 0.3f, 0u);
+    CHECK(n60_host_ramp_next(&r) == 0.3f, "0 frames jumps");
+
+    std::vector<float> l, rr;
+    signal(l, rr, frames + 1000u);
+    std::vector<float> whole;
+    for (uint32_t block : {64u, 257u, 700u}) {
+        n60_graph *g = buildStereo(rate), *plain = buildStereo(rate);
+        CHECK(g != nullptr && plain != nullptr, "graphs");
+        if (g == nullptr || plain == nullptr) return;
+        n60_host host, plainHost;
+        n60_host_init(&host, rate, kMaxBlock);
+        n60_host_init(&plainHost, rate, kMaxBlock);
+        n60_host_ramp ramp{};
+        n60_host_ramp_set(&ramp, 1.0f);
+        n60_host_ramp_follow(&ramp, 0.25f, frames);
+        std::vector<float> x(l.size()), y(l.size()), px(l.size()), py(l.size());
+        for (uint32_t at = 0; at < l.size(); at += block) {
+            const uint32_t n = std::min<uint32_t>(block, static_cast<uint32_t>(l.size()) - at);
+            const float *in[2] = {l.data() + at, rr.data() + at};
+            float *out[2] = {x.data() + at, y.data() + at}, *pout[2] = {px.data() + at, py.data() + at};
+            n60_host_gain gain{}, unity{};
+            gain.master = 9.0f;  // ignored while masterRamp is set
+            unity.master = 1.0f;
+            gain.underrunFade = unity.underrunFade = 1.0f;
+            gain.masterRamp = &ramp;
+            n60_host_block hb;
+            std::memset(&hb, 0, sizeof hb);
+            hb.structSize = sizeof hb;
+            hb.frames = n; hb.lanes = 2; hb.in = in; hb.out = out; hb.outputLanes = 2; hb.gain = &gain;
+            CHECK(n60_host_process(&host, g, &hb) == N60_STATUS_OK, "ramped block");
+            hb.out = pout;
+            hb.gain = &unity;
+            CHECK(n60_host_process(&plainHost, plain, &hb) == N60_STATUS_OK, "plain block");
+        }
+        float worst = 0.0f;
+        for (size_t i = 0; i < x.size(); ++i) {
+            const double law = i + 1 >= frames ? 0.25 : 1.0 - 0.75 * static_cast<double>(i + 1) / frames;
+            worst = std::fmax(worst, std::fabs(x[i] - static_cast<float>(px[i] * law)));
+        }
+        CHECK(worst < 1e-6f, "gain law off by %.8f, block %u at %.0f", worst, block, rate);
+        if (whole.empty()) whole = x;
+        CHECK(std::memcmp(whole.data(), x.data(), x.size() * sizeof(float)) == 0, "block %u differs at %.0f", block, rate);
+        n60_graph_retire(g);
+        n60_graph_retire(plain);
+    }
+}
+
 static void testNoAlloc() {
     n60_graph *g = buildStereo(96000.0);
     n60_host host;
@@ -274,7 +347,10 @@ static void testNoAlloc() {
     n60_host_ramp ramp{};
     ramp.currentGain = 1.0f; ramp.startGain = 1.0f; ramp.targetGain = 0.5f; ramp.totalFrames = 100; ramp.remainingFrames = 100;
     n60_host_gain gain{};
-    gain.master = 1.0f; gain.underrunFade = 1.0f; gain.transition = &ramp;
+    n60_host_ramp master{};
+    n60_host_ramp_set(&master, 1.0f);
+    n60_host_ramp_follow(&master, 0.5f, 2000u);
+    gain.master = 1.0f; gain.underrunFade = 1.0f; gain.transition = &ramp; gain.masterRamp = &master;
     n60_host_meter meter{};
     meter.lanes = 2;
     n60_host_block hb;
@@ -293,6 +369,7 @@ static void testNoAlloc() {
 
 int main() {
     for (double rate : kRates) testRate(rate);
+    for (double rate : kRates) testGainRamp(rate);
     testMalformed();
     testFault();
     testHelpers();

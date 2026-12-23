@@ -591,7 +591,15 @@ final class ProductController: @MainActor ObservableObject {
         }
     }
 
-    func startProcessing() async throws { try await startProcessing(silentWhileOff: false) }
+    func startProcessing() async throws {
+        do {
+            try await startProcessing(silentWhileOff: false)
+        } catch {
+            profiles.undoSystemVolumeAfterRefusedStart()
+            throw error
+        }
+        profiles.systemVolumeSwitchStarted()
+    }
 
     /// `silentWhileOff` (E38 I6 fix): start the session silent while processing stays off (the coordinator only). A
     /// plain Start while the silent session runs resumes it with a fade and no rebuild.

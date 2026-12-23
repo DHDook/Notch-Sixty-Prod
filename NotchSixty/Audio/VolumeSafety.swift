@@ -108,6 +108,9 @@ final class VolumeSafetyState {
     @ObservationIgnored var shownMessage: String?
     /// A volume a system switch restored while playback was being started again: put back if that start is refused.
     @ObservationIgnored var switchToUndo: (before: SystemVolumeRecord, restored: SystemVolumeRecord)?
+    /// The system whose restored volume was taken back, and the level of the system before it that plays instead: that level
+    /// is not remembered as this system's own until the volume is changed.
+    @ObservationIgnored var undoneSystem: (id: UUID, playing: SystemVolumeRecord)?
 
     /// Loads the stored values once.
     func connect(_ store: VolumeSafetyPersisting) {

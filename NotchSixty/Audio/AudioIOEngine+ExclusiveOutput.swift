@@ -61,7 +61,9 @@ extension AudioIOEngine {
     /// recovery call it so a build never races the other app for the device.
     func holdIfOutputHeldByAnotherApp(_ output: AudioOutputDevice) -> Bool {
         guard let holder = exclusiveHolder(of: output) else { return false }
-        return enterExclusiveHold(output: output, holder: holder)
+        let held = enterExclusiveHold(output: output, holder: holder)
+        if held { volumeSafety.switchToUndo = nil }  // E30 S5: the start waits, it was not refused
+        return held
     }
 
     /// After a failed build: true (and the engine now waits) when Core Audio refused the device and another process

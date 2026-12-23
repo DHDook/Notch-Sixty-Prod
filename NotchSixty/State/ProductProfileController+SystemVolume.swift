@@ -14,7 +14,7 @@ extension ProductProfileController {
         guard volumeSafety.remembersVolumePerSystem, let id = selectedSystemProfileID, let now = engine.currentSystemVolume else { return }
         let existing = Set(systemProfileIDs.map(\.uuidString))
         var volumes = volumeSafety.systemVolumes.filter { existing.contains($0.key) }
-        volumes[id.uuidString] = now
+        if let undone = volumeSafety.undoneSystem, undone.id == id, undone.playing == now {} else { volumes[id.uuidString] = now }
         volumeSafety.setSystemVolumes(volumes)
     }
 
@@ -36,12 +36,16 @@ extension ProductProfileController {
         }
     }
 
-    /// Playback did not start after the switch: the volume it restored goes back, unless it has been changed since.
+    /// Playback did not start after the switch: a louder volume it restored goes back, unless it has been changed since. A
+    /// quieter one stays: this never raises the level.
     func undoSystemVolumeAfterRefusedStart() {
         guard let change = volumeSafety.switchToUndo else { return }
         volumeSafety.switchToUndo = nil
-        guard engine.currentSystemVolume == change.restored else { return }
+        guard change.before.level < change.restored.level, engine.currentSystemVolume == change.restored else { return }
         _ = try? engine.restoreSystemVolume(change.before)
+        if let id = selectedSystemProfileID, let playing = engine.currentSystemVolume {
+            volumeSafety.undoneSystem = (id, playing)
+        }
     }
 
     func systemVolumeSwitchStarted() { volumeSafety.switchToUndo = nil }
