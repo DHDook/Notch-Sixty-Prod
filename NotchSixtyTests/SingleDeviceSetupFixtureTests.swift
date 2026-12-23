@@ -178,6 +178,16 @@ final class SingleDeviceSetupFixtureTests: XCTestCase {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/E39/single-device-actions.json")
     }
 
+    /// E39 S6f: with the flag on, launch, switch and snapshot restore run the group rules and the one commit, and a single
+    /// device ends in the same recorded state.
+    func testTheSingleDeviceActionsMatchTheCommittedFixtureWithMultiDACOn() throws {
+        guard ProcessInfo.processInfo.environment["N60_RECORD_E39_FIXTURES"] != "1" else { return }
+        let flags = FeatureFlags()
+        flags.setEnabled(true, for: .multiDAC)
+        defer { flags.resetOverrides() }
+        try testTheSingleDeviceActionsMatchTheCommittedFixture()
+    }
+
     func testTheSingleDeviceActionsMatchTheCommittedFixture() throws {
         let steps = try runActions()
         XCTAssertEqual(steps.count, 9, "the launch and eight actions")

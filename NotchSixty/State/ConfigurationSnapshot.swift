@@ -261,7 +261,22 @@ final class ConfigurationSnapshotService: ObservableObject {
     @discardableResult
     func restore(_ id: UUID) throws -> ConfigurationSnapshot {
         let (snapshot, system) = try restorePlan(id)
-        return try performRestore(snapshot, system: system)
+        guard FeatureFlags().isEnabled(.multiDAC) else { return try performRestore(snapshot, system: system) }
+        let (before, write) = try writeRestore(snapshot, system: system)
+        // Playback starts again on its own; a failed start puts the earlier setup back and shows why.
+        let ended = profiles.finishSetupIfNothingToStart(write)
+        if ended == nil {
+            Task { [profiles, store] in
+                if case .committed = await profiles.finishSetup(write).outcome { return }
+                store.remove(before.id)
+            }
+        }
+        if let failure = write.failure {
+            store.remove(before.id)
+            if case .stopped(let reason)? = ended?.outcome { throw SpeakerSetupRefusal.profile(reason) }
+            throw failure
+        }
+        return before
     }
 
     /// E38 S29 (G124): `restore` with the EQ FIR the snapshot renders designed off the main actor first. The restore
@@ -276,13 +291,37 @@ final class ConfigurationSnapshotService: ObservableObject {
         await profiles.prepareEQDesignOffMain(content: snapshot.content, system: system)
         // A newer restore or a system switch made while it designed wins.
         guard mine == restoreRevision, switches == profiles.systemSwitchRevision else { throw CancellationError() }
-        return try restore(id)
+        guard FeatureFlags().isEnabled(.multiDAC) else { return try restore(id) }
+        // E39 S6f: re-read as `restore` does, then wait for playback, so a setup that cannot start is reported here.
+        let (current, currentSystem) = try restorePlan(id)
+        let (before, write) = try writeRestore(current, system: currentSystem)
+        let outcome = await profiles.finishSetup(write).outcome
+        switch outcome {
+        case .committed: return before
+        case .refused(let reason), .rolledBack(let reason):
+            store.remove(before.id)
+            throw write.failure ?? SpeakerSetupRefusal.profile(reason)
+        case .stopped(let reason):  // it names what could not be put back
+            store.remove(before.id)
+            throw SpeakerSetupRefusal.profile(reason)
+        }
+    }
+
+    /// E39 S6f (G36, G79): the restore as one setup change (`ProductProfileController.writeSnapshot`).
+    private func writeRestore(
+        _ snapshot: ConfigurationSnapshot, system: PlaybackSystemState
+    ) throws -> (ConfigurationSnapshot, SpeakerSetupWrite) {
+        let before = capture(name: "Before restoring \(snapshot.name)", automatic: true)
+        let write = try profiles.writeSnapshot(content: snapshot.content, system: system)
+        store.add(before)
+        return (before, write)
     }
 
     private func restorePlan(_ id: UUID) throws -> (ConfigurationSnapshot, PlaybackSystemState) {
         guard let snapshot = store.snapshot(id) else {
             throw ConfigurationSnapshotRestoreRefused(reasons: [.unknownSnapshot])
         }
+        try profiles.engine.requireNoSetupChange()
         // E39 S6d: with the stored crossover not loaded, the "Before restoring" snapshot and a rollback would hold none.
         if let block = profiles.storedCrossoverBlock { throw block }
         let reasons = refusals(for: snapshot)

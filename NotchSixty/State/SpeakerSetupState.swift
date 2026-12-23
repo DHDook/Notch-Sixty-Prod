@@ -1,9 +1,11 @@
 import Foundation
 
-// E39 S6e: one value for a speaker setup. Pure and rate-free: no engine access except `capture`, no Core Audio, no
-// callers yet (S6f adds `commit`). The setup of one or more DACs is spread over nine places today; this value holds
+// E39 S6e: one value for a speaker setup. Pure and rate-free: no engine access except `capture`, no Core Audio.
+// The setup of one or more DACs is spread over nine places today; this value holds
 // every piece that decides how the outputs are wired, so one check (`SpeakerSetupPlanner`) and one write can cover it.
-// Processing choices (EQ, dynamics, gain) are not part of it.
+// Processing choices (EQ, dynamics, gain) are not part of it. Nor are the settings of other pages (S6f, G86): the legacy
+// physical routing, the headphone profile, driver processing and speaker IR keep their own writers. `commit` leaves them
+// as they are, and the planner refuses a routing that cannot run beside them.
 
 /// One piece of a setup. *Not captured* is different from *none*: a part that was not captured is never written, while a
 /// captured `nil` (no group, no routing) is written as "none". Encoded as `{"captured": false}` or

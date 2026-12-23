@@ -15,7 +15,7 @@ extension ProductProfileController {
         let previousSystem = captureSystemState()
         let previousContent = captureContentState()
         func rollBack() {
-            try? applySystemEngineState(previousSystem, bestEffort: true)
+            _ = try? applySystemEngineState(previousSystem, bestEffort: true)
             try? applyContentState(previousContent)
         }
         do {
