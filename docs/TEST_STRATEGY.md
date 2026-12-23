@@ -26,6 +26,10 @@ fitted GitHub's 6 h job limit):
 | Behavioural C harnesses | `ci/run_harnesses.sh` with `N60_PARITY_FULL=1` and `SOAK=1` | none |
 | Release build and benchmarks | `NotchSixty-Performance` Release build, then the render and bridge benchmarks | `macos-full-<run id>` (`bench.json`) |
 
+On a pull request the full run starts when `full-ci` is added, and on each push, open or reopen while the label is on.
+Adding any other label starts nothing. A newer full run on a PR cancels that PR's older one; nightly and manual runs
+are never cancelled.
+
 ## CI benchmark re-run
 To re-run only the render and bridge benchmarks (checkout, toolchain, `ci/build_benchmarks.sh`, budget gate, artifact
 upload), dispatch `macos-full.yml` with `bench_only`: `gh workflow run macos-full.yml --ref <branch> -f bench_only=true`.
