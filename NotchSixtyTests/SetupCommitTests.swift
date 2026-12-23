@@ -470,6 +470,9 @@ final class SetupCommitTests: XCTestCase {
             profiles.overwriteSelectedSystemProfile()
             XCTAssertNotEqual(profiles.selectSystemProfile(other), .applied)
             XCTAssertThrowsError(try engine.selectOutput(uid: "third"))
+            let profile = engine.outputDeviceProfileConfiguration
+            XCTAssertThrowsError(try engine.useAsClockMaster(uid: "other"))
+            XCTAssertEqual(engine.outputDeviceProfileConfiguration, profile)
             XCTAssertThrowsError(try profiles.replaceSelectedSystemBassManagement(BassManagementConfiguration()))
             XCTAssertThrowsError(try profiles.replaceSelectedSystemOutputDeviceProfile(nil))
             XCTAssertThrowsError(try profiles.replaceSelectedSystemArrangement(nil))
@@ -481,6 +484,46 @@ final class SetupCommitTests: XCTestCase {
         XCTAssertEqual(end(app), before)
         XCTAssertEqual(app.profiles.systemProfiles, systems, "every system is as it was")
         XCTAssertEqual(app.profiles.selectedSystemProfileID, first)
+    }
+
+    func testAGainTurnedDownWhilePlaybackStartsAgainStaysDownAfterARollback() async throws {
+        for (asked, expected) in [(-20.0, -20.0), (6.0, 0.0)] {
+            let (app, _) = try await playing(Self.rows[0])
+            XCTAssertEqual(app.engine.gainConfiguration.outputGainDB, 0)
+            var starts = 0
+            app.engine.transport.setupChangeStart = { [weak engine = app.engine] _ in
+                starts += 1
+                if starts > 1 { return try XCTUnwrap(engine).start() }
+                try engine?.setOutputGainDB(asked)
+                throw Injected()
+            }
+            let result = await app.profiles.commit(Self.toSpread)
+            XCTAssertEqual(result.outcome, .rolledBack("injected"))
+            XCTAssertEqual(app.engine.gainConfiguration.outputGainDB, expected, "never louder than before or than asked")
+            XCTAssertEqual(app.engine.lifecycleState, .running)
+            app.engine.stop()
+        }
+    }
+
+    /// If the selection moves all the same, the earlier setup goes into its own system and nothing plays.
+    func testAMovedSelectionIsNeverWrittenAndNothingPlays() async throws {
+        let (app, _) = try await playing(Self.rows[0])
+        app.engine.stop()
+        let first = try XCTUnwrap(app.profiles.selectedSystemProfileID)
+        let other = app.profiles.saveCurrentSystemProfile(named: "Other")
+        XCTAssertEqual(app.profiles.selectSystemProfile(first), .applied)
+        try app.engine.start()
+        let systems = app.profiles.systemProfiles
+        app.engine.transport.setupChangeStart = { [weak engine = app.engine, weak profiles = app.profiles] _ in
+            engine?.transport.setupChangeRunning = false
+            _ = profiles?.selectSystemProfile(other)
+            engine?.transport.setupChangeRunning = true
+            throw Injected()
+        }
+        let result = await app.profiles.commit(Self.toSpread)
+        XCTAssertTrue(result.notRestored.contains("selected Playback System"))
+        XCTAssertEqual(app.engine.lifecycleState, .idle)
+        XCTAssertEqual(app.profiles.systemProfiles, systems)
     }
 
     // MARK: Restore

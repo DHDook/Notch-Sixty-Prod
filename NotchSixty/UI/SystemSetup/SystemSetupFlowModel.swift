@@ -1734,6 +1734,7 @@ final class SystemSetupFlowModel: ObservableObject, SpeakerArrangementEditing {
     /// Saves the verified (or, for minimum phase, "Not verified") system as a profile and ends the flow.
     func save() {
         do {
+            try engine.requireNoSetupChange()
             try flow.finish()
             let name = SystemSetupSaveNaming.profileName(flow.choices.profileName, notVerified: flow.savesAsNotVerified)
             let id = profiles.saveCurrentSystemProfile(named: name)

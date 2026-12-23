@@ -59,6 +59,8 @@ struct SpeakerSetupWrite {
     fileprivate var stopped = false
     fileprivate var droppedLiveTreatment = false
     fileprivate var userStops = 0
+    /// The gain as written, to see whether the user changed it while playback started again.
+    fileprivate var writtenGain = DSPGainConfiguration()
     fileprivate var unavailableDevices: [String] = []
     /// Why the write was undone, or nil when the change is in the engine and in the file.
     fileprivate(set) var failure: Error?
@@ -300,6 +302,7 @@ extension ProductProfileController {
             putBackRouting(earlier.routing, &write)
         }
         if bestEffort, write.failure == nil { putBackRouting(engineState.speakerRouting, &write) }
+        write.writtenGain = engine.gainConfiguration
         if write.mustStayStopped, engine.transportActive {
             engine.stop(cause: write.wasHeldSilent ? .reconfiguration : .stop)
             write.stopped = true
@@ -361,7 +364,9 @@ extension ProductProfileController {
             write.failure = error
         }
         let earlier = write.earlier
+        let gain = engine.gainConfiguration
         write.notRestored = (try? engine.batchingGraphPublishes { putBackEngine(earlier) }) ?? ["speaker setup"]
+        if !keepLoweredGain(gain, written: write.writtenGain) { write.notRestored.append("gain") }
         putBackRouting(earlier.routing, &write)
         // By id: another system must never get this one's setup. The changes that move the selection are refused meanwhile.
         do { try storeSystemState(earlier.stored, for: earlier.systemID, keepOnFailure: true) } catch {
@@ -386,6 +391,17 @@ extension ProductProfileController {
         engine.transport.setupChangeRunning = false
         if write.wasHeldSilent, write.stopped, !write.mustStayStopped { engine.transport.processingOffRestart?() }
         return result(of: write)
+    }
+
+    /// A gain the user turned down while playback started again stays down after the rollback; nothing gets louder.
+    private func keepLoweredGain(_ gain: DSPGainConfiguration, written: DSPGainConfiguration) -> Bool {
+        var kept = engine.gainConfiguration
+        for part in [\DSPGainConfiguration.inputPreampDB, \.headroomAttenuationDB, \.outputGainDB]
+        where gain[keyPath: part] != written[keyPath: part] {
+            kept[keyPath: part] = min(kept[keyPath: part], gain[keyPath: part])
+        }
+        guard kept != engine.gainConfiguration else { return true }
+        return (try? engine.replaceGainConfiguration(kept)) != nil
     }
 
     private func startAfterSetup(_ write: SpeakerSetupWrite) async throws {
