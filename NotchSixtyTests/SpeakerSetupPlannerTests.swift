@@ -109,7 +109,7 @@ final class SpeakerSetupPlannerTests: XCTestCase {
         var check: ((SpeakerSetupState) -> Void)?
     }
 
-    private static let rows: [Row] = [
+    private static var rows: [Row] { [
         Row(name: "enter a group from one DAC", from: oneDAC,
             to: change { $0.group = .captured(group(["dac", "other"])) }, uses: ["dac", "other"],
             expect: .accepted(stops: [.devicesChanged])) { target in
@@ -206,7 +206,7 @@ final class SpeakerSetupPlannerTests: XCTestCase {
                     members: [member("dac"), OutputGroupMember(deviceUID: "pair", detectedChannelCount: 8, channelsInUse: 8)],
                     leaderUID: "dac"))
             }, uses: ["dac", "pair"], expect: .refused(.tooFewChannels(device: "pair", needed: 8, available: 2))),
-    ]
+    ] }
 
     private static func stateName(_ playback: SpeakerSetupFacts.Playback) -> String {
         switch playback {
@@ -433,7 +433,7 @@ final class SpeakerSetupPlannerTests: XCTestCase {
     func testTheLastWayOnAnOutputOwnsItsFilters() {
         let target = Self.editing { routing in
             let t = Self.tweeterIndex(routing)
-            var plainWay = RoutedWay(name: "Extra", endpoint: routing.speakers[0].ways[t].endpoint)
+            let plainWay = RoutedWay(name: "Extra", endpoint: routing.speakers[0].ways[t].endpoint)
             routing.speakers[1].ways.append(plainWay)
         }
         XCTAssertEqual(
