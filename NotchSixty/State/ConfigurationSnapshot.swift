@@ -66,10 +66,15 @@ enum ConfigurationSnapshotHash {
 
     @MainActor
     static func resolve(
-        _ reference: ConfigurationSnapshotCorrection, engine: AudioIOEngine, profiles: ProductProfileController
+        _ reference: ConfigurationSnapshotCorrection, engine: AudioIOEngine, profiles: ProductProfileController,
+        restoring system: PlaybackSystemState? = nil
     ) -> RoomCorrectionConfiguration? {
-        resolve(reference, among: [engine.roomCorrectionConfiguration] + profiles.systemProfiles.map(\.state.roomCorrection))
-            ?? profiles.storedCorrectionLookup?(reference)
+        switch profiles.seatPresetSnapshotLookup?(reference, system) {
+        case .current(let configuration): return configuration
+        case .outOfDate: return nil
+        case nil: break
+        }
+        return resolve(reference, among: [engine.roomCorrectionConfiguration] + profiles.systemProfiles.map(\.state.roomCorrection))
     }
 
     static func hash(_ configuration: RoomCorrectionConfiguration) -> String {
@@ -84,6 +89,7 @@ enum ConfigurationSnapshotHash {
 enum ConfigurationSnapshotRefusal: Equatable, LocalizedError, Sendable {
     case differentOutput(snapshot: String?, current: String?)
     case correctionMissing(label: String)
+    case seatPresetOutOfDate(name: String, reasons: [String])
     case unknownSnapshot
 
     var errorDescription: String? {
@@ -92,6 +98,9 @@ enum ConfigurationSnapshotRefusal: Equatable, LocalizedError, Sendable {
             return "This snapshot was taken on a different output device. Select that output first."
         case .correctionMissing(let label):
             return "\(label) used by this snapshot is no longer stored on this Mac."
+        case .seatPresetOutOfDate(let name, let reasons):
+            return "The seat preset \"\(name)\" in this snapshot no longer fits, so nothing was restored: "
+                + reasons.joined(separator: " ")
         case .unknownSnapshot:
             return "That snapshot no longer exists."
         }
@@ -250,8 +259,12 @@ final class ConfigurationSnapshotService: ObservableObject {
         if snapshot.outputDeviceUID != current {
             reasons.append(.differentOutput(snapshot: snapshot.outputDeviceUID, current: current))
         }
-        if let correction = snapshot.correction, resolveCorrection(correction) == nil {
-            reasons.append(.correctionMissing(label: correction.label))
+        if let correction = snapshot.correction, resolveCorrection(correction, in: snapshot) == nil {
+            if case .outOfDate(let name, let why)? = profiles.seatPresetSnapshotLookup?(correction, snapshot.system) {
+                reasons.append(.seatPresetOutOfDate(name: name, reasons: why))
+            } else {
+                reasons.append(.correctionMissing(label: correction.label))
+            }
         }
         return reasons
     }
@@ -328,7 +341,7 @@ final class ConfigurationSnapshotService: ObservableObject {
         let reasons = refusals(for: snapshot)
         guard reasons.isEmpty else { throw ConfigurationSnapshotRestoreRefused(reasons: reasons) }
         var system = snapshot.system
-        if let correction = snapshot.correction, let resolved = resolveCorrection(correction) {
+        if let correction = snapshot.correction, let resolved = resolveCorrection(correction, in: snapshot) {
             system.roomCorrection.filter = resolved.filter
             system.roomCorrection.lanes = resolved.lanes
         }
@@ -362,7 +375,9 @@ final class ConfigurationSnapshotService: ObservableObject {
         return before
     }
 
-    private func resolveCorrection(_ reference: ConfigurationSnapshotCorrection) -> RoomCorrectionConfiguration? {
-        ConfigurationSnapshotHash.resolve(reference, engine: engine, profiles: profiles)
+    private func resolveCorrection(
+        _ reference: ConfigurationSnapshotCorrection, in snapshot: ConfigurationSnapshot
+    ) -> RoomCorrectionConfiguration? {
+        ConfigurationSnapshotHash.resolve(reference, engine: engine, profiles: profiles, restoring: snapshot.system)
     }
 }

@@ -193,7 +193,7 @@ extension ProductProfileController {
         to.group = .captured(group)
         to.selectedOutputUID = .captured(group?.leaderUID ?? engine.routeConfiguration.selectedOutputUID)
         let plan = try SpeakerSetupPlanner.plan(from: from, to: to, facts: setupFacts, intent: .restore).get()
-        let keepsGroup = group != nil || stored.storedOutputGroup != nil
+        let keepsGroup = Self.restoreWritesArrangement(of: system, over: stored)
         var written = try write(plan, engineState: system, content: content, stored: stored, bestEffort: false) { live in
             var state = stored
             if live.outputRouting?.enabled != true { state.speakerRouting = system.speakerRouting }
@@ -206,6 +206,16 @@ extension ProductProfileController {
         }
         written.callerThrowsFailure = written.failure != nil
         return written
+    }
+
+    private static func restoreWritesArrangement(of system: PlaybackSystemState, over stored: PlaybackSystemState) -> Bool {
+        setupChangesEnabled && (system.storedOutputGroup != nil || stored.storedOutputGroup != nil)
+    }
+
+    /// E10 S11: the arrangement the selected system has after `system` is restored.
+    func arrangementAfterRestoring(_ system: PlaybackSystemState) -> SystemArrangement? {
+        guard let stored = selectedSystemProfile?.state else { return nil }
+        return Self.restoreWritesArrangement(of: system, over: stored) ? system.systemArrangement : stored.systemArrangement
     }
 
     private static func usesRouting(_ state: PlaybackSystemState) -> Bool {

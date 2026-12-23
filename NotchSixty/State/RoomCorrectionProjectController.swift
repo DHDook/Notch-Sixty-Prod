@@ -293,6 +293,9 @@ final class RoomCorrectionProjectController: ObservableObject {
     var everydayEnabled = FeatureFlags().isEnabled(.everyday)
     /// E30 S2: bumped by every strength change, so a re-synthesis that finishes late knows it was replaced.
     var strengthRevision = 0
+    /// E10 S11: with seat presets, strength changes run one after another; these are the ones that wait.
+    var strengthChangeRunning = false
+    var strengthWaiters: [CheckedContinuation<Void, Never>] = []
     /// E10 S11: named seat weightings (`RoomCorrectionSeatPresets.swift`). A stored value so a test can set it.
     var seatPresetsEnabled = FeatureFlags().isEnabled(.seatPresets)
     /// True while a seat preset is designed or switched; a second action is refused.

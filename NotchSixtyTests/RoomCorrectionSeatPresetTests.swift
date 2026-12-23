@@ -491,6 +491,124 @@ final class RoomCorrectionSeatPresetTests: XCTestCase {
         XCTAssertEqual(try current(me, rig).designID, me.designID)
     }
 
+    private func untilDesigning(_ rig: Rig, line: UInt = #line) async {
+        for _ in 0..<10_000 where !rig.projects.isDesigning { await Task.yield() }
+        XCTAssertTrue(rig.projects.isDesigning, "it never designed", line: line)
+    }
+
+    /// With the flag off a strength change checks nothing new: choosing the same system again, or leaving it and coming
+    /// back, while it designs still installs the design, as before seat presets.
+    func testWithPresetsOffAStrengthChangeSurvivesASystemReselection() async throws {
+        let rig = try makeRig()
+        rig.projects.seatPresetsEnabled = false
+        _ = try await rig.projects.generateDesignOffMain(parameters: rig.parameters)
+        try await rig.projects.deploySelectedDesignOffMain()
+        let home = try XCTUnwrap(rig.profiles.selectedSystemProfileID)
+        let other = rig.profiles.saveCurrentSystemProfile(named: "Other")
+        XCTAssertEqual(rig.profiles.selectSystemProfile(home), .applied)
+        for (strength, visits) in [(0.5, [home]), (0.7, [other, home])] {
+            let before = rig.playing, revision = rig.profiles.systemSwitchRevision
+            let task = Task { @MainActor in try await rig.projects.setCorrectionStrength(strength) }
+            await untilDesigning(rig)
+            for id in visits { _ = await rig.profiles.selectSystemProfileOffMain(id) }
+            XCTAssertNotEqual(rig.profiles.systemSwitchRevision, revision, "it counted as a switch")
+            try await task.value
+            XCTAssertNotEqual(rig.playing, before)
+            XCTAssertEqual(rig.projects.installedDesign?.parameters.strength, strength)
+            XCTAssertEqual(rig.engine.roomCorrectionConfiguration.filter, rig.playing?.filter)
+        }
+    }
+
+    /// Each of three quick changes waits for the one before, and the last one ends with the preset on what plays.
+    func testOverlappingStrengthChangesKeepThePlayingPreset() async throws {
+        let rig = try makeRig()
+        let (me, sofa) = try await makePresets(rig)
+        try await rig.projects.useSeatPreset(id: me.id)
+        let count = rig.projects.designs.count
+        let first = Task { @MainActor in try await rig.projects.setCorrectionStrength(0.5) }
+        await untilDesigning(rig)
+        let second = Task { @MainActor in try await rig.projects.setCorrectionStrength(0.6) }
+        let third = Task { @MainActor in try await rig.projects.setCorrectionStrength(0.7) }
+        for _ in 0..<10_000 where rig.projects.strengthWaiters.count < 2 { await Task.yield() }
+        XCTAssertEqual(rig.projects.strengthWaiters.count, 2, "both wait for the first")
+        try await first.value
+        try await second.value
+        try await third.value
+        XCTAssertFalse(rig.projects.strengthChangeRunning)
+        XCTAssertTrue(rig.projects.strengthWaiters.isEmpty)
+        let moved = try current(me, rig)
+        XCTAssertEqual(rig.projects.seatPresetStatus(moved), .playing)
+        XCTAssertEqual(rig.summary?.seatPresetID, me.id)
+        XCTAssertEqual(rig.design(moved)?.parameters.strength, 0.7)
+        XCTAssertEqual(rig.projects.seatPresetReasons(moved), [])
+        XCTAssertEqual(try current(sofa, rig).designID, sofa.designID)
+        XCTAssertEqual(rig.projects.designs.count, count, "no design is left behind")
+    }
+
+    /// Another Playback System chosen while a change waits: that one gets nothing, and later changes are not held up.
+    func testAWaitingStrengthChangeDoesNotReachAnotherPlaybackSystem() async throws {
+        let rig = try makeRig()
+        let (me, _) = try await makePresets(rig)
+        try await rig.projects.useSeatPreset(id: me.id)
+        let home = try XCTUnwrap(rig.profiles.selectedSystemProfileID)
+        let other = rig.profiles.saveCurrentSystemProfile(named: "Other")
+        try rig.profiles.replaceSelectedSystemRoomCorrection(RoomCorrectionConfiguration(), calibrationSummary: nil)
+        XCTAssertEqual(rig.profiles.selectSystemProfile(home), .applied)
+        let before = rig.playing
+        let first = Task { @MainActor in try await rig.projects.setCorrectionStrength(0.5) }
+        await untilDesigning(rig)
+        let second = Task { @MainActor in try await rig.projects.setCorrectionStrength(0.7) }
+        for _ in 0..<10_000 where rig.projects.strengthWaiters.isEmpty { await Task.yield() }
+        XCTAssertEqual(rig.profiles.selectSystemProfile(other), .applied)
+        try? await first.value
+        await assertThrows({ try await second.value }) {
+            XCTAssertEqual($0 as? RoomCorrectionSeatPresetError, .systemChanged)
+        }
+        XCTAssertNil(rig.playing?.filter)
+        XCTAssertEqual(rig.profiles.selectSystemProfile(home), .applied)
+        XCTAssertEqual(rig.playing, before)
+        try await rig.projects.setCorrectionStrength(0.4)
+        XCTAssertEqual(rig.design(try current(me, rig))?.parameters.strength, 0.4)
+    }
+
+    /// What a failed strength change does after moving the preset: a rename made in between stays.
+    func testARenameDuringAFailingStrengthChangeStays() async throws {
+        let rig = try makeRig()
+        let (me, _) = try await makePresets(rig)
+        try await rig.projects.useSeatPreset(id: me.id)
+        let playing = rig.playing, old = try XCTUnwrap(rig.design(me))
+        let made = try await rig.projects.generateKindDesign(kind: old.effectiveKind, parameters: old.parameters, name: old.name)
+        let own = try await rig.projects.generateKindDesign(kind: old.effectiveKind, parameters: old.parameters, name: old.name)
+        let previous = try XCTUnwrap(rig.projects.moveSeatPreset(from: old, to: own))
+        XCTAssertEqual(try current(me, rig).designID, own.id)
+        try rig.projects.renameSeatPreset(id: me.id, to: "Armchair")
+        rig.projects.putBackSeatPreset(previous, from: made)
+        XCTAssertEqual(try current(me, rig).designID, own.id, "another change's design is not touched")
+        rig.projects.putBackSeatPreset(previous, from: own)
+        let kept = try current(me, rig)
+        XCTAssertEqual(kept.name, "Armchair")
+        XCTAssertEqual(kept.designID, me.designID)
+        XCTAssertEqual(rig.playing, playing)
+        XCTAssertEqual(rig.projects.seatPresetStatus(kept), .playing)
+    }
+
+    /// The same through the action: the deploy fails, and the preset stays with what plays.
+    func testAFailedStrengthChangePutsThePresetBack() async throws {
+        let rig = try makeRig()
+        let (me, _) = try await makePresets(rig)
+        try await rig.projects.useSeatPreset(id: me.id)
+        let playing = rig.playing
+        let task = Task { @MainActor in try await rig.projects.setCorrectionStrength(0.5) }
+        await untilDesigning(rig)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: rig.root.path)
+        await assertThrows({ try await task.value })
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: rig.root.path)
+        XCTAssertEqual(try current(me, rig).designID, me.designID)
+        XCTAssertEqual(rig.playing, playing)
+        XCTAssertEqual(rig.engine.roomCorrectionConfiguration.filter, playing?.filter)
+        XCTAssertEqual(rig.projects.seatPresetStatus(try current(me, rig)), .playing)
+    }
+
     // MARK: Storage
 
     func testPresetsSurviveARelaunchAndAnOlderFileLoads() async throws {
@@ -613,9 +731,124 @@ final class RoomCorrectionSeatPresetTests: XCTestCase {
             Self.analysis(48_000, seat: 2, at: 99), sweep: Self.sweep(48_000), microphone: Self.microphone, name: "Seat 3")
         XCTAssertThrowsError(try service.restore(saved.id)) {
             XCTAssertTrue(($0 as? ConfigurationSnapshotRestoreRefused)?.reasons.contains(
-                .correctionMissing(label: "Room correction filter")) == true, "\($0)")
+                .seatPresetOutOfDate(name: "Just me", reasons: ["A position was added."])) == true, "\($0)")
         }
         XCTAssertEqual(rig.engine.roomCorrectionConfiguration, whole)
+    }
+
+    private func assertRestoreRefused(
+        _ service: ConfigurationSnapshotService, _ id: UUID, _ rig: Rig, says reason: String, line: UInt = #line
+    ) {
+        let live = rig.engine.roomCorrectionConfiguration, stored = rig.playing, summary = rig.summary
+        let count = service.store.snapshots.count
+        XCTAssertThrowsError(try service.restore(id), line: line) {
+            XCTAssertTrue($0.localizedDescription.contains(reason), $0.localizedDescription, line: line)
+        }
+        XCTAssertEqual(rig.engine.roomCorrectionConfiguration, live, "what played keeps playing", line: line)
+        XCTAssertEqual(rig.playing, stored, line: line)
+        XCTAssertEqual(rig.summary, summary, line: line)
+        XCTAssertEqual(service.store.snapshots.count, count, "no 'Before restoring' is left", line: line)
+    }
+
+    /// Snapshots do not carry the strength, so a preset made at another one would play while the slider says otherwise.
+    func testASnapshotWithAPresetOfAnotherStrengthIsRefused() async throws {
+        for multiDAC in [false, true] {
+            flags.setEnabled(multiDAC, for: .multiDAC)
+            let rig = try makeRig()
+            rig.projects.connectSeatPresetLookups()
+            let (me, sofa) = try await makePresets(rig)
+            let service = snapshots(rig)
+            try await rig.projects.useSeatPreset(id: sofa.id)
+            let saved = service.save(named: "Evening")
+            try await rig.projects.useSeatPreset(id: me.id)
+            try await rig.projects.setCorrectionStrength(0.5)
+            try await assertOutOfDate(sofa, rig, says: "strength")
+            assertRestoreRefused(service, saved.id, rig, says: "The correction strength changed.")
+            XCTAssertNil(ConfigurationSnapshotHash.resolve(
+                try XCTUnwrap(saved.correction), engine: rig.engine, profiles: rig.profiles), "nor in a comparison")
+            // Switched off, the page is still at the new strength.
+            try rig.profiles.setSelectedSystemRoomCorrectionEnabled(false)
+            assertRestoreRefused(service, saved.id, rig, says: "The correction strength changed.")
+            try rig.profiles.setSelectedSystemRoomCorrectionEnabled(true)
+            // Back at the strength it was made at, it fits again.
+            try await rig.projects.setCorrectionStrength(1)
+            XCTAssertEqual(service.refusals(for: saved), [])
+            _ = try service.restore(saved.id)
+            let filter = try XCTUnwrap(rig.design(sofa)).deploymentFilter()
+            XCTAssertEqual(rig.engine.roomCorrectionConfiguration.filter, filter)
+        }
+    }
+
+    /// The Playback System can still store such a design (a restore does not replace it, nor does switching it off).
+    func testAStoredPresetDesignOfAnotherStrengthIsRefusedToo() async throws {
+        let rig = try makeRig()
+        rig.projects.connectSeatPresetLookups()
+        let (_, sofa) = try await makePresets(rig)
+        let service = snapshots(rig)
+        try await rig.projects.useSeatPreset(id: sofa.id)
+        let saved = service.save(named: "Evening")
+        try rig.profiles.setSelectedSystemRoomCorrectionEnabled(false)
+        XCTAssertEqual(service.refusals(for: saved), [])
+        try await rig.projects.setCorrectionStrength(0.5)
+        assertRestoreRefused(service, saved.id, rig, says: "The correction strength changed.")
+        _ = try await rig.projects.redesignSeatPreset(id: sofa.id)
+        assertRestoreRefused(service, saved.id, rig, says: "no longer the preset's")
+    }
+
+    private static func arrangement(devices: [String] = ["out"]) -> SystemArrangement {
+        SystemArrangement(
+            outputs: SystemOutputs(group: OutputGroup(
+                members: devices.map { OutputGroupMember(deviceUID: $0, detectedChannelCount: 2, channelsInUse: 2) },
+                leaderUID: devices[0])),
+            layout: .stereo, bass: .fullRange, subwooferCount: 0, speakers: [
+                ArrangedSpeaker(role: .frontLeft, feed: .direct(PhysicalOutputEndpoint(deviceUID: devices[0], channelIndex: 0))),
+                ArrangedSpeaker(role: .frontRight, feed: .direct(PhysicalOutputEndpoint(deviceUID: devices[0], channelIndex: 1)))])
+    }
+
+    /// With an output group the restore brings the snapshot's arrangement, so that is the one the preset must fit.
+    func testARestoreThatBringsItsArrangementIsCheckedAgainstThatOne() async throws {
+        let rig = try makeRig()
+        let plain = try XCTUnwrap(rig.profiles.selectedSystemProfile?.state)
+        var group = plain
+        group.systemArrangement = Self.arrangement(devices: ["out", "second"])
+        rig.profiles.putBackSelectedSystem(group)
+        let (me, sofa) = try await makePresets(rig)
+        try await rig.projects.useSeatPreset(id: sofa.id)
+        let saved = snapshots(rig).save(named: "Group")
+        let correction = try XCTUnwrap(saved.correction)
+        try await rig.projects.useSeatPreset(id: me.id)
+        var state = try XCTUnwrap(rig.profiles.selectedSystemProfile?.state)
+        state.systemArrangement = nil
+        rig.profiles.putBackSelectedSystem(state)
+        let refused = SeatPresetSnapshotMatch.outOfDate(name: "Whole sofa", reasons: ["The speaker arrangement changed."])
+        flags.setEnabled(true, for: .multiDAC)
+        guard case .current? = rig.projects.seatPresetSnapshotMatch(for: correction, restoring: saved.system) else {
+            return XCTFail("the restore puts the group back")
+        }
+        XCTAssertEqual(rig.projects.seatPresetSnapshotMatch(for: correction, restoring: nil), refused, "a comparison does not")
+        flags.setEnabled(false, for: .multiDAC)
+        XCTAssertEqual(rig.projects.seatPresetSnapshotMatch(for: correction, restoring: saved.system), refused)
+    }
+
+    func testASnapshotWithAPresetOfAnotherArrangementIsRefused() async throws {
+        for multiDAC in [false, true] {
+            flags.setEnabled(multiDAC, for: .multiDAC)
+            let rig = try makeRig()
+            rig.projects.connectSeatPresetLookups()
+            let (me, sofa) = try await makePresets(rig)
+            let service = snapshots(rig)
+            try await rig.projects.useSeatPreset(id: sofa.id)
+            let saved = service.save(named: "Evening")
+            try await rig.projects.useSeatPreset(id: me.id)
+            var state = try XCTUnwrap(rig.profiles.selectedSystemProfile?.state)
+            let plain = state
+            state.systemArrangement = Self.arrangement()
+            rig.profiles.putBackSelectedSystem(state)
+            try await assertOutOfDate(sofa, rig, says: "The speaker arrangement changed.")
+            assertRestoreRefused(service, saved.id, rig, says: "The speaker arrangement changed.")
+            rig.profiles.putBackSelectedSystem(plain)
+            XCTAssertEqual(service.refusals(for: saved), [], "put back, it fits again")
+        }
     }
 
     func testAfterARestoreTheSwitchAndTheStrengthActOnWhatPlays() async throws {

@@ -77,13 +77,19 @@ enum RoomCorrectionSeatPresetError: Error, Equatable, LocalizedError {
             return "\"\(name)\" is out of date and was not played: \(reasons.joined(separator: " ")) Redesign it first. "
                 + "The current correction keeps playing."
         case .systemChanged:
-            return "The Playback System or its setup changed while the seat preset was being prepared, so nothing was "
-                + "changed. Try again."
+            return "The Playback System or its setup changed while the correction was being prepared, so what plays was "
+                + "not changed. Try again."
         case .undoUnavailable: return "The earlier correction's design is no longer in this project."
         case .undoOutOfDate:
             return "The measurements or correction settings changed since, so the earlier correction was not put back."
         }
     }
+}
+
+/// What a configuration snapshot's correction is among the seat presets.
+enum SeatPresetSnapshotMatch: Equatable, Sendable {
+    case current(RoomCorrectionConfiguration)
+    case outOfDate(name: String, reasons: [String])
 }
 
 /// How a preset relates to what plays now.
@@ -425,20 +431,48 @@ extension RoomCorrectionProjectController {
     // MARK: Snapshots
 
     /// The stored preset design a configuration snapshot names, so a snapshot taken while one preset played can still
-    /// be restored or compared after a switch to another. Asked only when no playing correction matches. A preset whose
-    /// measurements changed since is not offered, so the restore is refused as with any correction that is gone. The
-    /// output, crossover and strength come with the snapshot itself, so they are not compared with the live ones.
-    func seatPresetCorrection(for reference: ConfigurationSnapshotCorrection) -> RoomCorrectionConfiguration? {
-        guard let source = selectedSystemProject() else { return nil }
-        let sourceID = magnitudeSourceID(of: source)
-        for preset in source.seatPresets ?? [] where source.measurementReasons(preset, sourceID: sourceID).isEmpty {
-            guard let design = source.designs.first(where: { $0.id == preset.designID }),
-                  let configuration = design.deploymentConfiguration else { continue }
-            let hash = seatPresetHashes[design.id] ?? ConfigurationSnapshotHash.hash(configuration)
-            seatPresetHashes[design.id] = hash
-            if hash == reference.sha256, ConfigurationSnapshotHash.reference(of: configuration)?.kind == reference.kind {
-                return configuration
+    /// be restored or compared after a switch to another; nil when it names no preset or names what plays now. A preset
+    /// that no longer fits is named with the reasons, and the restore is refused. The output, crossover and trims come
+    /// with the snapshot, so they are not compared. The strength does not (E30 G41), and the arrangement only with an
+    /// output group: those must be what the design was made at. `restoring` is the snapshot's system; nil, a comparison.
+    func seatPresetSnapshotMatch(
+        for reference: ConfigurationSnapshotCorrection, restoring system: PlaybackSystemState?
+    ) -> SeatPresetSnapshotMatch? {
+        func isNamed(_ configuration: RoomCorrectionConfiguration, hash: String? = nil) -> Bool {
+            guard ConfigurationSnapshotHash.reference(of: configuration)?.kind == reference.kind else { return false }
+            return (hash ?? ConfigurationSnapshotHash.hash(configuration)) == reference.sha256
+        }
+        guard let selected = profiles.selectedSystemProfile else { return nil }
+        let live = profiles.playingCorrection
+        if live.enabled, isNamed(live) { return nil }
+        var refused: SeatPresetSnapshotMatch?
+        if let source = selectedSystemProject() {
+            let sourceID = magnitudeSourceID(of: source)
+            for preset in source.seatPresets ?? [] {
+                guard let design = source.designs.first(where: { $0.id == preset.designID }),
+                      let configuration = design.deploymentConfiguration else { continue }
+                let hash = seatPresetHashes[design.id] ?? ConfigurationSnapshotHash.hash(configuration)
+                seatPresetHashes[design.id] = hash
+                guard isNamed(configuration, hash: hash) else { continue }
+                var reasons = source.measurementReasons(preset, sourceID: sourceID)
+                if everydayEnabled, (design.parameters.strength ?? 1) != correctionStrength {
+                    reasons.append("The correction strength changed.")
+                }
+                let restored = system.flatMap { profiles.arrangementAfterRestoring($0) } ?? selected.state.systemArrangement
+                if let recorded = preset.stamp, recorded.arrangement != SystemCalibrationFingerprint.of(restored) {
+                    reasons.append("The speaker arrangement changed.")
+                }
+                if reasons.isEmpty { return .current(configuration) }
+                refused = .outOfDate(name: preset.name, reasons: reasons)
             }
+        }
+        if let refused { return refused }
+        // A preset's design that only a Playback System still stores: redesigned since, or another system's preset.
+        for profile in profiles.systemProfiles {
+            guard let summary = profile.state.roomCorrectionCalibration, summary.seatPresetID != nil,
+                  isNamed(profile.state.roomCorrection) else { continue }
+            return .outOfDate(name: summary.seatPresetName ?? "Seat preset", reasons: [
+                profile.id == selected.id ? "Its stored design is no longer the preset's." : "It belongs to another Playback System."])
         }
         return nil
     }
@@ -456,7 +490,7 @@ extension RoomCorrectionProjectController {
     /// Nothing is connected with the flag off, so the profile controller then behaves exactly as before.
     func connectSeatPresetLookups() {
         guard seatPresetsEnabled else { return }
-        profiles.storedCorrectionLookup = { [weak self] in self?.seatPresetCorrection(for: $0) }
+        profiles.seatPresetSnapshotLookup = { [weak self] in self?.seatPresetSnapshotMatch(for: $0, restoring: $1) }
         profiles.seatPresetSummaryLookup = { [weak self] in self?.seatPresetSummary(for: $0) }
     }
 
@@ -530,9 +564,11 @@ extension RoomCorrectionProjectController {
         return previous
     }
 
-    func putBackSeatPreset(_ previous: RoomCorrectionSeatPreset?) {
-        guard let previous, seatPresets.contains(where: { $0.id == previous.id }) else { return }
-        try? storeSeatPreset(previous, now: Date())
+    /// Only the design goes back: a rename or another edit made meanwhile stays.
+    func putBackSeatPreset(_ previous: RoomCorrectionSeatPreset?, from new: RoomCorrectionDesign) {
+        guard let previous, var preset = seatPreset(for: new), preset.id == previous.id else { return }
+        preset.designID = previous.designID
+        try? storeSeatPreset(preset, now: Date())
     }
 
     // MARK: Helpers
