@@ -410,7 +410,7 @@ final class StereoPlaybackControlTests: XCTestCase {
         defer { kernel.destroy() }
 
         var graph = N60DSPGraphSnapshotMakeUnity(384_000)
-        // The graph keeps the lane calibration under bypass (parity exception P1) and refuses a zero balance gain, so
+        // The graph keeps the lane calibration under bypass (parity exception P1), so
         // only the program DSP (the 12 dB EQ band) is expected to vanish here.
         graph.bypassed = true
         XCTAssertTrue(
