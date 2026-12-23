@@ -35,7 +35,7 @@
 extern "C" {
 #endif
 
-#define N60_HEADROOM_ABI_VERSION 5 /* 5 (E21 S15 part 3n, G119): n60_headroom_two_band_taps, n60_headroom_deviation_biquad; 4 (E12 S28b1): n60_headroom_weighted_level; 3 (E19 S5): MIMO term and budget; 2 (E9 S7b): N60_HEADROOM_STAGE_LINKWITZ */
+#define N60_HEADROOM_ABI_VERSION 6 /* 6 (E38 S41, G166): n60_headroom_mimo_weights, n60_headroom_evaluate_injected; 5 (E21 S15 part 3n, G119): n60_headroom_two_band_taps, n60_headroom_deviation_biquad; 4 (E12 S28b1): n60_headroom_weighted_level; 3 (E19 S5): MIMO term and budget; 2 (E9 S7b): N60_HEADROOM_STAGE_LINKWITZ */
 
 #define N60_HEADROOM_OK 0
 #define N60_HEADROOM_ERR_ARGUMENT (-1) /* null pointer, bad struct size, bad rate or count */
@@ -173,6 +173,84 @@ int n60_headroom_two_band_taps(const float *params, uint32_t param_count, float 
  * Returns N60_HEADROOM_OK, or N60_HEADROOM_ERR_ARGUMENT for a null pointer.
  */
 int n60_headroom_deviation_biquad(const float *deviation5, float *direct5);
+
+/*
+ * Signals added after the volume and balance (v6, E38 S41, G166). Quiet Zone and an armed routed room treatment add to an
+ * output lane after its gain, balance and trim, so they are not a multiple of what the lane itself carries: a lane at a
+ * very low volume, or silenced by the balance, still plays them. The lane is therefore a sum of
+ *     R(f) = P(f) w_p + A(f) sum_t w_t F_t(f)     what follows the programme (volume and trims scale all of it)
+ *     I(f) = A(f) level                           what does not (an independent source at a fixed absolute level)
+ * with P the lane's own composite gain (`programme`, null when the lane carries nothing; it includes every stage up to the
+ * output), F_t the composite gain of the lane that source t of the treatment listens to (at the point of injection), A the
+ * stages after the injection and `level` the highest absolute amplitude of the independent source (Quiet Zone: a full-scale
+ * anti-noise lane at the inject gain). Magnitudes add, the worst case over phase, as in n60_headroom_mimo_term.
+ *
+ * The weights come from n60_headroom_mimo_weights, one row per frequency of the treatment, and the highest gain is taken
+ * over every row and every grid frequency separately. That is what multiplying the chain peak by n60_headroom_mimo_term
+ * does, so with every F_t and P equal (a centred balance) the result is that product; it is an upper bound otherwise.
+ * When the lane carries no programme, only frequencies up to `feed_max_hz` count: half the treatment's low rate, above
+ * which its resampler lets almost nothing through.
+ *
+ * One trim is taken out of the whole of R, so the feeds must carry the same trim as the lane (or all of them none). An output's
+ * own trim does not lower what comes from another lane's feed: a shell must not set one from this figure when feeds play.
+ *
+ * Trim advice. An output trim scales R only. With C = 10^((ceiling_db - N60_HEADROOM_TRUE_PEAK_MARGIN_DB) / 20):
+ *   - max I <= N60_HEADROOM_INJECTION_MAX_SHARE * C: required_trim_db is the least trim with R + I <= C everywhere, at most
+ *     6.02 dB more than the programme needs by itself; trim_fits = 1.
+ *   - above that share, making room would take most of the programme away for a signal the trim cannot reduce, so
+ *     required_trim_db covers R alone and trim_fits = 0. over_at_trim then says whether the sum still passes the ceiling
+ *     with the trim in place.
+ * Nothing here changes what the graph renders. Control or worker thread only; deterministic; allocates scratch.
+ */
+#define N60_HEADROOM_INJECTION_MAX_SHARE 0.5
+
+typedef struct n60_headroom_injection {
+    uint32_t struct_size;      /* sizeof(n60_headroom_injection) */
+    double level;              /* linear amplitude (>= 0) of the independent source; 0 = none */
+    uint32_t feed_count;       /* sources of the treatment, 0..N60_MIMO_MAX_SOURCES */
+    const n60_headroom_output *feeds; /* feed_count entries; path_count 0 = a feed that carries nothing */
+    int32_t own_feed;          /* the feed that is the lane's own programme (weight column 0), or -1; -1 when the lane is silent */
+    uint32_t weight_rows;      /* rows of `weights`; at least 1 when feed_count > 0 */
+    const double *weights;     /* weight_rows * (feed_count + 1), from n60_headroom_mimo_weights */
+    double feed_max_hz;        /* the highest frequency the treatment plays, from n60_headroom_mimo_weights */
+    uint32_t after_stage_count; /* stages after the injection, 0..64 */
+    const n60_headroom_stage *after_stages;
+} n60_headroom_injection;
+
+typedef struct n60_headroom_injected_result {
+    uint32_t struct_size;      /* sizeof(n60_headroom_injected_result); set by the caller */
+    double peak_gain_db;       /* highest R + I with the present trim taken out of R; -200 when nothing plays */
+    double peak_hz;
+    double programme_peak_db;  /* highest R, the present trim taken out; -200 when nothing plays */
+    double injected_peak_db;   /* highest I; -200 when there is no independent source */
+    double required_trim_db;   /* >= 0, see above */
+    uint32_t trim_fits;
+    uint32_t over_at_trim;     /* 1: R with the present trim plus I passes C by more than 0.05 dB */
+    uint32_t grid_points;
+} n60_headroom_injected_result;
+
+/*
+ * Weights of row `source` of a MIMO stage. `params` is the stage's array in the unrouted layout (see
+ * n60_headroom_mimo_term), 1..N60_MIMO_MAX_SOURCES sources. Each row holds S + 1 values: [0] = |E_ss + e^(-j 2 pi f tau)|
+ * (the lane's own programme with its direct path), [1 + t] = |E_st|. A lane whose own programme is not source s's feed uses
+ * 1 for its programme and |E_ss| for the feed (n60_headroom_evaluate_injected does that when own_feed is -1). The first row is
+ * the direct path alone (1, 0, ...). Rows that another row reaches or passes in every column are left out, because they
+ * cannot set the highest gain. `out_max_hz` is half the low rate (1,378 to 1,500 Hz). Writes at most N60_HEADROOM_MIMO_MAX_ROWS rows. Returns N60_HEADROOM_OK, or
+ * N60_HEADROOM_ERR_ARGUMENT for a null pointer, a bad source, rate or layout, or `capacity_values` below
+ * N60_HEADROOM_MIMO_MAX_ROWS * (S + 1).
+ */
+#define N60_HEADROOM_MIMO_MAX_ROWS 3982u /* 5 Hz to 1,000 Hz in 0.25 Hz steps, plus the direct row */
+int n60_headroom_mimo_weights(double sample_rate, const float *params, uint32_t param_count, uint32_t source,
+                              double *weights, uint32_t capacity_values, uint32_t *out_rows, double *out_max_hz);
+
+/*
+ * Evaluates one output with an injection. `programme` is null for a lane that carries nothing itself (then sample_rate is
+ * the injection's rate); otherwise its ceiling_db and sample_rate are ignored for the arguments here. `trim_db` is the trim
+ * already inside `programme` and the feeds. Returns N60_HEADROOM_OK, N60_HEADROOM_ERR_ARGUMENT or N60_HEADROOM_ERR_STAGE.
+ */
+int n60_headroom_evaluate_injected(double sample_rate, const n60_headroom_output *programme,
+                                   const n60_headroom_injection *injection, double trim_db, double ceiling_db,
+                                   n60_headroom_injected_result *result);
 
 #ifdef __cplusplus
 }

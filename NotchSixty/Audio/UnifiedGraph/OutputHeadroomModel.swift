@@ -63,6 +63,16 @@ struct OutputHeadroom: Equatable, Sendable {
     var currentTrimDB: Double
     /// Names of stages the model could not bound; non-empty means `neededDB` is not trustworthy and Apply skips the output.
     var incomplete: [String]
+    /// E38 S41 (G166): the programme of this output is silent (volume 0, mute, full balance), but something added after the
+    /// volume still plays (Quiet Zone, armed room treatment). A trim measured now would be the added signal's, not the programme's.
+    var programmeIsSilent = false
+    /// The Quiet Zone signal takes so much of the ceiling that no reasonable trim makes room for it (a trim cannot lower
+    /// it), and with the present trim the sum can pass the ceiling. `neededDB` then covers the programme alone.
+    var injectionOverCeiling = false
+    /// `neededDB` covers the programme alone (see above), so Apply may deepen the present trim but never raise it.
+    var needIsProgrammeOnly = false
+    /// An armed room treatment plays here, made from other outputs too: this output's own trim does not lower that part.
+    var includesOtherOutputs = false
 
     var isComplete: Bool { incomplete.isEmpty }
     /// Nothing reaches this output (for example volume 0, mute or a full balance): there is no peak to show.
@@ -70,16 +80,22 @@ struct OutputHeadroom: Equatable, Sendable {
     /// The trim is within 0.05 dB of what the output needs (or above it).
     var isSatisfied: Bool { currentTrimDB <= -neededDB + 0.05 }
     /// With the present trim, a full-scale input would still reach the limiter.
-    var limiterPredicted: Bool { neededDB + currentTrimDB > 0.05 }
+    var limiterPredicted: Bool { neededDB + currentTrimDB > 0.05 || injectionOverCeiling }
+    /// Apply may set this output's trim: the estimate is complete and what it measured follows this output's trim.
+    var acceptsTrim: Bool { isComplete && !isSilent && !programmeIsSilent && !includesOtherOutputs }
     /// The trim Apply sets: the need rounded up to 0.1 dB, never a boost, never below the settings range.
-    var appliedTrimDB: Double { neededDB <= 0.001 ? 0 : max(OutputProtectionSettings.trimRangeDB.lowerBound, -(neededDB * 10).rounded(.up) / 10) }
+    var appliedTrimDB: Double {
+        let trim = neededDB <= 0.001 ? 0 : max(OutputProtectionSettings.trimRangeDB.lowerBound, -(neededDB * 10).rounded(.up) / 10)
+        return needIsProgrammeOnly ? min(trim, currentTrimDB) : trim
+    }
 }
 
 enum HeadroomAssistant {
-    /// Settings with every complete output's trim set from `results`; incomplete and silent outputs keep their trim.
+    /// Settings with every complete output's trim set from `results`; incomplete outputs and those whose programme is silent
+    /// keep their trim, so a trim never comes from an added signal alone.
     static func applying(_ results: [OutputHeadroom], to settings: OutputProtectionSettings) -> OutputProtectionSettings {
         var next = settings
-        for result in results where result.isComplete && !result.isSilent {
+        for result in results where result.acceptsTrim {
             var lane = next.lane(result.lane)
             lane.trimDB = result.appliedTrimDB
             next.set(lane, at: result.lane)
@@ -112,18 +128,32 @@ struct HeadroomModel {
 
     // MARK: Internal description
 
-    private struct Stage {
+    private struct Stage: Equatable {
         var kind: UInt32
         var params: [Float] = []
         var taps: [Float] = []
     }
 
-    private struct Path {
+    private struct Path: Equatable {
         var combine: UInt32
         var stages: [Stage]
     }
 
-    /// A lane is a sum of paths plus stages after the sum. `silent` lanes carry nothing (cleared by a bass manager or route).
+    /// E38 S41 (G166): what is added to a lane after its volume, balance and trim, at its own level. `level` is the amplitude of
+    /// an independent source (Quiet Zone). `feeds` are the lanes an armed routed room treatment listens to (nil = silent),
+    /// with the core's weights of the source that plays on this lane; `ownFeed` is the feed that is this lane's own programme.
+    private struct Injection {
+        var level = 0.0
+        var feeds: [(paths: [Path], tail: [Stage])?] = []
+        var weights: [Double] = []
+        var ownFeed: Int?
+        var feedMaxHz = 0.0
+        /// Stages after the injection (the way crossover, driver FIR and delay).
+        var after: [Stage] = []
+    }
+
+    /// A lane is a sum of paths plus stages after the sum. `silent` lanes carry no programme (volume 0, or cleared by a bass
+    /// manager or route); a silent lane can still have an `injection`.
     private struct Lane {
         var paths: [Path] = [Path(combine: UInt32(N60_HEADROOM_COMBINE_COHERENT), stages: [])]
         var tail: [Stage] = []
@@ -132,8 +162,12 @@ struct HeadroomModel {
         /// Binaural ears: one complete path set per further orientation set (`paths` is set 0). The ear's peak is the highest of
         /// the sets, because a head-tracking blend of two sets never exceeds the larger of the two at any frequency.
         var alternatives: [[Path]] = []
+        var injection: Injection?
+        var playsNothing: Bool { silent && injection == nil }
 
         mutating func append(_ stage: Stage) {
+            injection?.after.append(stage)
+            if silent { return }
             if paths.count == 1 && alternatives.isEmpty { paths[0].stages.append(stage) } else { tail.append(stage) }
         }
 
@@ -167,7 +201,7 @@ struct HeadroomModel {
     // MARK: Walk
 
     func analyse() -> [OutputHeadroom] {
-        let lanes = walk()
+        let lanes = walk(separateInjections: true)
         return (0..<laneCount).map { index in
             let ceiling = ceilingDB(lane: index)
             let trim = trimsDB[index] ?? 0
@@ -177,6 +211,9 @@ struct HeadroomModel {
             }
             let lane = lanes[index]
             var incomplete = lane.incomplete
+            if let injection = lane.injection {
+                return injected(lane, injection, index: index, ceiling: ceiling, trim: trim)
+            }
             if lane.silent {
                 return OutputHeadroom(lane: index, peakGainDB: -200, peakHz: 0, ceilingDB: ceiling, neededDB: 0,
                                       currentTrimDB: trim, incomplete: incomplete.sorted())
@@ -200,12 +237,36 @@ struct HeadroomModel {
         }
     }
 
+    /// An output with an injection: the core adds it to the programme at its own level (`n60_headroom_evaluate_injected`).
+    private func injected(_ lane: Lane, _ injection: Injection, index: Int, ceiling: Double, trim: Double) -> OutputHeadroom {
+        var out = OutputHeadroom(lane: index, peakGainDB: -200, peakHz: 0, ceilingDB: ceiling, neededDB: 0,
+                                 currentTrimDB: trim, incomplete: lane.incomplete.sorted())
+        var worst: n60_headroom_injected_result?
+        for set in lane.silent ? [nil] : ([lane.paths] + lane.alternatives).map(Optional.some) {
+            guard let result = evaluate(programme: set.map { ($0, lane.tail) }, injection: injection, ceiling: ceiling, trim: trim) else {
+                out.incomplete = lane.incomplete.union(["evaluation failed"]).sorted()
+                return out
+            }
+            if worst == nil || result.peak_gain_db > worst!.peak_gain_db { worst = result }
+        }
+        guard let worst else { return out }
+        out.peakGainDB = worst.peak_gain_db
+        out.peakHz = worst.peak_hz
+        out.neededDB = worst.required_trim_db
+        out.programmeIsSilent = lane.silent
+        out.injectionOverCeiling = worst.trim_fits == 0 && worst.over_at_trim == 1
+        out.needIsProgrammeOnly = worst.trim_fits == 0
+        out.includesOtherOutputs = !injection.feeds.isEmpty
+        return out
+    }
+
     /// The total weighted level of the graph (E12 S28b2, blind-listening level match). Sums the pink-noise power of every
     /// output lane that carries sound, relative to a flat unity chain on that lane, so a flat two-lane chain reads 2.0
     /// (twice the one-lane power). `incomplete` names stages the model could not describe: the level is then approximate.
-    /// Electrical model only: no room, no ear.
+    /// Electrical model only: no room, no ear. An injection stays a multiple of the lane here, as before E38 S41: both sides of
+    /// a comparison carry it, and the level match follows the programme.
     func analyseLevel() -> (powerRatio: Double, incomplete: [String])? {
-        let lanes = walk()
+        let lanes = walk(separateInjections: false)
         var total = 0.0
         var incomplete = Set<String>()
         for index in 0..<min(laneCount, lanes.count) {
@@ -238,7 +299,8 @@ struct HeadroomModel {
         return [Int(stage.laneA)]
     }
 
-    private func walk() -> [Lane] {
+    /// `separateInjections` keeps what is added after the volume apart from the programme (`Lane.injection`).
+    private func walk(separateInjections: Bool) -> [Lane] {
         let count = Int(spec.outputChannels)
         var lanes = [Lane](repeating: Lane(), count: count)
         let ordered = spec.stages.enumerated().sorted {
@@ -254,7 +316,7 @@ struct HeadroomModel {
             let p = stage.params
             let selected = self.lanes(of: stage).filter { $0 < count }
             func each(_ add: (Int) -> [Stage]) {
-                for index in selected where !lanes[index].silent { for s in add(index) { lanes[index].append(s) } }
+                for index in selected where !lanes[index].playsNothing { for s in add(index) { lanes[index].append(s) } }
             }
             switch cls {
             case .passive: continue
@@ -269,7 +331,7 @@ struct HeadroomModel {
             case N60_STAGE_GAIN.rawValue, N60_STAGE_OUTPUT_GAIN.rawValue:
                 guard let g = p.first else { continue }
                 // Volume 0, mute or a full balance (E38 G165): the lane carries nothing.
-                if g == 0 { for index in selected { lanes[index].silent = true } } else { each { _ in [Self.gainStage(Double(g))] } }
+                if g == 0 { for index in selected { lanes[index].silent = true; lanes[index].injection = nil } } else { each { _ in [Self.gainStage(Double(g))] } }
             case N60_STAGE_PEQ.rawValue:
                 let stages = Self.peqSpecStages(p)
                 each { _ in stages }
@@ -314,7 +376,7 @@ struct HeadroomModel {
                 }
                 each { _ in s }
             default:
-                boundedGain(kind: kind, params: p, selected: selected, lanes: &lanes)
+                boundedGain(kind: kind, params: p, selected: selected, lanes: &lanes, separateInjections: separateInjections)
             }
         }
         return lanes
@@ -351,10 +413,12 @@ struct HeadroomModel {
     }
 
     /// Worst-case gains of the bounded kinds, derived from their parameters (see the stage documentation in `n60/graph.h`).
-    private func boundedGain(kind: UInt32, params p: [Float], selected: [Int], lanes: inout [Lane]) {
+    private func boundedGain(
+        kind: UInt32, params p: [Float], selected: [Int], lanes: inout [Lane], separateInjections: Bool
+    ) {
         func add(_ linear: Double, to indices: [Int]) {
             guard linear.isFinite, abs(linear - 1) > 1e-9 else { return }
-            for index in indices where !lanes[index].silent { lanes[index].append(Self.gainStage(linear)) }
+            for index in indices where !lanes[index].playsNothing { lanes[index].append(Self.gainStage(linear)) }
         }
         switch kind {
         case N60_STAGE_CROSSTALK.rawValue:
@@ -390,6 +454,16 @@ struct HeadroomModel {
             // Only when authorised: the (at most full-scale) source lane is added at gain dB.
             guard p.count > 2, p[1] == 1 else { return }
             let gain = n60_measure_db_to_gain(Double(min(0, p[2])))
+            // It is added after the volume, balance and trim, so it has a level of its own (E38 S41, G166).
+            if separateInjections {
+                for index in selected {
+                    // The configuration refuses a treatment and Quiet Zone together; their stages after the injection differ.
+                    if lanes[index].injection?.feeds.isEmpty == false { lanes[index].incomplete.insert("Quiet Zone with room treatment") }
+                    if lanes[index].injection == nil { lanes[index].injection = Injection() }
+                    lanes[index].injection!.level += gain
+                }
+                return
+            }
             add(1 + gain, to: selected)
             // It is injected after the volume, so a lane at volume 0 still plays it, and only it (E38 G165).
             for index in selected where lanes[index].silent {
@@ -415,6 +489,12 @@ struct HeadroomModel {
             let sources = Int(p[2]), taps = Int(p[1]), core = 8 + sources + sources * sources * taps
             guard sources >= 1, taps >= 1, p.count == core + 5 * sources else { return }
             let filters = Array(p[0..<core])
+            // Armed ([4]) and not tripped ([5]) it adds a correction made from other lanes, after volume and balance. Unarmed it
+            // adds nothing: the figure then stays the design check's, the programme scaled by the treatment's peak gain.
+            if separateInjections, p[4] == 1, p[5] == 0 {
+                injectTreatment(&lanes, filters: filters, table: Array(p[core...]), selected: selected)
+                return
+            }
             for source in 0..<sources {
                 var targets: [Int] = []
                 for slot in 0..<4 {
@@ -443,6 +523,40 @@ struct HeadroomModel {
             if selected.count > 1, !lanes[selected[1]].silent { side(p[6], 11 + 4 * nA, nB).forEach { lanes[selected[1]].append($0) } }
         default:
             break
+        }
+    }
+
+    /// E38 S41 (G166): every in-band way lane of speaker s gets the correction made from what each source's lane carries now, so a
+    /// side the balance has silenced still counts it. The core supplies the weights (one design per source, shared by its ways).
+    private func injectTreatment(_ lanes: inout [Lane], filters: [Float], table: [Float], selected: [Int]) {
+        let sources = Int(filters[2]), before = lanes
+        let inputs = (0..<sources).map { Int(table[5 * $0]) }
+        guard inputs.allSatisfy({ selected.indices.contains($0) }) else {
+            for index in selected { lanes[index].incomplete.insert("MIMO treatment") }
+            return
+        }
+        let feedLanes = inputs.map { before[selected[$0]] }
+        let feeds = feedLanes.map { $0.silent ? nil : (paths: $0.paths, tail: $0.tail) }
+        let incomplete = feedLanes.reduce(into: Set<String>()) { $0.formUnion($1.incomplete) }
+        for source in 0..<sources {
+            let targets = (0..<4).map { Int(table[5 * source + 1 + $0]) }.filter { selected.indices.contains($0) }.map { selected[$0] }
+            guard !targets.isEmpty else { continue }
+            var rows: UInt32 = 0, maxHz = 0.0
+            var weights = [Double](repeating: 0, count: Int(N60_HEADROOM_MIMO_MAX_ROWS) * (sources + 1))
+            let status = n60_headroom_mimo_weights(
+                spec.sampleRate, filters, UInt32(filters.count), UInt32(source), &weights, UInt32(weights.count), &rows, &maxHz)
+            guard status == N60_HEADROOM_OK else {
+                for index in targets { lanes[index].incomplete.insert("MIMO treatment") }
+                continue
+            }
+            weights.removeLast(weights.count - Int(rows) * (sources + 1))
+            for index in targets {
+                let own = before[index]
+                let isFeed = !own.silent && feeds[source].map { $0.paths == own.paths && $0.tail == own.tail } == true
+                lanes[index].incomplete.formUnion(incomplete)
+                lanes[index].injection = Injection(
+                    feeds: feeds, weights: weights, ownFeed: isFeed ? source : nil, feedMaxHz: maxHz)
+            }
         }
     }
 
@@ -676,41 +790,88 @@ struct HeadroomModel {
         }
     }
 
+    /// One output with something added after its volume (E38 S41); `programme` is nil for a lane that carries nothing itself.
+    private func evaluate(
+        programme: (paths: [Path], tail: [Stage])?, injection: Injection, ceiling: Double, trim: Double
+    ) -> n60_headroom_injected_result? {
+        let storage = CStorage(sampleRate: spec.sampleRate, strict: strict)
+        var own: UnsafePointer<n60_headroom_output>?
+        if let programme {
+            guard let output = storage.output(paths: programme.paths, tail: programme.tail, ceiling: ceiling) else { return nil }
+            own = storage.array([output])
+        }
+        var feeds: [n60_headroom_output] = []
+        for feed in injection.feeds {
+            guard let feed else { feeds.append(storage.silentOutput()); continue }
+            guard let output = storage.output(paths: feed.paths, tail: feed.tail, ceiling: ceiling) else { return nil }
+            feeds.append(output)
+        }
+        guard injection.after.count <= 64 else { return nil }
+        var added = n60_headroom_injection(
+            struct_size: UInt32(MemoryLayout<n60_headroom_injection>.size), level: injection.level,
+            feed_count: UInt32(feeds.count), feeds: storage.array(feeds), own_feed: Int32(injection.ownFeed ?? -1),
+            weight_rows: UInt32(injection.weights.count / (feeds.count + 1)), weights: storage.array(injection.weights),
+            feed_max_hz: injection.feedMaxHz, after_stage_count: UInt32(injection.after.count),
+            after_stages: storage.stages(injection.after))
+        var result = n60_headroom_injected_result()
+        result.struct_size = UInt32(MemoryLayout<n60_headroom_injected_result>.size)
+        return withExtendedLifetime(storage) {
+            n60_headroom_evaluate_injected(spec.sampleRate, own, &added, trim, ceiling, &result) == N60_HEADROOM_OK ? result : nil
+        }
+    }
+
     private func withCOutput<T>(
         paths: [Path], tail: [Stage], ceiling: Double, _ body: (UnsafePointer<n60_headroom_output>) -> T?
     ) -> T? {
-        let lane = (paths: paths, tail: tail)
-        guard (1...64).contains(lane.paths.count), lane.tail.count <= 64 else { return nil }
-        var owned: [UnsafeMutableRawPointer] = []
-        defer { owned.forEach { $0.deallocate() } }
-        func floats(_ values: [Float]) -> UnsafePointer<Float>? {
+        let storage = CStorage(sampleRate: spec.sampleRate, strict: strict)
+        guard var output = storage.output(paths: paths, tail: tail, ceiling: ceiling) else { return nil }
+        return withExtendedLifetime(storage) { withUnsafePointer(to: &output) { body($0) } }
+    }
+
+    /// Owns the C copies of a lane description for the length of one core call.
+    private final class CStorage {
+        private let sampleRate: Double
+        private let strict: Bool
+        private var owned: [UnsafeMutableRawPointer] = []
+
+        init(sampleRate: Double, strict: Bool) {
+            self.sampleRate = sampleRate
+            self.strict = strict
+        }
+
+        deinit { owned.forEach { $0.deallocate() } }
+
+        /// A copy of trivial values; nil when empty.
+        func array<Element>(_ values: [Element]) -> UnsafePointer<Element>? {
             guard !values.isEmpty else { return nil }
-            let buffer = UnsafeMutablePointer<Float>.allocate(capacity: values.count)
+            let buffer = UnsafeMutablePointer<Element>.allocate(capacity: values.count)
             buffer.initialize(from: values, count: values.count)
             owned.append(UnsafeMutableRawPointer(buffer))
             return UnsafePointer(buffer)
         }
-        func cStages(_ stages: [Stage]) -> UnsafePointer<n60_headroom_stage>? {
-            guard !stages.isEmpty else { return nil }
-            let buffer = UnsafeMutablePointer<n60_headroom_stage>.allocate(capacity: stages.count)
-            for (i, s) in stages.enumerated() {
-                (buffer + i).initialize(to: n60_headroom_stage(
-                    kind: s.kind, param_count: UInt32(s.params.count), params: floats(s.params),
-                    tap_count: UInt32(s.taps.count), taps: floats(s.taps)))
-            }
-            owned.append(UnsafeMutableRawPointer(buffer))
-            return UnsafePointer(buffer)
+
+        func stages(_ stages: [Stage]) -> UnsafePointer<n60_headroom_stage>? {
+            array(stages.map {
+                n60_headroom_stage(kind: $0.kind, param_count: UInt32($0.params.count), params: array($0.params),
+                                   tap_count: UInt32($0.taps.count), taps: array($0.taps))
+            })
         }
-        let pathBuffer = UnsafeMutablePointer<n60_headroom_path>.allocate(capacity: lane.paths.count)
-        owned.append(UnsafeMutableRawPointer(pathBuffer))
-        for (i, path) in lane.paths.enumerated() {
-            (pathBuffer + i).initialize(to: n60_headroom_path(
-                combine: path.combine, stage_count: UInt32(path.stages.count), stages: cStages(path.stages)))
+
+        func output(paths: [Path], tail: [Stage], ceiling: Double) -> n60_headroom_output? {
+            guard (1...64).contains(paths.count), tail.count <= 64 else { return nil }
+            let cPaths = array(paths.map {
+                n60_headroom_path(combine: $0.combine, stage_count: UInt32($0.stages.count), stages: stages($0.stages))
+            })
+            return n60_headroom_output(
+                struct_size: UInt32(MemoryLayout<n60_headroom_output>.size), sample_rate: sampleRate, strict: strict ? 1 : 0,
+                path_count: UInt32(paths.count), paths: cPaths, tail_stage_count: UInt32(tail.count),
+                tail_stages: stages(tail), ceiling_db: ceiling)
         }
-        var output = n60_headroom_output(
-            struct_size: UInt32(MemoryLayout<n60_headroom_output>.size), sample_rate: spec.sampleRate,
-            strict: strict ? 1 : 0, path_count: UInt32(lane.paths.count), paths: UnsafePointer(pathBuffer),
-            tail_stage_count: UInt32(lane.tail.count), tail_stages: cStages(lane.tail), ceiling_db: ceiling)
-        return withUnsafePointer(to: &output) { body($0) }
+
+        func silentOutput() -> n60_headroom_output {
+            n60_headroom_output(
+                struct_size: UInt32(MemoryLayout<n60_headroom_output>.size), sample_rate: sampleRate, strict: strict ? 1 : 0,
+                path_count: 0, paths: nil, tail_stage_count: 0, tail_stages: nil, ceiling_db: 0)
+        }
     }
 }
