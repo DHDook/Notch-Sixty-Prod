@@ -1691,4 +1691,82 @@ final class SetupChangeGapTests: XCTestCase {
         XCTAssertEqual([after.levels[70], after.levels[71]], [0.4, 0.6])
         XCTAssertTrue(after.muted.isEmpty)
     }
+
+    // MARK: A sample rate chosen on the Dashboard (E30 S6) on a crossover output
+
+    /// Writes the rate into the device list and reports it, as a DAC does.
+    private final class DashboardRates: OutputSampleRateControlling, @unchecked Sendable {
+        let app: App
+        var atWrite: (() -> Void)?
+        init(_ app: App) { self.app = app }
+        func availableRates(deviceID: AudioDeviceID) throws -> [Double] { [] }
+        func nominalRate(deviceID: AudioDeviceID) throws -> Double {
+            app.catalog.devices.first { $0.deviceID == deviceID }?.nominalSampleRate ?? 0
+        }
+        func setNominalRate(_ rate: Double, deviceID: AudioDeviceID) throws {
+            let write = { [app] in
+                self.atWrite?()
+                app.catalog.devices = app.catalog.devices.map { device in
+                    guard device.deviceID == deviceID else { return device }
+                    return AudioOutputDevice(
+                        deviceID: device.deviceID, uid: device.uid, name: device.name, nominalSampleRate: rate,
+                        availableSampleRateRanges: device.availableSampleRateRanges, outputChannelCount: device.outputChannelCount)
+                }
+                if deviceID == 70 { app.monitor.onSelectedOutputSampleRateChanged?() }
+            }
+            if Thread.isMainThread { write() } else { DispatchQueue.main.sync(execute: write) }
+        }
+        func observeNominalRate(deviceID: AudioDeviceID, handler: @escaping @Sendable () -> Void) -> OutputSampleRateObservation? { nil }
+    }
+
+    func testADashboardRateChangeMutesTheCrossoverOutputUntilTheNewRatePlaysAtEveryRate() async throws {
+        let hardware = Volume()
+        hardware.levels[70] = 0.4
+        let app = try playingActive(on: hardware, recordsMutes: true)
+        let rates = DashboardRates(app)
+        for rate in [44_100, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000, 48_000] as [Double] {
+            var silences: [Bool] = []
+            rates.atWrite = { XCTAssertFalse(hardware.isSilent(70), "faded, not muted, before the rate is written") }
+            hardware.willWrite = { [muteRecords] in
+                silences.append(hardware.isSilent(70))
+                XCTAssertNotNil(SetupMuteRecordStore(url: muteRecords).entries["dac"], "\(rate)")
+            }
+            try await app.engine.changeOutputDeviceRate(rate, deviceID: 70, controller: rates)
+            for _ in 0..<200 where app.engine.lifecycleState != .running || hardware.isSilent(70) {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(app.engine.lifecycleState, .running, "\(rate)")
+            XCTAssertEqual(app.engine.selectedOutputDevice?.nominalSampleRate, rate)
+            XCTAssertEqual(silences, [false, true], "muted once and put back once at \(rate)")
+            XCTAssertEqual(hardware.levels[70], 0.4)
+            XCTAssertEqual(app.engine.speakerRoutingConfiguration, Self.active)
+            assertSettled(app, "\(rate)")
+        }
+    }
+
+    /// The Dashboard's picker stays usable while a setup change has playback stopped.
+    func testADashboardRateChosenDuringASetupChangeEndsWithTheNewSetupPlayingAtThatRate() async throws {
+        let hardware = Volume()
+        hardware.levels[70] = 0.4
+        let app = try playingActive(on: hardware, recordsMutes: true)
+        let rates = DashboardRates(app)
+        app.engine.recovery.groupRateController = rates  // the second device follows the first one's rate
+        var ran = false
+        app.engine.transport.setupChangeStart = { [weak engine = app.engine] stops in
+            guard let engine else { return }
+            XCTAssertTrue(hardware.isSilent(70))
+            try await engine.changeOutputDeviceRate(96_000, deviceID: 70, controller: rates)
+            ran = true
+            XCTAssertTrue(hardware.isSilent(70), "the rate change does not end the change's mute")
+            guard engine.transport.userStops == stops else { return XCTFail("counted as a Stop") }
+            try engine.start()
+        }
+        let result = await app.profiles.commit(Self.toGroup)
+        XCTAssertEqual(result.outcome, .committed)
+        XCTAssertTrue(ran)
+        XCTAssertEqual(app.engine.lifecycleState, .running)
+        XCTAssertEqual(app.engine.selectedOutputDevice?.nominalSampleRate, 96_000)
+        XCTAssertEqual(hardware.levels[70], 0.4)
+        assertSettled(app, "rate chosen in the gap")
+    }
 }
