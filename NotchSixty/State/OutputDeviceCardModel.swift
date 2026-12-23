@@ -1,9 +1,10 @@
 import Foundation
 
-/// E30 S6 (`e30.everyday`): what the Speakers page's Output device card shows. Pure, so it is tested without a device.
+/// E30 S6 (`e30.everyday`): what the Speakers page's Output device card says about the output's rate, and
+/// which rates the Dashboard's rate picker offers (the only place to choose one). Pure, so it is tested without a device.
 struct OutputDeviceCardModel: Equatable {
-    /// Rates the picker offers: the device's own, at most 384 kHz, that every other device of the setup can run too. The
-    /// current rate is always there, even when it is one the app does not support, so the picker never shows a wrong one.
+    /// Rates the Dashboard's picker offers: the device's own, at most 384 kHz, that every other device of the setup can run
+    /// too. The current rate is always there, even when it is one the app does not support, so the picker never shows a wrong one.
     var pickerRates: [Double]
     /// Rates to offer as buttons when the device is above 384 kHz, best first; empty otherwise.
     var switchRates: [Double]
@@ -75,6 +76,12 @@ struct OutputDeviceCardModel: Equatable {
         }
         if let current, current > maximum { out.insert(current) }
         return out.sorted()
+    }
+
+    /// The Dashboard picker's help: why rates are left out, where some are.
+    var pickerHelp: String {
+        (["The output device's sample rate. Notch Sixty never changes it on its own."] + [companionNote, unsupportedNote].compactMap { $0 })
+            .joined(separator: " ")
     }
 
     /// "48 kHz", with "(not supported)" above the maximum.

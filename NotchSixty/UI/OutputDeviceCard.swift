@@ -1,8 +1,9 @@
 import SwiftUI
 
-/// E30 S6 (`e30.everyday`): the Speakers page's "Output device" card: the output's sample rate and physical format. It uses the
-/// Dashboard's rate model and the engine's one route for a chosen rate, so both pickers do the same thing. Which device plays
-/// is chosen on the Dashboard. The row wraps (AGENTS.md section 13).
+/// E30 S6 (`e30.everyday`): the Speakers page's "Output device" card: the output's sample rate as text, its physical format,
+/// and a way out of a rate above 384 kHz. The device and its rate are chosen on the Dashboard only (owner, 23 Dec 2026); the
+/// switch buttons use the Dashboard's rate model and the engine's one route for a chosen rate. The row wraps (AGENTS.md
+/// section 13).
 struct OutputDeviceCard: View {
     var engine: AudioIOEngine
     var formatControl: any OutputFormatControlling
@@ -74,26 +75,15 @@ struct OutputDeviceCard: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         ForEach([model.unsupportedNote, model.companionNote, model.followingNote].compactMap { $0 }, id: \.self) { note($0) }
-        note("Notch Sixty plays at the device's own rate and never converts it. While playing, a change fades out and back in.")
+        note("Notch Sixty plays at the device's own rate and never converts it. Choose the rate on the Dashboard.")
     }
 
     @ViewBuilder
     private func controls(_ model: OutputDeviceCardModel) -> some View {
-        HStack(spacing: DesignSpacing.xs.pt) {
-            Text("Sample rate").fixedSize()
-            Picker("Sample rate", selection: Binding(
-                get: { rateModel.current ?? 0 },
-                set: { rateModel.choose($0) }
-            )) {
-                if rateModel.current == nil { Text("Unknown").tag(0.0) }
-                ForEach(model.pickerRates, id: \.self) { Text(OutputDeviceCardModel.pickerLabel($0)).tag($0) }
-            }
-            .labelsHidden()
+        Text("Sample rate: \(rateModel.current.map(OutputDeviceCardModel.pickerLabel) ?? "unknown")")
+            .textSelection(.enabled)
             .fixedSize()
-            .disabled(model.pickerRates.isEmpty || busy)
-            .accessibilityLabel("Device sample rate")
-            .accessibilityIdentifier("speakers.outputRate")
-        }
+            .accessibilityIdentifier("speakers.outputRateReadout")
         OutputFormatPicker(
             engine: engine, control: formatControl, liveRate: rateModel.current, rateIsChanging: rateModel.isSetting)
     }
