@@ -1581,13 +1581,14 @@ final class ProductProfileController: ObservableObject {
             // E39 S6d: a changed crossover stops playback before anything of the new system is set.
             let system = selectedSystemProfile.flatMap { hardwareMappingRequirement(for: $0.id) == nil ? $0.state : nil }
             // An output change is refused while playing, so it must not be what a stop makes possible.
-            if let associated = system?.associatedOutputUID, !ignoresAssociatedOutput(),
+            if let associated = system.flatMap(outputToSelect), !ignoresAssociatedOutput(),
                associated != engine.routeConfiguration.selectedOutputUID, engine.lifecycleState != .idle {
                 try applySelectedLayersInBatch()
                 return
             }
             try engine.stoppingForCrossoverChange(
-                to: system.map(\.activeSpeakerRouting) ?? engine.speakerRoutingConfiguration
+                to: system.map(\.activeSpeakerRouting) ?? engine.speakerRoutingConfiguration,
+                groupChanges: system.map(changesOutputGroup) ?? false
             ) { try engine.batchingGraphPublishes { try applySelectedLayersInBatch() } }
         } catch let failure as GraphPublishBatchFailure {
             try? engine.batchingGraphPublishes {
@@ -1735,6 +1736,7 @@ final class ProductProfileController: ObservableObject {
         guard let profile = systemProfiles.first(where: { $0.id == id }) else {
             return .notFound
         }
+        if let refusal = setupChangeRefusal() { return .refused(refusal) }
         if hardwareMappingRequirement(for: profile.id) != nil {
             // Safe-select the restored profile so the user can inspect/remap
             // it, but do not activate any imported hardware-domain state.
@@ -1763,6 +1765,7 @@ final class ProductProfileController: ObservableObject {
 
     @discardableResult
     func saveCurrentSystemProfile(named proposedName: String) -> UUID {
+        if let selectedSystemProfileID, setupChangeRefusal() != nil { return selectedSystemProfileID }
         let profile = PlaybackSystemProfile(
             name: uniqueSystemName(proposedName),
             state: systemStateForSaving()
@@ -1781,7 +1784,7 @@ final class ProductProfileController: ObservableObject {
 
     func overwriteSelectedSystemProfile() {
         guard let selectedSystemProfileID,
-              let index = systemProfiles.firstIndex(where: { $0.id == selectedSystemProfileID }) else { return }
+              let index = systemProfiles.firstIndex(where: { $0.id == selectedSystemProfileID }), setupChangeRefusal() == nil else { return }
         // E39 S6d (G67): the engine holds none of this system while its crossover is not loaded, so there is nothing to save.
         if let block = storedCrossoverBlock {
             lastErrorDescription = block.localizedDescription
@@ -1908,6 +1911,7 @@ final class ProductProfileController: ObservableObject {
               let index = systemProfiles.firstIndex(where: { $0.id == selectedSystemProfileID }) else {
             throw ProductProfileError.selectedSystemProfileRequired
         }
+        try engine.requireNoSetupChange()
         // E39 S6d (G68): refused whole while the stored crossover is not loaded; see `storedCrossoverBlock`.
         if !removingMissingCrossover, let block = storedCrossoverBlock { throw block }
         if let configuration { try configuration.validateStructure() }
@@ -1950,7 +1954,11 @@ final class ProductProfileController: ObservableObject {
               let index = systemProfiles.firstIndex(where: { $0.id == selectedSystemProfileID }) else {
             throw ProductProfileError.selectedSystemProfileRequired
         }
-        if !removingMissingCrossover { try requireCrossoverKept(by: configuration) }
+        try engine.requireNoSetupChange()
+        if !removingMissingCrossover {
+            try requireCrossoverKept(by: configuration)
+            try loadStoredSystemBeforeEdit()
+        }
         let previousEngineConfiguration = engine.speakerRoutingConfiguration
         let previousState = systemProfiles[index].state
         do {
@@ -1989,6 +1997,28 @@ final class ProductProfileController: ObservableObject {
         try persistThrowing()
     }
 
+    /// E39 S6f: the one profile write of a setup change (`commit`). A failed write puts the earlier state back in memory,
+    /// unless `keepOnFailure` (an undo, where the file could not follow what the engine already holds).
+    func storeSelectedSystemState(_ state: PlaybackSystemState, keepOnFailure: Bool = false) throws {
+        try storeSystemState(state, for: selectedSystemProfileID, keepOnFailure: keepOnFailure)
+    }
+
+    func storeSystemState(_ state: PlaybackSystemState, for id: UUID?, keepOnFailure: Bool) throws {
+        guard let index = systemProfiles.firstIndex(where: { $0.id == id }) else {
+            throw ProductProfileError.selectedSystemProfileRequired
+        }
+        let previous = systemProfiles[index].state
+        guard previous != state else { return }
+        systemProfiles[index].state = state
+        do {
+            try engine.observeSetupWrite("profile file")
+            try persistThrowing()
+        } catch {
+            if !keepOnFailure { systemProfiles[index].state = previous }
+            throw error
+        }
+    }
+
     /// Puts back what the selected system stored before a snapshot restore that failed.
     func putBackSelectedSystem(_ stored: PlaybackSystemState) {
         guard let index = systemProfiles.firstIndex(where: { $0.id == selectedSystemProfileID }),
@@ -2004,6 +2034,7 @@ final class ProductProfileController: ObservableObject {
               let index = systemProfiles.firstIndex(where: { $0.id == selectedSystemProfileID }) else {
             throw ProductProfileError.selectedSystemProfileRequired
         }
+        try engine.requireNoSetupChange()
         // E39 S6d (G68): refused whole while the stored crossover is not loaded; see `storedCrossoverBlock`.
         if let block = storedCrossoverBlock { throw block }
         if configuration?.enabled == true {
@@ -2060,6 +2091,7 @@ final class ProductProfileController: ObservableObject {
               let index = systemProfiles.firstIndex(where: { $0.id == selectedSystemProfileID }) else {
             throw ProductProfileError.selectedSystemProfileRequired
         }
+        try engine.requireNoSetupChange()
         // E39 S6d (G68): refused whole while the stored crossover is not loaded; see `storedCrossoverBlock`.
         if let block = storedCrossoverBlock { throw block }
         if configuration?.enabled == true {
@@ -2163,6 +2195,7 @@ final class ProductProfileController: ObservableObject {
               let index = systemProfiles.firstIndex(where: { $0.id == selectedSystemProfileID }) else {
             throw ProductProfileError.selectedSystemProfileRequired
         }
+        try engine.requireNoSetupChange()
         // E39 S6d (G68): refused whole while the stored crossover is not loaded; see `storedCrossoverBlock`.
         if let block = storedCrossoverBlock { throw block }
         try configuration.validateStructure()
@@ -2189,6 +2222,7 @@ final class ProductProfileController: ObservableObject {
               let index = systemProfiles.firstIndex(where: { $0.id == selectedSystemProfileID }) else {
             throw ProductProfileError.selectedSystemProfileRequired
         }
+        try engine.requireNoSetupChange()
         // E39 S6d: the stored bass management belongs to the crossover that is not loaded; the engine's does not.
         if let block = storedCrossoverBlock { throw block }
         if let outputDeviceProfile = systemProfiles[index].state.outputDeviceProfile,
@@ -2274,6 +2308,7 @@ final class ProductProfileController: ObservableObject {
               let index = systemProfiles.firstIndex(where: { $0.id == selectedSystemProfileID }) else {
             throw ProductProfileError.selectedSystemProfileRequired
         }
+        try engine.requireNoSetupChange()
         if let summary, summary.schemaVersion != RoomCorrectionCalibrationSummary.currentSchemaVersion {
             throw ProductProfileError.roomCorrectionCalibrationVersion(summary.schemaVersion)
         }
@@ -2323,7 +2358,7 @@ final class ProductProfileController: ObservableObject {
     }
 
     func deleteSelectedSystemProfile() {
-        guard let selectedSystemProfileID else { return }
+        guard let selectedSystemProfileID, setupChangeRefusal() == nil else { return }
         systemProfiles.removeAll { $0.id == selectedSystemProfileID }
         hardwareMappingRequirements.removeAll {
             $0.systemProfileID == selectedSystemProfileID
@@ -2340,6 +2375,16 @@ final class ProductProfileController: ObservableObject {
     func reportRestartFailure(_ error: Error) {
         undoSystemVolumeAfterRefusedStart()  // E30 S5
         lastErrorDescription = error.localizedDescription
+    }
+
+    /// E39 S6f: a setup change was refused or undone. No start is involved, so a restored volume stays (E30 S5).
+    func reportSetupFailure(_ error: Error) { lastErrorDescription = error.localizedDescription }
+
+    /// Shows and returns why the selected system cannot be changed while a setup change starts playback again.
+    private func setupChangeRefusal() -> String? {
+        guard engine.transport.setupChangeRunning else { return nil }
+        reportSetupFailure(SpeakerSetupRefusal.changeRunning)
+        return lastErrorDescription
     }
 
     func captureContentState() -> ContentPresetState {
@@ -2487,6 +2532,7 @@ final class ProductProfileController: ObservableObject {
               let index = systemProfiles.firstIndex(where: { $0.id == selectedSystemProfileID }) else {
             throw ProductProfileError.selectedSystemProfileRequired
         }
+        try engine.requireNoSetupChange()
         let previous = systemProfiles[index].state.systemArrangement
         systemProfiles[index].state.systemArrangement = arrangement
         do { try persistThrowing() } catch {
@@ -2542,10 +2588,11 @@ final class ProductProfileController: ObservableObject {
     }
 
     private func applySystemState(_ state: PlaybackSystemState, profileName: String) throws {
+        try engine.requireNoSetupChange()
         let previous = captureSystemState()
         let previousOutputUID = engine.routeConfiguration.selectedOutputUID
         do {
-            if !ignoresAssociatedOutput(), let associated = state.associatedOutputUID,
+            if !ignoresAssociatedOutput(), let associated = outputToSelect(state),
                associated != engine.routeConfiguration.selectedOutputUID {
                 guard engine.lifecycleState == .idle else {
                     throw ProductProfileError.outputChangeRequiresIdle(profile: profileName)
@@ -2554,10 +2601,12 @@ final class ProductProfileController: ObservableObject {
             }
             // E31 S7 part 2b (G28): the whole switch, and a refusal's rollback, is one faded publish. E39 S6d: a changed
             // crossover stops playback first and starts it again once the new system, or the rollback, is in place.
-            try engine.stoppingForCrossoverChange(to: state.activeSpeakerRouting) {
+            try engine.stoppingForCrossoverChange(
+                to: state.activeSpeakerRouting, groupChanges: changesOutputGroup(state)
+            ) {
                 try engine.batchingGraphPublishes {
                     do { try applySystemEngineState(state) } catch {
-                        try? applySystemEngineState(previous, bestEffort: true)
+                        _ = try? applySystemEngineState(previous, bestEffort: true)
                         throw error
                     }
                 }
@@ -2571,8 +2620,10 @@ final class ProductProfileController: ObservableObject {
             }
             // A refused output, or a batch whose publish failed (the old graph still renders): put the engine state back.
             // After an in-batch rollback this is a no-op.
-            try? engine.batchingGraphPublishes { try applySystemEngineState(previous, bestEffort: true) }
-            throw error
+            let lost = (try? engine.batchingGraphPublishes {
+                try applySystemEngineState(previous, bestEffort: true)
+            }) ?? []
+            throw namingPartsNotRestored(lost, after: error)
         }
     }
 
@@ -2580,8 +2631,14 @@ final class ProductProfileController: ObservableObject {
     /// configuration snapshot restore). Validates first, then sets each domain through its validated setter. Its callers
     /// run it inside `AudioIOEngine.batchingGraphPublishes` (E31 S7 part 2b, G28), so the setters' publishes become one
     /// faded publish of the final graph. `bestEffort` is the rollback: no validation, and a refused setter
-    /// does not stop the ones after it. Never selects an output and never reads or sets an arm.
-    func applySystemEngineState(_ state: PlaybackSystemState, bestEffort: Bool = false) throws {
+    /// does not stop the ones after it; the names of the refused ones are returned. Never selects an output and never reads
+    /// or sets an arm. `setupChange` (E39 S6f) is `commit`: the profile and headphone parts that stay are not taken out on
+    /// the way, the bass switch goes on before the routing and off after it, and a routing change on a running session is
+    /// set live.
+    @discardableResult
+    func applySystemEngineState(
+        _ state: PlaybackSystemState, bestEffort: Bool = false, setupChange: Bool = false
+    ) throws -> [String] {
         // E39 S5 (G7): the stored group (arrangement, else routing) is the transport's; the engine ignores it with the flag off.
         engine.setOutputGroup(state.systemArrangement?.outputs.group ?? state.speakerRouting?.outputGroup)
         if !bestEffort {
@@ -2602,35 +2659,67 @@ final class ProductProfileController: ObservableObject {
                 )
             }
         }
-        func step(_ body: () throws -> Void) throws {
-            if bestEffort { try? body() } else { try body() }
+        var refused: [String] = []
+        func step(_ name: String, _ body: () throws -> Void) throws {
+            do {
+                try engine.observeSetupWrite(name)
+                try body()
+                refused.removeAll { $0 == name }
+            } catch {
+                guard bestEffort else { throw error }
+                if !refused.contains(name) { refused.append(name) }
+            }
         }
         let playback = state.playback.applying(to: engine.playbackControlConfiguration)
         let gain = state.composingGain(over: engine.gainConfiguration)
         // Remove the previous system's semantic routing contract before
         // applying bass/routing state owned by the target system. The target
         // profile is reinstalled only after its bass-management dependency.
-        try step { try engine.replaceHeadphoneDeviceProfileConfiguration(nil) }
-        try step { try engine.replaceOutputDeviceProfileConfiguration(nil) }
+        if !setupChange || state.headphoneDeviceProfile != engine.headphoneDeviceProfileConfiguration {
+            try step("headphone profile") { try engine.replaceHeadphoneDeviceProfileConfiguration(nil) }
+        }
+        if !setupChange || state.outputDeviceProfile != engine.outputDeviceProfileConfiguration {
+            try step("speaker output profile") { try engine.replaceOutputDeviceProfileConfiguration(nil) }
+        }
         // E39 S6d: the routing goes from the old one to the new one in one step, after the bass switch it depends on; a
         // legacy routing needs it out of the way first. A changed crossover never gets here with its session running.
         let legacyOwnsOutputs = state.outputRouting?.enabled == true
         if legacyOwnsOutputs { engine.restoreSpeakerRoutingConfiguration(nil) }
-        try step { try engine.replaceMultiOutputRoutingConfiguration(state.outputRouting) }
-        try step {
+        try step("physical output routing") { try engine.replaceMultiOutputRoutingConfiguration(state.outputRouting) }
+        try step("driver processing") {
             try engine.replaceSpeakerDriverProcessingConfiguration(
                 state.speakerDriverProcessing ?? SpeakerDriverProcessingConfiguration()
             )
         }
-        try step { try engine.replacePlaybackControlConfiguration(playback) }
-        try step { try engine.replaceBassManagementConfiguration(state.bassManagement) }
-        if !legacyOwnsOutputs { engine.restoreSpeakerRoutingConfiguration(state.speakerRouting) }
-        try step { try engine.replaceOutputDeviceProfileConfiguration(state.outputDeviceProfile) }
-        try step { try engine.replaceGainConfiguration(gain) }
-        try step { try engine.replaceRoomCorrectionConfiguration(state.roomCorrection) }
-        try step { try engine.replaceSpeakerIRConfiguration(state.speakerIR) }
-        try step { try engine.replaceHeadphoneDeviceProfileConfiguration(state.headphoneDeviceProfile) }
-        try step { try applyStoredArrangement(state) }
+        try step("playback controls") { try engine.replacePlaybackControlConfiguration(playback) }
+        let bassOffLast = setupChange && !state.bassManagement.enabled
+        let bassBefore = engine.bassManagementConfiguration.enabled
+        if !bassOffLast {
+            try step("bass management") { try engine.replaceBassManagementConfiguration(state.bassManagement) }
+        }
+        if !legacyOwnsOutputs {
+            try step("speaker wiring and crossover") {
+                let changes = state.speakerRouting != engine.speakerRoutingConfiguration
+                    || bassBefore != state.bassManagement.enabled
+                if setupChange, changes, engine.transportSessionBuilt || !bestEffort {
+                    try engine.setSetupRouting(state.speakerRouting, bassOn: state.bassManagement.enabled)
+                } else {
+                    engine.restoreSpeakerRoutingConfiguration(state.speakerRouting)
+                }
+            }
+        }
+        if bassOffLast {
+            try step("bass management") { try engine.replaceBassManagementConfiguration(state.bassManagement) }
+        }
+        try step("speaker output profile") { try engine.replaceOutputDeviceProfileConfiguration(state.outputDeviceProfile) }
+        try step("gain") { try engine.replaceGainConfiguration(gain) }
+        try step("room correction") { try engine.replaceRoomCorrectionConfiguration(state.roomCorrection) }
+        try step("speaker impulse response") { try engine.replaceSpeakerIRConfiguration(state.speakerIR) }
+        try step("headphone profile") {
+            try engine.replaceHeadphoneDeviceProfileConfiguration(state.headphoneDeviceProfile)
+        }
+        try step("speaker arrangement") { try applyStoredArrangement(state) }
+        return refused
     }
 
     /// E25 S8c: the stored arrangement (migrated from older profiles) is compiled
@@ -2722,6 +2811,7 @@ final class ProductProfileController: ObservableObject {
         guard engine.lifecycleState == .idle else {
             throw ProductProfileError.backupRestoreRequiresIdle
         }
+        try engine.requireNoSetupChange()
         try snapshot.validate()
         guard snapshot.systemProfiles.allSatisfy({
             Self.storedSystemTopologyIsValid($0.state)

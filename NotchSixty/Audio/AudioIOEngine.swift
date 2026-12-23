@@ -1009,7 +1009,7 @@ final class AudioIOEngine {
         }
     }
 
-    func selectOutput(uid: String?) throws {
+    func selectOutput(uid: String?) throws { try requireNoSetupChange()
         if processingOffHoldBuilt { return try rebuildingProcessingOffHold { try selectOutput(uid: uid) } }  // E38 I6 fix
         guard lifecycle.state == .idle else { return }
         guard let uid else {
