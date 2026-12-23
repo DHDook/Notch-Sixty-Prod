@@ -260,7 +260,7 @@ struct ProductionDashboardView: View {
             if let error = engine.lastErrorDescription {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
-                    .textSelection(.enabled)
+                    .selectableText(error)
             }
         }
         .padding(DesignSpacing.m.pt)

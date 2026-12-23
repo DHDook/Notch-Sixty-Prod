@@ -25,7 +25,7 @@ struct BRIRCaptureSheet: View {
             content
             if let problem = flow.problem {
                 Label(problem, systemImage: "exclamationmark.triangle.fill")
-                    .font(DesignType.label.font).foregroundStyle(StatusLevel.problem.color).textSelection(.enabled)
+                    .font(DesignType.label.font).foregroundStyle(StatusLevel.problem.color).selectableText(problem)
             }
             footer
         }

@@ -8,9 +8,16 @@ struct ProductionPlaybackControlsRow: View {
     @AppStorage(OutputSelectionMode.defaultsKey) private var storedOutputMode = OutputSelectionMode.fixed.rawValue
     @State private var actionError: String?
     @State private var rateModel: OutputSampleRatePickerModel
+    /// A rate change is taking long enough to say so.
+    @State private var showsRateChanging = false
+    private let followsPlayerRate: () -> Bool
 
-    init(engine: AudioIOEngine, rateModel: OutputSampleRatePickerModel = OutputSampleRatePickerModel()) {
+    init(
+        engine: AudioIOEngine, rateModel: OutputSampleRatePickerModel = OutputSampleRatePickerModel(),
+        followsPlayerRate: @escaping () -> Bool = { UserDefaultsRateFollowingStore().isEnabled }
+    ) {
         self.engine = engine
+        self.followsPlayerRate = followsPlayerRate
         _rateModel = State(initialValue: rateModel)
     }
 
@@ -41,6 +48,7 @@ struct ProductionPlaybackControlsRow: View {
                     balanceAndMono
                 }
             }
+            if FeatureFlags().isEnabled(.everyday) { rateNotices }
             if let rateError = rateModel.error {
                 Label(rateError, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                     .accessibilityIdentifier("dashboard.rateError")
@@ -56,6 +64,11 @@ struct ProductionPlaybackControlsRow: View {
             if FeatureFlags().isEnabled(.everyday) { rateModel.route = engine.userRateRoute }  // E30 S6: fades a playing change
             rateModel.bind(deviceID: engine.selectedOutputDevice?.deviceID)
         }
+        .task(id: rateModel.isSetting) {
+            showsRateChanging = false
+            guard rateModel.isSetting, (try? await Task.sleep(for: .seconds(0.6))) != nil else { return }
+            showsRateChanging = true
+        }
         .onChange(of: rateModel.current) { _, rate in
             if FeatureFlags().isEnabled(.everyday) { engine.followStoppedDeviceRate(rate) }
         }
@@ -64,11 +77,7 @@ struct ProductionPlaybackControlsRow: View {
     /// The device's nominal sample rate. Disabled with no output, while the engine is reconfiguring or recovering, and while a
     /// change is being applied; the engine's rate listener does the rebuild.
     private var ratePicker: some View {
-        let state = engine.lifecycleState
-        let choice = Self.rateChoice(engine: engine, rateModel: rateModel)
-        // E30 S6: also after a failed start, which another rate may cure.
-        let settled = [.idle, .running].contains(state) || (state == .failed && FeatureFlags().isEnabled(.everyday))
-        let busy = !settled || rateModel.isSetting
+        let choice = Self.rateChoice(engine: engine, rateModel: rateModel, followsPlayerRate: followsPlayerRate())
         return Picker("Output sample rate", selection: Binding(
             get: { rateModel.current ?? 0 },
             set: { rateModel.choose($0) }
@@ -78,21 +87,61 @@ struct ProductionPlaybackControlsRow: View {
         }
         .labelsHidden()
         .fixedSize()
-        .disabled(engine.selectedOutputDevice == nil || choice.rates.isEmpty || busy)
+        .disabled(engine.selectedOutputDevice == nil || rateModel.displayedRates.isEmpty || rateBusy)
         .help(choice.help)
         .accessibilityLabel("Output sample rate")
         .accessibilityIdentifier("dashboard.outputRate")
     }
 
+    private var rateBusy: Bool {
+        let state = engine.lifecycleState
+        // E30 S6: also after a failed start, which another rate may cure.
+        let settled = [.idle, .running].contains(state) || (state == .failed && FeatureFlags().isEnabled(.everyday))
+        return !settled || rateModel.isSetting
+    }
+
+    /// E30 S7: why the output cannot play above 384 kHz, with the rates to switch to, and a word while a slow device changes
+    /// its rate with the sound off. The text wraps, and the buttons go below each other when narrow.
+    @ViewBuilder private var rateNotices: some View {
+        if let choice = OutputRateChoiceModel.make(engine: engine, rateModel: rateModel), let warning = choice.warning {
+            Label(warning, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("dashboard.rateWarning")
+            if !choice.switchRates.isEmpty {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: DesignSpacing.s.pt) { switchButtons(choice.switchRates) }
+                    VStack(alignment: .leading, spacing: DesignSpacing.s.pt) { switchButtons(choice.switchRates) }
+                }
+            }
+        }
+        if showsRateChanging {
+            Text(engine.lifecycleState == .running
+                 ? "Changing the sample rate. The sound is off until the device is ready." : "Changing the sample rate.")
+                .font(DesignType.caption.font).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("dashboard.rateChanging")
+        }
+    }
+
+    private func switchButtons(_ rates: [Double]) -> some View {
+        ForEach(rates, id: \.self) { rate in
+            Button("Switch to \(OutputRateChoiceModel.label(rate))") { rateModel.choose(rate) }
+                .buttonStyle(.glass)
+                .disabled(rateModel.rates.isEmpty || rateBusy)
+                .accessibilityIdentifier("dashboard.switchRate.\(Int(rate))")
+        }
+    }
+
     /// The rates offered, their labels and the help text. With `e30.everyday` on, rates another
     /// device of the setup cannot run are left out and the help says why.
-    static func rateChoice(engine: AudioIOEngine, rateModel: OutputSampleRatePickerModel) -> (rates: [Double], label: (Double) -> String, help: String) {
-        guard FeatureFlags().isEnabled(.everyday), let device = engine.selectedOutputDevice else {
+    static func rateChoice(
+        engine: AudioIOEngine, rateModel: OutputSampleRatePickerModel, followsPlayerRate: Bool = false
+    ) -> (rates: [Double], label: (Double) -> String, help: String) {
+        guard FeatureFlags().isEnabled(.everyday),
+              let model = OutputRateChoiceModel.make(engine: engine, rateModel: rateModel, followsPlayerRate: followsPlayerRate) else {
             return (rateModel.displayedRates, OutputSampleRateList.label, "The output device's sample rate. Notch Sixty never changes it on its own.")
         }
-        let model = OutputDeviceCardModel.make(
-            device: device, rates: rateModel.rates, current: rateModel.current, companions: engine.outputRateCompanions)
-        return (model.pickerRates, OutputDeviceCardModel.pickerLabel, model.pickerHelp)
+        return (model.pickerRates, OutputRateChoiceModel.pickerLabel, model.pickerHelp)
     }
 
     /// The rate picker with a visible "Rate" label styled like "Output" (owner, 12 Dec 2026).

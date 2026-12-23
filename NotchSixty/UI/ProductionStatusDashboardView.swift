@@ -114,7 +114,9 @@ extension DashboardInputs {
                 intervalMonths: CorrectionFreshnessSettings.months(), now: now).note
         }
         i.acousticsStatus = acousticsStatus
-        i.lastError = engine.lastErrorDescription
+        // The Playback row explains a refused rate and offers the way out, so it is not said twice.
+        let rateExplained = FeatureFlags().isEnabled(.everyday) && OutputRateChoiceModel.explainsLastError(of: engine)
+        i.lastError = rateExplained ? nil : engine.lastErrorDescription
         i.failsafeMessage = failsafeMessage
         i.resumeNote = resumeNote
         i.overloadNotice = overloadNotice
@@ -234,7 +236,7 @@ struct ProductionStatusDashboardView: View {
 
     private func attentionLabel(_ item: DashboardAttentionItem) -> some View {
         Label(item.text, systemImage: item.isWarning ? "exclamationmark.triangle.fill" : "info.circle")
-            .textSelection(.enabled)
+            .selectableText(item.text)
             .fixedSize(horizontal: false, vertical: true)
     }
 

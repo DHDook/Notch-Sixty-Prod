@@ -24,7 +24,7 @@ struct Speaker3DMeasureSheet: View {
             content
             if let problem = flow.problem {
                 Label(problem, systemImage: "exclamationmark.triangle.fill")
-                    .font(DesignType.label.font).foregroundStyle(StatusLevel.problem.color).textSelection(.enabled)
+                    .font(DesignType.label.font).foregroundStyle(StatusLevel.problem.color).selectableText(problem)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("speaker3d-measure-problem")
             }

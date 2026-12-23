@@ -81,7 +81,7 @@ struct ProductionHeadphoneWorkspace: View {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
                         .font(.callout)
                         .foregroundStyle(StatusLevel.problem.color)
-                        .textSelection(.enabled)
+                        .selectableText(error)
                         .padding(DesignSpacing.l.pt)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .designTint(StatusLevel.problem.color, opacity: 0.08, radius: .medium)
@@ -492,14 +492,13 @@ struct ProductionHeadphoneWorkspace: View {
                 VStack(alignment: .leading, spacing: DesignSpacing.s.pt) {
                     Text(proposal.headphoneModel)
                         .font(.subheadline.bold())
-                    Text(
-                        "Source: " + proposal.sourceName
+                    let credit = "Source: " + proposal.sourceName
                         + " · Attribution: " + proposal.sourceAttribution
                         + " · Stated license: " + proposal.sourceLicense
-                    )
+                    Text(credit)
                     .font(DesignType.caption.font)
                     .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
+                    .selectableText(credit)
                     Text(
                         "This metadata does not establish redistribution rights or verify the measurements. Review before using; no automatic deployment."
                     )
@@ -548,14 +547,13 @@ struct ProductionHeadphoneWorkspace: View {
                 }
             }
             if let model = modelRecords.first(where: { $0.id == selectedModelID }) {
-                Text(
-                    "Credit: " + model.sourceAttribution
+                let credit = "Credit: " + model.sourceAttribution
                     + " · Stated license: " + model.sourceLicense
                     + " · " + String(model.points.count) + " frequencies"
-                )
+                Text(credit)
                 .font(DesignType.caption.font)
                 .foregroundStyle(.secondary)
-                .textSelection(.enabled)
+                .selectableText(credit)
                 Button("Fit Editable PEQ Proposal") {
                     fitLocalModel(model)
                 }
@@ -1351,7 +1349,7 @@ struct ProductionHeadphoneWorkspace: View {
                     Text(detail)
                         .font(DesignType.caption.font)
                         .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
+                        .selectableText(detail)
                 }
                 Toggle("Fall back to static Virtual Speakers when tracking is unavailable", isOn: Binding(
                     get: { draft.headTracking?.fallbackToStaticSpatial ?? true },

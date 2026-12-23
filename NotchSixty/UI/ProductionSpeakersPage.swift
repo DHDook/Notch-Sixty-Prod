@@ -83,7 +83,6 @@ struct ProductionSpeakersView: View {
                     .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: DesignRadius.medium.pt))
                     .accessibilityIdentifier("speakers-owner-line")
                 StoredCrossoverBlockCard(engine: engine, profiles: profiles)
-                if FeatureFlags().isEnabled(.everyday) { OutputDeviceCard(engine: engine) }  // E30 S6
                 SpeakersArrangementEditorCard(engine: engine, profiles: profiles)
                 playbackSystemCard
                 if page.owner == .routingMatrix {
@@ -122,7 +121,7 @@ struct ProductionSpeakersView: View {
             Label(error, systemImage: "exclamationmark.triangle.fill")
                 .font(.callout)
                 .foregroundStyle(.red)
-                .textSelection(.enabled)
+                .selectableText(error)
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
@@ -135,7 +134,6 @@ struct ProductionSpeakersView: View {
                 Text("Speaker topology, bass management, crossover design, physical routing, and driver-level processing.")
                     .foregroundStyle(.secondary)
                 StoredCrossoverBlockCard(engine: engine, profiles: profiles)
-                if FeatureFlags().isEnabled(.everyday) { OutputDeviceCard(engine: engine) }  // E30 S6
 
                 SystemCapabilityNoteCard(
                     title: "What your speaker arrangement allows", features: SystemCapabilityText.speakersTabFeatures,
@@ -163,7 +161,7 @@ struct ProductionSpeakersView: View {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
                         .font(.callout)
                         .foregroundStyle(.red)
-                        .textSelection(.enabled)
+                        .selectableText(error)
                         .padding(14)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))

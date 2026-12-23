@@ -155,7 +155,7 @@ struct SpeakerOptimizerFIRCommissioningCard: View {
 
                 if let error = actionError ?? guided.lastErrorDescription ?? verification.lastErrorDescription {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
-                        .font(DesignType.label.font).foregroundStyle(StatusLevel.problem.color).textSelection(.enabled)
+                        .font(DesignType.label.font).foregroundStyle(StatusLevel.problem.color).selectableText(error)
                 }
             }
             .padding(DesignSpacing.s.pt)

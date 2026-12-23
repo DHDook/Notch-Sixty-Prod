@@ -294,7 +294,7 @@ struct ProductionHardwareAcceptanceWorkspace: View {
                     Text(campaign.identity.id.uuidString)
                         .font(DesignType.caption.font.monospaced())
                         .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
+                        .selectableText(campaign.identity.id.uuidString)
                 }
                 Spacer()
                 Text(
@@ -527,7 +527,7 @@ struct ProductionHardwareAcceptanceWorkspace: View {
                     )
                     .font(DesignType.caption.font.monospaced())
                     .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
+                    .selectableText(draftID.uuidString)
                 }
                 Text(
                     "Hard boundary: physicalAcceptanceEstablished = false · canApplyDSP = false · canDeploy = false · mayMergeIntoMain = false"
@@ -856,7 +856,7 @@ struct ProductionHardwareAcceptanceWorkspace: View {
             Text(value)
                 .font(DesignType.label.font.monospaced())
                 .lineLimit(2)
-                .textSelection(.enabled)
+                .selectableText(value)
         }
     }
 
@@ -873,7 +873,7 @@ struct ProductionHardwareAcceptanceWorkspace: View {
         )
         .font(DesignType.label.font)
         .foregroundStyle(isError ? .red : .secondary)
-        .textSelection(.enabled)
+        .selectableText(text)
         .padding(DesignSpacing.l.pt)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(

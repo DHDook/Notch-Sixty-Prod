@@ -363,10 +363,11 @@ struct ProductionSignalPathView: View {
         }
     }
 
-    private func labelled(_ title: String, _ value: String, id: String) -> some View {
+    /// `updatesOften`: the value moves by itself with the music, so it keeps one view and the user's selection stays.
+    private func labelled(_ title: String, _ value: String, id: String, updatesOften: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.title3.monospacedDigit()).textSelection(.enabled).accessibilityIdentifier(id)
+            Text(value).font(.title3.monospacedDigit()).selectableText(updatesOften ? title : value).accessibilityIdentifier(id)
         }
     }
 
@@ -390,7 +391,8 @@ struct ProductionSignalPathView: View {
 
     private var marginItems: some View {
         ForEach(page.margins, id: \.point) { margin in
-            labelled(margin.point.title, margin.text(laneLabels: page.laneLabels), id: "signalpath.margin.\(margin.point.rawValue)")
+            labelled(margin.point.title, margin.text(laneLabels: page.laneLabels), id: "signalpath.margin.\(margin.point.rawValue)",
+                     updatesOften: true)
         }
     }
 

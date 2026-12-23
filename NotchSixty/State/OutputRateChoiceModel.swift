@@ -1,8 +1,8 @@
 import Foundation
 
-/// E30 S6 (`e30.everyday`): what the Speakers page's Output device card says about the output's rate, and
-/// which rates the Dashboard's rate picker offers (the only place to choose one). Pure, so it is tested without a device.
-struct OutputDeviceCardModel: Equatable {
+/// E30 S6 and S7 (`e30.everyday`): which rates the Dashboard's rate picker offers (the only place to choose one), and the
+/// warning and way out it shows for a device above 384 kHz. Pure, so it is tested without a device.
+struct OutputRateChoiceModel: Equatable {
     /// Rates the Dashboard's picker offers: the device's own, at most 384 kHz, that every other device of the setup can run
     /// too. The current rate is always there, even when it is one the app does not support, so the picker never shows a wrong one.
     var pickerRates: [Double]
@@ -21,16 +21,36 @@ struct OutputDeviceCardModel: Equatable {
     /// Rates above the maximum a continuous range is described by.
     static let namedUnsupportedRates: [Double] = [705_600, 768_000, 1_411_200, 1_536_000]
 
+    /// For the engine's output. Before the device has been read, or when it cannot be, the engine's device list stands in, so
+    /// a device above the maximum is warned about whenever a start is refused for it.
+    @MainActor
+    static func make(engine: AudioIOEngine, rateModel: OutputSampleRatePickerModel, followsPlayerRate: Bool = false) -> OutputRateChoiceModel? {
+        guard let device = engine.selectedOutputDevice else { return nil }
+        return make(
+            device: device,
+            rates: rateModel.rates.isEmpty ? OutputSampleRateList.rates(from: device.availableSampleRateRanges) : rateModel.rates,
+            current: rateModel.current ?? device.nominalSampleRate, companions: engine.outputRateCompanions,
+            followsPlayerRate: followsPlayerRate)
+    }
+
+    /// The engine's last error is the start refusal the warning beside the Dashboard's rate picker already explains.
+    @MainActor
+    static func explainsLastError(of engine: AudioIOEngine) -> Bool {
+        guard let device = engine.selectedOutputDevice, device.nominalSampleRate > maximum else { return false }
+        return engine.lastErrorDescription == CoreAudioTransportError.sampleRateAboveSupportedMaximum(
+            rate: device.nominalSampleRate, maximum: maximum).localizedDescription
+    }
+
     static func make(
         device: AudioOutputDevice, rates offered: [Double], current: Double?, companions: [AudioOutputDevice] = [],
         followsPlayerRate: Bool = false
-    ) -> OutputDeviceCardModel {
+    ) -> OutputRateChoiceModel {
         let supported = offered.filter { $0 <= maximum }
         let usable = supported.filter { rate in companions.allSatisfy { $0.supports(sampleRate: rate) } }
         let shown = Set(usable).union(current.map { [$0] } ?? [])
         let tooHigh = (current ?? 0) > maximum
         let switches = tooHigh ? switchRates(from: current ?? 0, usable: usable) : []
-        var model = OutputDeviceCardModel(pickerRates: shown.sorted(), switchRates: switches)
+        var model = OutputRateChoiceModel(pickerRates: shown.sorted(), switchRates: switches)
 
         if tooHigh, let current {
             let start = "This device is set to \(label(current)). Notch Sixty supports rates up to \(label(maximum)), so it cannot play at this rate."
@@ -80,7 +100,7 @@ struct OutputDeviceCardModel: Equatable {
 
     /// The Dashboard picker's help: why rates are left out, where some are.
     var pickerHelp: String {
-        (["The output device's sample rate. Notch Sixty never changes it on its own."] + [companionNote, unsupportedNote].compactMap { $0 })
+        (["The output device's sample rate. Notch Sixty never changes it on its own."] + [companionNote, unsupportedNote, followingNote].compactMap { $0 })
             .joined(separator: " ")
     }
 

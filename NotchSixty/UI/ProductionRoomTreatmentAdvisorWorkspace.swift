@@ -44,7 +44,7 @@ struct ProductionRoomTreatmentAdvisorWorkspace: View {
                     )
                     .font(DesignType.label.font)
                     .foregroundStyle(StatusLevel.problem.color)
-                    .textSelection(.enabled)
+                    .selectableText(error)
                     .padding(DesignSpacing.l.pt)
                     .frame(
                         maxWidth: .infinity,
@@ -173,7 +173,7 @@ struct ProductionRoomTreatmentAdvisorWorkspace: View {
                     )
                     .font(DesignType.caption.font)
                     .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
+                    .selectableText(selected.routingSignature + selected.microphone.deviceUID)
                 }
                 if let status = advisor.unifiedSpeakerMessage {
                     Text(status)

@@ -14,7 +14,7 @@ private struct UndoRefusalBanner<Value: Equatable>: ViewModifier {
                         Label(reason, systemImage: "exclamationmark.triangle.fill")
                             .font(DesignType.label.font)
                             .foregroundStyle(StatusLevel.problem.color)
-                            .textSelection(.enabled)
+                            .selectableText(reason)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Button("Dismiss", systemImage: "xmark") { self.reason = nil }

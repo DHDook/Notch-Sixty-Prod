@@ -1288,7 +1288,7 @@ struct ProductionPluginWorkspace: View {
                 )
                 .font(DesignType.caption.font)
                 .foregroundStyle(StatusLevel.attention.color)
-                .textSelection(.enabled)
+                .selectableText(error)
             }
         }
         .padding(DesignSpacing.l.pt)

@@ -26,7 +26,7 @@ struct MeasurementRTASPLCard: View {
                         .font(DesignType.caption.font).foregroundStyle(StatusLevel.attention.color)
                 }
                 if let error = monitor.lastError ?? logMessage {
-                    Text(error).font(DesignType.caption.font).foregroundStyle(StatusLevel.problem.color).textSelection(.enabled)
+                    Text(error).font(DesignType.caption.font).foregroundStyle(StatusLevel.problem.color).selectableText(error)
                 }
             }
             .padding(DesignSpacing.xs.pt)

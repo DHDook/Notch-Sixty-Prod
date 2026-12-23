@@ -129,7 +129,7 @@ struct ProductionSpeakerMeasurementLabWorkspace: View {
                     )
                     .font(DesignType.label.font)
                     .foregroundStyle(StatusLevel.problem.color)
-                    .textSelection(.enabled)
+                    .selectableText(error)
                     .padding(DesignSpacing.l.pt)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(
