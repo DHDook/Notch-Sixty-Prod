@@ -14,6 +14,7 @@ import Foundation
 //   - Through the gap the master volume reads what the record will put back, so the engine's mute never becomes the user's.
 //   - The end is when the next session's IO has started, not its first callback (G96).
 //   - A device with no mute and no volume, or with different levels on its channels and no mute, is left alone (G94).
+//   - A crash in the gap: `AudioIOEngine+MuteRecovery.swift` (G98).
 //
 // Control plane, main actor; nothing here runs on an audio callback. It reads no flag.
 extension AudioIOEngine {
@@ -52,13 +53,17 @@ extension AudioIOEngine {
         endCrossoverGap()
     }
 
-    private func beginCrossoverGap(_ uids: Set<String>) {
+    func beginCrossoverGap(_ uids: Set<String>) {
         for device in outputDevices where uids.contains(device.uid) && exclusiveHolder(of: device) == nil {
             // A record from before (an exclusive hold, a refused restore) keeps the original state and its own rules.
             guard recovery.exclusiveHoldRestores[device.uid] == nil else { continue }
             let (_, restore) = ExclusiveOutputAccess.protect(
-                deviceID: device.deviceID, uid: device.uid, controller: masterVolumeController, betweenSessions: true)
-            guard var restore else { continue }
+                deviceID: device.deviceID, uid: device.uid, controller: masterVolumeController, betweenSessions: true,
+                willChange: recovery.willMute)  // G98: on disk first, for a crash in the gap
+            guard var restore else {
+                recovery.setExclusiveHoldRestore(nil, for: device.uid)  // refused: nothing to put back
+                continue
+            }
             restore.forSetupChange = true
             recovery.setExclusiveHoldRestore(restore, for: device.uid)
         }
@@ -75,6 +80,7 @@ extension AudioIOEngine {
     /// that refused keeps its record, which the next build, device-list change or Quit tries again.
     @discardableResult
     func endCrossoverGap() -> Bool {
+        guard !recovery.mutesWaitForSafeLaunch else { return false }
         recovery.crossoverGap.owned = false
         guard recovery.crossoverGap.active else { return true }
         recovery.crossoverGap.active = false
@@ -111,7 +117,7 @@ extension AudioIOEngine {
         return snapshot
     }
 
-    private func scheduleCrossoverGapLimit(_ generation: UInt64) {
+    func scheduleCrossoverGapLimit(_ generation: UInt64) {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.gapLimit) { [weak self] in
             self?.crossoverGapLimitReached(generation)
         }

@@ -95,7 +95,7 @@ enum ExclusiveOutputAccess {
 
     /// What to put back when the hold ends, keyed by device UID (the AudioDeviceID changes on replug; Core Audio keeps
     /// mute and volume per device, so a device unplugged while muted comes back muted). Main thread only.
-    struct ProtectionRestore: Equatable, Sendable {
+    struct ProtectionRestore: Equatable, Codable, Sendable {
         let uid: String
         /// Turn the device mute off again.
         let unmute: Bool
@@ -107,6 +107,8 @@ enum ExclusiveOutputAccess {
         var userMuted: Bool? = nil
         /// E39 S6f (G61): muted between two sessions of a setup change, not for another app.
         var forSetupChange = false
+        /// G98: the device's highest channel when it was muted for a setup change.
+        var levelWhenMuted: Double? = nil
 
         /// A new hold on a device whose earlier restore is still pending keeps the earlier (original) state.
         func merged(with newer: ProtectionRestore?) -> ProtectionRestore {
@@ -114,14 +116,14 @@ enum ExclusiveOutputAccess {
             return ProtectionRestore(
                 uid: uid, unmute: unmute || newer.unmute, volume: volume ?? newer.volume,
                 userLevel: userLevel ?? newer.userLevel, userMuted: userMuted ?? newer.userMuted,
-                forSetupChange: forSetupChange && newer.forSetupChange)
+                forSetupChange: forSetupChange && newer.forSetupChange, levelWhenMuted: levelWhenMuted)
         }
 
         /// G86: the record with an in-app change made while held; a nil argument keeps the earlier choice.
         func folding(level: Double?, muted: Bool?) -> ProtectionRestore {
             ProtectionRestore(
                 uid: uid, unmute: unmute, volume: volume, userLevel: level ?? userLevel, userMuted: muted ?? userMuted,
-                forSetupChange: forSetupChange)
+                forSetupChange: forSetupChange, levelWhenMuted: levelWhenMuted)
         }
     }
 
@@ -133,28 +135,32 @@ enum ExclusiveOutputAccess {
     /// held device may refuse. Returns what happened and what to restore (nil when nothing changed).
     /// `betweenSessions` (E39 S6f, G61): different channel levels are left alone, because the restore writes one level to
     /// every channel (G85), and a write that Core Audio took but the device does not show yet is returned to put back too:
-    /// a device may apply it after this read. The restore writes only what is then still muted or at zero.
+    /// a device may apply it after this read. The restore writes only what is then still muted or at zero. `willChange`
+    /// (G98) gets the record of each write before it is made.
     static func protect(
-        deviceID: AudioDeviceID, uid: String, controller: any MasterVolumeDeviceControlling, betweenSessions: Bool = false
+        deviceID: AudioDeviceID, uid: String, controller: any MasterVolumeDeviceControlling, betweenSessions: Bool = false,
+        willChange: (ProtectionRestore) -> Void = { _ in }
     ) -> (Protection, ProtectionRestore?) {
         guard let snapshot = try? controller.inspect(deviceID: deviceID) else { return (.refused, nil) }
         let capabilities = snapshot.capabilities
         var unshown: ProtectionRestore?
         if capabilities.muteWritable {
             if snapshot.muted == true { return (.alreadyMuted, nil) }
-            if (try? controller.setMuted(true, deviceID: deviceID)) != nil, betweenSessions {
-                unshown = ProtectionRestore(uid: uid, unmute: true, volume: nil)
-            }
+            var restore = ProtectionRestore(uid: uid, unmute: true, volume: nil)
+            if betweenSessions { restore.levelWhenMuted = snapshot.loudestLevel ?? snapshot.level }
+            willChange(restore)
+            if (try? controller.setMuted(true, deviceID: deviceID)) != nil, betweenSessions { unshown = restore }
             if (try? controller.inspect(deviceID: deviceID))?.muted == true {
-                return (.muted, ProtectionRestore(uid: uid, unmute: true, volume: nil))
+                return (.muted, restore)
             }
         }
         if betweenSessions, let level = snapshot.level, abs((snapshot.loudestLevel ?? level) - level) > silentLevel {
             return (.refused, unshown)
         }
         if capabilities.volumeWritable, let level = snapshot.level, level > silentLevel {
-            let taken = (try? controller.setVolume(0, deviceID: deviceID)) != nil
             let restore = ProtectionRestore(uid: uid, unmute: unshown != nil, volume: level)
+            willChange(restore)
+            let taken = (try? controller.setVolume(0, deviceID: deviceID)) != nil
             if let after = (try? controller.inspect(deviceID: deviceID))?.level, after <= silentLevel {
                 return (.volumeLowered, restore)
             }

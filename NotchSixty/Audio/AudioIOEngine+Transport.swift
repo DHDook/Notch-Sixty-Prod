@@ -724,7 +724,7 @@ extension AudioIOEngine {
 
     func handleDeviceListChanged() {
         do { try refreshOutputDevices() } catch { return }
-        guard let selectedUID = outputGroupReferenceUID ?? routeConfiguration.selectedOutputUID else { return }
+        guard let selectedUID = outputGroupReferenceUID ?? routeConfiguration.selectedOutputUID else { return retryPendingExclusiveRestore() }
         let selectedIsPresent = outputDevices.contains { $0.uid == selectedUID }
         let groupComplete = absentGroupMemberUIDs().isEmpty  // E39 S5: any missing member stops the whole group
         let spatialSourceUID = headphoneDeviceProfileConfiguration?.spatialMode == .virtualSpeakers

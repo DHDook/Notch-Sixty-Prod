@@ -34,6 +34,14 @@ final class OutputRecoveryState {
     /// E39 S6f (G61): devices are muted between two sessions (`AudioIOEngine+CrossoverGapSilence.swift`). `owned`: a change
     /// will start the session again or end the gap itself.
     @ObservationIgnored var crossoverGap = (active: false, owned: false, generation: UInt64(0))
+    /// E39 S6f (G98): the same records on disk, for those of a setup change; the app sets it, and nothing is kept without it.
+    @ObservationIgnored var muteRecords: SetupMuteRecordStore?
+    /// G98: records of the last run whose device has not been checked yet (`AudioIOEngine+MuteRecovery.swift`).
+    @ObservationIgnored private(set) var uncheckedMutes: [String: SetupMuteRecordStore.Phase] = [:]
+    /// G98: Safe Launch waits for the user's choice, and what the last run muted waits with it.
+    @ObservationIgnored var mutesWaitForSafeLaunch = false
+    /// G98: shown once more after the first session is built, which clears the last error.
+    @ObservationIgnored var leftMutedMessage: String?
     /// E23 G76: the holder-liveness check of the current hold carries this value; every exit from the hold bumps it.
     @ObservationIgnored private(set) var exclusiveHoldWatchGeneration: UInt64 = 0
     /// E40 S3: the rate each device of the current transport was built at, so a rate change made after the build
@@ -88,6 +96,35 @@ final class OutputRecoveryState {
     func setResumeAfterWake(_ value: Bool) { resumeAfterWake = value }
     func setExclusiveHoldRestore(_ value: ExclusiveOutputAccess.ProtectionRestore?, for uid: String) {
         exclusiveHoldRestores[uid] = value
+        // A record that began with a setup change stays on disk through a hold by another app that follows it.
+        guard let muteRecords, value?.forSetupChange == true || muteRecords.entries[uid] != nil else { return }
+        var stored = value
+        stored?.forSetupChange = true
+        muteRecords.set(stored.map { .init(restore: $0) }, for: uid)
+    }
+    /// G98: on disk before the device is changed.
+    func willMute(_ record: ExclusiveOutputAccess.ProtectionRestore) {
+        var record = record
+        record.forSetupChange = true
+        muteRecords?.set(.init(restore: record), for: record.uid)
+    }
+    /// G98: the device of `uid` is about to be put back, or (`false`) refused it.
+    func setRestoring(_ restoring: Bool, for uid: String) {
+        guard var entry = muteRecords?.entries[uid] else { return }
+        entry.phase = restoring ? .restoring : .muted
+        muteRecords?.set(entry, for: uid)
+    }
+    /// G98: takes over what the last run left, once. False when it left nothing.
+    func loadMutesFromLastRun() -> Bool {
+        for (uid, entry) in muteRecords?.takeLastRun() ?? [:] where exclusiveHoldRestores[uid] == nil {
+            exclusiveHoldRestores[uid] = entry.restore
+            uncheckedMutes[uid] = entry.phase
+        }
+        return !uncheckedMutes.isEmpty
+    }
+    func finishMuteCheck(of uid: String, keeping record: ExclusiveOutputAccess.ProtectionRestore?) {
+        uncheckedMutes[uid] = nil
+        setExclusiveHoldRestore(record, for: uid)
     }
     /// Invalidates any liveness check already scheduled and returns the value the next one must carry.
     func advanceExclusiveHoldWatch() -> UInt64 {

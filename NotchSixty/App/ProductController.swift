@@ -128,6 +128,9 @@ final class ProductController: @MainActor ObservableObject {
     private(set) var overloadStepDown: OverloadStepDownCoordinator?
     /// E38 I6: the processing-off silence tap and its status (flag `e38.silence-when-off`; off, nothing is hooked).
     private(set) var processingOffSilence: ProcessingOffSilenceCoordinator?
+    /// E38 I6: processing stayed off at launch, so the silent session starts (no-op with the flag off). Never in an XCTest
+    /// host: tests drive their own engines, and a real session there would touch Core Audio.
+    var startsSilentAtLaunch = !ProductProcessEnvironment.isHostingTests
     /// E38 I6 (G11): false while processing is off with `e38.silence-when-off` on, for every volume entry point.
     var volumeControlsLive: Bool {
         ProcessingOffPresentation.volumeControlsLive(
@@ -146,6 +149,7 @@ final class ProductController: @MainActor ObservableObject {
             ),
             masterVolumeStore: UserDefaultsMasterVolumeStore()
         )
+        audioEngine.recovery.muteRecords = SetupMuteRecordStore.forCurrentProcess()  // E39 G98
         audioInputPath = AudioInputPathModel.production(
             openURL: { NSWorkspace.shared.open($0) },
             latencySource: LipSyncLatencySource.make(
@@ -530,6 +534,7 @@ final class ProductController: @MainActor ObservableObject {
     func prepareForUse() {
         audioInputPath.engineSwitcher?.attach(audioEngine)
         recovery.prepareForLaunch()
+        loadMutesFromLastRun()  // E39 G98: before the first device is read
         audioEngine.prepareForUse()
         if !recovery.safeLaunchActive {
             profiles.restoreSelectedLayers()
@@ -549,16 +554,44 @@ final class ProductController: @MainActor ObservableObject {
         }
     }
 
+    /// A mute that a crash left on during a setup change becomes this run's; after a crash it waits for Safe Launch (E39 G98).
+    func loadMutesFromLastRun() {
+        guard audioEngine.loadMutesFromLastRun(), recovery.safeLaunchActive else { return }
+        audioEngine.recovery.mutesWaitForSafeLaunch = true
+    }
+
+    /// Once per launch, after `prepareForUse()`: Resume Processing, else the silent session. A mute the last run left
+    /// behind stays on until one of them runs, or neither will (E39 G98).
+    func startAtLaunch() async {
+        await audioEngine.holdingMutesFromLastRun {
+            await resumeProcessingIfNeeded()
+            if startsSilentAtLaunch { processingOffSilence?.startSilentIfOff() }
+        }
+    }
+
+    /// Safe Launch has its answer: a mute that waited for it comes off once the silent session runs, or now (E39 G98).
+    func safeLaunchAnswered() {
+        guard audioEngine.recovery.mutesWaitForSafeLaunch else { return }
+        audioEngine.recovery.mutesWaitForSafeLaunch = false
+        Task { @MainActor in
+            await audioEngine.holdingMutesFromLastRun {
+                if startsSilentAtLaunch { processingOffSilence?.startSilentIfOff() }
+            }
+        }
+    }
+
     func openNormallyFromSafeLaunch() throws {
         try normalizeRecoveryLifecycleToIdle()
         try profiles.applySelectedLayersNow()
         recovery.openNormally()
+        safeLaunchAnswered()
     }
 
     func openWithPlugInsBypassedFromSafeLaunch() throws {
         try normalizeRecoveryLifecycleToIdle()
         try profiles.applySelectedLayersNow()
         recovery.openWithPlugInsBypassed()
+        safeLaunchAnswered()
     }
 
     func restoreLastKnownGoodFromSafeLaunch() throws {
@@ -582,6 +615,7 @@ final class ProductController: @MainActor ObservableObject {
             try profiles.applySelectedLayersNow()
             abComparison.clearAll()
             recovery.resolveAfterLastKnownGoodRestore()
+            safeLaunchAnswered()
         } catch {
             _ = try? profiles.restoreBackupSnapshot(
                 previous,

@@ -63,6 +63,15 @@ final class SetupChangeGapTests: XCTestCase {
         var muted: Set<AudioDeviceID> = []
         var hasMute = true
         var refusesUnmute = false
+        var writes = 0
+        /// Before each write.
+        var willWrite: (() -> Void)?
+        /// The same hardware after the app has gone.
+        func afterTheApp() -> Volume {
+            let volume = Volume()
+            (volume.levels, volume.loudest, volume.muted, volume.hasMute) = (levels, loudest, muted, hasMute)
+            return volume
+        }
         /// The device applies a write only when `land()` runs, after the read back.
         var late = false
         private var pending: [() -> Void] = []
@@ -76,10 +85,14 @@ final class SetupChangeGapTests: XCTestCase {
             return snapshot
         }
         func setVolume(_ level: Double, deviceID: AudioDeviceID) throws {
+            willWrite?()
+            writes += 1
             if late { pending.append { self.levels[deviceID] = level } } else { levels[deviceID] = level }
         }
         func setMuted(_ muted: Bool, deviceID: AudioDeviceID) throws {
             guard hasMute else { return }
+            willWrite?()
+            writes += 1
             if late { return pending.append { self.muted.insert(deviceID) } }
             if muted { self.muted.insert(deviceID) } else if !refusesUnmute { self.muted.remove(deviceID) }
         }
@@ -113,17 +126,25 @@ final class SetupChangeGapTests: XCTestCase {
 
     private var store: URL { root.appendingPathComponent("profiles.json") }
 
-    private func launch(restore: Bool = true, devices: [String] = ["dac", "other", "third"]) throws -> App {
+    private var muteRecords: URL { root.appendingPathComponent("Recovery/setup-mute.json") }
+
+    private func launch(
+        restore: Bool = true, devices: [String] = ["dac", "other", "third"], on hardware: Volume? = nil, recordsMutes: Bool = false
+    ) throws -> App {
         let catalog = Catalog(devices.map { uid in
             AudioOutputDevice(
                 deviceID: ["dac": 70, "other": 71, "third": 72][uid]!, uid: uid, name: uid, nominalSampleRate: 48_000,
                 availableSampleRateRanges: [AudioSampleRateRange(minimum: 44_100, maximum: 384_000)], outputChannelCount: 8)
         })
-        let monitor = Monitor(), volume = Volume()
+        let monitor = Monitor(), volume = hardware ?? Volume()
         let engine = AudioIOEngine(
             deviceCatalog: catalog, initialRouteConfiguration: AudioRouteConfiguration(selectedOutputUID: devices[0]),
             eventMonitor: monitor, masterVolumeController: volume)
         engines.append(engine)
+        if recordsMutes {
+            engine.recovery.muteRecords = SetupMuteRecordStore(url: muteRecords)
+            engine.loadMutesFromLastRun()
+        }
         _ = try engine.refreshOutputDevices()
         let driver = FakeSatelliteDriver()
         driver.devices = catalog.devices
@@ -204,10 +225,12 @@ final class SetupChangeGapTests: XCTestCase {
         }
     }
 
-    private func playingActive() throws -> App {
+    private func playingActive(
+        _ routing: SpeakerRoutingConfiguration = active, on hardware: Volume? = nil, recordsMutes: Bool = false
+    ) throws -> App {
         try? FileManager.default.removeItem(at: store)
-        let app = try launch()
-        try app.profiles.replaceSelectedSystemSpeakerRouting(Self.active)
+        let app = try launch(on: hardware, recordsMutes: recordsMutes)
+        try app.profiles.replaceSelectedSystemSpeakerRouting(routing)
         try app.engine.start()
         XCTAssertFalse(app.volume.isSilent(70), "nothing is muted before a change")
         return app
@@ -1018,5 +1041,367 @@ final class SetupChangeGapTests: XCTestCase {
         XCTAssertNil(rig.model.message)
         XCTAssertNotNil(rig.model.savedProfileName)
         XCTAssertEqual(rig.profiles.systemProfiles.count, count + 1)
+    }
+
+    // MARK: G98, a crash in the gap
+
+    private enum CrashPoint { case inTheGap, beforeTheRestore, afterTheRestore }
+
+    /// Plays through a crossover, changes the setup, and takes the process away at `point`: the file and the devices stay as
+    /// they were at that moment.
+    private func crash(
+        _ point: CrashPoint = .inTheGap, hasMute: Bool = true, routing: SpeakerRoutingConfiguration = active,
+        inTheGap: @escaping (App) throws -> Void = { _ in }
+    ) async throws -> Volume {
+        try? FileManager.default.removeItem(at: muteRecords)
+        let hardware = Volume()
+        hardware.hasMute = hasMute
+        hardware.levels = [70: 0.4, 71: 0.6]
+        let app = try playingActive(routing, on: hardware, recordsMutes: true)
+        var left: Volume?, file: Data?
+        let take = {
+            guard left == nil else { return }
+            left = app.volume.afterTheApp()
+            file = try? Data(contentsOf: self.muteRecords)
+        }
+        installStart(app) {
+            try? inTheGap(app)
+            if point == .inTheGap { return take() }
+            app.volume.willWrite = {
+                if point == .beforeTheRestore { take() }
+            }
+        }
+        let result = await app.profiles.commit(Self.toGroup)
+        XCTAssertEqual(result.outcome, .committed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: muteRecords.path), "removed once every device is back")
+        app.volume.willWrite = nil
+        if point == .afterTheRestore { left = app.volume.afterTheApp() }
+        app.engine.recovery.muteRecords = nil  // the process is gone
+        if point == .afterTheRestore { file = try restoringRecord() }
+        try XCTUnwrap(file).write(to: muteRecords)
+        return try XCTUnwrap(left)
+    }
+
+    /// The file between the restore and its removal.
+    private func restoringRecord(level: Double = 0.4) throws -> Data {
+        let store = SetupMuteRecordStore(url: muteRecords)
+        store.set(.init(restore: .init(
+            uid: "dac", unmute: true, volume: nil, forSetupChange: true, levelWhenMuted: level), phase: .restoring), for: "dac")
+        return try Data(contentsOf: muteRecords)
+    }
+
+    private func finishLaunch(_ app: App, start: Bool = false) async {
+        app.engine.prepareForUse()
+        await app.engine.holdingMutesFromLastRun { if start { try? app.engine.start() } }
+    }
+
+    private func assertSettled(_ app: App, _ what: String, line: UInt = #line) {
+        XCTAssertFalse(app.engine.recovery.crossoverGap.active, what, line: line)
+        XCTAssertTrue(app.engine.recovery.exclusiveHoldRestores.isEmpty, what, line: line)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: muteRecords.path), what, line: line)
+    }
+
+    func testTheRecordIsOnDiskBeforeTheDeviceIsTouchedAndGoneOnceItIsBack() async throws {
+        for hasMute in [true, false] {
+            let hardware = Volume()
+            hardware.hasMute = hasMute
+            hardware.levels[70] = 0.4
+            let app = try playingActive(on: hardware, recordsMutes: true)
+            var phases: [SetupMuteRecordStore.Phase?] = []
+            hardware.willWrite = { [muteRecords] in
+                let entry = SetupMuteRecordStore(url: muteRecords).entries["dac"]
+                phases.append(entry?.phase)
+                XCTAssertEqual(entry?.restore.unmute, hasMute)
+                XCTAssertEqual(entry?.restore.volume, hasMute ? nil : 0.4)
+            }
+            installStart(app)
+            _ = await app.profiles.commit(Self.toGroup)
+            XCTAssertEqual(phases, [.muted, .restoring], "mute control: \(hasMute)")
+            assertSettled(app, "mute control: \(hasMute)")
+        }
+    }
+
+    /// Nothing here depends on a flag: the mute is live for everyone.
+    func testTheNextLaunchPutsBackWhatACrashInTheGapLeft() async throws {
+        for flag in [true, false] {
+            for hasMute in [true, false] {
+                flags.setEnabled(true, for: .multiDAC)
+                let hardware = try await crash(hasMute: hasMute)
+                XCTAssertTrue(hardware.isSilent(70), "the crash leaves it silent")
+                flags.setEnabled(flag, for: .multiDAC)
+                let app = try launch(on: hardware, recordsMutes: true)
+                app.engine.prepareForUse()
+                XCTAssertTrue(hardware.isSilent(70), "not before the launch has decided")
+                XCTAssertEqual(app.engine.masterVolumeConfiguration.level, 0.4, "the engine's mute is not the user's")
+                XCTAssertFalse(app.engine.masterVolumeConfiguration.muted)
+                await app.engine.holdingMutesFromLastRun {}
+                XCTAssertFalse(hardware.isSilent(70), "flag \(flag), mute control \(hasMute)")
+                XCTAssertEqual(hardware.levels[70], 0.4)
+                XCTAssertEqual(hardware.levels[71], 0.6, "a device the app did not mute is not written")
+                XCTAssertNil(app.engine.lastErrorDescription)
+                assertSettled(app, "flag \(flag), mute control \(hasMute)")
+            }
+        }
+    }
+
+    /// G61 holds at launch too: the mute comes off only when the new session runs.
+    func testALaunchStraightIntoProcessingKeepsTheTweeterMutedUntilItRuns() async throws {
+        let hardware = try await crash()
+        let app = try launch(on: hardware, recordsMutes: true)
+        var states: [AudioLifecycleState] = []
+        hardware.willWrite = { states.append(app.engine.lifecycle.state) }
+        await finishLaunch(app, start: true)
+        XCTAssertEqual(states, [.running])
+        XCTAssertFalse(hardware.isSilent(70))
+        assertSettled(app, "running")
+
+        // A start that is refused ends the gap, as in any change.
+        let again = try await crash()
+        let refused = try launch(on: again, recordsMutes: true)
+        refused.monitor.refusesListener = true
+        await finishLaunch(refused, start: true)
+        XCTAssertNotEqual(refused.engine.lifecycleState, .running)
+        XCTAssertFalse(again.isSilent(70))
+        assertSettled(refused, "refused")
+    }
+
+    /// After a crash the product opens in Safe Launch: nothing plays until the user chooses, so the mute waits too.
+    func testSafeLaunchKeepsTheMuteUntilTheUserHasChosen() async throws {
+        for silentAfterwards in [false, true] {
+            if silentAfterwards { try requireGraduated(.silenceWhenOff) }
+            let hardware = try await crash()
+            let app = try launch(on: hardware, recordsMutes: false)
+            app.engine.recovery.muteRecords = SetupMuteRecordStore(url: muteRecords)
+            let suite = "SetupChangeGapTests-\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defaults.set(true, forKey: PreferenceKeys.Application.systemAudioHasRun)
+            addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+            let product = ProductController(audioEngine: app.engine, processingOffSilenceDefaults: defaults)
+            product.startsSilentAtLaunch = silentAfterwards
+            for _ in 0..<5 { product.recovery.recordStartFailure(.audioStart, description: "crash") }
+            XCTAssertTrue(product.recovery.safeLaunchActive)
+            product.loadMutesFromLastRun()
+            app.engine.prepareForUse()
+            await product.startAtLaunch()
+            try await Task.sleep(for: .milliseconds(200))
+            app.monitor.onDeviceListChanged?()
+            app.engine.crossoverGapLimitReached(app.engine.recovery.crossoverGap.generation)
+            XCTAssertTrue(hardware.isSilent(70), "still waiting for the choice")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: muteRecords.path), "a second crash here is covered too")
+            app.engine.restoreSpeakerRoutingConfiguration(Self.active)
+            var states: [AudioLifecycleState] = []
+            hardware.willWrite = { states.append(app.engine.lifecycle.state) }
+            product.recovery.openNormally()
+            product.safeLaunchAnswered()
+            for _ in 0..<150 where hardware.isSilent(70) { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertFalse(hardware.isSilent(70))
+            XCTAssertEqual(states, [silentAfterwards ? .running : .idle], "a silent session that follows runs first")
+            assertSettled(app, "answered")
+            withExtendedLifetime(product) {}
+        }
+    }
+
+    func testQuittingInSafeLaunchPutsTheDeviceBack() async throws {
+        let hardware = try await crash()
+        let app = try launch(on: hardware, recordsMutes: true)
+        app.engine.recovery.mutesWaitForSafeLaunch = true
+        app.engine.prepareForUse()
+        app.engine.shutdownForTermination()
+        XCTAssertFalse(hardware.isSilent(70))
+        assertSettled(app, "quit")
+    }
+
+    func testADeviceThatIsAwayAtLaunchIsPutBackWhenItReturns() async throws {
+        for selected in ["dac", "other", nil] {
+            let hardware = try await crash()
+            let app = try launch(devices: ["dac", "other", "third"].filter { $0 != "dac" }, on: hardware, recordsMutes: true)
+            app.engine.restoreSpeakerRoutingConfiguration(nil)
+            if selected != "dac" { try app.engine.selectOutput(uid: selected) }
+            await finishLaunch(app)
+            XCTAssertTrue(hardware.isSilent(70))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: muteRecords.path), "kept for its return, in a later run too")
+            XCTAssertNil(app.engine.lastErrorDescription, "an absent device waits without a message")
+            app.catalog.devices.append(try launch(on: Volume()).catalog.devices[0])
+            app.monitor.onDeviceListChanged?()
+            XCTAssertFalse(hardware.isSilent(70), selected ?? "none")
+            XCTAssertEqual(hardware.levels[70], 0.4)
+            assertSettled(app, selected ?? "none")
+        }
+    }
+
+    func testEveryDeviceOfTheChangeIsPutBackByItself() async throws {
+        let hardware = Volume()
+        hardware.levels = [70: 0.4, 71: 0.6, 72: 0.3]
+        let crashed = try launch(on: hardware, recordsMutes: true)
+        crashed.engine.beginCrossoverGap(["dac", "other", "third"])
+        XCTAssertEqual(hardware.muted, [70, 71, 72])
+        XCTAssertEqual(Set(SetupMuteRecordStore(url: muteRecords).entries.keys), ["dac", "other", "third"])
+        crashed.engine.recovery.muteRecords = nil
+        hardware.muted.remove(72)  // the user has already turned one back on
+        let app = try launch(devices: ["dac", "third"], on: hardware, recordsMutes: true)
+        await finishLaunch(app)
+        XCTAssertEqual(hardware.muted, [71], "the one that is here; the other waits")
+        XCTAssertEqual(Set(SetupMuteRecordStore(url: muteRecords).entries.keys), ["other"])
+        app.engine.recovery.muteRecords = nil
+        let next = try launch(on: hardware, recordsMutes: true)
+        await finishLaunch(next)
+        XCTAssertTrue(hardware.muted.isEmpty)
+        assertSettled(next, "both")
+    }
+
+    func testASecondCrashDuringRecoveryIsRecoveredByTheNextLaunch() async throws {
+        let hardware = try await crash()
+        let second = try launch(on: hardware, recordsMutes: true)
+        second.engine.prepareForUse()
+        XCTAssertTrue(hardware.isSilent(70))
+        second.engine.recovery.muteRecords = nil  // gone again, before the launch had decided
+        let third = try launch(on: hardware, recordsMutes: true)
+        await finishLaunch(third)
+        XCTAssertFalse(hardware.isSilent(70))
+        assertSettled(third, "third run")
+
+        // A device that refuses keeps its record for the launch after this one.
+        let stuck = try await crash()
+        stuck.refusesUnmute = true
+        let refused = try launch(on: stuck, recordsMutes: true)
+        await finishLaunch(refused)
+        XCTAssertEqual(SetupMuteRecordStore(url: muteRecords).entries["dac"]?.phase, .muted)
+        XCTAssertTrue(refused.engine.lastErrorDescription?.contains("could not turn it back up") == true)
+        refused.engine.recovery.muteRecords = nil
+        stuck.refusesUnmute = false
+        let later = try launch(on: stuck, recordsMutes: true)
+        await finishLaunch(later)
+        XCTAssertFalse(stuck.isSilent(70))
+        assertSettled(later, "accepted later")
+    }
+
+    func testAChangeTheUserMadeAfterTheCrashIsLeftAlone() async throws {
+        typealias Case = (name: String, hasMute: Bool, change: (Volume) -> Void, told: Bool)
+        let cases: [Case] = [
+            ("unmuted", true, { $0.muted = [] }, false),
+            ("unmuted and turned up", true, { $0.muted = []; $0.levels[70] = 0.9 }, false),
+            ("muted, turned up", true, { $0.levels[70] = 0.9 }, true),
+            ("muted, turned down", true, { $0.levels[70] = 0.2 }, true),
+            ("one channel turned up under the mute", true, { $0.loudest[70] = 0.8 }, true),
+            ("turned up from zero", false, { $0.levels[70] = 0.1 }, false)]
+        for test in cases {
+            let hardware = try await crash(hasMute: test.hasMute)
+            test.change(hardware)
+            let (muted, levels) = (hardware.muted, hardware.levels)
+            let app = try launch(on: hardware, recordsMutes: true)
+            await finishLaunch(app)
+            XCTAssertEqual(hardware.writes, 0, test.name)
+            XCTAssertEqual(hardware.muted, muted, test.name)
+            XCTAssertEqual(hardware.levels, levels, test.name)
+            XCTAssertEqual(app.engine.lastErrorDescription != nil, test.told, test.name)
+            assertSettled(app, test.name)
+        }
+    }
+
+    /// A choice made in the app during the gap is part of the record, but nothing comes back louder than it was.
+    func testAChoiceMadeInTheAppDuringTheGapComesBackOnlyWhereItIsQuieter() async throws {
+        for hasMute in [true, false] {
+            for (chosen, expected) in [(0.2, 0.2), (0.9, 0.4)] {
+                let hardware = try await crash(hasMute: hasMute) { app in
+                    var volume = app.engine.masterVolumeConfiguration
+                    volume.level = chosen
+                    try app.engine.applyMasterVolumeConfiguration(volume, writeDevice: true)
+                }
+                let app = try launch(on: hardware, recordsMutes: true)
+                await finishLaunch(app)
+                XCTAssertFalse(hardware.muted.contains(70))
+                XCTAssertEqual(hardware.levels[70], expected, "mute control \(hasMute), chosen \(chosen)")
+                assertSettled(app, "\(chosen)")
+            }
+        }
+        let hardware = try await crash { app in
+            var volume = app.engine.masterVolumeConfiguration
+            volume.muted = true
+            try app.engine.applyMasterVolumeConfiguration(volume, writeDevice: true)
+        }
+        let app = try launch(on: hardware, recordsMutes: true)
+        await finishLaunch(app)
+        XCTAssertTrue(hardware.muted.contains(70), "the user muted it in the app")
+        XCTAssertNil(app.engine.lastErrorDescription)
+        assertSettled(app, "muted in the app")
+    }
+
+    func testACrashWhileTheDeviceWasPutBackNeverUndoesTheUsersMute() async throws {
+        // Put back, but the record was not removed yet: nothing to do.
+        let restored = try await crash(.afterTheRestore)
+        let app = try launch(on: restored, recordsMutes: true)
+        await finishLaunch(app)
+        XCTAssertEqual(restored.writes, 0)
+        XCTAssertNil(app.engine.lastErrorDescription)
+        assertSettled(app, "restored")
+
+        // The same, and the user has muted it since: it stays muted, and the message says why.
+        let muted = try await crash(.afterTheRestore)
+        muted.muted = [70]
+        let next = try launch(on: muted, recordsMutes: true)
+        await finishLaunch(next, start: true)
+        XCTAssertEqual(muted.muted, [70])
+        XCTAssertEqual(next.engine.lifecycleState, .running)
+        XCTAssertTrue(next.engine.lastErrorDescription?.contains("cannot tell") == true, "still shown after the start")
+        assertSettled(next, "muted by the user")
+
+        // Before the write itself the file is the same, so this is left to the user too.
+        let before = try await crash(.beforeTheRestore)
+        let last = try launch(on: before, recordsMutes: true)
+        await finishLaunch(last)
+        XCTAssertTrue(before.isSilent(70))
+        XCTAssertTrue(last.engine.lastErrorDescription?.contains("cannot tell") == true)
+        assertSettled(last, "unknown")
+    }
+
+    func testARecordThatCannotBeReadOrMakesNoSenseChangesNothing() async throws {
+        let good = "{\"uid\":\"dac\",\"unmute\":true,\"forSetupChange\":true,\"levelWhenMuted\":0.4}"
+        func file(_ version: Int, _ restore: String, uid: String = "dac") -> String {
+            "{\"version\":\(version),\"devices\":{\"\(uid)\":{\"phase\":\"muted\",\"restore\":\(restore)}}}"
+        }
+        let bad = [
+            "", "{", "null", file(99, good), file(1, good, uid: "other"), file(1, "{}"),
+            file(1, "{\"uid\":\"dac\",\"unmute\":false,\"volume\":7,\"forSetupChange\":true}"),
+            file(1, "{\"uid\":\"dac\",\"unmute\":false,\"forSetupChange\":true}")]
+        try FileManager.default.createDirectory(at: muteRecords.deletingLastPathComponent(), withIntermediateDirectories: true)
+        for text in bad + [file(1, good)] {
+            let hardware = Volume()
+            hardware.levels[70] = 0.4
+            hardware.muted = [70]
+            try Data(text.utf8).write(to: muteRecords)
+            let app = try launch(on: hardware, recordsMutes: true)
+            await finishLaunch(app)
+            XCTAssertEqual(hardware.isSilent(70), text != file(1, good), text)
+        }
+        // One bad entry does not lose the good one.
+        let hardware = Volume()
+        hardware.levels[70] = 0.4
+        hardware.muted = [70]
+        try Data("{\"version\":1,\"devices\":{\"other\":{},\"dac\":{\"phase\":\"muted\",\"restore\":\(good)}}}".utf8).write(to: muteRecords)
+        let app = try launch(on: hardware, recordsMutes: true)
+        await finishLaunch(app)
+        XCTAssertFalse(hardware.isSilent(70))
+    }
+
+    /// A record from disk is not acted on while another app has the device.
+    func testTheRecoveryWaitsForAnotherAppsHold() async throws {
+        let hardware = try await crash()
+        let app = try launch(on: hardware, recordsMutes: true)
+        app.monitor.owner = 1  // launchd: alive, and not this app
+        await finishLaunch(app)
+        XCTAssertTrue(hardware.isSilent(70))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: muteRecords.path))
+        app.monitor.owner = nil
+        app.monitor.onDeviceListChanged?()
+        XCTAssertFalse(hardware.isSilent(70))
+        assertSettled(app, "let go")
+    }
+
+    func testTheProductKeepsItsRecordsBesideTheRecoveryFile() {
+        XCTAssertEqual(SetupMuteRecordStore.defaultURL().lastPathComponent, "setup-mute.json")
+        XCTAssertEqual(
+            SetupMuteRecordStore.defaultURL().deletingLastPathComponent(),
+            ProductRecoveryStore.defaultStorageURL().deletingLastPathComponent())
+        XCTAssertNotNil(ProductController().audioEngine.recovery.muteRecords, "wired in the app")
     }
 }

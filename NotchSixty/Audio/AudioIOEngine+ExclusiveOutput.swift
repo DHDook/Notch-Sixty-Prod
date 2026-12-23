@@ -231,14 +231,20 @@ extension AudioIOEngine {
     /// while held leave it muted), or Core Audio refuses; a later rebuild, device-list change or hold retries it.
     @discardableResult
     func restoreExclusiveHoldProtection() -> Bool {
+        checkMutesFromLastRun()  // E39 G98: a device may be readable only now
         var allRestored = true
         for (uid, record) in recovery.exclusiveHoldRestores.sorted(by: { $0.key < $1.key })
         where !isMutedForCrossoverGap(uid) {
             guard let device = outputDevices.first(where: { $0.uid == uid }),
-                  exclusiveHolder(of: device) == nil,
-                  ExclusiveOutputAccess.restore(
-                    limitingVolume(of: record, output: device), deviceID: device.deviceID, controller: masterVolumeController)
+                  exclusiveHolder(of: device) == nil, recovery.uncheckedMutes[uid] == nil else {
+                allRestored = false
+                continue
+            }
+            recovery.setRestoring(true, for: uid)
+            guard ExclusiveOutputAccess.restore(
+                limitingVolume(of: record, output: device), deviceID: device.deviceID, controller: masterVolumeController)
             else {
+                recovery.setRestoring(false, for: uid)
                 allRestored = false
                 continue
             }
@@ -269,13 +275,15 @@ extension AudioIOEngine {
     /// The message after a successful build: nil normally, or why a pending restore still has not happened.
     func exclusiveRestoreMessageAfterRebuild() -> String? {
         endCrossoverGap()  // E39 S6f (G61): the new session keeps other apps off the device now
+        defer { recovery.leftMutedMessage = nil }  // G98
         return pendingRestoreMessage(restored: restoreExclusiveHoldProtection())
             ?? (volumeSafety.refusedDeviceLevel == nil ? nil : volumeSafety.shownMessage)  // E30 S5
+            ?? recovery.leftMutedMessage
     }
 
     /// Quit: a last try at pending restores (a holder that let go while the engine was idle and whose release was not
     /// seen), then the volume monitor stops. Records still pending (held, refused, absent) are lost with the session
-    /// (G84).
+    /// (G84), except those of a setup change, which the next launch tries again (E39 G98).
     func stopMasterVolumeForTermination() {
         recovery.crossoverGap.active = false
         restoreExclusiveHoldProtection()

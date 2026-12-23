@@ -1001,7 +1001,7 @@ final class AudioIOEngine {
     func refreshOutputDevices() throws -> [AudioOutputDevice] {
         do {
             let discoveredDevices = try deviceCatalog.outputDevices()
-            outputDevices = discoveredDevices
+            outputDevices = discoveredDevices; checkMutesFromLastRun()
             return discoveredDevices
         } catch {
             lastErrorDescription = error.localizedDescription
