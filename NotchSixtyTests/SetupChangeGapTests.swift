@@ -1287,6 +1287,7 @@ final class SetupChangeGapTests: XCTestCase {
         XCTAssertTrue(app.engine.lastErrorDescription?.contains("cannot tell") == true)
         hardware.muted = []
         try app.engine.selectOutput(uid: "dac")
+        app.engine.restoreSpeakerRoutingConfiguration(Self.active)
         try app.engine.start()
         XCTAssertNil(app.engine.lastErrorDescription)
     }
