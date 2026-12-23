@@ -797,6 +797,7 @@ graduated in its last slice, and is added to this section by its first slice PR.
   - I11 Remove simple mode (owner decision, 11 Dec 2026; `docs/epics/E38.md` I11)
     - [x] S21 `e38/remove-simple-mode` (needs-owner: removes a user-visible feature): the Simple/Expert choice is gone, everyone gets the full app; old stored or backed-up "simple" loads cleanly; `e12.simple-expert-modes` unread until FC
     - [x] S25 `e38/simple-setup-no-mic` (low-risk; I12): Simple setup replaces Quick setup on the dashboard banner: output, Stereo or Stereo + sub (80 Hz crossover, editable), optional levels by ear (-30 to -6 dBFS) and a summary, no microphone and no measuring; Full after Simple keeps the choices (G120 scoped, G122 bench in E22 S4)
+  - [x] S40 `e38/zero-volume-start` (needs-owner: stereo translation; G165, owner bug report): starting, playing, muting and full balance at a gain of 0 are silence, not "gain out of range"; bench in E22 S4 'E38 G165'
   - I13 Dashboard events banner (owner, 12 Dec 2026; `docs/epics/E38.md`)
     - [x] S26 `e38/dashboard-events-dismiss` (low-risk): the "events in the last day" banner can be dismissed until a newer event arrives; action banners unchanged
   - I10 Compressor Mix, upward compression and Expander presets (owner admitted, 8 Dec 2026; `docs/epics/E38.md` I10)

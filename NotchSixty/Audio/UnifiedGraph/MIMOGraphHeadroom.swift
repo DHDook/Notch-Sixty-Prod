@@ -12,6 +12,15 @@ enum MIMOGraphHeadroom {
         case graph(String)
     }
 
+    /// The chain with the listener's balance centred, its loudest setting (E38 G165). A side turned down, or silent at full
+    /// balance, would otherwise earn its source a budget that no longer fits once the balance moves back.
+    private static func centred(_ configuration: UnifiedGraphConfiguration) -> UnifiedGraphConfiguration {
+        var out = configuration
+        out.programDSP?.left.outputGain = 1
+        out.programDSP?.right.outputGain = 1
+        return out
+    }
+
     /// `configuration` is the graph the stage will join (its own `mimo` is ignored). Returns the request with every
     /// included source's `gainLimitDB` capped by the budget of its output (G17). A source whose chain cannot be bounded
     /// is refused by name; a budget below 0 dB refuses as `.headroom`.
@@ -19,7 +28,7 @@ enum MIMOGraphHeadroom {
         _ request: MIMOTreatmentRequest, configuration: UnifiedGraphConfiguration, sourceLanes: [Int],
         strict: Bool = false, trimsDB: [Int: Double] = [:]
     ) async throws -> MIMOTreatmentRequest {
-        var bare = configuration
+        var bare = centred(configuration)
         bare.mimo = nil
         let spec: UnifiedGraphSpec
         do { spec = try bare.makeSpec() } catch { throw Failure.graph(String(describing: error)) }
@@ -42,7 +51,7 @@ enum MIMOGraphHeadroom {
         configuration: UnifiedGraphConfiguration, stage: UnifiedGraphMIMOStage, strict: Bool = false,
         trimAllowanceDB: Double = N60_HEADROOM_MIMO_TRIM_ALLOWANCE_DB
     ) async throws {
-        var with = configuration
+        var with = centred(configuration)
         with.mimo = stage
         let spec: UnifiedGraphSpec
         do { spec = try with.makeSpec() } catch { throw Failure.graph(String(describing: error)) }

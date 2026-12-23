@@ -556,8 +556,9 @@ struct UnifiedGraphProgramDSP: Equatable, Sendable {
                   let current = spec.stages[index].params.first else {
                 throw UnifiedGraphFallbackReason.specRejected
             }
+            // A full balance is 0, and a lane with inverted polarity has a negative output gain (E38 G165).
             let product = current * item.gain
-            guard product.isFinite, product > 0, product <= 10_000 else {
+            guard item.gain >= 0, product.isFinite, abs(product) <= 10_000 else {
                 throw UnifiedGraphFallbackReason.gainOutOfRange
             }
             spec.stages[index].params[0] = product

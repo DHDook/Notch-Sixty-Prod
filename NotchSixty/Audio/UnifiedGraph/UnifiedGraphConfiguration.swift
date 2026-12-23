@@ -317,7 +317,8 @@ struct UnifiedGraphConfiguration: Equatable, Sendable {
         add(N60_STAGE_METER_IN, N60_LSTAGE_METER_IN, lane: all, params: FeatureFlags.isEnabledProcessWide(.eqPageEnhancements) ? [0, 0] : [])
         add(N60_STAGE_GAIN, N60_LSTAGE_INPUT_GAIN, lane: all, params: [inputGain])
         for (index, lane) in lanes.enumerated() {
-            guard lane.preGain > 0, lane.preGain <= 10_000, lane.outputGain > 0,
+            // The output gain holds the volume, mute and balance, so it may be 0 (E38 G165).
+            guard lane.preGain > 0, lane.preGain <= 10_000, lane.outputGain >= 0,
                   lane.outputGain <= 10_000 else {
                 throw UnifiedGraphError.invalidConfiguration("lane gain")
             }
