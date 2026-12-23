@@ -428,7 +428,7 @@ final class OutputDeviceCardTests: XCTestCase {
             rig.device.refuse = true
             rig.device.atWrite = {
                 if startsHeld { engine.stop() }
-                XCTAssertNoThrow(try engine.startSilentWhileOff())
+                XCTAssertEqual(try? engine.startSilentWhileOff(), true)
                 XCTAssertFalse(engine.nChannelTransportSession === old)
                 XCTAssertEqual(try? engine.resumeFromProcessingOffHold(), true)
             }
@@ -447,7 +447,7 @@ final class OutputDeviceCardTests: XCTestCase {
         engine.stop(cause: .stop)
         engine.transport.processingOffHoldAllowed = true
         rig.device.atWrite = {
-            XCTAssertNoThrow(try engine.startSilentWhileOff())
+            XCTAssertEqual(try? engine.startSilentWhileOff(), true)
             XCTAssertEqual(try? engine.resumeFromProcessingOffHold(), true)
         }
         let failure = await rig.change(96_000)
