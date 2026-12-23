@@ -9,6 +9,8 @@ struct MultichannelCalibrationCapture: Equatable, Sendable {
     /// E11 S9b: captures of every seat after the first (`additionalSeats` order), same length and
     /// timeline as `samples`. Empty for the ordinary one-microphone pass.
     var seatSamples: [[Float]] = []
+    /// E39 S6b: set for a source on a follower of an output group; `offsetCorrected()` takes it out.
+    var pendingOffset: PendingCaptureOffset? = nil
 }
 
 /// E11 S9b: one more microphone channel captured in the same pass.
@@ -613,6 +615,27 @@ final class MultichannelCalibrationTransport {
         }
     }
 
+    /// The private measurement aggregate: every output in route order, then the microphones that are not one of them. The
+    /// reference output is the clock; everything else is drift compensated against it.
+    static func aggregateDescription(
+        outputUIDs: [String], referenceUID: String, microphoneUIDs: [String], uid: String
+    ) -> [String: Any] {
+        let outputs: [[String: Any]] = outputUIDs.map {
+            [kAudioSubDeviceUIDKey: $0, kAudioSubDeviceDriftCompensationKey: $0 != referenceUID]
+        }
+        let microphones: [[String: Any]] = microphoneUIDs.map {
+            [kAudioSubDeviceUIDKey: $0, kAudioSubDeviceDriftCompensationKey: true]
+        }
+        return [
+            kAudioAggregateDeviceNameKey: "Notch Sixty Multichannel Calibration",
+            kAudioAggregateDeviceUIDKey: uid,
+            kAudioAggregateDeviceSubDeviceListKey: outputs + microphones,
+            kAudioAggregateDeviceMainSubDeviceKey: referenceUID,
+            kAudioAggregateDeviceClockDeviceKey: referenceUID,
+            kAudioAggregateDeviceIsPrivateKey: true,
+        ]
+    }
+
     private func makePrivateAggregate(
         referenceOutput: AudioOutputDevice,
         sampleRate: Double
@@ -622,7 +645,7 @@ final class MultichannelCalibrationTransport {
         referenceInputChannelIndex: Int?,
         seatChannelIndices: [Int]
     ) {
-        var subdevices: [[String: Any]] = []
+        var further: [String] = []
         var aggregateInputOffset = 0
         var resolvedInputChannel: Int?
         var resolvedReferenceInputChannel: Int?
@@ -644,10 +667,6 @@ final class MultichannelCalibrationTransport {
                 operation: "read output subdevice input channel count"
             )) ?? 0
             aggregateInputOffset += inputChannels
-            subdevices.append([
-                kAudioSubDeviceUIDKey: output.uid,
-                kAudioSubDeviceDriftCompensationKey: output.uid != routePlan.referenceDeviceUID,
-            ])
         }
 
         if !orderedOutputs.contains(where: { $0.deviceID == input.deviceID }) {
@@ -658,10 +677,7 @@ final class MultichannelCalibrationTransport {
                 resolvedReferenceInputChannel =
                     aggregateInputOffset + referenceInputChannelIndex
             }
-            subdevices.append([
-                kAudioSubDeviceUIDKey: input.uid,
-                kAudioSubDeviceDriftCompensationKey: true,
-            ])
+            further.append(input.uid)
             aggregateInputOffset += (try Self.readChannelCount(
                 deviceID: input.deviceID,
                 scope: kAudioObjectPropertyScopeInput,
@@ -671,10 +687,7 @@ final class MultichannelCalibrationTransport {
         // E11 S9b: every further seat device joins the private aggregate once, drift compensated.
         for seat in additionalSeats where deviceOffsets[seat.device.deviceID] == nil {
             deviceOffsets[seat.device.deviceID] = aggregateInputOffset
-            subdevices.append([
-                kAudioSubDeviceUIDKey: seat.device.uid,
-                kAudioSubDeviceDriftCompensationKey: true,
-            ])
+            further.append(seat.device.uid)
             aggregateInputOffset += (try Self.readChannelCount(
                 deviceID: seat.device.deviceID,
                 scope: kAudioObjectPropertyScopeInput,
@@ -691,14 +704,9 @@ final class MultichannelCalibrationTransport {
             )
         }
 
-        let description: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "Notch Sixty Multichannel Calibration",
-            kAudioAggregateDeviceUIDKey: "com.dhdook.NotchSixty.multichannel-calibration.\(UUID().uuidString)",
-            kAudioAggregateDeviceSubDeviceListKey: subdevices,
-            kAudioAggregateDeviceMainSubDeviceKey: routePlan.referenceDeviceUID,
-            kAudioAggregateDeviceClockDeviceKey: routePlan.referenceDeviceUID,
-            kAudioAggregateDeviceIsPrivateKey: true,
-        ]
+        let description = Self.aggregateDescription(
+            outputUIDs: orderedOutputs.map(\.uid), referenceUID: routePlan.referenceDeviceUID, microphoneUIDs: further,
+            uid: "com.dhdook.NotchSixty.multichannel-calibration.\(UUID().uuidString)")
         var deviceID = AudioDeviceID(kAudioObjectUnknown)
         try Self.check(
             AudioHardwareCreateAggregateDevice(description as CFDictionary, &deviceID),

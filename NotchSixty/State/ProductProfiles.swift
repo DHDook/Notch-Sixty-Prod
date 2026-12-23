@@ -2023,6 +2023,37 @@ final class ProductProfileController: ObservableObject {
             references, from: old, to: new, consent: consent))
     }
 
+    /// E39 S6b: an output group's calibration and its room lanes in one store write; both are put back when anything refuses.
+    /// The caller has checked that the stored crossover is loaded.
+    func replaceSelectedSystemGroupCalibration(
+        routing: SpeakerRoutingConfiguration, roomCorrection: RoomCorrectionConfiguration
+    ) throws {
+        guard let index = systemProfiles.firstIndex(where: { $0.id == selectedSystemProfileID }) else {
+            throw ProductProfileError.selectedSystemProfileRequired
+        }
+        try engine.requireNoSetupChange()  // E39 S6f: a rollback would drop this edit
+        try requireCrossoverKept(by: routing)
+        let previousRouting = engine.speakerRoutingConfiguration
+        let previousRoomCorrection = engine.roomCorrectionConfiguration
+        let previousState = systemProfiles[index].state
+        do {
+            try engine.replaceSpeakerRoutingConfiguration(routing)
+            try engine.replaceRoomCorrectionConfiguration(roomCorrection)
+            // As in `replaceSelectedSystemSpeakerRouting`: an enabled legacy routing owns the outputs.
+            if engine.multiOutputRoutingConfiguration?.enabled != true { systemProfiles[index].state.speakerRouting = routing }
+            systemProfiles[index].state.roomCorrection = roomCorrection
+            systemProfiles[index].state.roomCorrectionCalibration = nil
+            try persistThrowing()
+            lastErrorDescription = nil
+        } catch {
+            systemProfiles[index].state = previousState
+            try? engine.replaceRoomCorrectionConfiguration(previousRoomCorrection)
+            try? engine.replaceSpeakerRoutingConfiguration(previousRouting)
+            lastErrorDescription = error.localizedDescription
+            throw error
+        }
+    }
+
     /// E39 S6f: the one profile write of a setup change (`commit`). A failed write puts the earlier state back in memory,
     /// unless `keepOnFailure` (an undo, where the file could not follow what the engine already holds).
     func storeSelectedSystemState(_ state: PlaybackSystemState, keepOnFailure: Bool = false) throws {

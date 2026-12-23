@@ -50,9 +50,11 @@ final class BRIRLiveCaptureEnvironment: BRIRCaptureEnvironment {
     func speakerPass(plan: BRIRCapturePlan, step: BRIRCaptureStep) async throws -> BRIRPassOutcome {
         let pass = try calibration.prepareSeatPass(for: .speaker(step.role))
         guard abs(pass.sampleRate - plan.sampleRate) < 0.5 else { throw BRIRLiveCaptureError.sampleRateChanged }
-        return try await run(
+        var outcome = try await run(
             plan: plan, program: pass.program, sampleRate: pass.sampleRate,
-            factory: transport(pass.routePlan, pass.outputs, pass.program, pass.physicalOutputChannel))
+            factory: pass.markingOffset(transport(pass.routePlan, pass.outputs, pass.program, pass.physicalOutputChannel)))
+        outcome.quality.appendWarning(pass.offset.warning)
+        return outcome
     }
 
     func headphonePass(plan: BRIRCapturePlan, channel: Int) async throws -> BRIRPassOutcome {

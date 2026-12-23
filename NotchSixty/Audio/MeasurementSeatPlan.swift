@@ -110,7 +110,7 @@ enum MultiMicMeasurementRunner {
     ) async throws -> [MultiMicSeatRecord] {
         let capture = try await captureWatched(
             plan: plan, timeoutSeconds: timeoutSeconds, pollSeconds: pollSeconds, dropouts: dropouts,
-            makeTransport: makeTransport).capture
+            makeTransport: makeTransport).capture.offsetCorrected()
         return try records(from: capture, plan: plan, pass: pass, sampleRate: sampleRate)
     }
 
@@ -140,7 +140,8 @@ enum MultiMicMeasurementRunner {
         let watched = try await captureWatched(
             plan: plan, timeoutSeconds: timeoutSeconds, pollSeconds: pollSeconds, dropouts: dropouts,
             makeTransport: makeTransport)
-        let capture = watched.capture
+        // E39 S6b: a source on another device of the group carries that device's offset.
+        let capture = try watched.capture.offsetCorrected()
         var captures: [[Float]?] = [capture.samples] + capture.seatSamples.map { Optional($0) }
         while captures.count < plan.seats.count { captures.append(nil) }
         let length = captures.compactMap { $0?.count }.max() ?? 0

@@ -267,12 +267,17 @@ final class Speaker3DLiveMeasureEnvironment: Speaker3DMeasureEnvironment {
     ) async throws -> (pass: Speaker3DSpeakerPass, quality: BRIRPassQuality) {
         let pass = try calibration.prepareSeatPass(for: .speaker(role))
         guard abs(pass.sampleRate - sampleRate) < 0.5 else { throw Speaker3DMeasurementError.sampleRateChanged }
-        let frontLeft = role == .frontLeft
-            ? pass.physicalOutputChannel : try calibration.prepareSeatPass(for: .speaker(.frontLeft)).physicalOutputChannel
-        let layout = try Speaker3DMeasurementCapture.layout(role: role, pass: pass, frontLeftChannel: frontLeft)
-        return try await Speaker3DMeasurementCapture.run(
+        let frontLeft = role == .frontLeft ? pass : try calibration.prepareSeatPass(for: .speaker(.frontLeft))
+        let layout = try Speaker3DMeasurementCapture.layout(
+            role: role, pass: pass, frontLeftChannel: frontLeft.physicalOutputChannel)
+        var result = try await Speaker3DMeasurementCapture.run(
             ears: ears, timing: layout.timing, program: layout.program, sampleRate: sampleRate,
             dropouts: calibration.microphone.dropoutWatcher, makeTransport: transport(layout.pass))
+        // E39 S6b: the passes meet on the front-left chirp, so only the offset between the two speakers' devices is left.
+        let offset = pass.offset.relative(to: frontLeft.offset)
+        result.pass.referenceArrivalFrames += offset.offsetSeconds * sampleRate
+        result.quality.appendWarning(offset.warning)
+        return result
     }
 
     func save(_ measurement: Speaker3DMeasurement) throws -> Speaker3DMeasurementReference {

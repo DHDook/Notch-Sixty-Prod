@@ -179,10 +179,11 @@ final class MusicTakeController: ObservableObject {
         let analyse = analyse
         do {
             let result = try await Task.detached(priority: .userInitiated) {
-                try analyse(program, capture.samples, preroll, delay, calibration)
+                try analyse(program, capture.offsetCorrected().samples, preroll, delay, calibration)
             }.value
             guard thisRun == run, phase == .analysing else { return }
             analysis = result
+            if let estimated = capture.pendingOffset?.correction.warning { warnings.append(estimated) }
             if dropouts > 0 { warnings.append(MeasurementTakePolicy.warning(dropouts: dropouts)) }
             if result.confidence.noiseDuringTake {
                 warnings.append("There was noise in the room during the take; the bands it reached are marked low-confidence.")

@@ -205,6 +205,72 @@ final class OutputConnectionsTests: XCTestCase {
         XCTAssertTrue(model.connectionIssues.isEmpty)
     }
 
+    // MARK: G11
+
+    func testRebuildCarriesEachWaysDriverSettingsAndNamesWhatItCannot() throws {
+        let (routing, bass) = legacyRouting(mode: false)
+        var left = SpeakerDriverBusProcessingConfiguration(bus: .leftFullRange, trimDB: -3, polarityInverted: true, delayMilliseconds: 2)
+        left.eqBands = [EQBand(type: .peaking, frequencyHz: 300, gainDB: -4, q: 2), EQBand(type: .notch, frequencyHz: 50, gainDB: 0, q: 5)]
+        left.limiterEnabled = true
+        left.limiterThresholdDBFS = -10 // below the full-range default of -6
+        var sub = SpeakerDriverBusProcessingConfiguration(bus: .subMono, trimDB: -5)
+        sub.limiterEnabled = true
+        sub.limiterThresholdDBFS = -1 // above the subwoofer default of -3
+        let notice = try XCTUnwrap(LegacyRoutingNotice.make(
+            routing: routing, bassManagement: bass, driverProcessing: SpeakerDriverProcessingConfiguration(buses: [left, sub])))
+        let store = Store(OutputSetupDocument(
+            group: OutputGroup(single: OutputGroupMember(deviceUID: "A", detectedChannelCount: 4, channelsInUse: 2)),
+            arrangement: nil, routing: nil, groupSource: .selectedOutput))
+        let model = makeModel(store, devices: [device("A"), device("B")], legacy: notice)
+        model.rebuildFromLegacyRouting()
+        XCTAssertNil(model.errorText)
+        let speakers = try XCTUnwrap(store.document?.routing).speakers
+        XCTAssertEqual(speakers.count, 3)
+        let way = speakers[0].ways[0]
+        XCTAssertEqual(way.trimDB, -3)
+        XCTAssertTrue(way.polarityInverted)
+        XCTAssertEqual(way.delayMilliseconds, 2)
+        XCTAssertTrue(way.eq.contains(RoutingEQSection(type: 0, frequencyHz: 300, gainDB: -4, q: 2)))
+        XCTAssertEqual(way.limiter?.ceilingDB, -10)
+        XCTAssertEqual(speakers[1].ways[0].trimDB, 0)
+        XCTAssertEqual(speakers[2].ways[0].trimDB, -5)
+        XCTAssertEqual(speakers[2].ways[0].limiter?.ceilingDB, -3, "the driver's protection is never loosened")
+        XCTAssertEqual(model.rebuildNotes.count, way.eq.count == 2 ? 0 : 1, "\(model.rebuildNotes)")
+
+        // A limiter lower than a way allows would be loosened: nothing is rebuilt, with the reason.
+        left.limiterThresholdDBFS = -28
+        let low = try XCTUnwrap(LegacyRoutingNotice.make(
+            routing: routing, bassManagement: bass, driverProcessing: SpeakerDriverProcessingConfiguration(buses: [left])))
+        XCTAssertThrowsError(try low.rebuiltSpeakers()) {
+            XCTAssertTrue($0.localizedDescription.contains("limiter threshold"), $0.localizedDescription)
+        }
+    }
+
+    func testALoneHighRouteIsRebuiltAsAGuessAndNeverMeasured() throws {
+        var (routing, bass) = legacyRouting(mode: false)
+        let index = try XCTUnwrap(routing.routes.firstIndex { $0.bus == .leftFullRange })
+        for bus in [SpeakerOutputBus.leftHigh, .leftMid, .leftLow] {
+            routing.routes[index].bus = bus
+            let rebuilt = try XCTUnwrap(LegacyRoutingNotice.make(
+                routing: routing, bassManagement: bass, driverProcessing: nil)).rebuiltSpeakers()
+            XCTAssertEqual(rebuilt.speakers[0].ways[0].roleInferred, true, "\(bus)")
+            XCTAssertNotEqual(rebuilt.speakers[1].ways[0].roleInferred, true, "a full-range route is what it says")
+            XCTAssertEqual(rebuilt.notes.count, 1)
+            XCTAssertThrowsError(try OutputGroupMeasurement.measuredWay(rebuilt.speakers[0]))
+            XCTAssertNoThrow(try OutputGroupMeasurement.measuredWay(rebuilt.speakers[1]))
+        }
+    }
+
+    func testRebuildNamesARouteThatHasNoWay() throws {
+        var (routing, bass) = legacyRouting(mode: false)
+        routing.routes.append(SpeakerOutputRoute(name: "Spare", bus: .leftFullRange, destination: ep("B", 1)))
+        let notice = try XCTUnwrap(LegacyRoutingNotice.make(routing: routing, bassManagement: bass, driverProcessing: nil))
+        let rebuilt = try notice.rebuiltSpeakers()
+        XCTAssertEqual(rebuilt.speakers.count, 3)
+        XCTAssertEqual(rebuilt.notes.count, 1)
+        XCTAssertTrue(rebuilt.notes[0].contains("Spare"), rebuilt.notes[0])
+    }
+
     // MARK: Screen fit
 
     func testConnectionsFitBothScreenSizes() {

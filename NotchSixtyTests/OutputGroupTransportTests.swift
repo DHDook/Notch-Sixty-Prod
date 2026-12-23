@@ -433,6 +433,97 @@ final class OutputGroupTransportTests: XCTestCase {
 
     // MARK: Flags off
 
+    // MARK: A measured calibration inside a publish batch (E31 S7, S6b)
+
+    /// Left and Right on "main", a sub on "sat": the shape a group measurement writes to.
+    private static func subRouting() throws -> SpeakerRoutingConfiguration {
+        func speaker(_ type: OutputSpeakerType, _ position: OutputSpeakerPosition, _ uid: String, _ channel: UInt32) throws -> RoutedSpeaker {
+            try OutputSpeakerBuilder.make(type: type, position: position, name: nil, subIndex: 0,
+                                          endpoints: [PhysicalOutputEndpoint(deviceUID: uid, channelIndex: channel)])
+        }
+        return SpeakerRoutingConfiguration(speakers: [
+            try speaker(.fullRange, .left, "main", 0), try speaker(.fullRange, .right, "main", 1),
+            try speaker(.subwoofer, .sub, "sat", 0)])
+    }
+
+    func testAGroupsCalibrationAndItsRevertAreOnePublishEachInABatchAtEveryRate() throws {
+        for rate in Self.rates {
+            let rig = try makeRig(devices: [Self.device(10, "main", rate: rate), Self.device(11, "sat", rate: rate)])
+            let engine = rig.engine
+            try engine.replaceSpeakerRoutingConfiguration(nil)
+            var bass = BassManagementConfiguration()
+            bass.enabled = true
+            try engine.replaceBassManagementConfiguration(bass)
+            try engine.replaceSpeakerRoutingConfiguration(try Self.subRouting())
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("E39batch-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let profiles = ProductProfileController(engine: engine, storageURL: root.appendingPathComponent("profiles.json"))
+            engine.setOutputGroup(Self.group(["main", "sat"], leader: "main"))
+            try engine.start()
+            defer { finish(rig) }
+            let session = try XCTUnwrap(engine.nChannelTransportSession, "\(rate)")
+            let host = try XCTUnwrap(session.unifiedGraphReadback, "\(rate)")
+            XCTAssertTrue(host.waitForDeferredBuilds())
+            func changes(_ body: () throws -> Void) rethrows -> UInt64 {
+                let before = host.graphChangeCount
+                try body()
+                XCTAssertTrue(host.waitForDeferredBuilds())
+                return host.graphChangeCount - before
+            }
+            // E37 delays the leader's outputs once the satellite is up; the graph compared below has that delay.
+            engine.refreshDeviceOffsetCompensation()
+            XCTAssertTrue(host.waitForDeferredBuilds())
+            let wired = try XCTUnwrap(engine.speakerRoutingConfiguration)
+            let specBefore = host.spec
+            let snapshot = profiles.measurementCalibrationSnapshot()
+            var design = try XCTUnwrap(profiles.measurementProfile, "\(rate)")
+            var sub = try XCTUnwrap(design.subwooferAssignments.first?.calibration)
+            sub.delayMilliseconds = 3
+            sub.gainDB = -4
+            design.subwooferAssignments[0].calibration = sub
+            var corner = engine.bassManagementConfiguration
+            corner.frequencyHz = 110
+
+            let applied = try changes {
+                try engine.batchingGraphPublishes {
+                    try profiles.applyMeasurementProfile(design)
+                    try engine.replaceBassManagementConfiguration(corner)
+                }
+            }
+            XCTAssertEqual(applied, 1, "\(rate): the calibration and the crossover are one publish")
+            let way = try XCTUnwrap(engine.speakerRoutingConfiguration?.speakers[2].ways[0])
+            XCTAssertEqual(way.delayMilliseconds, 3, "\(rate)")
+            XCTAssertEqual(way.trimDB, -4, "\(rate)")
+            XCTAssertNotEqual(host.spec, specBefore, "\(rate)")
+
+            let reverted = try changes {
+                try engine.batchingGraphPublishes {
+                    try profiles.restoreMeasurementCalibration(snapshot)
+                    try engine.replaceBassManagementConfiguration(bass)
+                }
+            }
+            XCTAssertEqual(reverted, 1, "\(rate)")
+            XCTAssertEqual(engine.speakerRoutingConfiguration, wired, "\(rate)")
+            XCTAssertEqual(host.spec, specBefore, "\(rate): the graph is the one before the measurement")
+            XCTAssertTrue(engine.nChannelTransportSession === session, "\(rate): no rebuild")
+            XCTAssertFalse(host.publishBatchOpen, "\(rate)")
+
+            // A batch that fails after the calibration was written puts it back and plays nothing new.
+            struct Refused: Error {}
+            let failed = try changes {
+                XCTAssertThrowsError(try engine.batchingGraphPublishes {
+                    try profiles.applyMeasurementProfile(design)
+                    try profiles.restoreMeasurementCalibration(snapshot)
+                    throw Refused()
+                })
+            }
+            XCTAssertEqual(failed, 0, "\(rate)")
+            XCTAssertEqual(host.spec, specBefore, "\(rate)")
+            XCTAssertEqual(engine.lifecycleState, .running, "\(rate)")
+        }
+    }
+
     func testFlagOffKeepsE37KeepPlayingAndTheSelectedOutputAsReference() throws {
         flags.setEnabled(false, for: .multiDAC)
         let rig = try makeRig(

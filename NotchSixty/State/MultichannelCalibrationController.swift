@@ -132,6 +132,18 @@ struct MultichannelSeatPass {
     var referenceProgram: MultichannelReferenceProgram? = nil
     /// E24 S5b2: the output when it differs from `program.sweepSamples` (the reference speaker's own chirp, then the sweep).
     var outputSweepSamples: [Float]? = nil
+    /// E39 S6b: the offset of the source's device in an output group.
+    var offset: MeasurementOffsetCorrection = .none
+
+    /// `factory` with every capture marked with this pass's offset, for captures that no timing chirp aligns.
+    func markingOffset(_ factory: @escaping MultiMicTransportFactory) -> MultiMicTransportFactory {
+        guard offset.offsetSeconds != 0 else { return factory }
+        let offset = offset, rate = sampleRate
+        return { primary, additional in
+            OffsetMarkingCalibrationTransport.wrapping(
+                try factory(primary, additional), correction: offset, sampleRate: rate)
+        }
+    }
 }
 
 struct MultichannelCalibrationCampaignArchive: Codable, Equatable, Sendable {
@@ -256,6 +268,8 @@ final class MultichannelCalibrationController: ObservableObject {
     private var activeWatch: MeasurementTakeWatch?
     private var takeAttempt = 0
     private var retakeTransport: (() throws -> any MultichannelCalibrationTransporting)?
+    /// E39 S6b: the group-member offset of the measurement in progress.
+    private var activeOffset = MeasurementOffsetCorrection.none
     private var keptTakeDropouts: UInt64 = 0
     private var campaignSystemID: UUID? { didSet { campaignRevision &+= 1 } }
     private var campaignSignature = "" { didSet { campaignRevision &+= 1 } }
@@ -321,6 +335,17 @@ final class MultichannelCalibrationController: ObservableObject {
         self.analysisOperation = analysisOperation
     }
 
+    /// E39 S6b: true when the output is a group, so measurement and correction go through its routing.
+    var measuresOutputGroup: Bool { engine.activeOutputGroup != nil }
+
+    /// E39 S6b: why the output group cannot be measured, or nil.
+    var outputGroupRefusal: String? {
+        do { _ = try engine.measurementGroupProfile(); return nil } catch { return error.localizedDescription }
+    }
+
+    /// Reads a group member's reported latency when no aggregate offset is stored. Replaced in tests.
+    var groupLatencySeconds: (AudioOutputDevice) -> Double? = AudioIOEngine.reportedOutputLatencySeconds
+
     /// The enabled Output Device Profile that is stored on the selected system, if any.
     var storedProfile: OutputDeviceProfileConfiguration? {
         guard let profile = profiles.selectedSystemOutputDeviceProfile, profile.enabled else { return nil }
@@ -329,8 +354,10 @@ final class MultichannelCalibrationController: ObservableObject {
 
     /// The profile measurement runs on. With a two-channel arrangement (one DAC, no
     /// profile), the feeds in use are the measurement sources: a stereo measurement profile on outputs 0 and 1, built
-    /// here and never stored. Otherwise the stored profile.
+    /// here and never stored. Otherwise the stored profile. An output group (E39 S6b) comes first: its profile is
+    /// derived from its routing and never stored either.
     var profile: OutputDeviceProfileConfiguration? {
+        if measuresOutputGroup { return (try? engine.measurementGroupProfile()) ?? nil }
         if let stored = storedProfile { return stored }
         guard let arrangement = profiles.selectedSystemProfile?.state.systemArrangement,
               arrangement.outputs.channelsInUse == 2, !arrangement.outputs.deviceUID.isEmpty else { return nil }
@@ -347,6 +374,7 @@ final class MultichannelCalibrationController: ObservableObject {
 
     /// Bass management as the live route plan sees it: a derived feed profile is never bass managed.
     private var planBassEnabled: Bool {
+        if measuresOutputGroup { return (profile?.physicalSubwooferCount ?? 0) > 0 }
         if storedProfile == nil, profile != nil { return false }
         return profiles.selectedSystemProfile?.state.bassManagement.enabled
             ?? engine.bassManagementConfiguration.enabled
@@ -361,6 +389,8 @@ final class MultichannelCalibrationController: ObservableObject {
             .sorted { $0.index < $1.index }
             .map { MultichannelCalibrationSource.subwoofer($0.index) }
         let all = speakers + subs
+        // A group keeps every lane it plays: its subs are separate outputs whatever the channel count.
+        if measuresOutputGroup { return all }
         // E25 S6: two-channel arrangements offer only the two feeds as MIMO sources.
         return TwoChannelMimoSources.restrict(all, arrangement: profiles.selectedSystemProfile?.state.systemArrangement)
     }
@@ -392,7 +422,7 @@ final class MultichannelCalibrationController: ObservableObject {
     var readiness: MeasurementReadiness {
         let perSeat = seatMicrophoneMode == .perSeat
         let pending = seatsWithPendingWork()
-        var bytes = engine.selectedOutputDevice.map {
+        var bytes = engine.measurementOutputDevice.map {
             MeasurementReadiness.timelineBytes(for: microphone.sweepSettings(sampleRate: $0.nominalSampleRate))
         }
         // One playback timeline plus K capture buffers (design note 10).
@@ -406,7 +436,7 @@ final class MultichannelCalibrationController: ObservableObject {
             outputIsWireless: WirelessOutputPolicy.applies(engine.selectedOutputDevice?.transport, flagOn: FeatureFlags().isEnabled(.followOutput)),
             requiresProfile: true,
             hasProfile: profile != nil,
-            profileReason: SystemCapabilityText.profileRequiredReason(
+            profileReason: outputGroupRefusal ?? SystemCapabilityText.profileRequiredReason(
                 profile: profiles.selectedSystemProfile,
                 deviceChannelCount: Int(engine.selectedOutputDevice?.outputChannelCount ?? 0)),
             requiresWork: true,
@@ -438,7 +468,7 @@ final class MultichannelCalibrationController: ObservableObject {
     @discardableResult
     func restoreKeptCampaign(_ archive: MultichannelCalibrationCampaignArchive) throws -> Bool {
         guard activeTransport == nil, let systemID = profiles.selectedSystemProfileID, archive.playbackSystemID == systemID,
-              let profile, let output = engine.selectedOutputDevice,
+              let profile, let output = engine.measurementOutputDevice,
               archive.routingSignature == profile.multichannelCalibrationRoutingSignature,
               abs(archive.sampleRate - output.nominalSampleRate) < 0.5 else { return false }
         try store.save(archive)
@@ -463,7 +493,7 @@ final class MultichannelCalibrationController: ObservableObject {
             state = .idle
             return
         }
-        guard let profile, let output = engine.selectedOutputDevice else {
+        guard let profile, let output = engine.measurementOutputDevice else {
             clearInMemory()
             campaignSystemID = systemID
             state = .idle
@@ -600,28 +630,41 @@ final class MultichannelCalibrationController: ObservableObject {
 
     /// The route, sweep and output channel for one source. Stops normal playback (E24 S2) and says so in `playbackNotice`.
     func prepareSeatPass(for source: MultichannelCalibrationSource) throws -> MultichannelSeatPass {
+        try engine.requireNoSetupChange()  // E39 S6f: playback is about to start again on these outputs
+        _ = try engine.measurementGroupProfile()  // E39 S6b: a group that cannot be measured says why, before anything changes
         try synchronizeCampaign()
         guard microphone.permissionStatus == .authorized else {
             throw MultichannelCalibrationCampaignError.microphonePermissionRequired
         }
-        guard let output = engine.selectedOutputDevice,
-              let selectedOutputUID = engine.routeConfiguration.selectedOutputUID else {
+        guard let output = engine.measurementOutputDevice, engine.routeConfiguration.selectedOutputUID != nil else {
             throw MultichannelCalibrationCampaignError.outputRequired
         }
         guard let profile else { throw MultichannelCalibrationCampaignError.outputDeviceProfileRequired }
         playbackNotice = try MeasurementPlaybackPolicy.stopPlaybackIfRunning(engine)
-        let bassEnabled = planBassEnabled
-        let routePlan = try profile.makeLivePlan(
-            availableDevices: engine.outputDevices,
-            sampleRate: output.nominalSampleRate,
-            selectedOutputUID: selectedOutputUID,
-            bassManagementEnabled: bassEnabled
-        )
+        let routePlan = try makeRoutePlan(profile: profile, output: output)
         let physicalOutput = try physicalOutputChannel(for: source, routePlan: routePlan)
         let program = try sweepGenerator.makeProgram(settings: microphone.sweepSettings(sampleRate: output.nominalSampleRate))
         return MultichannelSeatPass(
             source: source, routePlan: routePlan, outputs: engine.outputDevices, program: program,
-            physicalOutputChannel: physicalOutput, sampleRate: output.nominalSampleRate)
+            physicalOutputChannel: physicalOutput, sampleRate: output.nominalSampleRate,
+            offset: offset(of: physicalOutput, routePlan: routePlan, sampleRate: output.nominalSampleRate))
+    }
+
+    /// The route a measurement plays through: the output group's (E39 S6b), else the profile's on the selected output.
+    private func makeRoutePlan(
+        profile: OutputDeviceProfileConfiguration, output: AudioOutputDevice
+    ) throws -> LiveNChannelOutputRoutePlan {
+        if let group = try engine.measurementRoutePlan() { return group }
+        return try profile.makeLivePlan(
+            availableDevices: engine.outputDevices, sampleRate: output.nominalSampleRate,
+            selectedOutputUID: output.uid, bassManagementEnabled: planBassEnabled)
+    }
+
+    private func offset(
+        of channel: UInt32, routePlan: LiveNChannelOutputRoutePlan, sampleRate: Double
+    ) -> MeasurementOffsetCorrection {
+        engine.measurementOffset(
+            ofPhysicalChannel: channel, routePlan: routePlan, sampleRate: sampleRate, latencySeconds: groupLatencySeconds)
     }
 
     /// Marks a pass run outside the controller (the K-microphone pass) as the measurement in progress.
@@ -687,8 +730,7 @@ final class MultichannelCalibrationController: ObservableObject {
         guard let input = microphone.selectedInputDevice else {
             throw MultichannelCalibrationCampaignError.measurementInputRequired
         }
-        guard let output = engine.selectedOutputDevice,
-              let selectedOutputUID = engine.routeConfiguration.selectedOutputUID else {
+        guard let output = engine.measurementOutputDevice, engine.routeConfiguration.selectedOutputUID != nil else {
             throw MultichannelCalibrationCampaignError.outputRequired
         }
         guard let profile else {
@@ -700,13 +742,7 @@ final class MultichannelCalibrationController: ObservableObject {
         // E24 S2: measuring needs the output to itself; stop playback and say so.
         playbackNotice = try MeasurementPlaybackPolicy.stopPlaybackIfRunning(engine)
 
-        let bassEnabled = planBassEnabled
-        let routePlan = try profile.makeLivePlan(
-            availableDevices: engine.outputDevices,
-            sampleRate: output.nominalSampleRate,
-            selectedOutputUID: selectedOutputUID,
-            bassManagementEnabled: bassEnabled
-        )
+        let routePlan = try makeRoutePlan(profile: profile, output: output)
         let physicalOutput = try physicalOutputChannel(for: target.source, routePlan: routePlan)
 
         let settings = microphone.sweepSettings(sampleRate: output.nominalSampleRate)
@@ -714,8 +750,15 @@ final class MultichannelCalibrationController: ObservableObject {
         let factory = transportFactory
         let outputs = engine.outputDevices
         let inputChannel = microphone.selectedInputChannelIndex
-        let makeTransport = { try factory(routePlan, outputs, input, inputChannel, program, physicalOutput) }
+        let offset = offset(of: physicalOutput, routePlan: routePlan, sampleRate: output.nominalSampleRate)
+        let rate = output.nominalSampleRate
+        let makeTransport = {
+            OffsetMarkingCalibrationTransport.wrapping(
+                try factory(routePlan, outputs, input, inputChannel, program, physicalOutput),
+                correction: offset, sampleRate: rate)
+        }
         let transport = try makeTransport()
+        activeOffset = offset
         retakeTransport = makeTransport
         takeAttempt = 0
         keptTakeDropouts = 0
@@ -763,19 +806,20 @@ final class MultichannelCalibrationController: ObservableObject {
         guard let input = microphone.selectedInputDevice else {
             throw MultichannelCalibrationCampaignError.measurementInputRequired
         }
-        guard let output = engine.selectedOutputDevice,
-              let selectedOutputUID = engine.routeConfiguration.selectedOutputUID else {
+        guard let output = engine.measurementOutputDevice, engine.routeConfiguration.selectedOutputUID != nil else {
             throw MultichannelCalibrationCampaignError.outputRequired
         }
         guard let profile else { throw MultichannelCalibrationCampaignError.outputDeviceProfileRequired }
         let notice = try MeasurementPlaybackPolicy.stopPlaybackIfRunning(engine)
-        let routePlan = try profile.makeLivePlan(
-            availableDevices: engine.outputDevices, sampleRate: output.nominalSampleRate,
-            selectedOutputUID: selectedOutputUID, bassManagementEnabled: planBassEnabled)
+        let routePlan = try makeRoutePlan(profile: profile, output: output)
         let physicalOutput = try physicalOutputChannel(for: source, routePlan: routePlan)
-        let transport = try transportFactory(
-            routePlan, engine.outputDevices, input, microphone.selectedInputChannelIndex, program, physicalOutput)
-        return (transport, notice)
+        let offset = offset(of: physicalOutput, routePlan: routePlan, sampleRate: output.nominalSampleRate)
+        let transport = OffsetMarkingCalibrationTransport.wrapping(
+            try transportFactory(
+                routePlan, engine.outputDevices, input, microphone.selectedInputChannelIndex, program, physicalOutput),
+            correction: offset, sampleRate: output.nominalSampleRate)
+        let notices = [notice, offset.warning].compactMap { $0 }
+        return (transport, notices.isEmpty ? nil : notices.joined(separator: " "))
     }
 
     func measurementSnapshot() -> N60TargetedRoomMeasurementBridgeSnapshot? {
@@ -826,12 +870,18 @@ final class MultichannelCalibrationController: ObservableObject {
         let generation = analysisGeneration
 
         do {
+            let offsetWarning = activeOffset.warning
+            let aligned = capture.pendingOffset == nil ? capture : try await Task.detached(priority: .userInitiated) {
+                try capture.offsetCorrected()
+            }.value
+            guard generation == analysisGeneration, state == .analyzing else { return false }
             var analyzed = try await analysisOperation(
-                capture,
+                aligned,
                 program,
                 microphone.microphoneCalibration
             )
             guard generation == analysisGeneration, state == .analyzing else { return false }
+            if let offsetWarning { analyzed.quality.warnings.append(offsetWarning) }
             if keptTakeDropouts > 0 {
                 analyzed.quality.warnings.append(MeasurementTakePolicy.warning(dropouts: keptTakeDropouts))
             }
@@ -960,7 +1010,7 @@ final class MultichannelCalibrationController: ObservableObject {
             throw MultichannelCalibrationCampaignError
                 .intelligentTargetRequiresCompleteCampaign
         }
-        guard let output = engine.selectedOutputDevice else {
+        guard let output = engine.measurementOutputDevice else {
             throw MultichannelCalibrationCampaignError.outputRequired
         }
 
@@ -1026,7 +1076,7 @@ final class MultichannelCalibrationController: ObservableObject {
     func designCalibration(target: RoomCorrectionTargetCurve? = nil) async throws -> MultichannelCalibrationDesign {
         try synchronizeCampaign()
         let resolvedTarget = target ?? intelligentTargetReport?.target
-        guard let profile, let output = engine.selectedOutputDevice else {
+        guard let profile, let output = engine.measurementOutputDevice else {
             throw MultichannelCalibrationCampaignError.outputDeviceProfileRequired
         }
         let seats = seats
@@ -1104,11 +1154,11 @@ final class MultichannelCalibrationController: ObservableObject {
                 prediction.blockingReasons
             )
         }
-        guard let profile = storedProfile else {
+        guard let profile = try engine.measurementGroupProfile() ?? storedProfile else {
             throw MultichannelCalibrationCampaignError.outputDeviceProfileRequired
         }
         let updated = try design.applying(to: profile)
-        try profiles.replaceSelectedSystemOutputDeviceProfile(updated)
+        try profiles.applyMeasurementProfile(updated)
         campaignSignature = updated.multichannelCalibrationRoutingSignature
         state = .reviewing
         lastErrorDescription = nil

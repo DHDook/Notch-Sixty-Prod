@@ -13,7 +13,7 @@ enum SpeakerFeedTableEditor {
         _ change: (inout SpeakerFeedCalibration) -> Void
     ) throws {
         guard let arrangement = profiles.selectedSystemProfile?.state.systemArrangement,
-              SystemSetupAdaptiveSteps.isFeedSession(arrangement) else { return }
+              SystemSetupAdaptiveSteps.isFeedSession(arrangement, outputGroups: FeatureFlags().isEnabled(.multiDAC)) else { return }
         profiles.stampBeforeManualChange(
             hadConfiguration: SpeakerFeedTable.hadConfiguration(
                 arrangement: arrangement, bass: engine.bassManagementConfiguration))
