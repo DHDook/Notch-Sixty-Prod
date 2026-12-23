@@ -77,7 +77,7 @@ extension AudioIOEngine {
         do {
             try start(resetProcessingSessionCounters: true)
         } catch {
-            if lifecycle.state == .failed { stop() }
+            if lifecycle.state == .failed { stop(cause: .stop) }  // not the user's Stop
             transport.setProcessingOffHold(false)
             mirrorLifecycleState()
             transport.lifecycleObserver?(lifecycle.state)

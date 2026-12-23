@@ -414,6 +414,75 @@ final class SetupCommitTests: XCTestCase {
         XCTAssertEqual(app.engine.speakerRoutingConfiguration, Self.active)
     }
 
+    /// The rollback itself cannot be published: the new crossover is still what is heard, so playback stops.
+    func testARollbackThatCannotBePublishedStopsPlayback() async throws {
+        let row = try XCTUnwrap(Self.rows.last)
+        let (app, starts) = try await playing(row)
+        defer { AudioIOEngine.batchEndFailureForTesting = nil }
+        app.engine.transport.setupWriteObserverForTesting = { step in
+            guard step == "profile file" else { return }
+            AudioIOEngine.batchEndFailureForTesting = Injected()
+            throw Injected()
+        }
+        let result = await app.profiles.commit(row.to)
+        XCTAssertNil(AudioIOEngine.batchEndFailureForTesting, "the rollback reached its publish")
+        guard case .stopped = result.outcome else { return XCTFail("\(result.outcome)") }
+        XCTAssertEqual(result.notRestored, ["speaker setup"])
+        XCTAssertTrue(result.processingWasStopped)
+        XCTAssertEqual(starts(), 0)
+        XCTAssertEqual(app.engine.lifecycleState, .idle)
+        XCTAssertEqual(app.engine.speakerRoutingConfiguration, Self.active)
+    }
+
+    /// A change whose own publish fails, as a user change and as an undo: the earlier setup goes on, whole.
+    func testAChangeThatCannotBePublishedLeavesTheEarlierSetupWhole() async throws {
+        let row = try XCTUnwrap(Self.rows.last)
+        for intent in [SpeakerSetupPlanner.Intent.change, .restore] {
+            let (app, _) = try await playing(row)
+            defer { AudioIOEngine.batchEndFailureForTesting = nil }
+            let before = end(app)
+            AudioIOEngine.batchEndFailureForTesting = Injected()
+            let result = await app.profiles.commit(row.to, intent: intent)
+            guard case .rolledBack = result.outcome else { XCTFail("\(result.outcome)"); continue }
+            XCTAssertEqual(end(app), before)
+            app.engine.stop()
+        }
+    }
+
+    /// The selection and the parts of the setup cannot move while playback starts again, so a failed start puts the earlier
+    /// setup back into its own system and never into another one.
+    func testNothingElseChangesTheSystemsWhileAChangeStartsAgain() async throws {
+        let (app, _) = try await playing(Self.rows[0])
+        app.engine.stop()
+        let first = try XCTUnwrap(app.profiles.selectedSystemProfileID)
+        let other = app.profiles.saveCurrentSystemProfile(named: "Other")
+        XCTAssertEqual(app.profiles.selectSystemProfile(first), .applied)
+        try app.engine.start()
+        let before = end(app), systems = app.profiles.systemProfiles
+        var starts = 0
+        app.engine.transport.setupChangeStart = { [weak engine = app.engine, weak profiles = app.profiles] _ in
+            starts += 1
+            guard let engine, let profiles else { return }
+            if starts > 1 { return try engine.start() }
+            profiles.deleteSelectedSystemProfile()
+            XCTAssertEqual(profiles.lastErrorDescription, SpeakerSetupRefusal.changeRunning.localizedDescription)
+            XCTAssertEqual(profiles.saveCurrentSystemProfile(named: "Third"), first)
+            profiles.overwriteSelectedSystemProfile()
+            XCTAssertNotEqual(profiles.selectSystemProfile(other), .applied)
+            XCTAssertThrowsError(try engine.selectOutput(uid: "third"))
+            XCTAssertThrowsError(try profiles.replaceSelectedSystemBassManagement(BassManagementConfiguration()))
+            XCTAssertThrowsError(try profiles.replaceSelectedSystemOutputDeviceProfile(nil))
+            XCTAssertThrowsError(try profiles.replaceSelectedSystemArrangement(nil))
+            XCTAssertThrowsError(try profiles.restoreBackupSnapshot(profiles.makeBackupSnapshot()))
+            throw Injected()
+        }
+        let result = await app.profiles.commit(Self.toSpread)
+        XCTAssertEqual(result.outcome, .rolledBack("injected"))
+        XCTAssertEqual(end(app), before)
+        XCTAssertEqual(app.profiles.systemProfiles, systems, "every system is as it was")
+        XCTAssertEqual(app.profiles.selectedSystemProfileID, first)
+    }
+
     // MARK: Restore
 
     func testARestoreGoesBackToTheEarlierValue() async throws {
@@ -562,10 +631,10 @@ final class SetupCommitTests: XCTestCase {
         app.engine.transport.setupChangeRestart = { [weak engine = app.engine] in
             restarts += 1
             XCTAssertEqual(engine?.lifecycleState, .idle)
-            do { try engine?.start() } catch { XCTFail("\(error)") }
         }
         XCTAssertEqual(app.profiles.selectSystemProfile(two), .applied)
         XCTAssertEqual(restarts, 1, "another group of devices needs a new session")
+        try app.engine.start()  // the product's hook starts after the switch has ended
         XCTAssertEqual(app.engine.activeOutputGroup, Self.group(["dac", "other"]))
         XCTAssertEqual(app.engine.lifecycleState, .running)
     }

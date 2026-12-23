@@ -264,7 +264,8 @@ final class ConfigurationSnapshotService: ObservableObject {
         guard FeatureFlags().isEnabled(.multiDAC) else { return try performRestore(snapshot, system: system) }
         let (before, write) = try writeRestore(snapshot, system: system)
         // Playback starts again on its own; a failed start puts the earlier setup back and shows why.
-        if profiles.finishSetupIfNothingToStart(write) == nil {
+        let ended = profiles.finishSetupIfNothingToStart(write)
+        if ended == nil {
             Task { [profiles, store] in
                 if case .committed = await profiles.finishSetup(write).outcome { return }
                 store.remove(before.id)
@@ -272,6 +273,7 @@ final class ConfigurationSnapshotService: ObservableObject {
         }
         if let failure = write.failure {
             store.remove(before.id)
+            if case .stopped(let reason)? = ended?.outcome { throw SpeakerSetupRefusal.profile(reason) }
             throw failure
         }
         return before
@@ -296,9 +298,12 @@ final class ConfigurationSnapshotService: ObservableObject {
         let outcome = await profiles.finishSetup(write).outcome
         switch outcome {
         case .committed: return before
-        case .refused(let reason), .rolledBack(let reason), .stopped(let reason):
+        case .refused(let reason), .rolledBack(let reason):
             store.remove(before.id)
             throw write.failure ?? SpeakerSetupRefusal.profile(reason)
+        case .stopped(let reason):  // it names what could not be put back
+            store.remove(before.id)
+            throw SpeakerSetupRefusal.profile(reason)
         }
     }
 
@@ -316,7 +321,7 @@ final class ConfigurationSnapshotService: ObservableObject {
         guard let snapshot = store.snapshot(id) else {
             throw ConfigurationSnapshotRestoreRefused(reasons: [.unknownSnapshot])
         }
-        if profiles.engine.transport.setupChangeRunning { throw SpeakerSetupRefusal.changeRunning }
+        try profiles.engine.requireNoSetupChange()
         // E39 S6d: with the stored crossover not loaded, the "Before restoring" snapshot and a rollback would hold none.
         if let block = profiles.storedCrossoverBlock { throw block }
         let reasons = refusals(for: snapshot)

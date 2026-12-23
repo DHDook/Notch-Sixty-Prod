@@ -42,6 +42,7 @@ struct SetupPartsNotRestoredError: LocalizedError, Equatable {
 @MainActor
 struct SpeakerSetupWrite {
     fileprivate struct Earlier {
+        var systemID: UUID?
         var engineState: PlaybackSystemState
         var stored: PlaybackSystemState
         var selectedOutputUID: String?
@@ -76,6 +77,12 @@ extension AudioIOEngine {
         #if DEBUG
         try transport.setupWriteObserverForTesting?(step)
         #endif
+    }
+
+    /// A setup change owns the setup until playback has started again: an edit in between would be lost in a rollback, or
+    /// would change what is about to start.
+    func requireNoSetupChange() throws {
+        if transport.setupChangeRunning { throw SpeakerSetupRefusal.changeRunning }
     }
 
     /// The routing step of a setup change: live on a running session (which keeps its outputs and sub lanes, or the plan
@@ -214,7 +221,7 @@ extension ProductProfileController {
     }
 
     private func requireSetupChangePossible() throws -> PlaybackSystemState {
-        if engine.transport.setupChangeRunning { throw SpeakerSetupRefusal.changeRunning }
+        try engine.requireNoSetupChange()
         guard let stored = selectedSystemProfile?.state else { throw ProductProfileError.selectedSystemProfileRequired }
         if let block = storedCrossoverBlock { throw block }
         return stored
@@ -248,7 +255,7 @@ extension ProductProfileController {
         stored: PlaybackSystemState, bestEffort: Bool, storing: (PlaybackSystemState) -> PlaybackSystemState
     ) throws -> SpeakerSetupWrite {
         let earlier = SpeakerSetupWrite.Earlier(
-            engineState: captureSystemState(), stored: stored,
+            systemID: selectedSystemProfileID, engineState: captureSystemState(), stored: stored,
             selectedOutputUID: engine.routeConfiguration.selectedOutputUID, routing: engine.speakerRoutingConfiguration,
             content: content == nil ? nil : captureContentState())
         var write = SpeakerSetupWrite(earlier: earlier, bestEffort: bestEffort)
@@ -289,10 +296,10 @@ extension ProductProfileController {
         } catch {
             write.failure = error
             // A failed publish or save comes here with the new setup in the engine; after an undo above this changes nothing.
-            write.notRestored = (try? engine.batchingGraphPublishes { putBackEngine(earlier) }) ?? write.notRestored
+            write.notRestored = (try? engine.batchingGraphPublishes { putBackEngine(earlier) }) ?? ["speaker setup"]
             putBackRouting(earlier.routing, &write)
         }
-        if bestEffort { putBackRouting(engineState.speakerRouting, &write) }
+        if bestEffort, write.failure == nil { putBackRouting(engineState.speakerRouting, &write) }
         if write.mustStayStopped, engine.transportActive {
             engine.stop(cause: write.wasHeldSilent ? .reconfiguration : .stop)
             write.stopped = true
@@ -303,6 +310,9 @@ extension ProductProfileController {
     private func selectSetupOutput(_ uid: String?) throws {
         guard uid != engine.routeConfiguration.selectedOutputUID else { return }
         try engine.observeSetupWrite("output device")
+        // `selectOutput` is refused to everyone else while the change runs.
+        engine.transport.setupChangeRunning = false
+        defer { engine.transport.setupChangeRunning = true }
         try engine.selectOutput(uid: uid)
         // The engine takes an output only while it is stopped, and says nothing when it does not.
         guard engine.routeConfiguration.selectedOutputUID == uid else {
@@ -353,9 +363,11 @@ extension ProductProfileController {
         let earlier = write.earlier
         write.notRestored = (try? engine.batchingGraphPublishes { putBackEngine(earlier) }) ?? ["speaker setup"]
         putBackRouting(earlier.routing, &write)
-        do { try storeSelectedSystemState(earlier.stored, keepOnFailure: true) } catch {
+        // By id: another system must never get this one's setup. The changes that move the selection are refused meanwhile.
+        do { try storeSystemState(earlier.stored, for: earlier.systemID, keepOnFailure: true) } catch {
             write.notRestored.append(SpeakerSetupWrite.fileStep)
         }
+        if selectedSystemProfileID != earlier.systemID { write.notRestored.append("selected Playback System") }
         guard !write.mustStayStopped else { return result(of: write) }
         do {
             try await startAfterSetup(write)
@@ -378,6 +390,7 @@ extension ProductProfileController {
 
     private func startAfterSetup(_ write: SpeakerSetupWrite) async throws {
         guard !userStopped(since: write) else { return }
+        guard selectedSystemProfileID == write.earlier.systemID else { throw SpeakerSetupRefusal.changeRunning }
         try await engine.transport.setupChangeStart?(write.userStops)
     }
 
