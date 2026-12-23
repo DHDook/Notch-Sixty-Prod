@@ -54,7 +54,8 @@ extension AudioIOEngine {
         try requireStoredCrossover()
         transport.setProcessingOffHold(false)
         let resumed = lifecycle.state == .running
-        if resumed { setSessionsOutputSilenced(false) }
+        // E30 S6: a rate change on its way to the device ends the silence itself.
+        if resumed { setSessionsOutputSilenced(recovery.userRateChangeInFlight) }
         mirrorLifecycleState()
         transport.lifecycleObserver?(lifecycle.state)
         return resumed
@@ -125,7 +126,8 @@ extension AudioIOEngine {
         return try body()
     }
 
-    private func setSessionsOutputSilenced(_ silenced: Bool) {
+    /// Also used around a rate change the user makes while playing (`AudioIOEngine+DeviceRate.swift`).
+    func setSessionsOutputSilenced(_ silenced: Bool) {
         transportSession?.setOutputSilenced(silenced)
         nChannelTransportSession?.setOutputSilenced(silenced)
         binauralHeadphoneTransportSession?.setOutputSilenced(silenced)

@@ -54,6 +54,12 @@ enum OutputSampleRateList {
 enum OutputSampleRateError: Error, Equatable, LocalizedError {
     case coreAudio(operation: String, status: OSStatus)
     case notApplied(requested: Double, actual: Double)
+    /// E30 S6: above 384 kHz. Never written to a device.
+    case aboveSupportedMaximum(Double)
+    /// E30 S6: another device of this setup must run at the same rate and does not offer this one.
+    case companionLacksRate(Double, device: String)
+    /// E30 S6: the engine is starting, rebuilding or recovering, another rate change is in flight, or the output changed.
+    case busy
 
     var errorDescription: String? {
         switch self {
@@ -61,6 +67,13 @@ enum OutputSampleRateError: Error, Equatable, LocalizedError {
             return "Could not \(operation) (Core Audio status \(status))."
         case let .notApplied(requested, actual):
             return "The output stayed at \(OutputSampleRateList.label(actual)) when \(OutputSampleRateList.label(requested)) was requested."
+        case let .aboveSupportedMaximum(rate):
+            return "\(OutputSampleRateList.label(rate)) is not supported. "
+                + "Notch Sixty runs up to \(OutputSampleRateList.label(RateCapacity.supportedMaximumSampleRate))."
+        case let .companionLacksRate(rate, device):
+            return "\(device) plays in this setup and does not offer \(OutputSampleRateList.label(rate)). The sample rate was not changed."
+        case .busy:
+            return "The output is busy. The sample rate was not changed; try again in a moment."
         }
     }
 }
@@ -79,9 +92,8 @@ final class CoreAudioOutputSampleRateController: OutputSampleRateControlling {
     }
 
     func setNominalRate(_ rate: Double, deviceID: AudioDeviceID) throws {
-        var address = Self.address
-        var value = Float64(rate)
-        let status = AudioObjectSetPropertyData(deviceID, &address, 0, nil, UInt32(MemoryLayout<Float64>.size), &value)
+        guard rate <= RateCapacity.supportedMaximumSampleRate else { throw OutputSampleRateError.aboveSupportedMaximum(rate) }
+        let status = NominalSampleRateWriter.write(rate, to: deviceID)
         guard status == noErr else {
             throw OutputSampleRateError.coreAudio(operation: "set the output sample rate", status: status)
         }
@@ -97,19 +109,12 @@ final class CoreAudioOutputSampleRateController: OutputSampleRateControlling {
     }
 
     func observeNominalRate(deviceID: AudioDeviceID, handler: @escaping @Sendable () -> Void) -> OutputSampleRateObservation? {
-        let address = Self.address
+        let address = NominalSampleRateWriter.address
         let listener = AudioPropertyListener { _, _ in handler() }
         guard listeners.add(deviceID, address, DispatchQueue.main, listener) == noErr else { return nil }
         return OutputSampleRateObservation { [listeners] in
-            let address = Self.address
+            let address = NominalSampleRateWriter.address
             listeners.remove(deviceID, address, DispatchQueue.main, listener)
         }
-    }
-
-    private static var address: AudioObjectPropertyAddress {
-        AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyNominalSampleRate,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain)
     }
 }

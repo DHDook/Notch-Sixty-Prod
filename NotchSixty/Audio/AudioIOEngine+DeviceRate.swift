@@ -1,0 +1,140 @@
+import CoreAudio
+import Foundation
+
+// E30 S6: a sample rate the user chose for the output device. Playing, the session fades to silence first, then the rate is
+// written once, and the engine's own nominal-rate listener does the rest: the live rate-change path
+// (`scheduleSampleRateReconfiguration`) rebuilds at the new rate, with the volume limit and the refused-start rules of that
+// path. Nothing here builds a session, picks a rate on its own or resamples.
+//
+// Main actor only; the blocking HAL write runs on its own queue. The fade is each session's reversible output hold (two
+// atomic stores, `setOutputSilenced`): no allocation or lock on the audio thread, any device rate, every output lane. It
+// adds no latency; the pause before the write is `userRateChangeFadeSeconds`.
+
+extension AudioIOEngine {
+    /// The hold ramps over 50 ms; the rest lets the last faded buffers leave the device (4,096 frames at 44.1 kHz is 93 ms).
+    nonisolated static let userRateChangeFadeSeconds = 0.15
+    /// How long after an accepted change to wait for the listener's rebuild before asking for it.
+    nonisolated static let userRateChangeRebuildWaitSeconds = 1.0
+
+    private nonisolated static let userRateChangeQueue = DispatchQueue(label: "notchsixty.user-output-rate", qos: .userInitiated)
+
+    /// What a rate picker calls (`OutputSampleRatePickerModel.route`).
+    var userRateRoute: OutputSampleRatePickerModel.Route {
+        { [weak self] rate, deviceID, controller in
+            guard let self else { throw OutputSampleRateError.busy }
+            try await changeOutputDeviceRate(rate, deviceID: deviceID, controller: controller)
+        }
+    }
+
+    /// Writes `rate` to the output device once. Allowed while idle, running (also while processing is off and held) and
+    /// failed, so a device above 384 kHz can be brought down after its refused start. Throws, leaving the device alone, for a
+    /// rate above the supported maximum, one another device of the setup lacks, or a busy engine; throws after the write when
+    /// the device refused it, and the session then fades back in. Never starts processing.
+    ///
+    /// A playing change disarms live treatment (ANC, MIMO) before the fade, as the rebuild would: it must not adapt against
+    /// an output that has gone silent. A refused change leaves it disarmed.
+    func changeOutputDeviceRate(
+        _ rate: Double, deviceID: AudioDeviceID, controller: any OutputSampleRateControlling
+    ) async throws {
+        guard rate <= RateCapacity.supportedMaximumSampleRate else { throw OutputSampleRateError.aboveSupportedMaximum(rate) }
+        if let device = outputRateCompanions.first(where: { !$0.supports(sampleRate: rate) }) {
+            throw OutputSampleRateError.companionLacksRate(rate, device: device.name)
+        }
+        guard !recovery.userRateChangeInFlight, [.idle, .running, .failed].contains(lifecycle.state),
+              selectedOutputDevice?.deviceID == deviceID else { throw OutputSampleRateError.busy }
+        if (try? controller.nominalRate(deviceID: deviceID)) == rate { return followStoppedDeviceRate(rate) }
+        recovery.setUserRateChangeInFlight(true)
+        defer { endUserRateChange() }
+
+        // Kept while processing is off too: a Start during the write then stays silent until the change is over.
+        let silenced = lifecycle.state == .running ? liveSession : nil
+        if silenced != nil, !transport.processingOffHold {
+            disarmLiveTreatmentForRateChange()
+            setSessionsOutputSilenced(true)
+            try? await Task.sleep(for: .seconds(Self.userRateChangeFadeSeconds))
+            // A Stop, sleep, an unplug or a rebuild (an edit) in the meantime ends the change: the write must only land on
+            // the session that was faded.
+            guard lifecycle.state == .running, liveSession === silenced, selectedOutputDevice?.deviceID == deviceID else {
+                throw OutputSampleRateError.busy
+            }
+        }
+        do {
+            try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
+                Self.userRateChangeQueue.async {
+                    done.resume(with: Result {
+                        // Something else brought the device there during the fade: nothing left to write.
+                        if (try? controller.nominalRate(deviceID: deviceID)) == rate { return }
+                        try controller.setNominalRate(rate, deviceID: deviceID)
+                    })
+                }
+            }
+        } catch {
+            // Armed again while the output was silent (a refusal takes up to 3 s): what it learned there is wrong.
+            if silenced != nil { disarmLiveTreatmentForRateChange() }
+            followStoppedDeviceRate(try? controller.nominalRate(deviceID: deviceID))
+            throw error
+        }
+        followStoppedDeviceRate(rate)
+        // The listener's rebuild replaces the old session. If the change is never reported, ask for the same rebuild: the
+        // old session's filters are for the old rate, so it must not be heard at the new one.
+        let deadline = ContinuousClock.now + .seconds(Self.userRateChangeRebuildWaitSeconds)
+        while lifecycle.state == .running, liveSession === silenced || isBuiltForAnotherRate(than: rate, deviceID: deviceID) {
+            guard ContinuousClock.now < deadline else { return scheduleSampleRateReconfiguration() }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// A session started during the write, from a device list read before the change.
+    private func isBuiltForAnotherRate(than rate: Double, deviceID: AudioDeviceID) -> Bool {
+        selectedOutputDevice.map { $0.deviceID == deviceID && $0.nominalSampleRate != rate } ?? false
+    }
+
+    private func disarmLiveTreatmentForRateChange() {
+        notifyTransportTeardown(.reconfiguration)
+        revokeLiveTreatmentArm()
+    }
+
+    /// The device list keeps the rate it was read at. While running the rebuild refreshes it; stopped or failed nothing did,
+    /// so the Dashboard and the format menu kept the old rate. Reads the list again when the device is at another rate, and
+    /// clears a refusal for a rate above the maximum once the device has left it. Nothing starts.
+    func followStoppedDeviceRate(_ rate: Double?) {
+        guard lifecycle.state == .idle || lifecycle.state == .failed,
+              let rate, rate > 0, let known = selectedOutputDevice, known.nominalSampleRate != rate else { return }
+        guard (try? refreshOutputDevices()) != nil, let now = selectedOutputDevice,
+              now.nominalSampleRate <= RateCapacity.supportedMaximumSampleRate else { return }
+        let refusal = CoreAudioTransportError.sampleRateAboveSupportedMaximum(
+            rate: known.nominalSampleRate, maximum: RateCapacity.supportedMaximumSampleRate).localizedDescription
+        guard lastErrorDescription == refusal else { return }
+        if lifecycle.state == .failed { stop() }  // what Start does first after a failure
+        setLastError(nil)
+    }
+
+    /// The session playing now. A rebuild makes another one, which starts unsilenced (or silent while processing is off).
+    private var liveSession: AnyObject? {
+        transportSession ?? nChannelTransportSession ?? binauralHeadphoneTransportSession
+    }
+
+    /// Ends the change's silence for whatever session plays now: another one may have been built, and switched on, during it.
+    private func endUserRateChange() {
+        recovery.setUserRateChangeInFlight(false)
+        if lifecycle.state == .running { setSessionsOutputSilenced(transport.processingOffHold) }
+    }
+
+    // MARK: What the Output device card shows
+
+    /// Devices besides the output that must run at its rate: the other members of an output group, routed outputs on other
+    /// devices, and a fold-down or Virtual Speakers program source.
+    var outputRateCompanions: [AudioOutputDevice] {
+        var uids = Set(activeOutputGroup?.deviceUIDs ?? [])
+        if let plan = programFoldPlan, !plan.foldDown.usesDriverSource { uids.insert(plan.sourceUID) }
+        if let headphone = headphoneDeviceProfileConfiguration, headphone.enabled,
+           headphone.spatialMode == .virtualSpeakers, let source = headphone.programSourceDeviceUID {
+            uids.insert(source)
+        }
+        if let routing = speakerRoutingConfiguration, routing.enabled {
+            uids.formUnion(routing.outputEndpoints.map(\.deviceUID))
+        }
+        if let routing = multiOutputRoutingConfiguration, routing.enabled { uids.formUnion(routing.requiredDeviceUIDs) }
+        return outputDevices.filter { uids.contains($0.uid) && $0.uid != selectedOutputDevice?.uid }
+    }
+}
