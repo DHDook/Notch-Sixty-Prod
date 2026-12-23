@@ -15,10 +15,21 @@ Testing is split into deterministic automated tests, realtime structural checks,
 - serialization/preset migrations
 - DSP bypass equivalence where applicable
 
+## macOS full run
+`macos-full.yml` runs its macOS work as four jobs side by side, each on its own `xcode-27` runner (one job no longer
+fitted GitHub's 6 h job limit):
+
+| Job | Runs | Artifact |
+|---|---|---|
+| Debug build and test | the whole Debug XCTest | `macos-full-debug-<run id>` |
+| Tests with graduated flags off | the whole Debug XCTest, its own Debug build | `macos-full-flags-off-<run id>` |
+| Behavioural C harnesses | `ci/run_harnesses.sh` with `N60_PARITY_FULL=1` and `SOAK=1` | none |
+| Release build and benchmarks | `NotchSixty-Performance` Release build, then the render and bridge benchmarks | `macos-full-<run id>` (`bench.json`) |
+
 ## CI benchmark re-run
-`macos-full.yml` runs the whole Debug XCTest (about 2 hours) before the benchmark step. To re-run only the render and
-bridge benchmarks (checkout, toolchain, `ci/build_benchmarks.sh`, budget gate, artifact upload), dispatch it with
-`bench_only`: `gh workflow run macos-full.yml --ref <branch> -f bench_only=true`. PR and nightly runs are unchanged.
+To re-run only the render and bridge benchmarks (checkout, toolchain, `ci/build_benchmarks.sh`, budget gate, artifact
+upload), dispatch `macos-full.yml` with `bench_only`: `gh workflow run macos-full.yml --ref <branch> -f bench_only=true`.
+The test and harness jobs are skipped; the Linux and Windows core jobs still run.
 
 ## Realtime structural checks
 - zero allocations during render
