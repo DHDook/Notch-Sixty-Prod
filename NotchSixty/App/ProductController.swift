@@ -499,10 +499,17 @@ final class ProductController: @MainActor ObservableObject {
     /// normal start path, whose checks refuse a missing crossover. The engine shows a refusal's reason.
     private func installSetupChangeRestart() {
         audioEngine.transport.setupChangeRestart = { [weak self] in
+            // E39 S6f (G70): a Stop pressed while this start prepares is final. The flag ends with FC.
+            let stops = FeatureFlags().isEnabled(.multiDAC) ? self?.audioEngine.transport.userStops : nil
             Task { @MainActor [weak self] in
                 guard let self, audioEngine.lifecycleState == .idle else { return }
-                do { try await startProcessing() } catch { profiles.reportRestartFailure(error) }
+                do { try await startProcessing(silentWhileOff: false, unlessStoppedSince: stops) } catch {
+                    profiles.reportRestartFailure(error)
+                }
             }
+        }
+        audioEngine.transport.setupChangeStart = { [weak self] stops in
+            try await self?.startProcessing(silentWhileOff: false, unlessStoppedSince: stops)
         }
     }
 
@@ -592,13 +599,17 @@ final class ProductController: @MainActor ObservableObject {
 
     /// `silentWhileOff` (E38 I6 fix): start the session silent while processing stays off (the coordinator only). A
     /// plain Start while the silent session runs resumes it with a fade and no rebuild.
-    func startProcessing(silentWhileOff: Bool) async throws {
+    /// `unlessStoppedSince` (E39 S6f): a count of `userStops`; the start gives way to a Stop asked for after it was read.
+    func startProcessing(silentWhileOff: Bool, unlessStoppedSince stops: Int? = nil) async throws {
+        func userStopped() -> Bool { stops.map { $0 != audioEngine.transport.userStops } ?? false }
+        if userStopped() { return }
         guard !recovery.safeLaunchActive else {
             throw ProductRecoveryError.safeLaunchDecisionRequired
         }
         // E38 S24 (G90): the live EQ's FIR at the output's rate is designed off the main actor first, so every check below
         // reads the state after the await and the start then hits the cache.
         await audioEngine.prepareEQFIRForNextStartOffMain()
+        if userStopped() { return }
         if audioEngine.processingOffHoldBuilt {
             guard !silentWhileOff else { return }
             try audioEngine.start()
@@ -609,7 +620,7 @@ final class ProductController: @MainActor ObservableObject {
         let takeGeneration = audioEngine.transport.processingOffTakeGeneration
 
         if audioEngine.lifecycleState == .failed {
-            audioEngine.stop()
+            audioEngine.stop(cause: .stop)  // not the user's Stop, so it is not counted as one
         }
         let format: AudioUnitRackProcessingFormat
         do {
@@ -637,6 +648,7 @@ final class ProductController: @MainActor ObservableObject {
         }
 
         await audioUnitHost.prepareActiveSlotsForLive(format: format)
+        if userStopped() { return }
 
         let liveRack: AudioUnitLiveRackRuntime?
         do {
@@ -653,6 +665,7 @@ final class ProductController: @MainActor ObservableObject {
         }
 
         do {
+            if userStopped() { return }
             if try resumedOrStartedSilently(silentWhileOff) { return }
             // A take cancels the coordinator's start task, so this also covers a take before the generation was read.
             if silentWhileOff, Task.isCancelled || takeGeneration != audioEngine.transport.processingOffTakeGeneration { return }

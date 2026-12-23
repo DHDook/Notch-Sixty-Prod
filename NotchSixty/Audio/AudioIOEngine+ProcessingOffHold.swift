@@ -34,6 +34,7 @@ extension AudioIOEngine {
     /// The user's Stop (main window, menu, menu bar, remote, Shortcuts). With the hold allowed and processing running,
     /// processing goes off and the session stays up, silent; otherwise the engine stops as before I6.
     func switchProcessingOff() {
+        transport.noteUserStop()
         if transport.processingOffHold { return }
         guard transport.processingOffHoldAllowed, lifecycle.state == .running else { return stop() }
         // Live treatment (ANC, MIMO) and the features that follow a Stop see one: the session plays nothing now.

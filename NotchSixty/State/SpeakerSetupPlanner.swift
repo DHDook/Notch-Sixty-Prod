@@ -1,8 +1,8 @@
 import Foundation
 
 // E39 S6e: the one check made before a speaker setup changes, before anything is written. Pure: it reads two values and
-// the facts about the system and returns a plan or a named refusal. No engine, no store, no flags, no caller yet (S6f
-// adds `commit`, which takes a plan). Everything here is maths-free: it compares and routes values, nothing more.
+// the facts about the system and returns a plan or a named refusal. No engine, no store, no flags. `commit` (S6f,
+// ProductProfileController+SetupCommit.swift) takes the plan. Everything here is maths-free: it compares and routes values, nothing more.
 
 /// What is true of the system when a change is asked for.
 struct SpeakerSetupFacts: Equatable, Sendable {
@@ -19,6 +19,9 @@ struct SpeakerSetupFacts: Equatable, Sendable {
     var liveMIMO = false
     /// Another change is still running: a second one is refused.
     var changeRunning = false
+    /// Settings outside the value that own the outputs when on, so no speaker routing can run beside them (G86).
+    var legacyRoutingOn = false
+    var headphoneProfileOn = false
 }
 
 /// Why a change was refused. Each case reads as one sentence the user can act on, and names what it is about.
@@ -34,6 +37,8 @@ enum SpeakerSetupRefusal: Error, Equatable, Sendable, LocalizedError {
     /// The routing has subwoofer lanes but the bass switch the change asks for is off.
     case bassSwitchOff(subLanes: Int)
     case profile(String)
+    /// The engine's own rule for an enabled routing (`requireActivation`), in its words.
+    case routing(String)
 
     var errorDescription: String? {
         switch self {
@@ -52,7 +57,7 @@ enum SpeakerSetupRefusal: Error, Equatable, Sendable, LocalizedError {
         case .arrangement(let issue): return issue.errorDescription
         case .bassSwitchOff(let count):
             return "The wiring has \(count) subwoofer output\(count == 1 ? "" : "s") but bass management is off. Turn bass management on first."
-        case .profile(let reason): return reason
+        case .profile(let reason), .routing(let reason): return reason
         }
     }
 }
@@ -60,6 +65,9 @@ enum SpeakerSetupRefusal: Error, Equatable, Sendable, LocalizedError {
 /// Why a change needs playback stopped first.
 enum SpeakerSetupStopReason: String, Equatable, Sendable {
     case devicesChanged, leaderChanged, bassSwitchChanged, profileChanged, subLanesChanged
+    /// Other outputs or another channel layout on the same devices: the session is built again. Given only when no other
+    /// reason applies.
+    case wiringChanged
 }
 
 struct SpeakerSetupPlan: Equatable, Sendable {
@@ -116,6 +124,8 @@ enum SpeakerSetupPlanner {
             catch { throw SpeakerSetupRefusal.profile(error.localizedDescription) }
         }
 
+        if intent == .change { try checkActivation(from: from, target: target, bassOn: bassOn, facts: facts) }
+
         let unavailable = try checkDevices(target, facts: facts, intent: intent)
         if intent == .change { try checkCrossoverKept(from: from, target: target) }
 
@@ -124,6 +134,20 @@ enum SpeakerSetupPlanner {
         return SpeakerSetupPlan(
             target: target, playback: stops ? .stopFirst : .keepPlaying, stopReasons: reasons,
             dropsLiveTreatment: stops && (facts.liveANC || facts.liveMIMO), unavailableDevices: unavailable)
+    }
+
+    /// G84: the engine's rule decides whether the target's routing can run. It is asked only when the change touches the
+    /// routing or the bass switch: "bass on, no sub lane" can already be in effect (the live bass setter accepts it), and
+    /// then a change to something else must stay possible. A restore is not judged; it goes back to what was there.
+    private static func checkActivation(
+        from: SpeakerSetupState, target: SpeakerSetupState, bassOn: Bool, facts: SpeakerSetupFacts
+    ) throws {
+        guard let routing = enabledRouting(target),
+              enabledRouting(from) != routing || (from.bass.value?.enabled ?? false) != bassOn else { return }
+        do {
+            try routing.requireActivation(
+                bassOn: bassOn, headphoneProfileOn: facts.headphoneProfileOn, legacyRoutingOn: facts.legacyRoutingOn)
+        } catch { throw SpeakerSetupRefusal.routing(error.localizedDescription) }
     }
 
     // MARK: Follow-on parts
@@ -160,8 +184,13 @@ enum SpeakerSetupPlanner {
         }
         // The group in effect decides the leader; a single device is no group.
         if to.group.isCaptured || to.arrangement.isCaptured || to.routing.isCaptured {
-            let group = target.effectiveGroup
+            var group = target.effectiveGroup
+            if to.group.isCaptured, to.group != from.group, (to.group.value ?? nil)?.isSingleDevice ?? true,
+               !to.arrangement.isCaptured || to.arrangement == from.arrangement {
+                group = nil  // leaving: the group still in the arrangement or the routing is the one being left
+            }
             target.group = .captured(group)
+            if to.group.isCaptured { placeGroup(group, in: &target, from: from, to: to) }
             let arrangementGroup = (target.arrangement.value ?? nil)?.outputs.group
             if let leader = ((to.group.value ?? nil) ?? group ?? arrangementGroup)?.leaderUID {
                 if !to.selectedOutputUID.isCaptured { target.selectedOutputUID = .captured(leader) }
@@ -175,6 +204,30 @@ enum SpeakerSetupPlanner {
                 bass.enabled = wanted
                 target.bass = .captured(bass)
             }
+        }
+    }
+
+    /// The profile file keeps a group in the arrangement, else in the routing, so a new group goes there too (S6f, G41).
+    /// A part the caller changed itself is left as given.
+    private static func placeGroup(
+        _ group: OutputGroup?, in target: inout SpeakerSetupState, from: SpeakerSetupState, to: SpeakerSetupState
+    ) {
+        if var arrangement = target.arrangement.value ?? nil {
+            guard !to.arrangement.isCaptured || to.arrangement == from.arrangement else { return }
+            let old = arrangement.outputs.group
+            if let group {
+                arrangement.outputs = SystemOutputs(group: group)
+            } else if !old.isSingleDevice {
+                // The device that is left: the one asked for, else the one selected, else the old leader.
+                let asked = (to.group.value ?? nil)?.leaderUID ?? (to.selectedOutputUID.value ?? nil)
+                let member = old.member(asked ?? old.leaderUID) ?? old.leader
+                guard let member else { return }
+                arrangement.outputs = SystemOutputs(group: OutputGroup(single: member))
+            }
+            target.arrangement = .captured(arrangement)
+        } else if var routing = target.routing.value ?? nil {
+            routing.outputGroup = group
+            target.routing = .captured(routing)
         }
     }
 
@@ -296,6 +349,13 @@ enum SpeakerSetupPlanner {
         if (from.outputDeviceProfile.value ?? nil) != (target.outputDeviceProfile.value ?? nil) { reasons.append(.profileChanged) }
         if SpeakerSetupState.subLaneCount(enabledRouting(from)) != SpeakerSetupState.subLaneCount(enabledRouting(target)) {
             reasons.append(.subLanesChanged)
+        }
+        if reasons.isEmpty {
+            let old = from.arrangement.value ?? nil, new = target.arrangement.value ?? nil
+            let sameLayout = (old?.layout ?? .stereo) == (new?.layout ?? .stereo) && old?.foldDown == new?.foldDown
+            if enabledRouting(from)?.outputEndpoints != enabledRouting(target)?.outputEndpoints || !sameLayout {
+                reasons.append(.wiringChanged)
+            }
         }
         return reasons
     }

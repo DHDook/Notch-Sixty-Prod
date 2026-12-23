@@ -84,11 +84,13 @@ extension AudioIOEngine {
     /// the session fades out and stops first and playback starts again afterwards, whether `body` succeeded or was
     /// rolled back, as the output picker does; the start checks refuse it if the crossover it needs is missing. A silent
     /// processing-off session is rebuilt silent. Without a restart hook (no `ProductController`) playback stays stopped.
-    func stoppingForCrossoverChange<T>(to target: SpeakerRoutingConfiguration?, _ body: () throws -> T) throws -> T {
+    /// `groupChanges` (E39 S6f, G35): the system plays through other devices, which stops playback the same way.
+    func stoppingForCrossoverChange<T>(
+        to target: SpeakerRoutingConfiguration?, groupChanges: Bool = false, _ body: () throws -> T
+    ) throws -> T {
         let live = speakerRoutingConfiguration
-        guard transportSessionBuilt, target != live, target?.enabled == true || live?.enabled == true else {
-            return try body()
-        }
+        let crossoverChanges = target != live && (target?.enabled == true || live?.enabled == true)
+        guard transportSessionBuilt, crossoverChanges || groupChanges else { return try body() }
         if processingOffHoldBuilt { return try rebuildingProcessingOffHold(body) }
         stop()
         defer { transport.setupChangeRestart?() }

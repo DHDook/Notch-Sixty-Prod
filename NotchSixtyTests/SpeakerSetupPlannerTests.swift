@@ -120,7 +120,9 @@ final class SpeakerSetupPlannerTests: XCTestCase {
         Row(name: "enter a group with the crossover kept", from: oneDACActive,
             to: change { $0.group = .captured(group(["dac", "other"])) }, uses: ["dac", "other"],
             expect: .accepted(stops: [.devicesChanged])) { target in
-            XCTAssertEqual(target.routing.value ?? nil, active)
+            var kept = active
+            kept.outputGroup = group(["dac", "other"])
+            XCTAssertEqual(target.routing.value ?? nil, kept, "the group is stored with the wiring")
         },
         Row(name: "enter a group on a different leader", from: oneDAC,
             to: change { $0.group = .captured(group(["dac", "other"], leader: "other")) }, uses: ["dac", "other"],
@@ -186,7 +188,7 @@ final class SpeakerSetupPlannerTests: XCTestCase {
         },
         Row(name: "move the subwoofer to the other device", from: groupWithSub,
             to: change { $0.routing = .captured(withSub(active, on: "dac")) }, uses: ["dac", "other"],
-            expect: .accepted(stops: [])),
+            expect: .accepted(stops: [.wiringChanged])),
         Row(name: "a wire past the device's channels", from: oneDAC,
             to: change {
                 var routing = active
@@ -331,6 +333,44 @@ final class SpeakerSetupPlannerTests: XCTestCase {
             from: Self.groupActive, to: to, facts: SpeakerSetupFacts(devices: Self.devices())).get()
         XCTAssertEqual(plan.target, Self.groupActive, "nothing changed, and the other parts stayed as they were")
         XCTAssertEqual(plan.stopReasons, [])
+    }
+
+    // MARK: The engine's own rule and the stored group (S6f)
+
+    func testARoutingTheEngineWouldRefuseIsRefusedBeforeAnythingIsWritten() throws {
+        var facts = Self.facts
+        // Bass on with no subwoofer lane (G84): a change that asks for it is refused in the engine's words.
+        let bassOnly = Self.change { $0.bass = .captured(Self.bass(true)) }
+        XCTAssertThrowsError(try Self.active.requireActivation(bassOn: true, headphoneProfileOn: false, legacyRoutingOn: false)) { error in
+            XCTAssertEqual(
+                SpeakerSetupPlanner.plan(from: Self.oneDACActive, to: bassOnly, facts: facts), .failure(.routing(error.localizedDescription)))
+        }
+        // Already in effect, it does not stand in the way of a change to something else.
+        let odd = Self.setup(routing: Self.active, bass: true)
+        let room = Self.change { $0.roomCorrection = .captured(RoomCorrectionConfiguration()) }
+        XCTAssertNoThrow(try SpeakerSetupPlanner.plan(from: odd, to: room, facts: facts).get())
+        XCTAssertNoThrow(try SpeakerSetupPlanner.plan(from: Self.oneDAC, to: odd, facts: facts, intent: .restore).get())
+        for key in [\SpeakerSetupFacts.legacyRoutingOn, \.headphoneProfileOn] {
+            facts = Self.facts
+            facts[keyPath: key] = true
+            guard case .failure(.routing(let reason)) = SpeakerSetupPlanner.plan(
+                from: Self.oneDAC, to: Self.change { $0.routing = .captured(Self.active) }, facts: facts) else { return XCTFail("accepted") }
+            XCTAssertFalse(reason.isEmpty)
+        }
+    }
+
+    func testAGroupIsWrittenIntoTheArrangementAndLeavingClearsIt() throws {
+        var from = Self.oneDAC
+        from.arrangement = .captured(SystemArrangement(outputs: SystemOutputs(group: OutputGroup(single: Self.member("dac")))))
+        let pair = Self.group(["dac", "other"])
+        let entered = try SpeakerSetupPlanner.plan(
+            from: from, to: Self.change { $0.group = .captured(pair) }, facts: Self.facts).get().target
+        XCTAssertEqual((entered.arrangement.value ?? nil)?.outputs.group, pair)
+        let left = try SpeakerSetupPlanner.plan(
+            from: entered, to: Self.change { $0.group = .captured(nil) }, facts: Self.facts).get()
+        XCTAssertNil(left.target.group.value ?? nil)
+        XCTAssertEqual((left.target.arrangement.value ?? nil)?.outputs.group.deviceUIDs, ["dac"])
+        XCTAssertEqual(left.stopReasons, [.devicesChanged])
     }
 
     // MARK: Restore

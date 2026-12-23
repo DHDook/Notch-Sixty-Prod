@@ -45,6 +45,14 @@ final class TransportSessionState {
     @ObservationIgnored var storedCrossoverBlock: (@MainActor () -> StoredCrossoverMissingError?)?
     /// E39 S6d: set by `ProductController`: starts playback again after a system switch stopped it to change the crossover.
     @ObservationIgnored var setupChangeRestart: (@MainActor () -> Void)?
+    /// E39 S6f: set by `ProductController`: the normal start, awaited by a setup change that stopped playback. It starts
+    /// nothing once `userStops` differs from the count it is given.
+    @ObservationIgnored var setupChangeStart: (@MainActor (_ userStops: Int) async throws -> Void)?
+    /// E39 S6f: a setup change is being written or is starting playback again; a second one is refused.
+    @ObservationIgnored var setupChangeRunning = false
+    /// E39 S6f (G70): how often Stop was asked for. A restart that began before a Stop gives way to it.
+    @ObservationIgnored private(set) var userStops = 0
+    func noteUserStop() { userStops &+= 1 }
     /// Bumped by every take (`takeDeviceFromProcessingOffHold`). A silent start remembers it before its awaits and
     /// installs its session only if it is unchanged, on the same actor, so a take can never be overtaken (G32).
     @ObservationIgnored var processingOffTakeGeneration = 0
@@ -61,6 +69,9 @@ final class TransportSessionState {
     /// E23 G77: tests run this before the Core Audio build, so a fake device can refuse a build (for example with
     /// '!hog') through `start()` and the recovery attempt. Debug builds only; nil unless a test sets it.
     @ObservationIgnored var buildTransportInterceptorForTesting: ((AudioOutputDevice) throws -> Void)?
+    /// E39 S6f (G85): told the name of each engine setter step and of the profile save, just before it runs. A throw is
+    /// that step's refusal. Debug builds only; nil unless a test sets it.
+    @ObservationIgnored var setupWriteObserverForTesting: ((String) throws -> Void)?
     /// E37 G31: when set, `buildRoutedTransport` makes its session here instead of on the HAL, so a test can run the
     /// production routed build (and its satellite wiring) on a fake driver. Debug builds only; nil unless a test sets it.
     @ObservationIgnored var routedSessionFactoryForTesting: ((RoutedSessionRequest) throws -> CoreAudioNChannelTransportSession)?
