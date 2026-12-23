@@ -157,6 +157,21 @@ final class OutputDeviceCardTests: XCTestCase {
         XCTAssertTrue(done(), what)
     }
 
+    /// Waits until the page itself shows something. An async test holds the main queue, so whatever a view or model hands to
+    /// that queue does not run inside `HostedPage.settle`'s nested run loop and the page can be one step behind. Awaiting
+    /// between looks lets it through.
+    private func until(_ page: HostedPage, _ what: String, _ done: () -> Bool) async {
+        await until(what) {
+            page.hosting.layoutSubtreeIfNeeded()
+            return done()
+        }
+    }
+
+    private func untilRate(_ page: HostedPage, _ text: String) async {
+        await until(page, "the page shows \(text)") { readout(page) == text }
+        XCTAssertEqual(readout(page), text)
+    }
+
     // MARK: What the card says
 
     func testTheEightRatesAreOfferedAndTheTwoAboveAreListedUnsupportedWithTheReason() {
@@ -551,21 +566,20 @@ final class OutputDeviceCardTests: XCTestCase {
         let dashboard = HostedPage(ProductionPlaybackControlsRow(engine: rig.engine, rateModel: model), size: CGSize(width: 1_200, height: 300))
         let page = HostedPage(OutputDeviceCard(engine: rig.engine, rateModel: OutputSampleRatePickerModel(controller: rig.device), formatControl: Formats(maximumRate: 96_000), followsPlayerRate: { false }),
                               size: CGSize(width: 1_000, height: 500))
-        XCTAssertEqual(model.current, 48_000)
-        XCTAssertEqual(readout(page), "Sample rate: 48 kHz")
+        await until("the Dashboard follows the device") { model.current == 48_000 }
+        await untilRate(page, "Sample rate: 48 kHz")
         XCTAssertTrue(focusRings(page).isEmpty, "no rate picker on this page")
-        XCTAssertTrue(page.has("Device format", kind: .popup))
+        await until(page, "the format menu") { page.has("Device format", kind: .popup) }
         model.choose(192_000)
         await until("applied") { rig.engine.selectedOutputDevice?.nominalSampleRate == 192_000 && !model.isSetting }
-        page.settle()
+        await untilRate(page, "Sample rate: 192 kHz")
         XCTAssertEqual(rig.device.writes, [192_000])
-        XCTAssertEqual(readout(page), "Sample rate: 192 kHz")
-        XCTAssertFalse(page.has("Device format", kind: .popup), "no format of this device runs at the new rate")
+        await until(page, "no format of this device runs at the new rate") { !page.has("Device format", kind: .popup) }
         // A change from outside while stopped: the engine's list follows, so a format is written at the device's own rate.
         rig.device.change(to: 88_200)
         await until("followed") { rig.engine.selectedOutputDevice?.nominalSampleRate == 88_200 }
-        page.settle()
-        XCTAssertTrue(page.has("Device format", kind: .popup))
+        await untilRate(page, "Sample rate: 88.2 kHz")
+        await until(page, "the format menu is back") { page.has("Device format", kind: .popup) }
         XCTAssertEqual(rig.device.writes, [192_000], "following never writes")
         withExtendedLifetime(dashboard) {}
     }
@@ -574,15 +588,14 @@ final class OutputDeviceCardTests: XCTestCase {
         let rig = try makeRig(768_000), model = OutputSampleRatePickerModel(controller: rig.device)
         let page = HostedPage(OutputDeviceCard(engine: rig.engine, rateModel: model, formatControl: Formats(), followsPlayerRate: { false }),
                               size: CGSize(width: 1_000, height: 500))
+        await untilRate(page, "Sample rate: 768 kHz (not supported)")
         let warned = page.hosting.fittingSize.height
-        XCTAssertEqual(readout(page), "Sample rate: 768 kHz (not supported)")
         XCTAssertTrue(rig.device.writes.isEmpty)
         model.choose(384_000)
         await until("applied") { rig.engine.selectedOutputDevice?.nominalSampleRate == 384_000 && !model.isSetting }
-        page.settle()
+        await untilRate(page, "Sample rate: 384 kHz")
         XCTAssertEqual(rig.device.writes, [384_000])
-        XCTAssertEqual(readout(page), "Sample rate: 384 kHz")
-        XCTAssertLessThan(page.hosting.fittingSize.height, warned, "the warning and its offer are gone")
+        await until(page, "the warning and its offer are gone") { page.hosting.fittingSize.height < warned }
     }
 
     /// Frames of everything a user can operate: AppKit controls, and the focus rings SwiftUI puts on the pickers it draws.
