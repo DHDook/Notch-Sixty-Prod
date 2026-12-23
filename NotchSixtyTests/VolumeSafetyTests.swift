@@ -14,14 +14,14 @@ final class VolumeSafetyTests: XCTestCase {
     private var suite = ""
     private var root: URL!
 
-    override func setUpWithError() throws {
+    override func setUp() async throws {
         suite = "VolumeSafetyTests.\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: suite)
         root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     }
 
-    override func tearDownWithError() throws {
+    override func tearDown() async throws {
         defaults.removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: root)
     }
