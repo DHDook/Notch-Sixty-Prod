@@ -1,0 +1,302 @@
+import Foundation
+
+// E39 S6e: the one check made before a speaker setup changes, before anything is written. Pure: it reads two values and
+// the facts about the system and returns a plan or a named refusal. No engine, no store, no flags, no caller yet (S6f
+// adds `commit`, which takes a plan). Everything here is maths-free: it compares and routes values, nothing more.
+
+/// What is true of the system when a change is asked for.
+struct SpeakerSetupFacts: Equatable, Sendable {
+    enum Playback: Equatable, Sendable {
+        case idle
+        case running
+        /// A processing-off session that holds the output silent (the engine's `rebuildingProcessingOffHold`).
+        case heldSilent
+    }
+
+    var playback: Playback = .idle
+    var devices: [AudioOutputDevice] = []
+    var liveANC = false
+    var liveMIMO = false
+    /// Another change is still running: a second one is refused.
+    var changeRunning = false
+}
+
+/// Why a change was refused. Each case reads as one sentence the user can act on, and names what it is about.
+enum SpeakerSetupRefusal: Error, Equatable, Sendable, LocalizedError {
+    case changeRunning
+    /// A driver behind a crossover or high-pass would play without it. `speaker` reads like "Left tweeter".
+    case crossoverLost(speaker: String)
+    case deviceNotConnected(String)
+    case tooFewChannels(device: String, needed: Int, available: Int)
+    case noCommonRate([String])
+    case group(OutputGroupIssue)
+    case arrangement(ArrangementIssue)
+    /// The routing has subwoofer lanes but the bass switch the change asks for is off.
+    case bassSwitchOff(subLanes: Int)
+    case profile(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .changeRunning:
+            return "Another change to the speaker setup is still running. Wait for it to finish."
+        case .crossoverLost(let speaker):
+            return "\(speaker) would play without its crossover. Change that speaker's wiring first."
+        case .deviceNotConnected(let device):
+            return "\(device) is not connected, so the setup cannot use it. Connect it or remove it from the setup."
+        case .tooFewChannels(let device, let needed, let available):
+            return "\(device) has \(available) output channels and the setup needs \(needed)."
+        case .noCommonRate(let devices):
+            return "These devices share no sample rate: \(devices.joined(separator: "; ")). "
+                + "Notch Sixty does not resample between devices; choose devices with a rate in common."
+        case .group(let issue): return issue.errorDescription
+        case .arrangement(let issue): return issue.errorDescription
+        case .bassSwitchOff(let count):
+            return "The wiring has \(count) subwoofer output\(count == 1 ? "" : "s") but bass management is off. Turn bass management on first."
+        case .profile(let reason): return reason
+        }
+    }
+}
+
+/// Why a change needs playback stopped first.
+enum SpeakerSetupStopReason: String, Equatable, Sendable {
+    case devicesChanged, leaderChanged, bassSwitchChanged, profileChanged, subLanesChanged
+}
+
+struct SpeakerSetupPlan: Equatable, Sendable {
+    enum Playback: Equatable, Sendable {
+        /// Nothing needs stopping (also the answer when nothing is playing).
+        case keepPlaying
+        /// A normal stop with its fade, the write, then a start again if it was playing.
+        case stopFirst
+    }
+
+    /// The complete value to write: every part is captured, the follow-on parts filled in.
+    var target: SpeakerSetupState
+    var playback: Playback
+    var stopReasons: [SpeakerSetupStopReason]
+    /// A stop drops the arm of live ANC or live MIMO treatment; it is never re-armed.
+    var dropsLiveTreatment: Bool
+    /// Restore only: devices that are not connected. They are listed, not refused, so the rest is put back.
+    var unavailableDevices: [String]
+}
+
+enum SpeakerSetupPlanner {
+    enum Intent: Equatable, Sendable {
+        /// A user change: every rule applies.
+        case change
+        /// Undo, Cancel or rollback toward an earlier value: the earlier crossover is not judged, and a missing device is
+        /// listed instead of refused, so each part that can be put back is.
+        case restore
+    }
+
+    static func plan(
+        from: SpeakerSetupState, to: SpeakerSetupState, facts: SpeakerSetupFacts, intent: Intent = .change
+    ) -> Result<SpeakerSetupPlan, SpeakerSetupRefusal> {
+        do { return .success(try planThrowing(from: from, to: to, facts: facts, intent: intent)) }
+        catch let refusal as SpeakerSetupRefusal { return .failure(refusal) }
+        catch { return .failure(.profile(error.localizedDescription)) }
+    }
+
+    private static func planThrowing(
+        from: SpeakerSetupState, to: SpeakerSetupState, facts: SpeakerSetupFacts, intent: Intent
+    ) throws -> SpeakerSetupPlan {
+        if facts.changeRunning { throw SpeakerSetupRefusal.changeRunning }
+        var target = to.overlaid(on: from)
+        try fillFollowOnParts(&target, from: from, to: to)
+
+        if let group = target.group.value ?? nil {
+            do { try group.validate() } catch let issue as OutputGroupIssue { throw SpeakerSetupRefusal.group(issue) }
+        }
+        let routing = enabledRouting(target)
+        let subLanes = SpeakerSetupState.subLaneCount(routing)
+        let bassOn = target.bass.value?.enabled ?? false
+        if subLanes > 0, !bassOn { throw SpeakerSetupRefusal.bassSwitchOff(subLanes: subLanes) }
+        if let profile = target.outputDeviceProfile.value ?? nil, profile.enabled {
+            do { try profile.validateStructure(bassManagementEnabled: bassOn) }
+            catch { throw SpeakerSetupRefusal.profile(error.localizedDescription) }
+        }
+
+        let unavailable = try checkDevices(target, facts: facts, intent: intent)
+        if intent == .change { try checkCrossoverKept(from: from, target: target) }
+
+        let reasons = stopReasons(from: from, target: target)
+        let stops = !reasons.isEmpty && facts.playback != .idle
+        return SpeakerSetupPlan(
+            target: target, playback: stops ? .stopFirst : .keepPlaying, stopReasons: reasons,
+            dropsLiveTreatment: stops && (facts.liveANC || facts.liveMIMO), unavailableDevices: unavailable)
+    }
+
+    // MARK: Follow-on parts
+
+    private static func enabledRouting(_ state: SpeakerSetupState) -> SpeakerRoutingConfiguration? {
+        guard let routing = state.routing.value ?? nil, routing.enabled else { return nil }
+        return routing
+    }
+
+    /// The parts a change implies: what a new arrangement compiles to, the leader as the selected and associated output,
+    /// a one-device group cleared, and the bass switch from the routing's subwoofer lanes. A part the caller captured is
+    /// never overwritten.
+    private static func fillFollowOnParts(
+        _ target: inout SpeakerSetupState, from: SpeakerSetupState, to: SpeakerSetupState
+    ) throws {
+        if to.arrangement.isCaptured, let arrangement = to.arrangement.value ?? nil,
+           arrangement != (from.arrangement.value ?? nil) {
+            let existing = target.outputDeviceProfile.value ?? nil
+            switch SystemArrangementCompiler.compile(arrangement, preserving: existing, allowsOutputGroups: true) {
+            case .failure(let issue): throw SpeakerSetupRefusal.arrangement(issue)
+            case .success(let compiled):
+                if !to.routing.isCaptured { target.routing = .captured(compiled.speakerRouting) }
+                if !to.outputDeviceProfile.isCaptured { target.outputDeviceProfile = .captured(compiled.outputDeviceProfile) }
+                if !to.stereoAlignment.isCaptured { target.stereoAlignment = .captured(compiled.stereoAlignment) }
+                if !to.bass.isCaptured, var bass = target.bass.value {
+                    bass.enabled = compiled.bassManagementEnabled
+                    if compiled.monoBassOnPair {
+                        bass.physicalOutputMode = nil
+                        bass.monitorMode = .recombined
+                    }
+                    target.bass = .captured(bass)
+                }
+            }
+        }
+        // The group in effect decides the leader; a single device is no group.
+        if to.group.isCaptured || to.arrangement.isCaptured || to.routing.isCaptured {
+            let group = target.effectiveGroup
+            target.group = .captured(group)
+            let arrangementGroup = (target.arrangement.value ?? nil)?.outputs.group
+            if let leader = ((to.group.value ?? nil) ?? group ?? arrangementGroup)?.leaderUID {
+                if !to.selectedOutputUID.isCaptured { target.selectedOutputUID = .captured(leader) }
+                if !to.associatedOutputUID.isCaptured { target.associatedOutputUID = .captured(leader) }
+            }
+        }
+        // Bass switch follows the routing's subwoofer lanes when the routing changed and the caller left the switch alone.
+        if to.routing.isCaptured, !to.bass.isCaptured, let routing = enabledRouting(target), var bass = target.bass.value {
+            let wanted = SpeakerSetupState.subLaneCount(routing) > 0
+            if wanted != bass.enabled, wanted || SpeakerSetupState.subLaneCount(enabledRouting(from)) > 0 {
+                bass.enabled = wanted
+                target.bass = .captured(bass)
+            }
+        }
+    }
+
+    // MARK: Devices
+
+    /// Every device the target plays through, with the leader first: the group, the selected output and every wired endpoint.
+    static func devicesInUse(_ state: SpeakerSetupState) -> [String] {
+        var uids = state.deviceUIDs
+        if uids.isEmpty, let selected = state.selectedOutputUID.value ?? nil { uids = [selected] }
+        if let routing = enabledRouting(state) {
+            let endpoints = routing.speakers.flatMap { $0.ways.map(\.endpoint) } + routing.matrix.map(\.output)
+            uids += endpoints.map(\.deviceUID)
+        }
+        var seen = Set<String>()
+        return uids.filter { seen.insert($0).inserted }
+    }
+
+    private static func checkDevices(
+        _ target: SpeakerSetupState, facts: SpeakerSetupFacts, intent: Intent
+    ) throws -> [String] {
+        let byUID = Dictionary(facts.devices.map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
+        var unavailable: [String] = []
+        var present: [AudioOutputDevice] = []
+        for uid in devicesInUse(target) {
+            guard let device = byUID[uid] else {
+                if intent == .change { throw SpeakerSetupRefusal.deviceNotConnected(uid) }
+                unavailable.append(uid)
+                continue
+            }
+            present.append(device)
+        }
+        var needed: [String: Int] = [:]
+        for member in (target.effectiveGroup?.members ?? []) { needed[member.deviceUID] = max(needed[member.deviceUID] ?? 0, member.channelsInUse) }
+        if let routing = enabledRouting(target) {
+            let endpoints = routing.speakers.flatMap { $0.ways.map(\.endpoint) } + routing.matrix.map(\.output)
+            for endpoint in endpoints { needed[endpoint.deviceUID] = max(needed[endpoint.deviceUID] ?? 0, Int(endpoint.channelIndex) + 1) }
+        }
+        for device in present {
+            let want = needed[device.uid] ?? 0
+            if want > Int(device.outputChannelCount) {
+                throw SpeakerSetupRefusal.tooFewChannels(device: device.name, needed: want, available: Int(device.outputChannelCount))
+            }
+        }
+        if present.count > 1, unavailable.isEmpty {
+            let candidates = present.map(OutputGroupRateCandidate.init)
+            if case .failure(.noCommonRate(let names)) = OutputGroupRateResolver.resolve(members: candidates, leaderCurrentRate: nil) {
+                throw SpeakerSetupRefusal.noCommonRate(names)
+            }
+        }
+        return unavailable
+    }
+
+    // MARK: Crossover kept
+
+    /// A way is filtered when it has a high-pass (its own or an EQ high-pass section, as `effectiveHighPassHz` counts it)
+    /// or a low-pass.
+    private static func isFiltered(_ way: RoutedWay) -> Bool { way.effectiveHighPassHz != nil || way.lowPass != nil }
+
+    /// The way that filters each output. The routing compiler keeps the last way written to an endpoint as the lane's
+    /// owner, and every other way or matrix entry on that endpoint is summed into the same lane before that owner's
+    /// filters, so only the owner's filters are in effect.
+    private static func owners(_ routing: SpeakerRoutingConfiguration) -> [PhysicalOutputEndpoint: (RoutedSpeaker, RoutedWay)] {
+        var result: [PhysicalOutputEndpoint: (RoutedSpeaker, RoutedWay)] = [:]
+        for speaker in routing.speakers { for way in speaker.ways { result[way.endpoint] = (speaker, way) } }
+        return result
+    }
+
+    /// The sentence name of a driver: its own name ("Left Tweeter"), with the speaker's name in front when it lacks it.
+    private static func driverName(_ speaker: RoutedSpeaker, _ way: RoutedWay) -> String {
+        if way.name.isEmpty { return speaker.name.isEmpty ? "A driver" : speaker.name }
+        if speaker.name.isEmpty || way.name.localizedCaseInsensitiveContains(speaker.name) { return way.name }
+        return "\(speaker.name) \(way.name)"
+    }
+
+    /// Every output behind a high-pass now must still be behind a high-pass in the target (an EQ high-pass counts), and
+    /// every output behind only a low-pass must still be filtered, or the output must be unused. An output without an
+    /// owning way is plain when a matrix entry feeds it, when a device profile assignment names it, or, with no
+    /// routing, when it is the first or second channel of the selected output. A matrix entry on an owned output is
+    /// summed into the lane before the owner's filters (`SpeakerRoutingCompiler`), so it is filtered with it.
+    private static func checkCrossoverKept(from: SpeakerSetupState, target: SpeakerSetupState) throws {
+        guard let old = enabledRouting(from) else { return }
+        let new = enabledRouting(target)
+        let newOwners = new.map(owners) ?? [:]
+        var plain = Set<PhysicalOutputEndpoint>()
+        if let new {
+            for entry in new.matrix where newOwners[entry.output] == nil { plain.insert(entry.output) }
+        } else {
+            if let profile = target.outputDeviceProfile.value ?? nil, profile.enabled {
+                profile.speakerAssignments.forEach { plain.insert($0.destination) }
+                profile.subwooferAssignments.forEach { plain.insert($0.destination) }
+            } else if let selected = target.selectedOutputUID.value ?? nil {
+                plain.insert(PhysicalOutputEndpoint(deviceUID: selected, channelIndex: 0))
+                plain.insert(PhysicalOutputEndpoint(deviceUID: selected, channelIndex: 1))
+            }
+        }
+        func lost(_ way: RoutedWay, needsHighPass: Bool) -> Bool {
+            if plain.contains(way.endpoint) { return true }
+            guard let kept = newOwners[way.endpoint]?.1 else { return false }
+            return needsHighPass ? kept.effectiveHighPassHz == nil : !isFiltered(kept)
+        }
+        // A high-passed driver (the one a missing filter can damage) is named before a low-passed one.
+        let drivers = owners(old).values.sorted { $0.1.id.uuidString < $1.1.id.uuidString }
+        for (speaker, way) in drivers where way.effectiveHighPassHz != nil && lost(way, needsHighPass: true) {
+            throw SpeakerSetupRefusal.crossoverLost(speaker: driverName(speaker, way))
+        }
+        for (speaker, way) in drivers where way.effectiveHighPassHz == nil && way.lowPass != nil && lost(way, needsHighPass: false) {
+            throw SpeakerSetupRefusal.crossoverLost(speaker: driverName(speaker, way))
+        }
+    }
+
+    // MARK: Stop
+
+    private static func stopReasons(from: SpeakerSetupState, target: SpeakerSetupState) -> [SpeakerSetupStopReason] {
+        var reasons: [SpeakerSetupStopReason] = []
+        if Set(devicesInUse(from)) != Set(devicesInUse(target)) { reasons.append(.devicesChanged) }
+        let oldLeader = devicesInUse(from).first, newLeader = devicesInUse(target).first
+        if let oldLeader, let newLeader, oldLeader != newLeader { reasons.append(.leaderChanged) }
+        if (from.bass.value?.enabled ?? false) != (target.bass.value?.enabled ?? false) { reasons.append(.bassSwitchChanged) }
+        if (from.outputDeviceProfile.value ?? nil) != (target.outputDeviceProfile.value ?? nil) { reasons.append(.profileChanged) }
+        if SpeakerSetupState.subLaneCount(enabledRouting(from)) != SpeakerSetupState.subLaneCount(enabledRouting(target)) {
+            reasons.append(.subLanesChanged)
+        }
+        return reasons
+    }
+}

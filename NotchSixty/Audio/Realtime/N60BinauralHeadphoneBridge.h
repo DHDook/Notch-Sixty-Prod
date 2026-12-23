@@ -89,6 +89,10 @@ typedef struct N60BinauralHeadphoneBridge {
     // running) or back to 1, latched once per block from `processingOffHoldWanted`. Multiplies the per-frame gain.
     n60_host_ramp processingOffHoldRamp;
     bool processingOffHoldApplied;
+    // E30 S5: callback-owned glide of the output gain (core ramp, 50 ms), so a volume change never steps. It jumps only
+    // while the output is silent: before IO, at a reset, and when the output gate opens (the startup fade begins at 0).
+    n60_host_ramp outputGainRamp;
+    uint32_t outputGainRampFrames;
 
     _Atomic bool outputGateOpen;
     _Atomic uint32_t outputGainBits;
@@ -242,6 +246,8 @@ static inline N60BinauralHeadphoneBridge * _Nullable N60BinauralHeadphoneBridgeC
         memory_order_relaxed
     );
     bridge->processingOffHoldRamp = (n60_host_ramp){ .currentGain = 1.0f, .startGain = 1.0f, .targetGain = 1.0f };
+    bridge->outputGainRamp = bridge->processingOffHoldRamp;
+    bridge->outputGainRampFrames = n60_host_gain_ramp_frames(binauralDescriptor.sampleRate);
     return bridge;
 }
 
@@ -324,6 +330,7 @@ static inline bool N60BinauralHeadphoneBridgeReset(
     bridge->shutdownFadeRemaining = 0u;
     atomic_store_explicit(&bridge->shutdownFadeRequestFrames, 0u, memory_order_relaxed);
     atomic_store_explicit(&bridge->shutdownFadeComplete, false, memory_order_relaxed);
+    n60_host_ramp_set(&bridge->outputGainRamp, N60BinauralHeadphoneBitsToFloat(atomic_load_explicit(&bridge->outputGainBits, memory_order_acquire)));
     // E38 I6 fix: the hold survives a reset at its wanted gain, with no ramp in progress.
     bridge->processingOffHoldApplied = atomic_load_explicit(&bridge->processingOffHoldWanted, memory_order_acquire);
     {
@@ -384,6 +391,8 @@ static inline bool N60BinauralHeadphoneBridgeBindRackToGraph(
     return N60GraphAudioUnitRackBind(bridge->graphRack, (n60_graph *)graphHandle);
 }
 
+/// Control plane. The callback glides to `gain` over N60_HOST_GAIN_RAMP_SECONDS from its next block (E30 S5). Allocation:
+/// none. Synchronisation: one release store. A later value replaces the target; the glide continues from the gain reached.
 static inline void N60BinauralHeadphoneBridgeSetOutputGain(
     N60BinauralHeadphoneBridge * _Nullable bridge,
     float gain
@@ -394,6 +403,27 @@ static inline void N60BinauralHeadphoneBridgeSetOutputGain(
         N60BinauralHeadphoneFloatToBits(N60BinauralHeadphoneClampGain(gain)),
         memory_order_release
     );
+}
+
+/// Control plane, ONLY before IO starts (the session initialiser): the first block renders at `gain`. It writes
+/// callback-owned fields; `AudioDeviceStart` orders them before the first callback.
+static inline void N60BinauralHeadphoneBridgeSetOutputGainImmediate(N60BinauralHeadphoneBridge * _Nonnull bridge, float gain) {
+    N60BinauralHeadphoneBridgeSetOutputGain(bridge, gain);
+    n60_host_ramp_set(&bridge->outputGainRamp, N60BinauralHeadphoneClampGain(gain));
+}
+
+/// Callback only, once per block after the shutdown fade latched: the glide heads for the wanted gain. During a shutdown
+/// fade it may only go down, so the output never rises on its way to silence. `silent`: jump, the output starts from 0.
+static inline void N60BinauralHeadphoneBridgeFollowOutputGain(N60BinauralHeadphoneBridge * _Nonnull bridge, bool silent) {
+    const float wanted = N60BinauralHeadphoneBitsToFloat(atomic_load_explicit(&bridge->outputGainBits, memory_order_acquire));
+    if (silent) {
+        n60_host_ramp_set(&bridge->outputGainRamp, wanted);
+        return;
+    }
+    const float reached = bridge->outputGainRamp.currentGain;
+    n60_host_ramp_follow(
+        &bridge->outputGainRamp, bridge->shutdownFadeTotal != 0u && wanted > reached ? reached : wanted,
+        bridge->outputGainRampFrames);
 }
 
 static inline void N60BinauralHeadphoneBridgeSetMeteringDemand(
@@ -668,6 +698,7 @@ static inline OSStatus N60BinauralHeadphoneOutputIOProc(
         if (before.bufferedFrames >= bridge->outputGateMinimumBufferedFrames
             && before.bufferedFrames >= frameCount) {
             bridge->startupFadeRemaining = bridge->startupFadeFrames;
+            N60BinauralHeadphoneBridgeFollowOutputGain(bridge, true);
             atomic_store_explicit(&bridge->outputGateOpen, true, memory_order_release);
         } else {
             N60BinauralHeadphoneZeroOutput(outOutputData);
@@ -691,10 +722,8 @@ static inline OSStatus N60BinauralHeadphoneOutputIOProc(
         : 0.0f;
     float underrunFade = underrunFadeOut && underrunAvailableFrames == 0u ? 0.0f : 1.0f;
 
-    const float masterGain = N60BinauralHeadphoneBitsToFloat(
-        atomic_load_explicit(&bridge->outputGainBits, memory_order_acquire)
-    );
     N60BinauralHeadphoneBridgeLatchShutdownFade(bridge);
+    N60BinauralHeadphoneBridgeFollowOutputGain(bridge, false);
     N60BinauralHeadphoneBridgeLatchProcessingOffHold(bridge);
     const bool meterDemand = atomic_load_explicit(
         &bridge->meteringDemand, memory_order_acquire
@@ -780,7 +809,7 @@ static inline OSStatus N60BinauralHeadphoneOutputIOProc(
         if (graphActive) {
             float left = graphRendered && isfinite(graphLeft[frameIndex]) ? graphLeft[frameIndex] : 0.0f;
             float right = graphRendered && isfinite(graphRight[frameIndex]) ? graphRight[frameIndex] : 0.0f;
-            float gain = N60BinauralHeadphoneNextOutputGain(bridge, masterGain);
+            float gain = N60BinauralHeadphoneNextOutputGain(bridge, n60_host_ramp_next(&bridge->outputGainRamp));
             if (underrunFadeOut) {
                 gain *= frameIndex < underrunAvailableFrames ? underrunFade : 0.0f;
                 underrunFade -= underrunFadeStep;
@@ -854,7 +883,7 @@ static inline OSStatus N60BinauralHeadphoneOutputIOProc(
         N60ProtectionProcessStereoFrame(
             bridge->protectionRuntime, &bridge->protectionSnapshot, &left, &right
         );
-        float gain = N60BinauralHeadphoneNextOutputGain(bridge, masterGain);
+        float gain = N60BinauralHeadphoneNextOutputGain(bridge, n60_host_ramp_next(&bridge->outputGainRamp));
         if (underrunFadeOut) {
             gain *= frameIndex < underrunAvailableFrames ? underrunFade : 0.0f;
             underrunFade -= underrunFadeStep;

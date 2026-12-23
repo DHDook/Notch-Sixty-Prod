@@ -1,0 +1,3281 @@
+[
+  {
+    "action" : "launch",
+    "dirty" : false,
+    "error" : "",
+    "profileFile" : {
+      "factoryRefreshRevision" : 1,
+      "hardwareMappingRequirements" : [
+
+      ],
+      "schemaVersion" : 3,
+      "selectedContentPresetID" : "id-1",
+      "selectedSystemProfileID" : "id-2",
+      "storesCrossovers" : true,
+      "systemProfiles" : [
+        {
+          "id" : "id-2",
+          "name" : "Default System",
+          "schemaVersion" : 1,
+          "state" : {
+            "associatedOutputUID" : "dac",
+            "bassManagement" : {
+              "enabled" : false,
+              "frequencyHz" : 80,
+              "monitorMode" : "recombined",
+              "subGainDB" : 0,
+              "subPhaseAlignmentEnabled" : false,
+              "subPhaseAlignmentFrequencyHz" : 80,
+              "subPhaseAlignmentQ" : 0.69999999999999996,
+              "subPolarityInverted" : false,
+              "topology" : "linkwitzRiley24"
+            },
+            "outputGainDB" : 0,
+            "playback" : {
+              "balance" : 0,
+              "interChannelDelayMs" : 0,
+              "monoOutput" : false,
+              "speakerCrossfeedAmount" : 0,
+              "speakerCrossfeedEnabled" : false,
+              "upmixEnabled" : false,
+              "upmixStrength" : 0.5
+            },
+            "roomCorrection" : {
+              "enabled" : false
+            },
+            "schemaVersion" : 1,
+            "speakerIR" : {
+              "enabled" : false
+            }
+          }
+        }
+      ]
+    },
+    "refusal" : "",
+    "setup" : {
+      "arrangement" : {
+        "captured" : true,
+        "value" : null
+      },
+      "associatedOutputUID" : {
+        "captured" : true,
+        "value" : "dac"
+      },
+      "bass" : {
+        "captured" : true,
+        "value" : {
+          "enabled" : false,
+          "frequencyHz" : 80,
+          "monitorMode" : "recombined",
+          "subGainDB" : 0,
+          "subPhaseAlignmentEnabled" : false,
+          "subPhaseAlignmentFrequencyHz" : 80,
+          "subPhaseAlignmentQ" : 0.69999999999999996,
+          "subPolarityInverted" : false,
+          "topology" : "linkwitzRiley24"
+        }
+      },
+      "group" : {
+        "captured" : true,
+        "value" : null
+      },
+      "outputDeviceProfile" : {
+        "captured" : true,
+        "value" : null
+      },
+      "roomCorrection" : {
+        "captured" : true,
+        "value" : {
+          "enabled" : false
+        }
+      },
+      "roomCorrectionCalibration" : {
+        "captured" : true,
+        "value" : null
+      },
+      "routing" : {
+        "captured" : true,
+        "value" : null
+      },
+      "schemaVersion" : 1,
+      "selectedOutputUID" : {
+        "captured" : true,
+        "value" : "dac"
+      },
+      "stereoAlignment" : {
+        "captured" : true,
+        "value" : null
+      }
+    }
+  },
+  {
+    "action" : "setCrossover",
+    "dirty" : false,
+    "error" : "",
+    "profileFile" : {
+      "factoryRefreshRevision" : 1,
+      "hardwareMappingRequirements" : [
+
+      ],
+      "schemaVersion" : 3,
+      "selectedContentPresetID" : "id-1",
+      "selectedSystemProfileID" : "id-2",
+      "storesCrossovers" : true,
+      "systemProfiles" : [
+        {
+          "id" : "id-2",
+          "name" : "Default System",
+          "schemaVersion" : 1,
+          "state" : {
+            "associatedOutputUID" : "dac",
+            "bassManagement" : {
+              "enabled" : false,
+              "frequencyHz" : 80,
+              "monitorMode" : "recombined",
+              "subGainDB" : 0,
+              "subPhaseAlignmentEnabled" : false,
+              "subPhaseAlignmentFrequencyHz" : 80,
+              "subPhaseAlignmentQ" : 0.69999999999999996,
+              "subPolarityInverted" : false,
+              "topology" : "linkwitzRiley24"
+            },
+            "outputGainDB" : 0,
+            "playback" : {
+              "balance" : 0,
+              "interChannelDelayMs" : 0,
+              "monoOutput" : false,
+              "speakerCrossfeedAmount" : 0,
+              "speakerCrossfeedEnabled" : false,
+              "upmixEnabled" : false,
+              "upmixStrength" : 0.5
+            },
+            "roomCorrection" : {
+              "enabled" : false
+            },
+            "schemaVersion" : 1,
+            "speakerIR" : {
+              "enabled" : false
+            },
+            "speakerRouting" : {
+              "acknowledgedClockKeys" : [
+
+              ],
+              "enabled" : true,
+              "matrix" : [
+
+              ],
+              "schemaVersion" : 1,
+              "speakers" : [
+                {
+                  "id" : "id-3",
+                  "name" : "Left",
+                  "source" : {
+                    "index" : 0,
+                    "kind" : "program"
+                  },
+                  "ways" : [
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 0,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "id" : "id-4",
+                      "lowPass" : {
+                        "cornerHz" : 2000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "name" : "Left Low",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "woofer",
+                      "trimDB" : 0
+                    },
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 1,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "highPass" : {
+                        "cornerHz" : 2000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "id" : "id-5",
+                      "name" : "Left High",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "tweeter",
+                      "trimDB" : 0
+                    }
+                  ]
+                },
+                {
+                  "id" : "id-6",
+                  "name" : "Right",
+                  "source" : {
+                    "index" : 1,
+                    "kind" : "program"
+                  },
+                  "ways" : [
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 2,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "id" : "id-7",
+                      "lowPass" : {
+                        "cornerHz" : 2000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "name" : "Right Low",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "woofer",
+                      "trimDB" : 0
+                    },
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 3,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "highPass" : {
+                        "cornerHz" : 2000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "id" : "id-8",
+                      "name" : "Right High",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "tweeter",
+                      "trimDB" : 0
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "refusal" : "",
+    "setup" : {
+      "arrangement" : {
+        "captured" : true,
+        "value" : null
+      },
+      "associatedOutputUID" : {
+        "captured" : true,
+        "value" : "dac"
+      },
+      "bass" : {
+        "captured" : true,
+        "value" : {
+          "enabled" : false,
+          "frequencyHz" : 80,
+          "monitorMode" : "recombined",
+          "subGainDB" : 0,
+          "subPhaseAlignmentEnabled" : false,
+          "subPhaseAlignmentFrequencyHz" : 80,
+          "subPhaseAlignmentQ" : 0.69999999999999996,
+          "subPolarityInverted" : false,
+          "topology" : "linkwitzRiley24"
+        }
+      },
+      "group" : {
+        "captured" : true,
+        "value" : null
+      },
+      "outputDeviceProfile" : {
+        "captured" : true,
+        "value" : null
+      },
+      "roomCorrection" : {
+        "captured" : true,
+        "value" : {
+          "enabled" : false
+        }
+      },
+      "roomCorrectionCalibration" : {
+        "captured" : true,
+        "value" : null
+      },
+      "routing" : {
+        "captured" : true,
+        "value" : {
+          "acknowledgedClockKeys" : [
+
+          ],
+          "enabled" : true,
+          "matrix" : [
+
+          ],
+          "schemaVersion" : 1,
+          "speakers" : [
+            {
+              "id" : "id-3",
+              "name" : "Left",
+              "source" : {
+                "index" : 0,
+                "kind" : "program"
+              },
+              "ways" : [
+                {
+                  "delayMilliseconds" : 0,
+                  "endpoint" : {
+                    "channelIndex" : 0,
+                    "deviceUID" : "dac"
+                  },
+                  "eq" : [
+
+                  ],
+                  "id" : "id-4",
+                  "lowPass" : {
+                    "cornerHz" : 2000,
+                    "family" : 2,
+                    "order" : 4
+                  },
+                  "name" : "Left Low",
+                  "polarityInverted" : false,
+                  "realisation" : "iir",
+                  "role" : "woofer",
+                  "trimDB" : 0
+                },
+                {
+                  "delayMilliseconds" : 0,
+                  "endpoint" : {
+                    "channelIndex" : 1,
+                    "deviceUID" : "dac"
+                  },
+                  "eq" : [
+
+                  ],
+                  "highPass" : {
+                    "cornerHz" : 2000,
+                    "family" : 2,
+                    "order" : 4
+                  },
+                  "id" : "id-5",
+                  "name" : "Left High",
+                  "polarityInverted" : false,
+                  "realisation" : "iir",
+                  "role" : "tweeter",
+                  "trimDB" : 0
+                }
+              ]
+            },
+            {
+              "id" : "id-6",
+              "name" : "Right",
+              "source" : {
+                "index" : 1,
+                "kind" : "program"
+              },
+              "ways" : [
+                {
+                  "delayMilliseconds" : 0,
+                  "endpoint" : {
+                    "channelIndex" : 2,
+                    "deviceUID" : "dac"
+                  },
+                  "eq" : [
+
+                  ],
+                  "id" : "id-7",
+                  "lowPass" : {
+                    "cornerHz" : 2000,
+                    "family" : 2,
+                    "order" : 4
+                  },
+                  "name" : "Right Low",
+                  "polarityInverted" : false,
+                  "realisation" : "iir",
+                  "role" : "woofer",
+                  "trimDB" : 0
+                },
+                {
+                  "delayMilliseconds" : 0,
+                  "endpoint" : {
+                    "channelIndex" : 3,
+                    "deviceUID" : "dac"
+                  },
+                  "eq" : [
+
+                  ],
+                  "highPass" : {
+                    "cornerHz" : 2000,
+                    "family" : 2,
+                    "order" : 4
+                  },
+                  "id" : "id-8",
+                  "name" : "Right High",
+                  "polarityInverted" : false,
+                  "realisation" : "iir",
+                  "role" : "tweeter",
+                  "trimDB" : 0
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "schemaVersion" : 1,
+      "selectedOutputUID" : {
+        "captured" : true,
+        "value" : "dac"
+      },
+      "stereoAlignment" : {
+        "captured" : true,
+        "value" : null
+      }
+    }
+  },
+  {
+    "action" : "editCrossover",
+    "dirty" : false,
+    "error" : "",
+    "profileFile" : {
+      "factoryRefreshRevision" : 1,
+      "hardwareMappingRequirements" : [
+
+      ],
+      "schemaVersion" : 3,
+      "selectedContentPresetID" : "id-1",
+      "selectedSystemProfileID" : "id-2",
+      "storesCrossovers" : true,
+      "systemProfiles" : [
+        {
+          "id" : "id-2",
+          "name" : "Default System",
+          "schemaVersion" : 1,
+          "state" : {
+            "associatedOutputUID" : "dac",
+            "bassManagement" : {
+              "enabled" : false,
+              "frequencyHz" : 80,
+              "monitorMode" : "recombined",
+              "subGainDB" : 0,
+              "subPhaseAlignmentEnabled" : false,
+              "subPhaseAlignmentFrequencyHz" : 80,
+              "subPhaseAlignmentQ" : 0.69999999999999996,
+              "subPolarityInverted" : false,
+              "topology" : "linkwitzRiley24"
+            },
+            "outputGainDB" : 0,
+            "playback" : {
+              "balance" : 0,
+              "interChannelDelayMs" : 0,
+              "monoOutput" : false,
+              "speakerCrossfeedAmount" : 0,
+              "speakerCrossfeedEnabled" : false,
+              "upmixEnabled" : false,
+              "upmixStrength" : 0.5
+            },
+            "roomCorrection" : {
+              "enabled" : false
+            },
+            "schemaVersion" : 1,
+            "speakerIR" : {
+              "enabled" : false
+            },
+            "speakerRouting" : {
+              "acknowledgedClockKeys" : [
+
+              ],
+              "enabled" : true,
+              "matrix" : [
+
+              ],
+              "schemaVersion" : 1,
+              "speakers" : [
+                {
+                  "id" : "id-9",
+                  "name" : "Left",
+                  "source" : {
+                    "index" : 0,
+                    "kind" : "program"
+                  },
+                  "ways" : [
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 0,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "id" : "id-10",
+                      "lowPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "name" : "Left Low",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "woofer",
+                      "trimDB" : 0
+                    },
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 1,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "highPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "id" : "id-11",
+                      "name" : "Left High",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "tweeter",
+                      "trimDB" : 0
+                    }
+                  ]
+                },
+                {
+                  "id" : "id-12",
+                  "name" : "Right",
+                  "source" : {
+                    "index" : 1,
+                    "kind" : "program"
+                  },
+                  "ways" : [
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 2,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "id" : "id-13",
+                      "lowPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "name" : "Right Low",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "woofer",
+                      "trimDB" : 0
+                    },
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 3,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "highPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "id" : "id-14",
+                      "name" : "Right High",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "tweeter",
+                      "trimDB" : 0
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "refusal" : "",
+    "setup" : {
+      "arrangement" : {
+        "captured" : true,
+        "value" : null
+      },
+      "associatedOutputUID" : {
+        "captured" : true,
+        "value" : "dac"
+      },
+      "bass" : {
+        "captured" : true,
+        "value" : {
+          "enabled" : false,
+          "frequencyHz" : 80,
+          "monitorMode" : "recombined",
+          "subGainDB" : 0,
+          "subPhaseAlignmentEnabled" : false,
+          "subPhaseAlignmentFrequencyHz" : 80,
+          "subPhaseAlignmentQ" : 0.69999999999999996,
+          "subPolarityInverted" : false,
+          "topology" : "linkwitzRiley24"
+        }
+      },
+      "group" : {
+        "captured" : true,
+        "value" : null
+      },
+      "outputDeviceProfile" : {
+        "captured" : true,
+        "value" : null
+      },
+      "roomCorrection" : {
+        "captured" : true,
+        "value" : {
+          "enabled" : false
+        }
+      },
+      "roomCorrectionCalibration" : {
+        "captured" : true,
+        "value" : null
+      },
+      "routing" : {
+        "captured" : true,
+        "value" : {
+          "acknowledgedClockKeys" : [
+
+          ],
+          "enabled" : true,
+          "matrix" : [
+
+          ],
+          "schemaVersion" : 1,
+          "speakers" : [
+            {
+              "id" : "id-9",
+              "name" : "Left",
+              "source" : {
+                "index" : 0,
+                "kind" : "program"
+              },
+              "ways" : [
+                {
+                  "delayMilliseconds" : 0,
+                  "endpoint" : {
+                    "channelIndex" : 0,
+                    "deviceUID" : "dac"
+                  },
+                  "eq" : [
+
+                  ],
+                  "id" : "id-10",
+                  "lowPass" : {
+                    "cornerHz" : 3000,
+                    "family" : 2,
+                    "order" : 4
+                  },
+                  "name" : "Left Low",
+                  "polarityInverted" : false,
+                  "realisation" : "iir",
+                  "role" : "woofer",
+                  "trimDB" : 0
+                },
+                {
+                  "delayMilliseconds" : 0,
+                  "endpoint" : {
+                    "channelIndex" : 1,
+                    "deviceUID" : "dac"
+                  },
+                  "eq" : [
+
+                  ],
+                  "highPass" : {
+                    "cornerHz" : 3000,
+                    "family" : 2,
+                    "order" : 4
+                  },
+                  "id" : "id-11",
+                  "name" : "Left High",
+                  "polarityInverted" : false,
+                  "realisation" : "iir",
+                  "role" : "tweeter",
+                  "trimDB" : 0
+                }
+              ]
+            },
+            {
+              "id" : "id-12",
+              "name" : "Right",
+              "source" : {
+                "index" : 1,
+                "kind" : "program"
+              },
+              "ways" : [
+                {
+                  "delayMilliseconds" : 0,
+                  "endpoint" : {
+                    "channelIndex" : 2,
+                    "deviceUID" : "dac"
+                  },
+                  "eq" : [
+
+                  ],
+                  "id" : "id-13",
+                  "lowPass" : {
+                    "cornerHz" : 3000,
+                    "family" : 2,
+                    "order" : 4
+                  },
+                  "name" : "Right Low",
+                  "polarityInverted" : false,
+                  "realisation" : "iir",
+                  "role" : "woofer",
+                  "trimDB" : 0
+                },
+                {
+                  "delayMilliseconds" : 0,
+                  "endpoint" : {
+                    "channelIndex" : 3,
+                    "deviceUID" : "dac"
+                  },
+                  "eq" : [
+
+                  ],
+                  "highPass" : {
+                    "cornerHz" : 3000,
+                    "family" : 2,
+                    "order" : 4
+                  },
+                  "id" : "id-14",
+                  "name" : "Right High",
+                  "polarityInverted" : false,
+                  "realisation" : "iir",
+                  "role" : "tweeter",
+                  "trimDB" : 0
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "schemaVersion" : 1,
+      "selectedOutputUID" : {
+        "captured" : true,
+        "value" : "dac"
+      },
+      "stereoAlignment" : {
+        "captured" : true,
+        "value" : null
+      }
+    }
+  },
+  {
+    "action" : "saveAs",
+    "dirty" : false,
+    "error" : "",
+    "profileFile" : {
+      "factoryRefreshRevision" : 1,
+      "hardwareMappingRequirements" : [
+
+      ],
+      "schemaVersion" : 3,
+      "selectedContentPresetID" : "id-1",
+      "selectedSystemProfileID" : "id-15",
+      "storesCrossovers" : true,
+      "systemProfiles" : [
+        {
+          "id" : "id-2",
+          "name" : "Default System",
+          "schemaVersion" : 1,
+          "state" : {
+            "associatedOutputUID" : "dac",
+            "bassManagement" : {
+              "enabled" : false,
+              "frequencyHz" : 80,
+              "monitorMode" : "recombined",
+              "subGainDB" : 0,
+              "subPhaseAlignmentEnabled" : false,
+              "subPhaseAlignmentFrequencyHz" : 80,
+              "subPhaseAlignmentQ" : 0.69999999999999996,
+              "subPolarityInverted" : false,
+              "topology" : "linkwitzRiley24"
+            },
+            "outputGainDB" : 0,
+            "playback" : {
+              "balance" : 0,
+              "interChannelDelayMs" : 0,
+              "monoOutput" : false,
+              "speakerCrossfeedAmount" : 0,
+              "speakerCrossfeedEnabled" : false,
+              "upmixEnabled" : false,
+              "upmixStrength" : 0.5
+            },
+            "roomCorrection" : {
+              "enabled" : false
+            },
+            "schemaVersion" : 1,
+            "speakerIR" : {
+              "enabled" : false
+            },
+            "speakerRouting" : {
+              "acknowledgedClockKeys" : [
+
+              ],
+              "enabled" : true,
+              "matrix" : [
+
+              ],
+              "schemaVersion" : 1,
+              "speakers" : [
+                {
+                  "id" : "id-9",
+                  "name" : "Left",
+                  "source" : {
+                    "index" : 0,
+                    "kind" : "program"
+                  },
+                  "ways" : [
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 0,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "id" : "id-10",
+                      "lowPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "name" : "Left Low",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "woofer",
+                      "trimDB" : 0
+                    },
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 1,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "highPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "id" : "id-11",
+                      "name" : "Left High",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "tweeter",
+                      "trimDB" : 0
+                    }
+                  ]
+                },
+                {
+                  "id" : "id-12",
+                  "name" : "Right",
+                  "source" : {
+                    "index" : 1,
+                    "kind" : "program"
+                  },
+                  "ways" : [
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 2,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "id" : "id-13",
+                      "lowPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "name" : "Right Low",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "woofer",
+                      "trimDB" : 0
+                    },
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 3,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "highPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "id" : "id-14",
+                      "name" : "Right High",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "tweeter",
+                      "trimDB" : 0
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id" : "id-15",
+          "name" : "Copy",
+          "schemaVersion" : 1,
+          "state" : {
+            "associatedOutputUID" : "dac",
+            "bassManagement" : {
+              "enabled" : false,
+              "frequencyHz" : 80,
+              "monitorMode" : "recombined",
+              "subGainDB" : 0,
+              "subPhaseAlignmentEnabled" : false,
+              "subPhaseAlignmentFrequencyHz" : 80,
+              "subPhaseAlignmentQ" : 0.69999999999999996,
+              "subPolarityInverted" : false,
+              "topology" : "linkwitzRiley24"
+            },
+            "outputGainDB" : 0,
+            "playback" : {
+              "balance" : 0,
+              "interChannelDelayMs" : 0,
+              "monoOutput" : false,
+              "speakerCrossfeedAmount" : 0,
+              "speakerCrossfeedEnabled" : false,
+              "upmixEnabled" : false,
+              "upmixStrength" : 0.5
+            },
+            "roomCorrection" : {
+              "enabled" : false
+            },
+            "schemaVersion" : 1,
+            "speakerIR" : {
+              "enabled" : false
+            },
+            "speakerRouting" : {
+              "acknowledgedClockKeys" : [
+
+              ],
+              "enabled" : true,
+              "matrix" : [
+
+              ],
+              "schemaVersion" : 1,
+              "speakers" : [
+                {
+                  "id" : "id-9",
+                  "name" : "Left",
+                  "source" : {
+                    "index" : 0,
+                    "kind" : "program"
+                  },
+                  "ways" : [
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 0,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "id" : "id-10",
+                      "lowPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "name" : "Left Low",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "woofer",
+                      "trimDB" : 0
+                    },
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 1,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "highPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "id" : "id-11",
+                      "name" : "Left High",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "tweeter",
+                      "trimDB" : 0
+                    }
+                  ]
+                },
+                {
+                  "id" : "id-12",
+                  "name" : "Right",
+                  "source" : {
+                    "index" : 1,
+                    "kind" : "program"
+                  },
+                  "ways" : [
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 2,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "id" : "id-13",
+                      "lowPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "name" : "Right Low",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "woofer",
+                      "trimDB" : 0
+                    },
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 3,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "highPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "id" : "id-14",
+                      "name" : "Right High",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "tweeter",
+                      "trimDB" : 0
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "refusal" : "",
+    "setup" : {
+      "arrangement" : {
+        "captured" : true,
+        "value" : null
+      },
+      "associatedOutputUID" : {
+        "captured" : true,
+        "value" : "dac"
+      },
+      "bass" : {
+        "captured" : true,
+        "value" : {
+          "enabled" : false,
+          "frequencyHz" : 80,
+          "monitorMode" : "recombined",
+          "subGainDB" : 0,
+          "subPhaseAlignmentEnabled" : false,
+          "subPhaseAlignmentFrequencyHz" : 80,
+          "subPhaseAlignmentQ" : 0.69999999999999996,
+          "subPolarityInverted" : false,
+          "topology" : "linkwitzRiley24"
+        }
+      },
+      "group" : {
+        "captured" : true,
+        "value" : null
+      },
+      "outputDeviceProfile" : {
+        "captured" : true,
+        "value" : null
+      },
+      "roomCorrection" : {
+        "captured" : true,
+        "value" : {
+          "enabled" : false
+        }
+      },
+      "roomCorrectionCalibration" : {
+        "captured" : true,
+        "value" : null
+      },
+      "routing" : {
+        "captured" : true,
+        "value" : {
+          "acknowledgedClockKeys" : [
+
+          ],
+          "enabled" : true,
+          "matrix" : [
+
+          ],
+          "schemaVersion" : 1,
+          "speakers" : [
+            {
+              "id" : "id-9",
+              "name" : "Left",
+              "source" : {
+                "index" : 0,
+                "kind" : "program"
+              },
+              "ways" : [
+                {
+                  "delayMilliseconds" : 0,
+                  "endpoint" : {
+                    "channelIndex" : 0,
+                    "deviceUID" : "dac"
+                  },
+                  "eq" : [
+
+                  ],
+                  "id" : "id-10",
+                  "lowPass" : {
+                    "cornerHz" : 3000,
+                    "family" : 2,
+                    "order" : 4
+                  },
+                  "name" : "Left Low",
+                  "polarityInverted" : false,
+                  "realisation" : "iir",
+                  "role" : "woofer",
+                  "trimDB" : 0
+                },
+                {
+                  "delayMilliseconds" : 0,
+                  "endpoint" : {
+                    "channelIndex" : 1,
+                    "deviceUID" : "dac"
+                  },
+                  "eq" : [
+
+                  ],
+                  "highPass" : {
+                    "cornerHz" : 3000,
+                    "family" : 2,
+                    "order" : 4
+                  },
+                  "id" : "id-11",
+                  "name" : "Left High",
+                  "polarityInverted" : false,
+                  "realisation" : "iir",
+                  "role" : "tweeter",
+                  "trimDB" : 0
+                }
+              ]
+            },
+            {
+              "id" : "id-12",
+              "name" : "Right",
+              "source" : {
+                "index" : 1,
+                "kind" : "program"
+              },
+              "ways" : [
+                {
+                  "delayMilliseconds" : 0,
+                  "endpoint" : {
+                    "channelIndex" : 2,
+                    "deviceUID" : "dac"
+                  },
+                  "eq" : [
+
+                  ],
+                  "id" : "id-13",
+                  "lowPass" : {
+                    "cornerHz" : 3000,
+                    "family" : 2,
+                    "order" : 4
+                  },
+                  "name" : "Right Low",
+                  "polarityInverted" : false,
+                  "realisation" : "iir",
+                  "role" : "woofer",
+                  "trimDB" : 0
+                },
+                {
+                  "delayMilliseconds" : 0,
+                  "endpoint" : {
+                    "channelIndex" : 3,
+                    "deviceUID" : "dac"
+                  },
+                  "eq" : [
+
+                  ],
+                  "highPass" : {
+                    "cornerHz" : 3000,
+                    "family" : 2,
+                    "order" : 4
+                  },
+                  "id" : "id-14",
+                  "name" : "Right High",
+                  "polarityInverted" : false,
+                  "realisation" : "iir",
+                  "role" : "tweeter",
+                  "trimDB" : 0
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "schemaVersion" : 1,
+      "selectedOutputUID" : {
+        "captured" : true,
+        "value" : "dac"
+      },
+      "stereoAlignment" : {
+        "captured" : true,
+        "value" : null
+      }
+    }
+  },
+  {
+    "action" : "switchToPlainSystem",
+    "dirty" : false,
+    "error" : "",
+    "profileFile" : {
+      "factoryRefreshRevision" : 1,
+      "hardwareMappingRequirements" : [
+
+      ],
+      "schemaVersion" : 3,
+      "selectedContentPresetID" : "id-1",
+      "selectedSystemProfileID" : "id-2",
+      "storesCrossovers" : true,
+      "systemProfiles" : [
+        {
+          "id" : "id-2",
+          "name" : "Default System",
+          "schemaVersion" : 1,
+          "state" : {
+            "associatedOutputUID" : "dac",
+            "bassManagement" : {
+              "enabled" : false,
+              "frequencyHz" : 80,
+              "monitorMode" : "recombined",
+              "subGainDB" : 0,
+              "subPhaseAlignmentEnabled" : false,
+              "subPhaseAlignmentFrequencyHz" : 80,
+              "subPhaseAlignmentQ" : 0.69999999999999996,
+              "subPolarityInverted" : false,
+              "topology" : "linkwitzRiley24"
+            },
+            "outputGainDB" : 0,
+            "playback" : {
+              "balance" : 0,
+              "interChannelDelayMs" : 0,
+              "monoOutput" : false,
+              "speakerCrossfeedAmount" : 0,
+              "speakerCrossfeedEnabled" : false,
+              "upmixEnabled" : false,
+              "upmixStrength" : 0.5
+            },
+            "roomCorrection" : {
+              "enabled" : false
+            },
+            "schemaVersion" : 1,
+            "speakerIR" : {
+              "enabled" : false
+            },
+            "speakerRouting" : {
+              "acknowledgedClockKeys" : [
+
+              ],
+              "enabled" : true,
+              "matrix" : [
+
+              ],
+              "schemaVersion" : 1,
+              "speakers" : [
+                {
+                  "id" : "id-9",
+                  "name" : "Left",
+                  "source" : {
+                    "index" : 0,
+                    "kind" : "program"
+                  },
+                  "ways" : [
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 0,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "id" : "id-10",
+                      "lowPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "name" : "Left Low",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "woofer",
+                      "trimDB" : 0
+                    },
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 1,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "highPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "id" : "id-11",
+                      "name" : "Left High",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "tweeter",
+                      "trimDB" : 0
+                    }
+                  ]
+                },
+                {
+                  "id" : "id-12",
+                  "name" : "Right",
+                  "source" : {
+                    "index" : 1,
+                    "kind" : "program"
+                  },
+                  "ways" : [
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 2,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "id" : "id-13",
+                      "lowPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "name" : "Right Low",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "woofer",
+                      "trimDB" : 0
+                    },
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 3,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "highPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "id" : "id-14",
+                      "name" : "Right High",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "tweeter",
+                      "trimDB" : 0
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id" : "id-15",
+          "name" : "Copy",
+          "schemaVersion" : 1,
+          "state" : {
+            "associatedOutputUID" : "dac",
+            "bassManagement" : {
+              "enabled" : false,
+              "frequencyHz" : 80,
+              "monitorMode" : "recombined",
+              "subGainDB" : 0,
+              "subPhaseAlignmentEnabled" : false,
+              "subPhaseAlignmentFrequencyHz" : 80,
+              "subPhaseAlignmentQ" : 0.69999999999999996,
+              "subPolarityInverted" : false,
+              "topology" : "linkwitzRiley24"
+            },
+            "outputGainDB" : 0,
+            "playback" : {
+              "balance" : 0,
+              "interChannelDelayMs" : 0,
+              "monoOutput" : false,
+              "speakerCrossfeedAmount" : 0,
+              "speakerCrossfeedEnabled" : false,
+              "upmixEnabled" : false,
+              "upmixStrength" : 0.5
+            },
+            "roomCorrection" : {
+              "enabled" : false
+            },
+            "schemaVersion" : 1,
+            "speakerIR" : {
+              "enabled" : false
+            },
+            "speakerRouting" : {
+              "acknowledgedClockKeys" : [
+
+              ],
+              "enabled" : true,
+              "matrix" : [
+
+              ],
+              "schemaVersion" : 1,
+              "speakers" : [
+                {
+                  "id" : "id-9",
+                  "name" : "Left",
+                  "source" : {
+                    "index" : 0,
+                    "kind" : "program"
+                  },
+                  "ways" : [
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 0,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "id" : "id-10",
+                      "lowPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "name" : "Left Low",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "woofer",
+                      "trimDB" : 0
+                    },
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 1,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "highPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "id" : "id-11",
+                      "name" : "Left High",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "tweeter",
+                      "trimDB" : 0
+                    }
+                  ]
+                },
+                {
+                  "id" : "id-12",
+                  "name" : "Right",
+                  "source" : {
+                    "index" : 1,
+                    "kind" : "program"
+                  },
+                  "ways" : [
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 2,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "id" : "id-13",
+                      "lowPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "name" : "Right Low",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "woofer",
+                      "trimDB" : 0
+                    },
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 3,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "highPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "id" : "id-14",
+                      "name" : "Right High",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "tweeter",
+                      "trimDB" : 0
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "refusal" : "",
+    "setup" : {
+      "arrangement" : {
+        "captured" : true,
+        "value" : null
+      },
+      "associatedOutputUID" : {
+        "captured" : true,
+        "value" : "dac"
+      },
+      "bass" : {
+        "captured" : true,
+        "value" : {
+          "enabled" : false,
+          "frequencyHz" : 80,
+          "monitorMode" : "recombined",
+          "subGainDB" : 0,
+          "subPhaseAlignmentEnabled" : false,
+          "subPhaseAlignmentFrequencyHz" : 80,
+          "subPhaseAlignmentQ" : 0.69999999999999996,
+          "subPolarityInverted" : false,
+          "topology" : "linkwitzRiley24"
+        }
+      },
+      "group" : {
+        "captured" : true,
+        "value" : null
+      },
+      "outputDeviceProfile" : {
+        "captured" : true,
+        "value" : null
+      },
+      "roomCorrection" : {
+        "captured" : true,
+        "value" : {
+          "enabled" : false
+        }
+      },
+      "roomCorrectionCalibration" : {
+        "captured" : true,
+        "value" : null
+      },
+      "routing" : {
+        "captured" : true,
+        "value" : {
+          "acknowledgedClockKeys" : [
+
+          ],
+          "enabled" : true,
+          "matrix" : [
+
+          ],
+          "schemaVersion" : 1,
+          "speakers" : [
+            {
+              "id" : "id-9",
+              "name" : "Left",
+              "source" : {
+                "index" : 0,
+                "kind" : "program"
+              },
+              "ways" : [
+                {
+                  "delayMilliseconds" : 0,
+                  "endpoint" : {
+                    "channelIndex" : 0,
+                    "deviceUID" : "dac"
+                  },
+                  "eq" : [
+
+                  ],
+                  "id" : "id-10",
+                  "lowPass" : {
+                    "cornerHz" : 3000,
+                    "family" : 2,
+                    "order" : 4
+                  },
+                  "name" : "Left Low",
+                  "polarityInverted" : false,
+                  "realisation" : "iir",
+                  "role" : "woofer",
+                  "trimDB" : 0
+                },
+                {
+                  "delayMilliseconds" : 0,
+                  "endpoint" : {
+                    "channelIndex" : 1,
+                    "deviceUID" : "dac"
+                  },
+                  "eq" : [
+
+                  ],
+                  "highPass" : {
+                    "cornerHz" : 3000,
+                    "family" : 2,
+                    "order" : 4
+                  },
+                  "id" : "id-11",
+                  "name" : "Left High",
+                  "polarityInverted" : false,
+                  "realisation" : "iir",
+                  "role" : "tweeter",
+                  "trimDB" : 0
+                }
+              ]
+            },
+            {
+              "id" : "id-12",
+              "name" : "Right",
+              "source" : {
+                "index" : 1,
+                "kind" : "program"
+              },
+              "ways" : [
+                {
+                  "delayMilliseconds" : 0,
+                  "endpoint" : {
+                    "channelIndex" : 2,
+                    "deviceUID" : "dac"
+                  },
+                  "eq" : [
+
+                  ],
+                  "id" : "id-13",
+                  "lowPass" : {
+                    "cornerHz" : 3000,
+                    "family" : 2,
+                    "order" : 4
+                  },
+                  "name" : "Right Low",
+                  "polarityInverted" : false,
+                  "realisation" : "iir",
+                  "role" : "woofer",
+                  "trimDB" : 0
+                },
+                {
+                  "delayMilliseconds" : 0,
+                  "endpoint" : {
+                    "channelIndex" : 3,
+                    "deviceUID" : "dac"
+                  },
+                  "eq" : [
+
+                  ],
+                  "highPass" : {
+                    "cornerHz" : 3000,
+                    "family" : 2,
+                    "order" : 4
+                  },
+                  "id" : "id-14",
+                  "name" : "Right High",
+                  "polarityInverted" : false,
+                  "realisation" : "iir",
+                  "role" : "tweeter",
+                  "trimDB" : 0
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "schemaVersion" : 1,
+      "selectedOutputUID" : {
+        "captured" : true,
+        "value" : "dac"
+      },
+      "stereoAlignment" : {
+        "captured" : true,
+        "value" : null
+      }
+    }
+  },
+  {
+    "action" : "switchBack",
+    "dirty" : false,
+    "error" : "",
+    "profileFile" : {
+      "factoryRefreshRevision" : 1,
+      "hardwareMappingRequirements" : [
+
+      ],
+      "schemaVersion" : 3,
+      "selectedContentPresetID" : "id-1",
+      "selectedSystemProfileID" : "id-15",
+      "storesCrossovers" : true,
+      "systemProfiles" : [
+        {
+          "id" : "id-2",
+          "name" : "Default System",
+          "schemaVersion" : 1,
+          "state" : {
+            "associatedOutputUID" : "dac",
+            "bassManagement" : {
+              "enabled" : false,
+              "frequencyHz" : 80,
+              "monitorMode" : "recombined",
+              "subGainDB" : 0,
+              "subPhaseAlignmentEnabled" : false,
+              "subPhaseAlignmentFrequencyHz" : 80,
+              "subPhaseAlignmentQ" : 0.69999999999999996,
+              "subPolarityInverted" : false,
+              "topology" : "linkwitzRiley24"
+            },
+            "outputGainDB" : 0,
+            "playback" : {
+              "balance" : 0,
+              "interChannelDelayMs" : 0,
+              "monoOutput" : false,
+              "speakerCrossfeedAmount" : 0,
+              "speakerCrossfeedEnabled" : false,
+              "upmixEnabled" : false,
+              "upmixStrength" : 0.5
+            },
+            "roomCorrection" : {
+              "enabled" : false
+            },
+            "schemaVersion" : 1,
+            "speakerIR" : {
+              "enabled" : false
+            },
+            "speakerRouting" : {
+              "acknowledgedClockKeys" : [
+
+              ],
+              "enabled" : true,
+              "matrix" : [
+
+              ],
+              "schemaVersion" : 1,
+              "speakers" : [
+                {
+                  "id" : "id-9",
+                  "name" : "Left",
+                  "source" : {
+                    "index" : 0,
+                    "kind" : "program"
+                  },
+                  "ways" : [
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 0,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "id" : "id-10",
+                      "lowPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "name" : "Left Low",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "woofer",
+                      "trimDB" : 0
+                    },
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 1,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "highPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "id" : "id-11",
+                      "name" : "Left High",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "tweeter",
+                      "trimDB" : 0
+                    }
+                  ]
+                },
+                {
+                  "id" : "id-12",
+                  "name" : "Right",
+                  "source" : {
+                    "index" : 1,
+                    "kind" : "program"
+                  },
+                  "ways" : [
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 2,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "id" : "id-13",
+                      "lowPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "name" : "Right Low",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "woofer",
+                      "trimDB" : 0
+                    },
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 3,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "highPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "id" : "id-14",
+                      "name" : "Right High",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "tweeter",
+                      "trimDB" : 0
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id" : "id-15",
+          "name" : "Copy",
+          "schemaVersion" : 1,
+          "state" : {
+            "associatedOutputUID" : "dac",
+            "bassManagement" : {
+              "enabled" : false,
+              "frequencyHz" : 80,
+              "monitorMode" : "recombined",
+              "subGainDB" : 0,
+              "subPhaseAlignmentEnabled" : false,
+              "subPhaseAlignmentFrequencyHz" : 80,
+              "subPhaseAlignmentQ" : 0.69999999999999996,
+              "subPolarityInverted" : false,
+              "topology" : "linkwitzRiley24"
+            },
+            "outputGainDB" : 0,
+            "playback" : {
+              "balance" : 0,
+              "interChannelDelayMs" : 0,
+              "monoOutput" : false,
+              "speakerCrossfeedAmount" : 0,
+              "speakerCrossfeedEnabled" : false,
+              "upmixEnabled" : false,
+              "upmixStrength" : 0.5
+            },
+            "roomCorrection" : {
+              "enabled" : false
+            },
+            "schemaVersion" : 1,
+            "speakerIR" : {
+              "enabled" : false
+            },
+            "speakerRouting" : {
+              "acknowledgedClockKeys" : [
+
+              ],
+              "enabled" : true,
+              "matrix" : [
+
+              ],
+              "schemaVersion" : 1,
+              "speakers" : [
+                {
+                  "id" : "id-9",
+                  "name" : "Left",
+                  "source" : {
+                    "index" : 0,
+                    "kind" : "program"
+                  },
+                  "ways" : [
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 0,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "id" : "id-10",
+                      "lowPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "name" : "Left Low",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "woofer",
+                      "trimDB" : 0
+                    },
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 1,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "highPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "id" : "id-11",
+                      "name" : "Left High",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "tweeter",
+                      "trimDB" : 0
+                    }
+                  ]
+                },
+                {
+                  "id" : "id-12",
+                  "name" : "Right",
+                  "source" : {
+                    "index" : 1,
+                    "kind" : "program"
+                  },
+                  "ways" : [
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 2,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "id" : "id-13",
+                      "lowPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "name" : "Right Low",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "woofer",
+                      "trimDB" : 0
+                    },
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 3,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "highPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "id" : "id-14",
+                      "name" : "Right High",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "tweeter",
+                      "trimDB" : 0
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "refusal" : "",
+    "setup" : {
+      "arrangement" : {
+        "captured" : true,
+        "value" : null
+      },
+      "associatedOutputUID" : {
+        "captured" : true,
+        "value" : "dac"
+      },
+      "bass" : {
+        "captured" : true,
+        "value" : {
+          "enabled" : false,
+          "frequencyHz" : 80,
+          "monitorMode" : "recombined",
+          "subGainDB" : 0,
+          "subPhaseAlignmentEnabled" : false,
+          "subPhaseAlignmentFrequencyHz" : 80,
+          "subPhaseAlignmentQ" : 0.69999999999999996,
+          "subPolarityInverted" : false,
+          "topology" : "linkwitzRiley24"
+        }
+      },
+      "group" : {
+        "captured" : true,
+        "value" : null
+      },
+      "outputDeviceProfile" : {
+        "captured" : true,
+        "value" : null
+      },
+      "roomCorrection" : {
+        "captured" : true,
+        "value" : {
+          "enabled" : false
+        }
+      },
+      "roomCorrectionCalibration" : {
+        "captured" : true,
+        "value" : null
+      },
+      "routing" : {
+        "captured" : true,
+        "value" : {
+          "acknowledgedClockKeys" : [
+
+          ],
+          "enabled" : true,
+          "matrix" : [
+
+          ],
+          "schemaVersion" : 1,
+          "speakers" : [
+            {
+              "id" : "id-9",
+              "name" : "Left",
+              "source" : {
+                "index" : 0,
+                "kind" : "program"
+              },
+              "ways" : [
+                {
+                  "delayMilliseconds" : 0,
+                  "endpoint" : {
+                    "channelIndex" : 0,
+                    "deviceUID" : "dac"
+                  },
+                  "eq" : [
+
+                  ],
+                  "id" : "id-10",
+                  "lowPass" : {
+                    "cornerHz" : 3000,
+                    "family" : 2,
+                    "order" : 4
+                  },
+                  "name" : "Left Low",
+                  "polarityInverted" : false,
+                  "realisation" : "iir",
+                  "role" : "woofer",
+                  "trimDB" : 0
+                },
+                {
+                  "delayMilliseconds" : 0,
+                  "endpoint" : {
+                    "channelIndex" : 1,
+                    "deviceUID" : "dac"
+                  },
+                  "eq" : [
+
+                  ],
+                  "highPass" : {
+                    "cornerHz" : 3000,
+                    "family" : 2,
+                    "order" : 4
+                  },
+                  "id" : "id-11",
+                  "name" : "Left High",
+                  "polarityInverted" : false,
+                  "realisation" : "iir",
+                  "role" : "tweeter",
+                  "trimDB" : 0
+                }
+              ]
+            },
+            {
+              "id" : "id-12",
+              "name" : "Right",
+              "source" : {
+                "index" : 1,
+                "kind" : "program"
+              },
+              "ways" : [
+                {
+                  "delayMilliseconds" : 0,
+                  "endpoint" : {
+                    "channelIndex" : 2,
+                    "deviceUID" : "dac"
+                  },
+                  "eq" : [
+
+                  ],
+                  "id" : "id-13",
+                  "lowPass" : {
+                    "cornerHz" : 3000,
+                    "family" : 2,
+                    "order" : 4
+                  },
+                  "name" : "Right Low",
+                  "polarityInverted" : false,
+                  "realisation" : "iir",
+                  "role" : "woofer",
+                  "trimDB" : 0
+                },
+                {
+                  "delayMilliseconds" : 0,
+                  "endpoint" : {
+                    "channelIndex" : 3,
+                    "deviceUID" : "dac"
+                  },
+                  "eq" : [
+
+                  ],
+                  "highPass" : {
+                    "cornerHz" : 3000,
+                    "family" : 2,
+                    "order" : 4
+                  },
+                  "id" : "id-14",
+                  "name" : "Right High",
+                  "polarityInverted" : false,
+                  "realisation" : "iir",
+                  "role" : "tweeter",
+                  "trimDB" : 0
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "schemaVersion" : 1,
+      "selectedOutputUID" : {
+        "captured" : true,
+        "value" : "dac"
+      },
+      "stereoAlignment" : {
+        "captured" : true,
+        "value" : null
+      }
+    }
+  },
+  {
+    "action" : "bassOnWithoutSubLane",
+    "dirty" : false,
+    "error" : "",
+    "profileFile" : {
+      "factoryRefreshRevision" : 1,
+      "hardwareMappingRequirements" : [
+
+      ],
+      "schemaVersion" : 3,
+      "selectedContentPresetID" : "id-1",
+      "selectedSystemProfileID" : "id-15",
+      "storesCrossovers" : true,
+      "systemProfiles" : [
+        {
+          "id" : "id-2",
+          "name" : "Default System",
+          "schemaVersion" : 1,
+          "state" : {
+            "associatedOutputUID" : "dac",
+            "bassManagement" : {
+              "enabled" : false,
+              "frequencyHz" : 80,
+              "monitorMode" : "recombined",
+              "subGainDB" : 0,
+              "subPhaseAlignmentEnabled" : false,
+              "subPhaseAlignmentFrequencyHz" : 80,
+              "subPhaseAlignmentQ" : 0.69999999999999996,
+              "subPolarityInverted" : false,
+              "topology" : "linkwitzRiley24"
+            },
+            "outputGainDB" : 0,
+            "playback" : {
+              "balance" : 0,
+              "interChannelDelayMs" : 0,
+              "monoOutput" : false,
+              "speakerCrossfeedAmount" : 0,
+              "speakerCrossfeedEnabled" : false,
+              "upmixEnabled" : false,
+              "upmixStrength" : 0.5
+            },
+            "roomCorrection" : {
+              "enabled" : false
+            },
+            "schemaVersion" : 1,
+            "speakerIR" : {
+              "enabled" : false
+            },
+            "speakerRouting" : {
+              "acknowledgedClockKeys" : [
+
+              ],
+              "enabled" : true,
+              "matrix" : [
+
+              ],
+              "schemaVersion" : 1,
+              "speakers" : [
+                {
+                  "id" : "id-9",
+                  "name" : "Left",
+                  "source" : {
+                    "index" : 0,
+                    "kind" : "program"
+                  },
+                  "ways" : [
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 0,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "id" : "id-10",
+                      "lowPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "name" : "Left Low",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "woofer",
+                      "trimDB" : 0
+                    },
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 1,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "highPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "id" : "id-11",
+                      "name" : "Left High",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "tweeter",
+                      "trimDB" : 0
+                    }
+                  ]
+                },
+                {
+                  "id" : "id-12",
+                  "name" : "Right",
+                  "source" : {
+                    "index" : 1,
+                    "kind" : "program"
+                  },
+                  "ways" : [
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 2,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "id" : "id-13",
+                      "lowPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "name" : "Right Low",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "woofer",
+                      "trimDB" : 0
+                    },
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 3,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "highPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "id" : "id-14",
+                      "name" : "Right High",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "tweeter",
+                      "trimDB" : 0
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id" : "id-15",
+          "name" : "Copy",
+          "schemaVersion" : 1,
+          "state" : {
+            "associatedOutputUID" : "dac",
+            "bassManagement" : {
+              "enabled" : true,
+              "frequencyHz" : 80,
+              "monitorMode" : "recombined",
+              "subGainDB" : 0,
+              "subPhaseAlignmentEnabled" : false,
+              "subPhaseAlignmentFrequencyHz" : 80,
+              "subPhaseAlignmentQ" : 0.69999999999999996,
+              "subPolarityInverted" : false,
+              "topology" : "linkwitzRiley24"
+            },
+            "outputGainDB" : 0,
+            "playback" : {
+              "balance" : 0,
+              "interChannelDelayMs" : 0,
+              "monoOutput" : false,
+              "speakerCrossfeedAmount" : 0,
+              "speakerCrossfeedEnabled" : false,
+              "upmixEnabled" : false,
+              "upmixStrength" : 0.5
+            },
+            "roomCorrection" : {
+              "enabled" : false
+            },
+            "schemaVersion" : 1,
+            "speakerIR" : {
+              "enabled" : false
+            },
+            "speakerRouting" : {
+              "acknowledgedClockKeys" : [
+
+              ],
+              "enabled" : true,
+              "matrix" : [
+
+              ],
+              "schemaVersion" : 1,
+              "speakers" : [
+                {
+                  "id" : "id-9",
+                  "name" : "Left",
+                  "source" : {
+                    "index" : 0,
+                    "kind" : "program"
+                  },
+                  "ways" : [
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 0,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "id" : "id-10",
+                      "lowPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "name" : "Left Low",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "woofer",
+                      "trimDB" : 0
+                    },
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 1,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "highPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "id" : "id-11",
+                      "name" : "Left High",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "tweeter",
+                      "trimDB" : 0
+                    }
+                  ]
+                },
+                {
+                  "id" : "id-12",
+                  "name" : "Right",
+                  "source" : {
+                    "index" : 1,
+                    "kind" : "program"
+                  },
+                  "ways" : [
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 2,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "id" : "id-13",
+                      "lowPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "name" : "Right Low",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "woofer",
+                      "trimDB" : 0
+                    },
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 3,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "highPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "id" : "id-14",
+                      "name" : "Right High",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "tweeter",
+                      "trimDB" : 0
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "refusal" : "",
+    "setup" : {
+      "arrangement" : {
+        "captured" : true,
+        "value" : null
+      },
+      "associatedOutputUID" : {
+        "captured" : true,
+        "value" : "dac"
+      },
+      "bass" : {
+        "captured" : true,
+        "value" : {
+          "enabled" : true,
+          "frequencyHz" : 80,
+          "monitorMode" : "recombined",
+          "subGainDB" : 0,
+          "subPhaseAlignmentEnabled" : false,
+          "subPhaseAlignmentFrequencyHz" : 80,
+          "subPhaseAlignmentQ" : 0.69999999999999996,
+          "subPolarityInverted" : false,
+          "topology" : "linkwitzRiley24"
+        }
+      },
+      "group" : {
+        "captured" : true,
+        "value" : null
+      },
+      "outputDeviceProfile" : {
+        "captured" : true,
+        "value" : null
+      },
+      "roomCorrection" : {
+        "captured" : true,
+        "value" : {
+          "enabled" : false
+        }
+      },
+      "roomCorrectionCalibration" : {
+        "captured" : true,
+        "value" : null
+      },
+      "routing" : {
+        "captured" : true,
+        "value" : {
+          "acknowledgedClockKeys" : [
+
+          ],
+          "enabled" : true,
+          "matrix" : [
+
+          ],
+          "schemaVersion" : 1,
+          "speakers" : [
+            {
+              "id" : "id-9",
+              "name" : "Left",
+              "source" : {
+                "index" : 0,
+                "kind" : "program"
+              },
+              "ways" : [
+                {
+                  "delayMilliseconds" : 0,
+                  "endpoint" : {
+                    "channelIndex" : 0,
+                    "deviceUID" : "dac"
+                  },
+                  "eq" : [
+
+                  ],
+                  "id" : "id-10",
+                  "lowPass" : {
+                    "cornerHz" : 3000,
+                    "family" : 2,
+                    "order" : 4
+                  },
+                  "name" : "Left Low",
+                  "polarityInverted" : false,
+                  "realisation" : "iir",
+                  "role" : "woofer",
+                  "trimDB" : 0
+                },
+                {
+                  "delayMilliseconds" : 0,
+                  "endpoint" : {
+                    "channelIndex" : 1,
+                    "deviceUID" : "dac"
+                  },
+                  "eq" : [
+
+                  ],
+                  "highPass" : {
+                    "cornerHz" : 3000,
+                    "family" : 2,
+                    "order" : 4
+                  },
+                  "id" : "id-11",
+                  "name" : "Left High",
+                  "polarityInverted" : false,
+                  "realisation" : "iir",
+                  "role" : "tweeter",
+                  "trimDB" : 0
+                }
+              ]
+            },
+            {
+              "id" : "id-12",
+              "name" : "Right",
+              "source" : {
+                "index" : 1,
+                "kind" : "program"
+              },
+              "ways" : [
+                {
+                  "delayMilliseconds" : 0,
+                  "endpoint" : {
+                    "channelIndex" : 2,
+                    "deviceUID" : "dac"
+                  },
+                  "eq" : [
+
+                  ],
+                  "id" : "id-13",
+                  "lowPass" : {
+                    "cornerHz" : 3000,
+                    "family" : 2,
+                    "order" : 4
+                  },
+                  "name" : "Right Low",
+                  "polarityInverted" : false,
+                  "realisation" : "iir",
+                  "role" : "woofer",
+                  "trimDB" : 0
+                },
+                {
+                  "delayMilliseconds" : 0,
+                  "endpoint" : {
+                    "channelIndex" : 3,
+                    "deviceUID" : "dac"
+                  },
+                  "eq" : [
+
+                  ],
+                  "highPass" : {
+                    "cornerHz" : 3000,
+                    "family" : 2,
+                    "order" : 4
+                  },
+                  "id" : "id-14",
+                  "name" : "Right High",
+                  "polarityInverted" : false,
+                  "realisation" : "iir",
+                  "role" : "tweeter",
+                  "trimDB" : 0
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "schemaVersion" : 1,
+      "selectedOutputUID" : {
+        "captured" : true,
+        "value" : "dac"
+      },
+      "stereoAlignment" : {
+        "captured" : true,
+        "value" : null
+      }
+    }
+  },
+  {
+    "action" : "snapshotRestore",
+    "dirty" : false,
+    "error" : "",
+    "profileFile" : {
+      "factoryRefreshRevision" : 1,
+      "hardwareMappingRequirements" : [
+
+      ],
+      "schemaVersion" : 3,
+      "selectedContentPresetID" : "id-1",
+      "selectedSystemProfileID" : "id-15",
+      "storesCrossovers" : true,
+      "systemProfiles" : [
+        {
+          "id" : "id-2",
+          "name" : "Default System",
+          "schemaVersion" : 1,
+          "state" : {
+            "associatedOutputUID" : "dac",
+            "bassManagement" : {
+              "enabled" : false,
+              "frequencyHz" : 80,
+              "monitorMode" : "recombined",
+              "subGainDB" : 0,
+              "subPhaseAlignmentEnabled" : false,
+              "subPhaseAlignmentFrequencyHz" : 80,
+              "subPhaseAlignmentQ" : 0.69999999999999996,
+              "subPolarityInverted" : false,
+              "topology" : "linkwitzRiley24"
+            },
+            "outputGainDB" : 0,
+            "playback" : {
+              "balance" : 0,
+              "interChannelDelayMs" : 0,
+              "monoOutput" : false,
+              "speakerCrossfeedAmount" : 0,
+              "speakerCrossfeedEnabled" : false,
+              "upmixEnabled" : false,
+              "upmixStrength" : 0.5
+            },
+            "roomCorrection" : {
+              "enabled" : false
+            },
+            "schemaVersion" : 1,
+            "speakerIR" : {
+              "enabled" : false
+            },
+            "speakerRouting" : {
+              "acknowledgedClockKeys" : [
+
+              ],
+              "enabled" : true,
+              "matrix" : [
+
+              ],
+              "schemaVersion" : 1,
+              "speakers" : [
+                {
+                  "id" : "id-9",
+                  "name" : "Left",
+                  "source" : {
+                    "index" : 0,
+                    "kind" : "program"
+                  },
+                  "ways" : [
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 0,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "id" : "id-10",
+                      "lowPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "name" : "Left Low",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "woofer",
+                      "trimDB" : 0
+                    },
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 1,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "highPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "id" : "id-11",
+                      "name" : "Left High",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "tweeter",
+                      "trimDB" : 0
+                    }
+                  ]
+                },
+                {
+                  "id" : "id-12",
+                  "name" : "Right",
+                  "source" : {
+                    "index" : 1,
+                    "kind" : "program"
+                  },
+                  "ways" : [
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 2,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "id" : "id-13",
+                      "lowPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "name" : "Right Low",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "woofer",
+                      "trimDB" : 0
+                    },
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 3,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "highPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "id" : "id-14",
+                      "name" : "Right High",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "tweeter",
+                      "trimDB" : 0
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id" : "id-15",
+          "name" : "Copy",
+          "schemaVersion" : 1,
+          "state" : {
+            "associatedOutputUID" : "dac",
+            "bassManagement" : {
+              "enabled" : true,
+              "frequencyHz" : 80,
+              "monitorMode" : "recombined",
+              "subGainDB" : 0,
+              "subPhaseAlignmentEnabled" : false,
+              "subPhaseAlignmentFrequencyHz" : 80,
+              "subPhaseAlignmentQ" : 0.69999999999999996,
+              "subPolarityInverted" : false,
+              "topology" : "linkwitzRiley24"
+            },
+            "outputGainDB" : 0,
+            "playback" : {
+              "balance" : 0,
+              "interChannelDelayMs" : 0,
+              "monoOutput" : false,
+              "speakerCrossfeedAmount" : 0,
+              "speakerCrossfeedEnabled" : false,
+              "upmixEnabled" : false,
+              "upmixStrength" : 0.5
+            },
+            "roomCorrection" : {
+              "enabled" : false
+            },
+            "schemaVersion" : 1,
+            "speakerIR" : {
+              "enabled" : false
+            }
+          }
+        }
+      ]
+    },
+    "refusal" : "routingRefused(\"bass management is on but no speaker reads a subwoofer source.\")",
+    "setup" : {
+      "arrangement" : {
+        "captured" : true,
+        "value" : null
+      },
+      "associatedOutputUID" : {
+        "captured" : true,
+        "value" : "dac"
+      },
+      "bass" : {
+        "captured" : true,
+        "value" : {
+          "enabled" : true,
+          "frequencyHz" : 80,
+          "monitorMode" : "recombined",
+          "subGainDB" : 0,
+          "subPhaseAlignmentEnabled" : false,
+          "subPhaseAlignmentFrequencyHz" : 80,
+          "subPhaseAlignmentQ" : 0.69999999999999996,
+          "subPolarityInverted" : false,
+          "topology" : "linkwitzRiley24"
+        }
+      },
+      "group" : {
+        "captured" : true,
+        "value" : null
+      },
+      "outputDeviceProfile" : {
+        "captured" : true,
+        "value" : null
+      },
+      "roomCorrection" : {
+        "captured" : true,
+        "value" : {
+          "enabled" : false
+        }
+      },
+      "roomCorrectionCalibration" : {
+        "captured" : true,
+        "value" : null
+      },
+      "routing" : {
+        "captured" : true,
+        "value" : null
+      },
+      "schemaVersion" : 1,
+      "selectedOutputUID" : {
+        "captured" : true,
+        "value" : "dac"
+      },
+      "stereoAlignment" : {
+        "captured" : true,
+        "value" : null
+      }
+    }
+  },
+  {
+    "action" : "relaunch",
+    "dirty" : false,
+    "error" : "",
+    "profileFile" : {
+      "factoryRefreshRevision" : 1,
+      "hardwareMappingRequirements" : [
+
+      ],
+      "schemaVersion" : 3,
+      "selectedContentPresetID" : "id-1",
+      "selectedSystemProfileID" : "id-15",
+      "storesCrossovers" : true,
+      "systemProfiles" : [
+        {
+          "id" : "id-2",
+          "name" : "Default System",
+          "schemaVersion" : 1,
+          "state" : {
+            "associatedOutputUID" : "dac",
+            "bassManagement" : {
+              "enabled" : false,
+              "frequencyHz" : 80,
+              "monitorMode" : "recombined",
+              "subGainDB" : 0,
+              "subPhaseAlignmentEnabled" : false,
+              "subPhaseAlignmentFrequencyHz" : 80,
+              "subPhaseAlignmentQ" : 0.69999999999999996,
+              "subPolarityInverted" : false,
+              "topology" : "linkwitzRiley24"
+            },
+            "outputGainDB" : 0,
+            "playback" : {
+              "balance" : 0,
+              "interChannelDelayMs" : 0,
+              "monoOutput" : false,
+              "speakerCrossfeedAmount" : 0,
+              "speakerCrossfeedEnabled" : false,
+              "upmixEnabled" : false,
+              "upmixStrength" : 0.5
+            },
+            "roomCorrection" : {
+              "enabled" : false
+            },
+            "schemaVersion" : 1,
+            "speakerIR" : {
+              "enabled" : false
+            },
+            "speakerRouting" : {
+              "acknowledgedClockKeys" : [
+
+              ],
+              "enabled" : true,
+              "matrix" : [
+
+              ],
+              "schemaVersion" : 1,
+              "speakers" : [
+                {
+                  "id" : "id-9",
+                  "name" : "Left",
+                  "source" : {
+                    "index" : 0,
+                    "kind" : "program"
+                  },
+                  "ways" : [
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 0,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "id" : "id-10",
+                      "lowPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "name" : "Left Low",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "woofer",
+                      "trimDB" : 0
+                    },
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 1,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "highPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "id" : "id-11",
+                      "name" : "Left High",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "tweeter",
+                      "trimDB" : 0
+                    }
+                  ]
+                },
+                {
+                  "id" : "id-12",
+                  "name" : "Right",
+                  "source" : {
+                    "index" : 1,
+                    "kind" : "program"
+                  },
+                  "ways" : [
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 2,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "id" : "id-13",
+                      "lowPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "name" : "Right Low",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "woofer",
+                      "trimDB" : 0
+                    },
+                    {
+                      "delayMilliseconds" : 0,
+                      "endpoint" : {
+                        "channelIndex" : 3,
+                        "deviceUID" : "dac"
+                      },
+                      "eq" : [
+
+                      ],
+                      "highPass" : {
+                        "cornerHz" : 3000,
+                        "family" : 2,
+                        "order" : 4
+                      },
+                      "id" : "id-14",
+                      "name" : "Right High",
+                      "polarityInverted" : false,
+                      "realisation" : "iir",
+                      "role" : "tweeter",
+                      "trimDB" : 0
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id" : "id-15",
+          "name" : "Copy",
+          "schemaVersion" : 1,
+          "state" : {
+            "associatedOutputUID" : "dac",
+            "bassManagement" : {
+              "enabled" : true,
+              "frequencyHz" : 80,
+              "monitorMode" : "recombined",
+              "subGainDB" : 0,
+              "subPhaseAlignmentEnabled" : false,
+              "subPhaseAlignmentFrequencyHz" : 80,
+              "subPhaseAlignmentQ" : 0.69999999999999996,
+              "subPolarityInverted" : false,
+              "topology" : "linkwitzRiley24"
+            },
+            "outputGainDB" : 0,
+            "playback" : {
+              "balance" : 0,
+              "interChannelDelayMs" : 0,
+              "monoOutput" : false,
+              "speakerCrossfeedAmount" : 0,
+              "speakerCrossfeedEnabled" : false,
+              "upmixEnabled" : false,
+              "upmixStrength" : 0.5
+            },
+            "roomCorrection" : {
+              "enabled" : false
+            },
+            "schemaVersion" : 1,
+            "speakerIR" : {
+              "enabled" : false
+            }
+          }
+        }
+      ]
+    },
+    "refusal" : "",
+    "setup" : {
+      "arrangement" : {
+        "captured" : true,
+        "value" : null
+      },
+      "associatedOutputUID" : {
+        "captured" : true,
+        "value" : "dac"
+      },
+      "bass" : {
+        "captured" : true,
+        "value" : {
+          "enabled" : true,
+          "frequencyHz" : 80,
+          "monitorMode" : "recombined",
+          "subGainDB" : 0,
+          "subPhaseAlignmentEnabled" : false,
+          "subPhaseAlignmentFrequencyHz" : 80,
+          "subPhaseAlignmentQ" : 0.69999999999999996,
+          "subPolarityInverted" : false,
+          "topology" : "linkwitzRiley24"
+        }
+      },
+      "group" : {
+        "captured" : true,
+        "value" : null
+      },
+      "outputDeviceProfile" : {
+        "captured" : true,
+        "value" : null
+      },
+      "roomCorrection" : {
+        "captured" : true,
+        "value" : {
+          "enabled" : false
+        }
+      },
+      "roomCorrectionCalibration" : {
+        "captured" : true,
+        "value" : null
+      },
+      "routing" : {
+        "captured" : true,
+        "value" : null
+      },
+      "schemaVersion" : 1,
+      "selectedOutputUID" : {
+        "captured" : true,
+        "value" : "dac"
+      },
+      "stereoAlignment" : {
+        "captured" : true,
+        "value" : null
+      }
+    }
+  }
+]

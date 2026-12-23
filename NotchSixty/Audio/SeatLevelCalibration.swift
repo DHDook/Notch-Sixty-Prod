@@ -116,6 +116,8 @@ final class SeatLevelState {
 
     struct Target: Equatable {
         var levelDB: Double?
+        /// E30 S5: the volume after the graph that the System Volume contour follows.
+        var laterVolumeDB: Double?
         var wide: Bool
     }
 

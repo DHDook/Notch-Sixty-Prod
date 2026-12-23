@@ -103,8 +103,11 @@ struct VUFaceplateLeftWing: View {
             flagEnabled: FeatureFlags().isEnabled(.silenceWhenOff), lifecycle: engine.lifecycleState)
     }
 
+    /// E30 S5: the crash gate holds the level; Mute stays live.
+    private var levelLive: Bool { live && engine.volumeLockReason == nil }
+
     private func setLevel(_ new: Double) {
-        guard live else { return }
+        guard levelLive else { return }
         try? engine.setMasterVolumeLevel(min(max(new, 0), 1))
     }
 
@@ -190,7 +193,8 @@ struct VUFaceplateLeftWing: View {
             @unknown default: break
             }
         }
-        .opacity(live ? 1 : 0.5)
+        .opacity(levelLive ? 1 : 0.5)
+        .help(engine.volumeLockReason ?? "")
     }
 
     private var faderCap: some View {
@@ -240,7 +244,7 @@ struct VUFaceplateLeftWing: View {
                 VUAmberDisplay(text: mapping.displayValue(forLevel: level), width: VUFaceplateLayout.readoutWidth, dimmed: muted,
                                unit: mapping.displayUnit)
                     .onTapGesture(count: 2) {
-                        guard live else { return }
+                        guard levelLive else { return }
                         draft = mapping.displayValue(forLevel: level)
                         editing = true
                         fieldFocused = true

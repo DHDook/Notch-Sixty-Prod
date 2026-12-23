@@ -565,6 +565,11 @@ add_executable(n60core_seat_level_test tests/test_seat_level.cpp)
 target_link_libraries(n60core_seat_level_test PRIVATE n60core)
 add_test(NAME n60core_seat_level COMMAND n60core_seat_level_test)
 
+# E30 S5: volume limit and the headroom of the volume-following contour, against the LOUDNESS stage (measure ABI v35).
+add_executable(n60core_volume_safety_test tests/test_volume_safety.cpp)
+target_link_libraries(n60core_volume_safety_test PRIVATE n60core)
+add_test(NAME n60core_volume_safety COMMAND n60core_volume_safety_test)
+
 # E6 S12e: PEQ kernel types 8-10 and wide chains (ABI v26).
 add_executable(n60core_peq_wide_test tests/test_peq_wide.cpp)
 target_link_libraries(n60core_peq_wide_test PRIVATE n60core)

@@ -888,7 +888,7 @@ struct ProductionDynamicsView: View {
                 ForEach(LoudnessLevelSource.offered(calibrated: calibrated)) { source in Text(source.displayName).tag(source) }
             }
             .pickerStyle(.segmented)
-            if let note = engine.calibratedLevelFallbackNote ?? engine.calibratedLevelHeadroomNote {
+            if let note = engine.calibratedLevelFallbackNote ?? engine.calibratedLevelHeadroomNote ?? engine.contourSourceNote {
                 Text(note).font(DesignType.caption.font).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -1615,7 +1615,8 @@ struct ProductionOutputProtectionSection: View {
 
     static func headroomText(_ result: OutputHeadroom) -> String {
         if !result.isComplete { return "headroom: estimate incomplete (\(result.incomplete.joined(separator: ", ")))" }
-        var text = String(format: "peak gain %+.1f dB at %.0f Hz", result.peakGainDB, result.peakHz)
+        var text = result.isSilent ? "no signal reaches this output now"
+            : String(format: "peak gain %+.1f dB at %.0f Hz", result.peakGainDB, result.peakHz)
         if result.neededDB > 0.05 { text += String(format: "  ·  needs %.1f dB", result.neededDB) }
         if result.currentTrimDB < 0 { text += String(format: "  ·  trim %.1f dB", result.currentTrimDB) }
         if result.limiterPredicted { text += "  ·  limiter will engage" }

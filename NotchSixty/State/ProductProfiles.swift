@@ -1746,11 +1746,14 @@ final class ProductProfileController: ObservableObject {
             persist()
             return .refused(lastErrorDescription ?? ControlRefusal.unknownSystem)
         }
+        rememberSystemVolume()  // E30 S5
+        let previousID = selectedSystemProfileID
         do {
             try applySystemState(profile.state, profileName: profile.name)
             selectedSystemProfileID = profile.id
             lastErrorDescription = nil
             persist()
+            restoreSystemVolume(switchingFrom: previousID)
             return .applied
         } catch {
             lastErrorDescription = error.localizedDescription
@@ -1883,10 +1886,13 @@ final class ProductProfileController: ObservableObject {
         }
         var state = profile.state
         state.associatedOutputUID = nil
+        // E30 S5: Follow stored the outgoing volume before it moved the engine to this output.
+        let previousID = selectedSystemProfileID
         try applySystemState(state, profileName: profile.name)
         selectedSystemProfileID = id
         lastErrorDescription = nil
         persist()
+        restoreSystemVolume(switchingFrom: previousID)
     }
 
     /// Profile ids that exist, and those restored without a hardware mapping (never activated by Follow).
@@ -2361,7 +2367,10 @@ final class ProductProfileController: ObservableObject {
     func clearError() { lastErrorDescription = nil }
 
     /// E39 S6d: playback did not start again after a system switch stopped it.
-    func reportRestartFailure(_ error: Error) { lastErrorDescription = error.localizedDescription }
+    func reportRestartFailure(_ error: Error) {
+        undoSystemVolumeAfterRefusedStart()  // E30 S5
+        lastErrorDescription = error.localizedDescription
+    }
 
     func captureContentState() -> ContentPresetState {
         var eq = engine.stereoEQConfiguration

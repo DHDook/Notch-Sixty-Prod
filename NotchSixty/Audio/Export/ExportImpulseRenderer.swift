@@ -34,6 +34,15 @@ enum ExportImpulseError: Error, Equatable {
     case invalidSpec(String)
 }
 
+extension ExportImpulseError: LocalizedError {
+    var errorDescription: String? {
+        switch self {
+        case .emptyChain: return "Nothing comes out of the current processing. If the volume is at 0 or muted, raise it and export again."
+        case .invalidSpec(let detail): return "The current processing cannot be exported: \(detail)"
+        }
+    }
+}
+
 struct ExportRenderOptions: Equatable, Sendable {
     /// A length the user fixes (frames, truncated with a half-Hann fade over the last 1%); nil lets the response decide.
     var fixedFrames: Int?

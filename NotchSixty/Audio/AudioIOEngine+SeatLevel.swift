@@ -34,6 +34,42 @@ extension AudioIOEngine {
         return "Calibrated Level can raise bass at full output level. Turn on Automatic Headroom to keep loud passages from clipping."
     }
 
+    /// E30 S5 (G7, G8): what the Dynamics picker says about the other two sources. System Volume can follow only a volume it
+    /// can read; Integrated Loudness, and System Volume with the volume after the graph, can lift bass at full digital level.
+    var contourSourceNote: String? {
+        guard seatLevel.isEnabled else { return nil }
+        let contour = dynamicsConfiguration.loudnessContour
+        switch contour.levelSource {
+        case .integrated:
+            guard !dynamicsConfiguration.automaticHeadroom.enabled else { return nil }
+            return "Integrated Loudness can raise bass at full output level. Turn on Automatic Headroom to keep loud passages from clipping."
+        case .calibrated where calibratedLevelSourceAvailable:
+            return nil
+        case .systemVolume, .calibrated:
+            guard selectedOutputDevice != nil else { return nil }
+            if seatDeviceVolumeDB == nil {
+                return "This output does not report its volume in decibels, so System Volume follows only the volume Notch Sixty applies itself."
+            }
+            let wide = nChannelTransportSession != nil || binauralHeadphoneTransportSession != nil
+            guard let later = contourLaterVolumeDB(wide: wide), later < 0,
+                  !dynamicsConfiguration.automaticHeadroom.enabled else { return nil }
+            return "At low volume the contour can raise bass at full output level. Turn on Automatic Headroom to keep loud passages from clipping."
+        }
+    }
+
+    /// The volume applied after the graph, for the System Volume source: the device's own, plus the software volume in a wide
+    /// graph (which applies it as the session's output gain). Minus infinity at silence; nil when none is known. Mute is left
+    /// out: it is silent either way.
+    func contourLaterVolumeDB(wide: Bool) -> Double? {
+        guard seatLevel.isEnabled else { return nil }
+        var volume = seatDeviceVolumeDB
+        if wide, masterVolumeCapabilities.controlMode == .softwareDSP {
+            volume = (volume ?? 0)
+                + (MasterVolumeConfiguration.softwareTaperDB(forLevel: masterVolumeConfiguration.level) ?? -.infinity)
+        }
+        return volume
+    }
+
     /// What an ordinary programme measures at the seat now, or nil. K is measured at the output, so trims or EQ added between
     /// the LOUDNESS stage and the output shift the real level without moving this value (E30 G14). A stereo graph holds the software volume in the LOUDNESS
     /// stage's own master gain, so only the device's volume counts here. A wide graph applies the software volume after the
@@ -53,6 +89,9 @@ extension AudioIOEngine {
         var resolved = dynamics
         resolved.loudnessContour.calibratedSeatLevelDB =
             dynamics.loudnessContour.levelSource == .calibrated ? seatProgrammeLevelDB(wide: wide) : nil
+        resolved.loudnessContour.laterVolumeDB =
+            resolved.loudnessContour.renderedLevelSource == .systemVolume ? contourLaterVolumeDB(wide: wide) : nil
+        resolved.loudnessContour.reservesIntegratedBoost = seatLevel.isEnabled
         return resolved
     }
 
@@ -87,15 +126,17 @@ extension AudioIOEngine {
     func refreshSeatLevelContour() {
         let wide = transportSession == nil
         let contour = dynamicsConfiguration.loudnessContour
-        let level = contour.levelSource == .calibrated ? seatProgrammeLevelDB(wide: wide) : nil
-        let target = SeatLevelState.Target(levelDB: level, wide: wide)
+        let resolved = resolvingSeatLevel(dynamicsConfiguration, wide: wide).loudnessContour
+        let target = SeatLevelState.Target(
+            levelDB: resolved.calibratedSeatLevelDB, laterVolumeDB: resolved.laterVolumeDB, wide: wide)
         guard seatLevel.published != target else { return }
         if seatLevel.retryTarget != target {
             seatLevel.retryTarget = target
             seatLevel.retriesLeft = SeatLevelState.maximumRetries
         }
         do {
-            if contour.enabled, contour.levelSource == .calibrated { try publishSeatLevel(level) }
+            let follows = contour.levelSource == .calibrated || (seatLevel.isEnabled && contour.levelSource == .systemVolume)
+            if contour.enabled, follows { try publishSeatLevel(target) }
             seatLevel.published = target
             seatLevel.retryTarget = nil
             if seatLevelFailureShown { clearLastErrorUnlessHeld() }
@@ -121,23 +162,26 @@ extension AudioIOEngine {
     /// The error on screen is this contour's, not a later one from elsewhere.
     var seatLevelFailureShown: Bool { seatLevel.reportedFailure != nil && lastErrorDescription == seatLevel.reportedFailure }
 
-    private func publishSeatLevel(_ level: Double?) throws {
+    private func publishSeatLevel(_ target: SeatLevelState.Target) throws {
         if let session = transportSession {
             try publishStereoGraph(to: session, masterGainLinear: currentMasterSoftwareGain)
         } else if let session = nChannelTransportSession {
+            // A live treatment or Quiet Zone stage: only posts, so a volume step can never rebuild the graph under it.
+            let treated = session.mimoStageAttached || session.hostsQuietZone
             // One parameter of the running graph: a post, which never rebuilds it and leaves a live treatment stage alone.
             // With Automatic Headroom the reserved gain moves too, so that takes the full configuration below.
-            if let level, !dynamicsConfiguration.automaticHeadroom.enabled, var configuration = session.currentGraphConfiguration, configuration.replaceSeatLevel(level) {
+            if !dynamicsConfiguration.automaticHeadroom.enabled, var configuration = session.currentGraphConfiguration,
+               configuration.replaceContourLevel(target) {
                 do {
                     try session.republishGraph(configuration, postOnly: true)
                     return
                 } catch {
-                    if session.mimoStageAttached { throw error }
+                    if treated { throw error }
                 }
             }
             // The source or the reserve changed: the full configuration, posted when a treatment stage is attached so it is
             // never disarmed from here. `holdTopologyForSeatLevel` keeps the stages the same, so the post is accepted.
-            if session.mimoStageAttached {
+            if treated {
                 try session.republishGraph(
                     makeLiveGraphConfiguration(session: session, inputs: currentLiveGraphInputs, routing: nil), postOnly: true)
             } else if liveGraphEditsAvailable {
@@ -150,6 +194,12 @@ extension AudioIOEngine {
 }
 
 extension UnifiedGraphProgramDSP {
+    /// E30 S5: System Volume follows a volume after the graph, so with Automatic Headroom its reserve moves with that volume.
+    mutating func holdTopologyForSystemVolume(_ dynamics: DynamicsConfiguration, followsLaterVolume: Bool) {
+        guard followsLaterVolume, dynamics.loudnessContour.levelSource == .systemVolume, stages.loudness != nil else { return }
+        keepsHeadroomStage = dynamics.automaticHeadroom.enabled
+    }
+
     /// While Calibrated Level is selected, a wide graph has the same stages and word counts with and without a usable
     /// calibration: the LOUDNESS block keeps its [32] and [33] (unused by the System Volume fallback) and, with Automatic
     /// Headroom, the headroom stage stays at unity.
@@ -161,11 +211,19 @@ extension UnifiedGraphProgramDSP {
 }
 
 extension UnifiedGraphConfiguration {
-    /// Changes the calibrated seat level of a wide graph's LOUDNESS block; false when the block does not play one (the
-    /// System Volume fallback has the same size, so the source is checked too).
-    mutating func replaceSeatLevel(_ level: Double) -> Bool {
-        guard var loudness = programDSP?.stages.loudness, loudness.count == 34, loudness[9] == 2 else { return false }
-        loudness[33] = Float(level)
+    /// Changes the level a wide graph's LOUDNESS block plays at: [33] with Calibrated Level, [13] with System Volume (the
+    /// graph's own master gain is 1 there). False when the block plays another source: then the full configuration is due.
+    mutating func replaceContourLevel(_ target: SeatLevelState.Target) -> Bool {
+        guard var loudness = programDSP?.stages.loudness, loudness.count >= 32 else { return false }
+        if let level = target.levelDB {
+            guard loudness.count == 34, loudness[9] == 2 else { return false }
+            loudness[33] = Float(level)
+        } else if let later = target.laterVolumeDB {
+            guard loudness[9] == 0 else { return false }
+            loudness[13] = Float(n60_measure_volume_contour_gain(1, later))
+        } else {
+            return false
+        }
         programDSP?.stages.loudness = loudness
         return true
     }

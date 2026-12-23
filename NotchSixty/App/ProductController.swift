@@ -501,7 +501,10 @@ final class ProductController: @MainActor ObservableObject {
         audioEngine.transport.setupChangeRestart = { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, audioEngine.lifecycleState == .idle else { return }
-                do { try await startProcessing() } catch { profiles.reportRestartFailure(error) }
+                do {
+                    try await startProcessing()
+                    profiles.systemVolumeSwitchStarted()
+                } catch { profiles.reportRestartFailure(error) }
             }
         }
     }
@@ -588,7 +591,15 @@ final class ProductController: @MainActor ObservableObject {
         }
     }
 
-    func startProcessing() async throws { try await startProcessing(silentWhileOff: false) }
+    func startProcessing() async throws {
+        do {
+            try await startProcessing(silentWhileOff: false)
+        } catch {
+            profiles.undoSystemVolumeAfterRefusedStart()
+            throw error
+        }
+        profiles.systemVolumeSwitchStarted()
+    }
 
     /// `silentWhileOff` (E38 I6 fix): start the session silent while processing stays off (the coordinator only). A
     /// plain Start while the silent session runs resumes it with a fade and no rebuild.

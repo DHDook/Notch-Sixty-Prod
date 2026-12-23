@@ -65,6 +65,8 @@ struct OutputHeadroom: Equatable, Sendable {
     var incomplete: [String]
 
     var isComplete: Bool { incomplete.isEmpty }
+    /// Nothing reaches this output (for example volume 0, mute or a full balance): there is no peak to show.
+    var isSilent: Bool { peakGainDB <= -200 }
     /// The trim is within 0.05 dB of what the output needs (or above it).
     var isSatisfied: Bool { currentTrimDB <= -neededDB + 0.05 }
     /// With the present trim, a full-scale input would still reach the limiter.
@@ -74,10 +76,10 @@ struct OutputHeadroom: Equatable, Sendable {
 }
 
 enum HeadroomAssistant {
-    /// Settings with every complete output's trim set from `results`; incomplete outputs keep their trim.
+    /// Settings with every complete output's trim set from `results`; incomplete and silent outputs keep their trim.
     static func applying(_ results: [OutputHeadroom], to settings: OutputProtectionSettings) -> OutputProtectionSettings {
         var next = settings
-        for result in results where result.isComplete {
+        for result in results where result.isComplete && !result.isSilent {
             var lane = next.lane(result.lane)
             lane.trimDB = result.appliedTrimDB
             next.set(lane, at: result.lane)
@@ -266,7 +268,8 @@ struct HeadroomModel {
             switch kind {
             case N60_STAGE_GAIN.rawValue, N60_STAGE_OUTPUT_GAIN.rawValue:
                 guard let g = p.first else { continue }
-                each { _ in [Self.gainStage(Double(g))] }
+                // Volume 0, mute or a full balance (E38 G165): the lane carries nothing.
+                if g == 0 { for index in selected { lanes[index].silent = true } } else { each { _ in [Self.gainStage(Double(g))] } }
             case N60_STAGE_PEQ.rawValue:
                 let stages = Self.peqSpecStages(p)
                 each { _ in stages }
@@ -385,7 +388,16 @@ struct HeadroomModel {
             if p.count > 3 { add(1 + abs(Double(p[3]) - 1), to: selected) }
         case N60_STAGE_ANC_INJECT.rawValue:
             // Only when authorised: the (at most full-scale) source lane is added at gain dB.
-            if p.count > 2, p[1] == 1 { add(1 + n60_measure_db_to_gain(Double(min(0, p[2]))), to: selected) }
+            guard p.count > 2, p[1] == 1 else { return }
+            let gain = n60_measure_db_to_gain(Double(min(0, p[2])))
+            add(1 + gain, to: selected)
+            // It is injected after the volume, so a lane at volume 0 still plays it, and only it (E38 G165).
+            for index in selected where lanes[index].silent {
+                var injected = Lane()
+                injected.incomplete = lanes[index].incomplete
+                injected.append(Self.gainStage(gain))
+                lanes[index] = injected
+            }
         case N60_STAGE_MIMO.rawValue:
             // Row s of the treatment: the program path plus the realised correction, bounded by the DTFT of the taps
             // (n60_headroom_mimo_term). Source s is the s-th selected lane; an unarmed stage passes the program through.

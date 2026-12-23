@@ -89,11 +89,11 @@ struct SignalPathModel: Equatable, Sendable {
             var incomplete: [String] = []
             if onLane {
                 let alone = analyse(spec, stages: [stage], lane: lane)
-                gain = alone.isComplete ? alone.peakGainDB : nil
+                gain = alone.isComplete && !alone.isSilent ? alone.peakGainDB : nil
                 incomplete += alone.incomplete
             }
             let prefix = analyse(spec, stages: Array(spec.stages[0...index]), lane: lane)
-            if prefix.isComplete { headroom = ceiling - prefix.peakGainDB } else { incomplete += prefix.incomplete }
+            if prefix.isComplete { headroom = prefix.isSilent ? nil : ceiling - prefix.peakGainDB } else { incomplete += prefix.incomplete }
             let frames = onLane ? entry.frames : 0
             rows.append(SignalPathRow(
                 source: .stage(index), stageId: stage.stageId, kind: stage.kind, name: SignalPathNames.name(kind: stage.kind),
@@ -110,7 +110,7 @@ struct SignalPathModel: Equatable, Sendable {
             rateHz: outputFormat.map { $0.sampleRate > 0 ? $0.sampleRate : spec.sampleRate } ?? spec.sampleRate, bandRateHz: nil,
             bitDepth: outputFormat?.label ?? "Unknown format", latencyFrames: 0, latencyMs: 0,
             cumulativeLatencyFrames: laneTotal, designGainDB: nil,
-            cumulativeHeadroomDB: full.isComplete ? ceiling - full.peakGainDB : nil, incomplete: full.incomplete))
+            cumulativeHeadroomDB: full.isComplete && !full.isSilent ? ceiling - full.peakGainDB : nil, incomplete: full.incomplete))
         return SignalPathModel(lane: lane, sampleRate: spec.sampleRate, rows: rows, laneLatencyFrames: laneTotal,
                                graphLatencyFrames: latency.maxFrames, ceilingDB: ceiling)
     }

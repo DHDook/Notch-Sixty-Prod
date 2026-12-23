@@ -44,6 +44,8 @@ enum ActiveSpeakerFailsafe {
         case safe
         /// The macOS default output is a device that feeds drivers through the routing crossover.
         case defaultOutputIsCrossoverDevice(uid: String, name: String)
+        /// E30 S5: macOS plays to this device without the app, and only the app's software volume turns it down.
+        case defaultOutputIsSoftwareVolumeDevice(uid: String, name: String)
 
         var isSafe: Bool { self == .safe }
     }
@@ -74,6 +76,11 @@ enum ActiveSpeakerFailsafe {
 
     /// The text shown by the setup gate and the launch warning. nil when safe.
     static func message(_ verdict: Verdict, launch: Bool) -> String? {
+        if case .defaultOutputIsSoftwareVolumeDevice(_, let name) = verdict {
+            return "\(name) is turned down only by Notch Sixty, and macOS plays to it when Notch Sixty is not running. If "
+                + "the app stops, sound comes back at full level. The volume is locked where it is. To unlock it, choose a "
+                + "different macOS default output in System Settings > Sound > Output, or use the volume on the DAC or amplifier."
+        }
         guard case .defaultOutputIsCrossoverDevice(_, let name) = verdict else { return nil }
         let base = "\(name) feeds your drivers through an active crossover and is also the macOS default output. "
             + "When Notch Sixty is not running, macOS plays full-range audio straight to it, which can damage a tweeter. "

@@ -54,6 +54,11 @@ final class NotchSixtyAppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
     }
+
+    /// E30 S5: Cmd-Q and the app menu's Quit ask first while the software volume is turning the sound down.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        QuitVolumeWarning.mayTerminate() ? .terminateNow : .terminateCancel
+    }
 }
 
 extension View {
@@ -94,6 +99,7 @@ struct NotchSixtyApp: App {
         let controller = ProductController()
         let navigation = ProductionNavigation()
         _product = StateObject(wrappedValue: controller)
+        QuitVolumeWarning.engine = controller.audioEngine
         _navigation = StateObject(wrappedValue: navigation)
         // E16 S1: App Intents reach the app through this holder. The service reads `e16.automation` on every command.
         let service = controller.makeControlService()

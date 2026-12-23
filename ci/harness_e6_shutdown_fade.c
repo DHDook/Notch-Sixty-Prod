@@ -6,7 +6,10 @@
  *
  * E38 I6 fix: the processing-off hold (session kept running, output silent) ramps every lane to exact silence over
  * 50 ms with no step, stays silent, ramps back to the program level when released, and a shutdown fade latched while
- * held never rises. The binaural bridge's per-frame gain follows the same hold. */
+ * held never rises. The binaural bridge's per-frame gain follows the same hold.
+ *
+ * E30 S5: a volume change glides over 50 ms in both bridges, and never adds a ramp at start-up or a rise at shutdown.
+ * (The binaural bridge's own IOProcs are driven in ProcessingOffBinauralHoldTests.) */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -226,6 +229,85 @@ static void shutdownMidHoldRampCase(double rate) {
     n60_graph_retire(graph);
 }
 
+/* One block: every step within `limit`, never against `direction` (-1 falls, 1 rises, 0 either). Returns the last sample. */
+static float glideBlock(N60LiveNChannelBridge *b, float prev, float limit, int direction, double rate, const char *what) {
+    float buf[MAXB], maxStep = 0.0f;
+    bool wrongWay = false;
+    block(b, MAXB, buf);
+    for (uint32_t i = 0; i < MAXB; ++i) {
+        const float step = buf[i] - prev;
+        if (fabsf(step) > maxStep) maxStep = fabsf(step);
+        if (direction != 0 && step * (float)direction < -1e-7f) wrongWay = true;
+        prev = buf[i];
+    }
+    CHECK(maxStep <= limit + 1e-6f, "%s: step %.8f over %.8f at %.0f", what, maxStep, limit, rate);
+    CHECK(!wrongWay, "%s: moved the wrong way at %.0f", what, rate);
+    return prev;
+}
+
+static void outputGainGlideCase(double rate) {
+    n60_graph *graph = NULL;
+    N60LiveNChannelBridge *b = makeBridge(rate, &graph);
+    if (!b) return;
+    const uint32_t frames = n60_host_gain_ramp_frames(rate);
+    const uint32_t blocks = frames / MAXB + 1u;
+    /* Set before IO: the first block plays at that gain (0.4 in, gain 0.5), with no glide from 1. */
+    N60LiveNChannelBridgeSetOutputGainImmediate(b, 0.5f);
+    float buf[MAXB];
+    for (int i = 0; i < 4; ++i) {
+        block(b, MAXB, buf);
+        for (uint32_t k = 0; k < MAXB; ++k) {
+            CHECK(buf[k] <= 0.2f + 1e-6f, "start-up above its gain: %.6f at %.0f", buf[k], rate);
+        }
+    }
+    CHECK(fabsf(buf[MAXB - 1u] - 0.2f) < 1e-6f, "start-up level %.6f at %.0f", buf[MAXB - 1u], rate);
+
+    /* Up to 1, down to 0.1, and turned round half-way: no step above the ramp's own slope, and an exact end. */
+    float prev = 0.2f;
+    N60LiveNChannelBridgeSetOutputGain(b, 1.0f);
+    for (uint32_t i = 0; i < blocks; ++i) prev = glideBlock(b, prev, 0.4f * 0.5f / (float)frames, 1, rate, "up");
+    CHECK(prev == 0.4f, "up ends at %.8f at %.0f", prev, rate);
+    N60LiveNChannelBridgeSetOutputGain(b, 0.1f);
+    for (uint32_t i = 0; i < blocks / 2u; ++i) prev = glideBlock(b, prev, 0.4f * 0.9f / (float)frames, -1, rate, "down");
+    CHECK(prev > 0.05f && prev < 0.4f, "half-way at %.4f at %.0f", prev, rate);
+    N60LiveNChannelBridgeSetOutputGain(b, 1.0f);
+    for (uint32_t i = 0; i < blocks; ++i) prev = glideBlock(b, prev, 0.4f * 0.9f / (float)frames, 1, rate, "turned");
+    CHECK(prev == 0.4f, "turned ends at %.8f at %.0f", prev, rate);
+
+    /* A volume change during the processing-off hold stays silent, and is there when the hold lets go. */
+    N60LiveNChannelBridgeSetProcessingOffHold(b, true, 0u);
+    block(b, MAXB, buf);
+    N60LiveNChannelBridgeSetOutputGain(b, 0.5f);
+    for (uint32_t i = 0; i < blocks; ++i) prev = glideBlock(b, 0.0f, 0.0f, 0, rate, "held");
+    N60LiveNChannelBridgeSetProcessingOffHold(b, false, frames);
+    for (uint32_t i = 0; i < blocks; ++i) prev = glideBlock(b, prev, 0.2f / (float)frames, 1, rate, "released");
+    CHECK(fabsf(prev - 0.2f) < 1e-6f, "released to %.6f at %.0f", prev, rate);
+
+    /* A reset drops a glide in progress. */
+    N60LiveNChannelBridgeSetOutputGain(b, 1.0f);
+    block(b, MAXB, buf);
+    CHECK(N60LiveNChannelBridgeReset(b), "reset at %.0f", rate);
+    CHECK(b->outputGainRamp.currentGain == 1.0f && b->outputGainRamp.remainingFrames == 0u, "reset gain at %.0f", rate);
+    for (int i = 0; i < 4; ++i) block(b, MAXB, buf);
+    CHECK(buf[MAXB - 1u] == 0.4f, "after reset %.6f at %.0f", buf[MAXB - 1u], rate);
+
+    /* Quit part-way up a glide, and a louder volume asked for after it: the output only falls, to silence. */
+    N60LiveNChannelBridgeSetOutputGain(b, 0.25f);
+    prev = 0.4f;
+    for (uint32_t i = 0; i < blocks; ++i) prev = glideBlock(b, prev, 0.4f * 0.75f / (float)frames, -1, rate, "quieter");
+    N60LiveNChannelBridgeSetOutputGain(b, 1.0f);
+    for (uint32_t i = 0; i < blocks / 2u; ++i) prev = glideBlock(b, prev, 0.4f * 0.75f / (float)frames, 1, rate, "louder");
+    const uint32_t shutdownFrames = (uint32_t)(rate * 0.020);
+    N60LiveNChannelBridgeRequestShutdownFade(b, shutdownFrames);
+    const float slope = prev / (float)shutdownFrames;
+    prev = glideBlock(b, prev, slope, -1, rate, "quit");
+    N60LiveNChannelBridgeSetOutputGain(b, 0.9f);
+    for (uint32_t i = 0; i < blocks; ++i) prev = glideBlock(b, prev, slope, -1, rate, "quit, louder");
+    CHECK(prev == 0.0f && N60LiveNChannelBridgeShutdownFadeComplete(b), "quit ends at %.6f at %.0f", prev, rate);
+    N60LiveNChannelBridgeDestroy(b);
+    n60_graph_retire(graph);
+}
+
 int main(void) {
     for (size_t r = 0; r < sizeof kRates / sizeof kRates[0]; ++r) {
         const double rate = kRates[r];
@@ -241,6 +323,7 @@ int main(void) {
         n60_graph_retire(graph);
         binauralHoldCase(rate);
         shutdownMidHoldRampCase(rate);
+        outputGainGlideCase(rate);
     }
 
     for (size_t r = 0; r < sizeof kRates / sizeof kRates[0]; ++r) {

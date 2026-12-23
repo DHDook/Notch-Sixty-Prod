@@ -9,6 +9,8 @@ struct MasterVolumeDeviceSnapshot: Equatable, Sendable {
     var muted: Bool?
     /// E30 S4: the same control in dB, from the device's own curve; nil when the device does not report it.
     var levelDB: Double?
+    /// E30 S5: the highest of the device's channels, 0...1, when they differ from `level` (their mean).
+    var loudestLevel: Double?
 }
 
 enum MasterVolumeDeviceError: Error, LocalizedError, Equatable {
@@ -33,6 +35,16 @@ protocol MasterVolumeDeviceControlling: AnyObject {
     func setMuted(_ muted: Bool, deviceID: AudioDeviceID) throws
     func monitor(deviceID: AudioDeviceID?) throws
     func stopMonitoring()
+    /// E30 S5: writes `level` to the channels that are above `limit` and leaves the quieter ones alone.
+    func lowerVolume(above limit: Double, to level: Double, deviceID: AudioDeviceID) throws
+    /// E30 S5: the volume level, 0...1, at which the device attenuates to `decibels`; nil when it does not say.
+    func volumeLevel(forDecibels decibels: Double, deviceID: AudioDeviceID) -> Double?
+}
+
+extension MasterVolumeDeviceControlling {
+    func volumeLevel(forDecibels decibels: Double, deviceID: AudioDeviceID) -> Double? { nil }
+    /// For a device with one volume.
+    func lowerVolume(above limit: Double, to level: Double, deviceID: AudioDeviceID) throws { try setVolume(level, deviceID: deviceID) }
 }
 
 final class CoreAudioMasterVolumeController: MasterVolumeDeviceControlling {
@@ -77,11 +89,29 @@ final class CoreAudioMasterVolumeController: MasterVolumeDeviceControlling {
             muteWritable: muteWritable
         )
 
-        let level = volumeReadable ? try Self.readVolume(deviceID: deviceID, addresses: volumeAddresses) : nil
+        let levels = volumeReadable ? try Self.readVolumes(deviceID: deviceID, addresses: volumeAddresses) : []
+        let level = volumeReadable ? MeasurementCore.mean(levels) : nil
         let muted = muteReadable ? try Self.readMute(deviceID: deviceID, address: muteAddress) : nil
         return MasterVolumeDeviceSnapshot(
             capabilities: capabilities, level: level, muted: muted,
-            levelDB: Self.readVolumeDecibels(deviceID: deviceID, addresses: volumeAddresses))
+            levelDB: Self.readVolumeDecibels(deviceID: deviceID, addresses: volumeAddresses),
+            loudestLevel: levels.max())
+    }
+
+    func volumeLevel(forDecibels decibels: Double, deviceID: AudioDeviceID) -> Double? {
+        guard decibels.isFinite, let addresses = try? Self.preferredVolumeAddresses(deviceID: deviceID),
+              !addresses.isEmpty else { return nil }
+        var lowest = 1.0
+        for candidate in addresses {
+            var address = candidate
+            address.mSelector = kAudioDevicePropertyVolumeDecibelsToScalar
+            guard Self.hasProperty(deviceID: deviceID, address: address) else { return nil }
+            var value = Float32(decibels)
+            var dataSize = UInt32(MemoryLayout<Float32>.size)
+            guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &dataSize, &value) == noErr, value.isFinite else { return nil }
+            lowest = min(lowest, max(Double(value), 0))
+        }
+        return lowest
     }
 
     func setVolume(_ level: Double, deviceID: AudioDeviceID) throws {
@@ -95,6 +125,17 @@ final class CoreAudioMasterVolumeController: MasterVolumeDeviceControlling {
             guard try Self.isSettable(deviceID: deviceID, address: address) else { return }
         }
 
+        try Self.write(level, to: addresses, deviceID: deviceID)
+    }
+
+    func lowerVolume(above limit: Double, to level: Double, deviceID: AudioDeviceID) throws {
+        guard MasterVolumeConfiguration.levelRange.contains(level) else { throw MasterVolumeDeviceError.invalidLevel(level) }
+        let addresses = try Self.preferredVolumeAddresses(deviceID: deviceID)
+        let louder = zip(addresses, try Self.readVolumes(deviceID: deviceID, addresses: addresses)).filter { $0.1 > limit }.map(\.0)
+        try Self.write(level, to: louder, deviceID: deviceID)
+    }
+
+    private static func write(_ level: Double, to addresses: [AudioObjectPropertyAddress], deviceID: AudioDeviceID) throws {
         for candidate in addresses {
             var address = candidate
             var scalar = Float32(level)
@@ -106,7 +147,7 @@ final class CoreAudioMasterVolumeController: MasterVolumeDeviceControlling {
                 UInt32(MemoryLayout<Float32>.size),
                 &scalar
             )
-            try Self.check(status, operation: "set output volume")
+            try check(status, operation: "set output volume")
         }
     }
 
@@ -288,18 +329,16 @@ final class CoreAudioMasterVolumeController: MasterVolumeDeviceControlling {
         return settable.boolValue
     }
 
-    private static func readVolume(deviceID: AudioDeviceID, addresses: [AudioObjectPropertyAddress]) throws -> Double {
-        guard !addresses.isEmpty else { return 1.0 }
-        var sum = 0.0
-        for candidate in addresses {
+    /// The scalar of every volume element, 0...1.
+    private static func readVolumes(deviceID: AudioDeviceID, addresses: [AudioObjectPropertyAddress]) throws -> [Double] {
+        try addresses.map { candidate in
             var address = candidate
             var value: Float32 = 0
             var dataSize = UInt32(MemoryLayout<Float32>.size)
             let status = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &dataSize, &value)
             try check(status, operation: "read output volume")
-            sum += min(max(Double(value), 0), 1)
+            return min(max(Double(value), 0), 1)
         }
-        return sum / Double(addresses.count)
     }
 
     /// E30 S4: the device's own dB value of the same volume elements, their mean when it has one per channel; nil when any

@@ -130,6 +130,10 @@ typedef struct N60LiveNChannelBridge {
     // transition gain on every graph lane.
     n60_host_ramp processingOffHoldRamp;
     bool processingOffHoldApplied;
+    // E30 S5: callback-owned glide of the output gain (core ramp, 50 ms), so a volume change never steps. It jumps only
+    // while the output is silent: before IO, at a reset, and when the output gate opens (the startup fade begins at 0).
+    n60_host_ramp outputGainRamp;
+    uint32_t outputGainRampFrames;
     float safetyLimiterGain[N60_LIVE_MAX_PHYSICAL_CHANNELS];
     float safetyLimiterReleaseAlpha;
 
@@ -292,6 +296,8 @@ static inline N60LiveNChannelBridge * _Nullable N60LiveNChannelBridgeCreateFromG
         memory_order_relaxed
     );
     bridge->processingOffHoldRamp = (n60_host_ramp){ .currentGain = 1.0f, .startGain = 1.0f, .targetGain = 1.0f };
+    bridge->outputGainRamp = bridge->processingOffHoldRamp;
+    bridge->outputGainRampFrames = n60_host_gain_ramp_frames(graph->sampleRate);
     bridge->processingOffHoldApplied = false;
     bridge->shutdownFadeStartGain = 1.0f;
     return bridge;
@@ -444,6 +450,7 @@ static inline bool N60LiveNChannelBridgeReset(
     bridge->shutdownFadeRemaining = 0u;
     atomic_store_explicit(&bridge->shutdownFadeRequestFrames, 0u, memory_order_relaxed);
     atomic_store_explicit(&bridge->shutdownFadeComplete, false, memory_order_relaxed);
+    n60_host_ramp_set(&bridge->outputGainRamp, N60LiveNChannelBitsToFloat(atomic_load_explicit(&bridge->outputGainBits, memory_order_acquire)));
     // E38 I6 fix: the hold survives a reset at its wanted gain, with no ramp in progress.
     bridge->processingOffHoldApplied = atomic_load_explicit(&bridge->processingOffHoldWanted, memory_order_acquire);
     {
@@ -620,6 +627,8 @@ static inline void N60LiveNChannelBridgeSetHostTimeSink(
     atomic_store_explicit(&bridge->hostTimeSinkFunction, (void *)function, memory_order_release);
 }
 
+/// Control plane. The callback glides to `gain` over N60_HOST_GAIN_RAMP_SECONDS from its next block (E30 S5). Allocation:
+/// none. Synchronisation: one release store. A later value replaces the target; the glide continues from the gain reached.
 static inline void N60LiveNChannelBridgeSetOutputGain(
     N60LiveNChannelBridge * _Nullable bridge,
     float gain
@@ -630,6 +639,27 @@ static inline void N60LiveNChannelBridgeSetOutputGain(
         N60LiveNChannelFloatToBits(N60LiveNChannelClampOutputGain(gain)),
         memory_order_release
     );
+}
+
+/// Control plane, ONLY before IO starts (the session initialiser): the first block renders at `gain`. It writes
+/// callback-owned fields; `AudioDeviceStart` orders them before the first callback.
+static inline void N60LiveNChannelBridgeSetOutputGainImmediate(N60LiveNChannelBridge * _Nonnull bridge, float gain) {
+    N60LiveNChannelBridgeSetOutputGain(bridge, gain);
+    n60_host_ramp_set(&bridge->outputGainRamp, N60LiveNChannelClampOutputGain(gain));
+}
+
+/// Callback only, once per block after the shutdown fade latched: the glide heads for the wanted gain. During a shutdown
+/// fade it may only go down, so the output never rises on its way to silence. `silent`: jump, the output starts from 0.
+static inline void N60LiveNChannelBridgeFollowOutputGain(N60LiveNChannelBridge * _Nonnull bridge, bool silent) {
+    const float wanted = N60LiveNChannelBitsToFloat(atomic_load_explicit(&bridge->outputGainBits, memory_order_acquire));
+    if (silent) {
+        n60_host_ramp_set(&bridge->outputGainRamp, wanted);
+        return;
+    }
+    const float reached = bridge->outputGainRamp.currentGain;
+    n60_host_ramp_follow(
+        &bridge->outputGainRamp, bridge->shutdownFadeTotal != 0u && wanted > reached ? reached : wanted,
+        bridge->outputGainRampFrames);
 }
 
 static inline void N60LiveNChannelBridgeSetMeteringDemand(
@@ -1054,6 +1084,7 @@ static inline OSStatus N60LiveNChannelOutputIOProc(
         if (gateReady) {
             atomic_store_explicit(&bridge->outputGateOpen, true, memory_order_release);
             bridge->startupFadeRemaining = bridge->startupFadeFrames;
+            N60LiveNChannelBridgeFollowOutputGain(bridge, true);
         } else {
             N60LiveNChannelZeroOutput(outOutputData);
             atomic_fetch_add_explicit(&bridge->gatedOutputCallbacks, 1u, memory_order_relaxed);
@@ -1095,10 +1126,8 @@ static inline OSStatus N60LiveNChannelOutputIOProc(
         ? 1.0f / (float)underrunAvailableFrames
         : 0.0f;
 
-    const float masterGain = N60LiveNChannelBitsToFloat(
-        atomic_load_explicit(&bridge->outputGainBits, memory_order_acquire)
-    );
     N60LiveNChannelBridgeLatchShutdownFade(bridge);
+    N60LiveNChannelBridgeFollowOutputGain(bridge, false);
     N60LiveNChannelBridgeLatchProcessingOffHold(bridge);
     const bool meterDemand = atomic_load_explicit(
         &bridge->meteringDemand, memory_order_acquire
@@ -1262,7 +1291,8 @@ static inline OSStatus N60LiveNChannelOutputIOProc(
         }
         // E38 I6 fix: the processing-off hold is the transition until a shutdown fade (which starts from it) latches.
         n60_host_gain hostGain = {
-            .master = masterGain,
+            .master = 1.0f,
+            .masterRamp = &bridge->outputGainRamp,
             .transition = bridge->shutdownFadeTotal != 0u ? &shutdownRamp : &bridge->processingOffHoldRamp,
             .startup = &startupFade,
             .underrunFadeOut = underrunFadeOut ? 1u : 0u,
