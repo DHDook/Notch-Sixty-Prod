@@ -35,14 +35,14 @@ final class EngineMusicTakeEnvironment: MusicTakeEnvironment {
             hasOutputDevice: output != nil,
             outputIsWireless: WirelessOutputPolicy.applies(output?.transport, flagOn: FeatureFlags().isEnabled(.followOutput)),
             busyDescription: busy)).reason
-            ?? (campaign.profile == nil ? "Set up the output speakers first." : nil)
+            ?? (campaign.profile == nil ? campaign.outputGroupRefusal ?? "Set up the output speakers first." : nil)
     }
 
     var laneChoices: [MusicTakeLane] {
         campaign.sources.enumerated().map { MusicTakeLane(index: $0.offset, name: $0.element.displayName) }
     }
 
-    var outputSampleRate: Double? { engine.selectedOutputDevice?.nominalSampleRate }
+    var outputSampleRate: Double? { engine.measurementOutputDevice?.nominalSampleRate }
     var sweepLevelDBFS: Double { calibration.sweepLevelDBFS }
     var microphoneName: String? { calibration.selectedInputDevice?.name }
     var microphoneCalibration: RoomCorrectionMicrophoneCalibration? { calibration.microphoneCalibration }

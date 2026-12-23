@@ -85,8 +85,11 @@ enum SpeakerFeedTable {
     static let metresPerFoot = 0.3048
 
     /// The rows for a two-channel (feed session) arrangement; empty otherwise.
+    @MainActor
     static func rows(arrangement: SystemArrangement?, measured: MeasuredFeedCalibration?) -> [SpeakerFeedRow] {
-        guard let arrangement, SystemSetupAdaptiveSteps.isFeedSession(arrangement) else { return [] }
+        guard let arrangement,
+              SystemSetupAdaptiveSteps.isFeedSession(
+                arrangement, outputGroups: FeatureFlags().isEnabled(.multiDAC)) else { return [] }
         let alignment = arrangement.stereoAlignment ?? StereoBassAlignment()
         return [
             SpeakerFeedRow(side: .left, name: "Left", feed: alignment.left, measured: measured?.left),

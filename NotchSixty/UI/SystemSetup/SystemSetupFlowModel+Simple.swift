@@ -59,7 +59,7 @@ extension SystemSetupFlowModel {
     func lowerByEarTone() { lowerByEarLevel() }
 
     /// Whether the left and right trim nudge is available: a two-channel pair carries per-feed trims.
-    var simpleCanTrim: Bool { SystemSetupAdaptiveSteps.isFeedSession(arrangement) }
+    var simpleCanTrim: Bool { SystemSetupAdaptiveSteps.isFeedSession(arrangement, outputGroups: outputGroupsEnabled) }
 
     func simpleTrimDB(_ side: SpeakerFeedRow.Side) -> Double {
         let alignment = arrangement?.stereoAlignment ?? StereoBassAlignment()

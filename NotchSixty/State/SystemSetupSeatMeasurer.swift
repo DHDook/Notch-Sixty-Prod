@@ -223,10 +223,20 @@ final class CalibrationSeatMeasurer: SystemSetupSeatMeasuring {
         do {
             let take = try await MultiMicMeasurementRunner.captureTake(
                 plan: plan, timeoutSeconds: timeout, pollSeconds: pollSeconds,
-                dropouts: calibration.microphone.dropoutWatcher, makeTransport: transport(pass))
+                dropouts: calibration.microphone.dropoutWatcher,
+                // E39 S6b: behind a timing chirp the offset comes out after the alignment, so the chirp stays in its slot.
+                makeTransport: timing == nil ? pass.markingOffset(transport(pass)) : transport(pass))
             captures = take.captures
             dropoutWarning = take.dropoutWarning
-            if let timing { captures = try timing.align(captures).captures }
+            if let timing {
+                captures = try timing.align(captures).captures
+                if pass.offset.offsetSeconds != 0 {
+                    let offset = pass.offset, rate = pass.sampleRate, aligned = captures
+                    captures = try await Task.detached(priority: .userInitiated) {
+                        try aligned.map { try offset.applying(to: $0, sampleRate: rate) }
+                    }.value
+                }
+            }
         } catch MultiMicError.missingMic(let seat) {
             throw SeatMeasurerError.silentSeat(group.indices.contains(seat) ? group[seat].name : "seat \(seat + 1)")
         } catch MultiMicError.weakReference(let seat) {
@@ -242,6 +252,7 @@ final class CalibrationSeatMeasurer: SystemSetupSeatMeasuring {
             var channel = try await analysis(captures[k], program, seat.microphone?.calibration, shared)
             if timing != nil { channel.quality.warnings.append(MultiMicMode.separateDevices.timingWarning) }
             if let dropoutWarning { channel.quality.warnings.append(dropoutWarning) }
+            if let warning = pass.offset.warning { channel.quality.warnings.append(warning) }
             results.append((seat.id, source, channel))
         }
         try Task.checkCancellation()

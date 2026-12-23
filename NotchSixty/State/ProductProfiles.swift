@@ -1977,6 +1977,37 @@ final class ProductProfileController: ObservableObject {
         }
     }
 
+    /// E39 S6b: an output group's calibration and its room lanes in one store write; both are put back when anything refuses.
+    /// The caller has checked that the stored crossover is loaded.
+    func replaceSelectedSystemGroupCalibration(
+        routing: SpeakerRoutingConfiguration, roomCorrection: RoomCorrectionConfiguration
+    ) throws {
+        guard let index = systemProfiles.firstIndex(where: { $0.id == selectedSystemProfileID }) else {
+            throw ProductProfileError.selectedSystemProfileRequired
+        }
+        try engine.requireNoSetupChange()  // E39 S6f: a rollback would drop this edit
+        try requireCrossoverKept(by: routing)
+        let previousRouting = engine.speakerRoutingConfiguration
+        let previousRoomCorrection = engine.roomCorrectionConfiguration
+        let previousState = systemProfiles[index].state
+        do {
+            try engine.replaceSpeakerRoutingConfiguration(routing)
+            try engine.replaceRoomCorrectionConfiguration(roomCorrection)
+            // As in `replaceSelectedSystemSpeakerRouting`: an enabled legacy routing owns the outputs.
+            if engine.multiOutputRoutingConfiguration?.enabled != true { systemProfiles[index].state.speakerRouting = routing }
+            systemProfiles[index].state.roomCorrection = roomCorrection
+            systemProfiles[index].state.roomCorrectionCalibration = nil
+            try persistThrowing()
+            lastErrorDescription = nil
+        } catch {
+            systemProfiles[index].state = previousState
+            try? engine.replaceRoomCorrectionConfiguration(previousRoomCorrection)
+            try? engine.replaceSpeakerRoutingConfiguration(previousRouting)
+            lastErrorDescription = error.localizedDescription
+            throw error
+        }
+    }
+
     /// E39 S6d (G66): after a snapshot restore the selected system stores all the output wiring that now plays, in one
     /// write, when a routing is or was in use. The parts must fit together or the next launch drops the system.
     /// `stored` is what the system stored before the restore; all of it is put back when this fails.

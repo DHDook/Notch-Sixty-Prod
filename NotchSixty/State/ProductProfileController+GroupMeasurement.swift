@@ -1,0 +1,76 @@
+import Foundation
+
+// E39 S6b: where a measured design is read from and written to. A single device keeps its output device profile; an output
+// group keeps the same calibration values in its speaker routing. Both are stored with the Playback System by its own writer
+// (E39 S6d), which refuses before anything changes while the system's crossover is not loaded, and puts engine and store
+// back when either refuses. Main actor, control plane only; never sets an arm.
+
+/// What a design changes, for Revert.
+enum MeasurementCalibrationSnapshot: Equatable, Sendable {
+    case profile(OutputDeviceProfileConfiguration?)
+    case routing(SpeakerRoutingConfiguration?)
+}
+
+extension ProductProfileController {
+    /// The profile a design reads: the output group's, derived from its routing, else the selected system's own. nil for a
+    /// group that cannot be measured, so a design never lands in a profile the group does not play.
+    var measurementProfile: OutputDeviceProfileConfiguration? {
+        guard engine.activeOutputGroup != nil else { return selectedSystemOutputDeviceProfile }
+        return (try? engine.measurementGroupProfile()) ?? nil
+    }
+
+    /// Every write of a group's calibration checks this first: while the selected system's crossover is not loaded, the
+    /// group in the engine is not that system's. Nothing to check without a group.
+    func requireGroupCrossoverLoaded() throws {
+        if engine.activeOutputGroup != nil, let block = storedCrossoverBlock { throw block }
+    }
+
+    /// Writes `profile` back: into the ways the group's speakers and subs play through, else the output device profile.
+    func applyMeasurementProfile(_ profile: OutputDeviceProfileConfiguration) throws {
+        guard engine.activeOutputGroup != nil else {
+            try replaceSelectedSystemOutputDeviceProfile(profile)
+            return
+        }
+        try requireGroupCrossoverLoaded()
+        guard let routing = engine.speakerRoutingConfiguration else { throw OutputGroupMeasurementIssue.noRouting }
+        try replaceSelectedSystemSpeakerRouting(try OutputGroupMeasurement.writing(profile, into: routing))
+    }
+
+    /// The bass step on a group: the levels and the room lanes that belong with them, stored in one write, so either both
+    /// are in force or neither is.
+    func applyGroupMeasurementProfile(
+        _ profile: OutputDeviceProfileConfiguration, roomCorrection: RoomCorrectionConfiguration
+    ) throws {
+        try requireGroupCrossoverLoaded()
+        guard let routing = engine.speakerRoutingConfiguration else { throw OutputGroupMeasurementIssue.noRouting }
+        try replaceSelectedSystemGroupCalibration(
+            routing: try OutputGroupMeasurement.writing(profile, into: routing), roomCorrection: roomCorrection)
+    }
+
+    /// The route whose lanes a design lands on: the output group's, else the enabled profile's on the selected output.
+    /// nil on the filter path (no enabled profile).
+    func measurementLaneRoutePlan() throws -> LiveNChannelOutputRoutePlan? {
+        if engine.activeOutputGroup != nil { return try engine.measurementRoutePlan() }
+        guard let profile = selectedSystemOutputDeviceProfile, profile.enabled,
+              let output = engine.selectedOutputDevice else { return nil }
+        return try profile.makeLivePlan(
+            availableDevices: engine.outputDevices, sampleRate: output.nominalSampleRate,
+            selectedOutputUID: output.uid, bassManagementEnabled: engine.bassManagementConfiguration.enabled)
+    }
+
+    func measurementCalibrationSnapshot() -> MeasurementCalibrationSnapshot {
+        engine.activeOutputGroup != nil
+            ? .routing(engine.speakerRoutingConfiguration) : .profile(selectedSystemOutputDeviceProfile)
+    }
+
+    func restoreMeasurementCalibration(_ snapshot: MeasurementCalibrationSnapshot) throws {
+        switch snapshot {
+        case .profile(let profile): try replaceSelectedSystemOutputDeviceProfile(profile)
+        case .routing(let earlier):
+            if let block = storedCrossoverBlock { throw block }
+            guard let earlier, let current = engine.speakerRoutingConfiguration else { throw OutputGroupMeasurementIssue.noRouting }
+            try replaceSelectedSystemSpeakerRouting(
+                try OutputGroupMeasurement.restoringCalibration(of: earlier, in: current))
+        }
+    }
+}

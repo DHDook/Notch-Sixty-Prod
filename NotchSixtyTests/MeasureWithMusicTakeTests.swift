@@ -28,6 +28,7 @@ final class MeasureWithMusicTakeTests: XCTestCase {
     private final class FakeEnvironment: MusicTakeEnvironment {
         var rate: Double
         var delay: Double?
+        var offset = MeasurementOffsetCorrection.none
         /// Builds the capture from what the controller asked the transport to play.
         var captureFor: (RoomCorrectionSweepProgram) -> [Float]
         private(set) var program: RoomCorrectionSweepProgram?
@@ -50,7 +51,7 @@ final class MeasureWithMusicTakeTests: XCTestCase {
             let t = FakeTransport(
                 capture: MultichannelCalibrationCapture(samples: captureFor(program), referenceSamples: nil, seatSamples: []))
             transport = t
-            return (t, nil)
+            return (OffsetMarkingCalibrationTransport.wrapping(t, correction: offset, sampleRate: rate), nil)
         }
         func loopbackDelaySamples(capture: MultichannelCalibrationCapture, prerollFrames: Int) -> Double? {
             delayRequests += 1
@@ -214,6 +215,23 @@ final class MeasureWithMusicTakeTests: XCTestCase {
         json.removeValue(forKey: "confidence")
         let old = try JSONDecoder().decode(MeasurementRecord.self, from: JSONSerialization.data(withJSONObject: json))
         XCTAssertNil(old.confidence)
+    }
+
+    func testATakeOnAGroupMemberIsAdvancedByItsOffsetAndSaysWhenItIsAnEstimate() async throws {
+        for (offset, delay, label) in [
+            (MeasurementOffsetCorrection(offsetSeconds: 240 / 48_000, deviceUID: "B"), 90.0, false),
+            (MeasurementOffsetCorrection(offsetSeconds: 240 / 48_000, isEstimated: true, deviceUID: "B"), 90, true),
+            (MeasurementOffsetCorrection(isEstimated: true, deviceUID: "B"), 330, true),
+        ] {
+            let env = FakeEnvironment(rate: 48_000) { Self.echoCapture($0, delay: 330) }
+            env.offset = offset
+            let c = MusicTakeController(environment: env)
+            c.settings.durationSeconds = 10
+            await runTake(c)
+            XCTAssertEqual(c.phase, .result)
+            XCTAssertEqual(c.analysis?.confidence.delaySamples ?? 0, delay, accuracy: 1)
+            XCTAssertEqual(c.warnings.contains(MeasurementOffsetCorrection.estimatedWarning), label)
+        }
     }
 
     func testShadingIsTheComplementOfTheConfidentRanges() {

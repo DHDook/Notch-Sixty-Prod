@@ -4,6 +4,8 @@ import Foundation
 struct RoomCorrectionCalibrationCapture: Equatable, Sendable {
     var left: [Float]
     var right: [Float]
+    /// E39 S6b: set for a capture through an output group; `offsetCorrected()` takes the offsets out.
+    var pendingOffsets: StereoCaptureOffsets? = nil
 }
 
 enum RoomCorrectionCalibrationTransportError: Error, Equatable, LocalizedError {
