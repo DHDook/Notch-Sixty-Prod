@@ -376,7 +376,7 @@ minimum-phase in blind ABX at three or more seats, and measurement results match
 - [x] Target editor with curtain, limited-range, per-channel offsets and saved target library
 - [x] Flip `canDeploy` only through the verification path, with prediction and post-apply measurement
 - [ ] Bench: blind ABX against minimum-phase on the reference room
-- [~] S11 `e10/seat-presets` (part 1 built dark behind `e10.seat-presets`; part 2 adopts the shared Playback System check, G6, and graduates the flag; owner, 11 Nov 2026): save named seat weightings ("just me", "whole sofa"), design each once, and switch between them on the Room Correction page (nothing new in the menu bar remote, owner 11 Dec 2026; the Dashboard shows the active one) without re-measuring
+- [~] S11 `e10/seat-presets` (part 1 built dark behind `e10.seat-presets`; part 2 closes G6 to G11 and graduates the flag; owner, 11 Nov 2026): save named seat weightings ("just me", "whole sofa"), design each once, and switch between them on the Room Correction page (nothing new in the menu bar remote, owner 11 Dec 2026; the Dashboard shows the active one) without re-measuring
 
 ### E12 Guided setup and information architecture
 
