@@ -135,22 +135,10 @@ extension AudioIOEngine {
 
     /// Checks that apply to any enabled routing, whether it is being set or started.
     func validateSpeakerRoutingActivation(_ routing: SpeakerRoutingConfiguration) throws {
-        if headphoneDeviceProfileConfiguration?.enabled == true {
-            throw HeadphoneDeviceProfileError.speakerProfileConflict
-        }
-        if multiOutputRoutingConfiguration?.enabled == true {
-            throw OutputDeviceProfileError.legacyPhysicalRoutingConflict
-        }
-        let subs = routing.subwooferSourceCount
-        if subs > UnifiedGraphConfiguration.maxSubwoofers {
-            throw LiveNChannelTransportError.routingRefused("it reads \(subs) subwoofer sources and the limit is \(UnifiedGraphConfiguration.maxSubwoofers).")
-        }
-        if subs > 0, !bassManagementConfiguration.enabled {
-            throw LiveNChannelTransportError.routingRefused("it reads subwoofer sources, so bass management must be on.")
-        }
-        if subs == 0, bassManagementConfiguration.enabled {
-            throw LiveNChannelTransportError.routingRefused("bass management is on but no speaker reads a subwoofer source.")
-        }
+        try routing.requireActivation(
+            bassOn: bassManagementConfiguration.enabled,
+            headphoneProfileOn: headphoneDeviceProfileConfiguration?.enabled == true,
+            legacyRoutingOn: multiOutputRoutingConfiguration?.enabled == true)
     }
 
     /// E8 S4: sets (or, with nil, clears) the speaker routing. Idle, it just stores it. Running, an edit that keeps

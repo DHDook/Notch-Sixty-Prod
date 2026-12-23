@@ -44,6 +44,7 @@ extension AudioIOEngine {
     /// The group's route plan with real program and sub channels, at the leader's current rate; nil without a group.
     func measurementRoutePlan() throws -> LiveNChannelOutputRoutePlan? {
         guard let profile = try measurementGroupProfile() else { return nil }
+        try requireNoSetupChange()  // E39 S6f: playback is about to start again on these outputs
         try requireOutputGroupPresent()
         guard let leader = measurementOutputDevice else {
             throw AudioRouteSelectionError.outputDeviceUnavailable(uid: outputGroupReferenceUID ?? "")

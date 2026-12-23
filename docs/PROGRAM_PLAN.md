@@ -830,7 +830,8 @@ ANC and MIMO only on shared clocks. Flag `e39.multi-dac`, graduated in S8, remov
 - [ ] S6c `e39/group-measurement-callers` (needs-owner; before S8): Lab, optimizer, Quiet Zone survey and way measurer on a group; active speakers; LFE lane numbering; G21 to G27, G46 to G52, G55 (`docs/epics/E39.md`)
 - [x] S6d `e39/stored-crossover` (needs-owner, outside the flag; Q14): the active crossover is saved with the Playback System and restored at launch and on a switch (G44, single DAC too)
 - [x] S6e `e39/setup-change-model` (low-risk): one value for a DAC setup and one pure check of a change
-- [ ] S6f `e39/setup-change-commit` (needs-owner): one commit and one restore; launch, system switch and snapshots for groups (G35, G36, G40, G41)
+- [~] S6f `e39/setup-change-commit` (needs-owner): one commit and one restore; launch, system switch and snapshots for groups (G35, G36, G40, G41). Part 1 built; wiring slices: S6g and S6h (page callers)
+  - [ ] S6f part 2 (needs-owner, before S6g): stored-crossover and profile-file gaps (G53, G54, G56, G60–G62, G71, G75, G76, G78, G80, G81, G88–G92) and the G87 and G93 decisions
 - [ ] S6g `e39/setup-change-setup` (needs-owner): Full setup Next, Cancel, close, set aside and resume (G28, G30–G33, G37–G39, G42, G43)
 - [ ] S6h `e39/setup-change-pages` (needs-owner; Q15): Output Routing page, Speakers editor and output pickers during a group (G45)
 - [x] S7 `e39/group-anc-mimo-gate` (needs-owner): Quiet Zone and live MIMO only on shared-clock groups

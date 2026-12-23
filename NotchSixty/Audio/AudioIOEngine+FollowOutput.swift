@@ -7,7 +7,11 @@ import Foundation
 
 extension AudioIOEngine {
     /// Plain Stop; the teardown cause is `.stop`. The engine's `stop(cause:)` takes the cause explicitly.
-    func stop() { stop(cause: .stop) }
+    /// E39 S6f (G70): counted, so a restart after a setup change that is still preparing gives way to it.
+    func stop() {
+        transport.noteUserStop()
+        stop(cause: .stop)
+    }
 
     /// Moves processing to the output with `uid`.
     ///

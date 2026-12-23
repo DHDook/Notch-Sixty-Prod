@@ -477,6 +477,76 @@ final class E39GroupTrialTests: XCTestCase {
         }
     }
 
+    /// A setup change (S6f) is starting playback again: a group's sweeps, calibration and Revert are refused, because a
+    /// rollback would drop them, and they work again afterwards.
+    func testNothingIsMeasuredOrAppliedWhileASetupChangeRuns() async throws {
+        let rig = try rig()
+        defer { rig.tearDown() }
+        begin(rig)
+        rig.model.addOutputDevice(uid: Self.second)
+        walk(rig, bass: .dspToSubOutputs, "running change")
+        await measureAndAlign(rig, "running change")
+        rig.model.computeBass()
+        let design = try XCTUnwrap(rig.profiles.measurementProfile)
+        let snapshot = rig.profiles.measurementCalibrationSnapshot()
+        let routing = try XCTUnwrap(rig.engine.speakerRoutingConfiguration)
+        let room = rig.engine.roomCorrectionConfiguration
+        let stored = rig.profiles.selectedSystemProfile?.state
+
+        rig.engine.transport.setupChangeRunning = true
+        let refused: [(String, () throws -> Void)] = [
+            ("route", { _ = try rig.engine.measurementRoutePlan() }),
+            ("sweep", { _ = try rig.calibration.prepareSeatPass(for: .speaker(.frontLeft)) }),
+            ("two-channel sweep", { try rig.microphone.beginMeasurement() }),
+            ("apply", { try rig.profiles.applyMeasurementProfile(design) }),
+            ("bass", { try rig.profiles.applyGroupMeasurementProfile(design, roomCorrection: room) }),
+            ("combined write", { try rig.profiles.replaceSelectedSystemGroupCalibration(routing: routing, roomCorrection: room) }),
+            ("restore", { try rig.profiles.restoreMeasurementCalibration(snapshot) })]
+        for (name, body) in refused {
+            XCTAssertThrowsError(try body(), name) { XCTAssertEqual($0 as? SpeakerSetupRefusal, .changeRunning, name) }
+        }
+        await rig.model.applyBass()
+        XCTAssertFalse(rig.model.choices.bassApplied)
+        rig.model.revertAlignment()
+        XCTAssertTrue(rig.model.choices.alignmentApplied)
+        XCTAssertEqual(rig.engine.speakerRoutingConfiguration, routing)
+        XCTAssertEqual(rig.engine.roomCorrectionConfiguration, room)
+        XCTAssertEqual(rig.profiles.selectedSystemProfile?.state, stored)
+
+        rig.engine.transport.setupChangeRunning = false
+        await applyBass(rig, "after the change")
+        try assertRelaunches(rig, "after the change")
+    }
+
+    /// Switching to another Playback System and back goes through S6f's path: the group's calibration comes back with it.
+    func testAGroupsCalibrationComesBackAfterASystemSwitch() async throws {
+        let rig = try rig()
+        defer { rig.tearDown() }
+        let plain = rig.profiles.saveCurrentSystemProfile(named: "Plain")
+        let group = rig.profiles.saveCurrentSystemProfile(named: "Group")
+        begin(rig)
+        rig.model.addOutputDevice(uid: Self.second)
+        walk(rig, bass: .dspToSubOutputs, "switch")
+        await measureAndAlign(rig, "switch")
+        await applyBass(rig, "switch")
+        await applyCorrection(rig, "switch")
+        let routing = try XCTUnwrap(rig.engine.speakerRoutingConfiguration)
+        let room = rig.engine.roomCorrectionConfiguration
+        let devices = rig.engine.activeOutputGroup?.deviceUIDs
+
+        _ = rig.profiles.selectSystemProfile(plain)
+        XCTAssertNil(rig.profiles.lastErrorDescription)
+        XCTAssertNil(rig.engine.activeOutputGroup)
+        XCTAssertNotEqual(rig.engine.speakerRoutingConfiguration, routing)
+        XCTAssertNotEqual(rig.engine.roomCorrectionConfiguration, room)
+        _ = rig.profiles.selectSystemProfile(group)
+        XCTAssertNil(rig.profiles.lastErrorDescription)
+        XCTAssertEqual(rig.engine.speakerRoutingConfiguration, routing)
+        XCTAssertEqual(rig.engine.roomCorrectionConfiguration, room)
+        XCTAssertEqual(rig.engine.activeOutputGroup?.deviceUIDs, devices)
+        XCTAssertNotNil(try rig.engine.measurementRoutePlan())
+    }
+
     /// The group's system is deleted while the correction is being designed: the design is not written to the next one.
     func testACorrectionDesignedWhileTheSystemChangesIsNotApplied() async throws {
         let rig = try rig()

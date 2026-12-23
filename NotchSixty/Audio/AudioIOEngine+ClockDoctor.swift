@@ -57,6 +57,7 @@ extension AudioIOEngine {
     /// The user override: make `uid` the clock master. Changes the selected output and the profile's reference device
     /// together, only while stopped (the same rule as every routing change).
     func useAsClockMaster(uid: String) throws {
+        try requireNoSetupChange()  // before the profile, so both parts are refused together
         if processingOffHoldBuilt { return try rebuildingProcessingOffHold { try useAsClockMaster(uid: uid) } }
         guard lifecycleState == .idle else { throw MultiOutputRoutingError.routingChangeRequiresIdle }
         if var profile = outputDeviceProfileConfiguration, profile.enabled, profile.referenceDeviceUID != uid {
